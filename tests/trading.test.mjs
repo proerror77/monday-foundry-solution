@@ -28,7 +28,7 @@ const tables = (over = {}) => ({
   ],
   ...over,
 });
-const read = (over = {}) => TABLES.map(id => ({ id, title: id, systemId: 'example', readAt: ago(5), ...over[id] }));
+const read = (over = {}) => TABLES.map(id => ({ id, title: id, systemId: 'example', claimedAt: ago(5), readAt: ago(5), ...over[id] }));
 const look = ({ TableReading = read(), ...over } = {}, when = at) => safety({ ...tables(over), TableReading }, when);
 const change = (type, index, fields) => ({ [type]: tables()[type].map((row, i) => i === index ? { ...row, ...fields } : row) });
 const kinds = report => report.reasons.map(reason => reason.kind);
@@ -74,11 +74,11 @@ test('every object mirrors a row of one table, column by column', () => {
 });
 
 test('facts come through tables, so no action carries them', () => {
-  assert.deepEqual(trading.actionTypes.map(a => [a.apiName, Object.keys(a.parameters.properties)]), [['OpenLoad', ['systemId', 'tables', 'readAt']], ['RelateByKeys', ['system']]]);
+  assert.deepEqual(trading.actionTypes.map(a => [a.apiName, Object.keys(a.parameters.properties)]), [['OpenLoad', ['systemId', 'tables', 'readAt']], ['CloseLoad', ['systemId', 'tables', 'readAt']]]);
 });
 
 test('a load must be later than the one on record, table by table, and not from the future', async () => {
-  const on = readings => ({ readBatch: async refs => refs.map(r => readings[r.id] && { ref: r, revision: 1, properties: { id: r.id, readAt: readings[r.id] } }).filter(Boolean) });
+  const on = readings => ({ readBatch: async refs => refs.map(r => readings[r.id] && { ref: r, revision: 1, properties: { id: r.id, claimedAt: readings[r.id], readAt: '2020-01-01T00:00:00Z' } }).filter(Boolean) });
   const later = (readAt, readings = {}) => handlers.get('LoadIsLater')({ tables: ['TradingAccount', 'Position'], readAt }, { objects: on(readings) });
   assert.equal(await later('2026-01-02T00:00:00Z'), true, 'the first load');
   assert.equal(await later('2026-01-02T00:00:01Z', { Position: '2026-01-02T00:00:00Z' }), true);
@@ -87,6 +87,13 @@ test('a load must be later than the one on record, table by table, and not from 
   assert.equal(await later('2026-01-01T23:59:59Z', { Position: '2026-01-02T00:00:00Z' }), false, 'a delayed load');
   assert.equal(await later('2026-01-02T00:00:00Z', { Host: '2027-01-01T00:00:00Z' }), true, 'another table');
   assert.equal(await later(new Date(Date.now() + 3_600_000).toISOString()), false, 'a load from the future would shut out every later one');
+
+  const open = (readAt, readings) => handlers.get('LoadIsOpen')({ tables: ['TradingAccount', 'Position'], readAt }, { objects: on(readings) });
+  const both = at => ({ TradingAccount: at, Position: at });
+  assert.equal(await open('2026-01-02T00:00:00Z', both('2026-01-02T00:00:00Z')), true);
+  assert.equal(await open('2026-01-02T00:00:00Z', both('2026-01-02T00:30:00+00:30')), true, 'the same instant, spelled otherwise');
+  assert.equal(await open('2026-01-02T00:00:00Z', { ...both('2026-01-02T00:00:00Z'), Position: '2026-01-02T00:00:01Z' }), false, 'a later load has claimed one of them since');
+  assert.equal(await open('2026-01-02T00:00:00Z', { TradingAccount: '2026-01-02T00:00:00Z' }), false, 'it was never claimed');
 });
 
 test('tables are loaded in an order in which a row is never ahead of what it names', () => {
@@ -109,19 +116,22 @@ const graphOf = rows => {
   const links = new Set(), all = Object.entries(rows).flatMap(([type, list]) => list.map(properties => ({ ref: { type, id: properties.id }, revision: 1, properties })));
   const edge = ({ type, from, to }) => JSON.stringify([type, from.id, to.id]);
   return {
-    links, writes: 0,
+    links, writes: 0, edits: [],
+    readBatch: async refs => refs.map(r => all.find(o => o.ref.type === r.type && o.ref.id === r.id)).filter(Boolean),
+    async edit(ref, revision, fields) { this.edits.push([ref.id, fields]); Object.assign(all.find(o => o.ref.type === ref.type && o.ref.id === ref.id).properties, fields); },
     query: async ({ type, limit, cursor }) => { const list = all.filter(o => o.ref.type === type), start = Number(cursor ?? 0), end = start + Math.min(limit, 1); return { items: list.slice(start, end), cursor: end < list.length ? String(end) : undefined }; },
     follow: async (ref, name) => { const { link, to } = KEYS.find(k => k.type === ref.type && k.name === name); return [...links].map(l => JSON.parse(l)).filter(([l, from]) => l === link && from === ref.id).map(([, , id]) => ({ ref: { type: to, id } })); },
     async linkBatch(edges) { for (const e of edges) { links.add(edge(e)); this.writes += 1; } },
     async unlink(e) { links.delete(edge(e)); this.writes += 1; },
   };
 };
-const relate = graph => handlers.get('RelateByKeys')({ system: { type: 'TradingSystem', id: 'example' } }, { objects: graph, edit: async (ref, body) => { await body(graph); return ref; } });
+const closing = { systemId: 'example', tables: ['TradingAccount', 'Position'], readAt: at };
+const relate = graph => handlers.get('CloseLoad')(closing, { objects: graph, edit: async (ref, body) => { await body(graph); return ref; } });
 const related = graph => [...graph.links].map(l => JSON.parse(l).join(' ')).sort();
 
 test('relations follow the keys: added, moved and taken away', async () => {
   const graph = graphOf(tables());
-  assert.deepEqual(await relate(graph), { type: 'TradingSystem', id: 'example' });
+  assert.deepEqual(await relate(graph), { type: 'TableReading', id: 'TradingAccount' });
   assert.deepEqual(related(graph).filter(l => /Position|Runs/.test(l)), [
     'AccountPositions bybit-one.bybit-btcusdt-perpetual.long bybit-one',
     'AccountPositions bybit-one.bybit-ethusdt-perpetual.short bybit-one',
@@ -151,6 +161,17 @@ test('relations follow the keys: added, moved and taken away', async () => {
   for (const link of graph.links) loose.links.add(link);
   await relate(loose);
   assert.equal(loose.links.size, 18, 'no key, no relation');
+});
+
+test('a table counts as read when its load is closed, not when it is claimed', async () => {
+  const graph = graphOf({ ...tables(), TableReading: read({ TradingAccount: { claimedAt: at }, Position: { claimedAt: at } }) });
+  await relate(graph);
+  assert.deepEqual(graph.edits, [['TradingAccount', { readAt: at }], ['Position', { readAt: at }]]);
+  await relate(graph);
+  assert.equal(graph.edits.length, 2, 'closing it again changes nothing');
+  const unfinished = look({ TableReading: read({ Position: { claimedAt: at, readAt: ago(31) } }) });
+  assert.deepEqual([unfinished.verdict, why(unfinished)], ['unsafe', [['oldTable', 'Position']]], 'a load that was never finished is not a reading');
+  assert.deepEqual(why(look({ TableReading: read({ Position: { claimedAt: at, readAt: undefined } }) })), [['oldTable', 'Position']]);
 });
 
 test('a run that was stopped leaves the relations, and what it still holds keeps pointing at it', async () => {

@@ -247,24 +247,36 @@ async function every(objects, type) {
   return found;
 }
 
+const readingsOf = (objects, tables) => objects.readBatch(tables.map(id => ({ type: 'TableReading', id })));
+
 async function LoadIsLater({ tables, readAt }, { objects }) {
-  const at = Date.parse(readAt), known = await objects.readBatch(tables.map(id => ({ type: 'TableReading', id })));
-  return at <= Date.now() + CLOCK_SKEW_MS && known.every(({ properties }) => at >= Date.parse(properties.readAt));
+  const at = Date.parse(readAt), known = await readingsOf(objects, tables);
+  return at <= Date.now() + CLOCK_SKEW_MS && known.every(({ properties }) => at >= Date.parse(properties.claimedAt));
+}
+
+async function LoadIsOpen({ tables, readAt }, { objects }) {
+  const known = await readingsOf(objects, tables);
+  return known.length === tables.length && known.every(({ properties }) => Date.parse(properties.claimedAt) === Date.parse(readAt));
 }
 
 const OpenLoad = ({ systemId, tables, readAt }, context) => context.edit({ type: 'TableReading', id: tables[0] }, async graph => {
-  const known = new Map((await graph.readBatch(tables.map(id => ({ type: 'TableReading', id })))).map(object => [object.ref.id, object]));
+  const known = new Map((await readingsOf(graph, tables)).map(object => [object.ref.id, object]));
   for (const id of tables) {
     const ref = { type: 'TableReading', id }, before = known.get(id);
-    if (!before) await graph.create(ref, { id, title: id, systemId, readAt });
-    else if (before.properties.readAt !== readAt || before.properties.systemId !== systemId) await graph.edit(ref, before.revision, { systemId, readAt });
+    if (!before) await graph.create(ref, { id, title: id, systemId, claimedAt: readAt });
+    else if (before.properties.claimedAt !== readAt || before.properties.systemId !== systemId) await graph.edit(ref, before.revision, { systemId, claimedAt: readAt });
   }
 });
 
 // Relations say what exists now. A run that was stopped keeps its record and leaves them.
 const ended = (type, properties) => type === 'StrategyRun' && properties.state === 'stopped';
 
-const RelateByKeys = ({ system }, context) => context.edit(system, async graph => {
+const CloseLoad = ({ tables, readAt }, context) => context.edit({ type: 'TableReading', id: tables[0] }, async graph => {
+  await relateByKeys(graph);
+  for (const { ref, revision, properties } of await readingsOf(graph, tables)) if (properties.readAt !== readAt) await graph.edit(ref, revision, { readAt });
+});
+
+async function relateByKeys(graph) {
   const rows = new Map();
   for (const type of SCENE) rows.set(type, await every(graph, type));
   for (const { link, type, name, key: column, to } of KEYS) {
@@ -277,7 +289,7 @@ const RelateByKeys = ({ system }, context) => context.edit(system, async graph =
       await graph.linkBatch(wanted.filter(id => !now.includes(id)).map(edge));
     }
   }
-});
+}
 
 // Provisional, in seconds: when a heartbeat is late, when it is lost, and when an account or a table counts as unread.
 const LATE = 15, LOST = 60, UNREAD = 30;
@@ -358,12 +370,12 @@ const edits = {
     await release(graph, held);
     await graph.edit(claim, held.revision, { state: 'withdrawn' });
   }),
-  OpenLoad, RelateByKeys,
+  OpenLoad, CloseLoad,
 };
 
 export function register() {
   return {
-    handlers: new Map(Object.entries({ ...guards, MarketDayReport, LoadIsLater, TradingSafety, ReadTradingTables: notPulled, ...edits })),
+    handlers: new Map(Object.entries({ ...guards, MarketDayReport, LoadIsLater, LoadIsOpen, TradingSafety, ReadTradingTables: notPulled, ...edits })),
     sources: new Map(TABLES.map(type => [`${type}Table`, { assertCurrent: async () => {}, apply: notPulled }])),
   };
 }

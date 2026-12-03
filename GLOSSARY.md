@@ -101,8 +101,9 @@ the Trading System come only from tables.
 
 **Dangling** — A key that names nothing on record. The fact is kept, and said.
 
-**Table Reading** — When one Table was last read. A load claims it first, so a
-delayed load is refused before it changes anything.
+**Table Reading** — When one Table was last read. A load claims the Table first, so
+a delayed load is refused before it changes anything. The Table counts as read when
+that load is closed.
 
 ## Access
 

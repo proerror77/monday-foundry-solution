@@ -29,7 +29,7 @@ flowchart LR
 | Host | 云厂商；心跳来自主机自己 | 同上 | 同上 |
 | TradingAccount、Position | 交易所的账户接口 | 同上 | 同上 |
 | StrategyRun | 主机上跑着的程序 | 同上 | 同上 |
-| TableReading | 这里 | trading-reader，装表之前先声明 | 装表的守卫、`TradingSafety` |
+| TableReading | 这里 | trading-reader，装表之前声明，装完才算读过 | 装表的守卫、`TradingSafety` |
 
 `TradingSafety` 从这些表算出总和与安全。真钱和测试钱分开加。
 

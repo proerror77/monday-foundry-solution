@@ -322,6 +322,24 @@ test('a delayed load cannot bring back what a later one no longer has, not even 
   assert.deepEqual((await operator.query({ type: 'Position' })).items, []);
 });
 
+test('a load that was interrupted is not a reading, and can be finished', async () => {
+  const held = { TradingAccount: [account(T(11.4))], Position: ['btc', 'eth', 'sol'].map(coin => position(coin, 'long', 'carry-on-one')) };
+  await load(reader, held, { observedAt: T(11.4) });
+  const claim = { systemId: 'example', tables: ['TradingAccount', 'Position'], readAt: T(11.6) }, empty = { TradingAccount: [account(T(11.6))], Position: [] };
+  let taken = 0;
+  const failing = { ...reader, service: (name, input) => { if (input.deleted?.length && (taken += 1) === 2) throw new Error('the connection broke'); return reader.service(name, input); } };
+  await assert.rejects(load(failing, empty, { observedAt: T(11.6), batch: 1 }), /connection broke/);
+  assert.equal((await operator.query({ type: 'Position' })).items.length, 2, 'one of three was taken away before it broke');
+  const old = (await operator.call('TradingSafety', { at: T(12) })).reasons.find(r => r.kind === 'oldTable');
+  assert.ok(['TradingAccount', 'Position'].every(table => old.subjects.some(s => s.id === table)), 'a claim alone does not make a table fresh');
+  await load(reader, empty, { observedAt: T(11.6), batch: 1 });
+  assert.deepEqual((await operator.query({ type: 'Position' })).items, []);
+  assert.equal((await operator.object('TableReading', 'Position')).properties.readAt, T(11.6));
+
+  await reader.apply('OpenLoad', { ...claim, readAt: T(11.8) });
+  await assert.rejects(reader.apply('CloseLoad', claim), refused(409, /later load/), 'overtaken, so it cannot call itself read');
+});
+
 test('a table that was not read stays as it is', async () => {
   const others = async () => { const { TradingAccount, Position, ...rest } = await everyRevision(); return rest; };
   const before = await others();
@@ -336,7 +354,7 @@ test('a load that is wrong anywhere loads nothing', async () => {
   for (const over of [{ TradingAccount: [{ ...account(T(20)), environment: 'pretend' }] }, { Position: [position('btc', 'long'), position('btc', 'long')] }, { Orders: [] }])
     await assert.rejects(load(reader, tables(T(20), { StrategyRun: [run('breakout', T(20), { state: 'paused' })], ...over }), { observedAt: T(20) }), /Nothing was loaded/);
   assert.deepEqual(await everyRevision(), before);
-  assert.equal((await operator.object('TableReading', 'StrategyRun')).properties.readAt, T(11), 'and claims nothing');
+  assert.equal((await operator.object('TableReading', 'StrategyRun')).properties.claimedAt, T(11), 'and claims nothing');
   await assert.rejects(reader.service('submit_index', { source: 'HostTable', stream: 's', offset: 1, mode: 'batch', observedAt: T(20), rows: [{ id: 'x', title: 'x' }], deleted: [] }), refused(400), 'the engine checks every row as well');
 });
 
@@ -367,8 +385,7 @@ test('only the trading reader and you can see the trading system, and the reader
     for (const type of scene) assert.deepEqual(await ways(client, type), [0, 0, 0, 0], `${name} ${type}`);
     await assert.rejects(client.linked(on('TradingAccount', 'bybit-one'), 'positions', 'Position'), refused(403), name);
     for (const service of ['explore_graph', 'edit_history']) await assert.rejects(client.service(service, { object: on('TradingAccount', 'bybit-one'), ...(service === 'explore_graph' ? { depth: 1 } : {}) }), refused(403), `${name} ${service}`);
-    await assert.rejects(client.apply('RelateByKeys', { system: on('TradingSystem', 'example') }), refused(403), name);
-    await assert.rejects(client.apply('OpenLoad', { systemId: 'example', tables: ['Position'], readAt: T(40) }), refused(403), name);
+    for (const action of ['OpenLoad', 'CloseLoad']) await assert.rejects(client.apply(action, { systemId: 'example', tables: ['Position'], readAt: T(40) }), refused(403), `${name} ${action}`);
     await assert.rejects(client.service('submit_index', row), refused(403), name);
     const report = await client.call('TradingSafety', {}).catch(error => { assert.equal(error.status, 403); return { total: { positions: 0 }, equityUsd: 0, runs: [] }; });
     assert.deepEqual([report.total.positions, report.equityUsd, report.runs], [0, 0, []], `${name} learns nothing from the report`);

@@ -43,9 +43,11 @@ const objectTypes = [
     unrealizedPnlUsd: property('Unrealized profit in USD', usd, false), liquidationPrice: property('Liquidation price', size, false),
   }, positionId),
 ];
-// When each table was last read. A load claims it first, so a delayed one is refused before it changes anything.
+// When each table was last read. A load claims the table first, so a delayed one is refused before it changes
+// anything. The table counts as read when that load is closed.
 const tableReading = objectType('TableReading', 'Table Reading', 'When one table of the Trading System was last read', {
-  systemId: property('Trading System', slug), readAt: property('Last read at', instant),
+  systemId: property('Trading System', slug), claimedAt: property('The latest load is of this instant', instant),
+  readAt: property('Last read at', instant, false),
 }, oneOf(...TABLES));
 
 const propertiesOf = type => [...objectTypes, tableReading].find(t => t.apiName === type).properties;
@@ -82,14 +84,15 @@ const functionTypes = [
   },
   predicate('LoadIsLater', 'No later load of these tables is on record, and this one is not from the future', { tables: opening.tables, readAt: instant }),
   { apiName: 'OpenLoad', description: 'Claim that these tables, as they were at one instant, are about to be loaded', parameters: parameters(opening), returns: ref, edits: true },
-  { apiName: 'RelateByKeys', description: 'Make every relation of the trading system what its keys say', parameters: parameters({ system: ref }), returns: ref, edits: true },
+  predicate('LoadIsOpen', 'These tables are claimed by the load of this instant, and by no later one', { tables: opening.tables, readAt: instant }),
+  { apiName: 'CloseLoad', description: 'Make every relation what its keys say, and count these tables as read', parameters: parameters(opening), returns: ref, edits: true },
 ];
 const actionTypes = [{
   apiName: 'OpenLoad', description: 'Claim that these tables, as they were at one instant, are about to be loaded', parameters: parameters(opening), objectParameters: {},
   submissionCriteria: [criterion('LoadIsLater', ['tables', 'readAt'], 'A later load of one of these tables is on record, or this one is from the future')], function: 'OpenLoad',
 }, {
-  apiName: 'RelateByKeys', description: 'Make every relation of the trading system what its keys say',
-  parameters: parameters({ system: ref }), objectParameters: { system: 'TradingSystem' }, submissionCriteria: [], function: 'RelateByKeys',
+  apiName: 'CloseLoad', description: 'Make every relation what its keys say, and count these tables as read', parameters: parameters(opening), objectParameters: {},
+  submissionCriteria: [criterion('LoadIsOpen', ['tables', 'readAt'], 'A later load has claimed one of these tables, or nobody has')], function: 'CloseLoad',
 }];
 
 export const trading = { objectTypes: [...objectTypes, tableReading], linkTypes, dataSources, functionTypes, actionTypes };

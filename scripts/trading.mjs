@@ -1,5 +1,6 @@
 // Loads the tables of the trading system. The engine writes the objects; their keys then decide the relations.
 // A load is whole or not made. A table that was not read is left alone; an empty one says nothing exists.
+import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
@@ -8,10 +9,9 @@ import { document } from '../src/ontology.mjs';
 
 export { TABLES };
 const model = new Ontology(document);
-const BATCH = 500;
 const plain = row => JSON.parse(JSON.stringify(row));
 const given = row => Object.fromEntries(Object.entries(plain(row)).filter(([, value]) => value !== null).sort(([a], [b]) => a.localeCompare(b)));
-const chunks = list => Array.from({ length: Math.ceil(list.length / BATCH) }, (_, n) => list.slice(n * BATCH, (n + 1) * BATCH));
+const chunks = (list, size) => Array.from({ length: Math.ceil(list.length / size) }, (_, n) => list.slice(n * size, (n + 1) * size));
 
 /** The tables kept in a folder, one file for each: `Venue.json` holds the rows of Venue. */
 export function readTables(folder) {
@@ -67,17 +67,18 @@ async function submit(client, input) {
 }
 
 /** Make what is on record exactly these tables, as they were at one instant. */
-export async function load(client, tables, { observedAt = new Date().toISOString() } = {}) {
+export async function load(client, tables, { observedAt = new Date().toISOString(), batch = 500 } = {}) {
   const problems = problemsIn(tables), read = TABLES.filter(type => tables[type]), counts = {};
   if (problems.length) throw new Error(`Nothing was loaded:\n- ${problems.join('\n- ')}`);
   const stored = await onRecord(client), systemId = [...tables.TradingSystem ?? [], ...stored.TradingSystem][0]?.id;
   if (!systemId) throw new Error('Nothing was loaded:\n- no TradingSystem is on record, or among these tables');
-  await client.apply('OpenLoad', { systemId, tables: read, readAt: observedAt });
+  const claim = { systemId, tables: read, readAt: observedAt }, attempt = randomUUID();
+  await client.apply('OpenLoad', claim);
   for (const type of read) {
     const ids = new Set(tables[type].map(row => row.id)), gone = stored[type].map(row => row.id).filter(id => !ids.has(id));
-    const parts = [...chunks(tables[type].map(plain)).map(rows => ({ rows })), ...chunks(gone).map(deleted => ({ rows: [], deleted }))];
+    const parts = [...chunks(tables[type].map(plain), batch).map(rows => ({ rows })), ...chunks(gone, batch).map(deleted => ({ rows: [], deleted }))];
     for (const [n, part] of parts.entries())
-      await submit(client, { source: `${type}Table`, stream: `load ${observedAt}`, offset: n + 1, mode: 'batch', observedAt, ...part });
+      await submit(client, { source: `${type}Table`, stream: attempt, offset: n + 1, mode: 'batch', observedAt, ...part });
     counts[type] = { rows: ids.size, gone: gone.length };
   }
   const after = await onRecord(client);
@@ -85,7 +86,7 @@ export async function load(client, tables, { observedAt = new Date().toISOString
     const spell = rows => rows.map(row => JSON.stringify(given(row))).sort();
     if (JSON.stringify(spell(after[type])) !== JSON.stringify(spell(tables[type]))) throw new Error(`${type} is not on record as it was given. A later load may already be there`);
   }
-  for (const { id } of after.TradingSystem) await client.apply('RelateByKeys', { system: { type: 'TradingSystem', id } });
+  await client.apply('CloseLoad', claim);
   return { counts, missing: missingIn(tables, stored) };
 }
 

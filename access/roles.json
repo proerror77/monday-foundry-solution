@@ -33,7 +33,7 @@
       "reads": ["Trading"],
       "submits": ["Trading"],
       "markings": [],
-      "actions": ["OpenLoad", "RelateByKeys"]
+      "actions": ["OpenLoad", "CloseLoad"]
     }
   },
   "markedTypes": { "Finding": "markings" }
