@@ -63,12 +63,13 @@ test('gcp: hosts, with what the cloud says they are for and whether they have a 
     vm('1', 'worker', { labels: { role: 'collector', env: 'test' }, networkInterfaces: [{ network: `${at}/global/networks/default`, accessConfigs: [{ natIP: '203.0.113.9' }] }] }),
     vm('2', 'lab', { status: 'TERMINATED' }), vm('3', 'starting', { status: 'STAGING' }), vm('4', 'asleep', { status: 'SUSPENDED' }),
     vm('5', 'six', { networkInterfaces: [{ network: `${at}/global/networks/default`, ipv6AccessConfigs: [{ externalIpv6: '2001:db8::9' }] }] }),
+    vm('7', 'six-released', { networkInterfaces: [{ network: `${at}/global/networks/default`, ipv6AccessConfigs: [{ name: 'external-ipv6' }] }] }),
     vm('6', 'inner-six', { networkInterfaces: [{ network: `${at}/global/networks/default`, ipv6AccessType: 'INTERNAL', ipv6Address: 'fd00::9' }] }),
   ] });
   const reading = await accepted(await readGoogle(world));
   assert.deepEqual(reading.account, { id: 'gcp:example', title: 'Google Cloud example', provider: 'gcp' });
   assert.deepEqual(reading.hosts[0], { id: 'gcp:1', title: 'worker', zone: 'z-a', machineType: 'e2-medium', state: 'running', labels: ['env=test', 'role=collector'], publicAddress: true, createdAt: '2026-01-01T09:00:00.500Z' });
-  assert.deepEqual(reading.hosts.map(h => [h.state, h.publicAddress]), [['running', true], ['stopped', false], ['changing', false], ['stopped', false], ['running', true], ['running', false]]);
+  assert.deepEqual(reading.hosts.map(h => [h.state, h.publicAddress]), [['running', true], ['stopped', false], ['changing', false], ['stopped', false], ['running', true], ['running', false], ['running', false]]);
   assert.ok(!/203\.0\.113\.9|2001:db8|fd00/.test(JSON.stringify(reading)), 'an address is never recorded');
 });
 
