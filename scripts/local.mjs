@@ -2,7 +2,7 @@
 import { environment } from './environment.mjs';
 
 const [command, ...args] = process.argv.slice(2);
-const local = environment();
+const local = environment(process.env.MONDAY_PROJECT, process.env.MONDAY_PORT && Number(process.env.MONDAY_PORT));
 const usage = `npm run local -- <command>
 
   up                         start, or upgrade in place; an upgrade is backed up first

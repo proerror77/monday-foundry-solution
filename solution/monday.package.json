@@ -1,12 +1,661 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "Monday",
-  "version": "0.1.0",
-  "digest": "c89e5877f2f2c98093a767daba44469133674bc9615c0bd148d832deea702e29",
+  "version": "0.2.0",
+  "digest": "b968a89032bf6f597acf0a5a335fcb960c40d1b7ff40c1fcc14378588c9eff6d",
   "document": {
     "id": "Monday",
-    "version": "0.1.0",
+    "version": "0.2.0",
+    "typeGroups": [
+      {
+        "apiName": "Trading",
+        "displayName": "交易系统",
+        "description": "What the trading system holds, and what is running it",
+        "objectTypes": [
+          "TradingSystem",
+          "AssetClass",
+          "Venue",
+          "Instrument",
+          "TradingAccount",
+          "Strategy",
+          "Host",
+          "StrategyRun",
+          "Position"
+        ]
+      },
+      {
+        "apiName": "Research",
+        "displayName": "研究",
+        "description": "Who looked at what, and what was found",
+        "objectTypes": [
+          "Market",
+          "MarketMonth",
+          "Study",
+          "Exposure",
+          "HoldoutClaim",
+          "Hypothesis",
+          "CostModel",
+          "Finding",
+          "Dataset",
+          "Evidence"
+        ]
+      }
+    ],
     "objectTypes": [
+      {
+        "apiName": "TradingSystem",
+        "displayName": "Trading System",
+        "description": "Everything one owner trades with",
+        "primaryKey": "id",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "id": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Title",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          }
+        },
+        "groups": [
+          "Trading"
+        ],
+        "interfaces": {}
+      },
+      {
+        "apiName": "AssetClass",
+        "displayName": "Asset Class",
+        "description": "A kind of thing the Trading System trades, such as Crypto",
+        "primaryKey": "id",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "id": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Title",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "systemId": {
+            "description": "Trading System",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "required": true
+          }
+        },
+        "groups": [
+          "Trading"
+        ],
+        "interfaces": {}
+      },
+      {
+        "apiName": "Venue",
+        "displayName": "Venue",
+        "description": "An exchange or a chain where Asset Classes are traded",
+        "primaryKey": "id",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "id": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Title",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "kind": {
+            "description": "Kind",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "exchange",
+                "chain"
+              ]
+            },
+            "required": true
+          },
+          "assetClassIds": {
+            "description": "Asset Classes",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+              }
+            },
+            "required": true
+          }
+        },
+        "groups": [
+          "Trading"
+        ],
+        "interfaces": {}
+      },
+      {
+        "apiName": "Instrument",
+        "displayName": "Instrument",
+        "description": "One thing that can be traded on a Venue, such as the BTCUSDT perpetual",
+        "primaryKey": "id",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "id": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Title",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "venueId": {
+            "description": "Venue",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "required": true
+          },
+          "assetClassId": {
+            "description": "Asset Class",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "required": true
+          },
+          "symbol": {
+            "description": "Symbol on the Venue",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "product": {
+            "description": "Product",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "spot",
+                "perpetual",
+                "future",
+                "option",
+                "event"
+              ]
+            },
+            "required": true
+          },
+          "underlying": {
+            "description": "What its price follows",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "quote": {
+            "description": "Currency it is priced in",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          }
+        },
+        "groups": [
+          "Trading"
+        ],
+        "interfaces": {}
+      },
+      {
+        "apiName": "TradingAccount",
+        "displayName": "Trading Account",
+        "description": "An account or a wallet that can hold Positions on a Venue",
+        "primaryKey": "id",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "id": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Title",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "venueId": {
+            "description": "Venue",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "required": true
+          },
+          "kind": {
+            "description": "Kind",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "account",
+                "wallet"
+              ]
+            },
+            "required": true
+          },
+          "environment": {
+            "description": "Real money, or test money",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "real",
+                "test"
+              ]
+            },
+            "required": true
+          },
+          "equityUsd": {
+            "description": "Equity in USD when last read",
+            "schema": {
+              "type": "number"
+            },
+            "required": false
+          },
+          "readAt": {
+            "description": "Last read at",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": false
+          }
+        },
+        "groups": [
+          "Trading"
+        ],
+        "interfaces": {}
+      },
+      {
+        "apiName": "Strategy",
+        "displayName": "Strategy",
+        "description": "A way of deciding what to hold",
+        "primaryKey": "id",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "id": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Title",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "summary": {
+            "description": "What it does",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          }
+        },
+        "groups": [
+          "Trading"
+        ],
+        "interfaces": {}
+      },
+      {
+        "apiName": "Host",
+        "displayName": "Host",
+        "description": "A machine that Strategy Runs run on",
+        "primaryKey": "id",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "id": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Title",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "location": {
+            "description": "Cloud and region",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "state": {
+            "description": "State",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "running",
+                "stopped",
+                "changing",
+                "unknown"
+              ]
+            },
+            "required": true
+          },
+          "lastBeatAt": {
+            "description": "Last heartbeat at",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": false
+          }
+        },
+        "groups": [
+          "Trading"
+        ],
+        "interfaces": {}
+      },
+      {
+        "apiName": "StrategyRun",
+        "displayName": "Strategy Run",
+        "description": "One Strategy, run by one Host, on one Trading Account",
+        "primaryKey": "id",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "id": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Title",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "strategyId": {
+            "description": "Strategy",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "required": true
+          },
+          "hostId": {
+            "description": "Host",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "required": true
+          },
+          "accountId": {
+            "description": "Trading Account",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "required": true
+          },
+          "mode": {
+            "description": "What it may do",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "paper",
+                "shadow",
+                "live"
+              ]
+            },
+            "required": true
+          },
+          "state": {
+            "description": "State",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "running",
+                "paused",
+                "stopped"
+              ]
+            },
+            "required": true
+          },
+          "program": {
+            "description": "Program",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false
+          },
+          "version": {
+            "description": "Version of the program",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false
+          },
+          "startedAt": {
+            "description": "Started at",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": false
+          },
+          "lastBeatAt": {
+            "description": "Last heartbeat at",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": false
+          }
+        },
+        "groups": [
+          "Trading"
+        ],
+        "interfaces": {}
+      },
+      {
+        "apiName": "Position",
+        "displayName": "Position",
+        "description": "What a Trading Account holds of one Instrument, on one side",
+        "primaryKey": "id",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "id": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}\\.[a-z0-9][a-z0-9-]{0,79}\\.(long|short)$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Title",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "accountId": {
+            "description": "Trading Account",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "required": true
+          },
+          "instrumentId": {
+            "description": "Instrument",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "required": true
+          },
+          "runId": {
+            "description": "Strategy Run that opened it",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "required": false
+          },
+          "side": {
+            "description": "Side",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "long",
+                "short"
+              ]
+            },
+            "required": true
+          },
+          "quantity": {
+            "description": "Quantity",
+            "schema": {
+              "type": "number",
+              "minimum": 0
+            },
+            "required": true
+          },
+          "notionalUsd": {
+            "description": "Size in USD",
+            "schema": {
+              "type": "number",
+              "minimum": 0
+            },
+            "required": true
+          },
+          "entryPrice": {
+            "description": "Average entry price",
+            "schema": {
+              "type": "number",
+              "minimum": 0
+            },
+            "required": false
+          },
+          "markPrice": {
+            "description": "Mark price",
+            "schema": {
+              "type": "number",
+              "minimum": 0
+            },
+            "required": false
+          },
+          "unrealizedPnlUsd": {
+            "description": "Unrealized profit in USD",
+            "schema": {
+              "type": "number"
+            },
+            "required": false
+          },
+          "liquidationPrice": {
+            "description": "Liquidation price",
+            "schema": {
+              "type": "number",
+              "minimum": 0
+            },
+            "required": false
+          }
+        },
+        "groups": [
+          "Trading"
+        ],
+        "interfaces": {}
+      },
       {
         "apiName": "Market",
         "displayName": "Market",
@@ -49,6 +698,9 @@
             "required": true
           }
         },
+        "groups": [
+          "Research"
+        ],
         "interfaces": {}
       },
       {
@@ -137,6 +789,9 @@
             "required": true
           }
         },
+        "groups": [
+          "Research"
+        ],
         "interfaces": {}
       },
       {
@@ -215,6 +870,9 @@
             "required": false
           }
         },
+        "groups": [
+          "Research"
+        ],
         "interfaces": {}
       },
       {
@@ -301,6 +959,9 @@
             "required": true
           }
         },
+        "groups": [
+          "Research"
+        ],
         "interfaces": {}
       },
       {
@@ -384,6 +1045,9 @@
             "required": true
           }
         },
+        "groups": [
+          "Research"
+        ],
         "interfaces": {}
       },
       {
@@ -429,6 +1093,9 @@
             "required": true
           }
         },
+        "groups": [
+          "Research"
+        ],
         "interfaces": {}
       },
       {
@@ -472,6 +1139,9 @@
             "required": true
           }
         },
+        "groups": [
+          "Research"
+        ],
         "interfaces": {}
       },
       {
@@ -551,6 +1221,9 @@
             "required": true
           }
         },
+        "groups": [
+          "Research"
+        ],
         "interfaces": {}
       },
       {
@@ -604,6 +1277,9 @@
             "required": true
           }
         },
+        "groups": [
+          "Research"
+        ],
         "interfaces": {}
       },
       {
@@ -661,6 +1337,9 @@
             "required": true
           }
         },
+        "groups": [
+          "Research"
+        ],
         "interfaces": {}
       },
       {
@@ -850,6 +1529,9 @@
             "kind": "machinery-property",
             "name": "state"
           }
+        ],
+        "groups": [
+          "Research"
         ],
         "interfaces": {
           "ProcessLog": {
@@ -1093,6 +1775,9 @@
             "name": "state"
           }
         ],
+        "groups": [
+          "Research"
+        ],
         "interfaces": {
           "ProcessLog": {
             "properties": {
@@ -1255,6 +1940,160 @@
       }
     ],
     "linkTypes": [
+      {
+        "apiName": "SystemAssetClasses",
+        "description": "What the Trading System trades",
+        "from": {
+          "type": "AssetClass",
+          "name": "system",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "TradingSystem",
+          "name": "assetClasses",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "AssetClassVenues",
+        "description": "Where an Asset Class is traded",
+        "from": {
+          "type": "Venue",
+          "name": "assetClasses",
+          "cardinality": "many"
+        },
+        "to": {
+          "type": "AssetClass",
+          "name": "venues",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "VenueInstruments",
+        "description": "What can be traded on a Venue",
+        "from": {
+          "type": "Instrument",
+          "name": "venue",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "Venue",
+          "name": "instruments",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "AssetClassInstruments",
+        "description": "The Asset Class of an Instrument",
+        "from": {
+          "type": "Instrument",
+          "name": "assetClass",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "AssetClass",
+          "name": "instruments",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "VenueAccounts",
+        "description": "The Venue an account is on",
+        "from": {
+          "type": "TradingAccount",
+          "name": "venue",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "Venue",
+          "name": "accounts",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "StrategyRuns",
+        "description": "The Strategy a run runs",
+        "from": {
+          "type": "StrategyRun",
+          "name": "strategy",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "Strategy",
+          "name": "runs",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "HostRuns",
+        "description": "The Host a run runs on",
+        "from": {
+          "type": "StrategyRun",
+          "name": "host",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "Host",
+          "name": "runs",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "AccountRuns",
+        "description": "The account a run uses",
+        "from": {
+          "type": "StrategyRun",
+          "name": "account",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "TradingAccount",
+          "name": "runs",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "AccountPositions",
+        "description": "The account that holds a Position",
+        "from": {
+          "type": "Position",
+          "name": "account",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "TradingAccount",
+          "name": "positions",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "InstrumentPositions",
+        "description": "What a Position is in",
+        "from": {
+          "type": "Position",
+          "name": "instrument",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "Instrument",
+          "name": "positions",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "RunPositions",
+        "description": "The run a Position comes from",
+        "from": {
+          "type": "Position",
+          "name": "run",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "StrategyRun",
+          "name": "positions",
+          "cardinality": "many"
+        }
+      },
       {
         "apiName": "MonthMarket",
         "description": "The Market a month belongs to",
@@ -2472,6 +3311,339 @@
           ],
           "properties": {
             "claim": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "edits": true
+      },
+      {
+        "apiName": "ReadTradingTables",
+        "description": "Where the tables come from. They are submitted by their reader, not pulled",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {}
+        },
+        "returns": {
+          "type": "object"
+        }
+      },
+      {
+        "apiName": "TradingSafety",
+        "description": "What the Trading System holds in all, what is running it, and what is not safe",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [],
+          "properties": {
+            "at": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "at",
+            "verdict",
+            "atLeast",
+            "equityUsd",
+            "total",
+            "test",
+            "venues",
+            "coins",
+            "runs",
+            "reasons"
+          ],
+          "properties": {
+            "at": {
+              "type": "string"
+            },
+            "verdict": {
+              "type": "string",
+              "enum": [
+                "safe",
+                "watch",
+                "unsafe",
+                "unknown"
+              ]
+            },
+            "atLeast": {
+              "type": "boolean"
+            },
+            "equityUsd": {
+              "type": "number"
+            },
+            "total": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "long",
+                "short",
+                "gross",
+                "net",
+                "positions"
+              ],
+              "properties": {
+                "long": {
+                  "type": "number"
+                },
+                "short": {
+                  "type": "number"
+                },
+                "gross": {
+                  "type": "number"
+                },
+                "net": {
+                  "type": "number"
+                },
+                "positions": {
+                  "type": "integer"
+                }
+              }
+            },
+            "test": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "long",
+                "short",
+                "gross",
+                "net",
+                "positions"
+              ],
+              "properties": {
+                "long": {
+                  "type": "number"
+                },
+                "short": {
+                  "type": "number"
+                },
+                "gross": {
+                  "type": "number"
+                },
+                "net": {
+                  "type": "number"
+                },
+                "positions": {
+                  "type": "integer"
+                }
+              }
+            },
+            "venues": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "title",
+                  "long",
+                  "short",
+                  "gross",
+                  "net",
+                  "positions"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "long": {
+                    "type": "number"
+                  },
+                  "short": {
+                    "type": "number"
+                  },
+                  "gross": {
+                    "type": "number"
+                  },
+                  "net": {
+                    "type": "number"
+                  },
+                  "positions": {
+                    "type": "integer"
+                  }
+                }
+              }
+            },
+            "coins": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "long",
+                  "short",
+                  "gross",
+                  "net",
+                  "positions"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "long": {
+                    "type": "number"
+                  },
+                  "short": {
+                    "type": "number"
+                  },
+                  "gross": {
+                    "type": "number"
+                  },
+                  "net": {
+                    "type": "number"
+                  },
+                  "positions": {
+                    "type": "integer"
+                  }
+                }
+              }
+            },
+            "runs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "title",
+                  "status",
+                  "silentSeconds",
+                  "positions",
+                  "gross"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "title": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "running",
+                      "paused",
+                      "late",
+                      "silent",
+                      "hostDown",
+                      "stopped"
+                    ]
+                  },
+                  "silentSeconds": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "positions": {
+                    "type": "integer"
+                  },
+                  "gross": {
+                    "type": "number"
+                  }
+                }
+              }
+            },
+            "reasons": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "kind",
+                  "subjects"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "unexplained",
+                      "unattended",
+                      "misplaced",
+                      "unread",
+                      "idle",
+                      "late",
+                      "noAccount",
+                      "noRun"
+                    ]
+                  },
+                  "subjects": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "id",
+                        "title"
+                      ],
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "title": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "apiName": "RelateByKeys",
+        "description": "Make every relation of the trading system what its keys say",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "system"
+          ],
+          "properties": {
+            "system": {
               "type": "object",
               "required": [
                 "type",
@@ -4317,8 +5489,162 @@
           }
         ],
         "function": "WithdrawHoldoutClaim"
+      },
+      {
+        "apiName": "RelateByKeys",
+        "description": "Make every relation of the trading system what its keys say",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "system"
+          ],
+          "properties": {
+            "system": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        },
+        "objectParameters": {
+          "system": "TradingSystem"
+        },
+        "submissionCriteria": [],
+        "function": "RelateByKeys"
       }
     ],
-    "dataSources": []
+    "dataSources": [
+      {
+        "apiName": "TradingSystemTable",
+        "objectType": "TradingSystem",
+        "function": "ReadTradingTables",
+        "properties": {
+          "id": "id",
+          "title": "title"
+        }
+      },
+      {
+        "apiName": "AssetClassTable",
+        "objectType": "AssetClass",
+        "function": "ReadTradingTables",
+        "properties": {
+          "id": "id",
+          "title": "title",
+          "systemId": "systemId"
+        }
+      },
+      {
+        "apiName": "VenueTable",
+        "objectType": "Venue",
+        "function": "ReadTradingTables",
+        "properties": {
+          "id": "id",
+          "title": "title",
+          "kind": "kind",
+          "assetClassIds": "assetClassIds"
+        }
+      },
+      {
+        "apiName": "InstrumentTable",
+        "objectType": "Instrument",
+        "function": "ReadTradingTables",
+        "properties": {
+          "id": "id",
+          "title": "title",
+          "venueId": "venueId",
+          "assetClassId": "assetClassId",
+          "symbol": "symbol",
+          "product": "product",
+          "underlying": "underlying",
+          "quote": "quote"
+        }
+      },
+      {
+        "apiName": "TradingAccountTable",
+        "objectType": "TradingAccount",
+        "function": "ReadTradingTables",
+        "properties": {
+          "id": "id",
+          "title": "title",
+          "venueId": "venueId",
+          "kind": "kind",
+          "environment": "environment",
+          "equityUsd": "equityUsd",
+          "readAt": "readAt"
+        }
+      },
+      {
+        "apiName": "StrategyTable",
+        "objectType": "Strategy",
+        "function": "ReadTradingTables",
+        "properties": {
+          "id": "id",
+          "title": "title",
+          "summary": "summary"
+        }
+      },
+      {
+        "apiName": "HostTable",
+        "objectType": "Host",
+        "function": "ReadTradingTables",
+        "properties": {
+          "id": "id",
+          "title": "title",
+          "location": "location",
+          "state": "state",
+          "lastBeatAt": "lastBeatAt"
+        }
+      },
+      {
+        "apiName": "StrategyRunTable",
+        "objectType": "StrategyRun",
+        "function": "ReadTradingTables",
+        "properties": {
+          "id": "id",
+          "title": "title",
+          "strategyId": "strategyId",
+          "hostId": "hostId",
+          "accountId": "accountId",
+          "mode": "mode",
+          "state": "state",
+          "program": "program",
+          "version": "version",
+          "startedAt": "startedAt",
+          "lastBeatAt": "lastBeatAt"
+        }
+      },
+      {
+        "apiName": "PositionTable",
+        "objectType": "Position",
+        "function": "ReadTradingTables",
+        "properties": {
+          "id": "id",
+          "title": "title",
+          "accountId": "accountId",
+          "instrumentId": "instrumentId",
+          "runId": "runId",
+          "side": "side",
+          "quantity": "quantity",
+          "notionalUsd": "notionalUsd",
+          "entryPrice": "entryPrice",
+          "markPrice": "markPrice",
+          "unrealizedPnlUsd": "unrealizedPnlUsd",
+          "liquidationPrice": "liquidationPrice"
+        }
+      }
+    ]
   }
 }

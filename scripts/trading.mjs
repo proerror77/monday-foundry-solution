@@ -1,0 +1,103 @@
+// Loads the tables of the trading system. The engine writes the objects; their keys then decide the relations.
+// A load is whole or not made. A table that was not read is left alone; an empty one says nothing exists.
+import { existsSync, readFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
+import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
+import { KEYS, TABLES } from '../src/implementation.mjs';
+import { document } from '../src/ontology.mjs';
+
+export { TABLES };
+const model = new Ontology(document);
+const BATCH = 500;
+const plain = row => JSON.parse(JSON.stringify(row));
+const given = row => Object.fromEntries(Object.entries(plain(row)).filter(([, value]) => value !== null).sort(([a], [b]) => a.localeCompare(b)));
+const chunks = list => Array.from({ length: Math.ceil(list.length / BATCH) }, (_, n) => list.slice(n * BATCH, (n + 1) * BATCH));
+
+/** The tables kept in a folder, one file for each: `Venue.json` holds the rows of Venue. */
+export function readTables(folder) {
+  return Object.fromEntries(TABLES.map(type => [type, `${folder}/${type}.json`]).filter(([, file]) => existsSync(file)).map(([type, file]) => [type, JSON.parse(readFileSync(file, 'utf8'))]));
+}
+
+/** Everything that keeps these tables from being loaded over what is on record. */
+export function problemsIn(tables, stored) {
+  const found = Object.keys(tables).filter(name => !TABLES.includes(name)).map(name => `${name} is not a table of the trading system`);
+  for (const type of TABLES) {
+    const seen = new Set();
+    for (const row of tables[type] ?? []) {
+      const name = `${type} ${row.id ?? 'without an id'}`;
+      if (seen.has(row.id)) found.push(`${name} is listed twice`);
+      seen.add(row.id);
+      try { model.parseObject({ type, id: String(row.id) }, plain(row)); } catch (error) {
+        found.push(...(error.issues ?? [{ path: [], message: error.message }]).map(issue => `${[name, ...issue.path].join(', ')}: ${issue.message}`));
+      }
+    }
+  }
+  const after = type => tables[type] ?? stored[type];
+  for (const { type, key, to } of KEYS) {
+    const there = new Set(after(to).map(row => row.id));
+    for (const row of after(type)) for (const id of [row[key] ?? []].flat()) if (!there.has(id)) found.push(`${type} ${row.id} names ${id} as its ${key}, and no ${to} has that id`);
+  }
+  return found;
+}
+
+async function onRecord(client) {
+  const rows = async type => {
+    const found = [];
+    for (let cursor; ;) {
+      const page = await client.query({ type, limit: 100, cursor });
+      found.push(...page.items.map(item => item.properties));
+      if (!(cursor = page.cursor)) return found;
+    }
+  };
+  return Object.fromEntries(await Promise.all(TABLES.map(async type => [type, await rows(type)])));
+}
+
+async function submit(client, input) {
+  const { id } = await client.service('submit_index', input);
+  for (let left = 300; ; left -= 1) {
+    const { state, error } = await client.service('index_status', { id });
+    if (state === 'applied') return;
+    if (state !== 'pending' || !left) throw new Error(`${input.source} was not applied: ${error ?? state}`);
+    await delay(100);
+  }
+}
+
+/** Make what is on record exactly these tables, as they were at one instant. */
+export async function load(client, tables, { observedAt = new Date().toISOString() } = {}) {
+  const stored = await onRecord(client), problems = problemsIn(tables, stored);
+  if (problems.length) throw new Error(`Nothing was loaded:\n- ${problems.join('\n- ')}`);
+  const read = TABLES.filter(type => tables[type]), counts = {};
+  for (const type of read) {
+    const ids = new Set(tables[type].map(row => row.id)), gone = stored[type].map(row => row.id).filter(id => !ids.has(id));
+    const parts = [...chunks(tables[type].map(plain)).map(rows => ({ rows })), ...chunks(gone).map(deleted => ({ rows: [], deleted }))];
+    for (const [n, part] of parts.entries())
+      await submit(client, { source: `${type}Table`, stream: `load ${observedAt}`, offset: n + 1, mode: 'batch', observedAt, ...part });
+    counts[type] = { rows: ids.size, gone: gone.length };
+  }
+  const after = await onRecord(client);
+  for (const type of read) {
+    const spell = rows => rows.map(row => JSON.stringify(given(row))).sort();
+    if (JSON.stringify(spell(after[type])) !== JSON.stringify(spell(tables[type]))) throw new Error(`${type} is not on record as it was given. A later load may already be there`);
+  }
+  for (const { id } of after.TradingSystem) await client.apply('RelateByKeys', { system: { type: 'TradingSystem', id } });
+  return counts;
+}
+
+const money = value => `$${Math.round(value).toLocaleString('en-US')}`;
+const STATUS = { running: '在跑', paused: '暂停中', late: '心跳迟到', silent: '没有心跳', hostDown: '主机断线', stopped: '已停止' };
+const REASON = { unexplained: '没有运行认领的部位', unattended: '没人看管的部位', misplaced: '放错地方的部位', unread: '读不到的账户', idle: '没在跑的运行', late: '心跳迟到', noAccount: '没登记账户的交易所或链', noRun: '开着、但不知道在跑什么的主机' };
+const VERDICT = { safe: '安全', watch: '要留意', unsafe: '不安全', unknown: '不知道：还没有登记真钱账户' };
+
+/** The report, in words. */
+export function print(report) {
+  const { total, test, venues, coins, runs, reasons } = report;
+  const line = s => `总 ${money(s.gross)}，净 ${money(s.net)}，多 ${money(s.long)}，空 ${money(s.short)}，${s.positions} 个部位`;
+  return [
+    `${VERDICT[report.verdict]}    ${report.at}`,
+    ...reasons.map(r => `  ${REASON[r.kind]}：${r.subjects.map(s => s.title).join('、')}`),
+    `总和    ${report.atLeast ? '至少 ' : ''}${line(total)}`, `权益    ${money(report.equityUsd)}`,
+    ...venues.map(v => `  ${v.title}    ${line(v)}`), ...coins.map(c => `  ${c.id}    ${line(c)}`),
+    ...(test.positions ? [`测试钱    ${line(test)}，不计入总和`] : []),
+    ...runs.map(r => `运行  ${r.title}    ${STATUS[r.status]}，${r.silentSeconds === null ? '从没报过心跳' : `${r.silentSeconds} 秒前`}，${r.positions} 个部位 ${money(r.gross)}`),
+  ].join('\n');
+}

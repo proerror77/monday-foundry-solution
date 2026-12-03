@@ -2,33 +2,14 @@
 // create them. Everything else (storage, history, permissions, process mining, the workbench)
 // is MDN Foundry's.
 import { addProcessLogs } from '@mdn-foundry/engine/packages/ontology/process-definition.js';
+import { criterion, day, instant, linkType, objectType, oneOf, parameter, parameters, predicate, property, ref, sha256, slug, text } from './define.mjs';
+import { trading } from './trading.mjs';
 
-const text = { type: 'string', minLength: 1, maxLength: 4000 };
-const slug = { type: 'string', pattern: '^[a-z0-9][a-z0-9-]{0,79}$' };
-const day = { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$' };
-const instant = { type: 'string', format: 'date-time' };
-const sha256 = { type: 'string', pattern: '^[a-f0-9]{64}$' };
 const dayOfMonth = { type: 'integer', minimum: 1, maximum: 31 };
-const oneOf = (...values) => ({ type: 'string', enum: values });
-const ref = {
-  type: 'object', required: ['type', 'id'], additionalProperties: false,
-  properties: { type: { type: 'string' }, id: { type: 'string', minLength: 1 } },
-};
 
 export const ROLES = ['development', 'walk_forward_oos', 'out_of_sample', 'holdout_scored', 'diagnostic'];
 export const STUDY_STATES = ['planned', 'running', 'reported', 'superseded'];
 export const CLAIM_STATES = ['accepted', 'scored', 'withdrawn', 'disputed', 'broken'];
-
-const property = (description, schema, required = true) => ({ description, schema, required });
-const objectType = (apiName, displayName, description, properties, idSchema = slug) => ({
-  apiName, displayName, description, primaryKey: 'id', titleProperty: 'title', scope: 'organization', interfaces: {},
-  properties: { id: property('Identity', idSchema), title: property('Title', text), ...properties },
-});
-const linkType = (apiName, description, from, to) => ({
-  apiName, description,
-  from: { type: from[0], name: from[1], cardinality: from[2] },
-  to: { type: to[0], name: to[1], cardinality: to[2] },
-});
 
 const objectTypes = [
   objectType('Market', 'Market', 'A venue and product line whose data is looked at together', {
@@ -102,14 +83,9 @@ const linkTypes = [
   linkType('FindingCostModel', 'The costs a Finding assumes', ['Finding', 'costModel', 'one'], ['CostModel', 'findings', 'many']),
 ];
 
-const parameters = (required, optional = {}) => ({
-  type: 'object', additionalProperties: false, required: Object.keys(required), properties: { ...required, ...optional },
-});
-const parameter = name => ({ parameter: name });
 const idOf = name => ({ parameter: name, path: ['id'] });
 const range = { market: ref, firstDay: day, lastDay: day };
 
-const predicate = (apiName, description, input) => ({ apiName, description, parameters: parameters(input), returns: { type: 'boolean' } });
 const functionTypes = [
   predicate('DayRangeIsValid', 'A bounded range of real calendar days', { firstDay: day, lastDay: day }),
   predicate('MarketDaysAreUntouched', 'No Study has looked at or reserved any day in the range', range),
@@ -134,7 +110,6 @@ const functionTypes = [
   },
 ];
 
-const criterion = (fn, names, message) => ({ function: fn, arguments: Object.fromEntries(names.map(n => [n, parameter(n)])), message });
 const VALID_RANGE = criterion('DayRangeIsValid', ['firstDay', 'lastDay'], 'Use ordered, real UTC calendar days within one year');
 
 const actionTypes = [];
@@ -216,14 +191,22 @@ compute('RecordDisputedClaim', 'Record a published claim together with the earli
 compute('WithdrawHoldoutClaim', 'Release days that were claimed but never scored', { claim: ref }, { claim: 'HoldoutClaim' },
   [criterion('ClaimMayBeWithdrawn', ['claim'], 'Only an accepted claim with no exposed day can be withdrawn')]);
 
+const grouped = (group, types) => types.map(type => ({ ...type, groups: [group] }));
 export const document = {
-  id: 'Monday', version: '0.1.0',
-  objectTypes, linkTypes, interfaceTypes: [], functionTypes, actionTypes, dataSources: [],
+  id: 'Monday', version: '0.2.0',
+  typeGroups: [
+    { apiName: 'Trading', displayName: '交易系统', description: 'What the trading system holds, and what is running it', objectTypes: trading.objectTypes.map(type => type.apiName) },
+    { apiName: 'Research', displayName: '研究', description: 'Who looked at what, and what was found', objectTypes: objectTypes.map(type => type.apiName) },
+  ],
+  objectTypes: [...grouped('Trading', trading.objectTypes), ...grouped('Research', objectTypes)],
+  linkTypes: [...trading.linkTypes, ...linkTypes], interfaceTypes: [],
+  functionTypes: [...functionTypes, ...trading.functionTypes],
+  actionTypes: [...actionTypes, ...trading.actionTypes], dataSources: trading.dataSources,
 };
 
 // Process logs come from the engine's committed edit history; nothing here writes them.
 addProcessLogs(document, [{ type: 'Study', property: 'state' }, { type: 'HoldoutClaim', property: 'state' }]);
-const machinery = (log, model) => { objectTypes.find(o => o.apiName === log).machinery = model; };
+const machinery = (log, model) => Object.assign(document.objectTypes.find(o => o.apiName === log), { machinery: model, groups: ['Research'] });
 machinery('StudyStateLog', {
   states: [{ name: 'planned' }, { name: 'running', dwellSeconds: 14 * 86400 }, { name: 'reported' }, { name: 'superseded', terminal: true }],
   transitions: [

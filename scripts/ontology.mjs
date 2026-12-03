@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // What a study, an agent or a person asks before and after looking at data.
+import { fileURLToPath } from 'node:url';
 import { environment } from './environment.mjs';
 
 const usage = `npm run -s ontology -- <command>
@@ -13,10 +14,13 @@ const usage = `npm run -s ontology -- <command>
   tried   <hypothesis>                                 what has been found about a hypothesis
   import                                               import the recorded studies
 
+  load-trading [folder]                                make the trading system what its tables say (.local/trading)
+  trading                                              what it holds in all, what is running it, what is not safe
+
 A refusal exits with status 1: do not look.`;
 
 const [command, ...args] = process.argv.slice(2);
-const local = environment();
+const local = environment(process.env.MONDAY_PROJECT, process.env.MONDAY_PORT && Number(process.env.MONDAY_PORT));
 const market = id => ({ type: 'Market', id });
 const study = id => ({ type: 'Study', id });
 const need = count => { if (args.length < count) { console.error(usage); process.exit(2); } };
@@ -70,6 +74,17 @@ try {
         await importStudies(operator, record);
         console.log(`imported ${record.studies.map(s => s.id).join(', ')}`);
       }
+      break;
+    }
+    case 'load-trading': {
+      const { load, readTables } = await import('./trading.mjs');
+      const counts = await load(await local.client('trading-reader'), readTables(args[0] ?? fileURLToPath(new URL('../.local/trading', import.meta.url))));
+      for (const [table, { rows, gone }] of Object.entries(counts)) console.log(`${table}: ${rows}${gone ? `, ${gone} gone` : ''}`);
+      break;
+    }
+    case 'trading': {
+      const { print } = await import('./trading.mjs');
+      console.log(print(await (await local.client('operator')).call('TradingSafety', {})));
       break;
     }
     default: console.log(usage); if (command) process.exitCode = 2;

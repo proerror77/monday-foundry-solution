@@ -1,6 +1,6 @@
-// The only code Monday runs inside MDN Foundry: read-only guards, plus the edits that span a range
-// of days. The engine checks each guard before an action and again under the commit's write lock,
-// so a guard decides and the edit only carries the decision out.
+// The only code Monday runs inside MDN Foundry: read-only guards and reports, the edits that span a
+// range of days, and the relations that follow from keys. The engine checks each guard before an action
+// and again under the commit's write lock, so a guard decides and the edit only carries the decision out.
 //
 // Loaded by the engine from its exact bytes, so this file imports nothing.
 
@@ -214,6 +214,110 @@ const stageClaim = (input, context, state, claimedAt) => {
   });
 };
 
+// The trading system. A relation is a key: `type.key` names a `to`, and the relation is called `name` there and `back` here.
+const key = (link, type, name, column, to, back) => ({ link, type, name, key: column, to, back });
+export const KEYS = [
+  key('SystemAssetClasses', 'AssetClass', 'system', 'systemId', 'TradingSystem', 'assetClasses'),
+  key('AssetClassVenues', 'Venue', 'assetClasses', 'assetClassIds', 'AssetClass', 'venues'),
+  key('VenueInstruments', 'Instrument', 'venue', 'venueId', 'Venue', 'instruments'),
+  key('AssetClassInstruments', 'Instrument', 'assetClass', 'assetClassId', 'AssetClass', 'instruments'),
+  key('VenueAccounts', 'TradingAccount', 'venue', 'venueId', 'Venue', 'accounts'),
+  key('StrategyRuns', 'StrategyRun', 'strategy', 'strategyId', 'Strategy', 'runs'),
+  key('HostRuns', 'StrategyRun', 'host', 'hostId', 'Host', 'runs'),
+  key('AccountRuns', 'StrategyRun', 'account', 'accountId', 'TradingAccount', 'runs'),
+  key('AccountPositions', 'Position', 'account', 'accountId', 'TradingAccount', 'positions'),
+  key('InstrumentPositions', 'Position', 'instrument', 'instrumentId', 'Instrument', 'positions'),
+  key('RunPositions', 'Position', 'run', 'runId', 'StrategyRun', 'positions'),
+];
+/** The tables, each after every table its rows name. */
+export const TABLES = ['TradingSystem', 'AssetClass', 'Venue', 'Instrument', 'TradingAccount', 'Strategy', 'Host', 'StrategyRun', 'Position'];
+const keysOf = (properties, column) => [properties[column] ?? []].flat();
+
+async function every(objects, type) {
+  const found = [];
+  let cursor;
+  do {
+    const page = await objects.query({ type, limit: 100, cursor });
+    found.push(...page.items);
+    cursor = page.cursor;
+  } while (cursor);
+  return found;
+}
+
+const RelateByKeys = ({ system }, context) => context.edit(system, async graph => {
+  const rows = new Map();
+  for (const type of TABLES) rows.set(type, await every(graph, type));
+  for (const { link, type, name, key: column, to } of KEYS) {
+    const there = new Set(rows.get(to).map(object => object.ref.id));
+    for (const { ref, properties } of rows.get(type)) {
+      const wanted = keysOf(properties, column).filter(id => there.has(id));
+      const now = (await graph.follow(ref, name)).map(object => object.ref.id);
+      const edge = id => ({ type: link, from: ref, to: { type: to, id } });
+      for (const id of now) if (!wanted.includes(id)) await graph.unlink(edge(id));
+      await graph.linkBatch(wanted.filter(id => !now.includes(id)).map(edge));
+    }
+  }
+});
+
+// Provisional, in seconds: when a heartbeat is late, when it is lost, and when an account counts as unread.
+const LATE = 15, LOST = 60, UNREAD = 30;
+
+/** The whole system at one instant, from what is on record alone. */
+export function safety({ venues, instruments, accounts, hosts, runs, positions }, at) {
+  const by = list => new Map(list.map(item => [item.id, item]));
+  const account = by(accounts), host = by(hosts), run = by(runs), instrument = by(instruments);
+  // An instant that is missing, or ahead of now by more than clocks differ, says nothing.
+  const since = instant => {
+    const seconds = instant ? Math.round((Date.parse(at) - Date.parse(instant)) / 1000) : -Infinity;
+    return seconds < -LATE ? null : Math.max(0, seconds);
+  };
+  const sums = list => {
+    const side = name => list.filter(p => p.side === name).reduce((total, p) => total + p.notionalUsd, 0), long = side('long'), short = side('short');
+    return { long, short, gross: long + short, net: long - short, positions: list.length };
+  };
+  const status = r => {
+    const on = host.get(r.hostId), silent = since(r.lastBeatAt);
+    if (r.state === 'stopped') return 'stopped';
+    if (!on || on.state === 'stopped' || on.lastBeatAt && (since(on.lastBeatAt) ?? Infinity) > LOST) return 'hostDown';
+    if (silent === null || silent > LOST) return 'silent';
+    return silent > LATE ? 'late' : r.state;
+  };
+  const watching = new Set(runs.filter(r => ['running', 'paused', 'late'].includes(status(r))).map(r => r.id));
+  const isTest = p => account.get(p.accountId)?.environment === 'test';
+  const real = positions.filter(p => !isTest(p)), claimed = real.filter(p => run.has(p.runId));
+  const unread = accounts.filter(a => a.environment === 'real' && (since(a.readAt) ?? Infinity) > UNREAD);
+  const reasons = Object.entries({
+    unexplained: real.filter(p => !run.has(p.runId)),
+    unattended: claimed.filter(p => !watching.has(p.runId)),
+    misplaced: claimed.filter(p => run.get(p.runId).mode !== 'live' || run.get(p.runId).accountId !== p.accountId),
+    unread,
+    idle: runs.filter(r => r.state !== 'stopped' && !watching.has(r.id) && !positions.some(p => p.runId === r.id)),
+    late: runs.filter(r => status(r) === 'late'),
+    noAccount: venues.filter(v => !accounts.some(a => a.venueId === v.id && a.environment === 'real')),
+    noRun: hosts.filter(h => h.state !== 'stopped' && !runs.some(r => r.hostId === h.id)),
+  }).filter(([, found]) => found.length).map(([kind, found]) => ({ kind, subjects: found.map(({ id, title }) => ({ id, title })).sort((a, b) => a.id.localeCompare(b.id)) }));
+  const coins = [...new Set(real.map(p => instrument.get(p.instrumentId)?.underlying ?? 'unknown'))];
+  return {
+    at,
+    verdict: reasons.some(r => ['unexplained', 'unattended', 'misplaced', 'unread'].includes(r.kind)) ? 'unsafe'
+      : !accounts.some(a => a.environment === 'real') ? 'unknown' : reasons.length ? 'watch' : 'safe',
+    atLeast: unread.length > 0, equityUsd: accounts.filter(a => a.environment === 'real').reduce((total, a) => total + (a.equityUsd ?? 0), 0),
+    total: sums(real), test: sums(positions.filter(isTest)),
+    venues: venues.map(v => ({ id: v.id, title: v.title, ...sums(real.filter(p => account.get(p.accountId)?.venueId === v.id)) })).sort((a, b) => a.id.localeCompare(b.id)),
+    coins: coins.map(id => ({ id, ...sums(real.filter(p => (instrument.get(p.instrumentId)?.underlying ?? 'unknown') === id)) })).sort((a, b) => b.gross - a.gross || a.id.localeCompare(b.id)),
+    runs: runs.map(r => { const held = sums(real.filter(p => p.runId === r.id)); return { id: r.id, title: r.title, status: status(r), silentSeconds: since(r.lastBeatAt), positions: held.positions, gross: held.gross }; }).sort((a, b) => a.id.localeCompare(b.id)),
+    reasons,
+  };
+}
+
+async function TradingSafety({ at }, { objects }) {
+  const rows = async type => (await every(objects, type)).map(object => object.properties);
+  const [venues, instruments, accounts, hosts, runs, positions] = await Promise.all(['Venue', 'Instrument', 'TradingAccount', 'Host', 'StrategyRun', 'Position'].map(rows));
+  return safety({ venues, instruments, accounts, hosts, runs, positions }, at ?? new Date().toISOString());
+}
+
+const notPulled = async () => { throw new Error('The tables of the trading system are submitted, not pulled'); };
+
 const edits = {
   RecordExposure: async (input, context) => stageExposure(input, context, { basis: 'live_record' }),
   ImportExposure: async (input, context) => stageExposure(input, context, { since: input.exposedSince, basis: input.basis }),
@@ -224,8 +328,12 @@ const edits = {
     await release(graph, held);
     await graph.edit(claim, held.revision, { state: 'withdrawn' });
   }),
+  RelateByKeys,
 };
 
 export function register() {
-  return { handlers: new Map(Object.entries({ ...guards, MarketDayReport, ...edits })) };
+  return {
+    handlers: new Map(Object.entries({ ...guards, MarketDayReport, TradingSafety, ReadTradingTables: notPulled, ...edits })),
+    sources: new Map(TABLES.map(type => [`${type}Table`, { assertCurrent: async () => {}, apply: notPulled }])),
+  };
 }

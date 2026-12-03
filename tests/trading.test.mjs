@@ -1,0 +1,271 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
+import { KEYS, register, safety } from '../src/implementation.mjs';
+import { document } from '../src/ontology.mjs';
+import { trading } from '../src/trading.mjs';
+import { problemsIn, TABLES } from '../scripts/trading.mjs';
+
+const model = new Ontology(document);
+const { handlers, sources } = register();
+const names = trading.objectTypes.map(type => type.apiName);
+const schemaOf = (type, name) => model.object(type).properties[name]?.schema;
+
+// An invented system: one exchange, one account, two strategies run by one host.
+const at = '2026-01-02T00:00:00Z', ago = seconds => new Date(Date.parse(at) - seconds * 1000).toISOString();
+const tables = (over = {}) => ({
+  TradingSystem: [{ id: 'example', title: 'Example' }],
+  AssetClass: [{ id: 'crypto', title: 'Crypto', systemId: 'example' }],
+  Venue: [{ id: 'bybit', title: 'Bybit', kind: 'exchange', assetClassIds: ['crypto'] }],
+  Instrument: ['btc', 'eth'].map(coin => ({ id: `bybit-${coin}usdt-perpetual`, title: `${coin.toUpperCase()}USDT`, venueId: 'bybit', assetClassId: 'crypto', symbol: `${coin.toUpperCase()}USDT`, product: 'perpetual', underlying: coin.toUpperCase(), quote: 'USDT' })),
+  TradingAccount: [{ id: 'bybit-one', title: 'One', venueId: 'bybit', kind: 'account', environment: 'real', equityUsd: 1000, readAt: ago(5) }],
+  Strategy: [{ id: 'breakout', title: 'Breakout', summary: 'follows breakouts' }, { id: 'carry', title: 'Carry', summary: 'collects funding' }],
+  Host: [{ id: 'host-a', title: 'Host A', location: 'somewhere', state: 'running', lastBeatAt: ago(2) }],
+  StrategyRun: ['breakout', 'carry'].map(id => ({ id: `${id}-on-one`, title: id, strategyId: id, hostId: 'host-a', accountId: 'bybit-one', mode: 'live', state: 'running', lastBeatAt: ago(3) })),
+  Position: [
+    { id: 'bybit-one.bybit-btcusdt-perpetual.long', title: 'BTC long', accountId: 'bybit-one', instrumentId: 'bybit-btcusdt-perpetual', runId: 'breakout-on-one', side: 'long', quantity: 0.01, notionalUsd: 800 },
+    { id: 'bybit-one.bybit-ethusdt-perpetual.short', title: 'ETH short', accountId: 'bybit-one', instrumentId: 'bybit-ethusdt-perpetual', runId: 'carry-on-one', side: 'short', quantity: 0.1, notionalUsd: 300 },
+  ],
+  ...over,
+});
+const look = (over, when = at) => { const t = tables(over); return safety({ venues: t.Venue, instruments: t.Instrument, accounts: t.TradingAccount, hosts: t.Host, runs: t.StrategyRun, positions: t.Position }, when); };
+const change = (type, index, fields) => ({ [type]: tables()[type].map((row, i) => i === index ? { ...row, ...fields } : row) });
+const kinds = report => report.reasons.map(reason => reason.kind);
+const why = report => report.reasons.map(({ kind, subjects }) => [kind, ...subjects.map(subject => subject.id)]);
+
+test('the relations of the trading system are the ones it was drawn with', () => {
+  assert.deepEqual(trading.linkTypes.map(l => [l.from.type, l.from.name, l.from.cardinality, l.to.type, l.to.name, l.to.cardinality].join(' ')).sort(), [
+    'AssetClass system one TradingSystem assetClasses many',
+    'Instrument assetClass one AssetClass instruments many',
+    'Instrument venue one Venue instruments many',
+    'Position account one TradingAccount positions many',
+    'Position instrument one Instrument positions many',
+    'Position run one StrategyRun positions many',
+    'StrategyRun account one TradingAccount runs many',
+    'StrategyRun host one Host runs many',
+    'StrategyRun strategy one Strategy runs many',
+    'TradingAccount venue one Venue accounts many',
+    'Venue assetClasses many AssetClass venues many',
+  ]);
+});
+
+test('every relation is a key: one row naming another', () => {
+  assert.deepEqual(KEYS.map(k => k.link).sort(), trading.linkTypes.map(l => l.apiName).sort());
+  for (const { link, type, name, key, to } of KEYS) {
+    const l = model.links.get(link), schema = schemaOf(type, key);
+    assert.deepEqual([l.from.type, l.from.name, l.to.type], [type, name, to], link);
+    assert.ok(schema, `${type} has no ${key}`);
+    assert.equal(l.from.cardinality, schema.type === 'array' ? 'many' : 'one', `${link}: one value is one relation, a list is many`);
+    assert.deepEqual(schema.type === 'array' ? schema.items : schema, schemaOf(to, 'id'), `${link}: a key is spelled like the id it names`);
+  }
+  const keyed = new Set(KEYS.map(k => `${k.type}.${k.key}`));
+  for (const type of names) for (const property of Object.keys(model.object(type).properties))
+    if (/Ids?$/.test(property)) assert.ok(keyed.has(`${type}.${property}`), `${type}.${property} names something, but nothing relates it`);
+});
+
+test('every object mirrors a row of one table, column by column', () => {
+  assert.deepEqual(model.document.dataSources.map(s => s.objectType).sort(), [...names].sort());
+  for (const source of model.document.dataSources) {
+    assert.deepEqual(source.properties, Object.fromEntries(Object.keys(model.object(source.objectType).properties).map(name => [name, name])), source.apiName);
+    assert.ok(sources.has(source.apiName), source.apiName);
+  }
+});
+
+test('facts come through tables, so no action carries them', () => {
+  assert.deepEqual(trading.actionTypes.map(a => [a.apiName, Object.keys(a.parameters.properties)]), [['RelateByKeys', ['system']]]);
+});
+
+test('tables are loaded in an order in which a row is never ahead of what it names', () => {
+  assert.deepEqual([...TABLES].sort(), [...names].sort());
+  for (const { type, to } of KEYS) assert.ok(TABLES.indexOf(to) < TABLES.indexOf(type), `${type} names ${to}`);
+});
+
+test('a host names no address, and an account no key', () => {
+  for (const type of names) for (const property of Object.keys(model.object(type).properties))
+    assert.doesNotMatch(property, /\bip\b|address|secret|password|token|apiKey|credential/i, `${type}.${property}`);
+});
+
+test('every object type is in one group, so each scene can be opened by itself', () => {
+  assert.deepEqual(model.document.typeGroups.map(g => g.apiName), ['Trading', 'Research']);
+  for (const type of model.document.objectTypes) assert.deepEqual(type.groups, [names.includes(type.apiName) ? 'Trading' : 'Research'], type.apiName);
+});
+
+// A stand-in for the engine's edit surface.
+const graphOf = rows => {
+  const links = new Set(), all = Object.entries(rows).flatMap(([type, list]) => list.map(properties => ({ ref: { type, id: properties.id }, revision: 1, properties })));
+  const edge = ({ type, from, to }) => JSON.stringify([type, from.id, to.id]);
+  return {
+    links, writes: 0,
+    query: async ({ type, limit, cursor }) => { const list = all.filter(o => o.ref.type === type), start = Number(cursor ?? 0), end = start + Math.min(limit, 1); return { items: list.slice(start, end), cursor: end < list.length ? String(end) : undefined }; },
+    follow: async (ref, name) => { const { link, to } = KEYS.find(k => k.type === ref.type && k.name === name); return [...links].map(l => JSON.parse(l)).filter(([l, from]) => l === link && from === ref.id).map(([, , id]) => ({ ref: { type: to, id } })); },
+    async linkBatch(edges) { for (const e of edges) { links.add(edge(e)); this.writes += 1; } },
+    async unlink(e) { links.delete(edge(e)); this.writes += 1; },
+  };
+};
+const relate = graph => handlers.get('RelateByKeys')({ system: { type: 'TradingSystem', id: 'example' } }, { objects: graph, edit: async (ref, body) => { await body(graph); return ref; } });
+const related = graph => [...graph.links].map(l => JSON.parse(l).join(' ')).sort();
+
+test('relations follow the keys: added, moved and taken away', async () => {
+  const graph = graphOf(tables());
+  assert.deepEqual(await relate(graph), { type: 'TradingSystem', id: 'example' });
+  assert.deepEqual(related(graph).filter(l => /Position|Runs/.test(l)), [
+    'AccountPositions bybit-one.bybit-btcusdt-perpetual.long bybit-one',
+    'AccountPositions bybit-one.bybit-ethusdt-perpetual.short bybit-one',
+    'AccountRuns breakout-on-one bybit-one',
+    'AccountRuns carry-on-one bybit-one',
+    'HostRuns breakout-on-one host-a',
+    'HostRuns carry-on-one host-a',
+    'InstrumentPositions bybit-one.bybit-btcusdt-perpetual.long bybit-btcusdt-perpetual',
+    'InstrumentPositions bybit-one.bybit-ethusdt-perpetual.short bybit-ethusdt-perpetual',
+    'RunPositions bybit-one.bybit-btcusdt-perpetual.long breakout-on-one',
+    'RunPositions bybit-one.bybit-ethusdt-perpetual.short carry-on-one',
+    'StrategyRuns breakout-on-one breakout',
+    'StrategyRuns carry-on-one carry',
+  ]);
+  assert.equal(graph.links.size, 19);
+  graph.writes = 0;
+  await relate(graph);
+  assert.equal(graph.writes, 0, 'nothing changed, so nothing is written');
+
+  const moved = graphOf(tables(change('Position', 0, { runId: 'carry-on-one' })));
+  for (const link of graph.links) moved.links.add(link);
+  await relate(moved);
+  assert.ok(related(moved).includes('RunPositions bybit-one.bybit-btcusdt-perpetual.long carry-on-one'));
+  assert.equal(moved.links.size, 19, 'the old relation went away');
+
+  const loose = graphOf(tables(change('Position', 0, { runId: undefined })));
+  for (const link of graph.links) loose.links.add(link);
+  await relate(loose);
+  assert.equal(loose.links.size, 18, 'no key, no relation');
+});
+
+test('a key that names nothing on record relates nothing', async () => {
+  const graph = graphOf(tables({ Host: [] }));
+  await relate(graph);
+  assert.deepEqual(related(graph).filter(l => l.startsWith('HostRuns')), []);
+});
+
+test('a list of keys is many relations', async () => {
+  const graph = graphOf(tables({ AssetClass: ['crypto', 'equity'].map(id => ({ id, title: id, systemId: 'example' })), ...change('Venue', 0, { assetClassIds: ['crypto', 'equity'] }) }));
+  await relate(graph);
+  assert.deepEqual(related(graph).filter(l => l.startsWith('AssetClassVenues')), ['AssetClassVenues bybit crypto', 'AssetClassVenues bybit equity']);
+});
+
+test('the total: long, short, gross and net, and the same by exchange and by coin', () => {
+  const report = look();
+  assert.deepEqual(report.total, { long: 800, short: 300, gross: 1100, net: 500, positions: 2 });
+  assert.deepEqual(report.venues, [{ id: 'bybit', title: 'Bybit', long: 800, short: 300, gross: 1100, net: 500, positions: 2 }]);
+  assert.deepEqual(report.coins.map(c => [c.id, c.net]), [['BTC', 800], ['ETH', -300]]);
+  assert.equal(report.equityUsd, 1000);
+  assert.deepEqual(report.runs.map(r => [r.id, r.status, r.silentSeconds, r.positions, r.gross]), [['breakout-on-one', 'running', 3, 1, 800], ['carry-on-one', 'running', 3, 1, 300]]);
+  assert.deepEqual([report.verdict, report.reasons], ['safe', []]);
+});
+
+test('each exchange adds up only its own accounts', () => {
+  const t = tables(), report = look({
+    Venue: [...t.Venue, { id: 'binance', title: 'Binance', kind: 'exchange', assetClassIds: ['crypto'] }],
+    TradingAccount: [...t.TradingAccount, { ...t.TradingAccount[0], id: 'binance-one', venueId: 'binance', equityUsd: 500 }],
+    StrategyRun: [...t.StrategyRun, { ...t.StrategyRun[0], id: 'breakout-on-binance', accountId: 'binance-one' }],
+    Position: [...t.Position, { ...t.Position[0], id: 'binance-one.bybit-btcusdt-perpetual.long', accountId: 'binance-one', runId: 'breakout-on-binance', notionalUsd: 50 }],
+  });
+  assert.deepEqual(report.venues.map(v => [v.id, v.gross, v.positions]), [['binance', 50, 1], ['bybit', 1100, 2]]);
+  assert.deepEqual([report.total.gross, report.equityUsd, report.verdict], [1150, 1500, 'safe']);
+});
+
+test('test money is never added to real money', () => {
+  const t = tables(), report = look({
+    TradingAccount: [...t.TradingAccount, { id: 'bybit-test', title: 'T', venueId: 'bybit', kind: 'account', environment: 'test', equityUsd: 9999 }],
+    Position: [...t.Position, { id: 'x', title: 'x', accountId: 'bybit-test', instrumentId: 'bybit-btcusdt-perpetual', side: 'long', quantity: 1, notionalUsd: 5000 }],
+  });
+  assert.deepEqual([report.total.gross, report.equityUsd, report.test.gross, report.verdict], [1100, 1000, 5000, 'safe']);
+});
+
+test('a position nobody is watching is unsafe', () => {
+  for (const [name, over, status] of [
+    ['the run has gone silent', change('StrategyRun', 0, { lastBeatAt: ago(61) }), 'silent'],
+    ['the run never reported', change('StrategyRun', 0, { lastBeatAt: undefined }), 'silent'],
+    ['the run stopped', change('StrategyRun', 0, { state: 'stopped' }), 'stopped'],
+    ['its host stopped', change('Host', 0, { state: 'stopped' }), 'hostDown'],
+    ['its host has gone silent', change('Host', 0, { lastBeatAt: ago(61) }), 'hostDown'],
+  ]) {
+    const report = look(over);
+    assert.equal(report.verdict, 'unsafe', name);
+    assert.deepEqual(report.reasons.find(r => r.kind === 'unattended').subjects[0], { id: 'bybit-one.bybit-btcusdt-perpetual.long', title: 'BTC long' }, name);
+    assert.equal(report.runs[0].status, status, name);
+    assert.ok(!kinds(report).includes('idle'), 'it holds something, so it is worse than idle');
+  }
+  const ended = look({ Position: [], ...change('StrategyRun', 0, { state: 'stopped', lastBeatAt: undefined }) });
+  assert.equal(ended.runs[0].status, 'stopped', 'stopping it is why it is silent');
+  assert.equal(look(change('StrategyRun', 0, { state: 'paused' })).verdict, 'safe', 'a paused run still watches what it holds');
+  assert.equal(look(change('Host', 0, { lastBeatAt: undefined })).verdict, 'safe', 'a host that reports no heartbeat is judged by its state');
+});
+
+test('a position no run claims is unsafe, and so is one in the wrong place', () => {
+  assert.deepEqual(kinds(look(change('Position', 0, { runId: undefined }))), ['unexplained']);
+  assert.deepEqual(kinds(look(change('StrategyRun', 0, { mode: 'paper' }))), ['misplaced'], 'a run that may only simulate holds real money');
+  const t = tables(), second = { ...t.TradingAccount[0], id: 'bybit-two', title: 'Two' };
+  assert.deepEqual(kinds(look({ TradingAccount: [...t.TradingAccount, second], ...change('Position', 0, { accountId: 'bybit-two' }) })), ['misplaced'], 'a run holds a position in an account it does not use');
+});
+
+test('an account that cannot be read is unsafe, because the total is then only a minimum', () => {
+  for (const over of [{ readAt: ago(31) }, { readAt: undefined }]) {
+    const report = look(change('TradingAccount', 0, over));
+    assert.deepEqual([report.verdict, kinds(report), report.atLeast], ['unsafe', ['unread'], true]);
+    assert.equal(report.total.gross, 1100, 'what was last read still counts');
+  }
+  assert.equal(look().atLeast, false);
+});
+
+test('nothing is alive or read in the future: a wrong clock is not a heartbeat', () => {
+  assert.deepEqual(kinds(look(change('StrategyRun', 0, { lastBeatAt: ago(-3600) }))), ['unattended']);
+  assert.deepEqual(kinds(look(change('Host', 0, { lastBeatAt: ago(-3600) }))), ['unattended']);
+  assert.deepEqual(kinds(look(change('TradingAccount', 0, { readAt: ago(-3600) }))), ['unread']);
+  assert.equal(look(change('StrategyRun', 0, { lastBeatAt: ago(-5) })).verdict, 'safe', 'clocks differ by a few seconds');
+});
+
+test('what deserves a look but holds nothing', () => {
+  const bare = { Position: [] };
+  assert.deepEqual([look(bare).verdict, look(bare).total.gross], ['safe', 0]);
+  const silent = look({ ...bare, ...change('StrategyRun', 0, { lastBeatAt: ago(300) }) });
+  assert.deepEqual([silent.verdict, kinds(silent)], ['watch', ['idle']]);
+  const late = look(change('StrategyRun', 0, { lastBeatAt: ago(16) }));
+  assert.deepEqual([late.verdict, kinds(late), late.runs[0].status], ['watch', ['late'], 'late']);
+  assert.deepEqual(kinds(look({ ...bare, ...change('StrategyRun', 0, { state: 'stopped' }) })), [], 'a run that was stopped and holds nothing is finished');
+});
+
+test('what is not on record is never called safe', () => {
+  const nothing = look({ TradingAccount: [], StrategyRun: [], Position: [] });
+  assert.deepEqual([nothing.verdict, why(nothing)], ['unknown', [['noAccount', 'bybit'], ['noRun', 'host-a']]]);
+  assert.deepEqual(nothing.reasons[1].subjects, [{ id: 'host-a', title: 'Host A' }], 'named the way a person would');
+  const t = tables(), onlyTest = look({ TradingAccount: [{ ...t.TradingAccount[0], environment: 'test' }], StrategyRun: [], Position: [] });
+  assert.deepEqual([onlyTest.verdict, kinds(onlyTest)], ['unknown', ['noAccount', 'noRun']], 'test money says nothing about real money');
+  const another = look({ Venue: [...t.Venue, { id: 'binance', title: 'Binance', kind: 'exchange', assetClassIds: ['crypto'] }] });
+  assert.deepEqual([another.verdict, why(another)], ['watch', [['noAccount', 'binance']]], 'one exchange is known, another is not yet');
+  const bare = look({ Host: [...t.Host, { id: 'host-b', title: 'B', location: 'x', state: 'running' }, { id: 'host-c', title: 'C', location: 'x', state: 'stopped' }] });
+  assert.deepEqual([bare.verdict, why(bare)], ['watch', [['noRun', 'host-b']]], 'a machine that is on, and nobody knows what it runs');
+  const strange = look({ TradingAccount: [], StrategyRun: [], Position: [t.Position[0]] });
+  assert.equal(strange.verdict, 'unsafe', 'a position is a fact even when nothing around it is on record');
+});
+
+test('a load is whole or not made', () => {
+  const none = Object.fromEntries(names.map(name => [name, []]));
+  assert.deepEqual(problemsIn(tables(), none), []);
+  const wrong = (over, stored = none) => problemsIn(tables(over), stored).join('\n');
+  assert.match(wrong({ Orders: [] }), /Orders/);
+  assert.match(wrong(change('Position', 0, { accountId: 'nobody' })), /Position bybit-one\.bybit-btcusdt-perpetual\.long names nobody as its accountId/);
+  assert.match(wrong(change('Venue', 0, { assetClassIds: ['crypto', 'nothing'] })), /Venue bybit.*nothing/);
+  assert.match(wrong({ Strategy: [...tables().Strategy, tables().Strategy[0]] }), /Strategy breakout.*twice/);
+  assert.match(wrong(change('Position', 0, { side: 'up' })), /Position bybit-one.bybit-btcusdt-perpetual.long/);
+  assert.match(wrong(change('Position', 0, { colour: 'red' })), /^Position bybit-one\.bybit-btcusdt-perpetual\.long: .*colour/m);
+  assert.match(wrong({ TradingSystem: [{ id: 'example' }] }), /^TradingSystem example, title: .*string/m, 'one line says what is wrong, and where');
+  assert.match(wrong(change('TradingAccount', 0, { venueId: undefined })), /TradingAccount bybit-one/);
+  assert.match(wrong({ Host: [{ title: 'no id' }] }), /Host/);
+});
+
+test('a table that was not read is left alone; an empty one says nothing exists', () => {
+  const stored = tables(), none = Object.fromEntries(names.map(name => [name, []]));
+  assert.deepEqual(problemsIn({ Position: tables().Position }, stored), [], 'what the other tables hold is on record');
+  assert.match(problemsIn({ Position: tables().Position }, none).join('\n'), /accountId/);
+  assert.deepEqual(problemsIn({ Position: [] }, stored), []);
+  assert.match(problemsIn({ TradingAccount: [] }, stored).join('\n'), /Position .*bybit-one/, 'an account cannot go while something on record still names it');
+});

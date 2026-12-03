@@ -20,6 +20,8 @@ npm run -s ontology -- window binance-usdm 2026-11-01 2026-11-30
 工作台在 <http://127.0.0.1:3310/workbench/>。点“连接账户”，粘贴
 `npm run -s local -- token operator` 的输出（一小时有效），再把作用域切到 `Monday (admin)`。
 
+要另起一个互不相干的环境，在命令前加 `MONDAY_PROJECT=monday-foundry-名字 MONDAY_PORT=端口`。
+
 停止用 `npm run local -- down`，数据保留。`npm run local -- reset --yes` 先备份，再删除本环境的数据库和密钥。
 
 ## 备份
@@ -55,15 +57,28 @@ npm run -s ontology -- tried  long-liquidation-cascade-short                    
 
 术语见 [GLOSSARY.md](GLOSSARY.md)，关系图见 [docs/relations.md](docs/relations.md)，取舍见 [docs/design.md](docs/design.md)。
 
-## 三种身份
+## 交易系统怎么用
+
+交易系统是几张表：做什么、在哪些交易所、用哪些账户、持有什么、由哪台主机上的哪个策略在跑。表放在
+`.local/trading/`（不进 git），一类对象一个 JSON 文件，例如 `Venue.json`。
+
+```bash
+npm run -s ontology -- load-trading    # 让账本和这些表一模一样，并按键连好关系
+npm run -s ontology -- trading         # 总和、谁在跑、哪里不安全
+```
+
+没放的表不动，空的表表示没有。哪里写错了，就整份不装并说明原因。关系和规则见 [docs/relations.md](docs/relations.md)。
+
+## 四种身份
 
 | 身份 | 能做什么 | 标记 |
 | --- | --- | --- |
 | `operator` | 你。补登事实、记录争议、管理成员、建模 | 全部 |
 | `study-runner` | 跑研究。只能提前声明，不能补登历史 | 全部 |
 | `research-agent` | 生成候选。只读，不写 | 无 |
+| `trading-reader` | 装交易系统的表。只看得到交易系统 | 无 |
 
-在 [access/roles.json](access/roles.json) 里改，`npm run local -- up` 生效。
+研究的身份看不到交易系统，`trading-reader` 看不到研究。在 [access/roles.json](access/roles.json) 里改，`npm run local -- up` 生效。
 
 ## 隔离了什么
 

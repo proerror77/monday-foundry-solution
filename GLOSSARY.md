@@ -56,6 +56,48 @@ from one recorded Exposure.
 
 **Evidence** — A content-addressed artifact that backs a Study.
 
+## Trading
+
+**Trading System** — Everything one owner trades with.
+
+**Asset Class** — A kind of thing the Trading System trades, such as Crypto.
+
+**Venue** — An exchange or a chain where Asset Classes are traded. A Market is
+narrower: one Venue and one product line, whose data is looked at together.
+
+**Instrument** — One thing that can be traded on a Venue, such as the BTCUSDT
+perpetual.
+
+**Trading Account** — An account or a wallet that can hold Positions on a Venue.
+Real money and test money are never added together.
+
+**Position** — What a Trading Account holds of one Instrument, on one side.
+_Avoid_: exposure. Here an Exposure is a Study's look at outcomes.
+
+**Strategy** — A way of deciding what to hold.
+
+**Strategy Run** — One Strategy, run by one Host, on one Trading Account. A
+Position comes from a Strategy Run.
+
+**Host** — A machine that Strategy Runs run on.
+
+**Heartbeat** — The last instant a Strategy Run or a Host said it was alive.
+
+**Watched** — A Position whose Strategy Run is alive, on a Host that is alive. A
+paused run still watches what it holds.
+
+**Unattended** — A Position whose Strategy Run is not alive.
+
+**Unexplained** — A Position that comes from no Strategy Run on record.
+
+**Unread** — A Trading Account that could not be read lately. Any total that
+includes it is only a minimum.
+
+**Table** — The rows of one kind of object, as their owner holds them. Facts about
+the Trading System come only from tables.
+
+**Key** — A column in which one row names another. A key is what a relation is.
+
 ## Access
 
 **Marking** — A label a reader must hold to see an object. A result derived from a

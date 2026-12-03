@@ -2,7 +2,7 @@
 // role least privilege, and set who may do what. Safe to run again.
 import { readFileSync } from 'node:fs';
 import { digest } from '@mdn-foundry/engine/packages/core/identity.js';
-import { Access, businessGrants, setGrants } from '@mdn-foundry/engine/packages/runtime/access.js';
+import { Access, businessGrants, resource, setGrants } from '@mdn-foundry/engine/packages/runtime/access.js';
 import { loadInstallation } from '@mdn-foundry/engine/packages/runtime/installation.js';
 import { openInstallation } from '@mdn-foundry/engine/packages/runtime/open-installation.js';
 import { Organizations } from '@mdn-foundry/engine/packages/runtime/organizations.js';
@@ -52,13 +52,21 @@ for (const [type, markingsProperty] of Object.entries(roles.markedTypes)) {
 }
 
 const edits = new Set([...model.functions.values()].filter(fn => fn.edits).map(fn => fn.apiName));
+const groups = new Map(model.document.objectTypes.map(type => [type.apiName, type.groups ?? []]));
+const inGroups = (type, names = []) => groups.get(type).some(group => names.includes(group));
 for (const [name, role] of Object.entries(roles.principals)) {
   const allowed = role.actions === 'all' ? new Set(model.actions.keys()) : new Set(role.actions);
   for (const action of allowed) if (!model.actions.has(action)) throw new Error(`${name} names an unknown action: ${action}`);
+  for (const group of [...role.reads, ...role.submits ?? []]) if (![...groups.values()].flat().includes(group)) throw new Error(`${name} names an unknown group: ${group}`);
   const last = grant => grant.resource.split('/').at(-1);
-  await setGrants(db, ownerOf(name), businessGrants(model).filter(grant =>
-    grant.permission === 'apply_action' ? allowed.has(last(grant))
-      : grant.permission === 'execute_function' ? !edits.has(last(grant)) || allowed.has(last(grant)) : true));
+  await setGrants(db, ownerOf(name), [
+    ...businessGrants(model).filter(grant =>
+      grant.permission === 'view_objects' ? inGroups(last(grant), role.reads)
+        : grant.permission === 'apply_action' ? allowed.has(last(grant))
+        : grant.permission === 'execute_function' ? !edits.has(last(grant)) || allowed.has(last(grant)) : true),
+    ...[...model.sources.values()].filter(source => inGroups(source.objectType, role.submits))
+      .map(source => ({ resource: resource(model.document.id, 'datasource', source.apiName), permission: 'ingest_source' })),
+  ]);
   // A modeler explores the workbench and drafts definitions. Activating one needs a second identity,
   // and a role started from this image accepts only the definition it was built with.
   if (role.modeler) await manageInstallation(installation, ['grant-modeler', ownerOf(name)]);

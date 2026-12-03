@@ -1,6 +1,47 @@
 # 关系
 
-## 已收录（0.1.0）
+## 交易系统（0.2.0，从 Bybit 开始）
+
+```mermaid
+flowchart LR
+  AssetClass -->|system| TradingSystem
+  Venue -->|assetClasses| AssetClass
+  Instrument -->|venue| Venue
+  Instrument -->|assetClass| AssetClass
+  TradingAccount -->|venue| Venue
+  Position -->|account| TradingAccount
+  Position -->|instrument| Instrument
+  Position -->|run| StrategyRun
+  StrategyRun -->|strategy| Strategy
+  StrategyRun -->|host| Host
+  StrategyRun -->|account| TradingAccount
+```
+
+每条箭头都是一个键：左边那一行用一列写出右边那一行的编号。改了键，关系就跟着变；没有键，就没有关系。
+
+| 对象 | 事实源 | 写入方 | 读取方 |
+| --- | --- | --- | --- |
+| TradingSystem、AssetClass、Venue | 你 | trading-reader，装 `.local/trading` 里的表 | `trading`、工作台 |
+| Instrument | 交易所的公开品种接口 | 同上 | 同上 |
+| Strategy | Monday 仓库里的策略代码 | 同上 | 同上 |
+| Host | 云厂商；心跳来自主机自己 | 同上 | 同上 |
+| TradingAccount、Position | 交易所的账户接口 | 同上 | 同上 |
+| StrategyRun | 主机上跑着的程序 | 同上 | 同上 |
+
+`TradingSafety` 从这些表算出总和与安全。真钱和测试钱分开加。
+
+| 说法 | 意思 | 结论 |
+| --- | --- | --- |
+| unexplained | 部位说不出来自哪个运行 | 不安全 |
+| unattended | 部位的运行没心跳、停了，或主机断线 | 不安全 |
+| misplaced | 只准模拟的运行有真仓，或部位不在它该用的账户里 | 不安全 |
+| unread | 账户最近读不到，总和只能算“至少” | 不安全 |
+| idle、late | 运行没在跑但没有部位；心跳迟到 | 要留意 |
+| noAccount、noRun | 交易所没登记真钱账户；主机开着但不知道在跑什么 | 要留意 |
+
+一个真钱账户都没登记时，结论是“不知道”，不会是“安全”。15 秒算迟到、60 秒算没心跳、30 秒没读到算读不到，都是暂定值。
+
+## 研究（0.1.0）
 
 ```mermaid
 flowchart LR
@@ -51,6 +92,8 @@ stateDiagram-v2
 | --- | --- | --- | --- |
 | 研究账本 | Campaign、Candidate、EvaluationRecord、PromotionRecord、ApprovalGrant、DeploymentEnvelope | Monday 的 DuckDB 账本 | Rust 侧导出 Parquet，只读投影 |
 | 采集 | CollectionStream、RawSegment、DataCompletenessReport | OSS 归档和完整性检查的输出 | 推送通道，以及一个读它的告警 |
-| 主机与发布 | CloudHost、ServiceUnit、ReleaseUnit、GateVerdict、RolloutTransition | 云厂商与每次 cutover 的回执 | 采集监控现在暂停，恢复后再接 |
-| 交易所 | InstrumentSpec、FeeSchedule | 交易所接口 | 必须带生效时间，否则会用今天的费率算过去 |
-| 运行时 | RuntimeInstance、TradingAccount、PositionState、SentinelAlert、AttributionEvent | hft-live 的本地签名日志 | 运行时还没有上线 |
+| 发布 | ServiceUnit、ReleaseUnit、GateVerdict、RolloutTransition | 每次 cutover 的回执 | 采集监控现在暂停，恢复后再接 |
+| 市场 | Market 属于哪个 Venue | 这里 | 研究和交易第一次要一起问的时候 |
+| 交易所 | 品种的精度和费率 | 交易所接口 | 必须带生效时间，否则会用今天的费率算过去 |
+| 交易系统 | 出入金、订单、成交、密钥、限额、告警、策略版本 | 交易所账户接口、主机、你 | 先让 Bybit 的账户、运行和部位读得到 |
+| 运行时 | SentinelAlert、AttributionEvent | hft-live 的本地签名日志 | 运行时还没有上线 |
