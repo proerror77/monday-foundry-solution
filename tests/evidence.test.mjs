@@ -54,6 +54,20 @@ test('committed reports have exactly the recorded bytes', { skip: !existsSync(`$
   assert.ok(checked >= 2);
 });
 
+test('a look dated before its study merged is shown by a merged report', { skip: !existsSync(`${monday}/.git`) && 'the Monday repository is not here' }, () => {
+  let checked = 0;
+  for (const study of evidence.studies) for (const look of study.exposures.filter(e => e.exposedSince)) {
+    const item = study.evidence.find(e => e.id === look.shownBy.report);
+    const [path, commit] = item.location.split('@');
+    const text = execFileSync('git', ['-C', monday, 'show', `${commit}:${path}`], { encoding: 'utf8', maxBuffer: 1 << 26 });
+    const row = text.split('\n').find(line => line.includes(`\`${look.shownBy.commit}\``) && line.includes(look.exposedSince.slice(0, 16).replace('T', ' ')));
+    assert.ok(row, `${look.id}: no row names ${look.shownBy.commit} at ${look.exposedSince}`);
+    assert.ok(Date.parse(look.exposedSince) < Date.parse(study.exposedSince), look.id);
+    checked += 1;
+  }
+  assert.equal(checked, 2);
+});
+
 test('the figures are quoted from the committed reports', { skip: !existsSync(`${monday}/.git`) && 'the Monday repository is not here' }, () => {
   const report = item => { const [path, commit] = item.location.split('@'); return execFileSync('git', ['-C', monday, 'show', `${commit}:${path}`], { encoding: 'utf8', maxBuffer: 1 << 26 }); };
   for (const study of evidence.studies) {

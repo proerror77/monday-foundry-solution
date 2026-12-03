@@ -59,7 +59,7 @@ export async function importStudies(client, record = evidence) {
       await relate('LinkStudyEvidence', { study, evidence: ref('Evidence', item.id) }, [study, 'evidence', ref('Evidence', item.id)]);
     }
     for (const id of s.buildsOn) await relate('LinkStudyBuildsOn', { study, earlier: ref('Study', id) }, [study, 'buildsOn', ref('Study', id)]);
-    for (const look of s.exposures) await create('ImportExposure', 'Exposure', { exposedSince: s.exposedSince, basis: s.basis, ...look, study, market });
+    for (const { shownBy, ...look } of s.exposures) await create('ImportExposure', 'Exposure', { exposedSince: s.exposedSince, basis: s.basis, ...look, study, market });
     for (const { contradictedBy, ...claim } of s.disputedClaims ?? []) await create('RecordDisputedClaim', 'HoldoutClaim', { ...claim, study, market, exposure: ref('Exposure', contradictedBy) });
     for (const { exposure, hypothesis, costModel, ...finding } of s.findings)
       await create('RecordFinding', 'Finding', { ...finding, exposure: ref('Exposure', exposure), hypothesis: ref('Hypothesis', hypothesis), costModel: ref('CostModel', costModel) });

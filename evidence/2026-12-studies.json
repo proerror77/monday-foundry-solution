@@ -20,11 +20,13 @@
       "datasets": [{ "id": "cc7213f64c9271e6d4a2a04882e61a65df30eea7368552bd653c86fa35d47598", "title": "Binance Vision OI corpus, 2 months", "universe": "40 USDT-margined altcoin perpetuals paired with Binance Spot, ranked by 24h USD-M quote volume on 2026-09-30", "firstDay": "2026-09-23", "lastDay": "2026-11-30" }],
       "evidence": [
         { "id": "2f48f7bb7247ac527bb80542314375b23566427e2c68f2ce697741db96b32c41", "title": "Report as merged", "kind": "report", "location": "docs/reports/2026-12-02-binance-vision-oi-altcoin-fast-trend-study.md@aa9e73b51c0b06cede0be718a6b5cf33b1eb50e4", "committed": true },
+        { "id": "2504ad4c8192f49b90d9a32a9c80749a86d1b18b1bd21dd5dad942709baed16d", "title": "Report with its correction", "kind": "report", "location": "docs/reports/2026-12-02-oi-volatility-sequence-ml-study.md@8ca3e37dd418304f0725a1ce16b374c7c9726a3b", "committed": true },
         { "id": "889ea2f69aa3dc56289a0091bfc5fdfb29a28625db62e8a16c3fffc0b39ed8ae", "title": "evaluation_report.json", "kind": "verification", "location": ".cache/binance-vision-oi-study/evaluation_report.json", "committed": false },
         { "id": "9455a5d2562bf65216ab900b525259ca362bfdf643ea15afad0181ec1be92dd2", "title": "refinement_report.json", "kind": "verification", "location": ".cache/binance-vision-oi-study/refinement_report.json", "committed": false }
       ],
       "exposures": [
         { "id": "oi-fast-trend-oct", "title": "October development", "role": "development", "firstDay": "2026-10-01", "lastDay": "2026-10-31" },
+        { "id": "oi-fast-trend-nov-first", "title": "November out of sample, first published", "role": "out_of_sample", "firstDay": "2026-11-01", "lastDay": "2026-11-30", "exposedSince": "2026-12-02T00:28:16Z", "shownBy": { "report": "2504ad4c8192f49b90d9a32a9c80749a86d1b18b1bd21dd5dad942709baed16d", "commit": "d72d44f23" } },
         { "id": "oi-fast-trend-nov", "title": "November out of sample", "role": "out_of_sample", "firstDay": "2026-11-01", "lastDay": "2026-11-30" }
       ],
       "findings": [
@@ -42,12 +44,14 @@
       "datasets": [{ "id": "bbf9d05635f72f973abcda1dad6aa0e8e55f8c1053d731dcf358ffb075f921a1", "title": "Binance Vision OI corpus, 4 months", "universe": "40 paired USD-M and Spot USDT altcoins selected on pre-evaluation day 2026-07-31", "firstDay": "2026-07-23", "lastDay": "2026-11-30" }],
       "evidence": [
         { "id": "85cd1ed07cba889455efbbb4ba737085687e2a4ffa1272b2ea8ced0999811d38", "title": "Report as merged", "kind": "report", "location": "docs/reports/2026-12-02-oi-volatility-sequence-ml-study.md@bce73b259c5e9eaee78865ac1d09fc354768f3cf", "committed": true },
+        { "id": "2504ad4c8192f49b90d9a32a9c80749a86d1b18b1bd21dd5dad942709baed16d", "title": "Report with its correction", "kind": "report", "location": "docs/reports/2026-12-02-oi-volatility-sequence-ml-study.md@8ca3e37dd418304f0725a1ce16b374c7c9726a3b", "committed": true },
         { "id": "5d7c0f6e003125a448af0ae4b621893785399f7e26d28b5e15dabcd6b8281ec5", "title": "sealed_verification_report.json", "kind": "verification", "location": "gs://monday-oi-research-2026/oi-vol-study-pit-v2/", "committed": false },
         { "id": "e8d5de6546a50a9644e348b2f09ba03f0d1831553ed6766c11f9338ef53615e9", "title": "frozen_seq_bundle_v1.json.gz", "kind": "model_bundle", "location": "gs://monday-oi-research-2026/oi-vol-study-pit-v2/", "committed": false }
       ],
       "exposures": [
         { "id": "oi-vol-sequence-dev", "title": "August development", "role": "development", "firstDay": "2026-08-01", "lastDay": "2026-08-31" },
         { "id": "oi-vol-sequence-wf", "title": "September and October walk-forward", "role": "walk_forward_oos", "firstDay": "2026-09-01", "lastDay": "2026-10-31" },
+        { "id": "oi-vol-sequence-nov-first", "title": "November scored for the first time", "role": "holdout_scored", "firstDay": "2026-11-01", "lastDay": "2026-11-30", "exposedSince": "2026-12-02T08:12:51Z", "shownBy": { "report": "2504ad4c8192f49b90d9a32a9c80749a86d1b18b1bd21dd5dad942709baed16d", "commit": "2260a4b88" } },
         { "id": "oi-vol-sequence-nov", "title": "November scored as a holdout", "role": "holdout_scored", "firstDay": "2026-11-01", "lastDay": "2026-11-30" }
       ],
       "disputedClaims": [
