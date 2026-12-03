@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
-import { KEYS, TABLES } from '../src/implementation.mjs';
+import { ended, KEYS, TABLES } from '../src/implementation.mjs';
 import { document } from '../src/ontology.mjs';
 
 export { TABLES };
@@ -40,21 +40,20 @@ export function missingIn(tables, stored) {
   const after = type => tables[type] ?? stored[type] ?? [];
   return KEYS.filter(({ type }) => TABLES.includes(type)).flatMap(({ type, key, to }) => {
     const there = new Set(after(to).map(row => row.id));
-    return after(type).flatMap(row => [row[key] ?? []].flat().filter(id => !there.has(id)).map(id => `${type} ${row.id} names ${id} as its ${key}`));
+    return after(type).filter(row => !ended(type, row)).flatMap(row => [row[key] ?? []].flat().filter(id => !there.has(id)).map(id => `${type} ${row.id} names ${id} as its ${key}`));
   });
 }
 
-async function onRecord(client) {
-  const rows = async type => {
-    const found = [];
-    for (let cursor; ;) {
-      const page = await client.query({ type, limit: 100, cursor });
-      found.push(...page.items.map(item => item.properties));
-      if (!(cursor = page.cursor)) return found;
-    }
-  };
-  return Object.fromEntries(await Promise.all(TABLES.map(async type => [type, await rows(type)])));
+async function rowsOf(client, type) {
+  const found = [];
+  for (let cursor; ;) {
+    const page = await client.query({ type, limit: 100, cursor });
+    found.push(...page.items.map(item => item.properties));
+    if (!(cursor = page.cursor)) return found;
+  }
 }
+
+const onRecord = async client => Object.fromEntries(await Promise.all(TABLES.map(async type => [type, await rowsOf(client, type)])));
 
 async function submit(client, input) {
   const { id } = await client.service('submit_index', input);
@@ -70,15 +69,19 @@ async function submit(client, input) {
 export async function load(client, tables, { observedAt = new Date().toISOString(), batch = 500 } = {}) {
   const problems = problemsIn(tables), read = TABLES.filter(type => tables[type]), counts = {};
   if (problems.length) throw new Error(`Nothing was loaded:\n- ${problems.join('\n- ')}`);
-  const stored = await onRecord(client), systemId = [...tables.TradingSystem ?? [], ...stored.TradingSystem][0]?.id;
+  const systemId = [...tables.TradingSystem ?? [], ...await rowsOf(client, 'TradingSystem')][0]?.id;
   if (!systemId) throw new Error('Nothing was loaded:\n- no TradingSystem is on record, or among these tables');
-  const claim = { systemId, tables: read, readAt: observedAt }, attempt = randomUUID();
+  const claim = { systemId, tables: Object.fromEntries(read.map(type => [type, tables[type].length])), readAt: observedAt }, attempt = randomUUID();
   await client.apply('OpenLoad', claim);
+  const stored = await onRecord(client);
   for (const type of read) {
     const ids = new Set(tables[type].map(row => row.id)), gone = stored[type].map(row => row.id).filter(id => !ids.has(id));
     const parts = [...chunks(tables[type].map(plain), batch).map(rows => ({ rows })), ...chunks(gone, batch).map(deleted => ({ rows: [], deleted }))];
-    for (const [n, part] of parts.entries())
+    for (const [n, part] of parts.entries()) {
+      const { claimedAt } = (await client.object('TableReading', type)).properties;
+      if (Date.parse(claimedAt) !== Date.parse(observedAt)) throw new Error(`A later load has claimed ${type}, so this one stopped`);
       await submit(client, { source: `${type}Table`, stream: attempt, offset: n + 1, mode: 'batch', observedAt, ...part });
+    }
     counts[type] = { rows: ids.size, gone: gone.length };
   }
   const after = await onRecord(client);
@@ -92,7 +95,7 @@ export async function load(client, tables, { observedAt = new Date().toISOString
 
 const money = value => `$${Math.round(value).toLocaleString('en-US')}`;
 const STATUS = { running: '在跑', paused: '暂停中', late: '心跳迟到', silent: '没有心跳', hostDown: '主机断线', stopped: '已停止' };
-const REASON = { unexplained: '没有运行认领的部位', unattended: '没人看管的部位', misplaced: '放错地方的部位', unread: '读不到的账户', idle: '没在跑的运行', late: '心跳迟到', noAccount: '没登记账户的交易所或链', noRun: '开着、但不知道在跑什么的主机', unseen: '不知道是死是活的主机', dangling: '指到没登记的东西', oldTable: '太久没读的表' };
+const REASON = { unexplained: '没有运行认领的部位', unattended: '没人看管的部位', misplaced: '放错地方的部位', unread: '读不到的账户', idle: '没在跑的运行', late: '心跳迟到', noAccount: '没登记账户的交易所或链', noRun: '开着、但不知道在跑什么的主机', unseen: '不知道是死是活的主机', dangling: '指到没登记的东西', oldTable: '太久没读的表', changed: '和最后一次读到的对不上的表' };
 const VERDICT = { safe: '安全', watch: '要留意', unsafe: '不安全', unknown: '不知道：还没有登记真钱账户' };
 
 /** The report, in words. */

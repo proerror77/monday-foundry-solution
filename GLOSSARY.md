@@ -103,7 +103,7 @@ the Trading System come only from tables.
 
 **Table Reading** — When one Table was last read. A load claims the Table first, so
 a delayed load is refused before it changes anything. The Table counts as read when
-that load is closed.
+that load is closed, and from then on has as many rows as that load had.
 
 ## Access
 

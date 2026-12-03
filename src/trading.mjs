@@ -3,7 +3,7 @@
 import { criterion, instant, linkType, objectType, oneOf, parameters, predicate, property, ref, slug, text } from './define.mjs';
 import { KEYS, TABLES } from './implementation.mjs';
 
-const usd = { type: 'number' }, size = { type: 'number', minimum: 0 };
+const usd = { type: 'number' }, size = { type: 'number', minimum: 0 }, rows = { type: 'integer', minimum: 0 };
 const positionId = { type: 'string', pattern: '^[a-z0-9][a-z0-9-]{0,79}\\.[a-z0-9][a-z0-9-]{0,79}\\.(long|short)$' };
 
 const objectTypes = [
@@ -44,9 +44,9 @@ const objectTypes = [
   }, positionId),
 ];
 // When each table was last read. A load claims the table first, so a delayed one is refused before it changes
-// anything. The table counts as read when that load is closed.
+// anything. The table counts as read when that load is closed, and from then on has as many rows as it had.
 const tableReading = objectType('TableReading', 'Table Reading', 'When one table of the Trading System was last read', {
-  systemId: property('Trading System', slug), claimedAt: property('The latest load is of this instant', instant),
+  systemId: property('Trading System', slug), claimedAt: property('The latest load is of this instant', instant), rows: property('How many rows the latest load has', rows),
   readAt: property('Last read at', instant, false),
 }, oneOf(...TABLES));
 
@@ -70,7 +70,11 @@ const shape = properties => ({ type: 'object', additionalProperties: false, requ
 const list = items => ({ type: 'array', items });
 const word = { type: 'string' }, count = { type: 'integer' };
 const sums = { long: usd, short: usd, gross: usd, net: usd, positions: count };
-const opening = { systemId: slug, tables: { type: 'array', items: oneOf(...TABLES), minItems: 1, uniqueItems: true }, readAt: instant };
+const opening = {
+  systemId: slug,
+  tables: { type: 'object', additionalProperties: false, minProperties: 1, properties: Object.fromEntries(TABLES.map(type => [type, rows])) },
+  readAt: instant,
+};
 const functionTypes = [
   { apiName: 'ReadTradingTables', description: 'Where the tables come from. They are submitted by their reader, not pulled', parameters: parameters({}), returns: { type: 'object' } },
   {
@@ -79,12 +83,13 @@ const functionTypes = [
       at: word, verdict: oneOf('safe', 'watch', 'unsafe', 'unknown'), atLeast: { type: 'boolean' }, equityUsd: usd, total: shape(sums), test: shape(sums),
       venues: list(shape({ id: word, title: word, ...sums })), coins: list(shape({ id: word, ...sums })),
       runs: list(shape({ id: word, title: word, status: oneOf('running', 'paused', 'late', 'silent', 'hostDown', 'stopped'), silentSeconds: { type: ['integer', 'null'] }, positions: count, gross: usd })),
-      reasons: list(shape({ kind: oneOf('unexplained', 'unattended', 'misplaced', 'unread', 'idle', 'late', 'noAccount', 'noRun', 'unseen', 'dangling', 'oldTable'), subjects: list(shape({ id: word, title: word })) })),
+      reasons: list(shape({ kind: oneOf('unexplained', 'unattended', 'misplaced', 'unread', 'idle', 'late', 'noAccount', 'noRun', 'unseen', 'dangling', 'oldTable', 'changed'), subjects: list(shape({ id: word, title: word })) })),
     }),
   },
   predicate('LoadIsLater', 'No later load of these tables is on record, and this one is not from the future', { tables: opening.tables, readAt: instant }),
   { apiName: 'OpenLoad', description: 'Claim that these tables, as they were at one instant, are about to be loaded', parameters: parameters(opening), returns: ref, edits: true },
   predicate('LoadIsOpen', 'These tables are claimed by the load of this instant, and by no later one', { tables: opening.tables, readAt: instant }),
+  predicate('LoadIsWhole', 'As many rows of each table are on record as the load has', { tables: opening.tables }),
   { apiName: 'CloseLoad', description: 'Make every relation what its keys say, and count these tables as read', parameters: parameters(opening), returns: ref, edits: true },
 ];
 const actionTypes = [{
@@ -92,7 +97,10 @@ const actionTypes = [{
   submissionCriteria: [criterion('LoadIsLater', ['tables', 'readAt'], 'A later load of one of these tables is on record, or this one is from the future')], function: 'OpenLoad',
 }, {
   apiName: 'CloseLoad', description: 'Make every relation what its keys say, and count these tables as read', parameters: parameters(opening), objectParameters: {},
-  submissionCriteria: [criterion('LoadIsOpen', ['tables', 'readAt'], 'A later load has claimed one of these tables, or nobody has')], function: 'CloseLoad',
+  submissionCriteria: [
+    criterion('LoadIsOpen', ['tables', 'readAt'], 'A later load has claimed one of these tables, or nobody has'),
+    criterion('LoadIsWhole', ['tables'], 'One of these tables does not have as many rows on record as the load has'),
+  ], function: 'CloseLoad',
 }];
 
 export const trading = { objectTypes: [...objectTypes, tableReading], linkTypes, dataSources, functionTypes, actionTypes };

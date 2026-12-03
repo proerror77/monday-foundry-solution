@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "Monday",
   "version": "0.2.0",
-  "digest": "b8d2c051c99f0545675010e3228f2d7d3a477726ed88f845dd6600584de24423",
+  "digest": "4f56b09dfa4d993ac85cc7e0b3673622704500177073036af06845f769992be2",
   "document": {
     "id": "Monday",
     "version": "0.2.0",
@@ -705,6 +705,14 @@
             "schema": {
               "type": "string",
               "format": "date-time"
+            },
+            "required": true
+          },
+          "rows": {
+            "description": "How many rows the latest load has",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
             },
             "required": true
           },
@@ -3688,7 +3696,8 @@
                       "noRun",
                       "unseen",
                       "dangling",
-                      "oldTable"
+                      "oldTable",
+                      "changed"
                     ]
                   },
                   "subjects": {
@@ -3728,23 +3737,47 @@
           ],
           "properties": {
             "tables": {
-              "type": "array",
-              "items": {
-                "type": "string",
-                "enum": [
-                  "TradingSystem",
-                  "AssetClass",
-                  "Venue",
-                  "Instrument",
-                  "TradingAccount",
-                  "Strategy",
-                  "Host",
-                  "StrategyRun",
-                  "Position"
-                ]
-              },
-              "minItems": 1,
-              "uniqueItems": true
+              "type": "object",
+              "additionalProperties": false,
+              "minProperties": 1,
+              "properties": {
+                "TradingSystem": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "AssetClass": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Venue": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Instrument": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "TradingAccount": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Strategy": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Host": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "StrategyRun": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Position": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
             },
             "readAt": {
               "type": "string",
@@ -3773,23 +3806,47 @@
               "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
             },
             "tables": {
-              "type": "array",
-              "items": {
-                "type": "string",
-                "enum": [
-                  "TradingSystem",
-                  "AssetClass",
-                  "Venue",
-                  "Instrument",
-                  "TradingAccount",
-                  "Strategy",
-                  "Host",
-                  "StrategyRun",
-                  "Position"
-                ]
-              },
-              "minItems": 1,
-              "uniqueItems": true
+              "type": "object",
+              "additionalProperties": false,
+              "minProperties": 1,
+              "properties": {
+                "TradingSystem": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "AssetClass": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Venue": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Instrument": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "TradingAccount": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Strategy": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Host": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "StrategyRun": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Position": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
             },
             "readAt": {
               "type": "string",
@@ -3828,27 +3885,110 @@
           ],
           "properties": {
             "tables": {
-              "type": "array",
-              "items": {
-                "type": "string",
-                "enum": [
-                  "TradingSystem",
-                  "AssetClass",
-                  "Venue",
-                  "Instrument",
-                  "TradingAccount",
-                  "Strategy",
-                  "Host",
-                  "StrategyRun",
-                  "Position"
-                ]
-              },
-              "minItems": 1,
-              "uniqueItems": true
+              "type": "object",
+              "additionalProperties": false,
+              "minProperties": 1,
+              "properties": {
+                "TradingSystem": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "AssetClass": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Venue": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Instrument": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "TradingAccount": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Strategy": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Host": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "StrategyRun": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Position": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
             },
             "readAt": {
               "type": "string",
               "format": "date-time"
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        }
+      },
+      {
+        "apiName": "LoadIsWhole",
+        "description": "As many rows of each table are on record as the load has",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tables"
+          ],
+          "properties": {
+            "tables": {
+              "type": "object",
+              "additionalProperties": false,
+              "minProperties": 1,
+              "properties": {
+                "TradingSystem": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "AssetClass": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Venue": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Instrument": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "TradingAccount": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Strategy": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Host": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "StrategyRun": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Position": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
             }
           }
         },
@@ -3873,23 +4013,47 @@
               "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
             },
             "tables": {
-              "type": "array",
-              "items": {
-                "type": "string",
-                "enum": [
-                  "TradingSystem",
-                  "AssetClass",
-                  "Venue",
-                  "Instrument",
-                  "TradingAccount",
-                  "Strategy",
-                  "Host",
-                  "StrategyRun",
-                  "Position"
-                ]
-              },
-              "minItems": 1,
-              "uniqueItems": true
+              "type": "object",
+              "additionalProperties": false,
+              "minProperties": 1,
+              "properties": {
+                "TradingSystem": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "AssetClass": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Venue": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Instrument": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "TradingAccount": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Strategy": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Host": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "StrategyRun": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Position": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
             },
             "readAt": {
               "type": "string",
@@ -5742,23 +5906,47 @@
               "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
             },
             "tables": {
-              "type": "array",
-              "items": {
-                "type": "string",
-                "enum": [
-                  "TradingSystem",
-                  "AssetClass",
-                  "Venue",
-                  "Instrument",
-                  "TradingAccount",
-                  "Strategy",
-                  "Host",
-                  "StrategyRun",
-                  "Position"
-                ]
-              },
-              "minItems": 1,
-              "uniqueItems": true
+              "type": "object",
+              "additionalProperties": false,
+              "minProperties": 1,
+              "properties": {
+                "TradingSystem": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "AssetClass": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Venue": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Instrument": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "TradingAccount": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Strategy": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Host": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "StrategyRun": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Position": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
             },
             "readAt": {
               "type": "string",
@@ -5800,23 +5988,47 @@
               "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
             },
             "tables": {
-              "type": "array",
-              "items": {
-                "type": "string",
-                "enum": [
-                  "TradingSystem",
-                  "AssetClass",
-                  "Venue",
-                  "Instrument",
-                  "TradingAccount",
-                  "Strategy",
-                  "Host",
-                  "StrategyRun",
-                  "Position"
-                ]
-              },
-              "minItems": 1,
-              "uniqueItems": true
+              "type": "object",
+              "additionalProperties": false,
+              "minProperties": 1,
+              "properties": {
+                "TradingSystem": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "AssetClass": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Venue": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Instrument": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "TradingAccount": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Strategy": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Host": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "StrategyRun": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "Position": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
             },
             "readAt": {
               "type": "string",
@@ -5837,6 +6049,15 @@
               }
             },
             "message": "A later load has claimed one of these tables, or nobody has"
+          },
+          {
+            "function": "LoadIsWhole",
+            "arguments": {
+              "tables": {
+                "parameter": "tables"
+              }
+            },
+            "message": "One of these tables does not have as many rows on record as the load has"
           }
         ],
         "function": "CloseLoad"

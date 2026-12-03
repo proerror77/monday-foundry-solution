@@ -325,7 +325,7 @@ test('a delayed load cannot bring back what a later one no longer has, not even 
 test('a load that was interrupted is not a reading, and can be finished', async () => {
   const held = { TradingAccount: [account(T(11.4))], Position: ['btc', 'eth', 'sol'].map(coin => position(coin, 'long', 'carry-on-one')) };
   await load(reader, held, { observedAt: T(11.4) });
-  const claim = { systemId: 'example', tables: ['TradingAccount', 'Position'], readAt: T(11.6) }, empty = { TradingAccount: [account(T(11.6))], Position: [] };
+  const claim = { systemId: 'example', tables: { TradingAccount: 1, Position: 0 }, readAt: T(11.6) }, empty = { TradingAccount: [account(T(11.6))], Position: [] };
   let taken = 0;
   const failing = { ...reader, service: (name, input) => { if (input.deleted?.length && (taken += 1) === 2) throw new Error('the connection broke'); return reader.service(name, input); } };
   await assert.rejects(load(failing, empty, { observedAt: T(11.6), batch: 1 }), /connection broke/);
@@ -338,6 +338,25 @@ test('a load that was interrupted is not a reading, and can be finished', async 
 
   await reader.apply('OpenLoad', { ...claim, readAt: T(11.8) });
   await assert.rejects(reader.apply('CloseLoad', claim), refused(409, /later load/), 'overtaken, so it cannot call itself read');
+});
+
+test('a load that is overtaken stops, and what it left behind is said until the next load', async () => {
+  const held = (at, coins) => ({ TradingAccount: [account(at)], Position: coins.map(coin => position(coin, 'long', 'carry-on-one')) });
+  const positions = async () => (await operator.query({ type: 'Position' })).items.map(p => p.ref.id);
+  const changed = async at => (await operator.call('TradingSafety', { at })).reasons.find(r => r.kind === 'changed')?.subjects.map(s => s.id);
+  let overtaken = false;
+  const slow = { ...reader, service: async (name, input) => {
+    if (input.source === 'PositionTable' && !overtaken) { overtaken = true; await load(reader, held(T(11.94), []), { observedAt: T(11.94) }); }
+    return reader.service(name, input);
+  } };
+  await assert.rejects(load(slow, held(T(11.92), ['btc', 'eth']), { observedAt: T(11.92), batch: 1 }), /later load/);
+  assert.deepEqual(await positions(), [position('btc', 'long').id], 'the one that was on its way arrived; the next was never sent');
+  assert.deepEqual(await changed(T(11.94)), ['Position']);
+  assert.equal((await operator.call('TradingSafety', { at: T(11.94) })).verdict, 'unsafe');
+  await assert.rejects(reader.apply('CloseLoad', { systemId: 'example', tables: { TradingAccount: 1, Position: 0 }, readAt: T(11.94) }), refused(409, /as many rows/), 'it cannot be called read again');
+
+  await load(reader, held(T(11.96), []), { observedAt: T(11.96) });
+  assert.deepEqual([await positions(), await changed(T(11.96))], [[], undefined], 'the next load puts it right');
 });
 
 test('a table that was not read stays as it is', async () => {
@@ -385,7 +404,7 @@ test('only the trading reader and you can see the trading system, and the reader
     for (const type of scene) assert.deepEqual(await ways(client, type), [0, 0, 0, 0], `${name} ${type}`);
     await assert.rejects(client.linked(on('TradingAccount', 'bybit-one'), 'positions', 'Position'), refused(403), name);
     for (const service of ['explore_graph', 'edit_history']) await assert.rejects(client.service(service, { object: on('TradingAccount', 'bybit-one'), ...(service === 'explore_graph' ? { depth: 1 } : {}) }), refused(403), `${name} ${service}`);
-    for (const action of ['OpenLoad', 'CloseLoad']) await assert.rejects(client.apply(action, { systemId: 'example', tables: ['Position'], readAt: T(40) }), refused(403), `${name} ${action}`);
+    for (const action of ['OpenLoad', 'CloseLoad']) await assert.rejects(client.apply(action, { systemId: 'example', tables: { Position: 0 }, readAt: T(40) }), refused(403), `${name} ${action}`);
     await assert.rejects(client.service('submit_index', row), refused(403), name);
     const report = await client.call('TradingSafety', {}).catch(error => { assert.equal(error.status, 403); return { total: { positions: 0 }, equityUsd: 0, runs: [] }; });
     assert.deepEqual([report.total.positions, report.equityUsd, report.runs], [0, 0, []], `${name} learns nothing from the report`);

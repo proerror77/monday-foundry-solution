@@ -247,7 +247,7 @@ async function every(objects, type) {
   return found;
 }
 
-const readingsOf = (objects, tables) => objects.readBatch(tables.map(id => ({ type: 'TableReading', id })));
+const readingsOf = (objects, tables) => objects.readBatch(Object.keys(tables).map(id => ({ type: 'TableReading', id })));
 
 async function LoadIsLater({ tables, readAt }, { objects }) {
   const at = Date.parse(readAt), known = await readingsOf(objects, tables);
@@ -256,24 +256,29 @@ async function LoadIsLater({ tables, readAt }, { objects }) {
 
 async function LoadIsOpen({ tables, readAt }, { objects }) {
   const known = await readingsOf(objects, tables);
-  return known.length === tables.length && known.every(({ properties }) => Date.parse(properties.claimedAt) === Date.parse(readAt));
+  return known.length === Object.keys(tables).length && known.every(({ properties }) => Date.parse(properties.claimedAt) === Date.parse(readAt));
 }
 
-const OpenLoad = ({ systemId, tables, readAt }, context) => context.edit({ type: 'TableReading', id: tables[0] }, async graph => {
+async function LoadIsWhole({ tables }, { objects }) {
+  const whole = await Promise.all(Object.entries(tables).map(async ([type, rows]) => (await every(objects, type)).length === rows));
+  return whole.every(Boolean);
+}
+
+const OpenLoad = ({ systemId, tables, readAt }, context) => context.edit({ type: 'TableReading', id: Object.keys(tables)[0] }, async graph => {
   const known = new Map((await readingsOf(graph, tables)).map(object => [object.ref.id, object]));
-  for (const id of tables) {
-    const ref = { type: 'TableReading', id }, before = known.get(id);
-    if (!before) await graph.create(ref, { id, title: id, systemId, claimedAt: readAt });
-    else if (before.properties.claimedAt !== readAt || before.properties.systemId !== systemId) await graph.edit(ref, before.revision, { systemId, claimedAt: readAt });
+  for (const [id, rows] of Object.entries(tables)) {
+    const ref = { type: 'TableReading', id }, before = known.get(id), claim = { systemId, claimedAt: readAt, rows };
+    if (!before) await graph.create(ref, { id, title: id, ...claim });
+    else if (Object.entries(claim).some(([name, value]) => before.properties[name] !== value)) await graph.edit(ref, before.revision, claim);
   }
 });
 
 // Relations say what exists now. A run that was stopped keeps its record and leaves them.
-const ended = (type, properties) => type === 'StrategyRun' && properties.state === 'stopped';
+export const ended = (type, properties) => type === 'StrategyRun' && properties.state === 'stopped';
 
-const CloseLoad = ({ tables, readAt }, context) => context.edit({ type: 'TableReading', id: tables[0] }, async graph => {
+const CloseLoad = ({ tables }, context) => context.edit({ type: 'TableReading', id: Object.keys(tables)[0] }, async graph => {
   await relateByKeys(graph);
-  for (const { ref, revision, properties } of await readingsOf(graph, tables)) if (properties.readAt !== readAt) await graph.edit(ref, revision, { readAt });
+  for (const { ref, revision, properties: { claimedAt, readAt } } of await readingsOf(graph, tables)) if (readAt !== claimedAt) await graph.edit(ref, revision, { readAt: claimedAt });
 });
 
 async function relateByKeys(graph) {
@@ -294,10 +299,10 @@ async function relateByKeys(graph) {
 // Provisional, in seconds: when a heartbeat is late, when it is lost, and when an account or a table counts as unread.
 const LATE = 15, LOST = 60, UNREAD = 30;
 /** The tables that change by the second, and the reasons that make a system unsafe rather than worth a look. */
-const LIVE = ['TradingAccount', 'Host', 'StrategyRun', 'Position'], UNSAFE = ['unexplained', 'unattended', 'misplaced', 'unread', 'oldTable'];
+const LIVE = ['TradingAccount', 'Host', 'StrategyRun', 'Position'], UNSAFE = ['unexplained', 'unattended', 'misplaced', 'unread', 'oldTable', 'changed'];
 
-/** The whole system at one instant, from what is on record alone: the rows of each type. */
-export function safety(rows, at) {
+/** The whole system at one instant, from what is on record alone: the rows of each type, and the readings before they were read. */
+export function safety(rows, at, before = rows.TableReading) {
   const { Venue: venues, Instrument: instruments, TradingAccount: accounts, Host: hosts, StrategyRun: runs, Position: positions, TableReading: readings } = rows;
   const by = list => new Map(list.map(item => [item.id, item]));
   const account = by(accounts), host = by(hosts), run = by(runs), instrument = by(instruments);
@@ -326,17 +331,21 @@ export function safety(rows, at) {
   const oldTable = LIVE.filter(type => known && old(read.get(type)?.readAt)).map(id => ({ id, title: id }));
   const ids = new Map(SCENE.map(type => [type, new Set(rows[type].map(row => row.id))]));
   const dangling = KEYS.filter(k => !['AccountPositions', 'RunPositions'].includes(k.link))
-    .flatMap(k => rows[k.type].filter(row => keysOf(row, k.key).some(id => !ids.get(k.to).has(id))));
+    .flatMap(k => rows[k.type].filter(row => !ended(k.type, row) && keysOf(row, k.key).some(id => !ids.get(k.to).has(id))));
+  // A table stays what its last load left, unless something else wrote it. While a load is on its way, nothing is settled.
+  const was = by(before), settled = r => r.readAt === r.claimedAt && was.get(r.id)?.readAt === r.readAt;
+  const current = runs.filter(r => !ended('StrategyRun', r));
   const reasons = Object.entries({
     unexplained: real.filter(p => !placed(p)),
     unattended: claimed.filter(p => !watching.has(p.runId)),
     misplaced: claimed.filter(p => run.get(p.runId).mode !== 'live' || run.get(p.runId).accountId !== p.accountId),
     unread, oldTable,
-    idle: runs.filter(r => r.state !== 'stopped' && !watching.has(r.id) && !positions.some(p => p.runId === r.id)),
+    changed: readings.filter(r => settled(r) && rows[r.id].length !== r.rows),
+    idle: current.filter(r => !watching.has(r.id) && !positions.some(p => p.runId === r.id)),
     late: runs.filter(r => status(r) === 'late'),
     noAccount: venues.filter(v => !accounts.some(a => a.venueId === v.id && a.environment === 'real')),
-    noRun: hosts.filter(h => h.state !== 'stopped' && !runs.some(r => r.hostId === h.id)),
-    unseen: hosts.filter(h => h.state === 'unknown' && !h.lastBeatAt && runs.some(r => r.hostId === h.id)),
+    noRun: hosts.filter(h => h.state !== 'stopped' && !current.some(r => r.hostId === h.id)),
+    unseen: hosts.filter(h => h.state === 'unknown' && !h.lastBeatAt && current.some(r => r.hostId === h.id)),
     dangling,
   }).filter(([, found]) => found.length)
     .map(([kind, found]) => ({ kind, subjects: [...by(found).values()].map(({ id, title }) => ({ id, title })).sort((a, b) => a.id.localeCompare(b.id)) }));
@@ -354,8 +363,9 @@ export function safety(rows, at) {
 }
 
 async function TradingSafety({ at }, { objects }) {
-  const rows = await Promise.all(SCENE.map(async type => [type, (await every(objects, type)).map(object => object.properties)]));
-  return safety(Object.fromEntries(rows), at ?? new Date().toISOString());
+  const rowsOf = async type => (await every(objects, type)).map(object => object.properties);
+  const before = await rowsOf('TableReading'), rows = await Promise.all(TABLES.map(async type => [type, await rowsOf(type)]));
+  return safety({ ...Object.fromEntries(rows), TableReading: await rowsOf('TableReading') }, at ?? new Date().toISOString(), before);
 }
 
 const notPulled = async () => { throw new Error('The tables of the trading system are submitted, not pulled'); };
@@ -375,7 +385,7 @@ const edits = {
 
 export function register() {
   return {
-    handlers: new Map(Object.entries({ ...guards, MarketDayReport, LoadIsLater, LoadIsOpen, TradingSafety, ReadTradingTables: notPulled, ...edits })),
+    handlers: new Map(Object.entries({ ...guards, MarketDayReport, LoadIsLater, LoadIsOpen, LoadIsWhole, TradingSafety, ReadTradingTables: notPulled, ...edits })),
     sources: new Map(TABLES.map(type => [`${type}Table`, { assertCurrent: async () => {}, apply: notPulled }])),
   };
 }
