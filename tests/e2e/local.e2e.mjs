@@ -1,7 +1,9 @@
 // Runs against its own throwaway Compose project, so it can never touch the environment you use.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { environment } from '../../scripts/environment.mjs';
@@ -9,20 +11,22 @@ import { artifacts } from '../../scripts/build.mjs';
 import { evidence, importStudies } from '../../scripts/import-studies.mjs';
 import { document } from '../../src/ontology.mjs';
 
-const env = environment('monday-foundry-e2e', 3399);
+const backups = mkdtempSync(join(tmpdir(), 'monday-backups-'));
+const env = environment('monday-foundry-e2e', 3399, { backups });
 const next = new URL('../../solution-next/', import.meta.url);
 const market = { type: 'Market', id: 'binance-usdm' };
 const study = id => ({ type: 'Study', id });
 let operator, runner, agent;
 const refused = (status, pattern) => error => { assert.equal(error.status, status, error.message); if (pattern) assert.match(error.message, pattern); return true; };
 
+const connect = async () => { [operator, runner, agent] = await Promise.all(['operator', 'study-runner', 'research-agent'].map(name => env.client(name))); };
 before(async () => {
   env.reset({ quiet: true });
   await env.up({ quiet: true });
-  [operator, runner, agent] = await Promise.all(['operator', 'study-runner', 'research-agent'].map(name => env.client(name)));
+  await connect();
   await importStudies(operator);
 }, { timeout: 420_000 });
-after(() => { env.reset({ quiet: true }); rmSync(next, { recursive: true, force: true }); });
+after(() => { env.reset({ quiet: true }); for (const folder of [next, backups]) rmSync(folder, { recursive: true, force: true }); });
 
 const plan = async (id, client = runner) => client.apply('RegisterStudy', { id, title: id, question: 'test question', boundary: 'out_of_boundary_diagnostic', state: 'planned' });
 const range = (firstDay, lastDay) => ({ market, firstDay, lastDay });
@@ -350,12 +354,69 @@ test('an import that disagrees with the record is refused, not merged', async ()
   await changed(([, second]) => { second.disputedClaims[0].contradictedBy = 'oi-fast-trend-oct'; }, /HoldoutClaim oi-vol-sequence-nov-untouched.exposure is recorded as "oi-fast-trend-nov"/);
 });
 
+test('a backup taken while others write is consistent and proven to restore', { timeout: 120_000 }, async () => {
+  await Promise.all(Array.from({ length: 8 }, (_, n) => plan(`busy-${n}`)));
+  const writing = Array.from({ length: 8 }, (_, n) => runner.apply('ClaimUntouchedHoldout', { id: `busy-${n}`, title: 'c', study: study(`busy-${n}`), ...range(`2029-01-${String(n + 1).padStart(2, '0')}`, `2029-01-${String(n + 1).padStart(2, '0')}`), statement: 'untouched' }));
+  const [made] = await Promise.all([env.backup(), ...writing]);
+  assert.ok(made.proven);
+  for (const file of [made.file, made.file.replace(/\.dump$/, '.json')]) assert.equal(statSync(file).mode & 0o777, 0o600, file);
+  assert.equal(statSync(join(backups, env.project)).mode & 0o777, 0o700);
+});
+
+test('a backup that is damaged, or from another engine build, is refused before anything is touched', { timeout: 120_000 }, async () => {
+  const before = await everyRevision();
+  const { file } = await env.backup();
+  const bytes = readFileSync(file), note = file.replace(/\.dump$/, '.json');
+  writeFileSync(file, Buffer.concat([bytes.subarray(0, -1), Buffer.from([bytes.at(-1) ^ 1])]));
+  await assert.rejects(env.restore(file, { quiet: true }), /does not match its record/);
+  writeFileSync(file, bytes);
+  const kept = readFileSync(note, 'utf8');
+  writeFileSync(note, JSON.stringify({ ...JSON.parse(kept), engine: '0'.repeat(64) }));
+  await assert.rejects(env.restore(file, { quiet: true }), /another engine build/);
+  writeFileSync(note, kept);
+  assert.deepEqual(await everyRevision(), before);
+});
+
+test('a backup restores everything into an empty environment, and the rules still hold', { timeout: 300_000 }, async () => {
+  const past = new Date().toISOString(); await delay(50);
+  const moved = await operator.object('Study', 'busy-0');
+  await runner.apply('MoveStudy', { study: moved.ref, revision: moved.revision, state: 'running' });
+  const before = await everyRevision(), published = release();
+  const { file } = await env.backup();
+  env.reset({ quiet: true });
+  await env.restore(file, { quiet: true });
+  await connect();
+  assert.deepEqual(await everyRevision(), before);
+  assert.equal(release(), published);
+  assert.equal((await operator.query({ type: 'Study', where: { id: 'busy-0' }, asOf: { knowledgeAt: past } })).items[0].properties.state, 'planned', 'history');
+  assert.deepEqual((await agent.query({ type: 'Finding', limit: 100 })).items.filter(f => f.properties.markings.length), [], 'markings');
+  await assert.rejects(agent.apply('RegisterStudy', { id: 'no', title: 'n', question: 'q', boundary: 'canonical_campaign', state: 'planned' }), refused(403), 'grants');
+  await assert.rejects(runner.apply('ClaimUntouchedHoldout', { id: 'restored', title: 'r', study: study('november-again'), ...range('2026-11-10', '2026-11-11'), statement: 'untouched' }), refused(409), 'guards');
+  await plan('after-restore');
+  await runner.apply('ClaimUntouchedHoldout', { id: 'after-restore', title: 'r', study: study('after-restore'), ...range('2029-02-01', '2029-02-02'), statement: 'untouched' });
+});
+
+test('a restore keeps what it replaces', { timeout: 300_000 }, async () => {
+  const { file } = await env.backup();
+  await plan('only-in-the-newer-record');
+  const known = new Set(readdirSync(join(backups, env.project)));
+  await env.restore(file, { quiet: true });
+  await connect();
+  assert.equal(await operator.object('Study', 'only-in-the-newer-record'), undefined);
+  const kept = readdirSync(join(backups, env.project)).filter(name => name.endsWith('.dump') && !known.has(name));
+  assert.equal(kept.length, 1);
+  await env.restore(join(backups, env.project, kept[0]), { quiet: true });
+  await connect();
+  assert.ok(await operator.object('Study', 'only-in-the-newer-record'), 'the replaced record can be brought back');
+});
+
 test('a full stop and start keeps the record, the identities and the release', { timeout: 300_000 }, async () => {
   const before = await everyRevision(), published = release();
   env.compose(['down'], { quiet: true });
   await env.up({ quiet: true });
   assert.deepEqual(await everyRevision(), before);
   assert.equal(release(), published, 'nothing changed, so nothing is published');
+  assert.equal(env.outdated(), false);
   await importStudies(operator);
   assert.deepEqual(await everyRevision(), before);
   await assert.rejects(runner.apply('ClaimUntouchedHoldout', { id: 'after-restart', title: 'a', study: study('november-again'), ...range('2026-11-10', '2026-11-11'), statement: 'untouched' }), refused(409));
@@ -370,10 +431,13 @@ test('a changed definition upgrades in place: records stay, and the import still
   for (const [name, bytes] of Object.entries(artifacts(changed))) writeFileSync(new URL(name, next), bytes);
   await env.up({ quiet: true, solution: 'solution-next' });
   assert.notEqual(release(), published);
+  assert.equal(env.outdated(), true, 'going back to the committed definition is a change too, so the command line backs up first');
   assert.deepEqual(await everyRevision(), before);
   await importStudies(operator);
   assert.deepEqual(await everyRevision(), before);
   await assert.rejects(runner.apply('ClaimUntouchedHoldout', { id: 'after-upgrade', title: 'a', study: study('november-again'), ...range('2026-11-10', '2026-11-11'), statement: 'untouched' }), refused(409));
   assert.deepEqual((await agent.query({ type: 'Finding', limit: 100 })).items.filter(f => f.properties.markings.length), [], 'markings survive the upgrade');
   await assert.rejects(agent.apply('RegisterStudy', { id: 'no', title: 'n', question: 'q', boundary: 'canonical_campaign', state: 'planned' }), refused(403));
+  env.compose(['down'], { quiet: true });
+  assert.equal(env.outdated(), true, 'also when it is stopped');
 });
