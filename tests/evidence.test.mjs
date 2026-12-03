@@ -41,7 +41,7 @@ test('no fact about a real host, account or address is committed to this public 
     .filter(file => !/^(vendor\/|package-lock\.json$)/.test(file));
   assert.ok(files.includes('scripts/read-clouds.mjs') && files.length > 20, 'or this check proves nothing');
   // Addresses of no one: reserved for examples, private, loopback, and two public resolvers the isolation test must not reach.
-  const nobody = /^(0\.0\.0\.0|127\.|10\.|192\.168\.|192\.0\.2\.|198\.51\.100\.|203\.0\.113\.|1\.1\.1\.1$)/;
+  const nobody = /^(0\.0\.0\.0|127\.|10\.|172\.(?:1[6-9]|2\d|3[01])\.|192\.168\.|192\.0\.2\.|198\.51\.100\.|203\.0\.113\.|1\.1\.1\.1$)/;
   const found = [];
   for (const file of files) {
     const text = readFileSync(new URL(file, root), 'utf8');

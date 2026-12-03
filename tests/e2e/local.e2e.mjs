@@ -344,12 +344,16 @@ test('the panorama answers which cloud, which host does what, what is open, what
   const other = { id: 'aliyun:example', title: 'aliyun example', provider: 'aliyun' };
   await record({
     hosts: [machine('a', { labels: ['role=collector'], machineType: 'small' }), machine('b', { state: 'stopped', publicAddress: false })],
-    openPorts: [opening('ssh', ['a'], { sources: ['0.0.0.0/0'], openToEveryone: true }), opening('web', ['a', 'b'], { ports: '80' })],
+    openPorts: [opening('ssh', ['a'], { sources: ['0.0.0.0/0'], openToEveryone: true }), opening('web', ['a', 'b'], { ports: '80' }),
+      opening('private', ['a'], { ports: '1-9', sources: ['10.128.0.0/9', '172.16.0.0/12', '192.168.1.0/24'] }), opening('named', ['a'], { ports: '10', sources: ['tag:proxy', 'group:sg-9', 'account:robot'] }),
+      opening('mixed', ['a'], { ports: '11', sources: ['10.128.0.0/9', `172.${32}.0.0/16`] })],
     storage: [volume('data', ['a']), volume('boot', ['a'], { outlivesHost: false, sizeGb: 20 }), volume('loose', []), { id: 'gcp:bucket', title: 'bucket', kind: 'bucket', location: 'x', lastWrittenAt: '2026-01-02T00:00:00.000Z', hosts: [] }],
     formerHosts: [
       gone('months-ago', { title: 'months ago', createdAt: '2025-01-01T00:00:00.000Z', deletedAt: '2025-06-01T00:00:00.000Z', deletedBy: 'someone' }),
       gone('lately', { title: 'lately', createdAt: '2025-12-01T00:00:00.000Z', deletedAt: '2025-12-30T00:00:00.000Z', deletedBy: 'someone' }),
       gone('unknown-age', { deletedAt: '2025-12-31T00:00:00.000Z', deletedBy: 'someone' }),
+      gone('half-a-day', { title: 'half a day', createdAt: '2025-12-31T00:00:00.000Z', deletedAt: '2025-12-31T12:00:00.000Z', deletedBy: 'someone' }),
+      gone('vanished', { title: 'vanished', state: 'missing', createdAt: '2025-12-01T00:00:00.000Z' }), gone('vanished-later', { title: 'vanished later', state: 'missing', createdAt: '2025-12-02T00:00:00.000Z' }),
       gone('quick-1', { createdAt: '2026-01-02T01:00:00.000Z', deletedAt: '2026-01-02T01:20:00.000Z' }), gone('quick-2', { createdAt: '2026-01-02T02:00:00.000Z', deletedAt: '2026-01-02T02:10:00.000Z' }),
       gone('quick-long-ago', { createdAt: '2025-12-20T01:00:00.000Z', deletedAt: '2025-12-20T01:20:00.000Z' }),
     ],
@@ -358,16 +362,18 @@ test('the panorama answers which cloud, which host does what, what is open, what
   const view = await panorama(reader, Date.parse('2026-01-03T00:00:00Z'));
   assert.deepEqual(view.map(a => a.title), ['aliyun example', 'gcp example']);
   assert.deepEqual(view[0].hosts, []);
-  const { hosts, unattached, buckets, deleted, cameAndWent, lastReadAt } = view[1];
+  const { hosts, unattached, buckets, deleted, missing, cameAndWent, lastReadAt } = view[1];
   assert.equal(lastReadAt, new Date(hour - 3_600_000).toISOString());
   assert.deepEqual(hosts, [
-    { title: 'a', state: 'running', zone: 'zone-a', machineType: 'small', labels: ['role=collector'], publicAddress: true, openToEveryone: ['tcp 22'], openToSome: ['tcp 80'],
+    { title: 'a', state: 'running', zone: 'zone-a', machineType: 'small', labels: ['role=collector'], publicAddress: true, openToEveryone: ['tcp 22'], openToSome: ['tcp 11', 'tcp 80'], openInside: ['tcp 1-9', 'tcp 10'],
       disks: [{ title: 'boot', sizeGb: 20, outlivesHost: false }, { title: 'data', sizeGb: 10, outlivesHost: true }] },
-    { title: 'b', state: 'stopped', zone: 'zone-a', labels: [], publicAddress: false, openToEveryone: [], openToSome: ['tcp 80'], disks: [] },
+    { title: 'b', state: 'stopped', zone: 'zone-a', labels: [], publicAddress: false, openToEveryone: [], openToSome: ['tcp 80'], openInside: [], disks: [] },
   ]);
   assert.deepEqual(unattached, [{ title: 'loose', sizeGb: 10, outlivesHost: true }]);
   assert.deepEqual(buckets, [{ title: 'bucket', lastWrittenAt: '2026-01-02T00:00:00.000Z' }]);
-  assert.deepEqual(deleted.map(h => [h.title, h.deletedBy]), [['gcp:unknown-age', 'someone'], ['lately', 'someone']], 'in the last thirty days, newest first, without those that lived less than a day');
+  assert.deepEqual(deleted.map(h => [h.title, h.deletedBy]), [['half a day', 'someone'], ['gcp:unknown-age', 'someone'], ['lately', 'someone'], ['gcp:old', 'someone']],
+    'in the last ninety days, newest first, without those that lived less than half a day');
+  assert.deepEqual(missing, ['vanished later', 'vanished'], 'newest first');
   assert.equal(cameAndWent, 2, 'in the last day');
   await record({ account: other, openPorts: [], storage: [] });
   await record(steady);

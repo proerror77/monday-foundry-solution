@@ -90,6 +90,15 @@ test('gcp: the audit trail says who made and deleted hosts, also those that came
   ], 'what failed, or has not finished, did not happen');
 });
 
+test('gcp: an audit entry that is written once, or that names nobody, still counts', async () => {
+  const [, once] = audit('delete', '7', 'once', '2026-01-05T00:00:00Z');
+  delete once.operation; once.insertId = 'x'; once.protoPayload.authenticationInfo = {};
+  const refused = structuredClone(once);
+  Object.assign(refused, { insertId: 'y', resource: { labels: { instance_id: '8', zone: 'z-a' } } }); refused.protoPayload.status = { code: 7 };
+  const { formerHosts } = await accepted(await readGoogle(google({ 'gcloud logging read': [once, refused] })));
+  assert.deepEqual(formerHosts, [{ id: 'gcp:7', title: 'once', zone: 'z-a', state: 'deleted', deletedAt: '2026-01-05T00:00:09.000Z' }]);
+});
+
 test('gcp: the audit trail is read before the hosts, and from a day before the last reading', async () => {
   const world = google({});
   const before = Date.now();
@@ -240,14 +249,14 @@ test('aliyun: disks and buckets, whether the answer holds one or several', async
   const world = alibaba({
     'aliyun ecs DescribeInstances': instances([ecs('i-1')]), 'aliyun ecs DescribeSecurityGroupAttribute': { Permissions: { Permission: [] } },
     'aliyun ecs DescribeDisks': disks([
-      { DiskId: 'd-1', DiskName: '', Size: 20, ZoneId: 'r-1a', InstanceId: 'i-1', Attachments: { Attachment: [{ InstanceId: 'i-1' }] }, DeleteWithInstance: true },
+      { DiskId: 'd-1', DiskName: '', Type: 'system', Size: 20, ZoneId: 'r-1a', InstanceId: 'i-1', Attachments: { Attachment: [{ InstanceId: 'i-1' }] }, DeleteWithInstance: true },
       { DiskId: 'd-2', DiskName: 'data', Size: 500, ZoneId: 'r-1a', InstanceId: '', Attachments: { Attachment: [] }, DeleteWithInstance: true },
     ]),
     'aliyun ossutil api list-buckets': { Buckets: { Bucket: { Name: 'market', Region: 'r-1' } } },
   });
   const { storage } = await accepted(await readAlibaba(world));
   assert.deepEqual(storage, [
-    { id: 'aliyun:disk:d-1', title: 'd-1', kind: 'disk', location: 'r-1a', sizeGb: 20, outlivesHost: false, hosts: ['aliyun:i-1'] },
+    { id: 'aliyun:disk:d-1', title: 'system disk d-1', kind: 'disk', location: 'r-1a', sizeGb: 20, outlivesHost: false, hosts: ['aliyun:i-1'] },
     { id: 'aliyun:disk:d-2', title: 'data', kind: 'disk', location: 'r-1a', sizeGb: 500, outlivesHost: true, hosts: [] },
     { id: 'aliyun:bucket:market', title: 'market', kind: 'bucket', location: 'r-1', hosts: [] },
   ]);
@@ -304,15 +313,16 @@ test('the panorama in words', () => {
   assert.equal(print([{
     title: 'Cloud', lastReadAt: '2026-01-02T03:04:05.000Z', unattached: [{ title: 'loose', sizeGb: 5, outlivesHost: true }], buckets: [{ title: 'b', lastWrittenAt: '2026-01-02T00:00:00.000Z' }, { title: 'c' }],
     hosts: [
-      { title: 'a', state: 'running', machineType: 'small', zone: 'z', labels: ['role=x'], publicAddress: true, openToEveryone: ['tcp 22'], openToSome: ['tcp 80'], disks: [{ title: 'boot', sizeGb: 20, outlivesHost: false }, { title: 'data', sizeGb: 50, outlivesHost: true }] },
-      { title: 's', state: 'stopped', zone: 'z', labels: [], publicAddress: false, openToEveryone: ['tcp 22'], openToSome: [], disks: [] },
+      { title: 'a', state: 'running', machineType: 'small', zone: 'z', labels: ['role=x'], publicAddress: true, openToEveryone: ['tcp 22'], openToSome: ['tcp 80'], openInside: ['udp 1'], disks: [{ title: 'boot', sizeGb: 20, outlivesHost: false }, { title: 'data', sizeGb: 50, outlivesHost: true }] },
+      { title: 's', state: 'stopped', zone: 'z', labels: [], publicAddress: false, openToEveryone: ['tcp 22'], openToSome: [], openInside: [], disks: [] },
     ],
-    deleted: [{ title: 'old', deletedAt: '2026-01-01T00:00:00.000Z', deletedBy: 'someone' }, { title: 'older', deletedAt: '2025-12-31T00:00:00.000Z' }], cameAndWent: 2,
+    deleted: [{ title: 'old', deletedAt: '2026-01-01T00:00:00.000Z', deletedBy: 'someone' }, { title: 'older', deletedAt: '2025-12-31T00:00:00.000Z' }], missing: ['v1', 'v2', 'v3', 'v4', 'v5', 'v6'], cameAndWent: 2,
   }]), [
     'Cloud    as of 2026-01-02 03:04Z',
     '  running  a    small  z  role=x',
     '           open to the whole internet: tcp 22',
     '           open to some addresses: tcp 80',
+    '           open inside its network: udp 1',
     '           disks: boot 20 GB (deleted with the host), data 50 GB',
     '  stopped  s    z',
     '           open to the whole internet: tcp 22 (no public address now)',
@@ -321,6 +331,7 @@ test('the panorama in words', () => {
     '  bucket   c',
     '  deleted  old    2026-01-01 00:00Z by someone',
     '  deleted  older    2025-12-31 00:00Z by nobody on record',
-    '  came and went in the last day: 2 hosts that lived less than a day',
+    '  missing  6 that nobody is on record as deleting: v1, v2, v3, v4, v5 and 1 more',
+    '  came and went in the last day: 2 that lived less than half a day',
   ].join('\n'));
 });

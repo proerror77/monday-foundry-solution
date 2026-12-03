@@ -88,13 +88,13 @@ async function readGoogle({ project }, run, lastRead) {
   // An operation is written down when it starts and when it ends. Only one that ended well happened.
   const operations = new Map();
   for (const entry of entries) {
-    const operation = operations.get(entry.operation.id) ?? {};
-    operations.set(entry.operation.id, { ...operation, ...(entry.operation.first ? { first: entry } : {}), ...(entry.operation.last ? { end: entry } : {}) });
+    const { id: key, first, last: end } = entry.operation ?? { id: entry.insertId, last: true };
+    operations.set(key, { ...operations.get(key), ...(first ? { first: entry } : {}), ...(end ? { end: entry } : {}) });
   }
   const trail = lifetimes([...operations.values()].filter(({ end }) => end && !end.protoPayload.status?.code).map(({ first, end }) => {
     const { protoPayload: p, timestamp } = first ?? end;
     return {
-      id: end.resource.labels.instance_id, kind: p.methodName.endsWith('.delete') ? 'deleted' : 'created', at: iso(timestamp), by: p.authenticationInfo.principalEmail.split('@')[0],
+      id: end.resource.labels.instance_id, kind: p.methodName.endsWith('.delete') ? 'deleted' : 'created', at: iso(timestamp), by: p.authenticationInfo.principalEmail?.split('@')[0],
       title: last(p.resourceName), zone: end.resource.labels.zone, machineType: last(p.request?.machineType),
     };
   }));
@@ -199,7 +199,7 @@ async function readAlibaba({ profile, auditRegions }, run, lastRead) {
     ...disks.map(disk => {
       const on = several(disk.Attachments?.Attachment).map(attachment => attachment.InstanceId).filter(instance => listed.has(instance));
       return {
-        id: `aliyun:disk:${disk.DiskId}`, title: disk.DiskName || disk.DiskId, kind: 'disk', location: disk.ZoneId, sizeGb: disk.Size,
+        id: `aliyun:disk:${disk.DiskId}`, title: disk.DiskName || `${disk.Type} disk ${disk.DiskId}`, kind: 'disk', location: disk.ZoneId, sizeGb: disk.Size,
         outlivesHost: !(on.length && disk.DeleteWithInstance), hosts: on.map(instance => `aliyun:${instance}`),
       };
     }),
