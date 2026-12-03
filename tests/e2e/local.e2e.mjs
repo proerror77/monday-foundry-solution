@@ -340,6 +340,20 @@ test('creation is recorded once: a later reading adds who, and keeps when', asyn
   await record(steady);
 });
 
+test('what is learned later about a host that is gone fills what was unknown, and nothing else', async () => {
+  const late = async () => { const { title, zone, machineType, createdBy } = (await operator.object('Host', 'gcp:late')).properties; return { title, zone, machineType, createdBy }; };
+  const end = { deletedAt: '2026-01-01T00:00:00.000Z', deletedBy: 'someone' };
+  await record({ ...steady, formerHosts: [gone('late', { zone: 'r-1', ...end })] });
+  assert.deepEqual(await late(), { title: 'gcp:late', zone: 'r-1', machineType: undefined, createdBy: undefined });
+  await record({ ...steady, formerHosts: [gone('late', { title: 'its name', zone: 'r-1a', machineType: 'big', createdAt: '2025-12-31T23:30:00.000Z', createdBy: 'maker', ...end })] });
+  assert.deepEqual(await late(), { title: 'its name', zone: 'r-1a', machineType: 'big', createdBy: 'maker' });
+  await record({ ...steady, formerHosts: [gone('late', { title: 'another name', zone: 'r-2', machineType: 'small', createdBy: 'other', ...end })] });
+  assert.deepEqual(await late(), { title: 'its name', zone: 'r-1a', machineType: 'big', createdBy: 'maker' });
+  await record({ ...steady, formerHosts: [gone('unnamed', { title: 'named now', zone: 'r-9' })] });
+  const { title, zone } = (await operator.object('Host', 'gcp:unnamed')).properties;
+  assert.deepEqual({ title, zone }, { title: 'named now', zone: 'r-9' });
+});
+
 test('the panorama answers which cloud, which host does what, what is open, what is kept, and what is gone', async () => {
   const other = { id: 'aliyun:example', title: 'aliyun example', provider: 'aliyun' };
   await record({

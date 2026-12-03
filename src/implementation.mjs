@@ -233,9 +233,9 @@ const stageClaim = (input, context, state, claimedAt) => {
 };
 
 /** Create it, or edit the fields that differ. A field that is not given stays as it is. */
-async function put(graph, ref, stored, fields, initial = {}) {
-  const given = Object.entries(stored ? fields : { id: ref.id, ...initial, ...fields }).filter(([, value]) => value !== undefined);
-  if (!stored) return graph.create(ref, Object.fromEntries(given));
+async function put(graph, ref, stored, fields) {
+  const given = Object.entries(fields).filter(([, value]) => value !== undefined);
+  if (!stored) return graph.create(ref, { id: ref.id, ...Object.fromEntries(given) });
   const changed = given.filter(([name, value]) => JSON.stringify(value) !== JSON.stringify(stored.properties[name]));
   if (changed.length) await graph.edit(ref, stored.revision, Object.fromEntries(changed));
 }
@@ -279,14 +279,16 @@ async function RecordCloudReading({ account: { id, ...account }, readAt, formerH
       await graph.linkBatch(items.filter(item => !related.has(item.id)).map(item => ({ type: link, from: { type, id: item.id }, to: result })));
     }
 
-    // Hosts that are gone: what was read while they existed stays, and what is now known about their end is added.
+    // Hosts that are gone: what was read while they existed stays. What was unknown about them is filled in.
     const known = await stored('Host', [...heardOf]);
-    for (const { id: host, title, zone, machineType, state, createdAt, createdBy, deletedAt, deletedBy } of formerHosts) {
-      const object = known.get(host), was = object?.properties ?? {};
+    for (const { id: host, title = host, zone = 'unknown', machineType, state, createdAt, createdBy, deletedAt, deletedBy } of formerHosts) {
+      const object = known.get(host), was = object?.properties ?? { title: host, zone: 'unknown', labels: [] };
       const ended = state === 'deleted' ? { state, deletedAt, deletedBy } : was.state === 'deleted' ? {} : { state };
-      await put(graph, { type: 'Host', id: host }, object,
-        { publicAddress: false, createdAt: was.createdAt ?? createdAt, createdBy: was.createdBy ?? createdBy, ...ended },
-        { accountId: id, title: title ?? host, zone: zone ?? 'unknown', machineType, labels: [] });
+      await put(graph, { type: 'Host', id: host }, object, {
+        accountId: id, labels: was.labels, publicAddress: false,
+        title: was.title === host ? title : was.title, zone: was.zone === 'unknown' || zone.startsWith(was.zone) ? zone : was.zone,
+        machineType: was.machineType ?? machineType, createdAt: was.createdAt ?? createdAt, createdBy: was.createdBy ?? createdBy, ...ended,
+      });
     }
   });
 }

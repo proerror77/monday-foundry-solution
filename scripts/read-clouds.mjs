@@ -214,7 +214,8 @@ async function readAlibaba({ profile, auditRegions }, run, lastRead) {
   const listed = new Set(instances.map(vm => vm.InstanceId));
   const storage = [
     ...disks.map(disk => {
-      const on = several(disk.Attachments?.Attachment).map(attachment => attachment.InstanceId).filter(instance => listed.has(instance));
+      const attached = [...several(disk.Attachments?.Attachment), ...several(disk.MountInstances?.MountInstance)].map(attachment => attachment.InstanceId);
+      const on = [...new Set(attached)].filter(instance => listed.has(instance));
       return {
         id: `aliyun:disk:${disk.DiskId}`, title: disk.DiskName || `${disk.Type} disk ${disk.DiskId}`, kind: 'disk', location: disk.ZoneId, sizeGb: disk.Size,
         outlivesHost: !(on.length && disk.DeleteWithInstance), hosts: on.map(instance => `aliyun:${instance}`),

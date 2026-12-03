@@ -253,6 +253,8 @@ test('aliyun: disks and buckets, whether the answer holds one or several', async
     'aliyun ecs DescribeDisks': disks([
       { DiskId: 'd-1', DiskName: '', Type: 'system', Size: 20, ZoneId: 'r-1a', InstanceId: 'i-1', Attachments: { Attachment: [{ InstanceId: 'i-1' }] }, DeleteWithInstance: true },
       { DiskId: 'd-2', DiskName: 'data', Size: 500, ZoneId: 'r-1a', InstanceId: '', Attachments: { Attachment: [] }, DeleteWithInstance: true },
+      { DiskId: 'd-3', DiskName: 'shared', Size: 50, ZoneId: 'r-1a', InstanceId: '', MountInstances: { MountInstance: [{ InstanceId: 'i-1' }, { InstanceId: 'i-gone' }] }, DeleteWithInstance: false },
+      { DiskId: 'd-4', DiskName: 'twice', Size: 5, ZoneId: 'r-1a', Attachments: { Attachment: [{ InstanceId: 'i-1' }] }, MountInstances: { MountInstance: [{ InstanceId: 'i-1' }] }, DeleteWithInstance: false },
     ]),
     'aliyun ossutil api list-buckets': { Buckets: { Bucket: { Name: 'market', Region: 'r-1' } } },
   });
@@ -260,6 +262,8 @@ test('aliyun: disks and buckets, whether the answer holds one or several', async
   assert.deepEqual(storage, [
     { id: 'aliyun:disk:d-1', title: 'system disk d-1', kind: 'disk', location: 'r-1a', sizeGb: 20, outlivesHost: false, hosts: ['aliyun:i-1'] },
     { id: 'aliyun:disk:d-2', title: 'data', kind: 'disk', location: 'r-1a', sizeGb: 500, outlivesHost: true, hosts: [] },
+    { id: 'aliyun:disk:d-3', title: 'shared', kind: 'disk', location: 'r-1a', sizeGb: 50, outlivesHost: true, hosts: ['aliyun:i-1'] },
+    { id: 'aliyun:disk:d-4', title: 'twice', kind: 'disk', location: 'r-1a', sizeGb: 5, outlivesHost: true, hosts: ['aliyun:i-1'] },
     { id: 'aliyun:bucket:market', title: 'market', kind: 'bucket', location: 'r-1', hosts: [] },
   ]);
   const paged = alibaba({ 'aliyun ossutil api list-buckets': line => line.includes('--marker b1') ? { Buckets: { Bucket: { Name: 'b2', Region: 'r-1' } }, IsTruncated: 'false' } : { Buckets: { Bucket: { Name: 'b1', Region: 'r-1' } }, IsTruncated: 'true', NextMarker: 'b1' } });
