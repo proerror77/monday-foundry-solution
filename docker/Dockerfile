@@ -17,5 +17,7 @@ ARG SOLUTION=solution
 COPY ${SOLUTION} ./solution
 COPY access ./access
 COPY docker/run.mjs docker/bootstrap.mjs ./docker/
+ARG BUILD
+ENV MONDAY_IMAGE_BUILD=${BUILD}
 USER node
 ENTRYPOINT ["node", "/app/docker/run.mjs"]
