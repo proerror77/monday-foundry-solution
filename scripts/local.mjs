@@ -12,11 +12,11 @@ const usage = `npm run local -- <command>
   backup                     back up the ledger and prove that it restores
   restore <file.dump>        replace the ledger with a backup; what it replaces is backed up first
   reset --yes [--no-backup]  back up, then delete this environment's ledger, secrets and key`;
-const keep = async () => { const { file, objects } = await local.backup(); console.log(`Backed up ${objects} objects, proven to restore:\n${file}`); };
+const keep = async options => { const { file, objects } = await local.backup(options); console.log(`Backed up ${objects} objects, proven to restore:\n${file}`); };
 
 switch (command) {
   case 'up':
-    if (local.outdated() && await local.hasLedger()) await keep();
+    if (local.outdated() && await local.hasLedger()) await keep({ last: true });
     await local.up();
     console.log(`\nOntology:  ${local.base}\nWorkbench: ${local.base}/workbench/\nToken:     npm run -s local -- token operator`);
     break;
@@ -33,7 +33,7 @@ switch (command) {
   }
   case 'reset':
     if (args[0] !== '--yes') throw new Error('This deletes the local ledger and key. Repeat with --yes.');
-    if (!args.includes('--no-backup') && await local.hasLedger()) await keep();
+    if (!args.includes('--no-backup') && await local.hasLedger()) await keep({ last: true });
     local.reset(); break;
   default: console.log(usage); process.exitCode = command ? 1 : 0;
 }

@@ -1,7 +1,7 @@
 // Runs against its own throwaway Compose project, so it can never touch the environment you use.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -363,17 +363,24 @@ test('a backup taken while others write is consistent and proven to restore', { 
   assert.equal(statSync(join(backups, env.project)).mode & 0o777, 0o700);
 });
 
-test('a backup that is damaged, or from another engine build, is refused before anything is touched', { timeout: 120_000 }, async () => {
+test('a damaged backup is refused before anything is touched', { timeout: 120_000 }, async () => {
   const before = await everyRevision();
   const { file } = await env.backup();
-  const bytes = readFileSync(file), note = file.replace(/\.dump$/, '.json');
+  const bytes = readFileSync(file);
   writeFileSync(file, Buffer.concat([bytes.subarray(0, -1), Buffer.from([bytes.at(-1) ^ 1])]));
   await assert.rejects(env.restore(file, { quiet: true }), /does not match its record/);
-  writeFileSync(file, bytes);
-  const kept = readFileSync(note, 'utf8');
-  writeFileSync(note, JSON.stringify({ ...JSON.parse(kept), engine: '0'.repeat(64) }));
+  assert.deepEqual(await everyRevision(), before);
+});
+
+test('a backup names the engine that wrote the ledger, and only that engine restores it', { timeout: 120_000 }, async () => {
+  const psql = sql => execFileSync('docker', ['exec', env.inspect('postgres').Id, 'psql', '-U', 'postgres', '-d', 'monday', '-Atc', sql], { encoding: 'utf8' }).trim();
+  const current = psql(`SELECT obj_description('eigos_monday'::regnamespace)`);
+  assert.match(current, /^engine [a-f0-9]{64}$/, 'the ledger itself says so');
+  const before = await everyRevision();
+  psql(`COMMENT ON SCHEMA eigos_monday IS 'engine ${'0'.repeat(64)}'`);
+  const { file } = await env.backup();
+  psql(`COMMENT ON SCHEMA eigos_monday IS '${current}'`);
   await assert.rejects(env.restore(file, { quiet: true }), /another engine build/);
-  writeFileSync(note, kept);
   assert.deepEqual(await everyRevision(), before);
 });
 
@@ -396,18 +403,27 @@ test('a backup restores everything into an empty environment, and the rules stil
   await runner.apply('ClaimUntouchedHoldout', { id: 'after-restore', title: 'r', study: study('after-restore'), ...range('2029-02-01', '2029-02-02'), statement: 'untouched' });
 });
 
-test('a restore keeps what it replaces', { timeout: 300_000 }, async () => {
+test('a restore keeps what it replaces, down to the last acknowledged write', { timeout: 300_000 }, async () => {
   const { file } = await env.backup();
   await plan('only-in-the-newer-record');
-  const known = new Set(readdirSync(join(backups, env.project)));
-  await env.restore(file, { quiet: true });
+  const acknowledged = [];
+  let writing = true;
+  const writer = (async () => {
+    for (let n = 0; writing; n += 1) await plan(`late-${n}`).then(() => acknowledged.push(`late-${n}`), () => delay(50));
+  })();
+  while (acknowledged.length < 12) await delay(20);
+  const { replaced } = await env.restore(file, { quiet: true });
+  writing = false;
+  await writer;
   await connect();
   assert.equal(await operator.object('Study', 'only-in-the-newer-record'), undefined);
-  const kept = readdirSync(join(backups, env.project)).filter(name => name.endsWith('.dump') && !known.has(name));
-  assert.equal(kept.length, 1);
-  await env.restore(join(backups, env.project, kept[0]), { quiet: true });
+  const missing = [];
+  for (const id of acknowledged) if (!await operator.object('Study', id)) missing.push(id);
+  assert.ok(missing.length > 10, `${missing.length} writes were replaced, so this check proves something`);
+  await env.restore(replaced, { quiet: true });
   await connect();
   assert.ok(await operator.object('Study', 'only-in-the-newer-record'), 'the replaced record can be brought back');
+  for (const id of missing) assert.ok(await operator.object('Study', id), `${id} was acknowledged and lost`);
 });
 
 test('a full stop and start keeps the record, the identities and the release', { timeout: 300_000 }, async () => {

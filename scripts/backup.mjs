@@ -9,6 +9,8 @@ import { isDeepStrictEqual } from 'node:util';
 import { PINNED } from './verify-vendor.mjs';
 
 const FORMAT = 'monday-ledger-backup-v1';
+// Ledgers from before the engine was recorded in them were all written by the first pinned build.
+const FIRST_ENGINE = 'fcc8114c464f9657553044af38234d7b086d91a9cadd40d869e15869a0733534';
 const PSQL = ['psql', '-qAtX', '-U', 'postgres', '-d', 'monday', '-v', 'ON_ERROR_STOP=1'];
 // One line per table: its name, how many rows, and a digest of them in a fixed order and spelling.
 const CONTENT = `
@@ -30,6 +32,11 @@ function docker(args, { input, stdin = input === undefined ? 'ignore' : 'pipe', 
     child.on('close', code => code === 0 ? resolve(out) : reject(new Error(`docker ${args.join(' ')}: ${said.trim()}`)));
     if (input !== undefined) child.stdin.end(input);
   });
+}
+
+async function engineOf(container) {
+  const said = await docker(['exec', container, ...PSQL, '-c', "SELECT obj_description('eigos_monday'::regnamespace)"]);
+  return said.match(/^engine ([a-f0-9]{64})$/m)?.[1] ?? FIRST_ENGINE;
 }
 
 const content = async container => tables((await docker(['exec', '-i', container, ...PSQL], { input: CONTENT })).split('\n'));
@@ -81,8 +88,10 @@ async function restored(image, file) {
   } finally { await docker(['rm', '--force', '--volumes', name]).catch(() => {}); }
 }
 
-export async function backup(env) {
+/** `last` is for a ledger that is about to be replaced: nothing may be written after its backup. */
+export async function backup(env, { last = false } = {}) {
   const { Id: container, Config: { Image: image } } = env.postgres();
+  if (last) env.quiesce();
   const folder = `${env.backups}/${env.project}`;
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   chmodSync(folder, 0o700);
@@ -91,10 +100,13 @@ export async function backup(env) {
   try {
     const recorded = await dump(container, partial);
     if (!isDeepStrictEqual(await restored(image, partial), recorded)) throw new Error('The backup did not restore to the same content');
-    const note = { format: FORMAT, project: env.project, createdAt, sha256: sha256(readFileSync(partial)), engine: PINNED.sha256, commit: env.commit(), content: recorded };
+    const note = { format: FORMAT, project: env.project, createdAt, sha256: sha256(readFileSync(partial)), engine: await engineOf(container), commit: env.served()?.commit, content: recorded };
     writeFileSync(`${base}.json`, JSON.stringify(note, null, 1) + '\n', { mode: 0o600, flag: 'wx' });
     renameSync(partial, `${base}.dump`);
     return { file: `${base}.dump`, proven: true, objects: recorded['eigos_monday.objects']?.[0] ?? 0 };
+  } catch (error) {
+    if (last) env.resume();
+    throw error;
   } finally { rmSync(partial, { force: true }); }
 }
 
@@ -102,8 +114,8 @@ export async function backup(env) {
 export async function restore(env, file, { quiet = false } = {}) {
   const note = JSON.parse(readFileSync(noteOf(file), 'utf8'));
   if (note.format !== FORMAT || sha256(readFileSync(file)) !== note.sha256) throw new Error(`${file} does not match its record`);
-  if (note.engine !== PINNED.sha256) throw new Error(`${file} was made with another engine build. Restore it at commit ${note.commit}, then upgrade.`);
-  const replaced = await env.hasLedger() ? await backup(env) : undefined;
+  if (note.engine !== PINNED.sha256) throw new Error(`${file} was written by another engine build. Restore it at commit ${note.commit ?? 'unknown'}, then upgrade.`);
+  const replaced = await env.hasLedger() ? await backup(env, { last: true }) : undefined;
   try {
     env.compose(['down', '--volumes'], { quiet });
     await env.prepare();

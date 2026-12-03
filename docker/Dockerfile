@@ -6,12 +6,13 @@ WORKDIR /app
 COPY package.json package-lock.json .npmrc ./
 COPY vendor ./vendor
 COPY scripts/verify-vendor.mjs ./scripts/
-RUN node scripts/verify-vendor.mjs && npm ci --omit=dev
+RUN node scripts/verify-vendor.mjs > engine.json && npm ci --omit=dev
 
 FROM ${NODE_IMAGE}
 ENV NODE_ENV=production
 WORKDIR /app
 COPY --from=dependencies /app/node_modules ./node_modules
+COPY --from=dependencies /app/engine.json ./
 COPY package.json ./
 ARG SOLUTION=solution
 COPY ${SOLUTION} ./solution
