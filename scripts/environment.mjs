@@ -2,15 +2,18 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { exportJWK, generateKeyPair, importJWK, SignJWT } from 'jose';
+import { backup, restore } from './backup.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 export const ISSUER = 'https://issuer.monday.invalid/';
 export const AUDIENCE = 'monday-foundry-local';
 export const TENANT = 'monday-local';
 const KID = 'monday-local-1';
+const WRITERS = ['edge', 'gateway', 'worker', 'indexer'];
 
 /** A digest of everything the containers are made from. */
 function buildInputs(solution) {
@@ -21,7 +24,7 @@ function buildInputs(solution) {
   return digest.digest('hex');
 }
 
-export function environment(project = 'monday-foundry-local', port = 3310) {
+export function environment(project = 'monday-foundry-local', port = 3310, { backups = process.env.MONDAY_BACKUP_DIR ?? `${homedir()}/.monday-foundry/backups` } = {}) {
   if (!/^monday-foundry-[a-z0-9-]+$/.test(project)) throw new Error('Project names start with monday-foundry-');
   const dir = `${root}.local/${project}`;
   const env = { ...process.env, COMPOSE_PROJECT_NAME: project, MONDAY_LOCAL_DIR: dir, MONDAY_PORT: String(port) };
@@ -30,6 +33,8 @@ export function environment(project = 'monday-foundry-local', port = 3310) {
     if (result.status !== 0 && !options.allowFailure) throw new Error(`docker compose ${args[0]} failed${options.quiet ? ': ' + (result.stderr || result.stdout) : ''}`);
     return result;
   };
+
+  const served = () => existsSync(`${dir}/served.json`) ? JSON.parse(readFileSync(`${dir}/served.json`, 'utf8')) : undefined;
 
   async function prepare() {
     // Containers read these files as other users. The directory is what keeps everyone else out.
@@ -47,7 +52,7 @@ export function environment(project = 'monday-foundry-local', port = 3310) {
   }
 
   return {
-    project, port, dir, base: `http://127.0.0.1:${port}`, compose,
+    project, port, dir, backups, base: `http://127.0.0.1:${port}`, compose, prepare,
     /** Starts, or upgrades in place to, the definition in the `solution` folder. */
     async up({ quiet = false, solution = 'solution' } = {}) {
       await prepare();
@@ -55,11 +60,30 @@ export function environment(project = 'monday-foundry-local', port = 3310) {
       // Compose waits for containers; callers need the address itself to answer.
       for (let left = 60; ; left -= 1) {
         const ok = await fetch(`${this.base}/health`).then(async r => { await r.arrayBuffer(); return r.ok; }, () => false);
-        if (ok) return;
+        if (ok) return writeFileSync(`${dir}/served.json`, JSON.stringify({ inputs: buildInputs(solution), commit: spawnSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim() }));
         if (!left) throw new Error(`${this.base} did not become ready`);
         await delay(500);
       }
     },
+    /** Whether `up` would serve the ledger with something else than last time. */
+    outdated: () => served()?.inputs !== buildInputs('solution'),
+    served,
+    running: service => Boolean(execFileSync('docker', ['compose', '--project-directory', root, 'ps', '--quiet', service], { env, encoding: 'utf8' }).trim()),
+    /** The database container, started if it is not running. */
+    postgres() {
+      if (!this.running('postgres')) compose(['up', '--detach', '--wait', 'postgres'], { quiet: true });
+      return this.inspect('postgres');
+    },
+    async hasLedger() {
+      if (spawnSync('docker', ['volume', 'inspect', `${project}_database`], { stdio: 'ignore' }).status !== 0) return false;
+      const { Id } = this.postgres();
+      return execFileSync('docker', ['exec', Id, 'psql', '-qAtX', '-U', 'postgres', '-d', 'monday', '-c', "SELECT to_regclass('eigos_monday.ontology') IS NOT NULL"], { encoding: 'utf8' }).trim() === 't';
+    },
+    /** Stops everything that can write, and brings it back. The database keeps running. */
+    quiesce: () => compose(['stop', ...WRITERS], { quiet: true }),
+    resume: () => compose(['start', ...WRITERS], { quiet: true }),
+    async backup(options) { return backup(this, options); },
+    async restore(file, options) { return restore(this, file, options); },
     down: options => compose(['down'], options),
     /** Deletes this project's containers, networks, volume, secrets and key. Nothing else. */
     reset(options) {

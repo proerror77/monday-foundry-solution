@@ -20,7 +20,19 @@ npm run -s ontology -- window binance-usdm 2026-11-01 2026-11-30
 工作台在 <http://127.0.0.1:3310/workbench/>。点“连接账户”，粘贴
 `npm run -s local -- token operator` 的输出（一小时有效），再把作用域切到 `Monday (admin)`。
 
-停止用 `npm run local -- down`，数据保留。`npm run local -- reset --yes` 删除本环境的数据库和密钥。
+停止用 `npm run local -- down`，数据保留。`npm run local -- reset --yes` 先备份，再删除本环境的数据库和密钥。
+
+## 备份
+
+```bash
+npm run local -- backup                # 备份整个账本，并当场证明它能恢复
+npm run local -- restore <文件.dump>   # 用备份替换账本；被替换的先自动备份
+```
+
+备份放在 `~/.monday-foundry/backups/`（可用 `MONDAY_BACKUP_DIR` 改），只有你能读。导出和内容摘要取自同一个
+数据库快照，然后恢复到一个没有网络的临时数据库里逐表比对，一致才算数。升级定义和 `reset` 之前会自动备份。
+
+备份和账本在同一台机器上。要防磁盘损坏，把这个目录再复制到别处。
 
 ## 研究时怎么用
 
@@ -98,7 +110,7 @@ CI 用公开的 Monday 仓库核对，不跳过。
 
 ## 已知限制
 
-- 只是本机测试环境：没有备份、没有 TLS、身份由本机密钥签发。
+- 只是本机环境：没有 TLS，身份由本机密钥签发，备份也在本机。
 - 没有启用 Rust 查询内核和 WASM 函数宿主，走 PostgreSQL 参考路径。
 - 暴露按市场和 UTC 日计，不分标的。这是保守的：任何标的看过的日子，对整个市场都算看过。
 - 标记只管经过这里的结果。Agent 仍能直接读 Monday 仓库里的报告。

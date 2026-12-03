@@ -28,6 +28,8 @@ await manageInstallation(installation, ['enable-owner-isolation']);
 const same = active && active.definition_digest === model.digest && active.runtime_id === db.runtimeId
   && digest(active.bindings) === digest(installation.assemble(db).describe(model));
 if (!same) await manageInstallation(installation, ['publish']);
+// The ledger says which engine wrote it, so a backup can say so too.
+await db.query(`COMMENT ON SCHEMA ${s} IS 'engine ${JSON.parse(readFileSync('/app/engine.json', 'utf8')).sha256}'`);
 
 // The runtime may read and write the graph. It may not change definitions, grants, policies or receipts.
 const PROTECTED = ['ontology', 'releases', 'storage_identity', 'resource_grants', 'property_security', 'object_policies',

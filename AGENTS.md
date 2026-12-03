@@ -35,4 +35,5 @@ reimplement storage, permissions, history, automation, process mining or a workb
 - Use `npm run local`. It manages only the `monday-foundry-local` Compose project. Other containers,
   volumes and databases on this machine belong to other projects.
 - `.local/` holds secrets and the signing key. Never commit it, print it, or mount the private key.
-- The environment is for testing. Do not treat it as the durable record until a backup exists.
+- Run `npm run local -- backup` before a change that could lose records. Never delete a file in the
+  backup folder; it may be the only copy.
