@@ -10,7 +10,7 @@ import { document } from '../src/ontology.mjs';
 import { register } from '../src/implementation.mjs';
 import { configuredClouds } from '../scripts/environment.mjs';
 import { print } from '../scripts/panorama.mjs';
-import { allowed, readAccount, readOnly } from '../scripts/read-clouds.mjs';
+import { allowed, patient, readAccount, readOnly } from '../scripts/read-clouds.mjs';
 
 const contract = validator(new Ontology(document).actions.get('RecordCloudReading').parameters);
 /** A reading the Ontology would take: the right shape, and whole. */
@@ -274,6 +274,27 @@ test('a reading that cannot be completed is not a reading', async () => {
     await assert.rejects(readAlibaba(alibaba({ [question]: broken })), /no answer/, question);
   await assert.rejects(readAlibaba(alibaba({ 'aliyun ecs DescribeInstances': instances([ecs('i-1')]), 'aliyun ecs DescribeSecurityGroupAttribute': { NextToken: 'more', Permissions: { Permission: [] } } })), /sg-1/, 'rules that were not all read');
   await assert.rejects(readAccount({ provider: 'elsewhere' }, async () => [], never), /provider/);
+});
+
+test('a question is asked again when the connection failed, and only then', async () => {
+  const waits = [];
+  const asking = (...failures) => { let tries = 0; return { run: patient(async () => { const failure = failures[tries++]; if (failure) throw failure; return 'answer'; }, async ms => waits.push(ms)), tries: () => tries }; };
+  for (const message of ['read tcp: connection reset by peer', 'i/o timeout', 'Request timed out', 'unexpected EOF', 'connection refused', 'network is unreachable', 'ErrorCode: Throttling.User', 'ServiceUnavailable', 'InternalError']) {
+    const { run, tries } = asking(new Error(message), new Error(message));
+    assert.equal(await run('gcloud', []), 'answer', message);
+    assert.equal(tries(), 3);
+  }
+  assert.ok(waits.length === 18 && waits.every(ms => ms > 0));
+  const killed = asking(Object.assign(new Error('Command failed'), { killed: true }));
+  assert.equal(await killed.run('gcloud', []), 'answer', 'it took too long');
+  for (const message of ['AccessDenied', 'Forbidden', 'The following URLs matched no objects', 'InvalidParameter']) {
+    const { run, tries } = asking(new Error(message));
+    await assert.rejects(run('gcloud', []), new RegExp(message));
+    assert.equal(tries(), 1, message);
+  }
+  const { run, tries } = asking(...Array.from({ length: 5 }, () => new Error('connection reset by peer')));
+  await assert.rejects(run('gcloud', []), /reset by peer/);
+  assert.equal(tries(), 3, 'three times at most');
 });
 
 test('the clouds are only ever asked to list, describe or look up', async () => {

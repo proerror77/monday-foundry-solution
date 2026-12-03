@@ -2,6 +2,7 @@
 // turns the answers into one reading. A reading is whole or it is not made: any question without an
 // answer fails it. Addresses of hosts are never part of a reading.
 import { execFile } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 
 const execute = promisify(execFile);
@@ -31,10 +32,20 @@ export const readOnly = run => async (program, args) => {
   if (!allowed(program, args)) throw new Error(`This only reads; refused: ${program} ${args.slice(0, 3).join(' ')}`);
   return run(program, args);
 };
-export const commandLine = readOnly(async (program, args) => {
+const PASSING = /reset by peer|time(d )?out|EOF|refused|unreachable|Throttling|ServiceUnavailable|InternalError/i;
+/** A reading asks many questions, and asking again changes nothing. A refusal is an answer, so it is not asked again. */
+export const patient = (run, pause = delay) => async (program, args) => {
+  for (let attempt = 1; ; attempt += 1) {
+    try { return await run(program, args); } catch (error) {
+      if (attempt === 3 || !(error.killed || PASSING.test(error.message))) throw error;
+      await pause(attempt * 2000);
+    }
+  }
+};
+export const commandLine = readOnly(patient(async (program, args) => {
   const { stdout } = await execute(program, args, { maxBuffer: 1 << 28, timeout: 180_000, env: { ...process.env, CLOUDSDK_CORE_DISABLE_PROMPTS: '1' } });
   return JSON.parse(stdout);
-});
+}));
 
 // ---- Shared
 
