@@ -1,11 +1,41 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "Monday",
-  "version": "0.1.0",
-  "digest": "c89e5877f2f2c98093a767daba44469133674bc9615c0bd148d832deea702e29",
+  "version": "0.2.0",
+  "digest": "e24a0aba676891b832dccf58acefce1b2a037f346f4f354217c447766cc744b4",
   "document": {
     "id": "Monday",
-    "version": "0.1.0",
+    "version": "0.2.0",
+    "typeGroups": [
+      {
+        "apiName": "Research",
+        "displayName": "研究",
+        "description": "Who looked at what, and what was found",
+        "objectTypes": [
+          "Market",
+          "MarketMonth",
+          "Study",
+          "Exposure",
+          "HoldoutClaim",
+          "Hypothesis",
+          "CostModel",
+          "Finding",
+          "Dataset",
+          "Evidence"
+        ]
+      },
+      {
+        "apiName": "Clouds",
+        "displayName": "云和主机",
+        "description": "Where Monday runs",
+        "objectTypes": [
+          "CloudAccount",
+          "Host",
+          "OpenPort",
+          "Storage"
+        ]
+      }
+    ],
     "objectTypes": [
       {
         "apiName": "Market",
@@ -49,6 +79,9 @@
             "required": true
           }
         },
+        "groups": [
+          "Research"
+        ],
         "interfaces": {}
       },
       {
@@ -137,6 +170,9 @@
             "required": true
           }
         },
+        "groups": [
+          "Research"
+        ],
         "interfaces": {}
       },
       {
@@ -215,6 +251,9 @@
             "required": false
           }
         },
+        "groups": [
+          "Research"
+        ],
         "interfaces": {}
       },
       {
@@ -301,6 +340,9 @@
             "required": true
           }
         },
+        "groups": [
+          "Research"
+        ],
         "interfaces": {}
       },
       {
@@ -384,6 +426,9 @@
             "required": true
           }
         },
+        "groups": [
+          "Research"
+        ],
         "interfaces": {}
       },
       {
@@ -429,6 +474,9 @@
             "required": true
           }
         },
+        "groups": [
+          "Research"
+        ],
         "interfaces": {}
       },
       {
@@ -472,6 +520,9 @@
             "required": true
           }
         },
+        "groups": [
+          "Research"
+        ],
         "interfaces": {}
       },
       {
@@ -551,6 +602,9 @@
             "required": true
           }
         },
+        "groups": [
+          "Research"
+        ],
         "interfaces": {}
       },
       {
@@ -604,6 +658,9 @@
             "required": true
           }
         },
+        "groups": [
+          "Research"
+        ],
         "interfaces": {}
       },
       {
@@ -661,6 +718,365 @@
             "required": true
           }
         },
+        "groups": [
+          "Research"
+        ],
+        "interfaces": {}
+      },
+      {
+        "apiName": "CloudAccount",
+        "displayName": "Cloud Account",
+        "description": "One account or project at a cloud provider",
+        "primaryKey": "id",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "id": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^(aliyun|gcp):[A-Za-z0-9][A-Za-z0-9._:-]{0,180}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Title",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "provider": {
+            "description": "Provider",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "aliyun",
+                "gcp"
+              ]
+            },
+            "required": true
+          },
+          "lastReadAt": {
+            "description": "What is recorded under it was true at this instant",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true
+          }
+        },
+        "groups": [
+          "Clouds"
+        ],
+        "interfaces": {}
+      },
+      {
+        "apiName": "Host",
+        "displayName": "Host",
+        "description": "A machine in a Cloud Account",
+        "primaryKey": "id",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "id": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^(aliyun|gcp):[A-Za-z0-9][A-Za-z0-9._:-]{0,180}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Title",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "accountId": {
+            "description": "Cloud Account",
+            "schema": {
+              "type": "string",
+              "pattern": "^(aliyun|gcp):[A-Za-z0-9][A-Za-z0-9._:-]{0,180}$"
+            },
+            "required": true
+          },
+          "zone": {
+            "description": "Where it is",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "machineType": {
+            "description": "Size",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false
+          },
+          "state": {
+            "description": "State when last read",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "running",
+                "stopped",
+                "changing",
+                "deleted",
+                "missing"
+              ]
+            },
+            "required": true
+          },
+          "labels": {
+            "description": "What the cloud says it is for, as key=value",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000
+              },
+              "uniqueItems": true
+            },
+            "required": true
+          },
+          "publicAddress": {
+            "description": "Has a public address",
+            "schema": {
+              "type": "boolean"
+            },
+            "required": true
+          },
+          "createdAt": {
+            "description": "Created at",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": false
+          },
+          "createdBy": {
+            "description": "Created by",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false
+          },
+          "deletedAt": {
+            "description": "Deleted at",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": false
+          },
+          "deletedBy": {
+            "description": "Deleted by",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false
+          }
+        },
+        "groups": [
+          "Clouds"
+        ],
+        "interfaces": {}
+      },
+      {
+        "apiName": "OpenPort",
+        "displayName": "Open Port",
+        "description": "Traffic a rule of the cloud lets in to some Hosts; what a deny rule takes away is not subtracted",
+        "primaryKey": "id",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "id": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^(aliyun|gcp):[A-Za-z0-9][A-Za-z0-9._:-]{0,180}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Title",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "accountId": {
+            "description": "Cloud Account",
+            "schema": {
+              "type": "string",
+              "pattern": "^(aliyun|gcp):[A-Za-z0-9][A-Za-z0-9._:-]{0,180}$"
+            },
+            "required": true
+          },
+          "protocol": {
+            "description": "Protocol",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "ports": {
+            "description": "Ports",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "sources": {
+            "description": "Where it may come from",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000
+              },
+              "uniqueItems": true
+            },
+            "required": true
+          },
+          "openToEveryone": {
+            "description": "Open to the whole internet",
+            "schema": {
+              "type": "boolean"
+            },
+            "required": true
+          },
+          "state": {
+            "description": "State when last read",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "open",
+                "closed"
+              ]
+            },
+            "required": true
+          }
+        },
+        "groups": [
+          "Clouds"
+        ],
+        "interfaces": {}
+      },
+      {
+        "apiName": "Storage",
+        "displayName": "Storage",
+        "description": "A bucket or a disk in a Cloud Account",
+        "primaryKey": "id",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "id": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^(aliyun|gcp):[A-Za-z0-9][A-Za-z0-9._:-]{0,180}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Title",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "accountId": {
+            "description": "Cloud Account",
+            "schema": {
+              "type": "string",
+              "pattern": "^(aliyun|gcp):[A-Za-z0-9][A-Za-z0-9._:-]{0,180}$"
+            },
+            "required": true
+          },
+          "kind": {
+            "description": "Kind",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "bucket",
+                "disk"
+              ]
+            },
+            "required": true
+          },
+          "location": {
+            "description": "Where it is",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "sizeGb": {
+            "description": "Size in GB",
+            "schema": {
+              "type": "number",
+              "minimum": 0
+            },
+            "required": false
+          },
+          "lastWrittenAt": {
+            "description": "Last written at",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": false
+          },
+          "outlivesHost": {
+            "description": "A disk that is kept when its Host is deleted",
+            "schema": {
+              "type": "boolean"
+            },
+            "required": false
+          },
+          "state": {
+            "description": "State when last read",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "present",
+                "gone"
+              ]
+            },
+            "required": true
+          }
+        },
+        "groups": [
+          "Clouds"
+        ],
         "interfaces": {}
       },
       {
@@ -850,6 +1266,9 @@
             "kind": "machinery-property",
             "name": "state"
           }
+        ],
+        "groups": [
+          "Research"
         ],
         "interfaces": {
           "ProcessLog": {
@@ -1092,6 +1511,9 @@
             "kind": "machinery-property",
             "name": "state"
           }
+        ],
+        "groups": [
+          "Research"
         ],
         "interfaces": {
           "ProcessLog": {
@@ -1476,6 +1898,76 @@
         "to": {
           "type": "CostModel",
           "name": "findings",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "HostAccount",
+        "description": "The Cloud Account a Host is in",
+        "from": {
+          "type": "Host",
+          "name": "account",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "CloudAccount",
+          "name": "hosts",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "OpenPortAccount",
+        "description": "The Cloud Account whose rule it is",
+        "from": {
+          "type": "OpenPort",
+          "name": "account",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "CloudAccount",
+          "name": "openPorts",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "OpenPortHosts",
+        "description": "The Hosts it lets traffic in to",
+        "from": {
+          "type": "OpenPort",
+          "name": "hosts",
+          "cardinality": "many"
+        },
+        "to": {
+          "type": "Host",
+          "name": "openPorts",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "StorageAccount",
+        "description": "The Cloud Account it is in",
+        "from": {
+          "type": "Storage",
+          "name": "account",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "CloudAccount",
+          "name": "storage",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "StorageHosts",
+        "description": "The Hosts a disk is attached to",
+        "from": {
+          "type": "Storage",
+          "name": "hosts",
+          "cardinality": "many"
+        },
+        "to": {
+          "type": "Host",
+          "name": "storage",
           "cardinality": "many"
         }
       },
@@ -2485,6 +2977,634 @@
                 "id": {
                   "type": "string",
                   "minLength": 1
+                }
+              }
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "edits": true
+      },
+      {
+        "apiName": "CloudReadingIsLater",
+        "description": "Later than the reading on record, and not from the future",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "account",
+            "readAt"
+          ],
+          "properties": {
+            "account": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "title",
+                "provider"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^(aliyun|gcp):[A-Za-z0-9][A-Za-z0-9._:-]{0,180}$"
+                },
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4000
+                },
+                "provider": {
+                  "type": "string",
+                  "enum": [
+                    "aliyun",
+                    "gcp"
+                  ]
+                }
+              }
+            },
+            "readAt": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        }
+      },
+      {
+        "apiName": "CloudReadingIsWhole",
+        "description": "Repeats nothing, names only its own Hosts, and touches no other account",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "account",
+            "hosts",
+            "formerHosts",
+            "openPorts",
+            "storage"
+          ],
+          "properties": {
+            "account": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "title",
+                "provider"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^(aliyun|gcp):[A-Za-z0-9][A-Za-z0-9._:-]{0,180}$"
+                },
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4000
+                },
+                "provider": {
+                  "type": "string",
+                  "enum": [
+                    "aliyun",
+                    "gcp"
+                  ]
+                }
+              }
+            },
+            "hosts": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "title",
+                  "zone",
+                  "labels",
+                  "publicAddress",
+                  "state"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^(aliyun|gcp):[A-Za-z0-9][A-Za-z0-9._:-]{0,180}$"
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "zone": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "labels": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4000
+                    },
+                    "uniqueItems": true
+                  },
+                  "publicAddress": {
+                    "type": "boolean"
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "running",
+                      "stopped",
+                      "changing"
+                    ]
+                  },
+                  "machineType": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "createdAt": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "createdBy": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  }
+                }
+              }
+            },
+            "formerHosts": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "state"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^(aliyun|gcp):[A-Za-z0-9][A-Za-z0-9._:-]{0,180}$"
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "deleted",
+                      "missing"
+                    ]
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "zone": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "machineType": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "createdAt": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "createdBy": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "deletedAt": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "deletedBy": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  }
+                }
+              }
+            },
+            "openPorts": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "title",
+                  "protocol",
+                  "ports",
+                  "sources",
+                  "openToEveryone",
+                  "hosts"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^(aliyun|gcp):[A-Za-z0-9][A-Za-z0-9._:-]{0,180}$"
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "protocol": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "ports": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "sources": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4000
+                    },
+                    "uniqueItems": true
+                  },
+                  "openToEveryone": {
+                    "type": "boolean"
+                  },
+                  "hosts": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^(aliyun|gcp):[A-Za-z0-9][A-Za-z0-9._:-]{0,180}$"
+                    }
+                  }
+                }
+              }
+            },
+            "storage": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "title",
+                  "kind",
+                  "location",
+                  "hosts"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^(aliyun|gcp):[A-Za-z0-9][A-Za-z0-9._:-]{0,180}$"
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "bucket",
+                      "disk"
+                    ]
+                  },
+                  "location": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "hosts": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^(aliyun|gcp):[A-Za-z0-9][A-Za-z0-9._:-]{0,180}$"
+                    }
+                  },
+                  "sizeGb": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "lastWrittenAt": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "outlivesHost": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        }
+      },
+      {
+        "apiName": "RecordCloudReading",
+        "description": "Record everything one Cloud Account holds",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "account",
+            "readAt",
+            "hosts",
+            "formerHosts",
+            "openPorts",
+            "storage"
+          ],
+          "properties": {
+            "account": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "title",
+                "provider"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^(aliyun|gcp):[A-Za-z0-9][A-Za-z0-9._:-]{0,180}$"
+                },
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4000
+                },
+                "provider": {
+                  "type": "string",
+                  "enum": [
+                    "aliyun",
+                    "gcp"
+                  ]
+                }
+              }
+            },
+            "readAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "hosts": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "title",
+                  "zone",
+                  "labels",
+                  "publicAddress",
+                  "state"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^(aliyun|gcp):[A-Za-z0-9][A-Za-z0-9._:-]{0,180}$"
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "zone": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "labels": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4000
+                    },
+                    "uniqueItems": true
+                  },
+                  "publicAddress": {
+                    "type": "boolean"
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "running",
+                      "stopped",
+                      "changing"
+                    ]
+                  },
+                  "machineType": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "createdAt": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "createdBy": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  }
+                }
+              }
+            },
+            "formerHosts": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "state"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^(aliyun|gcp):[A-Za-z0-9][A-Za-z0-9._:-]{0,180}$"
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "deleted",
+                      "missing"
+                    ]
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "zone": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "machineType": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "createdAt": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "createdBy": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "deletedAt": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "deletedBy": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  }
+                }
+              }
+            },
+            "openPorts": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "title",
+                  "protocol",
+                  "ports",
+                  "sources",
+                  "openToEveryone",
+                  "hosts"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^(aliyun|gcp):[A-Za-z0-9][A-Za-z0-9._:-]{0,180}$"
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "protocol": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "ports": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "sources": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4000
+                    },
+                    "uniqueItems": true
+                  },
+                  "openToEveryone": {
+                    "type": "boolean"
+                  },
+                  "hosts": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^(aliyun|gcp):[A-Za-z0-9][A-Za-z0-9._:-]{0,180}$"
+                    }
+                  }
+                }
+              }
+            },
+            "storage": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "title",
+                  "kind",
+                  "location",
+                  "hosts"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^(aliyun|gcp):[A-Za-z0-9][A-Za-z0-9._:-]{0,180}$"
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "bucket",
+                      "disk"
+                    ]
+                  },
+                  "location": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "hosts": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^(aliyun|gcp):[A-Za-z0-9][A-Za-z0-9._:-]{0,180}$"
+                    }
+                  },
+                  "sizeGb": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "lastWrittenAt": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "outlivesHost": {
+                    "type": "boolean"
+                  }
                 }
               }
             }
@@ -4317,6 +5437,325 @@
           }
         ],
         "function": "WithdrawHoldoutClaim"
+      },
+      {
+        "apiName": "RecordCloudReading",
+        "description": "Record everything one Cloud Account holds",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "account",
+            "readAt",
+            "hosts",
+            "formerHosts",
+            "openPorts",
+            "storage"
+          ],
+          "properties": {
+            "account": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "title",
+                "provider"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "pattern": "^(aliyun|gcp):[A-Za-z0-9][A-Za-z0-9._:-]{0,180}$"
+                },
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4000
+                },
+                "provider": {
+                  "type": "string",
+                  "enum": [
+                    "aliyun",
+                    "gcp"
+                  ]
+                }
+              }
+            },
+            "readAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "hosts": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "title",
+                  "zone",
+                  "labels",
+                  "publicAddress",
+                  "state"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^(aliyun|gcp):[A-Za-z0-9][A-Za-z0-9._:-]{0,180}$"
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "zone": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "labels": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4000
+                    },
+                    "uniqueItems": true
+                  },
+                  "publicAddress": {
+                    "type": "boolean"
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "running",
+                      "stopped",
+                      "changing"
+                    ]
+                  },
+                  "machineType": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "createdAt": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "createdBy": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  }
+                }
+              }
+            },
+            "formerHosts": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "state"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^(aliyun|gcp):[A-Za-z0-9][A-Za-z0-9._:-]{0,180}$"
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "deleted",
+                      "missing"
+                    ]
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "zone": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "machineType": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "createdAt": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "createdBy": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "deletedAt": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "deletedBy": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  }
+                }
+              }
+            },
+            "openPorts": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "title",
+                  "protocol",
+                  "ports",
+                  "sources",
+                  "openToEveryone",
+                  "hosts"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^(aliyun|gcp):[A-Za-z0-9][A-Za-z0-9._:-]{0,180}$"
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "protocol": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "ports": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "sources": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4000
+                    },
+                    "uniqueItems": true
+                  },
+                  "openToEveryone": {
+                    "type": "boolean"
+                  },
+                  "hosts": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^(aliyun|gcp):[A-Za-z0-9][A-Za-z0-9._:-]{0,180}$"
+                    }
+                  }
+                }
+              }
+            },
+            "storage": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "title",
+                  "kind",
+                  "location",
+                  "hosts"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^(aliyun|gcp):[A-Za-z0-9][A-Za-z0-9._:-]{0,180}$"
+                  },
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "bucket",
+                      "disk"
+                    ]
+                  },
+                  "location": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "hosts": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^(aliyun|gcp):[A-Za-z0-9][A-Za-z0-9._:-]{0,180}$"
+                    }
+                  },
+                  "sizeGb": {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  "lastWrittenAt": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "outlivesHost": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "objectParameters": {},
+        "submissionCriteria": [
+          {
+            "function": "CloudReadingIsLater",
+            "arguments": {
+              "account": {
+                "parameter": "account"
+              },
+              "readAt": {
+                "parameter": "readAt"
+              }
+            },
+            "message": "This account has a later reading on record, or this one is from the future"
+          },
+          {
+            "function": "CloudReadingIsWhole",
+            "arguments": {
+              "account": {
+                "parameter": "account"
+              },
+              "hosts": {
+                "parameter": "hosts"
+              },
+              "formerHosts": {
+                "parameter": "formerHosts"
+              },
+              "openPorts": {
+                "parameter": "openPorts"
+              },
+              "storage": {
+                "parameter": "storage"
+              }
+            },
+            "message": "A reading repeats nothing, names only its own hosts, and touches no other account"
+          }
+        ],
+        "function": "RecordCloudReading"
       }
     ],
     "dataSources": []

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // What a study, an agent or a person asks before and after looking at data.
-import { environment } from './environment.mjs';
+import { configuredClouds, environment } from './environment.mjs';
 
 const usage = `npm run -s ontology -- <command>
 
@@ -12,6 +12,9 @@ const usage = `npm run -s ontology -- <command>
           roles: development walk_forward_oos out_of_sample holdout_scored diagnostic
   tried   <hypothesis>                                 what has been found about a hypothesis
   import                                               import the recorded studies
+
+  read-clouds                                          record what the clouds in .local/clouds.json hold now
+  hosts                                                which cloud, which host, what is open, what is gone
 
 A refusal exits with status 1: do not look.`;
 
@@ -70,6 +73,20 @@ try {
         await importStudies(operator, record);
         console.log(`imported ${record.studies.map(s => s.id).join(', ')}`);
       }
+      break;
+    }
+    case 'read-clouds': {
+      const { commandLine, readAccount } = await import('./read-clouds.mjs');
+      const { recordClouds } = await import('./panorama.mjs');
+      const results = await recordClouds(await local.client('cloud-reader'), configuredClouds(), { read: readAccount, run: commandLine });
+      for (const { provider, recorded, reading, error } of results)
+        console.log(error ? `${provider}: not recorded. ${error.body?.error ?? error.message}` : `${recorded}: ${reading.hosts.length} hosts, ${reading.formerHosts.length} gone, ${reading.openPorts.length} open ports, ${reading.storage.length} disks and buckets`);
+      if (results.some(result => result.error)) process.exitCode = 1;
+      break;
+    }
+    case 'hosts': {
+      const { panorama, print } = await import('./panorama.mjs');
+      console.log(print(await panorama(await local.client('operator'))));
       break;
     }
     default: console.log(usage); if (command) process.exitCode = 2;

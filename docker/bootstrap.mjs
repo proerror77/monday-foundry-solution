@@ -52,12 +52,15 @@ for (const [type, markingsProperty] of Object.entries(roles.markedTypes)) {
 }
 
 const edits = new Set([...model.functions.values()].filter(fn => fn.edits).map(fn => fn.apiName));
+const groups = new Map(model.document.objectTypes.map(type => [type.apiName, type.groups ?? []]));
 for (const [name, role] of Object.entries(roles.principals)) {
   const allowed = role.actions === 'all' ? new Set(model.actions.keys()) : new Set(role.actions);
   for (const action of allowed) if (!model.actions.has(action)) throw new Error(`${name} names an unknown action: ${action}`);
+  for (const group of role.reads) if (![...groups.values()].flat().includes(group)) throw new Error(`${name} reads an unknown group: ${group}`);
   const last = grant => grant.resource.split('/').at(-1);
   await setGrants(db, ownerOf(name), businessGrants(model).filter(grant =>
-    grant.permission === 'apply_action' ? allowed.has(last(grant))
+    grant.permission === 'view_objects' ? groups.get(last(grant)).some(group => role.reads.includes(group))
+      : grant.permission === 'apply_action' ? allowed.has(last(grant))
       : grant.permission === 'execute_function' ? !edits.has(last(grant)) || allowed.has(last(grant)) : true));
   // A modeler explores the workbench and drafts definitions. Activating one needs a second identity,
   // and a role started from this image accepts only the definition it was built with.

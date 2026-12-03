@@ -4,6 +4,8 @@ Monday 的 Ontology：对象、对象之间的关系，以及少数几个能建�
 MDN Foundry 上。存储、历史、权限、流程分析和工作台都由
 Foundry 提供，这里不重复实现。
 
+一个场景一个场景地加。已有两个：**研究**（谁看过什么、结论是什么）和**云和主机**（Monday 跑在哪里）。
+
 它不交易，也不持有权限。热路径、风控、签名、holdout 执行、campaign 入口和 DuckDB 账本都留在 Monday。
 
 ## 起步
@@ -53,15 +55,37 @@ npm run -s ontology -- tried  long-liquidation-cascade-short                    
 2. 一个 Study 占住的日子，别的 Study 不能看，它自己也只能用于打分。
 3. 带标记的结果只有持有标记的人能看到，从它得出的结论必须保留标记。
 
+## 云和主机
+
+先在 `.local/clouds.json` 写要读哪些账号。这个文件不进 git：
+
+```json
+[
+  { "provider": "gcp", "project": "你的项目" },
+  { "provider": "aliyun", "profile": "default", "auditRegions": ["ap-northeast-1"] }
+]
+```
+
+```bash
+npm run -s ontology -- read-clouds     # 看一遍云上现在有什么，记下变化
+npm run -s ontology -- hosts           # 哪个云、哪台主机、开了什么、什么已经没了
+```
+
+- 用本机已登录的 `gcloud` 和 `aliyun`，只能问固定的几种列表和查询。别的命令在代码里就被拒绝。
+- 一次读取要么完整，要么不记。有一问没有回答，这个账号就保持原样。
+- 关系只说现在有什么。已经没有的主机、端口和存储保留记录，退出关系。
+- 不记录主机地址。只有你和 `cloud-reader` 看得到；跑研究的身份和 Agent 看不到。
+
 术语见 [GLOSSARY.md](GLOSSARY.md)，关系图见 [docs/relations.md](docs/relations.md)，取舍见 [docs/design.md](docs/design.md)。
 
-## 三种身份
+## 四种身份
 
-| 身份 | 能做什么 | 标记 |
-| --- | --- | --- |
-| `operator` | 你。补登事实、记录争议、管理成员、建模 | 全部 |
-| `study-runner` | 跑研究。只能提前声明，不能补登历史 | 全部 |
-| `research-agent` | 生成候选。只读，不写 | 无 |
+| 身份 | 能做什么 | 看得到 | 标记 |
+| --- | --- | --- | --- |
+| `operator` | 你。补登事实、记录争议、管理成员、建模 | 全部 | 全部 |
+| `study-runner` | 跑研究。只能提前声明，不能补登历史 | 研究 | 全部 |
+| `research-agent` | 生成候选。只读，不写 | 研究 | 无 |
+| `cloud-reader` | 记录云上的读取，别的都不能做 | 云和主机 | 无 |
 
 在 [access/roles.json](access/roles.json) 里改，`npm run local -- up` 生效。
 
@@ -100,6 +124,7 @@ CI 用公开的 Monday 仓库核对，不跳过。
 ## 这个仓库是公开的
 
 - 只提交报告已经合并的研究。还没公开的放 `evidence/local/`，它不进 git，`import` 会一并导入本机。
+- 真实的主机、账号和地址只留在本机账本和 `.local/`。测试会拒绝提交它们。
 - `main` 受保护：只能经 PR 合并，`test` 和 `e2e` 必须通过。
 - `vendor/` 里的引擎包按它自己的 `LICENSE` 授权。
 
@@ -113,4 +138,7 @@ CI 用公开的 Monday 仓库核对，不跳过。
 - 只是本机环境：没有 TLS，身份由本机密钥签发，备份也在本机。
 - 没有启用 Rust 查询内核和 WASM 函数宿主，走 PostgreSQL 参考路径。
 - 暴露按市场和 UTC 日计，不分标的。这是保守的：任何标的看过的日子，对整个市场都算看过。
+- 云上只读虚拟机、磁盘、桶和放行规则。不读容器集群和函数。端口不减拒绝规则，也不知道主机上有没有程序在听。
+- 谁建的、谁删的来自操作审计：GCP 留 400 天；阿里云留 90 天，只查 `auditRegions` 里的地域。到期自动释放的主机没有删除人，记作 `missing`。
+- 主机上跑什么程序还没有记录。`read-clouds` 要自己运行，还没有定时。
 - 标记只管经过这里的结果。Agent 仍能直接读 Monday 仓库里的报告。

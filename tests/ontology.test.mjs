@@ -50,8 +50,9 @@ test('every object type has a writer, and every link can be created', () => {
     if (rule.op === 'addLink') linked.add(rule.link);
   }
   // Written by the function-backed actions, which the e2e suite exercises.
-  for (const type of ['MarketMonth', 'Exposure', 'HoldoutClaim']) written.add(type);
-  for (const link of ['MonthMarket', 'ExposureStudy', 'ExposureMonths', 'ClaimStudy', 'ClaimMonths', 'ClaimScoring', 'ClaimContradictions']) linked.add(link);
+  for (const type of ['MarketMonth', 'Exposure', 'HoldoutClaim', 'CloudAccount', 'Host', 'OpenPort', 'Storage']) written.add(type);
+  for (const link of ['MonthMarket', 'ExposureStudy', 'ExposureMonths', 'ClaimStudy', 'ClaimMonths', 'ClaimScoring', 'ClaimContradictions',
+    'HostAccount', 'OpenPortAccount', 'OpenPortHosts', 'StorageAccount', 'StorageHosts']) linked.add(link);
   for (const [name, type] of model.objects) if (!type.typeClasses?.some(c => c.kind === 'machinery-log')) assert.ok(written.has(name), `${name} has no writer`);
   for (const name of model.links.keys()) if (!name.endsWith('LogProcess')) assert.ok(linked.has(name), `${name} is never created`);
 });

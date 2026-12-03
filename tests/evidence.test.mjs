@@ -35,6 +35,25 @@ test('only studies whose reports are merged are committed to this public reposit
   assert.match(readFileSync(new URL('../.gitignore', import.meta.url), 'utf8'), /^evidence\/local\/$/m);
 });
 
+test('no fact about a real host, account or address is committed to this public repository', () => {
+  const root = new URL('../', import.meta.url);
+  const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard'], { cwd: root, encoding: 'utf8' }).trim().split('\n')
+    .filter(file => !/^(vendor\/|package-lock\.json$)/.test(file));
+  assert.ok(files.includes('scripts/read-clouds.mjs') && files.length > 20, 'or this check proves nothing');
+  // Addresses of no one: reserved for examples, private, loopback, and two public resolvers the isolation test must not reach.
+  const nobody = /^(0\.0\.0\.0|127\.|10\.|192\.168\.|192\.0\.2\.|198\.51\.100\.|203\.0\.113\.|1\.1\.1\.1$)/;
+  const found = [];
+  for (const file of files) {
+    const text = readFileSync(new URL(file, root), 'utf8');
+    for (const [pattern, real] of [
+      [/(?<![\w.])\d{1,3}(?:\.\d{1,3}){3}(?![\w.])/g, address => !nobody.test(address)],
+      [/\b(?:i|d|sg|sgr|vpc|vsw|eip|eni|s|rg)-[a-z0-9]{18,24}\b/g, () => true], [/(?<![\w-])\d{16}(?![\w-])/g, () => true], [/(?<![\w-])\d{18,20}(?![\w-])/g, () => true],
+      [/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, email => !/@(example\.invalid|users\.noreply\.github\.com)$/.test(email) && !/^[\w-]+@v?\d/.test(email)],
+    ]) for (const match of text.match(pattern) ?? []) if (real(match)) found.push(`${file}: ${match}`);
+  }
+  assert.deepEqual(found, []);
+});
+
 test('the committed installation matches its sources', () => {
   for (const [name, bytes] of Object.entries(artifacts()))
     assert.ok(readFileSync(new URL(`../solution/${name}`, import.meta.url)).equals(bytes), `solution/${name} is stale; run npm run build`);

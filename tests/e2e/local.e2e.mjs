@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { environment } from '../../scripts/environment.mjs';
 import { artifacts } from '../../scripts/build.mjs';
 import { evidence, importStudies } from '../../scripts/import-studies.mjs';
+import { panorama, recordClouds } from '../../scripts/panorama.mjs';
 import { document } from '../../src/ontology.mjs';
 
 const backups = mkdtempSync(join(tmpdir(), 'monday-backups-'));
@@ -16,10 +17,10 @@ const env = environment('monday-foundry-e2e', 3399, { backups });
 const next = new URL('../../solution-next/', import.meta.url);
 const market = { type: 'Market', id: 'binance-usdm' };
 const study = id => ({ type: 'Study', id });
-let operator, runner, agent;
+let operator, runner, agent, reader;
 const refused = (status, pattern) => error => { assert.equal(error.status, status, error.message); if (pattern) assert.match(error.message, pattern); return true; };
 
-const connect = async () => { [operator, runner, agent] = await Promise.all(['operator', 'study-runner', 'research-agent'].map(name => env.client(name))); };
+const connect = async () => { [operator, runner, agent, reader] = await Promise.all(['operator', 'study-runner', 'research-agent', 'cloud-reader'].map(name => env.client(name))); };
 before(async () => {
   env.reset({ quiet: true });
   await env.up({ quiet: true });
@@ -257,6 +258,176 @@ test('marked outcomes never reach the candidate generator, and cannot be launder
   }), refused(409, /must carry the marking/));
 });
 
+// Where Monday runs. Every account, host and address is invented; 203.0.113.0/24 is reserved for examples.
+const cloud = { id: 'gcp:example', title: 'gcp example', provider: 'gcp' };
+const inCloud = (type, id) => ({ type, id: type === 'OpenPort' ? `gcp:example:${id}` : `gcp:${id}` });
+const machine = (id, over) => ({ id: `gcp:${id}`, title: id, zone: 'zone-a', state: 'running', labels: [], publicAddress: true, ...over });
+const gone = (id, over) => ({ id: `gcp:${id}`, state: 'deleted', ...over });
+const opening = (id, on, over) => ({ id: `gcp:example:${id}`, title: id, protocol: 'tcp', ports: '22', sources: ['203.0.113.0/24'], openToEveryone: false, hosts: on.map(h => `gcp:${h}`), ...over });
+const volume = (id, on, over) => ({ id: `gcp:${id}`, title: id, kind: 'disk', location: 'zone-a', sizeGb: 10, outlivesHost: true, hosts: on.map(h => `gcp:${h}`), ...over });
+let hour = Date.parse('2026-01-01T00:00:00Z');
+const nextHour = () => new Date(hour += 3_600_000).toISOString();
+const record = (over = {}, client = reader) => client.apply('RecordCloudReading', { account: cloud, readAt: nextHour(), hosts: [], formerHosts: [], openPorts: [], storage: [], ...over });
+const ends = async (object, link, as) => (await operator.linked(object, link, as)).map(item => item.ref.id).sort();
+const CLOUD_TYPES = ['CloudAccount', 'Host', 'OpenPort', 'Storage'];
+const cloudRevisions = async () => Object.fromEntries(await Promise.all(CLOUD_TYPES.map(async type =>
+  [type, Object.fromEntries((await operator.query({ type, limit: 100 })).items.map(i => [i.ref.id, i.revision]))])));
+const steady = { hosts: [machine('a'), machine('b')], openPorts: [opening('ssh', ['a', 'b'])], storage: [volume('data', ['a']), { ...volume('bucket', []), kind: 'bucket' }] };
+
+test('a reading records what a cloud account holds, and how it hangs together', async () => {
+  await record({ ...steady, formerHosts: [gone('old', { zone: 'zone-b', createdBy: 'someone', createdAt: '2025-12-01T00:00:00Z', deletedBy: 'someone', deletedAt: '2025-12-02T00:00:00Z' }), gone('unnamed')] });
+  const account = { type: 'CloudAccount', id: 'gcp:example' };
+  assert.deepEqual(await ends(account, 'hosts', 'Host'), ['gcp:a', 'gcp:b'], 'only hosts that exist');
+  assert.deepEqual(await ends(account, 'openPorts', 'OpenPort'), ['gcp:example:ssh']);
+  assert.deepEqual(await ends(account, 'storage', 'Storage'), ['gcp:bucket', 'gcp:data']);
+  assert.deepEqual(await ends(inCloud('OpenPort', 'ssh'), 'hosts', 'Host'), ['gcp:a', 'gcp:b']);
+  assert.deepEqual(await ends(inCloud('Host', 'a'), 'storage', 'Storage'), ['gcp:data']);
+  assert.deepEqual(await ends(inCloud('Host', 'b'), 'openPorts', 'OpenPort'), ['gcp:example:ssh']);
+  const { title, zone, deletedBy, accountId } = (await operator.object('Host', 'gcp:old')).properties;
+  assert.deepEqual({ title, zone, deletedBy, accountId }, { title: 'gcp:old', zone: 'zone-b', deletedBy: 'someone', accountId: 'gcp:example' });
+  assert.equal((await operator.object('Host', 'gcp:unnamed')).properties.zone, 'unknown', 'what nobody recorded is not guessed');
+  const graph = await operator.service('explore_graph', { object: account, depth: 2 });
+  for (const id of ['gcp:a', 'gcp:b', 'gcp:example:ssh', 'gcp:data', 'gcp:bucket']) assert.ok(graph.nodes.some(n => n.ref.id === id), id);
+});
+
+test('a second reading changes only what changed', async () => {
+  const before = await cloudRevisions();
+  await record(steady);
+  assert.deepEqual(await cloudRevisions(), { ...before, CloudAccount: { 'gcp:example': before.CloudAccount['gcp:example'] + 1 } }, 'the account says when it was read');
+  assert.equal((await operator.object('CloudAccount', 'gcp:example')).properties.lastReadAt, new Date(hour).toISOString());
+  await record({ ...steady, hosts: [machine('a', { state: 'stopped', publicAddress: false }), machine('b')] });
+  const after = await cloudRevisions();
+  assert.deepEqual({ ...after, CloudAccount: 0 }, { ...before, Host: { ...before.Host, 'gcp:a': before.Host['gcp:a'] + 1 }, CloudAccount: 0 });
+  assert.deepEqual(await ends({ type: 'CloudAccount', id: 'gcp:example' }, 'hosts', 'Host'), ['gcp:a', 'gcp:b'], 'a stopped host still exists');
+  await record(steady);
+});
+
+test('what is no longer there keeps its record and leaves the relations', async () => {
+  const account = { type: 'CloudAccount', id: 'gcp:example' };
+  const host = async id => (await operator.object('Host', `gcp:${id}`)).properties;
+  await record({ hosts: [machine('a')], openPorts: [], storage: [volume('data', [])] });
+  assert.equal((await host('b')).state, 'missing', 'gone, and nobody is on record as deleting it');
+  assert.equal((await operator.object('OpenPort', 'gcp:example:ssh')).properties.state, 'closed');
+  assert.equal((await operator.object('Storage', 'gcp:bucket')).properties.state, 'gone');
+  assert.deepEqual(await ends(account, 'hosts', 'Host'), ['gcp:a']);
+  assert.deepEqual(await ends(account, 'openPorts', 'OpenPort'), []);
+  assert.deepEqual(await ends(account, 'storage', 'Storage'), ['gcp:data']);
+  assert.deepEqual(await ends(inCloud('OpenPort', 'ssh'), 'hosts', 'Host'), []);
+  assert.deepEqual(await ends(inCloud('Host', 'a'), 'storage', 'Storage'), [], 'a detached disk');
+
+  const by = { deletedAt: '2026-01-01T05:00:00Z', deletedBy: 'someone' };
+  await record({ hosts: [machine('a')], formerHosts: [gone('b', { title: 'not its name', zone: 'elsewhere', ...by })], storage: [volume('data', [])] });
+  const { title, zone, state, deletedBy } = await host('b');
+  assert.deepEqual({ title, zone, state, deletedBy }, { title: 'b', zone: 'zone-a', state: 'deleted', deletedBy: 'someone' }, 'what was read while it existed stays');
+  await record({ hosts: [machine('a')], formerHosts: [gone('b', { state: 'missing' })], storage: [volume('data', [])] });
+  assert.equal((await host('b')).state, 'deleted', 'known to be deleted, it does not become missing');
+
+  await record(steady);
+  assert.equal((await host('b')).state, 'running', 'what the cloud lists is there');
+  assert.equal((await operator.object('OpenPort', 'gcp:example:ssh')).properties.state, 'open');
+  assert.deepEqual(await ends(inCloud('OpenPort', 'ssh'), 'hosts', 'Host'), ['gcp:a', 'gcp:b']);
+  assert.deepEqual(await ends(account, 'storage', 'Storage'), ['gcp:bucket', 'gcp:data']);
+});
+
+test('creation is recorded once: a later reading adds who, and keeps when', async () => {
+  const known = (over) => ({ ...steady, hosts: [machine('a', over), machine('b')] });
+  await record(known({ createdAt: '2025-11-01T00:00:00.500Z' }));
+  await record(known({ createdAt: '2025-11-01T00:00:00.500Z', createdBy: 'someone' }));
+  await record(steady);
+  await record({ ...steady, hosts: [machine('b')], storage: [], formerHosts: [gone('a', { createdAt: '2025-11-01T00:00:09Z', createdBy: 'someone', deletedAt: '2026-01-01T09:00:00Z', deletedBy: 'other' })], openPorts: [opening('ssh', ['b'])] });
+  const { createdAt, createdBy, deletedBy } = (await operator.object('Host', 'gcp:a')).properties;
+  assert.deepEqual({ createdAt, createdBy, deletedBy }, { createdAt: '2025-11-01T00:00:00.500Z', createdBy: 'someone', deletedBy: 'other' });
+  await record(steady);
+});
+
+test('the panorama answers which cloud, which host does what, what is open, what is kept, and what is gone', async () => {
+  const other = { id: 'aliyun:example', title: 'aliyun example', provider: 'aliyun' };
+  await record({
+    hosts: [machine('a', { labels: ['role=collector'], machineType: 'small' }), machine('b', { state: 'stopped', publicAddress: false })],
+    openPorts: [opening('ssh', ['a'], { sources: ['0.0.0.0/0'], openToEveryone: true }), opening('web', ['a', 'b'], { ports: '80' })],
+    storage: [volume('data', ['a']), volume('boot', ['a'], { outlivesHost: false, sizeGb: 20 }), volume('loose', []), { id: 'gcp:bucket', title: 'bucket', kind: 'bucket', location: 'x', lastWrittenAt: '2026-01-02T00:00:00.000Z', hosts: [] }],
+    formerHosts: [
+      gone('months-ago', { title: 'months ago', createdAt: '2025-01-01T00:00:00.000Z', deletedAt: '2025-06-01T00:00:00.000Z', deletedBy: 'someone' }),
+      gone('lately', { title: 'lately', createdAt: '2025-12-01T00:00:00.000Z', deletedAt: '2025-12-30T00:00:00.000Z', deletedBy: 'someone' }),
+      gone('unknown-age', { deletedAt: '2025-12-31T00:00:00.000Z', deletedBy: 'someone' }),
+      gone('quick-1', { createdAt: '2026-01-02T01:00:00.000Z', deletedAt: '2026-01-02T01:20:00.000Z' }), gone('quick-2', { createdAt: '2026-01-02T02:00:00.000Z', deletedAt: '2026-01-02T02:10:00.000Z' }),
+      gone('quick-long-ago', { createdAt: '2025-12-20T01:00:00.000Z', deletedAt: '2025-12-20T01:20:00.000Z' }),
+    ],
+  });
+  await record({ account: other });
+  const view = await panorama(reader, Date.parse('2026-01-03T00:00:00Z'));
+  assert.deepEqual(view.map(a => a.title), ['aliyun example', 'gcp example']);
+  assert.deepEqual(view[0].hosts, []);
+  const { hosts, unattached, buckets, deleted, cameAndWent, lastReadAt } = view[1];
+  assert.equal(lastReadAt, new Date(hour - 3_600_000).toISOString());
+  assert.deepEqual(hosts, [
+    { title: 'a', state: 'running', zone: 'zone-a', machineType: 'small', labels: ['role=collector'], publicAddress: true, openToEveryone: ['tcp 22'], openToSome: ['tcp 80'],
+      disks: [{ title: 'boot', sizeGb: 20, outlivesHost: false }, { title: 'data', sizeGb: 10, outlivesHost: true }] },
+    { title: 'b', state: 'stopped', zone: 'zone-a', labels: [], publicAddress: false, openToEveryone: [], openToSome: ['tcp 80'], disks: [] },
+  ]);
+  assert.deepEqual(unattached, [{ title: 'loose', sizeGb: 10, outlivesHost: true }]);
+  assert.deepEqual(buckets, [{ title: 'bucket', lastWrittenAt: '2026-01-02T00:00:00.000Z' }]);
+  assert.deepEqual(deleted.map(h => [h.title, h.deletedBy]), [['gcp:unknown-age', 'someone'], ['lately', 'someone']], 'in the last thirty days, newest first, without those that lived less than a day');
+  assert.equal(cameAndWent, 2, 'in the last day');
+  await record({ account: other, openPorts: [], storage: [] });
+  await record(steady);
+});
+
+test('recording the clouds: each account by itself, and nothing from a reading that could not be completed', async () => {
+  const before = await cloudRevisions();
+  const at = nextHour();
+  const asked = [];
+  const read = async (account, run, lastRead) => {
+    asked.push([account.provider, await lastRead(`${account.provider}:example`)]);
+    if (account.provider === 'aliyun') throw new Error('no answer');
+    return { account: cloud, readAt: at, formerHosts: [], ...steady };
+  };
+  const results = await recordClouds(reader, [{ provider: 'aliyun' }, { provider: 'gcp' }], { read, run: async () => { throw new Error('not used'); } });
+  assert.deepEqual(results.map(r => [r.provider, r.recorded, r.error?.message]), [['aliyun', undefined, 'no answer'], ['gcp', 'gcp:example', undefined]]);
+  assert.match(asked[1][1], /^2026-01-/, 'the reader is told when the account was last read');
+  const after = await cloudRevisions();
+  assert.equal(after.CloudAccount['aliyun:example'], before.CloudAccount['aliyun:example']);
+  assert.equal(after.CloudAccount['gcp:example'], before.CloudAccount['gcp:example'] + 1);
+});
+
+test('a reading that is late or not whole is refused and changes nothing', async () => {
+  const before = await cloudRevisions();
+  const other = { ...cloud, id: 'gcp:other', title: 'other' };
+  for (const [over, message] of [
+    [{ readAt: '2025-12-31T00:00:00Z' }, /later reading/], [{ readAt: '2099-01-01T00:00:00Z' }, /from the future/],
+    [{ openPorts: [opening('ssh', ['nowhere'])] }, /only its own hosts/], [{ account: other }, /touches no other account/],
+    [{ formerHosts: [gone('a')] }, /repeats nothing/],
+  ]) await assert.rejects(record({ ...steady, ...over }), refused(409, message), JSON.stringify(over));
+  for (const over of [{ hosts: [machine('a', { state: 'deleted' })] }, { hosts: [machine('a', { note: 'x' })] }, { hosts: [{ id: 'gcp:a' }] }, { account: { ...cloud, provider: 'elsewhere' } }])
+    await assert.rejects(record({ ...steady, ...over }), refused(400), JSON.stringify(over));
+  assert.deepEqual(await cloudRevisions(), before);
+  assert.equal(await operator.object('CloudAccount', 'gcp:other'), undefined);
+});
+
+test('only the cloud reader and you can see where Monday runs, and the cloud reader sees nothing else', async () => {
+  const host = { type: 'Host', id: 'gcp:a' }, all = type => ({ op: 'query', query: { type } });
+  /** Every way an identity could come to see objects of a type: how many it sees, or that it is refused. */
+  const ways = async (client, type) => Promise.all([
+    client.query({ type }).then(r => r.items.length),
+    client.query({ type, asOf: { knowledgeAt: new Date().toISOString() } }).then(r => r.items.length),
+    client.service('evaluate_set', { set: all(type) }).then(r => r.items.length),
+    client.service('aggregate_set', { set: all(type), metrics: { n: { op: 'count' } } }).then(r => r.items.reduce((sum, item) => sum + item.metrics.n, 0)),
+  ].map(way => way.catch(error => { assert.equal(error.status, 403, error.message); return 0; })));
+  for (const type of ['Host', 'Study']) assert.ok((await ways(operator, type)).every(n => n > 0), `you see every ${type}, or this check proves nothing`);
+  for (const [name, client] of [['study-runner', runner], ['research-agent', agent]]) {
+    for (const type of CLOUD_TYPES) assert.deepEqual(await ways(client, type), [0, 0, 0, 0], `${name} ${type}`);
+    await assert.rejects(client.linked({ type: 'CloudAccount', id: 'gcp:example' }, 'hosts', 'Host'), refused(403));
+    await assert.rejects(client.service('explore_graph', { object: host, depth: 1 }), refused(403));
+    await assert.rejects(client.service('edit_history', { object: host }), refused(403));
+    await assert.rejects(record(steady, client), refused(403));
+  }
+  for (const type of ['Study', 'Exposure', 'Finding', 'Evidence', 'StudyStateLog']) assert.deepEqual(await ways(reader, type), [0, 0, 0, 0], `cloud-reader ${type}`);
+  await assert.rejects(reader.service('explore_graph', { object: study('oi-vol-sequence'), depth: 1 }), refused(403));
+  for (const [action, input] of [['RegisterMarket', { id: 'no', title: 'n', venue: 'v', product: 'p' }], ['RegisterStudy', { id: 'no', title: 'n', question: 'q', boundary: 'canonical_campaign', state: 'planned' }]])
+    await assert.rejects(reader.apply(action, input), refused(403), action);
+  assert.ok((await ways(reader, 'Host')).every(n => n > 0));
+});
+
 test('bad input is refused, and values keep their types', async () => {
   await plan('typed');
   for (const over of [{ firstDay: '2026-02-30', lastDay: '2026-03-01' }, { firstDay: '2026-03-02', lastDay: '2026-03-01' }, { firstDay: '2025-01-01', lastDay: '2026-12-31' }])
@@ -331,7 +502,7 @@ test('the runtime database role cannot change definitions, grants, policies or b
   assert.equal(sql(`SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname='monday_runtime'`).stdout.trim(), 'f');
 });
 
-const everyRevision = async () => Object.fromEntries(await Promise.all(['Study', 'Exposure', 'HoldoutClaim', 'Finding', 'Evidence', 'Dataset', 'Hypothesis', 'Market', 'MarketMonth', 'CostModel'].map(async type =>
+const everyRevision = async () => Object.fromEntries(await Promise.all([...CLOUD_TYPES, 'Study', 'Exposure', 'HoldoutClaim', 'Finding', 'Evidence', 'Dataset', 'Hypothesis', 'Market', 'MarketMonth', 'CostModel'].map(async type =>
   [type, (await operator.query({ type, limit: 100 })).items.map(i => [i.ref.id, i.revision]).sort()])));
 const release = () => execFileSync('docker', ['exec', env.inspect('postgres').Id, 'psql', '-U', 'postgres', '-d', 'monday', '-Atc', 'SELECT release FROM eigos_monday.ontology'], { encoding: 'utf8' }).trim();
 

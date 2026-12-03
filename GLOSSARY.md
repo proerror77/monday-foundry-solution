@@ -56,6 +56,28 @@ from one recorded Exposure.
 
 **Evidence** — A content-addressed artifact that backs a Study.
 
+## Clouds
+
+**Cloud Account** — One account or project at a cloud provider.
+
+**Reading** — Everything one Cloud Account held at one instant. A Reading is whole or
+it is not made.
+
+**Host** — A machine in a Cloud Account. A Host that is `running`, `stopped` or
+`changing` exists.
+
+**Deleted** — A Host that someone is on record as deleting.
+
+**Missing** — A Host that the cloud no longer lists, and that nobody is on record as
+deleting.
+
+**Open Port** — Traffic that a rule of the cloud lets in to some Hosts. It says what
+is let in, not whether anything answers.
+
+**Storage** — A bucket or a disk in a Cloud Account.
+
+**Outlives its Host** — A disk that is kept when its Host is deleted.
+
 ## Access
 
 **Marking** — A label a reader must hold to see an object. A result derived from a

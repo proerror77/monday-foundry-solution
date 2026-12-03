@@ -104,6 +104,18 @@ export function environment(project = 'monday-foundry-local', port = 3310, { bac
   };
 }
 
+/** The cloud accounts to read. They are named only on this machine. */
+export function configuredClouds(file = `${root}.local/clouds.json`) {
+  if (!existsSync(file)) throw new Error(`Name the cloud accounts to read in ${file}; see README.md`);
+  const accounts = JSON.parse(readFileSync(file, 'utf8'));
+  const needs = { aliyun: ['profile', 'auditRegions'], gcp: ['project'] };
+  for (const account of accounts) {
+    const missing = needs[account.provider]?.filter(name => !account[name]?.length) ?? ['provider'];
+    if (missing.length) throw new Error(`${file}: ${JSON.stringify(account)} needs ${missing.join(', ')}`);
+  }
+  return accounts;
+}
+
 export class OntologyError extends Error {
   constructor(status, body) { super(`${status} ${body?.error ?? JSON.stringify(body)}`); this.status = status; this.body = body; }
 }

@@ -5,12 +5,14 @@
       "purpose": "You. Imports facts that were not declared first, corrects the record, administers members.",
       "organizationRole": "admin",
       "modeler": true,
+      "reads": ["Research", "Clouds"],
       "markings": ["FOLD_VALIDATION", "SEALED_HOLDOUT"],
       "actions": "all"
     },
     "study-runner": {
       "purpose": "Runs studies. Declares looks and claims before they happen. Cannot import history or dispute claims.",
       "organizationRole": "editor",
+      "reads": ["Research"],
       "markings": ["FOLD_VALIDATION", "SEALED_HOLDOUT"],
       "actions": [
         "RegisterStudy", "MoveStudy", "RegisterHypothesis", "RegisterDataset", "RegisterEvidence",
@@ -21,8 +23,16 @@
     "research-agent": {
       "purpose": "Generates candidates. Reads relations and asks who looked. Never sees marked outcomes, never writes.",
       "organizationRole": "viewer",
+      "reads": ["Research"],
       "markings": [],
       "actions": []
+    },
+    "cloud-reader": {
+      "purpose": "Records what the clouds say. Sees where Monday runs and nothing else.",
+      "organizationRole": "editor",
+      "reads": ["Clouds"],
+      "markings": [],
+      "actions": ["RecordCloudReading"]
     }
   },
   "markedTypes": { "Finding": "markings" }

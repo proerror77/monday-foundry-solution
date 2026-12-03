@@ -62,6 +62,8 @@ const REQUIRED_MARKING = {
   walk_forward_oos: 'FOLD_VALIDATION', out_of_sample: 'FOLD_VALIDATION', diagnostic: 'FOLD_VALIDATION', holdout_scored: 'SEALED_HOLDOUT',
 };
 const NEXT_STUDY_STATE = { planned: 'running', running: 'reported' };
+const CLOCK_SKEW_MS = 5 * 60_000;
+const distinct = values => new Set(values).size === values.length;
 
 const guards = {
   async DayRangeIsValid({ firstDay, lastDay }) { return daysBetween(firstDay, lastDay) !== undefined; },
@@ -104,6 +106,22 @@ const guards = {
     const { properties: p } = await objects.read(claim);
     return p.state === 'accepted'
       && everyDay({ market: { id: p.marketId }, ...p }, objects, day => day.reservation?.claim === claim.id);
+  },
+
+  async CloudReadingIsLater({ account, readAt }, { objects }) {
+    const [known] = await objects.readBatch([{ type: 'CloudAccount', id: account.id }]);
+    const at = Date.parse(readAt);
+    return at <= Date.now() + CLOCK_SKEW_MS && !(known && at <= Date.parse(known.properties.lastReadAt));
+  },
+
+  async CloudReadingIsWhole({ account, hosts, formerHosts, openPorts, storage }, { objects }) {
+    const ids = { Host: [...hosts, ...formerHosts].map(h => h.id), OpenPort: openPorts.map(p => p.id), Storage: storage.map(s => s.id) };
+    const there = new Set(hosts.map(h => h.id));
+    if (![account.id, ...Object.values(ids).flat()].every(id => id.startsWith(`${account.provider}:`))) return false;
+    if (!Object.values(ids).every(distinct)) return false;
+    if (![...openPorts, ...storage].every(item => distinct(item.hosts) && item.hosts.every(id => there.has(id)))) return false;
+    const refs = Object.entries(ids).flatMap(([type, list]) => list.map(id => ({ type, id })));
+    return (await objects.readBatch(refs)).every(({ properties: p }) => p.accountId === account.id);
   },
 };
 
@@ -214,6 +232,65 @@ const stageClaim = (input, context, state, claimedAt) => {
   });
 };
 
+/** Create it, or edit the fields that differ. A field that is not given stays as it is. */
+async function put(graph, ref, stored, fields, initial = {}) {
+  const given = Object.entries(stored ? fields : { id: ref.id, ...initial, ...fields }).filter(([, value]) => value !== undefined);
+  if (!stored) return graph.create(ref, Object.fromEntries(given));
+  const changed = given.filter(([name, value]) => JSON.stringify(value) !== JSON.stringify(stored.properties[name]));
+  if (changed.length) await graph.edit(ref, stored.revision, Object.fromEntries(changed));
+}
+
+/** What a Cloud Account holds: the relation to it, and what its objects become when they are listed and when they are not. */
+const HOLDINGS = {
+  Host: { relation: 'hosts', link: 'HostAccount', gone: { state: 'missing', publicAddress: false } },
+  OpenPort: { relation: 'openPorts', link: 'OpenPortAccount', on: 'OpenPortHosts', there: { state: 'open' }, gone: { state: 'closed' } },
+  Storage: { relation: 'storage', link: 'StorageAccount', on: 'StorageHosts', there: { state: 'present' }, gone: { state: 'gone' } },
+};
+
+/** Make the Hosts an Open Port or a disk is related to exactly these. */
+async function relateHosts(graph, link, from, ids) {
+  const now = (await graph.follow(from, 'hosts')).map(host => host.ref.id);
+  const edge = id => ({ type: link, from, to: { type: 'Host', id } });
+  for (const id of now) if (!ids.includes(id)) await graph.unlink(edge(id));
+  await graph.linkBatch(ids.filter(id => !now.includes(id)).map(edge));
+}
+
+async function RecordCloudReading({ account: { id, ...account }, readAt, formerHosts, ...listed }, context) {
+  const result = { type: 'CloudAccount', id };
+  return context.edit(result, async graph => {
+    const stored = async (type, ids) => new Map((await graph.readBatch(ids.map(item => ({ type, id: item })))).map(object => [object.ref.id, object]));
+    await put(graph, result, (await stored('CloudAccount', [id])).get(id), { ...account, lastReadAt: readAt });
+    const heardOf = new Set(formerHosts.map(host => host.id));
+
+    for (const [type, { relation, link, on, there, gone }] of Object.entries(HOLDINGS)) {
+      const items = listed[relation], ids = new Set(items.map(item => item.id));
+      const before = await graph.follow(result, relation), related = new Set(before.map(object => object.ref.id));
+      for (const object of before) if (!ids.has(object.ref.id)) {
+        await graph.unlink({ type: link, from: object.ref, to: result });
+        if (on) await relateHosts(graph, on, object.ref, []);
+        if (!heardOf.has(object.ref.id)) await put(graph, object.ref, object, gone);
+      }
+      const known = await stored(type, [...ids]);
+      for (const { id: item, hosts, ...seen } of items) {
+        const ref = { type, id: item };
+        await put(graph, ref, known.get(item), { accountId: id, ...there, ...seen });
+        if (on) await relateHosts(graph, on, ref, hosts);
+      }
+      await graph.linkBatch(items.filter(item => !related.has(item.id)).map(item => ({ type: link, from: { type, id: item.id }, to: result })));
+    }
+
+    // Hosts that are gone: what was read while they existed stays, and what is now known about their end is added.
+    const known = await stored('Host', [...heardOf]);
+    for (const { id: host, title, zone, machineType, state, createdAt, createdBy, deletedAt, deletedBy } of formerHosts) {
+      const object = known.get(host), was = object?.properties ?? {};
+      const ended = state === 'deleted' ? { state, deletedAt, deletedBy } : was.state === 'deleted' ? {} : { state };
+      await put(graph, { type: 'Host', id: host }, object,
+        { publicAddress: false, createdAt: was.createdAt ?? createdAt, createdBy: was.createdBy ?? createdBy, ...ended },
+        { accountId: id, title: title ?? host, zone: zone ?? 'unknown', machineType, labels: [] });
+    }
+  });
+}
+
 const edits = {
   RecordExposure: async (input, context) => stageExposure(input, context, { basis: 'live_record' }),
   ImportExposure: async (input, context) => stageExposure(input, context, { since: input.exposedSince, basis: input.basis }),
@@ -224,6 +301,7 @@ const edits = {
     await release(graph, held);
     await graph.edit(claim, held.revision, { state: 'withdrawn' });
   }),
+  RecordCloudReading,
 };
 
 export function register() {
