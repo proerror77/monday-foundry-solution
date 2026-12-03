@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { test } from 'node:test';
 import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
 import { KEYS, register, safety } from '../src/implementation.mjs';
 import { document } from '../src/ontology.mjs';
 import { trading } from '../src/trading.mjs';
-import { missingIn, problemsIn, TABLES } from '../scripts/trading.mjs';
+import { missingIn, print, problemsIn, readTables, TABLES } from '../scripts/trading.mjs';
 
 const model = new Ontology(document);
 const { handlers, sources } = register();
@@ -198,21 +200,45 @@ test('a table that is not what its last load left is not called safe', () => {
   assert.deepEqual(changed(read({ Strategy: { rows: 3 } })), ['unsafe', [['changed', 'Strategy']]]);
   assert.deepEqual(changed(read({ Position: { rows: 1, claimedAt: at } })), ['safe', []], 'a load is on its way, so nothing is settled yet');
   const t = tables(), now = read({ Position: { rows: 1 } });
-  assert.deepEqual(kinds(safety({ ...t, TableReading: now }, at, read({ Position: { claimedAt: ago(9), readAt: ago(9) } }))), [], 'it was loaded while this was being read');
-  assert.deepEqual(kinds(safety({ ...t, TableReading: now }, at, read({ Position: { readAt: ago(9) } }))), [], 'it was closed while this was being read');
-  assert.deepEqual(kinds(safety({ ...t, TableReading: now }, at, now.filter(r => r.id !== 'Position'))), [], 'it was read for the first time while this was being read');
+  const during = before => { const report = safety({ ...t, TableReading: now }, at, before); return [report.verdict, why(report)]; };
+  const moving = ['watch', [['moving', 'Position']]];
+  assert.deepEqual(during(read({ Position: { claimedAt: ago(9), readAt: ago(9) } })), moving, 'it was loaded while this was being read');
+  assert.deepEqual(during(read({ Position: { readAt: ago(9) } })), moving, 'it was closed while this was being read');
+  assert.deepEqual(during(read({ Position: { claimedAt: ago(9) } })), moving, 'it was claimed while this was being read');
+  assert.deepEqual(during(now.filter(r => r.id !== 'Position')), moving, 'it was read for the first time while this was being read');
 });
 
-test('a report that meets a load on its way does not take it for a change', async () => {
-  const t = tables(), reports = [read({}, t), read({ Position: { claimedAt: at, rows: 3, readAt: at } }, t)];
-  const at0 = graphOf({ ...t, TableReading: [] }), seen = [];
-  const objects = { query: async call => {
-    if (call.type !== 'TableReading') { seen.push(call.type); return at0.query(call); }
-    return { items: reports[seen.length ? 1 : 0].map(properties => ({ ref: { type: 'TableReading', id: properties.id }, properties })) };
-  } };
-  assert.deepEqual(kinds(await handlers.get('TradingSafety')({ at }, { objects })), [], 'the third position came after the positions were read');
-  reports[0] = reports[1];
-  assert.deepEqual(kinds(await handlers.get('TradingSafety')({ at }, { objects })), ['changed']);
+test('what was read while a load opened or closed is read again, and a system that never stands still is not called safe', async () => {
+  const t = tables(), graph = graphOf({ ...t, TableReading: [] });
+  const report = async readings => {
+    let turn = 0;
+    const objects = { query: async call => call.type !== 'TableReading' ? graph.query(call)
+      : { items: readings[Math.min(turn++, readings.length - 1)].map(properties => ({ ref: { type: 'TableReading', id: properties.id }, properties })) } };
+    const found = await handlers.get('TradingSafety')({ at }, { objects });
+    return [found.verdict, why(found), turn];
+  };
+  const loaded = (seconds, rows = 2) => read({ Position: { claimedAt: ago(seconds), readAt: ago(seconds), rows } }, t);
+  assert.deepEqual(await report([loaded(5)]), ['safe', [], 2]);
+  assert.deepEqual(await report([loaded(5), loaded(4)]), ['safe', [], 4], 'the second time nothing moved');
+  assert.deepEqual(await report([loaded(5), loaded(4, 3)]), ['unsafe', [['changed', 'Position']], 4], 'and the third position is still missing');
+  assert.deepEqual(await report([read({ Position: { claimedAt: at } }, t)]), ['safe', [], 2], 'a load that is on its way all along');
+  assert.deepEqual(await report([9, 8, 7, 6, 5, 4, 3].map(seconds => loaded(seconds))), ['watch', [['moving', 'Position']], 6]);
+});
+
+test('an account whose equity nobody read is not worth nothing', () => {
+  const t = tables(), unread = look(change('TradingAccount', 0, { equityUsd: undefined }));
+  assert.deepEqual([unread.equityUsd, unread.verdict, why(unread)], [null, 'watch', [['noEquity', 'bybit-one']]]);
+  assert.match(print(unread), /^权益 +不知道$/m);
+  const partly = look({ TradingAccount: [...t.TradingAccount, { ...t.TradingAccount[0], id: 'bybit-two', equityUsd: undefined }] });
+  assert.deepEqual([partly.equityUsd, why(partly)], [1000, [['noEquity', 'bybit-two']]]);
+  assert.match(print(partly), /^权益 +已知的 \$1,000$/m);
+  assert.match(print(look()), /^权益 +\$1,000$/m);
+  const empty = look(change('TradingAccount', 0, { equityUsd: 0 }));
+  assert.deepEqual([empty.equityUsd, empty.verdict], [0, 'safe'], 'an account that was read, and is empty');
+  const none = look({ TradingAccount: [], StrategyRun: [], Position: [] });
+  assert.deepEqual([none.equityUsd, none.atLeast], [null, true], 'with no account on record nothing adds up to zero');
+  assert.match(print(none), /^总和 +至少 /m);
+  assert.deepEqual(kinds(look({ TradingAccount: [...t.TradingAccount, { ...t.TradingAccount[0], id: 'bybit-test', environment: 'test', equityUsd: undefined }] })), [], 'test money is nobody\'s equity');
 });
 
 test('a run that was stopped says nothing about now', () => {
@@ -373,12 +399,28 @@ test('a load is whole or not made', () => {
   assert.deepEqual(problemsIn(tables()), []);
   const wrong = over => problemsIn(tables(over)).join('\n');
   assert.match(wrong({ Orders: [] }), /Orders/);
+  assert.match(wrong({ Venue: { id: 'bybit' } }), /^Venue is not a list of rows$/m);
+  assert.match(wrong({ Venue: null }), /^Venue is not a list of rows$/m);
+  assert.match(wrong({ Venue: [null] }), /^Venue without an id/m);
+  assert.deepEqual(problemsIn({}), ['there is no table to load']);
   assert.match(wrong({ Strategy: [...tables().Strategy, tables().Strategy[0]] }), /Strategy breakout.*twice/);
   assert.match(wrong(change('Position', 0, { side: 'up' })), /Position bybit-one.bybit-btcusdt-perpetual.long/);
+  for (const over of [{ side: 'short' }, { accountId: 'bybit-two' }, { instrumentId: 'bybit-ethusdt-perpetual' }])
+    assert.match(wrong(change('Position', 0, over)), /^Position bybit-one\.bybit-btcusdt-perpetual\.long is not called by its account, instrument and side$/m, 'one holding has one name, or it could be counted twice');
   assert.match(wrong(change('Position', 0, { colour: 'red' })), /^Position bybit-one\.bybit-btcusdt-perpetual\.long: .*colour/m);
   assert.match(wrong({ TradingSystem: [{ id: 'example' }] }), /^TradingSystem example, title: .*string/m, 'one line says what is wrong, and where');
   assert.match(wrong(change('TradingAccount', 0, { venueId: undefined })), /TradingAccount bybit-one/);
   assert.match(wrong({ Host: [{ title: 'no id' }] }), /Host/);
+});
+
+test('a folder of tables: a file that is no table is said, not passed over', t => {
+  const folder = mkdtempSync(`${tmpdir()}/monday-tables-`);
+  t.after(() => rmSync(folder, { recursive: true }));
+  writeFileSync(`${folder}/Venue.json`, JSON.stringify(tables().Venue));
+  writeFileSync(`${folder}/notes.txt`, 'not a table');
+  assert.deepEqual(readTables(folder), { Venue: tables().Venue }, 'a table that is not there was not read');
+  writeFileSync(`${folder}/Positions.json`, '[]');
+  assert.deepEqual(problemsIn(readTables(folder)), ['Positions is not a table of the trading system']);
 });
 
 test('a load says what its rows name and nobody has on record', () => {

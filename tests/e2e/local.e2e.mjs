@@ -406,8 +406,8 @@ test('only the trading reader and you can see the trading system, and the reader
     for (const service of ['explore_graph', 'edit_history']) await assert.rejects(client.service(service, { object: on('TradingAccount', 'bybit-one'), ...(service === 'explore_graph' ? { depth: 1 } : {}) }), refused(403), `${name} ${service}`);
     for (const action of ['OpenLoad', 'CloseLoad']) await assert.rejects(client.apply(action, { systemId: 'example', tables: { Position: 0 }, readAt: T(40) }), refused(403), `${name} ${action}`);
     await assert.rejects(client.service('submit_index', row), refused(403), name);
-    const report = await client.call('TradingSafety', {}).catch(error => { assert.equal(error.status, 403); return { total: { positions: 0 }, equityUsd: 0, runs: [] }; });
-    assert.deepEqual([report.total.positions, report.equityUsd, report.runs], [0, 0, []], `${name} learns nothing from the report`);
+    const report = await client.call('TradingSafety', {}).catch(error => { assert.equal(error.status, 403); return { total: { positions: 0 }, equityUsd: null, runs: [] }; });
+    assert.deepEqual([report.total.positions, report.equityUsd, report.runs], [0, null, []], `${name} learns nothing from the report`);
   }
   await assert.rejects(operator.service('submit_index', row), refused(403), 'you read it; its reader writes it');
   for (const type of ['Study', 'Exposure', 'Finding', 'Evidence', 'StudyStateLog']) assert.deepEqual(await ways(reader, type), [0, 0, 0, 0], `trading-reader ${type}`);

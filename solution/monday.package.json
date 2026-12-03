@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "Monday",
   "version": "0.2.0",
-  "digest": "4f56b09dfa4d993ac85cc7e0b3673622704500177073036af06845f769992be2",
+  "digest": "7fa7f549e92a52c7ba5fb5a287a2e0a40d571dbc5f5a9c3c11ef2782c9bb7435",
   "document": {
     "id": "Monday",
     "version": "0.2.0",
@@ -3495,7 +3495,10 @@
               "type": "boolean"
             },
             "equityUsd": {
-              "type": "number"
+              "type": [
+                "number",
+                "null"
+              ]
             },
             "total": {
               "type": "object",
@@ -3697,7 +3700,9 @@
                       "unseen",
                       "dangling",
                       "oldTable",
-                      "changed"
+                      "changed",
+                      "moving",
+                      "noEquity"
                     ]
                   },
                   "subjects": {

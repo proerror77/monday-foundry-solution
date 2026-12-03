@@ -80,10 +80,10 @@ const functionTypes = [
   {
     apiName: 'TradingSafety', description: 'What the Trading System holds in all, what is running it, and what is not safe', parameters: parameters({}, { at: instant }),
     returns: shape({
-      at: word, verdict: oneOf('safe', 'watch', 'unsafe', 'unknown'), atLeast: { type: 'boolean' }, equityUsd: usd, total: shape(sums), test: shape(sums),
+      at: word, verdict: oneOf('safe', 'watch', 'unsafe', 'unknown'), atLeast: { type: 'boolean' }, equityUsd: { type: ['number', 'null'] }, total: shape(sums), test: shape(sums),
       venues: list(shape({ id: word, title: word, ...sums })), coins: list(shape({ id: word, ...sums })),
       runs: list(shape({ id: word, title: word, status: oneOf('running', 'paused', 'late', 'silent', 'hostDown', 'stopped'), silentSeconds: { type: ['integer', 'null'] }, positions: count, gross: usd })),
-      reasons: list(shape({ kind: oneOf('unexplained', 'unattended', 'misplaced', 'unread', 'idle', 'late', 'noAccount', 'noRun', 'unseen', 'dangling', 'oldTable', 'changed'), subjects: list(shape({ id: word, title: word })) })),
+      reasons: list(shape({ kind: oneOf('unexplained', 'unattended', 'misplaced', 'unread', 'idle', 'late', 'noAccount', 'noRun', 'unseen', 'dangling', 'oldTable', 'changed', 'moving', 'noEquity'), subjects: list(shape({ id: word, title: word })) })),
     }),
   },
   predicate('LoadIsLater', 'No later load of these tables is on record, and this one is not from the future', { tables: opening.tables, readAt: instant }),

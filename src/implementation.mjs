@@ -301,6 +301,12 @@ const LATE = 15, LOST = 60, UNREAD = 30;
 /** The tables that change by the second, and the reasons that make a system unsafe rather than worth a look. */
 const LIVE = ['TradingAccount', 'Host', 'StrategyRun', 'Position'], UNSAFE = ['unexplained', 'unattended', 'misplaced', 'unread', 'oldTable', 'changed'];
 
+/** The tables that a load opened or closed between two looks at their readings. */
+const movedIn = (before, after) => {
+  const was = new Map(before.map(r => [r.id, r]));
+  return after.filter(r => was.get(r.id)?.claimedAt !== r.claimedAt || was.get(r.id).readAt !== r.readAt);
+};
+
 /** The whole system at one instant, from what is on record alone: the rows of each type, and the readings before they were read. */
 export function safety(rows, at, before = rows.TableReading) {
   const { Venue: venues, Instrument: instruments, TradingAccount: accounts, Host: hosts, StrategyRun: runs, Position: positions, TableReading: readings } = rows;
@@ -326,24 +332,24 @@ export function safety(rows, at, before = rows.TableReading) {
   const isTest = p => account.get(p.accountId)?.environment === 'test';
   const placed = p => run.has(p.runId) && account.has(p.accountId);
   const real = positions.filter(p => !isTest(p)), claimed = real.filter(placed);
-  const old = instant => (since(instant) ?? Infinity) > UNREAD, read = by(readings), known = accounts.some(a => a.environment === 'real');
-  const unread = accounts.filter(a => a.environment === 'real' && old(a.readAt));
+  const mine = accounts.filter(a => a.environment === 'real'), known = mine.length > 0, noEquity = mine.filter(a => a.equityUsd === undefined);
+  const old = instant => (since(instant) ?? Infinity) > UNREAD, read = by(readings), unread = mine.filter(a => old(a.readAt));
   const oldTable = LIVE.filter(type => known && old(read.get(type)?.readAt)).map(id => ({ id, title: id }));
   const ids = new Map(SCENE.map(type => [type, new Set(rows[type].map(row => row.id))]));
   const dangling = KEYS.filter(k => !['AccountPositions', 'RunPositions'].includes(k.link))
     .flatMap(k => rows[k.type].filter(row => !ended(k.type, row) && keysOf(row, k.key).some(id => !ids.get(k.to).has(id))));
-  // A table stays what its last load left, unless something else wrote it. While a load is on its way, nothing is settled.
-  const was = by(before), settled = r => r.readAt === r.claimedAt && was.get(r.id)?.readAt === r.readAt;
+  // Once its load is closed, a table stays what that load left. What moved while this was read is half old and half new.
+  const moving = movedIn(before, readings), settled = r => r.readAt === r.claimedAt && !moving.includes(r);
   const current = runs.filter(r => !ended('StrategyRun', r));
   const reasons = Object.entries({
     unexplained: real.filter(p => !placed(p)),
     unattended: claimed.filter(p => !watching.has(p.runId)),
     misplaced: claimed.filter(p => run.get(p.runId).mode !== 'live' || run.get(p.runId).accountId !== p.accountId),
-    unread, oldTable,
-    changed: readings.filter(r => settled(r) && rows[r.id].length !== r.rows),
+    unread, oldTable, noEquity,
+    changed: readings.filter(r => settled(r) && rows[r.id].length !== r.rows), moving,
     idle: current.filter(r => !watching.has(r.id) && !positions.some(p => p.runId === r.id)),
     late: runs.filter(r => status(r) === 'late'),
-    noAccount: venues.filter(v => !accounts.some(a => a.venueId === v.id && a.environment === 'real')),
+    noAccount: venues.filter(v => !mine.some(a => a.venueId === v.id)),
     noRun: hosts.filter(h => h.state !== 'stopped' && !current.some(r => r.hostId === h.id)),
     unseen: hosts.filter(h => h.state === 'unknown' && !h.lastBeatAt && current.some(r => r.hostId === h.id)),
     dangling,
@@ -353,7 +359,8 @@ export function safety(rows, at, before = rows.TableReading) {
   return {
     at,
     verdict: reasons.some(r => UNSAFE.includes(r.kind)) ? 'unsafe' : !known ? 'unknown' : reasons.length ? 'watch' : 'safe',
-    atLeast: unread.length + oldTable.length > 0, equityUsd: accounts.filter(a => a.environment === 'real').reduce((total, a) => total + (a.equityUsd ?? 0), 0),
+    atLeast: !known || unread.length + oldTable.length > 0,
+    equityUsd: mine.length > noEquity.length ? mine.reduce((total, a) => total + (a.equityUsd ?? 0), 0) : null,
     total: sums(real), test: sums(positions.filter(isTest)),
     venues: venues.map(v => ({ id: v.id, title: v.title, ...sums(real.filter(p => account.get(p.accountId)?.venueId === v.id)) })).sort((a, b) => a.id.localeCompare(b.id)),
     coins: coins.map(id => ({ id, ...sums(real.filter(p => (instrument.get(p.instrumentId)?.underlying ?? 'unknown') === id)) })).sort((a, b) => b.gross - a.gross || a.id.localeCompare(b.id)),
@@ -364,8 +371,10 @@ export function safety(rows, at, before = rows.TableReading) {
 
 async function TradingSafety({ at }, { objects }) {
   const rowsOf = async type => (await every(objects, type)).map(object => object.properties);
-  const before = await rowsOf('TableReading'), rows = await Promise.all(TABLES.map(async type => [type, await rowsOf(type)]));
-  return safety({ ...Object.fromEntries(rows), TableReading: await rowsOf('TableReading') }, at ?? new Date().toISOString(), before);
+  for (let left = 3; ; left -= 1) {
+    const before = await rowsOf('TableReading'), rows = await Promise.all(TABLES.map(async type => [type, await rowsOf(type)])), after = await rowsOf('TableReading');
+    if (left === 1 || !movedIn(before, after).length) return safety({ ...Object.fromEntries(rows), TableReading: after }, at ?? new Date().toISOString(), before);
+  }
 }
 
 const notPulled = async () => { throw new Error('The tables of the trading system are submitted, not pulled'); };
