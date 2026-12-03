@@ -62,12 +62,14 @@ test('gcp: hosts, with what the cloud says they are for and whether they have a 
   const world = google({ 'gcloud compute instances list': [
     vm('1', 'worker', { labels: { role: 'collector', env: 'test' }, networkInterfaces: [{ network: `${at}/global/networks/default`, accessConfigs: [{ natIP: '203.0.113.9' }] }] }),
     vm('2', 'lab', { status: 'TERMINATED' }), vm('3', 'starting', { status: 'STAGING' }), vm('4', 'asleep', { status: 'SUSPENDED' }),
+    vm('5', 'six', { networkInterfaces: [{ network: `${at}/global/networks/default`, ipv6AccessConfigs: [{ externalIpv6: '2001:db8::9' }] }] }),
+    vm('6', 'inner-six', { networkInterfaces: [{ network: `${at}/global/networks/default`, ipv6AccessType: 'INTERNAL', ipv6Address: 'fd00::9' }] }),
   ] });
   const reading = await accepted(await readGoogle(world));
   assert.deepEqual(reading.account, { id: 'gcp:example', title: 'Google Cloud example', provider: 'gcp' });
   assert.deepEqual(reading.hosts[0], { id: 'gcp:1', title: 'worker', zone: 'z-a', machineType: 'e2-medium', state: 'running', labels: ['env=test', 'role=collector'], publicAddress: true, createdAt: '2026-01-01T09:00:00.500Z' });
-  assert.deepEqual(reading.hosts.map(h => [h.state, h.publicAddress]), [['running', true], ['stopped', false], ['changing', false], ['stopped', false]]);
-  assert.ok(!JSON.stringify(reading).includes('203.0.113.9'), 'an address is never recorded');
+  assert.deepEqual(reading.hosts.map(h => [h.state, h.publicAddress]), [['running', true], ['stopped', false], ['changing', false], ['stopped', false], ['running', true], ['running', false]]);
+  assert.ok(!/203\.0\.113\.9|2001:db8|fd00/.test(JSON.stringify(reading)), 'an address is never recorded');
 });
 
 test('gcp: the audit trail says who made and deleted hosts, also those that came and went unseen', async () => {
@@ -260,6 +262,9 @@ test('aliyun: disks and buckets, whether the answer holds one or several', async
     { id: 'aliyun:disk:d-2', title: 'data', kind: 'disk', location: 'r-1a', sizeGb: 500, outlivesHost: true, hosts: [] },
     { id: 'aliyun:bucket:market', title: 'market', kind: 'bucket', location: 'r-1', hosts: [] },
   ]);
+  const paged = alibaba({ 'aliyun ossutil api list-buckets': line => line.includes('--marker b1') ? { Buckets: { Bucket: { Name: 'b2', Region: 'r-1' } }, IsTruncated: 'false' } : { Buckets: { Bucket: { Name: 'b1', Region: 'r-1' } }, IsTruncated: 'true', NextMarker: 'b1' } });
+  assert.deepEqual((await readAlibaba({ ...paged, run: readOnly(paged.run) })).storage.map(s => s.title), ['b1', 'b2'], 'page by page');
+  for (const truncated of ['true', true]) await assert.rejects(readAlibaba(alibaba({ 'aliyun ossutil api list-buckets': { Buckets: null, IsTruncated: truncated } })), /buckets/, 'a list that cannot be continued');
   const two = alibaba({ 'aliyun ossutil api list-buckets': { Buckets: { Bucket: [{ Name: 'a', Region: 'r-1' }, { Name: 'b', Region: 'r-1' }] } } });
   assert.deepEqual((await readAlibaba(two)).storage.map(s => s.title), ['a', 'b']);
 });

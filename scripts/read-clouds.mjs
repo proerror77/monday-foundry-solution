@@ -19,7 +19,7 @@ const QUESTIONS = {
   aliyun: {
     commands: ['sts GetCallerIdentity', 'ecs DescribeRegions', 'ecs DescribeInstances', 'ecs DescribeDisks', 'ecs DescribeSecurityGroupAttribute', 'actiontrail LookupEvents', 'ossutil api list-buckets'],
     options: ['--profile', '--region', '--RegionId', '--PageSize', '--PageNumber', '--SecurityGroupId', '--Direction', '--MaxResults', '--NextToken', '--StartTime', '--EndTime',
-      '--LookupAttribute.1.Key', '--LookupAttribute.1.Value', '--output-format'],
+      '--LookupAttribute.1.Key', '--LookupAttribute.1.Value', '--output-format', '--marker'],
   },
 };
 export function allowed(program, args) {
@@ -113,7 +113,7 @@ async function readGoogle({ project }, run, lastRead) {
   const hosts = instances.map(vm => given({
     id: `gcp:${vm.id}`, title: vm.name, zone: last(vm.zone), machineType: last(vm.machineType), state: STATES[vm.status] ?? 'changing',
     labels: Object.entries(vm.labels ?? {}).map(pair => pair.join('=')).sort(),
-    publicAddress: vm.networkInterfaces.some(nic => nic.accessConfigs?.some(access => access.natIP)),
+    publicAddress: vm.networkInterfaces.some(nic => nic.accessConfigs?.some(access => access.natIP) || nic.ipv6AccessConfigs?.some(access => access.externalIpv6)),
     createdAt: iso(vm.creationTimestamp), createdBy: trail.get(vm.id)?.createdBy,
   }));
   const covers = rule => vm => vm.networkInterfaces.some(nic => nic.network === rule.network)
@@ -187,7 +187,13 @@ async function readAlibaba({ profile, auditRegions }, run, lastRead) {
     if (answer.NextToken) throw new Error(`The rules of ${group} were not all read`);
     return several(answer.Permissions?.Permission).map(rule => ({ group, ...rule }));
   })).flat();
-  const buckets = several((await ask('ossutil', 'api', 'list-buckets', '--output-format', 'json')).Buckets?.Bucket);
+  const buckets = [];
+  for (let marker; ;) {
+    const answer = await ask('ossutil', 'api', 'list-buckets', '--output-format', 'json', ...(marker ? ['--marker', marker] : []));
+    buckets.push(...several(answer.Buckets?.Bucket));
+    if (String(answer.IsTruncated) !== 'true') break;
+    if (!(marker = answer.NextMarker)) throw new Error('The buckets were not all read');
+  }
 
   const STATES = { Running: 'running', Stopped: 'stopped' };
   const hosts = instances.map(vm => given({
