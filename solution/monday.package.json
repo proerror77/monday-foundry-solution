@@ -1,0 +1,4324 @@
+{
+  "format": "eigos-ontology-package-v1",
+  "ontology": "Monday",
+  "version": "0.1.0",
+  "digest": "c89e5877f2f2c98093a767daba44469133674bc9615c0bd148d832deea702e29",
+  "document": {
+    "id": "Monday",
+    "version": "0.1.0",
+    "objectTypes": [
+      {
+        "apiName": "Market",
+        "displayName": "Market",
+        "description": "A venue and product line whose data is looked at together",
+        "primaryKey": "id",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "id": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Title",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "venue": {
+            "description": "Venue",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "required": true
+          },
+          "product": {
+            "description": "Product line",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "required": true
+          }
+        },
+        "interfaces": {}
+      },
+      {
+        "apiName": "MarketMonth",
+        "displayName": "Market Month",
+        "description": "Where looks at one Market, and claims on it, meet: its days in one UTC calendar month",
+        "primaryKey": "id",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "id": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}:\\d{4}-\\d{2}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Title",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "marketId": {
+            "description": "Market",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "required": true
+          },
+          "month": {
+            "description": "UTC calendar month",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}$"
+            },
+            "required": true
+          },
+          "exposedDays": {
+            "description": "Days some Study has looked at",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 31
+              },
+              "uniqueItems": true
+            },
+            "required": true
+          },
+          "reservedDays": {
+            "description": "Days an accepted Holdout Claim holds",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "day",
+                  "study",
+                  "claim"
+                ],
+                "properties": {
+                  "day": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 31
+                  },
+                  "study": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+                  },
+                  "claim": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+                  }
+                }
+              }
+            },
+            "required": true
+          }
+        },
+        "interfaces": {}
+      },
+      {
+        "apiName": "Study",
+        "displayName": "Study",
+        "description": "One bounded research question whose outcome is written down",
+        "primaryKey": "id",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "id": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Title",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "question": {
+            "description": "Question",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "boundary": {
+            "description": "Where it ran",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "canonical_campaign",
+                "out_of_boundary_diagnostic"
+              ]
+            },
+            "required": true
+          },
+          "state": {
+            "description": "Progress",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "planned",
+                "running",
+                "reported",
+                "superseded"
+              ]
+            },
+            "required": true
+          },
+          "pullRequest": {
+            "description": "Pull request",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false
+          },
+          "commitSha": {
+            "description": "Merge commit",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{40}$"
+            },
+            "required": false
+          }
+        },
+        "interfaces": {}
+      },
+      {
+        "apiName": "Exposure",
+        "displayName": "Exposure",
+        "description": "A Study looked at outcomes on a range of Market Days",
+        "primaryKey": "id",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "id": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Title",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "marketId": {
+            "description": "Market",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "required": true
+          },
+          "role": {
+            "description": "How the outcomes were used",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "development",
+                "walk_forward_oos",
+                "out_of_sample",
+                "holdout_scored",
+                "diagnostic"
+              ]
+            },
+            "required": true
+          },
+          "firstDay": {
+            "description": "First UTC day",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "required": true
+          },
+          "lastDay": {
+            "description": "Last UTC day",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "required": true
+          },
+          "exposedSince": {
+            "description": "The days count as seen from this instant",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true
+          },
+          "basis": {
+            "description": "What the record rests on",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "live_record",
+                "merged_report",
+                "uncommitted_report"
+              ]
+            },
+            "required": true
+          }
+        },
+        "interfaces": {}
+      },
+      {
+        "apiName": "HoldoutClaim",
+        "displayName": "Holdout Claim",
+        "description": "A statement that the days about to be scored had no earlier Exposure",
+        "primaryKey": "id",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "id": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Title",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "marketId": {
+            "description": "Market",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "required": true
+          },
+          "statement": {
+            "description": "Claim as published",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "firstDay": {
+            "description": "First UTC day",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "required": true
+          },
+          "lastDay": {
+            "description": "Last UTC day",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "required": true
+          },
+          "state": {
+            "description": "Standing",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "accepted",
+                "scored",
+                "withdrawn",
+                "disputed",
+                "broken"
+              ]
+            },
+            "required": true
+          },
+          "claimedAt": {
+            "description": "When it was made",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true
+          }
+        },
+        "interfaces": {}
+      },
+      {
+        "apiName": "Hypothesis",
+        "displayName": "Hypothesis",
+        "description": "A statement about the market that a Study tests",
+        "primaryKey": "id",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "id": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Title",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "statement": {
+            "description": "Statement",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "family": {
+            "description": "Family",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "required": true
+          }
+        },
+        "interfaces": {}
+      },
+      {
+        "apiName": "CostModel",
+        "displayName": "Cost Model",
+        "description": "The trading costs a Finding was measured under",
+        "primaryKey": "id",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "id": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Title",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "roundTripBps": {
+            "description": "Round-trip cost in basis points",
+            "schema": {
+              "type": "number",
+              "minimum": 0
+            },
+            "required": true
+          },
+          "includesFunding": {
+            "description": "Includes funding",
+            "schema": {
+              "type": "boolean"
+            },
+            "required": true
+          }
+        },
+        "interfaces": {}
+      },
+      {
+        "apiName": "Finding",
+        "displayName": "Finding",
+        "description": "A result a Study reports about a Hypothesis",
+        "primaryKey": "id",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "id": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Title",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "statement": {
+            "description": "Result as reported",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "verdict": {
+            "description": "Direction of the evidence",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "supports",
+                "contradicts",
+                "inconclusive"
+              ]
+            },
+            "required": true
+          },
+          "netBps": {
+            "description": "Net basis points per trade",
+            "schema": {
+              "type": "number"
+            },
+            "required": false
+          },
+          "sampleCount": {
+            "description": "Trades or sequences",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": false
+          },
+          "markings": {
+            "description": "Markings a reader must hold",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "FOLD_VALIDATION",
+                  "SEALED_HOLDOUT"
+                ]
+              },
+              "uniqueItems": true
+            },
+            "required": true
+          }
+        },
+        "interfaces": {}
+      },
+      {
+        "apiName": "Dataset",
+        "displayName": "Dataset",
+        "description": "A frozen, content-addressed input",
+        "primaryKey": "id",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "id": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Title",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "universe": {
+            "description": "Instruments and how they were chosen",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "firstDay": {
+            "description": "First UTC day",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "required": true
+          },
+          "lastDay": {
+            "description": "Last UTC day",
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "required": true
+          }
+        },
+        "interfaces": {}
+      },
+      {
+        "apiName": "Evidence",
+        "displayName": "Evidence",
+        "description": "A content-addressed artifact that backs a Study",
+        "primaryKey": "id",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "id": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Title",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "kind": {
+            "description": "Kind",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "report",
+                "manifest",
+                "model_bundle",
+                "verification"
+              ]
+            },
+            "required": true
+          },
+          "location": {
+            "description": "Where it is kept",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "committed": {
+            "description": "Committed to the repository",
+            "schema": {
+              "type": "boolean"
+            },
+            "required": true
+          }
+        },
+        "interfaces": {}
+      },
+      {
+        "apiName": "StudyStateLog",
+        "displayName": "Study process log",
+        "description": "Committed changes to Study.state; proposed Scenario edits are excluded",
+        "primaryKey": "id",
+        "titleProperty": "name",
+        "properties": {
+          "id": {
+            "description": "Process log id",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "name": {
+            "description": "Process log name",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "processId": {
+            "description": "Process log processId",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "property": {
+            "description": "Process log property",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "oldState": {
+            "description": "Process log oldState",
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "required": true
+          },
+          "newState": {
+            "description": "Process log newState",
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "required": true
+          },
+          "timestamp": {
+            "description": "Process log timestamp",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true
+          },
+          "recordedAt": {
+            "description": "Process log recordedAt",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true
+          },
+          "sequence": {
+            "description": "Process log sequence",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "action": {
+            "description": "Process log action",
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "required": true
+          },
+          "requestId": {
+            "description": "Process log requestId",
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "required": true
+          },
+          "taskId": {
+            "description": "Process log taskId",
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "required": true
+          },
+          "source": {
+            "description": "Process log source",
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "required": true
+          },
+          "actor": {
+            "description": "Process log actor",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "release": {
+            "description": "Process log release",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          }
+        },
+        "machinery": {
+          "states": [
+            {
+              "name": "planned"
+            },
+            {
+              "name": "running",
+              "dwellSeconds": 1209600
+            },
+            {
+              "name": "reported"
+            },
+            {
+              "name": "superseded",
+              "terminal": true
+            }
+          ],
+          "transitions": [
+            {
+              "from": null,
+              "to": "planned",
+              "action": "RegisterStudy"
+            },
+            {
+              "from": null,
+              "to": "reported",
+              "action": "RegisterStudy"
+            },
+            {
+              "from": "planned",
+              "to": "running",
+              "action": "MoveStudy"
+            },
+            {
+              "from": "running",
+              "to": "reported",
+              "action": "MoveStudy"
+            },
+            {
+              "from": "reported",
+              "to": "superseded",
+              "action": "SupersedeStudy"
+            }
+          ]
+        },
+        "typeClasses": [
+          {
+            "kind": "machinery-log",
+            "name": "Study"
+          },
+          {
+            "kind": "machinery-property",
+            "name": "state"
+          }
+        ],
+        "interfaces": {
+          "ProcessLog": {
+            "properties": {
+              "id": "id",
+              "name": "name",
+              "processId": "processId",
+              "property": "property",
+              "oldState": "oldState",
+              "newState": "newState",
+              "timestamp": "timestamp",
+              "recordedAt": "recordedAt",
+              "sequence": "sequence",
+              "action": "action",
+              "requestId": "requestId",
+              "taskId": "taskId",
+              "source": "source",
+              "actor": "actor",
+              "release": "release"
+            },
+            "links": {},
+            "actions": {}
+          }
+        }
+      },
+      {
+        "apiName": "HoldoutClaimStateLog",
+        "displayName": "Holdout Claim process log",
+        "description": "Committed changes to HoldoutClaim.state; proposed Scenario edits are excluded",
+        "primaryKey": "id",
+        "titleProperty": "name",
+        "properties": {
+          "id": {
+            "description": "Process log id",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "name": {
+            "description": "Process log name",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "processId": {
+            "description": "Process log processId",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "property": {
+            "description": "Process log property",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "oldState": {
+            "description": "Process log oldState",
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "required": true
+          },
+          "newState": {
+            "description": "Process log newState",
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "required": true
+          },
+          "timestamp": {
+            "description": "Process log timestamp",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true
+          },
+          "recordedAt": {
+            "description": "Process log recordedAt",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true
+          },
+          "sequence": {
+            "description": "Process log sequence",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "action": {
+            "description": "Process log action",
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "required": true
+          },
+          "requestId": {
+            "description": "Process log requestId",
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "required": true
+          },
+          "taskId": {
+            "description": "Process log taskId",
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "required": true
+          },
+          "source": {
+            "description": "Process log source",
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "required": true
+          },
+          "actor": {
+            "description": "Process log actor",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "release": {
+            "description": "Process log release",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          }
+        },
+        "machinery": {
+          "states": [
+            {
+              "name": "accepted",
+              "dwellSeconds": 2592000
+            },
+            {
+              "name": "scored"
+            },
+            {
+              "name": "withdrawn",
+              "terminal": true
+            },
+            {
+              "name": "disputed",
+              "terminal": true
+            },
+            {
+              "name": "broken",
+              "terminal": true
+            }
+          ],
+          "transitions": [
+            {
+              "from": null,
+              "to": "accepted",
+              "action": "ClaimUntouchedHoldout"
+            },
+            {
+              "from": null,
+              "to": "disputed",
+              "action": "RecordDisputedClaim"
+            },
+            {
+              "from": "accepted",
+              "to": "withdrawn",
+              "action": "WithdrawHoldoutClaim"
+            },
+            {
+              "from": "accepted",
+              "to": "scored",
+              "action": "RecordExposure"
+            },
+            {
+              "from": "accepted",
+              "to": "broken",
+              "action": "RecordExposure"
+            },
+            {
+              "from": "accepted",
+              "to": "scored",
+              "action": "ImportExposure"
+            },
+            {
+              "from": "accepted",
+              "to": "broken",
+              "action": "ImportExposure"
+            },
+            {
+              "from": "accepted",
+              "to": "disputed",
+              "action": "ImportExposure"
+            },
+            {
+              "from": "scored",
+              "to": "disputed",
+              "action": "ImportExposure"
+            },
+            {
+              "from": "scored",
+              "to": "broken",
+              "action": "ImportExposure"
+            }
+          ]
+        },
+        "typeClasses": [
+          {
+            "kind": "machinery-log",
+            "name": "HoldoutClaim"
+          },
+          {
+            "kind": "machinery-property",
+            "name": "state"
+          }
+        ],
+        "interfaces": {
+          "ProcessLog": {
+            "properties": {
+              "id": "id",
+              "name": "name",
+              "processId": "processId",
+              "property": "property",
+              "oldState": "oldState",
+              "newState": "newState",
+              "timestamp": "timestamp",
+              "recordedAt": "recordedAt",
+              "sequence": "sequence",
+              "action": "action",
+              "requestId": "requestId",
+              "taskId": "taskId",
+              "source": "source",
+              "actor": "actor",
+              "release": "release"
+            },
+            "links": {},
+            "actions": {}
+          }
+        }
+      }
+    ],
+    "interfaceTypes": [
+      {
+        "apiName": "ProcessLog",
+        "description": "Observed changes to an Ontology process state",
+        "properties": {
+          "id": {
+            "description": "Process log id",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "name": {
+            "description": "Process log name",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "processId": {
+            "description": "Process log processId",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "property": {
+            "description": "Process log property",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "oldState": {
+            "description": "Process log oldState",
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "required": true
+          },
+          "newState": {
+            "description": "Process log newState",
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "required": true
+          },
+          "timestamp": {
+            "description": "Process log timestamp",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true
+          },
+          "recordedAt": {
+            "description": "Process log recordedAt",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true
+          },
+          "sequence": {
+            "description": "Process log sequence",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "action": {
+            "description": "Process log action",
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "required": true
+          },
+          "requestId": {
+            "description": "Process log requestId",
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "required": true
+          },
+          "taskId": {
+            "description": "Process log taskId",
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "required": true
+          },
+          "source": {
+            "description": "Process log source",
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "required": true
+          },
+          "actor": {
+            "description": "Process log actor",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          "release": {
+            "description": "Process log release",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          }
+        },
+        "optionalProperties": [],
+        "links": {},
+        "actions": {}
+      }
+    ],
+    "linkTypes": [
+      {
+        "apiName": "MonthMarket",
+        "description": "The Market a month belongs to",
+        "from": {
+          "type": "MarketMonth",
+          "name": "market",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "Market",
+          "name": "months",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "DatasetMarket",
+        "description": "The Market a Dataset describes",
+        "from": {
+          "type": "Dataset",
+          "name": "market",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "Market",
+          "name": "datasets",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "StudyHypotheses",
+        "description": "What a Study tests",
+        "from": {
+          "type": "Study",
+          "name": "hypotheses",
+          "cardinality": "many"
+        },
+        "to": {
+          "type": "Hypothesis",
+          "name": "studies",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "StudyDatasets",
+        "description": "What a Study read",
+        "from": {
+          "type": "Study",
+          "name": "datasets",
+          "cardinality": "many"
+        },
+        "to": {
+          "type": "Dataset",
+          "name": "studies",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "StudyEvidence",
+        "description": "What backs a Study",
+        "from": {
+          "type": "Study",
+          "name": "evidence",
+          "cardinality": "many"
+        },
+        "to": {
+          "type": "Evidence",
+          "name": "studies",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "StudyBuildsOn",
+        "description": "Earlier work a Study reuses",
+        "from": {
+          "type": "Study",
+          "name": "buildsOn",
+          "cardinality": "many"
+        },
+        "to": {
+          "type": "Study",
+          "name": "builtUponBy",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "StudySupersedes",
+        "description": "Earlier work a Study corrects",
+        "from": {
+          "type": "Study",
+          "name": "supersedes",
+          "cardinality": "many"
+        },
+        "to": {
+          "type": "Study",
+          "name": "supersededBy",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "ExposureStudy",
+        "description": "Who looked",
+        "from": {
+          "type": "Exposure",
+          "name": "study",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "Study",
+          "name": "exposures",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "ExposureMonths",
+        "description": "Where it looked",
+        "from": {
+          "type": "Exposure",
+          "name": "months",
+          "cardinality": "many"
+        },
+        "to": {
+          "type": "MarketMonth",
+          "name": "exposures",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "ClaimStudy",
+        "description": "Who claims",
+        "from": {
+          "type": "HoldoutClaim",
+          "name": "study",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "Study",
+          "name": "holdoutClaims",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "ClaimMonths",
+        "description": "Where it claims",
+        "from": {
+          "type": "HoldoutClaim",
+          "name": "months",
+          "cardinality": "many"
+        },
+        "to": {
+          "type": "MarketMonth",
+          "name": "holdoutClaims",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "ClaimScoring",
+        "description": "The look that scored a claim",
+        "from": {
+          "type": "HoldoutClaim",
+          "name": "scoredBy",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "Exposure",
+          "name": "scores",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "ClaimContradictions",
+        "description": "The looks that dispute or break a claim",
+        "from": {
+          "type": "HoldoutClaim",
+          "name": "contradictedBy",
+          "cardinality": "many"
+        },
+        "to": {
+          "type": "Exposure",
+          "name": "contradicts",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "FindingExposure",
+        "description": "The look a Finding comes from",
+        "from": {
+          "type": "Finding",
+          "name": "exposure",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "Exposure",
+          "name": "findings",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "FindingHypothesis",
+        "description": "What a Finding is about",
+        "from": {
+          "type": "Finding",
+          "name": "hypothesis",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "Hypothesis",
+          "name": "findings",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "FindingCostModel",
+        "description": "The costs a Finding assumes",
+        "from": {
+          "type": "Finding",
+          "name": "costModel",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "CostModel",
+          "name": "findings",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "StudyStateLogProcess",
+        "description": "State changes of Study.state",
+        "from": {
+          "type": "StudyStateLog",
+          "name": "process",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "Study",
+          "name": "stateLogs",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "HoldoutClaimStateLogProcess",
+        "description": "State changes of HoldoutClaim.state",
+        "from": {
+          "type": "HoldoutClaimStateLog",
+          "name": "process",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "HoldoutClaim",
+          "name": "stateLogs",
+          "cardinality": "many"
+        }
+      }
+    ],
+    "functionTypes": [
+      {
+        "apiName": "DayRangeIsValid",
+        "description": "A bounded range of real calendar days",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "firstDay",
+            "lastDay"
+          ],
+          "properties": {
+            "firstDay": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "lastDay": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        }
+      },
+      {
+        "apiName": "MarketDaysAreUntouched",
+        "description": "No Study has looked at or reserved any day in the range",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "market",
+            "firstDay",
+            "lastDay"
+          ],
+          "properties": {
+            "market": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "firstDay": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "lastDay": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        }
+      },
+      {
+        "apiName": "MarketDaysAreFreeFor",
+        "description": "No day in the range is reserved by another Study",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "market",
+            "firstDay",
+            "lastDay",
+            "study"
+          ],
+          "properties": {
+            "market": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "firstDay": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "lastDay": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "study": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        }
+      },
+      {
+        "apiName": "HoldoutScoringIsClaimed",
+        "description": "Scoring a holdout needs this Study's own accepted claim on every day",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "market",
+            "firstDay",
+            "lastDay",
+            "study",
+            "role"
+          ],
+          "properties": {
+            "market": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "firstDay": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "lastDay": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "study": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "role": {
+              "type": "string",
+              "enum": [
+                "development",
+                "walk_forward_oos",
+                "out_of_sample",
+                "holdout_scored",
+                "diagnostic"
+              ]
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        }
+      },
+      {
+        "apiName": "ExposureContradictsClaim",
+        "description": "An earlier look at some of the claimed days, other than this Study scoring them",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "market",
+            "firstDay",
+            "lastDay",
+            "exposure",
+            "study",
+            "claimedAt"
+          ],
+          "properties": {
+            "market": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "firstDay": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "lastDay": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "exposure": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "study": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "claimedAt": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        }
+      },
+      {
+        "apiName": "FindingKeepsMarkings",
+        "description": "A Finding carries the marking its Exposure requires",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "exposure",
+            "markings"
+          ],
+          "properties": {
+            "exposure": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "markings": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        }
+      },
+      {
+        "apiName": "StudyMayMoveTo",
+        "description": "Study states only move forward",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "study",
+            "state"
+          ],
+          "properties": {
+            "study": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "planned",
+                "running",
+                "reported",
+                "superseded"
+              ]
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        }
+      },
+      {
+        "apiName": "ClaimMayBeWithdrawn",
+        "description": "A live claim with no exposed day",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "claim"
+          ],
+          "properties": {
+            "claim": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        }
+      },
+      {
+        "apiName": "MarketDayReport",
+        "description": "Who has looked at, or reserved, a range of days",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "market",
+            "firstDay",
+            "lastDay"
+          ],
+          "properties": {
+            "market": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "firstDay": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "lastDay": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "untouched",
+            "days",
+            "exposures",
+            "claims"
+          ],
+          "properties": {
+            "untouched": {
+              "type": "boolean"
+            },
+            "days": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "untouched",
+                "reserved",
+                "exposed"
+              ],
+              "properties": {
+                "untouched": {
+                  "type": "integer"
+                },
+                "reserved": {
+                  "type": "integer"
+                },
+                "exposed": {
+                  "type": "integer"
+                }
+              }
+            },
+            "exposures": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "study",
+                  "role",
+                  "firstDay",
+                  "lastDay",
+                  "exposedSince"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "study": {
+                    "type": "string"
+                  },
+                  "role": {
+                    "type": "string"
+                  },
+                  "firstDay": {
+                    "type": "string"
+                  },
+                  "lastDay": {
+                    "type": "string"
+                  },
+                  "exposedSince": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "claims": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "id",
+                  "study",
+                  "state"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "study": {
+                    "type": "string"
+                  },
+                  "state": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "apiName": "RecordExposure",
+        "description": "Declare, before looking, that a Study is about to look at outcomes",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "title",
+            "study",
+            "market",
+            "firstDay",
+            "lastDay",
+            "role"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "study": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "market": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "firstDay": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "lastDay": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "role": {
+              "type": "string",
+              "enum": [
+                "development",
+                "walk_forward_oos",
+                "out_of_sample",
+                "holdout_scored",
+                "diagnostic"
+              ]
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "edits": true
+      },
+      {
+        "apiName": "ImportExposure",
+        "description": "Record a look that happened without being declared first",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "title",
+            "study",
+            "market",
+            "firstDay",
+            "lastDay",
+            "role",
+            "exposedSince",
+            "basis"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "study": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "market": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "firstDay": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "lastDay": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "role": {
+              "type": "string",
+              "enum": [
+                "development",
+                "walk_forward_oos",
+                "out_of_sample",
+                "holdout_scored",
+                "diagnostic"
+              ]
+            },
+            "exposedSince": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "basis": {
+              "type": "string",
+              "enum": [
+                "merged_report",
+                "uncommitted_report"
+              ]
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "edits": true
+      },
+      {
+        "apiName": "ClaimUntouchedHoldout",
+        "description": "Reserve untouched days before scoring them",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "title",
+            "study",
+            "market",
+            "firstDay",
+            "lastDay",
+            "statement"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "study": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "market": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "firstDay": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "lastDay": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "statement": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "edits": true
+      },
+      {
+        "apiName": "RecordDisputedClaim",
+        "description": "Record a published claim together with the earlier Exposure that contradicts it",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "title",
+            "study",
+            "market",
+            "firstDay",
+            "lastDay",
+            "statement",
+            "claimedAt",
+            "exposure"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "study": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "market": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "firstDay": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "lastDay": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "statement": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "claimedAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "exposure": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "edits": true
+      },
+      {
+        "apiName": "WithdrawHoldoutClaim",
+        "description": "Release days that were claimed but never scored",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "claim"
+          ],
+          "properties": {
+            "claim": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "edits": true
+      }
+    ],
+    "actionTypes": [
+      {
+        "apiName": "RegisterMarket",
+        "description": "Record a Market",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "title",
+            "venue",
+            "product"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "venue": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "product": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            }
+          }
+        },
+        "objectParameters": {},
+        "submissionCriteria": [],
+        "rules": [
+          {
+            "op": "createObject",
+            "object": {
+              "type": "Market",
+              "id": {
+                "parameter": "id"
+              }
+            },
+            "properties": {
+              "id": {
+                "parameter": "id"
+              },
+              "title": {
+                "parameter": "title"
+              },
+              "venue": {
+                "parameter": "venue"
+              },
+              "product": {
+                "parameter": "product"
+              }
+            }
+          }
+        ],
+        "result": {
+          "type": "Market",
+          "id": {
+            "parameter": "id"
+          }
+        }
+      },
+      {
+        "apiName": "RegisterHypothesis",
+        "description": "Record a Hypothesis",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "title",
+            "statement",
+            "family"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "statement": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "family": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            }
+          }
+        },
+        "objectParameters": {},
+        "submissionCriteria": [],
+        "rules": [
+          {
+            "op": "createObject",
+            "object": {
+              "type": "Hypothesis",
+              "id": {
+                "parameter": "id"
+              }
+            },
+            "properties": {
+              "id": {
+                "parameter": "id"
+              },
+              "title": {
+                "parameter": "title"
+              },
+              "statement": {
+                "parameter": "statement"
+              },
+              "family": {
+                "parameter": "family"
+              }
+            }
+          }
+        ],
+        "result": {
+          "type": "Hypothesis",
+          "id": {
+            "parameter": "id"
+          }
+        }
+      },
+      {
+        "apiName": "RegisterCostModel",
+        "description": "Record a CostModel",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "title",
+            "roundTripBps",
+            "includesFunding"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "roundTripBps": {
+              "type": "number",
+              "minimum": 0
+            },
+            "includesFunding": {
+              "type": "boolean"
+            }
+          }
+        },
+        "objectParameters": {},
+        "submissionCriteria": [],
+        "rules": [
+          {
+            "op": "createObject",
+            "object": {
+              "type": "CostModel",
+              "id": {
+                "parameter": "id"
+              }
+            },
+            "properties": {
+              "id": {
+                "parameter": "id"
+              },
+              "title": {
+                "parameter": "title"
+              },
+              "roundTripBps": {
+                "parameter": "roundTripBps"
+              },
+              "includesFunding": {
+                "parameter": "includesFunding"
+              }
+            }
+          }
+        ],
+        "result": {
+          "type": "CostModel",
+          "id": {
+            "parameter": "id"
+          }
+        }
+      },
+      {
+        "apiName": "RegisterEvidence",
+        "description": "Record a Evidence",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "title",
+            "kind",
+            "location",
+            "committed"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "kind": {
+              "type": "string",
+              "enum": [
+                "report",
+                "manifest",
+                "model_bundle",
+                "verification"
+              ]
+            },
+            "location": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "committed": {
+              "type": "boolean"
+            }
+          }
+        },
+        "objectParameters": {},
+        "submissionCriteria": [],
+        "rules": [
+          {
+            "op": "createObject",
+            "object": {
+              "type": "Evidence",
+              "id": {
+                "parameter": "id"
+              }
+            },
+            "properties": {
+              "id": {
+                "parameter": "id"
+              },
+              "title": {
+                "parameter": "title"
+              },
+              "kind": {
+                "parameter": "kind"
+              },
+              "location": {
+                "parameter": "location"
+              },
+              "committed": {
+                "parameter": "committed"
+              }
+            }
+          }
+        ],
+        "result": {
+          "type": "Evidence",
+          "id": {
+            "parameter": "id"
+          }
+        }
+      },
+      {
+        "apiName": "RegisterStudy",
+        "description": "Record a Study",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "title",
+            "question",
+            "boundary",
+            "state"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "question": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "boundary": {
+              "type": "string",
+              "enum": [
+                "canonical_campaign",
+                "out_of_boundary_diagnostic"
+              ]
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "planned",
+                "reported"
+              ]
+            },
+            "pullRequest": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "commitSha": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{40}$"
+            }
+          }
+        },
+        "objectParameters": {},
+        "submissionCriteria": [],
+        "rules": [
+          {
+            "op": "createObject",
+            "object": {
+              "type": "Study",
+              "id": {
+                "parameter": "id"
+              }
+            },
+            "properties": {
+              "id": {
+                "parameter": "id"
+              },
+              "title": {
+                "parameter": "title"
+              },
+              "question": {
+                "parameter": "question"
+              },
+              "boundary": {
+                "parameter": "boundary"
+              },
+              "state": {
+                "parameter": "state"
+              },
+              "pullRequest": {
+                "parameter": "pullRequest"
+              },
+              "commitSha": {
+                "parameter": "commitSha"
+              }
+            }
+          }
+        ],
+        "result": {
+          "type": "Study",
+          "id": {
+            "parameter": "id"
+          }
+        }
+      },
+      {
+        "apiName": "RegisterDataset",
+        "description": "Record a Dataset and the Market it describes",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "title",
+            "universe",
+            "firstDay",
+            "lastDay",
+            "market"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "universe": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "firstDay": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "lastDay": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "market": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        },
+        "objectParameters": {
+          "market": "Market"
+        },
+        "submissionCriteria": [
+          {
+            "function": "DayRangeIsValid",
+            "arguments": {
+              "firstDay": {
+                "parameter": "firstDay"
+              },
+              "lastDay": {
+                "parameter": "lastDay"
+              }
+            },
+            "message": "Use ordered, real UTC calendar days within one year"
+          }
+        ],
+        "rules": [
+          {
+            "op": "createObject",
+            "object": {
+              "type": "Dataset",
+              "id": {
+                "parameter": "id"
+              }
+            },
+            "properties": {
+              "id": {
+                "parameter": "id"
+              },
+              "title": {
+                "parameter": "title"
+              },
+              "universe": {
+                "parameter": "universe"
+              },
+              "firstDay": {
+                "parameter": "firstDay"
+              },
+              "lastDay": {
+                "parameter": "lastDay"
+              }
+            }
+          },
+          {
+            "op": "addLink",
+            "link": "DatasetMarket",
+            "from": {
+              "type": "Dataset",
+              "id": {
+                "parameter": "id"
+              }
+            },
+            "to": {
+              "type": "Market",
+              "id": {
+                "parameter": "market",
+                "path": [
+                  "id"
+                ]
+              }
+            }
+          }
+        ],
+        "result": {
+          "type": "Dataset",
+          "id": {
+            "parameter": "id"
+          }
+        }
+      },
+      {
+        "apiName": "LinkStudyHypothesis",
+        "description": "State what a Study tests",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "study",
+            "hypothesis"
+          ],
+          "properties": {
+            "study": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "hypothesis": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        },
+        "objectParameters": {
+          "study": "Study",
+          "hypothesis": "Hypothesis"
+        },
+        "submissionCriteria": [],
+        "rules": [
+          {
+            "op": "addLink",
+            "link": "StudyHypotheses",
+            "from": {
+              "type": "Study",
+              "id": {
+                "parameter": "study",
+                "path": [
+                  "id"
+                ]
+              }
+            },
+            "to": {
+              "type": "Hypothesis",
+              "id": {
+                "parameter": "hypothesis",
+                "path": [
+                  "id"
+                ]
+              }
+            }
+          }
+        ],
+        "result": {
+          "type": "Study",
+          "id": {
+            "parameter": "study",
+            "path": [
+              "id"
+            ]
+          }
+        }
+      },
+      {
+        "apiName": "LinkStudyDataset",
+        "description": "State what a Study read",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "study",
+            "dataset"
+          ],
+          "properties": {
+            "study": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "dataset": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        },
+        "objectParameters": {
+          "study": "Study",
+          "dataset": "Dataset"
+        },
+        "submissionCriteria": [],
+        "rules": [
+          {
+            "op": "addLink",
+            "link": "StudyDatasets",
+            "from": {
+              "type": "Study",
+              "id": {
+                "parameter": "study",
+                "path": [
+                  "id"
+                ]
+              }
+            },
+            "to": {
+              "type": "Dataset",
+              "id": {
+                "parameter": "dataset",
+                "path": [
+                  "id"
+                ]
+              }
+            }
+          }
+        ],
+        "result": {
+          "type": "Study",
+          "id": {
+            "parameter": "study",
+            "path": [
+              "id"
+            ]
+          }
+        }
+      },
+      {
+        "apiName": "LinkStudyEvidence",
+        "description": "Attach Evidence to a Study",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "study",
+            "evidence"
+          ],
+          "properties": {
+            "study": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "evidence": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        },
+        "objectParameters": {
+          "study": "Study",
+          "evidence": "Evidence"
+        },
+        "submissionCriteria": [],
+        "rules": [
+          {
+            "op": "addLink",
+            "link": "StudyEvidence",
+            "from": {
+              "type": "Study",
+              "id": {
+                "parameter": "study",
+                "path": [
+                  "id"
+                ]
+              }
+            },
+            "to": {
+              "type": "Evidence",
+              "id": {
+                "parameter": "evidence",
+                "path": [
+                  "id"
+                ]
+              }
+            }
+          }
+        ],
+        "result": {
+          "type": "Study",
+          "id": {
+            "parameter": "study",
+            "path": [
+              "id"
+            ]
+          }
+        }
+      },
+      {
+        "apiName": "LinkStudyBuildsOn",
+        "description": "State earlier work a Study reuses",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "study",
+            "earlier"
+          ],
+          "properties": {
+            "study": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "earlier": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        },
+        "objectParameters": {
+          "study": "Study",
+          "earlier": "Study"
+        },
+        "submissionCriteria": [],
+        "rules": [
+          {
+            "op": "addLink",
+            "link": "StudyBuildsOn",
+            "from": {
+              "type": "Study",
+              "id": {
+                "parameter": "study",
+                "path": [
+                  "id"
+                ]
+              }
+            },
+            "to": {
+              "type": "Study",
+              "id": {
+                "parameter": "earlier",
+                "path": [
+                  "id"
+                ]
+              }
+            }
+          }
+        ],
+        "result": {
+          "type": "Study",
+          "id": {
+            "parameter": "study",
+            "path": [
+              "id"
+            ]
+          }
+        }
+      },
+      {
+        "apiName": "MoveStudy",
+        "description": "Move a Study forward",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "study",
+            "revision",
+            "state"
+          ],
+          "properties": {
+            "study": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "state": {
+              "type": "string",
+              "enum": [
+                "running",
+                "reported"
+              ]
+            }
+          }
+        },
+        "objectParameters": {
+          "study": "Study"
+        },
+        "submissionCriteria": [
+          {
+            "function": "StudyMayMoveTo",
+            "arguments": {
+              "study": {
+                "parameter": "study"
+              },
+              "state": {
+                "parameter": "state"
+              }
+            },
+            "message": "Study states only move forward"
+          }
+        ],
+        "rules": [
+          {
+            "op": "editObject",
+            "object": {
+              "parameter": "study"
+            },
+            "expectedRevision": {
+              "parameter": "revision"
+            },
+            "properties": {
+              "state": {
+                "parameter": "state"
+              }
+            }
+          }
+        ],
+        "result": {
+          "type": "Study",
+          "id": {
+            "parameter": "study",
+            "path": [
+              "id"
+            ]
+          }
+        }
+      },
+      {
+        "apiName": "SupersedeStudy",
+        "description": "Record that a later Study corrects an earlier one",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "study",
+            "revision",
+            "by"
+          ],
+          "properties": {
+            "study": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "revision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "by": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        },
+        "objectParameters": {
+          "study": "Study",
+          "by": "Study"
+        },
+        "submissionCriteria": [],
+        "rules": [
+          {
+            "op": "editObject",
+            "object": {
+              "parameter": "study"
+            },
+            "expectedRevision": {
+              "parameter": "revision"
+            },
+            "properties": {
+              "state": {
+                "literal": "superseded"
+              }
+            }
+          },
+          {
+            "op": "addLink",
+            "link": "StudySupersedes",
+            "from": {
+              "type": "Study",
+              "id": {
+                "parameter": "by",
+                "path": [
+                  "id"
+                ]
+              }
+            },
+            "to": {
+              "type": "Study",
+              "id": {
+                "parameter": "study",
+                "path": [
+                  "id"
+                ]
+              }
+            }
+          }
+        ],
+        "result": {
+          "type": "Study",
+          "id": {
+            "parameter": "study",
+            "path": [
+              "id"
+            ]
+          }
+        }
+      },
+      {
+        "apiName": "RecordFinding",
+        "description": "Record a result and the Exposure it came from",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "title",
+            "statement",
+            "verdict",
+            "markings",
+            "exposure",
+            "hypothesis",
+            "costModel"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "statement": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "verdict": {
+              "type": "string",
+              "enum": [
+                "supports",
+                "contradicts",
+                "inconclusive"
+              ]
+            },
+            "markings": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "FOLD_VALIDATION",
+                  "SEALED_HOLDOUT"
+                ]
+              },
+              "uniqueItems": true
+            },
+            "exposure": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "hypothesis": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "costModel": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "netBps": {
+              "type": "number"
+            },
+            "sampleCount": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "objectParameters": {
+          "exposure": "Exposure",
+          "hypothesis": "Hypothesis",
+          "costModel": "CostModel"
+        },
+        "submissionCriteria": [
+          {
+            "function": "FindingKeepsMarkings",
+            "arguments": {
+              "exposure": {
+                "parameter": "exposure"
+              },
+              "markings": {
+                "parameter": "markings"
+              }
+            },
+            "message": "A Finding must carry the marking its Exposure requires"
+          }
+        ],
+        "rules": [
+          {
+            "op": "createObject",
+            "object": {
+              "type": "Finding",
+              "id": {
+                "parameter": "id"
+              }
+            },
+            "properties": {
+              "id": {
+                "parameter": "id"
+              },
+              "title": {
+                "parameter": "title"
+              },
+              "statement": {
+                "parameter": "statement"
+              },
+              "verdict": {
+                "parameter": "verdict"
+              },
+              "markings": {
+                "parameter": "markings"
+              },
+              "netBps": {
+                "parameter": "netBps"
+              },
+              "sampleCount": {
+                "parameter": "sampleCount"
+              }
+            }
+          },
+          {
+            "op": "addLink",
+            "link": "FindingExposure",
+            "from": {
+              "type": "Finding",
+              "id": {
+                "parameter": "id"
+              }
+            },
+            "to": {
+              "type": "Exposure",
+              "id": {
+                "parameter": "exposure",
+                "path": [
+                  "id"
+                ]
+              }
+            }
+          },
+          {
+            "op": "addLink",
+            "link": "FindingHypothesis",
+            "from": {
+              "type": "Finding",
+              "id": {
+                "parameter": "id"
+              }
+            },
+            "to": {
+              "type": "Hypothesis",
+              "id": {
+                "parameter": "hypothesis",
+                "path": [
+                  "id"
+                ]
+              }
+            }
+          },
+          {
+            "op": "addLink",
+            "link": "FindingCostModel",
+            "from": {
+              "type": "Finding",
+              "id": {
+                "parameter": "id"
+              }
+            },
+            "to": {
+              "type": "CostModel",
+              "id": {
+                "parameter": "costModel",
+                "path": [
+                  "id"
+                ]
+              }
+            }
+          }
+        ],
+        "result": {
+          "type": "Finding",
+          "id": {
+            "parameter": "id"
+          }
+        }
+      },
+      {
+        "apiName": "RecordExposure",
+        "description": "Declare, before looking, that a Study is about to look at outcomes",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "title",
+            "study",
+            "market",
+            "firstDay",
+            "lastDay",
+            "role"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "study": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "market": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "firstDay": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "lastDay": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "role": {
+              "type": "string",
+              "enum": [
+                "development",
+                "walk_forward_oos",
+                "out_of_sample",
+                "holdout_scored",
+                "diagnostic"
+              ]
+            }
+          }
+        },
+        "objectParameters": {
+          "study": "Study",
+          "market": "Market"
+        },
+        "submissionCriteria": [
+          {
+            "function": "DayRangeIsValid",
+            "arguments": {
+              "firstDay": {
+                "parameter": "firstDay"
+              },
+              "lastDay": {
+                "parameter": "lastDay"
+              }
+            },
+            "message": "Use ordered, real UTC calendar days within one year"
+          },
+          {
+            "function": "MarketDaysAreFreeFor",
+            "arguments": {
+              "market": {
+                "parameter": "market"
+              },
+              "firstDay": {
+                "parameter": "firstDay"
+              },
+              "lastDay": {
+                "parameter": "lastDay"
+              },
+              "study": {
+                "parameter": "study"
+              }
+            },
+            "message": "Another Study has reserved some of these days"
+          },
+          {
+            "function": "HoldoutScoringIsClaimed",
+            "arguments": {
+              "market": {
+                "parameter": "market"
+              },
+              "firstDay": {
+                "parameter": "firstDay"
+              },
+              "lastDay": {
+                "parameter": "lastDay"
+              },
+              "study": {
+                "parameter": "study"
+              },
+              "role": {
+                "parameter": "role"
+              }
+            },
+            "message": "Claim every day of the holdout before scoring it, and score the whole claim"
+          }
+        ],
+        "function": "RecordExposure"
+      },
+      {
+        "apiName": "ImportExposure",
+        "description": "Record a look that happened without being declared first",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "title",
+            "study",
+            "market",
+            "firstDay",
+            "lastDay",
+            "role",
+            "exposedSince",
+            "basis"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "study": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "market": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "firstDay": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "lastDay": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "role": {
+              "type": "string",
+              "enum": [
+                "development",
+                "walk_forward_oos",
+                "out_of_sample",
+                "holdout_scored",
+                "diagnostic"
+              ]
+            },
+            "exposedSince": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "basis": {
+              "type": "string",
+              "enum": [
+                "merged_report",
+                "uncommitted_report"
+              ]
+            }
+          }
+        },
+        "objectParameters": {
+          "study": "Study",
+          "market": "Market"
+        },
+        "submissionCriteria": [
+          {
+            "function": "DayRangeIsValid",
+            "arguments": {
+              "firstDay": {
+                "parameter": "firstDay"
+              },
+              "lastDay": {
+                "parameter": "lastDay"
+              }
+            },
+            "message": "Use ordered, real UTC calendar days within one year"
+          }
+        ],
+        "function": "ImportExposure"
+      },
+      {
+        "apiName": "ClaimUntouchedHoldout",
+        "description": "Reserve untouched days before scoring them",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "title",
+            "study",
+            "market",
+            "firstDay",
+            "lastDay",
+            "statement"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "study": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "market": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "firstDay": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "lastDay": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "statement": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          }
+        },
+        "objectParameters": {
+          "study": "Study",
+          "market": "Market"
+        },
+        "submissionCriteria": [
+          {
+            "function": "DayRangeIsValid",
+            "arguments": {
+              "firstDay": {
+                "parameter": "firstDay"
+              },
+              "lastDay": {
+                "parameter": "lastDay"
+              }
+            },
+            "message": "Use ordered, real UTC calendar days within one year"
+          },
+          {
+            "function": "MarketDaysAreUntouched",
+            "arguments": {
+              "market": {
+                "parameter": "market"
+              },
+              "firstDay": {
+                "parameter": "firstDay"
+              },
+              "lastDay": {
+                "parameter": "lastDay"
+              }
+            },
+            "message": "Some of these days were already exposed or are reserved; ask MarketDayReport who looked"
+          }
+        ],
+        "function": "ClaimUntouchedHoldout"
+      },
+      {
+        "apiName": "RecordDisputedClaim",
+        "description": "Record a published claim together with the earlier Exposure that contradicts it",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "title",
+            "study",
+            "market",
+            "firstDay",
+            "lastDay",
+            "statement",
+            "claimedAt",
+            "exposure"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "study": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "market": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            "firstDay": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "lastDay": {
+              "type": "string",
+              "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+            },
+            "statement": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "claimedAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "exposure": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        },
+        "objectParameters": {
+          "study": "Study",
+          "market": "Market",
+          "exposure": "Exposure"
+        },
+        "submissionCriteria": [
+          {
+            "function": "DayRangeIsValid",
+            "arguments": {
+              "firstDay": {
+                "parameter": "firstDay"
+              },
+              "lastDay": {
+                "parameter": "lastDay"
+              }
+            },
+            "message": "Use ordered, real UTC calendar days within one year"
+          },
+          {
+            "function": "ExposureContradictsClaim",
+            "arguments": {
+              "exposure": {
+                "parameter": "exposure"
+              },
+              "study": {
+                "parameter": "study"
+              },
+              "market": {
+                "parameter": "market"
+              },
+              "firstDay": {
+                "parameter": "firstDay"
+              },
+              "lastDay": {
+                "parameter": "lastDay"
+              },
+              "claimedAt": {
+                "parameter": "claimedAt"
+              }
+            },
+            "message": "That Exposure is not an earlier look at the claimed days, or it is this Study scoring them"
+          }
+        ],
+        "function": "RecordDisputedClaim"
+      },
+      {
+        "apiName": "WithdrawHoldoutClaim",
+        "description": "Release days that were claimed but never scored",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "claim"
+          ],
+          "properties": {
+            "claim": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        },
+        "objectParameters": {
+          "claim": "HoldoutClaim"
+        },
+        "submissionCriteria": [
+          {
+            "function": "ClaimMayBeWithdrawn",
+            "arguments": {
+              "claim": {
+                "parameter": "claim"
+              }
+            },
+            "message": "Only an accepted claim with no exposed day can be withdrawn"
+          }
+        ],
+        "function": "WithdrawHoldoutClaim"
+      }
+    ],
+    "dataSources": []
+  }
+}

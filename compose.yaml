@@ -1,0 +1,116 @@
+# A self-contained, loopback-only installation. `npm run local -- up` supplies the variables.
+#
+#   host 127.0.0.1:PORT ── edge ──┬── gateway ──┐
+#                        (egress) │   worker  ──┼── postgres      core network: no route out
+#                                 │   indexer ──┘
+#
+# Only `edge` has a published port, and it holds no credential.
+
+x-hardened: &hardened
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 200
+  logging: { driver: json-file, options: { max-size: 5m, max-file: "2" } }
+
+x-engine: &engine
+  <<: *hardened
+  build: { context: ., dockerfile: docker/Dockerfile }
+  image: ${COMPOSE_PROJECT_NAME}-engine
+  networks: [core]
+  restart: unless-stopped
+  mem_limit: 768m
+  cpus: 1
+  tmpfs: ["/tmp:size=64m,mode=1777"]
+  secrets: [monday_runtime_password]
+  depends_on: { bootstrap: { condition: service_completed_successfully } }
+
+x-identity: &identity
+  OAUTH_ISSUER: https://issuer.monday.invalid/
+  MONDAY_TENANT: monday-local
+
+services:
+  postgres:
+    <<: *hardened
+    image: postgres:17@sha256:3b0cda93be7c8dba2ed484d19393d93845dc3dafb88973e248ba8e6d99d784e1
+    user: "999:999"
+    networks: [core]
+    restart: unless-stopped
+    mem_limit: 768m
+    cpus: 1
+    shm_size: 128m
+    tmpfs: ["/tmp:size=64m,mode=1777", "/var/run/postgresql:size=1m,uid=999,gid=999,mode=0775"]
+    environment: { POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password, POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256" }
+    secrets: [postgres_password, monday_admin_password, monday_runtime_password]
+    volumes:
+      - database:/var/lib/postgresql/data
+      - ./docker/postgres-init.sh:/docker-entrypoint-initdb.d/10-roles.sh:ro
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d monday"], interval: 2s, timeout: 3s, retries: 60 }
+
+  bootstrap:
+    <<: *engine
+    command: [bootstrap]
+    restart: "no"
+    secrets: [monday_admin_password]
+    environment: { <<: *identity }
+    depends_on: { postgres: { condition: service_healthy } }
+
+  gateway:
+    <<: *engine
+    command: [gateway]
+    environment:
+      <<: *identity
+      EIGOS_AUTH_MODE: jwt
+      EIGOS_ENFORCE_OWNER_RLS: "true"
+      OAUTH_AUDIENCE: monday-foundry-local
+      OAUTH_JWKS_URL: http://edge:8080/.well-known/jwks.json
+      PUBLIC_URL: http://127.0.0.1:${MONDAY_PORT:?run through npm run local}
+      HOST: 0.0.0.0
+      PORT: "3000"
+      # Well above the concurrency the behavior suite exercises.
+      EIGOS_DB_POOL_MAX: "40"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+
+  worker:
+    <<: *engine
+    command: [worker]
+    environment: { <<: *identity, EIGOS_ENFORCE_OWNER_RLS: "true" }
+
+  indexer:
+    <<: *engine
+    command: [indexer]
+    environment: { <<: *identity, EIGOS_ENFORCE_OWNER_RLS: "true" }
+
+  edge:
+    <<: *hardened
+    image: nginx:alpine@sha256:892bb2152464f0c5d8972593a5f5afaf8054552580b699d95f8ff4af08c2d33d
+    user: "101:101"
+    entrypoint: ["nginx", "-c", "/etc/monday/edge.conf", "-g", "daemon off;"]
+    networks: [core, edge]
+    restart: unless-stopped
+    mem_limit: 64m
+    cpus: 0.5
+    tmpfs: ["/tmp:size=16m,mode=1777"]
+    # Healthy means a request really reaches the gateway, so `up --wait` returns a usable address.
+    healthcheck: { test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/health"], interval: 2s, timeout: 5s, retries: 60 }
+    depends_on: { gateway: { condition: service_healthy } }
+    ports: ["127.0.0.1:${MONDAY_PORT:?run through npm run local}:8080"]
+    volumes:
+      - ./docker/edge.conf:/etc/monday/edge.conf:ro
+      - ${MONDAY_LOCAL_DIR:?run through npm run local}/jwks.json:/run/identity/jwks.json:ro
+
+networks:
+  core: { internal: true }
+  edge: {}
+
+volumes:
+  database: {}
+
+secrets:
+  postgres_password: { file: "${MONDAY_LOCAL_DIR}/secrets/postgres_password" }
+  monday_admin_password: { file: "${MONDAY_LOCAL_DIR}/secrets/monday_admin_password" }
+  monday_runtime_password: { file: "${MONDAY_LOCAL_DIR}/secrets/monday_runtime_password" }

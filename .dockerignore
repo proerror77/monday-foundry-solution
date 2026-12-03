@@ -1,0 +1,9 @@
+**
+!package.json
+!package-lock.json
+!.npmrc
+!vendor/mdn-foundry/*
+!scripts/verify-vendor.mjs
+!solution/*
+!access/*
+!docker/*

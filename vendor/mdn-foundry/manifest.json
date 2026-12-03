@@ -1,0 +1,9 @@
+{
+  "version": "0.14.0",
+  "source": "a81c1ec7246a3317c947f416b7f3bb40d744505f",
+  "artifacts": {
+    "mdn-foundry-engine-0.14.0.tgz": "fcc8114c464f9657553044af38234d7b086d91a9cadd40d869e15869a0733534",
+    "mdn-foundry-sdk-0.14.0.tgz": "edf7d9abebdf9630772ea9b7362b95899b56429a94c05794a297d60e7fb579bd",
+    "mdn-foundry-native-src-0.14.0.tar.gz": "4260f8a1908a8d393cf275c410941fc2ae4638ce0213df7a1393d8b93c6674ad"
+  }
+}

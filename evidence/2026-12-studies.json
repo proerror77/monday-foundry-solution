@@ -1,0 +1,63 @@
+{
+  "source": "proerror77/monday",
+  "market": { "id": "binance-usdm", "title": "Binance USD-M perpetuals", "venue": "binance", "product": "usdm" },
+  "costModels": [
+    { "id": "taker-20bps", "title": "20 bps taker round trip", "roundTripBps": 20, "includesFunding": false },
+    { "id": "maker-10bps", "title": "10 bps passive maker round trip", "roundTripBps": 10, "includesFunding": false }
+  ],
+  "hypotheses": [
+    { "id": "oi-breakout-continuation-maker", "title": "Multi-horizon OI breakout continues under passive maker entry", "family": "open-interest", "statement": "After a 15m/30m breakout with multi-horizon coin-denominated OI expansion, a passive maker entry has positive net edge." },
+    { "id": "long-liquidation-cascade-short", "title": "Long-liquidation cascade keeps falling (B19)", "family": "open-interest", "statement": "A 1h downside breakdown with a sharp 15m coin-OI contraction (Z_OI_15m <= -2.0) keeps falling over the next 2h after 20 bps cost." },
+    { "id": "oi-volatility-sequence-edge", "title": "Causal OI x volatility sequences carry net edge", "family": "open-interest", "statement": "A causal sequence model over OI and volatility has positive net edge at 2h/4h on altcoin perpetuals after 20 bps cost." }
+  ],
+  "studies": [
+    {
+      "id": "oi-fast-trend", "title": "Binance Vision 5m altcoin multi-horizon OI, spot CVD and basis fast-trend study",
+      "question": "Do multi-horizon OI, spot CVD and basis signals predict fast altcoin trends after realistic cost?",
+      "boundary": "out_of_boundary_diagnostic", "pullRequest": "#1450", "commitSha": "aa9e73b51c0b06cede0be718a6b5cf33b1eb50e4",
+      "exposedSince": "2026-12-02T02:01:35Z", "basis": "merged_report",
+      "tests": ["oi-breakout-continuation-maker", "long-liquidation-cascade-short"], "buildsOn": [],
+      "datasets": [{ "id": "cc7213f64c9271e6d4a2a04882e61a65df30eea7368552bd653c86fa35d47598", "title": "Binance Vision OI corpus, 2 months", "universe": "40 USDT-margined altcoin perpetuals paired with Binance Spot, ranked by 24h USD-M quote volume on 2026-09-30", "firstDay": "2026-09-23", "lastDay": "2026-11-30" }],
+      "evidence": [
+        { "id": "2f48f7bb7247ac527bb80542314375b23566427e2c68f2ce697741db96b32c41", "title": "Report as merged", "kind": "report", "location": "docs/reports/2026-12-02-binance-vision-oi-altcoin-fast-trend-study.md@aa9e73b51c0b06cede0be718a6b5cf33b1eb50e4", "committed": true },
+        { "id": "889ea2f69aa3dc56289a0091bfc5fdfb29a28625db62e8a16c3fffc0b39ed8ae", "title": "evaluation_report.json", "kind": "verification", "location": ".cache/binance-vision-oi-study/evaluation_report.json", "committed": false },
+        { "id": "9455a5d2562bf65216ab900b525259ca362bfdf643ea15afad0181ec1be92dd2", "title": "refinement_report.json", "kind": "verification", "location": ".cache/binance-vision-oi-study/refinement_report.json", "committed": false }
+      ],
+      "exposures": [
+        { "id": "oi-fast-trend-oct", "title": "October development", "role": "development", "firstDay": "2026-10-01", "lastDay": "2026-10-31" },
+        { "id": "oi-fast-trend-nov", "title": "November out of sample", "role": "out_of_sample", "firstDay": "2026-11-01", "lastDay": "2026-11-30" }
+      ],
+      "findings": [
+        { "id": "oi-fast-trend-b19-oct", "title": "B19 in purged October", "statement": "B19 achieved +31.8 bps net EV (PF 1.53, 49.0% win rate, N = 815) in purged October at 20 bps.", "verdict": "supports", "netBps": 31.8, "sampleCount": 815, "markings": [], "exposure": "oi-fast-trend-oct", "hypothesis": "long-liquidation-cascade-short", "costModel": "taker-20bps" },
+        { "id": "oi-fast-trend-b19-nov", "title": "B19 in November", "statement": "B19 achieved +12.3 bps net EV (PF 1.21, 49.6% win rate, N = 722) out of sample in November at 20 bps.", "verdict": "supports", "netBps": 12.3, "sampleCount": 722, "markings": ["FOLD_VALIDATION"], "exposure": "oi-fast-trend-nov", "hypothesis": "long-liquidation-cascade-short", "costModel": "taker-20bps" },
+        { "id": "oi-fast-trend-maker-nov", "title": "Maker variants in November", "statement": "All 18 maker/fast-exit variants turned negative in November (-8.1 to -19.7 bps).", "verdict": "contradicts", "markings": ["FOLD_VALIDATION"], "exposure": "oi-fast-trend-nov", "hypothesis": "oi-breakout-continuation-maker", "costModel": "maker-10bps" }
+      ]
+    },
+    {
+      "id": "oi-vol-sequence", "title": "Bidirectional OI x volatility sequence ML study",
+      "question": "Do Ridge, GLU-TCN or gated-transformer sequence models over OI and volatility have net edge on altcoin perpetuals?",
+      "boundary": "out_of_boundary_diagnostic", "pullRequest": "#1456", "commitSha": "bce73b259c5e9eaee78865ac1d09fc354768f3cf",
+      "exposedSince": "2026-12-02T15:03:49Z", "basis": "merged_report",
+      "tests": ["oi-volatility-sequence-edge", "long-liquidation-cascade-short"], "buildsOn": ["oi-fast-trend"], "supersedes": ["oi-fast-trend"],
+      "datasets": [{ "id": "bbf9d05635f72f973abcda1dad6aa0e8e55f8c1053d731dcf358ffb075f921a1", "title": "Binance Vision OI corpus, 4 months", "universe": "40 paired USD-M and Spot USDT altcoins selected on pre-evaluation day 2026-07-31", "firstDay": "2026-07-23", "lastDay": "2026-11-30" }],
+      "evidence": [
+        { "id": "85cd1ed07cba889455efbbb4ba737085687e2a4ffa1272b2ea8ced0999811d38", "title": "Report as merged", "kind": "report", "location": "docs/reports/2026-12-02-oi-volatility-sequence-ml-study.md@bce73b259c5e9eaee78865ac1d09fc354768f3cf", "committed": true },
+        { "id": "5d7c0f6e003125a448af0ae4b621893785399f7e26d28b5e15dabcd6b8281ec5", "title": "sealed_verification_report.json", "kind": "verification", "location": "gs://monday-oi-research-2026/oi-vol-study-pit-v2/", "committed": false },
+        { "id": "e8d5de6546a50a9644e348b2f09ba03f0d1831553ed6766c11f9338ef53615e9", "title": "frozen_seq_bundle_v1.json.gz", "kind": "model_bundle", "location": "gs://monday-oi-research-2026/oi-vol-study-pit-v2/", "committed": false }
+      ],
+      "exposures": [
+        { "id": "oi-vol-sequence-dev", "title": "August development", "role": "development", "firstDay": "2026-08-01", "lastDay": "2026-08-31" },
+        { "id": "oi-vol-sequence-wf", "title": "September and October walk-forward", "role": "walk_forward_oos", "firstDay": "2026-09-01", "lastDay": "2026-10-31" },
+        { "id": "oi-vol-sequence-nov", "title": "November scored as a holdout", "role": "holdout_scored", "firstDay": "2026-11-01", "lastDay": "2026-11-30" }
+      ],
+      "disputedClaims": [
+        { "id": "oi-vol-sequence-nov-untouched", "title": "Untouched sealed holdout (Nov 2026)", "statement": "Untouched Sealed Holdout (2026-11-01 .. 2026-11-30)", "firstDay": "2026-11-01", "lastDay": "2026-11-30", "claimedAt": "2026-12-02T15:03:49Z", "contradictedBy": "oi-fast-trend-nov" }
+      ],
+      "findings": [
+        { "id": "oi-vol-sequence-wf-transformer", "title": "Gated transformer long, walk-forward", "statement": "CausalGatedTransformer long 2h sniper reached +18.1 bps (PF 1.37, N = 61, 54.1% win rate) in September and October walk-forward.", "verdict": "supports", "netBps": 18.1, "sampleCount": 61, "markings": ["FOLD_VALIDATION"], "exposure": "oi-vol-sequence-wf", "hypothesis": "oi-volatility-sequence-edge", "costModel": "taker-20bps" },
+        { "id": "oi-vol-sequence-nov-transformer", "title": "Gated transformer long, November", "statement": "gated_transformer_long returned -46.8 bps (selected, N = 211) in November.", "verdict": "contradicts", "netBps": -46.8, "sampleCount": 211, "markings": ["SEALED_HOLDOUT"], "exposure": "oi-vol-sequence-nov", "hypothesis": "oi-volatility-sequence-edge", "costModel": "taker-20bps" },
+        { "id": "oi-vol-sequence-nov-b19", "title": "B19 rule, November, corrected timestamps", "statement": "R3_Rule_B19_ShortCascade_2h returned -9.3 bps (264 trades) in November with create_time + 5m availability.", "verdict": "contradicts", "netBps": -9.3, "sampleCount": 264, "markings": ["SEALED_HOLDOUT"], "exposure": "oi-vol-sequence-nov", "hypothesis": "long-liquidation-cascade-short", "costModel": "taker-20bps" }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,73 @@
+// One administrative run, then it exits: install storage, publish the definition, give the runtime
+// role least privilege, and set who may do what. Safe to run again.
+import { readFileSync } from 'node:fs';
+import { digest } from '@mdn-foundry/engine/packages/core/identity.js';
+import { Access, businessGrants, setGrants } from '@mdn-foundry/engine/packages/runtime/access.js';
+import { loadInstallation } from '@mdn-foundry/engine/packages/runtime/installation.js';
+import { openInstallation } from '@mdn-foundry/engine/packages/runtime/open-installation.js';
+import { Organizations } from '@mdn-foundry/engine/packages/runtime/organizations.js';
+import { objectPolicySchema } from '@mdn-foundry/engine/packages/runtime/security.js';
+import { manageInstallation } from '@mdn-foundry/engine/scripts/manage-installation.js';
+
+const { OAUTH_ISSUER: issuer, MONDAY_TENANT: tenant } = process.env;
+const roles = JSON.parse(readFileSync('/app/access/roles.json', 'utf8'));
+const ownerOf = name => digest([issuer, tenant, name]);
+
+const installation = await loadInstallation(process.env.EIGOS_SOLUTION_MANIFEST);
+const { db } = openInstallation(installation);
+const { model } = installation;
+const s = db.schema;
+
+const tables = await db.query('SELECT to_regclass($1) AS ontology', [`${s}.ontology`]);
+const active = tables.rows[0].ontology
+  ? (await db.query(`SELECT r.definition_digest FROM ${s}.ontology o JOIN ${s}.releases r ON r.digest=o.release WHERE o.id=$1`, [model.document.id])).rows[0]?.definition_digest
+  : undefined;
+await manageInstallation(installation, [active ? 'upgrade' : 'initialize']);
+await manageInstallation(installation, ['enable-owner-isolation']);
+await manageInstallation(installation, ['publish']);
+
+// The runtime may read and write the graph. It may not change definitions, grants, policies or receipts.
+const PROTECTED = ['ontology', 'releases', 'storage_identity', 'resource_grants', 'property_security', 'object_policies',
+  'security_memberships', 'security_epoch', 'bundle_activation_receipts', 'schema_migrations',
+  'applied_component_packages', 'applied_component_history'];
+await db.query(`
+  GRANT USAGE ON SCHEMA ${s} TO monday_runtime;
+  GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA ${s} TO monday_runtime;
+  GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA ${s} TO monday_runtime;
+  GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA ${s} TO monday_runtime;`);
+for (const table of PROTECTED) {
+  const exists = (await db.query('SELECT to_regclass($1) AS found', [`${s}.${table}`])).rows[0].found;
+  if (exists) await db.query(`REVOKE INSERT, UPDATE, DELETE ON ${s}.${table} FROM monday_runtime`);
+}
+
+for (const [type, markingsProperty] of Object.entries(roles.markedTypes)) {
+  const policy = JSON.stringify(objectPolicySchema.parse({ markingsProperty }));
+  await db.query(`INSERT INTO ${s}.object_policies(ontology,type,policy) VALUES($1,$2,$3::jsonb)
+    ON CONFLICT (ontology,type) DO UPDATE SET policy=EXCLUDED.policy WHERE ${s}.object_policies.policy IS DISTINCT FROM EXCLUDED.policy`, [model.document.id, type, policy]);
+}
+
+const edits = new Set([...model.functions.values()].filter(fn => fn.edits).map(fn => fn.apiName));
+for (const [name, role] of Object.entries(roles.principals)) {
+  const allowed = role.actions === 'all' ? new Set(model.actions.keys()) : new Set(role.actions);
+  for (const action of allowed) if (!model.actions.has(action)) throw new Error(`${name} names an unknown action: ${action}`);
+  const last = grant => grant.resource.split('/').at(-1);
+  await setGrants(db, ownerOf(name), businessGrants(model).filter(grant =>
+    grant.permission === 'apply_action' ? allowed.has(last(grant))
+      : grant.permission === 'execute_function' ? !edits.has(last(grant)) || allowed.has(last(grant)) : true));
+  // A modeler explores the workbench and drafts definitions. Activating one needs a second identity,
+  // and a role started from this image accepts only the definition it was built with.
+  if (role.modeler) await manageInstallation(installation, ['grant-modeler', ownerOf(name)]);
+  await db.query(`DELETE FROM ${s}.security_memberships WHERE subject=$1 AND kind='marking' AND NOT name=ANY($2::text[])`, [ownerOf(name), role.markings]);
+  for (const marking of role.markings)
+    await db.query(`INSERT INTO ${s}.security_memberships(subject,kind,name) VALUES($1,'marking',$2) ON CONFLICT DO NOTHING`, [ownerOf(name), marking]);
+}
+
+const operator = await Access.load(db, { owner: ownerOf('operator'), scopes: ['ontology:read', 'ontology:write'] });
+const organizations = new Organizations(db);
+const exists = (await db.query(`SELECT 1 FROM ${s}.organizations WHERE id=$1`, [roles.organization.id])).rowCount;
+if (!exists) await db.withOwner(ownerOf('operator'), () => organizations.create(operator, roles.organization));
+for (const [name, role] of Object.entries(roles.principals)) if (name !== 'operator')
+  await db.withOwner(ownerOf('operator'), () => organizations.setMember(operator, { organizationId: roles.organization.id, memberOwner: ownerOf(name), role: role.organizationRole }));
+
+console.log(JSON.stringify({ ontology: model.document.id, version: model.document.version, definition: model.digest, principals: Object.keys(roles.principals) }));
+await db.close();

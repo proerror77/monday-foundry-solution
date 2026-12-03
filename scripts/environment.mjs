@@ -1,0 +1,96 @@
+// One isolated installation per project name: its own containers, networks, volume, secrets and key.
+import { execFileSync, spawnSync } from 'node:child_process';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { exportJWK, generateKeyPair, importJWK, SignJWT } from 'jose';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+export const ISSUER = 'https://issuer.monday.invalid/';
+export const AUDIENCE = 'monday-foundry-local';
+export const TENANT = 'monday-local';
+const KID = 'monday-local-1';
+
+export function environment(project = 'monday-foundry-local', port = 3310) {
+  if (!/^monday-foundry-[a-z0-9-]+$/.test(project)) throw new Error('Project names start with monday-foundry-');
+  const dir = `${root}.local/${project}`;
+  const env = { ...process.env, COMPOSE_PROJECT_NAME: project, MONDAY_LOCAL_DIR: dir, MONDAY_PORT: String(port) };
+  const compose = (args, options = {}) => {
+    const result = spawnSync('docker', ['compose', '--project-directory', root, ...args], { env, encoding: 'utf8', stdio: options.quiet ? 'pipe' : 'inherit', maxBuffer: 1 << 26 });
+    if (result.status !== 0 && !options.allowFailure) throw new Error(`docker compose ${args[0]} failed${options.quiet ? ': ' + (result.stderr || result.stdout) : ''}`);
+    return result;
+  };
+
+  async function prepare() {
+    // Containers read these files as other users. The directory is what keeps everyone else out.
+    mkdirSync(`${dir}/secrets`, { recursive: true, mode: 0o700 });
+    chmodSync(dir, 0o700);
+    for (const name of ['postgres_password', 'monday_admin_password', 'monday_runtime_password']) {
+      const file = `${dir}/secrets/${name}`;
+      if (!existsSync(file)) writeFileSync(file, randomBytes(32).toString('hex'), { mode: 0o444 });
+    }
+    if (!existsSync(`${dir}/signing-key.json`)) {
+      const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
+      writeFileSync(`${dir}/signing-key.json`, JSON.stringify(await exportJWK(privateKey)), { mode: 0o600 });
+      writeFileSync(`${dir}/jwks.json`, JSON.stringify({ keys: [{ ...await exportJWK(publicKey), kid: KID, alg: 'EdDSA', use: 'sig' }] }), { mode: 0o644 });
+    }
+  }
+
+  return {
+    project, port, dir, base: `http://127.0.0.1:${port}`, compose,
+    async up({ quiet = false } = {}) {
+      await prepare();
+      compose(['up', '--detach', '--build', '--wait', '--wait-timeout', '240'], { quiet });
+      // Compose waits for containers; callers need the address itself to answer.
+      for (let left = 60; ; left -= 1) {
+        const ok = await fetch(`${this.base}/health`).then(async r => { await r.arrayBuffer(); return r.ok; }, () => false);
+        if (ok) return;
+        if (!left) throw new Error(`${this.base} did not become ready`);
+        await delay(500);
+      }
+    },
+    down: options => compose(['down'], options),
+    /** Deletes this project's containers, networks, volume, secrets and key. Nothing else. */
+    reset(options) {
+      if (existsSync(`${dir}/jwks.json`)) compose(['down', '--volumes', '--remove-orphans', '--rmi', 'local'], options);
+      rmSync(dir, { recursive: true, force: true });
+    },
+    async token(subject, { ttl = '1h', scope = 'ontology:read ontology:write tasks:read tasks:write', audience = AUDIENCE, issuer = ISSUER } = {}) {
+      const key = await importJWK(JSON.parse(readFileSync(`${dir}/signing-key.json`, 'utf8')), 'EdDSA');
+      return new SignJWT({ tenant_id: TENANT, scope, client_id: 'monday-local' }).setProtectedHeader({ alg: 'EdDSA', kid: KID })
+        .setIssuer(issuer).setAudience(audience).setSubject(subject).setIssuedAt().setExpirationTime(ttl).setJti(randomUUID()).sign(key);
+    },
+    async client(subject) { return client(this.base, await this.token(subject)); },
+    exec: (service, ...command) => spawnSync('docker', ['compose', '--project-directory', root, 'exec', '-T', service, ...command], { env, encoding: 'utf8' }),
+    inspect: service => {
+      const id = execFileSync('docker', ['compose', '--project-directory', root, 'ps', '--all', '--quiet', service], { env, encoding: 'utf8' }).trim();
+      return JSON.parse(execFileSync('docker', ['inspect', id], { encoding: 'utf8' }))[0];
+    },
+  };
+}
+
+export class OntologyError extends Error {
+  constructor(status, body) { super(`${status} ${body?.error ?? JSON.stringify(body)}`); this.status = status; this.body = body; }
+}
+
+/** The HTTP surface a Rust client would call. No SDK is needed. */
+export function client(base, token, organization = 'monday') {
+  const post = async (path, body) => {
+    const send = () => fetch(base + path, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    // A connection that breaks says nothing about whether the request arrived. The request id is fixed,
+    // so asking once more returns the original result instead of acting twice.
+    const response = await send().catch(send);
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) throw new OntologyError(response.status, payload);
+    return payload;
+  };
+  return {
+    apply: (action, input, requestId = randomUUID()) => post('/ontology/actions', { action, input, requestId, organization }),
+    query: query => post('/ontology/query', { query, organization }),
+    call: (fn, input) => post('/ontology/functions', { function: fn, input }),
+    service: (name, input = {}) => post(`/ontology/services/${name}`, { ...input, _organization: organization }),
+    async object(type, id) { return (await this.query({ type, where: { id } })).items[0]; },
+    linked: async (object, link, as) => (await post('/ontology/query', { organization, query: { type: as, from: { object, link } } })).items,
+  };
+}

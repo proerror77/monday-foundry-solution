@@ -1,0 +1,338 @@
+// Runs against its own throwaway Compose project, so it can never touch the environment you use.
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { after, before, test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { environment } from '../../scripts/environment.mjs';
+import { importStudies } from '../../scripts/import-studies.mjs';
+
+const env = environment('monday-foundry-e2e', 3399);
+const market = { type: 'Market', id: 'binance-usdm' };
+const study = id => ({ type: 'Study', id });
+let operator, runner, agent;
+const refused = (status, pattern) => error => { assert.equal(error.status, status, error.message); if (pattern) assert.match(error.message, pattern); return true; };
+
+before(async () => {
+  env.reset({ quiet: true });
+  await env.up({ quiet: true });
+  [operator, runner, agent] = await Promise.all(['operator', 'study-runner', 'research-agent'].map(name => env.client(name)));
+  await importStudies(operator);
+}, { timeout: 420_000 });
+after(() => env.reset({ quiet: true }));
+
+const plan = async (id, client = runner) => client.apply('RegisterStudy', { id, title: id, question: 'test question', boundary: 'out_of_boundary_diagnostic', state: 'planned' });
+const range = (firstDay, lastDay) => ({ market, firstDay, lastDay });
+
+test('the real November sequence: the untouched claim is refused, then recorded as disputed', async () => {
+  const november = range('2026-11-01', '2026-11-30');
+  const report = await runner.call('MarketDayReport', november);
+  assert.equal(report.untouched, false);
+  assert.deepEqual(report.days, { untouched: 0, reserved: 0, exposed: 30 });
+  const looked = report.exposures.map(e => [e.study, e.role, e.exposedSince]);
+  assert.deepEqual(looked.sort(), [
+    ['oi-fast-trend', 'out_of_sample', '2026-12-02T02:01:35Z'],
+    ['oi-vol-sequence', 'holdout_scored', '2026-12-02T15:03:49Z'],
+  ]);
+  assert.deepEqual(report.claims, [{ id: 'oi-vol-sequence-nov-untouched', study: 'oi-vol-sequence', state: 'disputed' }]);
+
+  await plan('november-again');
+  await assert.rejects(
+    runner.apply('ClaimUntouchedHoldout', { id: 'november-again', title: 'November again', study: study('november-again'), ...november, statement: 'untouched' }),
+    refused(409, /already exposed or are reserved/));
+  assert.equal(await operator.object('HoldoutClaim', 'november-again'), undefined, 'a refused claim leaves nothing behind');
+
+  const contradictions = await operator.linked({ type: 'HoldoutClaim', id: 'oi-vol-sequence-nov-untouched' }, 'contradictedBy', 'Exposure');
+  assert.deepEqual(contradictions.map(e => e.ref.id), ['oi-fast-trend-nov']);
+});
+
+test('relations can be walked from a hypothesis to the evidence behind it', async () => {
+  const hypothesis = { type: 'Hypothesis', id: 'long-liquidation-cascade-short' };
+  const findings = await operator.linked(hypothesis, 'findings', 'Finding');
+  assert.ok(findings.length >= 2);
+  const exposure = (await operator.linked(findings[0].ref, 'exposure', 'Exposure'))[0];
+  const owner = (await operator.linked(exposure.ref, 'study', 'Study'))[0];
+  const evidence = await operator.linked(owner.ref, 'evidence', 'Evidence');
+  assert.ok(evidence.every(e => /^[a-f0-9]{64}$/.test(e.ref.id)));
+  assert.deepEqual((await operator.linked(study('oi-vol-sequence'), 'buildsOn', 'Study')).map(s => s.ref.id), ['oi-fast-trend']);
+  assert.equal((await operator.object('Study', 'oi-fast-trend')).properties.state, 'superseded');
+});
+
+test('claim, score, and reservation', async () => {
+  const days = range('2027-01-01', '2027-01-03');
+  await plan('claimer'); await plan('rival');
+  await runner.apply('ClaimUntouchedHoldout', { id: 'claim-1', title: 'c', study: study('claimer'), ...days, statement: 'untouched' });
+  await assert.rejects(runner.apply('ClaimUntouchedHoldout', { id: 'claim-2', title: 'c', study: study('rival'), ...range('2027-01-03', '2027-01-04'), statement: 'untouched' }), refused(409, /reserved/));
+  await assert.rejects(runner.apply('RecordExposure', { id: 'rival-look', title: 'l', study: study('rival'), ...days, role: 'development' }), refused(409, /Another Study has reserved/));
+  await assert.rejects(runner.apply('RecordExposure', { id: 'rival-score', title: 'l', study: study('rival'), ...range('2027-01-05', '2027-01-05'), role: 'holdout_scored' }), refused(409, /Claim every day/));
+  await runner.apply('RecordExposure', { id: 'claimer-score', title: 's', study: study('claimer'), ...days, role: 'holdout_scored' });
+  assert.equal((await operator.object('HoldoutClaim', 'claim-1')).properties.state, 'scored');
+  assert.deepEqual((await operator.linked({ type: 'HoldoutClaim', id: 'claim-1' }, 'scoredBy', 'Exposure')).map(e => e.ref.id), ['claimer-score']);
+  const lifecycle = (await operator.query({ type: 'HoldoutClaimStateLog', where: { processId: 'claim-1' } })).items.map(l => l.properties.newState);
+  assert.deepEqual(lifecycle.sort(), ['accepted', 'scored']);
+  assert.deepEqual((await runner.call('MarketDayReport', days)).days, { untouched: 0, reserved: 0, exposed: 3 });
+});
+
+test('peeking at your own reserved days breaks the claim and forfeits the score', async () => {
+  const days = range('2027-02-01', '2027-02-02');
+  await plan('peeker');
+  await runner.apply('ClaimUntouchedHoldout', { id: 'claim-peek', title: 'c', study: study('peeker'), ...days, statement: 'untouched' });
+  await runner.apply('RecordExposure', { id: 'peek', title: 'p', study: study('peeker'), ...range('2027-02-01', '2027-02-01'), role: 'development' });
+  assert.equal((await operator.object('HoldoutClaim', 'claim-peek')).properties.state, 'broken');
+  await assert.rejects(runner.apply('RecordExposure', { id: 'peek-score', title: 's', study: study('peeker'), ...days, role: 'holdout_scored' }), refused(409, /Claim every day/));
+  await assert.rejects(runner.apply('WithdrawHoldoutClaim', { claim: { type: 'HoldoutClaim', id: 'claim-peek' } }), refused(409));
+  assert.deepEqual((await runner.call('MarketDayReport', days)).days, { untouched: 1, reserved: 0, exposed: 1 }, 'a broken claim lets go of the days nobody looked at');
+  await plan('after-peeker');
+  await runner.apply('ClaimUntouchedHoldout', { id: 'claim-after-peek', title: 'c', study: study('after-peeker'), ...range('2027-02-02', '2027-02-02'), statement: 'untouched' });
+});
+
+test('a claim is scored whole or not at all', async () => {
+  const days = range('2027-12-01', '2027-12-04');
+  await plan('partial');
+  await runner.apply('ClaimUntouchedHoldout', { id: 'claim-partial', title: 'c', study: study('partial'), ...days, statement: 'untouched' });
+  await assert.rejects(runner.apply('RecordExposure', { id: 'partial-score', title: 's', study: study('partial'), ...range('2027-12-01', '2027-12-02'), role: 'holdout_scored' }), refused(409, /Claim every day/));
+  await runner.apply('RecordExposure', { id: 'whole-score', title: 's', study: study('partial'), ...days, role: 'holdout_scored' });
+  assert.deepEqual((await runner.call('MarketDayReport', days)).days, { untouched: 0, reserved: 0, exposed: 4 });
+});
+
+test('a withdrawn claim frees its days', async () => {
+  const days = range('2027-03-01', '2027-03-02');
+  await plan('withdrawer');
+  await runner.apply('ClaimUntouchedHoldout', { id: 'claim-w', title: 'c', study: study('withdrawer'), ...days, statement: 'untouched' });
+  await runner.apply('WithdrawHoldoutClaim', { claim: { type: 'HoldoutClaim', id: 'claim-w' } });
+  assert.equal((await operator.object('HoldoutClaim', 'claim-w')).properties.state, 'withdrawn');
+  assert.deepEqual((await runner.call('MarketDayReport', days)).days, { untouched: 2, reserved: 0, exposed: 0 });
+  await runner.apply('ClaimUntouchedHoldout', { id: 'claim-w2', title: 'c', study: study('withdrawer'), ...days, statement: 'untouched' });
+});
+
+test('a fact discovered late is never refused; it disputes the claim that relied on its absence', async () => {
+  const days = range('2027-04-01', '2027-04-02');
+  await plan('trusting'); await plan('forgotten');
+  await runner.apply('ClaimUntouchedHoldout', { id: 'claim-late', title: 'c', study: study('trusting'), ...days, statement: 'untouched' });
+  await runner.apply('RecordExposure', { id: 'late-score', title: 's', study: study('trusting'), ...days, role: 'holdout_scored' });
+  await operator.apply('ImportExposure', { id: 'forgotten-look', title: 'f', study: study('forgotten'), ...range('2027-04-02', '2027-04-02'), role: 'development', exposedSince: '2026-01-01T00:00:00Z', basis: 'merged_report' });
+  assert.equal((await operator.object('HoldoutClaim', 'claim-late')).properties.state, 'disputed');
+  assert.deepEqual((await operator.linked({ type: 'HoldoutClaim', id: 'claim-late' }, 'contradictedBy', 'Exposure')).map(e => e.ref.id), ['forgotten-look']);
+});
+
+test('a study cannot hide its own earlier look: found late, it disputes the claim', async () => {
+  const days = range('2028-02-01', '2028-02-03');
+  await plan('own-past');
+  await runner.apply('ClaimUntouchedHoldout', { id: 'claim-own-past', title: 'c', study: study('own-past'), ...days, statement: 'untouched' });
+  await runner.apply('RecordExposure', { id: 'own-past-score', title: 's', study: study('own-past'), ...days, role: 'holdout_scored' });
+  await operator.apply('ImportExposure', { id: 'own-past-look', title: 'l', study: study('own-past'), ...days, role: 'development', exposedSince: '2026-01-01T00:00:00Z', basis: 'merged_report' });
+  assert.equal((await operator.object('HoldoutClaim', 'claim-own-past')).properties.state, 'disputed');
+  assert.deepEqual((await operator.linked({ type: 'HoldoutClaim', id: 'claim-own-past' }, 'contradictedBy', 'Exposure')).map(e => e.ref.id), ['own-past-look']);
+});
+
+test('a look between the claim and its score, found late, breaks the claim', async () => {
+  const days = range('2028-03-01', '2028-03-02');
+  await plan('between-holder'); await plan('between-looker');
+  await runner.apply('ClaimUntouchedHoldout', { id: 'claim-between', title: 'c', study: study('between-holder'), ...days, statement: 'untouched' });
+  await delay(20);
+  const seen = new Date().toISOString();
+  await delay(20);
+  await runner.apply('RecordExposure', { id: 'between-score', title: 's', study: study('between-holder'), ...days, role: 'holdout_scored' });
+  await operator.apply('ImportExposure', { id: 'after-look', title: 'a', study: study('between-looker'), ...days, role: 'diagnostic', exposedSince: new Date().toISOString(), basis: 'uncommitted_report' });
+  assert.equal((await operator.object('HoldoutClaim', 'claim-between')).properties.state, 'scored', 'a look after the score is harmless');
+  await operator.apply('ImportExposure', { id: 'between-look', title: 'b', study: study('between-looker'), ...days, role: 'development', exposedSince: seen, basis: 'uncommitted_report' });
+  assert.equal((await operator.object('HoldoutClaim', 'claim-between')).properties.state, 'broken');
+});
+
+test('an imported partial score breaks the claim and frees the rest', async () => {
+  const days = range('2028-04-01', '2028-04-04');
+  await plan('part-importer');
+  await runner.apply('ClaimUntouchedHoldout', { id: 'claim-part', title: 'c', study: study('part-importer'), ...days, statement: 'untouched' });
+  await delay(20);
+  await operator.apply('ImportExposure', { id: 'part-score', title: 's', study: study('part-importer'), ...range('2028-04-01', '2028-04-02'), role: 'holdout_scored', exposedSince: new Date().toISOString(), basis: 'uncommitted_report' });
+  assert.equal((await operator.object('HoldoutClaim', 'claim-part')).properties.state, 'broken');
+  assert.deepEqual((await runner.call('MarketDayReport', days)).days, { untouched: 2, reserved: 0, exposed: 2 });
+});
+
+test('a disputed claim is found from every month it covers', async () => {
+  await plan('wide-report');
+  await operator.apply('RecordDisputedClaim', {
+    id: 'claim-wide-report', title: 'c', study: study('wide-report'), ...range('2026-11-01', '2027-08-31'), statement: 'untouched',
+    claimedAt: '2026-12-03T00:00:00Z', exposure: { type: 'Exposure', id: 'oi-fast-trend-nov' },
+  });
+  assert.deepEqual((await runner.call('MarketDayReport', range('2027-08-01', '2027-08-31'))).claims, [{ id: 'claim-wide-report', study: 'wide-report', state: 'disputed' }]);
+  assert.deepEqual((await runner.call('MarketDayReport', range('2027-08-01', '2027-08-31'))).days, { untouched: 31, reserved: 0, exposed: 0 }, 'a disputed claim holds nothing');
+});
+
+test('a look at days someone else reserved breaks that claim', async () => {
+  const days = range('2027-05-01', '2027-05-01');
+  await plan('holder'); await plan('trespasser');
+  await runner.apply('ClaimUntouchedHoldout', { id: 'claim-held', title: 'c', study: study('holder'), ...days, statement: 'untouched' });
+  await operator.apply('ImportExposure', { id: 'trespass', title: 't', study: study('trespasser'), ...days, role: 'development', exposedSince: new Date().toISOString(), basis: 'uncommitted_report' });
+  assert.equal((await operator.object('HoldoutClaim', 'claim-held')).properties.state, 'broken');
+});
+
+test('a late fact about part of a claim frees the rest of it', async () => {
+  const days = range('2028-01-01', '2028-01-10');
+  await plan('wide'); await plan('narrow');
+  await runner.apply('ClaimUntouchedHoldout', { id: 'claim-wide', title: 'c', study: study('wide'), ...days, statement: 'untouched' });
+  await operator.apply('ImportExposure', { id: 'narrow-look', title: 'n', study: study('narrow'), ...range('2028-01-04', '2028-01-05'), role: 'development', exposedSince: '2026-01-01T00:00:00Z', basis: 'merged_report' });
+  assert.equal((await operator.object('HoldoutClaim', 'claim-wide')).properties.state, 'disputed');
+  assert.deepEqual((await runner.call('MarketDayReport', days)).days, { untouched: 8, reserved: 0, exposed: 2 });
+});
+
+test('two simultaneous claims on the same days: exactly one wins', async () => {
+  const days = range('2027-06-01', '2027-06-05');
+  await Promise.all(['racer-1', 'racer-2', 'racer-3'].map(id => plan(id)));
+  const results = await Promise.allSettled(['racer-1', 'racer-2', 'racer-3'].map(id =>
+    runner.apply('ClaimUntouchedHoldout', { id: `claim-${id}`, title: 'c', study: study(id), ...days, statement: 'untouched' })));
+  assert.equal(results.filter(r => r.status === 'fulfilled').length, 1, JSON.stringify(results.map(r => r.reason?.message)));
+  for (const r of results) if (r.status === 'rejected') assert.equal(r.reason.status, 409, r.reason.message);
+  assert.deepEqual((await runner.call('MarketDayReport', days)).days, { untouched: 0, reserved: 5, exposed: 0 });
+});
+
+test('independent claims that meet in one month all succeed, and a range may cross months', async () => {
+  const claims = [['early', '2027-10-01', '2027-10-05'], ['late', '2027-10-20', '2027-10-25'], ['crossing', '2027-10-30', '2027-11-02'],
+    ...Array.from({ length: 7 }, (_, n) => [`single-${n}`, `2027-10-${String(10 + n)}`, `2027-10-${String(10 + n)}`])];
+  for (const [id] of claims) await plan(`meet-${id}`);
+  await Promise.all(claims.map(([id, first, last]) =>
+    runner.apply('ClaimUntouchedHoldout', { id: `meet-${id}`, title: 'c', study: study(`meet-${id}`), ...range(first, last), statement: 'untouched' })));
+  assert.deepEqual((await runner.call('MarketDayReport', range('2027-10-01', '2027-11-30'))).days, { untouched: 39, reserved: 22, exposed: 0 });
+  const held = async () => (await operator.object('MarketMonth', 'binance-usdm:2027-10')).properties.reservedDays;
+  assert.deepEqual((await held()).filter(r => r.study === 'meet-crossing').map(r => r.day), [30, 31]);
+  await runner.apply('WithdrawHoldoutClaim', { claim: { type: 'HoldoutClaim', id: 'meet-early' } });
+  assert.deepEqual((await held()).map(r => r.day), [10, 11, 12, 13, 14, 15, 16, 20, 21, 22, 23, 24, 25, 30, 31], 'withdrawing one claim leaves the others');
+});
+
+test('the relation graph opens from every kind of object a person starts at', async () => {
+  for (const object of [market, { type: 'MarketMonth', id: 'binance-usdm:2026-11' }, study('oi-vol-sequence'), { type: 'Hypothesis', id: 'long-liquidation-cascade-short' }, { type: 'HoldoutClaim', id: 'oi-vol-sequence-nov-untouched' }]) {
+    const graph = await operator.service('explore_graph', { object, depth: 1 });
+    assert.ok(graph.nodes.length > 1 && graph.edges.length > 0, object.type);
+  }
+  const november = await operator.service('explore_graph', { object: { type: 'MarketMonth', id: 'binance-usdm:2026-11' }, depth: 2 });
+  for (const id of ['oi-fast-trend', 'oi-vol-sequence', 'oi-vol-sequence-nov-untouched']) assert.ok(november.nodes.some(n => n.ref.id === id), id);
+});
+
+test('a retried request is the same request; reused with other input it is refused', async () => {
+  await plan('retrier');
+  const input = { id: 'retry-look', title: 'r', study: study('retrier'), ...range('2027-07-01', '2027-07-02'), role: 'development' };
+  const first = await runner.apply('RecordExposure', input, 'fixed-request');
+  assert.deepEqual(await runner.apply('RecordExposure', input, 'fixed-request'), first);
+  assert.equal((await operator.linked(study('retrier'), 'exposures', 'Exposure')).length, 1);
+  await assert.rejects(runner.apply('RecordExposure', { ...input, role: 'diagnostic' }, 'fixed-request'), refused(409));
+});
+
+test('each identity can do exactly its own job', async () => {
+  const look = { id: 'no', title: 'n', study: study('oi-fast-trend'), ...range('2027-08-01', '2027-08-01'), role: 'development' };
+  for (const [action, input] of [
+    ['ImportExposure', { ...look, exposedSince: '2026-01-01T00:00:00Z', basis: 'merged_report' }],
+    ['RecordDisputedClaim', { id: 'no', title: 'n', study: study('oi-vol-sequence'), ...range('2026-11-01', '2026-11-02'), statement: 's', claimedAt: '2026-12-03T00:00:00Z', exposure: { type: 'Exposure', id: 'oi-fast-trend-nov' } }],
+    ['RegisterMarket', { id: 'other', title: 'o', venue: 'v', product: 'p' }],
+    ['SupersedeStudy', { study: study('oi-vol-sequence'), revision: 1, by: study('oi-fast-trend') }],
+  ]) await assert.rejects(runner.apply(action, input), refused(403), `study-runner ${action}`);
+  for (const [action, input] of [['RegisterStudy', { id: 'no', title: 'n', question: 'q', boundary: 'canonical_campaign', state: 'planned' }], ['RecordExposure', look]])
+    await assert.rejects(agent.apply(action, input), refused(403), `research-agent ${action}`);
+  const stranger = await env.client('stranger');
+  await assert.rejects(stranger.query({ type: 'Study' }), refused(403));
+  await assert.rejects(stranger.call('MarketDayReport', range('2026-11-01', '2026-11-02')), refused(403));
+});
+
+test('marked outcomes never reach the candidate generator, and cannot be laundered', async () => {
+  const findings = async c => (await c.query({ type: 'Finding', limit: 100 })).items;
+  const all = await findings(operator);
+  const marked = all.filter(f => f.properties.markings.length);
+  assert.ok(marked.length > 0 && all.length > marked.length);
+  assert.deepEqual((await findings(agent)).map(f => f.ref.id).sort(), all.filter(f => !f.properties.markings.length).map(f => f.ref.id).sort());
+  assert.equal(await agent.object('Finding', marked[0].ref.id), undefined);
+  for (const [object, link] of [[(await operator.linked(marked[0].ref, 'exposure', 'Exposure'))[0].ref, 'findings'], [(await operator.linked(marked[0].ref, 'hypothesis', 'Hypothesis'))[0].ref, 'findings']])
+    assert.ok(!(await agent.linked(object, link, 'Finding')).some(f => f.ref.id === marked[0].ref.id), 'no path around the marking');
+  assert.ok((await agent.call('MarketDayReport', range('2026-11-01', '2026-11-30'))).exposures.length >= 2, 'who looked is not an outcome');
+  await assert.rejects(runner.apply('RecordFinding', {
+    id: 'laundered', title: 'l', statement: 'validation result without its marking', verdict: 'supports', markings: [],
+    exposure: { type: 'Exposure', id: 'oi-vol-sequence-wf' }, hypothesis: { type: 'Hypothesis', id: 'oi-volatility-sequence-edge' }, costModel: { type: 'CostModel', id: 'taker-20bps' },
+  }), refused(409, /must carry the marking/));
+});
+
+test('bad input is refused, and values keep their types', async () => {
+  await plan('typed');
+  for (const over of [{ firstDay: '2026-02-30', lastDay: '2026-03-01' }, { firstDay: '2026-03-02', lastDay: '2026-03-01' }, { firstDay: '2025-01-01', lastDay: '2026-12-31' }])
+    await assert.rejects(runner.apply('RecordExposure', { id: 'bad-range', title: 'b', study: study('typed'), market, role: 'development', ...over }), refused(409, /real UTC calendar days/));
+  await assert.rejects(runner.apply('RecordExposure', { id: 'bad-role', title: 'b', study: study('typed'), ...range('2027-09-01', '2027-09-01'), role: 'whatever' }), refused(400));
+  await assert.rejects(operator.apply('RegisterEvidence', { id: 'not-a-digest', title: 'e', kind: 'report', location: 'x', committed: true }), refused(400));
+  await assert.rejects(runner.apply('RecordExposure', { id: 'no-study', title: 'b', study: study('does-not-exist'), ...range('2027-09-01', '2027-09-01'), role: 'development' }), refused(404));
+  assert.equal(await operator.object('Exposure', 'no-study'), undefined);
+});
+
+test('history answers what was known before a correction', async () => {
+  const before = new Date().toISOString(); await delay(50);
+  const current = await operator.object('Study', 'claimer');
+  await runner.apply('MoveStudy', { study: study('claimer'), revision: current.revision, state: 'running' });
+  await assert.rejects(runner.apply('MoveStudy', { study: study('claimer'), revision: current.revision, state: 'running' }), refused(409));
+  assert.equal((await operator.object('Study', 'claimer')).properties.state, 'running');
+  const past = await operator.query({ type: 'Study', where: { id: 'claimer' }, asOf: { knowledgeAt: before } });
+  assert.equal(past.items[0].properties.state, 'planned');
+  const log = (await operator.query({ type: 'StudyStateLog', where: { processId: 'claimer' }, limit: 10 })).items.map(l => [l.properties.oldState, l.properties.newState]);
+  assert.deepEqual(log.sort(), [[null, 'planned'], ['planned', 'running']].sort());
+});
+
+test('tokens: wrong audience, wrong issuer, expired, tampered and missing are all refused', async () => {
+  const status = async token => (await fetch(`${env.base}/identity`, { headers: token ? { authorization: `Bearer ${token}` } : {} })).status;
+  assert.equal(await status(await env.token('operator')), 200);
+  const good = await env.token('operator');
+  for (const [name, token] of [
+    ['missing', undefined], ['audience', await env.token('operator', { audience: 'other' })], ['issuer', await env.token('operator', { issuer: 'https://elsewhere.invalid/' })],
+    ['expired', await env.token('operator', { ttl: '-1m' })], ['tampered', good.slice(0, -6) + 'AAAAAA'],
+  ]) assert.equal(await status(token), 401, name);
+  const readOnly = (await import('../../scripts/environment.mjs')).client(env.base, await env.token('operator', { scope: 'ontology:read' }));
+  await assert.rejects(readOnly.apply('RegisterMarket', { id: 'ro', title: 'r', venue: 'v', product: 'p' }), refused(403));
+});
+
+test('isolation: one loopback port, no route out, no privileges, no secrets in the environment', async () => {
+  for (const service of ['postgres', 'gateway', 'worker', 'indexer', 'bootstrap', 'edge']) {
+    const { HostConfig: host, Config: config, NetworkSettings: net } = env.inspect(service);
+    assert.equal(host.ReadonlyRootfs, true, service);
+    assert.deepEqual(host.CapDrop, ['ALL'], service);
+    assert.ok(host.SecurityOpt.includes('no-new-privileges:true'), service);
+    assert.equal(host.Privileged, false, service);
+    assert.notEqual(config.User, '', `${service} must not run as root`); assert.notEqual(config.User.split(':')[0], '0', service);
+    assert.ok(host.Memory > 0 && host.PidsLimit > 0, service);
+    const networks = Object.keys(net.Networks);
+    assert.deepEqual(networks.sort(), (service === 'edge' ? ['core', 'edge'] : ['core']).map(n => `${env.project}_${n}`), service);
+    const published = Object.values(net.Ports ?? {}).flat().filter(Boolean);
+    if (service === 'edge') assert.ok(published.every(p => p.HostIp === '127.0.0.1' && p.HostPort === '3399') && published.length === 1);
+    else assert.deepEqual(published, [], `${service} publishes a port`);
+    assert.ok(!config.Env.some(e => /password=|secret=|postgres:\/\//i.test(e.replace(/_FILE=.*/, ''))), `${service} environment`);
+    assert.ok(!JSON.stringify(host.Binds ?? []).includes('signing-key'), `${service} must not see the private key`);
+  }
+  const network = JSON.parse(execFileSync('docker', ['network', 'inspect', `${env.project}_core`], { encoding: 'utf8' }))[0];
+  assert.equal(network.Internal, true);
+  // Plain TCP, so an open port counts as reachable whatever it speaks.
+  const reaches = (service, host, port) => env.exec(service, 'node', '-e',
+    `const c=require('node:net').connect(${port},${JSON.stringify(host)});c.setTimeout(4000,()=>process.exit(0));c.on('error',()=>process.exit(0));c.on('connect',()=>process.exit(7))`).status === 7;
+  for (const service of ['gateway', 'worker', 'indexer']) {
+    assert.ok(reaches(service, 'postgres', 5432), `${service} must reach its database, or this check proves nothing`);
+    for (const [host, port] of [['example.com', 443], ['1.1.1.1', 443], ['host.docker.internal', 5439], ['192.168.65.254', 5439]])
+      assert.ok(!reaches(service, host, port), `${service} reached ${host}:${port}`);
+  }
+});
+
+test('the runtime database role cannot change definitions, grants, policies or bypass row security', () => {
+  const sql = query => spawnSync('docker', ['exec', '-e', 'PGPASSWORD=' + execFileSync('cat', [`${env.dir}/secrets/monday_runtime_password`], { encoding: 'utf8' }).trim(), env.inspect('postgres').Id,
+    'psql', '-h', '127.0.0.1', '-U', 'monday_runtime', '-d', 'monday', '-v', 'ON_ERROR_STOP=1', '-Atc', query], { encoding: 'utf8' });
+  for (const statement of [
+    `INSERT INTO eigos_monday.resource_grants VALUES ('x','y','z')`, `UPDATE eigos_monday.ontology SET release=release`, `DELETE FROM eigos_monday.object_policies`,
+    `INSERT INTO eigos_monday.security_memberships VALUES ('x','marking','SEALED_HOLDOUT')`, `DROP TABLE eigos_monday.objects`, `CREATE TABLE public.x(a int)`, `ALTER TABLE eigos_monday.objects DISABLE ROW LEVEL SECURITY`,
+  ]) assert.notEqual(sql(statement).status, 0, statement);
+  assert.equal(sql('SELECT count(*) FROM eigos_monday.objects').stdout.trim(), '0', 'without a verified owner, row security hides every row');
+  assert.equal(sql(`SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname='monday_runtime'`).stdout.trim(), 'f');
+});
+
+test('importing the same studies twice changes nothing', async () => {
+  const count = async () => Object.fromEntries(await Promise.all(['Study', 'Exposure', 'HoldoutClaim', 'Finding', 'Evidence', 'Dataset', 'Hypothesis'].map(async type => [type, (await operator.query({ type, limit: 100 })).items.length])));
+  const beforeImport = await count();
+  await importStudies(operator);
+  assert.deepEqual(await count(), beforeImport);
+});
+
+test('a full stop and start keeps the record and the identities', { timeout: 300_000 }, async () => {
+  const snapshot = async () => (await operator.query({ type: 'HoldoutClaim', limit: 100 })).items.map(c => [c.ref.id, c.revision, c.properties.state]).sort();
+  const beforeRestart = await snapshot();
+  env.compose(['down'], { quiet: true });
+  await env.up({ quiet: true });
+  assert.deepEqual(await snapshot(), beforeRestart);
+  await assert.rejects(runner.apply('ClaimUntouchedHoldout', { id: 'after-restart', title: 'a', study: study('november-again'), ...range('2026-11-10', '2026-11-11'), statement: 'untouched' }), refused(409));
+});

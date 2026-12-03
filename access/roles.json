@@ -1,0 +1,29 @@
+{
+  "organization": { "id": "monday", "displayName": "Monday" },
+  "principals": {
+    "operator": {
+      "purpose": "You. Imports facts that were not declared first, corrects the record, administers members.",
+      "organizationRole": "admin",
+      "modeler": true,
+      "markings": ["FOLD_VALIDATION", "SEALED_HOLDOUT"],
+      "actions": "all"
+    },
+    "study-runner": {
+      "purpose": "Runs studies. Declares looks and claims before they happen. Cannot import history or dispute claims.",
+      "organizationRole": "editor",
+      "markings": ["FOLD_VALIDATION", "SEALED_HOLDOUT"],
+      "actions": [
+        "RegisterStudy", "MoveStudy", "RegisterHypothesis", "RegisterDataset", "RegisterEvidence",
+        "LinkStudyHypothesis", "LinkStudyDataset", "LinkStudyEvidence", "LinkStudyBuildsOn",
+        "ClaimUntouchedHoldout", "WithdrawHoldoutClaim", "RecordExposure", "RecordFinding"
+      ]
+    },
+    "research-agent": {
+      "purpose": "Generates candidates. Reads relations and asks who looked. Never sees marked outcomes, never writes.",
+      "organizationRole": "viewer",
+      "markings": [],
+      "actions": []
+    }
+  },
+  "markedTypes": { "Finding": "markings" }
+}
