@@ -67,7 +67,8 @@ npm run -s ontology -- load-trading    # 让账本和这些表一模一样，并
 npm run -s ontology -- trading         # 总和、谁在跑、哪里不安全
 ```
 
-没放的表不动，空的表表示没有。哪里写错了，就整份不装并说明原因。关系和规则见 [docs/relations.md](docs/relations.md)。
+没放的表不动，空的表表示没有。写坏的行让整份不装，并说明原因；比账上更早的也不装。指到没登记的东西照样装，
+并说出来。关系和规则见 [docs/relations.md](docs/relations.md)。
 
 ## 四种身份
 

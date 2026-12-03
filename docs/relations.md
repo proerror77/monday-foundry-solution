@@ -15,9 +15,11 @@ flowchart LR
   StrategyRun -->|strategy| Strategy
   StrategyRun -->|host| Host
   StrategyRun -->|account| TradingAccount
+  TableReading -->|system| TradingSystem
 ```
 
 每条箭头都是一个键：左边那一行用一列写出右边那一行的编号。改了键，关系就跟着变；没有键，就没有关系。
+停掉的运行保留记录，退出关系。
 
 | 对象 | 事实源 | 写入方 | 读取方 |
 | --- | --- | --- | --- |
@@ -27,17 +29,21 @@ flowchart LR
 | Host | 云厂商；心跳来自主机自己 | 同上 | 同上 |
 | TradingAccount、Position | 交易所的账户接口 | 同上 | 同上 |
 | StrategyRun | 主机上跑着的程序 | 同上 | 同上 |
+| TableReading | 这里 | trading-reader，装表之前先声明 | 装表的守卫、`TradingSafety` |
 
 `TradingSafety` 从这些表算出总和与安全。真钱和测试钱分开加。
 
 | 说法 | 意思 | 结论 |
 | --- | --- | --- |
-| unexplained | 部位说不出来自哪个运行 | 不安全 |
+| unexplained | 部位说不出来自哪个运行，或不知道是哪个账户的 | 不安全 |
 | unattended | 部位的运行没心跳、停了，或主机断线 | 不安全 |
 | misplaced | 只准模拟的运行有真仓，或部位不在它该用的账户里 | 不安全 |
-| unread | 账户最近读不到，总和只能算“至少” | 不安全 |
+| unread、oldTable | 账户最近读不到；账户、主机、运行、部位的表太久没读。总和只能算“至少” | 不安全 |
 | idle、late | 运行没在跑但没有部位；心跳迟到 | 要留意 |
-| noAccount、noRun | 交易所没登记真钱账户；主机开着但不知道在跑什么 | 要留意 |
+| noAccount、noRun、unseen | 交易所没登记真钱账户；主机开着但不知道在跑什么；主机不知道是死是活 | 要留意 |
+| dangling | 指到没登记的东西 | 要留意 |
+
+事实不会因为指到没登记的东西就被拒绝，它照样计入总和。写坏的行会让整份不装；比账上更早的、来自未来的都不装。
 
 一个真钱账户都没登记时，结论是“不知道”，不会是“安全”。15 秒算迟到、60 秒算没心跳、30 秒没读到算读不到，都是暂定值。
 

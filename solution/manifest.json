@@ -1,9 +1,9 @@
 {
   "format": "ontology-installation-v1",
   "definition": "monday.package.json",
-  "definitionDigest": "b968a89032bf6f597acf0a5a335fcb960c40d1b7ff40c1fcc14378588c9eff6d",
+  "definitionDigest": "f8698b8895c376929160f17e6befc5af6d3746b2119b37d96ae299b968547388",
   "implementation": {
     "file": "implementation.mjs",
-    "sha256": "21035ad0afd8aea85eef167c6860964e6a71764db5ec211ceb1bb3ea4dee3ad1"
+    "sha256": "b3f5e7612f73fd43c5ddc94da51183c7008ceccd72f9f3ad1a296e809e268828"
   }
 }

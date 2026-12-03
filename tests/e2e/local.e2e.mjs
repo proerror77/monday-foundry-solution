@@ -275,10 +275,10 @@ const names = async (object, link, type) => (await operator.linked(object, link,
 const on = (type, id) => ({ type, id });
 
 test('the trading system is what its tables say, and its relations follow from the keys', async () => {
-  const counts = await load(reader, tables(T(0)), { observedAt: T(0) });
-  assert.deepEqual(counts.Position, { rows: 2, gone: 0 });
+  const { counts, missing } = await load(reader, tables(T(0)), { observedAt: T(0) });
+  assert.deepEqual([counts.Position, missing], [{ rows: 2, gone: 0 }, []]);
   for (const [object, link, type, expected] of [
-    [on('TradingSystem', 'example'), 'assetClasses', 'AssetClass', ['crypto']], [on('AssetClass', 'crypto'), 'venues', 'Venue', ['bybit']],
+    [on('TradingSystem', 'example'), 'assetClasses', 'AssetClass', ['crypto']], [on('AssetClass', 'crypto'), 'venues', 'Venue', ['bybit']], [on('TradingSystem', 'example'), 'readings', 'TableReading', [...TABLES].sort()],
     [on('Venue', 'bybit'), 'accounts', 'TradingAccount', ['bybit-one']], [on('Venue', 'bybit'), 'instruments', 'Instrument', ['btc', 'eth', 'sol'].map(c => perpetual(c).id)],
     [on('TradingAccount', 'bybit-one'), 'positions', 'Position', ['bybit-one.bybit-btcusdt-perpetual.long', 'bybit-one.bybit-ethusdt-perpetual.short']],
     [on('Strategy', 'breakout'), 'runs', 'StrategyRun', ['breakout-on-one']], [on('StrategyRun', 'breakout-on-one'), 'host', 'Host', ['host-a']],
@@ -295,7 +295,7 @@ test('the trading system is what its tables say, and its relations follow from t
 
 test('a later load moves, adds and takes away, the relations follow, and history remembers', async () => {
   const later = tables(T(10), { Position: [position('eth', 'short', 'breakout-on-one'), position('sol', 'long', undefined)], StrategyRun: [run('breakout', T(10)), run('carry', T(8))] });
-  assert.deepEqual((await load(reader, later, { observedAt: T(10) })).Position, { rows: 2, gone: 1 });
+  assert.deepEqual((await load(reader, later, { observedAt: T(10) })).counts.Position, { rows: 2, gone: 1 });
   assert.deepEqual(await names(on('TradingAccount', 'bybit-one'), 'positions', 'Position'), ['bybit-one.bybit-ethusdt-perpetual.short', 'bybit-one.bybit-solusdt-perpetual.long']);
   assert.deepEqual(await names(on('StrategyRun', 'breakout-on-one'), 'positions', 'Position'), ['bybit-one.bybit-ethusdt-perpetual.short'], 'it moved');
   assert.deepEqual(await names(on('StrategyRun', 'carry-on-one'), 'positions', 'Position'), []);
@@ -309,8 +309,17 @@ test('a later load moves, adds and takes away, the relations follow, and history
   await load(reader, later, { observedAt: T(10) });
   await load(reader, later, { observedAt: T(11) });
   assert.deepEqual(await everyRevision(), before, 'the same tables change nothing');
-  await assert.rejects(load(reader, tables(T(5)), { observedAt: T(5) }), /later load/);
+  await assert.rejects(load(reader, tables(T(5)), { observedAt: T(5) }), refused(409, /later load/));
+  await assert.rejects(load(reader, later, { observedAt: new Date(Date.now() + 3_600_000).toISOString() }), refused(409, /from the future/));
   assert.deepEqual(await everyRevision(), before, 'an earlier load cannot undo a later one');
+});
+
+test('a delayed load cannot bring back what a later one no longer has, not even a position never seen before', async () => {
+  const held = over => ({ TradingAccount: [account(over.at)], Position: over.positions });
+  await load(reader, held({ at: T(11.2), positions: [] }), { observedAt: T(11.2) });
+  assert.deepEqual(await names(on('TradingAccount', 'bybit-one'), 'positions', 'Position'), []);
+  await assert.rejects(load(reader, held({ at: T(11.1), positions: [position('btc', 'short', 'carry-on-one')] }), { observedAt: T(11.1) }), refused(409, /later load/));
+  assert.deepEqual((await operator.query({ type: 'Position' })).items, []);
 });
 
 test('a table that was not read stays as it is', async () => {
@@ -324,10 +333,23 @@ test('a table that was not read stays as it is', async () => {
 
 test('a load that is wrong anywhere loads nothing', async () => {
   const before = await everyRevision();
-  for (const over of [{ Position: [position('btc', 'long', 'nobody')] }, { Host: [] }, { TradingAccount: [{ ...account(T(20)), environment: 'pretend' }] }, { Position: [position('btc', 'long'), position('btc', 'long')] }])
+  for (const over of [{ TradingAccount: [{ ...account(T(20)), environment: 'pretend' }] }, { Position: [position('btc', 'long'), position('btc', 'long')] }, { Orders: [] }])
     await assert.rejects(load(reader, tables(T(20), { StrategyRun: [run('breakout', T(20), { state: 'paused' })], ...over }), { observedAt: T(20) }), /Nothing was loaded/);
   assert.deepEqual(await everyRevision(), before);
+  assert.equal((await operator.object('TableReading', 'StrategyRun')).properties.readAt, T(11), 'and claims nothing');
   await assert.rejects(reader.service('submit_index', { source: 'HostTable', stream: 's', offset: 1, mode: 'batch', observedAt: T(20), rows: [{ id: 'x', title: 'x' }], deleted: [] }), refused(400), 'the engine checks every row as well');
+});
+
+test('a fact is loaded even when what it names is not on record yet, and relates once it is', async () => {
+  const strange = position('btc', 'long', 'nobody-on-one', { instrumentId: 'bybit-newusdt-perpetual', id: 'bybit-one.bybit-newusdt-perpetual.long' });
+  const { missing } = await load(reader, { TradingAccount: [account(T(21))], Position: [strange] }, { observedAt: T(21) });
+  assert.deepEqual(missing, [`Position ${strange.id} names bybit-newusdt-perpetual as its instrumentId`, `Position ${strange.id} names nobody-on-one as its runId`]);
+  assert.deepEqual(await names(on('TradingAccount', 'bybit-one'), 'positions', 'Position'), [strange.id]);
+  const report = await operator.call('TradingSafety', { at: T(21) });
+  assert.deepEqual([report.verdict, report.total.gross], ['unsafe', 100]);
+  assert.deepEqual(['unexplained', 'dangling'].map(kind => report.reasons.find(r => r.kind === kind).subjects.map(s => s.id)), [[strange.id], [strange.id]]);
+  await load(reader, { Instrument: [...tables(T(22)).Instrument, { ...perpetual('new'), id: strange.instrumentId }] }, { observedAt: T(22) });
+  assert.deepEqual(await names(on('Position', strange.id), 'instrument', 'Instrument'), [strange.instrumentId]);
 });
 
 test('only the trading reader and you can see the trading system, and the reader sees and does nothing else', async () => {
@@ -339,12 +361,14 @@ test('only the trading reader and you can see the trading system, and the reader
     client.service('aggregate_set', { set: all(type), metrics: { n: { op: 'count' } } }).then(r => r.items.reduce((sum, item) => sum + item.metrics.n, 0)),
   ].map(way => way.catch(error => { assert.equal(error.status, 403, error.message); return 0; })));
   const row = { source: 'StrategyTable', stream: 'x', offset: 1, mode: 'batch', observedAt: T(30), rows: [{ id: 'no', title: 'n', summary: 's' }], deleted: [] };
-  for (const type of TABLES) assert.ok((await ways(operator, type)).every(n => n > 0), `you see every ${type}, or this check proves nothing`);
+  const scene = [...TABLES, 'TableReading'];
+  for (const type of scene) assert.ok((await ways(operator, type)).every(n => n > 0), `you see every ${type}, or this check proves nothing`);
   for (const [name, client] of [['study-runner', runner], ['research-agent', agent]]) {
-    for (const type of TABLES) assert.deepEqual(await ways(client, type), [0, 0, 0, 0], `${name} ${type}`);
+    for (const type of scene) assert.deepEqual(await ways(client, type), [0, 0, 0, 0], `${name} ${type}`);
     await assert.rejects(client.linked(on('TradingAccount', 'bybit-one'), 'positions', 'Position'), refused(403), name);
     for (const service of ['explore_graph', 'edit_history']) await assert.rejects(client.service(service, { object: on('TradingAccount', 'bybit-one'), ...(service === 'explore_graph' ? { depth: 1 } : {}) }), refused(403), `${name} ${service}`);
     await assert.rejects(client.apply('RelateByKeys', { system: on('TradingSystem', 'example') }), refused(403), name);
+    await assert.rejects(client.apply('OpenLoad', { systemId: 'example', tables: ['Position'], readAt: T(40) }), refused(403), name);
     await assert.rejects(client.service('submit_index', row), refused(403), name);
     const report = await client.call('TradingSafety', {}).catch(error => { assert.equal(error.status, 403); return { total: { positions: 0 }, equityUsd: 0, runs: [] }; });
     assert.deepEqual([report.total.positions, report.equityUsd, report.runs], [0, 0, []], `${name} learns nothing from the report`);

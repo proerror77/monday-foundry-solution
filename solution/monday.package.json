@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "Monday",
   "version": "0.2.0",
-  "digest": "b968a89032bf6f597acf0a5a335fcb960c40d1b7ff40c1fcc14378588c9eff6d",
+  "digest": "f8698b8895c376929160f17e6befc5af6d3746b2119b37d96ae299b968547388",
   "document": {
     "id": "Monday",
     "version": "0.2.0",
@@ -20,7 +20,8 @@
           "Strategy",
           "Host",
           "StrategyRun",
-          "Position"
+          "Position",
+          "TableReading"
         ]
       },
       {
@@ -649,6 +650,63 @@
               "minimum": 0
             },
             "required": false
+          }
+        },
+        "groups": [
+          "Trading"
+        ],
+        "interfaces": {}
+      },
+      {
+        "apiName": "TableReading",
+        "displayName": "Table Reading",
+        "description": "When one table of the Trading System was last read",
+        "primaryKey": "id",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "id": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "TradingSystem",
+                "AssetClass",
+                "Venue",
+                "Instrument",
+                "TradingAccount",
+                "Strategy",
+                "Host",
+                "StrategyRun",
+                "Position"
+              ]
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Title",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "systemId": {
+            "description": "Trading System",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "required": true
+          },
+          "readAt": {
+            "description": "Last read at",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true
           }
         },
         "groups": [
@@ -2091,6 +2149,20 @@
         "to": {
           "type": "StrategyRun",
           "name": "positions",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "SystemReadings",
+        "description": "The Trading System a table belongs to",
+        "from": {
+          "type": "TableReading",
+          "name": "system",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "TradingSystem",
+          "name": "readings",
           "cardinality": "many"
         }
       },
@@ -3605,7 +3677,10 @@
                       "idle",
                       "late",
                       "noAccount",
-                      "noRun"
+                      "noRun",
+                      "unseen",
+                      "dangling",
+                      "oldTable"
                     ]
                   },
                   "subjects": {
@@ -3632,6 +3707,106 @@
             }
           }
         }
+      },
+      {
+        "apiName": "LoadIsLater",
+        "description": "No later load of these tables is on record, and this one is not from the future",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "tables",
+            "readAt"
+          ],
+          "properties": {
+            "tables": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "TradingSystem",
+                  "AssetClass",
+                  "Venue",
+                  "Instrument",
+                  "TradingAccount",
+                  "Strategy",
+                  "Host",
+                  "StrategyRun",
+                  "Position"
+                ]
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            },
+            "readAt": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        }
+      },
+      {
+        "apiName": "OpenLoad",
+        "description": "Claim that these tables, as they were at one instant, are about to be loaded",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "systemId",
+            "tables",
+            "readAt"
+          ],
+          "properties": {
+            "systemId": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "tables": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "TradingSystem",
+                  "AssetClass",
+                  "Venue",
+                  "Instrument",
+                  "TradingAccount",
+                  "Strategy",
+                  "Host",
+                  "StrategyRun",
+                  "Position"
+                ]
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            },
+            "readAt": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "edits": true
       },
       {
         "apiName": "RelateByKeys",
@@ -5489,6 +5664,64 @@
           }
         ],
         "function": "WithdrawHoldoutClaim"
+      },
+      {
+        "apiName": "OpenLoad",
+        "description": "Claim that these tables, as they were at one instant, are about to be loaded",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "systemId",
+            "tables",
+            "readAt"
+          ],
+          "properties": {
+            "systemId": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9-]{0,79}$"
+            },
+            "tables": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "TradingSystem",
+                  "AssetClass",
+                  "Venue",
+                  "Instrument",
+                  "TradingAccount",
+                  "Strategy",
+                  "Host",
+                  "StrategyRun",
+                  "Position"
+                ]
+              },
+              "minItems": 1,
+              "uniqueItems": true
+            },
+            "readAt": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        },
+        "objectParameters": {},
+        "submissionCriteria": [
+          {
+            "function": "LoadIsLater",
+            "arguments": {
+              "tables": {
+                "parameter": "tables"
+              },
+              "readAt": {
+                "parameter": "readAt"
+              }
+            },
+            "message": "A later load of one of these tables is on record, or this one is from the future"
+          }
+        ],
+        "function": "OpenLoad"
       },
       {
         "apiName": "RelateByKeys",

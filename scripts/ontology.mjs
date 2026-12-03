@@ -78,8 +78,9 @@ try {
     }
     case 'load-trading': {
       const { load, readTables } = await import('./trading.mjs');
-      const counts = await load(await local.client('trading-reader'), readTables(args[0] ?? fileURLToPath(new URL('../.local/trading', import.meta.url))));
+      const { counts, missing } = await load(await local.client('trading-reader'), readTables(args[0] ?? fileURLToPath(new URL('../.local/trading', import.meta.url))));
       for (const [table, { rows, gone }] of Object.entries(counts)) console.log(`${table}: ${rows}${gone ? `, ${gone} gone` : ''}`);
+      for (const line of missing) console.log(`not on record: ${line}`);
       break;
     }
     case 'trading': {

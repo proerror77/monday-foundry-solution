@@ -18,8 +18,8 @@ export function readTables(folder) {
   return Object.fromEntries(TABLES.map(type => [type, `${folder}/${type}.json`]).filter(([, file]) => existsSync(file)).map(([type, file]) => [type, JSON.parse(readFileSync(file, 'utf8'))]));
 }
 
-/** Everything that keeps these tables from being loaded over what is on record. */
-export function problemsIn(tables, stored) {
+/** Everything that keeps these tables from being loaded. */
+export function problemsIn(tables) {
   const found = Object.keys(tables).filter(name => !TABLES.includes(name)).map(name => `${name} is not a table of the trading system`);
   for (const type of TABLES) {
     const seen = new Set();
@@ -32,12 +32,16 @@ export function problemsIn(tables, stored) {
       }
     }
   }
-  const after = type => tables[type] ?? stored[type];
-  for (const { type, key, to } of KEYS) {
-    const there = new Set(after(to).map(row => row.id));
-    for (const row of after(type)) for (const id of [row[key] ?? []].flat()) if (!there.has(id)) found.push(`${type} ${row.id} names ${id} as its ${key}, and no ${to} has that id`);
-  }
   return found;
+}
+
+/** What the rows will name that nobody has on record. A fact is loaded all the same, and the report says it dangles. */
+export function missingIn(tables, stored) {
+  const after = type => tables[type] ?? stored[type] ?? [];
+  return KEYS.filter(({ type }) => TABLES.includes(type)).flatMap(({ type, key, to }) => {
+    const there = new Set(after(to).map(row => row.id));
+    return after(type).flatMap(row => [row[key] ?? []].flat().filter(id => !there.has(id)).map(id => `${type} ${row.id} names ${id} as its ${key}`));
+  });
 }
 
 async function onRecord(client) {
@@ -64,9 +68,11 @@ async function submit(client, input) {
 
 /** Make what is on record exactly these tables, as they were at one instant. */
 export async function load(client, tables, { observedAt = new Date().toISOString() } = {}) {
-  const stored = await onRecord(client), problems = problemsIn(tables, stored);
+  const problems = problemsIn(tables), read = TABLES.filter(type => tables[type]), counts = {};
   if (problems.length) throw new Error(`Nothing was loaded:\n- ${problems.join('\n- ')}`);
-  const read = TABLES.filter(type => tables[type]), counts = {};
+  const stored = await onRecord(client), systemId = [...tables.TradingSystem ?? [], ...stored.TradingSystem][0]?.id;
+  if (!systemId) throw new Error('Nothing was loaded:\n- no TradingSystem is on record, or among these tables');
+  await client.apply('OpenLoad', { systemId, tables: read, readAt: observedAt });
   for (const type of read) {
     const ids = new Set(tables[type].map(row => row.id)), gone = stored[type].map(row => row.id).filter(id => !ids.has(id));
     const parts = [...chunks(tables[type].map(plain)).map(rows => ({ rows })), ...chunks(gone).map(deleted => ({ rows: [], deleted }))];
@@ -80,12 +86,12 @@ export async function load(client, tables, { observedAt = new Date().toISOString
     if (JSON.stringify(spell(after[type])) !== JSON.stringify(spell(tables[type]))) throw new Error(`${type} is not on record as it was given. A later load may already be there`);
   }
   for (const { id } of after.TradingSystem) await client.apply('RelateByKeys', { system: { type: 'TradingSystem', id } });
-  return counts;
+  return { counts, missing: missingIn(tables, stored) };
 }
 
 const money = value => `$${Math.round(value).toLocaleString('en-US')}`;
 const STATUS = { running: '在跑', paused: '暂停中', late: '心跳迟到', silent: '没有心跳', hostDown: '主机断线', stopped: '已停止' };
-const REASON = { unexplained: '没有运行认领的部位', unattended: '没人看管的部位', misplaced: '放错地方的部位', unread: '读不到的账户', idle: '没在跑的运行', late: '心跳迟到', noAccount: '没登记账户的交易所或链', noRun: '开着、但不知道在跑什么的主机' };
+const REASON = { unexplained: '没有运行认领的部位', unattended: '没人看管的部位', misplaced: '放错地方的部位', unread: '读不到的账户', idle: '没在跑的运行', late: '心跳迟到', noAccount: '没登记账户的交易所或链', noRun: '开着、但不知道在跑什么的主机', unseen: '不知道是死是活的主机', dangling: '指到没登记的东西', oldTable: '太久没读的表' };
 const VERDICT = { safe: '安全', watch: '要留意', unsafe: '不安全', unknown: '不知道：还没有登记真钱账户' };
 
 /** The report, in words. */

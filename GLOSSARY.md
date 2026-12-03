@@ -88,7 +88,8 @@ paused run still watches what it holds.
 
 **Unattended** — A Position whose Strategy Run is not alive.
 
-**Unexplained** — A Position that comes from no Strategy Run on record.
+**Unexplained** — A Position that comes from no Strategy Run on record, or is held
+by no Trading Account on record.
 
 **Unread** — A Trading Account that could not be read lately. Any total that
 includes it is only a minimum.
@@ -97,6 +98,11 @@ includes it is only a minimum.
 the Trading System come only from tables.
 
 **Key** — A column in which one row names another. A key is what a relation is.
+
+**Dangling** — A key that names nothing on record. The fact is kept, and said.
+
+**Table Reading** — When one Table was last read. A load claims it first, so a
+delayed load is refused before it changes anything.
 
 ## Access
 

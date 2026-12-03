@@ -4,7 +4,7 @@ import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
 import { KEYS, register, safety } from '../src/implementation.mjs';
 import { document } from '../src/ontology.mjs';
 import { trading } from '../src/trading.mjs';
-import { problemsIn, TABLES } from '../scripts/trading.mjs';
+import { missingIn, problemsIn, TABLES } from '../scripts/trading.mjs';
 
 const model = new Ontology(document);
 const { handlers, sources } = register();
@@ -28,7 +28,8 @@ const tables = (over = {}) => ({
   ],
   ...over,
 });
-const look = (over, when = at) => { const t = tables(over); return safety({ venues: t.Venue, instruments: t.Instrument, accounts: t.TradingAccount, hosts: t.Host, runs: t.StrategyRun, positions: t.Position }, when); };
+const read = (over = {}) => TABLES.map(id => ({ id, title: id, systemId: 'example', readAt: ago(5), ...over[id] }));
+const look = ({ TableReading = read(), ...over } = {}, when = at) => safety({ ...tables(over), TableReading }, when);
 const change = (type, index, fields) => ({ [type]: tables()[type].map((row, i) => i === index ? { ...row, ...fields } : row) });
 const kinds = report => report.reasons.map(reason => reason.kind);
 const why = report => report.reasons.map(({ kind, subjects }) => [kind, ...subjects.map(subject => subject.id)]);
@@ -44,6 +45,7 @@ test('the relations of the trading system are the ones it was drawn with', () =>
     'StrategyRun account one TradingAccount runs many',
     'StrategyRun host one Host runs many',
     'StrategyRun strategy one Strategy runs many',
+    'TableReading system one TradingSystem readings many',
     'TradingAccount venue one Venue accounts many',
     'Venue assetClasses many AssetClass venues many',
   ]);
@@ -64,7 +66,7 @@ test('every relation is a key: one row naming another', () => {
 });
 
 test('every object mirrors a row of one table, column by column', () => {
-  assert.deepEqual(model.document.dataSources.map(s => s.objectType).sort(), [...names].sort());
+  assert.deepEqual(model.document.dataSources.map(s => s.objectType).sort(), names.filter(name => name !== 'TableReading').sort());
   for (const source of model.document.dataSources) {
     assert.deepEqual(source.properties, Object.fromEntries(Object.keys(model.object(source.objectType).properties).map(name => [name, name])), source.apiName);
     assert.ok(sources.has(source.apiName), source.apiName);
@@ -72,12 +74,24 @@ test('every object mirrors a row of one table, column by column', () => {
 });
 
 test('facts come through tables, so no action carries them', () => {
-  assert.deepEqual(trading.actionTypes.map(a => [a.apiName, Object.keys(a.parameters.properties)]), [['RelateByKeys', ['system']]]);
+  assert.deepEqual(trading.actionTypes.map(a => [a.apiName, Object.keys(a.parameters.properties)]), [['OpenLoad', ['systemId', 'tables', 'readAt']], ['RelateByKeys', ['system']]]);
+});
+
+test('a load must be later than the one on record, table by table, and not from the future', async () => {
+  const on = readings => ({ readBatch: async refs => refs.map(r => readings[r.id] && { ref: r, revision: 1, properties: { id: r.id, readAt: readings[r.id] } }).filter(Boolean) });
+  const later = (readAt, readings = {}) => handlers.get('LoadIsLater')({ tables: ['TradingAccount', 'Position'], readAt }, { objects: on(readings) });
+  assert.equal(await later('2026-01-02T00:00:00Z'), true, 'the first load');
+  assert.equal(await later('2026-01-02T00:00:01Z', { Position: '2026-01-02T00:00:00Z' }), true);
+  assert.equal(await later('2026-01-02T00:00:00Z', { Position: '2026-01-02T00:00:00Z' }), true, 'the same load, finished after an interruption');
+  assert.equal(await later('2026-01-02T00:00:00Z', { Position: '2026-01-01T23:45:00-00:30' }), false, 'instants are compared, not their spelling');
+  assert.equal(await later('2026-01-01T23:59:59Z', { Position: '2026-01-02T00:00:00Z' }), false, 'a delayed load');
+  assert.equal(await later('2026-01-02T00:00:00Z', { Host: '2027-01-01T00:00:00Z' }), true, 'another table');
+  assert.equal(await later(new Date(Date.now() + 3_600_000).toISOString()), false, 'a load from the future would shut out every later one');
 });
 
 test('tables are loaded in an order in which a row is never ahead of what it names', () => {
-  assert.deepEqual([...TABLES].sort(), [...names].sort());
-  for (const { type, to } of KEYS) assert.ok(TABLES.indexOf(to) < TABLES.indexOf(type), `${type} names ${to}`);
+  assert.deepEqual([...TABLES].sort(), names.filter(name => name !== 'TableReading').sort());
+  for (const { type, to } of KEYS) if (TABLES.includes(type)) assert.ok(TABLES.indexOf(to) < TABLES.indexOf(type), `${type} names ${to}`);
 });
 
 test('a host names no address, and an account no key', () => {
@@ -137,6 +151,15 @@ test('relations follow the keys: added, moved and taken away', async () => {
   for (const link of graph.links) loose.links.add(link);
   await relate(loose);
   assert.equal(loose.links.size, 18, 'no key, no relation');
+});
+
+test('a run that was stopped leaves the relations, and what it still holds keeps pointing at it', async () => {
+  const before = graphOf(tables());
+  await relate(before);
+  const graph = graphOf(tables(change('StrategyRun', 0, { state: 'stopped' })));
+  for (const link of before.links) graph.links.add(link);
+  await relate(graph);
+  assert.deepEqual(related(graph).filter(l => l.includes('breakout-on-one')), ['RunPositions bybit-one.bybit-btcusdt-perpetual.long breakout-on-one']);
 });
 
 test('a key that names nothing on record relates nothing', async () => {
@@ -247,13 +270,38 @@ test('what is not on record is never called safe', () => {
   assert.equal(strange.verdict, 'unsafe', 'a position is a fact even when nothing around it is on record');
 });
 
+test('a fact is kept even when what it names is not on record yet, and that is said', () => {
+  const t = tables(), stranger = { ...t.Position[0], id: 'nobody.bybit-btcusdt-perpetual.long', title: 'Whose', accountId: 'nobody', notionalUsd: 70 };
+  const report = look({ Position: [...t.Position, stranger] });
+  assert.deepEqual([report.verdict, why(report), report.total.gross], ['unsafe', [['unexplained', stranger.id]], 1170], 'it counts, and nobody can say whose it is');
+  assert.deepEqual(why(look(change('Position', 0, { runId: 'nobody' }))), [['unexplained', 'bybit-one.bybit-btcusdt-perpetual.long']]);
+  const unheard = look(change('Position', 0, { instrumentId: 'bybit-new-perpetual' }));
+  assert.deepEqual([unheard.verdict, why(unheard), unheard.coins.map(c => c.id)], ['watch', [['dangling', 'bybit-one.bybit-btcusdt-perpetual.long']], ['unknown', 'ETH']]);
+  assert.deepEqual(why(look({ Strategy: [] })), [['dangling', 'breakout-on-one', 'carry-on-one']]);
+  assert.deepEqual(why(look({ ...change('Instrument', 0, { venueId: 'nowhere', assetClassId: 'nothing' }) })), [['dangling', 'bybit-btcusdt-perpetual']], 'named once, however much is missing');
+});
+
+test('a host whose state nobody knows is not called safe', () => {
+  const unseen = look(change('Host', 0, { state: 'unknown', lastBeatAt: undefined }));
+  assert.deepEqual([unseen.verdict, why(unseen)], ['watch', [['unseen', 'host-a']]]);
+  assert.equal(look(change('Host', 0, { state: 'unknown' })).verdict, 'safe', 'its own heartbeat is enough');
+});
+
+test('a table that has not been read lately makes the whole picture old', () => {
+  for (const table of ['TradingAccount', 'Host', 'StrategyRun', 'Position']) {
+    for (const TableReading of [read({ [table]: { readAt: ago(31) } }), read().filter(r => r.id !== table)]) {
+      const report = look({ TableReading });
+      assert.deepEqual([report.verdict, why(report), report.atLeast], ['unsafe', [['oldTable', table]], true], table);
+    }
+  }
+  for (const table of ['Venue', 'Strategy', 'Instrument']) assert.equal(look({ TableReading: read({ [table]: { readAt: ago(90_000) } }) }).verdict, 'safe', `${table} does not change by the second`);
+  assert.deepEqual(kinds(look({ TradingAccount: [], StrategyRun: [], Position: [], TableReading: [] })), ['noAccount', 'noRun'], 'with no real account there is nothing to be old');
+});
+
 test('a load is whole or not made', () => {
-  const none = Object.fromEntries(names.map(name => [name, []]));
-  assert.deepEqual(problemsIn(tables(), none), []);
-  const wrong = (over, stored = none) => problemsIn(tables(over), stored).join('\n');
+  assert.deepEqual(problemsIn(tables()), []);
+  const wrong = over => problemsIn(tables(over)).join('\n');
   assert.match(wrong({ Orders: [] }), /Orders/);
-  assert.match(wrong(change('Position', 0, { accountId: 'nobody' })), /Position bybit-one\.bybit-btcusdt-perpetual\.long names nobody as its accountId/);
-  assert.match(wrong(change('Venue', 0, { assetClassIds: ['crypto', 'nothing'] })), /Venue bybit.*nothing/);
   assert.match(wrong({ Strategy: [...tables().Strategy, tables().Strategy[0]] }), /Strategy breakout.*twice/);
   assert.match(wrong(change('Position', 0, { side: 'up' })), /Position bybit-one.bybit-btcusdt-perpetual.long/);
   assert.match(wrong(change('Position', 0, { colour: 'red' })), /^Position bybit-one\.bybit-btcusdt-perpetual\.long: .*colour/m);
@@ -262,10 +310,11 @@ test('a load is whole or not made', () => {
   assert.match(wrong({ Host: [{ title: 'no id' }] }), /Host/);
 });
 
-test('a table that was not read is left alone; an empty one says nothing exists', () => {
+test('a load says what its rows name and nobody has on record', () => {
   const stored = tables(), none = Object.fromEntries(names.map(name => [name, []]));
-  assert.deepEqual(problemsIn({ Position: tables().Position }, stored), [], 'what the other tables hold is on record');
-  assert.match(problemsIn({ Position: tables().Position }, none).join('\n'), /accountId/);
-  assert.deepEqual(problemsIn({ Position: [] }, stored), []);
-  assert.match(problemsIn({ TradingAccount: [] }, stored).join('\n'), /Position .*bybit-one/, 'an account cannot go while something on record still names it');
+  assert.deepEqual(missingIn(tables(), none), []);
+  assert.deepEqual(missingIn({ Position: tables().Position }, stored), [], 'what the other tables hold is on record');
+  assert.deepEqual(missingIn({ Position: tables(change('Position', 0, { accountId: 'nobody' })).Position }, stored), ['Position bybit-one.bybit-btcusdt-perpetual.long names nobody as its accountId']);
+  assert.deepEqual(missingIn({ Venue: tables(change('Venue', 0, { assetClassIds: ['crypto', 'nothing'] })).Venue }, stored), ['Venue bybit names nothing as its assetClassIds']);
+  assert.equal(missingIn({ TradingAccount: [] }, stored).length, 4, 'two runs and two positions still name the account that went');
 });

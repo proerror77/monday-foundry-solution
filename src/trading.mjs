@@ -1,7 +1,7 @@
 // The trading system: what it trades and where, through which accounts, what it holds, and what is running it.
 // Every object mirrors one row of a table that someone else owns. A relation is a key: one row naming another.
-import { instant, linkType, objectType, oneOf, parameters, property, ref, slug, text } from './define.mjs';
-import { KEYS } from './implementation.mjs';
+import { criterion, instant, linkType, objectType, oneOf, parameters, predicate, property, ref, slug, text } from './define.mjs';
+import { KEYS, TABLES } from './implementation.mjs';
 
 const usd = { type: 'number' }, size = { type: 'number', minimum: 0 };
 const positionId = { type: 'string', pattern: '^[a-z0-9][a-z0-9-]{0,79}\\.[a-z0-9][a-z0-9-]{0,79}\\.(long|short)$' };
@@ -43,14 +43,18 @@ const objectTypes = [
     unrealizedPnlUsd: property('Unrealized profit in USD', usd, false), liquidationPrice: property('Liquidation price', size, false),
   }, positionId),
 ];
+// When each table was last read. A load claims it first, so a delayed one is refused before it changes anything.
+const tableReading = objectType('TableReading', 'Table Reading', 'When one table of the Trading System was last read', {
+  systemId: property('Trading System', slug), readAt: property('Last read at', instant),
+}, oneOf(...TABLES));
 
-const propertiesOf = type => objectTypes.find(t => t.apiName === type).properties;
+const propertiesOf = type => [...objectTypes, tableReading].find(t => t.apiName === type).properties;
 const DESCRIPTIONS = {
   SystemAssetClasses: 'What the Trading System trades', AssetClassVenues: 'Where an Asset Class is traded',
   VenueInstruments: 'What can be traded on a Venue', AssetClassInstruments: 'The Asset Class of an Instrument',
   VenueAccounts: 'The Venue an account is on', StrategyRuns: 'The Strategy a run runs', HostRuns: 'The Host a run runs on',
   AccountRuns: 'The account a run uses', AccountPositions: 'The account that holds a Position',
-  InstrumentPositions: 'What a Position is in', RunPositions: 'The run a Position comes from',
+  InstrumentPositions: 'What a Position is in', RunPositions: 'The run a Position comes from', SystemReadings: 'The Trading System a table belongs to',
 };
 const linkTypes = KEYS.map(({ link, type, name, key, to, back }) =>
   linkType(link, DESCRIPTIONS[link], [type, name, propertiesOf(type)[key].schema.type === 'array' ? 'many' : 'one'], [to, back, 'many']));
@@ -64,6 +68,7 @@ const shape = properties => ({ type: 'object', additionalProperties: false, requ
 const list = items => ({ type: 'array', items });
 const word = { type: 'string' }, count = { type: 'integer' };
 const sums = { long: usd, short: usd, gross: usd, net: usd, positions: count };
+const opening = { systemId: slug, tables: { type: 'array', items: oneOf(...TABLES), minItems: 1, uniqueItems: true }, readAt: instant };
 const functionTypes = [
   { apiName: 'ReadTradingTables', description: 'Where the tables come from. They are submitted by their reader, not pulled', parameters: parameters({}), returns: { type: 'object' } },
   {
@@ -72,14 +77,19 @@ const functionTypes = [
       at: word, verdict: oneOf('safe', 'watch', 'unsafe', 'unknown'), atLeast: { type: 'boolean' }, equityUsd: usd, total: shape(sums), test: shape(sums),
       venues: list(shape({ id: word, title: word, ...sums })), coins: list(shape({ id: word, ...sums })),
       runs: list(shape({ id: word, title: word, status: oneOf('running', 'paused', 'late', 'silent', 'hostDown', 'stopped'), silentSeconds: { type: ['integer', 'null'] }, positions: count, gross: usd })),
-      reasons: list(shape({ kind: oneOf('unexplained', 'unattended', 'misplaced', 'unread', 'idle', 'late', 'noAccount', 'noRun'), subjects: list(shape({ id: word, title: word })) })),
+      reasons: list(shape({ kind: oneOf('unexplained', 'unattended', 'misplaced', 'unread', 'idle', 'late', 'noAccount', 'noRun', 'unseen', 'dangling', 'oldTable'), subjects: list(shape({ id: word, title: word })) })),
     }),
   },
+  predicate('LoadIsLater', 'No later load of these tables is on record, and this one is not from the future', { tables: opening.tables, readAt: instant }),
+  { apiName: 'OpenLoad', description: 'Claim that these tables, as they were at one instant, are about to be loaded', parameters: parameters(opening), returns: ref, edits: true },
   { apiName: 'RelateByKeys', description: 'Make every relation of the trading system what its keys say', parameters: parameters({ system: ref }), returns: ref, edits: true },
 ];
 const actionTypes = [{
+  apiName: 'OpenLoad', description: 'Claim that these tables, as they were at one instant, are about to be loaded', parameters: parameters(opening), objectParameters: {},
+  submissionCriteria: [criterion('LoadIsLater', ['tables', 'readAt'], 'A later load of one of these tables is on record, or this one is from the future')], function: 'OpenLoad',
+}, {
   apiName: 'RelateByKeys', description: 'Make every relation of the trading system what its keys say',
   parameters: parameters({ system: ref }), objectParameters: { system: 'TradingSystem' }, submissionCriteria: [], function: 'RelateByKeys',
 }];
 
-export const trading = { objectTypes, linkTypes, dataSources, functionTypes, actionTypes };
+export const trading = { objectTypes: [...objectTypes, tableReading], linkTypes, dataSources, functionTypes, actionTypes };
