@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 
 const [role] = process.argv.slice(2);
 if (!['gateway', 'worker', 'indexer', 'bootstrap'].includes(role)) throw new Error('Select gateway, worker, indexer or bootstrap');
+if (process.env.MONDAY_IMAGE_BUILD !== process.env.MONDAY_BUILD) throw new Error('This image was built from other inputs. Run `npm run local -- up`.');
 const user = role === 'bootstrap' ? 'monday_admin' : 'monday_runtime';
 const password = readFileSync(`/run/secrets/${user}_password`, 'utf8').trim();
 process.env.DATABASE_URL = `postgres://${user}:${encodeURIComponent(password)}@postgres:5432/monday`;

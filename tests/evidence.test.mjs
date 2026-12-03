@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -41,54 +41,44 @@ test('the committed installation matches its sources', () => {
 });
 
 const monday = resolve(process.env.MONDAY_REPO ?? new URL('../../monday', import.meta.url).pathname);
-const skip = !existsSync(`${monday}/.git`) && 'the Monday repository is not here';
-const git = (...args) => spawnSync('git', ['-C', monday, ...args], { maxBuffer: 1 << 26 });
-/** The report's bytes, or undefined when this clone lacks a commit that is not on main. CI has them all. */
-function committedBytes(item, study) {
-  const [path, commit] = item.location.split('@');
-  const shown = git('show', `${commit}:${path}`);
-  if (shown.status === 0) return shown.stdout;
-  assert.ok(commit !== study.commitSha && !process.env.CI, `${commit}:${path} is missing`);
-}
-
-test('committed reports have exactly the recorded bytes', { skip }, () => {
+test('committed reports have exactly the recorded bytes', { skip: !existsSync(`${monday}/.git`) && 'the Monday repository is not here' }, () => {
   let checked = 0;
-  for (const study of evidence.studies) {
-    assert.equal(git('cat-file', '-t', study.commitSha).stdout.toString().trim(), 'commit', study.id);
-    for (const item of study.evidence.filter(e => e.committed)) {
-      const bytes = committedBytes(item, study);
-      if (!bytes) continue;
-      assert.equal(createHash('sha256').update(bytes).digest('hex'), item.id, item.location);
-      checked += 1;
-    }
+  for (const study of evidence.studies) for (const item of study.evidence) {
+    if (!item.committed) continue;
+    const [path, commit] = item.location.split('@');
+    const bytes = execFileSync('git', ['-C', monday, 'show', `${commit}:${path}`], { maxBuffer: 1 << 26 });
+    assert.equal(createHash('sha256').update(bytes).digest('hex'), item.id, path);
+    assert.equal(execFileSync('git', ['-C', monday, 'cat-file', '-t', study.commitSha], { encoding: 'utf8' }).trim(), 'commit');
+    checked += 1;
   }
-  assert.ok(checked >= (process.env.CI ? 4 : 2), `${checked} checked`);
+  assert.ok(checked >= 2);
 });
 
-test('a look dated before its study merged names the pull-request report that shows it', { skip }, () => {
+test('a look dated before its study merged is shown by a merged report', { skip: !existsSync(`${monday}/.git`) && 'the Monday repository is not here' }, () => {
+  let checked = 0;
   for (const study of evidence.studies) for (const look of study.exposures.filter(e => e.exposedSince)) {
-    const report = study.evidence.find(e => e.id === look.report);
-    assert.ok(report?.committed, look.id);
-    const commit = report.location.split('@')[1];
-    assert.notEqual(commit, study.commitSha, look.id);
-    const date = git('show', '--no-patch', '--format=%cI', commit);
-    if (date.status !== 0) { assert.ok(!process.env.CI, commit); continue; }
-    assert.equal(Date.parse(date.stdout.toString().trim()), Date.parse(look.exposedSince), look.id);
+    const item = study.evidence.find(e => e.id === look.shownBy.report);
+    const [path, commit] = item.location.split('@');
+    const text = execFileSync('git', ['-C', monday, 'show', `${commit}:${path}`], { encoding: 'utf8', maxBuffer: 1 << 26 });
+    const row = text.split('\n').find(line => line.includes(`\`${look.shownBy.commit}\``) && line.includes(look.exposedSince.slice(0, 16).replace('T', ' ')));
+    assert.ok(row, `${look.id}: no row names ${look.shownBy.commit} at ${look.exposedSince}`);
+    assert.ok(Date.parse(look.exposedSince) < Date.parse(study.exposedSince), look.id);
+    checked += 1;
   }
+  assert.equal(checked, 2);
 });
 
-test('the figures are quoted from the committed reports', { skip }, () => {
+test('the figures are quoted from the committed reports', { skip: !existsSync(`${monday}/.git`) && 'the Monday repository is not here' }, () => {
+  const report = item => { const [path, commit] = item.location.split('@'); return execFileSync('git', ['-C', monday, 'show', `${commit}:${path}`], { encoding: 'utf8', maxBuffer: 1 << 26 }); };
   for (const study of evidence.studies) {
     const committed = study.evidence.find(e => e.kind === 'report' && e.committed);
     if (!committed) continue;
-    const merged = committedBytes(committed, study).toString();
+    const text = report(committed);
     for (const f of study.findings) {
-      const text = f.report ? committedBytes(study.evidence.find(e => e.id === f.report), study)?.toString() : merged;
-      if (text === undefined) continue;
       if (f.netBps !== undefined) assert.ok(text.includes(`${f.netBps > 0 ? '+' : ''}${f.netBps}`), `${f.id}: ${f.netBps}`);
       if (f.sampleCount !== undefined) assert.ok(new RegExp(`\\b${f.sampleCount.toLocaleString('en-US')}\\b`).test(text), `${f.id}: N = ${f.sampleCount}`);
     }
-    for (const d of study.datasets) assert.ok(merged.includes(d.id), d.id);
-    for (const e of study.evidence.filter(e => !e.committed)) assert.ok(merged.includes(e.id), e.title);
+    for (const d of study.datasets) assert.ok(text.includes(d.id), d.id);
+    for (const e of study.evidence.filter(e => !e.committed)) assert.ok(text.includes(e.id), e.title);
   }
 });

@@ -10,9 +10,9 @@ import { verifyVendor } from './verify-vendor.mjs';
 
 const out = new URL('../solution/', import.meta.url);
 
-export function artifacts() {
+export function artifacts(definition = document) {
   verifyVendor();
-  const model = new Ontology(document);
+  const model = new Ontology(definition);
   const implementation = readFileSync(new URL('../src/implementation.mjs', import.meta.url));
   const json = value => JSON.stringify(value, null, 2) + '\n';
   return {

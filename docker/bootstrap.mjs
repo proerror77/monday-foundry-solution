@@ -20,11 +20,14 @@ const s = db.schema;
 
 const tables = await db.query('SELECT to_regclass($1) AS ontology', [`${s}.ontology`]);
 const active = tables.rows[0].ontology
-  ? (await db.query(`SELECT r.definition_digest FROM ${s}.ontology o JOIN ${s}.releases r ON r.digest=o.release WHERE o.id=$1`, [model.document.id])).rows[0]?.definition_digest
+  ? (await db.query(`SELECT r.definition_digest, r.runtime_id, r.bindings FROM ${s}.ontology o JOIN ${s}.releases r ON r.digest=o.release WHERE o.id=$1`, [model.document.id])).rows[0]
   : undefined;
 await manageInstallation(installation, [active ? 'upgrade' : 'initialize']);
 await manageInstallation(installation, ['enable-owner-isolation']);
-await manageInstallation(installation, ['publish']);
+// A release identifies what is served. Starting again serves the same thing, so it publishes nothing.
+const same = active && active.definition_digest === model.digest && active.runtime_id === db.runtimeId
+  && digest(active.bindings) === digest(installation.assemble(db).describe(model));
+if (!same) await manageInstallation(installation, ['publish']);
 
 // The runtime may read and write the graph. It may not change definitions, grants, policies or receipts.
 const PROTECTED = ['ontology', 'releases', 'storage_identity', 'resource_grants', 'property_security', 'object_policies',

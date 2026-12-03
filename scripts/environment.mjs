@@ -1,7 +1,7 @@
 // One isolated installation per project name: its own containers, networks, volume, secrets and key.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { exportJWK, generateKeyPair, importJWK, SignJWT } from 'jose';
@@ -12,12 +12,21 @@ export const AUDIENCE = 'monday-foundry-local';
 export const TENANT = 'monday-local';
 const KID = 'monday-local-1';
 
+/** A digest of everything the containers are made from. */
+function buildInputs(solution) {
+  const files = ['package.json', 'package-lock.json', '.npmrc', 'scripts/verify-vendor.mjs',
+    ...['vendor/mdn-foundry', solution, 'access', 'docker'].flatMap(folder => readdirSync(root + folder).sort().map(name => `${folder}/${name}`))];
+  const digest = createHash('sha256');
+  for (const file of files) digest.update(file.replace(solution, 'solution') + '\0').update(createHash('sha256').update(readFileSync(root + file)).digest());
+  return digest.digest('hex');
+}
+
 export function environment(project = 'monday-foundry-local', port = 3310) {
   if (!/^monday-foundry-[a-z0-9-]+$/.test(project)) throw new Error('Project names start with monday-foundry-');
   const dir = `${root}.local/${project}`;
   const env = { ...process.env, COMPOSE_PROJECT_NAME: project, MONDAY_LOCAL_DIR: dir, MONDAY_PORT: String(port) };
   const compose = (args, options = {}) => {
-    const result = spawnSync('docker', ['compose', '--project-directory', root, ...args], { env, encoding: 'utf8', stdio: options.quiet ? 'pipe' : 'inherit', maxBuffer: 1 << 26 });
+    const result = spawnSync('docker', ['compose', '--project-directory', root, ...args], { env: { ...env, ...options.env }, encoding: 'utf8', stdio: options.quiet ? 'pipe' : 'inherit', maxBuffer: 1 << 26 });
     if (result.status !== 0 && !options.allowFailure) throw new Error(`docker compose ${args[0]} failed${options.quiet ? ': ' + (result.stderr || result.stdout) : ''}`);
     return result;
   };
@@ -39,9 +48,10 @@ export function environment(project = 'monday-foundry-local', port = 3310) {
 
   return {
     project, port, dir, base: `http://127.0.0.1:${port}`, compose,
-    async up({ quiet = false } = {}) {
+    /** Starts, or upgrades in place to, the definition in the `solution` folder. */
+    async up({ quiet = false, solution = 'solution' } = {}) {
       await prepare();
-      compose(['up', '--detach', '--build', '--wait', '--wait-timeout', '240'], { quiet });
+      compose(['up', '--detach', '--build', '--wait', '--wait-timeout', '240'], { quiet, env: { MONDAY_SOLUTION: solution, MONDAY_BUILD: buildInputs(solution) } });
       // Compose waits for containers; callers need the address itself to answer.
       for (let left = 60; ; left -= 1) {
         const ok = await fetch(`${this.base}/health`).then(async r => { await r.arrayBuffer(); return r.ok; }, () => false);
@@ -91,6 +101,13 @@ export function client(base, token, organization = 'monday') {
     call: (fn, input) => post('/ontology/functions', { function: fn, input }),
     service: (name, input = {}) => post(`/ontology/services/${name}`, { ...input, _organization: organization }),
     async object(type, id) { return (await this.query({ type, where: { id } })).items[0]; },
-    linked: async (object, link, as) => (await post('/ontology/query', { organization, query: { type: as, from: { object, link } } })).items,
+    async linked(object, link, as) {
+      const items = [];
+      for (let cursor; ;) {
+        const page = await this.query({ type: as, from: { object, link }, limit: 100, cursor });
+        items.push(...page.items);
+        if (!(cursor = page.cursor)) return items;
+      }
+    },
   };
 }
