@@ -15,7 +15,7 @@ x-hardened: &hardened
 
 x-engine: &engine
   <<: *hardened
-  build: { context: ., dockerfile: docker/Dockerfile }
+  build: { context: ., dockerfile: docker/Dockerfile, args: { SOLUTION: "${MONDAY_SOLUTION:-solution}" } }
   image: ${COMPOSE_PROJECT_NAME}-engine
   networks: [core]
   restart: unless-stopped

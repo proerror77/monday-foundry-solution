@@ -1,12 +1,16 @@
 // Runs against its own throwaway Compose project, so it can never touch the environment you use.
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { after, before, test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { environment } from '../../scripts/environment.mjs';
-import { importStudies } from '../../scripts/import-studies.mjs';
+import { artifacts } from '../../scripts/build.mjs';
+import { evidence, importStudies } from '../../scripts/import-studies.mjs';
+import { document } from '../../src/ontology.mjs';
 
 const env = environment('monday-foundry-e2e', 3399);
+const next = new URL('../../solution-next/', import.meta.url);
 const market = { type: 'Market', id: 'binance-usdm' };
 const study = id => ({ type: 'Study', id });
 let operator, runner, agent;
@@ -18,7 +22,7 @@ before(async () => {
   [operator, runner, agent] = await Promise.all(['operator', 'study-runner', 'research-agent'].map(name => env.client(name)));
   await importStudies(operator);
 }, { timeout: 420_000 });
-after(() => env.reset({ quiet: true }));
+after(() => { env.reset({ quiet: true }); rmSync(next, { recursive: true, force: true }); });
 
 const plan = async (id, client = runner) => client.apply('RegisterStudy', { id, title: id, question: 'test question', boundary: 'out_of_boundary_diagnostic', state: 'planned' });
 const range = (firstDay, lastDay) => ({ market, firstDay, lastDay });
@@ -321,18 +325,46 @@ test('the runtime database role cannot change definitions, grants, policies or b
   assert.equal(sql(`SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname='monday_runtime'`).stdout.trim(), 'f');
 });
 
+const everyRevision = async () => Object.fromEntries(await Promise.all(['Study', 'Exposure', 'HoldoutClaim', 'Finding', 'Evidence', 'Dataset', 'Hypothesis', 'Market', 'MarketMonth', 'CostModel'].map(async type =>
+  [type, (await operator.query({ type, limit: 100 })).items.map(i => [i.ref.id, i.revision]).sort()])));
+const release = () => execFileSync('docker', ['exec', env.inspect('postgres').Id, 'psql', '-U', 'postgres', '-d', 'monday', '-Atc', 'SELECT release FROM eigos_monday.ontology'], { encoding: 'utf8' }).trim();
+
 test('importing the same studies twice changes nothing', async () => {
-  const count = async () => Object.fromEntries(await Promise.all(['Study', 'Exposure', 'HoldoutClaim', 'Finding', 'Evidence', 'Dataset', 'Hypothesis'].map(async type => [type, (await operator.query({ type, limit: 100 })).items.length])));
-  const beforeImport = await count();
+  const before = await everyRevision();
   await importStudies(operator);
-  assert.deepEqual(await count(), beforeImport);
+  assert.deepEqual(await everyRevision(), before);
 });
 
-test('a full stop and start keeps the record and the identities', { timeout: 300_000 }, async () => {
-  const snapshot = async () => (await operator.query({ type: 'HoldoutClaim', limit: 100 })).items.map(c => [c.ref.id, c.revision, c.properties.state]).sort();
-  const beforeRestart = await snapshot();
+test('an import that disagrees with the record is refused, not merged', async () => {
+  const changed = structuredClone(evidence);
+  changed.studies[0].exposures[0].role = 'diagnostic';
+  await assert.rejects(importStudies(operator, changed), /Exposure oi-fast-trend-oct.role is recorded as "development"/);
+});
+
+test('a full stop and start keeps the record, the identities and the release', { timeout: 300_000 }, async () => {
+  const before = await everyRevision(), published = release();
   env.compose(['down'], { quiet: true });
   await env.up({ quiet: true });
-  assert.deepEqual(await snapshot(), beforeRestart);
+  assert.deepEqual(await everyRevision(), before);
+  assert.equal(release(), published, 'nothing changed, so nothing is published');
+  await importStudies(operator);
+  assert.deepEqual(await everyRevision(), before);
   await assert.rejects(runner.apply('ClaimUntouchedHoldout', { id: 'after-restart', title: 'a', study: study('november-again'), ...range('2026-11-10', '2026-11-11'), statement: 'untouched' }), refused(409));
+});
+
+test('a changed definition upgrades in place: records stay, and the import still changes nothing', { timeout: 300_000 }, async () => {
+  const before = await everyRevision(), published = release();
+  const changed = structuredClone(document);
+  changed.version = '999.0.0';
+  changed.objectTypes.find(type => type.apiName === 'Study').properties.note = { description: 'Note', schema: { type: 'string' }, required: false };
+  mkdirSync(next, { recursive: true });
+  for (const [name, bytes] of Object.entries(artifacts(changed))) writeFileSync(new URL(name, next), bytes);
+  await env.up({ quiet: true, solution: 'solution-next' });
+  assert.notEqual(release(), published);
+  assert.deepEqual(await everyRevision(), before);
+  await importStudies(operator);
+  assert.deepEqual(await everyRevision(), before);
+  await assert.rejects(runner.apply('ClaimUntouchedHoldout', { id: 'after-upgrade', title: 'a', study: study('november-again'), ...range('2026-11-10', '2026-11-11'), statement: 'untouched' }), refused(409));
+  assert.deepEqual((await agent.query({ type: 'Finding', limit: 100 })).items.filter(f => f.properties.markings.length), [], 'markings survive the upgrade');
+  await assert.rejects(agent.apply('RegisterStudy', { id: 'no', title: 'n', question: 'q', boundary: 'canonical_campaign', state: 'planned' }), refused(403));
 });

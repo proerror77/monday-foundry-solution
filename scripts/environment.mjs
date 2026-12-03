@@ -17,7 +17,7 @@ export function environment(project = 'monday-foundry-local', port = 3310) {
   const dir = `${root}.local/${project}`;
   const env = { ...process.env, COMPOSE_PROJECT_NAME: project, MONDAY_LOCAL_DIR: dir, MONDAY_PORT: String(port) };
   const compose = (args, options = {}) => {
-    const result = spawnSync('docker', ['compose', '--project-directory', root, ...args], { env, encoding: 'utf8', stdio: options.quiet ? 'pipe' : 'inherit', maxBuffer: 1 << 26 });
+    const result = spawnSync('docker', ['compose', '--project-directory', root, ...args], { env: { ...env, ...options.env }, encoding: 'utf8', stdio: options.quiet ? 'pipe' : 'inherit', maxBuffer: 1 << 26 });
     if (result.status !== 0 && !options.allowFailure) throw new Error(`docker compose ${args[0]} failed${options.quiet ? ': ' + (result.stderr || result.stdout) : ''}`);
     return result;
   };
@@ -39,9 +39,10 @@ export function environment(project = 'monday-foundry-local', port = 3310) {
 
   return {
     project, port, dir, base: `http://127.0.0.1:${port}`, compose,
-    async up({ quiet = false } = {}) {
+    /** Starts, or upgrades in place to, the definition in the `solution` folder. */
+    async up({ quiet = false, solution = 'solution' } = {}) {
       await prepare();
-      compose(['up', '--detach', '--build', '--wait', '--wait-timeout', '240'], { quiet });
+      compose(['up', '--detach', '--build', '--wait', '--wait-timeout', '240'], { quiet, env: { MONDAY_SOLUTION: solution } });
       // Compose waits for containers; callers need the address itself to answer.
       for (let left = 60; ; left -= 1) {
         const ok = await fetch(`${this.base}/health`).then(async r => { await r.arrayBuffer(); return r.ok; }, () => false);
@@ -91,6 +92,13 @@ export function client(base, token, organization = 'monday') {
     call: (fn, input) => post('/ontology/functions', { function: fn, input }),
     service: (name, input = {}) => post(`/ontology/services/${name}`, { ...input, _organization: organization }),
     async object(type, id) { return (await this.query({ type, where: { id } })).items[0]; },
-    linked: async (object, link, as) => (await post('/ontology/query', { organization, query: { type: as, from: { object, link } } })).items,
+    async linked(object, link, as) {
+      const items = [];
+      for (let cursor; ;) {
+        const page = await this.query({ type: as, from: { object, link }, limit: 100, cursor });
+        items.push(...page.items);
+        if (!(cursor = page.cursor)) return items;
+      }
+    },
   };
 }

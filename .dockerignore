@@ -5,5 +5,6 @@
 !vendor/mdn-foundry/*
 !scripts/verify-vendor.mjs
 !solution/*
+!solution-next/*
 !access/*
 !docker/*

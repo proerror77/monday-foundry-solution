@@ -13,7 +13,8 @@ ENV NODE_ENV=production
 WORKDIR /app
 COPY --from=dependencies /app/node_modules ./node_modules
 COPY package.json ./
-COPY solution ./solution
+ARG SOLUTION=solution
+COPY ${SOLUTION} ./solution
 COPY access ./access
 COPY docker/run.mjs docker/bootstrap.mjs ./docker/
 USER node
