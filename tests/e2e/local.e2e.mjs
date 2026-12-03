@@ -336,9 +336,16 @@ test('importing the same studies twice changes nothing', async () => {
 });
 
 test('an import that disagrees with the record is refused, not merged', async () => {
-  const changed = structuredClone(evidence);
-  changed.studies[0].exposures[0].role = 'diagnostic';
-  await assert.rejects(importStudies(operator, changed), /Exposure oi-fast-trend-oct.role is recorded as "development"/);
+  const changed = async (edit, message) => {
+    const other = structuredClone(evidence);
+    edit(other.studies);
+    await assert.rejects(importStudies(operator, other), message);
+  };
+  await changed(([first]) => { first.exposures[0].role = 'diagnostic'; }, /Exposure oi-fast-trend-oct.role is recorded as "development"/);
+  await changed(([first]) => { first.findings[0].costModel = 'maker-10bps'; }, /Finding oi-fast-trend-b19-oct.costModel is recorded as "taker-20bps", not "maker-10bps"/);
+  await changed(([first]) => { first.findings[0].exposure = 'oi-fast-trend-nov'; first.findings[0].markings = []; }, /Finding oi-fast-trend-b19-oct.exposure is recorded as "oi-fast-trend-oct"/);
+  await changed(([first, second]) => { second.exposures.push(first.exposures[0]); second.exposedSince = first.exposedSince; second.exposures = second.exposures.slice(-1); second.disputedClaims = []; second.findings = []; }, /Exposure oi-fast-trend-oct.study is recorded as "oi-fast-trend", not "oi-vol-sequence"/);
+  await changed(([, second]) => { second.disputedClaims[0].contradictedBy = 'oi-fast-trend-oct'; }, /HoldoutClaim oi-vol-sequence-nov-untouched.exposure is recorded as "oi-fast-trend-nov"/);
 });
 
 test('a full stop and start keeps the record, the identities and the release', { timeout: 300_000 }, async () => {

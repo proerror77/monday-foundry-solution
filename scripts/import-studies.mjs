@@ -14,17 +14,27 @@ export function localEvidence() {
 }
 
 const ref = (type, id) => ({ type, id });
+const show = value => JSON.stringify(value instanceof Set ? (value.size === 1 ? [...value][0] : [...value]) : value);
 const pick = (record, ...names) => Object.fromEntries(names.filter(n => record[n] !== undefined).map(n => [n, record[n]]));
 
 export async function importStudies(client, record = evidence) {
+  /** What the record says for one input: a field, an id kept as a field, or the far ends of a relation. */
+  const recorded = async (object, name, value) => {
+    const { properties } = object;
+    if (value?.type === undefined) return properties[name];
+    if (properties[`${name}Id`] !== undefined) return new Set([properties[`${name}Id`]]);
+    const link = name === 'exposure' && object.ref.type === 'HoldoutClaim' ? 'contradictedBy' : name;
+    return new Set((await client.linked(object.ref, link, value.type)).map(item => item.ref.id));
+  };
   /** Record it once. If it is already there it must say the same, apart from what moves on by itself. */
   const create = async (action, type, input, moves = []) => {
     const existing = await client.object(type, input.id);
     if (!existing) return client.apply(action, input);
     for (const [name, value] of Object.entries(input)) {
-      const recorded = existing.properties[name];
-      if (recorded !== undefined && !moves.includes(name) && !isDeepStrictEqual(recorded, value))
-        throw new Error(`${type} ${input.id}.${name} is recorded as ${JSON.stringify(recorded)}, not ${JSON.stringify(value)}`);
+      if (moves.includes(name)) continue;
+      const says = await recorded(existing, name, value), wanted = value?.type === undefined ? value : value.id;
+      if (!(says instanceof Set ? says.has(wanted) : isDeepStrictEqual(says, wanted)))
+        throw new Error(`${type} ${input.id}.${name} is recorded as ${show(says)}, not ${show(wanted)}`);
     }
   };
   const relate = async (action, input, [from, link, to]) => {
