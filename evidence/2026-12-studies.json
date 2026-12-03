@@ -20,11 +20,13 @@
       "datasets": [{ "id": "cc7213f64c9271e6d4a2a04882e61a65df30eea7368552bd653c86fa35d47598", "title": "Binance Vision OI corpus, 2 months", "universe": "40 USDT-margined altcoin perpetuals paired with Binance Spot, ranked by 24h USD-M quote volume on 2026-09-30", "firstDay": "2026-09-23", "lastDay": "2026-11-30" }],
       "evidence": [
         { "id": "2f48f7bb7247ac527bb80542314375b23566427e2c68f2ce697741db96b32c41", "title": "Report as merged", "kind": "report", "location": "docs/reports/2026-12-02-binance-vision-oi-altcoin-fast-trend-study.md@aa9e73b51c0b06cede0be718a6b5cf33b1eb50e4", "committed": true },
+        { "id": "23383d10dcf81de76b47628e0f85b8c6aef4989ab84af55cf94b83947beb82ae", "title": "Report as first published", "kind": "report", "location": "docs/reports/2026-12-02-binance-vision-oi-altcoin-fast-trend-study.md@d72d44f2350792b2e90a7a676aeb99ea65a42096", "committed": true },
         { "id": "889ea2f69aa3dc56289a0091bfc5fdfb29a28625db62e8a16c3fffc0b39ed8ae", "title": "evaluation_report.json", "kind": "verification", "location": ".cache/binance-vision-oi-study/evaluation_report.json", "committed": false },
         { "id": "9455a5d2562bf65216ab900b525259ca362bfdf643ea15afad0181ec1be92dd2", "title": "refinement_report.json", "kind": "verification", "location": ".cache/binance-vision-oi-study/refinement_report.json", "committed": false }
       ],
       "exposures": [
         { "id": "oi-fast-trend-oct", "title": "October development", "role": "development", "firstDay": "2026-10-01", "lastDay": "2026-10-31" },
+        { "id": "oi-fast-trend-nov-first", "title": "November out of sample, first published", "role": "out_of_sample", "firstDay": "2026-11-01", "lastDay": "2026-11-30", "exposedSince": "2026-12-02T00:28:16Z", "basis": "pull_request_commit", "report": "23383d10dcf81de76b47628e0f85b8c6aef4989ab84af55cf94b83947beb82ae" },
         { "id": "oi-fast-trend-nov", "title": "November out of sample", "role": "out_of_sample", "firstDay": "2026-11-01", "lastDay": "2026-11-30" }
       ],
       "findings": [
@@ -42,12 +44,14 @@
       "datasets": [{ "id": "bbf9d05635f72f973abcda1dad6aa0e8e55f8c1053d731dcf358ffb075f921a1", "title": "Binance Vision OI corpus, 4 months", "universe": "40 paired USD-M and Spot USDT altcoins selected on pre-evaluation day 2026-07-31", "firstDay": "2026-07-23", "lastDay": "2026-11-30" }],
       "evidence": [
         { "id": "85cd1ed07cba889455efbbb4ba737085687e2a4ffa1272b2ea8ced0999811d38", "title": "Report as merged", "kind": "report", "location": "docs/reports/2026-12-02-oi-volatility-sequence-ml-study.md@bce73b259c5e9eaee78865ac1d09fc354768f3cf", "committed": true },
+        { "id": "c5e34b0c02948840b725c7e6b689857a39aca46e7e1f55402e2462814ce1d507", "title": "Report as first published", "kind": "report", "location": "docs/reports/2026-12-02-oi-volatility-sequence-ml-study.md@2260a4b88e9cb5c04cce3f1294678866232b589d", "committed": true },
         { "id": "5d7c0f6e003125a448af0ae4b621893785399f7e26d28b5e15dabcd6b8281ec5", "title": "sealed_verification_report.json", "kind": "verification", "location": "gs://monday-oi-research-2026/oi-vol-study-pit-v2/", "committed": false },
         { "id": "e8d5de6546a50a9644e348b2f09ba03f0d1831553ed6766c11f9338ef53615e9", "title": "frozen_seq_bundle_v1.json.gz", "kind": "model_bundle", "location": "gs://monday-oi-research-2026/oi-vol-study-pit-v2/", "committed": false }
       ],
       "exposures": [
         { "id": "oi-vol-sequence-dev", "title": "August development", "role": "development", "firstDay": "2026-08-01", "lastDay": "2026-08-31" },
         { "id": "oi-vol-sequence-wf", "title": "September and October walk-forward", "role": "walk_forward_oos", "firstDay": "2026-09-01", "lastDay": "2026-10-31" },
+        { "id": "oi-vol-sequence-nov-first", "title": "November scored for the first time", "role": "holdout_scored", "firstDay": "2026-11-01", "lastDay": "2026-11-30", "exposedSince": "2026-12-02T08:12:51Z", "basis": "pull_request_commit", "report": "c5e34b0c02948840b725c7e6b689857a39aca46e7e1f55402e2462814ce1d507" },
         { "id": "oi-vol-sequence-nov", "title": "November scored as a holdout", "role": "holdout_scored", "firstDay": "2026-11-01", "lastDay": "2026-11-30" }
       ],
       "disputedClaims": [
@@ -55,6 +59,7 @@
       ],
       "findings": [
         { "id": "oi-vol-sequence-wf-transformer", "title": "Gated transformer long, walk-forward", "statement": "CausalGatedTransformer long 2h sniper reached +18.1 bps (PF 1.37, N = 61, 54.1% win rate) in September and October walk-forward.", "verdict": "supports", "netBps": 18.1, "sampleCount": 61, "markings": ["FOLD_VALIDATION"], "exposure": "oi-vol-sequence-wf", "hypothesis": "oi-volatility-sequence-edge", "costModel": "taker-20bps" },
+        { "id": "oi-vol-sequence-nov-first-transformer", "title": "Gated transformer long, November, first score", "statement": "gated_transformer_long returned -43.7 bps (selected, N = 242) the first time November was scored, before the labels and the model bundle changed.", "verdict": "contradicts", "netBps": -43.7, "sampleCount": 242, "markings": ["SEALED_HOLDOUT"], "exposure": "oi-vol-sequence-nov-first", "hypothesis": "oi-volatility-sequence-edge", "costModel": "taker-20bps", "report": "c5e34b0c02948840b725c7e6b689857a39aca46e7e1f55402e2462814ce1d507" },
         { "id": "oi-vol-sequence-nov-transformer", "title": "Gated transformer long, November", "statement": "gated_transformer_long returned -46.8 bps (selected, N = 211) in November.", "verdict": "contradicts", "netBps": -46.8, "sampleCount": 211, "markings": ["SEALED_HOLDOUT"], "exposure": "oi-vol-sequence-nov", "hypothesis": "oi-volatility-sequence-edge", "costModel": "taker-20bps" },
         { "id": "oi-vol-sequence-nov-b19", "title": "B19 rule, November, corrected timestamps", "statement": "R3_Rule_B19_ShortCascade_2h returned -9.3 bps (264 trades) in November with create_time + 5m availability.", "verdict": "contradicts", "netBps": -9.3, "sampleCount": 264, "markings": ["SEALED_HOLDOUT"], "exposure": "oi-vol-sequence-nov", "hypothesis": "long-liquidation-cascade-short", "costModel": "taker-20bps" }
       ]

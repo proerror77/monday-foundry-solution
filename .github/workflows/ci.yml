@@ -27,6 +27,8 @@ jobs:
       - run: npm run -s build -- --check
       # Digests and figures must match reports that anyone can read.
       - run: git clone --quiet --filter=tree:0 --no-checkout https://github.com/proerror77/monday.git ../monday
+      # Earlier versions of a report live in its pull request.
+      - run: git -C ../monday fetch --quiet origin refs/pull/1450/head refs/pull/1456/head
       - run: npm test
 
   e2e:

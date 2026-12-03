@@ -17,6 +17,7 @@ const ref = {
 
 export const ROLES = ['development', 'walk_forward_oos', 'out_of_sample', 'holdout_scored', 'diagnostic'];
 export const STUDY_STATES = ['planned', 'running', 'reported', 'superseded'];
+export const BASES = ['live_record', 'merged_report', 'pull_request_commit', 'uncommitted_report'];
 export const CLAIM_STATES = ['accepted', 'scored', 'withdrawn', 'disputed', 'broken'];
 
 const property = (description, schema, required = true) => ({ description, schema, required });
@@ -52,7 +53,7 @@ const objectTypes = [
     marketId: property('Market', slug), role: property('How the outcomes were used', oneOf(...ROLES)),
     firstDay: property('First UTC day', day), lastDay: property('Last UTC day', day),
     exposedSince: property('The days count as seen from this instant', instant),
-    basis: property('What the record rests on', oneOf('live_record', 'merged_report', 'uncommitted_report')),
+    basis: property('What the record rests on', oneOf(...BASES)),
   }),
   objectType('HoldoutClaim', 'Holdout Claim', 'A statement that the days about to be scored had no earlier Exposure', {
     marketId: property('Market', slug), statement: property('Claim as published', text),
@@ -206,7 +207,7 @@ compute('RecordExposure', 'Declare, before looking, that a Study is about to loo
   [VALID_RANGE, FREE, criterion('HoldoutScoringIsClaimed', ['market', 'firstDay', 'lastDay', 'study', 'role'], 'Claim every day of the holdout before scoring it, and score the whole claim')]);
 // A look that already happened is a fact. It is never refused; it disputes or breaks the claims it touches.
 compute('ImportExposure', 'Record a look that happened without being declared first',
-  { ...looking, exposedSince: instant, basis: oneOf('merged_report', 'uncommitted_report') }, lookingObjects, [VALID_RANGE]);
+  { ...looking, exposedSince: instant, basis: oneOf(...BASES.slice(1)) }, lookingObjects, [VALID_RANGE]);
 compute('ClaimUntouchedHoldout', 'Reserve untouched days before scoring them',
   { id: slug, title: text, study: ref, ...range, statement: text }, lookingObjects,
   [VALID_RANGE, criterion('MarketDaysAreUntouched', ['market', 'firstDay', 'lastDay'], 'Some of these days were already exposed or are reserved; ask MarketDayReport who looked')]);
@@ -217,7 +218,7 @@ compute('WithdrawHoldoutClaim', 'Release days that were claimed but never scored
   [criterion('ClaimMayBeWithdrawn', ['claim'], 'Only an accepted claim with no exposed day can be withdrawn')]);
 
 export const document = {
-  id: 'Monday', version: '0.1.0',
+  id: 'Monday', version: '0.2.0',
   objectTypes, linkTypes, interfaceTypes: [], functionTypes, actionTypes, dataSources: [],
 };
 

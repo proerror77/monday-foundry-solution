@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "Monday",
-  "version": "0.1.0",
-  "digest": "c89e5877f2f2c98093a767daba44469133674bc9615c0bd148d832deea702e29",
+  "version": "0.2.0",
+  "digest": "59b1a018474f98d16feb4d4b74dfebe5ab8fa9a312e5737f524c43fc0e5f0cb9",
   "document": {
     "id": "Monday",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "objectTypes": [
       {
         "apiName": "Market",
@@ -295,6 +295,7 @@
               "enum": [
                 "live_record",
                 "merged_report",
+                "pull_request_commit",
                 "uncommitted_report"
               ]
             },
@@ -2228,6 +2229,7 @@
               "type": "string",
               "enum": [
                 "merged_report",
+                "pull_request_commit",
                 "uncommitted_report"
               ]
             }
@@ -3997,6 +3999,7 @@
               "type": "string",
               "enum": [
                 "merged_report",
+                "pull_request_commit",
                 "uncommitted_report"
               ]
             }

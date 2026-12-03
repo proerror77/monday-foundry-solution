@@ -37,9 +37,9 @@ export async function importStudies(client, record = evidence) {
       await apply('LinkStudyEvidence', { study, evidence: ref('Evidence', item.id) });
     }
     for (const id of s.buildsOn) await apply('LinkStudyBuildsOn', { study, earlier: ref('Study', id) });
-    for (const look of s.exposures) await apply('ImportExposure', { ...look, study, market, exposedSince: s.exposedSince, basis: s.basis });
+    for (const { report, ...look } of s.exposures) await apply('ImportExposure', { exposedSince: s.exposedSince, basis: s.basis, ...look, study, market });
     for (const { contradictedBy, ...claim } of s.disputedClaims ?? []) await apply('RecordDisputedClaim', { ...claim, study, market, exposure: ref('Exposure', contradictedBy) });
-    for (const { exposure, hypothesis, costModel, ...finding } of s.findings)
+    for (const { exposure, hypothesis, costModel, report, ...finding } of s.findings)
       await apply('RecordFinding', { ...finding, exposure: ref('Exposure', exposure), hypothesis: ref('Hypothesis', hypothesis), costModel: ref('CostModel', costModel) });
     for (const id of s.supersedes ?? []) {
       const earlier = await client.object('Study', id);

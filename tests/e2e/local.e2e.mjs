@@ -30,7 +30,9 @@ test('the real November sequence: the untouched claim is refused, then recorded 
   assert.deepEqual(report.days, { untouched: 0, reserved: 0, exposed: 30 });
   const looked = report.exposures.map(e => [e.study, e.role, e.exposedSince]);
   assert.deepEqual(looked.sort(), [
+    ['oi-fast-trend', 'out_of_sample', '2026-12-02T00:28:16Z'],
     ['oi-fast-trend', 'out_of_sample', '2026-12-02T02:01:35Z'],
+    ['oi-vol-sequence', 'holdout_scored', '2026-12-02T08:12:51Z'],
     ['oi-vol-sequence', 'holdout_scored', '2026-12-02T15:03:49Z'],
   ]);
   assert.deepEqual(report.claims, [{ id: 'oi-vol-sequence-nov-untouched', study: 'oi-vol-sequence', state: 'disputed' }]);
