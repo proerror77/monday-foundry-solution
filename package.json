@@ -16,7 +16,7 @@
     "ontology": "node scripts/ontology.mjs"
   },
   "dependencies": {
-    "@mdn-foundry/engine": "file:vendor/mdn-foundry/mdn-foundry-engine-0.14.0.tgz",
+    "@mdn-foundry/engine": "file:vendor/mdn-foundry/mdn-foundry-engine-0.16.1.tgz",
     "jose": "6.2.12"
   }
 }
