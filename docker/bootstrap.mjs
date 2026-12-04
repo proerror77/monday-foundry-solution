@@ -1,6 +1,6 @@
 // One administrative run, then it exits: install storage, publish the definition, give the runtime
 // role least privilege, and set who may do what. Safe to run again.
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { digest } from '@mdn-foundry/engine/packages/core/identity.js';
 import { Access, businessGrants, setGrants } from '@mdn-foundry/engine/packages/runtime/access.js';
 import { loadInstallation } from '@mdn-foundry/engine/packages/runtime/installation.js';
@@ -10,7 +10,8 @@ import { objectPolicySchema } from '@mdn-foundry/engine/packages/runtime/securit
 import { manageInstallation } from '@mdn-foundry/engine/scripts/manage-installation.js';
 
 const { OAUTH_ISSUER: issuer, MONDAY_TENANT: tenant } = process.env;
-const roles = JSON.parse(readFileSync('/app/access/roles.json', 'utf8'));
+// A Solution may bring its own policies; V2 does.
+const roles = JSON.parse(readFileSync(existsSync('/app/solution/roles.json') ? '/app/solution/roles.json' : '/app/access/roles.json', 'utf8'));
 const ownerOf = name => digest([issuer, tenant, name]);
 
 const installation = await loadInstallation(process.env.EIGOS_SOLUTION_MANIFEST);
@@ -52,12 +53,18 @@ for (const [type, markingsProperty] of Object.entries(roles.markedTypes)) {
 }
 
 const edits = new Set([...model.functions.values()].filter(fn => fn.edits).map(fn => fn.apiName));
+// A principal that names the Domains it reads sees the objects of those Domains only.
+const groups = new Map(model.document.objectTypes.map(type => [type.apiName, type.groups ?? []]));
+const known = new Set([...groups.values()].flat());
 for (const [name, role] of Object.entries(roles.principals)) {
   const allowed = role.actions === 'all' ? new Set(model.actions.keys()) : new Set(role.actions);
   for (const action of allowed) if (!model.actions.has(action)) throw new Error(`${name} names an unknown action: ${action}`);
+  for (const group of role.reads ?? []) if (!known.has(group)) throw new Error(`${name} names an unknown Domain: ${group}`);
   const last = grant => grant.resource.split('/').at(-1);
+  const reads = type => !role.reads || groups.get(type)?.some(group => role.reads.includes(group));
   await setGrants(db, ownerOf(name), businessGrants(model).filter(grant =>
-    grant.permission === 'apply_action' ? allowed.has(last(grant))
+    grant.permission === 'view_objects' ? reads(last(grant))
+      : grant.permission === 'apply_action' ? allowed.has(last(grant))
       : grant.permission === 'execute_function' ? !edits.has(last(grant)) || allowed.has(last(grant)) : true));
   // A modeler explores the workbench and drafts definitions. Activating one needs a second identity,
   // and a role started from this image accepts only the definition it was built with.

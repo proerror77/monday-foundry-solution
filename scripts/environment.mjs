@@ -66,7 +66,7 @@ export function environment(project = 'monday-foundry-local', port = 3310, { bac
       }
     },
     /** Whether `up` would serve the ledger with something else than last time. */
-    outdated: () => served()?.inputs !== buildInputs('solution'),
+    outdated: (solution = 'solution') => served()?.inputs !== buildInputs(solution),
     served,
     running: service => Boolean(execFileSync('docker', ['compose', '--project-directory', root, 'ps', '--quiet', service], { env, encoding: 'utf8' }).trim()),
     /** The database container, started if it is not running. */
