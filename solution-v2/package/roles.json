@@ -1,0 +1,48 @@
+{
+  "organization": { "id": "monday", "displayName": "Monday" },
+  "principals": {
+    "operator": {
+      "purpose": "The fund manager: every Domain, budgets and policy, review of major decisions.",
+      "organizationRole": "admin", "modeler": true,
+      "reads": ["Research", "Strategy", "Portfolio", "Risk", "Trading", "Security", "Data", "Infrastructure", "Capability", "Identity", "Cost"],
+      "markings": ["FOLD_VALIDATION", "SEALED_HOLDOUT"], "actions": "all"
+    },
+    "research-agent": {
+      "purpose": "Plans research within its grant: Studies, hypotheses, earlier Findings, admitted data, resources and capabilities. Never a holdout it was not granted, never a production key, never its own promotion.",
+      "organizationRole": "viewer", "reads": ["Research", "Data", "Infrastructure", "Capability", "Cost"], "markings": [], "actions": []
+    },
+    "independent-evaluator": {
+      "purpose": "Evaluates under frozen protocols. Reads reports and evidence. Never changes what it evaluates, never approves a promotion.",
+      "organizationRole": "viewer", "reads": ["Research", "Strategy", "Data"], "markings": ["FOLD_VALIDATION", "SEALED_HOLDOUT"], "actions": []
+    },
+    "data-agent": {
+      "purpose": "Keeps the data catalogue: quality, snapshots, permission requests, preparation. Never around a license, never a holdout.",
+      "organizationRole": "viewer", "reads": ["Data"], "markings": [], "actions": []
+    },
+    "infrastructure-agent": {
+      "purpose": "Keeps the resource catalogue, bindings and budgets; asks for and releases compute. Never an account it was not given, never production.",
+      "organizationRole": "viewer", "reads": ["Infrastructure", "Capability", "Identity", "Cost"], "markings": [], "actions": []
+    },
+    "strategy-operations-agent": {
+      "purpose": "Proposals, validation, Paper and Shadow, deployment requests and state confirmation. Never past portfolio risk or native trading permission.",
+      "organizationRole": "viewer", "reads": ["Strategy", "Trading", "Portfolio"], "markings": [], "actions": []
+    },
+    "portfolio-agent": {
+      "purpose": "The current portfolio, allocations and scenarios; submits allocation proposals. Never moves capital, never trades.",
+      "organizationRole": "viewer", "reads": ["Portfolio", "Strategy", "Risk"], "markings": [], "actions": []
+    },
+    "risk-reviewer": {
+      "purpose": "Risk policy, assessments and incidents; reviews independently. Never loosens a limit, never restarts real trading without approval.",
+      "organizationRole": "viewer", "reads": ["Risk", "Portfolio", "Strategy", "Trading"], "markings": [], "actions": []
+    },
+    "security-agent": {
+      "purpose": "Access, security incidents, deployment integrity and isolation. Never prints a secret, never changes cloud permissions.",
+      "organizationRole": "viewer", "reads": ["Security", "Identity", "Infrastructure"], "markings": [], "actions": []
+    },
+    "trading-operations-agent": {
+      "purpose": "Runtime state, execution monitoring, reconciliation and operations requests. Never in the order path.",
+      "organizationRole": "viewer", "reads": ["Trading", "Portfolio"], "markings": [], "actions": []
+    }
+  },
+  "markedTypes": { "Finding": "markings", "BacktestReport": "markings", "ResearchEvaluation": "markings" }
+}

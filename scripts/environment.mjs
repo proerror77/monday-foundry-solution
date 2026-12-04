@@ -24,6 +24,9 @@ function buildInputs(solution) {
   return digest.digest('hex');
 }
 
+/** Which Solution to serve again: the one asked for, else the one served last, else V1. A restore asks for none. */
+export const solutionOf = (asked, served) => asked ?? served?.solution ?? 'solution';
+
 export function environment(project = 'monday-foundry-local', port = 3310, { backups = process.env.MONDAY_BACKUP_DIR ?? `${homedir()}/.monday-foundry/backups` } = {}) {
   if (!/^monday-foundry-[a-z0-9-]+$/.test(project)) throw new Error('Project names start with monday-foundry-');
   const dir = `${root}.local/${project}`;
@@ -60,14 +63,16 @@ export function environment(project = 'monday-foundry-local', port = 3310, { bac
       // Compose waits for containers; callers need the address itself to answer.
       for (let left = 60; ; left -= 1) {
         const ok = await fetch(`${this.base}/health`).then(async r => { await r.arrayBuffer(); return r.ok; }, () => false);
-        if (ok) return writeFileSync(`${dir}/served.json`, JSON.stringify({ inputs: buildInputs(solution), commit: spawnSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim() }));
+        if (ok) return writeFileSync(`${dir}/served.json`, JSON.stringify({ inputs: buildInputs(solution), solution, commit: spawnSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim() }));
         if (!left) throw new Error(`${this.base} did not become ready`);
         await delay(500);
       }
     },
     /** Whether `up` would serve the ledger with something else than last time. */
-    outdated: () => served()?.inputs !== buildInputs('solution'),
+    outdated: (solution = 'solution') => served()?.inputs !== buildInputs(solution),
     served,
+    /** The Solution it served last; a restored ledger is served by it again. */
+    servedSolution: () => solutionOf(undefined, served()),
     running: service => Boolean(execFileSync('docker', ['compose', '--project-directory', root, 'ps', '--quiet', service], { env, encoding: 'utf8' }).trim()),
     /** The database container, started if it is not running. */
     postgres() {
