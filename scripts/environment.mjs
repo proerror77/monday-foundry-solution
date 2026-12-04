@@ -24,7 +24,7 @@ function buildInputs(solution) {
   return digest.digest('hex');
 }
 
-/** Which Solution an environment serves: the one asked for, else the one it served last, else V1. */
+/** Which Solution to serve again: the one asked for, else the one served last, else V1. A restore asks for none. */
 export const solutionOf = (asked, served) => asked ?? served?.solution ?? 'solution';
 
 export function environment(project = 'monday-foundry-local', port = 3310, { backups = process.env.MONDAY_BACKUP_DIR ?? `${homedir()}/.monday-foundry/backups` } = {}) {
@@ -57,8 +57,7 @@ export function environment(project = 'monday-foundry-local', port = 3310, { bac
   return {
     project, port, dir, backups, base: `http://127.0.0.1:${port}`, compose, prepare,
     /** Starts, or upgrades in place to, the definition in the `solution` folder. */
-    async up({ quiet = false, solution: asked } = {}) {
-      const solution = solutionOf(asked, served());
+    async up({ quiet = false, solution = 'solution' } = {}) {
       await prepare();
       compose(['up', '--detach', '--build', '--wait', '--wait-timeout', '240'], { quiet, env: { MONDAY_SOLUTION: solution, MONDAY_BUILD: buildInputs(solution) } });
       // Compose waits for containers; callers need the address itself to answer.
@@ -70,8 +69,10 @@ export function environment(project = 'monday-foundry-local', port = 3310, { bac
       }
     },
     /** Whether `up` would serve the ledger with something else than last time. */
-    outdated: asked => served()?.inputs !== buildInputs(solutionOf(asked, served())),
+    outdated: (solution = 'solution') => served()?.inputs !== buildInputs(solution),
     served,
+    /** The Solution it served last; a restored ledger is served by it again. */
+    servedSolution: () => solutionOf(undefined, served()),
     running: service => Boolean(execFileSync('docker', ['compose', '--project-directory', root, 'ps', '--quiet', service], { env, encoding: 'utf8' }).trim()),
     /** The database container, started if it is not running. */
     postgres() {

@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV2",
   "version": "2.0.0",
-  "digest": "04cea04c75c53a00d70659a242718c8f3fea01de981e62727a580f4782bc5459",
+  "digest": "5f702b32b8026df21bbd0bd3595881afbdef5e8bbfc4e21752aceea1734dbbe4",
   "document": {
     "id": "MondayV2",
     "version": "2.0.0",
@@ -11453,20 +11453,6 @@
         }
       },
       {
-        "apiName": "ResearchArtifactStorage",
-        "description": "Where it is stored",
-        "from": {
-          "type": "ResearchArtifact",
-          "name": "storage",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "StorageResource",
-          "name": "researchArtifacts",
-          "cardinality": "many"
-        }
-      },
-      {
         "apiName": "BacktestReportArtifacts",
         "description": "Artifacts it is made of",
         "from": {
@@ -12489,34 +12475,6 @@
         }
       },
       {
-        "apiName": "DatasetHasVersion",
-        "description": "Dataset",
-        "from": {
-          "type": "DatasetVersion",
-          "name": "dataset",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "Dataset",
-          "name": "versions",
-          "cardinality": "many"
-        }
-      },
-      {
-        "apiName": "DatasetVersionStorage",
-        "description": "Where it is stored",
-        "from": {
-          "type": "DatasetVersion",
-          "name": "storage",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "StorageResource",
-          "name": "datasetVersions",
-          "cardinality": "many"
-        }
-      },
-      {
         "apiName": "DatasetVersionAssessedBy",
         "description": "Snapshot",
         "from": {
@@ -12811,20 +12769,6 @@
         }
       },
       {
-        "apiName": "ComputePoolContainsInstances",
-        "description": "Pool",
-        "from": {
-          "type": "ComputeInstance",
-          "name": "pool",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "ComputePool",
-          "name": "instances",
-          "cardinality": "many"
-        }
-      },
-      {
         "apiName": "StudyHasComputeLeases",
         "description": "Study",
         "from": {
@@ -12835,20 +12779,6 @@
         "to": {
           "type": "Study",
           "name": "computeLeases",
-          "cardinality": "many"
-        }
-      },
-      {
-        "apiName": "ComputeLeaseAllocatesFrom",
-        "description": "Pool",
-        "from": {
-          "type": "ComputeLease",
-          "name": "pool",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "ComputePool",
-          "name": "leases",
           "cardinality": "many"
         }
       },
@@ -12881,20 +12811,6 @@
         }
       },
       {
-        "apiName": "ResearchEnvironmentInstanceRealizesSpec",
-        "description": "Spec",
-        "from": {
-          "type": "ResearchEnvironmentInstance",
-          "name": "environmentSpec",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "ResearchEnvironmentSpec",
-          "name": "instances",
-          "cardinality": "many"
-        }
-      },
-      {
         "apiName": "ResearchEnvironmentInstanceRunsOn",
         "description": "Lease",
         "from": {
@@ -12905,20 +12821,6 @@
         "to": {
           "type": "ComputeLease",
           "name": "environments",
-          "cardinality": "many"
-        }
-      },
-      {
-        "apiName": "ResearchEnvironmentInstanceRuntimeEndpoint",
-        "description": "Endpoint it is reached at",
-        "from": {
-          "type": "ResearchEnvironmentInstance",
-          "name": "runtimeEndpoint",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "ServiceEndpoint",
-          "name": "researchEnvironments",
           "cardinality": "many"
         }
       },
@@ -13175,20 +13077,6 @@
         }
       },
       {
-        "apiName": "ComputeJobUsesCapability",
-        "description": "Capability",
-        "from": {
-          "type": "ComputeJob",
-          "name": "capability",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "ResourceCapability",
-          "name": "jobs",
-          "cardinality": "many"
-        }
-      },
-      {
         "apiName": "ComputeJobChargedAgainst",
         "description": "Budget it is charged against",
         "from": {
@@ -13255,20 +13143,6 @@
         "to": {
           "type": "ServiceDeployment",
           "name": "incidents",
-          "cardinality": "many"
-        }
-      },
-      {
-        "apiName": "SoftwareArtifactStorage",
-        "description": "Where it is stored",
-        "from": {
-          "type": "SoftwareArtifact",
-          "name": "storage",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "StorageResource",
-          "name": "artifacts",
           "cardinality": "many"
         }
       },

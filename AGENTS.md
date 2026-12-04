@@ -20,6 +20,10 @@ reimplement storage, permissions, history, automation, process mining or a workb
   Connection. Never load hand-made rows as objects, and never look data up while modelling.
 - V2 is its own release (`MondayV2`) in its own environment. V1 stays as it is until migration and rollback
   are approved.
+- In V2, a record made at a machine's pace piles up: observations, snapshots, receipts, order summaries,
+  compute leases, instances and jobs, artifacts and data snapshots. It names the standing object it belongs
+  to by a key, never by a relation. What a Study, an Experiment or a run gathers ends with it, and a Budget
+  is a period, so those may be relations.
 
 ## Working here
 

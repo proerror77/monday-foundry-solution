@@ -1,6 +1,6 @@
 // Data Resource: where data is, whether it may be used, its versions, quality and the history of who looked at it.
 // Market detail, order books, feature matrices and training data stay in their stores; only their identities are here.
-import { count, domain, entity, field, flag, instant, lifecycle, list, oneOf, ref, refs, sha256, text } from '../define.mjs';
+import { count, domain, entity, field, flag, history, instant, lifecycle, list, oneOf, ref, refs, sha256, text } from '../define.mjs';
 
 export const data = domain('Data', '数据资源', 'Where data is, whether it may be used, its versions, quality and the history of who looked at it', [
   entity('DataSource', 'Data Source', 'Where data comes from: vendor, owner, license, connection, reach and update frequency', {
@@ -15,10 +15,10 @@ export const data = domain('Data', '数据资源', 'Where data is, whether it ma
   }),
   entity('DatasetVersion', 'Dataset Version', 'An immutable snapshot: what it covers, as of when, its hash, where it is stored and where it came from', {
     id: 'snapshotId',
-    datasetRef: ref('Dataset', 'versions', 'Dataset', 'DatasetHasVersion'),
+    datasetRef: history('Dataset', 'Dataset', 'DatasetHasVersion'),
     coverageFrom: field('Covers from', instant), coverageTo: field('Covers until', instant), asOf: field('As of', instant, true),
     version: field('Version', text, true), hash: field('Hash', sha256, true),
-    storageRef: ref('StorageResource', 'datasetVersions', 'Where it is stored'), lineage: field('Lineage'),
+    storageRef: history('StorageResource', 'Where it is stored'), lineage: field('Lineage'),
   }),
   entity('DataQualityReport', 'Data Quality Report', 'Completeness, duplicates, gaps, order, anomalies, clocks and coverage of one snapshot', {
     id: 'reportId',

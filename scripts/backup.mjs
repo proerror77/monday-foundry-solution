@@ -122,7 +122,8 @@ export async function restore(env, file, { quiet = false } = {}) {
     const { Id: container } = env.postgres();
     await load(container, file);
     if (!isDeepStrictEqual(await content(container), note.content)) throw new Error('The ledger does not hold what the backup recorded');
-    await env.up({ quiet });
+    // A restored ledger is served by the Solution that served it before, V2 included.
+    await env.up({ quiet, solution: env.servedSolution() });
   } catch (error) {
     if (replaced) error.message += `\nThe ledger it was replacing is kept in ${replaced.file}`;
     throw error;

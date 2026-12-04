@@ -6,7 +6,7 @@ export const capabilities = domain('Capability', '软件与能力', 'Which tools
     id: 'artifactRef',
     artifactKind: field('Kind', oneOf('container', 'code', 'model', 'dependency', 'pipeline'), true),
     version: field('Version', text, true), digest: field('Digest', sha256, true),
-    storageRef: ref('StorageResource', 'artifacts', 'Where it is stored'), provenance: field('Where it came from'),
+    storageRef: history('StorageResource', 'Where it is stored'), provenance: field('Where it came from'),
   }),
   entity('ServiceDefinition', 'Service Definition', 'A service, what it is for, and the capabilities it offers', {
     id: 'serviceId', title: 'name',

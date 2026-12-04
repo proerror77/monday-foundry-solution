@@ -1,5 +1,5 @@
 // Research: what is studied and why, which experiments and evidence exist, and what was concluded.
-import { domain, entity, field, instant, lifecycle, list, number, oneOf, ref, refs, sha256, text } from '../define.mjs';
+import { domain, entity, field, history, instant, lifecycle, list, number, oneOf, ref, refs, sha256, text } from '../define.mjs';
 
 /** Who may see an outcome: shared with later model selection, or of a scored holdout. A result derived from it keeps them. */
 const markings = field('Markings a reader must hold', list(oneOf('FOLD_VALIDATION', 'SEALED_HOLDOUT')), true);
@@ -60,7 +60,7 @@ export const research = domain('Research', '研究', 'What is studied and why, w
     id: 'artifactId',
     runRef: ref('ExperimentRun', 'artifacts', 'Run'),
     kind: field('Kind', oneOf('model', 'factor', 'feature', 'code', 'training_log', 'backtest_report', 'other'), true),
-    storageRef: ref('StorageResource', 'researchArtifacts', 'Where it is stored'), digest: field('Digest', sha256, true),
+    storageRef: history('StorageResource', 'Where it is stored'), digest: field('Digest', sha256, true),
   }),
   entity('BacktestReport', 'Backtest Report', 'A backtest: method, snapshot, return, volume, cost and risk, and where it does not apply', {
     id: 'reportId',

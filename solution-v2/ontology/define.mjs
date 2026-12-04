@@ -19,7 +19,7 @@ export const ref = (to, back, description, link) => ({ description, schema: key,
  * A key from a record that piles up over time, such as an observation, to the long-lived object it is about. It is
  * queried by key and time. It is never a relation, so no relation grows without bound.
  */
-export const history = (to, description) => ({ description, schema: key, required: false, relation: { to, history: true } });
+export const history = (to, description, link) => ({ description, schema: key, required: false, relation: { to, history: true, link } });
 /** Keys: this object names several others. */
 export const refs = (to, back, description, link) => ({ description, schema: list(key), required: false, relation: { to, back, many: true, link } });
 /** A lifecycle that a Machinery process follows. */

@@ -4,7 +4,7 @@ import { environment } from './environment.mjs';
 const [command, ...args] = process.argv.slice(2);
 // One environment per project. V2 is its own release: MONDAY_SOLUTION=solution-v2/package, in its own project.
 const local = environment(process.env.MONDAY_PROJECT, process.env.MONDAY_PORT && Number(process.env.MONDAY_PORT));
-const solution = process.env.MONDAY_SOLUTION;
+const solution = process.env.MONDAY_SOLUTION ?? 'solution';
 const usage = `npm run local -- <command>
 
   up                         start, or upgrade in place; an upgrade is backed up first

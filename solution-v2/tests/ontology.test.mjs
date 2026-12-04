@@ -88,7 +88,11 @@ test('the relations the architecture names are there, between the types it names
     ['DataSourceProvides', 'Dataset', 'DataSource'], ['DatasetHasVersion', 'DatasetVersion', 'Dataset'], ['DatasetVersionAssessedBy', 'DataQualityReport', 'DatasetVersion'],
     ['ValidationSplitReferences', 'ValidationSplit', 'DatasetVersion'],
   ];
-  for (const [link, from, to] of named) assert.deepEqual([model.links.get(link)?.from.type, model.links.get(link)?.to.type], [from, to], link);
+  for (const [link, from, to] of named) {
+    const reference = REFERENCES.find(r => r.link === link);
+    assert.deepEqual([reference?.type, reference?.to], [from, to], link);
+    assert.equal(Boolean(model.links.get(link)), !reference.history, `${link} is a relation unless what holds it piles up`);
+  }
   // The path from a Study to a deployment and back, as the architecture draws it.
   const path = [['Study', 'ResearchPlanVersion'], ['Study', 'Hypothesis'], ['ResearchPlanVersion', 'Experiment'], ['Experiment', 'DatasetVersion'], ['Experiment', 'ExperimentRun'],
     ['ExperimentRun', 'ComputeJob'], ['ComputeJob', 'ResearchEnvironmentInstance'], ['ResearchEnvironmentInstance', 'ComputeLease'], ['ComputeLease', 'ComputePool'],
@@ -120,15 +124,19 @@ test('one stable identity for each entity; an external resource is known by prov
   for (const name of ['CredentialBinding', 'AccessGrant']) assert.deepEqual(typeOf(name).groups, ['Identity'], `${name} is shared by Security, not copied`);
 });
 
-test('a record that piles up over time names what it is about, but is never a relation, so no relation grows without bound', () => {
-  const piles = name => /Observation$|Snapshot$|^Order$|^ExecutionReceipt$/.test(name);
-  const records = business.filter(type => piles(type.apiName)).map(type => type.apiName);
-  assert.deepEqual(records.sort(), ['ExecutionHealthObservation', 'ExecutionReceipt', 'Order', 'PerformanceObservation', 'PortfolioSnapshot', 'ResourceHealthObservation',
-    'RiskObservation', 'SecurityObservation', 'TradingPerformanceSnapshot']);
-  for (const reference of REFERENCES.filter(r => records.includes(r.type) && !piles(r.to) && !r.many))
-    assert.ok(reference.history && !KEYS.includes(reference), `${reference.type}.${reference.key} would make ${reference.to} gather every record ever made`);
-  for (const link of document.linkTypes) assert.ok(!(records.includes(link.from.type) && !piles(link.to.type) && link.from.cardinality === 'one'), link.apiName);
-  assert.ok(REFERENCES.some(r => r.type === 'ResourceHealthObservation' && r.key === 'resourceRef' && r.history), 'it still says which resource it is about');
+// Records made at a machine's pace pile up without bound. What a Study, an Experiment or a run gathers ends with it, and a
+// Budget is a period.
+const PILING = ['ComputeLease', 'ComputeInstance', 'ResearchEnvironmentInstance', 'ComputeJob', 'ExecutionReceipt', 'SoftwareArtifact', 'ResearchArtifact', 'DatasetVersion',
+  'UsageRecord', 'ResourceHealthObservation', 'PerformanceObservation', 'RiskObservation', 'ExecutionHealthObservation', 'SecurityObservation', 'TradingPerformanceSnapshot',
+  'PortfolioSnapshot', 'Order', 'Fill'];
+const BOUNDED = ['Study', 'Experiment', 'ExperimentRun', 'Budget'];
+test('a record that piles up names the standing object it belongs to, but never by a relation, so no relation grows without bound', () => {
+  for (const r of REFERENCES.filter(r => PILING.includes(r.type) && ![...PILING, ...BOUNDED].includes(r.to)))
+    assert.ok(r.history && !KEYS.includes(r), `${r.type}.${r.key} would make ${r.to} gather every ${r.type} ever made`);
+  for (const r of REFERENCES.filter(r => r.history)) assert.ok(PILING.includes(r.type), `${r.type}.${r.key} is a relation that need not be dropped`);
+  for (const link of document.linkTypes) assert.ok(!(PILING.includes(link.from.type) && ![...PILING, ...BOUNDED, link.from.type].includes(link.to.type)), link.apiName);
+  const named = ['ComputeLeaseAllocatesFrom', 'ComputePoolContainsInstances', 'ResearchEnvironmentInstanceRealizesSpec', 'ComputeJobUsesCapability', 'DatasetHasVersion'];
+  for (const link of named) assert.ok(REFERENCES.find(r => r.link === link)?.history, `${link} keeps the architecture's name, as a key`);
 });
 
 test('every identity can be named by a key, however long, external ones included', () => {
