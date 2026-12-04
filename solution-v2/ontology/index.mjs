@@ -21,11 +21,13 @@ const plural = name => name.endsWith('y') ? `${name.slice(0, -1)}ies` : name.end
 /** What a key is called as a relation: `studyRef` is `study`, `artifactRefs` is `artifacts`. */
 export const navigation = property => property.endsWith('Refs') ? plural(property.slice(0, -4)) : property.slice(0, -3);
 
-/** Every relation, from the key that holds it. */
-export const KEYS = DOMAINS.flatMap(d => d.types.flatMap(type => Object.entries(type.properties).filter(([, p]) => p.relation).map(([key, { relation, description }]) => ({
+/** Every key: what one object names. */
+export const REFERENCES = DOMAINS.flatMap(d => d.types.flatMap(type => Object.entries(type.properties).filter(([, p]) => p.relation).map(([key, { relation, description }]) => ({
   link: relation.link ?? `${type.apiName}${navigation(key)[0].toUpperCase()}${navigation(key).slice(1)}`,
-  type: type.apiName, key, name: navigation(key), many: relation.many, to: relation.to, back: relation.back, description,
+  type: type.apiName, key, name: navigation(key), many: Boolean(relation.many), history: Boolean(relation.history), to: relation.to, back: relation.back, description,
 }))));
+/** Every relation, from the key that holds it. A record that piles up over time names what it is about without one. */
+export const KEYS = REFERENCES.filter(reference => !reference.history);
 
 const plain = ({ relation, lifecycle, ...property }) => property;
 const objectTypes = DOMAINS.flatMap(d => d.types.map(({ properties, ...type }) => ({

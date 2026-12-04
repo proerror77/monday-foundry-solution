@@ -1,5 +1,5 @@
 // Portfolio: the money and what is held with it, and how capital is allocated.
-import { domain, entity, field, instant, lifecycle, number, oneOf, ref, sha256, text } from '../define.mjs';
+import { domain, entity, field, history, instant, lifecycle, number, oneOf, ref, sha256, text } from '../define.mjs';
 
 export const portfolio = domain('Portfolio', '组合', 'The money and what is held with it, and how capital is allocated', [
   entity('Portfolio', 'Portfolio', 'A live or simulated portfolio: benchmark, objective, currency and status', {
@@ -26,7 +26,7 @@ export const portfolio = domain('Portfolio', '组合', 'The money and what is he
   }),
   entity('PortfolioSnapshot', 'Portfolio Snapshot', 'An immutable version of a portfolio: holdings, balances, active strategies, open orders, allocations and exposure, with its time and hash', {
     id: 'snapshotId',
-    portfolioRef: ref('Portfolio', 'snapshots', 'Portfolio'), revision: field('Revision', text, true), takenAt: field('Taken at', instant, true),
+    portfolioRef: history('Portfolio', 'Portfolio it is a version of'), revision: field('Revision', text, true), takenAt: field('Taken at', instant, true),
     hash: field('Hash', sha256, true), reconciled: field('Reconciled', oneOf('yes', 'no', 'unknown'), true),
   }),
   entity('CapitalAllocation', 'Capital Allocation', 'Capital actually or desirably given to a deployment: limits, currency, environment, approval or reservation', {

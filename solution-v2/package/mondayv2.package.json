@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV2",
   "version": "2.0.0",
-  "digest": "0f047d2cedd2dc5dd5029ce623748fed8f29f2c7d74af09776fa5adf04e445a3",
+  "digest": "04cea04c75c53a00d70659a242718c8f3fea01de981e62727a580f4782bc5459",
   "document": {
     "id": "MondayV2",
     "version": "2.0.0",
@@ -1952,7 +1952,7 @@
             "required": true
           },
           "trialRef": {
-            "description": "Trial",
+            "description": "Trial it is about",
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
@@ -1960,7 +1960,7 @@
             "required": false
           },
           "deploymentRef": {
-            "description": "Deployment",
+            "description": "Deployment it is about",
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
@@ -2729,7 +2729,7 @@
             "required": true
           },
           "portfolioRef": {
-            "description": "Portfolio",
+            "description": "Portfolio it is a version of",
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
@@ -3435,7 +3435,7 @@
             "required": true
           },
           "deploymentRef": {
-            "description": "Deployment",
+            "description": "Deployment it is about",
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
@@ -3443,7 +3443,7 @@
             "required": false
           },
           "portfolioRef": {
-            "description": "Portfolio",
+            "description": "Portfolio it is about",
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
@@ -3990,7 +3990,7 @@
             "required": true
           },
           "deploymentRef": {
-            "description": "Deployment",
+            "description": "Deployment it is about",
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
@@ -3998,7 +3998,7 @@
             "required": false
           },
           "portfolioRef": {
-            "description": "Portfolio",
+            "description": "Portfolio it is about",
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
@@ -4098,7 +4098,7 @@
             "required": true
           },
           "runtimeRef": {
-            "description": "Runtime",
+            "description": "Runtime it is about",
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
@@ -4438,7 +4438,7 @@
             "required": true
           },
           "resourceRef": {
-            "description": "Resource",
+            "description": "Resource it is about",
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
@@ -4446,7 +4446,7 @@
             "required": false
           },
           "serviceDeploymentRef": {
-            "description": "Deployment",
+            "description": "Deployment it is about",
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
@@ -5398,6 +5398,7 @@
             "description": "Identity",
             "schema": {
               "type": "string",
+              "maxLength": 200,
               "pattern": "^[a-z0-9][a-z0-9-]{0,39}(:[A-Za-z0-9._/-]{1,120}){2,3}$"
             },
             "required": true
@@ -5485,6 +5486,7 @@
             "description": "Identity",
             "schema": {
               "type": "string",
+              "maxLength": 200,
               "pattern": "^[a-z0-9][a-z0-9-]{0,39}(:[A-Za-z0-9._/-]{1,120}){2,3}$"
             },
             "required": true
@@ -5727,6 +5729,7 @@
             "description": "Identity",
             "schema": {
               "type": "string",
+              "maxLength": 200,
               "pattern": "^[a-z0-9][a-z0-9-]{0,39}(:[A-Za-z0-9._/-]{1,120}){2,3}$"
             },
             "required": true
@@ -5988,6 +5991,7 @@
             "description": "Identity",
             "schema": {
               "type": "string",
+              "maxLength": 200,
               "pattern": "^[a-z0-9][a-z0-9-]{0,39}(:[A-Za-z0-9._/-]{1,120}){2,3}$"
             },
             "required": true
@@ -6418,6 +6422,7 @@
             "description": "Identity",
             "schema": {
               "type": "string",
+              "maxLength": 200,
               "pattern": "^[a-z0-9][a-z0-9-]{0,39}(:[A-Za-z0-9._/-]{1,120}){2,3}$"
             },
             "required": true
@@ -6505,6 +6510,7 @@
             "description": "Identity",
             "schema": {
               "type": "string",
+              "maxLength": 200,
               "pattern": "^[a-z0-9][a-z0-9-]{0,39}(:[A-Za-z0-9._/-]{1,120}){2,3}$"
             },
             "required": true
@@ -6601,6 +6607,7 @@
             "description": "Identity",
             "schema": {
               "type": "string",
+              "maxLength": 200,
               "pattern": "^[a-z0-9][a-z0-9-]{0,39}(:[A-Za-z0-9._/-]{1,120}){2,3}$"
             },
             "required": true
@@ -7050,7 +7057,7 @@
             "required": true
           },
           "resourceRef": {
-            "description": "Resource",
+            "description": "Resource it is about",
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
@@ -11796,34 +11803,6 @@
         }
       },
       {
-        "apiName": "PerformanceObservationTrial",
-        "description": "Trial",
-        "from": {
-          "type": "PerformanceObservation",
-          "name": "trial",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "TrialDeployment",
-          "name": "observations",
-          "cardinality": "many"
-        }
-      },
-      {
-        "apiName": "PerformanceObservationDeployment",
-        "description": "Deployment",
-        "from": {
-          "type": "PerformanceObservation",
-          "name": "deployment",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "StrategyDeployment",
-          "name": "performanceObservations",
-          "cardinality": "many"
-        }
-      },
-      {
         "apiName": "TrialReportTrial",
         "description": "Trial",
         "from": {
@@ -12090,20 +12069,6 @@
         }
       },
       {
-        "apiName": "PortfolioSnapshotPortfolio",
-        "description": "Portfolio",
-        "from": {
-          "type": "PortfolioSnapshot",
-          "name": "portfolio",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "Portfolio",
-          "name": "snapshots",
-          "cardinality": "many"
-        }
-      },
-      {
         "apiName": "CapitalAllocationPortfolio",
         "description": "Portfolio",
         "from": {
@@ -12314,34 +12279,6 @@
         }
       },
       {
-        "apiName": "RiskObservationDeployment",
-        "description": "Deployment",
-        "from": {
-          "type": "RiskObservation",
-          "name": "deployment",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "StrategyDeployment",
-          "name": "riskObservations",
-          "cardinality": "many"
-        }
-      },
-      {
-        "apiName": "RiskObservationPortfolio",
-        "description": "Portfolio",
-        "from": {
-          "type": "RiskObservation",
-          "name": "portfolio",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "Portfolio",
-          "name": "riskObservations",
-          "cardinality": "many"
-        }
-      },
-      {
         "apiName": "RiskIncidentObservations",
         "description": "Observations",
         "from": {
@@ -12440,34 +12377,6 @@
         }
       },
       {
-        "apiName": "OrderAccount",
-        "description": "Account",
-        "from": {
-          "type": "Order",
-          "name": "account",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "TradingAccount",
-          "name": "orders",
-          "cardinality": "many"
-        }
-      },
-      {
-        "apiName": "OrderInstrument",
-        "description": "Instrument",
-        "from": {
-          "type": "Order",
-          "name": "instrument",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "Instrument",
-          "name": "orders",
-          "cardinality": "many"
-        }
-      },
-      {
         "apiName": "FillOrder",
         "description": "Order",
         "from": {
@@ -12478,48 +12387,6 @@
         "to": {
           "type": "Order",
           "name": "fills",
-          "cardinality": "many"
-        }
-      },
-      {
-        "apiName": "TradingPerformanceSnapshotDeployment",
-        "description": "Deployment",
-        "from": {
-          "type": "TradingPerformanceSnapshot",
-          "name": "deployment",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "StrategyDeployment",
-          "name": "performanceSnapshots",
-          "cardinality": "many"
-        }
-      },
-      {
-        "apiName": "TradingPerformanceSnapshotPortfolio",
-        "description": "Portfolio",
-        "from": {
-          "type": "TradingPerformanceSnapshot",
-          "name": "portfolio",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "Portfolio",
-          "name": "performanceSnapshots",
-          "cardinality": "many"
-        }
-      },
-      {
-        "apiName": "ExecutionHealthObservationRuntime",
-        "description": "Runtime",
-        "from": {
-          "type": "ExecutionHealthObservation",
-          "name": "runtime",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "TradingRuntime",
-          "name": "healthObservations",
           "cardinality": "many"
         }
       },
@@ -12576,34 +12443,6 @@
         "to": {
           "type": "PerformanceObservation",
           "name": "reviews",
-          "cardinality": "many"
-        }
-      },
-      {
-        "apiName": "SecurityObservationResource",
-        "description": "Resource",
-        "from": {
-          "type": "SecurityObservation",
-          "name": "resource",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "InfrastructureResource",
-          "name": "securityObservations",
-          "cardinality": "many"
-        }
-      },
-      {
-        "apiName": "SecurityObservationServiceDeployment",
-        "description": "Deployment",
-        "from": {
-          "type": "SecurityObservation",
-          "name": "serviceDeployment",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "ServiceDeployment",
-          "name": "securityObservations",
           "cardinality": "many"
         }
       },
@@ -13392,20 +13231,6 @@
         }
       },
       {
-        "apiName": "ResourceHealthObservationResource",
-        "description": "Resource",
-        "from": {
-          "type": "ResourceHealthObservation",
-          "name": "resource",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "InfrastructureResource",
-          "name": "healthObservations",
-          "cardinality": "many"
-        }
-      },
-      {
         "apiName": "InfrastructureIncidentResource",
         "description": "Resource",
         "from": {
@@ -13500,20 +13325,6 @@
         "to": {
           "type": "CredentialBinding",
           "name": "adapters",
-          "cardinality": "many"
-        }
-      },
-      {
-        "apiName": "ExecutionReceiptProvider",
-        "description": "Provider",
-        "from": {
-          "type": "ExecutionReceipt",
-          "name": "provider",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "CloudProvider",
-          "name": "receipts",
           "cardinality": "many"
         }
       },

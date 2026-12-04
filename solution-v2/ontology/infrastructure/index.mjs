@@ -1,5 +1,5 @@
 // Infrastructure & Compute: cloud accounts, regions, infrastructure, environments, compute, deployments and external jobs.
-import { count, domain, entity, externalKey, field, flag, instant, lifecycle, list, number, oneOf, ref, refs, sha256, text } from '../define.mjs';
+import { count, domain, entity, externalKey, field, flag, history, instant, lifecycle, list, number, oneOf, ref, refs, sha256, text } from '../define.mjs';
 
 export const infrastructure = domain('Infrastructure', '基础设施与算力', 'Cloud accounts, regions, infrastructure, environments, compute, deployments and external jobs', [
   entity('CloudProvider', 'Cloud Provider', 'Who provides resources: a public cloud, the Colab service, or local or dedicated compute', {
@@ -133,7 +133,7 @@ export const infrastructure = domain('Infrastructure', '基础设施与算力', 
   }),
   entity('ResourceHealthObservation', 'Resource Health Observation', 'What was seen of a resource at one instant, from one source', {
     id: 'observationId',
-    resourceRef: ref('InfrastructureResource', 'healthObservations', 'Resource'),
+    resourceRef: history('InfrastructureResource', 'Resource it is about'),
     status: field('Status', oneOf('healthy', 'degraded', 'unhealthy', 'unreachable', 'unknown'), true), observedAt: field('Observed at', instant, true),
     source: field('Source', text, true), failureReason: field('Failure reason'), freshnessTTL: field('Seconds it stays fresh', count),
   }),

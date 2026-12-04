@@ -1,5 +1,5 @@
 // Software & Capability: which tools, pipelines, services and operations can be called, and the receipts that prove a call.
-import { count, domain, entity, field, instant, list, oneOf, ref, refs, sha256, text } from '../define.mjs';
+import { count, domain, entity, field, history, instant, list, oneOf, ref, refs, sha256, text } from '../define.mjs';
 
 export const capabilities = domain('Capability', '软件与能力', 'Which tools, pipelines, services and operations can be called, and how a call is proven', [
   entity('SoftwareArtifact', 'Software Artifact', 'An immutable container, code, model, dependency or pipeline, with its digest and provenance', {
@@ -36,7 +36,7 @@ export const capabilities = domain('Capability', '软件与能力', 'Which tools
   }),
   entity('ExecutionReceipt', 'Execution Receipt', 'What an authoritative executor says happened to one operation. A request alone is never one', {
     id: 'receiptId',
-    operationId: field('Operation', text, true), externalId: field('What the executor calls it'), providerRef: ref('CloudProvider', 'receipts', 'Provider'),
+    operationId: field('Operation', text, true), externalId: field('What the executor calls it'), providerRef: history('CloudProvider', 'Provider'),
     status: field('Status', text, true), sequence: field('Order among the receipts of its operation', count),
     observedAt: field('Observed at', instant, true), payloadDigest: field('Digest of the payload', sha256),
     artifactRefs: refs('SoftwareArtifact', 'receipts', 'Artifacts it names'), verifiedSource: field('Source that was verified'),

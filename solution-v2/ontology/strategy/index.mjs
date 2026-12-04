@@ -1,5 +1,5 @@
 // Strategy: which version of a strategy passed which validation, and whether it may be promoted, deployed or retired.
-import { domain, entity, field, instant, lifecycle, oneOf, ref, refs, sha256, text } from '../define.mjs';
+import { domain, entity, field, history, instant, lifecycle, oneOf, ref, refs, sha256, text } from '../define.mjs';
 
 export const strategy = domain('Strategy', '策略', 'Which strategy version passed which validation, and whether it may be promoted, deployed or retired', [
   entity('Strategy', 'Strategy', 'A strategy: its objective, kind of method, markets and owner', {
@@ -39,7 +39,7 @@ export const strategy = domain('Strategy', '策略', 'Which strategy version pas
   }),
   entity('PerformanceObservation', 'Performance Observation', 'Actual performance, risk, volume, cost and execution quality over a window of a trial or a deployment', {
     id: 'observationId',
-    trialRef: ref('TrialDeployment', 'observations', 'Trial'), deploymentRef: ref('StrategyDeployment', 'performanceObservations', 'Deployment'),
+    trialRef: history('TrialDeployment', 'Trial it is about'), deploymentRef: history('StrategyDeployment', 'Deployment it is about'),
     windowFrom: field('From', instant, true), windowTo: field('Until', instant, true),
     returnSummary: field('Return'), riskSummary: field('Risk'), volumeSummary: field('Real volume'), costSummary: field('Costs'),
     executionQuality: field('Execution quality'), source: field('Source', text, true),

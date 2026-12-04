@@ -3,7 +3,7 @@
 export const text = { type: 'string', minLength: 1, maxLength: 4000 };
 export const key = { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$' };
 /** provider:account[:scope]:native. An external resource is known by where it lives, never by a name alone. */
-export const externalKey = { type: 'string', pattern: '^[a-z0-9][a-z0-9-]{0,39}(:[A-Za-z0-9._/-]{1,120}){2,3}$' };
+export const externalKey = { type: 'string', maxLength: 200, pattern: '^[a-z0-9][a-z0-9-]{0,39}(:[A-Za-z0-9._/-]{1,120}){2,3}$' };
 export const instant = { type: 'string', format: 'date-time' };
 export const number = { type: 'number' };
 export const count = { type: 'integer', minimum: 0 };
@@ -15,6 +15,11 @@ export const list = items => ({ type: 'array', items, uniqueItems: true });
 export const field = (description, schema = text, required = false) => ({ description, schema, required });
 /** A key: this object names one other, and the relation follows from it. `link` names the relation as the architecture does. */
 export const ref = (to, back, description, link) => ({ description, schema: key, required: false, relation: { to, back, many: false, link } });
+/**
+ * A key from a record that piles up over time, such as an observation, to the long-lived object it is about. It is
+ * queried by key and time. It is never a relation, so no relation grows without bound.
+ */
+export const history = (to, description) => ({ description, schema: key, required: false, relation: { to, history: true } });
 /** Keys: this object names several others. */
 export const refs = (to, back, description, link) => ({ description, schema: list(key), required: false, relation: { to, back, many: true, link } });
 /** A lifecycle that a Machinery process follows. */

@@ -7,7 +7,8 @@ import { document as v1 } from '../../src/ontology.mjs';
 import { NATIVE } from '../integrations/native.mjs';
 import { MACHINERY } from '../machinery/index.mjs';
 import { MARKINGS, ROLES, TYPES } from '../migrations/v1.mjs';
-import { DOMAINS, KEYS, document } from '../ontology/index.mjs';
+import { key, externalKey } from '../ontology/define.mjs';
+import { DOMAINS, KEYS, REFERENCES, document } from '../ontology/index.mjs';
 
 const model = new Ontology(document);
 const roles = JSON.parse(readFileSync(new URL('../policies/roles.json', import.meta.url), 'utf8'));
@@ -66,8 +67,8 @@ test('every relation is a key, spelled like the identity it names, and leads to 
   const outside = ['principalRef', 'secretRef', 'federatedRoleRef', 'billingScopeRef', 'permissionRef', 'costPolicyRef', 'egressPolicyRef', 'networkPolicyRef',
     'addressRef', 'schemaRef', 'reportRef', 'repositoryRef', 'runnerRef', 'approvalRef', 'allocationRef', 'ledgerRef'];
   for (const type of business) for (const name of Object.keys(type.properties))
-    if (/Refs?$/.test(name) && name !== type.primaryKey && !(outside.includes(name) && !KEYS.some(k => k.type === type.apiName && k.key === name)))
-      assert.ok(KEYS.some(k => k.type === type.apiName && k.key === name), `${type.apiName}.${name} names something, but nothing relates it`);
+    if (/Refs?$/.test(name) && name !== type.primaryKey && !(outside.includes(name) && !REFERENCES.some(k => k.type === type.apiName && k.key === name)))
+      assert.ok(REFERENCES.some(k => k.type === type.apiName && k.key === name), `${type.apiName}.${name} names something, but it is no key`);
 });
 
 test('the relations the architecture names are there, between the types it names', () => {
@@ -98,7 +99,7 @@ test('the relations the architecture names are there, between the types it names
     ['RiskAssessment', 'StrategyDeployment'], ['RiskApproval', 'StrategyDeployment'], ['StrategyDeployment', 'ServiceDeployment'], ['TradingRuntime', 'ServiceDeployment'],
     ['StrategyDeployment', 'PerformanceObservation'], ['StrategyDeployment', 'RiskObservation'], ['ServiceDeployment', 'SecurityObservation'],
     ['PerformanceObservation', 'OperationalReview'], ['RiskObservation', 'RiskIncident'], ['SecurityObservation', 'SecurityIncident'], ['OperationalReview', 'Study']];
-  const joined = (a, b) => KEYS.some(k => (k.type === a && k.to === b) || (k.type === b && k.to === a));
+  const joined = (a, b) => REFERENCES.some(k => (k.type === a && k.to === b) || (k.type === b && k.to === a));
   for (const [a, b] of path) assert.ok(joined(a, b), `${a} — ${b}`);
 });
 
@@ -117,6 +118,27 @@ test('one stable identity for each entity; an external resource is known by prov
   const defined = DOMAINS.flatMap(d => d.types.map(t => t.apiName));
   assert.equal(new Set(defined).size, defined.length, 'no entity is defined twice, in two Domains');
   for (const name of ['CredentialBinding', 'AccessGrant']) assert.deepEqual(typeOf(name).groups, ['Identity'], `${name} is shared by Security, not copied`);
+});
+
+test('a record that piles up over time names what it is about, but is never a relation, so no relation grows without bound', () => {
+  const piles = name => /Observation$|Snapshot$|^Order$|^ExecutionReceipt$/.test(name);
+  const records = business.filter(type => piles(type.apiName)).map(type => type.apiName);
+  assert.deepEqual(records.sort(), ['ExecutionHealthObservation', 'ExecutionReceipt', 'Order', 'PerformanceObservation', 'PortfolioSnapshot', 'ResourceHealthObservation',
+    'RiskObservation', 'SecurityObservation', 'TradingPerformanceSnapshot']);
+  for (const reference of REFERENCES.filter(r => records.includes(r.type) && !piles(r.to) && !r.many))
+    assert.ok(reference.history && !KEYS.includes(reference), `${reference.type}.${reference.key} would make ${reference.to} gather every record ever made`);
+  for (const link of document.linkTypes) assert.ok(!(records.includes(link.from.type) && !piles(link.to.type) && link.from.cardinality === 'one'), link.apiName);
+  assert.ok(REFERENCES.some(r => r.type === 'ResourceHealthObservation' && r.key === 'resourceRef' && r.history), 'it still says which resource it is about');
+});
+
+test('every identity can be named by a key, however long, external ones included', () => {
+  const longest = `aws:${'a'.repeat(97)}:${'b'.repeat(98)}`;
+  assert.equal(longest.length, 200);
+  for (const id of [longest, 'aliyun:1234:rg-default:i-abc']) {
+    assert.match(id, new RegExp(externalKey.pattern));
+    assert.ok(id.length <= externalKey.maxLength && id.length <= 200 && new RegExp(key.pattern).test(id), id.slice(0, 20));
+  }
+  assert.ok(`${longest}x`.length > externalKey.maxLength, 'an identity no key could hold is not an identity');
 });
 
 test('no second runtime: no generic task, workflow or request object; external runs are projections with their own ids', () => {

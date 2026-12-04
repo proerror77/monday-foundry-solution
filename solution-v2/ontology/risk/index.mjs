@@ -1,5 +1,5 @@
 // Risk: whether portfolios and strategies keep to policy, and when to intervene. Real-time protection stays native.
-import { domain, entity, field, instant, lifecycle, number, oneOf, ref, refs, sha256, text } from '../define.mjs';
+import { domain, entity, field, history, instant, lifecycle, number, oneOf, ref, refs, sha256, text } from '../define.mjs';
 
 export const risk = domain('Risk', '风险', 'Whether portfolios and strategies keep to risk policy, and when to intervene', [
   entity('RiskPolicy', 'Risk Policy', 'A versioned risk policy: what it applies to, its thresholds, who may set it, and how long it holds', {
@@ -32,7 +32,7 @@ export const risk = domain('Risk', '风险', 'Whether portfolios and strategies 
   }),
   entity('RiskObservation', 'Risk Observation', 'A risk measure the native risk engine reports: value, state, time and source', {
     id: 'observationId',
-    deploymentRef: ref('StrategyDeployment', 'riskObservations', 'Deployment'), portfolioRef: ref('Portfolio', 'riskObservations', 'Portfolio'),
+    deploymentRef: history('StrategyDeployment', 'Deployment it is about'), portfolioRef: history('Portfolio', 'Portfolio it is about'),
     measure: field('Measure', text, true), value: field('Value', number), state: field('State'),
     observedAt: field('Observed at', instant, true), source: field('Source', text, true),
   }),

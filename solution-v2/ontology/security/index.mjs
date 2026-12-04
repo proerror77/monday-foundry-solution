@@ -1,6 +1,6 @@
 // Security: access, service security, keys and incidents. People, Agents and services are Foundry IAM principals, and
 // credentials and grants belong to the Identity Domain.
-import { domain, entity, field, instant, lifecycle, oneOf, ref, refs, text } from '../define.mjs';
+import { domain, entity, field, history, instant, lifecycle, oneOf, ref, refs, text } from '../define.mjs';
 
 export const security = domain('Security', '安全', 'Access, service security, keys and the handling of incidents', [
   entity('SecurityPolicy', 'Security Policy', 'A policy on environment isolation, network egress, key rotation, access or running versions', {
@@ -11,7 +11,7 @@ export const security = domain('Security', '安全', 'Access, service security, 
   entity('SecurityObservation', 'Security Observation', 'A login, IAM or credential event, unusual egress, an image or dependency, or deployment drift, with its source and time', {
     id: 'observationId',
     kind: field('Kind', oneOf('login', 'iam', 'credential', 'egress', 'image', 'dependency', 'deployment_drift'), true),
-    resourceRef: ref('InfrastructureResource', 'securityObservations', 'Resource'), serviceDeploymentRef: ref('ServiceDeployment', 'securityObservations', 'Deployment'),
+    resourceRef: history('InfrastructureResource', 'Resource it is about'), serviceDeploymentRef: history('ServiceDeployment', 'Deployment it is about'),
     detail: field('Detail'), observedAt: field('Observed at', instant, true), source: field('Source', text, true),
   }),
   entity('SecurityIncident', 'Security Incident', 'A security event: severity, what it touches, evidence, isolation and recovery, and receipts', {

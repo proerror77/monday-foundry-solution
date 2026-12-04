@@ -1,6 +1,6 @@
 // Trading: runtimes, venues and instruments, trading results, execution health and reconciliation. Orders are filled by the
 // native engine; here they are read-only summaries or references to its ledger.
-import { domain, entity, field, instant, lifecycle, number, oneOf, ref, refs, text } from '../define.mjs';
+import { domain, entity, field, history, instant, lifecycle, number, oneOf, ref, refs, text } from '../define.mjs';
 
 export const trading = domain('Trading', '交易', 'Runtimes, trading results, execution health and reconciliation', [
   entity('TradingRuntime', 'Trading Runtime', 'A native engine: its version, where it is deployed, its endpoint, capabilities and health', {
@@ -20,7 +20,7 @@ export const trading = domain('Trading', '交易', 'Runtimes, trading results, e
   }),
   entity('Order', 'Order', 'A read-only summary of an order, or a reference to it in the native ledger', {
     id: 'orderId',
-    accountRef: ref('TradingAccount', 'orders', 'Account'), instrumentRef: ref('Instrument', 'orders', 'Instrument'),
+    accountRef: history('TradingAccount', 'Account'), instrumentRef: history('Instrument', 'Instrument'),
     externalOrderId: field('What the venue calls it', text, true), ledgerRef: field('Native ledger', text, true), summary: field('Summary'),
   }),
   entity('Fill', 'Fill', 'A read-only summary of a fill, or a reference to it in the native ledger', {
@@ -29,13 +29,13 @@ export const trading = domain('Trading', '交易', 'Runtimes, trading results, e
   }),
   entity('TradingPerformanceSnapshot', 'Trading Performance Snapshot', 'Actual return, cost, volume and slippage of a strategy or portfolio over a window, with its data time and source', {
     id: 'snapshotId',
-    deploymentRef: ref('StrategyDeployment', 'performanceSnapshots', 'Deployment'), portfolioRef: ref('Portfolio', 'performanceSnapshots', 'Portfolio'),
+    deploymentRef: history('StrategyDeployment', 'Deployment it is about'), portfolioRef: history('Portfolio', 'Portfolio it is about'),
     windowFrom: field('From', instant, true), windowTo: field('Until', instant, true), return: field('Return', number), costs: field('Costs', number),
     volume: field('Volume', number), slippage: field('Slippage', number), dataTime: field('Data time', instant, true), source: field('Source', text, true),
   }),
   entity('ExecutionHealthObservation', 'Execution Health Observation', 'Rejections, latency, market data and connection state, heartbeat and order anomalies of a runtime, and their source', {
     id: 'observationId',
-    runtimeRef: ref('TradingRuntime', 'healthObservations', 'Runtime'), rejectionRate: field('Rejection rate', number), latencyMs: field('Latency in ms', number),
+    runtimeRef: history('TradingRuntime', 'Runtime it is about'), rejectionRate: field('Rejection rate', number), latencyMs: field('Latency in ms', number),
     marketDataState: field('Market data'), connectionState: field('Connection'), heartbeatAt: field('Heartbeat at', instant), orderAnomalies: field('Order anomalies'),
     observedAt: field('Observed at', instant, true), source: field('Source', text, true),
   }),
