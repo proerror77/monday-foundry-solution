@@ -105,7 +105,7 @@ CI 用公开的 Monday 仓库核对，不跳过。
 
 ## 引擎版本
 
-`0.14.0` 这个版本号对应过两份不同的包，所以这里按源码提交和字节摘要锁定，见
+现在是 `0.16.1`（源码提交 `51b931c`）。版本号曾经对应过两份不同的包，所以这里按源码提交和字节摘要锁定，见
 [scripts/verify-vendor.mjs](scripts/verify-vendor.mjs)。升级时替换 `vendor/`，同时改 pin、`package.json` 和 lock。
 
 ## 已知限制

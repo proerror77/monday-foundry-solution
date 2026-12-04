@@ -6,10 +6,10 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 export const PINNED = Object.freeze({
-  version: '0.14.0',
-  source: 'a81c1ec7246a3317c947f416b7f3bb40d744505f',
-  file: 'mdn-foundry-engine-0.14.0.tgz',
-  sha256: 'fcc8114c464f9657553044af38234d7b086d91a9cadd40d869e15869a0733534',
+  version: '0.16.1',
+  source: '51b931c880814950912280e2d5c6b66c2a2cb702',
+  file: 'mdn-foundry-engine-0.16.1.tgz',
+  sha256: '03150e6fd81f3604888037cd04a1cd16dfd142e1eca1895fb3ed0250235d5e92',
 });
 
 export function verifyVendor(root = new URL('../vendor/mdn-foundry/', import.meta.url)) {
