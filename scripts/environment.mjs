@@ -6,6 +6,7 @@ import { homedir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { exportJWK, generateKeyPair, importJWK, SignJWT } from 'jose';
+import { sealSourceSecrets } from '@mdn-foundry/engine/packages/runtime/component-source-secrets.js';
 import { backup, restore } from './backup.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -43,9 +44,17 @@ export function environment(project = 'monday-foundry-local', port = 3310, { bac
     // Containers read these files as other users. The directory is what keeps everyone else out.
     mkdirSync(`${dir}/secrets`, { recursive: true, mode: 0o700 });
     chmodSync(dir, 0o700);
-    for (const name of ['postgres_password', 'monday_admin_password', 'monday_runtime_password']) {
+    for (const name of ['postgres_password', 'monday_admin_password', 'monday_runtime_password', 'inventory_writer_password', 'inventory_reader_password']) {
       const file = `${dir}/secrets/${name}`;
       if (!existsSync(file)) writeFileSync(file, randomBytes(32).toString('hex'), { mode: 0o444 });
+    }
+    // The engine reads a source's credentials from a sealed bundle; the key and the bundle never enter the ledger.
+    mkdirSync(`${dir}/sources`, { recursive: true, mode: 0o700 });
+    if (!existsSync(`${dir}/sources/key`)) writeFileSync(`${dir}/sources/key`, randomBytes(32), { mode: 0o444 });
+    if (!existsSync(`${dir}/sources/bundle.json`)) {
+      const password = readFileSync(`${dir}/secrets/inventory_reader_password`, 'utf8').trim();
+      const sealed = sealSourceSecrets({ 'inventory-reader': JSON.stringify({ user: 'inventory_reader', password }) }, readFileSync(`${dir}/sources/key`));
+      writeFileSync(`${dir}/sources/bundle.json`, JSON.stringify(sealed), { mode: 0o444 });
     }
     if (!existsSync(`${dir}/signing-key.json`)) {
       const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });

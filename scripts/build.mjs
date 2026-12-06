@@ -26,14 +26,19 @@ export function artifacts(definition = document) {
   };
 }
 
-/** V2 holds no handler yet: a definition, its digest, and who may see which Domain. */
+/** V2: the definition, its digest, the exact handler bytes, and who may see or feed which Domain. */
 export function artifactsV2(definition = v2) {
   verifyVendor();
   const model = new Ontology(definition);
+  const implementation = readFileSync(new URL('../solution-v2/implementation.mjs', import.meta.url));
   const json = value => JSON.stringify(value, null, 2) + '\n';
   return {
+    'implementation.mjs': implementation,
     'mondayv2.package.json': Buffer.from(json({ format: 'eigos-ontology-package-v1', ontology: model.document.id, version: model.document.version, digest: model.digest, document: model.document })),
-    'manifest.json': Buffer.from(json({ format: 'ontology-installation-v1', definition: 'mondayv2.package.json', definitionDigest: model.digest })),
+    'manifest.json': Buffer.from(json({
+      format: 'ontology-installation-v1', definition: 'mondayv2.package.json', definitionDigest: model.digest,
+      implementation: { file: 'implementation.mjs', sha256: createHash('sha256').update(implementation).digest('hex') },
+    })),
     'roles.json': readFileSync(new URL('../solution-v2/policies/roles.json', import.meta.url)),
   };
 }

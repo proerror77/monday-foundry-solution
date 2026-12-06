@@ -2,8 +2,11 @@
 // authoritative source through a Source or a Data Connection; nothing here holds data.
 export const text = { type: 'string', minLength: 1, maxLength: 4000 };
 export const key = { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$' };
-/** provider:account[:scope]:native. An external resource is known by where it lives, never by a name alone. */
-export const externalKey = { type: 'string', maxLength: 200, pattern: '^[a-z0-9][a-z0-9-]{0,39}(:[A-Za-z0-9._/-]{1,120}){2,3}$' };
+/**
+ * provider:account[:scope]:native. An external resource is known by where it lives, never by a name alone; an account is
+ * provider:account.
+ */
+export const externalKey = { type: 'string', maxLength: 200, pattern: '^[a-z0-9][a-z0-9-]{0,39}(:[A-Za-z0-9._/-]{1,120}){1,3}$' };
 export const instant = { type: 'string', format: 'date-time' };
 export const number = { type: 'number' };
 export const count = { type: 'integer', minimum: 0 };
