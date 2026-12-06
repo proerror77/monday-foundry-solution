@@ -10,6 +10,14 @@ export const VALUES = {
   zones: '[a-z]+-[a-z]+[0-9]+-[a-z](?: [a-z]+-[a-z]+[0-9]+-[a-z])*',
   billing: '[0-9A-F]{6}-[0-9A-F]{6}-[0-9A-F]{6}',
   config: '/[A-Za-z0-9._/-]{1,200}',
+  session: '[a-z0-9-]{1,40}',
+  gpu: '(?:T4|L4|G4|H100|A100)',
+  tpu: '(?:V5E1|V6E1)',
+  job: '[A-Za-z0-9._-]{1,64}',
+  digest: '[a-f0-9]{64}',
+  envspec: '[A-Za-z0-9._:/-]{1,120}',
+  relpath: '[A-Za-z0-9][A-Za-z0-9._/-]{0,180}',
+  localdir: '/[A-Za-z0-9._/-]{1,200}',
 };
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

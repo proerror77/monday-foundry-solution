@@ -1,5 +1,9 @@
-// The code Monday V2 runs inside MDN Foundry: the catalogue's source projections and the action that makes
-// every relation of one provider's discovered resources match what their keys say.
+// The code Monday V2 runs inside MDN Foundry:
+// - P2: resource catalogue projections and idempotent RelateProviderResources
+// - P3: governance-only guards, read-only inspection functions, and edit handlers (§6.5, §7.3, §8.2, §11)
+//
+// Architectural boundary: zero handler executes trades, mutates live risk limits, deploys live strategy code,
+// signs credentials, reads holdout rows, or directly pauses/resumes live trading.
 //
 // Loaded by the engine from its exact bytes, so this file imports nothing.
 
@@ -30,6 +34,14 @@ export const RELATIONS = [
   { type: 'ResourceQuota', key: 'scopeRef', link: 'ResourceQuotaScope', name: 'scope', to: 'CloudScope', many: false },
 ];
 
+const SHA256_RE = /^[a-f0-9]{64}$/;
+const ACTIVE_LEASE_STATES = new Set(['Requested', 'Authorized', 'BudgetReserved', 'Allocating', 'Allocated', 'Releasing']);
+
+const isSha256 = value => typeof value === 'string' && SHA256_RE.test(value);
+const isUnexpired = iso => typeof iso === 'string' && Number.isFinite(Date.parse(iso)) && Date.parse(iso) > Date.now();
+const actorOf = context => context?.principal?.actorOwner ?? context?.principal?.owner ?? '';
+const clean = props => Object.fromEntries(Object.entries(props).filter(([, value]) => value !== undefined));
+
 /**
  * The link changes needed so one object's relation matches its key property, linking only targets that exist.
  * Unlinks stale edges first so single-cardinality replacements never collide, and creates no duplicates.
@@ -57,6 +69,74 @@ async function allOf(graph, type) {
     if (!(cursor = page.cursor)) return items;
   }
 }
+
+async function safeRead(objects, ref) {
+  try { return await objects.read(ref); } catch { return undefined; }
+}
+
+async function safeLink(graph, edge) {
+  if (await safeRead(graph, edge.to)) await graph.link(edge);
+}
+
+async function replaceLink(graph, linkType, navName, from, to) {
+  const current = await graph.follow(from, navName);
+  let present = false;
+  for (const item of current) {
+    if (to && item.ref.type === to.type && item.ref.id === to.id) {
+      present = true;
+    } else {
+      await graph.unlink({ type: linkType, from, to: item.ref });
+    }
+  }
+  if (to && !present) await graph.link({ type: linkType, from, to });
+}
+
+async function clearLink(graph, linkType, navName, from) {
+  await replaceLink(graph, linkType, navName, from, undefined);
+}
+
+async function linkIdList(graph, linkType, from, targetType, ids) {
+  if (!Array.isArray(ids) || !ids.length) return;
+  for (const id of [...new Set(ids)]) {
+    await safeLink(graph, { type: linkType, from, to: { type: targetType, id } });
+  }
+}
+
+async function latestLogActor(objects, ref, actions, fallbackStates = []) {
+  const logs = [];
+  if (typeof objects.query === 'function') {
+    for (let cursor; ;) {
+      const page = await objects.query({ type: `${ref.type}StateLog`, where: { processId: ref.id }, limit: 100, cursor });
+      logs.push(...page.items);
+      if (!(cursor = page.cursor)) break;
+    }
+  } else {
+    logs.push(...await objects.follow(ref, 'stateLogs'));
+  }
+  const matched = logs.filter(item => {
+    const { action, newState } = item.properties ?? {};
+    return (action && actions.includes(action)) || (!action && fallbackStates.includes(newState));
+  });
+  if (!matched.length) return undefined;
+  matched.sort((a, b) => {
+    const sa = BigInt(a.properties.sequence ?? '0'), sb = BigInt(b.properties.sequence ?? '0');
+    return sa < sb ? -1 : sa > sb ? 1 : 0;
+  });
+  return matched.at(-1)?.properties?.actor;
+}
+
+function receiptVerified(receiptProps, expectedStatuses) {
+  if (!receiptProps) return false;
+  if (!isSha256(receiptProps.payloadDigest)) return false;
+  if (typeof receiptProps.externalId !== 'string' || !receiptProps.externalId.trim()) return false;
+  if (typeof receiptProps.verifiedSource !== 'string' || !receiptProps.verifiedSource.trim()) return false;
+  if (Array.isArray(expectedStatuses) && expectedStatuses.length && !expectedStatuses.includes(receiptProps.status)) return false;
+  return true;
+}
+
+// ============================================================================
+// P2 Catalogue Handlers
+// ============================================================================
 
 async function ReadResourceCatalogue() {
   throw new Error('The resource catalogue is fed through Data Connections and Pipelines; nothing pulls it directly');
@@ -95,6 +175,1153 @@ async function RelateProviderResources({ provider }, context) {
   });
 }
 
+// ============================================================================
+// P3 Read-Only Governance Guards (checked before submission and under write lock)
+// ============================================================================
+
+export const guards = {
+  async PlanApproverIsIndependent({ study, plan: planRef, approver }, context) {
+    const planObj = await context.objects.read(planRef);
+    const props = planObj.properties;
+    if (props.studyRef !== study.id || props.approvalState !== 'proposed') return false;
+    if (!approver || approver === props.proposedBy) return false;
+    const caller = actorOf(context);
+    if (caller && caller === props.proposedBy) return false;
+    const submitter = await latestLogActor(context.objects, study, ['SubmitResearchPlan'], ['AwaitingPlanApproval']);
+    if (caller && submitter && caller === submitter) return false;
+    return true;
+  },
+
+  async StudyReadyToConclude({ study }, { objects }) {
+    const evidence = await objects.follow(study, 'evidence');
+    if (!evidence.length) return false;
+    const leases = await objects.follow(study, 'computeLeases');
+    return leases.every(lease => !ACTIVE_LEASE_STATES.has(lease.properties.state));
+  },
+
+  async EvaluationKeepsReportMarkings({ report, markings }, { objects }) {
+    const reportObj = await objects.read(report);
+    const required = reportObj.properties.markings ?? [];
+    return required.every(m => markings.includes(m));
+  },
+
+  async DataPrepResolutionIsValid({ targetState, qualityReportId }, { objects }) {
+    if (targetState !== 'Accepted') return true;
+    if (!qualityReportId) return false;
+    const report = await safeRead(objects, { type: 'DataQualityReport', id: qualityReportId });
+    return Boolean(report && report.properties.result === 'pass');
+  },
+
+  async BudgetCoversComputeLease({ lease, estimatedAmount }, { objects }) {
+    if (typeof estimatedAmount !== 'number' || !Number.isFinite(estimatedAmount) || estimatedAmount < 0) return false;
+    const budgets = await objects.follow(lease, 'budget');
+    const budget = budgets[0];
+    if (!budget) return false;
+    const { limit, committed = 0, spent = 0 } = budget.properties;
+    return spent + committed + estimatedAmount <= limit;
+  },
+
+  async ExecutionReceiptIsVerified({ receipt, expectedStatuses }, { objects }) {
+    const obj = await objects.read(receipt);
+    return receiptVerified(obj.properties, expectedStatuses);
+  },
+
+  async ValidationReadyForPortfolio({ validation, targetState, conclusion }, { objects }) {
+    if (targetState !== 'EligibleForPortfolioReview') return true;
+    const valObj = await objects.read(validation);
+    const effectiveConclusion = conclusion ?? valObj.properties.conclusion;
+    if (typeof effectiveConclusion !== 'string' || !effectiveConclusion.trim()) return false;
+    const versions = await objects.follow(validation, 'version');
+    return Boolean(versions[0] && isSha256(versions[0].properties.codeDigest));
+  },
+
+  async AllocationSnapshotIsReconciled({ proposal, targetState, portfolioSnapshotId }, { objects }) {
+    if (targetState !== 'SnapshotReady') return true;
+    if (!portfolioSnapshotId) return false;
+    const propObj = await objects.read(proposal);
+    const snap = await safeRead(objects, { type: 'PortfolioSnapshot', id: portfolioSnapshotId });
+    return Boolean(snap && snap.properties.reconciled === 'yes' && snap.properties.portfolioRef === propObj.properties.portfolioRef);
+  },
+
+  async AllocationApproverIsIndependent({ proposal }, context) {
+    const caller = actorOf(context);
+    const requester = await latestLogActor(context.objects, proposal, ['RequestAllocationProposal'], ['Requested']);
+    if (caller && requester && caller === requester) return false;
+    return true;
+  },
+
+  async RiskApprovalIsIndependent({ assessment, approver, deploymentDigest, validUntil }, context) {
+    if (!approver || !isSha256(deploymentDigest) || !isUnexpired(validUntil)) return false;
+    const assessmentObj = await context.objects.read(assessment);
+    if (assessmentObj.properties.result !== 'pass' || !isUnexpired(assessmentObj.properties.validUntil)) return false;
+    const caller = actorOf(context);
+    const proposals = await context.objects.follow(assessment, 'allocationProposal');
+    if (proposals[0]) {
+      const requester = await latestLogActor(context.objects, proposals[0].ref, ['RequestAllocationProposal'], ['Requested']);
+      if (caller && requester && caller === requester) return false;
+    }
+    return true;
+  },
+
+  async DeploymentRequestIsValid({ strategyVersion, targetPortfolio, allocationProposal }, { objects }) {
+    const [ver, prop] = await Promise.all([objects.read(strategyVersion), objects.read(allocationProposal)]);
+    return isSha256(ver.properties.codeDigest)
+      && prop.properties.versionRef === strategyVersion.id
+      && prop.properties.portfolioRef === targetPortfolio.id;
+  },
+
+  async DeploymentRiskAssessmentIsValid({ deployment, riskAssessment }, { objects }) {
+    const [dep, assessment] = await Promise.all([objects.read(deployment), objects.read(riskAssessment)]);
+    const p = assessment.properties;
+    return p.result === 'pass'
+      && isUnexpired(p.validUntil)
+      && p.strategyVersionRef === dep.properties.strategyVersionRef
+      && p.allocationProposalRef === dep.properties.allocationProposalRef;
+  },
+
+  async DeploymentApproverIsIndependent({ deployment, riskApproval }, context) {
+    const [dep, approval] = await Promise.all([context.objects.read(deployment), context.objects.read(riskApproval)]);
+    const dp = dep.properties, ap = approval.properties;
+    if (!dp.riskAssessmentRef || ap.assessmentRef !== dp.riskAssessmentRef) return false;
+    if (ap.deploymentDigest !== dp.configDigest || !isUnexpired(ap.validUntil)) return false;
+    const assessment = await safeRead(context.objects, { type: 'RiskAssessment', id: dp.riskAssessmentRef });
+    if (!assessment || assessment.properties.result !== 'pass' || !isUnexpired(assessment.properties.validUntil)) return false;
+    const caller = actorOf(context);
+    let requester;
+    if (dp.lastReceiptRef) {
+      const lastReceipt = await safeRead(context.objects, { type: 'ExecutionReceipt', id: dp.lastReceiptRef });
+      if (lastReceipt?.properties?.operationId === 'governance:RequestResume') {
+        requester = lastReceipt.properties.externalId;
+      }
+    }
+    if (!requester) {
+      requester = await latestLogActor(context.objects, deployment, ['RequestDeployment', 'RequestResume'], ['Requested']);
+    }
+    if (caller && requester && caller === requester) return false;
+    return true;
+  },
+
+  async DeploymentIsAuthorizedForActivation({ deployment }, { objects }) {
+    const dep = await objects.read(deployment);
+    const dp = dep.properties;
+    if (dp.desiredState !== 'active' || !dp.riskAssessmentRef || !dp.approvalRef) return false;
+    const [assessment, approval] = await Promise.all([
+      safeRead(objects, { type: 'RiskAssessment', id: dp.riskAssessmentRef }),
+      safeRead(objects, { type: 'RiskApproval', id: dp.approvalRef }),
+    ]);
+    if (!assessment || !approval) return false;
+    return assessment.properties.result === 'pass'
+      && isUnexpired(assessment.properties.validUntil)
+      && approval.properties.assessmentRef === dp.riskAssessmentRef
+      && approval.properties.deploymentDigest === dp.configDigest
+      && isUnexpired(approval.properties.validUntil);
+  },
+
+  async DeploymentReconciliationIsValid({ targetState, receiptId }, { objects }) {
+    if (targetState === 'Unknown') return true;
+    if (!receiptId) return false;
+    const receipt = await safeRead(objects, { type: 'ExecutionReceipt', id: receiptId });
+    return Boolean(receipt && receiptVerified(receipt.properties));
+  },
+
+  async IncidentCloseHasEvidence({ incident, targetState, receiptId, review }, { objects }) {
+    if (targetState !== 'Closed') return true;
+    const obj = await objects.read(incident);
+    if (incident.type === 'RiskIncident') {
+      const effectiveReview = review ?? obj.properties.review;
+      if (typeof effectiveReview !== 'string' || !effectiveReview.trim()) return false;
+    }
+    if (receiptId) {
+      const receipt = await safeRead(objects, { type: 'ExecutionReceipt', id: receiptId });
+      if (receipt && receiptVerified(receipt.properties)) return true;
+    }
+    const existing = await objects.follow(incident, 'receipts');
+    return existing.some(r => receiptVerified(r.properties));
+  },
+};
+
+// ============================================================================
+// P3 Read-Only Inspection Functions
+// ============================================================================
+
+export const queries = {
+  async InspectDeploymentReadiness({ deployment }, { objects }) {
+    const dep = await objects.read(deployment);
+    const dp = dep.properties;
+    const [proposal, assessment, approval, receipt] = await Promise.all([
+      dp.allocationProposalRef ? safeRead(objects, { type: 'AllocationProposal', id: dp.allocationProposalRef }) : undefined,
+      dp.riskAssessmentRef ? safeRead(objects, { type: 'RiskAssessment', id: dp.riskAssessmentRef }) : undefined,
+      dp.approvalRef ? safeRead(objects, { type: 'RiskApproval', id: dp.approvalRef }) : undefined,
+      dp.lastReceiptRef ? safeRead(objects, { type: 'ExecutionReceipt', id: dp.lastReceiptRef }) : undefined,
+    ]);
+    return clean({
+      deploymentId: dp.deploymentId,
+      state: dp.state,
+      desiredState: dp.desiredState,
+      observedState: dp.observedState,
+      allocationApproved: proposal?.properties?.state === 'Approved',
+      riskPassed: Boolean(assessment && assessment.properties.result === 'pass' && isUnexpired(assessment.properties.validUntil)),
+      approvalValid: Boolean(approval && approval.properties.deploymentDigest === dp.configDigest && isUnexpired(approval.properties.validUntil)),
+      hasExternalReceipt: Boolean(receipt && receiptVerified(receipt.properties)),
+      governanceOnly: true,
+    });
+  },
+
+  async InspectStudyGovernance({ study }, { objects }) {
+    const obj = await objects.read(study);
+    const [plans, evidence, leases] = await Promise.all([
+      objects.follow(study, 'planVersions'),
+      objects.follow(study, 'evidence'),
+      objects.follow(study, 'computeLeases'),
+    ]);
+    const approvedPlans = plans.filter(p => p.properties.approvalState === 'approved').length;
+    const activeComputeLeases = leases.filter(l => ACTIVE_LEASE_STATES.has(l.properties.state)).length;
+    return {
+      studyId: obj.properties.studyId,
+      state: obj.properties.state,
+      approvedPlans,
+      evidenceCount: evidence.length,
+      activeComputeLeases,
+      readyToConclude: obj.properties.state === 'Reviewing' && evidence.length > 0 && activeComputeLeases === 0,
+    };
+  },
+};
+
+// ============================================================================
+// P3 Governance Edit Handlers
+// ============================================================================
+
+const edits = {
+  // --- Receipts & Artifacts ---
+  async RecordExecutionReceipt(input, context) {
+    const ref = { type: 'ExecutionReceipt', id: input.receiptId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        receiptId: input.receiptId, title: input.title, operationId: input.operationId, externalId: input.externalId,
+        providerRef: input.providerRef, status: input.status, sequence: input.sequence, observedAt: input.observedAt,
+        payloadDigest: input.payloadDigest, artifactRefs: input.artifactRefs, verifiedSource: input.verifiedSource,
+      }));
+      await linkIdList(graph, 'ExecutionReceiptArtifacts', ref, 'SoftwareArtifact', input.artifactRefs);
+    });
+  },
+
+  async RegisterSoftwareArtifact(input, context) {
+    const ref = { type: 'SoftwareArtifact', id: input.artifactRef };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        artifactRef: input.artifactRef, title: input.title, artifactKind: input.artifactKind,
+        version: input.version, digest: input.digest, storageRef: input.storageRef, provenance: input.provenance,
+      }));
+    });
+  },
+
+  // --- Standing Reference Registration ---
+  async RegisterBudget(input, context) {
+    const ref = { type: 'Budget', id: input.budgetId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        budgetId: input.budgetId, title: input.title, scope: input.scope, owner: input.owner, currency: input.currency,
+        period: input.period, limit: input.limit, committed: input.committed ?? 0, spent: input.spent ?? 0, policyVersion: input.policyVersion,
+      }));
+    });
+  },
+
+  async RegisterResearchEnvironmentSpec(input, context) {
+    const ref = { type: 'ResearchEnvironmentSpec', id: input.envSpecId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        envSpecId: input.envSpecId, title: input.title, version: input.version, imageDigest: input.imageDigest,
+        commit: input.commit, python: input.python, rust: input.rust, cuda: input.cuda,
+        lockfileDigest: input.lockfileDigest, resourceRequirements: input.resourceRequirements, networkAccessPolicy: input.networkAccessPolicy,
+      }));
+    });
+  },
+
+  async RegisterDataset(input, context) {
+    const ref = { type: 'Dataset', id: input.datasetId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        datasetId: input.datasetId, title: input.title, assetClass: input.assetClass, venue: input.venue,
+        granularity: input.granularity, schemaRef: input.schemaRef, maintainer: input.maintainer,
+      }));
+    });
+  },
+
+  async RegisterDatasetVersion(input, context) {
+    const ref = { type: 'DatasetVersion', id: input.snapshotId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        snapshotId: input.snapshotId, title: input.title, datasetRef: input.datasetRef, coverageFrom: input.coverageFrom,
+        coverageTo: input.coverageTo, asOf: input.asOf, version: input.version, hash: input.hash, storageRef: input.storageRef, lineage: input.lineage,
+      }));
+    });
+  },
+
+  async RegisterDataQualityReport(input, context) {
+    const ref = { type: 'DataQualityReport', id: input.reportId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        reportId: input.reportId, title: input.title, datasetVersionRef: input.datasetVersion.id,
+        completeness: input.completeness, duplicates: input.duplicates, missing: input.missing, outOfOrder: input.outOfOrder,
+        anomalies: input.anomalies, clockConsistency: input.clockConsistency, coverage: input.coverage, result: input.result, reportRef: input.reportRef,
+      }));
+      await graph.link({ type: 'DatasetVersionAssessedBy', from: ref, to: input.datasetVersion });
+    });
+  },
+
+  async RegisterStrategy(input, context) {
+    const ref = { type: 'Strategy', id: input.strategyId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        strategyId: input.strategyId, title: input.title, objective: input.objective,
+        methodCategory: input.methodCategory, markets: input.markets, owner: input.owner,
+      }));
+    });
+  },
+
+  async RegisterStrategyProposal(input, context) {
+    const ref = { type: 'StrategyProposal', id: input.proposalId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        proposalId: input.proposalId, title: input.title, studyRefs: input.studyRefs, findingRefs: input.findingRefs,
+        objective: input.objective, evidenceRefs: input.evidenceRefs, status: input.status,
+      }));
+      await linkIdList(graph, 'StrategyProposalStudies', ref, 'Study', input.studyRefs);
+      await linkIdList(graph, 'StrategyProposalFindings', ref, 'Finding', input.findingRefs);
+      await linkIdList(graph, 'StrategyProposalEvidences', ref, 'Evidence', input.evidenceRefs);
+    });
+  },
+
+  async RegisterStrategyVersion(input, context) {
+    const ref = { type: 'StrategyVersion', id: input.versionId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        versionId: input.versionId, title: input.title, strategyRef: input.strategy.id, proposalRef: input.proposalRef,
+        codeDigest: input.codeDigest, modelDigest: input.modelDigest, parameterDigest: input.parameterDigest,
+        scope: input.scope, evidenceRefs: input.evidenceRefs,
+      }));
+      await graph.link({ type: 'StrategyVersionStrategy', from: ref, to: input.strategy });
+      if (input.proposalRef) await safeLink(graph, { type: 'StrategyVersionProposal', from: ref, to: { type: 'StrategyProposal', id: input.proposalRef } });
+      await linkIdList(graph, 'StrategyVersionEvidences', ref, 'Evidence', input.evidenceRefs);
+    });
+  },
+
+  async RegisterValidationProtocol(input, context) {
+    const ref = { type: 'ValidationProtocol', id: input.protocolId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        protocolId: input.protocolId, title: input.title, version: input.version, outOfSample: input.outOfSample,
+        costs: input.costs, robustness: input.robustness, paperShadow: input.paperShadow, thresholds: input.thresholds, frozenAt: input.frozenAt,
+      }));
+    });
+  },
+
+  async RegisterPortfolio(input, context) {
+    const ref = { type: 'Portfolio', id: input.portfolioId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        portfolioId: input.portfolioId, title: input.title, kind: input.kind, benchmark: input.benchmark,
+        objective: input.objective, currency: input.currency, status: input.status ?? 'active',
+      }));
+    });
+  },
+
+  async RegisterExecutionVenue(input, context) {
+    const ref = { type: 'ExecutionVenue', id: input.venueId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        venueId: input.venueId, title: input.title, kind: input.kind, rulesVersion: input.rulesVersion, status: input.status ?? 'active',
+      }));
+    });
+  },
+
+  async RegisterTradingAccount(input, context) {
+    const ref = { type: 'TradingAccount', id: input.accountId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        accountId: input.accountId, title: input.title, venueRef: input.venueRef, environmentRef: input.environmentRef,
+        accountMode: input.accountMode, permissionRef: input.permissionRef,
+      }));
+      await safeLink(graph, { type: 'TradingAccountVenue', from: ref, to: { type: 'ExecutionVenue', id: input.venueRef } });
+      await safeLink(graph, { type: 'TradingAccountEnvironment', from: ref, to: { type: 'DeploymentEnvironment', id: input.environmentRef } });
+    });
+  },
+
+  async RegisterPortfolioSnapshot(input, context) {
+    const ref = { type: 'PortfolioSnapshot', id: input.snapshotId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        snapshotId: input.snapshotId, title: input.title, portfolioRef: input.portfolioRef,
+        revision: input.revision, takenAt: input.takenAt, hash: input.hash, reconciled: input.reconciled,
+      }));
+    });
+  },
+
+  async RegisterRiskPolicy(input, context) {
+    const ref = { type: 'RiskPolicy', id: input.policyId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        policyId: input.policyId, title: input.title, version: input.version, scope: input.scope,
+        authority: input.authority, validFrom: input.validFrom, validUntil: input.validUntil,
+      }));
+    });
+  },
+
+  async RegisterDeploymentEnvironment(input, context) {
+    const ref = { type: 'DeploymentEnvironment', id: input.environmentId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        environmentId: input.environmentId, title: input.title, kind: input.kind, isolationBoundary: input.isolationBoundary,
+        allowedResourceScopeRefs: input.allowedResourceScopeRefs, status: input.status ?? 'active',
+      }));
+      await linkIdList(graph, 'DeploymentEnvironmentAllowedResourceScopes', ref, 'CloudScope', input.allowedResourceScopeRefs);
+    });
+  },
+
+  async RegisterServiceDeployment(input, context) {
+    const ref = { type: 'ServiceDeployment', id: input.deploymentId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        deploymentId: input.deploymentId, title: input.title, environmentRef: input.environment.id,
+        desiredVersion: input.desiredVersion, observedVersion: input.observedVersion, health: input.health ?? 'unknown',
+      }));
+      await graph.link({ type: 'ServiceDeploymentDeployedToEnvironment', from: ref, to: input.environment });
+    });
+  },
+
+  async RegisterTradingRuntime(input, context) {
+    const ref = { type: 'TradingRuntime', id: input.runtimeId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        runtimeId: input.runtimeId, title: input.title, engineVersion: input.engineVersion,
+        serviceDeploymentRef: input.serviceDeploymentRef, health: input.health ?? 'unknown',
+      }));
+      await safeLink(graph, { type: 'TradingRuntimeServiceDeployment', from: ref, to: { type: 'ServiceDeployment', id: input.serviceDeploymentRef } });
+    });
+  },
+
+  async RegisterBacktestReport(input, context) {
+    const ref = { type: 'BacktestReport', id: input.reportId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        reportId: input.reportId, title: input.title, version: input.version, datasetVersionRef: input.datasetVersionRef,
+        method: input.method, returnSummary: input.returnSummary, volumeSummary: input.volumeSummary,
+        costSummary: input.costSummary, riskSummary: input.riskSummary, limitations: input.limitations, markings: input.markings,
+      }));
+      if (input.datasetVersionRef) await safeLink(graph, { type: 'BacktestReportDatasetVersion', from: ref, to: { type: 'DatasetVersion', id: input.datasetVersionRef } });
+    });
+  },
+
+  // --- §6.5 Research & Data Lifecycle Governance ---
+  async CreateStudy(input, context) {
+    const ref = { type: 'Study', id: input.studyId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        studyId: input.studyId, title: input.title, problem: input.problem, owner: input.owner,
+        objectives: input.objectives, measurement: input.measurement, constraints: input.constraints,
+        complianceLimits: input.complianceLimits, budgetRef: input.budgetRef, periodFrom: input.periodFrom,
+        periodTo: input.periodTo, stopCriteria: input.stopCriteria, datasetVersionRefs: input.datasetVersionRefs, state: 'Proposed',
+      }));
+      if (input.budgetRef) await safeLink(graph, { type: 'StudyBudget', from: ref, to: { type: 'Budget', id: input.budgetRef } });
+      await linkIdList(graph, 'StudyUsesDataset', ref, 'DatasetVersion', input.datasetVersionRefs);
+    });
+  },
+
+  async StartStudyPlanning({ study }, context) {
+    return context.edit(study, async graph => {
+      const current = await graph.read(study);
+      await graph.edit(study, current.revision, { state: 'Planning' });
+    });
+  },
+
+  async SubmitResearchPlan(input, context) {
+    const planRef = { type: 'ResearchPlanVersion', id: input.planVersionId };
+    return context.edit(planRef, async graph => {
+      const currentStudy = await graph.read(input.study);
+      await graph.create(planRef, clean({
+        planVersionId: input.planVersionId, title: input.title, studyRef: input.study.id, version: input.version,
+        proposedBy: input.proposedBy, methods: input.methods, dependencies: input.dependencies,
+        datasetVersionRefs: input.datasetVersionRefs, environmentSpecRef: input.environmentSpecRef,
+        codeDigest: input.codeDigest, capabilityRefs: input.capabilityRefs, budgetRef: input.budgetRef,
+        validationProtocol: input.validationProtocol, approvalState: 'proposed',
+      }));
+      await graph.link({ type: 'ResearchPlanVersionStudy', from: planRef, to: input.study });
+      if (input.budgetRef) await safeLink(graph, { type: 'ResearchPlanVersionBudget', from: planRef, to: { type: 'Budget', id: input.budgetRef } });
+      if (input.environmentSpecRef) await safeLink(graph, { type: 'ResearchPlanVersionEnvironmentSpec', from: planRef, to: { type: 'ResearchEnvironmentSpec', id: input.environmentSpecRef } });
+      await linkIdList(graph, 'ResearchPlanVersionDatasetVersions', planRef, 'DatasetVersion', input.datasetVersionRefs);
+      await linkIdList(graph, 'ResearchPlanVersionCapabilities', planRef, 'ResourceCapability', input.capabilityRefs);
+      await graph.edit(input.study, currentStudy.revision, { state: 'AwaitingPlanApproval' });
+    });
+  },
+
+  async ApproveResearchPlan({ study, plan: planRef, approver }, context) {
+    return context.edit(study, async graph => {
+      const [currentStudy, currentPlan] = await Promise.all([graph.read(study), graph.read(planRef)]);
+      await graph.edit(planRef, currentPlan.revision, { approvalState: 'approved', approvedBy: approver });
+      await graph.edit(study, currentStudy.revision, { state: 'Executing' });
+    });
+  },
+
+  async RecordResearchEvidence(input, context) {
+    const ref = { type: 'Evidence', id: input.evidenceId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        evidenceId: input.evidenceId, title: input.title, studyRef: input.study.id, kind: input.kind,
+        source: input.source, digest: input.digest, receiptRef: input.receiptRef, reportRef: input.reportRef,
+      }));
+      await graph.link({ type: 'EvidenceStudy', from: ref, to: input.study });
+      if (input.receiptRef) await safeLink(graph, { type: 'EvidenceReceipt', from: ref, to: { type: 'ExecutionReceipt', id: input.receiptRef } });
+      if (input.reportRef) await safeLink(graph, { type: 'EvidenceReport', from: ref, to: { type: 'BacktestReport', id: input.reportRef } });
+    });
+  },
+
+  async RecordResearchEvaluation(input, context) {
+    const ref = { type: 'ResearchEvaluation', id: input.evaluationId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        evaluationId: input.evaluationId, title: input.title, studyRef: input.study.id, reportRef: input.report.id,
+        protocolVersion: input.protocolVersion, conclusion: input.conclusion, failureReasons: input.failureReasons,
+        thresholdResults: input.thresholdResults, evidenceRefs: input.evidenceRefs, evaluatorRole: input.evaluatorRole, markings: input.markings,
+      }));
+      await graph.linkBatch([
+        { type: 'ResearchEvaluationStudy', from: ref, to: input.study },
+        { type: 'ResearchEvaluationReport', from: ref, to: input.report },
+      ]);
+      await linkIdList(graph, 'ResearchEvaluationEvidences', ref, 'Evidence', input.evidenceRefs);
+    });
+  },
+
+  async AdvanceStudyLifecycle({ study, targetState }, context) {
+    return context.edit(study, async graph => {
+      const current = await graph.read(study);
+      await graph.edit(study, current.revision, { state: targetState });
+    });
+  },
+
+  async ConcludeStudy(input, context) {
+    const decisionRef = { type: 'ResearchDecision', id: input.decisionId };
+    return context.edit(input.study, async graph => {
+      const currentStudy = await graph.read(input.study);
+      await graph.create(decisionRef, clean({
+        decisionId: input.decisionId, title: input.title, studyRef: input.study.id, decision: input.decision,
+        reason: input.reason, basisVersion: input.basisVersion, approvalRef: input.approvalRef,
+      }));
+      await graph.link({ type: 'ResearchDecisionStudy', from: decisionRef, to: input.study });
+      await graph.edit(input.study, currentStudy.revision, { state: 'Concluded' });
+    });
+  },
+
+  async RequestDataPreparation(input, context) {
+    const ref = { type: 'DataPreparationRequest', id: input.requestId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, {
+        requestId: input.requestId, title: input.title, studyRef: input.study.id, datasetRef: input.dataset.id,
+        requestedBy: input.requestedBy, state: 'Requested',
+      });
+      await graph.linkBatch([
+        { type: 'DataPreparationRequestStudy', from: ref, to: input.study },
+        { type: 'DataPreparationRequestDataset', from: ref, to: input.dataset },
+      ]);
+    });
+  },
+
+  async SubmitDataPreparation({ request }, context) {
+    return context.edit(request, async graph => {
+      const current = await graph.read(request);
+      await graph.edit(request, current.revision, { state: 'AwaitingPermission' });
+    });
+  },
+
+  async AdvanceDataPreparation({ request, targetState }, context) {
+    return context.edit(request, async graph => {
+      const current = await graph.read(request);
+      await graph.edit(request, current.revision, { state: targetState });
+    });
+  },
+
+  async ResolveDataPreparation({ request, targetState, qualityReportId }, context) {
+    return context.edit(request, async graph => {
+      const current = await graph.read(request);
+      await graph.edit(request, current.revision, clean({ state: targetState, qualityReportRef: qualityReportId }));
+      if (qualityReportId) await replaceLink(graph, 'DataPreparationRequestQualityReport', 'qualityReport', request, { type: 'DataQualityReport', id: qualityReportId });
+    });
+  },
+
+  async RecordDataExposure(input, context) {
+    const ref = { type: 'DataExposureRecord', id: input.exposureId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        exposureId: input.exposureId, title: input.title, principalRef: input.principalRef, studyRef: input.studyRef,
+        experimentRef: input.experimentRef, datasetVersionRef: input.datasetVersion.id, splitRef: input.splitRef,
+        rangeFrom: input.rangeFrom, rangeTo: input.rangeTo, purpose: input.purpose, exposedAt: input.exposedAt,
+      }));
+      await graph.link({ type: 'DataExposureRecordDatasetVersion', from: ref, to: input.datasetVersion });
+      await safeLink(graph, { type: 'DataExposureRecordStudy', from: ref, to: { type: 'Study', id: input.studyRef } });
+      if (input.experimentRef) await safeLink(graph, { type: 'DataExposureRecordExperiment', from: ref, to: { type: 'Experiment', id: input.experimentRef } });
+      if (input.splitRef) await safeLink(graph, { type: 'DataExposureRecordSplit', from: ref, to: { type: 'ValidationSplit', id: input.splitRef } });
+    });
+  },
+
+  // --- §4.6 & §8.2 Compute Governance ---
+  async RequestComputeLease(input, context) {
+    const ref = { type: 'ComputeLease', id: input.leaseId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        leaseId: input.leaseId, title: input.title, requestId: input.requestId, studyRef: input.study.id,
+        poolRef: input.poolRef, budgetRef: input.budget.id, expiresAt: input.expiresAt,
+        desiredState: 'allocated', observedState: 'requested', state: 'Requested',
+      }));
+      await graph.linkBatch([
+        { type: 'StudyHasComputeLeases', from: ref, to: input.study },
+        { type: 'ComputeLeaseChargedAgainst', from: ref, to: input.budget },
+      ]);
+    });
+  },
+
+  async AuthorizeComputeLease({ lease }, context) {
+    return context.edit(lease, async graph => {
+      const current = await graph.read(lease);
+      await graph.edit(lease, current.revision, { state: 'Authorized' });
+    });
+  },
+
+  async ReserveComputeBudget({ lease, estimatedAmount }, context) {
+    return context.edit(lease, async graph => {
+      const current = await graph.read(lease);
+      const budget = (await graph.follow(lease, 'budget'))[0];
+      if (!budget) throw new Error('ComputeLease has no linked Budget');
+      const nextCommitted = (budget.properties.committed ?? 0) + estimatedAmount;
+      await graph.edit(budget.ref, budget.revision, { committed: nextCommitted });
+      await graph.edit(lease, current.revision, { state: 'BudgetReserved' });
+    });
+  },
+
+  async StartComputeAllocation({ lease }, context) {
+    return context.edit(lease, async graph => {
+      const current = await graph.read(lease);
+      await graph.edit(lease, current.revision, { state: 'Allocating' });
+    });
+  },
+
+  async RecordComputeAllocated({ lease, receipt, externalLeaseId, allocationRef }, context) {
+    return context.edit(lease, async graph => {
+      const current = await graph.read(lease);
+      await graph.edit(lease, current.revision, clean({
+        state: 'Allocated', externalLeaseId, allocationRef: allocationRef ?? externalLeaseId, observedState: 'allocated',
+      }));
+    });
+  },
+
+  async RequestComputeRelease({ lease }, context) {
+    return context.edit(lease, async graph => {
+      const current = await graph.read(lease);
+      await graph.edit(lease, current.revision, { desiredState: 'released', state: 'Releasing' });
+    });
+  },
+
+  async RecordComputeReleased({ lease, receipt }, context) {
+    return context.edit(lease, async graph => {
+      const current = await graph.read(lease);
+      await graph.edit(lease, current.revision, { observedState: 'released', releaseReceiptRef: receipt.id, state: 'Released' });
+      await replaceLink(graph, 'ComputeLeaseReleaseReceipt', 'releaseReceipt', lease, receipt);
+    });
+  },
+
+  async FailComputeLease({ lease, observedState }, context) {
+    return context.edit(lease, async graph => {
+      const current = await graph.read(lease);
+      await graph.edit(lease, current.revision, clean({ observedState: observedState ?? 'failed', state: 'Failed' }));
+    });
+  },
+
+  async ReconcileComputeLease(input, context) {
+    return context.edit(input.lease, async graph => {
+      const current = await graph.read(input.lease);
+      if (input.usageId && input.meteredQuantity !== undefined && input.unit && input.currency) {
+        const usageRef = { type: 'UsageRecord', id: input.usageId };
+        await graph.create(usageRef, clean({
+          usageId: input.usageId, title: `Usage for ${input.lease.id}`, allocationRef: input.lease.id,
+          meteredQuantity: input.meteredQuantity, unit: input.unit, actualCost: input.actualCost,
+          currency: input.currency, sourceReceiptRef: input.sourceReceiptId,
+        }));
+        await graph.link({ type: 'UsageRecordAllocation', from: usageRef, to: input.lease });
+        if (input.sourceReceiptId) await safeLink(graph, { type: 'UsageRecordSourceReceipt', from: usageRef, to: { type: 'ExecutionReceipt', id: input.sourceReceiptId } });
+      }
+      if (typeof input.actualCost === 'number' && input.actualCost > 0) {
+        const budget = (await graph.follow(input.lease, 'budget'))[0];
+        if (budget) {
+          const spent = (budget.properties.spent ?? 0) + input.actualCost;
+          const committed = Math.max(0, (budget.properties.committed ?? 0) - input.actualCost);
+          await graph.edit(budget.ref, budget.revision, { spent, committed });
+        }
+      }
+      await graph.edit(input.lease, current.revision, { state: 'Reconciled' });
+    });
+  },
+
+  async CreateResearchEnvironment(input, context) {
+    const ref = { type: 'ResearchEnvironmentInstance', id: input.environmentInstanceId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        environmentInstanceId: input.environmentInstanceId, title: input.title, environmentSpecRef: input.environmentSpecRef,
+        computeLeaseRef: input.computeLease.id, health: 'unknown', expiresAt: input.expiresAt, state: 'Preparing',
+      }));
+      await graph.link({ type: 'ResearchEnvironmentInstanceRunsOn', from: ref, to: input.computeLease });
+    });
+  },
+
+  async VerifyResearchEnvironment({ environment, targetState, receiptId, health }, context) {
+    return context.edit(environment, async graph => {
+      const current = await graph.read(environment);
+      if (targetState === 'Ready') {
+        if (!receiptId) throw new Error('Ready environment requires a verified startup ExecutionReceipt');
+        const receipt = await graph.read({ type: 'ExecutionReceipt', id: receiptId });
+        if (!receiptVerified(receipt.properties)) throw new Error('Startup ExecutionReceipt failed verification');
+        await replaceLink(graph, 'ResearchEnvironmentInstanceStartupReceipt', 'startupReceipt', environment, receipt.ref);
+      }
+      await graph.edit(environment, current.revision, clean({
+        state: targetState,
+        startupReceiptRef: receiptId,
+        health: health ?? (targetState === 'Ready' ? 'healthy' : undefined),
+      }));
+    });
+  },
+
+  async RetireResearchEnvironment({ environment, targetState }, context) {
+    return context.edit(environment, async graph => {
+      const current = await graph.read(environment);
+      await graph.edit(environment, current.revision, { state: targetState, health: targetState === 'Failed' ? 'unhealthy' : 'unknown' });
+    });
+  },
+
+  async RecordComputeJob(input, context) {
+    const ref = { type: 'ComputeJob', id: input.jobId };
+    return context.edit(ref, async graph => {
+      const existing = await safeRead(graph, ref);
+      const props = clean({
+        jobId: input.jobId, title: input.title, kind: input.kind, experimentRef: input.experimentRef,
+        envInstanceRef: input.envInstance.id, capabilityRef: input.capabilityRef, budgetRef: input.budget.id,
+        inputDigest: input.inputDigest, externalJobId: input.externalJobId, status: input.status,
+        artifactRefs: input.artifactRefs, executionReceiptRef: input.receipt.id,
+      });
+      if (existing) {
+        await graph.edit(ref, existing.revision, props);
+      } else {
+        await graph.create(ref, props);
+        await graph.linkBatch([
+          { type: 'ComputeJobExecutesIn', from: ref, to: input.envInstance },
+          { type: 'ComputeJobChargedAgainst', from: ref, to: input.budget },
+        ]);
+      }
+      await replaceLink(graph, 'ComputeJobExecutionReceipt', 'executionReceipt', ref, input.receipt);
+      if (input.experimentRef) await safeLink(graph, { type: 'ComputeJobExperiment', from: ref, to: { type: 'Experiment', id: input.experimentRef } });
+      await linkIdList(graph, 'ComputeJobProducesArtifacts', ref, 'SoftwareArtifact', input.artifactRefs);
+    });
+  },
+
+  // --- §7.2 & §7.3 Strategy Validation, Portfolio, Risk & Governance-Only Deployment/Resume ---
+  async SubmitStrategyValidation(input, context) {
+    const ref = { type: 'StrategyValidation', id: input.validationId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        validationId: input.validationId, title: input.title, versionRef: input.version.id, protocolRef: input.protocol.id,
+        proposalRef: input.proposalRef, environment: input.environment, windowFrom: input.windowFrom, windowTo: input.windowTo, state: 'Submitted',
+      }));
+      await graph.linkBatch([
+        { type: 'StrategyValidationVersion', from: ref, to: input.version },
+        { type: 'StrategyValidationProtocol', from: ref, to: input.protocol },
+      ]);
+      if (input.proposalRef) await safeLink(graph, { type: 'StrategyValidationProposal', from: ref, to: { type: 'StrategyProposal', id: input.proposalRef } });
+    });
+  },
+
+  async AdvanceStrategyValidation({ validation, targetState, conclusion }, context) {
+    return context.edit(validation, async graph => {
+      const current = await graph.read(validation);
+      await graph.edit(validation, current.revision, clean({ state: targetState, conclusion }));
+    });
+  },
+
+  async RequestAllocationProposal(input, context) {
+    const ref = { type: 'AllocationProposal', id: input.proposalId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        proposalId: input.proposalId, title: input.title, versionRef: input.version.id, validationRef: input.validation.id,
+        portfolioRef: input.portfolio.id, amount: input.amount, currency: input.currency, riskLimits: input.riskLimits, state: 'Requested',
+      }));
+      await graph.linkBatch([
+        { type: 'AllocationProposalVersion', from: ref, to: input.version },
+        { type: 'AllocationProposalValidation', from: ref, to: input.validation },
+        { type: 'AllocationProposalPortfolio', from: ref, to: input.portfolio },
+      ]);
+    });
+  },
+
+  async AdvanceAllocationProposal({ proposal, targetState, portfolioSnapshotId }, context) {
+    return context.edit(proposal, async graph => {
+      const current = await graph.read(proposal);
+      await graph.edit(proposal, current.revision, clean({ state: targetState, portfolioSnapshotRef: portfolioSnapshotId }));
+      if (portfolioSnapshotId) await replaceLink(graph, 'AllocationProposalPortfolioSnapshot', 'portfolioSnapshot', proposal, { type: 'PortfolioSnapshot', id: portfolioSnapshotId });
+    });
+  },
+
+  async ApproveAllocationProposal({ proposal }, context) {
+    return context.edit(proposal, async graph => {
+      const current = await graph.read(proposal);
+      await graph.edit(proposal, current.revision, { state: 'Approved' });
+    });
+  },
+
+  async RejectOrExpireAllocationProposal({ proposal, targetState }, context) {
+    return context.edit(proposal, async graph => {
+      const current = await graph.read(proposal);
+      await graph.edit(proposal, current.revision, { state: targetState });
+    });
+  },
+
+  async RecordRiskAssessment(input, context) {
+    const ref = { type: 'RiskAssessment', id: input.assessmentId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        assessmentId: input.assessmentId, title: input.title, portfolioSnapshotRef: input.portfolioSnapshot.id,
+        strategyVersionRef: input.strategyVersion.id, allocationProposalRef: input.allocationProposal.id,
+        policyRef: input.policy.id, artifactDigest: input.artifactDigest, dataAsOf: input.dataAsOf,
+        result: input.result, validUntil: input.validUntil, evidenceRefs: input.evidenceRefs,
+      }));
+      await graph.linkBatch([
+        { type: 'RiskAssessmentPortfolioSnapshot', from: ref, to: input.portfolioSnapshot },
+        { type: 'RiskAssessmentStrategyVersion', from: ref, to: input.strategyVersion },
+        { type: 'RiskAssessmentAllocationProposal', from: ref, to: input.allocationProposal },
+        { type: 'RiskAssessmentPolicy', from: ref, to: input.policy },
+      ]);
+      await linkIdList(graph, 'RiskAssessmentEvidences', ref, 'Evidence', input.evidenceRefs);
+    });
+  },
+
+  async RecordRiskApproval(input, context) {
+    const ref = { type: 'RiskApproval', id: input.approvalId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, {
+        approvalId: input.approvalId, title: input.title, assessmentRef: input.assessment.id, approver: input.approver,
+        portfolioRevision: input.portfolioRevision, deploymentDigest: input.deploymentDigest, amount: input.amount, validUntil: input.validUntil,
+      });
+      await graph.link({ type: 'RiskApprovalAssessment', from: ref, to: input.assessment });
+    });
+  },
+
+  async RequestDeployment(input, context) {
+    const ref = { type: 'StrategyDeployment', id: input.deploymentId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, {
+        deploymentId: input.deploymentId, title: input.title, strategyVersionRef: input.strategyVersion.id,
+        targetPortfolioRef: input.targetPortfolio.id, tradingAccountRef: input.tradingAccount.id,
+        targetRuntimeDeploymentRef: input.targetRuntimeDeploymentRef, environmentRef: input.environmentRef,
+        allocationProposalRef: input.allocationProposal.id, desiredState: 'active', observedState: 'unknown',
+        configDigest: input.configDigest, state: 'Requested',
+      });
+      await graph.linkBatch([
+        { type: 'StrategyDeploymentStrategyVersion', from: ref, to: input.strategyVersion },
+        { type: 'StrategyDeploymentTargetPortfolio', from: ref, to: input.targetPortfolio },
+        { type: 'StrategyDeploymentTradingAccount', from: ref, to: input.tradingAccount },
+        { type: 'StrategyDeploymentAllocationProposal', from: ref, to: input.allocationProposal },
+      ]);
+      await safeLink(graph, { type: 'StrategyDeploymentTargetRuntimeDeployment', from: ref, to: { type: 'ServiceDeployment', id: input.targetRuntimeDeploymentRef } });
+      await safeLink(graph, { type: 'StrategyDeploymentEnvironment', from: ref, to: { type: 'DeploymentEnvironment', id: input.environmentRef } });
+    });
+  },
+
+  async SubmitDeploymentForRisk({ deployment }, context) {
+    return context.edit(deployment, async graph => {
+      const current = await graph.read(deployment);
+      await graph.edit(deployment, current.revision, { state: 'AwaitingPortfolioRisk' });
+    });
+  },
+
+  async SubmitDeploymentForApproval({ deployment, riskAssessment }, context) {
+    return context.edit(deployment, async graph => {
+      const current = await graph.read(deployment);
+      await graph.edit(deployment, current.revision, { riskAssessmentRef: riskAssessment.id, state: 'AwaitingApproval' });
+      await replaceLink(graph, 'StrategyDeploymentRiskAssessment', 'riskAssessment', deployment, riskAssessment);
+    });
+  },
+
+  async ApproveDeployment({ deployment, riskApproval }, context) {
+    return context.edit(deployment, async graph => {
+      const current = await graph.read(deployment);
+      await graph.edit(deployment, current.revision, { approvalRef: riskApproval.id, state: 'Authorized' });
+      await replaceLink(graph, 'StrategyDeploymentApproval', 'approval', deployment, riskApproval);
+    });
+  },
+
+  async ActivateStrategy({ deployment }, context) {
+    return context.edit(deployment, async graph => {
+      const current = await graph.read(deployment);
+      await graph.edit(deployment, current.revision, { desiredState: 'active', state: 'Activating' });
+    });
+  },
+
+  async RecordDeploymentActivated({ deployment, receipt, externalDeploymentId }, context) {
+    return context.edit(deployment, async graph => {
+      const [current, receiptObj] = await Promise.all([graph.read(deployment), graph.read(receipt)]);
+      await graph.edit(deployment, current.revision, {
+        observedState: 'active', externalDeploymentId, observedAt: receiptObj.properties.observedAt,
+        lastReceiptRef: receipt.id, state: 'Active',
+      });
+      await replaceLink(graph, 'StrategyDeploymentLastReceipt', 'lastReceipt', deployment, receipt);
+    });
+  },
+
+  async RecordDeploymentActivationFailed({ deployment, receipt }, context) {
+    return context.edit(deployment, async graph => {
+      const [current, receiptObj] = await Promise.all([graph.read(deployment), graph.read(receipt)]);
+      await graph.edit(deployment, current.revision, {
+        observedState: 'unknown', observedAt: receiptObj.properties.observedAt, lastReceiptRef: receipt.id, state: 'ActivationFailed',
+      });
+      await replaceLink(graph, 'StrategyDeploymentLastReceipt', 'lastReceipt', deployment, receipt);
+    });
+  },
+
+  async RequestSuspendDeployment({ deployment }, context) {
+    return context.edit(deployment, async graph => {
+      const current = await graph.read(deployment);
+      await graph.edit(deployment, current.revision, { desiredState: 'suspended', state: 'SuspensionRequested' });
+    });
+  },
+
+  async RecordDeploymentSuspended({ deployment, receipt }, context) {
+    return context.edit(deployment, async graph => {
+      const [current, receiptObj] = await Promise.all([graph.read(deployment), graph.read(receipt)]);
+      await graph.edit(deployment, current.revision, {
+        observedState: 'suspended', observedAt: receiptObj.properties.observedAt, lastReceiptRef: receipt.id, state: 'Suspended',
+      });
+      await replaceLink(graph, 'StrategyDeploymentLastReceipt', 'lastReceipt', deployment, receipt);
+    });
+  },
+
+  async RequestResume({ deployment }, context) {
+    return context.edit(deployment, async graph => {
+      const current = await graph.read(deployment);
+      const requester = actorOf(context);
+      const receiptId = `rcpt:resume:${deployment.id}:r${current.revision}`.slice(0, 200);
+      const receiptRef = { type: 'ExecutionReceipt', id: receiptId };
+      if (!await safeRead(graph, receiptRef)) {
+        await graph.create(receiptRef, {
+          receiptId,
+          title: `Resume governance request for ${deployment.id}`,
+          operationId: 'governance:RequestResume',
+          externalId: requester || 'unknown',
+          status: 'resume_requested',
+          observedAt: new Date().toISOString(),
+          verifiedSource: 'foundry:governance',
+        });
+      }
+      // Resuming clears prior assessment/approval so fresh risk assessment and four-eyes approval are mandatory.
+      await clearLink(graph, 'StrategyDeploymentRiskAssessment', 'riskAssessment', deployment);
+      await clearLink(graph, 'StrategyDeploymentApproval', 'approval', deployment);
+      await replaceLink(graph, 'StrategyDeploymentLastReceipt', 'lastReceipt', deployment, receiptRef);
+      await graph.edit(deployment, current.revision, {
+        desiredState: 'active', riskAssessmentRef: undefined, approvalRef: undefined,
+        lastReceiptRef: receiptId, state: 'AwaitingPortfolioRisk',
+      });
+    });
+  },
+
+  async RequestRetireDeployment({ deployment }, context) {
+    return context.edit(deployment, async graph => {
+      const current = await graph.read(deployment);
+      await graph.edit(deployment, current.revision, { desiredState: 'retired', state: 'RetirementRequested' });
+    });
+  },
+
+  async RecordDeploymentRetired({ deployment, receipt }, context) {
+    return context.edit(deployment, async graph => {
+      const [current, receiptObj] = await Promise.all([graph.read(deployment), graph.read(receipt)]);
+      await graph.edit(deployment, current.revision, {
+        observedState: 'retired', observedAt: receiptObj.properties.observedAt, lastReceiptRef: receipt.id, state: 'Retired',
+      });
+      await replaceLink(graph, 'StrategyDeploymentLastReceipt', 'lastReceipt', deployment, receipt);
+    });
+  },
+
+  async BlockOrCancelDeployment({ deployment, targetState, receiptId }, context) {
+    return context.edit(deployment, async graph => {
+      const current = await graph.read(deployment);
+      let observedAt;
+      if (targetState === 'Retired') {
+        if (!receiptId) throw new Error('Confirming cancellation to Retired requires a verified ExecutionReceipt');
+        const receipt = await graph.read({ type: 'ExecutionReceipt', id: receiptId });
+        if (!receiptVerified(receipt.properties)) throw new Error('Cancellation ExecutionReceipt failed verification');
+        observedAt = receipt.properties.observedAt;
+        await replaceLink(graph, 'StrategyDeploymentLastReceipt', 'lastReceipt', deployment, receipt.ref);
+      }
+      await graph.edit(deployment, current.revision, clean({
+        state: targetState,
+        desiredState: targetState === 'CancelRequested' || targetState === 'Retired' ? 'retired' : undefined,
+        observedState: targetState === 'Retired' ? 'retired' : undefined,
+        lastReceiptRef: targetState === 'Retired' ? receiptId : undefined,
+        observedAt,
+      }));
+    });
+  },
+
+  async StartDeploymentReconciliation({ deployment }, context) {
+    return context.edit(deployment, async graph => {
+      const current = await graph.read(deployment);
+      await graph.edit(deployment, current.revision, { state: 'Reconciling' });
+    });
+  },
+
+  async ResolveDeploymentReconciliation({ deployment, targetState, receiptId, externalDeploymentId }, context) {
+    return context.edit(deployment, async graph => {
+      const current = await graph.read(deployment);
+      const observedMap = { Active: 'active', Suspended: 'suspended', Retired: 'retired', Unknown: 'unknown' };
+      let observedAt;
+      if (receiptId) {
+        const receipt = await graph.read({ type: 'ExecutionReceipt', id: receiptId });
+        observedAt = receipt.properties.observedAt;
+        await replaceLink(graph, 'StrategyDeploymentLastReceipt', 'lastReceipt', deployment, receipt.ref);
+      }
+      await graph.edit(deployment, current.revision, clean({
+        state: targetState, observedState: observedMap[targetState],
+        lastReceiptRef: receiptId, observedAt, externalDeploymentId,
+      }));
+    });
+  },
+
+  // --- §8.2 Incident Response & Reconciliation ---
+  async OpenRiskIncident(input, context) {
+    const ref = { type: 'RiskIncident', id: input.incidentId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        incidentId: input.incidentId, title: input.title, severity: input.severity,
+        evidence: input.evidence, deploymentRef: input.deploymentRef, state: 'Detected',
+      }));
+      if (input.deploymentRef) await safeLink(graph, { type: 'RiskIncidentDeployment', from: ref, to: { type: 'StrategyDeployment', id: input.deploymentRef } });
+    });
+  },
+
+  async AdvanceRiskIncident({ incident, targetState, receiptId, review }, context) {
+    return context.edit(incident, async graph => {
+      const current = await graph.read(incident);
+      const nextReceipts = receiptId ? [...new Set([...(current.properties.receiptRefs ?? []), receiptId])] : undefined;
+      await graph.edit(incident, current.revision, clean({ state: targetState, review, receiptRefs: nextReceipts }));
+      if (receiptId) await safeLink(graph, { type: 'RiskIncidentReceipts', from: incident, to: { type: 'ExecutionReceipt', id: receiptId } });
+    });
+  },
+
+  async OpenSecurityIncident(input, context) {
+    const ref = { type: 'SecurityIncident', id: input.incidentId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, {
+        incidentId: input.incidentId, title: input.title, severity: input.severity,
+        scope: input.scope, evidence: input.evidence, state: 'Detected',
+      });
+    });
+  },
+
+  async AdvanceSecurityIncident({ incident, targetState, receiptId }, context) {
+    return context.edit(incident, async graph => {
+      const current = await graph.read(incident);
+      const nextReceipts = receiptId ? [...new Set([...(current.properties.receiptRefs ?? []), receiptId])] : undefined;
+      await graph.edit(incident, current.revision, clean({ state: targetState, receiptRefs: nextReceipts }));
+      if (receiptId) await safeLink(graph, { type: 'SecurityIncidentReceipts', from: incident, to: { type: 'ExecutionReceipt', id: receiptId } });
+    });
+  },
+
+  async OpenInfrastructureIncident(input, context) {
+    const ref = { type: 'InfrastructureIncident', id: input.incidentId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        incidentId: input.incidentId, title: input.title, resourceRef: input.resourceRef,
+        severity: input.severity, evidence: input.evidence, responseOwner: input.responseOwner, state: 'Detected',
+      }));
+      if (input.resourceRef) await safeLink(graph, { type: 'InfrastructureIncidentResource', from: ref, to: { type: 'InfrastructureResource', id: input.resourceRef } });
+    });
+  },
+
+  async AdvanceInfrastructureIncident({ incident, targetState, responseOwner, evidence }, context) {
+    return context.edit(incident, async graph => {
+      const current = await graph.read(incident);
+      await graph.edit(incident, current.revision, clean({ state: targetState, responseOwner, evidence }));
+    });
+  },
+
+  async OpenReconciliationCase(input, context) {
+    const ref = { type: 'ReconciliationCase', id: input.caseId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, {
+        caseId: input.caseId, title: input.title, accountRef: input.account.id,
+        runtimeRef: input.runtime.id, evidence: input.evidence, state: 'Opened',
+      });
+      await graph.linkBatch([
+        { type: 'ReconciliationCaseAccount', from: ref, to: input.account },
+        { type: 'ReconciliationCaseRuntime', from: ref, to: input.runtime },
+      ]);
+    });
+  },
+
+  async AdvanceReconciliationCase({ reconciliationCase, targetState, evidence }, context) {
+    return context.edit(reconciliationCase, async graph => {
+      const current = await graph.read(reconciliationCase);
+      await graph.edit(reconciliationCase, current.revision, clean({ state: targetState, evidence }));
+    });
+  },
+
+  async RecordOperationalReview(input, context) {
+    const ref = { type: 'OperationalReview', id: input.reviewId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        reviewId: input.reviewId, title: input.title, deploymentRef: input.deployment.id,
+        assessment: input.assessment, recommendations: input.recommendations, outcome: input.outcome,
+      }));
+      await graph.link({ type: 'OperationalReviewDeployment', from: ref, to: input.deployment });
+    });
+  },
+
+  // --- §11 Automated Governance / Reconciliation / Alerting Handlers ---
+  async OpenAutomatedOperationalReview({ deployment, reason, recommendations }, context) {
+    const reviewId = `auto-review:${deployment.id}`.slice(0, 200);
+    const ref = { type: 'OperationalReview', id: reviewId };
+    return context.edit(ref, async graph => {
+      const existing = await safeRead(graph, ref);
+      if (existing) return;
+      await graph.create(ref, clean({
+        reviewId, title: `Automated governance review for ${deployment.id}`, deploymentRef: deployment.id,
+        assessment: reason, recommendations: recommendations ?? 'Verify external runtime state and submit reconciliation receipt',
+        outcome: 'pending_review',
+      }));
+      await graph.link({ type: 'OperationalReviewDeployment', from: ref, to: deployment });
+    });
+  },
+
+  async OpenAutomatedRiskIncident({ deployment, severity, evidence }, context) {
+    const incidentId = `auto-risk:${deployment.id}`.slice(0, 200);
+    const ref = { type: 'RiskIncident', id: incidentId };
+    return context.edit(ref, async graph => {
+      const existing = await safeRead(graph, ref);
+      if (existing) return;
+      await graph.create(ref, {
+        incidentId, title: `Automated risk escalation for ${deployment.id}`, severity,
+        evidence, deploymentRef: deployment.id, state: 'Detected',
+      });
+      await graph.link({ type: 'RiskIncidentDeployment', from: ref, to: deployment });
+    });
+  },
+
+  async OpenAutomatedInfraIncident({ lease, severity, evidence }, context) {
+    const incidentId = `auto-infra:${lease.id}`.slice(0, 200);
+    const ref = { type: 'InfrastructureIncident', id: incidentId };
+    return context.edit(ref, async graph => {
+      const existing = await safeRead(graph, ref);
+      if (existing) return;
+      await graph.create(ref, {
+        incidentId, title: `Automated compute lease alert for ${lease.id}`, severity,
+        evidence, responseOwner: 'infrastructure-agent', state: 'Detected',
+      });
+    });
+  },
+};
+
 const catalogueProjection = {
   async assertCurrent() {},
   async apply() {
@@ -104,10 +1331,13 @@ const catalogueProjection = {
 
 export function register() {
   return {
-    handlers: new Map([
-      ['ReadResourceCatalogue', ReadResourceCatalogue],
-      ['RelateProviderResources', RelateProviderResources],
-    ]),
+    handlers: new Map(Object.entries({
+      ReadResourceCatalogue,
+      RelateProviderResources,
+      ...guards,
+      ...queries,
+      ...edits,
+    })),
     sources: new Map(CATALOGUE_TYPES.map(type => [`${type}Catalogue`, catalogueProjection])),
   };
 }

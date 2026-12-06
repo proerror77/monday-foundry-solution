@@ -3,6 +3,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { digest } from '@mdn-foundry/engine/packages/core/identity.js';
 import { Access, businessGrants, resource, setGrants } from '@mdn-foundry/engine/packages/runtime/access.js';
+import { Automation } from '@mdn-foundry/engine/packages/runtime/automation.js';
 import { loadInstallation } from '@mdn-foundry/engine/packages/runtime/installation.js';
 import { openInstallation } from '@mdn-foundry/engine/packages/runtime/open-installation.js';
 import { Organizations } from '@mdn-foundry/engine/packages/runtime/organizations.js';
@@ -19,7 +20,7 @@ const ownerOf = name => digest([issuer, tenant, name]);
 await ensureInventory();
 
 const installation = await loadInstallation(process.env.EIGOS_SOLUTION_MANIFEST);
-const { db } = openInstallation(installation);
+const { db, metadata } = openInstallation(installation);
 const { model } = installation;
 const s = db.schema;
 
@@ -89,5 +90,48 @@ if (!exists) await db.withOwner(ownerOf('operator'), () => organizations.create(
 for (const [name, role] of Object.entries(roles.principals)) if (name !== 'operator')
   await db.withOwner(ownerOf('operator'), () => organizations.setMember(operator, { organizationId: roles.organization.id, memberOwner: ownerOf(name), role: role.organizationRole }));
 
-console.log(JSON.stringify({ ontology: model.document.id, version: model.document.version, definition: model.digest, principals: Object.keys(roles.principals) }));
+// Provision declarative Automate workflows and rules idempotently when a Solution ships automate.json (V2 P3+).
+let automateCount = 0;
+if (existsSync('/app/solution/automate.json')) {
+  const specs = JSON.parse(readFileSync('/app/solution/automate.json', 'utf8'));
+  const capabilities = installation.assemble(db);
+  const automation = new Automation(db, metadata, capabilities.actions);
+  const published = await metadata.active();
+  const opAccess = await Access.load(db, { owner: ownerOf('operator'), scopes: ['ontology:read', 'ontology:write'] });
+  const existingWorkflows = new Map((await db.query(
+    `SELECT id, name, body, revision FROM ${s}.workflows WHERE owner=$1 AND ontology=$2`,
+    [ownerOf('operator'), model.document.id],
+  )).rows.map(r => [r.name, r]));
+  const existingRules = new Map((await db.query(
+    `SELECT id, name, body, revision, enabled FROM ${s}.object_rules WHERE owner=$1 AND ontology=$2`,
+    [ownerOf('operator'), model.document.id],
+  )).rows.map(r => [r.name, r]));
+  for (const spec of specs) {
+    const wfRow = existingWorkflows.get(spec.workflow.name);
+    let workflowId = wfRow?.id;
+    const wfSame = wfRow && digest({ name: wfRow.body.name, description: wfRow.body.description ?? '', steps: wfRow.body.steps })
+      === digest({ name: spec.workflow.name, description: spec.workflow.description ?? '', steps: spec.workflow.steps });
+    if (!wfSame) {
+      const saved = await db.withOwner(ownerOf('operator'), () => automation.workflow(opAccess, published, {
+        ...(wfRow ? { id: wfRow.id, revision: Number(wfRow.revision) } : { revision: 0 }),
+        ...spec.workflow,
+      }));
+      workflowId = saved.id;
+    }
+    const ruleRow = existingRules.get(spec.rule.name);
+    const desiredRule = { name: spec.rule.name, workflow: workflowId, query: spec.rule.query, enabled: spec.rule.enabled };
+    const ruleSame = ruleRow && ruleRow.enabled === desiredRule.enabled
+      && digest({ name: ruleRow.body.name, workflow: ruleRow.body.workflow, query: ruleRow.body.query, enabled: ruleRow.body.enabled })
+      === digest(desiredRule);
+    if (!ruleSame) {
+      await db.withOwner(ownerOf('operator'), () => automation.rule(opAccess, published, {
+        ...(ruleRow ? { id: ruleRow.id, revision: Number(ruleRow.revision) } : { revision: 0 }),
+        ...desiredRule,
+      }));
+    }
+    automateCount += 1;
+  }
+}
+
+console.log(JSON.stringify({ ontology: model.document.id, version: model.document.version, definition: model.digest, principals: Object.keys(roles.principals), automateRules: automateCount }));
 await db.close();

@@ -30,10 +30,18 @@ export function merged(rows) {
  * The provider, its adapter at the version found, and the contract of each operation. An operation is available only
  * when something runs it today, at the version its contract was checked against, and everything it read was understood.
  */
-export function contractRows(provider, { version, at, understood, allowed, credentialBindingRefs = [] }) {
+export function contractRows(provider, { version, at, understood, allowed, credentialBindingRefs = [], grantedPermissions, computeValidated = true }) {
   const { name, providerKind, supportedResourceKinds } = PROVIDERS[provider];
   const adapter = ADAPTERS[provider];
   const adapterId = `${provider}:${adapter.name}/${version ?? 'unknown'}`;
+  const availabilityOf = c => {
+    if (!c.executor) return 'unavailable';
+    if (c.executor === 'colab-compute') {
+      if (!computeValidated) return 'unavailable';
+      if (Array.isArray(grantedPermissions) && c.requiredPermissions.some(p => !grantedPermissions.includes(p))) return 'unavailable';
+    }
+    return version === adapter.verifiedWith && understood ? 'available' : 'unknown';
+  };
   return [
     row('CloudProvider', 'providerId', provider, { name, providerKind, supportedResourceKinds }),
     row('ProviderAdapterBinding', 'adapterId', adapterId, {
@@ -41,13 +49,16 @@ export function contractRows(provider, { version, at, understood, allowed, crede
       executionMethod: 'cli', allowedOperations: allowed.map(command => [adapter.program, ...command].join(' ')),
       credentialBindingRefs,
     }),
-    ...CAPABILITIES.filter(c => c.provider === provider).map(c => row('ResourceCapability', 'capabilityId', `${provider}:${c.operation}`, {
-      title: c.title, semanticOperation: c.operation, version: c.version, providerAdapterRef: adapterId, resourceSelector: c.resourceSelector,
-      inputSchema: JSON.stringify(c.input), outputSchema: JSON.stringify(c.output), executionMode: c.executionMode,
-      requiredPermissions: c.requiredPermissions, safetyClass: c.safetyClass, idempotency: c.idempotency, resultVerification: c.resultVerification,
-      availabilityState: !c.executor ? 'unavailable' : version === adapter.verifiedWith && understood ? 'available' : 'unknown',
-      lastProbedAt: c.executor ? at : undefined,
-    })),
+    ...CAPABILITIES.filter(c => c.provider === provider).map(c => {
+      const availabilityState = availabilityOf(c);
+      return row('ResourceCapability', 'capabilityId', `${provider}:${c.operation}`, {
+        title: c.title, semanticOperation: c.operation, version: c.version, providerAdapterRef: adapterId, resourceSelector: c.resourceSelector,
+        inputSchema: JSON.stringify(c.input), outputSchema: JSON.stringify(c.output), executionMode: c.executionMode,
+        requiredPermissions: c.requiredPermissions, safetyClass: c.safetyClass, idempotency: c.idempotency, resultVerification: c.resultVerification,
+        availabilityState,
+        lastProbedAt: c.executor && availabilityState !== 'unavailable' ? at : undefined,
+      });
+    }),
   ];
 }
 

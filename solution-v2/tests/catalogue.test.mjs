@@ -192,19 +192,27 @@ test('output that does not parse yields no fact; it never yields zero', () => {
   assert.equal(of(rows, 'ResourceQuota').length, 0);
 });
 
-test('every capability names its contract, and only a binding that allows its commands makes it callable', () => {
+test('every capability names its contract, and becomes available only when executor, CLI version and permissions validate', () => {
   const rows = [...gcpRows({ at: AT, ...gcp }), ...colabRows({ at: AT, ...colab })];
   const capabilities = of(rows, 'ResourceCapability').map(row => row.properties);
   assert.deepEqual(capabilities.map(c => c.semanticOperation).sort(), CAPABILITIES.map(c => c.operation).sort());
   for (const c of capabilities) {
     for (const field of ['inputSchema', 'outputSchema', 'idempotency', 'resultVerification', 'resourceSelector']) assert.ok(c[field], `${c.capabilityId} has ${field}`);
-    // Only discovery runs today. Every other operation is a contract until something runs it, read only or not.
-    const expected = c.semanticOperation.startsWith('Discover') ? 'available' : 'unavailable';
-    assert.equal(c.availabilityState, expected, `${c.capabilityId} is ${expected}`);
+    // Discovery + the 7 P3 Colab sandbox-compute operations have wired executors and verified CLI version + scopes.
+    assert.equal(c.availabilityState, 'available', `${c.capabilityId} is available when verified`);
+  }
+  // Missing required `colaboratory` scope keeps the 7 Colab compute ops unavailable while discovery remains gated.
+  const withoutColabScope = colabRows({
+    at: AT,
+    ...colab,
+    whoami: WHOAMI.replace('  - https://www.googleapis.com/auth/colaboratory\n', ''),
+  });
+  for (const op of ['AllocateCompute', 'PrepareResearchEnvironment', 'SubmitComputeJob', 'ReadComputeJobStatus', 'CollectArtifacts', 'CancelComputeJob', 'ReleaseCompute']) {
+    assert.equal(find(withoutColabScope, 'ResourceCapability', `colab:${op}`).availabilityState, 'unavailable', `colab:${op} unavailable without colaboratory scope`);
   }
   const adapters = of(rows, 'ProviderAdapterBinding').map(row => row.properties);
   assert.deepEqual(adapters.map(a => a.adapterId).sort(), ['colab:colab-cli/0.8.0', 'gcp:gcloud/550.0.0']);
-  // Discovery reads: no command that allocates, runs, changes or deletes anything is on either list.
+  // Discovery reads: no command that allocates, runs, changes or deletes anything is on either discovery list.
   const changes = /^colab( --\S+)* (new|run|stop|exec|ssh|install|upload|rm|edit|auth|drivemount|restart-kernel|update|pay)\b|\b(create|delete|update|add|remove|set-iam-policy|start|stop|reset)\b/;
   assert.ok(adapters.every(a => a.executionMethod === 'cli' && a.allowedOperations.length && a.allowedOperations.every(op => !changes.test(op))));
 });

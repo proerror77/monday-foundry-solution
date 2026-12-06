@@ -195,12 +195,12 @@ test('full P2 discovery sync populates Foundry via postgres_readonly, enforces r
     assert.ok(!runsJson.includes(forbidden), `discovery_runs must not contain ${forbidden}`);
   }
 
-  // Verify capability availability states: only the two Discover* operations are available; 7 Colab lifecycle ops are unavailable.
+  // Verify capability availability states: discovery + 7 P3 Colab compute ops are available when CLI version & scopes match.
   const caps = new Map(allObjects.ResourceCapability.map(o => [o.ref.id, o.properties.availabilityState]));
   assert.equal(caps.get('gcp:DiscoverCloudResources'), 'available');
   assert.equal(caps.get('colab:DiscoverComputeCapabilities'), 'available');
   for (const op of ['AllocateCompute', 'PrepareResearchEnvironment', 'SubmitComputeJob', 'ReadComputeJobStatus', 'CollectArtifacts', 'CancelComputeJob', 'ReleaseCompute']) {
-    assert.equal(caps.get(`colab:${op}`), 'unavailable', `colab:${op} remains unavailable until P3`);
+    assert.equal(caps.get(`colab:${op}`), 'available', `colab:${op} is available when P3 executor, version 0.8.0 and scopes validate`);
   }
 
   // Verify relations created by RelateProviderResources.

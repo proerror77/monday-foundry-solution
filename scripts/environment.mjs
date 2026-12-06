@@ -135,9 +135,9 @@ export function client(base, token, organization = 'monday') {
   };
   return {
     apply: (action, input, requestId = randomUUID()) => post('/ontology/actions', { action, input, requestId, organization }),
-    query: query => post('/ontology/query', { query, organization }),
+    query: (query, org = organization) => post('/ontology/query', org ? { query, organization: org } : { query }),
     call: (fn, input) => post('/ontology/functions', { function: fn, input }),
-    service: (name, input = {}) => post(`/ontology/services/${name}`, { ...input, _organization: organization }),
+    service: (name, input = {}, org = organization) => post(`/ontology/services/${name}`, org ? { ...input, _organization: org } : input),
     async object(type, id) { return (await this.query({ type, where: { id } })).items[0]; },
     async linked(object, link, as) {
       const items = [];

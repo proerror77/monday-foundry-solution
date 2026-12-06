@@ -6,6 +6,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
 import { document } from '../src/ontology.mjs';
+import { AUTOMATE_RULES } from '../solution-v2/automate/rules.mjs';
 import { document as v2 } from '../solution-v2/ontology/index.mjs';
 import { verifyVendor } from './verify-vendor.mjs';
 
@@ -40,6 +41,7 @@ export function artifactsV2(definition = v2) {
       implementation: { file: 'implementation.mjs', sha256: createHash('sha256').update(implementation).digest('hex') },
     })),
     'roles.json': readFileSync(new URL('../solution-v2/policies/roles.json', import.meta.url)),
+    'automate.json': Buffer.from(json(AUTOMATE_RULES)),
   };
 }
 
