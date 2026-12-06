@@ -2,6 +2,7 @@
 // Machinery process follows a lifecycle of a business object.
 import { addProcessLogs } from '@mdn-foundry/engine/packages/ontology/process-definition.js';
 import { MACHINERY } from '../machinery/index.mjs';
+import { CATALOGUE } from '../resources/catalogue.mjs';
 import { capabilities } from './capabilities/index.mjs';
 import { cost } from './cost/index.mjs';
 import { data } from './data/index.mjs';
@@ -37,10 +38,32 @@ const linkTypes = KEYS.map(({ link, type, name, many, to, back, description }) =
   apiName: link, description, from: { type, name, cardinality: many ? 'many' : 'one' }, to: { type: to, name: back, cardinality: 'many' },
 }));
 
+/** The relations the resource catalogue holds: every key of a type it feeds. The relate step ships with exactly these. */
+export const CATALOGUE_RELATIONS = KEYS.filter(k => Object.hasOwn(CATALOGUE, k.type)).map(({ type, key, link, name, to, many }) => ({ type, key, link, name, to, many }));
+
+// The resource catalogue is discovery's own store. A Data Connection reads it into one data source per type, keyed by
+// the catalogue key; each property is the one discovery wrote. Relations are made afterwards, from the keys.
+const typeOf = name => objectTypes.find(type => type.apiName === name);
+const dataSources = Object.keys(CATALOGUE).map(name => ({
+  apiName: `${name}Catalogue`, objectType: name, function: 'ReadResourceCatalogue',
+  properties: Object.fromEntries(Object.keys(typeOf(name).properties).map(p => [p, p === typeOf(name).primaryKey ? 'key' : `properties.${p}`])),
+}));
+const empty = { type: 'object', additionalProperties: false, properties: {} };
+const reference = { type: 'object', required: ['type', 'id'], additionalProperties: false, properties: { type: { type: 'string' }, id: { type: 'string', minLength: 1 } } };
+const relate = 'Make every relation of what was discovered at one provider what its keys say';
+const functionTypes = [
+  { apiName: 'ReadResourceCatalogue', description: 'Where the resource catalogue comes from: Data Connections read its store; nothing pulls it', parameters: empty, returns: { type: 'object' } },
+  { apiName: 'RelateProviderResources', description: relate, parameters: { ...empty, required: ['provider'], properties: { provider: reference } }, returns: reference, edits: true },
+];
+const actionTypes = [{
+  apiName: 'RelateProviderResources', description: relate, parameters: { ...empty, required: ['provider'], properties: { provider: reference } },
+  objectParameters: { provider: 'CloudProvider' }, submissionCriteria: [], function: 'RelateProviderResources',
+}];
+
 export const document = {
   id: 'MondayV2', version: '2.0.0',
   typeGroups: DOMAINS.map(d => ({ apiName: d.apiName, displayName: d.displayName, description: d.description, objectTypes: d.types.map(t => t.apiName) })),
-  objectTypes, linkTypes, interfaceTypes: [], functionTypes: [], actionTypes: [], dataSources: [],
+  objectTypes, linkTypes, interfaceTypes: [], functionTypes, actionTypes, dataSources,
 };
 
 // Machinery: each process is a log of committed changes to a lifecycle, kept by the engine, in the Domain of its object.

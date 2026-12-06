@@ -2,17 +2,21 @@
 // role least privilege, and set who may do what. Safe to run again.
 import { existsSync, readFileSync } from 'node:fs';
 import { digest } from '@mdn-foundry/engine/packages/core/identity.js';
-import { Access, businessGrants, setGrants } from '@mdn-foundry/engine/packages/runtime/access.js';
+import { Access, businessGrants, resource, setGrants } from '@mdn-foundry/engine/packages/runtime/access.js';
 import { loadInstallation } from '@mdn-foundry/engine/packages/runtime/installation.js';
 import { openInstallation } from '@mdn-foundry/engine/packages/runtime/open-installation.js';
 import { Organizations } from '@mdn-foundry/engine/packages/runtime/organizations.js';
 import { objectPolicySchema } from '@mdn-foundry/engine/packages/runtime/security.js';
 import { manageInstallation } from '@mdn-foundry/engine/scripts/manage-installation.js';
+import { ensureInventory } from './inventory.mjs';
 
 const { OAUTH_ISSUER: issuer, MONDAY_TENANT: tenant } = process.env;
 // A Solution may bring its own policies; V2 does.
 const roles = JSON.parse(readFileSync(existsSync('/app/solution/roles.json') ? '/app/solution/roles.json' : '/app/access/roles.json', 'utf8'));
 const ownerOf = name => digest([issuer, tenant, name]);
+
+// Provision or upgrade the discovery inventory store and roles idempotently before serving.
+await ensureInventory();
 
 const installation = await loadInstallation(process.env.EIGOS_SOLUTION_MANIFEST);
 const { db } = openInstallation(installation);
@@ -59,13 +63,17 @@ const known = new Set([...groups.values()].flat());
 for (const [name, role] of Object.entries(roles.principals)) {
   const allowed = role.actions === 'all' ? new Set(model.actions.keys()) : new Set(role.actions);
   for (const action of allowed) if (!model.actions.has(action)) throw new Error(`${name} names an unknown action: ${action}`);
-  for (const group of role.reads ?? []) if (!known.has(group)) throw new Error(`${name} names an unknown Domain: ${group}`);
+  for (const group of [...role.reads ?? [], ...role.submits ?? []]) if (!known.has(group)) throw new Error(`${name} names an unknown Domain: ${group}`);
   const last = grant => grant.resource.split('/').at(-1);
   const reads = type => !role.reads || groups.get(type)?.some(group => role.reads.includes(group));
-  await setGrants(db, ownerOf(name), businessGrants(model).filter(grant =>
+  await setGrants(db, ownerOf(name), [...businessGrants(model).filter(grant =>
     grant.permission === 'view_objects' ? reads(last(grant))
       : grant.permission === 'apply_action' ? allowed.has(last(grant))
-      : grant.permission === 'execute_function' ? !edits.has(last(grant)) || allowed.has(last(grant)) : true));
+      : grant.permission === 'execute_function' ? !edits.has(last(grant)) || allowed.has(last(grant)) : true),
+    // A principal that submits to Domains may feed their data sources, and nothing else.
+    ...[...model.sources.values()].filter(source => (role.submits ?? []).some(group => groups.get(source.objectType)?.includes(group)))
+      .map(source => ({ resource: resource(model.document.id, 'datasource', source.apiName), permission: 'ingest_source' })),
+  ]);
   // A modeler explores the workbench and drafts definitions. Activating one needs a second identity,
   // and a role started from this image accepts only the definition it was built with.
   if (role.modeler) await manageInstallation(installation, ['grant-modeler', ownerOf(name)]);

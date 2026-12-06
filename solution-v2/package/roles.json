@@ -5,6 +5,7 @@
       "purpose": "The fund manager: every Domain, budgets and policy, review of major decisions.",
       "organizationRole": "admin", "modeler": true,
       "reads": ["Research", "Strategy", "Portfolio", "Risk", "Trading", "Security", "Data", "Infrastructure", "Capability", "Identity", "Cost"],
+      "submits": ["Infrastructure", "Capability", "Identity", "Cost"],
       "markings": ["FOLD_VALIDATION", "SEALED_HOLDOUT"], "actions": "all"
     },
     "research-agent": {
@@ -21,7 +22,9 @@
     },
     "infrastructure-agent": {
       "purpose": "Keeps the resource catalogue, bindings and budgets; asks for and releases compute. Never an account it was not given, never production.",
-      "organizationRole": "viewer", "reads": ["Infrastructure", "Capability", "Identity", "Cost"], "markings": [], "actions": []
+      "organizationRole": "editor", "reads": ["Infrastructure", "Capability", "Identity", "Cost"],
+      "submits": ["Infrastructure", "Capability", "Identity", "Cost"],
+      "markings": [], "actions": ["RelateProviderResources"]
     },
     "strategy-operations-agent": {
       "purpose": "Proposals, validation, Paper and Shadow, deployment requests and state confirmation. Never past portfolio risk or native trading permission.",

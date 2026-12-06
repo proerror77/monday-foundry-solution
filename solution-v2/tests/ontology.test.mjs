@@ -9,6 +9,7 @@ import { MACHINERY } from '../machinery/index.mjs';
 import { MARKINGS, ROLES, TYPES } from '../migrations/v1.mjs';
 import { key, externalKey } from '../ontology/define.mjs';
 import { DOMAINS, KEYS, REFERENCES, document } from '../ontology/index.mjs';
+import { CATALOGUE } from '../resources/catalogue.mjs';
 
 const model = new Ontology(document);
 const roles = JSON.parse(readFileSync(new URL('../policies/roles.json', import.meta.url), 'utf8'));
@@ -49,8 +50,16 @@ test('the Domains are the architecture\'s, in its order, and each object type li
   }
 });
 
-test('it holds no data and does nothing yet: no source, no reading, no action, no function', () => {
-  assert.deepEqual([document.dataSources, document.actionTypes, document.functionTypes], [[], [], []]);
+test('it holds no data itself and exposes only P2 read-only catalogue ingestion and relation linking', () => {
+  const catalogueTypes = Object.keys(CATALOGUE);
+  assert.deepEqual(document.dataSources.map(s => s.apiName), catalogueTypes.map(t => `${t}Catalogue`));
+  assert.deepEqual(document.dataSources.map(s => s.objectType), catalogueTypes);
+  for (const source of document.dataSources) assert.equal(source.function, 'ReadResourceCatalogue', source.apiName);
+  assert.deepEqual(document.functionTypes.map(f => f.apiName), ['ReadResourceCatalogue', 'RelateProviderResources']);
+  assert.equal(document.functionTypes.find(f => f.apiName === 'ReadResourceCatalogue').edits, undefined);
+  assert.equal(document.functionTypes.find(f => f.apiName === 'RelateProviderResources').edits, true);
+  assert.deepEqual(document.actionTypes.map(a => a.apiName), ['RelateProviderResources']);
+  assert.equal(document.actionTypes[0].function, 'RelateProviderResources');
   for (const type of business) for (const [name, { schema }] of Object.entries(type.properties))
     assert.ok(!['eigos-timeseries-ref', 'eigos-timeseries'].includes(schema.format), `${type.apiName}.${name}`);
 });
@@ -196,12 +205,26 @@ test('migration: every V1 type, marking and role has a place in V2, and nobody g
   }
 });
 
-test('Agents see their Domains only; marked outcomes only where they are evaluated', () => {
+test('Agents see their Domains only; marked outcomes only where they are evaluated; catalogue submits are least-privilege', () => {
   const domains = Object.keys(ARCHITECTURE);
-  for (const [name, role] of Object.entries(roles.principals)) for (const domain of role.reads) assert.ok(domains.includes(domain), `${name}: ${domain}`);
+  const catalogueDomains = ['Infrastructure', 'Capability', 'Identity', 'Cost'];
+  for (const [name, role] of Object.entries(roles.principals)) {
+    for (const domain of role.reads) assert.ok(domains.includes(domain), `${name}: ${domain}`);
+    for (const domain of role.submits ?? []) {
+      assert.ok(domains.includes(domain), `${name} submits ${domain}`);
+      assert.ok(role.reads.includes(domain), `${name} only submits to Domains it may read: ${domain}`);
+    }
+  }
   assert.deepEqual(roles.principals.operator.reads, domains);
+  assert.deepEqual(roles.principals.operator.submits, catalogueDomains);
+  assert.deepEqual(roles.principals['infrastructure-agent'].submits, catalogueDomains);
+  assert.deepEqual(roles.principals['infrastructure-agent'].actions, ['RelateProviderResources']);
+  assert.equal(roles.principals['infrastructure-agent'].modeler, undefined, 'infrastructure-agent cannot edit definitions');
   for (const [name, role] of Object.entries(roles.principals)) if (name !== 'operator') {
-    assert.deepEqual(role.actions, [], `${name} has no action yet`);
+    if (name !== 'infrastructure-agent') {
+      assert.deepEqual(role.actions, [], `${name} has no action`);
+      assert.deepEqual(role.submits ?? [], [], `${name} submits to no Domain`);
+    }
     assert.ok(role.markings.length === 0 || name === 'independent-evaluator', `${name} sees no marked outcome`);
   }
   assert.ok(!roles.principals['research-agent'].reads.includes('Portfolio') && !roles.principals['research-agent'].reads.includes('Trading'), 'research does not see accounts or positions');

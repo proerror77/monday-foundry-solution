@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV2",
   "version": "2.0.0",
-  "digest": "5f702b32b8026df21bbd0bd3595881afbdef5e8bbfc4e21752aceea1734dbbe4",
+  "digest": "38fe70804f455b77e7e482c5927274ea94d3cbad157d69ba6efc59bc85fcfd3f",
   "document": {
     "id": "MondayV2",
     "version": "2.0.0",
@@ -5399,7 +5399,7 @@
             "schema": {
               "type": "string",
               "maxLength": 200,
-              "pattern": "^[a-z0-9][a-z0-9-]{0,39}(:[A-Za-z0-9._/-]{1,120}){2,3}$"
+              "pattern": "^[a-z0-9][a-z0-9-]{0,39}(:[A-Za-z0-9._/-]{1,120}){1,3}$"
             },
             "required": true
           },
@@ -5487,7 +5487,7 @@
             "schema": {
               "type": "string",
               "maxLength": 200,
-              "pattern": "^[a-z0-9][a-z0-9-]{0,39}(:[A-Za-z0-9._/-]{1,120}){2,3}$"
+              "pattern": "^[a-z0-9][a-z0-9-]{0,39}(:[A-Za-z0-9._/-]{1,120}){1,3}$"
             },
             "required": true
           },
@@ -5730,7 +5730,7 @@
             "schema": {
               "type": "string",
               "maxLength": 200,
-              "pattern": "^[a-z0-9][a-z0-9-]{0,39}(:[A-Za-z0-9._/-]{1,120}){2,3}$"
+              "pattern": "^[a-z0-9][a-z0-9-]{0,39}(:[A-Za-z0-9._/-]{1,120}){1,3}$"
             },
             "required": true
           },
@@ -5992,7 +5992,7 @@
             "schema": {
               "type": "string",
               "maxLength": 200,
-              "pattern": "^[a-z0-9][a-z0-9-]{0,39}(:[A-Za-z0-9._/-]{1,120}){2,3}$"
+              "pattern": "^[a-z0-9][a-z0-9-]{0,39}(:[A-Za-z0-9._/-]{1,120}){1,3}$"
             },
             "required": true
           },
@@ -6423,7 +6423,7 @@
             "schema": {
               "type": "string",
               "maxLength": 200,
-              "pattern": "^[a-z0-9][a-z0-9-]{0,39}(:[A-Za-z0-9._/-]{1,120}){2,3}$"
+              "pattern": "^[a-z0-9][a-z0-9-]{0,39}(:[A-Za-z0-9._/-]{1,120}){1,3}$"
             },
             "required": true
           },
@@ -6511,7 +6511,7 @@
             "schema": {
               "type": "string",
               "maxLength": 200,
-              "pattern": "^[a-z0-9][a-z0-9-]{0,39}(:[A-Za-z0-9._/-]{1,120}){2,3}$"
+              "pattern": "^[a-z0-9][a-z0-9-]{0,39}(:[A-Za-z0-9._/-]{1,120}){1,3}$"
             },
             "required": true
           },
@@ -6608,7 +6608,7 @@
             "schema": {
               "type": "string",
               "maxLength": 200,
-              "pattern": "^[a-z0-9][a-z0-9-]{0,39}(:[A-Za-z0-9._/-]{1,120}){2,3}$"
+              "pattern": "^[a-z0-9][a-z0-9-]{0,39}(:[A-Za-z0-9._/-]{1,120}){1,3}$"
             },
             "required": true
           },
@@ -13497,8 +13497,303 @@
         }
       }
     ],
-    "functionTypes": [],
-    "actionTypes": [],
-    "dataSources": []
+    "functionTypes": [
+      {
+        "apiName": "ReadResourceCatalogue",
+        "description": "Where the resource catalogue comes from: Data Connections read its store; nothing pulls it",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {}
+        },
+        "returns": {
+          "type": "object"
+        }
+      },
+      {
+        "apiName": "RelateProviderResources",
+        "description": "Make every relation of what was discovered at one provider what its keys say",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "provider": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          },
+          "required": [
+            "provider"
+          ]
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "edits": true
+      }
+    ],
+    "actionTypes": [
+      {
+        "apiName": "RelateProviderResources",
+        "description": "Make every relation of what was discovered at one provider what its keys say",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "provider": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          },
+          "required": [
+            "provider"
+          ]
+        },
+        "objectParameters": {
+          "provider": "CloudProvider"
+        },
+        "submissionCriteria": [],
+        "function": "RelateProviderResources"
+      }
+    ],
+    "dataSources": [
+      {
+        "apiName": "CloudProviderCatalogue",
+        "objectType": "CloudProvider",
+        "function": "ReadResourceCatalogue",
+        "properties": {
+          "providerId": "key",
+          "name": "properties.name",
+          "providerKind": "properties.providerKind",
+          "supportedResourceKinds": "properties.supportedResourceKinds"
+        }
+      },
+      {
+        "apiName": "CloudAccountCatalogue",
+        "objectType": "CloudAccount",
+        "function": "ReadResourceCatalogue",
+        "properties": {
+          "accountRef": "key",
+          "title": "properties.title",
+          "providerRef": "properties.providerRef",
+          "nativeAccountId": "properties.nativeAccountId",
+          "billingScopeRef": "properties.billingScopeRef",
+          "ownerRole": "properties.ownerRole",
+          "status": "properties.status",
+          "lastVerifiedAt": "properties.lastVerifiedAt"
+        }
+      },
+      {
+        "apiName": "CloudScopeCatalogue",
+        "objectType": "CloudScope",
+        "function": "ReadResourceCatalogue",
+        "properties": {
+          "scopeId": "key",
+          "title": "properties.title",
+          "nativeScopeId": "properties.nativeScopeId",
+          "kind": "properties.kind",
+          "accountRef": "properties.accountRef",
+          "parentScopeRef": "properties.parentScopeRef",
+          "lifecycleStatus": "properties.lifecycleStatus"
+        }
+      },
+      {
+        "apiName": "CloudRegionCatalogue",
+        "objectType": "CloudRegion",
+        "function": "ReadResourceCatalogue",
+        "properties": {
+          "regionId": "key",
+          "title": "properties.title",
+          "providerRef": "properties.providerRef",
+          "regionCode": "properties.regionCode",
+          "availabilityZone": "properties.availabilityZone",
+          "serviceAvailability": "properties.serviceAvailability",
+          "lastObservedAt": "properties.lastObservedAt"
+        }
+      },
+      {
+        "apiName": "InfrastructureResourceCatalogue",
+        "objectType": "InfrastructureResource",
+        "function": "ReadResourceCatalogue",
+        "properties": {
+          "resourceId": "key",
+          "title": "properties.title",
+          "nativeResourceId": "properties.nativeResourceId",
+          "kind": "properties.kind",
+          "providerRef": "properties.providerRef",
+          "scopeRef": "properties.scopeRef",
+          "regionRef": "properties.regionRef",
+          "capabilityRefs": "properties.capabilityRefs",
+          "desiredState": "properties.desiredState",
+          "observedState": "properties.observedState",
+          "observedAt": "properties.observedAt",
+          "tags": "properties.tags"
+        }
+      },
+      {
+        "apiName": "ComputePoolCatalogue",
+        "objectType": "ComputePool",
+        "function": "ReadResourceCatalogue",
+        "properties": {
+          "poolRef": "key",
+          "title": "properties.title",
+          "schedulerType": "properties.schedulerType",
+          "scopeRef": "properties.scopeRef",
+          "cpuModel": "properties.cpuModel",
+          "cpuCount": "properties.cpuCount",
+          "gpuModel": "properties.gpuModel",
+          "gpuCount": "properties.gpuCount",
+          "gpuMemoryGiB": "properties.gpuMemoryGiB",
+          "capacity": "properties.capacity",
+          "quota": "properties.quota",
+          "availability": "properties.availability",
+          "priceSource": "properties.priceSource",
+          "capabilityRefs": "properties.capabilityRefs"
+        }
+      },
+      {
+        "apiName": "ComputeInstanceCatalogue",
+        "objectType": "ComputeInstance",
+        "function": "ReadResourceCatalogue",
+        "properties": {
+          "instanceRef": "key",
+          "title": "properties.title",
+          "nativeId": "properties.nativeId",
+          "poolRef": "properties.poolRef",
+          "hardware": "properties.hardware",
+          "runtimeStatus": "properties.runtimeStatus",
+          "health": "properties.health",
+          "lastObservedAt": "properties.lastObservedAt"
+        }
+      },
+      {
+        "apiName": "StorageResourceCatalogue",
+        "objectType": "StorageResource",
+        "function": "ReadResourceCatalogue",
+        "properties": {
+          "storageId": "key",
+          "title": "properties.title",
+          "nativeId": "properties.nativeId",
+          "kind": "properties.kind",
+          "scopeRef": "properties.scopeRef",
+          "regionRef": "properties.regionRef",
+          "dataClassification": "properties.dataClassification",
+          "accessBindingRef": "properties.accessBindingRef"
+        }
+      },
+      {
+        "apiName": "ResourceQuotaCatalogue",
+        "objectType": "ResourceQuota",
+        "function": "ReadResourceCatalogue",
+        "properties": {
+          "quotaId": "key",
+          "title": "properties.title",
+          "scopeRef": "properties.scopeRef",
+          "resourceKind": "properties.resourceKind",
+          "limit": "properties.limit",
+          "unit": "properties.unit",
+          "used": "properties.used",
+          "reserved": "properties.reserved",
+          "observedAt": "properties.observedAt",
+          "expiresAt": "properties.expiresAt"
+        }
+      },
+      {
+        "apiName": "CredentialBindingCatalogue",
+        "objectType": "CredentialBinding",
+        "function": "ReadResourceCatalogue",
+        "properties": {
+          "bindingId": "key",
+          "title": "properties.title",
+          "principalRef": "properties.principalRef",
+          "providerScopeRef": "properties.providerScopeRef",
+          "secretRef": "properties.secretRef",
+          "federatedRoleRef": "properties.federatedRoleRef",
+          "permittedOperationSet": "properties.permittedOperationSet",
+          "expiry": "properties.expiry",
+          "rotationState": "properties.rotationState"
+        }
+      },
+      {
+        "apiName": "ProviderAdapterBindingCatalogue",
+        "objectType": "ProviderAdapterBinding",
+        "function": "ReadResourceCatalogue",
+        "properties": {
+          "adapterId": "key",
+          "title": "properties.title",
+          "providerRef": "properties.providerRef",
+          "runnerRef": "properties.runnerRef",
+          "adapterVersion": "properties.adapterVersion",
+          "executionMethod": "properties.executionMethod",
+          "allowedOperations": "properties.allowedOperations",
+          "networkPolicyRef": "properties.networkPolicyRef",
+          "credentialBindingRefs": "properties.credentialBindingRefs"
+        }
+      },
+      {
+        "apiName": "ResourceCapabilityCatalogue",
+        "objectType": "ResourceCapability",
+        "function": "ReadResourceCatalogue",
+        "properties": {
+          "capabilityId": "key",
+          "title": "properties.title",
+          "semanticOperation": "properties.semanticOperation",
+          "version": "properties.version",
+          "providerAdapterRef": "properties.providerAdapterRef",
+          "endpointRid": "properties.endpointRid",
+          "resourceSelector": "properties.resourceSelector",
+          "inputSchema": "properties.inputSchema",
+          "outputSchema": "properties.outputSchema",
+          "executionMode": "properties.executionMode",
+          "requiredPermissions": "properties.requiredPermissions",
+          "safetyClass": "properties.safetyClass",
+          "costPolicyRef": "properties.costPolicyRef",
+          "idempotency": "properties.idempotency",
+          "resultVerification": "properties.resultVerification",
+          "availabilityState": "properties.availabilityState",
+          "lastProbedAt": "properties.lastProbedAt"
+        }
+      }
+    ]
   }
 }
