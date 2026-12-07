@@ -661,6 +661,20 @@ const ACTIONS = [
     required: ['lease', 'severity', 'evidence'],
     objectParameters: { lease: 'ComputeLease' },
   }),
+
+  // --- P4 V1 -> V2 Lossless Ledger Migration (operator-only; strictly limited to the 9 V1 research ledger target types) ---
+  editAction('MigrateV1LedgerObject', 'Operator-only idempotent V1-to-V2 ledger migration writer for the 9 mapped V1 research ledger object types and their links', {
+    parameters: {
+      objectType: oneOf('Dataset', 'DatasetVersion', 'Study', 'Hypothesis', 'Evidence', 'DataExposureRecord', 'ValidationSplit', 'BacktestReport', 'Finding'),
+      objectId: key,
+      properties: { type: 'object' },
+      links: {
+        type: 'array',
+        items: obj({ linkType: text, targetType: text, targetId: key }, ['linkType', 'targetType', 'targetId']),
+      },
+    },
+    required: ['objectType', 'objectId', 'properties'],
+  }),
 ];
 
 export const GOVERNANCE_FUNCTIONS = [...GUARD_FUNCTIONS, ...QUERY_FUNCTIONS, ...ACTIONS.map(entry => entry.fn)];
@@ -675,8 +689,10 @@ export const AGENT_PROFILES = [
       'Evidence', 'Finding', 'ResearchDecision', 'ComputePool', 'ComputeLease', 'ResearchEnvironmentSpec', 'ResearchEnvironmentInstance',
       'ResourceCapability', 'Budget', 'Dataset', 'DatasetVersion', 'DataPreparationRequest'],
     actions: ['CreateStudy', 'StartStudyPlanning', 'SubmitResearchPlan', 'RecordResearchEvidence', 'AdvanceStudyLifecycle',
-      'RequestDataPreparation', 'SubmitDataPreparation', 'RequestComputeLease', 'RegisterResearchEnvironmentSpec', 'RegisterBacktestReport'],
+      'RequestDataPreparation', 'SubmitDataPreparation', 'RequestComputeLease', 'RegisterResearchEnvironmentSpec', 'RegisterBacktestReport',
+      'RelateDomainRecords'],
     functions: ['InspectStudyGovernance'],
+    sources: ['ExperimentSource', 'ExperimentRunSource', 'ResearchArtifactSource', 'BacktestReportSource', 'EvidenceSource', 'FindingSource', 'ResearchEvaluationSource'],
     instructions: [
       { action: 'SubmitResearchPlan', text: 'Propose immutable plan versions with pinned digests; never approve your own plan.' },
       { action: 'RequestComputeLease', text: 'Request sandbox compute against a Study and Budget; external allocation happens only after authorization and budget reservation.' },
@@ -686,8 +702,9 @@ export const AGENT_PROFILES = [
     apiName: 'IndependentEvaluator',
     terms: ['evaluate', 'evaluation', 'backtest', 'validation', 'holdout', 'protocol', '评估', '验证'],
     objects: ['Study', 'BacktestReport', 'Evidence', 'Finding', 'ResearchEvaluation', 'StrategyVersion', 'ValidationProtocol', 'StrategyValidation', 'DatasetVersion', 'ValidationSplit'],
-    actions: ['RecordResearchEvaluation', 'RegisterValidationProtocol', 'AdvanceStrategyValidation'],
+    actions: ['RecordResearchEvaluation', 'RegisterValidationProtocol', 'AdvanceStrategyValidation', 'RelateDomainRecords'],
     functions: ['InspectStudyGovernance'],
+    sources: ['ExperimentSource', 'ExperimentRunSource', 'ResearchArtifactSource', 'BacktestReportSource', 'EvidenceSource', 'FindingSource', 'ResearchEvaluationSource'],
     instructions: [
       { action: 'RecordResearchEvaluation', text: 'Preserve every security marking from BacktestReport; never modify the artifacts you evaluate or approve live promotions.' },
     ],
@@ -696,8 +713,9 @@ export const AGENT_PROFILES = [
     apiName: 'DataAgent',
     terms: ['data', 'dataset', 'snapshot', 'quality', 'exposure', 'preparation', '数据', '快照'],
     objects: ['DataSource', 'Dataset', 'DatasetVersion', 'DataQualityReport', 'DataUsagePolicy', 'ValidationSplit', 'DataExposureRecord', 'DataPreparationRequest'],
-    actions: ['RegisterDataset', 'RegisterDatasetVersion', 'RegisterDataQualityReport', 'AdvanceDataPreparation', 'ResolveDataPreparation', 'RecordDataExposure'],
+    actions: ['RegisterDataset', 'RegisterDatasetVersion', 'RegisterDataQualityReport', 'AdvanceDataPreparation', 'ResolveDataPreparation', 'RecordDataExposure', 'RelateDomainRecords'],
     functions: [],
+    sources: ['DataSourceSource', 'DatasetSource', 'DatasetVersionSource', 'DataQualityReportSource', 'DataUsagePolicySource', 'ValidationSplitSource', 'DataExposureRecordSource'],
     instructions: [
       { action: 'ResolveDataPreparation', text: 'Accept data preparation only with a passing DataQualityReport; never bypass licensing or holdout rules.' },
     ],
@@ -734,8 +752,9 @@ export const AGENT_PROFILES = [
       'RequestDeployment', 'SubmitDeploymentForRisk', 'ActivateStrategy',
       'RecordDeploymentActivated', 'RecordDeploymentActivationFailed', 'RequestSuspendDeployment', 'RecordDeploymentSuspended',
       'RequestResume', 'RequestRetireDeployment', 'RecordDeploymentRetired', 'BlockOrCancelDeployment',
-      'StartDeploymentReconciliation', 'ResolveDeploymentReconciliation', 'RecordExecutionReceipt'],
+      'StartDeploymentReconciliation', 'ResolveDeploymentReconciliation', 'RecordExecutionReceipt', 'RelateDomainRecords'],
     functions: ['InspectDeploymentReadiness'],
+    sources: ['StrategySource', 'StrategyVersionSource', 'TrialDeploymentSource', 'PerformanceObservationSource', 'TrialReportSource'],
     instructions: [
       { action: 'RequestDeployment', text: 'Governance-only: record deployment requests and approvals in Foundry; external Monday executors perform all real deployments and trading.' },
       { action: 'RequestResume', text: 'Resuming a suspended deployment always returns to AwaitingPortfolioRisk for fresh risk assessment and independent approval.' },
@@ -746,8 +765,9 @@ export const AGENT_PROFILES = [
     terms: ['portfolio', 'allocation', 'snapshot', 'capital', '组合', '资金配置'],
     objects: ['Portfolio', 'TradingAccount', 'Position', 'Balance', 'PortfolioSnapshot', 'CapitalAllocation', 'AllocationProposal',
       'StrategyVersion', 'StrategyValidation', 'RiskPolicy', 'RiskAssessment'],
-    actions: ['RegisterPortfolio', 'RegisterTradingAccount', 'RegisterPortfolioSnapshot', 'RequestAllocationProposal', 'AdvanceAllocationProposal'],
+    actions: ['RegisterPortfolio', 'RegisterTradingAccount', 'RegisterPortfolioSnapshot', 'RequestAllocationProposal', 'AdvanceAllocationProposal', 'RelateDomainRecords'],
     functions: ['InspectDeploymentReadiness'],
+    sources: ['PortfolioSource', 'TradingAccountSource', 'PositionSource', 'BalanceSource', 'PortfolioSnapshotSource', 'CapitalAllocationSource'],
     instructions: [
       { action: 'AdvanceAllocationProposal', text: 'Advance to SnapshotReady only with a reconciled PortfolioSnapshot; never move capital or approve your own proposal.' },
     ],
@@ -758,8 +778,9 @@ export const AGENT_PROFILES = [
     objects: ['RiskPolicy', 'RiskLimit', 'RiskAssessment', 'StressTestReport', 'RiskApproval', 'RiskObservation', 'RiskIncident',
       'Portfolio', 'PortfolioSnapshot', 'AllocationProposal', 'StrategyVersion', 'StrategyValidation', 'StrategyDeployment', 'TradingRuntime', 'ExecutionReceipt'],
     actions: ['RecordRiskAssessment', 'RecordRiskApproval', 'ApproveAllocationProposal', 'RejectOrExpireAllocationProposal',
-      'SubmitDeploymentForApproval', 'ApproveDeployment', 'OpenRiskIncident', 'AdvanceRiskIncident', 'RecordExecutionReceipt'],
+      'SubmitDeploymentForApproval', 'ApproveDeployment', 'OpenRiskIncident', 'AdvanceRiskIncident', 'RecordExecutionReceipt', 'RelateDomainRecords'],
     functions: ['InspectDeploymentReadiness'],
+    sources: ['RiskPolicySource', 'RiskLimitSource', 'RiskObservationSource', 'StressTestReportSource'],
     instructions: [
       { action: 'ApproveDeployment', text: 'Independent four-eyes approval only; never loosen live risk limits or directly start/resume live trading.' },
     ],
@@ -780,8 +801,9 @@ export const AGENT_PROFILES = [
     objects: ['TradingRuntime', 'ExecutionVenue', 'Instrument', 'Order', 'Fill', 'TradingPerformanceSnapshot',
       'ExecutionHealthObservation', 'ReconciliationCase', 'OperationalReview', 'Portfolio', 'TradingAccount', 'StrategyDeployment', 'ExecutionReceipt'],
     actions: ['RegisterExecutionVenue', 'RegisterTradingRuntime', 'OpenReconciliationCase', 'AdvanceReconciliationCase',
-      'RecordOperationalReview', 'StartDeploymentReconciliation', 'ResolveDeploymentReconciliation', 'RecordExecutionReceipt'],
+      'RecordOperationalReview', 'StartDeploymentReconciliation', 'ResolveDeploymentReconciliation', 'RecordExecutionReceipt', 'RelateDomainRecords'],
     functions: [],
+    sources: ['ExecutionVenueSource', 'InstrumentSource', 'TradingRuntimeSource', 'OrderSource', 'FillSource', 'TradingPerformanceSnapshotSource', 'ExecutionHealthObservationSource'],
     instructions: [
       { action: 'ResolveDeploymentReconciliation', text: 'Reconcile observed external runtime state using verified ExecutionReceipts only; never enter the order path.' },
     ],

@@ -1,6 +1,7 @@
 // One administrative run, then it exits: install storage, publish the definition, give the runtime
 // role least privilege, and set who may do what. Safe to run again.
 import { existsSync, readFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { digest } from '@mdn-foundry/engine/packages/core/identity.js';
 import { Access, businessGrants, resource, setGrants } from '@mdn-foundry/engine/packages/runtime/access.js';
 import { Automation } from '@mdn-foundry/engine/packages/runtime/automation.js';
@@ -28,7 +29,15 @@ const tables = await db.query('SELECT to_regclass($1) AS ontology', [`${s}.ontol
 const active = tables.rows[0].ontology
   ? (await db.query(`SELECT r.definition_digest, r.runtime_id, r.bindings FROM ${s}.ontology o JOIN ${s}.releases r ON r.digest=o.release WHERE o.id=$1`, [model.document.id])).rows[0]
   : undefined;
-await manageInstallation(installation, [active ? 'upgrade' : 'initialize']);
+for (let attempt = 1; ; attempt += 1) {
+  try {
+    await manageInstallation(installation, [active ? 'upgrade' : 'initialize']);
+    break;
+  } catch (error) {
+    if (error?.code !== '40P01' || attempt >= 5) throw error;
+    await delay(250 * attempt);
+  }
+}
 await manageInstallation(installation, ['enable-owner-isolation']);
 // A release identifies what is served. Starting again serves the same thing, so it publishes nothing.
 const same = active && active.definition_digest === model.digest && active.runtime_id === db.runtimeId

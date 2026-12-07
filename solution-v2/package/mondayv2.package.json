@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV2",
   "version": "2.0.0",
-  "digest": "aabc867ee5f10f3f039203d1d9eaa159ab686ebf23e832ceabed79feb212f0d5",
+  "digest": "6876b86997d87d8b107be494e3cb4578f4fe9274fc5278eda448c5b92fb166e8",
   "document": {
     "id": "MondayV2",
     "version": "2.0.0",
@@ -225,10 +225,20 @@
           "SubmitDataPreparation",
           "RequestComputeLease",
           "RegisterResearchEnvironmentSpec",
-          "RegisterBacktestReport"
+          "RegisterBacktestReport",
+          "RelateDomainRecords"
         ],
         "functions": [
           "InspectStudyGovernance"
+        ],
+        "sources": [
+          "ExperimentSource",
+          "ExperimentRunSource",
+          "ResearchArtifactSource",
+          "BacktestReportSource",
+          "EvidenceSource",
+          "FindingSource",
+          "ResearchEvaluationSource"
         ],
         "instructions": [
           {
@@ -268,10 +278,20 @@
         "actions": [
           "RecordResearchEvaluation",
           "RegisterValidationProtocol",
-          "AdvanceStrategyValidation"
+          "AdvanceStrategyValidation",
+          "RelateDomainRecords"
         ],
         "functions": [
           "InspectStudyGovernance"
+        ],
+        "sources": [
+          "ExperimentSource",
+          "ExperimentRunSource",
+          "ResearchArtifactSource",
+          "BacktestReportSource",
+          "EvidenceSource",
+          "FindingSource",
+          "ResearchEvaluationSource"
         ],
         "instructions": [
           {
@@ -308,9 +328,19 @@
           "RegisterDataQualityReport",
           "AdvanceDataPreparation",
           "ResolveDataPreparation",
-          "RecordDataExposure"
+          "RecordDataExposure",
+          "RelateDomainRecords"
         ],
         "functions": [],
+        "sources": [
+          "DataSourceSource",
+          "DatasetSource",
+          "DatasetVersionSource",
+          "DataQualityReportSource",
+          "DataUsagePolicySource",
+          "ValidationSplitSource",
+          "DataExposureRecordSource"
+        ],
         "instructions": [
           {
             "action": "ResolveDataPreparation",
@@ -455,10 +485,18 @@
           "BlockOrCancelDeployment",
           "StartDeploymentReconciliation",
           "ResolveDeploymentReconciliation",
-          "RecordExecutionReceipt"
+          "RecordExecutionReceipt",
+          "RelateDomainRecords"
         ],
         "functions": [
           "InspectDeploymentReadiness"
+        ],
+        "sources": [
+          "StrategySource",
+          "StrategyVersionSource",
+          "TrialDeploymentSource",
+          "PerformanceObservationSource",
+          "TrialReportSource"
         ],
         "instructions": [
           {
@@ -499,10 +537,19 @@
           "RegisterTradingAccount",
           "RegisterPortfolioSnapshot",
           "RequestAllocationProposal",
-          "AdvanceAllocationProposal"
+          "AdvanceAllocationProposal",
+          "RelateDomainRecords"
         ],
         "functions": [
           "InspectDeploymentReadiness"
+        ],
+        "sources": [
+          "PortfolioSource",
+          "TradingAccountSource",
+          "PositionSource",
+          "BalanceSource",
+          "PortfolioSnapshotSource",
+          "CapitalAllocationSource"
         ],
         "instructions": [
           {
@@ -548,10 +595,17 @@
           "ApproveDeployment",
           "OpenRiskIncident",
           "AdvanceRiskIncident",
-          "RecordExecutionReceipt"
+          "RecordExecutionReceipt",
+          "RelateDomainRecords"
         ],
         "functions": [
           "InspectDeploymentReadiness"
+        ],
+        "sources": [
+          "RiskPolicySource",
+          "RiskLimitSource",
+          "RiskObservationSource",
+          "StressTestReportSource"
         ],
         "instructions": [
           {
@@ -628,9 +682,19 @@
           "RecordOperationalReview",
           "StartDeploymentReconciliation",
           "ResolveDeploymentReconciliation",
-          "RecordExecutionReceipt"
+          "RecordExecutionReceipt",
+          "RelateDomainRecords"
         ],
         "functions": [],
+        "sources": [
+          "ExecutionVenueSource",
+          "InstrumentSource",
+          "TradingRuntimeSource",
+          "OrderSource",
+          "FillSource",
+          "TradingPerformanceSnapshotSource",
+          "ExecutionHealthObservationSource"
+        ],
         "instructions": [
           {
             "action": "ResolveDeploymentReconciliation",
@@ -14655,6 +14719,60 @@
         "edits": true
       },
       {
+        "apiName": "ReadDomainSource",
+        "description": "Where read-only Business Domain records come from: Data Connections read Postgres inventory; nothing pulls it",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {}
+        },
+        "returns": {
+          "type": "object"
+        }
+      },
+      {
+        "apiName": "RelateDomainRecords",
+        "description": "Idempotently reconcile graph relations for read-only ingested records in one Business Domain from their key properties",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "domain": {
+              "type": "string",
+              "enum": [
+                "Research",
+                "Data",
+                "Strategy",
+                "Portfolio",
+                "Risk",
+                "Trading"
+              ]
+            }
+          },
+          "required": [
+            "domain"
+          ]
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "edits": true
+      },
+      {
         "apiName": "PlanApproverIsIndependent",
         "description": "Four-eyes check: research plan approver must differ from proposer and plan must be proposed",
         "parameters": {
@@ -21635,6 +21753,89 @@
           }
         },
         "edits": true
+      },
+      {
+        "apiName": "MigrateV1LedgerObject",
+        "description": "Operator-only idempotent V1-to-V2 ledger migration writer for the 9 mapped V1 research ledger object types and their links",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "objectType": {
+              "type": "string",
+              "enum": [
+                "Dataset",
+                "DatasetVersion",
+                "Study",
+                "Hypothesis",
+                "Evidence",
+                "DataExposureRecord",
+                "ValidationSplit",
+                "BacktestReport",
+                "Finding"
+              ]
+            },
+            "objectId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "properties": {
+              "type": "object"
+            },
+            "links": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "linkType": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "targetType": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "targetId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                  }
+                },
+                "required": [
+                  "linkType",
+                  "targetType",
+                  "targetId"
+                ]
+              }
+            }
+          },
+          "required": [
+            "objectType",
+            "objectId",
+            "properties"
+          ]
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true
       }
     ],
     "actionTypes": [
@@ -21672,6 +21873,33 @@
         },
         "submissionCriteria": [],
         "function": "RelateProviderResources"
+      },
+      {
+        "apiName": "RelateDomainRecords",
+        "description": "Idempotently reconcile graph relations for read-only ingested records in one Business Domain from their key properties",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "domain": {
+              "type": "string",
+              "enum": [
+                "Research",
+                "Data",
+                "Strategy",
+                "Portfolio",
+                "Risk",
+                "Trading"
+              ]
+            }
+          },
+          "required": [
+            "domain"
+          ]
+        },
+        "objectParameters": {},
+        "submissionCriteria": [],
+        "function": "RelateDomainRecords"
       },
       {
         "apiName": "RecordExecutionReceipt",
@@ -26948,6 +27176,73 @@
         },
         "submissionCriteria": [],
         "function": "OpenAutomatedInfraIncident"
+      },
+      {
+        "apiName": "MigrateV1LedgerObject",
+        "description": "Operator-only idempotent V1-to-V2 ledger migration writer for the 9 mapped V1 research ledger object types and their links",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "objectType": {
+              "type": "string",
+              "enum": [
+                "Dataset",
+                "DatasetVersion",
+                "Study",
+                "Hypothesis",
+                "Evidence",
+                "DataExposureRecord",
+                "ValidationSplit",
+                "BacktestReport",
+                "Finding"
+              ]
+            },
+            "objectId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "properties": {
+              "type": "object"
+            },
+            "links": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "linkType": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "targetType": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "targetId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                  }
+                },
+                "required": [
+                  "linkType",
+                  "targetType",
+                  "targetId"
+                ]
+              }
+            }
+          },
+          "required": [
+            "objectType",
+            "objectId",
+            "properties"
+          ]
+        },
+        "objectParameters": {},
+        "submissionCriteria": [],
+        "function": "MigrateV1LedgerObject"
       }
     ],
     "dataSources": [
@@ -27146,6 +27441,559 @@
           "resultVerification": "properties.resultVerification",
           "availabilityState": "properties.availabilityState",
           "lastProbedAt": "properties.lastProbedAt"
+        }
+      },
+      {
+        "apiName": "ExperimentSource",
+        "objectType": "Experiment",
+        "function": "ReadDomainSource",
+        "properties": {
+          "experimentId": "key",
+          "title": "properties.title",
+          "planVersionRef": "properties.planVersionRef",
+          "datasetVersionRefs": "properties.datasetVersionRefs",
+          "codeDigest": "properties.codeDigest",
+          "configDigest": "properties.configDigest",
+          "preregisteredMetrics": "properties.preregisteredMetrics",
+          "externalExperimentId": "properties.externalExperimentId"
+        }
+      },
+      {
+        "apiName": "ExperimentRunSource",
+        "objectType": "ExperimentRun",
+        "function": "ReadDomainSource",
+        "properties": {
+          "runId": "key",
+          "title": "properties.title",
+          "experimentRef": "properties.experimentRef",
+          "externalRunId": "properties.externalRunId",
+          "inputDigest": "properties.inputDigest",
+          "status": "properties.status",
+          "seed": "properties.seed",
+          "computeJobRef": "properties.computeJobRef",
+          "environmentRef": "properties.environmentRef",
+          "receiptRef": "properties.receiptRef"
+        }
+      },
+      {
+        "apiName": "ResearchArtifactSource",
+        "objectType": "ResearchArtifact",
+        "function": "ReadDomainSource",
+        "properties": {
+          "artifactId": "key",
+          "title": "properties.title",
+          "runRef": "properties.runRef",
+          "kind": "properties.kind",
+          "storageRef": "properties.storageRef",
+          "digest": "properties.digest"
+        }
+      },
+      {
+        "apiName": "BacktestReportSource",
+        "objectType": "BacktestReport",
+        "function": "ReadDomainSource",
+        "properties": {
+          "reportId": "key",
+          "title": "properties.title",
+          "artifactRefs": "properties.artifactRefs",
+          "datasetVersionRef": "properties.datasetVersionRef",
+          "version": "properties.version",
+          "method": "properties.method",
+          "returnSummary": "properties.returnSummary",
+          "volumeSummary": "properties.volumeSummary",
+          "costSummary": "properties.costSummary",
+          "riskSummary": "properties.riskSummary",
+          "limitations": "properties.limitations",
+          "markings": "properties.markings"
+        }
+      },
+      {
+        "apiName": "EvidenceSource",
+        "objectType": "Evidence",
+        "function": "ReadDomainSource",
+        "properties": {
+          "evidenceId": "key",
+          "title": "properties.title",
+          "studyRef": "properties.studyRef",
+          "kind": "properties.kind",
+          "source": "properties.source",
+          "digest": "properties.digest",
+          "receiptRef": "properties.receiptRef",
+          "reportRef": "properties.reportRef"
+        }
+      },
+      {
+        "apiName": "FindingSource",
+        "objectType": "Finding",
+        "function": "ReadDomainSource",
+        "properties": {
+          "findingId": "key",
+          "title": "properties.title",
+          "studyRef": "properties.studyRef",
+          "hypothesisRef": "properties.hypothesisRef",
+          "verdict": "properties.verdict",
+          "statement": "properties.statement",
+          "evidenceRefs": "properties.evidenceRefs",
+          "limitations": "properties.limitations",
+          "markings": "properties.markings"
+        }
+      },
+      {
+        "apiName": "ResearchEvaluationSource",
+        "objectType": "ResearchEvaluation",
+        "function": "ReadDomainSource",
+        "properties": {
+          "evaluationId": "key",
+          "title": "properties.title",
+          "reportRef": "properties.reportRef",
+          "studyRef": "properties.studyRef",
+          "protocolVersion": "properties.protocolVersion",
+          "conclusion": "properties.conclusion",
+          "failureReasons": "properties.failureReasons",
+          "thresholdResults": "properties.thresholdResults",
+          "evidenceRefs": "properties.evidenceRefs",
+          "evaluatorRole": "properties.evaluatorRole",
+          "markings": "properties.markings"
+        }
+      },
+      {
+        "apiName": "DataSourceSource",
+        "objectType": "DataSource",
+        "function": "ReadDomainSource",
+        "properties": {
+          "dataSourceId": "key",
+          "title": "properties.title",
+          "vendor": "properties.vendor",
+          "dataOwner": "properties.dataOwner",
+          "license": "properties.license",
+          "connectionRid": "properties.connectionRid",
+          "accessScope": "properties.accessScope",
+          "updateFrequency": "properties.updateFrequency"
+        }
+      },
+      {
+        "apiName": "DatasetSource",
+        "objectType": "Dataset",
+        "function": "ReadDomainSource",
+        "properties": {
+          "datasetId": "key",
+          "title": "properties.title",
+          "dataSourceRef": "properties.dataSourceRef",
+          "assetClass": "properties.assetClass",
+          "venue": "properties.venue",
+          "granularity": "properties.granularity",
+          "schemaRef": "properties.schemaRef",
+          "maintainer": "properties.maintainer"
+        }
+      },
+      {
+        "apiName": "DatasetVersionSource",
+        "objectType": "DatasetVersion",
+        "function": "ReadDomainSource",
+        "properties": {
+          "snapshotId": "key",
+          "title": "properties.title",
+          "datasetRef": "properties.datasetRef",
+          "coverageFrom": "properties.coverageFrom",
+          "coverageTo": "properties.coverageTo",
+          "asOf": "properties.asOf",
+          "version": "properties.version",
+          "hash": "properties.hash",
+          "storageRef": "properties.storageRef",
+          "lineage": "properties.lineage"
+        }
+      },
+      {
+        "apiName": "DataQualityReportSource",
+        "objectType": "DataQualityReport",
+        "function": "ReadDomainSource",
+        "properties": {
+          "reportId": "key",
+          "title": "properties.title",
+          "datasetVersionRef": "properties.datasetVersionRef",
+          "completeness": "properties.completeness",
+          "duplicates": "properties.duplicates",
+          "missing": "properties.missing",
+          "outOfOrder": "properties.outOfOrder",
+          "anomalies": "properties.anomalies",
+          "clockConsistency": "properties.clockConsistency",
+          "coverage": "properties.coverage",
+          "result": "properties.result",
+          "reportRef": "properties.reportRef"
+        }
+      },
+      {
+        "apiName": "DataUsagePolicySource",
+        "objectType": "DataUsagePolicy",
+        "function": "ReadDomainSource",
+        "properties": {
+          "policyId": "key",
+          "title": "properties.title",
+          "datasetRefs": "properties.datasetRefs",
+          "purposes": "properties.purposes",
+          "residency": "properties.residency",
+          "tradingPermitted": "properties.tradingPermitted",
+          "retention": "properties.retention",
+          "researchRestrictions": "properties.researchRestrictions"
+        }
+      },
+      {
+        "apiName": "ValidationSplitSource",
+        "objectType": "ValidationSplit",
+        "function": "ReadDomainSource",
+        "properties": {
+          "splitId": "key",
+          "title": "properties.title",
+          "datasetVersionRef": "properties.datasetVersionRef",
+          "role": "properties.role",
+          "rangeFrom": "properties.rangeFrom",
+          "rangeTo": "properties.rangeTo",
+          "rule": "properties.rule",
+          "frozen": "properties.frozen"
+        }
+      },
+      {
+        "apiName": "DataExposureRecordSource",
+        "objectType": "DataExposureRecord",
+        "function": "ReadDomainSource",
+        "properties": {
+          "exposureId": "key",
+          "title": "properties.title",
+          "principalRef": "properties.principalRef",
+          "studyRef": "properties.studyRef",
+          "experimentRef": "properties.experimentRef",
+          "datasetVersionRef": "properties.datasetVersionRef",
+          "splitRef": "properties.splitRef",
+          "rangeFrom": "properties.rangeFrom",
+          "rangeTo": "properties.rangeTo",
+          "purpose": "properties.purpose",
+          "exposedAt": "properties.exposedAt"
+        }
+      },
+      {
+        "apiName": "StrategySource",
+        "objectType": "Strategy",
+        "function": "ReadDomainSource",
+        "properties": {
+          "strategyId": "key",
+          "title": "properties.title",
+          "objective": "properties.objective",
+          "methodCategory": "properties.methodCategory",
+          "markets": "properties.markets",
+          "owner": "properties.owner"
+        }
+      },
+      {
+        "apiName": "StrategyVersionSource",
+        "objectType": "StrategyVersion",
+        "function": "ReadDomainSource",
+        "properties": {
+          "versionId": "key",
+          "title": "properties.title",
+          "strategyRef": "properties.strategyRef",
+          "proposalRef": "properties.proposalRef",
+          "codeDigest": "properties.codeDigest",
+          "modelDigest": "properties.modelDigest",
+          "parameterDigest": "properties.parameterDigest",
+          "scope": "properties.scope",
+          "evidenceRefs": "properties.evidenceRefs"
+        }
+      },
+      {
+        "apiName": "TrialDeploymentSource",
+        "objectType": "TrialDeployment",
+        "function": "ReadDomainSource",
+        "properties": {
+          "trialId": "key",
+          "title": "properties.title",
+          "versionRef": "properties.versionRef",
+          "validationRef": "properties.validationRef",
+          "environment": "properties.environment",
+          "windowFrom": "properties.windowFrom",
+          "windowTo": "properties.windowTo",
+          "receiptRef": "properties.receiptRef"
+        }
+      },
+      {
+        "apiName": "PerformanceObservationSource",
+        "objectType": "PerformanceObservation",
+        "function": "ReadDomainSource",
+        "properties": {
+          "observationId": "key",
+          "title": "properties.title",
+          "trialRef": "properties.trialRef",
+          "deploymentRef": "properties.deploymentRef",
+          "windowFrom": "properties.windowFrom",
+          "windowTo": "properties.windowTo",
+          "returnSummary": "properties.returnSummary",
+          "riskSummary": "properties.riskSummary",
+          "volumeSummary": "properties.volumeSummary",
+          "costSummary": "properties.costSummary",
+          "executionQuality": "properties.executionQuality",
+          "source": "properties.source"
+        }
+      },
+      {
+        "apiName": "TrialReportSource",
+        "objectType": "TrialReport",
+        "function": "ReadDomainSource",
+        "properties": {
+          "trialReportId": "key",
+          "title": "properties.title",
+          "trialRef": "properties.trialRef",
+          "summary": "properties.summary",
+          "evidenceRefs": "properties.evidenceRefs"
+        }
+      },
+      {
+        "apiName": "PortfolioSource",
+        "objectType": "Portfolio",
+        "function": "ReadDomainSource",
+        "properties": {
+          "portfolioId": "key",
+          "title": "properties.title",
+          "kind": "properties.kind",
+          "benchmark": "properties.benchmark",
+          "objective": "properties.objective",
+          "currency": "properties.currency",
+          "status": "properties.status"
+        }
+      },
+      {
+        "apiName": "TradingAccountSource",
+        "objectType": "TradingAccount",
+        "function": "ReadDomainSource",
+        "properties": {
+          "accountId": "key",
+          "title": "properties.title",
+          "venueRef": "properties.venueRef",
+          "accountMode": "properties.accountMode",
+          "permissionRef": "properties.permissionRef",
+          "environmentRef": "properties.environmentRef"
+        }
+      },
+      {
+        "apiName": "PositionSource",
+        "objectType": "Position",
+        "function": "ReadDomainSource",
+        "properties": {
+          "positionId": "key",
+          "title": "properties.title",
+          "accountRef": "properties.accountRef",
+          "instrumentRef": "properties.instrumentRef",
+          "quantity": "properties.quantity",
+          "price": "properties.price",
+          "asOf": "properties.asOf",
+          "nativeSource": "properties.nativeSource",
+          "reconciliationStatus": "properties.reconciliationStatus"
+        }
+      },
+      {
+        "apiName": "BalanceSource",
+        "objectType": "Balance",
+        "function": "ReadDomainSource",
+        "properties": {
+          "balanceId": "key",
+          "title": "properties.title",
+          "accountRef": "properties.accountRef",
+          "currency": "properties.currency",
+          "equity": "properties.equity",
+          "asOf": "properties.asOf",
+          "nativeSource": "properties.nativeSource",
+          "reconciliationStatus": "properties.reconciliationStatus"
+        }
+      },
+      {
+        "apiName": "PortfolioSnapshotSource",
+        "objectType": "PortfolioSnapshot",
+        "function": "ReadDomainSource",
+        "properties": {
+          "snapshotId": "key",
+          "title": "properties.title",
+          "portfolioRef": "properties.portfolioRef",
+          "revision": "properties.revision",
+          "takenAt": "properties.takenAt",
+          "hash": "properties.hash",
+          "reconciled": "properties.reconciled"
+        }
+      },
+      {
+        "apiName": "CapitalAllocationSource",
+        "objectType": "CapitalAllocation",
+        "function": "ReadDomainSource",
+        "properties": {
+          "allocationId": "key",
+          "title": "properties.title",
+          "portfolioRef": "properties.portfolioRef",
+          "kind": "properties.kind",
+          "amount": "properties.amount",
+          "currency": "properties.currency",
+          "limits": "properties.limits",
+          "environmentRef": "properties.environmentRef",
+          "approvalOrReservation": "properties.approvalOrReservation"
+        }
+      },
+      {
+        "apiName": "RiskPolicySource",
+        "objectType": "RiskPolicy",
+        "function": "ReadDomainSource",
+        "properties": {
+          "policyId": "key",
+          "title": "properties.title",
+          "version": "properties.version",
+          "scope": "properties.scope",
+          "authority": "properties.authority",
+          "validFrom": "properties.validFrom",
+          "validUntil": "properties.validUntil"
+        }
+      },
+      {
+        "apiName": "RiskLimitSource",
+        "objectType": "RiskLimit",
+        "function": "ReadDomainSource",
+        "properties": {
+          "limitId": "key",
+          "title": "properties.title",
+          "policyRef": "properties.policyRef",
+          "scope": "properties.scope",
+          "measure": "properties.measure",
+          "threshold": "properties.threshold",
+          "unit": "properties.unit",
+          "validUntil": "properties.validUntil"
+        }
+      },
+      {
+        "apiName": "RiskObservationSource",
+        "objectType": "RiskObservation",
+        "function": "ReadDomainSource",
+        "properties": {
+          "observationId": "key",
+          "title": "properties.title",
+          "deploymentRef": "properties.deploymentRef",
+          "portfolioRef": "properties.portfolioRef",
+          "measure": "properties.measure",
+          "value": "properties.value",
+          "state": "properties.state",
+          "observedAt": "properties.observedAt",
+          "source": "properties.source"
+        }
+      },
+      {
+        "apiName": "StressTestReportSource",
+        "objectType": "StressTestReport",
+        "function": "ReadDomainSource",
+        "properties": {
+          "reportId": "key",
+          "title": "properties.title",
+          "assessmentRef": "properties.assessmentRef",
+          "assumptions": "properties.assumptions",
+          "scenarios": "properties.scenarios",
+          "results": "properties.results",
+          "modelVersion": "properties.modelVersion",
+          "evidenceRefs": "properties.evidenceRefs"
+        }
+      },
+      {
+        "apiName": "ExecutionVenueSource",
+        "objectType": "ExecutionVenue",
+        "function": "ReadDomainSource",
+        "properties": {
+          "venueId": "key",
+          "title": "properties.title",
+          "kind": "properties.kind",
+          "rulesVersion": "properties.rulesVersion",
+          "status": "properties.status"
+        }
+      },
+      {
+        "apiName": "InstrumentSource",
+        "objectType": "Instrument",
+        "function": "ReadDomainSource",
+        "properties": {
+          "instrumentId": "key",
+          "title": "properties.title",
+          "venueRef": "properties.venueRef",
+          "symbol": "properties.symbol",
+          "rulesVersion": "properties.rulesVersion",
+          "status": "properties.status"
+        }
+      },
+      {
+        "apiName": "TradingRuntimeSource",
+        "objectType": "TradingRuntime",
+        "function": "ReadDomainSource",
+        "properties": {
+          "runtimeId": "key",
+          "title": "properties.title",
+          "engineVersion": "properties.engineVersion",
+          "serviceDeploymentRef": "properties.serviceDeploymentRef",
+          "endpointRef": "properties.endpointRef",
+          "capabilityRefs": "properties.capabilityRefs",
+          "health": "properties.health"
+        }
+      },
+      {
+        "apiName": "OrderSource",
+        "objectType": "Order",
+        "function": "ReadDomainSource",
+        "properties": {
+          "orderId": "key",
+          "title": "properties.title",
+          "accountRef": "properties.accountRef",
+          "instrumentRef": "properties.instrumentRef",
+          "externalOrderId": "properties.externalOrderId",
+          "ledgerRef": "properties.ledgerRef",
+          "summary": "properties.summary"
+        }
+      },
+      {
+        "apiName": "FillSource",
+        "objectType": "Fill",
+        "function": "ReadDomainSource",
+        "properties": {
+          "fillId": "key",
+          "title": "properties.title",
+          "orderRef": "properties.orderRef",
+          "externalFillId": "properties.externalFillId",
+          "ledgerRef": "properties.ledgerRef",
+          "summary": "properties.summary"
+        }
+      },
+      {
+        "apiName": "TradingPerformanceSnapshotSource",
+        "objectType": "TradingPerformanceSnapshot",
+        "function": "ReadDomainSource",
+        "properties": {
+          "snapshotId": "key",
+          "title": "properties.title",
+          "deploymentRef": "properties.deploymentRef",
+          "portfolioRef": "properties.portfolioRef",
+          "windowFrom": "properties.windowFrom",
+          "windowTo": "properties.windowTo",
+          "return": "properties.return",
+          "costs": "properties.costs",
+          "volume": "properties.volume",
+          "slippage": "properties.slippage",
+          "dataTime": "properties.dataTime",
+          "source": "properties.source"
+        }
+      },
+      {
+        "apiName": "ExecutionHealthObservationSource",
+        "objectType": "ExecutionHealthObservation",
+        "function": "ReadDomainSource",
+        "properties": {
+          "observationId": "key",
+          "title": "properties.title",
+          "runtimeRef": "properties.runtimeRef",
+          "rejectionRate": "properties.rejectionRate",
+          "latencyMs": "properties.latencyMs",
+          "marketDataState": "properties.marketDataState",
+          "connectionState": "properties.connectionState",
+          "heartbeatAt": "properties.heartbeatAt",
+          "orderAnomalies": "properties.orderAnomalies",
+          "observedAt": "properties.observedAt",
+          "source": "properties.source"
         }
       }
     ]

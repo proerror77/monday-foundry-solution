@@ -19,6 +19,8 @@ import { colabRows } from '../integrations/colab.mjs';
 import { fixtureExec } from '../integrations/discover.mjs';
 import { MACHINERY } from '../machinery/index.mjs';
 import { document } from '../ontology/index.mjs';
+import { CATALOGUE } from '../resources/catalogue.mjs';
+import { DOMAIN_SOURCES } from '../resources/domains.mjs';
 
 const model = new Ontology(document);
 const roles = JSON.parse(readFileSync(new URL('../policies/roles.json', import.meta.url), 'utf8'));
@@ -55,7 +57,7 @@ test('P3 Ontology has 1:1 handler parity, zero external effects, and zero direct
   const { handlers, sources } = register();
   const declaredFns = document.functionTypes.map(f => f.apiName);
   assert.deepEqual([...handlers.keys()].sort(), [...declaredFns].sort());
-  assert.equal(sources.size, 12);
+  assert.equal(sources.size, Object.keys(CATALOGUE).length + Object.keys(DOMAIN_SOURCES).length);
 
   // Zero Action may declare external webhook/dispatch effects or touch Order/Fill/Position/Balance/RiskLimit.
   const forbiddenTargets = new Set(['Order', 'Fill', 'Position', 'Balance', 'RiskLimit']);
