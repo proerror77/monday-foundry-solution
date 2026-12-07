@@ -595,15 +595,15 @@ test('mocked Colab 7-op sandbox-compute lifecycle produces SHA-256 receipts and 
         mockState.allocated = true;
         return { exitCode: 0, stdout: 'Assigned to secret@operator.invalid with Bearer ya29.supersecret\n', stderr: '' };
       }
-      if (cmd.startsWith('exec -s lease-colab-1 --env-spec envspec-p3-1')) return { exitCode: 0, stdout: `Environment digest: ${SHA_ENV}\n`, stderr: '' };
+      if (cmd.startsWith('exec -s lease-colab-1 -f /tmp/setup-p3-env.py --env MONDAY_ENV_SPEC=envspec-p3-1')) return { exitCode: 0, stdout: `Environment digest: ${SHA_ENV}\n`, stderr: '' };
       if (cmd === 'status -s lease-colab-1') return { exitCode: 0, stdout: `Status: ${mockState.jobStatus}\nLast execution: ${NOW}\n${mockState.jobId ? `Job: ${mockState.jobId}\n` : ''}`, stderr: '' };
       if (cmd === 'log -s lease-colab-1') return { exitCode: 0, stdout: 'epoch 1 done\n', stderr: '' };
-      if (cmd.startsWith('run -s lease-colab-1 --job-id job-colab-1')) {
+      if (cmd.startsWith('exec -s lease-colab-1 -f /tmp/train-p3.py --env MONDAY_JOB_ID=job-colab-1')) {
         mockState.jobStatus = 'running';
         mockState.jobId = 'job-colab-1';
         return { exitCode: 0, stdout: 'Status: running\nExternal job: colab-e2e-job-1\n', stderr: '' };
       }
-      if (cmd.startsWith('download -s lease-colab-1 --remote results/metrics.txt')) {
+      if (cmd.startsWith('download -s lease-colab-1 results/metrics.txt ')) {
         mkdirSync(join(artifactDir, 'results'), { recursive: true });
         writeFileSync(join(artifactDir, 'results/metrics.txt'), artifactPayload);
         return { exitCode: 0, stdout: `SHA256: ${artifactSha}\n`, stderr: '' };
@@ -624,7 +624,7 @@ test('mocked Colab 7-op sandbox-compute lifecycle produces SHA-256 receipts and 
     });
 
     // 2. PrepareResearchEnvironment -> Foundry CreateResearchEnvironment + VerifyResearchEnvironment
-    const envRes = await colab.PrepareResearchEnvironment({ session: 'lease-colab-1', environmentSpecId: 'envspec-p3-1', lockfileDigest: SHA_ENV });
+    const envRes = await colab.PrepareResearchEnvironment({ session: 'lease-colab-1', environmentSpecId: 'envspec-p3-1', lockfileDigest: SHA_ENV, scriptPath: '/tmp/setup-p3-env.py' });
     await recordColabReceiptInFoundry(infra, envRes.receipt, { sequence: 2 });
     const envRef = { type: 'ResearchEnvironmentInstance', id: 'env-colab-1' };
     await infra.apply('CreateResearchEnvironment', {
@@ -634,7 +634,7 @@ test('mocked Colab 7-op sandbox-compute lifecycle produces SHA-256 receipts and 
     await infra.apply('VerifyResearchEnvironment', { environment: envRef, targetState: 'Ready', receiptId: envRes.receipt.receiptId, health: 'healthy' });
 
     // 3-5. SubmitComputeJob + ReadComputeJobStatus + CollectArtifacts -> Foundry SoftwareArtifact + ComputeJob
-    const jobRes = await colab.SubmitComputeJob({ session: 'lease-colab-1', jobId: 'job-colab-1', scriptDigest: SHA_SCRIPT, inputDigest: SHA_INPUT });
+    const jobRes = await colab.SubmitComputeJob({ session: 'lease-colab-1', jobId: 'job-colab-1', scriptPath: '/tmp/train-p3.py', scriptDigest: SHA_SCRIPT, inputDigest: SHA_INPUT });
     await recordColabReceiptInFoundry(infra, jobRes.receipt, { sequence: 3 });
     const jobStatus = await colab.ReadComputeJobStatus({ session: 'lease-colab-1' });
     assert.equal(jobStatus.status, 'running');

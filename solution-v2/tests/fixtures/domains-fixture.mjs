@@ -229,6 +229,16 @@ export function makeCompleteDomainsFixture(at = DEFAULT_AT) {
           }],
         },
       },
+      Infrastructure: {
+        scope: 'infrastructure-health:collectors-ro',
+        records: {
+          ResourceHealthObservation: [{
+            observationId: 'rho:collector-host:1', title: 'Market Data Collector SLA Sample 1',
+            resourceRef: 'gcp:000000-AAAAAA-111111:example-lab-2026:instances/2222222222222222222',
+            status: 'healthy', observedAt: at, source: 'collector-sla-probe-ro', freshnessTTL: 300,
+          }],
+        },
+      },
     },
   };
 }

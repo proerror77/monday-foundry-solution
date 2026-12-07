@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
 import { document } from '../ontology/index.mjs';
-import { DOMAIN_SOURCE_DOMAINS, DOMAIN_SOURCES, DOMAIN_UNKNOWN_PATCHES } from '../resources/domains.mjs';
+import { assertPipelineWritableKey, DOMAIN_SOURCE_DOMAINS, DOMAIN_SOURCES, DOMAIN_UNKNOWN_PATCHES } from '../resources/domains.mjs';
 import { assertNoSecrets } from './redact.mjs';
 
 const model = new Ontology(document);
@@ -29,6 +29,7 @@ export function validateDomainRows(rows, domain) {
     seen.add(id);
     const primaryKey = model.object(kind).primaryKey;
     if (properties?.[primaryKey] !== key) throw new Error(`${kind} ${key} must carry ${primaryKey}=${key}`);
+    assertPipelineWritableKey(kind, key, properties);
     model.objectValidators.get(kind).parse(properties);
   }
   assertNoSecrets(rows, `${domain} rows`);

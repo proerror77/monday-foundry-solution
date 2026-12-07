@@ -1,10 +1,36 @@
 // Syncs Postgres `inventory` (`sources.*`) Business Domain records into MDN Foundry via native
 // `postgres_readonly` Data Connections & Pipelines, waits for Indexing, and invokes `RelateDomainRecords`.
-import { DOMAIN_SOURCE_DOMAINS, DOMAIN_SOURCES, DOMAIN_TYPES_BY_DOMAIN } from '../resources/domains.mjs';
-import { collectDomain, loadDomainManifestFromDir } from './domain-collectors.mjs';
+import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
+import { document } from '../ontology/index.mjs';
+import { DOMAIN_SOURCE_DOMAINS, DOMAIN_SOURCES, DOMAIN_TYPES_BY_DOMAIN, DUAL_PATH_TYPES } from '../resources/domains.mjs';
+import { collectDomain, loadDomainManifestFromDir, verifyManifestIndex } from './domain-collectors.mjs';
 import { validateDomainRows, writeDomainSyncRun } from './domain-store.mjs';
 import { inventoryWriter } from './inventory.mjs';
 import { assertSqlSchema, DEFAULT_SOURCE_SECRET, PIPELINE_VERSION, waitForIndexTransactions } from './sync.mjs';
+
+const model = new Ontology(document);
+const DUAL_PATH_SET = new Set(DUAL_PATH_TYPES);
+
+/**
+ * Live single-writer guard: before a read-only `*Source` pipeline runs for any dual-path type,
+ * verifies that none of the incoming keys already exist in Foundry as an Action-authored object
+ * (i.e. an object with zero pipeline lineage in `trace_object_lineage`).
+ */
+export async function verifyNoGovernanceOverwrite(operatorClient, runs) {
+  for (const run of runs) {
+    for (const row of run.rows) {
+      if (!DUAL_PATH_SET.has(row.kind)) continue;
+      const pk = model.object(row.kind).primaryKey;
+      const existing = (await operatorClient.query({ type: row.kind, where: { [pk]: row.key } })).items[0];
+      if (!existing) continue;
+      const lineage = await operatorClient.service('trace_object_lineage', { object: { type: row.kind, id: row.key } });
+      const hasPipelineLineage = Array.isArray(lineage?.records) && lineage.records.length > 0;
+      if (!hasPipelineLineage) {
+        throw new Error(`Single-writer violation: ${row.kind}/${row.key} already exists in Foundry as an Action-authored object and cannot be overwritten by ${row.kind}Source`);
+      }
+    }
+  }
+}
 
 export const domainConnectionNameOf = type => `domain.${type}`;
 export const domainPipelineNameOf = type => `domain.${type}`;
@@ -131,6 +157,7 @@ export async function collectAndSyncDomains({
   domains = DOMAIN_SOURCE_DOMAINS,
   fixture,
   manifestDir,
+  requireIndex = false,
   at = fixture?.at ?? new Date().toISOString(),
   dryRun = false,
   inventoryOnly = false,
@@ -146,13 +173,19 @@ export async function collectAndSyncDomains({
     if (!DOMAIN_SOURCE_DOMAINS.includes(domain)) throw new Error(`Unknown Business Domain: ${domain}`);
   }
 
+  let manifestIndex;
   const runs = [];
   if (!syncOnly) {
+    if (manifestDir && !fixture) {
+      manifestIndex = verifyManifestIndex(manifestDir, { domains: selected, requireIndex });
+    } else if (requireIndex) {
+      throw new Error('--require-index requires --manifest-dir');
+    }
     for (const domain of selected) {
       const manifest = fixture
         ? (fixture.domains?.[domain] ?? fixture[domain] ?? fixture[domain.toLowerCase()])
         : manifestDir
-          ? loadDomainManifestFromDir(manifestDir, domain)
+          ? loadDomainManifestFromDir(manifestDir, domain, { index: manifestIndex })
           : undefined;
       if (!manifest) {
         throw new Error(`No read-only source manifest provided for Domain ${domain} (pass --fixture or --manifest-dir)`);
@@ -167,6 +200,7 @@ export async function collectAndSyncDomains({
     return {
       mode: 'dry-run',
       at,
+      ...(manifestIndex?.present ? { manifestIndex: { schemaVersion: manifestIndex.schemaVersion, verified: manifestIndex.verified, domains: Object.keys(manifestIndex.entries).sort() } } : {}),
       runs: runs.map(({ domain, sourceName, scope, collector, complete, rows, inputs }) => ({
         domain,
         sourceName,
@@ -180,6 +214,12 @@ export async function collectAndSyncDomains({
     };
   }
 
+  const operator = !inventoryOnly ? (operatorClient ?? (env ? await env.client('operator') : undefined)) : undefined;
+  if (!inventoryOnly && !operator) throw new Error('An environment or Foundry operator client is required');
+  if (!inventoryOnly && !syncOnly && runs.length) {
+    await verifyNoGovernanceOverwrite(operator, runs);
+  }
+
   const writer = execSql ?? (env ? inventoryWriter(env) : undefined);
   const recorded = [];
   if (!syncOnly) {
@@ -190,11 +230,14 @@ export async function collectAndSyncDomains({
   }
 
   if (inventoryOnly) {
-    return { mode: 'inventory-only', at, recorded };
+    return {
+      mode: 'inventory-only',
+      at,
+      ...(manifestIndex?.present ? { manifestIndex: { schemaVersion: manifestIndex.schemaVersion, verified: manifestIndex.verified, domains: Object.keys(manifestIndex.entries).sort() } } : {}),
+      recorded,
+    };
   }
 
-  const operator = operatorClient ?? (env ? await env.client('operator') : undefined);
-  if (!operator) throw new Error('An environment or Foundry operator client is required');
   const sync = await syncDomainsToFoundry({
     operatorClient: operator,
     runnerClient: runnerClient ?? operator,
@@ -204,5 +247,11 @@ export async function collectAndSyncDomains({
     connectionOptions,
   });
 
-  return { mode: syncOnly ? 'sync-only' : 'collect-and-sync', at, recorded, sync };
+  return {
+    mode: syncOnly ? 'sync-only' : 'collect-and-sync',
+    at,
+    ...(manifestIndex?.present ? { manifestIndex: { schemaVersion: manifestIndex.schemaVersion, verified: manifestIndex.verified, domains: Object.keys(manifestIndex.entries).sort() } } : {}),
+    recorded,
+    sync,
+  };
 }

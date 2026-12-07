@@ -14,9 +14,9 @@
       "submits": ["Research"],
       "markings": [],
       "actions": [
-        "CreateStudy", "StartStudyPlanning", "SubmitResearchPlan", "RecordResearchEvidence", "AdvanceStudyLifecycle",
-        "RequestDataPreparation", "SubmitDataPreparation", "RequestComputeLease", "RegisterResearchEnvironmentSpec", "RegisterBacktestReport",
-        "RelateDomainRecords"
+        "CreateStudy", "RegisterHypothesis", "StartStudyPlanning", "SubmitResearchPlan", "RecordResearchEvidence", "AdvanceStudyLifecycle",
+        "RequestDataPreparation", "SubmitDataPreparation", "ClaimHoldout", "WithdrawHoldoutClaim", "RecordDataExposure",
+        "RequestComputeLease", "RegisterResearchEnvironmentSpec", "RegisterBacktestReport", "RelateDomainRecords"
       ]
     },
     "independent-evaluator": {
@@ -24,7 +24,10 @@
       "organizationRole": "editor", "reads": ["Research", "Strategy", "Data"],
       "submits": ["Research"],
       "markings": ["FOLD_VALIDATION", "SEALED_HOLDOUT"],
-      "actions": ["RecordResearchEvaluation", "RegisterValidationProtocol", "AdvanceStrategyValidation", "RelateDomainRecords"]
+      "actions": [
+        "RecordResearchEvaluation", "RegisterValidationProtocol", "AdvanceStrategyValidation",
+        "ClaimHoldout", "WithdrawHoldoutClaim", "RecordDataExposure", "RelateDomainRecords"
+      ]
     },
     "data-agent": {
       "purpose": "Keeps the data catalogue: quality, snapshots, permission requests, preparation. Never around a license, never a holdout.",
@@ -39,7 +42,7 @@
       "submits": ["Infrastructure", "Capability", "Identity", "Cost"],
       "markings": [],
       "actions": [
-        "RelateProviderResources", "RecordExecutionReceipt", "RegisterSoftwareArtifact", "RegisterBudget",
+        "RelateProviderResources", "RelateDomainRecords", "RecordExecutionReceipt", "RegisterSoftwareArtifact", "RegisterBudget",
         "RegisterResearchEnvironmentSpec", "RegisterDeploymentEnvironment", "RegisterServiceDeployment",
         "ReserveComputeBudget", "StartComputeAllocation", "RecordComputeAllocated",
         "RequestComputeRelease", "RecordComputeReleased", "FailComputeLease", "ReconcileComputeLease",
@@ -73,7 +76,7 @@
       "submits": ["Risk"],
       "markings": [],
       "actions": [
-        "RecordRiskAssessment", "RecordRiskApproval", "ApproveAllocationProposal", "RejectOrExpireAllocationProposal",
+        "RecordRiskAssessment", "RecordRiskApproval", "RecordPromotionDecision", "ApproveAllocationProposal", "RejectOrExpireAllocationProposal",
         "SubmitDeploymentForApproval", "ApproveDeployment", "OpenRiskIncident", "AdvanceRiskIncident", "RecordExecutionReceipt", "RelateDomainRecords"
       ]
     },

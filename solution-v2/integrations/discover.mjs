@@ -47,6 +47,8 @@ export async function runGcpDiscovery({ projects = [], regions = [], at, exec } 
     rows: merged(results.flatMap(r => r.rows)),
     commands: results.flatMap(r => r.commands),
     complete: results.every(r => r.complete),
+    versionCheck: results[0].versionCheck,
+    warnings: [...new Set(results.flatMap(r => r.warnings ?? []))],
   };
 }
 
@@ -119,9 +121,11 @@ export async function discoverAndSync({
     return {
       mode: 'dry-run',
       at,
-      runs: runs.map(({ provider, scope, adapter, complete, rows, commands }) => ({
+      runs: runs.map(({ provider, scope, adapter, complete, rows, commands, versionCheck, warnings }) => ({
         provider, scope, adapter, complete, rowCount: rows.length,
         kinds: Object.fromEntries([...new Set(rows.map(r => r.kind))].sort().map(k => [k, rows.filter(r => r.kind === k).length])),
+        ...(versionCheck ? { versionCheck } : {}),
+        ...(warnings?.length ? { warnings } : {}),
         commands,
       })),
     };

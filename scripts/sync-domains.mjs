@@ -8,9 +8,10 @@ import { DOMAIN_SOURCE_DOMAINS } from '../solution-v2/resources/domains.mjs';
 
 const usage = `npm run sync:domains -- [options]
 
-  --domain <name|all>          Business Domain to sync (Research|Data|Strategy|Portfolio|Risk|Trading|all; repeatable)
+  --domain <name|all>          Business Domain to sync (Research|Data|Strategy|Portfolio|Risk|Trading|Infrastructure|all; repeatable)
   --fixture <file.json>        deterministic read-only Domain manifest fixture
-  --manifest-dir <dir>         directory containing read-only <domain>.json manifests
+  --manifest-dir <dir>         directory containing read-only <domain>.json manifests (auto-verifies manifest-index.json if present)
+  --require-index              fail closed if <manifest-dir>/manifest-index.json (monday-foundry-seam/v1) is missing or omits a selected domain
   --at <iso-timestamp>         observation timestamp (default: now)
   --dry-run                    collect, redact and validate only; write nothing to Postgres or Foundry
   --inventory-only             write runs to Postgres inventory (sources.*) only; skip Foundry sync
@@ -23,6 +24,7 @@ export function parseDomainArgs(argv, env = process.env) {
     domains: [],
     fixturePath: undefined,
     manifestDir: undefined,
+    requireIndex: false,
     at: undefined,
     dryRun: false,
     inventoryOnly: false,
@@ -47,6 +49,7 @@ export function parseDomainArgs(argv, env = process.env) {
       }
       case '--fixture': options.fixturePath = next(); break;
       case '--manifest-dir': options.manifestDir = next(); break;
+      case '--require-index': options.requireIndex = true; break;
       case '--at': options.at = next(); break;
       case '--dry-run': options.dryRun = true; break;
       case '--inventory-only': options.inventoryOnly = true; break;
@@ -81,6 +84,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       domains,
       fixture,
       manifestDir: opts.manifestDir,
+      requireIndex: opts.requireIndex,
       at: opts.at ?? fixture?.at ?? new Date().toISOString(),
       dryRun: opts.dryRun,
       inventoryOnly: opts.inventoryOnly,

@@ -18,9 +18,10 @@ export const VALUES = {
   envspec: '[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}',
   relpath: '[A-Za-z0-9][A-Za-z0-9._/-]{0,180}',
   localdir: '/[A-Za-z0-9._/-]{1,200}',
+  localfile: '/[A-Za-z0-9._/-]{1,240}',
 };
 
-const PATH_VALUES = new Set(['config', 'localdir', 'relpath']);
+const PATH_VALUES = new Set(['config', 'localdir', 'localfile', 'relpath']);
 const PATH_TRAVERSAL_RE = /(?:^|\/)\.\.(?:\/|$)|\\|\0/;
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
 import { parseDomainArgs } from '../../scripts/sync-domains.mjs';
 import {
-  assertNoSecrets, collectDataDomain, collectDomain, collectPortfolioDomain, collectResearchDomain,
+  assertNoSecrets, collectDataDomain, collectDomain, collectInfrastructureDomain, collectPortfolioDomain, collectResearchDomain,
   collectRiskDomain, collectStrategyDomain, collectTradingDomain, loadDomainManifestFromDir, redactDomainText,
 } from '../integrations/domain-collectors.mjs';
 import { buildWriteDomainRunSql, reconcileDomainSyncRun, validateDomainRows } from '../integrations/domain-store.mjs';
@@ -20,7 +20,7 @@ import { DEFAULT_AT as AT, makeCompleteDomainsFixture } from './fixtures/domains
 
 const model = new Ontology(document);
 
-test('all 6 remaining Business Domain collectors normalize and validate all 36 source types with zero secrets', () => {
+test('all 7 Business Domain collectors normalize and validate all 37 source types with zero secrets', () => {
   const fixture = makeCompleteDomainsFixture();
   const collectors = {
     Data: collectDataDomain,
@@ -29,6 +29,7 @@ test('all 6 remaining Business Domain collectors normalize and validate all 36 s
     Portfolio: collectPortfolioDomain,
     Risk: collectRiskDomain,
     Trading: collectTradingDomain,
+    Infrastructure: collectInfrastructureDomain,
   };
   const seenKinds = new Set();
   for (const domain of DOMAIN_SOURCE_DOMAINS) {
@@ -42,7 +43,7 @@ test('all 6 remaining Business Domain collectors normalize and validate all 36 s
       model.objectValidators.get(r.kind).parse(r.properties);
     }
   }
-  assert.deepEqual([...seenKinds].sort(), [...DOMAIN_SOURCE_TYPES].sort(), 'all 36 domain source types exercised');
+  assert.deepEqual([...seenKinds].sort(), [...DOMAIN_SOURCE_TYPES].sort(), 'all 37 domain source types exercised');
   // Verify forbidden apiKey / apiSecret on TradingAccount were stripped silently.
   const pfRun = collectPortfolioDomain(fixture.domains.Portfolio, { at: AT });
   const acct = pfRun.rows.find(r => r.kind === 'TradingAccount');
@@ -268,7 +269,7 @@ test('sync-domains CLI arg parser, manifest-dir loader, and dry-run orchestrator
   const fixture = makeCompleteDomainsFixture();
   const summary = await collectAndSyncDomains({ domains: DOMAIN_SOURCE_DOMAINS, fixture, dryRun: true });
   assert.equal(summary.mode, 'dry-run');
-  assert.equal(summary.runs.length, 6);
+  assert.equal(summary.runs.length, 7);
   assert.ok(summary.runs.every(r => r.complete === true && r.rowCount > 0));
 
   // Missing manifest in manifestDir marks complete: false safely; unknown domains & symlinks are rejected (F-05).

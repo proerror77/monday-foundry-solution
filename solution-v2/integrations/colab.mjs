@@ -2,6 +2,7 @@
 // yields no fact, never an empty one. The account is known by a digest of its email; the email itself never leaves.
 // Discovery keeps its own session file, so it never changes the sessions the operator works with.
 import { createHash } from 'node:crypto';
+import { checkAdapterVersion } from '../resources/catalogue.mjs';
 import { assertNoSecrets, redactText } from './redact.mjs';
 import { contractRows, credentialRow, merged, row } from './rows.mjs';
 
@@ -133,6 +134,9 @@ export async function discoverColab({ run, config, at = new Date().toISOString()
     try { parseSessions(sessions); } catch { parsed = false; }
   }
   const complete = parsed && commands.every(c => c.exitCode === 0);
+  const detectedVersion = parseVersion(version);
+  const versionCheck = checkAdapterVersion('colab', detectedVersion);
+  const warnings = versionCheck.warning ? [versionCheck.warning] : (versionCheck.reason ? [versionCheck.reason] : []);
   const rows = colabRows({ at, version, whoami, usage, sessions, help, understood: complete });
-  return { provider: 'colab', scope: 'colab account of the workstation credential', adapter: `colab:colab-cli/${parseVersion(version) ?? 'unknown'}`, at, rows, commands, complete };
+  return { provider: 'colab', scope: 'colab account of the workstation credential', adapter: `colab:colab-cli/${detectedVersion ?? 'unknown'}`, at, rows, commands, complete, versionCheck, warnings };
 }

@@ -29,14 +29,76 @@ export const PROVIDERS = {
 /** How each provider is reached. `verifiedWith` is the CLI version the contracts below were checked against. */
 export const ADAPTERS = {
   gcp: {
-    program: 'gcloud', name: 'gcloud', title: 'Google Cloud CLI', verifiedWith: '550.0.0', runner: 'operator workstation',
+    program: 'gcloud', name: 'gcloud', title: 'Google Cloud CLI', verifiedWith: '550.0.0', supportedRange: '>=550.0.0 <551.0.0', runner: 'operator workstation',
     credential: { name: 'gcloud', title: 'gcloud credentials of the operator workstation', secretRef: 'workstation:gcloud-credential-store' },
   },
   colab: {
-    program: 'colab', name: 'colab-cli', title: 'Google Colab CLI', verifiedWith: '0.8.0', runner: 'operator workstation',
+    program: 'colab', name: 'colab-cli', title: 'Google Colab CLI', verifiedWith: '0.8.0', supportedRange: '>=0.8.0 <0.9.0', runner: 'operator workstation',
     credential: { name: 'adc', title: 'Application Default Credentials of the operator workstation', secretRef: 'workstation:application-default-credentials' },
   },
 };
+
+const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)$/;
+
+/** Parses strict `MAJOR.MINOR.PATCH` semver strings; returns undefined on unparseable input. */
+export function parseSemver(version) {
+  if (typeof version !== 'string') return undefined;
+  const m = SEMVER_RE.exec(version.trim());
+  if (!m) return undefined;
+  return { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]), raw: m[0] };
+}
+
+/**
+ * Evaluates a detected CLI version against `ADAPTERS[provider].verifiedWith`:
+ * - For `>= 1.0.0` (e.g. `gcloud 550.0.0`): same major version and `>= verifiedWith` (`>=550.0.0 <551.0.0`).
+ * - For `0.x` pre-1.0 (e.g. `colab 0.8.0`): same `0.minor` and `patch >= verifiedWith.patch` (`>=0.8.0 <0.9.0`).
+ * Records both `detectedVersion` and `verifiedWith` and emits a non-fatal warning on compatible drift.
+ */
+export function checkAdapterVersion(provider, detectedVersion) {
+  const adapter = ADAPTERS[provider];
+  if (!adapter) throw new Error(`Unknown adapter provider: ${provider}`);
+  const base = parseSemver(adapter.verifiedWith);
+  const detected = parseSemver(detectedVersion);
+  const supportedRange = adapter.supportedRange ?? (base.major === 0
+    ? `>=${base.raw} <0.${base.minor + 1}.0`
+    : `>=${base.raw} <${base.major + 1}.0.0`);
+
+  if (!detected) {
+    return {
+      compatible: false,
+      exactMatch: false,
+      detectedVersion: detectedVersion ?? undefined,
+      verifiedWith: adapter.verifiedWith,
+      supportedRange,
+      reason: `Unparseable ${adapter.name} version "${detectedVersion ?? 'unknown'}" (verifiedWith ${adapter.verifiedWith}, supported ${supportedRange})`,
+    };
+  }
+  const exactMatch = detected.raw === base.raw;
+  const compatible = base.major === 0
+    ? (detected.major === 0 && detected.minor === base.minor && detected.patch >= base.patch)
+    : (detected.major === base.major && (detected.minor > base.minor || (detected.minor === base.minor && detected.patch >= base.patch)));
+
+  if (!compatible) {
+    return {
+      compatible: false,
+      exactMatch: false,
+      detectedVersion: detected.raw,
+      verifiedWith: adapter.verifiedWith,
+      supportedRange,
+      reason: `${adapter.name} version ${detected.raw} is outside supported range ${supportedRange} (verifiedWith ${adapter.verifiedWith})`,
+    };
+  }
+  return {
+    compatible: true,
+    exactMatch,
+    detectedVersion: detected.raw,
+    verifiedWith: adapter.verifiedWith,
+    supportedRange,
+    ...(exactMatch ? {} : {
+      warning: `Detected ${adapter.name} ${detected.raw} differs from verifiedWith ${adapter.verifiedWith} (compatible within ${supportedRange})`,
+    }),
+  };
+}
 
 const object = (properties, required = Object.keys(properties)) => ({ type: 'object', additionalProperties: false, required, properties });
 const text = { type: 'string' };
@@ -79,17 +141,17 @@ export const CAPABILITIES = [
     provider: 'colab', operation: 'PrepareResearchEnvironment', title: 'Prepare a research environment on a Colab runtime', version: '1.0.0', executor: 'colab-compute',
     safetyClass: 'sandbox_compute', executionMode: 'async_readback', requiredPermissions: ['userinfo.email', 'colaboratory'],
     resourceSelector: 'an allocated Colab runtime and a ResearchEnvironmentSpec',
-    input: object({ session, environmentSpecId, lockfileDigest: text }), output: object({ environmentDigest: text, receipt }),
+    input: object({ session, environmentSpecId, lockfileDigest: text, scriptPath: text }), output: object({ environmentDigest: text, receipt }),
     idempotency: 'Installing the locked dependencies again changes nothing; the digest of what is installed is compared with the spec',
-    resultVerification: 'The installed dependencies are listed on the runtime and hashed; a digest that differs from the spec fails the environment',
+    resultVerification: 'Executed via `colab exec -s <session> -f <scriptPath> --env MONDAY_ENV_SPEC=... --env MONDAY_LOCKFILE_DIGEST=...`; a digest that differs from the spec fails the environment',
   },
   {
     provider: 'colab', operation: 'SubmitComputeJob', title: 'Run an approved job on a Colab runtime', version: '1.0.0', executor: 'colab-compute',
     safetyClass: 'sandbox_compute', executionMode: 'async_readback', requiredPermissions: ['userinfo.email', 'colaboratory'],
     resourceSelector: 'a prepared Colab research environment',
-    input: object({ session, jobId, scriptDigest: text, inputDigest: text }), output: object({ status: { enum: ['accepted', 'running'] }, receipt }),
+    input: object({ session, jobId, scriptPath: text, scriptDigest: text, inputDigest: text }), output: object({ status: { enum: ['accepted', 'running'] }, receipt }),
     idempotency: 'The job id is the request id. A job already accepted under it is not started again',
-    resultVerification: 'Accepted is not success: the job is read back until it ends, and its artifacts are hashed',
+    resultVerification: 'Executed via `colab exec -s <session> -f <scriptPath> --env MONDAY_JOB_ID=... --env MONDAY_SCRIPT_DIGEST=... --env MONDAY_INPUT_DIGEST=...` after verifying local script SHA-256; accepted is not success',
   },
   {
     provider: 'colab', operation: 'ReadComputeJobStatus', title: 'Read the state of a Colab job', version: '1.0.0', executor: 'colab-compute',
