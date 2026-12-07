@@ -29,6 +29,8 @@ const DAY_MS = 86_400_000;
 const MAX_WINDOW_DAYS = 366;
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const HOLDOUT_PURPOSE_RE = /^(?:holdout_scored|sealed_holdout|holdout)$/i;
+const ZERO_FIT_EVIDENCE_KIND_RE = /^(?:zero[_-]?fit(?:[_-][a-z0-9_-]+)?|pre[_-]?compute[_-]?baseline|baseline[_-]?precheck)$/i;
+const ZERO_FIT_REPORT_METHOD_RE = /(?:zero[_-]?fit|pre[_-]?compute[_-]?baseline|baseline[_-]?precheck)/i;
 
 function assertGovernanceWritableKey(type, id) {
   if (typeof id === 'string' && SOURCE_MIRROR_KEY_RE.test(id)) {
@@ -967,6 +969,46 @@ export const guards = {
     }
     return true;
   },
+
+  async PlanAddressesActiveDirectives({ addressedDirectiveRefs, directiveComplianceRationale }, { objects }) {
+    const directives = await allOf(objects, 'LearningDirective');
+    const active = directives.filter(d => d.properties?.status === 'active');
+    if (!active.length) return true;
+    if (!Array.isArray(addressedDirectiveRefs) || !addressedDirectiveRefs.length) return false;
+    if (typeof directiveComplianceRationale !== 'string' || !directiveComplianceRationale.trim()) return false;
+    const addressed = new Set(addressedDirectiveRefs);
+    return active.every(d => addressed.has(d.ref.id));
+  },
+
+  async ZeroFitEvidenceExists({ lease }, { objects }) {
+    const leaseObj = await objects.read(lease);
+    const linkedStudies = await objects.follow(lease, 'study');
+    const studyRef = linkedStudies[0]?.ref
+      ?? (leaseObj.properties?.studyRef ? { type: 'Study', id: leaseObj.properties.studyRef } : undefined);
+    if (!studyRef) return false;
+    const evidenceList = await objects.follow(studyRef, 'evidence');
+    for (const ev of evidenceList) {
+      const props = ev.properties ?? {};
+      if (!isSha256(props.digest) || typeof props.source !== 'string' || !props.source.trim()) continue;
+      if (ZERO_FIT_EVIDENCE_KIND_RE.test(String(props.kind ?? '').trim())) return true;
+      if (props.reportRef) {
+        const report = await safeRead(objects, { type: 'BacktestReport', id: props.reportRef });
+        if (report && ZERO_FIT_REPORT_METHOD_RE.test(String(report.properties?.method ?? ''))) return true;
+      }
+    }
+    return false;
+  },
+
+  async LearningDirectiveTransitionIsValid({ directive, status, supersededByRef }, { objects }) {
+    const current = await objects.read(directive);
+    if (current.properties?.status !== 'active') return false;
+    if (status === 'superseded') {
+      if (!supersededByRef || supersededByRef === directive.id) return false;
+      const replacement = await safeRead(objects, { type: 'LearningDirective', id: supersededByRef });
+      if (!replacement) return false;
+    }
+    return true;
+  },
 };
 
 // ============================================================================
@@ -1397,14 +1439,55 @@ const edits = {
         proposedBy: input.proposedBy, methods: input.methods, dependencies: input.dependencies,
         datasetVersionRefs: input.datasetVersionRefs, environmentSpecRef: input.environmentSpecRef,
         codeDigest: input.codeDigest, capabilityRefs: input.capabilityRefs, budgetRef: input.budgetRef,
-        validationProtocol: input.validationProtocol, approvalState: 'proposed',
+        validationProtocol: input.validationProtocol,
+        addressedDirectiveRefs: input.addressedDirectiveRefs,
+        directiveComplianceRationale: input.directiveComplianceRationale,
+        approvalState: 'proposed',
       }));
       await graph.link({ type: 'ResearchPlanVersionStudy', from: planRef, to: input.study });
       if (input.budgetRef) await safeLink(graph, { type: 'ResearchPlanVersionBudget', from: planRef, to: { type: 'Budget', id: input.budgetRef } });
       if (input.environmentSpecRef) await safeLink(graph, { type: 'ResearchPlanVersionEnvironmentSpec', from: planRef, to: { type: 'ResearchEnvironmentSpec', id: input.environmentSpecRef } });
       await linkIdList(graph, 'ResearchPlanVersionDatasetVersions', planRef, 'DatasetVersion', input.datasetVersionRefs);
       await linkIdList(graph, 'ResearchPlanVersionCapabilities', planRef, 'ResourceCapability', input.capabilityRefs);
+      await linkIdList(graph, 'ResearchPlanVersionAddressedDirectives', planRef, 'LearningDirective', input.addressedDirectiveRefs);
       await graph.edit(input.study, currentStudy.revision, { state: 'AwaitingPlanApproval' });
+    });
+  },
+
+  async RecordLearningDirective(input, context) {
+    const ref = { type: 'LearningDirective', id: input.directiveId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        directiveId: input.directiveId,
+        title: input.title,
+        status: input.status ?? 'active',
+        scope: input.scope,
+        summary: input.summary,
+        falsifiedClaim: input.falsifiedClaim,
+        evidenceRefs: input.evidenceRefs,
+        findingRefs: input.findingRefs,
+        supersededByRef: input.supersededByRef,
+        recordedAt: input.recordedAt ?? new Date().toISOString(),
+        recordedBy: input.recordedBy ?? (actorOf(context) || undefined),
+      }));
+      await linkIdList(graph, 'LearningDirectiveEvidences', ref, 'Evidence', input.evidenceRefs);
+      await linkIdList(graph, 'LearningDirectiveFindings', ref, 'Finding', input.findingRefs);
+      if (input.supersededByRef) {
+        await safeLink(graph, { type: 'LearningDirectiveSupersededBy', from: ref, to: { type: 'LearningDirective', id: input.supersededByRef } });
+      }
+    });
+  },
+
+  async SupersedeLearningDirective({ directive, status, supersededByRef }, context) {
+    return context.edit(directive, async graph => {
+      const current = await graph.read(directive);
+      await graph.edit(directive, current.revision, clean({
+        status,
+        supersededByRef,
+      }));
+      if (supersededByRef) {
+        await replaceLink(graph, 'LearningDirectiveSupersededBy', 'supersededBy', directive, { type: 'LearningDirective', id: supersededByRef });
+      }
     });
   },
 

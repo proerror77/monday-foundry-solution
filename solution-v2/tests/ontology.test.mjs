@@ -20,7 +20,7 @@ const typeOf = name => document.objectTypes.find(type => type.apiName === name);
 
 // The object types of the architecture, Domain by Domain.
 const ARCHITECTURE = {
-  Research: ['Study', 'ResearchPlanVersion', 'Hypothesis', 'Experiment', 'ExperimentRun', 'ResearchArtifact', 'BacktestReport', 'Evidence', 'Finding', 'ResearchEvaluation', 'ResearchDecision'],
+  Research: ['Study', 'ResearchPlanVersion', 'Hypothesis', 'Experiment', 'ExperimentRun', 'ResearchArtifact', 'BacktestReport', 'Evidence', 'Finding', 'ResearchEvaluation', 'ResearchDecision', 'LearningDirective'],
   Strategy: ['Strategy', 'StrategyProposal', 'StrategyVersion', 'ValidationProtocol', 'StrategyValidation', 'TrialDeployment', 'PerformanceObservation', 'TrialReport', 'PromotionDecision', 'StrategyDeployment'],
   Portfolio: ['Portfolio', 'TradingAccount', 'Position', 'Balance', 'PortfolioSnapshot', 'CapitalAllocation', 'AllocationProposal'],
   Risk: ['RiskPolicy', 'RiskLimit', 'RiskAssessment', 'StressTestReport', 'RiskApproval', 'RiskObservation', 'RiskIncident'],

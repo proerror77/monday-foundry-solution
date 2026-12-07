@@ -3,12 +3,14 @@
 // supports read-only CLI flag verification, fixture / dry-run verification, and posting verified ExecutionReceipts to Foundry.
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { environment } from './environment.mjs';
 import {
   COLAB_COMPUTE_OPERATIONS, createColabComputeAdapter, recordColabReceiptInFoundry,
   validateColabInput, verifyColabCliCapabilities,
 } from '../solution-v2/integrations/colab-compute.mjs';
 import { fixtureExec } from '../solution-v2/integrations/discover.mjs';
+import {
+  applyTargetOption, createTargetDefaults, resolveFoundryClient, UNIFIED_TARGET_USAGE,
+} from '../solution-v2/integrations/foundry-target.mjs';
 
 export const USAGE = `npm run -s colab:compute -- <command> [options]
 
@@ -26,6 +28,7 @@ Options:
   --artifact-dir <dir>         local directory for CollectArtifacts downloads (default: /tmp/monday-colab-artifacts)
   --sequence <int>             receipt sequence number when posting to Foundry (default: 1)
   --title <text>               optional receipt title when posting to Foundry
+${UNIFIED_TARGET_USAGE}
   --env-project <name>         Foundry Compose project (default: MONDAY_PROJECT or monday-foundry-v2)
   --port <number>              Foundry loopback port (default: MONDAY_PORT or 3312)
   --principal <name>           Foundry principal for --post-receipt (default: infrastructure-agent)
@@ -33,6 +36,7 @@ Options:
 
 export function parseColabComputeArgs(argv, env = process.env) {
   const options = {
+    ...createTargetDefaults(env),
     command: undefined,
     inputRaw: undefined,
     fixturePath: undefined,
@@ -42,8 +46,6 @@ export function parseColabComputeArgs(argv, env = process.env) {
     artifactDir: '/tmp/monday-colab-artifacts',
     sequence: 1,
     title: undefined,
-    project: env.MONDAY_PROJECT ?? 'monday-foundry-v2',
-    port: Number(env.MONDAY_PORT ?? 3312),
     principal: 'infrastructure-agent',
     help: false,
   };
@@ -53,6 +55,7 @@ export function parseColabComputeArgs(argv, env = process.env) {
       if (i + 1 >= argv.length) throw new Error(`Missing value for ${arg}`);
       return argv[++i];
     };
+    if (applyTargetOption(arg, next, options)) continue;
     switch (arg) {
       case '-h': case '--help': options.help = true; break;
       case '--input': options.inputRaw = next(); break;
@@ -125,7 +128,7 @@ export async function runColabComputeCli(opts, { exec, getClient } = {}) {
     if (!result.receipt) {
       throw new Error(`Operation ${opts.command} does not produce an ExecutionReceipt to post`);
     }
-    const client = getClient ? await getClient(opts.principal) : await environment(opts.project, opts.port).client(opts.principal);
+    const client = getClient ? await getClient(opts.principal) : await resolveFoundryClient(opts, opts.principal);
     await recordColabReceiptInFoundry(client, result.receipt, { sequence: opts.sequence, title: opts.title });
     postedReceipt = true;
   }

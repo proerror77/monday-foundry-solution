@@ -1,11 +1,19 @@
 // Single authoritative redaction & secret-assertion module shared across all V2 collectors,
 // discovery pipelines, sandbox compute adapters, and Postgres inventory SQL writers.
 
-export const FORBIDDEN_FIELD_RE = /^(api[_-]?key|api[_-]?secret|secret|password|passwd|token|access[_-]?token|refresh[_-]?token|private[_-]?key|passphrase|ssh[_-]?key|credentials?|auth[_-]?header|cookie|session[_-]?secret)$/i;
+export const FORBIDDEN_FIELD_RE = /^(api[_-]?key|api[_-]?secret|access[_-]?key[_-]?(?:id|secret)?|security[_-]?token|secret|password|passwd|token|access[_-]?token|refresh[_-]?token|private[_-]?key|passphrase|ssh[_-]?key|credentials?|auth[_-]?header|cookie|session[_-]?secret)$/i;
 
 const PRIVATE_IPV4_BODY = '(?:10(?:\\.(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)){3}|172\\.(?:1[6-9]|2\\d|3[01])(?:\\.(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)){2}|192\\.168(?:\\.(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)){2}|127(?:\\.(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)){3}|169\\.254(?:\\.(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)){2})';
 const PRIVATE_IPV4_RE = new RegExp(`(?<![0-9.])${PRIVATE_IPV4_BODY}(?![0-9.])`, 'g');
 const PRIVATE_IPV4_ASSERT_RE = new RegExp(`(?<![0-9.])${PRIVATE_IPV4_BODY}(?![0-9.])`);
+const ANY_IPV4_BODY = '(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)(?:\\.(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)){3}';
+const ANY_IPV4_RE = new RegExp(`(?<![0-9.])${ANY_IPV4_BODY}(?![0-9.])`, 'g');
+const ANY_IPV4_ASSERT_RE = new RegExp(`(?<![0-9.])${ANY_IPV4_BODY}(?![0-9.])`);
+// Matches full 8-group IPv6 and compressed (`::`) IPv6 (including IPv4-mapped `::ffff:a.b.c.d`) without
+// falsely matching ISO timestamps (`00:00:00`) or `provider:account:scope:native` external keys.
+const ANY_IPV6_BODY = `(?:(?:[0-9A-Fa-f]{1,4}:){7}[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}:){1,7}:(?:[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,5})?|::(?:ffff:(?:${ANY_IPV4_BODY}|[0-9A-Fa-f]{1,4}:[0-9A-Fa-f]{1,4})|[0-9A-Fa-f]{1,4}(?::[0-9A-Fa-f]{1,4}){0,6}))`;
+const ANY_IPV6_RE = new RegExp(`(?<![0-9A-Fa-f:])${ANY_IPV6_BODY}(?![0-9A-Fa-f:])`, 'gi');
+const ANY_IPV6_ASSERT_RE = new RegExp(`(?<![0-9A-Fa-f:])${ANY_IPV6_BODY}(?![0-9A-Fa-f:])`, 'i');
 
 // Ordered carefully so broader/composite patterns (full PEM blocks, SSH keys including sk-ssh-*,
 // credentialed URIs) are redacted before narrower tokens or email addresses.
@@ -28,6 +36,7 @@ const SECRET_VALUE_PATTERNS = [
   /\bya29\.[A-Za-z0-9._-]+/g,
   /\bAIza[0-9A-Za-z_-]{20,}/g,
   /\bAKIA[0-9A-Z]{16}\b/g,
+  /\bLTAI[0-9A-Za-z]{12,24}\b/g,
   /\bxox[baprs]-[A-Za-z0-9-]+/g,
   // RFC1918, loopback, and link-local IPv4 addresses.
   PRIVATE_IPV4_RE,
@@ -47,6 +56,7 @@ const FORBIDDEN_SERIALIZED_CHECKS = [
   { name: 'Google OAuth token', re: /\bya29\.[A-Za-z0-9._-]+/ },
   { name: 'Google API key', re: /\bAIza[0-9A-Za-z_-]{20,}/ },
   { name: 'AWS access key', re: /\bAKIA[0-9A-Z]{16}\b/ },
+  { name: 'Aliyun AccessKeyId', re: /\bLTAI[0-9A-Za-z]{12,24}\b/ },
   { name: 'Slack token', re: /\bxox[baprs]-[A-Za-z0-9-]+/ },
   { name: 'private IPv4 address', re: PRIVATE_IPV4_ASSERT_RE },
   { name: 'email address', re: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/ },
@@ -86,5 +96,23 @@ export function assertNoSecrets(value, label = 'payload') {
     if (re.test(serialized)) {
       throw new Error(`Redaction violation in ${label}: detected ${name}`);
     }
+  }
+}
+
+/** Redacts all public and private IPv4 and IPv6 addresses in addition to standard secret/PII patterns. */
+export function redactAllIps(text) {
+  return redactText(text)
+    .replace(ANY_IPV6_RE, '[REDACTED]')
+    .replace(ANY_IPV4_RE, '[REDACTED]');
+}
+
+/** Verifies that serialized payloads contain zero raw public or private IPv4/IPv6 addresses. */
+export function assertNoIpAddresses(value, label = 'payload') {
+  const serialized = typeof value === 'string' ? value : JSON.stringify(value);
+  if (ANY_IPV6_ASSERT_RE.test(serialized)) {
+    throw new Error(`Redaction violation in ${label}: detected IPv6 address`);
+  }
+  if (ANY_IPV4_ASSERT_RE.test(serialized)) {
+    throw new Error(`Redaction violation in ${label}: detected IPv4 address`);
   }
 }

@@ -67,6 +67,12 @@ export const GUARD_FUNCTIONS = [
   guard('PromotionDecisionIsAuthorized', 'Eligible PromotionDecision requires StrategyValidation in EligibleForPortfolioReview, pinned StrategyVersion codeDigest, valid AllocationProposal (if given), and unexpired validUntil',
     { version: refSchema, validation: refSchema, allocationProposalRef: key, conclusion: oneOf('eligible', 'not_eligible'), approver: text, validUntil: instant },
     ['version', 'validation', 'conclusion', 'approver']),
+  guard('PlanAddressesActiveDirectives', 'When active LearningDirectives exist, ResearchPlanVersion must reference every active directiveId in addressedDirectiveRefs and provide a non-empty compliance rationale',
+    { addressedDirectiveRefs: list(key), directiveComplianceRationale: text }, []),
+  guard('ZeroFitEvidenceExists', 'Authorizing a ComputeLease requires linked Study zero-fit / pre-compute baseline Evidence with a valid SHA-256 digest',
+    { lease: refSchema }),
+  guard('LearningDirectiveTransitionIsValid', 'Only an active LearningDirective may be superseded or archived, and supersededByRef must name a different existing LearningDirective',
+    { directive: refSchema, status: oneOf('superseded', 'archived'), supersededByRef: key }, ['directive', 'status']),
 ];
 
 // Read-only governance inspection Functions callable by Agents and operators.
@@ -297,9 +303,32 @@ const ACTIONS = [
       study: refSchema, planVersionId: key, title: text, version: text, proposedBy: text, methods: text,
       dependencies: text, datasetVersionRefs: list(key), environmentSpecRef: key, codeDigest: sha256,
       capabilityRefs: list(key), budgetRef: key, validationProtocol: text,
+      addressedDirectiveRefs: list(key), directiveComplianceRationale: text,
     },
     required: ['study', 'planVersionId', 'title', 'version', 'proposedBy'],
     objectParameters: { study: 'Study' },
+    criteria: [['PlanAddressesActiveDirectives', {
+      addressedDirectiveRefs: p('addressedDirectiveRefs'),
+      directiveComplianceRationale: p('directiveComplianceRationale'),
+    }, 'ResearchPlanVersion must reference every active LearningDirective in addressedDirectiveRefs with a non-empty directiveComplianceRationale']],
+  }),
+  editAction('RecordLearningDirective', 'Record a durable LearningDirective capturing a falsified claim and operational constraint for future research plans', {
+    parameters: {
+      directiveId: key, title: text, status: oneOf('active', 'superseded', 'archived'), scope: text,
+      summary: text, falsifiedClaim: text, evidenceRefs: list(key), findingRefs: list(key),
+      supersededByRef: key, recordedAt: instant, recordedBy: text,
+    },
+    required: ['directiveId', 'title', 'scope', 'summary', 'falsifiedClaim'],
+  }),
+  editAction('SupersedeLearningDirective', 'Transition an active LearningDirective to superseded or archived (never callable by research-agent)', {
+    parameters: {
+      directive: refSchema, status: oneOf('superseded', 'archived'), supersededByRef: key, reason: text,
+    },
+    required: ['directive', 'status'],
+    objectParameters: { directive: 'LearningDirective' },
+    criteria: [['LearningDirectiveTransitionIsValid', {
+      directive: p('directive'), status: p('status'), supersededByRef: p('supersededByRef'),
+    }, 'Only an active LearningDirective may be superseded or archived, and supersededByRef must name a different existing LearningDirective']],
   }),
   editAction('ApproveResearchPlan', 'Independently approve a ResearchPlanVersion (four-eyes) and move Study to Executing', {
     parameters: { study: refSchema, plan: refSchema, approver: text },
@@ -403,10 +432,12 @@ const ACTIONS = [
     required: ['leaseId', 'title', 'requestId', 'study', 'budget', 'poolRef'],
     objectParameters: { study: 'Study', budget: 'Budget' },
   }),
-  editAction('AuthorizeComputeLease', 'Authorize a ComputeLease (Machinery requires linked Study in active planning/execution)', {
+  editAction('AuthorizeComputeLease', 'Authorize a ComputeLease (Machinery requires linked Study in active planning/execution and zero-fit pre-compute baseline Evidence)', {
     parameters: { lease: refSchema },
     required: ['lease'],
     objectParameters: { lease: 'ComputeLease' },
+    criteria: [['ZeroFitEvidenceExists', { lease: p('lease') },
+      'Linked Study must record zero-fit / pre-compute baseline Evidence with a valid SHA-256 digest before authorizing a ComputeLease']],
   }),
   editAction('ReserveComputeBudget', 'Reserve Budget headroom for an Authorized ComputeLease', {
     parameters: { lease: refSchema, estimatedAmount: number },
@@ -790,27 +821,27 @@ export const GOVERNANCE_ACTIONS = ACTIONS.map(entry => entry.action);
 export const AGENT_PROFILES = [
   {
     apiName: 'ResearchAgent',
-    terms: ['research', 'study', 'hypothesis', 'plan', 'experiment', 'evidence', 'compute lease', '研究', '实验'],
+    terms: ['research', 'study', 'hypothesis', 'plan', 'experiment', 'evidence', 'compute lease', 'learning directive', '研究', '实验'],
     objects: ['Study', 'ResearchPlanVersion', 'Hypothesis', 'Experiment', 'ExperimentRun', 'ResearchArtifact', 'BacktestReport',
-      'Evidence', 'Finding', 'ResearchDecision', 'ComputePool', 'ComputeLease', 'ResearchEnvironmentSpec', 'ResearchEnvironmentInstance',
+      'Evidence', 'Finding', 'ResearchDecision', 'LearningDirective', 'ComputePool', 'ComputeLease', 'ResearchEnvironmentSpec', 'ResearchEnvironmentInstance',
       'ResourceCapability', 'Budget', 'Dataset', 'DatasetVersion', 'ValidationSplit', 'DataExposureRecord', 'DataPreparationRequest'],
-    actions: ['CreateStudy', 'RegisterHypothesis', 'StartStudyPlanning', 'SubmitResearchPlan', 'RecordResearchEvidence', 'AdvanceStudyLifecycle',
+    actions: ['CreateStudy', 'RegisterHypothesis', 'StartStudyPlanning', 'SubmitResearchPlan', 'RecordResearchEvidence', 'RecordLearningDirective', 'AdvanceStudyLifecycle',
       'RequestDataPreparation', 'SubmitDataPreparation', 'ClaimHoldout', 'WithdrawHoldoutClaim', 'RecordDataExposure',
       'RequestComputeLease', 'RegisterResearchEnvironmentSpec', 'RegisterBacktestReport', 'RelateDomainRecords'],
     functions: ['InspectStudyGovernance', 'InspectDataWindow'],
     sources: ['ExperimentSource', 'ExperimentRunSource', 'ResearchArtifactSource', 'BacktestReportSource', 'EvidenceSource', 'FindingSource', 'ResearchEvaluationSource'],
     instructions: [
-      { action: 'SubmitResearchPlan', text: 'Propose immutable plan versions with pinned digests; never approve your own plan.' },
+      { action: 'SubmitResearchPlan', text: 'Propose immutable plan versions with pinned digests addressing every active LearningDirective with compliance rationale; never approve your own plan.' },
       { action: 'ClaimHoldout', text: 'InspectDataWindow before claiming; never overlap exposed or claimed dates on the same Dataset.' },
-      { action: 'RequestComputeLease', text: 'Request sandbox compute against a Study and Budget; external allocation happens only after authorization and budget reservation.' },
+      { action: 'RequestComputeLease', text: 'Record zero-fit pre-compute baseline Evidence on the Study before lease authorization; external allocation happens only after authorization and budget reservation.' },
     ],
   },
   {
     apiName: 'IndependentEvaluator',
-    terms: ['evaluate', 'evaluation', 'backtest', 'validation', 'holdout', 'protocol', '评估', '验证'],
-    objects: ['Study', 'BacktestReport', 'Evidence', 'Finding', 'ResearchEvaluation', 'StrategyVersion', 'ValidationProtocol', 'StrategyValidation',
+    terms: ['evaluate', 'evaluation', 'backtest', 'validation', 'holdout', 'protocol', 'learning directive', '评估', '验证'],
+    objects: ['Study', 'BacktestReport', 'Evidence', 'Finding', 'ResearchEvaluation', 'LearningDirective', 'StrategyVersion', 'ValidationProtocol', 'StrategyValidation',
       'Dataset', 'DatasetVersion', 'ValidationSplit', 'DataExposureRecord'],
-    actions: ['RecordResearchEvaluation', 'RegisterValidationProtocol', 'AdvanceStrategyValidation',
+    actions: ['RecordResearchEvaluation', 'RecordLearningDirective', 'SupersedeLearningDirective', 'RegisterValidationProtocol', 'AdvanceStrategyValidation',
       'ClaimHoldout', 'WithdrawHoldoutClaim', 'RecordDataExposure', 'RelateDomainRecords'],
     functions: ['InspectStudyGovernance', 'InspectDataWindow'],
     sources: ['ExperimentSource', 'ExperimentRunSource', 'ResearchArtifactSource', 'BacktestReportSource', 'EvidenceSource', 'FindingSource', 'ResearchEvaluationSource'],

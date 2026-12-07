@@ -14,7 +14,7 @@
       "submits": ["Research"],
       "markings": [],
       "actions": [
-        "CreateStudy", "RegisterHypothesis", "StartStudyPlanning", "SubmitResearchPlan", "RecordResearchEvidence", "AdvanceStudyLifecycle",
+        "CreateStudy", "RegisterHypothesis", "StartStudyPlanning", "SubmitResearchPlan", "RecordResearchEvidence", "RecordLearningDirective", "AdvanceStudyLifecycle",
         "RequestDataPreparation", "SubmitDataPreparation", "ClaimHoldout", "WithdrawHoldoutClaim", "RecordDataExposure",
         "RequestComputeLease", "RegisterResearchEnvironmentSpec", "RegisterBacktestReport", "RelateDomainRecords"
       ]
@@ -25,7 +25,7 @@
       "submits": ["Research"],
       "markings": ["FOLD_VALIDATION", "SEALED_HOLDOUT"],
       "actions": [
-        "RecordResearchEvaluation", "RegisterValidationProtocol", "AdvanceStrategyValidation",
+        "RecordResearchEvaluation", "RecordLearningDirective", "SupersedeLearningDirective", "RegisterValidationProtocol", "AdvanceStrategyValidation",
         "ClaimHoldout", "WithdrawHoldoutClaim", "RecordDataExposure", "RelateDomainRecords"
       ]
     },

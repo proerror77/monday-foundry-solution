@@ -3,6 +3,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { ALIYUN, ALIYUN_ALLOWED_INSTANCE_NAMES, ALIYUN_DEFAULT_REGIONS, discoverAliyun } from './aliyun.mjs';
 import { runner } from './cli.mjs';
 import { COLAB, discoverColab } from './colab.mjs';
 import { GCLOUD, discoverGcp } from './gcp.mjs';
@@ -67,6 +68,17 @@ export async function runColabDiscovery({ config, at, exec } = {}) {
   }
 }
 
+/** Runs read-only Aliyun ECS discovery strictly scoped to allowlisted instances (never shell). */
+export async function runAliyunDiscovery({
+  regions = ALIYUN_DEFAULT_REGIONS,
+  instanceNames = ALIYUN_ALLOWED_INSTANCE_NAMES,
+  at,
+  exec,
+} = {}) {
+  const run = runner(ALIYUN.program, ALIYUN.read, exec ? { exec } : {});
+  return discoverAliyun({ run, regions, instanceNames, at });
+}
+
 /**
  * Runs discovery for the selected providers, optionally writes runs into Postgres `inventory`,
  * and optionally syncs Postgres `inventory` into Foundry and relates provider resources.
@@ -76,6 +88,8 @@ export async function discoverAndSync({
   providers = ['gcp', 'colab'],
   projects = [],
   regions = [],
+  aliyunRegions = [],
+  aliyunInstanceNames = ALIYUN_ALLOWED_INSTANCE_NAMES,
   colabConfig,
   fixture,
   at = fixture?.at ?? new Date().toISOString(),
@@ -110,6 +124,18 @@ export async function discoverAndSync({
           exec: colabFixture ? fixtureExec(colabFixture.responses) : undefined,
         });
         validateCatalogueRows(run.rows, 'colab');
+        runs.push(run);
+      } else if (provider === 'aliyun') {
+        const aliyunFixture = fixture?.aliyun;
+        const targetRegions = aliyunRegions.length ? aliyunRegions : (aliyunFixture?.regions ?? ALIYUN_DEFAULT_REGIONS);
+        const targetInstances = aliyunFixture?.instanceNames ?? aliyunInstanceNames;
+        const run = await runAliyunDiscovery({
+          regions: targetRegions,
+          instanceNames: targetInstances,
+          at,
+          exec: aliyunFixture ? fixtureExec(aliyunFixture.responses) : undefined,
+        });
+        validateCatalogueRows(run.rows, 'aliyun');
         runs.push(run);
       } else {
         throw new Error(`Unknown provider: ${provider}`);

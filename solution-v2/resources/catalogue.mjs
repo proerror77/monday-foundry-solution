@@ -24,6 +24,7 @@ export const CATALOGUE = {
 export const PROVIDERS = {
   gcp: { name: 'Google Cloud', providerKind: 'public_cloud', supportedResourceKinds: ['gce_instance', 'gcs_bucket', 'compute_quota', 'gce_accelerator'] },
   colab: { name: 'Google Colab', providerKind: 'colab', supportedResourceKinds: ['colab_runtime', 'colab_compute_units'] },
+  aliyun: { name: 'Alibaba Cloud', providerKind: 'public_cloud', supportedResourceKinds: ['ecs_instance'] },
 };
 
 /** How each provider is reached. `verifiedWith` is the CLI version the contracts below were checked against. */
@@ -35,6 +36,10 @@ export const ADAPTERS = {
   colab: {
     program: 'colab', name: 'colab-cli', title: 'Google Colab CLI', verifiedWith: '0.8.0', supportedRange: '>=0.8.0 <0.9.0', runner: 'operator workstation',
     credential: { name: 'adc', title: 'Application Default Credentials of the operator workstation', secretRef: 'workstation:application-default-credentials' },
+  },
+  aliyun: {
+    program: 'aliyun', name: 'aliyun-cli', title: 'Alibaba Cloud CLI', verifiedWith: '3.5.1', supportedRange: '>=3.5.1 <4.0.0', runner: 'operator workstation',
+    credential: { name: 'aliyun', title: 'Alibaba Cloud CLI profile of the operator workstation', secretRef: 'workstation:aliyun-cli-profile' },
   },
 };
 
@@ -184,5 +189,13 @@ export const CAPABILITIES = [
     input: object({ session }), output: object({ receipt }),
     idempotency: 'Releasing a runtime that is gone changes nothing',
     resultVerification: '`colab sessions` no longer lists the endpoint, and `colab usage` shows the rate it stopped costing',
+  },
+  {
+    provider: 'aliyun', operation: 'DiscoverCloudResources', title: 'Discover Alibaba Cloud resources', version: '1.0.0', executor: 'discovery',
+    safetyClass: 'read_only', executionMode: 'sync', requiredPermissions: ['sts:GetCallerIdentity', 'ecs:DescribeInstances'],
+    resourceSelector: 'provider aliyun; strictly allowlisted ECS instances (bybit-100usd-paper-tokyo only; non-allowlisted instances excluded fail-closed)',
+    input: object({ regions: { type: 'array', items: text }, instanceNames: { type: 'array', items: text } }), output: object({ runId: text, complete: { type: 'boolean' } }),
+    idempotency: 'Read only. A repeat appends a new run and changes nothing at the provider',
+    resultVerification: 'Every command is kept with its exit code and SHA-256 digest. Strictly allowlists bybit-100usd-paper-tokyo, excludes non-allowlisted instances fail-closed, and strips/redacts all public and private IP addresses',
   },
 ];
