@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV2",
   "version": "2.0.0",
-  "digest": "f0e222e111710c027d795c272985a038def66e3a771befcb37ceced05683c4b8",
+  "digest": "0550db5f725fec4000fa254cff07da732dfea4623eca70faa395c94107a1af4b",
   "document": {
     "id": "MondayV2",
     "version": "2.0.0",
@@ -213,23 +213,30 @@
           "Budget",
           "Dataset",
           "DatasetVersion",
+          "ValidationSplit",
+          "DataExposureRecord",
           "DataPreparationRequest"
         ],
         "actions": [
           "CreateStudy",
+          "RegisterHypothesis",
           "StartStudyPlanning",
           "SubmitResearchPlan",
           "RecordResearchEvidence",
           "AdvanceStudyLifecycle",
           "RequestDataPreparation",
           "SubmitDataPreparation",
+          "ClaimHoldout",
+          "WithdrawHoldoutClaim",
+          "RecordDataExposure",
           "RequestComputeLease",
           "RegisterResearchEnvironmentSpec",
           "RegisterBacktestReport",
           "RelateDomainRecords"
         ],
         "functions": [
-          "InspectStudyGovernance"
+          "InspectStudyGovernance",
+          "InspectDataWindow"
         ],
         "sources": [
           "ExperimentSource",
@@ -244,6 +251,10 @@
           {
             "action": "SubmitResearchPlan",
             "text": "Propose immutable plan versions with pinned digests; never approve your own plan."
+          },
+          {
+            "action": "ClaimHoldout",
+            "text": "InspectDataWindow before claiming; never overlap exposed or claimed dates on the same Dataset."
           },
           {
             "action": "RequestComputeLease",
@@ -272,17 +283,23 @@
           "StrategyVersion",
           "ValidationProtocol",
           "StrategyValidation",
+          "Dataset",
           "DatasetVersion",
-          "ValidationSplit"
+          "ValidationSplit",
+          "DataExposureRecord"
         ],
         "actions": [
           "RecordResearchEvaluation",
           "RegisterValidationProtocol",
           "AdvanceStrategyValidation",
+          "ClaimHoldout",
+          "WithdrawHoldoutClaim",
+          "RecordDataExposure",
           "RelateDomainRecords"
         ],
         "functions": [
-          "InspectStudyGovernance"
+          "InspectStudyGovernance",
+          "InspectDataWindow"
         ],
         "sources": [
           "ExperimentSource",
@@ -297,6 +314,10 @@
           {
             "action": "RecordResearchEvaluation",
             "text": "Preserve every security marking from BacktestReport; never modify the artifacts you evaluate or approve live promotions."
+          },
+          {
+            "action": "RecordDataExposure",
+            "text": "Score sealed holdouts only against an authorized active holdout claim and never double-look."
           }
         ]
       },
@@ -331,7 +352,9 @@
           "RecordDataExposure",
           "RelateDomainRecords"
         ],
-        "functions": [],
+        "functions": [
+          "InspectDataWindow"
+        ],
         "sources": [
           "DataSourceSource",
           "DatasetSource",
@@ -378,6 +401,7 @@
           "StorageResource",
           "ServiceDeployment",
           "ComputeJob",
+          "ResourceHealthObservation",
           "InfrastructureIncident",
           "SoftwareArtifact",
           "ResourceCapability",
@@ -390,6 +414,7 @@
         ],
         "actions": [
           "RelateProviderResources",
+          "RelateDomainRecords",
           "RecordExecutionReceipt",
           "RegisterSoftwareArtifact",
           "RegisterBudget",
@@ -423,7 +448,8 @@
           "ResourceQuotaCatalogue",
           "CredentialBindingCatalogue",
           "ProviderAdapterBindingCatalogue",
-          "ResourceCapabilityCatalogue"
+          "ResourceCapabilityCatalogue",
+          "ResourceHealthObservationSource"
         ],
         "instructions": [
           {
@@ -582,6 +608,7 @@
           "AllocationProposal",
           "StrategyVersion",
           "StrategyValidation",
+          "PromotionDecision",
           "StrategyDeployment",
           "TradingRuntime",
           "ExecutionReceipt"
@@ -589,6 +616,7 @@
         "actions": [
           "RecordRiskAssessment",
           "RecordRiskApproval",
+          "RecordPromotionDecision",
           "ApproveAllocationProposal",
           "RejectOrExpireAllocationProposal",
           "SubmitDeploymentForApproval",
@@ -14745,7 +14773,8 @@
                 "Strategy",
                 "Portfolio",
                 "Risk",
-                "Trading"
+                "Trading",
+                "Infrastructure"
               ]
             }
           },
@@ -15539,6 +15568,243 @@
         }
       },
       {
+        "apiName": "HoldoutWindowIsUntouched",
+        "description": "Claiming a holdout requires real ordered dates with zero overlap against exposed or actively claimed intervals on the same Dataset",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "study": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "dataset": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "datasetVersionRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "rangeFrom": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "rangeTo": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          },
+          "required": [
+            "study",
+            "dataset",
+            "rangeFrom",
+            "rangeTo"
+          ]
+        },
+        "returns": {
+          "type": "boolean"
+        }
+      },
+      {
+        "apiName": "HoldoutClaimMayBeWithdrawn",
+        "description": "Only an active, unexposed holdout ValidationSplit claim can be withdrawn",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "split": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            }
+          },
+          "required": [
+            "split"
+          ]
+        },
+        "returns": {
+          "type": "boolean"
+        }
+      },
+      {
+        "apiName": "ExposureRespectsHoldout",
+        "description": "Data exposure must not overlap another study's active holdout claim or double-look a sealed holdout window",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "studyRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "datasetVersion": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "splitRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "rangeFrom": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "rangeTo": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "purpose": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          },
+          "required": [
+            "studyRef",
+            "datasetVersion",
+            "rangeFrom",
+            "rangeTo",
+            "purpose"
+          ]
+        },
+        "returns": {
+          "type": "boolean"
+        }
+      },
+      {
+        "apiName": "PromotionDecisionIsAuthorized",
+        "description": "Eligible PromotionDecision requires StrategyValidation in EligibleForPortfolioReview, pinned StrategyVersion codeDigest, valid AllocationProposal (if given), and unexpired validUntil",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "version": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "validation": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "allocationProposalRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "conclusion": {
+              "type": "string",
+              "enum": [
+                "eligible",
+                "not_eligible"
+              ]
+            },
+            "approver": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "validUntil": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "version",
+            "validation",
+            "conclusion",
+            "approver"
+          ]
+        },
+        "returns": {
+          "type": "boolean"
+        }
+      },
+      {
         "apiName": "InspectDeploymentReadiness",
         "description": "Read-only governance summary of a StrategyDeployment: approvals, freshness, and external receipt status",
         "parameters": {
@@ -15686,6 +15952,272 @@
             "evidenceCount",
             "activeComputeLeases",
             "readyToConclude"
+          ]
+        }
+      },
+      {
+        "apiName": "InspectDataWindow",
+        "description": "Read-only inspection of a Dataset date range: exposed intervals, active holdout claims, overlapping studies/splits, and remaining untouched dates",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "dataset": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "rangeFrom": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "rangeTo": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          },
+          "required": [
+            "dataset",
+            "rangeFrom",
+            "rangeTo"
+          ]
+        },
+        "returns": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "datasetId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "rangeFrom": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "rangeTo": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "untouched": {
+              "type": "boolean"
+            },
+            "days": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "total": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "untouched": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "claimed": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "exposed": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              },
+              "required": [
+                "total",
+                "untouched",
+                "claimed",
+                "exposed"
+              ]
+            },
+            "untouchedDates": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000
+              }
+            },
+            "untouchedIntervals": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "rangeFrom": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "rangeTo": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  }
+                },
+                "required": [
+                  "rangeFrom",
+                  "rangeTo"
+                ]
+              }
+            },
+            "exposedIntervals": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "exposureId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "studyRef": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "datasetVersionRef": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "splitRef": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "purpose": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "rangeFrom": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "rangeTo": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "exposedAt": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  }
+                },
+                "required": [
+                  "exposureId",
+                  "rangeFrom",
+                  "rangeTo",
+                  "purpose"
+                ]
+              }
+            },
+            "claimedIntervals": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "splitId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "studyRef": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "datasetVersionRef": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "state": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "frozen": {
+                    "type": "boolean"
+                  },
+                  "rangeFrom": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "rangeTo": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "statement": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  }
+                },
+                "required": [
+                  "splitId",
+                  "state",
+                  "frozen",
+                  "rangeFrom",
+                  "rangeTo"
+                ]
+              }
+            },
+            "overlappingStudies": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000
+              },
+              "uniqueItems": true
+            },
+            "overlappingSplits": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000
+              },
+              "uniqueItems": true
+            }
+          },
+          "required": [
+            "datasetId",
+            "rangeFrom",
+            "rangeTo",
+            "untouched",
+            "days",
+            "untouchedDates",
+            "untouchedIntervals",
+            "exposedIntervals",
+            "claimedIntervals",
+            "overlappingStudies",
+            "overlappingSplits"
           ]
         }
       },
@@ -17385,6 +17917,88 @@
         "edits": true
       },
       {
+        "apiName": "RegisterHypothesis",
+        "description": "Register a market Hypothesis linked to a Study",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "hypothesisId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "study": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "statement": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "conditions": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "method": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "source": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          },
+          "required": [
+            "hypothesisId",
+            "title",
+            "study",
+            "statement"
+          ]
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true
+      },
+      {
         "apiName": "StartStudyPlanning",
         "description": "Transition a Study into Planning state",
         "parameters": {
@@ -18247,8 +18861,164 @@
         "edits": true
       },
       {
+        "apiName": "ClaimHoldout",
+        "description": "Reserve an untouched holdout window as a frozen ValidationSplit for a Study and Dataset (refuses any overlap with exposed or claimed dates)",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "splitId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "study": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "dataset": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "datasetVersionRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "rangeFrom": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "rangeTo": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "statement": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          },
+          "required": [
+            "splitId",
+            "title",
+            "study",
+            "dataset",
+            "rangeFrom",
+            "rangeTo"
+          ]
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true
+      },
+      {
+        "apiName": "WithdrawHoldoutClaim",
+        "description": "Release an active, unexposed holdout ValidationSplit claim so its dates become untouched again",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "split": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          },
+          "required": [
+            "split"
+          ]
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true
+      },
+      {
         "apiName": "RecordDataExposure",
-        "description": "Append an immutable DataExposureRecord fact (facts are never refused)",
+        "description": "Declare a DataExposureRecord gated by ExposureRespectsHoldout (refuses overlapping another study's active holdout or double-looking a sealed holdout)",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -19422,6 +20192,119 @@
           "required": [
             "validation",
             "targetState"
+          ]
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true
+      },
+      {
+        "apiName": "RecordPromotionDecision",
+        "description": "Record a governed PromotionDecision for a StrategyVersion and StrategyValidation (gated by EligibleForPortfolioReview when eligible)",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "promotionId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "version": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "validation": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "allocationProposalRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "environment": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "thresholds": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "approver": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "conclusion": {
+              "type": "string",
+              "enum": [
+                "eligible",
+                "not_eligible"
+              ]
+            },
+            "validUntil": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "promotionId",
+            "title",
+            "version",
+            "validation",
+            "environment",
+            "approver",
+            "conclusion"
           ]
         },
         "returns": {
@@ -21907,7 +22790,8 @@
                 "Strategy",
                 "Portfolio",
                 "Risk",
-                "Trading"
+                "Trading",
+                "Infrastructure"
               ]
             }
           },
@@ -23285,6 +24169,74 @@
         "function": "CreateStudy"
       },
       {
+        "apiName": "RegisterHypothesis",
+        "description": "Register a market Hypothesis linked to a Study",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "hypothesisId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "study": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "statement": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "conditions": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "method": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "source": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          },
+          "required": [
+            "hypothesisId",
+            "title",
+            "study",
+            "statement"
+          ]
+        },
+        "objectParameters": {
+          "study": "Study"
+        },
+        "submissionCriteria": [],
+        "function": "RegisterHypothesis"
+      },
+      {
         "apiName": "StartStudyPlanning",
         "description": "Transition a Study into Planning state",
         "parameters": {
@@ -24051,8 +25003,169 @@
         "function": "ResolveDataPreparation"
       },
       {
+        "apiName": "ClaimHoldout",
+        "description": "Reserve an untouched holdout window as a frozen ValidationSplit for a Study and Dataset (refuses any overlap with exposed or claimed dates)",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "splitId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "study": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "dataset": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "datasetVersionRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "rangeFrom": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "rangeTo": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "statement": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          },
+          "required": [
+            "splitId",
+            "title",
+            "study",
+            "dataset",
+            "rangeFrom",
+            "rangeTo"
+          ]
+        },
+        "objectParameters": {
+          "study": "Study",
+          "dataset": "Dataset"
+        },
+        "submissionCriteria": [
+          {
+            "function": "HoldoutWindowIsUntouched",
+            "arguments": {
+              "study": {
+                "parameter": "study"
+              },
+              "dataset": {
+                "parameter": "dataset"
+              },
+              "datasetVersionRef": {
+                "parameter": "datasetVersionRef"
+              },
+              "rangeFrom": {
+                "parameter": "rangeFrom"
+              },
+              "rangeTo": {
+                "parameter": "rangeTo"
+              }
+            },
+            "message": "Holdout window overlaps an already-exposed or actively-claimed interval on this Dataset; inspect with InspectDataWindow"
+          }
+        ],
+        "function": "ClaimHoldout"
+      },
+      {
+        "apiName": "WithdrawHoldoutClaim",
+        "description": "Release an active, unexposed holdout ValidationSplit claim so its dates become untouched again",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "split": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          },
+          "required": [
+            "split"
+          ]
+        },
+        "objectParameters": {
+          "split": "ValidationSplit"
+        },
+        "submissionCriteria": [
+          {
+            "function": "HoldoutClaimMayBeWithdrawn",
+            "arguments": {
+              "split": {
+                "parameter": "split"
+              }
+            },
+            "message": "Only an active, unexposed holdout claim can be withdrawn"
+          }
+        ],
+        "function": "WithdrawHoldoutClaim"
+      },
+      {
         "apiName": "RecordDataExposure",
-        "description": "Append an immutable DataExposureRecord fact (facts are never refused)",
+        "description": "Declare a DataExposureRecord gated by ExposureRespectsHoldout (refuses overlapping another study's active holdout or double-looking a sealed holdout)",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -24134,7 +25247,32 @@
         "objectParameters": {
           "datasetVersion": "DatasetVersion"
         },
-        "submissionCriteria": [],
+        "submissionCriteria": [
+          {
+            "function": "ExposureRespectsHoldout",
+            "arguments": {
+              "studyRef": {
+                "parameter": "studyRef"
+              },
+              "datasetVersion": {
+                "parameter": "datasetVersion"
+              },
+              "splitRef": {
+                "parameter": "splitRef"
+              },
+              "rangeFrom": {
+                "parameter": "rangeFrom"
+              },
+              "rangeTo": {
+                "parameter": "rangeTo"
+              },
+              "purpose": {
+                "parameter": "purpose"
+              }
+            },
+            "message": "Exposure overlaps another study's active claimed holdout window or attempts to double-look a sealed holdout"
+          }
+        ],
         "function": "RecordDataExposure"
       },
       {
@@ -25115,6 +26253,131 @@
           }
         ],
         "function": "AdvanceStrategyValidation"
+      },
+      {
+        "apiName": "RecordPromotionDecision",
+        "description": "Record a governed PromotionDecision for a StrategyVersion and StrategyValidation (gated by EligibleForPortfolioReview when eligible)",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "promotionId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "version": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "validation": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "allocationProposalRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "environment": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "thresholds": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "approver": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "conclusion": {
+              "type": "string",
+              "enum": [
+                "eligible",
+                "not_eligible"
+              ]
+            },
+            "validUntil": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          "required": [
+            "promotionId",
+            "title",
+            "version",
+            "validation",
+            "environment",
+            "approver",
+            "conclusion"
+          ]
+        },
+        "objectParameters": {
+          "version": "StrategyVersion",
+          "validation": "StrategyValidation"
+        },
+        "submissionCriteria": [
+          {
+            "function": "PromotionDecisionIsAuthorized",
+            "arguments": {
+              "version": {
+                "parameter": "version"
+              },
+              "validation": {
+                "parameter": "validation"
+              },
+              "allocationProposalRef": {
+                "parameter": "allocationProposalRef"
+              },
+              "conclusion": {
+                "parameter": "conclusion"
+              },
+              "approver": {
+                "parameter": "approver"
+              },
+              "validUntil": {
+                "parameter": "validUntil"
+              }
+            },
+            "message": "Eligible PromotionDecision requires StrategyValidation in EligibleForPortfolioReview, pinned StrategyVersion codeDigest, valid AllocationProposal (if given), and unexpired validUntil"
+          }
+        ],
+        "function": "RecordPromotionDecision"
       },
       {
         "apiName": "RequestAllocationProposal",
@@ -28073,6 +29336,21 @@
           "orderAnomalies": "properties.orderAnomalies",
           "observedAt": "properties.observedAt",
           "source": "properties.source"
+        }
+      },
+      {
+        "apiName": "ResourceHealthObservationSource",
+        "objectType": "ResourceHealthObservation",
+        "function": "ReadDomainSource",
+        "properties": {
+          "observationId": "key",
+          "title": "properties.title",
+          "resourceRef": "properties.resourceRef",
+          "status": "properties.status",
+          "observedAt": "properties.observedAt",
+          "source": "properties.source",
+          "failureReason": "properties.failureReason",
+          "freshnessTTL": "properties.freshnessTTL"
         }
       }
     ]

@@ -3,6 +3,7 @@
 //
 // The account of a project is the Cloud Billing account that pays for it: a project in no organization has no other
 // account above it, and billing is what the provider holds the money against. Keys follow provider:account:scope:native.
+import { checkAdapterVersion } from '../resources/catalogue.mjs';
 import { assertNoSecrets, FORBIDDEN_FIELD_RE, redactText } from './redact.mjs';
 import { contractRows, credentialRow, labelsOf, merged, row, tail } from './rows.mjs';
 
@@ -170,6 +171,9 @@ export async function discoverGcp({ run, project, regions: asked = [], at = new 
     regions.push({ describe, accelerators: accelerators ?? [] });
   }
   const complete = parsed && commands.every(c => c.exitCode === 0);
+  const sdk = version?.['Google Cloud SDK'];
+  const versionCheck = checkAdapterVersion('gcp', sdk);
+  const warnings = versionCheck.warning ? [versionCheck.warning] : (versionCheck.reason ? [versionCheck.reason] : []);
   const rows = gcpRows({ at, version, active, project: described, billing, billingAccount, iam, instances: instances ?? [], buckets: buckets ?? [], regions, projectInfo, understood: complete });
-  return { provider: 'gcp', scope: `gcp project ${project}`, adapter: `gcp:gcloud/${version?.['Google Cloud SDK'] ?? 'unknown'}`, at, rows, commands, complete };
+  return { provider: 'gcp', scope: `gcp project ${project}`, adapter: `gcp:gcloud/${sdk ?? 'unknown'}`, at, rows, commands, complete, versionCheck, warnings };
 }

@@ -14,9 +14,11 @@
     "test:e2e": "node --test --test-concurrency=2 --test-timeout=600000 tests/e2e/*.e2e.mjs solution-v2/tests/*.e2e.mjs",
     "local": "node scripts/local.mjs",
     "ontology": "node scripts/ontology.mjs",
+    "ontology:v2": "node scripts/ontology-v2.mjs",
     "discover": "node scripts/discover.mjs",
     "sync:domains": "node scripts/sync-domains.mjs",
-    "migrate:v1": "node scripts/migrate-v1.mjs"
+    "migrate:v1": "node scripts/migrate-v1.mjs",
+    "colab:compute": "node scripts/colab-compute.mjs"
   },
   "dependencies": {
     "@mdn-foundry/engine": "file:vendor/mdn-foundry/mdn-foundry-engine-0.16.1.tgz",

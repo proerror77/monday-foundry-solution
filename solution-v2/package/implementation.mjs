@@ -19,7 +19,209 @@ const DOMAIN_SOURCE_TYPES = [
   'Portfolio', 'TradingAccount', 'Position', 'Balance', 'PortfolioSnapshot', 'CapitalAllocation',
   'RiskPolicy', 'RiskLimit', 'RiskObservation', 'StressTestReport',
   'ExecutionVenue', 'Instrument', 'TradingRuntime', 'Order', 'Fill', 'TradingPerformanceSnapshot', 'ExecutionHealthObservation',
+  'ResourceHealthObservation',
 ];
+
+const DOMAIN_SOURCE_DOMAINS_SET = new Set(['Research', 'Data', 'Strategy', 'Portfolio', 'Risk', 'Trading', 'Infrastructure']);
+const DOMAIN_ACL_PROBE_TYPE = { Infrastructure: 'ResourceHealthObservation' };
+const SOURCE_MIRROR_KEY_RE = /^(?:src|sync|duckdb|mirror):/i;
+const DAY_MS = 86_400_000;
+const MAX_WINDOW_DAYS = 366;
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const HOLDOUT_PURPOSE_RE = /^(?:holdout_scored|sealed_holdout|holdout)$/i;
+
+function assertGovernanceWritableKey(type, id) {
+  if (typeof id === 'string' && SOURCE_MIRROR_KEY_RE.test(id)) {
+    throw new Error(`Single-writer violation: ${type} key "${id}" is in a read-only source-mirror namespace and cannot be written by a Governance Action`);
+  }
+}
+
+function parseJsonObject(value) {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed.startsWith('{')) return undefined;
+  try {
+    const parsed = JSON.parse(trimmed);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function parseDateBoundary(value, isEnd) {
+  if (typeof value !== 'string' || !value.trim()) return undefined;
+  const trimmed = value.trim();
+  if (DAY_RE.test(trimmed)) {
+    const ms = Date.parse(`${trimmed}T00:00:00.000Z`);
+    if (!Number.isFinite(ms) || new Date(ms).toISOString().slice(0, 10) !== trimmed) return undefined;
+    const iso = `${trimmed}T${isEnd ? '23:59:59.999Z' : '00:00:00.000Z'}`;
+    return { iso, day: trimmed, ms: Date.parse(iso) };
+  }
+  const ms = Date.parse(trimmed);
+  if (!Number.isFinite(ms)) return undefined;
+  const iso = new Date(ms).toISOString();
+  return { iso, day: iso.slice(0, 10), ms };
+}
+
+export function daysBetween(firstDay, lastDay, maxDays = MAX_WINDOW_DAYS) {
+  const first = Date.parse(`${firstDay}T00:00:00.000Z`), last = Date.parse(`${lastDay}T00:00:00.000Z`);
+  const real = (value, at) => Number.isFinite(at) && new Date(at).toISOString().slice(0, 10) === value;
+  if (!real(firstDay, first) || !real(lastDay, last) || last < first) return undefined;
+  const count = Math.round((last - first) / DAY_MS) + 1;
+  if (count > maxDays) return undefined;
+  return Array.from({ length: count }, (_, n) => new Date(first + n * DAY_MS).toISOString().slice(0, 10));
+}
+
+function parseWindow(rangeFrom, rangeTo, { maxDays = MAX_WINDOW_DAYS } = {}) {
+  const from = parseDateBoundary(rangeFrom, false);
+  const to = parseDateBoundary(rangeTo, true);
+  if (!from || !to || from.ms > to.ms) return undefined;
+  const days = daysBetween(from.day, to.day, maxDays);
+  return { from, to, days };
+}
+
+function collapseDaysToIntervals(days) {
+  if (!days.length) return [];
+  const intervals = [];
+  let start = days[0], prev = days[0];
+  for (let i = 1; i < days.length; i += 1) {
+    const cur = days[i];
+    const nextExpected = new Date(Date.parse(`${prev}T00:00:00.000Z`) + DAY_MS).toISOString().slice(0, 10);
+    if (cur === nextExpected) {
+      prev = cur;
+    } else {
+      intervals.push({ rangeFrom: `${start}T00:00:00.000Z`, rangeTo: `${prev}T23:59:59.999Z` });
+      start = cur;
+      prev = cur;
+    }
+  }
+  intervals.push({ rangeFrom: `${start}T00:00:00.000Z`, rangeTo: `${prev}T23:59:59.999Z` });
+  return intervals;
+}
+
+function splitHoldoutInfo(split) {
+  const p = split.properties ?? {};
+  const fromDay = typeof p.rangeFrom === 'string' ? p.rangeFrom.slice(0, 10) : '';
+  const toDay = typeof p.rangeTo === 'string' ? p.rangeTo.slice(0, 10) : '';
+  const ruleObj = parseJsonObject(p.rule);
+  if (p.role !== 'holdout') {
+    return { isHoldout: false, active: false, scored: false, withdrawn: false, state: 'non_holdout', studyRef: null, datasetRef: null, exactDays: null, fromDay, toDay, ruleObj };
+  }
+  if (ruleObj?.v1Type === 'MarketMonth') {
+    const reserved = Array.isArray(ruleObj.reservedDays) ? ruleObj.reservedDays : [];
+    const exactDays = reserved.map(r => `${ruleObj.month}-${String(r.day).padStart(2, '0')}`);
+    const datasetRef = ruleObj.marketId ? `v1:market:${ruleObj.marketId}` : null;
+    const studyRef = reserved[0]?.study ?? null;
+    return {
+      isHoldout: true, active: exactDays.length > 0, scored: false, withdrawn: exactDays.length === 0,
+      state: exactDays.length > 0 ? 'active' : 'empty_month', studyRef, datasetRef, exactDays, fromDay, toDay, ruleObj,
+    };
+  }
+  if (ruleObj?.v1Type === 'HoldoutClaim') {
+    const v1State = ruleObj.v1State ?? 'accepted';
+    const datasetRef = ruleObj.datasetRef ?? (ruleObj.marketId ? `v1:market:${ruleObj.marketId}` : null);
+    const studyRef = ruleObj.studyId ?? null;
+    return {
+      isHoldout: true, active: v1State === 'accepted', scored: v1State === 'scored', withdrawn: v1State === 'withdrawn',
+      state: v1State, studyRef, datasetRef, exactDays: null, fromDay, toDay, ruleObj,
+    };
+  }
+  if (ruleObj?.kind === 'holdout_claim') {
+    const state = ruleObj.state ?? (p.frozen ? 'active' : 'withdrawn');
+    return {
+      isHoldout: true, active: Boolean(p.frozen) && state === 'active', scored: state === 'scored', withdrawn: state === 'withdrawn' || !p.frozen,
+      state, studyRef: ruleObj.studyRef ?? null, datasetRef: ruleObj.datasetRef ?? null, exactDays: null, fromDay, toDay, ruleObj,
+    };
+  }
+  const frozen = Boolean(p.frozen);
+  return {
+    isHoldout: true, active: frozen, scored: false, withdrawn: !frozen,
+    state: frozen ? 'active' : 'released', studyRef: ruleObj?.studyRef ?? null, datasetRef: ruleObj?.datasetRef ?? null, exactDays: null, fromDay, toDay, ruleObj,
+  };
+}
+
+function exposureRecordInfo(exp) {
+  const p = exp.properties ?? {};
+  const fromDay = typeof p.rangeFrom === 'string' ? p.rangeFrom.slice(0, 10) : '';
+  const toDay = typeof p.rangeTo === 'string' ? p.rangeTo.slice(0, 10) : '';
+  const purposeObj = parseJsonObject(p.purpose);
+  if (purposeObj?.v1Type === 'MarketMonth') {
+    const exposed = Array.isArray(purposeObj.exposedDays) ? purposeObj.exposedDays : [];
+    const exactDays = exposed.map(d => `${purposeObj.month}-${String(d).padStart(2, '0')}`);
+    const datasetRef = purposeObj.marketId ? `v1:market:${purposeObj.marketId}` : null;
+    return { studyRef: p.studyRef ?? null, datasetRef, exactDays, fromDay, toDay, purposeObj };
+  }
+  const datasetRef = purposeObj?.datasetRef ?? (purposeObj?.marketId ? `v1:market:${purposeObj.marketId}` : null);
+  return { studyRef: p.studyRef ?? null, datasetRef, exactDays: null, fromDay, toDay, purposeObj };
+}
+
+function matchesDatasetRef(candidate, datasetId) {
+  if (!candidate || !datasetId) return false;
+  if (candidate === datasetId) return true;
+  if (datasetId.startsWith('v1:market:') && candidate === datasetId.slice('v1:market:'.length)) return true;
+  if (candidate.startsWith('v1:market:') && datasetId === candidate.slice('v1:market:'.length)) return true;
+  return false;
+}
+
+function touchesDayRange(fromDay, toDay, exactDays, qFromDay, qToDay) {
+  if (Array.isArray(exactDays)) return exactDays.some(d => d >= qFromDay && d <= qToDay);
+  if (!fromDay || !toDay) return false;
+  return fromDay <= qToDay && toDay >= qFromDay;
+}
+
+function coversDayRange(fromDay, toDay, exactDays, qFromDay, qToDay) {
+  if (Array.isArray(exactDays)) {
+    const want = daysBetween(qFromDay, qToDay);
+    if (!want) return false;
+    const set = new Set(exactDays);
+    return want.every(d => set.has(d));
+  }
+  if (!fromDay || !toDay) return false;
+  return fromDay <= qFromDay && toDay >= qToDay;
+}
+
+function touchedDaysIn(fromDay, toDay, exactDays, windowDays) {
+  if (Array.isArray(exactDays)) {
+    const set = new Set(exactDays);
+    return windowDays.filter(d => set.has(d));
+  }
+  return windowDays.filter(d => d >= fromDay && d <= toDay);
+}
+
+async function collectDatasetHoldoutState(objects, { datasetId, datasetVersionId }) {
+  const allVersions = await allOf(objects, 'DatasetVersion');
+  let effectiveDatasetId = datasetId;
+  if (!effectiveDatasetId && datasetVersionId) {
+    const ver = allVersions.find(v => v.ref.id === datasetVersionId) ?? await safeRead(objects, { type: 'DatasetVersion', id: datasetVersionId });
+    effectiveDatasetId = ver?.properties?.datasetRef;
+  }
+  const versionIds = new Set();
+  if (datasetVersionId) versionIds.add(datasetVersionId);
+  if (effectiveDatasetId) {
+    for (const v of allVersions) {
+      if (matchesDatasetRef(v.properties?.datasetRef, effectiveDatasetId)) versionIds.add(v.ref.id);
+    }
+  }
+  const [allSplits, allExposures] = await Promise.all([
+    allOf(objects, 'ValidationSplit'),
+    allOf(objects, 'DataExposureRecord'),
+  ]);
+  const splits = [];
+  for (const split of allSplits) {
+    const info = splitHoldoutInfo(split);
+    const belongs = (split.properties?.datasetVersionRef && versionIds.has(split.properties.datasetVersionRef))
+      || matchesDatasetRef(info.datasetRef, effectiveDatasetId);
+    if (belongs) splits.push({ split, info });
+  }
+  const exposures = [];
+  for (const exposure of allExposures) {
+    const info = exposureRecordInfo(exposure);
+    const belongs = (exposure.properties?.datasetVersionRef && versionIds.has(exposure.properties.datasetVersionRef))
+      || matchesDatasetRef(info.datasetRef, effectiveDatasetId);
+    if (belongs) exposures.push({ exposure, info });
+  }
+  return { datasetId: effectiveDatasetId ?? null, versionIds, splits, exposures };
+}
 
 const V1_MIGRATION_TYPES = new Set([
   'Dataset', 'DatasetVersion', 'Study', 'Hypothesis', 'Evidence',
@@ -351,10 +553,23 @@ async function canViewType(graph, type) {
 }
 
 async function RelateDomainRecords({ domain }, context) {
+  if (!DOMAIN_SOURCE_DOMAINS_SET.has(domain)) {
+    throw new Error(`Unknown Business Domain for relation reconciliation: ${domain}`);
+  }
   const relations = DOMAIN_RELATIONS.filter(r => r.domain === domain);
-  if (!relations.length) throw new Error(`Unknown Business Domain for relation reconciliation: ${domain}`);
   const anchor = { type: 'DomainSync', id: domain };
   return context.edit(anchor, async graph => {
+    if (!relations.length) {
+      const probeType = DOMAIN_ACL_PROBE_TYPE[domain];
+      if (probeType && typeof graph.read === 'function') {
+        try {
+          await graph.read({ type: probeType, id: '__acl_probe__' });
+        } catch (error) {
+          if (isPermissionError(error)) throw error;
+        }
+      }
+      return;
+    }
     const sourceTypes = [...new Set(relations.map(r => r.type))];
     const targetTypes = [...new Set(relations.map(r => r.to))];
     const byType = new Map();
@@ -649,10 +864,113 @@ export const guards = {
     const existing = await objects.follow(incident, 'receipts');
     return existing.some(r => receiptVerified(r.properties));
   },
+
+  async HoldoutWindowIsUntouched({ study, dataset, datasetVersionRef, rangeFrom, rangeTo }, { objects }) {
+    const win = parseWindow(rangeFrom, rangeTo);
+    if (!win?.days?.length) return false;
+    if (datasetVersionRef) {
+      const ver = await safeRead(objects, { type: 'DatasetVersion', id: datasetVersionRef });
+      if (!ver) return false;
+      if (ver.properties?.datasetRef && !matchesDatasetRef(ver.properties.datasetRef, dataset.id)) return false;
+    }
+    const state = await collectDatasetHoldoutState(objects, { datasetId: dataset.id, datasetVersionId: datasetVersionRef });
+    if (state.exposures.some(({ info }) => touchesDayRange(info.fromDay, info.toDay, info.exactDays, win.from.day, win.to.day))) {
+      return false;
+    }
+    if (state.splits.some(({ info }) => info.isHoldout && (info.active || info.scored) && touchesDayRange(info.fromDay, info.toDay, info.exactDays, win.from.day, win.to.day))) {
+      return false;
+    }
+    return Boolean(study?.id);
+  },
+
+  async HoldoutClaimMayBeWithdrawn({ split }, { objects }) {
+    const obj = await objects.read(split);
+    const info = splitHoldoutInfo(obj);
+    if (!info.isHoldout || !info.active) return false;
+    if (info.ruleObj?.kind !== 'holdout_claim' && info.ruleObj?.v1Type !== 'HoldoutClaim') return false;
+    const state = await collectDatasetHoldoutState(objects, { datasetId: info.datasetRef, datasetVersionId: obj.properties?.datasetVersionRef });
+    const exposed = state.exposures.some(({ exposure, info: expInfo }) =>
+      exposure.properties?.splitRef === split.id
+      || touchesDayRange(expInfo.fromDay, expInfo.toDay, expInfo.exactDays, info.fromDay, info.toDay));
+    return !exposed;
+  },
+
+  async ExposureRespectsHoldout({ studyRef, datasetVersion, splitRef, rangeFrom, rangeTo, purpose }, { objects }) {
+    const win = parseWindow(rangeFrom, rangeTo, { maxDays: 3660 });
+    if (!win) return false;
+    const ver = await objects.read(datasetVersion);
+    const state = await collectDatasetHoldoutState(objects, { datasetId: ver.properties?.datasetRef, datasetVersionId: datasetVersion.id });
+    const isHoldoutPurpose = HOLDOUT_PURPOSE_RE.test(String(purpose ?? '').trim());
+    const overlappingHoldouts = state.splits.filter(({ info }) =>
+      info.isHoldout && touchesDayRange(info.fromDay, info.toDay, info.exactDays, win.from.day, win.to.day));
+    const overlappingExposures = state.exposures.filter(({ info }) =>
+      touchesDayRange(info.fromDay, info.toDay, info.exactDays, win.from.day, win.to.day));
+
+    if (splitRef) {
+      const explicitSplit = await safeRead(objects, { type: 'ValidationSplit', id: splitRef });
+      if (!explicitSplit) return false;
+      const eInfo = splitHoldoutInfo(explicitSplit);
+      if (eInfo.isHoldout) {
+        const belongsToDataset = state.splits.some(({ split }) => split.ref.id === splitRef);
+        if (!belongsToDataset || !eInfo.active || eInfo.scored) return false;
+        if (eInfo.studyRef && eInfo.studyRef !== studyRef) return false;
+        if (!isHoldoutPurpose) return false;
+        if (!coversDayRange(eInfo.fromDay, eInfo.toDay, eInfo.exactDays, win.from.day, win.to.day)) return false;
+        if (overlappingExposures.length > 0 || state.exposures.some(({ exposure }) => exposure.properties?.splitRef === splitRef)) {
+          return false;
+        }
+      }
+    }
+
+    for (const { split, info } of overlappingHoldouts) {
+      if (info.scored) return false;
+      if (!info.active) continue;
+      if (info.studyRef && info.studyRef !== studyRef) return false;
+      if (splitRef !== split.ref.id || !isHoldoutPurpose) return false;
+      if (!coversDayRange(info.fromDay, info.toDay, info.exactDays, win.from.day, win.to.day)) return false;
+      if (overlappingExposures.length > 0 || state.exposures.some(({ exposure }) => exposure.properties?.splitRef === split.ref.id)) {
+        return false;
+      }
+    }
+
+    if (isHoldoutPurpose) {
+      if (!splitRef) return false;
+      const matched = overlappingHoldouts.find(({ split, info }) =>
+        split.ref.id === splitRef
+        && info.active
+        && !info.scored
+        && (!info.studyRef || info.studyRef === studyRef)
+        && coversDayRange(info.fromDay, info.toDay, info.exactDays, win.from.day, win.to.day));
+      if (!matched || overlappingExposures.length > 0) return false;
+    }
+
+    return true;
+  },
+
+  async PromotionDecisionIsAuthorized({ version, validation, allocationProposalRef, conclusion, approver, validUntil }, { objects }) {
+    if (typeof approver !== 'string' || !approver.trim()) return false;
+    const [ver, val] = await Promise.all([objects.read(version), objects.read(validation)]);
+    if (val.properties?.versionRef !== version.id) return false;
+    if (!isSha256(ver.properties?.codeDigest)) return false;
+    if (validUntil !== undefined && !isUnexpired(validUntil)) return false;
+    if (allocationProposalRef) {
+      const prop = await safeRead(objects, { type: 'AllocationProposal', id: allocationProposalRef });
+      if (!prop || prop.properties?.versionRef !== version.id || prop.properties?.validationRef !== validation.id) return false;
+      if (conclusion === 'eligible' && (prop.properties?.state === 'Rejected' || prop.properties?.state === 'Expired')) return false;
+    }
+    if (conclusion === 'eligible') {
+      if (val.properties?.state !== 'EligibleForPortfolioReview') return false;
+      if (ver.properties?.strategyRef) {
+        const strat = await safeRead(objects, { type: 'Strategy', id: ver.properties.strategyRef });
+        if (!strat) return false;
+      }
+    }
+    return true;
+  },
 };
 
 // ============================================================================
-// P3 Read-Only Inspection Functions
+// P3 / P6 Read-Only Inspection Functions
 // ============================================================================
 
 export const queries = {
@@ -694,6 +1012,99 @@ export const queries = {
       evidenceCount: evidence.length,
       activeComputeLeases,
       readyToConclude: obj.properties.state === 'Reviewing' && evidence.length > 0 && activeComputeLeases === 0,
+    };
+  },
+
+  async InspectDataWindow({ dataset, rangeFrom, rangeTo }, { objects }) {
+    const win = parseWindow(rangeFrom, rangeTo);
+    if (!win?.days?.length) {
+      return {
+        datasetId: dataset.id,
+        rangeFrom: String(rangeFrom),
+        rangeTo: String(rangeTo),
+        untouched: false,
+        days: { total: 0, untouched: 0, claimed: 0, exposed: 0 },
+        untouchedDates: [],
+        untouchedIntervals: [],
+        exposedIntervals: [],
+        claimedIntervals: [],
+        overlappingStudies: [],
+        overlappingSplits: [],
+      };
+    }
+    const state = await collectDatasetHoldoutState(objects, { datasetId: dataset.id });
+    const exposedDaySet = new Set();
+    const claimedDaySet = new Set();
+    const studies = new Set();
+    const splitIds = new Set();
+    const exposedIntervals = [];
+    const claimedIntervals = [];
+
+    for (const { exposure, info } of state.exposures) {
+      if (!touchesDayRange(info.fromDay, info.toDay, info.exactDays, win.from.day, win.to.day)) continue;
+      for (const d of touchedDaysIn(info.fromDay, info.toDay, info.exactDays, win.days)) exposedDaySet.add(d);
+      if (info.studyRef) studies.add(info.studyRef);
+      const p = exposure.properties;
+      if (p.splitRef) splitIds.add(p.splitRef);
+      exposedIntervals.push(clean({
+        exposureId: exposure.ref.id,
+        studyRef: info.studyRef ?? undefined,
+        datasetVersionRef: p.datasetVersionRef,
+        splitRef: p.splitRef,
+        purpose: p.purpose,
+        rangeFrom: p.rangeFrom,
+        rangeTo: p.rangeTo,
+        exposedAt: p.exposedAt,
+      }));
+    }
+
+    for (const { split, info } of state.splits) {
+      if (!info.isHoldout || !touchesDayRange(info.fromDay, info.toDay, info.exactDays, win.from.day, win.to.day)) continue;
+      if (info.active) {
+        for (const d of touchedDaysIn(info.fromDay, info.toDay, info.exactDays, win.days)) claimedDaySet.add(d);
+      }
+      if (info.active || info.scored) {
+        splitIds.add(split.ref.id);
+        if (info.studyRef) studies.add(info.studyRef);
+      }
+      if (info.state !== 'empty_month') {
+        const p = split.properties;
+        claimedIntervals.push(clean({
+          splitId: split.ref.id,
+          studyRef: info.studyRef ?? undefined,
+          datasetVersionRef: p.datasetVersionRef,
+          state: info.state,
+          frozen: Boolean(p.frozen),
+          rangeFrom: p.rangeFrom,
+          rangeTo: p.rangeTo,
+          statement: info.ruleObj?.statement,
+        }));
+      }
+    }
+
+    let exposedCount = 0, claimedCount = 0;
+    const untouchedDates = [];
+    for (const d of win.days) {
+      if (exposedDaySet.has(d)) exposedCount += 1;
+      else if (claimedDaySet.has(d)) claimedCount += 1;
+      else untouchedDates.push(d);
+    }
+
+    exposedIntervals.sort((a, b) => a.rangeFrom.localeCompare(b.rangeFrom) || a.exposureId.localeCompare(b.exposureId));
+    claimedIntervals.sort((a, b) => a.rangeFrom.localeCompare(b.rangeFrom) || a.splitId.localeCompare(b.splitId));
+
+    return {
+      datasetId: dataset.id,
+      rangeFrom: win.from.iso,
+      rangeTo: win.to.iso,
+      untouched: exposedCount === 0 && claimedCount === 0,
+      days: { total: win.days.length, untouched: untouchedDates.length, claimed: claimedCount, exposed: exposedCount },
+      untouchedDates,
+      untouchedIntervals: collapseDaysToIntervals(untouchedDates),
+      exposedIntervals,
+      claimedIntervals,
+      overlappingStudies: [...studies].sort(),
+      overlappingSplits: [...splitIds].sort(),
     };
   },
 };
@@ -758,6 +1169,7 @@ const edits = {
   },
 
   async RegisterDataset(input, context) {
+    assertGovernanceWritableKey('Dataset', input.datasetId);
     const ref = { type: 'Dataset', id: input.datasetId };
     return context.edit(ref, async graph => {
       await graph.create(ref, clean({
@@ -768,6 +1180,7 @@ const edits = {
   },
 
   async RegisterDatasetVersion(input, context) {
+    assertGovernanceWritableKey('DatasetVersion', input.snapshotId);
     const ref = { type: 'DatasetVersion', id: input.snapshotId };
     return context.edit(ref, async graph => {
       await graph.create(ref, clean({
@@ -778,6 +1191,7 @@ const edits = {
   },
 
   async RegisterDataQualityReport(input, context) {
+    assertGovernanceWritableKey('DataQualityReport', input.reportId);
     const ref = { type: 'DataQualityReport', id: input.reportId };
     return context.edit(ref, async graph => {
       await graph.create(ref, clean({
@@ -790,6 +1204,7 @@ const edits = {
   },
 
   async RegisterStrategy(input, context) {
+    assertGovernanceWritableKey('Strategy', input.strategyId);
     const ref = { type: 'Strategy', id: input.strategyId };
     return context.edit(ref, async graph => {
       await graph.create(ref, clean({
@@ -813,6 +1228,7 @@ const edits = {
   },
 
   async RegisterStrategyVersion(input, context) {
+    assertGovernanceWritableKey('StrategyVersion', input.versionId);
     const ref = { type: 'StrategyVersion', id: input.versionId };
     return context.edit(ref, async graph => {
       await graph.create(ref, clean({
@@ -837,6 +1253,7 @@ const edits = {
   },
 
   async RegisterPortfolio(input, context) {
+    assertGovernanceWritableKey('Portfolio', input.portfolioId);
     const ref = { type: 'Portfolio', id: input.portfolioId };
     return context.edit(ref, async graph => {
       await graph.create(ref, clean({
@@ -847,6 +1264,7 @@ const edits = {
   },
 
   async RegisterExecutionVenue(input, context) {
+    assertGovernanceWritableKey('ExecutionVenue', input.venueId);
     const ref = { type: 'ExecutionVenue', id: input.venueId };
     return context.edit(ref, async graph => {
       await graph.create(ref, clean({
@@ -856,6 +1274,7 @@ const edits = {
   },
 
   async RegisterTradingAccount(input, context) {
+    assertGovernanceWritableKey('TradingAccount', input.accountId);
     const ref = { type: 'TradingAccount', id: input.accountId };
     return context.edit(ref, async graph => {
       await graph.create(ref, clean({
@@ -868,6 +1287,7 @@ const edits = {
   },
 
   async RegisterPortfolioSnapshot(input, context) {
+    assertGovernanceWritableKey('PortfolioSnapshot', input.snapshotId);
     const ref = { type: 'PortfolioSnapshot', id: input.snapshotId };
     return context.edit(ref, async graph => {
       await graph.create(ref, clean({
@@ -878,6 +1298,7 @@ const edits = {
   },
 
   async RegisterRiskPolicy(input, context) {
+    assertGovernanceWritableKey('RiskPolicy', input.policyId);
     const ref = { type: 'RiskPolicy', id: input.policyId };
     return context.edit(ref, async graph => {
       await graph.create(ref, clean({
@@ -910,6 +1331,7 @@ const edits = {
   },
 
   async RegisterTradingRuntime(input, context) {
+    assertGovernanceWritableKey('TradingRuntime', input.runtimeId);
     const ref = { type: 'TradingRuntime', id: input.runtimeId };
     return context.edit(ref, async graph => {
       await graph.create(ref, clean({
@@ -921,6 +1343,7 @@ const edits = {
   },
 
   async RegisterBacktestReport(input, context) {
+    assertGovernanceWritableKey('BacktestReport', input.reportId);
     const ref = { type: 'BacktestReport', id: input.reportId };
     return context.edit(ref, async graph => {
       await graph.create(ref, clean({
@@ -944,6 +1367,17 @@ const edits = {
       }));
       if (input.budgetRef) await safeLink(graph, { type: 'StudyBudget', from: ref, to: { type: 'Budget', id: input.budgetRef } });
       await linkIdList(graph, 'StudyUsesDataset', ref, 'DatasetVersion', input.datasetVersionRefs);
+    });
+  },
+
+  async RegisterHypothesis(input, context) {
+    const ref = { type: 'Hypothesis', id: input.hypothesisId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        hypothesisId: input.hypothesisId, title: input.title, studyRef: input.study.id,
+        statement: input.statement, conditions: input.conditions, method: input.method, source: input.source,
+      }));
+      await graph.link({ type: 'HypothesisStudy', from: ref, to: input.study });
     });
   },
 
@@ -983,6 +1417,7 @@ const edits = {
   },
 
   async RecordResearchEvidence(input, context) {
+    assertGovernanceWritableKey('Evidence', input.evidenceId);
     const ref = { type: 'Evidence', id: input.evidenceId };
     return context.edit(ref, async graph => {
       await graph.create(ref, clean({
@@ -996,6 +1431,7 @@ const edits = {
   },
 
   async RecordResearchEvaluation(input, context) {
+    assertGovernanceWritableKey('ResearchEvaluation', input.evaluationId);
     const ref = { type: 'ResearchEvaluation', id: input.evaluationId };
     return context.edit(ref, async graph => {
       await graph.create(ref, clean({
@@ -1067,7 +1503,55 @@ const edits = {
     });
   },
 
+  async ClaimHoldout(input, context) {
+    assertGovernanceWritableKey('ValidationSplit', input.splitId);
+    const win = parseWindow(input.rangeFrom, input.rangeTo);
+    if (!win?.days?.length) throw new Error('ClaimHoldout requires real, ordered UTC dates within 366 days');
+    const ref = { type: 'ValidationSplit', id: input.splitId };
+    const rule = JSON.stringify({
+      kind: 'holdout_claim',
+      state: 'active',
+      studyRef: input.study.id,
+      datasetRef: input.dataset.id,
+      datasetVersionRef: input.datasetVersionRef ?? null,
+      statement: input.statement ?? `${input.dataset.id} ${win.from.day}..${win.to.day} is untouched`,
+      claimedAt: new Date().toISOString(),
+    });
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        splitId: input.splitId,
+        title: input.title,
+        datasetVersionRef: input.datasetVersionRef,
+        role: 'holdout',
+        rangeFrom: win.from.iso,
+        rangeTo: win.to.iso,
+        rule,
+        frozen: true,
+      }));
+      if (input.datasetVersionRef) {
+        await safeLink(graph, { type: 'ValidationSplitReferences', from: ref, to: { type: 'DatasetVersion', id: input.datasetVersionRef } });
+      }
+    });
+  },
+
+  async WithdrawHoldoutClaim({ split, reason }, context) {
+    return context.edit(split, async graph => {
+      const current = await graph.read(split);
+      const parsed = parseJsonObject(current.properties?.rule) ?? {};
+      const nextRule = JSON.stringify(clean({
+        ...parsed,
+        kind: parsed.kind ?? 'holdout_claim',
+        state: 'withdrawn',
+        ...(parsed.v1Type === 'HoldoutClaim' ? { v1State: 'withdrawn' } : {}),
+        withdrawnAt: new Date().toISOString(),
+        reason,
+      }));
+      await graph.edit(split, current.revision, { frozen: false, rule: nextRule });
+    });
+  },
+
   async RecordDataExposure(input, context) {
+    assertGovernanceWritableKey('DataExposureRecord', input.exposureId);
     const ref = { type: 'DataExposureRecord', id: input.exposureId };
     return context.edit(ref, async graph => {
       await graph.create(ref, clean({
@@ -1078,7 +1562,23 @@ const edits = {
       await graph.link({ type: 'DataExposureRecordDatasetVersion', from: ref, to: input.datasetVersion });
       await safeLink(graph, { type: 'DataExposureRecordStudy', from: ref, to: { type: 'Study', id: input.studyRef } });
       if (input.experimentRef) await safeLink(graph, { type: 'DataExposureRecordExperiment', from: ref, to: { type: 'Experiment', id: input.experimentRef } });
-      if (input.splitRef) await safeLink(graph, { type: 'DataExposureRecordSplit', from: ref, to: { type: 'ValidationSplit', id: input.splitRef } });
+      if (input.splitRef) {
+        const splitObj = await safeRead(graph, { type: 'ValidationSplit', id: input.splitRef });
+        if (splitObj) {
+          await graph.link({ type: 'DataExposureRecordSplit', from: ref, to: splitObj.ref });
+          const info = splitHoldoutInfo(splitObj);
+          if (info.isHoldout && info.active && HOLDOUT_PURPOSE_RE.test(String(input.purpose ?? '').trim())) {
+            const nextRule = JSON.stringify({
+              ...(info.ruleObj ?? { kind: 'holdout_claim', studyRef: input.studyRef }),
+              state: 'scored',
+              ...(info.ruleObj?.v1Type === 'HoldoutClaim' ? { v1State: 'scored', scoredBy: input.exposureId } : {}),
+              scoredByExposureId: input.exposureId,
+              scoredAt: input.exposedAt,
+            });
+            await graph.edit(splitObj.ref, splitObj.revision, { rule: nextRule, frozen: true });
+          }
+        }
+      }
     });
   },
 
@@ -1264,6 +1764,21 @@ const edits = {
     return context.edit(validation, async graph => {
       const current = await graph.read(validation);
       await graph.edit(validation, current.revision, clean({ state: targetState, conclusion }));
+    });
+  },
+
+  async RecordPromotionDecision(input, context) {
+    const ref = { type: 'PromotionDecision', id: input.promotionId };
+    return context.edit(ref, async graph => {
+      await graph.create(ref, clean({
+        promotionId: input.promotionId, title: input.title, versionRef: input.version.id, validationRef: input.validation.id,
+        environment: input.environment, thresholds: input.thresholds, approver: input.approver,
+        conclusion: input.conclusion, validUntil: input.validUntil,
+      }));
+      await graph.linkBatch([
+        { type: 'PromotionDecisionVersion', from: ref, to: input.version },
+        { type: 'PromotionDecisionValidation', from: ref, to: input.validation },
+      ]);
     });
   },
 

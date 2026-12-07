@@ -57,6 +57,16 @@ export const GUARD_FUNCTIONS = [
     { deployment: refSchema, targetState: oneOf('Active', 'Suspended', 'Retired', 'Unknown'), receiptId: key }, ['deployment', 'targetState']),
   guard('IncidentCloseHasEvidence', 'Closing a Risk or Security incident requires a verified ExecutionReceipt (and review for RiskIncident)',
     { incident: refSchema, targetState: text, receiptId: key, review: text }, ['incident', 'targetState']),
+  guard('HoldoutWindowIsUntouched', 'Claiming a holdout requires real ordered dates with zero overlap against exposed or actively claimed intervals on the same Dataset',
+    { study: refSchema, dataset: refSchema, datasetVersionRef: key, rangeFrom: text, rangeTo: text }, ['study', 'dataset', 'rangeFrom', 'rangeTo']),
+  guard('HoldoutClaimMayBeWithdrawn', 'Only an active, unexposed holdout ValidationSplit claim can be withdrawn',
+    { split: refSchema }),
+  guard('ExposureRespectsHoldout', 'Data exposure must not overlap another study\'s active holdout claim or double-look a sealed holdout window',
+    { studyRef: key, datasetVersion: refSchema, splitRef: key, rangeFrom: instant, rangeTo: instant, purpose: text },
+    ['studyRef', 'datasetVersion', 'rangeFrom', 'rangeTo', 'purpose']),
+  guard('PromotionDecisionIsAuthorized', 'Eligible PromotionDecision requires StrategyValidation in EligibleForPortfolioReview, pinned StrategyVersion codeDigest, valid AllocationProposal (if given), and unexpired validUntil',
+    { version: refSchema, validation: refSchema, allocationProposalRef: key, conclusion: oneOf('eligible', 'not_eligible'), approver: text, validUntil: instant },
+    ['version', 'validation', 'conclusion', 'approver']),
 ];
 
 // Read-only governance inspection Functions callable by Agents and operators.
@@ -77,6 +87,36 @@ export const QUERY_FUNCTIONS = [
     returns: obj({
       studyId: text, state: text, approvedPlans: count, evidenceCount: count, activeComputeLeases: count, readyToConclude: flag,
     }, ['studyId', 'state', 'approvedPlans', 'evidenceCount', 'activeComputeLeases', 'readyToConclude']),
+  },
+  {
+    apiName: 'InspectDataWindow',
+    description: 'Read-only inspection of a Dataset date range: exposed intervals, active holdout claims, overlapping studies/splits, and remaining untouched dates',
+    parameters: obj({ dataset: refSchema, rangeFrom: text, rangeTo: text }, ['dataset', 'rangeFrom', 'rangeTo']),
+    returns: obj({
+      datasetId: text,
+      rangeFrom: text,
+      rangeTo: text,
+      untouched: flag,
+      days: obj({ total: count, untouched: count, claimed: count, exposed: count }, ['total', 'untouched', 'claimed', 'exposed']),
+      untouchedDates: { type: 'array', items: text },
+      untouchedIntervals: { type: 'array', items: obj({ rangeFrom: text, rangeTo: text }, ['rangeFrom', 'rangeTo']) },
+      exposedIntervals: {
+        type: 'array',
+        items: obj({
+          exposureId: text, studyRef: text, datasetVersionRef: text, splitRef: text,
+          purpose: text, rangeFrom: text, rangeTo: text, exposedAt: text,
+        }, ['exposureId', 'rangeFrom', 'rangeTo', 'purpose']),
+      },
+      claimedIntervals: {
+        type: 'array',
+        items: obj({
+          splitId: text, studyRef: text, datasetVersionRef: text, state: text,
+          frozen: flag, rangeFrom: text, rangeTo: text, statement: text,
+        }, ['splitId', 'state', 'frozen', 'rangeFrom', 'rangeTo']),
+      },
+      overlappingStudies: list(text),
+      overlappingSplits: list(text),
+    }, ['datasetId', 'rangeFrom', 'rangeTo', 'untouched', 'days', 'untouchedDates', 'untouchedIntervals', 'exposedIntervals', 'claimedIntervals', 'overlappingStudies', 'overlappingSplits']),
   },
 ];
 
@@ -240,6 +280,13 @@ const ACTIONS = [
     },
     required: ['studyId', 'title', 'problem', 'owner'],
   }),
+  editAction('RegisterHypothesis', 'Register a market Hypothesis linked to a Study', {
+    parameters: {
+      hypothesisId: key, title: text, study: refSchema, statement: text, conditions: text, method: text, source: text,
+    },
+    required: ['hypothesisId', 'title', 'study', 'statement'],
+    objectParameters: { study: 'Study' },
+  }),
   editAction('StartStudyPlanning', 'Transition a Study into Planning state', {
     parameters: { study: refSchema },
     required: ['study'],
@@ -317,13 +364,35 @@ const ACTIONS = [
     criteria: [['DataPrepResolutionIsValid', { request: p('request'), targetState: p('targetState'), qualityReportId: p('qualityReportId') },
       'Accepting a DataPreparationRequest requires a passing DataQualityReport']],
   }),
-  editAction('RecordDataExposure', 'Append an immutable DataExposureRecord fact (facts are never refused)', {
+  editAction('ClaimHoldout', 'Reserve an untouched holdout window as a frozen ValidationSplit for a Study and Dataset (refuses any overlap with exposed or claimed dates)', {
+    parameters: {
+      splitId: key, title: text, study: refSchema, dataset: refSchema, datasetVersionRef: key,
+      rangeFrom: text, rangeTo: text, statement: text,
+    },
+    required: ['splitId', 'title', 'study', 'dataset', 'rangeFrom', 'rangeTo'],
+    objectParameters: { study: 'Study', dataset: 'Dataset' },
+    criteria: [['HoldoutWindowIsUntouched', {
+      study: p('study'), dataset: p('dataset'), datasetVersionRef: p('datasetVersionRef'),
+      rangeFrom: p('rangeFrom'), rangeTo: p('rangeTo'),
+    }, 'Holdout window overlaps an already-exposed or actively-claimed interval on this Dataset; inspect with InspectDataWindow']],
+  }),
+  editAction('WithdrawHoldoutClaim', 'Release an active, unexposed holdout ValidationSplit claim so its dates become untouched again', {
+    parameters: { split: refSchema, reason: text },
+    required: ['split'],
+    objectParameters: { split: 'ValidationSplit' },
+    criteria: [['HoldoutClaimMayBeWithdrawn', { split: p('split') }, 'Only an active, unexposed holdout claim can be withdrawn']],
+  }),
+  editAction('RecordDataExposure', 'Declare a DataExposureRecord gated by ExposureRespectsHoldout (refuses overlapping another study\'s active holdout or double-looking a sealed holdout)', {
     parameters: {
       exposureId: key, title: text, principalRef: text, studyRef: key, datasetVersion: refSchema,
       rangeFrom: instant, rangeTo: instant, purpose: text, exposedAt: instant, experimentRef: key, splitRef: key,
     },
     required: ['exposureId', 'title', 'principalRef', 'studyRef', 'datasetVersion', 'rangeFrom', 'rangeTo', 'purpose', 'exposedAt'],
     objectParameters: { datasetVersion: 'DatasetVersion' },
+    criteria: [['ExposureRespectsHoldout', {
+      studyRef: p('studyRef'), datasetVersion: p('datasetVersion'), splitRef: p('splitRef'),
+      rangeFrom: p('rangeFrom'), rangeTo: p('rangeTo'), purpose: p('purpose'),
+    }, 'Exposure overlaps another study\'s active claimed holdout window or attempts to double-look a sealed holdout']],
   }),
 
   // --- §4.6 & §8.2 Compute Governance ---
@@ -443,6 +512,18 @@ const ACTIONS = [
     objectParameters: { validation: 'StrategyValidation' },
     criteria: [['ValidationReadyForPortfolio', { validation: p('validation'), targetState: p('targetState'), conclusion: p('conclusion') },
       'EligibleForPortfolioReview requires a non-empty conclusion and a StrategyVersion codeDigest']],
+  }),
+  editAction('RecordPromotionDecision', 'Record a governed PromotionDecision for a StrategyVersion and StrategyValidation (gated by EligibleForPortfolioReview when eligible)', {
+    parameters: {
+      promotionId: key, title: text, version: refSchema, validation: refSchema, allocationProposalRef: key,
+      environment: text, thresholds: text, approver: text, conclusion: oneOf('eligible', 'not_eligible'), validUntil: instant,
+    },
+    required: ['promotionId', 'title', 'version', 'validation', 'environment', 'approver', 'conclusion'],
+    objectParameters: { version: 'StrategyVersion', validation: 'StrategyValidation' },
+    criteria: [['PromotionDecisionIsAuthorized', {
+      version: p('version'), validation: p('validation'), allocationProposalRef: p('allocationProposalRef'),
+      conclusion: p('conclusion'), approver: p('approver'), validUntil: p('validUntil'),
+    }, 'Eligible PromotionDecision requires StrategyValidation in EligibleForPortfolioReview, pinned StrategyVersion codeDigest, valid AllocationProposal (if given), and unexpired validUntil']],
   }),
   editAction('RequestAllocationProposal', 'Create an AllocationProposal in Requested state', {
     parameters: {
@@ -712,26 +793,30 @@ export const AGENT_PROFILES = [
     terms: ['research', 'study', 'hypothesis', 'plan', 'experiment', 'evidence', 'compute lease', '研究', '实验'],
     objects: ['Study', 'ResearchPlanVersion', 'Hypothesis', 'Experiment', 'ExperimentRun', 'ResearchArtifact', 'BacktestReport',
       'Evidence', 'Finding', 'ResearchDecision', 'ComputePool', 'ComputeLease', 'ResearchEnvironmentSpec', 'ResearchEnvironmentInstance',
-      'ResourceCapability', 'Budget', 'Dataset', 'DatasetVersion', 'DataPreparationRequest'],
-    actions: ['CreateStudy', 'StartStudyPlanning', 'SubmitResearchPlan', 'RecordResearchEvidence', 'AdvanceStudyLifecycle',
-      'RequestDataPreparation', 'SubmitDataPreparation', 'RequestComputeLease', 'RegisterResearchEnvironmentSpec', 'RegisterBacktestReport',
-      'RelateDomainRecords'],
-    functions: ['InspectStudyGovernance'],
+      'ResourceCapability', 'Budget', 'Dataset', 'DatasetVersion', 'ValidationSplit', 'DataExposureRecord', 'DataPreparationRequest'],
+    actions: ['CreateStudy', 'RegisterHypothesis', 'StartStudyPlanning', 'SubmitResearchPlan', 'RecordResearchEvidence', 'AdvanceStudyLifecycle',
+      'RequestDataPreparation', 'SubmitDataPreparation', 'ClaimHoldout', 'WithdrawHoldoutClaim', 'RecordDataExposure',
+      'RequestComputeLease', 'RegisterResearchEnvironmentSpec', 'RegisterBacktestReport', 'RelateDomainRecords'],
+    functions: ['InspectStudyGovernance', 'InspectDataWindow'],
     sources: ['ExperimentSource', 'ExperimentRunSource', 'ResearchArtifactSource', 'BacktestReportSource', 'EvidenceSource', 'FindingSource', 'ResearchEvaluationSource'],
     instructions: [
       { action: 'SubmitResearchPlan', text: 'Propose immutable plan versions with pinned digests; never approve your own plan.' },
+      { action: 'ClaimHoldout', text: 'InspectDataWindow before claiming; never overlap exposed or claimed dates on the same Dataset.' },
       { action: 'RequestComputeLease', text: 'Request sandbox compute against a Study and Budget; external allocation happens only after authorization and budget reservation.' },
     ],
   },
   {
     apiName: 'IndependentEvaluator',
     terms: ['evaluate', 'evaluation', 'backtest', 'validation', 'holdout', 'protocol', '评估', '验证'],
-    objects: ['Study', 'BacktestReport', 'Evidence', 'Finding', 'ResearchEvaluation', 'StrategyVersion', 'ValidationProtocol', 'StrategyValidation', 'DatasetVersion', 'ValidationSplit'],
-    actions: ['RecordResearchEvaluation', 'RegisterValidationProtocol', 'AdvanceStrategyValidation', 'RelateDomainRecords'],
-    functions: ['InspectStudyGovernance'],
+    objects: ['Study', 'BacktestReport', 'Evidence', 'Finding', 'ResearchEvaluation', 'StrategyVersion', 'ValidationProtocol', 'StrategyValidation',
+      'Dataset', 'DatasetVersion', 'ValidationSplit', 'DataExposureRecord'],
+    actions: ['RecordResearchEvaluation', 'RegisterValidationProtocol', 'AdvanceStrategyValidation',
+      'ClaimHoldout', 'WithdrawHoldoutClaim', 'RecordDataExposure', 'RelateDomainRecords'],
+    functions: ['InspectStudyGovernance', 'InspectDataWindow'],
     sources: ['ExperimentSource', 'ExperimentRunSource', 'ResearchArtifactSource', 'BacktestReportSource', 'EvidenceSource', 'FindingSource', 'ResearchEvaluationSource'],
     instructions: [
       { action: 'RecordResearchEvaluation', text: 'Preserve every security marking from BacktestReport; never modify the artifacts you evaluate or approve live promotions.' },
+      { action: 'RecordDataExposure', text: 'Score sealed holdouts only against an authorized active holdout claim and never double-look.' },
     ],
   },
   {
@@ -739,7 +824,7 @@ export const AGENT_PROFILES = [
     terms: ['data', 'dataset', 'snapshot', 'quality', 'exposure', 'preparation', '数据', '快照'],
     objects: ['DataSource', 'Dataset', 'DatasetVersion', 'DataQualityReport', 'DataUsagePolicy', 'ValidationSplit', 'DataExposureRecord', 'DataPreparationRequest'],
     actions: ['RegisterDataset', 'RegisterDatasetVersion', 'RegisterDataQualityReport', 'AdvanceDataPreparation', 'ResolveDataPreparation', 'RecordDataExposure', 'RelateDomainRecords'],
-    functions: [],
+    functions: ['InspectDataWindow'],
     sources: ['DataSourceSource', 'DatasetSource', 'DatasetVersionSource', 'DataQualityReportSource', 'DataUsagePolicySource', 'ValidationSplitSource', 'DataExposureRecordSource'],
     instructions: [
       { action: 'ResolveDataPreparation', text: 'Accept data preparation only with a passing DataQualityReport; never bypass licensing or holdout rules.' },
@@ -750,9 +835,9 @@ export const AGENT_PROFILES = [
     terms: ['infrastructure', 'cloud', 'gcp', 'colab', 'compute', 'lease', 'environment', 'quota', 'catalogue', '基础设施', '算力'],
     objects: ['CloudProvider', 'CloudAccount', 'CloudScope', 'CloudRegion', 'DeploymentEnvironment', 'InfrastructureResource',
       'ComputePool', 'ComputeInstance', 'ComputeLease', 'ResearchEnvironmentSpec', 'ResearchEnvironmentInstance',
-      'StorageResource', 'ServiceDeployment', 'ComputeJob', 'InfrastructureIncident',
+      'StorageResource', 'ServiceDeployment', 'ComputeJob', 'ResourceHealthObservation', 'InfrastructureIncident',
       'SoftwareArtifact', 'ResourceCapability', 'ProviderAdapterBinding', 'ExecutionReceipt', 'CredentialBinding', 'ResourceQuota', 'Budget', 'UsageRecord'],
-    actions: ['RelateProviderResources', 'RecordExecutionReceipt', 'RegisterSoftwareArtifact', 'RegisterBudget',
+    actions: ['RelateProviderResources', 'RelateDomainRecords', 'RecordExecutionReceipt', 'RegisterSoftwareArtifact', 'RegisterBudget',
       'RegisterResearchEnvironmentSpec', 'RegisterDeploymentEnvironment', 'RegisterServiceDeployment',
       'ReserveComputeBudget', 'StartComputeAllocation', 'RecordComputeAllocated',
       'RequestComputeRelease', 'RecordComputeReleased', 'FailComputeLease', 'ReconcileComputeLease',
@@ -761,7 +846,8 @@ export const AGENT_PROFILES = [
     functions: [],
     sources: ['CloudProviderCatalogue', 'CloudAccountCatalogue', 'CloudScopeCatalogue', 'CloudRegionCatalogue',
       'InfrastructureResourceCatalogue', 'ComputePoolCatalogue', 'ComputeInstanceCatalogue', 'StorageResourceCatalogue',
-      'ResourceQuotaCatalogue', 'CredentialBindingCatalogue', 'ProviderAdapterBindingCatalogue', 'ResourceCapabilityCatalogue'],
+      'ResourceQuotaCatalogue', 'CredentialBindingCatalogue', 'ProviderAdapterBindingCatalogue', 'ResourceCapabilityCatalogue',
+      'ResourceHealthObservationSource'],
     instructions: [
       { action: 'RecordComputeAllocated', text: 'Record sandbox compute allocation only after a verified external ExecutionReceipt; never touch live production trading systems.' },
       { action: 'RelateProviderResources', text: 'Align discovered catalogue relations idempotently from object keys.' },
@@ -801,8 +887,8 @@ export const AGENT_PROFILES = [
     apiName: 'RiskReviewer',
     terms: ['risk', 'approval', 'assessment', 'incident', 'policy', '风控', '风险审批'],
     objects: ['RiskPolicy', 'RiskLimit', 'RiskAssessment', 'StressTestReport', 'RiskApproval', 'RiskObservation', 'RiskIncident',
-      'Portfolio', 'PortfolioSnapshot', 'AllocationProposal', 'StrategyVersion', 'StrategyValidation', 'StrategyDeployment', 'TradingRuntime', 'ExecutionReceipt'],
-    actions: ['RecordRiskAssessment', 'RecordRiskApproval', 'ApproveAllocationProposal', 'RejectOrExpireAllocationProposal',
+      'Portfolio', 'PortfolioSnapshot', 'AllocationProposal', 'StrategyVersion', 'StrategyValidation', 'PromotionDecision', 'StrategyDeployment', 'TradingRuntime', 'ExecutionReceipt'],
+    actions: ['RecordRiskAssessment', 'RecordRiskApproval', 'RecordPromotionDecision', 'ApproveAllocationProposal', 'RejectOrExpireAllocationProposal',
       'SubmitDeploymentForApproval', 'ApproveDeployment', 'OpenRiskIncident', 'AdvanceRiskIncident', 'RecordExecutionReceipt', 'RelateDomainRecords'],
     functions: ['InspectDeploymentReadiness'],
     sources: ['RiskPolicySource', 'RiskLimitSource', 'RiskObservationSource', 'StressTestReportSource'],

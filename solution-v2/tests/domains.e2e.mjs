@@ -29,14 +29,14 @@ const psqlSuper = (database, query) => execFileSync('docker', [
   'psql', '-U', 'postgres', '-d', database, '-v', 'ON_ERROR_STOP=1', '-qAtX', '-c', query,
 ], { encoding: 'utf8' }).trim();
 
-let operator, dataAgent, researchAgent, evaluator, stratOps, portfolioAgent, riskReviewer, tradingOps;
+let operator, dataAgent, researchAgent, evaluator, stratOps, portfolioAgent, riskReviewer, tradingOps, infraAgent;
 
 before(async () => {
   env.reset({ quiet: true });
   await env.up({ quiet: true, solution: 'solution-v2/package' });
-  [operator, dataAgent, researchAgent, evaluator, stratOps, portfolioAgent, riskReviewer, tradingOps] = await Promise.all([
+  [operator, dataAgent, researchAgent, evaluator, stratOps, portfolioAgent, riskReviewer, tradingOps, infraAgent] = await Promise.all([
     'operator', 'data-agent', 'research-agent', 'independent-evaluator',
-    'strategy-operations-agent', 'portfolio-agent', 'risk-reviewer', 'trading-operations-agent',
+    'strategy-operations-agent', 'portfolio-agent', 'risk-reviewer', 'trading-operations-agent', 'infrastructure-agent',
   ].map(name => env.client(name)));
 }, { timeout: 420_000 });
 
@@ -71,7 +71,7 @@ test('existing-volume upgrade provisions sources schema idempotently; inventory_
   assert.equal(network.Internal, true);
 });
 
-test('full 6-Domain ingestion populates all 36 types via postgres_readonly, enforces redaction, relations, lineage and least privilege', { timeout: 240_000 }, async () => {
+test('full 7-Domain ingestion populates all 37 types via postgres_readonly, enforces redaction, relations, lineage and least privilege', { timeout: 240_000 }, async () => {
   const T1 = '2026-12-07T02:00:00.000Z';
   const runnerMap = {
     Data: dataAgent,
@@ -80,6 +80,7 @@ test('full 6-Domain ingestion populates all 36 types via postgres_readonly, enfo
     Portfolio: portfolioAgent,
     Risk: riskReviewer,
     Trading: tradingOps,
+    Infrastructure: infraAgent,
   };
   const result = await collectAndSyncDomains({
     env,
@@ -91,7 +92,7 @@ test('full 6-Domain ingestion populates all 36 types via postgres_readonly, enfo
   });
 
   assert.equal(result.mode, 'collect-and-sync');
-  assert.equal(result.recorded.length, 6);
+  assert.equal(result.recorded.length, 7);
   assert.ok(result.recorded.every(r => r.complete === true && r.unknownMarked === 0));
   assert.equal(result.sync.pipelines.length, DOMAIN_SOURCE_TYPES.length);
 

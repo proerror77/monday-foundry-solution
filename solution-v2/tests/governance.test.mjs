@@ -422,33 +422,41 @@ test('Colab 7-op adapter enforces strict typed allowlist, output redaction, vers
     'ReadComputeJobStatus', 'CollectArtifacts', 'CancelComputeJob', 'ReleaseCompute',
   ]);
 
-  // Allowlist rejects shell injection, unknown flags, leading-hyphen flag smuggling, path traversal, arbitrary exec/ssh/pay.
+  // Allowlist rejects shell injection, unknown flags, leading-hyphen flag smuggling, path traversal, arbitrary exec/ssh/pay, and old fake flags.
   const allowed = allowListed(COLAB_COMPUTE_COMMANDS);
   assert.ok(allowed(['--config=/tmp/c.json', '--auth=adc', 'new', '-s', 'lease-01', '--gpu', 'T4']));
+  assert.ok(allowed(['--config=/tmp/c.json', '--auth=adc', 'new', '-s', 'lease-01', '--gpu', 'T4', '--high-mem']));
+  assert.ok(allowed(['--config=/tmp/c.json', '--auth=adc', 'exec', '-s', 'lease-01', '-f', '/tmp/setup.py', '--env', 'MONDAY_ENV_SPEC=env-1', '--env', `MONDAY_LOCKFILE_DIGEST=${SHA_A}`]));
+  assert.ok(allowed(['--config=/tmp/c.json', '--auth=adc', 'exec', '-s', 'lease-01', '-f', '/tmp/job.py', '--env', 'MONDAY_JOB_ID=job-1', '--env', `MONDAY_SCRIPT_DIGEST=${SHA_A}`, '--env', `MONDAY_INPUT_DIGEST=${SHA_B}`]));
+  assert.ok(allowed(['--config=/tmp/c.json', '--auth=adc', 'download', '-s', 'lease-01', 'results/metrics.txt', '/tmp/out/results/metrics.txt']));
   for (const bad of [
     ['--config=/tmp/c.json', '--auth=adc', 'new', '-s', 'lease-01;rm -rf /', '--gpu', 'T4'],
     ['--config=/tmp/c.json', '--auth=adc', 'new', '-s', '-x', '--gpu', 'T4'],
-    ['--config=/tmp/c.json', '--auth=adc', 'new', '-s', '--high-memory', '--gpu', 'T4'],
-    ['--config=/tmp/c.json', '--auth=adc', 'exec', '-s', 'lease-01', '--env-spec', '--evil-flag', '--lockfile-digest', SHA_A],
-    ['--config=/tmp/c.json', '--auth=adc', 'run', '-s', 'lease-01', '--job-id', '--evil-job', '--script-digest', SHA_A, '--input-digest', SHA_B],
+    ['--config=/tmp/c.json', '--auth=adc', 'new', '-s', 'lease-01', '--high-memory'],
+    ['--config=/tmp/c.json', '--auth=adc', 'new', '-s', '--high-mem', '--gpu', 'T4'],
+    ['--config=/tmp/c.json', '--auth=adc', 'exec', '-s', 'lease-01', '--env-spec', 'env-1', '--lockfile-digest', SHA_A],
+    ['--config=/tmp/c.json', '--auth=adc', 'exec', '-s', 'lease-01', '-f', '/tmp/../etc/passwd', '--env', 'MONDAY_ENV_SPEC=env-1', '--env', `MONDAY_LOCKFILE_DIGEST=${SHA_A}`],
+    ['--config=/tmp/c.json', '--auth=adc', 'run', '-s', 'lease-01', '--job-id', 'job-1', '--script-digest', SHA_A, '--input-digest', SHA_B],
     ['--config=/tmp/../etc/passwd', '--auth=adc', 'sessions'],
-    ['--config=/tmp/c.json', '--auth=adc', 'download', '-s', 'lease-01', '--remote', 'a/../b', '--output', '/tmp/out'],
-    ['--config=/tmp/c.json', '--auth=adc', 'download', '-s', 'lease-01', '--remote', 'a.txt', '--output', '/tmp/out/../escape'],
+    ['--config=/tmp/c.json', '--auth=adc', 'download', '-s', 'lease-01', '--remote', 'a.txt', '--output', '/tmp/out'],
+    ['--config=/tmp/c.json', '--auth=adc', 'download', '-s', 'lease-01', 'a/../b', '/tmp/out/b'],
+    ['--config=/tmp/c.json', '--auth=adc', 'download', '-s', 'lease-01', 'a.txt', '/tmp/out/../escape'],
     ['--config=/tmp/c.json', '--auth=adc', 'ssh', '-s', 'lease-01'],
     ['--config=/tmp/c.json', '--auth=adc', 'pay'],
     ['--config=/tmp/c.json', '--auth=adc', 'exec', '-s', 'lease-01', 'bash -c id'],
     ['--config=/tmp/c.json', '--auth=adc', 'new', '-s', 'lease-01', '--gpu', 'INVALID'],
   ]) assert.equal(allowed(bad), false, `must reject: ${bad.join(' ')}`);
 
-  // Input validation rejects traversal, leading hyphens, bad digests, bad accelerators.
+  // Input validation rejects traversal, leading hyphens, bad digests, bad script paths, bad accelerators.
   assert.throws(() => validateColabInput('CollectArtifacts', { session: 'lease-1', paths: ['../etc/passwd'] }), /Invalid relative artifact path/);
   assert.throws(() => validateColabInput('CollectArtifacts', { session: 'lease-1', paths: ['/etc/passwd'] }), /Invalid relative artifact path/);
   assert.throws(() => validateColabInput('AllocateCompute', { session: 'BAD_SESSION!', accelerator: 'T4', highMemory: false }), /valid session/);
   assert.throws(() => validateColabInput('AllocateCompute', { session: '-flag-smuggle', accelerator: 'T4', highMemory: false }), /valid session/);
-  assert.throws(() => validateColabInput('PrepareResearchEnvironment', { session: 'lease-1', environmentSpecId: '--flag', lockfileDigest: SHA_A }), /Invalid environmentSpecId/);
-  assert.throws(() => validateColabInput('PrepareResearchEnvironment', { session: 'lease-1', environmentSpecId: 'spec-1', lockfileDigest: 'short' }), /SHA-256/);
-  assert.throws(() => validateColabInput('SubmitComputeJob', { session: 'lease-1', jobId: '-job', scriptDigest: SHA_A, inputDigest: SHA_B }), /Invalid jobId/);
-  assert.throws(() => validateColabInput('SubmitComputeJob', { session: 'lease-1', jobId: 'job-1', scriptDigest: SHA_A, inputDigest: 'bad' }), /SHA-256/);
+  assert.throws(() => validateColabInput('PrepareResearchEnvironment', { session: 'lease-1', environmentSpecId: '--flag', lockfileDigest: SHA_A, scriptPath: '/tmp/setup.py' }), /Invalid environmentSpecId/);
+  assert.throws(() => validateColabInput('PrepareResearchEnvironment', { session: 'lease-1', environmentSpecId: 'spec-1', lockfileDigest: 'short', scriptPath: '/tmp/setup.py' }), /SHA-256/);
+  assert.throws(() => validateColabInput('PrepareResearchEnvironment', { session: 'lease-1', environmentSpecId: 'spec-1', lockfileDigest: SHA_A, scriptPath: 'relative.py' }), /scriptPath/);
+  assert.throws(() => validateColabInput('SubmitComputeJob', { session: 'lease-1', jobId: '-job', scriptPath: '/tmp/job.py', scriptDigest: SHA_A, inputDigest: SHA_B }), /Invalid jobId/);
+  assert.throws(() => validateColabInput('SubmitComputeJob', { session: 'lease-1', jobId: 'job-1', scriptPath: '/tmp/job.py', scriptDigest: SHA_A, inputDigest: 'bad' }), /SHA-256/);
 
   // Redaction removes emails, OAuth/Bearer/API tokens, and private keys.
   const raw = 'Email: trader@fund.example Bearer eyJhbGciOi.secret ya29.a0AfH6SM_token AIzaSyD12345678901234567890 sk-abcdefghijklmnop1234 -----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----';
@@ -484,7 +492,7 @@ test('Colab 7-op adapter enforces strict typed allowlist, output redaction, vers
         state.allocated = true;
         return { exitCode: 0, stdout: 'Allocated for user@secret.invalid with Bearer ya29.secret_tok\n', stderr: '' };
       }
-      if (cmd.startsWith('exec -s lease-42 --env-spec env-1 --lockfile-digest ')) {
+      if (cmd.startsWith('exec -s lease-42 -f /tmp/setup-env.py --env MONDAY_ENV_SPEC=env-1 --env MONDAY_LOCKFILE_DIGEST=')) {
         return { exitCode: 0, stdout: `Environment digest: ${SHA_A}\n`, stderr: '' };
       }
       if (cmd === 'status -s lease-42') {
@@ -495,12 +503,12 @@ test('Colab 7-op adapter enforces strict typed allowlist, output redaction, vers
         };
       }
       if (cmd === 'log -s lease-42') return { exitCode: 0, stdout: 'step 1 ok\n', stderr: '' };
-      if (cmd.startsWith('run -s lease-42 --job-id job-7')) {
+      if (cmd.startsWith('exec -s lease-42 -f /tmp/run-job.py --env MONDAY_JOB_ID=job-7')) {
         state.jobStatus = 'running';
         state.jobId = 'job-7';
         return { exitCode: 0, stdout: 'Status: running\nExternal job: colab-job-7\n', stderr: '' };
       }
-      if (cmd.startsWith('download -s lease-42 --remote metrics.txt --output ')) {
+      if (cmd.startsWith('download -s lease-42 metrics.txt ')) {
         writeFileSync(join(tempArtifacts, 'metrics.txt'), artifactBody);
         return { exitCode: 0, stdout: `Downloaded metrics.txt\nSHA256: ${artifactDigest}\n`, stderr: '' };
       }
@@ -530,14 +538,14 @@ test('Colab 7-op adapter enforces strict typed allowlist, output redaction, vers
     await assert.rejects(() => adapter.AllocateCompute({ session: 'lease-42', accelerator: 'A100', highMemory: false }), /expected A100/);
 
     // 2. PrepareResearchEnvironment + mismatch rejection
-    const envPrep = await adapter.PrepareResearchEnvironment({ session: 'lease-42', environmentSpecId: 'env-1', lockfileDigest: SHA_A });
+    const envPrep = await adapter.PrepareResearchEnvironment({ session: 'lease-42', environmentSpecId: 'env-1', lockfileDigest: SHA_A, scriptPath: '/tmp/setup-env.py' });
     assert.equal(envPrep.environmentDigest, SHA_A);
-    await assert.rejects(() => adapter.PrepareResearchEnvironment({ session: 'lease-42', environmentSpecId: 'env-1', lockfileDigest: SHA_B }), /digest mismatch/);
+    await assert.rejects(() => adapter.PrepareResearchEnvironment({ session: 'lease-42', environmentSpecId: 'env-1', lockfileDigest: SHA_B, scriptPath: '/tmp/setup-env.py' }), /digest mismatch/);
 
     // 3. SubmitComputeJob + idempotent reuse
-    const job = await adapter.SubmitComputeJob({ session: 'lease-42', jobId: 'job-7', scriptDigest: SHA_A, inputDigest: SHA_B });
+    const job = await adapter.SubmitComputeJob({ session: 'lease-42', jobId: 'job-7', scriptPath: '/tmp/run-job.py', scriptDigest: SHA_A, inputDigest: SHA_B });
     assert.equal(job.status, 'running');
-    const jobAgain = await adapter.SubmitComputeJob({ session: 'lease-42', jobId: 'job-7', scriptDigest: SHA_A, inputDigest: SHA_B });
+    const jobAgain = await adapter.SubmitComputeJob({ session: 'lease-42', jobId: 'job-7', scriptPath: '/tmp/run-job.py', scriptDigest: SHA_A, inputDigest: SHA_B });
     assert.equal(jobAgain.status, 'running');
 
     // 4. ReadComputeJobStatus

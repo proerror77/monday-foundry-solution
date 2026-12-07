@@ -1,6 +1,6 @@
 // Rows of the resource catalogue: one object each, keyed as the Ontology keys it. Empty values are left out, so a value
 // that was not read is absent rather than zero or blank.
-import { ADAPTERS, CAPABILITIES, PROVIDERS } from '../resources/catalogue.mjs';
+import { ADAPTERS, CAPABILITIES, checkAdapterVersion, PROVIDERS } from '../resources/catalogue.mjs';
 
 const present = value => value !== undefined && value !== null && value !== '' && !(Array.isArray(value) && value.length === 0);
 
@@ -28,24 +28,29 @@ export function merged(rows) {
 
 /**
  * The provider, its adapter at the version found, and the contract of each operation. An operation is available only
- * when something runs it today, at the version its contract was checked against, and everything it read was understood.
+ * when something runs it today, at a compatible CLI version (same major / pre-1.0 minor as `verifiedWith`), and
+ * everything it read was understood. Compatible patch/minor drift records both detectedVersion and verifiedWith.
  */
 export function contractRows(provider, { version, at, understood, allowed, credentialBindingRefs = [], grantedPermissions, computeValidated = true }) {
   const { name, providerKind, supportedResourceKinds } = PROVIDERS[provider];
   const adapter = ADAPTERS[provider];
+  const versionCheck = checkAdapterVersion(provider, version);
   const adapterId = `${provider}:${adapter.name}/${version ?? 'unknown'}`;
+  const adapterTitle = versionCheck.compatible && !versionCheck.exactMatch
+    ? `${adapter.title} ${versionCheck.detectedVersion} (verifiedWith ${adapter.verifiedWith})`
+    : `${adapter.title} ${version ?? '(version unknown)'}`;
   const availabilityOf = c => {
     if (!c.executor) return 'unavailable';
     if (c.executor === 'colab-compute') {
       if (!computeValidated) return 'unavailable';
       if (Array.isArray(grantedPermissions) && c.requiredPermissions.some(p => !grantedPermissions.includes(p))) return 'unavailable';
     }
-    return version === adapter.verifiedWith && understood ? 'available' : 'unknown';
+    return versionCheck.compatible && understood ? 'available' : 'unknown';
   };
   return [
     row('CloudProvider', 'providerId', provider, { name, providerKind, supportedResourceKinds }),
     row('ProviderAdapterBinding', 'adapterId', adapterId, {
-      title: `${adapter.title} ${version ?? '(version unknown)'}`, providerRef: provider, runnerRef: adapter.runner, adapterVersion: version ?? 'unknown',
+      title: adapterTitle, providerRef: provider, runnerRef: adapter.runner, adapterVersion: version ?? 'unknown',
       executionMethod: 'cli', allowedOperations: allowed.map(command => [adapter.program, ...command].join(' ')),
       credentialBindingRefs,
     }),

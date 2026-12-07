@@ -238,7 +238,7 @@ test('Agents see their Domains only; marked outcomes only where they are evaluat
     }
   }
   assert.deepEqual(roles.principals.operator.reads, domains);
-  assert.deepEqual(roles.principals.operator.submits, [...catalogueDomains, ...DOMAIN_SOURCE_DOMAINS]);
+  assert.deepEqual(roles.principals.operator.submits, [...new Set([...catalogueDomains, ...DOMAIN_SOURCE_DOMAINS])]);
   assert.deepEqual(roles.principals['infrastructure-agent'].submits, catalogueDomains);
   assert.deepEqual(roles.principals['research-agent'].submits, ['Research']);
   assert.deepEqual(roles.principals['independent-evaluator'].submits, ['Research']);
