@@ -150,6 +150,20 @@ test('real engine Machinery enforces transitions, acyclic cross-process requires
 
   // Now cross-process guard PASSES -> VerifyResearchEnvironment transitions Preparing -> Verifying -> Ready!
   await infra.apply('VerifyResearchEnvironment', { environment: { type: 'ResearchEnvironmentInstance', id: 'envinst-p3-1' }, targetState: 'Verifying' });
+  // F-02 negative test: VerifyResearchEnvironment MUST reject a receipt whose status is not ready/succeeded!
+  await infra.apply('RecordExecutionReceipt', {
+    receiptId: 'rcpt-env-bad-1', title: 'Env failed receipt', operationId: 'colab:PrepareResearchEnvironment',
+    externalId: 'lease-p3-1:envspec-p3-1', providerRef: 'colab', status: 'failed', observedAt: NOW,
+    payloadDigest: SHA_ENV, verifiedSource: 'colab:colab-cli/0.8.0',
+  });
+  await assert.rejects(
+    infra.apply('VerifyResearchEnvironment', {
+      environment: { type: 'ResearchEnvironmentInstance', id: 'envinst-p3-1' }, targetState: 'Ready', receiptId: 'rcpt-env-bad-1', health: 'healthy',
+    }),
+    err => err.status >= 400,
+    'VerifyResearchEnvironment must reject mismatched receipt status',
+  );
+  assert.equal((await infra.query({ type: 'ResearchEnvironmentInstance', where: { environmentInstanceId: 'envinst-p3-1' } })).items[0].properties.state, 'Verifying');
   await infra.apply('RecordExecutionReceipt', {
     receiptId: 'rcpt-env-1', title: 'Env ready receipt', operationId: 'colab:PrepareResearchEnvironment',
     externalId: 'lease-p3-1:envspec-p3-1', providerRef: 'colab', status: 'ready', observedAt: NOW,
@@ -321,6 +335,44 @@ test('full §7.3 governance-only deployment & resume lifecycle enforces cross-pr
     err => err.status === 409,
   );
 
+  // F-01 negative tests: RecordExecutionReceipt MUST reject reserved governance:* operationId, reserved receiptId prefixes, and foundry:governance source!
+  const suspendedObj = (await operator.query({ type: 'StrategyDeployment', where: { deploymentId: 'dep-live-1' } })).items[0];
+  await assert.rejects(
+    operator.apply('RecordExecutionReceipt', {
+      receiptId: 'rcpt-forged-gov-1', title: 'Forged governance receipt', operationId: 'governance:RequestResume',
+      externalId: 'spoofed-actor', status: 'resume_requested', observedAt: NOW, payloadDigest: SHA_RCPT, verifiedSource: 'spoof',
+    }),
+    err => err.status >= 400,
+    'RecordExecutionReceipt must reject governance:* operationId prefixes',
+  );
+  await assert.rejects(
+    operator.apply('RecordExecutionReceipt', {
+      receiptId: `rcpt:resume:dep-live-1:r${suspendedObj.revision}`, title: 'Pre-created colliding resume receipt',
+      operationId: 'monday:PreCreated', externalId: 'not-operator', status: 'succeeded',
+      observedAt: NOW, payloadDigest: SHA_RCPT, verifiedSource: 'monday-executor/2.0',
+    }),
+    err => err.status >= 400,
+    'RecordExecutionReceipt must reject reserved rcpt:resume:* receiptId prefix',
+  );
+  await assert.rejects(
+    operator.apply('RecordExecutionReceipt', {
+      receiptId: `rcpt:gov:deployment:dep-live-1:r${suspendedObj.revision}`, title: 'Pre-created colliding gov receipt',
+      operationId: 'monday:PreCreated', externalId: 'not-operator', status: 'succeeded',
+      observedAt: NOW, payloadDigest: SHA_RCPT, verifiedSource: 'monday-executor/2.0',
+    }),
+    err => err.status >= 400,
+    'RecordExecutionReceipt must reject reserved rcpt:gov:* receiptId prefix',
+  );
+  await assert.rejects(
+    operator.apply('RecordExecutionReceipt', {
+      receiptId: 'rcpt-forged-gov-src', title: 'Forged governance source',
+      operationId: 'monday:PreCreated', externalId: 'not-operator', status: 'succeeded',
+      observedAt: NOW, payloadDigest: SHA_RCPT, verifiedSource: 'foundry:governance',
+    }),
+    err => err.status >= 400,
+    'RecordExecutionReceipt must reject reserved foundry:governance verifiedSource',
+  );
+
   // §7.3 RequestResume (by operator!) -> returns to AwaitingPortfolioRisk and clears stale risk/approval!
   await operator.apply('RequestResume', { deployment: depRef });
   const resumed = (await operator.query({ type: 'StrategyDeployment', where: { deploymentId: 'dep-live-1' } })).items[0].properties;
@@ -328,15 +380,50 @@ test('full §7.3 governance-only deployment & resume lifecycle enforces cross-pr
   assert.equal(resumed.approvalRef, undefined);
   assert.equal(resumed.riskAssessmentRef, undefined);
 
-  // Four-eyes check on resume cycle: operator requested resume -> operator CANNOT self-approve (409 Conflict)!
-  await riskReviewer.apply('SubmitDeploymentForApproval', { deployment: depRef, riskAssessment: { type: 'RiskAssessment', id: 'ra-1' } });
+  // F-01 freshness check: stale pre-suspension RiskAssessment (ra-1) MUST be rejected after RequestResume!
   await assert.rejects(
-    operator.apply('ApproveDeployment', { deployment: depRef, riskApproval: { type: 'RiskApproval', id: 'rap-1' } }),
+    riskReviewer.apply('SubmitDeploymentForApproval', { deployment: depRef, riskAssessment: { type: 'RiskAssessment', id: 'ra-1' } }),
     err => err.status === 409,
-    'Requester of RequestResume cannot self-approve the resumed deployment',
+    'Stale pre-suspension RiskAssessment must be rejected after RequestResume',
   );
-  // Independent risk-reviewer CAN approve the resumed deployment!
-  await riskReviewer.apply('ApproveDeployment', { deployment: depRef, riskApproval: { type: 'RiskApproval', id: 'rap-1' } });
+
+  // Read the authoritative RequestResume log timestamp and create a fresh post-resume RiskAssessment (ra-2).
+  const resumeLogs = (await operator.query({ type: 'StrategyDeploymentStateLog', where: { processId: 'dep-live-1' }, limit: 100 })).items;
+  const latestResumeLog = resumeLogs
+    .filter(l => l.properties.action === 'RequestResume')
+    .sort((a, b) => Number(BigInt(a.properties.sequence) - BigInt(b.properties.sequence)))
+    .at(-1);
+  assert.ok(latestResumeLog, 'StrategyDeploymentStateLog recorded RequestResume');
+  const postResumeAt = new Date(Math.max(Date.now(), Date.parse(latestResumeLog.properties.recordedAt) + 1000)).toISOString();
+
+  await riskReviewer.apply('RecordRiskAssessment', {
+    assessmentId: 'ra-2', title: 'Fresh Post-Resume Risk Assessment', portfolioSnapshot: { type: 'PortfolioSnapshot', id: 'snap-live-1' },
+    strategyVersion: { type: 'StrategyVersion', id: 'sv-1' }, allocationProposal: { type: 'AllocationProposal', id: 'alloc-1' },
+    policy: { type: 'RiskPolicy', id: 'rpol-1' }, dataAsOf: postResumeAt, result: 'pass', validUntil: FUTURE,
+  });
+  await riskReviewer.apply('SubmitDeploymentForApproval', { deployment: depRef, riskAssessment: { type: 'RiskAssessment', id: 'ra-2' } });
+
+  // F-01 freshness check: stale pre-suspension RiskApproval (rap-1) MUST be rejected after RequestResume!
+  await assert.rejects(
+    riskReviewer.apply('ApproveDeployment', { deployment: depRef, riskApproval: { type: 'RiskApproval', id: 'rap-1' } }),
+    err => err.status === 409,
+    'Stale pre-suspension RiskApproval must be rejected after RequestResume',
+  );
+
+  // Create fresh post-resume RiskApproval (rap-2) referencing ra-2.
+  await riskReviewer.apply('RecordRiskApproval', {
+    approvalId: 'rap-2', title: 'Fresh Post-Resume Risk Approval', assessment: { type: 'RiskAssessment', id: 'ra-2' },
+    approver: 'risk-reviewer', portfolioRevision: 'rev-1', deploymentDigest: SHA_CFG, amount: 100000, validUntil: FUTURE,
+  });
+
+  // Four-eyes check on resume cycle: operator requested resume -> operator STILL CANNOT self-approve (409 Conflict)!
+  await assert.rejects(
+    operator.apply('ApproveDeployment', { deployment: depRef, riskApproval: { type: 'RiskApproval', id: 'rap-2' } }),
+    err => err.status === 409,
+    'Requester of RequestResume cannot self-approve the resumed deployment even with pre-created receipt',
+  );
+  // Independent risk-reviewer CAN approve the resumed deployment with fresh assessment + approval!
+  await riskReviewer.apply('ApproveDeployment', { deployment: depRef, riskApproval: { type: 'RiskApproval', id: 'rap-2' } });
   assert.equal((await operator.query({ type: 'StrategyDeployment', where: { deploymentId: 'dep-live-1' } })).items[0].properties.state, 'Authorized');
 });
 
@@ -385,6 +472,44 @@ test('Automate rule triggers on committed ActivationFailed deployment and create
   assert.equal(review.properties.outcome, 'pending_review');
   const completedRuns = Number(psqlSuper('monday', "SELECT count(*) FROM eigos_monday.workflow_runs WHERE state='completed' AND object_ref->>'id'='dep-fail-1'"));
   assert.ok(completedRuns >= 1, 'workflow_runs recorded completed execution');
+
+  // F-02 negative tests on Reconciliation & BlockOrCancelDeployment:
+  // 1. Move ActivationFailed -> Reconciling; mismatched receipt statuses (activation_failed, suspended) CANNOT reconcile to Active!
+  await stratOps.apply('StartDeploymentReconciliation', { deployment: failDepRef });
+  await assert.rejects(
+    stratOps.apply('ResolveDeploymentReconciliation', { deployment: failDepRef, targetState: 'Active', receiptId: 'rcpt-dep-fail-1' }),
+    err => err.status === 409,
+    'activation_failed receipt must NOT reconcile ActivationFailed -> Reconciling -> Active',
+  );
+  await assert.rejects(
+    stratOps.apply('ResolveDeploymentReconciliation', { deployment: failDepRef, targetState: 'Active', receiptId: 'rcpt-dep-susp-1' }),
+    err => err.status === 409,
+    'suspended receipt must NOT reconcile Reconciling -> Active',
+  );
+  // Valid activated receipt DOES reconcile Reconciling -> Active!
+  await stratOps.apply('ResolveDeploymentReconciliation', { deployment: failDepRef, targetState: 'Active', receiptId: 'rcpt-dep-active-1' });
+  assert.equal((await stratOps.query({ type: 'StrategyDeployment', where: { deploymentId: 'dep-fail-1' } })).items[0].properties.state, 'Active');
+
+  // 2. BlockOrCancelDeployment to Retired rejects a mismatched receipt status (activated), succeeds with canceled!
+  await stratOps.apply('RequestDeployment', {
+    deploymentId: 'dep-cancel-1', title: 'Cancel Receipt Verification Deployment',
+    strategyVersion: { type: 'StrategyVersion', id: 'sv-1' }, targetPortfolio: { type: 'Portfolio', id: 'pf-live-1' },
+    tradingAccount: { type: 'TradingAccount', id: 'acct-live-1' }, targetRuntimeDeploymentRef: 'svc-trader-1',
+    environmentRef: 'env-live-1', allocationProposal: { type: 'AllocationProposal', id: 'alloc-1' }, configDigest: SHA_CFG,
+  });
+  const cancelDepRef = { type: 'StrategyDeployment', id: 'dep-cancel-1' };
+  await stratOps.apply('BlockOrCancelDeployment', { deployment: cancelDepRef, targetState: 'CancelRequested' });
+  await assert.rejects(
+    stratOps.apply('BlockOrCancelDeployment', { deployment: cancelDepRef, targetState: 'Retired', receiptId: 'rcpt-dep-active-1' }),
+    err => /Cancellation ExecutionReceipt failed verification/.test(err.message) || err.status >= 400,
+    'BlockOrCancelDeployment must reject activated receipt when confirming Retired',
+  );
+  await stratOps.apply('RecordExecutionReceipt', {
+    receiptId: 'rcpt-dep-retired-1', title: 'External cancel receipt', operationId: 'monday:CancelStrategy',
+    externalId: 'monday-exec-cancel-1', status: 'canceled', observedAt: NOW, payloadDigest: SHA_RCPT, verifiedSource: 'monday-executor/2.0',
+  });
+  await stratOps.apply('BlockOrCancelDeployment', { deployment: cancelDepRef, targetState: 'Retired', receiptId: 'rcpt-dep-retired-1' });
+  assert.equal((await stratOps.query({ type: 'StrategyDeployment', where: { deploymentId: 'dep-cancel-1' } })).items[0].properties.state, 'Retired');
 });
 
 test('mocked Colab 7-op sandbox-compute lifecycle produces SHA-256 receipts and updates Foundry governance records', { timeout: 180_000 }, async () => {

@@ -9,19 +9,20 @@
 // - Verifies `colab version` matches `ADAPTERS.colab.verifiedWith` before executing any compute-lifecycle command.
 // - Produces canonical SHA-256 payload digests and artifact digests, with readback verification into Foundry records.
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { join, sep } from 'node:path';
 import { ADAPTERS, CAPABILITIES } from '../resources/catalogue.mjs';
 import { runner } from './cli.mjs';
 import { parseSessions, parseUsage, parseVersion } from './colab.mjs';
+import { assertNoSecrets, redactText } from './redact.mjs';
 
 const GPUS = new Set(['T4', 'L4', 'G4', 'H100', 'A100']);
 const TPUS = new Set(['V5E1', 'V6E1']);
 const ACCELERATORS = new Set(['NONE', ...GPUS, ...TPUS]);
-const SESSION_RE = /^[a-z0-9-]{1,40}$/;
+const SESSION_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const SHA256_RE = /^[a-f0-9]{64}$/;
-const JOB_RE = /^[A-Za-z0-9._-]{1,64}$/;
-const ENVSPEC_RE = /^[A-Za-z0-9._:/-]{1,120}$/;
+const JOB_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const ENVSPEC_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/;
 const RELPATH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,180}$/;
 
 export const COLAB_COMPUTE_OPERATIONS = CAPABILITIES
@@ -50,21 +51,44 @@ export const COLAB_COMPUTE_COMMANDS = [
 
 export const sha256Hex = value => createHash('sha256').update(typeof value === 'string' || Buffer.isBuffer(value) ? value : JSON.stringify(value)).digest('hex');
 
-/** Strips raw emails, OAuth/Bearer/API tokens and private key blocks before hashing or surfacing diagnostics. */
-export function redactOutput(text) {
-  return String(text ?? '')
-    .replace(/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, '[REDACTED_KEY]')
-    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED_TOKEN]')
-    .replace(/\bya29\.[A-Za-z0-9._-]+\b/g, '[REDACTED_TOKEN]')
-    .replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, '[REDACTED_TOKEN]')
-    .replace(/\b(?:sk-[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,})\b/g, '[REDACTED_TOKEN]')
-    .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '[REDACTED_EMAIL]');
-}
+/** Strips raw emails, OAuth/Bearer/API tokens, private IPs, SSH keys, credentialed URIs and private key blocks. */
+export const redactOutput = redactText;
 
 function assertRelativePath(p) {
-  if (typeof p !== 'string' || !RELPATH_RE.test(p) || p.includes('..') || p.startsWith('/') || p.includes('\\')) {
+  if (typeof p !== 'string' || !RELPATH_RE.test(p) || /(?:^|\/)\.\.(?:\/|$)/.test(p) || p.includes('..') || p.startsWith('/') || p.includes('\\') || p.includes('\0')) {
     throw new Error(`Invalid relative artifact path: ${redactOutput(p)}`);
   }
+}
+
+function resolveConfinedArtifactFile(artifactDir, relPath) {
+  const localPath = join(artifactDir, relPath);
+  const segments = relPath.split('/').filter(Boolean);
+  let cursor = artifactDir;
+  let targetStat;
+  for (let i = 0; i < segments.length; i += 1) {
+    cursor = join(cursor, segments[i]);
+    let st;
+    try {
+      st = lstatSync(cursor);
+    } catch (error) {
+      if (error?.code === 'ENOENT') return undefined;
+      throw error;
+    }
+    if (st.isSymbolicLink()) {
+      throw new Error(`CollectArtifacts rejected symbolic link for ${redactOutput(relPath)}`);
+    }
+    if (i === segments.length - 1) targetStat = st;
+  }
+  if (!targetStat || !targetStat.isFile()) {
+    throw new Error(`CollectArtifacts expected a regular file for ${redactOutput(relPath)}`);
+  }
+  const realBase = realpathSync(artifactDir);
+  const realTarget = realpathSync(localPath);
+  const prefix = realBase.endsWith(sep) ? realBase : `${realBase}${sep}`;
+  if (!realTarget.startsWith(prefix)) {
+    throw new Error(`CollectArtifacts path escapes artifactDir: ${redactOutput(relPath)}`);
+  }
+  return realTarget;
 }
 
 /** Validates typed arguments for each of the 7 Colab compute-lifecycle operations before invoking any CLI command. */
@@ -76,7 +100,7 @@ export function validateColabInput(operation, input) {
     throw new Error(`${operation} requires an object input`);
   }
   if (!SESSION_RE.test(input.session ?? '')) {
-    throw new Error(`${operation} requires a valid session (ComputeLease id matching ^[a-z0-9-]{1,40}$)`);
+    throw new Error(`${operation} requires a valid session (ComputeLease id matching ^[a-z0-9][a-z0-9-]{0,39}$)`);
   }
   switch (operation) {
     case 'AllocateCompute':
@@ -124,7 +148,7 @@ function buildReceipt({ operation, session, externalId, status, observedAt, comm
   const payload = { operation, session, externalId, status, observedAt, commands: sanitizedCommands, details };
   const payloadDigest = sha256Hex(payload);
   const receiptId = `rcpt:colab:${operation}:${session}:${payloadDigest.slice(0, 16)}`;
-  return {
+  const receipt = {
     receiptId,
     operationId: `colab:${operation}`,
     externalId,
@@ -135,6 +159,8 @@ function buildReceipt({ operation, session, externalId, status, observedAt, comm
     verifiedSource: `colab:${ADAPTERS.colab.name}/${ADAPTERS.colab.verifiedWith}`,
     commands: sanitizedCommands,
   };
+  assertNoSecrets(receipt, `colab ${operation} receipt`);
+  return receipt;
 }
 
 /**
@@ -294,10 +320,10 @@ export function createColabComputeAdapter({
       for (const relPath of paths) {
         const res = await call([cfg, '--auth=adc', 'download', '-s', session, '--remote', relPath, '--output', artifactDir], commands);
         if (res.exitCode !== 0) throw new Error(`CollectArtifacts failed for ${relPath}: ${res.stderr}`);
-        const localPath = join(artifactDir, relPath);
         let digest = parseField(res.stdout, 'SHA256');
-        if (existsSync(localPath)) {
-          digest = sha256Hex(readFileSync(localPath));
+        const safeLocalPath = resolveConfinedArtifactFile(artifactDir, relPath);
+        if (safeLocalPath) {
+          digest = sha256Hex(readFileSync(safeLocalPath));
         }
         if (!SHA256_RE.test(digest ?? '')) {
           throw new Error(`CollectArtifacts could not verify SHA-256 digest for ${relPath}`);

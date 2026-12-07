@@ -4,72 +4,19 @@
 // Strictly read-only: reads local manifest files or deterministic fixtures on the operator workstation,
 // never mutates external repositories or databases, never stores secrets/credentials/PII/raw holdout rows.
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { join, sep } from 'node:path';
 import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
 import { document } from '../ontology/index.mjs';
 import { DOMAIN_COLLECTORS, DOMAIN_SOURCE_DOMAINS, DOMAIN_SOURCES, DOMAIN_TYPES_BY_DOMAIN } from '../resources/domains.mjs';
+import { assertNoSecrets, redactText, sanitizeValue } from './redact.mjs';
 
 const model = new Ontology(document);
 
-const FORBIDDEN_FIELD_RE = /^(api[_-]?key|api[_-]?secret|secret|password|passwd|token|access[_-]?token|refresh[_-]?token|private[_-]?key|passphrase|ssh[_-]?key|credentials?|auth[_-]?header|cookie|session[_-]?secret)$/i;
-
-const SECRET_VALUE_PATTERNS = [
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
-  /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}\b/gi,
-  /\b(?:ya29|AIza|sk|ghp|gho|xoxb|xoxp|AKIA)[A-Za-z0-9._-]{8,}\b/g,
-  /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|https?):\/\/[^/\s:@]+:[^/\s@]+@/gi,
-  /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
-  /\bssh-(?:rsa|ed25519)\s+[A-Za-z0-9+/=]{16,}/g,
-];
-
-const FORBIDDEN_SERIALIZED_CHECKS = [
-  { name: 'private key block', re: /BEGIN [A-Z ]*PRIVATE KEY/ },
-  { name: 'bearer token', re: /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/i },
-  { name: 'credentialed URI', re: /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis|https?):\/\/[^/\s:@]+:[^/\s@]+@/i },
-  { name: 'provider token', re: /\b(?:ya29\.|AIza[A-Za-z0-9_-]{10,}|sk-[A-Za-z0-9]{12,}|ghp_[A-Za-z0-9]{12,}|AKIA[0-9A-Z]{16})/ },
-  { name: 'SSH public key', re: /\bssh-(?:rsa|ed25519)\s+[A-Za-z0-9+/=]{16,}/ },
-  { name: 'email address', re: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/ },
-];
-
 export const sha256Text = value => createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(value)).digest('hex');
 
-/** Redacts credentials, tokens, private keys, emails, and embedded URI passwords from free text. */
-export function redactDomainText(text) {
-  let out = String(text ?? '');
-  for (const re of SECRET_VALUE_PATTERNS) {
-    out = out.replace(re, '[REDACTED]');
-  }
-  return out;
-}
-
-/** Recursively strips forbidden secret/credential keys and redacts string values without mutating input. */
-export function sanitizeValue(value) {
-  if (typeof value === 'string') return redactDomainText(value);
-  if (Array.isArray(value)) return value.map(item => sanitizeValue(item));
-  if (value && typeof value === 'object') {
-    const out = {};
-    for (const [k, v] of Object.entries(value)) {
-      if (FORBIDDEN_FIELD_RE.test(k)) continue;
-      if (v === undefined || v === null || v === '') continue;
-      const cleaned = sanitizeValue(v);
-      if (Array.isArray(cleaned) && cleaned.length === 0 && k !== 'markings') continue;
-      out[k] = cleaned;
-    }
-    return out;
-  }
-  return value;
-}
-
-/** Verifies that serialized rows or audit logs contain zero unredacted secret/PII patterns. */
-export function assertNoSecrets(value, label = 'domain records') {
-  const serialized = typeof value === 'string' ? value : JSON.stringify(value);
-  for (const { name, re } of FORBIDDEN_SERIALIZED_CHECKS) {
-    if (re.test(serialized)) {
-      throw new Error(`Redaction violation in ${label}: detected ${name}`);
-    }
-  }
-}
+export { assertNoSecrets, sanitizeValue };
+export const redactDomainText = redactText;
 
 /** Normalizes a single object record against its MondayV2 Ontology type definition and primary key. */
 function normalizeRecord(kind, raw, domain) {
@@ -142,6 +89,16 @@ export function collectDomain(domain, manifest, { at = new Date().toISOString() 
     });
   }
 
+  if (typeof manifest?.stderr === 'string' && manifest.stderr.trim()) {
+    complete = false;
+    inputs.push({
+      name: 'collector-stderr',
+      status: 'error',
+      sha256: sha256Text(redactText(manifest.stderr)),
+      recordCount: 1,
+    });
+  }
+
   const recordMap = manifest?.records ?? {};
   if (!manifest || typeof recordMap !== 'object' || Array.isArray(recordMap)) {
     complete = false;
@@ -192,14 +149,16 @@ export function collectDomain(domain, manifest, { at = new Date().toISOString() 
   }
 
   const deduped = dedupeRows(rows);
+  const scope = redactText(manifest?.scope ?? `${meta.sourceName}:default`);
   assertNoSecrets(deduped, `${domain} normalized rows`);
   assertNoSecrets(inputs, `${domain} audit inputs`);
+  assertNoSecrets(scope, `${domain} manifest scope`);
 
   return {
     domain,
     sourceName: meta.sourceName,
     collector: meta.collector,
-    scope: redactDomainText(manifest?.scope ?? `${meta.sourceName}:default`),
+    scope,
     at,
     complete,
     inputs,
@@ -207,18 +166,43 @@ export function collectDomain(domain, manifest, { at = new Date().toISOString() 
   };
 }
 
-/** Loads a read-only domain manifest from `<dir>/<domain-lower>.json` if present. */
+/** Loads a read-only domain manifest from `<dir>/<domain-lower>.json` if present (rejects unknown domains and symlinks). */
 export function loadDomainManifestFromDir(dir, domain) {
-  const lower = join(dir, `${domain.toLowerCase()}.json`);
-  const exact = join(dir, `${domain}.json`);
-  const path = existsSync(lower) ? lower : existsSync(exact) ? exact : undefined;
+  if (!DOMAIN_SOURCE_DOMAINS.includes(domain)) {
+    throw new Error(`Unknown Business Domain: ${redactText(domain)}`);
+  }
+  const realDir = realpathSync(dir);
+  const prefix = realDir.endsWith(sep) ? realDir : `${realDir}${sep}`;
+  const candidates = [join(dir, `${domain.toLowerCase()}.json`), join(dir, `${domain}.json`)];
+  let path;
+  for (const candidate of candidates) {
+    let st;
+    try {
+      st = lstatSync(candidate);
+    } catch (error) {
+      if (error?.code === 'ENOENT') continue;
+      throw error;
+    }
+    if (st.isSymbolicLink()) {
+      throw new Error(`Domain manifest for ${domain} must not be a symbolic link`);
+    }
+    if (!st.isFile()) {
+      throw new Error(`Domain manifest for ${domain} must be a regular file`);
+    }
+    const realTarget = realpathSync(candidate);
+    if (!realTarget.startsWith(prefix)) {
+      throw new Error(`Domain manifest for ${domain} escapes manifest directory`);
+    }
+    path = realTarget;
+    break;
+  }
   if (!path) {
     return { scope: `${domain.toLowerCase()}:missing`, complete: false, errors: [`Manifest not found for ${domain}`], records: {} };
   }
   try {
     return JSON.parse(readFileSync(path, 'utf8'));
   } catch (error) {
-    return { scope: `${domain.toLowerCase()}:parse-error`, complete: false, errors: [error instanceof Error ? error.message : String(error)], records: {} };
+    return { scope: `${domain.toLowerCase()}:parse-error`, complete: false, errors: [redactText(error instanceof Error ? error.message : String(error))], records: {} };
   }
 }
 

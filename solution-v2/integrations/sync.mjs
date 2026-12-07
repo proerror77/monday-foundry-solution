@@ -11,9 +11,19 @@ export const connectionNameOf = type => `catalogue.${type}`;
 export const pipelineNameOf = type => `catalogue.${type}`;
 export const datasourceNameOf = type => `${type}Catalogue`;
 
+const SQL_SCHEMA_RE = /^[a-z_][a-z0-9_]*$/;
+
+export function assertSqlSchema(schema) {
+  if (typeof schema !== 'string' || !SQL_SCHEMA_RE.test(schema)) {
+    throw new Error(`Invalid SQL schema identifier: ${String(schema)}`);
+  }
+  return schema;
+}
+
 export const catalogueQueryFor = (type, schema = 'catalogue') => {
   if (!Object.hasOwn(CATALOGUE, type)) throw new Error(`Unknown catalogue type: ${type}`);
-  return `SELECT key, properties, provider, observed_at, last_run_id FROM ${schema}.resources WHERE kind = '${type}' ORDER BY key`;
+  const safeSchema = assertSqlSchema(schema);
+  return `SELECT key, properties, provider, observed_at, last_run_id FROM "${safeSchema}".resources WHERE kind = '${type}' ORDER BY key`;
 };
 
 /**

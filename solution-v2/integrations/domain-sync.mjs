@@ -4,7 +4,7 @@ import { DOMAIN_SOURCE_DOMAINS, DOMAIN_SOURCES, DOMAIN_TYPES_BY_DOMAIN } from '.
 import { collectDomain, loadDomainManifestFromDir } from './domain-collectors.mjs';
 import { validateDomainRows, writeDomainSyncRun } from './domain-store.mjs';
 import { inventoryWriter } from './inventory.mjs';
-import { DEFAULT_SOURCE_SECRET, PIPELINE_VERSION, waitForIndexTransactions } from './sync.mjs';
+import { assertSqlSchema, DEFAULT_SOURCE_SECRET, PIPELINE_VERSION, waitForIndexTransactions } from './sync.mjs';
 
 export const domainConnectionNameOf = type => `domain.${type}`;
 export const domainPipelineNameOf = type => `domain.${type}`;
@@ -12,7 +12,8 @@ export const domainDatasourceNameOf = type => `${type}Source`;
 
 export const domainQueryFor = (type, schema = 'sources') => {
   if (!Object.hasOwn(DOMAIN_SOURCES, type)) throw new Error(`Unknown Business Domain source type: ${type}`);
-  return `SELECT key, properties, domain, source_name, observed_at, last_run_id FROM ${schema}.records WHERE kind = '${type}' ORDER BY key`;
+  const safeSchema = assertSqlSchema(schema);
+  return `SELECT key, properties, domain, source_name, observed_at, last_run_id FROM "${safeSchema}".records WHERE kind = '${type}' ORDER BY key`;
 };
 
 /**
