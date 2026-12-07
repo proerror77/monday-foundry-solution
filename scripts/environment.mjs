@@ -6,6 +6,7 @@ import { homedir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { exportJWK, generateKeyPair, importJWK, SignJWT } from 'jose';
+import { sealSourceSecrets } from '@mdn-foundry/engine/packages/runtime/component-source-secrets.js';
 import { backup, restore } from './backup.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -24,6 +25,9 @@ function buildInputs(solution) {
   return digest.digest('hex');
 }
 
+/** Which Solution to serve again: the one asked for, else the one served last, else V1. A restore asks for none. */
+export const solutionOf = (asked, served) => asked ?? served?.solution ?? 'solution';
+
 export function environment(project = 'monday-foundry-local', port = 3310, { backups = process.env.MONDAY_BACKUP_DIR ?? `${homedir()}/.monday-foundry/backups` } = {}) {
   if (!/^monday-foundry-[a-z0-9-]+$/.test(project)) throw new Error('Project names start with monday-foundry-');
   const dir = `${root}.local/${project}`;
@@ -40,9 +44,17 @@ export function environment(project = 'monday-foundry-local', port = 3310, { bac
     // Containers read these files as other users. The directory is what keeps everyone else out.
     mkdirSync(`${dir}/secrets`, { recursive: true, mode: 0o700 });
     chmodSync(dir, 0o700);
-    for (const name of ['postgres_password', 'monday_admin_password', 'monday_runtime_password']) {
+    for (const name of ['postgres_password', 'monday_admin_password', 'monday_runtime_password', 'inventory_writer_password', 'inventory_reader_password']) {
       const file = `${dir}/secrets/${name}`;
       if (!existsSync(file)) writeFileSync(file, randomBytes(32).toString('hex'), { mode: 0o444 });
+    }
+    // The engine reads a source's credentials from a sealed bundle; the key and the bundle never enter the ledger.
+    mkdirSync(`${dir}/sources`, { recursive: true, mode: 0o700 });
+    if (!existsSync(`${dir}/sources/key`)) writeFileSync(`${dir}/sources/key`, randomBytes(32), { mode: 0o444 });
+    if (!existsSync(`${dir}/sources/bundle.json`)) {
+      const password = readFileSync(`${dir}/secrets/inventory_reader_password`, 'utf8').trim();
+      const sealed = sealSourceSecrets({ 'inventory-reader': JSON.stringify({ user: 'inventory_reader', password }) }, readFileSync(`${dir}/sources/key`));
+      writeFileSync(`${dir}/sources/bundle.json`, JSON.stringify(sealed), { mode: 0o444 });
     }
     if (!existsSync(`${dir}/signing-key.json`)) {
       const { publicKey, privateKey } = await generateKeyPair('EdDSA', { extractable: true });
@@ -60,14 +72,16 @@ export function environment(project = 'monday-foundry-local', port = 3310, { bac
       // Compose waits for containers; callers need the address itself to answer.
       for (let left = 60; ; left -= 1) {
         const ok = await fetch(`${this.base}/health`).then(async r => { await r.arrayBuffer(); return r.ok; }, () => false);
-        if (ok) return writeFileSync(`${dir}/served.json`, JSON.stringify({ inputs: buildInputs(solution), commit: spawnSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim() }));
+        if (ok) return writeFileSync(`${dir}/served.json`, JSON.stringify({ inputs: buildInputs(solution), solution, commit: spawnSync('git', ['-C', root, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim() }));
         if (!left) throw new Error(`${this.base} did not become ready`);
         await delay(500);
       }
     },
     /** Whether `up` would serve the ledger with something else than last time. */
-    outdated: () => served()?.inputs !== buildInputs('solution'),
+    outdated: (solution = 'solution') => served()?.inputs !== buildInputs(solution),
     served,
+    /** The Solution it served last; a restored ledger is served by it again. */
+    servedSolution: () => solutionOf(undefined, served()),
     running: service => Boolean(execFileSync('docker', ['compose', '--project-directory', root, 'ps', '--quiet', service], { env, encoding: 'utf8' }).trim()),
     /** The database container, started if it is not running. */
     postgres() {
@@ -121,9 +135,9 @@ export function client(base, token, organization = 'monday') {
   };
   return {
     apply: (action, input, requestId = randomUUID()) => post('/ontology/actions', { action, input, requestId, organization }),
-    query: query => post('/ontology/query', { query, organization }),
+    query: (query, org = organization) => post('/ontology/query', org ? { query, organization: org } : { query }),
     call: (fn, input) => post('/ontology/functions', { function: fn, input }),
-    service: (name, input = {}) => post(`/ontology/services/${name}`, { ...input, _organization: organization }),
+    service: (name, input = {}, org = organization) => post(`/ontology/services/${name}`, org ? { ...input, _organization: org } : input),
     async object(type, id) { return (await this.query({ type, where: { id } })).items[0]; },
     async linked(object, link, as) {
       const items = [];

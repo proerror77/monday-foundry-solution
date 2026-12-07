@@ -32,6 +32,12 @@ x-identity: &identity
   # containers; not every Compose version notices a rebuilt image by itself.
   MONDAY_BUILD: ${MONDAY_BUILD:-unset}
 
+# Data Connections: immutable input snapshots, and the sealed credentials of the sources they read.
+x-data: &data
+  EIGOS_PIPELINE_SNAPSHOT_DIR: /var/lib/monday/snapshots
+  EIGOS_COMPONENT_SOURCE_SECRETS_FILE: /run/secrets/source_secrets_bundle
+  EIGOS_COMPONENT_SOURCE_SECRETS_KEY_FILE: /run/secrets/source_secrets_key
+
 services:
   postgres:
     <<: *hardened
@@ -44,7 +50,7 @@ services:
     shm_size: 128m
     tmpfs: ["/tmp:size=64m,mode=1777", "/var/run/postgresql:size=1m,uid=999,gid=999,mode=0775"]
     environment: { POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password, POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256" }
-    secrets: [postgres_password, monday_admin_password, monday_runtime_password]
+    secrets: [postgres_password, monday_admin_password, monday_runtime_password, inventory_writer_password, inventory_reader_password]
     volumes:
       - database:/var/lib/postgresql/data
       - ./docker/postgres-init.sh:/docker-entrypoint-initdb.d/10-roles.sh:ro
@@ -54,15 +60,17 @@ services:
     <<: *engine
     command: [bootstrap]
     restart: "no"
-    secrets: [monday_admin_password]
+    secrets: [monday_admin_password, postgres_password, inventory_writer_password, inventory_reader_password]
     environment: { <<: *identity }
     depends_on: { postgres: { condition: service_healthy } }
 
   gateway:
     <<: *engine
     command: [gateway]
+    secrets: [monday_runtime_password, source_secrets_bundle, source_secrets_key]
+    volumes: [snapshots:/var/lib/monday/snapshots]
     environment:
-      <<: *identity
+      <<: [*identity, *data]
       EIGOS_AUTH_MODE: jwt
       EIGOS_ENFORCE_OWNER_RLS: "true"
       OAUTH_AUDIENCE: monday-foundry-local
@@ -81,7 +89,9 @@ services:
   worker:
     <<: *engine
     command: [worker]
-    environment: { <<: *identity, EIGOS_ENFORCE_OWNER_RLS: "true" }
+    secrets: [monday_runtime_password, source_secrets_bundle, source_secrets_key]
+    volumes: [snapshots:/var/lib/monday/snapshots]
+    environment: { <<: [*identity, *data], EIGOS_ENFORCE_OWNER_RLS: "true" }
 
   indexer:
     <<: *engine
@@ -113,8 +123,13 @@ networks:
 
 volumes:
   database: {}
+  snapshots: {}
 
 secrets:
   postgres_password: { file: "${MONDAY_LOCAL_DIR}/secrets/postgres_password" }
   monday_admin_password: { file: "${MONDAY_LOCAL_DIR}/secrets/monday_admin_password" }
   monday_runtime_password: { file: "${MONDAY_LOCAL_DIR}/secrets/monday_runtime_password" }
+  inventory_writer_password: { file: "${MONDAY_LOCAL_DIR}/secrets/inventory_writer_password" }
+  inventory_reader_password: { file: "${MONDAY_LOCAL_DIR}/secrets/inventory_reader_password" }
+  source_secrets_bundle: { file: "${MONDAY_LOCAL_DIR}/sources/bundle.json" }
+  source_secrets_key: { file: "${MONDAY_LOCAL_DIR}/sources/key" }

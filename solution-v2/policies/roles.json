@@ -1,0 +1,100 @@
+{
+  "organization": { "id": "monday", "displayName": "Monday" },
+  "principals": {
+    "operator": {
+      "purpose": "The fund manager: every Domain, budgets and policy, review of major decisions.",
+      "organizationRole": "admin", "modeler": true,
+      "reads": ["Research", "Strategy", "Portfolio", "Risk", "Trading", "Security", "Data", "Infrastructure", "Capability", "Identity", "Cost"],
+      "submits": ["Infrastructure", "Capability", "Identity", "Cost", "Research", "Data", "Strategy", "Portfolio", "Risk", "Trading"],
+      "markings": ["FOLD_VALIDATION", "SEALED_HOLDOUT"], "actions": "all"
+    },
+    "research-agent": {
+      "purpose": "Plans research within its grant: Studies, hypotheses, earlier Findings, admitted data, resources and capabilities. Never a holdout it was not granted, never a production key, never its own promotion.",
+      "organizationRole": "editor", "reads": ["Research", "Data", "Infrastructure", "Capability", "Cost"],
+      "submits": ["Research"],
+      "markings": [],
+      "actions": [
+        "CreateStudy", "RegisterHypothesis", "StartStudyPlanning", "SubmitResearchPlan", "RecordResearchEvidence", "RecordLearningDirective", "AdvanceStudyLifecycle",
+        "RequestDataPreparation", "SubmitDataPreparation", "ClaimHoldout", "WithdrawHoldoutClaim", "RecordDataExposure",
+        "RequestComputeLease", "RegisterResearchEnvironmentSpec", "RegisterBacktestReport", "RelateDomainRecords"
+      ]
+    },
+    "independent-evaluator": {
+      "purpose": "Evaluates under frozen protocols. Reads reports and evidence. Never changes what it evaluates, never approves a promotion.",
+      "organizationRole": "editor", "reads": ["Research", "Strategy", "Data"],
+      "submits": ["Research"],
+      "markings": ["FOLD_VALIDATION", "SEALED_HOLDOUT"],
+      "actions": [
+        "RecordResearchEvaluation", "RecordLearningDirective", "SupersedeLearningDirective", "RegisterValidationProtocol", "AdvanceStrategyValidation",
+        "ClaimHoldout", "WithdrawHoldoutClaim", "RecordDataExposure", "RelateDomainRecords"
+      ]
+    },
+    "data-agent": {
+      "purpose": "Keeps the data catalogue: quality, snapshots, permission requests, preparation. Never around a license, never a holdout.",
+      "organizationRole": "editor", "reads": ["Data"],
+      "submits": ["Data"],
+      "markings": [],
+      "actions": ["RegisterDataset", "RegisterDatasetVersion", "RegisterDataQualityReport", "AdvanceDataPreparation", "ResolveDataPreparation", "RecordDataExposure", "RelateDomainRecords"]
+    },
+    "infrastructure-agent": {
+      "purpose": "Keeps the resource catalogue, bindings and budgets; asks for and releases compute. Never an account it was not given, never production.",
+      "organizationRole": "editor", "reads": ["Infrastructure", "Capability", "Identity", "Cost"],
+      "submits": ["Infrastructure", "Capability", "Identity", "Cost"],
+      "markings": [],
+      "actions": [
+        "RelateProviderResources", "RelateDomainRecords", "RecordExecutionReceipt", "RegisterSoftwareArtifact", "RegisterBudget",
+        "RegisterResearchEnvironmentSpec", "RegisterDeploymentEnvironment", "RegisterServiceDeployment",
+        "ReserveComputeBudget", "StartComputeAllocation", "RecordComputeAllocated",
+        "RequestComputeRelease", "RecordComputeReleased", "FailComputeLease", "ReconcileComputeLease",
+        "CreateResearchEnvironment", "VerifyResearchEnvironment", "RetireResearchEnvironment", "RecordComputeJob",
+        "OpenInfrastructureIncident", "AdvanceInfrastructureIncident"
+      ]
+    },
+    "strategy-operations-agent": {
+      "purpose": "Proposals, validation, Paper and Shadow, deployment requests and state confirmation. Never past portfolio risk or native trading permission.",
+      "organizationRole": "editor", "reads": ["Strategy", "Trading", "Portfolio", "Risk", "Capability"],
+      "submits": ["Strategy"],
+      "markings": [],
+      "actions": [
+        "RegisterStrategy", "RegisterStrategyProposal", "RegisterStrategyVersion", "SubmitStrategyValidation", "AdvanceStrategyValidation",
+        "RequestDeployment", "SubmitDeploymentForRisk", "ActivateStrategy",
+        "RecordDeploymentActivated", "RecordDeploymentActivationFailed", "RequestSuspendDeployment", "RecordDeploymentSuspended",
+        "RequestResume", "RequestRetireDeployment", "RecordDeploymentRetired", "BlockOrCancelDeployment",
+        "StartDeploymentReconciliation", "ResolveDeploymentReconciliation", "RecordExecutionReceipt", "RelateDomainRecords"
+      ]
+    },
+    "portfolio-agent": {
+      "purpose": "The current portfolio, allocations and scenarios; submits allocation proposals. Never moves capital, never trades.",
+      "organizationRole": "editor", "reads": ["Portfolio", "Strategy", "Risk"],
+      "submits": ["Portfolio"],
+      "markings": [],
+      "actions": ["RegisterPortfolio", "RegisterTradingAccount", "RegisterPortfolioSnapshot", "RequestAllocationProposal", "AdvanceAllocationProposal", "RelateDomainRecords"]
+    },
+    "risk-reviewer": {
+      "purpose": "Risk policy, assessments and incidents; reviews independently. Never loosens a limit, never restarts real trading without approval.",
+      "organizationRole": "editor", "reads": ["Risk", "Portfolio", "Strategy", "Trading", "Capability"],
+      "submits": ["Risk"],
+      "markings": [],
+      "actions": [
+        "RecordRiskAssessment", "RecordRiskApproval", "RecordPromotionDecision", "ApproveAllocationProposal", "RejectOrExpireAllocationProposal",
+        "SubmitDeploymentForApproval", "ApproveDeployment", "OpenRiskIncident", "AdvanceRiskIncident", "RecordExecutionReceipt", "RelateDomainRecords"
+      ]
+    },
+    "security-agent": {
+      "purpose": "Access, security incidents, deployment integrity and isolation. Never prints a secret, never changes cloud permissions.",
+      "organizationRole": "editor", "reads": ["Security", "Identity", "Infrastructure", "Capability"], "markings": [],
+      "actions": ["OpenSecurityIncident", "AdvanceSecurityIncident", "RecordExecutionReceipt"]
+    },
+    "trading-operations-agent": {
+      "purpose": "Runtime state, execution monitoring, reconciliation and operations requests. Never in the order path.",
+      "organizationRole": "editor", "reads": ["Trading", "Portfolio", "Strategy", "Capability"],
+      "submits": ["Trading"],
+      "markings": [],
+      "actions": [
+        "RegisterExecutionVenue", "RegisterTradingRuntime", "OpenReconciliationCase", "AdvanceReconciliationCase",
+        "RecordOperationalReview", "StartDeploymentReconciliation", "ResolveDeploymentReconciliation", "RecordExecutionReceipt", "RelateDomainRecords"
+      ]
+    }
+  },
+  "markedTypes": { "Finding": "markings", "BacktestReport": "markings", "ResearchEvaluation": "markings", "LearningDirective": "markings" }
+}

@@ -10,13 +10,20 @@
   "scripts": {
     "verify:vendor": "node scripts/verify-vendor.mjs",
     "build": "node scripts/build.mjs",
-    "test": "node --test tests/*.test.mjs",
-    "test:e2e": "node --test --test-timeout=600000 tests/e2e/*.e2e.mjs",
+    "test": "node --test tests/*.test.mjs solution-v2/tests/*.test.mjs",
+    "test:e2e": "node --test --test-concurrency=2 --test-timeout=600000 tests/e2e/*.e2e.mjs solution-v2/tests/*.e2e.mjs",
     "local": "node scripts/local.mjs",
-    "ontology": "node scripts/ontology.mjs"
+    "ontology": "node scripts/ontology.mjs",
+    "ontology:v2": "node scripts/ontology-v2.mjs",
+    "discover": "node scripts/discover.mjs",
+    "sync:domains": "node scripts/sync-domains.mjs",
+    "migrate:v1": "node scripts/migrate-v1.mjs",
+    "colab:compute": "node scripts/colab-compute.mjs",
+    "install:unified": "node scripts/install-unified-foundry.mjs",
+    "seed:rsi-directives": "node scripts/seed-rsi-directives.mjs"
   },
   "dependencies": {
-    "@mdn-foundry/engine": "file:vendor/mdn-foundry/mdn-foundry-engine-0.14.0.tgz",
+    "@mdn-foundry/engine": "file:vendor/mdn-foundry/mdn-foundry-engine-0.16.1.tgz",
     "jose": "6.2.12"
   }
 }

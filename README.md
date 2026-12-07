@@ -97,6 +97,15 @@ npm run test:e2e    # 在一次性环境里跑全部行为和隔离
 `npm test` 会用旁边的 `../monday`（或 `MONDAY_REPO`）核对报告的 SHA-256 和引用的数字，没有就跳过。
 CI 用公开的 Monday 仓库核对，不跳过。
 
+## V2
+
+`solution-v2/` 是按基金运营架构建的 V2 本体：11 个 Domain、对象、关系和流程，不装资料。说明见
+[docs/v2/p1.md](docs/v2/p1.md)。它是独立的发布，在自己的环境里：
+
+```bash
+MONDAY_PROJECT=monday-foundry-v2 MONDAY_PORT=3312 MONDAY_SOLUTION=solution-v2/package npm run local -- up
+```
+
 ## 这个仓库是公开的
 
 - 只提交报告已经合并的研究。还没公开的放 `evidence/local/`，它不进 git，`import` 会一并导入本机。
@@ -105,7 +114,7 @@ CI 用公开的 Monday 仓库核对，不跳过。
 
 ## 引擎版本
 
-`0.14.0` 这个版本号对应过两份不同的包，所以这里按源码提交和字节摘要锁定，见
+现在是 `0.16.1`（源码提交 `51b931c`）。版本号曾经对应过两份不同的包，所以这里按源码提交和字节摘要锁定，见
 [scripts/verify-vendor.mjs](scripts/verify-vendor.mjs)。升级时替换 `vendor/`，同时改 pin、`package.json` 和 lock。
 
 ## 已知限制
