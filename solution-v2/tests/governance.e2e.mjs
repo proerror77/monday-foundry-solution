@@ -117,7 +117,17 @@ test('real engine Machinery enforces transitions, acyclic cross-process requires
   });
   assert.equal((await operator.query({ type: 'Study', where: { studyId: 'study-p3-1' } })).items[0].properties.state, 'Executing');
 
-  // Now Study is Executing -> cross-process Machinery guard for AuthorizeComputeLease PASSES!
+  // P7 ZeroFitEvidenceExists guard: even with Study Executing, AuthorizeComputeLease REJECTS without zero-fit evidence!
+  await assert.rejects(
+    operator.apply('AuthorizeComputeLease', { lease: { type: 'ComputeLease', id: 'lease-p3-1' } }),
+    err => err.status === 409 && /zero-fit/i.test(err.message),
+    'ComputeLease cannot be authorized without zero-fit pre-compute baseline Evidence',
+  );
+  // Record zero-fit pre-compute baseline evidence -> now AuthorizeComputeLease PASSES!
+  await research.apply('RecordResearchEvidence', {
+    evidenceId: 'ev-p3-zero-fit', title: 'Zero-fit baseline precheck', study: { type: 'Study', id: 'study-p3-1' },
+    kind: 'zero_fit_baseline', source: 'local:zero-fit-precheck', digest: SHA_INPUT,
+  });
   await operator.apply('AuthorizeComputeLease', { lease: { type: 'ComputeLease', id: 'lease-p3-1' } });
   // Budget guard rejects over-limit reservation (600 > 500), accepts valid reservation (100 <= 500).
   await assert.rejects(
@@ -567,6 +577,10 @@ test('mocked Colab 7-op sandbox-compute lifecycle produces SHA-256 receipts and 
     owner: 'research-agent', budgetRef: 'budget-p3-1',
   });
   await research.apply('StartStudyPlanning', { study: { type: 'Study', id: 'study-colab-1' } });
+  await research.apply('RecordResearchEvidence', {
+    evidenceId: 'ev-colab-zero-fit', title: 'Colab study zero-fit baseline', study: { type: 'Study', id: 'study-colab-1' },
+    kind: 'zero_fit_baseline', source: 'local:zero-fit-precheck', digest: SHA_INPUT,
+  });
   await research.apply('RequestComputeLease', {
     leaseId: 'lease-colab-1', title: 'Colab Sandbox Lease', requestId: 'req-colab-1',
     study: { type: 'Study', id: 'study-colab-1' }, budget: { type: 'Budget', id: 'budget-p3-1' }, poolRef: 'colab:acct-test:consumer:T4',

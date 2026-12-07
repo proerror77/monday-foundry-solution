@@ -2,7 +2,9 @@
 // V2 operator CLI: inspect untouched data windows, register studies, claim/withdraw holdouts,
 // declare exposures, and review what has been found about a hypothesis against MondayV2.
 import { fileURLToPath } from 'node:url';
-import { environment } from './environment.mjs';
+import {
+  applyTargetOption, createTargetDefaults, resolveFoundryClient, UNIFIED_TARGET_USAGE,
+} from '../solution-v2/integrations/foundry-target.mjs';
 
 export const USAGE = `npm run -s ontology:v2 -- [options] <command>
 
@@ -16,6 +18,7 @@ export const USAGE = `npm run -s ontology:v2 -- [options] <command>
   tried    <hypothesis-id>                                            list Findings recorded for a Hypothesis
 
 Options:
+${UNIFIED_TARGET_USAGE}
   --env-project <name>      Compose project (default: MONDAY_PROJECT or monday-foundry-v2)
   --port <number>           Foundry loopback port (default: MONDAY_PORT or 3312)
   --principal <name>        override V2 Foundry principal
@@ -37,8 +40,7 @@ export function normalizeBoundary(value, isEnd) {
 
 export function parseOntologyV2Args(argv, env = process.env) {
   const options = {
-    project: env.MONDAY_PROJECT ?? 'monday-foundry-v2',
-    port: Number(env.MONDAY_PORT ?? 3312),
+    ...createTargetDefaults(env),
     principal: undefined,
     datasetVersion: undefined,
     statement: undefined,
@@ -56,6 +58,7 @@ export function parseOntologyV2Args(argv, env = process.env) {
       if (i + 1 >= argv.length) throw new Error(`Missing value for ${arg}`);
       return argv[++i];
     };
+    if (applyTargetOption(arg, next, options)) continue;
     switch (arg) {
       case '-h': case '--help': options.help = true; break;
       case '--env-project': options.project = next(); break;
@@ -184,8 +187,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       console.log(USAGE);
       process.exit(0);
     }
-    const local = environment(opts.project, opts.port);
-    const result = await runOntologyV2Command(opts, { getClient: principal => local.client(principal) });
+    const result = await runOntologyV2Command(opts, { getClient: principal => resolveFoundryClient(opts, principal) });
     if (result.output) console.log(result.output);
     if (result.exitCode) process.exitCode = result.exitCode;
   } catch (error) {

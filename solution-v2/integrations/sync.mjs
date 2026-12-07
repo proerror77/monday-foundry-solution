@@ -69,7 +69,7 @@ export async function ensureCataloguePipelines(operatorClient, {
 }
 
 /** Polls `index_status` until every index transaction from a pipeline build is applied. */
-export async function waitForIndexTransactions(client, txIds, { pollMs = 100, timeoutMs = 60_000 } = {}) {
+export async function waitForIndexTransactions(client, txIds, { pollMs = 100, timeoutMs = 180_000 } = {}) {
   const deadline = Date.now() + timeoutMs;
   const statuses = [];
   for (const id of txIds) {
@@ -102,7 +102,7 @@ export async function syncCatalogueToFoundry({
   observedAt = new Date().toISOString(),
   connectionOptions,
   pollMs = 100,
-  timeoutMs = 60_000,
+  timeoutMs = 180_000,
 }) {
   const registered = await ensureCataloguePipelines(operatorClient, connectionOptions);
   const pipelines = [];

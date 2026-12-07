@@ -35,6 +35,8 @@ export const research = domain('Research', '研究', 'What is studied and why, w
     environmentSpecRef: ref('ResearchEnvironmentSpec', 'plans', 'Environment it fixes'), codeDigest: field('Digest of the code it fixes', sha256),
     capabilityRefs: refs('ResourceCapability', 'plans', 'Capability versions it fixes'), budgetRef: ref('Budget', 'plans', 'Budget it fixes'),
     validationProtocol: field('How it is evaluated'),
+    addressedDirectiveRefs: refs('LearningDirective', 'addressingPlans', 'Active learning directives explicitly addressed by this plan version'),
+    directiveComplianceRationale: field('How this plan complies with or avoids each referenced active LearningDirective'),
     approvalState: field('Approval', oneOf('proposed', 'approved', 'revision_requested', 'superseded'), true), approvedBy: field('Approved by'),
   }),
   entity('Hypothesis', 'Hypothesis', 'A statement, where it should hold, how it is tested, and where it came from', {
@@ -90,5 +92,17 @@ export const research = domain('Research', '研究', 'What is studied and why, w
     id: 'decisionId',
     studyRef: ref('Study', 'decisions', 'Study'), decision: field('Decision', oneOf('continue', 'adjust', 'stop', 'propose_strategy'), true),
     reason: field('Why', text, true), basisVersion: field('Version it rests on'), approvalRef: field('Approval or policy'),
+  }),
+  entity('LearningDirective', 'Learning Directive', 'A durable governance directive distilled from falsified claims and evidence that future research plans must explicitly address', {
+    id: 'directiveId',
+    status: field('Directive lifecycle status', oneOf('active', 'superseded', 'archived'), true),
+    scope: field('Markets, horizons, execution styles or research areas governed by this directive', text, true),
+    summary: field('Concise operational rule future ResearchPlanVersions must address', text, true),
+    falsifiedClaim: field('Prior hypothesis or assumption falsified by recorded evidence', text, true),
+    evidenceRefs: refs('Evidence', 'learningDirectives', 'Evidence supporting this directive'),
+    findingRefs: refs('Finding', 'learningDirectives', 'Findings supporting this directive'),
+    supersededByRef: ref('LearningDirective', 'supersedes', 'Newer LearningDirective that supersedes this directive'),
+    recordedAt: field('When this directive was recorded', instant, true),
+    recordedBy: field('Principal who recorded this directive'),
   }),
 ]);

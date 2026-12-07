@@ -1,9 +1,14 @@
 #!/usr/bin/env node
-// Workstation read-only Business Domain sync CLI (Research, Data, Strategy, Portfolio, Risk, Trading)
+// Workstation read-only Business Domain sync CLI (Research, Data, Strategy, Portfolio, Risk, Trading, Infrastructure)
 // -> Postgres `inventory` (`sources.*`) -> Foundry `postgres_readonly` Data Connections & Pipelines -> RelateDomainRecords.
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { environment } from './environment.mjs';
 import { collectAndSyncDomains } from '../solution-v2/integrations/domain-sync.mjs';
+import {
+  applyTargetOption, connectionOptionsFromInventoryUrl, createTargetDefaults,
+  resolveFoundryClient, resolveInventoryWriter, UNIFIED_TARGET_USAGE,
+} from '../solution-v2/integrations/foundry-target.mjs';
 import { DOMAIN_SOURCE_DOMAINS } from '../solution-v2/resources/domains.mjs';
 
 const usage = `npm run sync:domains -- [options]
@@ -16,11 +21,13 @@ const usage = `npm run sync:domains -- [options]
   --dry-run                    collect, redact and validate only; write nothing to Postgres or Foundry
   --inventory-only             write runs to Postgres inventory (sources.*) only; skip Foundry sync
   --sync-only                  sync existing Postgres inventory (sources.*) into Foundry and relate records
+${UNIFIED_TARGET_USAGE}
   --env-project <name>         Compose project name (default: MONDAY_PROJECT or monday-foundry-v2)
   --port <number>              Foundry loopback port (default: MONDAY_PORT or 3312)`;
 
 export function parseDomainArgs(argv, env = process.env) {
   const options = {
+    ...createTargetDefaults(env),
     domains: [],
     fixturePath: undefined,
     manifestDir: undefined,
@@ -29,8 +36,6 @@ export function parseDomainArgs(argv, env = process.env) {
     dryRun: false,
     inventoryOnly: false,
     syncOnly: false,
-    project: env.MONDAY_PROJECT ?? 'monday-foundry-v2',
-    port: Number(env.MONDAY_PORT ?? 3312),
     help: false,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -39,6 +44,7 @@ export function parseDomainArgs(argv, env = process.env) {
       if (i + 1 >= argv.length) throw new Error(`Missing value for ${arg}`);
       return argv[++i];
     };
+    if (applyTargetOption(arg, next, options)) continue;
     switch (arg) {
       case '-h': case '--help': options.help = true; break;
       case '--domain': {
@@ -62,7 +68,7 @@ export function parseDomainArgs(argv, env = process.env) {
   return options;
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     const opts = parseDomainArgs(process.argv.slice(2));
     if (opts.help) {
@@ -78,7 +84,14 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         domains = [...DOMAIN_SOURCE_DOMAINS];
       }
     }
-    const env = opts.dryRun ? undefined : environment(opts.project, opts.port);
+    const useLocalCompose = !opts.foundryUrl && !opts.inventoryUrl;
+    const env = opts.dryRun || !useLocalCompose ? undefined : environment(opts.project, opts.port);
+    const execSql = opts.dryRun ? undefined : resolveInventoryWriter({ ...opts, env });
+    const operatorClient = opts.dryRun || opts.inventoryOnly
+      ? undefined
+      : (opts.foundryUrl ? await resolveFoundryClient(opts, 'operator') : undefined);
+    const connectionOptions = connectionOptionsFromInventoryUrl(opts.inventoryUrl, { secretRef: opts.inventorySecretRef });
+
     const result = await collectAndSyncDomains({
       env,
       domains,
@@ -89,6 +102,9 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       dryRun: opts.dryRun,
       inventoryOnly: opts.inventoryOnly,
       syncOnly: opts.syncOnly,
+      execSql,
+      operatorClient,
+      connectionOptions,
     });
     console.log(JSON.stringify(result, null, 2));
   } catch (error) {

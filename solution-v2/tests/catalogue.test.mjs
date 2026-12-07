@@ -12,6 +12,7 @@ import { plan, register, RELATIONS } from '../package/implementation.mjs';
 import { CATALOGUE, CAPABILITIES } from '../resources/catalogue.mjs';
 import { DOMAIN_SOURCES } from '../resources/domains.mjs';
 import { allowListed, runner } from '../integrations/cli.mjs';
+import { aliyunRows } from '../integrations/aliyun.mjs';
 import { COLAB, colabRows, discoverColab, parseAccelerators, parseSessions, parseUsage, parseWhoami } from '../integrations/colab.mjs';
 import { discoverAndSync, fixtureExec } from '../integrations/discover.mjs';
 import { GCLOUD, discoverGcp, gcpRows } from '../integrations/gcp.mjs';
@@ -240,7 +241,14 @@ test('F-03 & F-06: GCP/Colab discovery redacts secrets in labels/names/stderr an
 });
 
 test('every capability names its contract, and becomes available only when executor, CLI version and permissions validate', () => {
-  const rows = [...gcpRows({ at: AT, ...gcp }), ...colabRows({ at: AT, ...colab })];
+  const aliyunSample = aliyunRows({
+    at: AT,
+    version: '3.5.1',
+    identity: { AccountId: '1234567890123456' },
+    regions: ['ap-northeast-1'],
+    instances: [{ InstanceId: 'i-bp1tokyo001', InstanceName: 'bybit-100usd-paper-tokyo', RegionId: 'ap-northeast-1', ZoneId: 'ap-northeast-1a', Status: 'Running', InstanceType: 'ecs.c6.large', Cpu: 2, Memory: 4096 }],
+  });
+  const rows = [...gcpRows({ at: AT, ...gcp }), ...colabRows({ at: AT, ...colab }), ...aliyunSample];
   const capabilities = of(rows, 'ResourceCapability').map(row => row.properties);
   assert.deepEqual(capabilities.map(c => c.semanticOperation).sort(), CAPABILITIES.map(c => c.operation).sort());
   for (const c of capabilities) {
@@ -258,7 +266,7 @@ test('every capability names its contract, and becomes available only when execu
     assert.equal(find(withoutColabScope, 'ResourceCapability', `colab:${op}`).availabilityState, 'unavailable', `colab:${op} unavailable without colaboratory scope`);
   }
   const adapters = of(rows, 'ProviderAdapterBinding').map(row => row.properties);
-  assert.deepEqual(adapters.map(a => a.adapterId).sort(), ['colab:colab-cli/0.8.0', 'gcp:gcloud/550.0.0']);
+  assert.deepEqual(adapters.map(a => a.adapterId).sort(), ['aliyun:aliyun-cli/3.5.1', 'colab:colab-cli/0.8.0', 'gcp:gcloud/550.0.0']);
   // Discovery reads: no command that allocates, runs, changes or deletes anything is on either discovery list.
   const changes = /^colab( --\S+)* (new|run|stop|exec|ssh|install|upload|rm|edit|auth|drivemount|restart-kernel|update|pay)\b|\b(create|delete|update|add|remove|set-iam-policy|start|stop|reset)\b/;
   assert.ok(adapters.every(a => a.executionMethod === 'cli' && a.allowedOperations.length && a.allowedOperations.every(op => !changes.test(op))));

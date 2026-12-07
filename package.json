@@ -18,7 +18,9 @@
     "discover": "node scripts/discover.mjs",
     "sync:domains": "node scripts/sync-domains.mjs",
     "migrate:v1": "node scripts/migrate-v1.mjs",
-    "colab:compute": "node scripts/colab-compute.mjs"
+    "colab:compute": "node scripts/colab-compute.mjs",
+    "install:unified": "node scripts/install-unified-foundry.mjs",
+    "seed:rsi-directives": "node scripts/seed-rsi-directives.mjs"
   },
   "dependencies": {
     "@mdn-foundry/engine": "file:vendor/mdn-foundry/mdn-foundry-engine-0.16.1.tgz",

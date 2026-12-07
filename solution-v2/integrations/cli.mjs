@@ -19,6 +19,8 @@ export const VALUES = {
   relpath: '[A-Za-z0-9][A-Za-z0-9._/-]{0,180}',
   localdir: '/[A-Za-z0-9._/-]{1,200}',
   localfile: '/[A-Za-z0-9._/-]{1,240}',
+  aliyunregion: '[a-z]{2}-[a-z0-9-]{2,32}',
+  instancename: '[A-Za-z0-9][A-Za-z0-9._-]{0,127}',
 };
 
 const PATH_VALUES = new Set(['config', 'localdir', 'localfile', 'relpath']);

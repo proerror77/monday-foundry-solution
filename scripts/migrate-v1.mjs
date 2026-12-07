@@ -1,9 +1,15 @@
 #!/usr/bin/env node
 // Executable V1 -> V2 ledger migration & rollback rehearsal CLI.
 // Never mutates the live local V1 stack (`monday-foundry-local`, port 3310) unless explicitly authorized.
+// Supports targeting either a unified MDN Foundry endpoint (`--foundry-url`, `--org`, `--ontology`, `--token-file`)
+// or local Compose stacks (`--v1-project`, `--v1-port`, `--v2-project`, `--v2-port`).
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { environment } from './environment.mjs';
+import {
+  applyTargetOption, createTargetDefaults, resolveFoundryClient, UNIFIED_TARGET_USAGE,
+} from '../solution-v2/integrations/foundry-target.mjs';
 import {
   applyV1Migration, diffMigrationPlan, exportV1Ledger, planV1ToV2Migration,
   rehearseBackupRollback, verifyV1ExportIntegrity, verifyV1ToV2Migration,
@@ -22,6 +28,9 @@ Commands:
   rollback      Rehearse verified backup + clean restore rollback against an isolated V1 environment
 
 Options:
+${UNIFIED_TARGET_USAGE}
+  --research-token-file <path>  optional Bearer token file for research-agent isolation check on unified Foundry
+  --evaluator-token-file <path> optional Bearer token file for independent-evaluator isolation check on unified Foundry
   --v1-project <name>      V1 Compose project (default: MONDAY_V1_PROJECT or monday-foundry-local)
   --v1-port <number>       V1 loopback port (default: MONDAY_V1_PORT or 3310)
   --v2-project <name>      V2 Compose project (default: MONDAY_V2_PROJECT or monday-foundry-v2)
@@ -36,12 +45,17 @@ Options:
 
 export function parseMigrateArgs(argv, env = process.env) {
   const [command, ...rest] = argv;
+  const v2Project = env.MONDAY_V2_PROJECT ?? 'monday-foundry-v2';
+  const v2Port = Number(env.MONDAY_V2_PORT ?? 3312);
   const options = {
+    ...createTargetDefaults(env, { project: v2Project, port: v2Port }),
     command,
     v1Project: env.MONDAY_V1_PROJECT ?? 'monday-foundry-local',
     v1Port: Number(env.MONDAY_V1_PORT ?? 3310),
-    v2Project: env.MONDAY_V2_PROJECT ?? 'monday-foundry-v2',
-    v2Port: Number(env.MONDAY_V2_PORT ?? 3312),
+    v2Project,
+    v2Port,
+    researchTokenFile: env.FOUNDRY_RESEARCH_TOKEN_FILE || undefined,
+    evaluatorTokenFile: env.FOUNDRY_EVALUATOR_TOKEN_FILE || undefined,
     inPath: undefined,
     outPath: undefined,
     backup: false,
@@ -57,12 +71,15 @@ export function parseMigrateArgs(argv, env = process.env) {
       if (i + 1 >= rest.length) throw new Error(`Missing value for ${arg}`);
       return rest[++i];
     };
+    if (applyTargetOption(arg, next, options)) continue;
     switch (arg) {
       case '-h': case '--help': options.help = true; break;
       case '--v1-project': options.v1Project = next(); break;
       case '--v1-port': options.v1Port = Number(next()); break;
-      case '--v2-project': options.v2Project = next(); break;
-      case '--v2-port': options.v2Port = Number(next()); break;
+      case '--v2-project': options.v2Project = next(); options.project = options.v2Project; break;
+      case '--v2-port': options.v2Port = Number(next()); options.port = options.v2Port; break;
+      case '--research-token-file': options.researchTokenFile = next(); break;
+      case '--evaluator-token-file': options.evaluatorTokenFile = next(); break;
       case '--in': options.inPath = next(); break;
       case '--out': options.outPath = next(); break;
       case '--backup': options.backup = true; break;
@@ -81,7 +98,17 @@ const writeJson = (path, data) => {
   writeFileSync(path, JSON.stringify(data, null, 2) + '\n', { mode: 0o600 });
 };
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+async function targetV2Client(opts, principal = 'operator') {
+  if (opts.foundryUrl) {
+    const tokenFile = principal === 'research-agent' ? (opts.researchTokenFile ?? opts.tokenFile)
+      : principal === 'independent-evaluator' ? (opts.evaluatorTokenFile ?? opts.tokenFile)
+      : opts.tokenFile;
+    return resolveFoundryClient({ ...opts, tokenFile }, principal);
+  }
+  return environment(opts.v2Project, opts.v2Port).client(principal);
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     const opts = parseMigrateArgs(process.argv.slice(2));
     if (opts.help) {
@@ -133,26 +160,26 @@ if (import.meta.url === `file://${process.argv[1]}`) {
       case 'dry-run': {
         const snapshot = loadExport();
         const plan = planV1ToV2Migration(snapshot);
-        const v2Env = environment(opts.v2Project, opts.v2Port);
-        const v2Client = await v2Env.client('operator');
+        const v2Client = await targetV2Client(opts, 'operator');
         result = { command: 'dry-run', ...(await diffMigrationPlan(v2Client, plan)) };
         break;
       }
       case 'apply': {
         const snapshot = loadExport();
         const plan = planV1ToV2Migration(snapshot);
-        const v2Env = environment(opts.v2Project, opts.v2Port);
-        const v2Client = await v2Env.client('operator');
+        const v2Client = await targetV2Client(opts, 'operator');
         result = { command: 'apply', ...(await applyV1Migration(v2Client, plan, { dryRun: false })) };
         break;
       }
       case 'verify': {
         const snapshot = loadExport();
         const plan = planV1ToV2Migration(snapshot);
-        const v2Env = environment(opts.v2Project, opts.v2Port);
-        const v2Client = await v2Env.client('operator');
+        const v2Client = await targetV2Client(opts, 'operator');
         const isolation = opts.checkIsolation
-          ? { researchClient: await v2Env.client('research-agent'), evaluatorClient: await v2Env.client('independent-evaluator') }
+          ? {
+            researchClient: await targetV2Client(opts, 'research-agent'),
+            evaluatorClient: await targetV2Client(opts, 'independent-evaluator'),
+          }
           : {};
         result = { command: 'verify', ...(await verifyV1ToV2Migration(v2Client, snapshot, plan, isolation)) };
         if (!result.ok) process.exitCode = 1;

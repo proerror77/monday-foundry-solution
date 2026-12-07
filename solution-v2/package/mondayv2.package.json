@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV2",
   "version": "2.0.0",
-  "digest": "0550db5f725fec4000fa254cff07da732dfea4623eca70faa395c94107a1af4b",
+  "digest": "44c952555e33f50759b5d5ca94613206359152cacf95b8236ad6be034cf764a8",
   "document": {
     "id": "MondayV2",
     "version": "2.0.0",
@@ -23,6 +23,7 @@
           "Finding",
           "ResearchEvaluation",
           "ResearchDecision",
+          "LearningDirective",
           "StudyStateLog"
         ]
       },
@@ -191,6 +192,7 @@
           "experiment",
           "evidence",
           "compute lease",
+          "learning directive",
           "研究",
           "实验"
         ],
@@ -205,6 +207,7 @@
           "Evidence",
           "Finding",
           "ResearchDecision",
+          "LearningDirective",
           "ComputePool",
           "ComputeLease",
           "ResearchEnvironmentSpec",
@@ -223,6 +226,7 @@
           "StartStudyPlanning",
           "SubmitResearchPlan",
           "RecordResearchEvidence",
+          "RecordLearningDirective",
           "AdvanceStudyLifecycle",
           "RequestDataPreparation",
           "SubmitDataPreparation",
@@ -250,7 +254,7 @@
         "instructions": [
           {
             "action": "SubmitResearchPlan",
-            "text": "Propose immutable plan versions with pinned digests; never approve your own plan."
+            "text": "Propose immutable plan versions with pinned digests addressing every active LearningDirective with compliance rationale; never approve your own plan."
           },
           {
             "action": "ClaimHoldout",
@@ -258,7 +262,7 @@
           },
           {
             "action": "RequestComputeLease",
-            "text": "Request sandbox compute against a Study and Budget; external allocation happens only after authorization and budget reservation."
+            "text": "Record zero-fit pre-compute baseline Evidence on the Study before lease authorization; external allocation happens only after authorization and budget reservation."
           }
         ]
       },
@@ -271,6 +275,7 @@
           "validation",
           "holdout",
           "protocol",
+          "learning directive",
           "评估",
           "验证"
         ],
@@ -280,6 +285,7 @@
           "Evidence",
           "Finding",
           "ResearchEvaluation",
+          "LearningDirective",
           "StrategyVersion",
           "ValidationProtocol",
           "StrategyValidation",
@@ -290,6 +296,8 @@
         ],
         "actions": [
           "RecordResearchEvaluation",
+          "RecordLearningDirective",
+          "SupersedeLearningDirective",
           "RegisterValidationProtocol",
           "AdvanceStrategyValidation",
           "ClaimHoldout",
@@ -1054,6 +1062,27 @@
           },
           "validationProtocol": {
             "description": "How it is evaluated",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false
+          },
+          "addressedDirectiveRefs": {
+            "description": "Active learning directives explicitly addressed by this plan version",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+              },
+              "uniqueItems": true
+            },
+            "required": false
+          },
+          "directiveComplianceRationale": {
+            "description": "How this plan complies with or avoids each referenced active LearningDirective",
             "schema": {
               "type": "string",
               "minLength": 1,
@@ -1930,6 +1959,125 @@
           },
           "approvalRef": {
             "description": "Approval or policy",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false
+          }
+        },
+        "groups": [
+          "Research"
+        ],
+        "interfaces": {}
+      },
+      {
+        "apiName": "LearningDirective",
+        "displayName": "Learning Directive",
+        "description": "A durable governance directive distilled from falsified claims and evidence that future research plans must explicitly address",
+        "primaryKey": "directiveId",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "directiveId": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "status": {
+            "description": "Directive lifecycle status",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "active",
+                "superseded",
+                "archived"
+              ]
+            },
+            "required": true
+          },
+          "scope": {
+            "description": "Markets, horizons, execution styles or research areas governed by this directive",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "summary": {
+            "description": "Concise operational rule future ResearchPlanVersions must address",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "falsifiedClaim": {
+            "description": "Prior hypothesis or assumption falsified by recorded evidence",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "evidenceRefs": {
+            "description": "Evidence supporting this directive",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+              },
+              "uniqueItems": true
+            },
+            "required": false
+          },
+          "findingRefs": {
+            "description": "Findings supporting this directive",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+              },
+              "uniqueItems": true
+            },
+            "required": false
+          },
+          "supersededByRef": {
+            "description": "Newer LearningDirective that supersedes this directive",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false
+          },
+          "recordedAt": {
+            "description": "When this directive was recorded",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true
+          },
+          "recordedBy": {
+            "description": "Principal who recorded this directive",
             "schema": {
               "type": "string",
               "minLength": 1,
@@ -12529,6 +12677,20 @@
         }
       },
       {
+        "apiName": "ResearchPlanVersionAddressedDirectives",
+        "description": "Active learning directives explicitly addressed by this plan version",
+        "from": {
+          "type": "ResearchPlanVersion",
+          "name": "addressedDirectives",
+          "cardinality": "many"
+        },
+        "to": {
+          "type": "LearningDirective",
+          "name": "addressingPlans",
+          "cardinality": "many"
+        }
+      },
+      {
         "apiName": "HypothesisStudy",
         "description": "Study",
         "from": {
@@ -12805,6 +12967,48 @@
         "to": {
           "type": "Study",
           "name": "decisions",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "LearningDirectiveEvidences",
+        "description": "Evidence supporting this directive",
+        "from": {
+          "type": "LearningDirective",
+          "name": "evidences",
+          "cardinality": "many"
+        },
+        "to": {
+          "type": "Evidence",
+          "name": "learningDirectives",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "LearningDirectiveFindings",
+        "description": "Findings supporting this directive",
+        "from": {
+          "type": "LearningDirective",
+          "name": "findings",
+          "cardinality": "many"
+        },
+        "to": {
+          "type": "Finding",
+          "name": "learningDirectives",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "LearningDirectiveSupersededBy",
+        "description": "Newer LearningDirective that supersedes this directive",
+        "from": {
+          "type": "LearningDirective",
+          "name": "supersededBy",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "LearningDirective",
+          "name": "supersedes",
           "cardinality": "many"
         }
       },
@@ -15805,6 +16009,112 @@
         }
       },
       {
+        "apiName": "PlanAddressesActiveDirectives",
+        "description": "When active LearningDirectives exist, ResearchPlanVersion must reference every active directiveId in addressedDirectiveRefs and provide a non-empty compliance rationale",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "addressedDirectiveRefs": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+              },
+              "uniqueItems": true
+            },
+            "directiveComplianceRationale": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        }
+      },
+      {
+        "apiName": "ZeroFitEvidenceExists",
+        "description": "Authorizing a ComputeLease requires linked Study zero-fit / pre-compute baseline Evidence with a valid SHA-256 digest",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "lease": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            }
+          },
+          "required": [
+            "lease"
+          ]
+        },
+        "returns": {
+          "type": "boolean"
+        }
+      },
+      {
+        "apiName": "LearningDirectiveTransitionIsValid",
+        "description": "Only an active LearningDirective may be superseded or archived, and supersededByRef must name a different existing LearningDirective",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "directive": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "superseded",
+                "archived"
+              ]
+            },
+            "supersededByRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            }
+          },
+          "required": [
+            "directive",
+            "status"
+          ]
+        },
+        "returns": {
+          "type": "boolean"
+        }
+      },
+      {
         "apiName": "InspectDeploymentReadiness",
         "description": "Read-only governance summary of a StrategyDeployment: approvals, freshness, and external receipt status",
         "parameters": {
@@ -18134,6 +18444,19 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4000
+            },
+            "addressedDirectiveRefs": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+              },
+              "uniqueItems": true
+            },
+            "directiveComplianceRationale": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
             }
           },
           "required": [
@@ -18142,6 +18465,170 @@
             "title",
             "version",
             "proposedBy"
+          ]
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true
+      },
+      {
+        "apiName": "RecordLearningDirective",
+        "description": "Record a durable LearningDirective capturing a falsified claim and operational constraint for future research plans",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "directiveId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "active",
+                "superseded",
+                "archived"
+              ]
+            },
+            "scope": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "summary": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "falsifiedClaim": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "evidenceRefs": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+              },
+              "uniqueItems": true
+            },
+            "findingRefs": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+              },
+              "uniqueItems": true
+            },
+            "supersededByRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "recordedAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "recordedBy": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          },
+          "required": [
+            "directiveId",
+            "title",
+            "scope",
+            "summary",
+            "falsifiedClaim"
+          ]
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true
+      },
+      {
+        "apiName": "SupersedeLearningDirective",
+        "description": "Transition an active LearningDirective to superseded or archived (never callable by research-agent)",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "directive": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "superseded",
+                "archived"
+              ]
+            },
+            "supersededByRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          },
+          "required": [
+            "directive",
+            "status"
           ]
         },
         "returns": {
@@ -19214,7 +19701,7 @@
       },
       {
         "apiName": "AuthorizeComputeLease",
-        "description": "Authorize a ComputeLease (Machinery requires linked Study in active planning/execution)",
+        "description": "Authorize a ComputeLease (Machinery requires linked Study in active planning/execution and zero-fit pre-compute baseline Evidence)",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -24358,6 +24845,19 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4000
+            },
+            "addressedDirectiveRefs": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+              },
+              "uniqueItems": true
+            },
+            "directiveComplianceRationale": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
             }
           },
           "required": [
@@ -24371,8 +24871,171 @@
         "objectParameters": {
           "study": "Study"
         },
-        "submissionCriteria": [],
+        "submissionCriteria": [
+          {
+            "function": "PlanAddressesActiveDirectives",
+            "arguments": {
+              "addressedDirectiveRefs": {
+                "parameter": "addressedDirectiveRefs"
+              },
+              "directiveComplianceRationale": {
+                "parameter": "directiveComplianceRationale"
+              }
+            },
+            "message": "ResearchPlanVersion must reference every active LearningDirective in addressedDirectiveRefs with a non-empty directiveComplianceRationale"
+          }
+        ],
         "function": "SubmitResearchPlan"
+      },
+      {
+        "apiName": "RecordLearningDirective",
+        "description": "Record a durable LearningDirective capturing a falsified claim and operational constraint for future research plans",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "directiveId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "active",
+                "superseded",
+                "archived"
+              ]
+            },
+            "scope": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "summary": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "falsifiedClaim": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "evidenceRefs": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+              },
+              "uniqueItems": true
+            },
+            "findingRefs": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+              },
+              "uniqueItems": true
+            },
+            "supersededByRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "recordedAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "recordedBy": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          },
+          "required": [
+            "directiveId",
+            "title",
+            "scope",
+            "summary",
+            "falsifiedClaim"
+          ]
+        },
+        "objectParameters": {},
+        "submissionCriteria": [],
+        "function": "RecordLearningDirective"
+      },
+      {
+        "apiName": "SupersedeLearningDirective",
+        "description": "Transition an active LearningDirective to superseded or archived (never callable by research-agent)",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "directive": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "superseded",
+                "archived"
+              ]
+            },
+            "supersededByRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "reason": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          },
+          "required": [
+            "directive",
+            "status"
+          ]
+        },
+        "objectParameters": {
+          "directive": "LearningDirective"
+        },
+        "submissionCriteria": [
+          {
+            "function": "LearningDirectiveTransitionIsValid",
+            "arguments": {
+              "directive": {
+                "parameter": "directive"
+              },
+              "status": {
+                "parameter": "status"
+              },
+              "supersededByRef": {
+                "parameter": "supersededByRef"
+              }
+            },
+            "message": "Only an active LearningDirective may be superseded or archived, and supersededByRef must name a different existing LearningDirective"
+          }
+        ],
+        "function": "SupersedeLearningDirective"
       },
       {
         "apiName": "ApproveResearchPlan",
@@ -25359,7 +26022,7 @@
       },
       {
         "apiName": "AuthorizeComputeLease",
-        "description": "Authorize a ComputeLease (Machinery requires linked Study in active planning/execution)",
+        "description": "Authorize a ComputeLease (Machinery requires linked Study in active planning/execution and zero-fit pre-compute baseline Evidence)",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -25390,7 +26053,17 @@
         "objectParameters": {
           "lease": "ComputeLease"
         },
-        "submissionCriteria": [],
+        "submissionCriteria": [
+          {
+            "function": "ZeroFitEvidenceExists",
+            "arguments": {
+              "lease": {
+                "parameter": "lease"
+              }
+            },
+            "message": "Linked Study must record zero-fit / pre-compute baseline Evidence with a valid SHA-256 digest before authorizing a ComputeLease"
+          }
+        ],
         "function": "AuthorizeComputeLease"
       },
       {
