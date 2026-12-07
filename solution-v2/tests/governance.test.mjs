@@ -227,20 +227,21 @@ test('§7.3 StrategyDeployment & Risk guards enforce four-eyes, digest match, fr
   const baseRecords = {
     'StrategyVersion:sv-1': { codeDigest: SHA_A },
     'AllocationProposal:alloc-1': { versionRef: 'sv-1', portfolioRef: 'pf-1', portfolioSnapshotRef: 'snap-ok', amount: 100, state: 'Approved' },
-    'PortfolioSnapshot:snap-ok': { portfolioRef: 'pf-1', reconciled: 'yes' },
-    'PortfolioSnapshot:snap-no': { portfolioRef: 'pf-1', reconciled: 'no' },
-    'PortfolioSnapshot:snap-other': { portfolioRef: 'pf-other', reconciled: 'yes' },
+    'PortfolioSnapshot:snap-ok': { portfolioRef: 'pf-1', revision: 'rev-1', reconciled: 'yes' },
+    'PortfolioSnapshot:snap-no': { portfolioRef: 'pf-1', revision: 'rev-1', reconciled: 'no' },
+    'PortfolioSnapshot:snap-other': { portfolioRef: 'pf-other', revision: 'rev-1', reconciled: 'yes' },
     'RiskAssessment:ra-1': { createdAt: AFTER_RESUME, properties: { result: 'pass', dataAsOf: AFTER_RESUME, validUntil: FUTURE, portfolioSnapshotRef: 'snap-ok', strategyVersionRef: 'sv-1', allocationProposalRef: 'alloc-1' } },
     'RiskAssessment:ra-wrong-snap': { createdAt: AFTER_RESUME, properties: { result: 'pass', dataAsOf: AFTER_RESUME, validUntil: FUTURE, portfolioSnapshotRef: 'snap-other', strategyVersionRef: 'sv-1', allocationProposalRef: 'alloc-1' } },
     'RiskAssessment:ra-pre-resume': { createdAt: BEFORE_RESUME, properties: { result: 'pass', dataAsOf: AFTER_RESUME, validUntil: FUTURE, portfolioSnapshotRef: 'snap-ok', strategyVersionRef: 'sv-1', allocationProposalRef: 'alloc-1' } },
     'RiskAssessment:ra-stale-data': { createdAt: AFTER_RESUME, properties: { result: 'pass', dataAsOf: BEFORE_RESUME, validUntil: FUTURE, portfolioSnapshotRef: 'snap-ok', strategyVersionRef: 'sv-1', allocationProposalRef: 'alloc-1' } },
     'RiskAssessment:ra-expired': { createdAt: AFTER_RESUME, properties: { result: 'pass', dataAsOf: AFTER_RESUME, validUntil: PAST, portfolioSnapshotRef: 'snap-ok', strategyVersionRef: 'sv-1', allocationProposalRef: 'alloc-1' } },
     'RiskAssessment:ra-fail': { createdAt: AFTER_RESUME, properties: { result: 'fail', dataAsOf: AFTER_RESUME, validUntil: FUTURE, portfolioSnapshotRef: 'snap-ok', strategyVersionRef: 'sv-1', allocationProposalRef: 'alloc-1' } },
-    'RiskApproval:ap-1': { createdAt: AFTER_RESUME, properties: { assessmentRef: 'ra-1', approver: 'risk-reviewer', deploymentDigest: SHA_B, amount: 100, validUntil: FUTURE } },
-    'RiskApproval:ap-underfunded': { createdAt: AFTER_RESUME, properties: { assessmentRef: 'ra-1', approver: 'risk-reviewer', deploymentDigest: SHA_B, amount: 1, validUntil: FUTURE } },
-    'RiskApproval:ap-pre-resume': { createdAt: BEFORE_RESUME, properties: { assessmentRef: 'ra-1', approver: 'risk-reviewer', deploymentDigest: SHA_B, amount: 100, validUntil: FUTURE } },
-    'RiskApproval:ap-wrong-digest': { createdAt: AFTER_RESUME, properties: { assessmentRef: 'ra-1', approver: 'risk-reviewer', deploymentDigest: SHA_C, amount: 100, validUntil: FUTURE } },
-    'RiskApproval:ap-expired': { createdAt: AFTER_RESUME, properties: { assessmentRef: 'ra-1', approver: 'risk-reviewer', deploymentDigest: SHA_B, amount: 100, validUntil: PAST } },
+    'RiskApproval:ap-1': { createdAt: AFTER_RESUME, properties: { assessmentRef: 'ra-1', approver: 'risk-reviewer', portfolioRevision: 'rev-1', deploymentDigest: SHA_B, amount: 100, validUntil: FUTURE } },
+    'RiskApproval:ap-stale-rev': { createdAt: AFTER_RESUME, properties: { assessmentRef: 'ra-1', approver: 'risk-reviewer', portfolioRevision: 'rev-0', deploymentDigest: SHA_B, amount: 100, validUntil: FUTURE } },
+    'RiskApproval:ap-underfunded': { createdAt: AFTER_RESUME, properties: { assessmentRef: 'ra-1', approver: 'risk-reviewer', portfolioRevision: 'rev-1', deploymentDigest: SHA_B, amount: 1, validUntil: FUTURE } },
+    'RiskApproval:ap-pre-resume': { createdAt: BEFORE_RESUME, properties: { assessmentRef: 'ra-1', approver: 'risk-reviewer', portfolioRevision: 'rev-1', deploymentDigest: SHA_B, amount: 100, validUntil: FUTURE } },
+    'RiskApproval:ap-wrong-digest': { createdAt: AFTER_RESUME, properties: { assessmentRef: 'ra-1', approver: 'risk-reviewer', portfolioRevision: 'rev-1', deploymentDigest: SHA_C, amount: 100, validUntil: FUTURE } },
+    'RiskApproval:ap-expired': { createdAt: AFTER_RESUME, properties: { assessmentRef: 'ra-1', approver: 'risk-reviewer', portfolioRevision: 'rev-1', deploymentDigest: SHA_B, amount: 100, validUntil: PAST } },
     'StrategyDeployment:dep-1': {
       deploymentId: 'dep-1', state: 'AwaitingApproval', desiredState: 'active', observedState: 'unknown',
       strategyVersionRef: 'sv-1', allocationProposalRef: 'alloc-1', riskAssessmentRef: 'ra-1', approvalRef: 'ap-1',
@@ -337,11 +338,15 @@ test('§7.3 StrategyDeployment & Risk guards enforce four-eyes, digest match, fr
   assert.equal(await guards.DeploymentApproverIsIndependent({ deployment: depRef, riskApproval: apRef }, { objects: orgWithRequester, principal: { actorOwner: 'actor-op' } }), false);
   assert.equal(await guards.DeploymentApproverIsIndependent({ deployment: depRef, riskApproval: apRef }, { objects: orgWithRequester, principal: { actorOwner: 'actor-risk' } }), true);
 
-  // #3 & #10 & #11: reject wrong snapshot, underfunded RiskApproval, and receipt belonging to another deployment!
+  // #3 & #10 & #11 & R2-M7: reject wrong snapshot, stale portfolioRevision, underfunded RiskApproval, and receipt belonging to another deployment!
   assert.equal(await guards.DeploymentRiskAssessmentIsValid({ deployment: depRef, riskAssessment: { type: 'RiskAssessment', id: 'ra-wrong-snap' } }, { objects }), false);
   assert.equal(await guards.DeploymentApproverIsIndependent({ deployment: depRef, riskApproval: { type: 'RiskApproval', id: 'ap-underfunded' } }, { objects, principal: { actorOwner: 'actor-risk' } }), false);
+  assert.equal(await guards.DeploymentApproverIsIndependent({ deployment: depRef, riskApproval: { type: 'RiskApproval', id: 'ap-stale-rev' } }, { objects, principal: { actorOwner: 'actor-risk' } }), false);
   assert.equal(await guards.DeploymentIsAuthorizedForActivation({ deployment: depRef }, {
     objects: mockObjects({ ...baseRecords, 'StrategyDeployment:dep-1': { ...baseRecords['StrategyDeployment:dep-1'], approvalRef: 'ap-underfunded' } }, baseLinks),
+  }), false);
+  assert.equal(await guards.DeploymentIsAuthorizedForActivation({ deployment: depRef }, {
+    objects: mockObjects({ ...baseRecords, 'StrategyDeployment:dep-1': { ...baseRecords['StrategyDeployment:dep-1'], approvalRef: 'ap-stale-rev' } }, baseLinks),
   }), false);
   assert.equal(await guards.DeploymentReconciliationIsValid({ deployment: depRef, targetState: 'Active', receiptId: 'rcpt-other-dep' }, { objects }), false);
 

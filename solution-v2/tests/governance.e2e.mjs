@@ -514,7 +514,7 @@ test('Automate rule triggers on committed ActivationFailed deployment and create
     await delay(500);
   }
   assert.ok(review, 'Automate created OperationalReview for ActivationFailed StrategyDeployment');
-  assert.match(review.properties.reviewId, /^auto-review:dep-fail-1:activationfailed:seq\d+$/);
+  assert.equal(review.properties.reviewId, 'auto-review:dep-fail-1:activationfailed:tr-rcpt-dep-fail-1');
   assert.equal(review.properties.deploymentRef, 'dep-fail-1');
   assert.equal(review.properties.outcome, 'pending_review');
   const completedRuns = Number(psqlSuper('monday', "SELECT count(*) FROM eigos_monday.workflow_runs WHERE state='completed' AND object_ref->>'id'='dep-fail-1'"));
@@ -582,7 +582,9 @@ test('Automate rule triggers on committed ActivationFailed deployment and create
   await stratOps.apply('ResolveDeploymentReconciliation', { deployment: failDepRef, targetState: 'Active', receiptId: 'rcpt-dep-fail-reconciled-1' });
   assert.equal((await stratOps.query({ type: 'StrategyDeployment', where: { deploymentId: 'dep-fail-1' } })).items[0].properties.state, 'Active');
 
-  // #6 Live Automate E2E: suspend dep-fail-1 and verify ReviewSuspendedDeployment creates a SECOND distinct OperationalReview!
+  // #6 + R2-M10 Live Automate E2E: suspend dep-fail-1 and verify ReviewSuspendedDeployment creates a SECOND distinct
+  // OperationalReview keyed to the suspension receipt (`tr-rcpt-dep-fail-susp-1`).
+  // Note: Foundry's Automate indexer scans committed org-scoped objects immediately on save_rule (same as line 501).
   await stratOps.apply('RequestSuspendDeployment', { deployment: failDepRef });
   await stratOps.apply('RecordExecutionReceipt', {
     receiptId: 'rcpt-dep-fail-susp-1', title: 'External suspension receipt for dep-fail-1', operationId: 'monday:SuspendStrategy',
@@ -599,7 +601,7 @@ test('Automate rule triggers on committed ActivationFailed deployment and create
   let suspReview;
   for (let i = 0; i < 60; i += 1) {
     const found = await operator.query({ type: 'OperationalReview', where: { deploymentRef: 'dep-fail-1' } }, null);
-    suspReview = found.items.find(r => /^auto-review:dep-fail-1:suspended:seq\d+$/.test(r.properties.reviewId));
+    suspReview = found.items.find(r => r.properties.reviewId === 'auto-review:dep-fail-1:suspended:tr-rcpt-dep-fail-susp-1');
     if (suspReview) break;
     await delay(500);
   }

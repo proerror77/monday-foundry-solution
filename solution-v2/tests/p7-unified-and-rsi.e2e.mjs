@@ -222,6 +222,19 @@ test('live Foundry enforces seed:rsi-directives idempotency, RBAC, and PlanAddre
     directiveComplianceRationale: 'Addresses all visible active directives with 15m passive maker quoting.',
   });
 
+  // R2-M18 (Bell-LaPadula MAC taint verification in real Foundry):
+  // `operator` holds `SEALED_HOLDOUT` and CAN read `directive:p7-sealed-derived`, yet `ApproveResearchPlan`
+  // MUST NOT read sealed directives (`where: { status: 'active', markings: [] }`) — otherwise Foundry's engine
+  // rejects unmarked Study/ResearchPlanVersion edits with `403 Output must retain input security markings`.
+  // Verify that `operator` approves `plan-p7-isolated-1` cleanly while `directive:p7-sealed-derived` stays sealed!
+  await operator.apply('ApproveResearchPlan', {
+    study: { type: 'Study', id: 'study-p7-plan-2' },
+    plan: { type: 'ResearchPlanVersion', id: 'plan-p7-isolated-1' },
+    approver: 'operator',
+  });
+  const approvedStudy = (await operator.query({ type: 'Study', where: { studyId: 'study-p7-plan-2' } })).items[0];
+  assert.equal(approvedStudy.properties.state, 'Executing');
+
   // 6. independent-evaluator can archive a directive cleanly via SupersedeLearningDirective.
   await evaluator.apply('SupersedeLearningDirective', {
     directive: { type: 'LearningDirective', id: directiveIds[1] },

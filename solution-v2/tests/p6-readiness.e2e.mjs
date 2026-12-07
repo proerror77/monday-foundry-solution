@@ -231,7 +231,7 @@ test('live Foundry wires RegisterHypothesis, RecordPromotionDecision (with Eligi
         'AllocateCompute', '--fixture', fixPath, '--post-receipt',
         '--env-project', env.project, '--port', String(env.port), '--sequence', '1',
       ])),
-      /Refusing to post fixture-simulated receipt/i,
+      /Refusing to post fixture-simulated or unprovenanced receipt/i,
     );
     // With explicit --allow-fixture-post against isolated throwaway test target, fixture posting succeeds.
     const cliRes = await runColabComputeCli(parseColabComputeArgs([

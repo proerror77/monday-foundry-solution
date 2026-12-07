@@ -25,7 +25,7 @@ const editAction = (apiName, description, { parameters, required = [], objectPar
 
 // Read-only governance guards (re-run by the engine before submission and under the commit write lock).
 export const GUARD_FUNCTIONS = [
-  guard('PlanApproverIsIndependent', 'Four-eyes check: research plan approver must differ from proposer and plan must be proposed',
+  guard('PlanApproverIsIndependent', 'Four-eyes check: research plan approver must differ from proposer, plan must be proposed, and plan must cover all active unmarked LearningDirectives without reading marked/sealed rows',
     { study: refSchema, plan: refSchema, approver: text }),
   guard('StudyReadyToConclude', 'Study has linked evidence and no active unreleased compute leases',
     { study: refSchema }),
@@ -340,12 +340,13 @@ const ACTIONS = [
       directive: p('directive'), status: p('status'), supersededByRef: p('supersededByRef'),
     }, 'Only an active LearningDirective may be superseded or archived, and supersededByRef must name a different existing LearningDirective']],
   }),
-  editAction('ApproveResearchPlan', 'Independently approve a ResearchPlanVersion (four-eyes) and move Study to Executing', {
+  editAction('ApproveResearchPlan', 'Independently approve a ResearchPlanVersion (four-eyes + active unmarked directive re-check) and move Study to Executing', {
     parameters: { study: refSchema, plan: refSchema, approver: text },
     required: ['study', 'plan', 'approver'],
     objectParameters: { study: 'Study', plan: 'ResearchPlanVersion' },
-    criteria: [['PlanApproverIsIndependent', { study: p('study'), plan: p('plan'), approver: p('approver') },
-      'Approver must differ from plan proposer and the plan must be proposed for this Study']],
+    criteria: [['PlanApproverIsIndependent', {
+      study: p('study'), plan: p('plan'), approver: p('approver'),
+    }, 'Approver must differ from plan proposer, plan must be proposed for this Study, and all active unmarked LearningDirectives must be addressed']],
   }),
   editAction('RecordResearchEvidence', 'Record verifiable Evidence linked to a Study', {
     parameters: {
@@ -794,7 +795,7 @@ const ACTIONS = [
 
   // --- §11 Automated Governance / Reconciliation / Alerting Actions (strictly read/alert/review — never trades or deploys) ---
   editAction('OpenAutomatedOperationalReview', 'Idempotently open an OperationalReview when Automate detects deployment activation failure or drift', {
-    parameters: { deployment: refSchema, trigger: text, reason: text, recommendations: text },
+    parameters: { deployment: refSchema, trigger: text, transitionId: text, reason: text, recommendations: text },
     required: ['deployment', 'reason'],
     objectParameters: { deployment: 'StrategyDeployment' },
   }),

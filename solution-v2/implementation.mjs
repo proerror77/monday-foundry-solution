@@ -364,13 +364,41 @@ export function plan(object, relation, current, targets) {
   return { unlink, link };
 }
 
-async function allOf(graph, type) {
+async function allOf(graph, type, opts = {}) {
   const items = [];
   for (let cursor; ;) {
-    const page = await graph.query({ type, limit: 100, cursor });
+    const page = await graph.query({
+      type,
+      ...(opts.where ? { where: opts.where } : {}),
+      ...(opts.filter ? { filter: opts.filter } : {}),
+      limit: 100,
+      cursor,
+    });
     items.push(...page.items);
     if (!(cursor = page.cursor)) return items;
   }
+}
+
+/**
+ * Fetches ONLY unmarked (`markings` containing neither `SEALED_HOLDOUT` nor `FOLD_VALIDATION`)
+ * active LearningDirectives via SQL-pushed `where` + `filter` so Foundry's Mandatory Access Control
+ * (no-write-down taint check in `writeRow`) never reads sealed rows or taints unmarked actions
+ * (`SubmitResearchPlan`, `ApproveResearchPlan`) when invoked by cleared principals (`operator`).
+ */
+async function unmarkedActiveDirectives(graph) {
+  const rows = await allOf(graph, 'LearningDirective', {
+    where: { status: 'active' },
+    filter: {
+      op: 'all',
+      predicates: [
+        { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'SEALED_HOLDOUT' } },
+        { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'FOLD_VALIDATION' } },
+      ],
+    },
+  });
+  return rows.filter(d =>
+    d.properties?.status === 'active'
+    && (!Array.isArray(d.properties?.markings) || d.properties.markings.length === 0));
 }
 
 async function safeRead(objects, ref) {
@@ -437,20 +465,40 @@ const RESERVED_GOV_OP_RE = /^governance:/i;
 const RESERVED_GOV_RECEIPT_ID_RE = /^(?:rcpt:(?:gov|resume|request):|governance:)/i;
 const RESERVED_GOV_SOURCE_RE = /^foundry:governance(?:$|:)/i;
 
-function matchesIdentityToken(value, token) {
+function exactIdentityMatch(value, token) {
   if (typeof value !== 'string' || typeof token !== 'string') return false;
   const v = value.trim(), t = token.trim();
-  if (!v || !t) return false;
-  return v === t || v.startsWith(`${t}:`) || v.endsWith(`:${t}`);
+  return Boolean(v && t && v === t);
 }
 
-function approvalCoversAllocation(approvalProps, proposalProps) {
+/** Deterministic zero-import 64-bit hex fingerprint for collision-safe bounded keys. */
+function shortHash64(text) {
+  const s = String(text ?? '');
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= (c + i) & 0xff;
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0');
+}
+
+function approvalCoversAllocation(approvalProps, proposalProps, snapshotProps) {
   if (!approvalProps || !proposalProps) return false;
   const approved = approvalProps.amount;
   const allocated = proposalProps.amount;
-  return typeof approved === 'number' && Number.isFinite(approved)
-    && typeof allocated === 'number' && Number.isFinite(allocated)
-    && approved >= allocated;
+  if (typeof approved !== 'number' || !Number.isFinite(approved)
+    || typeof allocated !== 'number' || !Number.isFinite(allocated)
+    || approved < allocated) return false;
+  if (snapshotProps) {
+    const snapRev = typeof snapshotProps.revision === 'string' ? snapshotProps.revision.trim() : '';
+    const approvalRev = typeof approvalProps.portfolioRevision === 'string' ? approvalProps.portfolioRevision.trim() : '';
+    if (!snapRev || approvalRev !== snapRev) return false;
+  }
+  return true;
 }
 
 async function deriveDirectiveMarkings(objects, { findingRefs, evidenceRefs }) {
@@ -720,6 +768,16 @@ export const guards = {
     if (caller && caller === props.proposedBy) return false;
     const submitter = await latestLogActor(context.objects, study, ['SubmitResearchPlan'], ['AwaitingPlanApproval']);
     if (caller && submitter && caller === submitter) return false;
+    // Re-check coverage of active UNMARKED LearningDirectives only (SQL where excludes sealed rows so
+    // Bell-LaPadula no-write-down is preserved for SEALED_HOLDOUT-cleared approvers like `operator`).
+    if (typeof context.objects.query === 'function') {
+      const active = await unmarkedActiveDirectives(context.objects);
+      if (active.length) {
+        const planAddressed = new Set(Array.isArray(props.addressedDirectiveRefs) ? props.addressedDirectiveRefs : []);
+        const hasPlanRationale = typeof props.directiveComplianceRationale === 'string' && props.directiveComplianceRationale.trim().length > 0;
+        if (!hasPlanRationale || !active.every(d => planAddressed.has(d.ref.id))) return false;
+      }
+    }
     return true;
   },
 
@@ -745,7 +803,7 @@ export const guards = {
     if (!report || report.properties.result !== 'pass' || !report.properties.datasetVersionRef) return false;
     const version = await safeRead(objects, { type: 'DatasetVersion', id: report.properties.datasetVersionRef });
     if (!version || typeof version.properties?.datasetRef !== 'string' || !version.properties.datasetRef.trim()) return false;
-    return matchesDatasetRef(version.properties.datasetRef, reqObj.properties.datasetRef);
+    return version.properties.datasetRef === reqObj.properties.datasetRef;
   },
 
   async BudgetCoversComputeLease({ lease, estimatedAmount }, { objects }) {
@@ -841,7 +899,10 @@ export const guards = {
       safeRead(context.objects, { type: 'AllocationProposal', id: dp.allocationProposalRef }),
     ]);
     if (!assessment || !proposal || assessment.properties.result !== 'pass' || !isUnexpired(assessment.properties.validUntil)) return false;
-    if (!approvalCoversAllocation(ap, proposal.properties)) return false;
+    const snap = assessment.properties.portfolioSnapshotRef
+      ? await safeRead(context.objects, { type: 'PortfolioSnapshot', id: assessment.properties.portfolioSnapshotRef })
+      : undefined;
+    if (!snap || snap.properties?.reconciled !== 'yes' || !approvalCoversAllocation(ap, proposal.properties, snap.properties)) return false;
     if (!await isFreshAfterReset(context.objects, assessment, resetLog)) return false;
     if (!await isFreshAfterReset(context.objects, approval, resetLog)) return false;
     const caller = actorOf(context);
@@ -872,15 +933,20 @@ export const guards = {
       safeRead(objects, { type: 'AllocationProposal', id: dp.allocationProposalRef }),
     ]);
     if (!assessment || !approval || !proposal) return false;
+    const snap = assessment.properties.portfolioSnapshotRef
+      ? await safeRead(objects, { type: 'PortfolioSnapshot', id: assessment.properties.portfolioSnapshotRef })
+      : undefined;
     if (
-      assessment.properties.result !== 'pass'
+      !snap
+      || snap.properties?.reconciled !== 'yes'
+      || assessment.properties.result !== 'pass'
       || !isUnexpired(assessment.properties.validUntil)
       || !proposal.properties?.portfolioSnapshotRef
       || assessment.properties.portfolioSnapshotRef !== proposal.properties.portfolioSnapshotRef
       || approval.properties.assessmentRef !== dp.riskAssessmentRef
       || approval.properties.deploymentDigest !== dp.configDigest
       || !isUnexpired(approval.properties.validUntil)
-      || !approvalCoversAllocation(approval.properties, proposal.properties)
+      || !approvalCoversAllocation(approval.properties, proposal.properties, snap.properties)
     ) return false;
     if (!await isFreshAfterReset(objects, assessment, resetLog)) return false;
     if (!await isFreshAfterReset(objects, approval, resetLog)) return false;
@@ -888,7 +954,7 @@ export const guards = {
   },
 
   async DeploymentReconciliationIsValid({ deployment, targetState, receiptId }, { objects }) {
-    if (targetState === 'Unknown') return true;
+    if (targetState === 'Unknown') return !receiptId;
     const rule = RECONCILIATION_RECEIPT_RULES[targetState];
     if (!rule || !receiptId) return false;
     const [dep, receipt] = await Promise.all([
@@ -900,11 +966,11 @@ export const guards = {
       forbiddenPrefixes: rule.forbiddenPrefixes,
     })) return false;
     const extId = receipt.properties.externalId;
-    if (matchesIdentityToken(extId, deployment.id)) return true;
-    if (dep.properties?.externalDeploymentId && matchesIdentityToken(extId, dep.properties.externalDeploymentId)) return true;
+    if (exactIdentityMatch(extId, deployment.id)) return true;
+    if (dep.properties?.externalDeploymentId && exactIdentityMatch(extId, dep.properties.externalDeploymentId)) return true;
     if (dep.properties?.lastReceiptRef) {
       const prior = await safeRead(objects, { type: 'ExecutionReceipt', id: dep.properties.lastReceiptRef });
-      if (prior && receiptVerified(prior.properties) && matchesIdentityToken(extId, prior.properties.externalId)) return true;
+      if (prior && receiptVerified(prior.properties) && exactIdentityMatch(extId, prior.properties.externalId)) return true;
     }
     return false;
   },
@@ -1030,8 +1096,7 @@ export const guards = {
   },
 
   async PlanAddressesActiveDirectives({ addressedDirectiveRefs, directiveComplianceRationale }, { objects }) {
-    const directives = await allOf(objects, 'LearningDirective');
-    const active = directives.filter(d => d.properties?.status === 'active');
+    const active = await unmarkedActiveDirectives(objects);
     if (!active.length) return true;
     if (!Array.isArray(addressedDirectiveRefs) || !addressedDirectiveRefs.length) return false;
     if (typeof directiveComplianceRationale !== 'string' || !directiveComplianceRationale.trim()) return false;
@@ -1098,6 +1163,9 @@ export const queries = {
       dp.approvalRef ? safeRead(objects, { type: 'RiskApproval', id: dp.approvalRef }) : undefined,
       dp.lastReceiptRef ? safeRead(objects, { type: 'ExecutionReceipt', id: dp.lastReceiptRef }) : undefined,
     ]);
+    const snapshot = assessment?.properties?.portfolioSnapshotRef
+      ? await safeRead(objects, { type: 'PortfolioSnapshot', id: assessment.properties.portfolioSnapshotRef })
+      : undefined;
     return clean({
       deploymentId: dp.deploymentId,
       state: dp.state,
@@ -1105,7 +1173,14 @@ export const queries = {
       observedState: dp.observedState,
       allocationApproved: proposal?.properties?.state === 'Approved',
       riskPassed: Boolean(assessment && assessment.properties.result === 'pass' && isUnexpired(assessment.properties.validUntil)),
-      approvalValid: Boolean(approval && approval.properties.deploymentDigest === dp.configDigest && isUnexpired(approval.properties.validUntil) && approvalCoversAllocation(approval.properties, proposal?.properties)),
+      approvalValid: Boolean(
+        approval
+        && snapshot
+        && snapshot.properties?.reconciled === 'yes'
+        && approval.properties.deploymentDigest === dp.configDigest
+        && isUnexpired(approval.properties.validUntil)
+        && approvalCoversAllocation(approval.properties, proposal?.properties, snapshot.properties),
+      ),
       hasExternalReceipt: Boolean(receipt && receiptVerified(receipt.properties)),
       governanceOnly: true,
     });
@@ -1772,6 +1847,12 @@ const edits = {
       const budget = (await graph.follow(lease, 'budget'))[0];
       if (!budget) throw new Error('ComputeLease has no linked Budget');
       const nextCommitted = (budget.properties.committed ?? 0) + estimatedAmount;
+      const { limit, spent = 0 } = budget.properties;
+      if (typeof estimatedAmount !== 'number' || !Number.isFinite(estimatedAmount) || estimatedAmount < 0
+        || typeof limit !== 'number' || !Number.isFinite(limit)
+        || !(spent + nextCommitted <= limit)) {
+        throw new Error('ComputeLease exceeds the Budget limit');
+      }
       await graph.edit(budget.ref, budget.revision, { committed: nextCommitted });
       await graph.edit(lease, current.revision, { reservedAmount: estimatedAmount, state: 'BudgetReserved' });
     });
@@ -1786,7 +1867,10 @@ const edits = {
 
   async RecordComputeAllocated({ lease, receipt, externalLeaseId, allocationRef }, context) {
     return context.edit(lease, async graph => {
-      const current = await graph.read(lease);
+      const [current, receiptObj] = await Promise.all([graph.read(lease), graph.read(receipt)]);
+      if (receiptObj.properties.externalId !== externalLeaseId) {
+        throw new Error(`RecordComputeAllocated externalLeaseId "${externalLeaseId}" does not match verified receipt externalId "${receiptObj.properties.externalId}"`);
+      }
       await graph.edit(lease, current.revision, clean({
         state: 'Allocated', externalLeaseId, allocationRef: allocationRef ?? externalLeaseId,
         allocationReceiptRef: receipt.id, observedState: 'allocated',
@@ -1823,6 +1907,10 @@ const edits = {
     }
     return context.edit(input.lease, async graph => {
       const current = await graph.read(input.lease);
+      const budget = (await graph.follow(input.lease, 'budget'))[0];
+      if (input.currency && budget?.properties?.currency && input.currency !== budget.properties.currency) {
+        throw new Error(`ReconcileComputeLease currency "${input.currency}" does not match Budget currency "${budget.properties.currency}"`);
+      }
       if (input.usageId && input.meteredQuantity !== undefined && input.unit && input.currency) {
         const usageRef = { type: 'UsageRecord', id: input.usageId };
         await graph.create(usageRef, clean({
@@ -1837,13 +1925,10 @@ const edits = {
         ? Math.max(0, current.properties.reservedAmount)
         : 0;
       const actualCost = typeof input.actualCost === 'number' ? input.actualCost : 0;
-      if (reserved > 0 || actualCost > 0) {
-        const budget = (await graph.follow(input.lease, 'budget'))[0];
-        if (budget) {
-          const spent = (budget.properties.spent ?? 0) + actualCost;
-          const committed = Math.max(0, (budget.properties.committed ?? 0) - reserved);
-          await graph.edit(budget.ref, budget.revision, { spent, committed });
-        }
+      if ((reserved > 0 || actualCost > 0) && budget) {
+        const spent = (budget.properties.spent ?? 0) + actualCost;
+        const committed = Math.max(0, (budget.properties.committed ?? 0) - reserved);
+        await graph.edit(budget.ref, budget.revision, { spent, committed });
       }
       await graph.edit(input.lease, current.revision, { state: 'Reconciled' });
     });
@@ -1893,6 +1978,14 @@ const edits = {
     const ref = { type: 'ComputeJob', id: input.jobId };
     return context.edit(ref, async graph => {
       const existing = await safeRead(graph, ref);
+      let resolvedExpRef;
+      if (input.experimentRef !== undefined) {
+        const expRef = { type: 'Experiment', id: input.experimentRef };
+        if (!await safeRead(graph, expRef)) {
+          throw new Error(`RecordComputeJob experimentRef "${input.experimentRef}" does not reference an existing Experiment`);
+        }
+        resolvedExpRef = expRef;
+      }
       const props = clean({
         jobId: input.jobId, title: input.title, kind: input.kind, experimentRef: input.experimentRef,
         envInstanceRef: input.envInstance.id, capabilityRef: input.capabilityRef, budgetRef: input.budget.id,
@@ -1911,10 +2004,7 @@ const edits = {
         ]);
       }
       await replaceLink(graph, 'ComputeJobExecutionReceipt', 'executionReceipt', ref, input.receipt);
-      if (input.experimentRef) {
-        const expRef = { type: 'Experiment', id: input.experimentRef };
-        if (await safeRead(graph, expRef)) await replaceLink(graph, 'ComputeJobExperiment', 'experiment', ref, expRef);
-      }
+      if (resolvedExpRef) await replaceLink(graph, 'ComputeJobExperiment', 'experiment', ref, resolvedExpRef);
       await linkIdList(graph, 'ComputeJobProducesArtifacts', ref, 'SoftwareArtifact', input.artifactRefs);
     });
   },
@@ -2188,14 +2278,15 @@ const edits = {
       const current = await graph.read(deployment);
       const observedMap = { Active: 'active', Suspended: 'suspended', Retired: 'retired', Unknown: 'unknown' };
       let observedAt;
-      if (receiptId) {
-        const receipt = await graph.read({ type: 'ExecutionReceipt', id: receiptId });
+      const effectiveReceiptId = targetState === 'Unknown' ? undefined : receiptId;
+      if (effectiveReceiptId) {
+        const receipt = await graph.read({ type: 'ExecutionReceipt', id: effectiveReceiptId });
         observedAt = receipt.properties.observedAt;
         await replaceLink(graph, 'StrategyDeploymentLastReceipt', 'lastReceipt', deployment, receipt.ref);
       }
       await graph.edit(deployment, current.revision, clean({
         state: targetState, observedState: observedMap[targetState],
-        lastReceiptRef: receiptId, observedAt, externalDeploymentId,
+        lastReceiptRef: effectiveReceiptId, observedAt, externalDeploymentId: targetState === 'Unknown' ? undefined : externalDeploymentId,
       }));
     });
   },
@@ -2291,13 +2382,18 @@ const edits = {
   },
 
   // --- §11 Automated Governance / Reconciliation / Alerting Handlers ---
-  async OpenAutomatedOperationalReview({ deployment, trigger, reason, recommendations }, context) {
+  async OpenAutomatedOperationalReview({ deployment, trigger, transitionId, reason, recommendations }, context) {
     const reader = context?.objects;
     const depObj = reader ? await safeRead(reader, deployment) : undefined;
     const triggerState = String(trigger || depObj?.properties?.state || 'review').trim();
-    const triggerKey = triggerState.toLowerCase().replace(/[^a-z0-9_-]+/g, '-') || 'review';
+    const triggerKey = triggerState.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 32) || 'review';
     let transitionKey;
-    if (reader) {
+    if (typeof transitionId === 'string' && transitionId.trim()) {
+      const cleanTrans = transitionId.trim().replace(/[^A-Za-z0-9._-]+/g, '-');
+      transitionKey = cleanTrans.length <= 48
+        ? `tr-${cleanTrans}`
+        : `tr-${cleanTrans.slice(0, 30)}-${shortHash64(transitionId.trim())}`;
+    } else if (reader) {
       const logs = [];
       if (typeof reader.query === 'function') {
         for (let cursor; ;) {
@@ -2319,13 +2415,22 @@ const edits = {
     }
     if (!transitionKey) {
       const rcpt = typeof depObj?.properties?.lastReceiptRef === 'string' && depObj.properties.lastReceiptRef.trim()
-        ? depObj.properties.lastReceiptRef.trim().replace(/[^A-Za-z0-9._-]+/g, '-').slice(0, 48)
+        ? depObj.properties.lastReceiptRef.trim().replace(/[^A-Za-z0-9._-]+/g, '-')
         : '';
-      transitionKey = rcpt ? `rcpt-${rcpt}` : `rev${depObj?.revision ?? 0}`;
+      transitionKey = rcpt
+        ? (rcpt.length <= 48 ? `rcpt-${rcpt}` : `rcpt-${rcpt.slice(0, 30)}-${shortHash64(depObj.properties.lastReceiptRef)}`)
+        : `rev${depObj?.revision ?? 0}`;
     }
     const suffix = `:${triggerKey}:${transitionKey}`;
-    const maxDepLen = Math.max(1, 200 - 'auto-review:'.length - suffix.length);
-    const reviewId = `auto-review:${deployment.id.slice(0, maxDepLen)}${suffix}`;
+    const fullCandidate = `auto-review:${deployment.id}${suffix}`;
+    let reviewId;
+    if (fullCandidate.length <= 200) {
+      reviewId = fullCandidate;
+    } else {
+      const depHash = shortHash64(deployment.id);
+      const maxPrefix = Math.max(1, 200 - 'auto-review:'.length - `-${depHash}`.length - suffix.length);
+      reviewId = `auto-review:${deployment.id.slice(0, maxPrefix)}-${depHash}${suffix}`;
+    }
     const ref = { type: 'OperationalReview', id: reviewId };
     return context.edit(ref, async graph => {
       const existing = await safeRead(graph, ref);

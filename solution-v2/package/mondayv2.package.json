@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV2",
   "version": "2.0.0",
-  "digest": "35c381ff51b039510b374623022415c43ded29ab04b79181d7c06c62b9c76d0e",
+  "digest": "3170089811215cac8bd35cea9c594df9ce50afe0bc9af29b4e08133b89d830eb",
   "document": {
     "id": "MondayV2",
     "version": "2.0.0",
@@ -15068,7 +15068,7 @@
       },
       {
         "apiName": "PlanApproverIsIndependent",
-        "description": "Four-eyes check: research plan approver must differ from proposer and plan must be proposed",
+        "description": "Four-eyes check: research plan approver must differ from proposer, plan must be proposed, and plan must cover all active unmarked LearningDirectives without reading marked/sealed rows",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -18786,7 +18786,7 @@
       },
       {
         "apiName": "ApproveResearchPlan",
-        "description": "Independently approve a ResearchPlanVersion (four-eyes) and move Study to Executing",
+        "description": "Independently approve a ResearchPlanVersion (four-eyes + active unmarked directive re-check) and move Study to Executing",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -23112,6 +23112,11 @@
               "minLength": 1,
               "maxLength": 4000
             },
+            "transitionId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
             "reason": {
               "type": "string",
               "minLength": 1,
@@ -25215,7 +25220,7 @@
       },
       {
         "apiName": "ApproveResearchPlan",
-        "description": "Independently approve a ResearchPlanVersion (four-eyes) and move Study to Executing",
+        "description": "Independently approve a ResearchPlanVersion (four-eyes + active unmarked directive re-check) and move Study to Executing",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -25286,7 +25291,7 @@
                 "parameter": "approver"
               }
             },
-            "message": "Approver must differ from plan proposer and the plan must be proposed for this Study"
+            "message": "Approver must differ from plan proposer, plan must be proposed for this Study, and all active unmarked LearningDirectives must be addressed"
           }
         ],
         "function": "ApproveResearchPlan"
@@ -29243,6 +29248,11 @@
               }
             },
             "trigger": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "transitionId": {
               "type": "string",
               "minLength": 1,
               "maxLength": 4000

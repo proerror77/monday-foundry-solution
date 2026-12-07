@@ -17,6 +17,7 @@ export const AUTOMATE_RULES = [
           input: {
             deployment: { object: true },
             trigger: { literal: 'ActivationFailed' },
+            transitionId: { property: 'lastReceiptRef' },
             reason: { literal: 'External deployment activation failed; reconcile observed runtime state before any retry.' },
             recommendations: { literal: 'Inspect external Monday executor receipt and run StartDeploymentReconciliation.' },
           },
@@ -90,6 +91,7 @@ export const AUTOMATE_RULES = [
           input: {
             deployment: { object: true },
             trigger: { literal: 'Suspended' },
+            transitionId: { property: 'lastReceiptRef' },
             reason: { literal: 'StrategyDeployment reached Suspended state; operational review required prior to RequestResume.' },
             recommendations: { literal: 'Review suspension receipt and obtain fresh RiskAssessment and independent RiskApproval before resuming.' },
           },

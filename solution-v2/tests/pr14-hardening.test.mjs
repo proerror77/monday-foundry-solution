@@ -424,15 +424,15 @@ test('Findings #4, #16, #17, #18: colab:compute CLI rejects incomplete fixtures,
     }));
     await assert.rejects(
       () => runColabComputeCli(parseColabComputeArgs(['AllocateCompute', '--fixture', validFix, '--post-receipt', '--env-project', 'monday-foundry-v2-test', '--port', '3399'])),
-      /Refusing to post fixture-simulated receipt/i,
+      /Refusing to post fixture-simulated or unprovenanced receipt/i,
     );
     await assert.rejects(
       () => runColabComputeCli(parseColabComputeArgs(['AllocateCompute', '--fixture', validFix, '--post-receipt', '--allow-fixture-post', '--env-project', 'monday-foundry-v2', '--port', '3312'])),
-      /Refusing to post fixture-simulated receipt/i,
+      /Refusing to post fixture-simulated or unprovenanced receipt/i,
     );
     await assert.rejects(
       () => runColabComputeCli(parseColabComputeArgs(['AllocateCompute', '--fixture', validFix, '--post-receipt', '--allow-fixture-post', '--foundry-url', 'https://foundry.prod.example', '--token', 't'])),
-      /Refusing to post fixture-simulated receipt/i,
+      /Refusing to post fixture-simulated or unprovenanced receipt/i,
     );
 
     // #17: ReleaseCompute stops live runtime, Foundry rejects post -> original verified receipt is preserved on disk,
@@ -479,10 +479,10 @@ test('Findings #4, #16, #17, #18: colab:compute CLI rejects incomplete fixtures,
     assert.equal(caught.receipt.externalId, 'gpu-t4-s-orig99');
     assert.ok(existsSync(receiptOut), 'verified receipt preserved on disk before failed Foundry upload');
 
-    // Replay the preserved receipt -> posts the exact same receiptId & original endpoint WITHOUT invoking Colab!
+    // Replay the preserved receipt WITHOUT passing --sequence -> MUST preserve saved sequence 7 & exact receiptId/endpoint WITHOUT invoking Colab!
     const replayedCalls = [];
     const replayRes = await runColabComputeCli(parseColabComputeArgs([
-      'replay-receipt', '--input', receiptOut, '--sequence', '7',
+      'replay-receipt', '--input', receiptOut,
     ]), {
       exec: async () => { throw new Error('replay-receipt must NEVER invoke Colab'); },
       getClient: async () => ({
@@ -496,6 +496,7 @@ test('Findings #4, #16, #17, #18: colab:compute CLI rejects incomplete fixtures,
     assert.equal(replayedCalls.length, 1);
     assert.equal(replayedCalls[0].input.receiptId, caught.receipt.receiptId);
     assert.equal(replayedCalls[0].input.externalId, 'gpu-t4-s-orig99');
+    assert.equal(replayedCalls[0].input.sequence, 7);
     assert.equal(replayedCalls[0].reqId, `receipt:${caught.receipt.receiptId}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -649,6 +650,7 @@ test('Findings #20, #21, #22, #26, #27: Real Python staged setup/job launcher pr
           const out = execFileSync('python3', [filePath], { cwd: remoteCwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
           return { exitCode: 0, stdout: out, stderr: '' };
         } catch (err) {
+          if (typeof err.status !== 'number') throw err;
           // Simulate colab v0.8.0 exec behavior: prints Python traceback to stderr and STILL exits 0!
           return { exitCode: 0, stdout: String(err.stdout ?? ''), stderr: String(err.stderr ?? '') };
         }
@@ -737,7 +739,7 @@ test('Findings #20, #21, #22, #26, #27: Real Python staged setup/job launcher pr
         const cmd = args.filter(a => !a.startsWith('--config=') && a !== '--auth=adc').join(' ');
         if (cmd === 'version') return { exitCode: 0, stdout: 'Version: 0.8.0\n', stderr: '' };
         if (cmd === 'status -s lease-c') return { exitCode: statusExit, stdout: statusOut, stderr: statusExit ? 'network err' : '' };
-        if (cmd.startsWith('download -s lease-c monday-jobs/active.json ')) {
+        if (cmd.startsWith('download -s lease-c monday-jobs-state/active.json ')) {
           if (!activeJson) return { exitCode: 1, stdout: '', stderr: '404' };
           writeFileSync(args[args.length - 1], JSON.stringify(activeJson));
           return { exitCode: 0, stdout: 'ok\n', stderr: '' };
@@ -767,8 +769,9 @@ test('Findings #20, #21, #22, #26, #27: Real Python staged setup/job launcher pr
     }).CancelComputeJob({ session: 'lease-c', jobId: 'job-A' }), /authoritative active execution is unknown/);
     assert.equal(restarts, 0);
 
-    // (d) Matching job-A running -> restarts kernel and verifies v0.8.0 IDLE readback!
+    // (d) Matching job-A running -> restarts kernel, verifies v0.8.0 IDLE readback, and settles remote state to canceled!
     let canceledNow = false;
+    let cancelSettleCalls = 0;
     const cancelOkAdapter = createColabComputeAdapter({
       exec: async (_p, args) => {
         const cmd = args.filter(a => !a.startsWith('--config=') && a !== '--auth=adc').join(' ');
@@ -782,12 +785,20 @@ test('Findings #20, #21, #22, #26, #27: Real Python staged setup/job launcher pr
             stderr: '',
           };
         }
-        if (cmd.startsWith('download -s lease-c monday-jobs/active.json ')) {
+        if (cmd.startsWith('download -s lease-c monday-jobs-state/active.json ')) {
           writeFileSync(args[args.length - 1], JSON.stringify({ jobId: 'job-A', status: canceledNow ? 'canceled' : 'running' }));
           return { exitCode: 0, stdout: 'ok\n', stderr: '' };
         }
         if (cmd.startsWith('download ')) return { exitCode: 1, stdout: '', stderr: '404' };
         if (cmd === 'restart-kernel -s lease-c') { restarts += 1; canceledNow = true; return { exitCode: 0, stdout: 'restarted\n', stderr: '' }; }
+        if (cmd.startsWith('exec -s lease-c -f ')) {
+          cancelSettleCalls += 1;
+          const filePath = args[args.indexOf('-f') + 1];
+          const src = readFileSync(filePath, 'utf8');
+          const m = src.match(/_NONCE\s*=\s*"([^"]+)"/);
+          const prefix = m ? `MONDAY_JOB_CANCEL:${m[1]}:` : 'MONDAY_JOB_CANCEL:';
+          return { exitCode: 0, stdout: `${prefix}${JSON.stringify({ ok: true, jobId: 'job-A', status: 'canceled' })}\n`, stderr: '' };
+        }
         return { exitCode: 1, stdout: '', stderr: `Unexpected: ${cmd}` };
       },
       now: () => AT,
@@ -795,6 +806,436 @@ test('Findings #20, #21, #22, #26, #27: Real Python staged setup/job launcher pr
     const cancelRes = await cancelOkAdapter.CancelComputeJob({ session: 'lease-c', jobId: 'job-A' });
     assert.equal(cancelRes.receipt.status, 'canceled');
     assert.equal(restarts, 1);
+    assert.equal(cancelSettleCalls, 1);
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+// ============================================================================
+// Round-2 CodeRabbit Hardening: CLI provenance, sequence, target, fail-fast receipt-out (R2-M1..R2-M4)
+// ============================================================================
+test('Round-2 CLI hardening (R2-M1..R2-M4): bare receipts blocked on operational replay, sequence & non-secret target preserved, receipt-out validated pre-exec', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'monday-cli-r2-'));
+  try {
+    // R2-M1: Bare receipt without provenance envelope MUST be refused on operational replay without --allow-fixture-post.
+    const barePath = join(dir, 'bare-receipt.json');
+    writeFileSync(barePath, JSON.stringify({
+      receiptId: 'rcpt-bare-1',
+      title: 'Bare Forged Receipt',
+      operationId: 'colab:AllocateCompute',
+      externalId: 'gpu-t4-bare',
+      providerRef: 'colab',
+      status: 'succeeded',
+      observedAt: AT,
+      payloadDigest: SHA_1,
+      verifiedSource: 'colab:colab-cli/0.8.0',
+    }));
+    await assert.rejects(
+      () => runColabComputeCli(parseColabComputeArgs(['replay-receipt', '--input', barePath])),
+      /Refusing to post fixture-simulated or unprovenanced receipt/i,
+    );
+    await assert.rejects(
+      () => runColabComputeCli(parseColabComputeArgs([
+        'replay-receipt', '--input', barePath, '--allow-fixture-post', '--env-project', 'monday-foundry-v2', '--port', '3312',
+      ])),
+      /Refusing to post fixture-simulated or unprovenanced receipt/i,
+    );
+
+    // R2-M3: Unwritable/invalid --receipt-out path (file as parent, or existing directory) MUST fail BEFORE calling Colab!
+    const blockingFile = join(dir, 'not-a-directory');
+    writeFileSync(blockingFile, 'x');
+    let colabCalled = false;
+    await assert.rejects(
+      () => runColabComputeCli(parseColabComputeArgs([
+        'AllocateCompute', '--input', JSON.stringify({ session: 'lease-r2', accelerator: 'T4', highMemory: false }),
+        '--receipt-out', join(blockingFile, 'receipt.json'),
+      ]), {
+        exec: async () => { colabCalled = true; return { exitCode: 0, stdout: '', stderr: '' }; },
+      }),
+      /Invalid receipt output parent path/i,
+    );
+    await assert.rejects(
+      () => runColabComputeCli(parseColabComputeArgs([
+        'AllocateCompute', '--input', JSON.stringify({ session: 'lease-r2', accelerator: 'T4', highMemory: false }),
+        '--receipt-out', dir,
+      ]), {
+        exec: async () => { colabCalled = true; return { exitCode: 0, stdout: '', stderr: '' }; },
+      }),
+      /Invalid receipt output path/i,
+    );
+    assert.equal(colabCalled, false, '--receipt-out validation must run BEFORE mutating Colab');
+
+    // R2-M2 + R2-M4: Live run saves non-secret target (never bearer token) + sequence in envelope;
+    // replay reuses saved target + sequence, honors explicit --sequence override, and rejects conflicting target!
+    const liveEnvPath = join(dir, 'live-envelope.json');
+    const seenTargets = [];
+    const seenApplyInputs = [];
+    const liveExec = async (_p, args) => {
+      const cmd = args.filter(a => !a.startsWith('--config=') && a !== '--auth=adc').join(' ');
+      if (cmd === 'version') return { exitCode: 0, stdout: 'Version: 0.8.0\n', stderr: '' };
+      if (cmd === 'sessions') return { exitCode: 0, stdout: '[lease-r2] gpu-t4-r2 | Hardware: T4 | Shape: Standard | Variant: GPU\n', stderr: '' };
+      return { exitCode: 1, stdout: '', stderr: `Unexpected: ${cmd}` };
+    };
+    await assert.rejects(
+      () => runColabComputeCli(parseColabComputeArgs([
+        'AllocateCompute', '--input', JSON.stringify({ session: 'lease-r2', accelerator: 'T4', highMemory: false }),
+        '--post-receipt', '--receipt-out', liveEnvPath, '--sequence', '12',
+        '--foundry-url', 'http://127.0.0.1:3399', '--org', 'monday', '--ontology', 'MondayV2', '--token', 'super-secret-bearer',
+      ]), {
+        exec: liveExec,
+        getClient: async () => ({ async apply() { throw new Error('503 temporary'); } }),
+      }),
+      /503 temporary/,
+    );
+    const savedEnvelope = JSON.parse(readFileSync(liveEnvPath, 'utf8'));
+    assert.equal(savedEnvelope.format, 'monday-colab-receipt-v1');
+    assert.equal(savedEnvelope.fixture, false);
+    assert.equal(savedEnvelope.sequence, 12);
+    assert.equal(savedEnvelope.target.foundryUrl, 'http://127.0.0.1:3399');
+    assert.equal(savedEnvelope.target.org, 'monday');
+    assert.equal(savedEnvelope.target.ontology, 'MondayV2');
+    assert.ok(!JSON.stringify(savedEnvelope).includes('super-secret-bearer'), 'bearer token MUST never be persisted');
+
+    // Replay without target or sequence -> uses saved target & saved sequence 12.
+    await runColabComputeCli(parseColabComputeArgs(['replay-receipt', '--input', liveEnvPath]), {
+      getClient: async (_principal, opts) => {
+        seenTargets.push({ foundryUrl: opts.foundryUrl, org: opts.org, ontology: opts.ontology });
+        return { async apply(_a, input) { seenApplyInputs.push(input); return { ok: true }; } };
+      },
+    });
+    assert.deepEqual(seenTargets[0], { foundryUrl: 'http://127.0.0.1:3399', org: 'monday', ontology: 'MondayV2' });
+    assert.equal(seenApplyInputs[0].sequence, 12);
+
+    // Replay with explicit --sequence 19 -> overrides saved sequence 12.
+    await runColabComputeCli(parseColabComputeArgs(['replay-receipt', '--input', liveEnvPath, '--sequence', '19']), {
+      getClient: async () => ({ async apply(_a, input) { seenApplyInputs.push(input); return { ok: true }; } }),
+    });
+    assert.equal(seenApplyInputs[1].sequence, 19);
+
+    // Replay with conflicting explicit --foundry-url -> rejected!
+    await assert.rejects(
+      () => runColabComputeCli(parseColabComputeArgs([
+        'replay-receipt', '--input', liveEnvPath, '--foundry-url', 'http://127.0.0.1:4444',
+      ]), {
+        getClient: async () => ({ async apply() { return { ok: true }; } }),
+      }),
+      /target mismatch/i,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ============================================================================
+// Round-2 Governance Guards & Handlers (R2-M5..R2-M10, R2-M16..R2-M18, Minor #4, Minor #5)
+// ============================================================================
+test('Round-2 governance hardening (R2-M5..R2-M10, R2-M16..R2-M18, Minor #4/#5): exact matching, revision check, currency check, budget lock, receipt match, sealed directive review, transitionId & bounded reviewId', async () => {
+  // R2-M5: DeploymentReconciliationIsValid rejects prefix/suffix identity collision (`dep-a:paper` vs `dep-a`).
+  const r2m5Graph = makeGraph({
+    StrategyDeployment: [{ id: 'dep-a', properties: { deploymentId: 'dep-a', state: 'Reconciling', externalDeploymentId: 'exec-dep-a' } }],
+    ExecutionReceipt: [
+      { id: 'rcpt-prefix', properties: { operationId: 'monday:ActivateStrategy', externalId: 'dep-a:paper', status: 'activated', payloadDigest: SHA_1, verifiedSource: 'monday-executor/2.0' } },
+      { id: 'rcpt-exact', properties: { operationId: 'monday:ActivateStrategy', externalId: 'exec-dep-a', status: 'activated', payloadDigest: SHA_1, verifiedSource: 'monday-executor/2.0' } },
+    ],
+  });
+  assert.equal(await guards.DeploymentReconciliationIsValid({ deployment: { type: 'StrategyDeployment', id: 'dep-a' }, targetState: 'Active', receiptId: 'rcpt-prefix' }, { objects: r2m5Graph.objects }), false);
+  assert.equal(await guards.DeploymentReconciliationIsValid({ deployment: { type: 'StrategyDeployment', id: 'dep-a' }, targetState: 'Active', receiptId: 'rcpt-exact' }, { objects: r2m5Graph.objects }), true);
+
+  // R2-M8: targetState 'Unknown' rejects any receiptId in guard AND never writes lastReceiptRef/externalDeploymentId.
+  assert.equal(await guards.DeploymentReconciliationIsValid({ deployment: { type: 'StrategyDeployment', id: 'dep-a' }, targetState: 'Unknown', receiptId: 'rcpt-prefix' }, { objects: r2m5Graph.objects }), false);
+  assert.equal(await guards.DeploymentReconciliationIsValid({ deployment: { type: 'StrategyDeployment', id: 'dep-a' }, targetState: 'Unknown' }, { objects: r2m5Graph.objects }), true);
+  await runHandler('ResolveDeploymentReconciliation', { deployment: { type: 'StrategyDeployment', id: 'dep-a' }, targetState: 'Unknown' }, r2m5Graph);
+  assert.equal(r2m5Graph.find({ type: 'StrategyDeployment', id: 'dep-a' }).properties.lastReceiptRef, undefined);
+
+  // R2-M6: DataPrepResolutionIsValid requires exact datasetRef equality (no v1:market:btc alias collision).
+  const r2m6Graph = makeGraph({
+    DataPreparationRequest: [{ id: 'prep-exact', properties: { requestId: 'prep-exact', datasetRef: 'btc', state: 'Validating' } }],
+    DatasetVersion: [
+      { id: 'dv-alias', properties: { versionId: 'dv-alias', datasetRef: 'v1:market:btc' } },
+      { id: 'dv-exact', properties: { versionId: 'dv-exact', datasetRef: 'btc' } },
+    ],
+    DataQualityReport: [
+      { id: 'dqr-alias', properties: { reportId: 'dqr-alias', datasetVersionRef: 'dv-alias', result: 'pass' } },
+      { id: 'dqr-exact', properties: { reportId: 'dqr-exact', datasetVersionRef: 'dv-exact', result: 'pass' } },
+    ],
+  });
+  assert.equal(await guards.DataPrepResolutionIsValid({ request: { type: 'DataPreparationRequest', id: 'prep-exact' }, targetState: 'Accepted', qualityReportId: 'dqr-alias' }, { objects: r2m6Graph.objects }), false);
+  assert.equal(await guards.DataPrepResolutionIsValid({ request: { type: 'DataPreparationRequest', id: 'prep-exact' }, targetState: 'Accepted', qualityReportId: 'dqr-exact' }, { objects: r2m6Graph.objects }), true);
+
+  // R2-M7: InspectDeploymentReadiness flags stale RiskApproval.portfolioRevision and unreconciled snapshot.
+  const r2m7Graph = makeGraph({
+    StrategyVersion: [{ id: 'sv-r2', properties: { codeDigest: SHA_1 } }],
+    PortfolioSnapshot: [{ id: 'snap-r2', properties: { portfolioRef: 'pf-r2', revision: 'rev-2', reconciled: 'yes' } }],
+    AllocationProposal: [{ id: 'alloc-r2', properties: { versionRef: 'sv-r2', portfolioRef: 'pf-r2', portfolioSnapshotRef: 'snap-r2', amount: 100, state: 'Approved' } }],
+    RiskAssessment: [{ id: 'ra-r2', properties: { result: 'pass', dataAsOf: AT, validUntil: FUTURE, portfolioSnapshotRef: 'snap-r2', strategyVersionRef: 'sv-r2', allocationProposalRef: 'alloc-r2' } }],
+    RiskApproval: [{ id: 'ap-stale', properties: { assessmentRef: 'ra-r2', approver: 'risk-reviewer', portfolioRevision: 'rev-1', deploymentDigest: SHA_2, amount: 100, validUntil: FUTURE } }],
+    StrategyDeployment: [{ id: 'dep-r2', properties: { deploymentId: 'dep-r2', state: 'Authorized', strategyVersionRef: 'sv-r2', allocationProposalRef: 'alloc-r2', riskAssessmentRef: 'ra-r2', approvalRef: 'ap-stale', configDigest: SHA_2 } }],
+  });
+  const readiness = await queries.InspectDeploymentReadiness({ deployment: { type: 'StrategyDeployment', id: 'dep-r2' } }, { objects: r2m7Graph.objects });
+  assert.equal(readiness.approvalValid, false);
+  // Updating portfolioRevision to match snapshot revision makes approvalValid true!
+  r2m7Graph.find({ type: 'RiskApproval', id: 'ap-stale' }).properties.portfolioRevision = 'rev-2';
+  const readinessOk = await queries.InspectDeploymentReadiness({ deployment: { type: 'StrategyDeployment', id: 'dep-r2' } }, { objects: r2m7Graph.objects });
+  assert.equal(readinessOk.approvalValid, true);
+  // Marking snapshot unreconciled flips approvalValid back to false!
+  r2m7Graph.find({ type: 'PortfolioSnapshot', id: 'snap-r2' }).properties.reconciled = 'no';
+  const readinessUnrec = await queries.InspectDeploymentReadiness({ deployment: { type: 'StrategyDeployment', id: 'dep-r2' } }, { objects: r2m7Graph.objects });
+  assert.equal(readinessUnrec.approvalValid, false);
+
+  // R2-M9 + R2-M16 + R2-M17: Budget currency mismatch, externalLeaseId receipt mismatch, and in-edit over-limit check.
+  const r2BudgetGraph = makeGraph({
+    Budget: [{ id: 'b-r2', properties: { budgetId: 'b-r2', currency: 'USD', limit: 100, committed: 80, spent: 10 } }],
+    ComputeLease: [
+      { id: 'lease-over', properties: { leaseId: 'lease-over', budgetRef: 'b-r2', state: 'Authorized' } },
+      { id: 'lease-alloc', properties: { leaseId: 'lease-alloc', budgetRef: 'b-r2', state: 'Allocating', reservedAmount: 20 } },
+      { id: 'lease-cur', properties: { leaseId: 'lease-cur', budgetRef: 'b-r2', state: 'Released', reservedAmount: 20 } },
+    ],
+    ExecutionReceipt: [
+      { id: 'rcpt-ep-1', properties: { operationId: 'colab:AllocateCompute', externalId: 'gpu-t4-real', status: 'succeeded', payloadDigest: SHA_1, verifiedSource: 'colab:colab-cli/0.8.0' } },
+    ],
+  }, [
+    { type: 'ComputeLeaseBudget', nav: 'budget', from: { type: 'ComputeLease', id: 'lease-over' }, to: { type: 'Budget', id: 'b-r2' } },
+    { type: 'ComputeLeaseBudget', nav: 'budget', from: { type: 'ComputeLease', id: 'lease-alloc' }, to: { type: 'Budget', id: 'b-r2' } },
+    { type: 'ComputeLeaseBudget', nav: 'budget', from: { type: 'ComputeLease', id: 'lease-cur' }, to: { type: 'Budget', id: 'b-r2' } },
+  ]);
+  // R2-M17: Over-limit reservation rejected inside ReserveComputeBudget handler (spent 10 + committed 80 + est 25 = 115 > 100).
+  await assert.rejects(
+    () => runHandler('ReserveComputeBudget', { lease: { type: 'ComputeLease', id: 'lease-over' }, estimatedAmount: 25 }, r2BudgetGraph),
+    /exceeds the Budget limit/i,
+  );
+  // R2-M16: RecordComputeAllocated rejects externalLeaseId != receipt.externalId.
+  await assert.rejects(
+    () => runHandler('RecordComputeAllocated', { lease: { type: 'ComputeLease', id: 'lease-alloc' }, receipt: { type: 'ExecutionReceipt', id: 'rcpt-ep-1' }, externalLeaseId: 'gpu-t4-spoofed' }, r2BudgetGraph),
+    /does not match verified receipt externalId/i,
+  );
+  // R2-M9: ReconcileComputeLease rejects mismatched currency ('EUR' vs 'USD') without creating UsageRecord or mutating Budget.
+  await assert.rejects(
+    () => runHandler('ReconcileComputeLease', { lease: { type: 'ComputeLease', id: 'lease-cur' }, usageId: 'u-eur', meteredQuantity: 1, unit: 'compute_unit', actualCost: 15, currency: 'EUR' }, r2BudgetGraph),
+    /currency "EUR" does not match Budget currency "USD"/i,
+  );
+  assert.equal(r2BudgetGraph.find({ type: 'UsageRecord', id: 'u-eur' }), undefined);
+  assert.equal(r2BudgetGraph.find({ type: 'Budget', id: 'b-r2' }).properties.spent, 10);
+
+  // Minor #4: RecordComputeJob rejects unresolved explicit experimentRef.
+  const r2JobGraph = makeGraph({
+    ResearchEnvironmentInstance: [{ id: 'env-r2', properties: { environmentInstanceId: 'env-r2' } }],
+    Budget: [{ id: 'b-r2', properties: { budgetId: 'b-r2' } }],
+    ExecutionReceipt: [{ id: 'rcpt-j1', properties: { operationId: 'colab:SubmitComputeJob', externalId: 'ep:j1', status: 'accepted', payloadDigest: SHA_1, verifiedSource: 'colab:colab-cli/0.8.0' } }],
+  });
+  await assert.rejects(
+    () => runHandler('RecordComputeJob', {
+      jobId: 'job-bad-exp', title: 'Bad Exp Job', kind: 'training',
+      envInstance: { type: 'ResearchEnvironmentInstance', id: 'env-r2' },
+      capabilityRef: 'colab:SubmitComputeJob', budget: { type: 'Budget', id: 'b-r2' },
+      inputDigest: SHA_1, externalJobId: 'ep:j1', status: 'accepted',
+      receipt: { type: 'ExecutionReceipt', id: 'rcpt-j1' },
+      experimentRef: 'exp-does-not-exist',
+    }, r2JobGraph),
+    /experimentRef "exp-does-not-exist" does not reference an existing Experiment/i,
+  );
+
+  // R2-M10 & Minor #5: OpenAutomatedOperationalReview uses explicit transitionId & collision-safe hash for long IDs.
+  const longPrefix = 'dep-' + 'x'.repeat(175);
+  const longIdA = `${longPrefix}-alpha`;
+  const longIdB = `${longPrefix}-beta`;
+  const r2RevGraph = makeGraph({
+    StrategyDeployment: [
+      { id: longIdA, properties: { deploymentId: longIdA, state: 'Suspended', lastReceiptRef: 'rcpt-s1' } },
+      { id: longIdB, properties: { deploymentId: longIdB, state: 'Suspended', lastReceiptRef: 'rcpt-s1' } },
+    ],
+  });
+  await runHandler('OpenAutomatedOperationalReview', { deployment: { type: 'StrategyDeployment', id: longIdA }, trigger: 'Suspended', transitionId: 'rcpt-s1' }, r2RevGraph);
+  await runHandler('OpenAutomatedOperationalReview', { deployment: { type: 'StrategyDeployment', id: longIdB }, trigger: 'Suspended', transitionId: 'rcpt-s1' }, r2RevGraph);
+  await runHandler('OpenAutomatedOperationalReview', { deployment: { type: 'StrategyDeployment', id: longIdA }, trigger: 'Suspended', transitionId: 'rcpt-s2' }, r2RevGraph);
+  // Retrying earlier transitionId 'rcpt-s1' after 'rcpt-s2' deduplicates cleanly to the first review!
+  await runHandler('OpenAutomatedOperationalReview', { deployment: { type: 'StrategyDeployment', id: longIdA }, trigger: 'Suspended', transitionId: 'rcpt-s1' }, r2RevGraph);
+  const createdReviews = r2RevGraph.byType.get('OperationalReview') ?? [];
+  assert.equal(createdReviews.length, 3, 'two distinct long deployment IDs + second suspension create 3 distinct reviews, retry deduplicates');
+  for (const r of createdReviews) {
+    assert.ok(r.ref.id.length <= 200, `reviewId ${r.ref.id} must stay <= 200 chars`);
+  }
+
+  // R2-M18 (Bell-LaPadula taint safety): PlanAddressesActiveDirectives & PlanApproverIsIndependent MUST query ONLY
+  // unmarked active LearningDirectives (`where: { status: 'active', markings: [] }`) so cleared principals (`operator`)
+  // never taint unmarked Study/ResearchPlanVersion writes with SEALED_HOLDOUT, while STILL blocking when a new unmarked
+  // active directive was added after submission!
+  const seenQueries = [];
+  const r2PlanGraph = makeGraph({
+    Study: [{ id: 'st-r2', properties: { studyId: 'st-r2', state: 'AwaitingPlanApproval', owner: 'research-agent' } }],
+    ResearchPlanVersion: [{
+      id: 'plan-r2',
+      properties: {
+        planVersionId: 'plan-r2', studyRef: 'st-r2', proposedBy: 'research-agent', approvalState: 'proposed',
+        addressedDirectiveRefs: ['dir-public'], directiveComplianceRationale: 'Addressed public directive',
+      },
+    }],
+    LearningDirective: [
+      { id: 'dir-public', properties: { directiveId: 'dir-public', status: 'active', markings: [] } },
+      { id: 'dir-sealed', properties: { directiveId: 'dir-sealed', status: 'active', markings: ['SEALED_HOLDOUT'] } },
+    ],
+  });
+  const trackedObjects = {
+    ...r2PlanGraph.objects,
+    async query(q) {
+      if (q.type === 'LearningDirective') seenQueries.push({ where: q.where, filter: q.filter });
+      return r2PlanGraph.objects.query(q);
+    },
+  };
+  assert.equal(
+    await guards.PlanAddressesActiveDirectives({ addressedDirectiveRefs: ['dir-public'], directiveComplianceRationale: 'ok' }, { objects: trackedObjects }),
+    true,
+  );
+  assert.equal(
+    await guards.PlanApproverIsIndependent({ study: { type: 'Study', id: 'st-r2' }, plan: { type: 'ResearchPlanVersion', id: 'plan-r2' }, approver: 'operator' }, { objects: trackedObjects, principal: { actorOwner: 'actor-op' } }),
+    true,
+    'approver can approve plan without reading SEALED_HOLDOUT directives (Bell-LaPadula taint safety)',
+  );
+  assert.equal(seenQueries.length, 2);
+  for (const q of seenQueries) {
+    assert.deepEqual(q.where, { status: 'active' });
+    assert.equal(q.filter?.op, 'all');
+  }
+  // Adding a NEW unmarked active directive after submission blocks ApproveResearchPlan!
+  r2PlanGraph.byType.get('LearningDirective').push({ id: 'dir-public-new', ref: { type: 'LearningDirective', id: 'dir-public-new' }, revision: 1, properties: { directiveId: 'dir-public-new', status: 'active', markings: [] } });
+  assert.equal(
+    await guards.PlanApproverIsIndependent({ study: { type: 'Study', id: 'st-r2' }, plan: { type: 'ResearchPlanVersion', id: 'plan-r2' }, approver: 'operator' }, { objects: trackedObjects, principal: { actorOwner: 'actor-op' } }),
+    false,
+    'newly-added unmarked active LearningDirective blocks ApproveResearchPlan until addressed',
+  );
+});
+
+// ============================================================================
+// Round-2 Colab Launcher & Cancel Hardening (R2-M11..R2-M15) with real Python 3
+// ============================================================================
+test('Round-2 Colab hardening (R2-M11..R2-M15): active pointer isolation, spawn-failure cleanup, reuse digest check, jobId status isolation, real CancelComputeJob process kill & settlement', async () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'monday-py-r2-'));
+  const remoteCwd = join(workDir, 'remote-content');
+  mkdirSync(remoteCwd, { recursive: true });
+  try {
+    let kernelStatus = 'IDLE';
+    const pyExec = async (_p, args) => {
+      const cmd = args.filter(a => !a.startsWith('--config=') && a !== '--auth=adc').join(' ');
+      if (cmd === 'version') return { exitCode: 0, stdout: 'Version: 0.8.0\n', stderr: '' };
+      if (cmd === 'sessions') return { exitCode: 0, stdout: '[lease-r2] gpu-t4-r2 | Hardware: T4 | Shape: Standard | Variant: GPU\n', stderr: '' };
+      if (cmd.startsWith('exec ')) {
+        const filePath = args[args.indexOf('-f') + 1];
+        try {
+          const out = execFileSync('python3', [filePath], { cwd: remoteCwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+          return { exitCode: 0, stdout: out, stderr: '' };
+        } catch (err) {
+          if (typeof err.status !== 'number') throw err;
+          return { exitCode: 0, stdout: String(err.stdout ?? ''), stderr: String(err.stderr ?? '') };
+        }
+      }
+      if (cmd.startsWith('download ')) {
+        const remoteRel = args[args.length - 2];
+        const localDst = args[args.length - 1];
+        const remoteFile = join(remoteCwd, remoteRel);
+        if (!existsSync(remoteFile)) return { exitCode: 1, stdout: '', stderr: 'not found' };
+        writeFileSync(localDst, readFileSync(remoteFile));
+        return { exitCode: 0, stdout: `[colab] Downloaded '${remoteRel}'\n`, stderr: '' };
+      }
+      if (cmd === 'status -s lease-r2') {
+        return { exitCode: 0, stdout: `[lease-r2] gpu-t4-r2 | Hardware: T4 | Shape: Standard | Variant: GPU | Status: ${kernelStatus}\n`, stderr: '' };
+      }
+      if (cmd === 'log -s lease-r2') return { exitCode: 0, stdout: '', stderr: '' };
+      if (cmd === 'restart-kernel -s lease-r2') {
+        kernelStatus = 'IDLE';
+        return { exitCode: 0, stdout: '[colab] Kernel restarted.\n', stderr: '' };
+      }
+      return { exitCode: 1, stdout: '', stderr: `Unexpected: ${cmd}` };
+    };
+    const adapter = createColabComputeAdapter({ exec: pyExec, now: () => AT });
+
+    // R2-M11: jobId === 'active' writes monday-jobs/active.json AND survives when a later job writes monday-jobs-state/active.json!
+    const quickScript = join(workDir, 'quick.py');
+    const quickBody = 'print("ok")\n';
+    const quickDigest = sha256Hex(quickBody);
+    writeFileSync(quickScript, quickBody);
+    await adapter.SubmitComputeJob({ session: 'lease-r2', jobId: 'active', scriptPath: quickScript, scriptDigest: quickDigest, inputDigest: SHA_1 });
+    for (let i = 0; i < 40; i += 1) {
+      const f = join(remoteCwd, 'monday-jobs', 'active.json');
+      if (existsSync(f) && JSON.parse(readFileSync(f, 'utf8')).status === 'succeeded') break;
+      await delay(50);
+    }
+    await adapter.SubmitComputeJob({ session: 'lease-r2', jobId: 'job-after-active', scriptPath: quickScript, scriptDigest: quickDigest, inputDigest: SHA_1 });
+    for (let i = 0; i < 40; i += 1) {
+      const f = join(remoteCwd, 'monday-jobs', 'job-after-active.json');
+      if (existsSync(f) && JSON.parse(readFileSync(f, 'utf8')).status === 'succeeded') break;
+      await delay(50);
+    }
+    assert.equal(JSON.parse(readFileSync(join(remoteCwd, 'monday-jobs', 'active.json'), 'utf8')).jobId, 'active');
+    assert.equal(JSON.parse(readFileSync(join(remoteCwd, 'monday-jobs-state', 'active.json'), 'utf8')).jobId, 'job-after-active');
+
+    // R2-M13: Retrying SubmitComputeJob with same jobId but DIFFERENT inputDigest or scriptDigest MUST fail instead of reusing!
+    await assert.rejects(
+      () => adapter.SubmitComputeJob({ session: 'lease-r2', jobId: 'active', scriptPath: quickScript, scriptDigest: quickDigest, inputDigest: SHA_2 }),
+      /Job active already exists.*different scriptDigest\/inputDigest/i,
+    );
+
+    // R2-M14: ReadComputeJobStatus with explicit jobId returns 'unknown' when session only reports another job!
+    const otherStatus = await adapter.ReadComputeJobStatus({ session: 'lease-r2', jobId: 'job-never-submitted' });
+    assert.equal(otherStatus.status, 'unknown');
+
+    // R2-M12: Simulated subprocess.Popen failure persists status: 'failed' and clears active slot instead of leaving 'accepted'!
+    const spawnFailExec = async (_p, args) => {
+      const cmd = args.filter(a => !a.startsWith('--config=') && a !== '--auth=adc').join(' ');
+      if (cmd.startsWith('exec ')) {
+        const filePath = args[args.indexOf('-f') + 1];
+        const injected = readFileSync(filePath, 'utf8').replace(
+          'subprocess.Popen(',
+          '(_ for _ in ()).throw(OSError("simulated spawn failure")) if True else subprocess.Popen(',
+        );
+        writeFileSync(filePath, injected);
+      }
+      return pyExec(_p, args);
+    };
+    const failAdapter = createColabComputeAdapter({ exec: spawnFailExec, now: () => AT });
+    await assert.rejects(
+      () => failAdapter.SubmitComputeJob({ session: 'lease-r2', jobId: 'job-spawn-fail', scriptPath: quickScript, scriptDigest: quickDigest, inputDigest: SHA_1 }),
+      /Python exception|launcher JSON/i,
+    );
+    const failedRec = JSON.parse(readFileSync(join(remoteCwd, 'monday-jobs', 'job-spawn-fail.json'), 'utf8'));
+    assert.equal(failedRec.status, 'failed');
+    const activeAfterFail = JSON.parse(readFileSync(join(remoteCwd, 'monday-jobs-state', 'active.json'), 'utf8'));
+    assert.equal(activeAfterFail.status, 'failed');
+
+    // R2-M15: Real long-sleeping detached runner killed by CancelComputeJob; BOTH per-job and active records settle to 'canceled'!
+    const sleepScript = join(workDir, 'sleep-long.py');
+    const sleepBody = 'import time\ntime.sleep(30)\n';
+    const sleepDigest = sha256Hex(sleepBody);
+    writeFileSync(sleepScript, sleepBody);
+    kernelStatus = 'BUSY (exec(/tmp/sleep-long.py))';
+    const sleepSubmit = await adapter.SubmitComputeJob({
+      session: 'lease-r2', jobId: 'job-cancel-live', scriptPath: sleepScript, scriptDigest: sleepDigest, inputDigest: SHA_3,
+    });
+    assert.equal(sleepSubmit.status, 'accepted');
+    let runnerPid;
+    for (let i = 0; i < 40; i += 1) {
+      const f = join(remoteCwd, 'monday-jobs', 'job-cancel-live.json');
+      if (existsSync(f)) {
+        const st = JSON.parse(readFileSync(f, 'utf8'));
+        if (st.pid) {
+          runnerPid = st.pid;
+          break;
+        }
+      }
+      await delay(50);
+    }
+    assert.ok(Number.isInteger(runnerPid) && runnerPid > 0, 'detached runner recorded live PID');
+
+    const liveCancelRes = await adapter.CancelComputeJob({ session: 'lease-r2', jobId: 'job-cancel-live' });
+    assert.equal(liveCancelRes.receipt.status, 'canceled');
+    const settledJob = JSON.parse(readFileSync(join(remoteCwd, 'monday-jobs', 'job-cancel-live.json'), 'utf8'));
+    const settledActive = JSON.parse(readFileSync(join(remoteCwd, 'monday-jobs-state', 'active.json'), 'utf8'));
+    assert.equal(settledJob.status, 'canceled');
+    assert.equal(settledActive.status, 'canceled');
+    const postCancelRead = await adapter.ReadComputeJobStatus({ session: 'lease-r2', jobId: 'job-cancel-live' });
+    assert.equal(postCancelRead.status, 'canceled');
+    let stillAlive = false;
+    try { process.kill(runnerPid, 0); stillAlive = true; } catch { stillAlive = false; }
+    assert.equal(stillAlive, false, 'detached runner process was actually terminated by CancelComputeJob');
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }

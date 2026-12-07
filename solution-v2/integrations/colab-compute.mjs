@@ -35,6 +35,9 @@ const ENVSPEC_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/;
 const RELPATH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,180}$/;
 const LOCALFILE_RE = /^\/[A-Za-z0-9._/-]{1,240}$/;
 const REMOTE_JOBS_DIR = 'monday-jobs';
+const REMOTE_STATE_DIR = 'monday-jobs-state';
+const REMOTE_ACTIVE_PATH = `${REMOTE_STATE_DIR}/active.json`;
+const ZERO_DIGEST = '0'.repeat(64);
 const REUSABLE_JOB_STATUSES = new Set(['accepted', 'running', 'succeeded', 'failed', 'canceled']);
 const TERMINAL_JOB_STATUSES = new Set(['succeeded', 'failed', 'canceled']);
 const ACTIVE_JOB_STATUSES = new Set(['accepted', 'running']);
@@ -174,6 +177,7 @@ function buildSetupWrapper(scriptBytes, nonce) {
 function buildJobLauncherWrapper(scriptBytes, { session, jobId, scriptDigest, inputDigest, nonce }) {
   const b64 = scriptBytes.toString('base64');
   const jobsDir = REMOTE_JOBS_DIR;
+  const stateDir = REMOTE_STATE_DIR;
   return [
     'import base64, datetime, json, os, subprocess, sys',
     `_NONCE = ${JSON.stringify(nonce)}`,
@@ -182,11 +186,18 @@ function buildJobLauncherWrapper(scriptBytes, { session, jobId, scriptDigest, in
     `_SCRIPT_DIGEST = ${JSON.stringify(scriptDigest)}`,
     `_INPUT_DIGEST = ${JSON.stringify(inputDigest)}`,
     `_JOBS_DIR = ${JSON.stringify(jobsDir)}`,
+    `_STATE_DIR = ${JSON.stringify(stateDir)}`,
     `_SCRIPT_B64 = ${JSON.stringify(b64)}`,
     'os.makedirs(_JOBS_DIR, exist_ok=True)',
+    'os.makedirs(_STATE_DIR, exist_ok=True)',
     '_state_path = os.path.join(_JOBS_DIR, f"{_JOB_ID}.json")',
-    '_active_path = os.path.join(_JOBS_DIR, "active.json")',
+    '_active_path = os.path.join(_STATE_DIR, "active.json")',
     '_now = lambda: datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")',
+    'def _atomic_write(path, data):',
+    '    tmp = path + ".tmp"',
+    '    with open(tmp, "w", encoding="utf-8") as _f:',
+    '        json.dump(data, _f)',
+    '    os.replace(tmp, path)',
     'if os.path.exists(_state_path):',
     '    with open(_state_path, "r", encoding="utf-8") as _f:',
     '        _existing = json.load(_f)',
@@ -207,6 +218,10 @@ function buildJobLauncherWrapper(scriptBytes, { session, jobId, scriptDigest, in
     '        "    tmp = path + \'.tmp\'\\n"',
     '        "    with open(tmp, \'w\', encoding=\'utf-8\') as f: json.dump(data, f)\\n"',
     '        "    os.replace(tmp, path)\\n"',
+    '        "def read_json(path):\\n"',
+    '        "    try:\\n"',
+    '        "        with open(path, \'r\', encoding=\'utf-8\') as f: return json.load(f)\\n"',
+    '        "    except Exception: return None\\n"',
     '        "started = now()\\n"',
     '        "rec = {\'jobId\': job_id, \'externalId\': ext_id, \'status\': \'running\', \'pid\': os.getpid(), \'scriptDigest\': sdig, \'inputDigest\': idig, \'startedAt\': started}\\n"',
     '        "write_json(state_path, rec)\\n"',
@@ -217,8 +232,12 @@ function buildJobLauncherWrapper(scriptBytes, { session, jobId, scriptDigest, in
     '        "rec[\'status\'] = final_status\\n"',
     '        "rec[\'exitCode\'] = proc.returncode\\n"',
     '        "rec[\'finishedAt\'] = now()\\n"',
-    '        "write_json(state_path, rec)\\n"',
-    '        "write_json(active_path, rec)\\n"',
+    '        "cur = read_json(state_path)\\n"',
+    '        "if not (isinstance(cur, dict) and cur.get(\'status\') == \'canceled\'):\\n"',
+    '        "    write_json(state_path, rec)\\n"',
+    '        "    act = read_json(active_path)\\n"',
+    '        "    if isinstance(act, dict) and act.get(\'jobId\') == job_id:\\n"',
+    '        "        write_json(active_path, rec)\\n"',
     '    )',
     '    with open(_runner_path, "w", encoding="utf-8") as _rf:',
     '        _rf.write(_runner_code)',
@@ -226,21 +245,87 @@ function buildJobLauncherWrapper(scriptBytes, { session, jobId, scriptDigest, in
     '    _ext_id = f"{_SESSION}:{_JOB_ID}"',
     '    _started = _now()',
     '    _init = {"jobId": _JOB_ID, "externalId": _ext_id, "status": "accepted", "scriptDigest": _SCRIPT_DIGEST, "inputDigest": _INPUT_DIGEST, "startedAt": _started}',
-    '    with open(_state_path + ".tmp", "w", encoding="utf-8") as _f:',
-    '        json.dump(_init, _f)',
-    '    os.replace(_state_path + ".tmp", _state_path)',
-    '    with open(_active_path + ".tmp", "w", encoding="utf-8") as _f:',
-    '        json.dump(_init, _f)',
-    '    os.replace(_active_path + ".tmp", _active_path)',
-    '    _proc = subprocess.Popen(',
-    '        [sys.executable, _runner_path, _state_path, _active_path, _script_path, _log_path, _JOB_ID, _ext_id, _SCRIPT_DIGEST, _INPUT_DIGEST],',
-    '        start_new_session=True,',
-    '        stdin=subprocess.DEVNULL,',
-    '        stdout=subprocess.DEVNULL,',
-    '        stderr=subprocess.DEVNULL,',
-    '    )',
+    '    _atomic_write(_state_path, _init)',
+    '    _atomic_write(_active_path, _init)',
+    '    try:',
+    '        _proc = subprocess.Popen(',
+    '            [sys.executable, _runner_path, _state_path, _active_path, _script_path, _log_path, _JOB_ID, _ext_id, _SCRIPT_DIGEST, _INPUT_DIGEST],',
+    '            start_new_session=True,',
+    '            stdin=subprocess.DEVNULL,',
+    '            stdout=subprocess.DEVNULL,',
+    '            stderr=subprocess.DEVNULL,',
+    '        )',
+    '    except BaseException as _err:',
+    '        _failed = {**_init, "status": "failed", "finishedAt": _now(), "error": f"{type(_err).__name__}: {_err}"}',
+    '        _atomic_write(_state_path, _failed)',
+    '        try:',
+    '            with open(_active_path, "r", encoding="utf-8") as _af:',
+    '                _act = json.load(_af)',
+    '            if isinstance(_act, dict) and _act.get("jobId") == _JOB_ID:',
+    '                _atomic_write(_active_path, _failed)',
+    '        except Exception:',
+    '            pass',
+    '        raise',
     '    _init["pid"] = _proc.pid',
+    '    _atomic_write(_state_path, _init)',
+    '    _atomic_write(_active_path, _init)',
     '    print(f"MONDAY_JOB_LAUNCHER:{_NONCE}:" + json.dumps(_init), flush=True)',
+    '',
+  ].join('\n');
+}
+
+function buildJobCancelWrapper({ jobId, nonce }) {
+  return [
+    'import datetime, errno, json, os, signal, time',
+    `_NONCE = ${JSON.stringify(nonce)}`,
+    `_JOB_ID = ${JSON.stringify(jobId)}`,
+    `_STATE_PATH = os.path.join(${JSON.stringify(REMOTE_JOBS_DIR)}, f"{_JOB_ID}.json")`,
+    `_ACTIVE_PATH = ${JSON.stringify(REMOTE_ACTIVE_PATH)}`,
+    '_now = lambda: datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")',
+    'def _read(path):',
+    '    try:',
+    '        with open(path, "r", encoding="utf-8") as f: return json.load(f)',
+    '    except Exception: return None',
+    'def _write(path, data):',
+    '    os.makedirs(os.path.dirname(path), exist_ok=True)',
+    '    tmp = path + ".tmp"',
+    '    with open(tmp, "w", encoding="utf-8") as f: json.dump(data, f)',
+    '    os.replace(tmp, path)',
+    'def _alive(pid):',
+    '    try:',
+    '        os.kill(pid, 0)',
+    '        return True',
+    '    except OSError as e:',
+    '        return e.errno != errno.ESRCH',
+    '_rec = _read(_STATE_PATH)',
+    '_act = _read(_ACTIVE_PATH)',
+    'if isinstance(_rec, dict) and _rec.get("status") in ("succeeded", "failed", "canceled"):',
+    '    print(f"MONDAY_JOB_CANCEL:{_NONCE}:" + json.dumps({"ok": True, "status": _rec["status"], "alreadyTerminal": True}), flush=True)',
+    'else:',
+    '    _pid = (_rec or {}).get("pid") or ((_act or {}).get("pid") if isinstance(_act, dict) and _act.get("jobId") == _JOB_ID else None)',
+    '    if isinstance(_pid, int) and _pid > 0 and _alive(_pid):',
+    '        for _sig in (signal.SIGTERM, signal.SIGKILL):',
+    '            try: os.killpg(_pid, _sig)',
+    '            except Exception:',
+    '                try: os.kill(_pid, _sig)',
+    '                except Exception: pass',
+    '            for _ in range(15):',
+    '                if not _alive(_pid): break',
+    '                time.sleep(0.05)',
+    '            if not _alive(_pid): break',
+    '        if _alive(_pid):',
+    '            print(f"MONDAY_JOB_CANCEL:{_NONCE}:" + json.dumps({"ok": False, "error": f"runner pid {_pid} still alive"}), flush=True)',
+    '            raise SystemExit(0)',
+    '    _latest = _read(_STATE_PATH) or (_rec if isinstance(_rec, dict) else {"jobId": _JOB_ID})',
+    '    if _latest.get("status") in ("succeeded", "failed"):',
+    '        print(f"MONDAY_JOB_CANCEL:{_NONCE}:" + json.dumps({"ok": True, "status": _latest["status"], "alreadyTerminal": True}), flush=True)',
+    '    else:',
+    '        _canceled = {**_latest, "jobId": _JOB_ID, "status": "canceled", "finishedAt": _now()}',
+    '        _write(_STATE_PATH, _canceled)',
+    '        _act_now = _read(_ACTIVE_PATH)',
+    '        if isinstance(_act_now, dict) and _act_now.get("jobId") == _JOB_ID:',
+    '            _write(_ACTIVE_PATH, _canceled)',
+    '        print(f"MONDAY_JOB_CANCEL:{_NONCE}:" + json.dumps({"ok": True, "status": "canceled"}), flush=True)',
     '',
   ].join('\n');
 }
@@ -680,10 +765,20 @@ export function createColabComputeAdapter({
 
       // Check authoritative existing job record (both active AND terminal jobs deduplicate without re-executing!).
       const remoteJobState = current.jobId === jobId
-        ? { jobId: current.jobId, status: current.status, externalId: `${session}:${jobId}` }
+        ? { jobId: current.jobId, status: current.status, externalId: `${session}:${jobId}`, fromSessionStatus: true }
         : await readRemoteJobState(session, `${REMOTE_JOBS_DIR}/${jobId}.json`, commands);
 
+      const assertReuseDigestsMatch = (record, sourceLabel) => {
+        if (record.fromSessionStatus) return;
+        if (record.scriptDigest !== scriptDigest || record.inputDigest !== inputDigest) {
+          throw new Error(
+            `Job ${jobId} already exists (${sourceLabel}, status ${record.status}) with different scriptDigest/inputDigest; refusing to reuse under mismatched digests`,
+          );
+        }
+      };
+
       if (remoteJobState && remoteJobState.jobId === jobId && REUSABLE_JOB_STATUSES.has(remoteJobState.status)) {
+        assertReuseDigestsMatch(remoteJobState, 'remote job state');
         const externalId = typeof remoteJobState.externalId === 'string' && remoteJobState.externalId.trim()
           ? remoteJobState.externalId.trim()
           : `${session}:${jobId}`;
@@ -697,7 +792,7 @@ export function createColabComputeAdapter({
       // Guard against clobbering a different active job running on the same session.
       const activeJobState = current.jobId
         ? { jobId: current.jobId, status: current.status }
-        : await readRemoteJobState(session, `${REMOTE_JOBS_DIR}/active.json`, commands);
+        : await readRemoteJobState(session, REMOTE_ACTIVE_PATH, commands);
       if (activeJobState?.jobId && activeJobState.jobId !== jobId && ACTIVE_JOB_STATUSES.has(activeJobState.status)) {
         throw new Error(`Cannot submit job ${jobId} on ${session}: another job (${activeJobState.jobId}) is currently ${activeJobState.status}`);
       }
@@ -719,6 +814,7 @@ export function createColabComputeAdapter({
           if (!launcher || launcher.invalid || launcher.jobId !== jobId || !REUSABLE_JOB_STATUSES.has(launcher.status)) {
             throw new Error(`SubmitComputeJob did not receive an authoritative launcher status for ${jobId}`);
           }
+          if (launcher.idempotentReuse) assertReuseDigestsMatch(launcher, 'launcher state');
           const externalId = typeof launcher.externalId === 'string' && launcher.externalId.trim()
             ? launcher.externalId.trim()
             : `${session}:${jobId}`;
@@ -734,6 +830,7 @@ export function createColabComputeAdapter({
 
         const launcher = parseMarkerJson(submitted.stdout, 'MONDAY_JOB_LAUNCHER');
         if (launcher && !launcher.invalid && launcher.jobId === jobId && REUSABLE_JOB_STATUSES.has(launcher.status)) {
+          if (launcher.idempotentReuse) assertReuseDigestsMatch(launcher, 'launcher state');
           const externalId = typeof launcher.externalId === 'string' && launcher.externalId.trim()
             ? launcher.externalId.trim()
             : `${session}:${jobId}`;
@@ -783,15 +880,26 @@ export function createColabComputeAdapter({
 
       const remoteState = jobId
         ? await readRemoteJobState(session, `${REMOTE_JOBS_DIR}/${jobId}.json`, commands)
-        : (!parsed.jobId ? await readRemoteJobState(session, `${REMOTE_JOBS_DIR}/active.json`, commands) : undefined);
+        : (!parsed.jobId ? await readRemoteJobState(session, REMOTE_ACTIVE_PATH, commands) : undefined);
 
-      if (remoteState && typeof remoteState.status === 'string') {
+      if (remoteState && typeof remoteState.status === 'string' && (!jobId || remoteState.jobId === jobId)) {
         const observedTime = remoteState.finishedAt ?? remoteState.startedAt ?? parsed.lastExecutionAt;
         return {
           status: remoteState.status.toLowerCase(),
           ...(remoteState.jobId ? { jobId: remoteState.jobId } : {}),
           ...(observedTime ? { lastExecutionAt: observedTime } : {}),
         };
+      }
+
+      if (jobId) {
+        if (parsed.jobId === jobId) {
+          return {
+            status: parsed.status ?? 'unknown',
+            jobId: parsed.jobId,
+            ...(parsed.lastExecutionAt ? { lastExecutionAt: parsed.lastExecutionAt } : {}),
+          };
+        }
+        return { status: 'unknown' };
       }
 
       return {
@@ -855,7 +963,7 @@ export function createColabComputeAdapter({
         : await readRemoteJobState(session, `${REMOTE_JOBS_DIR}/${jobId}.json`, commands);
       const remoteActiveState = beforeParsed.jobId
         ? undefined
-        : await readRemoteJobState(session, `${REMOTE_JOBS_DIR}/active.json`, commands);
+        : await readRemoteJobState(session, REMOTE_ACTIVE_PATH, commands);
 
       const matchedTerminal = (remoteJobState?.jobId === jobId && TERMINAL_JOB_STATUSES.has(remoteJobState.status))
         || (beforeParsed.jobId === jobId && TERMINAL_JOB_STATUSES.has(beforeParsed.status))
@@ -897,9 +1005,32 @@ export function createColabComputeAdapter({
       if (afterStatus !== 'idle') {
         throw new Error(`CancelComputeJob readback expected idle runtime, got ${afterStatus ?? 'unknown'}`);
       }
+
+      // When the job is managed by our remote launcher protocol, confirm the detached runner process
+      // has terminated and settle both per-job and active records to terminal `canceled` before issuing receipt.
+      let settledStatus = 'canceled';
+      if (remoteJobState || remoteActiveState) {
+        const cancelNonce = randomBytes(16).toString('hex');
+        const cancelScript = buildJobCancelWrapper({ jobId, nonce: cancelNonce });
+        const settleRes = await withStagedTempFile('cancel-job.py', cancelScript, stagedCancel => call([
+          cfg, '--auth=adc', 'exec', '-s', session, '-f', stagedCancel,
+          '--env', `MONDAY_JOB_ID=${jobId}`,
+          '--env', `MONDAY_SCRIPT_DIGEST=${ZERO_DIGEST}`,
+          '--env', `MONDAY_INPUT_DIGEST=${ZERO_DIGEST}`,
+        ], commands));
+        if (settleRes.exitCode !== 0 || hasPythonExecutionError(settleRes.stderr, settleRes.stdout)) {
+          throw new Error(`CancelComputeJob failed to settle remote runner state for ${jobId}: ${settleRes.stderr || 'execution error'}`);
+        }
+        const settled = parseMarkerJson(settleRes.stdout, 'MONDAY_JOB_CANCEL', cancelNonce);
+        if (!settled || settled.invalid || settled.ok !== true || !TERMINAL_JOB_STATUSES.has(settled.status)) {
+          throw new Error(`CancelComputeJob could not confirm runner termination for ${jobId}${settled?.error ? `: ${settled.error}` : ''}`);
+        }
+        settledStatus = settled.status;
+      }
+
       const receipt = buildReceipt({
-        operation: 'CancelComputeJob', session, externalId: `${session}:${jobId}`, status: 'canceled', observedAt, commands, versionCheck,
-        details: { jobId, runtimeStatus: afterStatus },
+        operation: 'CancelComputeJob', session, externalId: `${session}:${jobId}`, status: settledStatus, observedAt, commands, versionCheck,
+        details: { jobId, runtimeStatus: afterStatus, settledStatus },
       });
       return { receipt };
     },
