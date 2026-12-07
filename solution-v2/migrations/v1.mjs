@@ -2,6 +2,7 @@
 // dry-run diff, idempotent apply, cryptographic parity verification, and backup/rollback rehearsal engine.
 // No history becomes approved, active or passed by being migrated, and nobody gains a marking by moving.
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
 import { document as v1Document } from '../../src/ontology.mjs';
@@ -82,6 +83,10 @@ const dayStart = day => `${day}T00:00:00.000Z`;
 const dayEnd = day => `${day}T23:59:59.999Z`;
 const pad2 = n => String(n).padStart(2, '0');
 const monthDayIso = (month, day, end = false) => `${month}-${pad2(day)}T${end ? '23:59:59.999Z' : '00:00:00.000Z'}`;
+const lastDayOfMonth = month => {
+  const [year, mon] = String(month).split('-').map(Number);
+  return new Date(Date.UTC(year, mon, 0)).getUTCDate();
+};
 
 async function queryAll(client, type) {
   const items = [];
@@ -246,6 +251,7 @@ export function planV1ToV2Migration(snapshot) {
   const exposureMonths = linksFrom('ExposureMonths');
   const studyExposures = linksTo('ExposureStudy');
   const claimStudy = linksFrom('ClaimStudy');
+  const monthClaims = linksTo('ClaimMonths');
   const claimScoring = linksFrom('ClaimScoring');
   const exposureScoresClaim = linksTo('ClaimScoring');
   const claimContradictions = linksFrom('ClaimContradictions');
@@ -482,7 +488,27 @@ export function planV1ToV2Migration(snapshot) {
       targets.push({ type: 'ValidationSplit', id: splitId });
     }
     if (targets.length === 0) {
-      throw new Error(`V1 MarketMonth ${id} has neither exposedDays nor reservedDays; cannot migrate losslessly`);
+      // Valid V1 MarketMonth left empty after ClaimUntouchedHoldout -> WithdrawHoldoutClaim or multi-month disputed claim.
+      const splitId = `v1:month-holdout:${id}`;
+      const linkedClaims = monthClaims.get(id) ?? [];
+      pushOp('ValidationSplit', splitId, {
+        splitId,
+        title: `${mm.title} empty month holdout record`,
+        datasetVersionRef: dsId,
+        role: 'holdout',
+        rangeFrom: monthDayIso(mm.month, 1, false),
+        rangeTo: monthDayIso(mm.month, lastDayOfMonth(mm.month), true),
+        rule: JSON.stringify({
+          v1Type: 'MarketMonth',
+          marketId: mm.marketId,
+          month: mm.month,
+          exposedDays: [],
+          reservedDays: [],
+          linkedClaims,
+        }),
+        frozen: true,
+      }, dsId ? [{ linkType: 'ValidationSplitReferences', targetType: 'DatasetVersion', targetId: dsId }] : []);
+      targets.push({ type: 'ValidationSplit', id: splitId });
     }
     accounting.MarketMonth.push({ v1Id: id, targets });
   }
@@ -744,14 +770,21 @@ export async function verifyV1ToV2Migration(v2Client, snapshot, plan = planV1ToV
   const issues = [];
   const validStudyStates = new Set(v2Document.objectTypes.find(t => t.apiName === 'StudyStateLog').machinery.states.map(s => s.name));
 
+  const plannedIdsByType = new Map(
+    V2_MIGRATION_TYPES.map(type => [type, new Set(plan.ops.filter(op => op.objectType === type).map(op => op.objectId))]),
+  );
   const actualByType = new Map();
-  const actualCounts = {};
+  const migratedCounts = {};
+  const totalV2ObjectCounts = {};
   for (const type of V2_MIGRATION_TYPES) {
     const items = await queryAll(v2Client, type);
     actualByType.set(type, new Map(items.map(item => [item.ref.id, item])));
-    actualCounts[type] = items.length;
-    if (items.length !== plan.v2Counts[type]) {
-      issues.push(`Count mismatch for ${type}: expected ${plan.v2Counts[type]}, found ${items.length}`);
+    totalV2ObjectCounts[type] = items.length;
+    const plannedIds = plannedIdsByType.get(type);
+    const migratedPresent = items.filter(item => plannedIds.has(item.ref.id)).length;
+    migratedCounts[type] = migratedPresent;
+    if (migratedPresent !== plan.v2Counts[type]) {
+      issues.push(`Migrated count mismatch for ${type}: expected ${plan.v2Counts[type]}, found ${migratedPresent}`);
     }
   }
 
@@ -784,6 +817,13 @@ export async function verifyV1ToV2Migration(v2Client, snapshot, plan = planV1ToV
         issues.push(`DatasetVersion SHA-256 hash mismatch on ${op.objectId}`);
       } else {
         datasetHashesVerified += 1;
+      }
+    }
+    if (op.objectType === 'BacktestReport') {
+      const expectedMarkings = [...(op.properties.markings ?? [])].sort();
+      const actualMarkings = [...(actual.properties.markings ?? [])].sort();
+      if (!isDeepStrictEqual(actualMarkings, expectedMarkings)) {
+        issues.push(`BacktestReport markings mismatch on ${op.objectId}: expected ${JSON.stringify(expectedMarkings)}, got ${JSON.stringify(actualMarkings)}`);
       }
     }
     if (op.objectType === 'Finding') {
@@ -819,7 +859,9 @@ export async function verifyV1ToV2Migration(v2Client, snapshot, plan = planV1ToV
   }
 
   // Verify Machinery StudyStateLog validity for every migrated Study.
-  const studyLogs = await queryAll(v2Client, 'StudyStateLog');
+  const plannedStudyIds = plannedIdsByType.get('Study');
+  const studyLogs = (await queryAll(v2Client, 'StudyStateLog'))
+    .filter(l => plannedStudyIds.has(l.properties.processId));
   let stateLogsVerified = 0;
   for (const studyOp of plan.ops.filter(op => op.objectType === 'Study')) {
     const logs = studyLogs
@@ -839,20 +881,40 @@ export async function verifyV1ToV2Migration(v2Client, snapshot, plan = planV1ToV
     }
   }
 
-  // Optional live marking-isolation verification: nobody gains a marking by moving!
+  // Optional live marking-isolation verification scoped to migrated Finding & BacktestReport IDs:
+  // nobody gains a marking by moving, and coexisting synced domain objects never cause false failures.
   let markingIsolationVerified = false;
   if (researchClient && evaluatorClient) {
+    const migratedFindingIds = plannedIdsByType.get('Finding');
     const unmarkedExpected = plan.ops.filter(op => op.objectType === 'Finding' && (op.properties.markings ?? []).length === 0).map(op => op.objectId).sort();
-    const researchFindings = (await queryAll(researchClient, 'Finding')).map(f => f.ref.id).sort();
-    const evaluatorFindings = (await queryAll(evaluatorClient, 'Finding')).map(f => f.ref.id).sort();
-    const allExpectedFindings = plan.ops.filter(op => op.objectType === 'Finding').map(op => op.objectId).sort();
-    if (!isDeepStrictEqual(researchFindings, unmarkedExpected)) {
-      issues.push(`Marking leak or mismatch for research-agent: expected ${JSON.stringify(unmarkedExpected)}, saw ${JSON.stringify(researchFindings)}`);
+    const allExpectedFindings = [...migratedFindingIds].sort();
+    const researchFindings = (await queryAll(researchClient, 'Finding')).map(f => f.ref.id).filter(id => migratedFindingIds.has(id)).sort();
+    const evaluatorFindings = (await queryAll(evaluatorClient, 'Finding')).map(f => f.ref.id).filter(id => migratedFindingIds.has(id)).sort();
+
+    const migratedReportIds = plannedIdsByType.get('BacktestReport');
+    const unmarkedReports = plan.ops.filter(op => op.objectType === 'BacktestReport' && (op.properties.markings ?? []).length === 0).map(op => op.objectId).sort();
+    const allExpectedReports = [...migratedReportIds].sort();
+    const researchReports = (await queryAll(researchClient, 'BacktestReport')).map(r => r.ref.id).filter(id => migratedReportIds.has(id)).sort();
+    const evaluatorReports = (await queryAll(evaluatorClient, 'BacktestReport')).map(r => r.ref.id).filter(id => migratedReportIds.has(id)).sort();
+
+    const findingResearchOk = isDeepStrictEqual(researchFindings, unmarkedExpected);
+    const findingEvaluatorOk = isDeepStrictEqual(evaluatorFindings, allExpectedFindings);
+    const reportResearchOk = isDeepStrictEqual(researchReports, unmarkedReports);
+    const reportEvaluatorOk = isDeepStrictEqual(evaluatorReports, allExpectedReports);
+
+    if (!findingResearchOk) {
+      issues.push(`Finding marking leak or mismatch for research-agent: expected ${JSON.stringify(unmarkedExpected)}, saw ${JSON.stringify(researchFindings)}`);
     }
-    if (!isDeepStrictEqual(evaluatorFindings, allExpectedFindings)) {
-      issues.push(`Evaluator visibility mismatch: expected ${JSON.stringify(allExpectedFindings)}, saw ${JSON.stringify(evaluatorFindings)}`);
+    if (!findingEvaluatorOk) {
+      issues.push(`Finding evaluator visibility mismatch: expected ${JSON.stringify(allExpectedFindings)}, saw ${JSON.stringify(evaluatorFindings)}`);
     }
-    if (isDeepStrictEqual(researchFindings, unmarkedExpected) && isDeepStrictEqual(evaluatorFindings, allExpectedFindings)) {
+    if (!reportResearchOk) {
+      issues.push(`BacktestReport marking leak or mismatch for research-agent: expected ${JSON.stringify(unmarkedReports)}, saw ${JSON.stringify(researchReports)}`);
+    }
+    if (!reportEvaluatorOk) {
+      issues.push(`BacktestReport evaluator visibility mismatch: expected ${JSON.stringify(allExpectedReports)}, saw ${JSON.stringify(evaluatorReports)}`);
+    }
+    if (findingResearchOk && findingEvaluatorOk && reportResearchOk && reportEvaluatorOk) {
       markingIsolationVerified = true;
     }
   }
@@ -861,7 +923,8 @@ export async function verifyV1ToV2Migration(v2Client, snapshot, plan = planV1ToV
     ok: issues.length === 0,
     manifestDigest: snapshot.manifestDigest,
     planDigest: plan.planDigest,
-    objectCounts: actualCounts,
+    objectCounts: migratedCounts,
+    totalV2ObjectCounts,
     propertiesVerified,
     evidenceHashesVerified,
     datasetHashesVerified,
@@ -875,25 +938,52 @@ export async function verifyV1ToV2Migration(v2Client, snapshot, plan = planV1ToV
 }
 
 /**
- * Rehearses a verified backup + clean restore rollback against an environment and proves exact pre-cutover
- * ledger restoration (object counts, manifestDigest, and zero residue).
+ * Rehearses a verified backup + clean restore rollback against an environment and proves exact
+ * ledger restoration. When `backupFile` is passed, compares post-restore state against `expectedSnapshot`
+ * (if provided) or the backup's companion metadata note—never against the diverged pre-restore ledger.
  */
-export async function rehearseBackupRollback(env, { backupFile, quiet = true } = {}) {
-  const beforeClient = await env.client('operator');
-  const beforeSnapshot = await exportV1Ledger(beforeClient, { sourceProject: env.project });
-  const backupResult = backupFile ? { file: backupFile, proven: true } : await env.backup();
+export async function rehearseBackupRollback(env, { backupFile, expectedSnapshot, quiet = true } = {}) {
+  if (expectedSnapshot) verifyV1ExportIntegrity(expectedSnapshot);
+
+  let targetExpected = expectedSnapshot;
+  let backupResult;
+  if (backupFile) {
+    backupResult = { file: backupFile, proven: true };
+  } else {
+    const beforeClient = await env.client('operator');
+    const beforeSnapshot = await exportV1Ledger(beforeClient, { sourceProject: env.project });
+    if (!targetExpected) targetExpected = beforeSnapshot;
+    backupResult = await env.backup();
+  }
+
+  const notePath = backupResult.file.replace(/\.dump$/, '.json');
+  const backupNote = JSON.parse(readFileSync(notePath, 'utf8'));
+
   const restored = await env.restore(backupResult.file, { quiet });
   const afterClient = await env.client('operator');
   const afterSnapshot = await exportV1Ledger(afterClient, { sourceProject: env.project });
-  const digestMatch = beforeSnapshot.manifestDigest === afterSnapshot.manifestDigest;
-  const countsMatch = isDeepStrictEqual(beforeSnapshot.counts, afterSnapshot.counts);
-  if (!digestMatch || !countsMatch) {
-    throw new Error(`Rollback verification failed: before=${beforeSnapshot.manifestDigest} after=${afterSnapshot.manifestDigest}`);
+  verifyV1ExportIntegrity(afterSnapshot);
+
+  if (targetExpected) {
+    const digestMatch = targetExpected.manifestDigest === afterSnapshot.manifestDigest;
+    const countsMatch = isDeepStrictEqual(targetExpected.counts, afterSnapshot.counts);
+    if (!digestMatch || !countsMatch) {
+      throw new Error(`Rollback verification failed: expected=${targetExpected.manifestDigest} after=${afterSnapshot.manifestDigest}`);
+    }
+  } else {
+    const expectedObjectRows = backupNote?.content?.['eigos_monday.objects']?.[0];
+    const restoredObjectRows = Object.values(afterSnapshot.counts).reduce((sum, n) => sum + n, 0);
+    if (typeof expectedObjectRows === 'number' && restoredObjectRows !== expectedObjectRows) {
+      throw new Error(`Rollback verification failed: backup recorded ${expectedObjectRows} objects, restored ${restoredObjectRows}`);
+    }
   }
+
   return {
     ok: true,
     project: env.project,
     backupFile: backupResult.file,
+    backupSha256: backupNote?.sha256 ?? null,
+    verifiedAgainst: expectedSnapshot ? 'expected-export' : backupFile ? 'backup-metadata' : 'pre-backup-export',
     replacedBackup: restored.replaced ?? null,
     manifestDigest: afterSnapshot.manifestDigest,
     counts: afterSnapshot.counts,

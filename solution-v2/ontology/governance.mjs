@@ -35,8 +35,8 @@ export const GUARD_FUNCTIONS = [
     { request: refSchema, targetState: oneOf('Accepted', 'Rejected'), qualityReportId: key }, ['request', 'targetState']),
   guard('BudgetCoversComputeLease', 'Linked Budget has sufficient remaining headroom for the reserved amount',
     { lease: refSchema, estimatedAmount: number }),
-  guard('ExecutionReceiptIsVerified', 'ExecutionReceipt carries a SHA-256 payload digest, external id, verified source and expected status',
-    { receipt: refSchema, expectedStatuses: list(text) }, ['receipt']),
+  guard('ExecutionReceiptIsVerified', 'ExecutionReceipt carries a SHA-256 payload digest, external id, verified source, expected operation and expected status',
+    { receipt: refSchema, expectedStatuses: list(text), expectedOperations: list(text), forbiddenPrefixes: list(text) }, ['receipt']),
   guard('ValidationReadyForPortfolio', 'Advancing validation to EligibleForPortfolioReview requires a conclusion and code digest',
     { validation: refSchema, targetState: text, conclusion: text }, ['validation', 'targetState']),
   guard('AllocationSnapshotIsReconciled', 'Moving AllocationProposal to SnapshotReady requires a reconciled PortfolioSnapshot for the same portfolio',
@@ -355,8 +355,11 @@ const ACTIONS = [
     parameters: { lease: refSchema, receipt: refSchema, externalLeaseId: text, allocationRef: text },
     required: ['lease', 'receipt', 'externalLeaseId'],
     objectParameters: { lease: 'ComputeLease', receipt: 'ExecutionReceipt' },
-    criteria: [['ExecutionReceiptIsVerified', { receipt: p('receipt'), expectedStatuses: lit(['allocated', 'assigned', 'succeeded']) },
-      'ComputeLease allocation requires a verified external ExecutionReceipt']],
+    criteria: [['ExecutionReceiptIsVerified', {
+      receipt: p('receipt'),
+      expectedStatuses: lit(['allocated', 'assigned']),
+      expectedOperations: lit(['AllocateCompute']),
+    }, 'ComputeLease allocation requires a verified external ExecutionReceipt']],
   }),
   editAction('RequestComputeRelease', 'Mark an Allocated ComputeLease as Releasing', {
     parameters: { lease: refSchema },
@@ -367,8 +370,11 @@ const ACTIONS = [
     parameters: { lease: refSchema, receipt: refSchema },
     required: ['lease', 'receipt'],
     objectParameters: { lease: 'ComputeLease', receipt: 'ExecutionReceipt' },
-    criteria: [['ExecutionReceiptIsVerified', { receipt: p('receipt'), expectedStatuses: lit(['released', 'stopped', 'succeeded']) },
-      'ComputeLease release requires a verified external ExecutionReceipt']],
+    criteria: [['ExecutionReceiptIsVerified', {
+      receipt: p('receipt'),
+      expectedStatuses: lit(['released', 'stopped']),
+      expectedOperations: lit(['ReleaseCompute']),
+    }, 'ComputeLease release requires a verified external ExecutionReceipt']],
   }),
   editAction('FailComputeLease', 'Mark an in-flight ComputeLease as Failed', {
     parameters: { lease: refSchema, observedState: text },
@@ -411,7 +417,10 @@ const ACTIONS = [
     },
     required: ['jobId', 'title', 'kind', 'envInstance', 'capabilityRef', 'budget', 'inputDigest', 'externalJobId', 'status', 'receipt'],
     objectParameters: { envInstance: 'ResearchEnvironmentInstance', budget: 'Budget', receipt: 'ExecutionReceipt' },
-    criteria: [['ExecutionReceiptIsVerified', { receipt: p('receipt') }, 'ComputeJob requires a verified ExecutionReceipt']],
+    criteria: [['ExecutionReceiptIsVerified', {
+      receipt: p('receipt'),
+      expectedOperations: lit(['SubmitComputeJob']),
+    }, 'ComputeJob requires a verified ExecutionReceipt']],
   }),
 
   // --- §7.2 & §7.3 Strategy Validation, Portfolio, Risk & Governance-Only Deployment/Resume ---
@@ -529,15 +538,23 @@ const ACTIONS = [
     parameters: { deployment: refSchema, receipt: refSchema, externalDeploymentId: text },
     required: ['deployment', 'receipt', 'externalDeploymentId'],
     objectParameters: { deployment: 'StrategyDeployment', receipt: 'ExecutionReceipt' },
-    criteria: [['ExecutionReceiptIsVerified', { receipt: p('receipt'), expectedStatuses: lit(['activated', 'active', 'succeeded']) },
-      'Active state requires a verified external activation ExecutionReceipt']],
+    criteria: [['ExecutionReceiptIsVerified', {
+      receipt: p('receipt'),
+      expectedStatuses: lit(['activated', 'active']),
+      expectedOperations: lit(['ActivateStrategy']),
+      forbiddenPrefixes: lit(['colab', 'gcp', 'governance']),
+    }, 'Active state requires a verified external activation ExecutionReceipt']],
   }),
   editAction('RecordDeploymentActivationFailed', 'Record an external activation failure receipt moving StrategyDeployment to ActivationFailed', {
     parameters: { deployment: refSchema, receipt: refSchema },
     required: ['deployment', 'receipt'],
     objectParameters: { deployment: 'StrategyDeployment', receipt: 'ExecutionReceipt' },
-    criteria: [['ExecutionReceiptIsVerified', { receipt: p('receipt'), expectedStatuses: lit(['failed', 'activation_failed', 'rejected']) },
-      'Activation failure requires a verified external ExecutionReceipt']],
+    criteria: [['ExecutionReceiptIsVerified', {
+      receipt: p('receipt'),
+      expectedStatuses: lit(['failed', 'activation_failed', 'rejected']),
+      expectedOperations: lit(['ActivateStrategy']),
+      forbiddenPrefixes: lit(['colab', 'gcp', 'governance']),
+    }, 'Activation failure requires a verified external ExecutionReceipt']],
   }),
   editAction('RequestSuspendDeployment', 'Record governance intent to suspend an Active StrategyDeployment (external executor pauses trading)', {
     parameters: { deployment: refSchema },
@@ -548,8 +565,12 @@ const ACTIONS = [
     parameters: { deployment: refSchema, receipt: refSchema },
     required: ['deployment', 'receipt'],
     objectParameters: { deployment: 'StrategyDeployment', receipt: 'ExecutionReceipt' },
-    criteria: [['ExecutionReceiptIsVerified', { receipt: p('receipt'), expectedStatuses: lit(['suspended', 'paused', 'succeeded']) },
-      'Suspended state requires a verified external suspension ExecutionReceipt']],
+    criteria: [['ExecutionReceiptIsVerified', {
+      receipt: p('receipt'),
+      expectedStatuses: lit(['suspended', 'paused']),
+      expectedOperations: lit(['SuspendStrategy', 'PauseStrategy']),
+      forbiddenPrefixes: lit(['colab', 'gcp', 'governance']),
+    }, 'Suspended state requires a verified external suspension ExecutionReceipt']],
   }),
   editAction('RequestResume', 'Record §7.3 governance resume request from Suspended back to AwaitingPortfolioRisk (requires fresh risk assessment and approval; never jumps to Active)', {
     parameters: { deployment: refSchema },
@@ -565,8 +586,12 @@ const ACTIONS = [
     parameters: { deployment: refSchema, receipt: refSchema },
     required: ['deployment', 'receipt'],
     objectParameters: { deployment: 'StrategyDeployment', receipt: 'ExecutionReceipt' },
-    criteria: [['ExecutionReceiptIsVerified', { receipt: p('receipt'), expectedStatuses: lit(['retired', 'stopped', 'canceled', 'succeeded']) },
-      'Retired state requires a verified external retirement ExecutionReceipt']],
+    criteria: [['ExecutionReceiptIsVerified', {
+      receipt: p('receipt'),
+      expectedStatuses: lit(['retired', 'stopped', 'canceled']),
+      expectedOperations: lit(['RetireStrategy', 'CancelStrategy', 'StopStrategy']),
+      forbiddenPrefixes: lit(['colab', 'gcp', 'governance']),
+    }, 'Retired state requires a verified external retirement ExecutionReceipt']],
   }),
   editAction('BlockOrCancelDeployment', 'Block, request cancellation, or confirm cancellation of a pre-active StrategyDeployment', {
     parameters: { deployment: refSchema, targetState: oneOf('Blocked', 'CancelRequested', 'Retired'), receiptId: key },

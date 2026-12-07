@@ -3,7 +3,14 @@
 //
 // The account of a project is the Cloud Billing account that pays for it: a project in no organization has no other
 // account above it, and billing is what the provider holds the money against. Keys follow provider:account:scope:native.
+import { assertNoSecrets, FORBIDDEN_FIELD_RE, redactText } from './redact.mjs';
 import { contractRows, credentialRow, labelsOf, merged, row, tail } from './rows.mjs';
+
+const sanitizeLabels = labels => Object.fromEntries(
+  Object.entries(labels ?? {})
+    .filter(([k]) => !FORBIDDEN_FIELD_RE.test(k))
+    .map(([k, v]) => [redactText(k), redactText(v)]),
+);
 
 const json = '--format=json';
 export const GCLOUD = {
@@ -45,12 +52,12 @@ export function gcpRows({ at, version, active, project, billing, billingAccount,
   const sdk = version?.['Google Cloud SDK'];
   const rows = [
     row('CloudAccount', 'accountRef', account, {
-      title: billingAccount?.displayName ?? 'Google Cloud billing account', providerRef: 'gcp', nativeAccountId: `billingAccounts/${billingId}`,
+      title: billingAccount?.displayName ? redactText(billingAccount.displayName) : 'Google Cloud billing account', providerRef: 'gcp', nativeAccountId: `billingAccounts/${billingId}`,
       billingScopeRef: `billingAccounts/${billingId}`, status: billingAccount?.open === true ? 'active' : billingAccount?.open === false ? 'closed' : 'unknown',
       lastVerifiedAt: at,
     }),
     row('CloudScope', 'scopeId', scope, {
-      title: project.name ?? project.projectId, nativeScopeId: project.projectId, kind: 'gcp_project', accountRef: account,
+      title: redactText(project.name ?? project.projectId), nativeScopeId: project.projectId, kind: 'gcp_project', accountRef: account,
       lifecycleStatus: LIFECYCLE[project.lifecycleState] ?? 'unknown',
     }),
   ];
@@ -84,7 +91,7 @@ export function gcpRows({ at, version, active, project, billing, billingAccount,
       const known = own ? [own, all] : room(all) === 0 ? [all] : [];
       const gpuRoom = least(known.map(room));
       rows.push(row('ComputePool', 'poolRef', `${scope}:${code}/${name}`, {
-        title: `Compute Engine ${type.description ?? name} in ${code}`, schedulerType: 'gce', scopeRef: scope, gpuModel: gpu ? name : undefined,
+        title: `Compute Engine ${redactText(type.description ?? name)} in ${code}`, schedulerType: 'gce', scopeRef: scope, gpuModel: gpu ? name : undefined,
         quota: least(known.map(q => q?.limit)), capacity: gpuRoom, availability: gpuRoom === 0 ? 'unavailable' : 'unknown',
       }));
     }
@@ -96,11 +103,11 @@ export function gcpRows({ at, version, active, project, billing, billingAccount,
     const accelerators = (vm.guestAccelerators ?? []).map(a => `${a.acceleratorCount} × ${tail(a.acceleratorType)}`);
     rows.push(regionRow(code, undefined, at), regionRow(code, zone, at));
     rows.push(row('InfrastructureResource', 'resourceId', key, {
-      title: vm.name, nativeResourceId: `projects/${project.projectId}/zones/${zone}/instances/${vm.name}`, kind: 'gce_instance', providerRef: 'gcp',
-      scopeRef: scope, regionRef: `gcp:${zone}`, observedState: String(vm.status ?? '').toLowerCase() || undefined, observedAt: at, tags: labelsOf(vm.labels),
+      title: redactText(vm.name), nativeResourceId: `projects/${project.projectId}/zones/${zone}/instances/${vm.name}`, kind: 'gce_instance', providerRef: 'gcp',
+      scopeRef: scope, regionRef: `gcp:${zone}`, observedState: String(vm.status ?? '').toLowerCase() || undefined, observedAt: at, tags: labelsOf(sanitizeLabels(vm.labels)),
     }));
     rows.push(row('ComputeInstance', 'instanceRef', key, {
-      title: vm.name, nativeId: vm.id, poolRef: `${scope}:${code}/cpu`,
+      title: redactText(vm.name), nativeId: vm.id, poolRef: `${scope}:${code}/cpu`,
       hardware: [tail(vm.machineType), vm.scheduling?.provisioningModel, ...accelerators].filter(Boolean).join(', '),
       runtimeStatus: vm.status, health: 'unknown', lastObservedAt: at,
     }));
@@ -119,7 +126,9 @@ export function gcpRows({ at, version, active, project, billing, billingAccount,
   const roles = iam && me ? (iam.bindings ?? []).filter(b => (b.members ?? []).includes(`user:${me}`)).map(b => b.role).sort() : undefined;
   rows.push(credentialRow('gcp', scope, roles));
   rows.push(...contractRows('gcp', { version: sdk, at, understood, allowed: GCLOUD.read, credentialBindingRefs: [`${scope}:gcloud`] }));
-  return merged(rows);
+  const result = merged(rows);
+  assertNoSecrets(result, 'gcp catalogue rows');
+  return result;
 }
 
 /**
@@ -131,11 +140,14 @@ export async function discoverGcp({ run, project, regions: asked = [], at = new 
   let parsed = true;
   const read = async (args, required = true) => {
     const result = await run(args);
-    commands.push({ command: result.command, exitCode: result.exitCode, sha256: result.sha256 });
+    commands.push({ command: redactText(result.command), exitCode: result.exitCode, sha256: result.sha256 });
     if (result.exitCode === 0) {
       try { return JSON.parse(result.stdout || 'null'); } catch { parsed = false; }
     }
-    if (required) throw new Error(`${result.command} failed (exit ${result.exitCode}): ${result.stderr.trim().split('\n').at(-1) ?? ''}`);
+    if (required) {
+      const detail = redactText(result.stderr.trim().split('\n').at(-1) ?? '');
+      throw new Error(`${redactText(result.command)} failed (exit ${result.exitCode}): ${detail}`);
+    }
     return undefined;
   };
   const version = await read(['version', json]);

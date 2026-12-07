@@ -16,6 +16,7 @@ import { COLAB, colabRows, discoverColab, parseAccelerators, parseSessions, pars
 import { discoverAndSync, fixtureExec } from '../integrations/discover.mjs';
 import { GCLOUD, discoverGcp, gcpRows } from '../integrations/gcp.mjs';
 import { buildWriteRunSql, reconcileDiscoveryRun, validateCatalogueRows } from '../integrations/inventory.mjs';
+import { catalogueQueryFor } from '../integrations/sync.mjs';
 import { document, KEYS } from '../ontology/index.mjs';
 import { validator } from '@mdn-foundry/engine/packages/ontology/model.js';
 import { externalKey } from '../ontology/define.mjs';
@@ -189,8 +190,53 @@ test('what the Colab CLI prints becomes the catalogue rows; the account is known
 test('output that does not parse yields no fact; it never yields zero', () => {
   assert.equal(parseUsage('Current balance: unknown'), undefined);
   assert.throws(() => parseSessions('something new | that we cannot read'), /cannot read/);
+  assert.throws(() => parseSessions(''), /empty output/);
+  assert.throws(() => parseSessions('   \n\t  '), /empty output/);
+  assert.throws(() => parseSessions(undefined), /empty output/);
   const rows = colabRows({ at: AT, ...colab, usage: 'Something else entirely' });
   assert.equal(of(rows, 'ResourceQuota').length, 0);
+});
+
+test('F-03 & F-06: GCP/Colab discovery redacts secrets in labels/names/stderr and validates SQL schema identifiers', async () => {
+  // GCP redaction in billing displayName, project name, VM labels, and forbidden label keys.
+  const dirtyGcp = gcpRows({
+    at: AT,
+    ...gcp,
+    billingAccount: { ...gcp.billingAccount, displayName: 'Billing ops@corp.example sk-proj-1234567890abcdef' },
+    project: { ...gcp.project, name: 'Lab 10.0.0.99 Bearer abcdefg==' },
+    instances: [{
+      ...gcp.instances[0],
+      labels: { role: 'research', owner: 'ops@corp.example', api_key: 'sk-proj-secretkey1234', host: '192.168.1.42' },
+    }],
+  });
+  const gcpSerialized = JSON.stringify(dirtyGcp);
+  for (const leak of ['ops@corp.example', 'sk-proj-', '10.0.0.99', 'abcdefg==', 'api_key', '192.168.1.42']) {
+    assert.ok(!gcpSerialized.includes(leak), `GCP rows must not leak ${leak}`);
+  }
+
+  // Colab redaction in session name & status.
+  const dirtyColab = colabRows({
+    at: AT,
+    ...colab,
+    sessions: '[user@corp.example] gpu-t4-s-abc123 | Hardware: T4 | Shape: STANDARD | Variant: GPU | Status: Bearer abcdefg==\n',
+  });
+  const colabSerialized = JSON.stringify(dirtyColab);
+  assert.ok(!colabSerialized.includes('user@corp.example') && !colabSerialized.includes('abcdefg=='));
+
+  // GCP surfaced stderr redaction on required command failure.
+  const failingGcp = runner('gcloud', GCLOUD.read, {
+    exec: async () => ({ exitCode: 1, stdout: '', stderr: 'ERROR: Bearer abcdefg== for ops@corp.example at 10.0.0.5' }),
+  });
+  await assert.rejects(
+    () => discoverGcp({ run: failingGcp, project: PROJECT, at: AT }),
+    err => !err.message.includes('abcdefg==') && !err.message.includes('ops@corp.example') && !err.message.includes('10.0.0.5'),
+  );
+
+  // SQL schema validation in catalogueQueryFor (F-06d).
+  assert.match(catalogueQueryFor('CloudProvider'), /FROM "catalogue"\.resources/);
+  for (const badSchema of ['catalogue; DROP TABLE x;--', 'catalogue" OR 1=1--', 'BAD_UPPER', '123', '']) {
+    assert.throws(() => catalogueQueryFor('CloudProvider', badSchema), /Invalid SQL schema identifier/);
+  }
 });
 
 test('every capability names its contract, and becomes available only when executor, CLI version and permissions validate', () => {
@@ -411,7 +457,7 @@ test('discoverGcp, discoverColab and dry-run orchestrator handle fixture respons
   assert.deepEqual(summary.runs.map(r => [r.provider, r.complete]), [['gcp', true], ['colab', true]]);
   assert.ok(!JSON.stringify(summary).includes(ACTIVE), 'dry-run summary holds no email');
 
-  // Unparseable output marks complete: false even when exitCode is 0.
+  // Unparseable or empty sessions output marks complete: false even when exitCode is 0 (F-06c).
   const brokenColab = await discoverColab({
     run: runner('colab', COLAB.read, { exec: fixtureExec({ ...colabResponses, '--config={config} --auth=adc sessions': { stdout: 'unrecognized line' } }) }),
     config: '/tmp/test-colab.json',
@@ -419,6 +465,14 @@ test('discoverGcp, discoverColab and dry-run orchestrator handle fixture respons
   });
   assert.equal(brokenColab.complete, false);
   assert.equal(find(brokenColab.rows, 'ResourceCapability', 'colab:DiscoverComputeCapabilities').availabilityState, 'unknown');
+
+  const emptySessionsColab = await discoverColab({
+    run: runner('colab', COLAB.read, { exec: fixtureExec({ ...colabResponses, '--config={config} --auth=adc sessions': { stdout: '   \n' } }) }),
+    config: '/tmp/test-colab.json',
+    at: AT,
+  });
+  assert.equal(emptySessionsColab.complete, false, 'empty colab sessions stdout must never mark discovery complete');
+  assert.equal(find(emptySessionsColab.rows, 'ResourceCapability', 'colab:DiscoverComputeCapabilities').availabilityState, 'unknown');
 
   const brokenGcp = await discoverGcp({
     run: runner('gcloud', GCLOUD.read, { exec: fixtureExec({ ...gcpResponses, [`compute instances list --project=${PROJECT} --format=json`]: { stdout: '{not-json' } }) }),

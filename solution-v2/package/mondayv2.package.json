@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV2",
   "version": "2.0.0",
-  "digest": "6876b86997d87d8b107be494e3cb4578f4fe9274fc5278eda448c5b92fb166e8",
+  "digest": "f0e222e111710c027d795c272985a038def66e3a771befcb37ceced05683c4b8",
   "document": {
     "id": "MondayV2",
     "version": "2.0.0",
@@ -14997,7 +14997,7 @@
       },
       {
         "apiName": "ExecutionReceiptIsVerified",
-        "description": "ExecutionReceipt carries a SHA-256 payload digest, external id, verified source and expected status",
+        "description": "ExecutionReceipt carries a SHA-256 payload digest, external id, verified source, expected operation and expected status",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -15021,6 +15021,24 @@
               }
             },
             "expectedStatuses": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000
+              },
+              "uniqueItems": true
+            },
+            "expectedOperations": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000
+              },
+              "uniqueItems": true
+            },
+            "forbiddenPrefixes": {
               "type": "array",
               "items": {
                 "type": "string",
@@ -24400,8 +24418,12 @@
               "expectedStatuses": {
                 "literal": [
                   "allocated",
-                  "assigned",
-                  "succeeded"
+                  "assigned"
+                ]
+              },
+              "expectedOperations": {
+                "literal": [
+                  "AllocateCompute"
                 ]
               }
             },
@@ -24509,8 +24531,12 @@
               "expectedStatuses": {
                 "literal": [
                   "released",
-                  "stopped",
-                  "succeeded"
+                  "stopped"
+                ]
+              },
+              "expectedOperations": {
+                "literal": [
+                  "ReleaseCompute"
                 ]
               }
             },
@@ -24919,6 +24945,11 @@
             "arguments": {
               "receipt": {
                 "parameter": "receipt"
+              },
+              "expectedOperations": {
+                "literal": [
+                  "SubmitComputeJob"
+                ]
               }
             },
             "message": "ComputeJob requires a verified ExecutionReceipt"
@@ -26001,8 +26032,19 @@
               "expectedStatuses": {
                 "literal": [
                   "activated",
-                  "active",
-                  "succeeded"
+                  "active"
+                ]
+              },
+              "expectedOperations": {
+                "literal": [
+                  "ActivateStrategy"
+                ]
+              },
+              "forbiddenPrefixes": {
+                "literal": [
+                  "colab",
+                  "gcp",
+                  "governance"
                 ]
               }
             },
@@ -26076,6 +26118,18 @@
                   "failed",
                   "activation_failed",
                   "rejected"
+                ]
+              },
+              "expectedOperations": {
+                "literal": [
+                  "ActivateStrategy"
+                ]
+              },
+              "forbiddenPrefixes": {
+                "literal": [
+                  "colab",
+                  "gcp",
+                  "governance"
                 ]
               }
             },
@@ -26183,8 +26237,20 @@
               "expectedStatuses": {
                 "literal": [
                   "suspended",
-                  "paused",
-                  "succeeded"
+                  "paused"
+                ]
+              },
+              "expectedOperations": {
+                "literal": [
+                  "SuspendStrategy",
+                  "PauseStrategy"
+                ]
+              },
+              "forbiddenPrefixes": {
+                "literal": [
+                  "colab",
+                  "gcp",
+                  "governance"
                 ]
               }
             },
@@ -26329,8 +26395,21 @@
                 "literal": [
                   "retired",
                   "stopped",
-                  "canceled",
-                  "succeeded"
+                  "canceled"
+                ]
+              },
+              "expectedOperations": {
+                "literal": [
+                  "RetireStrategy",
+                  "CancelStrategy",
+                  "StopStrategy"
+                ]
+              },
+              "forbiddenPrefixes": {
+                "literal": [
+                  "colab",
+                  "gcp",
+                  "governance"
                 ]
               }
             },

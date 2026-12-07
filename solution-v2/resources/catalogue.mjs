@@ -40,7 +40,9 @@ export const ADAPTERS = {
 
 const object = (properties, required = Object.keys(properties)) => ({ type: 'object', additionalProperties: false, required, properties });
 const text = { type: 'string' };
-const session = { type: 'string', pattern: '^[a-z0-9-]{1,40}$', description: 'Session name: the ComputeLease id' };
+const session = { type: 'string', pattern: '^[a-z0-9][a-z0-9-]{0,39}$', description: 'Session name: the ComputeLease id' };
+const jobId = { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$', description: 'ComputeJob id' };
+const environmentSpecId = { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$', description: 'ResearchEnvironmentSpec id' };
 const receipt = object({ receiptId: text, externalId: text, status: text, observedAt: text });
 
 /**
@@ -77,7 +79,7 @@ export const CAPABILITIES = [
     provider: 'colab', operation: 'PrepareResearchEnvironment', title: 'Prepare a research environment on a Colab runtime', version: '1.0.0', executor: 'colab-compute',
     safetyClass: 'sandbox_compute', executionMode: 'async_readback', requiredPermissions: ['userinfo.email', 'colaboratory'],
     resourceSelector: 'an allocated Colab runtime and a ResearchEnvironmentSpec',
-    input: object({ session, environmentSpecId: text, lockfileDigest: text }), output: object({ environmentDigest: text, receipt }),
+    input: object({ session, environmentSpecId, lockfileDigest: text }), output: object({ environmentDigest: text, receipt }),
     idempotency: 'Installing the locked dependencies again changes nothing; the digest of what is installed is compared with the spec',
     resultVerification: 'The installed dependencies are listed on the runtime and hashed; a digest that differs from the spec fails the environment',
   },
@@ -85,7 +87,7 @@ export const CAPABILITIES = [
     provider: 'colab', operation: 'SubmitComputeJob', title: 'Run an approved job on a Colab runtime', version: '1.0.0', executor: 'colab-compute',
     safetyClass: 'sandbox_compute', executionMode: 'async_readback', requiredPermissions: ['userinfo.email', 'colaboratory'],
     resourceSelector: 'a prepared Colab research environment',
-    input: object({ session, jobId: text, scriptDigest: text, inputDigest: text }), output: object({ status: { enum: ['accepted', 'running'] }, receipt }),
+    input: object({ session, jobId, scriptDigest: text, inputDigest: text }), output: object({ status: { enum: ['accepted', 'running'] }, receipt }),
     idempotency: 'The job id is the request id. A job already accepted under it is not started again',
     resultVerification: 'Accepted is not success: the job is read back until it ends, and its artifacts are hashed',
   },
@@ -109,7 +111,7 @@ export const CAPABILITIES = [
     provider: 'colab', operation: 'CancelComputeJob', title: 'Cancel a Colab job', version: '1.0.0', executor: 'colab-compute',
     safetyClass: 'sandbox_compute', executionMode: 'sync', requiredPermissions: ['userinfo.email', 'colaboratory'],
     resourceSelector: 'an assigned Colab runtime running a job of this lease',
-    input: object({ session, jobId: text }), output: object({ receipt }),
+    input: object({ session, jobId }), output: object({ receipt }),
     idempotency: 'Cancelling a job that has ended changes nothing',
     resultVerification: 'The kernel restarts and `colab status` shows the runtime idle',
   },

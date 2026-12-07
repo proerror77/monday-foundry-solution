@@ -7,7 +7,7 @@ import { parseMigrateArgs } from '../../scripts/migrate-v1.mjs';
 import { daysBetween } from '../../src/implementation.mjs';
 import {
   applyV1Migration, diffMigrationPlan, planV1ToV2Migration, sha256Canonical,
-  TYPES, V1_EXPORT_FORMAT, V1_LINK_SPECS, V1_OBJECT_TYPES, verifyV1ExportIntegrity,
+  TYPES, V1_EXPORT_FORMAT, V1_LINK_SPECS, V1_OBJECT_TYPES, verifyV1ExportIntegrity, verifyV1ToV2Migration,
 } from '../migrations/v1.mjs';
 import { register } from '../package/implementation.mjs';
 
@@ -135,6 +135,19 @@ export function buildV1SnapshotFromEvidence() {
   for (let d = 1; d <= 5; d += 1) decMonth.reservedDays.push({ day: d, study: 'dec-holdout-study', claim: 'dec-holdout-claim' });
   links.ClaimMonths.push({ from: 'dec-holdout-claim', to: decMonth.id });
 
+  // F-04: Add a withdrawn HoldoutClaim leaving an empty MarketMonth (exposedDays: [], reservedDays: []).
+  objects.HoldoutClaim.push({
+    id: 'jan-withdrawn-claim', revision: 2,
+    properties: {
+      id: 'jan-withdrawn-claim', title: 'January Withdrawn Holdout', marketId: evidence.market.id,
+      statement: 'Withdrawn before scoring', firstDay: '2027-01-01', lastDay: '2027-01-03',
+      state: 'withdrawn', claimedAt: '2026-12-06T01:00:00.000Z',
+    },
+  });
+  links.ClaimStudy.push({ from: 'jan-withdrawn-claim', to: 'dec-holdout-study' });
+  const janMonth = ensureMonth(evidence.market.id, '2027-01');
+  links.ClaimMonths.push({ from: 'jan-withdrawn-claim', to: janMonth.id });
+
   for (const mm of monthMap.values()) {
     objects.MarketMonth.push({
       id: mm.id, revision: 1,
@@ -215,6 +228,18 @@ test('V1 -> V2 lossless migration maps every V1 type, state, SHA-256 digest, mar
   assert.equal(disputedSplit.properties.frozen, true);
   assert.ok(disputedSplit.properties.rule.includes('"v1State":"disputed"'));
   assert.ok(plan.ops.some(op => op.objectType === 'ValidationSplit' && op.objectId === 'v1:month-holdout:binance-usdm:2026-12'));
+
+  // F-04: Empty MarketMonth (after ClaimUntouchedHoldout -> WithdrawHoldoutClaim) migrates losslessly as a ValidationSplit.
+  const emptyMonthSplit = plan.ops.find(op => op.objectType === 'ValidationSplit' && op.objectId === 'v1:month-holdout:binance-usdm:2027-01');
+  assert.ok(emptyMonthSplit, 'empty MarketMonth migrated losslessly');
+  assert.equal(emptyMonthSplit.properties.role, 'holdout');
+  assert.equal(emptyMonthSplit.properties.frozen, true);
+  assert.equal(emptyMonthSplit.properties.rangeFrom, '2027-01-01T00:00:00.000Z');
+  assert.equal(emptyMonthSplit.properties.rangeTo, '2027-01-31T23:59:59.999Z');
+  const emptyRule = JSON.parse(emptyMonthSplit.properties.rule);
+  assert.deepEqual(emptyRule.exposedDays, []);
+  assert.deepEqual(emptyRule.reservedDays, []);
+  assert.deepEqual(emptyRule.linkedClaims, ['jan-withdrawn-claim']);
 
   // Determinism: planning the same snapshot twice yields the exact same planDigest.
   assert.equal(planV1ToV2Migration(snapshot).planDigest, plan.planDigest);
@@ -317,7 +342,47 @@ test('MigrateV1LedgerObject, dry-run diff and applyV1Migration are idempotent an
   assert.equal(createCount.n, plan.totalObjects, 'handler performs zero duplicate creates');
   assert.equal(linkCount.n, plan.totalLinks, 'handler performs zero duplicate links');
 
-  // 4. Property conflict on an existing object aborts cleanly before writing.
+  // 4. F-06b: verifyV1ToV2Migration scopes to migrated plan IDs (coexisting domain objects pass) and checks BacktestReport markings!
+  store.set('Dataset\0synced:extra-ds', { ref: { type: 'Dataset', id: 'synced:extra-ds' }, revision: 1, properties: { datasetId: 'synced:extra-ds', title: 'Synced Domain Dataset' } });
+  store.set('Finding\0synced:extra-finding', { ref: { type: 'Finding', id: 'synced:extra-finding' }, revision: 1, properties: { findingId: 'synced:extra-finding', title: 'Synced Finding', markings: [] } });
+  store.set('BacktestReport\0synced:extra-report', { ref: { type: 'BacktestReport', id: 'synced:extra-report' }, revision: 1, properties: { reportId: 'synced:extra-report', title: 'Synced Report', markings: [] } });
+  const studyLogs = plan.ops.filter(op => op.objectType === 'Study').map((op, i) => ({
+    ref: { type: 'StudyStateLog', id: String(i + 1) },
+    properties: { processId: op.objectId, sequence: String(i + 1), newState: op.properties.state },
+  }));
+  const makeRoleClient = (hasMarkings) => ({
+    async query({ type }) {
+      if (type === 'StudyStateLog') return { items: studyLogs };
+      const items = [...store.values()].filter(v => v.ref.type === type && (hasMarkings || (v.properties.markings ?? []).length === 0));
+      return { items };
+    },
+    async linked(ref, nav, targetType) {
+      return edges.filter(e => e.from.type === ref.type && e.from.id === ref.id && e.nav === nav && e.to.type === targetType).map(e => ({ ref: e.to }));
+    },
+  });
+  const okVerify = await verifyV1ToV2Migration(makeRoleClient(true), snapshot, plan, {
+    researchClient: makeRoleClient(false),
+    evaluatorClient: makeRoleClient(true),
+  });
+  assert.equal(okVerify.ok, true, `Expected clean verify with coexisting synced objects, got: ${okVerify.issues.join('; ')}`);
+  assert.equal(okVerify.markingIsolationVerified, true);
+
+  // If research-agent leaks a marked BacktestReport, verifyV1ToV2Migration MUST catch it!
+  const leakyResearchClient = {
+    async query({ type }) {
+      const items = [...store.values()].filter(v => v.ref.type === type && (type === 'BacktestReport' || (v.properties.markings ?? []).length === 0));
+      return { items };
+    },
+  };
+  const leakedVerify = await verifyV1ToV2Migration(makeRoleClient(true), snapshot, plan, {
+    researchClient: leakyResearchClient,
+    evaluatorClient: makeRoleClient(true),
+  });
+  assert.equal(leakedVerify.ok, false);
+  assert.equal(leakedVerify.markingIsolationVerified, false);
+  assert.ok(leakedVerify.issues.some(i => /BacktestReport marking leak/.test(i)));
+
+  // 5. Property conflict on an existing object aborts cleanly before writing.
   store.get('Study\0oi-fast-trend').properties.title = 'Mutated in V2';
   await assert.rejects(() => applyV1Migration(v2Client, plan), /Migration aborted: 1 conflicting object/);
 });
@@ -333,4 +398,9 @@ test('migrate-v1 CLI argument parser handles commands and flags cleanly', () => 
   const ver = parseMigrateArgs(['verify', '--in', '/tmp/v1.json', '--v2-project', 'monday-foundry-v2-test', '--v2-port', '3393', '--check-isolation']);
   assert.equal(ver.command, 'verify');
   assert.equal(ver.checkIsolation, true);
+
+  const rb = parseMigrateArgs(['rollback', '--v1-project', 'rehearsal', '--backup-file', '/tmp/a.dump', '--expected-export', '/tmp/exp.json']);
+  assert.equal(rb.command, 'rollback');
+  assert.equal(rb.backupFile, '/tmp/a.dump');
+  assert.equal(rb.expectedExport, '/tmp/exp.json');
 });

@@ -2,6 +2,7 @@
 // yields no fact, never an empty one. The account is known by a digest of its email; the email itself never leaves.
 // Discovery keeps its own session file, so it never changes the sessions the operator works with.
 import { createHash } from 'node:crypto';
+import { assertNoSecrets, redactText } from './redact.mjs';
 import { contractRows, credentialRow, merged, row } from './rows.mjs';
 
 export const COLAB = {
@@ -39,8 +40,10 @@ export function parseUsage(text) {
 const SESSION = /^\[(.+?)\] ([A-Za-z0-9._-]+) \| Hardware: (\S+) \| Shape: (\S+) \| Variant: (\S+)(?: \| Status: (.+))?$/;
 /** The runtimes the server has assigned. Lines it cannot read stop the reading: a partial list would hide a runtime. */
 export function parseSessions(text) {
-  if (/No active sessions found on server\./.test(text ?? '')) return [];
-  return String(text ?? '').split('\n').filter(line => line.trim()).map(line => {
+  const raw = String(text ?? '').trim();
+  if (!raw) throw new Error('colab sessions returned empty output');
+  if (/No active sessions found on server\./.test(raw)) return [];
+  return raw.split('\n').filter(line => line.trim()).map(line => {
     const m = SESSION.exec(line.trim());
     if (!m) throw new Error('colab sessions printed a line discovery cannot read');
     const [, name, endpoint, hardware, shape, variant, status] = m;
@@ -93,29 +96,36 @@ export function colabRows({ at, version, whoami, usage, sessions, help, understo
   }
   for (const s of assigned ?? []) {
     rows.push(row('ComputeInstance', 'instanceRef', `${scope}:${s.endpoint}`, {
-      title: s.name === '?' ? s.endpoint : s.name, nativeId: s.endpoint, poolRef: `${scope}:${s.hardware}`,
-      hardware: `${s.hardware}, ${s.shape.toLowerCase().replace('_', ' ')}`, runtimeStatus: s.status ?? 'assigned', health: 'unknown', lastObservedAt: at,
+      title: s.name === '?' ? s.endpoint : redactText(s.name), nativeId: s.endpoint, poolRef: `${scope}:${s.hardware}`,
+      hardware: `${s.hardware}, ${s.shape.toLowerCase().replace('_', ' ')}`, runtimeStatus: s.status ? redactText(s.status) : 'assigned', health: 'unknown', lastObservedAt: at,
     }));
   }
   rows.push(...contractRows('colab', {
     version: cli, at, understood, allowed: COLAB.read, credentialBindingRefs: [`${scope}:adc`],
     grantedPermissions: who.scopes, computeValidated: Boolean(accelerators),
   }));
-  return merged(rows);
+  const result = merged(rows);
+  assertNoSecrets(result, 'colab catalogue rows');
+  return result;
 }
 
 /** Runs the read commands. Without an account nothing can be keyed, so a failed whoami stops discovery. */
 export async function discoverColab({ run, config, at = new Date().toISOString() }) {
   const commands = [];
+  let lastStderr = '';
   const read = async args => {
     const result = await run(args);
-    commands.push({ command: result.command, exitCode: result.exitCode, sha256: result.sha256 });
+    commands.push({ command: redactText(result.command), exitCode: result.exitCode, sha256: result.sha256 });
+    lastStderr = redactText(result.stderr.trim().split('\n').at(-1) ?? '');
     return result.exitCode === 0 ? result.stdout : undefined;
   };
   const version = await read(['version']);
   const help = await read(['help', 'new']);
   const whoami = await read([`--config=${config}`, '--auth=adc', 'whoami']);
-  if (!whoami) throw new Error('colab whoami failed: the Colab credential of this workstation is missing or lacks a scope');
+  if (!whoami) {
+    const suffix = lastStderr ? `: ${lastStderr}` : '';
+    throw new Error(`colab whoami failed: the Colab credential of this workstation is missing or lacks a scope${suffix}`);
+  }
   const sessions = await read([`--config=${config}`, '--auth=adc', 'sessions']);
   const usage = await read([`--config=${config}`, '--auth=adc', 'usage']);
   let parsed = Boolean(parseVersion(version) && parseUsage(usage) && parseAccelerators(help));

@@ -30,6 +30,7 @@ Options:
   --out <file.json>        Output JSON file path (optional; always prints summary to stdout)
   --backup                 Take a proven pre-migration V1 backup during export
   --backup-file <file>     Existing proven backup .dump file for rollback
+  --expected-export <file> Expected V1 export JSON to verify restored rollback state against
   --check-isolation        Also verify research-agent vs independent-evaluator marking isolation during verify
   --allow-live-v1          Explicitly unlock rollback against monday-foundry-local (blocked by default)`;
 
@@ -45,6 +46,7 @@ export function parseMigrateArgs(argv, env = process.env) {
     outPath: undefined,
     backup: false,
     backupFile: undefined,
+    expectedExport: undefined,
     checkIsolation: false,
     allowLiveV1: false,
     help: !command || command === '-h' || command === '--help',
@@ -65,6 +67,7 @@ export function parseMigrateArgs(argv, env = process.env) {
       case '--out': options.outPath = next(); break;
       case '--backup': options.backup = true; break;
       case '--backup-file': options.backupFile = next(); break;
+      case '--expected-export': options.expectedExport = next(); break;
       case '--check-isolation': options.checkIsolation = true; break;
       case '--allow-live-v1': options.allowLiveV1 = true; break;
       default: throw new Error(`Unknown option: ${arg}`);
@@ -159,8 +162,13 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         if (PROTECTED_PROJECTS.has(opts.v1Project) && !opts.allowLiveV1) {
           throw new Error(`Refusing rollback against protected live V1 project "${opts.v1Project}" without --allow-live-v1`);
         }
+        let expectedSnapshot;
+        if (opts.expectedExport) {
+          expectedSnapshot = JSON.parse(readFileSync(opts.expectedExport, 'utf8'));
+          verifyV1ExportIntegrity(expectedSnapshot);
+        }
         const v1Env = environment(opts.v1Project, opts.v1Port);
-        result = { command: 'rollback', ...(await rehearseBackupRollback(v1Env, { backupFile: opts.backupFile })) };
+        result = { command: 'rollback', ...(await rehearseBackupRollback(v1Env, { backupFile: opts.backupFile, expectedSnapshot })) };
         break;
       }
       default:

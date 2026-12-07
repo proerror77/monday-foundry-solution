@@ -1,7 +1,7 @@
 // V2 P4 unit tests: remaining Business Domain read-only collectors (Research, Data, Strategy, Portfolio, Risk, Trading),
 // redaction, schema validation, completeness-invariant reconciliation, DOMAIN_RELATIONS parity, and RelateDomainRecords.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -51,23 +51,81 @@ test('all 6 remaining Business Domain collectors normalize and validate all 36 s
   assert.ok(!JSON.stringify(pfRun).includes('super-secret-value'));
 });
 
-test('redaction strips emails, tokens, private keys, credentialed URIs, SSH keys and rejects unredacted payloads', () => {
+test('redaction strips emails, tokens, private keys, credentialed URIs, SSH keys, private IPs and preserves quant/ML terms', () => {
   const dirty = [
     'owner trader@fund.example',
     'Bearer eyJhbGciOi.secretpayload',
+    'Bearer abcdefg==',
     'ya29.a0AfH6SM_tokenvalue',
+    'AIzaSyD12345678901234567890',
+    'sk-proj-1234567890abcdef',
+    'sk-ant-api03-1234567890abcdef',
+    'ghp_1234567890abcdef',
+    'github_pat_1234567890_abcdefghijkl',
+    'glpat-1234567890abcdef',
+    'AKIAIOSFODNN7EXAMPLE',
+    'xoxb-1234567890-abcdef',
     'postgres://admin:topsecret@db.internal:5432/prod',
+    'rediss://default:redispass@redis:6379/0',
+    'amqps://mq:mqpass@broker:5671',
+    'clickhouse://ch:chpass@clickhouse:8123',
     'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIexamplekey',
-    '-----BEGIN PRIVATE KEY-----\nabc123\n-----END PRIVATE KEY-----',
+    'ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTY=',
+    'sk-ssh-ed25519@openssh.com AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29t',
+    '10.0.1.5 172.16.4.2 192.168.1.9 127.0.0.1 169.254.169.254',
+    '-----BEGIN RSA PRIVATE KEY-----\nabc123\n-----END RSA PRIVATE KEY-----',
+    '-----BEGIN OPENSSH PRIVATE KEY-----',
+    'features: skewness_2h sklearn-1.5',
   ].join(' | ');
   const cleaned = redactDomainText(dirty);
-  for (const leak of ['trader@fund.example', 'eyJhbGciOi', 'ya29.', 'topsecret', 'AAAAC3Nza', 'BEGIN PRIVATE KEY']) {
+  for (const leak of [
+    'trader@fund.example', 'eyJhbGciOi', 'abcdefg==', 'ya29.', 'AIzaSyD', 'sk-proj-', 'sk-ant-',
+    'ghp_', 'github_pat_', 'glpat-', 'AKIAIOSFODNN7EXAMPLE', 'xoxb-',
+    'topsecret', 'redispass', 'mqpass', 'chpass', 'AAAAC3Nza', 'AAAAE2VjZH', 'AAAAGnNr',
+    '10.0.1.5', '172.16.4.2', '192.168.1.9', '127.0.0.1', '169.254.169.254',
+    'BEGIN RSA PRIVATE KEY', 'BEGIN OPENSSH PRIVATE KEY',
+  ]) {
     assert.ok(!cleaned.includes(leak), `redacted text must not contain ${leak}`);
   }
+  // Legitimate quant/ML identifiers must never be corrupted.
+  assert.ok(cleaned.includes('skewness_2h'), 'skewness_2h must remain intact');
+  assert.ok(cleaned.includes('sklearn-1.5'), 'sklearn-1.5 must remain intact');
   assertNoSecrets(cleaned, 'cleaned text');
+  assertNoSecrets(redactDomainText('Authorization: Bearer abcdefg=='), 'padded bearer');
+
+  // F-03.3: Truncated encrypted PEM with RFC 1421 headers + blank line before base64 body must redact body completely.
+  const truncatedEncryptedPem = [
+    '-----BEGIN RSA PRIVATE KEY-----',
+    'Proc-Type: 4,ENCRYPTED',
+    'DEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF',
+    '',
+    'MIIEpAIBAAKCAQEA1234567890abcdef',
+    'QWERTYUIOPASDFGHJKLZXCVBNM123456==',
+    'features: skewness_2h sklearn-1.5',
+  ].join('\n');
+  const redactedEncrypted = redactDomainText(truncatedEncryptedPem);
+  for (const leak of ['BEGIN RSA PRIVATE KEY', 'Proc-Type', 'DEK-Info', 'MIIEpAIBAAKCAQEA', 'QWERTYUIOPASDFGH']) {
+    assert.ok(!redactedEncrypted.includes(leak), `truncated encrypted PEM must not leak ${leak}`);
+  }
+  assert.ok(redactedEncrypted.includes('features: skewness_2h sklearn-1.5'), 'trailing non-PEM line stays intact');
+  assertNoSecrets(redactedEncrypted, 'truncated encrypted PEM');
   assert.throws(() => assertNoSecrets('leak: ops@example.com', 'test'), /email address/);
   assert.throws(() => assertNoSecrets('postgres://u:pw@host:5432/db', 'test'), /credentialed URI/);
-  assert.throws(() => assertNoSecrets('Bearer abcdefgh123456', 'test'), /bearer token/);
+  assert.throws(() => assertNoSecrets('rediss://u:pw@redis:6379', 'test'), /credentialed URI/);
+  assert.throws(() => assertNoSecrets('Bearer abcdefg==', 'test'), /bearer token/);
+  assert.throws(() => assertNoSecrets('-----BEGIN PKCS8 PRIVATE KEY-----', 'test'), /private key block/);
+  assert.throws(() => assertNoSecrets('host 192.168.0.5', 'test'), /private IPv4/);
+  assert.throws(() => assertNoSecrets('key sk-proj-abcdefghijklm', 'test'), /API key/);
+  assert.throws(() => assertNoSecrets('pat github_pat_1234567890_abcdefghijkl', 'test'), /GitHub PAT/);
+  assert.throws(() => assertNoSecrets('gl glpat-1234567890abcdef', 'test'), /GitLab token/);
+
+  // buildWriteDomainRunSql rejects unredacted secrets in scope.
+  const fixture = makeCompleteDomainsFixture();
+  const riskRun = collectRiskDomain(fixture.domains.Risk, { at: AT });
+  assert.throws(
+    () => buildWriteDomainRunSql({ ...riskRun, scope: 'risk:rediss://u:pw@redis:6379' }),
+    /Redaction violation/,
+  );
 });
 
 test('incomplete or malformed domain manifests force complete: false and NEVER mark existing records unknown', () => {
@@ -132,6 +190,10 @@ test('DOMAIN_RELATIONS matches Ontology 1:1 and RelateDomainRecords is idempoten
   await assert.rejects(() => handlers.get('ReadDomainSource')(), /Data Connections/);
   await assert.rejects(() => sources.get('OrderSource').apply(), /Data Connections/);
   assert.throws(() => domainQueryFor('Study'), /Unknown Business Domain source type/);
+  assert.match(domainQueryFor('Order'), /FROM "sources"\.records/);
+  for (const badSchema of ['sources; DROP TABLE x; --', 'sources" OR 1=1--', 'UPPER', '1bad', '']) {
+    assert.throws(() => domainQueryFor('Order', badSchema), /Invalid SQL schema identifier/);
+  }
 
   const fixture = makeCompleteDomainsFixture();
   const dataRows = collectDataDomain(fixture.domains.Data, { at: AT }).rows;
@@ -209,15 +271,23 @@ test('sync-domains CLI arg parser, manifest-dir loader, and dry-run orchestrator
   assert.equal(summary.runs.length, 6);
   assert.ok(summary.runs.every(r => r.complete === true && r.rowCount > 0));
 
-  // Missing manifest in manifestDir marks complete: false safely rather than crashing.
+  // Missing manifest in manifestDir marks complete: false safely; unknown domains & symlinks are rejected (F-05).
   const dir = mkdtempSync(join(tmpdir(), 'monday-domain-manifests-'));
+  const outsideDir = mkdtempSync(join(tmpdir(), 'monday-domain-outside-'));
   try {
     writeFileSync(join(dir, 'risk.json'), JSON.stringify(fixture.domains.Risk));
     const okManifest = loadDomainManifestFromDir(dir, 'Risk');
     assert.equal(collectDomain('Risk', okManifest, { at: AT }).complete, true);
     const missingManifest = loadDomainManifestFromDir(dir, 'Trading');
     assert.equal(collectDomain('Trading', missingManifest, { at: AT }).complete, false);
+
+    assert.throws(() => loadDomainManifestFromDir(dir, '../etc/passwd'), /Unknown Business Domain/);
+    const outsideFile = join(outsideDir, 'data.json');
+    writeFileSync(outsideFile, JSON.stringify(fixture.domains.Data));
+    symlinkSync(outsideFile, join(dir, 'data.json'));
+    assert.throws(() => loadDomainManifestFromDir(dir, 'Data'), /symbolic link/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
+    rmSync(outsideDir, { recursive: true, force: true });
   }
 });

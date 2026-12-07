@@ -6,6 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
 import { document } from '../ontology/index.mjs';
 import { CATALOGUE, PROVIDERS } from '../resources/catalogue.mjs';
+import { assertNoSecrets, redactText } from './redact.mjs';
 
 const model = new Ontology(document);
 
@@ -28,6 +29,7 @@ export function validateCatalogueRows(rows, provider) {
     if (properties?.[primaryKey] !== key) throw new Error(`${kind} ${key} must carry ${primaryKey}=${key}`);
     model.objectValidators.get(kind).parse(properties);
   }
+  assertNoSecrets(rows, `${provider} catalogue rows`);
 }
 
 /**
@@ -80,15 +82,16 @@ export function buildWriteRunSql(run, runId = run.runId ?? randomUUID()) {
   const payload = {
     runId,
     provider: run.provider,
-    scope: run.scope,
+    scope: redactText(run.scope ?? ''),
     adapter: run.adapter,
     cliVersion: cliVersionOf(run.adapter),
     observedAt: run.at,
     complete: Boolean(run.complete),
-    commands: run.commands ?? [],
+    commands: (run.commands ?? []).map(c => (typeof c === 'object' && c ? { ...c, command: redactText(c.command ?? '') } : c)),
     rows: run.rows,
     patches: CATALOGUE,
   };
+  assertNoSecrets(payload, `${run.provider} discovery payload`);
   const b64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64');
   const decode = `convert_from(decode('${b64}', 'base64'), 'UTF8')::jsonb`;
 
@@ -193,7 +196,7 @@ export function inventoryWriter(env) {
     child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
     child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
     child.on('error', reject);
-    child.on('close', code => code === 0 ? resolve(stdout) : reject(new Error(`inventory_writer psql failed (exit ${code}): ${stderr.trim()}`)));
+    child.on('close', code => code === 0 ? resolve(stdout) : reject(new Error(`inventory_writer psql failed (exit ${code}): ${redactText(stderr.trim())}`)));
     child.stdin.end(sql);
   });
 }

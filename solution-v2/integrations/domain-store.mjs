@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
 import { document } from '../ontology/index.mjs';
 import { DOMAIN_SOURCE_DOMAINS, DOMAIN_SOURCES, DOMAIN_UNKNOWN_PATCHES } from '../resources/domains.mjs';
-import { assertNoSecrets } from './domain-collectors.mjs';
+import { assertNoSecrets } from './redact.mjs';
 
 const model = new Ontology(document);
 
@@ -84,7 +84,6 @@ export function reconcileDomainSyncRun(existingRows, run) {
  */
 export function buildWriteDomainRunSql(run, runId = run.runId ?? randomUUID()) {
   validateDomainRows(run.rows, run.domain);
-  assertNoSecrets(run.inputs ?? [], `${run.domain} inputs`);
   const payload = {
     runId,
     domain: run.domain,
@@ -97,6 +96,7 @@ export function buildWriteDomainRunSql(run, runId = run.runId ?? randomUUID()) {
     rows: run.rows.map(({ kind, key, properties }) => ({ kind, key, properties })),
     patches: DOMAIN_UNKNOWN_PATCHES,
   };
+  assertNoSecrets(payload, `${run.domain} sync payload`);
   const b64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64');
   const decode = `convert_from(decode('${b64}', 'base64'), 'UTF8')::jsonb`;
 

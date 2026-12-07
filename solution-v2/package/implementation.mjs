@@ -199,7 +199,40 @@ async function linkIdList(graph, linkType, from, targetType, ids) {
   }
 }
 
-async function latestLogActor(objects, ref, actions, fallbackStates = []) {
+const DEPLOYMENT_FORBIDDEN_PREFIXES = ['colab', 'gcp', 'governance'];
+const RECONCILIATION_RECEIPT_RULES = {
+  Active: {
+    statuses: ['activated', 'active'],
+    operations: ['ActivateStrategy', 'ReconcileDeployment', 'ReconcileStrategyDeployment'],
+    forbiddenPrefixes: DEPLOYMENT_FORBIDDEN_PREFIXES,
+  },
+  Suspended: {
+    statuses: ['suspended', 'paused'],
+    operations: ['SuspendStrategy', 'PauseStrategy', 'ReconcileDeployment', 'ReconcileStrategyDeployment'],
+    forbiddenPrefixes: DEPLOYMENT_FORBIDDEN_PREFIXES,
+  },
+  Retired: {
+    statuses: ['retired', 'stopped', 'canceled'],
+    operations: ['RetireStrategy', 'CancelStrategy', 'StopStrategy', 'ReconcileDeployment', 'ReconcileStrategyDeployment'],
+    forbiddenPrefixes: DEPLOYMENT_FORBIDDEN_PREFIXES,
+  },
+};
+const READY_RECEIPT_RULE = {
+  statuses: ['ready'],
+  operations: ['PrepareResearchEnvironment', 'VerifyResearchEnvironment'],
+  forbiddenPrefixes: ['governance'],
+};
+const CANCEL_RECEIPT_RULE = {
+  statuses: ['retired', 'stopped', 'canceled'],
+  operations: ['CancelStrategy', 'RetireStrategy', 'StopStrategy'],
+  forbiddenPrefixes: DEPLOYMENT_FORBIDDEN_PREFIXES,
+};
+const RESERVED_GOV_OP_RE = /^governance:/i;
+const RESERVED_GOV_RECEIPT_ID_RE = /^(?:rcpt:(?:gov|resume|request):|governance:)/i;
+const RESERVED_GOV_SOURCE_RE = /^foundry:governance(?:$|:)/i;
+const govDeploymentReceiptId = (deploymentId, revision) => `rcpt:gov:deployment:${String(deploymentId).slice(0, 150)}:r${revision}`;
+
+async function latestLogEntry(objects, ref, actions, fallbackStates = []) {
   const logs = [];
   if (typeof objects.query === 'function') {
     for (let cursor; ;) {
@@ -219,15 +252,74 @@ async function latestLogActor(objects, ref, actions, fallbackStates = []) {
     const sa = BigInt(a.properties.sequence ?? '0'), sb = BigInt(b.properties.sequence ?? '0');
     return sa < sb ? -1 : sa > sb ? 1 : 0;
   });
-  return matched.at(-1)?.properties?.actor;
+  return matched.at(-1)?.properties;
 }
 
-function receiptVerified(receiptProps, expectedStatuses) {
+async function latestLogActor(objects, ref, actions, fallbackStates = []) {
+  const entry = await latestLogEntry(objects, ref, actions, fallbackStates);
+  return entry?.actor;
+}
+
+async function latestDeploymentReset(objects, deployment) {
+  return latestLogEntry(objects, deployment, ['RecordDeploymentSuspended', 'RequestResume'], ['Suspended']);
+}
+
+async function existedAt(objects, ref, knowledgeAt) {
+  try {
+    const prior = await objects.read(ref, { knowledgeAt });
+    return Boolean(prior);
+  } catch (error) {
+    if (error?.status === 404 || error?.name === 'NotFound' || /not found|unavailable at the requested asOf/i.test(String(error?.message ?? ''))) {
+      return false;
+    }
+    return true;
+  }
+}
+
+async function isFreshAfterReset(objects, record, resetLog) {
+  if (!resetLog) return true;
+  const resetAt = resetLog.recordedAt ?? resetLog.timestamp;
+  const resetMs = Date.parse(resetAt);
+  if (!Number.isFinite(resetMs)) return false;
+  if (record.properties?.dataAsOf !== undefined) {
+    const dataAsOfMs = Date.parse(record.properties.dataAsOf);
+    if (!Number.isFinite(dataAsOfMs) || dataAsOfMs < resetMs) return false;
+  }
+  if (await existedAt(objects, record.ref, resetAt)) return false;
+  return true;
+}
+
+function parseReceiptOperation(operationId) {
+  if (typeof operationId !== 'string') return undefined;
+  const trimmed = operationId.trim();
+  if (!trimmed) return undefined;
+  const idx = trimmed.indexOf(':');
+  if (idx === -1) return { full: trimmed, prefix: '', name: trimmed };
+  return { full: trimmed, prefix: trimmed.slice(0, idx).toLowerCase(), name: trimmed.slice(idx + 1) };
+}
+
+function receiptVerified(receiptProps, expectedStatuses, { expectedOperations, forbiddenPrefixes } = {}) {
   if (!receiptProps) return false;
   if (!isSha256(receiptProps.payloadDigest)) return false;
   if (typeof receiptProps.externalId !== 'string' || !receiptProps.externalId.trim()) return false;
   if (typeof receiptProps.verifiedSource !== 'string' || !receiptProps.verifiedSource.trim()) return false;
+  const src = receiptProps.verifiedSource.trim();
+  if (RESERVED_GOV_SOURCE_RE.test(src)) return false;
+  const op = parseReceiptOperation(receiptProps.operationId);
+  if (op && RESERVED_GOV_OP_RE.test(op.full)) return false;
   if (Array.isArray(expectedStatuses) && expectedStatuses.length && !expectedStatuses.includes(receiptProps.status)) return false;
+  if (Array.isArray(forbiddenPrefixes) && forbiddenPrefixes.length) {
+    const blocked = new Set(forbiddenPrefixes.map(p => String(p).toLowerCase()));
+    const providerPrefix = typeof receiptProps.providerRef === 'string' ? receiptProps.providerRef.trim().toLowerCase() : '';
+    const srcPrefix = src.includes(':') ? src.slice(0, src.indexOf(':')).toLowerCase() : '';
+    if ((op?.prefix && blocked.has(op.prefix)) || (providerPrefix && blocked.has(providerPrefix)) || (srcPrefix && blocked.has(srcPrefix))) {
+      return false;
+    }
+  }
+  if (Array.isArray(expectedOperations) && expectedOperations.length) {
+    if (!op) return false;
+    if (!expectedOperations.includes(op.name) && !expectedOperations.includes(op.full)) return false;
+  }
   return true;
 }
 
@@ -403,9 +495,9 @@ export const guards = {
     return spent + committed + estimatedAmount <= limit;
   },
 
-  async ExecutionReceiptIsVerified({ receipt, expectedStatuses }, { objects }) {
+  async ExecutionReceiptIsVerified({ receipt, expectedStatuses, expectedOperations, forbiddenPrefixes }, { objects }) {
     const obj = await objects.read(receipt);
-    return receiptVerified(obj.properties, expectedStatuses);
+    return receiptVerified(obj.properties, expectedStatuses, { expectedOperations, forbiddenPrefixes });
   },
 
   async ValidationReadyForPortfolio({ validation, targetState, conclusion }, { objects }) {
@@ -453,38 +545,66 @@ export const guards = {
   },
 
   async DeploymentRiskAssessmentIsValid({ deployment, riskAssessment }, { objects }) {
-    const [dep, assessment] = await Promise.all([objects.read(deployment), objects.read(riskAssessment)]);
+    const [dep, assessment, resetLog] = await Promise.all([
+      objects.read(deployment),
+      objects.read(riskAssessment),
+      latestDeploymentReset(objects, deployment),
+    ]);
     const p = assessment.properties;
-    return p.result === 'pass'
-      && isUnexpired(p.validUntil)
-      && p.strategyVersionRef === dep.properties.strategyVersionRef
-      && p.allocationProposalRef === dep.properties.allocationProposalRef;
+    if (
+      p.result !== 'pass'
+      || !isUnexpired(p.validUntil)
+      || p.strategyVersionRef !== dep.properties.strategyVersionRef
+      || p.allocationProposalRef !== dep.properties.allocationProposalRef
+    ) return false;
+    return isFreshAfterReset(objects, assessment, resetLog);
   },
 
   async DeploymentApproverIsIndependent({ deployment, riskApproval }, context) {
-    const [dep, approval] = await Promise.all([context.objects.read(deployment), context.objects.read(riskApproval)]);
+    const [dep, approval, resetLog] = await Promise.all([
+      context.objects.read(deployment),
+      context.objects.read(riskApproval),
+      latestDeploymentReset(context.objects, deployment),
+    ]);
     const dp = dep.properties, ap = approval.properties;
     if (!dp.riskAssessmentRef || ap.assessmentRef !== dp.riskAssessmentRef) return false;
     if (ap.deploymentDigest !== dp.configDigest || !isUnexpired(ap.validUntil)) return false;
     const assessment = await safeRead(context.objects, { type: 'RiskAssessment', id: dp.riskAssessmentRef });
     if (!assessment || assessment.properties.result !== 'pass' || !isUnexpired(assessment.properties.validUntil)) return false;
+    if (!await isFreshAfterReset(context.objects, assessment, resetLog)) return false;
+    if (!await isFreshAfterReset(context.objects, approval, resetLog)) return false;
     const caller = actorOf(context);
-    let requester;
-    if (dp.lastReceiptRef) {
-      const lastReceipt = await safeRead(context.objects, { type: 'ExecutionReceipt', id: dp.lastReceiptRef });
-      if (lastReceipt?.properties?.operationId === 'governance:RequestResume') {
-        requester = lastReceipt.properties.externalId;
+    if (!caller) return false;
+    const latestReqLog = await latestLogEntry(context.objects, deployment, ['RequestDeployment', 'RequestResume'], ['Requested']);
+    if (!latestReqLog) return false;
+    const expectedGovOp = latestReqLog.action === 'RequestResume' ? 'governance:RequestResume' : 'governance:RequestDeployment';
+    let govRequester;
+    if (typeof dp.lastReceiptRef === 'string' && dp.lastReceiptRef.startsWith('rcpt:gov:deployment:')) {
+      const govReceipt = await safeRead(context.objects, { type: 'ExecutionReceipt', id: dp.lastReceiptRef });
+      if (
+        govReceipt
+        && govReceipt.properties.operationId === expectedGovOp
+        && govReceipt.properties.verifiedSource === 'foundry:governance'
+        && typeof govReceipt.properties.externalId === 'string'
+        && govReceipt.properties.externalId.trim()
+      ) {
+        govRequester = govReceipt.properties.externalId.trim();
       }
     }
-    if (!requester) {
-      requester = await latestLogActor(context.objects, deployment, ['RequestDeployment', 'RequestResume'], ['Requested']);
-    }
-    if (caller && requester && caller === requester) return false;
+    const logActor = typeof latestReqLog.actor === 'string' && !latestReqLog.actor.startsWith('org:')
+      ? latestReqLog.actor.trim()
+      : '';
+    const requester = govRequester || logActor;
+    if (!requester || caller === requester) return false;
+    if (logActor && caller === logActor) return false;
     return true;
   },
 
   async DeploymentIsAuthorizedForActivation({ deployment }, { objects }) {
-    const dep = await objects.read(deployment);
+    const [dep, resetLog] = await Promise.all([
+      objects.read(deployment),
+      latestDeploymentReset(objects, deployment),
+    ]);
     const dp = dep.properties;
     if (dp.desiredState !== 'active' || !dp.riskAssessmentRef || !dp.approvalRef) return false;
     const [assessment, approval] = await Promise.all([
@@ -492,18 +612,27 @@ export const guards = {
       safeRead(objects, { type: 'RiskApproval', id: dp.approvalRef }),
     ]);
     if (!assessment || !approval) return false;
-    return assessment.properties.result === 'pass'
-      && isUnexpired(assessment.properties.validUntil)
-      && approval.properties.assessmentRef === dp.riskAssessmentRef
-      && approval.properties.deploymentDigest === dp.configDigest
-      && isUnexpired(approval.properties.validUntil);
+    if (
+      assessment.properties.result !== 'pass'
+      || !isUnexpired(assessment.properties.validUntil)
+      || approval.properties.assessmentRef !== dp.riskAssessmentRef
+      || approval.properties.deploymentDigest !== dp.configDigest
+      || !isUnexpired(approval.properties.validUntil)
+    ) return false;
+    if (!await isFreshAfterReset(objects, assessment, resetLog)) return false;
+    if (!await isFreshAfterReset(objects, approval, resetLog)) return false;
+    return true;
   },
 
   async DeploymentReconciliationIsValid({ targetState, receiptId }, { objects }) {
     if (targetState === 'Unknown') return true;
-    if (!receiptId) return false;
+    const rule = RECONCILIATION_RECEIPT_RULES[targetState];
+    if (!rule || !receiptId) return false;
     const receipt = await safeRead(objects, { type: 'ExecutionReceipt', id: receiptId });
-    return Boolean(receipt && receiptVerified(receipt.properties));
+    return Boolean(receipt && receiptVerified(receipt.properties, rule.statuses, {
+      expectedOperations: rule.operations,
+      forbiddenPrefixes: rule.forbiddenPrefixes,
+    }));
   },
 
   async IncidentCloseHasEvidence({ incident, targetState, receiptId, review }, { objects }) {
@@ -576,6 +705,15 @@ export const queries = {
 const edits = {
   // --- Receipts & Artifacts ---
   async RecordExecutionReceipt(input, context) {
+    if (typeof input.operationId === 'string' && RESERVED_GOV_OP_RE.test(input.operationId.trim())) {
+      throw new Error('operationId prefix "governance:" is reserved for internal governance state');
+    }
+    if (typeof input.receiptId === 'string' && RESERVED_GOV_RECEIPT_ID_RE.test(input.receiptId.trim())) {
+      throw new Error('receiptId prefix is reserved for internal governance state');
+    }
+    if (typeof input.verifiedSource === 'string' && RESERVED_GOV_SOURCE_RE.test(input.verifiedSource.trim())) {
+      throw new Error('verifiedSource "foundry:governance" is reserved for internal governance state');
+    }
     const ref = { type: 'ExecutionReceipt', id: input.receiptId };
     return context.edit(ref, async graph => {
       await graph.create(ref, clean({
@@ -1055,11 +1193,16 @@ const edits = {
   async VerifyResearchEnvironment({ environment, targetState, receiptId, health }, context) {
     return context.edit(environment, async graph => {
       const current = await graph.read(environment);
-      if (targetState === 'Ready') {
+      if (targetState === 'Ready' || receiptId) {
         if (!receiptId) throw new Error('Ready environment requires a verified startup ExecutionReceipt');
         const receipt = await graph.read({ type: 'ExecutionReceipt', id: receiptId });
-        if (!receiptVerified(receipt.properties)) throw new Error('Startup ExecutionReceipt failed verification');
-        await replaceLink(graph, 'ResearchEnvironmentInstanceStartupReceipt', 'startupReceipt', environment, receipt.ref);
+        if (!receiptVerified(receipt.properties, READY_RECEIPT_RULE.statuses, {
+          expectedOperations: READY_RECEIPT_RULE.operations,
+          forbiddenPrefixes: READY_RECEIPT_RULE.forbiddenPrefixes,
+        })) throw new Error('Startup ExecutionReceipt failed verification');
+        if (targetState === 'Ready') {
+          await replaceLink(graph, 'ResearchEnvironmentInstanceStartupReceipt', 'startupReceipt', environment, receipt.ref);
+        }
       }
       await graph.edit(environment, current.revision, clean({
         state: targetState,
@@ -1192,20 +1335,34 @@ const edits = {
   },
 
   async RequestDeployment(input, context) {
+    const requester = actorOf(context);
+    if (!requester) throw new Error('RequestDeployment requires an authenticated principal');
     const ref = { type: 'StrategyDeployment', id: input.deploymentId };
+    const receiptId = govDeploymentReceiptId(input.deploymentId, 0);
+    const receiptRef = { type: 'ExecutionReceipt', id: receiptId };
     return context.edit(ref, async graph => {
+      await graph.create(receiptRef, {
+        receiptId,
+        title: `Deployment governance request for ${input.deploymentId}`,
+        operationId: 'governance:RequestDeployment',
+        externalId: requester,
+        status: 'deployment_requested',
+        observedAt: new Date().toISOString(),
+        verifiedSource: 'foundry:governance',
+      });
       await graph.create(ref, {
         deploymentId: input.deploymentId, title: input.title, strategyVersionRef: input.strategyVersion.id,
         targetPortfolioRef: input.targetPortfolio.id, tradingAccountRef: input.tradingAccount.id,
         targetRuntimeDeploymentRef: input.targetRuntimeDeploymentRef, environmentRef: input.environmentRef,
         allocationProposalRef: input.allocationProposal.id, desiredState: 'active', observedState: 'unknown',
-        configDigest: input.configDigest, state: 'Requested',
+        configDigest: input.configDigest, lastReceiptRef: receiptId, state: 'Requested',
       });
       await graph.linkBatch([
         { type: 'StrategyDeploymentStrategyVersion', from: ref, to: input.strategyVersion },
         { type: 'StrategyDeploymentTargetPortfolio', from: ref, to: input.targetPortfolio },
         { type: 'StrategyDeploymentTradingAccount', from: ref, to: input.tradingAccount },
         { type: 'StrategyDeploymentAllocationProposal', from: ref, to: input.allocationProposal },
+        { type: 'StrategyDeploymentLastReceipt', from: ref, to: receiptRef },
       ]);
       await safeLink(graph, { type: 'StrategyDeploymentTargetRuntimeDeployment', from: ref, to: { type: 'ServiceDeployment', id: input.targetRuntimeDeploymentRef } });
       await safeLink(graph, { type: 'StrategyDeploymentEnvironment', from: ref, to: { type: 'DeploymentEnvironment', id: input.environmentRef } });
@@ -1281,22 +1438,23 @@ const edits = {
   },
 
   async RequestResume({ deployment }, context) {
+    const requester = actorOf(context);
+    if (!requester) throw new Error('RequestResume requires an authenticated principal');
     return context.edit(deployment, async graph => {
       const current = await graph.read(deployment);
-      const requester = actorOf(context);
-      const receiptId = `rcpt:resume:${deployment.id}:r${current.revision}`.slice(0, 200);
+      const receiptId = govDeploymentReceiptId(deployment.id, current.revision);
       const receiptRef = { type: 'ExecutionReceipt', id: receiptId };
-      if (!await safeRead(graph, receiptRef)) {
-        await graph.create(receiptRef, {
-          receiptId,
-          title: `Resume governance request for ${deployment.id}`,
-          operationId: 'governance:RequestResume',
-          externalId: requester || 'unknown',
-          status: 'resume_requested',
-          observedAt: new Date().toISOString(),
-          verifiedSource: 'foundry:governance',
-        });
-      }
+      // Unconditionally create a fresh reserved governance receipt (RecordExecutionReceipt blocks this namespace)
+      // so requester identity stays unforgeable even on org-scoped objects where edit_history records the org scope.
+      await graph.create(receiptRef, {
+        receiptId,
+        title: `Resume governance request for ${deployment.id}`,
+        operationId: 'governance:RequestResume',
+        externalId: requester,
+        status: 'resume_requested',
+        observedAt: new Date().toISOString(),
+        verifiedSource: 'foundry:governance',
+      });
       // Resuming clears prior assessment/approval so fresh risk assessment and four-eyes approval are mandatory.
       await clearLink(graph, 'StrategyDeploymentRiskAssessment', 'riskAssessment', deployment);
       await clearLink(graph, 'StrategyDeploymentApproval', 'approval', deployment);
@@ -1329,12 +1487,19 @@ const edits = {
     return context.edit(deployment, async graph => {
       const current = await graph.read(deployment);
       let observedAt;
-      if (targetState === 'Retired') {
+      if (targetState === 'Retired' || receiptId) {
         if (!receiptId) throw new Error('Confirming cancellation to Retired requires a verified ExecutionReceipt');
         const receipt = await graph.read({ type: 'ExecutionReceipt', id: receiptId });
-        if (!receiptVerified(receipt.properties)) throw new Error('Cancellation ExecutionReceipt failed verification');
-        observedAt = receipt.properties.observedAt;
-        await replaceLink(graph, 'StrategyDeploymentLastReceipt', 'lastReceipt', deployment, receipt.ref);
+        if (!receiptVerified(receipt.properties, CANCEL_RECEIPT_RULE.statuses, {
+          expectedOperations: CANCEL_RECEIPT_RULE.operations,
+          forbiddenPrefixes: CANCEL_RECEIPT_RULE.forbiddenPrefixes,
+        })) {
+          throw new Error('Cancellation ExecutionReceipt failed verification');
+        }
+        if (targetState === 'Retired') {
+          observedAt = receipt.properties.observedAt;
+          await replaceLink(graph, 'StrategyDeploymentLastReceipt', 'lastReceipt', deployment, receipt.ref);
+        }
       }
       await graph.edit(deployment, current.revision, clean({
         state: targetState,
