@@ -2,22 +2,27 @@
 //   AllocateCompute, PrepareResearchEnvironment, SubmitComputeJob, ReadComputeJobStatus,
 //   CollectArtifacts, CancelComputeJob, ReleaseCompute.
 //
-// Security & empirical CLI boundaries (aligned with live `colab` v0.8.0 `--help`):
+// Security & empirical CLI boundaries (aligned with live `colab` v0.8.0 `--help` and CLI source):
 // - Strictly scoped to sandbox/research compute lifecycle; zero live trading or production risk operations.
 // - Shell-free allowlist runner (`execFile` via `cli.mjs`), strict typed argument validation, zero shell interpolation.
 // - Strict output redaction (emails, bearer/OAuth/API tokens, private keys never persist in receipts or errors).
 // - Verifies `colab version` is semver-compatible with `ADAPTERS.colab.verifiedWith` (`>=0.8.0 <0.9.0`) before executing.
-// - Zero fake CLI flags:
-//   * `colab new` uses `--high-mem` (not `--high-memory`).
-//   * `colab exec` uses `-s <session> -f <local_script> --env KEY=VALUE` (real `colab exec` flags).
-//   * `colab download` uses positional `<remote_path> <local_path>` with `-s <session>` (not `--remote`/`--output`).
+// - Prevents local script TOCTOU by reading/hashing once and staging verified bytes into a private 0600 temp file.
+// - Uses an adapter-controlled setup wrapper (random nonce post-completion marker) and job-ID-aware launcher/state
+//   protocol (`monday-jobs/<jobId>.json`, `monday-jobs/active.json`) so arbitrary script stdout cannot spoof readiness
+//   or acceptance, retries of active/terminal jobs never re-execute, and cancellation requires positive job ownership.
 // - Produces canonical SHA-256 payload digests and artifact digests, with readback verification into Foundry records.
-import { createHash } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import {
+  chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, sep } from 'node:path';
 import { ADAPTERS, CAPABILITIES, checkAdapterVersion } from '../resources/catalogue.mjs';
 import { runner } from './cli.mjs';
-import { parseSessions, parseUsage, parseVersion } from './colab.mjs';
+import {
+  normalizeColabHardware, normalizeColabShape, parseSessions, parseUsage, parseVersion,
+} from './colab.mjs';
 import { assertNoSecrets, redactText } from './redact.mjs';
 
 const GPUS = new Set(['T4', 'L4', 'G4', 'H100', 'A100']);
@@ -29,6 +34,14 @@ const JOB_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const ENVSPEC_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$/;
 const RELPATH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,180}$/;
 const LOCALFILE_RE = /^\/[A-Za-z0-9._/-]{1,240}$/;
+const REMOTE_JOBS_DIR = 'monday-jobs';
+const REUSABLE_JOB_STATUSES = new Set(['accepted', 'running', 'succeeded', 'failed', 'canceled']);
+const TERMINAL_JOB_STATUSES = new Set(['succeeded', 'failed', 'canceled']);
+const ACTIVE_JOB_STATUSES = new Set(['accepted', 'running']);
+const PYTHON_ERROR_RE = /(?:Traceback \(most recent call last\):|^\s*(?:[A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception)|KeyboardInterrupt|SystemExit):)/m;
+const TIMESTAMP_RE = /^(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)$/;
+const LAST_EXEC_AT_RE = /^(.*?)\s+at\s+(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)$/;
+const SESSION_STATUS_ROW_RE = /^\[(.+?)\]\s+[A-Za-z0-9._-]+\s+\|\s+Hardware:\s*[^|]+\|\s+Shape:\s*[^|]+\|\s+Variant:\s*\S+\s+\|\s+Status:\s*(.+?)\s*$/m;
 
 export const COLAB_COMPUTE_OPERATIONS = CAPABILITIES
   .filter(c => c.provider === 'colab' && c.executor === 'colab-compute')
@@ -87,7 +100,7 @@ function assertLocalScriptPath(p, label) {
   }
 }
 
-function verifyLocalScriptFile(scriptPath, { expectedDigest, requireExists = false } = {}) {
+function readAndVerifyLocalScript(scriptPath, { expectedDigest, requireExists = false } = {}) {
   let st;
   try {
     st = lstatSync(scriptPath);
@@ -101,11 +114,158 @@ function verifyLocalScriptFile(scriptPath, { expectedDigest, requireExists = fal
   if (!st.isFile()) {
     throw new Error(`Script path must be a regular file: ${redactOutput(scriptPath)}`);
   }
-  const digest = sha256Hex(readFileSync(scriptPath));
+  const bytes = readFileSync(scriptPath);
+  const digest = sha256Hex(bytes);
   if (expectedDigest && digest !== expectedDigest) {
     throw new Error(`Local script SHA-256 mismatch for ${redactOutput(scriptPath)}: expected ${expectedDigest}, got ${digest}`);
   }
-  return digest;
+  return { bytes, digest };
+}
+
+function stagingBaseDir() {
+  const candidate = tmpdir();
+  return LOCALFILE_RE.test(candidate) ? candidate : '/tmp';
+}
+
+async function withStagedTempDir(prefix, fn) {
+  const dir = mkdtempSync(join(stagingBaseDir(), prefix));
+  chmodSync(dir, 0o700);
+  try {
+    return await fn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function withStagedTempFile(filename, content, fn) {
+  return withStagedTempDir('monday-colab-stage-', async dir => {
+    const filePath = join(dir, filename);
+    writeFileSync(filePath, content, { mode: 0o600 });
+    return fn(filePath);
+  });
+}
+
+function buildSetupWrapper(scriptBytes, nonce) {
+  const b64 = scriptBytes.toString('base64');
+  return [
+    'import base64, json, sys',
+    `_MONDAY_NONCE = ${JSON.stringify(nonce)}`,
+    `_MONDAY_SRC = base64.b64decode(${JSON.stringify(b64)}).decode("utf-8")`,
+    '_MONDAY_OK = False',
+    'try:',
+    '    exec(compile(_MONDAY_SRC, "<monday-setup>", "exec"), {"__name__": "__main__"})',
+    '    _MONDAY_OK = True',
+    'except SystemExit as _e:',
+    '    _code = _e.code if isinstance(_e.code, int) else (0 if _e.code is None else 1)',
+    '    if _code == 0:',
+    '        _MONDAY_OK = True',
+    '    else:',
+    '        print(f"MONDAY_SETUP_RESULT:{_MONDAY_NONCE}:" + json.dumps({"ok": False, "error": f"SystemExit({_code})"}), flush=True)',
+    '        raise',
+    'except BaseException as _e:',
+    '    print(f"MONDAY_SETUP_RESULT:{_MONDAY_NONCE}:" + json.dumps({"ok": False, "error": f"{type(_e).__name__}: {_e}"}), flush=True)',
+    '    raise',
+    'if _MONDAY_OK:',
+    '    print(f"MONDAY_SETUP_RESULT:{_MONDAY_NONCE}:" + json.dumps({"ok": True}), flush=True)',
+    '',
+  ].join('\n');
+}
+
+function buildJobLauncherWrapper(scriptBytes, { session, jobId, scriptDigest, inputDigest, nonce }) {
+  const b64 = scriptBytes.toString('base64');
+  const jobsDir = REMOTE_JOBS_DIR;
+  return [
+    'import base64, datetime, json, os, subprocess, sys',
+    `_NONCE = ${JSON.stringify(nonce)}`,
+    `_SESSION = ${JSON.stringify(session)}`,
+    `_JOB_ID = ${JSON.stringify(jobId)}`,
+    `_SCRIPT_DIGEST = ${JSON.stringify(scriptDigest)}`,
+    `_INPUT_DIGEST = ${JSON.stringify(inputDigest)}`,
+    `_JOBS_DIR = ${JSON.stringify(jobsDir)}`,
+    `_SCRIPT_B64 = ${JSON.stringify(b64)}`,
+    'os.makedirs(_JOBS_DIR, exist_ok=True)',
+    '_state_path = os.path.join(_JOBS_DIR, f"{_JOB_ID}.json")',
+    '_active_path = os.path.join(_JOBS_DIR, "active.json")',
+    '_now = lambda: datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")',
+    'if os.path.exists(_state_path):',
+    '    with open(_state_path, "r", encoding="utf-8") as _f:',
+    '        _existing = json.load(_f)',
+    '    _existing["idempotentReuse"] = True',
+    '    print(f"MONDAY_JOB_LAUNCHER:{_NONCE}:" + json.dumps(_existing), flush=True)',
+    'else:',
+    '    _script_path = os.path.join(_JOBS_DIR, f"{_JOB_ID}.script.py")',
+    '    _runner_path = os.path.join(_JOBS_DIR, f"{_JOB_ID}.runner.py")',
+    '    _log_path = os.path.join(_JOBS_DIR, f"{_JOB_ID}.log")',
+    '    with open(_script_path, "wb") as _sf:',
+    '        _sf.write(base64.b64decode(_SCRIPT_B64))',
+    '    os.chmod(_script_path, 0o600)',
+    '    _runner_code = (',
+    '        "import datetime, json, os, subprocess, sys\\n"',
+    '        "state_path, active_path, script_path, log_path, job_id, ext_id, sdig, idig = sys.argv[1:9]\\n"',
+    '        "now = lambda: datetime.datetime.now(datetime.timezone.utc).strftime(\'%Y-%m-%dT%H:%M:%S.%fZ\')\\n"',
+    '        "def write_json(path, data):\\n"',
+    '        "    tmp = path + \'.tmp\'\\n"',
+    '        "    with open(tmp, \'w\', encoding=\'utf-8\') as f: json.dump(data, f)\\n"',
+    '        "    os.replace(tmp, path)\\n"',
+    '        "started = now()\\n"',
+    '        "rec = {\'jobId\': job_id, \'externalId\': ext_id, \'status\': \'running\', \'pid\': os.getpid(), \'scriptDigest\': sdig, \'inputDigest\': idig, \'startedAt\': started}\\n"',
+    '        "write_json(state_path, rec)\\n"',
+    '        "write_json(active_path, rec)\\n"',
+    '        "with open(log_path, \'ab\') as lf:\\n"',
+    '        "    proc = subprocess.run([sys.executable, script_path], stdout=lf, stderr=lf)\\n"',
+    '        "final_status = \'succeeded\' if proc.returncode == 0 else \'failed\'\\n"',
+    '        "rec[\'status\'] = final_status\\n"',
+    '        "rec[\'exitCode\'] = proc.returncode\\n"',
+    '        "rec[\'finishedAt\'] = now()\\n"',
+    '        "write_json(state_path, rec)\\n"',
+    '        "write_json(active_path, rec)\\n"',
+    '    )',
+    '    with open(_runner_path, "w", encoding="utf-8") as _rf:',
+    '        _rf.write(_runner_code)',
+    '    os.chmod(_runner_path, 0o600)',
+    '    _ext_id = f"{_SESSION}:{_JOB_ID}"',
+    '    _started = _now()',
+    '    _init = {"jobId": _JOB_ID, "externalId": _ext_id, "status": "accepted", "scriptDigest": _SCRIPT_DIGEST, "inputDigest": _INPUT_DIGEST, "startedAt": _started}',
+    '    with open(_state_path + ".tmp", "w", encoding="utf-8") as _f:',
+    '        json.dump(_init, _f)',
+    '    os.replace(_state_path + ".tmp", _state_path)',
+    '    with open(_active_path + ".tmp", "w", encoding="utf-8") as _f:',
+    '        json.dump(_init, _f)',
+    '    os.replace(_active_path + ".tmp", _active_path)',
+    '    _proc = subprocess.Popen(',
+    '        [sys.executable, _runner_path, _state_path, _active_path, _script_path, _log_path, _JOB_ID, _ext_id, _SCRIPT_DIGEST, _INPUT_DIGEST],',
+    '        start_new_session=True,',
+    '        stdin=subprocess.DEVNULL,',
+    '        stdout=subprocess.DEVNULL,',
+    '        stderr=subprocess.DEVNULL,',
+    '    )',
+    '    _init["pid"] = _proc.pid',
+    '    print(f"MONDAY_JOB_LAUNCHER:{_NONCE}:" + json.dumps(_init), flush=True)',
+    '',
+  ].join('\n');
+}
+
+function hasPythonExecutionError(stderr, stdout = '') {
+  return PYTHON_ERROR_RE.test(String(stderr ?? '')) || /Traceback \(most recent call last\):/.test(String(stdout ?? ''));
+}
+
+function parseMarkerJson(text, prefix, nonce) {
+  const lines = String(text ?? '').split('\n');
+  let found;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (nonce) {
+      const tag = `${prefix}:${nonce}:`;
+      if (!trimmed.startsWith(tag)) continue;
+      try { found = JSON.parse(trimmed.slice(tag.length)); } catch { return { invalid: true }; }
+    } else if (trimmed.startsWith(`${prefix}:`)) {
+      const rest = trimmed.slice(prefix.length + 1);
+      const sepIdx = rest.indexOf(':');
+      if (sepIdx === -1) continue;
+      try { found = JSON.parse(rest.slice(sepIdx + 1)); } catch { return { invalid: true }; }
+    }
+  }
+  return found;
 }
 
 function resolveConfinedArtifactFile(artifactDir, relPath) {
@@ -223,13 +383,25 @@ export function validateColabInput(operation, input) {
       if (!SHA256_RE.test(input.inputDigest ?? '')) throw new Error('SubmitComputeJob requires a SHA-256 inputDigest');
       return { session: input.session, jobId: input.jobId, scriptPath: input.scriptPath, scriptDigest: input.scriptDigest, inputDigest: input.inputDigest };
     case 'ReadComputeJobStatus':
-      return { session: input.session };
-    case 'CollectArtifacts':
+      if (input.jobId !== undefined && !JOB_RE.test(input.jobId ?? '')) throw new Error('Invalid jobId');
+      return { session: input.session, ...(input.jobId ? { jobId: input.jobId } : {}) };
+    case 'CollectArtifacts': {
       if (!Array.isArray(input.paths) || !input.paths.length || input.paths.length > 50) {
         throw new Error('CollectArtifacts requires 1..50 relative paths');
       }
       for (const path of input.paths) assertRelativePath(path);
-      return { session: input.session, paths: [...input.paths], expectedDigests: input.expectedDigests };
+      if (!input.expectedDigests || typeof input.expectedDigests !== 'object' || Array.isArray(input.expectedDigests)) {
+        throw new Error('CollectArtifacts requires expectedDigests declaring a SHA-256 digest for every requested path');
+      }
+      const expectedDigests = {};
+      for (const path of input.paths) {
+        if (!Object.hasOwn(input.expectedDigests, path) || !SHA256_RE.test(input.expectedDigests[path] ?? '')) {
+          throw new Error(`CollectArtifacts has no declared SHA-256 digest for ${redactOutput(path)}`);
+        }
+        expectedDigests[path] = input.expectedDigests[path];
+      }
+      return { session: input.session, paths: [...input.paths], expectedDigests };
+    }
     case 'CancelComputeJob':
       if (!JOB_RE.test(input.jobId ?? '')) throw new Error('CancelComputeJob requires a valid jobId');
       return { session: input.session, jobId: input.jobId };
@@ -240,13 +412,73 @@ export function validateColabInput(operation, input) {
   }
 }
 
-const parseField = (text, label) => new RegExp(`^${label}:\\s*(.+?)\\s*$`, 'mi').exec(String(text ?? ''))?.[1];
+const parseField = (text, label) => new RegExp(`^\\s*${label}:\\s*(.+?)\\s*$`, 'mi').exec(String(text ?? ''))?.[1];
 
+/**
+ * Parses `colab status -s <session>` output for both pinned `colab` v0.8.0 format:
+ *   `[session] endpoint | Hardware: T4 | Shape: Standard | Variant: GPU | Status: IDLE`
+ *   `[session] endpoint | Hardware: T4 | Shape: High-RAM | Variant: GPU | Status: BUSY (exec(/tmp/job.py))`
+ *   `  Last Execution: /tmp/job.py at 2026-12-07 01:00:00`
+ * and structured key-value lines (`Status: ...`, `Last execution: ...`, `Job: ...`).
+ * Never fabricates a timestamp or returns a filename as `lastExecutionAt`.
+ */
 export function parseStatusOutput(text) {
-  const status = parseField(text, 'Status')?.toLowerCase();
-  const lastExecutionAt = parseField(text, 'Last execution');
-  const jobId = parseField(text, 'Job');
-  return { status, lastExecutionAt, jobId };
+  const raw = String(text ?? '');
+  let status;
+  let runningDetail;
+
+  const rowMatch = SESSION_STATUS_ROW_RE.exec(raw);
+  if (rowMatch) {
+    const rawStatus = rowMatch[2].trim();
+    if (/^IDLE$/i.test(rawStatus)) {
+      status = 'idle';
+    } else {
+      const busyMatch = /^BUSY(?:\s*\((.*)\))?$/i.exec(rawStatus);
+      if (busyMatch) {
+        status = 'running';
+        if (busyMatch[1]?.trim()) runningDetail = busyMatch[1].trim();
+      } else {
+        status = rawStatus.toLowerCase();
+      }
+    }
+  } else {
+    const fieldStatus = parseField(raw, 'Status');
+    if (fieldStatus) {
+      if (/^IDLE$/i.test(fieldStatus)) {
+        status = 'idle';
+      } else {
+        const busyMatch = /^BUSY(?:\s*\((.*)\))?$/i.exec(fieldStatus);
+        if (busyMatch) {
+          status = 'running';
+          if (busyMatch[1]?.trim()) runningDetail = busyMatch[1].trim();
+        } else {
+          status = fieldStatus.toLowerCase();
+        }
+      }
+    }
+  }
+
+  let lastExecutionAt;
+  let lastExecutionFile;
+  const rawLastExec = parseField(raw, 'Last execution');
+  if (rawLastExec) {
+    const atMatch = LAST_EXEC_AT_RE.exec(rawLastExec);
+    if (atMatch) {
+      lastExecutionFile = atMatch[1].replace(/\s*\|\s*Cell:.*$/, '').trim() || undefined;
+      lastExecutionAt = atMatch[2].trim();
+    } else if (TIMESTAMP_RE.test(rawLastExec)) {
+      lastExecutionAt = rawLastExec.trim();
+    }
+  }
+
+  const jobId = parseField(raw, 'Job');
+  return {
+    status,
+    lastExecutionAt,
+    ...(lastExecutionFile ? { lastExecutionFile } : {}),
+    ...(runningDetail ? { runningDetail } : {}),
+    jobId,
+  };
 }
 
 function buildReceipt({ operation, session, externalId, status, observedAt, commands, details, versionCheck }) {
@@ -287,15 +519,22 @@ export function createColabComputeAdapter({
   artifactDir = '/tmp/monday-colab-artifacts',
   now = () => new Date().toISOString(),
   requireLocalScripts = !exec,
+  allowFixtureStdoutDigest = false,
 } = {}) {
+  const isLiveTransport = !exec;
+  if (isLiveTransport && allowFixtureStdoutDigest) {
+    throw new Error('allowFixtureStdoutDigest is forbidden on live Colab transport');
+  }
   const run = runner(ADAPTERS.colab.program, COLAB_COMPUTE_COMMANDS, exec ? { exec } : {});
   const cfg = `--config=${config}`;
-  const call = async (args, commands) => {
+  const call = async (args, commands, { recordOnFailure = true } = {}) => {
     const res = await run(args);
     const cleanOut = redactOutput(res.stdout);
     const cleanErr = redactOutput(res.stderr);
     const outSha = sha256Hex(cleanOut);
-    commands.push({ command: res.command, exitCode: res.exitCode, sha256: outSha });
+    if (res.exitCode === 0 || recordOnFailure) {
+      commands.push({ command: res.command, exitCode: res.exitCode, sha256: outSha });
+    }
     return { ...res, stdout: cleanOut, stderr: cleanErr, sha256: outSha };
   };
 
@@ -309,26 +548,50 @@ export function createColabComputeAdapter({
     return check;
   }
 
+  /**
+   * Probes a remote launcher state JSON file (`monday-jobs/<jobId>.json` or `monday-jobs/active.json`)
+   * using `colab download` (Contents API, works even while the kernel is BUSY).
+   */
+  async function readRemoteJobState(session, remoteRelPath, commands) {
+    return withStagedTempDir('monday-colab-probe-', async dir => {
+      const localTarget = join(dir, 'state.json');
+      const res = await call([cfg, '--auth=adc', 'download', '-s', session, remoteRelPath, localTarget], commands, { recordOnFailure: false });
+      if (res.exitCode !== 0) return undefined;
+      let st;
+      try { st = lstatSync(localTarget); } catch { return undefined; }
+      if (st.isSymbolicLink() || !st.isFile()) return undefined;
+      try {
+        const parsed = JSON.parse(readFileSync(localTarget, 'utf8'));
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : undefined;
+      } catch {
+        return undefined;
+      }
+    });
+  }
+
   const ops = {
     async AllocateCompute(rawInput) {
       const { session, accelerator, highMemory } = validateColabInput('AllocateCompute', rawInput);
       const commands = [];
       const versionCheck = await requireVerifiedCli(commands);
       const observedAt = now();
+      const expectedHardware = normalizeColabHardware(accelerator);
       const expectedShape = highMemory ? 'HIGHMEM' : 'STANDARD';
 
       const before = await call([cfg, '--auth=adc', 'sessions'], commands);
       if (before.exitCode !== 0) throw new Error(`colab sessions failed: ${before.stderr}`);
       const existing = parseSessions(before.stdout).find(s => s.name === session);
       if (existing) {
-        if (existing.hardware !== accelerator || existing.shape !== expectedShape) {
+        const actualHardware = normalizeColabHardware(existing.hardware);
+        const actualShape = normalizeColabShape(existing.shape);
+        if (actualHardware !== expectedHardware || actualShape !== expectedShape) {
           throw new Error(`Existing session ${session} has hardware ${existing.hardware}/${existing.shape}, expected ${accelerator}/${expectedShape}`);
         }
         const receipt = buildReceipt({
           operation: 'AllocateCompute', session, externalId: existing.endpoint, status: 'allocated', observedAt, commands, versionCheck,
-          details: { endpoint: existing.endpoint, accelerator: existing.hardware, shape: existing.shape, idempotentReuse: true },
+          details: { endpoint: existing.endpoint, accelerator: actualHardware, shape: actualShape, idempotentReuse: true },
         });
-        return { endpoint: existing.endpoint, accelerator: existing.hardware, shape: existing.shape, receipt };
+        return { endpoint: existing.endpoint, accelerator: actualHardware, shape: actualShape, receipt };
       }
 
       const newArgs = [cfg, '--auth=adc', 'new', '-s', session];
@@ -342,94 +605,199 @@ export function createColabComputeAdapter({
       const after = await call([cfg, '--auth=adc', 'sessions'], commands);
       if (after.exitCode !== 0) throw new Error(`colab sessions readback failed: ${after.stderr}`);
       const verified = parseSessions(after.stdout).find(s => s.name === session);
-      if (!verified || verified.hardware !== accelerator || verified.shape !== expectedShape) {
+      const verifiedHardware = verified ? normalizeColabHardware(verified.hardware) : undefined;
+      const verifiedShape = verified ? normalizeColabShape(verified.shape) : undefined;
+      if (!verified || verifiedHardware !== expectedHardware || verifiedShape !== expectedShape) {
         throw new Error(`Allocation readback verification failed for session ${session}`);
       }
       const receipt = buildReceipt({
         operation: 'AllocateCompute', session, externalId: verified.endpoint, status: 'allocated', observedAt, commands, versionCheck,
-        details: { endpoint: verified.endpoint, accelerator: verified.hardware, shape: verified.shape },
+        details: { endpoint: verified.endpoint, accelerator: verifiedHardware, shape: verifiedShape },
       });
-      return { endpoint: verified.endpoint, accelerator: verified.hardware, shape: verified.shape, receipt };
+      return { endpoint: verified.endpoint, accelerator: verifiedHardware, shape: verifiedShape, receipt };
     },
 
     async PrepareResearchEnvironment(rawInput) {
       const { session, environmentSpecId, lockfileDigest, scriptPath } = validateColabInput('PrepareResearchEnvironment', rawInput);
-      verifyLocalScriptFile(scriptPath, { requireExists: requireLocalScripts });
+      const localScript = readAndVerifyLocalScript(scriptPath, { requireExists: requireLocalScripts });
       const commands = [];
       const versionCheck = await requireVerifiedCli(commands);
       const observedAt = now();
 
-      const prepared = await call([
-        cfg, '--auth=adc', 'exec', '-s', session, '-f', scriptPath,
-        '--env', `MONDAY_ENV_SPEC=${environmentSpecId}`,
-        '--env', `MONDAY_LOCKFILE_DIGEST=${lockfileDigest}`,
-      ], commands);
-      if (prepared.exitCode !== 0) throw new Error(`PrepareResearchEnvironment failed: ${prepared.stderr}`);
-      const environmentDigest = parseField(prepared.stdout, 'Environment digest');
-      if (!SHA256_RE.test(environmentDigest ?? '') || environmentDigest !== lockfileDigest) {
-        throw new Error(`Environment digest mismatch for ${session}: expected ${lockfileDigest}, got ${environmentDigest ?? 'missing'}`);
+      const executeSetup = async (execFilePath, nonce) => {
+        const prepared = await call([
+          cfg, '--auth=adc', 'exec', '-s', session, '-f', execFilePath,
+          '--env', `MONDAY_ENV_SPEC=${environmentSpecId}`,
+          '--env', `MONDAY_LOCKFILE_DIGEST=${lockfileDigest}`,
+        ], commands);
+        if (prepared.exitCode !== 0) throw new Error(`PrepareResearchEnvironment failed: ${prepared.stderr}`);
+        if (hasPythonExecutionError(prepared.stderr, prepared.stdout)) {
+          throw new Error(`PrepareResearchEnvironment script raised a Python exception: ${prepared.stderr || 'traceback detected'}`);
+        }
+        const marker = parseMarkerJson(prepared.stdout, 'MONDAY_SETUP_RESULT', nonce);
+        if (nonce) {
+          if (!marker || marker.invalid || marker.ok !== true) {
+            throw new Error(`PrepareResearchEnvironment did not emit a verified post-completion success marker${marker?.error ? `: ${marker.error}` : ''}`);
+          }
+        } else {
+          const mockStatus = (parseField(prepared.stdout, 'Setup status') ?? '').toLowerCase();
+          const hasMarkerOk = Boolean(marker && !marker.invalid && marker.ok === true);
+          if (marker?.ok === false || mockStatus === 'failed' || mockStatus === 'error') {
+            throw new Error(`PrepareResearchEnvironment reported failure: ${marker?.error ?? mockStatus}`);
+          }
+          if (!hasMarkerOk && mockStatus !== 'ready' && mockStatus !== 'ok' && mockStatus !== 'succeeded') {
+            throw new Error('PrepareResearchEnvironment did not emit a post-completion success status');
+          }
+        }
+        const environmentDigest = parseField(prepared.stdout, 'Environment digest');
+        if (!SHA256_RE.test(environmentDigest ?? '') || environmentDigest !== lockfileDigest) {
+          throw new Error(`Environment digest mismatch for ${session}: expected ${lockfileDigest}, got ${environmentDigest ?? 'missing'}`);
+        }
+        const receipt = buildReceipt({
+          operation: 'PrepareResearchEnvironment', session, externalId: `${session}:${environmentSpecId}`,
+          status: 'ready', observedAt, commands, versionCheck, details: { environmentSpecId, environmentDigest },
+        });
+        return { environmentDigest, receipt };
+      };
+
+      if (localScript) {
+        const nonce = randomBytes(16).toString('hex');
+        const wrapperSource = buildSetupWrapper(localScript.bytes, nonce);
+        return withStagedTempFile('setup-wrapper.py', wrapperSource, stagedPath => executeSetup(stagedPath, nonce));
       }
-      const receipt = buildReceipt({
-        operation: 'PrepareResearchEnvironment', session, externalId: `${session}:${environmentSpecId}`,
-        status: 'ready', observedAt, commands, versionCheck, details: { environmentSpecId, environmentDigest },
-      });
-      return { environmentDigest, receipt };
+      return executeSetup(scriptPath, undefined);
     },
 
     async SubmitComputeJob(rawInput) {
       const { session, jobId, scriptPath, scriptDigest, inputDigest } = validateColabInput('SubmitComputeJob', rawInput);
-      verifyLocalScriptFile(scriptPath, { expectedDigest: scriptDigest, requireExists: requireLocalScripts });
+      const localScript = readAndVerifyLocalScript(scriptPath, { expectedDigest: scriptDigest, requireExists: requireLocalScripts });
       const commands = [];
       const versionCheck = await requireVerifiedCli(commands);
       const observedAt = now();
 
       const statusRes = await call([cfg, '--auth=adc', 'status', '-s', session], commands);
       const current = statusRes.exitCode === 0 ? parseStatusOutput(statusRes.stdout) : {};
-      if (current.jobId === jobId && (current.status === 'accepted' || current.status === 'running')) {
+
+      // Check authoritative existing job record (both active AND terminal jobs deduplicate without re-executing!).
+      const remoteJobState = current.jobId === jobId
+        ? { jobId: current.jobId, status: current.status, externalId: `${session}:${jobId}` }
+        : await readRemoteJobState(session, `${REMOTE_JOBS_DIR}/${jobId}.json`, commands);
+
+      if (remoteJobState && remoteJobState.jobId === jobId && REUSABLE_JOB_STATUSES.has(remoteJobState.status)) {
+        const externalId = typeof remoteJobState.externalId === 'string' && remoteJobState.externalId.trim()
+          ? remoteJobState.externalId.trim()
+          : `${session}:${jobId}`;
         const receipt = buildReceipt({
-          operation: 'SubmitComputeJob', session, externalId: `${session}:${jobId}`, status: current.status, observedAt, commands, versionCheck,
+          operation: 'SubmitComputeJob', session, externalId, status: remoteJobState.status, observedAt, commands, versionCheck,
           details: { jobId, scriptDigest, inputDigest, idempotentReuse: true },
         });
-        return { status: current.status, receipt };
+        return { status: remoteJobState.status, receipt };
       }
 
-      const submitted = await call([
-        cfg, '--auth=adc', 'exec', '-s', session, '-f', scriptPath,
-        '--env', `MONDAY_JOB_ID=${jobId}`,
-        '--env', `MONDAY_SCRIPT_DIGEST=${scriptDigest}`,
-        '--env', `MONDAY_INPUT_DIGEST=${inputDigest}`,
-      ], commands);
-      if (submitted.exitCode !== 0) throw new Error(`SubmitComputeJob failed: ${submitted.stderr}`);
-      const parsedStatus = (parseField(submitted.stdout, 'Status') ?? '').toLowerCase();
-      if (parsedStatus !== 'accepted' && parsedStatus !== 'running') {
-        throw new Error(`SubmitComputeJob returned unexpected status: ${parsedStatus || 'missing'}`);
+      // Guard against clobbering a different active job running on the same session.
+      const activeJobState = current.jobId
+        ? { jobId: current.jobId, status: current.status }
+        : await readRemoteJobState(session, `${REMOTE_JOBS_DIR}/active.json`, commands);
+      if (activeJobState?.jobId && activeJobState.jobId !== jobId && ACTIVE_JOB_STATUSES.has(activeJobState.status)) {
+        throw new Error(`Cannot submit job ${jobId} on ${session}: another job (${activeJobState.jobId}) is currently ${activeJobState.status}`);
       }
-      const externalId = parseField(submitted.stdout, 'External job') ?? `${session}:${jobId}`;
-      const receipt = buildReceipt({
-        operation: 'SubmitComputeJob', session, externalId, status: parsedStatus, observedAt, commands, versionCheck,
-        details: { jobId, scriptDigest, inputDigest },
-      });
-      return { status: parsedStatus, receipt };
+
+      const executeSubmit = async (execFilePath, nonce) => {
+        const submitted = await call([
+          cfg, '--auth=adc', 'exec', '-s', session, '-f', execFilePath,
+          '--env', `MONDAY_JOB_ID=${jobId}`,
+          '--env', `MONDAY_SCRIPT_DIGEST=${scriptDigest}`,
+          '--env', `MONDAY_INPUT_DIGEST=${inputDigest}`,
+        ], commands);
+        if (submitted.exitCode !== 0) throw new Error(`SubmitComputeJob failed: ${submitted.stderr}`);
+        if (hasPythonExecutionError(submitted.stderr, submitted.stdout)) {
+          throw new Error(`SubmitComputeJob launcher raised a Python exception: ${submitted.stderr || 'traceback detected'}`);
+        }
+
+        if (nonce) {
+          const launcher = parseMarkerJson(submitted.stdout, 'MONDAY_JOB_LAUNCHER', nonce);
+          if (!launcher || launcher.invalid || launcher.jobId !== jobId || !REUSABLE_JOB_STATUSES.has(launcher.status)) {
+            throw new Error(`SubmitComputeJob did not receive an authoritative launcher status for ${jobId}`);
+          }
+          const externalId = typeof launcher.externalId === 'string' && launcher.externalId.trim()
+            ? launcher.externalId.trim()
+            : `${session}:${jobId}`;
+          const receipt = buildReceipt({
+            operation: 'SubmitComputeJob', session, externalId, status: launcher.status, observedAt, commands, versionCheck,
+            details: {
+              jobId, scriptDigest, inputDigest,
+              ...(launcher.idempotentReuse ? { idempotentReuse: true } : {}),
+            },
+          });
+          return { status: launcher.status, receipt };
+        }
+
+        const launcher = parseMarkerJson(submitted.stdout, 'MONDAY_JOB_LAUNCHER');
+        if (launcher && !launcher.invalid && launcher.jobId === jobId && REUSABLE_JOB_STATUSES.has(launcher.status)) {
+          const externalId = typeof launcher.externalId === 'string' && launcher.externalId.trim()
+            ? launcher.externalId.trim()
+            : `${session}:${jobId}`;
+          const receipt = buildReceipt({
+            operation: 'SubmitComputeJob', session, externalId, status: launcher.status, observedAt, commands, versionCheck,
+            details: { jobId, scriptDigest, inputDigest, ...(launcher.idempotentReuse ? { idempotentReuse: true } : {}) },
+          });
+          return { status: launcher.status, receipt };
+        }
+
+        const parsedStatus = (parseField(submitted.stdout, 'Status') ?? '').toLowerCase();
+        if (parsedStatus !== 'accepted' && parsedStatus !== 'running') {
+          throw new Error(`SubmitComputeJob returned unexpected status: ${parsedStatus || 'missing'}`);
+        }
+        const externalId = parseField(submitted.stdout, 'External job') ?? `${session}:${jobId}`;
+        const receipt = buildReceipt({
+          operation: 'SubmitComputeJob', session, externalId, status: parsedStatus, observedAt, commands, versionCheck,
+          details: { jobId, scriptDigest, inputDigest },
+        });
+        return { status: parsedStatus, receipt };
+      };
+
+      if (localScript) {
+        const nonce = randomBytes(16).toString('hex');
+        const launcherSource = buildJobLauncherWrapper(localScript.bytes, {
+          session, jobId, scriptDigest, inputDigest, nonce,
+        });
+        return withStagedTempFile('job-launcher.py', launcherSource, stagedPath => executeSubmit(stagedPath, nonce));
+      }
+      return executeSubmit(scriptPath, undefined);
     },
 
     async ReadComputeJobStatus(rawInput) {
-      const { session } = validateColabInput('ReadComputeJobStatus', rawInput);
+      const { session, jobId } = validateColabInput('ReadComputeJobStatus', rawInput);
       const commands = [];
       await requireVerifiedCli(commands);
-      const observedAt = now();
 
       const sessionsRes = await call([cfg, '--auth=adc', 'sessions'], commands);
-      if (sessionsRes.exitCode !== 0) return { status: 'unknown', lastExecutionAt: observedAt };
+      if (sessionsRes.exitCode !== 0) return { status: 'unknown' };
       const present = parseSessions(sessionsRes.stdout).some(s => s.name === session);
-      if (!present) return { status: 'unknown', lastExecutionAt: observedAt };
+      if (!present) return { status: 'unknown' };
 
       const statusRes = await call([cfg, '--auth=adc', 'status', '-s', session], commands);
       await call([cfg, '--auth=adc', 'log', '-s', session], commands);
-      if (statusRes.exitCode !== 0) return { status: 'unknown', lastExecutionAt: observedAt };
+      if (statusRes.exitCode !== 0) return { status: 'unknown' };
       const parsed = parseStatusOutput(statusRes.stdout);
+
+      const remoteState = jobId
+        ? await readRemoteJobState(session, `${REMOTE_JOBS_DIR}/${jobId}.json`, commands)
+        : (!parsed.jobId ? await readRemoteJobState(session, `${REMOTE_JOBS_DIR}/active.json`, commands) : undefined);
+
+      if (remoteState && typeof remoteState.status === 'string') {
+        const observedTime = remoteState.finishedAt ?? remoteState.startedAt ?? parsed.lastExecutionAt;
+        return {
+          status: remoteState.status.toLowerCase(),
+          ...(remoteState.jobId ? { jobId: remoteState.jobId } : {}),
+          ...(observedTime ? { lastExecutionAt: observedTime } : {}),
+        };
+      }
+
       return {
         status: parsed.status ?? 'unknown',
-        lastExecutionAt: parsed.lastExecutionAt ?? observedAt,
+        ...(parsed.jobId ? { jobId: parsed.jobId } : {}),
+        ...(parsed.lastExecutionAt ? { lastExecutionAt: parsed.lastExecutionAt } : {}),
       };
     },
 
@@ -441,18 +809,25 @@ export function createColabComputeAdapter({
       const artifacts = [];
 
       for (const relPath of paths) {
+        if (!expectedDigests || !Object.hasOwn(expectedDigests, relPath)) {
+          throw new Error(`CollectArtifacts has no declared SHA-256 digest for ${redactOutput(relPath)}`);
+        }
         const localTarget = prepareConfinedArtifactTarget(artifactDir, relPath);
         const res = await call([cfg, '--auth=adc', 'download', '-s', session, relPath, localTarget], commands);
         if (res.exitCode !== 0) throw new Error(`CollectArtifacts failed for ${relPath}: ${res.stderr}`);
-        let digest = parseField(res.stdout, 'SHA256');
         const safeLocalPath = resolveConfinedArtifactFile(artifactDir, relPath);
+        let digest;
         if (safeLocalPath) {
           digest = sha256Hex(readFileSync(safeLocalPath));
+        } else if (!isLiveTransport && allowFixtureStdoutDigest) {
+          digest = parseField(res.stdout, 'SHA256');
+        } else {
+          throw new Error(`CollectArtifacts expected downloaded file at confined local path for ${redactOutput(relPath)}, but no file was created`);
         }
         if (!SHA256_RE.test(digest ?? '')) {
           throw new Error(`CollectArtifacts could not verify SHA-256 digest for ${relPath}`);
         }
-        if (expectedDigests && Object.hasOwn(expectedDigests, relPath) && expectedDigests[relPath] !== digest) {
+        if (expectedDigests[relPath] !== digest) {
           throw new Error(`Artifact digest mismatch for ${relPath}: expected ${expectedDigests[relPath]}, got ${digest}`);
         }
         artifacts.push({ path: relPath, sha256: digest });
@@ -471,13 +846,48 @@ export function createColabComputeAdapter({
       const observedAt = now();
 
       const before = await call([cfg, '--auth=adc', 'status', '-s', session], commands);
-      const beforeStatus = before.exitCode === 0 ? parseStatusOutput(before.stdout).status : undefined;
-      if (beforeStatus === 'idle' || beforeStatus === 'succeeded' || beforeStatus === 'canceled') {
+      if (before.exitCode !== 0) {
+        throw new Error(`CancelComputeJob status lookup failed for ${session}; refusing to restart kernel: ${before.stderr}`);
+      }
+      const beforeParsed = parseStatusOutput(before.stdout);
+      const remoteJobState = beforeParsed.jobId
+        ? undefined
+        : await readRemoteJobState(session, `${REMOTE_JOBS_DIR}/${jobId}.json`, commands);
+      const remoteActiveState = beforeParsed.jobId
+        ? undefined
+        : await readRemoteJobState(session, `${REMOTE_JOBS_DIR}/active.json`, commands);
+
+      const matchedTerminal = (remoteJobState?.jobId === jobId && TERMINAL_JOB_STATUSES.has(remoteJobState.status))
+        || (beforeParsed.jobId === jobId && TERMINAL_JOB_STATUSES.has(beforeParsed.status))
+        || (!beforeParsed.jobId && !remoteJobState && beforeParsed.status === 'canceled');
+
+      if (matchedTerminal) {
+        const runtimeStatus = remoteJobState?.status ?? beforeParsed.status;
         const receipt = buildReceipt({
           operation: 'CancelComputeJob', session, externalId: `${session}:${jobId}`, status: 'canceled', observedAt, commands, versionCheck,
-          details: { jobId, runtimeStatus: beforeStatus, idempotentNoop: true },
+          details: { jobId, runtimeStatus, idempotentNoop: true },
         });
         return { receipt };
+      }
+
+      const activeOwner = remoteActiveState?.jobId ?? beforeParsed.jobId;
+      const activeStatus = remoteActiveState?.status ?? beforeParsed.status;
+
+      // If runtime is idle and no active job is running (and no conflicting job ID), treat as safe idempotent no-op.
+      if (beforeParsed.status === 'idle' && (!remoteActiveState || !ACTIVE_JOB_STATUSES.has(remoteActiveState.status))) {
+        if (beforeParsed.jobId && beforeParsed.jobId !== jobId) {
+          throw new Error(`CancelComputeJob refused for ${jobId} on ${session}: status names different job ${beforeParsed.jobId}`);
+        }
+        const receipt = buildReceipt({
+          operation: 'CancelComputeJob', session, externalId: `${session}:${jobId}`, status: 'canceled', observedAt, commands, versionCheck,
+          details: { jobId, runtimeStatus: 'idle', idempotentNoop: true },
+        });
+        return { receipt };
+      }
+
+      // Require positive authoritative ownership match before restarting the kernel!
+      if (!ACTIVE_JOB_STATUSES.has(activeStatus) || activeOwner !== jobId) {
+        throw new Error(`CancelComputeJob refused for ${jobId} on ${session}: authoritative active execution is ${activeOwner ?? 'unknown'} (status ${activeStatus ?? 'unknown'}); kernel was not restarted`);
       }
 
       const restarted = await call([cfg, '--auth=adc', 'restart-kernel', '-s', session], commands);

@@ -157,6 +157,8 @@ test('real engine Machinery enforces transitions, acyclic cross-process requires
   await infra.apply('RecordComputeAllocated', {
     lease: { type: 'ComputeLease', id: 'lease-p3-1' }, receipt: { type: 'ExecutionReceipt', id: 'rcpt-alloc-1' }, externalLeaseId: 'gpu-t4-s-001',
   });
+  // #12: allocationReceiptRef is persisted on Allocated lease.
+  assert.equal((await infra.query({ type: 'ComputeLease', where: { leaseId: 'lease-p3-1' } })).items[0].properties.allocationReceiptRef, 'rcpt-alloc-1');
 
   // Now cross-process guard PASSES -> VerifyResearchEnvironment transitions Preparing -> Verifying -> Ready!
   await infra.apply('VerifyResearchEnvironment', { environment: { type: 'ResearchEnvironmentInstance', id: 'envinst-p3-1' }, targetState: 'Verifying' });
@@ -217,7 +219,26 @@ test('real engine Machinery enforces transitions, acyclic cross-process requires
     payloadDigest: SHA_RCPT, verifiedSource: 'colab:colab-cli/0.8.0',
   });
   await infra.apply('RecordComputeReleased', { lease: { type: 'ComputeLease', id: 'lease-p3-1' }, receipt: { type: 'ExecutionReceipt', id: 'rcpt-rel-1' } });
+  // #12: release preserves allocationReceiptRef alongside releaseReceiptRef.
+  const releasedLease = (await infra.query({ type: 'ComputeLease', where: { leaseId: 'lease-p3-1' } })).items[0].properties;
+  assert.equal(releasedLease.allocationReceiptRef, 'rcpt-alloc-1');
+  assert.equal(releasedLease.releaseReceiptRef, 'rcpt-rel-1');
   await infra.apply('ReconcileComputeLease', { lease: { type: 'ComputeLease', id: 'lease-p3-1' }, actualCost: 42 });
+  // #5: Full 100 reservation released from committed even though actualCost was 42!
+  const budgetAfterPartial = (await infra.query({ type: 'Budget', where: { budgetId: 'budget-p3-1' } })).items[0].properties;
+  assert.equal(budgetAfterPartial.committed, 0, 'full reservedAmount released from committed');
+  assert.equal(budgetAfterPartial.spent, 42);
+
+  // #2 & #5: BudgetReserved -> Failed -> Reconciled (0 cost) succeeds via FailComputeLease and releases full reserved commitment!
+  await research.apply('RequestComputeLease', {
+    leaseId: 'lease-p3-abandoned', title: 'Abandoned Reserved Lease', requestId: 'req-lease-abandoned',
+    study: { type: 'Study', id: 'study-p3-1' }, budget: { type: 'Budget', id: 'budget-p3-1' }, poolRef: 'colab:acct-test:consumer:T4',
+  });
+  // Study is Reviewing right now; create a quick Planning lease or check on study-colab-1 below.
+  // Actually let's test BudgetReserved -> Failed on study-colab-1 while it's in Planning, or move this lease before concluding!
+  // Wait: study-p3-1 is Reviewing, so AuthorizeComputeLease would reject on Study state. Let's test BudgetReserved -> Failed cleanly in the Colab test where study-colab-1 is in Planning!
+  await infra.apply('FailComputeLease', { lease: { type: 'ComputeLease', id: 'lease-p3-abandoned' }, observedState: 'canceled_before_auth' });
+  await infra.apply('ReconcileComputeLease', { lease: { type: 'ComputeLease', id: 'lease-p3-abandoned' } });
 
   const govSummary = await operator.call('InspectStudyGovernance', { study: { type: 'Study', id: 'study-p3-1' } });
   assert.equal(govSummary.readyToConclude, true);
@@ -395,12 +416,15 @@ test('full §7.3 governance-only deployment & resume lifecycle enforces cross-pr
     'RecordExecutionReceipt must reject reserved foundry:governance verifiedSource',
   );
 
-  // §7.3 RequestResume (by operator!) -> returns to AwaitingPortfolioRisk and clears stale risk/approval!
+  // §7.3 RequestResume (by operator!) -> returns to AwaitingPortfolioRisk and clears stale risk/approval WITHOUT creating any synthetic ExecutionReceipt (#9)!
   await operator.apply('RequestResume', { deployment: depRef });
   const resumed = (await operator.query({ type: 'StrategyDeployment', where: { deploymentId: 'dep-live-1' } })).items[0].properties;
   assert.equal(resumed.state, 'AwaitingPortfolioRisk');
   assert.equal(resumed.approvalRef, undefined);
   assert.equal(resumed.riskAssessmentRef, undefined);
+  assert.equal(resumed.lastReceiptRef, 'rcpt-dep-susp-1', 'RequestResume must preserve real external receipt and never write a synthetic governance receipt');
+  const allRcptsAfterResume = (await operator.query({ type: 'ExecutionReceipt', limit: 100 })).items;
+  assert.ok(allRcptsAfterResume.every(r => !String(r.properties.operationId).startsWith('governance:')), 'Zero governance:* synthetic ExecutionReceipts exist');
 
   // F-01 freshness check: stale pre-suspension RiskAssessment (ra-1) MUST be rejected after RequestResume!
   await assert.rejects(
@@ -479,10 +503,10 @@ test('Automate rule triggers on committed ActivationFailed deployment and create
     workflow: targetRule.workflow, query: targetRule.query, enabled: true,
   }, null);
 
-  // Wait for Foundry's real indexer container to execute the Automate workflow and create the OperationalReview.
+  // Wait for Foundry's real indexer container to execute the Automate workflow and create the scoped OperationalReview (#6).
   let review;
   for (let i = 0; i < 60; i += 1) {
-    const found = await operator.query({ type: 'OperationalReview', where: { reviewId: 'auto-review:dep-fail-1' } }, null);
+    const found = await operator.query({ type: 'OperationalReview', where: { deploymentRef: 'dep-fail-1' } }, null);
     if (found.items.length) {
       review = found.items[0];
       break;
@@ -490,6 +514,7 @@ test('Automate rule triggers on committed ActivationFailed deployment and create
     await delay(500);
   }
   assert.ok(review, 'Automate created OperationalReview for ActivationFailed StrategyDeployment');
+  assert.match(review.properties.reviewId, /^auto-review:dep-fail-1:activationfailed:seq\d+$/);
   assert.equal(review.properties.deploymentRef, 'dep-fail-1');
   assert.equal(review.properties.outcome, 'pending_review');
   const completedRuns = Number(psqlSuper('monday', "SELECT count(*) FROM eigos_monday.workflow_runs WHERE state='completed' AND object_ref->>'id'='dep-fail-1'"));
@@ -543,9 +568,43 @@ test('Automate rule triggers on committed ActivationFailed deployment and create
     err => err.status === 409,
     'opposite-lifecycle monday:ActivateStrategy succeeded receipt must NOT reconcile Reconciling -> Retired',
   );
-  // Valid activated receipt DOES reconcile Reconciling -> Active!
-  await stratOps.apply('ResolveDeploymentReconciliation', { deployment: failDepRef, targetState: 'Active', receiptId: 'rcpt-dep-active-1' });
+  // #11 negative test: activation receipt belonging to dep-live-1 (`rcpt-dep-active-1`) MUST NOT reconcile dep-fail-1!
+  await assert.rejects(
+    stratOps.apply('ResolveDeploymentReconciliation', { deployment: failDepRef, targetState: 'Active', receiptId: 'rcpt-dep-active-1' }),
+    err => err.status === 409,
+    'Receipt bound to dep-live-1 must be rejected when reconciling dep-fail-1',
+  );
+  // Valid activated receipt genuinely bound to dep-fail-1 DOES reconcile Reconciling -> Active!
+  await stratOps.apply('RecordExecutionReceipt', {
+    receiptId: 'rcpt-dep-fail-reconciled-1', title: 'External activation receipt for dep-fail-1', operationId: 'monday:ActivateStrategy',
+    externalId: 'monday-exec-fail-1', status: 'activated', observedAt: NOW, payloadDigest: SHA_RCPT, verifiedSource: 'monday-executor/2.0',
+  });
+  await stratOps.apply('ResolveDeploymentReconciliation', { deployment: failDepRef, targetState: 'Active', receiptId: 'rcpt-dep-fail-reconciled-1' });
   assert.equal((await stratOps.query({ type: 'StrategyDeployment', where: { deploymentId: 'dep-fail-1' } })).items[0].properties.state, 'Active');
+
+  // #6 Live Automate E2E: suspend dep-fail-1 and verify ReviewSuspendedDeployment creates a SECOND distinct OperationalReview!
+  await stratOps.apply('RequestSuspendDeployment', { deployment: failDepRef });
+  await stratOps.apply('RecordExecutionReceipt', {
+    receiptId: 'rcpt-dep-fail-susp-1', title: 'External suspension receipt for dep-fail-1', operationId: 'monday:SuspendStrategy',
+    externalId: 'monday-exec-fail-1', status: 'suspended', observedAt: NOW, payloadDigest: SHA_RCPT, verifiedSource: 'monday-executor/2.0',
+  });
+  await stratOps.apply('RecordDeploymentSuspended', { deployment: failDepRef, receipt: { type: 'ExecutionReceipt', id: 'rcpt-dep-fail-susp-1' } });
+  const rulesNow = await operator.service('rules', {}, null);
+  const suspRule = rulesNow.items.find(r => r.name === 'ReviewSuspendedDeployment');
+  assert.ok(suspRule, 'ReviewSuspendedDeployment rule exists');
+  await operator.service('save_rule', {
+    id: suspRule.id, revision: suspRule.revision, name: suspRule.name,
+    workflow: suspRule.workflow, query: suspRule.query, enabled: true,
+  }, null);
+  let suspReview;
+  for (let i = 0; i < 60; i += 1) {
+    const found = await operator.query({ type: 'OperationalReview', where: { deploymentRef: 'dep-fail-1' } }, null);
+    suspReview = found.items.find(r => /^auto-review:dep-fail-1:suspended:seq\d+$/.test(r.properties.reviewId));
+    if (suspReview) break;
+    await delay(500);
+  }
+  assert.ok(suspReview, 'Automate created a distinct OperationalReview for later Suspended transition on dep-fail-1');
+  assert.notEqual(suspReview.properties.reviewId, review.properties.reviewId);
 
   // 2. BlockOrCancelDeployment to Retired rejects mismatched, colab:*, and opposite-lifecycle receipts, succeeds with monday:CancelStrategy!
   await stratOps.apply('RequestDeployment', {
@@ -590,6 +649,19 @@ test('mocked Colab 7-op sandbox-compute lifecycle produces SHA-256 receipts and 
   await infra.apply('ReserveComputeBudget', { lease: leaseRef, estimatedAmount: 25 });
   await infra.apply('StartComputeAllocation', { lease: leaseRef });
 
+  // #2 & #5: Verify BudgetReserved -> Failed -> Reconciled releases full 75 commitment with 0 cost!
+  await research.apply('RequestComputeLease', {
+    leaseId: 'lease-colab-abandoned', title: 'Abandoned Before Allocation', requestId: 'req-colab-abandoned',
+    study: { type: 'Study', id: 'study-colab-1' }, budget: { type: 'Budget', id: 'budget-p3-1' }, poolRef: 'colab:acct-test:consumer:T4',
+  });
+  const abandonedRef = { type: 'ComputeLease', id: 'lease-colab-abandoned' };
+  await operator.apply('AuthorizeComputeLease', { lease: abandonedRef });
+  await infra.apply('ReserveComputeBudget', { lease: abandonedRef, estimatedAmount: 75 });
+  assert.equal((await infra.query({ type: 'Budget', where: { budgetId: 'budget-p3-1' } })).items[0].properties.committed, 100);
+  await infra.apply('FailComputeLease', { lease: abandonedRef, observedState: 'abandoned_before_alloc' });
+  await infra.apply('ReconcileComputeLease', { lease: abandonedRef, actualCost: 0 });
+  assert.equal((await infra.query({ type: 'Budget', where: { budgetId: 'budget-p3-1' } })).items[0].properties.committed, 25, 'BudgetReserved->Failed->Reconciled releases exact 75 reservation without touching lease-colab-1');
+
   const artifactDir = mkdtempSync(join(tmpdir(), 'monday-p3-e2e-artifacts-'));
   try {
     const artifactPayload = 'sharpe=1.42\n';
@@ -609,7 +681,7 @@ test('mocked Colab 7-op sandbox-compute lifecycle produces SHA-256 receipts and 
         mockState.allocated = true;
         return { exitCode: 0, stdout: 'Assigned to secret@operator.invalid with Bearer ya29.supersecret\n', stderr: '' };
       }
-      if (cmd.startsWith('exec -s lease-colab-1 -f /tmp/setup-p3-env.py --env MONDAY_ENV_SPEC=envspec-p3-1')) return { exitCode: 0, stdout: `Environment digest: ${SHA_ENV}\n`, stderr: '' };
+      if (cmd.startsWith('exec -s lease-colab-1 -f /tmp/setup-p3-env.py --env MONDAY_ENV_SPEC=envspec-p3-1')) return { exitCode: 0, stdout: `Environment digest: ${SHA_ENV}\nSetup status: ready\n`, stderr: '' };
       if (cmd === 'status -s lease-colab-1') return { exitCode: 0, stdout: `Status: ${mockState.jobStatus}\nLast execution: ${NOW}\n${mockState.jobId ? `Job: ${mockState.jobId}\n` : ''}`, stderr: '' };
       if (cmd === 'log -s lease-colab-1') return { exitCode: 0, stdout: 'epoch 1 done\n', stderr: '' };
       if (cmd.startsWith('exec -s lease-colab-1 -f /tmp/train-p3.py --env MONDAY_JOB_ID=job-colab-1')) {

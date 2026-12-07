@@ -225,8 +225,17 @@ test('live Foundry wires RegisterHypothesis, RecordPromotionDecision (with Eligi
         '--config={config} --auth=adc sessions': { stdout: '[lease-p6-cli] gpu-t4-s-p601 | Hardware: T4 | Shape: STANDARD | Variant: GPU\n' },
       },
     }));
+    // #16: Without --allow-fixture-post, fixture receipt posting is refused fail-closed!
+    await assert.rejects(
+      runColabComputeCli(parseColabComputeArgs([
+        'AllocateCompute', '--fixture', fixPath, '--post-receipt',
+        '--env-project', env.project, '--port', String(env.port), '--sequence', '1',
+      ])),
+      /Refusing to post fixture-simulated receipt/i,
+    );
+    // With explicit --allow-fixture-post against isolated throwaway test target, fixture posting succeeds.
     const cliRes = await runColabComputeCli(parseColabComputeArgs([
-      'AllocateCompute', '--fixture', fixPath, '--post-receipt',
+      'AllocateCompute', '--fixture', fixPath, '--post-receipt', '--allow-fixture-post',
       '--env-project', env.project, '--port', String(env.port), '--sequence', '1',
     ]));
     assert.equal(cliRes.postedReceipt, true);

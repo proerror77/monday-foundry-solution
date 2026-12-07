@@ -16,6 +16,7 @@ export const AUTOMATE_RULES = [
           action: 'OpenAutomatedOperationalReview',
           input: {
             deployment: { object: true },
+            trigger: { literal: 'ActivationFailed' },
             reason: { literal: 'External deployment activation failed; reconcile observed runtime state before any retry.' },
             recommendations: { literal: 'Inspect external Monday executor receipt and run StartDeploymentReconciliation.' },
           },
@@ -88,6 +89,7 @@ export const AUTOMATE_RULES = [
           action: 'OpenAutomatedOperationalReview',
           input: {
             deployment: { object: true },
+            trigger: { literal: 'Suspended' },
             reason: { literal: 'StrategyDeployment reached Suspended state; operational review required prior to RequestResume.' },
             recommendations: { literal: 'Review suspension receipt and obtain fresh RiskAssessment and independent RiskApproval before resuming.' },
           },

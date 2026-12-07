@@ -73,6 +73,10 @@ export const GUARD_FUNCTIONS = [
     { lease: refSchema }),
   guard('LearningDirectiveTransitionIsValid', 'Only an active LearningDirective may be superseded or archived, and supersededByRef must name a different existing LearningDirective',
     { directive: refSchema, status: oneOf('superseded', 'archived'), supersededByRef: key }, ['directive', 'status']),
+  guard('LearningDirectiveMarkingsAreValid', 'LearningDirective must resolve every referenced Finding/Evidence and retain all derived security markings without stripping them',
+    { findingRefs: list(key), evidenceRefs: list(key), markings: list(oneOf('FOLD_VALIDATION', 'SEALED_HOLDOUT')) }, []),
+  guard('DatasetVersionDatasetExists', 'RegisterDatasetVersion requires datasetRef naming an existing Dataset',
+    { datasetRef: key }, ['datasetRef']),
 ];
 
 // Read-only governance inspection Functions callable by Agents and operators.
@@ -172,12 +176,14 @@ const ACTIONS = [
     },
     required: ['datasetId', 'title'],
   }),
-  editAction('RegisterDatasetVersion', 'Register an immutable DatasetVersion snapshot reference', {
+  editAction('RegisterDatasetVersion', 'Register an immutable DatasetVersion snapshot reference bound to an existing Dataset', {
     parameters: {
       snapshotId: key, title: text, datasetRef: key, coverageFrom: instant, coverageTo: instant, asOf: instant,
       version: text, hash: sha256, storageRef: key, lineage: text,
     },
-    required: ['snapshotId', 'title', 'asOf', 'version', 'hash'],
+    required: ['snapshotId', 'title', 'datasetRef', 'asOf', 'version', 'hash'],
+    criteria: [['DatasetVersionDatasetExists', { datasetRef: p('datasetRef') },
+      'RegisterDatasetVersion requires a datasetRef naming an existing Dataset']],
   }),
   editAction('RegisterDataQualityReport', 'Register a DataQualityReport for a DatasetVersion snapshot', {
     parameters: {
@@ -312,13 +318,17 @@ const ACTIONS = [
       directiveComplianceRationale: p('directiveComplianceRationale'),
     }, 'ResearchPlanVersion must reference every active LearningDirective in addressedDirectiveRefs with a non-empty directiveComplianceRationale']],
   }),
-  editAction('RecordLearningDirective', 'Record a durable LearningDirective capturing a falsified claim and operational constraint for future research plans', {
+  editAction('RecordLearningDirective', 'Record a durable LearningDirective capturing a falsified claim and operational constraint for future research plans, preserving all markings from cited Findings', {
     parameters: {
       directiveId: key, title: text, status: oneOf('active', 'superseded', 'archived'), scope: text,
       summary: text, falsifiedClaim: text, evidenceRefs: list(key), findingRefs: list(key),
       supersededByRef: key, recordedAt: instant, recordedBy: text,
+      markings: list(oneOf('FOLD_VALIDATION', 'SEALED_HOLDOUT')),
     },
     required: ['directiveId', 'title', 'scope', 'summary', 'falsifiedClaim'],
+    criteria: [['LearningDirectiveMarkingsAreValid', {
+      findingRefs: p('findingRefs'), evidenceRefs: p('evidenceRefs'), markings: p('markings'),
+    }, 'LearningDirective must resolve every cited Finding and preserve all security markings from referenced Findings and Evidence reports']],
   }),
   editAction('SupersedeLearningDirective', 'Transition an active LearningDirective to superseded or archived (never callable by research-agent)', {
     parameters: {
@@ -784,7 +794,7 @@ const ACTIONS = [
 
   // --- §11 Automated Governance / Reconciliation / Alerting Actions (strictly read/alert/review — never trades or deploys) ---
   editAction('OpenAutomatedOperationalReview', 'Idempotently open an OperationalReview when Automate detects deployment activation failure or drift', {
-    parameters: { deployment: refSchema, reason: text, recommendations: text },
+    parameters: { deployment: refSchema, trigger: text, reason: text, recommendations: text },
     required: ['deployment', 'reason'],
     objectParameters: { deployment: 'StrategyDeployment' },
   }),

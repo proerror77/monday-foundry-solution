@@ -158,7 +158,71 @@ test('live Foundry enforces seed:rsi-directives idempotency, RBAC, and PlanAddre
   const linked = await research.linked({ type: 'ResearchPlanVersion', id: 'plan-p7-ok-1' }, 'addressedDirectives', 'LearningDirective');
   assert.deepEqual(linked.map(item => item.ref.id).sort(), [...directiveIds].sort());
 
-  // 5. independent-evaluator can archive a directive cleanly via SupersedeLearningDirective.
+  // 5. #1 Live RBAC/Markings Isolation: independent-evaluator records a LearningDirective citing a SEALED_HOLDOUT Finding.
+  //    - Stripping markings (`markings: []`) MUST be rejected (409).
+  //    - Omitting markings derives and stamps `['SEALED_HOLDOUT']` automatically.
+  //    - research-agent (markings: []) MUST NOT be able to read that sealed LearningDirective.
+  //    - PlanAddressesActiveDirectives MUST NOT block or leak the sealed directive when research-agent submits a plan!
+  await operator.apply('MigrateV1LedgerObject', {
+    objectType: 'Finding',
+    objectId: 'finding:p7-sealed-1',
+    properties: {
+      findingId: 'finding:p7-sealed-1',
+      title: 'Sealed Holdout Finding',
+      studyRef: 'study-p7-plan',
+      verdict: 'refutes',
+      statement: 'Holdout Sharpe was -0.82 on Nov 2026',
+      markings: ['SEALED_HOLDOUT'],
+    },
+  });
+  await assert.rejects(
+    evaluator.apply('RecordLearningDirective', {
+      directiveId: 'directive:p7-sealed-stripped',
+      title: 'Attempted Unmarked Sealed Directive',
+      scope: 'crypto_perps',
+      summary: 'Restated sealed holdout metric -0.82',
+      falsifiedClaim: 'Positive holdout edge',
+      findingRefs: ['finding:p7-sealed-1'],
+      markings: [],
+    }),
+    err => err.status === 409,
+    'Stripping SEALED_HOLDOUT marking from directive citing sealed Finding must be rejected',
+  );
+  await evaluator.apply('RecordLearningDirective', {
+    directiveId: 'directive:p7-sealed-derived',
+    title: 'Sealed Holdout Derived Directive',
+    scope: 'crypto_perps',
+    summary: 'Restated sealed holdout metric -0.82 must remain hidden from research-agent',
+    falsifiedClaim: 'Positive holdout edge',
+    findingRefs: ['finding:p7-sealed-1'],
+  });
+  const evalView = (await evaluator.query({ type: 'LearningDirective', where: { directiveId: 'directive:p7-sealed-derived' } })).items;
+  assert.equal(evalView.length, 1, 'independent-evaluator can read SEALED_HOLDOUT LearningDirective');
+  assert.deepEqual(evalView[0].properties.markings, ['SEALED_HOLDOUT']);
+
+  const researchAllDirectives = (await research.query({ type: 'LearningDirective', limit: 100 })).items;
+  assert.ok(
+    !researchAllDirectives.some(d => d.ref.id === 'directive:p7-sealed-derived'),
+    'research-agent MUST NOT see SEALED_HOLDOUT LearningDirective in queries',
+  );
+  const researchDirectLookup = (await research.query({ type: 'LearningDirective', where: { directiveId: 'directive:p7-sealed-derived' } })).items;
+  assert.equal(researchDirectLookup.length, 0, 'research-agent direct lookup of SEALED_HOLDOUT directive returns 0 items');
+
+  // Create a fresh Planning study and confirm research-agent CAN submit a plan addressing ONLY unmarked directives
+  // without seeing or being blocked by `directive:p7-sealed-derived`!
+  await research.apply('CreateStudy', {
+    studyId: 'study-p7-plan-2', title: 'P7 Plan Isolation Study', problem: 'Confirm research-agent submits plan cleanly while sealed directive exists',
+    owner: 'research-agent',
+  });
+  await research.apply('StartStudyPlanning', { study: { type: 'Study', id: 'study-p7-plan-2' } });
+  await research.apply('SubmitResearchPlan', {
+    study: { type: 'Study', id: 'study-p7-plan-2' }, planVersionId: 'plan-p7-isolated-1',
+    title: 'Plan Addressing Visible Unmarked Directives Only', version: '1.0.0', proposedBy: 'research-agent', codeDigest: SHA_CODE,
+    addressedDirectiveRefs: directiveIds,
+    directiveComplianceRationale: 'Addresses all visible active directives with 15m passive maker quoting.',
+  });
+
+  // 6. independent-evaluator can archive a directive cleanly via SupersedeLearningDirective.
   await evaluator.apply('SupersedeLearningDirective', {
     directive: { type: 'LearningDirective', id: directiveIds[1] },
     status: 'archived',

@@ -38,7 +38,22 @@ export function parseUsage(text) {
   return { balance: Number(balance), ratePerHour: Number(rate), assignments: Number(assignments) };
 }
 
-const SESSION = /^\[(.+?)\] ([A-Za-z0-9._-]+) \| Hardware: (\S+) \| Shape: (\S+) \| Variant: (\S+)(?: \| Status: (.+))?$/;
+export function normalizeColabHardware(value) {
+  const upper = String(value ?? '').trim().toUpperCase();
+  if (!upper) return undefined;
+  if (upper === 'CPU' || upper === 'NONE') return 'NONE';
+  return upper;
+}
+
+export function normalizeColabShape(value) {
+  const norm = String(value ?? '').trim().toUpperCase().replace(/[\s-]+/g, '_');
+  if (!norm) return undefined;
+  if (norm === 'STANDARD') return 'STANDARD';
+  if (norm === 'HIGH_RAM' || norm === 'HIGHMEM' || norm === 'HIGH_MEM' || norm === 'HIGH_MEMORY') return 'HIGHMEM';
+  return norm;
+}
+
+const SESSION = /^\[(.+?)\] ([A-Za-z0-9._-]+) \| Hardware: ([^|]+?) \| Shape: ([^|]+?) \| Variant: (\S+)(?: \| Status: (.+))?$/;
 /** The runtimes the server has assigned. Lines it cannot read stop the reading: a partial list would hide a runtime. */
 export function parseSessions(text) {
   const raw = String(text ?? '').trim();
@@ -48,7 +63,14 @@ export function parseSessions(text) {
     const m = SESSION.exec(line.trim());
     if (!m) throw new Error('colab sessions printed a line discovery cannot read');
     const [, name, endpoint, hardware, shape, variant, status] = m;
-    return { name, endpoint, hardware, shape, variant, ...(status ? { status } : {}) };
+    return {
+      name,
+      endpoint,
+      hardware: hardware.trim(),
+      shape: shape.trim(),
+      variant,
+      ...(status ? { status: status.trim() } : {}),
+    };
   });
 }
 
@@ -96,8 +118,9 @@ export function colabRows({ at, version, whoami, usage, sessions, help, understo
     }));
   }
   for (const s of assigned ?? []) {
+    const poolHardware = normalizeColabHardware(s.hardware) ?? s.hardware;
     rows.push(row('ComputeInstance', 'instanceRef', `${scope}:${s.endpoint}`, {
-      title: s.name === '?' ? s.endpoint : redactText(s.name), nativeId: s.endpoint, poolRef: `${scope}:${s.hardware}`,
+      title: s.name === '?' ? s.endpoint : redactText(s.name), nativeId: s.endpoint, poolRef: `${scope}:${poolHardware}`,
       hardware: `${s.hardware}, ${s.shape.toLowerCase().replace('_', ' ')}`, runtimeStatus: s.status ? redactText(s.status) : 'assigned', health: 'unknown', lastObservedAt: at,
     }));
   }

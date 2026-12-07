@@ -179,13 +179,18 @@ test('§6.5 Research, Data, and Compute guards enforce four-eyes, markings, evid
   assert.equal(await guards.EvaluationKeepsReportMarkings({ report: { type: 'BacktestReport', id: 'rep-1' }, markings: ['FOLD_VALIDATION'] }, { objects: reportObj }), false);
   assert.equal(await guards.EvaluationKeepsReportMarkings({ report: { type: 'BacktestReport', id: 'rep-1' }, markings: ['FOLD_VALIDATION', 'SEALED_HOLDOUT'] }, { objects: reportObj }), true);
 
-  // 4. DataPrepResolutionIsValid: Accepted requires passing DataQualityReport.
+  // 4. DataPrepResolutionIsValid (#7): Accepted requires passing DataQualityReport covering the requested Dataset.
   const dqObjs = mockObjects({
-    'DataQualityReport:dq-pass': { result: 'pass' },
-    'DataQualityReport:dq-fail': { result: 'fail' },
+    'DataPreparationRequest:dp-1': { datasetRef: 'ds-a' },
+    'DatasetVersion:dv-a': { datasetRef: 'ds-a' },
+    'DatasetVersion:dv-b': { datasetRef: 'ds-b' },
+    'DataQualityReport:dq-pass': { result: 'pass', datasetVersionRef: 'dv-a' },
+    'DataQualityReport:dq-wrong-ds': { result: 'pass', datasetVersionRef: 'dv-b' },
+    'DataQualityReport:dq-fail': { result: 'fail', datasetVersionRef: 'dv-a' },
   });
   assert.equal(await guards.DataPrepResolutionIsValid({ request: { type: 'DataPreparationRequest', id: 'dp-1' }, targetState: 'Accepted' }, { objects: dqObjs }), false);
   assert.equal(await guards.DataPrepResolutionIsValid({ request: { type: 'DataPreparationRequest', id: 'dp-1' }, targetState: 'Accepted', qualityReportId: 'dq-fail' }, { objects: dqObjs }), false);
+  assert.equal(await guards.DataPrepResolutionIsValid({ request: { type: 'DataPreparationRequest', id: 'dp-1' }, targetState: 'Accepted', qualityReportId: 'dq-wrong-ds' }, { objects: dqObjs }), false);
   assert.equal(await guards.DataPrepResolutionIsValid({ request: { type: 'DataPreparationRequest', id: 'dp-1' }, targetState: 'Accepted', qualityReportId: 'dq-pass' }, { objects: dqObjs }), true);
   assert.equal(await guards.DataPrepResolutionIsValid({ request: { type: 'DataPreparationRequest', id: 'dp-1' }, targetState: 'Rejected' }, { objects: dqObjs }), true);
 
@@ -221,27 +226,31 @@ test('§7.3 StrategyDeployment & Risk guards enforce four-eyes, digest match, fr
 
   const baseRecords = {
     'StrategyVersion:sv-1': { codeDigest: SHA_A },
-    'AllocationProposal:alloc-1': { versionRef: 'sv-1', portfolioRef: 'pf-1', state: 'Approved' },
+    'AllocationProposal:alloc-1': { versionRef: 'sv-1', portfolioRef: 'pf-1', portfolioSnapshotRef: 'snap-ok', amount: 100, state: 'Approved' },
     'PortfolioSnapshot:snap-ok': { portfolioRef: 'pf-1', reconciled: 'yes' },
     'PortfolioSnapshot:snap-no': { portfolioRef: 'pf-1', reconciled: 'no' },
-    'RiskAssessment:ra-1': { createdAt: AFTER_RESUME, properties: { result: 'pass', dataAsOf: AFTER_RESUME, validUntil: FUTURE, strategyVersionRef: 'sv-1', allocationProposalRef: 'alloc-1' } },
-    'RiskAssessment:ra-pre-resume': { createdAt: BEFORE_RESUME, properties: { result: 'pass', dataAsOf: AFTER_RESUME, validUntil: FUTURE, strategyVersionRef: 'sv-1', allocationProposalRef: 'alloc-1' } },
-    'RiskAssessment:ra-stale-data': { createdAt: AFTER_RESUME, properties: { result: 'pass', dataAsOf: BEFORE_RESUME, validUntil: FUTURE, strategyVersionRef: 'sv-1', allocationProposalRef: 'alloc-1' } },
-    'RiskAssessment:ra-expired': { createdAt: AFTER_RESUME, properties: { result: 'pass', dataAsOf: AFTER_RESUME, validUntil: PAST, strategyVersionRef: 'sv-1', allocationProposalRef: 'alloc-1' } },
-    'RiskAssessment:ra-fail': { createdAt: AFTER_RESUME, properties: { result: 'fail', dataAsOf: AFTER_RESUME, validUntil: FUTURE, strategyVersionRef: 'sv-1', allocationProposalRef: 'alloc-1' } },
-    'RiskApproval:ap-1': { createdAt: AFTER_RESUME, properties: { assessmentRef: 'ra-1', approver: 'risk-reviewer', deploymentDigest: SHA_B, validUntil: FUTURE } },
-    'RiskApproval:ap-pre-resume': { createdAt: BEFORE_RESUME, properties: { assessmentRef: 'ra-1', approver: 'risk-reviewer', deploymentDigest: SHA_B, validUntil: FUTURE } },
-    'RiskApproval:ap-wrong-digest': { createdAt: AFTER_RESUME, properties: { assessmentRef: 'ra-1', approver: 'risk-reviewer', deploymentDigest: SHA_C, validUntil: FUTURE } },
-    'RiskApproval:ap-expired': { createdAt: AFTER_RESUME, properties: { assessmentRef: 'ra-1', approver: 'risk-reviewer', deploymentDigest: SHA_B, validUntil: PAST } },
+    'PortfolioSnapshot:snap-other': { portfolioRef: 'pf-other', reconciled: 'yes' },
+    'RiskAssessment:ra-1': { createdAt: AFTER_RESUME, properties: { result: 'pass', dataAsOf: AFTER_RESUME, validUntil: FUTURE, portfolioSnapshotRef: 'snap-ok', strategyVersionRef: 'sv-1', allocationProposalRef: 'alloc-1' } },
+    'RiskAssessment:ra-wrong-snap': { createdAt: AFTER_RESUME, properties: { result: 'pass', dataAsOf: AFTER_RESUME, validUntil: FUTURE, portfolioSnapshotRef: 'snap-other', strategyVersionRef: 'sv-1', allocationProposalRef: 'alloc-1' } },
+    'RiskAssessment:ra-pre-resume': { createdAt: BEFORE_RESUME, properties: { result: 'pass', dataAsOf: AFTER_RESUME, validUntil: FUTURE, portfolioSnapshotRef: 'snap-ok', strategyVersionRef: 'sv-1', allocationProposalRef: 'alloc-1' } },
+    'RiskAssessment:ra-stale-data': { createdAt: AFTER_RESUME, properties: { result: 'pass', dataAsOf: BEFORE_RESUME, validUntil: FUTURE, portfolioSnapshotRef: 'snap-ok', strategyVersionRef: 'sv-1', allocationProposalRef: 'alloc-1' } },
+    'RiskAssessment:ra-expired': { createdAt: AFTER_RESUME, properties: { result: 'pass', dataAsOf: AFTER_RESUME, validUntil: PAST, portfolioSnapshotRef: 'snap-ok', strategyVersionRef: 'sv-1', allocationProposalRef: 'alloc-1' } },
+    'RiskAssessment:ra-fail': { createdAt: AFTER_RESUME, properties: { result: 'fail', dataAsOf: AFTER_RESUME, validUntil: FUTURE, portfolioSnapshotRef: 'snap-ok', strategyVersionRef: 'sv-1', allocationProposalRef: 'alloc-1' } },
+    'RiskApproval:ap-1': { createdAt: AFTER_RESUME, properties: { assessmentRef: 'ra-1', approver: 'risk-reviewer', deploymentDigest: SHA_B, amount: 100, validUntil: FUTURE } },
+    'RiskApproval:ap-underfunded': { createdAt: AFTER_RESUME, properties: { assessmentRef: 'ra-1', approver: 'risk-reviewer', deploymentDigest: SHA_B, amount: 1, validUntil: FUTURE } },
+    'RiskApproval:ap-pre-resume': { createdAt: BEFORE_RESUME, properties: { assessmentRef: 'ra-1', approver: 'risk-reviewer', deploymentDigest: SHA_B, amount: 100, validUntil: FUTURE } },
+    'RiskApproval:ap-wrong-digest': { createdAt: AFTER_RESUME, properties: { assessmentRef: 'ra-1', approver: 'risk-reviewer', deploymentDigest: SHA_C, amount: 100, validUntil: FUTURE } },
+    'RiskApproval:ap-expired': { createdAt: AFTER_RESUME, properties: { assessmentRef: 'ra-1', approver: 'risk-reviewer', deploymentDigest: SHA_B, amount: 100, validUntil: PAST } },
     'StrategyDeployment:dep-1': {
       deploymentId: 'dep-1', state: 'AwaitingApproval', desiredState: 'active', observedState: 'unknown',
       strategyVersionRef: 'sv-1', allocationProposalRef: 'alloc-1', riskAssessmentRef: 'ra-1', approvalRef: 'ap-1',
-      configDigest: SHA_B, lastReceiptRef: 'rcpt-spoofed-resume',
+      configDigest: SHA_B, externalDeploymentId: 'exec-dep-1', lastReceiptRef: 'rcpt-spoofed-resume',
     },
     'ExecutionReceipt:rcpt-spoofed-resume': {
       payloadDigest: SHA_A, operationId: 'governance:RequestResume', externalId: 'actor-someone-else', verifiedSource: 'spoof', status: 'resume_requested',
     },
     'ExecutionReceipt:rcpt-1': { payloadDigest: SHA_A, operationId: 'monday:ActivateStrategy', externalId: 'exec-dep-1', verifiedSource: 'monday-exec', status: 'activated' },
+    'ExecutionReceipt:rcpt-other-dep': { payloadDigest: SHA_A, operationId: 'monday:ActivateStrategy', externalId: 'exec-dep-other', verifiedSource: 'monday-exec', status: 'activated' },
     'ExecutionReceipt:rcpt-fail': { payloadDigest: SHA_A, operationId: 'monday:ActivateStrategy', externalId: 'exec-dep-1', verifiedSource: 'monday-exec', status: 'activation_failed' },
     'ExecutionReceipt:rcpt-susp': { payloadDigest: SHA_A, operationId: 'monday:SuspendStrategy', externalId: 'exec-dep-1', verifiedSource: 'monday-exec', status: 'suspended' },
     'ExecutionReceipt:rcpt-ret': { payloadDigest: SHA_A, operationId: 'monday:RetireStrategy', externalId: 'exec-dep-1', verifiedSource: 'monday-exec', status: 'retired' },
@@ -313,7 +322,7 @@ test('§7.3 StrategyDeployment & Risk guards enforce four-eyes, digest match, fr
     /reserved/,
   );
 
-  // Org-scoped StateLog (`actor: 'org:monday'`): requires valid reserved governance receipt; fails closed if missing or mismatched.
+  // Org-scoped StateLog (`actor: 'org:monday'`): requires authenticated `requestedBy` on StrategyDeployment (no synthetic ExecutionReceipt!); fails closed if missing.
   const orgLogs = {
     'StrategyDeployment:dep-1:stateLogs': [
       { type: 'StrategyDeploymentStateLog', id: '1', properties: { sequence: '1', action: 'RequestDeployment', newState: 'Requested', actor: 'org:monday', recordedAt: BEFORE_RESUME } },
@@ -321,13 +330,20 @@ test('§7.3 StrategyDeployment & Risk guards enforce four-eyes, digest match, fr
     ],
   };
   assert.equal(await guards.DeploymentApproverIsIndependent({ deployment: depRef, riskApproval: apRef }, { objects: mockObjects(baseRecords, orgLogs), principal: { actorOwner: 'actor-risk' } }), false);
-  const orgWithGovReceipt = mockObjects({
+  const orgWithRequester = mockObjects({
     ...baseRecords,
-    'StrategyDeployment:dep-1': { ...baseRecords['StrategyDeployment:dep-1'], lastReceiptRef: 'rcpt:gov:deployment:dep-1:r3' },
-    'ExecutionReceipt:rcpt:gov:deployment:dep-1:r3': { operationId: 'governance:RequestResume', externalId: 'actor-op', verifiedSource: 'foundry:governance', status: 'resume_requested' },
+    'StrategyDeployment:dep-1': { ...baseRecords['StrategyDeployment:dep-1'], requestedBy: 'actor-op' },
   }, orgLogs);
-  assert.equal(await guards.DeploymentApproverIsIndependent({ deployment: depRef, riskApproval: apRef }, { objects: orgWithGovReceipt, principal: { actorOwner: 'actor-op' } }), false);
-  assert.equal(await guards.DeploymentApproverIsIndependent({ deployment: depRef, riskApproval: apRef }, { objects: orgWithGovReceipt, principal: { actorOwner: 'actor-risk' } }), true);
+  assert.equal(await guards.DeploymentApproverIsIndependent({ deployment: depRef, riskApproval: apRef }, { objects: orgWithRequester, principal: { actorOwner: 'actor-op' } }), false);
+  assert.equal(await guards.DeploymentApproverIsIndependent({ deployment: depRef, riskApproval: apRef }, { objects: orgWithRequester, principal: { actorOwner: 'actor-risk' } }), true);
+
+  // #3 & #10 & #11: reject wrong snapshot, underfunded RiskApproval, and receipt belonging to another deployment!
+  assert.equal(await guards.DeploymentRiskAssessmentIsValid({ deployment: depRef, riskAssessment: { type: 'RiskAssessment', id: 'ra-wrong-snap' } }, { objects }), false);
+  assert.equal(await guards.DeploymentApproverIsIndependent({ deployment: depRef, riskApproval: { type: 'RiskApproval', id: 'ap-underfunded' } }, { objects, principal: { actorOwner: 'actor-risk' } }), false);
+  assert.equal(await guards.DeploymentIsAuthorizedForActivation({ deployment: depRef }, {
+    objects: mockObjects({ ...baseRecords, 'StrategyDeployment:dep-1': { ...baseRecords['StrategyDeployment:dep-1'], approvalRef: 'ap-underfunded' } }, baseLinks),
+  }), false);
+  assert.equal(await guards.DeploymentReconciliationIsValid({ deployment: depRef, targetState: 'Active', receiptId: 'rcpt-other-dep' }, { objects }), false);
 
   // DeploymentIsAuthorizedForActivation & DeploymentReconciliationIsValid (F-02): enforces expected status AND operation/domain per targetState!
   assert.equal(await guards.DeploymentIsAuthorizedForActivation({ deployment: depRef }, { objects }), true);
@@ -493,7 +509,7 @@ test('Colab 7-op adapter enforces strict typed allowlist, output redaction, vers
         return { exitCode: 0, stdout: 'Allocated for user@secret.invalid with Bearer ya29.secret_tok\n', stderr: '' };
       }
       if (cmd.startsWith('exec -s lease-42 -f /tmp/setup-env.py --env MONDAY_ENV_SPEC=env-1 --env MONDAY_LOCKFILE_DIGEST=')) {
-        return { exitCode: 0, stdout: `Environment digest: ${SHA_A}\n`, stderr: '' };
+        return { exitCode: 0, stdout: `Environment digest: ${SHA_A}\nSetup status: ready\n`, stderr: '' };
       }
       if (cmd === 'status -s lease-42') {
         return {
@@ -573,8 +589,8 @@ test('Colab 7-op adapter enforces strict typed allowlist, output redaction, vers
         artifactDir: tempArtifacts,
         now: () => '2026-12-07T01:00:00.000Z',
       });
-      await assert.rejects(() => symAdapter.CollectArtifacts({ session: 'lease-42', paths: ['escape.txt'] }), /symbolic link/);
-      await assert.rejects(() => symAdapter.CollectArtifacts({ session: 'lease-42', paths: ['linked-dir/secret.txt'] }), /symbolic link/);
+      await assert.rejects(() => symAdapter.CollectArtifacts({ session: 'lease-42', paths: ['escape.txt'], expectedDigests: { 'escape.txt': SHA_A } }), /symbolic link/);
+      await assert.rejects(() => symAdapter.CollectArtifacts({ session: 'lease-42', paths: ['linked-dir/secret.txt'], expectedDigests: { 'linked-dir/secret.txt': SHA_A } }), /symbolic link/);
     } finally {
       rmSync(outsideDir, { recursive: true, force: true });
     }

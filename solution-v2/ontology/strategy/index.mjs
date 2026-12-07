@@ -65,6 +65,7 @@ export const strategy = domain('Strategy', '策略', 'Which strategy version pas
     riskAssessmentRef: ref('RiskAssessment', 'deployments', 'Risk assessment'), approvalRef: ref('RiskApproval', 'deployments', 'Risk approval'),
     desiredState: field('Desired state', oneOf('active', 'suspended', 'retired')), observedState: field('Observed state', oneOf('active', 'suspended', 'retired', 'unknown')),
     externalDeploymentId: field('What the runtime calls it'), configDigest: field('Digest of its configuration', sha256),
+    requestedBy: field('Authenticated principal who last requested deployment or resume'),
     observedAt: field('Observed at', instant), lastReceiptRef: ref('ExecutionReceipt', 'strategyDeployments', 'Last receipt'),
     state: lifecycle('Where the deployment stands', ['Requested', 'AwaitingPortfolioRisk', 'AwaitingApproval', 'Authorized', 'Activating', 'Active',
       'SuspensionRequested', 'Suspended', 'RetirementRequested', 'Retired', 'Blocked', 'ActivationFailed', 'Reconciling', 'Unknown', 'CancelRequested']),

@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV2",
   "version": "2.0.0",
-  "digest": "44c952555e33f50759b5d5ca94613206359152cacf95b8236ad6be034cf764a8",
+  "digest": "35c381ff51b039510b374623022415c43ded29ab04b79181d7c06c62b9c76d0e",
   "document": {
     "id": "MondayV2",
     "version": "2.0.0",
@@ -2084,6 +2084,21 @@
               "maxLength": 4000
             },
             "required": false
+          },
+          "markings": {
+            "description": "Markings a reader must hold",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "FOLD_VALIDATION",
+                  "SEALED_HOLDOUT"
+                ]
+              },
+              "uniqueItems": true
+            },
+            "required": true
           }
         },
         "groups": [
@@ -3031,6 +3046,15 @@
             "schema": {
               "type": "string",
               "pattern": "^[a-f0-9]{64}$"
+            },
+            "required": false
+          },
+          "requestedBy": {
+            "description": "Authenticated principal who last requested deployment or resume",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
             },
             "required": false
           },
@@ -6829,6 +6853,13 @@
             },
             "required": false
           },
+          "reservedAmount": {
+            "description": "Budget amount reserved for this lease",
+            "schema": {
+              "type": "number"
+            },
+            "required": false
+          },
           "expiresAt": {
             "description": "Expires at",
             "schema": {
@@ -6861,6 +6892,14 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4000
+            },
+            "required": false
+          },
+          "allocationReceiptRef": {
+            "description": "Receipt of its allocation",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
             },
             "required": false
           },
@@ -9810,6 +9849,14 @@
             },
             {
               "from": "Authorized",
+              "to": "Failed",
+              "action": "FailComputeLease",
+              "execution": {
+                "subject": "lease"
+              }
+            },
+            {
+              "from": "BudgetReserved",
               "to": "Failed",
               "action": "FailComputeLease",
               "execution": {
@@ -14189,6 +14236,20 @@
         }
       },
       {
+        "apiName": "ComputeLeaseAllocationReceipt",
+        "description": "Receipt of its allocation",
+        "from": {
+          "type": "ComputeLease",
+          "name": "allocationReceipt",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "ExecutionReceipt",
+          "name": "allocatedLeases",
+          "cardinality": "many"
+        }
+      },
+      {
         "apiName": "ComputeLeaseReleaseReceipt",
         "description": "Receipt of its release",
         "from": {
@@ -16115,6 +16176,66 @@
         }
       },
       {
+        "apiName": "LearningDirectiveMarkingsAreValid",
+        "description": "LearningDirective must resolve every referenced Finding/Evidence and retain all derived security markings without stripping them",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "findingRefs": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+              },
+              "uniqueItems": true
+            },
+            "evidenceRefs": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+              },
+              "uniqueItems": true
+            },
+            "markings": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "FOLD_VALIDATION",
+                  "SEALED_HOLDOUT"
+                ]
+              },
+              "uniqueItems": true
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        }
+      },
+      {
+        "apiName": "DatasetVersionDatasetExists",
+        "description": "RegisterDatasetVersion requires datasetRef naming an existing Dataset",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "datasetRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            }
+          },
+          "required": [
+            "datasetRef"
+          ]
+        },
+        "returns": {
+          "type": "boolean"
+        }
+      },
+      {
         "apiName": "InspectDeploymentReadiness",
         "description": "Read-only governance summary of a StrategyDeployment: approvals, freshness, and external receipt status",
         "parameters": {
@@ -16932,7 +17053,7 @@
       },
       {
         "apiName": "RegisterDatasetVersion",
-        "description": "Register an immutable DatasetVersion snapshot reference",
+        "description": "Register an immutable DatasetVersion snapshot reference bound to an existing Dataset",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -16984,6 +17105,7 @@
           "required": [
             "snapshotId",
             "title",
+            "datasetRef",
             "asOf",
             "version",
             "hash"
@@ -18489,7 +18611,7 @@
       },
       {
         "apiName": "RecordLearningDirective",
-        "description": "Record a durable LearningDirective capturing a falsified claim and operational constraint for future research plans",
+        "description": "Record a durable LearningDirective capturing a falsified claim and operational constraint for future research plans, preserving all markings from cited Findings",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -18554,6 +18676,17 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4000
+            },
+            "markings": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "FOLD_VALIDATION",
+                  "SEALED_HOLDOUT"
+                ]
+              },
+              "uniqueItems": true
             }
           },
           "required": [
@@ -22974,6 +23107,11 @@
                 }
               }
             },
+            "trigger": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
             "reason": {
               "type": "string",
               "minLength": 1,
@@ -23611,7 +23749,7 @@
       },
       {
         "apiName": "RegisterDatasetVersion",
-        "description": "Register an immutable DatasetVersion snapshot reference",
+        "description": "Register an immutable DatasetVersion snapshot reference bound to an existing Dataset",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -23663,13 +23801,24 @@
           "required": [
             "snapshotId",
             "title",
+            "datasetRef",
             "asOf",
             "version",
             "hash"
           ]
         },
         "objectParameters": {},
-        "submissionCriteria": [],
+        "submissionCriteria": [
+          {
+            "function": "DatasetVersionDatasetExists",
+            "arguments": {
+              "datasetRef": {
+                "parameter": "datasetRef"
+              }
+            },
+            "message": "RegisterDatasetVersion requires a datasetRef naming an existing Dataset"
+          }
+        ],
         "function": "RegisterDatasetVersion"
       },
       {
@@ -24889,7 +25038,7 @@
       },
       {
         "apiName": "RecordLearningDirective",
-        "description": "Record a durable LearningDirective capturing a falsified claim and operational constraint for future research plans",
+        "description": "Record a durable LearningDirective capturing a falsified claim and operational constraint for future research plans, preserving all markings from cited Findings",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -24954,6 +25103,17 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4000
+            },
+            "markings": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "FOLD_VALIDATION",
+                  "SEALED_HOLDOUT"
+                ]
+              },
+              "uniqueItems": true
             }
           },
           "required": [
@@ -24965,7 +25125,23 @@
           ]
         },
         "objectParameters": {},
-        "submissionCriteria": [],
+        "submissionCriteria": [
+          {
+            "function": "LearningDirectiveMarkingsAreValid",
+            "arguments": {
+              "findingRefs": {
+                "parameter": "findingRefs"
+              },
+              "evidenceRefs": {
+                "parameter": "evidenceRefs"
+              },
+              "markings": {
+                "parameter": "markings"
+              }
+            },
+            "message": "LearningDirective must resolve every cited Finding and preserve all security markings from referenced Findings and Evidence reports"
+          }
+        ],
         "function": "RecordLearningDirective"
       },
       {
@@ -29065,6 +29241,11 @@
                   "maxLength": 200
                 }
               }
+            },
+            "trigger": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
             },
             "reason": {
               "type": "string",

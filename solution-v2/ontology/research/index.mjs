@@ -104,5 +104,6 @@ export const research = domain('Research', '研究', 'What is studied and why, w
     supersededByRef: ref('LearningDirective', 'supersedes', 'Newer LearningDirective that supersedes this directive'),
     recordedAt: field('When this directive was recorded', instant, true),
     recordedBy: field('Principal who recorded this directive'),
+    markings,
   }),
 ]);

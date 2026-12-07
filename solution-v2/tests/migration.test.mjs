@@ -185,10 +185,10 @@ test('V1 -> V2 lossless migration maps every V1 type, state, SHA-256 digest, mar
 
   // Exact Study state mapping for all 4 V1 states.
   const studyState = id => plan.ops.find(op => op.objectType === 'Study' && op.objectId === id).properties.state;
-  assert.equal(studyState('dec-holdout-study'), TYPES.Study.states.planned); // Planning
-  assert.equal(studyState('jan-running-study'), TYPES.Study.states.running); // Executing
-  assert.equal(studyState('oi-vol-sequence'), TYPES.Study.states.reported); // Concluded
-  assert.equal(studyState('oi-fast-trend'), TYPES.Study.states.superseded); // Stopped
+  assert.equal(studyState('dec-holdout-study'), 'Planning');
+  assert.equal(studyState('jan-running-study'), 'Executing');
+  assert.equal(studyState('oi-vol-sequence'), 'Concluded');
+  assert.equal(studyState('oi-fast-trend'), 'Stopped');
 
   // Exact SHA-256 Evidence and DatasetVersion fidelity.
   for (const ev of snapshot.objects.Evidence) {

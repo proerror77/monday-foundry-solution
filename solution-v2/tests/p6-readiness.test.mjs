@@ -4,7 +4,7 @@
 // 3. monday-foundry-seam/v1 manifest-index.json verification + tamper/symlink rejection & discovery semver tolerance
 // 4. Colab CLI real flag verification, local script SHA-256 verification, and colab:compute CLI wrapper
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -555,9 +555,18 @@ test('P6.4: colab-compute verifies real CLI flags, enforces local script SHA-256
       exec: async (_p, args) => {
         const cmd = args.filter(a => !a.startsWith('--config=') && a !== '--auth=adc').join(' ');
         if (cmd === 'version') return { exitCode: 0, stdout: 'Version: 0.8.1\n', stderr: '' };
-        if (cmd === 'status -s lease-9') return { exitCode: 0, stdout: 'Status: idle\n', stderr: '' };
-        if (cmd.startsWith(`exec -s lease-9 -f ${scriptPath} --env MONDAY_JOB_ID=job-9`)) {
-          return { exitCode: 0, stdout: 'Status: running\nExternal job: ext-job-9\n', stderr: '' };
+        if (cmd === 'status -s lease-9') return { exitCode: 0, stdout: '[lease-9] gpu-t4-s-09 | Hardware: T4 | Shape: Standard | Variant: GPU | Status: IDLE\n', stderr: '' };
+        if (cmd.startsWith('exec -s lease-9 -f ') && cmd.includes('--env MONDAY_JOB_ID=job-9')) {
+          const stagedFile = args[args.indexOf('-f') + 1];
+          assert.notEqual(stagedFile, scriptPath, 'exec must receive private staged copy, not raw scriptPath');
+          const stagedSrc = readFileSync(stagedFile, 'utf8');
+          const nonce = /_NONCE = "([a-f0-9]+)"/.exec(stagedSrc)?.[1];
+          assert.ok(nonce, 'staged launcher embeds per-call nonce');
+          return {
+            exitCode: 0,
+            stdout: `MONDAY_JOB_LAUNCHER:${nonce}:${JSON.stringify({ jobId: 'job-9', externalId: 'ext-job-9', status: 'accepted' })}\n`,
+            stderr: '',
+          };
         }
         return { exitCode: 1, stdout: '', stderr: `Unexpected: ${cmd}` };
       },
@@ -569,7 +578,7 @@ test('P6.4: colab-compute verifies real CLI flags, enforces local script SHA-256
       /Local script SHA-256 mismatch/,
     );
     const runRes = await adapter.SubmitComputeJob({ session: 'lease-9', jobId: 'job-9', scriptPath, scriptDigest, inputDigest: SHA_1 });
-    assert.equal(runRes.status, 'running');
+    assert.equal(runRes.status, 'accepted');
     assert.equal(runRes.receipt.cliVersion.detectedVersion, '0.8.1');
     assert.equal(runRes.receipt.cliVersion.verifiedWith, '0.8.0');
     assert.equal(runRes.receipt.verifiedSource, 'colab:colab-cli/0.8.1');

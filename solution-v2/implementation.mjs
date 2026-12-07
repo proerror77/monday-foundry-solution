@@ -101,10 +101,12 @@ function collapseDaysToIntervals(days) {
   return intervals;
 }
 
+const utcDay = value => (typeof value === 'string' && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString().slice(0, 10) : '');
+
 function splitHoldoutInfo(split) {
   const p = split.properties ?? {};
-  const fromDay = typeof p.rangeFrom === 'string' ? p.rangeFrom.slice(0, 10) : '';
-  const toDay = typeof p.rangeTo === 'string' ? p.rangeTo.slice(0, 10) : '';
+  const fromDay = utcDay(p.rangeFrom);
+  const toDay = utcDay(p.rangeTo);
   const ruleObj = parseJsonObject(p.rule);
   if (p.role !== 'holdout') {
     return { isHoldout: false, active: false, scored: false, withdrawn: false, state: 'non_holdout', studyRef: null, datasetRef: null, exactDays: null, fromDay, toDay, ruleObj };
@@ -144,8 +146,8 @@ function splitHoldoutInfo(split) {
 
 function exposureRecordInfo(exp) {
   const p = exp.properties ?? {};
-  const fromDay = typeof p.rangeFrom === 'string' ? p.rangeFrom.slice(0, 10) : '';
-  const toDay = typeof p.rangeTo === 'string' ? p.rangeTo.slice(0, 10) : '';
+  const fromDay = utcDay(p.rangeFrom);
+  const toDay = utcDay(p.rangeTo);
   const purposeObj = parseJsonObject(p.purpose);
   if (purposeObj?.v1Type === 'MarketMonth') {
     const exposed = Array.isArray(purposeObj.exposedDays) ? purposeObj.exposedDays : [];
@@ -434,7 +436,45 @@ const CANCEL_RECEIPT_RULE = {
 const RESERVED_GOV_OP_RE = /^governance:/i;
 const RESERVED_GOV_RECEIPT_ID_RE = /^(?:rcpt:(?:gov|resume|request):|governance:)/i;
 const RESERVED_GOV_SOURCE_RE = /^foundry:governance(?:$|:)/i;
-const govDeploymentReceiptId = (deploymentId, revision) => `rcpt:gov:deployment:${String(deploymentId).slice(0, 150)}:r${revision}`;
+
+function matchesIdentityToken(value, token) {
+  if (typeof value !== 'string' || typeof token !== 'string') return false;
+  const v = value.trim(), t = token.trim();
+  if (!v || !t) return false;
+  return v === t || v.startsWith(`${t}:`) || v.endsWith(`:${t}`);
+}
+
+function approvalCoversAllocation(approvalProps, proposalProps) {
+  if (!approvalProps || !proposalProps) return false;
+  const approved = approvalProps.amount;
+  const allocated = proposalProps.amount;
+  return typeof approved === 'number' && Number.isFinite(approved)
+    && typeof allocated === 'number' && Number.isFinite(allocated)
+    && approved >= allocated;
+}
+
+async function deriveDirectiveMarkings(objects, { findingRefs, evidenceRefs }) {
+  const derived = new Set();
+  for (const findingId of Array.isArray(findingRefs) ? findingRefs : []) {
+    const finding = await safeRead(objects, { type: 'Finding', id: findingId });
+    if (!finding) return { ok: false, markings: [] };
+    for (const m of finding.properties?.markings ?? []) {
+      if (typeof m === 'string' && m) derived.add(m);
+    }
+  }
+  for (const evidenceId of Array.isArray(evidenceRefs) ? evidenceRefs : []) {
+    const ev = await safeRead(objects, { type: 'Evidence', id: evidenceId });
+    if (!ev) return { ok: false, markings: [] };
+    if (ev.properties?.reportRef) {
+      const report = await safeRead(objects, { type: 'BacktestReport', id: ev.properties.reportRef });
+      if (!report) return { ok: false, markings: [] };
+      for (const m of report.properties?.markings ?? []) {
+        if (typeof m === 'string' && m) derived.add(m);
+      }
+    }
+  }
+  return { ok: true, markings: [...derived].sort() };
+}
 
 async function latestLogEntry(objects, ref, actions, fallbackStates = []) {
   const logs = [];
@@ -696,11 +736,16 @@ export const guards = {
     return required.every(m => markings.includes(m));
   },
 
-  async DataPrepResolutionIsValid({ targetState, qualityReportId }, { objects }) {
+  async DataPrepResolutionIsValid({ request, targetState, qualityReportId }, { objects }) {
     if (targetState !== 'Accepted') return true;
     if (!qualityReportId) return false;
+    const reqObj = await safeRead(objects, request);
+    if (!reqObj || typeof reqObj.properties?.datasetRef !== 'string' || !reqObj.properties.datasetRef.trim()) return false;
     const report = await safeRead(objects, { type: 'DataQualityReport', id: qualityReportId });
-    return Boolean(report && report.properties.result === 'pass');
+    if (!report || report.properties.result !== 'pass' || !report.properties.datasetVersionRef) return false;
+    const version = await safeRead(objects, { type: 'DatasetVersion', id: report.properties.datasetVersionRef });
+    if (!version || typeof version.properties?.datasetRef !== 'string' || !version.properties.datasetRef.trim()) return false;
+    return matchesDatasetRef(version.properties.datasetRef, reqObj.properties.datasetRef);
   },
 
   async BudgetCoversComputeLease({ lease, estimatedAmount }, { objects }) {
@@ -774,6 +819,11 @@ export const guards = {
       || p.strategyVersionRef !== dep.properties.strategyVersionRef
       || p.allocationProposalRef !== dep.properties.allocationProposalRef
     ) return false;
+    const proposal = await safeRead(objects, { type: 'AllocationProposal', id: dep.properties.allocationProposalRef });
+    if (!proposal || !proposal.properties?.portfolioSnapshotRef) return false;
+    if (p.portfolioSnapshotRef !== proposal.properties.portfolioSnapshotRef) return false;
+    const snap = await safeRead(objects, { type: 'PortfolioSnapshot', id: p.portfolioSnapshotRef });
+    if (!snap || snap.properties?.reconciled !== 'yes' || snap.properties?.portfolioRef !== proposal.properties.portfolioRef) return false;
     return isFreshAfterReset(objects, assessment, resetLog);
   },
 
@@ -786,34 +836,26 @@ export const guards = {
     const dp = dep.properties, ap = approval.properties;
     if (!dp.riskAssessmentRef || ap.assessmentRef !== dp.riskAssessmentRef) return false;
     if (ap.deploymentDigest !== dp.configDigest || !isUnexpired(ap.validUntil)) return false;
-    const assessment = await safeRead(context.objects, { type: 'RiskAssessment', id: dp.riskAssessmentRef });
-    if (!assessment || assessment.properties.result !== 'pass' || !isUnexpired(assessment.properties.validUntil)) return false;
+    const [assessment, proposal] = await Promise.all([
+      safeRead(context.objects, { type: 'RiskAssessment', id: dp.riskAssessmentRef }),
+      safeRead(context.objects, { type: 'AllocationProposal', id: dp.allocationProposalRef }),
+    ]);
+    if (!assessment || !proposal || assessment.properties.result !== 'pass' || !isUnexpired(assessment.properties.validUntil)) return false;
+    if (!approvalCoversAllocation(ap, proposal.properties)) return false;
     if (!await isFreshAfterReset(context.objects, assessment, resetLog)) return false;
     if (!await isFreshAfterReset(context.objects, approval, resetLog)) return false;
     const caller = actorOf(context);
     if (!caller) return false;
     const latestReqLog = await latestLogEntry(context.objects, deployment, ['RequestDeployment', 'RequestResume'], ['Requested']);
     if (!latestReqLog) return false;
-    const expectedGovOp = latestReqLog.action === 'RequestResume' ? 'governance:RequestResume' : 'governance:RequestDeployment';
-    let govRequester;
-    if (typeof dp.lastReceiptRef === 'string' && dp.lastReceiptRef.startsWith('rcpt:gov:deployment:')) {
-      const govReceipt = await safeRead(context.objects, { type: 'ExecutionReceipt', id: dp.lastReceiptRef });
-      if (
-        govReceipt
-        && govReceipt.properties.operationId === expectedGovOp
-        && govReceipt.properties.verifiedSource === 'foundry:governance'
-        && typeof govReceipt.properties.externalId === 'string'
-        && govReceipt.properties.externalId.trim()
-      ) {
-        govRequester = govReceipt.properties.externalId.trim();
-      }
-    }
     const logActor = typeof latestReqLog.actor === 'string' && !latestReqLog.actor.startsWith('org:')
       ? latestReqLog.actor.trim()
       : '';
-    const requester = govRequester || logActor;
+    const propRequester = typeof dp.requestedBy === 'string' ? dp.requestedBy.trim() : '';
+    const requester = propRequester || logActor;
     if (!requester || caller === requester) return false;
     if (logActor && caller === logActor) return false;
+    if (propRequester && caller === propRequester) return false;
     return true;
   },
 
@@ -823,33 +865,48 @@ export const guards = {
       latestDeploymentReset(objects, deployment),
     ]);
     const dp = dep.properties;
-    if (dp.desiredState !== 'active' || !dp.riskAssessmentRef || !dp.approvalRef) return false;
-    const [assessment, approval] = await Promise.all([
+    if (dp.desiredState !== 'active' || !dp.riskAssessmentRef || !dp.approvalRef || !dp.allocationProposalRef) return false;
+    const [assessment, approval, proposal] = await Promise.all([
       safeRead(objects, { type: 'RiskAssessment', id: dp.riskAssessmentRef }),
       safeRead(objects, { type: 'RiskApproval', id: dp.approvalRef }),
+      safeRead(objects, { type: 'AllocationProposal', id: dp.allocationProposalRef }),
     ]);
-    if (!assessment || !approval) return false;
+    if (!assessment || !approval || !proposal) return false;
     if (
       assessment.properties.result !== 'pass'
       || !isUnexpired(assessment.properties.validUntil)
+      || !proposal.properties?.portfolioSnapshotRef
+      || assessment.properties.portfolioSnapshotRef !== proposal.properties.portfolioSnapshotRef
       || approval.properties.assessmentRef !== dp.riskAssessmentRef
       || approval.properties.deploymentDigest !== dp.configDigest
       || !isUnexpired(approval.properties.validUntil)
+      || !approvalCoversAllocation(approval.properties, proposal.properties)
     ) return false;
     if (!await isFreshAfterReset(objects, assessment, resetLog)) return false;
     if (!await isFreshAfterReset(objects, approval, resetLog)) return false;
     return true;
   },
 
-  async DeploymentReconciliationIsValid({ targetState, receiptId }, { objects }) {
+  async DeploymentReconciliationIsValid({ deployment, targetState, receiptId }, { objects }) {
     if (targetState === 'Unknown') return true;
     const rule = RECONCILIATION_RECEIPT_RULES[targetState];
     if (!rule || !receiptId) return false;
-    const receipt = await safeRead(objects, { type: 'ExecutionReceipt', id: receiptId });
-    return Boolean(receipt && receiptVerified(receipt.properties, rule.statuses, {
+    const [dep, receipt] = await Promise.all([
+      objects.read(deployment),
+      safeRead(objects, { type: 'ExecutionReceipt', id: receiptId }),
+    ]);
+    if (!receipt || !receiptVerified(receipt.properties, rule.statuses, {
       expectedOperations: rule.operations,
       forbiddenPrefixes: rule.forbiddenPrefixes,
-    }));
+    })) return false;
+    const extId = receipt.properties.externalId;
+    if (matchesIdentityToken(extId, deployment.id)) return true;
+    if (dep.properties?.externalDeploymentId && matchesIdentityToken(extId, dep.properties.externalDeploymentId)) return true;
+    if (dep.properties?.lastReceiptRef) {
+      const prior = await safeRead(objects, { type: 'ExecutionReceipt', id: dep.properties.lastReceiptRef });
+      if (prior && receiptVerified(prior.properties) && matchesIdentityToken(extId, prior.properties.externalId)) return true;
+    }
+    return false;
   },
 
   async IncidentCloseHasEvidence({ incident, targetState, receiptId, review }, { objects }) {
@@ -872,8 +929,8 @@ export const guards = {
     if (!win?.days?.length) return false;
     if (datasetVersionRef) {
       const ver = await safeRead(objects, { type: 'DatasetVersion', id: datasetVersionRef });
-      if (!ver) return false;
-      if (ver.properties?.datasetRef && !matchesDatasetRef(ver.properties.datasetRef, dataset.id)) return false;
+      if (!ver || typeof ver.properties?.datasetRef !== 'string' || !ver.properties.datasetRef.trim()) return false;
+      if (!matchesDatasetRef(ver.properties.datasetRef, dataset.id)) return false;
     }
     const state = await collectDatasetHoldoutState(objects, { datasetId: dataset.id, datasetVersionId: datasetVersionRef });
     if (state.exposures.some(({ info }) => touchesDayRange(info.fromDay, info.toDay, info.exactDays, win.from.day, win.to.day))) {
@@ -901,7 +958,9 @@ export const guards = {
     const win = parseWindow(rangeFrom, rangeTo, { maxDays: 3660 });
     if (!win) return false;
     const ver = await objects.read(datasetVersion);
-    const state = await collectDatasetHoldoutState(objects, { datasetId: ver.properties?.datasetRef, datasetVersionId: datasetVersion.id });
+    const datasetId = ver.properties?.datasetRef;
+    if (typeof datasetId !== 'string' || !datasetId.trim()) return false;
+    const state = await collectDatasetHoldoutState(objects, { datasetId, datasetVersionId: datasetVersion.id });
     const isHoldoutPurpose = HOLDOUT_PURPOSE_RE.test(String(purpose ?? '').trim());
     const overlappingHoldouts = state.splits.filter(({ info }) =>
       info.isHoldout && touchesDayRange(info.fromDay, info.toDay, info.exactDays, win.from.day, win.to.day));
@@ -1009,6 +1068,20 @@ export const guards = {
     }
     return true;
   },
+
+  async LearningDirectiveMarkingsAreValid({ findingRefs, evidenceRefs, markings }, { objects }) {
+    const derived = await deriveDirectiveMarkings(objects, { findingRefs, evidenceRefs });
+    if (!derived.ok) return false;
+    if (Array.isArray(markings)) {
+      return derived.markings.every(m => markings.includes(m));
+    }
+    return true;
+  },
+
+  async DatasetVersionDatasetExists({ datasetRef }, { objects }) {
+    if (typeof datasetRef !== 'string' || !datasetRef.trim()) return false;
+    return Boolean(await safeRead(objects, { type: 'Dataset', id: datasetRef }));
+  },
 };
 
 // ============================================================================
@@ -1032,7 +1105,7 @@ export const queries = {
       observedState: dp.observedState,
       allocationApproved: proposal?.properties?.state === 'Approved',
       riskPassed: Boolean(assessment && assessment.properties.result === 'pass' && isUnexpired(assessment.properties.validUntil)),
-      approvalValid: Boolean(approval && approval.properties.deploymentDigest === dp.configDigest && isUnexpired(approval.properties.validUntil)),
+      approvalValid: Boolean(approval && approval.properties.deploymentDigest === dp.configDigest && isUnexpired(approval.properties.validUntil) && approvalCoversAllocation(approval.properties, proposal?.properties)),
       hasExternalReceipt: Boolean(receipt && receiptVerified(receipt.properties)),
       governanceOnly: true,
     });
@@ -1102,7 +1175,7 @@ export const queries = {
 
     for (const { split, info } of state.splits) {
       if (!info.isHoldout || !touchesDayRange(info.fromDay, info.toDay, info.exactDays, win.from.day, win.to.day)) continue;
-      if (info.active) {
+      if (info.active || info.scored) {
         for (const d of touchedDaysIn(info.fromDay, info.toDay, info.exactDays, win.days)) claimedDaySet.add(d);
       }
       if (info.active || info.scored) {
@@ -1457,6 +1530,10 @@ const edits = {
   async RecordLearningDirective(input, context) {
     const ref = { type: 'LearningDirective', id: input.directiveId };
     return context.edit(ref, async graph => {
+      const derived = await deriveDirectiveMarkings(graph, { findingRefs: input.findingRefs, evidenceRefs: input.evidenceRefs });
+      if (!derived.ok) throw new Error('LearningDirective cited Finding or Evidence report could not be resolved');
+      const submittedMarkings = Array.isArray(input.markings) ? input.markings : [];
+      const mergedMarkings = [...new Set([...derived.markings, ...submittedMarkings])].sort();
       await graph.create(ref, clean({
         directiveId: input.directiveId,
         title: input.title,
@@ -1469,6 +1546,7 @@ const edits = {
         supersededByRef: input.supersededByRef,
         recordedAt: input.recordedAt ?? new Date().toISOString(),
         recordedBy: input.recordedBy ?? (actorOf(context) || undefined),
+        markings: mergedMarkings,
       }));
       await linkIdList(graph, 'LearningDirectiveEvidences', ref, 'Evidence', input.evidenceRefs);
       await linkIdList(graph, 'LearningDirectiveFindings', ref, 'Finding', input.findingRefs);
@@ -1695,7 +1773,7 @@ const edits = {
       if (!budget) throw new Error('ComputeLease has no linked Budget');
       const nextCommitted = (budget.properties.committed ?? 0) + estimatedAmount;
       await graph.edit(budget.ref, budget.revision, { committed: nextCommitted });
-      await graph.edit(lease, current.revision, { state: 'BudgetReserved' });
+      await graph.edit(lease, current.revision, { reservedAmount: estimatedAmount, state: 'BudgetReserved' });
     });
   },
 
@@ -1710,8 +1788,10 @@ const edits = {
     return context.edit(lease, async graph => {
       const current = await graph.read(lease);
       await graph.edit(lease, current.revision, clean({
-        state: 'Allocated', externalLeaseId, allocationRef: allocationRef ?? externalLeaseId, observedState: 'allocated',
+        state: 'Allocated', externalLeaseId, allocationRef: allocationRef ?? externalLeaseId,
+        allocationReceiptRef: receipt.id, observedState: 'allocated',
       }));
+      await replaceLink(graph, 'ComputeLeaseAllocationReceipt', 'allocationReceipt', lease, receipt);
     });
   },
 
@@ -1738,6 +1818,9 @@ const edits = {
   },
 
   async ReconcileComputeLease(input, context) {
+    if (input.actualCost !== undefined && (typeof input.actualCost !== 'number' || !Number.isFinite(input.actualCost) || input.actualCost < 0)) {
+      throw new Error('ReconcileComputeLease actualCost must be a finite non-negative number');
+    }
     return context.edit(input.lease, async graph => {
       const current = await graph.read(input.lease);
       if (input.usageId && input.meteredQuantity !== undefined && input.unit && input.currency) {
@@ -1750,11 +1833,15 @@ const edits = {
         await graph.link({ type: 'UsageRecordAllocation', from: usageRef, to: input.lease });
         if (input.sourceReceiptId) await safeLink(graph, { type: 'UsageRecordSourceReceipt', from: usageRef, to: { type: 'ExecutionReceipt', id: input.sourceReceiptId } });
       }
-      if (typeof input.actualCost === 'number' && input.actualCost > 0) {
+      const reserved = typeof current.properties.reservedAmount === 'number' && Number.isFinite(current.properties.reservedAmount)
+        ? Math.max(0, current.properties.reservedAmount)
+        : 0;
+      const actualCost = typeof input.actualCost === 'number' ? input.actualCost : 0;
+      if (reserved > 0 || actualCost > 0) {
         const budget = (await graph.follow(input.lease, 'budget'))[0];
         if (budget) {
-          const spent = (budget.properties.spent ?? 0) + input.actualCost;
-          const committed = Math.max(0, (budget.properties.committed ?? 0) - input.actualCost);
+          const spent = (budget.properties.spent ?? 0) + actualCost;
+          const committed = Math.max(0, (budget.properties.committed ?? 0) - reserved);
           await graph.edit(budget.ref, budget.revision, { spent, committed });
         }
       }
@@ -1814,6 +1901,8 @@ const edits = {
       });
       if (existing) {
         await graph.edit(ref, existing.revision, props);
+        await replaceLink(graph, 'ComputeJobExecutesIn', 'envInstance', ref, input.envInstance);
+        await replaceLink(graph, 'ComputeJobChargedAgainst', 'budget', ref, input.budget);
       } else {
         await graph.create(ref, props);
         await graph.linkBatch([
@@ -1822,7 +1911,10 @@ const edits = {
         ]);
       }
       await replaceLink(graph, 'ComputeJobExecutionReceipt', 'executionReceipt', ref, input.receipt);
-      if (input.experimentRef) await safeLink(graph, { type: 'ComputeJobExperiment', from: ref, to: { type: 'Experiment', id: input.experimentRef } });
+      if (input.experimentRef) {
+        const expRef = { type: 'Experiment', id: input.experimentRef };
+        if (await safeRead(graph, expRef)) await replaceLink(graph, 'ComputeJobExperiment', 'experiment', ref, expRef);
+      }
       await linkIdList(graph, 'ComputeJobProducesArtifacts', ref, 'SoftwareArtifact', input.artifactRefs);
     });
   },
@@ -1936,31 +2028,19 @@ const edits = {
     const requester = actorOf(context);
     if (!requester) throw new Error('RequestDeployment requires an authenticated principal');
     const ref = { type: 'StrategyDeployment', id: input.deploymentId };
-    const receiptId = govDeploymentReceiptId(input.deploymentId, 0);
-    const receiptRef = { type: 'ExecutionReceipt', id: receiptId };
     return context.edit(ref, async graph => {
-      await graph.create(receiptRef, {
-        receiptId,
-        title: `Deployment governance request for ${input.deploymentId}`,
-        operationId: 'governance:RequestDeployment',
-        externalId: requester,
-        status: 'deployment_requested',
-        observedAt: new Date().toISOString(),
-        verifiedSource: 'foundry:governance',
-      });
       await graph.create(ref, {
         deploymentId: input.deploymentId, title: input.title, strategyVersionRef: input.strategyVersion.id,
         targetPortfolioRef: input.targetPortfolio.id, tradingAccountRef: input.tradingAccount.id,
         targetRuntimeDeploymentRef: input.targetRuntimeDeploymentRef, environmentRef: input.environmentRef,
         allocationProposalRef: input.allocationProposal.id, desiredState: 'active', observedState: 'unknown',
-        configDigest: input.configDigest, lastReceiptRef: receiptId, state: 'Requested',
+        configDigest: input.configDigest, requestedBy: requester, state: 'Requested',
       });
       await graph.linkBatch([
         { type: 'StrategyDeploymentStrategyVersion', from: ref, to: input.strategyVersion },
         { type: 'StrategyDeploymentTargetPortfolio', from: ref, to: input.targetPortfolio },
         { type: 'StrategyDeploymentTradingAccount', from: ref, to: input.tradingAccount },
         { type: 'StrategyDeploymentAllocationProposal', from: ref, to: input.allocationProposal },
-        { type: 'StrategyDeploymentLastReceipt', from: ref, to: receiptRef },
       ]);
       await safeLink(graph, { type: 'StrategyDeploymentTargetRuntimeDeployment', from: ref, to: { type: 'ServiceDeployment', id: input.targetRuntimeDeploymentRef } });
       await safeLink(graph, { type: 'StrategyDeploymentEnvironment', from: ref, to: { type: 'DeploymentEnvironment', id: input.environmentRef } });
@@ -2040,26 +2120,13 @@ const edits = {
     if (!requester) throw new Error('RequestResume requires an authenticated principal');
     return context.edit(deployment, async graph => {
       const current = await graph.read(deployment);
-      const receiptId = govDeploymentReceiptId(deployment.id, current.revision);
-      const receiptRef = { type: 'ExecutionReceipt', id: receiptId };
-      // Unconditionally create a fresh reserved governance receipt (RecordExecutionReceipt blocks this namespace)
-      // so requester identity stays unforgeable even on org-scoped objects where edit_history records the org scope.
-      await graph.create(receiptRef, {
-        receiptId,
-        title: `Resume governance request for ${deployment.id}`,
-        operationId: 'governance:RequestResume',
-        externalId: requester,
-        status: 'resume_requested',
-        observedAt: new Date().toISOString(),
-        verifiedSource: 'foundry:governance',
-      });
       // Resuming clears prior assessment/approval so fresh risk assessment and four-eyes approval are mandatory.
+      // Requester identity is persisted directly from the authenticated principal (never as a synthetic ExecutionReceipt).
       await clearLink(graph, 'StrategyDeploymentRiskAssessment', 'riskAssessment', deployment);
       await clearLink(graph, 'StrategyDeploymentApproval', 'approval', deployment);
-      await replaceLink(graph, 'StrategyDeploymentLastReceipt', 'lastReceipt', deployment, receiptRef);
       await graph.edit(deployment, current.revision, {
         desiredState: 'active', riskAssessmentRef: undefined, approvalRef: undefined,
-        lastReceiptRef: receiptId, state: 'AwaitingPortfolioRisk',
+        requestedBy: requester, state: 'AwaitingPortfolioRisk',
       });
     });
   },
@@ -2224,14 +2291,47 @@ const edits = {
   },
 
   // --- §11 Automated Governance / Reconciliation / Alerting Handlers ---
-  async OpenAutomatedOperationalReview({ deployment, reason, recommendations }, context) {
-    const reviewId = `auto-review:${deployment.id}`.slice(0, 200);
+  async OpenAutomatedOperationalReview({ deployment, trigger, reason, recommendations }, context) {
+    const reader = context?.objects;
+    const depObj = reader ? await safeRead(reader, deployment) : undefined;
+    const triggerState = String(trigger || depObj?.properties?.state || 'review').trim();
+    const triggerKey = triggerState.toLowerCase().replace(/[^a-z0-9_-]+/g, '-') || 'review';
+    let transitionKey;
+    if (reader) {
+      const logs = [];
+      if (typeof reader.query === 'function') {
+        for (let cursor; ;) {
+          const page = await reader.query({ type: 'StrategyDeploymentStateLog', where: { processId: deployment.id }, limit: 100, cursor });
+          logs.push(...page.items);
+          if (!(cursor = page.cursor)) break;
+        }
+      } else if (typeof reader.follow === 'function') {
+        logs.push(...await reader.follow(deployment, 'stateLogs'));
+      }
+      const matching = logs.filter(item => item.properties?.newState === triggerState);
+      if (matching.length) {
+        matching.sort((a, b) => {
+          const sa = BigInt(a.properties.sequence ?? '0'), sb = BigInt(b.properties.sequence ?? '0');
+          return sa < sb ? -1 : sa > sb ? 1 : 0;
+        });
+        transitionKey = `seq${matching.at(-1).properties.sequence}`;
+      }
+    }
+    if (!transitionKey) {
+      const rcpt = typeof depObj?.properties?.lastReceiptRef === 'string' && depObj.properties.lastReceiptRef.trim()
+        ? depObj.properties.lastReceiptRef.trim().replace(/[^A-Za-z0-9._-]+/g, '-').slice(0, 48)
+        : '';
+      transitionKey = rcpt ? `rcpt-${rcpt}` : `rev${depObj?.revision ?? 0}`;
+    }
+    const suffix = `:${triggerKey}:${transitionKey}`;
+    const maxDepLen = Math.max(1, 200 - 'auto-review:'.length - suffix.length);
+    const reviewId = `auto-review:${deployment.id.slice(0, maxDepLen)}${suffix}`;
     const ref = { type: 'OperationalReview', id: reviewId };
     return context.edit(ref, async graph => {
       const existing = await safeRead(graph, ref);
       if (existing) return;
       await graph.create(ref, clean({
-        reviewId, title: `Automated governance review for ${deployment.id}`, deploymentRef: deployment.id,
+        reviewId, title: `Automated governance review (${triggerState}) for ${deployment.id}`, deploymentRef: deployment.id,
         assessment: reason, recommendations: recommendations ?? 'Verify external runtime state and submit reconciliation receipt',
         outcome: 'pending_review',
       }));

@@ -13,6 +13,9 @@
             "deployment": {
               "object": true
             },
+            "trigger": {
+              "literal": "ActivationFailed"
+            },
             "reason": {
               "literal": "External deployment activation failed; reconcile observed runtime state before any retry."
             },
@@ -117,6 +120,9 @@
           "input": {
             "deployment": {
               "object": true
+            },
+            "trigger": {
+              "literal": "Suspended"
             },
             "reason": {
               "literal": "StrategyDeployment reached Suspended state; operational review required prior to RequestResume."

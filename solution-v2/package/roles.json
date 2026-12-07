@@ -96,5 +96,5 @@
       ]
     }
   },
-  "markedTypes": { "Finding": "markings", "BacktestReport": "markings", "ResearchEvaluation": "markings" }
+  "markedTypes": { "Finding": "markings", "BacktestReport": "markings", "ResearchEvaluation": "markings", "LearningDirective": "markings" }
 }

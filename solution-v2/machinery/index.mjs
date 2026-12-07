@@ -51,7 +51,7 @@ export const MACHINERY = [
     edge('Allocating', 'Allocated', 'RecordComputeAllocated', 'lease'),
     edge('Allocated', 'Releasing', 'RequestComputeRelease', 'lease'),
     edge('Releasing', 'Released', 'RecordComputeReleased', 'lease'),
-    ...same([['Requested', 'Failed'], ['Authorized', 'Failed'], ['Allocating', 'Failed'], ['Releasing', 'Failed']], 'FailComputeLease', 'lease'),
+    ...same([['Requested', 'Failed'], ['Authorized', 'Failed'], ['BudgetReserved', 'Failed'], ['Allocating', 'Failed'], ['Releasing', 'Failed']], 'FailComputeLease', 'lease'),
     ...same([['Released', 'Reconciled'], ['Failed', 'Reconciled']], 'ReconcileComputeLease', 'lease'),
   ]),
 
