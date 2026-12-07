@@ -150,11 +150,16 @@ test('real engine Machinery enforces transitions, acyclic cross-process requires
 
   // Now cross-process guard PASSES -> VerifyResearchEnvironment transitions Preparing -> Verifying -> Ready!
   await infra.apply('VerifyResearchEnvironment', { environment: { type: 'ResearchEnvironmentInstance', id: 'envinst-p3-1' }, targetState: 'Verifying' });
-  // F-02 negative test: VerifyResearchEnvironment MUST reject a receipt whose status is not ready/succeeded!
+  // F-02 negative tests: VerifyResearchEnvironment MUST reject failed AND cross-operation colab:CollectArtifacts ('succeeded') receipts!
   await infra.apply('RecordExecutionReceipt', {
     receiptId: 'rcpt-env-bad-1', title: 'Env failed receipt', operationId: 'colab:PrepareResearchEnvironment',
     externalId: 'lease-p3-1:envspec-p3-1', providerRef: 'colab', status: 'failed', observedAt: NOW,
     payloadDigest: SHA_ENV, verifiedSource: 'colab:colab-cli/0.8.0',
+  });
+  await infra.apply('RecordExecutionReceipt', {
+    receiptId: 'rcpt-colab-artifacts-1', title: 'Colab CollectArtifacts succeeded receipt', operationId: 'colab:CollectArtifacts',
+    externalId: 'lease-p3-1:artifacts:1', providerRef: 'colab', status: 'succeeded', observedAt: NOW,
+    payloadDigest: SHA_RCPT, verifiedSource: 'colab:colab-cli/0.8.0',
   });
   await assert.rejects(
     infra.apply('VerifyResearchEnvironment', {
@@ -162,6 +167,13 @@ test('real engine Machinery enforces transitions, acyclic cross-process requires
     }),
     err => err.status >= 400,
     'VerifyResearchEnvironment must reject mismatched receipt status',
+  );
+  await assert.rejects(
+    infra.apply('VerifyResearchEnvironment', {
+      environment: { type: 'ResearchEnvironmentInstance', id: 'envinst-p3-1' }, targetState: 'Ready', receiptId: 'rcpt-colab-artifacts-1', health: 'healthy',
+    }),
+    err => err.status >= 400,
+    'VerifyResearchEnvironment must reject colab:CollectArtifacts succeeded receipt',
   );
   assert.equal((await infra.query({ type: 'ResearchEnvironmentInstance', where: { environmentInstanceId: 'envinst-p3-1' } })).items[0].properties.state, 'Verifying');
   await infra.apply('RecordExecutionReceipt', {
@@ -474,7 +486,20 @@ test('Automate rule triggers on committed ActivationFailed deployment and create
   assert.ok(completedRuns >= 1, 'workflow_runs recorded completed execution');
 
   // F-02 negative tests on Reconciliation & BlockOrCancelDeployment:
-  // 1. Move ActivationFailed -> Reconciling; mismatched receipt statuses (activation_failed, suspended) CANNOT reconcile to Active!
+  // 1. Move ActivationFailed -> Reconciling; mismatched, generic 'succeeded', colab:*, and opposite-lifecycle receipts MUST NOT reconcile!
+  await infra.apply('RecordExecutionReceipt', {
+    receiptId: 'rcpt-colab-cancel-1', title: 'Colab CancelComputeJob canceled receipt', operationId: 'colab:CancelComputeJob',
+    externalId: 'lease-p3-1:job-1', providerRef: 'colab', status: 'canceled', observedAt: NOW,
+    payloadDigest: SHA_RCPT, verifiedSource: 'colab:colab-cli/0.8.0',
+  });
+  await stratOps.apply('RecordExecutionReceipt', {
+    receiptId: 'rcpt-dep-susp-succeeded', title: 'Suspend generic succeeded receipt', operationId: 'monday:SuspendStrategy',
+    externalId: 'monday-exec-dep-1', status: 'succeeded', observedAt: NOW, payloadDigest: SHA_RCPT, verifiedSource: 'monday-executor/2.0',
+  });
+  await stratOps.apply('RecordExecutionReceipt', {
+    receiptId: 'rcpt-dep-act-succeeded', title: 'Activate generic succeeded receipt', operationId: 'monday:ActivateStrategy',
+    externalId: 'monday-exec-dep-1', status: 'succeeded', observedAt: NOW, payloadDigest: SHA_RCPT, verifiedSource: 'monday-executor/2.0',
+  });
   await stratOps.apply('StartDeploymentReconciliation', { deployment: failDepRef });
   await assert.rejects(
     stratOps.apply('ResolveDeploymentReconciliation', { deployment: failDepRef, targetState: 'Active', receiptId: 'rcpt-dep-fail-1' }),
@@ -486,11 +511,33 @@ test('Automate rule triggers on committed ActivationFailed deployment and create
     err => err.status === 409,
     'suspended receipt must NOT reconcile Reconciling -> Active',
   );
+  for (const targetState of ['Active', 'Suspended', 'Retired']) {
+    await assert.rejects(
+      stratOps.apply('ResolveDeploymentReconciliation', { deployment: failDepRef, targetState, receiptId: 'rcpt-colab-artifacts-1' }),
+      err => err.status === 409,
+      `colab:CollectArtifacts succeeded receipt must NOT reconcile Reconciling -> ${targetState}`,
+    );
+  }
+  await assert.rejects(
+    stratOps.apply('ResolveDeploymentReconciliation', { deployment: failDepRef, targetState: 'Active', receiptId: 'rcpt-dep-susp-succeeded' }),
+    err => err.status === 409,
+    'opposite-lifecycle monday:SuspendStrategy succeeded receipt must NOT reconcile Reconciling -> Active',
+  );
+  await assert.rejects(
+    stratOps.apply('ResolveDeploymentReconciliation', { deployment: failDepRef, targetState: 'Retired', receiptId: 'rcpt-colab-cancel-1' }),
+    err => err.status === 409,
+    'colab:CancelComputeJob canceled receipt must NOT reconcile Reconciling -> Retired',
+  );
+  await assert.rejects(
+    stratOps.apply('ResolveDeploymentReconciliation', { deployment: failDepRef, targetState: 'Retired', receiptId: 'rcpt-dep-act-succeeded' }),
+    err => err.status === 409,
+    'opposite-lifecycle monday:ActivateStrategy succeeded receipt must NOT reconcile Reconciling -> Retired',
+  );
   // Valid activated receipt DOES reconcile Reconciling -> Active!
   await stratOps.apply('ResolveDeploymentReconciliation', { deployment: failDepRef, targetState: 'Active', receiptId: 'rcpt-dep-active-1' });
   assert.equal((await stratOps.query({ type: 'StrategyDeployment', where: { deploymentId: 'dep-fail-1' } })).items[0].properties.state, 'Active');
 
-  // 2. BlockOrCancelDeployment to Retired rejects a mismatched receipt status (activated), succeeds with canceled!
+  // 2. BlockOrCancelDeployment to Retired rejects mismatched, colab:*, and opposite-lifecycle receipts, succeeds with monday:CancelStrategy!
   await stratOps.apply('RequestDeployment', {
     deploymentId: 'dep-cancel-1', title: 'Cancel Receipt Verification Deployment',
     strategyVersion: { type: 'StrategyVersion', id: 'sv-1' }, targetPortfolio: { type: 'Portfolio', id: 'pf-live-1' },
@@ -499,11 +546,13 @@ test('Automate rule triggers on committed ActivationFailed deployment and create
   });
   const cancelDepRef = { type: 'StrategyDeployment', id: 'dep-cancel-1' };
   await stratOps.apply('BlockOrCancelDeployment', { deployment: cancelDepRef, targetState: 'CancelRequested' });
-  await assert.rejects(
-    stratOps.apply('BlockOrCancelDeployment', { deployment: cancelDepRef, targetState: 'Retired', receiptId: 'rcpt-dep-active-1' }),
-    err => /Cancellation ExecutionReceipt failed verification/.test(err.message) || err.status >= 400,
-    'BlockOrCancelDeployment must reject activated receipt when confirming Retired',
-  );
+  for (const badCancel of ['rcpt-dep-active-1', 'rcpt-colab-artifacts-1', 'rcpt-colab-cancel-1', 'rcpt-dep-act-succeeded', 'rcpt-dep-susp-succeeded']) {
+    await assert.rejects(
+      stratOps.apply('BlockOrCancelDeployment', { deployment: cancelDepRef, targetState: 'Retired', receiptId: badCancel }),
+      err => /Cancellation ExecutionReceipt failed verification/.test(err.message) || err.status >= 400,
+      `BlockOrCancelDeployment must reject ${badCancel} when confirming Retired`,
+    );
+  }
   await stratOps.apply('RecordExecutionReceipt', {
     receiptId: 'rcpt-dep-retired-1', title: 'External cancel receipt', operationId: 'monday:CancelStrategy',
     externalId: 'monday-exec-cancel-1', status: 'canceled', observedAt: NOW, payloadDigest: SHA_RCPT, verifiedSource: 'monday-executor/2.0',

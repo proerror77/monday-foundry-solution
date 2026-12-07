@@ -199,13 +199,34 @@ async function linkIdList(graph, linkType, from, targetType, ids) {
   }
 }
 
-const RECONCILIATION_RECEIPT_STATUSES = {
-  Active: ['activated', 'active', 'succeeded'],
-  Suspended: ['suspended', 'paused', 'succeeded'],
-  Retired: ['retired', 'stopped', 'canceled', 'succeeded'],
+const DEPLOYMENT_FORBIDDEN_PREFIXES = ['colab', 'gcp', 'governance'];
+const RECONCILIATION_RECEIPT_RULES = {
+  Active: {
+    statuses: ['activated', 'active'],
+    operations: ['ActivateStrategy', 'ReconcileDeployment', 'ReconcileStrategyDeployment'],
+    forbiddenPrefixes: DEPLOYMENT_FORBIDDEN_PREFIXES,
+  },
+  Suspended: {
+    statuses: ['suspended', 'paused'],
+    operations: ['SuspendStrategy', 'PauseStrategy', 'ReconcileDeployment', 'ReconcileStrategyDeployment'],
+    forbiddenPrefixes: DEPLOYMENT_FORBIDDEN_PREFIXES,
+  },
+  Retired: {
+    statuses: ['retired', 'stopped', 'canceled'],
+    operations: ['RetireStrategy', 'CancelStrategy', 'StopStrategy', 'ReconcileDeployment', 'ReconcileStrategyDeployment'],
+    forbiddenPrefixes: DEPLOYMENT_FORBIDDEN_PREFIXES,
+  },
 };
-const READY_RECEIPT_STATUSES = ['ready', 'succeeded'];
-const CANCEL_RECEIPT_STATUSES = ['retired', 'stopped', 'canceled', 'succeeded'];
+const READY_RECEIPT_RULE = {
+  statuses: ['ready'],
+  operations: ['PrepareResearchEnvironment', 'VerifyResearchEnvironment'],
+  forbiddenPrefixes: ['governance'],
+};
+const CANCEL_RECEIPT_RULE = {
+  statuses: ['retired', 'stopped', 'canceled'],
+  operations: ['CancelStrategy', 'RetireStrategy', 'StopStrategy'],
+  forbiddenPrefixes: DEPLOYMENT_FORBIDDEN_PREFIXES,
+};
 const RESERVED_GOV_OP_RE = /^governance:/i;
 const RESERVED_GOV_RECEIPT_ID_RE = /^(?:rcpt:(?:gov|resume|request):|governance:)/i;
 const RESERVED_GOV_SOURCE_RE = /^foundry:governance(?:$|:)/i;
@@ -268,12 +289,37 @@ async function isFreshAfterReset(objects, record, resetLog) {
   return true;
 }
 
-function receiptVerified(receiptProps, expectedStatuses) {
+function parseReceiptOperation(operationId) {
+  if (typeof operationId !== 'string') return undefined;
+  const trimmed = operationId.trim();
+  if (!trimmed) return undefined;
+  const idx = trimmed.indexOf(':');
+  if (idx === -1) return { full: trimmed, prefix: '', name: trimmed };
+  return { full: trimmed, prefix: trimmed.slice(0, idx).toLowerCase(), name: trimmed.slice(idx + 1) };
+}
+
+function receiptVerified(receiptProps, expectedStatuses, { expectedOperations, forbiddenPrefixes } = {}) {
   if (!receiptProps) return false;
   if (!isSha256(receiptProps.payloadDigest)) return false;
   if (typeof receiptProps.externalId !== 'string' || !receiptProps.externalId.trim()) return false;
   if (typeof receiptProps.verifiedSource !== 'string' || !receiptProps.verifiedSource.trim()) return false;
+  const src = receiptProps.verifiedSource.trim();
+  if (RESERVED_GOV_SOURCE_RE.test(src)) return false;
+  const op = parseReceiptOperation(receiptProps.operationId);
+  if (op && RESERVED_GOV_OP_RE.test(op.full)) return false;
   if (Array.isArray(expectedStatuses) && expectedStatuses.length && !expectedStatuses.includes(receiptProps.status)) return false;
+  if (Array.isArray(forbiddenPrefixes) && forbiddenPrefixes.length) {
+    const blocked = new Set(forbiddenPrefixes.map(p => String(p).toLowerCase()));
+    const providerPrefix = typeof receiptProps.providerRef === 'string' ? receiptProps.providerRef.trim().toLowerCase() : '';
+    const srcPrefix = src.includes(':') ? src.slice(0, src.indexOf(':')).toLowerCase() : '';
+    if ((op?.prefix && blocked.has(op.prefix)) || (providerPrefix && blocked.has(providerPrefix)) || (srcPrefix && blocked.has(srcPrefix))) {
+      return false;
+    }
+  }
+  if (Array.isArray(expectedOperations) && expectedOperations.length) {
+    if (!op) return false;
+    if (!expectedOperations.includes(op.name) && !expectedOperations.includes(op.full)) return false;
+  }
   return true;
 }
 
@@ -449,9 +495,9 @@ export const guards = {
     return spent + committed + estimatedAmount <= limit;
   },
 
-  async ExecutionReceiptIsVerified({ receipt, expectedStatuses }, { objects }) {
+  async ExecutionReceiptIsVerified({ receipt, expectedStatuses, expectedOperations, forbiddenPrefixes }, { objects }) {
     const obj = await objects.read(receipt);
-    return receiptVerified(obj.properties, expectedStatuses);
+    return receiptVerified(obj.properties, expectedStatuses, { expectedOperations, forbiddenPrefixes });
   },
 
   async ValidationReadyForPortfolio({ validation, targetState, conclusion }, { objects }) {
@@ -580,10 +626,13 @@ export const guards = {
 
   async DeploymentReconciliationIsValid({ targetState, receiptId }, { objects }) {
     if (targetState === 'Unknown') return true;
-    const expectedStatuses = RECONCILIATION_RECEIPT_STATUSES[targetState];
-    if (!expectedStatuses || !receiptId) return false;
+    const rule = RECONCILIATION_RECEIPT_RULES[targetState];
+    if (!rule || !receiptId) return false;
     const receipt = await safeRead(objects, { type: 'ExecutionReceipt', id: receiptId });
-    return Boolean(receipt && receiptVerified(receipt.properties, expectedStatuses));
+    return Boolean(receipt && receiptVerified(receipt.properties, rule.statuses, {
+      expectedOperations: rule.operations,
+      forbiddenPrefixes: rule.forbiddenPrefixes,
+    }));
   },
 
   async IncidentCloseHasEvidence({ incident, targetState, receiptId, review }, { objects }) {
@@ -1147,7 +1196,10 @@ const edits = {
       if (targetState === 'Ready' || receiptId) {
         if (!receiptId) throw new Error('Ready environment requires a verified startup ExecutionReceipt');
         const receipt = await graph.read({ type: 'ExecutionReceipt', id: receiptId });
-        if (!receiptVerified(receipt.properties, READY_RECEIPT_STATUSES)) throw new Error('Startup ExecutionReceipt failed verification');
+        if (!receiptVerified(receipt.properties, READY_RECEIPT_RULE.statuses, {
+          expectedOperations: READY_RECEIPT_RULE.operations,
+          forbiddenPrefixes: READY_RECEIPT_RULE.forbiddenPrefixes,
+        })) throw new Error('Startup ExecutionReceipt failed verification');
         if (targetState === 'Ready') {
           await replaceLink(graph, 'ResearchEnvironmentInstanceStartupReceipt', 'startupReceipt', environment, receipt.ref);
         }
@@ -1438,7 +1490,10 @@ const edits = {
       if (targetState === 'Retired' || receiptId) {
         if (!receiptId) throw new Error('Confirming cancellation to Retired requires a verified ExecutionReceipt');
         const receipt = await graph.read({ type: 'ExecutionReceipt', id: receiptId });
-        if (!receiptVerified(receipt.properties, CANCEL_RECEIPT_STATUSES)) {
+        if (!receiptVerified(receipt.properties, CANCEL_RECEIPT_RULE.statuses, {
+          expectedOperations: CANCEL_RECEIPT_RULE.operations,
+          forbiddenPrefixes: CANCEL_RECEIPT_RULE.forbiddenPrefixes,
+        })) {
           throw new Error('Cancellation ExecutionReceipt failed verification');
         }
         if (targetState === 'Retired') {

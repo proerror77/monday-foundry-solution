@@ -12,8 +12,8 @@ const PRIVATE_IPV4_ASSERT_RE = new RegExp(`(?<![0-9.])${PRIVATE_IPV4_BODY}(?![0-
 const SECRET_VALUE_PATTERNS = [
   // Full PEM private key blocks (RSA, EC, PKCS8, OPENSSH, DSA, encrypted, generic).
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
-  // Truncated PEM private key headers (and any inline or multi-line base64/header continuation lines).
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[ \t]*[A-Za-z0-9+/=]{16,}|(?:[ \t]*\r?\n(?:(?:Proc-Type|DEK-Info):[^\r\n]*|[A-Za-z0-9+/=]{16,}))+)?/g,
+  // Truncated PEM private key headers (and inline, RFC 1421 headers + optional blank line, or multi-line base64 body).
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:[ \t]*[A-Za-z0-9+/=]{16,}|(?:[ \t]*\r?\n(?:Proc-Type|DEK-Info):[^\r\n]*)*(?:(?:[ \t]*\r?\n)?(?:[ \t]*\r?\n(?:[A-Za-z0-9+/=]{16,}|[A-Za-z0-9+/]{2,}={1,2}))+)?)/g,
   // SSH public keys including security-key sk-ssh-* formats (before sk- and email patterns).
   /\b(?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-[a-z0-9-]+(?:@openssh\.com)?|sk-ecdsa-sha2-nistp(?:256|384|521)(?:@openssh\.com)?)\s+[A-Za-z0-9+/=]{16,}/g,
   // Bearer tokens (no trailing \b so base64 '=' padding is fully consumed).

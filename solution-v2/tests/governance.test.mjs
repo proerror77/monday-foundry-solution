@@ -195,14 +195,18 @@ test('§6.5 Research, Data, and Compute guards enforce four-eyes, markings, evid
   assert.equal(await guards.BudgetCoversComputeLease({ lease: { type: 'ComputeLease', id: 'l-1' }, estimatedAmount: 15 }, { objects: budgetObjs }), true);
   assert.equal(await guards.BudgetCoversComputeLease({ lease: { type: 'ComputeLease', id: 'l-1' }, estimatedAmount: -1 }, { objects: budgetObjs }), false);
 
-  // 6. ExecutionReceiptIsVerified: rejects bad digest, missing source/externalId, or wrong status.
+  // 6. ExecutionReceiptIsVerified: rejects bad digest, missing source/externalId, wrong status, wrong operation, or forbidden prefix.
   const rcptObjs = mockObjects({
-    'ExecutionReceipt:ok': { payloadDigest: SHA_A, externalId: 'ext-1', verifiedSource: 'monday-executor/1.0', status: 'activated' },
-    'ExecutionReceipt:bad-sha': { payloadDigest: 'not-a-sha', externalId: 'ext-1', verifiedSource: 'monday-executor/1.0', status: 'activated' },
-    'ExecutionReceipt:no-src': { payloadDigest: SHA_A, externalId: 'ext-1', verifiedSource: '', status: 'activated' },
+    'ExecutionReceipt:ok': { payloadDigest: SHA_A, operationId: 'monday:ActivateStrategy', externalId: 'ext-1', verifiedSource: 'monday-executor/1.0', status: 'activated' },
+    'ExecutionReceipt:colab-artifacts': { payloadDigest: SHA_A, operationId: 'colab:CollectArtifacts', externalId: 'lease-1:artifacts:1', providerRef: 'colab', verifiedSource: 'colab:colab-cli/0.8.0', status: 'succeeded' },
+    'ExecutionReceipt:bad-sha': { payloadDigest: 'not-a-sha', operationId: 'monday:ActivateStrategy', externalId: 'ext-1', verifiedSource: 'monday-executor/1.0', status: 'activated' },
+    'ExecutionReceipt:no-src': { payloadDigest: SHA_A, operationId: 'monday:ActivateStrategy', externalId: 'ext-1', verifiedSource: '', status: 'activated' },
   });
-  assert.equal(await guards.ExecutionReceiptIsVerified({ receipt: { type: 'ExecutionReceipt', id: 'ok' }, expectedStatuses: ['activated'] }, { objects: rcptObjs }), true);
+  assert.equal(await guards.ExecutionReceiptIsVerified({ receipt: { type: 'ExecutionReceipt', id: 'ok' }, expectedStatuses: ['activated'], expectedOperations: ['ActivateStrategy'], forbiddenPrefixes: ['colab', 'gcp', 'governance'] }, { objects: rcptObjs }), true);
   assert.equal(await guards.ExecutionReceiptIsVerified({ receipt: { type: 'ExecutionReceipt', id: 'ok' }, expectedStatuses: ['retired'] }, { objects: rcptObjs }), false);
+  assert.equal(await guards.ExecutionReceiptIsVerified({ receipt: { type: 'ExecutionReceipt', id: 'ok' }, expectedStatuses: ['activated'], expectedOperations: ['SuspendStrategy'] }, { objects: rcptObjs }), false);
+  assert.equal(await guards.ExecutionReceiptIsVerified({ receipt: { type: 'ExecutionReceipt', id: 'colab-artifacts' }, expectedStatuses: ['activated', 'active'], expectedOperations: ['ActivateStrategy'], forbiddenPrefixes: ['colab', 'gcp', 'governance'] }, { objects: rcptObjs }), false);
+  assert.equal(await guards.ExecutionReceiptIsVerified({ receipt: { type: 'ExecutionReceipt', id: 'colab-artifacts' }, expectedStatuses: ['allocated', 'assigned'], expectedOperations: ['AllocateCompute'] }, { objects: rcptObjs }), false);
   assert.equal(await guards.ExecutionReceiptIsVerified({ receipt: { type: 'ExecutionReceipt', id: 'bad-sha' } }, { objects: rcptObjs }), false);
   assert.equal(await guards.ExecutionReceiptIsVerified({ receipt: { type: 'ExecutionReceipt', id: 'no-src' } }, { objects: rcptObjs }), false);
 });
@@ -237,10 +241,18 @@ test('§7.3 StrategyDeployment & Risk guards enforce four-eyes, digest match, fr
     'ExecutionReceipt:rcpt-spoofed-resume': {
       payloadDigest: SHA_A, operationId: 'governance:RequestResume', externalId: 'actor-someone-else', verifiedSource: 'spoof', status: 'resume_requested',
     },
-    'ExecutionReceipt:rcpt-1': { payloadDigest: SHA_A, externalId: 'exec-dep-1', verifiedSource: 'monday-exec', status: 'activated' },
-    'ExecutionReceipt:rcpt-fail': { payloadDigest: SHA_A, externalId: 'exec-dep-1', verifiedSource: 'monday-exec', status: 'activation_failed' },
-    'ExecutionReceipt:rcpt-susp': { payloadDigest: SHA_A, externalId: 'exec-dep-1', verifiedSource: 'monday-exec', status: 'suspended' },
-    'ExecutionReceipt:rcpt-ret': { payloadDigest: SHA_A, externalId: 'exec-dep-1', verifiedSource: 'monday-exec', status: 'retired' },
+    'ExecutionReceipt:rcpt-1': { payloadDigest: SHA_A, operationId: 'monday:ActivateStrategy', externalId: 'exec-dep-1', verifiedSource: 'monday-exec', status: 'activated' },
+    'ExecutionReceipt:rcpt-fail': { payloadDigest: SHA_A, operationId: 'monday:ActivateStrategy', externalId: 'exec-dep-1', verifiedSource: 'monday-exec', status: 'activation_failed' },
+    'ExecutionReceipt:rcpt-susp': { payloadDigest: SHA_A, operationId: 'monday:SuspendStrategy', externalId: 'exec-dep-1', verifiedSource: 'monday-exec', status: 'suspended' },
+    'ExecutionReceipt:rcpt-ret': { payloadDigest: SHA_A, operationId: 'monday:RetireStrategy', externalId: 'exec-dep-1', verifiedSource: 'monday-exec', status: 'retired' },
+    'ExecutionReceipt:rcpt-colab-artifacts': { payloadDigest: SHA_A, operationId: 'colab:CollectArtifacts', externalId: 'lease-1:artifacts:1', providerRef: 'colab', verifiedSource: 'colab:colab-cli/0.8.0', status: 'succeeded' },
+    'ExecutionReceipt:rcpt-colab-cancel': { payloadDigest: SHA_A, operationId: 'colab:CancelComputeJob', externalId: 'lease-1:job-1', providerRef: 'colab', verifiedSource: 'colab:colab-cli/0.8.0', status: 'canceled' },
+    'ExecutionReceipt:rcpt-susp-succeeded': { payloadDigest: SHA_A, operationId: 'monday:SuspendStrategy', externalId: 'exec-dep-1', verifiedSource: 'monday-exec', status: 'succeeded' },
+    'ExecutionReceipt:rcpt-act-succeeded': { payloadDigest: SHA_A, operationId: 'monday:ActivateStrategy', externalId: 'exec-dep-1', verifiedSource: 'monday-exec', status: 'succeeded' },
+    'ExecutionReceipt:rcpt-susp-activated': { payloadDigest: SHA_A, operationId: 'monday:SuspendStrategy', externalId: 'exec-dep-1', verifiedSource: 'monday-exec', status: 'activated' },
+    'ExecutionReceipt:rcpt-env-ready': { payloadDigest: SHA_A, operationId: 'colab:PrepareResearchEnvironment', externalId: 'lease-1:env-1', providerRef: 'colab', verifiedSource: 'colab:colab-cli/0.8.0', status: 'ready' },
+    'ExecutionReceipt:rcpt-env-succeeded': { payloadDigest: SHA_A, operationId: 'colab:PrepareResearchEnvironment', externalId: 'lease-1:env-1', providerRef: 'colab', verifiedSource: 'colab:colab-cli/0.8.0', status: 'succeeded' },
+    'ExecutionReceipt:rcpt-monday-ready': { payloadDigest: SHA_A, operationId: 'monday:ActivateStrategy', externalId: 'exec-dep-1', verifiedSource: 'monday-exec', status: 'ready' },
   };
   const baseLinks = {
     'StrategyDeployment:dep-1:stateLogs': [
@@ -317,20 +329,28 @@ test('§7.3 StrategyDeployment & Risk guards enforce four-eyes, digest match, fr
   assert.equal(await guards.DeploymentApproverIsIndependent({ deployment: depRef, riskApproval: apRef }, { objects: orgWithGovReceipt, principal: { actorOwner: 'actor-op' } }), false);
   assert.equal(await guards.DeploymentApproverIsIndependent({ deployment: depRef, riskApproval: apRef }, { objects: orgWithGovReceipt, principal: { actorOwner: 'actor-risk' } }), true);
 
-  // DeploymentIsAuthorizedForActivation & DeploymentReconciliationIsValid (F-02): enforces expected status per targetState!
+  // DeploymentIsAuthorizedForActivation & DeploymentReconciliationIsValid (F-02): enforces expected status AND operation/domain per targetState!
   assert.equal(await guards.DeploymentIsAuthorizedForActivation({ deployment: depRef }, { objects }), true);
   assert.equal(await guards.DeploymentReconciliationIsValid({ deployment: depRef, targetState: 'Active' }, { objects }), false);
   assert.equal(await guards.DeploymentReconciliationIsValid({ deployment: depRef, targetState: 'Unknown' }, { objects }), true);
   assert.equal(await guards.DeploymentReconciliationIsValid({ deployment: depRef, targetState: 'Active', receiptId: 'rcpt-1' }, { objects }), true);
   assert.equal(await guards.DeploymentReconciliationIsValid({ deployment: depRef, targetState: 'Active', receiptId: 'rcpt-fail' }, { objects }), false);
   assert.equal(await guards.DeploymentReconciliationIsValid({ deployment: depRef, targetState: 'Active', receiptId: 'rcpt-susp' }, { objects }), false);
+  assert.equal(await guards.DeploymentReconciliationIsValid({ deployment: depRef, targetState: 'Active', receiptId: 'rcpt-colab-artifacts' }, { objects }), false);
+  assert.equal(await guards.DeploymentReconciliationIsValid({ deployment: depRef, targetState: 'Active', receiptId: 'rcpt-susp-succeeded' }, { objects }), false);
+  assert.equal(await guards.DeploymentReconciliationIsValid({ deployment: depRef, targetState: 'Active', receiptId: 'rcpt-susp-activated' }, { objects }), false);
   assert.equal(await guards.DeploymentReconciliationIsValid({ deployment: depRef, targetState: 'Suspended', receiptId: 'rcpt-susp' }, { objects }), true);
   assert.equal(await guards.DeploymentReconciliationIsValid({ deployment: depRef, targetState: 'Suspended', receiptId: 'rcpt-1' }, { objects }), false);
+  assert.equal(await guards.DeploymentReconciliationIsValid({ deployment: depRef, targetState: 'Suspended', receiptId: 'rcpt-colab-artifacts' }, { objects }), false);
+  assert.equal(await guards.DeploymentReconciliationIsValid({ deployment: depRef, targetState: 'Suspended', receiptId: 'rcpt-act-succeeded' }, { objects }), false);
   assert.equal(await guards.DeploymentReconciliationIsValid({ deployment: depRef, targetState: 'Retired', receiptId: 'rcpt-ret' }, { objects }), true);
   assert.equal(await guards.DeploymentReconciliationIsValid({ deployment: depRef, targetState: 'Retired', receiptId: 'rcpt-1' }, { objects }), false);
+  assert.equal(await guards.DeploymentReconciliationIsValid({ deployment: depRef, targetState: 'Retired', receiptId: 'rcpt-colab-artifacts' }, { objects }), false);
+  assert.equal(await guards.DeploymentReconciliationIsValid({ deployment: depRef, targetState: 'Retired', receiptId: 'rcpt-colab-cancel' }, { objects }), false);
+  assert.equal(await guards.DeploymentReconciliationIsValid({ deployment: depRef, targetState: 'Retired', receiptId: 'rcpt-act-succeeded' }, { objects }), false);
   assert.equal(await guards.DeploymentReconciliationIsValid({ deployment: depRef, targetState: 'BogusState', receiptId: 'rcpt-1' }, { objects }), false);
 
-  // F-02: VerifyResearchEnvironment & BlockOrCancelDeployment reject receipts with wrong status.
+  // F-02: VerifyResearchEnvironment & BlockOrCancelDeployment reject wrong-status, generic 'succeeded', and cross-operation receipts.
   const runEdit = async (name, input, recordsMap) => {
     const fn = handlers.get(name);
     let write;
@@ -347,27 +367,41 @@ test('§7.3 StrategyDeployment & Risk guards enforce four-eyes, digest match, fr
       async edit() {},
     });
   };
-  await assert.rejects(
-    () => runEdit('VerifyResearchEnvironment', { environment: { type: 'ResearchEnvironmentInstance', id: 'env-1' }, targetState: 'Ready', receiptId: 'rcpt-fail' }, {
-      'ResearchEnvironmentInstance:env-1': { state: 'Verifying' },
-      'ExecutionReceipt:rcpt-fail': baseRecords['ExecutionReceipt:rcpt-fail'],
-    }),
-    /failed verification/,
-  );
-  await assert.rejects(
-    () => runEdit('BlockOrCancelDeployment', { deployment: depRef, targetState: 'Retired', receiptId: 'rcpt-1' }, {
-      'StrategyDeployment:dep-1': { state: 'CancelRequested' },
-      'ExecutionReceipt:rcpt-1': baseRecords['ExecutionReceipt:rcpt-1'],
-    }),
-    /failed verification/,
-  );
+  for (const badEnvRcpt of ['rcpt-fail', 'rcpt-colab-artifacts', 'rcpt-env-succeeded', 'rcpt-monday-ready']) {
+    await assert.rejects(
+      () => runEdit('VerifyResearchEnvironment', { environment: { type: 'ResearchEnvironmentInstance', id: 'env-1' }, targetState: 'Ready', receiptId: badEnvRcpt }, {
+        'ResearchEnvironmentInstance:env-1': { state: 'Verifying' },
+        [`ExecutionReceipt:${badEnvRcpt}`]: baseRecords[`ExecutionReceipt:${badEnvRcpt}`],
+      }),
+      /failed verification/,
+      `VerifyResearchEnvironment must reject ${badEnvRcpt}`,
+    );
+  }
+  await runEdit('VerifyResearchEnvironment', { environment: { type: 'ResearchEnvironmentInstance', id: 'env-1' }, targetState: 'Ready', receiptId: 'rcpt-env-ready' }, {
+    'ResearchEnvironmentInstance:env-1': { state: 'Verifying' },
+    'ExecutionReceipt:rcpt-env-ready': baseRecords['ExecutionReceipt:rcpt-env-ready'],
+  });
+  for (const badCancelRcpt of ['rcpt-1', 'rcpt-colab-artifacts', 'rcpt-colab-cancel', 'rcpt-act-succeeded', 'rcpt-susp-succeeded']) {
+    await assert.rejects(
+      () => runEdit('BlockOrCancelDeployment', { deployment: depRef, targetState: 'Retired', receiptId: badCancelRcpt }, {
+        'StrategyDeployment:dep-1': { state: 'CancelRequested' },
+        [`ExecutionReceipt:${badCancelRcpt}`]: baseRecords[`ExecutionReceipt:${badCancelRcpt}`],
+      }),
+      /failed verification/,
+      `BlockOrCancelDeployment must reject ${badCancelRcpt}`,
+    );
+  }
 
-  // Read-only governance inspection.
+  // Read-only governance inspection: spoofed governance:* receipt does NOT count as external receipt; real monday:* receipt does.
   const summary = await queries.InspectDeploymentReadiness({ deployment: depRef }, { objects });
   assert.deepEqual(summary, {
     deploymentId: 'dep-1', state: 'AwaitingApproval', desiredState: 'active', observedState: 'unknown',
-    allocationApproved: true, riskPassed: true, approvalValid: true, hasExternalReceipt: true, governanceOnly: true,
+    allocationApproved: true, riskPassed: true, approvalValid: true, hasExternalReceipt: false, governanceOnly: true,
   });
+  const summaryWithRealRcpt = await queries.InspectDeploymentReadiness({ deployment: depRef }, {
+    objects: mockObjects({ ...baseRecords, 'StrategyDeployment:dep-1': { ...baseRecords['StrategyDeployment:dep-1'], lastReceiptRef: 'rcpt-1' } }, baseLinks),
+  });
+  assert.equal(summaryWithRealRcpt.hasExternalReceipt, true);
 
   // IncidentCloseHasEvidence: closing RiskIncident requires review + verified receipt.
   const incObjs = mockObjects(

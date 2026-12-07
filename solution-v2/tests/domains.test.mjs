@@ -92,6 +92,23 @@ test('redaction strips emails, tokens, private keys, credentialed URIs, SSH keys
   assert.ok(cleaned.includes('sklearn-1.5'), 'sklearn-1.5 must remain intact');
   assertNoSecrets(cleaned, 'cleaned text');
   assertNoSecrets(redactDomainText('Authorization: Bearer abcdefg=='), 'padded bearer');
+
+  // F-03.3: Truncated encrypted PEM with RFC 1421 headers + blank line before base64 body must redact body completely.
+  const truncatedEncryptedPem = [
+    '-----BEGIN RSA PRIVATE KEY-----',
+    'Proc-Type: 4,ENCRYPTED',
+    'DEK-Info: AES-128-CBC,0123456789ABCDEF0123456789ABCDEF',
+    '',
+    'MIIEpAIBAAKCAQEA1234567890abcdef',
+    'QWERTYUIOPASDFGHJKLZXCVBNM123456==',
+    'features: skewness_2h sklearn-1.5',
+  ].join('\n');
+  const redactedEncrypted = redactDomainText(truncatedEncryptedPem);
+  for (const leak of ['BEGIN RSA PRIVATE KEY', 'Proc-Type', 'DEK-Info', 'MIIEpAIBAAKCAQEA', 'QWERTYUIOPASDFGH']) {
+    assert.ok(!redactedEncrypted.includes(leak), `truncated encrypted PEM must not leak ${leak}`);
+  }
+  assert.ok(redactedEncrypted.includes('features: skewness_2h sklearn-1.5'), 'trailing non-PEM line stays intact');
+  assertNoSecrets(redactedEncrypted, 'truncated encrypted PEM');
   assert.throws(() => assertNoSecrets('leak: ops@example.com', 'test'), /email address/);
   assert.throws(() => assertNoSecrets('postgres://u:pw@host:5432/db', 'test'), /credentialed URI/);
   assert.throws(() => assertNoSecrets('rediss://u:pw@redis:6379', 'test'), /credentialed URI/);
