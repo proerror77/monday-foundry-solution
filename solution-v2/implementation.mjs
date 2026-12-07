@@ -12,6 +12,87 @@ const CATALOGUE_TYPES = [
   'ComputeInstance', 'StorageResource', 'ResourceQuota', 'CredentialBinding', 'ProviderAdapterBinding', 'ResourceCapability',
 ];
 
+const DOMAIN_SOURCE_TYPES = [
+  'Experiment', 'ExperimentRun', 'ResearchArtifact', 'BacktestReport', 'Evidence', 'Finding', 'ResearchEvaluation',
+  'DataSource', 'Dataset', 'DatasetVersion', 'DataQualityReport', 'DataUsagePolicy', 'ValidationSplit', 'DataExposureRecord',
+  'Strategy', 'StrategyVersion', 'TrialDeployment', 'PerformanceObservation', 'TrialReport',
+  'Portfolio', 'TradingAccount', 'Position', 'Balance', 'PortfolioSnapshot', 'CapitalAllocation',
+  'RiskPolicy', 'RiskLimit', 'RiskObservation', 'StressTestReport',
+  'ExecutionVenue', 'Instrument', 'TradingRuntime', 'Order', 'Fill', 'TradingPerformanceSnapshot', 'ExecutionHealthObservation',
+];
+
+const V1_MIGRATION_TYPES = new Set([
+  'Dataset', 'DatasetVersion', 'Study', 'Hypothesis', 'Evidence',
+  'DataExposureRecord', 'ValidationSplit', 'BacktestReport', 'Finding',
+]);
+
+const V1_MIGRATION_LINK_NAV = {
+  StudyUsesDataset: { from: 'Study', to: 'DatasetVersion', nav: 'datasetVersions' },
+  HypothesisStudy: { from: 'Hypothesis', to: 'Study', nav: 'study' },
+  EvidenceStudy: { from: 'Evidence', to: 'Study', nav: 'study' },
+  ValidationSplitReferences: { from: 'ValidationSplit', to: 'DatasetVersion', nav: 'datasetVersion' },
+  DataExposureRecordStudy: { from: 'DataExposureRecord', to: 'Study', nav: 'study' },
+  DataExposureRecordDatasetVersion: { from: 'DataExposureRecord', to: 'DatasetVersion', nav: 'datasetVersion' },
+  DataExposureRecordSplit: { from: 'DataExposureRecord', to: 'ValidationSplit', nav: 'split' },
+  BacktestReportDatasetVersion: { from: 'BacktestReport', to: 'DatasetVersion', nav: 'datasetVersion' },
+  FindingStudy: { from: 'Finding', to: 'Study', nav: 'study' },
+  FindingHypothesis: { from: 'Finding', to: 'Hypothesis', nav: 'hypothesis' },
+  FindingEvidences: { from: 'Finding', to: 'Evidence', nav: 'evidences' },
+};
+
+/** The relations held by read-only Business Domain sources, in Ontology order. */
+export const DOMAIN_RELATIONS = [
+  { domain: 'Research', type: 'Experiment', key: 'planVersionRef', link: 'ExperimentPlanVersion', name: 'planVersion', to: 'ResearchPlanVersion', many: false },
+  { domain: 'Research', type: 'Experiment', key: 'datasetVersionRefs', link: 'ExperimentUsesDataset', name: 'datasetVersions', to: 'DatasetVersion', many: true },
+  { domain: 'Research', type: 'ExperimentRun', key: 'experimentRef', link: 'ExperimentRunExperiment', name: 'experiment', to: 'Experiment', many: false },
+  { domain: 'Research', type: 'ExperimentRun', key: 'computeJobRef', link: 'ExperimentRunComputeJob', name: 'computeJob', to: 'ComputeJob', many: false },
+  { domain: 'Research', type: 'ExperimentRun', key: 'environmentRef', link: 'ExperimentRunEnvironment', name: 'environment', to: 'ResearchEnvironmentInstance', many: false },
+  { domain: 'Research', type: 'ExperimentRun', key: 'receiptRef', link: 'ExperimentRunReceipt', name: 'receipt', to: 'ExecutionReceipt', many: false },
+  { domain: 'Research', type: 'ResearchArtifact', key: 'runRef', link: 'ResearchArtifactRun', name: 'run', to: 'ExperimentRun', many: false },
+  { domain: 'Research', type: 'BacktestReport', key: 'artifactRefs', link: 'BacktestReportArtifacts', name: 'artifacts', to: 'ResearchArtifact', many: true },
+  { domain: 'Research', type: 'BacktestReport', key: 'datasetVersionRef', link: 'BacktestReportDatasetVersion', name: 'datasetVersion', to: 'DatasetVersion', many: false },
+  { domain: 'Research', type: 'Evidence', key: 'studyRef', link: 'EvidenceStudy', name: 'study', to: 'Study', many: false },
+  { domain: 'Research', type: 'Evidence', key: 'receiptRef', link: 'EvidenceReceipt', name: 'receipt', to: 'ExecutionReceipt', many: false },
+  { domain: 'Research', type: 'Evidence', key: 'reportRef', link: 'EvidenceReport', name: 'report', to: 'BacktestReport', many: false },
+  { domain: 'Research', type: 'Finding', key: 'studyRef', link: 'FindingStudy', name: 'study', to: 'Study', many: false },
+  { domain: 'Research', type: 'Finding', key: 'hypothesisRef', link: 'FindingHypothesis', name: 'hypothesis', to: 'Hypothesis', many: false },
+  { domain: 'Research', type: 'Finding', key: 'evidenceRefs', link: 'FindingEvidences', name: 'evidences', to: 'Evidence', many: true },
+  { domain: 'Research', type: 'ResearchEvaluation', key: 'reportRef', link: 'ResearchEvaluationReport', name: 'report', to: 'BacktestReport', many: false },
+  { domain: 'Research', type: 'ResearchEvaluation', key: 'studyRef', link: 'ResearchEvaluationStudy', name: 'study', to: 'Study', many: false },
+  { domain: 'Research', type: 'ResearchEvaluation', key: 'evidenceRefs', link: 'ResearchEvaluationEvidences', name: 'evidences', to: 'Evidence', many: true },
+  { domain: 'Strategy', type: 'StrategyVersion', key: 'strategyRef', link: 'StrategyVersionStrategy', name: 'strategy', to: 'Strategy', many: false },
+  { domain: 'Strategy', type: 'StrategyVersion', key: 'proposalRef', link: 'StrategyVersionProposal', name: 'proposal', to: 'StrategyProposal', many: false },
+  { domain: 'Strategy', type: 'StrategyVersion', key: 'evidenceRefs', link: 'StrategyVersionEvidences', name: 'evidences', to: 'Evidence', many: true },
+  { domain: 'Strategy', type: 'TrialDeployment', key: 'versionRef', link: 'TrialDeploymentVersion', name: 'version', to: 'StrategyVersion', many: false },
+  { domain: 'Strategy', type: 'TrialDeployment', key: 'validationRef', link: 'TrialDeploymentValidation', name: 'validation', to: 'StrategyValidation', many: false },
+  { domain: 'Strategy', type: 'TrialDeployment', key: 'receiptRef', link: 'TrialDeploymentReceipt', name: 'receipt', to: 'ExecutionReceipt', many: false },
+  { domain: 'Strategy', type: 'TrialReport', key: 'trialRef', link: 'TrialReportTrial', name: 'trial', to: 'TrialDeployment', many: false },
+  { domain: 'Strategy', type: 'TrialReport', key: 'evidenceRefs', link: 'TrialReportEvidences', name: 'evidences', to: 'Evidence', many: true },
+  { domain: 'Portfolio', type: 'TradingAccount', key: 'venueRef', link: 'TradingAccountVenue', name: 'venue', to: 'ExecutionVenue', many: false },
+  { domain: 'Portfolio', type: 'TradingAccount', key: 'environmentRef', link: 'TradingAccountEnvironment', name: 'environment', to: 'DeploymentEnvironment', many: false },
+  { domain: 'Portfolio', type: 'Position', key: 'accountRef', link: 'PositionAccount', name: 'account', to: 'TradingAccount', many: false },
+  { domain: 'Portfolio', type: 'Position', key: 'instrumentRef', link: 'PositionInstrument', name: 'instrument', to: 'Instrument', many: false },
+  { domain: 'Portfolio', type: 'Balance', key: 'accountRef', link: 'BalanceAccount', name: 'account', to: 'TradingAccount', many: false },
+  { domain: 'Portfolio', type: 'CapitalAllocation', key: 'portfolioRef', link: 'CapitalAllocationPortfolio', name: 'portfolio', to: 'Portfolio', many: false },
+  { domain: 'Portfolio', type: 'CapitalAllocation', key: 'environmentRef', link: 'CapitalAllocationEnvironment', name: 'environment', to: 'DeploymentEnvironment', many: false },
+  { domain: 'Risk', type: 'RiskLimit', key: 'policyRef', link: 'RiskLimitPolicy', name: 'policy', to: 'RiskPolicy', many: false },
+  { domain: 'Risk', type: 'StressTestReport', key: 'assessmentRef', link: 'StressTestReportAssessment', name: 'assessment', to: 'RiskAssessment', many: false },
+  { domain: 'Risk', type: 'StressTestReport', key: 'evidenceRefs', link: 'StressTestReportEvidences', name: 'evidences', to: 'Evidence', many: true },
+  { domain: 'Trading', type: 'TradingRuntime', key: 'serviceDeploymentRef', link: 'TradingRuntimeServiceDeployment', name: 'serviceDeployment', to: 'ServiceDeployment', many: false },
+  { domain: 'Trading', type: 'TradingRuntime', key: 'endpointRef', link: 'TradingRuntimeEndpoint', name: 'endpoint', to: 'ServiceEndpoint', many: false },
+  { domain: 'Trading', type: 'TradingRuntime', key: 'capabilityRefs', link: 'TradingRuntimeCapabilities', name: 'capabilities', to: 'ResourceCapability', many: true },
+  { domain: 'Trading', type: 'Instrument', key: 'venueRef', link: 'InstrumentVenue', name: 'venue', to: 'ExecutionVenue', many: false },
+  { domain: 'Trading', type: 'Fill', key: 'orderRef', link: 'FillOrder', name: 'order', to: 'Order', many: false },
+  { domain: 'Data', type: 'Dataset', key: 'dataSourceRef', link: 'DataSourceProvides', name: 'dataSource', to: 'DataSource', many: false },
+  { domain: 'Data', type: 'DataQualityReport', key: 'datasetVersionRef', link: 'DatasetVersionAssessedBy', name: 'datasetVersion', to: 'DatasetVersion', many: false },
+  { domain: 'Data', type: 'DataUsagePolicy', key: 'datasetRefs', link: 'DataUsagePolicyDatasets', name: 'datasets', to: 'Dataset', many: true },
+  { domain: 'Data', type: 'ValidationSplit', key: 'datasetVersionRef', link: 'ValidationSplitReferences', name: 'datasetVersion', to: 'DatasetVersion', many: false },
+  { domain: 'Data', type: 'DataExposureRecord', key: 'studyRef', link: 'DataExposureRecordStudy', name: 'study', to: 'Study', many: false },
+  { domain: 'Data', type: 'DataExposureRecord', key: 'experimentRef', link: 'DataExposureRecordExperiment', name: 'experiment', to: 'Experiment', many: false },
+  { domain: 'Data', type: 'DataExposureRecord', key: 'datasetVersionRef', link: 'DataExposureRecordDatasetVersion', name: 'datasetVersion', to: 'DatasetVersion', many: false },
+  { domain: 'Data', type: 'DataExposureRecord', key: 'splitRef', link: 'DataExposureRecordSplit', name: 'split', to: 'ValidationSplit', many: false },
+];
+
 /** The relations the resource catalogue holds: every key of a type it feeds, in Ontology order. */
 export const RELATIONS = [
   { type: 'CloudAccount', key: 'providerRef', link: 'CloudProviderHasAccounts', name: 'provider', to: 'CloudProvider', many: false },
@@ -41,6 +122,22 @@ const isSha256 = value => typeof value === 'string' && SHA256_RE.test(value);
 const isUnexpired = iso => typeof iso === 'string' && Number.isFinite(Date.parse(iso)) && Date.parse(iso) > Date.now();
 const actorOf = context => context?.principal?.actorOwner ?? context?.principal?.owner ?? '';
 const clean = props => Object.fromEntries(Object.entries(props).filter(([, value]) => value !== undefined));
+
+function sameValue(a, b) {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== typeof b || a === null || b === null) return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((item, i) => sameValue(item, b[i]));
+  }
+  if (typeof a === 'object') {
+    const ka = Object.keys(a).filter(k => a[k] !== undefined).sort();
+    const kb = Object.keys(b).filter(k => b[k] !== undefined).sort();
+    if (ka.length !== kb.length || ka.some((k, i) => k !== kb[i])) return false;
+    return ka.every(k => sameValue(a[k], b[k]));
+  }
+  return false;
+}
 
 /**
  * The link changes needed so one object's relation matches its key property, linking only targets that exist.
@@ -140,6 +237,91 @@ function receiptVerified(receiptProps, expectedStatuses) {
 
 async function ReadResourceCatalogue() {
   throw new Error('The resource catalogue is fed through Data Connections and Pipelines; nothing pulls it directly');
+}
+
+async function ReadDomainSource() {
+  throw new Error('Business Domain sources are fed through Data Connections and Pipelines; nothing pulls them directly');
+}
+
+const isPermissionError = error => error?.status === 403
+  || error?.code === 'permission-denied'
+  || /permission|denied|forbidden/i.test(String(error?.message ?? ''));
+
+async function canViewType(graph, type) {
+  if (typeof graph.read !== 'function') return true;
+  try {
+    await graph.read({ type, id: '__acl_probe__' });
+    return true;
+  } catch (error) {
+    if (isPermissionError(error)) return false;
+    return true;
+  }
+}
+
+async function RelateDomainRecords({ domain }, context) {
+  const relations = DOMAIN_RELATIONS.filter(r => r.domain === domain);
+  if (!relations.length) throw new Error(`Unknown Business Domain for relation reconciliation: ${domain}`);
+  const anchor = { type: 'DomainSync', id: domain };
+  return context.edit(anchor, async graph => {
+    const sourceTypes = [...new Set(relations.map(r => r.type))];
+    const targetTypes = [...new Set(relations.map(r => r.to))];
+    const byType = new Map();
+    const idsByType = new Map();
+    const unreadableTargets = new Set();
+    for (const type of sourceTypes) {
+      if (typeof graph.read === 'function') {
+        try {
+          await graph.read({ type, id: '__acl_probe__' });
+        } catch (error) {
+          if (isPermissionError(error)) throw error;
+        }
+      }
+      const items = await allOf(graph, type);
+      items.sort((a, b) => a.ref.id.localeCompare(b.ref.id));
+      byType.set(type, items);
+      idsByType.set(type, new Set(items.map(item => item.ref.id)));
+    }
+    for (const type of targetTypes) {
+      if (idsByType.has(type)) continue;
+      if (!await canViewType(graph, type)) {
+        unreadableTargets.add(type);
+        continue;
+      }
+      try {
+        const items = await allOf(graph, type);
+        idsByType.set(type, new Set(items.map(item => item.ref.id)));
+      } catch (error) {
+        if (isPermissionError(error)) {
+          unreadableTargets.add(type);
+        } else {
+          throw error;
+        }
+      }
+    }
+    const unlinks = [];
+    const links = [];
+    for (const relation of relations) {
+      if (unreadableTargets.has(relation.to)) continue;
+      const targets = idsByType.get(relation.to) ?? new Set();
+      for (const object of byType.get(relation.type) ?? []) {
+        let current;
+        try {
+          current = (await graph.follow(object.ref, relation.name)).map(target => target.ref.id);
+        } catch (error) {
+          if (isPermissionError(error)) {
+            unreadableTargets.add(relation.to);
+            break;
+          }
+          throw error;
+        }
+        const changes = plan(object, relation, current, targets);
+        unlinks.push(...changes.unlink);
+        links.push(...changes.link);
+      }
+    }
+    for (const edge of unlinks) await graph.unlink(edge);
+    for (let i = 0; i < links.length; i += 500) await graph.linkBatch(links.slice(i, i + 500));
+  });
 }
 
 async function RelateProviderResources({ provider }, context) {
@@ -1320,6 +1502,33 @@ const edits = {
       });
     });
   },
+
+  // --- P4 V1 -> V2 Idempotent Ledger Migration (operator-only) ---
+  async MigrateV1LedgerObject({ objectType, objectId, properties, links = [] }, context) {
+    if (!V1_MIGRATION_TYPES.has(objectType)) {
+      throw new Error(`Unsupported V1 migration target type: ${objectType}`);
+    }
+    const ref = { type: objectType, id: objectId };
+    const normalized = clean(properties ?? {});
+    return context.edit(ref, async graph => {
+      const existing = await safeRead(graph, ref);
+      if (!existing) {
+        await graph.create(ref, normalized);
+      } else if (!sameValue(clean(existing.properties ?? {}), normalized)) {
+        throw new Error(`V1 migration conflict: ${objectType}/${objectId} already exists with different properties`);
+      }
+      for (const { linkType, targetType, targetId } of links) {
+        const spec = V1_MIGRATION_LINK_NAV[linkType];
+        if (!spec || spec.from !== objectType || spec.to !== targetType) {
+          throw new Error(`Unsupported V1 migration link: ${linkType} (${objectType} -> ${targetType})`);
+        }
+        const current = await graph.follow(ref, spec.nav);
+        if (!current.some(item => item.ref.type === targetType && item.ref.id === targetId)) {
+          await graph.link({ type: linkType, from: ref, to: { type: targetType, id: targetId } });
+        }
+      }
+    });
+  },
 };
 
 const catalogueProjection = {
@@ -1329,15 +1538,27 @@ const catalogueProjection = {
   },
 };
 
+const domainSourceProjection = {
+  async assertCurrent() {},
+  async apply() {
+    throw new Error('Business Domain sources are fed through Data Connections and Pipelines');
+  },
+};
+
 export function register() {
   return {
     handlers: new Map(Object.entries({
       ReadResourceCatalogue,
       RelateProviderResources,
+      ReadDomainSource,
+      RelateDomainRecords,
       ...guards,
       ...queries,
       ...edits,
     })),
-    sources: new Map(CATALOGUE_TYPES.map(type => [`${type}Catalogue`, catalogueProjection])),
+    sources: new Map([
+      ...CATALOGUE_TYPES.map(type => [`${type}Catalogue`, catalogueProjection]),
+      ...DOMAIN_SOURCE_TYPES.map(type => [`${type}Source`, domainSourceProjection]),
+    ]),
   };
 }

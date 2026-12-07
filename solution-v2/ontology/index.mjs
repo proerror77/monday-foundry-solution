@@ -3,6 +3,7 @@
 import { addProcessLogs } from '@mdn-foundry/engine/packages/ontology/process-definition.js';
 import { MACHINERY } from '../machinery/index.mjs';
 import { CATALOGUE } from '../resources/catalogue.mjs';
+import { DOMAIN_SOURCE_DOMAINS, DOMAIN_SOURCES } from '../resources/domains.mjs';
 import { capabilities } from './capabilities/index.mjs';
 import { cost } from './cost/index.mjs';
 import { data } from './data/index.mjs';
@@ -42,25 +43,44 @@ const linkTypes = KEYS.map(({ link, type, name, many, to, back, description }) =
 /** The relations the resource catalogue holds: every key of a type it feeds. The relate step ships with exactly these. */
 export const CATALOGUE_RELATIONS = KEYS.filter(k => Object.hasOwn(CATALOGUE, k.type)).map(({ type, key, link, name, to, many }) => ({ type, key, link, name, to, many }));
 
-// The resource catalogue is discovery's own store. A Data Connection reads it into one data source per type, keyed by
-// the catalogue key; each property is the one discovery wrote. Relations are made afterwards, from the keys.
+/** The relations held by read-only Business Domain sources (Research, Data, Strategy, Portfolio, Risk, Trading). */
+export const DOMAIN_RELATIONS = KEYS.filter(k => Object.hasOwn(DOMAIN_SOURCES, k.type)).map(({ type, key, link, name, to, many }) => ({
+  domain: DOMAIN_SOURCES[type].domain, type, key, link, name, to, many,
+}));
+
+// The resource catalogue and Business Domain sources are read-only projections. Data Connections read Postgres
+// `inventory` (`catalogue.*` / `sources.*`) into one data source per type, keyed by its primary key; each property is
+// written by its collector. Relations are reconciled afterwards, strictly from the keys.
 const typeOf = name => objectTypes.find(type => type.apiName === name);
-const dataSources = Object.keys(CATALOGUE).map(name => ({
+const catalogueDataSources = Object.keys(CATALOGUE).map(name => ({
   apiName: `${name}Catalogue`, objectType: name, function: 'ReadResourceCatalogue',
   properties: Object.fromEntries(Object.keys(typeOf(name).properties).map(p => [p, p === typeOf(name).primaryKey ? 'key' : `properties.${p}`])),
 }));
+const domainDataSources = Object.keys(DOMAIN_SOURCES).map(name => ({
+  apiName: `${name}Source`, objectType: name, function: 'ReadDomainSource',
+  properties: Object.fromEntries(Object.keys(typeOf(name).properties).map(p => [p, p === typeOf(name).primaryKey ? 'key' : `properties.${p}`])),
+}));
+const dataSources = [...catalogueDataSources, ...domainDataSources];
 const empty = { type: 'object', additionalProperties: false, properties: {} };
 const reference = { type: 'object', required: ['type', 'id'], additionalProperties: false, properties: { type: { type: 'string' }, id: { type: 'string', minLength: 1 } } };
 const relate = 'Make every relation of what was discovered at one provider what its keys say';
+const relateDomain = 'Idempotently reconcile graph relations for read-only ingested records in one Business Domain from their key properties';
+const domainParam = { ...empty, required: ['domain'], properties: { domain: { type: 'string', enum: DOMAIN_SOURCE_DOMAINS } } };
 const functionTypes = [
   { apiName: 'ReadResourceCatalogue', description: 'Where the resource catalogue comes from: Data Connections read its store; nothing pulls it', parameters: empty, returns: { type: 'object' } },
   { apiName: 'RelateProviderResources', description: relate, parameters: { ...empty, required: ['provider'], properties: { provider: reference } }, returns: reference, edits: true },
+  { apiName: 'ReadDomainSource', description: 'Where read-only Business Domain records come from: Data Connections read Postgres inventory; nothing pulls it', parameters: empty, returns: { type: 'object' } },
+  { apiName: 'RelateDomainRecords', description: relateDomain, parameters: domainParam, returns: reference, edits: true },
   ...GOVERNANCE_FUNCTIONS,
 ];
 const actionTypes = [
   {
     apiName: 'RelateProviderResources', description: relate, parameters: { ...empty, required: ['provider'], properties: { provider: reference } },
     objectParameters: { provider: 'CloudProvider' }, submissionCriteria: [], function: 'RelateProviderResources',
+  },
+  {
+    apiName: 'RelateDomainRecords', description: relateDomain, parameters: domainParam,
+    objectParameters: {}, submissionCriteria: [], function: 'RelateDomainRecords',
   },
   ...GOVERNANCE_ACTIONS,
 ];

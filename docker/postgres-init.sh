@@ -57,4 +57,39 @@ ALTER TABLE catalogue.resources OWNER TO inventory_writer;
 REVOKE ALL ON ALL TABLES IN SCHEMA catalogue FROM PUBLIC, inventory_reader;
 GRANT SELECT ON ALL TABLES IN SCHEMA catalogue TO inventory_reader;
 ALTER DEFAULT PRIVILEGES FOR ROLE inventory_writer IN SCHEMA catalogue GRANT SELECT ON TABLES TO inventory_reader;
+CREATE SCHEMA sources AUTHORIZATION inventory_writer;
+REVOKE ALL ON SCHEMA sources FROM PUBLIC;
+GRANT USAGE ON SCHEMA sources TO inventory_reader;
+CREATE TABLE sources.sync_runs (
+  run_id text PRIMARY KEY,
+  domain text NOT NULL,
+  source_name text NOT NULL,
+  scope text NOT NULL,
+  collector text NOT NULL,
+  observed_at timestamptz NOT NULL,
+  complete boolean NOT NULL,
+  inputs jsonb NOT NULL,
+  row_count integer NOT NULL DEFAULT 0,
+  unknown_marked integer NOT NULL DEFAULT 0,
+  recorded_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX sync_runs_domain_observed ON sources.sync_runs (domain, observed_at DESC);
+CREATE TABLE sources.records (
+  domain text NOT NULL,
+  source_name text NOT NULL,
+  kind text NOT NULL,
+  key text NOT NULL,
+  properties jsonb NOT NULL,
+  last_run_id text NOT NULL REFERENCES sources.sync_runs(run_id),
+  observed_at timestamptz NOT NULL,
+  missing_since timestamptz,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (kind, key)
+);
+CREATE INDEX records_domain_kind ON sources.records (domain, kind);
+ALTER TABLE sources.sync_runs OWNER TO inventory_writer;
+ALTER TABLE sources.records OWNER TO inventory_writer;
+REVOKE ALL ON ALL TABLES IN SCHEMA sources FROM PUBLIC, inventory_reader;
+GRANT SELECT ON ALL TABLES IN SCHEMA sources TO inventory_reader;
+ALTER DEFAULT PRIVILEGES FOR ROLE inventory_writer IN SCHEMA sources GRANT SELECT ON TABLES TO inventory_reader;
 SQL

@@ -10,6 +10,7 @@ import { MARKINGS, ROLES, TYPES } from '../migrations/v1.mjs';
 import { key, externalKey } from '../ontology/define.mjs';
 import { DOMAINS, KEYS, REFERENCES, document } from '../ontology/index.mjs';
 import { CATALOGUE } from '../resources/catalogue.mjs';
+import { DOMAIN_SOURCE_DOMAINS, DOMAIN_SOURCES } from '../resources/domains.mjs';
 
 const model = new Ontology(document);
 const roles = JSON.parse(readFileSync(new URL('../policies/roles.json', import.meta.url), 'utf8'));
@@ -50,14 +51,25 @@ test('the Domains are the architecture\'s, in its order, and each object type li
   }
 });
 
-test('it holds no data itself and exposes governed P2 catalogue ingestion and P3 governance-only Actions/Functions', () => {
+test('it holds no data itself and exposes governed P2/P4 read-only source ingestion and P3 governance-only Actions/Functions', () => {
   const catalogueTypes = Object.keys(CATALOGUE);
-  assert.deepEqual(document.dataSources.map(s => s.apiName), catalogueTypes.map(t => `${t}Catalogue`));
-  assert.deepEqual(document.dataSources.map(s => s.objectType), catalogueTypes);
-  for (const source of document.dataSources) assert.equal(source.function, 'ReadResourceCatalogue', source.apiName);
+  const domainSourceTypes = Object.keys(DOMAIN_SOURCES);
+  assert.deepEqual(document.dataSources.map(s => s.apiName), [
+    ...catalogueTypes.map(t => `${t}Catalogue`),
+    ...domainSourceTypes.map(t => `${t}Source`),
+  ]);
+  assert.deepEqual(document.dataSources.map(s => s.objectType), [...catalogueTypes, ...domainSourceTypes]);
+  for (const source of document.dataSources) {
+    const expectedFn = source.apiName.endsWith('Catalogue') ? 'ReadResourceCatalogue' : 'ReadDomainSource';
+    assert.equal(source.function, expectedFn, source.apiName);
+  }
   assert.equal(document.functionTypes.find(f => f.apiName === 'ReadResourceCatalogue').edits, undefined);
+  assert.equal(document.functionTypes.find(f => f.apiName === 'ReadDomainSource').edits, undefined);
   assert.equal(document.functionTypes.find(f => f.apiName === 'RelateProviderResources').edits, true);
+  assert.equal(document.functionTypes.find(f => f.apiName === 'RelateDomainRecords').edits, true);
   assert.ok(document.actionTypes.some(a => a.apiName === 'RelateProviderResources'));
+  assert.ok(document.actionTypes.some(a => a.apiName === 'RelateDomainRecords'));
+  assert.ok(document.actionTypes.some(a => a.apiName === 'MigrateV1LedgerObject'));
   for (const required of ['RequestDeployment', 'ActivateStrategy', 'RequestResume', 'ApproveDeployment', 'RecordExecutionReceipt']) {
     assert.ok(document.actionTypes.some(a => a.apiName === required), `missing P3 action ${required}`);
   }
@@ -226,15 +238,21 @@ test('Agents see their Domains only; marked outcomes only where they are evaluat
     }
   }
   assert.deepEqual(roles.principals.operator.reads, domains);
-  assert.deepEqual(roles.principals.operator.submits, catalogueDomains);
+  assert.deepEqual(roles.principals.operator.submits, [...catalogueDomains, ...DOMAIN_SOURCE_DOMAINS]);
   assert.deepEqual(roles.principals['infrastructure-agent'].submits, catalogueDomains);
+  assert.deepEqual(roles.principals['research-agent'].submits, ['Research']);
+  assert.deepEqual(roles.principals['independent-evaluator'].submits, ['Research']);
+  assert.deepEqual(roles.principals['data-agent'].submits, ['Data']);
+  assert.deepEqual(roles.principals['strategy-operations-agent'].submits, ['Strategy']);
+  assert.deepEqual(roles.principals['portfolio-agent'].submits, ['Portfolio']);
+  assert.deepEqual(roles.principals['risk-reviewer'].submits, ['Risk']);
+  assert.deepEqual(roles.principals['trading-operations-agent'].submits, ['Trading']);
+  assert.deepEqual(roles.principals['security-agent'].submits ?? [], []);
   assert.ok(roles.principals['infrastructure-agent'].actions.includes('RelateProviderResources'));
   for (const [name, role] of Object.entries(roles.principals)) if (name !== 'operator') {
     assert.equal(role.modeler, undefined, `${name} cannot edit definitions`);
     assert.ok(!role.actions.includes('RegisterRiskPolicy'), `${name} cannot register risk policies`);
-    if (name !== 'infrastructure-agent') {
-      assert.deepEqual(role.submits ?? [], [], `${name} submits to no Domain`);
-    }
+    assert.ok(!role.actions.includes('MigrateV1LedgerObject'), `${name} cannot invoke operator-only V1 migration`);
     assert.ok(role.markings.length === 0 || name === 'independent-evaluator', `${name} sees no marked outcome`);
   }
   assert.ok(!roles.principals['research-agent'].reads.includes('Portfolio') && !roles.principals['research-agent'].reads.includes('Trading'), 'research does not see accounts or positions');

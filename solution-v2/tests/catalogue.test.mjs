@@ -10,6 +10,7 @@ import { loadInstallation } from '@mdn-foundry/engine/packages/runtime/installat
 import { artifactsV2 } from '../../scripts/build.mjs';
 import { plan, register, RELATIONS } from '../package/implementation.mjs';
 import { CATALOGUE, CAPABILITIES } from '../resources/catalogue.mjs';
+import { DOMAIN_SOURCES } from '../resources/domains.mjs';
 import { allowListed, runner } from '../integrations/cli.mjs';
 import { COLAB, colabRows, discoverColab, parseAccelerators, parseSessions, parseUsage, parseWhoami } from '../integrations/colab.mjs';
 import { discoverAndSync, fixtureExec } from '../integrations/discover.mjs';
@@ -438,6 +439,6 @@ test('V2 build emits hashed implementation.mjs and loads cleanly in the pinned F
   assert.equal(manifest.implementation.sha256, createHash('sha256').update(source).digest('hex'));
   const installed = await loadInstallation(fileURLToPath(new URL('../package/manifest.json', import.meta.url)));
   assert.equal(installed.model.document.id, 'MondayV2');
-  assert.equal(installed.model.sources.size, Object.keys(CATALOGUE).length);
+  assert.equal(installed.model.sources.size, Object.keys(CATALOGUE).length + Object.keys(DOMAIN_SOURCES).length);
 });
 
