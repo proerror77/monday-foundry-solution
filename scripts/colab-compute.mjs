@@ -11,7 +11,7 @@ import {
 } from '../solution-v2/integrations/colab-compute.mjs';
 import { fixtureExec } from '../solution-v2/integrations/discover.mjs';
 import {
-  applyTargetOption, createTargetDefaults, resolveFoundryClient, UNIFIED_TARGET_USAGE,
+  applyTargetOption, createTargetDefaults, normalizeBaseUrl, resolveFoundryClient, UNIFIED_TARGET_USAGE,
 } from '../solution-v2/integrations/foundry-target.mjs';
 
 const OPERATIONAL_PROJECTS = new Set(['monday-foundry-v2', 'monday-foundry-local']);
@@ -281,6 +281,7 @@ export async function runColabComputeCli(opts, { exec, getClient } = {}) {
     }
     const envelope = validateSavedReceiptEnvelope(loadInputJson(replaySource));
     const effectiveOpts = resolveReplayTarget(opts, envelope.target);
+    if (effectiveOpts.foundryUrl) normalizeBaseUrl(effectiveOpts.foundryUrl);
     if (envelope.fixture) {
       assertFixturePostAllowed(effectiveOpts, { hasInjectedClient: Boolean(getClient) });
     }
@@ -341,6 +342,8 @@ export async function runColabComputeCli(opts, { exec, getClient } = {}) {
 
   const input = loadInputJson(opts.inputRaw, fixture?.input);
   const validated = validateColabInput(opts.command, input);
+  // Reject credential-bearing or malformed --foundry-url BEFORE mutating Colab or writing any receipt envelope.
+  if (opts.foundryUrl) normalizeBaseUrl(opts.foundryUrl);
 
   // Validate --receipt-out destination BEFORE mutating Colab so a bad path never strands a stop receipt.
   if (opts.receiptOut) {

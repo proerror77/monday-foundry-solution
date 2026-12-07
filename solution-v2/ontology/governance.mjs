@@ -67,7 +67,7 @@ export const GUARD_FUNCTIONS = [
   guard('PromotionDecisionIsAuthorized', 'Eligible PromotionDecision requires StrategyValidation in EligibleForPortfolioReview, pinned StrategyVersion codeDigest, valid AllocationProposal (if given), and unexpired validUntil',
     { version: refSchema, validation: refSchema, allocationProposalRef: key, conclusion: oneOf('eligible', 'not_eligible'), approver: text, validUntil: instant },
     ['version', 'validation', 'conclusion', 'approver']),
-  guard('PlanAddressesActiveDirectives', 'When active LearningDirectives exist, ResearchPlanVersion must reference every active directiveId in addressedDirectiveRefs and provide a non-empty compliance rationale',
+  guard('PlanAddressesActiveDirectives', 'When active unmarked LearningDirectives exist, ResearchPlanVersion must reference every active unmarked directiveId in addressedDirectiveRefs and provide a non-empty compliance rationale',
     { addressedDirectiveRefs: list(key), directiveComplianceRationale: text }, []),
   guard('ZeroFitEvidenceExists', 'Authorizing a ComputeLease requires linked Study zero-fit / pre-compute baseline Evidence with a valid SHA-256 digest',
     { lease: refSchema }),
@@ -316,7 +316,7 @@ const ACTIONS = [
     criteria: [['PlanAddressesActiveDirectives', {
       addressedDirectiveRefs: p('addressedDirectiveRefs'),
       directiveComplianceRationale: p('directiveComplianceRationale'),
-    }, 'ResearchPlanVersion must reference every active LearningDirective in addressedDirectiveRefs with a non-empty directiveComplianceRationale']],
+    }, 'ResearchPlanVersion must reference every active unmarked LearningDirective in addressedDirectiveRefs with a non-empty directiveComplianceRationale']],
   }),
   editAction('RecordLearningDirective', 'Record a durable LearningDirective capturing a falsified claim and operational constraint for future research plans, preserving all markings from cited Findings', {
     parameters: {
@@ -794,10 +794,9 @@ const ACTIONS = [
   }),
 
   // --- §11 Automated Governance / Reconciliation / Alerting Actions (strictly read/alert/review — never trades or deploys) ---
-  editAction('OpenAutomatedOperationalReview', 'Idempotently open an OperationalReview when Automate detects deployment activation failure or drift', {
-    parameters: { deployment: refSchema, trigger: text, transitionId: text, reason: text, recommendations: text },
-    required: ['deployment', 'reason'],
-    objectParameters: { deployment: 'StrategyDeployment' },
+  editAction('OpenAutomatedOperationalReview', 'Idempotently open an OperationalReview when Automate detects a committed StrategyDeployment transition (ActivationFailed or Suspended)', {
+    parameters: { deployment: refSchema, deploymentRef: key, trigger: text, transitionId: text, reason: text, recommendations: text },
+    required: ['reason'],
   }),
   editAction('OpenAutomatedRiskIncident', 'Idempotently open a RiskIncident in Detected state when Automate detects an unhandled deployment failure or unknown state', {
     parameters: { deployment: refSchema, severity: oneOf('low', 'medium', 'high', 'critical'), evidence: text },

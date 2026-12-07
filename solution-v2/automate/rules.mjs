@@ -9,15 +9,15 @@ export const AUTOMATE_RULES = [
     description: 'Open an OperationalReview whenever a StrategyDeployment reports ActivationFailed',
     workflow: {
       name: 'ReviewActivationFailedDeploymentWorkflow',
-      description: 'Idempotently opens an OperationalReview linked to a deployment whose external activation failed',
+      description: 'Idempotently opens an OperationalReview linked to the immutable StrategyDeploymentStateLog entry for an ActivationFailed transition',
       steps: [
         {
           name: 'OpenReview',
           action: 'OpenAutomatedOperationalReview',
           input: {
-            deployment: { object: true },
+            deploymentRef: { property: 'processId' },
             trigger: { literal: 'ActivationFailed' },
-            transitionId: { property: 'lastReceiptRef' },
+            transitionId: { property: 'sequence' },
             reason: { literal: 'External deployment activation failed; reconcile observed runtime state before any retry.' },
             recommendations: { literal: 'Inspect external Monday executor receipt and run StartDeploymentReconciliation.' },
           },
@@ -26,7 +26,7 @@ export const AUTOMATE_RULES = [
     },
     rule: {
       name: 'ReviewActivationFailedDeployment',
-      query: { type: 'StrategyDeployment', where: { state: 'ActivationFailed' } },
+      query: { type: 'StrategyDeploymentStateLog', where: { newState: 'ActivationFailed' } },
       enabled: true,
     },
   },
@@ -83,15 +83,15 @@ export const AUTOMATE_RULES = [
     description: 'Open an OperationalReview whenever a StrategyDeployment reaches Suspended state',
     workflow: {
       name: 'ReviewSuspendedDeploymentWorkflow',
-      description: 'Idempotently opens an OperationalReview for a suspended deployment before any resume cycle',
+      description: 'Idempotently opens an OperationalReview linked to the immutable StrategyDeploymentStateLog entry for a Suspended transition before any resume cycle',
       steps: [
         {
           name: 'OpenSuspendedReview',
           action: 'OpenAutomatedOperationalReview',
           input: {
-            deployment: { object: true },
+            deploymentRef: { property: 'processId' },
             trigger: { literal: 'Suspended' },
-            transitionId: { property: 'lastReceiptRef' },
+            transitionId: { property: 'sequence' },
             reason: { literal: 'StrategyDeployment reached Suspended state; operational review required prior to RequestResume.' },
             recommendations: { literal: 'Review suspension receipt and obtain fresh RiskAssessment and independent RiskApproval before resuming.' },
           },
@@ -100,7 +100,7 @@ export const AUTOMATE_RULES = [
     },
     rule: {
       name: 'ReviewSuspendedDeployment',
-      query: { type: 'StrategyDeployment', where: { state: 'Suspended' } },
+      query: { type: 'StrategyDeploymentStateLog', where: { newState: 'Suspended' } },
       enabled: true,
     },
   },

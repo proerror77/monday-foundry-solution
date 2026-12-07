@@ -4,20 +4,20 @@
     "description": "Open an OperationalReview whenever a StrategyDeployment reports ActivationFailed",
     "workflow": {
       "name": "ReviewActivationFailedDeploymentWorkflow",
-      "description": "Idempotently opens an OperationalReview linked to a deployment whose external activation failed",
+      "description": "Idempotently opens an OperationalReview linked to the immutable StrategyDeploymentStateLog entry for an ActivationFailed transition",
       "steps": [
         {
           "name": "OpenReview",
           "action": "OpenAutomatedOperationalReview",
           "input": {
-            "deployment": {
-              "object": true
+            "deploymentRef": {
+              "property": "processId"
             },
             "trigger": {
               "literal": "ActivationFailed"
             },
             "transitionId": {
-              "property": "lastReceiptRef"
+              "property": "sequence"
             },
             "reason": {
               "literal": "External deployment activation failed; reconcile observed runtime state before any retry."
@@ -32,9 +32,9 @@
     "rule": {
       "name": "ReviewActivationFailedDeployment",
       "query": {
-        "type": "StrategyDeployment",
+        "type": "StrategyDeploymentStateLog",
         "where": {
-          "state": "ActivationFailed"
+          "newState": "ActivationFailed"
         }
       },
       "enabled": true
@@ -115,20 +115,20 @@
     "description": "Open an OperationalReview whenever a StrategyDeployment reaches Suspended state",
     "workflow": {
       "name": "ReviewSuspendedDeploymentWorkflow",
-      "description": "Idempotently opens an OperationalReview for a suspended deployment before any resume cycle",
+      "description": "Idempotently opens an OperationalReview linked to the immutable StrategyDeploymentStateLog entry for a Suspended transition before any resume cycle",
       "steps": [
         {
           "name": "OpenSuspendedReview",
           "action": "OpenAutomatedOperationalReview",
           "input": {
-            "deployment": {
-              "object": true
+            "deploymentRef": {
+              "property": "processId"
             },
             "trigger": {
               "literal": "Suspended"
             },
             "transitionId": {
-              "property": "lastReceiptRef"
+              "property": "sequence"
             },
             "reason": {
               "literal": "StrategyDeployment reached Suspended state; operational review required prior to RequestResume."
@@ -143,9 +143,9 @@
     "rule": {
       "name": "ReviewSuspendedDeployment",
       "query": {
-        "type": "StrategyDeployment",
+        "type": "StrategyDeploymentStateLog",
         "where": {
-          "state": "Suspended"
+          "newState": "Suspended"
         }
       },
       "enabled": true

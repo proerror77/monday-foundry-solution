@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV2",
   "version": "2.0.0",
-  "digest": "3170089811215cac8bd35cea9c594df9ce50afe0bc9af29b4e08133b89d830eb",
+  "digest": "8c2d73ff34a3ea588a31a534c5ce308be8418c814476386b39824bc57d3420f6",
   "document": {
     "id": "MondayV2",
     "version": "2.0.0",
@@ -16071,7 +16071,7 @@
       },
       {
         "apiName": "PlanAddressesActiveDirectives",
-        "description": "When active LearningDirectives exist, ResearchPlanVersion must reference every active directiveId in addressedDirectiveRefs and provide a non-empty compliance rationale",
+        "description": "When active unmarked LearningDirectives exist, ResearchPlanVersion must reference every active unmarked directiveId in addressedDirectiveRefs and provide a non-empty compliance rationale",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -23084,7 +23084,7 @@
       },
       {
         "apiName": "OpenAutomatedOperationalReview",
-        "description": "Idempotently open an OperationalReview when Automate detects deployment activation failure or drift",
+        "description": "Idempotently open an OperationalReview when Automate detects a committed StrategyDeployment transition (ActivationFailed or Suspended)",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -23106,6 +23106,10 @@
                   "maxLength": 200
                 }
               }
+            },
+            "deploymentRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
             },
             "trigger": {
               "type": "string",
@@ -23129,7 +23133,6 @@
             }
           },
           "required": [
-            "deployment",
             "reason"
           ]
         },
@@ -25036,7 +25039,7 @@
                 "parameter": "directiveComplianceRationale"
               }
             },
-            "message": "ResearchPlanVersion must reference every active LearningDirective in addressedDirectiveRefs with a non-empty directiveComplianceRationale"
+            "message": "ResearchPlanVersion must reference every active unmarked LearningDirective in addressedDirectiveRefs with a non-empty directiveComplianceRationale"
           }
         ],
         "function": "SubmitResearchPlan"
@@ -29224,7 +29227,7 @@
       },
       {
         "apiName": "OpenAutomatedOperationalReview",
-        "description": "Idempotently open an OperationalReview when Automate detects deployment activation failure or drift",
+        "description": "Idempotently open an OperationalReview when Automate detects a committed StrategyDeployment transition (ActivationFailed or Suspended)",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -29246,6 +29249,10 @@
                   "maxLength": 200
                 }
               }
+            },
+            "deploymentRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
             },
             "trigger": {
               "type": "string",
@@ -29269,13 +29276,10 @@
             }
           },
           "required": [
-            "deployment",
             "reason"
           ]
         },
-        "objectParameters": {
-          "deployment": "StrategyDeployment"
-        },
+        "objectParameters": {},
         "submissionCriteria": [],
         "function": "OpenAutomatedOperationalReview"
       },

@@ -1979,12 +1979,23 @@ const edits = {
     return context.edit(ref, async graph => {
       const existing = await safeRead(graph, ref);
       let resolvedExpRef;
+      let expReadPermDenied = false;
       if (input.experimentRef !== undefined) {
         const expRef = { type: 'Experiment', id: input.experimentRef };
-        if (!await safeRead(graph, expRef)) {
-          throw new Error(`RecordComputeJob experimentRef "${input.experimentRef}" does not reference an existing Experiment`);
+        try {
+          await graph.read(expRef);
+          resolvedExpRef = expRef;
+        } catch (err) {
+          if (err?.name === 'PermissionDenied' || err?.status === 403) {
+            // Caller (e.g. infrastructure-agent) does not hold Research domain read grants:
+            // preserve the experimentRef key on ComputeJob without weakening least-privilege RBAC.
+            expReadPermDenied = true;
+          } else if (err?.name === 'NotFound' || err?.status === 404) {
+            throw new Error(`RecordComputeJob experimentRef "${input.experimentRef}" does not reference an existing Experiment`);
+          } else {
+            throw err;
+          }
         }
-        resolvedExpRef = expRef;
       }
       const props = clean({
         jobId: input.jobId, title: input.title, kind: input.kind, experimentRef: input.experimentRef,
@@ -2004,7 +2015,15 @@ const edits = {
         ]);
       }
       await replaceLink(graph, 'ComputeJobExecutionReceipt', 'executionReceipt', ref, input.receipt);
-      if (resolvedExpRef) await replaceLink(graph, 'ComputeJobExperiment', 'experiment', ref, resolvedExpRef);
+      if (resolvedExpRef) {
+        await replaceLink(graph, 'ComputeJobExperiment', 'experiment', ref, resolvedExpRef);
+      } else if (!expReadPermDenied && existing?.properties?.experimentRef && input.experimentRef === undefined) {
+        try {
+          await replaceLink(graph, 'ComputeJobExperiment', 'experiment', ref, undefined);
+        } catch (err) {
+          if (err?.name !== 'PermissionDenied' && err?.status !== 403) throw err;
+        }
+      }
       await linkIdList(graph, 'ComputeJobProducesArtifacts', ref, 'SoftwareArtifact', input.artifactRefs);
     });
   },
@@ -2273,20 +2292,25 @@ const edits = {
     });
   },
 
-  async ResolveDeploymentReconciliation({ deployment, targetState, receiptId, externalDeploymentId }, context) {
+  async ResolveDeploymentReconciliation({ deployment, targetState, receiptId }, context) {
     return context.edit(deployment, async graph => {
       const current = await graph.read(deployment);
       const observedMap = { Active: 'active', Suspended: 'suspended', Retired: 'retired', Unknown: 'unknown' };
       let observedAt;
+      let verifiedExternalId;
       const effectiveReceiptId = targetState === 'Unknown' ? undefined : receiptId;
       if (effectiveReceiptId) {
         const receipt = await graph.read({ type: 'ExecutionReceipt', id: effectiveReceiptId });
         observedAt = receipt.properties.observedAt;
+        // Only verified receipt data may establish externalDeploymentId (never untrusted caller input).
+        if (!current.properties.externalDeploymentId && typeof receipt.properties.externalId === 'string' && receipt.properties.externalId.trim()) {
+          verifiedExternalId = receipt.properties.externalId.trim();
+        }
         await replaceLink(graph, 'StrategyDeploymentLastReceipt', 'lastReceipt', deployment, receipt.ref);
       }
       await graph.edit(deployment, current.revision, clean({
         state: targetState, observedState: observedMap[targetState],
-        lastReceiptRef: effectiveReceiptId, observedAt, externalDeploymentId: targetState === 'Unknown' ? undefined : externalDeploymentId,
+        lastReceiptRef: effectiveReceiptId, observedAt, externalDeploymentId: verifiedExternalId,
       }));
     });
   },
@@ -2382,27 +2406,37 @@ const edits = {
   },
 
   // --- §11 Automated Governance / Reconciliation / Alerting Handlers ---
-  async OpenAutomatedOperationalReview({ deployment, trigger, transitionId, reason, recommendations }, context) {
+  async OpenAutomatedOperationalReview({ deployment, deploymentRef, trigger, transitionId, reason, recommendations }, context) {
+    const depRef = deployment ?? (typeof deploymentRef === 'string' && deploymentRef.trim()
+      ? { type: 'StrategyDeployment', id: deploymentRef.trim() }
+      : undefined);
+    if (!depRef) throw new Error('OpenAutomatedOperationalReview requires deployment or deploymentRef');
     const reader = context?.objects;
-    const depObj = reader ? await safeRead(reader, deployment) : undefined;
+    const depObj = reader ? await safeRead(reader, depRef) : undefined;
     const triggerState = String(trigger || depObj?.properties?.state || 'review').trim();
     const triggerKey = triggerState.toLowerCase().replace(/[^a-z0-9_-]+/g, '-').slice(0, 32) || 'review';
+    const encodeTransitionKey = (prefix, raw) => {
+      const trimmed = String(raw).trim();
+      // Lossless disjoint namespaces: clean short tokens use `<prefix>-r-<token>`, while anything with
+      // non-token characters (e.g. `rcpt:s1`) or >44 chars uses `<prefix>-h-<hash64>` so distinct IDs
+      // like `rcpt:s1` and `rcpt-s1` never collide and hashed keys never collide with raw keys.
+      return /^[A-Za-z0-9._-]{1,44}$/.test(trimmed)
+        ? `${prefix}-r-${trimmed}`
+        : `${prefix}-h-${shortHash64(trimmed)}`;
+    };
     let transitionKey;
     if (typeof transitionId === 'string' && transitionId.trim()) {
-      const cleanTrans = transitionId.trim().replace(/[^A-Za-z0-9._-]+/g, '-');
-      transitionKey = cleanTrans.length <= 48
-        ? `tr-${cleanTrans}`
-        : `tr-${cleanTrans.slice(0, 30)}-${shortHash64(transitionId.trim())}`;
+      transitionKey = encodeTransitionKey('tr', transitionId);
     } else if (reader) {
       const logs = [];
       if (typeof reader.query === 'function') {
         for (let cursor; ;) {
-          const page = await reader.query({ type: 'StrategyDeploymentStateLog', where: { processId: deployment.id }, limit: 100, cursor });
+          const page = await reader.query({ type: 'StrategyDeploymentStateLog', where: { processId: depRef.id }, limit: 100, cursor });
           logs.push(...page.items);
           if (!(cursor = page.cursor)) break;
         }
       } else if (typeof reader.follow === 'function') {
-        logs.push(...await reader.follow(deployment, 'stateLogs'));
+        logs.push(...await reader.follow(depRef, 'stateLogs'));
       }
       const matching = logs.filter(item => item.properties?.newState === triggerState);
       if (matching.length) {
@@ -2414,33 +2448,29 @@ const edits = {
       }
     }
     if (!transitionKey) {
-      const rcpt = typeof depObj?.properties?.lastReceiptRef === 'string' && depObj.properties.lastReceiptRef.trim()
-        ? depObj.properties.lastReceiptRef.trim().replace(/[^A-Za-z0-9._-]+/g, '-')
-        : '';
-      transitionKey = rcpt
-        ? (rcpt.length <= 48 ? `rcpt-${rcpt}` : `rcpt-${rcpt.slice(0, 30)}-${shortHash64(depObj.properties.lastReceiptRef)}`)
-        : `rev${depObj?.revision ?? 0}`;
+      const rcpt = typeof depObj?.properties?.lastReceiptRef === 'string' ? depObj.properties.lastReceiptRef.trim() : '';
+      transitionKey = rcpt ? encodeTransitionKey('rcpt', rcpt) : `rev${depObj?.revision ?? 0}`;
     }
     const suffix = `:${triggerKey}:${transitionKey}`;
-    const fullCandidate = `auto-review:${deployment.id}${suffix}`;
+    const fullCandidate = `auto-review:${depRef.id}${suffix}`;
     let reviewId;
     if (fullCandidate.length <= 200) {
       reviewId = fullCandidate;
     } else {
-      const depHash = shortHash64(deployment.id);
+      const depHash = shortHash64(depRef.id);
       const maxPrefix = Math.max(1, 200 - 'auto-review:'.length - `-${depHash}`.length - suffix.length);
-      reviewId = `auto-review:${deployment.id.slice(0, maxPrefix)}-${depHash}${suffix}`;
+      reviewId = `auto-review:${depRef.id.slice(0, maxPrefix)}-${depHash}${suffix}`;
     }
     const ref = { type: 'OperationalReview', id: reviewId };
     return context.edit(ref, async graph => {
       const existing = await safeRead(graph, ref);
       if (existing) return;
       await graph.create(ref, clean({
-        reviewId, title: `Automated governance review (${triggerState}) for ${deployment.id}`, deploymentRef: deployment.id,
+        reviewId, title: `Automated governance review (${triggerState}) for ${depRef.id}`, deploymentRef: depRef.id,
         assessment: reason, recommendations: recommendations ?? 'Verify external runtime state and submit reconciliation receipt',
         outcome: 'pending_review',
       }));
-      await graph.link({ type: 'OperationalReviewDeployment', from: ref, to: deployment });
+      await safeLink(graph, { type: 'OperationalReviewDeployment', from: ref, to: depRef });
     });
   },
 

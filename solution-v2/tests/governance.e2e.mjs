@@ -514,11 +514,11 @@ test('Automate rule triggers on committed ActivationFailed deployment and create
     await delay(500);
   }
   assert.ok(review, 'Automate created OperationalReview for ActivationFailed StrategyDeployment');
-  assert.equal(review.properties.reviewId, 'auto-review:dep-fail-1:activationfailed:tr-rcpt-dep-fail-1');
+  assert.match(review.properties.reviewId, /^auto-review:dep-fail-1:activationfailed:tr-r-\d+$/);
   assert.equal(review.properties.deploymentRef, 'dep-fail-1');
   assert.equal(review.properties.outcome, 'pending_review');
-  const completedRuns = Number(psqlSuper('monday', "SELECT count(*) FROM eigos_monday.workflow_runs WHERE state='completed' AND object_ref->>'id'='dep-fail-1'"));
-  assert.ok(completedRuns >= 1, 'workflow_runs recorded completed execution');
+  const completedRuns = Number(psqlSuper('monday', "SELECT count(*) FROM eigos_monday.workflow_runs WHERE state='completed' AND object_ref->>'type'='StrategyDeploymentStateLog'"));
+  assert.ok(completedRuns >= 1, 'workflow_runs recorded completed execution on immutable StrategyDeploymentStateLog');
 
   // F-02 negative tests on Reconciliation & BlockOrCancelDeployment:
   // 1. Move ActivationFailed -> Reconciling; mismatched, generic 'succeeded', colab:*, and opposite-lifecycle receipts MUST NOT reconcile!
@@ -601,7 +601,7 @@ test('Automate rule triggers on committed ActivationFailed deployment and create
   let suspReview;
   for (let i = 0; i < 60; i += 1) {
     const found = await operator.query({ type: 'OperationalReview', where: { deploymentRef: 'dep-fail-1' } }, null);
-    suspReview = found.items.find(r => r.properties.reviewId === 'auto-review:dep-fail-1:suspended:tr-rcpt-dep-fail-susp-1');
+    suspReview = found.items.find(r => /^auto-review:dep-fail-1:suspended:tr-r-\d+$/.test(r.properties.reviewId));
     if (suspReview) break;
     await delay(500);
   }

@@ -897,8 +897,23 @@ test('Round-2 CLI hardening (R2-M1..R2-M4): bare receipts blocked on operational
     assert.equal(savedEnvelope.target.ontology, 'MondayV2');
     assert.ok(!JSON.stringify(savedEnvelope).includes('super-secret-bearer'), 'bearer token MUST never be persisted');
 
-    // Replay without target or sequence -> uses saved target & saved sequence 12.
-    await runColabComputeCli(parseColabComputeArgs(['replay-receipt', '--input', liveEnvPath]), {
+    // R3-M1: Credential-bearing --foundry-url MUST be rejected BEFORE Colab runs and BEFORE any envelope is written!
+    let credUrlColabCalled = false;
+    const credOut = join(dir, 'should-not-exist.json');
+    await assert.rejects(
+      () => runColabComputeCli(parseColabComputeArgs([
+        'AllocateCompute', '--input', JSON.stringify({ session: 'lease-r2', accelerator: 'T4', highMemory: false }),
+        '--receipt-out', credOut, '--foundry-url', 'https://user:secretpass@foundry.example',
+      ], {}), {
+        exec: async () => { credUrlColabCalled = true; return { exitCode: 0, stdout: '', stderr: '' }; },
+      }),
+      /must not embed credentials/i,
+    );
+    assert.equal(credUrlColabCalled, false, 'credential-bearing --foundry-url must be rejected before calling Colab');
+    assert.equal(existsSync(credOut), false, 'credential-bearing --foundry-url must never write receipt envelope');
+
+    // Replay without target or sequence -> uses saved target & saved sequence 12 (with clean {} env).
+    await runColabComputeCli(parseColabComputeArgs(['replay-receipt', '--input', liveEnvPath], {}), {
       getClient: async (_principal, opts) => {
         seenTargets.push({ foundryUrl: opts.foundryUrl, org: opts.org, ontology: opts.ontology });
         return { async apply(_a, input) { seenApplyInputs.push(input); return { ok: true }; } };
@@ -908,7 +923,7 @@ test('Round-2 CLI hardening (R2-M1..R2-M4): bare receipts blocked on operational
     assert.equal(seenApplyInputs[0].sequence, 12);
 
     // Replay with explicit --sequence 19 -> overrides saved sequence 12.
-    await runColabComputeCli(parseColabComputeArgs(['replay-receipt', '--input', liveEnvPath, '--sequence', '19']), {
+    await runColabComputeCli(parseColabComputeArgs(['replay-receipt', '--input', liveEnvPath, '--sequence', '19'], {}), {
       getClient: async () => ({ async apply(_a, input) { seenApplyInputs.push(input); return { ok: true }; } }),
     });
     assert.equal(seenApplyInputs[1].sequence, 19);
@@ -917,7 +932,7 @@ test('Round-2 CLI hardening (R2-M1..R2-M4): bare receipts blocked on operational
     await assert.rejects(
       () => runColabComputeCli(parseColabComputeArgs([
         'replay-receipt', '--input', liveEnvPath, '--foundry-url', 'http://127.0.0.1:4444',
-      ]), {
+      ], {}), {
         getClient: async () => ({ async apply() { return { ok: true }; } }),
       }),
       /target mismatch/i,
@@ -947,6 +962,13 @@ test('Round-2 governance hardening (R2-M5..R2-M10, R2-M16..R2-M18, Minor #4/#5):
   assert.equal(await guards.DeploymentReconciliationIsValid({ deployment: { type: 'StrategyDeployment', id: 'dep-a' }, targetState: 'Unknown' }, { objects: r2m5Graph.objects }), true);
   await runHandler('ResolveDeploymentReconciliation', { deployment: { type: 'StrategyDeployment', id: 'dep-a' }, targetState: 'Unknown' }, r2m5Graph);
   assert.equal(r2m5Graph.find({ type: 'StrategyDeployment', id: 'dep-a' }).properties.lastReceiptRef, undefined);
+
+  // R3-M3: ResolveDeploymentReconciliation ignores untrusted request externalDeploymentId and preserves verified identity!
+  await runHandler('ResolveDeploymentReconciliation', {
+    deployment: { type: 'StrategyDeployment', id: 'dep-a' }, targetState: 'Active',
+    receiptId: 'rcpt-exact', externalDeploymentId: 'spoofed-other-dep',
+  }, r2m5Graph);
+  assert.equal(r2m5Graph.find({ type: 'StrategyDeployment', id: 'dep-a' }).properties.externalDeploymentId, 'exec-dep-a', 'untrusted externalDeploymentId must never overwrite verified deployment identity');
 
   // R2-M6: DataPrepResolutionIsValid requires exact datasetRef equality (no v1:market:btc alias collision).
   const r2m6Graph = makeGraph({
@@ -1035,7 +1057,27 @@ test('Round-2 governance hardening (R2-M5..R2-M10, R2-M16..R2-M18, Minor #4/#5):
     /experimentRef "exp-does-not-exist" does not reference an existing Experiment/i,
   );
 
-  // R2-M10 & Minor #5: OpenAutomatedOperationalReview uses explicit transitionId & collision-safe hash for long IDs.
+  // R3-M2: When caller (e.g. infrastructure-agent) lacks Research domain read grant (PermissionDenied/403),
+  // RecordComputeJob preserves experimentRef on ComputeJob without weakening RBAC or dropping the job record!
+  const permDeniedObjects = {
+    ...r2JobGraph.objects,
+    async read(ref) {
+      if (ref.type === 'Experiment') throw Object.assign(new Error('Permission denied'), { name: 'PermissionDenied', status: 403 });
+      return r2JobGraph.objects.read(ref);
+    },
+  };
+  await runHandler('RecordComputeJob', {
+    jobId: 'job-infra-cross-domain', title: 'Infra Job For Experiment', kind: 'training',
+    envInstance: { type: 'ResearchEnvironmentInstance', id: 'env-r2' },
+    capabilityRef: 'colab:SubmitComputeJob', budget: { type: 'Budget', id: 'b-r2' },
+    inputDigest: SHA_1, externalJobId: 'ep:j1', status: 'accepted',
+    receipt: { type: 'ExecutionReceipt', id: 'rcpt-j1' },
+    experimentRef: 'exp-private-research-1',
+  }, { objects: permDeniedObjects });
+  assert.equal(r2JobGraph.find({ type: 'ComputeJob', id: 'job-infra-cross-domain' }).properties.experimentRef, 'exp-private-research-1');
+
+  // R2-M10 & R3-M4 & R3-M5 & Minor #5: OpenAutomatedOperationalReview accepts deploymentRef (immutable StateLog binding),
+  // preserves distinct receipt IDs (`rcpt:s1` vs `rcpt-s1`), and hashes long deployment IDs safely within 200 chars.
   const longPrefix = 'dep-' + 'x'.repeat(175);
   const longIdA = `${longPrefix}-alpha`;
   const longIdB = `${longPrefix}-beta`;
@@ -1045,13 +1087,13 @@ test('Round-2 governance hardening (R2-M5..R2-M10, R2-M16..R2-M18, Minor #4/#5):
       { id: longIdB, properties: { deploymentId: longIdB, state: 'Suspended', lastReceiptRef: 'rcpt-s1' } },
     ],
   });
-  await runHandler('OpenAutomatedOperationalReview', { deployment: { type: 'StrategyDeployment', id: longIdA }, trigger: 'Suspended', transitionId: 'rcpt-s1' }, r2RevGraph);
-  await runHandler('OpenAutomatedOperationalReview', { deployment: { type: 'StrategyDeployment', id: longIdB }, trigger: 'Suspended', transitionId: 'rcpt-s1' }, r2RevGraph);
-  await runHandler('OpenAutomatedOperationalReview', { deployment: { type: 'StrategyDeployment', id: longIdA }, trigger: 'Suspended', transitionId: 'rcpt-s2' }, r2RevGraph);
-  // Retrying earlier transitionId 'rcpt-s1' after 'rcpt-s2' deduplicates cleanly to the first review!
-  await runHandler('OpenAutomatedOperationalReview', { deployment: { type: 'StrategyDeployment', id: longIdA }, trigger: 'Suspended', transitionId: 'rcpt-s1' }, r2RevGraph);
+  await runHandler('OpenAutomatedOperationalReview', { deployment: { type: 'StrategyDeployment', id: longIdA }, trigger: 'Suspended', transitionId: 'rcpt-s1', reason: 'r' }, r2RevGraph);
+  await runHandler('OpenAutomatedOperationalReview', { deployment: { type: 'StrategyDeployment', id: longIdB }, trigger: 'Suspended', transitionId: 'rcpt-s1', reason: 'r' }, r2RevGraph);
+  await runHandler('OpenAutomatedOperationalReview', { deploymentRef: longIdA, trigger: 'Suspended', transitionId: 'rcpt:s1', reason: 'r' }, r2RevGraph);
+  // Retrying earlier transitionId 'rcpt-s1' deduplicates cleanly to the first review without colliding with 'rcpt:s1'!
+  await runHandler('OpenAutomatedOperationalReview', { deployment: { type: 'StrategyDeployment', id: longIdA }, trigger: 'Suspended', transitionId: 'rcpt-s1', reason: 'r' }, r2RevGraph);
   const createdReviews = r2RevGraph.byType.get('OperationalReview') ?? [];
-  assert.equal(createdReviews.length, 3, 'two distinct long deployment IDs + second suspension create 3 distinct reviews, retry deduplicates');
+  assert.equal(createdReviews.length, 3, 'distinct long deployment IDs and distinct rcpt-s1 vs rcpt:s1 produce 3 distinct reviews, retry deduplicates');
   for (const r of createdReviews) {
     assert.ok(r.ref.id.length <= 200, `reviewId ${r.ref.id} must stay <= 200 chars`);
   }
@@ -1095,6 +1137,10 @@ test('Round-2 governance hardening (R2-M5..R2-M10, R2-M16..R2-M18, Minor #4/#5):
   for (const q of seenQueries) {
     assert.deepEqual(q.where, { status: 'active' });
     assert.equal(q.filter?.op, 'all');
+    assert.deepEqual(
+      q.filter.predicates.map(p => p.predicate?.value).sort(),
+      ['FOLD_VALIDATION', 'SEALED_HOLDOUT'],
+    );
   }
   // Adding a NEW unmarked active directive after submission blocks ApproveResearchPlan!
   r2PlanGraph.byType.get('LearningDirective').push({ id: 'dir-public-new', ref: { type: 'LearningDirective', id: 'dir-public-new' }, revision: 1, properties: { directiveId: 'dir-public-new', status: 'active', markings: [] } });
@@ -1201,29 +1247,35 @@ test('Round-2 Colab hardening (R2-M11..R2-M15): active pointer isolation, spawn-
     const activeAfterFail = JSON.parse(readFileSync(join(remoteCwd, 'monday-jobs-state', 'active.json'), 'utf8'));
     assert.equal(activeAfterFail.status, 'failed');
 
-    // R2-M15: Real long-sleeping detached runner killed by CancelComputeJob; BOTH per-job and active records settle to 'canceled'!
-    const sleepScript = join(workDir, 'sleep-long.py');
-    const sleepBody = 'import time\ntime.sleep(30)\n';
+    // R2-M15 + R3-M7: Real detached runner whose child job IGNORES SIGTERM is escalated to SIGKILL across the
+    // process group and confirmed terminated before CancelComputeJob settles BOTH per-job and active records to 'canceled'!
+    const sleepScript = join(workDir, 'sleep-sigterm-ignore.py');
+    const sleepBody = 'import os, signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\nwith open("child_pid.txt", "w") as f: f.write(str(os.getpid()))\ntime.sleep(30)\n';
     const sleepDigest = sha256Hex(sleepBody);
     writeFileSync(sleepScript, sleepBody);
-    kernelStatus = 'BUSY (exec(/tmp/sleep-long.py))';
+    kernelStatus = 'BUSY (exec(/tmp/sleep-sigterm-ignore.py))';
     const sleepSubmit = await adapter.SubmitComputeJob({
       session: 'lease-r2', jobId: 'job-cancel-live', scriptPath: sleepScript, scriptDigest: sleepDigest, inputDigest: SHA_3,
     });
     assert.equal(sleepSubmit.status, 'accepted');
     let runnerPid;
-    for (let i = 0; i < 40; i += 1) {
+    let childPid;
+    for (let i = 0; i < 60; i += 1) {
       const f = join(remoteCwd, 'monday-jobs', 'job-cancel-live.json');
-      if (existsSync(f)) {
+      const cf = join(remoteCwd, 'child_pid.txt');
+      if (existsSync(f) && existsSync(cf)) {
         const st = JSON.parse(readFileSync(f, 'utf8'));
-        if (st.pid) {
+        const cp = Number(readFileSync(cf, 'utf8').trim());
+        if (st.pid && Number.isInteger(cp) && cp > 0) {
           runnerPid = st.pid;
+          childPid = cp;
           break;
         }
       }
       await delay(50);
     }
     assert.ok(Number.isInteger(runnerPid) && runnerPid > 0, 'detached runner recorded live PID');
+    assert.ok(Number.isInteger(childPid) && childPid > 0, 'SIGTERM-ignoring child job started and recorded PID');
 
     const liveCancelRes = await adapter.CancelComputeJob({ session: 'lease-r2', jobId: 'job-cancel-live' });
     assert.equal(liveCancelRes.receipt.status, 'canceled');
@@ -1233,9 +1285,12 @@ test('Round-2 Colab hardening (R2-M11..R2-M15): active pointer isolation, spawn-
     assert.equal(settledActive.status, 'canceled');
     const postCancelRead = await adapter.ReadComputeJobStatus({ session: 'lease-r2', jobId: 'job-cancel-live' });
     assert.equal(postCancelRead.status, 'canceled');
-    let stillAlive = false;
-    try { process.kill(runnerPid, 0); stillAlive = true; } catch { stillAlive = false; }
-    assert.equal(stillAlive, false, 'detached runner process was actually terminated by CancelComputeJob');
+    let runnerAlive = false;
+    try { process.kill(runnerPid, 0); runnerAlive = true; } catch { runnerAlive = false; }
+    let childAlive = false;
+    try { process.kill(childPid, 0); childAlive = true; } catch { childAlive = false; }
+    assert.equal(runnerAlive, false, 'detached runner process was terminated by CancelComputeJob');
+    assert.equal(childAlive, false, 'SIGTERM-ignoring child job process was terminated via process-group SIGKILL');
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }
