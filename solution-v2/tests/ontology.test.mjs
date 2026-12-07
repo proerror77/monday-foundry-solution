@@ -50,16 +50,22 @@ test('the Domains are the architecture\'s, in its order, and each object type li
   }
 });
 
-test('it holds no data itself and exposes only P2 read-only catalogue ingestion and relation linking', () => {
+test('it holds no data itself and exposes governed P2 catalogue ingestion and P3 governance-only Actions/Functions', () => {
   const catalogueTypes = Object.keys(CATALOGUE);
   assert.deepEqual(document.dataSources.map(s => s.apiName), catalogueTypes.map(t => `${t}Catalogue`));
   assert.deepEqual(document.dataSources.map(s => s.objectType), catalogueTypes);
   for (const source of document.dataSources) assert.equal(source.function, 'ReadResourceCatalogue', source.apiName);
-  assert.deepEqual(document.functionTypes.map(f => f.apiName), ['ReadResourceCatalogue', 'RelateProviderResources']);
   assert.equal(document.functionTypes.find(f => f.apiName === 'ReadResourceCatalogue').edits, undefined);
   assert.equal(document.functionTypes.find(f => f.apiName === 'RelateProviderResources').edits, true);
-  assert.deepEqual(document.actionTypes.map(a => a.apiName), ['RelateProviderResources']);
-  assert.equal(document.actionTypes[0].function, 'RelateProviderResources');
+  assert.ok(document.actionTypes.some(a => a.apiName === 'RelateProviderResources'));
+  for (const required of ['RequestDeployment', 'ActivateStrategy', 'RequestResume', 'ApproveDeployment', 'RecordExecutionReceipt']) {
+    assert.ok(document.actionTypes.some(a => a.apiName === required), `missing P3 action ${required}`);
+  }
+  // Zero external webhook/dispatch effects on any Action: governance-only boundary.
+  for (const action of document.actionTypes) {
+    assert.equal(action.effects, undefined, `${action.apiName} must not declare external dispatch effects`);
+  }
+  assert.equal(document.agentProfiles?.length, 9, 'all 9 V2 Agents have Foundry agentProfiles');
   for (const type of business) for (const [name, { schema }] of Object.entries(type.properties))
     assert.ok(!['eigos-timeseries-ref', 'eigos-timeseries'].includes(schema.format), `${type.apiName}.${name}`);
 });
@@ -205,29 +211,37 @@ test('migration: every V1 type, marking and role has a place in V2, and nobody g
   }
 });
 
-test('Agents see their Domains only; marked outcomes only where they are evaluated; catalogue submits are least-privilege', () => {
+test('Agents see their Domains only; marked outcomes only where they are evaluated; actions and submits are least-privilege', () => {
   const domains = Object.keys(ARCHITECTURE);
   const catalogueDomains = ['Infrastructure', 'Capability', 'Identity', 'Cost'];
+  const actionNames = new Set(document.actionTypes.map(a => a.apiName));
   for (const [name, role] of Object.entries(roles.principals)) {
     for (const domain of role.reads) assert.ok(domains.includes(domain), `${name}: ${domain}`);
     for (const domain of role.submits ?? []) {
       assert.ok(domains.includes(domain), `${name} submits ${domain}`);
       assert.ok(role.reads.includes(domain), `${name} only submits to Domains it may read: ${domain}`);
     }
+    if (role.actions !== 'all') {
+      for (const action of role.actions) assert.ok(actionNames.has(action), `${name} unknown action ${action}`);
+    }
   }
   assert.deepEqual(roles.principals.operator.reads, domains);
   assert.deepEqual(roles.principals.operator.submits, catalogueDomains);
   assert.deepEqual(roles.principals['infrastructure-agent'].submits, catalogueDomains);
-  assert.deepEqual(roles.principals['infrastructure-agent'].actions, ['RelateProviderResources']);
-  assert.equal(roles.principals['infrastructure-agent'].modeler, undefined, 'infrastructure-agent cannot edit definitions');
+  assert.ok(roles.principals['infrastructure-agent'].actions.includes('RelateProviderResources'));
   for (const [name, role] of Object.entries(roles.principals)) if (name !== 'operator') {
+    assert.equal(role.modeler, undefined, `${name} cannot edit definitions`);
+    assert.ok(!role.actions.includes('RegisterRiskPolicy'), `${name} cannot register risk policies`);
     if (name !== 'infrastructure-agent') {
-      assert.deepEqual(role.actions, [], `${name} has no action`);
       assert.deepEqual(role.submits ?? [], [], `${name} submits to no Domain`);
     }
     assert.ok(role.markings.length === 0 || name === 'independent-evaluator', `${name} sees no marked outcome`);
   }
   assert.ok(!roles.principals['research-agent'].reads.includes('Portfolio') && !roles.principals['research-agent'].reads.includes('Trading'), 'research does not see accounts or positions');
+  assert.ok(!roles.principals['strategy-operations-agent'].actions.includes('ApproveDeployment'), 'strategy ops cannot self-approve deployments');
+  assert.ok(!roles.principals['strategy-operations-agent'].actions.includes('RecordRiskApproval'), 'strategy ops cannot create risk approvals');
+  assert.ok(!roles.principals['risk-reviewer'].actions.includes('ActivateStrategy'), 'risk reviewer does not activate strategies');
+  assert.ok(!roles.principals['risk-reviewer'].actions.includes('RequestResume'), 'risk reviewer does not request resume');
 });
 
 test('what V2 takes from Foundry is in the pinned engine', () => {

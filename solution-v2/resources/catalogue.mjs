@@ -65,7 +65,7 @@ export const CAPABILITIES = [
     resultVerification: 'CLI version, account, assigned runtimes and compute-unit balance as the CLI prints them. What does not parse yields no fact',
   },
   {
-    provider: 'colab', operation: 'AllocateCompute', title: 'Allocate a Colab runtime', version: '1.0.0',
+    provider: 'colab', operation: 'AllocateCompute', title: 'Allocate a Colab runtime', version: '1.0.0', executor: 'colab-compute',
     safetyClass: 'sandbox_compute', executionMode: 'sync', requiredPermissions: ['userinfo.email', 'colaboratory'],
     resourceSelector: 'a Colab compute pool: CPU, GPU or TPU, standard or high memory',
     input: object({ session, accelerator: { enum: ['NONE', 'T4', 'L4', 'G4', 'H100', 'A100', 'V5E1', 'V6E1'] }, highMemory: { type: 'boolean' } }),
@@ -74,7 +74,7 @@ export const CAPABILITIES = [
     resultVerification: '`colab sessions` lists the endpoint with the hardware asked for; otherwise the lease fails and nothing is assumed',
   },
   {
-    provider: 'colab', operation: 'PrepareResearchEnvironment', title: 'Prepare a research environment on a Colab runtime', version: '1.0.0',
+    provider: 'colab', operation: 'PrepareResearchEnvironment', title: 'Prepare a research environment on a Colab runtime', version: '1.0.0', executor: 'colab-compute',
     safetyClass: 'sandbox_compute', executionMode: 'async_readback', requiredPermissions: ['userinfo.email', 'colaboratory'],
     resourceSelector: 'an allocated Colab runtime and a ResearchEnvironmentSpec',
     input: object({ session, environmentSpecId: text, lockfileDigest: text }), output: object({ environmentDigest: text, receipt }),
@@ -82,7 +82,7 @@ export const CAPABILITIES = [
     resultVerification: 'The installed dependencies are listed on the runtime and hashed; a digest that differs from the spec fails the environment',
   },
   {
-    provider: 'colab', operation: 'SubmitComputeJob', title: 'Run an approved job on a Colab runtime', version: '1.0.0',
+    provider: 'colab', operation: 'SubmitComputeJob', title: 'Run an approved job on a Colab runtime', version: '1.0.0', executor: 'colab-compute',
     safetyClass: 'sandbox_compute', executionMode: 'async_readback', requiredPermissions: ['userinfo.email', 'colaboratory'],
     resourceSelector: 'a prepared Colab research environment',
     input: object({ session, jobId: text, scriptDigest: text, inputDigest: text }), output: object({ status: { enum: ['accepted', 'running'] }, receipt }),
@@ -90,7 +90,7 @@ export const CAPABILITIES = [
     resultVerification: 'Accepted is not success: the job is read back until it ends, and its artifacts are hashed',
   },
   {
-    provider: 'colab', operation: 'ReadComputeJobStatus', title: 'Read the state of a Colab job', version: '1.0.0',
+    provider: 'colab', operation: 'ReadComputeJobStatus', title: 'Read the state of a Colab job', version: '1.0.0', executor: 'colab-compute',
     safetyClass: 'read_only', executionMode: 'sync', requiredPermissions: ['userinfo.email', 'colaboratory'],
     resourceSelector: 'an assigned Colab runtime',
     input: object({ session }), output: object({ status: text, lastExecutionAt: text }),
@@ -98,7 +98,7 @@ export const CAPABILITIES = [
     resultVerification: 'What `colab status` and `colab log` print for the session; a session the server no longer lists is unknown',
   },
   {
-    provider: 'colab', operation: 'CollectArtifacts', title: 'Collect the artifacts of a Colab job', version: '1.0.0',
+    provider: 'colab', operation: 'CollectArtifacts', title: 'Collect the artifacts of a Colab job', version: '1.0.0', executor: 'colab-compute',
     safetyClass: 'read_only', executionMode: 'sync', requiredPermissions: ['userinfo.email', 'colaboratory'],
     resourceSelector: 'an assigned Colab runtime and the paths a job declared',
     input: object({ session, paths: { type: 'array', items: text } }), output: object({ artifacts: { type: 'array', items: object({ path: text, sha256: text }) } }),
@@ -106,7 +106,7 @@ export const CAPABILITIES = [
     resultVerification: 'Each file is hashed where it lands; a digest the job did not declare is rejected',
   },
   {
-    provider: 'colab', operation: 'CancelComputeJob', title: 'Cancel a Colab job', version: '1.0.0',
+    provider: 'colab', operation: 'CancelComputeJob', title: 'Cancel a Colab job', version: '1.0.0', executor: 'colab-compute',
     safetyClass: 'sandbox_compute', executionMode: 'sync', requiredPermissions: ['userinfo.email', 'colaboratory'],
     resourceSelector: 'an assigned Colab runtime running a job of this lease',
     input: object({ session, jobId: text }), output: object({ receipt }),
@@ -114,7 +114,7 @@ export const CAPABILITIES = [
     resultVerification: 'The kernel restarts and `colab status` shows the runtime idle',
   },
   {
-    provider: 'colab', operation: 'ReleaseCompute', title: 'Release a Colab runtime', version: '1.0.0',
+    provider: 'colab', operation: 'ReleaseCompute', title: 'Release a Colab runtime', version: '1.0.0', executor: 'colab-compute',
     safetyClass: 'sandbox_compute', executionMode: 'sync', requiredPermissions: ['userinfo.email', 'colaboratory'],
     resourceSelector: 'a Colab runtime allocated to this lease, never another',
     input: object({ session }), output: object({ receipt }),

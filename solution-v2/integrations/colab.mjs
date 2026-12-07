@@ -97,7 +97,10 @@ export function colabRows({ at, version, whoami, usage, sessions, help, understo
       hardware: `${s.hardware}, ${s.shape.toLowerCase().replace('_', ' ')}`, runtimeStatus: s.status ?? 'assigned', health: 'unknown', lastObservedAt: at,
     }));
   }
-  rows.push(...contractRows('colab', { version: cli, at, understood, allowed: COLAB.read, credentialBindingRefs: [`${scope}:adc`] }));
+  rows.push(...contractRows('colab', {
+    version: cli, at, understood, allowed: COLAB.read, credentialBindingRefs: [`${scope}:adc`],
+    grantedPermissions: who.scopes, computeValidated: Boolean(accelerators),
+  }));
   return merged(rows);
 }
 

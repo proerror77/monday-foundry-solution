@@ -32,8 +32,8 @@ export const lifecycle = (description, states) => ({ description, schema: oneOf(
  * A business entity. `id` and `title` name its identity and its display property, as the architecture does.
  * External resources use `externalKey` as their identity.
  */
-export const entity = (apiName, displayName, description, { id = `${apiName[0].toLowerCase()}${apiName.slice(1)}Id`, title = 'title', idSchema = key, ...properties }) => ({
-  apiName, displayName, description, primaryKey: id, titleProperty: title, scope: 'organization', interfaces: {},
+export const entity = (apiName, displayName, description, { id = `${apiName[0].toLowerCase()}${apiName.slice(1)}Id`, title = 'title', idSchema = key, objectScope = 'organization', ...properties }) => ({
+  apiName, displayName, description, primaryKey: id, titleProperty: title, ...(objectScope ? { scope: objectScope } : {}), interfaces: {},
   properties: { [id]: field('Identity', idSchema, true), [title]: field('Name', text, true), ...properties },
 });
 

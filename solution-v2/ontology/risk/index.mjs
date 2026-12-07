@@ -37,7 +37,7 @@ export const risk = domain('Risk', '风险', 'Whether portfolios and strategies 
     observedAt: field('Observed at', instant, true), source: field('Source', text, true),
   }),
   entity('RiskIncident', 'Risk Incident', 'A risk event: severity, the evidence that raised it, how it was handled, receipts and review', {
-    id: 'incidentId',
+    id: 'incidentId', objectScope: null,
     severity: field('Severity', oneOf('low', 'medium', 'high', 'critical'), true), evidence: field('Evidence that raised it', text, true),
     observationRefs: refs('RiskObservation', 'incidents', 'Observations'), deploymentRef: ref('StrategyDeployment', 'riskIncidents', 'Deployment'),
     receiptRefs: refs('ExecutionReceipt', 'riskIncidents', 'Receipts of what was done'), review: field('Review'),

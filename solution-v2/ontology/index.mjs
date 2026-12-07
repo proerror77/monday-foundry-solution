@@ -6,6 +6,7 @@ import { CATALOGUE } from '../resources/catalogue.mjs';
 import { capabilities } from './capabilities/index.mjs';
 import { cost } from './cost/index.mjs';
 import { data } from './data/index.mjs';
+import { AGENT_PROFILES, GOVERNANCE_ACTIONS, GOVERNANCE_FUNCTIONS } from './governance.mjs';
 import { identity } from './identity/index.mjs';
 import { infrastructure } from './infrastructure/index.mjs';
 import { portfolio } from './portfolio/index.mjs';
@@ -54,15 +55,20 @@ const relate = 'Make every relation of what was discovered at one provider what 
 const functionTypes = [
   { apiName: 'ReadResourceCatalogue', description: 'Where the resource catalogue comes from: Data Connections read its store; nothing pulls it', parameters: empty, returns: { type: 'object' } },
   { apiName: 'RelateProviderResources', description: relate, parameters: { ...empty, required: ['provider'], properties: { provider: reference } }, returns: reference, edits: true },
+  ...GOVERNANCE_FUNCTIONS,
 ];
-const actionTypes = [{
-  apiName: 'RelateProviderResources', description: relate, parameters: { ...empty, required: ['provider'], properties: { provider: reference } },
-  objectParameters: { provider: 'CloudProvider' }, submissionCriteria: [], function: 'RelateProviderResources',
-}];
+const actionTypes = [
+  {
+    apiName: 'RelateProviderResources', description: relate, parameters: { ...empty, required: ['provider'], properties: { provider: reference } },
+    objectParameters: { provider: 'CloudProvider' }, submissionCriteria: [], function: 'RelateProviderResources',
+  },
+  ...GOVERNANCE_ACTIONS,
+];
 
 export const document = {
   id: 'MondayV2', version: '2.0.0',
   typeGroups: DOMAINS.map(d => ({ apiName: d.apiName, displayName: d.displayName, description: d.description, objectTypes: d.types.map(t => t.apiName) })),
+  agentProfiles: AGENT_PROFILES,
   objectTypes, linkTypes, interfaceTypes: [], functionTypes, actionTypes, dataSources,
 };
 
@@ -75,7 +81,7 @@ for (const { type, terminal, transitions, subprocesses } of MACHINERY) {
     groups: [owner.apiName],
     machinery: {
       states: states.map(name => ({ name, ...(terminal.includes(name) ? { terminal: true } : {}) })),
-      transitions: transitions.map(([from, to]) => ({ from, to })),
+      transitions: transitions.map(([from, to, meta]) => ({ from, to, ...(meta ?? {}) })),
       ...(subprocesses.length ? { subprocesses } : {}),
     },
   });

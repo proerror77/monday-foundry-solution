@@ -138,7 +138,7 @@ export const infrastructure = domain('Infrastructure', '基础设施与算力', 
     source: field('Source', text, true), failureReason: field('Failure reason'), freshnessTTL: field('Seconds it stays fresh', count),
   }),
   entity('InfrastructureIncident', 'Infrastructure Incident', 'A failure of a resource, what it affects, and its repair', {
-    id: 'incidentId',
+    id: 'incidentId', objectScope: null,
     resourceRef: ref('InfrastructureResource', 'incidents', 'Resource'),
     severity: field('Severity', oneOf('low', 'medium', 'high', 'critical'), true), evidence: field('Evidence'),
     affectedDeploymentRefs: refs('ServiceDeployment', 'incidents', 'Deployments it affects'), responseOwner: field('Who responds'),

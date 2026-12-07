@@ -40,13 +40,13 @@ export const trading = domain('Trading', '交易', 'Runtimes, trading results, e
     observedAt: field('Observed at', instant, true), source: field('Source', text, true),
   }),
   entity('ReconciliationCase', 'Reconciliation Case', 'A reconciliation exception: account, runtime, evidence and how it is handled', {
-    id: 'caseId',
+    id: 'caseId', objectScope: null,
     accountRef: ref('TradingAccount', 'reconciliationCases', 'Account'), runtimeRef: ref('TradingRuntime', 'reconciliationCases', 'Runtime'),
     evidence: field('Evidence', text, true),
     state: lifecycle('Where the case stands', ['Opened', 'Investigating', 'Resolved', 'Confirmed']),
   }),
   entity('OperationalReview', 'Operational Review', 'An operations review of a strategy\'s performance and execution exceptions: assessment, recommendations, outcome', {
-    id: 'reviewId',
+    id: 'reviewId', objectScope: null,
     deploymentRef: ref('StrategyDeployment', 'reviews', 'Deployment'), observationRefs: refs('PerformanceObservation', 'reviews', 'Observations it reviews'),
     assessment: field('Assessment', text, true), recommendations: field('Recommendations'), outcome: field('Outcome'),
   }),

@@ -15,7 +15,7 @@ export const security = domain('Security', '安全', 'Access, service security, 
     detail: field('Detail'), observedAt: field('Observed at', instant, true), source: field('Source', text, true),
   }),
   entity('SecurityIncident', 'Security Incident', 'A security event: severity, what it touches, evidence, isolation and recovery, and receipts', {
-    id: 'incidentId',
+    id: 'incidentId', objectScope: null,
     severity: field('Severity', oneOf('low', 'medium', 'high', 'critical'), true), scope: field('What it touches', text, true), evidence: field('Evidence', text, true),
     observationRefs: refs('SecurityObservation', 'incidents', 'Observations'), receiptRefs: refs('ExecutionReceipt', 'securityIncidents', 'Receipts of what was done'),
     state: lifecycle('Where the response stands', ['Detected', 'Contained', 'Investigating', 'MitigationRequested', 'Mitigated', 'Verified', 'Closed']),
