@@ -1,0 +1,101 @@
+# Monday Architecture: Two-Repo Control/Execution Split & §7.3 Latency-Based Risk Boundary
+
+Monday separates **latency-insensitive research & governance** from **latency-sensitive execution & hard risk** across two independent repositories joined exclusively by three cold, cryptographically verified contracts.
+
+- **`proerror77/monday-foundry-solution`** (this repository): `MondayV2` Ontology `SolutionPackage` installed on unified MDN Foundry (`http://127.0.0.1:4780`, `--org monday --ontology MondayV2`), cold seam contracts (`contracts/`), and the lightweight RSI research pipeline (`research-pipeline/`).
+- **`proerror77/monday`** (separate repository): pure Rust `rust_hft` execution engine, frozen model inference, in-process millisecond hard risk, and cold seam CLIs (`tools/foundry-seam`).
+
+**Core §7.3 invariant**: Foundry is **never** in the trading hot path. No Ontology action may place or cancel an order, mutate live risk limits, sign transactions or deployment bundles, read raw holdout rows, or directly pause/resume live trading.
+
+---
+
+## 1. System Topology & Airgap Diagram
+
+```text
++======================================================================================+
+|  LATENCY-INSENSITIVE CONTROL PLANE  (proerror77/monday-foundry-solution)             |
+|  Unified MDN Foundry (127.0.0.1:4780) · org: monday · ontology: MondayV2             |
+|                                                                                      |
+|  * Research Governance: Study -> ResearchPlanVersion -> ComputeLease                 |
+|  * Institutional Memory: LearningDirective (PlanAddressesActiveDirectives)           |
+|  * Holdout Isolation: ValidationSplit / DataExposureRecord                           |
+|                       + FOLD_VALIDATION / SEALED_HOLDOUT markings                    |
+|  * Promotion & Four-Eyes: StrategyValidation -> PromotionDecision -> RiskApproval    |
+|  * Governance Mirrors: RiskPolicy (mirror only), PortfolioSnapshot cold backflow     |
+|  * Research Pipeline: research-pipeline/ (pre-run gate, Colab sandbox, Paper soak)   |
++======================================================================================+
+           ^                                |                               ^
+           | Contract 1 (cold read-only)    | Contract 2 (offline signed)   | Contract 3 (cold pull receipt)
+           | monday-foundry-seam/v1         | monday.runtime_bundle.v1      | monday-execution-receipt/v1
+           |                                | + SignedDeploymentEnvelope    |
+           | monday-export-manifests        | monday-bundle-sign (Ed25519)  | monday-executor (pull mode)
+           | -> sync:domains --require-index| -> offline verify on startup  | -> RecordExecutionReceipt
+           | -> Postgres inventory (RO)     |                               |    (ExecutionReceiptIsVerified)
+           |                                v                               |
++======================================================================================+
+|  LATENCY-SENSITIVE EXECUTION & HARD-RISK HOT PATH  (proerror77/monday :: rust_hft)   |
+|  Zero Foundry runtime dependency · Zero network calls to 4780 on order path          |
+|                                                                                      |
+|  * Millisecond Market Data & Feature Extraction                                      |
+|  * Frozen Model Inference: shared/model-runtime, hft-strategy-gbdt-wick              |
+|    (verified offline against contracts/strategy_b_v2_rust_parity_spec.json)          |
+|  * In-Process Hard Risk: risk-control/risk, oms-core, portfolio-core                 |
+|    - cb_moderate cross-market 60m waterfall circuit breaker                          |
+|    - -800 bps IOC catastrophic stop-loss                                             |
+|    - max_concurrent = 4, daily -5% kill switch, max-DD -15% emergency halt           |
+|    - bounded slippage & post-only / IOC guards                                       |
+|  * DuckDB Execution Ledger & Cold Seam CLIs (tools/foundry-seam)                     |
++======================================================================================+
+```
+
+---
+
+## 2. Responsibility & Authority Matrix
+
+| Dimension | Latency-Insensitive Control Plane (`monday-foundry-solution` / `MondayV2`) | Latency-Sensitive Hot Path (`proerror77/monday` / `rust_hft`) |
+| --- | --- | --- |
+| **Time Horizon** | Minutes to weeks (studies, approvals, cold telemetry, audits) | Sub-millisecond to seconds (market data, inference, order routing, risk checks) |
+| **Runtime Target** | Unified MDN Foundry (`4780`), isolated RLS namespace (`org:monday`, `MondayV2`), Postgres `inventory` (`postgres_readonly`) | Standalone Rust `hft-live` process; zero runtime dependency on Foundry |
+| **Research & Memory** | `Study -> ResearchPlanVersion -> ComputeLease`, `LearningDirective` (`PlanAddressesActiveDirectives`), `ZeroFitEvidenceExists`, `research-pipeline/` | Consumes only frozen, signed model & parameter artifacts; never runs research or reads holdout rows |
+| **Holdout Enforcement** | Records `ValidationSplit` claims & `DataExposureRecord` declarations; enforces `FOLD_VALIDATION` and `SEALED_HOLDOUT` marking isolation | Never accesses holdout datasets or evaluation labels |
+| **Risk Authority** | **Governance mirror only**: `RiskPolicy`, `RiskAssessment`, four-eyes `RiskApproval`, `PromotionDecision`, and read-only `RiskLimit` mirrors (`*Source`) | **Authoritative in-process hard risk** (`risk-control/risk`, `oms-core`, `portfolio-core`): `cb_moderate`, `-800 bps` IOC SL, `max_concurrent=4`, daily `-5%` / max-DD `-15%` halts, slippage bounds |
+| **Deployment Lifecycle** | Records desired-state intent (`Authorized -> Activating`, `SuspensionRequested`, `RetirementRequested`); never executes or signs | `monday-bundle-sign` signs `SignedDeploymentEnvelope` offline (Ed25519); pull-mode `monday-executor` applies lifecycle transitions and reports verified `ExecutionReceipt`s |
+| **Telemetry & Ledger** | Cold read-only ingestion (`sync:domains`) and async Paper `PortfolioSnapshot` / `Evidence` backflow (`paper_backflow_to_foundry.mjs`) | Authoritative order/fill/position/balance state and DuckDB execution ledger |
+| **Secret Isolation** | Zero exchange API keys, zero Ed25519 private signing keys, zero live trading credentials | Signing keys and exchange credentials remain strictly within host/runtime boundaries |
+
+---
+
+## 3. The Three Cold Airgap Contracts (`contracts/`)
+
+All cross-repository interfaces are versioned in [contracts/README.md](contracts/README.md):
+
+1. **`monday-foundry-seam/v1`** ([contracts/monday-foundry-seam.v1.schema.json](contracts/monday-foundry-seam.v1.schema.json))
+   - **Producer**: `tools/foundry-seam` (`monday-export-manifests`) in `proerror77/monday` and `research-pipeline/consolidate_seam.py` in this repo.
+   - **Consumer**: `npm run sync:domains -- --require-index` → Postgres `inventory` (`sources.*`) → 37 `postgres_readonly` Data Connections & Pipelines across 7 Business Domains.
+   - **Guardrails**: Fail-closed SHA-256 verification of `manifest-index.json`, symlink/path confinement, redaction of secrets/IPs, single-writer namespace separation (no `gov:`, `claim:`, `v1:`, `auto-*` keys from pipelines), and `complete: false` protection so partial reads never corrupt standing records.
+2. **`monday.runtime_bundle.v1` + `SignedDeploymentEnvelope`** ([contracts/monday-runtime-bundle.v1.schema.json](contracts/monday-runtime-bundle.v1.schema.json))
+   - **Producer**: Cold research/promotion pipeline + offline `monday-bundle-sign` (Ed25519) in `tools/foundry-seam`.
+   - **Consumer**: `hft-live` (`shared/model-runtime`, `hft-strategy-gbdt-wick`), verified strictly offline before loading a frozen model/policy.
+   - **Parity Anchor**: [contracts/strategy_b_v2_rust_parity_spec.json](contracts/strategy_b_v2_rust_parity_spec.json) freezes the exact feature contract, 10 Layer-2 golden inference vectors, hard-risk thresholds, and SHA-256 reference to the Layer-1 fixture archive.
+3. **`monday-execution-receipt/v1`** ([contracts/monday-execution-receipt.v1.schema.json](contracts/monday-execution-receipt.v1.schema.json))
+   - **Producer**: External pull-mode `monday-executor` in `tools/foundry-seam`.
+   - **Consumer**: `RecordExecutionReceipt` + `ExecutionReceiptIsVerified` in `MondayV2` (`solution-v2/implementation.mjs`), advancing `StrategyDeployment` (`Activating -> Active`, `Active -> Suspended`, `Retired`) only upon verified SHA-256 external receipts.
+
+---
+
+## 4. Latency-Based Risk Boundary (§7.3)
+
+Risk controls are intentionally split by latency and authority:
+
+- **Hot-path hard risk (millisecond, authoritative in Rust)**: Enforced in-process inside `risk-control/risk`, `oms-core`, and `portfolio-core` with zero network hops to Foundry. Even if unified MDN Foundry (`4780`) is completely offline, `hft-live` enforces `cb_moderate`, `-800 bps` IOC SL, `max_concurrent=4`, daily `-5%` kill switch, max-DD `-15%` emergency halt, and slippage bounds deterministically.
+- **Cold governance risk (minutes–days, authoritative in `MondayV2`)**: Governs whether a `StrategyVersion` is allowed to progress (`Study -> ResearchPlanVersion -> StrategyValidation -> PromotionDecision -> AllocationProposal -> RiskAssessment -> RiskApproval -> StrategyDeployment`). Resuming a `Suspended` deployment (`RequestResume`) structurally returns to `AwaitingPortfolioRisk` and requires a fresh `RiskAssessment` and independent four-eyes `RiskApproval`.
+
+---
+
+## 5. Related Documentation
+
+- [contracts/README.md](contracts/README.md) — Single source of truth for the three cold seam schemas and `strategy_b_v2_rust_parity_spec.json`
+- [research-pipeline/README.md](research-pipeline/README.md) — RSI research assembly line, Ontology V2 pre-run gate, Colab execution, unified sync, and cold Paper backflow
+- [docs/v2/p3.md](docs/v2/p3.md) — §7.3 pure-governance Actions, Machinery, Automate, and Agent Profiles
+- [docs/v2/p6.md](docs/v2/p6.md) — Holdout guards, single-writer contract, and `monday-foundry-seam/v1` verification
+- [docs/v2/p7-unified-convergence.md](docs/v2/p7-unified-convergence.md) — Unified MDN Foundry `SolutionPackage` convergence and RSI `LearningDirective` gates

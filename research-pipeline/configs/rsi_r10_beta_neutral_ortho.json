@@ -1,0 +1,68 @@
+{
+  "study_id": "rsi-r10-beta-neutral-ortho-20261208",
+  "title": "RSI-R10 Beta-Neutralized & Risk-Capped Cross-Sectional Ridge (72h) Orthogonal Alpha Audit on 36 Established Perps",
+  "worker": "pipeline_worker_r10.py",
+  "emitter": "lib/seam_emitter_r10.py",
+  "dataset": {
+    "bucket": "monday-oi-research-2026",
+    "object": "rsi-r5-dirA-180d/bybit_1h_oi_funding_183d_36sym.npz",
+    "meta_object": "rsi-r5-dirA-180d/dataset_meta_dirA_180d.json",
+    "generation": "1796634648234116",
+    "sha256": "955cf242620bc18fe600392940ec04f72b0c7d9cd1fb46d7d59138a967d76e03",
+    "t0_utc": "2026-06-01T00:00:00Z",
+    "t1_utc": "2026-12-01T00:00:00Z",
+    "fresh_forward_holdout_from": "2026-12-08T00:00:00Z",
+    "local_cache_npz": "data_dirA/bybit_1h_oi_funding_183d_36sym.npz",
+    "local_cache_meta": "data_dirA/dataset_meta_dirA_180d.json"
+  },
+  "universe": {
+    "cohort": "Established_All",
+    "excluded_cohorts": [
+      "WideSpread_NewAlts"
+    ],
+    "directive_refs": [
+      "LD-RSI-R1-01",
+      "LD-RSI-R2-01",
+      "LD-RSI-R3-01",
+      "LD-RSI-R4-01",
+      "LD-RSI-R5-01",
+      "LD-RSI-R6-01",
+      "LD-RSI-R7-01",
+      "LD-RSI-R8-01"
+    ]
+  },
+  "splits": {
+    "warmup_hours": 360,
+    "train": [
+      "2026-06-16T00:00:00Z",
+      "2026-09-01T00:00:00Z"
+    ],
+    "val": [
+      "2026-09-03T00:00:00Z",
+      "2026-10-16T00:00:00Z"
+    ],
+    "test": [
+      "2026-10-18T00:00:00Z",
+      "2026-12-01T00:00:00Z"
+    ],
+    "purge_hours": 48
+  },
+  "r10": {
+    "horizon_h": 72,
+    "ridge_alpha": 200.0,
+    "beta_window_h": 336,
+    "vol_window_h": 168,
+    "costs_one_way_bps": {
+      "vip0_taker": 6.5,
+      "vip0_mixed": 4.25,
+      "vip0_maker": 2.0
+    },
+    "seed": 42
+  },
+  "colab": {
+    "session_prefix": "rsi-r10-bneut",
+    "gpu": "none",
+    "high_mem": true,
+    "timeout_minutes": 15
+  }
+}

@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/proerror77/monday-foundry-solution/contracts/monday-execution-receipt.v1.schema.json",
+  "title": "Monday Execution Receipt Contract (monday-execution-receipt/v1)",
+  "description": "Cold lifecycle execution receipt emitted by external monday-executor (pull-mode) and posted into MondayV2 via RecordExecutionReceipt. Matches ExecutionReceipt and ExecutionReceiptIsVerified in solution-v2/ontology/capabilities/index.mjs and solution-v2/implementation.mjs.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "idempotencyKey",
+    "deploymentId",
+    "revision",
+    "operationId",
+    "status",
+    "observedAt",
+    "payloadDigest",
+    "verifiedSource"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": "monday-execution-receipt/v1",
+      "description": "Contract schema identifier for monday-executor lifecycle receipts."
+    },
+    "idempotencyKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Deterministic idempotency key binding one external lifecycle operation attempt (mapped to ExecutionReceipt.receiptId / externalId when posted)."
+    },
+    "deploymentId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "MondayV2 StrategyDeployment primary key (deploymentId) to which this receipt applies."
+    },
+    "revision": {
+      "oneOf": [
+        { "type": "integer", "minimum": 1 },
+        { "type": "string", "minLength": 1, "maxLength": 128 }
+      ],
+      "description": "Monotonic deployment revision or desired-state generation observed by monday-executor."
+    },
+    "operationId": {
+      "type": "string",
+      "pattern": "^(?:monday:)?(?:ActivateStrategy|SuspendStrategy|PauseStrategy|RetireStrategy|CancelStrategy|StopStrategy)$",
+      "not": {
+        "pattern": "^(?:governance|colab|gcp):"
+      },
+      "description": "Authoritative lifecycle operation performed externally. Prefixes governance:, colab:, and gcp: are rejected by ExecutionReceiptIsVerified for trading deployments."
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "activated",
+        "active",
+        "failed",
+        "activation_failed",
+        "rejected",
+        "suspended",
+        "paused",
+        "retired",
+        "stopped",
+        "canceled",
+        "succeeded"
+      ],
+      "description": "Authoritative observed outcome matching RecordDeploymentActivated / RecordDeploymentActivationFailed / RecordDeploymentSuspended / RecordDeploymentRetired guards."
+    },
+    "observedAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "UTC ISO-8601 timestamp when monday-executor verified the observed runtime state."
+    },
+    "payloadDigest": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$",
+      "description": "Lowercase 64-hex SHA-256 digest of the canonical signed execution payload."
+    },
+    "verifiedSource": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "not": {
+        "pattern": "^(?:foundry:governance|colab:|gcp:)"
+      },
+      "description": "Verified executor provenance string (e.g. monday-executor/2.0). Never foundry:governance, colab:, or gcp:."
+    },
+    "receiptId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "not": {
+        "pattern": "^(?:gov-rcpt:|governance:)"
+      },
+      "description": "Optional explicit MondayV2 ExecutionReceipt primary key."
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Optional human-readable receipt title for RecordExecutionReceipt."
+    },
+    "externalId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Optional external executor deployment or operation handle."
+    },
+    "externalDeploymentId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Optional runtime deployment handle required when advancing Activating -> Active via RecordDeploymentActivated."
+    },
+    "providerRef": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "not": {
+        "pattern": "^(?:colab|gcp|governance)$"
+      },
+      "description": "Optional runtime provider reference."
+    },
+    "sequence": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Optional monotonic sequence number among receipts for the same operation."
+    },
+    "artifactRefs": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "description": "Optional SoftwareArtifact IDs linked to this execution receipt."
+    }
+  }
+}
