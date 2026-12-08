@@ -14,25 +14,29 @@ All three contracts preserve the **§7.3 airgap**: Foundry never enters the hot 
 | # | Contract | Schema File | Direction | Tooling & Verification |
 | --- | --- | --- | --- | --- |
 | 1 | `monday-foundry-seam/v1` | [monday-foundry-seam.v1.schema.json](monday-foundry-seam.v1.schema.json) | `proerror77/monday` & `research-pipeline/` → `MondayV2` (`4780`) | `monday-export-manifests` / `consolidate_seam.py` → `npm run sync:domains -- --require-index` → Postgres `inventory` (`sources.*`) → `postgres_readonly` Data Connections & Pipelines |
-| 2 | `monday.runtime_bundle.v1` + `SignedDeploymentEnvelope` | [monday-runtime-bundle.v1.schema.json](monday-runtime-bundle.v1.schema.json) | Approved `StrategyVersion` + frozen model/policy → `hft-live` | Operator signs frozen bundle offline via `monday-bundle-sign` (Ed25519 `SignedDeploymentEnvelope`); `hft-live` verifies signature, `bundle_hash`, and `artifact.sha256` before loading — zero Foundry calls at runtime |
-| 3 | `monday-execution-receipt/v1` | [monday-execution-receipt.v1.schema.json](monday-execution-receipt.v1.schema.json) | `monday-executor` → `MondayV2` (`4780`) | Pull-mode `monday-executor` executes lifecycle intent (`ActivateStrategy`, `SuspendStrategy`, `RetireStrategy`) externally and posts a SHA-256-verified receipt via `RecordExecutionReceipt` (`ExecutionReceiptIsVerified` guard) |
+| 2 | `monday.runtime_bundle.v1` + `SignedDeploymentEnvelope` | [monday-runtime-bundle.v1.schema.json](monday-runtime-bundle.v1.schema.json) | Approved `StrategyVersion` + frozen model/policy → `hft-live` | Operator seals `RuntimeBundle` and signs offline via `monday-bundle-sign` (Ed25519 `SignedDeploymentEnvelope` binding `bundle_id`/`bundle_hash`, plus optional detached `RuntimeBundleAttestation`); `hft-live` verifies signature, `payload_hash`, and `bundle_hash` before loading — zero Foundry calls at runtime |
+| 3 | `monday-execution-receipt/v1` | [monday-execution-receipt.v1.schema.json](monday-execution-receipt.v1.schema.json) | `monday-executor` → `MondayV2` (`4780`) | Pull-mode `monday-executor` executes lifecycle intent (`monday-executor:ActivateStrategy`, `SuspendStrategy`, `RetireStrategy`) externally, persists an atomic `PersistedExecutionReceipt` on disk, and posts `RecordExecutionReceiptInput` via `RecordExecutionReceipt` (`ExecutionReceiptIsVerified` guard) |
 
 ### Contract 1 — `monday-foundry-seam/v1`
 
-- Matches `verifyManifestIndex`, `buildManifestIndex`, and `collectDomain` in [solution-v2/integrations/domain-collectors.mjs](../solution-v2/integrations/domain-collectors.mjs) and the 37 authoritative read-only types across 7 Business Domains in [solution-v2/resources/domains.mjs](../solution-v2/resources/domains.mjs).
+- Matches `verifyManifestIndex`, `buildManifestIndex`, and `collectDomain` in [solution-v2/integrations/domain-collectors.mjs](../solution-v2/integrations/domain-collectors.mjs), the 37 authoritative read-only types across 7 Business Domains in [solution-v2/resources/domains.mjs](../solution-v2/resources/domains.mjs), and `ManifestIndex` / `DomainManifest` in `proerror77/monday` (`rust_hft/tools/foundry-seam/src/seam_schema.rs`).
+- Accepts optional `mondayCommit` (emitted by `monday-export-manifests --monday-commit`) and `includedRuns` (emitted by `consolidate_seam.py`) in `manifest-index.json`.
 - Enforces fail-closed SHA-256 verification of every listed domain manifest (`manifest-index.json`), symlink/path confinement, exact `recordCount` and `complete` matching, secret redaction, and single-writer namespace partitioning (pipeline keys must never use `gov:`, `claim:`, `v1:`, `auto-review:`, `auto-risk:`, or `auto-infra:` prefixes).
 
 ### Contract 2 — `monday.runtime_bundle.v1` + `SignedDeploymentEnvelope`
 
-- Strictly `snake_case` with `additionalProperties: false`.
-- Binds immutable research provenance (`source_bundle_hash`, `bundle_id`, `candidate_id`, `candidate_content_hash`, `dataset_manifest_id`, `evaluator_version`, `evaluation_protocol_hash`, `evaluator_config_hash`, `evaluation_metrics_hash`, `sealed_evaluation_hash`, `artifact`, `bundle_hash`, `created_at`).
-- Wrapped by `monday-bundle-sign` in an Ed25519 `SignedDeploymentEnvelope` (`#/$defs/signed_deployment_envelope`) verified by `hft-live` offline. Private signing keys never enter Foundry containers or this repository.
+- Strictly `snake_case` with `additionalProperties: false`, matching `hft-governance-contracts` (`runtime_bundle.rs`, `lib.rs`) and `hft-foundry-seam` (`bundle_sign.rs`).
+- Requires all 14 top-level `RuntimeBundle` fields (`schema_version`, `source_bundle_hash`, `bundle_id`, `candidate_id`, `candidate_content_hash`, `dataset_manifest_id`, `evaluator_version`, `evaluation_protocol_hash`, `evaluator_config_hash`, `evaluation_metrics_hash`, `sealed_evaluation_hash`, `artifact`, `bundle_hash`, `created_at`).
+- Models `artifact` as the externally-tagged Rust `RuntimeArtifact` `oneOf` covering all 6 variants (`ProbabilityReversal`, `Formula`, `Onnx`, `CexFourStage`, `FrozenModel`, and `GbdtWick` with all 32 `RuntimeGbdtWickStrategy` fields and `LightGbmEnsembleV1`).
+- Models `#/$defs/signed_deployment_envelope` (`{ envelope, key_id, signature_hex }` referencing `bundle_id` and `bundle_hash` rather than embedding the bundle inline) and detached `#/$defs/runtime_bundle_attestation` (`{ schema_version, bundle_id, bundle_hash, key_id, signature_hex }`). Private signing keys never enter Foundry containers or this repository.
 
 ### Contract 3 — `monday-execution-receipt/v1`
 
-- Matches `ExecutionReceipt` ([solution-v2/ontology/capabilities/index.mjs](../solution-v2/ontology/capabilities/index.mjs)) and `ExecutionReceiptIsVerified` ([solution-v2/implementation.mjs](../solution-v2/implementation.mjs)).
-- Required fields: `idempotencyKey`, `deploymentId`, `revision`, `operationId`, `status`, `observedAt`, `payloadDigest`, `verifiedSource`.
-- Rejects governance-reserved or sandbox prefixes (`governance:`, `foundry:governance`, `colab:`, `gcp:`) on trading deployment lifecycle transitions (`Activating -> Active`, `Active -> Suspended`, `Retired`).
+- Matches `RecordExecutionReceiptInput` and `PersistedExecutionReceipt` in `proerror77/monday` (`rust_hft/tools/foundry-seam/src/executor/types.rs`), `RecordExecutionReceipt` ([solution-v2/ontology/governance.mjs](../solution-v2/ontology/governance.mjs)), `ExecutionReceipt` ([solution-v2/ontology/capabilities/index.mjs](../solution-v2/ontology/capabilities/index.mjs)), and `ExecutionReceiptIsVerified` ([solution-v2/implementation.mjs](../solution-v2/implementation.mjs)).
+- Split via top-level `oneOf` into:
+  - `#/$defs/recordExecutionReceiptInput` — wire payload posted to `RecordExecutionReceipt` (`receiptId`, `title`, `operationId`, `externalId`, `providerRef`, `status`, `sequence`, `observedAt`, `payloadDigest`, `verifiedSource`, plus optional `artifactRefs`).
+  - `#/$defs/persistedExecutionReceipt` — atomic on-disk `monday-execution-receipt/v1` record (`schemaVersion`, `deploymentId`, `revision`, `idempotencyKey`, `isFixture`, `evidence`, `receiptInput`, `confirmationAction`, `submitted`, plus optional `submittedAt` and `lastError`).
+- Accepts `monday-executor:` and `monday:` prefixes (as well as bare lifecycle operation names) on `operationId`, and rejects governance-reserved or sandbox prefixes (`governance:`, `foundry:governance`, `colab:`, `gcp:`, `rcpt:gov:`, `rcpt:resume:`, `rcpt:request:`) on trading deployment lifecycle transitions (`Activating -> Active`, `Active -> Suspended`, `Retired`).
 
 ---
 

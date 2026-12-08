@@ -84,6 +84,11 @@
           "format": "date-time",
           "description": "UTC ISO-8601 timestamp when the index was generated."
         },
+        "mondayCommit": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional proerror77/monday git commit SHA emitted by monday-export-manifests --monday-commit."
+        },
         "includedRuns": {
           "type": "array",
           "items": { "type": "string", "minLength": 1 },

@@ -2,52 +2,26 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/proerror77/monday-foundry-solution/contracts/monday-execution-receipt.v1.schema.json",
   "title": "Monday Execution Receipt Contract (monday-execution-receipt/v1)",
-  "description": "Cold lifecycle execution receipt emitted by external monday-executor (pull-mode) and posted into MondayV2 via RecordExecutionReceipt. Matches ExecutionReceipt and ExecutionReceiptIsVerified in solution-v2/ontology/capabilities/index.mjs and solution-v2/implementation.mjs.",
-  "type": "object",
-  "additionalProperties": false,
-  "required": [
-    "idempotencyKey",
-    "deploymentId",
-    "revision",
-    "operationId",
-    "status",
-    "observedAt",
-    "payloadDigest",
-    "verifiedSource"
+  "description": "Cold lifecycle execution receipt contract covering both the wire RecordExecutionReceiptInput posted into MondayV2 via RecordExecutionReceipt and the durable on-disk PersistedExecutionReceipt written atomically by monday-executor. Matches rust_hft/tools/foundry-seam/src/executor/types.rs, solution-v2/ontology/governance.mjs, and solution-v2/implementation.mjs.",
+  "oneOf": [
+    { "$ref": "#/$defs/recordExecutionReceiptInput" },
+    { "$ref": "#/$defs/persistedExecutionReceipt" }
   ],
-  "properties": {
-    "schemaVersion": {
-      "const": "monday-execution-receipt/v1",
-      "description": "Contract schema identifier for monday-executor lifecycle receipts."
-    },
-    "idempotencyKey": {
+  "$defs": {
+    "sha256": {
       "type": "string",
-      "minLength": 1,
-      "maxLength": 256,
-      "description": "Deterministic idempotency key binding one external lifecycle operation attempt (mapped to ExecutionReceipt.receiptId / externalId when posted)."
-    },
-    "deploymentId": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 256,
-      "description": "MondayV2 StrategyDeployment primary key (deploymentId) to which this receipt applies."
-    },
-    "revision": {
-      "oneOf": [
-        { "type": "integer", "minimum": 1 },
-        { "type": "string", "minLength": 1, "maxLength": 128 }
-      ],
-      "description": "Monotonic deployment revision or desired-state generation observed by monday-executor."
+      "pattern": "^[a-f0-9]{64}$",
+      "description": "Lowercase 64-hex SHA-256 digest."
     },
     "operationId": {
       "type": "string",
-      "pattern": "^(?:monday:)?(?:ActivateStrategy|SuspendStrategy|PauseStrategy|RetireStrategy|CancelStrategy|StopStrategy)$",
+      "pattern": "^(?:monday(?:-executor)?:)?(?:ActivateStrategy|SuspendStrategy|PauseStrategy|RetireStrategy|CancelStrategy|StopStrategy|ReconcileDeployment|ReconcileStrategyDeployment)$",
       "not": {
         "pattern": "^(?:governance|colab|gcp):"
       },
-      "description": "Authoritative lifecycle operation performed externally. Prefixes governance:, colab:, and gcp: are rejected by ExecutionReceiptIsVerified for trading deployments."
+      "description": "Authoritative lifecycle operation performed externally (e.g. monday-executor:ActivateStrategy). Prefixes governance:, colab:, and gcp: are rejected by ExecutionReceiptIsVerified for trading deployments."
     },
-    "status": {
+    "receiptStatus": {
       "type": "string",
       "enum": [
         "activated",
@@ -64,70 +38,242 @@
       ],
       "description": "Authoritative observed outcome matching RecordDeploymentActivated / RecordDeploymentActivationFailed / RecordDeploymentSuspended / RecordDeploymentRetired guards."
     },
-    "observedAt": {
-      "type": "string",
-      "format": "date-time",
-      "description": "UTC ISO-8601 timestamp when monday-executor verified the observed runtime state."
+    "recordExecutionReceiptInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Wire payload posted to MondayV2 RecordExecutionReceipt action. Matches RecordExecutionReceiptInput in hft-foundry-seam/src/executor/types.rs and RecordExecutionReceipt in solution-v2/ontology/governance.mjs.",
+      "required": [
+        "receiptId",
+        "title",
+        "operationId",
+        "externalId",
+        "status",
+        "observedAt",
+        "payloadDigest",
+        "verifiedSource"
+      ],
+      "properties": {
+        "receiptId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "not": {
+            "pattern": "^(?:gov-rcpt:|rcpt:(?:gov|resume|request):|governance:)"
+          },
+          "description": "MondayV2 ExecutionReceipt primary key (e.g. rcpt:exec:<dep>:<rev>:<slug>)."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Human-readable receipt title for RecordExecutionReceipt."
+        },
+        "operationId": {
+          "$ref": "#/$defs/operationId"
+        },
+        "externalId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "External executor deployment or operation handle."
+        },
+        "providerRef": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "not": {
+            "pattern": "^(?:colab|gcp|governance)$"
+          },
+          "description": "Runtime provider reference (e.g. monday-runtime)."
+        },
+        "status": {
+          "$ref": "#/$defs/receiptStatus"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Monotonic sequence number among receipts for the same operation."
+        },
+        "observedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "UTC RFC-3339 timestamp when monday-executor verified the observed runtime state."
+        },
+        "payloadDigest": {
+          "$ref": "#/$defs/sha256",
+          "description": "Lowercase 64-hex SHA-256 digest of the canonical ReceiptEvidence payload."
+        },
+        "verifiedSource": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "not": {
+            "pattern": "^(?:foundry:governance(?:$|:)|colab:|gcp:)"
+          },
+          "description": "Verified executor provenance string (e.g. monday-executor:<id>). Never foundry:governance, colab:, or gcp:."
+        },
+        "artifactRefs": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Optional SoftwareArtifact IDs linked to this execution receipt."
+        }
+      }
     },
-    "payloadDigest": {
-      "type": "string",
-      "pattern": "^[a-f0-9]{64}$",
-      "description": "Lowercase 64-hex SHA-256 digest of the canonical signed execution payload."
+    "receiptEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Redacted execution and readback evidence hashed to produce payloadDigest. Matches ReceiptEvidence in hft-foundry-seam/src/executor/types.rs.",
+      "required": [
+        "deploymentId",
+        "revision",
+        "idempotencyKey",
+        "operationId",
+        "externalId",
+        "codeDigest",
+        "configDigest",
+        "commandProgram",
+        "commandExitCode",
+        "commandStdout",
+        "commandStderr",
+        "readbackProgram",
+        "readbackExitCode",
+        "readbackStdout",
+        "readbackStderr",
+        "observedState",
+        "status",
+        "observedAt"
+      ],
+      "properties": {
+        "deploymentId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "revision": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "idempotencyKey": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "operationId": { "$ref": "#/$defs/operationId" },
+        "externalId": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "codeDigest": { "$ref": "#/$defs/sha256" },
+        "configDigest": { "$ref": "#/$defs/sha256" },
+        "commandProgram": { "type": "string", "minLength": 1 },
+        "commandExitCode": { "type": "integer" },
+        "commandStdout": { "type": "string" },
+        "commandStderr": { "type": "string" },
+        "readbackProgram": { "type": "string", "minLength": 1 },
+        "readbackExitCode": { "type": "integer" },
+        "readbackStdout": { "type": "string" },
+        "readbackStderr": { "type": "string" },
+        "observedState": { "type": "string", "minLength": 1 },
+        "status": { "$ref": "#/$defs/receiptStatus" },
+        "observedAt": { "type": "string", "format": "date-time" }
+      }
     },
-    "verifiedSource": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 256,
-      "not": {
-        "pattern": "^(?:foundry:governance|colab:|gcp:)"
-      },
-      "description": "Verified executor provenance string (e.g. monday-executor/2.0). Never foundry:governance, colab:, or gcp:."
+    "deploymentConfirmationAction": {
+      "description": "Deployment confirmation action submitted after RecordExecutionReceipt. Matches DeploymentConfirmationAction (#[serde(tag = \"action\", rename_all = \"PascalCase\")]) in hft-foundry-seam/src/executor/types.rs.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action", "deployment_id", "receipt_id", "external_deployment_id"],
+          "properties": {
+            "action": { "const": "RecordDeploymentActivated" },
+            "deployment_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "receipt_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "external_deployment_id": { "type": "string", "minLength": 1, "maxLength": 256 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action", "deployment_id", "receipt_id"],
+          "properties": {
+            "action": { "const": "RecordDeploymentActivationFailed" },
+            "deployment_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "receipt_id": { "type": "string", "minLength": 1, "maxLength": 256 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action", "deployment_id", "receipt_id"],
+          "properties": {
+            "action": { "const": "RecordDeploymentSuspended" },
+            "deployment_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "receipt_id": { "type": "string", "minLength": 1, "maxLength": 256 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["action", "deployment_id", "receipt_id"],
+          "properties": {
+            "action": { "const": "RecordDeploymentRetired" },
+            "deployment_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "receipt_id": { "type": "string", "minLength": 1, "maxLength": 256 }
+          }
+        }
+      ]
     },
-    "receiptId": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 256,
-      "not": {
-        "pattern": "^(?:gov-rcpt:|governance:)"
-      },
-      "description": "Optional explicit MondayV2 ExecutionReceipt primary key."
-    },
-    "title": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 256,
-      "description": "Optional human-readable receipt title for RecordExecutionReceipt."
-    },
-    "externalId": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 256,
-      "description": "Optional external executor deployment or operation handle."
-    },
-    "externalDeploymentId": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 256,
-      "description": "Optional runtime deployment handle required when advancing Activating -> Active via RecordDeploymentActivated."
-    },
-    "providerRef": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 128,
-      "not": {
-        "pattern": "^(?:colab|gcp|governance)$"
-      },
-      "description": "Optional runtime provider reference."
-    },
-    "sequence": {
-      "type": "integer",
-      "minimum": 0,
-      "description": "Optional monotonic sequence number among receipts for the same operation."
-    },
-    "artifactRefs": {
-      "type": "array",
-      "items": { "type": "string", "minLength": 1 },
-      "description": "Optional SoftwareArtifact IDs linked to this execution receipt."
+    "persistedExecutionReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Durable local receipt persisted atomically on disk before Foundry HTTP upload. Matches PersistedExecutionReceipt in hft-foundry-seam/src/executor/types.rs.",
+      "required": [
+        "schemaVersion",
+        "deploymentId",
+        "revision",
+        "idempotencyKey",
+        "isFixture",
+        "evidence",
+        "receiptInput",
+        "confirmationAction",
+        "submitted"
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "monday-execution-receipt/v1",
+          "description": "Contract schema identifier for durable monday-executor lifecycle receipts."
+        },
+        "deploymentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "MondayV2 StrategyDeployment primary key (deploymentId)."
+        },
+        "revision": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Deployment revision observed by monday-executor."
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Deterministic idempotency key (<deploymentId>:<revision>)."
+        },
+        "isFixture": {
+          "type": "boolean",
+          "description": "True when executed against fixture/test inputs; refuses submission to non-test Foundry targets."
+        },
+        "evidence": { "$ref": "#/$defs/receiptEvidence" },
+        "receiptInput": { "$ref": "#/$defs/recordExecutionReceiptInput" },
+        "confirmationAction": { "$ref": "#/$defs/deploymentConfirmationAction" },
+        "submitted": {
+          "type": "boolean",
+          "description": "Whether receiptInput and confirmationAction have been accepted by Foundry."
+        },
+        "submittedAt": {
+          "oneOf": [
+            { "type": "string", "format": "date-time" },
+            { "type": "null" }
+          ],
+          "description": "Optional UTC RFC-3339 timestamp when Foundry accepted the receipt (omitted while unsubmitted)."
+        },
+        "lastError": {
+          "oneOf": [
+            { "type": "string" },
+            { "type": "null" }
+          ],
+          "description": "Optional redacted error from the most recent failed Foundry submission attempt."
+        }
+      }
     }
   }
 }

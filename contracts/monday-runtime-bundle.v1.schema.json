@@ -2,10 +2,11 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/proerror77/monday-foundry-solution/contracts/monday-runtime-bundle.v1.schema.json",
   "title": "Monday Runtime Bundle Contract (monday.runtime_bundle.v1)",
-  "description": "Immutable, content-addressed frozen model and policy bundle contract handed across the §7.3 airgap from cold research governance into proerror77/monday via monday-bundle-sign (SignedDeploymentEnvelope) -> hft-live.",
+  "description": "Immutable, content-addressed frozen model and policy bundle contract handed across the §7.3 airgap from cold research governance into proerror77/monday via monday-bundle-sign (SignedDeploymentEnvelope / RuntimeBundleAttestation) -> hft-live. Matches hft-governance-contracts (runtime_bundle.rs, lib.rs) and hft-foundry-seam (bundle_sign.rs) verbatim.",
   "type": "object",
   "additionalProperties": false,
   "required": [
+    "schema_version",
     "source_bundle_hash",
     "bundle_id",
     "candidate_id",
@@ -23,7 +24,7 @@
   "properties": {
     "schema_version": {
       "const": "monday.runtime_bundle.v1",
-      "description": "Optional explicit schema tag when serialized standalone or inside a SignedDeploymentEnvelope."
+      "description": "Required schema version tag verified by RuntimeBundle::validate in hft-governance-contracts."
     },
     "source_bundle_hash": {
       "$ref": "#/$defs/sha256",
@@ -49,7 +50,7 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 256,
-      "description": "Pinned dataset manifest identifier establishing training/validation data provenance."
+      "description": "Pinned dataset manifest identifier (ManifestId newtype string) establishing training/validation data provenance."
     },
     "evaluator_version": {
       "type": "string",
@@ -74,17 +75,17 @@
       "description": "SHA-256 digest binding the sealed holdout / forward validation verdict."
     },
     "artifact": {
-      "$ref": "#/$defs/artifactDescriptor",
-      "description": "Frozen model, parity specification, and policy artifact metadata verified prior to hot-path load."
+      "$ref": "#/$defs/runtimeArtifact",
+      "description": "Externally-tagged Rust RuntimeArtifact enum variant verified prior to hot-path load."
     },
     "bundle_hash": {
       "$ref": "#/$defs/sha256",
-      "description": "Canonical SHA-256 digest over the runtime bundle payload signed by monday-bundle-sign."
+      "description": "Canonical SHA-256 digest over the finalized RuntimeBundle payload signed by monday-bundle-sign."
     },
     "created_at": {
       "type": "string",
       "format": "date-time",
-      "description": "UTC ISO-8601 creation timestamp of the frozen runtime bundle."
+      "description": "UTC RFC-3339 creation timestamp of the frozen runtime bundle."
     }
   },
   "$defs": {
@@ -93,122 +94,1117 @@
       "pattern": "^[a-f0-9]{64}$",
       "description": "Lowercase 64-hex SHA-256 digest."
     },
-    "artifactDescriptor": {
+    "ed25519SignatureHex": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{128}$",
+      "description": "Lowercase 128-hex (64-byte) Ed25519 signature."
+    },
+    "decimalPositive": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^(?:[1-9][0-9]*(?:\\.[0-9]+)?|0\\.[0-9]*[1-9][0-9]*)$"
+        },
+        {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      ],
+      "description": "Positive rust_decimal::Decimal serialized as a decimal string (default serde) or positive JSON number."
+    },
+    "factorTerminal": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["Field"],
+          "properties": {
+            "Field": { "type": "string", "minLength": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["Constant"],
+          "properties": {
+            "Constant": { "type": "string", "minLength": 1 }
+          }
+        }
+      ]
+    },
+    "factorOperator": {
+      "type": "string",
+      "enum": [
+        "Add",
+        "Sub",
+        "Mul",
+        "Div",
+        "Abs",
+        "Log",
+        "Rank",
+        "ZScore",
+        "Delta",
+        "Mean",
+        "Std",
+        "GreaterThan",
+        "LessThan",
+        "IfElse"
+      ]
+    },
+    "factorAst": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["Terminal"],
+          "properties": {
+            "Terminal": { "$ref": "#/$defs/factorTerminal" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["Call"],
+          "properties": {
+            "Call": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["operator", "args"],
+              "properties": {
+                "operator": { "$ref": "#/$defs/factorOperator" },
+                "args": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 3,
+                  "items": { "$ref": "#/$defs/factorAst" }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "binaryEpisodeV1": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["sha256"],
+      "required": [
+        "episode_id",
+        "condition_id",
+        "underlying",
+        "venue",
+        "up_token",
+        "down_token",
+        "start_us",
+        "end_us"
+      ],
       "properties": {
-        "kind": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 64
+        "episode_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "condition_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "underlying": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "venue": { "const": "POLYMARKET" },
+        "up_token": { "type": "string", "pattern": "^[1-9][0-9]*$" },
+        "down_token": { "type": "string", "pattern": "^[1-9][0-9]*$" },
+        "start_us": { "type": "integer", "minimum": 1 },
+        "end_us": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "probabilityReversalSpecV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "episodes",
+        "prev_prob_low",
+        "curr_prob_high",
+        "prev_prob_high",
+        "curr_prob_low",
+        "take_profit_prob",
+        "stop_loss_prob",
+        "min_time_remaining_secs",
+        "max_time_remaining_secs",
+        "stake_usd",
+        "max_positions",
+        "max_daily_trades",
+        "quote_max_age_us"
+      ],
+      "properties": {
+        "schema": { "const": "monday.prediction_probability_reversal.v1" },
+        "episodes": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1024,
+          "items": { "$ref": "#/$defs/binaryEpisodeV1" }
         },
-        "format": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 64
-        },
-        "model_id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 256
-        },
-        "strategy_version_id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 256
-        },
-        "path": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 512
-        },
-        "uri": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 512
-        },
-        "sha256": {
-          "$ref": "#/$defs/sha256"
-        },
-        "size_bytes": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "code_digest": {
-          "$ref": "#/$defs/sha256"
-        },
-        "parameter_digest": {
-          "$ref": "#/$defs/sha256"
-        },
-        "risk_policy_digest": {
-          "$ref": "#/$defs/sha256"
-        },
-        "parity_spec_sha256": {
-          "$ref": "#/$defs/sha256"
+        "prev_prob_low": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1 },
+        "curr_prob_high": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1 },
+        "prev_prob_high": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1 },
+        "curr_prob_low": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1 },
+        "take_profit_prob": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1 },
+        "stop_loss_prob": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1 },
+        "min_time_remaining_secs": { "type": "integer", "minimum": 1, "maximum": 86400 },
+        "max_time_remaining_secs": { "type": "integer", "minimum": 1, "maximum": 86400 },
+        "stake_usd": { "$ref": "#/$defs/decimalPositive" },
+        "max_positions": { "type": "integer", "minimum": 1, "maximum": 1024 },
+        "max_daily_trades": { "type": "integer", "minimum": 1 },
+        "quote_max_age_us": { "type": "integer", "minimum": 1, "maximum": 60000000 }
+      }
+    },
+    "artifactRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["uri", "content_type", "checksum"],
+      "properties": {
+        "uri": { "type": "string", "minLength": 1 },
+        "content_type": { "const": "application/onnx" },
+        "checksum": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "tensorSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "element_type", "dimensions"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "element_type": { "const": "Float32" },
+        "dimensions": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "oneOf": [
+              { "type": "integer", "minimum": 1 },
+              { "type": "null" }
+            ]
+          }
         }
+      }
+    },
+    "runtimeOnnxModel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "artifact",
+        "byte_len",
+        "opset",
+        "preprocessing_version",
+        "inputs",
+        "output"
+      ],
+      "properties": {
+        "artifact": { "$ref": "#/$defs/artifactRef" },
+        "byte_len": { "type": "integer", "minimum": 1, "maximum": 67108864 },
+        "opset": { "type": "integer", "minimum": 1 },
+        "preprocessing_version": { "const": "lob-relative-price-log-size-v1" },
+        "inputs": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/tensorSpec" }
+        },
+        "output": { "$ref": "#/$defs/tensorSpec" }
+      }
+    },
+    "runtimeCosts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fee_bps",
+        "rebate_bps",
+        "funding_bps",
+        "latency_bps",
+        "slippage_bps",
+        "cross_spread",
+        "position_notional_usd",
+        "capacity_depth_levels",
+        "max_book_depth_fraction"
+      ],
+      "properties": {
+        "fee_bps": { "type": "number", "minimum": 0 },
+        "rebate_bps": { "type": "number", "minimum": 0 },
+        "funding_bps": { "type": "number", "minimum": 0 },
+        "latency_bps": { "type": "number", "minimum": 0 },
+        "slippage_bps": { "type": "number", "minimum": 0 },
+        "cross_spread": { "type": "boolean" },
+        "position_notional_usd": { "type": "number", "minimum": 0 },
+        "capacity_depth_levels": { "type": "integer", "minimum": 0 },
+        "max_book_depth_fraction": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "runtimeExecutionContract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "zero_epsilon",
+        "observation_frequency_millis",
+        "tick_size",
+        "step_size",
+        "min_notional",
+        "costs"
+      ],
+      "properties": {
+        "zero_epsilon": { "type": "number", "minimum": 0 },
+        "observation_frequency_millis": { "type": "integer", "minimum": 1 },
+        "tick_size": { "type": "string", "minLength": 1 },
+        "step_size": { "type": "string", "minLength": 1 },
+        "min_notional": { "type": "string", "minLength": 1 },
+        "costs": { "$ref": "#/$defs/runtimeCosts" }
+      }
+    },
+    "runtimeCexStrategy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mission_id",
+        "precommit_id",
+        "venue",
+        "market",
+        "symbol",
+        "executable_formula",
+        "execution"
+      ],
+      "properties": {
+        "mission_id": { "type": "string", "minLength": 1 },
+        "precommit_id": { "type": "string", "pattern": "^cex-final-precommit:.+" },
+        "venue": { "const": "binance" },
+        "market": { "type": "string", "enum": ["spot", "usdm"] },
+        "symbol": { "type": "string", "minLength": 1, "pattern": "^[A-Z0-9._-]+$" },
+        "executable_formula": { "$ref": "#/$defs/factorAst" },
+        "execution": { "$ref": "#/$defs/runtimeExecutionContract" }
+      }
+    },
+    "frozenModelFactorV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ast", "negative"],
+      "properties": {
+        "ast": { "$ref": "#/$defs/factorAst" },
+        "negative": { "type": "boolean" }
+      }
+    },
+    "cexBaselineCartNodeV1": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["node_kind", "value", "sample_count"],
+          "properties": {
+            "node_kind": { "const": "leaf" },
+            "value": { "type": "number" },
+            "sample_count": { "type": "integer", "minimum": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["node_kind", "feature_index", "threshold", "left", "right"],
+          "properties": {
+            "node_kind": { "const": "split" },
+            "feature_index": { "type": "integer", "minimum": 0 },
+            "threshold": { "type": "number" },
+            "left": { "$ref": "#/$defs/cexBaselineCartNodeV1" },
+            "right": { "$ref": "#/$defs/cexBaselineCartNodeV1" }
+          }
+        }
+      ]
+    },
+    "portableMlpV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "input_dim",
+        "hidden_dim",
+        "hidden_weight",
+        "hidden_bias",
+        "output_weight",
+        "output_bias"
+      ],
+      "properties": {
+        "schema_version": { "const": "monday.portable_return_mlp.v1" },
+        "input_dim": { "type": "integer", "minimum": 1 },
+        "hidden_dim": { "type": "integer", "minimum": 1 },
+        "hidden_weight": { "type": "array", "minItems": 1, "items": { "type": "number" } },
+        "hidden_bias": { "type": "array", "minItems": 1, "items": { "type": "number" } },
+        "output_weight": { "type": "array", "minItems": 1, "items": { "type": "number" } },
+        "output_bias": { "type": "number" }
+      }
+    },
+    "absoluteValueSummaryV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["p50", "p95", "max"],
+      "properties": {
+        "p50": { "type": "number", "minimum": 0 },
+        "p95": { "type": "number", "minimum": 0 },
+        "max": { "type": "number", "minimum": 0 }
+      }
+    },
+    "mlpConvergencePolicyV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "minimum_updates",
+        "window_updates",
+        "comparisons",
+        "max_relative_window_change",
+        "max_relative_tail_range"
+      ],
+      "properties": {
+        "minimum_updates": { "type": "integer", "minimum": 1, "maximum": 16384 },
+        "window_updates": { "type": "integer", "minimum": 1 },
+        "comparisons": { "type": "integer", "minimum": 1 },
+        "max_relative_window_change": { "type": "number", "minimum": 0, "exclusiveMaximum": 1 },
+        "max_relative_tail_range": { "type": "number", "minimum": 0, "exclusiveMaximum": 1 }
+      }
+    },
+    "mlpOptimizationControlsV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "global_gradient_clip_l2",
+        "max_raw_gradient_l2",
+        "max_loss_growth_ratio",
+        "convergence"
+      ],
+      "properties": {
+        "global_gradient_clip_l2": { "type": "number", "exclusiveMinimum": 0 },
+        "max_raw_gradient_l2": { "type": "number", "exclusiveMinimum": 0 },
+        "max_loss_growth_ratio": { "type": "number", "exclusiveMinimum": 0 },
+        "convergence": { "$ref": "#/$defs/mlpConvergencePolicyV1" },
+        "stop_on_convergence": { "type": "boolean" }
+      }
+    },
+    "mlpConvergenceDiagnosticsV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "tail_window_means",
+        "relative_window_changes",
+        "relative_tail_range"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["converged", "budget_exhausted_not_converged"]
+        },
+        "tail_window_means": { "type": "array", "items": { "type": "number" } },
+        "relative_window_changes": { "type": "array", "items": { "type": "number" } },
+        "relative_tail_range": {
+          "oneOf": [
+            { "type": "number" },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "mlpStabilityDiagnosticsV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "controls",
+        "raw_gradient_l2_history",
+        "applied_gradient_l2_history",
+        "clipped_updates",
+        "convergence"
+      ],
+      "properties": {
+        "controls": { "$ref": "#/$defs/mlpOptimizationControlsV1" },
+        "raw_gradient_l2_history": { "type": "array", "items": { "type": "number" } },
+        "applied_gradient_l2_history": { "type": "array", "items": { "type": "number" } },
+        "clipped_updates": { "type": "integer", "minimum": 0 },
+        "convergence": { "$ref": "#/$defs/mlpConvergenceDiagnosticsV1" }
+      }
+    },
+    "mlpTargetTransformV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "mean", "scale"],
+      "properties": {
+        "mode": { "type": "string", "enum": ["raw_return", "train_standardized"] },
+        "mean": { "type": "number" },
+        "scale": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    },
+    "mlpPredictionDiagnosticsV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "row_count",
+        "training_target_mean",
+        "mse",
+        "mae",
+        "zero_prediction_mse",
+        "zero_prediction_mae",
+        "training_mean_prediction_mse",
+        "training_mean_prediction_mae",
+        "mse_over_zero_prediction",
+        "mse_over_training_mean_prediction",
+        "prediction_abs",
+        "target_abs"
+      ],
+      "properties": {
+        "row_count": { "type": "integer", "minimum": 1 },
+        "training_target_mean": { "type": "number" },
+        "mse": { "type": "number", "minimum": 0 },
+        "mae": { "type": "number", "minimum": 0 },
+        "zero_prediction_mse": { "type": "number", "minimum": 0 },
+        "zero_prediction_mae": { "type": "number", "minimum": 0 },
+        "training_mean_prediction_mse": { "type": "number", "minimum": 0 },
+        "training_mean_prediction_mae": { "type": "number", "minimum": 0 },
+        "mse_over_zero_prediction": {
+          "oneOf": [
+            { "type": "number" },
+            { "type": "null" }
+          ]
+        },
+        "mse_over_training_mean_prediction": {
+          "oneOf": [
+            { "type": "number" },
+            { "type": "null" }
+          ]
+        },
+        "prediction_abs": { "$ref": "#/$defs/absoluteValueSummaryV1" },
+        "target_abs": { "$ref": "#/$defs/absoluteValueSummaryV1" }
+      }
+    },
+    "mlpLearningDiagnosticsV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "updates_requested",
+        "updates_completed",
+        "initial_parameters_sha256",
+        "target_transform",
+        "loss_history",
+        "max_gradient_abs",
+        "max_parameter_abs",
+        "training_prediction",
+        "exit_reason"
+      ],
+      "properties": {
+        "schema_version": { "const": "mlp-learning-diagnostics-v1" },
+        "updates_requested": { "type": "integer", "minimum": 1 },
+        "updates_completed": { "type": "integer", "minimum": 1 },
+        "initial_parameters_sha256": { "$ref": "#/$defs/sha256" },
+        "target_transform": { "$ref": "#/$defs/mlpTargetTransformV1" },
+        "loss_history": { "type": "array", "minItems": 1, "items": { "type": "number" } },
+        "max_gradient_abs": { "type": "number", "minimum": 0 },
+        "max_parameter_abs": { "type": "number", "minimum": 0 },
+        "training_prediction": { "$ref": "#/$defs/mlpPredictionDiagnosticsV1" },
+        "exit_reason": { "type": "string", "minLength": 1 },
+        "stability": {
+          "oneOf": [
+            { "$ref": "#/$defs/mlpStabilityDiagnosticsV1" },
+            { "type": "null" }
+          ]
+        }
+      }
+    },
+    "cexBaselineModelV1": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["model_kind", "intercept", "means", "scales", "coefficients"],
+          "properties": {
+            "model_kind": { "const": "ridge" },
+            "intercept": { "type": "number" },
+            "means": { "type": "array", "minItems": 1, "items": { "type": "number" } },
+            "scales": { "type": "array", "minItems": 1, "items": { "type": "number", "exclusiveMinimum": 0 } },
+            "coefficients": { "type": "array", "minItems": 1, "items": { "type": "number" } }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["model_kind", "root"],
+          "properties": {
+            "model_kind": { "const": "shallow_cart" },
+            "root": { "$ref": "#/$defs/cexBaselineCartNodeV1" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "model_kind",
+            "request_semantic_sha256",
+            "semantic_model_sha256",
+            "config_sha256",
+            "trainer_version",
+            "symbol",
+            "venue",
+            "row_count",
+            "seed",
+            "hidden_dim",
+            "epochs",
+            "learning_rate",
+            "min_rows"
+          ],
+          "properties": {
+            "model_kind": { "const": "burn_mlp" },
+            "request_semantic_sha256": { "$ref": "#/$defs/sha256" },
+            "semantic_model_sha256": { "$ref": "#/$defs/sha256" },
+            "config_sha256": { "$ref": "#/$defs/sha256" },
+            "trainer_version": { "type": "string", "minLength": 1 },
+            "symbol": { "type": "string", "minLength": 1 },
+            "venue": { "type": "string", "minLength": 1 },
+            "row_count": { "type": "integer", "minimum": 1 },
+            "seed": { "type": "integer", "minimum": 0 },
+            "hidden_dim": { "type": "integer", "minimum": 1 },
+            "epochs": { "type": "integer", "minimum": 1 },
+            "learning_rate": { "type": "number", "exclusiveMinimum": 0 },
+            "min_rows": { "type": "integer", "minimum": 1 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "model_kind",
+            "request_semantic_sha256",
+            "semantic_model_sha256",
+            "config_sha256",
+            "trainer_version",
+            "symbol",
+            "venue",
+            "row_count",
+            "seed",
+            "hidden_dim",
+            "epochs",
+            "learning_rate",
+            "min_rows",
+            "parameters"
+          ],
+          "properties": {
+            "model_kind": { "const": "burn_mlp_portable" },
+            "request_semantic_sha256": { "$ref": "#/$defs/sha256" },
+            "semantic_model_sha256": { "$ref": "#/$defs/sha256" },
+            "config_sha256": { "$ref": "#/$defs/sha256" },
+            "trainer_version": { "type": "string", "minLength": 1 },
+            "symbol": { "type": "string", "minLength": 1 },
+            "venue": { "type": "string", "minLength": 1 },
+            "row_count": { "type": "integer", "minimum": 1 },
+            "seed": { "type": "integer", "minimum": 0 },
+            "hidden_dim": { "type": "integer", "minimum": 1 },
+            "epochs": { "type": "integer", "minimum": 1 },
+            "learning_rate": { "type": "number", "exclusiveMinimum": 0 },
+            "min_rows": { "type": "integer", "minimum": 1 },
+            "parameters": { "$ref": "#/$defs/portableMlpV1" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "model_kind",
+            "request_semantic_sha256",
+            "semantic_model_sha256",
+            "config_sha256",
+            "trainer_version",
+            "symbol",
+            "venue",
+            "row_count",
+            "seed",
+            "hidden_dim",
+            "epochs",
+            "learning_rate",
+            "min_rows",
+            "parameters",
+            "learning"
+          ],
+          "properties": {
+            "model_kind": { "const": "burn_mlp_portable_v2" },
+            "request_semantic_sha256": { "$ref": "#/$defs/sha256" },
+            "semantic_model_sha256": { "$ref": "#/$defs/sha256" },
+            "config_sha256": { "$ref": "#/$defs/sha256" },
+            "trainer_version": { "type": "string", "minLength": 1 },
+            "symbol": { "type": "string", "minLength": 1 },
+            "venue": { "type": "string", "minLength": 1 },
+            "row_count": { "type": "integer", "minimum": 1 },
+            "seed": { "type": "integer", "minimum": 0 },
+            "hidden_dim": { "type": "integer", "minimum": 1 },
+            "epochs": { "type": "integer", "minimum": 1 },
+            "learning_rate": { "type": "number", "exclusiveMinimum": 0 },
+            "min_rows": { "type": "integer", "minimum": 1 },
+            "parameters": { "$ref": "#/$defs/portableMlpV1" },
+            "learning": { "$ref": "#/$defs/mlpLearningDiagnosticsV1" }
+          }
+        }
+      ]
+    },
+    "horizonHoldingPolicyV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["horizon_millis"],
+      "properties": {
+        "horizon_millis": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "cexSupervisedDecisionPolicyV2": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "round_trip_cost_multiplier",
+        "sizing_rule",
+        "max_abs_position"
+      ],
+      "properties": {
+        "holding": {
+          "oneOf": [
+            { "$ref": "#/$defs/horizonHoldingPolicyV1" },
+            { "type": "null" }
+          ]
+        },
+        "schema_version": {
+          "type": "string",
+          "enum": [
+            "cex-supervised-decision-policy-v2",
+            "cex-supervised-decision-policy-v3"
+          ]
+        },
+        "round_trip_cost_multiplier": { "type": "number", "minimum": 0 },
+        "sizing_rule": {
+          "type": "string",
+          "enum": [
+            "excess_expected_return_over_round_trip_cost",
+            "prediction_identity",
+            "hysteretic_excess_expected_return_over_round_trip_cost"
+          ]
+        },
+        "max_abs_position": { "type": "number", "exclusiveMinimum": 0 },
+        "long_only": { "type": "boolean" }
+      }
+    },
+    "cexDecisionCostsV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["one_way_cost_bps", "funding_bps"],
+      "properties": {
+        "one_way_cost_bps": { "type": "number" },
+        "funding_bps": { "type": "number", "minimum": 0 }
+      }
+    },
+    "frozenFactorModelV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "venue",
+        "market",
+        "symbol",
+        "observation_frequency_millis",
+        "label_horizon_buckets",
+        "factors",
+        "model",
+        "decision_policy",
+        "base_costs",
+        "cross_spread"
+      ],
+      "properties": {
+        "schema_version": { "const": "monday.frozen_factor_model.v1" },
+        "venue": { "type": "string", "minLength": 1, "maxLength": 32, "pattern": "^[a-z0-9_-]+$" },
+        "market": { "type": "string", "enum": ["spot", "usdm"] },
+        "symbol": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Z0-9_-]+$" },
+        "observation_frequency_millis": { "type": "integer", "minimum": 1 },
+        "label_horizon_buckets": { "type": "integer", "minimum": 1 },
+        "factors": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "items": { "$ref": "#/$defs/frozenModelFactorV1" }
+        },
+        "model": { "$ref": "#/$defs/cexBaselineModelV1" },
+        "decision_policy": { "$ref": "#/$defs/cexSupervisedDecisionPolicyV2" },
+        "base_costs": { "$ref": "#/$defs/cexDecisionCostsV1" },
+        "cross_spread": { "type": "boolean" }
+      }
+    },
+    "runtimeFrozenStrategy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mission_id",
+        "precommit_id",
+        "program",
+        "execution"
+      ],
+      "properties": {
+        "mission_id": { "type": "string", "minLength": 1 },
+        "precommit_id": { "type": "string", "pattern": "^cex-final-precommit:.+" },
+        "program": { "$ref": "#/$defs/frozenFactorModelV1" },
+        "execution": { "$ref": "#/$defs/runtimeExecutionContract" }
+      }
+    },
+    "lightGbmEnsembleV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Frozen 3-booster LightGBM ensemble matching LightGbmEnsembleV1 in hft-model-runtime/src/gbdt.rs.",
+      "required": [
+        "schema_version",
+        "model_id",
+        "model_sha256",
+        "feature_names",
+        "lgbm_clf_std_model",
+        "lgbm_clf_et_model",
+        "lgbm_reg_huber_model",
+        "rolling_seed_scores"
+      ],
+      "properties": {
+        "schema_version": { "const": "monday.lightgbm_ensemble.v1" },
+        "model_id": { "type": "string", "minLength": 1 },
+        "model_sha256": { "$ref": "#/$defs/sha256" },
+        "feature_names": {
+          "type": "array",
+          "minItems": 51,
+          "maxItems": 51,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "lgbm_clf_std_model": { "type": "string", "minLength": 1 },
+        "lgbm_clf_et_model": { "type": "string", "minLength": 1 },
+        "lgbm_reg_huber_model": { "type": "string", "minLength": 1 },
+        "rolling_seed_scores": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "number" }
+        }
+      }
+    },
+    "runtimeSymbolPrecision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "symbol",
+        "tick_size",
+        "qty_step",
+        "min_order_qty",
+        "min_notional_value"
+      ],
+      "properties": {
+        "symbol": { "type": "string", "minLength": 1, "pattern": "^[A-Z0-9._-]+$" },
+        "tick_size": { "type": "number", "exclusiveMinimum": 0 },
+        "qty_step": { "type": "number", "exclusiveMinimum": 0 },
+        "min_order_qty": { "type": "number", "exclusiveMinimum": 0 },
+        "min_notional_value": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    },
+    "runtimeGbdtWickStrategy": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Bybit linear 36-symbol GBDT Wick strategy contract matching RuntimeGbdtWickStrategy in hft-governance-contracts/src/runtime_bundle.rs (PR #1487).",
+      "required": [
+        "mission_id",
+        "precommit_id",
+        "model",
+        "venue",
+        "market",
+        "symbols",
+        "symbol_precisions",
+        "depth_bps",
+        "catastrophic_sl_bps",
+        "max_concurrent",
+        "max_per_symbol",
+        "cb_mode",
+        "cb_cooldown_minutes",
+        "ttl_minutes",
+        "grace_window_ms",
+        "ttl_slippage_bps",
+        "sl_slippage_bps",
+        "ioc_retry_max",
+        "ioc_retry_interval_ms",
+        "ioc_retry_widen_bps",
+        "ioc_slippage_cap_bps",
+        "tp_post_only_fallback_slippage_bps",
+        "daily_kill_switch_pct",
+        "emergency_max_dd_halt_pct",
+        "under_alloc_warn_ratio",
+        "starting_balance_usd",
+        "maker_fee_bps",
+        "taker_fee_bps",
+        "funding_bps",
+        "fill_delay_ms",
+        "cancel_delay_ms"
+      ],
+      "properties": {
+        "mission_id": { "type": "string", "minLength": 1 },
+        "precommit_id": { "type": "string", "pattern": "^bybit-gbdt-wick-precommit:.+" },
+        "model": { "$ref": "#/$defs/lightGbmEnsembleV1" },
+        "venue": { "const": "bybit" },
+        "market": { "const": "linear" },
+        "symbols": {
+          "type": "array",
+          "minItems": 36,
+          "maxItems": 36,
+          "uniqueItems": true,
+          "contains": { "const": "BTCUSDT" },
+          "items": { "type": "string", "minLength": 1, "pattern": "^[A-Z0-9._-]+$" }
+        },
+        "symbol_precisions": {
+          "type": "array",
+          "minItems": 36,
+          "maxItems": 36,
+          "items": { "$ref": "#/$defs/runtimeSymbolPrecision" }
+        },
+        "depth_bps": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 10000 },
+        "catastrophic_sl_bps": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 10000 },
+        "max_concurrent": { "type": "integer", "minimum": 1, "maximum": 36 },
+        "max_per_symbol": { "type": "integer", "minimum": 1, "maximum": 36 },
+        "cb_mode": { "const": "cb_moderate_60m" },
+        "cb_cooldown_minutes": { "type": "integer", "minimum": 1 },
+        "ttl_minutes": { "type": "integer", "minimum": 1 },
+        "grace_window_ms": { "type": "integer", "minimum": 0, "maximum": 60000 },
+        "ttl_slippage_bps": { "type": "number", "exclusiveMinimum": 0, "maximum": 10000 },
+        "sl_slippage_bps": { "type": "number", "exclusiveMinimum": 0, "maximum": 10000 },
+        "ioc_retry_max": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "ioc_retry_interval_ms": { "type": "integer", "minimum": 0, "maximum": 60000 },
+        "ioc_retry_widen_bps": { "type": "number", "minimum": 0, "maximum": 10000 },
+        "ioc_slippage_cap_bps": { "type": "number", "exclusiveMinimum": 0, "maximum": 10000 },
+        "tp_post_only_fallback_slippage_bps": { "type": "number", "exclusiveMinimum": 0, "maximum": 10000 },
+        "daily_kill_switch_pct": { "type": "number", "exclusiveMinimum": -100, "exclusiveMaximum": 0 },
+        "emergency_max_dd_halt_pct": { "type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 100 },
+        "under_alloc_warn_ratio": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+        "starting_balance_usd": { "type": "number", "exclusiveMinimum": 0 },
+        "maker_fee_bps": { "type": "number", "minimum": 0, "maximum": 1000 },
+        "taker_fee_bps": { "type": "number", "minimum": 0, "maximum": 1000 },
+        "funding_bps": { "const": 0 },
+        "fill_delay_ms": { "type": "integer", "minimum": 0, "maximum": 60000 },
+        "cancel_delay_ms": { "type": "integer", "minimum": 0, "maximum": 60000 },
+        "state_path": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1,
+              "not": { "pattern": "(?:^|[/\\\\])\\.\\.(?:$|[/\\\\])|\\u0000|^\\s*$" }
+            },
+            { "type": "null" }
+          ],
+          "description": "Optional runtime checkpoint state file path (no parent traversal, NUL bytes, or whitespace-only values)."
+        }
+      }
+    },
+    "runtimeArtifact": {
+      "description": "Externally-tagged Rust RuntimeArtifact enum matching hft-governance-contracts/src/runtime_bundle.rs.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["ProbabilityReversal"],
+          "properties": {
+            "ProbabilityReversal": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["spec"],
+              "properties": {
+                "spec": { "$ref": "#/$defs/probabilityReversalSpecV1" }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["Formula"],
+          "properties": {
+            "Formula": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["ast"],
+              "properties": {
+                "ast": { "$ref": "#/$defs/factorAst" }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["Onnx"],
+          "properties": {
+            "Onnx": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["model"],
+              "properties": {
+                "model": { "$ref": "#/$defs/runtimeOnnxModel" }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["CexFourStage"],
+          "properties": {
+            "CexFourStage": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["strategy"],
+              "properties": {
+                "strategy": { "$ref": "#/$defs/runtimeCexStrategy" }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["FrozenModel"],
+          "properties": {
+            "FrozenModel": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["strategy"],
+              "properties": {
+                "strategy": { "$ref": "#/$defs/runtimeFrozenStrategy" }
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["GbdtWick"],
+          "properties": {
+            "GbdtWick": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["strategy"],
+              "properties": {
+                "strategy": { "$ref": "#/$defs/runtimeGbdtWickStrategy" }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "allowedIntentType": {
+      "type": "string",
+      "enum": [
+        "LoadProbabilityReversal",
+        "LoadFactor",
+        "LoadModel",
+        "LoadAllocatorPolicy",
+        "StartPaper",
+        "StartShadow",
+        "StartLiveSmall"
+      ]
+    },
+    "approvalClass": {
+      "type": "string",
+      "enum": [
+        "Paper",
+        "Shadow",
+        "HumanApprovedLiveSmall",
+        "SameClassAutoLiveSmall"
+      ]
+    },
+    "deployment_envelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "DeploymentEnvelope payload matching hft-governance-contracts/src/lib.rs. Binds a finalized RuntimeBundle by bundle_id and bundle_hash rather than embedding the bundle inline.",
+      "required": [
+        "deployment_id",
+        "asset_revision_id",
+        "promotion_id",
+        "promotion_manifest_hash",
+        "bundle_id",
+        "bundle_hash",
+        "runtime_config_hash",
+        "risk_policy_hash",
+        "account_id",
+        "venue",
+        "instruments",
+        "allowed_intent_types",
+        "max_notional",
+        "max_symbol_exposure",
+        "max_order_size",
+        "max_slippage_bps",
+        "valid_from",
+        "expires_at",
+        "nonce",
+        "approval_class",
+        "approval_signatures",
+        "payload_hash"
+      ],
+      "properties": {
+        "deployment_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "asset_revision_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "promotion_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "promotion_manifest_hash": { "$ref": "#/$defs/sha256" },
+        "bundle_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "bundle_hash": { "$ref": "#/$defs/sha256" },
+        "runtime_config_hash": { "$ref": "#/$defs/sha256" },
+        "risk_policy_hash": { "$ref": "#/$defs/sha256" },
+        "account_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "venue": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "instruments": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "allowed_intent_types": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/allowedIntentType" }
+        },
+        "max_notional": { "type": "number", "minimum": 0 },
+        "max_symbol_exposure": { "type": "number", "minimum": 0 },
+        "max_order_size": { "type": "number", "minimum": 0 },
+        "max_slippage_bps": { "type": "number", "minimum": 0 },
+        "valid_from": { "type": "string", "format": "date-time" },
+        "expires_at": { "type": "string", "format": "date-time" },
+        "nonce": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "approval_class": { "$ref": "#/$defs/approvalClass" },
+        "approval_signatures": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "payload_hash": { "$ref": "#/$defs/sha256" }
       }
     },
     "signed_deployment_envelope": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Ed25519-signed deployment envelope produced by monday-bundle-sign and verified offline by hft-live before activating a frozen bundle.",
+      "description": "Ed25519-signed DeploymentEnvelope matching SignedDeploymentEnvelope in hft-governance-contracts/src/lib.rs, produced offline by monday-bundle-sign and verified by hft-live.",
       "required": [
-        "envelope_version",
-        "algorithm",
+        "envelope",
         "key_id",
-        "bundle_hash",
-        "signature",
-        "signed_at",
-        "bundle"
+        "signature_hex"
       ],
       "properties": {
-        "envelope_version": {
-          "const": "monday.signed_deployment_envelope.v1"
-        },
-        "algorithm": {
-          "const": "ed25519"
-        },
+        "envelope": { "$ref": "#/$defs/deployment_envelope" },
         "key_id": {
           "type": "string",
           "minLength": 1,
           "maxLength": 128
         },
-        "public_key": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 256
-        },
-        "deployment_id": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 256
-        },
-        "revision": {
-          "oneOf": [
-            { "type": "integer", "minimum": 1 },
-            { "type": "string", "minLength": 1, "maxLength": 128 }
-          ]
-        },
-        "bundle_hash": {
-          "$ref": "#/$defs/sha256"
-        },
-        "signature": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 512,
-          "description": "Hex or base64 Ed25519 signature over the canonical runtime bundle digest."
-        },
-        "signed_at": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "expires_at": {
-          "type": "string",
-          "format": "date-time"
-        },
-        "bundle": {
-          "$ref": "#"
+        "signature_hex": {
+          "$ref": "#/$defs/ed25519SignatureHex",
+          "description": "Lowercase 128-hex Ed25519 signature over envelope.payload_hash."
+        }
+      }
+    },
+    "runtime_bundle_attestation": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Detached Ed25519 attestation over a finalized monday.runtime_bundle.v1 bundle_hash, matching RuntimeBundleAttestation in hft-foundry-seam/src/bundle_sign.rs.",
+      "required": [
+        "schema_version",
+        "bundle_id",
+        "bundle_hash",
+        "key_id",
+        "signature_hex"
+      ],
+      "properties": {
+        "schema_version": { "const": "monday.runtime_bundle.v1" },
+        "bundle_id": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "bundle_hash": { "$ref": "#/$defs/sha256" },
+        "key_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "signature_hex": {
+          "$ref": "#/$defs/ed25519SignatureHex",
+          "description": "Lowercase 128-hex Ed25519 signature over bundle_hash."
         }
       }
     }
