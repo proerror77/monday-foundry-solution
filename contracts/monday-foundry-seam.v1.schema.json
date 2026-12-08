@@ -1,0 +1,201 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/proerror77/monday-foundry-solution/contracts/monday-foundry-seam.v1.schema.json",
+  "title": "Monday Foundry Seam Manifest Contract (monday-foundry-seam/v1)",
+  "description": "Read-only research, data, strategy, portfolio, risk, trading, and infrastructure manifest contract ingested into MondayV2 via sync:domains -> Postgres inventory -> postgres_readonly Data Connections. Matches solution-v2/integrations/domain-collectors.mjs and solution-v2/resources/domains.mjs.",
+  "oneOf": [
+    { "$ref": "#/$defs/manifestIndex" },
+    { "$ref": "#/$defs/domainManifest" }
+  ],
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$",
+      "description": "Lowercase 64-hex SHA-256 digest."
+    },
+    "safeManifestFile": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\\.json$",
+      "description": "Confined regular JSON filename directly inside the manifest directory (no symlinks, slashes, or parent traversal)."
+    },
+    "domainName": {
+      "type": "string",
+      "enum": [
+        "Research",
+        "Data",
+        "Strategy",
+        "Portfolio",
+        "Risk",
+        "Trading",
+        "Infrastructure"
+      ],
+      "description": "Authoritative Business Domain names matching DOMAIN_SOURCE_DOMAINS in solution-v2/resources/domains.mjs."
+    },
+    "domainIndexEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file", "sha256", "recordCount", "complete"],
+      "properties": {
+        "file": { "$ref": "#/$defs/safeManifestFile" },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "recordCount": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Exact sum of record counts across all arrays in the domain manifest's records map."
+        },
+        "complete": {
+          "type": "boolean",
+          "description": "Exact boolean completeness flag; false prevents marking absent standing entities unknown."
+        }
+      }
+    },
+    "domainIndexListEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["domain", "file", "sha256", "recordCount", "complete"],
+      "properties": {
+        "domain": { "$ref": "#/$defs/domainName" },
+        "file": { "$ref": "#/$defs/safeManifestFile" },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "recordCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "complete": {
+          "type": "boolean"
+        }
+      }
+    },
+    "manifestIndex": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion"],
+      "anyOf": [
+        { "required": ["domains"] },
+        { "required": ["files"] }
+      ],
+      "properties": {
+        "schemaVersion": {
+          "const": "monday-foundry-seam/v1",
+          "description": "Pinned contract version checked fail-closed by verifyManifestIndex."
+        },
+        "generatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "UTC ISO-8601 timestamp when the index was generated."
+        },
+        "includedRuns": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Optional provenance list of run directories consolidated into this manifest bundle."
+        },
+        "domains": {
+          "oneOf": [
+            {
+              "type": "object",
+              "minProperties": 1,
+              "additionalProperties": false,
+              "properties": {
+                "Research": { "$ref": "#/$defs/domainIndexEntry" },
+                "Data": { "$ref": "#/$defs/domainIndexEntry" },
+                "Strategy": { "$ref": "#/$defs/domainIndexEntry" },
+                "Portfolio": { "$ref": "#/$defs/domainIndexEntry" },
+                "Risk": { "$ref": "#/$defs/domainIndexEntry" },
+                "Trading": { "$ref": "#/$defs/domainIndexEntry" },
+                "Infrastructure": { "$ref": "#/$defs/domainIndexEntry" }
+              }
+            },
+            {
+              "type": "array",
+              "minItems": 1,
+              "items": { "$ref": "#/$defs/domainIndexListEntry" }
+            }
+          ]
+        },
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/domainIndexListEntry" },
+          "description": "Legacy list form accepted by verifyManifestIndex when domains is omitted."
+        }
+      }
+    },
+    "recordList": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "description": "Authoritative read-only object row validated against MondayV2 Ontology property validators. Primary keys must NOT start with governance-reserved prefixes (gov:, claim:, v1:, auto-review:, auto-risk:, auto-infra:)."
+      }
+    },
+    "domainManifest": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["records"],
+      "properties": {
+        "scope": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Redacted collector scope identifier (e.g. gcs:bucket:study or monday-export:trading)."
+        },
+        "complete": {
+          "type": "boolean",
+          "default": true,
+          "description": "Explicit false marks a partial or degraded read; standing objects absent from a partial read are never flipped to unknown."
+        },
+        "errors": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Any non-empty collector error list forces complete=false during collection."
+        },
+        "stderr": {
+          "type": "string",
+          "description": "Any non-empty stderr string forces complete=false during collection."
+        },
+        "records": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Map from MondayV2 read-only *Source object type (37 authoritative types across 7 Business Domains) to normalized record arrays.",
+          "properties": {
+            "Experiment": { "$ref": "#/$defs/recordList" },
+            "ExperimentRun": { "$ref": "#/$defs/recordList" },
+            "ResearchArtifact": { "$ref": "#/$defs/recordList" },
+            "BacktestReport": { "$ref": "#/$defs/recordList" },
+            "Evidence": { "$ref": "#/$defs/recordList" },
+            "Finding": { "$ref": "#/$defs/recordList" },
+            "ResearchEvaluation": { "$ref": "#/$defs/recordList" },
+            "DataSource": { "$ref": "#/$defs/recordList" },
+            "Dataset": { "$ref": "#/$defs/recordList" },
+            "DatasetVersion": { "$ref": "#/$defs/recordList" },
+            "DataQualityReport": { "$ref": "#/$defs/recordList" },
+            "DataUsagePolicy": { "$ref": "#/$defs/recordList" },
+            "ValidationSplit": { "$ref": "#/$defs/recordList" },
+            "DataExposureRecord": { "$ref": "#/$defs/recordList" },
+            "Strategy": { "$ref": "#/$defs/recordList" },
+            "StrategyVersion": { "$ref": "#/$defs/recordList" },
+            "TrialDeployment": { "$ref": "#/$defs/recordList" },
+            "PerformanceObservation": { "$ref": "#/$defs/recordList" },
+            "TrialReport": { "$ref": "#/$defs/recordList" },
+            "Portfolio": { "$ref": "#/$defs/recordList" },
+            "TradingAccount": { "$ref": "#/$defs/recordList" },
+            "Position": { "$ref": "#/$defs/recordList" },
+            "Balance": { "$ref": "#/$defs/recordList" },
+            "PortfolioSnapshot": { "$ref": "#/$defs/recordList" },
+            "CapitalAllocation": { "$ref": "#/$defs/recordList" },
+            "RiskPolicy": { "$ref": "#/$defs/recordList" },
+            "RiskLimit": { "$ref": "#/$defs/recordList" },
+            "RiskObservation": { "$ref": "#/$defs/recordList" },
+            "StressTestReport": { "$ref": "#/$defs/recordList" },
+            "ExecutionVenue": { "$ref": "#/$defs/recordList" },
+            "Instrument": { "$ref": "#/$defs/recordList" },
+            "TradingRuntime": { "$ref": "#/$defs/recordList" },
+            "Order": { "$ref": "#/$defs/recordList" },
+            "Fill": { "$ref": "#/$defs/recordList" },
+            "TradingPerformanceSnapshot": { "$ref": "#/$defs/recordList" },
+            "ExecutionHealthObservation": { "$ref": "#/$defs/recordList" },
+            "ResourceHealthObservation": { "$ref": "#/$defs/recordList" }
+          }
+        }
+      }
+    }
+  }
+}

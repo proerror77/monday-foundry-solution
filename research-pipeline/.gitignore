@@ -1,0 +1,13 @@
+# Heavy local run artifacts, cached market panels, seam exports, and secrets
+runs/
+data_*/
+consolidated-seam/
+sealed_*/
+l2_audit/
+*.npz
+*.tar.gz
+*.json.gz
+__pycache__/
+*.pyc
+*.token
+*.dsn

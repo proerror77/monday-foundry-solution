@@ -1,0 +1,216 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/proerror77/monday-foundry-solution/contracts/monday-runtime-bundle.v1.schema.json",
+  "title": "Monday Runtime Bundle Contract (monday.runtime_bundle.v1)",
+  "description": "Immutable, content-addressed frozen model and policy bundle contract handed across the §7.3 airgap from cold research governance into proerror77/monday via monday-bundle-sign (SignedDeploymentEnvelope) -> hft-live.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "source_bundle_hash",
+    "bundle_id",
+    "candidate_id",
+    "candidate_content_hash",
+    "dataset_manifest_id",
+    "evaluator_version",
+    "evaluation_protocol_hash",
+    "evaluator_config_hash",
+    "evaluation_metrics_hash",
+    "sealed_evaluation_hash",
+    "artifact",
+    "bundle_hash",
+    "created_at"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "monday.runtime_bundle.v1",
+      "description": "Optional explicit schema tag when serialized standalone or inside a SignedDeploymentEnvelope."
+    },
+    "source_bundle_hash": {
+      "$ref": "#/$defs/sha256",
+      "description": "SHA-256 digest of the upstream source bundle / research inputs."
+    },
+    "bundle_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Unique immutable identifier for this runtime bundle."
+    },
+    "candidate_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Identifier of the validated strategy candidate (maps to StrategyVersion / proposal)."
+    },
+    "candidate_content_hash": {
+      "$ref": "#/$defs/sha256",
+      "description": "SHA-256 digest of the candidate strategy code, model, and parameter specification."
+    },
+    "dataset_manifest_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "Pinned dataset manifest identifier establishing training/validation data provenance."
+    },
+    "evaluator_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "description": "Version of the independent evaluator that produced the evaluation hashes."
+    },
+    "evaluation_protocol_hash": {
+      "$ref": "#/$defs/sha256",
+      "description": "SHA-256 digest of the frozen ValidationProtocol specification."
+    },
+    "evaluator_config_hash": {
+      "$ref": "#/$defs/sha256",
+      "description": "SHA-256 digest of the evaluator runtime configuration."
+    },
+    "evaluation_metrics_hash": {
+      "$ref": "#/$defs/sha256",
+      "description": "SHA-256 digest of the canonical evaluation metrics payload."
+    },
+    "sealed_evaluation_hash": {
+      "$ref": "#/$defs/sha256",
+      "description": "SHA-256 digest binding the sealed holdout / forward validation verdict."
+    },
+    "artifact": {
+      "$ref": "#/$defs/artifactDescriptor",
+      "description": "Frozen model, parity specification, and policy artifact metadata verified prior to hot-path load."
+    },
+    "bundle_hash": {
+      "$ref": "#/$defs/sha256",
+      "description": "Canonical SHA-256 digest over the runtime bundle payload signed by monday-bundle-sign."
+    },
+    "created_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "UTC ISO-8601 creation timestamp of the frozen runtime bundle."
+    }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$",
+      "description": "Lowercase 64-hex SHA-256 digest."
+    },
+    "artifactDescriptor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sha256"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "format": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "model_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "strategy_version_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "uri": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "code_digest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "parameter_digest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "risk_policy_digest": {
+          "$ref": "#/$defs/sha256"
+        },
+        "parity_spec_sha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      }
+    },
+    "signed_deployment_envelope": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Ed25519-signed deployment envelope produced by monday-bundle-sign and verified offline by hft-live before activating a frozen bundle.",
+      "required": [
+        "envelope_version",
+        "algorithm",
+        "key_id",
+        "bundle_hash",
+        "signature",
+        "signed_at",
+        "bundle"
+      ],
+      "properties": {
+        "envelope_version": {
+          "const": "monday.signed_deployment_envelope.v1"
+        },
+        "algorithm": {
+          "const": "ed25519"
+        },
+        "key_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "public_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "deployment_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "revision": {
+          "oneOf": [
+            { "type": "integer", "minimum": 1 },
+            { "type": "string", "minLength": 1, "maxLength": 128 }
+          ]
+        },
+        "bundle_hash": {
+          "$ref": "#/$defs/sha256"
+        },
+        "signature": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "Hex or base64 Ed25519 signature over the canonical runtime bundle digest."
+        },
+        "signed_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "bundle": {
+          "$ref": "#"
+        }
+      }
+    }
+  }
+}

@@ -97,10 +97,22 @@ npm run test:e2e    # 在一次性环境里跑全部行为和隔离
 `npm test` 会用旁边的 `../monday`（或 `MONDAY_REPO`）核对报告的 SHA-256 和引用的数字，没有就跳过。
 CI 用公开的 Monday 仓库核对，不跳过。
 
+## 架构边界（双仓库 + 统一 MDN Foundry + §7.3 气隙）
+
+Monday 按延迟敏感度将系统严格拆分为两个独立仓库，中间仅通过三份冷契约桥接（热路径零 Foundry 依赖）：
+
+- **本仓库（`proerror77/monday-foundry-solution` · 延迟不敏感控制面）**：承载安装于统一 MDN Foundry（`4780`，`MondayV2`）的领域本体与治理逻辑（`Study -> ResearchPlanVersion -> ComputeLease`、`LearningDirective` 教训记忆、封存隔离、`StrategyValidation -> PromotionDecision -> RiskApproval`、`RiskPolicy` 治理镜像、冷 `PortfolioSnapshot` 回流），以及轻量级 RSI 研究流水线。
+- **执行仓库（`proerror77/monday` · 延迟敏感热路径）**：纯 Rust `rust_hft` 负责毫秒级行情与特征、冻结模型推理（`shared/model-runtime`、`hft-strategy-gbdt-wick`）与进程内硬风控（`risk-control/risk`、`oms-core`、`portfolio-core`），经 `tools/foundry-seam` 与本仓库冷对接。
+
+入口文档：
+- 架构与 §7.3 边界总览：[ARCHITECTURE.md](ARCHITECTURE.md)
+- 三份冷气隙契约与 Rust 对齐规范：[contracts/README.md](contracts/README.md)
+- RSI 研究流水线、预运行门禁与冷回流：[research-pipeline/README.md](research-pipeline/README.md)
+
 ## V2
 
 `solution-v2/` 是按基金运营架构建的 V2 本体：11 个 Domain、对象、关系和流程，不装资料。说明见
-[docs/v2/p1.md](docs/v2/p1.md)。它是独立的发布，在自己的环境里：
+[docs/v2/p1.md](docs/v2/p1.md) 与 [docs/v2/p7-unified-convergence.md](docs/v2/p7-unified-convergence.md)。它是独立的发布，在自己的环境里：
 
 ```bash
 MONDAY_PROJECT=monday-foundry-v2 MONDAY_PORT=3312 MONDAY_SOLUTION=solution-v2/package npm run local -- up

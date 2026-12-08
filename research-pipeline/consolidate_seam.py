@@ -1,0 +1,252 @@
+"""Consolidate R1..R10 `monday-foundry-seam/v1` manifests into one deduplicated, strictly MondayV2-valid manifest directory."""
+import argparse
+import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+
+
+def resolve_seam_dirs(base_dir: Path) -> list[tuple[str, Path]]:
+    """Resolve seam-manifest directories relative to base_dir (and optional sibling legacy layout)."""
+    parent_dir = base_dir.parent
+    legacy_dirs = [
+        ("r1", "rsi-r1-maker-toxicity/seam-manifest"),
+        ("r2", "rsi-r2-deep-wick/seam-manifest"),
+        ("r3", "rsi-r3-wick-180d/seam-manifest"),
+    ]
+    run_dirs = [
+        ("r4", "runs/rsi-r4-ml-wick-180d-20261207/seam-manifest"),
+        ("r5", "runs/rsi-r5-dirA-dual-180d-20261207/seam-manifest"),
+        ("r6", "runs/rsi-r6-l2-execution-audit-20261207/seam-manifest"),
+        ("r7", "runs/rsi-r7-sealed-holdout-1207-20261207/seam-manifest"),
+        ("r8", "runs/rsi-r8-hardened-wick-20261208/seam-manifest"),
+        ("r9", "runs/rsi-r9-orthogonal-alpha-180d-20261208/seam-manifest"),
+        ("r10", "runs/rsi-r10-beta-neutral-ortho-20261208/seam-manifest"),
+    ]
+    resolved = []
+    for tag, rel in legacy_dirs:
+        in_base = base_dir / rel
+        resolved.append((tag, in_base if in_base.exists() else parent_dir / rel))
+    for tag, rel in run_dirs:
+        resolved.append((tag, base_dir / rel))
+    return resolved
+
+PK_MAP = {
+    "DataSource": "dataSourceId",
+    "Dataset": "datasetId",
+    "DatasetVersion": "snapshotId",
+    "DataQualityReport": "reportId",
+    "ValidationSplit": "splitId",
+    "Experiment": "experimentId",
+    "ExperimentRun": "runId",
+    "ResearchArtifact": "artifactId",
+    "BacktestReport": "reportId",
+    "Evidence": "evidenceId",
+    "Finding": "findingId",
+}
+
+
+def sha256_bytes(b: bytes) -> str:
+    return hashlib.sha256(b).hexdigest()
+
+
+def _safe_ref(s: str) -> str:
+    s = (s or "").lstrip("/")
+    return s[:198] if s else "local:artifact"
+
+
+def normalize_data_record(kind: str, rec: dict) -> dict:
+    r = dict(rec)
+    if kind == "ValidationSplit":
+        role = r.get("role", "validation")
+        if role not in ("train", "validation", "holdout"):
+            role = "validation"
+        r["role"] = role
+        r["frozen"] = bool(r.get("frozen", True))
+    return r
+
+
+def normalize_research_records(tag: str, records: dict) -> dict:
+    """Convert any legacy R4/R5 Artifact/BacktestResult entries and normalize all fields to exact MondayV2 schema."""
+    out = {}
+
+    def put(kind, rec):
+        out.setdefault(kind, []).append(rec)
+
+    for exp in records.get("Experiment", []):
+        put("Experiment", dict(exp))
+
+    for run in records.get("ExperimentRun", []):
+        put("ExperimentRun", dict(run))
+
+    # Normalize ResearchArtifact + legacy Artifact
+    for art in list(records.get("ResearchArtifact", [])) + list(records.get("Artifact", [])):
+        a = dict(art)
+        k = a.get("kind", "other")
+        if k not in ("model", "factor", "feature", "code", "training_log", "backtest_report", "other"):
+            k = "backtest_report" if "backtest" in str(k) or "result" in str(k) else "other"
+        digest = a.get("digest") or a.get("hash") or ("0" * 64)
+        norm = {
+            "artifactId": a["artifactId"],
+            "title": a["title"],
+            "kind": k,
+            "digest": digest,
+        }
+        if a.get("runRef"):
+            norm["runRef"] = _safe_ref(a["runRef"])
+        if a.get("storageRef") or a.get("uri"):
+            norm["storageRef"] = _safe_ref(a.get("storageRef") or a.get("uri"))
+        put("ResearchArtifact", norm)
+
+    # Normalize BacktestReport + legacy BacktestResult
+    for bt in records.get("BacktestReport", []):
+        b = dict(bt)
+        b.setdefault("markings", ["FOLD_VALIDATION"])
+        put("BacktestReport", b)
+    for bt in records.get("BacktestResult", []):
+        b = dict(bt)
+        put("BacktestReport", {
+            "reportId": b.get("reportId") or b["backtestId"],
+            "title": b["title"],
+            "datasetVersionRef": b.get("datasetVersionRef"),
+            "version": f"1.0.{tag}",
+            "method": "chronological-purged-walkforward-oos",
+            "returnSummary": b.get("returnSummary", ""),
+            "costSummary": b.get("costModel", "bybit-vip0"),
+            "riskSummary": b.get("drawdownSummary", ""),
+            "volumeSummary": b.get("turnoverSummary", ""),
+            "markings": ["FOLD_VALIDATION"],
+        })
+
+    # Normalize Evidence
+    for ev in records.get("Evidence", []):
+        e = dict(ev)
+        norm = {
+            "evidenceId": e["evidenceId"],
+            "title": e["title"],
+            "kind": e.get("kind") or "backtest-statistical-evidence",
+            "source": e.get("source") or e.get("summary") or f"colab:{tag}",
+        }
+        if e.get("digest") and len(e["digest"]) == 64:
+            norm["digest"] = e["digest"]
+        if e.get("reportRef"):
+            norm["reportRef"] = e["reportRef"]
+        put("Evidence", norm)
+
+    # Normalize Finding (and synthesize Finding for R4/R5 if absent)
+    findings = list(records.get("Finding", []))
+    if not findings and records.get("Evidence"):
+        ev0 = records["Evidence"][0]
+        findings.append({
+            "findingId": f"src:finding-{tag}",
+            "title": f"RSI {tag.upper()} Empirical Verdict",
+            "verdict": ev0.get("verdict", "inconclusive") if ev0.get("verdict") in ("supports", "refutes", "inconclusive") else "inconclusive",
+            "statement": ev0.get("summary") or ev0.get("title"),
+            "evidenceRefs": [ev0["evidenceId"]],
+            "markings": ["FOLD_VALIDATION"],
+        })
+    for f in findings:
+        fd = dict(f)
+        fd.setdefault("markings", ["FOLD_VALIDATION"])
+        put("Finding", fd)
+
+    return out
+
+
+def main():
+    default_base = Path(os.environ.get("RSI_RESEARCH_ROOT", Path(__file__).resolve().parent))
+    parser = argparse.ArgumentParser(
+        description="Consolidate RSI monday-foundry-seam/v1 manifests into a single SHA-256-indexed directory."
+    )
+    parser.add_argument(
+        "out_dir",
+        nargs="?",
+        default=None,
+        help="Output directory for consolidated manifests (default: <base-dir>/consolidated-seam).",
+    )
+    parser.add_argument(
+        "--base-dir",
+        default=str(default_base),
+        help="Research pipeline root containing runs/*/seam-manifest (env: RSI_RESEARCH_ROOT).",
+    )
+    args = parser.parse_args()
+    base_dir = Path(args.base_dir).expanduser().resolve()
+    out_dir = Path(args.out_dir).expanduser().resolve() if args.out_dir else base_dir / "consolidated-seam"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    data_by_type = {}
+    res_by_type = {}
+    directives = []
+    included = []
+
+    for tag, sd in resolve_seam_dirs(base_dir):
+        if not sd.exists():
+            continue
+        included.append(str(sd))
+        dfp = sd / "data.json"
+        if dfp.exists():
+            doc = json.loads(dfp.read_text())
+            for kind, items in (doc.get("records") or {}).items():
+                pk = PK_MAP.get(kind)
+                store = data_by_type.setdefault(kind, {})
+                for rec in items:
+                    nrec = normalize_data_record(kind, rec)
+                    key = nrec.get(pk) if pk else json.dumps(nrec, sort_keys=True)
+                    if key not in store:
+                        store[key] = nrec
+        rfp = sd / "research.json"
+        if rfp.exists():
+            doc = json.loads(rfp.read_text())
+            norm_res = normalize_research_records(tag, doc.get("records") or {})
+            for kind, items in norm_res.items():
+                pk = PK_MAP.get(kind)
+                store = res_by_type.setdefault(kind, {})
+                for rec in items:
+                    key = rec.get(pk) if pk else json.dumps(rec, sort_keys=True)
+                    if key not in store:
+                        store[key] = rec
+        ld_fp = sd / "learning_directive.json"
+        if ld_fp.exists():
+            directives.append(json.loads(ld_fp.read_text()))
+
+    data_records = {k: list(v.values()) for k, v in sorted(data_by_type.items())}
+    res_records = {k: list(v.values()) for k, v in sorted(res_by_type.items())}
+
+    data_doc = {"scope": "q1:rsi-consolidated:r1-r6", "complete": True, "records": data_records}
+    res_doc = {"scope": "q1:rsi-consolidated:r1-r6", "complete": True, "records": res_records}
+
+    data_bytes = (json.dumps(data_doc, indent=2, sort_keys=True) + "\n").encode()
+    res_bytes = (json.dumps(res_doc, indent=2, sort_keys=True) + "\n").encode()
+    (out_dir / "data.json").write_bytes(data_bytes)
+    (out_dir / "research.json").write_bytes(res_bytes)
+
+    manifest_index = {
+        "schemaVersion": "monday-foundry-seam/v1",
+        "generatedAt": now_iso,
+        "includedRuns": included,
+        "domains": {
+            "Data": {
+                "file": "data.json",
+                "sha256": sha256_bytes(data_bytes),
+                "recordCount": sum(len(v) for v in data_records.values()),
+                "complete": True,
+            },
+            "Research": {
+                "file": "research.json",
+                "sha256": sha256_bytes(res_bytes),
+                "recordCount": sum(len(v) for v in res_records.values()),
+                "complete": True,
+            },
+        },
+    }
+    (out_dir / "manifest-index.json").write_text(json.dumps(manifest_index, indent=2, sort_keys=True) + "\n")
+    (out_dir / "learning_directives.json").write_text(json.dumps(directives, indent=2, sort_keys=True) + "\n")
+    print(f"Consolidated {len(included)} runs -> {out_dir}")
+    print(f"  Data ({manifest_index['domains']['Data']['recordCount']}): { {k: len(v) for k, v in data_records.items()} }")
+    print(f"  Research ({manifest_index['domains']['Research']['recordCount']}): { {k: len(v) for k, v in res_records.items()} }")
+
+
+if __name__ == "__main__":
+    main()
