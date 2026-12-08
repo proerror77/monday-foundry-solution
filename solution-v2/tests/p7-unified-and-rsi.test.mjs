@@ -6,16 +6,21 @@
 // 3. Shell-free read-only `aliyun.mjs` discovery adapter: strict `bybit-100usd-paper-tokyo` allowlist,
 //    fail-closed `eigos-tokyo-mvp` exclusion at query/filter/post-parse layers, and public/private IPv4/IPv6 + AccessKeyId redaction.
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
 import { parseColabComputeArgs } from '../../scripts/colab-compute.mjs';
 import { parseArgs as parseDiscoverArgs } from '../../scripts/discover.mjs';
+import { OntologyError } from '../../scripts/environment.mjs';
 import {
-  buildMondayV2Overlay, buildMondayV2SolutionPackage, installUnifiedFoundry,
-  loadBuiltMondayV2Package, parseInstallArgs,
+  buildMondayV2Overlay, buildMondayV2SolutionPackage, DEFAULT_ACTION_VALIDATION_PROBE,
+  installUnifiedFoundry, isRuntimeDriftError, loadBuiltMondayV2Package, parseInstallArgs,
+  probeActionValidation,
 } from '../../scripts/install-unified-foundry.mjs';
 import { parseMigrateArgs } from '../../scripts/migrate-v1.mjs';
 import { parseOntologyV2Args } from '../../scripts/ontology-v2.mjs';
@@ -182,6 +187,15 @@ test('install-unified-foundry handles install, idempotent noop, upgrade-prepared
         return { installation: rec, preparedRelease: SHA_B, bundleDigest: SHA_B };
       }
       if (name === 'raw_definition') return state.rawDef;
+      if (name === 'validate_action') {
+        assert.equal(input.action, DEFAULT_ACTION_VALIDATION_PROBE.action);
+        return {
+          valid: true,
+          phase: 'submission',
+          action: input.action,
+          release: state.installations[0]?.ontologyRelease ?? SHA_A,
+        };
+      }
       if (name === 'workflows') return { items: state.workflows };
       if (name === 'save_workflow') {
         const idx = state.workflows.findIndex(w => w.name === input.name);
@@ -219,10 +233,15 @@ test('install-unified-foundry handles install, idempotent noop, upgrade-prepared
   assert.equal(second.automate.rulesSaved, 0);
   assert.equal(second.automate.unchanged, loaded.automateSpecs.length);
 
-  // 3. --verify-only performs pure readback verification.
+  // 3. --verify-only performs pure readback verification including live validate_action probe.
   const verified = await installUnifiedFoundry({ ...baseOpts, verifyOnly: true }, { getClient: async () => makeMockClient() });
   assert.equal(verified.action, 'verify-only');
   assert.equal(verified.verification.ok, true);
+  assert.equal(verified.verification.runtimeDrifted, false);
+  assert.equal(
+    verified.verification.checks.find(c => c.name === 'live_action_validation')?.ok,
+    true,
+  );
 
   // 4. Digest change triggers prepare_solution_upgrade instead of overwriting live install.
   state.installations[0].solutionConfigDigest = '0'.repeat(64);
@@ -230,6 +249,267 @@ test('install-unified-foundry handles install, idempotent noop, upgrade-prepared
   assert.equal(upgraded.action, 'upgrade-prepared');
   assert.equal(upgraded.verification.ok, true);
   assert.equal(upgraded.installation.bundleDigest, SHA_B);
+});
+
+test('install-unified-foundry --verify-only fails loudly on 409 Historical Actions are read-only and passes on 200 (API + CLI subprocess)', async () => {
+  const loaded = loadBuiltMondayV2Package();
+  const dry = await installUnifiedFoundry(parseInstallArgs([
+    '--foundry-url', 'https://foundry.example.internal', '--org', 'monday', '--ontology', 'MondayV2', '--dry-run',
+  ]));
+  const expectedConfigDigest = dry.digests.solutionConfigDigest;
+  const hostRuntimeId = 'b'.repeat(64);
+  const activeRelease = 'c'.repeat(64);
+  let drifted = true;
+
+  const server = createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {};
+    const send = (status, payload) => {
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(payload));
+    };
+    if (req.method === 'GET' && req.url === '/health') {
+      return send(200, { status: 'ok', implementationDigest: hostRuntimeId });
+    }
+    if (req.method === 'POST' && req.url?.startsWith('/ontology/services/')) {
+      const op = req.url.slice('/ontology/services/'.length);
+      if (op === 'list_organizations') return send(200, { items: [{ id: 'monday', status: 'active' }] });
+      if (op === 'list_solution_installations') {
+        return send(200, {
+          items: [{
+            id: '11111111-1111-4111-8111-111111111111',
+            owner: 'org:monday',
+            customerId: 'monday',
+            ontology: 'MondayV2',
+            solutionId: 'monday-v2',
+            solutionVersion: loaded.ontologyPackage.version,
+            packageDigest: dry.digests.packageDigest,
+            solutionConfigDigest: expectedConfigDigest,
+            ontologyRelease: activeRelease,
+            bundleDigest: SHA_A,
+            state: 'installed',
+          }],
+        });
+      }
+      if (op === 'list_solution_install_jobs') {
+        return send(200, {
+          items: [{
+            ontology: 'MondayV2',
+            customerId: 'monday',
+            solutionId: 'monday-v2',
+            solutionConfigDigest: expectedConfigDigest,
+            state: 'installed',
+          }],
+        });
+      }
+      if (op === 'raw_definition') return send(200, loaded.ontologyPackage.document);
+      if (op === 'workflows') {
+        return send(200, { items: loaded.automateSpecs.map((s, idx) => ({ id: `wf-${idx}`, revision: 1, ...s.workflow })) });
+      }
+      if (op === 'rules') {
+        return send(200, { items: loaded.automateSpecs.map((s, idx) => ({ id: `r-${idx}`, revision: 1, workflow: `wf-${idx}`, ...s.rule })) });
+      }
+      if (op === 'validate_action') {
+        if (drifted) return send(409, { error: 'Historical Actions are read-only' });
+        return send(200, { valid: true, phase: 'submission', action: body.action, release: activeRelease });
+      }
+    }
+    return send(404, { error: `Unhandled ${req.method} ${req.url}` });
+  });
+
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const scriptPath = fileURLToPath(new URL('../../scripts/install-unified-foundry.mjs', import.meta.url));
+  const runCli = args => new Promise(resolve => {
+    execFile(process.execPath, [scriptPath, ...args], { encoding: 'utf8' }, (error, stdout, stderr) => {
+      resolve({ status: error ? (typeof error.code === 'number' ? error.code : 1) : 0, stdout, stderr });
+    });
+  });
+
+  try {
+    // 1. When validate_action returns 409 Historical Actions are read-only, --verify-only MUST fail non-zero with runtimeId drift diagnosis.
+    const failedCli = await runCli([
+      '--foundry-url', baseUrl,
+      '--org', 'monday',
+      '--ontology', 'MondayV2',
+      '--token', 'test-token',
+      '--verify-only',
+    ]);
+    assert.equal(failedCli.status, 1, `Expected exit 1 on 409 drift, got ${failedCli.status}: stderr=${failedCli.stderr}`);
+    assert.match(failedCli.stderr, /runtimeId drift/i);
+    assert.match(failedCli.stderr, /Historical Actions are read-only/i);
+    const failedManifest = JSON.parse(failedCli.stdout);
+    assert.equal(failedManifest.verification.ok, false);
+    assert.equal(failedManifest.verification.runtimeDrifted, true);
+    const actionCheck = failedManifest.verification.checks.find(c => c.name === 'live_action_validation');
+    assert.equal(actionCheck?.ok, false);
+    assert.match(actionCheck?.detail ?? '', /409 Historical Actions are read-only/);
+    assert.match(actionCheck?.detail ?? '', new RegExp(hostRuntimeId));
+
+    // 2. Once validate_action returns 200, --verify-only MUST pass with exit code 0.
+    drifted = false;
+    const passedCli = await runCli([
+      '--foundry-url', baseUrl,
+      '--org', 'monday',
+      '--ontology', 'MondayV2',
+      '--token', 'test-token',
+      '--verify-only',
+    ]);
+    assert.equal(passedCli.status, 0, `Expected exit 0 on 200 validate_action, got ${passedCli.status}: stderr=${passedCli.stderr}`);
+    const passedManifest = JSON.parse(passedCli.stdout);
+    assert.equal(passedManifest.verification.ok, true);
+    assert.equal(passedManifest.verification.runtimeDrifted, false);
+    assert.equal(passedManifest.verification.activeRelease, activeRelease);
+    const okCheck = passedManifest.verification.checks.find(c => c.name === 'live_action_validation');
+    assert.equal(okCheck?.ok, true);
+    assert.match(okCheck?.detail ?? '', /status=200 valid=true/);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test('install-unified-foundry performs drift-aware in-place rebind on 409 runtimeId drift and stays a true no-op when runtimeId matches', async () => {
+  const loaded = loadBuiltMondayV2Package();
+  const baseOpts = parseInstallArgs(['--foundry-url', 'https://foundry.example.internal', '--org', 'monday', '--ontology', 'MondayV2']);
+  const dry = await installUnifiedFoundry({ ...baseOpts, dryRun: true });
+  const expectedConfigDigest = dry.digests.solutionConfigDigest;
+
+  const projectionId = '3eadad01-06a9-412f-abbd-0755b904f1be';
+  const oldRelease = '4'.repeat(64);
+  const newRelease = '9'.repeat(64);
+  const newBundleDigest = 'd'.repeat(64);
+  const hostRuntimeId = 'f'.repeat(64);
+
+  const state = {
+    orgs: [{ id: 'monday', status: 'active' }],
+    activeRelease: oldRelease,
+    activeRuntimeId: '0'.repeat(64), // drifted relative to hostRuntimeId
+    installations: [{
+      id: '5bf90459-1cca-493a-b024-d587c6bfb5dd',
+      owner: 'org:monday',
+      customerId: 'monday',
+      ontology: 'MondayV2',
+      solutionId: 'monday-v2',
+      solutionVersion: loaded.ontologyPackage.version,
+      packageDigest: dry.digests.packageDigest,
+      solutionConfigDigest: expectedConfigDigest,
+      ontologyRelease: oldRelease,
+      bundleDigest: SHA_A,
+      state: 'installed',
+    }],
+    jobs: [{
+      ontology: 'MondayV2',
+      customerId: 'monday',
+      solutionId: 'monday-v2',
+      solutionConfigDigest: expectedConfigDigest,
+      state: 'installed',
+    }],
+    workflows: loaded.automateSpecs.map((s, idx) => ({ id: `wf-${idx + 1}`, revision: 1, ...s.workflow })),
+    rules: loaded.automateSpecs.map((s, idx) => ({ id: `rule-${idx + 1}`, revision: 1, workflow: `wf-${idx + 1}`, ...s.rule })),
+    branches: [],
+    bundles: [],
+    evaluations: [],
+  };
+
+  let calls = [];
+  const makeMockClient = (org = 'monday', ont = 'MondayV2') => ({
+    withOrganization: nextOrg => makeMockClient(nextOrg, ont),
+    withOntology: nextOnt => makeMockClient(org, nextOnt),
+    async service(name, input = {}) {
+      calls.push({ name, org, ont, input });
+      if (name === 'list_organizations') return { items: state.orgs };
+      if (name === 'list_solution_installations') return { items: state.installations };
+      if (name === 'get_solution_installation') return state.installations.find(i => i.id === input.installationId);
+      if (name === 'list_solution_install_jobs') return { items: state.jobs };
+      if (name === 'raw_definition') return loaded.ontologyPackage.document;
+      if (name === 'workflows') return { items: state.workflows };
+      if (name === 'rules') return { items: state.rules };
+      if (name === 'validate_action') {
+        if (state.activeRuntimeId !== hostRuntimeId) {
+          throw new OntologyError(409, { error: 'Historical Actions are read-only' });
+        }
+        return { valid: true, phase: 'submission', action: input.action, release: state.activeRelease };
+      }
+      if (name === 'create_branch') {
+        const b = { id: '42b091ca-d812-4074-959b-7a9a5daccb57', revision: 1, base_release: state.activeRelease, name: input.name };
+        state.branches.push(b);
+        return b;
+      }
+      if (name === 'prepare_branch') {
+        return { id: input.id, revision: input.revision + 1, state: 'submitted', release: newRelease, projection: projectionId };
+      }
+      if (name === 'create_candidate_bundle') {
+        const bdl = { bundleDigest: newBundleDigest, state: 'draft', ontologyRelease: input.ontologyRelease };
+        state.bundles.push(bdl);
+        return bdl;
+      }
+      if (name === 'record_bundle_evaluation') {
+        state.evaluations.push(input);
+        return { bundleState: 'approved', passed: input.passed };
+      }
+      if (name === 'evaluate_bundle_gate') {
+        const ok = state.evaluations.some(e => e.bundleDigest === input.bundleDigest && e.policy === 'monday_v2_static_check' && e.passed);
+        return { bundleDigest: input.bundleDigest, passed: ok };
+      }
+      if (name === 'review_branch') {
+        return { id: input.id, revision: input.revision + 1, state: 'approved', release: input.release };
+      }
+      if (name === 'merge_branch') {
+        state.activeRelease = input.release;
+        state.activeRuntimeId = hostRuntimeId;
+        return { id: input.id, revision: input.revision + 1, state: 'merged', release: input.release };
+      }
+      throw new Error(`Unexpected service call: ${name}`);
+    },
+  });
+
+  const getHealth = async () => ({ status: 'ok', implementationDigest: hostRuntimeId });
+
+  // 0. Sanity-check helper classification and --no-rebind-if-drifted opt-out.
+  assert.equal(isRuntimeDriftError(new OntologyError(409, { error: 'Historical Actions are read-only' })), true);
+  assert.equal(isRuntimeDriftError(new OntologyError(403, { error: 'Permission denied' })), false);
+  const noRebind = await installUnifiedFoundry(
+    parseInstallArgs(['--foundry-url', 'https://foundry.example.internal', '--org', 'monday', '--ontology', 'MondayV2', '--no-rebind-if-drifted']),
+    { getClient: async () => makeMockClient(), getHealth },
+  );
+  assert.equal(noRebind.action, 'noop-already-installed');
+  assert.equal(noRebind.verification.ok, false);
+  assert.equal(noRebind.verification.runtimeDrifted, true);
+  assert.equal(state.branches.length, 0, '--no-rebind-if-drifted must not mutate branches');
+
+  // 1. Default install:unified detects 409 runtimeId drift despite identical solutionConfigDigest and rebinds in-place!
+  calls = [];
+  const rebound = await installUnifiedFoundry(baseOpts, { getClient: async () => makeMockClient(), getHealth });
+  assert.equal(rebound.action, 'rebind-runtime-in-place');
+  assert.equal(rebound.rebind.projection, projectionId);
+  assert.equal(rebound.rebind.previousRelease, oldRelease);
+  assert.equal(rebound.rebind.ontologyRelease, newRelease);
+  assert.equal(rebound.rebind.bundleDigest, newBundleDigest);
+  assert.equal(rebound.rebind.runtimeId, hostRuntimeId);
+  assert.equal(rebound.verification.ok, true);
+  assert.equal(rebound.verification.runtimeDrifted, false);
+  assert.equal(rebound.verification.activeRelease, newRelease);
+  assert.deepEqual(
+    calls.filter(c => ['create_branch', 'prepare_branch', 'create_candidate_bundle', 'record_bundle_evaluation', 'evaluate_bundle_gate', 'review_branch', 'merge_branch'].includes(c.name)).map(c => c.name),
+    ['create_branch', 'prepare_branch', 'create_candidate_bundle', 'record_bundle_evaluation', 'evaluate_bundle_gate', 'review_branch', 'merge_branch'],
+  );
+
+  // 2. Subsequent run when runtimeId now matches stays a TRUE no-op (zero branch/bundle calls).
+  calls = [];
+  const noop = await installUnifiedFoundry(baseOpts, { getClient: async () => makeMockClient(), getHealth });
+  assert.equal(noop.action, 'noop-already-installed');
+  assert.equal(noop.rebind, undefined);
+  assert.equal(noop.verification.ok, true);
+  assert.equal(noop.verification.runtimeDrifted, false);
+  assert.equal(calls.some(c => ['create_branch', 'prepare_branch', 'create_candidate_bundle', 'merge_branch'].includes(c.name)), false);
+
+  // 3. Direct probeActionValidation check returns ok:true on 200.
+  const probe = await probeActionValidation(makeMockClient());
+  assert.equal(probe.ok, true);
+  assert.equal(probe.status, 200);
+  assert.equal(probe.runtimeDrifted, false);
 });
 
 test('all 5 workstation CLIs and foundry-target accept unified FOUNDRY_* flags/env while staying backwards compatible', async () => {
