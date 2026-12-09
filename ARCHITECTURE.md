@@ -1,6 +1,6 @@
 # Monday Architecture: Two-Repo Control/Execution Split & §7.3 Latency-Based Risk Boundary
 
-Monday separates **latency-insensitive research & governance** from **latency-sensitive execution & hard risk** across two independent repositories joined exclusively by three cold, cryptographically verified contracts.
+Monday separates **latency-insensitive research & governance** from **latency-sensitive execution & hard risk** across two independent repositories joined exclusively by four cold, cryptographically verified contracts.
 
 - **`proerror77/monday-foundry-solution`** (this repository): `MondayV2` Ontology `SolutionPackage` installed on unified MDN Foundry (`http://127.0.0.1:4780`, `--org monday --ontology MondayV2`), cold seam contracts (`contracts/`), and the lightweight RSI research pipeline (`research-pipeline/`).
 - **`proerror77/monday`** (separate repository): pure Rust `rust_hft` execution engine, frozen model inference, in-process millisecond hard risk, and cold seam CLIs (`tools/foundry-seam`).
@@ -22,16 +22,19 @@ Monday separates **latency-insensitive research & governance** from **latency-se
 |                       + FOLD_VALIDATION / SEALED_HOLDOUT markings                    |
 |  * Promotion & Four-Eyes: StrategyValidation -> PromotionDecision -> RiskApproval    |
 |  * Governance Mirrors: RiskPolicy (mirror only), PortfolioSnapshot cold backflow     |
+|  * Dual Cold Observability: off-box QuestDB (us ASOF JOIN) + MondayV2 Ontology SQL   |
 |  * Research Pipeline: research-pipeline/ (pre-run gate, Colab sandbox, Paper soak)   |
 +======================================================================================+
-           ^                                |                               ^
-           | Contract 1 (cold read-only)    | Contract 2 (offline signed)   | Contract 3 (cold pull receipt)
-           | monday-foundry-seam/v1         | monday.runtime_bundle.v1      | monday-execution-receipt/v1
-           |                                | + SignedDeploymentEnvelope    |
-           | monday-export-manifests        | monday-bundle-sign (Ed25519)  | monday-executor (pull mode)
-           | -> sync:domains --require-index| -> offline verify on startup  | -> RecordExecutionReceipt
-           | -> Postgres inventory (RO)     |                               |    (ExecutionReceiptIsVerified)
-           |                                v                               |
+       ^                      |                        ^                       ^
+       | Contract 1           | Contract 2             | Contract 3            | Contract 4 (cold async)
+       | monday-foundry-      | monday.runtime_        | monday-execution-     | monday.execution_quality_rollup.v1
+       | seam/v1              | bundle.v1 +            | receipt/v1            | + monday.account_ledger_projection.v1
+       | (cold read-only)     | SignedDeploymentEnv.   | (cold pull receipt)   |
+       |                      |                        |                       | ColdTelemetrySink -> off-box QuestDB
+       | monday-export-       | monday-bundle-sign     | monday-executor       |  + MondayV2 (4780) Ontology SQL;
+       | manifests ->         | (Ed25519) -> offline   | -> RecordExecution-   | AccountLedger -> MondayV2 1:1 IDs
+       | sync:domains -> RO   | verify on startup      |    Receipt            | (hot_path_foundry_calls_forbidden=true)
+       |                      v                        |                       |
 +======================================================================================+
 |  LATENCY-SENSITIVE EXECUTION & HARD-RISK HOT PATH  (proerror77/monday :: rust_hft)   |
 |  Zero Foundry runtime dependency · Zero network calls to 4780 on order path          |
@@ -39,12 +42,12 @@ Monday separates **latency-insensitive research & governance** from **latency-se
 |  * Millisecond Market Data & Feature Extraction                                      |
 |  * Frozen Model Inference: shared/model-runtime, hft-strategy-gbdt-wick              |
 |    (verified offline against contracts/strategy_b_v2_rust_parity_spec.json)          |
-|  * In-Process Hard Risk: risk-control/risk, oms-core, portfolio-core                 |
+|  * In-Process Hard Risk & AccountLedger: risk-control/risk, oms-core, portfolio-core |
 |    - cb_moderate cross-market 60m waterfall circuit breaker                          |
 |    - -800 bps IOC catastrophic stop-loss                                             |
 |    - max_concurrent = 4, daily -5% kill switch, max-DD -15% emergency halt           |
 |    - bounded slippage & post-only / IOC guards                                       |
-|  * DuckDB Execution Ledger & Cold Seam CLIs (tools/foundry-seam)                     |
+|  * DuckDB Execution Ledger, ColdTelemetrySink & Cold Seam CLIs (tools/foundry-seam)  |
 +======================================================================================+
 ```
 
@@ -60,12 +63,12 @@ Monday separates **latency-insensitive research & governance** from **latency-se
 | **Holdout Enforcement** | Records `ValidationSplit` claims & `DataExposureRecord` declarations; enforces `FOLD_VALIDATION` and `SEALED_HOLDOUT` marking isolation | Never accesses holdout datasets or evaluation labels |
 | **Risk Authority** | **Governance mirror only**: `RiskPolicy`, `RiskAssessment`, four-eyes `RiskApproval`, `PromotionDecision`, and read-only `RiskLimit` mirrors (`*Source`) | **Authoritative in-process hard risk** (`risk-control/risk`, `oms-core`, `portfolio-core`): `cb_moderate`, `-800 bps` IOC SL, `max_concurrent=4`, daily `-5%` / max-DD `-15%` halts, slippage bounds |
 | **Deployment Lifecycle** | Records desired-state intent (`Authorized -> Activating`, `SuspensionRequested`, `RetirementRequested`); never executes or signs | `monday-bundle-sign` signs `SignedDeploymentEnvelope` offline (Ed25519); pull-mode `monday-executor` applies lifecycle transitions and reports verified `ExecutionReceipt`s |
-| **Telemetry & Ledger** | Cold read-only ingestion (`sync:domains`) and async Paper `PortfolioSnapshot` / `Evidence` backflow (`paper_backflow_to_foundry.mjs`) | Authoritative order/fill/position/balance state and DuckDB execution ledger |
+| **Telemetry & Ledger** | Cold read-only ingestion (`sync:domains`), async Paper `PortfolioSnapshot` / `Evidence` backflow (`paper_backflow_to_foundry.mjs`), and dual cold observability sinks: off-box QuestDB (microsecond `ASOF JOIN`) + unified MDN Foundry `4780` `MondayV2` Ontology SQL (`executionQualityRollup` + `accountLedgerProjection` 1:1 IDs) | Authoritative in-process Rust `AccountLedger` (exact-decimal positions, open orders, exchange reconciliation; `hot_path_foundry_calls_forbidden: true`), `ColdTelemetrySink`, and DuckDB execution ledger |
 | **Secret Isolation** | Zero exchange API keys, zero Ed25519 private signing keys, zero live trading credentials | Signing keys and exchange credentials remain strictly within host/runtime boundaries |
 
 ---
 
-## 3. The Three Cold Airgap Contracts (`contracts/`)
+## 3. The Four Cold Airgap Contracts (`contracts/`)
 
 All cross-repository interfaces are versioned in [contracts/README.md](contracts/README.md):
 
@@ -80,6 +83,10 @@ All cross-repository interfaces are versioned in [contracts/README.md](contracts
 3. **`monday-execution-receipt/v1`** ([contracts/monday-execution-receipt.v1.schema.json](contracts/monday-execution-receipt.v1.schema.json))
    - **Producer**: External pull-mode `monday-executor` in `tools/foundry-seam`.
    - **Consumer**: `RecordExecutionReceipt` + `ExecutionReceiptIsVerified` in `MondayV2` (`solution-v2/implementation.mjs`), advancing `StrategyDeployment` (`Activating -> Active`, `Active -> Suspended`, `Retired`) only upon verified SHA-256 external receipts.
+4. **`monday.execution_quality_rollup.v1` + `monday.account_ledger_projection.v1`** ([contracts/monday-cold-execution-telemetry.v1.schema.json](contracts/monday-cold-execution-telemetry.v1.schema.json))
+   - **Producer**: Rust `ColdTelemetrySink` (W2-PR3), pure in-process Rust `AccountLedger` cold projection exporter (W3-PR2), and cold Paper exporters.
+   - **Consumers (Dual Cold Observability Sinks)**: Off-box **QuestDB** for microsecond `ASOF JOIN` execution analytics (`questdb_table_ref`), and unified MDN Foundry (`4780`) **`MondayV2` Postgres `inventory` / Ontology SQL** for cold execution-quality rollups and 1:1 semantic ID projections (`execution_venue_ref`, `trading_account_ref`, `strategy_version_ref`, `portfolio_ref`, optional `latest_snapshot_ref` / `latest_receipt_ref`).
+   - **Guardrails**: Codifies the §7.3 / ADR-0005 airgap with `hot_path_foundry_calls_forbidden: true` (const), exact decimal strings for all ledger quantities/prices/PnL, strict `additionalProperties: false`, and canonical SHA-256 `payload_digest`.
 
 ---
 
@@ -94,7 +101,7 @@ Risk controls are intentionally split by latency and authority:
 
 ## 5. Related Documentation
 
-- [contracts/README.md](contracts/README.md) — Single source of truth for the three cold seam schemas and `strategy_b_v2_rust_parity_spec.json`
+- [contracts/README.md](contracts/README.md) — Single source of truth for the four cold seam schemas and `strategy_b_v2_rust_parity_spec.json`
 - [research-pipeline/README.md](research-pipeline/README.md) — RSI research assembly line, Ontology V2 pre-run gate, Colab execution, unified sync, and cold Paper backflow
 - [docs/v2/p3.md](docs/v2/p3.md) — §7.3 pure-governance Actions, Machinery, Automate, and Agent Profiles
 - [docs/v2/p6.md](docs/v2/p6.md) — Holdout guards, single-writer contract, and `monday-foundry-seam/v1` verification

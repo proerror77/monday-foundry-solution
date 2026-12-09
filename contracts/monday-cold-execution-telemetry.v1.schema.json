@@ -1,0 +1,556 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/proerror77/monday-foundry-solution/contracts/monday-cold-execution-telemetry.v1.schema.json",
+  "title": "Monday Cold Execution Telemetry & AccountLedger Projection Contract (v1)",
+  "description": "Cold, read-only execution quality rollup and AccountLedger-to-MondayV2 1:1 semantic ID projection contract. Pre-aligns contracts/ for proerror77/monday W2-PR3 (Rust ColdTelemetrySink dual cold sinks: off-box QuestDB microsecond ASOF JOIN + unified MDN Foundry 4780 MondayV2 Postgres inventory / Ontology SQL) and W3-PR2 (pure in-process Rust AccountLedger -> MondayV2 1:1 ID projection), strictly codifying the §7.3 / ADR-0005 zero-hot-path airgap.",
+  "oneOf": [
+    { "$ref": "#/$defs/executionQualityRollup" },
+    { "$ref": "#/$defs/accountLedgerProjection" }
+  ],
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$",
+      "description": "Lowercase 64-hex SHA-256 digest."
+    },
+    "signedDecimalString": {
+      "type": "string",
+      "pattern": "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$",
+      "description": "Canonical signed base-10 exact decimal string (e.g. from rust_decimal::Decimal). Rejects NaN, Infinity, scientific notation, leading zeros, and JSON floating-point numbers."
+    },
+    "nonNegativeDecimalString": {
+      "type": "string",
+      "pattern": "^(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$",
+      "description": "Canonical non-negative base-10 exact decimal string (e.g. from rust_decimal::Decimal). Rejects negative values, NaN, Infinity, scientific notation, leading zeros, and JSON floating-point numbers."
+    },
+    "executionEnvironment": {
+      "type": "string",
+      "enum": ["paper", "shadow", "live_small", "live"],
+      "description": "Execution environment tier for the rollup window."
+    },
+    "accountMode": {
+      "type": "string",
+      "enum": [
+        "PAPER_ONLY_ZERO_REAL_MONEY",
+        "SHADOW",
+        "LIVE_SMALL",
+        "LIVE"
+      ],
+      "description": "Account operating mode aligned with MondayV2 TradingAccount.accountMode."
+    },
+    "selectivityCounters": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Non-negative execution selectivity, queue, and latency diagnostic counters aggregated over the rollup window.",
+      "required": [
+        "post_only_reject_count",
+        "cancel_race_fill_count",
+        "partial_fill_count",
+        "burst_latency_applied_count",
+        "missed_touch_queue_count"
+      ],
+      "properties": {
+        "post_only_reject_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Count of PostOnly limit orders rejected due to crossing the book."
+        },
+        "cancel_race_fill_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Count of fills occurring during an in-flight cancel request race."
+        },
+        "partial_fill_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Count of partial fill events recorded within the rollup window."
+        },
+        "burst_latency_applied_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Count of order/cancel events subject to burst latency injection (paper) or observed latency bursts."
+        },
+        "missed_touch_queue_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Count of price touches missed because queue-priority depth was not cleared."
+        }
+      }
+    },
+    "executionQualityRollup": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Cold execution quality rollup emitted by Rust ColdTelemetrySink (W2-PR3) and cold Paper exporters for unified MDN Foundry 4780 MondayV2 Postgres inventory / Ontology SQL ingestion alongside off-box QuestDB series storage.",
+      "required": [
+        "schema_version",
+        "generated_at",
+        "strategy_version_id",
+        "account_id",
+        "venue_id",
+        "environment",
+        "window_from",
+        "window_to",
+        "trade_count",
+        "tp_hits",
+        "sl_hits",
+        "ttl_exits",
+        "selectivity_counters",
+        "realized_half_spread_p50_bps",
+        "realized_half_spread_p90_bps",
+        "mean_net_bps",
+        "max_drawdown_pct",
+        "payload_digest"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "monday.execution_quality_rollup.v1",
+          "description": "Pinned version tag for cold execution quality rollup payloads."
+        },
+        "generated_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "UTC RFC-3339 timestamp when this cold rollup was generated."
+        },
+        "strategy_version_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "MondayV2 StrategyVersion primary key (e.g. sv:strategy-b-gbdt-v2)."
+        },
+        "account_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "MondayV2 TradingAccount primary key (e.g. acct:paper-bybit-tokyo-v2)."
+        },
+        "venue_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "MondayV2 ExecutionVenue primary key (e.g. venue:bybit-usdt-perps or venue:binance-usdm-perps)."
+        },
+        "environment": {
+          "$ref": "#/$defs/executionEnvironment"
+        },
+        "window_from": {
+          "type": "string",
+          "format": "date-time",
+          "description": "UTC RFC-3339 inclusive start timestamp of the aggregated rollup window."
+        },
+        "window_to": {
+          "type": "string",
+          "format": "date-time",
+          "description": "UTC RFC-3339 end timestamp of the aggregated rollup window."
+        },
+        "trade_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Total closed or completed trades within the rollup window."
+        },
+        "tp_hits": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Count of trades closed via take-profit."
+        },
+        "sl_hits": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Count of trades closed via stop-loss (including catastrophic IOC SL)."
+        },
+        "ttl_exits": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Count of trades exited upon time-to-live expiration."
+        },
+        "selectivity_counters": {
+          "$ref": "#/$defs/selectivityCounters"
+        },
+        "realized_half_spread_p50_bps": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Median (p50) realized half-spread paid or captured in basis points."
+        },
+        "realized_half_spread_p90_bps": {
+          "type": "number",
+          "minimum": 0,
+          "description": "90th percentile (p90) realized half-spread in basis points."
+        },
+        "mean_net_bps": {
+          "type": "number",
+          "description": "Mean realized net PnL per trade in basis points after fees, slippage, and funding."
+        },
+        "max_drawdown_pct": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Maximum peak-to-trough drawdown percentage observed within the window (non-negative magnitude)."
+        },
+        "payload_digest": {
+          "$ref": "#/$defs/sha256",
+          "description": "Lowercase 64-hex SHA-256 digest of the canonical rollup payload."
+        },
+        "fill_selectivity_gap_bps": {
+          "oneOf": [
+            { "type": "number" },
+            { "type": "null" }
+          ],
+          "description": "Optional realized minus theoretical fill-selectivity gap in basis points (null when insufficient armed signals)."
+        },
+        "evaluated_armed_signals": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Optional count of armed entry signals evaluated during the window."
+        },
+        "missed_deep_wicks_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Optional count of deep-wick opportunities missed due to maker selectivity or concurrency caps."
+        },
+        "top_symbol": {
+          "oneOf": [
+            { "type": "string", "minLength": 1, "maxLength": 64 },
+            { "type": "null" }
+          ],
+          "description": "Optional highest-frequency traded symbol in the window (null when trade_count is 0)."
+        },
+        "top_symbol_share_pct": {
+          "oneOf": [
+            { "type": "number", "minimum": 0, "maximum": 100 },
+            { "type": "null" }
+          ],
+          "description": "Optional percentage share [0..100] of trades attributed to top_symbol (null when trade_count is 0)."
+        },
+        "questdb_table_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Optional off-box QuestDB table or series reference backing microsecond ASOF JOIN execution telemetry."
+        },
+        "portfolio_snapshot_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Optional MondayV2 PortfolioSnapshot primary key (snapshotId) correlated with this rollup."
+        },
+        "execution_receipt_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "description": "Optional list of MondayV2 ExecutionReceipt primary keys (receiptId) covering active deployments in the window."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Optional freeform redacted operator or sink diagnostic notes."
+        }
+      }
+    },
+    "ledgerPosition": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Exact-decimal position projection from pure in-process Rust AccountLedger.",
+      "required": [
+        "symbol",
+        "venue_symbol",
+        "exact_decimal_qty",
+        "vwap_price",
+        "realized_pnl_usd",
+        "unrealized_pnl_usd",
+        "updated_at"
+      ],
+      "properties": {
+        "symbol": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Canonical Monday normalized symbol (e.g. BTCUSDT)."
+        },
+        "venue_symbol": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Native venue instrument symbol."
+        },
+        "exact_decimal_qty": {
+          "$ref": "#/$defs/signedDecimalString",
+          "description": "Signed exact decimal position quantity (positive long, negative short, zero flat)."
+        },
+        "vwap_price": {
+          "$ref": "#/$defs/nonNegativeDecimalString",
+          "description": "Non-negative exact decimal volume-weighted average entry price."
+        },
+        "realized_pnl_usd": {
+          "$ref": "#/$defs/signedDecimalString",
+          "description": "Signed exact decimal cumulative realized PnL in USD."
+        },
+        "unrealized_pnl_usd": {
+          "$ref": "#/$defs/signedDecimalString",
+          "description": "Signed exact decimal mark-to-market unrealized PnL in USD."
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "UTC RFC-3339 timestamp of the latest ledger update affecting this position."
+        }
+      }
+    },
+    "ledgerOpenOrder": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Exact-decimal open order projection from pure in-process Rust AccountLedger.",
+      "required": [
+        "order_id",
+        "client_order_id",
+        "symbol",
+        "side",
+        "order_type",
+        "tif",
+        "reduce_only",
+        "limit_price",
+        "original_qty",
+        "filled_qty",
+        "remaining_qty",
+        "state"
+      ],
+      "properties": {
+        "order_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Venue-assigned or deterministic local paper order identifier."
+        },
+        "client_order_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "Monday client order identifier emitted by in-process OMS."
+        },
+        "symbol": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Canonical Monday normalized symbol."
+        },
+        "side": {
+          "type": "string",
+          "enum": ["Buy", "Sell"],
+          "description": "Order side."
+        },
+        "order_type": {
+          "type": "string",
+          "enum": ["Limit", "Market"],
+          "description": "Order type."
+        },
+        "tif": {
+          "type": "string",
+          "enum": ["PostOnly", "GTC", "IOC", "FOK"],
+          "description": "Time-in-force policy."
+        },
+        "reduce_only": {
+          "type": "boolean",
+          "description": "True when the order may only reduce an existing position."
+        },
+        "limit_price": {
+          "oneOf": [
+            { "$ref": "#/$defs/nonNegativeDecimalString" },
+            { "type": "null" }
+          ],
+          "description": "Exact decimal limit price string for Limit orders, or null for Market orders."
+        },
+        "original_qty": {
+          "$ref": "#/$defs/nonNegativeDecimalString",
+          "description": "Exact decimal original order quantity."
+        },
+        "filled_qty": {
+          "$ref": "#/$defs/nonNegativeDecimalString",
+          "description": "Exact decimal cumulative filled quantity."
+        },
+        "remaining_qty": {
+          "$ref": "#/$defs/nonNegativeDecimalString",
+          "description": "Exact decimal remaining unfilled quantity."
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "PendingNew",
+            "Accepted",
+            "PartiallyFilled",
+            "CancelPending"
+          ],
+          "description": "Active non-terminal OMS open-order state."
+        }
+      }
+    },
+    "ledgerReconciliation": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Exchange reconciliation state tracked by the in-process Rust AccountLedger.",
+      "required": [
+        "exchange_reconciled",
+        "mismatch_count",
+        "last_reconciled_at"
+      ],
+      "properties": {
+        "exchange_reconciled": {
+          "type": "boolean",
+          "description": "True when local AccountLedger positions and open orders reconcile cleanly against exchange state."
+        },
+        "mismatch_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Count of unresolved discrepancies detected in the latest reconciliation cycle."
+        },
+        "last_reconciled_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "UTC RFC-3339 timestamp of the most recent completed reconciliation cycle."
+        }
+      }
+    },
+    "mondayV2Refs": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "1:1 semantic ID mapping from in-process Rust AccountLedger entities to MondayV2 cold ontology primary keys.",
+      "required": [
+        "execution_venue_ref",
+        "trading_account_ref",
+        "strategy_version_ref",
+        "portfolio_ref"
+      ],
+      "properties": {
+        "execution_venue_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "MondayV2 ExecutionVenue primary key (venueId, e.g. venue:bybit-usdt-perps)."
+        },
+        "trading_account_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "MondayV2 TradingAccount primary key (accountId, e.g. acct:paper-bybit-tokyo-v2)."
+        },
+        "strategy_version_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "MondayV2 StrategyVersion primary key (versionId, e.g. sv:strategy-b-gbdt-v2)."
+        },
+        "portfolio_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "MondayV2 Portfolio primary key (portfolioId, e.g. pf:paper-strategy-b-gbdt-v2)."
+        },
+        "latest_snapshot_ref": {
+          "oneOf": [
+            { "type": "string", "minLength": 1, "maxLength": 256 },
+            { "type": "null" }
+          ],
+          "description": "Optional MondayV2 PortfolioSnapshot primary key (snapshotId) associated with this projection."
+        },
+        "latest_receipt_ref": {
+          "oneOf": [
+            { "type": "string", "minLength": 1, "maxLength": 256 },
+            { "type": "null" }
+          ],
+          "description": "Optional MondayV2 ExecutionReceipt primary key (receiptId) associated with the active deployment."
+        }
+      }
+    },
+    "accountLedgerProjection": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "W3-PR2 1:1 semantic ID projection between pure in-process Rust AccountLedger domain objects and MondayV2 cold ontology records, strictly codifying the §7.3 / ADR-0005 zero-hot-path airgap.",
+      "required": [
+        "schema_version",
+        "projected_at",
+        "hot_path_foundry_calls_forbidden",
+        "ledger_sequence",
+        "strategy_version_id",
+        "account_id",
+        "venue_id",
+        "portfolio_id",
+        "account_mode",
+        "positions",
+        "open_orders",
+        "reconciliation",
+        "monday_v2_refs",
+        "payload_digest"
+      ],
+      "properties": {
+        "schema_version": {
+          "const": "monday.account_ledger_projection.v1",
+          "description": "Pinned version tag for cold AccountLedger-to-MondayV2 1:1 ID projection payloads."
+        },
+        "projected_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "UTC RFC-3339 timestamp when this cold read-only projection snapshot was emitted."
+        },
+        "hot_path_foundry_calls_forbidden": {
+          "type": "boolean",
+          "const": true,
+          "description": "Mandatory §7.3 / ADR-0005 airgap invariant: must always be true, proving AccountLedger operates strictly in-process with zero hot-path Foundry calls."
+        },
+        "ledger_sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Monotonic AccountLedger state sequence number at the instant of projection."
+        },
+        "strategy_version_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "MondayV2 StrategyVersion primary key (e.g. sv:strategy-b-gbdt-v2)."
+        },
+        "account_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "MondayV2 TradingAccount primary key (e.g. acct:paper-bybit-tokyo-v2)."
+        },
+        "venue_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "MondayV2 ExecutionVenue primary key (e.g. venue:bybit-usdt-perps)."
+        },
+        "portfolio_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "MondayV2 Portfolio primary key (e.g. pf:paper-strategy-b-gbdt-v2)."
+        },
+        "account_mode": {
+          "$ref": "#/$defs/accountMode"
+        },
+        "positions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ledgerPosition"
+          },
+          "description": "Current exact-decimal positions held by the in-process AccountLedger."
+        },
+        "open_orders": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ledgerOpenOrder"
+          },
+          "description": "Current active non-terminal open orders tracked by the in-process AccountLedger."
+        },
+        "reconciliation": {
+          "$ref": "#/$defs/ledgerReconciliation"
+        },
+        "monday_v2_refs": {
+          "$ref": "#/$defs/mondayV2Refs"
+        },
+        "payload_digest": {
+          "$ref": "#/$defs/sha256",
+          "description": "Lowercase 64-hex SHA-256 digest of the canonical AccountLedger projection payload."
+        }
+      }
+    }
+  }
+}
