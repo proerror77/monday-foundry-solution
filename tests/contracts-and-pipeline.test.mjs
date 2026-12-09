@@ -346,6 +346,9 @@ test('contracts/ JSON schemas parse cleanly and align with MondayV2 definitions'
   const artifactVariants = bundle.$defs.runtimeArtifact.oneOf.map(v => v.required[0]);
   assert.deepEqual(artifactVariants, ['ProbabilityReversal', 'Formula', 'Onnx', 'CexFourStage', 'FrozenModel', 'GbdtWick']);
   assert.equal(Object.keys(bundle.$defs.runtimeGbdtWickStrategy.properties).length, 32);
+  assert.deepEqual(bundle.$defs.runtimeGbdtWickStrategy.properties.venue.enum, ['bybit', 'binance']);
+  assert.deepEqual(bundle.$defs.runtimeGbdtWickStrategy.properties.market.enum, ['linear', 'usdm']);
+  assert.equal(bundle.$defs.runtimeGbdtWickStrategy.oneOf.length, 2);
 
   const envelope = bundle.$defs.signed_deployment_envelope;
   assert.equal(envelope.additionalProperties, false);
@@ -537,7 +540,7 @@ test('contracts/monday-runtime-bundle.v1.schema.json validates real Rust Runtime
     created_at: '2026-12-08T00:00:00Z',
   });
 
-  // 1. GbdtWick (PR #1487) with state_path present and omitted/null
+  // 1. GbdtWick (PR #1487 Bybit Linear & PR #1495 Binance USD-M) with state_path present and omitted/null
   const gbdtStrategy = {
     mission_id: 'strategy-b-v2-soak-202612',
     precommit_id: 'bybit-gbdt-wick-precommit:strategy-b-v2-soak-202612',
@@ -581,10 +584,23 @@ test('contracts/monday-runtime-bundle.v1.schema.json validates real Rust Runtime
     cancel_delay_ms: 250,
     state_path: '/app/state/strategy_b_v2_state.json',
   };
-  assertValidAgainstSchema(bundleSchema, baseBundle({ GbdtWick: { strategy: gbdtStrategy } }), 'RuntimeBundle GbdtWick with state_path');
+  assertValidAgainstSchema(bundleSchema, baseBundle({ GbdtWick: { strategy: gbdtStrategy } }), 'RuntimeBundle GbdtWick Bybit Linear with state_path');
   const { state_path: _omit, ...gbdtNoState } = gbdtStrategy;
-  assertValidAgainstSchema(bundleSchema, baseBundle({ GbdtWick: { strategy: gbdtNoState } }), 'RuntimeBundle GbdtWick without state_path');
-  assertValidAgainstSchema(bundleSchema, baseBundle({ GbdtWick: { strategy: { ...gbdtNoState, state_path: null } } }), 'RuntimeBundle GbdtWick with null state_path');
+  assertValidAgainstSchema(bundleSchema, baseBundle({ GbdtWick: { strategy: gbdtNoState } }), 'RuntimeBundle GbdtWick Bybit Linear without state_path');
+  assertValidAgainstSchema(bundleSchema, baseBundle({ GbdtWick: { strategy: { ...gbdtNoState, state_path: null } } }), 'RuntimeBundle GbdtWick Bybit Linear with null state_path');
+
+  const binanceGbdtStrategy = {
+    ...gbdtStrategy,
+    mission_id: 'strategy-b-v2-binance-usdm-202612',
+    precommit_id: 'binance-gbdt-wick-precommit:strategy-b-v2-binance-usdm-202612',
+    venue: 'binance',
+    market: 'usdm',
+    taker_fee_bps: 5.0,
+  };
+  assertValidAgainstSchema(bundleSchema, baseBundle({ GbdtWick: { strategy: binanceGbdtStrategy } }), 'RuntimeBundle GbdtWick Binance USD-M with state_path');
+  const { state_path: _omitBinance, ...binanceGbdtNoState } = binanceGbdtStrategy;
+  assertValidAgainstSchema(bundleSchema, baseBundle({ GbdtWick: { strategy: binanceGbdtNoState } }), 'RuntimeBundle GbdtWick Binance USD-M without state_path');
+  assertValidAgainstSchema(bundleSchema, baseBundle({ GbdtWick: { strategy: { ...binanceGbdtNoState, state_path: null } } }), 'RuntimeBundle GbdtWick Binance USD-M with null state_path');
 
   // 2. FrozenModel (Ridge + ShallowCart)
   const executionContract = {
@@ -787,8 +803,63 @@ test('contracts/monday-runtime-bundle.v1.schema.json validates real Rust Runtime
   );
   assertInvalidAgainstSchema(
     bundleSchema,
+    baseBundle({ GbdtWick: { strategy: { ...gbdtStrategy, venue: 'okx' } } }),
+    'GbdtWick unsupported venue must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    bundleSchema,
     baseBundle({ GbdtWick: { strategy: { ...gbdtStrategy, venue: 'binance' } } }),
-    'GbdtWick wrong venue must be rejected',
+    'GbdtWick mismatched (binance, linear) with bybit precommit_id must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    bundleSchema,
+    baseBundle({ GbdtWick: { strategy: { ...binanceGbdtStrategy, market: 'linear' } } }),
+    'GbdtWick mismatched (binance, linear) with binance precommit_id must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    bundleSchema,
+    baseBundle({ GbdtWick: { strategy: { ...gbdtStrategy, market: 'usdm' } } }),
+    'GbdtWick mismatched (bybit, usdm) with bybit precommit_id must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    bundleSchema,
+    baseBundle({ GbdtWick: { strategy: { ...binanceGbdtStrategy, venue: 'bybit' } } }),
+    'GbdtWick mismatched (bybit, usdm) with binance precommit_id must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    bundleSchema,
+    baseBundle({ GbdtWick: { strategy: { ...binanceGbdtStrategy, precommit_id: 'bybit-gbdt-wick-precommit:strategy-b-v2-binance-usdm-202612' } } }),
+    'GbdtWick mismatched (binance, usdm) with bybit precommit_id must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    bundleSchema,
+    baseBundle({ GbdtWick: { strategy: { ...gbdtStrategy, precommit_id: 'binance-gbdt-wick-precommit:strategy-b-v2-soak-202612' } } }),
+    'GbdtWick mismatched (bybit, linear) with binance precommit_id must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    bundleSchema,
+    baseBundle({ GbdtWick: { strategy: { ...gbdtStrategy, market: 'spot' } } }),
+    'GbdtWick unsupported market (bybit, spot) must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    bundleSchema,
+    baseBundle({ GbdtWick: { strategy: { ...binanceGbdtStrategy, market: 'spot' } } }),
+    'GbdtWick unsupported market (binance, spot) must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    bundleSchema,
+    baseBundle({ GbdtWick: { strategy: { ...gbdtStrategy, precommit_id: 'bybit-gbdt-wick-precommit:' } } }),
+    'GbdtWick empty bybit precommit_id suffix must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    bundleSchema,
+    baseBundle({ GbdtWick: { strategy: { ...binanceGbdtStrategy, precommit_id: 'binance-gbdt-wick-precommit:' } } }),
+    'GbdtWick empty binance precommit_id suffix must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    bundleSchema,
+    baseBundle({ GbdtWick: { strategy: { ...binanceGbdtStrategy, unknown_extra_field: 1 } } }),
+    'GbdtWick Binance USD-M unknown extra property must be rejected',
   );
   assertInvalidAgainstSchema(
     bundleSchema,
