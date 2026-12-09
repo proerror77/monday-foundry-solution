@@ -77,6 +77,39 @@
         }
       }
     },
+    "feedValidityTransitions": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional non-negative FeedValidityGate state-transition and protective cancel-all counters emitted by proerror77/monday P0-1.",
+      "required": [
+        "stale_count",
+        "crossed_count",
+        "gapped_count",
+        "cancel_all_triggers"
+      ],
+      "properties": {
+        "stale_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Count of transitions into FeedValidity::Stale within the rollup window."
+        },
+        "crossed_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Count of transitions into FeedValidity::Crossed within the rollup window."
+        },
+        "gapped_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Count of transitions into FeedValidity::Gapped within the rollup window."
+        },
+        "cancel_all_triggers": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Count of protective synchronous cancel-all actions triggered by FeedValidityGate transitions."
+        }
+      }
+    },
     "executionQualityRollup": {
       "type": "object",
       "additionalProperties": false,
@@ -164,6 +197,10 @@
         },
         "selectivity_counters": {
           "$ref": "#/$defs/selectivityCounters"
+        },
+        "feed_validity_transitions": {
+          "$ref": "#/$defs/feedValidityTransitions",
+          "description": "Optional FeedValidityGate transition and cancel-all counters emitted by proerror77/monday P0-1."
         },
         "realized_half_spread_p50_bps": {
           "type": "number",
