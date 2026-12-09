@@ -340,6 +340,15 @@ test('contracts/ JSON schemas parse cleanly and align with MondayV2 definitions'
     assert.ok(bundle.required.includes(field), `monday.runtime_bundle.v1 must require ${field}`);
     assert.ok(Object.hasOwn(bundle.properties, field), `monday.runtime_bundle.v1 must define ${field}`);
   }
+  assert.ok(Object.hasOwn(bundle.properties, 'evm_clmm_pools'), 'monday.runtime_bundle.v1 must define optional evm_clmm_pools');
+  assert.ok(!bundle.required.includes('evm_clmm_pools'), 'monday.runtime_bundle.v1 evm_clmm_pools must remain optional');
+  const clmmPoolDef = bundle.$defs.evmClmmPoolConfig;
+  assert.equal(clmmPoolDef.additionalProperties, false);
+  assert.equal(clmmPoolDef.properties.hooks.const, '0x0000000000000000000000000000000000000000');
+  assert.equal(clmmPoolDef.oneOf.length, 2);
+  for (const key of Object.keys(clmmPoolDef.properties)) {
+    assert.match(key, /^[a-z][a-z0-9_]*$/, `evmClmmPoolConfig property "${key}" must be snake_case`);
+  }
   for (const key of Object.keys(bundle.properties)) {
     assert.match(key, /^[a-z][a-z0-9_]*$/, `monday.runtime_bundle.v1 property "${key}" must be snake_case`);
   }
@@ -397,6 +406,10 @@ test('contracts/ JSON schemas parse cleanly and align with MondayV2 definitions'
     assert.ok(Object.hasOwn(rollup.properties, field), `executionQualityRollup must define ${field}`);
   }
   const expectedRollupOptional = [
+    'feed_validity_transitions',
+    'oms_reject_escalation',
+    'fill_markouts_bps',
+    'onchain_state_checks',
     'fill_selectivity_gap_bps',
     'evaluated_armed_signals',
     'missed_deep_wicks_count',
@@ -448,6 +461,10 @@ test('contracts/ JSON schemas parse cleanly and align with MondayV2 definitions'
   for (const defName of [
     'executionQualityRollup',
     'selectivityCounters',
+    'feedValidityTransitions',
+    'omsRejectEscalation',
+    'fillMarkoutsBps',
+    'onchainStateCheck',
     'accountLedgerProjection',
     'ledgerPosition',
     'ledgerOpenOrder',
@@ -792,10 +809,144 @@ test('contracts/monday-runtime-bundle.v1.schema.json validates real Rust Runtime
     bundleSchema.$defs.runtime_bundle_attestation,
   );
 
+  // 7. Optional Stage 3 P2-4 evm_clmm_pools[] (public-EVM Uniswap v3/v4 read-only projection)
+  const univ3UsdcWethPool = {
+    chain_id: 1,
+    protocol: 'univ3',
+    factory_or_pool_manager: '0x1F98431c8aD98523631AE4a59f267346ea31F984',
+    pool_id_or_address: '0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640',
+    token0: '0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48',
+    token1: '0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2',
+    token0_decimals: 6,
+    token1_decimals: 18,
+    fee_pips: 500,
+    tick_spacing: 10,
+    hooks: '0x0000000000000000000000000000000000000000',
+    invert_pair: true,
+    depth_ticks: 200,
+    code_hash: `0x${hex64('c')}`,
+  };
+  const univ4BaseEthUsdcPool = {
+    chain_id: 8453,
+    protocol: 'univ4',
+    factory_or_pool_manager: '0x498581ff718922c3f8e6a244956af099b2652b2b',
+    pool_id_or_address: `0x${hex64('d')}`,
+    token0: '0x0000000000000000000000000000000000000000',
+    token1: '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913',
+    token0_decimals: 18,
+    token1_decimals: 6,
+    fee_pips: 500,
+    tick_spacing: 10,
+    hooks: '0x0000000000000000000000000000000000000000',
+    invert_pair: false,
+    depth_ticks: 500,
+  };
+  assertValidAgainstSchema(
+    bundleSchema,
+    { ...baseBundle({ GbdtWick: { strategy: gbdtStrategy } }), evm_clmm_pools: [] },
+    'RuntimeBundle with empty evm_clmm_pools array',
+  );
+  assertValidAgainstSchema(
+    bundleSchema,
+    { ...baseBundle({ GbdtWick: { strategy: gbdtStrategy } }), evm_clmm_pools: [univ3UsdcWethPool, univ4BaseEthUsdcPool] },
+    'RuntimeBundle with public-EVM Uni v3 (invert_pair=true, code_hash) + Uni v4 (bytes32 PoolId, omitted code_hash)',
+  );
+  assertValidAgainstSchema(
+    bundleSchema,
+    { ...baseBundle({ GbdtWick: { strategy: gbdtStrategy } }), evm_clmm_pools: [{ ...univ4BaseEthUsdcPool, code_hash: null }] },
+    'RuntimeBundle with evm_clmm_pools explicit null code_hash',
+  );
+  assertValidAgainstSchema(
+    bundleSchema,
+    { ...baseBundle({ GbdtWick: { strategy: gbdtStrategy } }), evm_clmm_pools: [{ ...univ3UsdcWethPool, token0_decimals: 0, token1_decimals: 36, fee_pips: 999999, depth_ticks: 2000 }] },
+    'RuntimeBundle with evm_clmm_pools boundary bounds (decimals 0..36, fee_pips 999999, depth_ticks 2000)',
+  );
+
   // Negative tests
   const { schema_version: _missingSchema, ...noSchemaVersion } = formulaBundle;
   assertInvalidAgainstSchema(bundleSchema, noSchemaVersion, 'RuntimeBundle missing schema_version');
   assertInvalidAgainstSchema(bundleSchema, { ...formulaBundle, extra_field: 1 }, 'RuntimeBundle unknown top-level field');
+  assertInvalidAgainstSchema(
+    bundleSchema,
+    { ...formulaBundle, evm_clmm_pools: null },
+    'RuntimeBundle null evm_clmm_pools must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    bundleSchema,
+    { ...formulaBundle, evm_clmm_pools: univ3UsdcWethPool },
+    'RuntimeBundle non-array evm_clmm_pools must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    bundleSchema,
+    { ...formulaBundle, evm_clmm_pools: [{ ...univ3UsdcWethPool, pool_id_or_address: `0x${hex64('d')}` }] },
+    'evm_clmm_pools univ3 with 32-byte PoolId must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    bundleSchema,
+    { ...formulaBundle, evm_clmm_pools: [{ ...univ4BaseEthUsdcPool, pool_id_or_address: '0x88e6A0c2dDD26FEEb64F039a2c41296FcB3f5640' }] },
+    'evm_clmm_pools univ4 with 20-byte pool address must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    bundleSchema,
+    { ...formulaBundle, evm_clmm_pools: [{ ...univ4BaseEthUsdcPool, hooks: '0x0000000000000000000000000000000000000001' }] },
+    'evm_clmm_pools non-zero Uni v4 hooks must be rejected fail-closed',
+  );
+  assertInvalidAgainstSchema(
+    bundleSchema,
+    { ...formulaBundle, evm_clmm_pools: [{ ...univ3UsdcWethPool, protocol: 'univ2' }] },
+    'evm_clmm_pools unsupported protocol must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    bundleSchema,
+    { ...formulaBundle, evm_clmm_pools: [{ ...univ3UsdcWethPool, chain_id: 0 }] },
+    'evm_clmm_pools chain_id=0 must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    bundleSchema,
+    { ...formulaBundle, evm_clmm_pools: [{ ...univ3UsdcWethPool, token0_decimals: 37 }] },
+    'evm_clmm_pools token0_decimals > 36 (i128 safety bound) must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    bundleSchema,
+    { ...formulaBundle, evm_clmm_pools: [{ ...univ3UsdcWethPool, fee_pips: 0 }] },
+    'evm_clmm_pools fee_pips=0 must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    bundleSchema,
+    { ...formulaBundle, evm_clmm_pools: [{ ...univ4BaseEthUsdcPool, fee_pips: 8388608 }] },
+    'evm_clmm_pools dynamic fee flag (0x800000) must be rejected fail-closed',
+  );
+  assertInvalidAgainstSchema(
+    bundleSchema,
+    { ...formulaBundle, evm_clmm_pools: [{ ...univ3UsdcWethPool, tick_spacing: 0 }] },
+    'evm_clmm_pools tick_spacing=0 must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    bundleSchema,
+    { ...formulaBundle, evm_clmm_pools: [{ ...univ3UsdcWethPool, depth_ticks: 0 }] },
+    'evm_clmm_pools depth_ticks=0 must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    bundleSchema,
+    { ...formulaBundle, evm_clmm_pools: [{ ...univ3UsdcWethPool, depth_ticks: 2001 }] },
+    'evm_clmm_pools depth_ticks > 2000 must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    bundleSchema,
+    { ...formulaBundle, evm_clmm_pools: [{ ...univ3UsdcWethPool, code_hash: '0x1234' }] },
+    'evm_clmm_pools malformed code_hash must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    bundleSchema,
+    { ...formulaBundle, evm_clmm_pools: [{ ...univ3UsdcWethPool, private_key_ref: 'forbidden' }] },
+    'evm_clmm_pools extra property must be rejected',
+  );
+  const { invert_pair: _omitInvert, ...poolMissingInvert } = univ3UsdcWethPool;
+  assertInvalidAgainstSchema(
+    bundleSchema,
+    { ...formulaBundle, evm_clmm_pools: [poolMissingInvert] },
+    'evm_clmm_pools missing required invert_pair must be rejected',
+  );
   assertInvalidAgainstSchema(
     bundleSchema,
     baseBundle({ kind: 'gbdt', sha256: hex64('9') }),
@@ -1107,6 +1258,41 @@ test('contracts/monday-cold-execution-telemetry.v1.schema.json validates monday.
       expected_reject_cooldowns: 2,
       fatal_reject_halts: 0,
     },
+    fill_markouts_bps: {
+      h0s: '4.25',
+      h1s: '3.10',
+      h2s: '1.85',
+      h4s: '-0.50',
+      h8s: '-1.20',
+      h16s: '2.05',
+      sample_count: 18,
+    },
+    onchain_state_checks: [
+      {
+        chain_id: 1,
+        venue: 'univ3:ethereum',
+        reorg_resync_count: 0,
+        window_drift_count: 0,
+        bloom_retry_timeouts: 1,
+        last_verified_block: 21500123,
+      },
+      {
+        chain_id: 8453,
+        venue: 'univ4:base',
+        reorg_resync_count: 1,
+        window_drift_count: 0,
+        bloom_retry_timeouts: 0,
+        last_verified_block: 24100888,
+      },
+      {
+        chain_id: 137,
+        venue: 'polymarket:polygon',
+        reorg_resync_count: 2,
+        window_drift_count: 0,
+        bloom_retry_timeouts: 0,
+        last_verified_block: 65200444,
+      },
+    ],
     mean_net_bps: 14.8,
     fill_selectivity_gap_bps: -3.2,
     evaluated_armed_signals: 142,
@@ -1297,6 +1483,221 @@ test('contracts/monday-cold-execution-telemetry.v1.schema.json validates monday.
     telemetrySchema,
     { ...minimalRollup, oms_reject_escalation: null },
     'executionQualityRollup null oms_reject_escalation',
+  );
+
+  // Stage 3 P2-1 fill_markouts_bps positive & negative tests
+  assertValidAgainstSchema(
+    telemetrySchema,
+    {
+      ...minimalRollup,
+      fill_markouts_bps: {
+        h0s: '0',
+        h1s: '0',
+        h2s: '0',
+        h4s: '0',
+        h8s: '0',
+        h16s: '0',
+        sample_count: 0,
+      },
+    },
+    'executionQualityRollup with zeroed fill_markouts_bps',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    {
+      ...minimalRollup,
+      fill_markouts_bps: {
+        h0s: '1.0',
+        h1s: '1.0',
+        h2s: '1.0',
+        h4s: '1.0',
+        h8s: '1.0',
+        sample_count: 5,
+      },
+    },
+    'executionQualityRollup fill_markouts_bps missing h16s',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    {
+      ...minimalRollup,
+      fill_markouts_bps: {
+        h0s: 1.25,
+        h1s: '1.0',
+        h2s: '1.0',
+        h4s: '1.0',
+        h8s: '1.0',
+        h16s: '1.0',
+        sample_count: 5,
+      },
+    },
+    'executionQualityRollup fill_markouts_bps JSON float must be rejected (exact decimal string required)',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    {
+      ...minimalRollup,
+      fill_markouts_bps: {
+        h0s: 'NaN',
+        h1s: '1.0',
+        h2s: '1.0',
+        h4s: '1.0',
+        h8s: '1.0',
+        h16s: '1.0',
+        sample_count: 5,
+      },
+    },
+    'executionQualityRollup fill_markouts_bps NaN string must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    {
+      ...minimalRollup,
+      fill_markouts_bps: {
+        h0s: '0',
+        h1s: '0',
+        h2s: '0',
+        h4s: '0',
+        h8s: '0',
+        h16s: '0',
+        sample_count: -1,
+      },
+    },
+    'executionQualityRollup fill_markouts_bps negative sample_count must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    {
+      ...minimalRollup,
+      fill_markouts_bps: {
+        h0s: '0',
+        h1s: '0',
+        h2s: '0',
+        h4s: '0',
+        h8s: '0',
+        h16s: '0',
+        sample_count: 1,
+        h32s: '0',
+      },
+    },
+    'executionQualityRollup extra key inside fill_markouts_bps must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    { ...minimalRollup, fill_markouts_bps: null },
+    'executionQualityRollup null fill_markouts_bps must be rejected',
+  );
+
+  // Stage 3 P2-2..P2-4 onchain_state_checks[] positive & negative tests
+  assertValidAgainstSchema(
+    telemetrySchema,
+    { ...minimalRollup, onchain_state_checks: [] },
+    'executionQualityRollup with empty onchain_state_checks array',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    {
+      ...minimalRollup,
+      onchain_state_checks: {
+        chain_id: 1,
+        venue: 'univ3:ethereum',
+        reorg_resync_count: 0,
+        window_drift_count: 0,
+        bloom_retry_timeouts: 0,
+        last_verified_block: 100,
+      },
+    },
+    'executionQualityRollup bare object onchain_state_checks must be rejected (array required)',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    { ...minimalRollup, onchain_state_checks: null },
+    'executionQualityRollup null onchain_state_checks must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    {
+      ...minimalRollup,
+      onchain_state_checks: [
+        {
+          chain_id: 0,
+          venue: 'univ3:ethereum',
+          reorg_resync_count: 0,
+          window_drift_count: 0,
+          bloom_retry_timeouts: 0,
+          last_verified_block: 100,
+        },
+      ],
+    },
+    'executionQualityRollup onchain_state_checks chain_id=0 must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    {
+      ...minimalRollup,
+      onchain_state_checks: [
+        {
+          chain_id: 1,
+          venue: '',
+          reorg_resync_count: 0,
+          window_drift_count: 0,
+          bloom_retry_timeouts: 0,
+          last_verified_block: 100,
+        },
+      ],
+    },
+    'executionQualityRollup onchain_state_checks empty venue must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    {
+      ...minimalRollup,
+      onchain_state_checks: [
+        {
+          chain_id: 42161,
+          venue: 'univ3:arbitrum',
+          reorg_resync_count: -1,
+          window_drift_count: 0,
+          bloom_retry_timeouts: 0,
+          last_verified_block: 100,
+        },
+      ],
+    },
+    'executionQualityRollup onchain_state_checks negative reorg_resync_count must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    {
+      ...minimalRollup,
+      onchain_state_checks: [
+        {
+          chain_id: 42161,
+          venue: 'univ3:arbitrum',
+          reorg_resync_count: 0,
+          window_drift_count: 0,
+          bloom_retry_timeouts: 0,
+        },
+      ],
+    },
+    'executionQualityRollup onchain_state_checks missing last_verified_block must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    {
+      ...minimalRollup,
+      onchain_state_checks: [
+        {
+          chain_id: 42161,
+          venue: 'univ3:arbitrum',
+          reorg_resync_count: 0,
+          window_drift_count: 0,
+          bloom_retry_timeouts: 0,
+          last_verified_block: 100,
+          extra_onchain_field: true,
+        },
+      ],
+    },
+    'executionQualityRollup extra key inside onchain_state_checks item must be rejected',
   );
 
   for (const badDigest of ['abc', 'A'.repeat(64), 'g'.repeat(64), `${digest}0`]) {
@@ -1593,6 +1994,19 @@ test('contracts/monday-cold-execution-telemetry.v1.schema.json validates monday.
     telemetrySchema,
     { ...baseProjection, unknown_extra: 1 },
     'accountLedgerProjection unknown top-level field must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    {
+      ...baseProjection,
+      fill_markouts_bps: { h0s: '0', h1s: '0', h2s: '0', h4s: '0', h8s: '0', h16s: '0', sample_count: 0 },
+    },
+    'accountLedgerProjection must reject executionQualityRollup-only fill_markouts_bps',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    { ...baseProjection, onchain_state_checks: [] },
+    'accountLedgerProjection must reject executionQualityRollup-only onchain_state_checks',
   );
   assertInvalidAgainstSchema(
     telemetrySchema,

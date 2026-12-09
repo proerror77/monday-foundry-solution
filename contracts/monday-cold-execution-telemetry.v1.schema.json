@@ -143,6 +143,97 @@
         }
       }
     },
+    "fillMarkoutsBps": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional exact-decimal multi-horizon fill markouts (net of fees, vs own-order-excluded Top-16 microprice) emitted by proerror77/monday P2-1.",
+      "required": [
+        "h0s",
+        "h1s",
+        "h2s",
+        "h4s",
+        "h8s",
+        "h16s",
+        "sample_count"
+      ],
+      "properties": {
+        "h0s": {
+          "$ref": "#/$defs/signedDecimalString",
+          "description": "Signed exact decimal mean fill markout at 0s horizon in basis points."
+        },
+        "h1s": {
+          "$ref": "#/$defs/signedDecimalString",
+          "description": "Signed exact decimal mean fill markout at +1s horizon in basis points."
+        },
+        "h2s": {
+          "$ref": "#/$defs/signedDecimalString",
+          "description": "Signed exact decimal mean fill markout at +2s horizon in basis points."
+        },
+        "h4s": {
+          "$ref": "#/$defs/signedDecimalString",
+          "description": "Signed exact decimal mean fill markout at +4s horizon in basis points."
+        },
+        "h8s": {
+          "$ref": "#/$defs/signedDecimalString",
+          "description": "Signed exact decimal mean fill markout at +8s horizon in basis points."
+        },
+        "h16s": {
+          "$ref": "#/$defs/signedDecimalString",
+          "description": "Signed exact decimal mean fill markout at +16s horizon in basis points."
+        },
+        "sample_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Count of fills aggregated into the markout horizon vector."
+        }
+      }
+    },
+    "onchainStateCheck": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Per-chain on-chain feed finality, reorg resync, windowed RPC state self-check drift, and bloom retry counters emitted by proerror77/monday P2-2..P2-4.",
+      "required": [
+        "chain_id",
+        "venue",
+        "reorg_resync_count",
+        "window_drift_count",
+        "bloom_retry_timeouts",
+        "last_verified_block"
+      ],
+      "properties": {
+        "chain_id": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "EVM EIP-155 chain ID (e.g. 1=Ethereum, 42161=Arbitrum, 8453=Base, 137=Polygon)."
+        },
+        "venue": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Canonical on-chain venue or protocol identifier (e.g. univ3:ethereum, univ4:base, polymarket:polygon)."
+        },
+        "reorg_resync_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Count of block reorg or parent-hash mismatch resync events observed within the rollup window."
+        },
+        "window_drift_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Count of windowed RPC storage/call state self-check drifts detected against local projected state."
+        },
+        "bloom_retry_timeouts": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Count of speculative-head eth_getLogs bloom-filter retry timeouts within the rollup window."
+        },
+        "last_verified_block": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Highest verified EVM block number confirmed by the windowed on-chain state checker."
+        }
+      }
+    },
     "executionQualityRollup": {
       "type": "object",
       "additionalProperties": false,
@@ -238,6 +329,17 @@
         "oms_reject_escalation": {
           "$ref": "#/$defs/omsRejectEscalation",
           "description": "Optional AccountLedger/OMS cancel-reject, PendingFill, and SubmitRejectPolicy escalation counters emitted by proerror77/monday P0-3."
+        },
+        "fill_markouts_bps": {
+          "$ref": "#/$defs/fillMarkoutsBps",
+          "description": "Optional exact-decimal [0,1,2,4,8,16]s fill markout horizon vector emitted by proerror77/monday P2-1."
+        },
+        "onchain_state_checks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/onchainStateCheck"
+          },
+          "description": "Optional multi-chain array of on-chain reorg resync, windowed RPC drift, and bloom retry self-check telemetry emitted by proerror77/monday P2-2..P2-4."
         },
         "realized_half_spread_p50_bps": {
           "type": "number",
