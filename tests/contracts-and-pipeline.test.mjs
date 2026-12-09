@@ -269,7 +269,7 @@ function assertInvalidAgainstSchema(rootSchema, value, label, subSchema = rootSc
 
 test('contracts/ JSON schemas parse cleanly and align with MondayV2 definitions', () => {
   const jsonFiles = walkFiles(CONTRACTS_DIR).filter(f => f.endsWith('.json'));
-  assert.ok(jsonFiles.length >= 4, 'expected 3 JSON schemas plus parity spec in contracts/');
+  assert.ok(jsonFiles.length >= 5, 'expected 4 JSON schemas plus parity spec in contracts/');
   for (const file of jsonFiles) {
     assert.doesNotThrow(() => JSON.parse(readFileSync(file, 'utf8')), `${relative(REPO_ROOT, file)} must parse as JSON`);
   }
@@ -355,6 +355,108 @@ test('contracts/ JSON schemas parse cleanly and align with MondayV2 definitions'
   const attestation = bundle.$defs.runtime_bundle_attestation;
   assert.equal(attestation.additionalProperties, false);
   assert.deepEqual(attestation.required, ['schema_version', 'bundle_id', 'bundle_hash', 'key_id', 'signature_hex']);
+
+  // 4. monday-cold-execution-telemetry/v1 (executionQualityRollup + accountLedgerProjection)
+  const telemetry = JSON.parse(readFileSync(join(CONTRACTS_DIR, 'monday-cold-execution-telemetry.v1.schema.json'), 'utf8'));
+  assertOnlySupportedKeywords(telemetry);
+  assert.equal(telemetry.$schema, 'https://json-schema.org/draft/2020-12/schema');
+  assert.deepEqual(
+    telemetry.oneOf.map(branch => branch.$ref),
+    ['#/$defs/executionQualityRollup', '#/$defs/accountLedgerProjection'],
+  );
+  assert.equal(telemetry.$defs.sha256.pattern, '^[a-f0-9]{64}$');
+
+  const rollup = telemetry.$defs.executionQualityRollup;
+  assert.equal(rollup.additionalProperties, false);
+  assert.equal(rollup.properties.schema_version.const, 'monday.execution_quality_rollup.v1');
+  const expectedRollupRequired = [
+    'schema_version',
+    'generated_at',
+    'strategy_version_id',
+    'account_id',
+    'venue_id',
+    'environment',
+    'window_from',
+    'window_to',
+    'trade_count',
+    'tp_hits',
+    'sl_hits',
+    'ttl_exits',
+    'selectivity_counters',
+    'realized_half_spread_p50_bps',
+    'realized_half_spread_p90_bps',
+    'mean_net_bps',
+    'max_drawdown_pct',
+    'payload_digest',
+  ];
+  for (const field of expectedRollupRequired) {
+    assert.ok(rollup.required.includes(field), `executionQualityRollup must require ${field}`);
+    assert.ok(Object.hasOwn(rollup.properties, field), `executionQualityRollup must define ${field}`);
+  }
+  const expectedRollupOptional = [
+    'fill_selectivity_gap_bps',
+    'evaluated_armed_signals',
+    'missed_deep_wicks_count',
+    'top_symbol',
+    'top_symbol_share_pct',
+    'questdb_table_ref',
+    'portfolio_snapshot_id',
+    'execution_receipt_ids',
+    'notes',
+  ];
+  for (const optField of expectedRollupOptional) {
+    assert.ok(Object.hasOwn(rollup.properties, optField), `executionQualityRollup must define optional ${optField}`);
+    assert.ok(!rollup.required.includes(optField), `executionQualityRollup optional ${optField} must not be required`);
+  }
+  const selectivity = telemetry.$defs.selectivityCounters;
+  assert.equal(selectivity.additionalProperties, false);
+  assert.deepEqual(selectivity.required, [
+    'post_only_reject_count',
+    'cancel_race_fill_count',
+    'partial_fill_count',
+    'burst_latency_applied_count',
+    'missed_touch_queue_count',
+  ]);
+
+  const projection = telemetry.$defs.accountLedgerProjection;
+  assert.equal(projection.additionalProperties, false);
+  assert.equal(projection.properties.schema_version.const, 'monday.account_ledger_projection.v1');
+  assert.equal(projection.properties.hot_path_foundry_calls_forbidden.const, true);
+  const expectedProjectionRequired = [
+    'schema_version',
+    'projected_at',
+    'hot_path_foundry_calls_forbidden',
+    'ledger_sequence',
+    'strategy_version_id',
+    'account_id',
+    'venue_id',
+    'portfolio_id',
+    'account_mode',
+    'positions',
+    'open_orders',
+    'reconciliation',
+    'monday_v2_refs',
+    'payload_digest',
+  ];
+  for (const field of expectedProjectionRequired) {
+    assert.ok(projection.required.includes(field), `accountLedgerProjection must require ${field}`);
+    assert.ok(Object.hasOwn(projection.properties, field), `accountLedgerProjection must define ${field}`);
+  }
+  for (const defName of [
+    'executionQualityRollup',
+    'selectivityCounters',
+    'accountLedgerProjection',
+    'ledgerPosition',
+    'ledgerOpenOrder',
+    'ledgerReconciliation',
+    'mondayV2Refs',
+  ]) {
+    const def = telemetry.$defs[defName];
+    assert.equal(def.additionalProperties, false, `${defName} must disallow additionalProperties`);
+    for (const key of Object.keys(def.properties)) {
+      assert.match(key, /^[a-z][a-z0-9_]*$/, `${defName} property "${key}" must be snake_case`);
+    }
+  }
 });
 
 test('contracts/monday-foundry-seam.v1.schema.json validates real Rust/Python manifest indexes with and without mondayCommit', () => {
@@ -886,6 +988,410 @@ test('contracts/monday-execution-receipt.v1.schema.json validates wire RecordExe
   );
 });
 
+test('contracts/monday-cold-execution-telemetry.v1.schema.json validates monday.execution_quality_rollup.v1 positive and negative payloads', () => {
+  const telemetrySchema = JSON.parse(readFileSync(join(CONTRACTS_DIR, 'monday-cold-execution-telemetry.v1.schema.json'), 'utf8'));
+  const digest = 'a'.repeat(64);
+
+  const minimalRollup = {
+    schema_version: 'monday.execution_quality_rollup.v1',
+    generated_at: '2026-12-09T04:00:00Z',
+    strategy_version_id: 'sv:strategy-b-gbdt-v2',
+    account_id: 'acct:paper-bybit-tokyo-v2',
+    venue_id: 'venue:bybit-usdt-perps',
+    environment: 'paper',
+    window_from: '2026-12-08T04:00:00Z',
+    window_to: '2026-12-09T04:00:00Z',
+    trade_count: 18,
+    tp_hits: 12,
+    sl_hits: 2,
+    ttl_exits: 4,
+    selectivity_counters: {
+      post_only_reject_count: 5,
+      cancel_race_fill_count: 1,
+      partial_fill_count: 3,
+      burst_latency_applied_count: 2,
+      missed_touch_queue_count: 7,
+    },
+    realized_half_spread_p50_bps: 1.8,
+    realized_half_spread_p90_bps: 4.2,
+    mean_net_bps: -2.35,
+    max_drawdown_pct: 1.45,
+    payload_digest: digest,
+  };
+  assertValidAgainstSchema(telemetrySchema, minimalRollup, 'minimal executionQualityRollup');
+
+  const fullRollup = {
+    ...minimalRollup,
+    venue_id: 'venue:binance-usdm-perps',
+    environment: 'live_small',
+    mean_net_bps: 14.8,
+    fill_selectivity_gap_bps: -3.2,
+    evaluated_armed_signals: 142,
+    missed_deep_wicks_count: 9,
+    top_symbol: 'SOLUSDT',
+    top_symbol_share_pct: 22.2,
+    questdb_table_ref: 'questdb:monday_exec_telemetry.exec_fills_us_v1',
+    portfolio_snapshot_id: 'snap:paper-b-v2-20261209T0400',
+    execution_receipt_ids: ['rcpt:exec:dep-001:rev-3:activate'],
+    notes: '24h cold rollup synced to QuestDB and MondayV2 Ontology SQL.',
+  };
+  assertValidAgainstSchema(telemetrySchema, fullRollup, 'full executionQualityRollup with optional fields');
+
+  assertValidAgainstSchema(
+    telemetrySchema,
+    {
+      ...minimalRollup,
+      trade_count: 0,
+      tp_hits: 0,
+      sl_hits: 0,
+      ttl_exits: 0,
+      fill_selectivity_gap_bps: null,
+      top_symbol: null,
+      top_symbol_share_pct: null,
+    },
+    'executionQualityRollup with zero trades and explicit null optional fields',
+  );
+
+  for (const environment of ['paper', 'shadow', 'live_small', 'live']) {
+    assertValidAgainstSchema(
+      telemetrySchema,
+      { ...minimalRollup, environment },
+      `executionQualityRollup environment=${environment}`,
+    );
+  }
+
+  // Negative cases
+  const { selectivity_counters: _omitCounters, ...noSelectivity } = minimalRollup;
+  assertInvalidAgainstSchema(telemetrySchema, noSelectivity, 'executionQualityRollup missing selectivity_counters');
+
+  const { missed_touch_queue_count: _omitQueue, ...partialCounters } = minimalRollup.selectivity_counters;
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    { ...minimalRollup, selectivity_counters: partialCounters },
+    'executionQualityRollup missing selectivity counter key',
+  );
+
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    { ...minimalRollup, selectivity_counters: { ...minimalRollup.selectivity_counters, post_only_reject_count: -1 } },
+    'executionQualityRollup negative selectivity counter',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    { ...minimalRollup, selectivity_counters: { ...minimalRollup.selectivity_counters, partial_fill_count: 1.5 } },
+    'executionQualityRollup non-integer selectivity counter',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    { ...minimalRollup, selectivity_counters: { ...minimalRollup.selectivity_counters, extra_counter: 0 } },
+    'executionQualityRollup extra selectivity counter key',
+  );
+
+  for (const badDigest of ['abc', 'A'.repeat(64), 'g'.repeat(64), `${digest}0`]) {
+    assertInvalidAgainstSchema(
+      telemetrySchema,
+      { ...minimalRollup, payload_digest: badDigest },
+      `executionQualityRollup bad sha256 payload_digest "${badDigest}"`,
+    );
+  }
+
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    { ...minimalRollup, extra_top_level_field: true },
+    'executionQualityRollup unknown extra field',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    { ...minimalRollup, schema_version: 'monday.execution_quality_rollup.v2' },
+    'executionQualityRollup unsupported schema_version',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    { ...minimalRollup, environment: 'testnet' },
+    'executionQualityRollup invalid environment enum',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    { ...minimalRollup, realized_half_spread_p50_bps: -0.1 },
+    'executionQualityRollup negative realized_half_spread_p50_bps',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    { ...minimalRollup, max_drawdown_pct: -1.0 },
+    'executionQualityRollup negative max_drawdown_pct',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    { ...minimalRollup, top_symbol_share_pct: 100.1 },
+    'executionQualityRollup top_symbol_share_pct > 100',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    { ...minimalRollup, top_symbol_share_pct: -0.1 },
+    'executionQualityRollup top_symbol_share_pct < 0',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    { ...minimalRollup, window_from: '2026-12-08' },
+    'executionQualityRollup non-RFC3339 window_from',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    { ...minimalRollup, questdb_table_ref: '' },
+    'executionQualityRollup empty questdb_table_ref',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    { ...minimalRollup, execution_receipt_ids: ['rcpt:exec:ok', ''] },
+    'executionQualityRollup empty string inside execution_receipt_ids',
+  );
+});
+
+test('contracts/monday-cold-execution-telemetry.v1.schema.json validates monday.account_ledger_projection.v1 positive and negative payloads', () => {
+  const telemetrySchema = JSON.parse(readFileSync(join(CONTRACTS_DIR, 'monday-cold-execution-telemetry.v1.schema.json'), 'utf8'));
+  const digest = 'f'.repeat(64);
+
+  const baseProjection = {
+    schema_version: 'monday.account_ledger_projection.v1',
+    projected_at: '2026-12-09T04:05:00Z',
+    hot_path_foundry_calls_forbidden: true,
+    ledger_sequence: 4207,
+    strategy_version_id: 'sv:strategy-b-gbdt-v2',
+    account_id: 'acct:paper-bybit-tokyo-v2',
+    venue_id: 'venue:bybit-usdt-perps',
+    portfolio_id: 'pf:paper-strategy-b-gbdt-v2',
+    account_mode: 'PAPER_ONLY_ZERO_REAL_MONEY',
+    positions: [
+      {
+        symbol: 'BTCUSDT',
+        venue_symbol: 'BTCUSDT',
+        exact_decimal_qty: '0.015',
+        vwap_price: '96250.50',
+        realized_pnl_usd: '42.1850',
+        unrealized_pnl_usd: '-3.1200',
+        updated_at: '2026-12-09T04:04:58.250Z',
+      },
+      {
+        symbol: 'ETHUSDT',
+        venue_symbol: 'ETHUSDT',
+        exact_decimal_qty: '-0.500',
+        vwap_price: '3680.25',
+        realized_pnl_usd: '-11.00',
+        unrealized_pnl_usd: '8.75',
+        updated_at: '2026-12-09T04:04:59Z',
+      },
+    ],
+    open_orders: [
+      {
+        order_id: 'bybit-paper-ord-9001',
+        client_order_id: 'monday-cli-9001',
+        symbol: 'SOLUSDT',
+        side: 'Buy',
+        order_type: 'Limit',
+        tif: 'PostOnly',
+        reduce_only: false,
+        limit_price: '218.45',
+        original_qty: '2.5',
+        filled_qty: '0.5',
+        remaining_qty: '2.0',
+        state: 'PartiallyFilled',
+      },
+      {
+        order_id: 'bybit-paper-ord-9002',
+        client_order_id: 'monday-cli-9002',
+        symbol: 'BTCUSDT',
+        side: 'Sell',
+        order_type: 'Market',
+        tif: 'IOC',
+        reduce_only: true,
+        limit_price: null,
+        original_qty: '0.015',
+        filled_qty: '0',
+        remaining_qty: '0.015',
+        state: 'PendingNew',
+      },
+    ],
+    reconciliation: {
+      exchange_reconciled: true,
+      mismatch_count: 0,
+      last_reconciled_at: '2026-12-09T04:04:55Z',
+    },
+    monday_v2_refs: {
+      execution_venue_ref: 'venue:bybit-usdt-perps',
+      trading_account_ref: 'acct:paper-bybit-tokyo-v2',
+      strategy_version_ref: 'sv:strategy-b-gbdt-v2',
+      portfolio_ref: 'pf:paper-strategy-b-gbdt-v2',
+      latest_snapshot_ref: 'snap:paper-b-v2-20261209T0400',
+      latest_receipt_ref: 'rcpt:exec:dep-001:rev-3:activate',
+    },
+    payload_digest: digest,
+  };
+  assertValidAgainstSchema(telemetrySchema, baseProjection, 'full accountLedgerProjection');
+
+  const { latest_snapshot_ref: _s, latest_receipt_ref: _r, ...requiredRefsOnly } = baseProjection.monday_v2_refs;
+  assertValidAgainstSchema(
+    telemetrySchema,
+    {
+      ...baseProjection,
+      ledger_sequence: 0,
+      positions: [],
+      open_orders: [],
+      monday_v2_refs: requiredRefsOnly,
+    },
+    'empty accountLedgerProjection with optional monday_v2_refs omitted',
+  );
+  assertValidAgainstSchema(
+    telemetrySchema,
+    {
+      ...baseProjection,
+      monday_v2_refs: { ...requiredRefsOnly, latest_snapshot_ref: null, latest_receipt_ref: null },
+    },
+    'accountLedgerProjection with optional monday_v2_refs explicitly null',
+  );
+
+  for (const account_mode of ['PAPER_ONLY_ZERO_REAL_MONEY', 'SHADOW', 'LIVE_SMALL', 'LIVE']) {
+    assertValidAgainstSchema(
+      telemetrySchema,
+      { ...baseProjection, account_mode },
+      `accountLedgerProjection account_mode=${account_mode}`,
+    );
+  }
+  for (const state of ['PendingNew', 'Accepted', 'PartiallyFilled', 'CancelPending']) {
+    assertValidAgainstSchema(
+      telemetrySchema,
+      { ...baseProjection, open_orders: [{ ...baseProjection.open_orders[0], state }] },
+      `accountLedgerProjection open_order state=${state}`,
+    );
+  }
+
+  // Negative cases
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    { ...baseProjection, hot_path_foundry_calls_forbidden: false },
+    'accountLedgerProjection hot_path_foundry_calls_forbidden=false must be rejected (§7.3 / ADR-0005)',
+  );
+  const { hot_path_foundry_calls_forbidden: _omitAirgap, ...noAirgapFlag } = baseProjection;
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    noAirgapFlag,
+    'accountLedgerProjection missing hot_path_foundry_calls_forbidden must be rejected',
+  );
+
+  for (const badQty of ['abc', 'NaN', 'Infinity', '1e-4', '01.5', '.5', '5.', '+1.0', '', 0.015]) {
+    assertInvalidAgainstSchema(
+      telemetrySchema,
+      {
+        ...baseProjection,
+        positions: [{ ...baseProjection.positions[0], exact_decimal_qty: badQty }],
+      },
+      `accountLedgerProjection non-decimal exact_decimal_qty (${JSON.stringify(badQty)}) must be rejected`,
+    );
+  }
+
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    {
+      ...baseProjection,
+      positions: [{ ...baseProjection.positions[0], vwap_price: '-100.00' }],
+    },
+    'accountLedgerProjection negative vwap_price must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    {
+      ...baseProjection,
+      open_orders: [{ ...baseProjection.open_orders[0], original_qty: 'not-a-decimal' }],
+    },
+    'accountLedgerProjection non-decimal open_order original_qty must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    {
+      ...baseProjection,
+      open_orders: [{ ...baseProjection.open_orders[0], remaining_qty: '-0.1' }],
+    },
+    'accountLedgerProjection negative open_order remaining_qty must be rejected',
+  );
+
+  for (const badState of ['Filled', 'Canceled', 'Rejected', 'Expired', 'Open']) {
+    assertInvalidAgainstSchema(
+      telemetrySchema,
+      {
+        ...baseProjection,
+        open_orders: [{ ...baseProjection.open_orders[0], state: badState }],
+      },
+      `accountLedgerProjection invalid open_order state "${badState}" must be rejected`,
+    );
+  }
+
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    {
+      ...baseProjection,
+      open_orders: [{ ...baseProjection.open_orders[0], side: 'LONG' }],
+    },
+    'accountLedgerProjection invalid open_order side must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    {
+      ...baseProjection,
+      open_orders: [{ ...baseProjection.open_orders[0], tif: 'GTX' }],
+    },
+    'accountLedgerProjection invalid open_order tif must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    { ...baseProjection, account_mode: 'paper' },
+    'accountLedgerProjection invalid account_mode must be rejected',
+  );
+
+  const { portfolio_ref: _omitPortfolioRef, ...incompleteRefs } = requiredRefsOnly;
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    { ...baseProjection, monday_v2_refs: incompleteRefs },
+    'accountLedgerProjection missing required monday_v2_refs.portfolio_ref must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    { ...baseProjection, monday_v2_refs: { ...requiredRefsOnly, latest_snapshot_ref: '' } },
+    'accountLedgerProjection empty latest_snapshot_ref must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    { ...baseProjection, monday_v2_refs: { ...requiredRefsOnly, unknown_ref: 'x' } },
+    'accountLedgerProjection extra key in monday_v2_refs must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    { ...baseProjection, ledger_sequence: -1 },
+    'accountLedgerProjection negative ledger_sequence must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    { ...baseProjection, reconciliation: { ...baseProjection.reconciliation, mismatch_count: -1 } },
+    'accountLedgerProjection negative reconciliation mismatch_count must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    { ...baseProjection, payload_digest: 'bad-sha' },
+    'accountLedgerProjection bad payload_digest must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    { ...baseProjection, unknown_extra: 1 },
+    'accountLedgerProjection unknown top-level field must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    {
+      ...baseProjection,
+      positions: [{ ...baseProjection.positions[0], extra_pos_field: true }],
+    },
+    'accountLedgerProjection unknown position field must be rejected',
+  );
+});
+
 test('contracts/strategy_b_v2_rust_parity_spec.json matches frozen SHA-256, 10 golden vectors, and Layer-1 digest', () => {
   const specPath = join(CONTRACTS_DIR, 'strategy_b_v2_rust_parity_spec.json');
   assert.equal(sha256File(specPath), EXPECTED_PARITY_SPEC_SHA256);
@@ -1034,7 +1540,19 @@ test('ARCHITECTURE.md and README.md link directly to contracts and research-pipe
   const arch = readFileSync(ARCHITECTURE_MD, 'utf8');
   const readme = readFileSync(join(REPO_ROOT, 'README.md'), 'utf8');
 
-  for (const needle of ['contracts/README.md', 'research-pipeline/README.md', 'monday-foundry-seam/v1', 'monday.runtime_bundle.v1', 'monday-execution-receipt/v1', '§7.3']) {
+  for (const needle of [
+    'contracts/README.md',
+    'research-pipeline/README.md',
+    'monday-foundry-seam/v1',
+    'monday.runtime_bundle.v1',
+    'monday-execution-receipt/v1',
+    'monday-cold-execution-telemetry.v1.schema.json',
+    'monday.execution_quality_rollup.v1',
+    'monday.account_ledger_projection.v1',
+    'QuestDB',
+    'hot_path_foundry_calls_forbidden',
+    '§7.3',
+  ]) {
     assert.ok(arch.includes(needle), `ARCHITECTURE.md must reference ${needle}`);
   }
   for (const link of ['ARCHITECTURE.md', 'contracts/README.md', 'research-pipeline/README.md']) {

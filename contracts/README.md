@@ -1,21 +1,22 @@
 # Cold Seam Contracts (`contracts/`)
 
-This directory is the **single source of truth** for the three cold, airgapped contracts bridging:
+This directory is the **single source of truth** for the four cold, airgapped contracts bridging:
 
 - **`proerror77/monday-foundry-solution`** — `MondayV2` governance control plane on unified MDN Foundry (`http://127.0.0.1:4780`, `--org monday --ontology MondayV2`)
 - **`proerror77/monday`** — pure Rust low-latency execution & in-process hard-risk hot path (`rust_hft` + `tools/foundry-seam`)
 
-All three contracts preserve the **§7.3 airgap**: Foundry never enters the hot path, never signs orders or bundles, never mutates live risk limits, and never reads raw holdout rows.
+All four contracts preserve the **§7.3 / ADR-0005 airgap**: Foundry never enters the hot path, never signs orders or bundles, never mutates live risk limits, and never reads raw holdout rows.
 
 ---
 
-## 1. The Three Cold Contracts
+## 1. The Four Cold Contracts
 
 | # | Contract | Schema File | Direction | Tooling & Verification |
 | --- | --- | --- | --- | --- |
 | 1 | `monday-foundry-seam/v1` | [monday-foundry-seam.v1.schema.json](monday-foundry-seam.v1.schema.json) | `proerror77/monday` & `research-pipeline/` → `MondayV2` (`4780`) | `monday-export-manifests` / `consolidate_seam.py` → `npm run sync:domains -- --require-index` → Postgres `inventory` (`sources.*`) → `postgres_readonly` Data Connections & Pipelines |
 | 2 | `monday.runtime_bundle.v1` + `SignedDeploymentEnvelope` | [monday-runtime-bundle.v1.schema.json](monday-runtime-bundle.v1.schema.json) | Approved `StrategyVersion` + frozen model/policy → `hft-live` | Operator seals `RuntimeBundle` and signs offline via `monday-bundle-sign` (Ed25519 `SignedDeploymentEnvelope` binding `bundle_id`/`bundle_hash`, plus optional detached `RuntimeBundleAttestation`); `hft-live` verifies signature, `payload_hash`, and `bundle_hash` before loading — zero Foundry calls at runtime |
 | 3 | `monday-execution-receipt/v1` | [monday-execution-receipt.v1.schema.json](monday-execution-receipt.v1.schema.json) | `monday-executor` → `MondayV2` (`4780`) | Pull-mode `monday-executor` executes lifecycle intent (`monday-executor:ActivateStrategy`, `SuspendStrategy`, `RetireStrategy`) externally, persists an atomic `PersistedExecutionReceipt` on disk, and posts `RecordExecutionReceiptInput` via `RecordExecutionReceipt` (`ExecutionReceiptIsVerified` guard) |
+| 4 | `monday.execution_quality_rollup.v1` + `monday.account_ledger_projection.v1` | [monday-cold-execution-telemetry.v1.schema.json](monday-cold-execution-telemetry.v1.schema.json) | Rust `ColdTelemetrySink` / `AccountLedger` cold exporters & cold Paper exporters → Dual Cold Sinks (off-box QuestDB + `MondayV2` `4780`) | Async cold rollups (`executionQualityRollup`) feed off-box QuestDB for microsecond ASOF JOIN analysis (`questdb_table_ref`) and unified MDN Foundry `4780` `MondayV2` Postgres `inventory` / Ontology SQL; `accountLedgerProjection` maps pure in-process Rust `AccountLedger` state 1:1 to `MondayV2` semantic IDs (`monday_v2_refs`) with `hot_path_foundry_calls_forbidden: true` |
 
 ### Contract 1 — `monday-foundry-seam/v1`
 
@@ -37,6 +38,14 @@ All three contracts preserve the **§7.3 airgap**: Foundry never enters the hot 
   - `#/$defs/recordExecutionReceiptInput` — wire payload posted to `RecordExecutionReceipt` (`receiptId`, `title`, `operationId`, `externalId`, `providerRef`, `status`, `sequence`, `observedAt`, `payloadDigest`, `verifiedSource`, plus optional `artifactRefs`).
   - `#/$defs/persistedExecutionReceipt` — atomic on-disk `monday-execution-receipt/v1` record (`schemaVersion`, `deploymentId`, `revision`, `idempotencyKey`, `isFixture`, `evidence`, `receiptInput`, `confirmationAction`, `submitted`, plus optional `submittedAt` and `lastError`).
 - Accepts `monday-executor:` and `monday:` prefixes (as well as bare lifecycle operation names) on `operationId`, and rejects governance-reserved or sandbox prefixes (`governance:`, `foundry:governance`, `colab:`, `gcp:`, `rcpt:gov:`, `rcpt:resume:`, `rcpt:request:`) on trading deployment lifecycle transitions (`Activating -> Active`, `Active -> Suspended`, `Retired`).
+
+### Contract 4 — `monday.execution_quality_rollup.v1` + `monday.account_ledger_projection.v1`
+
+- Pre-aligns `contracts/` ahead of `proerror77/monday` **W2-PR3** (Rust `ColdTelemetrySink` dual cold observability sinks) and **W3-PR2** (pure in-process Rust `AccountLedger` → `MondayV2` 1:1 semantic ID projection). Strictly `snake_case` with `additionalProperties: false` on every object.
+- Split via top-level `oneOf` into two versioned cold payload kinds:
+  - `#/$defs/executionQualityRollup` (`schema_version: "monday.execution_quality_rollup.v1"`): emitted asynchronously by `ColdTelemetrySink` and cold Paper exporters for **dual cold observability sinks** — **off-box QuestDB** for microsecond-precision `ASOF JOIN` execution analytics (`questdb_table_ref`), and **unified MDN Foundry `4780` `MondayV2` Postgres `inventory` / Ontology SQL** for cold governance rollups (`trade_count`, `tp_hits`, `sl_hits`, `ttl_exits`, `selectivity_counters`, `realized_half_spread_p50_bps`, `realized_half_spread_p90_bps`, `mean_net_bps`, `max_drawdown_pct`, optional `fill_selectivity_gap_bps`, `evaluated_armed_signals`, `missed_deep_wicks_count`, `top_symbol`, `top_symbol_share_pct`, `portfolio_snapshot_id`, `execution_receipt_ids`, `notes`, plus canonical `payload_digest`).
+  - `#/$defs/accountLedgerProjection` (`schema_version: "monday.account_ledger_projection.v1"`): defines the cold 1:1 semantic ID projection between pure in-process Rust `AccountLedger` domain objects (exact-decimal `positions`, non-terminal `open_orders`, and exchange `reconciliation`) and `MondayV2` records (`monday_v2_refs`: `execution_venue_ref`, `trading_account_ref`, `strategy_version_ref`, `portfolio_ref`, optional `latest_snapshot_ref` and `latest_receipt_ref`).
+- Structurally enforces the **§7.3 / ADR-0005 zero-hot-path airgap**: `accountLedgerProjection` requires `hot_path_foundry_calls_forbidden: true` (const), exact decimal strings for all monetary/quantity fields (never JSON floats), and SHA-256 `payload_digest` integrity verification. High-frequency ticks and order updates stay off-box in QuestDB and in-process inside Rust `AccountLedger`; Foundry never sits on the order path.
 
 ---
 

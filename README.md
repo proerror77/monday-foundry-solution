@@ -99,14 +99,14 @@ CI 用公开的 Monday 仓库核对，不跳过。
 
 ## 架构边界（双仓库 + 统一 MDN Foundry + §7.3 气隙）
 
-Monday 按延迟敏感度将系统严格拆分为两个独立仓库，中间仅通过三份冷契约桥接（热路径零 Foundry 依赖）：
+Monday 按延迟敏感度将系统严格拆分为两个独立仓库，中间仅通过四份冷契约桥接（热路径零 Foundry 依赖）：
 
 - **本仓库（`proerror77/monday-foundry-solution` · 延迟不敏感控制面）**：承载安装于统一 MDN Foundry（`4780`，`MondayV2`）的领域本体与治理逻辑（`Study -> ResearchPlanVersion -> ComputeLease`、`LearningDirective` 教训记忆、封存隔离、`StrategyValidation -> PromotionDecision -> RiskApproval`、`RiskPolicy` 治理镜像、冷 `PortfolioSnapshot` 回流），以及轻量级 RSI 研究流水线。
 - **执行仓库（`proerror77/monday` · 延迟敏感热路径）**：纯 Rust `rust_hft` 负责毫秒级行情与特征、冻结模型推理（`shared/model-runtime`、`hft-strategy-gbdt-wick`）与进程内硬风控（`risk-control/risk`、`oms-core`、`portfolio-core`），经 `tools/foundry-seam` 与本仓库冷对接。
 
 入口文档：
 - 架构与 §7.3 边界总览：[ARCHITECTURE.md](ARCHITECTURE.md)
-- 三份冷气隙契约与 Rust 对齐规范：[contracts/README.md](contracts/README.md)
+- 四份冷气隙契约与 Rust 对齐规范：[contracts/README.md](contracts/README.md)
 - RSI 研究流水线、预运行门禁与冷回流：[research-pipeline/README.md](research-pipeline/README.md)
 
 ## V2
