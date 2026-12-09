@@ -1101,6 +1101,12 @@ test('contracts/monday-cold-execution-telemetry.v1.schema.json validates monday.
       gapped_count: 3,
       cancel_all_triggers: 4,
     },
+    oms_reject_escalation: {
+      cancel_rejected_count: 1,
+      pending_fill_transitions: 1,
+      expected_reject_cooldowns: 2,
+      fatal_reject_halts: 0,
+    },
     mean_net_bps: 14.8,
     fill_selectivity_gap_bps: -3.2,
     evaluated_armed_signals: 142,
@@ -1220,6 +1226,77 @@ test('contracts/monday-cold-execution-telemetry.v1.schema.json validates monday.
     telemetrySchema,
     { ...minimalRollup, feed_validity_transitions: null },
     'executionQualityRollup null feed_validity_transitions',
+  );
+
+  assertValidAgainstSchema(
+    telemetrySchema,
+    {
+      ...minimalRollup,
+      oms_reject_escalation: {
+        cancel_rejected_count: 0,
+        pending_fill_transitions: 0,
+        expected_reject_cooldowns: 0,
+        fatal_reject_halts: 0,
+      },
+    },
+    'executionQualityRollup with zeroed oms_reject_escalation',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    {
+      ...minimalRollup,
+      oms_reject_escalation: {
+        cancel_rejected_count: 0,
+        pending_fill_transitions: 0,
+        expected_reject_cooldowns: 0,
+      },
+    },
+    'executionQualityRollup oms_reject_escalation missing fatal_reject_halts',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    {
+      ...minimalRollup,
+      oms_reject_escalation: {
+        cancel_rejected_count: -1,
+        pending_fill_transitions: 0,
+        expected_reject_cooldowns: 0,
+        fatal_reject_halts: 0,
+      },
+    },
+    'executionQualityRollup negative oms_reject_escalation cancel_rejected_count',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    {
+      ...minimalRollup,
+      oms_reject_escalation: {
+        cancel_rejected_count: 0,
+        pending_fill_transitions: 1.5,
+        expected_reject_cooldowns: 0,
+        fatal_reject_halts: 0,
+      },
+    },
+    'executionQualityRollup non-integer oms_reject_escalation pending_fill_transitions',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    {
+      ...minimalRollup,
+      oms_reject_escalation: {
+        cancel_rejected_count: 0,
+        pending_fill_transitions: 0,
+        expected_reject_cooldowns: 0,
+        fatal_reject_halts: 0,
+        extra_oms_counter: 1,
+      },
+    },
+    'executionQualityRollup extra key inside oms_reject_escalation',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    { ...minimalRollup, oms_reject_escalation: null },
+    'executionQualityRollup null oms_reject_escalation',
   );
 
   for (const badDigest of ['abc', 'A'.repeat(64), 'g'.repeat(64), `${digest}0`]) {

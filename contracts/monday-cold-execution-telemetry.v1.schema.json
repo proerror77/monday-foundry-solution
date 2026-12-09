@@ -110,6 +110,39 @@
         }
       }
     },
+    "omsRejectEscalation": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional non-negative AccountLedger/OMS cancel-reject, PendingFill, and SubmitRejectPolicy escalation counters emitted by proerror77/monday P0-3.",
+      "required": [
+        "cancel_rejected_count",
+        "pending_fill_transitions",
+        "expected_reject_cooldowns",
+        "fatal_reject_halts"
+      ],
+      "properties": {
+        "cancel_rejected_count": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Count of ExecutionEvent::CancelRejected events processed within the rollup window."
+        },
+        "pending_fill_transitions": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Count of resting/cancel-pending orders transitioning into PendingFill after order-already-filled cancel rejections."
+        },
+        "expected_reject_cooldowns": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Count of per-symbol-side cooldown activations triggered by consecutive Expected submit rejects (e.g. PostOnly would-cross)."
+        },
+        "fatal_reject_halts": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Count of protective cancel-all + Paused halts triggered by consecutive Fatal/semantic submit rejects."
+        }
+      }
+    },
     "executionQualityRollup": {
       "type": "object",
       "additionalProperties": false,
@@ -201,6 +234,10 @@
         "feed_validity_transitions": {
           "$ref": "#/$defs/feedValidityTransitions",
           "description": "Optional FeedValidityGate transition and cancel-all counters emitted by proerror77/monday P0-1."
+        },
+        "oms_reject_escalation": {
+          "$ref": "#/$defs/omsRejectEscalation",
+          "description": "Optional AccountLedger/OMS cancel-reject, PendingFill, and SubmitRejectPolicy escalation counters emitted by proerror77/monday P0-3."
         },
         "realized_half_spread_p50_bps": {
           "type": "number",
