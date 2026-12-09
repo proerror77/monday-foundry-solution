@@ -892,7 +892,7 @@
     "runtimeGbdtWickStrategy": {
       "type": "object",
       "additionalProperties": false,
-      "description": "Bybit linear 36-symbol GBDT Wick strategy contract matching RuntimeGbdtWickStrategy in hft-governance-contracts/src/runtime_bundle.rs (PR #1487).",
+      "description": "Bybit Linear or Binance USD-M 36-symbol GBDT Wick strategy contract matching RuntimeGbdtWickStrategy in hft-governance-contracts/src/runtime_bundle.rs (PR #1487, PR #1495).",
       "required": [
         "mission_id",
         "precommit_id",
@@ -928,10 +928,10 @@
       ],
       "properties": {
         "mission_id": { "type": "string", "minLength": 1 },
-        "precommit_id": { "type": "string", "pattern": "^bybit-gbdt-wick-precommit:.+" },
+        "precommit_id": { "type": "string", "pattern": "^(?:bybit|binance)-gbdt-wick-precommit:.+" },
         "model": { "$ref": "#/$defs/lightGbmEnsembleV1" },
-        "venue": { "const": "bybit" },
-        "market": { "const": "linear" },
+        "venue": { "type": "string", "enum": ["bybit", "binance"] },
+        "market": { "type": "string", "enum": ["linear", "usdm"] },
         "symbols": {
           "type": "array",
           "minItems": 36,
@@ -981,7 +981,25 @@
           ],
           "description": "Optional runtime checkpoint state file path (no parent traversal, NUL bytes, or whitespace-only values)."
         }
-      }
+      },
+      "oneOf": [
+        {
+          "required": ["venue", "market", "precommit_id"],
+          "properties": {
+            "venue": { "const": "bybit" },
+            "market": { "const": "linear" },
+            "precommit_id": { "type": "string", "pattern": "^bybit-gbdt-wick-precommit:.+" }
+          }
+        },
+        {
+          "required": ["venue", "market", "precommit_id"],
+          "properties": {
+            "venue": { "const": "binance" },
+            "market": { "const": "usdm" },
+            "precommit_id": { "type": "string", "pattern": "^binance-gbdt-wick-precommit:.+" }
+          }
+        }
+      ]
     },
     "runtimeArtifact": {
       "description": "Externally-tagged Rust RuntimeArtifact enum matching hft-governance-contracts/src/runtime_bundle.rs.",
