@@ -1095,6 +1095,12 @@ test('contracts/monday-cold-execution-telemetry.v1.schema.json validates monday.
     ...minimalRollup,
     venue_id: 'venue:binance-usdm-perps',
     environment: 'live_small',
+    feed_validity_transitions: {
+      stale_count: 2,
+      crossed_count: 1,
+      gapped_count: 3,
+      cancel_all_triggers: 4,
+    },
     mean_net_bps: 14.8,
     fill_selectivity_gap_bps: -3.2,
     evaluated_armed_signals: 142,
@@ -1107,6 +1113,20 @@ test('contracts/monday-cold-execution-telemetry.v1.schema.json validates monday.
     notes: '24h cold rollup synced to QuestDB and MondayV2 Ontology SQL.',
   };
   assertValidAgainstSchema(telemetrySchema, fullRollup, 'full executionQualityRollup with optional fields');
+
+  assertValidAgainstSchema(
+    telemetrySchema,
+    {
+      ...minimalRollup,
+      feed_validity_transitions: {
+        stale_count: 0,
+        crossed_count: 0,
+        gapped_count: 0,
+        cancel_all_triggers: 0,
+      },
+    },
+    'executionQualityRollup with zeroed feed_validity_transitions',
+  );
 
   assertValidAgainstSchema(
     telemetrySchema,
@@ -1156,6 +1176,50 @@ test('contracts/monday-cold-execution-telemetry.v1.schema.json validates monday.
     telemetrySchema,
     { ...minimalRollup, selectivity_counters: { ...minimalRollup.selectivity_counters, extra_counter: 0 } },
     'executionQualityRollup extra selectivity counter key',
+  );
+
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    {
+      ...minimalRollup,
+      feed_validity_transitions: { stale_count: 0, crossed_count: 0, gapped_count: 0 },
+    },
+    'executionQualityRollup feed_validity_transitions missing cancel_all_triggers',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    {
+      ...minimalRollup,
+      feed_validity_transitions: { stale_count: -1, crossed_count: 0, gapped_count: 0, cancel_all_triggers: 0 },
+    },
+    'executionQualityRollup negative feed_validity_transitions stale_count',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    {
+      ...minimalRollup,
+      feed_validity_transitions: { stale_count: 0, crossed_count: 1.5, gapped_count: 0, cancel_all_triggers: 0 },
+    },
+    'executionQualityRollup non-integer feed_validity_transitions crossed_count',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    {
+      ...minimalRollup,
+      feed_validity_transitions: {
+        stale_count: 0,
+        crossed_count: 0,
+        gapped_count: 0,
+        cancel_all_triggers: 0,
+        not_seeded_count: 1,
+      },
+    },
+    'executionQualityRollup extra key inside feed_validity_transitions',
+  );
+  assertInvalidAgainstSchema(
+    telemetrySchema,
+    { ...minimalRollup, feed_validity_transitions: null },
+    'executionQualityRollup null feed_validity_transitions',
   );
 
   for (const badDigest of ['abc', 'A'.repeat(64), 'g'.repeat(64), `${digest}0`]) {
