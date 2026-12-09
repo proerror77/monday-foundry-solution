@@ -86,6 +86,13 @@
       "type": "string",
       "format": "date-time",
       "description": "UTC RFC-3339 creation timestamp of the frozen runtime bundle."
+    },
+    "evm_clmm_pools": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/evmClmmPoolConfig"
+      },
+      "description": "Optional read-only public-EVM Uniswap v3/v4 CLMM pool projection configuration (proerror77/monday P2-4) verified fail-closed via startup RPC metadata checks. Phase 1 strictly read-only (zero DEX execution or private keys)."
     }
   },
   "$defs": {
@@ -93,6 +100,126 @@
       "type": "string",
       "pattern": "^[a-f0-9]{64}$",
       "description": "Lowercase 64-hex SHA-256 digest."
+    },
+    "evmAddress": {
+      "type": "string",
+      "pattern": "^0x[0-9a-fA-F]{40}$",
+      "description": "20-byte EVM contract or token address (lowercase or EIP-55 checksummed 0x-prefixed 40-hex)."
+    },
+    "evmBytes32": {
+      "type": "string",
+      "pattern": "^0x[0-9a-fA-F]{64}$",
+      "description": "32-byte EVM identifier or keccak256 hash (0x-prefixed 64-hex, e.g. Uniswap v4 PoolId or extcodehash)."
+    },
+    "evmClmmPoolConfig": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Public-EVM Uniswap v3/v4 CLMM pool specification for read-only L2 book projection and startup RPC metadata fail-closed verification (proerror77/monday P2-4).",
+      "required": [
+        "chain_id",
+        "protocol",
+        "factory_or_pool_manager",
+        "pool_id_or_address",
+        "token0",
+        "token1",
+        "token0_decimals",
+        "token1_decimals",
+        "fee_pips",
+        "tick_spacing",
+        "hooks",
+        "invert_pair",
+        "depth_ticks"
+      ],
+      "properties": {
+        "chain_id": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Public-EVM EIP-155 chain ID (e.g. 1=Ethereum, 42161=Arbitrum, 8453=Base, 10=Optimism, 137=Polygon)."
+        },
+        "protocol": {
+          "type": "string",
+          "enum": ["univ3", "univ4"],
+          "description": "Concentrated-liquidity AMM protocol version."
+        },
+        "factory_or_pool_manager": {
+          "$ref": "#/$defs/evmAddress",
+          "description": "Whitelisted Uniswap v3 Factory or Uniswap v4 singleton PoolManager contract address on chain_id."
+        },
+        "pool_id_or_address": {
+          "type": "string",
+          "pattern": "^0x(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})$",
+          "description": "20-byte pool contract address for univ3, or 32-byte PoolId (bytes32) for univ4."
+        },
+        "token0": {
+          "$ref": "#/$defs/evmAddress",
+          "description": "Pool currency0/token0 address (0x0000...0000 for native ETH in Uniswap v4)."
+        },
+        "token1": {
+          "$ref": "#/$defs/evmAddress",
+          "description": "Pool currency1/token1 address."
+        },
+        "token0_decimals": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 36,
+          "description": "ERC-20 / native currency decimals for token0 (0..36 to fit exact i128 38-digit scaling)."
+        },
+        "token1_decimals": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 36,
+          "description": "ERC-20 / native currency decimals for token1 (0..36 to fit exact i128 38-digit scaling)."
+        },
+        "fee_pips": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 999999,
+          "description": "Static pool fee in hundredths of a basis point (1..999999; e.g. 100=1bp, 500=5bp, 3000=30bp). Rejects dynamic-fee flags."
+        },
+        "tick_spacing": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32767,
+          "description": "Positive Uniswap tick spacing (1..32767)."
+        },
+        "hooks": {
+          "const": "0x0000000000000000000000000000000000000000",
+          "description": "Fail-closed hookless zero-address constraint for Phase 1 (arbitrary Uniswap v4 hooks are forbidden)."
+        },
+        "invert_pair": {
+          "type": "boolean",
+          "description": "True when token0 is quote and token1 is base (e.g. USDC/WETH) so CLMM projection inverts into canonical base/quote CLOB coordinates."
+        },
+        "depth_ticks": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2000,
+          "description": "Bounded number of ticks on each side of current tick projected into unified L2 book levels."
+        },
+        "code_hash": {
+          "oneOf": [
+            { "$ref": "#/$defs/evmBytes32" },
+            { "type": "null" }
+          ],
+          "description": "Optional expected 32-byte keccak256 runtime bytecode hash (extcodehash) verified fail-closed on startup."
+        }
+      },
+      "oneOf": [
+        {
+          "required": ["protocol", "pool_id_or_address"],
+          "properties": {
+            "protocol": { "const": "univ3" },
+            "pool_id_or_address": { "$ref": "#/$defs/evmAddress" }
+          }
+        },
+        {
+          "required": ["protocol", "pool_id_or_address"],
+          "properties": {
+            "protocol": { "const": "univ4" },
+            "pool_id_or_address": { "$ref": "#/$defs/evmBytes32" }
+          }
+        }
+      ]
     },
     "ed25519SignatureHex": {
       "type": "string",
