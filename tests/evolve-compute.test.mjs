@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { inspectCompute } from '../scripts/check-evolve-compute.mjs';
 
 function inventory() {
@@ -86,4 +90,19 @@ test('a capped endpoint page cannot establish that the requested endpoint is abs
   const report = await inspectCompute(input);
   assert.deepEqual(report.truncatedKinds, ['gpu_compute']);
   assert.deepEqual(report.issues, ['training_inventory_incomplete']);
+});
+
+test('both installed CLIs enter their main function through release links', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'evolve-links-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  symlinkSync(resolve('scripts'), join(dir, 'current'), 'dir');
+  symlinkSync(resolve('research-pipeline/evolve_registry.mjs'), join(dir, 'registry.mjs'));
+  writeFileSync(join(dir, 'reader'), 'test-only');
+  for (const script of ['current/check-evolve-compute.mjs', 'registry.mjs']) {
+    const result = spawnSync(process.execPath, [join(dir, script)], {
+      encoding: 'utf8', env: { FOUNDRY_RESEARCH_TOKEN_FILE: join(dir, 'reader') },
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Inventory unavailable|Expected serve DIR/);
+  }
 });

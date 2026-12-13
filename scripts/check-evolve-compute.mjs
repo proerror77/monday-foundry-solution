@@ -2,6 +2,7 @@
 import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { readBearerToken, unifiedClient } from '../solution-v2/integrations/foundry-target.mjs';
 
@@ -74,7 +75,7 @@ export async function inspectCompute({ readAgents, foundry, teamId, serverId, ta
   };
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [teamId, serverId] = process.argv.slice(2);
   const env = process.env;
   try {
