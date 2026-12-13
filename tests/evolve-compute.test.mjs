@@ -70,3 +70,20 @@ test('requires distinct endpoints and a current lease for the requested study', 
   lease.expiresAt = '2026-12-01T00:00:00Z';
   assert.ok((await inspectCompute(input)).issues.includes('authorized_study_lease_required'));
 });
+
+test('a capped endpoint page cannot establish that the requested endpoint is absent', async () => {
+  const { input } = inventory();
+  const original = input.foundry.service;
+  input.foundry.service = (name, query) => {
+    assert.equal(query.status, 'active');
+    assert.equal(query.limit, 200);
+    if (query.kind !== 'gpu_compute') return original(name);
+    return { items: Array.from({ length: query.limit }, (_, i) => ({
+      id: 'gpu-' + i, kind: query.kind, status: 'active',
+    })) };
+  };
+  input.targets.training = 'outside-page';
+  const report = await inspectCompute(input);
+  assert.deepEqual(report.truncatedKinds, ['gpu_compute']);
+  assert.deepEqual(report.issues, ['training_inventory_incomplete']);
+});

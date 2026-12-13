@@ -28,13 +28,21 @@ export async function inspectCompute({ readAgents, foundry, teamId, serverId, ta
     throw new Error('Agents could not verify the pinned Foundry connection');
   }
 
-  const endpoints = (await foundry.service('list_compute_endpoints', {})).items;
+  const limit = 200;
+  const kinds = [...new Set(Object.values(roles).flat())];
+  const pages = await Promise.all(kinds.map(async kind => {
+    const { items } = await foundry.service('list_compute_endpoints', { kind, status: 'active', limit });
+    return { kind, items };
+  }));
+  const truncatedKinds = pages.filter(page => page.items.length >= limit).map(page => page.kind);
+  const endpoints = pages.flatMap(page => page.items.filter(item => item.kind === page.kind));
   const issues = [];
   const ids = new Set();
   for (const [role, kinds] of Object.entries(roles)) {
     const id = targets[role];
     const endpoint = endpoints.find(item => item.id === id);
     if (!id) issues.push(role + '_unselected');
+    else if (!endpoint && kinds.some(kind => truncatedKinds.includes(kind))) issues.push(role + '_inventory_incomplete');
     else if (!endpoint || endpoint.status !== 'active' || !kinds.includes(endpoint.kind)) issues.push(role + '_unavailable');
     else if (ids.has(id)) issues.push(role + '_shared_endpoint');
     else ids.add(id);
@@ -60,6 +68,7 @@ export async function inspectCompute({ readAgents, foundry, teamId, serverId, ta
     connection: 'read_only',
     inventorySource: 'direct_foundry_research',
     endpoints: endpoints.map(({ id, kind, status }) => ({ id, kind, status })),
+    truncatedKinds,
     leaseStates,
     issues,
   };
