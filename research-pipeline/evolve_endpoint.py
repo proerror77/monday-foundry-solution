@@ -6,6 +6,7 @@ import hmac
 import json
 import math
 import os
+import sys
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -140,7 +141,13 @@ def publish(path, content):
     temporary.unlink()
 
 
-def invoke(directory, request, key):
+def verify_registry(policy_bytes):
+    # The controller reads the registry with its own credentials. Send only the policy hash.
+    print(digest(policy_bytes), flush=True)
+    require(sys.stdin.readline() == "matched\n")
+
+
+def invoke(directory, request, key, managed=False):
     # The external controller owns admission, revocation and the per-attempt directory.
     policy_bytes = (directory / "admission.json").read_bytes()
     policy = json.loads(policy_bytes)
@@ -149,6 +156,9 @@ def invoke(directory, request, key):
     require(time.time() < number(policy["expiresAt"]) and number(policy["costUsd"]) >= 0)
     check_request(request, policy)
     identity = digest(encode({"policy": digest(policy_bytes), "request": request, "key": key}))
+    if managed:
+        verify_registry(policy_bytes)
+        require(time.time() < policy["expiresAt"])
     claim = directory / "claim"
     receipt = directory / "receipt.json"
     try:
@@ -170,6 +180,9 @@ def invoke(directory, request, key):
     else:
         result, model = score(directory, rows, policy)
     require((directory / "admission.json").read_bytes() == policy_bytes and time.time() < policy["expiresAt"])
+    if managed:
+        verify_registry(policy_bytes)
+        require(time.time() < policy["expiresAt"])
     if model is not None:
         publish(directory / result["artifactDigest"], model)
     publish(receipt, encode({
@@ -197,7 +210,7 @@ class Handler(BaseHTTPRequestHandler):
             require(request["invocationId"] == self.headers["x-mdn-compute-invocation-id"])
             require(request["endpointRid"] == self.headers["x-mdn-compute-endpoint-rid"])
             require(self.headers["x-mdn-ontology"] == "MondayV2")
-            output = encode(invoke(self.server.directory, request, self.headers["x-idempotency-key"]))
+            output = encode(invoke(self.server.directory, request, self.headers["x-idempotency-key"], self.server.managed))
         except FileExistsError:
             self.send_error(409, "Attempt requires reconciliation")
             return
@@ -218,11 +231,16 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--port", type=int, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--managed", action="store_true")
+    mode.add_argument("--fixture", action="store_true")
     args = parser.parse_args()
+    require(args.managed or args.port == 0)
     os.umask(0o077)
     token = os.environ["MONDAY_ENDPOINT_TOKEN"].strip()
     require(len(token) >= 32)
     with HTTPServer(("127.0.0.1", args.port), Handler) as server:
+        server.managed = args.managed
         server.directory = args.directory
         server.authorization = "Bearer " + token
         print(server.server_port, flush=True)
