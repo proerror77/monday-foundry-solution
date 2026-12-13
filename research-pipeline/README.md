@@ -119,7 +119,8 @@ The test uses a positive regularization parameter, verifies the weight bytes, sc
 
 The controller must independently validate approval, reserve a scientific attempt, and verify the data view before starting a process.
 It supplies a private directory per attempt and a separate `MONDAY_ENDPOINT_TOKEN` of at least 32 characters per endpoint.
-Start the adapter with `python3 research-pipeline/evolve_endpoint.py DIRECTORY --port PORT`.
+Start the managed adapter with `node research-pipeline/evolve_registry.mjs serve DIRECTORY PORT`.
+The isolated HTTP tests use an ephemeral port and explicit `--fixture` mode.
 Use a separate sandbox and read scope for each role. Mount the controller inputs read-only and allow output creation only in this attempt.
 The controller owns revocation, shutdown, cost reconciliation and publication. A local file alone cannot authorize a real study.
 
@@ -129,3 +130,20 @@ The controller owns revocation, shutdown, cost reconciliation and publication. A
 - `receipt.json` binds the invocation to the attempt and its result. Recover an interrupted claim through the controller before any further dispatch. Keep the original directory for retries.
 
 The HTTP adapter works with isolated fixtures. Live registration requires an approved controller, scoped credentials and a compatible research compute target.
+
+
+### Registry controller
+
+The controller uses the direct MondayV2 research client with `FOUNDRY_RESEARCH_TOKEN_FILE` and `FOUNDRY_URL`.
+MDN Agents owns submission. The controller reads the Registry before starting a worker, before claiming an invocation and before publishing its result.
+Each managed check requires an executing Study, an independently approved plan with the worker file SHA-256, a pinned DatasetVersion and an allocated lease.
+The lease's requestId must equal the Foundry canonical digest of the entire admission document for this single attempt.
+The document must include `datasetVersionId`, `endpointName`, `endpointId`, `endpointRid` and `endpointConfigDigest`.
+Prepare these identities before requesting independent lease authorization. Use distinct training and development endpoints with authenticated synchronous execution and no active model binding.
+
+- `node research-pipeline/evolve_registry.mjs check DIRECTORY` checks the registry bindings without starting a worker.
+- `node research-pipeline/evolve_registry.mjs readback DIRECTORY ARTIFACT_ID` verifies the persisted invocation, receipt, registered model and local bytes after Agents finishes registration. A released lease can still support historical readback.
+- `node research-pipeline/evolve_registry.mjs scoring INVOCATION_ID ARTIFACT_ID` inspects a bound inference result. It reports the served digest check and training invocation link independently.
+
+A check cannot issue a scientific grant or allocate compute. The external supervisor must enforce the scientific budget, provision the protected view, and stop or isolate revoked workers.
+A denied claim or interrupted publication requires reconciliation against the original invocation. Keep its attempt directory.

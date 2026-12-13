@@ -6,6 +6,8 @@ import { mkdtemp, writeFile, readFile, rm, access } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { digest } from '@mdn-foundry/engine/packages/core/identity.js';
+import { checkRegistry, readback, serve } from '../research-pipeline/evolve_registry.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const release = sha('test-release');
@@ -34,6 +36,8 @@ async function endpoint(t, { development = false, model, baseline = false, chang
   };
   const policy = {
     studyId: 'study', planVersionId: 'plan', leaseId: 'lease', attemptId: randomUUID(),
+    endpointId: randomUUID(), endpointName: development ? 'development' : 'training',
+    datasetVersionId: randomUUID(), endpointConfigDigest: sha('registered-endpoint'),
     input, op: input.op, release, feature: view.feature, endpointRid, expiresAt: Date.now() / 1000 + 60,
     startMs: start, endMs: start + 500, sealedFromMs: 2000, idempotencyKey: randomUUID(),
     costUsd: 0, roundTripBps: 3, artifactPrefix: 'file://' + directory, modelDigest: input.modelArtifactDigest,
@@ -45,7 +49,7 @@ async function endpoint(t, { development = false, model, baseline = false, chang
   await writeFile(join(directory, 'view.json'), bytes);
   await writeFile(join(directory, 'admission.json'), JSON.stringify(policy));
   if (model) await writeFile(join(directory, 'model.json'), model);
-  const server = spawn('python3', ['research-pipeline/evolve_endpoint.py', directory, '--port', '0'], {
+  const server = spawn('python3', ['research-pipeline/evolve_endpoint.py', directory, '--fixture', '--port', '0'], {
     env: { PATH: process.env.PATH, MONDAY_ENDPOINT_TOKEN: token }, stdio: ['ignore', 'pipe', 'inherit'],
   });
   t.after(async () => {
@@ -69,7 +73,7 @@ async function endpoint(t, { development = false, model, baseline = false, chang
     method: 'POST', headers: { ...headers, ...extraHeaders }, body: JSON.stringify({ ...request, ...changes }),
     signal: AbortSignal.timeout(5000),
   });
-  return { directory, post, input };
+  return { directory, post, input, policy, request, token, headers };
 }
 
 test('Foundry sync train and independent development scoring use the same verified model', async t => {
@@ -128,5 +132,155 @@ test('refuses expired, late, overlapping or sealed data and never publishes succ
     const { post, directory } = await endpoint(t, { change });
     assert.equal((await post()).status, 400);
     await assert.rejects(access(join(directory, 'receipt.json')), { code: 'ENOENT' });
+  }
+});
+
+async function registryFor(attempt) {
+  const { policy } = attempt;
+  const worker = await readFile('research-pipeline/evolve_endpoint.py');
+  const objects = {
+    Study: { studyId: policy.studyId, state: 'Executing' },
+    ResearchPlanVersion: {
+      studyRef: policy.studyId, planVersionId: policy.planVersionId, datasetVersionRefs: [policy.datasetVersionId],
+      approvalState: 'approved', proposedBy: 'research', approvedBy: 'reviewer', budgetRef: 'budget', codeDigest: sha(worker),
+    },
+    DatasetVersion: { snapshotId: policy.datasetVersionId, hash: policy.snapshotDigest },
+    ComputeLease: {
+      studyRef: policy.studyId, leaseId: policy.leaseId, state: 'Allocated', budgetRef: 'budget',
+      requestId: digest(policy), expiresAt: new Date((policy.expiresAt + 1) * 1000).toISOString(),
+      allocationReceiptRef: 'allocation',
+    },
+  };
+  const services = {
+    list_compute_endpoints: { items: [{
+      ontology: 'MondayV2', id: policy.endpointId, name: policy.endpointName, rid: policy.endpointRid,
+      status: 'active', kind: 'optimizer', configDigest: policy.endpointConfigDigest, secretRef: 'test',
+      executionMode: 'sync',
+    }] },
+  };
+  const client = {
+    async query({ type, where }) {
+      const item = objects[type];
+      assert.deepEqual(Object.keys(where).map(key => item[key]), Object.values(where));
+      return { items: [{ properties: item }] };
+    },
+    async service(name, args) {
+      const response = services[name];
+      assert.ok(response, 'Unexpected Registry service ' + name);
+      if (name === 'get_compute_invocation') assert.equal(args.invocationId, response.id);
+      if (name === 'get_training_run') assert.equal(args.trainingRunId, response.id);
+      if (name === 'get_model_artifact') assert.equal(args.artifactId, response.id);
+      return response;
+    },
+  };
+  return { objects, services, client };
+}
+
+test('controller checks the exact grant and reads back the same invocation through Registry services', async t => {
+  const trainer = await endpoint(t);
+  const { client, objects, services } = await registryFor(trainer);
+  const { policy, input, request } = trainer;
+  for (const [type, key, changed] of [
+    ['ResearchPlanVersion', 'approvedBy', 'research'],
+    ['ResearchPlanVersion', 'approvalState', 'proposed'],
+    ['ComputeLease', 'state', 'Released'],
+    ['ComputeLease', 'requestId', 'another-attempt'],
+    ['DatasetVersion', 'hash', sha('other snapshot')],
+  ]) {
+    const original = objects[type][key];
+    objects[type][key] = changed;
+    await assert.rejects(checkRegistry(client, policy));
+    objects[type][key] = original;
+  }
+  await assert.rejects(checkRegistry(client, policy, () => policy.expiresAt * 1000));
+  assert.equal((await checkRegistry(client, policy)).registryMatched, true);
+  const result = await (await trainer.post()).json();
+  const artifactId = randomUUID();
+  const run = {
+    ontology: 'MondayV2', id: input.trainingRunId, status: 'succeeded', invocationId: request.invocationId,
+    datasetSnapshotDigest: policy.snapshotDigest, modelName: input.modelName, targetVersion: input.targetVersion,
+    computeEndpointName: policy.endpointName, hyperparameters: input.hyperparameters,
+  };
+  const artifact = {
+    ontology: 'MondayV2', id: artifactId, trainingRunId: run.id, artifactDigest: result.artifactDigest,
+    artifactUri: result.artifactUri, modelName: run.modelName, modelVersion: run.targetVersion,
+  };
+  function invocation(attempt, output) {
+    return {
+      ontology: 'MondayV2', invocationId: attempt.request.invocationId, id: attempt.request.invocationId,
+      status: 'succeeded', completedAt: new Date().toISOString(), result: output,
+      endpointId: attempt.policy.endpointId, endpointRid: attempt.policy.endpointRid,
+      endpointConfigDigest: attempt.policy.endpointConfigDigest, idempotencyKey: attempt.policy.idempotencyKey,
+      inputDigest: digest(attempt.input), outputDigest: digest(output),
+    };
+  }
+  services.get_compute_invocation = invocation(trainer, result);
+  services.get_training_run = run;
+  services.get_model_artifact = artifact;
+  objects.ComputeLease.state = 'Released';
+  const proof = await readback(client, trainer.directory, artifactId);
+  assert.equal(proof.invocationId, request.invocationId);
+  run.invocationId = null;
+  await assert.rejects(readback(client, trainer.directory, artifactId), /Training provenance/);
+  run.invocationId = request.invocationId;
+  services.get_compute_invocation.outputDigest = sha('different result');
+  await assert.rejects(readback(client, trainer.directory, artifactId), /terminal result/);
+
+  const model = await readFile(join(trainer.directory, result.artifactDigest));
+  const scorer = await endpoint(t, { development: true, model, change: ({ input }) => { input.modelArtifactId = artifactId; } });
+  const evaluation = await registryFor(scorer);
+  assert.equal((await checkRegistry(evaluation.client, scorer.policy)).registryMatched, true);
+  const score = await (await scorer.post()).json();
+  evaluation.services.get_compute_invocation = invocation(scorer, score);
+  evaluation.services.get_model_artifact = artifact;
+  evaluation.services.get_training_run = run;
+  const read = await readback(evaluation.client, scorer.directory, artifactId);
+  assert.equal(read.artifactDigest, proof.artifactDigest);
+  await writeFile(join(scorer.directory, 'model.json'), '{}');
+  await assert.rejects(readback(evaluation.client, scorer.directory, artifactId), /Model bytes/);
+});
+
+test('managed endpoint rechecks approval after startup and before publishing output', async t => {
+  const trainer = await endpoint(t);
+  const { client, objects } = await registryFor(trainer);
+  const ready = Promise.withResolvers();
+  const running = serve(client, trainer.directory, 0, trainer.token,
+    ({ port }, stop) => ready.resolve({ port, stop }));
+  const { port, stop } = await Promise.race([ready.promise, running]);
+  t.after(async () => { stop(); await running; });
+  const invoke = () => fetch('http://127.0.0.1:' + port + '/compute', {
+    method: 'POST', headers: trainer.headers, body: JSON.stringify(trainer.request),
+    signal: AbortSignal.timeout(5000),
+  });
+  objects.ComputeLease.state = 'Released';
+  assert.equal((await invoke()).status, 400);
+  await assert.rejects(access(join(trainer.directory, 'claim')), { code: 'ENOENT' });
+  objects.ComputeLease.state = 'Allocated';
+  let checks = 0;
+  const query = client.query;
+  client.query = async request => {
+    if (request.type === 'ComputeLease' && ++checks === 2) objects.ComputeLease.state = 'Released';
+    return query(request);
+  };
+  assert.equal((await invoke()).status, 400);
+  await assert.rejects(access(join(trainer.directory, 'receipt.json')), { code: 'ENOENT' });
+});
+
+test('managed endpoint returns the admitted fit and replays the same receipt', async t => {
+  const trainer = await endpoint(t);
+  const { client } = await registryFor(trainer);
+  const ready = Promise.withResolvers();
+  const running = serve(client, trainer.directory, 0, trainer.token,
+    ({ port }, stop) => ready.resolve({ port, stop }));
+  const { port, stop } = await Promise.race([ready.promise, running]);
+  t.after(async () => { stop(); await running; });
+  for (let i = 0; i < 2; i++) {
+    const response = await fetch('http://127.0.0.1:' + port + '/compute', {
+      method: 'POST', headers: trainer.headers, body: JSON.stringify(trainer.request),
+      signal: AbortSignal.timeout(5000),
+    });
+    assert.equal(response.status, 200);
+    const receipt = JSON.parse(await readFile(join(trainer.directory, 'receipt.json')));
+    assert.deepEqual(await response.json(), receipt.result);
   }
 });
