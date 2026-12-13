@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { digest } from '@mdn-foundry/engine/packages/core/identity.js';
-import { checkRegistry, readback, serve } from '../research-pipeline/evolve_registry.mjs';
+import { checkRegistry, readback, serve, inspectInvocation } from '../research-pipeline/evolve_registry.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const release = sha('test-release');
@@ -207,7 +207,7 @@ test('controller checks the exact grant and reads back the same invocation throu
   };
   function invocation(attempt, output) {
     return {
-      ontology: 'MondayV2', invocationId: attempt.request.invocationId, id: attempt.request.invocationId,
+      ontology: 'MondayV2', id: attempt.request.invocationId,
       status: 'succeeded', completedAt: new Date().toISOString(), result: output,
       endpointId: attempt.policy.endpointId, endpointRid: attempt.policy.endpointRid,
       endpointConfigDigest: attempt.policy.endpointConfigDigest, idempotencyKey: attempt.policy.idempotencyKey,
@@ -218,6 +218,17 @@ test('controller checks the exact grant and reads back the same invocation throu
   services.get_training_run = run;
   services.get_model_artifact = artifact;
   objects.ComputeLease.state = 'Released';
+  const unavailable = {
+    ...client,
+    service(name, args) {
+      if (name === 'get_model_artifact') throw Object.assign(new Error(), { status: 404 });
+      return client.service(name, args);
+    },
+  };
+  await assert.rejects(readback(unavailable, trainer.directory, artifactId), /Registry provenance unavailable/);
+  services.get_compute_invocation.invocationId = randomUUID();
+  await assert.rejects(inspectInvocation(client, request.invocationId), /identity mismatch/);
+  delete services.get_compute_invocation.invocationId;
   const proof = await readback(client, trainer.directory, artifactId);
   assert.equal(proof.invocationId, request.invocationId);
   run.invocationId = null;

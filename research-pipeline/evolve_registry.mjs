@@ -26,18 +26,27 @@ async function lookup(client, type, key, id) {
 
 export async function inspectInvocation(client, invocationId) {
   const record = await client.service('get_compute_invocation', { invocationId });
-  check(record.ontology === 'MondayV2' && record.invocationId === invocationId &&
-    record.id === invocationId, 'Invocation identity mismatch');
+  check(record.ontology === 'MondayV2' && record.id === invocationId &&
+    (record.invocationId === undefined || record.invocationId === invocationId), 'Invocation identity mismatch');
   check(record.status === 'succeeded' && record.completedAt && record.result &&
     record.outputDigest === digest(record.result), 'Missing or invalid terminal result');
   return record;
 }
 
+async function provenance(client, service, args) {
+  try {
+    return await client.service(service, args);
+  } catch (error) {
+    if (error.status === 404) throw new Error('Registry provenance unavailable: ' + service);
+    throw error;
+  }
+}
+
 async function verifiedModel(client, artifactId, expectedDigest) {
-  const model = await client.service('get_model_artifact', { artifactId });
+  const model = await provenance(client, 'get_model_artifact', { artifactId });
   check(model.ontology === 'MondayV2' && model.id === artifactId && isDigest(expectedDigest) &&
     model.artifactDigest === expectedDigest && model.trainingRunId, 'Model artifact mismatch');
-  const training = await client.service('get_training_run', { trainingRunId: model.trainingRunId });
+  const training = await provenance(client, 'get_training_run', { trainingRunId: model.trainingRunId });
   check(training.ontology === 'MondayV2' && training.id === model.trainingRunId &&
     training.status === 'succeeded' && training.modelName === model.modelName &&
     training.targetVersion === model.modelVersion, 'Training record mismatch');
