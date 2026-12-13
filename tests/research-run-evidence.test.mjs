@@ -129,3 +129,16 @@ test('Consolidation rejects changed artifact bytes and duplicate lease identitie
   emit(prepareAttempt(base, 2, 1).path);
   assert.throws(() => consolidate(base), /Conflicting immutable research record/);
 });
+
+test('explicit historical runs remain in the consolidated inventory and missing entries block publication', t => {
+  const base = root(t);
+  const dir = join(base, 'runs/rsi-r11-example/seam-manifest');
+  mkdirSync(dir, { recursive: true });
+  writeJson(join(dir, 'research.json'), { records: { Experiment: [{ experimentId: 'src:legacy-example' }] } });
+  writeJson(join(base, 'legacy-runs.json'), { r11: 'rsi-r11-example' });
+  consolidate(base);
+  const document = JSON.parse(readFileSync(join(base, 'consolidated-seam/research.json')));
+  assert.equal(document.records.Experiment[0].experimentId, 'src:legacy-example');
+  writeJson(join(base, 'legacy-runs.json'), { r11: 'rsi-r11-missing' });
+  assert.throws(() => consolidate(base), /Missing or redirected/);
+});

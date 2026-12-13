@@ -4,6 +4,7 @@ import datetime
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 
 
@@ -30,6 +31,19 @@ def resolve_seam_dirs(base_dir: Path) -> list[tuple[str, Path]]:
         resolved.append((tag, in_base if in_base.exists() else parent_dir / rel))
     for tag, rel in run_dirs:
         resolved.append((tag, base_dir / rel))
+    # Preserve explicitly selected historical runs on installations with a longer local history.
+    catalog = base_dir / "legacy-runs.json"
+    if catalog.exists():
+        seen = {tag for tag, _ in resolved}
+        for tag, folder in json.loads(catalog.read_bytes()).items():
+            if tag in seen or not re.fullmatch(r"r[1-9][0-9]*", tag):
+                raise ValueError("Invalid or repeated historical run tag")
+            if not re.fullmatch(r"rsi-" + tag + r"-[A-Za-z0-9._-]+", folder):
+                raise ValueError("Invalid historical run directory")
+            directory = base_dir / "runs" / folder / "seam-manifest"
+            if not directory.is_dir() or directory.resolve() != directory:
+                raise ValueError("Missing or redirected historical run directory")
+            resolved.append((tag, directory))
     return resolved
 
 PK_MAP = {
