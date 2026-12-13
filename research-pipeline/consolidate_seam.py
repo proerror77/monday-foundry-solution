@@ -154,6 +154,39 @@ def normalize_research_records(tag: str, records: dict) -> dict:
     return out
 
 
+def append_admitted_research(base_dir: Path, stores: dict, included: list) -> None:
+    for index_path in sorted(base_dir.glob("runs/*/admission.*/seam-manifest/manifest-index.json")):
+        index = json.loads(index_path.read_bytes())
+        domain = index["domains"]["Research"]
+        if (index["schemaVersion"] != "monday-foundry-seam/v1"
+                or domain["file"] != "research.json" or domain["complete"] is not True):
+            raise ValueError(f"Invalid research admission manifest at {index_path}")
+        research_path = index_path.with_name("research.json")
+        content = research_path.read_bytes()
+        if sha256_bytes(content) != domain["sha256"]:
+            raise ValueError(f"Research manifest digest mismatch at {research_path}")
+        manifest = json.loads(content)
+        records = manifest["records"]
+        if manifest["complete"] is not True or domain["recordCount"] != sum(map(len, records.values())):
+            raise ValueError(f"Research manifest record count mismatch at {research_path}")
+
+        attempt = index_path.parent.parent
+        result_path = attempt / "extracted/out/rsi_r10_results.json"
+        artifact = records["ResearchArtifact"]
+        if len(artifact) != 1 or artifact[0]["digest"] != sha256_bytes(result_path.read_bytes()):
+            raise ValueError(f"Research result digest mismatch at {result_path}")
+
+        # Preserve governed fields as emitted. Historical normalizers apply only to legacy exports.
+        for kind, rows in records.items():
+            store = stores.setdefault(kind, {})
+            for row in rows:
+                key = row[PK_MAP[kind]]
+                if key in store and store[key] != row:
+                    raise ValueError(f"Conflicting immutable research record {kind}/{key}")
+                store[key] = row
+        included.append(str(index_path.parent))
+
+
 def main():
     default_base = Path(os.environ.get("RSI_RESEARCH_ROOT", Path(__file__).resolve().parent))
     parser = argparse.ArgumentParser(
@@ -168,7 +201,7 @@ def main():
     parser.add_argument(
         "--base-dir",
         default=str(default_base),
-        help="Research pipeline root containing runs/*/seam-manifest (env: RSI_RESEARCH_ROOT).",
+        help="Research pipeline root containing legacy and admitted run manifests (env: RSI_RESEARCH_ROOT).",
     )
     args = parser.parse_args()
     base_dir = Path(args.base_dir).expanduser().resolve()
@@ -210,6 +243,8 @@ def main():
         ld_fp = sd / "learning_directive.json"
         if ld_fp.exists():
             directives.append(json.loads(ld_fp.read_text()))
+
+    append_admitted_research(base_dir, res_by_type, included)
 
     data_records = {k: list(v.values()) for k, v in sorted(data_by_type.items())}
     res_records = {k: list(v.values()) for k, v in sorted(res_by_type.items())}
