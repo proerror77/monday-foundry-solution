@@ -30,36 +30,28 @@ All scripts here belong strictly to the **latency-insensitive control & research
 
 ### 1. Ontology V2 Pre-Run Gate (`foundry_pre_run_gate.mjs`)
 
-Before any Colab sandbox VM starts, `foundry_pre_run_gate.mjs` enforces `MondayV2` governance fail-closed:
+Use a new study config that identifies the existing `DatasetVersion` and computed zero-fit `Evidence` in MondayV2. Set `governance.dataset_version_id` and `governance.zero_fit_evidence_id`. When revising a plan, set `governance.plan_version` to the next positive integer and move the Study back to Planning through its lifecycle. List addressed directives in `universe.directive_refs` and explain how the plan addresses them in `directive_compliance_rationale`.
 
-```bash
-# Acquire study plan approval & ComputeLease (requires ~/.config/monday/*.token)
-node research-pipeline/foundry_pre_run_gate.mjs acquire \
-  research-pipeline/configs/rsi_r10_beta_neutral_ortho.json \
-  research-pipeline/runs/rsi-r10-beta-neutral-ortho-20261208
+The zero-fit Evidence must link to this Study and to an unmarked `BacktestReport` for the same dataset version. Use kind `zero_fit_pre_compute_baseline` and report method `zero_fit`. The evidence digest must match the actual baseline output file. The dataset version hash must match the dataset SHA-256 in the config. The compute Budget and Pool must already exist.
 
-# Optional plan-only dry check (no ComputeLease)
-node research-pipeline/foundry_pre_run_gate.mjs acquire \
-  research-pipeline/configs/rsi_r10_beta_neutral_ortho.json \
-  research-pipeline/runs/rsi-r10-beta-neutral-ortho-20261208 \
-  --plan-only
-```
-
-- Queries all active `LearningDirective` records visible to `research-agent` and ensures `PlanAddressesActiveDirectives` is satisfied.
-- Records pre-compute zero-fit baseline `Evidence` (`ZeroFitEvidenceExists`).
-- Executes four-eyes `ApproveResearchPlan` (`research-agent` proposes, `operator` approves) and tracks `ComputeLease` allocation/release via `ExecutionReceipt`.
+1. From the research role, run `node research-pipeline/foundry_pre_run_gate.mjs propose <config.json>`. It submits a plan that pins the config, worker and Python libraries and returns the plan ID and digest.
+2. An independent operator reviews the inputs and invokes `ApproveResearchPlan` in MondayV2 for the returned Study and plan.
+3. From the research role, run `node research-pipeline/foundry_pre_run_gate.mjs request <config.json> <zero-fit-artifact>`. It reads the approval and baseline back and returns the requested lease ID.
+4. An independent operator reviews that lease and invokes `AuthorizeComputeLease` in MondayV2.
 
 ### 2. Colab Sandbox Execution (`run_pipeline.sh`)
 
 ```bash
-./research-pipeline/run_pipeline.sh research-pipeline/configs/rsi_r10_beta_neutral_ortho.json
+./research-pipeline/run_pipeline.sh <config.json> <zero-fit-artifact> <authorized-lease-id>
 ```
 
-1. Runs `[0/5]` `foundry_pre_run_gate.mjs acquire`.
-2. Writes a pre-registration SHA-256 lock (`prereg.txt`) over config, worker, and `lib/*.py`.
-3. Allocates the Colab runtime, records `AllocateCompute` receipt, uploads the code bundle and ephemeral GCS access token (deleted immediately after upload).
-4. Polls worker completion (`@@STAGE_OK pipeline@@`), downloads results, stops the Colab runtime, and records `ReleaseCompute` receipt on exit.
-5. Emits `monday-foundry-seam/v1` manifests into `runs/<study_id>/seam-manifest/`.
+The runner uses research and infrastructure credentials. It checks the approved plan and lease, and checks current active unmarked directives again at launch. It reserves the lease before calling Colab and uploads the same config and worker bytes that passed admission. The attempt directory contains the input hashes, lease ID, plan digest and addressed directive IDs. The runner records allocation and release through `ExecutionReceipt` and emits `monday-foundry-seam/v1` manifests into `runs/<study_id>/seam-manifest/`.
+
+### R10 diagnostic evidence
+
+R10 keeps the result, report and Research manifest in its own `runs/<study_id>/admission.*/` directory. The `Experiment` points to the approved plan version. Each `ExperimentRun` uses a distinct compute lease identity and links to its execution receipt. Its `ResearchArtifact` points to the original result bytes and digest.
+
+The report counts fitted model variants, executed strategy arms, and scored arm/partition/cost cells separately. Both scored partitions are historical diagnostics. The Research source keeps the report under the `FOLD_VALIDATION` marking. `consolidate_seam.py` checks the manifest and result digests and retains each attempt. A successful export records only the completed run's observed comparisons.
 
 ### 3. Unified MDN Foundry Sync (`sync_to_unified_foundry.sh`)
 
@@ -93,7 +85,9 @@ node research-pipeline/paper_engine/paper_backflow_to_foundry.mjs
 | `FOUNDRY_URL` | `http://127.0.0.1:4780` | Unified MDN Foundry endpoint |
 | `FOUNDRY_ORG` | `monday` | RLS-isolated organization namespace |
 | `FOUNDRY_ONTOLOGY` | `MondayV2` | Target Ontology namespace |
-| `FOUNDRY_TOKEN_FILE` | `~/.config/monday/foundry-operator.token` | Runtime Bearer JWT file (`0600`) |
+| `FOUNDRY_RESEARCH_TOKEN_FILE` | `~/.config/monday/foundry-research.token` | Research principal token file (`0600`) for plan and lease requests |
+| `FOUNDRY_INFRA_TOKEN_FILE` | `~/.config/monday/foundry-infrastructure.token` | Infrastructure principal token file (`0600`) for reservation and lease lifecycle |
+| `FOUNDRY_TOKEN_FILE` | `~/.config/monday/foundry-operator.token` | Operator token file for other administrative workflows |
 | `FOUNDRY_INVENTORY_DATABASE_URL` | loaded from `~/.config/monday/inventory-writer.dsn` | Postgres `inventory_writer` DSN for `sync:domains` |
 | `RSI_RESEARCH_ROOT` | `research-pipeline/` | Optional directory containing local `runs/*/seam-manifest` |
 | `MONDAY_COLAB_POOL_PREFIX` | `colab:default:consumer:` | ComputePool prefix for `ComputeLease` requests |

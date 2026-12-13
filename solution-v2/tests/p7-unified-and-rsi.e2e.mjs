@@ -11,7 +11,8 @@
 // never touching monday-foundry-local (3310), monday-foundry-v2 (3312), or any other e2e test.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -92,6 +93,64 @@ test('live Foundry enforces ZeroFitEvidenceExists on AuthorizeComputeLease (reje
   await operator.apply('AuthorizeComputeLease', { lease: { type: 'ComputeLease', id: 'lease-p7-zf' } });
   const lease = (await operator.query({ type: 'ComputeLease', where: { leaseId: 'lease-p7-zf' } })).items[0];
   assert.equal(lease.properties.state, 'Authorized');
+});
+
+test('RSI admission uses live MondayV2 approval and an externally authorized compute lease', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'monday-v2-admission-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const config = join(dir, 'config.json');
+  const baseline = join(dir, 'baseline.json');
+  const bytes = '{"n_trades":2,"mean_bps":-1}';
+  const study = { type: 'Study', id: 'study:rsi-admission-e2e' };
+  const plan = { type: 'ResearchPlanVersion', id: 'plan:rsi-admission-e2e:v1' };
+  const budgetId = 'budget-admission-e2e';
+  const datasetRef = 'dataset-admission-e2e';
+  const snapshotId = 'dataset-version-admission-e2e';
+  const reportId = 'report-admission-e2e';
+  const evidenceId = 'evidence-admission-e2e';
+  const researchFile = join(dir, 'research-token');
+  const infraFile = join(dir, 'infra-token');
+  writeFileSync(researchFile, await env.token('research-agent'), { mode: 0o600 });
+  writeFileSync(infraFile, await env.token('infrastructure-agent'), { mode: 0o600 });
+  writeFileSync(config, JSON.stringify({
+    study_id: 'rsi-admission-e2e', dataset: { sha256: SHA_1 },
+    governance: { dataset_version_id: snapshotId, zero_fit_evidence_id: evidenceId },
+  }));
+  writeFileSync(baseline, bytes);
+  const gate = (...args) => JSON.parse(execFileSync(process.execPath, ['research-pipeline/foundry_pre_run_gate.mjs', ...args], {
+    encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, FOUNDRY_URL: env.base, FOUNDRY_ORG: 'monday', FOUNDRY_ONTOLOGY: 'MondayV2',
+      FOUNDRY_RESEARCH_TOKEN_FILE: researchFile, FOUNDRY_INFRA_TOKEN_FILE: infraFile, MONDAY_COLAB_BUDGET_ID: budgetId },
+  }));
+  const scoped = token => unifiedClient({ baseUrl: env.base, token, organization: 'monday', ontology: 'MondayV2' });
+  const scopedOperator = scoped(await env.token('operator'));
+  const scopedResearch = scoped(readFileSync(researchFile, 'utf8'));
+  const scopedInfra = scoped(readFileSync(infraFile, 'utf8'));
+  await scopedInfra.apply('RegisterBudget', {
+    budgetId, title: 'Admission test budget', scope: 'research', owner: 'operator', currency: 'CU', period: 'test', limit: 50,
+  });
+  await scopedOperator.apply('RegisterDataset', { datasetId: datasetRef, title: 'Admission dataset' });
+  await scopedOperator.apply('RegisterDatasetVersion', {
+    snapshotId, title: 'Admission dataset version', datasetRef, asOf: AT, version: '1', hash: SHA_1,
+  });
+  assert.equal(gate('propose', config).planVersionId, plan.id);
+  await scopedResearch.apply('RegisterBacktestReport', {
+    reportId, title: 'Zero-fit baseline', version: '1', datasetVersionRef: snapshotId, method: 'zero_fit', markings: [],
+  });
+  await scopedResearch.apply('RecordResearchEvidence', {
+    evidenceId, title: 'Zero-fit baseline', study, kind: 'zero_fit_pre_compute_baseline', source: 'local:baseline',
+    digest: createHash('sha256').update(bytes).digest('hex'), reportRef: reportId,
+  });
+  assert.throws(() => gate('request', config, baseline), /Independent approval required/);
+  await scopedOperator.apply('ApproveResearchPlan', { study, plan, approver: 'operator' });
+  const leaseId = gate('request', config, baseline).leaseId;
+  assert.throws(() => gate('acquire', config, dir, baseline, leaseId), /unexpired authorized lease/);
+  await scopedOperator.apply('AuthorizeComputeLease', { lease: { type: 'ComputeLease', id: leaseId } });
+  const receipt = gate('acquire', config, dir, baseline, leaseId);
+  assert.equal(receipt.planVersionId, plan.id);
+  assert.equal((await scopedInfra.query({ type: 'ComputeLease', where: { leaseId } })).items[0].properties.state, 'Allocating');
+  assert.equal(JSON.parse(readFileSync(join(dir, 'foundry_gate_receipt.json'))).leaseId, leaseId);
+  assert.equal(gate('release', join(dir, 'foundry_gate_receipt.json'), '', '1').status, 'failed_closed');
 });
 
 test('live Foundry enforces seed:rsi-directives idempotency, RBAC, and PlanAddressesActiveDirectives on SubmitResearchPlan', { timeout: 180_000 }, async () => {

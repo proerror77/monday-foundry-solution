@@ -3,31 +3,27 @@
 // Speed-insensitive research governance ONLY (never touches trading hot path; strictly preserves §7.3 airgap).
 //
 // Usage:
-//   node foundry_pre_run_gate.mjs acquire <config.json> <run_dir> [--plan-only]
+//   node foundry_pre_run_gate.mjs propose <config.json>
+//   node foundry_pre_run_gate.mjs request <config.json> <zero_fit_artifact>
+//   node foundry_pre_run_gate.mjs acquire <config.json> <attempt_dir> <zero_fit_artifact> <lease_id>
 //   node foundry_pre_run_gate.mjs allocated <lease.json> <session_name>
 //   node foundry_pre_run_gate.mjs release <lease.json> <session_name> [exit_code]
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { unifiedClient } from '../solution-v2/integrations/foundry-target.mjs';
 
-const cfgDir = `${process.env.HOME}/.config/monday`;
-const baseUrl = process.env.FOUNDRY_URL || 'http://127.0.0.1:4780';
-const organization = process.env.FOUNDRY_ORG || 'monday';
-const ontology = process.env.FOUNDRY_ONTOLOGY || 'MondayV2';
+const pipelineRoot = fileURLToPath(new URL('.', import.meta.url));
 
-const op = unifiedClient({
-  baseUrl,
-  token: readFileSync(process.env.FOUNDRY_TOKEN_FILE || `${cfgDir}/foundry-operator.token`, 'utf8').trim(),
-  organization,
-  ontology,
-});
-const resAgent = unifiedClient({
-  baseUrl,
-  token: readFileSync(`${cfgDir}/foundry-research.token`, 'utf8').trim(),
-  organization,
-  ontology,
-});
+function client(tokenFile) {
+  return unifiedClient({
+    baseUrl: process.env.FOUNDRY_URL || 'http://127.0.0.1:4780',
+    token: readFileSync(tokenFile, 'utf8').trim(),
+    organization: process.env.FOUNDRY_ORG || 'monday',
+    ontology: process.env.FOUNDRY_ONTOLOGY || 'MondayV2',
+  });
+}
 
 const BUDGET_ID = process.env.MONDAY_COLAB_BUDGET_ID || 'budget:colab-q1-2026-q4';
 const POOL_PREFIX = process.env.MONDAY_COLAB_POOL_PREFIX || 'colab:default:consumer:';
@@ -40,12 +36,8 @@ function nowIso() {
   return new Date().toISOString();
 }
 
-function poolForGpu(gpu) {
-  const g = String(gpu || 'none').toUpperCase();
-  if (['T4', 'L4', 'A100', 'H100', 'G4', 'V5E1', 'V6E1', 'NONE'].includes(g)) {
-    return `${POOL_PREFIX}${g}`;
-  }
-  return `${POOL_PREFIX}NONE`;
+async function findOne(client, type, where) {
+  return (await client.query({ type, where })).items[0];
 }
 
 async function ensure(client, type, where, action, input) {
@@ -56,168 +48,208 @@ async function ensure(client, type, where, action, input) {
   return { existed: false, item: created };
 }
 
-async function cmdAcquire(configPath, runDir, planOnly) {
-  const cfgAbs = resolve(configPath);
-  const cfg = JSON.parse(readFileSync(cfgAbs, 'utf8'));
+function loadPlan(configPath) {
+  const config = readFileSync(configPath);
+  const cfg = JSON.parse(config);
   const studySlug = cfg.study_id;
-  if (!studySlug) throw new Error('config.json missing study_id');
-
-  const pipeRoot = resolve(dirname(cfgAbs), '..');
-  const workerPath = resolve(pipeRoot, cfg.worker || 'pipeline_worker.py');
-  const cfgBytes = readFileSync(cfgAbs);
-  const workerBytes = existsSync(workerPath) ? readFileSync(workerPath) : Buffer.from('');
-  const codeDigest = sha256Hex(Buffer.concat([cfgBytes, workerBytes]));
-  const preregDigest = sha256Hex(JSON.stringify({
-    study_id: studySlug,
-    config_sha256: sha256Hex(cfgBytes),
-    worker_sha256: sha256Hex(workerBytes),
-    dataset_sha256: cfg.dataset?.sha256 || '',
-    fresh_forward_holdout_from: cfg.dataset?.fresh_forward_holdout_from || cfg.dataset?.sealed_holdout_from || '2026-12-08T00:00:00Z',
-  }));
-
-  // 1) Ensure Colab research compute Budget exists
-  await ensure(op, 'Budget', { budgetId: BUDGET_ID }, 'RegisterBudget', {
-    budgetId: BUDGET_ID,
-    title: 'Q-1 Google Colab Research Compute Budget (2026 Q4)',
-    scope: 'colab:rsi-research',
-    owner: 'operator',
-    currency: 'CU',
-    period: '2026-Q4',
-    limit: 2500,
-    committed: 0,
-    spent: 0,
-    policyVersion: 'v2.0',
-  });
-
-  // 2) Query ALL active unmarked LearningDirectives visible to research-agent
-  const activeLds = ((await resAgent.query({ type: 'LearningDirective', limit: 100 })).items ?? [])
-    .filter(d => (d.properties?.status ?? 'active') === 'active')
-    .map(d => d.ref.id);
-
-  const studyId = `study:${studySlug}`;
-  const hypId = `hyp:${studySlug}`;
-  const planId = `plan:${studySlug}:v1`;
-  const evId = `ev:prereg-${studySlug}`;
-
-  // 3) Study -> Hypothesis -> StartStudyPlanning -> Pre-Compute Zero-Fit Baseline Evidence
-  const stRes = await ensure(resAgent, 'Study', { studyId }, 'CreateStudy', {
-    studyId,
-    title: cfg.title || studySlug,
-    problem: cfg.problem || `RSI quant study ${studySlug} obeying all active LearningDirectives and sealed holdout >= 2026-12-08.`,
-    owner: 'Q-1',
-    measurement: 'Net-of-VIP0-fee OOS return, annualized Sharpe, max DD, daily block-bootstrap p-value, and single-coin concentration check.',
-    constraints: `Cohort=${cfg.universe?.cohort || 'Established_All'}; excluded=${(cfg.universe?.excluded_cohorts || []).join(',')}; fresh holdout >= 2026-12-08 UNTOUCHED.`,
-    budgetRef: BUDGET_ID,
-    stopCriteria: 'Falsify and record LearningDirective if OOS net VIP0 gates fail; zero double-looking on sealed holdout.',
-  });
-
-  await ensure(resAgent, 'Hypothesis', { hypothesisId: hypId }, 'RegisterHypothesis', {
-    hypothesisId: hypId,
-    title: `Hypothesis for ${studySlug}`,
-    study: { type: 'Study', id: studyId },
-    statement: cfg.hypothesis || cfg.title || `Pre-registered hypothesis for ${studySlug}`,
-    conditions: `Pinned dataset sha=${(cfg.dataset?.sha256 || '').slice(0, 16)}; strict chronological split with purge.`,
-    method: cfg.worker || 'rsi-pipeline',
-    source: `config:${cfgAbs}`,
-  });
-
-  const curStudyState = stRes.item?.properties?.state;
-  if (curStudyState === 'Proposed') {
-    await resAgent.apply('StartStudyPlanning', { study: { type: 'Study', id: studyId } });
+  const worker = cfg.worker ?? 'pipeline_worker.py';
+  const emitter = cfg.emitter ?? 'lib/seam_emitter.py';
+  const { plan_version: version = 1, dataset_version_id: datasetVersionId, zero_fit_evidence_id: evidenceId } = cfg.governance ?? {};
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(studySlug ?? '')) throw new Error('Invalid study_id');
+  if (!/^pipeline_worker[A-Za-z0-9_]*\.py$/.test(worker) || !/^lib\/seam_emitter[A-Za-z0-9_]*\.py$/.test(emitter)) {
+    throw new Error('Invalid research worker or emitter path');
   }
+  if (!Number.isSafeInteger(version) || version < 1 || !datasetVersionId || !evidenceId ||
+      !/^[a-f0-9]{64}$/.test(cfg.dataset?.sha256 ?? '')) {
+    throw new Error('Pin the dataset version, dataset digest, and zero-fit Evidence in the research config');
+  }
+  const libs = readdirSync(resolve(pipelineRoot, 'lib')).filter(name => name.endsWith('.py')).sort();
+  const files = new Map([['config.json', config]]);
+  for (const name of [worker, ...libs.map(name => 'lib/' + name)]) {
+    files.set(name, readFileSync(resolve(pipelineRoot, name)));
+  }
+  if (!files.has(emitter)) throw new Error('Research emitter is missing');
+  const digests = [...files].map(([name, bytes]) => [name, sha256Hex(bytes)]);
+  const codeDigest = sha256Hex(JSON.stringify(digests));
+  const studyId = `study:${studySlug}`;
+  const planVersionId = `plan:${studySlug}:v${version}`;
+  const addressedDirectiveRefs = cfg.universe?.directive_refs ?? [];
+  const rationale = cfg.directive_compliance_rationale;
+  if (!Array.isArray(addressedDirectiveRefs) || addressedDirectiveRefs.some(id => typeof id !== 'string' || !id) ||
+      (addressedDirectiveRefs.length && (typeof rationale !== 'string' || !rationale.trim()))) {
+    throw new Error('List the directives addressed by this plan and explain how the plan addresses them');
+  }
+  return { cfg, files, digests, codeDigest, studyId, planVersionId, version, datasetVersionId, evidenceId,
+    addressedDirectiveRefs, rationale, worker };
+}
 
-  // Zero-fit / pre-compute gate evidence (required by ZeroFitEvidenceExists guard)
-  await ensure(resAgent, 'Evidence', { evidenceId: evId }, 'RecordResearchEvidence', {
-    evidenceId: evId,
-    title: `Pre-Compute Zero-Fit Gate & SHA-256 Lock (${studySlug})`,
-    study: { type: 'Study', id: studyId },
-    kind: 'zero_fit_pre_compute_baseline',
-    source: `Pre-registered zero-fit physics gate & code/config lock before Colab lease (dataset=${(cfg.dataset?.sha256 || '').slice(0, 16)}, holdout>=2026-12-08 sealed).`,
-    digest: preregDigest,
+function assertPlan(props, plan) {
+  if (props?.studyRef !== plan.studyId || props.codeDigest !== plan.codeDigest || props.budgetRef !== BUDGET_ID ||
+      props.datasetVersionRefs?.length !== 1 || props.datasetVersionRefs[0] !== plan.datasetVersionId) {
+    throw new Error(`Plan ${plan.planVersionId} does not bind these inputs`);
+  }
+}
+
+async function cmdPropose(configPath, resAgent) {
+  const plan = loadPlan(configPath);
+  const { cfg, studyId, planVersionId, codeDigest, addressedDirectiveRefs } = plan;
+  const prior = await findOne(resAgent, 'ResearchPlanVersion', { planVersionId });
+  if (prior) {
+    assertPlan(prior.properties, plan);
+    console.log(JSON.stringify({ studyId, planVersionId, codeDigest, state: prior.properties.approvalState }));
+    return;
+  }
+  const study = { type: 'Study', id: studyId };
+  const current = await ensure(resAgent, 'Study', { studyId }, 'CreateStudy', {
+    studyId,
+    title: cfg.title || cfg.study_id,
+    problem: cfg.problem || cfg.hypothesis || cfg.title || cfg.study_id,
+    owner: 'research-agent',
+    budgetRef: BUDGET_ID,
   });
-
-  // 4) SubmitResearchPlan (ResearchAgent) -> ApproveResearchPlan (Operator four-eyes)
-  const complianceRationale = cfg.directive_compliance_rationale || (
-    `Plan addresses all ${activeLds.length} active unmarked LearningDirectives (${activeLds.join(', ')}): ` +
-    `no VIP0 ultra-short taker chasing, no L1/<50bps shallow maker, Established_All 36 liquid perps only ` +
-    `(WideSpread_NewAlts excluded), pinned dataset sha ${(cfg.dataset?.sha256 || '').slice(0, 16)}, ` +
-    `and fresh forward holdout >= 2026-12-08 kept 100% sealed.`
-  );
-
-  const planRes = await ensure(resAgent, 'ResearchPlanVersion', { planVersionId: planId }, 'SubmitResearchPlan', {
-    study: { type: 'Study', id: studyId },
-    planVersionId: planId,
-    title: `Pre-Registered Plan v1 — ${studySlug}`,
-    version: '1.0.0',
+  const hypothesisId = `hyp:${cfg.study_id}`;
+  await ensure(resAgent, 'Hypothesis', { hypothesisId }, 'RegisterHypothesis', {
+    hypothesisId,
+    title: cfg.title || cfg.study_id,
+    study,
+    statement: cfg.hypothesis || cfg.problem || cfg.title || cfg.study_id,
+    method: plan.worker,
+  });
+  if (current.item?.properties?.state === 'Proposed') await resAgent.apply('StartStudyPlanning', { study });
+  await resAgent.apply('SubmitResearchPlan', {
+    study,
+    planVersionId,
+    title: `Research Plan v${plan.version} — ${cfg.title || cfg.study_id}`,
+    version: String(plan.version),
     proposedBy: 'research-agent',
-    methods: cfg.worker || 'rsi-pipeline',
+    methods: plan.worker,
+    datasetVersionRefs: [plan.datasetVersionId],
     codeDigest,
     budgetRef: BUDGET_ID,
     validationProtocol: 'proto:bybit-vip0-paper-7d-v2',
-    addressedDirectiveRefs: activeLds,
-    directiveComplianceRationale: complianceRationale,
+    addressedDirectiveRefs,
+    directiveComplianceRationale: plan.rationale,
   });
+  console.log(JSON.stringify({ studyId, planVersionId, codeDigest, state: 'proposed' }));
+}
 
-  const studyAfterPlan = (await op.query({ type: 'Study', where: { studyId } })).items?.[0];
-  if (studyAfterPlan?.properties?.state === 'AwaitingPlanApproval') {
-    await op.apply('ApproveResearchPlan', {
-      study: { type: 'Study', id: studyId },
-      plan: { type: 'ResearchPlanVersion', id: planId },
-      approver: 'operator',
+async function assertApprovedInputs(plan, artifactPath, client) {
+  const { studyId, planVersionId, datasetVersionId, evidenceId, cfg } = plan;
+  const [study, approvedPlan, dataset, evidence] = await Promise.all([
+    findOne(client, 'Study', { studyId }), findOne(client, 'ResearchPlanVersion', { planVersionId }),
+    findOne(client, 'DatasetVersion', { snapshotId: datasetVersionId }), findOne(client, 'Evidence', { evidenceId }),
+  ]);
+  const props = approvedPlan?.properties;
+  if (study?.properties?.state !== 'Executing' || props?.approvalState !== 'approved' ||
+      !props.approvedBy || props.approvedBy === props.proposedBy) {
+    throw new Error(`Independent approval required for ${planVersionId}`);
+  }
+  assertPlan(props, plan);
+  const linkedPlans = await client.linked({ type: 'Study', id: studyId }, 'planVersions', 'ResearchPlanVersion');
+  if (linkedPlans.some(item => item.ref.id.startsWith(`plan:${cfg.study_id}:v`) &&
+      Number(item.properties?.version) > plan.version)) {
+    throw new Error('A newer research plan exists for this study');
+  }
+  // Recheck coverage in case directives changed after approval.
+  const approvedDirectives = new Set(props.addressedDirectiveRefs ?? []);
+  if (approvedDirectives.size !== new Set(plan.addressedDirectiveRefs).size ||
+      plan.addressedDirectiveRefs.some(id => !approvedDirectives.has(id))) {
+    throw new Error('Approved plan does not bind the configured learning directives');
+  }
+  let cursor;
+  do {
+    const page = await client.query({
+      type: 'LearningDirective', where: { status: 'active' }, limit: 100, cursor,
+      filter: { op: 'all', predicates: ['SEALED_HOLDOUT', 'FOLD_VALIDATION'].map(value => ({
+        op: 'not', predicate: { op: 'contains', property: 'markings', value },
+      })) },
     });
+    if (page.items.some(directive => !approvedDirectives.has(directive.ref.id))) {
+      throw new Error('An active learning directive is missing from the approved plan');
+    }
+    cursor = page.cursor;
+  } while (cursor);
+  const digest = sha256Hex(readFileSync(artifactPath));
+  const ev = evidence?.properties;
+  if (dataset?.properties?.hash !== cfg.dataset.sha256 || ev?.studyRef !== studyId ||
+      ev.kind !== 'zero_fit_pre_compute_baseline' || ev.digest !== digest || !ev.reportRef) {
+    throw new Error('Zero-fit evidence does not bind this study, dataset and artifact');
+  }
+  const report = (await findOne(client, 'BacktestReport', { reportId: ev.reportRef }))?.properties;
+  if (report?.datasetVersionRef !== datasetVersionId || !/^(zero[-_]fit|pre[-_]compute[-_]baseline)$/i.test(report.method ?? '') ||
+      report.markings?.length) {
+    throw new Error('Zero-fit report must be an unmarked baseline for the approved dataset');
+  }
+  return { digest, reportId: ev.reportRef };
+}
+
+function saveReceipt(runDir, out) {
+  const path = resolve(runDir, 'foundry_gate_receipt.json');
+  writeFileSync(path + '.tmp', JSON.stringify(out, null, 2) + '\n');
+  renameSync(path + '.tmp', path);
+}
+
+function leaseTerms(plan, baseline) {
+  const gpu = plan.cfg.colab?.gpu ?? 'T4';
+  const timeout = plan.cfg.colab?.timeout_minutes ?? 35;
+  if (!['none', 'T4', 'L4', 'A100', 'H100', 'G4', 'V5E1', 'V6E1'].includes(gpu) ||
+      !Number.isSafeInteger(timeout) || timeout < 1) throw new Error('Invalid compute configuration');
+  const poolRef = POOL_PREFIX + gpu.toUpperCase();
+  const requestId = sha256Hex(JSON.stringify([plan.planVersionId, plan.codeDigest, plan.evidenceId, baseline.digest, BUDGET_ID, poolRef]));
+  return { gpu, poolRef, requestId, ttlMillis: (timeout + 15) * 60_000,
+    estimatedUnits: gpu === 'none' ? 1 : (gpu === 'T4' ? 5 : 15) };
+}
+
+async function cmdRequest(configPath, artifactPath, research) {
+  const plan = loadPlan(configPath);
+  const baseline = await assertApprovedInputs(plan, artifactPath, research);
+  const { gpu, poolRef, requestId, ttlMillis } = leaseTerms(plan, baseline);
+  const leaseId = `lease:${plan.cfg.study_id}:${randomUUID()}`;
+  await research.apply('RequestComputeLease', {
+    leaseId, title: `Colab ComputeLease (${gpu})`, requestId, poolRef,
+    study: { type: 'Study', id: plan.studyId }, budget: { type: 'Budget', id: BUDGET_ID },
+    expiresAt: new Date(Date.now() + ttlMillis).toISOString(),
+  });
+  console.log(JSON.stringify({ leaseId, planVersionId: plan.planVersionId, codeDigest: plan.codeDigest }));
+}
+
+async function cmdAcquire(configPath, runDir, artifactPath, leaseId, research, infrastructure) {
+  const plan = loadPlan(configPath);
+  const { studyId, planVersionId, codeDigest } = plan;
+  const baseline = await assertApprovedInputs(plan, artifactPath, research);
+  const { poolRef, requestId, estimatedUnits, ttlMillis } = leaseTerms(plan, baseline);
+  const lease = { type: 'ComputeLease', id: leaseId };
+  const approved = (await findOne(infrastructure, lease.type, { leaseId }))?.properties;
+  const remaining = Date.parse(approved?.expiresAt) - Date.now();
+  if (approved?.state !== 'Authorized' || approved.studyRef !== studyId || approved.budgetRef !== BUDGET_ID ||
+      approved.poolRef !== poolRef || approved.requestId !== requestId || !Number.isFinite(remaining) ||
+      remaining <= ttlMillis - 15 * 60_000) {
+    throw new Error('An unexpired authorized lease for this exact plan and baseline is required');
   }
 
-  const out = {
-    mode: planOnly ? 'plan-only' : 'lease-authorized',
-    studyId,
-    hypothesisId: hypId,
-    planVersionId: planId,
-    zeroFitEvidenceId: evId,
-    addressedDirectives: activeLds,
-    budgetId: BUDGET_ID,
-    codeDigest,
-    preregDigest,
-  };
+  const inputs = resolve(runDir, 'inputs');
+  mkdirSync(resolve(inputs, 'lib'), { recursive: true });
+  for (const [name, bytes] of plan.files) writeFileSync(resolve(inputs, name), bytes);
+  writeFileSync(resolve(runDir, 'prereg.txt'), plan.digests.map(([name, sha]) => `${sha}  ${name}\n`).join(''));
 
-  if (!planOnly) {
-    const gpu = cfg.colab?.gpu || 'none';
-    const poolRef = poolForGpu(gpu);
-    const estUnits = gpu === 'none' ? 1 : (gpu === 'T4' ? 5 : 15);
-    const leaseId = `lease:${studySlug}:${Date.now().toString(36)}`;
-    const expiresAt = new Date(Date.now() + ((cfg.colab?.timeout_minutes || 30) + 15) * 60_000).toISOString();
-
-    await resAgent.apply('RequestComputeLease', {
-      leaseId,
-      title: `Colab ComputeLease (${gpu}) for ${studySlug}`,
-      requestId: randomUUID(),
-      study: { type: 'Study', id: studyId },
-      budget: { type: 'Budget', id: BUDGET_ID },
-      poolRef,
-      expiresAt,
-    });
-    await op.apply('AuthorizeComputeLease', { lease: { type: 'ComputeLease', id: leaseId } });
-    await op.apply('ReserveComputeBudget', { lease: { type: 'ComputeLease', id: leaseId }, estimatedAmount: estUnits });
-    await op.apply('StartComputeAllocation', { lease: { type: 'ComputeLease', id: leaseId } });
-
-    out.leaseId = leaseId;
-    out.poolRef = poolRef;
-    out.estimatedUnits = estUnits;
-    out.expiresAt = expiresAt;
-  }
-
-  if (runDir) {
-    mkdirSync(runDir, { recursive: true });
-    writeFileSync(resolve(runDir, 'foundry_gate_receipt.json'), JSON.stringify(out, null, 2) + '\n');
-  }
+  const out = { mode: 'lease-reserved', studyId, planVersionId, codeDigest, leaseId, poolRef, estimatedUnits,
+    expiresAt: approved.expiresAt, zeroFitEvidenceId: plan.evidenceId, zeroFitArtifactDigest: baseline.digest,
+    zeroFitReportId: baseline.reportId, addressedDirectives: plan.addressedDirectiveRefs, budgetId: BUDGET_ID };
+  await infrastructure.apply('ReserveComputeBudget', { lease, estimatedAmount: estimatedUnits });
+  saveReceipt(runDir, out);
+  await infrastructure.apply('StartComputeAllocation', { lease });
+  out.mode = 'lease-authorized';
+  saveReceipt(runDir, out);
   console.log(JSON.stringify(out, null, 2));
 }
 
-async function cmdAllocated(leaseJsonPath, sessionName) {
+async function cmdAllocated(leaseJsonPath, sessionName, infrastructure) {
   const rec = JSON.parse(readFileSync(leaseJsonPath, 'utf8'));
-  if (!rec.leaseId) return;
+  if (rec.mode !== 'lease-authorized' || !rec.leaseId) throw new Error('No authorized lease');
   const receiptId = `rcpt:alloc:${rec.leaseId}`;
-  const payload = { leaseId: rec.leaseId, sessionName, poolRef: rec.poolRef, observedAt: nowIso() };
-  await op.apply('RecordExecutionReceipt', {
+  const payload = { leaseId: rec.leaseId, planVersionId: rec.planVersionId, codeDigest: rec.codeDigest,
+    sessionName, poolRef: rec.poolRef, observedAt: nowIso() };
+  await infrastructure.apply('RecordExecutionReceipt', {
     receiptId,
     title: `Colab AllocateCompute Receipt (${sessionName})`,
     operationId: 'AllocateCompute',
@@ -229,7 +261,7 @@ async function cmdAllocated(leaseJsonPath, sessionName) {
     payloadDigest: sha256Hex(JSON.stringify(payload)),
     verifiedSource: 'colab-cli:adc',
   });
-  await op.apply('RecordComputeAllocated', {
+  await infrastructure.apply('RecordComputeAllocated', {
     lease: { type: 'ComputeLease', id: rec.leaseId },
     receipt: { type: 'ExecutionReceipt', id: receiptId },
     externalLeaseId: sessionName,
@@ -238,17 +270,18 @@ async function cmdAllocated(leaseJsonPath, sessionName) {
   console.log(JSON.stringify({ status: 'allocated', leaseId: rec.leaseId, receiptId }));
 }
 
-async function cmdRelease(leaseJsonPath, sessionName, exitCode = '0') {
+async function cmdRelease(leaseJsonPath, sessionName, exitCode, infrastructure) {
   const rec = JSON.parse(readFileSync(leaseJsonPath, 'utf8'));
   if (!rec.leaseId) return;
-  const cur = (await op.query({ type: 'ComputeLease', where: { leaseId: rec.leaseId } })).items?.[0];
+  const cur = await findOne(infrastructure, 'ComputeLease', { leaseId: rec.leaseId });
   const st = cur?.properties?.state;
-  if (st === 'Released' || st === 'Reconciled' || st === 'Failed') {
+  if (!st) throw new Error('Cannot read the compute lease for cleanup');
+  if (['Released', 'Reconciled', 'Failed'].includes(st)) {
     console.log(JSON.stringify({ status: 'already_terminal', state: st, leaseId: rec.leaseId }));
     return;
   }
-  if (st === 'Allocating') {
-    await op.apply('FailComputeLease', {
+  if (['BudgetReserved', 'Allocating'].includes(st)) {
+    await infrastructure.apply('FailComputeLease', {
       lease: { type: 'ComputeLease', id: rec.leaseId },
       observedState: `stopped_before_allocation_exit_${exitCode}`,
     });
@@ -256,11 +289,12 @@ async function cmdRelease(leaseJsonPath, sessionName, exitCode = '0') {
     return;
   }
   if (st === 'Allocated') {
-    await op.apply('RequestComputeRelease', { lease: { type: 'ComputeLease', id: rec.leaseId } });
+    await infrastructure.apply('RequestComputeRelease', { lease: { type: 'ComputeLease', id: rec.leaseId } });
   }
+  if (!['Allocated', 'Releasing'].includes(st)) throw new Error('This attempt does not own the compute lease');
   const receiptId = `rcpt:rel:${rec.leaseId}`;
   const payload = { leaseId: rec.leaseId, sessionName, exitCode: Number(exitCode), observedAt: nowIso() };
-  await op.apply('RecordExecutionReceipt', {
+  await infrastructure.apply('RecordExecutionReceipt', {
     receiptId,
     title: `Colab ReleaseCompute Receipt (${sessionName})`,
     operationId: 'ReleaseCompute',
@@ -272,23 +306,29 @@ async function cmdRelease(leaseJsonPath, sessionName, exitCode = '0') {
     payloadDigest: sha256Hex(JSON.stringify(payload)),
     verifiedSource: 'colab-cli:adc',
   });
-  await op.apply('RecordComputeReleased', {
+  await infrastructure.apply('RecordComputeReleased', {
     lease: { type: 'ComputeLease', id: rec.leaseId },
     receipt: { type: 'ExecutionReceipt', id: receiptId },
   });
   console.log(JSON.stringify({ status: 'released', leaseId: rec.leaseId, receiptId }));
 }
 
-const [cmd, ...rest] = process.argv.slice(2);
-if (cmd === 'acquire') {
-  const planOnly = rest.includes('--plan-only');
-  const pos = rest.filter(a => a !== '--plan-only');
-  await cmdAcquire(pos[0], pos[1], planOnly);
-} else if (cmd === 'allocated') {
-  await cmdAllocated(rest[0], rest[1]);
-} else if (cmd === 'release') {
-  await cmdRelease(rest[0], rest[1], rest[2] || '0');
+const [cmd, ...args] = process.argv.slice(2);
+const cfgDir = `${process.env.HOME}/.config/monday`;
+const research = () => client(process.env.FOUNDRY_RESEARCH_TOKEN_FILE || `${cfgDir}/foundry-research.token`);
+const infrastructure = () => client(process.env.FOUNDRY_INFRA_TOKEN_FILE || `${cfgDir}/foundry-infrastructure.token`);
+
+if (cmd === 'propose' && args.length === 1) {
+  await cmdPropose(args[0], research());
+} else if (cmd === 'request' && args.length === 2) {
+  await cmdRequest(...args, research());
+} else if (cmd === 'acquire' && args.length === 4) {
+  await cmdAcquire(...args, research(), infrastructure());
+} else if (cmd === 'allocated' && args.length === 2) {
+  await cmdAllocated(...args, infrastructure());
+} else if (cmd === 'release' && (args.length === 2 || args.length === 3)) {
+  await cmdRelease(args[0], args[1], args[2] || '0', infrastructure());
 } else {
-  console.error('Usage: foundry_pre_run_gate.mjs <acquire|allocated|release> ...');
+  console.error('Usage: foundry_pre_run_gate.mjs <propose|request|acquire|allocated|release> ...');
   process.exit(2);
 }
