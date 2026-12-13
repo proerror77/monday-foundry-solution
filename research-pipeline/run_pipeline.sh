@@ -1,31 +1,28 @@
 #!/usr/bin/env bash
 # Unified RSI Quant ML Assembly Line Runner
-# Usage: ./run_pipeline.sh configs/<experiment>.json
+# Usage: ./run_pipeline.sh configs/<experiment>.json <zero-fit-artifact> <authorized-lease-id>
 set -Eeuo pipefail
 umask 077
 
-if [[ $# -lt 1 ]]; then
-  echo "Usage: $0 <config.json>" >&2
+if [[ $# != 3 ]]; then
+  echo "Usage: $0 <config.json> <zero-fit-artifact> <authorized-lease-id>" >&2
   exit 2
 fi
 
 PIPE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-CFG_PATH="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
-STUDY_ID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["study_id"])' "$CFG_PATH")"
-WORKER_SCRIPT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("worker","pipeline_worker.py"))' "$CFG_PATH")"
-EMITTER_SCRIPT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("emitter","lib/seam_emitter.py"))' "$CFG_PATH")"
-GPU_TYPE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("colab",{}).get("gpu","T4"))' "$CFG_PATH")"
-TIMEOUT_MIN="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("colab",{}).get("timeout_minutes",35))' "$CFG_PATH")"
-SESSION_PREFIX="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("colab",{}).get("session_prefix","rsi-pipe"))' "$CFG_PATH")"
-
+GATE="$PIPE_ROOT/foundry_pre_run_gate.mjs"
+STUDY_ID="$(python3 -c 'import json,re,sys; key=json.load(open(sys.argv[1]))["study_id"]; assert re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}", key); print(key)' "$1")"
 RUN_DIR="$PIPE_ROOT/runs/$STUDY_ID"
 mkdir -p "$RUN_DIR"
-session="${RSI_SESSION:-${SESSION_PREFIX}-$(date -u +%m%d-%H%M)}"
+ATTEMPT_DIR="$(mktemp -d "$RUN_DIR/admission.XXXXXXXX")"
+RECEIPT="$ATTEMPT_DIR/foundry_gate_receipt.json"
+session=""
 remote="/content/rsi_pipeline"
 rstage="$remote/stages"
-cfg_colab="$RUN_DIR/colab.json"
+cfg_colab="$ATTEMPT_DIR/colab.json"
 cli=(colab --auth=adc --config "$cfg_colab")
 started=0
+released=0
 tok=""
 bundle=""
 
@@ -69,48 +66,49 @@ print('packed', pathlib.Path('/content/rsi_results.tar.gz').stat().st_size)" | c
       gtimeout 300s "${cli[@]}" download -s "$session" /content/rsi_results.tar.gz "$RUN_DIR/rsi_results.tar.gz" && break
       sleep 15
     done
-    gtimeout 60s "${cli[@]}" stop -s "$session" || true
+    if gtimeout 60s "${cli[@]}" stop -s "$session"; then
+      started=0
+    else
+      echo "Sandbox stop was not confirmed. Retaining lease receipt at $RECEIPT." >&2
+      code=1
+    fi
     gtimeout 45s "${cli[@]}" sessions || true
   fi
-  if [[ -f "$RUN_DIR/foundry_gate_receipt.json" ]]; then
-    node "$PIPE_ROOT/foundry_pre_run_gate.mjs" release "$RUN_DIR/foundry_gate_receipt.json" "$session" "$code" || true
+  if [[ $started == 0 && $released == 0 && -f "$RECEIPT" ]]; then
+    node "$GATE" release "$RECEIPT" "$session" "$code" || code=1
   fi
+  rmdir "$RUN_DIR/.pipeline-lock" || code=1
   printf 'pipeline_controller_exit=%s\n' "$code"
   exit "$code"
 }
+mkdir "$RUN_DIR/.pipeline-lock"
 trap cleanup EXIT
 trap 'exit 143' TERM INT HUP
 
-echo "=== [0/5] Ontology V2 Pre-Run Gate (Study -> Plan -> Active Directives -> ComputeLease on 4780) ==="
-if [[ "${RSI_SKIP_FOUNDRY_GATE:-0}" != "1" ]]; then
-  node "$PIPE_ROOT/foundry_pre_run_gate.mjs" acquire "$CFG_PATH" "$RUN_DIR"
-fi
+echo "=== [0/5] Check independent MondayV2 approval and authorize compute ==="
+cp "$1" "$ATTEMPT_DIR/request.json"
+[[ "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["study_id"])' "$ATTEMPT_DIR/request.json")" == "$STUDY_ID" ]]
+node "$GATE" acquire "$ATTEMPT_DIR/request.json" "$ATTEMPT_DIR" "$2" "$3"
+INPUT_DIR="$ATTEMPT_DIR/inputs"
+CFG_PATH="$INPUT_DIR/config.json"
+WORKER_SCRIPT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("worker","pipeline_worker.py"))' "$CFG_PATH")"
+EMITTER_SCRIPT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("emitter","lib/seam_emitter.py"))' "$CFG_PATH")"
+GPU_TYPE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("colab",{}).get("gpu","T4"))' "$CFG_PATH")"
+TIMEOUT_MIN="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("colab",{}).get("timeout_minutes",35))' "$CFG_PATH")"
+SESSION_PREFIX="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("colab",{}).get("session_prefix","rsi-pipe"))' "$CFG_PATH")"
+session="${RSI_SESSION:-${SESSION_PREFIX}-${ATTEMPT_DIR##*.}}"
 
-echo "=== [1/5] Pre-registration SHA-256 lock ($STUDY_ID) ==="
-{
-  echo "pre-registered $(date -u +%Y-%m-%dT%H:%M:%SZ) BEFORE Colab execution"
-  shasum -a 256 "$CFG_PATH" "$PIPE_ROOT/$WORKER_SCRIPT" "$PIPE_ROOT"/lib/*.py
-} > "$RUN_DIR/prereg.txt"
-cat "$RUN_DIR/prereg.txt"
+echo "=== [1/5] Verify approved input snapshot ==="
+(cd "$INPUT_DIR" && shasum -a 256 -c "$ATTEMPT_DIR/prereg.txt")
 
-echo "=== [2/5] Provision Colab GPU runtime ($GPU_TYPE --high-mem, session=$session) ==="
-if [[ -n "$GPU_TYPE" && "$GPU_TYPE" != "none" ]]; then
-  if gtimeout 180s "${cli[@]}" new -s "$session" --gpu "$GPU_TYPE" --high-mem; then
-    echo "runtime: GPU $GPU_TYPE --high-mem"
-  elif gtimeout 180s "${cli[@]}" new -s "$session" --gpu "$GPU_TYPE"; then
-    echo "runtime: GPU $GPU_TYPE standard"
-  else
-    gtimeout 180s "${cli[@]}" new -s "$session" --high-mem
-    echo "runtime: CPU --high-mem fallback"
-  fi
-else
+echo "=== [2/5] Provision approved Colab runtime ==="
+if [[ "$GPU_TYPE" == "none" ]]; then
   gtimeout 180s "${cli[@]}" new -s "$session" --high-mem
-  echo "runtime: CPU --high-mem"
+else
+  gtimeout 180s "${cli[@]}" new -s "$session" --gpu "$GPU_TYPE" --high-mem
 fi
 started=1
-if [[ -f "$RUN_DIR/foundry_gate_receipt.json" ]]; then
-  node "$PIPE_ROOT/foundry_pre_run_gate.mjs" allocated "$RUN_DIR/foundry_gate_receipt.json" "$session"
-fi
+node "$GATE" allocated "$RECEIPT" "$session"
 
 printf '%s\n' "import os, shutil, subprocess
 os.makedirs('$remote/out', exist_ok=True)
@@ -131,7 +129,7 @@ except Exception:
 
 echo "=== [3/5] Upload pipeline code bundle, config & ephemeral GCS token ==="
 bundle="$(mktemp /tmp/rsi_pipe_bundle.XXXXXX.tar.gz)"
-tar -czf "$bundle" -C "$PIPE_ROOT" "$WORKER_SCRIPT" lib
+tar -czf "$bundle" -C "$INPUT_DIR" "$WORKER_SCRIPT" lib
 up "$bundle" "/content/rsi_pipe_bundle.tar.gz"
 up "$CFG_PATH" "$remote/config.json"
 printf '%s\n' "import tarfile
@@ -205,14 +203,13 @@ with tarfile.open('/content/rsi_results.tar.gz', 'w:gz') as a:
             a.add(str(p), arcname=p.name)
 print('packed', pathlib.Path('/content/rsi_results.tar.gz').stat().st_size)" | cx 180s
 gtimeout 300s "${cli[@]}" download -s "$session" /content/rsi_results.tar.gz "$RUN_DIR/rsi_results.tar.gz"
-gtimeout 60s "${cli[@]}" stop -s "$session" || true
+gtimeout 60s "${cli[@]}" stop -s "$session"
 gtimeout 45s "${cli[@]}" sessions || true
 started=0
-if [[ -f "$RUN_DIR/foundry_gate_receipt.json" ]]; then
-  node "$PIPE_ROOT/foundry_pre_run_gate.mjs" release "$RUN_DIR/foundry_gate_receipt.json" "$session" 0
-fi
+node "$GATE" release "$RECEIPT" "$session" 0
+released=1
 
 mkdir -p "$RUN_DIR/extracted"
 tar -xzf "$RUN_DIR/rsi_results.tar.gz" -C "$RUN_DIR/extracted"
-python3 "$PIPE_ROOT/$EMITTER_SCRIPT" "$RUN_DIR" "$CFG_PATH"
+python3 "$INPUT_DIR/$EMITTER_SCRIPT" "$RUN_DIR" "$CFG_PATH"
 echo "=== UNIFIED PIPELINE COMPLETE: $RUN_DIR ==="
