@@ -104,3 +104,15 @@ node research-pipeline/paper_engine/paper_backflow_to_foundry.mjs
 ## Excluded Artifacts (`.gitignore`)
 
 Heavy datasets (`*.npz`, `*.tar.gz`, `*.json.gz`), local run outputs (`runs/`, `consolidated-seam/`, `sealed_*/`, `data_*/`, `l2_audit/`), Python bytecode (`__pycache__/`), and credential files (`*.token`, `*.dsn`) are blocked by [research-pipeline/.gitignore](.gitignore) and must never be committed.
+
+## Read-only MDN Agents compute inventory
+
+Run `node scripts/check-evolve-compute.mjs TEAM_ID SERVER_ID` from the repository root.
+The command uses the Agents site reader (`MDN_AGENTS_SITE_READ`) to check team registration, Vault resolution and MCP health.
+The connection must pin organization `monday` and ontology `MondayV2` and allow only the endpoint, training run and model artifact list tools.
+The direct Foundry research client reads endpoint and lease inventory using `FOUNDRY_RESEARCH_TOKEN_FILE` and `FOUNDRY_URL`.
+
+Set `MONDAY_TRAINING_ENDPOINT_ID`, `MONDAY_DEVELOPMENT_ENDPOINT_ID` and `MONDAY_RESEARCH_INFERENCE_ENDPOINT_ID` to distinct research targets.
+Use `MONDAY_STUDY_ID` and `MONDAY_LEASE_ID` to select the authorized study lease.
+Exit 2 reports missing selections or incompatible resources. Exit 1 indicates a connection or inventory error.
+Exit 0 confirms the inventory checks only. The research controller still requires independent approval and scientific admission before dispatch.
