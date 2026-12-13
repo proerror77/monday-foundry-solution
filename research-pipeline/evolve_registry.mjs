@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { digest } from '@mdn-foundry/engine/packages/core/identity.js';
 import { readBearerToken, unifiedClient } from '../solution-v2/integrations/foundry-target.mjs';
@@ -199,7 +200,7 @@ export async function serve(client, directory, port, token, onListening) {
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [mode, target, artifactId] = process.argv.slice(2);
   try {
     const client = unifiedClient({
