@@ -337,7 +337,7 @@ export async function provisionAutomateRules(client, automateSpecs) {
 
 /**
  * Returns true when a Foundry error indicates the active release `runtimeId` drifted from the
- * live host's `db.runtimeId` (HTTP 409 `Historical Actions are read-only`).
+ * runtimeId that the live host keeps for the Ontology (HTTP 409 `Historical Actions are read-only`).
  */
 export function isRuntimeDriftError(error) {
   const status = Number(error?.status ?? 0);
@@ -347,19 +347,36 @@ export function isRuntimeDriftError(error) {
 }
 
 /**
- * Best-effort read of the live Foundry host's `/health` `implementationDigest` (`db.runtimeId`).
+ * Returns the runtimeId that a live Foundry host keeps for `ontology`, read from its `/health` body, or null when
+ * the body does not show it.
+ *
+ * A host with one runtimeId reports it as `implementationDigest`. A host that serves several Ontologies also lists
+ * the runtimeId of each one in `ontologyRuntimeIds`, and `implementationDigest` is then only the primary
+ * Ontology's runtimeId. If that list has no entry for `ontology`, the host uses a default that `/health` does not
+ * show, so the result is null rather than another Ontology's runtimeId.
  */
-async function readLiveHostRuntimeId(client, getHealth) {
+function runtimeIdFromHealth(health, ontology) {
+  const perOntology = health?.ontologyRuntimeIds;
+  if (perOntology && typeof perOntology === 'object') {
+    const own = perOntology[ontology];
+    return typeof own === 'string' && own ? own : null;
+  }
+  return typeof health?.implementationDigest === 'string' ? health.implementationDigest : null;
+}
+
+/**
+ * Best-effort read of the live Foundry host's runtimeId for `ontology` from `/health`.
+ */
+async function readLiveHostRuntimeId(client, getHealth, ontology) {
   try {
     if (typeof getHealth === 'function') {
-      const health = await getHealth();
-      return typeof health?.implementationDigest === 'string' ? health.implementationDigest : null;
+      return runtimeIdFromHealth(await getHealth(), ontology);
     }
     if (typeof client?.base !== 'string' || !/^https?:\/\//.test(client.base)) return null;
     const response = await fetch(`${client.base}/health`, { signal: AbortSignal.timeout(5000) });
     if (!response.ok) return null;
     const health = await response.json().catch(() => null);
-    return typeof health?.implementationDigest === 'string' ? health.implementationDigest : null;
+    return runtimeIdFromHealth(health, ontology);
   } catch {
     return null;
   }
@@ -401,7 +418,7 @@ export async function probeActionValidation(client, probe = DEFAULT_ACTION_VALID
       action: probe.action,
       release: null,
       detail: runtimeDrifted
-        ? `action=${probe.action} status=409 Historical Actions are read-only (runtimeId drift detected:${hostSuffix} active ontology release runtimeId does not match live Foundry host db.runtimeId; run install:unified to rebind in-place)`
+        ? `action=${probe.action} status=409 Historical Actions are read-only (runtimeId drift detected:${hostSuffix} active ontology release runtimeId does not match the live Foundry host runtimeId for this ontology; run install:unified to rebind in-place)`
         : `action=${probe.action} status=${status ?? 'error'} ${errText}`,
     };
   }
@@ -409,7 +426,7 @@ export async function probeActionValidation(client, probe = DEFAULT_ACTION_VALID
 
 /**
  * Rebinds an unchanged active Ontology projection in-place to the live Foundry host's current
- * `db.runtimeId` via native branch + CandidateBundle attestation + atomic merge (zero restarts,
+ * runtimeId for the Ontology via native branch + CandidateBundle attestation + atomic merge (zero restarts,
  * zero data copy, zero projection replacement).
  */
 export async function rebindDriftedRuntime({
@@ -560,7 +577,7 @@ export async function verifyUnifiedInstallation({
   check('live_ontology_digest_match', rawDef.id === resolved.resolvedDocument.id && compiledLive.digest === resolved.resolvedOntologyDigest,
     `id=${rawDef.id} digest=${compiledLive.digest}`);
 
-  const hostRuntimeId = await readLiveHostRuntimeId(client, getHealth);
+  const hostRuntimeId = await readLiveHostRuntimeId(client, getHealth, resolved.resolvedDocument.id);
   const actionValidation = await probeActionValidation(client, actionProbe, { hostRuntimeId });
   check('live_action_validation', actionValidation.ok, actionValidation.detail);
 
@@ -685,7 +702,7 @@ export async function installUnifiedFoundry(opts, { getClient, getHealth, action
     installResult = await controlClient.service('install_solution_package', { package: pkg, overlay });
   } else if (current.solutionConfigDigest === resolved.solutionConfigDigest) {
     const currentReceipt = await controlClient.service('get_solution_installation', { installationId: current.id });
-    const hostRuntimeId = await readLiveHostRuntimeId(orgClient, getHealth);
+    const hostRuntimeId = await readLiveHostRuntimeId(orgClient, getHealth, resolved.resolvedDocument.id);
     const preProbe = await probeActionValidation(orgClient, actionProbe, { hostRuntimeId });
     if (preProbe.runtimeDrifted && opts.rebindIfDrifted !== false) {
       rebind = await rebindDriftedRuntime({

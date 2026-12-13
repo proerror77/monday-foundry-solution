@@ -512,6 +512,144 @@ test('install-unified-foundry performs drift-aware in-place rebind on 409 runtim
   assert.equal(probe.runtimeDrifted, false);
 });
 
+// A Foundry host that serves several Ontologies gives each one its own runtimeId. Its `/health` reports the primary
+// Ontology's runtimeId as `implementationDigest` and every Ontology's runtimeId in `ontologyRuntimeIds`.
+const HOST_PRIMARY_RUNTIME_ID = 'f'.repeat(64);
+const MONDAY_V2_RUNTIME_ID = 'e'.repeat(64);
+
+function coHostedHealth(ontologyRuntimeIds) {
+  return {
+    status: 'ok',
+    backend: 'postgres',
+    ontologyRelease: SHA_A,
+    definitionDigest: SHA_B,
+    implementationDigest: HOST_PRIMARY_RUNTIME_ID,
+    ontologyRuntimeIds,
+  };
+}
+
+// An installed MondayV2 whose active release was bound to an earlier runtimeId. Like the host, a merge binds the
+// new release to the runtimeId that the host keeps for MondayV2, whatever the installer attests.
+async function driftedMondayV2Host({ hostRuntimeIdForMondayV2, base = null }) {
+  const loaded = loadBuiltMondayV2Package();
+  const opts = parseInstallArgs(['--foundry-url', 'https://foundry.example.internal', '--org', 'monday', '--ontology', 'MondayV2']);
+  const dry = await installUnifiedFoundry({ ...opts, dryRun: true });
+  const state = { activeRelease: '4'.repeat(64), activeRuntimeId: '0'.repeat(64), evaluations: [] };
+  const installation = {
+    id: '11111111-1111-4111-8111-111111111111',
+    owner: 'org:monday',
+    customerId: 'monday',
+    ontology: 'MondayV2',
+    solutionId: 'monday-v2',
+    solutionVersion: loaded.ontologyPackage.version,
+    packageDigest: dry.digests.packageDigest,
+    solutionConfigDigest: dry.digests.solutionConfigDigest,
+    ontologyRelease: state.activeRelease,
+    bundleDigest: SHA_A,
+    state: 'installed',
+  };
+  const client = () => ({
+    base,
+    withOrganization: () => client(),
+    withOntology: () => client(),
+    async service(name, input = {}) {
+      if (name === 'list_organizations') return { items: [{ id: 'monday', status: 'active' }] };
+      if (name === 'list_solution_installations') return { items: [installation] };
+      if (name === 'get_solution_installation') return installation;
+      if (name === 'list_solution_install_jobs') {
+        return { items: [{ ontology: 'MondayV2', customerId: 'monday', solutionId: 'monday-v2', solutionConfigDigest: dry.digests.solutionConfigDigest, state: 'installed' }] };
+      }
+      if (name === 'raw_definition') return loaded.ontologyPackage.document;
+      if (name === 'workflows') return { items: loaded.automateSpecs.map((s, idx) => ({ id: `wf-${idx}`, revision: 1, ...s.workflow })) };
+      if (name === 'rules') return { items: loaded.automateSpecs.map((s, idx) => ({ id: `r-${idx}`, revision: 1, workflow: `wf-${idx}`, ...s.rule })) };
+      if (name === 'validate_action') {
+        if (state.activeRuntimeId !== hostRuntimeIdForMondayV2) throw new OntologyError(409, { error: 'Historical Actions are read-only' });
+        return { valid: true, phase: 'submission', action: input.action, release: state.activeRelease };
+      }
+      if (name === 'create_branch') return { id: '42b091ca-d812-4074-959b-7a9a5daccb57', revision: 1, base_release: state.activeRelease, name: input.name };
+      if (name === 'prepare_branch') return { id: input.id, revision: input.revision + 1, state: 'submitted', release: '9'.repeat(64), projection: '3eadad01-06a9-412f-abbd-0755b904f1be' };
+      if (name === 'create_candidate_bundle') return { bundleDigest: 'd'.repeat(64), state: 'draft', ontologyRelease: input.ontologyRelease };
+      if (name === 'record_bundle_evaluation') {
+        state.evaluations.push(input);
+        return { bundleState: 'approved', passed: input.passed };
+      }
+      if (name === 'evaluate_bundle_gate') return { bundleDigest: input.bundleDigest, passed: state.evaluations.some(e => e.bundleDigest === input.bundleDigest && e.passed) };
+      if (name === 'review_branch') return { id: input.id, revision: input.revision + 1, state: 'approved', release: input.release };
+      if (name === 'merge_branch') {
+        state.activeRelease = input.release;
+        state.activeRuntimeId = hostRuntimeIdForMondayV2;
+        return { id: input.id, revision: input.revision + 1, state: 'merged', release: input.release };
+      }
+      throw new Error(`Unexpected service call: ${name}`);
+    },
+  });
+  return { opts, state, getClient: async () => client() };
+}
+
+test('install-unified-foundry attests the co-hosted MondayV2 runtimeId, not the primary Ontology runtimeId, when it rebinds', async () => {
+  const host = await driftedMondayV2Host({ hostRuntimeIdForMondayV2: MONDAY_V2_RUNTIME_ID });
+  const health = coHostedHealth({ HostPrimary: HOST_PRIMARY_RUNTIME_ID, MondayV2: MONDAY_V2_RUNTIME_ID });
+
+  const manifest = await installUnifiedFoundry(host.opts, { getClient: host.getClient, getHealth: async () => health });
+
+  assert.equal(manifest.action, 'rebind-runtime-in-place');
+  assert.equal(manifest.rebind.runtimeId, MONDAY_V2_RUNTIME_ID);
+  assert.equal(host.state.evaluations.length, 1);
+  const [evaluation] = host.state.evaluations;
+  assert.equal(evaluation.summary.runtimeId, MONDAY_V2_RUNTIME_ID);
+  assert.equal(evaluation.checks.find(c => c.name === 'bindings_contract_compatible')?.detail, `runtimeId=${MONDAY_V2_RUNTIME_ID}`);
+  assert.equal(manifest.verification.ok, true);
+});
+
+test('install-unified-foundry --verify-only names the co-hosted MondayV2 runtimeId from GET /health in its 409 drift detail', async () => {
+  const healthServer = createServer((req, res) => {
+    if (req.method === 'GET' && req.url === '/health') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(coHostedHealth({ HostPrimary: HOST_PRIMARY_RUNTIME_ID, MondayV2: MONDAY_V2_RUNTIME_ID })));
+      return;
+    }
+    res.writeHead(404, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: `Unhandled ${req.method} ${req.url}` }));
+  });
+  await new Promise(resolve => healthServer.listen(0, '127.0.0.1', resolve));
+  try {
+    const host = await driftedMondayV2Host({
+      hostRuntimeIdForMondayV2: MONDAY_V2_RUNTIME_ID,
+      base: `http://127.0.0.1:${healthServer.address().port}`,
+    });
+
+    const manifest = await installUnifiedFoundry({ ...host.opts, verifyOnly: true }, { getClient: host.getClient });
+
+    assert.equal(manifest.verification.ok, false);
+    assert.equal(manifest.verification.runtimeDrifted, true);
+    const detail = manifest.verification.checks.find(c => c.name === 'live_action_validation')?.detail ?? '';
+    assert.match(detail, new RegExp(`hostRuntimeId=${MONDAY_V2_RUNTIME_ID}`));
+    assert.doesNotMatch(detail, new RegExp(HOST_PRIMARY_RUNTIME_ID));
+  } finally {
+    await new Promise(resolve => healthServer.close(resolve));
+  }
+});
+
+test('install-unified-foundry attests no runtimeId when /health.ontologyRuntimeIds has no valid entry for MondayV2', async () => {
+  const cases = [
+    { name: 'entry missing', ontologyRuntimeIds: { HostPrimary: HOST_PRIMARY_RUNTIME_ID } },
+    { name: 'entry not a string', ontologyRuntimeIds: { HostPrimary: HOST_PRIMARY_RUNTIME_ID, MondayV2: 42 } },
+  ];
+  for (const { name, ontologyRuntimeIds } of cases) {
+    // The host binds MondayV2 to a runtimeId that `/health` does not show, so the installer cannot know it.
+    const host = await driftedMondayV2Host({ hostRuntimeIdForMondayV2: 'c'.repeat(64) });
+
+    const manifest = await installUnifiedFoundry(host.opts, { getClient: host.getClient, getHealth: async () => coHostedHealth(ontologyRuntimeIds) });
+
+    assert.equal(manifest.action, 'rebind-runtime-in-place', name);
+    assert.equal(manifest.rebind.runtimeId, undefined, name);
+    const [evaluation] = host.state.evaluations;
+    assert.equal(evaluation.summary.runtimeId, undefined, name);
+    assert.equal(evaluation.checks.find(c => c.name === 'bindings_contract_compatible')?.detail, 'live-host-runtime', name);
+    assert.equal(manifest.verification.ok, true, name);
+  }
+});
+
 test('all 5 workstation CLIs and foundry-target accept unified FOUNDRY_* flags/env while staying backwards compatible', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'monday-p7-token-'));
   try {

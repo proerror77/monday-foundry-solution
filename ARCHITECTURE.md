@@ -9,6 +9,14 @@ Monday separates **latency-insensitive research & governance** from **latency-se
 
 ---
 
+## Proposed research integration
+
+[MondayV2 and MDN Agents AIP Evolve](docs/v2/aip-evolve-research.md) defines the target architecture for bounded ML research.
+MDN Agents coordinates development rounds. Foundry tracks compute invocations, training runs and model artifacts.
+Monday owns independent scientific evaluation and final holdout access. The existing RSI runner remains a separate diagnostic path.
+The sections below describe the current repository boundaries. The governance sequence in §4 describes the intended approval order.
+The linked design lists the checks still needed to enforce it.
+
 ## 1. System Topology & Airgap Diagram
 
 ```text
