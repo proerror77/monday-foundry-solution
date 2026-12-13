@@ -1,0 +1,120 @@
+# MondayV2 research with MDN Agents AIP Evolve
+
+**Status — proposed.** This decision defines responsibilities and acceptance tests. Production integration still needs capability and execution evidence.
+The [system architecture](../../ARCHITECTURE.md) defines the trading boundary.
+
+## One study, two decisions
+
+Consider a Ridge study comparing a frozen baseline against a different regularization strength.
+AIP Evolve may choose a development winner by comparing net returns on an inner development window.
+An independent evaluator then decides whether that frozen candidate meets Monday's validation protocol.
+The evaluator can reject every candidate. A completed search never authorizes a trade.
+
+```mermaid
+flowchart TD
+    P["MondayV2 · approved plan, data scope, budget"] --> G["Monday research controller · verify grant and reserve trials"]
+    G --> J["MDN Agents · compute_ml EvolveJob"]
+    J --> T["Foundry ComputeInvocation · training endpoint"]
+    T --> W["Monday worker · train on permitted rows"]
+    W --> M["Foundry · TrainingRun and ModelArtifact"]
+    M --> D["Development evaluator · frozen costs and replay"]
+    D -->|"inner-development metrics only"| J
+    J -->|"staged CandidateBundle"| F["Freeze candidate and close comparison family"]
+    F --> V["Independent evaluator · selection, replay, separately granted final test"]
+    V --> E["MondayV2 · ResearchEvaluation and evidence"]
+    E --> S["StrategyValidation · Paper and Shadow evidence as required"]
+    S --> A["PromotionDecision, allocation, risk approval"]
+    A --> H["Monday host · signed bundle, runtime checks and readback"]
+    H -->|"cold receipts"| O["MondayV2 · observed state"]
+```
+
+## Authority and identity
+
+| Decision or fact | Single writer | Consumer and required check |
+| --- | --- | --- |
+| Study, hypothesis, plan version and directives | MondayV2 Research actions | Independent approver checks the frozen plan, real zero-fit output and addressed directives. |
+| Scientific trial reservation and data exposure | Monday research controller under the existing research grant | The launch path checks the remaining family budget, dataset scope and revocations before every new attempt. MondayV2 projects the receipts. |
+| Compute entitlement | MondayV2 ComputeLease lifecycle | The controller verifies the approved plan, pool, budget and expiry before dispatch. A lease authorizes resources only. |
+| Search job and round | MDN Agents AIP Evolve | The controller correlates the job and round to one plan and one scientific attempt. |
+| Invocation, training status and artifact registration | Foundry Compute Registry | The evaluator reads back the terminal TrainingRun, invocation and ModelArtifact digest. The worker owns numerical results and artifact bytes. |
+| Comparison and final verdict | Independent Monday evaluator | MondayV2 records ResearchEvaluation against the exact report, version and protocol with inherited markings. |
+| Deployment and fills | Monday host and Rust runtime | MondayV2 consumes independently observed identities and outcomes. Runtime retains hard risk, signing boundaries and order authority. |
+
+Reuse existing Study → ResearchPlanVersion → Experiment → ExperimentRun → ResearchArtifact → BacktestReport relationships.
+Preserve the external job, round, attempt, invocation, training run, artifact and receipt identities in the source evidence.
+Use the actual execution attempt as the external run identity. One compute lease can cover multiple attempts.
+Keep the compute release receipt separate from scientific completion. A released sandbox can contain a failed experiment.
+Store large tensors, market rows and model bytes in the approved artifact store. Project only references, digests and permitted summaries.
+
+## Reuse the platform
+
+- Use MDN Agents `compute_ml` for bounded parameter proposals. Pin the baseline model, objective, allowed mutation fields, bounds, round cap and compute cost ceiling.
+  The reviewed implementation uses deterministic hyperparameter synthesis. Keep LLM hypothesis generation upstream of plan approval.
+- Use Foundry's registered training endpoint and its invocation reconciliation. The endpoint runs Monday's approved trainer in the granted environment.
+  Keep data preparation, point-in-time alignment, cost accounting and replay in Monday code. The platform schedules work and tracks provenance.
+- Bind the required inference endpoint to an isolated research target. Specify a distinct evaluation endpoint explicitly.
+  Stop at a staged candidate. Disable automatic model binding, release and drift-triggered retraining for this pilot.
+- Use `agent_behavior` separately to compare research-agent behavior on fixed trajectories. An agent score cannot certify a model's returns.
+  Defer `compute_optimizer` until a bounded optimization experiment specifies the objective and constraints.
+- Keep the current RSI runner as a separate diagnostic path. For a managed job, only the admitted endpoint may provision or start the worker.
+  A failed managed invocation stops that attempt. Never silently switch providers or start the diagnostic runner.
+
+## Protect the evaluation boundary
+
+The MDN Agents field `holdout_eval_compute_endpoint_id` names a scoring endpoint used during search.
+Map `holdout_snapshot_digest` to a disjoint **inner development** snapshot reserved for repeated scoring.
+Use a distinct training snapshot and verify both actual time ranges. Exclude shared downstream validation, independent selection and sealed windows.
+Never route a final-test score, report, derived directive or outcome back into the proposal context.
+
+1. Freeze dataset bytes and metadata, symbol order, availability clocks, split ranges, purge interval, fee and fill models, trainer image, seed and code digest.
+   The worker checks these identities before loading data. Reject any overlap or unverified clock.
+2. Give each worker a scoped data view. Training reads training rows only. The development scorer reads its own permitted view.
+   Enforce access at the data source as well as through Ontology markings. Keep sealed storage credentials outside both jobs.
+3. Freeze one candidate before independent selection and deterministic replay. Close the family before requesting a separate final grant.
+   Atomically reserve the final exposure before reading rows. An interrupted read retains its exposure until independently reconciled.
+4. Require a matching successful independent evaluation and protocol evidence before portfolio eligibility.
+   Require a current eligible PromotionDecision for the same validation and strategy version before allocation approval.
+   Recheck validity at deployment. Compare observed runtime, revision, model, code, configuration and risk policy to the approved target.
+
+## Budgets, recovery and feedback
+
+Freeze a comparison family across related plan versions. Declare models, arms, scored windows, cost scenarios and the selection rule before execution.
+Record fitted models, inspected comparisons, exposures and compute charges separately. Record failures, timeouts, cancellations and partial results.
+Count observed comparisons even when the run later fails. Use the protocol's declared multiple-testing correction.
+Require the complete expected arm set before claiming completeness. A missing arm, conflicting identity or unknown charge blocks further admission.
+
+Reserve before dispatch. Use one stable attempt identity across transport retries. Reattach to the same invocation after a timeout.
+Reconcile terminal status, artifact bytes and provider cost before closing the reservation. Record any new scientific attempt separately.
+Enforce the signed scientific limits, ComputeLease budget and Evolve job limits independently. Stop at the first exhausted limit.
+A cost estimate in provider units needs an approved conversion before comparison with a USD cap.
+
+Only permitted development findings can become feedback for the next Study.
+Link each LearningDirective to the originating evidence and a measurable plan change.
+Verify the next worker consumed the change through its effective configuration and execution evidence.
+Claim improvement only after an equal-budget comparison on an independent period.
+
+## Integration prerequisites and acceptance
+
+The [pinned engine](../../scripts/verify-vendor.mjs) is 0.16.1 at `51b931c`.
+Its archive lacks the reviewed training registration, model binding and outcome service names.
+Treat the deployed Foundry target and the local package as separate identities.
+Before implementation, verify the target release, tenant, MCP permissions and endpoint capabilities against the Agents loop tool list.
+Check training registration, completion, artifact readback, invocation reconciliation and bundle evaluation on the same target.
+Keep the pilot blocked until an approved compute backend and a compatible registry are available.
+Any package upgrade or installation requires its own compatibility and rollback review.
+
+| Acceptance scenario | Required observation |
+| --- | --- |
+| One bounded real development job | Baseline and one challenger share data, cost model and budget. An independent reader traces each attempt from the plan to the result bytes. |
+| Lost response after dispatch | Recovery finds the same invocation and one charge. A second dispatch is refused. |
+| Wrong metadata, missing arm or expired grant | Admission or evaluation stops. The failed attempt remains visible. |
+| Negative result or no winner | The study records a terminal outcome and actual cost. No final exposure or deployment occurs. |
+| Candidate survives development | The candidate digest is frozen. A negative evaluation, stale approval or mismatched version blocks progression. |
+| Feedback round | A subsequent approved plan and worker receipt identify the same development directive and show its applied change. |
+
+## Reviewed platform references
+
+- [MDN Agents compute loop and winner staging](https://github.com/proerror77/MDN-Agents/blob/50d8216caec673ab4fcdfe4897311915dd825cb1/crates/mdn-agents-api/src/evolve_compute_ml.rs)
+- [MCP capabilities by phase](https://github.com/proerror77/MDN-Agents/blob/50d8216caec673ab4fcdfe4897311915dd825cb1/crates/mdn-agents-api/src/foundry_compute_ml.rs#L74-L107)
+- [Foundry model binding, approval and readback tests](https://github.com/proerror77/MDN-Foundry/blob/ddd9517c788d7c7694faba9832a2c3638440a3cc/tests/100-ml-evolve-closed-loop.test.ts)
+- [Current MondayV2 guards](../../solution-v2/implementation.mjs) and [lifecycle transitions](../../solution-v2/machinery/index.mjs)
