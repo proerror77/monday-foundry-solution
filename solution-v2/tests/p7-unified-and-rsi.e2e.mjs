@@ -119,7 +119,7 @@ test('RSI admission uses live MondayV2 approval and an externally authorized com
   writeFileSync(baseline, bytes);
   const gate = (...args) => JSON.parse(execFileSync(process.execPath, ['research-pipeline/foundry_pre_run_gate.mjs', ...args], {
     encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, FOUNDRY_URL: env.base, FOUNDRY_ORG: TENANT, FOUNDRY_ONTOLOGY: 'MondayV2',
+    env: { ...process.env, FOUNDRY_URL: env.base, FOUNDRY_ORG: 'monday', FOUNDRY_ONTOLOGY: 'MondayV2',
       FOUNDRY_RESEARCH_TOKEN_FILE: researchFile, FOUNDRY_INFRA_TOKEN_FILE: infraFile, MONDAY_COLAB_BUDGET_ID: budgetId },
   }));
   await infra.apply('RegisterBudget', {
