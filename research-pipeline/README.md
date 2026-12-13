@@ -104,3 +104,28 @@ node research-pipeline/paper_engine/paper_backflow_to_foundry.mjs
 ## Excluded Artifacts (`.gitignore`)
 
 Heavy datasets (`*.npz`, `*.tar.gz`, `*.json.gz`), local run outputs (`runs/`, `consolidated-seam/`, `sealed_*/`, `data_*/`, `l2_audit/`), Python bytecode (`__pycache__/`), and credential files (`*.token`, `*.dsn`) are blocked by [research-pipeline/.gitignore](.gitignore) and must never be committed.
+
+## Isolated Evolve training and development endpoints
+
+`evolve_endpoint.py` implements the Foundry synchronous HTTP envelope for one single-feature Ridge fit or one development evaluation.
+The development metric is mean net basis points per non-overlapping opportunity. Enter in the forecast direction only when its magnitude exceeds the round-trip cost.
+A flat decision contributes zero. Features must be available at decision time. Each realized return must end inside the supplied view.
+The scorer accepts the Agents operation `evaluate_holdout` only for the `inner_development` split.
+
+Run `node --test tests/evolve-endpoints.test.mjs` to exercise both loopback servers on generated test inputs.
+The test uses a positive regularization parameter, verifies the weight bytes, scores a baseline and a challenger, and checks retry behavior.
+
+### Controller boundary
+
+The controller must independently validate approval, reserve a scientific attempt, and verify the data view before starting a process.
+It supplies a private directory per attempt and a separate `MONDAY_ENDPOINT_TOKEN` of at least 32 characters per endpoint.
+Start the adapter with `python3 research-pipeline/evolve_endpoint.py DIRECTORY --port PORT`.
+Use a separate sandbox and read scope for each role. Mount the controller inputs read-only and allow output creation only in this attempt.
+The controller owns revocation, shutdown, cost reconciliation and publication. A local file alone cannot authorize a real study.
+
+- `admission.json` pins the study, plan, lease, attempt, release, endpoint RID, idempotency key, Unix expiry in seconds, exact expected Agents input, operation, snapshot digest, feature, window and sealed boundary. Costs must come from the approved fixed-price schedule.
+- `view.json` contains a split, a feature name and ordered rows with `availableMs`, `decisionMs`, `realizedMs`, `signal` and `forwardBps`. Give the trainer only the train view.
+- Training writes the model under its SHA-256. The controller must map `artifactPrefix` to the same content-addressed store. Scoring reads only the admitted `model.json` and development view.
+- `receipt.json` binds the invocation to the attempt and its result. Recover an interrupted claim through the controller before any further dispatch. Keep the original directory for retries.
+
+The HTTP adapter works with isolated fixtures. Live registration requires an approved controller, scoped credentials and a compatible research compute target.
