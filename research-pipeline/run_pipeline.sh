@@ -23,6 +23,7 @@ cfg_colab="$ATTEMPT_DIR/colab.json"
 cli=(colab --auth=adc --config "$cfg_colab")
 started=0
 released=0
+output_dir="$RUN_DIR"
 tok=""
 bundle=""
 
@@ -63,7 +64,7 @@ with tarfile.open('/content/rsi_results.tar.gz', 'w:gz') as a:
             a.add(str(p), arcname=p.name)
 print('packed', pathlib.Path('/content/rsi_results.tar.gz').stat().st_size)" | cx 180s || true
     for i in 1 2 3; do
-      gtimeout 300s "${cli[@]}" download -s "$session" /content/rsi_results.tar.gz "$RUN_DIR/rsi_results.tar.gz" && break
+      gtimeout 300s "${cli[@]}" download -s "$session" /content/rsi_results.tar.gz "$output_dir/rsi_results.tar.gz" && break
       sleep 15
     done
     if gtimeout 60s "${cli[@]}" stop -s "$session"; then
@@ -93,6 +94,9 @@ INPUT_DIR="$ATTEMPT_DIR/inputs"
 CFG_PATH="$INPUT_DIR/config.json"
 WORKER_SCRIPT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("worker","pipeline_worker.py"))' "$CFG_PATH")"
 EMITTER_SCRIPT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("emitter","lib/seam_emitter.py"))' "$CFG_PATH")"
+if [[ "$EMITTER_SCRIPT" == "lib/seam_emitter_r10.py" ]]; then
+  output_dir="$ATTEMPT_DIR"
+fi
 GPU_TYPE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("colab",{}).get("gpu","T4"))' "$CFG_PATH")"
 TIMEOUT_MIN="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("colab",{}).get("timeout_minutes",35))' "$CFG_PATH")"
 SESSION_PREFIX="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("colab",{}).get("session_prefix","rsi-pipe"))' "$CFG_PATH")"
@@ -147,7 +151,7 @@ echo "=== [4/5] Run unified ML/DL pipeline on Colab ==="
 rlog="$rstage/pipeline.log"
 rrc="$rstage/pipeline.rc"
 rpid="$rstage/pipeline.pid"
-logf="$RUN_DIR/stage_pipeline.log"
+logf="$output_dir/stage_pipeline.log"
 : > "$logf"
 printf '%s\n' "import os, subprocess, sys
 os.makedirs('$rstage', exist_ok=True)
@@ -202,14 +206,18 @@ with tarfile.open('/content/rsi_results.tar.gz', 'w:gz') as a:
         if p.exists():
             a.add(str(p), arcname=p.name)
 print('packed', pathlib.Path('/content/rsi_results.tar.gz').stat().st_size)" | cx 180s
-gtimeout 300s "${cli[@]}" download -s "$session" /content/rsi_results.tar.gz "$RUN_DIR/rsi_results.tar.gz"
+gtimeout 300s "${cli[@]}" download -s "$session" /content/rsi_results.tar.gz "$output_dir/rsi_results.tar.gz"
 gtimeout 60s "${cli[@]}" stop -s "$session"
 gtimeout 45s "${cli[@]}" sessions || true
 started=0
 node "$GATE" release "$RECEIPT" "$session" 0
 released=1
 
-mkdir -p "$RUN_DIR/extracted"
-tar -xzf "$RUN_DIR/rsi_results.tar.gz" -C "$RUN_DIR/extracted"
-python3 "$INPUT_DIR/$EMITTER_SCRIPT" "$RUN_DIR" "$CFG_PATH"
-echo "=== UNIFIED PIPELINE COMPLETE: $RUN_DIR ==="
+mkdir -p "$output_dir/extracted"
+tar -xzf "$output_dir/rsi_results.tar.gz" -C "$output_dir/extracted"
+if [[ "$EMITTER_SCRIPT" == "lib/seam_emitter_r10.py" ]]; then
+  python3 "$INPUT_DIR/$EMITTER_SCRIPT" "$output_dir"
+else
+  python3 "$INPUT_DIR/$EMITTER_SCRIPT" "$output_dir" "$CFG_PATH"
+fi
+echo "=== UNIFIED PIPELINE COMPLETE: $output_dir ==="

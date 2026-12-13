@@ -47,6 +47,12 @@ The zero-fit Evidence must link to this Study and to an unmarked `BacktestReport
 
 The runner uses research and infrastructure credentials. It checks the approved plan and lease, and checks current active unmarked directives again at launch. It reserves the lease before calling Colab and uploads the same config and worker bytes that passed admission. The attempt directory contains the input hashes, lease ID, plan digest and addressed directive IDs. The runner records allocation and release through `ExecutionReceipt` and emits `monday-foundry-seam/v1` manifests into `runs/<study_id>/seam-manifest/`.
 
+### R10 diagnostic evidence
+
+R10 keeps the result, report and Research manifest in its own `runs/<study_id>/admission.*/` directory. The `Experiment` points to the approved plan version. Each `ExperimentRun` uses a distinct compute lease identity and links to its execution receipt. Its `ResearchArtifact` points to the original result bytes and digest.
+
+The report counts fitted model variants, executed strategy arms, and scored arm/partition/cost cells separately. Both scored partitions are historical diagnostics. The Research source keeps the report under the `FOLD_VALIDATION` marking. `consolidate_seam.py` checks the manifest and result digests and retains each attempt. A successful export records only the completed run's observed comparisons.
+
 ### 3. Unified MDN Foundry Sync (`sync_to_unified_foundry.sh`)
 
 ```bash
