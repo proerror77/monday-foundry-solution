@@ -36,6 +36,10 @@ function nowIso() {
   return new Date().toISOString();
 }
 
+async function findOne(client, type, where) {
+  return (await client.query({ type, where })).items[0];
+}
+
 async function ensure(client, type, where, action, input) {
   const found = (await client.query({ type, where })).items ?? [];
   if (found.length > 0) return { existed: true, item: found[0] };
@@ -89,7 +93,7 @@ function assertPlan(props, plan) {
 async function cmdPropose(configPath, resAgent) {
   const plan = loadPlan(configPath);
   const { cfg, studyId, planVersionId, codeDigest, addressedDirectiveRefs } = plan;
-  const prior = await resAgent.object('ResearchPlanVersion', planVersionId);
+  const prior = await findOne(resAgent, 'ResearchPlanVersion', { planVersionId });
   if (prior) {
     assertPlan(prior.properties, plan);
     console.log(JSON.stringify({ studyId, planVersionId, codeDigest, state: prior.properties.approvalState }));
@@ -132,8 +136,8 @@ async function cmdPropose(configPath, resAgent) {
 async function assertApprovedInputs(plan, artifactPath, client) {
   const { studyId, planVersionId, datasetVersionId, evidenceId, cfg } = plan;
   const [study, approvedPlan, dataset, evidence] = await Promise.all([
-    client.object('Study', studyId), client.object('ResearchPlanVersion', planVersionId),
-    client.object('DatasetVersion', datasetVersionId), client.object('Evidence', evidenceId),
+    findOne(client, 'Study', { studyId }), findOne(client, 'ResearchPlanVersion', { planVersionId }),
+    findOne(client, 'DatasetVersion', { snapshotId: datasetVersionId }), findOne(client, 'Evidence', { evidenceId }),
   ]);
   const props = approvedPlan?.properties;
   if (study?.properties?.state !== 'Executing' || props?.approvalState !== 'approved' ||
@@ -171,7 +175,7 @@ async function assertApprovedInputs(plan, artifactPath, client) {
       ev.kind !== 'zero_fit_pre_compute_baseline' || ev.digest !== digest || !ev.reportRef) {
     throw new Error('Zero-fit evidence does not bind this study, dataset and artifact');
   }
-  const report = (await client.object('BacktestReport', ev.reportRef))?.properties;
+  const report = (await findOne(client, 'BacktestReport', { reportId: ev.reportRef }))?.properties;
   if (report?.datasetVersionRef !== datasetVersionId || !/^(zero[-_]fit|pre[-_]compute[-_]baseline)$/i.test(report.method ?? '') ||
       report.markings?.length) {
     throw new Error('Zero-fit report must be an unmarked baseline for the approved dataset');
@@ -215,7 +219,7 @@ async function cmdAcquire(configPath, runDir, artifactPath, leaseId, research, i
   const baseline = await assertApprovedInputs(plan, artifactPath, research);
   const { poolRef, requestId, estimatedUnits, ttlMillis } = leaseTerms(plan, baseline);
   const lease = { type: 'ComputeLease', id: leaseId };
-  const approved = (await infrastructure.object(lease.type, lease.id))?.properties;
+  const approved = (await findOne(infrastructure, lease.type, { leaseId }))?.properties;
   const remaining = Date.parse(approved?.expiresAt) - Date.now();
   if (approved?.state !== 'Authorized' || approved.studyRef !== studyId || approved.budgetRef !== BUDGET_ID ||
       approved.poolRef !== poolRef || approved.requestId !== requestId || !Number.isFinite(remaining) ||
@@ -269,7 +273,7 @@ async function cmdAllocated(leaseJsonPath, sessionName, infrastructure) {
 async function cmdRelease(leaseJsonPath, sessionName, exitCode, infrastructure) {
   const rec = JSON.parse(readFileSync(leaseJsonPath, 'utf8'));
   if (!rec.leaseId) return;
-  const cur = await infrastructure.object('ComputeLease', rec.leaseId);
+  const cur = await findOne(infrastructure, 'ComputeLease', { leaseId: rec.leaseId });
   const st = cur?.properties?.state;
   if (!st) throw new Error('Cannot read the compute lease for cleanup');
   if (['Released', 'Reconciled', 'Failed'].includes(st)) {

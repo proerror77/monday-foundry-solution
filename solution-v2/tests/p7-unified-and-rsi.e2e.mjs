@@ -122,29 +122,33 @@ test('RSI admission uses live MondayV2 approval and an externally authorized com
     env: { ...process.env, FOUNDRY_URL: env.base, FOUNDRY_ORG: 'monday', FOUNDRY_ONTOLOGY: 'MondayV2',
       FOUNDRY_RESEARCH_TOKEN_FILE: researchFile, FOUNDRY_INFRA_TOKEN_FILE: infraFile, MONDAY_COLAB_BUDGET_ID: budgetId },
   }));
-  await infra.apply('RegisterBudget', {
+  const scoped = token => unifiedClient({ baseUrl: env.base, token, organization: 'monday', ontology: 'MondayV2' });
+  const scopedOperator = scoped(await env.token('operator'));
+  const scopedResearch = scoped(readFileSync(researchFile, 'utf8'));
+  const scopedInfra = scoped(readFileSync(infraFile, 'utf8'));
+  await scopedInfra.apply('RegisterBudget', {
     budgetId, title: 'Admission test budget', scope: 'research', owner: 'operator', currency: 'CU', period: 'test', limit: 50,
   });
-  await operator.apply('RegisterDataset', { datasetId: datasetRef, title: 'Admission dataset' });
-  await operator.apply('RegisterDatasetVersion', {
+  await scopedOperator.apply('RegisterDataset', { datasetId: datasetRef, title: 'Admission dataset' });
+  await scopedOperator.apply('RegisterDatasetVersion', {
     snapshotId, title: 'Admission dataset version', datasetRef, asOf: AT, version: '1', hash: SHA_1,
   });
   assert.equal(gate('propose', config).planVersionId, plan.id);
-  await research.apply('RegisterBacktestReport', {
+  await scopedResearch.apply('RegisterBacktestReport', {
     reportId, title: 'Zero-fit baseline', version: '1', datasetVersionRef: snapshotId, method: 'zero_fit', markings: [],
   });
-  await research.apply('RecordResearchEvidence', {
+  await scopedResearch.apply('RecordResearchEvidence', {
     evidenceId, title: 'Zero-fit baseline', study, kind: 'zero_fit_pre_compute_baseline', source: 'local:baseline',
     digest: createHash('sha256').update(bytes).digest('hex'), reportRef: reportId,
   });
   assert.throws(() => gate('request', config, baseline), /Independent approval required/);
-  await operator.apply('ApproveResearchPlan', { study, plan, approver: 'operator' });
+  await scopedOperator.apply('ApproveResearchPlan', { study, plan, approver: 'operator' });
   const leaseId = gate('request', config, baseline).leaseId;
   assert.throws(() => gate('acquire', config, dir, baseline, leaseId), /unexpired authorized lease/);
-  await operator.apply('AuthorizeComputeLease', { lease: { type: 'ComputeLease', id: leaseId } });
+  await scopedOperator.apply('AuthorizeComputeLease', { lease: { type: 'ComputeLease', id: leaseId } });
   const receipt = gate('acquire', config, dir, baseline, leaseId);
   assert.equal(receipt.planVersionId, plan.id);
-  assert.equal((await infra.query({ type: 'ComputeLease', where: { leaseId } })).items[0].properties.state, 'Allocating');
+  assert.equal((await scopedInfra.query({ type: 'ComputeLease', where: { leaseId } })).items[0].properties.state, 'Allocating');
   assert.equal(JSON.parse(readFileSync(join(dir, 'foundry_gate_receipt.json'))).leaseId, leaseId);
   assert.equal(gate('release', join(dir, 'foundry_gate_receipt.json'), '', '1').status, 'failed_closed');
 });

@@ -88,6 +88,11 @@ async function harness(t) {
       res.end(JSON.stringify({ items }));
       return;
     }
+    if ('id' in where) {
+      res.statusCode = 400;
+      res.end(JSON.stringify({ error: 'Use the Ontology type primary key' }));
+      return;
+    }
     const id = Object.values(where)[0];
     const props = rows.get(id);
     res.end(JSON.stringify({ items: props ? [{ ref: { type, id }, properties: props }] : [] }));
