@@ -23,7 +23,7 @@
     "seed:rsi-directives": "node scripts/seed-rsi-directives.mjs"
   },
   "dependencies": {
-    "@mdn-foundry/engine": "file:vendor/mdn-foundry/mdn-foundry-engine-0.16.1.tgz",
+    "@mdn-foundry/engine": "file:vendor/mdn-foundry/mdn-foundry-engine-0.20.2.tgz",
     "jose": "6.2.12"
   }
 }

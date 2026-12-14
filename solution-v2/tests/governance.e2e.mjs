@@ -1,4 +1,4 @@
-// V2 P3 end-to-end against real @mdn-foundry/engine@0.16.1:
+// V2 P3 end-to-end against real @mdn-foundry/engine@0.20.2:
 // 1. Fresh bootstrap + idempotent re-bootstrap with P3 package, policies, Automate rules, and agentProfiles.
 // 2. Real engine Machinery enforcement & cross-process conditions + four-eyes + least-privilege RBAC.
 // 3. Full §7.3 governance-only deployment & resume lifecycle (request -> approval -> external receipt -> suspend -> resume).

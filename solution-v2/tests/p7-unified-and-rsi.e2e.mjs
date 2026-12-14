@@ -1,4 +1,4 @@
-// V2 P7 end-to-end against real @mdn-foundry/engine@0.16.1:
+// V2 P7 end-to-end against real @mdn-foundry/engine@0.20.2:
 // 1. Live `ZeroFitEvidenceExists` guard on `AuthorizeComputeLease` (fail-closed without zero-fit evidence, passes with zero-fit evidence).
 // 2. Live `LearningDirective`, idempotent `seed-rsi-directives.mjs` (2026-12-06 VIP0 10s / 1-3m taker directives),
 //    least-privilege RBAC (`research-agent` cannot supersede), and `PlanAddressesActiveDirectives` guard on `SubmitResearchPlan`.

@@ -95,8 +95,8 @@ Claim improvement only after an equal-budget comparison on an independent period
 
 ## Integration prerequisites and acceptance
 
-The [pinned engine](../../scripts/verify-vendor.mjs) is 0.16.1 at `51b931c`.
-Its archive lacks the reviewed training registration, model binding and outcome service names.
+The [pinned engine](../../scripts/verify-vendor.mjs) is 0.20.2 at `9e5721c`.
+Its archive includes the reviewed training registration, model binding and outcome service names.
 Treat the deployed Foundry target and the local package as separate identities.
 Before implementation, verify the target release, tenant, MCP permissions and endpoint capabilities against the Agents loop tool list.
 Check training registration, completion, artifact readback, invocation reconciliation and bundle evaluation on the same target.
