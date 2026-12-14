@@ -1,4 +1,4 @@
-// V2 P6 Operational Readiness end-to-end against real @mdn-foundry/engine@0.16.1:
+// V2 P6 Operational Readiness end-to-end against real @mdn-foundry/engine@0.20.2:
 // 1. Live holdout overlap refusal (ClaimHoldout, WithdrawHoldoutClaim, RecordDataExposure, InspectDataWindow) + ontology:v2 CLI
 // 2. Live RegisterHypothesis & RecordPromotionDecision (including RBAC & EligibleForPortfolioReview guard)
 // 3. Live ResourceHealthObservation 37th *Source ingestion via monday-foundry-seam/v1 manifest-index.json (--require-index)

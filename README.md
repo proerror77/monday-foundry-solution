@@ -126,7 +126,7 @@ MONDAY_PROJECT=monday-foundry-v2 MONDAY_PORT=3312 MONDAY_SOLUTION=solution-v2/pa
 
 ## 引擎版本
 
-现在是 `0.16.1`（源码提交 `51b931c`）。版本号曾经对应过两份不同的包，所以这里按源码提交和字节摘要锁定，见
+现在是 `0.20.2`（源码提交 `9e5721c`）。版本号曾经对应过两份不同的包，所以这里按源码提交和字节摘要锁定，见
 [scripts/verify-vendor.mjs](scripts/verify-vendor.mjs)。升级时替换 `vendor/`，同时改 pin、`package.json` 和 lock。
 
 ## 已知限制

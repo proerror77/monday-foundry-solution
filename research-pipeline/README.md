@@ -142,7 +142,7 @@ Prepare these identities before requesting independent lease authorization. Use 
 A check cannot issue a scientific grant or allocate compute. The external supervisor must enforce the scientific budget, provision the protected view, and stop or isolate revoked workers.
 A denied claim or interrupted publication requires reconciliation against the original invocation. Keep its attempt directory.
 
-The controller targets the unified Foundry ML Registry. The embedded 0.16.1 package provides invocation records only.
+The controller targets the unified Foundry ML Registry.
 Use a target exposing both `get_model_artifact` and `get_training_run` for provenance. Missing services block verification.
 Verify the target with the scoring command against a known registered inference invocation before admitting work.
 
