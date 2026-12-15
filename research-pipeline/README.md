@@ -208,6 +208,24 @@ After a lost response, reconcile by running the same command with unchanged file
 A changed binding blocks further writes. Keep the returned digests for independent review.
 To revise the protocol, use a new plan ID and version after the Study returns to Planning.
 
+### Compute a train-only Evolve baseline
+
+Run `node research-pipeline/research.mjs evolve zero-fit PLAN.json` with the research reader.
+The Study and immutable plan must be awaiting review or independently approved and executing.
+The command checks both registered snapshot references and reads only the local training view.
+It emits canonical JSON without a trailing newline. Keep the exact bytes for SHA-256 verification.
+It performs no registration, model fitting, approval, allocation or dispatch.
+
+The `sign_signal_v1` rule goes long for positive signals, short for negative signals and flat for zero.
+The signed forward return already includes funding. Charge only nonflat actions.
+Use the worker's 15 bps round trip and replay the same actions at 25 bps.
+Means include flat rows. Nonloss frequency uses executed actions only and counts break-even outcomes.
+Maximum additive drawdown uses cumulative net basis points from an initial zero.
+A negative result is valid evidence. This diagnostic cannot establish independent performance or grant compute.
+
+When recording the result, use the training DatasetVersion and an unmarked `zero_fit` BacktestReport.
+Link the Study's `zero_fit_pre_compute_baseline` Evidence to that report and the exact file digest.
+
 ### Controller boundary
 
 The controller must independently validate approval, reserve a scientific attempt, and verify the data view before starting a process.
