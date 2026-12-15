@@ -60,11 +60,20 @@ def collect(root, bounds):
     return result
 
 
+def service_state():
+    probe = subprocess.run(
+        ["systemctl", "is-active", "bybit-strategy-b-paper.service"],
+        check=False, capture_output=True, text=True, timeout=5,
+    )
+    state = probe.stdout.strip()
+    # systemctl reports non-running services with a nonzero exit status.
+    if probe.returncode not in (0, 3, 4) or not state or (state == "active" and probe.returncode != 0):
+        raise ValueError("invalid service observation")
+    return state
+
+
 if __name__ == "__main__":
     root = pathlib.Path("/opt/bybit-paper/strategy-b-paper")
     data = collect(root, sys.argv[1:])
-    data["service"] = subprocess.run(
-        ["systemctl", "is-active", "bybit-strategy-b-paper.service"],
-        check=True, capture_output=True, text=True, timeout=5,
-    ).stdout.strip()
+    data["service"] = service_state()
     print(json.dumps(data, allow_nan=False))

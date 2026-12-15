@@ -11,7 +11,8 @@ Both commands read the registered MondayV2 facts and the isolated service. Neith
 For five-minute sync, configure the existing controller to call this command without arguments.
 Each tick reads current status and hashes without scanning historical files.
 Stale observations (15 minutes), host ambiguity and identity drift fail closed.
-A nonzero health result after readback uses exit code 2. Other failures use 1.
+Inactive or failed services retain a separate observation at the original status time.
+They block validation and return exit code 2 after snapshot readback. Other failures use 1.
 
 The portfolio snapshot retains the JSON revision and SHA-256 at source time.
 A repeated key requires identical saved fields. Reconciliation stays unknown.

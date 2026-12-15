@@ -23,6 +23,7 @@ function setup(mode) {
   const client = {
     query({ type, where }) {
       const properties = rows[type], [id] = Object.values(where);
+      if (type === 'PortfolioSnapshot' && properties?.snapshotId !== id) return { items: [] };
       return { items: properties ? [{ ref: { type, id }, properties }] : [] };
     },
     apply(action, input) {
@@ -83,12 +84,57 @@ for (const [label, change] of [
   ['different registered code', h => h.rows.StrategyVersion.codeDigest = 'b'.repeat(64)],
   ['wrong mode', h => delete h.tel.status.mode],
   ['different depth', h => h.tel.status.depths_bps = [120]],
-  ['stopped', h => h.tel.service = 'inactive'],
+  ['missing state', h => delete h.tel.service],
+  ['stale inactive status', h => { h.tel.service = 'inactive'; h.now = () => instant + 900000; }],
 ]) test('rejects ' + label + ' before snapshot write', async () => {
   const h = setup();
   change(h);
   await assert.rejects(run(h));
   assert.deepEqual(h.writes, []);
+});
+
+test('inactive and failed probes persist separately from the last active tick without refreshing it', async () => {
+  const h = setup();
+  const active = await run(h);
+  assert.equal(active.ok, true);
+  h.now = () => instant + 60000;
+  const keys = new Set([active.snapshotId]);
+  for (const service of ['inactive', 'failed']) {
+    h.tel.service = service;
+    h.mode = 'sync';
+    const stopped = await run(h);
+    assert.equal(stopped.ok, false);
+    assert.deepEqual(await run(h), stopped);
+    assert.equal(h.rows.PortfolioSnapshot.takenAt, windowTo);
+    assert.equal(h.rows.PortfolioSnapshot.reconciled, 'unknown');
+    assert.equal(JSON.parse(h.rows.PortfolioSnapshot.revision).service, service);
+    keys.add(stopped.snapshotId);
+    for (h.mode of ['--audit-window', '--record-evidence']) {
+      await assert.rejects(run(h), /not active for validation/);
+    }
+  }
+  assert.equal(keys.size, 3);
+  assert.deepEqual(h.writes, Array(3).fill('RegisterPortfolioSnapshot'));
+});
+
+test('systemctl exit 3 reports a service observation while probe errors never imply health', () => {
+  execFileSync('python3', ['-I', '-c', `
+import runpy, sys
+from subprocess import CompletedProcess
+from unittest.mock import patch
+service_state = runpy.run_path(sys.argv[1])['service_state']
+for code, output in [(0, 'active'), (3, 'inactive'), (3, 'failed'), (4, 'unknown')]:
+    with patch('subprocess.run', return_value=CompletedProcess([], code, output + '\\n')) as probe:
+        assert service_state() == output
+        assert not probe.call_args.kwargs['check']
+for code, output in [(1, ''), (3, 'active'), (3, '')]:
+    with patch('subprocess.run', return_value=CompletedProcess([], code, output)):
+        try:
+            service_state()
+            raise AssertionError('accepted invalid service probe')
+        except ValueError:
+            pass
+  `, path('read_telemetry.py').pathname]);
 });
 
 const trade = { entry_utc: windowFrom, closed_utc: '2026-12-08T00:02:00Z', reason: 'TP_PASSIVE', symbol: 'XYZ',

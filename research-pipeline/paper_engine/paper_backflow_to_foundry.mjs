@@ -61,7 +61,9 @@ async function append(client, type, key, action, input) {
 
 function snapshot(tel, version, now) {
   const st = tel.status;
-  check(tel.service === 'active' && st.mode === 'PAPER_ONLY_ZERO_REAL_MONEY' &&
+  check(['active', 'inactive', 'failed', 'activating', 'deactivating', 'reloading', 'refreshing', 'maintenance',
+    'unknown'].includes(tel.service), 'Invalid Paper service state');
+  check(st.mode === 'PAPER_ONLY_ZERO_REAL_MONEY' &&
     st.model_id === 'strategy_b_gbdt_v2' && st.depths_bps?.length === 1 && st.depths_bps[0] === 200 &&
     st.circuit_breaker_mode === 'cb_moderate' && st.catastrophic_sl_bps === 800 &&
     st.symbols_tracked === 36, 'Paper service or parameters differ');
@@ -93,6 +95,7 @@ export async function run({ op, research, read = capture, now = Date.now, mode =
     const tel = read([validation.windowFrom, validation.windowTo]);
     snapshot(tel, version, now());
     check(utc(tel.status.updated_utc) >= utc(validation.windowTo), 'Paper observation predates window close');
+    check(tel.service === 'active', 'Paper service is not active for validation');
     const report = auditWindow(tel, validation, version, limits);
     const source = JSON.stringify(report), digest = sha256(source);
     if (mode === '--audit-window') return { report, digest };
@@ -107,11 +110,15 @@ export async function run({ op, research, read = capture, now = Date.now, mode =
   check(portfolio.kind === 'simulated' && portfolio.currency === 'USD', 'Expected simulated USD portfolio');
   const telemetry = snapshot(read([]), version, now());
   const revision = JSON.stringify(telemetry), hash = sha256(revision);
-  const ok = !telemetry.halted && telemetry.wsAgeMs >= 0 && telemetry.wsAgeMs <= 5000 && telemetry.maxDdPct <= 5;
+  const ok = telemetry.service === 'active' && !telemetry.halted && telemetry.wsAgeMs >= 0 &&
+    telemetry.wsAgeMs <= 5000 && telemetry.maxDdPct <= 5;
   if (mode === '--dry-run') return { ok, telemetry, hash };
+  // A stopped service can still expose the last active status file. Preserve
+  // its source time and leave the previously recorded active key unchanged.
+  const suffix = telemetry.service === 'active' ? '' : '-' + telemetry.service;
   const snapshotId = await append(op, 'PortfolioSnapshot', 'snapshotId', 'RegisterPortfolioSnapshot', {
-    snapshotId: 'snap:paper-b-v2-' + telemetry.observedAt.replace(/[-:]/g, ''),
-    title: 'Strategy B Paper ' + telemetry.observedAt + ' USD ' + telemetry.equityUsd + ' trades ' + telemetry.totalTrades,
+    snapshotId: 'snap:paper-b-v2-' + telemetry.observedAt.replace(/[-:]/g, '') + suffix,
+    title: 'Strategy B Paper' + suffix + ' ' + telemetry.observedAt + ' USD ' + telemetry.equityUsd + ' trades ' + telemetry.totalTrades,
     portfolioRef: portfolioId, revision, takenAt: telemetry.observedAt, hash, reconciled: 'unknown',
   });
   return { ok, telemetry, hash, snapshotId };
