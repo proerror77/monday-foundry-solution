@@ -66,7 +66,8 @@ async function preflight(client, runs, inventoryTarget) {
   check(client.organization === 'monday' && client.ontology === 'MondayV2', 'Unexpected market target');
   const live = new Ontology(await client.service('raw_definition'));
   // Only known installations can project a subset of the local metadata.
-  check(live.digest === local.digest || live.digest === 'd06aabafbdb58e204b1e9a247567363ae00aee68055bd2ae45045ccfa0a69d48'
+  check(live.digest === local.digest || live.digest === '890a595103e374e1d843a580188bdfb12c5acdca21ebd05fca826c112a104158'
+    || live.digest === 'd06aabafbdb58e204b1e9a247567363ae00aee68055bd2ae45045ccfa0a69d48'
     || live.digest === '8c2d73ff34a3ea588a31a534c5ce308be8418c814476386b39824bc57d3420f6',
     'Unexpected MondayV2 schema');
   for (const { kind, key, properties } of runs.flatMap(run => run.rows)) {
@@ -180,7 +181,7 @@ export async function syncMarket({ dir, apply = false, client, execSql, inventor
       const { chainId } = decision;
       const fields = live.action(decision.action).parameters.properties;
       // Older chain registrations belong to governance. Reuse them without changing their fields.
-      const typed = live.document.version === '2.2.0' && fields.chainId && fields.networkFamily;
+      const typed = fields.chainId && fields.networkFamily;
       if (typed && (!prior || !equal(prior.properties, decision.expected))) {
         Object.assign(decision.input, { chainId, networkFamily: chains.get(chainId).family });
       } else decision.unprojected = ['chainId', 'networkFamily'];

@@ -798,6 +798,9 @@ const ACTIONS = [
   }),
 
   // --- §11 Automated Governance / Reconciliation / Alerting Actions (strictly read/alert/review — never trades or deploys) ---
+  editAction('ReviewPaperSession', 'Record a pending review for a completed paper checkpoint without granting trading authority', {
+    parameters: { session: refSchema }, required: ['session'], objectParameters: { session: 'PaperSession' },
+  }),
   editAction('ReviewMarketCoverage', 'Record one coverage review per failed public market snapshot. No trading or research approval', {
     parameters: { report: refSchema }, required: ['report'], objectParameters: { report: 'DataQualityReport' },
   }),

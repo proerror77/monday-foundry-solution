@@ -1,5 +1,8 @@
 // Shared deterministic fixture covering all 6 remaining Business Domains (Research, Data, Strategy, Portfolio, Risk, Trading)
-// and all 36 read-only source types for P4 unit and isolated e2e tests.
+// and paper journal checkpoints for P4 unit and isolated e2e tests.
+import { paperManifest } from '../../integrations/paper-projection.mjs';
+import { paperCheckpoint } from './paper-checkpoint.mjs';
+
 export const DEFAULT_AT = '2026-12-07T02:00:00.000Z';
 export const SHA_1 = '1'.repeat(64);
 export const SHA_2 = '2'.repeat(64);
@@ -192,6 +195,7 @@ export function makeCompleteDomainsFixture(at = DEFAULT_AT) {
       Trading: {
         scope: 'trading-ledger:duckdb-ro',
         records: {
+          ...paperManifest(paperCheckpoint()).records,
           ExecutionVenue: [{
             venueId: 'venue:binance-usdm', title: 'Binance USD-M Futures',
             kind: 'exchange', rulesVersion: '2026-11', status: 'active',

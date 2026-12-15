@@ -680,3 +680,35 @@ test('failed public coverage creates one review and cannot grant research admiss
   await assert.rejects(review(), /coverage evidence/);
   assert.equal(await guards.DataPrepResolutionIsValid({ request, qualityReportId: report.id, targetState: 'Accepted' }, { objects }), false);
 });
+
+test('a terminal paper window opens one pending review and no deployment, even on failed verification', async () => {
+  const spec = AUTOMATE_RULES.find(r => r.name === 'ReviewPaperSessionEvidence');
+  assert.deepEqual(spec.rule.query, { type: 'PaperSession', where: { phase: 'terminal' } });
+  const [{ action }] = spec.workflow.steps;
+  assert.equal(action, 'ReviewPaperSession');
+  const session = { type: 'PaperSession', id: 'src:paper:session:' + SHA_A };
+  const data = { phase: 'terminal', evidenceDigest: SHA_A, accepted: false, validScans: 5, scans: 100,
+    startedAt: '2026-01-01T00:00:00Z', through: '2026-01-02T00:00:00Z' };
+  const records = { ['PaperSession:' + session.id]: data };
+  const graph = mockObjects(records);
+  let writes = 0;
+  graph.create = (ref, row) => {
+    assert.deepEqual(ref, { type: 'OperationalReview', id: 'paper-review:' + SHA_A });
+    assert.equal(row.outcome, 'pending_review');
+    assert.equal(row.deploymentRef, undefined);
+    assert.match(row.assessment, /rejected/);
+    records[ref.type + ':' + ref.id] = model.parseObject(ref, row);
+    writes++;
+  };
+  const review = () => register().handlers.get(action)({ session }, { edit: (_, cb) => cb(graph) });
+  for (const change of [{ phase: 'observing' }, { evidenceDigest: 'c'.repeat(64) }, { through: data.startedAt }, { validScans: 0 }]) {
+    records['PaperSession:' + session.id] = { ...data, ...change };
+    await assert.rejects(review, /Incomplete or mismatched/);
+  }
+  records['PaperSession:' + session.id] = data;
+  await review();
+  await review();
+  assert.equal(writes, 1);
+  data.accepted = true;
+  await assert.rejects(review, /Conflicting paper review/);
+});

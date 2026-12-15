@@ -19,6 +19,8 @@ const DOMAIN_SOURCE_TYPES = [
   'Portfolio', 'TradingAccount', 'Position', 'Balance', 'PortfolioSnapshot', 'CapitalAllocation',
   'RiskPolicy', 'RiskLimit', 'RiskObservation', 'StressTestReport',
   'ExecutionVenue', 'Instrument', 'TradingRuntime', 'Order', 'Fill', 'TradingPerformanceSnapshot', 'ExecutionHealthObservation',
+  'PaperSession', 'SearcherStrategy', 'TradingOpportunity', 'TradingRoute', 'OpportunityLeg',
+  'MarketState', 'OrderBookSnapshot', 'ExecutionCostEstimate', 'OpportunitySimulation', 'OpportunityOutcome',
   'ResourceHealthObservation',
 ];
 
@@ -290,6 +292,15 @@ export const DOMAIN_RELATIONS = [
   { domain: 'Trading', type: 'ExecutionVenue', key: 'capabilityRefs', link: 'ExecutionVenueCapabilities', name: 'capabilities', to: 'ResourceCapability', many: true },
   { domain: 'Trading', type: 'Instrument', key: 'venueRef', link: 'InstrumentVenue', name: 'venue', to: 'ExecutionVenue', many: false },
   { domain: 'Trading', type: 'Fill', key: 'orderRef', link: 'FillOrder', name: 'order', to: 'Order', many: false },
+  { domain: 'Trading', type: 'SearcherStrategy', key: 'sessionRef', link: 'SearcherStrategySession', name: 'session', to: 'PaperSession', many: false },
+  { domain: 'Trading', type: 'TradingOpportunity', key: 'searcherRef', link: 'TradingOpportunitySearcher', name: 'searcher', to: 'SearcherStrategy', many: false },
+  { domain: 'Trading', type: 'TradingRoute', key: 'opportunityRef', link: 'TradingRouteOpportunity', name: 'opportunity', to: 'TradingOpportunity', many: false },
+  { domain: 'Trading', type: 'OpportunityLeg', key: 'routeRef', link: 'OpportunityLegRoute', name: 'route', to: 'TradingRoute', many: false },
+  { domain: 'Trading', type: 'MarketState', key: 'legRef', link: 'MarketStateLeg', name: 'leg', to: 'OpportunityLeg', many: false },
+  { domain: 'Trading', type: 'OrderBookSnapshot', key: 'marketStateRef', link: 'OrderBookSnapshotMarketState', name: 'marketState', to: 'MarketState', many: false },
+  { domain: 'Trading', type: 'ExecutionCostEstimate', key: 'opportunityRef', link: 'ExecutionCostEstimateOpportunity', name: 'opportunity', to: 'TradingOpportunity', many: false },
+  { domain: 'Trading', type: 'OpportunitySimulation', key: 'routeRef', link: 'OpportunitySimulationRoute', name: 'route', to: 'TradingRoute', many: false },
+  { domain: 'Trading', type: 'OpportunityOutcome', key: 'simulationRef', link: 'OpportunityOutcomeSimulation', name: 'simulation', to: 'OpportunitySimulation', many: false },
   { domain: 'Data', type: 'Dataset', key: 'dataSourceRef', link: 'DataSourceProvides', name: 'dataSource', to: 'DataSource', many: false },
   { domain: 'Data', type: 'DataQualityReport', key: 'datasetVersionRef', link: 'DatasetVersionAssessedBy', name: 'datasetVersion', to: 'DatasetVersion', many: false },
   { domain: 'Data', type: 'DataUsagePolicy', key: 'datasetRefs', link: 'DataUsagePolicyDatasets', name: 'datasets', to: 'Dataset', many: true },
@@ -2412,6 +2423,30 @@ const edits = {
   },
 
   // --- §11 Automated Governance / Reconciliation / Alerting Handlers ---
+  async ReviewPaperSession({ session }, context) {
+    const hash = /^src:paper:session:([a-f0-9]{64})$/.exec(session.id)?.[1];
+    if (!hash || session.type !== 'PaperSession') throw new Error('Expected a paper session checkpoint');
+    const ref = { type: 'OperationalReview', id: 'paper-review:' + hash };
+    return context.edit(ref, async graph => {
+      const { properties: data } = await graph.read(session);
+      if (data.evidenceDigest !== hash || data.phase !== 'terminal' || !data.validScans || data.validScans > data.scans
+          || !(Date.parse(data.through) - Date.parse(data.startedAt) >= DAY_MS)) {
+        throw new Error('Incomplete or mismatched paper session');
+      }
+      const assessment = 'Paper window ' + (data.accepted ? 'accepted' : 'rejected') + ' by verifier. See ' + session.id;
+      const prior = await safeRead(graph, ref);
+      if (prior) {
+        if (prior.properties.assessment !== assessment) throw new Error('Conflicting paper review');
+        return;
+      }
+      await graph.create(ref, {
+        reviewId: ref.id, title: 'Review paper observation window', assessment,
+        recommendations: 'Replay the journal and inspect signal and control outcomes separately. No trading authorization.',
+        outcome: 'pending_review',
+      });
+    });
+  },
+
   async ReviewMarketCoverage({ report }, context) {
     const hash = /^quality:market:([a-f0-9]{64})$/.exec(report.id)?.[1];
     if (!hash || report.type !== 'DataQualityReport') throw new Error('Expected a public market coverage report');

@@ -234,7 +234,7 @@ test('P6.1: ontology:v2 CLI parses all commands/flags and dispatches cleanly aga
 
 test('P6.2: RegisterHypothesis, RecordPromotionDecision, ResourceHealthObservation 37th *Source, and Single-Writer Hygiene', async () => {
   const { handlers, sources } = register();
-  assert.equal(Object.keys(DOMAIN_SOURCES).length, 37, '37 *Source DataSources including ResourceHealthObservation');
+  assert.equal(Object.keys(DOMAIN_SOURCES).length, 47, '47 *Source DataSources including paper observations');
   assert.ok(sources.has('ResourceHealthObservationSource'), 'ResourceHealthObservationSource registered');
   assert.ok(document.dataSources.some(s => s.apiName === 'ResourceHealthObservationSource' && s.objectType === 'ResourceHealthObservation'));
 
