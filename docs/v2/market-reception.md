@@ -1,11 +1,19 @@
 # Public market snapshots
 
-Capture one Coinbase Exchange ETH-USD trade and sample the Uniswap V3 WETH/USDC 0.05% pool on Ethereum.
+Choose any subset of the markets below. The default remains Coinbase and Ethereum.
+
+| Selector | Market | Source identity |
+| --- | --- | --- |
+| `coinbase` | Coinbase Exchange ETH-USD | Public product and trade ID |
+| `ethereum` | Uniswap V3 WETH/USDC 0.05% | Ethereum mainnet, factory and pool |
+| `bsc` | PancakeSwap V2 WBNB/USDT | BNB Smart Chain mainnet, factory and pair |
+| `solana` | Orca Whirlpool WSOL/USDC | Solana mainnet, program and pool |
+
 The receiver reads public endpoints on demand. It needs no account, wallet or API key.
 Use a fresh directory under an existing evidence store for every run.
 
 ```sh
-node scripts/receive-market.mjs --out "$snapshot"
+node scripts/receive-market.mjs --out "$snapshot" --markets coinbase,ethereum,bsc,solana
 node scripts/receive-market.mjs --verify "$snapshot"
 npm run -s sync:domains -- --domain Trading --domain Data --manifest-dir "$snapshot" --require-index --dry-run
 ```
@@ -17,7 +25,7 @@ Use the existing authorized domain sync and lineage checks for ingestion.
 
 | Domain | Objects | Evidence |
 | --- | --- | --- |
-| Trading | ExecutionVenue, Instrument | Coinbase product rules and the Ethereum factory's pool lookup at a finalized block |
+| Trading | ExecutionVenue, Instrument | Exchange product rules, EVM factory lookups and Solana pool identity |
 | Data | DataSource, Dataset, DatasetVersion | Public event samples and their source receipts |
 
 DatasetVersion.hash identifies the exact bytes of a sibling JSON file.
@@ -30,8 +38,46 @@ The Ethereum reader asks PublicNode for the last 32 finalized blocks and retains
 [Uniswap V3 Swap](https://github.com/Uniswap/v3-core/blob/main/contracts/interfaces/pool/IUniswapV3PoolEvents.sol).
 It checks the block hash and transaction index against the same RPC service.
 A quiet window has no swap or event coverage. RPC errors abort capture.
-USDC and WETH deltas use signed integer strings in pool units.
+The BSC reader verifies the pair through the PancakeSwap V2 factory. It subtracts each token’s output from its input.
+The Ethereum reader uses signed event amounts directly. Both retain integer strings in pool units.
+Never equate wrapped assets across chains by ticker alone.
 Event time describes the public trade or block. The snapshot's asOf records when the last supporting response arrived.
 
 These samples establish neither continuous coverage nor ownership of any trade.
 The receiver produces no Order, Fill, Searcher attribution, holdout claim or trading action.
+
+Solana uses a separate RPC reader. It verifies mainnet genesis, the Whirlpool owner and the two token mints.
+It requests finalized signatures and checks successful transactions up to the observed slot.
+Only a matching Orca Traded event inside a successful invocation counts.
+A signature alone can represent a router that never swapped. A bounded scan can end without a matching event.
+For Solana, the event locator combines the transaction signature and the transaction log index.
+For EVM chains, it combines the transaction hash and the block log index.
+
+## Apply a verified capture to the original MondayV2 installation
+
+Use a trusted capture directory. Keep each capture and its index together.
+Inspect the plan before applying it.
+
+```sh
+node scripts/sync-market.mjs --manifest-dir "$snapshot"
+```
+
+Supply the existing operator token file and inventory writer DSN through the configured
+environment. Keep credentials out of command arguments, receipts and source files.
+Set `FOUNDRY_URL`, `FOUNDRY_TOKEN_FILE` and `FOUNDRY_INVENTORY_DATABASE_URL` for the same installation.
+
+```sh
+node scripts/sync-market.mjs --manifest-dir "$snapshot" --apply
+```
+
+| Operation | What to check |
+| --- | --- |
+| RegisterExecutionVenue | A chain has its own stable identity and unknown operational status. Registration grants no trading authority. |
+| Data Connections and Pipelines | Read back ExecutionVenue, Instrument, DataSource, Dataset and DatasetVersion against source evidence. |
+| RelateDomainRecords | Follow Instrument to its exchange and Dataset to its source. |
+| RegisterDataQualityReport | Check the report against its snapshot. Partial samples fail the continuous coverage requirement. |
+
+A successful capture can have a failing coverage report. A single trade cannot certify a full research window.
+The report does not accept a preparation request or grant holdout access.
+Source records retain chain, protocol, pool and asset identities. An older installation can only project fields in its active definition.
+Check reported omissions before using a field. Rerun the source pipelines after the new definition activates.

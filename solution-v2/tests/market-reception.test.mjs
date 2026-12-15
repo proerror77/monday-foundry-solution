@@ -23,25 +23,39 @@ const log = {
   data: '0x' + [100000n, -999999999999999999n, 7n, 4n, 3n].map(word).join(''),
 };
 
-function sample(overrides = {}) {
-  return receiveMarket({ fetchImpl: async (url, { body, redirect }) => {
+const bscPool = '0x16b9a82891338f9ba80e2d6970fdda79d1eb0dae';
+const bscLog = {
+  ...log, address: bscPool,
+  topics: ['0xd78ad95fa46c994b6551d0da85fc275fe613ce37657fb8d5e3d130840159d822', blockHash, blockHash],
+  data: '0x' + [0n, 123456789123456789n, 345678901234567890n, 0n].map(word).join(''),
+};
+
+function sample(overrides = {}, markets) {
+  return receiveMarket({ markets, fetchImpl: async (url, { body, redirect }) => {
     assert.equal(redirect, 'error');
     if (!body) return Response.json(url.includes('/trades') ? [overrides.print ?? print] : overrides.product ?? product);
     const { method, params } = JSON.parse(body);
+    const bsc = url === 'https://bsc-rpc.publicnode.com';
+    const event = bsc ? bscLog : log;
     const results = {
-      eth_chainId: '0x1',
+      eth_chainId: bsc ? '0x38' : '0x1',
       eth_getBlockByNumber: params[0] === 'finalized'
         ? { number: '0x41', hash: '0x' + word(42n) }
         : { number: '0x40', hash: blockHash, timestamp: '0x69566100', transactions: [transactionHash] },
-      eth_call: '0x' + word(BigInt(pool)),
-      eth_getLogs: [log],
+      eth_call: '0x' + word(BigInt(event.address)),
+      eth_getLogs: [event],
     };
     if (method === 'eth_call') {
+      if (bsc) {
+        assert.equal(params[0].to, '0xca143ce32fe78f1f7019d7d551a6402fc5350c73');
+        assert.equal(params[0].data, '0xe6a43905' + word(0x55d398326f99059ff775485246999027b3197955n)
+          + word(0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095cn));
+      }
       assert.equal(params[1].requireCanonical, true);
       assert.equal(params[1].blockHash, '0x' + word(42n));
     }
     if (method === 'eth_getLogs') {
-      assert.deepEqual(params, [{ address: pool, fromBlock: '0x22', toBlock: '0x41', topics: [log.topics[0]] }]);
+      assert.deepEqual(params, [{ address: event.address, fromBlock: '0x22', toBlock: '0x41', topics: [event.topics[0]] }]);
     }
     return Response.json({ jsonrpc: '2.0', id: 1, result: overrides[method] ?? results[method] });
   } });
@@ -120,4 +134,46 @@ test('fail closed on product, print, chain, factory, log identity and canonical 
   }
   await assert.rejects(sample({ eth_getLogs: [{ ...log, transactionIndex: '0x1' }] }), /canonical block/);
   await assert.rejects(receiveMarket({ fetchImpl: async () => new Response('', { status: 429 }) }), /HTTP 429/);
+});
+
+test('BSC selection binds the V2 factory and decodes four exact unsigned amounts as pool deltas', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'market-bsc-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const manifest = await sample({}, ['bsc']);
+  const index = writeMarketSnapshot(join(dir, 'bsc'), manifest);
+  assert.equal(index.Trading.recordCount, 2);
+  assert.equal(index.Data.recordCount, 3);
+  assert.equal(manifest.trading.records.ExecutionVenue[0].chainId, 'eip155:56');
+  assert.equal(manifest.trading.records.Instrument[0].poolId, bscPool);
+  const { observation, receipts } = JSON.parse(manifest.evidence[0].bytes);
+  assert.ok(receipts.every(r => r.url === 'https://bsc-rpc.publicnode.com'));
+  assert.equal(observation.latestSwap.wbnbDeltaAtoms, '123456789123456789');
+  assert.equal(observation.latestSwap.usdtDeltaAtoms, '-345678901234567890');
+  const multi = await sample({}, ['ethereum', 'bsc', 'coinbase']);
+  assert.equal(writeMarketSnapshot(join(dir, 'multi'), multi).Data.recordCount, 9);
+  assert.deepEqual(multi.evidence.map(e => JSON.parse(e.bytes).receipts.length), [5, 5, 2]);
+  await assert.rejects(sample({ eth_chainId: '0x1' }, ['bsc']), /BNB Smart Chain mainnet/);
+  await assert.rejects(sample({ eth_call: '0x' + word(BigInt(pool)) }, ['bsc']), /unexpected pool/);
+  await assert.rejects(sample({ eth_getLogs: [{ ...bscLog, data: log.data }] }, ['bsc']), /Swap log/);
+  await assert.rejects(sample({ eth_getLogs: [{ ...bscLog, data: '0x' + word(0n).repeat(4) }] }, ['bsc']), /swap amounts/);
+});
+
+test('reject unknown, empty and repeated markets before any requests', async () => {
+  for (const markets of [[], [''], ['bsc', 'bsc'], ['toString'], ['ethereum', 'other']]) {
+    await assert.rejects(receiveMarket({ markets, fetchImpl: () => assert.fail('Unexpected call') }), /distinct markets/);
+  }
+});
+
+test('a rebuilt index cannot reassign observed swaps to a different chain, protocol, pool or asset', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'market-mismatch-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const original = await sample({}, ['ethereum', 'bsc']);
+  for (const [kind, fields] of [['ExecutionVenue', ['chainId', 'protocolId', 'venueId']], ['Instrument', ['poolId', 'baseAssetId', 'quoteAssetId']]]) {
+    for (const field of fields) {
+      const manifest = structuredClone(original);
+      const [eth, bnb] = manifest.trading.records[kind];
+      bnb[field] = eth[field];
+      assert.throws(() => writeMarketSnapshot(join(dir, field), manifest), /identity mismatch|partial market manifests/);
+    }
+  }
 });
