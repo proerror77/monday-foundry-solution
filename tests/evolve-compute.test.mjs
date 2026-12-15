@@ -6,6 +6,7 @@ import { foundryComputeEndpointRid } from '@mdn-foundry/engine/packages/core/rid
 import { registerComputeEndpointSchema, probeComputeEndpointSchema } from '@mdn-foundry/engine/packages/runtime/compute-registry.js';
 import { inferenceSpec } from '../research-pipeline/inference.mjs';
 import { inferenceCommand } from '../research-pipeline/research.mjs';
+import { createServer } from 'node:http';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -27,7 +28,7 @@ function inferenceEndpoint(spec = inferenceSpec(18123)) {
   const id = randomUUID();
   return {
     ...registerComputeEndpointSchema.parse(spec), id, rid: foundryComputeEndpointRid(id),
-    status: 'active', owner: 'test', ontology: 'MondayV2', activeModelBinding: null,
+    status: 'active', owner: 'org:monday', ontology: 'MondayV2', activeModelBinding: null,
     reloadUrl: null, reloadTimeoutMs: null, configDigest: digest({ ontology: 'MondayV2', ...spec }),
   };
 }
@@ -363,7 +364,7 @@ test('an async endpoint must declare its exact role and never supplies training 
 
 function inferenceRegistry() {
   const state = {
-    writes: 0, items: [], resources: { ontology: 'MondayV2', owner: 'test', ontologyRelease: 'b'.repeat(64) },
+    writes: 0, items: [], resources: { ontology: 'MondayV2', owner: 'org:monday', ontologyRelease: 'b'.repeat(64) },
     env: { MONDAY_INFERENCE_PORT: '18123', MONDAY_ONTOLOGY_RELEASE: 'b'.repeat(64) },
   };
   state.reader = {
@@ -378,6 +379,7 @@ function inferenceRegistry() {
       assert.deepEqual(probeComputeEndpointSchema.parse(input), { endpointId: ep.id });
       return { endpointId: ep.id, endpointRid: ep.rid, healthUrl: ep.healthUrl,
         reachable: true, healthy: true, digestParity: 'unbound', activeBindingId: null,
+        responseBody: { healthy: true, ontologyRelease: state.resources.ontologyRelease },
         expectedArtifactDigest: null, reportedArtifactDigest: null, ...state.probe };
     },
   };
@@ -420,8 +422,56 @@ test('register once, independently verify an ambiguous write and probe the unbou
   }
 });
 
+test('probe checks the serving release even when Foundry redacts the health body', async t => {
+  const state = inferenceRegistry();
+  const token = randomUUID();
+  const dir = mkdtempSync(join(tmpdir(), 'inference-health-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'token');
+  writeFileSync(path, token + '\n', { mode: 0o600 });
+  const healthy = { healthy: true, ontologyRelease: state.resources.ontologyRelease };
+  let response = healthy, status = 200;
+  const calls = [];
+  const server = createServer((req, res) => {
+    calls.push([req.method, req.url, req.headers.authorization === 'Bearer ' + token,
+      req.headers['x-mdn-ontology'], req.headers['x-mdn-compute-endpoint-rid']]);
+    res.writeHead(status, { 'content-type': 'application/json', location: '/redirect' });
+    res.end(JSON.stringify(response));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const port = server.address().port;
+  const ep = inferenceEndpoint(inferenceSpec(port));
+  state.items = [ep];
+  Object.assign(state.env, { MONDAY_INFERENCE_PORT: String(port),
+    MONDAY_RESEARCH_INFERENCE_ENDPOINT_ID: ep.id, MONDAY_INFERENCE_ENDPOINT_RID: ep.rid });
+  state.probe = { responseBody: null };
+  const blocked = () => assert.rejects(state.command('probe'), /Inference release not confirmed/);
+  await blocked();
+  state.env.MONDAY_INFERENCE_TOKEN_FILE = path;
+  const invalid = [{ healthy: true }, { ...healthy, healthy: false }, { ...healthy, ontologyRelease: 'a'.repeat(64) }];
+  for (const responseBody of invalid) {
+    state.probe = { responseBody };
+    await blocked();
+  }
+  assert.deepEqual(calls, []);
+  for (const responseBody of [null, undefined]) {
+    state.probe = { responseBody };
+    assert.equal((await state.command('probe')).release, healthy.ontologyRelease);
+    assert.deepEqual(calls.pop(), ['GET', '/health', true, 'MondayV2', ep.rid]);
+  }
+  for (response of invalid) await blocked();
+  response = healthy;
+  for (status of [503, 302]) await blocked();
+  assert.equal(calls.length, invalid.length + 2);
+  assert.equal(state.writes, 0);
+});
+
 test('release or endpoint drift never rewrites an existing Registry entry', async () => {
   const state = inferenceRegistry();
+  state.resources.owner = 'org:other';
+  await assert.rejects(state.command('register'), /release mismatch/);
+  state.resources.owner = 'org:monday';
   state.resources.ontologyRelease = 'a'.repeat(64);
   await assert.rejects(state.command('register'), /release mismatch/);
   state.resources.ontologyRelease = state.env.MONDAY_ONTOLOGY_RELEASE;
