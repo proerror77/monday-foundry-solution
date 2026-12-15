@@ -1,0 +1,123 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { collectTradingDomain, sha256Text } from '../integrations/domain-collectors.mjs';
+import { reconcileDomainSyncRun } from '../integrations/domain-store.mjs';
+import { collectAndSyncDomains } from '../integrations/domain-sync.mjs';
+import { receiveMarket, verifyMarketSnapshot, writeMarketSnapshot } from '../integrations/market-reception.mjs';
+
+const word = value => BigInt.asUintN(256, value).toString(16).padStart(64, '0');
+const pool = '0x88e6a0c2ddd26feeb64f039a2c41296fcb3f5640';
+const blockHash = '0x' + word(11n);
+const transactionHash = '0x' + word(12n);
+const product = {
+  id: 'ETH-USD', base_currency: 'ETH', quote_currency: 'USD', status: 'online',
+  quote_increment: '0.01', base_increment: '0.00000001', trading_disabled: false, cancel_only: false,
+};
+const print = { trade_id: 47, time: '2026-01-01T12:00:00Z', side: 'sell', price: '800.31', size: '0.20' };
+const log = {
+  address: pool, removed: false, blockNumber: '0x40', blockHash, transactionHash, transactionIndex: '0x0', logIndex: '0x5',
+  topics: ['0xc42079f94a6350d7e6235f29174924f928cc2ac818eb64fed8004e115fbcca67', blockHash, blockHash],
+  data: '0x' + [100000n, -999999999999999999n, 7n, 4n, 3n].map(word).join(''),
+};
+
+function sample(overrides = {}) {
+  return receiveMarket({ fetchImpl: async (url, { body, redirect }) => {
+    assert.equal(redirect, 'error');
+    if (!body) return Response.json(url.includes('/trades') ? [overrides.print ?? print] : overrides.product ?? product);
+    const { method, params } = JSON.parse(body);
+    const results = {
+      eth_chainId: '0x1',
+      eth_getBlockByNumber: params[0] === 'finalized'
+        ? { number: '0x41', hash: '0x' + word(42n) }
+        : { number: '0x40', hash: blockHash, timestamp: '0x69566100', transactions: [transactionHash] },
+      eth_call: '0x' + word(BigInt(pool)),
+      eth_getLogs: [log],
+    };
+    if (method === 'eth_call') {
+      assert.equal(params[1].requireCanonical, true);
+      assert.equal(params[1].blockHash, '0x' + word(42n));
+    }
+    if (method === 'eth_getLogs') {
+      assert.deepEqual(params, [{ address: pool, fromBlock: '0x22', toBlock: '0x41', topics: [log.topics[0]] }]);
+    }
+    return Response.json({ jsonrpc: '2.0', id: 1, result: overrides[method] ?? results[method] });
+  } });
+}
+
+test('indexed partial Trading and Data runs link signed public deltas to source metadata only', async t => {
+  const base = mkdtempSync(join(tmpdir(), 'market-test-'));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const dir = join(base, 'snapshot');
+  const manifest = await sample();
+  const index = writeMarketSnapshot(dir, manifest);
+  assert.equal(index.Trading.recordCount, 4);
+  assert.equal(index.Data.recordCount, 6);
+  assert.throws(() => writeMarketSnapshot(dir, manifest), /EEXIST/);
+  const options = { domains: ['Trading', 'Data'], manifestDir: dir, requireIndex: true, dryRun: true };
+  const result = await collectAndSyncDomains(options);
+  assert.ok(result.manifestIndex.verified);
+  assert.deepEqual(result.runs.map(run => run.kinds), [
+    { ExecutionVenue: 2, Instrument: 2 }, { DataSource: 2, Dataset: 2, DatasetVersion: 2 },
+  ]);
+  assert.ok(result.runs.every(run => run.complete === false));
+  const other = { domain: 'Trading', kind: 'Instrument', key: 'src:other', properties: { status: 'trading' } };
+  assert.deepEqual(reconcileDomainSyncRun([other], collectTradingDomain(manifest.trading)).unchanged, [other]);
+  const { DatasetVersion, Dataset, DataSource } = manifest.data.records;
+  const observations = DatasetVersion.map((version, i) => {
+    assert.equal(version.datasetRef, Dataset[i].datasetId);
+    assert.equal(Dataset[i].dataSourceRef, DataSource[i].dataSourceId);
+    const lineage = JSON.parse(version.lineage);
+    const bytes = readFileSync(join(dir, lineage.file));
+    assert.equal(sha256Text(bytes), version.hash);
+    const { observation, receipts } = JSON.parse(bytes);
+    assert.equal(version.asOf, receipts.at(-1).knownAt);
+    assert.equal(observation.instrumentId, manifest.trading.records.Instrument[i].instrumentId);
+    assert.equal(lineage.instrumentId, observation.instrumentId);
+    return observation;
+  });
+  assert.equal(observations[0].tradeId, '47');
+  assert.equal(observations[1].latestSwap.wethDeltaAtoms, '-999999999999999999');
+  writeFileSync(join(dir, JSON.parse(DatasetVersion[0].lineage).file), '{}');
+  assert.throws(() => verifyMarketSnapshot(dir), /Evidence digest mismatch/);
+  writeFileSync(join(dir, 'data.json'), '{}');
+  await assert.rejects(collectAndSyncDomains(options), /SHA-256 digest mismatch/);
+});
+
+test('a quiet pool produces a bounded empty observation without a swap or event coverage', async () => {
+  const manifest = await sample({ eth_getLogs: [] });
+  assert.equal(JSON.parse(manifest.evidence[1].bytes).observation.latestSwap, null);
+  assert.equal(manifest.data.records.DatasetVersion[1].coverageFrom, undefined);
+});
+
+test('a rebuilt index cannot hide a changed event ID or coverage boundary', async t => {
+  const base = mkdtempSync(join(tmpdir(), 'market-event-'));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const trades = await sample();
+  const quiet = await sample({ eth_getLogs: [] });
+  writeMarketSnapshot(join(base, 'quiet'), quiet);
+  for (const [name, manifest, index] of [['trade', trades, 0], ['swap', trades, 1], ['empty', quiet, 1]]) {
+    for (const field of ['eventId', 'coverageFrom', 'coverageTo']) {
+      const changed = structuredClone(manifest);
+      const version = changed.data.records.DatasetVersion[index];
+      if (field === 'eventId') version.lineage = JSON.stringify({ ...JSON.parse(version.lineage), eventId: 'unrelated' });
+      else version[field] = '2025-01-01T00:00:00Z';
+      // Writing rebuilds the index from the altered metadata before verification.
+      assert.throws(() => writeMarketSnapshot(join(base, name + field), changed), /Evidence event mismatch/);
+    }
+  }
+});
+
+test('fail closed on product, print, chain, factory, log identity and canonical block mismatches', async () => {
+  await assert.rejects(sample({ product: { ...product, id: 'ETH-EUR' } }), /product/);
+  await assert.rejects(sample({ print: { ...print, price: -1 } }), /trade/);
+  await assert.rejects(sample({ eth_chainId: '0x89' }), /mainnet/);
+  await assert.rejects(sample({ eth_call: blockHash }), /unexpected pool/);
+  for (const patch of [{ removed: true }, { address: 'other' }, { blockNumber: '0x42' }, { data: '0x' }]) {
+    await assert.rejects(sample({ eth_getLogs: [{ ...log, ...patch }] }), /Swap log/);
+  }
+  await assert.rejects(sample({ eth_getLogs: [{ ...log, transactionIndex: '0x1' }] }), /canonical block/);
+  await assert.rejects(receiveMarket({ fetchImpl: async () => new Response('', { status: 429 }) }), /HTTP 429/);
+});
