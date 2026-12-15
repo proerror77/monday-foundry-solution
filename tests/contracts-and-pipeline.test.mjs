@@ -283,7 +283,10 @@ test('contracts/ JSON schemas parse cleanly and align with MondayV2 definitions'
   assert.equal(seam.$defs.manifestIndex.properties.mondayCommit.minLength, 1);
   assert.deepEqual(seam.$defs.domainName.enum, DOMAIN_SOURCE_DOMAINS);
   const schemaRecordTypes = Object.keys(seam.$defs.domainManifest.properties.records.properties).sort();
-  assert.deepEqual(schemaRecordTypes, [...DOMAIN_SOURCE_TYPES].sort(), 'domainManifest records must match all 37 DOMAIN_SOURCE_TYPES 1:1');
+  assert.deepEqual(schemaRecordTypes, [...DOMAIN_SOURCE_TYPES].sort(), 'domainManifest records must match DOMAIN_SOURCE_TYPES 1:1');
+  for (const type of schemaRecordTypes) {
+    assert.deepEqual(seam.$defs.domainManifest.properties.records.properties[type], { $ref: '#/$defs/recordList' }, type);
+  }
 
   // 2. monday-execution-receipt/v1
   const receipt = JSON.parse(readFileSync(join(CONTRACTS_DIR, 'monday-execution-receipt.v1.schema.json'), 'utf8'));

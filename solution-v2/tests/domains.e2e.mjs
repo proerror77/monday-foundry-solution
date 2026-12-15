@@ -71,7 +71,7 @@ test('existing-volume upgrade provisions sources schema idempotently; inventory_
   assert.equal(network.Internal, true);
 });
 
-test('full 7-Domain ingestion populates all 37 types via postgres_readonly, enforces redaction, relations, lineage and least privilege', { timeout: 240_000 }, async () => {
+test('full 7-Domain ingestion populates all 47 types via postgres_readonly, enforces redaction, relations, lineage and least privilege', { timeout: 240_000 }, async () => {
   const T1 = '2026-12-07T02:00:00.000Z';
   const runnerMap = {
     Data: dataAgent,
@@ -101,7 +101,7 @@ test('full 7-Domain ingestion populates all 37 types via postgres_readonly, enfo
     await operator.apply('RelateDomainRecords', { domain });
   }
 
-  // Verify every one of the 36 types has synced objects in Foundry and zero secret leakage.
+  // Verify every one of the 47 types has synced objects in Foundry and zero secret leakage.
   const allObjects = {};
   for (const type of DOMAIN_SOURCE_TYPES) {
     allObjects[type] = (await operator.query({ type, limit: 100 })).items;
@@ -124,6 +124,14 @@ test('full 7-Domain ingestion populates all 37 types via postgres_readonly, enfo
   assert.deepEqual((await operator.linked({ type: 'Fill', id: 'fill:duckdb:20001' }, 'order', 'Order')).map(x => x.ref.id), ['ord:duckdb:10001']);
   assert.deepEqual((await operator.linked({ type: 'StrategyVersion', id: 'sv:oi-cascade-v1' }, 'strategy', 'Strategy')).map(x => x.ref.id), ['strat:oi-cascade']);
   assert.deepEqual((await operator.linked({ type: 'ResearchArtifact', id: 'art:oi-model-v1' }, 'run', 'ExperimentRun')).map(x => x.ref.id), ['run:oi-breakout-01-a']);
+
+  const opportunity = allObjects.TradingOpportunity[0];
+  assert.equal(opportunity.properties.benchmark, true);
+  const [searcher] = await operator.linked(opportunity.ref, 'searcher', 'SearcherStrategy');
+  assert.equal(searcher.ref.id, opportunity.properties.searcherRef);
+  const [checkpoint] = await operator.linked(searcher.ref, 'session', 'PaperSession');
+  assert.equal(checkpoint.properties.phase, 'observing');
+  assert.equal(checkpoint.properties.accepted, false);
 
   // Verify Foundry lineage traces a read-only ingested Order back to its pipeline build/snapshot.
   const lineage = await operator.service('trace_object_lineage', { object: { type: 'Order', id: 'ord:duckdb:10001' } });

@@ -8,7 +8,7 @@
 export const DOMAIN_SOURCE_DOMAINS = ['Research', 'Data', 'Strategy', 'Portfolio', 'Risk', 'Trading', 'Infrastructure'];
 
 /**
- * Authoritative read-only object types fed by Domain Data Connections (37 total), their owning Domain, and the `unknown`
+ * Authoritative read-only object types fed by Domain Data Connections (47 total), their owning Domain, and the `unknown`
  * status patch applied ONLY when a complete domain sync (`complete: true`) no longer observes a standing entity.
  * Immutable ledgers, snapshots, observations, reports, and exposure records keep `{}` (never erased or corrupted).
  */
@@ -61,7 +61,19 @@ export const DOMAIN_SOURCES = {
   TradingPerformanceSnapshot: { domain: 'Trading', unknownPatch: {} },
   ExecutionHealthObservation: { domain: 'Trading', unknownPatch: {} },
 
-  // Infrastructure Domain (1 — 37th *Source DataSource for market-data/host collector SLA observations)
+  // Trading Domain, bounded paper checkpoints (10)
+  PaperSession: { domain: 'Trading', unknownPatch: {} },
+  SearcherStrategy: { domain: 'Trading', unknownPatch: {} },
+  TradingOpportunity: { domain: 'Trading', unknownPatch: {} },
+  TradingRoute: { domain: 'Trading', unknownPatch: {} },
+  OpportunityLeg: { domain: 'Trading', unknownPatch: {} },
+  MarketState: { domain: 'Trading', unknownPatch: {} },
+  OrderBookSnapshot: { domain: 'Trading', unknownPatch: {} },
+  ExecutionCostEstimate: { domain: 'Trading', unknownPatch: {} },
+  OpportunitySimulation: { domain: 'Trading', unknownPatch: {} },
+  OpportunityOutcome: { domain: 'Trading', unknownPatch: {} },
+
+  // Infrastructure Domain (1)
   ResourceHealthObservation: { domain: 'Infrastructure', unknownPatch: {} },
 };
 
@@ -174,7 +186,7 @@ export const DOMAIN_COLLECTORS = {
   Trading: {
     sourceName: 'trading-ledger',
     collector: 'monday-v2/trading-collector@1.0.0',
-    authoritativeInputs: ['duckdb-order-summaries-readonly', 'duckdb-fill-summaries-readonly', 'venue-metadata', 'runtime-health-logs'],
+    authoritativeInputs: ['duckdb-order-summaries-readonly', 'duckdb-fill-summaries-readonly', 'venue-metadata', 'runtime-health-logs', 'verified-paper-journal'],
     readOnly: true,
   },
   Infrastructure: {

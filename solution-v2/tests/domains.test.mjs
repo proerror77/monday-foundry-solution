@@ -20,7 +20,7 @@ import { DEFAULT_AT as AT, makeCompleteDomainsFixture } from './fixtures/domains
 
 const model = new Ontology(document);
 
-test('all 7 Business Domain collectors normalize and validate all 37 source types with zero secrets', () => {
+test('all 7 Business Domain collectors normalize and validate all 47 source types with zero secrets', () => {
   const fixture = makeCompleteDomainsFixture();
   const collectors = {
     Data: collectDataDomain,
@@ -43,7 +43,7 @@ test('all 7 Business Domain collectors normalize and validate all 37 source type
       model.objectValidators.get(r.kind).parse(r.properties);
     }
   }
-  assert.deepEqual([...seenKinds].sort(), [...DOMAIN_SOURCE_TYPES].sort(), 'all 37 domain source types exercised');
+  assert.deepEqual([...seenKinds].sort(), [...DOMAIN_SOURCE_TYPES].sort(), 'all 47 domain source types exercised');
   // Verify forbidden apiKey / apiSecret on TradingAccount were stripped silently.
   const pfRun = collectPortfolioDomain(fixture.domains.Portfolio, { at: AT });
   const acct = pfRun.rows.find(r => r.kind === 'TradingAccount');

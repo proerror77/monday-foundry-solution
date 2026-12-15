@@ -20,7 +20,7 @@ All four contracts preserve the **§7.3 / ADR-0005 airgap**: Foundry never enter
 
 ### Contract 1 — `monday-foundry-seam/v1`
 
-- Matches `verifyManifestIndex`, `buildManifestIndex`, and `collectDomain` in [solution-v2/integrations/domain-collectors.mjs](../solution-v2/integrations/domain-collectors.mjs), the 37 authoritative read-only types across 7 Business Domains in [solution-v2/resources/domains.mjs](../solution-v2/resources/domains.mjs), and `ManifestIndex` / `DomainManifest` in `proerror77/monday` (`rust_hft/tools/foundry-seam/src/seam_schema.rs`).
+- Matches `verifyManifestIndex`, `buildManifestIndex`, and `collectDomain` in [solution-v2/integrations/domain-collectors.mjs](../solution-v2/integrations/domain-collectors.mjs), the 47 authoritative read-only types across 7 Business Domains in [solution-v2/resources/domains.mjs](../solution-v2/resources/domains.mjs), and `ManifestIndex` / `DomainManifest` in `proerror77/monday` (`rust_hft/tools/foundry-seam/src/seam_schema.rs`).
 - Accepts optional `mondayCommit` (emitted by `monday-export-manifests --monday-commit`) and `includedRuns` (emitted by `consolidate_seam.py`) in `manifest-index.json`.
 - Enforces fail-closed SHA-256 verification of every listed domain manifest (`manifest-index.json`), symlink/path confinement, exact `recordCount` and `complete` matching, secret redaction, and single-writer namespace partitioning (pipeline keys must never use `gov:`, `claim:`, `v1:`, `auto-review:`, `auto-risk:`, or `auto-infra:` prefixes).
 

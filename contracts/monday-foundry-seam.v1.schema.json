@@ -159,7 +159,7 @@
         "records": {
           "type": "object",
           "additionalProperties": false,
-          "description": "Map from MondayV2 read-only *Source object type (37 authoritative types across 7 Business Domains) to normalized record arrays.",
+          "description": "Map from MondayV2 read-only *Source object type (47 authoritative types across 7 Business Domains) to normalized record arrays.",
           "properties": {
             "Experiment": { "$ref": "#/$defs/recordList" },
             "ExperimentRun": { "$ref": "#/$defs/recordList" },
@@ -197,6 +197,16 @@
             "Fill": { "$ref": "#/$defs/recordList" },
             "TradingPerformanceSnapshot": { "$ref": "#/$defs/recordList" },
             "ExecutionHealthObservation": { "$ref": "#/$defs/recordList" },
+            "PaperSession": { "$ref": "#/$defs/recordList" },
+            "SearcherStrategy": { "$ref": "#/$defs/recordList" },
+            "TradingOpportunity": { "$ref": "#/$defs/recordList" },
+            "TradingRoute": { "$ref": "#/$defs/recordList" },
+            "OpportunityLeg": { "$ref": "#/$defs/recordList" },
+            "MarketState": { "$ref": "#/$defs/recordList" },
+            "OrderBookSnapshot": { "$ref": "#/$defs/recordList" },
+            "ExecutionCostEstimate": { "$ref": "#/$defs/recordList" },
+            "OpportunitySimulation": { "$ref": "#/$defs/recordList" },
+            "OpportunityOutcome": { "$ref": "#/$defs/recordList" },
             "ResourceHealthObservation": { "$ref": "#/$defs/recordList" }
           }
         }
