@@ -155,7 +155,7 @@ async function registryFor(attempt) {
     list_compute_endpoints: { items: [{
       ontology: 'MondayV2', id: policy.endpointId, name: policy.endpointName, rid: policy.endpointRid,
       status: 'active', kind: 'optimizer', configDigest: policy.endpointConfigDigest, secretRef: 'test',
-      executionMode: 'sync',
+      executionMode: 'sync', boundFunctions: [], activeModelBinding: null,
     }] },
   };
   const client = {
@@ -191,6 +191,13 @@ test('controller checks the exact grant and reads back the same invocation throu
     objects[type][key] = changed;
     await assert.rejects(checkRegistry(client, policy));
     objects[type][key] = original;
+  }
+  const registered = services.list_compute_endpoints.items[0];
+  for (const [field, value] of [['boundFunctions', ['scoreStrategy']], ['activeModelBinding', { modelName: 'fixed' }]]) {
+    const original = registered[field];
+    registered[field] = value;
+    await assert.rejects(checkRegistry(client, policy), /endpoint mismatch/);
+    registered[field] = original;
   }
   await assert.rejects(checkRegistry(client, policy, () => policy.expiresAt * 1000));
   assert.equal((await checkRegistry(client, policy)).registryMatched, true);

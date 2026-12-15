@@ -93,6 +93,23 @@ Link each LearningDirective to the originating evidence and a measurable plan ch
 Verify the next worker consumed the change through its effective configuration and execution evidence.
 Claim improvement only after an equal-budget comparison on an independent period.
 
+## Check inventory and prior training separately
+
+Run `node scripts/check-evolve-compute.mjs TEAM_ID SERVER_ID` with the [inventory settings](../../research-pipeline/README.md#read-only-mdn-agents-compute-inventory).
+The current pilot requires three distinct, authenticated, synchronous endpoints in MondayV2.
+Reject visible model bindings, bound Functions and missing binding fields. A strategy scorer remains usable for its own strategy.
+Inventory covers only records visible to the research reader. Verify bindings again at invocation.
+
+A successful GPU probe on synthetic inputs proves compute connectivity only.
+The default inventory reports `trainingEvidence: not_checked`, even when every endpoint and lease passes.
+For a prior managed training attempt, set both `MONDAY_TRAINING_ATTEMPT_DIR` and `MONDAY_TRAINING_ARTIFACT_ID`.
+The direct research client checks the same study, approved worker, dataset, prior lease budget and training endpoint configuration.
+It reads back the invocation, training run, artifact and local model bytes.
+Missing or inconsistent evidence fails the requested check. The prospective lease still needs its own authorization.
+
+`verified_attempt` confirms provenance for that attempt only. Independently verify real data lineage, scientific admission and validation.
+Never authorize a new job from inventory or historical proof.
+
 ## Integration prerequisites and acceptance
 
 The [pinned engine](../../scripts/verify-vendor.mjs) is 0.20.2 at `9e5721c`.
