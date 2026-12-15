@@ -1,6 +1,6 @@
 # MondayV2 research with MDN Agents AIP Evolve
 
-**Status — proposed.** This decision defines responsibilities and acceptance tests. Production integration still needs capability and execution evidence.
+**Status — pilot implementation.** Offline tests exercise both transports. Production integration still needs capability and execution evidence.
 The [system architecture](../../ARCHITECTURE.md) defines the trading boundary.
 
 ## One study, two decisions
@@ -56,7 +56,7 @@ Store large tensors, market rows and model bytes in the approved artifact store.
   Stop at a staged candidate. Disable automatic model binding, release and drift-triggered retraining for this pilot.
 - Use `agent_behavior` separately to compare research-agent behavior on fixed trajectories. An agent score cannot certify a model's returns.
   Defer `compute_optimizer` until a bounded optimization experiment specifies the objective and constraints.
-- Keep the current RSI runner as a separate diagnostic path. For a managed job, only the admitted endpoint may provision or start the worker.
+- Keep the current RSI runner as a separate diagnostic path. The lease owner allocates and releases the session. Only the admitted endpoint may dispatch the worker there.
   A failed managed invocation stops that attempt. Never silently switch providers or start the diagnostic runner.
 
 ## Protect the evaluation boundary
@@ -96,7 +96,10 @@ Claim improvement only after an equal-budget comparison on an independent period
 ## Check inventory and prior training separately
 
 Run `node scripts/check-evolve-compute.mjs TEAM_ID SERVER_ID` with the [inventory settings](../../research-pipeline/README.md#read-only-mdn-agents-compute-inventory).
-The current pilot requires three distinct, authenticated, synchronous endpoints in MondayV2.
+The current pilot requires three distinct, authenticated endpoints in MondayV2.
+Inference stays synchronous. Training and development can use synchronous endpoints or role-specific `gpu_compute` endpoints with `async_callback`.
+The asynchronous pilot accepts only the reviewed object schemas with the required fields for each role.
+Additional constraints, verification-only schemas and swapped roles fail inventory. Schema compatibility alone cannot identify the running worker.
 Reject visible model bindings, bound Functions and missing binding fields. A strategy scorer remains usable for its own strategy.
 Inventory covers only records visible to the research reader. Verify bindings again at invocation.
 
@@ -110,12 +113,24 @@ Missing or inconsistent evidence fails the requested check. The prospective leas
 `verified_attempt` confirms provenance for that attempt only. Independently verify real data lineage, scientific admission and validation.
 Never authorize a new job from inventory or historical proof.
 
+## One asynchronous attempt
+
+Follow the [managed execution contract](../../research-pipeline/README.md#managed-asynchronous-execution).
+The existing approved plan pins the worker and transport. The allocated lease binds the exact admission and identifies the session.
+The adapter accepts only the matching pending invocation. It claims the attempt once and returns HTTP 202 with its job ID.
+The controller reads back the queued job, verifies the same allocation and sends its session name to the worker.
+The worker stages only the authorized split and, for development, the frozen model. It cannot create or release sessions.
+The controller rechecks authorization before calling `complete_compute_invocation`.
+An independent client verifies status, job, endpoint, input and output. A lost response never triggers a second fit.
+MDN Agents still owns TrainingRun and ModelArtifact registration. Confirm both through the existing readback path.
+Reconcile the release and actual cost independently. Never infer provider shutdown from a successful callback.
+
 ## Integration prerequisites and acceptance
 
 The [pinned engine](../../scripts/verify-vendor.mjs) is 0.20.2 at `9e5721c`.
 Its archive includes the reviewed training registration, model binding and outcome service names.
 Treat the deployed Foundry target and the local package as separate identities.
-Before implementation, verify the target release, tenant, MCP permissions and endpoint capabilities against the Agents loop tool list.
+Before deployment, verify the target release, tenant, MCP permissions and endpoint capabilities against the Agents loop tool list.
 Check training registration, completion, artifact readback, invocation reconciliation and bundle evaluation on the same target.
 Keep the pilot blocked until an approved compute backend and a compatible registry are available.
 Any package upgrade or installation requires its own compatibility and rollback review.

@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, writeFile, readFile, rm, access } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, rm, access, symlink, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { digest } from '@mdn-foundry/engine/packages/core/identity.js';
+import { completeComputeInvocationSchema } from '@mdn-foundry/engine/packages/runtime/compute-registry.js';
 import { checkRegistry, readback, serve, inspectInvocation } from '../research-pipeline/evolve_registry.mjs';
 
 import { nativeProof } from '../research-pipeline/research.mjs';
@@ -15,7 +16,7 @@ const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const release = sha('test-release');
 const job = randomUUID();
 
-async function endpoint(t, { development = false, model, baseline = false, change = () => {} } = {}) {
+async function endpoint(t, { development = false, model, baseline = false, change = () => {}, managed = false } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'monday-endpoint-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const token = randomUUID();
@@ -51,17 +52,20 @@ async function endpoint(t, { development = false, model, baseline = false, chang
   await writeFile(join(directory, 'view.json'), bytes);
   await writeFile(join(directory, 'admission.json'), JSON.stringify(policy));
   if (model) await writeFile(join(directory, 'model.json'), model);
-  const server = spawn('python3', ['research-pipeline/evolve_endpoint.py', directory, '--fixture', '--port', '0'], {
-    env: { PATH: process.env.PATH, MONDAY_ENDPOINT_TOKEN: token }, stdio: ['ignore', 'pipe', 'inherit'],
-  });
-  t.after(async () => {
-    if (server.exitCode === null && server.signalCode === null) {
-      const exited = once(server, 'exit');
-      server.kill();
-      await exited;
-    }
-  });
-  const [port] = await once(server.stdout, 'data', { signal: AbortSignal.timeout(5000) });
+  let port;
+  if (!managed) {
+    const server = spawn('python3', ['research-pipeline/evolve_endpoint.py', directory, '--fixture', '--port', '0'], {
+      env: { PATH: process.env.PATH, MONDAY_ENDPOINT_TOKEN: token }, stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    t.after(async () => {
+      if (server.exitCode === null && server.signalCode === null) {
+        const exited = once(server, 'exit');
+        server.kill();
+        await exited;
+      }
+    });
+    [port] = await once(server.stdout, 'data', { signal: AbortSignal.timeout(5000) });
+  }
   const request = {
     input, invocationId: randomUUID(), ontology: 'MondayV2', ontologyRelease: release,
     executionMode: 'sync', functionName: null, endpointRid,
@@ -311,4 +315,204 @@ test('managed endpoint returns the admitted fit and replays the same receipt', a
     const receipt = JSON.parse(await readFile(join(trainer.directory, 'receipt.json')));
     assert.deepEqual(await response.json(), receipt.result);
   }
+});
+
+// The managed worker only sees this fake Colab executable and Python on PATH.
+const offlineCli = String.raw`#!/usr/bin/env python3
+import os, sys, subprocess
+from pathlib import Path
+assert 'MONDAY_ENDPOINT_TOKEN' not in os.environ
+assert sys.argv[6] == 'leased-session'
+root = Path(sys.argv[3]).parent / 'colab'
+op = sys.argv[4]
+if op == 'upload':
+    (root/Path(sys.argv[8]).name).write_bytes(Path(sys.argv[7]).read_bytes())
+elif op == 'exec':
+    subprocess.check_output = lambda *args, **kwargs: 'Tesla T4'
+    exec(sys.stdin.read().replace('/content/', str(root) + '/'), {})
+elif op == 'download':
+    Path(sys.argv[8]).write_bytes((root/Path(sys.argv[7]).name).read_bytes())
+else:
+    raise AssertionError('Worker cannot manage the lease')
+`;
+
+async function asyncFixture(t, model) {
+  const workerDigest = sha(await readFile('research-pipeline/evolve_endpoint.py'));
+  const transportDigest = sha(await readFile('research-pipeline/evolve_colab.py'));
+  const attempt = await endpoint(t, { managed: true, model, development: !!model, change({ policy }) {
+    Object.assign(policy, { executionMode: 'async_callback', backend: 'colab', gpu: 'T4', poolRef: 'colab:test:T4',
+      timeoutSeconds: 300, expiresAt: Date.now() / 1000 + 360, workerDigest, transportDigest });
+  } });
+  const { policy, request, token, directory, headers } = attempt;
+  request.executionMode = 'async_callback';
+  const { client, objects, services } = await registryFor(attempt);
+  objects.ResearchPlanVersion.codeDigest = digest({ workerDigest, transportDigest });
+  objects.ComputeLease.poolRef = policy.poolRef;
+  const sessionName = objects.ComputeLease.externalLeaseId = 'leased-session';
+  const observedAt = new Date().toISOString();
+  const { leaseId, planVersionId, poolRef } = policy;
+  const { codeDigest } = objects.ResearchPlanVersion;
+  objects.ExecutionReceipt = {
+    receiptId: objects.ComputeLease.allocationReceiptRef, operationId: 'AllocateCompute', status: 'allocated',
+    providerRef: 'colab', verifiedSource: 'colab-cli:adc', externalId: sessionName, observedAt,
+    payloadDigest: sha(JSON.stringify({ leaseId, planVersionId, codeDigest, sessionName, poolRef, observedAt })),
+  };
+  await writeFile(join(directory, 'colab.json'), '{}');
+  const registered = services.list_compute_endpoints.items[0];
+  Object.assign(registered, {
+    kind: 'gpu_compute', executionMode: 'async_callback',
+    inputSchema: { type: 'object', required: model ?
+      ['op', 'evolveJobId', 'modelArtifactDigest', 'holdoutSnapshotDigest', 'holdoutSplitName', 'minSamples'] :
+      ['op', 'evolveJobId', 'trainingRunId', 'datasetSnapshotDigest', 'trainingSplitName', 'hyperparameters'] },
+    outputSchema: { type: 'object', required: model ?
+      ['modelArtifactDigest', 'holdoutSnapshotDigest', 'sampleCount', 'metrics', 'evalCostUsd'] :
+      ['artifactDigest', 'artifactUri', 'trainingCostUsd', 'datasetSnapshotDigest'] },
+  });
+  const invocation = services.get_compute_invocation = {
+    ontology: 'MondayV2', id: request.invocationId, invocationId: request.invocationId, status: 'pending',
+    functionName: null, modelArtifactDigest: null, modelBindingId: null, externalJobId: null,
+    endpointId: registered.id, endpointRid: registered.rid, endpointConfigDigest: registered.configDigest,
+    inputDigest: digest(request.input), idempotencyKey: policy.idempotencyKey,
+  };
+  const bin = join(directory, 'bin');
+  await mkdir(bin);
+  await symlink(execFileSync('python3', ['-c', 'import sys;print(sys.executable)'], { encoding: 'utf8' }).trim(),
+    join(bin, 'python3'));
+  await writeFile(join(bin, 'colab'), offlineCli, { mode: 0o700 });
+  const callbacks = [];
+  async function start({ lost = false, missing = false } = {}) {
+    const writer = { async service(name, data) {
+      assert.equal(name, 'complete_compute_invocation');
+      callbacks.push(completeComputeInvocationSchema.parse(data));
+      if (!missing) Object.assign(invocation, data, { completedAt: new Date().toISOString(),
+        outputDigest: data.result ? digest(data.result) : null });
+      if (lost) throw new Error('Response lost');
+      return data;
+    } };
+    const ready = Promise.withResolvers();
+    const previous = process.env.PATH;
+    process.env.PATH = bin;
+    const running = serve(client, directory, 0, token, ({ port }, stop) => ready.resolve({ port, stop }), writer);
+    const { port, stop } = await Promise.race([ready.promise, running]).finally(() => { process.env.PATH = previous; });
+    t.after(async () => { stop(); await running.catch(() => {}); });
+    async function post(changes = {}) {
+      const response = await fetch('http://127.0.0.1:' + port + '/compute', {
+        method: 'POST', headers, body: JSON.stringify({ ...request, ...changes }), signal: AbortSignal.timeout(20000),
+      });
+      if (response.status === 202) {
+        const ack = await response.json();
+        assert.deepEqual(ack, { status: 'queued', jobId: 'monday:' + request.invocationId });
+        Object.assign(invocation, { status: ack.status, externalJobId: ack.jobId });
+      }
+      return response.status;
+    }
+    return { running, post, stop };
+  }
+  return { ...attempt, client, objects, services, endpoint: registered, invocation, callbacks, start };
+}
+
+test('managed async train and inner development complete the same native invocation after the queue acknowledgement', async t => {
+  let model;
+  for (const development of [false, true]) {
+    const fixture = await asyncFixture(t, model);
+    const { directory, request, callbacks, invocation, policy, objects, client, services } = fixture;
+    const { running, post } = await fixture.start({ lost: !development });
+    assert.equal(await post({ executionMode: 'sync' }), 400);
+    invocation.functionName = 'bound';
+    assert.equal(await post(), 400);
+    invocation.functionName = null;
+    await assert.rejects(access(join(directory, 'claim')), { code: 'ENOENT' });
+    assert.equal(await post(), 202);
+    await running;
+    assert.equal(callbacks.length, 1);
+    assert.equal(callbacks[0].invocationId, request.invocationId);
+    assert.equal(callbacks[0].status, 'succeeded');
+    const { result } = callbacks[0];
+    const staged = JSON.parse(await readFile(join(directory, 'colab', 'session.json')));
+    assert.equal(staged.session, objects.ComputeLease.externalLeaseId);
+    assert.equal(staged.invocationId, request.invocationId);
+    if (development) {
+      assert.equal(result.metrics.meanNetBps, 6);
+      assert.equal(result.modelArtifactDigest, sha(model));
+    } else {
+      model = await readFile(join(directory, result.artifactDigest));
+      assert.equal(sha(model), result.artifactDigest);
+      const artifactId = randomUUID();
+      services.get_training_run = { ontology: 'MondayV2', id: request.input.trainingRunId, status: 'succeeded',
+        invocationId: request.invocationId, datasetSnapshotDigest: policy.snapshotDigest, modelName: 'ridge',
+        targetVersion: 'v1', computeEndpointName: policy.endpointName, hyperparameters: request.input.hyperparameters };
+      services.get_model_artifact = { ontology: 'MondayV2', id: artifactId, modelName: 'ridge', modelVersion: 'v1',
+        trainingRunId: request.input.trainingRunId, artifactUri: result.artifactUri, artifactDigest: result.artifactDigest };
+      objects.ComputeLease.state = 'Released';
+      assert.equal((await readback(client, directory, artifactId)).invocationId, request.invocationId);
+      invocation.externalJobId = 'another-job';
+      await assert.rejects(readback(client, directory, artifactId), /callback job/);
+    }
+  }
+});
+
+test('async cannot dispatch through an unapproved backend, stale worker, wrong role or verification probe', async t => {
+  const { client, directory, token, policy, objects, endpoint } = await asyncFixture(t);
+  await assert.rejects(serve(client, directory, 0, token, () => {}), /callback writer/);
+  for (const patch of [{ gpu: 'A100' }, { backend: 'local' }, { timeoutSeconds: 0 }, { transportDigest: sha('other') },
+    { input: { ...policy.input, workerMode: 'verification' } }]) {
+    await assert.rejects(checkRegistry(client, { ...policy, ...patch }));
+  }
+  for (const [field, value] of [['externalId', 'unleased-session'], ['verifiedSource', 'other'],
+    ['operationId', 'ReleaseCompute'], ['payloadDigest', sha('unbound')]]) {
+    const previous = objects.ExecutionReceipt[field];
+    objects.ExecutionReceipt[field] = value;
+    await assert.rejects(checkRegistry(client, policy), /allocation receipt/);
+    objects.ExecutionReceipt[field] = previous;
+  }
+  objects.ComputeLease.poolRef = 'other:T4';
+  await assert.rejects(checkRegistry(client, policy), /pool/);
+  objects.ComputeLease.poolRef = policy.poolRef;
+  endpoint.inputSchema.required.push('holdoutSplitName');
+  await assert.rejects(checkRegistry(client, policy), /endpoint mismatch/);
+  await assert.rejects(access(join(directory, 'claim')), { code: 'ENOENT' });
+});
+
+test('unconfirmed callback is never accepted, and a replay cannot execute twice', async t => {
+  const fixture = await asyncFixture(t);
+  const { running, post } = await fixture.start({ missing: true });
+  assert.equal(await post(), 202);
+  await assert.rejects(running, /Unconfirmed compute callback/);
+  Object.assign(fixture.invocation, { status: 'pending', externalJobId: null });
+  const retry = await fixture.start();
+  assert.equal(await retry.post(), 409);
+  assert.equal(fixture.callbacks.length, 1);
+});
+
+test('revocation after queue leads to a failed callback and no provider dispatch', async t => {
+  const fixture = await asyncFixture(t);
+  const query = fixture.client.query;
+  fixture.client.query = async args => {
+    if (fixture.invocation.status === 'queued') fixture.objects.ComputeLease.state = 'Released';
+    return query(args);
+  };
+  const { running, post } = await fixture.start();
+  assert.equal(await post(), 202);
+  await assert.rejects(running, /attempt failed/);
+  assert.equal(fixture.callbacks[0].status, 'failed');
+  await assert.rejects(access(join(fixture.directory, 'colab')), { code: 'ENOENT' });
+  await assert.rejects(access(join(fixture.directory, 'receipt.json')), { code: 'ENOENT' });
+});
+
+test('stop during final queued read blocks a successful native callback', async t => {
+  const fixture = await asyncFixture(t);
+  const { running, post, stop } = await fixture.start();
+  const service = fixture.client.service;
+  let queuedReads = 0;
+  fixture.client.service = async (name, args) => {
+    const value = await service(name, args);
+    if (name === 'get_compute_invocation' && value.status === 'queued' && ++queuedReads === 2) stop();
+    return value;
+  };
+  assert.equal(await post(), 202);
+  await assert.rejects(running, /attempt failed/);
+  assert.equal(fixture.callbacks.length, 1);
+  assert.equal(fixture.callbacks[0].status, 'failed');
+  assert.equal(fixture.callbacks[0].result, undefined);
+  await access(join(fixture.directory, 'colab', 'session.json'));
 });

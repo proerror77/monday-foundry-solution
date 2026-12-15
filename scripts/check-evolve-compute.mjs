@@ -58,7 +58,7 @@ export async function inspectCompute({ readAgents, foundry, teamId, serverId, ta
     else if (ids.has(id)) issues.push(role + '_shared_endpoint');
     else {
       ids.add(id);
-      const issue = endpointIssue(endpoint);
+      const issue = endpointIssue(endpoint, role);
       if (issue) issues.push(role + '_' + issue);
     }
   }

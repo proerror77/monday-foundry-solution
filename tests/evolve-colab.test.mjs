@@ -1,0 +1,181 @@
+import { execFileSync } from 'node:child_process';
+import test from 'node:test';
+
+const setup = String.raw`
+import hashlib, json, os, runpy, subprocess, tempfile, time, zipfile
+from pathlib import Path
+from unittest.mock import patch
+transport = runpy.run_path('research-pipeline/evolve_colab.py')
+run, sha = transport['run_colab'], transport['sha']
+endpoint = Path('research-pipeline/evolve_endpoint.py')
+temp = tempfile.TemporaryDirectory()
+base = Path(temp.name)
+os.environ['MONDAY_ENDPOINT_TOKEN'] = 'private-token'
+calls = []
+session = 'rsi-pipe-Allocated123'
+fail, corrupt, gpu = None, None, 'Tesla T4'
+def fake_cli(command, **options):
+    assert command[:3] == ['colab', '--auth=adc', '--config']
+    assert command[5] == '-s' and command[6] == session
+    assert options['env'] == dict(HOME=os.environ['HOME'], PATH=os.environ['PATH'])
+    assert 0 < options['timeout'] <= 240
+    assert Path(command[3]).name == 'colab.json'
+    state = Path(command[3]).parent / 'colab'
+    info = json.loads((state/'session.json').read_bytes())
+    assert command[6] == info['session']
+    op = command[4]
+    calls.append(op)
+    assert op in ('upload', 'exec', 'download')
+    remote = state / 'sandbox'
+    prefix = 'monday-' + info['inputDigest']
+    if fail == op:
+        raise subprocess.TimeoutExpired(op, 1)
+    if op == 'upload':
+        assert command[8] == '/content/' + prefix + '.zip'
+        remote.mkdir()
+        archive = remote/(prefix+'.zip')
+        raw = Path(command[7]).read_bytes()
+        archive.write_bytes(raw)
+        assert sha(raw) == info['inputDigest']
+        with zipfile.ZipFile(archive) as z:
+            assert set(z.namelist()) <= {'evolve_endpoint.py','view.json','policy.json','model.json'}
+            assert z.read('evolve_endpoint.py') == endpoint.read_bytes()
+            assert z.read('view.json') == (state.parent/'view.json').read_bytes()
+            job = json.loads(z.read('policy.json'))
+            assert job['invocationId'] == info['invocationId']
+            assert 'private-token' not in str(job)
+            assert 'artifactPrefix' not in job or job['artifactPrefix'] == 'model:'
+            assert ('model.json' in z.namelist()) == (job['op'] != 'train')
+        if corrupt == 'upload':
+            archive.write_bytes(b'wrong')
+    elif op == 'exec':
+        import contextlib, io
+        code = options['input'].decode().replace('/content/', str(remote) + '/')
+        assert 'private-token' not in code
+        text = io.StringIO()
+        with patch.object(subprocess,'check_output',return_value=gpu), contextlib.redirect_stdout(text):
+            exec(code, {})
+        return subprocess.CompletedProcess(command, 0, text.getvalue().encode())
+    elif op == 'download':
+        assert command[7] == '/content/' + prefix + '.json'
+        src = (remote/(prefix+'.json')).read_bytes()
+        Path(command[8]).write_bytes(b'{}' if corrupt == 'download' else src)
+    return subprocess.CompletedProcess(command, 0)
+
+def attempt(name, model=None):
+    d = base/name
+    d.mkdir()
+    (d/'colab.json').write_text('private-token')
+    train = model is None
+    split = 'train' if train else 'inner_development'
+    t = 0 if train else 1000
+    view = dict(feature='f', split=split, rows=[
+        dict(signal=v,forwardBps=12*v,availableMs=t+i*10,decisionMs=t+i*10,realizedMs=t+i*10+1)
+        for i,v in enumerate([-1,0,1])])
+    raw = json.dumps(view).encode()
+    (d/'view.json').write_bytes(raw)
+    p = dict(executionMode='async_callback', backend='colab', gpu='T4', poolRef='colab:test:T4',
+        transportDigest=sha(Path('research-pipeline/evolve_colab.py').read_bytes()),
+        workerDigest=sha(endpoint.read_bytes()), timeoutSeconds=180, expiresAt=time.time()+200,
+        feature='f', startMs=t, endMs=t+500, sealedFromMs=2000, snapshotDigest=sha(raw), costUsd=0,
+        op='train' if train else 'evaluate_holdout', artifactPrefix='file:///local/private-token', roundTripBps=3)
+    p['input'] = dict(op=p['op'], trainingRunId='run1')
+    if train:
+        p['input'].update(trainingSplitName='train',hyperparameters={'alpha':1},datasetSnapshotDigest=sha(raw))
+    else:
+        (d/'model.json').write_bytes(model)
+        p['modelDigest'] = sha(model)
+        p['input'].update(holdoutSplitName=split,modelArtifactDigest=sha(model),minSamples=3,holdoutSnapshotDigest=sha(raw))
+    return d,p
+
+def invoke(d,p):
+    with patch.object(subprocess,'run',side_effect=fake_cli):
+        return run(d,p,'invocation-'+d.name,session)
+def refused(d,p):
+    try:
+        invoke(d,p)
+    except (ValueError,FileExistsError,subprocess.TimeoutExpired):
+        return
+    raise AssertionError('expected rejection')
+`;
+
+function scenario(body) {
+  execFileSync('python3', ['-I', '-B', '-c', setup + body], { stdio: 'pipe' });
+}
+
+test('Colab runs the pinned worker with only the allowed view and optional frozen model', () => {
+  scenario(`
+d,p = attempt('training')
+result,model = invoke(d,p)
+assert result['artifactDigest'] == sha(model) and result['metrics']['sampleCount'] == 3
+assert result['artifactUri'] == p['artifactPrefix']+'/'+sha(model)
+assert not (d/'colab/stopped').exists()
+assert (d/'colab.json').read_text() == 'private-token'
+refused(d,p)
+assert calls == ['upload','exec','download']
+d,p = attempt('development',model)
+evaluation,no_model = invoke(d,p)
+assert no_model is None and evaluation['metrics']['meanNetBps'] == 6 and evaluation['sampleCount']==3
+assert calls == ['upload','exec','download'] * 2
+`);
+});
+
+test('Colab refuses wrong code, snapshot, resources and split before upload', () => {
+  scenario(`
+for k,v in [('workerDigest','other'),('transportDigest','other'),('snapshotDigest','other'),
+            ('gpu','A100'),('poolRef','other'),('backend','other'),('executionMode','sync'),
+            ('expiresAt',time.time()+60),('timeoutSeconds',3601),('sealedFromMs',100)]:
+    d,p = attempt(k)
+    p[k] = v
+    refused(d,p)
+d,p = attempt('sealed')
+p['input']['trainingSplitName']='sealed_holdout'
+refused(d,p)
+assert not calls
+`);
+});
+
+test('Colab needs a verified session name and the allocator configuration', () => {
+  scenario(`
+for i,session in enumerate(['', None, '--gpu', 'bad/name', 'bad name', 'a'*129]):
+    refused(*attempt('bad'+str(i)))
+session = 'valid'
+d,p = attempt('config')
+(d/'colab.json').unlink()
+refused(d,p)
+(d/'colab.json').symlink_to(d/'view.json')
+refused(d,p)
+assert not calls
+`);
+});
+
+test('Changed transfers and unexpected runtime fail without releasing the owned lease', () => {
+  scenario(`
+for corrupt in ['upload','download']:
+    calls.clear()
+    d,p = attempt(corrupt)
+    refused(d,p)
+    assert calls[-1] == ('exec' if corrupt == 'upload' else 'download')
+    assert not (d/'colab/stopped').exists()
+corrupt = None
+gpu = 'Other'
+refused(*attempt('device'))
+assert calls[-1] == 'exec'
+`);
+});
+
+test('Ambiguous Colab responses retain the allocated session and cannot repeat dispatch', () => {
+  scenario(`
+for fail in ['upload','exec','download']:
+    calls.clear()
+    d,p = attempt(fail)
+    refused(d,p)
+    assert calls[-1] == fail
+    receipt = (d/'colab/session.json').read_bytes()
+    assert json.loads(receipt)['session'] == session
+    assert not (d/'colab/stopped').exists()
+    refused(d,p)
+    assert (d/'colab/session.json').read_bytes() == receipt
+    assert calls.count('upload') == 1 and calls.count(fail) == 1
+`);
+});

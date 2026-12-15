@@ -203,3 +203,29 @@ test('historical proof binds a prior training attempt to this study, worker, dat
   registry.get_training_run.invocationId = null;
   await assert.rejects(inspectCompute(input), /Training provenance mismatch/);
 });
+
+test('an async endpoint must declare its exact role and never supplies training proof by itself', async () => {
+  const { input, endpoints } = inventory();
+  const [training, evaluation] = endpoints;
+  Object.assign(training, {
+    executionMode: 'async_callback', kind: 'gpu_compute',
+    inputSchema: { type: 'object', required:
+      ['op', 'evolveJobId', 'trainingRunId', 'datasetSnapshotDigest', 'trainingSplitName', 'hyperparameters'] },
+    outputSchema: { type: 'object', required: ['artifactDigest', 'artifactUri', 'trainingCostUsd', 'datasetSnapshotDigest'] },
+  });
+  Object.assign(evaluation, {
+    executionMode: 'async_callback', kind: 'gpu_compute',
+    inputSchema: { type: 'object', required:
+      ['op', 'evolveJobId', 'modelArtifactDigest', 'holdoutSnapshotDigest', 'holdoutSplitName', 'minSamples'] },
+    outputSchema: { type: 'object', required:
+      ['modelArtifactDigest', 'holdoutSnapshotDigest', 'sampleCount', 'metrics', 'evalCostUsd'] },
+  });
+  const report = await inspectCompute(input);
+  assert.deepEqual(report.issues, []);
+  assert.equal(report.trainingEvidence, 'not_checked');
+  training.outputSchema.additionalProperties = false;
+  assert.deepEqual((await inspectCompute(input)).issues, ['training_incompatible_adapter']);
+  delete training.outputSchema.additionalProperties;
+  [input.targets.training, input.targets.evaluation] = [input.targets.evaluation, input.targets.training];
+  assert.deepEqual((await inspectCompute(input)).issues, ['training_incompatible_adapter', 'evaluation_incompatible_adapter']);
+});
