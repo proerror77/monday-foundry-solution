@@ -96,3 +96,24 @@ Check reported omissions before using a field. Rerun the source pipelines after 
 Version 2.0 omits productKind. Version 2.1 has a restricted productKind that excludes event_contract.
 If inventory contains event contracts, keep those pipelines off 2.1 and validate the direct upgrade to 2.2.
 Gamma endDate does not establish a trading cutoff. Kalshi reports close_time separately.
+
+## Continuous observations and pool comparisons
+
+Use Node 22.13 or later. Assign a dedicated directory to one receiver.
+
+```sh
+node scripts/stream-market.mjs --out "$stream" --interval-ms 15000
+node scripts/observe-opportunities.mjs --once
+```
+
+Each public source polls independently. The interval starts after a request finishes.
+Check status.json for the heartbeat, gaps and each market's last success.
+A quiet window carries no trade. On source errors, the last capture remains available and may be stale.
+Use receive-market.mjs --verify on the latest capture directory before ingestion.
+The receiver stops at its storage limit. Archive the captures and start a fresh directory before that limit.
+Polling cannot certify complete order flow. These captures grant no research admission.
+
+The comparison reads two Uniswap V3 pools at one canonical block per network.
+Each route starts and ends in WETH. Keep amounts in token units and deduct pool fees only once.
+The result includes an estimated gas charge. Additional data fees, competition and inclusion remain uncertain.
+An unknown result does not establish absence of an opportunity. A candidate requires independent cost and execution checks.

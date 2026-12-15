@@ -70,6 +70,13 @@ const deployments = {
   }),
 };
 
+export function uniswapMarket(market) {
+  const d = deployments[market];
+  if (d?.protocol !== 'uniswap-v3') throw new Error('Unknown Uniswap market');
+  const { chain, rpcUrl, factory, pool, base, quote } = d;
+  return { chain, rpcUrl, factory, pool, base, quote };
+}
+
 function evmIdentity({ chain, protocol, factory, pool, base, quote }) {
   const chainId = 'eip155:' + chain;
   return {
