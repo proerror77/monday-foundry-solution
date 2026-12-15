@@ -240,7 +240,11 @@ test('controller checks the exact grant and reads back the same invocation throu
   delete services.get_compute_invocation.invocationId;
   const proof = await readback(client, trainer.directory, artifactId);
   assert.equal(proof.invocationId, request.invocationId);
+  objects.ResearchPlanVersion.codeDigest = sha('prior approved worker');
   const unified = await nativeProof(client, trainer.directory, artifactId);
+  assert.equal(unified.codeDigest, sha('prior approved worker'));
+  assert.equal(unified.inputDigest, services.get_compute_invocation.inputDigest);
+  await assert.rejects(checkRegistry(client, policy), /worker identity/);
   assert.equal(unified.schema, 'monday.research.readback.v1');
   assert.equal(unified.invocationId, proof.invocationId);
   assert.equal(unified.models[0].artifactDigest, proof.artifactDigest);

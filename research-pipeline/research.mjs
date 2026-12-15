@@ -18,11 +18,8 @@ const here = fileURLToPath(new URL('.', import.meta.url));
 
 export async function nativeProof(reader, directory, artifactId) {
   const { studyId, planVersionId, leaseId, attemptId, invocationId, outputDigest, operation,
-    datasetSnapshotDigest, ...model } = await readback(reader, directory, artifactId);
-  const plan = await lookup(reader, 'ResearchPlanVersion', 'planVersionId', planVersionId);
-  check(plan.studyRef === studyId && plan.approvalState === 'approved' && plan.approvedBy && plan.proposedBy &&
-    plan.approvedBy !== plan.proposedBy && /^[a-f0-9]{64}$/.test(plan.codeDigest), 'Invalid native research plan');
-  return { schema, provider: 'foundry', operation, studyId, planVersionId, leaseId, codeDigest: plan.codeDigest,
+    codeDigest, inputDigest, datasetSnapshotDigest, ...model } = await readback(reader, directory, artifactId);
+  return { schema, provider: 'foundry', operation, studyId, planVersionId, leaseId, codeDigest, inputDigest,
     attemptId, invocationId, datasetSnapshotDigest, outputDigest, models: [model] };
 }
 
@@ -105,7 +102,7 @@ export async function colabProof(reader, dir, writer) {
     models.push({ modelName, modelVersion, family, trainingRunId: training.id, artifactId: model.id, artifactDigest });
   }
   return { schema, provider: 'colab', operation: models.length ? 'train' : 'diagnostic', studyId, planVersionId,
-    leaseId, attemptId: leaseId, invocationId: null, datasetSnapshotDigest, outputDigest: hash(outputs), report: outputs.report, reportDigest, manifestDigest: outputs.manifestDigest, models };
+    leaseId, attemptId: leaseId, invocationId: null, datasetSnapshotDigest, outputDigest: hash(outputs), report: outputs.report, reportDigest, manifestDigest: outputs.manifestDigest, sourceFiles: outputs.sourceFiles, models };
 }
 
 function client(publish = false) {

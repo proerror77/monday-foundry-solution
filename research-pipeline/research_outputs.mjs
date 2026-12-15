@@ -22,6 +22,8 @@ export function outputPlan(cfg) {
     path.split('/').every(part => /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(part));
   check(pathOK(plan?.report) && plan.report.endsWith('.json') && Array.isArray(plan.models),
     'Declare a JSON report and model list for the approved output plan');
+  const reportRef = 'local:rsi-pipeline/runs/' + cfg.study_id + '/admission.XXXXXXXX/extracted/out/' + plan.report;
+  check(reportRef.length <= 200, 'Research report storage reference exceeds 200 characters');
   if (worker in reports) {
     check(plan.report === reports[worker] && !plan.models.length, 'Unexpected outputs for diagnostic worker');
   }
@@ -98,11 +100,21 @@ export async function colabOutputs(attempt) {
     models.push({ modelName, modelVersion, family, path, artifactDigest });
   }
   const manifest = await readFile(join(root, 'seam-manifest/research.json'));
-  const domain = JSON.parse(await readFile(join(root, 'seam-manifest/manifest-index.json'))).domains.Research;
+  const domains = JSON.parse(await readFile(join(root, 'seam-manifest/manifest-index.json'))).domains;
+  const domain = domains.Research;
+  const sourceFiles = {};
+  const files = await readdir(join(root, 'seam-manifest'));
+  for (const path of ['data.json', 'learning_directive.json']) {
+    if (files.includes(path)) sourceFiles[path] = sha(await readFile(join(root, 'seam-manifest', path)));
+  }
+  if (domains.Data || sourceFiles['data.json']) {
+    check(domains.Data?.file === 'data.json' && domains.Data.sha256 === sourceFiles['data.json'],
+      'Data source digest mismatch');
+  }
   check(domain.complete === true && domain.file === 'research.json' && sha(manifest) === domain.sha256 &&
     JSON.parse(manifest).complete === true, 'Missing or inconsistent Research manifest');
   const datasetSnapshotDigest = cfg.dataset.sha256;
   const datasetVersionId = cfg.governance.dataset_version_id;
   return { studyId, planVersionId, leaseId, codeDigest, datasetVersionId, datasetSnapshotDigest,
-    report: plan.report, reportDigest: sha(bytes), manifestDigest: domain.sha256, auxiliary, models };
+    report: plan.report, reportDigest: sha(bytes), manifestDigest: domain.sha256, sourceFiles, auxiliary, models };
 }

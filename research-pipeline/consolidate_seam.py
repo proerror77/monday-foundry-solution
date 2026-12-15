@@ -202,7 +202,7 @@ def registered_records(attempt: Path, proof: dict) -> dict:
     plan_id = proof["planVersionId"]
     experiment_id = "src:exp-" + key
     run = {"runId": run_id, "title": title, "experimentRef": experiment_id,
-           "externalRunId": proof["invocationId"] or proof["leaseId"], "inputDigest": code_digest, "status": "succeeded"}
+           "externalRunId": proof["invocationId"] or proof["leaseId"], "inputDigest": proof["inputDigest"] if native else code_digest, "status": "succeeded"}
     artifacts = []
 
     def append(path, kind, digest, ref):
@@ -237,7 +237,7 @@ def registered_records(attempt: Path, proof: dict) -> dict:
             "ExperimentRun": [run], "ResearchArtifact": artifacts}
 
 
-def append_admitted_research(base_dir: Path, stores: dict, included: list) -> None:
+def append_admitted_research(base_dir: Path, stores: dict, data: dict, directives: list, included: list) -> None:
     for attempt in sorted(base_dir.glob("runs/*/admission.*")):
         index_path = attempt / "seam-manifest/manifest-index.json"
         proof_path = attempt / "registry-readback.json"
@@ -273,6 +273,18 @@ def append_admitted_research(base_dir: Path, stores: dict, included: list) -> No
             raise ValueError(f"Research manifest record count mismatch at {research_path}")
 
         if proof:
+            for name, digest in proof["sourceFiles"].items():
+                content = index_path.with_name(name).read_bytes()
+                if sha256_bytes(content) != digest:
+                    raise ValueError("Admitted source changed after readback")
+                doc = json.loads(content)
+                if name == "learning_directive.json":
+                    directives.append(doc)
+                elif name == "data.json":
+                    for kind, rows in doc["records"].items():
+                        for row in rows:
+                            normalized = normalize_data_record(kind, row)
+                            data.setdefault(kind, {}).setdefault(normalized[PK_MAP[kind]], normalized)
             if proof["manifestDigest"] != domain["sha256"]:
                 raise ValueError("Research source changed after registry readback")
             if proof["report"] != "rsi_r10_results.json" or proof["models"]:
@@ -377,12 +389,13 @@ def main():
         if ld_fp.exists():
             directives.append(json.loads(ld_fp.read_text()))
 
-    append_admitted_research(base_dir, res_by_type, included)
+    append_admitted_research(base_dir, res_by_type, data_by_type, directives, included)
 
     data_records = {k: list(v.values()) for k, v in sorted(data_by_type.items())}
     res_records = {k: list(v.values()) for k, v in sorted(res_by_type.items())}
 
-    data_doc = {"scope": "q1:rsi-consolidated:r1-r6", "complete": True, "records": data_records}
+    # An attempt contributes a slice. It cannot attest a complete inventory of standing Data objects.
+    data_doc = {"scope": "q1:rsi-consolidated:r1-r6", "complete": False, "records": data_records}
     res_doc = {"scope": "q1:rsi-consolidated:r1-r6", "complete": True, "records": res_records}
 
     data_bytes = (json.dumps(data_doc, indent=2, sort_keys=True) + "\n").encode()
@@ -399,7 +412,7 @@ def main():
                 "file": "data.json",
                 "sha256": sha256_bytes(data_bytes),
                 "recordCount": sum(len(v) for v in data_records.values()),
-                "complete": True,
+                "complete": data_doc["complete"],
             },
             "Research": {
                 "file": "research.json",

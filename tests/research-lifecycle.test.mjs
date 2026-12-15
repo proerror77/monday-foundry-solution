@@ -49,9 +49,12 @@ async function prepare(t, models = spec) {
   } };
   await mkdir(join(dir, 'seam-manifest'));
   await writeFile(join(dir, 'seam-manifest/research.json'), JSON.stringify(manifest));
+  const data = { complete: true, records: { Dataset: [{ datasetId: 'src:sample-data', title: 'Sample dataset' }] } };
+  await writeFile(join(dir, 'seam-manifest/data.json'), JSON.stringify(data));
+  await writeFile(join(dir, 'seam-manifest/learning_directive.json'), JSON.stringify({ directiveId: 'test-directive' }));
   await writeFile(join(dir, 'seam-manifest/manifest-index.json'), JSON.stringify({
     schemaVersion: 'monday-foundry-seam/v1',
-    domains: { Research: { file: 'research.json', sha256: hash(manifest), complete: true, recordCount: 3 } },
+    domains: { Data: { file: 'data.json', sha256: hash(data) }, Research: { file: 'research.json', sha256: hash(manifest), complete: true, recordCount: 3 } },
   }));
   const outputs = await colabOutputs(dir);
   const start = '2026-02-01T01:00:00.000Z', end = '2026-02-01T01:10:00.000Z';
@@ -130,6 +133,10 @@ test('approved multi-model Colab publication resumes, reads native identities ba
   const sync = () => promisify(execFile)('python3', ['research-pipeline/consolidate_seam.py', '--base-dir', base], { env });
   await sync();
   const bundle = join(base, 'consolidated-seam');
+  const resultData = JSON.parse(await readFile(join(bundle, 'data.json')));
+  assert.equal(resultData.complete, false);
+  assert.equal(resultData.records.Dataset[0].datasetId, 'src:sample-data');
+  assert.equal(JSON.parse(await readFile(join(bundle, 'learning_directives.json')))[0].directiveId, 'test-directive');
   const index = verifyManifestIndex(bundle, { domains: ['Research'], requireIndex: true });
   const result = collectResearchDomain(loadDomainManifestFromDir(bundle, 'Research', { index }));
   validateDomainRows(result.rows, 'Research');
@@ -181,6 +188,12 @@ test('CLI validates output paths and unique model versions before compute', asyn
   const reject = models => assert.throws(() => outputPlan({
     worker: 'pipeline_worker_custom.py', governance: { outputs: { report: 'output.json', models } },
   }));
+  const study_id = 's'.repeat(100);
+  const prefix = 'local:rsi-pipeline/runs/' + study_id + '/admission.XXXXXXXX/extracted/out/';
+  const longReport = n => outputPlan({ study_id, worker: 'pipeline_worker_custom.py',
+    governance: { outputs: { report: 'x'.repeat(n - prefix.length - 5) + '.json', models: spec } } });
+  assert.doesNotThrow(() => longReport(200));
+  assert.throws(() => longReport(201), /storage reference/);
   reject([{ ...spec[0], path: '../weights' }]);
   reject([spec[0], { ...spec[0], path: 'other' }]);
 });
