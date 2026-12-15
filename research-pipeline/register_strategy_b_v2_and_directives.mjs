@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 // Idempotent registration of LD-RSI-R7-01, LD-RSI-R8-01, and Strategy B v2
-// (Strategy -> StrategyProposal -> StrategyVersion -> ValidationProtocol -> StrategyValidation [PaperRunning])
+// (Strategy -> StrategyProposal -> StrategyVersion -> ValidationProtocol -> StrategyValidation [Submitted])
 // on unified MDN Foundry (http://127.0.0.1:4780, --org monday --ontology MondayV2).
 import { readFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { codeDigest, frozenRunner, modelDigest, parameterDigest, protocol, protocolId, validationId,
+  versionId, windowFrom, windowTo } from './paper_engine/strategy_b_v2.mjs';
+
+frozenRunner(); // Verify the registered source before any write.
 import { unifiedClient } from '../solution-v2/integrations/foundry-target.mjs';
 
 const cfg = `${process.env.HOME}/.config/monday`;
@@ -63,24 +66,6 @@ await ensure(ev, 'LearningDirective', { directiveId: 'LD-RSI-R8-01' }, 'RecordLe
   markings: ['FOLD_VALIDATION'],
 });
 
-const runnerBytes = readFileSync(new URL('./paper_engine/strategy_b_paper_runner.py', import.meta.url));
-const codeDigest = createHash('sha256').update(runnerBytes).digest('hex');
-const modelDigest = '409dbab56900f6d5d5ff0d982baedb0107f7ce83a64da2bc2a9b85aa91cd01da';
-const paramSpec = JSON.stringify({
-  universe: 'Established_All_36',
-  sleeve: 'bps_200__long_only',
-  depths_bps: [200.0],
-  circuit_breaker: 'cb_moderate_60m',
-  catastrophic_sl_bps: 800.0,
-  threshold_mode: 'rolling_q50_200',
-  max_concurrent: 4,
-  leverage: 1.0,
-  daily_kill_switch_pct: -5.0,
-  max_dd_halt_pct: -15.0,
-  timeout_min: 60,
-});
-const parameterDigest = createHash('sha256').update(paramSpec).digest('hex');
-
 await ensure(op, 'Strategy', { strategyId: 'strat:bybit-deep-wick-long-only' }, 'RegisterStrategy', {
   strategyId: 'strat:bybit-deep-wick-long-only',
   title: 'Bybit VIP0 Deep-Wick Long-Only Mean Reversion (Strategy B)',
@@ -100,8 +85,8 @@ await ensure(op, 'StrategyProposal', { proposalId: 'prop:strategy-b-gbdt-v2' }, 
   status: 'accepted',
 });
 
-await ensure(op, 'StrategyVersion', { versionId: 'sv:strategy-b-gbdt-v2' }, 'RegisterStrategyVersion', {
-  versionId: 'sv:strategy-b-gbdt-v2',
+await ensure(op, 'StrategyVersion', { versionId }, 'RegisterStrategyVersion', {
+  versionId,
   title: 'strategy_b_gbdt_v2 (bps_200__long_only + cb_moderate + -8% SL + rolling_q50)',
   strategy: { type: 'Strategy', id: 'strat:bybit-deep-wick-long-only' },
   proposalRef: 'prop:strategy-b-gbdt-v2',
@@ -112,42 +97,20 @@ await ensure(op, 'StrategyVersion', { versionId: 'sv:strategy-b-gbdt-v2' }, 'Reg
   evidenceRefs: ['src:ev-rsi-r8-hardened-wick-20261208', 'src:ev-rsi-r6-l2-execution-audit-20261207'],
 });
 
-await ensure(ev, 'ValidationProtocol', { protocolId: 'proto:bybit-vip0-paper-7d-v2' }, 'RegisterValidationProtocol', {
-  protocolId: 'proto:bybit-vip0-paper-7d-v2',
-  title: 'Bybit VIP0 7-Day Forward Paper Soak Protocol (v2)',
-  version: '2.0.0',
-  outOfSample: 'Strict live forward window >= 2026-12-08T00:00:00Z to 2026-12-15T00:00:00Z (0 overlap with burned Dec 1-7).',
-  costs: 'VIP0 maker 2.0 bps/side (4.0 bps RT passive TP), taker 5.5 bps + live L2 half-spread on 60m timeout / -800 bps SL, 250ms order/cancel race delay.',
-  robustness: 'Check cross-symbol concentration (no single coin >70% of PnL without review), cb_moderate false/true trigger audit, rolling_q50 stability, zero unhandled WS disconnects.',
-  paperShadow: '7-day Paper soak on bybit-100usd-paper-tokyo (PAPER_ONLY_ZERO_REAL_MONEY) before Shadow/PromotionDecision review.',
-  thresholds: 'Net positive VIP0 return, Max DD <= 5.0%, realized L2 half-spread <= 2.5 bps, zero critical runtime errors.',
-  frozenAt: '2026-12-08T00:00:00.000Z',
-});
+await ensure(ev, 'ValidationProtocol', { protocolId }, 'RegisterValidationProtocol', protocol);
 
-await ensure(op, 'StrategyValidation', { validationId: 'val:strategy-b-gbdt-v2-paper-20261208' }, 'SubmitStrategyValidation', {
-  validationId: 'val:strategy-b-gbdt-v2-paper-20261208',
+await ensure(op, 'StrategyValidation', { validationId }, 'SubmitStrategyValidation', {
+  validationId,
   title: 'Strategy B v2 7-Day Live Forward Paper Validation (>=2026-12-08)',
-  version: { type: 'StrategyVersion', id: 'sv:strategy-b-gbdt-v2' },
-  protocol: { type: 'ValidationProtocol', id: 'proto:bybit-vip0-paper-7d-v2' },
+  version: { type: 'StrategyVersion', id: versionId },
+  protocol: { type: 'ValidationProtocol', id: protocolId },
   proposalRef: 'prop:strategy-b-gbdt-v2',
   environment: 'paper:bybit-100usd-paper-tokyo',
-  windowFrom: '2026-12-08T00:00:00.000Z',
-  windowTo: '2026-12-15T00:00:00.000Z',
+  windowFrom,
+  windowTo,
 });
 
-const svVal = (await ev.query({ type: 'StrategyValidation', where: { validationId: 'val:strategy-b-gbdt-v2-paper-20261208' } })).items[0];
+const svVal = (await ev.query({ type: 'StrategyValidation', where: { validationId } })).items[0];
 const cur = svVal?.properties?.state;
 console.log('StrategyValidation current state:', cur);
-const chain = ['ReviewingEvidence', 'Validating', 'PaperRequested', 'PaperRunning'];
-const idx = chain.indexOf(cur);
-for (const st of chain.slice(idx >= 0 ? idx + 1 : 0)) {
-  await ev.apply('AdvanceStrategyValidation', {
-    validation: { type: 'StrategyValidation', id: 'val:strategy-b-gbdt-v2-paper-20261208' },
-    targetState: st,
-    conclusion: st === 'PaperRunning'
-      ? 'Live Paper soak active on bybit-100usd-paper-tokyo since 2026-12-07T23:48Z (PAPER_ONLY_ZERO_REAL_MONEY).'
-      : `Advanced to ${st}`,
-  });
-  console.log('ADVANCED ->', st);
-}
 console.log('Registration complete.');
