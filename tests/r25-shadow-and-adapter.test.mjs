@@ -574,7 +574,7 @@ except ImportError:
 tree = ast.parse(src)
 ns = {'math': math, 'np': np}
 wanted_assigns = {'POST_FILL_CHECKPOINTS', 'POST_STATE_DIM', 'FEE_MAKER_RT_BPS', 'FEE_TAKER_RT_BPS', 'EARLY_CUT_EXTRA_SLIP_BPS', 'SL_EXTRA_SLIP_BPS', 'CATASTROPHIC_SL_BPS', 'TTL_BARS'}
-wanted_fns = {'adaptive_depth_bps_from_atr60', 'filter_admitted_with_sym_cooldown', 'numpy_cql_forward'}
+wanted_fns = {'adaptive_depth_bps_from_atr60', '_step_hold_segment', 'rollout_policy_on_events', 'filter_admitted_with_sym_cooldown', 'numpy_cql_forward'}
 for node in tree.body:
     if isinstance(node, ast.Assign):
         if any(isinstance(t, ast.Name) and t.id in wanted_assigns for t in node.targets):
@@ -588,14 +588,32 @@ assert ns['adaptive_depth_bps_from_atr60'](35.0) == 210.0
 assert ns['adaptive_depth_bps_from_atr60'](80.0) == 350.0
 assert ns['adaptive_depth_bps_from_atr60'](float('nan')) == 200.0
 
-# 2. Per-symbol post-exit cooldown blocks repeat fills on the same symbol within 60m while allowing other symbols
-t = np.array([100, 120, 125, 175], dtype=np.int32)
-ex = np.array([110, 130, 135, 185], dtype=np.int32)
-sym = np.array([0, 0, 1, 0], dtype=np.int16)
-sc = np.array([0.8, 0.9, 0.7, 0.85], dtype=np.float64)
+# 2. Per-symbol post-exit cooldown blocks repeat fills on the same symbol within 60m while settling exiting slots at exit_bar <= entry_bar
+t = np.array([100, 110, 120, 125, 175], dtype=np.int32)
+ex = np.array([110, 140, 130, 135, 185], dtype=np.int32)
+sym = np.array([0, 2, 0, 1, 0], dtype=np.int16)
+sc = np.array([0.8, 0.75, 0.9, 0.7, 0.85], dtype=np.float64)
+# With max_concurrent=1: sym 0 exits at bar 110 -> sym 2 entering at bar 110 MUST be admitted (exit_bar <= entry_bar)
+keep1 = ns['filter_admitted_with_sym_cooldown'](t[:2], ex[:2], sym[:2], sc[:2], max_concurrent=1, sym_cooldown_bars=60)
+assert keep1.tolist() == [True, True], f'expected exit_bar <= entry_bar settlement, got {keep1.tolist()}'
 keep = ns['filter_admitted_with_sym_cooldown'](t, ex, sym, sc, max_concurrent=4, sym_cooldown_bars=60)
-# idx 0 (sym 0, ex=110 -> unlock at 171) admitted; idx 1 (sym 0 @ 120 < 171) blocked; idx 2 (sym 1 @ 125) admitted; idx 3 (sym 0 @ 175 >= 171) admitted!
-assert keep.tolist() == [True, False, True, True], f'unexpected cooldown mask: {keep.tolist()}'
+# idx 0 (sym 0, ex=110 -> unlock at 171) admitted; idx 1 (sym 2 @ 110) admitted; idx 2 (sym 0 @ 120 < 171) blocked; idx 3 (sym 1 @ 125) admitted; idx 4 (sym 0 @ 175 >= 171) admitted!
+assert keep.tolist() == [True, True, False, True, True], f'unexpected cooldown mask: {keep.tolist()}'
+
+# 2b. Baseline rollout preserves exact TTL_60M_TAKER exit reason even when TTL loss exceeds -700bp (without hitting -800bp SL)
+nbar = 70
+O = np.full((1, nbar), 100.0, dtype=np.float32)
+H = np.full((1, nbar), 97.5, dtype=np.float32)
+L = np.full((1, nbar), 91.0, dtype=np.float32)  # fill_px=98.0, sl_px=90.16; low=91.0 stays strictly above sl_px
+C = np.full((1, nbar), 91.2, dtype=np.float32)  # TTL close at 91.2 -> ~-701.4bp without SL!
+H[0, 5] = 100.0; L[0, 5] = 97.0; C[0, 5] = 97.2
+ds_ttl = {'O': O, 'H': H, 'L': L, 'C': C}
+ed_ttl = {'t': np.array([5], np.int32), 'sym': np.array([0], np.int16), 'depth': np.array([200.0], np.float32), 'ex': np.array([65], np.int32), 'v': np.array([-701.4], np.float32)}
+v_out, ex_out, rsn_out = ns['rollout_policy_on_events'](ds_ttl, {}, ed_ttl, np.array([0.8]), None)
+assert rsn_out == ['TTL_60M_TAKER'] and v_out[0] < -700.0 and ex_out[0] == 65, f'unexpected baseline exit: {rsn_out} {v_out} {ex_out}'
+
+# 2c. CQL target network must stay in eval mode to disable dropout during Bellman target computation
+assert 'target.eval()' in src, 'CQL target network must call target.eval()'
 
 # 3. Pure-NumPy CQL forward runs cleanly and returns finite 3-action Q-values [HOLD, EARLY_CUT, TIGHTEN_TP]
 rng = np.random.default_rng(7)

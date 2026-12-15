@@ -406,6 +406,7 @@ def train_cql_exit_seed(
     net = PostFillCQLNet(POST_STATE_DIM, 64, 0.20).to(device)
     target = PostFillCQLNet(POST_STATE_DIM, 64, 0.20).to(device)
     target.load_state_dict(net.state_dict())
+    target.eval()
     opt = torch.optim.AdamW(net.parameters(), lr=1.5e-3, weight_decay=2e-2)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs)
 
@@ -541,13 +542,20 @@ def rollout_policy_on_events(
             out_ex[i] = t
             out_rsn.append("CATASTROPHIC_SL")
             continue
+        s_H, s_L, s_C = H[s], L[s], C[s]
         if policy_fn is None:
-            out_v[i] = float(ed["v"][i])
-            out_ex[i] = int(ed["ex"][i])
-            out_rsn.append("TP_PASSIVE" if out_v[i] > 0.0 and (out_ex[i] - t) < TTL_BARS else ("CATASTROPHIC_SL" if out_v[i] <= -700.0 else "TTL_60M_TAKER"))
+            done, term_r, ex_b, rsn = _step_hold_segment(s_H, s_L, s_C, fill_px, tp_px, sl_px, t + 1, t + TTL_BARS)
+            if done:
+                out_v[i] = float(term_r)
+                out_ex[i] = int(ex_b)
+                out_rsn.append(rsn)
+            else:
+                ex_px = float(s_C[t + TTL_BARS])
+                out_v[i] = float(1e4 * (ex_px - fill_px) / fill_px - FEE_TAKER_RT_BPS)
+                out_ex[i] = t + TTL_BARS
+                out_rsn.append("TTL_60M_TAKER")
             continue
 
-        s_H, s_L, s_C = H[s], L[s], C[s]
         prev_h = 0
         closed = False
         for h in POST_FILL_CHECKPOINTS:
@@ -610,7 +618,8 @@ def filter_admitted_with_sym_cooldown(
     for idx in order:
         ti = int(t[idx])
         si = int(sym[idx])
-        active = [(eb, es) for (eb, es) in active if eb >= ti]
+        # Match simulate_portfolio exit-bar semantics: settle positions with exit_bar <= entry_bar before admitting new trades
+        active = [(eb, es) for (eb, es) in active if eb > ti]
         if len(active) >= max_concurrent:
             continue
         if any(es == si for (_, es) in active):
