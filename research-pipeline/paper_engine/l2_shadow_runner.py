@@ -1,18 +1,22 @@
-"""Monday RSI-R25 Live L2 Orderbook Queue 5-Book Shadow Engine (SHADOW ONLY — ZERO REAL MONEY).
+"""Monday RSI-R25 Live L2 Orderbook.200 Queue & Taker Flow 5-Book Shadow Engine (SHADOW ONLY — ZERO REAL MONEY).
 
 Runs 5 independent shadow books side-by-side on the EXACT same live Bybit V5 Linear Public WebSocket stream
-(`orderbook.50` + `publicTrade` + `kline.1` across 36 Established_All symbols):
+(`orderbook.200` + `publicTrade` + `kline.1` + `tickers` across 36 Established_All symbols):
   1. `arm0_zerofit_200bp_cb`               — Unfiltered 200bp baseline + cb_moderate + -800bp SL
   2. `arm1_r25_gbdt_v2_seed42`             — Deep-Only All-Neg GBDT v2 (seed 42, X_51) + rolling_q50 + cb_moderate
   3. `arm2_r25_deep_allneg_lgbm_3seed`     — Foundry R25 Deep-Only All-Neg 3-Seed LightGBM (X_51) + rolling_q50
   4. `arm3_r25_deep_allneg_dl_resnet_3seed`— Foundry R25 Deep-Only All-Neg 3-Seed Pure-NumPy 1D ResNet (12ch seq)
   5. `arm4_r25_deep_allneg_hetero_lgb_dl`  — Foundry R25 Deep-Only All-Neg 50% LightGBM + 50% 1D ResNet
 
-Key L2 Microstructure & Parity Properties:
+Key L2 Microstructure, Taker Flow & Parity Properties:
   - ZERO private API keys, ZERO order signing, ZERO real capital (strictly public read-only Bybit WS/REST).
-  - ZERO PyTorch runtime dependency: runs exact Folded Conv1d+BN 3-seed ResNet in pure NumPy (< 90 MB RSS).
-  - Real 50-level L2 book tracking (`orderbook.50`): records exact `queue_ahead_qty` / `queue_ahead_usd` resting >= bid_px,
-    and evaluates strict trade-through fills, L2 queue consumption, live L2 `bid1` slippage, and 250ms cancel-race.
+  - ZERO PyTorch runtime dependency: runs exact Folded Conv1d+BN 3-seed ResNet in pure NumPy (< 120 MB RSS).
+  - Real 200-level L2 book tracking (`orderbook.200`): reaches ~460–600 bps on mid-cap perps (`STRKUSDT`/`MEMEUSDT`),
+    recording exact `queue_ahead_qty` / `queue_ahead_usd` resting >= bid_px, 50bp/200bp book depth & imbalance,
+    strict trade-through fills, L2 queue consumption, live L2 `bid1` slippage, and 250ms cancel-race.
+  - Bounded O(1) 1-second ring tracker (`TakerFlowRing`) over `publicTrade` + `tickers`: records causal 1m/5m/15m
+    Taker Buy/Sell CVD, Taker imbalance, large prints (>= $5k), open interest, 15m OI delta, and funding rate on
+    every shadow fill and close for zero-fit microstructure attribution.
   - Exact `rolling_causal_mask` parity: tracks ALL non-CB 200bp candidate touch events (both admitted AND rejected by
     rolling_q50) so the rolling score buffer matches the research evaluation population without upper-tail drift.
   - Exact 12-channel 60-bar sequence feature parity: reconstructs strictly causal per-bar historical `atr15/atr240`
@@ -52,6 +56,12 @@ CATASTROPHIC_SL_BPS = 800.0
 MAX_CONCURRENT = 4
 CB_COOLDOWN_MS = 60 * 60 * 1000
 SEQ_LEN = 60
+ORDERBOOK_DEPTH = 200
+TAKER_RING_SECS = 900
+LARGE_TRADE_USD = 5000.0
+OI_DELTA_WINDOW_MS = 15 * 60 * 1000
+OI_DELTA_TOLERANCE_MS = 120_000
+OI_SAMPLE_INTERVAL_MS = 15_000
 
 
 def utc_now_iso() -> str:
@@ -337,6 +347,89 @@ class VerifiedR25ShadowBundle:
         }
 
 
+class TakerFlowRing:
+    """Bounded O(1)-update rolling 1m / 5m / 15m Taker Buy/Sell CVD & large-print tracker (1s buckets)."""
+
+    def __init__(self, n_symbols: int, window_secs: int = TAKER_RING_SECS):
+        self.ns = int(n_symbols)
+        self.W = int(window_secs)
+        self.bucket_sec = np.full((self.ns, self.W), -1, dtype=np.int64)
+        self.buy_usd = np.zeros((self.ns, self.W), dtype=np.float64)
+        self.sell_usd = np.zeros((self.ns, self.W), dtype=np.float64)
+        self.buy_cnt = np.zeros((self.ns, self.W), dtype=np.int32)
+        self.sell_cnt = np.zeros((self.ns, self.W), dtype=np.int32)
+        self.large_buy_usd = np.zeros((self.ns, self.W), dtype=np.float64)
+        self.large_sell_usd = np.zeros((self.ns, self.W), dtype=np.float64)
+
+    def clear(self):
+        self.bucket_sec.fill(-1)
+        self.buy_usd.fill(0.0)
+        self.sell_usd.fill(0.0)
+        self.buy_cnt.fill(0)
+        self.sell_cnt.fill(0)
+        self.large_buy_usd.fill(0.0)
+        self.large_sell_usd.fill(0.0)
+
+    def record(self, s: int, rx_ms: int, px: float, qty: float, side: str):
+        if not (math.isfinite(px) and math.isfinite(qty) and px > 0.0 and qty > 0.0):
+            return
+        sec = int(rx_ms // 1000)
+        idx = sec % self.W
+        prev = int(self.bucket_sec[s, idx])
+        if sec < prev:
+            return
+        if prev != sec:
+            self.bucket_sec[s, idx] = sec
+            self.buy_usd[s, idx] = 0.0
+            self.sell_usd[s, idx] = 0.0
+            self.buy_cnt[s, idx] = 0
+            self.sell_cnt[s, idx] = 0
+            self.large_buy_usd[s, idx] = 0.0
+            self.large_sell_usd[s, idx] = 0.0
+        notional = px * qty
+        if side == "Buy":
+            self.buy_usd[s, idx] += notional
+            self.buy_cnt[s, idx] += 1
+            if notional >= LARGE_TRADE_USD:
+                self.large_buy_usd[s, idx] += notional
+        elif side == "Sell":
+            self.sell_usd[s, idx] += notional
+            self.sell_cnt[s, idx] += 1
+            if notional >= LARGE_TRADE_USD:
+                self.large_sell_usd[s, idx] += notional
+
+    def snapshot_symbol(self, s: int, now_ms: int) -> dict:
+        now_sec = int(now_ms // 1000)
+        bsec = self.bucket_sec[s]
+        out = {}
+        for label, span in (("1m", 60), ("5m", 300), ("15m", 900)):
+            lo = now_sec - span + 1
+            mask = (bsec >= lo) & (bsec <= now_sec)
+            bu = float(self.buy_usd[s, mask].sum())
+            su = float(self.sell_usd[s, mask].sum())
+            tot = bu + su
+            out[f"taker_buy_{label}_usd"] = round(bu, 2)
+            out[f"taker_sell_{label}_usd"] = round(su, 2)
+            out[f"taker_cvd_{label}_usd"] = round(bu - su, 2)
+            out[f"taker_imb_{label}"] = round((bu - su) / tot, 4) if tot > 0.0 else 0.0
+            if label == "1m":
+                out["trades_1m_cnt"] = int(self.buy_cnt[s, mask].sum() + self.sell_cnt[s, mask].sum())
+            elif label == "5m":
+                out["large_buy_5m_usd"] = round(float(self.large_buy_usd[s, mask].sum()), 2)
+                out["large_sell_5m_usd"] = round(float(self.large_sell_usd[s, mask].sum()), 2)
+        return out
+
+    def aggregate_5m(self, now_ms: int) -> tuple:
+        now_sec = int(now_ms // 1000)
+        lo = now_sec - 299
+        mask = (self.bucket_sec >= lo) & (self.bucket_sec <= now_sec)
+        bu = float(self.buy_usd[mask].sum())
+        su = float(self.sell_usd[mask].sum())
+        tot = bu + su
+        imb = round((bu - su) / tot, 4) if tot > 0.0 else 0.0
+        return round(bu - su, 2), imb
+
+
 class ShadowBook:
     """One independent zero-capital shadow book with exact rolling_causal_mask candidate tracking."""
 
@@ -487,19 +580,22 @@ class ShadowBook:
                 n_armed += 1
         return {"n_armed": n_armed, "n_candidates": n_candidates, "thr": round(thr, 4)}
 
-    def on_trade(self, s: int, rx_ms: int, px: float, qty: float, side: str, bid1_px: float):
+    def on_trade(self, s: int, rx_ms: int, px: float, qty: float, side: str, bid1_px: float, micro_fn=None):
         pos = self.open_positions.get(s)
         if pos is not None:
             if px <= pos["sl_px"]:
                 ex_px = min(px, bid1_px, pos["sl_px"]) if (np.isfinite(bid1_px) and bid1_px > 0) else min(px, pos["sl_px"])
-                self._close(s, rx_ms, ex_px, reason="CATASTROPHIC_SL", half_spread_bps=0.0)
+                exit_micro = micro_fn(s, rx_ms) if micro_fn is not None else None
+                self._close(s, rx_ms, ex_px, reason="CATASTROPHIC_SL", half_spread_bps=0.0, exit_micro=exit_micro)
                 return
             if rx_ms >= pos["deadline_ms"] + LATENCY_MS:
                 ex_px = bid1_px if (np.isfinite(bid1_px) and bid1_px > 0) else px
-                self._close(s, rx_ms, ex_px, reason="TTL_60M_TAKER", half_spread_bps=0.0)
+                exit_micro = micro_fn(s, rx_ms) if micro_fn is not None else None
+                self._close(s, rx_ms, ex_px, reason="TTL_60M_TAKER", half_spread_bps=0.0, exit_micro=exit_micro)
                 return
             if rx_ms >= pos["tp_active_ms"] and px > pos["tp_px"]:
-                self._close(s, rx_ms, pos["tp_px"], reason="TP_PASSIVE", half_spread_bps=0.0)
+                exit_micro = micro_fn(s, rx_ms) if micro_fn is not None else None
+                self._close(s, rx_ms, pos["tp_px"], reason="TP_PASSIVE", half_spread_bps=0.0, exit_micro=exit_micro)
                 return
 
         qs = self.armed_quotes[s]
@@ -522,25 +618,26 @@ class ShadowBook:
                     self.score_buf.append(q["score"])
                 if q["admitted"] and len(self.open_positions) < MAX_CONCURRENT:
                     l2_q_ok = (not q["l2_covered_to_bid"]) or (q["cum_sell_qty_le_bid"] >= q["queue_ahead_qty"]) or (px < q["bid_px"] * 0.9999)
-                    self._open(s, rx_ms, q, px, l2_q_ok)
+                    entry_micro = micro_fn(s, rx_ms) if micro_fn is not None else None
+                    self._open(s, rx_ms, q, px, l2_q_ok, entry_micro=entry_micro)
                     # Evaluate the entry-triggering trade immediately against the catastrophic stop
                     # (matches _extract_long_events_fixed immediate stop-out when entry print <= sl_px).
                     new_pos = self.open_positions.get(s)
                     if new_pos is not None and px <= new_pos["sl_px"]:
                         ex_px = min(px, bid1_px, new_pos["sl_px"]) if (np.isfinite(bid1_px) and bid1_px > 0) else min(px, new_pos["sl_px"])
-                        self._close(s, rx_ms, ex_px, reason="CATASTROPHIC_SL", half_spread_bps=0.0)
+                        self._close(s, rx_ms, ex_px, reason="CATASTROPHIC_SL", half_spread_bps=0.0, exit_micro=entry_micro)
                 elif not q["admitted"]:
                     self.rejected_candidate_touches += 1
                 self.armed_quotes[s] = []
                 break
 
-    def _open(self, s: int, rx_ms: int, q: dict, trig_px: float, l2_q_ok: bool):
+    def _open(self, s: int, rx_ms: int, q: dict, trig_px: float, l2_q_ok: bool, entry_micro=None):
         slot_usd = self.equity_usd / float(MAX_CONCURRENT)
         sl_px = q["bid_px"] * (1.0 - CATASTROPHIC_SL_BPS * 1e-4)
         prev_ms = self.last_fill_ms_by_sym.get(s, 0)
         same_60m = (prev_ms > 0) and ((rx_ms - prev_ms) < 3600_000)
         self.last_fill_ms_by_sym[s] = rx_ms
-        self.open_positions[s] = {
+        pos = {
             "symbol": self.symbols[s], "depth_bps": q["depth_bps"], "score": q["score"], "thr": q["thr"],
             "entry_ms": rx_ms, "entry_utc": utc_now_iso(), "fill_px": q["bid_px"], "trigger_px": trig_px,
             "tp_px": q["anchor_mid"], "sl_px": sl_px, "tp_active_ms": rx_ms + LATENCY_MS,
@@ -552,17 +649,23 @@ class ShadowBook:
             "cum_sell_qty_le_bid": round(q["cum_sell_qty_le_bid"], 6),
             "same_sym_within_60m": same_60m,
         }
+        if entry_micro is not None:
+            pos["entry_micro"] = entry_micro
+        self.open_positions[s] = pos
         with open(self.state_dir / "l2_fills.jsonl", "a") as fp:
-            fp.write(json.dumps({"arm": self.arm, **self.open_positions[s]}) + "\n")
+            fp.write(json.dumps({"arm": self.arm, **pos}) + "\n")
         self._persist_open_positions()
+        tf_str = ""
+        if entry_micro is not None:
+            tf_str = f" imb5m={entry_micro.get('taker_imb_5m', 0):+.2f} b200=${entry_micro.get('bid_depth_200bp_usd', 0):.0f}"
         print(
             f"[{utc_now_iso()}] SHADOW FILL [{self.arm}] {self.symbols[s]} "
             f"px={q['bid_px']:.6g} sc={q['score']:.4f} q_ahead=${q['queue_ahead_usd']:.0f} "
-            f"l2_cov={q['l2_covered_to_bid']} l2_q_ok={l2_q_ok} cr={q['cancel_at_ms'] is not None}",
+            f"l2_cov={q['l2_covered_to_bid']} l2_q_ok={l2_q_ok} cr={q['cancel_at_ms'] is not None}{tf_str}",
             flush=True,
         )
 
-    def _close(self, s: int, rx_ms: int, exit_px: float, reason: str, half_spread_bps: float):
+    def _close(self, s: int, rx_ms: int, exit_px: float, reason: str, half_spread_bps: float, exit_micro=None):
         pos = self.open_positions.pop(s)
         gross_bps = 1e4 * (exit_px - pos["fill_px"]) / pos["fill_px"]
         fee_bps = (FEE_MAKER_BPS + FEE_MAKER_BPS) if reason == "TP_PASSIVE" else (FEE_MAKER_BPS + FEE_TAKER_BPS)
@@ -604,12 +707,16 @@ class ShadowBook:
             "gross_bps": round(gross_bps, 2), "fee_bps": fee_bps, "net_vip0_bps": round(net_bps, 2),
             "pnl_1000_usd": round(pnl_usd, 4), "equity_1000_usd": round(self.equity_usd, 2),
         }
+        if pos.get("entry_micro") is not None:
+            rec["entry_micro"] = pos["entry_micro"]
+        if exit_micro is not None:
+            rec["exit_micro"] = exit_micro
         with open(self.state_dir / f"trades_{self.arm}.jsonl", "a") as fp:
             fp.write(json.dumps(rec) + "\n")
         self._persist_open_positions()
         print(f"[{utc_now_iso()}] SHADOW CLOSE [{self.arm}] {sym} ({reason}) net={net_bps:+.2f}bp eq=${self.equity_usd:.2f}", flush=True)
 
-    def check_timeouts(self, now_ms: int, bid1: np.ndarray, ask1: np.ndarray, last_px: np.ndarray):
+    def check_timeouts(self, now_ms: int, bid1: np.ndarray, ask1: np.ndarray, last_px: np.ndarray, micro_fn=None):
         for s in list(self.open_positions.keys()):
             pos = self.open_positions[s]
             if now_ms >= pos["deadline_ms"] + LATENCY_MS:
@@ -620,7 +727,8 @@ class ShadowBook:
                 else:
                     ex_px = last_px[s] if np.isfinite(last_px[s]) else pos["fill_px"]
                     hs = 2.0
-                self._close(s, now_ms, ex_px, reason="TTL_60M_TAKER", half_spread_bps=hs)
+                exit_micro = micro_fn(s, now_ms) if micro_fn is not None else None
+                self._close(s, now_ms, ex_px, reason="TTL_60M_TAKER", half_spread_bps=hs, exit_micro=exit_micro)
 
     def summary_dict(self) -> dict:
         n_armed = sum(len([q for q in qs if q["cancel_at_ms"] is None and q["admitted"]]) for qs in self.armed_quotes.values())
@@ -671,6 +779,12 @@ class MondayL2ShadowEngine:
         self.bid1 = np.full(self.ns, np.nan, np.float64)
         self.ask1 = np.full(self.ns, np.nan, np.float64)
         self.last_px = np.full(self.ns, np.nan, np.float64)
+        self.oi_usd = np.full(self.ns, np.nan, np.float64)
+        self.funding_rate = np.full(self.ns, np.nan, np.float64)
+        self.mark_px = np.full(self.ns, np.nan, np.float64)
+        self.ticker_ready = np.zeros(self.ns, np.bool_)
+        self.oi_hist = [deque(maxlen=96) for _ in range(self.ns)]
+        self.taker_flow = TakerFlowRing(self.ns, TAKER_RING_SECS)
         self.last_ws_ms = 0
         self.cb_blocked_until_ms = 0
         self.started_at_utc = utc_now_iso()
@@ -841,6 +955,7 @@ class MondayL2ShadowEngine:
             time.sleep(0.03)
         r = sess.get("https://api.bybit.com/v5/market/tickers", params={"category": "linear"}, timeout=15)
         r.raise_for_status()
+        now_warm_ms = int(time.time() * 1000)
         for it in (r.json().get("result") or {}).get("list") or []:
             s = self.sym_idx.get(it.get("symbol"))
             if s is not None:
@@ -848,6 +963,14 @@ class MondayL2ShadowEngine:
                     self.bid1[s] = float(it.get("bid1Price") or 0)
                     self.ask1[s] = float(it.get("ask1Price") or 0)
                     self.last_px[s] = float(it.get("lastPrice") or 0)
+                    if it.get("openInterestValue"):
+                        self.oi_usd[s] = float(it["openInterestValue"])
+                        self._record_oi_sample(s, now_warm_ms, self.oi_usd[s])
+                    if it.get("fundingRate"):
+                        self.funding_rate[s] = float(it["fundingRate"])
+                    if it.get("markPrice"):
+                        self.mark_px[s] = float(it["markPrice"])
+                    self.ticker_ready[s] = True
                 except Exception:
                     pass
         print(f"[{utc_now_iso()}] Warmup complete: min_bars={int(self.bar_len.min())} max_bars={int(self.bar_len.max())}", flush=True)
@@ -874,6 +997,142 @@ class MondayL2ShadowEngine:
             self.ask1[s] = min(asks.keys())
             self.l2_ready[s] = True
             self.last_ws_ms = rx_ms
+
+    def _record_oi_sample(self, s: int, ts_ms: int, oi_usd: float):
+        if not (math.isfinite(oi_usd) and oi_usd > 0.0):
+            return
+        hist = self.oi_hist[s]
+        if hist and (ts_ms - hist[-1][0]) < OI_SAMPLE_INTERVAL_MS:
+            return
+        hist.append((int(ts_ms), float(oi_usd)))
+        cutoff = int(ts_ms) - (OI_DELTA_WINDOW_MS + 2 * OI_DELTA_TOLERANCE_MS)
+        while len(hist) > 1 and hist[0][0] < cutoff:
+            hist.popleft()
+
+    def _compute_oi_delta_15m_pct(self, s: int, now_ms: int, oi_now: float):
+        if not (math.isfinite(oi_now) and oi_now > 0.0):
+            return None
+        hist = self.oi_hist[s]
+        if not hist:
+            return None
+        target_ms = int(now_ms) - OI_DELTA_WINDOW_MS
+        best_err = None
+        best_val = None
+        for ts_ms, val in hist:
+            err = abs(ts_ms - target_ms)
+            if err <= OI_DELTA_TOLERANCE_MS and (best_err is None or err < best_err):
+                best_err = err
+                best_val = val
+        if best_val is None or best_val <= 0.0:
+            return None
+        return round(100.0 * (oi_now - best_val) / best_val, 4)
+
+    def on_ticker(self, s: int, rx_ms: int, data: dict):
+        """Ingest Bybit V5 linear `tickers.{sym}` snapshot or partial delta (OI, funding, mark)."""
+        updated = False
+        oi_updated = False
+        mp_raw = data.get("markPrice")
+        if mp_raw not in (None, ""):
+            try:
+                mp = float(mp_raw)
+                if math.isfinite(mp) and mp > 0.0:
+                    self.mark_px[s] = mp
+                    updated = True
+            except Exception:
+                pass
+        oiv_raw = data.get("openInterestValue")
+        if oiv_raw not in (None, ""):
+            try:
+                oiv = float(oiv_raw)
+                if math.isfinite(oiv) and oiv >= 0.0:
+                    self.oi_usd[s] = oiv
+                    updated = True
+                    oi_updated = True
+            except Exception:
+                pass
+        elif data.get("openInterest") not in (None, "") and np.isfinite(self.mark_px[s]) and self.mark_px[s] > 0.0:
+            try:
+                oi_qty = float(data["openInterest"])
+                if math.isfinite(oi_qty) and oi_qty >= 0.0:
+                    self.oi_usd[s] = oi_qty * float(self.mark_px[s])
+                    updated = True
+                    oi_updated = True
+            except Exception:
+                pass
+        fr_raw = data.get("fundingRate")
+        if fr_raw not in (None, ""):
+            try:
+                fr = float(fr_raw)
+                if math.isfinite(fr):
+                    self.funding_rate[s] = fr
+                    updated = True
+            except Exception:
+                pass
+        if oi_updated:
+            self._record_oi_sample(s, rx_ms, float(self.oi_usd[s]))
+        if updated:
+            self.ticker_ready[s] = True
+            self.last_ws_ms = rx_ms
+
+    def l2_microstructure_snapshot(self, s: int, now_ms: int) -> dict:
+        """Compute strictly causal OB200 depth/imbalance + rolling Taker Flow CVD + OI/funding snapshot."""
+        snap = self.taker_flow.snapshot_symbol(s, now_ms)
+        bids, asks = self.l2_bids[s], self.l2_asks[s]
+        bb, aa = float(self.bid1[s]), float(self.ask1[s])
+        if bids and asks and math.isfinite(bb) and math.isfinite(aa) and bb > 0.0 and aa >= bb:
+            mid = 0.5 * (bb + aa)
+            b50_px, a50_px = mid * 0.995, mid * 1.005
+            b200_px, a200_px = mid * 0.98, mid * 1.02
+            bid_50 = sum(p * q for p, q in bids.items() if p >= b50_px)
+            ask_50 = sum(p * q for p, q in asks.items() if p <= a50_px)
+            bid_200 = sum(p * q for p, q in bids.items() if p >= b200_px)
+            ask_200 = sum(p * q for p, q in asks.items() if p <= a200_px)
+            top10_b = sum(p * q for p, q in sorted(bids.items(), key=lambda kv: -kv[0])[:10])
+            top10_a = sum(p * q for p, q in sorted(asks.items(), key=lambda kv: kv[0])[:10])
+            low_bid = min(bids.keys())
+            snap.update({
+                "spread_bps": round(1e4 * (aa - bb) / mid, 3),
+                "bid_depth_50bp_usd": round(bid_50, 2),
+                "ask_depth_50bp_usd": round(ask_50, 2),
+                "bid_depth_200bp_usd": round(bid_200, 2),
+                "ask_depth_200bp_usd": round(ask_200, 2),
+                "book_imb_50bp": round((bid_50 - ask_50) / (bid_50 + ask_50), 4) if (bid_50 + ask_50) > 0.0 else 0.0,
+                "book_imb_top10": round((top10_b - top10_a) / (top10_b + top10_a), 4) if (top10_b + top10_a) > 0.0 else 0.0,
+                "bid_max_depth_bps": round(1e4 * (mid - low_bid) / mid, 2),
+                "l2_bid_levels": len(bids),
+                "l2_ask_levels": len(asks),
+            })
+        else:
+            snap.update({
+                "spread_bps": None,
+                "bid_depth_50bp_usd": 0.0,
+                "ask_depth_50bp_usd": 0.0,
+                "bid_depth_200bp_usd": 0.0,
+                "ask_depth_200bp_usd": 0.0,
+                "book_imb_50bp": 0.0,
+                "book_imb_top10": 0.0,
+                "bid_max_depth_bps": 0.0,
+                "l2_bid_levels": len(bids),
+                "l2_ask_levels": len(asks),
+            })
+        oi_now = float(self.oi_usd[s])
+        snap["oi_usd"] = round(oi_now, 2) if math.isfinite(oi_now) else None
+        snap["oi_delta_15m_pct"] = self._compute_oi_delta_15m_pct(s, now_ms, oi_now)
+        fr = float(self.funding_rate[s])
+        snap["funding_rate"] = round(fr, 7) if math.isfinite(fr) else None
+        return snap
+
+    def count_l2_200bp_covered_syms(self) -> int:
+        cnt = 0
+        df = DEPTH_BPS * 1e-4
+        for s in range(self.ns):
+            bids = self.l2_bids[s]
+            bb, aa = float(self.bid1[s]), float(self.ask1[s])
+            if bids and math.isfinite(bb) and math.isfinite(aa) and bb > 0.0 and aa >= bb:
+                mid = 0.5 * (bb + aa)
+                if min(bids.keys()) <= mid * (1.0 - df):
+                    cnt += 1
+        return cnt
 
     def l2_queue_ahead(self, s: int, bid_px: float) -> tuple:
         bids = self.l2_bids[s]
@@ -921,8 +1180,10 @@ class MondayL2ShadowEngine:
             self.l2_bids[s].clear()
             self.l2_asks[s].clear()
         self.l2_ready[:] = False
+        self.ticker_ready[:] = False
         self.bid1[:] = np.nan
         self.ask1[:] = np.nan
+        self.taker_flow.clear()
         self.needs_backfill = True
 
     def requote_all(self, now_ms: int):
@@ -951,14 +1212,39 @@ class MondayL2ShadowEngine:
         scores_by_arm = self.bundle.score_all_arms(X_54, X_seq, depth_feat)
         self.last_infer_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
+        for s in range(self.ns):
+            if np.isfinite(self.oi_usd[s]) and self.oi_usd[s] > 0.0:
+                self._record_oi_sample(s, now_ms, float(self.oi_usd[s]))
+
         sig_arms = {}
         for arm_name, book in self.books.items():
             sig_arms[arm_name] = book.requote(now_ms, scores_by_arm[arm_name], cb_active, self.bid1, self.ask1, self.l2_queue_ahead)
 
+        tf5_net, tf5_imb = self.taker_flow.aggregate_5m(now_ms)
+        watch_micro = {}
+        for wsym in ("BTCUSDT", "STRKUSDT", "MEMEUSDT"):
+            wi = self.sym_idx.get(wsym)
+            if wi is not None:
+                m = self.l2_microstructure_snapshot(wi, now_ms)
+                watch_micro[wsym] = {
+                    "bid_max_depth_bps": m["bid_max_depth_bps"],
+                    "bid_depth_200bp_usd": m["bid_depth_200bp_usd"],
+                    "taker_cvd_5m_usd": m["taker_cvd_5m_usd"],
+                    "taker_imb_5m": m["taker_imb_5m"],
+                    "oi_delta_15m_pct": m["oi_delta_15m_pct"],
+                    "funding_rate": m["funding_rate"],
+                }
+
         with open(self.state_dir / "signals.jsonl", "a") as fp:
             fp.write(json.dumps({
                 "ts_utc": utc_now_iso(), "cb_active": cb_active,
-                "l2_ready_syms": int(self.l2_ready.sum()), "infer_ms": self.last_infer_ms,
+                "l2_ready_syms": int(self.l2_ready.sum()),
+                "l2_cov_200bp_syms": self.count_l2_200bp_covered_syms(),
+                "tickers_ready_syms": int(self.ticker_ready.sum()),
+                "taker_flow_5m_net_usd": tf5_net,
+                "taker_flow_5m_imb": tf5_imb,
+                "watch_micro": watch_micro,
+                "infer_ms": self.last_infer_ms,
                 "arms": sig_arms,
             }) + "\n")
         self.write_status(now_ms)
@@ -966,16 +1252,18 @@ class MondayL2ShadowEngine:
     def on_public_trade(self, s: int, rx_ms: int, px: float, qty: float, side: str):
         self.last_px[s] = px
         self.last_ws_ms = rx_ms
+        self.taker_flow.record(s, rx_ms, px, qty, side)
         bb = self.bid1[s]
         for book in self.books.values():
-            book.on_trade(s, rx_ms, px, qty, side, bb)
+            book.on_trade(s, rx_ms, px, qty, side, bb, micro_fn=self.l2_microstructure_snapshot)
 
     def check_timeouts(self, now_ms: int):
         for book in self.books.values():
-            book.check_timeouts(now_ms, self.bid1, self.ask1, self.last_px)
+            book.check_timeouts(now_ms, self.bid1, self.ask1, self.last_px, micro_fn=self.l2_microstructure_snapshot)
 
     def write_status(self, now_ms: int):
         rss_mb = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0, 1)
+        tf5_net, tf5_imb = self.taker_flow.aggregate_5m(now_ms)
         st = {
             "mode": "SHADOW_L2_ZERO_REAL_MONEY",
             "study_id": self.bundle.manifest["study_id"],
@@ -989,7 +1277,12 @@ class MondayL2ShadowEngine:
             "started_at_utc": self.started_at_utc,
             "symbols_tracked": self.ns,
             "min_bars_ready": int(self.bar_len.min()),
-            "l2_orderbook50_ready_syms": int(self.l2_ready.sum()),
+            "l2_orderbook_depth": ORDERBOOK_DEPTH,
+            "l2_orderbook200_ready_syms": int(self.l2_ready.sum()),
+            "l2_cov_200bp_syms": self.count_l2_200bp_covered_syms(),
+            "tickers_ready_syms": int(self.ticker_ready.sum()),
+            "taker_flow_5m_net_usd": tf5_net,
+            "taker_flow_5m_imb": tf5_imb,
             "ws_age_ms": max(0, now_ms - self.last_ws_ms) if self.last_ws_ms else -1,
             "last_infer_ms": self.last_infer_ms,
             "peak_rss_mb": rss_mb,
@@ -1005,7 +1298,7 @@ async def run_loop(engine: MondayL2ShadowEngine):
     ws_url = "wss://stream.bybit.com/v5/public/linear"
     topics = []
     for sym in engine.symbols:
-        topics.extend([f"orderbook.50.{sym}", f"publicTrade.{sym}", f"kline.1.{sym}"])
+        topics.extend([f"orderbook.{ORDERBOOK_DEPTH}.{sym}", f"publicTrade.{sym}", f"kline.1.{sym}", f"tickers.{sym}"])
 
     last_min = int(time.time()) // 60
     initial_quoted = False
@@ -1055,10 +1348,11 @@ async def run_loop(engine: MondayL2ShadowEngine):
                     await ensure_contiguous_grid()
                 async with websockets.connect(ws_url, ping_interval=20, ping_timeout=20, max_queue=4096) as ws:
                     connected_once = True
-                    print(f"[{utc_now_iso()}] Connected Bybit Public Linear WS ({len(topics)} topics incl. orderbook.50)", flush=True)
+                    print(f"[{utc_now_iso()}] Connected Bybit Public Linear WS ({len(topics)} topics incl. orderbook.{ORDERBOOK_DEPTH} + tickers)", flush=True)
                     for i in range(0, len(topics), 10):
                         await ws.send(json.dumps({"op": "subscribe", "args": topics[i:i + 10]}))
                         await asyncio.sleep(0.05)
+                    ob_prefix = f"orderbook.{ORDERBOOK_DEPTH}."
                     async for raw in ws:
                         rx_ms = int(time.time() * 1000)
                         msg = json.loads(raw)
@@ -1066,7 +1360,7 @@ async def run_loop(engine: MondayL2ShadowEngine):
                         if not topic:
                             continue
                         data = msg.get("data")
-                        if topic.startswith("orderbook.50."):
+                        if topic.startswith(ob_prefix):
                             s = engine.sym_idx.get(topic.split(".", 2)[2])
                             if s is not None and isinstance(data, dict):
                                 engine.on_orderbook(s, rx_ms, msg.get("type", "delta"), data)
@@ -1075,6 +1369,10 @@ async def run_loop(engine: MondayL2ShadowEngine):
                             if s is not None and isinstance(data, list):
                                 for tr in data:
                                     engine.on_public_trade(s, rx_ms, float(tr["p"]), float(tr["v"]), tr.get("S", ""))
+                        elif topic.startswith("tickers."):
+                            s = engine.sym_idx.get(topic.split(".", 1)[1])
+                            if s is not None and isinstance(data, dict):
+                                engine.on_ticker(s, rx_ms, data)
                         elif topic.startswith("kline.1."):
                             s = engine.sym_idx.get(topic.split(".", 2)[2])
                             if s is not None and isinstance(data, list):

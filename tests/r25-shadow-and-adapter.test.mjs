@@ -29,7 +29,7 @@ test('emit_tokyo_shadow_domain_manifests marks stale, missing, invalid, or futur
     l2_systemd: 'active',
     l2_status: {
       updated_utc: '2020-01-01T00:00:00Z',
-      l2_orderbook50_ready_syms: 36,
+      l2_orderbook200_ready_syms: 36,
       ws_age_ms: 2,
       min_bars_ready: 1500,
       books: {},
@@ -60,7 +60,7 @@ test('emit_tokyo_shadow_domain_manifests marks stale, missing, invalid, or futur
     l2_systemd: 'active',
     l2_status: {
       updated_utc: '2026-12-15T11:59:30Z',
-      l2_orderbook50_ready_syms: 36,
+      l2_orderbook200_ready_syms: 36,
       ws_age_ms: 2,
       min_bars_ready: 1500,
       books: {},
@@ -85,7 +85,7 @@ test('emit_tokyo_shadow_domain_manifests marks stale, missing, invalid, or futur
     l2_systemd: 'active',
     l2_status: {
       updated_utc: '2026-12-15T12:00:00Z',
-      l2_orderbook50_ready_syms: 36,
+      l2_orderbook200_ready_syms: 36,
       ws_age_ms: 2,
       min_bars_ready: 1500,
       books: { arm4_r25_deep_allneg_hetero_lgb_dl: { total_return_pct: 0.5, mean_net_vip0_bps: 200.08, equity_1000_usd: 1005.0, max_dd_pct: 0, sl_hits: 0, open_positions: 0, total_trades: 1, armed_quotes: 10, tp_hits: 1, l2_queue_confirmed_fills: 1, same_sym_60m_fills: 0 } },
@@ -97,7 +97,7 @@ test('emit_tokyo_shadow_domain_manifests marks stale, missing, invalid, or futur
     l2_systemd: 'active',
     l2_status: {
       updated_utc: '2026-12-15T12:01:00Z',
-      l2_orderbook50_ready_syms: 36,
+      l2_orderbook200_ready_syms: 36,
       ws_age_ms: 3,
       min_bars_ready: 1501,
       books: { arm4_r25_deep_allneg_hetero_lgb_dl: { total_return_pct: 0.5, mean_net_vip0_bps: 200.08, equity_1000_usd: 1005.0, max_dd_pct: 0, sl_hits: 0, open_positions: 0, total_trades: 1, armed_quotes: 12, tp_hits: 1, l2_queue_confirmed_fills: 1, same_sym_60m_fills: 0 } },
@@ -127,7 +127,7 @@ test('emit_tokyo_shadow_domain_manifests marks stale, missing, invalid, or futur
     l2_systemd: 'active',
     l2_status: {
       updated_utc: '2026-12-15T12:00:00Z',
-      l2_orderbook50_ready_syms: 36,
+      l2_orderbook200_ready_syms: 36,
       ws_age_ms: 2,
       min_bars_ready: 1500,
       books: { arm4_r25_deep_allneg_hetero_lgb_dl: { total_return_pct: 0.5, mean_net_vip0_bps: 200.08, equity_1000_usd: 1005.0, max_dd_pct: 0, sl_hits: 0, open_positions: 0, total_trades: 1, armed_quotes: 10, tp_hits: 1, l2_queue_confirmed_fills: 1, same_sym_60m_fills: 0 } },
@@ -310,7 +310,7 @@ print('WORKER_GUARDS_OK')
 
 test('l2_shadow_runner updates rolling threshold buffer on rejected candidates and matches training sequence features when numpy is available', () => {
   const out = runPy(`
-import ast, pathlib, tempfile
+import ast, json, pathlib, tempfile
 from collections import deque
 
 try:
@@ -326,8 +326,8 @@ ns = {
     'np': np, 'math': __import__('math'), 'json': __import__('json'),
     'datetime': __import__('datetime'), 'deque': deque, 'Path': pathlib.Path,
 }
-wanted_assigns = {'FEE_MAKER_BPS', 'FEE_TAKER_BPS', 'LATENCY_MS', 'TTL_MS', 'WARMUP_BARS', 'RING_LEN', 'DEPTH_BPS', 'CATASTROPHIC_SL_BPS', 'MAX_CONCURRENT', 'CB_COOLDOWN_MS', 'SEQ_LEN'}
-wanted_defs = {'utc_now_iso', 'compute_features_and_seq_from_ohlcv', 'ShadowBook', 'MondayL2ShadowEngine'}
+wanted_assigns = {'FEE_MAKER_BPS', 'FEE_TAKER_BPS', 'LATENCY_MS', 'TTL_MS', 'WARMUP_BARS', 'RING_LEN', 'DEPTH_BPS', 'CATASTROPHIC_SL_BPS', 'MAX_CONCURRENT', 'CB_COOLDOWN_MS', 'SEQ_LEN', 'ORDERBOOK_DEPTH', 'TAKER_RING_SECS', 'LARGE_TRADE_USD', 'OI_DELTA_WINDOW_MS', 'OI_DELTA_TOLERANCE_MS', 'OI_SAMPLE_INTERVAL_MS'}
+wanted_defs = {'utc_now_iso', 'compute_features_and_seq_from_ohlcv', 'TakerFlowRing', 'ShadowBook', 'MondayL2ShadowEngine'}
 for node in tree.body:
     if isinstance(node, ast.Assign):
         if any(isinstance(t, ast.Name) and t.id in wanted_assigns for t in node.targets):
@@ -453,9 +453,62 @@ with tempfile.TemporaryDirectory() as td:
     assert eng.books['arm0_zerofit_200bp_cb'].summary_dict()['armed_quotes'] == 2
     eng.on_ws_disconnect(t_base + 5000)
     assert int(eng.l2_ready.sum()) == 0
+    assert int(eng.ticker_ready.sum()) == 0
     assert np.all(np.isnan(eng.bid1))
     assert eng.books['arm0_zerofit_200bp_cb'].summary_dict()['armed_quotes'] == 0
     assert eng.needs_backfill is True
+
+# 1e. Orderbook.200 200bp depth coverage, TakerFlowRing rolling CVD/imbalance/expiry, ticker delta merge, and trade micro logging
+with tempfile.TemporaryDirectory() as td:
+    td_path = pathlib.Path(td)
+    eng2 = ns['MondayL2ShadowEngine'](_DummyBundle(), td_path)
+    t0 = 1_765_000_000_000
+    # Build deep 200-level bid book reaching 250 bps below mid=100 (97.50)
+    deep_bids = [[f'{100.0 - 0.0125 * (i + 1):.4f}', '10.0'] for i in range(200)]
+    deep_asks = [[f'{100.0 + 0.0125 * (i + 1):.4f}', '10.0'] for i in range(200)]
+    eng2.on_orderbook(0, t0, 'snapshot', {'b': deep_bids, 'a': deep_asks})
+    eng2.on_orderbook(1, t0, 'snapshot', {'b': [['99.9', '5.0']], 'a': [['100.1', '5.0']]})
+    assert eng2.count_l2_200bp_covered_syms() == 1
+    q_qty, q_usd, cov, low_px = eng2.l2_queue_ahead(0, 98.0)
+    assert cov is True and low_px <= 97.6 and q_qty > 0.0 and q_usd > 0.0
+
+    # Ticker snapshot + partial delta (preserves OI when delta only updates fundingRate)
+    # 1) Too-old baseline (30m ago) and too-recent baseline (2s ago) must both yield oi_delta_15m_pct = None
+    eng2.on_ticker(0, t0 - 1_800_000, {'openInterestValue': '800000', 'fundingRate': '0.0001', 'markPrice': '100.0'})
+    eng2.on_ticker(0, t0 - 2_000, {'openInterestValue': '1050000'})
+    assert eng2.l2_microstructure_snapshot(0, t0)['oi_delta_15m_pct'] is None
+
+    # 2) Valid 15m baseline (t0 - 900_000) yields exact +5.0% OI delta; partial funding delta preserves OI
+    eng2.oi_hist[0].clear()
+    eng2.on_ticker(0, t0 - 900_000, {'openInterestValue': '1000000', 'fundingRate': '0.0001', 'markPrice': '100.0'})
+    eng2.on_ticker(0, t0 - 1_000, {'fundingRate': '0.00015'})
+    assert abs(eng2.oi_usd[0] - 1000000.0) < 1e-6
+    assert abs(eng2.funding_rate[0] - 0.00015) < 1e-9
+    eng2.on_ticker(0, t0, {'openInterestValue': '1050000'})
+
+    # Record Taker Flow trades across time (one 400s ago -> outside 1m/5m, inside 15m; two recent -> inside 1m/5m/15m)
+    eng2.taker_flow.record(0, t0 - 400_000, 100.0, 20.0, 'Buy')    # $2,000 Buy @ -400s
+    eng2.taker_flow.record(0, t0 - 10_000, 100.0, 60.0, 'Sell')    # $6,000 large Sell @ -10s
+    eng2.taker_flow.record(0, t0 - 5_000, 100.0, 10.0, 'Buy')      # $1,000 Buy @ -5s
+    snap = eng2.l2_microstructure_snapshot(0, t0)
+    assert abs(snap['taker_sell_1m_usd'] - 6000.0) < 1e-6
+    assert abs(snap['taker_buy_1m_usd'] - 1000.0) < 1e-6
+    assert abs(snap['taker_cvd_1m_usd'] - (-5000.0)) < 1e-6
+    assert abs(snap['large_sell_5m_usd'] - 6000.0) < 1e-6
+    assert abs(snap['taker_buy_15m_usd'] - 3000.0) < 1e-6
+    assert snap['bid_max_depth_bps'] >= 249.0
+    assert abs(snap['oi_delta_15m_pct'] - 5.0) < 1e-4
+
+    # Fill + TP close must persist entry_micro and exit_micro into JSONL artifacts
+    eng2.books['arm0_zerofit_200bp_cb'].requote(t0, np.array([1.0, 1.0]), False, eng2.bid1, eng2.ask1, eng2.l2_queue_ahead)
+    eng2.on_public_trade(0, t0 + 500, 97.9, 10.0, 'Sell')
+    eng2.on_public_trade(0, t0 + 1500, 100.2, 5.0, 'Buy')
+    fill_rec = json.loads((td_path / 'l2_fills.jsonl').read_text().splitlines()[-1])
+    trade_rec = json.loads((td_path / 'trades_arm0_zerofit_200bp_cb.jsonl').read_text().splitlines()[-1])
+    assert fill_rec['l2_covered_to_bid'] is True
+    assert 'entry_micro' in fill_rec and fill_rec['entry_micro']['bid_max_depth_bps'] >= 249.0
+    assert 'entry_micro' in trade_rec and 'exit_micro' in trade_rec
+    assert trade_rec['exit_micro']['taker_buy_1m_usd'] > fill_rec['entry_micro']['taker_buy_1m_usd']
 
 # 2. Verify exact 12ch sequence & 54-feature tabular parity against lib/events_and_features.py + pipeline_worker_r25_foundry.py!
 import sys

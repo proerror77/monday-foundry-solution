@@ -68,7 +68,7 @@ export function buildManifestDocuments(tel, nowMs = Date.now()) {
       riskSummary: `maxDD=${b.max_dd_pct}% sl=${b.sl_hits} open=${b.open_positions} cbActive=${Boolean(l2.cb_active)}`,
       volumeSummary: `trades=${b.total_trades} armed=${b.armed_quotes} tp=${b.tp_hits} topSym=${b.top_symbol || 'none'}`,
       costSummary: 'Bybit VIP0 (4bp Maker-Maker RT, 7.5bp TTL fallback, live L2 bid1 spread)',
-      executionQuality: `l2_orderbook50=${l2.l2_orderbook50_ready_syms || 0}/36 ws_ms=${l2.ws_age_ms} infer_ms=${l2.last_infer_ms} l2_q_fills=${b.l2_queue_confirmed_fills}/${b.total_trades} same60m=${b.same_sym_60m_fills}`,
+      executionQuality: `l2_orderbook200=${l2.l2_orderbook200_ready_syms || 0}/36 cov200=${l2.l2_cov_200bp_syms ?? 0}/36 tickers=${l2.tickers_ready_syms ?? 0}/36 tf5m_imb=${l2.taker_flow_5m_imb ?? 0} ws_ms=${l2.ws_age_ms} infer_ms=${l2.last_infer_ms} l2_q_fills=${b.l2_queue_confirmed_fills}/${b.total_trades} same60m=${b.same_sym_60m_fills}`,
       source: 'tokyo-r25-l2-shadow',
     });
   }
@@ -95,7 +95,7 @@ export function buildManifestDocuments(tel, nowMs = Date.now()) {
       TrialDeployment: [
         {
           trialId: 'src:trial-tokyo-r25-l2-shadow',
-          title: 'Tokyo L2 Orderbook.50 5-Book Shadow Trial (sv:r25-deep-allneg-l2-shadow-v1)',
+          title: 'Tokyo L2 Orderbook.200 & Taker Flow 5-Book Shadow Trial (sv:r25-deep-allneg-l2-shadow-v1)',
           versionRef: 'sv:r25-deep-allneg-l2-shadow-v1',
           environment: 'shadow',
           windowFrom: l2.started_at_utc || nowIso,
@@ -118,7 +118,7 @@ export function buildManifestDocuments(tel, nowMs = Date.now()) {
   const l2Anoms = [];
   if (tel.l2_systemd !== 'active') l2Anoms.push(`systemd=${tel.l2_systemd}`);
   if (!l2Fresh.fresh) l2Anoms.push(l2Fresh.anomaly);
-  if ((l2.l2_orderbook50_ready_syms || 0) < 36) l2Anoms.push(`l2_ready=${l2.l2_orderbook50_ready_syms}/36`);
+  if ((l2.l2_orderbook200_ready_syms || 0) < 36) l2Anoms.push(`l2_ready=${l2.l2_orderbook200_ready_syms}/36`);
   if (!Number.isFinite(l2.ws_age_ms) || l2.ws_age_ms < 0 || l2.ws_age_ms > MAX_WS_AGE_MS) {
     l2Anoms.push(`ws_age_ms=${l2.ws_age_ms}`);
   }
@@ -157,7 +157,7 @@ export function buildManifestDocuments(tel, nowMs = Date.now()) {
           runtimeRef: 'src:rt-tokyo-monday-l2-shadow',
           rejectionRate: 0.0,
           latencyMs: Number(l2.ws_age_ms ?? 0),
-          marketDataState: `orderbook.50=${l2.l2_orderbook50_ready_syms || 0}/36 min_bars=${l2.min_bars_ready || 0} infer_ms=${l2.last_infer_ms || 0} rss_mb=${l2.peak_rss_mb || 0} artifact=${(l2.foundry_artifact_id || '').slice(0, 8)} status_age_ms=${l2Fresh.ageMs ?? -1}`,
+          marketDataState: `orderbook.200=${l2.l2_orderbook200_ready_syms || 0}/36 cov200=${l2.l2_cov_200bp_syms ?? 0}/36 tickers=${l2.tickers_ready_syms ?? 0}/36 tf5m_net=${l2.taker_flow_5m_net_usd ?? 0} tf5m_imb=${l2.taker_flow_5m_imb ?? 0} min_bars=${l2.min_bars_ready || 0} infer_ms=${l2.last_infer_ms || 0} rss_mb=${l2.peak_rss_mb || 0} artifact=${(l2.foundry_artifact_id || '').slice(0, 8)} status_age_ms=${l2Fresh.ageMs ?? -1}`,
           connectionState: l2Anoms.length === 0 ? 'connected' : 'degraded',
           heartbeatAt: l2.updated_utc || nowIso,
           orderAnomalies: l2Anoms.length === 0 ? 'none' : l2Anoms.join(';'),
