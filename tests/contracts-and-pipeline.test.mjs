@@ -2087,7 +2087,7 @@ test('research-pipeline scripts pass syntax checks and relative ESM imports reso
   assert.ok(mjsFiles.length >= 3, 'expected at least 3 .mjs scripts in research-pipeline/');
   assert.ok(shFiles.length >= 5, 'expected at least 5 .sh scripts in research-pipeline/');
   assert.ok(pyFiles.length >= 18, 'expected python worker/lib/paper scripts in research-pipeline/');
-  assert.ok(configFiles.length >= 5, 'expected 5 study configs in research-pipeline/configs/');
+  assert.ok(configFiles.length >= 2, 'expected active study configs in research-pipeline/configs/');
 
   for (const cfg of configFiles) {
     assert.doesNotThrow(() => JSON.parse(readFileSync(cfg, 'utf8')), `${relative(REPO_ROOT, cfg)} must be valid JSON`);

@@ -10,15 +10,19 @@ All scripts here belong strictly to the **latency-insensitive control & research
 
 | Path | Role |
 | --- | --- |
-| `configs/*.json` | Pre-registered study specifications (`rsi_r4`–`rsi_r10`), dataset SHA-256 pins, split windows, and Colab specs |
-| `lib/*.py` | Dataset loader (SHA-256 + sealed-holdout guard), feature factories, ML models, statistical gates, and `monday-foundry-seam/v1` emitters |
-| `pipeline_worker*.py` | Stateless Colab worker entrypoints executed inside sandbox sessions |
+| `configs/*.json` | Pre-registered study specifications (`rsi_r8`, `rsi_r10`), dataset SHA-256 pins, split windows, and Colab specs |
+| `lib/*.py` | Dataset loader (SHA-256 + sealed-holdout guard), feature factories, pure-NumPy folded ResNet inference (`numpy_resnet_infer.py`), statistical gates, and `monday-foundry-seam/v1` emitters |
+| `colab_gpu_aip_adapter.py` | Lightweight Foundry `ComputeEndpoint` (`async_callback`) dispatcher offloading training and inner-dev jobs to Google Colab GPU |
+| `pipeline_worker_r25_foundry.py` | Canonical Foundry-invoked Colab GPU worker (`workerMode="monday_deep_wick_v1"`) training 3-seed LightGBM + 3-seed 1D ResNet and exporting pure-NumPy shadow bundles |
+| `pipeline_worker.py` / `pipeline_worker_r10.py` | Frozen admission and diagnostic Colab worker entrypoints retained for contract tests |
 | `foundry_env.sh` | Shell helper loading runtime-only credentials from `~/.config/monday/` (`0600`, never printed or committed) |
 | `foundry_pre_run_gate.mjs` | Fail-closed Ontology V2 pre-run gate (`Study -> Hypothesis -> Zero-Fit Evidence -> ResearchPlanVersion -> Active LearningDirectives -> ComputeLease`) |
 | `run_pipeline.sh` | End-to-end study runner: pre-run gate → SHA-256 pre-registration lock → Colab sandbox execution → artifact download → `monday-foundry-seam/v1` emission |
 | `consolidate_seam.py` | Deduplicates and normalizes per-run `seam-manifest/` directories into a single SHA-256-indexed `monday-foundry-seam/v1` bundle (`--base-dir` / `RSI_RESEARCH_ROOT`) |
-| `sync_to_unified_foundry.sh` | One-command sync of consolidated manifests (`sync:domains --require-index`), read-only Aliyun Tokyo discovery (`bybit-100usd-paper-tokyo` only), and baseline RSI `LearningDirective` seeding |
 | `register_strategy_b_v2_and_directives.mjs` | Idempotent registration of `LD-RSI-R7-01`, `LD-RSI-R8-01`, and `Strategy B v2` (`Strategy -> StrategyProposal -> StrategyVersion -> ValidationProtocol -> StrategyValidation`) |
+| `paper_engine/l2_shadow_runner.py` | Canonical 5-book pure-NumPy L2 `orderbook.50` shadow engine (`bybit-monday-l2-shadow.service`, zero real money, zero PyTorch runtime) |
+| `paper_engine/deploy_l2_shadow.sh` / `check_l2_shadow.sh` | Explicit-approval (`DEPLOY_PAPER_APPROVED=1`) deployment and read-only status probe for the Tokyo R25 5-book L2 shadow service |
+| `paper_engine/emit_tokyo_shadow_domain_manifests.mjs` | Read-only Tokyo Paper + R25 L2 Shadow collector emitting `Strategy` and `Trading` `monday-foundry-seam/v1` manifests for `npm run sync:domains` |
 | `paper_engine/strategy_b_paper_runner.py` | Isolated Paper-only Strategy B v2 runner (`PAPER_ONLY_ZERO_REAL_MONEY`, public WS/REST only, zero private keys) |
 | `paper_engine/deploy_paper_tokyo.sh` | Explicit-approval (`DEPLOY_PAPER_APPROVED=1`) Paper deployment helper targeting `bybit-100usd-paper-tokyo` with SHA-256 model verification |
 | `paper_engine/check_paper_status.sh` | Read-only status/ledger probe for the isolated Tokyo Paper runner (never prints public IPs) |
@@ -112,18 +116,18 @@ R10 keeps the result, report and Research manifest in its own `runs/<study_id>/a
 
 The report counts fitted model variants, executed strategy arms, and scored arm/partition/cost cells separately. Both scored partitions are historical diagnostics. The Research source keeps the report under the `FOLD_VALIDATION` marking. `consolidate_seam.py` checks the manifest and result digests and retains each attempt. A successful export records only the completed run's observed comparisons.
 
-### 3. Unified MDN Foundry Sync (`sync_to_unified_foundry.sh`)
+### 3. Unified MDN Foundry Domain Sync & L2 Shadow Telemetry
+
+Domain ingestion, infrastructure discovery, and shadow health checks run through native `MondayV2` `PipelineSyncSchedule`s and `npm run sync:domains` (replacing the retired `sync_to_unified_foundry.sh` wrapper).
 
 ```bash
-# Optional: point to an external local research root holding runs/*/seam-manifest
-export RSI_RESEARCH_ROOT="$HOME/Documents/monday-research/rsi-pipeline"
+# Emit read-only Strategy + Trading manifests from Tokyo Paper & R25 5-Book L2 Shadow
+node research-pipeline/paper_engine/emit_tokyo_shadow_domain_manifests.mjs
 
-./research-pipeline/sync_to_unified_foundry.sh --dry-run
-./research-pipeline/sync_to_unified_foundry.sh
+# Sync into MondayV2 with strict SHA-256 manifest verification
+source research-pipeline/foundry_env.sh operator
+npm run sync:domains -- --domain Strategy --domain Trading --manifest-dir "${MONDAY_SHADOW_SEAM_DIR:-$HOME/Documents/monday-research/rsi-pipeline/shadow-seam}" --require-index
 ```
-
-- Loads `0600` credentials at runtime from `~/.config/monday/` via `foundry_env.sh` (zero secrets stored in git).
-- Runs `consolidate_seam.py` → `node scripts/sync-domains.mjs --domain Data --domain Research --require-index` → read-only Aliyun discovery (`bybit-100usd-paper-tokyo` only) → `seed-rsi-directives.mjs`.
 
 ### 4. Cold Paper Telemetry Backflow (`paper_backflow_to_foundry.mjs`)
 
