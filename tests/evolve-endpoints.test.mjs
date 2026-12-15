@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { digest } from '@mdn-foundry/engine/packages/core/identity.js';
 import { completeComputeInvocationSchema } from '@mdn-foundry/engine/packages/runtime/compute-registry.js';
-import { checkRegistry, readback, serve, inspectInvocation } from '../research-pipeline/evolve_registry.mjs';
+import { checkRegistry, readback, serve, inspectInvocation, inspectScoring } from '../research-pipeline/evolve_registry.mjs';
 
 import { nativeProof, verifyRound } from '../research-pipeline/research.mjs';
 import { executionTools } from '../research-pipeline/agents_reader.mjs';
@@ -225,6 +225,40 @@ function invocation(attempt, output) {
   };
 }
 
+const missingBudget = { status: 'missing', budgetReservationId: null, ledgerEntryId: null };
+
+test('bound scoring reports only the verified scoring invocation budget references', async () => {
+  const result = { prediction: 0.2 };
+  const model = { ontology: 'MondayV2', modelName: 'ridge', modelVersion: 'v1' };
+  const record = {
+    ...model, id: randomUUID(), status: 'succeeded', completedAt: new Date().toISOString(), modelBindingId: randomUUID(),
+    result, outputDigest: digest(result), modelArtifactDigest: sha('model'), endpointId: randomUUID(),
+  };
+  const artifactId = randomUUID(), trainingRunId = randomUUID();
+  const services = {
+    get_compute_invocation: record,
+    get_model_artifact: { ...model, id: artifactId, trainingRunId, artifactDigest: record.modelArtifactDigest },
+    get_training_run: { ...model, id: trainingRunId, targetVersion: model.modelVersion, status: 'succeeded',
+      invocationId: randomUUID(), budgetReservationId: randomUUID(), ledgerEntryId: randomUUID() },
+  };
+  const inspect = () => inspectScoring({ service: name => services[name] }, record.id, artifactId);
+  assert.deepEqual((await inspect()).budgetReferences, missingBudget);
+  const budgetReservationId = randomUUID(), ledgerEntryId = randomUUID();
+  for (const [reservation, entry, status] of [
+    [null, null, 'missing'], [budgetReservationId, null, 'partial'], [null, ledgerEntryId, 'partial'],
+    [budgetReservationId, ledgerEntryId, 'both_reported'], ['res_' + budgetReservationId, 'le_' + ledgerEntryId, 'both_reported'],
+    ['x', 'x'.repeat(200), 'both_reported'], ['same', 'same', 'both_reported'],
+  ]) {
+    const refs = { budgetReservationId: reservation, ledgerEntryId: entry };
+    Object.assign(record, refs);
+    assert.deepEqual((await inspect()).budgetReferences, { status, ...refs });
+  }
+  for (const invalid of ['', '  ', ' x', 'x ', 'x\ny', 'x\u0085y', 'x'.repeat(201), [randomUUID()], 7]) {
+    record.ledgerEntryId = invalid;
+    await assert.rejects(inspect(), /Invalid invocation budget references/);
+  }
+});
+
 test('controller checks the exact grant and reads back the same invocation through Registry services', async t => {
   const trainer = await endpoint(t);
   const { client, objects, services } = await registryFor(trainer);
@@ -278,6 +312,8 @@ test('controller checks the exact grant and reads back the same invocation throu
   assert.equal(unified.schema, 'monday.research.readback.v1');
   assert.equal(unified.invocationId, proof.invocationId);
   assert.equal(unified.models[0].artifactDigest, proof.artifactDigest);
+  Object.assign(services.get_compute_invocation, { budgetReservationId: randomUUID(), ledgerEntryId: randomUUID() });
+  assert.equal(JSON.stringify(await nativeProof(client, trainer.directory, artifactId)), JSON.stringify(unified));
   run.invocationId = null;
   await assert.rejects(readback(client, trainer.directory, artifactId), /Training provenance/);
   run.invocationId = request.invocationId;
@@ -616,7 +652,24 @@ test('one native Agents round binds both approved Foundry attempts to the same c
     teamId, serverId, jobId: job, roundNumber: 1, roundId: round.id, studyId: 'study', planVersionId: 'plan',
     trainingInvocationId: train.request.invocationId, developmentInvocationId: dev.request.invocationId,
     trainingRunId: run.id, artifactId, artifactDigest: output.artifactDigest,
+    budgetReferences: { training: missingBudget, development: missingBudget },
   });
+  const trainRefs = { budgetReservationId: randomUUID(), ledgerEntryId: randomUUID() };
+  const devRefs = { budgetReservationId: trainRefs.ledgerEntryId, ledgerEntryId: null };
+  Object.assign(training.services.get_compute_invocation, trainRefs);
+  const devInvocation = development.services.get_compute_invocation;
+  Object.assign(devInvocation, devRefs);
+  assert.deepEqual((await verify()).budgetReferences, {
+    training: { status: 'both_reported', ...trainRefs }, development: { status: 'partial', ...devRefs },
+  });
+  for (const field of ['budgetReservationId', 'ledgerEntryId']) {
+    devInvocation[field] = trainRefs[field];
+    await assert.rejects(verify(), /Reused budget reference/);
+    devInvocation[field] = devRefs[field];
+  }
+  devInvocation.budgetReservationId = ' malformed';
+  await assert.rejects(verify(), /Invalid invocation budget references/);
+  devInvocation.budgetReservationId = devRefs.budgetReservationId;
   await assert.rejects(verifyRound(client, { ...args, jobId: '../jobs' }, () => assert.fail()), /Invalid Evolve/);
   await assert.rejects(verify({ trainDir: dev.directory, developmentDir: train.directory }), /training mismatch/);
   for (const [target, key, invalid] of [

@@ -56,6 +56,14 @@ export async function verifiedModel(client, artifactId, expectedDigest) {
   return { model, training };
 }
 
+// Foundry reports opaque references. Preserve each identifier exactly as received.
+function budgetReferences({ budgetReservationId = null, ledgerEntryId = null }) {
+  const ids = [budgetReservationId, ledgerEntryId].filter(id => id !== null);
+  check(ids.every(id => typeof id === 'string' && id.length > 0 && id.length <= 200 &&
+    id.trim() === id && !/\p{Cc}/u.test(id)), 'Invalid invocation budget references');
+  return { status: ['missing', 'partial', 'both_reported'][ids.length], budgetReservationId, ledgerEntryId };
+}
+
 export async function inspectScoring(client, invocationId, artifactId) {
   const record = await inspectInvocation(client, invocationId);
   check(record.modelBindingId && !record.servedDigestMismatch, 'Scoring binding unavailable');
@@ -66,6 +74,7 @@ export async function inspectScoring(client, invocationId, artifactId) {
     invocationId, endpointId: record.endpointId, outputDigest: record.outputDigest,
     artifactId, trainingRunId: training.id, trainingInvocationId: training.invocationId ?? null,
     servedDigestVerified: record.servedModelArtifactDigest === model.artifactDigest,
+    budgetReferences: budgetReferences(record),
   };
 }
 
@@ -254,7 +263,8 @@ export async function readbackAttempt(client, directory, artifactId, trainingTar
     modelName: model.modelName, modelVersion: model.modelVersion, datasetSnapshotDigest: policy.snapshotDigest,
     attemptId: policy.attemptId, invocationId: invocation.id, outputDigest: invocation.outputDigest,
     artifactId, artifactDigest: expected, trainingRunId: training.id, operation: policy.op };
-  return { policy, proof };
+  // Keep optional Registry metadata outside the immutable research receipt.
+  return { policy, proof, budgetReferences: budgetReferences(invocation) };
 }
 
 const jobId = invocationId => 'monday:' + invocationId;
