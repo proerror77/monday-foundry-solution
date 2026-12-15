@@ -103,7 +103,7 @@ async function registeredView(client, split, plan) {
   return { parent: lineage.parent, parentHash: lineage.parentHash };
 }
 
-export async function proposeEvolve(client, file) {
+async function evolveInputs(client, file) {
   const raw = await readFile(file);
   const plan = JSON.parse(raw);
   const { modelKind } = plan;
@@ -136,20 +136,57 @@ export async function proposeEvolve(client, file) {
   const transportDigest = sha(transport);
   const codeDigest = digest({ workerDigest, transportDigest });
   const planDigest = sha(raw);
-  const validator = fileURLToPath(new URL('./validate_evolve_views.py', import.meta.url));
-  const result = spawnSync('python3', ['-I', validator, dirname(file)], {
-    input: JSON.stringify({ train, inner_development: dev, feature, sealedFromMs, workerDigest }),
-  });
-  check(result.status === 0, 'Evolve view validation failed');
   const datasetVersionRefs = [train.datasetVersionId, dev.datasetVersionId];
   const summary = JSON.stringify({ dependencies, modelKind, planDigest, workerDigest, transportDigest, ...source, feature, purgeMs,
     sealedFromMs, train, inner_development: dev });
   check(isText(summary), 'Evolve dependencies exceed the Ontology limit');
-  const receipt = await submitProposal(client,
-    { studyId, title, problem, owner: 'research-agent', budgetRef, datasetVersionRefs,
+  return {
+    study: { studyId, title, problem, owner: 'research-agent', budgetRef, datasetVersionRefs,
       constraints: JSON.stringify({ hypothesisId, feature, purgeMs, sealedFromMs }) },
-    { hypothesisId, title, statement: hypothesis, method: 'Evolve' },
-    { planVersionId, title, version, proposedBy: 'research-agent', methods, dependencies: summary, datasetVersionRefs,
-      codeDigest, budgetRef, validationProtocol, addressedDirectiveRefs, directiveComplianceRationale });
-  return { ...receipt, hypothesisId, planDigest, workerDigest, transportDigest };
+    hypothesis: { hypothesisId, title, statement: hypothesis, method: 'Evolve' },
+    plan: { planVersionId, title, version, proposedBy: 'research-agent', methods, dependencies: summary,
+      datasetVersionRefs, codeDigest, budgetRef, validationProtocol, addressedDirectiveRefs, directiveComplianceRationale },
+    views: { train, inner_development: dev, feature, sealedFromMs, workerDigest },
+    digests: { planDigest, workerDigest, transportDigest },
+  };
+}
+
+const validator = fileURLToPath(new URL('./validate_evolve_views.py', import.meta.url));
+function validateViews(file, views) {
+  const result = spawnSync('python3', ['-I', validator, dirname(file)], { input: JSON.stringify(views) });
+  check(result.status === 0, 'Evolve view validation failed');
+  return result.stdout;
+}
+
+export async function proposeEvolve(client, file) {
+  const { study, hypothesis, plan, views, digests } = await evolveInputs(client, file);
+  validateViews(file, views);
+  const receipt = await submitProposal(client, study, hypothesis, plan);
+  return { ...receipt, hypothesisId: hypothesis.hypothesisId, ...digests };
+}
+
+export async function zeroFitEvolve(client, file) {
+  const { study, hypothesis, plan, views, digests } = await evolveInputs(client, file);
+  const { studyId } = study;
+  const { planVersionId, codeDigest } = plan;
+  const [current, registered, version] = await Promise.all([
+    read(client, 'Study', { studyId }, study),
+    read(client, 'Hypothesis', { hypothesisId: hypothesis.hypothesisId }, { ...hypothesis, studyRef: studyId }),
+    read(client, 'ResearchPlanVersion', { planVersionId }, { ...plan, studyRef: studyId }),
+  ]);
+  check(current && registered && version && (
+    (current.state === 'AwaitingPlanApproval' && version.approvalState === 'proposed' && !version.approvedBy) ||
+    (current.state === 'Executing' && version.approvalState === 'approved' &&
+      isText(version.approvedBy) && version.approvedBy !== version.proposedBy)
+  ), 'Inconsistent zero-fit study or plan state');
+
+  // The development snapshot is checked in the catalogue only. Never pass its view to the diagnostic.
+  const { train, feature, sealedFromMs, workerDigest } = views;
+  const result = validateViews(file, { train, feature, sealedFromMs, workerDigest, zeroFit: true });
+  return {
+    studyId, planVersionId, codeDigest, ...digests, datasetVersionRef: train.datasetVersionId,
+    snapshotDigest: train.snapshotDigest, feature, startMs: train.startMs, endMs: train.endMs,
+    method: 'zero_fit', scope: 'train', diagnosticOnly: true, algorithm: 'sign_signal_v1',
+    diagnosticDigest: sha(await readFile(validator)), ...JSON.parse(result),
+  };
 }
