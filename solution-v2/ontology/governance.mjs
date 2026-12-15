@@ -6,6 +6,9 @@
 //   strategy code, signs credentials, reads holdout rows, or directly pauses/resumes live trading.
 import { count, externalKey, flag, instant, key, list, number, oneOf, sha256, text } from './define.mjs';
 
+import { venueMetadata } from './trading/index.mjs';
+import { mevFamily } from './strategy/index.mjs';
+
 const empty = { type: 'object', additionalProperties: false, properties: {} };
 const refSchema = { type: 'object', required: ['type', 'id'], additionalProperties: false, properties: { type: { type: 'string' }, id: { type: 'string', minLength: 1, maxLength: 200 } } };
 const obj = (properties, required = []) => ({ type: 'object', additionalProperties: false, properties, ...(required.length ? { required } : {}) });
@@ -194,7 +197,7 @@ const ACTIONS = [
     objectParameters: { datasetVersion: 'DatasetVersion' },
   }),
   editAction('RegisterStrategy', 'Register a Strategy record in the Strategy Domain', {
-    parameters: { strategyId: key, title: text, objective: text, methodCategory: text, markets: text, owner: text },
+    parameters: { strategyId: key, title: text, objective: text, methodCategory: text, markets: text, owner: text, mevFamily },
     required: ['strategyId', 'title', 'owner'],
   }),
   editAction('RegisterStrategyProposal', 'Register a StrategyProposal referencing Studies and Findings', {
@@ -229,6 +232,7 @@ const ACTIONS = [
   editAction('RegisterExecutionVenue', 'Register an ExecutionVenue governance mirror', {
     parameters: {
       venueId: key, title: text, kind: oneOf('exchange', 'broker', 'chain'), rulesVersion: text,
+      ...Object.fromEntries(Object.entries(venueMetadata).map(([name, property]) => [name, property.schema])),
       status: oneOf('active', 'restricted', 'closed', 'unknown'),
     },
     required: ['venueId', 'title', 'kind'],
@@ -794,6 +798,9 @@ const ACTIONS = [
   }),
 
   // --- §11 Automated Governance / Reconciliation / Alerting Actions (strictly read/alert/review — never trades or deploys) ---
+  editAction('ReviewMarketCoverage', 'Record one coverage review per failed public market snapshot. No trading or research approval', {
+    parameters: { report: refSchema }, required: ['report'], objectParameters: { report: 'DataQualityReport' },
+  }),
   editAction('OpenAutomatedOperationalReview', 'Idempotently open an OperationalReview when Automate detects a committed StrategyDeployment transition (ActivationFailed or Suspended)', {
     parameters: { deployment: refSchema, deploymentRef: key, trigger: text, transitionId: text, reason: text, recommendations: text },
     required: ['reason'],

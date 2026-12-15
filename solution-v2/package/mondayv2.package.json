@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV2",
-  "version": "2.1.0",
-  "digest": "d06aabafbdb58e204b1e9a247567363ae00aee68055bd2ae45045ccfa0a69d48",
+  "version": "2.2.0",
+  "digest": "890a595103e374e1d843a580188bdfb12c5acdca21ebd05fca826c112a104158",
   "document": {
     "id": "MondayV2",
-    "version": "2.1.0",
+    "version": "2.2.0",
     "typeGroups": [
       {
         "apiName": "Research",
@@ -4471,11 +4471,79 @@
             },
             "required": false
           },
+          "networkFamily": {
+            "description": "Network interface family",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "evm",
+                "solana",
+                "move",
+                "other"
+              ]
+            },
+            "required": false
+          },
           "protocolId": {
             "description": "Protocol deployment on this network",
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false
+          },
+          "deploymentVersion": {
+            "description": "Version of this protocol deployment",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false
+          },
+          "settlementChainId": {
+            "description": "Settlement network, which may differ from the execution network",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false
+          },
+          "settlementModel": {
+            "description": "How trades settle",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "internal_ledger",
+                "on_chain",
+                "clearing",
+                "hybrid"
+              ]
+            },
+            "required": false
+          },
+          "custodyModel": {
+            "description": "Who controls the assets",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "custodial",
+                "self_custody",
+                "smart_contract",
+                "hybrid"
+              ]
+            },
+            "required": false
+          },
+          "capabilityRefs": {
+            "description": "Bound operations. Availability and authorization are separate checks",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+              },
+              "uniqueItems": true
             },
             "required": false
           },
@@ -4552,6 +4620,8 @@
                 "order_book",
                 "amm",
                 "hybrid",
+                "rfq",
+                "auction",
                 "other"
               ]
             },
@@ -4566,8 +4636,189 @@
                 "perpetual",
                 "future",
                 "option",
+                "event_contract",
                 "other"
               ]
+            },
+            "required": false
+          },
+          "pricingModel": {
+            "description": "Price formation independent of custody",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "order_book",
+                "amm_curve",
+                "oracle",
+                "index",
+                "hybrid"
+              ]
+            },
+            "required": false
+          },
+          "assetRepresentations": {
+            "description": "Venue-specific units and networks. Conversion requires separate evidence",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "assetId",
+                  "representationId",
+                  "kind"
+                ],
+                "properties": {
+                  "assetId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                  },
+                  "representationId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "custodial",
+                      "native",
+                      "wrapped",
+                      "bridged",
+                      "token",
+                      "other"
+                    ]
+                  },
+                  "chainId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                  },
+                  "decimals": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 255
+                  },
+                  "issuer": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  }
+                }
+              },
+              "uniqueItems": true
+            },
+            "required": false
+          },
+          "derivativeSpec": {
+            "description": "Terms reported by the derivatives venue",
+            "schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "underlyingAssetId",
+                "settlementAssetId"
+              ],
+              "properties": {
+                "underlyingAssetId": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                },
+                "settlementAssetId": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                },
+                "payoff": {
+                  "type": "string",
+                  "enum": [
+                    "linear",
+                    "inverse",
+                    "quanto"
+                  ]
+                },
+                "contractMultiplier": {
+                  "type": "string",
+                  "pattern": "^(?:[1-9][0-9]*(?:[.][0-9]+)?|0[.][0-9]*[1-9][0-9]*)$",
+                  "maxLength": 100
+                },
+                "fundingIntervalSeconds": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "expiry": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              }
+            },
+            "required": false
+          },
+          "predictionSpec": {
+            "description": "Venue-scoped outcome and adjudication terms. A title alone never proves equivalence",
+            "schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "eventId",
+                "marketId",
+                "outcomeId"
+              ],
+              "properties": {
+                "eventId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4000
+                },
+                "marketId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4000
+                },
+                "outcomeId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4000
+                },
+                "seriesId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4000
+                },
+                "conditionId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4000
+                },
+                "tokenId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4000
+                },
+                "resolutionSource": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4000
+                },
+                "rulesDigest": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                "closesAt": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "resolutionState": {
+                  "type": "string",
+                  "enum": [
+                    "open",
+                    "closed",
+                    "proposed",
+                    "disputed",
+                    "resolved",
+                    "settled",
+                    "void",
+                    "unknown"
+                  ]
+                }
+              }
             },
             "required": false
           },
@@ -14437,6 +14688,20 @@
         }
       },
       {
+        "apiName": "ExecutionVenueCapabilities",
+        "description": "Bound operations. Availability and authorization are separate checks",
+        "from": {
+          "type": "ExecutionVenue",
+          "name": "capabilities",
+          "cardinality": "many"
+        },
+        "to": {
+          "type": "ResourceCapability",
+          "name": "executionVenues",
+          "cardinality": "many"
+        }
+      },
+      {
         "apiName": "InstrumentVenue",
         "description": "Venue",
         "from": {
@@ -17921,6 +18186,18 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4000
+            },
+            "mevFamily": {
+              "type": "string",
+              "enum": [
+                "cex_dex",
+                "dex_dex",
+                "backrun",
+                "liquidation",
+                "jit_liquidity",
+                "intent_solver",
+                "cross_chain"
+              ]
             }
           },
           "required": [
@@ -18300,6 +18577,57 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4000
+            },
+            "exchangeModel": {
+              "type": "string",
+              "enum": [
+                "cex",
+                "dex"
+              ]
+            },
+            "chainId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "networkFamily": {
+              "type": "string",
+              "enum": [
+                "evm",
+                "solana",
+                "move",
+                "other"
+              ]
+            },
+            "protocolId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "deploymentVersion": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "settlementChainId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "settlementModel": {
+              "type": "string",
+              "enum": [
+                "internal_ledger",
+                "on_chain",
+                "clearing",
+                "hybrid"
+              ]
+            },
+            "custodyModel": {
+              "type": "string",
+              "enum": [
+                "custodial",
+                "self_custody",
+                "smart_contract",
+                "hybrid"
+              ]
             },
             "status": {
               "type": "string",
@@ -23732,6 +24060,56 @@
         "edits": true
       },
       {
+        "apiName": "ReviewMarketCoverage",
+        "description": "Record one coverage review per failed public market snapshot. No trading or research approval",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "report": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            }
+          },
+          "required": [
+            "report"
+          ]
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true
+      },
+      {
         "apiName": "OpenAutomatedOperationalReview",
         "description": "Idempotently open an OperationalReview when Automate detects a committed StrategyDeployment transition (ActivationFailed or Suspended)",
         "parameters": {
@@ -24605,6 +24983,18 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4000
+            },
+            "mevFamily": {
+              "type": "string",
+              "enum": [
+                "cex_dex",
+                "dex_dex",
+                "backrun",
+                "liquidation",
+                "jit_liquidity",
+                "intent_solver",
+                "cross_chain"
+              ]
             }
           },
           "required": [
@@ -24906,6 +25296,57 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4000
+            },
+            "exchangeModel": {
+              "type": "string",
+              "enum": [
+                "cex",
+                "dex"
+              ]
+            },
+            "chainId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "networkFamily": {
+              "type": "string",
+              "enum": [
+                "evm",
+                "solana",
+                "move",
+                "other"
+              ]
+            },
+            "protocolId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "deploymentVersion": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "settlementChainId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "settlementModel": {
+              "type": "string",
+              "enum": [
+                "internal_ledger",
+                "on_chain",
+                "clearing",
+                "hybrid"
+              ]
+            },
+            "custodyModel": {
+              "type": "string",
+              "enum": [
+                "custodial",
+                "self_custody",
+                "smart_contract",
+                "hybrid"
+              ]
             },
             "status": {
               "type": "string",
@@ -29875,6 +30316,42 @@
         "function": "RecordOperationalReview"
       },
       {
+        "apiName": "ReviewMarketCoverage",
+        "description": "Record one coverage review per failed public market snapshot. No trading or research approval",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "report": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            }
+          },
+          "required": [
+            "report"
+          ]
+        },
+        "objectParameters": {
+          "report": "DataQualityReport"
+        },
+        "submissionCriteria": [],
+        "function": "ReviewMarketCoverage"
+      },
+      {
         "apiName": "OpenAutomatedOperationalReview",
         "description": "Idempotently open an OperationalReview when Automate detects a committed StrategyDeployment transition (ActivationFailed or Suspended)",
         "parameters": {
@@ -30762,7 +31239,13 @@
           "title": "properties.title",
           "exchangeModel": "properties.exchangeModel",
           "chainId": "properties.chainId",
+          "networkFamily": "properties.networkFamily",
           "protocolId": "properties.protocolId",
+          "deploymentVersion": "properties.deploymentVersion",
+          "settlementChainId": "properties.settlementChainId",
+          "settlementModel": "properties.settlementModel",
+          "custodyModel": "properties.custodyModel",
+          "capabilityRefs": "properties.capabilityRefs",
           "kind": "properties.kind",
           "rulesVersion": "properties.rulesVersion",
           "status": "properties.status"
@@ -30777,6 +31260,10 @@
           "title": "properties.title",
           "marketMechanism": "properties.marketMechanism",
           "productKind": "properties.productKind",
+          "pricingModel": "properties.pricingModel",
+          "assetRepresentations": "properties.assetRepresentations",
+          "derivativeSpec": "properties.derivativeSpec",
+          "predictionSpec": "properties.predictionSpec",
           "baseAssetId": "properties.baseAssetId",
           "quoteAssetId": "properties.quoteAssetId",
           "poolId": "properties.poolId",

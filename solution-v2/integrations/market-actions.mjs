@@ -6,17 +6,12 @@ import { document } from '../ontology/index.mjs';
 import { collectDomain, sha256Text } from './domain-collectors.mjs';
 import { validateDomainRows, writeDomainSyncRun } from './domain-store.mjs';
 import { domainQueryFor, verifyNoGovernanceOverwrite } from './domain-sync.mjs';
-import { verifyMarketSnapshot } from './market-reception.mjs';
+import { marketChains as chains, verifyMarketSnapshot } from './market-reception.mjs';
 import { waitForIndexTransactions } from './sync.mjs';
 
 const local = new Ontology(document);
 const domains = ['Trading', 'Data'];
 const types = ['ExecutionVenue', 'Instrument', 'DataSource', 'Dataset', 'DatasetVersion'];
-const chains = new Map([
-  ['eip155:1', { market: 'ethereum', title: 'Ethereum mainnet' }],
-  ['eip155:56', { market: 'bsc', title: 'BNB Smart Chain mainnet' }],
-  ['solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp', { market: 'solana', title: 'Solana mainnet' }],
-]);
 
 function check(value, message) {
   if (!value) throw new Error(message);
@@ -24,16 +19,10 @@ function check(value, message) {
 
 function readMarket(dir) {
   const entries = verifyMarketSnapshot(dir);
-  const markets = [];
   const runs = domains.map(domain => {
     const bytes = readFileSync(entries[domain].path);
     check(sha256Text(bytes) === entries[domain].sha256, 'Market manifest changed');
     const manifest = JSON.parse(bytes);
-    if (domain === 'Trading') {
-      for (const venue of manifest.records.ExecutionVenue) {
-        markets.push(venue.exchangeModel === 'cex' ? 'coinbase' : chains.get(venue.chainId).market);
-      }
-    }
     const run = collectDomain(domain, manifest);
     validateDomainRows(run.rows, domain);
     check(!run.complete && run.scope.startsWith('market:') && run.inputs.every(input => input.status === 'ok')
@@ -41,14 +30,12 @@ function readMarket(dir) {
       && run.rows.every(row => types.includes(row.kind) && row.key.startsWith('src:market:')), 'Unexpected market source');
     return run;
   });
-  const scope = markets.join(',') === 'coinbase,ethereum'
-    ? 'market:coinbase-eth-usd:ethereum-uniswap-v3-weth-usdc-500' : 'market:' + markets.join(':');
-  check(runs.every(run => run.scope === scope), 'Unexpected market scope');
   const rows = runs.flatMap(run => run.rows);
   const of = kind => rows.filter(row => row.kind === kind).map(row => row.properties);
   const versions = of('DatasetVersion');
   check(versions.length && types.every(type => of(type).length === versions.length), 'Incomplete market graph');
-  const chainIds = [...new Set(of('ExecutionVenue').filter(v => v.exchangeModel === 'dex').map(v => v.chainId))];
+  const pools = new Set(of('Instrument').filter(i => i.marketMechanism === 'amm').map(i => i.venueRef));
+  const chainIds = [...new Set(of('ExecutionVenue').filter(v => pools.has(v.venueId)).map(v => v.chainId))];
   const observed = new Map();
   for (const version of versions) {
     const dataset = of('Dataset').find(item => item.datasetId === version.datasetRef);
@@ -78,9 +65,15 @@ async function validate(client, action, input) {
 async function preflight(client, runs, inventoryTarget) {
   check(client.organization === 'monday' && client.ontology === 'MondayV2', 'Unexpected market target');
   const live = new Ontology(await client.service('raw_definition'));
-  // The previous installation projects the original fields until its additive upgrade activates.
-  check(live.digest === local.digest || live.digest === '8c2d73ff34a3ea588a31a534c5ce308be8418c814476386b39824bc57d3420f6',
+  // Only known installations can project a subset of the local metadata.
+  check(live.digest === local.digest || live.digest === 'd06aabafbdb58e204b1e9a247567363ae00aee68055bd2ae45045ccfa0a69d48'
+    || live.digest === '8c2d73ff34a3ea588a31a534c5ce308be8418c814476386b39824bc57d3420f6',
     'Unexpected MondayV2 schema');
+  for (const { kind, key, properties } of runs.flatMap(run => run.rows)) {
+    const fields = live.object(kind).properties;
+    const projected = Object.entries(properties).filter(([field]) => Object.hasOwn(fields, field));
+    live.parseObject({ type: kind, id: key }, Object.fromEntries(projected));
+  }
   const connections = (await client.service('list_data_connections')).items;
   const pipelines = (await client.service('list_pipelines')).items;
   const selected = types.map(type => {
@@ -144,7 +137,7 @@ async function readback(client, live, rows, pipelines) {
 function decisions(chainIds, versions) {
   const actions = chainIds.map(chainId => {
     const input = { venueId: 'venue:chain:' + chainId, title: chains.get(chainId).title, kind: 'chain', status: 'unknown' };
-    return { action: 'RegisterExecutionVenue', type: 'ExecutionVenue', id: input.venueId, input, expected: input };
+    return { action: 'RegisterExecutionVenue', type: 'ExecutionVenue', chainId, id: input.venueId, input, expected: input };
   });
   for (const { hash, snapshotId } of versions) {
     // A passing report could authorize DataPreparation. A public sample never establishes continuous coverage.
@@ -183,6 +176,15 @@ export async function syncMarket({ dir, apply = false, client, execSql, inventor
   }
   for (const decision of decisionsToCheck) {
     const prior = await lookup(client, decision.type, decision.id);
+    if (decision.type === 'ExecutionVenue') {
+      const { chainId } = decision;
+      const fields = live.action(decision.action).parameters.properties;
+      // Older chain registrations belong to governance. Reuse them without changing their fields.
+      const typed = live.document.version === '2.2.0' && fields.chainId && fields.networkFamily;
+      if (typed && (!prior || !equal(prior.properties, decision.expected))) {
+        Object.assign(decision.input, { chainId, networkFamily: chains.get(chainId).family });
+      } else decision.unprojected = ['chainId', 'networkFamily'];
+    }
     check(!prior || equal(prior.properties, decision.expected), 'Governance key collision ' + decision.id);
     decision.reused = !!prior;
     if (!prior && decision.type === 'ExecutionVenue') await validate(client, decision.action, decision.input);
@@ -210,6 +212,8 @@ export async function syncMarket({ dir, apply = false, client, execSql, inventor
   }
   return {
     mode: 'applied', ...summary, version: live.document.version, inventory, pipelines, related: domains, unprojected,
-    actions: decisionsToCheck.map(({ action, id, reused }) => ({ action, id, reused })),
+    actions: decisionsToCheck.map(({ action, id, reused, unprojected }) => ({
+      action, id, reused, ...(unprojected && { unprojected }),
+    })),
   };
 }

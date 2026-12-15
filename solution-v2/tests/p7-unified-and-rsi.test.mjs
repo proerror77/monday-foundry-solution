@@ -6,6 +6,7 @@
 // 3. Shell-free read-only `aliyun.mjs` discovery adapter: strict `bybit-100usd-paper-tokyo` allowlist,
 //    fail-closed `eigos-tokyo-mvp` exclusion at query/filter/post-parse layers, and public/private IPv4/IPv6 + AccessKeyId redaction.
 import assert from 'node:assert/strict';
+import { AUTOMATE_RULES } from '../automate/rules.mjs';
 import { execFile } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -77,7 +78,7 @@ function mockObjects(records = {}, links = {}) {
 test('install-unified-foundry seals pure MondayV2 SolutionPackage and emits deterministic MDN-Apollo manifest in dry-run', async () => {
   const loaded = loadBuiltMondayV2Package();
   assert.equal(loaded.ontologyPackage.ontology, 'MondayV2');
-  assert.equal(loaded.automateSpecs.length, 4);
+  assert.equal(loaded.automateSpecs.length, AUTOMATE_RULES.length);
 
   const pkg = buildMondayV2SolutionPackage({ loaded });
   assert.equal(pkg.format, 'mdn-solution-package-v1');

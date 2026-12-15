@@ -36,7 +36,7 @@ const ARCHITECTURE = {
 };
 
 test('it compiles in the pinned engine as its own release', () => {
-  assert.deepEqual([model.document.id, model.document.version], ['MondayV2', '2.1.0']);
+  assert.deepEqual([model.document.id, model.document.version], ['MondayV2', '2.2.0']);
   assert.notEqual(model.document.id, v1.id, 'V1 stays as it is');
 });
 
@@ -269,5 +269,40 @@ test('what V2 takes from Foundry is in the pinned engine', () => {
     for (const module of modules) assert.ok(existsSync(new URL(module, engine)), `${capability}: ${module}`);
     for (const name of names) assert.ok(services.includes(`register('${name}'`), `${capability}: ${name}`);
     for (const key of schema) assert.ok(key in ontologySchema.shape, `${capability}: ${key}`);
+  }
+});
+
+test('one market contract separates custody, network, assets, price formation and adjudication', () => {
+  const venue = {
+    venueId: 'venue', title: 'Example', kind: 'exchange', exchangeModel: 'dex', chainId: 'eip155:8453',
+    networkFamily: 'evm', settlementChainId: 'eip155:1', protocolId: 'factory', deploymentVersion: 'v3',
+    settlementModel: 'on_chain', custodyModel: 'self_custody', capabilityRefs: ['quotes'],
+  };
+  const parse = (type, values) => model.parseObject({ type, id: values[model.object(type).primaryKey] }, values);
+  assert.deepEqual(parse('ExecutionVenue', venue), venue);
+  assert.throws(() => parse('ExecutionVenue', { ...venue, custodyModel: 'dex' }));
+  assert.equal(model.links.get('ExecutionVenueCapabilities').to.type, 'ResourceCapability');
+  const instrument = { instrumentId: 'sample', title: 'Sample', venueRef: 'venue', symbol: 'SAMPLE' };
+  const derivativeSpec = { underlyingAssetId: 'ETH', settlementAssetId: 'USDC', payoff: 'linear', contractMultiplier: '0.01', fundingIntervalSeconds: 3600 };
+  const perpetual = {
+    ...instrument, productKind: 'perpetual', marketMechanism: 'order_book', pricingModel: 'index', derivativeSpec,
+    assetRepresentations: [{ assetId: 'ETH', representationId: 'chain:wrapped', kind: 'wrapped', chainId: 'eip155:8453', decimals: 18 }],
+  };
+  assert.deepEqual(parse('Instrument', perpetual), perpetual);
+  for (const patch of [{ contractMultiplier: '0.0' }, { contractMultiplier: 0.01 }, { fundingIntervalSeconds: -1 }]) {
+    assert.throws(() => parse('Instrument', { ...perpetual, derivativeSpec: { ...derivativeSpec, ...patch } }));
+  }
+  const predictionSpec = { eventId: 'event', marketId: 'market', outcomeId: 'YES', conditionId: 'condition', tokenId: '900719925474099312345',
+    rulesDigest: 'a'.repeat(64), resolutionState: 'disputed', closesAt: '2026-01-01T00:00:00Z' };
+  const contract = { ...instrument, productKind: 'event_contract', pricingModel: 'order_book', predictionSpec };
+  assert.deepEqual(parse('Instrument', contract), contract);
+  for (const patch of [{ outcomeId: undefined }, { tokenId: 42 }, { rulesDigest: 'unknown' }, { closesAt: 'tomorrow' }]) {
+    assert.throws(() => parse('Instrument', { ...contract, predictionSpec: { ...predictionSpec, ...patch } }));
+  }
+  for (const type of ['ExecutionVenue', 'Instrument']) {
+    const mapping = document.dataSources.find(s => s.objectType === type).properties;
+    for (const name of Object.keys(typeOf(type).properties)) {
+      assert.equal(mapping[name], name === typeOf(type).primaryKey ? 'key' : 'properties.' + name);
+    }
   }
 });

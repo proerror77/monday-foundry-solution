@@ -52,4 +52,24 @@ Strategy.mevFamily 描述策略类别。searcherAttribution 记录身份判断�
 沿用 [Domain Sources](../../solution-v2/resources/domains.mjs) 的各自写入方。
 Trading 读者核对成交和结算，Strategy 读者查看分类。跨域读取沿用各域权限。
 新增属性可选，旧记录仍有效。本页的核对规则供读者解释事实，字段校验不替代跨记录对账。
-本次只定义语义，不接行情、导入交易、推断身份、计算盈亏或发起执行。
+
+## 2.2.0 的共同契约
+
+| 维度 | 对象与字段 | 判断依据 |
+| --- | --- | --- |
+| 交易入口 | ExecutionVenue.exchangeModel、protocolId、deploymentVersion | 按部署区分，同一协议可有多个网络 |
+| 托管与结算 | custodyModel、settlementModel、chainId、settlementChainId | 独立记录执行网络与结算网络。缺少证据时留空 |
+| 可用操作 | ExecutionVenue.capabilityRefs → ResourceCapability | 能力登记、当前可用性和操作授权分别核对 |
+| 报价与单位 | Instrument.pricingModel、assetRepresentations | 核对链、合约、精度和包装形式后才能换算 |
+| 衍生品 | derivativeSpec | 区分标的、结算资产、乘数、收益结构、资金费间隔和到期日 |
+| 事件合约 | predictionSpec | 按场所、事件、市场和结果定位。核对裁决来源、规则摘要、截止时间和状态 |
+
+例如，两个 ETH 永续合约即使采用同一报价单位，也可能以不同资产结算。
+两个预测市场即使标题相同，也可能在不同时间停止交易，或采用不同的裁决来源。
+没有规则等价证据时，不把它们合并为同一个结果。
+
+[公开市场接收](market-reception.md) 保留采样时点的证据，不创建基金账户的 Order 或 Fill。
+RegisterExecutionVenue 登记部署，RegisterStrategy 可声明 mevFamily。
+ReviewFailedMarketCoverage 匹配公开样本的失败报告。
+ReviewMarketCoverage 复核报告与 DatasetVersion 的摘要，再按摘要生成一条待处理的 OperationalReview。
+重复扫描复用同一记录。完整研究窗口须另行取证。

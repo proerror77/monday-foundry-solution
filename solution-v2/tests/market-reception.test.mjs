@@ -177,3 +177,42 @@ test('a rebuilt index cannot reassign observed swaps to a different chain, proto
     }
   }
 });
+
+test('each network binds its own pool at a finalized block and orders V3 deltas by token address', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'market-networks-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const [name, chain, address, wethFirst] of [
+    ['base', 8453, '0xd0b53d9277642d899df5c87a3966a349a798f224', true],
+    ['arbitrum', 42161, '0xc6962004f452be9203591991d15f6b388e09e8d0', true],
+    ['optimism', 10, '0x1fb3cf6e48f1e7b10213e7b6d87d4c073c7fdb7b', false],
+    ['polygon', 137, '0xa4d8c89f0c20efbe54cba9e7e7a7e509056228d9', false],
+  ]) {
+    const manifest = await receiveMarket({ markets: [name], fetchImpl: async (_, { body }) => {
+      const { method, params } = JSON.parse(body);
+      if (method === 'eth_getLogs') {
+        assert.deepEqual(params[0], { address, fromBlock: '0x42', toBlock: '0x141', topics: [log.topics[0]] });
+      }
+      if (method === 'eth_call') {
+        assert.deepEqual(params[1], { blockHash, requireCanonical: true });
+        assert.equal(params[0].to, name === 'base' ? '0x33128a8fc17869897dce68ed026d694621f6fdfd' : '0x1f98431c8ad98523631ae4a59f267346ea31f984');
+      }
+      const result = {
+        eth_chainId: '0x' + chain.toString(16),
+        eth_getBlockByNumber: params[0] === 'finalized' ? { number: '0x141', hash: blockHash }
+          : { number: '0x140', hash: blockHash, transactions: [transactionHash], timestamp: '0x69566100' },
+        eth_call: '0x' + word(BigInt(address)),
+        eth_getLogs: [{ ...log, address, blockNumber: '0x140' }],
+      }[method];
+      return Response.json({ jsonrpc: '2.0', id: 1, result });
+    } });
+    const venue = manifest.trading.records.ExecutionVenue[0];
+    assert.equal(venue.chainId, 'eip155:' + chain);
+    assert.equal(venue.networkFamily, 'evm');
+    assert.equal(venue.settlementModel, 'on_chain');
+    assert.equal(manifest.trading.records.Instrument[0].pricingModel, 'amm_curve');
+    const { latestSwap } = JSON.parse(manifest.evidence[0].bytes).observation;
+    assert.equal(latestSwap.wethDeltaAtoms, wethFirst ? '100000' : '-999999999999999999');
+    assert.equal(latestSwap.usdcDeltaAtoms, wethFirst ? '-999999999999999999' : '100000');
+    assert.equal(writeMarketSnapshot(join(dir, name), manifest).Data.recordCount, 3);
+  }
+});

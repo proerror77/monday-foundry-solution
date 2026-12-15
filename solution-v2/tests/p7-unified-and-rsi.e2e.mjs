@@ -10,6 +10,7 @@
 // Runs on its own throwaway Compose project (`monday-foundry-v2-p7-e2e`) and dedicated port (`3391`),
 // never touching monday-foundry-local (3310), monday-foundry-v2 (3312), or any other e2e test.
 import assert from 'node:assert/strict';
+import { AUTOMATE_RULES } from '../automate/rules.mjs';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -452,8 +453,8 @@ test('live install-unified-foundry installs MondayV2 SolutionPackage into an iso
   assert.equal(first.action, 'install');
   assert.equal(first.verification.ok, true, JSON.stringify(first.verification.checks));
   assert.equal(first.installation.owner, 'org:monday-unified');
-  assert.equal(first.automate.workflowsSaved, 4);
-  assert.equal(first.automate.rulesSaved, 4);
+  assert.equal(first.automate.workflowsSaved, AUTOMATE_RULES.length);
+  assert.equal(first.automate.rulesSaved, AUTOMATE_RULES.length);
 
   // 2. Idempotent second run -> noop-already-installed and zero workflow/rule revisions bumped.
   const second = await installUnifiedFoundry(installOpts, { getClient });
@@ -461,7 +462,7 @@ test('live install-unified-foundry installs MondayV2 SolutionPackage into an iso
   assert.equal(second.verification.ok, true, JSON.stringify(second.verification.checks));
   assert.equal(second.automate.workflowsSaved, 0);
   assert.equal(second.automate.rulesSaved, 0);
-  assert.equal(second.automate.unchanged, 4);
+  assert.equal(second.automate.unchanged, AUTOMATE_RULES.length);
 
   // 3. Pure readback verification (--verify-only).
   const verified = await installUnifiedFoundry({ ...installOpts, verifyOnly: true }, { getClient });

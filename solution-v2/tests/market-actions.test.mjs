@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
 import { document } from '../ontology/index.mjs';
 import { domainQueryFor } from '../integrations/domain-sync.mjs';
 import { receiveMarket, writeMarketSnapshot } from '../integrations/market-reception.mjs';
@@ -13,6 +14,16 @@ async function setup(t, overrides = {}) {
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const dir = join(base, 'sample');
   const sample = await receiveMarket({ markets: overrides.markets ?? ['ethereum'], fetchImpl: async (url, { body }) => {
+    if (url.includes('hyperliquid.xyz')) {
+      return Response.json([{ coin: 'ETH', tid: 123, time: 1767225600000, px: '1000', sz: '1', side: 'A' }]);
+    }
+    if (url.includes('kalshi.com')) {
+      return Response.json(url.includes('/trades') ? { trades: [{
+        ticker: 'KXETH-1', trade_id: 'T-123', created_time: '2026-01-01T00:00:00Z',
+        taker_outcome_side: 'yes', yes_price_dollars: '0.35', count_fp: '1',
+      }] } : { market: { ticker: 'KXETH-1', market_type: 'binary', event_ticker: 'KXETH',
+        rules_primary: 'Test rule', close_time: '2026-01-02T00:00:00Z' } });
+    }
     if (!body) {
       if (url.includes('/trades')) return Response.json([{ trade_id: 1, time: '2026-01-01T00:00:00Z', side: 'buy', price: '10', size: '1' }]);
       return Response.json({ id: 'ETH-USD', base_currency: 'ETH', quote_currency: 'USD',
@@ -102,6 +113,8 @@ test('offline planning, chain registration and negative coverage reports are rep
   const [chain, report] = result.actions.map(a => opts.emitted.get(a.id).properties);
   assert.equal(chain.venueId, 'venue:chain:eip155:1');
   assert.equal(chain.status, 'unknown');
+  assert.equal(chain.chainId, 'eip155:1');
+  assert.equal(chain.networkFamily, 'evm');
   assert.equal(report.result, 'fail');
   assert.equal(report.datasetVersionRef, result.snapshots[0]);
   const replay = await syncMarket(opts);
@@ -128,13 +141,37 @@ test('refuses stale writes or collisions before changing stored facts', async t 
 });
 
 test('rejects schema, target, source or pipeline drift before inventory writes', async t => {
-  for (const overrides of [{ scope: 'other' }, { mode: 'replace' }, { document: { ...document, version: '7.0.0' } }, { wrongOwner: true }]) {
+  await assert.rejects(setup(t, { scope: 'market:base' }), /Unexpected market scope/);
+  for (const overrides of [{ mode: 'replace' }, { document: { ...document, version: '7.0.0' } }, { wrongOwner: true }]) {
     const opts = await setup(t, overrides);
     if (overrides.wrongOwner) opts.client.organization = 'different';
     await assert.rejects(syncMarket(opts), /Unexpected/);
     assert.equal(opts.inventory.length, 0);
     assert.equal(opts.calls.length, 0);
   }
+});
+
+test('the 2.1 productKind constraint rejects an event contract before any inventory write', async t => {
+  const opts = await setup(t, { markets: ['hyperliquid', 'kalshi'] });
+  // Reproduce only the released 2.1 enum. Keep the digest check and local 2.2 validation intact.
+  const prior = structuredClone(document);
+  prior.version = '2.1.0';
+  const instrument = prior.objectTypes.find(type => type.apiName === 'Instrument');
+  instrument.properties.productKind.schema.enum = ['spot', 'perpetual', 'future', 'option', 'other'];
+  const legacy = new Ontology(prior);
+  const service = opts.client.service;
+  opts.client.service = async (name, input) => {
+    if (name === 'raw_definition') {
+      const parse = Ontology.prototype.parseObject;
+      t.mock.method(Ontology.prototype, 'parseObject', function (ref, properties) {
+        return parse.call(ref.type === 'Instrument' ? legacy : this, ref, properties);
+      });
+    }
+    return service(name, input);
+  };
+  await assert.rejects(syncMarket(opts), /productKind/);
+  assert.deepEqual(opts.inventory, []);
+  assert.deepEqual(opts.calls, []);
 });
 
 test('source lineage is required before governance and a missing Action readback fails', async t => {
@@ -174,4 +211,32 @@ test('only the owning market observation determines whether metadata is stale', 
   earlier.properties.symbol = 'newer';
   earlier.observed_at = instrument.observed_at;
   await assert.rejects(syncMarket(opts), /Stale market metadata/);
+});
+
+test('DEX order books and prediction trades keep their own coverage without registering chains', async t => {
+  const opts = await setup(t, { markets: ['hyperliquid', 'kalshi'] });
+  const result = await syncMarket(opts);
+  assert.equal(result.records, 10);
+  assert.deepEqual(result.chainIds, []);
+  assert.deepEqual(result.actions.map(a => a.action), ['RegisterDataQualityReport', 'RegisterDataQualityReport']);
+  const versions = opts.inventory.filter(r => r.kind === 'DatasetVersion').map(r => r.properties);
+  assert.deepEqual(versions.map(v => JSON.parse(v.lineage).eventId).sort(), ['123', 'T-123']);
+  assert.ok(versions.every(v => v.coverageFrom === v.coverageTo && Date.parse(v.coverageFrom) === 1767225600000));
+  assert.deepEqual(opts.inventory.filter(r => r.kind === 'Dataset').map(v => v.properties.assetClass).sort(),
+    ['crypto-perpetual', 'event-contract']);
+});
+
+test('keeps prior chain registrations untyped and rejects conflicting network identities', async t => {
+  const opts = await setup(t);
+  const { actions: [chain] } = await syncMarket(opts);
+  const legacy = opts.emitted.get(chain.id).properties;
+  delete legacy.chainId;
+  delete legacy.networkFamily;
+  const replay = await syncMarket(opts);
+  assert.equal(replay.actions[0].reused, true);
+  assert.deepEqual(replay.actions[0].unprojected, ['chainId', 'networkFamily']);
+  assert.equal(legacy.chainId, undefined);
+  assert.equal(opts.calls.filter(a => a === 'RegisterExecutionVenue').length, 1);
+  Object.assign(legacy, { chainId: 'eip155:56', networkFamily: 'evm' });
+  await assert.rejects(syncMarket(opts), /Governance key collision/);
 });
