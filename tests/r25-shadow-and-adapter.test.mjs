@@ -326,7 +326,7 @@ ns = {
     'np': np, 'math': __import__('math'), 'json': __import__('json'),
     'datetime': __import__('datetime'), 'deque': deque, 'Path': pathlib.Path,
 }
-wanted_assigns = {'FEE_MAKER_BPS', 'FEE_TAKER_BPS', 'LATENCY_MS', 'TTL_MS', 'WARMUP_BARS', 'RING_LEN', 'DEPTH_BPS', 'CATASTROPHIC_SL_BPS', 'MAX_CONCURRENT', 'CB_COOLDOWN_MS', 'SEQ_LEN', 'ORDERBOOK_DEPTH', 'TAKER_RING_SECS', 'LARGE_TRADE_USD'}
+wanted_assigns = {'FEE_MAKER_BPS', 'FEE_TAKER_BPS', 'LATENCY_MS', 'TTL_MS', 'WARMUP_BARS', 'RING_LEN', 'DEPTH_BPS', 'CATASTROPHIC_SL_BPS', 'MAX_CONCURRENT', 'CB_COOLDOWN_MS', 'SEQ_LEN', 'ORDERBOOK_DEPTH', 'TAKER_RING_SECS', 'LARGE_TRADE_USD', 'OI_DELTA_WINDOW_MS', 'OI_DELTA_TOLERANCE_MS', 'OI_SAMPLE_INTERVAL_MS'}
 wanted_defs = {'utc_now_iso', 'compute_features_and_seq_from_ohlcv', 'TakerFlowRing', 'ShadowBook', 'MondayL2ShadowEngine'}
 for node in tree.body:
     if isinstance(node, ast.Assign):
@@ -473,13 +473,18 @@ with tempfile.TemporaryDirectory() as td:
     assert cov is True and low_px <= 97.6 and q_qty > 0.0 and q_usd > 0.0
 
     # Ticker snapshot + partial delta (preserves OI when delta only updates fundingRate)
-    eng2.on_ticker(0, t0, {'openInterestValue': '1000000', 'fundingRate': '0.0001', 'markPrice': '100.0'})
-    eng2.oi_hist_1m[0].append(1000000.0)
-    eng2.on_ticker(0, t0 + 1000, {'fundingRate': '0.00015'})
+    # 1) Too-old baseline (30m ago) and too-recent baseline (2s ago) must both yield oi_delta_15m_pct = None
+    eng2.on_ticker(0, t0 - 1_800_000, {'openInterestValue': '800000', 'fundingRate': '0.0001', 'markPrice': '100.0'})
+    eng2.on_ticker(0, t0 - 2_000, {'openInterestValue': '1050000'})
+    assert eng2.l2_microstructure_snapshot(0, t0)['oi_delta_15m_pct'] is None
+
+    # 2) Valid 15m baseline (t0 - 900_000) yields exact +5.0% OI delta; partial funding delta preserves OI
+    eng2.oi_hist[0].clear()
+    eng2.on_ticker(0, t0 - 900_000, {'openInterestValue': '1000000', 'fundingRate': '0.0001', 'markPrice': '100.0'})
+    eng2.on_ticker(0, t0 - 1_000, {'fundingRate': '0.00015'})
     assert abs(eng2.oi_usd[0] - 1000000.0) < 1e-6
     assert abs(eng2.funding_rate[0] - 0.00015) < 1e-9
-    eng2.on_ticker(0, t0 + 2000, {'openInterestValue': '1050000'})
-    eng2.oi_hist_1m[0].append(1050000.0)
+    eng2.on_ticker(0, t0, {'openInterestValue': '1050000'})
 
     # Record Taker Flow trades across time (one 400s ago -> outside 1m/5m, inside 15m; two recent -> inside 1m/5m/15m)
     eng2.taker_flow.record(0, t0 - 400_000, 100.0, 20.0, 'Buy')    # $2,000 Buy @ -400s

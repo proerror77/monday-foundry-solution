@@ -59,6 +59,9 @@ SEQ_LEN = 60
 ORDERBOOK_DEPTH = 200
 TAKER_RING_SECS = 900
 LARGE_TRADE_USD = 5000.0
+OI_DELTA_WINDOW_MS = 15 * 60 * 1000
+OI_DELTA_TOLERANCE_MS = 120_000
+OI_SAMPLE_INTERVAL_MS = 15_000
 
 
 def utc_now_iso() -> str:
@@ -780,7 +783,7 @@ class MondayL2ShadowEngine:
         self.funding_rate = np.full(self.ns, np.nan, np.float64)
         self.mark_px = np.full(self.ns, np.nan, np.float64)
         self.ticker_ready = np.zeros(self.ns, np.bool_)
-        self.oi_hist_1m = [deque(maxlen=16) for _ in range(self.ns)]
+        self.oi_hist = [deque(maxlen=96) for _ in range(self.ns)]
         self.taker_flow = TakerFlowRing(self.ns, TAKER_RING_SECS)
         self.last_ws_ms = 0
         self.cb_blocked_until_ms = 0
@@ -952,6 +955,7 @@ class MondayL2ShadowEngine:
             time.sleep(0.03)
         r = sess.get("https://api.bybit.com/v5/market/tickers", params={"category": "linear"}, timeout=15)
         r.raise_for_status()
+        now_warm_ms = int(time.time() * 1000)
         for it in (r.json().get("result") or {}).get("list") or []:
             s = self.sym_idx.get(it.get("symbol"))
             if s is not None:
@@ -961,7 +965,7 @@ class MondayL2ShadowEngine:
                     self.last_px[s] = float(it.get("lastPrice") or 0)
                     if it.get("openInterestValue"):
                         self.oi_usd[s] = float(it["openInterestValue"])
-                        self.oi_hist_1m[s].append(self.oi_usd[s])
+                        self._record_oi_sample(s, now_warm_ms, self.oi_usd[s])
                     if it.get("fundingRate"):
                         self.funding_rate[s] = float(it["fundingRate"])
                     if it.get("markPrice"):
@@ -994,9 +998,39 @@ class MondayL2ShadowEngine:
             self.l2_ready[s] = True
             self.last_ws_ms = rx_ms
 
+    def _record_oi_sample(self, s: int, ts_ms: int, oi_usd: float):
+        if not (math.isfinite(oi_usd) and oi_usd > 0.0):
+            return
+        hist = self.oi_hist[s]
+        if hist and (ts_ms - hist[-1][0]) < OI_SAMPLE_INTERVAL_MS:
+            return
+        hist.append((int(ts_ms), float(oi_usd)))
+        cutoff = int(ts_ms) - (OI_DELTA_WINDOW_MS + 2 * OI_DELTA_TOLERANCE_MS)
+        while len(hist) > 1 and hist[0][0] < cutoff:
+            hist.popleft()
+
+    def _compute_oi_delta_15m_pct(self, s: int, now_ms: int, oi_now: float):
+        if not (math.isfinite(oi_now) and oi_now > 0.0):
+            return None
+        hist = self.oi_hist[s]
+        if not hist:
+            return None
+        target_ms = int(now_ms) - OI_DELTA_WINDOW_MS
+        best_err = None
+        best_val = None
+        for ts_ms, val in hist:
+            err = abs(ts_ms - target_ms)
+            if err <= OI_DELTA_TOLERANCE_MS and (best_err is None or err < best_err):
+                best_err = err
+                best_val = val
+        if best_val is None or best_val <= 0.0:
+            return None
+        return round(100.0 * (oi_now - best_val) / best_val, 4)
+
     def on_ticker(self, s: int, rx_ms: int, data: dict):
         """Ingest Bybit V5 linear `tickers.{sym}` snapshot or partial delta (OI, funding, mark)."""
         updated = False
+        oi_updated = False
         mp_raw = data.get("markPrice")
         if mp_raw not in (None, ""):
             try:
@@ -1013,6 +1047,7 @@ class MondayL2ShadowEngine:
                 if math.isfinite(oiv) and oiv >= 0.0:
                     self.oi_usd[s] = oiv
                     updated = True
+                    oi_updated = True
             except Exception:
                 pass
         elif data.get("openInterest") not in (None, "") and np.isfinite(self.mark_px[s]) and self.mark_px[s] > 0.0:
@@ -1021,6 +1056,7 @@ class MondayL2ShadowEngine:
                 if math.isfinite(oi_qty) and oi_qty >= 0.0:
                     self.oi_usd[s] = oi_qty * float(self.mark_px[s])
                     updated = True
+                    oi_updated = True
             except Exception:
                 pass
         fr_raw = data.get("fundingRate")
@@ -1032,6 +1068,8 @@ class MondayL2ShadowEngine:
                     updated = True
             except Exception:
                 pass
+        if oi_updated:
+            self._record_oi_sample(s, rx_ms, float(self.oi_usd[s]))
         if updated:
             self.ticker_ready[s] = True
             self.last_ws_ms = rx_ms
@@ -1079,11 +1117,7 @@ class MondayL2ShadowEngine:
             })
         oi_now = float(self.oi_usd[s])
         snap["oi_usd"] = round(oi_now, 2) if math.isfinite(oi_now) else None
-        oi_hist = self.oi_hist_1m[s]
-        if math.isfinite(oi_now) and len(oi_hist) >= 2 and oi_hist[0] > 0.0:
-            snap["oi_delta_15m_pct"] = round(100.0 * (oi_now - oi_hist[0]) / oi_hist[0], 4)
-        else:
-            snap["oi_delta_15m_pct"] = None
+        snap["oi_delta_15m_pct"] = self._compute_oi_delta_15m_pct(s, now_ms, oi_now)
         fr = float(self.funding_rate[s])
         snap["funding_rate"] = round(fr, 7) if math.isfinite(fr) else None
         return snap
@@ -1180,7 +1214,7 @@ class MondayL2ShadowEngine:
 
         for s in range(self.ns):
             if np.isfinite(self.oi_usd[s]) and self.oi_usd[s] > 0.0:
-                self.oi_hist_1m[s].append(float(self.oi_usd[s]))
+                self._record_oi_sample(s, now_ms, float(self.oi_usd[s]))
 
         sig_arms = {}
         for arm_name, book in self.books.items():
