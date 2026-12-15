@@ -173,3 +173,14 @@ Any package upgrade or installation requires its own compatibility and rollback 
 - [MCP capabilities by phase](https://github.com/proerror77/MDN-Agents/blob/50d8216caec673ab4fcdfe4897311915dd825cb1/crates/mdn-agents-api/src/foundry_compute_ml.rs#L74-L107)
 - [Foundry model binding, approval and readback tests](https://github.com/proerror77/MDN-Foundry/blob/ddd9517c788d7c7694faba9832a2c3638440a3cc/tests/100-ml-evolve-closed-loop.test.ts)
 - [Current MondayV2 guards](../../solution-v2/implementation.mjs) and [lifecycle transitions](../../solution-v2/machinery/index.mjs)
+
+## Ridge development diagnostics
+
+The baseline and every challenger use the same scoring rules. Keep the native zero-safety-regression constraint enabled.
+
+- `meanNetBps` averages net outcomes over every row. Abstentions contribute zero.
+- `executedCount` counts simulated decisions where the absolute forecast strictly exceeds the round-trip cost.
+- `safetyScore` measures the fraction of executed decisions with nonnegative outcomes after costs. It is zero when no decisions execute.
+
+This bounded proxy measures the frequency of nonnegative outcomes. It cannot establish financial safety, loss magnitude or promotion eligibility.
+Real research requires independent approval of the revised worker digest and scoring rules before execution.

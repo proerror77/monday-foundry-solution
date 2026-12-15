@@ -122,13 +122,20 @@ def score(directory, rows, policy):
     require(len(rows) >= data["minSamples"])
     cost = number(policy["roundTripBps"])
     require(cost > 0)
-    returns = []
+    executed_returns = []
     for x, y in rows:
         forecast = number(model["slope"] * x + model["intercept"])
-        returns.append(math.copysign(1, forecast) * y - cost if abs(forecast) > cost else 0)
+        if abs(forecast) > cost:
+            executed_returns.append(math.copysign(1, forecast) * y - cost)
+    executed = len(executed_returns)
+    nonnegative = sum(outcome >= 0 for outcome in executed_returns)
     return {
         "modelArtifactDigest": digest(raw), "holdoutSnapshotDigest": policy["snapshotDigest"],
-        "metrics": {"meanNetBps": math.fsum(returns) / len(rows)},
+        "metrics": {
+            "meanNetBps": math.fsum(executed_returns) / len(rows),
+            "executedCount": executed,
+            "safetyScore": nonnegative / executed if executed else 0,
+        },
         "sampleCount": len(rows), "evalCostUsd": policy["costUsd"],
     }, None
 
