@@ -10,7 +10,10 @@ node research-pipeline/paper_engine/paper_backflow_to_foundry.mjs --audit-window
 Both commands read the registered MondayV2 facts and the isolated service. Neither writes.
 For five-minute sync, configure the existing controller to call this command without arguments.
 Each tick reads current status and hashes without scanning historical files.
-Stale observations (15 minutes), host ambiguity and identity drift fail closed.
+Each tick has a 270-second budget. Foundry requests can use up to 60 seconds each.
+The writer reserves 60 seconds for readback. A lost Action response triggers readback only.
+The writer checks the 15-minute freshness limit before submission and after readback.
+Host ambiguity and identity drift fail closed. Errors include the stage and elapsed milliseconds.
 Inactive or failed services retain a separate observation at the original status time.
 They block validation and return exit code 2 after snapshot readback. Other failures use 1.
 

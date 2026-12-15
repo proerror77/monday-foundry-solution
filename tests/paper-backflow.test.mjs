@@ -4,7 +4,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { capture, run } from '../research-pipeline/paper_engine/paper_backflow_to_foundry.mjs';
+import { unifiedClient } from '../solution-v2/integrations/foundry-target.mjs';
+import { capture, paperFetch, run, tickBudget } from '../research-pipeline/paper_engine/paper_backflow_to_foundry.mjs';
 import { codeDigest, frozenRunner, host, limits, modelDigest, parameterDigest, protocol, protocolId, validationId,
   versionId, windowFrom, windowTo } from '../research-pipeline/paper_engine/strategy_b_v2.mjs';
 import { auditWindow, sha256 } from '../research-pipeline/paper_engine/paper_window.mjs';
@@ -58,6 +59,80 @@ test('a lost response and repeated tick resolve to one persisted canonical snaps
   assert.equal(saved.reconciled, 'unknown');
   saved.hash = 'f'.repeat(64);
   await assert.rejects(run(h), /readback mismatch/);
+});
+
+test('a timed out Foundry Action is read back, never retried by the shared client', async () => {
+  const h = setup();
+  const { query, apply } = h.op;
+  h.tick = tickBudget();
+  h.op = unifiedClient({ baseUrl: 'http://127.0.0.1:4780', token: 'test',
+    fetchImpl: paperFetch(h.tick, async (url, { body }) => {
+      const payload = JSON.parse(body);
+      if (payload.query) return Response.json(query(payload.query));
+      apply(payload.action, payload.input);
+      throw new DOMException('lost response', 'TimeoutError');
+    }) });
+  const result = await run(h);
+  assert.equal(h.tick.diagnostic().stage, 'readback');
+  assert.deepEqual(await run(h), result);
+  assert.deepEqual(h.writes, ['RegisterPortfolioSnapshot']);
+});
+
+test('a stalled query fails once without exposing transport details', async () => {
+  let calls = 0;
+  const op = unifiedClient({ baseUrl: 'http://127.0.0.1:4780', token: 'test',
+    fetchImpl: paperFetch(tickBudget(), async () => {
+      calls++;
+      throw new DOMException('sensitive context', 'TimeoutError');
+    }) });
+  await assert.rejects(op.query({ type: 'StrategyVersion' }), error => !String(error).includes('sensitive'));
+  assert.equal(calls, 1);
+});
+
+test('request timeouts allow a long read and preserve the last minute for verification', async t => {
+  let ms = 0;
+  const tick = tickBudget(() => ms);
+  const limits = [];
+  t.mock.method(AbortSignal, 'timeout', limit => {
+    limits.push(limit);
+    return new AbortController().signal;
+  });
+  const send = paperFetch(tick, async () => Response.json({}));
+  await send('/ontology/query', {});
+  ms = 180000;
+  await send('/ontology/actions', {});
+  ms = 235000;
+  await send('/ontology/query', {});
+  assert.deepEqual(limits, [60000, 30000, 35000]);
+  ms = 270000;
+  await assert.rejects(send('/ontology/query', {}), /deadline/);
+});
+
+test('an exhausted readback budget prevents submission and reports the stage', async () => {
+  const h = setup();
+  let ms = 0;
+  h.tick = tickBudget(() => ms);
+  const query = h.op.query;
+  h.op.query = q => {
+    if (q.type === 'PortfolioSnapshot') ms = 210000;
+    return query(q);
+  };
+  await assert.rejects(run(h), /deadline/);
+  assert.deepEqual(h.tick.diagnostic(), { stage: 'submit', elapsedMs: 210000 });
+  assert.deepEqual(h.writes, []);
+});
+
+for (const when of ['lookup', 'readback']) test('observation expires during ' + when, async () => {
+  const h = setup();
+  const query = h.op.query;
+  let ms = 0;
+  h.now = () => instant + ms;
+  h.op.query = q => {
+    if (q.type === 'PortfolioSnapshot' && (when === 'lookup' || h.writes.length)) ms = 900000;
+    return query(q);
+  };
+  await assert.rejects(run(h), /Stale/);
+  assert.equal(h.writes.length, when === 'lookup' ? 0 : 1);
 });
 
 test('a write without readback is not successful', async () => {
