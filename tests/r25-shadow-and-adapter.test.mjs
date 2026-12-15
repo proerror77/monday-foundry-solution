@@ -193,9 +193,12 @@ base_train = {
     },
 }
 
-# 1. Valid pinned request passes validation
+# 1. Valid pinned request passes validation (both R25 and R26 CQL workerModes)
 parsed = train_svc.validate_request(base_train)
 assert parsed['input']['workerMode'] == 'monday_deep_wick_v1'
+r26_train = json.loads(json.dumps(base_train))
+r26_train['input']['hyperparameters'] = {'workerMode': 'monday_deep_wick_r26_cql_v1'}
+assert train_svc.validate_request(r26_train)['input']['workerMode'] == 'monday_deep_wick_r26_cql_v1'
 
 # 2. Missing workerMode must fail closed (no synthetic torch.randn fallback)
 bad_mode = json.loads(json.dumps(base_train))
@@ -552,6 +555,67 @@ test('resolveActiveOntologyRelease queries authoritative list_resources independ
     },
   };
   await assert.rejects(() => resolveActiveOntologyRelease(wrongOntClient, 'MondayV2'), /Unable to resolve active ontologyRelease/);
+});
+
+test('pipeline_worker_r26_foundry enforces sealed-holdout exclusion, causal adaptive depth, per-symbol cooldown, and pure-NumPy CQL forward', () => {
+  const out = runPy(`
+import ast, math, pathlib
+
+src = pathlib.Path('research-pipeline/pipeline_worker_r26_foundry.py').read_text()
+for forbidden in ('rsi-r23-sealed-1208-1215', 'dec08_dec15', 'diag_dec08_15', '2026-12-15'):
+    assert forbidden not in src, f'forbidden sealed-holdout ref {forbidden!r} in R26 worker'
+
+try:
+    import numpy as np
+except ImportError:
+    print('R26_NUMPY_SKIP')
+    raise SystemExit(0)
+
+tree = ast.parse(src)
+ns = {'math': math, 'np': np}
+wanted_assigns = {'POST_FILL_CHECKPOINTS', 'POST_STATE_DIM', 'FEE_MAKER_RT_BPS', 'FEE_TAKER_RT_BPS', 'EARLY_CUT_EXTRA_SLIP_BPS', 'SL_EXTRA_SLIP_BPS', 'CATASTROPHIC_SL_BPS', 'TTL_BARS'}
+wanted_fns = {'adaptive_depth_bps_from_atr60', 'filter_admitted_with_sym_cooldown', 'numpy_cql_forward'}
+for node in tree.body:
+    if isinstance(node, ast.Assign):
+        if any(isinstance(t, ast.Name) and t.id in wanted_assigns for t in node.targets):
+            exec(compile(ast.Module([node], []), '<r26>', 'exec'), ns)
+    elif isinstance(node, ast.FunctionDef) and node.name in wanted_fns:
+        exec(compile(ast.Module([node], []), '<r26>', 'exec'), ns)
+
+# 1. Volatility-adaptive depth clamps major low-vol to 120bp and high-vol alt to 350bp
+assert ns['adaptive_depth_bps_from_atr60'](15.0) == 120.0
+assert ns['adaptive_depth_bps_from_atr60'](35.0) == 210.0
+assert ns['adaptive_depth_bps_from_atr60'](80.0) == 350.0
+assert ns['adaptive_depth_bps_from_atr60'](float('nan')) == 200.0
+
+# 2. Per-symbol post-exit cooldown blocks repeat fills on the same symbol within 60m while allowing other symbols
+t = np.array([100, 120, 125, 175], dtype=np.int32)
+ex = np.array([110, 130, 135, 185], dtype=np.int32)
+sym = np.array([0, 0, 1, 0], dtype=np.int16)
+sc = np.array([0.8, 0.9, 0.7, 0.85], dtype=np.float64)
+keep = ns['filter_admitted_with_sym_cooldown'](t, ex, sym, sc, max_concurrent=4, sym_cooldown_bars=60)
+# idx 0 (sym 0, ex=110 -> unlock at 171) admitted; idx 1 (sym 0 @ 120 < 171) blocked; idx 2 (sym 1 @ 125) admitted; idx 3 (sym 0 @ 175 >= 171) admitted!
+assert keep.tolist() == [True, False, True, True], f'unexpected cooldown mask: {keep.tolist()}'
+
+# 3. Pure-NumPy CQL forward runs cleanly and returns finite 3-action Q-values [HOLD, EARLY_CUT, TIGHTEN_TP]
+rng = np.random.default_rng(7)
+w = {
+    'cql_fc1_weight': rng.normal(0, 0.1, (64, 20)).astype(np.float32),
+    'cql_fc1_bias': np.zeros(64, np.float32),
+    'cql_ln1_weight': np.ones(64, np.float32),
+    'cql_ln1_bias': np.zeros(64, np.float32),
+    'cql_fc2_weight': rng.normal(0, 0.1, (64, 64)).astype(np.float32),
+    'cql_fc2_bias': np.zeros(64, np.float32),
+    'cql_ln2_weight': np.ones(64, np.float32),
+    'cql_ln2_bias': np.zeros(64, np.float32),
+    'cql_out_weight': rng.normal(0, 0.1, (3, 64)).astype(np.float32),
+    'cql_out_bias': np.zeros(3, np.float32),
+}
+q = ns['numpy_cql_forward'](w, 'cql', rng.normal(0, 1, (5, 20)).astype(np.float32))
+assert q.shape == (5, 3) and np.all(np.isfinite(q))
+print('R26_GUARDS_OK')
+`);
+  assert.ok(out === 'R26_GUARDS_OK' || out === 'R26_NUMPY_SKIP', `unexpected R26 output: ${out}`);
 });
 
 test('l2_shadow_runner updates rolling threshold buffer on rejected candidates and matches training sequence features when numpy is available', () => {
