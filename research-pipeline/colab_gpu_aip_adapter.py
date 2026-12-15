@@ -1,0 +1,516 @@
+#!/usr/bin/env python3
+"""
+Async-Callback Colab GPU ComputeEndpoint Adapter for MDN Foundry (MondayV2) & MDN Agents AIP Evolve.
+
+Lightweight HTTP dispatcher (`127.0.0.1:18681` train / `127.0.0.1:18682` inner_development) that offloads
+all ML/DL execution to Google Colab GPU runtimes via `colab` CLI (zero local CPU/GPU training load).
+
+Security & Scientific Isolation Invariants:
+  - Constant-time HMAC Bearer token verification (`MONDAY_ENDPOINT_TOKEN`, >= 32 chars).
+  - Enforces `ontology == "MondayV2"` and `executionMode == "async_callback"`.
+  - Role & workerMode isolation (fail-closed — ZERO synthetic fallback):
+      * `--role train` accepts ONLY `op == "train"`, `trainingSplitName == "train"`,
+        `workerMode == "monday_deep_wick_v1"`, and exact pinned `datasetSnapshotDigest`.
+      * `--role evaluate_holdout` fails closed until a real frozen-model evaluation workerMode is wired;
+        never fabricates synthetic metrics or sample counts.
+  - Derives completion `datasetSnapshotDigest` strictly from verified worker output.
+  - Restricts orphan Colab VM cleanup strictly to allocations created by THIS invocation (never unassigns
+    pre-existing or concurrent jobs' healthy GPU runtimes).
+"""
+import argparse
+import fcntl
+import hashlib
+import hmac
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+MAX_BODY = 512 * 1024
+ALLOWED_GPUS = {"T4", "L4", "A100", "H100"}
+SUPPORTED_TRAIN_WORKER_MODES = {"monday_deep_wick_v1"}
+PINNED_DEEP_WICK_DATASET_SHA256 = "c8cabbfe884d77549344a7fab4f7a5085f969f4a51d1eae9a632affcd65d4e96"
+DEFAULT_GCS_BUCKET = os.environ.get("MONDAY_GCS_BUCKET", "monday-oi-research-2026")
+DEFAULT_GPU_POOL_PREFIX = os.environ.get("MONDAY_COLAB_POOL_PREFIX", "colab:default:consumer:")
+
+
+def canonical_json_bytes(obj) -> bytes:
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+
+
+def sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def check_colab_adc_ready(colab_bin: str) -> dict:
+    adc_path = Path.home() / ".config/gcloud/application_default_credentials.json"
+    info = {
+        "colabBin": colab_bin if Path(colab_bin).exists() else None,
+        "adcCredentialsPresent": adc_path.exists(),
+    }
+    if not info["colabBin"]:
+        info["ready"] = False
+        info["reason"] = f"colab CLI not found at {colab_bin}"
+        return info
+    if not adc_path.exists():
+        info["ready"] = False
+        info["reason"] = "GCP Application Default Credentials missing (~/.config/gcloud/application_default_credentials.json)"
+        return info
+    try:
+        p = subprocess.run([colab_bin, "--auth=adc", "sessions"], capture_output=True, text=True, timeout=20)
+        info["sessionsProbeExit"] = p.returncode
+        if p.returncode == 0:
+            info["ready"] = True
+            info["reason"] = "Colab ADC authenticated and reachable"
+        else:
+            info["ready"] = False
+            info["reason"] = (p.stderr or p.stdout or "colab sessions failed").strip()[:300]
+    except Exception as exc:
+        info["ready"] = False
+        info["reason"] = f"colab probe error: {exc}"
+    return info
+
+
+def list_colab_assignment_endpoints(colab_bin: str) -> set:
+    colab_py = Path(colab_bin).resolve().parent / "python"
+    if not colab_py.exists():
+        return set()
+    p = subprocess.run(
+        [
+            str(colab_py),
+            "-c",
+            (
+                "import json; from colab_cli.auth import AuthProvider; from colab_cli.common import state; "
+                "state.auth_provider=AuthProvider.ADC; "
+                "print(json.dumps([a.endpoint for a in state.client.list_assignments()]))"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    if p.returncode != 0:
+        return set()
+    try:
+        items = json.loads(p.stdout.strip() or "[]")
+        return {str(ep) for ep in items if ep}
+    except Exception:
+        return set()
+
+
+def unassign_specific_colab_endpoints(colab_bin: str, endpoints: set) -> list:
+    if not endpoints:
+        return []
+    colab_py = Path(colab_bin).resolve().parent / "python"
+    if not colab_py.exists():
+        return []
+    target_list = sorted(endpoints)
+    subprocess.run(
+        [
+            str(colab_py),
+            "-c",
+            (
+                "import json, sys; from colab_cli.auth import AuthProvider; from colab_cli.common import state; "
+                "state.auth_provider=AuthProvider.ADC; "
+                "[state.client.unassign(ep) for ep in json.loads(sys.argv[1])]"
+            ),
+            json.dumps(target_list),
+        ],
+        check=False,
+        timeout=45,
+    )
+    return target_list
+
+
+def _with_cross_process_alloc_lock():
+    lock_path = Path(os.environ.get("MONDAY_COLAB_ALLOC_LOCK", str(Path(tempfile.gettempdir()) / "monday_colab_alloc.lock")))
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fp = open(lock_path, "a+")
+    fcntl.flock(fp.fileno(), fcntl.LOCK_EX)
+    return fp
+
+
+def _release_cross_process_alloc_lock(fp):
+    if fp is None:
+        return
+    try:
+        fcntl.flock(fp.fileno(), fcntl.LOCK_UN)
+    finally:
+        fp.close()
+
+
+class ColabAipService:
+    def __init__(self, role: str, token: str, colab_bin: str, foundry_callback_url: str, foundry_token_file: str, default_gpu: str = "T4"):
+        if role not in ("train", "evaluate_holdout"):
+            raise ValueError(f"Unsupported role: {role}")
+        if len(token) < 32:
+            raise ValueError("MONDAY_ENDPOINT_TOKEN must be >= 32 characters")
+        self.role = role
+        self.token = token.encode("utf-8")
+        self.colab_bin = colab_bin
+        self.foundry_callback_url = foundry_callback_url.rstrip("/")
+        self.foundry_token_file = foundry_token_file
+        self.default_gpu = default_gpu.upper()
+        self.lock = threading.Lock()
+        self.alloc_lock = threading.Lock()
+        self.jobs = {}
+
+    def verify_bearer(self, header_value: str) -> bool:
+        if not header_value or not header_value.startswith("Bearer "):
+            return False
+        got = header_value[7:].strip().encode("utf-8")
+        return hmac.compare_digest(got, self.token)
+
+    def health_payload(self) -> dict:
+        colab = check_colab_adc_ready(self.colab_bin)
+        ready = bool(colab.get("ready"))
+        with self.lock:
+            active = sum(1 for j in self.jobs.values() if j["status"] in ("queued", "running"))
+        return {
+            "ok": ready,
+            "healthy": ready,
+            "status": "ok" if ready else "unhealthy",
+            "service": "monday-aip-colab-gpu-adapter",
+            "role": self.role,
+            "executionMode": "async_callback",
+            "host": socket.gethostname(),
+            "defaultGpu": self.default_gpu,
+            "activeJobs": active,
+            "colab": colab,
+            "supportedTrainWorkerModes": sorted(SUPPORTED_TRAIN_WORKER_MODES),
+            "pinnedDatasetSha256": PINNED_DEEP_WICK_DATASET_SHA256,
+        }
+
+    def validate_request(self, req: dict) -> dict:
+        if not isinstance(req, dict):
+            raise ValueError("Request body must be a JSON object")
+        if req.get("ontology") != "MondayV2":
+            raise ValueError(f"Expected ontology='MondayV2', got {req.get('ontology')!r}")
+        if req.get("executionMode") != "async_callback":
+            raise ValueError(f"Expected executionMode='async_callback', got {req.get('executionMode')!r}")
+        inv_id = str(req.get("invocationId") or "").strip()
+        if not inv_id:
+            raise ValueError("Missing invocationId")
+        data = req.get("input")
+        if not isinstance(data, dict):
+            raise ValueError("Missing input object")
+        op = data.get("op")
+        if op != self.role:
+            raise ValueError(f"Endpoint role '{self.role}' refuses op '{op}'")
+
+        worker_mode = str(data.get("workerMode") or (data.get("hyperparameters") or {}).get("workerMode") or "").strip()
+
+        if self.role == "train":
+            if data.get("trainingSplitName") != "train":
+                raise ValueError(f"Training endpoint requires trainingSplitName='train', got {data.get('trainingSplitName')!r}")
+            for k in ("evolveJobId", "trainingRunId", "datasetSnapshotDigest", "hyperparameters"):
+                if k not in data or data[k] in (None, ""):
+                    raise ValueError(f"Missing required train field: {k}")
+            if worker_mode not in SUPPORTED_TRAIN_WORKER_MODES:
+                raise ValueError(
+                    f"Unsupported or missing workerMode {worker_mode!r}; synthetic training fallback is disabled. "
+                    f"Supported modes: {sorted(SUPPORTED_TRAIN_WORKER_MODES)}"
+                )
+            ds_digest = str(data["datasetSnapshotDigest"]).strip()
+            if ds_digest != PINNED_DEEP_WICK_DATASET_SHA256:
+                raise ValueError(
+                    f"Snapshot provenance mismatch: requested datasetSnapshotDigest '{ds_digest}' "
+                    f"does not match pinned worker dataset '{PINNED_DEEP_WICK_DATASET_SHA256}'"
+                )
+            data = dict(data, workerMode=worker_mode)
+        else:
+            if data.get("holdoutSplitName") != "inner_development":
+                raise ValueError(f"Inner-dev endpoint refuses holdoutSplitName={data.get('holdoutSplitName')!r} (must be 'inner_development')")
+            for k in ("evolveJobId", "modelArtifactDigest", "holdoutSnapshotDigest", "minSamples"):
+                if k not in data or data[k] in (None, ""):
+                    raise ValueError(f"Missing required evaluate_holdout field: {k}")
+            if data.get("datasetSnapshotDigest") and data["datasetSnapshotDigest"] == data["holdoutSnapshotDigest"]:
+                raise ValueError("Anti-leakage violation: holdoutSnapshotDigest matches training snapshot")
+            # Fail closed: never execute a synthetic toy model or report fabricated evaluation success!
+            raise ValueError(
+                "Fail-closed: real frozen-model Colab evaluation worker is not implemented yet for evaluate_holdout; "
+                "synthetic evaluation fallback is prohibited"
+            )
+
+        gpu = str(data.get("gpuTier") or self.default_gpu).upper()
+        if gpu not in ALLOWED_GPUS:
+            raise ValueError(f"Unsupported gpuTier '{gpu}'; allowed: {sorted(ALLOWED_GPUS)}")
+        return {"invocationId": inv_id, "gpu": gpu, "input": data}
+
+    def enqueue(self, parsed: dict) -> dict:
+        inv_id = parsed["invocationId"]
+        gpu = parsed["gpu"]
+        job_id = f"colab-aip-{self.role}-{inv_id[:12]}"
+        with self.lock:
+            existing = self.jobs.get(inv_id)
+            if existing:
+                return existing["ack"]
+            ack = {
+                "status": "queued",
+                "jobId": job_id,
+                "externalJobId": job_id,
+                "runnerHost": socket.gethostname(),
+                "gpuTier": gpu,
+                "computePoolRef": f"{DEFAULT_GPU_POOL_PREFIX}{gpu}",
+            }
+            self.jobs[inv_id] = {"status": "queued", "jobId": job_id, "ack": ack, "createdAt": time.time()}
+        t = threading.Thread(target=self._run_job, args=(inv_id, job_id, gpu, parsed["input"]), daemon=True)
+        t.start()
+        return ack
+
+    def _post_foundry_completion(self, invocation_id: str, job_id: str, status: str, result=None, error=None):
+        if not self.foundry_callback_url or not self.foundry_token_file or not Path(self.foundry_token_file).exists():
+            print(f"[warn] callback skipped (no foundry callback config) inv={invocation_id} status={status}", flush=True)
+            return
+        token = Path(self.foundry_token_file).read_text(encoding="utf-8").strip()
+        payload = {
+            "_organization": "monday",
+            "_ontology": "MondayV2",
+            "invocationId": invocation_id,
+            "status": status,
+            "callbackId": f"cb:{job_id}",
+            "externalJobId": job_id,
+        }
+        if status == "succeeded":
+            payload["result"] = result
+        else:
+            payload["error"] = str(error or "Colab GPU execution failed")[:1900]
+        body = json.dumps(payload).encode("utf-8")
+        last_err = None
+        for attempt in range(1, 9):
+            req = urllib.request.Request(
+                f"{self.foundry_callback_url}/ontology/services/complete_compute_invocation",
+                data=body,
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=45) as resp:
+                    resp_body = resp.read().decode("utf-8", errors="replace")[:300]
+                    print(f"[callback] inv={invocation_id} status={status} attempt={attempt} http={resp.status} body={resp_body}", flush=True)
+                    return
+            except urllib.error.HTTPError as exc:
+                err_body = exc.read().decode("utf-8", errors="replace")[:300]
+                last_err = f"HTTP {exc.code}: {err_body}"
+                print(f"[callback-http-err] inv={invocation_id} status={status} attempt={attempt} {last_err}", flush=True)
+                if 400 <= exc.code < 500 and exc.code != 429:
+                    return
+            except Exception as exc:
+                last_err = str(exc)
+                print(f"[callback-err] inv={invocation_id} status={status} attempt={attempt} err={last_err}", flush=True)
+            time.sleep(min(20, attempt * 4))
+        print(f"[callback-exhausted] inv={invocation_id} status={status} last_err={last_err}", flush=True)
+
+    def _run_job(self, invocation_id: str, job_id: str, gpu: str, data: dict):
+        with self.lock:
+            self.jobs[invocation_id]["status"] = "running"
+        session = f"aip-{self.role[:4]}-{invocation_id[:8]}"
+        workdir = Path(tempfile.mkdtemp(prefix=f"aip_{self.role}_"))
+        cfg_file = workdir / "colab.json"
+        started_vm = False
+        alloc_attempted = False
+        pre_existing_endpoints = set()
+        try:
+            colab_state = check_colab_adc_ready(self.colab_bin)
+            if not colab_state["ready"]:
+                raise RuntimeError(f"Fail-closed: {colab_state['reason']}")
+
+            cli = [self.colab_bin, "--auth=adc", "--config", str(cfg_file)]
+            # Serialize allocation snapshot + `colab new` across threads and processes so orphan cleanup touches ONLY this invocation's allocation
+            with self.alloc_lock:
+                lock_fp = _with_cross_process_alloc_lock()
+                try:
+                    pre_existing_endpoints = list_colab_assignment_endpoints(self.colab_bin)
+                    alloc_attempted = True
+                    try:
+                        subprocess.run(cli + ["new", "-s", session, "--gpu", gpu, "--high-mem"], check=True, timeout=240)
+                        started_vm = True
+                    except Exception:
+                        after_endpoints = list_colab_assignment_endpoints(self.colab_bin)
+                        orphan_endpoints = after_endpoints - pre_existing_endpoints
+                        if orphan_endpoints:
+                            unassign_specific_colab_endpoints(self.colab_bin, orphan_endpoints)
+                        raise
+                finally:
+                    _release_cross_process_alloc_lock(lock_fp)
+
+            job_json = workdir / "job_input.json"
+            job_json.write_text(json.dumps({"role": self.role, "invocationId": invocation_id, "jobId": job_id, "input": data}, sort_keys=True))
+            subprocess.run(cli + ["upload", "-s", session, str(job_json), "/content/aip_job_input.json"], check=True, timeout=120)
+
+            pipe_root = Path(__file__).resolve().parent
+            if data.get("workerMode") != "monday_deep_wick_v1":
+                raise RuntimeError(f"Fail-closed: unsupported workerMode {data.get('workerMode')!r}")
+
+            import tarfile
+            bundle_tar = workdir / "rsi_pipe_bundle.tar.gz"
+            with tarfile.open(bundle_tar, "w:gz") as tf:
+                tf.add(pipe_root / "pipeline_worker_r25_foundry.py", arcname="pipeline_worker_r25_foundry.py")
+                for lib_py in sorted((pipe_root / "lib").glob("*.py")):
+                    tf.add(lib_py, arcname=f"lib/{lib_py.name}")
+            subprocess.run(cli + ["upload", "-s", session, str(bundle_tar), "/content/rsi_pipe_bundle.tar.gz"], check=True, timeout=120)
+
+            gcs_tok = subprocess.check_output(["gcloud", "auth", "application-default", "print-access-token"], text=True, timeout=30).strip()
+            tok_tmp = workdir / ".gcs_tok"
+            tok_tmp.write_text(gcs_tok)
+            os.chmod(tok_tmp, 0o600)
+            subprocess.run(
+                cli + ["exec", "-s", session, "--timeout", "120"],
+                input="import os, tarfile\nos.makedirs('/content/rsi_pipeline', exist_ok=True)\nwith tarfile.open('/content/rsi_pipe_bundle.tar.gz') as tf:\n    tf.extractall('/content/rsi_pipeline')\n",
+                text=True, capture_output=True, check=True, timeout=150,
+            )
+            subprocess.run(cli + ["upload", "-s", session, str(tok_tmp), "/content/rsi_pipeline/.gcs_tok"], check=True, timeout=60)
+            tok_tmp.unlink(missing_ok=True)
+
+            run_code = (
+                "import os, subprocess, sys\n"
+                "env = dict(os.environ, GCS_TOKEN_FILE='/content/rsi_pipeline/.gcs_tok')\n"
+                "p = subprocess.run([sys.executable, '/content/rsi_pipeline/pipeline_worker_r25_foundry.py', '/content/aip_job_input.json'], env=env, text=True)\n"
+                "try: os.remove('/content/rsi_pipeline/.gcs_tok')\n"
+                "except OSError: pass\n"
+                "if p.returncode != 0: raise RuntimeError(f'worker exit {p.returncode}')\n"
+            )
+            subprocess.run(cli + ["exec", "-s", session, "--timeout", "900"], input=run_code, text=True, capture_output=True, check=True, timeout=960)
+            out_local = workdir / "aip_job_output.json"
+            bundle_local = workdir / "shadow_bundle_r25.tar.gz"
+            subprocess.run(cli + ["download", "-s", session, "/content/aip_job_output.json", str(out_local)], check=True, timeout=120)
+            subprocess.run(cli + ["download", "-s", session, "/content/shadow_bundle_r25.tar.gz", str(bundle_local)], check=True, timeout=180)
+            parsed_out = json.loads(out_local.read_bytes())
+
+            art_digest = sha256_hex(bundle_local.read_bytes())
+            if art_digest != parsed_out.get("bundleTarSha256"):
+                raise RuntimeError(f"Downloaded bundle SHA mismatch: {art_digest} != {parsed_out.get('bundleTarSha256')}")
+            verified_ds_digest = str(parsed_out.get("datasetSnapshotDigest") or "").strip()
+            if verified_ds_digest != str(data["datasetSnapshotDigest"]).strip():
+                raise RuntimeError(
+                    f"Worker verified datasetSnapshotDigest mismatch: worker={verified_ds_digest!r} != request={data['datasetSnapshotDigest']!r}"
+                )
+
+            # Verify shadow_manifest_r25.json is present inside the downloaded tarball before publishing
+            with tarfile.open(bundle_local, "r:gz") as tf:
+                names = set(tf.getnames())
+                if "shadow_bundle_r25/shadow_manifest_r25.json" not in names:
+                    raise RuntimeError("Missing shadow_bundle_r25/shadow_manifest_r25.json inside exported bundle tarball")
+
+            target_ver = str(data.get("targetVersion") or f"r25-{invocation_id[:8]}")
+            gcs_uri = f"gs://{DEFAULT_GCS_BUCKET}/foundry-models/monday-deep-wick-hetero/{target_ver}/{art_digest}.tar.gz"
+            subprocess.run(["gcloud", "storage", "cp", str(bundle_local), gcs_uri], check=True, timeout=180)
+
+            # Archive locally outside git repo under RSI_RESEARCH_ROOT/runs/
+            research_root = Path(os.environ.get("RSI_RESEARCH_ROOT", str(Path.home() / "Documents" / "monday-research" / "rsi-pipeline")))
+            arch_dir = research_root / "runs" / f"foundry-{target_ver}"
+            arch_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(out_local, arch_dir / "r25_foundry_output.json")
+            shutil.copy2(bundle_local, arch_dir / "shadow_bundle_r25.tar.gz")
+
+            result = {
+                "artifactDigest": art_digest,
+                "artifactUri": gcs_uri,
+                "datasetSnapshotDigest": verified_ds_digest,
+                "trainingCostUsd": float(data.get("estimatedCostUsd", 0.25)),
+                "metrics": parsed_out,
+            }
+            with self.lock:
+                self.jobs[invocation_id]["status"] = "succeeded"
+            self._post_foundry_completion(invocation_id, job_id, "succeeded", result=result)
+        except Exception as exc:
+            with self.lock:
+                self.jobs[invocation_id]["status"] = "failed"
+            self._post_foundry_completion(invocation_id, job_id, "failed", error=str(exc))
+        finally:
+            if started_vm:
+                subprocess.run([self.colab_bin, "--auth=adc", "--config", str(cfg_file), "stop", "-s", session], check=False, timeout=90)
+            elif alloc_attempted:
+                # Re-check strictly for endpoints newly created after pre_existing_endpoints (never account-wide)
+                with self.alloc_lock:
+                    lock_fp = _with_cross_process_alloc_lock()
+                    try:
+                        orphan_endpoints = list_colab_assignment_endpoints(self.colab_bin) - pre_existing_endpoints
+                        if orphan_endpoints:
+                            unassign_specific_colab_endpoints(self.colab_bin, orphan_endpoints)
+                    finally:
+                        _release_cross_process_alloc_lock(lock_fp)
+            shutil.rmtree(workdir, ignore_errors=True)
+
+
+def make_handler(service: ColabAipService):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            sys.stdout.write(f"[{time.strftime('%H:%M:%S')}] [{service.role}] " + (fmt % args) + "\n")
+            sys.stdout.flush()
+
+        def _send_json(self, code: int, obj: dict):
+            body = json.dumps(obj, sort_keys=True).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.path == "/health":
+                auth = self.headers.get("Authorization", "")
+                if auth and not service.verify_bearer(auth):
+                    return self._send_json(401, {"error": "Unauthorized"})
+                payload = service.health_payload()
+                return self._send_json(200 if payload["ok"] else 503, payload)
+            return self._send_json(404, {"error": "Not found"})
+
+        def do_POST(self):
+            if self.path != "/compute":
+                return self._send_json(404, {"error": "Not found"})
+            if not service.verify_bearer(self.headers.get("Authorization", "")):
+                return self._send_json(401, {"error": "Unauthorized"})
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= 0 or length > MAX_BODY:
+                    return self._send_json(400, {"error": "Invalid Content-Length"})
+                raw = self.rfile.read(length)
+                req = json.loads(raw.decode("utf-8"))
+                parsed = service.validate_request(req)
+                ack = service.enqueue(parsed)
+                return self._send_json(202, ack)
+            except Exception as exc:
+                return self._send_json(400, {"error": str(exc)})
+
+    return Handler
+
+
+def main():
+    p = argparse.ArgumentParser(description="Colab GPU Async-Callback ComputeEndpoint adapter for MDN Agents AIP")
+    p.add_argument("--role", choices=["train", "evaluate_holdout"], required=True)
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, required=True)
+    p.add_argument("--token-file", required=True)
+    p.add_argument("--colab-bin", default=str(Path.home() / ".local/bin/colab"))
+    p.add_argument("--foundry-callback-url", default="http://127.0.0.1:4780")
+    p.add_argument("--foundry-token-file", default="")
+    p.add_argument("--default-gpu", default="T4")
+    args = p.parse_args()
+
+    token = Path(args.token_file).read_text(encoding="utf-8").strip()
+    svc = ColabAipService(
+        role=args.role,
+        token=token,
+        colab_bin=args.colab_bin,
+        foundry_callback_url=args.foundry_callback_url,
+        foundry_token_file=args.foundry_token_file,
+        default_gpu=args.default_gpu,
+    )
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(svc))
+    print(f"Listening role={args.role} on http://{args.host}:{args.port} (gpu={args.default_gpu})", flush=True)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
