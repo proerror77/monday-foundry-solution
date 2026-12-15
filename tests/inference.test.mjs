@@ -11,17 +11,21 @@ import { registerComputeEndpointSchema } from '@mdn-foundry/engine/packages/runt
 import { inferenceServer, inferenceSpec } from '../research-pipeline/inference.mjs';
 import { sha } from '../research-pipeline/research_outputs.mjs';
 
+const cutoff = 17 * 8 * 3_600_000;
 const models = JSON.parse(execFileSync('python3', ['-I', '-c', `
 import json, runpy
 from uuid import uuid4
-fit = runpy.run_path('research-pipeline/evolve_endpoint.py')['fit']
-def train(alpha):
-    policy = {'input': {'trainingRunId': str(uuid4()), 'hyperparameters': {'alpha': alpha}},
-              'feature': 'signal', 'endMs': 1000, 'snapshotDigest': 'c'*64,
+worker = runpy.run_path('research-pipeline/evolve_endpoint.py')
+def train(rate, direction):
+    horizon = 8 * 3_600_000
+    rows = [(x, direction * 100 * x, i * horizon, (i + 1) * horizon) for i, x in enumerate([-1, 1] * 8)]
+    snapshot = worker['digest'](worker['encode'](rows))
+    policy = {'input': {'trainingRunId': str(uuid4()), 'hyperparameters': {'learningRate': rate}},
+              'feature': 'signal', 'endMs': 17 * horizon, 'snapshotDigest': snapshot,
               'artifactPrefix': 'model:example', 'costUsd': 0}
-    result, raw = fit([(-1,-12),(0,0),(1,12)], policy)
-    return [result, raw.decode()]
-print(json.dumps([train(1), train(2)]))
+    result, raw = worker['fit'](rows, policy)
+    return [result, raw.decode(), worker['predict'](json.loads(raw), 2)]
+print(json.dumps([train(0.01, 1), train(0.02, -1)]))
 `]));
 
 async function fixture(t) {
@@ -45,7 +49,7 @@ async function fixture(t) {
       throw Error('Unexpected service');
     },
   };
-  const options = { client, endpointId: id, directory, release, token, port: 0, now: () => 100000 };
+  const options = { client, endpointId: id, directory, release, token, port: 0, now: () => cutoff + 100000 };
   const server = await inferenceServer(options);
   t.after(() => server.close());
   const spec = inferenceSpec(server.address().port);
@@ -58,11 +62,12 @@ async function fixture(t) {
 
   async function attempt(index = 0, alter) {
     let [result, raw] = structuredClone(models[index]);
+    const bytes = JSON.parse(raw);
     if (alter) {
       raw = JSON.stringify(alter(JSON.parse(raw)));
       result.artifactDigest = sha(raw);
+      result.artifactUri = 'model:example/' + result.artifactDigest;
     }
-    const bytes = JSON.parse(raw);
     const path = join(directory, result.artifactDigest);
     await writeFile(path, raw);
     const model = { id: randomUUID(), ontology, classification, modelName: 'fixture', modelVersion: 'v' + index,
@@ -70,11 +75,11 @@ async function fixture(t) {
       artifactKind: 'weights_bundle' };
     const training = { id: bytes.trainingRunId, ontology, classification, status: 'succeeded', modelName: model.modelName,
       targetVersion: model.modelVersion, invocationId: randomUUID(), datasetSnapshotDigest: bytes.trainingSnapshot,
-      hyperparameters: { alpha: bytes.alpha } };
+      hyperparameters: { learningRate: bytes.learningRate } };
     const trained = { id: training.invocationId, ontology, classification, status: 'succeeded',
       completedAt: new Date().toISOString(), result, outputDigest: digest(result) };
     const input = { op: 'predict', modelArtifactId: model.id, modelArtifactDigest: result.artifactDigest,
-      feature: 'signal', signal: 2, availableMs: 1500, decisionMs: 2000 };
+      feature: 'signal', signal: 2, availableMs: cutoff + 500, decisionMs: cutoff + 1000 };
     const invocationId = randomUUID();
     const body = { ontology, ontologyRelease: release, endpointRid: rid, invocationId,
       executionMode: 'sync', functionName: null, input };
@@ -89,7 +94,7 @@ async function fixture(t) {
   return { options, base, headers, calls, endpoint, attempt, resources, server };
 }
 
-test('one authenticated, unbound Foundry endpoint serves two native Ridge versions by digest', async t => {
+test('one authenticated, unbound Foundry endpoint serves two DL/RL versions by digest with worker parity', async t => {
   const h = await fixture(t);
   registerComputeEndpointSchema.parse(inferenceSpec(9001));
   const health = await fetch(h.base + '/health', { headers: h.headers });
@@ -97,7 +102,8 @@ test('one authenticated, unbound Foundry endpoint serves two native Ridge versio
   assert.deepEqual(await health.json(), { healthy: true, ontologyRelease: h.options.release });
   assert.equal((await fetch(h.base + '/health')).status, 403);
   assert.deepEqual(h.calls, ['list_resources']);
-  for (const [i, prediction] of [16, 12].entries()) {
+  assert.deepEqual(models.map(([, , action]) => action), [1, -1]);
+  for (const [i, [, , prediction]] of models.entries()) {
     const { post, model } = await h.attempt(i);
     const response = await post();
     assert.equal(response.status, 200);
@@ -196,10 +202,12 @@ test('rejects extra inputs, forward observations, stale features and invalid lin
   for (const [obj, key, value] of [
     [input, 'modelArtifactDigest', '../other'], [input, 'modelArtifactId', '../other'], [input, 'forwardBps', 0],
     [input, 'feature', 'other'], [input, 'signal', '1'], [input, 'signal', Number.MAX_VALUE],
-    [input, 'availableMs', 999], [input, 'availableMs', 2100], [input, 'decisionMs', 70000],
-    [input, 'decisionMs', 100001], [model, 'trainingRunId', null], [model, 'modelVersion', 'wrong'],
+    [input, 'availableMs', cutoff - 1], [input, 'availableMs', cutoff + 1100], [input, 'decisionMs', cutoff + 70000],
+    [input, 'decisionMs', cutoff + 100001], [model, 'trainingRunId', null], [model, 'modelVersion', 'wrong'],
     [model, 'artifactKind', 'container_image'], [model, 'classification', { sensitivity: 'RESTRICTED', compartments: [] }],
     [training, 'status', 'running'], [training, 'invocationId', null], [training, 'datasetSnapshotDigest', sha('other')],
+    [training, 'hyperparameters', { learningRate: 0.02 }], [training, 'hyperparameters', { alpha: 1 }],
+    [training, 'hyperparameters', { learningRate: 0.01, extra: 1 }],
     [trained, 'status', 'failed'], [trained, 'outputDigest', sha('other')],
   ]) {
     const original = obj[key];
@@ -208,6 +216,17 @@ test('rejects extra inputs, forward observations, stale features and invalid lin
     await refused(await post());
     if (original === undefined) delete obj[key];
     else obj[key] = original;
+  }
+});
+
+test('a valid digest cannot substitute for a verified policy and matching training record', async t => {
+  for (const change of [
+    { kind: 'ridge' }, { layers: [] }, { trainingRunId: randomUUID() },
+    { trainingSnapshot: sha('foreign') }, { trainingEndMs: cutoff + 501 }, { feature: 'other' }, { learningRate: 0.02 },
+  ]) {
+    const h = await fixture(t);
+    const { post } = await h.attempt(0, model => ({ ...model, ...change }));
+    await refused(await post());
   }
 });
 

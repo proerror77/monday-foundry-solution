@@ -163,14 +163,23 @@ Heavy datasets (`*.npz`, `*.tar.gz`, `*.json.gz`), local run outputs (`runs/`, `
 
 ## Isolated Evolve training and development endpoints
 
-`evolve_endpoint.py` handles one Foundry invocation for a single-feature Ridge fit or one development evaluation.
+`evolve_endpoint.py` handles one Foundry invocation for DL pretraining followed by offline deep Q-learning, or one development evaluation.
 Use synchronous execution locally or `async_callback` on an existing Colab lease.
-The development metric is mean net basis points per non-overlapping opportunity. Enter in the forecast direction only when its magnitude exceeds the round-trip cost.
-A flat decision contributes zero. Features must be available at decision time. Each realized return must end inside the supplied view.
-The scorer accepts the Agents operation `evaluate_holdout` only for the `inner_development` split.
 
-Run `node --test tests/evolve-endpoints.test.mjs` to exercise both loopback servers on generated test inputs.
-The test uses a positive regularization parameter, verifies the weight bytes, scores a baseline and a challenger, and checks retry behavior.
+- Use model kind `dlrl_dqn_v1` and exactly one hyperparameter, `learningRate`, from 0.001 through 0.03.
+- The worker fits the input and return scales on training data. It pretrains two tanh hidden layers to predict the forward return.
+- Fitted Q-learning uses a frozen target network within each round. The discount factor is 0.9.
+  For each action, the simulated reward is the signed forward return less 15 basis points for a nonflat action. Flat earns zero.
+  All actions see the same next market observation. This assumes no market impact or inventory carried between decisions.
+- Use equal holding periods in both views. For an eight-hour study, set `realizedMs - decisionMs` to 28,800,000.
+  Only adjacent observations with `realizedMs` equal to the next `decisionMs` permit bootstrapping.
+  Gaps and the last observation terminate episodes. Training requires at least one transition.
+- Each signal must be available at decision time. Each realized return must end inside its view.
+  The scorer accepts the Agents operation `evaluate_holdout` only for the `inner_development` split.
+  Set `roundTripBps` to 15. The primary score averages net basis points across all opportunities, including flat decisions.
+
+Run `node --test tests/evolve-endpoints.test.mjs` to exercise both loopback servers on generated inputs.
+The tests verify Bellman targets, model bytes, baseline and challenger scores, and retry behavior.
 
 ### Submit an async Evolve plan for review
 
@@ -182,6 +191,7 @@ Use the view fields described below. Each file must match its registered `Datase
 | Local plan fields | Required values |
 | --- | --- |
 | `studyId`, `hypothesisId`, `planVersionId`, `budgetRef` | Stable Ontology keys and an existing Budget |
+| `modelKind` | `dlrl_dqn_v1`. Submit a new plan version when replacing a different training method. |
 | `title`, `problem`, `hypothesis`, `version`, `feature`, `methods`, `dependencies`, `validationProtocol` | Nonempty strings. Include the comparison, costs and stopping rule in the protocol. |
 | `addressedDirectiveRefs`, `directiveComplianceRationale` | All active unmarked directive IDs exactly once and a written rationale |
 | `train`, `inner_development` | Each contains `datasetVersionId`, `snapshotDigest` (SHA-256), `startMs` and exclusive `endMs`. Use distinct registered snapshots with exact coverage. |
@@ -257,7 +267,7 @@ Keep inference synchronous. The [research design](../docs/v2/aip-evolve-research
    A missing terminal result or a changed identity requires reconciliation. Never repeat the computation to repair a missing callback.
    Retain `colab/session.json`, the attempt receipt and the registered artifact for independent readback.
 
-The Ridge worker uses Python math on the selected runtime. A T4 runtime check alone does not establish GPU acceleration.
+The DL and offline DQN worker uses Python math on the selected runtime. A T4 runtime check alone does not establish GPU acceleration.
 
 ## Read-only MDN Agents compute inventory
 
@@ -307,7 +317,8 @@ The loopback worker accepts a digest-selected research model. It cannot bind a s
    `MONDAY_RESEARCH_INFERENCE_ENDPOINT_ID` and `MONDAY_INFERENCE_ENDPOINT_RID`.
 4. Set `MONDAY_INFERENCE_MODEL_DIR` to the canonical path of an owner-only directory.
    Stage approved, regular model files there under their lowercase SHA-256 names, without extensions or links.
-   The first adapter supports the Ridge JSON weights emitted by `evolve_endpoint.py`. It never executes model code or fetches an artifact URI.
+   The adapter reads `dlrl_dqn_v1` JSON weights and calls the same Python prediction function as the development scorer.
+   It never executes model code or fetches an artifact URI.
 5. Run `node research-pipeline/research.mjs inference serve`. Use `node research-pipeline/research.mjs inference probe` to check connectivity.
    The read-only probe checks reachability and the serving release. It writes no Registry records and performs no prediction.
    When Foundry omits the health body, the probe needs `MONDAY_INFERENCE_TOKEN_FILE` to authenticate directly to the registered loopback endpoint.
@@ -322,5 +333,6 @@ Native Evolve references the inference endpoint during candidate staging. Verify
 Submit a Foundry invocation with `op` set to `predict`, `modelArtifactId`, `modelArtifactDigest`, `feature`, `signal`, `availableMs` and `decisionMs`.
 The observation must follow training and be available within 60 seconds before the decision. Future decisions fail.
 The worker checks the pending invocation, model bytes, successful training invocation and output classification.
-It returns the prediction and artifact identity with the `x-mdn-served-model-digest` header.
+It returns a discrete `prediction` of −1 (short), 0 (flat) or 1 (long), plus the artifact identity and `x-mdn-served-model-digest` header.
+Consumers must interpret this field as a simulated action. It has no basis-point units.
 Verify the persisted invocation result and digest independently. A prediction does not authorize trading or demonstrate improvement.

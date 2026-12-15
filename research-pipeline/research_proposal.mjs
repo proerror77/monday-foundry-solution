@@ -106,6 +106,8 @@ async function registeredView(client, split, plan) {
 export async function proposeEvolve(client, file) {
   const raw = await readFile(file);
   const plan = JSON.parse(raw);
+  const { modelKind } = plan;
+  check(modelKind === 'dlrl_dqn_v1', 'Unsupported Evolve modelKind');
   const { studyId, hypothesisId, planVersionId, title, problem, hypothesis, version, budgetRef, methods,
     dependencies, validationProtocol, addressedDirectiveRefs, directiveComplianceRationale,
     train, inner_development: dev, purgeMs, sealedFromMs, feature } = plan;
@@ -140,7 +142,7 @@ export async function proposeEvolve(client, file) {
   });
   check(result.status === 0, 'Evolve view validation failed');
   const datasetVersionRefs = [train.datasetVersionId, dev.datasetVersionId];
-  const summary = JSON.stringify({ dependencies, planDigest, workerDigest, transportDigest, ...source, feature, purgeMs,
+  const summary = JSON.stringify({ dependencies, modelKind, planDigest, workerDigest, transportDigest, ...source, feature, purgeMs,
     sealedFromMs, train, inner_development: dev });
   check(isText(summary), 'Evolve dependencies exceed the Ontology limit');
   const receipt = await submitProposal(client,

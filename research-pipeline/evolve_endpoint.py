@@ -1,4 +1,4 @@
-"""Loopback Foundry adapter for one controller-admitted Ridge attempt."""
+"""Loopback Foundry adapter for one controller-admitted DL and offline DQN attempt."""
 
 import argparse
 import hashlib
@@ -6,6 +6,8 @@ import hmac
 import json
 import math
 import os
+import random
+import re
 import runpy
 import sys
 import time
@@ -47,10 +49,11 @@ def check_request(request, policy):
         require(data["trainingSplitName"] == "train")
         require(data["datasetSnapshotDigest"] == policy["snapshotDigest"])
         require(data["trainingRunId"] and data["modelName"] and data["targetVersion"])
-        require(set(data["hyperparameters"]) == {"alpha"})
-        require(number(data["hyperparameters"]["alpha"]) > 0)
+        learning_rate(data["hyperparameters"])
+        require(number(policy.get("roundTripBps", ROUND_TRIP_BPS)) == ROUND_TRIP_BPS)
     else:
         require(data["op"] == "evaluate_holdout")
+        require(number(policy["roundTripBps"]) == ROUND_TRIP_BPS)
         require(data["holdoutSplitName"] == "inner_development")
         require(data["holdoutSnapshotDigest"] == policy["snapshotDigest"])
         require(data["primaryMetric"] == "meanNetBps")
@@ -80,25 +83,166 @@ def load_rows(directory, policy):
         require(all(type(t) is int for t in (available, decision, realized)))
         require(available <= decision and previous_end <= decision < realized < end)
         previous_end = realized
-        rows.append((number(row["signal"]), number(row["forwardBps"])))
-    require(len(rows) >= 2)
+        rows.append((row["signal"], row["forwardBps"], decision, realized))
+    horizon(rows, training)
     return rows
+
+
+ROUND_TRIP_BPS = 15
+ACTIONS = (-1, 0, 1)
+WIDTH = 6
+DISCOUNT = 0.9
+
+
+def learning_rate(params):
+    require(isinstance(params, dict) and set(params) == {"learningRate"})
+    rate = number(params["learningRate"])
+    require(0.001 <= rate <= 0.03)
+    return rate
+
+
+def horizon(rows, training):
+    require(len(rows) >= 2)
+    duration = rows[0][3] - rows[0][2]
+    require(duration > 0)
+    previous = None
+    connected = False
+    for signal, forward, decision, realized in rows:
+        number(signal)
+        number(forward)
+        require(type(decision) is int and type(realized) is int and realized - decision == duration)
+        require(previous is None or previous <= decision)
+        connected |= previous == decision
+        previous = realized
+    require(connected or not training)
+    return duration
+
+
+def forward_pass(layers, signal):
+    # Each neuron stores input weights followed by one bias.
+    activations = [[signal]]
+    for i, layer in enumerate(layers):
+        values = [number(neuron[-1] + sum(w * x for w, x in zip(neuron, activations[-1])))
+                  for neuron in layer]
+        activations.append(values if i == len(layers) - 1 else [math.tanh(v) for v in values])
+    return activations
+
+
+def zeros(layers):
+    return [[[0.0] * len(neuron) for neuron in layer] for layer in layers]
+
+
+def optimize(layers, signals, targets, rate, epochs):
+    # Full-batch Adam on squared error. Reset moments for each fixed target.
+    first, second = zeros(layers), zeros(layers)
+    for step in range(1, epochs + 1):
+        gradients = zeros(layers)
+        for signal, target in zip(signals, targets):
+            values = forward_pass(layers, signal)
+            delta = [y - t for y, t in zip(values[-1], target)]
+            for i in reversed(range(len(layers))):
+                inputs = values[i]
+                for grad, error in zip(gradients[i], delta):
+                    for j, x in enumerate(inputs):
+                        grad[j] += error * x
+                    grad[-1] += error
+                if i:
+                    delta = [(1 - x*x) * sum(w[j] * d for w, d in zip(layers[i], delta))
+                             for j, x in enumerate(inputs)]
+        for layer, gradient, m, v in zip(layers, gradients, first, second):
+            for weights, grad, mean, square in zip(layer, gradient, m, v):
+                for j, g in enumerate(grad):
+                    g /= len(signals)
+                    mean[j] = 0.9 * mean[j] + 0.1 * g
+                    square[j] = 0.999 * square[j] + 0.001 * g*g
+                    m_hat = mean[j] / (1 - 0.9**step)
+                    v_hat = square[j] / (1 - 0.999**step)
+                    weights[j] -= rate * m_hat / (math.sqrt(v_hat) + 1e-8)
+
+
+def bellman_targets(rows, q_values, return_scale):
+    # Actions expire at realization. The next market state is exogenous.
+    # Use all three counterfactual rewards and never bootstrap across a gap.
+    targets = []
+    for i, (_, forward, _, realized) in enumerate(rows):
+        connected = i + 1 < len(rows) and rows[i + 1][2] == realized
+        continuation = DISCOUNT * max(q_values[i + 1]) if connected else 0
+        targets.append([(a * forward - abs(a) * ROUND_TRIP_BPS) / return_scale + continuation
+                        for a in ACTIONS])
+    return targets
+
+
+def validate_model(model):
+    require(isinstance(model, dict) and set(model) == {
+        "kind", "feature", "trainingRunId", "trainingSnapshot", "trainingEndMs", "learningRate",
+        "horizonMs", "roundTripBps", "signalMean", "signalScale", "returnScale", "layers",
+    })
+    require(model["kind"] == "dlrl_dqn_v1" and number(model["roundTripBps"]) == ROUND_TRIP_BPS)
+    learning_rate({"learningRate": model["learningRate"]})
+    require(all(type(model[k]) is str and model[k].strip() for k in ("feature", "trainingRunId")))
+    require(isinstance(model["trainingSnapshot"], str) and re.fullmatch("[a-f0-9]{64}", model["trainingSnapshot"]))
+    require(type(model["horizonMs"]) is int and model["horizonMs"] > 0)
+    require(type(model["trainingEndMs"]) is int and model["trainingEndMs"] > model["horizonMs"])
+    number(model["signalMean"])
+    require(number(model["signalScale"]) > 0 and number(model["returnScale"]) >= ROUND_TRIP_BPS)
+    require(type(model["layers"]) is list and len(model["layers"]) == 3)
+    for layer, inputs, outputs in zip(model["layers"], (1, WIDTH, WIDTH), (WIDTH, WIDTH, len(ACTIONS))):
+        require(type(layer) is list and len(layer) == outputs)
+        for neuron in layer:
+            require(type(neuron) is list and len(neuron) == inputs + 1)
+            for weight in neuron:
+                number(weight)
+
+
+def standardize(signal, mean, scale):
+    z = (number(signal) - mean) / scale
+    require(abs(z) <= 1e6)
+    return z
+
+
+def predict(model, signal):
+    validate_model(model)
+    z = standardize(signal, model["signalMean"], model["signalScale"])
+    q = forward_pass(model["layers"], z)[-1]
+    return ACTIONS[q.index(max(q))] if q.count(max(q)) == 1 else 0
 
 
 def fit(rows, policy):
     data = policy["input"]
-    alpha = data["hyperparameters"]["alpha"]
-    x_mean = math.fsum(x for x, _ in rows) / len(rows)
-    y_mean = math.fsum(y for _, y in rows) / len(rows)
-    variance = math.fsum((x - x_mean) ** 2 for x, _ in rows)
-    require(variance > 0)
-    covariance = math.fsum((x - x_mean) * (y - y_mean) for x, y in rows)
-    slope = covariance / (variance + alpha)
-    model = encode({
-        "feature": policy["feature"], "slope": slope, "intercept": y_mean - slope * x_mean,
+    require(number(policy.get("roundTripBps", ROUND_TRIP_BPS)) == ROUND_TRIP_BPS)
+    rate = learning_rate(data["hyperparameters"])
+    duration = horizon(rows, True)
+    require(rows[-1][3] < policy["endMs"])
+    mean = math.fsum(row[0] for row in rows) / len(rows)
+    scale = math.sqrt(math.fsum((row[0] - mean)**2 for row in rows) / len(rows))
+    require(number(scale) > 0)
+    return_scale = max(ROUND_TRIP_BPS, math.sqrt(math.fsum(row[1]**2 for row in rows) / len(rows)))
+    signals = [standardize(row[0], mean, scale) for row in rows]
+    rng = random.Random(42)
+
+    def dense(inputs, outputs):
+        limit = math.sqrt(6 / (inputs + outputs))
+        return [[rng.uniform(-limit, limit) for _ in range(inputs)] + [0.0] for _ in range(outputs)]
+
+    # Learn a return representation first. Initialize each action value from its net reward.
+    layers = [dense(1, WIDTH), dense(WIDTH, WIDTH), dense(WIDTH, 1)]
+    optimize(layers, signals, [[row[1] / return_scale] for row in rows], rate, 24)
+    head = layers[-1][0]
+    layers[-1] = [[a*w for w in head[:-1]] + [a*head[-1] - abs(a)*ROUND_TRIP_BPS / return_scale]
+                  for a in ACTIONS]
+    for _ in range(8):
+        # Freeze every target prediction before fitting the next Q network.
+        q_values = [forward_pass(layers, x)[-1] for x in signals]
+        optimize(layers, signals, bellman_targets(rows, q_values, return_scale), rate, 3)
+
+    artifact = {
+        "kind": "dlrl_dqn_v1", "feature": policy["feature"], "learningRate": rate,
         "trainingEndMs": policy["endMs"], "trainingSnapshot": policy["snapshotDigest"],
-        "trainingRunId": data["trainingRunId"], "alpha": alpha,
-    })
+        "trainingRunId": data["trainingRunId"], "horizonMs": duration, "roundTripBps": ROUND_TRIP_BPS,
+        "signalMean": mean, "signalScale": scale, "returnScale": return_scale, "layers": layers,
+    }
+    validate_model(artifact)
+    model = encode(artifact)
     identity = digest(model)
     return {
         "artifactDigest": identity, "artifactUri": policy["artifactPrefix"].rstrip("/") + "/" + identity,
@@ -115,18 +259,17 @@ def score(directory, rows, policy):
     require(model["feature"] == policy["feature"])
     require(model["trainingSnapshot"] != policy["snapshotDigest"])
     require(model["trainingEndMs"] <= policy["startMs"])
-    number(model["slope"])
-    number(model["intercept"])
+    require(horizon(rows, False) == model["horizonMs"])
     if data.get("isBaseline") is not True:
         require(model["trainingRunId"] == data["trainingRunId"])
     require(len(rows) >= data["minSamples"])
     cost = number(policy["roundTripBps"])
-    require(cost > 0)
+    require(cost == ROUND_TRIP_BPS)
     executed_returns = []
-    for x, y in rows:
-        forecast = number(model["slope"] * x + model["intercept"])
-        if abs(forecast) > cost:
-            executed_returns.append(math.copysign(1, forecast) * y - cost)
+    for x, y, _, _ in rows:
+        action = predict(model, x)
+        if action:
+            executed_returns.append(action * y - cost)
     executed = len(executed_returns)
     nonnegative = sum(outcome >= 0 for outcome in executed_returns)
     return {
