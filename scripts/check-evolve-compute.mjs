@@ -1,5 +1,5 @@
 // Read-only inventory for MondayV2. This command never authorizes or invokes compute.
-import { execFileSync } from 'node:child_process';
+import { readAgents, verifyExecutionServer, verifyInventoryServer } from '../research-pipeline/agents_reader.mjs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { existsSync, realpathSync } from 'node:fs';
@@ -7,7 +7,6 @@ import { fileURLToPath } from 'node:url';
 import { endpointIssue, readback } from '../research-pipeline/evolve_registry.mjs';
 import { readBearerToken, unifiedClient } from '../solution-v2/integrations/foundry-target.mjs';
 
-const tools = ['ontology_list_compute_endpoints', 'ontology_list_training_runs', 'ontology_list_model_artifacts'];
 const roles = {
   training: ['optimizer', 'gpu_compute'],
   evaluation: ['optimizer', 'gpu_compute', 'ml_model'],
@@ -23,20 +22,11 @@ async function trainingEvidence(foundry, targets, endpoint) {
   return 'verified_attempt';
 }
 
-export async function inspectCompute({ readAgents, foundry, teamId, serverId, targets, now = Date.now() }) {
-  const teamPath = '/api/teams/' + encodeURIComponent(teamId) + '/mcp-servers';
-  const server = readAgents(teamPath).find(row => row.id === serverId && row.team_id === teamId);
-  const config = server?.config;
-  if (server?.status !== 'active' || server.transport !== 'streamable_http' ||
-      config?.pinned_ontology !== 'MondayV2' || config.pinned_organization_id !== 'monday' ||
-      config.endpoint !== foundry.base + '/mcp' || !config.auth_secret_ref?.startsWith('vault:') ||
-      server.tool_allowlist?.length !== tools.length || !tools.every(tool => server.tool_allowlist.includes(tool))) {
-    throw new Error('Expected a dedicated MondayV2 registry reader with the three inventory tools');
-  }
-  const health = readAgents(teamPath + '/' + encodeURIComponent(serverId) + '/health');
-  if (health.healthy !== true || health.checks?.auth_secret_resolved !== true ||
-      health.checks.endpoint_reachable !== true || health.checks.pinned_ontology !== 'MondayV2') {
-    throw new Error('Agents could not verify the pinned Foundry connection');
+export async function inspectCompute({ readAgents, foundry, teamId, serverId, executionServerId, targets, now = Date.now() }) {
+  verifyInventoryServer(readAgents, teamId, serverId, foundry.base);
+  if (executionServerId !== undefined) {
+    if (executionServerId === serverId) throw new Error('Use a separate execution connection');
+    verifyExecutionServer(readAgents, teamId, executionServerId, foundry.base);
   }
 
   const limit = 200;
@@ -86,6 +76,7 @@ export async function inspectCompute({ readAgents, foundry, teamId, serverId, ta
   return {
     trainingEvidence: evidence,
     connection: 'read_only',
+    executionConnection: executionServerId === undefined ? 'not_checked' : 'verified',
     inventorySource: 'direct_foundry_research',
     endpoints: endpoints.map(({ id, kind, status }) => ({ id, kind, status })),
     truncatedKinds,
@@ -94,12 +85,11 @@ export async function inspectCompute({ readAgents, foundry, teamId, serverId, ta
   };
 }
 
-if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const [teamId, serverId] = process.argv.slice(2);
+export async function inventoryMain(args) {
+  const [teamId, serverId] = args;
   const env = process.env;
   try {
     if (!teamId || !serverId) throw new Error('Provide an Agents team ID and server ID');
-    const reader = env.MDN_AGENTS_SITE_READ || join(homedir(), '.local/share/mdn-agents-local/bin/site-read');
     const foundry = unifiedClient({
       baseUrl: env.FOUNDRY_URL || 'http://127.0.0.1:4780',
       token: readBearerToken({ tokenFile: env.FOUNDRY_RESEARCH_TOKEN_FILE || join(homedir(), '.config/monday/foundry-research.token') }),
@@ -107,8 +97,7 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
       ontology: 'MondayV2',
     });
     const report = await inspectCompute({
-      readAgents: path => JSON.parse(execFileSync(reader, [path], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })),
-      foundry, teamId, serverId,
+      readAgents, foundry, teamId, serverId, executionServerId: env.MONDAY_EVOLVE_SERVER_ID,
       targets: {
         training: env.MONDAY_TRAINING_ENDPOINT_ID,
         attemptDirectory: env.MONDAY_TRAINING_ATTEMPT_DIR,
@@ -125,4 +114,8 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
     console.error('Inventory unavailable. Check the team, server, namespace, reader credentials and Foundry access.');
     process.exitCode = 1;
   }
+}
+
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await inventoryMain(process.argv.slice(2));
 }

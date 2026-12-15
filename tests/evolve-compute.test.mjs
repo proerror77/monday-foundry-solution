@@ -53,6 +53,7 @@ test('inspects paginated leases and returns only public endpoint identity fields
   const report = await inspectCompute(input);
   assert.deepEqual(report.issues, []);
   assert.equal(report.trainingEvidence, 'not_checked');
+  assert.equal(report.executionConnection, 'not_checked');
   assert.deepEqual(report.leaseStates, { Released: 1, Authorized: 1 });
   assert.doesNotMatch(JSON.stringify(report), /private|vault:/);
 });
@@ -66,6 +67,91 @@ test('rejects an unrelated namespace, an expanded tool set or unresolved Vault a
     const h = inventory();
     change(h);
     await assert.rejects(inspectCompute(h.input), /reader|connection/);
+  }
+});
+
+function withExecution() {
+  const { input, server, checks } = inventory();
+  const execution = {
+    ...server, id: 'execution', config: { ...server.config, auth_secret_ref: 'vault:execution' },
+    tool_allowlist: [
+      'ontology_list_compute_endpoints', 'ontology_invoke_compute_endpoint', 'ontology_get_compute_invocation',
+      'ontology_reconcile_compute_invocation', 'ontology_register_training_run', 'ontology_complete_training_run',
+      'ontology_get_training_run', 'ontology_register_model_artifact', 'ontology_get_model_artifact',
+      'ontology_create_candidate_bundle', 'ontology_record_bundle_evaluation',
+    ],
+  };
+  const servers = [server, execution];
+  const health = { healthy: true, checks: { ...checks } };
+  const read = input.readAgents;
+  input.executionServerId = execution.id;
+  input.readAgents = path => {
+    if (path === '/api/teams/research/mcp-servers') return servers;
+    if (path === '/api/teams/research/mcp-servers/execution/health') return health;
+    return read(path);
+  };
+  return { input, servers, execution, health };
+}
+
+test('checks the native compute_ml profile with or without the optional probe', async () => {
+  const { input, execution } = withExecution();
+  for (const probe of [false, true]) {
+    if (probe) execution.tool_allowlist.push('ontology_probe_compute_endpoint');
+    const report = await inspectCompute(input);
+    assert.equal(report.executionConnection, 'verified');
+    assert.equal(report.trainingEvidence, 'not_checked');
+    assert.doesNotMatch(JSON.stringify(report), /vault:|example.invalid|ontology_invoke/);
+  }
+});
+
+test('refuses ambiguous, unpinned, unhealthy and overprivileged Agents execution connections', async () => {
+  for (const change of [
+    h => { h.input.executionServerId = 'reader'; },
+    h => { h.servers.push(h.execution); },
+    h => { h.execution.team_id = 'other'; },
+    h => { h.execution.config.endpoint = 'https://other.invalid/mcp'; },
+    h => { h.execution.config.pinned_organization_id = 'other'; },
+    h => { h.execution.config.auth_secret_ref = 'vault:'; },
+    h => { h.execution.tool_allowlist.pop(); },
+    h => { h.execution.tool_allowlist[0] = h.execution.tool_allowlist[1]; },
+    h => { h.execution.tool_allowlist.push('ontology_bind_endpoint_model'); },
+    h => { h.execution.tool_allowlist.push('ontology_evaluate_bundle_gate'); },
+    h => { h.execution.tool_allowlist.push('ontology_probe_compute_endpoint', 'ontology_probe_compute_endpoint'); },
+    h => { h.health.checks.endpoint_reachable = false; },
+  ]) {
+    const h = withExecution();
+    change(h);
+    await assert.rejects(inspectCompute(h.input), /connection/);
+  }
+});
+
+test('both inventory entry points verify the selected execution server without invoking compute', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'agents-inventory-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { servers, health } = withExecution();
+  const reader = join(dir, 'site-read');
+  writeFileSync(reader, `#!/bin/sh
+case "$1" in
+  /api/teams/research/mcp-servers) echo '${JSON.stringify(servers)}' ;;
+  /api/teams/research/mcp-servers/*/health) echo '${JSON.stringify(health)}' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+  const token = join(dir, 'token');
+  writeFileSync(token, 'fixture');
+  const stub = `globalThis.fetch = async url => {
+    if (!['/ontology/services/list_compute_endpoints', '/ontology/query'].includes(new URL(url).pathname)) throw Error();
+    return Response.json({ items: [] });
+  };`;
+  const env = { MDN_AGENTS_SITE_READ: reader, MONDAY_EVOLVE_SERVER_ID: 'execution',
+    FOUNDRY_URL: 'https://example.invalid', FOUNDRY_RESEARCH_TOKEN_FILE: token };
+  for (const args of [['scripts/check-evolve-compute.mjs'], ['research-pipeline/research.mjs', 'inventory']]) {
+    const result = spawnSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(stub),
+      ...args, 'research', 'reader'], { encoding: 'utf8', env });
+    assert.equal(result.status, 2, result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.executionConnection, 'verified');
+    assert.ok(report.issues.includes('authorized_study_lease_required'));
   }
 });
 

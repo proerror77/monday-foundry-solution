@@ -198,6 +198,11 @@ async function admission(client, policy, now = Date.now) {
 
 // A historical readback can outlive the worker. Inventory evidence must additionally match the current pilot.
 export async function readback(client, directory, artifactId, trainingTarget) {
+  return (await readbackAttempt(client, directory, artifactId, trainingTarget)).proof;
+}
+
+// Round verification must use the admission bytes checked against the lease and invocation.
+export async function readbackAttempt(client, directory, artifactId, trainingTarget) {
   const policy = JSON.parse(await readFile(join(directory, 'admission.json')));
   validatePolicy(policy);
   if (trainingTarget) {
@@ -244,11 +249,12 @@ export async function readback(client, directory, artifactId, trainingTarget) {
   }
   const bytes = await readFile(join(directory, train ? expected : 'model.json'));
   check(sha(bytes) === expected, 'Model bytes differ from registered digest');
-  return { studyId: policy.studyId, planVersionId: policy.planVersionId, leaseId: policy.leaseId,
+  const proof = { studyId: policy.studyId, planVersionId: policy.planVersionId, leaseId: policy.leaseId,
     codeDigest, inputDigest: invocation.inputDigest,
     modelName: model.modelName, modelVersion: model.modelVersion, datasetSnapshotDigest: policy.snapshotDigest,
     attemptId: policy.attemptId, invocationId: invocation.id, outputDigest: invocation.outputDigest,
     artifactId, artifactDigest: expected, trainingRunId: training.id, operation: policy.op };
+  return { policy, proof };
 }
 
 const jobId = invocationId => 'monday:' + invocationId;

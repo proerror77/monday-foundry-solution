@@ -9,7 +9,9 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { readBearerToken, unifiedClient } from '../solution-v2/integrations/foundry-target.mjs';
-import { lookup, readback, verifiedModel } from './evolve_registry.mjs';
+import { inventoryMain } from '../scripts/check-evolve-compute.mjs';
+import { readAgents, verifyExecutionServer } from './agents_reader.mjs';
+import { lookup, readback, readbackAttempt, verifiedModel } from './evolve_registry.mjs';
 import { check, colabOutputs, outputPlan, sha } from './research_outputs.mjs';
 
 const schema = 'monday.research.readback.v1';
@@ -21,6 +23,60 @@ export async function nativeProof(reader, directory, artifactId) {
     codeDigest, inputDigest, datasetSnapshotDigest, ...model } = await readback(reader, directory, artifactId);
   return { schema, provider: 'foundry', operation, studyId, planVersionId, leaseId, codeDigest, inputDigest,
     attemptId, invocationId, datasetSnapshotDigest, outputDigest, models: [model] };
+}
+
+function uuid(value) {
+  return typeof value === 'string' && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(value);
+}
+
+// GET returns the job fields and rounds in one document. Completion does not imply selection.
+export async function verifyRound(client, { teamId, serverId, jobId, roundNumber, trainDir, developmentDir },
+  reader = readAgents) {
+  check([teamId, serverId, jobId].every(uuid) && Number.isSafeInteger(roundNumber) && roundNumber > 0,
+    'Invalid Evolve round identity');
+  verifyExecutionServer(reader, teamId, serverId, client.base);
+  const job = reader('/api/evolve/jobs/' + jobId);
+  check(job?.id === jobId && job.team_id === teamId && job.foundry_mcp_server_id === serverId &&
+    job.target_kind === 'compute_ml' && uuid(job.tenant_id) && Array.isArray(job.rounds), 'Evolve job mismatch');
+  const endpoints = [job.training_compute_endpoint_id, job.holdout_eval_compute_endpoint_id,
+    job.inference_compute_endpoint_id];
+  check(endpoints.every(uuid) && new Set(endpoints).size === endpoints.length, 'Distinct Evolve endpoints required');
+  const matches = job.rounds.filter(r => r.round_number === roundNumber);
+  const [round] = matches;
+  check(matches.length === 1 && uuid(round.id) && round.job_id === jobId && round.tenant_id === job.tenant_id &&
+    round.round_state === 'completed' && Number.isFinite(Date.parse(round.completed_at)) &&
+    uuid(round.training_invocation_id) && uuid(round.holdout_invocation_id) &&
+    round.training_invocation_id !== round.holdout_invocation_id, 'Missing or ambiguous completed round');
+  const artifactId = round.model_artifact_id;
+  check(typeof artifactId === 'string' && artifactId && artifactId !== job.baseline_model_artifact_id &&
+    round.candidate_digest === 'sha256:' + round.model_artifact_digest, 'Missing challenger model');
+  const config = job.holdout_dataset_config_json;
+  check(config?.training_split_name === 'train' && config.holdout_split_name === 'inner_development' &&
+    config.training_snapshot_digest !== config.holdout_snapshot_digest, 'Invalid development split');
+
+  const [train, dev] = await Promise.all([trainDir, developmentDir].map(dir => readbackAttempt(client, dir, artifactId)));
+  for (const { policy, proof } of [train, dev]) {
+    check(policy.input.evolveJobId === jobId && policy.input.roundNumber === roundNumber &&
+      policy.input.isBaseline === undefined && policy.input.trainingRunId === round.training_run_id &&
+      proof.trainingRunId === round.training_run_id && proof.artifactDigest === round.model_artifact_digest,
+    'Attempt does not match Evolve candidate');
+  }
+  const a = train.proof, b = dev.proof;
+  check(a.operation === 'train' && train.policy.endpointId === job.training_compute_endpoint_id &&
+    a.invocationId === round.training_invocation_id && train.policy.idempotencyKey === round.training_idempotency_key &&
+    a.datasetSnapshotDigest === config.training_snapshot_digest &&
+    isDeepStrictEqual(train.policy.input.hyperparameters, round.hyperparams_json), 'Evolve training mismatch');
+  check(b.operation === 'evaluate_holdout' && dev.policy.endpointId === job.holdout_eval_compute_endpoint_id &&
+    b.invocationId === round.holdout_invocation_id && b.datasetSnapshotDigest === config.holdout_snapshot_digest &&
+    dev.policy.input.primaryMetric === config.primary_metric && dev.policy.input.minSamples === config.min_samples,
+  'Evolve development mismatch');
+  check(a.studyId === b.studyId && a.planVersionId === b.planVersionId && a.codeDigest === b.codeDigest &&
+    a.modelName === b.modelName && a.modelVersion === b.modelVersion &&
+    a.attemptId !== b.attemptId && a.leaseId !== b.leaseId && train.policy.endMs <= dev.policy.startMs,
+  'Inconsistent research attempts');
+  return { teamId, serverId, jobId, roundNumber, roundId: round.id, studyId: a.studyId, planVersionId: a.planVersionId,
+    trainingInvocationId: a.invocationId, developmentInvocationId: b.invocationId,
+    trainingRunId: a.trainingRunId, artifactId, artifactDigest: a.artifactDigest };
 }
 
 async function verifyRelease(reader, outputs) {
@@ -117,6 +173,15 @@ function client(publish = false) {
 }
 
 async function main([mode, ...args]) {
+  if (mode === 'inventory') return inventoryMain(args);
+  if (mode === 'round') {
+    const [teamId, serverId, jobId, number, trainDir, developmentDir] = args;
+    check(args.length === 6 && /^[1-9][0-9]*$/.test(number),
+      'Expected round TEAM_ID SERVER_ID JOB_ID ROUND_NUMBER TRAIN_DIR DEVELOPMENT_DIR');
+    const proof = await verifyRound(client(), { teamId, serverId, jobId, roundNumber: Number(number), trainDir, developmentDir });
+    console.log(JSON.stringify(proof));
+    return;
+  }
   if (mode === 'validate' && args.length === 1) {
     console.log(outputPlan(JSON.parse(await readFile(args[0]))).models.length);
     return;
@@ -145,7 +210,7 @@ async function main([mode, ...args]) {
   }
   const [dir, artifactId] = args;
   check((mode === 'publish' && args.length === 1) ||
-    (mode === 'readback' && [1, 2].includes(args.length)), 'Expected propose, request, colab, evolve, publish DIR or readback DIR [ARTIFACT_ID]');
+    (mode === 'readback' && [1, 2].includes(args.length)), 'Expected inventory, round, propose, request, colab, evolve, publish DIR or readback DIR [ARTIFACT_ID]');
   const reader = client();
   let proof;
   if (mode === 'publish') {

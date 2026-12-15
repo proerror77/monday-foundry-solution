@@ -42,7 +42,7 @@ flowchart TD
 
 Reuse existing Study → ResearchPlanVersion → Experiment → ExperimentRun → ResearchArtifact → BacktestReport relationships.
 Preserve the external job, round, attempt, invocation, training run, artifact and receipt identities in the source evidence.
-Use the actual execution attempt as the external run identity. One compute lease can cover multiple attempts.
+Use the actual execution attempt as the external run identity. The pilot binds a separate compute lease to each attempt.
 Keep the compute release receipt separate from scientific completion. A released sandbox can contain a failed experiment.
 Store large tensors, market rows and model bytes in the approved artifact store. Project only references, digests and permitted summaries.
 
@@ -95,7 +95,8 @@ Claim improvement only after an equal-budget comparison on an independent period
 
 ## Check inventory and prior training separately
 
-Run `node scripts/check-evolve-compute.mjs TEAM_ID SERVER_ID` with the [inventory settings](../../research-pipeline/README.md#read-only-mdn-agents-compute-inventory).
+Run `node research-pipeline/research.mjs inventory TEAM_ID READER_SERVER_ID` with the [inventory settings](../../research-pipeline/README.md#read-only-mdn-agents-compute-inventory).
+Set `MONDAY_EVOLVE_SERVER_ID` to check the separate execution connection without dispatching work.
 The current pilot requires three distinct, authenticated endpoints in MondayV2.
 Inference stays synchronous. Training and development can use synchronous endpoints or role-specific `gpu_compute` endpoints with `async_callback`.
 The asynchronous pilot accepts only the reviewed object schemas with the required fields for each role.
@@ -112,6 +113,14 @@ Missing or inconsistent evidence fails the requested check. The prospective leas
 
 `verified_attempt` confirms provenance for that attempt only. Independently verify real data lineage, scientific admission and validation.
 Never authorize a new job from inventory or historical proof.
+
+## Verify a round across Agents and Foundry
+
+Use the [round command](../../research-pipeline/README.md#verify-a-completed-evolve-round) after MDN Agents completes a `compute_ml` round.
+Agents owns the job and round. Foundry owns the two invocations, TrainingRun and ModelArtifact.
+The verifier matches the challenger to the same Study, approved plan, model version and artifact bytes across both attempts.
+Training and inner development use distinct leases, endpoints and nonoverlapping data windows.
+The summary establishes provenance only. Winner selection, independent validation, release and evidence of improvement remain separate decisions.
 
 ## One asynchronous attempt
 
