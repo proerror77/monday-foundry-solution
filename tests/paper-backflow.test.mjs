@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -76,6 +77,87 @@ test('a timed out Foundry Action is read back, never retried by the shared clien
   assert.equal(h.tick.diagnostic().stage, 'readback');
   assert.deepEqual(await run(h), result);
   assert.deepEqual(h.writes, ['RegisterPortfolioSnapshot']);
+});
+
+test('the two context reads, lookup, Action and readback use independent connections', async t => {
+  const h = setup();
+  const { query, apply } = h.op;
+  const connections = new Set(), requests = [];
+  const server = createServer(async (req, res) => {
+    connections.add(req.socket);
+    requests.push([req.headers.connection, req.headers.authorization]);
+    let raw = '';
+    for await (const chunk of req) raw += chunk;
+    const body = JSON.parse(raw);
+    res.end(JSON.stringify(body.query ? query(body.query) : apply(body.action, body.input) ?? {}));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  h.tick = tickBudget();
+  h.op = unifiedClient({ baseUrl: 'http://127.0.0.1:' + server.address().port, token: 'test',
+    fetchImpl: paperFetch(h.tick) });
+  await run(h);
+  assert.equal(connections.size, 5);
+  assert.deepEqual(requests, Array(5).fill(['close', 'Bearer test']));
+  assert.deepEqual(h.writes, ['RegisterPortfolioSnapshot']);
+});
+
+function recoveryClient(tick, send) {
+  return unifiedClient({ baseUrl: 'http://127.0.0.1:4780', token: 'test', fetchImpl: paperFetch(tick, send) });
+}
+
+test('a reset during snapshot lookup recovers under the same deadline without replaying an Action', async () => {
+  const h = setup();
+  const { query, apply } = h.op;
+  const lookups = [];
+  h.tick = tickBudget();
+  h.op = recoveryClient(h.tick, async (url, { body, signal }) => {
+    const payload = JSON.parse(body);
+    if (!payload.query) {
+      apply(payload.action, payload.input);
+      throw new TypeError('lost', { cause: { code: 'ECONNRESET' } });
+    }
+    if (payload.query.type === 'PortfolioSnapshot' && !h.writes.length) {
+      lookups.push([body, signal]);
+      if (lookups.length === 1) throw new TypeError('socket', { cause: { code: 'ECONNRESET' } });
+    }
+    return Response.json(query(payload.query));
+  });
+  await run(h);
+  assert.equal(lookups.length, 2);
+  assert.equal(lookups[0][0], lookups[1][0]);
+  assert.equal(lookups[0][1], lookups[1][1]);
+  assert.deepEqual(h.writes, ['RegisterPortfolioSnapshot']);
+});
+
+test('only transient gateway errors retry once, only for queries', async () => {
+  await Promise.all([400, 401, 403, 422, 429, 500, 502, 503, 504].map(async status => {
+    const tick = tickBudget();
+    let calls = 0;
+    const op = recoveryClient(tick, async () => {
+      calls++;
+      return Response.json({ error: 'sensitive' }, { status });
+    });
+    await assert.rejects(op.query({ type: 'StrategyVersion' }));
+    assert.equal(calls, [502, 503, 504].includes(status) ? 2 : 1);
+    assert.equal(tick.diagnostic().failure, 'http_' + status);
+    calls = 0;
+    await assert.rejects(op.apply('RegisterPortfolioSnapshot', {}));
+    assert.equal(calls, 1);
+  }));
+});
+
+test('a transient failure cannot extend the tick or trigger an implicit retry after expiry', async () => {
+  let ms = 0, calls = 0;
+  const tick = tickBudget(() => ms);
+  const op = recoveryClient(tick, async () => {
+    calls++;
+    ms = 269500;
+    setTimeout(() => { ms = 270000; }, 10);
+    return Response.json({}, { status: 503 });
+  });
+  await assert.rejects(op.query({ type: 'PortfolioSnapshot' }), /deadline/);
+  assert.equal(calls, 1);
 });
 
 test('a stalled query fails once without exposing transport details', async () => {
