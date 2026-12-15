@@ -48,16 +48,22 @@ export const domainQueryFor = (type, schema = 'sources') => {
  */
 export async function ensureDomainPipelines(operatorClient, {
   domains = DOMAIN_SOURCE_DOMAINS,
+  types,
   host = 'postgres',
   port = 5432,
   database = 'inventory',
   schema = 'sources',
   secretRef = DEFAULT_SOURCE_SECRET,
 } = {}) {
+  if (types !== undefined && (!Array.isArray(types) || !types.length
+      || types.some(t => !Object.hasOwn(DOMAIN_SOURCES, t) || !domains.includes(DOMAIN_SOURCES[t].domain)))) {
+    throw new Error('Invalid Business Domain source selection');
+  }
   const registered = new Map();
   for (const domain of domains) {
     if (!DOMAIN_SOURCE_DOMAINS.includes(domain)) throw new Error(`Unknown Business Domain: ${domain}`);
     for (const type of DOMAIN_TYPES_BY_DOMAIN[domain]) {
+      if (types && !types.includes(type)) continue;
       const connectionName = domainConnectionNameOf(type);
       const datasource = domainDatasourceNameOf(type);
       const connection = await operatorClient.service('register_data_connection', {
@@ -111,6 +117,7 @@ export async function syncDomainsToFoundry({
   for (const domain of selected) {
     const runner = runnerForDomain ? (runnerForDomain(domain) ?? runnerClient) : runnerClient;
     for (const type of DOMAIN_TYPES_BY_DOMAIN[domain]) {
+      if (!registered.has(type)) continue;
       const { pipeline } = registered.get(type);
       const snapshot = await runner.service('capture_input_snapshot', {
         connectionName: domainConnectionNameOf(type),

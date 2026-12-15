@@ -118,4 +118,18 @@ export const AUTOMATE_RULES = [
       enabled: true,
     },
   },
+  {
+    name: 'ReviewPaperSessionEvidence',
+    description: 'Review each terminal paper checkpoint, including failed windows',
+    workflow: {
+      name: 'ReviewPaperSessionEvidenceWorkflow',
+      description: 'Open a pending review with no deployment or trading authority',
+      steps: [{ name: 'ReviewWindow', action: 'ReviewPaperSession', input: { session: { object: true } } }],
+    },
+    rule: {
+      name: 'ReviewPaperSessionEvidence',
+      query: { type: 'PaperSession', where: { phase: 'terminal' } },
+      enabled: true,
+    },
+  },
 ];

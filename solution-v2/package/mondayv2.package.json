@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV2",
-  "version": "2.2.0",
-  "digest": "890a595103e374e1d843a580188bdfb12c5acdca21ebd05fca826c112a104158",
+  "version": "2.3.0",
+  "digest": "61e2b4d2ba6b049e0edd843ac2e94cf200f9a52c5e51fb338bfef1662b606136",
   "document": {
     "id": "MondayV2",
-    "version": "2.2.0",
+    "version": "2.3.0",
     "typeGroups": [
       {
         "apiName": "Research",
@@ -90,6 +90,16 @@
           "ExecutionHealthObservation",
           "ReconciliationCase",
           "OperationalReview",
+          "PaperSession",
+          "SearcherStrategy",
+          "TradingOpportunity",
+          "TradingRoute",
+          "OpportunityLeg",
+          "MarketState",
+          "OrderBookSnapshot",
+          "ExecutionCostEstimate",
+          "OpportunitySimulation",
+          "OpportunityOutcome",
           "ReconciliationCaseStateLog"
         ]
       },
@@ -5937,6 +5947,790 @@
               "maxLength": 4000
             },
             "required": false
+          }
+        },
+        "groups": [
+          "Trading"
+        ],
+        "interfaces": {}
+      },
+      {
+        "apiName": "PaperSession",
+        "displayName": "Paper Session",
+        "description": "Verified checkpoint of a forward simulation on public market data",
+        "primaryKey": "paperSessionId",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "paperSessionId": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "runId": {
+            "description": "Stable run identity across checkpoints",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "policyDigest": {
+            "description": "SHA-256 of the frozen simulation policy",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "required": true
+          },
+          "evidenceDigest": {
+            "description": "SHA-256 identifying this journal checkpoint",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "required": true
+          },
+          "startedAt": {
+            "description": "First usable public quotes",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true
+          },
+          "through": {
+            "description": "Last verified scan",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true
+          },
+          "scans": {
+            "description": "All scans",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true
+          },
+          "validScans": {
+            "description": "Scans with usable quotes",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true
+          },
+          "gaps": {
+            "description": "Detected gaps",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true
+          },
+          "coverage": {
+            "description": "Fraction of expected time slots with valid quotes",
+            "schema": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "required": true
+          },
+          "maxGapMs": {
+            "description": "Maximum observation gap in milliseconds",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true
+          },
+          "phase": {
+            "description": "Has the forward window ended",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "observing",
+                "terminal"
+              ]
+            },
+            "required": true
+          },
+          "accepted": {
+            "description": "Verifier accepted the observation window. Never a trading approval",
+            "schema": {
+              "type": "boolean"
+            },
+            "required": true
+          }
+        },
+        "groups": [
+          "Trading"
+        ],
+        "interfaces": {}
+      },
+      {
+        "apiName": "SearcherStrategy",
+        "displayName": "Searcher Strategy",
+        "description": "Checkpoint statistics for a search policy, separate from a deployed Strategy",
+        "primaryKey": "searcherStrategyId",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "searcherStrategyId": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "sessionRef": {
+            "description": "Verified checkpoint",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "strategyId": {
+            "description": "Strategy name within the frozen policy",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "signals": {
+            "description": "Qualifying signals",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true
+          },
+          "roundTrips": {
+            "description": "Completed signal round trips",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true
+          },
+          "netUsdt": {
+            "description": "Simulated signal result in USDT",
+            "schema": {
+              "type": "number"
+            },
+            "required": true
+          },
+          "unresolved": {
+            "description": "Unresolved signal simulations",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true
+          },
+          "benchmarkUnresolved": {
+            "description": "Unresolved control simulations",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true
+          },
+          "open": {
+            "description": "Pending simulation at this checkpoint",
+            "schema": {
+              "type": "boolean"
+            },
+            "required": true
+          },
+          "benchmarkRoundTrips": {
+            "description": "Completed control round trips",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true
+          },
+          "benchmarkNetUsdt": {
+            "description": "Simulated control result in USDT",
+            "schema": {
+              "type": "number"
+            },
+            "required": true
+          }
+        },
+        "groups": [
+          "Trading"
+        ],
+        "interfaces": {}
+      },
+      {
+        "apiName": "TradingOpportunity",
+        "displayName": "Trading Opportunity",
+        "description": "Representative evaluated opportunity or labelled benchmark",
+        "primaryKey": "tradingOpportunityId",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "tradingOpportunityId": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "searcherRef": {
+            "description": "Search results for this checkpoint",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "sampleId": {
+            "description": "Journal record identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "benchmark": {
+            "description": "Control observation independent of the signal threshold",
+            "schema": {
+              "type": "boolean"
+            },
+            "required": true
+          },
+          "detectedAt": {
+            "description": "When the opportunity was evaluated",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true
+          },
+          "estimatedEdgeBps": {
+            "description": "Estimated edge in basis points",
+            "schema": {
+              "type": "number"
+            },
+            "required": true
+          }
+        },
+        "groups": [
+          "Trading"
+        ],
+        "interfaces": {}
+      },
+      {
+        "apiName": "TradingRoute",
+        "displayName": "Trading Route",
+        "description": "Path evaluated for a representative observation",
+        "primaryKey": "tradingRouteId",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "tradingRouteId": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "opportunityRef": {
+            "description": "Evaluated opportunity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "quantityEth": {
+            "description": "Simulated ETH per leg",
+            "schema": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "required": true
+          }
+        },
+        "groups": [
+          "Trading"
+        ],
+        "interfaces": {}
+      },
+      {
+        "apiName": "OpportunityLeg",
+        "displayName": "Opportunity Leg",
+        "description": "One simulated side of a route with a later closing quote",
+        "primaryKey": "opportunityLegId",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "opportunityLegId": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "routeRef": {
+            "description": "Evaluated path",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "legIndex": {
+            "description": "Index in the route",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true
+          },
+          "side": {
+            "description": "Entry side",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "buy",
+                "sell"
+              ]
+            },
+            "required": true
+          },
+          "entryPrice": {
+            "description": "Simulated opening price in USDT per ETH",
+            "schema": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "required": true
+          },
+          "exitPrice": {
+            "description": "Simulated closing price in USDT per ETH",
+            "schema": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "required": true
+          },
+          "entrySizeEth": {
+            "description": "Available ETH at entry",
+            "schema": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "required": true
+          },
+          "exitSizeEth": {
+            "description": "Available ETH at exit",
+            "schema": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "required": true
+          },
+          "entryAt": {
+            "description": "Entry observation time",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true
+          },
+          "exitAt": {
+            "description": "Exit observation time",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true
+          }
+        },
+        "groups": [
+          "Trading"
+        ],
+        "interfaces": {}
+      },
+      {
+        "apiName": "MarketState",
+        "displayName": "Market State",
+        "description": "Venue and product observed for a specific simulated entry",
+        "primaryKey": "marketStateId",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "marketStateId": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "legRef": {
+            "description": "Observed leg",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "venue": {
+            "description": "Public venue code",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "symbol": {
+            "description": "Native symbol",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "product": {
+            "description": "Product class",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "spot",
+                "perpetual"
+              ]
+            },
+            "required": true
+          },
+          "eventAt": {
+            "description": "Exchange event time",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true
+          }
+        },
+        "groups": [
+          "Trading"
+        ],
+        "interfaces": {}
+      },
+      {
+        "apiName": "OrderBookSnapshot",
+        "displayName": "Order Book Snapshot",
+        "description": "Best bid and ask only, with displayed capacity",
+        "primaryKey": "orderBookSnapshotId",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "orderBookSnapshotId": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "marketStateRef": {
+            "description": "Market observation",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "bid": {
+            "description": "Best bid in USDT per ETH",
+            "schema": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "required": true
+          },
+          "ask": {
+            "description": "Best ask in USDT per ETH",
+            "schema": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "required": true
+          },
+          "bidSizeEth": {
+            "description": "ETH at the bid",
+            "schema": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "required": true
+          },
+          "askSizeEth": {
+            "description": "ETH at the ask",
+            "schema": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "required": true
+          }
+        },
+        "groups": [
+          "Trading"
+        ],
+        "interfaces": {}
+      },
+      {
+        "apiName": "ExecutionCostEstimate",
+        "displayName": "Execution Cost Estimate",
+        "description": "Costs assumed by the paper strategy at detection",
+        "primaryKey": "executionCostEstimateId",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "executionCostEstimateId": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "opportunityRef": {
+            "description": "Evaluated opportunity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "estimatedFeesBps": {
+            "description": "Fee assumption in basis points",
+            "schema": {
+              "type": "number",
+              "minimum": 0
+            },
+            "required": true
+          },
+          "estimatedSlippageBps": {
+            "description": "Slippage assumption in basis points",
+            "schema": {
+              "type": "number",
+              "minimum": 0
+            },
+            "required": true
+          }
+        },
+        "groups": [
+          "Trading"
+        ],
+        "interfaces": {}
+      },
+      {
+        "apiName": "OpportunitySimulation",
+        "displayName": "Opportunity Simulation",
+        "description": "Paper round trip using subsequent public quotes only",
+        "primaryKey": "opportunitySimulationId",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "opportunitySimulationId": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "routeRef": {
+            "description": "Simulated path",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "openedAt": {
+            "description": "Opening observation time",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true
+          },
+          "closedAt": {
+            "description": "Closing observation time",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true
+          }
+        },
+        "groups": [
+          "Trading"
+        ],
+        "interfaces": {}
+      },
+      {
+        "apiName": "OpportunityOutcome",
+        "displayName": "Opportunity Outcome",
+        "description": "Simulated result only, separate from the account ledger",
+        "primaryKey": "opportunityOutcomeId",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "opportunityOutcomeId": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "simulationRef": {
+            "description": "Forward simulation",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "grossUsdt": {
+            "description": "Gross simulated result in USDT",
+            "schema": {
+              "type": "number"
+            },
+            "required": true
+          },
+          "feesUsdt": {
+            "description": "Modelled fees in USDT",
+            "schema": {
+              "type": "number",
+              "minimum": 0
+            },
+            "required": true
+          },
+          "slippageUsdt": {
+            "description": "Modelled slippage in USDT",
+            "schema": {
+              "type": "number",
+              "minimum": 0
+            },
+            "required": true
+          },
+          "netUsdt": {
+            "description": "Net simulated result in USDT",
+            "schema": {
+              "type": "number"
+            },
+            "required": true
           }
         },
         "groups": [
@@ -14782,6 +15576,132 @@
         "to": {
           "type": "PerformanceObservation",
           "name": "reviews",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "SearcherStrategySession",
+        "description": "Verified checkpoint",
+        "from": {
+          "type": "SearcherStrategy",
+          "name": "session",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "PaperSession",
+          "name": "searchers",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "TradingOpportunitySearcher",
+        "description": "Search results for this checkpoint",
+        "from": {
+          "type": "TradingOpportunity",
+          "name": "searcher",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "SearcherStrategy",
+          "name": "opportunities",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "TradingRouteOpportunity",
+        "description": "Evaluated opportunity",
+        "from": {
+          "type": "TradingRoute",
+          "name": "opportunity",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "TradingOpportunity",
+          "name": "routes",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "OpportunityLegRoute",
+        "description": "Evaluated path",
+        "from": {
+          "type": "OpportunityLeg",
+          "name": "route",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "TradingRoute",
+          "name": "legs",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "MarketStateLeg",
+        "description": "Observed leg",
+        "from": {
+          "type": "MarketState",
+          "name": "leg",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "OpportunityLeg",
+          "name": "marketStates",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "OrderBookSnapshotMarketState",
+        "description": "Market observation",
+        "from": {
+          "type": "OrderBookSnapshot",
+          "name": "marketState",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "MarketState",
+          "name": "books",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "ExecutionCostEstimateOpportunity",
+        "description": "Evaluated opportunity",
+        "from": {
+          "type": "ExecutionCostEstimate",
+          "name": "opportunity",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "TradingOpportunity",
+          "name": "costEstimates",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "OpportunitySimulationRoute",
+        "description": "Simulated path",
+        "from": {
+          "type": "OpportunitySimulation",
+          "name": "route",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "TradingRoute",
+          "name": "simulations",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "OpportunityOutcomeSimulation",
+        "description": "Forward simulation",
+        "from": {
+          "type": "OpportunityOutcome",
+          "name": "simulation",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "OpportunitySimulation",
+          "name": "outcomes",
           "cardinality": "many"
         }
       },
@@ -24060,6 +24980,56 @@
         "edits": true
       },
       {
+        "apiName": "ReviewPaperSession",
+        "description": "Record a pending review for a completed paper checkpoint without granting trading authority",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "session": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            }
+          },
+          "required": [
+            "session"
+          ]
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true
+      },
+      {
         "apiName": "ReviewMarketCoverage",
         "description": "Record one coverage review per failed public market snapshot. No trading or research approval",
         "parameters": {
@@ -30316,6 +31286,42 @@
         "function": "RecordOperationalReview"
       },
       {
+        "apiName": "ReviewPaperSession",
+        "description": "Record a pending review for a completed paper checkpoint without granting trading authority",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "session": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            }
+          },
+          "required": [
+            "session"
+          ]
+        },
+        "objectParameters": {
+          "session": "PaperSession"
+        },
+        "submissionCriteria": [],
+        "function": "ReviewPaperSession"
+      },
+      {
         "apiName": "ReviewMarketCoverage",
         "description": "Record one coverage review per failed public market snapshot. No trading or research approval",
         "parameters": {
@@ -31362,6 +32368,155 @@
           "orderAnomalies": "properties.orderAnomalies",
           "observedAt": "properties.observedAt",
           "source": "properties.source"
+        }
+      },
+      {
+        "apiName": "PaperSessionSource",
+        "objectType": "PaperSession",
+        "function": "ReadDomainSource",
+        "properties": {
+          "paperSessionId": "key",
+          "title": "properties.title",
+          "runId": "properties.runId",
+          "policyDigest": "properties.policyDigest",
+          "evidenceDigest": "properties.evidenceDigest",
+          "startedAt": "properties.startedAt",
+          "through": "properties.through",
+          "scans": "properties.scans",
+          "validScans": "properties.validScans",
+          "gaps": "properties.gaps",
+          "coverage": "properties.coverage",
+          "maxGapMs": "properties.maxGapMs",
+          "phase": "properties.phase",
+          "accepted": "properties.accepted"
+        }
+      },
+      {
+        "apiName": "SearcherStrategySource",
+        "objectType": "SearcherStrategy",
+        "function": "ReadDomainSource",
+        "properties": {
+          "searcherStrategyId": "key",
+          "title": "properties.title",
+          "sessionRef": "properties.sessionRef",
+          "strategyId": "properties.strategyId",
+          "signals": "properties.signals",
+          "roundTrips": "properties.roundTrips",
+          "netUsdt": "properties.netUsdt",
+          "unresolved": "properties.unresolved",
+          "benchmarkUnresolved": "properties.benchmarkUnresolved",
+          "open": "properties.open",
+          "benchmarkRoundTrips": "properties.benchmarkRoundTrips",
+          "benchmarkNetUsdt": "properties.benchmarkNetUsdt"
+        }
+      },
+      {
+        "apiName": "TradingOpportunitySource",
+        "objectType": "TradingOpportunity",
+        "function": "ReadDomainSource",
+        "properties": {
+          "tradingOpportunityId": "key",
+          "title": "properties.title",
+          "searcherRef": "properties.searcherRef",
+          "sampleId": "properties.sampleId",
+          "benchmark": "properties.benchmark",
+          "detectedAt": "properties.detectedAt",
+          "estimatedEdgeBps": "properties.estimatedEdgeBps"
+        }
+      },
+      {
+        "apiName": "TradingRouteSource",
+        "objectType": "TradingRoute",
+        "function": "ReadDomainSource",
+        "properties": {
+          "tradingRouteId": "key",
+          "title": "properties.title",
+          "opportunityRef": "properties.opportunityRef",
+          "quantityEth": "properties.quantityEth"
+        }
+      },
+      {
+        "apiName": "OpportunityLegSource",
+        "objectType": "OpportunityLeg",
+        "function": "ReadDomainSource",
+        "properties": {
+          "opportunityLegId": "key",
+          "title": "properties.title",
+          "routeRef": "properties.routeRef",
+          "legIndex": "properties.legIndex",
+          "side": "properties.side",
+          "entryPrice": "properties.entryPrice",
+          "exitPrice": "properties.exitPrice",
+          "entrySizeEth": "properties.entrySizeEth",
+          "exitSizeEth": "properties.exitSizeEth",
+          "entryAt": "properties.entryAt",
+          "exitAt": "properties.exitAt"
+        }
+      },
+      {
+        "apiName": "MarketStateSource",
+        "objectType": "MarketState",
+        "function": "ReadDomainSource",
+        "properties": {
+          "marketStateId": "key",
+          "title": "properties.title",
+          "legRef": "properties.legRef",
+          "venue": "properties.venue",
+          "symbol": "properties.symbol",
+          "product": "properties.product",
+          "eventAt": "properties.eventAt"
+        }
+      },
+      {
+        "apiName": "OrderBookSnapshotSource",
+        "objectType": "OrderBookSnapshot",
+        "function": "ReadDomainSource",
+        "properties": {
+          "orderBookSnapshotId": "key",
+          "title": "properties.title",
+          "marketStateRef": "properties.marketStateRef",
+          "bid": "properties.bid",
+          "ask": "properties.ask",
+          "bidSizeEth": "properties.bidSizeEth",
+          "askSizeEth": "properties.askSizeEth"
+        }
+      },
+      {
+        "apiName": "ExecutionCostEstimateSource",
+        "objectType": "ExecutionCostEstimate",
+        "function": "ReadDomainSource",
+        "properties": {
+          "executionCostEstimateId": "key",
+          "title": "properties.title",
+          "opportunityRef": "properties.opportunityRef",
+          "estimatedFeesBps": "properties.estimatedFeesBps",
+          "estimatedSlippageBps": "properties.estimatedSlippageBps"
+        }
+      },
+      {
+        "apiName": "OpportunitySimulationSource",
+        "objectType": "OpportunitySimulation",
+        "function": "ReadDomainSource",
+        "properties": {
+          "opportunitySimulationId": "key",
+          "title": "properties.title",
+          "routeRef": "properties.routeRef",
+          "openedAt": "properties.openedAt",
+          "closedAt": "properties.closedAt"
+        }
+      },
+      {
+        "apiName": "OpportunityOutcomeSource",
+        "objectType": "OpportunityOutcome",
+        "function": "ReadDomainSource",
+        "properties": {
+          "opportunityOutcomeId": "key",
+          "title": "properties.title",
+          "simulationRef": "properties.simulationRef",
+          "grossUsdt": "properties.grossUsdt",
+          "feesUsdt": "properties.feesUsdt",
+          "slippageUsdt": "properties.slippageUsdt",
+          "netUsdt": "properties.netUsdt"
         }
       },
       {
