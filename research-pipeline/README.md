@@ -160,7 +160,8 @@ Heavy datasets (`*.npz`, `*.tar.gz`, `*.json.gz`), local run outputs (`runs/`, `
 
 ## Isolated Evolve training and development endpoints
 
-`evolve_endpoint.py` implements the Foundry synchronous HTTP envelope for one single-feature Ridge fit or one development evaluation.
+`evolve_endpoint.py` handles one Foundry invocation for a single-feature Ridge fit or one development evaluation.
+Use synchronous execution locally or `async_callback` on an existing Colab lease.
 The development metric is mean net basis points per non-overlapping opportunity. Enter in the forecast direction only when its magnitude exceeds the round-trip cost.
 A flat decision contributes zero. Features must be available at decision time. Each realized return must end inside the supplied view.
 The scorer accepts the Agents operation `evaluate_holdout` only for the `inner_development` split.
@@ -173,7 +174,7 @@ The test uses a positive regularization parameter, verifies the weight bytes, sc
 The controller must independently validate approval, reserve a scientific attempt, and verify the data view before starting a process.
 It supplies a private directory per attempt and a separate `MONDAY_ENDPOINT_TOKEN` of at least 32 characters per endpoint.
 Start the managed adapter with `node research-pipeline/evolve_registry.mjs serve DIRECTORY PORT`.
-The isolated HTTP tests use an ephemeral port and explicit `--fixture` mode.
+The isolated synchronous HTTP tests use an ephemeral port and explicit `--fixture` mode. Async tests use a managed loopback server and an offline CLI.
 Use a separate sandbox and read scope for each role. Mount the controller inputs read-only and allow output creation only in this attempt.
 The controller owns revocation, shutdown, cost reconciliation and publication. A local file alone cannot authorize a real study.
 
@@ -189,10 +190,11 @@ The HTTP adapter works with isolated fixtures. Live registration requires an app
 
 The controller uses the direct MondayV2 research client with `FOUNDRY_RESEARCH_TOKEN_FILE` and `FOUNDRY_URL`.
 MDN Agents owns submission. The controller reads the Registry before starting a worker, before claiming an invocation and before publishing its result.
-Each managed check requires an executing Study, an independently approved plan with the worker file SHA-256, a pinned DatasetVersion and an allocated lease.
+Each managed check requires an executing Study, an independently approved plan with the code digest, a pinned DatasetVersion and an allocated lease.
 The lease's requestId must equal the Foundry canonical digest of the entire admission document for this single attempt.
 The document must include `datasetVersionId`, `endpointName`, `endpointId`, `endpointRid` and `endpointConfigDigest`.
-Prepare these identities before requesting independent lease authorization. Use distinct training and development endpoints with authenticated synchronous execution and no active model binding.
+Prepare these identities before requesting independent lease authorization. Use distinct authenticated training and development endpoints without model or Function bindings.
+For synchronous execution, omit `executionMode` or set it to `sync`. The plan pins the SHA-256 of `evolve_endpoint.py`.
 
 - `node research-pipeline/evolve_registry.mjs check DIRECTORY` checks the registry bindings without starting a worker.
 - `node research-pipeline/evolve_registry.mjs readback DIRECTORY ARTIFACT_ID` verifies the persisted invocation, receipt, registered model and local bytes after Agents finishes registration. A released lease can still support historical readback.
@@ -204,6 +206,30 @@ A denied claim or interrupted publication requires reconciliation against the or
 The controller targets the unified Foundry ML Registry.
 Use a target exposing both `get_model_artifact` and `get_training_run` for provenance. Missing services block verification.
 Verify the target with the scoring command against a known registered inference invocation before admitting work.
+
+### Managed asynchronous execution
+
+Use the same `check`, `serve` and `readback` commands. The controller never registers or rebinds endpoints.
+For the two research roles, select `gpu_compute` endpoints with `async_callback` and the exact role-specific schemas.
+Keep inference synchronous. The [research design](../docs/v2/aip-evolve-research.md) describes inventory and acceptance.
+
+1. Set `executionMode` to `async_callback`, `backend` to `colab`, and `gpu` to `T4` in the admission.
+   Pin the matching Colab `poolRef` ending in `:T4` and integer `timeoutSeconds` from 120 through 3600.
+   Leave over 90 seconds before expiry at dispatch. The transport reserves the final minute for cleanup.
+2. Set `workerDigest` and `transportDigest` to the SHA-256 of `evolve_endpoint.py` and `evolve_colab.py`, respectively.
+   Approve the Foundry canonical `digest({ workerDigest, transportDigest })` as the plan's `codeDigest`.
+   The existing lease request binds the full admission. Keep the same scientific reservation throughout.
+3. The lease owner supplies the allocated session and its private `DIRECTORY/colab.json` CLI config.
+   The controller verifies the allocation receipt, session, provider, plan and pool. It passes only that session to the transport.
+   The worker uses ADC to upload, execute and download. The lease owner handles release and reconciliation even on failure.
+4. Give the controller a separate `FOUNDRY_CALLBACK_TOKEN_FILE` for `complete_compute_invocation` on the same target.
+   The pinned service requires `edit_definition`. Keep this credential outside the worker and the Agents inventory reader.
+5. A queued HTTP response only acknowledges the attempt. The controller verifies the queued invocation before provider work.
+   It checks the grant again, submits the terminal callback and reads the same invocation with the research client.
+   A missing terminal result or a changed identity requires reconciliation. Never repeat the computation to repair a missing callback.
+   Retain `colab/session.json`, the attempt receipt and the registered artifact for independent readback.
+
+The Ridge worker uses Python math on the selected runtime. A T4 runtime check alone does not establish GPU acceleration.
 
 ## Read-only MDN Agents compute inventory
 

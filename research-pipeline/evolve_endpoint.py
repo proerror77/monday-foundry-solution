@@ -1,4 +1,4 @@
-"""Loopback Foundry sync adapter for one controller-admitted Ridge attempt."""
+"""Loopback Foundry adapter for one controller-admitted Ridge attempt."""
 
 import argparse
 import hashlib
@@ -6,6 +6,7 @@ import hmac
 import json
 import math
 import os
+import runpy
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -33,11 +34,12 @@ def number(value):
 
 
 def check_request(request, policy):
-    require(request["ontology"] == "MondayV2" and request["executionMode"] == "sync")
+    require(request["ontology"] == "MondayV2" and request["executionMode"] == policy.get("executionMode", "sync"))
+    require(request["executionMode"] in ("sync", "async_callback"))
     require(request["ontologyRelease"] == policy["release"])
     require(request["endpointRid"] == policy["endpointRid"])
     require(request["invocationId"] and request.get("functionName") is None)
-    require("modelArtifactDigest" not in request)
+    require(not {"modelArtifactDigest", "modelName", "modelVersion", "modelBindingId"} & request.keys())
     data = request["input"]
     require(encode(data) == encode(policy["input"]))
     require(data["evolveJobId"] and data["op"] == policy["op"])
@@ -141,13 +143,16 @@ def publish(path, content):
     temporary.unlink()
 
 
-def verify_registry(policy_bytes):
-    # The controller reads the registry with its own credentials. Send only the policy hash.
-    print(digest(policy_bytes), flush=True)
-    require(sys.stdin.readline() == "matched\n")
+def controller_event(invocation_id, event, **payload):
+    # The controller reads and writes the Registry with its own credentials.
+    print(json.dumps({"invocationId": invocation_id, "event": event, **payload}, allow_nan=False), flush=True)
+    reply = sys.stdin.readline()
+    if event == "dispatch":
+        return json.loads(reply)["session"]
+    require(reply == "matched\n")
 
 
-def invoke(directory, request, key, managed=False):
+def invoke(directory, request, key, managed=False, acknowledge=None):
     # The external controller owns admission, revocation and the per-attempt directory.
     policy_bytes = (directory / "admission.json").read_bytes()
     policy = json.loads(policy_bytes)
@@ -156,8 +161,12 @@ def invoke(directory, request, key, managed=False):
     require(time.time() < number(policy["expiresAt"]) and number(policy["costUsd"]) >= 0)
     check_request(request, policy)
     identity = digest(encode({"policy": digest(policy_bytes), "request": request, "key": key}))
+    callback = request["executionMode"] == "async_callback"
+    invocation_id = request["invocationId"]
+    if callback:
+        require(managed and acknowledge and policy["backend"] == "colab")
     if managed:
-        verify_registry(policy_bytes)
+        controller_event(invocation_id, "admit", hash=digest(policy_bytes))
         require(time.time() < policy["expiresAt"])
     claim = directory / "claim"
     receipt = directory / "receipt.json"
@@ -165,7 +174,7 @@ def invoke(directory, request, key, managed=False):
         with claim.open("x") as stream:
             stream.write(identity)
     except FileExistsError:
-        if claim.read_text() != identity or not receipt.exists():
+        if callback or claim.read_text() != identity or not receipt.exists():
             raise FileExistsError("Attempt requires reconciliation")
         recorded = json.loads(receipt.read_bytes())
         require(recorded["identity"] == identity)
@@ -175,13 +184,20 @@ def invoke(directory, request, key, managed=False):
         return result
 
     rows = load_rows(directory, policy)
-    if policy["op"] == "train":
+    if callback:
+        transport = Path(__file__).with_name("evolve_colab.py")
+        require(digest(transport.read_bytes()) == policy["transportDigest"])
+        acknowledge()
+        session = controller_event(invocation_id, "dispatch", hash=digest(policy_bytes))
+        run_colab = runpy.run_path(str(transport))["run_colab"]
+        result, model = run_colab(directory, policy, invocation_id, session)
+    elif policy["op"] == "train":
         result, model = fit(rows, policy)
     else:
         result, model = score(directory, rows, policy)
     require((directory / "admission.json").read_bytes() == policy_bytes and time.time() < policy["expiresAt"])
     if managed:
-        verify_registry(policy_bytes)
+        controller_event(invocation_id, "publish", hash=digest(policy_bytes))
         require(time.time() < policy["expiresAt"])
     if model is not None:
         publish(directory / result["artifactDigest"], model)
@@ -200,7 +216,23 @@ class Handler(BaseHTTPRequestHandler):
         super().setup()
         self.connection.settimeout(10)
 
+    def respond(self, status, payload):
+        output = encode(payload)
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(output)))
+        self.end_headers()
+        self.wfile.write(output)
+        self.wfile.flush()
+
     def do_POST(self):
+        queued = False
+
+        def acknowledge():
+            nonlocal queued
+            self.respond(202, {"status": "queued", "jobId": "monday:" + request["invocationId"]})
+            queued = True
+
         try:
             require(self.path == "/compute")
             require(hmac.compare_digest(self.headers.get("Authorization", ""), self.server.authorization))
@@ -210,18 +242,24 @@ class Handler(BaseHTTPRequestHandler):
             require(request["invocationId"] == self.headers["x-mdn-compute-invocation-id"])
             require(request["endpointRid"] == self.headers["x-mdn-compute-endpoint-rid"])
             require(self.headers["x-mdn-ontology"] == "MondayV2")
-            output = encode(invoke(self.server.directory, request, self.headers["x-idempotency-key"], self.server.managed))
-        except FileExistsError:
-            self.send_error(409, "Attempt requires reconciliation")
-            return
-        except (ValueError, KeyError, TypeError, ArithmeticError, OSError, RecursionError):
-            self.send_error(400, "Research request rejected")
-            return
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(output)))
-        self.end_headers()
-        self.wfile.write(output)
+            result = invoke(self.server.directory, request, self.headers["x-idempotency-key"],
+                            self.server.managed, acknowledge)
+        except Exception as error:
+            if not queued:
+                if isinstance(error, FileExistsError):
+                    self.send_error(409, "Attempt requires reconciliation")
+                else:
+                    self.send_error(400, "Research request rejected")
+                return
+            event = "failed"
+        else:
+            if not queued:
+                self.respond(200, result)
+                return
+            event = "succeeded"
+        # One queued attempt owns this process. Its terminal status must be read back by the controller.
+        controller_event(request["invocationId"], event, result=result if event == "succeeded" else None)
+        raise SystemExit(0)
 
     def log_message(self, *args):
         pass
@@ -237,7 +275,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     require(args.managed or args.port == 0)
     os.umask(0o077)
-    token = os.environ["MONDAY_ENDPOINT_TOKEN"].strip()
+    token = os.environ.pop("MONDAY_ENDPOINT_TOKEN").strip()
     require(len(token) >= 32)
     with HTTPServer(("127.0.0.1", args.port), Handler) as server:
         server.managed = args.managed
