@@ -1,5 +1,6 @@
 // Read-only inventory for MondayV2. This command never authorizes or invokes compute.
 import { readAgents, verifyExecutionServer, verifyInventoryServer } from '../research-pipeline/agents_reader.mjs';
+import { matchesInference } from '../research-pipeline/inference.mjs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { existsSync, realpathSync } from 'node:fs';
@@ -10,7 +11,7 @@ import { readBearerToken, unifiedClient } from '../solution-v2/integrations/foun
 const roles = {
   training: ['optimizer', 'gpu_compute'],
   evaluation: ['optimizer', 'gpu_compute', 'ml_model'],
-  inference: ['optimizer', 'ml_model'],
+  inference: ['ml_model'],
 };
 
 // Historical evidence uses the completed attempt's lease. The prospective lease below stays Authorized.
@@ -50,6 +51,7 @@ export async function inspectCompute({ readAgents, foundry, teamId, serverId, ex
       ids.add(id);
       const issue = endpointIssue(endpoint, role);
       if (issue) issues.push(role + '_' + issue);
+      else if (role === 'inference' && !matchesInference(endpoint)) issues.push('inference_incompatible_adapter');
     }
   }
 

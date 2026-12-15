@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { digest } from '@mdn-foundry/engine/packages/core/identity.js';
+import { foundryComputeEndpointRid } from '@mdn-foundry/engine/packages/core/rid.js';
+import { registerComputeEndpointSchema, probeComputeEndpointSchema } from '@mdn-foundry/engine/packages/runtime/compute-registry.js';
+import { inferenceSpec } from '../research-pipeline/inference.mjs';
+import { inferenceCommand } from '../research-pipeline/research.mjs';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -19,6 +23,15 @@ function healthFor(server) {
   };
 }
 
+function inferenceEndpoint(spec = inferenceSpec(18123)) {
+  const id = randomUUID();
+  return {
+    ...registerComputeEndpointSchema.parse(spec), id, rid: foundryComputeEndpointRid(id),
+    status: 'active', owner: 'test', ontology: 'MondayV2', activeModelBinding: null,
+    reloadUrl: null, reloadTimeoutMs: null, configDigest: digest({ ontology: 'MondayV2', ...spec }),
+  };
+}
+
 function inventory() {
   const config = {
     pinned_ontology: 'MondayV2', pinned_organization_id: 'monday',
@@ -30,14 +43,15 @@ function inventory() {
   };
   const health = healthFor(server);
   const lease = { leaseId: 'lease', studyRef: 'study', state: 'Authorized', expiresAt: '2027-01-01T00:00:00Z' };
-  const endpoints = ['train', 'eval', 'infer'].map(id => ({
+  const endpoints = ['train', 'eval'].map(id => ({
     id, name: id, rid: 'rid.' + id, ontology: 'MondayV2', executionMode: 'sync', configDigest: 'a'.repeat(64),
     status: 'active', kind: id === 'train' ? 'optimizer' : 'ml_model', secretRef: 'private',
     activeModelBinding: null, boundFunctions: [],
   }));
+  endpoints.push(inferenceEndpoint());
   const input = {
     now: Date.parse('2026-12-01T00:00:00Z'), teamId: 'research', serverId: 'reader',
-    targets: { training: 'train', evaluation: 'eval', inference: 'infer', study: 'study', lease: 'lease' },
+    targets: { training: 'train', evaluation: 'eval', inference: endpoints[2].id, study: 'study', lease: 'lease' },
     readAgents(path) {
       if (path === '/api/teams/research/mcp-servers') return [server];
       assert.equal(path, '/api/teams/research/mcp-servers/reader/health');
@@ -188,8 +202,8 @@ esac
 
 test('requires distinct endpoints and a current lease for the requested study', async () => {
   const { input, lease } = inventory();
-  input.targets.training = 'infer';
-  input.targets.evaluation = 'infer';
+  input.targets.training = input.targets.inference;
+  input.targets.evaluation = input.targets.inference;
   lease.studyRef = 'other';
   assert.deepEqual((await inspectCompute(input)).issues,
     ['training_unavailable', 'inference_shared_endpoint', 'authorized_study_lease_required']);
@@ -345,4 +359,95 @@ test('an async endpoint must declare its exact role and never supplies training 
   delete training.outputSchema.additionalProperties;
   [input.targets.training, input.targets.evaluation] = [input.targets.evaluation, input.targets.training];
   assert.deepEqual((await inspectCompute(input)).issues, ['training_incompatible_adapter', 'evaluation_incompatible_adapter']);
+});
+
+function inferenceRegistry() {
+  const state = {
+    writes: 0, items: [], resources: { ontology: 'MondayV2', owner: 'test', ontologyRelease: 'b'.repeat(64) },
+    env: { MONDAY_INFERENCE_PORT: '18123', MONDAY_ONTOLOGY_RELEASE: 'b'.repeat(64) },
+  };
+  state.reader = {
+    async service(name, input) {
+      if (name === 'list_resources') return state.resources;
+      if (name === 'list_compute_endpoints') {
+        assert.deepEqual(input, { name: 'monday-research-inference', limit: 2 });
+        return { items: state.items };
+      }
+      assert.equal(name, 'probe_compute_endpoint');
+      const [ep] = state.items;
+      assert.deepEqual(probeComputeEndpointSchema.parse(input), { endpointId: ep.id });
+      return { endpointId: ep.id, endpointRid: ep.rid, healthUrl: ep.healthUrl,
+        reachable: true, healthy: true, digestParity: 'unbound', activeBindingId: null,
+        expectedArtifactDigest: null, reportedArtifactDigest: null, ...state.probe };
+    },
+  };
+  state.writer = {
+    async service(name, input) {
+      if (name !== 'register_compute_endpoint') return state.reader.service(name, input);
+      state.writes++;
+      const ep = inferenceEndpoint(input);
+      if (!state.uncommitted) state.items.push(ep);
+      if (state.lostResponse) throw new Error('lost response');
+      return ep;
+    },
+  };
+  state.command = mode => inferenceCommand(mode, state.reader, mode === 'register' ? state.writer : undefined, state.env);
+  return state;
+}
+
+test('register once, independently verify an ambiguous write and probe the unbound Registry identity', async () => {
+  for (const lostResponse of [false, true]) {
+    const state = inferenceRegistry();
+    state.lostResponse = lostResponse;
+    const receipt = await state.command('register');
+    const [ep] = state.items;
+    assert.deepEqual(receipt, { id: ep.id, rid: ep.rid, configDigest: ep.configDigest, release: state.resources.ontologyRelease });
+    assert.deepEqual(await state.command('register'), receipt);
+    assert.equal(state.writes, 1);
+    assert.equal(ep.endpointUrl, 'http://127.0.0.1:18123/predict');
+    assert.deepEqual(ep.boundFunctions, []);
+    assert.equal(ep.secretRef, 'monday-research-inference-v1');
+    Object.assign(state.env, { MONDAY_RESEARCH_INFERENCE_ENDPOINT_ID: ep.id, MONDAY_INFERENCE_ENDPOINT_RID: ep.rid });
+    assert.deepEqual(await state.command('serve'), receipt);
+    assert.deepEqual(await state.command('probe'), { ...receipt, healthy: true, digestParity: 'unbound' });
+    for (const probe of [{ healthy: false }, { reachable: false }, { endpointRid: 'other' }, { endpointId: randomUUID() },
+      { activeBindingId: 'bound' }, { digestParity: 'matched' }, { reportedArtifactDigest: 'a'.repeat(64) }]) {
+      state.probe = probe;
+      await assert.rejects(state.command('probe'), /Unhealthy or bound/);
+    }
+    state.env.MONDAY_RESEARCH_INFERENCE_ENDPOINT_ID = randomUUID();
+    await assert.rejects(state.command('probe'), /identity mismatch/);
+  }
+});
+
+test('release or endpoint drift never rewrites an existing Registry entry', async () => {
+  const state = inferenceRegistry();
+  state.resources.ontologyRelease = 'a'.repeat(64);
+  await assert.rejects(state.command('register'), /release mismatch/);
+  state.resources.ontologyRelease = state.env.MONDAY_ONTOLOGY_RELEASE;
+  state.items = [inferenceEndpoint(), inferenceEndpoint()];
+  await assert.rejects(state.command('register'), /Ambiguous/);
+  state.items = [inferenceEndpoint(inferenceSpec(18124))];
+  await assert.rejects(state.command('register'), /drift/);
+  assert.equal(state.writes, 0);
+  state.items = [];
+  state.lostResponse = state.uncommitted = true;
+  await assert.rejects(state.command('register'), /not confirmed/);
+  assert.equal(state.writes, 1);
+});
+
+test('identity, schema, authentication or configuration drift blocks inventory and registration', async () => {
+  for (const invalid of [
+    { kind: 'optimizer' }, { name: 'strategy-scorer' }, { authPrefix: '' }, { version: '2.0.0' },
+    { inputSchema: { type: 'object' } }, { outputSchema: { type: 'object' } }, { secretRef: 'other' },
+    { endpointUrl: 'http://other.invalid/predict' }, { reloadUrl: 'http://127.0.0.1:18123/reload' },
+    { configDigest: 'f'.repeat(64) }, { status: 'disabled' }, { activeModelBinding: { id: 'bound' } },
+  ]) {
+    const { input, endpoints } = inventory();
+    const registry = inferenceRegistry();
+    registry.items = [Object.assign(endpoints[2], invalid)];
+    assert.match((await inspectCompute(input)).issues[0], /^inference_/);
+    await assert.rejects(registry.command('register'), /drift/);
+    assert.equal(registry.writes, 0);
+  }
 });

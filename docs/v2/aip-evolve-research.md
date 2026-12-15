@@ -52,7 +52,7 @@ Store large tensors, market rows and model bytes in the approved artifact store.
   The reviewed implementation uses deterministic hyperparameter synthesis. Keep LLM hypothesis generation upstream of plan approval.
 - Use Foundry's registered training endpoint and its invocation reconciliation. The endpoint runs Monday's approved trainer in the granted environment.
   Keep data preparation, point-in-time alignment, cost accounting and replay in Monday code. The platform schedules work and tracks provenance.
-- Bind the required inference endpoint to an isolated research target. Specify a distinct evaluation endpoint explicitly.
+- Select the unbound research inference endpoint. Specify a distinct evaluation endpoint explicitly.
   Stop at a staged candidate. Disable automatic model binding, release and drift-triggered retraining for this pilot.
 - Use `agent_behavior` separately to compare research-agent behavior on fixed trajectories. An agent score cannot certify a model's returns.
   Defer `compute_optimizer` until a bounded optimization experiment specifies the objective and constraints.
@@ -92,6 +92,20 @@ Only permitted development findings can become feedback for the next Study.
 Link each LearningDirective to the originating evidence and a measurable plan change.
 Verify the next worker consumed the change through its effective configuration and execution evidence.
 Claim improvement only after an equal-budget comparison on an independent period.
+
+## Reuse Foundry model inference
+
+Select one authenticated `ml_model` endpoint for research. Each request identifies an artifact and its digest.
+Foundry owns the endpoint, invocation, TrainingRun and ModelArtifact. The adapter verifies local model bytes before prediction.
+A new model version uses the same endpoint. A new model format needs a reviewed data-only adapter.
+Keep strategy bindings and release permissions outside this endpoint.
+
+Use `research.mjs inference register` with an explicit Registry writer. Keep a single registration owner.
+The command checks the active release, compares the writer and reader views and reuses an exact match.
+Reconcile an uncertain registration through the research reader. Stop on conflicting settings or identities.
+Use `research.mjs inference serve` and `research.mjs inference probe` with the research reader.
+A successful probe confirms authenticated reachability and the unbound endpoint identity.
+Verify an actual prediction and its digest separately. Neither result authorizes a scientific trial.
 
 ## Check inventory and prior training separately
 
