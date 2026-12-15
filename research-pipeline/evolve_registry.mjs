@@ -18,7 +18,7 @@ function check(condition, reason) {
   if (!condition) throw new Error(reason);
 }
 
-async function lookup(client, type, key, id) {
+export async function lookup(client, type, key, id) {
   check(typeof id === 'string' && id.length > 0, 'Missing ' + type + ' identity');
   const { items } = await client.query({ type, where: { [key]: id }, limit: 2 });
   check(items.length === 1 && items[0].properties[key] === id, 'Missing or ambiguous ' + type);
@@ -43,7 +43,7 @@ async function provenance(client, service, args) {
   }
 }
 
-async function verifiedModel(client, artifactId, expectedDigest) {
+export async function verifiedModel(client, artifactId, expectedDigest) {
   const model = await provenance(client, 'get_model_artifact', { artifactId });
   check(model.ontology === 'MondayV2' && model.id === artifactId && isDigest(expectedDigest) &&
     model.artifactDigest === expectedDigest && model.trainingRunId, 'Model artifact mismatch');
@@ -181,7 +181,9 @@ export async function readback(client, directory, artifactId, trainingTarget) {
   }
   const bytes = await readFile(join(directory, train ? expected : 'model.json'));
   check(sha(bytes) === expected, 'Model bytes differ from registered digest');
-  return { attemptId: policy.attemptId, invocationId: invocation.id, outputDigest: invocation.outputDigest,
+  return { studyId: policy.studyId, planVersionId: policy.planVersionId, leaseId: policy.leaseId,
+    modelName: model.modelName, modelVersion: model.modelVersion, datasetSnapshotDigest: policy.snapshotDigest,
+    attemptId: policy.attemptId, invocationId: invocation.id, outputDigest: invocation.outputDigest,
     artifactId, artifactDigest: expected, trainingRunId: training.id, operation: policy.op };
 }
 

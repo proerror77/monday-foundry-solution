@@ -28,24 +28,83 @@ All scripts here belong strictly to the **latency-insensitive control & research
 
 ## Workflow
 
+Use `node research-pipeline/research.mjs` for both adapters. Keep one controller per attempt.
+Foundry owns approvals and immutable model versions. Only MDN Agents submits a native compute invocation.
+A direct Colab run keeps its compute lease and provider receipts. It has no native invocation ID.
+
 ### 1. Ontology V2 Pre-Run Gate (`foundry_pre_run_gate.mjs`)
 
 Use a new study config that identifies the existing `DatasetVersion` and computed zero-fit `Evidence` in MondayV2. Set `governance.dataset_version_id` and `governance.zero_fit_evidence_id`. When revising a plan, set `governance.plan_version` to the next positive integer and move the Study back to Planning through its lifecycle. List addressed directives in `universe.directive_refs` and explain how the plan addresses them in `directive_compliance_rationale`.
 
 The zero-fit Evidence must link to this Study and to an unmarked `BacktestReport` for the same dataset version. Use kind `zero_fit_pre_compute_baseline` and report method `zero_fit`. The evidence digest must match the actual baseline output file. The dataset version hash must match the dataset SHA-256 in the config. The compute Budget and Pool must already exist.
 
-1. From the research role, run `node research-pipeline/foundry_pre_run_gate.mjs propose <config.json>`. It submits a plan that pins the config, worker and Python libraries and returns the plan ID and digest.
+1. From the research role, run `node research-pipeline/research.mjs propose <config.json>`. It submits a plan that pins the config, worker and Python libraries and returns the plan ID and digest.
 2. An independent operator reviews the inputs and invokes `ApproveResearchPlan` in MondayV2 for the returned Study and plan.
-3. From the research role, run `node research-pipeline/foundry_pre_run_gate.mjs request <config.json> <zero-fit-artifact>`. It reads the approval and baseline back and returns the requested lease ID.
+3. From the research role, run `node research-pipeline/research.mjs request <config.json> <zero-fit-artifact>`. It reads the approval and baseline back and returns the requested lease ID.
 4. An independent operator reviews that lease and invokes `AuthorizeComputeLease` in MondayV2.
 
-### 2. Colab Sandbox Execution (`run_pipeline.sh`)
+### 2. Select the approved adapter
 
-```bash
-./research-pipeline/run_pipeline.sh <config.json> <zero-fit-artifact> <authorized-lease-id>
+#### Direct Colab
+
+Declare model outputs under `governance.outputs` before proposal. Keep the dataset and zero-fit identifiers in `governance`.
+The [R8 template](configs/rsi_r8_hardened_wick.json) shows the existing LightGBM bundle and its manifest.
+For a different approved worker, list every model file and each auxiliary file under `extracted/out`.
+Use a fresh model version for each new training attempt. The following example assumes a worker that emits these files.
+
+```json
+{
+  "report": "results.json",
+  "auxiliary": ["policy.json"],
+  "models": [
+    { "family": "ML", "modelName": "baseline", "modelVersion": "1.0", "path": "baseline.bin" },
+    { "family": "DL", "modelName": "encoder", "modelVersion": "2.0", "path": "encoder.pt" },
+    { "family": "RL", "modelName": "policy", "modelVersion": "3.0", "path": "policy.pt" }
+  ]
+}
 ```
 
-The runner uses research and infrastructure credentials. It checks the approved plan and lease, and checks current active unmarked directives again at launch. It reserves the lease before calling Colab and uploads the same config and worker bytes that passed admission. The attempt directory contains the input hashes, lease ID, plan digest and addressed directive IDs. The runner records allocation and release through `ExecutionReceipt` and emits `monday-foundry-seam/v1` manifests into `runs/<study_id>/seam-manifest/`.
+A report must identify the study and input dataset digest. An optional model `digestField` names its SHA-256 field in that report.
+Report-only workers R4, R5, R9 and R10 have fixed diagnostic outputs and create no model.
+`validate` checks output declarations locally. Plan approval and the compute grant remain mandatory.
+
+```bash
+node research-pipeline/research.mjs validate <config.json>
+node research-pipeline/research.mjs colab <config.json> <zero-fit-artifact> <authorized-lease-id>
+```
+
+The runner uses research and infrastructure credentials. It checks the approved plan and lease, and checks current active unmarked directives again at launch. It reserves the lease before calling Colab and uploads the same config and worker bytes that passed admission. The attempt directory contains the input hashes, lease ID, plan digest and addressed directive IDs. The runner records allocation and release through `ExecutionReceipt` and emits `monday-foundry-seam/v1` manifests into `runs/<study_id>/admission.*/seam-manifest/`.
+
+The release receipt binds the report, manifest, model bytes, auxiliary files and approved inputs.
+For models, supply `FOUNDRY_REGISTRY_WRITER_TOKEN_FILE` only to an authorized publishing process.
+The native Registry requires definition-edit authority. The controller never selects an operator token by default.
+Without the writer, model publication exits with code 3 after release. Resume with the same directory and grant.
+The writer records a TrainingRun and ModelArtifact for each approved version. A separate reader checks both records and local bytes.
+
+```bash
+node research-pipeline/research.mjs publish <attempt-dir>
+node research-pipeline/research.mjs readback <attempt-dir>
+```
+
+A repeated publication resumes only the same provenance. Resolve ambiguous or conflicting records before retrying.
+Artifacts use local file URIs on the retained research host. Keep the attempt at that path.
+Registration confers no promotion, endpoint binding, deployment or trading permission.
+
+#### Native Evolve
+
+Use an independently approved attempt with the existing Evolve policy and allocated lease.
+Keep verification probes outside the research attempt tree. Store research attempts under `runs/<study_id>/admission.*/`.
+
+```bash
+node research-pipeline/research.mjs evolve check <attempt-dir>
+node research-pipeline/research.mjs evolve serve <attempt-dir> <port>
+# After MDN Agents finishes and registers the model
+node research-pipeline/research.mjs readback <attempt-dir> <artifact-id>
+```
+
+Both adapters produce `registry-readback.json` after checking native records. Development scoring consumes the existing model.
+Consolidation verifies each receipt against Foundry again before projecting Research rows.
+Keep the research reader available during synchronization. Historical exports retain their original evidence.
 
 ### R10 diagnostic evidence
 

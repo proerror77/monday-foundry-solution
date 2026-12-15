@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 from pathlib import Path
 
 
@@ -168,8 +169,94 @@ def normalize_research_records(tag: str, records: dict) -> dict:
     return out
 
 
+def registered_records(attempt: Path, proof: dict) -> dict:
+    """Project the verified receipt into existing Experiment, ExperimentRun and ResearchArtifact rows."""
+    if proof["schema"] != "monday.research.readback.v1":
+        raise ValueError("Unknown research receipt")
+    native = proof["provider"] == "foundry"
+    if native:
+        config = (attempt / "admission.json").read_bytes()
+        plan = json.loads(config)
+        dataset = plan["datasetVersionId"]
+        code_digest = proof["codeDigest"]
+        if (proof["invocationId"] != json.loads((attempt / "receipt.json").read_bytes())["invocationId"]
+                or plan["snapshotDigest"] != proof["datasetSnapshotDigest"]
+                or any(proof[k] != plan[k] for k in ("studyId", "planVersionId", "leaseId", "attemptId"))
+                or proof["operation"] != plan["op"] or len(proof["models"]) != 1):
+            raise ValueError("Native receipt does not match admission")
+    else:
+        config = (attempt / "inputs/config.json").read_bytes()
+        cfg = json.loads(config)
+        dataset = cfg["governance"]["dataset_version_id"]
+        outputs = cfg["governance"].get("outputs", {"models": [], "report": proof["report"]})
+        gate = json.loads((attempt / "foundry_gate_receipt.json").read_bytes())
+        code_digest = gate["codeDigest"]
+        if (proof["provider"] != "colab" or proof["invocationId"] is not None
+                or proof["datasetSnapshotDigest"] != cfg["dataset"]["sha256"] or proof["report"] != outputs["report"]
+                or any(proof[k] != gate[k] for k in ("studyId", "planVersionId", "leaseId"))
+                or proof["attemptId"] != gate["leaseId"] or len(outputs["models"]) != len(proof["models"])):
+            raise ValueError("Colab receipt does not match admission")
+    key = sha256_bytes(proof["attemptId"].encode())
+    run_id = "src:run-" + key
+    title = proof["studyId"]
+    plan_id = proof["planVersionId"]
+    experiment_id = "src:exp-" + key
+    run = {"runId": run_id, "title": title, "experimentRef": experiment_id,
+           "externalRunId": proof["invocationId"] or proof["leaseId"], "inputDigest": code_digest, "status": "succeeded"}
+    artifacts = []
+
+    def append(path, kind, digest, ref):
+        if not path.is_relative_to(attempt) or path.resolve() != path or sha256_bytes(path.read_bytes()) != digest:
+            raise ValueError(f"Research artifact digest mismatch at {path}")
+        artifacts.append({"artifactId": f"src:art-{key}-{len(artifacts)}", "title": title, "runRef": run_id,
+                          "kind": kind, "storageRef": ref, "digest": digest})
+
+    if not native:
+        run["receiptRef"] = "rcpt:rel:" + proof["leaseId"]
+        root = attempt / "extracted/out"
+        append(root / outputs["report"], "backtest_report", proof["reportDigest"],
+               f"local:rsi-pipeline/runs/{attempt.parent.name}/{attempt.name}/extracted/out/{outputs['report']}")
+    for i, model in enumerate(proof["models"]):
+        if not model["artifactId"] or not model["trainingRunId"]:
+            raise ValueError("Missing registry identity")
+        if native:
+            path = attempt / (model["artifactDigest"] if proof["operation"] == "train" else "model.json")
+        else:
+            spec = outputs["models"][i]
+            if any(model[k] != spec[k] for k in ("family", "modelName", "modelVersion")):
+                raise ValueError("Model differs from approved output")
+            path = root / spec["path"]
+        if proof["operation"] == "train":
+            append(path, "model", model["artifactDigest"], "foundry:model-artifact:" + model["artifactId"])
+        else:
+            append(attempt / "receipt.json", "other", sha256_bytes((attempt / "receipt.json").read_bytes()),
+                   "foundry:compute-invocation:" + proof["invocationId"])
+    return {"Experiment": [{"experimentId": experiment_id, "title": title, "planVersionRef": plan_id,
+                            "datasetVersionRefs": [dataset], "codeDigest": code_digest,
+                            "configDigest": sha256_bytes(config), "externalExperimentId": plan_id}],
+            "ExperimentRun": [run], "ResearchArtifact": artifacts}
+
+
 def append_admitted_research(base_dir: Path, stores: dict, included: list) -> None:
-    for index_path in sorted(base_dir.glob("runs/*/admission.*/seam-manifest/manifest-index.json")):
+    for attempt in sorted(base_dir.glob("runs/*/admission.*")):
+        index_path = attempt / "seam-manifest/manifest-index.json"
+        proof_path = attempt / "registry-readback.json"
+        proof = None
+        if proof_path.exists():
+            # Re-read the original registry records. An edited local receipt cannot mint an identity.
+            proof = json.loads(subprocess.check_output([
+                "node", str(Path(__file__).with_name("research.mjs")), "verify", str(attempt)
+            ], timeout=180))
+            verified = registered_records(attempt, proof)
+            if proof["provider"] == "foundry":
+                merge_records(stores, verified)
+                included.append(str(proof_path))
+                continue
+        elif not index_path.exists():
+            continue
+        elif (json.loads((attempt / "foundry_gate_receipt.json").read_bytes()).get("requiresOutputReadback")
+              or "outputs" in json.loads((attempt / "inputs/config.json").read_bytes())["governance"]):
+            raise ValueError(f"Missing Registry readback at {attempt}")
         index = json.loads(index_path.read_bytes())
         domain = index["domains"]["Research"]
         if (index["schemaVersion"] != "monday-foundry-seam/v1"
@@ -181,24 +268,56 @@ def append_admitted_research(base_dir: Path, stores: dict, included: list) -> No
             raise ValueError(f"Research manifest digest mismatch at {research_path}")
         manifest = json.loads(content)
         records = manifest["records"]
-        if manifest["complete"] is not True or domain["recordCount"] != sum(map(len, records.values())):
+        count = sum(map(len, records.values()))
+        if manifest["complete"] is not True or domain.get("recordCount", count if proof else None) != count:
             raise ValueError(f"Research manifest record count mismatch at {research_path}")
 
-        attempt = index_path.parent.parent
+        if proof:
+            if proof["manifestDigest"] != domain["sha256"]:
+                raise ValueError("Research source changed after registry readback")
+            if proof["report"] != "rsi_r10_results.json" or proof["models"]:
+                # Keep emitted report, evidence and findings. Give each attempt its own identities.
+                rows = normalize_research_records("registered", records) if "BacktestResult" in records else records
+                ids = {}
+                for kind in ("BacktestReport", "Evidence", "Finding"):
+                    for row in rows.get(kind, []):
+                        original = row[PK_MAP[kind]]
+                        ids[original] = "src:" + kind.lower() + "-" + sha256_bytes((proof["leaseId"] + original).encode())
+                for kind in ("BacktestReport", "Evidence", "Finding"):
+                    for row in rows.get(kind, []):
+                        row[PK_MAP[kind]] = ids[row[PK_MAP[kind]]]
+                        if kind == "BacktestReport":
+                            row["artifactRefs"] = [a["artifactId"] for a in verified["ResearchArtifact"]]
+                            row["datasetVersionRef"] = verified["Experiment"][0]["datasetVersionRefs"][0]
+                        if kind == "Evidence":
+                            row["studyRef"] = proof["studyId"]
+                            if row.get("reportRef"):
+                                row["reportRef"] = ids[row["reportRef"]]
+                        if kind == "Finding":
+                            row["evidenceRefs"] = [ids[key] for key in row["evidenceRefs"]]
+                        verified.setdefault(kind, []).append(row)
+                merge_records(stores, verified)
+                included.append(str(proof_path))
+                continue
+
         result_path = attempt / "extracted/out/rsi_r10_results.json"
         artifact = records["ResearchArtifact"]
         if len(artifact) != 1 or artifact[0]["digest"] != sha256_bytes(result_path.read_bytes()):
             raise ValueError(f"Research result digest mismatch at {result_path}")
 
         # Preserve governed fields as emitted. Historical normalizers apply only to legacy exports.
-        for kind, rows in records.items():
-            store = stores.setdefault(kind, {})
-            for row in rows:
-                key = row[PK_MAP[kind]]
-                if key in store and store[key] != row:
-                    raise ValueError(f"Conflicting immutable research record {kind}/{key}")
-                store[key] = row
+        merge_records(stores, records)
         included.append(str(index_path.parent))
+
+
+def merge_records(stores, records):
+    for kind, rows in records.items():
+        store = stores.setdefault(kind, {})
+        for row in rows:
+            key = row[PK_MAP[kind]]
+            if key in store and store[key] != row:
+                raise ValueError(f"Conflicting immutable research record {kind}/{key}")
+            store[key] = row
 
 
 def main():
