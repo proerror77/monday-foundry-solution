@@ -366,37 +366,77 @@ class ShadowBook:
         self.l2_covered_fills = 0
         self.same_sym_60m_fills = 0
         self.rejected_candidate_touches = 0
+        self.sym_idx = {sym: idx for idx, sym in enumerate(symbols)}
         self.sym_counts = {}
         self._load_persisted()
 
+    def _persist_open_positions(self):
+        tmp = self.state_dir / f"open_positions_{self.arm}.json.tmp"
+        dst = self.state_dir / f"open_positions_{self.arm}.json"
+        payload = {str(s): pos for s, pos in self.open_positions.items()}
+        tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        tmp.replace(dst)
+
     def _load_persisted(self):
+        closed_keys = set()
         p = self.state_dir / f"trades_{self.arm}.jsonl"
-        if not p.exists():
-            return
-        for line in p.read_text().splitlines():
-            if not line.strip():
-                continue
-            r = json.loads(line)
-            self.total_trades += 1
-            nb = float(r["net_vip0_bps"])
-            self.realized_bps_sum += nb
-            if nb > 0:
-                self.win_trades += 1
-            if r["reason"] == "TP_PASSIVE":
-                self.tp_hits += 1
-            elif r["reason"] == "CATASTROPHIC_SL":
-                self.sl_hits += 1
-            if r.get("l2_queue_confirmed"):
-                self.l2_queue_confirmed_fills += 1
-            if r.get("l2_covered_to_bid"):
-                self.l2_covered_fills += 1
-            if r.get("same_sym_within_60m"):
-                self.same_sym_60m_fills += 1
-            sym = r["symbol"]
-            self.sym_counts[sym] = self.sym_counts.get(sym, 0) + 1
-            self.equity_usd = float(r["equity_1000_usd"])
-            self.peak_usd = max(self.peak_usd, self.equity_usd)
-            self.max_dd_pct = max(self.max_dd_pct, 100.0 * (self.peak_usd - self.equity_usd) / max(self.peak_usd, 1.0))
+        if p.exists():
+            for line in p.read_text().splitlines():
+                if not line.strip():
+                    continue
+                r = json.loads(line)
+                closed_keys.add((r.get("symbol"), r.get("entry_utc")))
+                self.total_trades += 1
+                nb = float(r["net_vip0_bps"])
+                self.realized_bps_sum += nb
+                if nb > 0:
+                    self.win_trades += 1
+                if r["reason"] == "TP_PASSIVE":
+                    self.tp_hits += 1
+                elif r["reason"] == "CATASTROPHIC_SL":
+                    self.sl_hits += 1
+                if r.get("l2_queue_confirmed"):
+                    self.l2_queue_confirmed_fills += 1
+                if r.get("l2_covered_to_bid"):
+                    self.l2_covered_fills += 1
+                if r.get("same_sym_within_60m"):
+                    self.same_sym_60m_fills += 1
+                sym = r["symbol"]
+                self.sym_counts[sym] = self.sym_counts.get(sym, 0) + 1
+                self.equity_usd = float(r["equity_1000_usd"])
+                self.peak_usd = max(self.peak_usd, self.equity_usd)
+                self.max_dd_pct = max(self.max_dd_pct, 100.0 * (self.peak_usd - self.equity_usd) / max(self.peak_usd, 1.0))
+
+        # Recover outstanding open positions from atomic snapshot first, then reconcile against l2_fills.jsonl
+        op_file = self.state_dir / f"open_positions_{self.arm}.json"
+        if op_file.exists():
+            try:
+                saved = json.loads(op_file.read_text())
+                for _k, pos in saved.items():
+                    sym = pos.get("symbol")
+                    s = self.sym_idx.get(sym)
+                    if s is not None and (sym, pos.get("entry_utc")) not in closed_keys:
+                        self.open_positions[s] = pos
+                        self.last_fill_ms_by_sym[s] = max(self.last_fill_ms_by_sym.get(s, 0), int(pos.get("entry_ms", 0)))
+            except Exception:
+                pass
+
+        fills_file = self.state_dir / "l2_fills.jsonl"
+        if fills_file.exists():
+            for line in fills_file.read_text().splitlines():
+                if not line.strip():
+                    continue
+                rec = json.loads(line)
+                if rec.get("arm") != self.arm:
+                    continue
+                sym = rec.get("symbol")
+                s = self.sym_idx.get(sym)
+                if s is None:
+                    continue
+                self.last_fill_ms_by_sym[s] = max(self.last_fill_ms_by_sym.get(s, 0), int(rec.get("entry_ms", 0)))
+                if (sym, rec.get("entry_utc")) not in closed_keys and s not in self.open_positions:
+                    pos = {k: v for k, v in rec.items() if k != "arm"}
+                    self.open_positions[s] = pos
 
     def current_threshold(self) -> float:
         if not self.use_q50:
@@ -479,6 +519,12 @@ class ShadowBook:
                 if q["admitted"] and len(self.open_positions) < MAX_CONCURRENT:
                     l2_q_ok = (not q["l2_covered_to_bid"]) or (q["cum_sell_qty_le_bid"] >= q["queue_ahead_qty"]) or (px < q["bid_px"] * 0.9999)
                     self._open(s, rx_ms, q, px, l2_q_ok)
+                    # Evaluate the entry-triggering trade immediately against the catastrophic stop
+                    # (matches _extract_long_events_fixed immediate stop-out when entry print <= sl_px).
+                    new_pos = self.open_positions.get(s)
+                    if new_pos is not None and px <= new_pos["sl_px"]:
+                        ex_px = min(px, bid1_px, new_pos["sl_px"]) if (np.isfinite(bid1_px) and bid1_px > 0) else min(px, new_pos["sl_px"])
+                        self._close(s, rx_ms, ex_px, reason="CATASTROPHIC_SL", half_spread_bps=0.0)
                 elif not q["admitted"]:
                     self.rejected_candidate_touches += 1
                 self.armed_quotes[s] = []
@@ -504,6 +550,7 @@ class ShadowBook:
         }
         with open(self.state_dir / "l2_fills.jsonl", "a") as fp:
             fp.write(json.dumps({"arm": self.arm, **self.open_positions[s]}) + "\n")
+        self._persist_open_positions()
         print(
             f"[{utc_now_iso()}] SHADOW FILL [{self.arm}] {self.symbols[s]} "
             f"px={q['bid_px']:.6g} sc={q['score']:.4f} q_ahead=${q['queue_ahead_usd']:.0f} "
@@ -555,6 +602,7 @@ class ShadowBook:
         }
         with open(self.state_dir / f"trades_{self.arm}.jsonl", "a") as fp:
             fp.write(json.dumps(rec) + "\n")
+        self._persist_open_positions()
         print(f"[{utc_now_iso()}] SHADOW CLOSE [{self.arm}] {sym} ({reason}) net={net_bps:+.2f}bp eq=${self.equity_usd:.2f}", flush=True)
 
     def check_timeouts(self, now_ms: int, bid1: np.ndarray, ask1: np.ndarray, last_px: np.ndarray):
@@ -608,8 +656,10 @@ class MondayL2ShadowEngine:
         self.L = np.full((self.ns, RING_LEN), np.nan, np.float64)
         self.C = np.full((self.ns, RING_LEN), np.nan, np.float64)
         self.TV = np.full((self.ns, RING_LEN), np.nan, np.float64)
+        self.bar_ts = np.zeros((self.ns, RING_LEN), np.int64)
         self.bar_len = np.zeros(self.ns, np.int64)
         self.last_bar_ms = np.zeros(self.ns, np.int64)
+        self.needs_backfill = False
 
         self.l2_bids = [{} for _ in range(self.ns)]
         self.l2_asks = [{} for _ in range(self.ns)]
@@ -634,14 +684,114 @@ class MondayL2ShadowEngine:
     def _append_bar(self, s: int, ts_ms: int, o: float, h: float, l: float, c: float, tv: float):
         if ts_ms <= self.last_bar_ms[s]:
             return
+        if self.last_bar_ms[s] > 0 and (ts_ms - self.last_bar_ms[s]) != 60_000:
+            self.needs_backfill = True
         n = int(self.bar_len[s])
         if n >= RING_LEN:
-            for arr in (self.O, self.H, self.L, self.C, self.TV):
+            for arr in (self.O, self.H, self.L, self.C, self.TV, self.bar_ts):
                 arr[s, :-1] = arr[s, 1:]
             n = RING_LEN - 1
         self.O[s, n], self.H[s, n], self.L[s, n], self.C[s, n], self.TV[s, n] = o, h, l, c, tv
+        self.bar_ts[s, n] = ts_ms
         self.bar_len[s] = n + 1
         self.last_bar_ms[s] = ts_ms
+
+    def _replace_symbol_bars(self, s: int, rows_sorted: list):
+        self.O[s, :] = np.nan
+        self.H[s, :] = np.nan
+        self.L[s, :] = np.nan
+        self.C[s, :] = np.nan
+        self.TV[s, :] = np.nan
+        self.bar_ts[s, :] = 0
+        self.bar_len[s] = 0
+        self.last_bar_ms[s] = 0
+        for ts, vals in rows_sorted[-WARMUP_BARS:]:
+            n = int(self.bar_len[s])
+            self.O[s, n], self.H[s, n], self.L[s, n], self.C[s, n], self.TV[s, n] = vals
+            self.bar_ts[s, n] = ts
+            self.bar_len[s] = n + 1
+            self.last_bar_ms[s] = ts
+
+    def has_contiguous_aligned_grid(self, W: int = 1500) -> bool:
+        if int(self.bar_len.min()) < W:
+            return False
+        ref_last = int(self.last_bar_ms[0])
+        if ref_last <= 0 or not np.all(self.last_bar_ms == ref_last):
+            return False
+        for s in range(self.ns):
+            n = int(self.bar_len[s])
+            ts_slice = self.bar_ts[s, n - W:n]
+            if not np.all(np.diff(ts_slice) == 60_000):
+                return False
+        return True
+
+    def _fetch_bars_from_rest(self) -> dict:
+        """Fetch trailing completed 1m candles from public Bybit REST (pure I/O, thread-safe)."""
+        sess = requests.Session()
+        now_min_ms = (int(time.time() * 1000) // 60_000) * 60_000
+        start_ms = now_min_ms - (WARMUP_BARS + 20) * 60_000
+        rows_by_sym = {}
+        for s, sym in enumerate(self.symbols):
+            rows_all = {}
+            end_ms = now_min_ms - 1
+            for _page in range(4):
+                lst = []
+                for att in range(5):
+                    try:
+                        r = sess.get(
+                            "https://api.bybit.com/v5/market/kline",
+                            params={"category": "linear", "symbol": sym, "interval": "1", "start": start_ms, "end": end_ms, "limit": 1000},
+                            timeout=15,
+                        )
+                        r.raise_for_status()
+                        j = r.json()
+                        if j.get("retCode") == 0:
+                            lst = (j.get("result") or {}).get("list") or []
+                            break
+                    except Exception:
+                        pass
+                    time.sleep(0.35 * (att + 1))
+                if not lst:
+                    break
+                min_ts = None
+                for row in lst:
+                    ts = int(row[0])
+                    if start_ms <= ts < now_min_ms:
+                        rows_all[ts] = (float(row[1]), float(row[2]), float(row[3]), float(row[4]), float(row[6]))
+                    if min_ts is None or ts < min_ts:
+                        min_ts = ts
+                if min_ts is None or min_ts <= start_ms or len(lst) < 1000:
+                    break
+                end_ms = min_ts - 1
+            rows_by_sym[s] = rows_all
+            time.sleep(0.03)
+        return rows_by_sym
+
+    def _apply_backfilled_bars(self, rows_by_sym: dict):
+        """Merge REST bars with any already-confirmed WS bars on the event loop and restore contiguous grid."""
+        for s, fetched in rows_by_sym.items():
+            merged = dict(fetched)
+            n = int(self.bar_len[s])
+            for idx in range(n):
+                ts = int(self.bar_ts[s, idx])
+                if ts > 0 and ts not in merged:
+                    merged[ts] = (
+                        float(self.O[s, idx]), float(self.H[s, idx]), float(self.L[s, idx]),
+                        float(self.C[s, idx]), float(self.TV[s, idx]),
+                    )
+            self._replace_symbol_bars(s, sorted(merged.items()))
+        self.needs_backfill = not self.has_contiguous_aligned_grid(WARMUP_BARS)
+        print(
+            f"[{utc_now_iso()}] Backfill complete: min_bars={int(self.bar_len.min())} "
+            f"contiguous_aligned={not self.needs_backfill}",
+            flush=True,
+        )
+
+    def backfill_missing_bars_from_rest(self):
+        """Recover any missed completed 1m candles from public Bybit REST to restore a contiguous aligned grid."""
+        print(f"[{utc_now_iso()}] Backfilling completed 1m candles across {self.ns} symbols to restore contiguous grid...", flush=True)
+        rows_by_sym = self._fetch_bars_from_rest()
+        self._apply_backfilled_bars(rows_by_sym)
 
     def warmup_from_public_rest(self):
         sess = requests.Session()
@@ -737,7 +887,8 @@ class MondayL2ShadowEngine:
 
     def _compute_features_and_seq(self, ts_ms: int):
         W = 1500
-        if int(self.bar_len.min()) < W:
+        if not self.has_contiguous_aligned_grid(W):
+            self.needs_backfill = True
             return None, None, None, False
         O = np.empty((self.ns, W), np.float64)
         H = np.empty((self.ns, W), np.float64)
@@ -762,6 +913,12 @@ class MondayL2ShadowEngine:
             self.cb_blocked_until_ms = max(self.cb_blocked_until_ms, now_ms + CB_COOLDOWN_MS)
         cb_active = now_ms < self.cb_blocked_until_ms
         if X_54 is None:
+            # Cancel standing quotes while bar grid is non-contiguous / awaiting backfill
+            for book in self.books.values():
+                for qs in book.armed_quotes.values():
+                    for q in qs:
+                        if q["cancel_at_ms"] is None:
+                            q["cancel_at_ms"] = now_ms + LATENCY_MS
             self.write_status(now_ms)
             return
         scores_by_arm = self.bundle.score_all_arms(X_54, X_seq, depth_feat)
@@ -825,6 +982,16 @@ async def run_loop(engine: MondayL2ShadowEngine):
 
     last_min = int(time.time()) // 60
     initial_quoted = False
+    connected_once = False
+    backfill_lock = asyncio.Lock()
+
+    async def ensure_contiguous_grid():
+        if engine.needs_backfill or not engine.has_contiguous_aligned_grid(WARMUP_BARS):
+            async with backfill_lock:
+                if engine.needs_backfill or not engine.has_contiguous_aligned_grid(WARMUP_BARS):
+                    print(f"[{utc_now_iso()}] Backfilling completed 1m candles across {engine.ns} symbols to restore contiguous grid...", flush=True)
+                    rows_by_sym = await asyncio.to_thread(engine._fetch_bars_from_rest)
+                    engine._apply_backfilled_bars(rows_by_sym)
 
     async def scheduler():
         nonlocal last_min, initial_quoted
@@ -833,12 +1000,15 @@ async def run_loop(engine: MondayL2ShadowEngine):
             now_ms = int(time.time() * 1000)
             engine.check_timeouts(now_ms)
             if (not initial_quoted) and int(engine.l2_ready.sum()) >= engine.ns:
-                initial_quoted = True
-                engine.requote_all(now_ms)
+                await ensure_contiguous_grid()
+                if engine.has_contiguous_aligned_grid(WARMUP_BARS):
+                    initial_quoted = True
+                    engine.requote_all(int(time.time() * 1000))
             cur_min = (now_ms // 1000) // 60
             if cur_min > last_min:
                 await asyncio.sleep(1.5)
                 last_min = cur_min
+                await ensure_contiguous_grid()
                 initial_quoted = True
                 engine.requote_all(int(time.time() * 1000))
 
@@ -846,7 +1016,11 @@ async def run_loop(engine: MondayL2ShadowEngine):
     try:
         while True:
             try:
+                if connected_once:
+                    engine.needs_backfill = True
+                    await ensure_contiguous_grid()
                 async with websockets.connect(ws_url, ping_interval=20, ping_timeout=20, max_queue=4096) as ws:
+                    connected_once = True
                     print(f"[{utc_now_iso()}] Connected Bybit Public Linear WS ({len(topics)} topics incl. orderbook.50)", flush=True)
                     for i in range(0, len(topics), 10):
                         await ws.send(json.dumps({"op": "subscribe", "args": topics[i:i + 10]}))

@@ -38,19 +38,29 @@ export function checkStatusFreshness(status, nowMs) {
   return { fresh: true, ageMs: Math.max(0, ageMs), anomaly: null };
 }
 
+export function compactUtcSeconds(isoOrMs) {
+  const ms = typeof isoOrMs === 'number' ? isoOrMs : Date.parse(isoOrMs);
+  if (!Number.isFinite(ms)) return null;
+  return new Date(ms).toISOString().replace(/[-:]/g, '').slice(0, 15); // YYYYMMDDTHHMMSS
+}
+
 export function buildManifestDocuments(tel, nowMs = Date.now()) {
   const nowIso = new Date(nowMs).toISOString();
-  const hourBucket = nowIso.replace(/[-:]/g, '').slice(0, 11); // YYYYMMDDTHH
+  const obsStamp = compactUtcSeconds(nowMs);
 
   const l2 = tel.l2_status || {};
   const sb = tel.strat_b_status || {};
   const l2Books = l2.books || {};
 
+  const l2SampleStamp = compactUtcSeconds(l2.updated_utc) || obsStamp;
+  const sbSampleStamp = compactUtcSeconds(sb.updated_utc) || obsStamp;
+
   const perfObs = [];
   for (const [arm, b] of Object.entries(l2Books)) {
+    const sampleHash = sha256Hex(JSON.stringify({ arm, updated_utc: l2.updated_utc || null, book: b })).slice(0, 8);
     perfObs.push({
-      observationId: `src:perf-r25-${arm.slice(0, 26)}-${hourBucket}`,
-      title: `Tokyo R25 L2 Shadow (${arm}) @ ${hourBucket}Z`,
+      observationId: `src:perf-r25-${arm.slice(0, 22)}-${l2SampleStamp}-${sampleHash}`,
+      title: `Tokyo R25 L2 Shadow (${arm}) @ ${l2SampleStamp}Z`,
       trialRef: 'src:trial-tokyo-r25-l2-shadow',
       windowFrom: l2.started_at_utc || nowIso,
       windowTo: l2.updated_utc || nowIso,
@@ -63,9 +73,10 @@ export function buildManifestDocuments(tel, nowMs = Date.now()) {
     });
   }
 
+  const sbSampleHash = sha256Hex(JSON.stringify({ updated_utc: sb.updated_utc || null, eq: sb.equity_1000_usd, trades: sb.total_trades })).slice(0, 8);
   perfObs.push({
-    observationId: `src:perf-strat-b-v2-${hourBucket}`,
-    title: `Tokyo Paper Strategy B v2 @ ${hourBucket}Z`,
+    observationId: `src:perf-strat-b-v2-${sbSampleStamp}-${sbSampleHash}`,
+    title: `Tokyo Paper Strategy B v2 @ ${sbSampleStamp}Z`,
     trialRef: 'src:trial-tokyo-strategy-b-paper',
     windowFrom: sb.started_at_utc || nowIso,
     windowTo: sb.updated_utc || nowIso,
@@ -141,8 +152,8 @@ export function buildManifestDocuments(tel, nowMs = Date.now()) {
       ],
       ExecutionHealthObservation: [
         {
-          observationId: `src:health-monday-l2-shadow-${hourBucket}`,
-          title: `Tokyo R25 5-Book L2 Shadow Health @ ${hourBucket}Z`,
+          observationId: `src:health-monday-l2-shadow-${obsStamp}`,
+          title: `Tokyo R25 5-Book L2 Shadow Health @ ${obsStamp}Z`,
           runtimeRef: 'src:rt-tokyo-monday-l2-shadow',
           rejectionRate: 0.0,
           latencyMs: Number(l2.ws_age_ms ?? 0),
@@ -154,8 +165,8 @@ export function buildManifestDocuments(tel, nowMs = Date.now()) {
           source: 'tokyo-r25-l2-shadow',
         },
         {
-          observationId: `src:health-strat-b-paper-${hourBucket}`,
-          title: `Tokyo Strategy B Paper Health @ ${hourBucket}Z`,
+          observationId: `src:health-strat-b-paper-${obsStamp}`,
+          title: `Tokyo Strategy B Paper Health @ ${obsStamp}Z`,
           runtimeRef: 'src:rt-tokyo-strategy-b-paper',
           rejectionRate: 0.0,
           latencyMs: Number(sb.ws_age_ms ?? 0),

@@ -79,6 +79,76 @@ test('emit_tokyo_shadow_domain_manifests marks stale, missing, invalid, or futur
   assert.equal(freshRes.tradingDoc.records.TradingRuntime[1].health, 'healthy');
   assert.equal(freshRes.tradingDoc.records.ExecutionHealthObservation[0].connectionState, 'connected');
   assert.equal(freshRes.tradingDoc.records.ExecutionHealthObservation[1].connectionState, 'connected');
+
+  // Two distinct probes within the same hour (12:00:00Z vs 12:01:00Z) must emit distinct persistent keys
+  const probeA = buildManifestDocuments({
+    l2_systemd: 'active',
+    l2_status: {
+      updated_utc: '2026-12-15T12:00:00Z',
+      l2_orderbook50_ready_syms: 36,
+      ws_age_ms: 2,
+      min_bars_ready: 1500,
+      books: { arm4_r25_deep_allneg_hetero_lgb_dl: { total_return_pct: 0.5, mean_net_vip0_bps: 200.08, equity_1000_usd: 1005.0, max_dd_pct: 0, sl_hits: 0, open_positions: 0, total_trades: 1, armed_quotes: 10, tp_hits: 1, l2_queue_confirmed_fills: 1, same_sym_60m_fills: 0 } },
+    },
+    strat_b_systemd: 'active',
+    strat_b_status: { updated_utc: '2026-12-15T12:00:00Z', ws_age_ms: 4, min_bars_ready: 1500, equity_1000_usd: 1031.6, total_trades: 18 },
+  }, Date.parse('2026-12-15T12:00:05Z'));
+  const probeB = buildManifestDocuments({
+    l2_systemd: 'active',
+    l2_status: {
+      updated_utc: '2026-12-15T12:01:00Z',
+      l2_orderbook50_ready_syms: 36,
+      ws_age_ms: 3,
+      min_bars_ready: 1501,
+      books: { arm4_r25_deep_allneg_hetero_lgb_dl: { total_return_pct: 0.5, mean_net_vip0_bps: 200.08, equity_1000_usd: 1005.0, max_dd_pct: 0, sl_hits: 0, open_positions: 0, total_trades: 1, armed_quotes: 12, tp_hits: 1, l2_queue_confirmed_fills: 1, same_sym_60m_fills: 0 } },
+    },
+    strat_b_systemd: 'active',
+    strat_b_status: { updated_utc: '2026-12-15T12:01:00Z', ws_age_ms: 6, min_bars_ready: 1501, equity_1000_usd: 1031.6, total_trades: 18 },
+  }, Date.parse('2026-12-15T12:01:05Z'));
+
+  assert.notEqual(
+    probeA.tradingDoc.records.ExecutionHealthObservation[0].observationId,
+    probeB.tradingDoc.records.ExecutionHealthObservation[0].observationId,
+  );
+  assert.notEqual(
+    probeA.tradingDoc.records.ExecutionHealthObservation[1].observationId,
+    probeB.tradingDoc.records.ExecutionHealthObservation[1].observationId,
+  );
+  assert.notEqual(
+    probeA.strategyDoc.records.PerformanceObservation[0].observationId,
+    probeB.strategyDoc.records.PerformanceObservation[0].observationId,
+  );
+  assert.notEqual(
+    probeA.strategyDoc.records.PerformanceObservation[1].observationId,
+    probeB.strategyDoc.records.PerformanceObservation[1].observationId,
+  );
+  // Repeating the identical sample at the identical observation timestamp remains idempotent
+  const probeARepeat = buildManifestDocuments({
+    l2_systemd: 'active',
+    l2_status: {
+      updated_utc: '2026-12-15T12:00:00Z',
+      l2_orderbook50_ready_syms: 36,
+      ws_age_ms: 2,
+      min_bars_ready: 1500,
+      books: { arm4_r25_deep_allneg_hetero_lgb_dl: { total_return_pct: 0.5, mean_net_vip0_bps: 200.08, equity_1000_usd: 1005.0, max_dd_pct: 0, sl_hits: 0, open_positions: 0, total_trades: 1, armed_quotes: 10, tp_hits: 1, l2_queue_confirmed_fills: 1, same_sym_60m_fills: 0 } },
+    },
+    strat_b_systemd: 'active',
+    strat_b_status: { updated_utc: '2026-12-15T12:00:00Z', ws_age_ms: 4, min_bars_ready: 1500, equity_1000_usd: 1031.6, total_trades: 18 },
+  }, Date.parse('2026-12-15T12:00:05Z'));
+  assert.equal(
+    probeA.tradingDoc.records.ExecutionHealthObservation[0].observationId,
+    probeARepeat.tradingDoc.records.ExecutionHealthObservation[0].observationId,
+  );
+  assert.equal(
+    probeA.strategyDoc.records.PerformanceObservation[0].observationId,
+    probeARepeat.strategyDoc.records.PerformanceObservation[0].observationId,
+  );
+});
+
+test('host deployment runbooks are kept out of this public repository', () => {
+  assert.equal(existsSync(join(REPO_ROOT, 'research-pipeline/paper_engine/deploy_l2_shadow.sh')), false);
+  assert.equal(existsSync(join(REPO_ROOT, 'research-pipeline/paper_engine/check_l2_shadow.sh')), false);
+  assert.equal(existsSync(join(REPO_ROOT, 'scripts/gcp-remote-bridge.sh')), false);
 });
 
 test('retained configs/rsi_r8_hardened_wick.json references existing worker and seam emitter files', () => {
@@ -244,8 +314,8 @@ ns = {
     'np': np, 'math': __import__('math'), 'json': __import__('json'),
     'datetime': __import__('datetime'), 'deque': deque, 'Path': pathlib.Path,
 }
-wanted_assigns = {'FEE_MAKER_BPS', 'FEE_TAKER_BPS', 'LATENCY_MS', 'TTL_MS', 'DEPTH_BPS', 'CATASTROPHIC_SL_BPS', 'MAX_CONCURRENT', 'SEQ_LEN'}
-wanted_defs = {'utc_now_iso', 'compute_features_and_seq_from_ohlcv', 'ShadowBook'}
+wanted_assigns = {'FEE_MAKER_BPS', 'FEE_TAKER_BPS', 'LATENCY_MS', 'TTL_MS', 'WARMUP_BARS', 'RING_LEN', 'DEPTH_BPS', 'CATASTROPHIC_SL_BPS', 'MAX_CONCURRENT', 'CB_COOLDOWN_MS', 'SEQ_LEN'}
+wanted_defs = {'utc_now_iso', 'compute_features_and_seq_from_ohlcv', 'ShadowBook', 'MondayL2ShadowEngine'}
 for node in tree.body:
     if isinstance(node, ast.Assign):
         if any(isinstance(t, ast.Name) and t.id in wanted_assigns for t in node.targets):
@@ -275,6 +345,72 @@ with tempfile.TemporaryDirectory() as td:
     # Next minute's requote MUST unfreeze and arm once the rolling median adapts down to 0.20!
     res_unfrozen = book.requote(t_ms, np.array([0.20, 0.20]), False, bid1, ask1, l2_fn)
     assert res_unfrozen['n_armed'] == 2, f'expected book to unfreeze after rolling median adapted, got {res_unfrozen}'
+
+# 1b. Entry-triggering trade below catastrophic stop must close immediately as CATASTROPHIC_SL (never rebound to TP)
+with tempfile.TemporaryDirectory() as td:
+    book_sl = ShadowBook('arm_sl', ['BTCUSDT'], False, None, 25, 0.50, pathlib.Path(td))
+    t_ms = 1_700_000_000_000
+    book_sl.requote(t_ms, np.array([1.0]), False, np.array([100.0]), np.array([100.0]), lambda s, px: (1.0, 100.0, True, 95.0))
+    # bid_px = 98.0, sl_px = 90.16; entry-triggering print at 85.0 crosses sl_px immediately!
+    book_sl.on_trade(0, t_ms + 500, 85.0, 2.0, 'Sell', 85.0)
+    # Subsequent rebound print at 101.0 must NOT turn this stopped-out entry into a +200bp TP
+    book_sl.on_trade(0, t_ms + 1000, 101.0, 2.0, 'Buy', 101.0)
+    assert len(book_sl.open_positions) == 0
+    assert book_sl.sl_hits == 1
+    assert book_sl.tp_hits == 0
+    assert book_sl.realized_bps_sum < -800.0
+
+# 1c. Restarting ShadowBook recovers open positions from snapshot and l2_fills.jsonl reconciliation
+with tempfile.TemporaryDirectory() as td:
+    td_path = pathlib.Path(td)
+    book_a = ShadowBook('arm_rec', ['BTCUSDT', 'ETHUSDT'], False, None, 25, 0.50, td_path)
+    t_ms = 1_700_000_000_000
+    book_a.requote(t_ms, np.array([1.0, 1.0]), False, np.array([100.0, 100.0]), np.array([100.0, 100.0]), lambda s, px: (1.0, 100.0, True, 95.0))
+    book_a.on_trade(0, t_ms + 500, 97.5, 2.0, 'Sell', 97.5)
+    assert len(book_a.open_positions) == 1
+    # Restart with snapshot present
+    book_b = ShadowBook('arm_rec', ['BTCUSDT', 'ETHUSDT'], False, None, 25, 0.50, td_path)
+    assert len(book_b.open_positions) == 1
+    assert book_b.open_positions[0]['symbol'] == 'BTCUSDT'
+    assert abs(book_b.open_positions[0]['fill_px'] - 98.0) < 1e-9
+    # Restart after deleting snapshot (reconciling solely from l2_fills.jsonl vs trades JSONL)
+    (td_path / 'open_positions_arm_rec.json').unlink()
+    book_c = ShadowBook('arm_rec', ['BTCUSDT', 'ETHUSDT'], False, None, 25, 0.50, td_path)
+    assert len(book_c.open_positions) == 1
+    assert book_c.open_positions[0]['symbol'] == 'BTCUSDT'
+
+# 1d. Contiguous aligned bar-timestamp grid fails closed on WS gap or misaligned symbols
+class _DummyBundle:
+    symbols = ['BTCUSDT', 'ETHUSDT']
+    rolling_window = 200
+    rolling_q = 0.50
+    seed_buf_g1 = deque()
+    seed_buf_lgb = deque()
+    seed_buf_dl = deque()
+    seed_buf_hetero = deque()
+    norm_mu = np.zeros((1, 1, 12), dtype=np.float32)
+    norm_sd = np.ones((1, 1, 12), dtype=np.float32)
+
+with tempfile.TemporaryDirectory() as td:
+    eng = ns['MondayL2ShadowEngine'](_DummyBundle(), pathlib.Path(td))
+    t_base = 1_764_547_200_000
+    for i in range(1500):
+        for s in range(2):
+            eng._append_bar(s, t_base + i * 60_000, 100.0, 101.0, 99.0, 100.5, 1e5)
+    assert eng.has_contiguous_aligned_grid(1500) is True
+    # Inject a 2-minute WS outage gap on symbol 0 (skips bar 1500, appends bar 1501)
+    eng._append_bar(0, t_base + 1501 * 60_000, 100.0, 101.0, 99.0, 100.5, 1e5)
+    eng._append_bar(1, t_base + 1500 * 60_000, 100.0, 101.0, 99.0, 100.5, 1e5)
+    assert eng.needs_backfill is True
+    assert eng.has_contiguous_aligned_grid(1500) is False
+    assert eng._compute_features_and_seq(t_base + 1502 * 60_000)[0] is None
+    # Merging backfilled missing bar restores contiguous aligned grid cleanly
+    eng._apply_backfilled_bars({
+        0: {t_base + i * 60_000: (100.0, 101.0, 99.0, 100.5, 1e5) for i in range(1502)},
+        1: {t_base + i * 60_000: (100.0, 101.0, 99.0, 100.5, 1e5) for i in range(1502)},
+    })
+    assert eng.has_contiguous_aligned_grid(1500) is True
+    assert eng.needs_backfill is False
 
 # 2. Verify exact 12ch sequence & 54-feature tabular parity against lib/events_and_features.py + pipeline_worker_r25_foundry.py!
 import sys
@@ -327,5 +463,6 @@ assert seq_diff < 1e-4, f'12ch sequence parity mismatch: max_abs_diff={seq_diff}
 assert tab_diff < 1e-2, f'54-feature tabular parity mismatch: max_abs_diff={tab_diff}'
 print(f'PARITY_OK seq_diff={seq_diff:.2e} tab_diff={tab_diff:.2e}')
 `);
-  assert.ok(out.startsWith('PARITY_OK') || out === 'NUMPY_UNAVAILABLE_SKIP', `unexpected output: ${out}`);
+  const lastLine = out.split(/\r?\n/).at(-1) ?? '';
+  assert.ok(lastLine.startsWith('PARITY_OK') || lastLine === 'NUMPY_UNAVAILABLE_SKIP', `unexpected output: ${out}`);
 });

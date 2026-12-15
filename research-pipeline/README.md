@@ -20,9 +20,8 @@ All scripts here belong strictly to the **latency-insensitive control & research
 | `run_pipeline.sh` | End-to-end study runner: pre-run gate → SHA-256 pre-registration lock → Colab sandbox execution → artifact download → `monday-foundry-seam/v1` emission |
 | `consolidate_seam.py` | Deduplicates and normalizes per-run `seam-manifest/` directories into a single SHA-256-indexed `monday-foundry-seam/v1` bundle (`--base-dir` / `RSI_RESEARCH_ROOT`) |
 | `register_strategy_b_v2_and_directives.mjs` | Idempotent registration of `LD-RSI-R7-01`, `LD-RSI-R8-01`, and `Strategy B v2` (`Strategy -> StrategyProposal -> StrategyVersion -> ValidationProtocol -> StrategyValidation`) |
-| `paper_engine/l2_shadow_runner.py` | Canonical 5-book pure-NumPy L2 `orderbook.50` shadow engine (`bybit-monday-l2-shadow.service`, zero real money, zero PyTorch runtime) |
-| `paper_engine/deploy_l2_shadow.sh` / `check_l2_shadow.sh` | Explicit-approval (`DEPLOY_PAPER_APPROVED=1`) deployment and read-only status probe for the Tokyo R25 5-book L2 shadow service |
-| `paper_engine/emit_tokyo_shadow_domain_manifests.mjs` | Read-only Tokyo Paper + R25 L2 Shadow collector emitting `Strategy` and `Trading` `monday-foundry-seam/v1` manifests for `npm run sync:domains` |
+| `paper_engine/l2_shadow_runner.py` | Canonical 5-book pure-NumPy L2 `orderbook.50` shadow engine (zero real money, zero PyTorch runtime; host deployment runbooks live outside this public repo per `AGENTS.md`) |
+| `paper_engine/emit_tokyo_shadow_domain_manifests.mjs` | Read-only Paper + R25 L2 Shadow collector emitting `Strategy` and `Trading` `monday-foundry-seam/v1` manifests for `npm run sync:domains` |
 | `paper_engine/strategy_b_paper_runner.py` | Isolated Paper-only Strategy B v2 runner (`PAPER_ONLY_ZERO_REAL_MONEY`, public WS/REST only, zero private keys) |
 | `paper_engine/deploy_paper_tokyo.sh` | Explicit-approval (`DEPLOY_PAPER_APPROVED=1`) Paper deployment helper targeting `bybit-100usd-paper-tokyo` with SHA-256 model verification |
 | `paper_engine/check_paper_status.sh` | Read-only status/ledger probe for the isolated Tokyo Paper runner (never prints public IPs) |
