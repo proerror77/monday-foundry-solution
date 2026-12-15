@@ -1,4 +1,4 @@
-"""Colab transport for one admitted DL and offline DQN attempt. The controller owns the claim and callback."""
+"""Colab transport for one admitted training or evaluation attempt. The controller owns the claim and callback."""
 
 import hashlib
 import json
@@ -76,11 +76,11 @@ def stage(directory, policy, invocation_id, archive, deadline):
     check(set(snapshot) == {"rows", "feature", "split"})
     check(all(set(row) == {"availableMs", "decisionMs", "realizedMs", "signal", "forwardBps"}
               for row in snapshot["rows"]))
-    horizon = api["horizon"]([(row["signal"], row["forwardBps"], row["decisionMs"], row["realizedMs"])
-                              for row in snapshot["rows"]], training)
+    rows = api["load_rows"](directory, policy)
+    horizon = rows[0][3] - rows[0][2]
     # Do not serialize the whole admission, registry request, local paths or CLI configuration.
     job = {k: policy[k] for k in ("op", "feature", "snapshotDigest", "startMs", "endMs", "sealedFromMs", "costUsd")}
-    job.update(invocationId=invocation_id, deadline=deadline)
+    job.update(invocationId=invocation_id, deadline=deadline, trainingStages=policy["trainingStages"])
     with zipfile.ZipFile(archive, "x", compression=zipfile.ZIP_DEFLATED) as bundle:
         if training:
             job["artifactPrefix"] = "model:"
@@ -89,6 +89,9 @@ def stage(directory, policy, invocation_id, archive, deadline):
         else:
             model = (directory / "model.json").read_bytes()
             check(sha(model) == data["modelArtifactDigest"] == policy["modelDigest"])
+            artifact = json.loads(model)
+            api["validate_model"](artifact)
+            check(artifact["trainingStages"] == job["trainingStages"])
             bundle.writestr("model.json", model)
             job["roundTripBps"] = policy["roundTripBps"]
             job["input"] = {k: data[k] for k in ("trainingRunId", "modelArtifactDigest", "isBaseline", "minSamples") if k in data}
@@ -111,7 +114,8 @@ def verify(raw, stdout, expected, policy, samples, horizon):
         _, api = pinned_worker(policy)
         artifact = json.loads(model)
         api["validate_model"](artifact)
-        check(artifact["horizonMs"] == horizon and
+        check(artifact["trainingStages"] == policy["trainingStages"] and
+              artifact["horizonMs"] == horizon and
               artifact["learningRate"] == api["learning_rate"](policy["input"]["hyperparameters"]) and
               artifact["trainingRunId"] == policy["input"]["trainingRunId"] and
               artifact["trainingSnapshot"] == policy["snapshotDigest"] and

@@ -237,6 +237,17 @@ valid_eval_req = {
 parsed_eval = eval_svc.validate_request(valid_eval_req)
 assert parsed_eval['input']['workerMode'] == 'monday_deep_wick_eval_v1'
 
+for svc, req in [(train_svc, base_train), (eval_svc, valid_eval_req)]:
+    direct = json.loads(json.dumps(req))
+    del direct["input"]["evolveJobId"]
+    assert "evolveJobId" not in svc.validate_request(direct)["input"]
+    direct["input"]["evolveJobId"] = " "
+    try:
+        svc.validate_request(direct)
+        raise AssertionError("expected invalid job ID rejection")
+    except ValueError as error:
+        assert "Invalid evolveJobId" in str(error)
+
 # 4a. Missing workerMode must fail closed (no synthetic evaluation fallback)
 bad_eval_mode = json.loads(json.dumps(valid_eval_req))
 del bad_eval_mode['input']['workerMode']
@@ -464,7 +475,7 @@ print('EVAL_WORKER_GUARDS_OK')
     id: 'ep-eval-1',
     name: 'monday-aip-colab-gpu-inner-dev',
     configDigest: 'e'.repeat(64),
-    inputSchema: { required: ['op', 'evolveJobId', 'modelArtifactDigest', 'holdoutSnapshotDigest', 'holdoutSplitName', 'minSamples'] },
+    inputSchema: { required: ['op', 'modelArtifactDigest', 'holdoutSnapshotDigest', 'holdoutSplitName', 'minSamples'] },
   };
   const okInv = {
     id: 'inv-1',

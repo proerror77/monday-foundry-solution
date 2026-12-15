@@ -1,4 +1,4 @@
-"""Loopback Foundry adapter for one controller-admitted DL and offline DQN attempt."""
+"""Loopback Foundry adapter for one controller-admitted training or evaluation attempt."""
 
 import argparse
 import hashlib
@@ -44,7 +44,10 @@ def check_request(request, policy):
     require(not {"modelArtifactDigest", "modelName", "modelVersion", "modelBindingId"} & request.keys())
     data = request["input"]
     require(encode(data) == encode(policy["input"]))
-    require(data["evolveJobId"] and data["op"] == policy["op"])
+    validate_stages(policy.get("trainingStages"))
+    require(data["op"] == policy["op"])
+    if "evolveJobId" in data:
+        require(type(data["evolveJobId"]) is str and data["evolveJobId"].strip())
     if data["op"] == "train":
         require(data["trainingSplitName"] == "train")
         require(data["datasetSnapshotDigest"] == policy["snapshotDigest"])
@@ -63,7 +66,10 @@ def check_request(request, policy):
             require("roundNumber" not in data and "trainingRunId" not in data)
             return
         require(data["trainingRunId"])
-    require(type(data["roundNumber"]) is int and data["roundNumber"] > 0)
+    # Foundry compute_ml supplies these together. Ordinary research attempts have neither.
+    require(("evolveJobId" in data) == ("roundNumber" in data))
+    if "roundNumber" in data:
+        require(type(data["roundNumber"]) is int and data["roundNumber"] > 0)
 
 
 def load_rows(directory, policy):
@@ -84,7 +90,8 @@ def load_rows(directory, policy):
         require(available <= decision and previous_end <= decision < realized < end)
         previous_end = realized
         rows.append((row["signal"], row["forwardBps"], decision, realized))
-    horizon(rows, training)
+    _, stages = training_recipe(policy.get("trainingStages"))
+    horizon(rows, training and offline_dqn in stages)
     return rows
 
 
@@ -101,7 +108,7 @@ def learning_rate(params):
     return rate
 
 
-def horizon(rows, training):
+def horizon(rows, require_transition):
     require(len(rows) >= 2)
     duration = rows[0][3] - rows[0][2]
     require(duration > 0)
@@ -114,7 +121,7 @@ def horizon(rows, training):
         require(previous is None or previous <= decision)
         connected |= previous == decision
         previous = realized
-    require(connected or not training)
+    require(connected or not require_transition)
     return duration
 
 
@@ -172,12 +179,50 @@ def bellman_targets(rows, q_values, return_scale):
     return targets
 
 
+def supervised_return(layers, dense, rows, signals, return_scale, rate):
+    layers.append(dense(WIDTH, 1))
+    optimize(layers, signals, [[row[1] / return_scale] for row in rows], rate, 24)
+    # A return estimate yields a net reward for each action, also usable as a warm start.
+    head = layers[-1][0]
+    layers[-1] = [[a*w for w in head[:-1]] + [a*head[-1] - abs(a)*ROUND_TRIP_BPS / return_scale]
+                  for a in ACTIONS]
+
+
+def offline_dqn(layers, dense, rows, signals, return_scale, rate):
+    if len(layers) == 2:
+        layers.append(dense(WIDTH, len(ACTIONS)))
+    for _ in range(8):
+        # Freeze every target prediction before fitting the next Q network.
+        q_values = [forward_pass(layers, x)[-1] for x in signals]
+        optimize(layers, signals, bellman_targets(rows, q_values, return_scale), rate, 3)
+
+
+# Only these ordered compositions may run. Never resolve executable names from request data.
+RECIPES = {
+    ("supervised_return",): ("supervised_return_v1", (supervised_return,)),
+    ("offline_dqn",): ("offline_dqn_v1", (offline_dqn,)),
+    ("supervised_return", "offline_dqn"): ("dlrl_dqn_v1", (supervised_return, offline_dqn)),
+}
+
+
+def training_recipe(stages):
+    require(type(stages) is list and all(type(name) is str for name in stages))
+    require(tuple(stages) in RECIPES)
+    return RECIPES[tuple(stages)]
+
+
+def validate_stages(stages):
+    kind, _ = training_recipe(stages)
+    return kind
+
+
 def validate_model(model):
     require(isinstance(model, dict) and set(model) == {
-        "kind", "feature", "trainingRunId", "trainingSnapshot", "trainingEndMs", "learningRate",
+        "kind", "trainingStages", "feature", "trainingRunId", "trainingSnapshot", "trainingEndMs", "learningRate",
         "horizonMs", "roundTripBps", "signalMean", "signalScale", "returnScale", "layers",
     })
-    require(model["kind"] == "dlrl_dqn_v1" and number(model["roundTripBps"]) == ROUND_TRIP_BPS)
+    require(model["kind"] == validate_stages(model["trainingStages"]))
+    require(number(model["roundTripBps"]) == ROUND_TRIP_BPS)
     learning_rate({"learningRate": model["learningRate"]})
     require(all(type(model[k]) is str and model[k].strip() for k in ("feature", "trainingRunId")))
     require(isinstance(model["trainingSnapshot"], str) and re.fullmatch("[a-f0-9]{64}", model["trainingSnapshot"]))
@@ -207,11 +252,17 @@ def predict(model, signal):
     return ACTIONS[q.index(max(q))] if q.count(max(q)) == 1 else 0
 
 
+def predict_registered(model, signal, hyperparameters):
+    require(learning_rate(hyperparameters) == model["learningRate"])
+    return predict(model, signal)
+
+
 def fit(rows, policy):
     data = policy["input"]
     require(number(policy.get("roundTripBps", ROUND_TRIP_BPS)) == ROUND_TRIP_BPS)
     rate = learning_rate(data["hyperparameters"])
-    duration = horizon(rows, True)
+    kind, stages = training_recipe(policy.get("trainingStages"))
+    duration = horizon(rows, offline_dqn in stages)
     require(rows[-1][3] < policy["endMs"])
     mean = math.fsum(row[0] for row in rows) / len(rows)
     scale = math.sqrt(math.fsum((row[0] - mean)**2 for row in rows) / len(rows))
@@ -224,19 +275,12 @@ def fit(rows, policy):
         limit = math.sqrt(6 / (inputs + outputs))
         return [[rng.uniform(-limit, limit) for _ in range(inputs)] + [0.0] for _ in range(outputs)]
 
-    # Learn a return representation first. Initialize each action value from its net reward.
-    layers = [dense(1, WIDTH), dense(WIDTH, WIDTH), dense(WIDTH, 1)]
-    optimize(layers, signals, [[row[1] / return_scale] for row in rows], rate, 24)
-    head = layers[-1][0]
-    layers[-1] = [[a*w for w in head[:-1]] + [a*head[-1] - abs(a)*ROUND_TRIP_BPS / return_scale]
-                  for a in ACTIONS]
-    for _ in range(8):
-        # Freeze every target prediction before fitting the next Q network.
-        q_values = [forward_pass(layers, x)[-1] for x in signals]
-        optimize(layers, signals, bellman_targets(rows, q_values, return_scale), rate, 3)
+    layers = [dense(1, WIDTH), dense(WIDTH, WIDTH)]
+    for train_stage in stages:
+        train_stage(layers, dense, rows, signals, return_scale, rate)
 
     artifact = {
-        "kind": "dlrl_dqn_v1", "feature": policy["feature"], "learningRate": rate,
+        "kind": kind, "trainingStages": policy["trainingStages"], "feature": policy["feature"], "learningRate": rate,
         "trainingEndMs": policy["endMs"], "trainingSnapshot": policy["snapshotDigest"],
         "trainingRunId": data["trainingRunId"], "horizonMs": duration, "roundTripBps": ROUND_TRIP_BPS,
         "signalMean": mean, "signalScale": scale, "returnScale": return_scale, "layers": layers,
@@ -256,6 +300,8 @@ def score(directory, rows, policy):
     raw = (directory / "model.json").read_bytes()
     require(digest(raw) == data["modelArtifactDigest"])
     model = json.loads(raw)
+    validate_model(model)
+    require(model["trainingStages"] == policy.get("trainingStages"))
     require(model["feature"] == policy["feature"])
     require(model["trainingSnapshot"] != policy["snapshotDigest"])
     require(model["trainingEndMs"] <= policy["startMs"])
@@ -355,7 +401,8 @@ def invoke(directory, request, key, managed=False, acknowledge=None):
         "identity": identity, "invocationId": request["invocationId"], "result": result,
         "studyId": policy["studyId"], "planVersionId": policy["planVersionId"],
         "leaseId": policy["leaseId"], "attemptId": policy["attemptId"],
-        "evolveJobId": request["input"]["evolveJobId"],
+        "evolveJobId": request["input"].get("evolveJobId"),
+        "trainingStages": policy["trainingStages"],
         "trainingRunId": request["input"].get("trainingRunId"),
     }))
     return result

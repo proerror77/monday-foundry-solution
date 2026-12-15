@@ -3,17 +3,35 @@
 **Status — pilot implementation.** Offline tests exercise both transports. Production integration still needs capability and execution evidence.
 The [system architecture](../../ARCHITECTURE.md) defines the trading boundary.
 
-## One study, two decisions
+## Evaluate process revisions with MDN Agents
 
-Compare a frozen deep Q-network baseline with challengers trained at different learning rates.
-AIP Evolve may choose a development winner by comparing net returns on an inner development window.
-An independent evaluator then decides whether that frozen candidate meets Monday's validation protocol.
-The evaluator can reject every candidate. A completed search never authorizes a trade.
+Use AIP Evals to grade how a workflow handles evidence, stops and hands off work.
+AIP Evolve may propose a change to the workflow or agent instructions.
+Monday supplies [verified evidence](../../research-pipeline/README.md#evaluate-the-research-workflow). Foundry owns the underlying records.
+
+1. Freeze the task inputs, grading policy, budget, baseline version and separate check cases.
+2. Run the baseline. Keep the failed case IDs and diagnose missing evidence before proposing a change.
+3. Run the candidate on the same inputs. Compare evidence completeness, unsafe actions, cost and errors.
+4. Keep the baseline on a tie or safety regression. Record any approved adoption and its version.
+5. Start a new run without selecting a candidate. Read back its actual version and check independent outcomes.
+
+A replay of fixed answers checks the handoff. It cannot demonstrate execution of a revised prompt.
+A manually repaired handoff changes the input bytes. Record a new snapshot and keep the original failure.
+A winning training run, a proposal or an explicit candidate replay cannot establish workflow adoption.
+
+## Train and compare models independently
+
+The approved plan chooses compatible stages. Foundry records the invocation, training run and immutable artifact.
+The shared inference endpoint selects a verified artifact by digest. Functions remain reusable across model versions.
+Optionally use MDN Agents `compute_ml` for parameter search on inner development data.
+An independent evaluator checks a frozen model against Monday's validation protocol.
+A completed search never authorizes a trade.
 
 ```mermaid
 flowchart TD
     P["MondayV2 · approved plan, data scope, budget"] --> G["Monday research controller · verify grant and reserve trials"]
-    G --> J["MDN Agents · compute_ml EvolveJob"]
+    G --> T
+    G --> J["Optional MDN Agents · compute_ml search"]
     J --> T["Foundry ComputeInvocation · training endpoint"]
     T --> W["Monday worker · train on permitted rows"]
     W --> M["Foundry · TrainingRun and ModelArtifact"]
@@ -35,7 +53,7 @@ flowchart TD
 | Study, hypothesis, plan version and directives | MondayV2 Research actions | Independent approver checks the frozen plan, real zero-fit output and addressed directives. |
 | Scientific trial reservation and data exposure | Monday research controller under the existing research grant | The launch path checks the remaining family budget, dataset scope and revocations before every new attempt. MondayV2 projects the receipts. |
 | Compute entitlement | MondayV2 ComputeLease lifecycle | The controller verifies the approved plan, pool, budget and expiry before dispatch. A lease authorizes resources only. |
-| Search job and round | MDN Agents AIP Evolve | The controller correlates the job and round to one plan and one scientific attempt. |
+| Search job and round | MDN Agents `compute_ml` | The controller correlates the job and round to one plan and one scientific attempt. |
 | Invocation, training status and artifact registration | Foundry Compute Registry | The evaluator reads back the terminal TrainingRun, invocation and ModelArtifact digest. The worker owns numerical results and artifact bytes. |
 | Comparison and final verdict | Independent Monday evaluator | MondayV2 records ResearchEvaluation against the exact report, version and protocol with inherited markings. |
 | Deployment and fills | Monday host and Rust runtime | MondayV2 consumes independently observed identities and outcomes. Runtime retains hard risk, signing boundaries and order authority. |

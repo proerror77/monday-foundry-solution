@@ -95,14 +95,14 @@ A repeated publication resumes only the same provenance. Resolve ambiguous or co
 Artifacts use local file URIs on the retained research host. Keep the attempt at that path.
 Registration confers no promotion, endpoint binding, deployment or trading permission.
 
-#### Native Evolve
+#### Managed training
 
-Use an independently approved attempt with the existing Evolve policy and allocated lease.
+Use an independently approved attempt with the approved training policy and allocated lease.
 Keep verification probes outside the research attempt tree. Store research attempts under `runs/<study_id>/admission.*/`.
 
 ```bash
-node research-pipeline/research.mjs evolve check <attempt-dir>
-node research-pipeline/research.mjs evolve serve <attempt-dir> <port>
+node research-pipeline/research.mjs training check <attempt-dir>
+node research-pipeline/research.mjs training serve <attempt-dir> <port>
 # After MDN Agents finishes and registers the model
 node research-pipeline/research.mjs readback <attempt-dir> <artifact-id>
 ```
@@ -163,19 +163,40 @@ node research-pipeline/paper_engine/paper_backflow_to_foundry.mjs
 
 Heavy datasets (`*.npz`, `*.tar.gz`, `*.json.gz`), local run outputs (`runs/`, `consolidated-seam/`, `sealed_*/`, `data_*/`, `l2_audit/`), Python bytecode (`__pycache__/`), and credential files (`*.token`, `*.dsn`) are blocked by [research-pipeline/.gitignore](.gitignore) and must never be committed.
 
-## Isolated Evolve training and development endpoints
+## Evaluate the research workflow
 
-`evolve_endpoint.py` handles one Foundry invocation for DL pretraining followed by offline deep Q-learning, or one development evaluation.
+Run `node research-pipeline/research.mjs workflow evidence ZERO_FIT.json` with the research reader.
+Use the original diagnostic bytes. The command checks the Foundry evidence chain and returns a compact AIP Evals input.
+It cannot grant approval, request compute, change an agent version or register a model.
+Compare workflow revisions using the [process protocol](../docs/v2/aip-evolve-research.md).
+Keep the native Eval run IDs and version readback separate from training receipts.
+
+## Isolated training and development endpoints
+
+`evolve_endpoint.py` handles one Foundry invocation for an ordered training recipe, or one development evaluation.
 Use synchronous execution locally or `async_callback` on an existing Colab lease.
+Direct training omits `evolveJobId` and `roundNumber`. Native `compute_ml` uses both for candidate correlation.
+The native evaluation baseline has a job ID and no round number.
+Use separate endpoint versions for the revised async contract (`1.1.0-gcp-colab`).
+Verify both schemas and probe the registered workers before changing controller targets.
+An endpoint that requires a job ID cannot serve direct attempts.
 
-- Use model kind `dlrl_dqn_v1` and exactly one hyperparameter, `learningRate`, from 0.001 through 0.03.
-- The worker fits the input and return scales on training data. It pretrains two tanh hidden layers to predict the forward return.
+| Ordered trainingStages | Derived artifact kind |
+| --- | --- |
+| `["supervised_return"]` | `supervised_return_v1` |
+| `["offline_dqn"]` | `offline_dqn_v1` |
+| `["supervised_return","offline_dqn"]` | `dlrl_dqn_v1` |
+
+The worker rejects missing, duplicate, unknown or incompatible stages. Demonstration learning requires expert actions absent from these views.
+
+- Set `trainingStages` in the plan and admission policy. Use exactly one hyperparameter, `learningRate`, from 0.001 through 0.03.
+- The worker fits the input and return scales on training data. The optional supervised stage trains two tanh hidden layers to predict the forward return.
 - Fitted Q-learning uses a frozen target network within each round. The discount factor is 0.9.
   For each action, the simulated reward is the signed forward return less 15 basis points for a nonflat action. Flat earns zero.
   All actions see the same next market observation. This assumes no market impact or inventory carried between decisions.
 - Use equal holding periods in both views. For an eight-hour study, set `realizedMs - decisionMs` to 28,800,000.
   Only adjacent observations with `realizedMs` equal to the next `decisionMs` permit bootstrapping.
-  Gaps and the last observation terminate episodes. Training requires at least one transition.
+  Gaps and the last observation terminate episodes. The DQN stage requires at least one transition.
 - Each signal must be available at decision time. Each realized return must end inside its view.
   The scorer accepts the Agents operation `evaluate_holdout` only for the `inner_development` split.
   Set `roundTripBps` to 15. The primary score averages net basis points across all opportunities, including flat decisions.
@@ -183,9 +204,9 @@ Use synchronous execution locally or `async_callback` on an existing Colab lease
 Run `node --test tests/evolve-endpoints.test.mjs` to exercise both loopback servers on generated inputs.
 The tests verify Bellman targets, model bytes, baseline and challenger scores, and retry behavior.
 
-### Submit an async Evolve plan for review
+### Submit an async training plan for review
 
-Run `node research-pipeline/research.mjs evolve propose PLAN.json` with the research principal.
+Run `node research-pipeline/research.mjs training propose PLAN.json` with the research principal.
 Keep the frozen plan and both private views outside version control.
 Place `train/view.json` and `inner_development/view.json` beside the plan.
 Use the view fields described below. Each file must match its registered `DatasetVersion` byte for byte.
@@ -193,7 +214,7 @@ Use the view fields described below. Each file must match its registered `Datase
 | Local plan fields | Required values |
 | --- | --- |
 | `studyId`, `hypothesisId`, `planVersionId`, `budgetRef` | Stable Ontology keys and an existing Budget |
-| `modelKind` | `dlrl_dqn_v1`. Submit a new plan version when replacing a different training method. |
+| `trainingStages` | Ordered stage names. Submit a new plan version to change the recipe. |
 | `title`, `problem`, `hypothesis`, `version`, `feature`, `methods`, `dependencies`, `validationProtocol` | Nonempty strings. Include the comparison, costs and stopping rule in the protocol. |
 | `addressedDirectiveRefs`, `directiveComplianceRationale` | All active unmarked directive IDs exactly once and a written rationale |
 | `train`, `inner_development` | Each contains `datasetVersionId`, `snapshotDigest` (SHA-256), `startMs` and exclusive `endMs`. Use distinct registered snapshots with exact coverage. |
@@ -209,9 +230,9 @@ After a lost response, reconcile by running the same command with unchanged file
 A changed binding blocks further writes. Keep the returned digests for independent review.
 To revise the protocol, use a new plan ID and version after the Study returns to Planning.
 
-### Compute a train-only Evolve baseline
+### Compute a train-only training baseline
 
-Run `node research-pipeline/research.mjs evolve zero-fit PLAN.json` with the research reader.
+Run `node research-pipeline/research.mjs training zero-fit PLAN.json` with the research reader.
 The Study and immutable plan must be awaiting review or independently approved and executing.
 The command checks both registered snapshot references and reads only the local training view.
 It emits canonical JSON without a trailing newline. Keep the exact bytes for SHA-256 verification.
@@ -337,7 +358,7 @@ The loopback worker accepts a digest-selected research model. It cannot bind a s
    `MONDAY_RESEARCH_INFERENCE_ENDPOINT_ID` and `MONDAY_INFERENCE_ENDPOINT_RID`.
 4. Set `MONDAY_INFERENCE_MODEL_DIR` to the canonical path of an owner-only directory.
    Stage approved, regular model files there under their lowercase SHA-256 names, without extensions or links.
-   The adapter reads `dlrl_dqn_v1` JSON weights and calls the same Python prediction function as the development scorer.
+   The adapter reads validated recipe-specific JSON weights and calls the same Python prediction function as the development scorer.
    It never executes model code or fetches an artifact URI.
 5. Run `node research-pipeline/research.mjs inference serve`. Use `node research-pipeline/research.mjs inference probe` to check connectivity.
    The read-only probe checks reachability and the serving release. It writes no Registry records and performs no prediction.

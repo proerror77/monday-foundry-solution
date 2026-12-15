@@ -18,7 +18,8 @@ const release = sha('test-release');
 const job = randomUUID();
 const horizon = 8 * 3_600_000;
 
-async function endpoint(t, { development = false, model, baseline = false, change = () => {}, managed = false } = {}) {
+async function endpoint(t, { development = false, model, baseline = false, change = () => {}, managed = false,
+  native = false, trainingStages = ['supervised_return', 'offline_dqn'] } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'monday-endpoint-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const token = randomUUID();
@@ -32,15 +33,19 @@ async function endpoint(t, { development = false, model, baseline = false, chang
     })),
   };
   const input = development ? {
-    op: 'evaluate_holdout', evolveJobId: job, modelArtifactDigest: sha(model), modelArtifactId: randomUUID(),
+    op: 'evaluate_holdout', modelArtifactDigest: sha(model), modelArtifactId: randomUUID(),
     holdoutSplitName: view.split, primaryMetric: 'meanNetBps', minSamples: 3,
-    ...(baseline ? { isBaseline: true } : { trainingRunId: 'run-1', roundNumber: 1 }),
+    ...(baseline ? { isBaseline: true } : { trainingRunId: 'run-1' }),
   } : {
-    op: 'train', evolveJobId: job, modelName: 'dlrl_dqn_v1', targetVersion: 'v1', roundNumber: 1,
+    op: 'train', modelName: 'dlrl_dqn_v1', targetVersion: 'v1',
     trainingRunId: 'run-1', hyperparameters: { learningRate: 0.01 }, trainingSplitName: 'train',
   };
+  if (native) {
+    input.evolveJobId = job;
+    if (!baseline) input.roundNumber = 1;
+  }
   const policy = {
-    studyId: 'study', planVersionId: 'plan', leaseId: 'lease', attemptId: randomUUID(),
+    trainingStages, studyId: 'study', planVersionId: 'plan', leaseId: 'lease', attemptId: randomUUID(),
     endpointId: randomUUID(), endpointName: development ? 'development' : 'training',
     datasetVersionId: randomUUID(), endpointConfigDigest: sha('registered-endpoint'),
     input, op: input.op, release, feature: view.feature, endpointRid, expiresAt: Date.now() / 1000 + 60,
@@ -101,7 +106,8 @@ test('Foundry sync train and independent development scoring use the same verifi
   assert.equal(network.trainingEndMs, training.policy.endMs);
   const receipt = JSON.parse(await readFile(join(training.directory, 'receipt.json')));
   assert.equal(receipt.trainingRunId, training.input.trainingRunId);
-  assert.equal(receipt.evolveJobId, job);
+  assert.equal(receipt.evolveJobId, null);
+  assert.deepEqual(receipt.trainingStages, training.policy.trainingStages);
   assert.deepEqual(receipt.result, result);
   assert.equal(result.datasetSnapshotDigest, training.input.datasetSnapshotDigest);
   assert.deepEqual(await (await training.post()).json(), result);
@@ -164,7 +170,8 @@ worker = runpy.run_path('research-pipeline/evolve_endpoint.py')
 h = 8 * 3600_000
 def train(gap):
     rows = [(-1, -100, 0, h), (0, 0, h, 2*h), (1, 100, 2*h+gap, 3*h+gap)]
-    policy = dict(input=dict(trainingRunId='run',hyperparameters=dict(learningRate=0.01)),
+    policy = dict(trainingStages=['supervised_return', 'offline_dqn'],
+                  input=dict(trainingRunId='run',hyperparameters=dict(learningRate=0.01)),
                   snapshotDigest=worker['digest'](worker['encode'](rows)),feature='f',
                   artifactPrefix='model:',endMs=4*h,costUsd=0)
     return json.loads(worker['fit'](rows,policy)[1])
@@ -188,11 +195,12 @@ test('training rejects old or invalid parameters even when the admission and req
   }
 });
 
-test('development rejects cost and horizon drift even with the right artifact digest', async t => {
+test('development rejects recipe, cost and horizon drift even with the right artifact digest', async t => {
   const training = await endpoint(t);
   const { artifactDigest } = await (await training.post()).json();
   const model = await readFile(join(training.directory, artifactDigest));
   for (const change of [
+    ({ policy }) => { policy.trainingStages = ['supervised_return']; },
     ({ policy }) => { policy.roundTripBps = 1; },
     ({ view }) => { for (const row of view.rows) row.realizedMs -= 1; },
   ]) {
@@ -234,6 +242,7 @@ async function registryFor(attempt) {
   const objects = {
     Study: { studyId: policy.studyId, state: 'Executing' },
     ResearchPlanVersion: {
+      dependencies: JSON.stringify({ trainingStages: policy.trainingStages }),
       studyRef: policy.studyId, planVersionId: policy.planVersionId, datasetVersionRefs: [policy.datasetVersionId],
       approvalState: 'approved', proposedBy: 'research', approvedBy: 'reviewer', budgetRef: 'budget', codeDigest: sha(worker),
     },
@@ -326,6 +335,43 @@ test('bound scoring reports only the verified scoring invocation budget referenc
   }
 });
 
+test('both roles admit exactly the approved recipe without an Evolve job', async t => {
+  for (const trainingStages of [['supervised_return'], ['offline_dqn'], ['supervised_return', 'offline_dqn']]) {
+    const train = await endpoint(t, { trainingStages });
+    const artifactId = randomUUID();
+    const grant = await registryFor(train);
+    assert.equal((await checkRegistry(grant.client, train.policy)).registryMatched, true);
+    const result = await (await train.post()).json();
+    const model = await readFile(join(train.directory, result.artifactDigest));
+    assert.deepEqual(JSON.parse(model).trainingStages, trainingStages);
+    const dev = await endpoint(t, { development: true, model, trainingStages,
+      change({ input }) { input.modelArtifactId = artifactId; } });
+    for (const attempt of [train, dev]) {
+      const { policy, input } = attempt;
+      assert.equal('evolveJobId' in input || 'roundNumber' in input, false);
+      const { client, objects } = await registryFor(attempt);
+      assert.equal((await checkRegistry(client, policy)).registryMatched, true);
+      if (attempt === dev) assert.equal((await dev.post()).status, 200);
+      for (const stages of [undefined, [], ['offline_dqn', 'supervised_return'],
+        trainingStages.length === 2 ? ['supervised_return'] : ['supervised_return', 'offline_dqn']]) {
+        const drift = { ...policy, trainingStages: stages };
+        if (stages === undefined) delete drift.trainingStages;
+        objects.ComputeLease.requestId = digest(drift);
+        await assert.rejects(checkRegistry(client, drift), /Training stages/);
+      }
+    }
+  }
+});
+
+test('native compute correlation must be a complete pair', async t => {
+  for (const fields of [{ evolveJobId: job }, { roundNumber: 1 }, { evolveJobId: job, roundNumber: 0 }]) {
+    const train = await endpoint(t, { change({ input }) { Object.assign(input, fields); } });
+    const { client } = await registryFor(train);
+    await assert.rejects(checkRegistry(client, train.policy), /native round/);
+    assert.equal((await train.post()).status, 400);
+  }
+});
+
 test('controller checks the exact grant and reads back the same invocation through Registry services', async t => {
   const trainer = await endpoint(t);
   const { client, objects, services } = await registryFor(trainer);
@@ -399,6 +445,31 @@ test('controller checks the exact grant and reads back the same invocation throu
   assert.equal(read.artifactDigest, proof.artifactDigest);
   await writeFile(join(scorer.directory, 'model.json'), '{}');
   await assert.rejects(readback(evaluation.client, scorer.directory, artifactId), /Model bytes/);
+});
+
+test('native evidence predating training recipes stays readable but cannot authorize compute', async t => {
+  const train = await endpoint(t, { native: true, managed: true, change({ policy }) { delete policy.trainingStages; } });
+  const { policy, directory, request, input } = train;
+  const { client, objects, services } = await registryFor(train);
+  objects.ResearchPlanVersion.dependencies = JSON.stringify({ modelKind: 'dlrl_dqn_v1' });
+  await assert.rejects(checkRegistry(client, policy), /Training stages/);
+  objects.ResearchPlanVersion.codeDigest = sha('prior approved worker');
+  objects.ComputeLease.state = 'Released';
+  const bytes = 'historical artifact';
+  const result = { artifactDigest: sha(bytes), artifactUri: 'model:prior', trainingCostUsd: policy.costUsd,
+    datasetSnapshotDigest: policy.snapshotDigest };
+  const artifactId = randomUUID();
+  const { run, artifact } = registration(train, result, artifactId);
+  Object.assign(services, { get_compute_invocation: invocation(train, result), get_training_run: run,
+    get_model_artifact: artifact });
+  const { studyId, planVersionId, leaseId, attemptId } = policy;
+  const receipt = { studyId, planVersionId, leaseId, attemptId, result, invocationId: request.invocationId,
+    evolveJobId: job, trainingRunId: input.trainingRunId };
+  await writeFile(join(directory, result.artifactDigest), bytes);
+  await writeFile(join(directory, 'receipt.json'), JSON.stringify(receipt));
+  assert.equal((await readback(client, directory, artifactId)).invocationId, request.invocationId);
+  await writeFile(join(directory, 'receipt.json'), JSON.stringify({ ...receipt, evolveJobId: null }));
+  await assert.rejects(readback(client, directory, artifactId), /receipt mismatch/);
 });
 
 test('managed endpoint rechecks approval after startup and before publishing output', async t => {
@@ -491,8 +562,8 @@ async function asyncFixture(t, model) {
   Object.assign(registered, {
     kind: 'gpu_compute', executionMode: 'async_callback',
     inputSchema: { type: 'object', required: model ?
-      ['op', 'evolveJobId', 'modelArtifactDigest', 'holdoutSnapshotDigest', 'holdoutSplitName', 'minSamples'] :
-      ['op', 'evolveJobId', 'trainingRunId', 'datasetSnapshotDigest', 'trainingSplitName', 'hyperparameters'] },
+      ['op', 'modelArtifactDigest', 'holdoutSnapshotDigest', 'holdoutSplitName', 'minSamples'] :
+      ['op', 'trainingRunId', 'datasetSnapshotDigest', 'trainingSplitName', 'hyperparameters'] },
     outputSchema: { type: 'object', required: model ?
       ['modelArtifactDigest', 'holdoutSnapshotDigest', 'sampleCount', 'metrics', 'evalCostUsd'] :
       ['artifactDigest', 'artifactUri', 'trainingCostUsd', 'datasetSnapshotDigest'] },
@@ -647,12 +718,12 @@ test('stop during final queued read blocks a successful native callback', async 
 });
 
 test('one native Agents round binds both approved Foundry attempts to the same challenger', async t => {
-  const train = await endpoint(t);
+  const train = await endpoint(t, { native: true });
   const output = await (await train.post()).json();
   const artifactId = randomUUID();
   const { run, artifact } = registration(train, output, artifactId);
   const model = await readFile(join(train.directory, output.artifactDigest));
-  const dev = await endpoint(t, { development: true, model, change: ({ policy, input }) => {
+  const dev = await endpoint(t, { native: true, development: true, model, change: ({ policy, input }) => {
     policy.leaseId = 'lease-development';
     input.modelArtifactId = artifactId;
   } });

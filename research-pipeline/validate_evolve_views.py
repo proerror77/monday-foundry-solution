@@ -1,4 +1,4 @@
-"""Validate Evolve views or compute a training-only zero-fit diagnostic."""
+"""Validate training stages and views or compute a training-only zero-fit diagnostic."""
 
 import json
 import math
@@ -38,12 +38,14 @@ def validate(root, plan):
     api = runpy.run_path(str(worker))
     require = api["require"]
     require(api["digest"](worker.read_bytes()) == plan["workerDigest"])
+    api["validate_stages"](plan["trainingStages"])
 
     def load(split, op):
         directory = root / split
         path = directory / "view.json"
         require(not directory.is_symlink() and not path.is_symlink() and path.is_file())
-        policy = dict(plan[split], op=op, feature=plan["feature"], sealedFromMs=plan["sealedFromMs"])
+        policy = dict(plan[split], op=op, feature=plan["feature"], sealedFromMs=plan["sealedFromMs"],
+                      trainingStages=plan["trainingStages"])
         rows = api["load_rows"](directory, policy)
         # Colab transports only these fields. Verify the same bytes before parsing them.
         raw = path.read_bytes()

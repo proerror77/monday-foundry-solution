@@ -110,24 +110,22 @@ const workerPath = fileURLToPath(new URL('./evolve_endpoint.py', import.meta.url
 const predictAction = `
 import json, runpy, sys
 worker = runpy.run_path(sys.argv[1])
-model, signal = json.load(sys.stdin.buffer)
-print(json.dumps(worker["predict"](model, signal), allow_nan=False))
+model, signal, params = json.load(sys.stdin.buffer)
+print(json.dumps(worker["predict_registered"](model, signal, params), allow_nan=False))
 `;
 
 async function policyPrediction(bytes, training, input) {
   const raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   const model = JSON.parse(raw);
-  check(model?.kind === 'dlrl_dqn_v1' && model.feature === input.feature && model.trainingRunId === training.id &&
+  check(model?.feature === input.feature && model.trainingRunId === training.id &&
     model.trainingSnapshot === training.datasetSnapshotDigest && Number.isSafeInteger(model.trainingEndMs) &&
-    model.trainingEndMs > 0 && model.trainingEndMs <= input.availableMs &&
-    exact(training.hyperparameters, ['learningRate']) && Number.isFinite(model.learningRate) &&
-    model.learningRate === training.hyperparameters.learningRate, 'Unsupported model or input');
+    model.trainingEndMs > 0 && model.trainingEndMs <= input.availableMs, 'Unsupported model or input');
 
   const output = await new Promise((resolve, reject) => {
     const child = execFile('python3', ['-I', '-c', predictAction, workerPath], {
       env: { PATH: process.env.PATH }, timeout: 5000, killSignal: 'SIGKILL', maxBuffer: 4096,
     }, (error, stdout) => error ? reject(error) : resolve(stdout));
-    child.stdin.on('error', reject).end(`[${raw},${JSON.stringify(input.signal)}]`);
+    child.stdin.on('error', reject).end(`[${raw},${JSON.stringify(input.signal)},${JSON.stringify(training.hyperparameters)}]`);
   });
   const action = JSON.parse(output);
   check([-1, 0, 1].includes(action), 'Invalid policy output');

@@ -15,7 +15,8 @@ import { readAgents, verifyExecutionServer } from './agents_reader.mjs';
 import { lookup, readback, readbackAttempt, verifiedModel } from './evolve_registry.mjs';
 import { check, colabOutputs, outputPlan, sha } from './research_outputs.mjs';
 import { canonical } from '@mdn-foundry/engine/packages/core/identity.js';
-import { proposeEvolve, singleFetch, zeroFitEvolve } from './research_proposal.mjs';
+import { workflowEvidence } from './workflow_evidence.mjs';
+import { proposeTraining, singleFetch, zeroFitTraining } from './research_proposal.mjs';
 
 const schema = 'monday.research.readback.v1';
 const hash = data => sha(JSON.stringify(data));
@@ -169,12 +170,12 @@ export async function colabProof(reader, dir, writer) {
     leaseId, attemptId: leaseId, invocationId: null, datasetSnapshotDigest, outputDigest: hash(outputs), report: outputs.report, reportDigest, manifestDigest: outputs.manifestDigest, sourceFiles: outputs.sourceFiles, models };
 }
 
-function client(publish = false) {
+function client(publish = false, fetchImpl = singleFetch) {
   const env = process.env;
   const tokenFile = publish ? env.FOUNDRY_REGISTRY_WRITER_TOKEN_FILE :
     env.FOUNDRY_RESEARCH_TOKEN_FILE || join(homedir(), '.config/monday/foundry-research.token');
   check(tokenFile, 'Explicit FOUNDRY_REGISTRY_WRITER_TOKEN_FILE required for publication');
-  return unifiedClient({ baseUrl: env.FOUNDRY_URL || 'http://127.0.0.1:4780', fetchImpl: singleFetch,
+  return unifiedClient({ baseUrl: env.FOUNDRY_URL || 'http://127.0.0.1:4780', fetchImpl,
     token: readBearerToken({ tokenFile }) });
 }
 
@@ -228,14 +229,19 @@ export async function inferenceCommand(mode, reader, writer, env = process.env) 
 }
 
 async function main([mode, ...args]) {
-  if (mode === 'evolve' && args[0] === 'zero-fit') {
-    check(args.length === 2, 'Expected evolve zero-fit PLAN.json');
-    process.stdout.write(canonical(await zeroFitEvolve(client(), args[1])));
+  if (mode === 'workflow') {
+    check(args[0] === 'evidence' && args.length === 2, 'Expected workflow evidence ZERO_FIT.json');
+    process.stdout.write(canonical(await workflowEvidence(client(false, (url, init) => singleFetch(url, init, 180000)), args[1])));
     return;
   }
-  if (mode === 'evolve' && args[0] === 'propose') {
-    check(args.length === 2, 'Expected evolve propose PLAN.json');
-    console.log(JSON.stringify(await proposeEvolve(client(), args[1])));
+  if (mode === 'training' && args[0] === 'zero-fit') {
+    check(args.length === 2, 'Expected training zero-fit PLAN.json');
+    process.stdout.write(canonical(await zeroFitTraining(client(), args[1])));
+    return;
+  }
+  if (mode === 'training' && args[0] === 'propose') {
+    check(args.length === 2, 'Expected training propose PLAN.json');
+    console.log(JSON.stringify(await proposeTraining(client(), args[1])));
     return;
   }
   if (mode === 'inference') {
@@ -260,7 +266,7 @@ async function main([mode, ...args]) {
     return;
   }
   const adapters = {
-    colab: ['bash', 'run_pipeline.sh'], evolve: [process.execPath, 'evolve_registry.mjs'],
+    colab: ['bash', 'run_pipeline.sh'], training: [process.execPath, 'evolve_registry.mjs'],
     propose: [process.execPath, 'foundry_pre_run_gate.mjs', 'propose'],
     request: [process.execPath, 'foundry_pre_run_gate.mjs', 'request'],
   };
@@ -283,7 +289,7 @@ async function main([mode, ...args]) {
   }
   const [dir, artifactId] = args;
   check((mode === 'publish' && args.length === 1) ||
-    (mode === 'readback' && [1, 2].includes(args.length)), 'Expected inference, inventory, round, propose, request, colab, evolve, publish DIR or readback DIR [ARTIFACT_ID]');
+    (mode === 'readback' && [1, 2].includes(args.length)), 'Expected inference, inventory, round, propose, request, colab, workflow, training, publish DIR or readback DIR [ARTIFACT_ID]');
   const reader = client();
   let proof;
   if (mode === 'publish') {

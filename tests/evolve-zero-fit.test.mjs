@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
 import { canonical } from '@mdn-foundry/engine/packages/core/identity.js';
-import { proposeEvolve, zeroFitEvolve } from '../research-pipeline/research_proposal.mjs';
+import { proposeTraining, zeroFitTraining } from '../research-pipeline/research_proposal.mjs';
 import { sha } from '../research-pipeline/research_outputs.mjs';
 
 const day = 86400000;
@@ -20,7 +20,7 @@ async function fixture(t, flat = false) {
   const plan = {
     studyId: 'study:sample', hypothesisId: 'hyp:sample', planVersionId: 'plan:sample:v1', version: '1',
     title: 'Test', problem: 'Compare', hypothesis: 'Sign', feature: 'lag', budgetRef: 'budget:sample',
-    modelKind: 'dlrl_dqn_v1', methods: 'DQN', dependencies: 'Python', validationProtocol: 'Frozen',
+    trainingStages: ['supervised_return', 'offline_dqn'], methods: 'DQN', dependencies: 'Python', validationProtocol: 'Frozen',
     addressedDirectiveRefs: [], directiveComplianceRationale: 'First plan', purgeMs: day, sealedFromMs: 4 * day,
   };
   const records = new Map([[plan.budgetRef, { budgetId: plan.budgetRef }],
@@ -46,7 +46,7 @@ async function fixture(t, flat = false) {
     const id = Object.values(where)[0];
     return { items: records.has(id) ? [{ ref: { type, id }, properties: records.get(id) }] : [] };
   };
-  await proposeEvolve({ query, async apply(action, { study, ...input }) {
+  await proposeTraining({ query, async apply(action, { study, ...input }) {
     if (action === 'CreateStudy') records.set(input.studyId, { ...input, state: 'Proposed' });
     if (action === 'RegisterHypothesis') records.set(input.hypothesisId, { ...input, studyRef: study.id });
     if (action === 'StartStudyPlanning') records.get(study.id).state = 'Planning';
@@ -56,7 +56,7 @@ async function fixture(t, flat = false) {
     }
   } }, file);
   await rm(join(dir, 'inner_development', 'view.json'));
-  return { dir, file, plan, records, query, run: () => zeroFitEvolve({ query }, file) };
+  return { dir, file, plan, records, query, run: () => zeroFitTraining({ query }, file) };
 }
 
 test('CLI emits canonical, reproducible training diagnostics and sends only queries', async t => {
@@ -76,7 +76,7 @@ test('CLI emits canonical, reproducible training diagnostics and sends only quer
   const token = join(h.dir, 'research.token');
   await writeFile(token, 'fixture');
   const { stdout } = await promisify(execFile)(process.execPath,
-    ['research-pipeline/research.mjs', 'evolve', 'zero-fit', h.file],
+    ['research-pipeline/research.mjs', 'training', 'zero-fit', h.file],
     { env: { ...process.env, FOUNDRY_URL: 'http://127.0.0.1:' + server.address().port, FOUNDRY_RESEARCH_TOKEN_FILE: token } });
   assert.equal(stdout, canonical(await h.run()));
   const d = JSON.parse(stdout);

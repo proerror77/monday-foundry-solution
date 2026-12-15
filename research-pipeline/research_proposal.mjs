@@ -13,7 +13,7 @@ const isHash = value => typeof value === 'string' && new RegExp(sha256.pattern).
 const isText = value => typeof value === 'string' && value.trim() && value.length <= text.maxLength;
 
 // Resolve transport failures to a response so unifiedClient cannot retry a lost write.
-export const singleFetch = (url, init) => fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(30000) })
+export const singleFetch = (url, init, timeoutMs = 30000) => fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) })
   .catch(() => Response.json({ error: 'Unknown Foundry response. Reconcile before retrying.' }, { status: 503 }));
 
 async function read(client, type, where, expected = {}) {
@@ -50,17 +50,24 @@ export async function activeDirectives(client) {
   return ids;
 }
 
+// Older studies retain their original method label. The plan version alone selects the training recipe.
+async function existingHypothesis(client, studyRef, { method, ...identity }) {
+  const row = await read(client, 'Hypothesis', { hypothesisId: identity.hypothesisId }, { ...identity, studyRef });
+  check(!row || row.method === method || (method === 'model_training' && row.method === 'Evolve'),
+    'Hypothesis does not bind these inputs');
+  return row;
+}
+
 export async function submitProposal(client, studyInput, hypothesisInput, planInput) {
   const { studyId } = studyInput;
   const { hypothesisId } = hypothesisInput;
   const { planVersionId, codeDigest } = planInput;
   const study = { type: 'Study', id: studyId };
   const readStudy = () => read(client, 'Study', { studyId }, studyInput);
-  const readHypothesis = () => read(client, 'Hypothesis', { hypothesisId }, { ...hypothesisInput, studyRef: studyId });
   const readPlan = () => read(client, 'ResearchPlanVersion', { planVersionId }, { ...planInput, studyRef: studyId });
   // On an interrupted write, the next submission reconciles these identities before doing anything else.
   const apply = (action, input) => client.apply(action, input, digest({ action, input, planVersionId }));
-  let [current, hypothesis, plan] = await Promise.all([readStudy(), readHypothesis(), readPlan()]);
+  let [current, hypothesis, plan] = await Promise.all([readStudy(), existingHypothesis(client, studyId, hypothesisInput), readPlan()]);
   if (!plan) {
     check(!current ? !hypothesis : current.state === 'Proposed' || (current.state === 'Planning' && hypothesis),
       'Inconsistent proposal state');
@@ -71,7 +78,7 @@ export async function submitProposal(client, studyInput, hypothesisInput, planIn
     }
     if (!hypothesis) {
       await apply('RegisterHypothesis', { study, ...hypothesisInput });
-      hypothesis = await readHypothesis();
+      hypothesis = await read(client, 'Hypothesis', { hypothesisId }, { ...hypothesisInput, studyRef: studyId });
       check(hypothesis, 'Hypothesis not confirmed');
     }
     if (current.state === 'Proposed') {
@@ -103,17 +110,18 @@ async function registeredView(client, split, plan) {
   return { parent: lineage.parent, parentHash: lineage.parentHash };
 }
 
-async function evolveInputs(client, file) {
+async function trainingInputs(client, file) {
   const raw = await readFile(file);
   const plan = JSON.parse(raw);
-  const { modelKind } = plan;
-  check(modelKind === 'dlrl_dqn_v1', 'Unsupported Evolve modelKind');
+  const { trainingStages } = plan;
+  check(!('modelKind' in plan) && Array.isArray(trainingStages) && trainingStages.length &&
+    trainingStages.every(isText), 'Expected ordered trainingStages without modelKind');
   const { studyId, hypothesisId, planVersionId, title, problem, hypothesis, version, budgetRef, methods,
     dependencies, validationProtocol, addressedDirectiveRefs, directiveComplianceRationale,
     train, inner_development: dev, purgeMs, sealedFromMs, feature } = plan;
   check([studyId, hypothesisId, planVersionId, budgetRef].every(isKey) &&
     [title, problem, hypothesis, version, methods, dependencies, validationProtocol, directiveComplianceRationale,
-      feature].every(isText), 'Incomplete Evolve proposal');
+      feature].every(isText), 'Incomplete training proposal');
   check([train, dev].every(view => view && isDeepStrictEqual(Object.keys(view).sort(),
     ['datasetVersionId', 'endMs', 'snapshotDigest', 'startMs'])), 'Invalid snapshot fields');
   check(train.datasetVersionId !== dev.datasetVersionId && train.snapshotDigest !== dev.snapshotDigest &&
@@ -137,16 +145,16 @@ async function evolveInputs(client, file) {
   const codeDigest = digest({ workerDigest, transportDigest });
   const planDigest = sha(raw);
   const datasetVersionRefs = [train.datasetVersionId, dev.datasetVersionId];
-  const summary = JSON.stringify({ dependencies, modelKind, planDigest, workerDigest, transportDigest, ...source, feature, purgeMs,
+  const summary = JSON.stringify({ dependencies, trainingStages, planDigest, workerDigest, transportDigest, ...source, feature, purgeMs,
     sealedFromMs, train, inner_development: dev });
-  check(isText(summary), 'Evolve dependencies exceed the Ontology limit');
+  check(isText(summary), 'Training dependencies exceed the Ontology limit');
   return {
     study: { studyId, title, problem, owner: 'research-agent', budgetRef, datasetVersionRefs,
       constraints: JSON.stringify({ hypothesisId, feature, purgeMs, sealedFromMs }) },
-    hypothesis: { hypothesisId, title, statement: hypothesis, method: 'Evolve' },
+    hypothesis: { hypothesisId, title, statement: hypothesis, method: 'model_training' },
     plan: { planVersionId, title, version, proposedBy: 'research-agent', methods, dependencies: summary,
       datasetVersionRefs, codeDigest, budgetRef, validationProtocol, addressedDirectiveRefs, directiveComplianceRationale },
-    views: { train, inner_development: dev, feature, sealedFromMs, workerDigest },
+    views: { train, inner_development: dev, feature, sealedFromMs, workerDigest, trainingStages },
     digests: { planDigest, workerDigest, transportDigest },
   };
 }
@@ -154,24 +162,24 @@ async function evolveInputs(client, file) {
 const validator = fileURLToPath(new URL('./validate_evolve_views.py', import.meta.url));
 function validateViews(file, views) {
   const result = spawnSync('python3', ['-I', validator, dirname(file)], { input: JSON.stringify(views) });
-  check(result.status === 0, 'Evolve view validation failed');
+  check(result.status === 0, 'Training view validation failed or unsupported trainingStages');
   return result.stdout;
 }
 
-export async function proposeEvolve(client, file) {
-  const { study, hypothesis, plan, views, digests } = await evolveInputs(client, file);
+export async function proposeTraining(client, file) {
+  const { study, hypothesis, plan, views, digests } = await trainingInputs(client, file);
   validateViews(file, views);
   const receipt = await submitProposal(client, study, hypothesis, plan);
   return { ...receipt, hypothesisId: hypothesis.hypothesisId, ...digests };
 }
 
-export async function zeroFitEvolve(client, file) {
-  const { study, hypothesis, plan, views, digests } = await evolveInputs(client, file);
+export async function zeroFitTraining(client, file) {
+  const { study, hypothesis, plan, views, digests } = await trainingInputs(client, file);
   const { studyId } = study;
   const { planVersionId, codeDigest } = plan;
   const [current, registered, version] = await Promise.all([
     read(client, 'Study', { studyId }, study),
-    read(client, 'Hypothesis', { hypothesisId: hypothesis.hypothesisId }, { ...hypothesis, studyRef: studyId }),
+    existingHypothesis(client, studyId, hypothesis),
     read(client, 'ResearchPlanVersion', { planVersionId }, { ...plan, studyRef: studyId }),
   ]);
   check(current && registered && version && (
@@ -181,8 +189,8 @@ export async function zeroFitEvolve(client, file) {
   ), 'Inconsistent zero-fit study or plan state');
 
   // The development snapshot is checked in the catalogue only. Never pass its view to the diagnostic.
-  const { train, feature, sealedFromMs, workerDigest } = views;
-  const result = validateViews(file, { train, feature, sealedFromMs, workerDigest, zeroFit: true });
+  const { train, feature, sealedFromMs, workerDigest, trainingStages } = views;
+  const result = validateViews(file, { train, feature, sealedFromMs, workerDigest, trainingStages, zeroFit: true });
   return {
     studyId, planVersionId, codeDigest, ...digests, datasetVersionRef: train.datasetVersionId,
     snapshotDigest: train.snapshotDigest, feature, startMs: train.startMs, endMs: train.endMs,
