@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createHash } from 'node:crypto';
+import { digest } from '@mdn-foundry/engine/packages/core/identity.js';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { inspectCompute } from '../scripts/check-evolve-compute.mjs';
@@ -17,6 +19,11 @@ function inventory() {
   };
   const checks = { auth_secret_resolved: true, endpoint_reachable: true, pinned_ontology: 'MondayV2' };
   const lease = { leaseId: 'lease', studyRef: 'study', state: 'Authorized', expiresAt: '2027-01-01T00:00:00Z' };
+  const endpoints = ['train', 'eval', 'infer'].map(id => ({
+    id, name: id, rid: 'rid.' + id, ontology: 'MondayV2', executionMode: 'sync', configDigest: 'a'.repeat(64),
+    status: 'active', kind: id === 'train' ? 'optimizer' : 'ml_model', secretRef: 'private',
+    activeModelBinding: null, boundFunctions: [],
+  }));
   const input = {
     now: Date.parse('2026-12-01T00:00:00Z'), teamId: 'research', serverId: 'reader',
     targets: { training: 'train', evaluation: 'eval', inference: 'infer', study: 'study', lease: 'lease' },
@@ -29,9 +36,7 @@ function inventory() {
       base: 'https://example.invalid',
       service(name) {
         assert.equal(name, 'list_compute_endpoints');
-        return { items: ['train', 'eval', 'infer'].map(id => ({
-          id, status: 'active', kind: id === 'train' ? 'optimizer' : 'ml_model', secretRef: 'private',
-        })) };
+        return { items: endpoints };
       },
       query({ type, cursor }) {
         assert.equal(type, 'ComputeLease');
@@ -40,13 +45,14 @@ function inventory() {
       },
     },
   };
-  return { input, config, checks, server, lease };
+  return { input, config, checks, server, lease, endpoints };
 }
 
 test('inspects paginated leases and returns only public endpoint identity fields', async () => {
   const { input } = inventory();
   const report = await inspectCompute(input);
   assert.deepEqual(report.issues, []);
+  assert.equal(report.trainingEvidence, 'not_checked');
   assert.deepEqual(report.leaseStates, { Released: 1, Authorized: 1 });
   assert.doesNotMatch(JSON.stringify(report), /private|vault:/);
 });
@@ -105,4 +111,95 @@ test('both installed CLIs enter their main function through release links', t =>
     assert.equal(result.status, 1);
     assert.match(result.stderr, /Inventory unavailable|Expected serve DIR/);
   }
+});
+
+test('a GPU verification adapter and a bound strategy scorer cannot satisfy the research inventory', async () => {
+  const { input, endpoints } = inventory();
+  Object.assign(endpoints[0], { kind: 'gpu_compute', executionMode: 'async_callback' });
+  endpoints[1].boundFunctions.push('privateScoringFunction');
+  endpoints[2].activeModelBinding = { modelName: 'privateModel' };
+  const report = await inspectCompute(input);
+  assert.equal(report.trainingEvidence, 'not_checked');
+  assert.deepEqual(report.issues, ['training_incompatible_adapter',
+    'evaluation_requires_unbound_endpoint', 'inference_requires_unbound_endpoint']);
+  assert.doesNotMatch(JSON.stringify(report), /private/);
+  delete endpoints[1].boundFunctions;
+  delete endpoints[2].activeModelBinding;
+  assert.deepEqual((await inspectCompute(input)).issues, report.issues);
+});
+
+test('a partial historical attempt selection fails closed', async () => {
+  const { input } = inventory();
+  input.targets.artifactId = 'registered-weights';
+  assert.deepEqual((await inspectCompute(input)).issues, ['training_evidence_incomplete']);
+});
+
+test('historical proof binds a prior training attempt to this study, worker, dataset and endpoint', async t => {
+  const { input, endpoints } = inventory();
+  const dir = mkdtempSync(join(tmpdir(), 'training-proof-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  Object.assign(input.targets, { attemptDirectory: dir, artifactId: 'model' });
+  const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+  const snapshot = sha('training-snapshot');
+  const trained = {
+    op: 'train', evolveJobId: 'job', trainingRunId: 'run', modelName: 'ridge', targetVersion: 'v1',
+    trainingSplitName: 'train', datasetSnapshotDigest: snapshot, hyperparameters: { alpha: 1 },
+  };
+  const policy = {
+    op: 'train', input: trained, studyId: 'study', leaseId: 'prior-lease', planVersionId: 'plan',
+    endpointId: 'train', endpointName: 'train', endpointRid: 'rid.train', endpointConfigDigest: endpoints[0].configDigest,
+    attemptId: 'attempt', idempotencyKey: 'request', costUsd: 1, expiresAt: input.now / 1000,
+    snapshotDigest: snapshot, datasetVersionId: 'snapshot', release: sha('release'), startMs: 1, endMs: 2, sealedFromMs: 3,
+  };
+  const result = {
+    artifactDigest: sha('model-bytes'), artifactUri: 'file:///private', datasetSnapshotDigest: snapshot, trainingCostUsd: 1,
+  };
+  writeFileSync(join(dir, result.artifactDigest), 'model-bytes');
+  writeFileSync(join(dir, 'admission.json'), JSON.stringify(policy));
+  writeFileSync(join(dir, 'receipt.json'), JSON.stringify({
+    studyId: 'study', planVersionId: 'plan', leaseId: 'prior-lease', attemptId: 'attempt',
+    evolveJobId: 'job', trainingRunId: 'run', invocationId: 'invocation', result,
+  }));
+  const records = {
+    ResearchPlanVersion: {
+      planVersionId: 'plan', studyRef: 'study', budgetRef: 'budget', approvalState: 'approved', proposedBy: 'a', approvedBy: 'b',
+      datasetVersionRefs: ['snapshot'], codeDigest: sha(readFileSync('research-pipeline/evolve_endpoint.py')),
+    },
+    DatasetVersion: { snapshotId: 'snapshot', hash: snapshot },
+    ComputeLease: {
+      leaseId: 'prior-lease', state: 'Reconciled', studyRef: 'study', budgetRef: 'budget', requestId: digest(policy),
+      expiresAt: new Date(input.now).toISOString(), allocationReceiptRef: 'allocation',
+    },
+  };
+  const registry = {
+    get_compute_invocation: {
+      ontology: 'MondayV2', id: 'invocation', status: 'succeeded', completedAt: new Date(input.now).toISOString(),
+      endpointId: 'train', endpointRid: 'rid.train', endpointConfigDigest: policy.endpointConfigDigest,
+      idempotencyKey: 'request', inputDigest: digest(trained), outputDigest: digest(result), result,
+    },
+    get_training_run: {
+      ontology: 'MondayV2', id: 'run', status: 'succeeded', invocationId: 'invocation', modelName: 'ridge',
+      targetVersion: 'v1', computeEndpointName: 'train', datasetSnapshotDigest: snapshot, hyperparameters: { alpha: 1 },
+    },
+    get_model_artifact: {
+      ontology: 'MondayV2', id: 'model', modelName: 'ridge', modelVersion: 'v1', trainingRunId: 'run',
+      artifactDigest: result.artifactDigest, artifactUri: result.artifactUri,
+    },
+  };
+  const { query, service } = input.foundry;
+  input.foundry.query = q => q.where ? { items: [{ properties: records[q.type] }] } : query(q);
+  input.foundry.service = name => registry[name] ?? service(name);
+  const report = await inspectCompute(input);
+  assert.deepEqual(report.issues, []);
+  assert.equal(report.trainingEvidence, 'verified_attempt');
+  assert.doesNotMatch(JSON.stringify(report), /private/);
+  for (const [object, key] of [[endpoints[0], 'configDigest'], [records.ResearchPlanVersion, 'studyRef'],
+    [records.ResearchPlanVersion, 'codeDigest'], [records.DatasetVersion, 'hash'], [records.ComputeLease, 'budgetRef']]) {
+    const value = object[key];
+    object[key] = 'different';
+    await assert.rejects(inspectCompute(input), /endpoint mismatch|approval|approved/);
+    object[key] = value;
+  }
+  registry.get_training_run.invocationId = null;
+  await assert.rejects(inspectCompute(input), /Training provenance mismatch/);
 });
