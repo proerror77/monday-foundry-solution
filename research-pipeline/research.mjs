@@ -14,6 +14,7 @@ import { inventoryMain } from '../scripts/check-evolve-compute.mjs';
 import { readAgents, verifyExecutionServer } from './agents_reader.mjs';
 import { lookup, readback, readbackAttempt, verifiedModel } from './evolve_registry.mjs';
 import { check, colabOutputs, outputPlan, sha } from './research_outputs.mjs';
+import { proposeEvolve, singleFetch } from './research_proposal.mjs';
 
 const schema = 'monday.research.readback.v1';
 const hash = data => sha(JSON.stringify(data));
@@ -167,10 +168,8 @@ function client(publish = false) {
   const tokenFile = publish ? env.FOUNDRY_REGISTRY_WRITER_TOKEN_FILE :
     env.FOUNDRY_RESEARCH_TOKEN_FILE || join(homedir(), '.config/monday/foundry-research.token');
   check(tokenFile, 'Explicit FOUNDRY_REGISTRY_WRITER_TOKEN_FILE required for publication');
-  // Do not retry an ambiguous registration. A subsequent publish checks for an existing run first.
-  const fetchImpl = (url, init) => fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(30000) })
-    .catch(() => Response.json({ error: 'Unknown Registry response. Reconcile the run before retrying.' }, { status: 503 }));
-  return unifiedClient({ baseUrl: env.FOUNDRY_URL || 'http://127.0.0.1:4780', fetchImpl, token: readBearerToken({ tokenFile }) });
+  return unifiedClient({ baseUrl: env.FOUNDRY_URL || 'http://127.0.0.1:4780', fetchImpl: singleFetch,
+    token: readBearerToken({ tokenFile }) });
 }
 
 async function checkRelease(reader, release) {
@@ -229,6 +228,11 @@ export async function inferenceCommand(mode, reader, writer, env = process.env) 
 }
 
 async function main([mode, ...args]) {
+  if (mode === 'evolve' && args[0] === 'propose') {
+    check(args.length === 2, 'Expected evolve propose PLAN.json');
+    console.log(JSON.stringify(await proposeEvolve(client(), args[1])));
+    return;
+  }
   if (mode === 'inference') {
     check(args.length === 1, 'Expected inference register, serve or probe');
     const [action] = args;

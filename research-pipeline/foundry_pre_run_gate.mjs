@@ -15,11 +15,13 @@ import { fileURLToPath } from 'node:url';
 import { unifiedClient } from '../solution-v2/integrations/foundry-target.mjs';
 
 import { colabOutputs, outputPlan } from './research_outputs.mjs';
+import { activeDirectives, singleFetch, submitProposal } from './research_proposal.mjs';
 
 const pipelineRoot = fileURLToPath(new URL('.', import.meta.url));
 
-function client(tokenFile) {
+function client(tokenFile, fetchImpl) {
   return unifiedClient({
+    fetchImpl,
     baseUrl: process.env.FOUNDRY_URL || 'http://127.0.0.1:4780',
     token: readFileSync(tokenFile, 'utf8').trim(),
     organization: process.env.FOUNDRY_ORG || 'monday',
@@ -40,14 +42,6 @@ function nowIso() {
 
 async function findOne(client, type, where) {
   return (await client.query({ type, where })).items[0];
-}
-
-async function ensure(client, type, where, action, input) {
-  const found = (await client.query({ type, where })).items ?? [];
-  if (found.length > 0) return { existed: true, item: found[0] };
-  await client.apply(action, input);
-  const created = (await client.query({ type, where })).items?.[0];
-  return { existed: false, item: created };
 }
 
 function loadPlan(configPath) {
@@ -96,44 +90,15 @@ function assertPlan(props, plan) {
 async function cmdPropose(configPath, resAgent) {
   const plan = loadPlan(configPath);
   const { cfg, studyId, planVersionId, codeDigest, addressedDirectiveRefs } = plan;
-  const prior = await findOne(resAgent, 'ResearchPlanVersion', { planVersionId });
-  if (prior) {
-    assertPlan(prior.properties, plan);
-    console.log(JSON.stringify({ studyId, planVersionId, codeDigest, state: prior.properties.approvalState }));
-    return;
-  }
-  const study = { type: 'Study', id: studyId };
-  const current = await ensure(resAgent, 'Study', { studyId }, 'CreateStudy', {
-    studyId,
-    title: cfg.title || cfg.study_id,
-    problem: cfg.problem || cfg.hypothesis || cfg.title || cfg.study_id,
-    owner: 'research-agent',
-    budgetRef: BUDGET_ID,
-  });
-  const hypothesisId = `hyp:${cfg.study_id}`;
-  await ensure(resAgent, 'Hypothesis', { hypothesisId }, 'RegisterHypothesis', {
-    hypothesisId,
-    title: cfg.title || cfg.study_id,
-    study,
-    statement: cfg.hypothesis || cfg.problem || cfg.title || cfg.study_id,
-    method: plan.worker,
-  });
-  if (current.item?.properties?.state === 'Proposed') await resAgent.apply('StartStudyPlanning', { study });
-  await resAgent.apply('SubmitResearchPlan', {
-    study,
-    planVersionId,
-    title: `Research Plan v${plan.version} — ${cfg.title || cfg.study_id}`,
-    version: String(plan.version),
-    proposedBy: 'research-agent',
-    methods: plan.worker,
-    datasetVersionRefs: [plan.datasetVersionId],
-    codeDigest,
-    budgetRef: BUDGET_ID,
-    validationProtocol: 'proto:bybit-vip0-paper-7d-v2',
-    addressedDirectiveRefs,
-    directiveComplianceRationale: plan.rationale,
-  });
-  console.log(JSON.stringify({ studyId, planVersionId, codeDigest, state: 'proposed' }));
+  const title = cfg.title || cfg.study_id;
+  const receipt = await submitProposal(resAgent,
+    { studyId, title, problem: cfg.problem || cfg.hypothesis || title, owner: 'research-agent', budgetRef: BUDGET_ID },
+    { hypothesisId: `hyp:${cfg.study_id}`, title, statement: cfg.hypothesis || cfg.problem || title, method: plan.worker },
+    { planVersionId, title: `Research Plan v${plan.version} — ${title}`, version: String(plan.version),
+      proposedBy: 'research-agent', methods: plan.worker, datasetVersionRefs: [plan.datasetVersionId],
+      codeDigest, budgetRef: BUDGET_ID, validationProtocol: 'proto:bybit-vip0-paper-7d-v2',
+      addressedDirectiveRefs, directiveComplianceRationale: plan.rationale });
+  console.log(JSON.stringify(receipt));
 }
 
 async function assertApprovedInputs(plan, artifactPath, client) {
@@ -159,19 +124,9 @@ async function assertApprovedInputs(plan, artifactPath, client) {
       plan.addressedDirectiveRefs.some(id => !approvedDirectives.has(id))) {
     throw new Error('Approved plan does not bind the configured learning directives');
   }
-  let cursor;
-  do {
-    const page = await client.query({
-      type: 'LearningDirective', where: { status: 'active' }, limit: 100, cursor,
-      filter: { op: 'all', predicates: ['SEALED_HOLDOUT', 'FOLD_VALIDATION'].map(value => ({
-        op: 'not', predicate: { op: 'contains', property: 'markings', value },
-      })) },
-    });
-    if (page.items.some(directive => !approvedDirectives.has(directive.ref.id))) {
-      throw new Error('An active learning directive is missing from the approved plan');
-    }
-    cursor = page.cursor;
-  } while (cursor);
+  for (const id of await activeDirectives(client)) {
+    if (!approvedDirectives.has(id)) throw new Error('An active learning directive is missing from the approved plan');
+  }
   const digest = sha256Hex(readFileSync(artifactPath));
   const ev = evidence?.properties;
   if (dataset?.properties?.hash !== cfg.dataset.sha256 || ev?.studyRef !== studyId ||
@@ -319,11 +274,11 @@ async function cmdRelease(leaseJsonPath, sessionName, exitCode, infrastructure, 
 
 const [cmd, ...args] = process.argv.slice(2);
 const cfgDir = `${process.env.HOME}/.config/monday`;
-const research = () => client(process.env.FOUNDRY_RESEARCH_TOKEN_FILE || `${cfgDir}/foundry-research.token`);
+const research = fetchImpl => client(process.env.FOUNDRY_RESEARCH_TOKEN_FILE || `${cfgDir}/foundry-research.token`, fetchImpl);
 const infrastructure = () => client(process.env.FOUNDRY_INFRA_TOKEN_FILE || `${cfgDir}/foundry-infrastructure.token`);
 
 if (cmd === 'propose' && args.length === 1) {
-  await cmdPropose(args[0], research());
+  await cmdPropose(args[0], research(singleFetch));
 } else if (cmd === 'request' && args.length === 2) {
   await cmdRequest(...args, research());
 } else if (cmd === 'acquire' && args.length === 4) {

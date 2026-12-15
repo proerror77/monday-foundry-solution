@@ -38,8 +38,10 @@ async function harness(t) {
   const infraToken = join(dir, 'infrastructure');
   await writeFile(researchToken, 'test-research');
   const rows = new Map([
-    [study, { studyId: study, state: 'Proposed' }],
-    ['hyp:test-admission', { hypothesisId: 'hyp:test-admission' }],
+    [study, { studyId: study, state: 'Proposed', title: settings.study_id, problem: settings.study_id,
+      owner: 'research-agent', budgetRef: 'budget:colab-q1-2026-q4' }],
+    ['hyp:test-admission', { hypothesisId: 'hyp:test-admission', title: settings.study_id, studyRef: study,
+      statement: settings.study_id, method: 'pipeline_worker.py' }],
     [dataset, { hash: dataHash }],
     [evidence, { studyRef: study, kind: 'zero_fit_pre_compute_baseline', digest: digest(baseline), reportRef: report }],
     [report, { datasetVersionRef: dataset, method: 'zero_fit', markings: [] }],
@@ -56,7 +58,7 @@ async function harness(t) {
       actions.push([body.action, req.headers.authorization]);
       if (body.action === 'StartStudyPlanning') rows.get(study).state = 'Planning';
       if (body.action === 'SubmitResearchPlan') {
-        rows.set(plan, { ...body.input, studyRef: study, approvalState: 'proposed' });
+        rows.set(body.input.planVersionId, { ...body.input, studyRef: study, approvalState: 'proposed' });
         rows.get(study).state = 'AwaitingPlanApproval';
       }
       if (body.action === 'RequestComputeLease') {
@@ -76,9 +78,10 @@ async function harness(t) {
         res.end(JSON.stringify({ error: 'Missing marking filter' }));
         return;
       }
+      const directive = id => ({ ref: { id }, properties: { directiveId: id, status: 'active', markings: [] } });
       const page = cursor
-        ? { items: newDirective ? [{ ref: { id: 'directive:new' } }] : [] }
-        : { items: [{ ref: { id: 'directive:one' } }], cursor: 'second' };
+        ? { items: newDirective ? [directive('directive:new')] : [] }
+        : { items: [directive('directive:one')], cursor: 'second' };
       res.end(JSON.stringify(page));
       return;
     }
@@ -136,6 +139,19 @@ test('proposal uses only the research principal and does not record evidence or 
   ]);
   await assert.rejects(h.run('request', h.config, h.artifact), /Independent approval required/);
   assert.equal(h.actions.length, 2);
+});
+
+test('a revised plan reuses the original Study and Hypothesis in Planning', async t => {
+  const h = await harness(t);
+  await h.run('propose', h.config);
+  const config = JSON.parse(await readFile(h.config));
+  config.governance.plan_version = 2;
+  await writeFile(h.config, JSON.stringify(config));
+  h.rows.get(h.study).state = 'Planning';
+  const { stdout } = await h.run('propose', h.config);
+  assert.equal(JSON.parse(stdout).planVersionId, 'plan:test-admission:v2');
+  assert.equal(h.rows.get(h.plan).version, '1');
+  assert.deepEqual(h.actions.map(([action]) => action), ['StartStudyPlanning', 'SubmitResearchPlan', 'SubmitResearchPlan']);
 });
 
 test('approved inputs are staged and admitted to the ordinary lease lifecycle', async t => {
