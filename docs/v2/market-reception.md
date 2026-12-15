@@ -92,3 +92,7 @@ A successful capture can have a failing coverage report. A single trade cannot c
 The report does not accept a preparation request or grant holdout access.
 Source records retain chain, protocol, pool and asset identities. An older installation can only project fields in its active definition.
 Check reported omissions before using a field. Rerun the source pipelines after the new definition activates.
+
+Version 2.0 omits productKind. Version 2.1 has a restricted productKind that excludes event_contract.
+If inventory contains event contracts, keep those pipelines off 2.1 and validate the direct upgrade to 2.2.
+Gamma endDate does not establish a trading cutoff. Kalshi reports close_time separately.

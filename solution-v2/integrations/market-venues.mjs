@@ -90,13 +90,13 @@ async function polymarket(read, url) {
   const predictionSpec = {
     eventId: event.id, marketId: m.id, conditionId: t.condition_id, tokenId: t.token_id, outcomeId: t.outcome,
     rulesDigest: sha256Text(m.description), ...(m.resolutionSource?.trim() && { resolutionSource: m.resolutionSource }),
-    ...(iso(m.endDate) && { closesAt: m.endDate }),
   };
   // Data API v2 supplies no fill ID. This locates an observed transaction/token, not a unique fill.
   check(['BUY', 'SELL'].includes(t.side) && t.timestamp >= 1e9 && t.timestamp < 1e10
     && typeof t.price === 'number' && typeof t.size === 'number', 'Polymarket print');
   const trade = { price: String(t.price), size: String(t.size), sizeUnit: 'shares', reportedSide: t.side, reportedOutcomeIndex: t.outcome_index,
-    executedAt: new Date(t.timestamp * 1000).toISOString() };
+    // Gamma endDate can precede trades while the market still accepts orders.
+    ...(iso(m.endDate) && { gammaEndDate: m.endDate }), executedAt: new Date(t.timestamp * 1000).toISOString() };
   return { ...trade, tradeId: t.transaction_hash + ':' + t.token_id, transactionHash: t.transaction_hash, predictionSpec };
 }
 
@@ -147,7 +147,7 @@ function project(slug, sample) {
     check(id(p?.marketId) && id(p.eventId) && p.outcomeId?.trim() && hash('0x' + p.rulesDigest), 'event contract');
     const poly = slug === 'polymarket';
     if (poly) {
-      check(hash(p.conditionId) && /^\d{1,78}$/.test(p.tokenId) && hash(sample.transactionHash)
+      check(!Object.hasOwn(p, 'closesAt') && hash(p.conditionId) && /^\d{1,78}$/.test(p.tokenId) && hash(sample.transactionHash)
         && sample.tradeId === sample.transactionHash + ':' + p.tokenId && sample.sizeUnit === 'shares'
         && ['BUY', 'SELL'].includes(sample.reportedSide), 'outcome token');
     } else check(id(sample.tradeId) && ['yes', 'no'].includes(p.outcomeId) && sample.sizeUnit === 'contracts', 'binary contract');

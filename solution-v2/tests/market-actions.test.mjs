@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
 import { document } from '../ontology/index.mjs';
 import { domainQueryFor } from '../integrations/domain-sync.mjs';
 import { receiveMarket, writeMarketSnapshot } from '../integrations/market-reception.mjs';
@@ -148,6 +149,29 @@ test('rejects schema, target, source or pipeline drift before inventory writes',
     assert.equal(opts.inventory.length, 0);
     assert.equal(opts.calls.length, 0);
   }
+});
+
+test('the 2.1 productKind constraint rejects an event contract before any inventory write', async t => {
+  const opts = await setup(t, { markets: ['hyperliquid', 'kalshi'] });
+  // Reproduce only the released 2.1 enum. Keep the digest check and local 2.2 validation intact.
+  const prior = structuredClone(document);
+  prior.version = '2.1.0';
+  const instrument = prior.objectTypes.find(type => type.apiName === 'Instrument');
+  instrument.properties.productKind.schema.enum = ['spot', 'perpetual', 'future', 'option', 'other'];
+  const legacy = new Ontology(prior);
+  const service = opts.client.service;
+  opts.client.service = async (name, input) => {
+    if (name === 'raw_definition') {
+      const parse = Ontology.prototype.parseObject;
+      t.mock.method(Ontology.prototype, 'parseObject', function (ref, properties) {
+        return parse.call(ref.type === 'Instrument' ? legacy : this, ref, properties);
+      });
+    }
+    return service(name, input);
+  };
+  await assert.rejects(syncMarket(opts), /productKind/);
+  assert.deepEqual(opts.inventory, []);
+  assert.deepEqual(opts.calls, []);
 });
 
 test('source lineage is required before governance and a missing Action readback fails', async t => {

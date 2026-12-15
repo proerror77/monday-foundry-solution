@@ -84,6 +84,16 @@ test('Polymarket verifies token and outcome against Gamma even for index 999', a
   await assert.rejects(sample('polymarket', [{ data: [trade] }, [{ ...market, clobTokenIds: '["98","98"]' }]]), /tokens/);
 });
 
+test('Polymarket Gamma endDate can pass while the market still accepts orders', async () => {
+  const gamma = { ...market, id: '668328', endDate: '2025-11-24T04:59:00Z', acceptingOrders: true, closed: false };
+  const { venue, instrument, observation } = await sample('polymarket', [{ data: [trade] }, [gamma]]);
+  assert.ok(Date.parse(gamma.endDate) < Date.parse(observation.executedAt));
+  assert.equal(observation.gammaEndDate, gamma.endDate);
+  assert.ok(!Object.hasOwn(instrument.predictionSpec, 'closesAt'));
+  const predictionSpec = { ...instrument.predictionSpec, closesAt: gamma.endDate };
+  assert.throws(() => verifyVenueIdentity(venue, { ...instrument, predictionSpec }, { ...observation, predictionSpec }), /outcome token/);
+});
+
 test('Kalshi selects a simple binary trade, binds the taker outcome and checks endpoint prices', async () => {
   const t = { ticker: 'PROBE-A', taker_outcome_side: 'no', trade_id: '123', created_time: stamp, yes_price_dollars: '0.8000',
     no_price_dollars: '0.2000', count_fp: '10.00' };
@@ -91,6 +101,7 @@ test('Kalshi selects a simple binary trade, binds the taker outcome and checks e
   for (const price of ['0.0000', '0.2000', '1.0000']) {
     const { instrument, observation } = await sample('kalshi', [{ trades: [{ ticker: 'KXMVECROSSCATEGORY-X' }, { ...t, no_price_dollars: price }] }, { market: k }]);
     assert.equal(instrument.predictionSpec.outcomeId, 'no');
+    assert.equal(instrument.predictionSpec.closesAt, k.close_time);
     assert.equal(observation.price, price);
   }
   for (const patch of [{ ticker: 'X' }, { mve_collection_ticker: 'combo' }, { rules_primary: '' }]) {
