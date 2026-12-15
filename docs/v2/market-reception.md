@@ -69,6 +69,12 @@ For EVM chains, it combines the transaction hash and the block log index.
 Use a trusted capture directory. Keep each capture and its index together.
 Inspect the plan before applying it.
 
+By default, `sync-market.mjs` and `sync-paper.mjs` require `inventory-reader`.
+For a split installation, set `MONDAY_READER_PROFILE=monday-split` for both commands.
+This pins ExecutionVenue, Instrument and the ten paper sources to `monday-inventory-reader`.
+DataSource, Dataset and DatasetVersion still use `inventory-reader`.
+An unknown profile or an existing reader mismatch stops the import before writes.
+
 ```sh
 node scripts/sync-market.mjs --manifest-dir "$snapshot"
 ```

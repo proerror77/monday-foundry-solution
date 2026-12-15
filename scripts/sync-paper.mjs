@@ -21,7 +21,7 @@ try {
     }
   }
   const result = await syncPaper({
-    dir: resolve(dir), apply,
+    dir: resolve(dir), apply, readerProfile: process.env.MONDAY_READER_PROFILE,
     client: apply ? await resolveFoundryClient(opts) : undefined,
     inventoryTarget: apply ? connectionOptionsFromInventoryUrl(opts.inventoryUrl) : undefined,
     execSql: apply ? resolveInventoryWriter(opts) : undefined,

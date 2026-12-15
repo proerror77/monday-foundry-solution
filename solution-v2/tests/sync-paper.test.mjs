@@ -35,6 +35,7 @@ function setup(t) {
   const anchor = { name: 'domain.ExecutionVenue', kind: 'postgres_readonly', datasource: 'ExecutionVenueSource',
     secretRef: 'inventory-reader', syncMode: 'snapshot',
     config: { ...inventoryTarget, query: domainQueryFor('ExecutionVenue') } };
+  const connections = [anchor];
   const client = {
     organization: 'monday', ontology: 'MondayV2',
     async query({ where }) {
@@ -48,9 +49,9 @@ function setup(t) {
       switch (method) {
         case 'raw_definition': return document;
         case 'validate_action': return { valid: true };
-        case 'list_data_connections': return { items: [anchor] };
+        case 'list_data_connections': return { items: connections };
         case 'list_pipelines': return { items: [] };
-        case 'register_data_connection': registrations.push(input.name); return input;
+        case 'register_data_connection': registrations.push(input.name); connections.push(input); return input;
         case 'register_pipeline': return { ...input, id: input.name };
         case 'capture_input_snapshot': return { id: input.connectionName + '-snapshot' };
         case 'run_pipeline': {
@@ -92,6 +93,26 @@ test('only verified paper data enters ten pipelines, then all 24 parent links an
   assert.equal((await syncPaper(opts)).mode, 'reused');
   assert.equal(inventory.length, 25);
   assert.deepEqual(actions, [['RelateDomainRecords', { domain: 'Trading' }]]);
+});
+
+test('paper pins registrations to the selected Trading reader and rejects an existing mismatch before writing', async t => {
+  const { opts, inventory, actions, registrations } = setup(t);
+  const { items } = await opts.client.service('list_data_connections');
+  await assert.rejects(syncPaper({ ...opts, readerProfile: '' }), /MONDAY_READER_PROFILE/);
+  opts.readerProfile = 'monday-split';
+  await assert.rejects(syncPaper(opts), /inventory connection for ExecutionVenue/);
+  items[0].secretRef = 'monday-inventory-reader';
+  const type = PAPER_TYPES[0];
+  items.push({ ...items[0], name: 'domain.' + type, datasource: type + 'Source', secretRef: 'inventory-reader',
+    config: { ...opts.inventoryTarget, query: domainQueryFor(type) } });
+  await assert.rejects(syncPaper(opts), new RegExp('inventory connection for ' + type));
+  assert.deepEqual([inventory, actions, registrations], [[], [], []]);
+  items.pop();
+  assert.equal((await syncPaper(opts)).mode, 'applied');
+  assert.equal(registrations.length, 10);
+  assert.ok(items.every(c => c.secretRef === 'monday-inventory-reader'));
+  assert.equal((await syncPaper(opts)).mode, 'reused');
+  assert.equal(registrations.length, 10);
 });
 
 test('wrong target, altered journal and conflicting prior records fail closed', async t => {
