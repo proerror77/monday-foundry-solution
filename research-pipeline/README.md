@@ -320,7 +320,14 @@ The loopback worker accepts a digest-selected research model. It cannot bind a s
    The adapter reads `dlrl_dqn_v1` JSON weights and calls the same Python prediction function as the development scorer.
    It never executes model code or fetches an artifact URI.
 5. Run `node research-pipeline/research.mjs inference serve`. Use `node research-pipeline/research.mjs inference probe` to check connectivity.
-   A successful probe establishes reachability only. It does not establish a prediction or a completed research round.
+   The read-only probe checks reachability and the serving release. It writes no Registry records and performs no prediction.
+   When Foundry omits the health body, the probe needs `MONDAY_INFERENCE_TOKEN_FILE` to authenticate directly to the registered loopback endpoint.
+   A visible response missing the pin or reporting another release fails the probe.
+
+The authenticated `GET /health` checks the active MondayV2 release under `org:monday` and returns the pinned `ontologyRelease`.
+A mismatch or unavailable release returns HTTP 503. The worker checks the same pin before reading the model and before returning a prediction.
+After a release change, verify the new digest and existing endpoint identity. Update `MONDAY_ONTOLOGY_RELEASE` for the worker and probe.
+Restart the worker, check the returned digest and repeat the probe. Keep the existing endpoint registration.
 
 Native Evolve references the inference endpoint during candidate staging. Verify prediction separately.
 Submit a Foundry invocation with `op` set to `predict`, `modelArtifactId`, `modelArtifactDigest`, `feature`, `signal`, `availableMs` and `decisionMs`.

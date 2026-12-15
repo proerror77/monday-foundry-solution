@@ -33,10 +33,15 @@ async function fixture(t) {
   t.after(() => rm(directory, { recursive: true, force: true }));
   const id = randomUUID(), rid = foundryComputeEndpointRid(id), token = randomUUID(), release = sha('release');
   const ontology = 'MondayV2';
+  const resources = { ontology, owner: 'org:monday', ontologyRelease: release };
   const records = [], calls = [];
   const client = {
     async service(name, args) {
       calls.push(name);
+      if (name === 'list_resources') {
+        assert.deepEqual(args, { limit: 1 });
+        return resources;
+      }
       if (name === 'list_compute_endpoints') return { items: [endpoint] };
       if (name === 'get_compute_invocation') return records.find(row => row.id === args.invocationId);
       if (name === 'get_model_artifact') return records.find(row => row.id === args.artifactId);
@@ -48,7 +53,7 @@ async function fixture(t) {
   const server = await inferenceServer(options);
   t.after(() => server.close());
   const spec = inferenceSpec(server.address().port);
-  const endpoint = { ...spec, id, rid, ontology, activeModelBinding: null, status: 'active', reloadUrl: null,
+  const endpoint = { ...spec, id, rid, ontology, owner: resources.owner, activeModelBinding: null, status: 'active', reloadUrl: null,
     reloadTimeoutMs: null, requireVerifiedReload: false, configDigest: digest({ ontology, ...spec }) };
   const { classification } = endpoint;
   const base = 'http://127.0.0.1:' + server.address().port;
@@ -86,16 +91,17 @@ async function fixture(t) {
       headers: { ...headers, 'x-mdn-compute-invocation-id': invocationId, ...overrides } });
     return { path, input, body, model, training, trained, pending, post };
   }
-  return { options, base, headers, calls, endpoint, attempt };
+  return { options, base, headers, calls, endpoint, attempt, resources, server };
 }
 
 test('one authenticated, unbound Foundry endpoint serves two DL/RL versions by digest with worker parity', async t => {
   const h = await fixture(t);
   registerComputeEndpointSchema.parse(inferenceSpec(9001));
   const health = await fetch(h.base + '/health', { headers: h.headers });
-  assert.deepEqual(await health.json(), { healthy: true });
+  assert.equal(health.status, 200);
+  assert.deepEqual(await health.json(), { healthy: true, ontologyRelease: h.options.release });
   assert.equal((await fetch(h.base + '/health')).status, 403);
-  assert.deepEqual(h.calls, []);
+  assert.deepEqual(h.calls, ['list_resources']);
   assert.deepEqual(models.map(([, , action]) => action), [1, -1]);
   for (const [i, [, , prediction]] of models.entries()) {
     const { post, model } = await h.attempt(i);
@@ -112,6 +118,62 @@ async function refused(response) {
   assert.deepEqual(await response.json(), { error: 'Research prediction unavailable' });
 }
 
+test('stale, missing or unavailable release and wrong scope block health and prediction before model reads', async t => {
+  const h = await fixture(t);
+  const { post } = await h.attempt();
+  const service = h.options.client.service;
+  for (const invalid of [{ ontologyRelease: sha('new') }, { ontologyRelease: undefined },
+    { ontology: 'Monday' }, { owner: 'org:other' }, null]) {
+    h.options.client.service = async (name, args) => {
+      const record = await service(name, args);
+      if (name !== 'list_resources') return record;
+      if (!invalid) throw new Error('Registry unavailable');
+      return { ...record, ...invalid };
+    };
+    h.calls.length = 0;
+    const health = await fetch(h.base + '/health', { headers: h.headers });
+    assert.equal(health.status, 503);
+    assert.deepEqual(await health.json(), { healthy: false });
+    await refused(await post());
+    assert.deepEqual(h.calls, ['list_resources', 'list_resources']);
+  }
+});
+
+test('a release change during prediction suppresses the result and served digest', async t => {
+  const h = await fixture(t);
+  const { post } = await h.attempt();
+  const service = h.options.client.service;
+  h.options.client.service = async (name, args) => {
+    const record = await service(name, args);
+    if (name === 'get_training_run') h.resources.ontologyRelease = sha('new');
+    return record;
+  };
+  await refused(await post());
+  assert.equal(h.calls.at(-1), 'list_resources');
+  assert.equal(h.calls.filter(name => name === 'list_resources').length, 2);
+});
+
+test('a new release requires an explicit restart and refuses the old envelope', async t => {
+  const h = await fixture(t);
+  const { post, body } = await h.attempt();
+  const next = sha('next');
+  h.resources.ontologyRelease = next;
+  body.ontologyRelease = next;
+  await refused(await post());
+  assert.deepEqual(h.calls, []);
+  const port = h.server.address().port;
+  await new Promise(resolve => h.server.close(resolve));
+  const server = await inferenceServer({ ...h.options, port, release: next });
+  t.after(() => server.close());
+  body.ontologyRelease = h.options.release;
+  await refused(await post());
+  assert.deepEqual(h.calls, []);
+  const health = await fetch(h.base + '/health', { headers: h.headers });
+  assert.deepEqual(await health.json(), { healthy: true, ontologyRelease: next });
+  body.ontologyRelease = next;
+  assert.equal((await post()).status, 200);
+});
+
 test('an unverified caller, bound model or mismatched pending request cannot score', async t => {
   const h = await fixture(t);
   const { post, pending, body } = await h.attempt();
@@ -123,7 +185,7 @@ test('an unverified caller, bound model or mismatched pending request cannot sco
   assert.deepEqual(h.calls, []);
   for (const [obj, key, value] of [
     [body, 'ontologyRelease', sha('unknown')], [body, 'functionName', 'strategy'], [body, 'modelName', 'bound'],
-    [h.endpoint, 'activeModelBinding', {}], [h.endpoint, 'boundFunctions', ['strategy']],
+    [h.endpoint, 'owner', 'org:other'], [h.endpoint, 'activeModelBinding', {}], [h.endpoint, 'boundFunctions', ['strategy']],
     [pending, 'status', 'succeeded'], [pending, 'inputDigest', sha('changed')], [pending, 'endpointId', randomUUID()],
     [pending, 'endpointConfigDigest', sha('drift')], [pending, 'modelBindingId', randomUUID()],
   ]) {
