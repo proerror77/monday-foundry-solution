@@ -3,6 +3,7 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
 import { isIPv4 } from 'node:net';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { readBearerToken, unifiedClient } from '../../solution-v2/integrations/foundry-target.mjs';
 import { auditWindow, check, PaperError, sha256, utc } from './paper_window.mjs';
@@ -16,7 +17,7 @@ const studyId = 'study:strategy-b-gbdt-v2-paper-soak-20261208';
 const requestMs = 60_000;
 export function tickBudget(clock = () => performance.now()) {
   const started = clock();
-  let stage = 'setup';
+  let stage = 'setup', failure;
   return {
     enter(name) { stage = name; },
     timeout(limit, reserve = 0) {
@@ -24,7 +25,8 @@ export function tickBudget(clock = () => performance.now()) {
       check(left > 0, 'Paper tick deadline reached');
       return Math.min(limit, left);
     },
-    diagnostic() { return { stage, elapsedMs: Math.round(clock() - started) }; },
+    failed(category) { failure = category; },
+    diagnostic() { return { stage, elapsedMs: Math.round(clock() - started), ...(failure && { failure }) }; },
   };
 }
 
@@ -160,16 +162,45 @@ export async function run({ op, research, now = Date.now, mode = 'sync', tick = 
   return { ok, telemetry, hash, snapshotId };
 }
 
-// unifiedClient retries rejected fetches. Convert transport failure to a single
-// non-OK response so the only recovery after a lost Action result is readback.
+// A socket can close while the controller collects telemetry. Only a query may replay.
+// Keep both attempts and the delay inside the original request and tick deadlines.
+const transientCodes = new Set(['ECONNRESET', 'ECONNREFUSED', 'EPIPE', 'UND_ERR_SOCKET']);
+const backoffMs = 250;
+
 export function paperFetch(tick, send = fetch) {
   return async (url, options) => {
     const reserve = url.endsWith('/ontology/actions') ? requestMs : 0;
     const signal = AbortSignal.timeout(tick.timeout(requestMs, reserve));
-    try {
-      return await send(url, { ...options, redirect: 'error', signal });
-    } catch {
-      return Response.json({ error: 'Paper transport failed' }, { status: 503 });
+    // Both context sockets can go stale during the blocking SSH read. Never pool them.
+    const headers = new Headers(options.headers);
+    headers.set('connection', 'close');
+    let mayRetry = url.endsWith('/ontology/query');
+    for (;;) {
+      let response, failure, transient;
+      try {
+        response = await send(url, { ...options, headers, redirect: 'error', signal });
+        if (response.ok) return response;
+        transient = [502, 503, 504].includes(response.status);
+        failure = 'http_' + response.status;
+      } catch (error) {
+        // unifiedClient retries rejected fetches. Return a non-OK response even for a lost Action.
+        transient = !['TimeoutError', 'AbortError'].includes(error?.name) &&
+          transientCodes.has(error?.cause?.code ?? error?.code);
+        failure = signal.aborted || error?.name === 'TimeoutError' ? 'timeout' : 'transport';
+        response = Response.json({ error: 'Paper transport failed' }, { status: 503 });
+      }
+      if (!mayRetry || !transient || signal.aborted || tick.timeout(backoffMs + 1) <= backoffMs) {
+        tick.failed(failure);
+        return response;
+      }
+      mayRetry = false;
+      response.body?.cancel().catch(() => {});
+      await delay(backoffMs);
+      tick.timeout(requestMs);
+      if (signal.aborted) {
+        tick.failed('timeout');
+        return Response.json({ error: 'Paper transport failed' }, { status: 503 });
+      }
     }
   };
 }
