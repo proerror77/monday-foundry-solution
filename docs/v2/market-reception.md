@@ -117,3 +117,16 @@ The comparison reads two Uniswap V3 pools at one canonical block per network.
 Each route starts and ends in WETH. Keep amounts in token units and deduct pool fees only once.
 The result includes an estimated gas charge. Additional data fees, competition and inclusion remain uncertain.
 An unknown result does not establish absence of an opportunity. A candidate requires independent cost and execution checks.
+
+If the first launch stops before status.json exists, retain that directory for inspection and start in a fresh directory.
+Keep separate directories for snapshots, socket events and route observations.
+
+```sh
+node scripts/stream-sockets.mjs --out "$events"
+node scripts/observe-opportunities.mjs --out "$scans" --interval-ms 30000
+```
+
+The socket cache rotates up to 16 files of 16 MiB. Inspect individual feed timestamps after reconnects.
+An EVM head is provisional. It does not prove a pool traded. Aggregated trades retain their source semantics.
+The route monitor keeps 4096 scans and cumulative counters. Unknown counts measure unavailable network scans.
+Candidate and rejection counts measure individual routes. Count repeated observations separately from distinct opportunities.
