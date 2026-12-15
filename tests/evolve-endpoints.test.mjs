@@ -9,6 +9,8 @@ import test from 'node:test';
 import { digest } from '@mdn-foundry/engine/packages/core/identity.js';
 import { checkRegistry, readback, serve, inspectInvocation } from '../research-pipeline/evolve_registry.mjs';
 
+import { nativeProof } from '../research-pipeline/research.mjs';
+
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const release = sha('test-release');
 const job = randomUUID();
@@ -238,6 +240,14 @@ test('controller checks the exact grant and reads back the same invocation throu
   delete services.get_compute_invocation.invocationId;
   const proof = await readback(client, trainer.directory, artifactId);
   assert.equal(proof.invocationId, request.invocationId);
+  objects.ResearchPlanVersion.codeDigest = sha('prior approved worker');
+  const unified = await nativeProof(client, trainer.directory, artifactId);
+  assert.equal(unified.codeDigest, sha('prior approved worker'));
+  assert.equal(unified.inputDigest, services.get_compute_invocation.inputDigest);
+  await assert.rejects(checkRegistry(client, policy), /worker identity/);
+  assert.equal(unified.schema, 'monday.research.readback.v1');
+  assert.equal(unified.invocationId, proof.invocationId);
+  assert.equal(unified.models[0].artifactDigest, proof.artifactDigest);
   run.invocationId = null;
   await assert.rejects(readback(client, trainer.directory, artifactId), /Training provenance/);
   run.invocationId = request.invocationId;

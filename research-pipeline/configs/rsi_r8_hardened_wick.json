@@ -3,6 +3,19 @@
   "title": "RSI-R8 Hardened Strategy B (Cross-Market Waterfall Breaker + -8% Catastrophic Tail Stop + Rolling Causal Q50 + Pooled Multi-Depth GBDT)",
   "worker": "pipeline_worker_r8.py",
   "emitter": "lib/seam_emitter_r8.py",
+  "governance": {
+    "outputs": {
+      "report": "rsi_r8_results.json",
+      "auxiliary": ["model_v2/model_manifest_v2.json"],
+      "models": [{
+        "family": "ML",
+        "modelName": "pooled-gbdt",
+        "modelVersion": "r8.1",
+        "path": "model_v2/strategy_b_gbdt_v2.json",
+        "digestField": "frozen_model_v2_sha256"
+      }]
+    }
+  },
   "dataset": {
     "bucket": "monday-oi-research-2026",
     "object": "rsi-r3-wick-180d/bybit_1m_183d_48sym.npz",

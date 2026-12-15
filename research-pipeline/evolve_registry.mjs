@@ -18,7 +18,7 @@ function check(condition, reason) {
   if (!condition) throw new Error(reason);
 }
 
-async function lookup(client, type, key, id) {
+export async function lookup(client, type, key, id) {
   check(typeof id === 'string' && id.length > 0, 'Missing ' + type + ' identity');
   const { items } = await client.query({ type, where: { [key]: id }, limit: 2 });
   check(items.length === 1 && items[0].properties[key] === id, 'Missing or ambiguous ' + type);
@@ -43,7 +43,7 @@ async function provenance(client, service, args) {
   }
 }
 
-async function verifiedModel(client, artifactId, expectedDigest) {
+export async function verifiedModel(client, artifactId, expectedDigest) {
   const model = await provenance(client, 'get_model_artifact', { artifactId });
   check(model.ontology === 'MondayV2' && model.id === artifactId && isDigest(expectedDigest) &&
     model.artifactDigest === expectedDigest && model.trainingRunId, 'Model artifact mismatch');
@@ -106,26 +106,27 @@ function checkEndpoint(endpoint, policy) {
     !endpointIssue(endpoint) && endpoint.configDigest === policy.endpointConfigDigest, 'Registry endpoint mismatch');
 }
 
-async function approvedLease(client, policy) {
+async function approvedLease(client, policy, currentWorker = true) {
   const [plan, lease, snapshot, worker] = await Promise.all([
     lookup(client, 'ResearchPlanVersion', 'planVersionId', policy.planVersionId),
     lookup(client, 'ComputeLease', 'leaseId', policy.leaseId),
     lookup(client, 'DatasetVersion', 'snapshotId', policy.datasetVersionId),
-    readFile(new URL('./evolve_endpoint.py', import.meta.url)),
+    currentWorker ? readFile(new URL('./evolve_endpoint.py', import.meta.url)) : null,
   ]);
   check(policy.studyId && plan.studyRef === policy.studyId && plan.approvalState === 'approved' &&
-    plan.proposedBy && plan.approvedBy && plan.proposedBy !== plan.approvedBy && plan.codeDigest === sha(worker),
+    plan.proposedBy && plan.approvedBy && plan.proposedBy !== plan.approvedBy && isDigest(plan.codeDigest) &&
+    (!currentWorker || plan.codeDigest === sha(worker)),
   'Independent plan approval or worker identity missing');
   check(Array.isArray(plan.datasetVersionRefs) && plan.datasetVersionRefs.includes(snapshot.snapshotId) &&
     snapshot.hash === policy.snapshotDigest, 'Snapshot outside approved plan');
   check(lease.studyRef === policy.studyId && plan.budgetRef && lease.budgetRef === plan.budgetRef,
     'Lease outside approved study budget');
-  return lease;
+  return { lease, codeDigest: plan.codeDigest };
 }
 
 export async function checkRegistry(client, policy, now = Date.now) {
   validatePolicy(policy);
-  const [study, lease, endpoints] = await Promise.all([
+  const [study, { lease }, endpoints] = await Promise.all([
     lookup(client, 'Study', 'studyId', policy.studyId),
     approvedLease(client, policy),
     client.service('list_compute_endpoints', { name: policy.endpointName }),
@@ -152,8 +153,7 @@ export async function readback(client, directory, artifactId, trainingTarget) {
   check(['studyId', 'planVersionId', 'leaseId', 'attemptId'].every(key => policy[key] && receipt[key] === policy[key]) &&
     receipt.evolveJobId === input.evolveJobId && receipt.trainingRunId === (input.trainingRunId ?? null),
   'Attempt receipt mismatch');
-  const lease = trainingTarget ? await approvedLease(client, policy)
-    : await lookup(client, 'ComputeLease', 'leaseId', policy.leaseId);
+  const { lease, codeDigest } = await approvedLease(client, policy, Boolean(trainingTarget));
   check(lease.studyRef === policy.studyId && lease.requestId === digest(policy) && lease.allocationReceiptRef &&
     ['Allocated', 'Releasing', 'Released', 'Reconciled'].includes(lease.state), 'Unbound attempt receipt');
   const invocation = await inspectInvocation(client, receipt.invocationId);
@@ -181,7 +181,10 @@ export async function readback(client, directory, artifactId, trainingTarget) {
   }
   const bytes = await readFile(join(directory, train ? expected : 'model.json'));
   check(sha(bytes) === expected, 'Model bytes differ from registered digest');
-  return { attemptId: policy.attemptId, invocationId: invocation.id, outputDigest: invocation.outputDigest,
+  return { studyId: policy.studyId, planVersionId: policy.planVersionId, leaseId: policy.leaseId,
+    codeDigest, inputDigest: invocation.inputDigest,
+    modelName: model.modelName, modelVersion: model.modelVersion, datasetSnapshotDigest: policy.snapshotDigest,
+    attemptId: policy.attemptId, invocationId: invocation.id, outputDigest: invocation.outputDigest,
     artifactId, artifactDigest: expected, trainingRunId: training.id, operation: policy.op };
 }
 
