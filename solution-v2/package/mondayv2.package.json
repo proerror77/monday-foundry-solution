@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV2",
-  "version": "2.0.0",
-  "digest": "4ac31aec00ea9c4a4bc1b2b3192d9a5d6ae1712036786daff34b1324be39e0b8",
+  "version": "2.1.0",
+  "digest": "d06aabafbdb58e204b1e9a247567363ae00aee68055bd2ae45045ccfa0a69d48",
   "document": {
     "id": "MondayV2",
-    "version": "2.0.0",
+    "version": "2.1.0",
     "typeGroups": [
       {
         "apiName": "Research",
