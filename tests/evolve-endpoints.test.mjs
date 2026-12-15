@@ -10,7 +10,8 @@ import { digest } from '@mdn-foundry/engine/packages/core/identity.js';
 import { completeComputeInvocationSchema } from '@mdn-foundry/engine/packages/runtime/compute-registry.js';
 import { checkRegistry, readback, serve, inspectInvocation } from '../research-pipeline/evolve_registry.mjs';
 
-import { nativeProof } from '../research-pipeline/research.mjs';
+import { nativeProof, verifyRound } from '../research-pipeline/research.mjs';
+import { executionTools } from '../research-pipeline/agents_reader.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const release = sha('test-release');
@@ -182,6 +183,29 @@ async function registryFor(attempt) {
   return { objects, services, client };
 }
 
+function registration({ policy, input, request }, result, artifactId) {
+  const run = {
+    ontology: 'MondayV2', id: input.trainingRunId, status: 'succeeded', invocationId: request.invocationId,
+    datasetSnapshotDigest: policy.snapshotDigest, modelName: input.modelName, targetVersion: input.targetVersion,
+    computeEndpointName: policy.endpointName, hyperparameters: input.hyperparameters,
+  };
+  const artifact = {
+    ontology: 'MondayV2', id: artifactId, trainingRunId: run.id, artifactDigest: result.artifactDigest,
+    artifactUri: result.artifactUri, modelName: run.modelName, modelVersion: run.targetVersion,
+  };
+  return { run, artifact };
+}
+
+function invocation(attempt, output) {
+  return {
+    ontology: 'MondayV2', id: attempt.request.invocationId,
+    status: 'succeeded', completedAt: new Date().toISOString(), result: output,
+    endpointId: attempt.policy.endpointId, endpointRid: attempt.policy.endpointRid,
+    endpointConfigDigest: attempt.policy.endpointConfigDigest, idempotencyKey: attempt.policy.idempotencyKey,
+    inputDigest: digest(attempt.input), outputDigest: digest(output),
+  };
+}
+
 test('controller checks the exact grant and reads back the same invocation through Registry services', async t => {
   const trainer = await endpoint(t);
   const { client, objects, services } = await registryFor(trainer);
@@ -209,24 +233,7 @@ test('controller checks the exact grant and reads back the same invocation throu
   assert.equal((await checkRegistry(client, policy)).registryMatched, true);
   const result = await (await trainer.post()).json();
   const artifactId = randomUUID();
-  const run = {
-    ontology: 'MondayV2', id: input.trainingRunId, status: 'succeeded', invocationId: request.invocationId,
-    datasetSnapshotDigest: policy.snapshotDigest, modelName: input.modelName, targetVersion: input.targetVersion,
-    computeEndpointName: policy.endpointName, hyperparameters: input.hyperparameters,
-  };
-  const artifact = {
-    ontology: 'MondayV2', id: artifactId, trainingRunId: run.id, artifactDigest: result.artifactDigest,
-    artifactUri: result.artifactUri, modelName: run.modelName, modelVersion: run.targetVersion,
-  };
-  function invocation(attempt, output) {
-    return {
-      ontology: 'MondayV2', id: attempt.request.invocationId,
-      status: 'succeeded', completedAt: new Date().toISOString(), result: output,
-      endpointId: attempt.policy.endpointId, endpointRid: attempt.policy.endpointRid,
-      endpointConfigDigest: attempt.policy.endpointConfigDigest, idempotencyKey: attempt.policy.idempotencyKey,
-      inputDigest: digest(attempt.input), outputDigest: digest(output),
-    };
-  }
+  const { run, artifact } = registration(trainer, result, artifactId);
   services.get_compute_invocation = invocation(trainer, result);
   services.get_training_run = run;
   services.get_model_artifact = artifact;
@@ -515,4 +522,104 @@ test('stop during final queued read blocks a successful native callback', async 
   assert.equal(fixture.callbacks[0].status, 'failed');
   assert.equal(fixture.callbacks[0].result, undefined);
   await access(join(fixture.directory, 'colab', 'session.json'));
+});
+
+test('one native Agents round binds both approved Foundry attempts to the same challenger', async t => {
+  const train = await endpoint(t);
+  const output = await (await train.post()).json();
+  const artifactId = randomUUID();
+  const { run, artifact } = registration(train, output, artifactId);
+  const model = await readFile(join(train.directory, output.artifactDigest));
+  const dev = await endpoint(t, { development: true, model, change: ({ policy, input }) => {
+    policy.leaseId = 'lease-development';
+    input.modelArtifactId = artifactId;
+  } });
+  const score = await (await dev.post()).json();
+  const training = await registryFor(train);
+  const development = await registryFor(dev);
+  training.objects.ResearchPlanVersion.datasetVersionRefs.push(dev.policy.datasetVersionId);
+  development.objects.ResearchPlanVersion = training.objects.ResearchPlanVersion;
+  for (const [registry, attempt, result] of [[training, train, output], [development, dev, score]]) {
+    Object.assign(registry.services, {
+      get_compute_invocation: invocation(attempt, result), get_model_artifact: artifact, get_training_run: run,
+    });
+    registry.objects.ComputeLease.state = 'Released';
+  }
+  const client = {
+    base: 'https://example.invalid',
+    query(q) {
+      return (q.where.leaseId === dev.policy.leaseId || q.where.snapshotId === dev.policy.datasetVersionId ?
+        development : training).client.query(q);
+    },
+    service(name, args) {
+      return (args.invocationId === dev.request.invocationId ? development : training).client.service(name, args);
+    },
+  };
+  const teamId = randomUUID(), serverId = randomUUID(), tenant = randomUUID();
+  const args = { teamId, serverId, jobId: job, roundNumber: 1, trainDir: train.directory, developmentDir: dev.directory };
+  const teamPath = '/api/teams/' + teamId + '/mcp-servers';
+  const server = {
+    id: serverId, team_id: teamId, status: 'active', transport: 'streamable_http', tool_allowlist: [...executionTools],
+    config: { endpoint: client.base + '/mcp', auth_secret_ref: 'vault:exec',
+      pinned_ontology: 'MondayV2', pinned_organization_id: 'monday' },
+  };
+  const round = {
+    id: randomUUID(), job_id: job, tenant_id: tenant, round_number: 1, round_state: 'completed',
+    completed_at: new Date().toISOString(), constraints_passed: false, selected_as_best: false,
+    training_invocation_id: train.request.invocationId, holdout_invocation_id: dev.request.invocationId,
+    training_idempotency_key: train.policy.idempotencyKey, hyperparams_json: train.input.hyperparameters,
+    training_run_id: run.id, model_artifact_id: artifactId, model_artifact_digest: output.artifactDigest,
+    candidate_digest: 'sha256:' + output.artifactDigest,
+  };
+  const config = {
+    training_split_name: 'train', holdout_split_name: 'inner_development', primary_metric: 'meanNetBps', min_samples: 3,
+    training_snapshot_digest: train.policy.snapshotDigest, holdout_snapshot_digest: dev.policy.snapshotDigest,
+  };
+  const detail = {
+    id: job, team_id: teamId, tenant_id: tenant, foundry_mcp_server_id: serverId, target_kind: 'compute_ml',
+    training_compute_endpoint_id: train.policy.endpointId, holdout_eval_compute_endpoint_id: dev.policy.endpointId,
+    inference_compute_endpoint_id: randomUUID(), holdout_dataset_config_json: config, rounds: [round],
+  };
+  const read = path => {
+    if (path === teamPath) return [server];
+    if (path === teamPath + '/' + serverId + '/health') return {
+      healthy: true, server_id: serverId, team_id: teamId, status: 'active',
+      checks: {
+        auth_secret_resolved: true, endpoint_reachable: true, pinned_ontology: 'MondayV2',
+        pinned_organization_id: 'monday', transport: 'streamable_http', tool_allowlist_count: executionTools.length,
+      },
+    };
+    assert.equal(path, '/api/evolve/jobs/' + job);
+    return detail;
+  };
+  const verify = (overrides = {}) => verifyRound(client, { ...args, ...overrides }, read);
+  assert.deepEqual(await verify(), {
+    teamId, serverId, jobId: job, roundNumber: 1, roundId: round.id, studyId: 'study', planVersionId: 'plan',
+    trainingInvocationId: train.request.invocationId, developmentInvocationId: dev.request.invocationId,
+    trainingRunId: run.id, artifactId, artifactDigest: output.artifactDigest,
+  });
+  await assert.rejects(verifyRound(client, { ...args, jobId: '../jobs' }, () => assert.fail()), /Invalid Evolve/);
+  await assert.rejects(verify({ trainDir: dev.directory, developmentDir: train.directory }), /training mismatch/);
+  for (const [target, key, invalid] of [
+    [server.config, 'pinned_ontology', 'other'], [detail, 'team_id', null],
+    [detail, 'foundry_mcp_server_id', randomUUID()], [detail, 'target_kind', 'agent_behavior'],
+    [detail, 'rounds', [round, round]], [detail, 'baseline_model_artifact_id', artifactId],
+    [detail, 'inference_compute_endpoint_id', dev.policy.endpointId],
+    [detail, 'training_compute_endpoint_id', randomUUID()], [detail, 'holdout_eval_compute_endpoint_id', randomUUID()],
+    [round, 'round_state', 'holdout_evaluating'], [round, 'round_number', 2], [round, 'job_id', randomUUID()],
+    [round, 'tenant_id', randomUUID()], [round, 'training_invocation_id', randomUUID()],
+    [round, 'holdout_invocation_id', randomUUID()], [round, 'training_run_id', 'other'],
+    [round, 'hyperparams_json', { alpha: 2 }], [round, 'model_artifact_digest', sha('other')],
+    [config, 'training_snapshot_digest', sha('other')], [config, 'holdout_split_name', 'sealed_holdout'],
+    [config, 'holdout_snapshot_digest', sha('other')], [config, 'min_samples', 1],
+    [training.objects.ResearchPlanVersion, 'approvalState', 'proposed'],
+    [development.objects.ComputeLease, 'requestId', sha('unbound')],
+    [development.services.get_compute_invocation, 'inputDigest', sha('wrong input')],
+    [artifact, 'artifactDigest', sha('wrong artifact')],
+  ]) {
+    const original = target[key];
+    target[key] = invalid;
+    await assert.rejects(verify(), { name: 'Error' }, key);
+    target[key] = original;
+  }
 });

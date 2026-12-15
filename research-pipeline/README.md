@@ -233,12 +233,34 @@ The Ridge worker uses Python math on the selected runtime. A T4 runtime check al
 
 ## Read-only MDN Agents compute inventory
 
-Run `node scripts/check-evolve-compute.mjs TEAM_ID SERVER_ID` from the repository root.
+Run `node research-pipeline/research.mjs inventory TEAM_ID READER_SERVER_ID` from the repository root.
+The standalone `scripts/check-evolve-compute.mjs` command uses the same inventory function.
 The command uses the Agents site reader (`MDN_AGENTS_SITE_READ`) to check team registration, Vault resolution and MCP health.
-The connection must pin organization `monday` and ontology `MondayV2` and allow only the endpoint, training run and model artifact list tools.
+The reader allows only the endpoint, training run and model artifact list tools.
 The direct Foundry research client reads endpoint and lease inventory using `FOUNDRY_RESEARCH_TOKEN_FILE` and `FOUNDRY_URL`.
+
+Optionally set `MONDAY_EVOLVE_SERVER_ID` to check the team's separate execution connection.
+Both connections must pin organization `monday` and ontology `MondayV2` on the same Foundry target.
+The execution connection allows the 11 native `compute_ml` loop tools and optionally `ontology_probe_compute_endpoint`.
+Extra tools, including model binding and release tools, fail the check.
+The report shows `executionConnection` as `verified` after this check or `not_checked` when omitted.
+Inventory never invokes the execution tools.
 
 Set `MONDAY_TRAINING_ENDPOINT_ID`, `MONDAY_DEVELOPMENT_ENDPOINT_ID` and `MONDAY_RESEARCH_INFERENCE_ENDPOINT_ID` to distinct research targets.
 Use `MONDAY_STUDY_ID` and `MONDAY_LEASE_ID` to select the authorized study lease.
 Exit 2 reports missing selections or incompatible resources. Exit 1 indicates a connection or inventory error.
 Exit 0 confirms the inventory checks only. The research controller still requires independent approval and scientific admission before dispatch.
+
+## Verify a completed Evolve round
+
+`readback` checks one attempt. Use `round` to verify the challenger's training and inner development attempts together.
+
+```bash
+node research-pipeline/research.mjs round TEAM_ID SERVER_ID JOB_ID ROUND_NUMBER TRAIN_DIR DEVELOPMENT_DIR
+```
+
+Use the job's execution MCP server ID for `SERVER_ID` and a positive round number.
+Supply the original attempt directories in training and evaluation order.
+The command checks the execution connection and reads the job through `GET /api/evolve/jobs/{id}`.
+It compares the completed round with both receipts, Foundry records and local model bytes.
+Success prints a JSON summary of the verified identities and artifact digest. The command writes no receipts and starts no work.
