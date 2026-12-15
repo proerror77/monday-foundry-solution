@@ -24,7 +24,9 @@ const ARCHITECTURE = {
   Strategy: ['Strategy', 'StrategyProposal', 'StrategyVersion', 'ValidationProtocol', 'StrategyValidation', 'TrialDeployment', 'PerformanceObservation', 'TrialReport', 'PromotionDecision', 'StrategyDeployment'],
   Portfolio: ['Portfolio', 'TradingAccount', 'Position', 'Balance', 'PortfolioSnapshot', 'CapitalAllocation', 'AllocationProposal'],
   Risk: ['RiskPolicy', 'RiskLimit', 'RiskAssessment', 'StressTestReport', 'RiskApproval', 'RiskObservation', 'RiskIncident'],
-  Trading: ['TradingRuntime', 'ExecutionVenue', 'Instrument', 'Order', 'Fill', 'TradingPerformanceSnapshot', 'ExecutionHealthObservation', 'ReconciliationCase', 'OperationalReview'],
+  Trading: ['TradingRuntime', 'ExecutionVenue', 'Instrument', 'Order', 'Fill', 'TradingPerformanceSnapshot', 'ExecutionHealthObservation', 'ReconciliationCase', 'OperationalReview',
+    'PaperSession', 'SearcherStrategy', 'TradingOpportunity', 'TradingRoute', 'OpportunityLeg',
+    'MarketState', 'OrderBookSnapshot', 'ExecutionCostEstimate', 'OpportunitySimulation', 'OpportunityOutcome'],
   Security: ['SecurityPolicy', 'SecurityObservation', 'SecurityIncident'],
   Data: ['DataSource', 'Dataset', 'DatasetVersion', 'DataQualityReport', 'DataUsagePolicy', 'ValidationSplit', 'DataExposureRecord', 'DataPreparationRequest'],
   Infrastructure: ['CloudProvider', 'CloudAccount', 'CloudScope', 'CloudRegion', 'DeploymentEnvironment', 'InfrastructureResource', 'ComputePool', 'ComputeInstance', 'ComputeLease',
@@ -36,7 +38,7 @@ const ARCHITECTURE = {
 };
 
 test('it compiles in the pinned engine as its own release', () => {
-  assert.deepEqual([model.document.id, model.document.version], ['MondayV2', '2.2.0']);
+  assert.deepEqual([model.document.id, model.document.version], ['MondayV2', '2.3.0']);
   assert.notEqual(model.document.id, v1.id, 'V1 stays as it is');
 });
 
