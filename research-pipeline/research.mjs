@@ -14,7 +14,8 @@ import { inventoryMain } from '../scripts/check-evolve-compute.mjs';
 import { readAgents, verifyExecutionServer } from './agents_reader.mjs';
 import { lookup, readback, readbackAttempt, verifiedModel } from './evolve_registry.mjs';
 import { check, colabOutputs, outputPlan, sha } from './research_outputs.mjs';
-import { proposeEvolve, singleFetch } from './research_proposal.mjs';
+import { canonical } from '@mdn-foundry/engine/packages/core/identity.js';
+import { proposeEvolve, singleFetch, zeroFitEvolve } from './research_proposal.mjs';
 
 const schema = 'monday.research.readback.v1';
 const hash = data => sha(JSON.stringify(data));
@@ -227,6 +228,11 @@ export async function inferenceCommand(mode, reader, writer, env = process.env) 
 }
 
 async function main([mode, ...args]) {
+  if (mode === 'evolve' && args[0] === 'zero-fit') {
+    check(args.length === 2, 'Expected evolve zero-fit PLAN.json');
+    process.stdout.write(canonical(await zeroFitEvolve(client(), args[1])));
+    return;
+  }
   if (mode === 'evolve' && args[0] === 'propose') {
     check(args.length === 2, 'Expected evolve propose PLAN.json');
     console.log(JSON.stringify(await proposeEvolve(client(), args[1])));
