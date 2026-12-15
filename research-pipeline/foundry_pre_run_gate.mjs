@@ -10,9 +10,11 @@
 //   node foundry_pre_run_gate.mjs release <lease.json> <session_name> [exit_code]
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { unifiedClient } from '../solution-v2/integrations/foundry-target.mjs';
+
+import { colabOutputs, outputPlan } from './research_outputs.mjs';
 
 const pipelineRoot = fileURLToPath(new URL('.', import.meta.url));
 
@@ -51,6 +53,7 @@ async function ensure(client, type, where, action, input) {
 function loadPlan(configPath) {
   const config = readFileSync(configPath);
   const cfg = JSON.parse(config);
+  outputPlan(cfg);
   const studySlug = cfg.study_id;
   const worker = cfg.worker ?? 'pipeline_worker.py';
   const emitter = cfg.emitter ?? 'lib/seam_emitter.py';
@@ -232,7 +235,7 @@ async function cmdAcquire(configPath, runDir, artifactPath, leaseId, research, i
   for (const [name, bytes] of plan.files) writeFileSync(resolve(inputs, name), bytes);
   writeFileSync(resolve(runDir, 'prereg.txt'), plan.digests.map(([name, sha]) => `${sha}  ${name}\n`).join(''));
 
-  const out = { mode: 'lease-reserved', studyId, planVersionId, codeDigest, leaseId, poolRef, estimatedUnits,
+  const out = { mode: 'lease-reserved', requiresOutputReadback: true, studyId, planVersionId, codeDigest, leaseId, poolRef, estimatedUnits,
     expiresAt: approved.expiresAt, zeroFitEvidenceId: plan.evidenceId, zeroFitArtifactDigest: baseline.digest,
     zeroFitReportId: baseline.reportId, addressedDirectives: plan.addressedDirectiveRefs, budgetId: BUDGET_ID };
   await infrastructure.apply('ReserveComputeBudget', { lease, estimatedAmount: estimatedUnits });
@@ -270,7 +273,7 @@ async function cmdAllocated(leaseJsonPath, sessionName, infrastructure) {
   console.log(JSON.stringify({ status: 'allocated', leaseId: rec.leaseId, receiptId }));
 }
 
-async function cmdRelease(leaseJsonPath, sessionName, exitCode, infrastructure) {
+async function cmdRelease(leaseJsonPath, sessionName, exitCode, infrastructure, outputsDigest) {
   const rec = JSON.parse(readFileSync(leaseJsonPath, 'utf8'));
   if (!rec.leaseId) return;
   const cur = await findOne(infrastructure, 'ComputeLease', { leaseId: rec.leaseId });
@@ -294,6 +297,7 @@ async function cmdRelease(leaseJsonPath, sessionName, exitCode, infrastructure) 
   if (!['Allocated', 'Releasing'].includes(st)) throw new Error('This attempt does not own the compute lease');
   const receiptId = `rcpt:rel:${rec.leaseId}`;
   const payload = { leaseId: rec.leaseId, sessionName, exitCode: Number(exitCode), observedAt: nowIso() };
+  if (outputsDigest) payload.outputsDigest = outputsDigest;
   await infrastructure.apply('RecordExecutionReceipt', {
     receiptId,
     title: `Colab ReleaseCompute Receipt (${sessionName})`,
@@ -326,6 +330,9 @@ if (cmd === 'propose' && args.length === 1) {
   await cmdAcquire(...args, research(), infrastructure());
 } else if (cmd === 'allocated' && args.length === 2) {
   await cmdAllocated(...args, infrastructure());
+} else if (cmd === 'release-outputs' && args.length === 2) {
+  const outputs = await colabOutputs(dirname(args[0]));
+  await cmdRelease(args[0], args[1], '0', infrastructure(), sha256Hex(JSON.stringify(outputs)));
 } else if (cmd === 'release' && (args.length === 2 || args.length === 3)) {
   await cmdRelease(args[0], args[1], args[2] || '0', infrastructure());
 } else {

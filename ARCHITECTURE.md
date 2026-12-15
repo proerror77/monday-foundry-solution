@@ -9,13 +9,39 @@ Monday separates **latency-insensitive research & governance** from **latency-se
 
 ---
 
-## Proposed research integration
+## One research lifecycle
 
-[MondayV2 and MDN Agents AIP Evolve](docs/v2/aip-evolve-research.md) defines the target architecture for bounded ML research.
-MDN Agents coordinates development rounds. Foundry tracks compute invocations, training runs and model artifacts.
-Monday owns independent scientific evaluation and final holdout access. The existing RSI runner remains a separate diagnostic path.
-The sections below describe the current repository boundaries. The governance sequence in §4 describes the intended approval order.
-The linked design lists the checks still needed to enforce it.
+Use [the research entry point](research-pipeline/README.md#workflow) for direct Colab and managed Evolve attempts.
+Keep one approved plan, one controller per attempt and one registry for model versions.
+Each provider supplies its own evidence. A failed invocation never selects another provider.
+
+| Change | Owner | Reuse |
+| --- | --- | --- |
+| Read facts | MondayV2 | Query the existing object or follow a link. |
+| Derive a business decision | MondayV2 Function | Share the rule across readers. Actions recheck their guards under the write lock. |
+| Change business state | MondayV2 Action | Preserve actor, authority, markings and transition history. |
+| Add a trainer | Research worker | Pin its code, dataset and output contract in the reviewed plan. |
+| Add a provider | Compute adapter | Return actual receipts and independently verifiable artifact bytes. |
+| Add a model version | Foundry Registry | Register TrainingRun and ModelArtifact. Keep model selection separate from Function definitions. |
+| Compose a strategy | StrategyVersion | Pin code, parameters and model digest. Bind an ensemble through one immutable bundle. |
+| Observe execution | Runtime and source adapter | Publish timestamped observations. Keep registration separate from approval. |
+
+An experiment can produce zero or many model versions. A scoring attempt consumes an existing version.
+Keep diagnostics and infrastructure probes out of candidate selection.
+Direct Colab uses allocation and release receipts. Managed Evolve uses the native invocation.
+Both paths verify the stored evidence again before projection. Never synthesize an invocation for an external job.
+
+### Learning across runs
+
+1. Record independent evaluation and the research decision, including negative outcomes.
+2. Extract reusable constraints into reviewed LearningDirectives. Preserve restricted markings.
+3. Link the next plan to the applicable directives. Explain the change and recheck at launch.
+4. Compare a frozen baseline and challenger under the same budget and costs.
+5. Require independent improvement before adoption. Keep promotion, risk review and host activation separate.
+
+Only training and inner-development feedback may guide search. Keep independent and sealed results out of optimization.
+[The Evolve pilot](docs/v2/aip-evolve-research.md) specifies the remaining end-to-end acceptance checks.
+Provider availability and successful registration alone do not establish a completed pilot.
 
 ## 1. System Topology & Airgap Diagram
 

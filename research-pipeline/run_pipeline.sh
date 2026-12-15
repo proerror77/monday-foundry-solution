@@ -23,7 +23,7 @@ cfg_colab="$ATTEMPT_DIR/colab.json"
 cli=(colab --auth=adc --config "$cfg_colab")
 started=0
 released=0
-output_dir="$RUN_DIR"
+output_dir="$ATTEMPT_DIR"
 tok=""
 bundle=""
 
@@ -89,14 +89,12 @@ trap 'exit 143' TERM INT HUP
 echo "=== [0/5] Check independent MondayV2 approval and authorize compute ==="
 cp "$1" "$ATTEMPT_DIR/request.json"
 [[ "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["study_id"])' "$ATTEMPT_DIR/request.json")" == "$STUDY_ID" ]]
+MODEL_COUNT="$(node "$PIPE_ROOT/research.mjs" validate "$ATTEMPT_DIR/request.json")"
 node "$GATE" acquire "$ATTEMPT_DIR/request.json" "$ATTEMPT_DIR" "$2" "$3"
 INPUT_DIR="$ATTEMPT_DIR/inputs"
 CFG_PATH="$INPUT_DIR/config.json"
 WORKER_SCRIPT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("worker","pipeline_worker.py"))' "$CFG_PATH")"
 EMITTER_SCRIPT="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("emitter","lib/seam_emitter.py"))' "$CFG_PATH")"
-if [[ "$EMITTER_SCRIPT" == "lib/seam_emitter_r10.py" ]]; then
-  output_dir="$ATTEMPT_DIR"
-fi
 GPU_TYPE="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("colab",{}).get("gpu","T4"))' "$CFG_PATH")"
 TIMEOUT_MIN="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("colab",{}).get("timeout_minutes",35))' "$CFG_PATH")"
 SESSION_PREFIX="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("colab",{}).get("session_prefix","rsi-pipe"))' "$CFG_PATH")"
@@ -210,14 +208,29 @@ gtimeout 300s "${cli[@]}" download -s "$session" /content/rsi_results.tar.gz "$o
 gtimeout 60s "${cli[@]}" stop -s "$session"
 gtimeout 45s "${cli[@]}" sessions || true
 started=0
-node "$GATE" release "$RECEIPT" "$session" 0
-released=1
-
-mkdir -p "$output_dir/extracted"
-tar -xzf "$output_dir/rsi_results.tar.gz" -C "$output_dir/extracted"
+mkdir "$output_dir/extracted"
+python3 - "$output_dir" <<'PYTHON'
+import pathlib, sys, tarfile
+root = pathlib.Path(sys.argv[1])
+with tarfile.open(root / "rsi_results.tar.gz") as archive:
+    for member in archive:
+        if not (member.isfile() or member.isdir()):
+            raise ValueError("Expected only regular files and directories")
+        archive.extract(member, root / "extracted", filter="data")
+PYTHON
 if [[ "$EMITTER_SCRIPT" == "lib/seam_emitter_r10.py" ]]; then
   python3 "$INPUT_DIR/$EMITTER_SCRIPT" "$output_dir"
 else
   python3 "$INPUT_DIR/$EMITTER_SCRIPT" "$output_dir" "$CFG_PATH"
 fi
-echo "=== UNIFIED PIPELINE COMPLETE: $output_dir ==="
+node "$GATE" release-outputs "$RECEIPT" "$session"
+released=1
+if [[ "$MODEL_COUNT" == 0 ]]; then
+  node "$PIPE_ROOT/research.mjs" readback "$ATTEMPT_DIR"
+elif [[ -n "${FOUNDRY_REGISTRY_WRITER_TOKEN_FILE:-}" ]]; then
+  node "$PIPE_ROOT/research.mjs" publish "$ATTEMPT_DIR"
+else
+  echo "Registry publication pending. Run node $PIPE_ROOT/research.mjs publish $ATTEMPT_DIR with the registry writer." >&2
+  exit 3
+fi
+echo "=== RESEARCH OUTPUTS VERIFIED: $output_dir ==="
