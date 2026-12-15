@@ -37,7 +37,7 @@ function trade(venue, id, time, price, size, takerSide) {
   const symbol = ['hyperliquid', 'lighter'].includes(venue) ? 'ETH' : venue === 'okx' ? 'ETH-USDT-SWAP' : 'ETHUSDT';
   const instrumentId = venue === 'coinbase' ? 'src:market:coinbase-exchange:ETH-USD' : 'src:market:' + venue + ':perpetual:' + symbol;
   return {
-    kind: ['binance', 'aster'].includes(venue) ? 'aggregateTrade' : 'trade', instrumentId, tradeId: String(id),
+    kind: ['binance', 'aster', 'okx'].includes(venue) ? 'aggregateTrade' : 'trade', instrumentId, tradeId: String(id),
     eventTime: new Date(Number(time)).toISOString(), price, size, sizeUnit: venue === 'okx' ? 'contracts' : 'ETH', takerSide,
   };
 }
@@ -87,7 +87,13 @@ export function decodeSocket(name, m, session = {}, send = () => {}) {
     check(m.arg?.channel === 'trades' && m.arg.instId === 'ETH-USDT-SWAP');
     return m.data.map(t => {
       check(t.instId === m.arg.instId);
-      return print(t.tradeId, t.ts, t.px, t.sz, t.side);
+      // OKX identifies the aggregate by its last matched trade ID.
+      const result = print(t.tradeId, t.ts, t.px, t.sz, t.side);
+      if (t.count !== undefined) {
+        check(['string', 'number'].includes(typeof t.count) && /^[1-9]\d*$/.test(t.count) && Number.isSafeInteger(Number(t.count)));
+        result.matchCount = Number(t.count);
+      }
+      return { ...result, lastTradeId: result.tradeId };
     });
   }
   if (name === 'bitget' && m.data) {
@@ -161,14 +167,42 @@ export function socketJournal(out, segmentBytes = 16 * 1024 * 1024) {
   } catch (error) { db.close(); throw error; }
 }
 
+// Retain delayed observations separately. Reconnect snapshots can repeat earlier trades.
+export function recordSocketEvent(name, row, journal, seen, item, received, opened) {
+  if (item.tradeId) {
+    if (seen.has(item.tradeId)) {
+      row.replays++;
+      return false;
+    }
+    seen.add(item.tradeId);
+    if (seen.size > 8192) seen.delete(seen.values().next().value);
+  }
+  const receivedAt = new Date(received).toISOString();
+  const time = Date.parse(item.eventTime);
+  const ageMs = received - time;
+  const fresh = ageMs >= -1000 && ageMs <= (item.kind === 'head' ? 30000 : 5000)
+    && (name !== 'hyperliquid' || time >= opened);
+  journal.append({ source: name, receivedAt, ...item, ageMs, fresh });
+  row.events++;
+  row.lastEventAt = receivedAt;
+  row.eventTime = item.eventTime;
+  if (fresh) {
+    row.freshEvents++;
+    row.lastFreshAt = receivedAt;
+    row.state = 'receiving';
+  } else row.delayedEvents++;
+  return fresh;
+}
+
 function connect(name, row, journal, fail) {
+  const seen = new Set();
   const [host, subscription, ping] = feeds[name];
   let current, retry, failures = 0;
   function open() {
     const session = {};
     const ws = current = new WebSocket('wss://' + host);
     row.state = 'connecting';
-    let received = Date.now();
+    let received = Date.now(), opened;
     const send = m => ws.send(typeof m === 'string' ? m : JSON.stringify(m));
     const drop = reason => {
       if (current !== ws) return;
@@ -187,6 +221,7 @@ function connect(name, row, journal, fail) {
     }, 15000);
     ws.onopen = () => {
       if (current !== ws) return;
+      opened = Date.now();
       row.state = 'waiting';
       if (subscription) send(subscription);
     };
@@ -195,19 +230,14 @@ function connect(name, row, journal, fail) {
     ws.onmessage = ({ data }) => {
       if (current !== ws) return;
       received = Date.now();
-      const receivedAt = row.lastMessageAt = new Date(received).toISOString();
+      row.lastMessageAt = new Date(received).toISOString();
       if (data === 'pong') return;
       let batch;
       try { batch = decodeSocket(name, JSON.parse(data), session, send); }
       catch { return drop('invalid-message'); }
       try {
         for (const item of batch) {
-          journal.append({ source: name, receivedAt, ...item });
-          row.events++;
-          row.state = 'receiving';
-          row.lastEventAt = receivedAt;
-          row.eventTime = item.eventTime;
-          failures = 0;
+          if (recordSocketEvent(name, row, journal, seen, item, received, opened)) failures = 0;
         }
       } catch (error) { fail(error); }
     };
@@ -230,11 +260,14 @@ export async function streamSockets({ out, signal }) {
       if (signal.aborted) return resolve();
       signal.addEventListener('abort', () => resolve(), { once: true });
       for (const name of Object.keys(feeds)) {
-        const row = status.feeds[name] = { events: 0, gaps: 0 };
+        const row = status.feeds[name] = { events: 0, gaps: 0, freshEvents: 0, delayedEvents: 0, replays: 0 };
         connect(name, row, journal, reject);
       }
       journal.persist(status);
       heartbeat = setInterval(() => {
+        for (const row of Object.values(status.feeds)) {
+          if (row.state === 'receiving' && Date.now() - Date.parse(row.lastFreshAt) > 45000) row.state = 'quiet';
+        }
         try { journal.persist(status); } catch (error) { reject(error); }
       }, 2000);
     });

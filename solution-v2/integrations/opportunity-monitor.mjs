@@ -70,7 +70,16 @@ export async function monitorOpportunities({
     rmSync(join(out, '.status.tmp'), { force: true });
     publish(out, status);
     while (!signal.aborted) {
-      aggregate(status, await observe());
+      try {
+        const scan = await observe();
+        const next = { ...status, chains: structuredClone(status.chains), totals: { ...status.totals } };
+        aggregate(next, scan);
+        Object.assign(status, next);
+      } catch (error) {
+        status.state = 'failed';
+        publish(out, status);
+        throw error;
+      }
       save.run((status.scans - 1) % retention, status.scans, JSON.stringify(status));
       publish(out, status);
       try { await sleep(intervalMs, undefined, { signal }); } catch (e) {

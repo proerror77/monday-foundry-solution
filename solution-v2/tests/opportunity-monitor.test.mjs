@@ -56,7 +56,13 @@ test('prevents overlapping writers and releases the lock after an observer error
     await assert.rejects(one(out, 'x'), /already running/);
     throw new Error('scan failed');
   } }), /scan failed/);
+  assert.equal(read(out).state, 'failed');
+  assert.equal(read(out).scans, 0);
   assert.equal((await one(out, 'x')).scans, 1);
+  await assert.rejects(monitorOpportunities({ out, observe: async () => ({ networks: null }) }));
+  assert.equal(read(out).state, 'failed');
+  assert.equal(read(out).scans, 1);
+  assert.equal(read(out).latest.observedAt, 'x');
 });
 
 test('rejects unrelated directories, missing journals and invalid intervals', async t => {

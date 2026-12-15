@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { decodeSocket, socketJournal } from '../integrations/market-sockets.mjs';
+import { decodeSocket, recordSocketEvent, socketJournal } from '../integrations/market-sockets.mjs';
 
 const time = 1797337109000;
 const price = '1401.13';
@@ -42,7 +42,14 @@ test('check order book market, quantity units and every item in a batch', () => 
   assert.throws(() => decodeSocket('bitget', { ...bitget, arg: { ...bitget.arg, instType: 'SPOT' } }));
   const okx = { arg: { channel: 'trades', instId: 'ETH-USDT-SWAP' },
     data: [{ instId: 'ETH-USDT-SWAP', tradeId: '456', ts: String(time), px: price, sz: size, side: 'sell' }] };
-  assert.equal(decodeSocket('okx', okx)[0].sizeUnit, 'contracts');
+  const [unknown] = decodeSocket('okx', okx);
+  assert.equal(unknown.sizeUnit, 'contracts');
+  assert.equal(unknown.kind, 'aggregateTrade');
+  assert.equal(unknown.matchCount, undefined);
+  const withCount = count => decodeSocket('okx', { ...okx, data: [{ ...okx.data[0], count }] })[0];
+  assert.equal(withCount('3').matchCount, 3);
+  assert.equal(withCount('3').lastTradeId, '456');
+  for (const invalid of [null, '0', '-1', '1.5', '9007199254740993']) assert.throws(() => withCount(invalid));
   assert.throws(() => decodeSocket('okx', { ...okx, arg: { ...okx.arg, instId: 'ETH-USDT' } }));
 });
 
@@ -79,4 +86,24 @@ test('cache bounds, restart and exclusive writer preserve distinct segments', t 
   assert.equal(JSON.parse(readFileSync(join(out, status.segment), 'utf8')).index, 21);
   writeFileSync(join(out, 'unrelated'), '');
   assert.throws(() => socketJournal(out));
+});
+
+test('exclude startup history, reconnect duplicates and clock anomalies from live freshness', () => {
+  const row = { state: 'waiting', events: 0, freshEvents: 0, delayedEvents: 0, replays: 0 };
+  const records = [];
+  const seen = new Set();
+  const record = (tradeId, age, opened = time - 1000) => recordSocketEvent('hyperliquid', row,
+    { append: item => records.push(item) }, seen, { kind: 'trade', tradeId, eventTime: new Date(time - age).toISOString() }, time, opened);
+  assert.equal(record('1', 52435), false);
+  assert.equal(record('2', 1200), false);
+  assert.equal(record('3', -2000), false);
+  assert.equal(row.lastFreshAt, undefined);
+  assert.equal(row.state, 'waiting');
+  assert.equal(record('4', -133), true);
+  assert.equal(row.state, 'receiving');
+  row.state = 'waiting';
+  assert.equal(record('4', -133, time), false);
+  assert.equal(row.state, 'waiting');
+  assert.deepEqual(records.map(r => r.fresh), [false, false, false, true]);
+  assert.deepEqual([row.events, row.freshEvents, row.delayedEvents, row.replays], [4, 1, 3, 1]);
 });
