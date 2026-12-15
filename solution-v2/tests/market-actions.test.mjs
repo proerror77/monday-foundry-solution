@@ -123,6 +123,28 @@ test('offline planning, chain registration and negative coverage reports are rep
   assert.equal(opts.calls.filter(a => a.startsWith('Register')).length, 2);
 });
 
+test('the split profile pins both Trading readers and keeps all three Data readers unchanged', async t => {
+  const opts = await setup(t);
+  const { items } = await opts.client.service('list_data_connections');
+  for (const connection of items) {
+    if (['domain.ExecutionVenue', 'domain.Instrument'].includes(connection.name)) {
+      connection.secretRef = 'monday-inventory-reader';
+    }
+  }
+  await assert.rejects(syncMarket(opts), /Unexpected market pipeline/);
+  await assert.rejects(syncMarket({ ...opts, readerProfile: 'unknown' }), /MONDAY_READER_PROFILE/);
+  opts.readerProfile = 'monday-split';
+  for (const connection of items) {
+    const saved = connection.secretRef;
+    connection.secretRef = saved === 'inventory-reader' ? 'monday-inventory-reader' : 'inventory-reader';
+    await assert.rejects(syncMarket(opts), /Unexpected market pipeline/);
+    connection.secretRef = saved;
+  }
+  assert.equal(opts.inventory.length, 0);
+  assert.equal(opts.calls.length, 0);
+  assert.equal((await syncMarket(opts)).pipelines.length, 5);
+});
+
 test('refuses stale writes or collisions before changing stored facts', async t => {
   const opts = await setup(t);
   const first = await syncMarket(opts);

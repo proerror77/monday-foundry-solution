@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual as equal } from 'node:util';
 import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
 import { document } from '../ontology/index.mjs';
+import { DOMAIN_SOURCES } from '../resources/domains.mjs';
+import { readerRefs } from './reader-profile.mjs';
 import { collectDomain, sha256Text } from './domain-collectors.mjs';
 import { validateDomainRows, writeDomainSyncRun } from './domain-store.mjs';
 import { domainQueryFor, verifyNoGovernanceOverwrite } from './domain-sync.mjs';
@@ -62,7 +64,7 @@ async function validate(client, action, input) {
   check(result.valid === true, 'Validation refused ' + action);
 }
 
-async function preflight(client, runs, inventoryTarget) {
+async function preflight(client, runs, inventoryTarget, readers) {
   check(client.organization === 'monday' && client.ontology === 'MondayV2', 'Unexpected market target');
   const live = new Ontology(await client.service('raw_definition'));
   // Only known installations can project a subset of the local metadata.
@@ -84,7 +86,7 @@ async function preflight(client, runs, inventoryTarget) {
     check(connection?.kind === 'postgres_readonly' && connection.syncMode === 'snapshot' && connection.datasource === type + 'Source'
       && inventoryTarget && connection.config.host === inventoryTarget.host
       && connection.config.port === inventoryTarget.port && connection.config.database === inventoryTarget.database
-      && connection.secretRef === 'inventory-reader' && connection.config.query === domainQueryFor(type)
+      && connection.secretRef === readers[DOMAIN_SOURCES[type].domain] && connection.config.query === domainQueryFor(type)
       && pipe?.targetDatasource === connection.datasource && pipe.definition.fullSyncBehavior === 'upsert'
       && equal(pipe.definition.inputs, [{ alias: 'rows', connectionName: name }]) && pipe.definition.steps.length === 0,
     'Unexpected market pipeline ' + name);
@@ -156,12 +158,13 @@ function decisions(chainIds, versions) {
   return actions;
 }
 
-export async function syncMarket({ dir, apply = false, client, execSql, inventoryTarget }) {
+export async function syncMarket({ dir, apply = false, client, execSql, inventoryTarget, readerProfile }) {
+  const readers = readerRefs(readerProfile);
   const { runs, rows, versions, chainIds, observed } = readMarket(dir);
   const decisionsToCheck = decisions(chainIds, versions);
   const summary = { records: rows.length, chainIds, snapshots: versions.map(v => v.snapshotId) };
   if (!apply) return { mode: 'dry-run', ...summary };
-  const { live, selected } = await preflight(client, runs, inventoryTarget);
+  const { live, selected } = await preflight(client, runs, inventoryTarget, readers);
   const previous = await inventoryRows(execSql, rows);
   const changed = rows.filter(row => {
     const prior = previous.find(x => x.kind === row.kind && x.key === row.key);
