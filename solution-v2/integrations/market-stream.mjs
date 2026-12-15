@@ -99,6 +99,36 @@ function initialize(out, markets, intervalMs, maxBytes) {
   };
 }
 
+class StalledPoll extends Error {}
+
+// A transport can ignore abort even while reading the response body. Allow normal
+// cancellation to settle, then stop the writer before it can stack another request.
+async function receiveBounded(name, signal, fetchImpl) {
+  let timer, cancel;
+  const stalled = new Promise((_, reject) => {
+    cancel = () => {
+      timer = setTimeout(() => reject(new StalledPoll('Market poll ignored cancellation')), 500);
+    };
+    signal.addEventListener('abort', cancel, { once: true });
+  });
+  try {
+    signal.throwIfAborted();
+    const request = receiveMarket({
+      markets: [name],
+      fetchImpl: (url, opts) => {
+        signal.throwIfAborted();
+        return fetchImpl(url, { ...opts, signal: AbortSignal.any([opts.signal, signal]) });
+      },
+    });
+    const result = await Promise.race([request, stalled]);
+    signal.throwIfAborted();
+    return result;
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    clearTimeout(timer);
+  }
+}
+
 async function poll(name, row, options) {
   const { out, signal, once, intervalMs, status, fetchImpl } = options;
   do {
@@ -107,20 +137,18 @@ async function poll(name, row, options) {
     let capture;
     const deadline = AbortSignal.timeout(45000);
     try {
-      capture = await receiveMarket({
-        markets: [name],
-        fetchImpl: (url, opts) => fetchImpl(url, { ...opts, signal: AbortSignal.any([opts.signal, deadline, signal]) }),
-      });
+      capture = await receiveBounded(name, AbortSignal.any([deadline, signal]), fetchImpl);
     } catch (error) {
-      if (signal.aborted) return;
+      if (signal.aborted && !(error instanceof StalledPoll)) return;
       row.state = 'error';
       row.failures++;
       if (row.consecutiveFailures === 0) row.gaps++;
       row.consecutiveFailures++;
       row.lastFailureAt = now();
       // Only record bounded classifications. Source or transport messages can contain private details.
-      row.lastFailure = deadline.aborted || error.name === 'TimeoutError' ? 'timeout'
+      row.lastFailure = deadline.aborted || error instanceof StalledPoll || error.name === 'TimeoutError' ? 'timeout'
         : /^Market source HTTP \d{3}/.exec(error.message)?.[0] ?? 'source-or-validation';
+      if (error instanceof StalledPoll) throw error;
     }
     if (signal.aborted) return;
     if (capture) {
@@ -179,7 +207,8 @@ export async function streamMarket({
     await Promise.all(tasks);
     status.state = stop.signal.aborted ? 'blocked' : 'stopped';
     if (stop.signal.aborted) {
-      status.reason = stop.signal.reason.message === 'Market storage limit reached' ? 'storage-limit' : 'persistence';
+      status.reason = stop.signal.reason instanceof StalledPoll ? 'stalled-poll'
+        : stop.signal.reason.message === 'Market storage limit reached' ? 'storage-limit' : 'persistence';
     }
     for (const row of Object.values(status.markets)) row.nextAt = null;
     persist(out, status);
