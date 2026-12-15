@@ -115,8 +115,32 @@ refused(d,p)
 assert calls == ['upload','exec','download']
 d,p = attempt('development',model)
 evaluation,no_model = invoke(d,p)
-assert no_model is None and evaluation['metrics']['meanNetBps'] == 6 and evaluation['sampleCount']==3
+assert no_model is None and evaluation['sampleCount']==3
+assert evaluation['metrics'] == dict(meanNetBps=6,executedCount=2,safetyScore=1)
 assert calls == ['upload','exec','download'] * 2
+`);
+});
+
+test('development readback rejects malformed safety metrics even with a matching transfer digest', () => {
+  scenario(`
+d,p = attempt('development',b'model')
+def verify(metrics):
+    result = dict(modelArtifactDigest=p['modelDigest'],holdoutSnapshotDigest=p['snapshotDigest'],
+                  evalCostUsd=0,sampleCount=3,metrics=metrics)
+    raw = json.dumps(dict(inputDigest='input',model=None,result=result)).encode()
+    return transport['verify'](raw,b'MONDAY_RESULT_'+sha(raw).encode(),'input',p,3)
+valid = dict(meanNetBps=-2,executedCount=2,safetyScore=0.5)
+assert verify(valid)[0]['metrics'] == valid
+assert verify(dict(meanNetBps=0,executedCount=0,safetyScore=0))[0]['metrics']['executedCount'] == 0
+for invalid in [dict(meanNetBps=1), dict(valid,executedCount=-1), dict(valid,executedCount=4),
+                dict(valid,executedCount=True), dict(valid,safetyScore=True), dict(valid,safetyScore=0.25),
+                dict(valid,safetyScore=-1),dict(valid,safetyScore=2),dict(valid,safetyScore=float('nan')),
+                dict(meanNetBps=0,executedCount=0,safetyScore=1),dict(meanNetBps=1,executedCount=0,safetyScore=0)]:
+    try:
+        verify(invalid)
+    except ValueError:
+        continue
+    raise AssertionError('expected rejection')
 `);
 });
 

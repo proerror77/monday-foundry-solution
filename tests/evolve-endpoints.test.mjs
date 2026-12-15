@@ -109,12 +109,31 @@ test('Foundry sync train and independent development scoring use the same verifi
     const response = await scorer.post();
     assert.equal(response.status, 200);
     const score = await response.json();
-    assert.equal(score.metrics.meanNetBps, 6);
+    assert.deepEqual(score.metrics, { meanNetBps: 6, executedCount: 2, safetyScore: 1 });
     assert.equal(score.sampleCount, 3);
     assert.equal(score.modelArtifactDigest, result.artifactDigest);
     assert.equal(score.holdoutSnapshotDigest, scorer.input.holdoutSnapshotDigest);
     assert.equal((await scorer.post({ input: { ...scorer.input, holdoutSplitName: 'sealed_holdout' } })).status, 400);
   }
+});
+
+test('safetyScore counts break-even executions but excludes abstentions and threshold ties', async t => {
+  const training = await endpoint(t);
+  const { artifactDigest } = await (await training.post()).json();
+  const model = await readFile(join(training.directory, artifactDigest));
+  const mixed = await endpoint(t, { development: true, model, change: ({ view }) => {
+    // A short breaks even after costs, the middle row abstains and the long loses six bps.
+    view.rows[0].forwardBps = -3;
+    view.rows[1].forwardBps = 200;
+    view.rows[2].forwardBps = -3;
+  } });
+  assert.deepEqual((await (await mixed.post()).json()).metrics,
+    { meanNetBps: -2, executedCount: 2, safetyScore: 0.5 });
+  const tied = await endpoint(t, { development: true, model, change: ({ policy }) => {
+    policy.roundTripBps = 8;
+  } });
+  assert.deepEqual((await (await tied.post()).json()).metrics,
+    { meanNetBps: 0, executedCount: 0, safetyScore: 0 });
 });
 
 test('rejects requests outside the controller envelope before claiming work', async t => {

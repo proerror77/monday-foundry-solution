@@ -101,7 +101,17 @@ def verify(raw, stdout, expected, policy, samples):
         return result, model
     check(output["model"] is None and result["modelArtifactDigest"] == policy["modelDigest"])
     check(result["holdoutSnapshotDigest"] == policy["snapshotDigest"] and result["evalCostUsd"] == policy["costUsd"])
-    check(result["sampleCount"] == samples and math.isfinite(result["metrics"]["meanNetBps"]))
+    check(type(result["sampleCount"]) is int and result["sampleCount"] == samples)
+    metrics = result["metrics"]
+    check(isinstance(metrics, dict) and set(metrics) == {"meanNetBps", "executedCount", "safetyScore"})
+    mean, executed, safety = metrics["meanNetBps"], metrics["executedCount"], metrics["safetyScore"]
+    check(type(mean) in (int, float) and math.isfinite(mean))
+    check(type(executed) is int and 0 <= executed <= samples)
+    check(type(safety) in (int, float) and 0 <= safety <= 1)
+    if executed:
+        check(round(safety * executed) / executed == safety)
+    else:
+        check(safety == 0 and mean == 0)
     return result, None
 
 
