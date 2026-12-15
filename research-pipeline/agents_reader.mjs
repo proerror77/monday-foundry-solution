@@ -39,8 +39,11 @@ function verifyServer(reader, teamId, serverId, foundryBase, tools, role, option
     throw new Error('Expected a dedicated MondayV2 ' + role + ' connection with the exact tool set');
   }
   const health = reader(teamPath + '/' + encodeURIComponent(serverId) + '/health');
-  if (health?.healthy !== true || health.checks?.auth_secret_resolved !== true ||
-      health.checks.endpoint_reachable !== true || health.checks.pinned_ontology !== 'MondayV2') {
+  const checks = health?.checks;
+  if (health?.healthy !== true || health.server_id !== server.id || health.team_id !== server.team_id ||
+      health.status !== server.status || checks?.auth_secret_resolved !== true || checks.endpoint_reachable !== true ||
+      checks.pinned_ontology !== config.pinned_ontology || checks.pinned_organization_id !== config.pinned_organization_id ||
+      checks.transport !== server.transport || checks.tool_allowlist_count !== allowed.length) {
     throw new Error('Agents could not verify the pinned Foundry connection');
   }
 }

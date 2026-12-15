@@ -583,7 +583,11 @@ test('one native Agents round binds both approved Foundry attempts to the same c
   const read = path => {
     if (path === teamPath) return [server];
     if (path === teamPath + '/' + serverId + '/health') return {
-      healthy: true, checks: { auth_secret_resolved: true, endpoint_reachable: true, pinned_ontology: 'MondayV2' },
+      healthy: true, server_id: serverId, team_id: teamId, status: 'active',
+      checks: {
+        auth_secret_resolved: true, endpoint_reachable: true, pinned_ontology: 'MondayV2',
+        pinned_organization_id: 'monday', transport: 'streamable_http', tool_allowlist_count: executionTools.length,
+      },
     };
     assert.equal(path, '/api/evolve/jobs/' + job);
     return detail;

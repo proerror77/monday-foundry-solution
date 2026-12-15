@@ -8,6 +8,17 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { inspectCompute } from '../scripts/check-evolve-compute.mjs';
 
+function healthFor(server) {
+  return {
+    healthy: true, server_id: server.id, team_id: server.team_id, status: server.status,
+    checks: {
+      auth_secret_resolved: true, endpoint_reachable: true, transport: server.transport,
+      pinned_ontology: server.config.pinned_ontology, pinned_organization_id: server.config.pinned_organization_id,
+      tool_allowlist_count: server.tool_allowlist.length,
+    },
+  };
+}
+
 function inventory() {
   const config = {
     pinned_ontology: 'MondayV2', pinned_organization_id: 'monday',
@@ -17,7 +28,7 @@ function inventory() {
     id: 'reader', team_id: 'research', status: 'active', transport: 'streamable_http', config,
     tool_allowlist: ['ontology_list_training_runs', 'ontology_list_compute_endpoints', 'ontology_list_model_artifacts'],
   };
-  const checks = { auth_secret_resolved: true, endpoint_reachable: true, pinned_ontology: 'MondayV2' };
+  const health = healthFor(server);
   const lease = { leaseId: 'lease', studyRef: 'study', state: 'Authorized', expiresAt: '2027-01-01T00:00:00Z' };
   const endpoints = ['train', 'eval', 'infer'].map(id => ({
     id, name: id, rid: 'rid.' + id, ontology: 'MondayV2', executionMode: 'sync', configDigest: 'a'.repeat(64),
@@ -30,7 +41,7 @@ function inventory() {
     readAgents(path) {
       if (path === '/api/teams/research/mcp-servers') return [server];
       assert.equal(path, '/api/teams/research/mcp-servers/reader/health');
-      return { healthy: true, checks };
+      return health;
     },
     foundry: {
       base: 'https://example.invalid',
@@ -45,7 +56,7 @@ function inventory() {
       },
     },
   };
-  return { input, config, checks, server, lease, endpoints };
+  return { input, config, health, server, lease, endpoints };
 }
 
 test('inspects paginated leases and returns only public endpoint identity fields', async () => {
@@ -62,7 +73,7 @@ test('rejects an unrelated namespace, an expanded tool set or unresolved Vault a
   for (const change of [
     h => { h.config.pinned_ontology = 'AnotherOntology'; },
     h => { h.server.tool_allowlist.push('ontology_invoke_compute_endpoint'); },
-    h => { h.checks.auth_secret_resolved = false; },
+    h => { h.health.checks.auth_secret_resolved = false; },
   ]) {
     const h = inventory();
     change(h);
@@ -71,7 +82,7 @@ test('rejects an unrelated namespace, an expanded tool set or unresolved Vault a
 });
 
 function withExecution() {
-  const { input, server, checks } = inventory();
+  const { input, server } = inventory();
   const execution = {
     ...server, id: 'execution', config: { ...server.config, auth_secret_ref: 'vault:execution' },
     tool_allowlist: [
@@ -82,7 +93,7 @@ function withExecution() {
     ],
   };
   const servers = [server, execution];
-  const health = { healthy: true, checks: { ...checks } };
+  const health = healthFor(execution);
   const read = input.readAgents;
   input.executionServerId = execution.id;
   input.readAgents = path => {
@@ -94,13 +105,32 @@ function withExecution() {
 }
 
 test('checks the native compute_ml profile with or without the optional probe', async () => {
-  const { input, execution } = withExecution();
+  const { input, execution, health } = withExecution();
   for (const probe of [false, true]) {
     if (probe) execution.tool_allowlist.push('ontology_probe_compute_endpoint');
+    health.checks.tool_allowlist_count = execution.tool_allowlist.length;
     const report = await inspectCompute(input);
     assert.equal(report.executionConnection, 'verified');
     assert.equal(report.trainingEvidence, 'not_checked');
     assert.doesNotMatch(JSON.stringify(report), /vault:|example.invalid|ontology_invoke/);
+  }
+});
+
+test('both Agents connections require health records matching the listed server', async () => {
+  for (const fixture of [inventory, withExecution]) {
+    for (const mutate of [
+      h => { h.server_id = 'other'; },
+      h => { h.team_id = 'other'; },
+      h => { h.status = 'disabled'; },
+      h => { h.checks.pinned_organization_id = 'other'; },
+      h => { h.checks.transport = 'stdio'; },
+      h => { h.checks.tool_allowlist_count++; },
+      h => { delete h.checks.pinned_organization_id; },
+    ]) {
+      const { input, health } = fixture();
+      mutate(health);
+      await assert.rejects(inspectCompute(input), /connection/);
+    }
   }
 });
 
@@ -133,7 +163,8 @@ test('both inventory entry points verify the selected execution server without i
   writeFileSync(reader, `#!/bin/sh
 case "$1" in
   /api/teams/research/mcp-servers) echo '${JSON.stringify(servers)}' ;;
-  /api/teams/research/mcp-servers/*/health) echo '${JSON.stringify(health)}' ;;
+  /api/teams/research/mcp-servers/reader/health) echo '${JSON.stringify(healthFor(servers[0]))}' ;;
+  /api/teams/research/mcp-servers/execution/health) echo '${JSON.stringify(health)}' ;;
   *) exit 1 ;;
 esac
 `, { mode: 0o700 });
