@@ -173,10 +173,13 @@ class ColabAipService:
 
     def health_payload(self) -> dict:
         colab = check_colab_adc_ready(self.colab_bin)
+        ready = bool(colab.get("ready"))
         with self.lock:
             active = sum(1 for j in self.jobs.values() if j["status"] in ("queued", "running"))
         return {
-            "ok": True,
+            "ok": ready,
+            "healthy": ready,
+            "status": "ok" if ready else "unhealthy",
             "service": "monday-aip-colab-gpu-adapter",
             "role": self.role,
             "executionMode": "async_callback",
@@ -459,7 +462,8 @@ def make_handler(service: ColabAipService):
                 auth = self.headers.get("Authorization", "")
                 if auth and not service.verify_bearer(auth):
                     return self._send_json(401, {"error": "Unauthorized"})
-                return self._send_json(200, service.health_payload())
+                payload = service.health_payload()
+                return self._send_json(200 if payload["ok"] else 503, payload)
             return self._send_json(404, {"error": "Not found"})
 
         def do_POST(self):

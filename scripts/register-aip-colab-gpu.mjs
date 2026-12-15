@@ -9,7 +9,7 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { unifiedClient } from '../solution-v2/integrations/foundry-target.mjs';
 
 const FOUNDRY_URL = process.env.FOUNDRY_URL || 'http://127.0.0.1:4780';
@@ -194,5 +194,6 @@ const receipt = {
   endpoints: registered,
   probes: probeResults,
 };
+mkdirSync(dirname(RECEIPT_PATH), { recursive: true, mode: 0o700 });
 writeFileSync(RECEIPT_PATH, JSON.stringify(receipt, null, 2) + '\n', { mode: 0o600 });
 console.log('SAVED_RECEIPT:', RECEIPT_PATH);

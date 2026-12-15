@@ -491,8 +491,12 @@ class ShadowBook:
         pos = self.open_positions.get(s)
         if pos is not None:
             if px <= pos["sl_px"]:
-                ex_px = min(bid1_px, pos["sl_px"]) if (np.isfinite(bid1_px) and bid1_px > 0) else pos["sl_px"]
+                ex_px = min(px, bid1_px, pos["sl_px"]) if (np.isfinite(bid1_px) and bid1_px > 0) else min(px, pos["sl_px"])
                 self._close(s, rx_ms, ex_px, reason="CATASTROPHIC_SL", half_spread_bps=0.0)
+                return
+            if rx_ms >= pos["deadline_ms"] + LATENCY_MS:
+                ex_px = bid1_px if (np.isfinite(bid1_px) and bid1_px > 0) else px
+                self._close(s, rx_ms, ex_px, reason="TTL_60M_TAKER", half_spread_bps=0.0)
                 return
             if rx_ms >= pos["tp_active_ms"] and px > pos["tp_px"]:
                 self._close(s, rx_ms, pos["tp_px"], reason="TP_PASSIVE", half_spread_bps=0.0)
@@ -906,8 +910,31 @@ class MondayL2ShadowEngine:
             O, H, L, C, TV, self.btc_idx, ts_ms, self.bundle.norm_mu, self.bundle.norm_sd, DEPTH_BPS
         )
 
+    def on_ws_disconnect(self, now_ms: int):
+        """Cancel standing quotes and invalidate order books so stale pre-outage quotes cannot fill after reconnect."""
+        for book in self.books.values():
+            for qs in book.armed_quotes.values():
+                for q in qs:
+                    if q["cancel_at_ms"] is None:
+                        q["cancel_at_ms"] = now_ms + LATENCY_MS
+        for s in range(self.ns):
+            self.l2_bids[s].clear()
+            self.l2_asks[s].clear()
+        self.l2_ready[:] = False
+        self.bid1[:] = np.nan
+        self.ask1[:] = np.nan
+        self.needs_backfill = True
+
     def requote_all(self, now_ms: int):
         t0 = time.perf_counter()
+        if int(self.l2_ready.sum()) < self.ns:
+            for book in self.books.values():
+                for qs in book.armed_quotes.values():
+                    for q in qs:
+                        if q["cancel_at_ms"] is None:
+                            q["cancel_at_ms"] = now_ms + LATENCY_MS
+            self.write_status(now_ms)
+            return
         X_54, X_seq, depth_feat, cb_trig = self._compute_features_and_seq(now_ms)
         if cb_trig:
             self.cb_blocked_until_ms = max(self.cb_blocked_until_ms, now_ms + CB_COOLDOWN_MS)
@@ -993,15 +1020,19 @@ async def run_loop(engine: MondayL2ShadowEngine):
                     rows_by_sym = await asyncio.to_thread(engine._fetch_bars_from_rest)
                     engine._apply_backfilled_bars(rows_by_sym)
 
+    async def timeout_loop():
+        while True:
+            await asyncio.sleep(0.5)
+            engine.check_timeouts(int(time.time() * 1000))
+
     async def scheduler():
         nonlocal last_min, initial_quoted
         while True:
             await asyncio.sleep(0.5)
             now_ms = int(time.time() * 1000)
-            engine.check_timeouts(now_ms)
             if (not initial_quoted) and int(engine.l2_ready.sum()) >= engine.ns:
                 await ensure_contiguous_grid()
-                if engine.has_contiguous_aligned_grid(WARMUP_BARS):
+                if int(engine.l2_ready.sum()) >= engine.ns and engine.has_contiguous_aligned_grid(WARMUP_BARS):
                     initial_quoted = True
                     engine.requote_all(int(time.time() * 1000))
             cur_min = (now_ms // 1000) // 60
@@ -1009,15 +1040,18 @@ async def run_loop(engine: MondayL2ShadowEngine):
                 await asyncio.sleep(1.5)
                 last_min = cur_min
                 await ensure_contiguous_grid()
-                initial_quoted = True
-                engine.requote_all(int(time.time() * 1000))
+                if int(engine.l2_ready.sum()) >= engine.ns:
+                    initial_quoted = True
+                    engine.requote_all(int(time.time() * 1000))
+                else:
+                    engine.requote_all(int(time.time() * 1000))
 
+    timeout_task = asyncio.create_task(timeout_loop())
     sched_task = asyncio.create_task(scheduler())
     try:
         while True:
             try:
                 if connected_once:
-                    engine.needs_backfill = True
                     await ensure_contiguous_grid()
                 async with websockets.connect(ws_url, ping_interval=20, ping_timeout=20, max_queue=4096) as ws:
                     connected_once = True
@@ -1051,10 +1085,15 @@ async def run_loop(engine: MondayL2ShadowEngine):
                                             float(kl["open"]), float(kl["high"]), float(kl["low"]),
                                             float(kl["close"]), float(kl["turnover"]),
                                         )
+                engine.on_ws_disconnect(int(time.time() * 1000))
+                initial_quoted = False
             except Exception as exc:
+                engine.on_ws_disconnect(int(time.time() * 1000))
+                initial_quoted = False
                 print(f"[{utc_now_iso()}] WS reconnect after error: {exc}", flush=True)
                 await asyncio.sleep(3.0)
     finally:
+        timeout_task.cancel()
         sched_task.cancel()
 
 

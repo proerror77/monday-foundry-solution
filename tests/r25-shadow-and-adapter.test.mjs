@@ -145,6 +145,11 @@ test('emit_tokyo_shadow_domain_manifests marks stale, missing, invalid, or futur
   );
 });
 
+test('register-aip-colab-gpu creates parent directory before writing registration receipt', () => {
+  const src = readFileSync(join(REPO_ROOT, 'scripts/register-aip-colab-gpu.mjs'), 'utf8');
+  assert.match(src, /mkdirSync\(dirname\(RECEIPT_PATH\),\s*\{\s*recursive:\s*true/);
+});
+
 test('host deployment runbooks are kept out of this public repository', () => {
   assert.equal(existsSync(join(REPO_ROOT, 'research-pipeline/paper_engine/deploy_l2_shadow.sh')), false);
   assert.equal(existsSync(join(REPO_ROOT, 'research-pipeline/paper_engine/check_l2_shadow.sh')), false);
@@ -231,7 +236,14 @@ after = {'ep-other-job-1', 'ep-this-orphan-2'}
 diff = after - pre
 assert diff == {'ep-this-orphan-2'}
 
-# 6. Source must not contain synthetic torch.randn fallback or unconditional list_assignments unassign
+# 6. health_payload reflects Colab readiness in top-level ok/healthy/status (fail closed when colab CLI missing)
+hp_unready = train_svc.health_payload()
+assert hp_unready['colab']['ready'] is False
+assert hp_unready['ok'] is False
+assert hp_unready['healthy'] is False
+assert hp_unready['status'] == 'unhealthy'
+
+# 7. Source must not contain synthetic toy fallback or unconditional list_assignments unassign
 src = pathlib.Path('research-pipeline/colab_gpu_aip_adapter.py').read_text()
 assert 'torch.randn' not in src
 assert '[state.client.unassign(a.endpoint) for a in state.client.list_assignments()]' not in src
@@ -346,7 +358,8 @@ with tempfile.TemporaryDirectory() as td:
     res_unfrozen = book.requote(t_ms, np.array([0.20, 0.20]), False, bid1, ask1, l2_fn)
     assert res_unfrozen['n_armed'] == 2, f'expected book to unfreeze after rolling median adapted, got {res_unfrozen}'
 
-# 1b. Entry-triggering trade below catastrophic stop must close immediately as CATASTROPHIC_SL (never rebound to TP)
+# 1b. Entry-triggering trade below catastrophic stop must close immediately as CATASTROPHIC_SL (never rebound to TP),
+# and existing-position gap below stop must price conservatively using triggering print (min(px, bid1, sl_px))
 with tempfile.TemporaryDirectory() as td:
     book_sl = ShadowBook('arm_sl', ['BTCUSDT'], False, None, 25, 0.50, pathlib.Path(td))
     t_ms = 1_700_000_000_000
@@ -359,6 +372,27 @@ with tempfile.TemporaryDirectory() as td:
     assert book_sl.sl_hits == 1
     assert book_sl.tp_hits == 0
     assert book_sl.realized_bps_sum < -800.0
+
+    # Existing position gap below stop with stale higher bid1=98.0 must exit at 85.0 (~-1334bp), NOT 90.16 (-807.5bp)
+    t_ms2 = t_ms + 120_000
+    book_sl.requote(t_ms2, np.array([1.0]), False, np.array([100.0]), np.array([100.0]), lambda s, px: (1.0, 100.0, True, 95.0))
+    book_sl.on_trade(0, t_ms2 + 500, 97.5, 2.0, 'Sell', 98.0)  # opens at 98.0
+    assert len(book_sl.open_positions) == 1
+    prev_sum = book_sl.realized_bps_sum
+    book_sl.on_trade(0, t_ms2 + 1000, 85.0, 2.0, 'Sell', 98.0)  # gap trade at 85 with stale bid1=98
+    assert len(book_sl.open_positions) == 0
+    assert book_sl.sl_hits == 2
+    assert (book_sl.realized_bps_sum - prev_sum) < -1300.0
+
+    # Expired position must close as TTL_60M_TAKER on trade arrival, never TP_PASSIVE after deadline
+    t_ms3 = t_ms2 + 120_000
+    book_sl.requote(t_ms3, np.array([1.0]), False, np.array([100.0]), np.array([100.0]), lambda s, px: (1.0, 100.0, True, 95.0))
+    book_sl.on_trade(0, t_ms3 + 500, 97.5, 2.0, 'Sell', 97.5)
+    assert len(book_sl.open_positions) == 1
+    # Trade arrives AFTER 60m TTL + 250ms latency at px=101 (above TP) with bid1=96: must expire as TTL, NOT TP!
+    book_sl.on_trade(0, t_ms3 + 500 + ns['TTL_MS'] + 500, 101.0, 2.0, 'Buy', 96.0)
+    assert len(book_sl.open_positions) == 0
+    assert book_sl.tp_hits == 0
 
 # 1c. Restarting ShadowBook recovers open positions from snapshot and l2_fills.jsonl reconciliation
 with tempfile.TemporaryDirectory() as td:
@@ -411,6 +445,17 @@ with tempfile.TemporaryDirectory() as td:
     })
     assert eng.has_contiguous_aligned_grid(1500) is True
     assert eng.needs_backfill is False
+    # WS disconnect must invalidate l2_ready, clear books/prices, and cancel standing quotes
+    eng.on_orderbook(0, t_base, 'snapshot', {'b': [['100.0', '5.0']], 'a': [['100.1', '5.0']]})
+    eng.on_orderbook(1, t_base, 'snapshot', {'b': [['100.0', '5.0']], 'a': [['100.1', '5.0']]})
+    assert int(eng.l2_ready.sum()) == 2
+    eng.books['arm0_zerofit_200bp_cb'].requote(t_base, np.array([1.0, 1.0]), False, eng.bid1, eng.ask1, eng.l2_queue_ahead)
+    assert eng.books['arm0_zerofit_200bp_cb'].summary_dict()['armed_quotes'] == 2
+    eng.on_ws_disconnect(t_base + 5000)
+    assert int(eng.l2_ready.sum()) == 0
+    assert np.all(np.isnan(eng.bid1))
+    assert eng.books['arm0_zerofit_200bp_cb'].summary_dict()['armed_quotes'] == 0
+    assert eng.needs_backfill is True
 
 # 2. Verify exact 12ch sequence & 54-feature tabular parity against lib/events_and_features.py + pipeline_worker_r25_foundry.py!
 import sys
