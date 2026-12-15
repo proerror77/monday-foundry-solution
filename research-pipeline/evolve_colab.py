@@ -76,6 +76,8 @@ def stage(directory, policy, invocation_id, archive, deadline):
     check(set(snapshot) == {"rows", "feature", "split"})
     check(all(set(row) == {"availableMs", "decisionMs", "realizedMs", "signal", "forwardBps"}
               for row in snapshot["rows"]))
+    horizon = api["horizon"]([(row["signal"], row["forwardBps"], row["decisionMs"], row["realizedMs"])
+                              for row in snapshot["rows"]], training)
     # Do not serialize the whole admission, registry request, local paths or CLI configuration.
     job = {k: policy[k] for k in ("op", "feature", "snapshotDigest", "startMs", "endMs", "sealedFromMs", "costUsd")}
     job.update(invocationId=invocation_id, deadline=deadline)
@@ -93,10 +95,10 @@ def stage(directory, policy, invocation_id, archive, deadline):
         bundle.writestr("evolve_endpoint.py", worker)
         bundle.writestr("view.json", view)
         bundle.writestr("policy.json", json.dumps(job, allow_nan=False))
-    return sha(archive.read_bytes()), len(snapshot["rows"])
+    return sha(archive.read_bytes()), len(snapshot["rows"]), horizon
 
 
-def verify(raw, stdout, expected, policy, samples):
+def verify(raw, stdout, expected, policy, samples, horizon):
     markers = [line for line in stdout.splitlines() if line.startswith(b"MONDAY_RESULT_")]
     check(markers == [b"MONDAY_RESULT_" + sha(raw).encode()])
     output = json.loads(raw)
@@ -109,7 +111,8 @@ def verify(raw, stdout, expected, policy, samples):
         _, api = pinned_worker(policy)
         artifact = json.loads(model)
         api["validate_model"](artifact)
-        check(artifact["learningRate"] == api["learning_rate"](policy["input"]["hyperparameters"]) and
+        check(artifact["horizonMs"] == horizon and
+              artifact["learningRate"] == api["learning_rate"](policy["input"]["hyperparameters"]) and
               artifact["trainingRunId"] == policy["input"]["trainingRunId"] and
               artifact["trainingSnapshot"] == policy["snapshotDigest"] and
               artifact["trainingEndMs"] == policy["endMs"] and artifact["feature"] == policy["feature"])
@@ -159,7 +162,7 @@ def run_colab(directory: Path, policy: dict, invocation_id: str, session: str) -
 
     with tempfile.TemporaryDirectory(dir=directory) as temp:
         archive, output = Path(temp) / "attempt.zip", Path(temp) / "result.json"
-        identity, samples = stage(directory, policy, invocation_id, archive, work_until)
+        identity, samples, horizon = stage(directory, policy, invocation_id, archive, work_until)
         # Do not repeat a dispatch after an ambiguous response. Keep the session for reconciliation.
         state.mkdir(mode=0o700)
         (state / "session.json").write_text(json.dumps({
@@ -169,6 +172,6 @@ def run_colab(directory: Path, policy: dict, invocation_id: str, session: str) -
         call("upload", str(archive), remote + ".zip")
         stdout = call("exec", code=(f"expected_digest = '{identity}'\n" + REMOTE).encode())
         call("download", remote + ".json", str(output))
-        result = verify(output.read_bytes(), stdout, identity, policy, samples)
+        result = verify(output.read_bytes(), stdout, identity, policy, samples, horizon)
         check(time.time() < deadline)
         return result

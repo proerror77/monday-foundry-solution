@@ -129,14 +129,14 @@ test('Colab verifies the trained model even when a changed payload has valid tra
 d,p = attempt('training')
 result,model = invoke(d,p)
 for key,value in [('learningRate',0.02),('kind','ridge'),('feature','other'),('trainingRunId','other'),
-                  ('trainingSnapshot',sha(b'other')),('trainingEndMs',p['endMs']+1),('layers',[])]:
+                  ('horizonMs',3600_000),('trainingSnapshot',sha(b'other')),('trainingEndMs',p['endMs']+1),('layers',[])]:
     changed = json.loads(model)
     changed[key] = value
     encoded = json.dumps(changed)
     claimed = dict(result,artifactDigest=sha(encoded.encode()))
     raw = json.dumps(dict(inputDigest='input',model=encoded,result=claimed)).encode()
     try:
-        transport['verify'](raw,b'MONDAY_RESULT_'+sha(raw).encode(),'input',p,3)
+        transport['verify'](raw,b'MONDAY_RESULT_'+sha(raw).encode(),'input',p,3,8*3600_000)
     except ValueError:
         continue
     raise AssertionError('expected rejection: '+key)
@@ -150,7 +150,7 @@ def verify(metrics):
     result = dict(modelArtifactDigest=p['modelDigest'],holdoutSnapshotDigest=p['snapshotDigest'],
                   evalCostUsd=0,sampleCount=3,metrics=metrics)
     raw = json.dumps(dict(inputDigest='input',model=None,result=result)).encode()
-    return transport['verify'](raw,b'MONDAY_RESULT_'+sha(raw).encode(),'input',p,3)
+    return transport['verify'](raw,b'MONDAY_RESULT_'+sha(raw).encode(),'input',p,3,8*3600_000)
 valid = dict(meanNetBps=-2,executedCount=2,safetyScore=0.5)
 assert verify(valid)[0]['metrics'] == valid
 assert verify(dict(meanNetBps=0,executedCount=0,safetyScore=0))[0]['metrics']['executedCount'] == 0
