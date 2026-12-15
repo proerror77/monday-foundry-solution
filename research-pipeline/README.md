@@ -283,7 +283,8 @@ The loopback worker accepts a digest-selected research model. It cannot bind a s
 5. Run `node research-pipeline/research.mjs inference serve`. Use `node research-pipeline/research.mjs inference probe` to check connectivity.
    A successful probe establishes reachability only. It does not establish a prediction or a completed research round.
 
-MDN Agents submits the registered invocation with `op` set to `predict`, `modelArtifactId`, `modelArtifactDigest`, `feature`, `signal`, `availableMs` and `decisionMs`.
+Native Evolve references the inference endpoint during candidate staging. Verify prediction separately.
+Submit a Foundry invocation with `op` set to `predict`, `modelArtifactId`, `modelArtifactDigest`, `feature`, `signal`, `availableMs` and `decisionMs`.
 The observation must follow training and be available within 60 seconds before the decision. Future decisions fail.
 The worker checks the pending invocation, model bytes, successful training invocation and output classification.
 It returns the prediction and artifact identity with the `x-mdn-served-model-digest` header.
