@@ -2,6 +2,7 @@
 import { isDeepStrictEqual as equal } from 'node:util';
 import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
 import { document, DOMAIN_RELATIONS } from '../ontology/index.mjs';
+import { readerRefs } from './reader-profile.mjs';
 import { collectDomain } from './domain-collectors.mjs';
 import { validateDomainRows, writeDomainSyncRun } from './domain-store.mjs';
 import { domainQueryFor, syncDomainsToFoundry } from './domain-sync.mjs';
@@ -10,13 +11,12 @@ import { paperManifest, PAPER_TYPES } from './paper-projection.mjs';
 
 const local = new Ontology(document);
 const relations = DOMAIN_RELATIONS.filter(r => PAPER_TYPES.includes(r.type));
-const secretRef = 'inventory-reader';
 
 function check(valid, message) {
   if (!valid) throw new Error(message);
 }
 
-async function preflight(client, target) {
+async function preflight(client, target, secretRef) {
   check(client.organization === 'monday' && client.ontology === 'MondayV2', 'Unexpected paper target');
   const live = new Ontology(await client.service('raw_definition'));
   check(live.digest === local.digest && live.document.version === '2.3.0', 'Unexpected MondayV2 schema');
@@ -81,7 +81,8 @@ async function inspect(client, rows, builds) {
   return { found, links };
 }
 
-export async function syncPaper({ dir, apply = false, client, execSql, inventoryTarget }) {
+export async function syncPaper({ dir, apply = false, client, execSql, inventoryTarget, readerProfile }) {
+  const { Trading: secretRef } = readerRefs(readerProfile);
   const summary = verifyPaperMarket(dir);
   const manifest = paperManifest(summary);
   const run = collectDomain('Trading', manifest);
@@ -92,7 +93,7 @@ export async function syncPaper({ dir, apply = false, client, execSql, inventory
   const result = { version: local.document.version, records: run.rows.length, session: manifest.records.PaperSession[0] };
   if (!apply) return { mode: 'dry-run', ...result };
 
-  await preflight(client, inventoryTarget);
+  await preflight(client, inventoryTarget, secretRef);
   const existing = await inventoryRows(execSql, run);
   const prior = await inspect(client, run.rows);
   const missing = run.rows.filter(r => !existing.has(r.key));
