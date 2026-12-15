@@ -133,3 +133,40 @@ test('restart rejects a status timestamp that conflicts with the verified captur
   writeFileSync(join(options.out, 'status.json'), JSON.stringify(status));
   await assert.rejects(streamMarket(options), /capture identity/);
 });
+
+test('a fetch ignoring the poll deadline blocks the worker without retrying or publishing late data', { timeout: 5000 }, async t => {
+  const options = setup(t);
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  t.mock.method(AbortSignal, 'timeout', ms => timeout(ms === 45000 ? 10 : ms));
+  let finish, attempts = 0;
+  const fetchImpl = () => new Promise(resolve => { attempts++; finish = resolve; });
+  await assert.rejects(streamMarket({ ...options, fetchImpl, once: false }), /ignored cancellation/);
+  assert.equal(attempts, 1);
+  const status = read(options.out);
+  assert.equal(status.state, 'blocked');
+  assert.equal(status.reason, 'stalled-poll');
+  assert.equal(status.markets.hyperliquid.lastFailure, 'timeout');
+  assert.equal(status.markets.hyperliquid.gaps, 1);
+  assert.equal(status.markets.hyperliquid.captures, 0);
+  t.mock.restoreAll();
+  const restarted = await streamMarket(options);
+  finish(await options.fetchImpl());
+  await sleep(10);
+  assert.deepEqual(read(options.out), restarted);
+  assert.equal(readdirSync(join(options.out, 'captures/hyperliquid')).length, 1);
+});
+
+test('shutdown releases the lock even when a response body ignores cancellation', { timeout: 5000 }, async t => {
+  const options = setup(t);
+  const stop = new AbortController();
+  const fetchImpl = async () => ({
+    ok: true,
+    arrayBuffer() {
+      stop.abort();
+      return new Promise(() => {});
+    },
+  });
+  await assert.rejects(streamMarket({ ...options, signal: stop.signal, fetchImpl }), /ignored cancellation/);
+  assert.equal(read(options.out).reason, 'stalled-poll');
+  assert.equal((await streamMarket(options)).markets.hyperliquid.captures, 1);
+});
