@@ -264,3 +264,27 @@ Supply the original attempt directories in training and evaluation order.
 The command checks the execution connection and reads the job through `GET /api/evolve/jobs/{id}`.
 It compares the completed round with both receipts, Foundry records and local model bytes.
 Success prints a JSON summary of the verified identities and artifact digest. The command writes no receipts and starts no work.
+
+## Reusable research inference
+
+Use one unbound Foundry `ml_model` endpoint for compatible model versions.
+Foundry owns endpoint identity, authorization, training records, model versions and invocation history.
+The loopback worker accepts a digest-selected research model. It cannot bind a strategy or release a candidate.
+
+1. Provision a dedicated `monday-research-inference-v1` credential through the Foundry source secret provider.
+   Put the matching bearer value in the owner-only file named by `MONDAY_INFERENCE_TOKEN_FILE`.
+2. Set `MONDAY_INFERENCE_PORT` and pin `MONDAY_ONTOLOGY_RELEASE` to the current MondayV2 release digest.
+   Use the normal Foundry research reader. Only registration needs `FOUNDRY_REGISTRY_WRITER_TOKEN_FILE`.
+3. Run `node research-pipeline/research.mjs inference register`. Pin the returned ID and RID in
+   `MONDAY_RESEARCH_INFERENCE_ENDPOINT_ID` and `MONDAY_INFERENCE_ENDPOINT_RID`.
+4. Set `MONDAY_INFERENCE_MODEL_DIR` to the canonical path of an owner-only directory.
+   Stage approved, regular model files there under their lowercase SHA-256 names, without extensions or links.
+   The first adapter supports the Ridge JSON weights emitted by `evolve_endpoint.py`. It never executes model code or fetches an artifact URI.
+5. Run `node research-pipeline/research.mjs inference serve`. Use `node research-pipeline/research.mjs inference probe` to check connectivity.
+   A successful probe establishes reachability only. It does not establish a prediction or a completed research round.
+
+MDN Agents submits the registered invocation with `op` set to `predict`, `modelArtifactId`, `modelArtifactDigest`, `feature`, `signal`, `availableMs` and `decisionMs`.
+The observation must follow training and be available within 60 seconds before the decision. Future decisions fail.
+The worker checks the pending invocation, model bytes, successful training invocation and output classification.
+It returns the prediction and artifact identity with the `x-mdn-served-model-digest` header.
+Verify the persisted invocation result and digest independently. A prediction does not authorize trading or demonstrate improvement.

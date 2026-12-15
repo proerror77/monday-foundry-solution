@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { readBearerToken, unifiedClient } from '../solution-v2/integrations/foundry-target.mjs';
+import { inferenceMain, inferenceSpec, matchesInference } from './inference.mjs';
 import { inventoryMain } from '../scripts/check-evolve-compute.mjs';
 import { readAgents, verifyExecutionServer } from './agents_reader.mjs';
 import { lookup, readback, readbackAttempt, verifiedModel } from './evolve_registry.mjs';
@@ -167,12 +168,75 @@ function client(publish = false) {
     env.FOUNDRY_RESEARCH_TOKEN_FILE || join(homedir(), '.config/monday/foundry-research.token');
   check(tokenFile, 'Explicit FOUNDRY_REGISTRY_WRITER_TOKEN_FILE required for publication');
   // Do not retry an ambiguous registration. A subsequent publish checks for an existing run first.
-  const fetchImpl = (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(30000) })
+  const fetchImpl = (url, init) => fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(30000) })
     .catch(() => Response.json({ error: 'Unknown Registry response. Reconcile the run before retrying.' }, { status: 503 }));
   return unifiedClient({ baseUrl: env.FOUNDRY_URL || 'http://127.0.0.1:4780', fetchImpl, token: readBearerToken({ tokenFile }) });
 }
 
+async function checkRelease(reader, release) {
+  const current = await reader.service('list_resources', { limit: 1 });
+  check(current.ontology === 'MondayV2' && current.ontologyRelease === release && current.owner,
+    'Inference release mismatch');
+  return current.owner;
+}
+
+export async function inferenceCommand(mode, reader, writer, env = process.env) {
+  const release = env.MONDAY_ONTOLOGY_RELEASE;
+  check(['register', 'serve', 'probe'].includes(mode) && /^[a-f0-9]{64}$/.test(release), 'Invalid inference mode or release');
+  const port = Number(env.MONDAY_INFERENCE_PORT);
+  const spec = inferenceSpec(port);
+  const owner = await checkRelease(reader, release);
+  async function lookupEndpoint(client) {
+    const { items } = await client.service('list_compute_endpoints', { name: spec.name, limit: 2 });
+    check(Array.isArray(items) && items.length <= 1, 'Ambiguous inference registration');
+    if (!items.length) return null;
+    const [ep] = items;
+    check(ep.owner === owner && matchesInference(ep, port), 'Inference endpoint drift');
+    return { id: ep.id, rid: ep.rid, configDigest: ep.configDigest, release };
+  }
+
+  let identity = await lookupEndpoint(reader);
+  if (mode === 'register') {
+    // Registration is an upsert. Never overwrite an existing endpoint or retry a lost write.
+    check(writer && await checkRelease(writer, release) === owner, 'Inference writer scope mismatch');
+    check(isDeepStrictEqual(await lookupEndpoint(writer), identity), 'Inconsistent inference registration');
+    if (!identity) {
+      let saved;
+      try {
+        saved = await writer.service('register_compute_endpoint', spec);
+      } catch {
+        // Only the independent Registry read below can confirm an ambiguous write.
+      }
+      identity = await lookupEndpoint(reader);
+      check(identity && (!saved || (saved.id === identity.id && saved.configDigest === identity.configDigest)),
+        'Inference registration not confirmed');
+    }
+  } else {
+    check(identity && identity.id === env.MONDAY_RESEARCH_INFERENCE_ENDPOINT_ID &&
+      identity.rid === env.MONDAY_INFERENCE_ENDPOINT_RID, 'Inference endpoint identity mismatch');
+    if (mode === 'probe') {
+      const probe = await reader.service('probe_compute_endpoint', { endpointId: identity.id });
+      check(probe.endpointId === identity.id && probe.endpointRid === identity.rid &&
+        probe.healthUrl === spec.healthUrl && probe.healthy === true && probe.reachable === true &&
+        probe.digestParity === 'unbound' && probe.activeBindingId === null &&
+        probe.expectedArtifactDigest === null && probe.reportedArtifactDigest === null,
+      'Unhealthy or bound inference endpoint');
+      check(isDeepStrictEqual(await lookupEndpoint(reader), identity), 'Inference endpoint changed during probe');
+    }
+  }
+  check(await checkRelease(reader, release) === owner, 'Inference scope changed');
+  return mode === 'probe' ? { ...identity, healthy: true, digestParity: 'unbound' } : identity;
+}
+
 async function main([mode, ...args]) {
+  if (mode === 'inference') {
+    check(args.length === 1, 'Expected inference register, serve or probe');
+    const [action] = args;
+    const identity = await inferenceCommand(action, client(), action === 'register' ? client(true) : undefined);
+    if (action === 'serve') return inferenceMain();
+    console.log(JSON.stringify(identity));
+    return;
+  }
   if (mode === 'inventory') return inventoryMain(args);
   if (mode === 'round') {
     const [teamId, serverId, jobId, number, trainDir, developmentDir] = args;
@@ -210,7 +274,7 @@ async function main([mode, ...args]) {
   }
   const [dir, artifactId] = args;
   check((mode === 'publish' && args.length === 1) ||
-    (mode === 'readback' && [1, 2].includes(args.length)), 'Expected inventory, round, propose, request, colab, evolve, publish DIR or readback DIR [ARTIFACT_ID]');
+    (mode === 'readback' && [1, 2].includes(args.length)), 'Expected inference, inventory, round, propose, request, colab, evolve, publish DIR or readback DIR [ARTIFACT_ID]');
   const reader = client();
   let proof;
   if (mode === 'publish') {
