@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Register Dedicated Colab GPU ComputeEndpoints (`kind: gpu_compute`, `executionMode: async_callback`)
- * in MondayV2 Foundry Compute Registry for use by MDN Agents AIP Evolve (`compute_ml`).
+ * in MondayV2 Foundry Compute Registry for research and optional MDN Agents `compute_ml`.
  *
  * Also registers/ensures the MondayV2 Ontology `ResearchEnvironmentSpec` (`envspec:aip-colab-gpu-t4-gcp-v1`)
  * and verifies secretRef resolution + optional `/health` probe.
@@ -97,7 +97,7 @@ console.log('SecretRef bundle ready:', JSON.stringify(secResult));
 const ENDPOINT_SPECS = [
   {
     name: 'monday-aip-colab-gpu-train',
-    version: '1.0.0-gcp-colab',
+    version: '1.1.0-gcp-colab',
     kind: 'gpu_compute',
     executionMode: 'async_callback',
     endpointUrl: 'http://127.0.0.1:18681/compute',
@@ -120,7 +120,7 @@ const ENDPOINT_SPECS = [
   },
   {
     name: 'monday-aip-colab-gpu-inner-dev',
-    version: '1.0.0-gcp-colab',
+    version: '1.1.0-gcp-colab',
     kind: 'gpu_compute',
     executionMode: 'async_callback',
     endpointUrl: 'http://127.0.0.1:18682/compute',
@@ -182,7 +182,7 @@ const receipt = {
   organization: FOUNDRY_ORG,
   ontology: FOUNDRY_ONTOLOGY,
   dedicatedConsumer: {
-    platform: 'MDN-Agents-AIP-Evolve',
+    platform: 'MDN-Agents',
     teamId: process.env.MONDAY_AGENTS_TEAM_ID || null,
     inventoryMcpServerId: process.env.MONDAY_INVENTORY_MCP_SERVER_ID || null,
   },

@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
 import { digest } from '@mdn-foundry/engine/packages/core/identity.js';
-import { proposeTraining } from '../research-pipeline/research_proposal.mjs';
+import { proposeTraining, zeroFitTraining } from '../research-pipeline/research_proposal.mjs';
 import { sha } from '../research-pipeline/research_outputs.mjs';
 
 const sequence = ['CreateStudy', 'RegisterHypothesis', 'StartStudyPlanning', 'SubmitResearchPlan'];
@@ -248,4 +248,31 @@ test('rejects drift in persisted fields even when the local plan stays frozen', 
     row[field] = before;
   }
   assert.deepEqual(h.actions, sequence);
+});
+
+test('a new training recipe can revise a historical Evolve study without changing its hypothesis', async t => {
+  const h = await harness(t);
+  const first = await h.run();
+  const hypothesis = h.rows.get(h.plan.hypothesisId);
+  assert.equal(hypothesis.method, 'model_training');
+  hypothesis.method = 'Evolve';
+  const previous = h.rows.get(first.planVersionId);
+  const dependencies = JSON.parse(previous.dependencies);
+  delete dependencies.trainingStages;
+  previous.dependencies = JSON.stringify({ ...dependencies, modelKind: 'dlrl_dqn_v1' });
+  previous.approvalState = 'revision_requested';
+  const history = structuredClone([hypothesis, previous]);
+  h.rows.get(h.plan.studyId).state = 'Planning';
+  Object.assign(h.plan, { version: '2', planVersionId: 'plan:example:v2',
+    methods: 'Standalone supervised return', trainingStages: ['supervised_return'] });
+  await h.save();
+  const second = await h.run();
+  assert.deepEqual(JSON.parse(h.rows.get(second.planVersionId).dependencies).trainingStages, h.plan.trainingStages);
+  assert.deepEqual(await h.run(), second);
+  assert.equal((await zeroFitTraining(h.client, h.file)).planDigest, second.planDigest);
+  assert.deepEqual([h.rows.get(h.plan.hypothesisId), h.rows.get(first.planVersionId)], history);
+  hypothesis.method = 'unrelated';
+  await assert.rejects(h.run(), /Hypothesis does not bind/);
+  await assert.rejects(zeroFitTraining(h.client, h.file), /Hypothesis does not bind/);
+  assert.deepEqual(h.actions, [...sequence, 'SubmitResearchPlan']);
 });

@@ -170,12 +170,12 @@ export async function colabProof(reader, dir, writer) {
     leaseId, attemptId: leaseId, invocationId: null, datasetSnapshotDigest, outputDigest: hash(outputs), report: outputs.report, reportDigest, manifestDigest: outputs.manifestDigest, sourceFiles: outputs.sourceFiles, models };
 }
 
-function client(publish = false) {
+function client(publish = false, fetchImpl = singleFetch) {
   const env = process.env;
   const tokenFile = publish ? env.FOUNDRY_REGISTRY_WRITER_TOKEN_FILE :
     env.FOUNDRY_RESEARCH_TOKEN_FILE || join(homedir(), '.config/monday/foundry-research.token');
   check(tokenFile, 'Explicit FOUNDRY_REGISTRY_WRITER_TOKEN_FILE required for publication');
-  return unifiedClient({ baseUrl: env.FOUNDRY_URL || 'http://127.0.0.1:4780', fetchImpl: singleFetch,
+  return unifiedClient({ baseUrl: env.FOUNDRY_URL || 'http://127.0.0.1:4780', fetchImpl,
     token: readBearerToken({ tokenFile }) });
 }
 
@@ -231,7 +231,7 @@ export async function inferenceCommand(mode, reader, writer, env = process.env) 
 async function main([mode, ...args]) {
   if (mode === 'workflow') {
     check(args[0] === 'evidence' && args.length === 2, 'Expected workflow evidence ZERO_FIT.json');
-    process.stdout.write(canonical(await workflowEvidence(client(), args[1])));
+    process.stdout.write(canonical(await workflowEvidence(client(false, (url, init) => singleFetch(url, init, 180000)), args[1])));
     return;
   }
   if (mode === 'training' && args[0] === 'zero-fit') {

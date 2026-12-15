@@ -356,6 +356,11 @@ test('an async endpoint must declare its exact role and never supplies training 
   const report = await inspectCompute(input);
   assert.deepEqual(report.issues, []);
   assert.equal(report.trainingEvidence, 'not_checked');
+  training.inputSchema.required.push('evolveJobId');
+  evaluation.inputSchema.required.push('evolveJobId');
+  assert.deepEqual((await inspectCompute(input)).issues, ['training_incompatible_adapter', 'evaluation_incompatible_adapter']);
+  training.inputSchema.required.pop();
+  evaluation.inputSchema.required.pop();
   training.outputSchema.additionalProperties = false;
   assert.deepEqual((await inspectCompute(input)).issues, ['training_incompatible_adapter']);
   delete training.outputSchema.additionalProperties;

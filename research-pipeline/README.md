@@ -177,6 +177,9 @@ Keep the native Eval run IDs and version readback separate from training receipt
 Use synchronous execution locally or `async_callback` on an existing Colab lease.
 Direct training omits `evolveJobId` and `roundNumber`. Native `compute_ml` uses both for candidate correlation.
 The native evaluation baseline has a job ID and no round number.
+Use separate endpoint versions for the revised async contract (`1.1.0-gcp-colab`).
+Verify both schemas and probe the registered workers before changing controller targets.
+An endpoint that requires a job ID cannot serve direct attempts.
 
 | Ordered trainingStages | Derived artifact kind |
 | --- | --- |

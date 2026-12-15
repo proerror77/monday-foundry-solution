@@ -13,7 +13,7 @@ const isHash = value => typeof value === 'string' && new RegExp(sha256.pattern).
 const isText = value => typeof value === 'string' && value.trim() && value.length <= text.maxLength;
 
 // Resolve transport failures to a response so unifiedClient cannot retry a lost write.
-export const singleFetch = (url, init) => fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(30000) })
+export const singleFetch = (url, init, timeoutMs = 30000) => fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(timeoutMs) })
   .catch(() => Response.json({ error: 'Unknown Foundry response. Reconcile before retrying.' }, { status: 503 }));
 
 async function read(client, type, where, expected = {}) {
@@ -50,17 +50,24 @@ export async function activeDirectives(client) {
   return ids;
 }
 
+// Older studies retain their original method label. The plan version alone selects the training recipe.
+async function existingHypothesis(client, studyRef, { method, ...identity }) {
+  const row = await read(client, 'Hypothesis', { hypothesisId: identity.hypothesisId }, { ...identity, studyRef });
+  check(!row || row.method === method || (method === 'model_training' && row.method === 'Evolve'),
+    'Hypothesis does not bind these inputs');
+  return row;
+}
+
 export async function submitProposal(client, studyInput, hypothesisInput, planInput) {
   const { studyId } = studyInput;
   const { hypothesisId } = hypothesisInput;
   const { planVersionId, codeDigest } = planInput;
   const study = { type: 'Study', id: studyId };
   const readStudy = () => read(client, 'Study', { studyId }, studyInput);
-  const readHypothesis = () => read(client, 'Hypothesis', { hypothesisId }, { ...hypothesisInput, studyRef: studyId });
   const readPlan = () => read(client, 'ResearchPlanVersion', { planVersionId }, { ...planInput, studyRef: studyId });
   // On an interrupted write, the next submission reconciles these identities before doing anything else.
   const apply = (action, input) => client.apply(action, input, digest({ action, input, planVersionId }));
-  let [current, hypothesis, plan] = await Promise.all([readStudy(), readHypothesis(), readPlan()]);
+  let [current, hypothesis, plan] = await Promise.all([readStudy(), existingHypothesis(client, studyId, hypothesisInput), readPlan()]);
   if (!plan) {
     check(!current ? !hypothesis : current.state === 'Proposed' || (current.state === 'Planning' && hypothesis),
       'Inconsistent proposal state');
@@ -71,7 +78,7 @@ export async function submitProposal(client, studyInput, hypothesisInput, planIn
     }
     if (!hypothesis) {
       await apply('RegisterHypothesis', { study, ...hypothesisInput });
-      hypothesis = await readHypothesis();
+      hypothesis = await read(client, 'Hypothesis', { hypothesisId }, { ...hypothesisInput, studyRef: studyId });
       check(hypothesis, 'Hypothesis not confirmed');
     }
     if (current.state === 'Proposed') {
@@ -172,7 +179,7 @@ export async function zeroFitTraining(client, file) {
   const { planVersionId, codeDigest } = plan;
   const [current, registered, version] = await Promise.all([
     read(client, 'Study', { studyId }, study),
-    read(client, 'Hypothesis', { hypothesisId: hypothesis.hypothesisId }, { ...hypothesis, studyRef: studyId }),
+    existingHypothesis(client, studyId, hypothesis),
     read(client, 'ResearchPlanVersion', { planVersionId }, { ...plan, studyRef: studyId }),
   ]);
   check(current && registered && version && (
