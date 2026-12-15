@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { endpointIssue, readback } from '../research-pipeline/evolve_registry.mjs';
 import { readBearerToken, unifiedClient } from '../solution-v2/integrations/foundry-target.mjs';
 
 const tools = ['ontology_list_compute_endpoints', 'ontology_list_training_runs', 'ontology_list_model_artifacts'];
@@ -12,6 +13,15 @@ const roles = {
   evaluation: ['optimizer', 'gpu_compute', 'ml_model'],
   inference: ['optimizer', 'ml_model'],
 };
+
+// Historical evidence uses the completed attempt's lease. The prospective lease below stays Authorized.
+async function trainingEvidence(foundry, targets, endpoint) {
+  const { attemptDirectory, artifactId } = targets;
+  if (attemptDirectory === undefined && artifactId === undefined) return 'not_checked';
+  if (!attemptDirectory || !artifactId || !endpoint) return 'incomplete';
+  await readback(foundry, attemptDirectory, artifactId, { studyId: targets.study, endpoint });
+  return 'verified_attempt';
+}
 
 export async function inspectCompute({ readAgents, foundry, teamId, serverId, targets, now = Date.now() }) {
   const teamPath = '/api/teams/' + encodeURIComponent(teamId) + '/mcp-servers';
@@ -46,7 +56,11 @@ export async function inspectCompute({ readAgents, foundry, teamId, serverId, ta
     else if (!endpoint && kinds.some(kind => truncatedKinds.includes(kind))) issues.push(role + '_inventory_incomplete');
     else if (!endpoint || endpoint.status !== 'active' || !kinds.includes(endpoint.kind)) issues.push(role + '_unavailable');
     else if (ids.has(id)) issues.push(role + '_shared_endpoint');
-    else ids.add(id);
+    else {
+      ids.add(id);
+      const issue = endpointIssue(endpoint);
+      if (issue) issues.push(role + '_' + issue);
+    }
   }
 
   const leaseStates = {};
@@ -65,7 +79,12 @@ export async function inspectCompute({ readAgents, foundry, teamId, serverId, ta
   } while (cursor);
   if (!validLease) issues.push('authorized_study_lease_required');
 
+  const training = issues.some(issue => issue.startsWith('training_'))
+    ? undefined : endpoints.find(item => item.id === targets.training);
+  const evidence = await trainingEvidence(foundry, targets, training);
+  if (evidence === 'incomplete') issues.push('training_evidence_incomplete');
   return {
+    trainingEvidence: evidence,
     connection: 'read_only',
     inventorySource: 'direct_foundry_research',
     endpoints: endpoints.map(({ id, kind, status }) => ({ id, kind, status })),
@@ -92,6 +111,8 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
       foundry, teamId, serverId,
       targets: {
         training: env.MONDAY_TRAINING_ENDPOINT_ID,
+        attemptDirectory: env.MONDAY_TRAINING_ATTEMPT_DIR,
+        artifactId: env.MONDAY_TRAINING_ARTIFACT_ID,
         evaluation: env.MONDAY_DEVELOPMENT_ENDPOINT_ID,
         inference: env.MONDAY_RESEARCH_INFERENCE_ENDPOINT_ID,
         study: env.MONDAY_STUDY_ID,

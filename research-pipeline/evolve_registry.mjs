@@ -88,43 +88,72 @@ function validatePolicy(policy) {
   }
 }
 
-export async function checkRegistry(client, policy, now = Date.now) {
-  validatePolicy(policy);
-  const [study, plan, lease, snapshot, endpoints, worker] = await Promise.all([
-    lookup(client, 'Study', 'studyId', policy.studyId),
+// The pilot calls its own authenticated worker directly, without a preselected strategy or model.
+export function endpointIssue(endpoint) {
+  if (endpoint.ontology !== 'MondayV2' || !endpoint.secretRef || endpoint.executionMode !== 'sync') {
+    return 'incompatible_adapter';
+  }
+  if (endpoint.activeModelBinding !== null || !Array.isArray(endpoint.boundFunctions) || endpoint.boundFunctions.length) {
+    return 'requires_unbound_endpoint';
+  }
+  return null;
+}
+
+function checkEndpoint(endpoint, policy) {
+  const kinds = policy.op === 'train' ? ['optimizer', 'gpu_compute'] : ['optimizer', 'gpu_compute', 'ml_model'];
+  check(endpoint && endpoint.id === policy.endpointId && endpoint.rid === policy.endpointRid &&
+    endpoint.name === policy.endpointName && endpoint.status === 'active' && kinds.includes(endpoint.kind) &&
+    !endpointIssue(endpoint) && endpoint.configDigest === policy.endpointConfigDigest, 'Registry endpoint mismatch');
+}
+
+async function approvedLease(client, policy) {
+  const [plan, lease, snapshot, worker] = await Promise.all([
     lookup(client, 'ResearchPlanVersion', 'planVersionId', policy.planVersionId),
     lookup(client, 'ComputeLease', 'leaseId', policy.leaseId),
     lookup(client, 'DatasetVersion', 'snapshotId', policy.datasetVersionId),
-    client.service('list_compute_endpoints', { name: policy.endpointName }),
     readFile(new URL('./evolve_endpoint.py', import.meta.url)),
   ]);
-  check(study.state === 'Executing' && plan.studyRef === study.studyId && plan.approvalState === 'approved' &&
+  check(policy.studyId && plan.studyRef === policy.studyId && plan.approvalState === 'approved' &&
     plan.proposedBy && plan.approvedBy && plan.proposedBy !== plan.approvedBy && plan.codeDigest === sha(worker),
   'Independent plan approval or worker identity missing');
-  check(plan.datasetVersionRefs?.includes(snapshot.snapshotId) && snapshot.hash === policy.snapshotDigest,
-    'Snapshot outside approved plan');
+  check(Array.isArray(plan.datasetVersionRefs) && plan.datasetVersionRefs.includes(snapshot.snapshotId) &&
+    snapshot.hash === policy.snapshotDigest, 'Snapshot outside approved plan');
+  check(lease.studyRef === policy.studyId && plan.budgetRef && lease.budgetRef === plan.budgetRef,
+    'Lease outside approved study budget');
+  return lease;
+}
+
+export async function checkRegistry(client, policy, now = Date.now) {
+  validatePolicy(policy);
+  const [study, lease, endpoints] = await Promise.all([
+    lookup(client, 'Study', 'studyId', policy.studyId),
+    approvedLease(client, policy),
+    client.service('list_compute_endpoints', { name: policy.endpointName }),
+  ]);
+  check(study.state === 'Executing', 'Study is not executing');
   const endpoint = endpoints.items.find(item => item.id === policy.endpointId);
-  const kinds = policy.op === 'train' ? ['optimizer', 'gpu_compute'] : ['optimizer', 'gpu_compute', 'ml_model'];
-  check(endpoint && endpoint.ontology === 'MondayV2' && endpoint.rid === policy.endpointRid &&
-    endpoint.name === policy.endpointName && endpoint.status === 'active' && kinds.includes(endpoint.kind) &&
-    endpoint.executionMode === 'sync' && !endpoint.activeModelBinding && endpoint.secretRef &&
-    endpoint.configDigest === policy.endpointConfigDigest, 'Registry endpoint mismatch');
-  check(lease.state === 'Allocated' && lease.studyRef === study.studyId && plan.budgetRef &&
-    lease.budgetRef === plan.budgetRef && lease.allocationReceiptRef && lease.requestId === digest(policy) &&
-    Number.isFinite(policy.expiresAt) && policy.expiresAt * 1000 > now() &&
-    policy.expiresAt * 1000 <= Date.parse(lease.expiresAt), 'Missing matching allocated lease');
+  checkEndpoint(endpoint, policy);
+  check(lease.state === 'Allocated' && lease.allocationReceiptRef && lease.requestId === digest(policy) &&
+    policy.expiresAt * 1000 > now() && policy.expiresAt * 1000 <= Date.parse(lease.expiresAt),
+  'Missing matching allocated lease');
   return { attemptId: policy.attemptId, leaseId: lease.leaseId, endpointId: endpoint.id, registryMatched: true };
 }
 
-export async function readback(client, directory, artifactId) {
+// A historical readback can outlive the worker. Inventory evidence must additionally match the current pilot.
+export async function readback(client, directory, artifactId, trainingTarget) {
   const policy = JSON.parse(await readFile(join(directory, 'admission.json')));
   validatePolicy(policy);
+  if (trainingTarget) {
+    check(policy.op === 'train' && policy.studyId === trainingTarget.studyId, 'Training target mismatch');
+    checkEndpoint(trainingTarget.endpoint, policy);
+  }
   const receipt = JSON.parse(await readFile(join(directory, 'receipt.json')));
   const { input } = policy;
   check(['studyId', 'planVersionId', 'leaseId', 'attemptId'].every(key => policy[key] && receipt[key] === policy[key]) &&
     receipt.evolveJobId === input.evolveJobId && receipt.trainingRunId === (input.trainingRunId ?? null),
   'Attempt receipt mismatch');
-  const lease = await lookup(client, 'ComputeLease', 'leaseId', policy.leaseId);
+  const lease = trainingTarget ? await approvedLease(client, policy)
+    : await lookup(client, 'ComputeLease', 'leaseId', policy.leaseId);
   check(lease.studyRef === policy.studyId && lease.requestId === digest(policy) && lease.allocationReceiptRef &&
     ['Allocated', 'Releasing', 'Released', 'Reconciled'].includes(lease.state), 'Unbound attempt receipt');
   const invocation = await inspectInvocation(client, receipt.invocationId);
