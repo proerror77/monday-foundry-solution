@@ -212,6 +212,8 @@ class ColabAipService:
         data = req.get("input")
         if not isinstance(data, dict):
             raise ValueError("Missing input object")
+        if "evolveJobId" in data and (not isinstance(data["evolveJobId"], str) or not data["evolveJobId"].strip()):
+            raise ValueError("Invalid evolveJobId")
         op = data.get("op")
         if op != self.role:
             raise ValueError(f"Endpoint role '{self.role}' refuses op '{op}'")
@@ -221,7 +223,7 @@ class ColabAipService:
         if self.role == "train":
             if data.get("trainingSplitName") != "train":
                 raise ValueError(f"Training endpoint requires trainingSplitName='train', got {data.get('trainingSplitName')!r}")
-            for k in ("evolveJobId", "trainingRunId", "datasetSnapshotDigest", "hyperparameters"):
+            for k in ("trainingRunId", "datasetSnapshotDigest", "hyperparameters"):
                 if k not in data or data[k] in (None, ""):
                     raise ValueError(f"Missing required train field: {k}")
             if worker_mode not in SUPPORTED_TRAIN_WORKER_MODES:
@@ -239,7 +241,7 @@ class ColabAipService:
         else:
             if data.get("holdoutSplitName") != "inner_development":
                 raise ValueError(f"Inner-dev endpoint refuses holdoutSplitName={data.get('holdoutSplitName')!r} (must be 'inner_development')")
-            for k in ("evolveJobId", "modelArtifactDigest", "modelArtifactUri", "holdoutSnapshotDigest", "minSamples"):
+            for k in ("modelArtifactDigest", "modelArtifactUri", "holdoutSnapshotDigest", "minSamples"):
                 if k not in data or data[k] in (None, ""):
                     raise ValueError(f"Missing required evaluate_holdout field: {k}")
             if worker_mode not in SUPPORTED_EVAL_WORKER_MODES:

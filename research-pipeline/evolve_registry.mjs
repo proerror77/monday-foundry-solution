@@ -1,4 +1,5 @@
 // Controller-side Registry checks. Only MDN Agents submits compute invocations.
+import { isDeepStrictEqual } from 'node:util';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
@@ -94,8 +95,13 @@ function validatePolicy(policy) {
   check(policy.endpointId && policy.endpointRid && policy.endpointName && policy.datasetVersionId &&
     Number.isFinite(policy.costUsd) && policy.costUsd >= 0 && Number.isFinite(policy.expiresAt),
   'Missing endpoint, snapshot or cost');
-  check(policy.attemptId && policy.idempotencyKey && input.evolveJobId && isDigest(policy.snapshotDigest) &&
+  check(policy.attemptId && policy.idempotencyKey && isDigest(policy.snapshotDigest) &&
     isDigest(policy.release) && isDigest(policy.endpointConfigDigest), 'Incomplete attempt identity');
+  if ('evolveJobId' in input || 'roundNumber' in input) {
+    check(typeof input.evolveJobId === 'string' && input.evolveJobId.trim() &&
+      (op === 'evaluate_holdout' && input.isBaseline === true ? !('roundNumber' in input) :
+        Number.isSafeInteger(input.roundNumber) && input.roundNumber > 0), 'Invalid native round correlation');
+  }
   check([policy.startMs, policy.endMs, policy.sealedFromMs].every(Number.isSafeInteger) &&
     policy.startMs < policy.endMs && policy.endMs <= policy.sealedFromMs, 'Invalid data window');
   if (op === 'train') {
@@ -112,11 +118,11 @@ function validatePolicy(policy) {
 // The pilot calls its own authenticated worker directly, without a preselected strategy or model.
 const asyncRoles = {
   training: {
-    input: ['op', 'evolveJobId', 'trainingRunId', 'datasetSnapshotDigest', 'trainingSplitName', 'hyperparameters'],
+    input: ['op', 'trainingRunId', 'datasetSnapshotDigest', 'trainingSplitName', 'hyperparameters'],
     output: ['artifactDigest', 'artifactUri', 'trainingCostUsd', 'datasetSnapshotDigest'],
   },
   evaluation: {
-    input: ['op', 'evolveJobId', 'modelArtifactDigest', 'holdoutSnapshotDigest', 'holdoutSplitName', 'minSamples'],
+    input: ['op', 'modelArtifactDigest', 'holdoutSnapshotDigest', 'holdoutSplitName', 'minSamples'],
     output: ['modelArtifactDigest', 'holdoutSnapshotDigest', 'sampleCount', 'metrics', 'evalCostUsd'],
   },
 };
@@ -177,6 +183,13 @@ async function approvedLease(client, policy, currentWorker = true) {
     plan.proposedBy && plan.approvedBy && plan.proposedBy !== plan.approvedBy && isDigest(plan.codeDigest) &&
     (!currentWorker || asyncMode || plan.codeDigest === sha(worker)),
   'Independent plan approval or worker identity missing');
+  // Old native receipts predate trainingStages. They can be read but never authorize a new attempt.
+  if (currentWorker || policy.trainingStages !== undefined || !policy.input.evolveJobId) {
+    const stages = policy.trainingStages;
+    check(Array.isArray(stages) && stages.length && stages.every(s => typeof s === 'string' && s.trim()) &&
+      typeof plan.dependencies === 'string' && isDeepStrictEqual(JSON.parse(plan.dependencies)?.trainingStages, stages),
+    'Training stages differ from approved plan');
+  }
   check(Array.isArray(plan.datasetVersionRefs) && plan.datasetVersionRefs.includes(snapshot.snapshotId) &&
     snapshot.hash === policy.snapshotDigest, 'Snapshot outside approved plan');
   check(lease.studyRef === policy.studyId && plan.budgetRef && lease.budgetRef === plan.budgetRef,
@@ -221,7 +234,8 @@ export async function readbackAttempt(client, directory, artifactId, trainingTar
   const receipt = JSON.parse(await readFile(join(directory, 'receipt.json')));
   const { input } = policy;
   check(['studyId', 'planVersionId', 'leaseId', 'attemptId'].every(key => policy[key] && receipt[key] === policy[key]) &&
-    receipt.evolveJobId === input.evolveJobId && receipt.trainingRunId === (input.trainingRunId ?? null),
+    isDeepStrictEqual(receipt.trainingStages, policy.trainingStages) &&
+    (receipt.evolveJobId ?? null) === (input.evolveJobId ?? null) && receipt.trainingRunId === (input.trainingRunId ?? null),
   'Attempt receipt mismatch');
   const { lease, codeDigest } = await approvedLease(client, policy, Boolean(trainingTarget));
   check(lease.studyRef === policy.studyId && lease.requestId === digest(policy) && lease.allocationReceiptRef &&

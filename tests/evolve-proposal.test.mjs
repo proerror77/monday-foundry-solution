@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
 import { digest } from '@mdn-foundry/engine/packages/core/identity.js';
-import { proposeEvolve } from '../research-pipeline/research_proposal.mjs';
+import { proposeTraining } from '../research-pipeline/research_proposal.mjs';
 import { sha } from '../research-pipeline/research_outputs.mjs';
 
 const sequence = ['CreateStudy', 'RegisterHypothesis', 'StartStudyPlanning', 'SubmitResearchPlan'];
@@ -21,7 +21,7 @@ async function harness(t) {
   const plan = {
     studyId: 'study:example', hypothesisId: 'hyp:example', planVersionId: 'plan:example:v1', version: '1',
     title: 'Test', problem: 'Predict returns', hypothesis: 'Past returns help', feature: 'lag',
-    modelKind: 'dlrl_dqn_v1', methods: 'Supervised DL and offline DQN', dependencies: 'Python', validationProtocol: 'Freeze both arms and compare after costs.',
+    trainingStages: ['supervised_return', 'offline_dqn'], methods: 'Supervised DL and offline DQN', dependencies: 'Python', validationProtocol: 'Freeze both arms and compare after costs.',
     addressedDirectiveRefs: ['d:1', 'd:2'], directiveComplianceRationale: 'Apply costs equally.',
     budgetRef: 'budget:example', purgeMs: day, sealedFromMs: 4 * day,
   };
@@ -78,7 +78,7 @@ async function harness(t) {
       }
     },
   };
-  return { dir, file, plan, rows, actions, client, save, view, viewPath, run: () => proposeEvolve(client, file) };
+  return { dir, file, plan, rows, actions, client, save, view, viewPath, run: () => proposeTraining(client, file) };
 }
 
 test('CLI submits only for review, reconciles a lost write and reads back the same plan', async t => {
@@ -101,7 +101,7 @@ test('CLI submits only for review, reconciles a lost write and reads back the sa
   t.after(() => server.close());
   const token = join(h.dir, 'research.token');
   await writeFile(token, 'test-research');
-  const run = () => promisify(execFile)(process.execPath, ['research-pipeline/research.mjs', 'evolve', 'propose', h.file],
+  const run = () => promisify(execFile)(process.execPath, ['research-pipeline/research.mjs', 'training', 'propose', h.file],
     { env: { ...process.env, FOUNDRY_URL: 'http://127.0.0.1:' + server.address().port, FOUNDRY_RESEARCH_TOKEN_FILE: token } });
   await assert.rejects(run());
   assert.deepEqual(requests, sequence.slice(0, 2));
@@ -119,7 +119,8 @@ test('CLI submits only for review, reconciles a lost write and reads back the sa
   assert.deepEqual(saved.datasetVersionRefs, ['snapshot:train', 'snapshot:inner_development']);
   assert.deepEqual(saved.addressedDirectiveRefs, h.plan.addressedDirectiveRefs);
   assert.equal(JSON.parse(saved.dependencies).planDigest, planDigest);
-  assert.equal(JSON.parse(saved.dependencies).modelKind, h.plan.modelKind);
+  assert.deepEqual(JSON.parse(saved.dependencies).trainingStages, h.plan.trainingStages);
+  assert.equal('modelKind' in JSON.parse(saved.dependencies), false);
   assert.equal(h.rows.get(h.plan.studyId).state, 'AwaitingPlanApproval');
 });
 
@@ -145,8 +146,13 @@ for (const action of sequence) {
 }
 
 for (const [name, change, reason] of [
-  ['missing model family', h => delete h.plan.modelKind, /model|Incomplete/i],
-  ['unsupported model family', h => h.plan.modelKind = 'ridge', /model|Incomplete/i],
+  ['missing recipe', h => delete h.plan.trainingStages, /trainingStages/],
+  ['conflicting model family', h => h.plan.modelKind = 'dlrl_dqn_v1', /modelKind/],
+  ['empty recipe', h => h.plan.trainingStages = [], /trainingStages/],
+  ['non-string stage', h => h.plan.trainingStages = [42], /trainingStages/],
+  ['unknown stage', h => h.plan.trainingStages = ['ridge'], /trainingStages/],
+  ['duplicate stage', h => h.plan.trainingStages = ['offline_dqn', 'offline_dqn'], /trainingStages/],
+  ['reordered recipe', h => h.plan.trainingStages.reverse(), /trainingStages/],
   ['missing budget', h => h.rows.delete(h.plan.budgetRef), /Missing budget/],
   ['directive on second page omitted', h => h.plan.addressedDirectiveRefs.pop(), /active directives/],
   ['blank rationale', h => h.plan.directiveComplianceRationale = ' ', /Incomplete/],
@@ -193,6 +199,19 @@ for (const [name, change, reason] of [
   });
 }
 
+test('standalone supervised learning permits gaps without any RL transitions', async t => {
+  const h = await harness(t);
+  h.plan.trainingStages = ['supervised_return'];
+  h.plan.methods = 'Learn returns';
+  await h.view('train', v => {
+    v.rows[1].decisionMs++;
+    v.rows[1].realizedMs++;
+  });
+  await h.save();
+  const receipt = await h.run();
+  assert.deepEqual(JSON.parse(h.rows.get(receipt.planVersionId).dependencies).trainingStages, h.plan.trainingStages);
+});
+
 test('Planning permits a revised protocol under a fresh identity while preserving the first plan', async t => {
   const h = await harness(t);
   const v1 = await h.run();
@@ -200,7 +219,8 @@ test('Planning permits a revised protocol under a fresh identity while preservin
   h.plan.validationProtocol = 'Add an unguided control with the same budget.';
   await h.save();
   await assert.rejects(h.run(), /does not bind/);
-  h.plan.methods = 'DL and offline DQN with a different learning rate';
+  h.plan.methods = 'Standalone offline DQN';
+  h.plan.trainingStages = ['offline_dqn'];
   h.plan.version = '2';
   h.plan.planVersionId = 'plan:example:v2';
   await h.save();
@@ -209,7 +229,8 @@ test('Planning permits a revised protocol under a fresh identity while preservin
   const v2 = await h.run();
   assert.notEqual(v2.planDigest, v1.planDigest);
   assert.equal(h.rows.get(v2.planVersionId).methods, h.plan.methods);
-  assert.equal(h.rows.get(h.plan.hypothesisId).method, 'Evolve');
+  assert.deepEqual(JSON.parse(h.rows.get(v2.planVersionId).dependencies).trainingStages, h.plan.trainingStages);
+  assert.equal(h.rows.get(h.plan.hypothesisId).method, 'model_training');
   assert.equal(h.rows.get(v2.planVersionId).validationProtocol, h.plan.validationProtocol);
   assert.deepEqual(h.rows.get(v1.planVersionId), first);
   assert.deepEqual(h.actions, [...sequence, 'SubmitResearchPlan']);

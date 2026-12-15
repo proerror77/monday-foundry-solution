@@ -110,7 +110,7 @@ const ENDPOINT_SPECS = [
     classification: { sensitivity: 'INTERNAL', compartments: [] },
     inputSchema: {
       type: 'object',
-      required: ['op', 'evolveJobId', 'trainingRunId', 'datasetSnapshotDigest', 'trainingSplitName', 'hyperparameters'],
+      required: ['op', 'trainingRunId', 'datasetSnapshotDigest', 'trainingSplitName', 'hyperparameters'],
     },
     outputSchema: {
       type: 'object',
@@ -133,7 +133,7 @@ const ENDPOINT_SPECS = [
     classification: { sensitivity: 'INTERNAL', compartments: [] },
     inputSchema: {
       type: 'object',
-      required: ['op', 'evolveJobId', 'modelArtifactDigest', 'holdoutSnapshotDigest', 'holdoutSplitName', 'minSamples'],
+      required: ['op', 'modelArtifactDigest', 'holdoutSnapshotDigest', 'holdoutSplitName', 'minSamples'],
     },
     outputSchema: {
       type: 'object',

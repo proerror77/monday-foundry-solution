@@ -78,6 +78,7 @@ def attempt(name, model=None):
     p = dict(executionMode='async_callback', backend='colab', gpu='T4', poolRef='colab:test:T4',
         transportDigest=sha(Path('research-pipeline/evolve_colab.py').read_bytes()),
         workerDigest=sha(endpoint.read_bytes()), timeoutSeconds=180, expiresAt=time.time()+200,
+        trainingStages=['supervised_return','offline_dqn'],
         feature='f', startMs=t, endMs=t+4*horizon, sealedFromMs=11*horizon, snapshotDigest=sha(raw), costUsd=0,
         op='train' if train else 'evaluate_holdout', artifactPrefix='file:///local/private-token', roundTripBps=15)
     p['input'] = dict(op=p['op'], trainingRunId='run1')
@@ -124,14 +125,91 @@ assert calls == ['upload','exec','download'] * 2
 `);
 });
 
+test('independent training and scoring replay through the pinned worker with no workflow identifiers', () => {
+  scenario(`
+worker = runpy.run_path(str(endpoint))
+for stages in [['supervised_return'], ['offline_dqn'], ['supervised_return','offline_dqn']]:
+    name = '-'.join(stages)
+    d,p = attempt(name)
+    p['trainingStages'] = stages
+    result, model = invoke(d,p)
+    assert json.loads(model)['trainingStages'] == stages
+    assert (result,model) == worker['fit'](worker['load_rows'](d,p),p)
+    d,p = attempt(name+'-development', model)
+    p['trainingStages'] = stages
+    assert invoke(d,p) == worker['score'](d,worker['load_rows'](d,p),p)
+`);
+});
+
+test('each adapter runs only the selected optimizers and only DQN needs Bellman transitions', () => {
+  scenario(`
+worker = runpy.run_path(str(endpoint))
+fit = worker['fit']
+d,p = attempt('training')
+rows = worker['load_rows'](d,p)
+detached = [rows[0],rows[2]]
+for stages, schedule in [
+    (['supervised_return'], [(1,24)]),
+    (['offline_dqn'], [(3,3)]*8),
+    (['supervised_return','offline_dqn'], [(1,24)] + [(3,3)]*8),
+]:
+    p['trainingStages'] = stages
+    observed = []
+    def record(layers, signals, targets, rate, epochs):
+        observed.append((len(targets[0]),epochs))
+        worker['optimize'](layers,signals,targets,rate,epochs)
+    with patch.dict(fit.__globals__,optimize=record):
+        fit(rows,p)
+    assert observed == schedule
+    if 'offline_dqn' not in stages:
+        fit(detached,p)
+        continue
+    try:
+        fit(detached,p)
+    except ValueError:
+        continue
+    raise AssertionError('expected rejection for disconnected transitions')
+`);
+});
+
+test('unknown, missing, duplicate, reversed and substituted training stages fail before upload', () => {
+  scenario(`
+for i, stages in enumerate([None, [], 'offline_dqn', ['unknown'], [{}], ['offline_dqn','offline_dqn'],
+                            ['offline_dqn','supervised_return'], ['behavior_cloning']]):
+    d,p = attempt('invalid'+str(i))
+    p['trainingStages'] = stages
+    refused(d,p)
+d,p = attempt('missing')
+del p['trainingStages']
+refused(d,p)
+assert not calls
+d,p = attempt('train')
+result,model = invoke(d,p)
+calls.clear()
+d,p = attempt('score',model)
+p['trainingStages'] = ['offline_dqn']
+refused(d,p)
+assert not calls
+worker = runpy.run_path(str(endpoint))
+try:
+    worker['score'](d,worker['load_rows'](d,p),p)
+except ValueError:
+    pass
+else:
+    raise AssertionError('accepted a model fitted by a different adapter')
+`);
+});
+
 test('Colab verifies the trained model even when a changed payload has valid transfer digests', () => {
   scenario(`
 d,p = attempt('training')
 result,model = invoke(d,p)
-for key,value in [('learningRate',0.02),('kind','ridge'),('feature','other'),('trainingRunId','other'),
+for key,value in [('trainingStages',['supervised_return']),('learningRate',0.02),('kind','ridge'),('feature','other'),('trainingRunId','other'),
                   ('horizonMs',3600_000),('trainingSnapshot',sha(b'other')),('trainingEndMs',p['endMs']+1),('layers',[])]:
     changed = json.loads(model)
     changed[key] = value
+    if key == 'trainingStages':
+        changed['kind'] = 'supervised_return_v1'  # Valid recipe, wrong admission.
     encoded = json.dumps(changed)
     claimed = dict(result,artifactDigest=sha(encoded.encode()))
     raw = json.dumps(dict(inputDigest='input',model=encoded,result=claimed)).encode()

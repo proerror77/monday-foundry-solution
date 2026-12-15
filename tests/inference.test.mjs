@@ -16,16 +16,18 @@ const models = JSON.parse(execFileSync('python3', ['-I', '-c', `
 import json, runpy
 from uuid import uuid4
 worker = runpy.run_path('research-pipeline/evolve_endpoint.py')
-def train(rate, direction):
+def train(stages, rate, direction):
     horizon = 8 * 3_600_000
     rows = [(x, direction * 100 * x, i * horizon, (i + 1) * horizon) for i, x in enumerate([-1, 1] * 8)]
     snapshot = worker['digest'](worker['encode'](rows))
     policy = {'input': {'trainingRunId': str(uuid4()), 'hyperparameters': {'learningRate': rate}},
-              'feature': 'signal', 'endMs': 17 * horizon, 'snapshotDigest': snapshot,
+              'trainingStages': stages, 'feature': 'signal', 'endMs': 17 * horizon, 'snapshotDigest': snapshot,
               'artifactPrefix': 'model:example', 'costUsd': 0}
     result, raw = worker['fit'](rows, policy)
     return [result, raw.decode(), worker['predict'](json.loads(raw), 2)]
-print(json.dumps([train(0.01, 1), train(0.02, -1)]))
+chain = ['supervised_return', 'offline_dqn']
+print(json.dumps([train(chain, 0.01, 1), train(chain, 0.02, -1),
+                  train(['supervised_return'], 0.01, 1), train(['offline_dqn'], 0.01, 1)]))
 `]));
 
 async function fixture(t) {
@@ -94,7 +96,7 @@ async function fixture(t) {
   return { options, base, headers, calls, endpoint, attempt, resources, server };
 }
 
-test('one authenticated, unbound Foundry endpoint serves two DL/RL versions by digest with worker parity', async t => {
+test('one authenticated, unbound Foundry endpoint serves independent and composed adapters by digest with worker parity', async t => {
   const h = await fixture(t);
   registerComputeEndpointSchema.parse(inferenceSpec(9001));
   const health = await fetch(h.base + '/health', { headers: h.headers });
@@ -102,7 +104,9 @@ test('one authenticated, unbound Foundry endpoint serves two DL/RL versions by d
   assert.deepEqual(await health.json(), { healthy: true, ontologyRelease: h.options.release });
   assert.equal((await fetch(h.base + '/health')).status, 403);
   assert.deepEqual(h.calls, ['list_resources']);
-  assert.deepEqual(models.map(([, , action]) => action), [1, -1]);
+  assert.deepEqual(models.map(([, , action]) => action), [1, -1, 1, 1]);
+  assert.deepEqual(models.map(([, raw]) => JSON.parse(raw).kind),
+    ['dlrl_dqn_v1', 'dlrl_dqn_v1', 'supervised_return_v1', 'offline_dqn_v1']);
   for (const [i, [, , prediction]] of models.entries()) {
     const { post, model } = await h.attempt(i);
     const response = await post();
@@ -222,6 +226,7 @@ test('rejects extra inputs, forward observations, stale features and invalid lin
 test('a valid digest cannot substitute for a verified policy and matching training record', async t => {
   for (const change of [
     { kind: 'ridge' }, { layers: [] }, { trainingRunId: randomUUID() },
+    { trainingStages: undefined }, { trainingStages: ['offline_dqn'] }, { trainingStages: ['untrusted'] },
     { trainingSnapshot: sha('foreign') }, { trainingEndMs: cutoff + 501 }, { feature: 'other' }, { learningRate: 0.02 },
   ]) {
     const h = await fixture(t);

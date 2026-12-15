@@ -274,11 +274,11 @@ test('historical proof binds a prior training attempt to this study, worker, dat
   const sha = bytes => createHash('sha256').update(bytes).digest('hex');
   const snapshot = sha('training-snapshot');
   const trained = {
-    op: 'train', evolveJobId: 'job', trainingRunId: 'run', modelName: 'dlrl_dqn_v1', targetVersion: 'v1',
+    op: 'train', trainingRunId: 'run', modelName: 'dlrl_dqn_v1', targetVersion: 'v1',
     trainingSplitName: 'train', datasetSnapshotDigest: snapshot, hyperparameters: { learningRate: 0.01 },
   };
   const policy = {
-    op: 'train', input: trained, studyId: 'study', leaseId: 'prior-lease', planVersionId: 'plan',
+    op: 'train', trainingStages: ['supervised_return', 'offline_dqn'], input: trained, studyId: 'study', leaseId: 'prior-lease', planVersionId: 'plan',
     endpointId: 'train', endpointName: 'train', endpointRid: 'rid.train', endpointConfigDigest: endpoints[0].configDigest,
     attemptId: 'attempt', idempotencyKey: 'request', costUsd: 1, expiresAt: input.now / 1000,
     snapshotDigest: snapshot, datasetVersionId: 'snapshot', release: sha('release'), startMs: 1, endMs: 2, sealedFromMs: 3,
@@ -290,11 +290,12 @@ test('historical proof binds a prior training attempt to this study, worker, dat
   writeFileSync(join(dir, 'admission.json'), JSON.stringify(policy));
   writeFileSync(join(dir, 'receipt.json'), JSON.stringify({
     studyId: 'study', planVersionId: 'plan', leaseId: 'prior-lease', attemptId: 'attempt',
-    evolveJobId: 'job', trainingRunId: 'run', invocationId: 'invocation', result,
+    trainingStages: policy.trainingStages, evolveJobId: null, trainingRunId: 'run', invocationId: 'invocation', result,
   }));
   const records = {
     ResearchPlanVersion: {
       planVersionId: 'plan', studyRef: 'study', budgetRef: 'budget', approvalState: 'approved', proposedBy: 'a', approvedBy: 'b',
+      dependencies: JSON.stringify({ trainingStages: policy.trainingStages }),
       datasetVersionRefs: ['snapshot'], codeDigest: sha(readFileSync('research-pipeline/evolve_endpoint.py')),
     },
     DatasetVersion: { snapshotId: 'snapshot', hash: snapshot },
@@ -342,13 +343,13 @@ test('an async endpoint must declare its exact role and never supplies training 
   Object.assign(training, {
     executionMode: 'async_callback', kind: 'gpu_compute',
     inputSchema: { type: 'object', required:
-      ['op', 'evolveJobId', 'trainingRunId', 'datasetSnapshotDigest', 'trainingSplitName', 'hyperparameters'] },
+      ['op', 'trainingRunId', 'datasetSnapshotDigest', 'trainingSplitName', 'hyperparameters'] },
     outputSchema: { type: 'object', required: ['artifactDigest', 'artifactUri', 'trainingCostUsd', 'datasetSnapshotDigest'] },
   });
   Object.assign(evaluation, {
     executionMode: 'async_callback', kind: 'gpu_compute',
     inputSchema: { type: 'object', required:
-      ['op', 'evolveJobId', 'modelArtifactDigest', 'holdoutSnapshotDigest', 'holdoutSplitName', 'minSamples'] },
+      ['op', 'modelArtifactDigest', 'holdoutSnapshotDigest', 'holdoutSplitName', 'minSamples'] },
     outputSchema: { type: 'object', required:
       ['modelArtifactDigest', 'holdoutSnapshotDigest', 'sampleCount', 'metrics', 'evalCostUsd'] },
   });
