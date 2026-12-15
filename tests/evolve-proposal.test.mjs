@@ -21,7 +21,7 @@ async function harness(t) {
   const plan = {
     studyId: 'study:example', hypothesisId: 'hyp:example', planVersionId: 'plan:example:v1', version: '1',
     title: 'Test', problem: 'Predict returns', hypothesis: 'Past returns help', feature: 'lag',
-    methods: 'Ridge', dependencies: 'Python', validationProtocol: 'Freeze both arms and compare after costs.',
+    modelKind: 'dlrl_dqn_v1', methods: 'Supervised DL and offline DQN', dependencies: 'Python', validationProtocol: 'Freeze both arms and compare after costs.',
     addressedDirectiveRefs: ['d:1', 'd:2'], directiveComplianceRationale: 'Apply costs equally.',
     budgetRef: 'budget:example', purgeMs: day, sealedFromMs: 4 * day,
   };
@@ -32,7 +32,7 @@ async function harness(t) {
     const startMs = split === 'train' ? day : 3 * day;
     const endMs = startMs + day;
     const data = { split, feature: plan.feature, rows: [1, 2].map(i => ({
-      availableMs: startMs, decisionMs: startMs + i * 10, realizedMs: startMs + i * 10 + 5,
+      availableMs: startMs, decisionMs: startMs + (i - 1) * day / 3, realizedMs: startMs + i * day / 3,
       signal: i, forwardBps: i,
     })) };
     change?.(data);
@@ -119,6 +119,7 @@ test('CLI submits only for review, reconciles a lost write and reads back the sa
   assert.deepEqual(saved.datasetVersionRefs, ['snapshot:train', 'snapshot:inner_development']);
   assert.deepEqual(saved.addressedDirectiveRefs, h.plan.addressedDirectiveRefs);
   assert.equal(JSON.parse(saved.dependencies).planDigest, planDigest);
+  assert.equal(JSON.parse(saved.dependencies).modelKind, h.plan.modelKind);
   assert.equal(h.rows.get(h.plan.studyId).state, 'AwaitingPlanApproval');
 });
 
@@ -144,6 +145,8 @@ for (const action of sequence) {
 }
 
 for (const [name, change, reason] of [
+  ['missing model family', h => delete h.plan.modelKind, /model|Incomplete/i],
+  ['unsupported model family', h => h.plan.modelKind = 'ridge', /model|Incomplete/i],
   ['missing budget', h => h.rows.delete(h.plan.budgetRef), /Missing budget/],
   ['directive on second page omitted', h => h.plan.addressedDirectiveRefs.pop(), /active directives/],
   ['blank rationale', h => h.plan.directiveComplianceRationale = ' ', /Incomplete/],
@@ -168,6 +171,13 @@ for (const [name, change, reason] of [
   ['swapped split', h => h.view('train', v => v.split = 'inner_development'), /view validation/],
   ['different feature', h => h.view('train', v => v.feature = 'other'), /view validation/],
   ['future feature', h => h.view('train', v => v.rows[0].availableMs = 2 * day), /view validation/],
+  ['mismatched development horizon', h => h.view('inner_development', v => {
+    for (const row of v.rows) row.realizedMs--;
+  }), /view validation/],
+  ['no contiguous training transitions', h => h.view('train', v => {
+    v.rows[1].decisionMs++;
+    v.rows[1].realizedMs++;
+  }), /view validation/],
   ['overlapping returns', h => h.view('train', v => v.rows[0].realizedMs += 6), /view validation/],
   ['sealed outcome', h => h.view('inner_development', v => v.rows[1].realizedMs = 4 * day), /view validation/],
   ['extra field', h => h.view('train', v => v.rows[0].extra = 1), /view validation/],
@@ -190,7 +200,7 @@ test('Planning permits a revised protocol under a fresh identity while preservin
   h.plan.validationProtocol = 'Add an unguided control with the same budget.';
   await h.save();
   await assert.rejects(h.run(), /does not bind/);
-  h.plan.methods = 'Ridge with a second regularization value';
+  h.plan.methods = 'DL and offline DQN with a different learning rate';
   h.plan.version = '2';
   h.plan.planVersionId = 'plan:example:v2';
   await h.save();

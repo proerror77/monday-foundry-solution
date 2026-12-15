@@ -5,7 +5,7 @@ The [system architecture](../../ARCHITECTURE.md) defines the trading boundary.
 
 ## One study, two decisions
 
-Consider a Ridge study comparing a frozen baseline against a different regularization strength.
+Compare a frozen deep Q-network baseline with challengers trained at different learning rates.
 AIP Evolve may choose a development winner by comparing net returns on an inner development window.
 An independent evaluator then decides whether that frozen candidate meets Monday's validation protocol.
 The evaluator can reject every candidate. A completed search never authorizes a trade.
@@ -181,12 +181,12 @@ Any package upgrade or installation requires its own compatibility and rollback 
 - [Foundry model binding, approval and readback tests](https://github.com/proerror77/MDN-Foundry/blob/ddd9517c788d7c7694faba9832a2c3638440a3cc/tests/100-ml-evolve-closed-loop.test.ts)
 - [Current MondayV2 guards](../../solution-v2/implementation.mjs) and [lifecycle transitions](../../solution-v2/machinery/index.mjs)
 
-## Ridge development diagnostics
+## Offline deep Q-network development diagnostics
 
 The baseline and every challenger use the same scoring rules. Keep the native zero-safety-regression constraint enabled.
 
 - `meanNetBps` averages net outcomes over every row. Abstentions contribute zero.
-- `executedCount` counts simulated decisions where the absolute forecast strictly exceeds the round-trip cost.
+- `executedCount` counts simulated short and long actions. A flat action contributes no cost or return.
 - `safetyScore` measures the fraction of executed decisions with nonnegative outcomes after costs. It is zero when no decisions execute.
 
 This bounded proxy measures the frequency of nonnegative outcomes. It cannot establish financial safety, loss magnitude or promotion eligibility.

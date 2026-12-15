@@ -68,20 +68,21 @@ def attempt(name, model=None):
     (d/'colab.json').write_text('private-token')
     train = model is None
     split = 'train' if train else 'inner_development'
-    t = 0 if train else 1000
+    horizon = 8 * 3600_000
+    t = 0 if train else 7 * horizon
     view = dict(feature='f', split=split, rows=[
-        dict(signal=v,forwardBps=12*v,availableMs=t+i*10,decisionMs=t+i*10,realizedMs=t+i*10+1)
+        dict(signal=v,forwardBps=100*v,availableMs=t+i*horizon,decisionMs=t+i*horizon,realizedMs=t+(i+1)*horizon)
         for i,v in enumerate([-1,0,1])])
     raw = json.dumps(view).encode()
     (d/'view.json').write_bytes(raw)
     p = dict(executionMode='async_callback', backend='colab', gpu='T4', poolRef='colab:test:T4',
         transportDigest=sha(Path('research-pipeline/evolve_colab.py').read_bytes()),
         workerDigest=sha(endpoint.read_bytes()), timeoutSeconds=180, expiresAt=time.time()+200,
-        feature='f', startMs=t, endMs=t+500, sealedFromMs=2000, snapshotDigest=sha(raw), costUsd=0,
-        op='train' if train else 'evaluate_holdout', artifactPrefix='file:///local/private-token', roundTripBps=3)
+        feature='f', startMs=t, endMs=t+4*horizon, sealedFromMs=11*horizon, snapshotDigest=sha(raw), costUsd=0,
+        op='train' if train else 'evaluate_holdout', artifactPrefix='file:///local/private-token', roundTripBps=15)
     p['input'] = dict(op=p['op'], trainingRunId='run1')
     if train:
-        p['input'].update(trainingSplitName='train',hyperparameters={'alpha':1},datasetSnapshotDigest=sha(raw))
+        p['input'].update(trainingSplitName='train',hyperparameters={'learningRate':0.01},datasetSnapshotDigest=sha(raw))
     else:
         (d/'model.json').write_bytes(model)
         p['modelDigest'] = sha(model)
@@ -109,6 +110,8 @@ d,p = attempt('training')
 result,model = invoke(d,p)
 assert result['artifactDigest'] == sha(model) and result['metrics']['sampleCount'] == 3
 assert result['artifactUri'] == p['artifactPrefix']+'/'+sha(model)
+assert json.loads(model)['kind'] == 'dlrl_dqn_v1'
+assert json.loads(model)['learningRate'] == p['input']['hyperparameters']['learningRate']
 assert not (d/'colab/stopped').exists()
 assert (d/'colab.json').read_text() == 'private-token'
 refused(d,p)
@@ -116,8 +119,27 @@ assert calls == ['upload','exec','download']
 d,p = attempt('development',model)
 evaluation,no_model = invoke(d,p)
 assert no_model is None and evaluation['sampleCount']==3
-assert evaluation['metrics'] == dict(meanNetBps=6,executedCount=2,safetyScore=1)
+assert evaluation['metrics'] == dict(meanNetBps=170/3,executedCount=2,safetyScore=1)
 assert calls == ['upload','exec','download'] * 2
+`);
+});
+
+test('Colab verifies the trained model even when a changed payload has valid transfer digests', () => {
+  scenario(`
+d,p = attempt('training')
+result,model = invoke(d,p)
+for key,value in [('learningRate',0.02),('kind','ridge'),('feature','other'),('trainingRunId','other'),
+                  ('horizonMs',3600_000),('trainingSnapshot',sha(b'other')),('trainingEndMs',p['endMs']+1),('layers',[])]:
+    changed = json.loads(model)
+    changed[key] = value
+    encoded = json.dumps(changed)
+    claimed = dict(result,artifactDigest=sha(encoded.encode()))
+    raw = json.dumps(dict(inputDigest='input',model=encoded,result=claimed)).encode()
+    try:
+        transport['verify'](raw,b'MONDAY_RESULT_'+sha(raw).encode(),'input',p,3,8*3600_000)
+    except ValueError:
+        continue
+    raise AssertionError('expected rejection: '+key)
 `);
 });
 
@@ -128,7 +150,7 @@ def verify(metrics):
     result = dict(modelArtifactDigest=p['modelDigest'],holdoutSnapshotDigest=p['snapshotDigest'],
                   evalCostUsd=0,sampleCount=3,metrics=metrics)
     raw = json.dumps(dict(inputDigest='input',model=None,result=result)).encode()
-    return transport['verify'](raw,b'MONDAY_RESULT_'+sha(raw).encode(),'input',p,3)
+    return transport['verify'](raw,b'MONDAY_RESULT_'+sha(raw).encode(),'input',p,3,8*3600_000)
 valid = dict(meanNetBps=-2,executedCount=2,safetyScore=0.5)
 assert verify(valid)[0]['metrics'] == valid
 assert verify(dict(meanNetBps=0,executedCount=0,safetyScore=0))[0]['metrics']['executedCount'] == 0
