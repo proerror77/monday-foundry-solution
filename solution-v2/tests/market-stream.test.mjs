@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -169,4 +169,91 @@ test('shutdown releases the lock even when a response body ignores cancellation'
   await assert.rejects(streamMarket({ ...options, signal: stop.signal, fetchImpl }), /ignored cancellation/);
   assert.equal(read(options.out).reason, 'stalled-poll');
   assert.equal((await streamMarket(options)).markets.hyperliquid.captures, 1);
+});
+
+test('rolling mode must start fresh and cannot switch modes on restart', async t => {
+  for (const rolling of [false, true]) {
+    const options = setup(t);
+    const first = await streamMarket({ ...options, rolling });
+    await assert.rejects(streamMarket({ ...options, rolling: !rolling }), /retention mode/);
+    assert.deepEqual(read(options.out), first);
+    verifyMarketSnapshot(join(options.out, first.markets.hyperliquid.latest.dir));
+  }
+  const options = setup(t);
+  writeFileSync(join(options.out, 'unrelated'), 'keep');
+  await assert.rejects(streamMarket({ ...options, rolling: true }), /empty dedicated/);
+  await assert.rejects(streamMarket({ ...options, rolling: 'false' }), /configuration/);
+});
+
+test('rolling restart retires only the oldest verified capture and counts the remaining files', async t => {
+  const options = { ...setup(t), rolling: true };
+  const root = join(options.out, 'captures/hyperliquid');
+  const hashes = [];
+  for (let i = 0; i < 60; i++) hashes.push((await streamMarket(options)).markets.hyperliquid.latest.hash);
+  const full = read(options.out);
+  assert.deepEqual(full.markets.hyperliquid.retained, hashes);
+  await assert.rejects(streamMarket({ ...options, maxBytes: full.bytes + 1 }), /storage limit/);
+  assert.deepEqual(readdirSync(root).sort(), hashes.slice().sort());
+  const rotated = await streamMarket(options);
+  const row = rotated.markets.hyperliquid;
+  assert.equal(rotated.format, 'monday.market-stream.rolling.v1');
+  assert.equal(row.captures, 61);
+  assert.deepEqual(row.retained, [...hashes.slice(1), row.latest.hash]);
+  assert.deepEqual(readdirSync(root).sort(), row.retained.slice().sort());
+  verifyMarketSnapshot(join(options.out, row.latest.dir));
+  const restarted = await streamMarket({ ...options, fetchImpl: async () => new Response('', { status: 429 }) });
+  assert.equal(restarted.bytes, rotated.bytes);
+  assert.deepEqual(restarted.markets.hyperliquid.retained, row.retained);
+});
+
+test('rolling expiry rejects tampering, protects latest and recovers a partial retirement', async t => {
+  const options = { ...setup(t), rolling: true };
+  const { out } = options;
+  const root = join(out, 'captures/hyperliquid');
+  const first = (await streamMarket(options)).markets.hyperliquid.latest;
+  for (let i = 1; i < 60; i++) await streamMarket(options);
+  const oldest = join(out, first.dir);
+  const foreign = join(oldest, 'other');
+  writeFileSync(foreign, 'keep');
+  await assert.rejects(streamMarket(options), /Unexpected rolling file/);
+  assert.equal(readFileSync(foreign, 'utf8'), 'keep');
+  const blocked = read(out);
+  const row = blocked.markets.hyperliquid;
+  assert.equal(row.expiring, first.hash);
+  verifyMarketSnapshot(join(out, row.latest.dir));
+  unlinkSync(foreign);
+  const evidence = join(oldest, first.hash + '.json');
+  const original = readFileSync(evidence);
+  writeFileSync(evidence, 'altered');
+  await assert.rejects(streamMarket(options), /digest mismatch/);
+  assert.equal(readFileSync(evidence, 'utf8'), 'altered');
+  unlinkSync(evidence);
+  symlinkSync(join(out, 'status.json'), evidence);
+  await assert.rejects(streamMarket(options), /Unexpected stream entry/);
+  unlinkSync(evidence);
+  writeFileSync(evidence, original);
+  row.expiring = row.latest.hash;
+  writeFileSync(join(out, 'status.json'), JSON.stringify(blocked));
+  await assert.rejects(streamMarket(options), /Bad rolling window/);
+  verifyMarketSnapshot(join(out, row.latest.dir));
+  row.expiring = first.hash;
+  writeFileSync(join(out, 'status.json'), JSON.stringify(blocked));
+  const retired = join(root, '.expiring-' + first.hash);
+  renameSync(oldest, retired);
+  unlinkSync(join(retired, 'manifest-index.json'));
+  const resumed = await streamMarket(options);
+  assert.equal(resumed.markets.hyperliquid.captures, 62);
+  assert.equal(resumed.markets.hyperliquid.expiring, undefined);
+  assert.deepEqual(readdirSync(root).sort(), resumed.markets.hyperliquid.retained.slice().sort());
+  verifyMarketSnapshot(join(out, resumed.markets.hyperliquid.latest.dir));
+});
+
+test('restart never recursively removes foreign staging contents', async t => {
+  const options = { ...setup(t), rolling: true };
+  await streamMarket(options);
+  const dir = join(options.out, '.staging');
+  mkdirSync(dir);
+  writeFileSync(join(dir, 'foreign'), 'preserve');
+  await assert.rejects(streamMarket(options), /Unexpected market staging file/);
+  assert.equal(readFileSync(join(dir, 'foreign'), 'utf8'), 'preserve');
 });
