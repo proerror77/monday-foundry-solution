@@ -4,6 +4,7 @@ import { domain, entity, field, history, instant, lifecycle, oneOf, ref, refs, s
 export const strategy = domain('Strategy', '策略', 'Which strategy version passed which validation, and whether it may be promoted, deployed or retired', [
   entity('Strategy', 'Strategy', 'A strategy: its objective, kind of method, markets and owner', {
     id: 'strategyId',
+    mevFamily: field('Declared MEV method', oneOf('cex_dex', 'dex_dex', 'backrun', 'liquidation', 'jit_liquidity', 'intent_solver', 'cross_chain')),
     objective: field('Objective'), methodCategory: field('Kind of method'), markets: field('Markets it applies to'), owner: field('Owner', text, true),
   }),
   entity('StrategyProposal', 'Strategy Proposal', 'A strategy proposed from one or more Studies and Findings, with its objective and evidence', {

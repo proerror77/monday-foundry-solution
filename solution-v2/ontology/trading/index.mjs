@@ -1,6 +1,31 @@
 // Trading: runtimes, venues and instruments, trading results, execution health and reconciliation. Orders are filled by the
 // native engine; here they are read-only summaries or references to its ledger.
-import { domain, entity, field, history, instant, lifecycle, number, oneOf, ref, refs, text } from '../define.mjs';
+import { count, domain, entity, field, history, instant, key, lifecycle, number, oneOf, ref, refs, text } from '../define.mjs';
+
+// Keep related parts of each observation together. An absent observation makes no claim.
+const record = (required, optional = {}) => ({
+  type: 'object', additionalProperties: false, required: Object.keys(required), properties: { ...required, ...optional },
+});
+const provenance = { source: text, knownAt: instant };
+const attribution = { ...provenance, basis: oneOf('observed', 'inferred') };
+// Asset-scoped integer strings preserve native units beyond JavaScript's safe integer range.
+const amount = record({
+  assetId: key, atoms: { type: 'string', pattern: '^(0|[1-9][0-9]*)$', maxLength: 100 },
+  decimals: { type: 'integer', minimum: 0, maximum: 255 },
+});
+const transaction = { ...provenance, chainId: key, transactionId: key };
+const chainTransaction = {
+  oneOf: [
+    record({ ...transaction, inclusion: oneOf('pending', 'not_included', 'unknown') }),
+    record({
+      ...transaction, inclusion: oneOf('included', 'finalized', 'reorged'),
+      blockHash: key, blockNumber: count, transactionIndex: count, outcome: oneOf('success', 'reverted', 'failed', 'unknown'),
+    }),
+  ],
+};
+const executionCost = record({
+  ...provenance, kind: oneOf('network_fee', 'builder_payment', 'venue_fee', 'financing', 'other'), amount,
+});
 
 export const trading = domain('Trading', '交易', 'Runtimes, trading results, execution health and reconciliation', [
   entity('TradingRuntime', 'Trading Runtime', 'A native engine: its version, where it is deployed, its endpoint, capabilities and health', {
@@ -11,20 +36,45 @@ export const trading = domain('Trading', '交易', 'Runtimes, trading results, e
   }),
   entity('ExecutionVenue', 'Execution Venue', 'An exchange, a broker or a chain: a stable identity, the version of its rules, its status', {
     id: 'venueId',
+    exchangeModel: field('Who operates the exchange, independent of matching mechanism', oneOf('cex', 'dex')),
+    chainId: field('Network identifier including its namespace', key), protocolId: field('Protocol deployment on this network', key),
     kind: field('Kind', oneOf('exchange', 'broker', 'chain'), true), rulesVersion: field('Version of its rules'), status: field('Status', oneOf('active', 'restricted', 'closed', 'unknown')),
   }),
   entity('Instrument', 'Instrument', 'A thing traded on a venue: a stable identity, the version of its rules, its status', {
     id: 'instrumentId',
+    marketMechanism: field('How orders match or swaps are priced', oneOf('order_book', 'amm', 'hybrid', 'other')),
+    productKind: field('Contract or spot market', oneOf('spot', 'perpetual', 'future', 'option', 'other')),
+    baseAssetId: field('Venue or chain scoped base asset', key), quoteAssetId: field('Venue or chain scoped quote asset', key),
+    poolId: field('Pool identity within its network and protocol, for a pool-specific instrument', key),
     venueRef: ref('ExecutionVenue', 'instruments', 'Venue'), symbol: field('Symbol on the venue', text, true),
     rulesVersion: field('Version of its rules'), status: field('Status', oneOf('trading', 'halted', 'delisted', 'unknown')),
   }),
   entity('Order', 'Order', 'A read-only summary of an order, or a reference to it in the native ledger', {
     id: 'orderId',
+    side: field('Direction in the base asset', oneOf('buy', 'sell')), requestedAmount: field('Requested quantity with its unit', amount),
+    orderType: field('Order instruction reported by the venue', oneOf('market', 'limit', 'stop', 'stop_limit', 'other')),
+    limitPrice: field('Limit in quote asset per quoted unit of the instrument', amount),
+    orderStatus: field('Last reported venue state, independent of any chain receipt', oneOf('pending', 'open', 'partially_filled', 'filled', 'cancelled', 'rejected', 'expired')),
+    knownAt: field('When this order summary became available from the ledger', instant),
+    mevLeg: field('Order grouping and proposed role. Leg index does not imply block ordering', record({
+      ...attribution, groupId: key, legIndex: count, role: oneOf('swap', 'cex_hedge', 'dex_hedge', 'liquidation', 'liquidity', 'other'),
+    }, { bundleId: key, triggerTransactionId: key })),
+    searcherAttribution: field('Evidence for the searcher identity, distinct from the sender address', record({ ...attribution, searcherId: key })),
+    chainTransaction: field('Transaction observation with block position and outcome only for a witnessed inclusion', chainTransaction),
+    executionCosts: field('Actual separate debits, recorded once per transaction or venue order. Exclude costs already in fill amounts',
+      { type: 'array', items: executionCost }),
     accountRef: history('TradingAccount', 'Account'), instrumentRef: history('Instrument', 'Instrument'),
     externalOrderId: field('What the venue calls it', text, true), ledgerRef: field('Native ledger', text, true), summary: field('Summary'),
   }),
   entity('Fill', 'Fill', 'A read-only summary of a fill, or a reference to it in the native ledger', {
     id: 'fillId',
+    liquidityRole: field('Role reported by the venue for this fill', oneOf('maker', 'taker')),
+    execution: field('Filled quantity in contracts or base units and quote price per quoted unit, independent of asset settlement', record({
+      ...provenance, quantity: amount, price: amount, executedAt: instant,
+    })),
+    settlement: field('Executed asset flows on this fill or swap hop, from the trader perspective', record({
+      ...provenance, paid: amount, received: amount, executedAt: instant,
+    }, { poolId: key, logIndex: count })),
     orderRef: ref('Order', 'fills', 'Order'), externalFillId: field('What the venue calls it', text, true), ledgerRef: field('Native ledger', text, true), summary: field('Summary'),
   }),
   entity('TradingPerformanceSnapshot', 'Trading Performance Snapshot', 'Actual return, cost, volume and slippage of a strategy or portfolio over a window, with its data time and source', {
