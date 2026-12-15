@@ -624,3 +624,59 @@ test('Colab 7-op adapter enforces strict typed allowlist, output redaction, vers
   const mismatchRows = colabRows({ at: '2026-12-07T00:00:00.000Z', version: 'Version: 0.9.0\n', whoami, usage: 'Current balance: 10 compute units\nUsage rate: 0/hr\nActive assignments: 0\n', sessions: '[colab] No active sessions found on server.\n', help });
   assert.equal(mismatchRows.find(r => r.key === 'colab:AllocateCompute').properties.availabilityState, 'unknown');
 });
+
+test('venue and strategy registration keep source ownership and use their object schemas', async () => {
+  const { handlers } = register();
+  for (const [action, type, input] of [
+    ['RegisterExecutionVenue', 'ExecutionVenue', {
+      venueId: 'venue:chain:sample', title: 'Network', kind: 'chain', status: 'unknown', networkFamily: 'evm', chainId: 'eip155:1',
+    }],
+    ['RegisterExecutionVenue', 'ExecutionVenue', {
+      venueId: 'venue:sample', title: 'Sample exchange', kind: 'exchange', status: 'unknown', exchangeModel: 'dex',
+      chainId: 'eip155:8453', networkFamily: 'evm', protocolId: 'factory', deploymentVersion: 'v3',
+      settlementChainId: 'eip155:1', settlementModel: 'on_chain', custodyModel: 'self_custody',
+    }],
+    ['RegisterStrategy', 'Strategy', { strategyId: 'strategy', title: 'Sample', owner: 'research', mevFamily: 'cex_dex' }],
+  ]) {
+    const ot = model.object(type);
+    for (const field of Object.keys(input)) assert.deepEqual(model.action(action).parameters.properties[field], ot.properties[field].schema);
+    let created;
+    const context = { edit: (_, cb) => cb({ create: (ref, properties) => { created = model.parseObject(ref, properties); } }) };
+    await handlers.get(action)(input, context);
+    assert.deepEqual(created, input);
+    await assert.rejects(handlers.get(action)({ ...input, [ot.primaryKey]: 'src:market:forbidden' }, context), /Single-writer/);
+  }
+});
+
+test('failed public coverage creates one review and cannot grant research admission', async () => {
+  const rule = AUTOMATE_RULES.find(r => r.name === 'ReviewFailedMarketCoverage');
+  assert.deepEqual(rule.rule.query, { type: 'DataQualityReport', where: { title: 'Public market sample coverage', result: 'fail' } });
+  const [{ action }] = rule.workflow.steps;
+  assert.equal(action, 'ReviewMarketCoverage');
+  const report = { type: 'DataQualityReport', id: 'quality:market:' + SHA_A };
+  const snapshotId = 'src:market:snapshot:' + SHA_A;
+  const request = { type: 'DataPreparationRequest', id: 'prepare' };
+  const quality = { ...rule.rule.query.where, reportRef: 'sha256:' + SHA_A, datasetVersionRef: snapshotId };
+  const snapshot = { datasetRef: 'dataset', hash: SHA_A };
+  const records = { ['DataQualityReport:' + report.id]: quality, ['DatasetVersion:' + snapshotId]: snapshot,
+    'DataPreparationRequest:prepare': { datasetRef: 'dataset' } };
+  const objects = mockObjects(records);
+  let writes = 0;
+  objects.create = (ref, data) => {
+    assert.equal(ref.type, 'OperationalReview');
+    assert.equal(data.outcome, 'pending_review');
+    assert.equal(data.deploymentRef, undefined);
+    records[ref.type + ':' + ref.id] = model.parseObject(ref, data);
+    writes++;
+  };
+  const review = () => register().handlers.get(action)({ report }, { edit: (_, cb) => cb(objects) });
+  await review();
+  await review();
+  assert.equal(writes, 1);
+  snapshot.hash = SHA_B;
+  await assert.rejects(review(), /digest/);
+  snapshot.hash = SHA_A;
+  quality.result = 'pass';
+  await assert.rejects(review(), /coverage evidence/);
+  assert.equal(await guards.DataPrepResolutionIsValid({ request, qualityReportId: report.id, targetState: 'Accepted' }, { objects }), false);
+});

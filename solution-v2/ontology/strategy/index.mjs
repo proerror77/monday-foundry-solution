@@ -1,10 +1,12 @@
 // Strategy: which version of a strategy passed which validation, and whether it may be promoted, deployed or retired.
 import { domain, entity, field, history, instant, lifecycle, oneOf, ref, refs, sha256, text } from '../define.mjs';
 
+export const mevFamily = oneOf('cex_dex', 'dex_dex', 'backrun', 'liquidation', 'jit_liquidity', 'intent_solver', 'cross_chain');
+
 export const strategy = domain('Strategy', '策略', 'Which strategy version passed which validation, and whether it may be promoted, deployed or retired', [
   entity('Strategy', 'Strategy', 'A strategy: its objective, kind of method, markets and owner', {
     id: 'strategyId',
-    mevFamily: field('Declared MEV method', oneOf('cex_dex', 'dex_dex', 'backrun', 'liquidation', 'jit_liquidity', 'intent_solver', 'cross_chain')),
+    mevFamily: field('Declared MEV method', mevFamily),
     objective: field('Objective'), methodCategory: field('Kind of method'), markets: field('Markets it applies to'), owner: field('Owner', text, true),
   }),
   entity('StrategyProposal', 'Strategy Proposal', 'A strategy proposed from one or more Studies and Findings, with its objective and evidence', {

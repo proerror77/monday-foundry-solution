@@ -104,4 +104,18 @@ export const AUTOMATE_RULES = [
       enabled: true,
     },
   },
+  {
+    name: 'ReviewFailedMarketCoverage',
+    description: 'Review a partial public market sample without opening a risk incident or granting research access',
+    workflow: {
+      name: 'ReviewFailedMarketCoverageWorkflow',
+      description: 'Record one pending coverage review per public sample digest',
+      steps: [{ name: 'ReviewCoverage', action: 'ReviewMarketCoverage', input: { report: { object: true } } }],
+    },
+    rule: {
+      name: 'ReviewFailedMarketCoverage',
+      query: { type: 'DataQualityReport', where: { title: 'Public market sample coverage', result: 'fail' } },
+      enabled: true,
+    },
+  },
 ];

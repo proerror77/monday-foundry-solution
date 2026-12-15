@@ -287,6 +287,7 @@ export const DOMAIN_RELATIONS = [
   { domain: 'Trading', type: 'TradingRuntime', key: 'serviceDeploymentRef', link: 'TradingRuntimeServiceDeployment', name: 'serviceDeployment', to: 'ServiceDeployment', many: false },
   { domain: 'Trading', type: 'TradingRuntime', key: 'endpointRef', link: 'TradingRuntimeEndpoint', name: 'endpoint', to: 'ServiceEndpoint', many: false },
   { domain: 'Trading', type: 'TradingRuntime', key: 'capabilityRefs', link: 'TradingRuntimeCapabilities', name: 'capabilities', to: 'ResourceCapability', many: true },
+  { domain: 'Trading', type: 'ExecutionVenue', key: 'capabilityRefs', link: 'ExecutionVenueCapabilities', name: 'capabilities', to: 'ResourceCapability', many: true },
   { domain: 'Trading', type: 'Instrument', key: 'venueRef', link: 'InstrumentVenue', name: 'venue', to: 'ExecutionVenue', many: false },
   { domain: 'Trading', type: 'Fill', key: 'orderRef', link: 'FillOrder', name: 'order', to: 'Order', many: false },
   { domain: 'Data', type: 'Dataset', key: 'dataSourceRef', link: 'DataSourceProvides', name: 'dataSource', to: 'DataSource', many: false },
@@ -801,6 +802,8 @@ export const guards = {
     if (!reqObj || typeof reqObj.properties?.datasetRef !== 'string' || !reqObj.properties.datasetRef.trim()) return false;
     const report = await safeRead(objects, { type: 'DataQualityReport', id: qualityReportId });
     if (!report || report.properties.result !== 'pass' || !report.properties.datasetVersionRef) return false;
+    // Point samples never demonstrate continuous research coverage, even if a later report claims a pass.
+    if (report.properties.datasetVersionRef.startsWith('src:market:snapshot:')) return false;
     const version = await safeRead(objects, { type: 'DatasetVersion', id: report.properties.datasetVersionRef });
     if (!version || typeof version.properties?.datasetRef !== 'string' || !version.properties.datasetRef.trim()) return false;
     return version.properties.datasetRef === reqObj.properties.datasetRef;
@@ -1399,7 +1402,7 @@ const edits = {
     return context.edit(ref, async graph => {
       await graph.create(ref, clean({
         strategyId: input.strategyId, title: input.title, objective: input.objective,
-        methodCategory: input.methodCategory, markets: input.markets, owner: input.owner,
+        methodCategory: input.methodCategory, markets: input.markets, owner: input.owner, mevFamily: input.mevFamily,
       }));
     });
   },
@@ -1459,6 +1462,9 @@ const edits = {
     return context.edit(ref, async graph => {
       await graph.create(ref, clean({
         venueId: input.venueId, title: input.title, kind: input.kind, rulesVersion: input.rulesVersion, status: input.status ?? 'active',
+        exchangeModel: input.exchangeModel, chainId: input.chainId, networkFamily: input.networkFamily,
+        protocolId: input.protocolId, deploymentVersion: input.deploymentVersion,
+        settlementChainId: input.settlementChainId, settlementModel: input.settlementModel, custodyModel: input.custodyModel,
       }));
     });
   },
@@ -2406,6 +2412,31 @@ const edits = {
   },
 
   // --- §11 Automated Governance / Reconciliation / Alerting Handlers ---
+  async ReviewMarketCoverage({ report }, context) {
+    const hash = /^quality:market:([a-f0-9]{64})$/.exec(report.id)?.[1];
+    if (!hash || report.type !== 'DataQualityReport') throw new Error('Expected a public market coverage report');
+    const ref = { type: 'OperationalReview', id: 'coverage-review:' + hash };
+    return context.edit(ref, async graph => {
+      const quality = await graph.read(report);
+      const snapshotId = 'src:market:snapshot:' + hash;
+      if (quality.properties.result !== 'fail' || quality.properties.datasetVersionRef !== snapshotId
+          || quality.properties.reportRef !== 'sha256:' + hash) throw new Error('Mismatched market coverage evidence');
+      const snapshot = await graph.read({ type: 'DatasetVersion', id: snapshotId });
+      if (snapshot.properties.hash !== hash) throw new Error('Mismatched market snapshot digest');
+      const assessment = 'Continuous coverage unverified. See ' + report.id;
+      const prior = await safeRead(graph, ref);
+      if (prior) {
+        if (prior.properties.assessment !== assessment) throw new Error('Conflicting market coverage review');
+        return;
+      }
+      await graph.create(ref, {
+        reviewId: ref.id, title: 'Review partial market coverage', assessment,
+        recommendations: 'Verify the full window using a separate dataset version before research admission.',
+        outcome: 'pending_review',
+      });
+    });
+  },
+
   async OpenAutomatedOperationalReview({ deployment, deploymentRef, trigger, transitionId, reason, recommendations }, context) {
     const depRef = deployment ?? (typeof deploymentRef === 'string' && deploymentRef.trim()
       ? { type: 'StrategyDeployment', id: deploymentRef.trim() }

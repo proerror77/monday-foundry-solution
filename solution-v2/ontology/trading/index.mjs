@@ -1,6 +1,6 @@
 // Trading: runtimes, venues and instruments, trading results, execution health and reconciliation. Orders are filled by the
 // native engine; here they are read-only summaries or references to its ledger.
-import { count, domain, entity, field, history, instant, key, lifecycle, number, oneOf, ref, refs, text } from '../define.mjs';
+import { count, domain, entity, field, history, instant, key, lifecycle, list, number, oneOf, ref, refs, sha256, text } from '../define.mjs';
 
 // Keep related parts of each observation together. An absent observation makes no claim.
 const record = (required, optional = {}) => ({
@@ -27,6 +27,30 @@ const executionCost = record({
   ...provenance, kind: oneOf('network_fee', 'builder_payment', 'venue_fee', 'financing', 'other'), amount,
 });
 
+// Scope each deployment and asset independently. No common symbol implies fungibility.
+export const venueMetadata = {
+  exchangeModel: field('Who operates the exchange, independent of matching mechanism', oneOf('cex', 'dex')),
+  chainId: field('Network identifier including its namespace', key),
+  networkFamily: field('Network interface family', oneOf('evm', 'solana', 'move', 'other')),
+  protocolId: field('Protocol deployment on this network', key),
+  deploymentVersion: field('Version of this protocol deployment'),
+  settlementChainId: field('Settlement network, which may differ from the execution network', key),
+  settlementModel: field('How trades settle', oneOf('internal_ledger', 'on_chain', 'clearing', 'hybrid')),
+  custodyModel: field('Who controls the assets', oneOf('custodial', 'self_custody', 'smart_contract', 'hybrid')),
+};
+const representation = record({
+  assetId: key, representationId: key, kind: oneOf('custodial', 'native', 'wrapped', 'bridged', 'token', 'other'),
+}, { chainId: key, decimals: { type: 'integer', minimum: 0, maximum: 255 }, issuer: text });
+const derivative = record({ underlyingAssetId: key, settlementAssetId: key }, {
+  payoff: oneOf('linear', 'inverse', 'quanto'),
+  contractMultiplier: { type: 'string', pattern: '^(?:[1-9][0-9]*(?:[.][0-9]+)?|0[.][0-9]*[1-9][0-9]*)$', maxLength: 100 },
+  fundingIntervalSeconds: { type: 'integer', minimum: 1 }, expiry: instant,
+});
+const prediction = record({ eventId: text, marketId: text, outcomeId: text }, {
+  seriesId: text, conditionId: text, tokenId: text, resolutionSource: text, rulesDigest: sha256, closesAt: instant,
+  resolutionState: oneOf('open', 'closed', 'proposed', 'disputed', 'resolved', 'settled', 'void', 'unknown'),
+});
+
 export const trading = domain('Trading', '交易', 'Runtimes, trading results, execution health and reconciliation', [
   entity('TradingRuntime', 'Trading Runtime', 'A native engine: its version, where it is deployed, its endpoint, capabilities and health', {
     id: 'runtimeId',
@@ -36,14 +60,18 @@ export const trading = domain('Trading', '交易', 'Runtimes, trading results, e
   }),
   entity('ExecutionVenue', 'Execution Venue', 'An exchange, a broker or a chain: a stable identity, the version of its rules, its status', {
     id: 'venueId',
-    exchangeModel: field('Who operates the exchange, independent of matching mechanism', oneOf('cex', 'dex')),
-    chainId: field('Network identifier including its namespace', key), protocolId: field('Protocol deployment on this network', key),
+    ...venueMetadata,
+    capabilityRefs: refs('ResourceCapability', 'executionVenues', 'Bound operations. Availability and authorization are separate checks'),
     kind: field('Kind', oneOf('exchange', 'broker', 'chain'), true), rulesVersion: field('Version of its rules'), status: field('Status', oneOf('active', 'restricted', 'closed', 'unknown')),
   }),
   entity('Instrument', 'Instrument', 'A thing traded on a venue: a stable identity, the version of its rules, its status', {
     id: 'instrumentId',
-    marketMechanism: field('How orders match or swaps are priced', oneOf('order_book', 'amm', 'hybrid', 'other')),
-    productKind: field('Contract or spot market', oneOf('spot', 'perpetual', 'future', 'option', 'other')),
+    marketMechanism: field('How orders match or swaps are priced', oneOf('order_book', 'amm', 'hybrid', 'rfq', 'auction', 'other')),
+    productKind: field('Contract or spot market', oneOf('spot', 'perpetual', 'future', 'option', 'event_contract', 'other')),
+    pricingModel: field('Price formation independent of custody', oneOf('order_book', 'amm_curve', 'oracle', 'index', 'hybrid')),
+    assetRepresentations: field('Venue-specific units and networks. Conversion requires separate evidence', list(representation)),
+    derivativeSpec: field('Terms reported by the derivatives venue', derivative),
+    predictionSpec: field('Venue-scoped outcome and adjudication terms. A title alone never proves equivalence', prediction),
     baseAssetId: field('Venue or chain scoped base asset', key), quoteAssetId: field('Venue or chain scoped quote asset', key),
     poolId: field('Pool identity within its network and protocol, for a pool-specific instrument', key),
     venueRef: ref('ExecutionVenue', 'instruments', 'Venue'), symbol: field('Symbol on the venue', text, true),

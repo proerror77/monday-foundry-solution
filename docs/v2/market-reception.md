@@ -8,6 +8,17 @@ Choose any subset of the markets below. The default remains Coinbase and Ethereu
 | `ethereum` | Uniswap V3 WETH/USDC 0.05% | Ethereum mainnet, factory and pool |
 | `bsc` | PancakeSwap V2 WBNB/USDT | BNB Smart Chain mainnet, factory and pair |
 | `solana` | Orca Whirlpool WSOL/USDC | Solana mainnet, program and pool |
+| `base`, `arbitrum`, `optimism`, `polygon` | Uniswap V3 WETH/USDC 0.05% | Base, Arbitrum One, OP Mainnet and Polygon PoS. Verify each factory, pool and token order. |
+| `binance`, `bybit`, `bitget`, `okx` | Centralized ETH perpetuals | Native contract and public trade |
+| `aster`, `hyperliquid`, `lighter` | Decentralized ETH perpetuals | Native market and public trade |
+| `polymarket` | Outcome token | Data API v2 trade and Gamma market metadata |
+| `kalshi` | Binary market | Public trade and market ticker. Exclude combinations. |
+
+A Polymarket transaction and token locate the observation. They may cover several fills.
+Keep the reported side separate from verified taker direction.
+Compare outcome definitions and resolution rules before comparing event prices.
+For perpetuals, keep quote and settlement units separate. Verify contract size before comparing quantities.
+Polygon PoS has its own network identity. Do not infer finality from an Ethereum rollup.
 
 The receiver reads public endpoints on demand. It needs no account, wallet or API key.
 Use a fresh directory under an existing evidence store for every run.
