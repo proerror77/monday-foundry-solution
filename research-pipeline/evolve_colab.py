@@ -1,10 +1,11 @@
-"""Colab transport for one admitted Ridge attempt. The controller owns the claim and callback."""
+"""Colab transport for one admitted DL and offline DQN attempt. The controller owns the claim and callback."""
 
 import hashlib
 import json
 import math
 import os
 import re
+import runpy
 import subprocess
 import tempfile
 import time
@@ -22,7 +23,7 @@ def check(ok):
 
 
 # The sandbox gets the same worker bytes and data contract as the synchronous adapter.
-# Ridge uses Python math. Checking the requested runtime does not prove GPU acceleration.
+# The network uses Python math. Checking the requested runtime does not prove GPU acceleration.
 REMOTE = """
 import hashlib, json, runpy, subprocess, tempfile, time, zipfile
 from pathlib import Path
@@ -52,9 +53,17 @@ with tempfile.TemporaryDirectory() as temp, zipfile.ZipFile(archive) as bundle:
 """
 
 
+def pinned_worker(policy):
+    path = Path(__file__).with_name("evolve_endpoint.py")
+    raw = path.read_bytes()
+    check(sha(raw) == policy["workerDigest"] and sha(Path(__file__).read_bytes()) == policy["transportDigest"])
+    return raw, runpy.run_path(str(path))
+
+
 def stage(directory, policy, invocation_id, archive, deadline):
-    worker = Path(__file__).with_name("evolve_endpoint.py").read_bytes()
-    check(sha(worker) == policy["workerDigest"] and sha(Path(__file__).read_bytes()) == policy["transportDigest"])
+    worker, api = pinned_worker(policy)
+    cost = api["ROUND_TRIP_BPS"]
+    check(policy.get("roundTripBps", cost) == cost)
     view = (directory / "view.json").read_bytes()
     check(sha(view) == policy["snapshotDigest"])
     training = policy["op"] == "train"
@@ -74,7 +83,7 @@ def stage(directory, policy, invocation_id, archive, deadline):
         if training:
             job["artifactPrefix"] = "model:"
             job["input"] = {"trainingRunId": data["trainingRunId"],
-                            "hyperparameters": {"alpha": data["hyperparameters"]["alpha"]}}
+                            "hyperparameters": {"learningRate": api["learning_rate"](data["hyperparameters"])}}
         else:
             model = (directory / "model.json").read_bytes()
             check(sha(model) == data["modelArtifactDigest"] == policy["modelDigest"])
@@ -97,6 +106,13 @@ def verify(raw, stdout, expected, policy, samples):
         model = output["model"].encode()
         check(sha(model) == result["artifactDigest"] and result["datasetSnapshotDigest"] == policy["snapshotDigest"])
         check(result["trainingCostUsd"] == policy["costUsd"] and result["metrics"]["sampleCount"] == samples)
+        _, api = pinned_worker(policy)
+        artifact = json.loads(model)
+        api["validate_model"](artifact)
+        check(artifact["learningRate"] == api["learning_rate"](policy["input"]["hyperparameters"]) and
+              artifact["trainingRunId"] == policy["input"]["trainingRunId"] and
+              artifact["trainingSnapshot"] == policy["snapshotDigest"] and
+              artifact["trainingEndMs"] == policy["endMs"] and artifact["feature"] == policy["feature"])
         result["artifactUri"] = policy["artifactPrefix"].rstrip("/") + "/" + sha(model)
         return result, model
     check(output["model"] is None and result["modelArtifactDigest"] == policy["modelDigest"])

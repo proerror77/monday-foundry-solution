@@ -273,8 +273,8 @@ test('historical proof binds a prior training attempt to this study, worker, dat
   const sha = bytes => createHash('sha256').update(bytes).digest('hex');
   const snapshot = sha('training-snapshot');
   const trained = {
-    op: 'train', evolveJobId: 'job', trainingRunId: 'run', modelName: 'ridge', targetVersion: 'v1',
-    trainingSplitName: 'train', datasetSnapshotDigest: snapshot, hyperparameters: { alpha: 1 },
+    op: 'train', evolveJobId: 'job', trainingRunId: 'run', modelName: 'dlrl_dqn_v1', targetVersion: 'v1',
+    trainingSplitName: 'train', datasetSnapshotDigest: snapshot, hyperparameters: { learningRate: 0.01 },
   };
   const policy = {
     op: 'train', input: trained, studyId: 'study', leaseId: 'prior-lease', planVersionId: 'plan',
@@ -309,11 +309,11 @@ test('historical proof binds a prior training attempt to this study, worker, dat
       idempotencyKey: 'request', inputDigest: digest(trained), outputDigest: digest(result), result,
     },
     get_training_run: {
-      ontology: 'MondayV2', id: 'run', status: 'succeeded', invocationId: 'invocation', modelName: 'ridge',
-      targetVersion: 'v1', computeEndpointName: 'train', datasetSnapshotDigest: snapshot, hyperparameters: { alpha: 1 },
+      ontology: 'MondayV2', id: 'run', status: 'succeeded', invocationId: 'invocation', modelName: 'dlrl_dqn_v1',
+      targetVersion: 'v1', computeEndpointName: 'train', datasetSnapshotDigest: snapshot, hyperparameters: { learningRate: 0.01 },
     },
     get_model_artifact: {
-      ontology: 'MondayV2', id: 'model', modelName: 'ridge', modelVersion: 'v1', trainingRunId: 'run',
+      ontology: 'MondayV2', id: 'model', modelName: 'dlrl_dqn_v1', modelVersion: 'v1', trainingRunId: 'run',
       artifactDigest: result.artifactDigest, artifactUri: result.artifactUri,
     },
   };

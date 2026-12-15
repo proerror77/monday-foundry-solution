@@ -1,4 +1,5 @@
 // Research-only adapter. Foundry owns invocation identity, classification and model lineage.
+import { execFile } from 'node:child_process';
 import { timingSafeEqual } from 'node:crypto';
 import { constants, existsSync, realpathSync } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
@@ -69,18 +70,33 @@ async function privateDirectory(directory) {
     await realpath(directory) === resolve(directory), 'Expected a private model directory');
 }
 
-// The data-only format produced by evolve_endpoint.fit. Never resolve a URI or execute model code.
-function ridgePrediction(bytes, training, input) {
-  const model = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
-  check(exact(model, ['feature', 'slope', 'intercept', 'trainingEndMs', 'trainingSnapshot', 'trainingRunId', 'alpha']) &&
-    model.feature === input.feature && model.trainingRunId === training.id &&
+// Reuse the worker's model validation and action selection. Only data crosses stdin.
+const workerPath = fileURLToPath(new URL('./evolve_endpoint.py', import.meta.url));
+const predictAction = `
+import json, runpy, sys
+worker = runpy.run_path(sys.argv[1])
+model, signal = json.load(sys.stdin.buffer)
+print(json.dumps(worker["predict"](model, signal), allow_nan=False))
+`;
+
+async function policyPrediction(bytes, training, input) {
+  const raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  const model = JSON.parse(raw);
+  check(model?.kind === 'dlrl_dqn_v1' && model.feature === input.feature && model.trainingRunId === training.id &&
     model.trainingSnapshot === training.datasetSnapshotDigest && Number.isSafeInteger(model.trainingEndMs) &&
     model.trainingEndMs > 0 && model.trainingEndMs <= input.availableMs &&
-    Number.isFinite(model.alpha) && model.alpha > 0 && model.alpha === training.hyperparameters?.alpha &&
-    Number.isFinite(model.slope) && Number.isFinite(model.intercept), 'Unsupported model or input');
-  const prediction = model.slope * input.signal + model.intercept;
-  check(Number.isFinite(prediction), 'Non-finite output');
-  return prediction;
+    exact(training.hyperparameters, ['learningRate']) && Number.isFinite(model.learningRate) &&
+    model.learningRate === training.hyperparameters.learningRate, 'Unsupported model or input');
+
+  const output = await new Promise((resolve, reject) => {
+    const child = execFile('python3', ['-I', '-c', predictAction, workerPath], {
+      env: { PATH: process.env.PATH }, timeout: 5000, killSignal: 'SIGKILL', maxBuffer: 4096,
+    }, (error, stdout) => error ? reject(error) : resolve(stdout));
+    child.stdin.on('error', reject).end(`[${raw},${JSON.stringify(input.signal)}]`);
+  });
+  const action = JSON.parse(output);
+  check([-1, 0, 1].includes(action), 'Invalid policy output');
+  return action;
 }
 
 async function predict(client, directory, endpoint, request, now) {
@@ -115,7 +131,7 @@ async function predict(client, directory, endpoint, request, now) {
   await privateDirectory(directory);
   const bytes = await localFile(join(directory, modelArtifactDigest), 64 * 1024);
   check(sha(bytes) === modelArtifactDigest, 'Changed model');
-  return { modelArtifactId, modelArtifactDigest, prediction: ridgePrediction(bytes, training, input) };
+  return { modelArtifactId, modelArtifactDigest, prediction: await policyPrediction(bytes, training, input) };
 }
 
 async function readRequest(req, endpoint, release) {

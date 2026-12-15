@@ -16,18 +16,19 @@ import { executionTools } from '../research-pipeline/agents_reader.mjs';
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const release = sha('test-release');
 const job = randomUUID();
+const horizon = 8 * 3_600_000;
 
 async function endpoint(t, { development = false, model, baseline = false, change = () => {}, managed = false } = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'monday-endpoint-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const token = randomUUID();
   const endpointRid = 'rid.mdn.foundry.main.compute-endpoint.' + randomUUID();
-  const start = development ? 1000 : 0;
+  const start = development ? 7 * horizon : 0;
   const view = {
     split: development ? 'inner_development' : 'train', feature: 'test-signal',
     rows: [-1, 0, 1].map((signal, i) => ({
-      signal, forwardBps: signal * 12,
-      availableMs: start + i * 100, decisionMs: start + i * 100, realizedMs: start + i * 100 + 50,
+      signal, forwardBps: signal * 100,
+      availableMs: start + i * horizon, decisionMs: start + i * horizon, realizedMs: start + (i + 1) * horizon,
     })),
   };
   const input = development ? {
@@ -35,16 +36,16 @@ async function endpoint(t, { development = false, model, baseline = false, chang
     holdoutSplitName: view.split, primaryMetric: 'meanNetBps', minSamples: 3,
     ...(baseline ? { isBaseline: true } : { trainingRunId: 'run-1', roundNumber: 1 }),
   } : {
-    op: 'train', evolveJobId: job, modelName: 'ridge', targetVersion: 'v1', roundNumber: 1,
-    trainingRunId: 'run-1', hyperparameters: { alpha: 1 }, trainingSplitName: 'train',
+    op: 'train', evolveJobId: job, modelName: 'dlrl_dqn_v1', targetVersion: 'v1', roundNumber: 1,
+    trainingRunId: 'run-1', hyperparameters: { learningRate: 0.01 }, trainingSplitName: 'train',
   };
   const policy = {
     studyId: 'study', planVersionId: 'plan', leaseId: 'lease', attemptId: randomUUID(),
     endpointId: randomUUID(), endpointName: development ? 'development' : 'training',
     datasetVersionId: randomUUID(), endpointConfigDigest: sha('registered-endpoint'),
     input, op: input.op, release, feature: view.feature, endpointRid, expiresAt: Date.now() / 1000 + 60,
-    startMs: start, endMs: start + 500, sealedFromMs: 2000, idempotencyKey: randomUUID(),
-    costUsd: 0, roundTripBps: 3, artifactPrefix: 'file://' + directory, modelDigest: input.modelArtifactDigest,
+    startMs: start, endMs: start + 4 * horizon, sealedFromMs: 11 * horizon, idempotencyKey: randomUUID(),
+    costUsd: 0, roundTripBps: 15, artifactPrefix: 'file://' + directory, modelDigest: input.modelArtifactDigest,
   };
   change({ policy, view, input });
   const bytes = JSON.stringify(view);
@@ -90,7 +91,14 @@ test('Foundry sync train and independent development scoring use the same verifi
   const result = await first.json();
   const model = await readFile(join(training.directory, result.artifactDigest));
   assert.equal(sha(model), result.artifactDigest);
-  assert.equal(JSON.parse(model).slope, 8);
+  const network = JSON.parse(model);
+  assert.equal(network.kind, 'dlrl_dqn_v1');
+  assert.equal(network.learningRate, training.input.hyperparameters.learningRate);
+  assert.equal(network.horizonMs, horizon);
+  assert.equal(network.roundTripBps, 15);
+  assert.deepEqual(network.layers.map(layer => layer.length), [6, 6, 3]);
+  assert.equal(network.trainingSnapshot, training.policy.snapshotDigest);
+  assert.equal(network.trainingEndMs, training.policy.endMs);
   const receipt = JSON.parse(await readFile(join(training.directory, 'receipt.json')));
   assert.equal(receipt.trainingRunId, training.input.trainingRunId);
   assert.equal(receipt.evolveJobId, job);
@@ -109,7 +117,7 @@ test('Foundry sync train and independent development scoring use the same verifi
     const response = await scorer.post();
     assert.equal(response.status, 200);
     const score = await response.json();
-    assert.deepEqual(score.metrics, { meanNetBps: 6, executedCount: 2, safetyScore: 1 });
+    assert.deepEqual(score.metrics, { meanNetBps: 170 / 3, executedCount: 2, safetyScore: 1 });
     assert.equal(score.sampleCount, 3);
     assert.equal(score.modelArtifactDigest, result.artifactDigest);
     assert.equal(score.holdoutSnapshotDigest, scorer.input.holdoutSnapshotDigest);
@@ -117,23 +125,81 @@ test('Foundry sync train and independent development scoring use the same verifi
   }
 });
 
-test('safetyScore counts break-even executions but excludes abstentions and threshold ties', async t => {
+test('safetyScore counts break-even executions but excludes flat decisions', async t => {
   const training = await endpoint(t);
   const { artifactDigest } = await (await training.post()).json();
   const model = await readFile(join(training.directory, artifactDigest));
   const mixed = await endpoint(t, { development: true, model, change: ({ view }) => {
     // A short breaks even after costs, the middle row abstains and the long loses six bps.
-    view.rows[0].forwardBps = -3;
+    view.rows[0].forwardBps = -15;
     view.rows[1].forwardBps = 200;
-    view.rows[2].forwardBps = -3;
+    view.rows[2].forwardBps = 9;
   } });
   assert.deepEqual((await (await mixed.post()).json()).metrics,
     { meanNetBps: -2, executedCount: 2, safetyScore: 0.5 });
-  const tied = await endpoint(t, { development: true, model, change: ({ policy }) => {
-    policy.roundTripBps = 8;
+  const flat = await endpoint(t, { development: true, model, change: ({ view }) => {
+    for (const row of view.rows) row.signal = 0;
   } });
-  assert.deepEqual((await (await tied.post()).json()).metrics,
+  assert.deepEqual((await (await flat.post()).json()).metrics,
     { meanNetBps: 0, executedCount: 0, safetyScore: 0 });
+});
+
+test('fitted Q uses only contiguous next states and charges the round trip once', () => {
+  execFileSync('python3', ['-I', '-B', '-c', String.raw`
+import runpy
+worker = runpy.run_path('research-pipeline/evolve_endpoint.py')
+h = 8 * 3600_000
+rows = [(-1, -40, 0, h), (0, 0, h, 2*h), (1, 20, 3*h, 4*h)]
+# Future value from the frozen next-state network affects all actions equally.
+# A gap terminates row two. The last row has no successor.
+targets = worker['bellman_targets'](rows, [[999, 0, 0], [0, 10, 5], [100, 0, 0]], 1)
+assert [list(y) for y in targets] == [[34, 9, -46], [-15, 0, -15], [-35, 0, 5]], targets
+`]);
+});
+
+test('training updates the fitted network when only the episode boundary changes', () => {
+  execFileSync('python3', ['-I', '-B', '-c', String.raw`
+import json, runpy
+worker = runpy.run_path('research-pipeline/evolve_endpoint.py')
+h = 8 * 3600_000
+def train(gap):
+    rows = [(-1, -100, 0, h), (0, 0, h, 2*h), (1, 100, 2*h+gap, 3*h+gap)]
+    policy = dict(input=dict(trainingRunId='run',hyperparameters=dict(learningRate=0.01)),
+                  snapshotDigest=worker['digest'](worker['encode'](rows)),feature='f',
+                  artifactPrefix='model:',endMs=4*h,costUsd=0)
+    return json.loads(worker['fit'](rows,policy)[1])
+connected = train(0)
+assert connected == train(0)
+# Same features, labels and scaling. Only the RL continuation targets change.
+gapped = train(h//2)
+assert all(connected[k] == gapped[k] for k in ('signalMean', 'signalScale', 'returnScale'))
+assert connected['layers'] != gapped['layers']
+`]);
+});
+
+test('training rejects old or invalid parameters even when the admission and request agree', async t => {
+  for (const hyperparameters of [
+    { alpha: 1 }, { learningRate: 0.01, alpha: 1 }, { learningRate: 0.0009 },
+    { learningRate: 0.031 }, { learningRate: true }, { learningRate: '0.01' },
+  ]) {
+    const { post, directory } = await endpoint(t, { change: ({ input }) => { input.hyperparameters = hyperparameters; } });
+    assert.equal((await post()).status, 400);
+    await assert.rejects(access(join(directory, 'receipt.json')), { code: 'ENOENT' });
+  }
+});
+
+test('development rejects cost and horizon drift even with the right artifact digest', async t => {
+  const training = await endpoint(t);
+  const { artifactDigest } = await (await training.post()).json();
+  const model = await readFile(join(training.directory, artifactDigest));
+  for (const change of [
+    ({ policy }) => { policy.roundTripBps = 1; },
+    ({ view }) => { for (const row of view.rows) row.realizedMs -= 1; },
+  ]) {
+    const { post, directory } = await endpoint(t, { development: true, model, change });
+    assert.equal((await post()).status, 400);
+    await assert.rejects(access(join(directory, 'receipt.json')), { code: 'ENOENT' });
+  }
 });
 
 test('rejects requests outside the controller envelope before claiming work', async t => {
@@ -151,7 +217,8 @@ test('refuses expired, late, overlapping or sealed data and never publishes succ
   for (const change of [
     ({ policy }) => { policy.expiresAt = 0; },
     ({ view }) => { view.rows[0].availableMs = 1; },
-    ({ view }) => { view.rows[0].realizedMs = 150; },
+    ({ view }) => { view.rows[1].decisionMs--; view.rows[1].availableMs--; view.rows[1].realizedMs--; },
+    ({ view }) => { view.rows[2].realizedMs--; },
     ({ policy }) => { policy.sealedFromMs = 200; },
     ({ view }) => { view.split = 'sealed_holdout'; },
   ]) {
@@ -229,7 +296,7 @@ const missingBudget = { status: 'missing', budgetReservationId: null, ledgerEntr
 
 test('bound scoring reports only the verified scoring invocation budget references', async () => {
   const result = { prediction: 0.2 };
-  const model = { ontology: 'MondayV2', modelName: 'ridge', modelVersion: 'v1' };
+  const model = { ontology: 'MondayV2', modelName: 'dlrl_dqn_v1', modelVersion: 'v1' };
   const record = {
     ...model, id: randomUUID(), status: 'succeeded', completedAt: new Date().toISOString(), modelBindingId: randomUUID(),
     result, outputDigest: digest(result), modelArtifactDigest: sha('model'), endpointId: randomUUID(),
@@ -494,16 +561,16 @@ test('managed async train and inner development complete the same native invocat
     assert.equal(staged.session, objects.ComputeLease.externalLeaseId);
     assert.equal(staged.invocationId, request.invocationId);
     if (development) {
-      assert.equal(result.metrics.meanNetBps, 6);
+      assert.equal(result.metrics.meanNetBps, 170 / 3);
       assert.equal(result.modelArtifactDigest, sha(model));
     } else {
       model = await readFile(join(directory, result.artifactDigest));
       assert.equal(sha(model), result.artifactDigest);
       const artifactId = randomUUID();
       services.get_training_run = { ontology: 'MondayV2', id: request.input.trainingRunId, status: 'succeeded',
-        invocationId: request.invocationId, datasetSnapshotDigest: policy.snapshotDigest, modelName: 'ridge',
+        invocationId: request.invocationId, datasetSnapshotDigest: policy.snapshotDigest, modelName: 'dlrl_dqn_v1',
         targetVersion: 'v1', computeEndpointName: policy.endpointName, hyperparameters: request.input.hyperparameters };
-      services.get_model_artifact = { ontology: 'MondayV2', id: artifactId, modelName: 'ridge', modelVersion: 'v1',
+      services.get_model_artifact = { ontology: 'MondayV2', id: artifactId, modelName: 'dlrl_dqn_v1', modelVersion: 'v1',
         trainingRunId: request.input.trainingRunId, artifactUri: result.artifactUri, artifactDigest: result.artifactDigest };
       objects.ComputeLease.state = 'Released';
       assert.equal((await readback(client, directory, artifactId)).invocationId, request.invocationId);
@@ -681,7 +748,7 @@ test('one native Agents round binds both approved Foundry attempts to the same c
     [round, 'round_state', 'holdout_evaluating'], [round, 'round_number', 2], [round, 'job_id', randomUUID()],
     [round, 'tenant_id', randomUUID()], [round, 'training_invocation_id', randomUUID()],
     [round, 'holdout_invocation_id', randomUUID()], [round, 'training_run_id', 'other'],
-    [round, 'hyperparams_json', { alpha: 2 }], [round, 'model_artifact_digest', sha('other')],
+    [round, 'hyperparams_json', { learningRate: 0.02 }], [round, 'model_artifact_digest', sha('other')],
     [config, 'training_snapshot_digest', sha('other')], [config, 'holdout_split_name', 'sealed_holdout'],
     [config, 'holdout_snapshot_digest', sha('other')], [config, 'min_samples', 1],
     [training.objects.ResearchPlanVersion, 'approvalState', 'proposed'],
