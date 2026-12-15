@@ -40,7 +40,7 @@ from pathlib import Path
 
 MAX_BODY = 512 * 1024
 ALLOWED_GPUS = {"T4", "L4", "A100", "H100"}
-SUPPORTED_TRAIN_WORKER_MODES = {"monday_deep_wick_v1"}
+SUPPORTED_TRAIN_WORKER_MODES = {"monday_deep_wick_v1", "monday_deep_wick_r26_cql_v1"}
 SUPPORTED_EVAL_WORKER_MODES = {"monday_deep_wick_eval_v1"}
 PINNED_DEEP_WICK_DATASET_SHA256 = "c8cabbfe884d77549344a7fab4f7a5085f969f4a51d1eae9a632affcd65d4e96"
 PINNED_INNER_DEV_DEC1_7_SHA256 = "9273d1e251dbd07ad7bda671f3275c6b7e2221bbdaf1b870c04f798bd9e37731"
@@ -377,16 +377,31 @@ class ColabAipService:
             import tarfile
             bundle_tar = workdir / "rsi_pipe_bundle.tar.gz"
             if self.role == "train":
-                if data.get("workerMode") != "monday_deep_wick_v1":
-                    raise RuntimeError(f"Fail-closed: unsupported train workerMode {data.get('workerMode')!r}")
-                worker_script = "pipeline_worker_r25_foundry.py"
+                wmode = data.get("workerMode")
+                if wmode == "monday_deep_wick_v1":
+                    worker_script = "pipeline_worker_r25_foundry.py"
+                    extra_workers = []
+                    remote_tar_name = "shadow_bundle_r25.tar.gz"
+                    expected_manifest = "shadow_bundle_r25/shadow_manifest_r25.json"
+                    model_gcs_family = "monday-deep-wick-hetero"
+                elif wmode == "monday_deep_wick_r26_cql_v1":
+                    worker_script = "pipeline_worker_r26_foundry.py"
+                    extra_workers = ["pipeline_worker_r25_foundry.py"]
+                    remote_tar_name = "shadow_bundle_r26.tar.gz"
+                    expected_manifest = "shadow_bundle_r26/shadow_manifest_r26.json"
+                    model_gcs_family = "monday-deep-wick-r26-cql"
+                else:
+                    raise RuntimeError(f"Fail-closed: unsupported train workerMode {wmode!r}")
             else:
                 if data.get("workerMode") != "monday_deep_wick_eval_v1":
                     raise RuntimeError(f"Fail-closed: unsupported eval workerMode {data.get('workerMode')!r}")
                 worker_script = "eval_worker_r25_foundry.py"
+                extra_workers = []
 
             with tarfile.open(bundle_tar, "w:gz") as tf:
                 tf.add(pipe_root / worker_script, arcname=worker_script)
+                for extra_w in extra_workers:
+                    tf.add(pipe_root / extra_w, arcname=extra_w)
                 for lib_py in sorted((pipe_root / "lib").glob("*.py")):
                     tf.add(lib_py, arcname=f"lib/{lib_py.name}")
             subprocess.run(cli + ["upload", "-s", session, str(bundle_tar), "/content/rsi_pipe_bundle.tar.gz"], check=True, timeout=120)
@@ -418,8 +433,8 @@ class ColabAipService:
 
             research_root = Path(os.environ.get("RSI_RESEARCH_ROOT", str(Path.home() / "Documents" / "monday-research" / "rsi-pipeline")))
             if self.role == "train":
-                bundle_local = workdir / "shadow_bundle_r25.tar.gz"
-                subprocess.run(cli + ["download", "-s", session, "/content/shadow_bundle_r25.tar.gz", str(bundle_local)], check=True, timeout=180)
+                bundle_local = workdir / remote_tar_name
+                subprocess.run(cli + ["download", "-s", session, f"/content/{remote_tar_name}", str(bundle_local)], check=True, timeout=180)
                 art_digest = sha256_hex(bundle_local.read_bytes())
                 if art_digest != parsed_out.get("bundleTarSha256"):
                     raise RuntimeError(f"Downloaded bundle SHA mismatch: {art_digest} != {parsed_out.get('bundleTarSha256')}")
@@ -429,20 +444,20 @@ class ColabAipService:
                         f"Worker verified datasetSnapshotDigest mismatch: worker={verified_ds_digest!r} != request={data['datasetSnapshotDigest']!r}"
                     )
 
-                # Verify shadow_manifest_r25.json is present inside the downloaded tarball before publishing
+                # Verify shadow manifest is present inside the downloaded tarball before publishing
                 with tarfile.open(bundle_local, "r:gz") as tf:
                     names = set(tf.getnames())
-                    if "shadow_bundle_r25/shadow_manifest_r25.json" not in names:
-                        raise RuntimeError("Missing shadow_bundle_r25/shadow_manifest_r25.json inside exported bundle tarball")
+                    if expected_manifest not in names:
+                        raise RuntimeError(f"Missing {expected_manifest} inside exported bundle tarball")
 
                 target_ver = str(data.get("targetVersion") or f"r25-{invocation_id[:8]}")
-                gcs_uri = f"gs://{DEFAULT_GCS_BUCKET}/foundry-models/monday-deep-wick-hetero/{target_ver}/{art_digest}.tar.gz"
+                gcs_uri = f"gs://{DEFAULT_GCS_BUCKET}/foundry-models/{model_gcs_family}/{target_ver}/{art_digest}.tar.gz"
                 subprocess.run(["gcloud", "storage", "cp", str(bundle_local), gcs_uri], check=True, timeout=180)
 
                 arch_dir = research_root / "runs" / f"foundry-{target_ver}"
                 arch_dir.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(out_local, arch_dir / "r25_foundry_output.json")
-                shutil.copy2(bundle_local, arch_dir / "shadow_bundle_r25.tar.gz")
+                shutil.copy2(out_local, arch_dir / "foundry_output.json")
+                shutil.copy2(bundle_local, arch_dir / remote_tar_name)
 
                 result = {
                     "artifactDigest": art_digest,
