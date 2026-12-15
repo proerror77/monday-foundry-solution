@@ -27,7 +27,7 @@ function inferenceEndpoint(spec = inferenceSpec(18123)) {
   const id = randomUUID();
   return {
     ...registerComputeEndpointSchema.parse(spec), id, rid: foundryComputeEndpointRid(id),
-    status: 'active', owner: 'test', ontology: 'MondayV2', activeModelBinding: null,
+    status: 'active', owner: 'org:monday', ontology: 'MondayV2', activeModelBinding: null,
     reloadUrl: null, reloadTimeoutMs: null, configDigest: digest({ ontology: 'MondayV2', ...spec }),
   };
 }
@@ -363,7 +363,7 @@ test('an async endpoint must declare its exact role and never supplies training 
 
 function inferenceRegistry() {
   const state = {
-    writes: 0, items: [], resources: { ontology: 'MondayV2', owner: 'test', ontologyRelease: 'b'.repeat(64) },
+    writes: 0, items: [], resources: { ontology: 'MondayV2', owner: 'org:monday', ontologyRelease: 'b'.repeat(64) },
     env: { MONDAY_INFERENCE_PORT: '18123', MONDAY_ONTOLOGY_RELEASE: 'b'.repeat(64) },
   };
   state.reader = {
@@ -422,6 +422,9 @@ test('register once, independently verify an ambiguous write and probe the unbou
 
 test('release or endpoint drift never rewrites an existing Registry entry', async () => {
   const state = inferenceRegistry();
+  state.resources.owner = 'org:other';
+  await assert.rejects(state.command('register'), /release mismatch/);
+  state.resources.owner = 'org:monday';
   state.resources.ontologyRelease = 'a'.repeat(64);
   await assert.rejects(state.command('register'), /release mismatch/);
   state.resources.ontologyRelease = state.env.MONDAY_ONTOLOGY_RELEASE;

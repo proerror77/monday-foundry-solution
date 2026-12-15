@@ -19,6 +19,13 @@ export const inferenceInputSchema = { type: 'object', required: [
 ] };
 export const inferenceOutputSchema = { type: 'object', required: ['modelArtifactId', 'modelArtifactDigest', 'prediction'] };
 
+export async function checkInferenceRelease(reader, release) {
+  const current = await reader.service('list_resources', { limit: 1 });
+  check(current?.ontology === 'MondayV2' && current.owner === 'org:monday' && current.ontologyRelease === release,
+    'Inference release mismatch');
+  return current.owner;
+}
+
 export function inferenceSpec(port) {
   check(Number.isInteger(port) && port > 0 && port <= 65535, 'Invalid inference port');
   const base = 'http://127.0.0.1:' + port;
@@ -146,24 +153,31 @@ export async function inferenceServer({ client, endpointId, directory, release, 
       res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
       res.end(JSON.stringify(body));
     };
+    const health = req.method === 'GET' && req.url === '/health';
     try {
       const supplied = Buffer.from(req.headers.authorization ?? '');
       if (supplied.length !== auth.length || !timingSafeEqual(auth, supplied) ||
           req.headers['x-mdn-ontology'] !== 'MondayV2' || req.headers['x-mdn-compute-endpoint-rid'] !== rid) {
         return send(403, { error: 'Not authorized' });
       }
-      if (req.method === 'GET' && req.url === '/health') return send(200, { healthy: true });
+      if (health) {
+        await checkInferenceRelease(client, release);
+        return send(200, { healthy: true, ontologyRelease: release });
+      }
       if (req.method !== 'POST' || req.url !== '/predict') return send(404, { error: 'Unknown operation' });
       const body = await readRequest(req, { rid }, release);
+      const owner = await checkInferenceRelease(client, release);
       const boundPort = server.address().port;
       const { items } = await client.service('list_compute_endpoints', { name: inferenceSpec(boundPort).name, limit: 2 });
       const [endpoint] = items;
-      check(items.length === 1 && endpoint.id === endpointId && matchesInference(endpoint, boundPort),
+      check(items.length === 1 && endpoint.id === endpointId && endpoint.owner === owner && matchesInference(endpoint, boundPort),
         'Unbound research endpoint required');
       const result = await predict(client, directory, endpoint, body, now());
+      await checkInferenceRelease(client, release);
       res.setHeader('x-mdn-served-model-digest', result.modelArtifactDigest);
       return send(200, result);
     } catch {
+      if (health) return send(503, { healthy: false });
       return send(422, { error: 'Research prediction unavailable' });
     }
   });

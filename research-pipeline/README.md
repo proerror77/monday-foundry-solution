@@ -311,6 +311,11 @@ The loopback worker accepts a digest-selected research model. It cannot bind a s
 5. Run `node research-pipeline/research.mjs inference serve`. Use `node research-pipeline/research.mjs inference probe` to check connectivity.
    A successful probe establishes reachability only. It does not establish a prediction or a completed research round.
 
+The authenticated `GET /health` checks the active MondayV2 release under `org:monday` and returns the pinned `ontologyRelease`.
+A mismatch or unavailable release returns HTTP 503. The worker checks the same pin before reading the model and before returning a prediction.
+After a release change, verify the new digest and existing endpoint identity. Update `MONDAY_ONTOLOGY_RELEASE` for the worker and probe.
+Restart the worker, check the returned digest and repeat the probe. Keep the existing endpoint registration.
+
 Native Evolve references the inference endpoint during candidate staging. Verify prediction separately.
 Submit a Foundry invocation with `op` set to `predict`, `modelArtifactId`, `modelArtifactDigest`, `feature`, `signal`, `availableMs` and `decisionMs`.
 The observation must follow training and be available within 60 seconds before the decision. Future decisions fail.

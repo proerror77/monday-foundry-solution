@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { readBearerToken, unifiedClient } from '../solution-v2/integrations/foundry-target.mjs';
-import { inferenceMain, inferenceSpec, matchesInference } from './inference.mjs';
+import { checkInferenceRelease, inferenceMain, inferenceSpec, matchesInference } from './inference.mjs';
 import { inventoryMain } from '../scripts/check-evolve-compute.mjs';
 import { readAgents, verifyExecutionServer } from './agents_reader.mjs';
 import { lookup, readback, readbackAttempt, verifiedModel } from './evolve_registry.mjs';
@@ -177,19 +177,12 @@ function client(publish = false) {
     token: readBearerToken({ tokenFile }) });
 }
 
-async function checkRelease(reader, release) {
-  const current = await reader.service('list_resources', { limit: 1 });
-  check(current.ontology === 'MondayV2' && current.ontologyRelease === release && current.owner,
-    'Inference release mismatch');
-  return current.owner;
-}
-
 export async function inferenceCommand(mode, reader, writer, env = process.env) {
   const release = env.MONDAY_ONTOLOGY_RELEASE;
   check(['register', 'serve', 'probe'].includes(mode) && /^[a-f0-9]{64}$/.test(release), 'Invalid inference mode or release');
   const port = Number(env.MONDAY_INFERENCE_PORT);
   const spec = inferenceSpec(port);
-  const owner = await checkRelease(reader, release);
+  const owner = await checkInferenceRelease(reader, release);
   async function lookupEndpoint(client) {
     const { items } = await client.service('list_compute_endpoints', { name: spec.name, limit: 2 });
     check(Array.isArray(items) && items.length <= 1, 'Ambiguous inference registration');
@@ -202,7 +195,7 @@ export async function inferenceCommand(mode, reader, writer, env = process.env) 
   let identity = await lookupEndpoint(reader);
   if (mode === 'register') {
     // Registration is an upsert. Never overwrite an existing endpoint or retry a lost write.
-    check(writer && await checkRelease(writer, release) === owner, 'Inference writer scope mismatch');
+    check(writer && await checkInferenceRelease(writer, release) === owner, 'Inference writer scope mismatch');
     check(isDeepStrictEqual(await lookupEndpoint(writer), identity), 'Inconsistent inference registration');
     if (!identity) {
       let saved;
@@ -228,7 +221,7 @@ export async function inferenceCommand(mode, reader, writer, env = process.env) 
       check(isDeepStrictEqual(await lookupEndpoint(reader), identity), 'Inference endpoint changed during probe');
     }
   }
-  check(await checkRelease(reader, release) === owner, 'Inference scope changed');
+  check(await checkInferenceRelease(reader, release) === owner, 'Inference scope changed');
   return mode === 'probe' ? { ...identity, healthy: true, digestParity: 'unbound' } : identity;
 }
 
