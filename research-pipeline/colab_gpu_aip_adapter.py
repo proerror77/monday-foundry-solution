@@ -472,6 +472,7 @@ class ColabAipService:
                 result = {
                     "modelArtifactDigest": ver_art,
                     "holdoutSnapshotDigest": ver_snap,
+                    "holdoutSplitName": ver_split,
                     "sampleCount": sample_cnt,
                     "metrics": parsed_out["metrics"],
                     "evalCostUsd": float(parsed_out.get("evalCostUsd", data.get("estimatedCostUsd", 0.05))),

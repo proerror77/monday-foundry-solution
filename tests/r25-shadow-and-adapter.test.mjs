@@ -12,6 +12,7 @@ import {
 import {
   buildCandidateBundleChecks,
   PINNED_INNER_DEV_DEC1_7_SHA256,
+  resolveActiveOntologyRelease,
 } from '../scripts/create-model-candidate-bundle.mjs';
 
 const REPO_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -454,15 +455,25 @@ print('EVAL_WORKER_GUARDS_OK')
 `);
   assert.equal(out, 'EVAL_WORKER_GUARDS_OK');
 
-  // Verify CandidateBundle check builder passes valid eval and fails closed on mismatch or negative drag5bp
+  // Verify CandidateBundle promotion guards using exact persisted Foundry fields (no fabricated inv.input)
   const art = { id: 'art-1', artifactDigest: 'a'.repeat(64) };
+  const okEndpoint = {
+    id: 'ep-eval-1',
+    name: 'monday-aip-colab-gpu-inner-dev',
+    configDigest: 'e'.repeat(64),
+    inputSchema: { required: ['op', 'evolveJobId', 'modelArtifactDigest', 'holdoutSnapshotDigest', 'holdoutSplitName', 'minSamples'] },
+  };
   const okInv = {
     id: 'inv-1',
+    endpointId: 'ep-eval-1',
+    endpointConfigDigest: 'e'.repeat(64),
+    inputDigest: '1'.repeat(64),
+    outputDigest: '2'.repeat(64),
     status: 'succeeded',
-    input: { op: 'evaluate_holdout', holdoutSplitName: 'inner_development' },
     result: {
       modelArtifactDigest: 'a'.repeat(64),
       holdoutSnapshotDigest: PINNED_INNER_DEV_DEC1_7_SHA256,
+      holdoutSplitName: 'inner_development',
       sampleCount: 40,
       metrics: {
         primary: { n: 23, ret_pct: 6.88, drag5bp_ret_pct: 6.57, pf: 3.22, max_dd_pct: 2.3 },
@@ -471,16 +482,76 @@ print('EVAL_WORKER_GUARDS_OK')
       },
     },
   };
-  const passCheck = buildCandidateBundleChecks({ artifact: art, evalInvocation: okInv });
+  const passCheck = buildCandidateBundleChecks({ artifact: art, evalInvocation: okInv, evalEndpoint: okEndpoint });
   assert.equal(passCheck.allPassed, true);
+  assert.equal(passCheck.checks.length, 5);
+  assert.ok(passCheck.checks.every(c => c.passed));
 
-  const negDragInv = structuredClone(okInv);
-  negDragInv.result.metrics.primary.drag5bp_ret_pct = -0.5;
-  assert.equal(buildCandidateBundleChecks({ artifact: art, evalInvocation: negDragInv }).allPassed, false);
+  // Removal-sensitive independent negative cases: each isolates ONE failing guard while all other checks pass
+  const negativeCases = [
+    ['artifact_digest_matches_eval', inv => { inv.result.modelArtifactDigest = 'b'.repeat(64); }],
+    ['inner_dev_snapshot_pinned_pre_dec8', inv => { inv.result.holdoutSnapshotDigest = 'c'.repeat(64); }],
+    ['min_inner_dev_samples_met', inv => { inv.result.sampleCount = 19; }],
+    ['drag5bp_positive_return', inv => { inv.result.metrics.primary.drag5bp_ret_pct = -0.5; }],
+    ['profit_factor_and_drawdown_within_bounds', inv => { inv.result.metrics.primary.pf = 1.15; }],
+    ['profit_factor_and_drawdown_within_bounds', inv => { inv.result.metrics.primary.max_dd_pct = 5.5; }],
+  ];
+  for (const [expectedFailName, mutate] of negativeCases) {
+    const mutated = structuredClone(okInv);
+    mutate(mutated);
+    const res = buildCandidateBundleChecks({ artifact: art, evalInvocation: mutated, evalEndpoint: okEndpoint });
+    assert.equal(res.allPassed, false, `expected allPassed=false for ${expectedFailName}`);
+    const failed = res.checks.filter(c => !c.passed).map(c => c.name);
+    assert.deepEqual(failed, [expectedFailName], `expected only ${expectedFailName} to fail, got ${failed}`);
+  }
 
+  // Provenance failures throw fail-closed (missing/wrong endpoint, configDigest mismatch, train endpoint, wrong/missing split)
+  assert.throws(
+    () => buildCandidateBundleChecks({ artifact: art, evalInvocation: okInv, evalEndpoint: null }),
+    /endpoint provenance mismatch/,
+  );
+  assert.throws(
+    () => buildCandidateBundleChecks({ artifact: art, evalInvocation: okInv, evalEndpoint: { ...okEndpoint, configDigest: 'f'.repeat(64) } }),
+    /configDigest mismatch/,
+  );
+  assert.throws(
+    () => buildCandidateBundleChecks({
+      artifact: art,
+      evalInvocation: okInv,
+      evalEndpoint: { ...okEndpoint, inputSchema: { required: ['op', 'trainingSplitName', 'datasetSnapshotDigest'] } },
+    }),
+    /does not establish evaluate_holdout provenance/,
+  );
   const wrongSplitInv = structuredClone(okInv);
-  wrongSplitInv.input.holdoutSplitName = 'sealed_holdout';
-  assert.throws(() => buildCandidateBundleChecks({ artifact: art, evalInvocation: wrongSplitInv }), /non-inner_development/);
+  wrongSplitInv.result.holdoutSplitName = 'sealed_holdout';
+  assert.throws(
+    () => buildCandidateBundleChecks({ artifact: art, evalInvocation: wrongSplitInv, evalEndpoint: okEndpoint }),
+    /inner_development holdoutSplitName/,
+  );
+  const missingSplitInv = structuredClone(okInv);
+  delete missingSplitInv.result.holdoutSplitName;
+  assert.throws(
+    () => buildCandidateBundleChecks({ artifact: art, evalInvocation: missingSplitInv, evalEndpoint: okEndpoint }),
+    /inner_development holdoutSplitName/,
+  );
+});
+
+test('resolveActiveOntologyRelease queries authoritative list_resources independently of approved bundles', async () => {
+  const fakeClient = {
+    async service(name, args) {
+      assert.equal(name, 'list_resources');
+      assert.deepEqual(args, { limit: 1 });
+      return { ontology: 'MondayV2', owner: 'org:monday', ontologyRelease: '9'.repeat(64) };
+    },
+  };
+  assert.equal(await resolveActiveOntologyRelease(fakeClient, 'MondayV2'), '9'.repeat(64));
+
+  const wrongOntClient = {
+    async service() {
+      return { ontology: 'OtherOntology', ontologyRelease: '9'.repeat(64) };
+    },
+  };
+  await assert.rejects(() => resolveActiveOntologyRelease(wrongOntClient, 'MondayV2'), /Unable to resolve active ontologyRelease/);
 });
 
 test('l2_shadow_runner updates rolling threshold buffer on rejected candidates and matches training sequence features when numpy is available', () => {

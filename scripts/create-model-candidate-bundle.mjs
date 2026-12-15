@@ -21,7 +21,32 @@ import { unifiedClient } from '../solution-v2/integrations/foundry-target.mjs';
 
 export const PINNED_INNER_DEV_DEC1_7_SHA256 = '9273d1e251dbd07ad7bda671f3275c6b7e2221bbdaf1b870c04f798bd9e37731';
 
-export function buildCandidateBundleChecks({ artifact, evalInvocation, minSamples = 20, minPf = 1.2, maxDdPct = 5.0 }) {
+export function verifyEvaluationEndpointProvenance(inv, evalEndpoint) {
+  if (!evalEndpoint?.id || evalEndpoint.id !== inv.endpointId) {
+    throw new Error(`Evaluation endpoint provenance mismatch: invocation endpointId=${inv.endpointId} != endpoint=${evalEndpoint?.id ?? 'missing'}`);
+  }
+  if (!inv.endpointConfigDigest || evalEndpoint.configDigest !== inv.endpointConfigDigest) {
+    throw new Error(
+      `Evaluation endpoint configDigest mismatch: invocation=${inv.endpointConfigDigest ?? 'missing'} != endpoint=${evalEndpoint.configDigest ?? 'missing'}`,
+    );
+  }
+  const reqFields = new Set(evalEndpoint.inputSchema?.required ?? []);
+  if (!reqFields.has('holdoutSnapshotDigest') || !reqFields.has('holdoutSplitName') || reqFields.has('trainingSplitName')) {
+    throw new Error(`Endpoint ${evalEndpoint.name ?? evalEndpoint.id} inputSchema does not establish evaluate_holdout provenance`);
+  }
+}
+
+export async function resolveActiveOntologyRelease(op, ontology = 'MondayV2') {
+  const current = await op.service('list_resources', { limit: 1 });
+  if (!current?.ontologyRelease || (current.ontology && current.ontology !== ontology)) {
+    throw new Error(
+      `Unable to resolve active ontologyRelease for ${ontology} from list_resources: ${JSON.stringify({ ontology: current?.ontology, ontologyRelease: current?.ontologyRelease })}`,
+    );
+  }
+  return current.ontologyRelease;
+}
+
+export function buildCandidateBundleChecks({ artifact, evalInvocation, evalEndpoint, minSamples = 20, minPf = 1.2, maxDdPct = 5.0 }) {
   if (!artifact?.id || !artifact?.artifactDigest) {
     throw new Error('Missing verified ModelArtifact id or artifactDigest');
   }
@@ -29,15 +54,12 @@ export function buildCandidateBundleChecks({ artifact, evalInvocation, minSample
   if (!inv?.id || inv.status !== 'succeeded') {
     throw new Error(`Evaluation invocation must be succeeded, got status=${inv?.status ?? 'missing'}`);
   }
-  if (inv.input) {
-    if (inv.input.op !== 'evaluate_holdout') {
-      throw new Error(`Expected evaluate_holdout invocation op, got ${inv.input.op}`);
-    }
-    if (inv.input.holdoutSplitName !== 'inner_development') {
-      throw new Error(`Refusing non-inner_development evaluation split: ${inv.input.holdoutSplitName}`);
-    }
-  }
+  verifyEvaluationEndpointProvenance(inv, evalEndpoint);
+
   const res = inv.result ?? inv.output ?? {};
+  if (res.holdoutSplitName !== 'inner_development') {
+    throw new Error(`Refusing evaluation result without inner_development holdoutSplitName: got ${res.holdoutSplitName ?? 'missing'}`);
+  }
   const primary = res?.metrics?.primary ?? {};
   const control = res?.metrics?.control ?? {};
   const safetyScore = Number(res?.metrics?.safetyScore ?? 0);
@@ -130,26 +152,27 @@ export async function main(argv = process.argv.slice(2)) {
   const artifact = artResp.artifact ?? artResp;
   const invResp = await op.service('get_compute_invocation', { invocationId: opts.evalInvocationId });
   const evalInvocation = invResp.invocation ?? invResp;
+  const endpoints = (await op.service('list_compute_endpoints', {})).items ?? [];
+  const evalEndpoint = endpoints.find(e => e.id === evalInvocation.endpointId) ?? null;
 
   const { checks, allPassed, sampleCount, primary, control, safetyScore } = buildCandidateBundleChecks({
     artifact,
     evalInvocation,
+    evalEndpoint,
     minSamples: opts.minSamples,
     minPf: opts.minPf,
     maxDdPct: opts.maxDdPct,
   });
 
+  const activeRelease = await resolveActiveOntologyRelease(op, opts.ontology);
   const bundles = (await op.service('list_candidate_bundles', {})).items ?? [];
-  const latestApproved = bundles.find(b => b.state === 'approved') ?? bundles[0];
-  if (!latestApproved?.ontologyRelease) {
-    throw new Error('Unable to resolve active ontologyRelease from MondayV2 CandidateBundle ledger');
-  }
+  const baseBundle = bundles.find(b => b.state === 'approved') ?? bundles[0] ?? null;
   const bundleName = opts.bundleName || `${artifact.modelName}@${artifact.modelVersion}-inner-dev`;
 
   const created = await op.service('create_candidate_bundle', {
     name: bundleName,
-    ontologyRelease: latestApproved.ontologyRelease,
-    baseBundleDigest: latestApproved.bundleDigest,
+    ontologyRelease: activeRelease,
+    ...(baseBundle?.bundleDigest ? { baseBundleDigest: baseBundle.bundleDigest } : {}),
     pipelines: {},
     artifactRefs: [
       {
@@ -214,7 +237,8 @@ export async function main(argv = process.argv.slice(2)) {
   console.log(JSON.stringify({
     bundleDigest,
     bundleName,
-    ontologyRelease: latestApproved.ontologyRelease,
+    ontologyRelease: activeRelease,
+    baseBundleDigest: baseBundle?.bundleDigest ?? null,
     artifactId: artifact.id,
     evalInvocationId: evalInvocation.id,
     allChecksPassed: allPassed,
