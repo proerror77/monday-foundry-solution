@@ -12,7 +12,13 @@ async function setup(t, overrides = {}) {
   const base = mkdtempSync(join(tmpdir(), 'market-actions-'));
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const dir = join(base, 'sample');
-  const sample = await receiveMarket({ markets: ['ethereum'], fetchImpl: async (_, { body }) => {
+  const sample = await receiveMarket({ markets: overrides.markets ?? ['ethereum'], fetchImpl: async (url, { body }) => {
+    if (!body) {
+      if (url.includes('/trades')) return Response.json([{ trade_id: 1, time: '2026-01-01T00:00:00Z', side: 'buy', price: '10', size: '1' }]);
+      return Response.json({ id: 'ETH-USD', base_currency: 'ETH', quote_currency: 'USD',
+        trading_disabled: false, cancel_only: false, quote_increment: '0.01', base_increment: '0.01' });
+    }
+    if (overrides.markets) t.mock.timers.tick(1000);
     const { method } = JSON.parse(body);
     const result = {
       eth_chainId: '0x1', eth_getBlockByNumber: { number: '0x40', hash: '0x' + 'a'.repeat(64) },
@@ -23,9 +29,10 @@ async function setup(t, overrides = {}) {
   if (overrides.scope) sample.data.scope = sample.trading.scope = overrides.scope;
   writeMarketSnapshot(dir, sample);
   const inventory = [], emitted = new Map(), calls = [];
+  const inventoryTarget = { host: 'localhost', port: 5432, database: 'inventory' };
   const conn = Object.keys({ ...sample.trading.records, ...sample.data.records }).map(type => ({
     name: 'domain.' + type, kind: 'postgres_readonly', syncMode: 'snapshot', datasource: type + 'Source',
-    secretRef: 'inventory-reader', config: { query: domainQueryFor(type) },
+    secretRef: 'inventory-reader', config: { ...inventoryTarget, query: domainQueryFor(type) },
   }));
   const client = {
     organization: 'monday', ontology: 'MondayV2',
@@ -55,7 +62,9 @@ async function setup(t, overrides = {}) {
           return { id: input.pipelineId + '-build', state: 'succeeded', emittedRows: 1, quarantinedRows: 0 };
         }
         case 'trace_object_lineage': return { records: overrides.noLineage ? [] : [
-          { pipelineName: 'domain.' + input.object.type, outcome: 'emitted' },
+          { pipelineName: 'domain.' + input.object.type, outcome: 'emitted',
+            buildId: 'domain.' + input.object.type + '-build', inputSnapshotId: 'domain.' + input.object.type + '-snapshot',
+            ...overrides.lineage },
         ] };
         default: assert.fail(name);
       }
@@ -73,10 +82,14 @@ async function setup(t, overrides = {}) {
     if (sql.startsWith('SELECT')) return JSON.stringify(inventory);
     const payload = JSON.parse(Buffer.from(sql.match(/decode\('([^']+)'/)[1], 'base64'));
     assert.equal(payload.complete, false);
-    inventory.push(...payload.rows);
+    for (const row of payload.rows) {
+      const prior = inventory.find(item => item.kind === row.kind && item.key === row.key);
+      if (prior) Object.assign(prior, row);
+      else inventory.push(row);
+    }
     return JSON.stringify({ runId: payload.runId });
   };
-  return { apply: true, client, execSql, dir, inventory, emitted, calls };
+  return { apply: true, client, execSql, inventoryTarget, dir, inventory, emitted, calls };
 }
 
 test('offline planning, chain registration and negative coverage reports are replayable', async t => {
@@ -129,4 +142,36 @@ test('source lineage is required before governance and a missing Action readback
   await assert.rejects(syncMarket(missing), /Missing lineage/);
   assert.ok(!missing.calls.includes('RegisterDataQualityReport'));
   await assert.rejects(syncMarket(await setup(t, { dropReport: true })), /Governance readback mismatch/);
+});
+
+test('rejects a different inventory writer before any source or governance write', async t => {
+  for (const change of [{ host: 'other' }, { port: 5433 }, { database: 'other' }]) {
+    const opts = await setup(t);
+    Object.assign(opts.inventoryTarget, change);
+    await assert.rejects(syncMarket(opts), /Unexpected market pipeline/);
+    assert.equal(opts.inventory.length, 0);
+    assert.equal(opts.calls.length, 0);
+  }
+});
+
+test('historical emissions cannot verify the current build or input snapshot', async t => {
+  for (const lineage of [{ buildId: 'old-build' }, { inputSnapshotId: 'old-snapshot' }]) {
+    const opts = await setup(t, { lineage });
+    await assert.rejects(syncMarket(opts), /Missing lineage/);
+    assert.ok(!opts.calls.some(action => action.startsWith('Register')));
+  }
+});
+
+test('only the owning market observation determines whether metadata is stale', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-01-01T00:00:00Z') });
+  const opts = await setup(t, { markets: ['coinbase', 'ethereum'] });
+  const instrument = { kind: 'Instrument', key: 'src:market:eip155:1:uniswap-v3:0x88e6a0c2ddd26feeb64f039a2c41296fcb3f5640',
+    properties: { symbol: 'old' }, observed_at: '2026-01-01T00:00:01Z' };
+  opts.inventory.push(instrument);
+  await syncMarket(opts);
+  assert.equal(instrument.properties.symbol, 'WETH/USDC');
+  const earlier = opts.inventory.find(row => row.kind === 'Instrument' && row.key.includes('coinbase'));
+  earlier.properties.symbol = 'newer';
+  earlier.observed_at = instrument.observed_at;
+  await assert.rejects(syncMarket(opts), /Stale market metadata/);
 });

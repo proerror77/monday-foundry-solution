@@ -49,7 +49,15 @@ function readMarket(dir) {
   const versions = of('DatasetVersion');
   check(versions.length && types.every(type => of(type).length === versions.length), 'Incomplete market graph');
   const chainIds = [...new Set(of('ExecutionVenue').filter(v => v.exchangeModel === 'dex').map(v => v.chainId))];
-  return { runs, rows, versions, chainIds };
+  const observed = new Map();
+  for (const version of versions) {
+    const dataset = of('Dataset').find(item => item.datasetId === version.datasetRef);
+    const { instrumentId } = JSON.parse(version.lineage);
+    for (const key of [dataset.venue, instrumentId, dataset.dataSourceRef, dataset.datasetId]) {
+      observed.set(key, Date.parse(version.asOf));
+    }
+  }
+  return { runs, rows, versions, chainIds, observed };
 }
 
 async function lookup(client, type, id) {
@@ -67,7 +75,7 @@ async function validate(client, action, input) {
   check(result.valid === true, 'Validation refused ' + action);
 }
 
-async function preflight(client, runs) {
+async function preflight(client, runs, inventoryTarget) {
   check(client.organization === 'monday' && client.ontology === 'MondayV2', 'Unexpected market target');
   const live = new Ontology(await client.service('raw_definition'));
   // The previous installation projects the original fields until its additive upgrade activates.
@@ -80,6 +88,8 @@ async function preflight(client, runs) {
     const connection = connections.find(item => item.name === name);
     const pipe = pipelines.find(item => item.name === name && item.version === '1.0.0');
     check(connection?.kind === 'postgres_readonly' && connection.syncMode === 'snapshot' && connection.datasource === type + 'Source'
+      && inventoryTarget && connection.config.host === inventoryTarget.host
+      && connection.config.port === inventoryTarget.port && connection.config.database === inventoryTarget.database
       && connection.secretRef === 'inventory-reader' && connection.config.query === domainQueryFor(type)
       && pipe?.targetDatasource === connection.datasource && pipe.definition.fullSyncBehavior === 'upsert'
       && equal(pipe.definition.inputs, [{ alias: 'rows', connectionName: name }]) && pipe.definition.steps.length === 0,
@@ -101,15 +111,16 @@ async function inventoryRows(execSql, rows) {
 
 async function project(client, pipeline, observedAt) {
   const snapshot = await client.service('capture_input_snapshot', { connectionName: pipeline.name, observedAt });
+  check(snapshot.id, 'Missing input snapshot for ' + pipeline.name);
   const build = await client.service('run_pipeline', {
     pipelineId: pipeline.id, inputSnapshots: { rows: snapshot.id }, mode: 'full', observedAt,
   });
-  check(build.state === 'succeeded' && build.quarantinedRows === 0, 'Unverified build ' + pipeline.name + ' ' + build.id);
+  check(build.id && build.state === 'succeeded' && build.quarantinedRows === 0, 'Unverified build ' + pipeline.name + ' ' + build.id);
   await waitForIndexTransactions(client, build.indexTxIds ?? []);
   return { name: pipeline.name, snapshotId: snapshot.id, buildId: build.id, emittedRows: build.emittedRows };
 }
 
-async function readback(client, live, rows) {
+async function readback(client, live, rows, pipelines) {
   const omitted = new Set();
   for (const { kind, key, properties } of rows) {
     const object = await lookup(client, kind, key);
@@ -121,7 +132,9 @@ async function readback(client, live, rows) {
       } else check(equal(object.properties[field], value), 'Readback mismatch ' + key + '.' + field);
     }
     const lineage = await client.service('trace_object_lineage', { object: object.ref });
-    check(lineage.records.some(r => r.pipelineName === 'domain.' + kind && r.outcome === 'emitted'), 'Missing lineage for ' + key);
+    const current = pipelines.find(p => p.name === 'domain.' + kind);
+    check(lineage.records.some(r => r.pipelineName === current.name && r.outcome === 'emitted'
+      && r.buildId === current.buildId && r.inputSnapshotId === current.snapshotId), 'Missing lineage for ' + key);
     if (kind === 'Instrument') await linked(client, object.ref, 'venue', 'ExecutionVenue', properties.venueRef);
     if (kind === 'Dataset') await linked(client, object.ref, 'dataSource', 'DataSource', properties.dataSourceRef);
   }
@@ -149,19 +162,19 @@ function decisions(chainIds, versions) {
   return actions;
 }
 
-export async function syncMarket({ dir, apply = false, client, execSql }) {
-  const { runs, rows, versions, chainIds } = readMarket(dir);
+export async function syncMarket({ dir, apply = false, client, execSql, inventoryTarget }) {
+  const { runs, rows, versions, chainIds, observed } = readMarket(dir);
   const decisionsToCheck = decisions(chainIds, versions);
   const summary = { records: rows.length, chainIds, snapshots: versions.map(v => v.snapshotId) };
   if (!apply) return { mode: 'dry-run', ...summary };
-  const { live, selected } = await preflight(client, runs);
+  const { live, selected } = await preflight(client, runs, inventoryTarget);
   const previous = await inventoryRows(execSql, rows);
   const changed = rows.filter(row => {
     const prior = previous.find(x => x.kind === row.kind && x.key === row.key);
     if (!prior) return true;
     if (equal(prior.properties, row.properties)) return false;
     check(row.kind !== 'DatasetVersion', 'Immutable snapshot collision ' + row.key);
-    check(versions.every(v => Date.parse(v.asOf) > Date.parse(prior.observed_at)), 'Stale market metadata ' + row.key);
+    check(observed.get(row.key) > Date.parse(prior.observed_at), 'Stale market metadata ' + row.key);
     return true;
   });
   for (const version of versions) {
@@ -185,7 +198,7 @@ export async function syncMarket({ dir, apply = false, client, execSql }) {
   const pipelines = [];
   for (const pipeline of selected) pipelines.push(await project(client, pipeline, runs[0].at));
   for (const domain of domains) await client.apply('RelateDomainRecords', { domain });
-  const unprojected = await readback(client, live, rows);
+  const unprojected = await readback(client, live, rows, pipelines);
   for (const { action, input, expected, type, id, reused } of decisionsToCheck) {
     if (!reused) {
       await validate(client, action, input);
