@@ -3,10 +3,14 @@
 Invoked natively by MDN Foundry (`MondayV2`) via `invoke_compute_endpoint` -> `monday-aip-colab-gpu-train`.
 Single-variable fix from RSI-R24:
   - Keeps strictly deep-wick training {160, 200, 250, 300} bps (ZERO 40..120bp shallow dilution).
-  - RESTORES full deep crash+rebound negative examples (`include_cb_negatives=True` by default, matching GBDT v2)
-    instead of stripping `cb_mask` crash bars, while retaining `cb_moderate` + `-800bp SL` at runtime!
-  - Trains 3-Seed Deep LightGBM + 3-Seed Deep PyTorch 12ch 1D Dilated ResNet + 50/50 Deep Hetero Ensemble.
-  - Verifies folded pure-NumPy ResNet export (< 1e-4 max abs diff vs PyTorch eval) and packs `shadow_bundle_r25.tar.gz`.
+  - Restores full deep crash+rebound negative examples (`include_cb_negatives=True` by default, matching GBDT v2)
+    instead of stripping `cb_mask` crash bars, while retaining `cb_moderate` + `-800bp SL` at runtime.
+  - Strictly enforces the sealed holdout boundary (`2026-12-08T00:00:00Z`): never downloads, reads, or seeds
+    thresholds from any data >= `2026-12-08T00:00:00Z`. Authorized holdout evaluation belongs strictly to Monday.
+  - Verifies the requested `datasetSnapshotDigest` against the pinned dataset SHA-256 fail-closed before compute.
+  - Trains 3-Seed Deep LightGBM + 3-Seed Deep PyTorch 12ch 1D Dilated ResNet + 50/50 Deep Hetero Ensemble,
+    verifies folded pure-NumPy ResNet export (< 1e-4 max abs diff vs PyTorch eval), emits verified
+    `shadow_manifest_r25.json`, and packs `shadow_bundle_r25.tar.gz`.
 """
 import datetime
 import hashlib
@@ -34,6 +38,9 @@ from lib.events_and_features import _eval_exit_path, precompute_panel_cache
 from lib.numpy_resnet_infer import NumpyMultiDepthASNet, export_pytorch_model_to_dict
 from lib.stats_gates import evaluate_trade_metrics, simulate_portfolio
 
+PINNED_DATASET_SHA256 = "c8cabbfe884d77549344a7fab4f7a5085f969f4a51d1eae9a632affcd65d4e96"
+SEALED_HOLDOUT_FROM = "2026-12-08T00:00:00Z"
+
 
 def sha256_file(p: Path) -> str:
     h = hashlib.sha256()
@@ -41,6 +48,10 @@ def sha256_file(p: Path) -> str:
         for ch in iter(lambda: fp.read(1 << 20), b""):
             h.update(ch)
     return h.hexdigest()
+
+
+def _parse_utc_ms(iso: str) -> int:
+    return int(datetime.datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()) * 1000
 
 
 def _sigmoid_np(x: np.ndarray) -> np.ndarray:
@@ -176,7 +187,10 @@ def _extract_long_events_fixed(lo, hi, O, H, L, C, warm_ok, depth_bps):
                 net_bp, ex_b, hit = _eval_exit_path(t, 1, lim, tp_px, 60, 800.0, H, L, C, 4.0, 7.5)
                 if hit == -1:
                     net_bp -= 15.0
-            out_t[n] = t; out_ex[n] = ex_b; out_v[n] = net_bp; n += 1
+            out_t[n] = t
+            out_ex[n] = ex_b
+            out_v[n] = net_bp
+            n += 1
             t = int(ex_b) + 1
         else:
             t += 1
@@ -196,11 +210,18 @@ def extract_events(ds, cache, depths, split_ranges):
                 ot, oex, ov = _extract_long_events_fixed(lo, hi, O[s], H[s], L[s], C[s], warm_ok[s], float(dbps))
                 if len(ot) == 0:
                     continue
-                all_t.append(ot); all_s.append(np.full(len(ot), s, np.int16))
+                all_t.append(ot)
+                all_s.append(np.full(len(ot), s, np.int16))
                 all_d.append(np.full(len(ot), float(dbps), np.float32))
-                all_ex.append(oex); all_v.append(ov); all_sp.append(np.full(len(ot), sp_id, np.int8))
-    ev_t = np.concatenate(all_t); ev_s = np.concatenate(all_s); ev_d = np.concatenate(all_d)
-    ev_ex = np.concatenate(all_ex); ev_v = np.concatenate(all_v); ev_sp = np.concatenate(all_sp)
+                all_ex.append(oex)
+                all_v.append(ov)
+                all_sp.append(np.full(len(ot), sp_id, np.int8))
+    ev_t = np.concatenate(all_t)
+    ev_s = np.concatenate(all_s)
+    ev_d = np.concatenate(all_d)
+    ev_ex = np.concatenate(all_ex)
+    ev_v = np.concatenate(all_v)
+    ev_sp = np.concatenate(all_sp)
     order = np.lexsort((ev_d, ev_s, ev_t))
     ev_t, ev_s, ev_d, ev_ex, ev_v, ev_sp = ev_t[order], ev_s[order], ev_d[order], ev_ex[order], ev_v[order], ev_sp[order]
     X_54 = build_tabular_54(cache, btc, ev_s, ev_t, ev_d)
@@ -215,7 +236,8 @@ def extract_events(ds, cache, depths, split_ranges):
 def extract_sequences(raw_seq, syms, ts, seq_len=60):
     out = np.empty((len(ts), raw_seq.shape[2], seq_len), dtype=np.float32)
     for i in range(len(ts)):
-        t = int(ts[i]); s = int(syms[i])
+        t = int(ts[i])
+        s = int(syms[i])
         out[i] = raw_seq[s, t - seq_len:t, :].T
     return out
 
@@ -263,7 +285,8 @@ def score_gbdt(mdl, X):
 
 
 def train_dl_seed(X_tr, D_tr, y_tr, X_va, D_va, y_va, d_hid, drop, epochs, seed, device):
-    torch.manual_seed(seed); np.random.seed(seed)
+    torch.manual_seed(seed)
+    np.random.seed(seed)
     model = MultiDepthASNet200(12, d_hid, drop).to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=1e-3, weight_decay=3e-2)
     sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs)
@@ -281,7 +304,8 @@ def train_dl_seed(X_tr, D_tr, y_tr, X_va, D_va, y_va, d_hid, drop, epochs, seed,
         perm = rng.permutation(N)
         for i in range(0, N, 128):
             idx = perm[i:i + 128]
-            xb = torch.from_numpy(X_tr[idx]).to(device); db = torch.from_numpy(D_tr[idx]).to(device)
+            xb = torch.from_numpy(X_tr[idx]).to(device)
+            db = torch.from_numpy(D_tr[idx]).to(device)
             opt.zero_grad()
             pr = model(xb, db)
             loss = (
@@ -347,7 +371,14 @@ def eval_200_panel(ed, cb_mask, split_id_val, lo, hi, scores_all, use_q50, seed_
     }, sc
 
 
-def load_gcs_panel(bucket, obj, gen, sha_exp, t0_utc, eval_t0_utc, eval_t1_utc, data_dir, active_syms):
+def load_gcs_panel(bucket, obj, gen, sha_exp, t0_utc, eval_t0_utc, eval_t1_utc, data_dir, active_syms, sealed_holdout_from=SEALED_HOLDOUT_FROM):
+    sealed_ms = _parse_utc_ms(sealed_holdout_from)
+    t0_ms = _parse_utc_ms(t0_utc)
+    eval_t0_ms = _parse_utc_ms(eval_t0_utc)
+    eval_t1_ms = _parse_utc_ms(eval_t1_utc)
+    if eval_t0_ms >= sealed_ms or eval_t1_ms > sealed_ms:
+        raise ValueError(f"Holdout boundary violation: eval window [{eval_t0_utc}, {eval_t1_utc}] crosses sealed_holdout_from={sealed_holdout_from}")
+
     dst = data_dir / Path(obj).name
     tok = Path(os.environ["GCS_TOKEN_FILE"]).read_text().strip()
     if not dst.exists():
@@ -355,33 +386,91 @@ def load_gcs_panel(bucket, obj, gen, sha_exp, t0_utc, eval_t0_utc, eval_t1_utc, 
         r = requests.get(url, headers={"Authorization": f"Bearer {tok}"}, timeout=300)
         r.raise_for_status()
         dst.write_bytes(r.content)
-    assert sha256_file(dst) == sha_exp, f"SHA mismatch on {obj}"
+    if sha256_file(dst) != sha_exp:
+        raise ValueError(f"SHA mismatch on {obj}")
     z = np.load(dst)
-    t0_ms = int(datetime.datetime.fromisoformat(t0_utc.replace("Z", "+00:00")).timestamp()) * 1000
-    lo = (int(datetime.datetime.fromisoformat(eval_t0_utc.replace("Z", "+00:00")).timestamp()) * 1000 - t0_ms) // 60_000
-    hi = min((int(datetime.datetime.fromisoformat(eval_t1_utc.replace("Z", "+00:00")).timestamp()) * 1000 - t0_ms) // 60_000, z["open"].shape[1] - 65)
+    nbar = int(z["open"].shape[1])
+    panel_end_ms = t0_ms + nbar * 60_000
+    if panel_end_ms > sealed_ms:
+        raise ValueError(f"Holdout boundary violation: panel {obj} ends past sealed_holdout_from={sealed_holdout_from}")
+    lo = (eval_t0_ms - t0_ms) // 60_000
+    hi = min((eval_t1_ms - t0_ms) // 60_000, nbar - 65)
     return {
         "O": np.ascontiguousarray(z["open"], np.float32), "H": np.ascontiguousarray(z["high"], np.float32),
         "L": np.ascontiguousarray(z["low"], np.float32), "C": np.ascontiguousarray(z["close"], np.float32),
         "TV": np.ascontiguousarray(z["turnover"], np.float32),
-        "symbols": active_syms, "btc_idx": active_syms.index("BTCUSDT"), "t0_ms": t0_ms, "nbar": z["open"].shape[1], "eval_range": (lo, hi),
+        "symbols": active_syms, "btc_idx": active_syms.index("BTCUSDT"), "t0_ms": t0_ms, "nbar": nbar, "eval_range": (lo, hi),
     }
 
 
 def iso_bar(t0_ms, iso):
-    return (int(datetime.datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()) * 1000 - t0_ms) // 60_000
+    return (_parse_utc_ms(iso) - t0_ms) // 60_000
+
+
+def build_shadow_manifest(
+    bdir: Path,
+    study_id: str,
+    dataset_snapshot_digest: str,
+    symbols: list,
+    seeds: list,
+    include_cb_neg: bool,
+    max_diff: float,
+    training_run_id: str = "",
+    invocation_id: str = "",
+) -> dict:
+    lgb_path = bdir / "r25_deep_allneg_lgbm_3seed.json"
+    dl_path = bdir / "r25_deep_allneg_resnet_3seed_numpy.npz"
+    manifest = {
+        "schema_version": "monday.shadow_bundle_manifest.v1",
+        "study_id": study_id,
+        "model_id": "r25_deep_allneg_5book_l2_shadow",
+        "dataset_snapshot_digest": dataset_snapshot_digest,
+        "sealed_holdout_from": SEALED_HOLDOUT_FROM,
+        "foundry_training_run_id": training_run_id,
+        "foundry_invocation_id": invocation_id,
+        "verified": True,
+        "include_cb_negatives": bool(include_cb_neg),
+        "numpy_vs_pytorch_max_abs_diff": float(max_diff),
+        "symbols": list(symbols),
+        "seeds": [int(s) for s in seeds],
+        "rolling_window": 200,
+        "rolling_q": 0.50,
+        "files": {
+            lgb_path.name: {
+                "sha256": sha256_file(lgb_path),
+                "bytes": lgb_path.stat().st_size,
+            },
+            dl_path.name: {
+                "sha256": sha256_file(dl_path),
+                "bytes": dl_path.stat().st_size,
+            },
+        },
+    }
+    return manifest
+
+
+def verify_requested_snapshot_digest(req_digest: str) -> str:
+    if not req_digest or str(req_digest).strip() != PINNED_DATASET_SHA256:
+        raise ValueError(
+            f"Requested datasetSnapshotDigest '{req_digest}' does not match pinned dataset SHA-256 '{PINNED_DATASET_SHA256}'"
+        )
+    return PINNED_DATASET_SHA256
 
 
 def main():
     t0 = time.time()
     job = json.loads(Path(sys.argv[1]).read_text())
-    hp = job["input"].get("hyperparameters") or {}
+    inp = job.get("input") or {}
+    verified_ds_digest = verify_requested_snapshot_digest(inp.get("datasetSnapshotDigest", ""))
+
+    hp = inp.get("hyperparameters") or {}
     include_cb_neg = bool(hp.get("include_cb_negatives", True))
     seeds = [int(x) for x in hp.get("seeds", [42, 137, 2026])]
     train_depths = [float(x) for x in hp.get("train_depths_bps", [160.0, 200.0, 250.0, 300.0])]
     d_hid = int(hp.get("dl_hidden", 48))
     drop = float(hp.get("dl_dropout", 0.30))
     epochs = int(hp.get("dl_epochs", 22))
+    study_id = str(inp.get("targetVersion") or "foundry-r25-deep-allneg")
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     assert torch.cuda.is_available(), "CUDA Tesla T4 GPU required on Colab!"
@@ -395,8 +484,8 @@ def main():
             "object": "rsi-r3-wick-180d/bybit_1m_183d_48sym.npz",
             "meta_object": "rsi-r3-wick-180d/dataset_meta_180d.json",
             "generation": "1796626707231021",
-            "sha256": "c8cabbfe884d77549344a7fab4f7a5085f969f4a51d1eae9a632affcd65d4e96",
-            "sealed_holdout_from": "2026-12-08T00:00:00Z",
+            "sha256": PINNED_DATASET_SHA256,
+            "sealed_holdout_from": SEALED_HOLDOUT_FROM,
         },
         "universe": {"excluded_cohorts": ["WideSpread_NewAlts"], "warmup_days": 14},
         "splits": {
@@ -416,16 +505,23 @@ def main():
     va_hi = min(iso_bar(ds["t0_ms"], "2026-11-30T00:00:00Z"), ds["nbar"] - 245)
     raw_seq, norm_stats = build_raw_sequence_tensor_12ch(ds, cache, tr_lo, tr_hi)
 
+    # Historical pre-Dec-8 diagnostic stress panel ONLY (strictly < SEALED_HOLDOUT_FROM = 2026-12-08T00:00:00Z)
     cfg_nw = {"universe": {"warmup_days": 0}}
-    ds_d17 = load_gcs_panel("monday-oi-research-2026", "rsi-r7-sealed-1207/bybit_1m_sealed_dec1_dec7_36sym.npz", "1796653750111297", "9273d1e251dbd07ad7bda671f3275c6b7e2221bbdaf1b870c04f798bd9e37731", "2026-12-01T00:00:00Z", "2026-12-02T01:05:00Z", "2026-12-07T12:55:00Z", data_dir, ds["symbols"])
+    ds_d17 = load_gcs_panel(
+        "monday-oi-research-2026",
+        "rsi-r7-sealed-1207/bybit_1m_sealed_dec1_dec7_36sym.npz",
+        "1796653750111297",
+        "9273d1e251dbd07ad7bda671f3275c6b7e2221bbdaf1b870c04f798bd9e37731",
+        "2026-12-01T00:00:00Z",
+        "2026-12-02T01:05:00Z",
+        "2026-12-07T12:55:00Z",
+        data_dir,
+        ds["symbols"],
+        sealed_holdout_from=SEALED_HOLDOUT_FROM,
+    )
     cache_d17 = precompute_panel_cache(ds_d17, cfg_nw, log_fn=lambda m: None)
     cb_d17 = compute_waterfall_breaker_mask(cache_d17)
     raw_d17, _ = build_raw_sequence_tensor_12ch(ds_d17, cache_d17, 0, 1, norm_stats=norm_stats)
-
-    ds_dg = load_gcs_panel("monday-oi-research-2026", "rsi-r23-sealed-1208-1215/bybit_1m_sealed_dec06_dec15_36sym.npz", "1797311664017717", "65f79417aea3e89389e71d9bb9b1b2331ed581a5045f18d66ff447d162c5fead", "2026-12-06T00:00:00Z", "2026-12-08T00:00:00Z", "2026-12-15T04:00:00Z", data_dir, ds["symbols"])
-    cache_dg = precompute_panel_cache(ds_dg, cfg_nw, log_fn=lambda m: None)
-    cb_dg = compute_waterfall_breaker_mask(cache_dg)
-    raw_dg, _ = build_raw_sequence_tensor_12ch(ds_dg, cache_dg, 0, 1, norm_stats=norm_stats)
 
     ed_deep = extract_events(ds, cache, train_depths, [(tr_lo, tr_hi), (va_lo, va_hi)])
     m_tr = (ed_deep["split_id"] == 0) if include_cb_neg else ((ed_deep["split_id"] == 0) & (~cb_main[ed_deep["t"]]))
@@ -433,23 +529,22 @@ def main():
 
     ed_200_m = extract_events(ds, cache, [200.0], [(tr_lo, tr_hi), (va_lo, va_hi)])
     ed_200_17 = extract_events(ds_d17, cache_d17, [200.0], [ds_d17["eval_range"]])
-    ed_200_dg = extract_events(ds_dg, cache_dg, [200.0], [ds_dg["eval_range"]])
 
-    # 3-Seed Deep LightGBM (51 features, FULL deep crash+rebound negatives!)
+    # 3-Seed Deep LightGBM (51 features, full deep crash+rebound negatives)
     lgb_models = {}
-    sc_l_m, sc_l_17, sc_l_dg = [], [], []
+    sc_l_m, sc_l_17 = [], []
     for sd in seeds:
         mdl = fit_gbdt_seed(ed_deep["X_51"][m_tr], ed_deep["v"][m_tr], seed=sd)
         lgb_models[sd] = mdl
         sc_l_m.append(score_gbdt(mdl, ed_200_m["X_51"]))
         sc_l_17.append(score_gbdt(mdl, ed_200_17["X_51"]))
-        sc_l_dg.append(score_gbdt(mdl, ed_200_dg["X_51"]))
-    sc_l_m = np.mean(sc_l_m, axis=0); sc_l_17 = np.mean(sc_l_17, axis=0); sc_l_dg = np.mean(sc_l_dg, axis=0)
+    sc_l_m = np.mean(sc_l_m, axis=0)
+    sc_l_17 = np.mean(sc_l_17, axis=0)
 
-    # 3-Seed Deep PyTorch 1D ResNet (FULL deep crash+rebound negatives!) + Pure-NumPy Verification
+    # 3-Seed Deep PyTorch 1D ResNet + Folded Pure-NumPy Verification
     X_tr_seq = extract_sequences(raw_seq, ed_deep["sym"][m_tr], ed_deep["t"][m_tr], 60)
     X_va_seq = extract_sequences(raw_seq, ed_deep["sym"][m_va], ed_deep["t"][m_va], 60)
-    sc_d_m, sc_d_17, sc_d_dg = [], [], []
+    sc_d_m, sc_d_17 = [], []
     np_weights = {}
     max_diff = 0.0
     v_n = min(128, len(X_va_seq))
@@ -467,40 +562,39 @@ def main():
         max_diff = max(max_diff, float(np.max(np.abs(sc_pt - sc_np))) if v_n else 0.0)
         sc_d_m.append(score_dl_events(mdl_d, raw_seq, ed_200_m, device))
         sc_d_17.append(score_dl_events(mdl_d, raw_d17, ed_200_17, device))
-        sc_d_dg.append(score_dl_events(mdl_d, raw_dg, ed_200_dg, device))
     assert max_diff < 1e-4, f"NumPy diff exceeded threshold: {max_diff}"
-    sc_d_m = np.mean(sc_d_m, axis=0); sc_d_17 = np.mean(sc_d_17, axis=0); sc_d_dg = np.mean(sc_d_dg, axis=0)
+    sc_d_m = np.mean(sc_d_m, axis=0)
+    sc_d_17 = np.mean(sc_d_17, axis=0)
 
-    sc_h_m, sc_h_17, sc_h_dg = 0.5 * sc_l_m + 0.5 * sc_d_m, 0.5 * sc_l_17 + 0.5 * sc_d_17, 0.5 * sc_l_dg + 0.5 * sc_d_dg
+    sc_h_m, sc_h_17 = 0.5 * sc_l_m + 0.5 * sc_d_m, 0.5 * sc_l_17 + 0.5 * sc_d_17
     sc_g1_m = score_gbdt(lgb_models[seeds[0]], ed_200_m["X_51"])
     sc_g1_17 = score_gbdt(lgb_models[seeds[0]], ed_200_17["X_51"])
-    sc_g1_dg = score_gbdt(lgb_models[seeds[0]], ed_200_dg["X_51"])
 
     arms = {}
     live_seeds = {}
-    for nm, use_q, sm, s17, sdg in [
-        ("arm0_zerofit_200bp_cb", False, np.zeros(len(ed_200_m["t"])), np.zeros(len(ed_200_17["t"])), np.zeros(len(ed_200_dg["t"]))),
-        ("arm1_r25_gbdt_v2_seed42", True, sc_g1_m, sc_g1_17, sc_g1_dg),
-        ("arm2_r25_deep_allneg_lgbm_3seed", True, sc_l_m, sc_l_17, sc_l_dg),
-        ("arm3_r25_deep_allneg_dl_resnet_3seed", True, sc_d_m, sc_d_17, sc_d_dg),
-        ("arm4_r25_deep_allneg_hetero_lgb_dl", True, sc_h_m, sc_h_17, sc_h_dg),
+    for nm, use_q, sm, s17 in [
+        ("arm0_zerofit_200bp_cb", False, np.zeros(len(ed_200_m["t"])), np.zeros(len(ed_200_17["t"]))),
+        ("arm1_r25_gbdt_v2_seed42", True, sc_g1_m, sc_g1_17),
+        ("arm2_r25_deep_allneg_lgbm_3seed", True, sc_l_m, sc_l_17),
+        ("arm3_r25_deep_allneg_dl_resnet_3seed", True, sc_d_m, sc_d_17),
+        ("arm4_r25_deep_allneg_hetero_lgb_dl", True, sc_h_m, sc_h_17),
     ]:
         s_tr = sm[(ed_200_m["split_id"] == 0) & (~cb_main[ed_200_m["t"]])]
-        _, va_s = eval_200_panel(ed_200_m, cb_main, 1, va_lo, va_hi, sm, use_q, s_tr)
+        rva, va_s = eval_200_panel(ed_200_m, cb_main, 1, va_lo, va_hi, sm, use_q, s_tr)
         sp17 = np.concatenate([s_tr[-200:], va_s])[-200:]
         r17, d17_s = eval_200_panel(ed_200_17, cb_d17, 0, ds_d17["eval_range"][0], ds_d17["eval_range"][1], s17, use_q, sp17)
-        spdg = np.concatenate([sp17, d17_s])[-200:]
-        rdg, dg_s = eval_200_panel(ed_200_dg, cb_dg, 0, ds_dg["eval_range"][0], ds_dg["eval_range"][1], sdg, use_q, spdg)
-        arms[nm] = {"dec1_7": r17, "diag_dec08_15": rdg}
-        live_seeds[nm] = np.concatenate([spdg, dg_s])[-200:].tolist()
-        print(f"  [{nm:38s}] DEC1-7={r17['ret_pct']:+5.2f}% (n={r17['n']:2d}) | DIAG1208-15={rdg['ret_pct']:+5.2f}% Sh={rdg['sharpe']:+5.2f} PF={rdg['pf']:5.2f} WR={100*rdg['wr']:4.1f}% DD={rdg['max_dd_pct']:.2f}% (n={rdg['n']:2d})", flush=True)
+        arms[nm] = {"val": rva, "dec1_7": r17}
+        # Seed rolling buffers strictly from pre-sealed-holdout history (< 2026-12-08T00:00:00Z)
+        live_seeds[nm] = np.concatenate([sp17, d17_s])[-200:].tolist()
+        print(f"  [{nm:38s}] VAL={rva['ret_pct']:+5.2f}% (n={rva['n']:2d}) | DEC1-7={r17['ret_pct']:+5.2f}% Sh={r17['sharpe']:+5.2f} PF={r17['pf']:5.2f} WR={100*r17['wr']:4.1f}% DD={r17['max_dd_pct']:.2f}% (n={r17['n']:2d})", flush=True)
 
-    # Pack immutable shadow bundle tarball!
+    # Pack immutable shadow bundle tarball WITH verified shadow_manifest_r25.json!
     bdir = Path("/content/shadow_bundle_r25")
     bdir.mkdir(parents=True, exist_ok=True)
     (bdir / "r25_deep_allneg_lgbm_3seed.json").write_text(json.dumps({
         "symbols": ds["symbols"], "seeds": seeds, "include_cb_negatives": include_cb_neg,
         "models": {str(sd): {"clf_std_str": lgb_models[sd]["clf_std"].booster_.model_to_string(), "clf_et_str": lgb_models[sd]["clf_et"].booster_.model_to_string(), "reg_str": lgb_models[sd]["reg"].booster_.model_to_string()} for sd in seeds},
+        "rolling_seed_scores_seed42": live_seeds["arm1_r25_gbdt_v2_seed42"],
         "rolling_seed_scores": live_seeds["arm2_r25_deep_allneg_lgbm_3seed"],
     }))
     np.savez_compressed(
@@ -511,6 +605,21 @@ def main():
         rolling_seed_scores_hetero=np.array(live_seeds["arm4_r25_deep_allneg_hetero_lgb_dl"], dtype=np.float64),
         **np_weights,
     )
+    manifest = build_shadow_manifest(
+        bdir=bdir,
+        study_id=study_id,
+        dataset_snapshot_digest=verified_ds_digest,
+        symbols=ds["symbols"],
+        seeds=seeds,
+        include_cb_neg=include_cb_neg,
+        max_diff=max_diff,
+        training_run_id=str(inp.get("trainingRunId") or ""),
+        invocation_id=str(job.get("invocationId") or ""),
+    )
+    man_path = bdir / "shadow_manifest_r25.json"
+    man_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    man_sha = sha256_file(man_path)
+
     tar_path = Path("/content/shadow_bundle_r25.tar.gz")
     with tarfile.open(tar_path, "w:gz") as tf:
         tf.add(bdir, arcname="shadow_bundle_r25")
@@ -518,6 +627,8 @@ def main():
 
     out = {
         "workerMode": "monday_deep_wick_v1",
+        "datasetSnapshotDigest": verified_ds_digest,
+        "sealedHoldoutFrom": SEALED_HOLDOUT_FROM,
         "gpuDevice": gpu_name,
         "torchVersion": torch.__version__,
         "cudaVersion": torch.version.cuda,
@@ -525,13 +636,14 @@ def main():
         "valSamples": int(m_va.sum()),
         "includeCbNegatives": include_cb_neg,
         "numpyVsPytorchMaxAbsDiff": max_diff,
+        "manifestSha256": man_sha,
         "bundleTarSha256": tar_sha,
         "bundleTarBytes": tar_path.stat().st_size,
         "arms": arms,
         "elapsedSec": round(time.time() - t0, 2),
     }
     Path("/content/aip_job_output.json").write_text(json.dumps(out, indent=2, sort_keys=True) + "\n")
-    print("FOUNDRY_R25_COLAB_OK", gpu_name, f"sha={tar_sha[:16]}", f"diff={max_diff:.2e}", flush=True)
+    print("FOUNDRY_R25_COLAB_OK", gpu_name, f"sha={tar_sha[:16]}", f"man={man_sha[:12]}", f"diff={max_diff:.2e}", flush=True)
 
 
 if __name__ == "__main__":

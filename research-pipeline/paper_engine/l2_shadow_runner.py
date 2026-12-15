@@ -8,11 +8,15 @@ Runs 5 independent shadow books side-by-side on the EXACT same live Bybit V5 Lin
   4. `arm3_r25_deep_allneg_dl_resnet_3seed`— Foundry R25 Deep-Only All-Neg 3-Seed Pure-NumPy 1D ResNet (12ch seq)
   5. `arm4_r25_deep_allneg_hetero_lgb_dl`  — Foundry R25 Deep-Only All-Neg 50% LightGBM + 50% 1D ResNet
 
-Key L2 Microstructure & Safety Properties:
+Key L2 Microstructure & Parity Properties:
   - ZERO private API keys, ZERO order signing, ZERO real capital (strictly public read-only Bybit WS/REST).
-  - ZERO PyTorch runtime dependency: runs exact Folded Conv1d+BN 3-seed ResNet in pure NumPy (< 20 ms/min, < 90 MB RSS).
+  - ZERO PyTorch runtime dependency: runs exact Folded Conv1d+BN 3-seed ResNet in pure NumPy (< 90 MB RSS).
   - Real 50-level L2 book tracking (`orderbook.50`): records exact `queue_ahead_qty` / `queue_ahead_usd` resting >= bid_px,
-    and evaluates BOTH strict trade-through fills AND realistic L2 queue consumption + live L2 `bid1` slippage + 250ms cancel-race.
+    and evaluates strict trade-through fills, L2 queue consumption, live L2 `bid1` slippage, and 250ms cancel-race.
+  - Exact `rolling_causal_mask` parity: tracks ALL non-CB 200bp candidate touch events (both admitted AND rejected by
+    rolling_q50) so the rolling score buffer matches the research evaluation population without upper-tail drift.
+  - Exact 12-channel 60-bar sequence feature parity: reconstructs strictly causal per-bar historical `atr15/atr240`
+    and per-bar historical 1440m cross-sectional `tv_rank` across all 60 timesteps identically to training.
   - SHA-256 verifies every frozen model file against `shadow_manifest_r25.json` fail-closed at startup.
 """
 import asyncio
@@ -34,6 +38,7 @@ import websockets
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(HERE.parent / "lib"))
 from numpy_resnet_infer import NumpyMultiDepthASNet
 
 FEE_MAKER_BPS = 2.0
@@ -69,6 +74,193 @@ def calibrated_score(p_win: np.ndarray, p_tail: np.ndarray, e_net: np.ndarray) -
     return (0.45 * p_win + 0.35 * (1.0 - p_tail) + 0.20 * _sigmoid_np(e_net / 150.0)).astype(np.float64)
 
 
+def compute_features_and_seq_from_ohlcv(
+    O: np.ndarray,
+    H: np.ndarray,
+    L: np.ndarray,
+    C: np.ndarray,
+    TV: np.ndarray,
+    btc_idx: int,
+    ts_ms: int,
+    norm_mu: np.ndarray,
+    norm_sd: np.ndarray,
+    depth_bps: float = DEPTH_BPS,
+):
+    """Compute exact training-parity tabular X_54, 12ch X_seq, 4ch depth_feat, and cb_trig at decision bar t = W.
+
+    Inputs O, H, L, C, TV must contain strictly completed bars [0 .. t-1] of shape (ns, W) with W >= 1500
+    (providing full 1440-bar causal history for every one of the trailing SEQ_LEN=60 sequence bars).
+    """
+    ns, W = O.shape
+    if W < 1500:
+        return None, None, None, False
+
+    valid = np.isfinite(O) & (O > 0.0) & (H >= L) & (L > 0.0) & (C > 0.0)
+    lc = np.log(np.where(valid, C.astype(np.float64), np.nan))
+    hl_bps = np.where(valid, 1e4 * (H - L) / np.maximum(O, 1e-12), np.nan)
+    c_last = C[:, -1].astype(np.float64)
+
+    r_h = lambda k: 1e4 * (lc[:, -1] - lc[:, -1 - k])
+    r1m, r5m, r15m, r60m, r240m, r1440m = r_h(1), r_h(5), r_h(15), r_h(60), r_h(240), r_h(1440)
+    atr15 = np.nanmean(hl_bps[:, -15:], axis=1)
+    atr60 = np.nanmean(hl_bps[:, -60:], axis=1)
+    atr240 = np.nanmean(hl_bps[:, -240:], axis=1)
+    atr1440 = np.nanmean(hl_bps[:, -1440:], axis=1)
+    z60 = np.clip((c_last - np.nanmean(C[:, -60:], axis=1)) / np.maximum(np.nanstd(C[:, -60:], axis=1), 1e-8), -10.0, 10.0)
+    z240 = np.clip((c_last - np.nanmean(C[:, -240:], axis=1)) / np.maximum(np.nanstd(C[:, -240:], axis=1), 1e-8), -10.0, 10.0)
+    hi240, lo240 = np.nanmax(H[:, -240:], axis=1), np.nanmin(L[:, -240:], axis=1)
+    dd240 = np.where(hi240 > 0.0, 1e4 * (c_last - hi240) / hi240, np.nan)
+    rl240 = np.where(lo240 > 0.0, 1e4 * (c_last - lo240) / lo240, np.nan)
+
+    # Exact consecutive signed bar streak ending at bar W-1 (matches _consec_signed_bars)
+    consec = np.zeros(ns, np.float64)
+    for s in range(ns):
+        j = W - 1
+        if C[s, j] > O[s, j]:
+            st = 1.0
+            j -= 1
+            while j >= 1 and C[s, j] > O[s, j]:
+                st += 1.0
+                j -= 1
+            consec[s] = st
+        elif C[s, j] < O[s, j]:
+            st = -1.0
+            j -= 1
+            while j >= 1 and C[s, j] < O[s, j]:
+                st -= 1.0
+                j -= 1
+            consec[s] = st
+
+    tv_safe = np.where(valid & np.isfinite(TV) & (TV >= 0.0), TV.astype(np.float64), np.nan)
+    tv5, tv15, tv60, tv240, tv1440 = (np.nanmean(tv_safe[:, -k:], axis=1) for k in (5, 15, 60, 240, 1440))
+    ord_tv = np.argsort(np.nan_to_num(tv1440, nan=-1.0))
+    tv_rank = np.empty(ns, np.float64)
+    tv_rank[ord_tv] = np.arange(ns, dtype=np.float64) / max(ns - 1, 1)
+
+    btc = btc_idx
+    btc_r15_v, btc_r60_v = float(r15m[btc]), float(r60m[btc])
+    cs_fd15_v = float(np.nanmean((r15m < 0).astype(np.float64)))
+    cs_med15_v = float(np.nanmedian(r15m))
+    wick120 = (
+        valid[:, -60:] & (
+            ((O[:, -60:] - L[:, -60:]) / np.maximum(O[:, -60:], 1e-12) >= 0.012) |
+            ((H[:, -60:] - O[:, -60:]) / np.maximum(O[:, -60:], 1e-12) >= 0.012)
+        )
+    ).sum(axis=0)
+    rw5_v, rw15_v, rw60_v = float(wick120[-5:].sum()), float(wick120[-15:].sum()), float(wick120.sum())
+    cb_trig = (rw15_v >= 8.0) or (btc_r15_v <= -150.0) or (btc_r60_v <= -250.0) or (cs_fd15_v >= 0.90 and cs_med15_v <= -80.0)
+
+    ts_sec = ts_ms // 1000
+    hr = (ts_sec % 86400) / 3600.0
+    dow = ((ts_sec // 86400) + 3) % 7
+    sd_f = np.ones(ns, np.float64)
+    dp = np.full(ns, float(depth_bps), np.float64)
+
+    X_54 = np.column_stack([
+        sd_f,
+        r1m, r5m, r15m, r60m, r240m, r1440m,
+        r5m, r15m, r60m, r240m,
+        atr15, atr60, atr240,
+        atr15 / np.maximum(atr240, 1.0), atr60 / np.maximum(atr1440, 1.0),
+        dp / np.maximum(atr60, 1.0), dp / np.maximum(atr240, 1.0),
+        z60, z240, dd240, rl240, consec,
+        np.log1p(np.maximum(tv60, 0.0)), np.log1p(np.maximum(tv1440, 0.0)),
+        np.log1p(np.maximum(tv5, 0.0)) - np.log1p(np.maximum(tv60, 0.0)),
+        np.log1p(np.maximum(tv15, 0.0)) - np.log1p(np.maximum(tv240, 0.0)),
+        tv_rank,
+        np.full(ns, r5m[btc]), np.full(ns, btc_r15_v), np.full(ns, btc_r60_v), np.full(ns, r240m[btc]),
+        np.full(ns, abs(btc_r15_v)), np.full(ns, atr60[btc]),
+        np.full(ns, atr15[btc] / max(atr240[btc], 1.0)), np.full(ns, btc_r15_v),
+        np.full(ns, float(np.nanmean((r5m < 0).astype(np.float64)))), np.full(ns, cs_fd15_v), np.full(ns, float(np.nanmean((r60m < 0).astype(np.float64)))),
+        np.full(ns, cs_med15_v), np.full(ns, float(np.nanstd(r15m))),
+        r15m - btc_r15_v, r60m - btc_r60_v,
+        np.full(ns, rw5_v), np.full(ns, rw15_v), np.full(ns, rw60_v),
+        np.full(ns, math.sin(2.0 * math.pi * hr / 24.0)), np.full(ns, math.cos(2.0 * math.pi * hr / 24.0)),
+        np.full(ns, math.sin(2.0 * math.pi * dow / 7.0)), np.full(ns, math.cos(2.0 * math.pi * dow / 7.0)),
+        dp, np.log(np.maximum(dp, 1.0)), dp / np.maximum(atr15, 1.0), dp / np.maximum(atr60[btc], 1.0),
+    ]).astype(np.float32)
+    X_54 = np.nan_to_num(X_54, nan=0.0, posinf=0.0, neginf=0.0)
+
+    # Exact 12ch raw sequence tensor over trailing SEQ_LEN=60 bars (j = W - 60 .. W - 1),
+    # bit-aligned with precompute_panel_cache + build_raw_sequence_tensor_12ch!
+    M = SEQ_LEN + 60
+    Os = O[:, -M:].astype(np.float32)
+    Hs = H[:, -M:].astype(np.float32)
+    Ls = L[:, -M:].astype(np.float32)
+    Cs = C[:, -M:].astype(np.float32)
+    TVs = TV[:, -M:].astype(np.float32)
+
+    ret1_s = np.zeros((ns, M), np.float32)
+    vc = (Cs[:, 1:] > 0) & (Cs[:, :-1] > 0)
+    ret1_s[:, 1:] = np.where(vc, np.clip(np.log(np.maximum(Cs[:, 1:], 1e-12) / np.maximum(Cs[:, :-1], 1e-12)) * 100.0, -15.0, 15.0), 0.0).astype(np.float32)
+    os_safe = np.maximum(Os, 1e-12)
+    hl_s = np.clip((Hs - Ls) / os_safe * 100.0, 0.0, 20.0).astype(np.float32)
+    uw_s = np.clip((Hs - np.maximum(Os, Cs)) / os_safe * 100.0, 0.0, 15.0).astype(np.float32)
+    lw_s = np.clip((np.minimum(Os, Cs) - Ls) / os_safe * 100.0, 0.0, 15.0).astype(np.float32)
+
+    ltv = np.log1p(np.maximum(np.nan_to_num(TVs, nan=0.0), 0.0)).astype(np.float32)
+    cs_ltv = np.cumsum(ltv, axis=1, dtype=np.float64)
+    ltv_ma60 = np.zeros_like(ltv)
+    ltv_ma60[:, 60:] = ((cs_ltv[:, 60:] - cs_ltv[:, :-60]) / 60.0).astype(np.float32)
+    vol_sh = np.clip(ltv - ltv_ma60, -5.0, 8.0).astype(np.float32)
+
+    btc_r1_s = np.broadcast_to(ret1_s[btc:btc + 1, :], (ns, M))
+    cs_med_s = np.broadcast_to(np.median(ret1_s, axis=0, keepdims=True), (ns, M))
+    cs_dn_s = np.broadcast_to((ret1_s < 0).mean(axis=0, keepdims=True).astype(np.float32), (ns, M))
+
+    # Strictly causal per-timestep ATR15 / ATR240 ending at bar j-1 for every j in [W - SEQ_LEN .. W - 1]
+    hl_valid = np.isfinite(hl_bps)
+    cs_hl = np.concatenate([np.zeros((ns, 1), np.float64), np.cumsum(np.where(hl_valid, hl_bps, 0.0), axis=1)], axis=1)
+    cc_hl = np.concatenate([np.zeros((ns, 1), np.int32), np.cumsum(hl_valid.astype(np.int32), axis=1)], axis=1)
+    j_lo = W - SEQ_LEN
+    j_hi = W  # exclusive: covers indices j = W - SEQ_LEN .. W - 1
+    cnt15 = cc_hl[:, j_lo:j_hi] - cc_hl[:, j_lo - 15:j_hi - 15]
+    sm15 = cs_hl[:, j_lo:j_hi] - cs_hl[:, j_lo - 15:j_hi - 15]
+    a15_seq = np.where(cnt15 >= max(1, int(0.6 * 15)), sm15 / np.maximum(cnt15, 1), np.nan).astype(np.float32)
+    cnt240 = cc_hl[:, j_lo:j_hi] - cc_hl[:, j_lo - 240:j_hi - 240]
+    sm240 = cs_hl[:, j_lo:j_hi] - cs_hl[:, j_lo - 240:j_hi - 240]
+    a240_seq = np.where(cnt240 >= max(1, int(0.6 * 240)), sm240 / np.maximum(cnt240, 1), np.nan).astype(np.float32)
+    vr_seq = np.clip(np.nan_to_num(a15_seq / np.maximum(a240_seq, 1.0), nan=1.0), 0.0, 6.0).astype(np.float32)
+
+    # Strictly causal per-timestep 1440-bar turnover rank ending at bar j-1 for every j in [W - SEQ_LEN .. W - 1]
+    tv_valid = np.isfinite(tv_safe)
+    cs_tv = np.concatenate([np.zeros((ns, 1), np.float64), np.cumsum(np.where(tv_valid, tv_safe, 0.0), axis=1)], axis=1)
+    cc_tv = np.concatenate([np.zeros((ns, 1), np.int32), np.cumsum(tv_valid.astype(np.int32), axis=1)], axis=1)
+    cnt1440 = cc_tv[:, j_lo:j_hi] - cc_tv[:, j_lo - 1440:j_hi - 1440]
+    sm1440 = cs_tv[:, j_lo:j_hi] - cs_tv[:, j_lo - 1440:j_hi - 1440]
+    tv1440_seq = np.where(cnt1440 >= max(1, int(0.6 * 1440)), sm1440 / np.maximum(cnt1440, 1), np.nan).astype(np.float32)
+    ord_seq = np.argsort(np.nan_to_num(tv1440_seq, nan=-1.0), axis=0)
+    tv_rk_seq = np.empty((ns, SEQ_LEN), dtype=np.float32)
+    tv_rk_seq[ord_seq, np.arange(SEQ_LEN)[None, :]] = np.arange(ns, dtype=np.float32)[:, None] / max(ns - 1, 1)
+
+    btc_lc_s = np.log(np.maximum(Cs[btc].astype(np.float64), 1e-12))
+    btc_r60_seq = np.clip((btc_lc_s[60:] - btc_lc_s[:-60]) * 100.0, -25.0, 25.0).astype(np.float32)
+    btc_r60_2d = np.broadcast_to(btc_r60_seq[None, :], (ns, SEQ_LEN))
+
+    wb_s = ((Os > 0) & (Ls > 0) & ((Os - Ls) / os_safe >= 0.010)).sum(axis=0).astype(np.float32)
+    cs_wb = np.cumsum(wb_s, dtype=np.float64)
+    w15_seq = np.log1p(np.maximum(cs_wb[60:] - cs_wb[45:M - 15], 0.0)).astype(np.float32)
+    w15_2d = np.broadcast_to(w15_seq[None, :], (ns, SEQ_LEN))
+
+    raw_60 = np.stack([
+        ret1_s[:, -SEQ_LEN:], hl_s[:, -SEQ_LEN:], uw_s[:, -SEQ_LEN:], lw_s[:, -SEQ_LEN:], vol_sh[:, -SEQ_LEN:],
+        btc_r1_s[:, -SEQ_LEN:], cs_med_s[:, -SEQ_LEN:], cs_dn_s[:, -SEQ_LEN:], vr_seq, tv_rk_seq,
+        btc_r60_2d, w15_2d,
+    ], axis=-1)
+    raw_60 = np.nan_to_num(raw_60, nan=0.0, posinf=0.0, neginf=0.0)
+    norm_60 = np.clip((raw_60 - norm_mu) / norm_sd, -6.0, 6.0).astype(np.float32)
+    X_seq = np.transpose(norm_60, (0, 2, 1)).copy()
+
+    depth_feat = np.clip(np.nan_to_num(np.column_stack([
+        np.full(ns, depth_bps / 100.0, np.float32),
+        np.full(ns, math.log(depth_bps / 100.0), np.float32),
+        (depth_bps / np.maximum(atr60, 1.0)).astype(np.float32),
+        (depth_bps / np.maximum(atr240, 1.0)).astype(np.float32),
+    ]), nan=0.0), -10.0, 20.0).astype(np.float32)
+
+    return X_54, X_seq, depth_feat, cb_trig
+
+
 class VerifiedR25ShadowBundle:
     """Loads & SHA-256-verifies Foundry-trained R25 3-Seed LightGBM (X_51) and Pure-NumPy 3-Seed ResNet."""
 
@@ -102,7 +294,8 @@ class VerifiedR25ShadowBundle:
                 "reg": lgb.Booster(model_str=md["reg_str"]),
             }
         lgb_seed_list = [float(x) for x in l3["rolling_seed_scores"][-self.rolling_window:]]
-        self.seed_buf_g1 = deque(lgb_seed_list, maxlen=self.rolling_window)
+        g1_seed_list = [float(x) for x in l3.get("rolling_seed_scores_seed42", lgb_seed_list)[-self.rolling_window:]]
+        self.seed_buf_g1 = deque(g1_seed_list, maxlen=self.rolling_window)
         self.seed_buf_lgb = deque(lgb_seed_list, maxlen=self.rolling_window)
 
         # 2. R25 Deep All-Neg 3-Seed Pure-NumPy ResNet (12ch sequence + 4ch depth)
@@ -145,7 +338,7 @@ class VerifiedR25ShadowBundle:
 
 
 class ShadowBook:
-    """One independent zero-capital shadow book with both trade-through & L2-queue fill tracking."""
+    """One independent zero-capital shadow book with exact rolling_causal_mask candidate tracking."""
 
     def __init__(self, arm_name: str, symbols: list, use_q50: bool, seed_buf: deque, rolling_window: int, rolling_q: float, state_dir: Path):
         self.arm = arm_name
@@ -172,6 +365,7 @@ class ShadowBook:
         self.l2_queue_confirmed_fills = 0
         self.l2_covered_fills = 0
         self.same_sym_60m_fills = 0
+        self.rejected_candidate_touches = 0
         self.sym_counts = {}
         self._load_persisted()
 
@@ -217,19 +411,19 @@ class ShadowBook:
                 if q["cancel_at_ms"] is None:
                     q["cancel_at_ms"] = now_ms + LATENCY_MS
         if cb_active:
-            return {"n_armed": 0, "thr": round(self.current_threshold(), 4)}
+            return {"n_armed": 0, "n_candidates": 0, "thr": round(self.current_threshold(), 4)}
 
         thr = self.current_threshold()
         df = DEPTH_BPS * 1e-4
         n_armed = 0
+        n_candidates = 0
         for s in range(self.ns):
             if s in self.open_positions:
-                continue
-            if self.use_q50 and scores[s] < thr:
                 continue
             bb, aa = bid1[s], ask1[s]
             if not (np.isfinite(bb) and np.isfinite(aa) and bb > 0 and aa >= bb):
                 continue
+            admitted = (not self.use_q50) or (float(scores[s]) >= thr)
             mid = 0.5 * (bb + aa)
             bid_px = mid * (1.0 - df)
             q_ahead_qty, q_ahead_usd, covered, low_l2 = l2_snapshot_fn(s, bid_px)
@@ -239,6 +433,7 @@ class ShadowBook:
                 "anchor_mid": mid,
                 "score": float(scores[s]),
                 "thr": float(thr),
+                "admitted": bool(admitted),
                 "active_from_ms": now_ms + LATENCY_MS,
                 "cancel_at_ms": None,
                 "queue_ahead_qty": q_ahead_qty,
@@ -247,8 +442,10 @@ class ShadowBook:
                 "l2_lowest_bid_px": low_l2,
                 "cum_sell_qty_le_bid": 0.0,
             })
-            n_armed += 1
-        return {"n_armed": n_armed, "thr": round(thr, 4)}
+            n_candidates += 1
+            if admitted:
+                n_armed += 1
+        return {"n_armed": n_armed, "n_candidates": n_candidates, "thr": round(thr, 4)}
 
     def on_trade(self, s: int, rx_ms: int, px: float, qty: float, side: str, bid1_px: float):
         pos = self.open_positions.get(s)
@@ -266,7 +463,7 @@ class ShadowBook:
             return
         alive = [q for q in qs if q["cancel_at_ms"] is None or rx_ms < q["cancel_at_ms"]]
         self.armed_quotes[s] = alive
-        if not alive or s in self.open_positions or len(self.open_positions) >= MAX_CONCURRENT:
+        if not alive or s in self.open_positions:
             return
 
         for q in alive:
@@ -275,10 +472,15 @@ class ShadowBook:
             if px <= q["bid_px"] and side == "Sell":
                 q["cum_sell_qty_le_bid"] += qty
             if px < q["bid_px"]:
-                l2_q_ok = (not q["l2_covered_to_bid"]) or (q["cum_sell_qty_le_bid"] >= q["queue_ahead_qty"]) or (px < q["bid_px"] * 0.9999)
+                # Exact rolling_causal_mask parity: ALWAYS record the candidate score into the rolling buffer
+                # (including rejected candidates!) so lower-scoring regimes can lower the rolling median.
                 if self.use_q50:
                     self.score_buf.append(q["score"])
-                self._open(s, rx_ms, q, px, l2_q_ok)
+                if q["admitted"] and len(self.open_positions) < MAX_CONCURRENT:
+                    l2_q_ok = (not q["l2_covered_to_bid"]) or (q["cum_sell_qty_le_bid"] >= q["queue_ahead_qty"]) or (px < q["bid_px"] * 0.9999)
+                    self._open(s, rx_ms, q, px, l2_q_ok)
+                elif not q["admitted"]:
+                    self.rejected_candidate_touches += 1
                 self.armed_quotes[s] = []
                 break
 
@@ -369,12 +571,13 @@ class ShadowBook:
                 self._close(s, now_ms, ex_px, reason="TTL_60M_TAKER", half_spread_bps=hs)
 
     def summary_dict(self) -> dict:
-        n_armed = sum(len([q for q in qs if q["cancel_at_ms"] is None]) for qs in self.armed_quotes.values())
+        n_armed = sum(len([q for q in qs if q["cancel_at_ms"] is None and q["admitted"]]) for qs in self.armed_quotes.values())
         top_sym = sorted(self.sym_counts.items(), key=lambda kv: -kv[1])[0] if self.sym_counts else None
         return {
             "armed_quotes": n_armed,
             "open_positions": len(self.open_positions),
             "thr": round(self.current_threshold(), 4) if self.use_q50 else None,
+            "rejected_candidate_touches": self.rejected_candidate_touches,
             "total_trades": self.total_trades,
             "win_rate": round(self.win_trades / self.total_trades, 4) if self.total_trades else 0.0,
             "tp_hits": self.tp_hits,
@@ -479,7 +682,7 @@ class MondayL2ShadowEngine:
                 end_ms = min_ts - 1
             for ts in sorted(rows_all.keys())[-WARMUP_BARS:]:
                 self._append_bar(s, ts, *rows_all[ts])
-            if self.bar_len[s] < 1450:
+            if self.bar_len[s] < WARMUP_BARS:
                 print(f"[{utc_now_iso()}] WARN warmup low bars for {sym}: {int(self.bar_len[s])}", flush=True)
             time.sleep(0.03)
         r = sess.get("https://api.bybit.com/v5/market/tickers", params={"category": "linear"}, timeout=15)
@@ -533,9 +736,9 @@ class MondayL2ShadowEngine:
         return q_qty, q_usd, covered, low_px
 
     def _compute_features_and_seq(self, ts_ms: int):
-        if int(self.bar_len.min()) < 1450:
+        W = 1500
+        if int(self.bar_len.min()) < W:
             return None, None, None, False
-        W = 1445
         O = np.empty((self.ns, W), np.float64)
         H = np.empty((self.ns, W), np.float64)
         L = np.empty((self.ns, W), np.float64)
@@ -548,128 +751,9 @@ class MondayL2ShadowEngine:
             L[s] = self.L[s, n - W:n]
             C[s] = self.C[s, n - W:n]
             TV[s] = self.TV[s, n - W:n]
-
-        lc = np.log(np.maximum(C, 1e-12))
-        hl = 1e4 * (H - L) / np.maximum(O, 1e-12)
-        c_last = C[:, -1]
-        r_h = lambda k: 1e4 * (lc[:, -1] - lc[:, -1 - k])
-        r1m, r5m, r15m, r60m, r240m, r1440m = r_h(1), r_h(5), r_h(15), r_h(60), r_h(240), r_h(1440)
-        atr15 = np.nanmean(hl[:, -15:], axis=1)
-        atr60 = np.nanmean(hl[:, -60:], axis=1)
-        atr240 = np.nanmean(hl[:, -240:], axis=1)
-        atr1440 = np.nanmean(hl[:, -1440:], axis=1)
-        z60 = np.clip((c_last - np.nanmean(C[:, -60:], axis=1)) / np.maximum(np.nanstd(C[:, -60:], axis=1), 1e-8), -10.0, 10.0)
-        z240 = np.clip((c_last - np.nanmean(C[:, -240:], axis=1)) / np.maximum(np.nanstd(C[:, -240:], axis=1), 1e-8), -10.0, 10.0)
-        hi240, lo240 = np.nanmax(H[:, -240:], axis=1), np.nanmin(L[:, -240:], axis=1)
-        dd240 = 1e4 * (c_last - hi240) / np.maximum(hi240, 1e-12)
-        rl240 = 1e4 * (c_last - lo240) / np.maximum(lo240, 1e-12)
-        consec = np.zeros(self.ns, np.float64)
-        for s in range(self.ns):
-            st = 0.0
-            for j in range(W - 30, W):
-                st = (st + 1.0 if st > 0 else 1.0) if C[s, j] > O[s, j] else ((st - 1.0 if st < 0 else -1.0) if C[s, j] < O[s, j] else 0.0)
-            consec[s] = st
-
-        tv5, tv15, tv60, tv240, tv1440 = (np.nanmean(TV[:, -k:], axis=1) for k in (5, 15, 60, 240, 1440))
-        ord_tv = np.argsort(np.nan_to_num(tv1440, nan=-1.0), kind="stable")
-        tv_rank = np.empty(self.ns, np.float64)
-        tv_rank[ord_tv] = np.arange(self.ns, dtype=np.float64) / max(self.ns - 1, 1)
-
-        btc = self.btc_idx
-        btc_r15_v, btc_r60_v = float(r15m[btc]), float(r60m[btc])
-        cs_fd15_v = float(np.mean(r15m < 0))
-        cs_med15_v = float(np.nanmedian(r15m))
-        wick120 = (
-            ((O[:, -60:] - L[:, -60:]) / np.maximum(O[:, -60:], 1e-12) >= 0.012) |
-            ((H[:, -60:] - O[:, -60:]) / np.maximum(O[:, -60:], 1e-12) >= 0.012)
-        ).sum(axis=0)
-        rw5_v, rw15_v, rw60_v = float(wick120[-5:].sum()), float(wick120[-15:].sum()), float(wick120.sum())
-        cb_trig = (rw15_v >= 8.0) or (btc_r15_v <= -150.0) or (btc_r60_v <= -250.0) or (cs_fd15_v >= 0.90 and cs_med15_v <= -80.0)
-
-        ts_sec = ts_ms // 1000
-        hr = (ts_sec % 86400) / 3600.0
-        dow = ((ts_sec // 86400) + 3) % 7
-        sd_f = np.ones(self.ns, np.float64)
-        dp = np.full(self.ns, DEPTH_BPS, np.float64)
-
-        X_54 = np.column_stack([
-            sd_f,
-            r1m, r5m, r15m, r60m, r240m, r1440m,
-            r5m, r15m, r60m, r240m,
-            atr15, atr60, atr240,
-            atr15 / np.maximum(atr240, 1.0), atr60 / np.maximum(atr1440, 1.0),
-            dp / np.maximum(atr60, 1.0), dp / np.maximum(atr240, 1.0),
-            z60, z240, dd240, rl240, consec,
-            np.log1p(np.maximum(tv60, 0.0)), np.log1p(np.maximum(tv1440, 0.0)),
-            np.log1p(np.maximum(tv5, 0.0)) - np.log1p(np.maximum(tv60, 0.0)),
-            np.log1p(np.maximum(tv15, 0.0)) - np.log1p(np.maximum(tv240, 0.0)),
-            tv_rank,
-            np.full(self.ns, r5m[btc]), np.full(self.ns, btc_r15_v), np.full(self.ns, btc_r60_v), np.full(self.ns, r240m[btc]),
-            np.full(self.ns, abs(btc_r15_v)), np.full(self.ns, atr60[btc]),
-            np.full(self.ns, atr15[btc] / max(atr240[btc], 1.0)), np.full(self.ns, btc_r15_v),
-            np.full(self.ns, float(np.mean(r5m < 0))), np.full(self.ns, cs_fd15_v), np.full(self.ns, float(np.mean(r60m < 0))),
-            np.full(self.ns, cs_med15_v), np.full(self.ns, float(np.nanstd(r15m))),
-            r15m - btc_r15_v, r60m - btc_r60_v,
-            np.full(self.ns, rw5_v), np.full(self.ns, rw15_v), np.full(self.ns, rw60_v),
-            np.full(self.ns, math.sin(2.0 * math.pi * hr / 24.0)), np.full(self.ns, math.cos(2.0 * math.pi * hr / 24.0)),
-            np.full(self.ns, math.sin(2.0 * math.pi * dow / 7.0)), np.full(self.ns, math.cos(2.0 * math.pi * dow / 7.0)),
-            dp, np.log(dp), dp / np.maximum(atr15, 1.0), dp / np.maximum(atr60[btc], 1.0),
-        ]).astype(np.float32)
-        X_54 = np.nan_to_num(X_54, nan=0.0, posinf=0.0, neginf=0.0)
-
-        M = SEQ_LEN + 60
-        Os, Hs, Ls, Cs, TVs = O[:, -M:], H[:, -M:], L[:, -M:], C[:, -M:], TV[:, -M:]
-        ret1_s = np.zeros((self.ns, M), np.float32)
-        vc = (Cs[:, 1:] > 0) & (Cs[:, :-1] > 0)
-        ret1_s[:, 1:] = np.where(vc, np.clip(np.log(np.maximum(Cs[:, 1:], 1e-12) / np.maximum(Cs[:, :-1], 1e-12)) * 100.0, -15.0, 15.0), 0.0)
-        os_safe = np.maximum(Os, 1e-12)
-        hl_s = np.clip((Hs - Ls) / os_safe * 100.0, 0.0, 20.0).astype(np.float32)
-        uw_s = np.clip((Hs - np.maximum(Os, Cs)) / os_safe * 100.0, 0.0, 15.0).astype(np.float32)
-        lw_s = np.clip((np.minimum(Os, Cs) - Ls) / os_safe * 100.0, 0.0, 15.0).astype(np.float32)
-
-        ltv = np.log1p(np.maximum(np.nan_to_num(TVs, nan=0.0), 0.0)).astype(np.float32)
-        cs_ltv = np.cumsum(ltv, axis=1, dtype=np.float64)
-        ltv_ma60 = np.zeros_like(ltv)
-        ltv_ma60[:, 60:] = ((cs_ltv[:, 60:] - cs_ltv[:, :-60]) / 60.0).astype(np.float32)
-        vol_sh = np.clip(ltv - ltv_ma60, -5.0, 8.0).astype(np.float32)
-
-        btc_r1_s = np.broadcast_to(ret1_s[btc:btc + 1, :], (self.ns, M))
-        cs_med_s = np.broadcast_to(np.median(ret1_s, axis=0, keepdims=True), (self.ns, M))
-        cs_dn_s = np.broadcast_to((ret1_s < 0).mean(axis=0, keepdims=True).astype(np.float32), (self.ns, M))
-
-        hl_full = 1e4 * (H[:, -(SEQ_LEN + 240):] - L[:, -(SEQ_LEN + 240):]) / np.maximum(O[:, -(SEQ_LEN + 240):], 1e-12)
-        cs_hl = np.concatenate([np.zeros((self.ns, 1)), np.cumsum(np.nan_to_num(hl_full, nan=0.0), axis=1)], axis=1)
-        a15_seq = (cs_hl[:, -SEQ_LEN:] - cs_hl[:, -(SEQ_LEN + 15):-15]) / 15.0
-        a240_seq = (cs_hl[:, -SEQ_LEN:] - cs_hl[:, -(SEQ_LEN + 240):-240]) / 240.0
-        vr_seq = np.clip(a15_seq / np.maximum(a240_seq, 1.0), 0.0, 6.0).astype(np.float32)
-        tv_rk_seq = np.broadcast_to(tv_rank[:, None].astype(np.float32), (self.ns, SEQ_LEN))
-
-        btc_lc_s = np.log(np.maximum(Cs[btc], 1e-12))
-        btc_r60_seq = np.clip((btc_lc_s[60:] - btc_lc_s[:-60]) * 100.0, -25.0, 25.0).astype(np.float32)
-        btc_r60_2d = np.broadcast_to(btc_r60_seq[None, :], (self.ns, SEQ_LEN))
-
-        wb_s = ((Os > 0) & (Ls > 0) & ((Os - Ls) / os_safe >= 0.010)).sum(axis=0).astype(np.float32)
-        cs_wb = np.cumsum(wb_s, dtype=np.float64)
-        w15_seq = np.log1p(np.maximum(cs_wb[60:] - cs_wb[45:M - 15], 0.0)).astype(np.float32)
-        w15_2d = np.broadcast_to(w15_seq[None, :], (self.ns, SEQ_LEN))
-
-        raw_60 = np.stack([
-            ret1_s[:, -SEQ_LEN:], hl_s[:, -SEQ_LEN:], uw_s[:, -SEQ_LEN:], lw_s[:, -SEQ_LEN:], vol_sh[:, -SEQ_LEN:],
-            btc_r1_s[:, -SEQ_LEN:], cs_med_s[:, -SEQ_LEN:], cs_dn_s[:, -SEQ_LEN:], vr_seq, tv_rk_seq,
-            btc_r60_2d, w15_2d,
-        ], axis=-1)
-        raw_60 = np.nan_to_num(raw_60, nan=0.0, posinf=0.0, neginf=0.0)
-        norm_60 = np.clip((raw_60 - self.bundle.norm_mu) / self.bundle.norm_sd, -6.0, 6.0).astype(np.float32)
-        X_seq = np.transpose(norm_60, (0, 2, 1)).copy()
-
-        depth_feat = np.clip(np.nan_to_num(np.column_stack([
-            np.full(self.ns, DEPTH_BPS / 100.0, np.float32),
-            np.full(self.ns, math.log(DEPTH_BPS / 100.0), np.float32),
-            (DEPTH_BPS / np.maximum(atr60, 1.0)).astype(np.float32),
-            (DEPTH_BPS / np.maximum(atr240, 1.0)).astype(np.float32),
-        ]), nan=0.0), -10.0, 20.0).astype(np.float32)
-
-        return X_54, X_seq, depth_feat, cb_trig
+        return compute_features_and_seq_from_ohlcv(
+            O, H, L, C, TV, self.btc_idx, ts_ms, self.bundle.norm_mu, self.bundle.norm_sd, DEPTH_BPS
+        )
 
     def requote_all(self, now_ms: int):
         t0 = time.perf_counter()

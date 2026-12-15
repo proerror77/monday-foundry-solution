@@ -14,7 +14,7 @@ All scripts here belong strictly to the **latency-insensitive control & research
 | `lib/*.py` | Dataset loader (SHA-256 + sealed-holdout guard), feature factories, pure-NumPy folded ResNet inference (`numpy_resnet_infer.py`), statistical gates, and `monday-foundry-seam/v1` emitters |
 | `colab_gpu_aip_adapter.py` | Lightweight Foundry `ComputeEndpoint` (`async_callback`) dispatcher offloading training and inner-dev jobs to Google Colab GPU |
 | `pipeline_worker_r25_foundry.py` | Canonical Foundry-invoked Colab GPU worker (`workerMode="monday_deep_wick_v1"`) training 3-seed LightGBM + 3-seed 1D ResNet and exporting pure-NumPy shadow bundles |
-| `pipeline_worker.py` / `pipeline_worker_r10.py` | Frozen admission and diagnostic Colab worker entrypoints retained for contract tests |
+| `pipeline_worker.py` / `pipeline_worker_r8.py` / `pipeline_worker_r10.py` | Frozen admission, R8 template, and R10 diagnostic Colab worker entrypoints retained for contract tests |
 | `foundry_env.sh` | Shell helper loading runtime-only credentials from `~/.config/monday/` (`0600`, never printed or committed) |
 | `foundry_pre_run_gate.mjs` | Fail-closed Ontology V2 pre-run gate (`Study -> Hypothesis -> Zero-Fit Evidence -> ResearchPlanVersion -> Active LearningDirectives -> ComputeLease`) |
 | `run_pipeline.sh` | End-to-end study runner: pre-run gate → SHA-256 pre-registration lock → Colab sandbox execution → artifact download → `monday-foundry-seam/v1` emission |
