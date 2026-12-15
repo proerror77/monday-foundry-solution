@@ -11,7 +11,9 @@ Security & Scientific Isolation Invariants:
   - Role & workerMode isolation (fail-closed — ZERO synthetic fallback):
       * `--role train` accepts ONLY `op == "train"`, `trainingSplitName == "train"`,
         `workerMode == "monday_deep_wick_v1"`, and exact pinned `datasetSnapshotDigest`.
-      * `--role evaluate_holdout` fails closed until a real frozen-model evaluation workerMode is wired;
+      * `--role evaluate_holdout` accepts ONLY `op == "evaluate_holdout"`,
+        `holdoutSplitName == "inner_development"`, `workerMode == "monday_deep_wick_eval_v1"`,
+        pinned `holdoutSnapshotDigest` (`< 2026-12-08T00:00:00Z`), and trusted `gs://` `modelArtifactUri`;
         never fabricates synthetic metrics or sample counts.
   - Derives completion `datasetSnapshotDigest` strictly from verified worker output.
   - Restricts orphan Colab VM cleanup strictly to allocations created by THIS invocation (never unassigns
@@ -23,6 +25,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -38,7 +41,10 @@ from pathlib import Path
 MAX_BODY = 512 * 1024
 ALLOWED_GPUS = {"T4", "L4", "A100", "H100"}
 SUPPORTED_TRAIN_WORKER_MODES = {"monday_deep_wick_v1"}
+SUPPORTED_EVAL_WORKER_MODES = {"monday_deep_wick_eval_v1"}
 PINNED_DEEP_WICK_DATASET_SHA256 = "c8cabbfe884d77549344a7fab4f7a5085f969f4a51d1eae9a632affcd65d4e96"
+PINNED_INNER_DEV_DEC1_7_SHA256 = "9273d1e251dbd07ad7bda671f3275c6b7e2221bbdaf1b870c04f798bd9e37731"
+HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 DEFAULT_GCS_BUCKET = os.environ.get("MONDAY_GCS_BUCKET", "monday-oi-research-2026")
 DEFAULT_GPU_POOL_PREFIX = os.environ.get("MONDAY_COLAB_POOL_PREFIX", "colab:default:consumer:")
 
@@ -188,7 +194,9 @@ class ColabAipService:
             "activeJobs": active,
             "colab": colab,
             "supportedTrainWorkerModes": sorted(SUPPORTED_TRAIN_WORKER_MODES),
+            "supportedEvalWorkerModes": sorted(SUPPORTED_EVAL_WORKER_MODES),
             "pinnedDatasetSha256": PINNED_DEEP_WICK_DATASET_SHA256,
+            "pinnedInnerDevSha256": PINNED_INNER_DEV_DEC1_7_SHA256,
         }
 
     def validate_request(self, req: dict) -> dict:
@@ -231,16 +239,33 @@ class ColabAipService:
         else:
             if data.get("holdoutSplitName") != "inner_development":
                 raise ValueError(f"Inner-dev endpoint refuses holdoutSplitName={data.get('holdoutSplitName')!r} (must be 'inner_development')")
-            for k in ("evolveJobId", "modelArtifactDigest", "holdoutSnapshotDigest", "minSamples"):
+            for k in ("evolveJobId", "modelArtifactDigest", "modelArtifactUri", "holdoutSnapshotDigest", "minSamples"):
                 if k not in data or data[k] in (None, ""):
                     raise ValueError(f"Missing required evaluate_holdout field: {k}")
-            if data.get("datasetSnapshotDigest") and data["datasetSnapshotDigest"] == data["holdoutSnapshotDigest"]:
+            if worker_mode not in SUPPORTED_EVAL_WORKER_MODES:
+                raise ValueError(
+                    f"Unsupported or missing evaluate_holdout workerMode {worker_mode!r}; "
+                    f"synthetic evaluation fallback is prohibited. Supported modes: {sorted(SUPPORTED_EVAL_WORKER_MODES)}"
+                )
+            art_sha = str(data["modelArtifactDigest"]).strip()
+            if not HEX64_RE.match(art_sha):
+                raise ValueError(f"Invalid modelArtifactDigest: {art_sha!r}")
+            art_uri = str(data["modelArtifactUri"]).strip()
+            expected_prefix = f"gs://{DEFAULT_GCS_BUCKET}/"
+            if not art_uri.startswith(expected_prefix) or ".." in art_uri[len(expected_prefix):].split("/") or "?" in art_uri or "#" in art_uri:
+                raise ValueError(f"Untrusted or invalid modelArtifactUri {art_uri!r}; expected prefix {expected_prefix!r}")
+            holdout_sha = str(data["holdoutSnapshotDigest"]).strip()
+            if holdout_sha != PINNED_INNER_DEV_DEC1_7_SHA256:
+                raise ValueError(
+                    f"Inner-dev snapshot provenance mismatch: requested holdoutSnapshotDigest '{holdout_sha}' "
+                    f"does not match pinned pre-Dec-8 snapshot '{PINNED_INNER_DEV_DEC1_7_SHA256}'"
+                )
+            if data.get("datasetSnapshotDigest") and str(data["datasetSnapshotDigest"]).strip() == holdout_sha:
                 raise ValueError("Anti-leakage violation: holdoutSnapshotDigest matches training snapshot")
-            # Fail closed: never execute a synthetic toy model or report fabricated evaluation success!
-            raise ValueError(
-                "Fail-closed: real frozen-model Colab evaluation worker is not implemented yet for evaluate_holdout; "
-                "synthetic evaluation fallback is prohibited"
-            )
+            min_samples = data["minSamples"]
+            if not isinstance(min_samples, int) or isinstance(min_samples, bool) or min_samples < 1:
+                raise ValueError(f"Invalid minSamples (must be positive int): {min_samples!r}")
+            data = dict(data, workerMode=worker_mode, modelArtifactDigest=art_sha, modelArtifactUri=art_uri, holdoutSnapshotDigest=holdout_sha)
 
         gpu = str(data.get("gpuTier") or self.default_gpu).upper()
         if gpu not in ALLOWED_GPUS:
@@ -349,13 +374,19 @@ class ColabAipService:
             subprocess.run(cli + ["upload", "-s", session, str(job_json), "/content/aip_job_input.json"], check=True, timeout=120)
 
             pipe_root = Path(__file__).resolve().parent
-            if data.get("workerMode") != "monday_deep_wick_v1":
-                raise RuntimeError(f"Fail-closed: unsupported workerMode {data.get('workerMode')!r}")
-
             import tarfile
             bundle_tar = workdir / "rsi_pipe_bundle.tar.gz"
+            if self.role == "train":
+                if data.get("workerMode") != "monday_deep_wick_v1":
+                    raise RuntimeError(f"Fail-closed: unsupported train workerMode {data.get('workerMode')!r}")
+                worker_script = "pipeline_worker_r25_foundry.py"
+            else:
+                if data.get("workerMode") != "monday_deep_wick_eval_v1":
+                    raise RuntimeError(f"Fail-closed: unsupported eval workerMode {data.get('workerMode')!r}")
+                worker_script = "eval_worker_r25_foundry.py"
+
             with tarfile.open(bundle_tar, "w:gz") as tf:
-                tf.add(pipe_root / "pipeline_worker_r25_foundry.py", arcname="pipeline_worker_r25_foundry.py")
+                tf.add(pipe_root / worker_script, arcname=worker_script)
                 for lib_py in sorted((pipe_root / "lib").glob("*.py")):
                     tf.add(lib_py, arcname=f"lib/{lib_py.name}")
             subprocess.run(cli + ["upload", "-s", session, str(bundle_tar), "/content/rsi_pipe_bundle.tar.gz"], check=True, timeout=120)
@@ -375,51 +406,77 @@ class ColabAipService:
             run_code = (
                 "import os, subprocess, sys\n"
                 "env = dict(os.environ, GCS_TOKEN_FILE='/content/rsi_pipeline/.gcs_tok')\n"
-                "p = subprocess.run([sys.executable, '/content/rsi_pipeline/pipeline_worker_r25_foundry.py', '/content/aip_job_input.json'], env=env, text=True)\n"
+                f"p = subprocess.run([sys.executable, '/content/rsi_pipeline/{worker_script}', '/content/aip_job_input.json'], env=env, text=True)\n"
                 "try: os.remove('/content/rsi_pipeline/.gcs_tok')\n"
                 "except OSError: pass\n"
                 "if p.returncode != 0: raise RuntimeError(f'worker exit {p.returncode}')\n"
             )
             subprocess.run(cli + ["exec", "-s", session, "--timeout", "900"], input=run_code, text=True, capture_output=True, check=True, timeout=960)
             out_local = workdir / "aip_job_output.json"
-            bundle_local = workdir / "shadow_bundle_r25.tar.gz"
             subprocess.run(cli + ["download", "-s", session, "/content/aip_job_output.json", str(out_local)], check=True, timeout=120)
-            subprocess.run(cli + ["download", "-s", session, "/content/shadow_bundle_r25.tar.gz", str(bundle_local)], check=True, timeout=180)
             parsed_out = json.loads(out_local.read_bytes())
 
-            art_digest = sha256_hex(bundle_local.read_bytes())
-            if art_digest != parsed_out.get("bundleTarSha256"):
-                raise RuntimeError(f"Downloaded bundle SHA mismatch: {art_digest} != {parsed_out.get('bundleTarSha256')}")
-            verified_ds_digest = str(parsed_out.get("datasetSnapshotDigest") or "").strip()
-            if verified_ds_digest != str(data["datasetSnapshotDigest"]).strip():
-                raise RuntimeError(
-                    f"Worker verified datasetSnapshotDigest mismatch: worker={verified_ds_digest!r} != request={data['datasetSnapshotDigest']!r}"
-                )
-
-            # Verify shadow_manifest_r25.json is present inside the downloaded tarball before publishing
-            with tarfile.open(bundle_local, "r:gz") as tf:
-                names = set(tf.getnames())
-                if "shadow_bundle_r25/shadow_manifest_r25.json" not in names:
-                    raise RuntimeError("Missing shadow_bundle_r25/shadow_manifest_r25.json inside exported bundle tarball")
-
-            target_ver = str(data.get("targetVersion") or f"r25-{invocation_id[:8]}")
-            gcs_uri = f"gs://{DEFAULT_GCS_BUCKET}/foundry-models/monday-deep-wick-hetero/{target_ver}/{art_digest}.tar.gz"
-            subprocess.run(["gcloud", "storage", "cp", str(bundle_local), gcs_uri], check=True, timeout=180)
-
-            # Archive locally outside git repo under RSI_RESEARCH_ROOT/runs/
             research_root = Path(os.environ.get("RSI_RESEARCH_ROOT", str(Path.home() / "Documents" / "monday-research" / "rsi-pipeline")))
-            arch_dir = research_root / "runs" / f"foundry-{target_ver}"
-            arch_dir.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(out_local, arch_dir / "r25_foundry_output.json")
-            shutil.copy2(bundle_local, arch_dir / "shadow_bundle_r25.tar.gz")
+            if self.role == "train":
+                bundle_local = workdir / "shadow_bundle_r25.tar.gz"
+                subprocess.run(cli + ["download", "-s", session, "/content/shadow_bundle_r25.tar.gz", str(bundle_local)], check=True, timeout=180)
+                art_digest = sha256_hex(bundle_local.read_bytes())
+                if art_digest != parsed_out.get("bundleTarSha256"):
+                    raise RuntimeError(f"Downloaded bundle SHA mismatch: {art_digest} != {parsed_out.get('bundleTarSha256')}")
+                verified_ds_digest = str(parsed_out.get("datasetSnapshotDigest") or "").strip()
+                if verified_ds_digest != str(data["datasetSnapshotDigest"]).strip():
+                    raise RuntimeError(
+                        f"Worker verified datasetSnapshotDigest mismatch: worker={verified_ds_digest!r} != request={data['datasetSnapshotDigest']!r}"
+                    )
 
-            result = {
-                "artifactDigest": art_digest,
-                "artifactUri": gcs_uri,
-                "datasetSnapshotDigest": verified_ds_digest,
-                "trainingCostUsd": float(data.get("estimatedCostUsd", 0.25)),
-                "metrics": parsed_out,
-            }
+                # Verify shadow_manifest_r25.json is present inside the downloaded tarball before publishing
+                with tarfile.open(bundle_local, "r:gz") as tf:
+                    names = set(tf.getnames())
+                    if "shadow_bundle_r25/shadow_manifest_r25.json" not in names:
+                        raise RuntimeError("Missing shadow_bundle_r25/shadow_manifest_r25.json inside exported bundle tarball")
+
+                target_ver = str(data.get("targetVersion") or f"r25-{invocation_id[:8]}")
+                gcs_uri = f"gs://{DEFAULT_GCS_BUCKET}/foundry-models/monday-deep-wick-hetero/{target_ver}/{art_digest}.tar.gz"
+                subprocess.run(["gcloud", "storage", "cp", str(bundle_local), gcs_uri], check=True, timeout=180)
+
+                arch_dir = research_root / "runs" / f"foundry-{target_ver}"
+                arch_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(out_local, arch_dir / "r25_foundry_output.json")
+                shutil.copy2(bundle_local, arch_dir / "shadow_bundle_r25.tar.gz")
+
+                result = {
+                    "artifactDigest": art_digest,
+                    "artifactUri": gcs_uri,
+                    "datasetSnapshotDigest": verified_ds_digest,
+                    "trainingCostUsd": float(data.get("estimatedCostUsd", 0.25)),
+                    "metrics": parsed_out,
+                }
+            else:
+                ver_art = str(parsed_out.get("modelArtifactDigest") or "").strip()
+                ver_snap = str(parsed_out.get("holdoutSnapshotDigest") or "").strip()
+                ver_split = str(parsed_out.get("holdoutSplitName") or "").strip()
+                sample_cnt = parsed_out.get("sampleCount")
+                if ver_art != data["modelArtifactDigest"]:
+                    raise RuntimeError(f"Worker verified modelArtifactDigest mismatch: {ver_art!r} != {data['modelArtifactDigest']!r}")
+                if ver_snap != data["holdoutSnapshotDigest"]:
+                    raise RuntimeError(f"Worker verified holdoutSnapshotDigest mismatch: {ver_snap!r} != {data['holdoutSnapshotDigest']!r}")
+                if ver_split != "inner_development":
+                    raise RuntimeError(f"Worker verified holdoutSplitName mismatch: {ver_split!r}")
+                if not isinstance(sample_cnt, int) or isinstance(sample_cnt, bool) or sample_cnt < int(data["minSamples"]):
+                    raise RuntimeError(f"Worker sampleCount {sample_cnt!r} below minSamples={data['minSamples']}")
+
+                arch_dir = research_root / "runs" / f"foundry-eval-{invocation_id[:12]}"
+                arch_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(out_local, arch_dir / "r25_inner_dev_eval_output.json")
+
+                result = {
+                    "modelArtifactDigest": ver_art,
+                    "holdoutSnapshotDigest": ver_snap,
+                    "holdoutSplitName": ver_split,
+                    "sampleCount": sample_cnt,
+                    "metrics": parsed_out["metrics"],
+                    "evalCostUsd": float(parsed_out.get("evalCostUsd", data.get("estimatedCostUsd", 0.05))),
+                }
             with self.lock:
                 self.jobs[invocation_id]["status"] = "succeeded"
             self._post_foundry_completion(invocation_id, job_id, "succeeded", result=result)

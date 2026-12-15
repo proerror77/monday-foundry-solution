@@ -9,6 +9,11 @@ import {
   checkStatusFreshness,
   MAX_STATUS_AGE_MS,
 } from '../research-pipeline/paper_engine/emit_tokyo_shadow_domain_manifests.mjs';
+import {
+  buildCandidateBundleChecks,
+  PINNED_INNER_DEV_DEC1_7_SHA256,
+  resolveActiveOntologyRelease,
+} from '../scripts/create-model-candidate-bundle.mjs';
 
 const REPO_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -210,25 +215,59 @@ try:
 except ValueError as e:
     assert 'Snapshot provenance mismatch' in str(e)
 
-# 4. evaluate_holdout must fail closed (no synthetic evaluation success receipt)
-eval_req = {
+# 4. evaluate_holdout accepts valid pinned monday_deep_wick_eval_v1 and rejects missing workerMode, sealed split, or untrusted URI
+valid_eval_req = {
     'ontology': 'MondayV2',
     'executionMode': 'async_callback',
     'invocationId': 'inv-0002',
     'input': {
         'op': 'evaluate_holdout',
         'evolveJobId': 'job-2',
+        'workerMode': 'monday_deep_wick_eval_v1',
         'modelArtifactDigest': 'c' * 64,
-        'holdoutSnapshotDigest': 'd' * 64,
+        'modelArtifactUri': f'gs://{mod.DEFAULT_GCS_BUCKET}/foundry-models/monday-deep-wick-hetero/r25/{"c"*64}.tar.gz',
+        'holdoutSnapshotDigest': mod.PINNED_INNER_DEV_DEC1_7_SHA256,
         'holdoutSplitName': 'inner_development',
-        'minSamples': 50,
+        'minSamples': 20,
     },
 }
+parsed_eval = eval_svc.validate_request(valid_eval_req)
+assert parsed_eval['input']['workerMode'] == 'monday_deep_wick_eval_v1'
+
+# 4a. Missing workerMode must fail closed (no synthetic evaluation fallback)
+bad_eval_mode = json.loads(json.dumps(valid_eval_req))
+del bad_eval_mode['input']['workerMode']
 try:
-    eval_svc.validate_request(eval_req)
-    raise AssertionError('expected fail-closed evaluate_holdout rejection')
+    eval_svc.validate_request(bad_eval_mode)
+    raise AssertionError('expected missing evaluate_holdout workerMode rejection')
 except ValueError as e:
     assert 'synthetic evaluation fallback is prohibited' in str(e)
+
+# 4b. Mismatched holdoutSnapshotDigest must fail closed
+bad_eval_snap = json.loads(json.dumps(valid_eval_req))
+bad_eval_snap['input']['holdoutSnapshotDigest'] = 'd' * 64
+try:
+    eval_svc.validate_request(bad_eval_snap)
+    raise AssertionError('expected mismatched inner_development snapshot rejection')
+except ValueError as e:
+    assert 'Inner-dev snapshot provenance mismatch' in str(e)
+
+# 4c. Sealed holdout split or untrusted GCS bucket must fail closed
+bad_eval_split = json.loads(json.dumps(valid_eval_req))
+bad_eval_split['input']['holdoutSplitName'] = 'sealed_holdout'
+try:
+    eval_svc.validate_request(bad_eval_split)
+    raise AssertionError('expected sealed_holdout split rejection')
+except ValueError as e:
+    assert 'inner_development' in str(e)
+
+bad_eval_uri = json.loads(json.dumps(valid_eval_req))
+bad_eval_uri['input']['modelArtifactUri'] = 'https://evil.example/model.tar.gz'
+try:
+    eval_svc.validate_request(bad_eval_uri)
+    raise AssertionError('expected untrusted URI rejection')
+except ValueError as e:
+    assert 'Untrusted or invalid modelArtifactUri' in str(e)
 
 # 5. Orphan cleanup only targets newly-allocated endpoints (never pre-existing healthy allocations)
 pre = {'ep-other-job-1'}
@@ -306,6 +345,213 @@ with tempfile.TemporaryDirectory() as td:
 print('WORKER_GUARDS_OK')
 `);
   assert.equal(out, 'WORKER_GUARDS_OK');
+});
+
+test('eval_worker_r25_foundry enforces sealed-holdout boundary, safe tar extraction, manifest digest checks, and CandidateBundle checks', () => {
+  const out = runPy(`
+import ast, hashlib, json, math, os, pathlib, re, tarfile, tempfile
+
+src = pathlib.Path('research-pipeline/eval_worker_r25_foundry.py').read_text()
+for forbidden in ('rsi-r23-sealed-1208-1215', 'dec08_dec15', 'diag_dec08_15', '2026-12-15', '.fit('):
+    assert forbidden not in src, f'forbidden sealed-holdout or training reference {forbidden!r} in eval worker'
+
+tree = ast.parse(src)
+ns = {
+    'datetime': __import__('datetime'), 'hashlib': hashlib, 'json': json, 'math': math,
+    'os': os, 'Path': pathlib.Path, 're': re, 'tarfile': tarfile,
+}
+wanted_assigns = {
+    'PINNED_GCS_BUCKET', 'PINNED_TRAIN_DATASET_SHA256', 'PINNED_INNER_DEV_DEC1_7_SHA256',
+    'SEALED_HOLDOUT_FROM', 'HEX64_RE',
+}
+wanted_fns = {
+    'sha256_file', '_parse_utc_ms', 'parse_and_validate_gcs_uri', 'validate_eval_job_input',
+    'safe_extract_tar_gz', 'locate_and_verify_bundle_dir', 'load_inner_dev_panel',
+    'compute_safety_score', 'assert_all_finite',
+}
+for node in tree.body:
+    if isinstance(node, ast.Assign):
+        if any(isinstance(t, ast.Name) and t.id in wanted_assigns for t in node.targets):
+            exec(compile(ast.Module([node], []), '<eval_worker>', 'exec'), ns)
+    elif isinstance(node, ast.FunctionDef) and node.name in wanted_fns:
+        exec(compile(ast.Module([node], []), '<eval_worker>', 'exec'), ns)
+
+# 1. Valid input passes; anti-leakage and untrusted URIs fail closed
+good = {
+    'holdoutSplitName': 'inner_development',
+    'holdoutSnapshotDigest': ns['PINNED_INNER_DEV_DEC1_7_SHA256'],
+    'datasetSnapshotDigest': ns['PINNED_TRAIN_DATASET_SHA256'],
+    'modelArtifactDigest': 'a' * 64,
+    'modelArtifactUri': f'gs://{ns["PINNED_GCS_BUCKET"]}/foundry-models/x/{"a"*64}.tar.gz',
+    'minSamples': 20,
+}
+assert ns['validate_eval_job_input'](good)['seedMode'] == 'causal_val_seed'
+
+bad_leak = dict(good, datasetSnapshotDigest=ns['PINNED_INNER_DEV_DEC1_7_SHA256'])
+try:
+    ns['validate_eval_job_input'](bad_leak)
+    raise AssertionError('expected anti-leakage error')
+except ValueError as e:
+    assert 'Anti-leakage' in str(e)
+
+# 2. load_inner_dev_panel blocks any window crossing SEALED_HOLDOUT_FROM before touching network
+try:
+    ns['load_inner_dev_panel']('b', 'o', '1', '0'*64, '2026-12-06T00:00:00Z', '2026-12-08T00:00:00Z', '2026-12-10T00:00:00Z', pathlib.Path('/tmp'), ['BTCUSDT'])
+    raise AssertionError('expected holdout boundary error')
+except ValueError as e:
+    assert 'Holdout boundary violation' in str(e)
+
+# 3. safe_extract_tar_gz rejects path traversal and locates verified bundle + rejects tampered inner file
+with tempfile.TemporaryDirectory() as td:
+    td_p = pathlib.Path(td)
+    bad_tar = td_p / 'evil.tar.gz'
+    with tarfile.open(bad_tar, 'w:gz') as tf:
+        ti = tarfile.TarInfo(name='../escape.txt')
+        ti.size = 3
+        tf.addfile(ti, __import__('io').BytesIO(b'bad'))
+    try:
+        ns['safe_extract_tar_gz'](bad_tar, td_p / 'out1')
+        raise AssertionError('expected tar traversal rejection')
+    except ValueError as e:
+        assert 'Unsafe tar member' in str(e)
+
+    bdir = td_p / 'src_bundle' / 'shadow_bundle_r25'
+    bdir.mkdir(parents=True)
+    f1 = bdir / 'r25_deep_allneg_lgbm_3seed.json'
+    f2 = bdir / 'r25_deep_allneg_resnet_3seed_numpy.npz'
+    f1.write_text('{}')
+    f2.write_bytes(b'NPZ')
+    man = {
+        'verified': True,
+        'study_id': 's1',
+        'files': {
+            f1.name: {'sha256': hashlib.sha256(f1.read_bytes()).hexdigest()},
+            f2.name: {'sha256': hashlib.sha256(f2.read_bytes()).hexdigest()},
+        },
+    }
+    (bdir / 'shadow_manifest_r25.json').write_text(json.dumps(man))
+    good_tar = td_p / 'good.tar.gz'
+    with tarfile.open(good_tar, 'w:gz') as tf:
+        tf.add(bdir, arcname='shadow_bundle_r25')
+    ext = ns['safe_extract_tar_gz'](good_tar, td_p / 'out2')
+    loc, minfo = ns['locate_and_verify_bundle_dir'](ext)
+    assert minfo['present'] is True and loc.name == 'shadow_bundle_r25'
+    # Tamper with inner model file -> must fail closed
+    (loc / f1.name).write_text('{"tampered":true}')
+    try:
+        ns['locate_and_verify_bundle_dir'](ext)
+        raise AssertionError('expected inner manifest SHA mismatch')
+    except ValueError as e:
+        assert 'Inner manifest SHA-256 mismatch' in str(e)
+
+# 4. Non-finite metric check fails closed
+try:
+    ns['assert_all_finite']({'ok': 1.0, 'bad': float('nan')})
+    raise AssertionError('expected non-finite rejection')
+except ValueError as e:
+    assert 'Non-finite' in str(e)
+
+print('EVAL_WORKER_GUARDS_OK')
+`);
+  assert.equal(out, 'EVAL_WORKER_GUARDS_OK');
+
+  // Verify CandidateBundle promotion guards using exact persisted Foundry fields (no fabricated inv.input)
+  const art = { id: 'art-1', artifactDigest: 'a'.repeat(64) };
+  const okEndpoint = {
+    id: 'ep-eval-1',
+    name: 'monday-aip-colab-gpu-inner-dev',
+    configDigest: 'e'.repeat(64),
+    inputSchema: { required: ['op', 'evolveJobId', 'modelArtifactDigest', 'holdoutSnapshotDigest', 'holdoutSplitName', 'minSamples'] },
+  };
+  const okInv = {
+    id: 'inv-1',
+    endpointId: 'ep-eval-1',
+    endpointConfigDigest: 'e'.repeat(64),
+    inputDigest: '1'.repeat(64),
+    outputDigest: '2'.repeat(64),
+    status: 'succeeded',
+    result: {
+      modelArtifactDigest: 'a'.repeat(64),
+      holdoutSnapshotDigest: PINNED_INNER_DEV_DEC1_7_SHA256,
+      holdoutSplitName: 'inner_development',
+      sampleCount: 40,
+      metrics: {
+        primary: { n: 23, ret_pct: 6.88, drag5bp_ret_pct: 6.57, pf: 3.22, max_dd_pct: 2.3 },
+        control: { n: 26, ret_pct: 5.82 },
+        safetyScore: 1.0,
+      },
+    },
+  };
+  const passCheck = buildCandidateBundleChecks({ artifact: art, evalInvocation: okInv, evalEndpoint: okEndpoint });
+  assert.equal(passCheck.allPassed, true);
+  assert.equal(passCheck.checks.length, 5);
+  assert.ok(passCheck.checks.every(c => c.passed));
+
+  // Removal-sensitive independent negative cases: each isolates ONE failing guard while all other checks pass
+  const negativeCases = [
+    ['artifact_digest_matches_eval', inv => { inv.result.modelArtifactDigest = 'b'.repeat(64); }],
+    ['inner_dev_snapshot_pinned_pre_dec8', inv => { inv.result.holdoutSnapshotDigest = 'c'.repeat(64); }],
+    ['min_inner_dev_samples_met', inv => { inv.result.sampleCount = 19; }],
+    ['drag5bp_positive_return', inv => { inv.result.metrics.primary.drag5bp_ret_pct = -0.5; }],
+    ['profit_factor_and_drawdown_within_bounds', inv => { inv.result.metrics.primary.pf = 1.15; }],
+    ['profit_factor_and_drawdown_within_bounds', inv => { inv.result.metrics.primary.max_dd_pct = 5.5; }],
+  ];
+  for (const [expectedFailName, mutate] of negativeCases) {
+    const mutated = structuredClone(okInv);
+    mutate(mutated);
+    const res = buildCandidateBundleChecks({ artifact: art, evalInvocation: mutated, evalEndpoint: okEndpoint });
+    assert.equal(res.allPassed, false, `expected allPassed=false for ${expectedFailName}`);
+    const failed = res.checks.filter(c => !c.passed).map(c => c.name);
+    assert.deepEqual(failed, [expectedFailName], `expected only ${expectedFailName} to fail, got ${failed}`);
+  }
+
+  // Provenance failures throw fail-closed (missing/wrong endpoint, configDigest mismatch, train endpoint, wrong/missing split)
+  assert.throws(
+    () => buildCandidateBundleChecks({ artifact: art, evalInvocation: okInv, evalEndpoint: null }),
+    /endpoint provenance mismatch/,
+  );
+  assert.throws(
+    () => buildCandidateBundleChecks({ artifact: art, evalInvocation: okInv, evalEndpoint: { ...okEndpoint, configDigest: 'f'.repeat(64) } }),
+    /configDigest mismatch/,
+  );
+  assert.throws(
+    () => buildCandidateBundleChecks({
+      artifact: art,
+      evalInvocation: okInv,
+      evalEndpoint: { ...okEndpoint, inputSchema: { required: ['op', 'trainingSplitName', 'datasetSnapshotDigest'] } },
+    }),
+    /does not establish evaluate_holdout provenance/,
+  );
+  const wrongSplitInv = structuredClone(okInv);
+  wrongSplitInv.result.holdoutSplitName = 'sealed_holdout';
+  assert.throws(
+    () => buildCandidateBundleChecks({ artifact: art, evalInvocation: wrongSplitInv, evalEndpoint: okEndpoint }),
+    /inner_development holdoutSplitName/,
+  );
+  const missingSplitInv = structuredClone(okInv);
+  delete missingSplitInv.result.holdoutSplitName;
+  assert.throws(
+    () => buildCandidateBundleChecks({ artifact: art, evalInvocation: missingSplitInv, evalEndpoint: okEndpoint }),
+    /inner_development holdoutSplitName/,
+  );
+});
+
+test('resolveActiveOntologyRelease queries authoritative list_resources independently of approved bundles', async () => {
+  const fakeClient = {
+    async service(name, args) {
+      assert.equal(name, 'list_resources');
+      assert.deepEqual(args, { limit: 1 });
+      return { ontology: 'MondayV2', owner: 'org:monday', ontologyRelease: '9'.repeat(64) };
+    },
+  };
+  assert.equal(await resolveActiveOntologyRelease(fakeClient, 'MondayV2'), '9'.repeat(64));
+
+  const wrongOntClient = {
+    async service() {
+      return { ontology: 'OtherOntology', ontologyRelease: '9'.repeat(64) };
+    },
+  };
+  await assert.rejects(() => resolveActiveOntologyRelease(wrongOntClient, 'MondayV2'), /Unable to resolve active ontologyRelease/);
 });
 
 test('l2_shadow_runner updates rolling threshold buffer on rejected candidates and matches training sequence features when numpy is available', () => {
