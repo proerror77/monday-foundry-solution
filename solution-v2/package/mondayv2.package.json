@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV2",
   "version": "2.0.0",
-  "digest": "8c2d73ff34a3ea588a31a534c5ce308be8418c814476386b39824bc57d3420f6",
+  "digest": "4ac31aec00ea9c4a4bc1b2b3192d9a5d6ae1712036786daff34b1324be39e0b8",
   "document": {
     "id": "MondayV2",
     "version": "2.0.0",
@@ -2130,6 +2130,22 @@
               "maxLength": 4000
             },
             "required": true
+          },
+          "mevFamily": {
+            "description": "Declared MEV method",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "cex_dex",
+                "dex_dex",
+                "backrun",
+                "liquidation",
+                "jit_liquidity",
+                "intent_solver",
+                "cross_chain"
+              ]
+            },
+            "required": false
           },
           "objective": {
             "description": "Objective",
@@ -4436,6 +4452,33 @@
             },
             "required": true
           },
+          "exchangeModel": {
+            "description": "Who operates the exchange, independent of matching mechanism",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "cex",
+                "dex"
+              ]
+            },
+            "required": false
+          },
+          "chainId": {
+            "description": "Network identifier including its namespace",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false
+          },
+          "protocolId": {
+            "description": "Protocol deployment on this network",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false
+          },
           "kind": {
             "description": "Kind",
             "schema": {
@@ -4500,6 +4543,57 @@
               "maxLength": 4000
             },
             "required": true
+          },
+          "marketMechanism": {
+            "description": "How orders match or swaps are priced",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "order_book",
+                "amm",
+                "hybrid",
+                "other"
+              ]
+            },
+            "required": false
+          },
+          "productKind": {
+            "description": "Contract or spot market",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "spot",
+                "perpetual",
+                "future",
+                "option",
+                "other"
+              ]
+            },
+            "required": false
+          },
+          "baseAssetId": {
+            "description": "Venue or chain scoped base asset",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false
+          },
+          "quoteAssetId": {
+            "description": "Venue or chain scoped quote asset",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false
+          },
+          "poolId": {
+            "description": "Pool identity within its network and protocol, for a pool-specific instrument",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false
           },
           "venueRef": {
             "description": "Venue",
@@ -4570,6 +4664,382 @@
               "maxLength": 4000
             },
             "required": true
+          },
+          "side": {
+            "description": "Direction in the base asset",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "buy",
+                "sell"
+              ]
+            },
+            "required": false
+          },
+          "requestedAmount": {
+            "description": "Requested quantity with its unit",
+            "schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "assetId",
+                "atoms",
+                "decimals"
+              ],
+              "properties": {
+                "assetId": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                },
+                "atoms": {
+                  "type": "string",
+                  "pattern": "^(0|[1-9][0-9]*)$",
+                  "maxLength": 100
+                },
+                "decimals": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 255
+                }
+              }
+            },
+            "required": false
+          },
+          "orderType": {
+            "description": "Order instruction reported by the venue",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "market",
+                "limit",
+                "stop",
+                "stop_limit",
+                "other"
+              ]
+            },
+            "required": false
+          },
+          "limitPrice": {
+            "description": "Limit in quote asset per quoted unit of the instrument",
+            "schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "assetId",
+                "atoms",
+                "decimals"
+              ],
+              "properties": {
+                "assetId": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                },
+                "atoms": {
+                  "type": "string",
+                  "pattern": "^(0|[1-9][0-9]*)$",
+                  "maxLength": 100
+                },
+                "decimals": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 255
+                }
+              }
+            },
+            "required": false
+          },
+          "orderStatus": {
+            "description": "Last reported venue state, independent of any chain receipt",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "pending",
+                "open",
+                "partially_filled",
+                "filled",
+                "cancelled",
+                "rejected",
+                "expired"
+              ]
+            },
+            "required": false
+          },
+          "knownAt": {
+            "description": "When this order summary became available from the ledger",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": false
+          },
+          "mevLeg": {
+            "description": "Order grouping and proposed role. Leg index does not imply block ordering",
+            "schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "source",
+                "knownAt",
+                "basis",
+                "groupId",
+                "legIndex",
+                "role"
+              ],
+              "properties": {
+                "source": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4000
+                },
+                "knownAt": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "basis": {
+                  "type": "string",
+                  "enum": [
+                    "observed",
+                    "inferred"
+                  ]
+                },
+                "groupId": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                },
+                "legIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "role": {
+                  "type": "string",
+                  "enum": [
+                    "swap",
+                    "cex_hedge",
+                    "dex_hedge",
+                    "liquidation",
+                    "liquidity",
+                    "other"
+                  ]
+                },
+                "bundleId": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                },
+                "triggerTransactionId": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                }
+              }
+            },
+            "required": false
+          },
+          "searcherAttribution": {
+            "description": "Evidence for the searcher identity, distinct from the sender address",
+            "schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "source",
+                "knownAt",
+                "basis",
+                "searcherId"
+              ],
+              "properties": {
+                "source": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4000
+                },
+                "knownAt": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "basis": {
+                  "type": "string",
+                  "enum": [
+                    "observed",
+                    "inferred"
+                  ]
+                },
+                "searcherId": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                }
+              }
+            },
+            "required": false
+          },
+          "chainTransaction": {
+            "description": "Transaction observation with block position and outcome only for a witnessed inclusion",
+            "schema": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "source",
+                    "knownAt",
+                    "chainId",
+                    "transactionId",
+                    "inclusion"
+                  ],
+                  "properties": {
+                    "source": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4000
+                    },
+                    "knownAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "chainId": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                    },
+                    "transactionId": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                    },
+                    "inclusion": {
+                      "type": "string",
+                      "enum": [
+                        "pending",
+                        "not_included",
+                        "unknown"
+                      ]
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "source",
+                    "knownAt",
+                    "chainId",
+                    "transactionId",
+                    "inclusion",
+                    "blockHash",
+                    "blockNumber",
+                    "transactionIndex",
+                    "outcome"
+                  ],
+                  "properties": {
+                    "source": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4000
+                    },
+                    "knownAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "chainId": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                    },
+                    "transactionId": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                    },
+                    "inclusion": {
+                      "type": "string",
+                      "enum": [
+                        "included",
+                        "finalized",
+                        "reorged"
+                      ]
+                    },
+                    "blockHash": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                    },
+                    "blockNumber": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "transactionIndex": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "outcome": {
+                      "type": "string",
+                      "enum": [
+                        "success",
+                        "reverted",
+                        "failed",
+                        "unknown"
+                      ]
+                    }
+                  }
+                }
+              ]
+            },
+            "required": false
+          },
+          "executionCosts": {
+            "description": "Actual separate debits, recorded once per transaction or venue order. Exclude costs already in fill amounts",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "source",
+                  "knownAt",
+                  "kind",
+                  "amount"
+                ],
+                "properties": {
+                  "source": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4000
+                  },
+                  "knownAt": {
+                    "type": "string",
+                    "format": "date-time"
+                  },
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "network_fee",
+                      "builder_payment",
+                      "venue_fee",
+                      "financing",
+                      "other"
+                    ]
+                  },
+                  "amount": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "assetId",
+                      "atoms",
+                      "decimals"
+                    ],
+                    "properties": {
+                      "assetId": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                      },
+                      "atoms": {
+                        "type": "string",
+                        "pattern": "^(0|[1-9][0-9]*)$",
+                        "maxLength": 100
+                      },
+                      "decimals": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 255
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "required": false
           },
           "accountRef": {
             "description": "Account",
@@ -4644,6 +5114,185 @@
               "maxLength": 4000
             },
             "required": true
+          },
+          "liquidityRole": {
+            "description": "Role reported by the venue for this fill",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "maker",
+                "taker"
+              ]
+            },
+            "required": false
+          },
+          "execution": {
+            "description": "Filled quantity in contracts or base units and quote price per quoted unit, independent of asset settlement",
+            "schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "source",
+                "knownAt",
+                "quantity",
+                "price",
+                "executedAt"
+              ],
+              "properties": {
+                "source": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4000
+                },
+                "knownAt": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "quantity": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "assetId",
+                    "atoms",
+                    "decimals"
+                  ],
+                  "properties": {
+                    "assetId": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                    },
+                    "atoms": {
+                      "type": "string",
+                      "pattern": "^(0|[1-9][0-9]*)$",
+                      "maxLength": 100
+                    },
+                    "decimals": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 255
+                    }
+                  }
+                },
+                "price": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "assetId",
+                    "atoms",
+                    "decimals"
+                  ],
+                  "properties": {
+                    "assetId": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                    },
+                    "atoms": {
+                      "type": "string",
+                      "pattern": "^(0|[1-9][0-9]*)$",
+                      "maxLength": 100
+                    },
+                    "decimals": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 255
+                    }
+                  }
+                },
+                "executedAt": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              }
+            },
+            "required": false
+          },
+          "settlement": {
+            "description": "Executed asset flows on this fill or swap hop, from the trader perspective",
+            "schema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "source",
+                "knownAt",
+                "paid",
+                "received",
+                "executedAt"
+              ],
+              "properties": {
+                "source": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4000
+                },
+                "knownAt": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "paid": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "assetId",
+                    "atoms",
+                    "decimals"
+                  ],
+                  "properties": {
+                    "assetId": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                    },
+                    "atoms": {
+                      "type": "string",
+                      "pattern": "^(0|[1-9][0-9]*)$",
+                      "maxLength": 100
+                    },
+                    "decimals": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 255
+                    }
+                  }
+                },
+                "received": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "assetId",
+                    "atoms",
+                    "decimals"
+                  ],
+                  "properties": {
+                    "assetId": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                    },
+                    "atoms": {
+                      "type": "string",
+                      "pattern": "^(0|[1-9][0-9]*)$",
+                      "maxLength": 100
+                    },
+                    "decimals": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 255
+                    }
+                  }
+                },
+                "executedAt": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "poolId": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+                },
+                "logIndex": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            },
+            "required": false
           },
           "orderRef": {
             "description": "Order",
@@ -29887,6 +30536,7 @@
         "properties": {
           "strategyId": "key",
           "title": "properties.title",
+          "mevFamily": "properties.mevFamily",
           "objective": "properties.objective",
           "methodCategory": "properties.methodCategory",
           "markets": "properties.markets",
@@ -30110,6 +30760,9 @@
         "properties": {
           "venueId": "key",
           "title": "properties.title",
+          "exchangeModel": "properties.exchangeModel",
+          "chainId": "properties.chainId",
+          "protocolId": "properties.protocolId",
           "kind": "properties.kind",
           "rulesVersion": "properties.rulesVersion",
           "status": "properties.status"
@@ -30122,6 +30775,11 @@
         "properties": {
           "instrumentId": "key",
           "title": "properties.title",
+          "marketMechanism": "properties.marketMechanism",
+          "productKind": "properties.productKind",
+          "baseAssetId": "properties.baseAssetId",
+          "quoteAssetId": "properties.quoteAssetId",
+          "poolId": "properties.poolId",
           "venueRef": "properties.venueRef",
           "symbol": "properties.symbol",
           "rulesVersion": "properties.rulesVersion",
@@ -30149,6 +30807,16 @@
         "properties": {
           "orderId": "key",
           "title": "properties.title",
+          "side": "properties.side",
+          "requestedAmount": "properties.requestedAmount",
+          "orderType": "properties.orderType",
+          "limitPrice": "properties.limitPrice",
+          "orderStatus": "properties.orderStatus",
+          "knownAt": "properties.knownAt",
+          "mevLeg": "properties.mevLeg",
+          "searcherAttribution": "properties.searcherAttribution",
+          "chainTransaction": "properties.chainTransaction",
+          "executionCosts": "properties.executionCosts",
           "accountRef": "properties.accountRef",
           "instrumentRef": "properties.instrumentRef",
           "externalOrderId": "properties.externalOrderId",
@@ -30163,6 +30831,9 @@
         "properties": {
           "fillId": "key",
           "title": "properties.title",
+          "liquidityRole": "properties.liquidityRole",
+          "execution": "properties.execution",
+          "settlement": "properties.settlement",
           "orderRef": "properties.orderRef",
           "externalFillId": "properties.externalFillId",
           "ledgerRef": "properties.ledgerRef",

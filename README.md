@@ -111,6 +111,8 @@ Monday 按延迟敏感度将系统严格拆分为两个独立仓库，中间仅�
 
 ## V2
 
+[CEX、DEX 与跨市场交易语义](docs/v2/trading.md)说明如何从成交追溯订单、标的、场所和证据。
+
 `solution-v2/` 是按基金运营架构建的 V2 本体：11 个 Domain、对象、关系和流程，不装资料。说明见
 [docs/v2/p1.md](docs/v2/p1.md) 与 [docs/v2/p7-unified-convergence.md](docs/v2/p7-unified-convergence.md)。它是独立的发布，在自己的环境里：
 
