@@ -169,6 +169,31 @@ The scorer accepts the Agents operation `evaluate_holdout` only for the `inner_d
 Run `node --test tests/evolve-endpoints.test.mjs` to exercise both loopback servers on generated test inputs.
 The test uses a positive regularization parameter, verifies the weight bytes, scores a baseline and a challenger, and checks retry behavior.
 
+### Submit an async Evolve plan for review
+
+Run `node research-pipeline/research.mjs evolve propose PLAN.json` with the research principal.
+Keep the frozen plan and both private views outside version control.
+Place `train/view.json` and `inner_development/view.json` beside the plan.
+Use the view fields described below. Each file must match its registered `DatasetVersion` byte for byte.
+
+| Local plan fields | Required values |
+| --- | --- |
+| `studyId`, `hypothesisId`, `planVersionId`, `budgetRef` | Stable Ontology keys and an existing Budget |
+| `title`, `problem`, `hypothesis`, `version`, `feature`, `methods`, `dependencies`, `validationProtocol` | Nonempty strings. Include the comparison, costs and stopping rule in the protocol. |
+| `addressedDirectiveRefs`, `directiveComplianceRationale` | All active unmarked directive IDs exactly once and a written rationale |
+| `train`, `inner_development` | Each contains `datasetVersionId`, `snapshotDigest` (SHA-256), `startMs` and exclusive `endMs`. Use distinct registered snapshots with exact coverage. |
+| `purgeMs`, `sealedFromMs` | Leave at least the declared purge (minimum 24 hours) between views. End development at or before the sealed boundary. All clocks use Unix milliseconds. |
+
+Each registered view must provide JSON lineage with `split`, `feature`, `sealedFromMs`, `parent` and `parentHash`.
+The parent DatasetVersion must match the hash and cover both intervals.
+The command verifies both views with the training worker and records the plan file SHA-256 in its dependencies.
+The async code digest binds the worker and Colab transport separately from that file.
+The command uses the same Study, Hypothesis, planning and submission actions as the direct adapter.
+It reads back the proposal and stops before approval, lease requests and execution.
+After a lost response, reconcile by running the same command with unchanged files and IDs.
+A changed binding blocks further writes. Keep the returned digests for independent review.
+To revise the protocol, use a new plan ID and version after the Study returns to Planning.
+
 ### Controller boundary
 
 The controller must independently validate approval, reserve a scientific attempt, and verify the data view before starting a process.
