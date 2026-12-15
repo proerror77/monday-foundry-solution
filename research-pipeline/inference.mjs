@@ -70,6 +70,34 @@ async function localFile(path, maxSize, privateFile = false) {
   }
 }
 
+// A redacted Registry response cannot attest which release the running worker serves.
+export async function checkInferenceHealth(body, port, identity, tokenFile) {
+  const error = 'Inference release not confirmed';
+  if (body == null) {
+    try {
+      const spec = inferenceSpec(port);
+      const token = (await localFile(tokenFile, 4097, true)).toString('utf8').trim();
+      check(/^\S{32,4096}$/.test(token), error);
+      const response = await fetch(spec.healthUrl, {
+        redirect: 'error', signal: AbortSignal.timeout(spec.timeoutMs),
+        headers: { authorization: 'Bearer ' + token, 'x-mdn-ontology': 'MondayV2', 'x-mdn-compute-endpoint-rid': identity.rid },
+      });
+      check(response.status === 200, error);
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of response.body) {
+        size += chunk.length;
+        check(size <= spec.maxResponseBytes, error);
+        chunks.push(chunk);
+      }
+      body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    } catch {
+      throw new Error(error);
+    }
+  }
+  check(body?.healthy === true && body.ontologyRelease === identity.release, error);
+}
+
 async function privateDirectory(directory) {
   const info = await lstat(directory);
   check(info.isDirectory() && info.uid === process.getuid() && !(info.mode & 0o077) &&

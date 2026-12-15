@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { readBearerToken, unifiedClient } from '../solution-v2/integrations/foundry-target.mjs';
-import { checkInferenceRelease, inferenceMain, inferenceSpec, matchesInference } from './inference.mjs';
+import { checkInferenceHealth, checkInferenceRelease, inferenceMain, inferenceSpec, matchesInference } from './inference.mjs';
 import { inventoryMain } from '../scripts/check-evolve-compute.mjs';
 import { readAgents, verifyExecutionServer } from './agents_reader.mjs';
 import { lookup, readback, readbackAttempt, verifiedModel } from './evolve_registry.mjs';
@@ -218,6 +218,7 @@ export async function inferenceCommand(mode, reader, writer, env = process.env) 
         probe.digestParity === 'unbound' && probe.activeBindingId === null &&
         probe.expectedArtifactDigest === null && probe.reportedArtifactDigest === null,
       'Unhealthy or bound inference endpoint');
+      await checkInferenceHealth(probe.responseBody, port, identity, env.MONDAY_INFERENCE_TOKEN_FILE);
       check(isDeepStrictEqual(await lookupEndpoint(reader), identity), 'Inference endpoint changed during probe');
     }
   }
