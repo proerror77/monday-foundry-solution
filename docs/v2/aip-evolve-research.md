@@ -136,6 +136,13 @@ The verifier matches the challenger to the same Study, approved plan, model vers
 Training and inner development use distinct leases, endpoints and nonoverlapping data windows.
 The summary establishes provenance only. Winner selection, independent validation, release and evidence of improvement remain separate decisions.
 
+The `round` report lists `budgetReferences` separately for training and development. The `scoring` report lists them for the scoring invocation.
+Each report reads `budgetReservationId` and `ledgerEntryId` from the same verified Foundry invocation.
+The status is `missing`, `partial` or `both_reported`. Older invocations may omit both IDs.
+Each ID is an opaque string of 1–200 characters. Control characters and surrounding whitespace fail verification.
+Training and development must use distinct IDs within each namespace. These references leave saved research receipts unchanged.
+Check settlement and actual charges independently in the Agents ledger. The references grant no trial or compute authority.
+
 ## One asynchronous attempt
 
 Follow the [managed execution contract](../../research-pipeline/README.md#managed-asynchronous-execution).

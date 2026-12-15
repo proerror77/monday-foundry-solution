@@ -76,9 +76,14 @@ export async function verifyRound(client, { teamId, serverId, jobId, roundNumber
     a.modelName === b.modelName && a.modelVersion === b.modelVersion &&
     a.attemptId !== b.attemptId && a.leaseId !== b.leaseId && train.policy.endMs <= dev.policy.startMs,
   'Inconsistent research attempts');
+  const budgetReferences = { training: train.budgetReferences, development: dev.budgetReferences };
+  for (const field of ['budgetReservationId', 'ledgerEntryId']) {
+    check(budgetReferences.training[field] === null || budgetReferences.training[field] !== budgetReferences.development[field],
+      'Reused budget reference across Evolve attempts');
+  }
   return { teamId, serverId, jobId, roundNumber, roundId: round.id, studyId: a.studyId, planVersionId: a.planVersionId,
     trainingInvocationId: a.invocationId, developmentInvocationId: b.invocationId,
-    trainingRunId: a.trainingRunId, artifactId, artifactDigest: a.artifactDigest };
+    trainingRunId: a.trainingRunId, artifactId, artifactDigest: a.artifactDigest, budgetReferences };
 }
 
 async function verifyRelease(reader, outputs) {
