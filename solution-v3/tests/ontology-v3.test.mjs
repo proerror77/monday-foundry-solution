@@ -19,9 +19,9 @@ const roles = JSON.parse(readFileSync(new URL('../policies/roles.json', import.m
 const builtPkg = JSON.parse(readFileSync(new URL('../package/mondayv3.package.json', import.meta.url), 'utf8'));
 const builtImplBytes = readFileSync(new URL('../package/implementation.mjs', import.meta.url), 'utf8');
 
-test('MondayV3 3.0.0 compiles cleanly as its own release distinct from MondayV2', () => {
+test('MondayV3 3.0.1 compiles cleanly as its own release distinct from MondayV2', () => {
   ontologySchema.parse(document);
-  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.0.0']);
+  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.0.1']);
   assert.notEqual(model.document.id, v2.id, 'V2 stays untouched until cutover is approved');
   assert.equal(builtPkg.digest, model.digest, 'Built mondayv3.package.json matches live model digest');
   assert.equal(DOMAINS.map((d) => d.apiName).join(','), 'Market,Trading,Opportunity,Strategy,Risk,Research');
@@ -94,12 +94,20 @@ test('Every Domain Interface has >= 2 concrete implementors, inheritance expands
   }
 });
 
-test('Declarative ontology_sql Functions compile cleanly and target Interfaces and core trading types', () => {
+test('Declarative ontology_sql Functions compile cleanly, quote camelCase identifiers for DataFusion, and target Interfaces and core trading types', () => {
   const sqlFns = document.functionTypes.filter((f) => f.implementation?.kind === 'ontology_sql');
   assert.equal(sqlFns.length, 6);
   const queriedInterfaces = new Set();
   for (const fn of sqlFns) {
     const parsed = parseOntologySql(fn.implementation.sql, model);
+    // Strip single- and double-quoted literals/identifiers so any unquoted camelCase column
+    // (which DataFusion would fold to lowercase) fails this test immediately.
+    const unquoted = fn.implementation.sql.replace(/"[^"]*"|'[^']*'/g, ' ');
+    assert.doesNotMatch(
+      unquoted,
+      /\b[a-z]+[A-Z][A-Za-z0-9]*\b/,
+      `${fn.apiName} must double-quote every camelCase identifier for DataFusion case sensitivity`,
+    );
     for (const iface of parsed.interfaces) queriedInterfaces.add(iface);
   }
   for (const required of ['Observable', 'EvidenceBacked', 'Reconcilable', 'ProcessLog']) {
