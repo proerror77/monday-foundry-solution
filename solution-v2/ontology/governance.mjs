@@ -28,6 +28,8 @@ const editAction = (apiName, description, { parameters, required = [], objectPar
 
 // Read-only governance guards (re-run by the engine before submission and under the commit write lock).
 export const GUARD_FUNCTIONS = [
+  guard('CandidateEvidenceIsConsistent', 'Check the source identity, partial cost coverage and exact quoted balance before review',
+    { candidate: refSchema }),
   guard('PlanApproverIsIndependent', 'Four-eyes check: research plan approver must differ from proposer, plan must be proposed, and plan must cover all active unmarked LearningDirectives without reading marked/sealed rows',
     { study: refSchema, plan: refSchema, approver: text }),
   guard('StudyReadyToConclude', 'Study has linked evidence and no active unreleased compute leases',
@@ -83,7 +85,19 @@ export const GUARD_FUNCTIONS = [
 ];
 
 // Read-only governance inspection Functions callable by Agents and operators.
+const gasPriceWei = { type: 'string', pattern: '^[1-9][0-9]{0,77}$' };
+const gasComparison = {
+  evidenceDigest: sha256, baselineGasPriceWei: gasPriceWei, assumedGasPriceWei: gasPriceWei,
+  baselineResidualWei: text, hypotheticalResidualWei: text, costCoverage: oneOf('partial'),
+  unverifiedCosts: list(key), executable: { type: 'boolean', enum: [false] },
+};
 export const QUERY_FUNCTIONS = [
+  {
+    apiName: 'CompareCandidateGas',
+    description: 'Hold pool quotes and gas units fixed. Compare estimated WETH residuals in wei under a hypothetical ETH gas price.',
+    parameters: obj({ candidate: refSchema, assumedGasPriceWei: gasPriceWei }, ['candidate', 'assumedGasPriceWei']),
+    returns: obj(gasComparison, Object.keys(gasComparison)),
+  },
   {
     apiName: 'InspectDeploymentReadiness',
     description: 'Read-only governance summary of a StrategyDeployment: approvals, freshness, and external receipt status',
@@ -798,6 +812,10 @@ const ACTIONS = [
   }),
 
   // --- §11 Automated Governance / Reconciliation / Alerting Actions (strictly read/alert/review — never trades or deploys) ---
+  editAction('ReviewOpportunityCandidate', 'Open one pending cost review per public quote digest using a double gas stress test', {
+    parameters: { candidate: refSchema }, required: ['candidate'], objectParameters: { candidate: 'OpportunityCandidate' },
+    criteria: [['CandidateEvidenceIsConsistent', { candidate: p('candidate') }, 'Inconsistent public quote evidence']],
+  }),
   editAction('ReviewPaperSession', 'Record a pending review for a completed paper checkpoint without granting trading authority', {
     parameters: { session: refSchema }, required: ['session'], objectParameters: { session: 'PaperSession' },
   }),
@@ -838,6 +856,12 @@ export const GOVERNANCE_FUNCTIONS = [...GUARD_FUNCTIONS, ...QUERY_FUNCTIONS, ...
 export const GOVERNANCE_ACTIONS = ACTIONS.map(entry => entry.action);
 
 // §12 Agent Profiles: discoverable, least-privilege Domain & Action scopes for each V2 Agent.
+const tradingEvidence = [
+  'Asset', 'BlockchainNetwork', 'AssetRepresentation', 'ProtocolDeployment', 'Market', 'MarketObservation',
+  'SearchRun', 'OpportunityCandidate', 'StrategyRunMetrics', 'PaperSession', 'SearcherStrategy', 'TradingOpportunity',
+  'TradingRoute', 'OpportunityLeg', 'MarketState', 'OrderBookSnapshot', 'ExecutionCostEstimate', 'OpportunitySimulation',
+  'OpportunityOutcome',
+];
 export const AGENT_PROFILES = [
   {
     apiName: 'ResearchAgent',
@@ -959,13 +983,13 @@ export const AGENT_PROFILES = [
   },
   {
     apiName: 'TradingOperationsAgent',
-    terms: ['trading', 'reconciliation', 'runtime', 'venue', 'operational review', '交易运营', '对账'],
-    objects: ['TradingRuntime', 'ExecutionVenue', 'Instrument', 'Order', 'Fill', 'TradingPerformanceSnapshot',
+    terms: ['trading', 'candidate', 'gas', 'market observations', '模拟研究', 'reconciliation', 'runtime', 'venue', 'operational review', '交易运营', '对账'],
+    objects: [...tradingEvidence, 'TradingRuntime', 'ExecutionVenue', 'Instrument', 'Order', 'Fill', 'TradingPerformanceSnapshot',
       'ExecutionHealthObservation', 'ReconciliationCase', 'OperationalReview', 'Portfolio', 'TradingAccount', 'StrategyDeployment', 'ExecutionReceipt'],
     actions: ['RegisterExecutionVenue', 'RegisterTradingRuntime', 'OpenReconciliationCase', 'AdvanceReconciliationCase',
       'RecordOperationalReview', 'StartDeploymentReconciliation', 'ResolveDeploymentReconciliation', 'RecordExecutionReceipt', 'RelateDomainRecords'],
-    functions: [],
-    sources: ['ExecutionVenueSource', 'InstrumentSource', 'TradingRuntimeSource', 'OrderSource', 'FillSource', 'TradingPerformanceSnapshotSource', 'ExecutionHealthObservationSource'],
+    functions: ['CompareCandidateGas'],
+    sources: [...tradingEvidence.map(type => type + 'Source'), 'ExecutionVenueSource', 'InstrumentSource', 'TradingRuntimeSource', 'OrderSource', 'FillSource', 'TradingPerformanceSnapshotSource', 'ExecutionHealthObservationSource'],
     instructions: [
       { action: 'ResolveDeploymentReconciliation', text: 'Reconcile observed external runtime state using verified ExecutionReceipts only; never enter the order path.' },
     ],

@@ -8,7 +8,7 @@
 export const DOMAIN_SOURCE_DOMAINS = ['Research', 'Data', 'Strategy', 'Portfolio', 'Risk', 'Trading', 'Infrastructure'];
 
 /**
- * Authoritative read-only object types fed by Domain Data Connections (47 total), their owning Domain, and the `unknown`
+ * Authoritative read-only object types fed by Domain Data Connections (56 total), their owning Domain, and the `unknown`
  * status patch applied ONLY when a complete domain sync (`complete: true`) no longer observes a standing entity.
  * Immutable ledgers, snapshots, observations, reports, and exposure records keep `{}` (never erased or corrupted).
  */
@@ -72,6 +72,17 @@ export const DOMAIN_SOURCES = {
   ExecutionCostEstimate: { domain: 'Trading', unknownPatch: {} },
   OpportunitySimulation: { domain: 'Trading', unknownPatch: {} },
   OpportunityOutcome: { domain: 'Trading', unknownPatch: {} },
+
+  // Trading Domain, public market facts and bounded research outputs (9)
+  Asset: { domain: 'Trading', unknownPatch: {} },
+  BlockchainNetwork: { domain: 'Trading', unknownPatch: {} },
+  AssetRepresentation: { domain: 'Trading', unknownPatch: {} },
+  ProtocolDeployment: { domain: 'Trading', unknownPatch: {} },
+  Market: { domain: 'Trading', unknownPatch: {} },
+  MarketObservation: { domain: 'Trading', unknownPatch: {} },
+  SearchRun: { domain: 'Trading', unknownPatch: {} },
+  OpportunityCandidate: { domain: 'Trading', unknownPatch: {} },
+  StrategyRunMetrics: { domain: 'Trading', unknownPatch: {} },
 
   // Infrastructure Domain (1)
   ResourceHealthObservation: { domain: 'Infrastructure', unknownPatch: {} },
@@ -186,7 +197,7 @@ export const DOMAIN_COLLECTORS = {
   Trading: {
     sourceName: 'trading-ledger',
     collector: 'monday-v2/trading-collector@1.0.0',
-    authoritativeInputs: ['duckdb-order-summaries-readonly', 'duckdb-fill-summaries-readonly', 'venue-metadata', 'runtime-health-logs', 'verified-paper-journal'],
+    authoritativeInputs: ['duckdb-order-summaries-readonly', 'duckdb-fill-summaries-readonly', 'venue-metadata', 'runtime-health-logs', 'verified-paper-journal', 'public-market-observations', 'public-pool-quotes'],
     readOnly: true,
   },
   Infrastructure: {

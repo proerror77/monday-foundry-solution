@@ -119,6 +119,20 @@ export const AUTOMATE_RULES = [
     },
   },
   {
+    name: 'ReviewPartialCandidateCosts',
+    description: 'Review a positive public quote with incomplete execution costs',
+    workflow: {
+      name: 'ReviewPartialCandidateCostsWorkflow',
+      description: 'Keep the quote immutable and record one pending cost review per digest',
+      steps: [{ name: 'ReviewCosts', action: 'ReviewOpportunityCandidate', input: { candidate: { object: true } } }],
+    },
+    rule: {
+      name: 'ReviewPartialCandidateCosts',
+      query: { type: 'OpportunityCandidate', where: { costCoverage: 'partial', executable: false } },
+      enabled: true,
+    },
+  },
+  {
     name: 'ReviewPaperSessionEvidence',
     description: 'Review each terminal paper checkpoint, including failed windows',
     workflow: {

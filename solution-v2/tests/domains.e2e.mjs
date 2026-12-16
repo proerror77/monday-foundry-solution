@@ -9,6 +9,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { environment } from '../../scripts/environment.mjs';
+import { collectTradingDomain } from '../integrations/domain-collectors.mjs';
+import { buildWriteDomainRunSql } from '../integrations/domain-store.mjs';
 import { collectAndSyncDomains } from '../integrations/domain-sync.mjs';
 import { DOMAIN_SOURCE_DOMAINS, DOMAIN_SOURCE_TYPES } from '../resources/domains.mjs';
 import { makeCompleteDomainsFixture } from './fixtures/domains-fixture.mjs';
@@ -71,7 +73,7 @@ test('existing-volume upgrade provisions sources schema idempotently; inventory_
   assert.equal(network.Internal, true);
 });
 
-test('full 7-Domain ingestion populates all 47 types via postgres_readonly, enforces redaction, relations, lineage and least privilege', { timeout: 240_000 }, async () => {
+test('full 7-Domain ingestion populates all 56 types via postgres_readonly, enforces redaction, relations, lineage and least privilege', { timeout: 240_000 }, async () => {
   const T1 = '2026-12-07T02:00:00.000Z';
   const runnerMap = {
     Data: dataAgent,
@@ -101,7 +103,7 @@ test('full 7-Domain ingestion populates all 47 types via postgres_readonly, enfo
     await operator.apply('RelateDomainRecords', { domain });
   }
 
-  // Verify every one of the 47 types has synced objects in Foundry and zero secret leakage.
+  // Verify every one of the 56 types has synced objects in Foundry and zero secret leakage.
   const allObjects = {};
   for (const type of DOMAIN_SOURCE_TYPES) {
     allObjects[type] = (await operator.query({ type, limit: 100 })).items;
@@ -125,6 +127,31 @@ test('full 7-Domain ingestion populates all 47 types via postgres_readonly, enfo
   assert.deepEqual((await operator.linked({ type: 'StrategyVersion', id: 'sv:oi-cascade-v1' }, 'strategy', 'Strategy')).map(x => x.ref.id), ['strat:oi-cascade']);
   assert.deepEqual((await operator.linked({ type: 'ResearchArtifact', id: 'art:oi-model-v1' }, 'run', 'ExperimentRun')).map(x => x.ref.id), ['run:oi-breakout-01-a']);
 
+  const [candidate] = allObjects.OpportunityCandidate;
+  const original = psqlSuper('inventory', "SELECT last_run_id FROM sources.records WHERE kind = 'OpportunityCandidate'");
+  const replay = collectTradingDomain(makeCompleteDomainsFixture(T1).domains.Trading, { at: T1 });
+  replay.rows = replay.rows.filter(r => ['MarketObservation', 'Market', 'AssetRepresentation', 'Asset',
+    'BlockchainNetwork', 'ProtocolDeployment', 'Instrument', 'ExecutionVenue', 'OpportunityCandidate', 'SearchRun', 'StrategyRunMetrics'].includes(r.kind));
+  replay.complete = false;
+  const write = id => psqlAs('inventory_writer', 'inventory', buildWriteDomainRunSql(replay, id));
+  assert.equal(write('facts-replay').status, 0);
+  assert.equal(psqlSuper('inventory', "SELECT last_run_id FROM sources.records WHERE kind = 'OpportunityCandidate'"), original);
+  replay.rows.find(r => r.kind === 'MarketObservation').properties.title = 'Changed evidence';
+  const conflict = write('facts-conflict');
+  assert.notEqual(conflict.status, 0);
+  assert.match(conflict.stderr, /Immutable market fact conflict/);
+  assert.equal(psqlSuper('inventory', "SELECT count(*) FROM sources.sync_runs WHERE run_id='facts-conflict'"), '0');
+  assert.equal(psqlSuper('inventory', "SELECT count(*) FROM sources.records WHERE properties->>'title'='Changed evidence'"), '0');
+
+  assert.equal(candidate.properties.executable, false);
+  for (const name of ['firstObservation', 'secondObservation']) {
+    const [quote] = await operator.linked(candidate.ref, name, 'MarketObservation');
+    assert.equal(quote.ref.id, candidate.properties[name + 'Ref']);
+    const market = allObjects.Market.find(m => m.ref.id === quote.properties.marketRef);
+    assert.ok(market);
+    const [instrument] = await operator.linked(market.ref, 'instrument', 'Instrument');
+    assert.equal(instrument.properties.poolId, market.properties.poolId);
+  }
   const opportunity = allObjects.TradingOpportunity[0];
   assert.equal(opportunity.properties.benchmark, true);
   const [searcher] = await operator.linked(opportunity.ref, 'searcher', 'SearcherStrategy');

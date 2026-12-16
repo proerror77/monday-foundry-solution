@@ -1,5 +1,6 @@
 // Trading: runtimes, venues and instruments, trading results, execution health and reconciliation. Orders are filled by the
 // native engine; here they are read-only summaries or references to its ledger.
+import { factTypes } from './facts.mjs';
 import { paperTypes } from './paper.mjs';
 import { count, domain, entity, field, history, instant, key, lifecycle, list, number, oneOf, ref, refs, sha256, text } from '../define.mjs';
 
@@ -126,8 +127,11 @@ export const trading = domain('Trading', '交易', 'Runtimes, trading results, e
   }),
   entity('OperationalReview', 'Operational Review', 'An operations review of a strategy\'s performance and execution exceptions: assessment, recommendations, outcome', {
     id: 'reviewId', objectScope: null,
+    paperSessionRef: ref('PaperSession', 'reviews', 'Terminal paper checkpoint'),
+    candidateRef: ref('OpportunityCandidate', 'reviews', 'Candidate requiring evidence review'),
     deploymentRef: ref('StrategyDeployment', 'reviews', 'Deployment'), observationRefs: refs('PerformanceObservation', 'reviews', 'Observations it reviews'),
     assessment: field('Assessment', text, true), recommendations: field('Recommendations'), outcome: field('Outcome'),
   }),
   ...paperTypes,
+  ...factTypes,
 ]);

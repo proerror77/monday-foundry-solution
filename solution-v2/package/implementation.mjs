@@ -21,6 +21,8 @@ const DOMAIN_SOURCE_TYPES = [
   'ExecutionVenue', 'Instrument', 'TradingRuntime', 'Order', 'Fill', 'TradingPerformanceSnapshot', 'ExecutionHealthObservation',
   'PaperSession', 'SearcherStrategy', 'TradingOpportunity', 'TradingRoute', 'OpportunityLeg',
   'MarketState', 'OrderBookSnapshot', 'ExecutionCostEstimate', 'OpportunitySimulation', 'OpportunityOutcome',
+  'Asset', 'BlockchainNetwork', 'AssetRepresentation', 'ProtocolDeployment', 'Market', 'MarketObservation',
+  'SearchRun', 'OpportunityCandidate', 'StrategyRunMetrics',
   'ResourceHealthObservation',
 ];
 
@@ -301,6 +303,18 @@ export const DOMAIN_RELATIONS = [
   { domain: 'Trading', type: 'ExecutionCostEstimate', key: 'opportunityRef', link: 'ExecutionCostEstimateOpportunity', name: 'opportunity', to: 'TradingOpportunity', many: false },
   { domain: 'Trading', type: 'OpportunitySimulation', key: 'routeRef', link: 'OpportunitySimulationRoute', name: 'route', to: 'TradingRoute', many: false },
   { domain: 'Trading', type: 'OpportunityOutcome', key: 'simulationRef', link: 'OpportunityOutcomeSimulation', name: 'simulation', to: 'OpportunitySimulation', many: false },
+  { domain: 'Trading', type: 'AssetRepresentation', key: 'assetRef', link: 'AssetRepresentationAsset', name: 'asset', to: 'Asset', many: false },
+  { domain: 'Trading', type: 'AssetRepresentation', key: 'networkRef', link: 'AssetRepresentationNetwork', name: 'network', to: 'BlockchainNetwork', many: false },
+  { domain: 'Trading', type: 'ProtocolDeployment', key: 'networkRef', link: 'ProtocolDeploymentNetwork', name: 'network', to: 'BlockchainNetwork', many: false },
+  { domain: 'Trading', type: 'Market', key: 'venueRef', link: 'MarketVenue', name: 'venue', to: 'ExecutionVenue', many: false },
+  { domain: 'Trading', type: 'Market', key: 'instrumentRef', link: 'MarketInstrument', name: 'instrument', to: 'Instrument', many: false },
+  { domain: 'Trading', type: 'Market', key: 'deploymentRef', link: 'MarketDeployment', name: 'deployment', to: 'ProtocolDeployment', many: false },
+  { domain: 'Trading', type: 'Market', key: 'baseRef', link: 'MarketBase', name: 'base', to: 'AssetRepresentation', many: false },
+  { domain: 'Trading', type: 'Market', key: 'quoteRef', link: 'MarketQuote', name: 'quote', to: 'AssetRepresentation', many: false },
+  { domain: 'Trading', type: 'OpportunityCandidate', key: 'runRef', link: 'OpportunityCandidateRun', name: 'run', to: 'SearchRun', many: false },
+  { domain: 'Trading', type: 'OpportunityCandidate', key: 'firstObservationRef', link: 'OpportunityCandidateFirstObservation', name: 'firstObservation', to: 'MarketObservation', many: false },
+  { domain: 'Trading', type: 'OpportunityCandidate', key: 'secondObservationRef', link: 'OpportunityCandidateSecondObservation', name: 'secondObservation', to: 'MarketObservation', many: false },
+  { domain: 'Trading', type: 'StrategyRunMetrics', key: 'runRef', link: 'StrategyRunMetricsRun', name: 'run', to: 'SearchRun', many: false },
   { domain: 'Data', type: 'Dataset', key: 'dataSourceRef', link: 'DataSourceProvides', name: 'dataSource', to: 'DataSource', many: false },
   { domain: 'Data', type: 'DataQualityReport', key: 'datasetVersionRef', link: 'DatasetVersionAssessedBy', name: 'datasetVersion', to: 'DatasetVersion', many: false },
   { domain: 'Data', type: 'DataUsagePolicy', key: 'datasetRefs', link: 'DataUsagePolicyDatasets', name: 'datasets', to: 'Dataset', many: true },
@@ -770,7 +784,116 @@ async function RelateProviderResources({ provider }, context) {
 // P3 Read-Only Governance Guards (checked before submission and under write lock)
 // ============================================================================
 
+// Read only source-owned facts. Do not accept replacement quotes or costs from a caller.
+function positiveWei(value) {
+  return typeof value === 'string' && /^[1-9][0-9]{0,77}$/.test(value);
+}
+
+// This handler cannot import the collector. Test each chain against poolRoundtripSource.
+const candidateNetworks = new Map([
+  ['eip155:1', {
+    factory: '0x1f98431c8ad98523631ae4a59f267346ea31f984', maximumBlockAgeMs: 45000,
+    weth: '0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2', usdc: '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48',
+    pools: { 500: '0x88e6a0c2ddd26feeb64f039a2c41296fcb3f5640', 3000: '0x8ad599c3a0ff1de082011efddc58f1908eb6e6d8' },
+  }],
+  ['eip155:8453', {
+    factory: '0x33128a8fc17869897dce68ed026d694621f6fdfd', maximumBlockAgeMs: 15000,
+    weth: '0x4200000000000000000000000000000000000006', usdc: '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913',
+    pools: { 500: '0xd0b53d9277642d899df5c87a3966a349a798f224', 3000: '0x6c561b446416e1a00e8e93e221854d6ea4171372' },
+  }],
+  ['eip155:42161', {
+    factory: '0x1f98431c8ad98523631ae4a59f267346ea31f984', maximumBlockAgeMs: 15000,
+    weth: '0x82af49447d8a07e3bd95bd0d56f35241523fbab1', usdc: '0xaf88d065e77c8cc2239327c5edb3a432268e5831',
+    pools: { 500: '0xc6962004f452be9203591991d15f6b388e09e8d0', 3000: '0xc473e2aee3441bf9240be85eb122abb059a3b57c' },
+  }],
+  ['eip155:10', {
+    factory: '0x1f98431c8ad98523631ae4a59f267346ea31f984', maximumBlockAgeMs: 15000,
+    weth: '0x4200000000000000000000000000000000000006', usdc: '0x0b2c639c533813f4aa9d7837caf62653d097ff85',
+    pools: { 500: '0x1fb3cf6e48f1e7b10213e7b6d87d4c073c7fdb7b', 3000: '0xc1738d90e2e26c35784a0d3e3d8a9f795074bca4' },
+  }],
+]);
+
+async function candidateEvidence(objects, candidate) {
+  const digest = /^src:fact:candidate:([a-f0-9]{64})$/.exec(candidate?.id)?.[1];
+  if (!digest || candidate.type !== 'OpportunityCandidate') return;
+  async function read(type, id, primaryKey) {
+    if (!id) return;
+    const row = await safeRead(objects, { type, id });
+    if (row?.properties[primaryKey] === id) return row.properties;
+  }
+  const data = await read('OpportunityCandidate', candidate.id, 'opportunityCandidateId');
+  if (!data || data.evidenceDigest !== digest || data.runRef !== 'src:fact:run:' + digest
+      || data.costCoverage !== 'partial' || data.executable !== false || !Array.isArray(data.unverifiedCosts)
+      || !['router_overhead', 'inclusion_bid', 'funding', 'state_drift'].every(cost => data.unverifiedCosts.includes(cost))
+      || ![data.principalWethWei, data.returnWethWei, data.gasUnitsEstimate, data.gasPriceWei, data.afterEstimatedGasWei].every(positiveWei)) return;
+  const run = await read('SearchRun', data.runRef, 'searchRunId');
+  if (!run || run.evidenceDigest !== digest || run.strategyId !== 'dex_dex') return;
+  const quotes = [];
+  for (const id of [data.firstObservationRef, data.secondObservationRef]) {
+    const q = await read('MarketObservation', id, 'marketObservationId');
+    if (!q || q.evidenceDigest !== digest || q.observationKind !== 'quote' || !q.inputRef || !q.outputRef
+        || q.inputRef === q.outputRef || !positiveWei(q.inputAtoms) || !positiveWei(q.outputAtoms)
+        || !q.blockHash || !q.blockNumber) return;
+    quotes.push(q);
+  }
+  const [a, b] = quotes;
+  const first = Date.parse(a.knownAt), second = Date.parse(b.knownAt), detected = Date.parse(data.detectedAt);
+  const started = Date.parse(run.startedAt), event = Date.parse(a.eventAt);
+  if (a.marketRef === b.marketRef || a.blockHash !== b.blockHash || a.blockNumber !== b.blockNumber
+      || a.eventAt !== b.eventAt || !(event <= first && started <= first && first <= second && second <= detected
+        && detected - started <= 12000)
+      || a.inputRef !== b.outputRef || a.outputRef !== b.inputRef || a.outputAtoms !== b.inputAtoms
+      || a.inputAtoms !== data.principalWethWei || b.outputAtoms !== data.returnWethWei) return;
+
+  const buy = await read('Market', a.marketRef, 'marketId');
+  const sell = await read('Market', b.marketRef, 'marketId');
+  if (!buy || !sell || buy.deploymentRef !== sell.deploymentRef || buy.venueRef !== sell.venueRef
+      || buy.baseRef !== sell.baseRef || buy.quoteRef !== sell.quoteRef || buy.poolId === sell.poolId
+      || buy.baseRef !== a.inputRef || buy.quoteRef !== a.outputRef) return;
+  const deployment = await read('ProtocolDeployment', buy.deploymentRef, 'protocolDeploymentId');
+  const network = await read('BlockchainNetwork', deployment?.networkRef, 'blockchainNetworkId');
+  const venue = await read('ExecutionVenue', buy.venueRef, 'venueId');
+  const source = candidateNetworks.get(network?.chainId);
+  if (!source || network.networkFamily !== 'evm' || detected - event > source.maximumBlockAgeMs
+      || venue?.chainId !== network.chainId || venue.kind !== 'exchange' || venue.exchangeModel !== 'dex'
+      || venue.protocolId !== source.factory || deployment.protocolId !== source.factory || deployment.factory !== source.factory
+      || (network.chainId !== 'eip155:1' && !data.unverifiedCosts.includes('l1_data_fee'))) return;
+  for (const [id, symbol, address] of [[buy.baseRef, 'WETH', source.weth], [buy.quoteRef, 'USDC', source.usdc]]) {
+    const token = await read('AssetRepresentation', id, 'assetRepresentationId');
+    if (!token || token.networkRef !== deployment.networkRef || token.nativeId !== network.chainId + '/erc20:' + address
+        || !['token', 'wrapped'].includes(token.kind)) return;
+    const asset = await read('Asset', token.assetRef, 'assetId');
+    if (asset?.symbol !== symbol) return;
+  }
+  for (const market of [buy, sell]) {
+    const instrument = await read('Instrument', market.instrumentRef, 'instrumentId');
+    if (!instrument || ![500, 3000].includes(market.feePpm) || market.poolId !== source.pools[market.feePpm]
+        || instrument.venueRef !== venue.venueId || instrument.poolId !== market.poolId || instrument.marketMechanism !== 'amm'
+        || instrument.baseAssetId !== network.chainId + '/erc20:' + source.weth
+        || instrument.quoteAssetId !== network.chainId + '/erc20:' + source.usdc) return;
+  }
+  const spread = BigInt(data.returnWethWei) - BigInt(data.principalWethWei);
+  const units = BigInt(data.gasUnitsEstimate);
+  if (!['10000000000000000', '100000000000000000'].includes(data.principalWethWei)
+      || units < 21002n || units >= 21000n + 2n ** 65n || BigInt(data.gasPriceWei) >= 2n ** 256n
+      || BigInt(data.returnWethWei) >= 2n ** 255n || BigInt(a.outputAtoms) >= 2n ** 255n
+      || spread - units * BigInt(data.gasPriceWei) !== BigInt(data.afterEstimatedGasWei)) return;
+  return { data, spread, units };
+}
+
+function compareGas({ data, spread, units }, assumedGasPriceWei) {
+  if (!positiveWei(assumedGasPriceWei)) throw new Error('Expected a positive gas price in wei');
+  return {
+    evidenceDigest: data.evidenceDigest, baselineGasPriceWei: data.gasPriceWei, assumedGasPriceWei,
+    baselineResidualWei: data.afterEstimatedGasWei, hypotheticalResidualWei: String(spread - units * BigInt(assumedGasPriceWei)),
+    costCoverage: data.costCoverage, unverifiedCosts: data.unverifiedCosts, executable: false,
+  };
+}
+
 export const guards = {
+  async CandidateEvidenceIsConsistent({ candidate }, { objects }) {
+    return Boolean(await candidateEvidence(objects, candidate));
+  },
   async PlanApproverIsIndependent({ study, plan: planRef, approver }, context) {
     const planObj = await context.objects.read(planRef);
     const props = planObj.properties;
@@ -1168,6 +1291,12 @@ export const guards = {
 // ============================================================================
 
 export const queries = {
+  async CompareCandidateGas({ candidate, assumedGasPriceWei }, { objects }) {
+    const facts = await candidateEvidence(objects, candidate);
+    if (!facts) throw new Error('Inconsistent public quote evidence');
+    return compareGas(facts, assumedGasPriceWei);
+  },
+
   async InspectDeploymentReadiness({ deployment }, { objects }) {
     const dep = await objects.read(deployment);
     const dp = dep.properties;
@@ -2423,6 +2552,32 @@ const edits = {
   },
 
   // --- §11 Automated Governance / Reconciliation / Alerting Handlers ---
+  async ReviewOpportunityCandidate({ candidate }, context) {
+    const digest = /^src:fact:candidate:([a-f0-9]{64})$/.exec(candidate?.id)?.[1];
+    if (!digest || candidate.type !== 'OpportunityCandidate') throw new Error('Expected a source candidate');
+    const ref = { type: 'OperationalReview', id: 'candidate-review:' + digest };
+    return context.edit(ref, async graph => {
+      const facts = await candidateEvidence(graph, candidate);
+      if (!facts) throw new Error('Inconsistent public quote evidence');
+      const stress = compareGas(facts, String(2n * BigInt(facts.data.gasPriceWei)));
+      const assessment = 'Estimated residual in WETH wei at gas price ' + stress.baselineGasPriceWei + ' wei: '
+        + stress.baselineResidualWei + '. Hypothetical at ' + stress.assumedGasPriceWei + ' wei: '
+        + stress.hypotheticalResidualWei + '. Unverified costs: ' + stress.unverifiedCosts.join(', ') + '.';
+      const prior = await safeRead(graph, ref);
+      if (prior) {
+        if (prior.properties.candidateRef !== candidate.id || prior.properties.assessment !== assessment
+            || prior.properties.deploymentRef) throw new Error('Conflicting candidate review');
+        return;
+      }
+      await graph.create(ref, {
+        reviewId: ref.id, candidateRef: candidate.id, title: 'Review incomplete candidate costs', assessment,
+        recommendations: 'Check the source observations and remaining costs. No execution authority.',
+        outcome: 'pending_review',
+      });
+      await graph.link({ type: 'OperationalReviewCandidate', from: ref, to: candidate });
+    });
+  },
+
   async ReviewPaperSession({ session }, context) {
     const hash = /^src:paper:session:([a-f0-9]{64})$/.exec(session.id)?.[1];
     if (!hash || session.type !== 'PaperSession') throw new Error('Expected a paper session checkpoint');
@@ -2436,14 +2591,16 @@ const edits = {
       const assessment = 'Paper window ' + (data.accepted ? 'accepted' : 'rejected') + ' by verifier. See ' + session.id;
       const prior = await safeRead(graph, ref);
       if (prior) {
-        if (prior.properties.assessment !== assessment) throw new Error('Conflicting paper review');
+        if (prior.properties.assessment !== assessment || (prior.properties.paperSessionRef !== undefined
+            && prior.properties.paperSessionRef !== session.id)) throw new Error('Conflicting paper review');
         return;
       }
       await graph.create(ref, {
-        reviewId: ref.id, title: 'Review paper observation window', assessment,
+        reviewId: ref.id, paperSessionRef: session.id, title: 'Review paper observation window', assessment,
         recommendations: 'Replay the journal and inspect signal and control outcomes separately. No trading authorization.',
         outcome: 'pending_review',
       });
+      await graph.link({ type: 'OperationalReviewPaperSession', from: ref, to: session });
     });
   },
 

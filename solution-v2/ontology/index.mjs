@@ -15,6 +15,7 @@ import { research } from './research/index.mjs';
 import { risk } from './risk/index.mjs';
 import { security } from './security/index.mjs';
 import { strategy } from './strategy/index.mjs';
+import { observable } from './trading/facts.mjs';
 import { trading } from './trading/index.mjs';
 
 /** In the order the architecture lists them. */
@@ -52,6 +53,9 @@ export const DOMAIN_RELATIONS = KEYS.filter(k => Object.hasOwn(DOMAIN_SOURCES, k
 // `inventory` (`catalogue.*` / `sources.*`) into one data source per type, keyed by its primary key; each property is
 // written by its collector. Relations are reconciled afterwards, strictly from the keys.
 const typeOf = name => objectTypes.find(type => type.apiName === name);
+for (const name of ['MarketObservation', 'MarketState']) {
+  typeOf(name).interfaces.Observable = { properties: { eventAt: 'eventAt' }, links: {}, actions: {} };
+}
 const catalogueDataSources = Object.keys(CATALOGUE).map(name => ({
   apiName: `${name}Catalogue`, objectType: name, function: 'ReadResourceCatalogue',
   properties: Object.fromEntries(Object.keys(typeOf(name).properties).map(p => [p, p === typeOf(name).primaryKey ? 'key' : `properties.${p}`])),
@@ -86,10 +90,10 @@ const actionTypes = [
 ];
 
 export const document = {
-  id: 'MondayV2', version: '2.3.0',
+  id: 'MondayV2', version: '2.4.0',
   typeGroups: DOMAINS.map(d => ({ apiName: d.apiName, displayName: d.displayName, description: d.description, objectTypes: d.types.map(t => t.apiName) })),
   agentProfiles: AGENT_PROFILES,
-  objectTypes, linkTypes, interfaceTypes: [], functionTypes, actionTypes, dataSources,
+  objectTypes, linkTypes, interfaceTypes: [observable], functionTypes, actionTypes, dataSources,
 };
 
 // Machinery: each process is a log of committed changes to a lifecycle, kept by the engine, in the Domain of its object.

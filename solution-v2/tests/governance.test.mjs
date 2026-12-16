@@ -691,10 +691,13 @@ test('a terminal paper window opens one pending review and no deployment, even o
     startedAt: '2026-01-01T00:00:00Z', through: '2026-01-02T00:00:00Z' };
   const records = { ['PaperSession:' + session.id]: data };
   const graph = mockObjects(records);
+  const linked = [];
+  graph.link = edge => linked.push(edge);
   let writes = 0;
   graph.create = (ref, row) => {
     assert.deepEqual(ref, { type: 'OperationalReview', id: 'paper-review:' + SHA_A });
     assert.equal(row.outcome, 'pending_review');
+    assert.equal(row.paperSessionRef, session.id);
     assert.equal(row.deploymentRef, undefined);
     assert.match(row.assessment, /rejected/);
     records[ref.type + ':' + ref.id] = model.parseObject(ref, row);
@@ -709,6 +712,13 @@ test('a terminal paper window opens one pending review and no deployment, even o
   await review();
   await review();
   assert.equal(writes, 1);
+  const ref = { type: 'OperationalReview', id: 'paper-review:' + SHA_A };
+  assert.deepEqual(linked, [{ type: 'OperationalReviewPaperSession', from: ref, to: session }]);
+  // Pre-existing reviews retain their original shape.
+  delete records[ref.type + ':' + ref.id].paperSessionRef;
+  await review();
+  assert.equal(writes, 1);
+  assert.equal(linked.length, 1);
   data.accepted = true;
   await assert.rejects(review, /Conflicting paper review/);
 });

@@ -7,8 +7,10 @@ import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
 import { document } from '../ontology/index.mjs';
 import { assertPipelineWritableKey, DOMAIN_SOURCE_DOMAINS, DOMAIN_SOURCES, DOMAIN_UNKNOWN_PATCHES } from '../resources/domains.mjs';
 import { assertNoSecrets } from './redact.mjs';
+import { validateCandidates } from './validate-candidates.mjs';
 
 const model = new Ontology(document);
+const immutable = new Set(['MarketObservation', 'SearchRun', 'OpportunityCandidate', 'StrategyRunMetrics']);
 
 /** Validates every domain row against MondayV2 Ontology schemas, owning Domain, and zero-secret policy. */
 export function validateDomainRows(rows, domain) {
@@ -32,6 +34,7 @@ export function validateDomainRows(rows, domain) {
     assertPipelineWritableKey(kind, key, properties);
     model.objectValidators.get(kind).parse(properties);
   }
+  if (domain === 'Trading') validateCandidates(rows);
   assertNoSecrets(rows, `${domain} rows`);
 }
 
@@ -43,7 +46,17 @@ export function validateDomainRows(rows, domain) {
 export function reconcileDomainSyncRun(existingRows, run) {
   validateDomainRows(run.rows, run.domain);
   const seen = new Set(run.rows.map(r => `${r.kind}\0${r.key}`));
-  const upserts = run.rows.map(r => ({
+  const prior = new Map(existingRows.filter(r => immutable.has(r.kind)).map(r => [r.kind + ':' + r.key, r]));
+  const replayed = [];
+  const upserts = run.rows.filter(row => {
+    const original = prior.get(row.kind + ':' + row.key);
+    if (!original) return true;
+    if (original.domain !== run.domain || !isDeepStrictEqual(original.properties, row.properties)) {
+      throw new Error('Immutable market fact conflict: ' + row.kind);
+    }
+    replayed.push(original);
+    return false;
+  }).map(r => ({
     domain: run.domain,
     sourceName: run.sourceName,
     kind: r.kind,
@@ -53,7 +66,7 @@ export function reconcileDomainSyncRun(existingRows, run) {
     missingSince: null,
   }));
   const unknowns = [];
-  const unchanged = [];
+  const unchanged = replayed;
   for (const row of existingRows) {
     if (row.domain !== run.domain) continue;
     if (seen.has(`${row.kind}\0${row.key}`)) continue;
@@ -96,6 +109,7 @@ export function buildWriteDomainRunSql(run, runId = run.runId ?? randomUUID()) {
     inputs: run.inputs ?? [],
     rows: run.rows.map(({ kind, key, properties }) => ({ kind, key, properties })),
     patches: DOMAIN_UNKNOWN_PATCHES,
+    immutable: [...immutable],
   };
   assertNoSecrets(payload, `${run.domain} sync payload`);
   const b64 = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64');
@@ -144,7 +158,10 @@ SELECT
   0
 FROM payload;
 
-WITH payload AS (SELECT ${decode} AS doc)
+DO $facts$
+DECLARE manifest jsonb := ${decode};
+BEGIN
+WITH payload AS (SELECT manifest AS doc)
 INSERT INTO sources.records (domain, source_name, kind, key, properties, last_run_id, observed_at, missing_since, updated_at)
 SELECT
   payload.doc->>'domain',
@@ -164,7 +181,21 @@ ON CONFLICT (kind, key) DO UPDATE SET
   last_run_id = EXCLUDED.last_run_id,
   observed_at = EXCLUDED.observed_at,
   missing_since = NULL,
-  updated_at = now();
+  updated_at = now()
+WHERE NOT ((manifest->'immutable') ? EXCLUDED.kind);
+
+-- ON CONFLICT locks even skipped rows until COMMIT. Preserve the first receipt
+-- on replay and abort the entire transaction on any conflicting projection.
+IF EXISTS (
+  SELECT 1
+  FROM jsonb_to_recordset(manifest->'rows') AS r(kind text, key text, properties jsonb)
+  JOIN sources.records stored USING (kind, key)
+  WHERE (manifest->'immutable') ? r.kind
+    AND (stored.properties IS DISTINCT FROM r.properties OR stored.domain IS DISTINCT FROM (manifest->>'domain'))
+) THEN
+  RAISE EXCEPTION 'Immutable market fact conflict';
+END IF;
+END $facts$;
 ${reconcileSql}
 SELECT json_build_object(
   'runId', run_id,
