@@ -40,9 +40,12 @@ from pathlib import Path
 
 MAX_BODY = 512 * 1024
 ALLOWED_GPUS = {"T4", "L4", "A100", "H100"}
-SUPPORTED_TRAIN_WORKER_MODES = {"monday_deep_wick_v1", "monday_deep_wick_r26_cql_v1"}
+SUPPORTED_TRAIN_WORKER_MODES = {"monday_deep_wick_v1", "monday_deep_wick_r26_cql_v1", "monday_micro_dl_v1"}
 SUPPORTED_EVAL_WORKER_MODES = {"monday_deep_wick_eval_v1"}
 PINNED_DEEP_WICK_DATASET_SHA256 = "c8cabbfe884d77549344a7fab4f7a5085f969f4a51d1eae9a632affcd65d4e96"
+PINNED_MICRO_5D_SPEC_SHA256 = hashlib.sha256(
+    b"monday_micro_dl_v1|market_raw/2026-12-03..2026-12-07|36sym|5s|sealed<2026-12-08T00:00:00Z"
+).hexdigest()
 PINNED_INNER_DEV_DEC1_7_SHA256 = "9273d1e251dbd07ad7bda671f3275c6b7e2221bbdaf1b870c04f798bd9e37731"
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 DEFAULT_GCS_BUCKET = os.environ.get("MONDAY_GCS_BUCKET", "monday-oi-research-2026")
@@ -232,10 +235,11 @@ class ColabAipService:
                     f"Supported modes: {sorted(SUPPORTED_TRAIN_WORKER_MODES)}"
                 )
             ds_digest = str(data["datasetSnapshotDigest"]).strip()
-            if ds_digest != PINNED_DEEP_WICK_DATASET_SHA256:
+            expected_ds = PINNED_MICRO_5D_SPEC_SHA256 if worker_mode == "monday_micro_dl_v1" else PINNED_DEEP_WICK_DATASET_SHA256
+            if ds_digest != expected_ds:
                 raise ValueError(
                     f"Snapshot provenance mismatch: requested datasetSnapshotDigest '{ds_digest}' "
-                    f"does not match pinned worker dataset '{PINNED_DEEP_WICK_DATASET_SHA256}'"
+                    f"does not match pinned worker dataset '{expected_ds}'"
                 )
             data = dict(data, workerMode=worker_mode)
         else:
@@ -347,6 +351,7 @@ class ColabAipService:
         started_vm = False
         alloc_attempted = False
         pre_existing_endpoints = set()
+        own_endpoints = set()
         try:
             colab_state = check_colab_adc_ready(self.colab_bin)
             if not colab_state["ready"]:
@@ -362,6 +367,7 @@ class ColabAipService:
                     try:
                         subprocess.run(cli + ["new", "-s", session, "--gpu", gpu, "--high-mem"], check=True, timeout=240)
                         started_vm = True
+                        own_endpoints = list_colab_assignment_endpoints(self.colab_bin) - pre_existing_endpoints
                     except Exception:
                         after_endpoints = list_colab_assignment_endpoints(self.colab_bin)
                         orphan_endpoints = after_endpoints - pre_existing_endpoints
@@ -386,12 +392,21 @@ class ColabAipService:
                     remote_tar_name = "shadow_bundle_r25.tar.gz"
                     expected_manifest = "shadow_bundle_r25/shadow_manifest_r25.json"
                     model_gcs_family = "monday-deep-wick-hetero"
+                    exec_timeout = 900
                 elif wmode == "monday_deep_wick_r26_cql_v1":
                     worker_script = "pipeline_worker_r26_foundry.py"
                     extra_workers = ["pipeline_worker_r25_foundry.py"]
                     remote_tar_name = "shadow_bundle_r26.tar.gz"
                     expected_manifest = "shadow_bundle_r26/shadow_manifest_r26.json"
                     model_gcs_family = "monday-deep-wick-r26-cql"
+                    exec_timeout = 900
+                elif wmode == "monday_micro_dl_v1":
+                    worker_script = "pipeline_worker_r27_micro_dl_foundry.py"
+                    extra_workers = []
+                    remote_tar_name = "shadow_bundle_r27.tar.gz"
+                    expected_manifest = "shadow_bundle_r27/shadow_manifest_r27.json"
+                    model_gcs_family = "monday-micro-dl-5s"
+                    exec_timeout = 1800
                 else:
                     raise RuntimeError(f"Fail-closed: unsupported train workerMode {wmode!r}")
             else:
@@ -399,6 +414,7 @@ class ColabAipService:
                     raise RuntimeError(f"Fail-closed: unsupported eval workerMode {data.get('workerMode')!r}")
                 worker_script = "eval_worker_r25_foundry.py"
                 extra_workers = []
+                exec_timeout = 900
 
             with tarfile.open(bundle_tar, "w:gz") as tf:
                 tf.add(pipe_root / worker_script, arcname=worker_script)
@@ -412,23 +428,40 @@ class ColabAipService:
             tok_tmp = workdir / ".gcs_tok"
             tok_tmp.write_text(gcs_tok)
             os.chmod(tok_tmp, 0o600)
-            subprocess.run(
-                cli + ["exec", "-s", session, "--timeout", "120"],
-                input="import os, tarfile\nos.makedirs('/content/rsi_pipeline', exist_ok=True)\nwith tarfile.open('/content/rsi_pipe_bundle.tar.gz') as tf:\n    tf.extractall('/content/rsi_pipeline')\n",
-                text=True, capture_output=True, check=True, timeout=150,
+            extract_code = (
+                "import os, tarfile\nos.makedirs('/content/rsi_pipeline', exist_ok=True)\n"
+                "with tarfile.open('/content/rsi_pipe_bundle.tar.gz') as tf:\n    tf.extractall('/content/rsi_pipeline')\n"
             )
+            for ext_att in range(2):
+                try:
+                    subprocess.run(
+                        cli + ["exec", "-s", session, "--timeout", "120"],
+                        input=extract_code,
+                        text=True, capture_output=True, check=True, timeout=150,
+                    )
+                    break
+                except Exception:
+                    if ext_att == 1:
+                        raise
+                    time.sleep(5)
             subprocess.run(cli + ["upload", "-s", session, str(tok_tmp), "/content/rsi_pipeline/.gcs_tok"], check=True, timeout=60)
             tok_tmp.unlink(missing_ok=True)
 
             run_code = (
                 "import os, subprocess, sys\n"
                 "env = dict(os.environ, GCS_TOKEN_FILE='/content/rsi_pipeline/.gcs_tok')\n"
-                f"p = subprocess.run([sys.executable, '/content/rsi_pipeline/{worker_script}', '/content/aip_job_input.json'], env=env, text=True)\n"
+                f"p = subprocess.run([sys.executable, '/content/rsi_pipeline/{worker_script}', '/content/aip_job_input.json'], env=env, text=True, capture_output=True)\n"
                 "try: os.remove('/content/rsi_pipeline/.gcs_tok')\n"
                 "except OSError: pass\n"
-                "if p.returncode != 0: raise RuntimeError(f'worker exit {p.returncode}')\n"
+                "print(p.stdout[-4000:], flush=True)\n"
+                "if p.returncode != 0:\n"
+                "    tail = ((p.stderr or '') + '\\n' + (p.stdout or ''))[-1500:]\n"
+                "    raise RuntimeError(f'worker exit {p.returncode}: {tail}')\n"
             )
-            subprocess.run(cli + ["exec", "-s", session, "--timeout", "900"], input=run_code, text=True, capture_output=True, check=True, timeout=960)
+            exec_res = subprocess.run(cli + ["exec", "-s", session, "--timeout", str(exec_timeout)], input=run_code, text=True, capture_output=True, timeout=exec_timeout + 60)
+            if exec_res.returncode != 0:
+                err_tail = ((exec_res.stderr or "") + "\n" + (exec_res.stdout or ""))[-1500:]
+                raise RuntimeError(f"Colab worker exec failed (rc={exec_res.returncode}): {err_tail}")
             out_local = workdir / "aip_job_output.json"
             subprocess.run(cli + ["download", "-s", session, "/content/aip_job_output.json", str(out_local)], check=True, timeout=120)
             parsed_out = json.loads(out_local.read_bytes())
@@ -503,7 +536,15 @@ class ColabAipService:
             self._post_foundry_completion(invocation_id, job_id, "failed", error=str(exc))
         finally:
             if started_vm:
-                subprocess.run([self.colab_bin, "--auth=adc", "--config", str(cfg_file), "stop", "-s", session], check=False, timeout=90)
+                try:
+                    stop_p = subprocess.run([self.colab_bin, "--auth=adc", "--config", str(cfg_file), "stop", "-s", session], check=False, timeout=90)
+                    stop_rc = stop_p.returncode
+                except Exception:
+                    stop_rc = 1
+                if own_endpoints:
+                    still_alive = list_colab_assignment_endpoints(self.colab_bin) & own_endpoints
+                    if stop_rc != 0 or still_alive:
+                        unassign_specific_colab_endpoints(self.colab_bin, still_alive or own_endpoints)
             elif alloc_attempted:
                 # Re-check strictly for endpoints newly created after pre_existing_endpoints (never account-wide)
                 with self.alloc_lock:

@@ -193,12 +193,24 @@ base_train = {
     },
 }
 
-# 1. Valid pinned request passes validation (both R25 and R26 CQL workerModes)
+# 1. Valid pinned request passes validation (R25, R26 CQL, and R27 micro DL workerModes)
 parsed = train_svc.validate_request(base_train)
 assert parsed['input']['workerMode'] == 'monday_deep_wick_v1'
 r26_train = json.loads(json.dumps(base_train))
 r26_train['input']['hyperparameters'] = {'workerMode': 'monday_deep_wick_r26_cql_v1'}
 assert train_svc.validate_request(r26_train)['input']['workerMode'] == 'monday_deep_wick_r26_cql_v1'
+r27_train = json.loads(json.dumps(base_train))
+r27_train['input']['datasetSnapshotDigest'] = mod.PINNED_MICRO_5D_SPEC_SHA256
+r27_train['input']['hyperparameters'] = {'workerMode': 'monday_micro_dl_v1'}
+assert train_svc.validate_request(r27_train)['input']['workerMode'] == 'monday_micro_dl_v1'
+# Cross-mismatch (micro workerMode with 180d dataset digest) must fail closed
+bad_r27 = json.loads(json.dumps(r27_train))
+bad_r27['input']['datasetSnapshotDigest'] = mod.PINNED_DEEP_WICK_DATASET_SHA256
+try:
+    train_svc.validate_request(bad_r27)
+    raise AssertionError('expected cross-dataset mismatch rejection for monday_micro_dl_v1')
+except ValueError as e:
+    assert 'Snapshot provenance mismatch' in str(e)
 
 # 2. Missing workerMode must fail closed (no synthetic torch.randn fallback)
 bad_mode = json.loads(json.dumps(base_train))
@@ -645,6 +657,100 @@ assert q.shape == (5, 3) and np.all(np.isfinite(q))
 print('R26_GUARDS_OK')
 `);
   assert.ok(out === 'R26_GUARDS_OK' || out === 'R26_NUMPY_SKIP', `unexpected R26 output: ${out}`);
+});
+
+test('pipeline_worker_r27_micro_dl_foundry enforces sealed-holdout boundary, strict causal forward-fill, and honest passive fallback cost', () => {
+  const out = runPy(`
+import ast, datetime, gzip, hashlib, math, pathlib, time, urllib.parse, zlib
+
+src = pathlib.Path('research-pipeline/pipeline_worker_r27_micro_dl_foundry.py').read_text()
+for forbidden in ('2026-12-08', '2026-12-09', '2026-12-10', '2026-12-13', '2026-12-14', '2026-12-15'):
+    if forbidden == '2026-12-08':
+        # 2026-12-08T00:00:00Z is allowed ONLY as the sealed holdout cutoff constant, never in MICRO_DAYS
+        assert '"2026-12-08"' not in src
+    else:
+        assert forbidden not in src, f'forbidden sealed date {forbidden!r} in R27 micro worker'
+
+try:
+    import numpy as np
+except ImportError:
+    print('R27_NUMPY_SKIP')
+    raise SystemExit(0)
+
+tree = ast.parse(src)
+ns = {'datetime': datetime, 'hashlib': hashlib, 'math': math, 'np': np, 'time': time, 'urllib': __import__('urllib'), 'zlib': zlib, 'requests': type('R', (), {'Session': object})}
+wanted_assigns = {'SEALED_HOLDOUT_FROM', 'MICRO_DAYS', 'PINNED_MICRO_5D_SPEC_SHA256', 'BIN_MS', 'BINS_PER_HOUR', 'SEQ_LEN', 'N_CHANNELS', 'HORIZONS', 'SYMBOLS_36'}
+wanted_fns = {'_parse_utc_ms', 'verify_days_before_sealed_holdout', 'verify_requested_micro_digest', '_iter_gcs_ndjson_gz', '_rolling_mean_2d', 'causal_ffill_2d', 'compute_ic_metrics', 'simulate_nonrigid_execution'}
+for node in tree.body:
+    if isinstance(node, ast.Assign):
+        if any(isinstance(t, ast.Name) and t.id in wanted_assigns for t in node.targets):
+            exec(compile(ast.Module([node], []), '<r27>', 'exec'), ns)
+    elif isinstance(node, ast.FunctionDef) and node.name in wanted_fns:
+        exec(compile(ast.Module([node], []), '<r27>', 'exec'), ns)
+
+# 1. Sealed holdout boundary check passes Dec 3-7 and rejects Dec 8+
+ns['verify_days_before_sealed_holdout'](ns['MICRO_DAYS'])
+try:
+    ns['verify_days_before_sealed_holdout'](('2026-12-07', '2026-12-08'))
+    raise AssertionError('expected Dec 8 rejection')
+except ValueError as e:
+    assert 'Holdout boundary violation' in str(e)
+
+# 2. Causal forward fill propagates forward only (leading NaNs stay NaN; zero backward lookahead!)
+a = np.array([[np.nan, 10.0, np.nan, np.nan, 12.0]], dtype=np.float32)
+f = ns['causal_ffill_2d'](a)
+assert np.isnan(f[0, 0]) and f[0, 1] == 10.0 and f[0, 2] == 10.0 and f[0, 3] == 10.0 and f[0, 4] == 12.0
+
+# 2b. Causal _rolling_mean_2d matches exact causal window [t-w+1..t] including t=w-1 with zero lookahead
+rm_in = np.array([[1.0, 2.0, 3.0, 10.0, 20.0]], dtype=np.float32)
+rm_out = ns['_rolling_mean_2d'](rm_in, 3)
+assert abs(rm_out[0, 2] - 2.0) < 1e-6 and abs(rm_out[0, 3] - 5.0) < 1e-6 and abs(rm_out[0, 4] - 11.0) < 1e-6
+
+# 2c. _iter_gcs_ndjson_gz decodes multi-chunk gzip streams in O(N) including final line without trailing newline
+gz_payload = gzip.compress(b'{"a":1}\\n{"a":2}\\n\\n{"a":3}')
+class _FakeResp:
+    def __init__(self, status, data):
+        self.status_code = status
+        self._data = data
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+    def raise_for_status(self):
+        if self.status_code >= 400: raise RuntimeError('http err')
+    def iter_content(self, chunk_size=1):
+        for i in range(0, len(self._data), 7):
+            yield self._data[i:i + 7]
+class _FakeSess:
+    def __init__(self, status, data): self.status, self.data = status, data
+    def get(self, *a, **kw): return _FakeResp(self.status, self.data)
+lines = list(ns['_iter_gcs_ndjson_gz'](_FakeSess(200, gz_payload), 'b', 'o.ndjson.gz', 'tok'))
+assert lines == [b'{"a":1}', b'{"a":2}', b'{"a":3}'], f'unexpected gz lines: {lines}'
+assert list(ns['_iter_gcs_ndjson_gz'](_FakeSess(404, b''), 'b', 'missing.gz', 'tok')) == []
+
+# 3. Non-rigid passive_entry simulation requires strict trade-through fill and charges >=7.5bp taker fallback when passive exit misses
+nsym, L = 1, 10
+alpha = np.zeros((nsym, L), np.float32)
+alpha[0, 1] = 25.0  # strong Long signal at bar 1
+alpha[0, 3] = 0.0   # signal decays -> triggers dynamic exit at bar 3
+vol = np.full((nsym, L), 15.0, np.float32)
+bid1 = np.full((nsym, L), 100.0, np.float32)
+ask1 = np.full((nsym, L), 100.02, np.float32)
+spr = np.full((nsym, L), 2.0, np.float32)
+tr_hi = np.full((nsym, L), 100.0, np.float32)  # does NOT trade through mid=100.01 on bar 4!
+tr_lo = np.full((nsym, L), 100.0, np.float32)
+tr_lo[0, 2] = 99.99  # strict trade-through of bid1=100.0 during bar 2 -> passive entry fills at 100.0!
+valid = np.ones((nsym, L), np.bool_)
+res = ns['simulate_nonrigid_execution'](alpha, vol, bid1, ask1, spr, tr_hi, tr_lo, valid, hurdle_bps=10.0, max_hold_bars=6, mode='passive_entry', fee_rt_bps=4.0)
+assert res['n'] == 1 and res['n_long'] == 1
+# Unfilled passive exit falls back to bid1[t+1]=100.0 paying >=7.5bp (net == -7.5bp, never fake -4.0bp!)
+assert abs(res['mean_net_bps'] - (-7.5)) < 1e-6, f'expected -7.5bp taker fallback, got {res}'
+
+# Without strict trade-through (tr_lo >= bid1), passive entry MUST NOT fill!
+tr_lo[0, 2] = 100.0
+res_nofill = ns['simulate_nonrigid_execution'](alpha, vol, bid1, ask1, spr, tr_hi, tr_lo, valid, hurdle_bps=10.0, max_hold_bars=6, mode='passive_entry', fee_rt_bps=4.0)
+assert res_nofill['n'] == 0
+print('R27_GUARDS_OK')
+`);
+  assert.ok(out === 'R27_GUARDS_OK' || out === 'R27_NUMPY_SKIP', `unexpected R27 output: ${out}`);
 });
 
 test('l2_shadow_runner updates rolling threshold buffer on rejected candidates and matches training sequence features when numpy is available', () => {
