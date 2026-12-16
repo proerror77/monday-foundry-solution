@@ -117,6 +117,7 @@ export const riskDomain = domain(
       objectScope: null,
       targetType: field('Concrete Reviewable ObjectType reviewed', oneOf(
         'DataQualityReport', 'Opportunity', 'SearchSession', 'StrategyDeployment', 'ReconciliationCase', 'RiskIncident',
+        'Position', 'Balance', 'PortfolioSnapshot',
       ), true),
       targetId: valueField('Concrete Reviewable primary key reviewed', 'EntityKey', true),
       dataQualityReportRef: ref('DataQualityReport', 'reviews', 'Reviewed data quality report'),
@@ -125,6 +126,9 @@ export const riskDomain = domain(
       deploymentRef: ref('StrategyDeployment', 'reviews', 'Reviewed strategy deployment'),
       reconciliationCaseRef: ref('ReconciliationCase', 'reviews', 'Reviewed reconciliation case'),
       riskIncidentRef: ref('RiskIncident', 'reviews', 'Reviewed risk incident'),
+      positionRef: ref('Position', 'reviews', 'Reviewed unreconciled position'),
+      balanceRef: ref('Balance', 'reviews', 'Reviewed unreconciled balance'),
+      portfolioSnapshotRef: ref('PortfolioSnapshot', 'reviews', 'Reviewed unreconciled portfolio snapshot'),
       status: field('Review disposition status', oneOf('pending_review', 'acknowledged', 'resolved', 'dismissed'), true),
       assessment: field('Review trigger and findings', text, true),
       recommendations: field('Actionable follow-up recommendations', text),

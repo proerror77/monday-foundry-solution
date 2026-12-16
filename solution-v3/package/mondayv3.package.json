@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.0.0",
-  "digest": "232271f67fdd59d0e505d94f29cc0ecf9c978cf403f51e496b2b8fd6717d42b1",
+  "digest": "980a0051852a5db95ff628c722b10a9ada462b7a79dc59100d36c9fd497ee7ac",
   "document": {
     "id": "MondayV3",
     "version": "3.0.0",
@@ -3241,6 +3241,23 @@
             },
             "links": {},
             "actions": {}
+          },
+          "Reviewable": {
+            "properties": {},
+            "links": {
+              "reviews": "reviews"
+            },
+            "actions": {
+              "openReview": {
+                "action": "OpenOperationalReview",
+                "parameters": {
+                  "reviewId": "reviewId",
+                  "target": "target",
+                  "reason": "reason",
+                  "recommendations": "recommendations"
+                }
+              }
+            }
           }
         }
       },
@@ -3336,6 +3353,23 @@
             },
             "links": {},
             "actions": {}
+          },
+          "Reviewable": {
+            "properties": {},
+            "links": {
+              "reviews": "reviews"
+            },
+            "actions": {
+              "openReview": {
+                "action": "OpenOperationalReview",
+                "parameters": {
+                  "reviewId": "reviewId",
+                  "target": "target",
+                  "reason": "reason",
+                  "recommendations": "recommendations"
+                }
+              }
+            }
           }
         }
       },
@@ -3455,6 +3489,23 @@
             },
             "links": {},
             "actions": {}
+          },
+          "Reviewable": {
+            "properties": {},
+            "links": {
+              "reviews": "reviews"
+            },
+            "actions": {
+              "openReview": {
+                "action": "OpenOperationalReview",
+                "parameters": {
+                  "reviewId": "reviewId",
+                  "target": "target",
+                  "reason": "reason",
+                  "recommendations": "recommendations"
+                }
+              }
+            }
           }
         }
       },
@@ -6653,7 +6704,10 @@
                 "SearchSession",
                 "StrategyDeployment",
                 "ReconciliationCase",
-                "RiskIncident"
+                "RiskIncident",
+                "Position",
+                "Balance",
+                "PortfolioSnapshot"
               ]
             },
             "required": true
@@ -6709,6 +6763,30 @@
           },
           "riskIncidentRef": {
             "description": "Reviewed risk incident",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false
+          },
+          "positionRef": {
+            "description": "Reviewed unreconciled position",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false
+          },
+          "balanceRef": {
+            "description": "Reviewed unreconciled balance",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false
+          },
+          "portfolioSnapshotRef": {
+            "description": "Reviewed unreconciled portfolio snapshot",
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
@@ -13174,6 +13252,48 @@
         }
       },
       {
+        "apiName": "OperationalReviewPosition",
+        "description": "Reviewed unreconciled position",
+        "from": {
+          "type": "OperationalReview",
+          "name": "position",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "Position",
+          "name": "reviews",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "OperationalReviewBalance",
+        "description": "Reviewed unreconciled balance",
+        "from": {
+          "type": "OperationalReview",
+          "name": "balance",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "Balance",
+          "name": "reviews",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "OperationalReviewPortfolioSnapshot",
+        "description": "Reviewed unreconciled portfolio snapshot",
+        "from": {
+          "type": "OperationalReview",
+          "name": "portfolioSnapshot",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "PortfolioSnapshot",
+          "name": "reviews",
+          "cardinality": "many"
+        }
+      },
+      {
         "apiName": "DatasetDataSource",
         "description": "Upstream data source",
         "from": {
@@ -15735,7 +15855,7 @@
       },
       {
         "apiName": "TransitionStrategyDeployment",
-        "description": "Governed desired/observed state transition for StrategyDeployment (wire-compatible with monday-executor confirmation actions)",
+        "description": "Governed multi-target desired/observed state transition for StrategyDeployment",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -15808,6 +15928,716 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4000
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "StrategyDeployment"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true
+      },
+      {
+        "apiName": "SubmitDeploymentForRisk",
+        "description": "Submit StrategyDeployment to portfolio risk review",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "deployment"
+          ],
+          "properties": {
+            "deployment": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "StrategyDeployment"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "StrategyDeployment"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true
+      },
+      {
+        "apiName": "SubmitDeploymentForApproval",
+        "description": "Submit StrategyDeployment for four-eyes approval",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "deployment"
+          ],
+          "properties": {
+            "deployment": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "StrategyDeployment"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "StrategyDeployment"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true
+      },
+      {
+        "apiName": "ActivateStrategy",
+        "description": "Record desired activation intent (Activating)",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "deployment"
+          ],
+          "properties": {
+            "deployment": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "StrategyDeployment"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "StrategyDeployment"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true
+      },
+      {
+        "apiName": "RecordDeploymentActivated",
+        "description": "Confirm Active observed state from verified host receipt (monday-executor wire contract)",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "deployment",
+            "receipt",
+            "externalDeploymentId"
+          ],
+          "properties": {
+            "deployment": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "StrategyDeployment"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "receipt": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "ExecutionReceipt"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "externalDeploymentId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "StrategyDeployment"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true
+      },
+      {
+        "apiName": "RecordDeploymentActivationFailed",
+        "description": "Confirm ActivationFailed observed state from verified host receipt",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "deployment",
+            "receipt"
+          ],
+          "properties": {
+            "deployment": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "StrategyDeployment"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "receipt": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "ExecutionReceipt"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "StrategyDeployment"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true
+      },
+      {
+        "apiName": "RequestSuspendDeployment",
+        "description": "Record desired suspension intent (SuspensionRequested)",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "deployment"
+          ],
+          "properties": {
+            "deployment": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "StrategyDeployment"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "StrategyDeployment"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true
+      },
+      {
+        "apiName": "RecordDeploymentSuspended",
+        "description": "Confirm Suspended observed state from verified host receipt",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "deployment",
+            "receipt"
+          ],
+          "properties": {
+            "deployment": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "StrategyDeployment"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "receipt": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "ExecutionReceipt"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "StrategyDeployment"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true
+      },
+      {
+        "apiName": "RequestResume",
+        "description": "Route Suspended deployment back to AwaitingPortfolioRisk",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "deployment"
+          ],
+          "properties": {
+            "deployment": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "StrategyDeployment"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "StrategyDeployment"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true
+      },
+      {
+        "apiName": "RequestRetireDeployment",
+        "description": "Record desired retirement intent (RetirementRequested)",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "deployment"
+          ],
+          "properties": {
+            "deployment": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "StrategyDeployment"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "StrategyDeployment"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true
+      },
+      {
+        "apiName": "RecordDeploymentRetired",
+        "description": "Confirm Retired observed state from verified host receipt",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "deployment",
+            "receipt"
+          ],
+          "properties": {
+            "deployment": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "StrategyDeployment"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "receipt": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "ExecutionReceipt"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "StrategyDeployment"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true
+      },
+      {
+        "apiName": "StartDeploymentReconciliation",
+        "description": "Start out-of-band deployment reconciliation",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "deployment"
+          ],
+          "properties": {
+            "deployment": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "StrategyDeployment"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
             }
           }
         },
@@ -16035,14 +16865,10 @@
               ]
             },
             "lesson": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 4000
+              "type": "string"
             },
             "appliesWhen": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 4000
+              "type": "string"
             }
           }
         },
@@ -17955,13 +18781,6 @@
                   "maxLength": 200
                 }
               }
-            },
-            "toState": {
-              "type": "string",
-              "enum": [
-                "AwaitingPortfolioRisk"
-              ],
-              "default": "AwaitingPortfolioRisk"
             }
           }
         },
@@ -17969,7 +18788,7 @@
           "deployment": "StrategyDeployment"
         },
         "submissionCriteria": [],
-        "function": "TransitionStrategyDeployment"
+        "function": "SubmitDeploymentForRisk"
       },
       {
         "apiName": "SubmitDeploymentForApproval",
@@ -18007,13 +18826,6 @@
                   "maxLength": 200
                 }
               }
-            },
-            "toState": {
-              "type": "string",
-              "enum": [
-                "AwaitingApproval"
-              ],
-              "default": "AwaitingApproval"
             }
           }
         },
@@ -18021,7 +18833,7 @@
           "deployment": "StrategyDeployment"
         },
         "submissionCriteria": [],
-        "function": "TransitionStrategyDeployment"
+        "function": "SubmitDeploymentForApproval"
       },
       {
         "apiName": "ActivateStrategy",
@@ -18059,13 +18871,6 @@
                   "maxLength": 200
                 }
               }
-            },
-            "toState": {
-              "type": "string",
-              "enum": [
-                "Activating"
-              ],
-              "default": "Activating"
             }
           }
         },
@@ -18073,7 +18878,7 @@
           "deployment": "StrategyDeployment"
         },
         "submissionCriteria": [],
-        "function": "TransitionStrategyDeployment"
+        "function": "ActivateStrategy"
       },
       {
         "apiName": "RecordDeploymentActivated",
@@ -18114,13 +18919,6 @@
                 }
               }
             },
-            "toState": {
-              "type": "string",
-              "enum": [
-                "Active"
-              ],
-              "default": "Active"
-            },
             "receipt": {
               "type": "object",
               "required": [
@@ -18154,7 +18952,7 @@
           "receipt": "ExecutionReceipt"
         },
         "submissionCriteria": [],
-        "function": "TransitionStrategyDeployment"
+        "function": "RecordDeploymentActivated"
       },
       {
         "apiName": "RecordDeploymentActivationFailed",
@@ -18194,13 +18992,6 @@
                 }
               }
             },
-            "toState": {
-              "type": "string",
-              "enum": [
-                "ActivationFailed"
-              ],
-              "default": "ActivationFailed"
-            },
             "receipt": {
               "type": "object",
               "required": [
@@ -18229,7 +19020,7 @@
           "receipt": "ExecutionReceipt"
         },
         "submissionCriteria": [],
-        "function": "TransitionStrategyDeployment"
+        "function": "RecordDeploymentActivationFailed"
       },
       {
         "apiName": "RequestSuspendDeployment",
@@ -18267,13 +19058,6 @@
                   "maxLength": 200
                 }
               }
-            },
-            "toState": {
-              "type": "string",
-              "enum": [
-                "SuspensionRequested"
-              ],
-              "default": "SuspensionRequested"
             }
           }
         },
@@ -18281,7 +19065,7 @@
           "deployment": "StrategyDeployment"
         },
         "submissionCriteria": [],
-        "function": "TransitionStrategyDeployment"
+        "function": "RequestSuspendDeployment"
       },
       {
         "apiName": "RecordDeploymentSuspended",
@@ -18321,13 +19105,6 @@
                 }
               }
             },
-            "toState": {
-              "type": "string",
-              "enum": [
-                "Suspended"
-              ],
-              "default": "Suspended"
-            },
             "receipt": {
               "type": "object",
               "required": [
@@ -18356,7 +19133,7 @@
           "receipt": "ExecutionReceipt"
         },
         "submissionCriteria": [],
-        "function": "TransitionStrategyDeployment"
+        "function": "RecordDeploymentSuspended"
       },
       {
         "apiName": "RequestResume",
@@ -18394,13 +19171,6 @@
                   "maxLength": 200
                 }
               }
-            },
-            "toState": {
-              "type": "string",
-              "enum": [
-                "AwaitingPortfolioRisk"
-              ],
-              "default": "AwaitingPortfolioRisk"
             }
           }
         },
@@ -18408,7 +19178,7 @@
           "deployment": "StrategyDeployment"
         },
         "submissionCriteria": [],
-        "function": "TransitionStrategyDeployment"
+        "function": "RequestResume"
       },
       {
         "apiName": "RequestRetireDeployment",
@@ -18446,13 +19216,6 @@
                   "maxLength": 200
                 }
               }
-            },
-            "toState": {
-              "type": "string",
-              "enum": [
-                "RetirementRequested"
-              ],
-              "default": "RetirementRequested"
             }
           }
         },
@@ -18460,7 +19223,7 @@
           "deployment": "StrategyDeployment"
         },
         "submissionCriteria": [],
-        "function": "TransitionStrategyDeployment"
+        "function": "RequestRetireDeployment"
       },
       {
         "apiName": "RecordDeploymentRetired",
@@ -18500,13 +19263,6 @@
                 }
               }
             },
-            "toState": {
-              "type": "string",
-              "enum": [
-                "Retired"
-              ],
-              "default": "Retired"
-            },
             "receipt": {
               "type": "object",
               "required": [
@@ -18535,7 +19291,7 @@
           "receipt": "ExecutionReceipt"
         },
         "submissionCriteria": [],
-        "function": "TransitionStrategyDeployment"
+        "function": "RecordDeploymentRetired"
       },
       {
         "apiName": "StartDeploymentReconciliation",
@@ -18573,13 +19329,6 @@
                   "maxLength": 200
                 }
               }
-            },
-            "toState": {
-              "type": "string",
-              "enum": [
-                "Reconciling"
-              ],
-              "default": "Reconciling"
             }
           }
         },
@@ -18587,7 +19336,7 @@
           "deployment": "StrategyDeployment"
         },
         "submissionCriteria": [],
-        "function": "TransitionStrategyDeployment"
+        "function": "StartDeploymentReconciliation"
       },
       {
         "apiName": "ResolveDeploymentReconciliation",

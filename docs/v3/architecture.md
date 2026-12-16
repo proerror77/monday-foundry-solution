@@ -28,3 +28,54 @@
 - Zero `MondayV3` Action mutates `Order`, `Fill`, `Position`, `Balance`, or `RiskLimit`.
 - Every `Opportunity` structurally fixes `executable: false`.
 - `StrategyDeployment` activation/suspension/retirement stays pull-only via `monday-executor` and verified SHA-256 `ExecutionReceipt`s.
+
+## MDN-Apollo Deployment & V2 -> V3 Side-by-Side Rollout
+
+`MondayV3` (`3.0.0`) deploys through **MDN-Apollo** (`v0.7.0`) as an immutable, content-addressed `solution` product (`solutionId: "monday-v3"`, `ontologyId: "MondayV3"`). It coexists side-by-side with `MondayV2` (`2.5.0`) in its own Ontology namespace with `migration: { mode: "online", reversible: true, minFromVersion: "2.5.0" }`, requiring zero downtime or destructive overwrite of V2 state.
+
+### 1. Build & Pack Content-Addressed Apollo Release
+
+```sh
+npm run build -- --check
+npm run pack:apollo:v3 -- --channel=dev
+```
+
+This writes three deterministic artifacts under `dist/apollo-v3/`:
+- `monday-v3-3.0.0.tar.gz` — immutable archive containing `release.json`, `solution-package.json` (`mdn-solution-package-v1`), `solution-overlay.json` (`mdn-solution-overlay-v1`), `apollo-release-manifest.json`, and `package/*`.
+- `release.json` — MDN-Apollo release manifest declaring `foundry` compatibility (`>=0.20.2 <1.0.0`), `node` (`>=22.13.0`), `postgres` (`>=17.0.0`), `apollo` (`>=0.5.0 <1.0.0`), and `migration` (`online`, `reversible: true`, `minFromVersion: "2.5.0"`).
+- `monday-v3-3.0.0.pack-receipt.json` — outer archive SHA-256 digest and pinned component digests.
+
+### 2. Sign & Register in MDN-Apollo Catalog
+
+From `MDN-Apollo`, sign the outer archive with the publisher Ed25519 key (`mdn-apollo-release-signature-v1`) and register the signed release into the Fleet Catalog before promoting across `dev -> rc -> release` channels:
+
+```sh
+node signing.mjs sign \
+  --solution=monday-v3 --version=3.0.0 --kind=solution --channel=dev \
+  --foundry-version=0.20.2 \
+  --archive=<path>/monday-v3-3.0.0.tar.gz \
+  --dependencies='{"mdn-foundry":">=0.20.2 <1.0.0"}' \
+  --compatibility='{"foundry":">=0.20.2 <1.0.0","node":">=22.13.0","postgres":">=17.0.0","apollo":">=0.5.0 <1.0.0"}' \
+  --migration='{"mode":"online","reversible":true,"minFromVersion":"2.5.0"}' \
+  --sign-key=/abs/path/to/publisher.priv.pem > signature.json
+
+node fleet.mjs register-release <fleet-db> \
+  --publisher-public-key=/abs/path/to/publisher.pub.pem \
+  --release-manifest=<path>/release.json \
+  --digest=<archive-sha256> \
+  --signature-file=signature.json
+```
+
+### 3. Apply & Readback Verification (Site Adapter or Direct CLI)
+
+MDN-Apollo Spoke / Airgap rollouts invoke `scripts/install-monday-v3.mjs` directly under the Site Rollout Adapter contract (`--apollo-adapter <apply|verify> <target> <archive-sha256> <archive.tar.gz>`):
+1. Verifies the outer `.tar.gz` SHA-256 and all 6 inner `package/*` SHA-256 digests.
+2. Installs or prepares an upgrade via native `install_solution_package` / `prepare_solution_upgrade` inside the target RLS Organization and `MondayV3` Ontology namespace.
+3. Idempotently provisions all 6 declarative `automate.json` workflows and rules.
+4. Executes read-only readback verification (`list_solution_installations`, `raw_definition` digest parity, `validate_action` probe on `RelateV3DomainRecords`, and Automate rule parity).
+
+### 4. Recall & Rollback
+
+Because `MondayV3` installs side-by-side (`coexistsWith: ["Monday", "MondayV2"]`) and `migration.reversible === true`, rollback never touches `MondayV2` data:
+- In MDN-Apollo: execute `fleet.mjs recall-release --digest=<archive-sha256> --reason="..."` to immediately block further promotion, downloads, and waves.
+- Keep `monday-export-manifests` and `monday-executor` pinned to `MondayV2` until V3 readback, Automate parity, and shadow verification pass every gate.

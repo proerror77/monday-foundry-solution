@@ -46,22 +46,23 @@ const reservationAllocations = {
 
 const deploymentTransitionAction = (apiName, description, toStates, extraProps = {}, extraObjParams = {}) => {
   const allowed = Array.isArray(toStates) ? toStates : [toStates];
+  const singleTarget = allowed.length === 1;
   return {
     apiName,
     description,
     parameters: {
       type: 'object',
       additionalProperties: false,
-      required: ['deployment', ...(allowed.length > 1 ? ['toState'] : []), ...(extraProps.receipt ? ['receipt'] : []), ...(extraProps.externalDeploymentId ? ['externalDeploymentId'] : [])],
+      required: ['deployment', ...(singleTarget ? [] : ['toState']), ...(extraProps.receipt ? ['receipt'] : []), ...(extraProps.externalDeploymentId ? ['externalDeploymentId'] : [])],
       properties: {
         deployment: objRef('StrategyDeployment'),
-        toState: { type: 'string', enum: allowed, ...(allowed.length === 1 ? { default: allowed[0] } : {}) },
+        ...(singleTarget ? {} : { toState: { type: 'string', enum: allowed } }),
         ...extraProps,
       },
     },
     objectParameters: { deployment: 'StrategyDeployment', ...extraObjParams },
     submissionCriteria: [],
-    function: 'TransitionStrategyDeployment',
+    function: singleTarget ? apiName : 'TransitionStrategyDeployment',
     typeClasses: [{ kind: 'domain', name: 'strategy' }],
   };
 };

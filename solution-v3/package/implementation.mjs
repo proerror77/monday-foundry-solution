@@ -396,6 +396,7 @@ const SHA256_RE = /^[a-f0-9]{64}$/;
 
 const REVIEWABLE_TYPES = new Set([
   'DataQualityReport', 'Opportunity', 'SearchSession', 'StrategyDeployment', 'ReconciliationCase', 'RiskIncident',
+  'Position', 'Balance', 'PortfolioSnapshot',
 ]);
 
 function intervalsOverlap(aFrom, aTo, bFrom, bTo) {
@@ -443,7 +444,19 @@ const guards = {
 
   async PlanAddressesActiveDirectives({ addressedDirectiveRefs }, { objects }) {
     const addressed = new Set(addressedDirectiveRefs ?? []);
-    const all = (await objects.query({ type: 'LearningDirective', where: { status: 'active' } })).items ?? [];
+    // Push array exclusion into SQL filter so principals holding SEALED_HOLDOUT do not
+    // read sealed rows or taint unmarked ResearchPlanVersion edits under Bell-LaPadula MAC.
+    const all = (await objects.query({
+      type: 'LearningDirective',
+      where: { status: 'active' },
+      filter: {
+        op: 'all',
+        predicates: [
+          { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'SEALED_HOLDOUT' } },
+          { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'FOLD_VALIDATION' } },
+        ],
+      },
+    })).items ?? [];
     const unmarkedActive = all.filter((item) => {
       const p = item.properties ?? item;
       const marks = p.markings ?? [];
@@ -773,6 +786,8 @@ const queries = {
 
 // --- edits.mjs ---
 // MondayV3 atomic governance edit Functions.
+// Follows exact @mdn-foundry/engine edit staging contract:
+//   return context.edit(resultRef, async (graph) => { ... graph.create / graph.edit / graph.link ... });
 // Strictly §7.3 pure governance: zero live order placement, zero live risk limit mutation,
 // zero signing, zero external I/O.
 
@@ -785,6 +800,9 @@ const REVIEWABLE_TARGET_LINK = {
   StrategyDeployment: { prop: 'deploymentRef', link: 'OperationalReviewDeployment' },
   ReconciliationCase: { prop: 'reconciliationCaseRef', link: 'OperationalReviewReconciliationCase' },
   RiskIncident: { prop: 'riskIncidentRef', link: 'OperationalReviewRiskIncident' },
+  Position: { prop: 'positionRef', link: 'OperationalReviewPosition' },
+  Balance: { prop: 'balanceRef', link: 'OperationalReviewBalance' },
+  PortfolioSnapshot: { prop: 'portfolioSnapshotRef', link: 'OperationalReviewPortfolioSnapshot' },
 };
 
 function assertGovernanceKey(type, id) {
@@ -802,11 +820,52 @@ async function tryReadEdit(objects, ref) {
 }
 
 function createEdits({ domainRelations }) {
+  function transitionDeployment({ deployment, toState, receipt, externalDeploymentId }, context) {
+    return context.edit(deployment, async (graph) => {
+      const dep = await graph.read(deployment);
+      const patch = { state: toState };
+      let receiptObservedAt = null;
+      if (receipt) {
+        const rec = await graph.read(receipt);
+        receiptObservedAt = rec.properties?.observedAt ?? null;
+        patch.lastReceiptRef = receipt.id;
+      }
+      if (toState === 'Activating') patch.desiredState = 'active';
+      if (toState === 'SuspensionRequested') patch.desiredState = 'suspended';
+      if (toState === 'RetirementRequested') patch.desiredState = 'retired';
+      if (toState === 'Active') {
+        patch.observedState = 'active';
+        patch.observedAt = receiptObservedAt ?? new Date().toISOString();
+      } else if (toState === 'Suspended') {
+        patch.observedState = 'suspended';
+        patch.observedAt = receiptObservedAt ?? new Date().toISOString();
+      } else if (toState === 'Retired') {
+        patch.observedState = 'retired';
+        patch.observedAt = receiptObservedAt ?? new Date().toISOString();
+      } else if (toState === 'Unknown' || toState === 'ActivationFailed') {
+        patch.observedState = 'unknown';
+        patch.observedAt = receiptObservedAt ?? new Date().toISOString();
+      }
+      if (externalDeploymentId) patch.externalDeploymentId = externalDeploymentId;
+      if (toState === 'AwaitingPortfolioRisk' && dep.properties.state === 'Suspended') {
+        patch.desiredState = 'active';
+        if (context.principal?.owner) patch.requestedBy = context.principal.owner;
+      }
+      await graph.edit(deployment, dep.revision, patch);
+      if (receipt) {
+        const existingLinks = await graph.follow(deployment, 'lastReceipt');
+        if (!existingLinks.some((item) => item.ref.id === receipt.id)) {
+          await graph.link({ type: 'StrategyDeploymentLastReceipt', from: deployment, to: receipt });
+        }
+      }
+    });
+  }
+
   return {
-    async RelateV3DomainRecords({ domain }, context) {
+    RelateV3DomainRecords({ domain }, context) {
       const specs = domainRelations.filter((r) => r.domain === domain);
-      let linked = 0;
-      await context.edit(async (graph) => {
+      const anchor = { type: 'OperationalReview', id: `relate:${domain}` };
+      return context.edit(anchor, async (graph) => {
         for (const spec of specs) {
           const rows = (await graph.query({ type: spec.type, limit: 100 })).items ?? [];
           for (const row of rows) {
@@ -820,23 +879,21 @@ function createEdits({ domainRelations }) {
               const targetRef = { type: spec.to, id: targetId };
               if (await tryReadEdit(graph, targetRef)) {
                 await graph.link({ type: spec.link, from: row.ref, to: targetRef });
-                linked += 1;
               }
             }
           }
         }
       });
-      return { domain, linked };
     },
 
-    async OpenOperationalReview({ reviewId, target, reason, recommendations }, context) {
+    OpenOperationalReview({ reviewId, target, reason, recommendations }, context) {
       assertGovernanceKey('OperationalReview', reviewId);
       const binding = REVIEWABLE_TARGET_LINK[target.type];
       if (!binding) throw new Error(`Type ${target.type} does not implement Reviewable`);
       const actor = context.principal?.owner ?? 'monday-automate';
       const reviewRef = { type: 'OperationalReview', id: reviewId };
 
-      await context.edit(async (graph) => {
+      return context.edit(reviewRef, async (graph) => {
         await graph.read(target);
         const existing = await tryReadEdit(graph, reviewRef);
         if (!existing) {
@@ -856,10 +913,9 @@ function createEdits({ domainRelations }) {
           await graph.link({ type: binding.link, from: reviewRef, to: target });
         }
       });
-      return reviewRef;
     },
 
-    async RecordDataExposure({ exposureId, study, datasetVersion, split, rangeFrom, rangeTo, purpose, exposedAt }, context) {
+    RecordDataExposure({ exposureId, study, datasetVersion, split, rangeFrom, rangeTo, purpose, exposedAt }, context) {
       assertGovernanceKey('DataExposureRecord', exposureId);
       const actor = context.principal?.owner ?? 'unknown';
       const ref = { type: 'DataExposureRecord', id: exposureId };
@@ -869,7 +925,7 @@ function createEdits({ domainRelations }) {
         compartments: isHoldout ? ['SEALED_HOLDOUT'] : [],
       };
 
-      await context.edit(async (graph) => {
+      return context.edit(ref, async (graph) => {
         await graph.read(study);
         await graph.read(datasetVersion);
         if (split) await graph.read(split);
@@ -890,22 +946,20 @@ function createEdits({ domainRelations }) {
         await graph.link({ type: 'DataExposureRecordDatasetVersion', from: ref, to: datasetVersion });
         if (split) await graph.link({ type: 'DataExposureRecordSplit', from: ref, to: split });
       });
-      return ref;
     },
 
-    async AdvanceStudyState({ study, toState }, context) {
-      await context.edit(async (graph) => {
+    AdvanceStudyState({ study, toState }, context) {
+      return context.edit(study, async (graph) => {
         const current = await graph.read(study);
-        await graph.update(study, current.revision, { state: toState });
+        await graph.edit(study, current.revision, { state: toState });
       });
-      return study;
     },
 
-    async SubmitResearchPlan({ planVersionId, study, version, codeDigest, addressedDirectiveRefs, complianceRationale }, context) {
+    SubmitResearchPlan({ planVersionId, study, version, codeDigest, addressedDirectiveRefs, complianceRationale }, context) {
       assertGovernanceKey('ResearchPlanVersion', planVersionId);
       const actor = context.principal?.owner ?? 'research-agent';
       const planRef = { type: 'ResearchPlanVersion', id: planVersionId };
-      await context.edit(async (graph) => {
+      return context.edit(planRef, async (graph) => {
         const st = await graph.read(study);
         await graph.create(planRef, {
           planVersionId,
@@ -925,162 +979,124 @@ function createEdits({ domainRelations }) {
             await graph.link({ type: 'ResearchPlanVersionAddressedDirectives', from: planRef, to: dRef });
           }
         }
-        await graph.update(study, st.revision, { state: 'AwaitingPlanApproval' });
+        await graph.edit(study, st.revision, { state: 'AwaitingPlanApproval' });
       });
-      return planRef;
     },
 
-    async HoldComputeBudgetReservation({ lease }, context) {
-      await context.edit(async (graph) => {
+    HoldComputeBudgetReservation({ lease }, context) {
+      return context.edit(lease, async (graph) => {
         const l = await graph.read(lease);
         const budgetRef = { type: 'Budget', id: l.properties.budgetRef };
         const b = await graph.read(budgetRef);
-        await graph.update(budgetRef, b.revision, {
+        await graph.edit(budgetRef, b.revision, {
           reservedAmount: (b.properties.reservedAmount ?? 0) + l.properties.estimatedCost,
         });
-        await graph.update(lease, l.revision, { state: 'BudgetReserved' });
+        await graph.edit(lease, l.revision, { state: 'BudgetReserved' });
       });
-      return lease;
     },
 
-    async CommitComputeBudgetReservation({ lease }, context) {
-      await context.edit(async (graph) => {
+    CommitComputeBudgetReservation({ lease }, context) {
+      return context.edit(lease, async (graph) => {
         const l = await graph.read(lease);
-        await graph.update(lease, l.revision, { state: 'Allocated' });
+        await graph.edit(lease, l.revision, { state: 'Allocated' });
       });
-      return lease;
     },
 
-    async ReleaseComputeBudgetReservation({ lease }, context) {
-      await context.edit(async (graph) => {
+    ReleaseComputeBudgetReservation({ lease }, context) {
+      return context.edit(lease, async (graph) => {
         const l = await graph.read(lease);
         const budgetRef = { type: 'Budget', id: l.properties.budgetRef };
         const b = await tryReadEdit(graph, budgetRef);
         if (b) {
-          await graph.update(budgetRef, b.revision, {
+          await graph.edit(budgetRef, b.revision, {
             reservedAmount: Math.max(0, (b.properties.reservedAmount ?? 0) - l.properties.estimatedCost),
           });
         }
-        await graph.update(lease, l.revision, { state: 'Released' });
+        await graph.edit(lease, l.revision, { state: 'Released' });
       });
-      return lease;
     },
 
-    async AdvanceComputeLeaseState({ lease, toState }, context) {
-      await context.edit(async (graph) => {
+    AdvanceComputeLeaseState({ lease, toState }, context) {
+      return context.edit(lease, async (graph) => {
         const l = await graph.read(lease);
-        await graph.update(lease, l.revision, { state: toState });
+        await graph.edit(lease, l.revision, { state: toState });
       });
-      return lease;
     },
 
-    async AdvanceStrategyValidation({ validation, toState, conclusion }, context) {
-      await context.edit(async (graph) => {
+    AdvanceStrategyValidation({ validation, toState, conclusion }, context) {
+      return context.edit(validation, async (graph) => {
         const v = await graph.read(validation);
         const patch = { state: toState };
         if (conclusion) patch.conclusion = conclusion;
         else if (toState === 'EligibleForPortfolioReview') patch.conclusion = 'eligible';
         else if (toState === 'Rejected') patch.conclusion = 'rejected';
         else if (toState === 'NeedsEvidence') patch.conclusion = 'needs_evidence';
-        await graph.update(validation, v.revision, patch);
+        await graph.edit(validation, v.revision, patch);
       });
-      return validation;
     },
 
-    async AdvanceAllocationProposal({ proposal, toState }, context) {
-      await context.edit(async (graph) => {
+    AdvanceAllocationProposal({ proposal, toState }, context) {
+      return context.edit(proposal, async (graph) => {
         const p = await graph.read(proposal);
-        await graph.update(proposal, p.revision, { state: toState });
+        await graph.edit(proposal, p.revision, { state: toState });
       });
-      return proposal;
     },
 
-    async RecordExecutionReceipt(input, context) {
+    RecordExecutionReceipt(input, context) {
       assertGovernanceKey('ExecutionReceipt', input.receiptId);
       const ref = { type: 'ExecutionReceipt', id: input.receiptId };
-      await context.edit(async (graph) => {
+      return context.edit(ref, async (graph) => {
         const existing = await tryReadEdit(graph, ref);
         if (!existing) {
           await graph.create(ref, { ...input });
         }
       });
-      return ref;
     },
 
-    async ApproveDeployment({ deployment, approval }, context) {
-      await context.edit(async (graph) => {
+    ApproveDeployment({ deployment, approval }, context) {
+      return context.edit(deployment, async (graph) => {
         const dep = await graph.read(deployment);
         const app = await graph.read(approval);
-        await graph.update(deployment, dep.revision, {
+        await graph.edit(deployment, dep.revision, {
           approvalRef: approval.id,
           riskAssessmentRef: app.properties.assessmentRef,
           state: 'Authorized',
         });
         await graph.link({ type: 'StrategyDeploymentApproval', from: deployment, to: approval });
       });
-      return deployment;
     },
 
-    async TransitionStrategyDeployment({ deployment, toState, receipt, externalDeploymentId }, context) {
-      await context.edit(async (graph) => {
-        const dep = await graph.read(deployment);
-        const patch = { state: toState };
-        if (toState === 'Activating') patch.desiredState = 'active';
-        if (toState === 'SuspensionRequested') patch.desiredState = 'suspended';
-        if (toState === 'RetirementRequested') patch.desiredState = 'retired';
-        if (toState === 'Active') {
-          patch.observedState = 'active';
-          patch.observedAt = new Date().toISOString();
-        } else if (toState === 'Suspended') {
-          patch.observedState = 'suspended';
-          patch.observedAt = new Date().toISOString();
-        } else if (toState === 'Retired') {
-          patch.observedState = 'retired';
-          patch.observedAt = new Date().toISOString();
-        } else if (toState === 'Unknown' || toState === 'ActivationFailed') {
-          patch.observedState = 'unknown';
-          patch.observedAt = new Date().toISOString();
-        }
-        if (externalDeploymentId) patch.externalDeploymentId = externalDeploymentId;
-        if (receipt) {
-          await graph.read(receipt);
-          patch.lastReceiptRef = receipt.id;
-        }
-        if (toState === 'AwaitingPortfolioRisk' && dep.properties.state === 'Suspended') {
-          patch.desiredState = 'active';
-          if (context.principal?.owner) patch.requestedBy = context.principal.owner;
-        }
-        await graph.update(deployment, dep.revision, patch);
-        if (receipt) {
-          const existingLinks = await graph.follow(deployment, 'lastReceipt');
-          if (!existingLinks.some((item) => item.ref.id === receipt.id)) {
-            await graph.link({ type: 'StrategyDeploymentLastReceipt', from: deployment, to: receipt });
-          }
-        }
-      });
-      return deployment;
-    },
+    TransitionStrategyDeployment: transitionDeployment,
+    SubmitDeploymentForRisk: (input, context) => transitionDeployment({ ...input, toState: 'AwaitingPortfolioRisk' }, context),
+    SubmitDeploymentForApproval: (input, context) => transitionDeployment({ ...input, toState: 'AwaitingApproval' }, context),
+    ActivateStrategy: (input, context) => transitionDeployment({ ...input, toState: 'Activating' }, context),
+    RecordDeploymentActivated: (input, context) => transitionDeployment({ ...input, toState: 'Active' }, context),
+    RecordDeploymentActivationFailed: (input, context) => transitionDeployment({ ...input, toState: 'ActivationFailed' }, context),
+    RequestSuspendDeployment: (input, context) => transitionDeployment({ ...input, toState: 'SuspensionRequested' }, context),
+    RecordDeploymentSuspended: (input, context) => transitionDeployment({ ...input, toState: 'Suspended' }, context),
+    RequestResume: (input, context) => transitionDeployment({ ...input, toState: 'AwaitingPortfolioRisk' }, context),
+    RequestRetireDeployment: (input, context) => transitionDeployment({ ...input, toState: 'RetirementRequested' }, context),
+    RecordDeploymentRetired: (input, context) => transitionDeployment({ ...input, toState: 'Retired' }, context),
+    StartDeploymentReconciliation: (input, context) => transitionDeployment({ ...input, toState: 'Reconciling' }, context),
 
-    async AdvanceRiskIncident({ incident, toState }, context) {
-      await context.edit(async (graph) => {
+    AdvanceRiskIncident({ incident, toState }, context) {
+      return context.edit(incident, async (graph) => {
         const cur = await graph.read(incident);
-        await graph.update(incident, cur.revision, { state: toState });
+        await graph.edit(incident, cur.revision, { state: toState });
       });
-      return incident;
     },
 
-    async AdvanceReconciliationCase({ reconciliationCase, toState }, context) {
-      await context.edit(async (graph) => {
+    AdvanceReconciliationCase({ reconciliationCase, toState }, context) {
+      return context.edit(reconciliationCase, async (graph) => {
         const cur = await graph.read(reconciliationCase);
-        await graph.update(reconciliationCase, cur.revision, { state: toState });
+        await graph.edit(reconciliationCase, cur.revision, { state: toState });
       });
-      return reconciliationCase;
     },
 
-    async ConfirmTradingDecisionOutcome({ decision, revision, observation, assessment, lesson, appliesWhen }, context) {
+    ConfirmTradingDecisionOutcome({ decision, revision, observation, assessment, lesson, appliesWhen }, context) {
       const reviewer = context.principal?.owner ?? 'independent-evaluator';
-      await context.edit(async (graph) => {
-        const d = await graph.read(decision);
+      return context.edit(decision, async (graph) => {
+        await graph.read(decision);
         const o = await graph.read(observation);
         const obsRev = o.revision ?? 1;
         // Deterministic observation digest computed from canonical JSON without node:crypto import
@@ -1094,7 +1110,7 @@ function createEdits({ domainRelations }) {
         }
         const obsDigest = (h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0')).repeat(4);
 
-        await graph.update(decision, revision, {
+        await graph.edit(decision, revision, {
           state: 'verified',
           observationRef: observation.id,
           outcome: {
@@ -1110,7 +1126,6 @@ function createEdits({ domainRelations }) {
         });
         await graph.link({ type: 'DecisionLogObservation', from: decision, to: observation });
       });
-      return decision;
     },
   };
 }

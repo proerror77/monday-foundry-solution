@@ -87,6 +87,7 @@ export const tradingDomain = domain(
           links: {},
           actions: {},
         },
+        Reviewable: reviewableImpl('reviews'),
       },
     }),
 
@@ -108,6 +109,7 @@ export const tradingDomain = domain(
           links: {},
           actions: {},
         },
+        Reviewable: reviewableImpl('reviews'),
       },
     }),
 
@@ -142,6 +144,7 @@ export const tradingDomain = domain(
           links: {},
           actions: {},
         },
+        Reviewable: reviewableImpl('reviews'),
       },
     }),
 

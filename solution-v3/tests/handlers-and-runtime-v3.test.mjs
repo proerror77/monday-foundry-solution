@@ -44,7 +44,11 @@ function mockGraph(initialRecords = {}, initialLinks = {}) {
                 .map(([alias, local]) => [alias, rawProps[local]]),
             )
           : rawProps;
-        const ok = Object.entries(where).every(([k, expected]) => viewProps[k] === expected);
+        const ok = Object.entries(where).every(([k, expected]) => (
+          Array.isArray(expected)
+            ? JSON.stringify(viewProps[k]) === JSON.stringify(expected)
+            : viewProps[k] === expected
+        ));
         if (ok) {
           items.push({ ref: { type: objType, id: objId }, revision: val.revision ?? 1, properties: viewProps });
         }
@@ -54,7 +58,7 @@ function mockGraph(initialRecords = {}, initialLinks = {}) {
     async create(ref, properties) {
       records.set(`${ref.type}:${ref.id}`, { revision: 1, properties: structuredClone(properties) });
     },
-    async update(ref, revision, patch) {
+    async edit(ref, revision, patch) {
       const cur = records.get(`${ref.type}:${ref.id}`);
       if (!cur) throw new Error(`Missing ${ref.type}:${ref.id}`);
       const nextProps = { ...(cur.properties ?? cur), ...patch };
@@ -77,8 +81,10 @@ function mockGraph(initialRecords = {}, initialLinks = {}) {
     context: (owner = 'operator') => ({
       principal: { owner },
       objects: api,
-      async edit(fn) {
-        return fn(api);
+      async edit(resultRef, fn) {
+        assert.ok(resultRef && typeof resultRef.type === 'string' && typeof resultRef.id === 'string', 'context.edit requires valid objectRef as first arg');
+        await fn(api);
+        return resultRef;
       },
     }),
     records,
@@ -215,6 +221,50 @@ test('Submission guards pass valid inputs and fail closed on violations (positiv
   // 6. ComputeLeaseFitsBudget
   assert.equal(await guards.ComputeLeaseFitsBudget({ lease: { type: 'ComputeLease', id: 'gov:lease:ok' } }, { objects: g.objects }), true);
   assert.equal(await guards.ComputeLeaseFitsBudget({ lease: { type: 'ComputeLease', id: 'gov:lease:over' } }, { objects: g.objects }), false);
+
+  // 7. Wire-compatible RecordDeploymentActivated without toState copies receipt.observedAt exactly
+  const receiptAt = '2026-12-16T08:30:45.123Z';
+  const gDep = mockGraph({
+    'StrategyDeployment:gov:dep:wire': {
+      deploymentId: 'gov:dep:wire',
+      title: 'Wire Deployment',
+      strategyVersionRef: 'src:sv:1',
+      targetPortfolioRef: 'src:port:1',
+      targetRuntimeDeploymentRef: 'rt:1',
+      environment: 'shadow',
+      desiredState: 'active',
+      observedState: 'unknown',
+      configDigest: SHA_A,
+      requestedBy: 'strategy-ops',
+      state: 'Activating',
+    },
+    'ExecutionReceipt:rcpt:wire:1': {
+      receiptId: 'rcpt:wire:1',
+      title: 'Host Receipt',
+      operationId: 'monday-executor:ActivateStrategy',
+      externalId: 'monday:v2:abc',
+      providerRef: 'monday-runtime',
+      status: 'activated',
+      sequence: 1,
+      observedAt: receiptAt,
+      payloadDigest: SHA_B,
+      verifiedSource: 'monday-executor',
+    },
+  });
+  await edits.RecordDeploymentActivated(
+    {
+      deployment: { type: 'StrategyDeployment', id: 'gov:dep:wire' },
+      receipt: { type: 'ExecutionReceipt', id: 'rcpt:wire:1' },
+      externalDeploymentId: 'monday:v2:abc',
+    },
+    gDep.context('strategy-deployment-agent'),
+  );
+  const depAfter = await gDep.objects.read({ type: 'StrategyDeployment', id: 'gov:dep:wire' });
+  assert.equal(depAfter.properties.state, 'Active');
+  assert.equal(depAfter.properties.observedState, 'active');
+  assert.equal(depAfter.properties.observedAt, receiptAt);
+  assert.equal(depAfter.properties.externalDeploymentId, 'monday:v2:abc');
+  assert.equal(depAfter.properties.lastReceiptRef, 'rcpt:wire:1');
 });
 
 test('Polymorphic Interface queries, OpenOperationalReview, native Reservation accounting, and DecisionLoop close cleanly', async () => {

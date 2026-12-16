@@ -9,6 +9,7 @@ const SHA256_RE = /^[a-f0-9]{64}$/;
 
 const REVIEWABLE_TYPES = new Set([
   'DataQualityReport', 'Opportunity', 'SearchSession', 'StrategyDeployment', 'ReconciliationCase', 'RiskIncident',
+  'Position', 'Balance', 'PortfolioSnapshot',
 ]);
 
 function intervalsOverlap(aFrom, aTo, bFrom, bTo) {
@@ -56,7 +57,19 @@ export const guards = {
 
   async PlanAddressesActiveDirectives({ addressedDirectiveRefs }, { objects }) {
     const addressed = new Set(addressedDirectiveRefs ?? []);
-    const all = (await objects.query({ type: 'LearningDirective', where: { status: 'active' } })).items ?? [];
+    // Push array exclusion into SQL filter so principals holding SEALED_HOLDOUT do not
+    // read sealed rows or taint unmarked ResearchPlanVersion edits under Bell-LaPadula MAC.
+    const all = (await objects.query({
+      type: 'LearningDirective',
+      where: { status: 'active' },
+      filter: {
+        op: 'all',
+        predicates: [
+          { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'SEALED_HOLDOUT' } },
+          { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'FOLD_VALIDATION' } },
+        ],
+      },
+    })).items ?? [];
     const unmarkedActive = all.filter((item) => {
       const p = item.properties ?? item;
       const marks = p.markings ?? [];
