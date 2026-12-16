@@ -1009,10 +1009,16 @@ assert abs(sim0['funding_pnl_pct'] - 0.50) < 1e-4 and abs(sim0['ret_pct'] - 0.50
 sim10 = ns['simulate_xs_portfolio'](alpha, rv, close_flat, fb_test, rebal_hours=4, smooth=1.0, fee_rt_bps=10.0, deadband=0.0, max_weight=0.5)
 assert abs(sim10['fee_drag_pct'] - 0.10) < 1e-3 and abs(sim10['ret_pct'] - 0.40) < 1e-2, f'unexpected round-trip fee accounting: {sim10}'
 
-# 4b. Held quantities MUST drift naturally between scheduled rebalances (100 -> 200 -> 100 on 0.5 long + flat short => exact 0.000% PnL, NOT +12.5%!)
+# 4b. Held quantities MUST drift naturally between scheduled rebalances AND PnL contributions reconcile to starting capital (0.000% ret AND 0.000% price_pnl_pct!)
 close_drift = np.array([[100.0, 200.0, 100.0], [100.0, 100.0, 100.0]], dtype=np.float64)
 sim_drift = ns['simulate_xs_portfolio'](alpha[:, :3], rv[:, :3], close_drift, np.zeros((2, 3), dtype=np.float64), rebal_hours=4, smooth=1.0, fee_rt_bps=0.0, deadband=0.0, max_weight=0.5)
-assert abs(sim_drift['ret_pct']) < 1e-6, f'implicit hourly rebalancing detected between scheduled rebalances: {sim_drift}'
+assert abs(sim_drift['ret_pct']) < 1e-6 and abs(sim_drift['price_pnl_pct']) < 1e-6, f'implicit rebalancing or PnL normalization drift: {sim_drift}'
+
+# 4c. Every scheduled rebalance enforces gross <= 1.0 & |w| <= max_weight even when long/short rally equally (net_imb == 0)
+close_common_up = np.array([[100.0, 400.0, 400.0, 400.0], [100.0, 400.0, 400.0, 400.0]], dtype=np.float64)
+sim_cap = ns['simulate_xs_portfolio'](alpha, rv, close_common_up, np.zeros((2, 4), dtype=np.float64), rebal_hours=1, smooth=0.4, fee_rt_bps=0.0, deadband=0.0, max_weight=0.5)
+# Bar 0 enters 0.4 gross -> 4x rally drifts gross to 1.6 (net_imb==0); rebalances at t=1,2 MUST clamp gross back to 1.0 -> exact avg (1.6+1.0+1.0)/3 = 1.200 (uncapped would be 1.392!)
+assert abs(sim_cap['avg_gross_leverage'] - 1.2) < 1e-3, f'scheduled rebalance failed to re-enforce gross<=1.0 cap: {sim_cap}'
 
 # 5. Tie-aware CS RankIC returns 0.0 on constant predictions
 m_const = ns['compute_xs_ic_metrics'](np.ones((12, 20), np.float32), rng.normal(0, 10, (12, 20)).astype(np.float32), step=4)

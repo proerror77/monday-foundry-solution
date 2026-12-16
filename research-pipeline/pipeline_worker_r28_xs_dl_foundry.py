@@ -438,23 +438,25 @@ def simulate_xs_portfolio(
             delta = w_prop - w_cur
             small = np.abs(delta) < deadband
             w_new = np.where(small, w_cur, w_prop)
-            # Re-center residual dollar imbalance if deadband or drift broke neutrality
+            # Unconditionally project every scheduled rebalance onto {|w_i|<=max_weight, sum(w)=0, sum(|w|)<=1}
             net_imb = float(np.sum(w_new))
             if abs(net_imb) > 1e-9:
                 active = np.abs(w_new) > 1e-9
                 if np.any(active):
                     w_new[active] -= net_imb / float(np.sum(active))
-                    w_new = np.clip(w_new, -max_weight, max_weight)
-                    pos = w_new > 0.0
-                    neg = w_new < 0.0
-                    if np.any(pos) and np.any(neg):
-                        sp, sn = float(w_new[pos].sum()), float(-w_new[neg].sum())
-                        leg = min(sp, sn, 0.5)
-                        if leg > 1e-9:
-                            w_new[pos] *= leg / sp
-                            w_new[neg] *= leg / sn
-                    else:
-                        w_new[:] = 0.0
+            w_new = np.clip(w_new, -max_weight, max_weight)
+            pos = w_new > 0.0
+            neg = w_new < 0.0
+            if np.any(pos) and np.any(neg):
+                sp, sn = float(w_new[pos].sum()), float(-w_new[neg].sum())
+                leg = min(sp, sn, 0.5)
+                if leg > 1e-9:
+                    w_new[pos] *= leg / sp
+                    w_new[neg] *= leg / sn
+                else:
+                    w_new[:] = 0.0
+            else:
+                w_new[:] = 0.0
             tgt_notional = np.where(valid_c0, w_new * prev_eq, 0.0)
             trade_usd = float(np.sum(np.abs(tgt_notional - notional)))
             fee_usd += fee_one_way * trade_usd
@@ -479,9 +481,10 @@ def simulate_xs_portfolio(
         bar_pnl_usd = price_pnl_usd + fund_pnl_usd - fee_usd
         bar_r = bar_pnl_usd / prev_eq
         hourly_rets[t] = bar_r
-        tot_price_ret += price_pnl_usd / prev_eq
-        tot_fund_ret += fund_pnl_usd / prev_eq
-        tot_fee_ret += fee_usd / prev_eq
+        # Accumulate exact USD cashflows relative to starting capital (1.0) so price + funding - fee reconciles with ret_pct
+        tot_price_ret += price_pnl_usd
+        tot_fund_ret += fund_pnl_usd
+        tot_fee_ret += fee_usd
 
         equity = max(1e-6, equity + bar_pnl_usd)
         tot_gross += float(np.sum(np.abs(end_notional))) / max(equity, 1e-6)
