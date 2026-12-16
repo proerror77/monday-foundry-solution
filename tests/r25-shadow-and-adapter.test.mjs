@@ -207,10 +207,15 @@ r28_train = json.loads(json.dumps(base_train))
 r28_train['input']['datasetSnapshotDigest'] = mod.PINNED_XS_183D_DATASET_SHA256
 r28_train['input']['hyperparameters'] = {'workerMode': 'monday_xs_dl_4h_v1'}
 assert train_svc.validate_request(r28_train)['input']['workerMode'] == 'monday_xs_dl_4h_v1'
-# Cross-mismatch (micro or xs workerMode with wrong dataset digest) must fail closed
+r29_train = json.loads(json.dumps(base_train))
+r29_train['input']['datasetSnapshotDigest'] = mod.PINNED_MICRO_PANEL_SHA256
+r29_train['input']['hyperparameters'] = {'workerMode': 'monday_micro_mm_v1'}
+assert train_svc.validate_request(r29_train)['input']['workerMode'] == 'monday_micro_mm_v1'
+# Cross-mismatch (micro, xs, or micro_mm workerMode with wrong dataset digest) must fail closed
 for bad_req in (
     dict(r27_train, input=dict(r27_train['input'], datasetSnapshotDigest=mod.PINNED_DEEP_WICK_DATASET_SHA256)),
     dict(r28_train, input=dict(r28_train['input'], datasetSnapshotDigest=mod.PINNED_DEEP_WICK_DATASET_SHA256)),
+    dict(r29_train, input=dict(r29_train['input'], datasetSnapshotDigest=mod.PINNED_MICRO_5D_SPEC_SHA256)),
 ):
     try:
         train_svc.validate_request(bad_req)
@@ -1026,6 +1031,192 @@ assert m_const['mean_ic'] == 0.0 and m_const['mean_rank_ic'] == 0.0
 print('R28_GUARDS_OK')
 `);
   assert.ok(out === 'R28_GUARDS_OK' || out === 'R28_NUMPY_SKIP', `unexpected R28 output: ${out}`);
+});
+
+test('pipeline_worker_r29_micro_mm_foundry enforces pinned digest, post-only trade-through, toxic pull, causal gross reservation, and rebate accounting', () => {
+  const out = runPy(`
+import ast, math, pathlib
+
+src = pathlib.Path('research-pipeline/pipeline_worker_r29_micro_mm_foundry.py').read_text()
+for forbidden in ('"2026-12-08"', '2026-12-09', '2026-12-10', '2026-12-13', '2026-12-14', '2026-12-15'):
+    assert forbidden not in src, f'forbidden sealed date {forbidden!r} in R29 micro MM worker'
+
+try:
+    import numpy as np
+except ImportError:
+    print('R29_NUMPY_SKIP')
+    raise SystemExit(0)
+
+r27_tree = ast.parse(pathlib.Path('research-pipeline/pipeline_worker_r27_micro_dl_foundry.py').read_text())
+ns = {'math': math, 'np': np}
+for node in r27_tree.body:
+    if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in ('BIN_MS', 'BINS_PER_HOUR', 'SYMBOLS_36') for t in node.targets):
+        exec(compile(ast.Module([node], []), '<r27>', 'exec'), ns)
+
+tree = ast.parse(src)
+wanted_assigns = {'PINNED_MICRO_PANEL_OBJECT', 'PINNED_MICRO_PANEL_SHA256'}
+wanted_fns = {'verify_requested_r29_digest', 'simulate_passive_mm', 'select_mm_params_on_val'}
+for node in tree.body:
+    if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id in wanted_assigns for t in node.targets):
+        exec(compile(ast.Module([node], []), '<r29>', 'exec'), ns)
+    elif isinstance(node, ast.FunctionDef) and node.name in wanted_fns:
+        exec(compile(ast.Module([node], []), '<r29>', 'exec'), ns)
+
+# 1. Worker pinned digest guard fails closed on empty/wrong digest
+assert ns['verify_requested_r29_digest'](ns['PINNED_MICRO_PANEL_SHA256']) == ns['PINNED_MICRO_PANEL_SHA256']
+for bad_d in ('', '0' * 64, 'a' * 64):
+    try:
+        ns['verify_requested_r29_digest'](bad_d)
+        raise AssertionError(f'expected digest rejection for {bad_d!r}')
+    except ValueError as e:
+        assert 'does not match pinned 5d micro panel' in str(e)
+
+# 2. Strict post-only clamp + strict trade-through fill + toxic-side pull + exact 30s/2m markout & rebate/fee accounting
+L = 32
+bid1 = np.full((1, L), 99.99, np.float64)
+ask1 = np.full((1, L), 100.01, np.float64)
+spr = np.full((1, L), 2.0, np.float64)
+vol = np.full((1, L), 5.0, np.float64)
+valid = np.ones((1, L), np.bool_)
+# Bullish alpha=+6bp (> pull_thr=4bp) at bar 1: ask MUST be pulled even when tr_hi spikes to 105 at bar 2; bid joins bid1=99.99 (post-only, NEVER crosses ask1)
+alpha = np.zeros((1, L), np.float64)
+alpha[0, 1] = 6.0
+tr_lo = np.full((1, L), 99.99, np.float64)  # touch-only at bar 2 -> MUST NOT fill
+tr_hi = np.full((1, L), 100.0, np.float64)
+tr_hi[0, 2] = 105.0  # huge trade above ask1 at bar 2 -> ask was pulled at bar 1, MUST NOT fill!
+sim_touch = ns['simulate_passive_mm'](
+    alpha, vol, bid1, ask1, spr, tr_hi, tr_lo, valid,
+    maker_fee_one_way_bps=0.0, base_half_spr_bps=2.0, k_alpha=1.0, pull_thr_bps=4.0,
+)
+assert sim_touch['n_fills'] == 0, f'touch-only or pulled toxic ask filled unexpectedly: {sim_touch}'
+
+# Now allow strict trade-through below bid1=99.99 at bar 2 ONLY; mid rises +100bp at bar 8 (+30s) and +200bp at bar 26 (+2m)
+tr_lo[0, 2] = 99.98
+tr_hi[0, 2] = 100.0  # no ask fills
+alpha[0, 2:] = -10.0  # pull bids after bar 1; ask still posted at bars >=2, keep tr_hi <= ask1
+bid1[0, 8] = 100.9899; ask1[0, 8] = 100.9899   # mid = 99.99 * 1.01 (+100bp over fill qpx=99.99)
+bid1[0, 26] = 101.9898; ask1[0, 26] = 101.9898 # mid = 99.99 * 1.02 (+200bp over fill qpx=99.99)
+# Keep final bar flat at bid1=99.99 so gross trading PnL == 0.000 exactly!
+sim_reb = ns['simulate_passive_mm'](
+    alpha, vol, bid1, ask1, spr, tr_hi, tr_lo, valid,
+    maker_fee_one_way_bps=-0.5, base_half_spr_bps=2.0, k_alpha=1.0, pull_thr_bps=4.0,
+    clip_usd=25.0, taker_exit_fee_one_way_bps=5.5,
+)
+sim_0 = ns['simulate_passive_mm'](
+    alpha, vol, bid1, ask1, spr, tr_hi, tr_lo, valid,
+    maker_fee_one_way_bps=0.0, base_half_spr_bps=2.0, k_alpha=1.0, pull_thr_bps=4.0,
+    clip_usd=25.0, taker_exit_fee_one_way_bps=5.5,
+)
+sim_vip0 = ns['simulate_passive_mm'](
+    alpha, vol, bid1, ask1, spr, tr_hi, tr_lo, valid,
+    maker_fee_one_way_bps=2.0, base_half_spr_bps=2.0, k_alpha=1.0, pull_thr_bps=4.0,
+    clip_usd=25.0, taker_exit_fee_one_way_bps=5.5,
+)
+assert sim_0['n_buy_fills'] == 1 and sim_0['n_sell_fills'] == 0
+assert abs(sim_0['markout_30s_bps'] - 100.0) < 0.05 and abs(sim_0['markout_2m_bps'] - 200.0) < 0.05, f'bad markout: {sim_0}'
+# Gross PnL must be invariant across fee tiers (0.000); terminal liquidation charges exact 5.5bp ($0.01375 -> $0.014)
+assert abs(sim_reb['gross_pnl_usd']) < 1e-3 and abs(sim_0['gross_pnl_usd']) < 1e-3 and abs(sim_vip0['gross_pnl_usd']) < 1e-3
+assert sim_reb['net_pnl_usd'] > sim_0['net_pnl_usd'] > sim_vip0['net_pnl_usd'], f'fee tier ordering broken: {sim_reb} {sim_0} {sim_vip0}'
+assert abs(sim_0['fee_usd'] - 0.014) <= 0.001, f'expected 5.5bp terminal exit fee on $25 ($0.01375), got {sim_0}'
+
+# 3. Quoted-quantity exposure caps + causal gross reservation at time t (no t+1 fallthrough) + reducing orders at/above cap
+alpha_g = np.zeros((2, 6), np.float64)
+alpha_g[0, 1] = 3.0  # sym 0 ranked #1 at bar 1
+alpha_g[1, 1] = 1.0  # sym 1 ranked #2 at bar 1
+bid_g = np.full((2, 6), 100.0, np.float64)
+ask_g = np.full((2, 6), 100.02, np.float64)
+spr_g = np.full((2, 6), 2.0, np.float64)
+vol_g = np.full((2, 6), 5.0, np.float64)
+tr_lo_g = np.full((2, 6), 100.0, np.float64)
+tr_hi_g = np.full((2, 6), 100.0, np.float64)
+tr_lo_g[0, 2] = 99.0
+# 3a. Bid below mid (bid_q=100.0 < m_t=100.01) settles at clip_usd*m_t/bid_q = $25.0025 > $25.0 -> MUST be blocked when caps are $25.0!
+sim_qcap = ns['simulate_passive_mm'](
+    alpha_g[:1], vol_g[:1], bid_g[:1], ask_g[:1], spr_g[:1], tr_hi_g[:1], tr_lo_g[:1], np.ones((1, 6), np.bool_),
+    maker_fee_one_way_bps=0.0, base_half_spr_bps=2.0, k_alpha=1.0, pull_thr_bps=4.0,
+    clip_usd=25.0, max_inv_usd=25.0, max_gross_usd=25.0,
+)
+assert sim_qcap['n_buy_fills'] == 0, f'bid exceeding $25 settled exposure was not blocked by quoted-quantity cap: {sim_qcap}'
+
+# 3b. With max_gross_usd=26.0 (room for 1 symbol only), unfilled #1 symbol MUST still consume gross budget at time t (no t+1 fallthrough to #2)
+tr_lo_g[0, 2] = 100.0
+tr_lo_g[1, 2] = 99.0  # ONLY sym 1 trades through at bar 2; sym 0 does NOT fill!
+sim_nolook = ns['simulate_passive_mm'](
+    alpha_g, vol_g, bid_g, ask_g, spr_g, tr_hi_g, tr_lo_g, np.ones((2, 6), np.bool_),
+    maker_fee_one_way_bps=0.0, base_half_spr_bps=2.0, k_alpha=1.0, pull_thr_bps=4.0,
+    clip_usd=25.0, max_inv_usd=100.0, max_gross_usd=26.0,
+)
+assert sim_nolook['n_fills'] == 0, f'unfilled #1 symbol leaked gross budget to #2 symbol at t+1: {sim_nolook}'
+
+# 3c. When sym 0 fills at bar 2 (hitting gross cap) AND spikes above max_inv_usd at bar 2, its inventory-REDUCING ask MUST still fill at bar 3!
+tr_lo_g[0, 2] = 99.0   # sym 0 fills buy ($25) at bar 2 -> cur_gross ~ $25
+bid_g[0, 2:] = 150.0; ask_g[0, 2:] = 150.03  # price jump pushes notional to $37.50 > max_inv_usd=30 & max_gross_usd=26
+tr_hi_g[0, 3] = 155.0  # reducing ask submitted at bar 2 MUST still fill at bar 3!
+sim_red = ns['simulate_passive_mm'](
+    alpha_g, vol_g, bid_g, ask_g, spr_g, tr_hi_g, tr_lo_g, np.ones((2, 6), np.bool_),
+    maker_fee_one_way_bps=0.0, base_half_spr_bps=2.0, k_alpha=1.0, pull_thr_bps=4.0,
+    clip_usd=25.0, max_inv_usd=30.0, max_gross_usd=26.0,
+)
+assert sim_red['n_buy_fills'] == 1 and sim_red['n_sell_fills'] == 1, f'reducing order blocked at/above caps: {sim_red}'
+
+# 3d. Terminal liquidation MUST NEVER use a pre-fill quote when slice ends in invalid/stale BBO after a fill
+val_out = np.array([[True, True, True, True, False, False]], dtype=np.bool_)
+bid_out = np.full((1, 6), 100.0, np.float64)
+ask_out = np.full((1, 6), 100.02, np.float64)
+spr_out = np.full((1, 6), 2.0, np.float64)
+vol_out = np.full((1, 6), 5.0, np.float64)
+al_out = np.zeros((1, 6), np.float64)
+al_out[0, 3] = 6.0  # quote bid at last valid BBO bar 3
+tr_lo_out = np.full((1, 6), 100.0, np.float64)
+tr_hi_out = np.full((1, 6), 100.0, np.float64)
+tr_lo_out[0, 4] = 99.0  # fills in bar 4 where valid_bbo is False (bars 4..5 have no valid exit quote!)
+sim_out = ns['simulate_passive_mm'](
+    al_out, vol_out, bid_out, ask_out, spr_out, tr_hi_out, tr_lo_out, val_out,
+    maker_fee_one_way_bps=0.0, base_half_spr_bps=2.0, k_alpha=1.0, pull_thr_bps=4.0,
+    clip_usd=25.0, taker_exit_fee_one_way_bps=5.5,
+)
+assert sim_out['n_buy_fills'] == 1 and sim_out['n_unliquidated_symbols'] == 1, f'expected unliquidated post-fill outage position: {sim_out}'
+assert abs(sim_out['fee_usd']) < 1e-6 and abs(sim_out['volume_usd'] - 25.0) < 1e-6, f'pre-fill retrospective liquidation charged exit fee/vol: {sim_out}'
+
+# 4. Flat 36-symbol blind MM (arm0, alpha==0) MUST NOT double-count 2-sided clips and starve symbol 35!
+alpha_36 = np.zeros((36, 5), np.float64)
+bid_36 = np.full((36, 5), 100.0, np.float64)
+ask_36 = np.full((36, 5), 100.02, np.float64)
+spr_36 = np.full((36, 5), 2.0, np.float64)
+vol_36 = np.full((36, 5), 5.0, np.float64)
+tr_lo_36 = np.full((36, 5), 100.0, np.float64)
+tr_hi_36 = np.full((36, 5), 100.0, np.float64)
+tr_lo_36[35, 1] = 99.0  # ONLY symbol index 35 trades through at bar 1!
+sim_36 = ns['simulate_passive_mm'](
+    alpha_36, vol_36, bid_36, ask_36, spr_36, tr_hi_36, tr_lo_36, np.ones((36, 5), np.bool_),
+    maker_fee_one_way_bps=0.0, base_half_spr_bps=2.0, k_alpha=0.0, pull_thr_bps=999.0,
+    clip_usd=25.0, max_inv_usd=100.0, max_gross_usd=1000.0,
+)
+assert sim_36['n_buy_fills'] == 1 and sim_36['top_symbol'] == 'WIFUSDT(1/1)', f'symbol 35 starved under 36-sym flat budget: {sim_36}'
+
+# 5. Simultaneous offsetting MTM moves update equity/DD once per bar (0.000% ret and 0.000% max DD) + non-finite inputs fail safe
+alpha_o = np.zeros((2, 6), np.float64)
+bid_o = np.full((2, 6), 100.0, np.float64)
+ask_o = np.full((2, 6), 100.0, np.float64)
+spr_o = np.zeros((2, 6), np.float64)
+spr_o[0, 0] = float('nan')  # NaN spread on bar 0 must be skipped cleanly without poisoning bar 1
+vol_o = np.full((2, 6), 5.0, np.float64)
+tr_lo_o = np.full((2, 6), 100.0, np.float64)
+tr_hi_o = np.full((2, 6), 100.0, np.float64)
+tr_lo_o[0, 2] = 99.0   # sym 0 buys $25 at bar 2 (qpx=100.0 with base_half_spr=0)
+tr_hi_o[1, 2] = 101.0  # sym 1 sells $25 at bar 2 (qpx=100.0)
+bid_o[0, 3:] = 110.0; ask_o[0, 3:] = 110.0  # sym 0 +10% (+$2.50)
+bid_o[1, 3:] = 110.0; ask_o[1, 3:] = 110.0  # sym 1 short +10% (-$2.50) -> exact offsetting MTM!
+tr_lo_o[:, 3:] = float('nan'); tr_hi_o[:, 3:] = float('nan')  # no further trades after bar 2 fills
+sim_off = ns['simulate_passive_mm'](
+    alpha_o, vol_o, bid_o, ask_o, spr_o, tr_hi_o, tr_lo_o, np.ones((2, 6), np.bool_),
+    maker_fee_one_way_bps=0.0, base_half_spr_bps=0.0, k_alpha=0.0, gamma_inv_bps=0.0, pull_thr_bps=999.0,
+    clip_usd=25.0, taker_exit_fee_one_way_bps=0.0,
+)
+assert sim_off['n_fills'] == 2 and abs(sim_off['ret_pct']) <= 0.001 and abs(sim_off['max_dd_pct']) < 1e-6, f'simultaneous MTM distortion: {sim_off}'
+print('R29_GUARDS_OK')
+`);
+  assert.ok(out === 'R29_GUARDS_OK' || out === 'R29_NUMPY_SKIP', `unexpected R29 output: ${out}`);
 });
 
 test('l2_shadow_runner updates rolling threshold buffer on rejected candidates and matches training sequence features when numpy is available', () => {

@@ -40,13 +40,14 @@ from pathlib import Path
 
 MAX_BODY = 512 * 1024
 ALLOWED_GPUS = {"T4", "L4", "A100", "H100"}
-SUPPORTED_TRAIN_WORKER_MODES = {"monday_deep_wick_v1", "monday_deep_wick_r26_cql_v1", "monday_micro_dl_v1", "monday_xs_dl_4h_v1"}
+SUPPORTED_TRAIN_WORKER_MODES = {"monday_deep_wick_v1", "monday_deep_wick_r26_cql_v1", "monday_micro_dl_v1", "monday_xs_dl_4h_v1", "monday_micro_mm_v1"}
 SUPPORTED_EVAL_WORKER_MODES = {"monday_deep_wick_eval_v1"}
 PINNED_DEEP_WICK_DATASET_SHA256 = "c8cabbfe884d77549344a7fab4f7a5085f969f4a51d1eae9a632affcd65d4e96"
 PINNED_MICRO_5D_SPEC_SHA256 = hashlib.sha256(
     b"monday_micro_dl_v1|market_raw/2026-12-03..2026-12-07|36sym|5s|sealed<2026-12-08T00:00:00Z"
 ).hexdigest()
 PINNED_XS_183D_DATASET_SHA256 = "955cf242620bc18fe600392940ec04f72b0c7d9cd1fb46d7d59138a967d76e03"
+PINNED_MICRO_PANEL_SHA256 = "88681d3d6d2611af0819eeedcfea2da95a8d90d4912929525275392bd2a4d994"
 PINNED_INNER_DEV_DEC1_7_SHA256 = "9273d1e251dbd07ad7bda671f3275c6b7e2221bbdaf1b870c04f798bd9e37731"
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 DEFAULT_GCS_BUCKET = os.environ.get("MONDAY_GCS_BUCKET", "monday-oi-research-2026")
@@ -245,6 +246,7 @@ class ColabAipService:
             expected_by_mode = {
                 "monday_micro_dl_v1": PINNED_MICRO_5D_SPEC_SHA256,
                 "monday_xs_dl_4h_v1": PINNED_XS_183D_DATASET_SHA256,
+                "monday_micro_mm_v1": PINNED_MICRO_PANEL_SHA256,
             }
             expected_ds = expected_by_mode.get(worker_mode, PINNED_DEEP_WICK_DATASET_SHA256)
             if ds_digest != expected_ds:
@@ -429,6 +431,13 @@ class ColabAipService:
                     expected_manifest = "shadow_bundle_r28/shadow_manifest_r28.json"
                     model_gcs_family = "monday-xs-dl-4h"
                     exec_timeout = 1800
+                elif wmode == "monday_micro_mm_v1":
+                    worker_script = "pipeline_worker_r29_micro_mm_foundry.py"
+                    extra_workers = ["pipeline_worker_r27_micro_dl_foundry.py"]
+                    remote_tar_name = "shadow_bundle_r29.tar.gz"
+                    expected_manifest = "shadow_bundle_r29/shadow_manifest_r29.json"
+                    model_gcs_family = "monday-micro-mm-5s"
+                    exec_timeout = 1200
                 else:
                     raise RuntimeError(f"Fail-closed: unsupported train workerMode {wmode!r}")
             else:
