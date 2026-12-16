@@ -15,6 +15,7 @@ All scripts here belong strictly to the **latency-insensitive control & research
 | `colab_gpu_aip_adapter.py` | Lightweight Foundry `ComputeEndpoint` (`async_callback`) dispatcher offloading training and inner-dev jobs to Google Colab GPU |
 | `pipeline_worker_r25_foundry.py` | Canonical Foundry-invoked Colab GPU worker (`workerMode="monday_deep_wick_v1"`) training 3-seed LightGBM + 3-seed 1D ResNet and exporting pure-NumPy shadow bundles |
 | `pipeline_worker_r26_foundry.py` | Canonical Foundry-invoked Colab GPU worker (`workerMode="monday_deep_wick_r26_cql_v1"`) training 3-seed PyTorch Offline RL (CQL) post-fill dynamic exit + volatility-adaptive depth + per-symbol cooldown |
+| `pipeline_worker_r27_micro_dl_foundry.py` | Non-rigid Pure DL/ML 5-second multi-exchange microstructure alpha worker (`workerMode="monday_micro_dl_v1"`) training DeepLOB-TCN, MicroTransformer, and multi-scale LightGBM on Bybit L1+Taker+OI+Liq & Binance lead streams |
 | `eval_worker_r25_foundry.py` | Canonical Foundry-invoked frozen-model `inner_development` Colab evaluator (`workerMode="monday_deep_wick_eval_v1"`, strictly `< 2026-12-08T00:00:00Z`, zero refitting) |
 | `pipeline_worker.py` / `pipeline_worker_r8.py` / `pipeline_worker_r10.py` | Frozen admission, R8 template, and R10 diagnostic Colab worker entrypoints retained for contract tests |
 | `foundry_env.sh` | Shell helper loading runtime-only credentials from `~/.config/monday/` (`0600`, never printed or committed) |
