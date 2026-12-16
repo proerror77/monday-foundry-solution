@@ -1,0 +1,86 @@
+{
+  "organization": { "id": "monday", "displayName": "Monday" },
+  "principals": {
+    "operator": {
+      "purpose": "Fund manager: full visibility across all 6 trading domains, Scenario approval/merge, DecisionLoop oversight.",
+      "organizationRole": "admin",
+      "modeler": true,
+      "reads": ["Market", "Trading", "Opportunity", "Strategy", "Risk", "Research"],
+      "submits": ["Market", "Trading", "Opportunity", "Strategy", "Risk", "Research"],
+      "markings": ["FOLD_VALIDATION", "SEALED_HOLDOUT"],
+      "actions": "all"
+    },
+    "market-intelligence-agent": {
+      "purpose": "Cross-venue market observation, opportunity sensitivity analysis, and cost/quality operational reviews. Never executes orders.",
+      "organizationRole": "editor",
+      "reads": ["Market", "Opportunity"],
+      "submits": ["Opportunity", "Risk"],
+      "markings": [],
+      "actions": ["OpenOperationalReview", "UpdateOpportunityCostAssumption", "RelateV3DomainRecords"]
+    },
+    "research-agent": {
+      "purpose": "Studies, plans addressing active directives, holdout-safe data exposures, and native compute budget reservations.",
+      "organizationRole": "editor",
+      "reads": ["Market", "Opportunity", "Research"],
+      "submits": ["Research", "Risk"],
+      "markings": [],
+      "actions": [
+        "CreateStudy", "SubmitResearchPlan", "AdvanceStudyState", "RecordDataExposure",
+        "HoldComputeBudgetReservation", "CommitComputeBudgetReservation", "ReleaseComputeBudgetReservation",
+        "AdvanceComputeLeaseState", "CreateLearningDirective", "OpenOperationalReview", "RelateV3DomainRecords"
+      ]
+    },
+    "independent-evaluator": {
+      "purpose": "Evaluates frozen candidates under frozen ValidationProtocols and closes DecisionLog loops against independent observations.",
+      "organizationRole": "editor",
+      "reads": ["Market", "Trading", "Strategy", "Research"],
+      "submits": ["Strategy", "Research"],
+      "markings": ["FOLD_VALIDATION", "SEALED_HOLDOUT"],
+      "actions": [
+        "AdvanceStrategyValidation", "ConfirmTradingDecisionOutcome", "CreateLearningDirective",
+        "ApproveScenarioReview", "RejectScenarioReview", "RelateV3DomainRecords"
+      ]
+    },
+    "portfolio-risk-agent": {
+      "purpose": "Counterfactual allocation & risk policy Scenarios, independent four-eyes approvals, and risk incident handling. Never mutates live Rust hard limits.",
+      "organizationRole": "editor",
+      "reads": ["Market", "Trading", "Strategy", "Risk"],
+      "submits": ["Strategy", "Risk"],
+      "markings": [],
+      "actions": [
+        "AdvanceAllocationProposal", "ApproveDeployment", "AdvanceRiskIncident", "OpenOperationalReview",
+        "SubmitScenarioReview", "SubmitScenarioReviewForMerge", "ApproveScenarioReview", "ApproveAndMergeScenarioReview",
+        "RejectScenarioReview", "ApplyAllocationScenario", "ApplyRiskPolicyScenario", "RelateV3DomainRecords"
+      ]
+    },
+    "strategy-deployment-agent": {
+      "purpose": "Strategy deployment desired/observed lifecycle state transitions and verified host receipts. Never places orders.",
+      "organizationRole": "editor",
+      "reads": ["Market", "Trading", "Strategy", "Risk"],
+      "submits": ["Strategy", "Risk"],
+      "markings": [],
+      "actions": [
+        "SubmitDeploymentForRisk", "SubmitDeploymentForApproval", "ActivateStrategy",
+        "RecordExecutionReceipt", "RecordDeploymentActivated", "RecordDeploymentActivationFailed",
+        "RequestSuspendDeployment", "RecordDeploymentSuspended", "RequestResume",
+        "RequestRetireDeployment", "RecordDeploymentRetired", "StartDeploymentReconciliation",
+        "ResolveDeploymentReconciliation", "BlockOrCancelDeployment", "OpenOperationalReview", "RelateV3DomainRecords"
+      ]
+    },
+    "trading-operations-agent": {
+      "purpose": "Cold ledger reconciliation, execution quality rollup triage, and operational reviews. Zero order-path access.",
+      "organizationRole": "editor",
+      "reads": ["Market", "Trading", "Strategy", "Risk"],
+      "submits": ["Trading", "Risk"],
+      "markings": [],
+      "actions": [
+        "AdvanceReconciliationCase", "OpenOperationalReview", "StartDeploymentReconciliation",
+        "ResolveDeploymentReconciliation", "RecordExecutionReceipt", "RelateV3DomainRecords"
+      ]
+    }
+  },
+  "markedTypes": {
+    "EvaluationReport": "markings",
+    "LearningDirective": "markings"
+  }
+}
