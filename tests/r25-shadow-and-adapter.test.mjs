@@ -203,14 +203,20 @@ r27_train = json.loads(json.dumps(base_train))
 r27_train['input']['datasetSnapshotDigest'] = mod.PINNED_MICRO_5D_SPEC_SHA256
 r27_train['input']['hyperparameters'] = {'workerMode': 'monday_micro_dl_v1'}
 assert train_svc.validate_request(r27_train)['input']['workerMode'] == 'monday_micro_dl_v1'
-# Cross-mismatch (micro workerMode with 180d dataset digest) must fail closed
-bad_r27 = json.loads(json.dumps(r27_train))
-bad_r27['input']['datasetSnapshotDigest'] = mod.PINNED_DEEP_WICK_DATASET_SHA256
-try:
-    train_svc.validate_request(bad_r27)
-    raise AssertionError('expected cross-dataset mismatch rejection for monday_micro_dl_v1')
-except ValueError as e:
-    assert 'Snapshot provenance mismatch' in str(e)
+r28_train = json.loads(json.dumps(base_train))
+r28_train['input']['datasetSnapshotDigest'] = mod.PINNED_XS_183D_DATASET_SHA256
+r28_train['input']['hyperparameters'] = {'workerMode': 'monday_xs_dl_4h_v1'}
+assert train_svc.validate_request(r28_train)['input']['workerMode'] == 'monday_xs_dl_4h_v1'
+# Cross-mismatch (micro or xs workerMode with wrong dataset digest) must fail closed
+for bad_req in (
+    dict(r27_train, input=dict(r27_train['input'], datasetSnapshotDigest=mod.PINNED_DEEP_WICK_DATASET_SHA256)),
+    dict(r28_train, input=dict(r28_train['input'], datasetSnapshotDigest=mod.PINNED_DEEP_WICK_DATASET_SHA256)),
+):
+    try:
+        train_svc.validate_request(bad_req)
+        raise AssertionError('expected cross-dataset mismatch rejection')
+    except ValueError as e:
+        assert 'Snapshot provenance mismatch' in str(e)
 
 # 2. Missing workerMode must fail closed (no synthetic torch.randn fallback)
 bad_mode = json.loads(json.dumps(base_train))
@@ -908,6 +914,100 @@ assert res_def['n'] == 2 and abs(res_def['ret_pct'] - 55.0) < 1e-3, f'passive ex
 print('R27_GUARDS_OK')
 `);
   assert.ok(out === 'R27_GUARDS_OK' || out === 'R27_NUMPY_SKIP', `unexpected R27 output: ${out}`);
+});
+
+test('pipeline_worker_r28_xs_dl_foundry enforces purged walk-forward, causality, dollar-neutrality, exact funding sign, and terminal fees', () => {
+  const out = runPy(`
+import ast, datetime, hashlib, math, pathlib
+
+src = pathlib.Path('research-pipeline/pipeline_worker_r28_xs_dl_foundry.py').read_text()
+for forbidden in ('rsi-r23-sealed-1208-1215', '2026-12-09', '2026-12-10', '2026-12-15'):
+    assert forbidden not in src, f'forbidden sealed reference {forbidden!r} in R28 worker'
+
+try:
+    import numpy as np
+except ImportError:
+    print('R28_NUMPY_SKIP')
+    raise SystemExit(0)
+
+tree = ast.parse(src)
+ns = {'datetime': datetime, 'hashlib': hashlib, 'math': math, 'np': np}
+wanted_assigns = {'PINNED_XS_183D_SHA256', 'DATA_T0_UTC', 'DATA_T1_UTC', 'SEALED_HOLDOUT_FROM', 'NHOUR', 'SEQ_LEN', 'N_RAW_FEATS', 'HORIZONS', 'PURGE_HOURS', 'SYMBOLS_36', 'BTC_IDX', 'WF_FOLDS'}
+wanted_fns = {
+    '_parse_utc_ms', 'verify_window_before_sealed_holdout', 'verify_requested_xs_digest', 'verify_purged_folds',
+    '_rolling_sum_2d', '_rolling_mean_2d', '_rolling_std_2d', '_rolling_max_2d', '_rolling_min_2d', '_log_ret',
+    'cross_sectional_robust_z', 'build_causal_xs_features_and_targets', '_average_ranks', 'compute_xs_ic_metrics',
+    'build_dollar_neutral_target_weights', 'simulate_xs_portfolio',
+}
+for node in tree.body:
+    if isinstance(node, ast.Assign):
+        if any(isinstance(t, ast.Name) and t.id in wanted_assigns for t in node.targets):
+            exec(compile(ast.Module([node], []), '<r28>', 'exec'), ns)
+    elif isinstance(node, ast.FunctionDef) and node.name in wanted_fns:
+        exec(compile(ast.Module([node], []), '<r28>', 'exec'), ns)
+
+# 1. Sealed holdout and purged walk-forward guards fail closed
+ns['verify_window_before_sealed_holdout'](ns['DATA_T1_UTC'], ns['SEALED_HOLDOUT_FROM'])
+ns['verify_purged_folds'](ns['WF_FOLDS'], max(ns['HORIZONS']))
+try:
+    ns['verify_window_before_sealed_holdout']('2026-12-09T00:00:00Z', ns['SEALED_HOLDOUT_FROM'])
+    raise AssertionError('expected sealed holdout violation')
+except ValueError as e:
+    assert 'Holdout boundary violation' in str(e)
+try:
+    ns['verify_purged_folds']((dict(ns['WF_FOLDS'][0], va_lo=1710),), 24)
+    raise AssertionError('expected purge gap violation')
+except ValueError as e:
+    assert 'purge gap' in str(e)
+
+# 2. Dollar-neutral target weights satisfy sum(w)==0, |w_i|<=max_weight, sum(|w|)<=1 even under extreme skew
+w_skew = ns['build_dollar_neutral_target_weights'](np.array([100.0] + [-1.0] * 35), np.full(36, 40.0), max_weight=0.12)
+assert abs(float(np.sum(w_skew))) < 1e-9, f'not dollar neutral: sum={np.sum(w_skew)}'
+assert float(np.max(np.abs(w_skew))) <= 0.12 + 1e-9, f'weight cap violated: max={np.max(np.abs(w_skew))}'
+assert float(np.sum(np.abs(w_skew))) <= 1.0 + 1e-9
+
+# 3. Strict causality: mutating future bars (> t_check) MUST NOT change features at t_check
+rng = np.random.default_rng(99)
+nsym, nb = 12, 220
+base_c = np.cumprod(1.0 + rng.normal(0.0, 0.01, (nsym, nb)), axis=1) * 100.0
+panel1 = {
+    'close': base_c.copy(),
+    'high': base_c * 1.01,
+    'low': base_c * 0.99,
+    'turnover': rng.uniform(1e5, 1e7, (nsym, nb)),
+    'open_interest': rng.uniform(1e6, 1e8, (nsym, nb)),
+    'funding_bar': rng.normal(0.0001, 0.0002, (nsym, nb)),
+    'funding_last': rng.normal(0.0001, 0.0002, (nsym, nb)),
+    'premium': rng.normal(0.0, 0.0005, (nsym, nb)),
+}
+panel2 = {k: v.copy() for k, v in panel1.items()}
+t_check = 180
+panel2['close'][:, t_check + 1:] *= 3.0
+panel2['open_interest'][:, t_check + 1:] *= 5.0
+panel2['funding_bar'][:, t_check + 1:] += 0.01
+f1 = ns['build_causal_xs_features_and_targets'](panel1)
+f2 = ns['build_causal_xs_features_and_targets'](panel2)
+assert np.allclose(f1['tab_52'][:, t_check, :], f2['tab_52'][:, t_check, :], atol=1e-6), 'future mutation leaked into causal features!'
+
+# 4. Exact funding sign (Long pays positive funding; Short receives positive funding) + terminal liquidation fee
+alpha = np.array([[10.0] * 4, [-10.0] * 4], dtype=np.float32)  # sym 0 Long (+0.5), sym 1 Short (-0.5)
+rv = np.full((2, 4), 20.0, dtype=np.float32)
+close_flat = np.full((2, 4), 100.0, dtype=np.float64)
+# Positive funding 0.01 (100bp) on sym 1 ONLY at bar 1 -> Short sym 1 (-0.5) RECEIVES +50bp (+0.50%)!
+fb_test = np.zeros((2, 4), dtype=np.float64)
+fb_test[1, 1] = 0.01
+sim0 = ns['simulate_xs_portfolio'](alpha, rv, close_flat, fb_test, rebal_hours=4, smooth=1.0, fee_rt_bps=0.0, deadband=0.0, max_weight=0.5)
+assert abs(sim0['funding_pnl_pct'] - 0.50) < 1e-4 and abs(sim0['ret_pct'] - 0.50) < 1e-4, f'unexpected funding sign/pnl: {sim0}'
+# With fee_rt_bps=10.0 (5bp one-way), open turn=1.0 + terminal close turn=1.0 => exact 10bp (0.100%) fee drag!
+sim10 = ns['simulate_xs_portfolio'](alpha, rv, close_flat, fb_test, rebal_hours=4, smooth=1.0, fee_rt_bps=10.0, deadband=0.0, max_weight=0.5)
+assert abs(sim10['fee_drag_pct'] - 0.10) < 1e-4 and abs(sim10['ret_pct'] - 0.40) < 1e-3, f'unexpected round-trip fee accounting: {sim10}'
+
+# 5. Tie-aware CS RankIC returns 0.0 on constant predictions
+m_const = ns['compute_xs_ic_metrics'](np.ones((12, 20), np.float32), rng.normal(0, 10, (12, 20)).astype(np.float32), step=4)
+assert m_const['mean_ic'] == 0.0 and m_const['mean_rank_ic'] == 0.0
+print('R28_GUARDS_OK')
+`);
+  assert.ok(out === 'R28_GUARDS_OK' || out === 'R28_NUMPY_SKIP', `unexpected R28 output: ${out}`);
 });
 
 test('l2_shadow_runner updates rolling threshold buffer on rejected candidates and matches training sequence features when numpy is available', () => {

@@ -40,12 +40,13 @@ from pathlib import Path
 
 MAX_BODY = 512 * 1024
 ALLOWED_GPUS = {"T4", "L4", "A100", "H100"}
-SUPPORTED_TRAIN_WORKER_MODES = {"monday_deep_wick_v1", "monday_deep_wick_r26_cql_v1", "monday_micro_dl_v1"}
+SUPPORTED_TRAIN_WORKER_MODES = {"monday_deep_wick_v1", "monday_deep_wick_r26_cql_v1", "monday_micro_dl_v1", "monday_xs_dl_4h_v1"}
 SUPPORTED_EVAL_WORKER_MODES = {"monday_deep_wick_eval_v1"}
 PINNED_DEEP_WICK_DATASET_SHA256 = "c8cabbfe884d77549344a7fab4f7a5085f969f4a51d1eae9a632affcd65d4e96"
 PINNED_MICRO_5D_SPEC_SHA256 = hashlib.sha256(
     b"monday_micro_dl_v1|market_raw/2026-12-03..2026-12-07|36sym|5s|sealed<2026-12-08T00:00:00Z"
 ).hexdigest()
+PINNED_XS_183D_DATASET_SHA256 = "955cf242620bc18fe600392940ec04f72b0c7d9cd1fb46d7d59138a967d76e03"
 PINNED_INNER_DEV_DEC1_7_SHA256 = "9273d1e251dbd07ad7bda671f3275c6b7e2221bbdaf1b870c04f798bd9e37731"
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 DEFAULT_GCS_BUCKET = os.environ.get("MONDAY_GCS_BUCKET", "monday-oi-research-2026")
@@ -241,7 +242,11 @@ class ColabAipService:
                     f"Supported modes: {sorted(SUPPORTED_TRAIN_WORKER_MODES)}"
                 )
             ds_digest = str(data["datasetSnapshotDigest"]).strip()
-            expected_ds = PINNED_MICRO_5D_SPEC_SHA256 if worker_mode == "monday_micro_dl_v1" else PINNED_DEEP_WICK_DATASET_SHA256
+            expected_by_mode = {
+                "monday_micro_dl_v1": PINNED_MICRO_5D_SPEC_SHA256,
+                "monday_xs_dl_4h_v1": PINNED_XS_183D_DATASET_SHA256,
+            }
+            expected_ds = expected_by_mode.get(worker_mode, PINNED_DEEP_WICK_DATASET_SHA256)
             if ds_digest != expected_ds:
                 raise ValueError(
                     f"Snapshot provenance mismatch: requested datasetSnapshotDigest '{ds_digest}' "
@@ -416,6 +421,13 @@ class ColabAipService:
                     remote_tar_name = "shadow_bundle_r27.tar.gz"
                     expected_manifest = "shadow_bundle_r27/shadow_manifest_r27.json"
                     model_gcs_family = "monday-micro-dl-5s"
+                    exec_timeout = 1800
+                elif wmode == "monday_xs_dl_4h_v1":
+                    worker_script = "pipeline_worker_r28_xs_dl_foundry.py"
+                    extra_workers = []
+                    remote_tar_name = "shadow_bundle_r28.tar.gz"
+                    expected_manifest = "shadow_bundle_r28/shadow_manifest_r28.json"
+                    model_gcs_family = "monday-xs-dl-4h"
                     exec_timeout = 1800
                 else:
                     raise RuntimeError(f"Fail-closed: unsupported train workerMode {wmode!r}")
