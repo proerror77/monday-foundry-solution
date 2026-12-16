@@ -357,7 +357,11 @@ test('contracts/ JSON schemas parse cleanly and align with MondayV2 definitions'
   }
   const artifactVariants = bundle.$defs.runtimeArtifact.oneOf.map(v => v.required[0]);
   assert.deepEqual(artifactVariants, ['ProbabilityReversal', 'Formula', 'Onnx', 'CexFourStage', 'FrozenModel', 'GbdtWick']);
-  assert.equal(Object.keys(bundle.$defs.runtimeGbdtWickStrategy.properties).length, 32);
+  assert.equal(Object.keys(bundle.$defs.runtimeGbdtWickStrategy.properties).length, 33);
+  assert.ok(Object.hasOwn(bundle.$defs.runtimeGbdtWickStrategy.properties, 'micro_toxicity_guard'));
+  assert.ok(!bundle.$defs.runtimeGbdtWickStrategy.required.includes('micro_toxicity_guard'));
+  assert.deepEqual(bundle.$defs.runtimeMicroToxicityGuard.properties.mode.enum, ['Shadow', 'ActiveBidGuard']);
+  assert.equal(bundle.$defs.microTransformer30s2mV1.properties.schema_version.const, 'monday.micro_transformer_30s2m.v1');
   assert.deepEqual(bundle.$defs.runtimeGbdtWickStrategy.properties.venue.enum, ['bybit', 'binance']);
   assert.deepEqual(bundle.$defs.runtimeGbdtWickStrategy.properties.market.enum, ['linear', 'usdm']);
   assert.equal(bundle.$defs.runtimeGbdtWickStrategy.oneOf.length, 2);
@@ -621,6 +625,71 @@ test('contracts/monday-runtime-bundle.v1.schema.json validates real Rust Runtime
   const { state_path: _omitBinance, ...binanceGbdtNoState } = binanceGbdtStrategy;
   assertValidAgainstSchema(bundleSchema, baseBundle({ GbdtWick: { strategy: binanceGbdtNoState } }), 'RuntimeBundle GbdtWick Binance USD-M without state_path');
   assertValidAgainstSchema(bundleSchema, baseBundle({ GbdtWick: { strategy: { ...binanceGbdtNoState, state_path: null } } }), 'RuntimeBundle GbdtWick Binance USD-M with null state_path');
+
+  const makeMicroLayer = () => ({
+    self_attn_in_proj_weight: new Array(12288).fill(0),
+    self_attn_in_proj_bias: new Array(192).fill(0),
+    self_attn_out_proj_weight: new Array(4096).fill(0),
+    self_attn_out_proj_bias: new Array(64).fill(0),
+    linear1_weight: new Array(8192).fill(0),
+    linear1_bias: new Array(128).fill(0),
+    linear2_weight: new Array(8192).fill(0),
+    linear2_bias: new Array(64).fill(0),
+    norm1_weight: new Array(64).fill(1),
+    norm1_bias: new Array(64).fill(0),
+    norm2_weight: new Array(64).fill(1),
+    norm2_bias: new Array(64).fill(0),
+  });
+  const microToxicityGuard = {
+    mode: 'Shadow',
+    bid_pull_threshold_bps: 3.0,
+    ask_pull_threshold_bps: 3.0,
+    min_eval_interval_ms: 250,
+    require_full_warmup: true,
+    model: {
+      schema_version: 'monday.micro_transformer_30s2m.v1',
+      model_id: 'r29_micro_transformer_30s2m_v1',
+      model_sha256: hex64('9'),
+      dataset_snapshot_digest: hex64('8'),
+      symbols: strategyB36Symbols,
+      norm_mu: new Array(18).fill(0),
+      norm_sd: new Array(18).fill(1),
+      seeds: [
+        {
+          seed: 42,
+          pos_emb: new Array(768).fill(0),
+          patch_proj_weight: new Array(5760).fill(0),
+          patch_proj_bias: new Array(64).fill(0),
+          patch_ln_weight: new Array(64).fill(1),
+          patch_ln_bias: new Array(64).fill(0),
+          layers: [makeMicroLayer(), makeMicroLayer()],
+          attn_pool_weight: new Array(64).fill(0),
+          attn_pool_bias: 0,
+          head_0_weight: new Array(8192).fill(0),
+          head_0_bias: new Array(64).fill(0),
+          head_ln_weight: new Array(64).fill(1),
+          head_ln_bias: new Array(64).fill(0),
+          head_out_weight: new Array(192).fill(0),
+          head_out_bias: new Array(3).fill(0),
+        },
+      ],
+    },
+  };
+  assertValidAgainstSchema(
+    bundleSchema,
+    baseBundle({ GbdtWick: { strategy: { ...gbdtStrategy, micro_toxicity_guard: null } } }),
+    'RuntimeBundle GbdtWick with null micro_toxicity_guard',
+  );
+  assertValidAgainstSchema(
+    bundleSchema,
+    baseBundle({ GbdtWick: { strategy: { ...gbdtStrategy, micro_toxicity_guard: microToxicityGuard } } }),
+    'RuntimeBundle GbdtWick with Shadow micro_toxicity_guard',
+  );
+  assertValidAgainstSchema(
+    bundleSchema,
+    baseBundle({ GbdtWick: { strategy: { ...gbdtStrategy, micro_toxicity_guard: { ...microToxicityGuard, mode: 'ActiveBidGuard' } } } }),
+    'RuntimeBundle GbdtWick with ActiveBidGuard micro_toxicity_guard',
+  );
 
   // 2. FrozenModel (Ridge + ShallowCart)
   const executionContract = {
@@ -1039,6 +1108,59 @@ test('contracts/monday-runtime-bundle.v1.schema.json validates real Rust Runtime
     bundleSchema,
     baseBundle({ GbdtWick: { strategy: { ...gbdtStrategy, cb_mode: 'disabled' } } }),
     'GbdtWick invalid cb_mode must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    bundleSchema,
+    baseBundle({ GbdtWick: { strategy: { ...gbdtStrategy, micro_toxicity_guard: { ...microToxicityGuard, mode: 'LiveOverride' } } } }),
+    'GbdtWick invalid micro_toxicity_guard.mode must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    bundleSchema,
+    baseBundle({ GbdtWick: { strategy: { ...gbdtStrategy, micro_toxicity_guard: { ...microToxicityGuard, bid_pull_threshold_bps: 0 } } } }),
+    'GbdtWick non-positive micro_toxicity_guard.bid_pull_threshold_bps must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    bundleSchema,
+    baseBundle({ GbdtWick: { strategy: { ...gbdtStrategy, micro_toxicity_guard: { ...microToxicityGuard, min_eval_interval_ms: 10 } } } }),
+    'GbdtWick micro_toxicity_guard.min_eval_interval_ms below 50ms must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    bundleSchema,
+    baseBundle({ GbdtWick: { strategy: { ...gbdtStrategy, micro_toxicity_guard: { ...microToxicityGuard, extra_field: true } } } }),
+    'GbdtWick micro_toxicity_guard unknown field must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    bundleSchema,
+    baseBundle({
+      GbdtWick: {
+        strategy: {
+          ...gbdtStrategy,
+          micro_toxicity_guard: {
+            ...microToxicityGuard,
+            model: { ...microToxicityGuard.model, norm_sd: new Array(18).fill(0) },
+          },
+        },
+      },
+    }),
+    'GbdtWick micro_toxicity_guard.model non-positive norm_sd must be rejected',
+  );
+  assertInvalidAgainstSchema(
+    bundleSchema,
+    baseBundle({
+      GbdtWick: {
+        strategy: {
+          ...gbdtStrategy,
+          micro_toxicity_guard: {
+            ...microToxicityGuard,
+            model: {
+              ...microToxicityGuard.model,
+              seeds: [{ ...microToxicityGuard.model.seeds[0], layers: [makeMicroLayer()] }],
+            },
+          },
+        },
+      },
+    }),
+    'GbdtWick micro_toxicity_guard.model wrong layer count must be rejected',
   );
   assertInvalidAgainstSchema(
     bundleSchema,
