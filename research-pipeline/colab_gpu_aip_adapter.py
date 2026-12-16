@@ -89,32 +89,38 @@ def check_colab_adc_ready(colab_bin: str) -> dict:
     return info
 
 
-def list_colab_assignment_endpoints(colab_bin: str) -> set:
+def list_colab_assignment_endpoints(colab_bin: str):
+    """Return the verified set of currently assigned Colab endpoints, or None if the probe fails."""
     colab_py = Path(colab_bin).resolve().parent / "python"
     if not colab_py.exists():
-        return set()
-    p = subprocess.run(
-        [
-            str(colab_py),
-            "-c",
-            (
-                "import json; from colab_cli.auth import AuthProvider; from colab_cli.common import state; "
-                "state.auth_provider=AuthProvider.ADC; "
-                "print(json.dumps([a.endpoint for a in state.client.list_assignments()]))"
-            ),
-        ],
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=False,
-    )
-    if p.returncode != 0:
-        return set()
+        return None
     try:
-        items = json.loads(p.stdout.strip() or "[]")
+        p = subprocess.run(
+            [
+                str(colab_py),
+                "-c",
+                (
+                    "import json; from colab_cli.auth import AuthProvider; from colab_cli.common import state; "
+                    "state.auth_provider=AuthProvider.ADC; "
+                    "print(json.dumps([a.endpoint for a in state.client.list_assignments()]))"
+                ),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except Exception:
+        return None
+    if p.returncode != 0:
+        return None
+    try:
+        items = json.loads(p.stdout.strip())
+        if not isinstance(items, list):
+            return None
         return {str(ep) for ep in items if ep}
     except Exception:
-        return set()
+        return None
 
 
 def unassign_specific_colab_endpoints(colab_bin: str, endpoints: set) -> list:
@@ -350,8 +356,8 @@ class ColabAipService:
         cfg_file = workdir / "colab.json"
         started_vm = False
         alloc_attempted = False
-        pre_existing_endpoints = set()
-        own_endpoints = set()
+        pre_existing_endpoints = None
+        own_endpoints = None
         try:
             colab_state = check_colab_adc_ready(self.colab_bin)
             if not colab_state["ready"]:
@@ -367,12 +373,16 @@ class ColabAipService:
                     try:
                         subprocess.run(cli + ["new", "-s", session, "--gpu", gpu, "--high-mem"], check=True, timeout=240)
                         started_vm = True
-                        own_endpoints = list_colab_assignment_endpoints(self.colab_bin) - pre_existing_endpoints
-                    except Exception:
                         after_endpoints = list_colab_assignment_endpoints(self.colab_bin)
-                        orphan_endpoints = after_endpoints - pre_existing_endpoints
-                        if orphan_endpoints:
-                            unassign_specific_colab_endpoints(self.colab_bin, orphan_endpoints)
+                        if pre_existing_endpoints is not None and after_endpoints is not None:
+                            own_endpoints = after_endpoints - pre_existing_endpoints
+                    except Exception:
+                        if pre_existing_endpoints is not None:
+                            after_endpoints = list_colab_assignment_endpoints(self.colab_bin)
+                            if after_endpoints is not None:
+                                orphan_endpoints = after_endpoints - pre_existing_endpoints
+                                if orphan_endpoints:
+                                    unassign_specific_colab_endpoints(self.colab_bin, orphan_endpoints)
                         raise
                 finally:
                     _release_cross_process_alloc_lock(lock_fp)
@@ -542,17 +552,23 @@ class ColabAipService:
                 except Exception:
                     stop_rc = 1
                 if own_endpoints:
-                    still_alive = list_colab_assignment_endpoints(self.colab_bin) & own_endpoints
-                    if stop_rc != 0 or still_alive:
-                        unassign_specific_colab_endpoints(self.colab_bin, still_alive or own_endpoints)
-            elif alloc_attempted:
-                # Re-check strictly for endpoints newly created after pre_existing_endpoints (never account-wide)
+                    cur_endpoints = list_colab_assignment_endpoints(self.colab_bin)
+                    if cur_endpoints is not None:
+                        still_alive = cur_endpoints & own_endpoints
+                        if still_alive:
+                            unassign_specific_colab_endpoints(self.colab_bin, still_alive)
+                    elif stop_rc != 0:
+                        unassign_specific_colab_endpoints(self.colab_bin, own_endpoints)
+            elif alloc_attempted and pre_existing_endpoints is not None:
+                # Re-check strictly for endpoints newly created after a verified baseline snapshot (never account-wide)
                 with self.alloc_lock:
                     lock_fp = _with_cross_process_alloc_lock()
                     try:
-                        orphan_endpoints = list_colab_assignment_endpoints(self.colab_bin) - pre_existing_endpoints
-                        if orphan_endpoints:
-                            unassign_specific_colab_endpoints(self.colab_bin, orphan_endpoints)
+                        cur_endpoints = list_colab_assignment_endpoints(self.colab_bin)
+                        if cur_endpoints is not None:
+                            orphan_endpoints = cur_endpoints - pre_existing_endpoints
+                            if orphan_endpoints:
+                                unassign_specific_colab_endpoints(self.colab_bin, orphan_endpoints)
                     finally:
                         _release_cross_process_alloc_lock(lock_fp)
             shutil.rmtree(workdir, ignore_errors=True)

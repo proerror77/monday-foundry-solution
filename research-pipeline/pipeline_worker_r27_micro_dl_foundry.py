@@ -54,14 +54,15 @@ except ImportError:
 PINNED_GCS_BUCKET = os.environ.get("MONDAY_GCS_BUCKET", "monday-oi-research-2026")
 SEALED_HOLDOUT_FROM = "2026-12-08T00:00:00Z"
 MICRO_DAYS = ("2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07")
-MICRO_PANEL_OBJECT = "microstructure-dl-v1/bybit_bn_micro_5s_5d_36sym.npz"
-MICRO_META_OBJECT = "microstructure-dl-v1/bybit_bn_micro_5s_5d_36sym_meta.json"
+MICRO_PANEL_OBJECT = "microstructure-dl-v1/bybit_bn_micro_5s_5d_36sym_v2.npz"
+MICRO_META_OBJECT = "microstructure-dl-v1/bybit_bn_micro_5s_5d_36sym_v2_meta.json"
 PINNED_MICRO_5D_SPEC_SHA256 = hashlib.sha256(
     b"monday_micro_dl_v1|market_raw/2026-12-03..2026-12-07|36sym|5s|sealed<2026-12-08T00:00:00Z"
 ).hexdigest()
 
 BIN_MS = 5000
 BINS_PER_HOUR = 3600_000 // BIN_MS  # 720
+MAX_BBO_STALE_BARS = 12  # 60s max causal carry-forward for L1 BBO quotes; longer gaps invalidate BBO
 SEQ_LEN = 60  # 60 * 5s = 5 minutes of raw 5s microstructure history
 N_CHANNELS = 18
 HORIZONS = (6, 24, 60)  # 30s, 2m, 5m in 5s bars
@@ -108,33 +109,27 @@ def verify_requested_micro_digest(req_digest: str) -> str:
 
 
 def _iter_gcs_ndjson_gz(sess: requests.Session, bucket: str, obj: str, tok: str):
+    """Single-attempt O(N) gzip NDJSON streamer; retries happen atomically at the hour boundary to prevent duplicate replay."""
     url = f"https://storage.googleapis.com/storage/v1/b/{bucket}/o/{urllib.parse.quote(obj, safe='')}?alt=media"
-    for att in range(3):
-        try:
-            with sess.get(url, headers={"Authorization": f"Bearer {tok}"}, stream=True, timeout=(15, 180)) as r:
-                if r.status_code == 404:
-                    return
-                r.raise_for_status()
-                dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
-                buf = b""
-                for chunk in r.iter_content(chunk_size=1 << 20):
-                    if not chunk:
-                        continue
-                    buf += dec.decompress(chunk)
-                    parts = buf.split(b"\n")
-                    buf = parts.pop()
-                    for line in parts:
-                        if line:
-                            yield line
-                buf += dec.flush()
-                for line in buf.split(b"\n"):
-                    if line:
-                        yield line
+    with sess.get(url, headers={"Authorization": f"Bearer {tok}"}, stream=True, timeout=(15, 180)) as r:
+        if r.status_code == 404:
             return
-        except Exception:
-            if att == 2:
-                raise
-            time.sleep(2.0 * (att + 1))
+        r.raise_for_status()
+        dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        buf = b""
+        for chunk in r.iter_content(chunk_size=1 << 20):
+            if not chunk:
+                continue
+            buf += dec.decompress(chunk)
+            parts = buf.split(b"\n")
+            buf = parts.pop()
+            for line in parts:
+                if line:
+                    yield line
+        buf += dec.flush()
+        for line in buf.split(b"\n"):
+            if line:
+                yield line
 
 
 def _parse_one_hour(args: tuple) -> tuple:
@@ -148,11 +143,16 @@ def _parse_one_hour(args: tuple) -> tuple:
             _orjson = None
     day, hour_i, bucket, tok = args
     loads = _orjson.loads if _orjson is not None else json.loads
-    sess = requests.Session()
-    try:
-        return _parse_one_hour_with_session(sess, loads, day, hour_i, bucket, tok)
-    finally:
-        sess.close()
+    for att in range(3):
+        sess = requests.Session()
+        try:
+            return _parse_one_hour_with_session(sess, loads, day, hour_i, bucket, tok)
+        except Exception:
+            if att == 2:
+                raise
+            time.sleep(2.0 * (att + 1))
+        finally:
+            sess.close()
 
 
 def _parse_one_hour_with_session(sess: requests.Session, loads, day: str, hour_i: int, bucket: str, tok: str) -> tuple:
@@ -162,6 +162,7 @@ def _parse_one_hour_with_session(sess: requests.Session, loads, day: str, hour_i
     ns, nb = len(SYMBOLS_36), BINS_PER_HOUR
 
     # State fields (NaN when no update in bin; causally forward-filled after stitching all 120 hours)
+    bb_ticker_obs = np.zeros((ns, nb), np.uint8)
     bb_bid1 = np.full((ns, nb), np.nan, np.float32)
     bb_ask1 = np.full((ns, nb), np.nan, np.float32)
     bb_bid1_sz = np.full((ns, nb), np.nan, np.float32)
@@ -201,6 +202,8 @@ def _parse_one_hour_with_session(sess: requests.Session, loads, day: str, hour_i
         if s is None:
             continue
         b = (r_ms - hour_t0_ms) // BIN_MS
+        if any(dd.get(k) for k in ("bid1Price", "ask1Price", "bid1Size", "ask1Size", "lastPrice", "markPrice")):
+            bb_ticker_obs[s, b] = 1
         v = dd.get("bid1Price")
         if v:
             bb_bid1[s, b] = float(v)
@@ -336,16 +339,49 @@ def _parse_one_hour_with_session(sess: requests.Session, loads, day: str, hour_i
         day, hour_i,
         bb_bid1, bb_ask1, bb_bid1_sz, bb_ask1_sz, bb_oi_usd, bb_mark, bb_index, bb_funding, bn_last,
         bb_buy_usd, bb_sell_usd, bb_lrg_buy, bb_lrg_sell, bb_tr_cnt, bb_tr_hi, bb_tr_lo,
-        bn_buy_usd, bn_sell_usd, liq_buy_usd, liq_sell_usd,
+        bn_buy_usd, bn_sell_usd, liq_buy_usd, liq_sell_usd, bb_ticker_obs,
     )
 
 
-def causal_ffill_2d(arr: np.ndarray) -> np.ndarray:
-    """Strictly causal forward fill along axis=1 (never backward-fills future values)."""
+def causal_ffill_2d(arr: np.ndarray, max_stale_bars: int = None) -> np.ndarray:
+    """Strictly causal forward fill along axis=1 (never backward-fills future values; optional staleness cap)."""
     out = arr.copy()
+    ns, nbar = out.shape
+    if max_stale_bars is None:
+        for t in range(1, nbar):
+            m = np.isnan(out[:, t])
+            if np.any(m):
+                out[m, t] = out[m, t - 1]
+        return out
+    age = np.where(np.isnan(out[:, 0]), max_stale_bars + 1, 0).astype(np.int32)
+    for t in range(1, nbar):
+        obs = ~np.isnan(out[:, t])
+        age = np.where(obs, 0, np.minimum(age + 1, max_stale_bars + 1))
+        fill_m = (~obs) & (age <= max_stale_bars)
+        if np.any(fill_m):
+            out[fill_m, t] = out[fill_m, t - 1]
+    return out
+
+
+def compute_bbo_fresh_mask(bbo_obs: np.ndarray, max_stale_bars: int = MAX_BBO_STALE_BARS) -> np.ndarray:
+    """Strictly causal freshness mask: True only within `max_stale_bars` of an observed BBO update."""
+    ns, nbar = bbo_obs.shape
+    fresh = np.zeros((ns, nbar), dtype=np.bool_)
+    age = np.full(ns, max_stale_bars + 1, dtype=np.int32)
+    for t in range(nbar):
+        obs = bbo_obs[:, t] > 0
+        age = np.where(obs, 0, np.minimum(age + 1, max_stale_bars + 1))
+        fresh[:, t] = age <= max_stale_bars
+    return fresh
+
+
+def causal_ffill_within_fresh(arr: np.ndarray, fresh_mask: np.ndarray) -> np.ndarray:
+    """Strictly causal forward fill that resets across stale/outage gaps so pre-outage quotes never leak past an outage."""
+    out = arr.copy()
+    out[~fresh_mask] = np.nan
     nbar = out.shape[1]
     for t in range(1, nbar):
-        m = np.isnan(out[:, t])
+        m = np.isnan(out[:, t]) & fresh_mask[:, t]
         if np.any(m):
             out[m, t] = out[m, t - 1]
     return out
@@ -353,13 +389,17 @@ def causal_ffill_2d(arr: np.ndarray) -> np.ndarray:
 
 def load_or_materialize_micro_panel(data_dir: Path, tok: str) -> tuple:
     verify_days_before_sealed_holdout(MICRO_DAYS, SEALED_HOLDOUT_FROM)
-    local_npz = data_dir / "bybit_bn_micro_5s_5d_36sym.npz"
+    local_npz = data_dir / "bybit_bn_micro_5s_5d_36sym_v2.npz"
     # Check if immutable materialized panel already exists in GCS
     meta_url = f"https://storage.googleapis.com/storage/v1/b/{PINNED_GCS_BUCKET}/o/{urllib.parse.quote(MICRO_META_OBJECT, safe='')}?alt=media"
     r_meta = requests.get(meta_url, headers={"Authorization": f"Bearer {tok}"}, timeout=30)
     if r_meta.status_code == 200:
         meta = r_meta.json()
-        if meta.get("spec_sha256") == PINNED_MICRO_5D_SPEC_SHA256 and meta.get("panel_sha256"):
+        if (
+            meta.get("schema") == "monday.micro_5s_panel.v2"
+            and meta.get("spec_sha256") == PINNED_MICRO_5D_SPEC_SHA256
+            and meta.get("panel_sha256")
+        ):
             print(f"[R27] Downloading cached immutable 5d 5s micro panel (sha={meta['panel_sha256'][:16]})...", flush=True)
             npz_url = f"https://storage.googleapis.com/storage/v1/b/{PINNED_GCS_BUCKET}/o/{urllib.parse.quote(MICRO_PANEL_OBJECT, safe='')}?alt=media"
             r_npz = requests.get(npz_url, headers={"Authorization": f"Bearer {tok}"}, timeout=300)
@@ -369,7 +409,8 @@ def load_or_materialize_micro_panel(data_dir: Path, tok: str) -> tuple:
             if got != meta["panel_sha256"]:
                 raise ValueError(f"Cached panel SHA mismatch: {got} != {meta['panel_sha256']}")
             z = np.load(local_npz)
-            return {k: z[k] for k in z.files}, got
+            if "bb_ticker_obs" in z.files:
+                return {k: z[k] for k in z.files}, got
 
     # Build fresh from pinned raw GCS streams (2026-12-03..2026-12-07) in parallel
     t_b0 = time.time()
@@ -383,12 +424,17 @@ def load_or_materialize_micro_panel(data_dir: Path, tok: str) -> tuple:
     keys = [
         "bb_bid1", "bb_ask1", "bb_bid1_sz", "bb_ask1_sz", "bb_oi_usd", "bb_mark", "bb_index", "bb_funding", "bn_last",
         "bb_buy_usd", "bb_sell_usd", "bb_lrg_buy", "bb_lrg_sell", "bb_tr_cnt", "bb_tr_hi", "bb_tr_lo",
-        "bn_buy_usd", "bn_sell_usd", "liq_buy_usd", "liq_sell_usd",
+        "bn_buy_usd", "bn_sell_usd", "liq_buy_usd", "liq_sell_usd", "bb_ticker_obs",
     ]
     panel = {}
     for k in keys:
-        dt = np.int32 if k == "bb_tr_cnt" else np.float32
-        fill_val = 0 if dt == np.int32 else (np.nan if k in ("bb_bid1", "bb_ask1", "bb_bid1_sz", "bb_ask1_sz", "bb_oi_usd", "bb_mark", "bb_index", "bb_funding", "bn_last", "bb_tr_hi", "bb_tr_lo") else 0.0)
+        if k == "bb_tr_cnt":
+            dt, fill_val = np.int32, 0
+        elif k == "bb_ticker_obs":
+            dt, fill_val = np.uint8, 0
+        else:
+            dt = np.float32
+            fill_val = np.nan if k in ("bb_bid1", "bb_ask1", "bb_bid1_sz", "bb_ask1_sz", "bb_oi_usd", "bb_mark", "bb_index", "bb_funding", "bn_last", "bb_tr_hi", "bb_tr_lo") else 0.0
         panel[k] = np.full((ns, nbar), fill_val, dtype=dt)
 
     day_to_idx = {d: i for i, d in enumerate(MICRO_DAYS)}
@@ -403,15 +449,20 @@ def load_or_materialize_micro_panel(data_dir: Path, tok: str) -> tuple:
             if done_cnt % 6 == 0 or done_cnt == n_hours:
                 print(f"  parsed {done_cnt}/{n_hours} hours ({time.time() - t_b0:.1f}s)", flush=True)
 
-    for k in ("bb_bid1", "bb_ask1", "bb_bid1_sz", "bb_ask1_sz", "bb_oi_usd", "bb_mark", "bb_index", "bb_funding", "bn_last"):
-        panel[k] = causal_ffill_2d(panel[k])
+    # Causal forward-fill state fields within live freshness windows so missing/404 outage hours never leak stale quotes
+    fresh_bbo = compute_bbo_fresh_mask(panel["bb_ticker_obs"], MAX_BBO_STALE_BARS)
+    for k in ("bb_bid1", "bb_ask1", "bb_bid1_sz", "bb_ask1_sz"):
+        panel[k] = causal_ffill_within_fresh(panel[k], fresh_bbo)
+    for k in ("bb_oi_usd", "bb_mark", "bb_index", "bb_funding", "bn_last"):
+        panel[k] = causal_ffill_2d(panel[k], max_stale_bars=MAX_BBO_STALE_BARS * 5)
 
     np.savez_compressed(local_npz, **panel)
     panel_sha = sha256_file(local_npz)
     meta = {
-        "schema": "monday.micro_5s_panel.v1",
+        "schema": "monday.micro_5s_panel.v2",
         "spec_sha256": PINNED_MICRO_5D_SPEC_SHA256,
         "panel_sha256": panel_sha,
+        "max_bbo_stale_bars": MAX_BBO_STALE_BARS,
         "days": list(MICRO_DAYS),
         "sealed_holdout_from": SEALED_HOLDOUT_FROM,
         "bin_ms": BIN_MS,
@@ -452,6 +503,8 @@ def build_causal_channels_and_targets(panel: dict, train_end: int) -> dict:
     ns, nb = bid1.shape
 
     valid_bbo = np.isfinite(bid1) & np.isfinite(ask1) & (bid1 > 0.0) & (ask1 >= bid1)
+    if "bb_ticker_obs" in panel:
+        valid_bbo = valid_bbo & compute_bbo_fresh_mask(panel["bb_ticker_obs"], MAX_BBO_STALE_BARS)
     mid = np.where(valid_bbo, 0.5 * (bid1 + ask1), np.nan)
     spread_bps = np.where(valid_bbo, np.clip(1e4 * (ask1 - bid1) / np.maximum(mid, 1e-12), 0.0, 200.0), np.nan)
 
@@ -733,6 +786,23 @@ def predict_torch_slice(model, norm_18: np.ndarray, lo: int, hi: int, device) ->
     return out
 
 
+def _average_ranks(x: np.ndarray) -> np.ndarray:
+    """Compute tie-aware average ranks (midranks) in pure NumPy."""
+    n = len(x)
+    if n == 0:
+        return np.zeros(0, dtype=np.float64)
+    order = np.argsort(x, kind="mergesort")
+    xs = x[order]
+    ranks_sorted = np.empty(n, dtype=np.float64)
+    edges = np.concatenate(([0], np.flatnonzero(xs[1:] != xs[:-1]) + 1, [n]))
+    for i in range(len(edges) - 1):
+        lo, hi = int(edges[i]), int(edges[i + 1])
+        ranks_sorted[lo:hi] = 0.5 * (lo + hi - 1)
+    ranks = np.empty(n, dtype=np.float64)
+    ranks[order] = ranks_sorted
+    return ranks
+
+
 def compute_ic_metrics(pred: np.ndarray, actual: np.ndarray, valid: np.ndarray) -> dict:
     m = valid & np.isfinite(pred) & np.isfinite(actual)
     p = pred[m].astype(np.float64)
@@ -741,15 +811,17 @@ def compute_ic_metrics(pred: np.ndarray, actual: np.ndarray, valid: np.ndarray) 
         return {"ic": 0.0, "rank_ic": 0.0, "top05_ls_bps": 0.0, "top1_ls_bps": 0.0, "top05_hit": 0.0}
     p_c = p - p.mean()
     a_c = a - a.mean()
-    ic = float((p_c @ a_c) / max(math.sqrt(float((p_c @ p_c) * (a_c @ a_c))), 1e-12))
-    # Fast RankIC via argsort ranks on subsample (100k cap for speed)
+    ic_den = math.sqrt(float((p_c @ p_c) * (a_c @ a_c)))
+    ic = float((p_c @ a_c) / ic_den) if ic_den > 1e-12 else 0.0
+    # Tie-aware Spearman RankIC on subsample (100k cap for speed)
     step = max(1, len(p) // 100_000)
     ps, as_ = p[::step], a[::step]
-    rp = np.argsort(np.argsort(ps)).astype(np.float64)
-    ra = np.argsort(np.argsort(as_)).astype(np.float64)
+    rp = _average_ranks(ps)
+    ra = _average_ranks(as_)
     rp -= rp.mean()
     ra -= ra.mean()
-    ric = float((rp @ ra) / max(math.sqrt(float((rp @ rp) * (ra @ ra))), 1e-12))
+    ric_den = math.sqrt(float((rp @ rp) * (ra @ ra)))
+    ric = float((rp @ ra) / ric_den) if ric_den > 1e-12 else 0.0
     q995, q005 = np.quantile(p, [0.995, 0.005])
     q99, q01 = np.quantile(p, [0.99, 0.01])
     top05_long = float(a[p >= q995].mean()) if np.any(p >= q995) else 0.0
@@ -804,6 +876,25 @@ def simulate_nonrigid_execution(
     sym_counts = {}
     hourly_pnl = np.zeros(max(1, (L + BINS_PER_HOUR - 1) // BINS_PER_HOUR), np.float64)
 
+    def _settle_close(s: int, pos: dict, ex_px: float, eff_fee_bps: float, close_t: int):
+        nonlocal equity, peak, max_dd, n_long, n_short
+        sd = pos["side"]
+        gross = 1e4 * sd * (ex_px - pos["entry_px"]) / pos["entry_px"]
+        net = gross - eff_fee_bps
+        slot_usd = (equity / float(max_concurrent)) * pos["size_w"]
+        pnl_usd = slot_usd * net * 1e-4
+        equity = max(1.0, equity + pnl_usd)
+        peak = max(peak, equity)
+        max_dd = max(max_dd, 100.0 * (peak - equity) / max(peak, 1.0))
+        trades_gross.append(gross)
+        trades_net.append(net)
+        hourly_pnl[min(close_t // BINS_PER_HOUR, len(hourly_pnl) - 1)] += pnl_usd
+        if sd == 1:
+            n_long += 1
+        else:
+            n_short += 1
+        sym_counts[s] = sym_counts.get(s, 0) + 1
+
     for t in range(L - 2):
         # 1. Model-driven dynamic exit check on open positions
         for s in list(open_pos.keys()):
@@ -819,12 +910,14 @@ def simulate_nonrigid_execution(
                 if not valid_bbo[s, t]:
                     continue
                 eff_fee_bps = fee_rt_bps
+                close_t = t
                 if mode == "taker" or fee_rt_bps >= 7.0:
                     # Conservative cross-spread exit at live L1 bid1 (Long) or ask1 (Short)
                     ex_px = float(bid1[s, t]) if sd == 1 else float(ask1[s, t])
                 else:
                     # Strict trade-through passive exit at mid during bar t+1; if unfilled, cross live L1 at t+1 paying full maker+taker 7.5bp!
                     mid_t = 0.5 * (float(bid1[s, t]) + float(ask1[s, t]))
+                    close_t = t + 1
                     if sd == 1 and np.isfinite(tr_hi[s, t + 1]) and float(tr_hi[s, t + 1]) > mid_t:
                         ex_px = mid_t
                     elif sd == -1 and np.isfinite(tr_lo[s, t + 1]) and float(tr_lo[s, t + 1]) < mid_t:
@@ -834,41 +927,32 @@ def simulate_nonrigid_execution(
                             continue
                         ex_px = float(bid1[s, t + 1]) if sd == 1 else float(ask1[s, t + 1])
                         eff_fee_bps = max(fee_rt_bps, 7.5)
-                gross = 1e4 * sd * (ex_px - pos["entry_px"]) / pos["entry_px"]
-                net = gross - eff_fee_bps
-                slot_usd = (equity / float(max_concurrent)) * pos["size_w"]
-                pnl_usd = slot_usd * net * 1e-4
-                equity = max(1.0, equity + pnl_usd)
-                peak = max(peak, equity)
-                max_dd = max(max_dd, 100.0 * (peak - equity) / max(peak, 1.0))
-                trades_gross.append(gross)
-                trades_net.append(net)
-                hourly_pnl[t // BINS_PER_HOUR] += pnl_usd
-                if sd == 1:
-                    n_long += 1
-                else:
-                    n_short += 1
-                sym_counts[s] = sym_counts.get(s, 0) + 1
+                _settle_close(s, pos, ex_px, eff_fee_bps, close_t)
                 reentry_blocked_until[s] = t + 2 if (mode != "taker" and fee_rt_bps < 7.0) else t + 1
                 del open_pos[s]
 
-        # 2. Non-rigid continuous entry ranking across all 36 symbols
+        # 2. Non-rigid continuous entry ranking across all 36 symbols (reserve slots strictly using time-t info!)
         settling_slots = sum(1 for u in reentry_blocked_until.values() if u > t + 1)
-        if len(open_pos) + settling_slots >= max_concurrent:
+        free_slots = max_concurrent - len(open_pos) - settling_slots
+        if free_slots <= 0:
             continue
         req_edge = hurdle_bps + (spread_bps[:, t] if mode == "taker" else np.zeros(ns, np.float32))
         abs_al = np.abs(alpha_bps[:, t])
         cands = np.nonzero((abs_al > req_edge) & valid_bbo[:, t] & (spread_bps[:, t] <= 25.0))[0]
         if len(cands) == 0:
             continue
-        # Rank by risk-adjusted edge (|alpha| - req_edge) / vol_hat
+        # Rank by risk-adjusted edge (|alpha| - req_edge) / vol_hat and reserve at most `free_slots` orders BEFORE checking t+1 fills
         scores = (abs_al[cands] - req_edge[cands]) / np.maximum(vol_hat[cands, t], 5.0)
+        submitted = []
         for s in cands[np.argsort(-scores)]:
-            if len(open_pos) + settling_slots >= max_concurrent:
+            if len(submitted) >= free_slots:
                 break
             si = int(s)
             if si in open_pos or t < reentry_blocked_until.get(si, 0):
                 continue
+            submitted.append(si)
+
+        for si in submitted:
             al = float(alpha_bps[si, t])
             sd = 1 if al > 0.0 else -1
             sz_w = float(np.clip(abs(al) / max(float(vol_hat[si, t]), 10.0), 0.25, 1.0))
@@ -876,7 +960,7 @@ def simulate_nonrigid_execution(
                 epx = float(ask1[si, t]) if sd == 1 else float(bid1[si, t])
                 open_pos[si] = {"side": sd, "entry_px": epx, "entry_t": t, "size_w": sz_w}
             else:
-                # Passive L1 limit at bar t, filled strictly on trade-through during bar t+1
+                # Passive L1 limit at bar t, filled strictly on trade-through during bar t+1 (unfilled order still consumed its reserved slot at t)
                 lim = float(bid1[si, t]) if sd == 1 else float(ask1[si, t])
                 filled = (
                     (sd == 1 and np.isfinite(tr_lo[si, t + 1]) and float(tr_lo[si, t + 1]) < lim)
@@ -884,6 +968,21 @@ def simulate_nonrigid_execution(
                 )
                 if filled:
                     open_pos[si] = {"side": sd, "entry_px": lim, "entry_t": t + 1, "size_w": sz_w}
+
+    # 3. Explicitly settle any remaining open positions at the final valid L1 quote with conservative exit fees
+    for s in list(open_pos.keys()):
+        pos = open_pos[s]
+        sd = pos["side"]
+        t_liq = None
+        for t_cand in range(L - 1, pos["entry_t"] - 1, -1):
+            if valid_bbo[s, t_cand]:
+                t_liq = t_cand
+                break
+        if t_liq is not None:
+            ex_px = float(bid1[s, t_liq]) if sd == 1 else float(ask1[s, t_liq])
+            eff_fee_bps = fee_rt_bps if mode == "taker" else max(fee_rt_bps, 7.5)
+            _settle_close(s, pos, ex_px, eff_fee_bps, t_liq)
+        del open_pos[s]
 
     n_tr = len(trades_net)
     arr_n = np.array(trades_net, np.float64) if n_tr else np.zeros(0)

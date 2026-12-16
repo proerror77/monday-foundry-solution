@@ -295,11 +295,45 @@ try:
 except ValueError as e:
     assert 'Untrusted or invalid modelArtifactUri' in str(e)
 
-# 5. Orphan cleanup only targets newly-allocated endpoints (never pre-existing healthy allocations)
-pre = {'ep-other-job-1'}
-after = {'ep-other-job-1', 'ep-this-orphan-2'}
-diff = after - pre
-assert diff == {'ep-this-orphan-2'}
+# 5. Endpoint cleanup requires a verified baseline snapshot (None baseline probe must NEVER unassign unrelated endpoints)
+import unittest.mock as mock
+assert mod.list_colab_assignment_endpoints('/nonexistent/colab') is None
+
+probe_seq = iter([None, {'ep-unrelated-other-job', 'ep-mine'}, {'ep-unrelated-other-job'}])
+unassigned_calls = []
+class _FakeProc:
+    def __init__(self, rc=0):
+        self.returncode = rc
+        self.stdout = ''
+        self.stderr = ''
+def _fake_run(cmd, *a, **kw):
+    if 'upload' in cmd:
+        raise RuntimeError('simulated post-alloc failure')
+    return _FakeProc(0)
+with (
+    mock.patch.object(mod, 'check_colab_adc_ready', return_value={'ready': True, 'reason': 'ok'}),
+    mock.patch.object(mod, 'list_colab_assignment_endpoints', side_effect=lambda _: next(probe_seq)),
+    mock.patch.object(mod, 'unassign_specific_colab_endpoints', side_effect=lambda _, eps: unassigned_calls.append(set(eps))),
+    mock.patch.object(mod.subprocess, 'run', side_effect=_fake_run),
+    mock.patch.object(train_svc, '_post_foundry_completion', return_value=None),
+):
+    train_svc.jobs['inv-probe-fail'] = {'status': 'queued'}
+    train_svc._run_job('inv-probe-fail', 'job-probe-fail', 'T4', dict(base_train['input'], workerMode='monday_deep_wick_v1'))
+assert unassigned_calls == [], f'failed baseline probe must never unassign unrelated endpoints, got {unassigned_calls}'
+
+# 5b. With verified baseline snapshot, cleanup unassigns ONLY this job's still-alive endpoint (never pre-existing)
+probe_seq2 = iter([{'ep-preexisting'}, {'ep-preexisting', 'ep-this-job'}, {'ep-preexisting', 'ep-this-job'}])
+unassigned_calls2 = []
+with (
+    mock.patch.object(mod, 'check_colab_adc_ready', return_value={'ready': True, 'reason': 'ok'}),
+    mock.patch.object(mod, 'list_colab_assignment_endpoints', side_effect=lambda _: next(probe_seq2)),
+    mock.patch.object(mod, 'unassign_specific_colab_endpoints', side_effect=lambda _, eps: unassigned_calls2.append(set(eps))),
+    mock.patch.object(mod.subprocess, 'run', side_effect=_fake_run),
+    mock.patch.object(train_svc, '_post_foundry_completion', return_value=None),
+):
+    train_svc.jobs['inv-probe-ok'] = {'status': 'queued'}
+    train_svc._run_job('inv-probe-ok', 'job-probe-ok', 'T4', dict(base_train['input'], workerMode='monday_deep_wick_v1'))
+assert unassigned_calls2 == [{'ep-this-job'}], f'expected only ep-this-job unassigned, got {unassigned_calls2}'
 
 # 6. health_payload reflects Colab readiness in top-level ok/healthy/status (fail closed when colab CLI missing)
 hp_unready = train_svc.health_payload()
@@ -678,9 +712,14 @@ except ImportError:
     raise SystemExit(0)
 
 tree = ast.parse(src)
-ns = {'datetime': datetime, 'hashlib': hashlib, 'math': math, 'np': np, 'time': time, 'urllib': __import__('urllib'), 'zlib': zlib, 'requests': type('R', (), {'Session': object})}
-wanted_assigns = {'SEALED_HOLDOUT_FROM', 'MICRO_DAYS', 'PINNED_MICRO_5D_SPEC_SHA256', 'BIN_MS', 'BINS_PER_HOUR', 'SEQ_LEN', 'N_CHANNELS', 'HORIZONS', 'SYMBOLS_36'}
-wanted_fns = {'_parse_utc_ms', 'verify_days_before_sealed_holdout', 'verify_requested_micro_digest', '_iter_gcs_ndjson_gz', '_rolling_mean_2d', 'causal_ffill_2d', 'compute_ic_metrics', 'simulate_nonrigid_execution'}
+ns = {'datetime': datetime, 'hashlib': hashlib, 'json': __import__('json'), 'math': math, 'np': np, 'time': time, 'urllib': __import__('urllib'), 'zlib': zlib, '_orjson': None, 'requests': type('R', (), {'Session': object})}
+wanted_assigns = {'SEALED_HOLDOUT_FROM', 'MICRO_DAYS', 'PINNED_MICRO_5D_SPEC_SHA256', 'BIN_MS', 'BINS_PER_HOUR', 'MAX_BBO_STALE_BARS', 'SEQ_LEN', 'N_CHANNELS', 'HORIZONS', 'LARGE_TRADE_USD', 'SYMBOLS_36', 'SYM_IDX', 'BTC_IDX'}
+wanted_fns = {
+    '_parse_utc_ms', 'verify_days_before_sealed_holdout', 'verify_requested_micro_digest',
+    '_iter_gcs_ndjson_gz', '_parse_one_hour', '_parse_one_hour_with_session', '_rolling_mean_2d',
+    'causal_ffill_2d', 'compute_bbo_fresh_mask', 'causal_ffill_within_fresh',
+    '_average_ranks', 'compute_ic_metrics', 'simulate_nonrigid_execution',
+}
 for node in tree.body:
     if isinstance(node, ast.Assign):
         if any(isinstance(t, ast.Name) and t.id in wanted_assigns for t in node.targets):
@@ -696,28 +735,42 @@ try:
 except ValueError as e:
     assert 'Holdout boundary violation' in str(e)
 
-# 2. Causal forward fill propagates forward only (leading NaNs stay NaN; zero backward lookahead!)
+# 2. Causal forward fill & freshness mask invalidate missing/outage gaps and never leak pre-outage quotes across gaps
 a = np.array([[np.nan, 10.0, np.nan, np.nan, 12.0]], dtype=np.float32)
 f = ns['causal_ffill_2d'](a)
 assert np.isnan(f[0, 0]) and f[0, 1] == 10.0 and f[0, 2] == 10.0 and f[0, 3] == 10.0 and f[0, 4] == 12.0
+
+# Bounded staleness: gap > max_stale_bars=2 goes NaN; fresh-window ffill resets across outage (no resurrection when ticker resumes without bid1)
+obs = np.array([[1, 0, 0, 0, 0, 1, 1]], dtype=np.uint8)
+fresh = ns['compute_bbo_fresh_mask'](obs, max_stale_bars=2)
+assert fresh[0].tolist() == [True, True, True, False, False, True, True], f'unexpected fresh mask: {fresh[0].tolist()}'
+raw_px = np.array([[100.0, np.nan, np.nan, np.nan, np.nan, np.nan, 105.0]], dtype=np.float32)
+ff_fresh = ns['causal_ffill_within_fresh'](raw_px, fresh)
+assert ff_fresh[0, 0] == 100.0 and ff_fresh[0, 2] == 100.0
+assert np.isnan(ff_fresh[0, 3]) and np.isnan(ff_fresh[0, 4])
+assert np.isnan(ff_fresh[0, 5]), f'pre-outage price leaked into resumed bar 5: {ff_fresh[0]}'
+assert ff_fresh[0, 6] == 105.0
 
 # 2b. Causal _rolling_mean_2d matches exact causal window [t-w+1..t] including t=w-1 with zero lookahead
 rm_in = np.array([[1.0, 2.0, 3.0, 10.0, 20.0]], dtype=np.float32)
 rm_out = ns['_rolling_mean_2d'](rm_in, 3)
 assert abs(rm_out[0, 2] - 2.0) < 1e-6 and abs(rm_out[0, 3] - 5.0) < 1e-6 and abs(rm_out[0, 4] - 11.0) < 1e-6
 
-# 2c. _iter_gcs_ndjson_gz decodes multi-chunk gzip streams in O(N) including final line without trailing newline
+# 2c. _iter_gcs_ndjson_gz decodes multi-chunk gzip streams in O(N) AND atomic hour retry never double-counts dropped streams
 gz_payload = gzip.compress(b'{"a":1}\\n{"a":2}\\n\\n{"a":3}')
 class _FakeResp:
-    def __init__(self, status, data):
+    def __init__(self, status, data, fail_after_chunks=None):
         self.status_code = status
         self._data = data
+        self._fail_after = fail_after_chunks
     def __enter__(self): return self
     def __exit__(self, *a): return False
     def raise_for_status(self):
         if self.status_code >= 400: raise RuntimeError('http err')
     def iter_content(self, chunk_size=1):
-        for i in range(0, len(self._data), 7):
+        for ci, i in enumerate(range(0, len(self._data), 7)):
+            if self._fail_after is not None and ci == self._fail_after:
+                raise ConnectionError('mid-stream drop')
             yield self._data[i:i + 7]
 class _FakeSess:
     def __init__(self, status, data): self.status, self.data = status, data
@@ -725,6 +778,52 @@ class _FakeSess:
 lines = list(ns['_iter_gcs_ndjson_gz'](_FakeSess(200, gz_payload), 'b', 'o.ndjson.gz', 'tok'))
 assert lines == [b'{"a":1}', b'{"a":2}', b'{"a":3}'], f'unexpected gz lines: {lines}'
 assert list(ns['_iter_gcs_ndjson_gz'](_FakeSess(404, b''), 'b', 'missing.gz', 'tok')) == []
+
+# Atomic retry test: mid-stream failure after yielding a complete trade line MUST NOT replay/double-count notional
+t0_ms = ns['_parse_utc_ms']('2026-12-03T00:00:00Z')
+trade_line = ('{"r":' + str(t0_ms + 1000) + ',"d":{"data":[{"s":"BTCUSDT","p":"100.0","v":"2.0","S":"Buy"}]}}\\n').encode()
+gz_trade = gzip.compress(trade_line + trade_line)
+attempt_no = {'n': 0}
+class _FlakySess:
+    def __init__(self):
+        attempt_no['n'] += 1
+        self.att = attempt_no['n']
+    def get(self, url, *a, **kw):
+        if 'bybit_trades_00' in url:
+            if self.att == 1:
+                # Yield first complete line (200 USD), then drop mid-stream!
+                class _DropResp:
+                    status_code = 200
+                    def __enter__(self): return self
+                    def __exit__(self, *a): return False
+                    def raise_for_status(self): pass
+                    def iter_content(self, chunk_size=1):
+                        z = zlib.compressobj(6, zlib.DEFLATED, 16 + zlib.MAX_WBITS)
+                        yield z.compress(trade_line) + z.flush(zlib.Z_SYNC_FLUSH)
+                        raise ConnectionError('dropped after first line')
+                return _DropResp()
+            return _FakeResp(200, gz_trade)
+        return _FakeResp(404, b'')
+    def close(self): pass
+orig_sleep = ns['time'].sleep
+ns['time'] = type('T', (), {'sleep': staticmethod(lambda _: None)})
+ns['requests'] = type('R', (), {'Session': _FlakySess})
+try:
+    hr = ns['_parse_one_hour'](('2026-12-03', 0, 'b', 'tok'))
+finally:
+    ns['time'] = time
+assert attempt_no['n'] == 2
+bb_buy_usd = hr[2 + 9]   # index of bb_buy_usd in return tuple
+bb_tr_cnt = hr[2 + 13]   # index of bb_tr_cnt in return tuple
+assert abs(float(bb_buy_usd[0, 0]) - 400.0) < 1e-4 and int(bb_tr_cnt[0, 0]) == 2, f'duplicate replay detected: buy={bb_buy_usd[0,0]} cnt={bb_tr_cnt[0,0]}'
+
+# 2d. Tie-aware RankIC: constant arrays MUST yield 0.0 (never 1.0!), ties use exact midranks
+const_arr = np.full((1, 200), 5.0, dtype=np.float32)
+valid_200 = np.ones((1, 200), dtype=np.bool_)
+m_const = ns['compute_ic_metrics'](const_arr, const_arr, valid_200)
+assert m_const['ic'] == 0.0 and m_const['rank_ic'] == 0.0, f'constant arrays produced non-zero IC: {m_const}'
+r_ties = ns['_average_ranks'](np.array([10.0, 10.0, 20.0, 10.0]))
+assert np.allclose(r_ties, [1.0, 1.0, 3.0, 1.0]), f'unexpected tie midranks: {r_ties}'
 
 # 3. Non-rigid passive_entry simulation requires strict trade-through fill and charges >=7.5bp taker fallback when passive exit misses
 nsym, L = 1, 10
@@ -748,6 +847,30 @@ assert abs(res['mean_net_bps'] - (-7.5)) < 1e-6, f'expected -7.5bp taker fallbac
 tr_lo[0, 2] = 100.0
 res_nofill = ns['simulate_nonrigid_execution'](alpha, vol, bid1, ask1, spr, tr_hi, tr_lo, valid, hurdle_bps=10.0, max_hold_bars=6, mode='passive_entry', fee_rt_bps=4.0)
 assert res_nofill['n'] == 0
+
+# 4. Passive-entry slot reservation MUST happen at time t BEFORE inspecting t+1 fills (no lookahead fallthrough!)
+alpha2 = np.zeros((2, 10), np.float32)
+alpha2[0, 1] = 40.0  # sym 0 ranked #1 at bar 1
+alpha2[1, 1] = 20.0  # sym 1 ranked #2 at bar 1
+vol2 = np.full((2, 10), 15.0, np.float32)
+bid2 = np.full((2, 10), 100.0, np.float32)
+ask2 = np.full((2, 10), 100.02, np.float32)
+spr2 = np.full((2, 10), 2.0, np.float32)
+tr_hi2 = np.full((2, 10), 100.0, np.float32)
+tr_lo2 = np.full((2, 10), 100.0, np.float32)
+tr_lo2[1, 2] = 99.90  # ONLY sym 1 trades through at t+1; sym 0 does NOT fill!
+valid2 = np.ones((2, 10), np.bool_)
+res_slot = ns['simulate_nonrigid_execution'](alpha2, vol2, bid2, ask2, spr2, tr_hi2, tr_lo2, valid2, hurdle_bps=10.0, max_hold_bars=6, mode='passive_entry', fee_rt_bps=7.5, max_concurrent=1)
+assert res_slot['n'] == 0, f'unfilled #1 passive order must still consume slot at time t (no t+1 lookahead fallthrough): {res_slot}'
+
+# 5. Positions still open at end of slice MUST be explicitly settled at final valid quote with fees
+alpha3 = np.full((1, 8), 30.0, np.float32)  # stays strong until end -> never hits decay_exit or max_hold_bars=50!
+bid3 = np.full((1, 8), 100.0, np.float32)
+ask3 = np.full((1, 8), 100.0, np.float32)
+bid3[0, 7] = 101.0  # +100bp terminal move at final bar 7
+ask3[0, 7] = 101.0
+res_eod = ns['simulate_nonrigid_execution'](alpha3, vol[:, :8], bid3, ask3, spr[:, :8], bid3, bid3, valid[:, :8], hurdle_bps=10.0, max_hold_bars=50, mode='taker', fee_rt_bps=11.0, max_concurrent=1)
+assert res_eod['n'] == 1 and abs(res_eod['mean_gross_bps'] - 100.0) < 1e-4 and abs(res_eod['mean_net_bps'] - 89.0) < 1e-4, f'unsettled terminal position: {res_eod}'
 print('R27_GUARDS_OK')
 `);
   assert.ok(out === 'R27_GUARDS_OK' || out === 'R27_NUMPY_SKIP', `unexpected R27 output: ${out}`);
