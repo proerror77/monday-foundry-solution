@@ -161,21 +161,24 @@ export function researchPath(version, records) {
     if (!validation || validation.versionRef !== version.versionId || !mode || mode !== t.environment || !validation.conclusion) {
       gap(t.trialId, 'no_linked_validation_conclusion');
     }
+    const conflictingObservationIds = [];
     const observations = rows('PerformanceObservation').filter(o => {
       if (o.trialRef !== t.trialId) return false;
       if (!dualOwner(o)) return true;
+      conflictingObservationIds.push(o.observationId);
       gaps.push({ source: o.observationId, reason: 'conflicting_observation_owners',
         trialRef: o.trialRef, deploymentRef: o.deploymentRef });
       return false;
     })
-      .map(o => pick(o, 'observationId trialRef source returnSummary costSummary volumeSummary riskSummary executionQuality ' + windowFields))
+      .map(o => pick(o, 'observationId title trialRef source returnSummary costSummary volumeSummary riskSummary executionQuality ' + windowFields))
       .sort((a, b) => Date.parse(a.windowTo) - Date.parse(b.windowTo));
     const reports = rows('TrialReport').filter(r => r.trialRef === t.trialId)
-      .map(r => pick(r, 'trialReportId summary evidenceRefs'));
+      .map(r => pick(r, 'trialReportId trialRef summary evidenceRefs'));
     if (!observations.length) gap(t.trialId, 'no_observations');
     if (!reports.length) gap(t.trialId, 'no_trial_report');
     if (!t.receiptRef) gap(t.trialId, 'no_trial_receipt_reference');
-    return { ...pick(t, 'trialId versionRef validationRef environment receiptRef ' + windowFields), observations, reports };
+    return { ...pick(t, 'trialId versionRef validationRef environment receiptRef ' + windowFields), observations, reports,
+      ...(conflictingObservationIds.length ? { conflictingObservationIds } : {}) };
   });
   if (!trials.length) gap(version.versionId, 'no_trial');
   // TrialReport.summary is free text. Even a recorded validation conclusion

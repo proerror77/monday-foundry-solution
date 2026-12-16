@@ -43,3 +43,21 @@ FOUNDRY_URL="$endpoint" FOUNDRY_TOKEN_FILE="$operator_token_file" \
    查询不从自由文本计算验收结论，`not_evaluated` 不表示通过。封存报告只提供追溯元数据。
 5. `coverage` 按可见记录计算五条引用路径的分子、分母与缺口。它检查引用键，
    不对存储中的物理 Link 或历史记录完整性作出保证。
+
+## 核对 Shadow 重启和并行策略臂
+
+同一次 Shadow 试验可以同时比较多个策略臂。进程重启会改变采样起点，累计账本可能跨越多次启动。
+同一时刻的不同策略臂应分别核对。查询不合计这些结果，也不从观测顺序选择最终收益。
+
+原始 `TrialDeployment` 和 `PerformanceObservation` 保持不变。追加的 `TrialReport` 使用
+`src:trial-report:r25-arm-v1:` 加摘要作为标识，`summary` 保存紧凑 JSON，格式为
+`monday.shadow_arm_reconciliation.v1`。普通文字复盘不用于划分策略臂。
+
+- 查询核对报告摘要、试验、版本、模型摘要和共同证据摘要。每条可见观测必须恰好归入一个策略臂。
+  核对观测内容摘要、标题中的完整臂名、进程起点、采样结束时间和已平仓数量。
+- `shadowReconciliation.status = matched` 时，`arms` 按臂列出观测 ID、运行 ID 和账本摘要。
+  `ledgerStart` 是这组观测中最早核实的进程起点。它无法证明连续运行或试验已获批准。
+  `originalWindowIssues` 保留按原试验窗口检查的所有疑点。`windowIssues` 仍会报告同一策略臂的同窗冲突和超出试验终点的观测。
+- 缺项、重复认领或摘要不符时，`unresolved` 保留原窗口检查结果。检查仅覆盖当前身份可见的观测。
+  查询无法凭摘要独立重放交易账本。版本上的模型摘要不能证明每个策略臂实际运行了该模型，`modelUse` 保持 `unverified`。
+  当前只核对同一批冻结的历史样本。新增观测后覆盖不全会返回 unresolved，保留旧报告。

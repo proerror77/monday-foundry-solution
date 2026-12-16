@@ -3,6 +3,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
 import { compareDefinitions } from './definition-comparison.mjs';
+import { shadowReconciliation } from './shadow-reconciliation.mjs';
 import { verifyModelBytes } from './model-bytes.mjs';
 import { researchCoverage, researchPath, researchTypes } from './research-path.mjs';
 import { redactText, FORBIDDEN_FIELD_RE } from './redact.mjs';
@@ -61,9 +62,13 @@ async function registryPath(client, digest, organization, records) {
 
 // Trial IDs can span restarts. Preserve competing observations and never
 // pick a winner by row order, source title or lexicographic object ID.
-function windowIssues(trial) {
+function windowIssues(trial, scope) {
   const groups = new Map(), issues = [];
-  const start = Date.parse(trial.windowFrom), end = Date.parse(trial.windowTo);
+  const start = Date.parse(scope?.ledgerStart ?? trial.windowFrom), end = Date.parse(trial.windowTo);
+  const byObservation = new Map();
+  for (const arm of scope?.arms ?? []) {
+    for (const observation of arm.observations) byObservation.set(observation.observationId, arm.arm);
+  }
   for (const row of trial.observations) {
     const from = Date.parse(row.windowFrom), to = Date.parse(row.windowTo);
     if (!Number.isFinite(from) || !Number.isFinite(to) || from > to) {
@@ -71,7 +76,7 @@ function windowIssues(trial) {
       continue;
     }
     if (from < start || to > end) issues.push({ reason: 'outside_trial_window', observationId: row.observationId });
-    const key = JSON.stringify([row.source, from, to]);
+    const key = JSON.stringify([row.source, byObservation.get(row.observationId), from, to]);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(row);
   }
@@ -125,7 +130,18 @@ export async function strategyLineage(client, candidate, { files = {}, fetchImpl
     const model = models.get(digest);
     const strategy = records.Strategy.find(s => s.strategyId === version.strategyRef);
     const research = researchPath(version, records);
-    for (const trial of research.trials) trial.windowIssues = windowIssues(trial);
+    for (const trial of research.trials) {
+      trial.windowIssues = windowIssues(trial);
+      const scope = shadowReconciliation(trial, version);
+      if (!scope) continue;
+      trial.shadowReconciliation = scope;
+      if (scope.status === 'matched') {
+        scope.originalWindowIssues = trial.windowIssues;
+        trial.windowIssues = windowIssues(trial, scope);
+      } else {
+        research.gaps.push({ source: trial.trialId, reason: 'unresolved_shadow_reconciliation', detail: scope.reason });
+      }
+    }
     // A plan describes intended inputs. It cannot certify use by a training job.
     const planDatasets = [];
     const linkedStudies = new Set(research.studies.map(s => s.studyId));
