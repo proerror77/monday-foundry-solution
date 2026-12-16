@@ -19,9 +19,9 @@ const roles = JSON.parse(readFileSync(new URL('../policies/roles.json', import.m
 const builtPkg = JSON.parse(readFileSync(new URL('../package/mondayv3.package.json', import.meta.url), 'utf8'));
 const builtImplBytes = readFileSync(new URL('../package/implementation.mjs', import.meta.url), 'utf8');
 
-test('MondayV3 3.0.1 compiles cleanly as its own release distinct from MondayV2', () => {
+test('MondayV3 3.0.2 compiles cleanly as its own release distinct from MondayV2', () => {
   ontologySchema.parse(document);
-  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.0.1']);
+  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.0.2']);
   assert.notEqual(model.document.id, v2.id, 'V2 stays untouched until cutover is approved');
   assert.equal(builtPkg.digest, model.digest, 'Built mondayv3.package.json matches live model digest');
   assert.equal(DOMAINS.map((d) => d.apiName).join(','), 'Market,Trading,Opportunity,Strategy,Risk,Research');

@@ -54,7 +54,7 @@ const sqlRowsReturn = {
 export const SQL_FUNCTIONS = [
   {
     apiName: 'QueryObservableFeed',
-    version: '1.0.0',
+    version: '1.0.1',
     description: 'Cross-type Ontology SQL feed over all Observable objects ordered by source event time',
     parameters: empty,
     returns: sqlRowsReturn,
@@ -69,7 +69,7 @@ export const SQL_FUNCTIONS = [
   },
   {
     apiName: 'QueryEvidenceLineage',
-    version: '1.0.0',
+    version: '1.0.1',
     description: 'Cross-domain Ontology SQL provenance audit over all EvidenceBacked objects',
     parameters: empty,
     returns: sqlRowsReturn,
@@ -84,7 +84,7 @@ export const SQL_FUNCTIONS = [
   },
   {
     apiName: 'QueryUnreconciledLedgerItems',
-    version: '1.0.0',
+    version: '1.0.1',
     description: 'Cross-type Ontology SQL audit finding any Position, Balance, or PortfolioSnapshot not yet reconciled',
     parameters: empty,
     returns: sqlRowsReturn,
@@ -99,7 +99,7 @@ export const SQL_FUNCTIONS = [
   },
   {
     apiName: 'QueryProcessTransitions',
-    version: '1.0.0',
+    version: '1.0.1',
     description: 'Cross-process Machinery SQL stream over all ProcessLog entries',
     parameters: empty,
     returns: sqlRowsReturn,
@@ -114,7 +114,7 @@ export const SQL_FUNCTIONS = [
   },
   {
     apiName: 'QueryActiveDeployments',
-    version: '1.0.0',
+    version: '1.0.1',
     description: 'Ontology SQL view of currently active StrategyDeployments and their pinned version digests',
     parameters: empty,
     returns: sqlRowsReturn,
@@ -129,7 +129,7 @@ export const SQL_FUNCTIONS = [
   },
   {
     apiName: 'QueryOpportunityCostAudit',
-    version: '1.0.0',
+    version: '1.0.1',
     description: 'Ontology SQL audit of non-executable opportunities with gross edge, cost coverage, and rejection reasons',
     parameters: empty,
     returns: sqlRowsReturn,
