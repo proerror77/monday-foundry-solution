@@ -95,3 +95,41 @@ test('no coverage for gaps, repeated rows, missing paths, conflicting outcomes o
   for (const flag of ['--routes', '--candidates', '--scans']) assert.equal(cli('--scans', file, flag, file).status, 1);
   assert.equal(cli('--scans', file, '--apply').status, 1);
 });
+
+test('a complete fresh quote cannot be dropped as an expired scan or an earlier RPC failure', async t => {
+  const put = journal(t);
+  const scan = await sample(1000);
+  const network = scan.networks[0];
+  Object.assign(network, { status: 'unknown', routes: [] });
+  for (const reason of ['no_pool_edge', 'invented_failure', 'wrong_chain', 'deployment_mismatch', 'rpc_http_503', 'stale_scan']) {
+    network.reason = reason;
+    assert.throws(() => scanFacts({ scans: put([1, scan]) }), /unknown failure/, reason);
+  }
+  // The block was still valid at the first read, then aged out before publication.
+  network.block.timestampMs -= network.maximumBlockAgeMs;
+  assert.equal(scanFacts({ scans: put([1, scan]) }).coverage.unknownNetworks, 4);
+  network.receipts.pop();
+  assert.throws(() => scanFacts({ scans: put([1, scan]) }), /unknown failure/);
+});
+
+test('unknown reads retain HTTP and partial RPC failures at the actual receipt stage', async t => {
+  const put = journal(t);
+  const scan = await sample();
+  const network = scan.networks[0];
+  Object.assign(network, { status: 'unknown', routes: [], reason: 'rpc_result_missing' });
+  network.receipts.length = 2;
+  for (const reason of ['rpc_result_missing', 'rpc_unavailable', 'rpc_http_429', 'invalid_batch', 'deployment_mismatch']) {
+    network.reason = reason;
+    assert.equal(scanFacts({ scans: put([1, scan]) }).coverage.routes, 0);
+  }
+  delete network.block;
+  delete network.suggestedGasPriceWei;
+  assert.throws(() => scanFacts({ scans: put([1, scan]) }), /unknown failure/);
+  network.receipts.length = 0;
+  network.reason = 'rpc_http_503';
+  assert.equal(scanFacts({ scans: put([1, scan]) }).coverage.routes, 0);
+  for (const reason of ['rpc_http_200', 'rpc_result_missing', 'invalid_batch', 'wrong_chain', 'block_changed']) {
+    network.reason = reason;
+    assert.throws(() => scanFacts({ scans: put([1, scan]) }), /unknown failure/, reason);
+  }
+});
