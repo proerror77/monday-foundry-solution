@@ -3,3 +3,4 @@ node_modules/
 *.log
 evidence/local/
 solution-next/
+dist/

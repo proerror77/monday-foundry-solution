@@ -1,0 +1,459 @@
+{
+  "ontology": "MondayV3",
+  "version": "3.0.0",
+  "pipelineSyncSchedules": [
+    {
+      "pipeline": "AssetPipeline",
+      "source": "AssetSource",
+      "domain": "Market",
+      "cronExpression": "0 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "BlockchainNetworkPipeline",
+      "source": "BlockchainNetworkSource",
+      "domain": "Market",
+      "cronExpression": "0 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "AssetRepresentationPipeline",
+      "source": "AssetRepresentationSource",
+      "domain": "Market",
+      "cronExpression": "0 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "ExecutionVenuePipeline",
+      "source": "ExecutionVenueSource",
+      "domain": "Market",
+      "cronExpression": "*/15 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "ProtocolDeploymentPipeline",
+      "source": "ProtocolDeploymentSource",
+      "domain": "Market",
+      "cronExpression": "0 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "InstrumentPipeline",
+      "source": "InstrumentSource",
+      "domain": "Market",
+      "cronExpression": "*/15 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "MarketPipeline",
+      "source": "MarketSource",
+      "domain": "Market",
+      "cronExpression": "*/15 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "MarketObservationPipeline",
+      "source": "MarketObservationSource",
+      "domain": "Market",
+      "cronExpression": "*/5 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "TradingRuntimePipeline",
+      "source": "TradingRuntimeSource",
+      "domain": "Trading",
+      "cronExpression": "*/5 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "PortfolioPipeline",
+      "source": "PortfolioSource",
+      "domain": "Trading",
+      "cronExpression": "*/15 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "TradingAccountPipeline",
+      "source": "TradingAccountSource",
+      "domain": "Trading",
+      "cronExpression": "*/15 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "PositionPipeline",
+      "source": "PositionSource",
+      "domain": "Trading",
+      "cronExpression": "*/5 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "BalancePipeline",
+      "source": "BalanceSource",
+      "domain": "Trading",
+      "cronExpression": "*/5 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "PortfolioSnapshotPipeline",
+      "source": "PortfolioSnapshotSource",
+      "domain": "Trading",
+      "cronExpression": "*/5 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "OrderPipeline",
+      "source": "OrderSource",
+      "domain": "Trading",
+      "cronExpression": "*/5 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "FillPipeline",
+      "source": "FillSource",
+      "domain": "Trading",
+      "cronExpression": "*/5 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "ExecutionQualityRollupPipeline",
+      "source": "ExecutionQualityRollupSource",
+      "domain": "Trading",
+      "cronExpression": "*/5 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "ExecutionHealthObservationPipeline",
+      "source": "ExecutionHealthObservationSource",
+      "domain": "Trading",
+      "cronExpression": "*/5 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "SearchSessionPipeline",
+      "source": "SearchSessionSource",
+      "domain": "Opportunity",
+      "cronExpression": "*/5 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "OpportunityPipeline",
+      "source": "OpportunitySource",
+      "domain": "Opportunity",
+      "cronExpression": "*/5 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "OpportunityLegPipeline",
+      "source": "OpportunityLegSource",
+      "domain": "Opportunity",
+      "cronExpression": "*/5 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "OpportunitySimulationPipeline",
+      "source": "OpportunitySimulationSource",
+      "domain": "Opportunity",
+      "cronExpression": "*/5 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "StrategyPipeline",
+      "source": "StrategySource",
+      "domain": "Strategy",
+      "cronExpression": "*/30 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "StrategyVersionPipeline",
+      "source": "StrategyVersionSource",
+      "domain": "Strategy",
+      "cronExpression": "*/30 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "CapitalAllocationPipeline",
+      "source": "CapitalAllocationSource",
+      "domain": "Strategy",
+      "cronExpression": "*/15 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "RiskPolicyPipeline",
+      "source": "RiskPolicySource",
+      "domain": "Risk",
+      "cronExpression": "*/15 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "RiskLimitPipeline",
+      "source": "RiskLimitSource",
+      "domain": "Risk",
+      "cronExpression": "*/15 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "RiskObservationPipeline",
+      "source": "RiskObservationSource",
+      "domain": "Risk",
+      "cronExpression": "*/5 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "DataSourcePipeline",
+      "source": "DataSourceSource",
+      "domain": "Research",
+      "cronExpression": "0 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "DatasetPipeline",
+      "source": "DatasetSource",
+      "domain": "Research",
+      "cronExpression": "0 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "DatasetVersionPipeline",
+      "source": "DatasetVersionSource",
+      "domain": "Research",
+      "cronExpression": "*/30 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "DataQualityReportPipeline",
+      "source": "DataQualityReportSource",
+      "domain": "Research",
+      "cronExpression": "*/30 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "ValidationSplitPipeline",
+      "source": "ValidationSplitSource",
+      "domain": "Research",
+      "cronExpression": "0 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "ExperimentRunPipeline",
+      "source": "ExperimentRunSource",
+      "domain": "Research",
+      "cronExpression": "*/15 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "ResearchArtifactPipeline",
+      "source": "ResearchArtifactSource",
+      "domain": "Research",
+      "cronExpression": "*/15 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "EvaluationReportPipeline",
+      "source": "EvaluationReportSource",
+      "domain": "Research",
+      "cronExpression": "*/30 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "DecisionObservationPipeline",
+      "source": "DecisionObservationSource",
+      "domain": "Research",
+      "cronExpression": "*/15 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    }
+  ],
+  "dataHealthChecks": [
+    {
+      "name": "PortfolioSnapshotFreshness",
+      "objectType": "PortfolioSnapshot",
+      "kind": "freshness",
+      "maxAgeSeconds": 900,
+      "severity": "high",
+      "description": "Alert when cold AccountLedger PortfolioSnapshot projections lag beyond 15 minutes"
+    },
+    {
+      "name": "ExecutionQualityRollupFreshness",
+      "objectType": "ExecutionQualityRollup",
+      "kind": "freshness",
+      "maxAgeSeconds": 1800,
+      "severity": "medium",
+      "description": "Alert when Contract 4 ExecutionQualityRollup ingestion stalls beyond 30 minutes"
+    },
+    {
+      "name": "PositionReconciliationIntegrity",
+      "objectType": "Position",
+      "kind": "row_count_non_negative",
+      "severity": "high",
+      "description": "Track Position pipeline completeness and quarantine malformed rows instead of dropping Trading/Portfolio domains"
+    },
+    {
+      "name": "MarketObservationFreshness",
+      "objectType": "MarketObservation",
+      "kind": "freshness",
+      "maxAgeSeconds": 600,
+      "severity": "medium",
+      "description": "Ensure live public market observations remain fresh across configured venues"
+    }
+  ],
+  "timeSeriesSyncs": [
+    {
+      "sync": "questdb-market-mid",
+      "objectType": "Market",
+      "property": "priceSeriesRef",
+      "unit": "quote_price",
+      "valueKind": "numeric"
+    },
+    {
+      "sync": "questdb-runtime-latency",
+      "objectType": "TradingRuntime",
+      "property": "latencyMsSeriesRef",
+      "unit": "ms",
+      "valueKind": "numeric"
+    },
+    {
+      "sync": "questdb-deployment-net-bps",
+      "objectType": "StrategyDeployment",
+      "property": "netBpsSeriesRef",
+      "unit": "bps",
+      "valueKind": "numeric"
+    },
+    {
+      "sync": "questdb-portfolio-equity",
+      "objectType": "Portfolio",
+      "property": "equitySeriesRef",
+      "unit": "base_asset",
+      "valueKind": "numeric"
+    }
+  ],
+  "semanticSearchIndexes": [
+    {
+      "objectType": "LearningDirective",
+      "fields": [
+        "title",
+        "scope",
+        "summary",
+        "falsifiedClaim"
+      ],
+      "autoIndex": true,
+      "rationale": "Enable AI Agents to semantically recall prior falsified trading assumptions"
+    },
+    {
+      "objectType": "DecisionLog",
+      "fields": [
+        "name",
+        "matchKey"
+      ],
+      "autoIndex": true,
+      "rationale": "Enable semantic recall over closed-loop DecisionRecord rationale and verified lessons"
+    },
+    {
+      "objectType": "OperationalReview",
+      "fields": [
+        "title",
+        "assessment",
+        "recommendations"
+      ],
+      "autoIndex": true,
+      "rationale": "Enable cross-domain root-cause retrieval over operational reviews"
+    },
+    {
+      "objectType": "RiskIncident",
+      "fields": [
+        "title",
+        "evidence"
+      ],
+      "autoIndex": true,
+      "rationale": "Enable incident pattern matching and post-mortem search"
+    }
+  ],
+  "savedObjectSets": [
+    {
+      "name": "ActiveStrategyDeployments",
+      "view": "StrategyDeployment",
+      "query": {
+        "type": "StrategyDeployment",
+        "where": {
+          "state": "Active"
+        }
+      }
+    },
+    {
+      "name": "UnreconciledLedgerItems",
+      "view": "Reconcilable",
+      "query": {
+        "type": "Reconcilable",
+        "where": {
+          "reconciliationStatus": "mismatch"
+        }
+      }
+    },
+    {
+      "name": "PendingOperationalReviews",
+      "view": "OperationalReview",
+      "query": {
+        "type": "OperationalReview",
+        "where": {
+          "status": "pending_review"
+        }
+      }
+    },
+    {
+      "name": "OpenClosedLoopDecisions",
+      "view": "DecisionRecord",
+      "query": {
+        "type": "DecisionRecord",
+        "where": {
+          "state": "ready_for_review"
+        }
+      }
+    },
+    {
+      "name": "PartialCostOpportunities",
+      "view": "Opportunity",
+      "query": {
+        "type": "Opportunity",
+        "where": {
+          "costCoverage": "partial",
+          "executable": false
+        }
+      }
+    }
+  ]
+}

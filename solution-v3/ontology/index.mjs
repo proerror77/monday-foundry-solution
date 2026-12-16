@@ -1,0 +1,146 @@
+// MondayV3 (v3.0.0): Clean-slate Ontology-Driven Quantitative Trading Control Plane.
+// Composes ValueTypes, StructTypes, SharedProperties, 6 Trading-First Domains,
+// 10 Polymorphic Interfaces (6 Domain + Scenario + DecisionRecord + DecisionOutcomeObservation + ProcessLog),
+// Native Bitemporal & TimeSeries & Derived Properties, Ontology SQL Functions,
+// Declarative Scenario/Create/EditStruct/Reservation Actions, DecisionPolicies, and Machinery SLAs.
+import { decisionInterfaces } from '@mdn-foundry/engine/packages/ontology/decision-definition.js';
+import { addProcessLogs } from '@mdn-foundry/engine/packages/ontology/process-definition.js';
+import { scenarioInterface, scenarioObjectType } from '@mdn-foundry/engine/packages/ontology/scenario-definition.js';
+import { V3_SOURCES } from '../resources/sources.mjs';
+import { V3_ACTIONS } from './actions.mjs';
+import { V3_AGENT_PROFILES } from './agents.mjs';
+import { DECISION_POLICIES } from './decisions.mjs';
+import { marketDomain } from './domains/market.mjs';
+import { opportunityDomain } from './domains/opportunity.mjs';
+import { researchDomain } from './domains/research.mjs';
+import { riskDomain } from './domains/risk.mjs';
+import { strategyDomain } from './domains/strategy.mjs';
+import { tradingDomain } from './domains/trading.mjs';
+import { V3_FUNCTIONS } from './functions.mjs';
+import { DOMAIN_INTERFACES } from './interfaces.mjs';
+import { V3_MACHINERY } from './machinery.mjs';
+import { SHARED_PROPERTIES, STRUCT_TYPES, VALUE_TYPES } from './types.mjs';
+
+export const DOMAINS = [
+  marketDomain,
+  tradingDomain,
+  opportunityDomain,
+  strategyDomain,
+  riskDomain,
+  researchDomain,
+];
+
+const plural = (name) => (name.endsWith('y') ? `${name.slice(0, -1)}ies` : name.endsWith('s') ? name : `${name}s`);
+export const navigation = (property) => (property.endsWith('Refs') ? plural(property.slice(0, -4)) : property.slice(0, -3));
+
+export const REFERENCES = DOMAINS.flatMap((d) =>
+  d.types.flatMap((type) =>
+    Object.entries(type.properties)
+      .filter(([, p]) => p.relation)
+      .map(([key, { relation, description }]) => ({
+        domain: d.apiName,
+        link: relation.link ?? `${type.apiName}${navigation(key)[0].toUpperCase()}${navigation(key).slice(1)}`,
+        type: type.apiName,
+        key,
+        name: navigation(key),
+        many: Boolean(relation.many),
+        history: Boolean(relation.history),
+        to: relation.to,
+        back: relation.back,
+        description,
+      })),
+  ),
+);
+
+export const KEYS = REFERENCES.filter((r) => !r.history);
+
+export const V3_DOMAIN_RELATIONS = KEYS.filter((k) => Object.hasOwn(V3_SOURCES, k.type)).map(
+  ({ domain, type, key, link, name, to, many }) => ({ domain, type, key, link, name, to, many }),
+);
+
+const stripMeta = ({ relation, lifecycle, ...property }) => property;
+
+const objectTypes = [
+  ...DOMAINS.flatMap((d) =>
+    d.types.map(({ properties, ...type }) => ({
+      ...type,
+      groups: [d.apiName],
+      properties: Object.fromEntries(Object.entries(properties).map(([name, prop]) => [name, stripMeta(prop)])),
+    })),
+  ),
+  { ...scenarioObjectType, groups: ['Strategy'] },
+];
+
+const linkTypes = KEYS.map(({ link, type, name, many, to, back, description }) => ({
+  apiName: link,
+  description,
+  from: { type, name, cardinality: many ? 'many' : 'one' },
+  to: { type: to, name: back, cardinality: 'many' },
+}));
+
+const typeOf = (name) => objectTypes.find((t) => t.apiName === name);
+
+const dataSources = Object.keys(V3_SOURCES).map((name) => {
+  const def = typeOf(name);
+  return {
+    apiName: `${name}Source`,
+    objectType: name,
+    function: 'ReadV3DomainSource',
+    properties: Object.fromEntries(
+      Object.entries(def.properties)
+        .filter(([, prop]) => !prop.derived)
+        .map(([propName]) => [propName, propName === def.primaryKey ? 'key' : `properties.${propName}`]),
+    ),
+  };
+});
+
+export const document = {
+  id: 'MondayV3',
+  version: '3.0.0',
+  sharedProperties: SHARED_PROPERTIES,
+  valueTypes: VALUE_TYPES,
+  structTypes: STRUCT_TYPES,
+  typeGroups: DOMAINS.map((d) => ({
+    apiName: d.apiName,
+    displayName: d.displayName,
+    description: d.description,
+    objectTypes: [
+      ...d.types.map((t) => t.apiName),
+      ...(d.apiName === 'Strategy' ? [scenarioObjectType.apiName] : []),
+    ],
+  })),
+  agentProfiles: V3_AGENT_PROFILES,
+  decisionPolicies: DECISION_POLICIES,
+  objectTypes,
+  interfaceTypes: [
+    ...DOMAIN_INTERFACES,
+    scenarioInterface,
+    ...decisionInterfaces,
+  ],
+  linkTypes,
+  functionTypes: V3_FUNCTIONS,
+  actionTypes: V3_ACTIONS,
+  dataSources,
+};
+
+// Attach Machinery ProcessLog types, dwellSeconds SLAs, numeric metrics, subprocesses, and executable transitions.
+addProcessLogs(document, V3_MACHINERY.map(({ type, property }) => ({ type, property })));
+for (const { type, terminal, dwell, transitions, subprocesses, metrics } of V3_MACHINERY) {
+  const log = document.objectTypes.find((t) => t.apiName === `${type}StateLog`);
+  const owner = document.typeGroups.find((g) => g.objectTypes.includes(type));
+  const states = document.objectTypes.find((t) => t.apiName === type).properties.state.schema.enum;
+  Object.assign(log, {
+    groups: [owner.apiName],
+    machinery: {
+      states: states.map((name) => ({
+        name,
+        ...(terminal.includes(name) ? { terminal: true } : {}),
+        ...(dwell[name] ? { dwellSeconds: dwell[name] } : {}),
+      })),
+      transitions: transitions.map(([from, to, meta]) => ({ from, to, ...(meta ?? {}) })),
+      ...(subprocesses.length ? { subprocesses } : {}),
+      ...(metrics ? { metrics } : {}),
+    },
+  });
+  owner.objectTypes.push(log.apiName);
+}
