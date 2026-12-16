@@ -4,7 +4,7 @@
 // 3. monday-foundry-seam/v1 manifest-index.json verification + tamper/symlink rejection & discovery semver tolerance
 // 4. Colab CLI real flag verification, local script SHA-256 verification, and colab:compute CLI wrapper
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -234,7 +234,7 @@ test('P6.1: ontology:v2 CLI parses all commands/flags and dispatches cleanly aga
 
 test('P6.2: RegisterHypothesis, RecordPromotionDecision, ResourceHealthObservation 37th *Source, and Single-Writer Hygiene', async () => {
   const { handlers, sources } = register();
-  assert.equal(Object.keys(DOMAIN_SOURCES).length, 47, '47 *Source DataSources including paper observations');
+  assert.equal(Object.keys(DOMAIN_SOURCES).length, 56, '56 *Source DataSources including public market facts');
   assert.ok(sources.has('ResourceHealthObservationSource'), 'ResourceHealthObservationSource registered');
   assert.ok(document.dataSources.some(s => s.apiName === 'ResourceHealthObservationSource' && s.objectType === 'ResourceHealthObservation'));
 
@@ -606,7 +606,7 @@ test('P6.4: colab-compute verifies real CLI flags, enforces local script SHA-256
     assert.equal(cliDry.postedReceipt, false);
     assert.equal(cliDry.result.endpoint, 'gpu-t4-hi-01');
 
-    const cliPost = await runColabComputeCli(parseColabComputeArgs(['AllocateCompute', '--fixture', fixturePath, '--post-receipt']), {
+    const cliPost = await runColabComputeCli(parseColabComputeArgs(['AllocateCompute', '--fixture', fixturePath, '--post-receipt', '--artifact-dir', realpathSync(scriptDir)]), {
       getClient: async principal => ({
         async apply(action, input, reqId) {
           posted.push({ principal, action, input, reqId });

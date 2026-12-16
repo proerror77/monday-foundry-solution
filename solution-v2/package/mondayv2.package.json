@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV2",
-  "version": "2.3.0",
-  "digest": "61e2b4d2ba6b049e0edd843ac2e94cf200f9a52c5e51fb338bfef1662b606136",
+  "version": "2.4.0",
+  "digest": "b270efcaa237ecbeb4a614bfce1bad83fb76dd37df64b4250ba80a8f863dbfff",
   "document": {
     "id": "MondayV2",
-    "version": "2.3.0",
+    "version": "2.4.0",
     "typeGroups": [
       {
         "apiName": "Research",
@@ -100,6 +100,15 @@
           "ExecutionCostEstimate",
           "OpportunitySimulation",
           "OpportunityOutcome",
+          "Asset",
+          "BlockchainNetwork",
+          "AssetRepresentation",
+          "ProtocolDeployment",
+          "Market",
+          "MarketObservation",
+          "SearchRun",
+          "OpportunityCandidate",
+          "StrategyRunMetrics",
           "ReconciliationCaseStateLog"
         ]
       },
@@ -698,6 +707,10 @@
         "apiName": "TradingOperationsAgent",
         "terms": [
           "trading",
+          "candidate",
+          "gas",
+          "market observations",
+          "模拟研究",
           "reconciliation",
           "runtime",
           "venue",
@@ -706,6 +719,25 @@
           "对账"
         ],
         "objects": [
+          "Asset",
+          "BlockchainNetwork",
+          "AssetRepresentation",
+          "ProtocolDeployment",
+          "Market",
+          "MarketObservation",
+          "SearchRun",
+          "OpportunityCandidate",
+          "StrategyRunMetrics",
+          "PaperSession",
+          "SearcherStrategy",
+          "TradingOpportunity",
+          "TradingRoute",
+          "OpportunityLeg",
+          "MarketState",
+          "OrderBookSnapshot",
+          "ExecutionCostEstimate",
+          "OpportunitySimulation",
+          "OpportunityOutcome",
           "TradingRuntime",
           "ExecutionVenue",
           "Instrument",
@@ -731,8 +763,29 @@
           "RecordExecutionReceipt",
           "RelateDomainRecords"
         ],
-        "functions": [],
+        "functions": [
+          "CompareCandidateGas"
+        ],
         "sources": [
+          "AssetSource",
+          "BlockchainNetworkSource",
+          "AssetRepresentationSource",
+          "ProtocolDeploymentSource",
+          "MarketSource",
+          "MarketObservationSource",
+          "SearchRunSource",
+          "OpportunityCandidateSource",
+          "StrategyRunMetricsSource",
+          "PaperSessionSource",
+          "SearcherStrategySource",
+          "TradingOpportunitySource",
+          "TradingRouteSource",
+          "OpportunityLegSource",
+          "MarketStateSource",
+          "OrderBookSnapshotSource",
+          "ExecutionCostEstimateSource",
+          "OpportunitySimulationSource",
+          "OpportunityOutcomeSource",
           "ExecutionVenueSource",
           "InstrumentSource",
           "TradingRuntimeSource",
@@ -5901,6 +5954,22 @@
             },
             "required": true
           },
+          "paperSessionRef": {
+            "description": "Terminal paper checkpoint",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false
+          },
+          "candidateRef": {
+            "description": "Candidate requiring evidence review",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false
+          },
           "deploymentRef": {
             "description": "Deployment",
             "schema": {
@@ -6486,7 +6555,15 @@
         "groups": [
           "Trading"
         ],
-        "interfaces": {}
+        "interfaces": {
+          "Observable": {
+            "properties": {
+              "eventAt": "eventAt"
+            },
+            "links": {},
+            "actions": {}
+          }
+        }
       },
       {
         "apiName": "OrderBookSnapshot",
@@ -6727,6 +6804,821 @@
           },
           "netUsdt": {
             "description": "Net simulated result in USDT",
+            "schema": {
+              "type": "number"
+            },
+            "required": true
+          }
+        },
+        "groups": [
+          "Trading"
+        ],
+        "interfaces": {}
+      },
+      {
+        "apiName": "Asset",
+        "displayName": "Asset",
+        "description": "An asset identified by source identity. A common symbol never establishes equivalence",
+        "primaryKey": "assetId",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "assetId": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^src:fact:[A-Za-z0-9_-]{1,80}:[0-9a-f]{64}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "symbol": {
+            "description": "Display symbol",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          }
+        },
+        "groups": [
+          "Trading"
+        ],
+        "interfaces": {}
+      },
+      {
+        "apiName": "BlockchainNetwork",
+        "displayName": "Blockchain Network",
+        "description": "A distinct ledger and execution environment",
+        "primaryKey": "blockchainNetworkId",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "blockchainNetworkId": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^src:fact:[A-Za-z0-9_-]{1,80}:[0-9a-f]{64}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "chainId": {
+            "description": "Network identifier including its namespace",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "networkFamily": {
+            "description": "Ledger interface",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "evm",
+                "solana",
+                "other"
+              ]
+            },
+            "required": true
+          }
+        },
+        "groups": [
+          "Trading"
+        ],
+        "interfaces": {}
+      },
+      {
+        "apiName": "AssetRepresentation",
+        "displayName": "Asset Representation",
+        "description": "A venue or network unit with independent transfer and redemption terms",
+        "primaryKey": "assetRepresentationId",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "assetRepresentationId": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^src:fact:[A-Za-z0-9_-]{1,80}:[0-9a-f]{64}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "assetRef": {
+            "description": "Represented asset",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "networkRef": {
+            "description": "Issuing network, when known",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false
+          },
+          "nativeId": {
+            "description": "Source identifier on this network or venue",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "kind": {
+            "description": "Form of the asset",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "custodial",
+                "native",
+                "wrapped",
+                "bridged",
+                "token",
+                "other"
+              ]
+            },
+            "required": true
+          },
+          "decimals": {
+            "description": "Decimal places in an atomic unit",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 255
+            },
+            "required": false
+          }
+        },
+        "groups": [
+          "Trading"
+        ],
+        "interfaces": {}
+      },
+      {
+        "apiName": "ProtocolDeployment",
+        "displayName": "Protocol Deployment",
+        "description": "One protocol deployment on one network",
+        "primaryKey": "protocolDeploymentId",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "protocolDeploymentId": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^src:fact:[A-Za-z0-9_-]{1,80}:[0-9a-f]{64}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "networkRef": {
+            "description": "Execution network",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "protocolId": {
+            "description": "Source protocol identifier",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "factory": {
+            "description": "Factory address",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false
+          }
+        },
+        "groups": [
+          "Trading"
+        ],
+        "interfaces": {}
+      },
+      {
+        "apiName": "Market",
+        "displayName": "Market",
+        "description": "One instrument on its venue with any independently identified deployment and pool",
+        "primaryKey": "marketId",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "marketId": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^src:fact:[A-Za-z0-9_-]{1,80}:[0-9a-f]{64}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "venueRef": {
+            "description": "Execution venue",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "instrumentRef": {
+            "description": "Specific instrument",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "deploymentRef": {
+            "description": "Protocol deployment",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false
+          },
+          "baseRef": {
+            "description": "Base units",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false
+          },
+          "quoteRef": {
+            "description": "Quote units",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false
+          },
+          "poolId": {
+            "description": "Pool identifier within the deployment",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false
+          },
+          "feePpm": {
+            "description": "Pool fee in parts per million",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000
+            },
+            "required": false
+          }
+        },
+        "groups": [
+          "Trading"
+        ],
+        "interfaces": {}
+      },
+      {
+        "apiName": "MarketObservation",
+        "displayName": "Market Observation",
+        "description": "A public event or quote, independently of any strategy decision",
+        "primaryKey": "marketObservationId",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "marketObservationId": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^src:fact:[A-Za-z0-9_-]{1,80}:[0-9a-f]{64}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "marketRef": {
+            "description": "Market observed",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "eventAt": {
+            "description": "Time of the observed market event",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true
+          },
+          "knownAt": {
+            "description": "When this information became available",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true
+          },
+          "evidenceDigest": {
+            "description": "SHA-256 of the source evidence",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "required": true
+          },
+          "eventId": {
+            "description": "Native event or trade identity",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false
+          },
+          "price": {
+            "description": "Source price",
+            "schema": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)([.][0-9]+)?$",
+              "maxLength": 100
+            },
+            "required": false
+          },
+          "size": {
+            "description": "Source quantity",
+            "schema": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)([.][0-9]+)?$",
+              "maxLength": 100
+            },
+            "required": false
+          },
+          "sizeUnit": {
+            "description": "Unit of the source quantity",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false
+          },
+          "observationKind": {
+            "description": "Origin of the observation",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "trade",
+                "swap",
+                "quote"
+              ]
+            },
+            "required": false
+          },
+          "side": {
+            "description": "Taker side",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "buy",
+                "sell",
+                "unknown"
+              ]
+            },
+            "required": false
+          },
+          "blockHash": {
+            "description": "Hash of the quoted EVM block",
+            "schema": {
+              "type": "string",
+              "pattern": "^0x[0-9a-fA-F]{64}$"
+            },
+            "required": false
+          },
+          "blockNumber": {
+            "description": "Height of the quoted block",
+            "schema": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "maxLength": 100
+            },
+            "required": false
+          },
+          "inputRef": {
+            "description": "Input unit",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false
+          },
+          "outputRef": {
+            "description": "Output unit",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false
+          },
+          "inputAtoms": {
+            "description": "Quoted input in native atomic units",
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$",
+              "maxLength": 100
+            },
+            "required": false
+          },
+          "outputAtoms": {
+            "description": "Quoted output in native atomic units",
+            "schema": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "maxLength": 100
+            },
+            "required": false
+          }
+        },
+        "groups": [
+          "Trading"
+        ],
+        "interfaces": {
+          "Observable": {
+            "properties": {
+              "eventAt": "eventAt"
+            },
+            "links": {},
+            "actions": {}
+          }
+        }
+      },
+      {
+        "apiName": "SearchRun",
+        "displayName": "Search Run",
+        "description": "One bounded search or verified paper checkpoint with its source evidence",
+        "primaryKey": "searchRunId",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "searchRunId": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^src:fact:[A-Za-z0-9_-]{1,80}:[0-9a-f]{64}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "strategyId": {
+            "description": "Source strategy identifier",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "startedAt": {
+            "description": "Observation start",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true
+          },
+          "evidenceDigest": {
+            "description": "SHA-256 of the source evidence",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "required": true
+          },
+          "policyDigest": {
+            "description": "Frozen research policy digest",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "required": false
+          }
+        },
+        "groups": [
+          "Trading"
+        ],
+        "interfaces": {}
+      },
+      {
+        "apiName": "OpportunityCandidate",
+        "displayName": "Opportunity Candidate",
+        "description": "Positive WETH route estimate with incomplete cost coverage. Research only",
+        "primaryKey": "opportunityCandidateId",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "opportunityCandidateId": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^src:fact:[A-Za-z0-9_-]{1,80}:[0-9a-f]{64}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "runRef": {
+            "description": "Search that discovered the candidate",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "firstObservationRef": {
+            "description": "First pool quote",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "secondObservationRef": {
+            "description": "Second pool quote",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "detectedAt": {
+            "description": "When the search identified a positive estimate",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true
+          },
+          "evidenceDigest": {
+            "description": "SHA-256 of the source evidence",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "required": true
+          },
+          "principalWethWei": {
+            "description": "Input WETH in wei",
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$",
+              "maxLength": 100
+            },
+            "required": true
+          },
+          "returnWethWei": {
+            "description": "Quoted return WETH in wei",
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$",
+              "maxLength": 100
+            },
+            "required": true
+          },
+          "gasUnitsEstimate": {
+            "description": "Estimated gas units",
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$",
+              "maxLength": 100
+            },
+            "required": true
+          },
+          "gasPriceWei": {
+            "description": "Estimated unit cost in wei",
+            "schema": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]*)$",
+              "maxLength": 100
+            },
+            "required": true
+          },
+          "afterEstimatedGasWei": {
+            "description": "Quoted excess after estimated gas, before missing costs",
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$",
+              "maxLength": 100
+            },
+            "required": true
+          },
+          "costCoverage": {
+            "description": "Completeness of cost inputs",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "partial"
+              ]
+            },
+            "required": true
+          },
+          "unverifiedCosts": {
+            "description": "Missing cost or execution assumptions",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+              },
+              "uniqueItems": true,
+              "minItems": 1
+            },
+            "required": true
+          },
+          "executable": {
+            "description": "Candidates grant no execution authority",
+            "schema": {
+              "type": "boolean",
+              "enum": [
+                false
+              ]
+            },
+            "required": true
+          }
+        },
+        "groups": [
+          "Trading"
+        ],
+        "interfaces": {}
+      },
+      {
+        "apiName": "StrategyRunMetrics",
+        "displayName": "Strategy Run Metrics",
+        "description": "Separate verified paper signal and benchmark aggregates",
+        "primaryKey": "strategyRunMetricsId",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "strategyRunMetricsId": {
+            "description": "Identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^src:fact:[A-Za-z0-9_-]{1,80}:[0-9a-f]{64}$"
+            },
+            "required": true
+          },
+          "title": {
+            "description": "Name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "runRef": {
+            "description": "Paper search checkpoint",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "signals": {
+            "description": "Threshold signals",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true
+          },
+          "roundTrips": {
+            "description": "Settled signal round trips",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true
+          },
+          "netUsdt": {
+            "description": "Simulated signal result in USDT",
+            "schema": {
+              "type": "number"
+            },
+            "required": true
+          },
+          "unresolved": {
+            "description": "Unsettled signal simulations",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true
+          },
+          "benchmarkUnresolved": {
+            "description": "Unsettled control simulations",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true
+          },
+          "unfilled": {
+            "description": "Unfilled paper entries, including controls",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true
+          },
+          "open": {
+            "description": "Whether a simulation is pending",
+            "schema": {
+              "type": "boolean"
+            },
+            "required": true
+          },
+          "benchmarkRoundTrips": {
+            "description": "Settled control round trips",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true
+          },
+          "benchmarkNetUsdt": {
+            "description": "Simulated control result in USDT",
             "schema": {
               "type": "number"
             },
@@ -14170,6 +15062,23 @@
     ],
     "interfaceTypes": [
       {
+        "apiName": "Observable",
+        "description": "Market evidence with a source event time",
+        "properties": {
+          "eventAt": {
+            "description": "Time of the observed market event",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": true
+          }
+        },
+        "optionalProperties": [],
+        "links": {},
+        "actions": {}
+      },
+      {
         "apiName": "ProcessLog",
         "description": "Observed changes to an Ontology process state",
         "properties": {
@@ -15552,6 +16461,34 @@
         }
       },
       {
+        "apiName": "OperationalReviewPaperSession",
+        "description": "Terminal paper checkpoint",
+        "from": {
+          "type": "OperationalReview",
+          "name": "paperSession",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "PaperSession",
+          "name": "reviews",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "OperationalReviewCandidate",
+        "description": "Candidate requiring evidence review",
+        "from": {
+          "type": "OperationalReview",
+          "name": "candidate",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "OpportunityCandidate",
+          "name": "reviews",
+          "cardinality": "many"
+        }
+      },
+      {
         "apiName": "OperationalReviewDeployment",
         "description": "Deployment",
         "from": {
@@ -15702,6 +16639,174 @@
         "to": {
           "type": "OpportunitySimulation",
           "name": "outcomes",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "AssetRepresentationAsset",
+        "description": "Represented asset",
+        "from": {
+          "type": "AssetRepresentation",
+          "name": "asset",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "Asset",
+          "name": "representations",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "AssetRepresentationNetwork",
+        "description": "Issuing network, when known",
+        "from": {
+          "type": "AssetRepresentation",
+          "name": "network",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "BlockchainNetwork",
+          "name": "representations",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "ProtocolDeploymentNetwork",
+        "description": "Execution network",
+        "from": {
+          "type": "ProtocolDeployment",
+          "name": "network",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "BlockchainNetwork",
+          "name": "deployments",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "MarketVenue",
+        "description": "Execution venue",
+        "from": {
+          "type": "Market",
+          "name": "venue",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "ExecutionVenue",
+          "name": "markets",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "MarketInstrument",
+        "description": "Specific instrument",
+        "from": {
+          "type": "Market",
+          "name": "instrument",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "Instrument",
+          "name": "markets",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "MarketDeployment",
+        "description": "Protocol deployment",
+        "from": {
+          "type": "Market",
+          "name": "deployment",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "ProtocolDeployment",
+          "name": "markets",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "MarketBase",
+        "description": "Base units",
+        "from": {
+          "type": "Market",
+          "name": "base",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "AssetRepresentation",
+          "name": "baseMarkets",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "MarketQuote",
+        "description": "Quote units",
+        "from": {
+          "type": "Market",
+          "name": "quote",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "AssetRepresentation",
+          "name": "quoteMarkets",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "OpportunityCandidateRun",
+        "description": "Search that discovered the candidate",
+        "from": {
+          "type": "OpportunityCandidate",
+          "name": "run",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "SearchRun",
+          "name": "candidates",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "OpportunityCandidateFirstObservation",
+        "description": "First pool quote",
+        "from": {
+          "type": "OpportunityCandidate",
+          "name": "firstObservation",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "MarketObservation",
+          "name": "firstLegCandidates",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "OpportunityCandidateSecondObservation",
+        "description": "Second pool quote",
+        "from": {
+          "type": "OpportunityCandidate",
+          "name": "secondObservation",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "MarketObservation",
+          "name": "secondLegCandidates",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "StrategyRunMetricsRun",
+        "description": "Paper search checkpoint",
+        "from": {
+          "type": "StrategyRunMetrics",
+          "name": "run",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "SearchRun",
+          "name": "metrics",
           "cardinality": "many"
         }
       },
@@ -16901,6 +18006,40 @@
         "edits": true
       },
       {
+        "apiName": "CandidateEvidenceIsConsistent",
+        "description": "Check the source identity, partial cost coverage and exact quoted balance before review",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "candidate": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            }
+          },
+          "required": [
+            "candidate"
+          ]
+        },
+        "returns": {
+          "type": "boolean"
+        }
+      },
+      {
         "apiName": "PlanApproverIsIndependent",
         "description": "Four-eyes check: research plan approver must differ from proposer, plan must be proposed, and plan must cover all active unmarked LearningDirectives without reading marked/sealed rows",
         "parameters": {
@@ -18067,6 +19206,100 @@
         },
         "returns": {
           "type": "boolean"
+        }
+      },
+      {
+        "apiName": "CompareCandidateGas",
+        "description": "Hold pool quotes and gas units fixed. Compare estimated WETH residuals in wei under a hypothetical ETH gas price.",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "candidate": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "assumedGasPriceWei": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,77}$"
+            }
+          },
+          "required": [
+            "candidate",
+            "assumedGasPriceWei"
+          ]
+        },
+        "returns": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "evidenceDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "baselineGasPriceWei": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,77}$"
+            },
+            "assumedGasPriceWei": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]{0,77}$"
+            },
+            "baselineResidualWei": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "hypotheticalResidualWei": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "costCoverage": {
+              "type": "string",
+              "enum": [
+                "partial"
+              ]
+            },
+            "unverifiedCosts": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+              },
+              "uniqueItems": true
+            },
+            "executable": {
+              "type": "boolean",
+              "enum": [
+                false
+              ]
+            }
+          },
+          "required": [
+            "evidenceDigest",
+            "baselineGasPriceWei",
+            "assumedGasPriceWei",
+            "baselineResidualWei",
+            "hypotheticalResidualWei",
+            "costCoverage",
+            "unverifiedCosts",
+            "executable"
+          ]
         }
       },
       {
@@ -24980,6 +26213,56 @@
         "edits": true
       },
       {
+        "apiName": "ReviewOpportunityCandidate",
+        "description": "Open one pending cost review per public quote digest using a double gas stress test",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "candidate": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            }
+          },
+          "required": [
+            "candidate"
+          ]
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true
+      },
+      {
         "apiName": "ReviewPaperSession",
         "description": "Record a pending review for a completed paper checkpoint without granting trading authority",
         "parameters": {
@@ -31286,6 +32569,52 @@
         "function": "RecordOperationalReview"
       },
       {
+        "apiName": "ReviewOpportunityCandidate",
+        "description": "Open one pending cost review per public quote digest using a double gas stress test",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "candidate": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            }
+          },
+          "required": [
+            "candidate"
+          ]
+        },
+        "objectParameters": {
+          "candidate": "OpportunityCandidate"
+        },
+        "submissionCriteria": [
+          {
+            "function": "CandidateEvidenceIsConsistent",
+            "arguments": {
+              "candidate": {
+                "parameter": "candidate"
+              }
+            },
+            "message": "Inconsistent public quote evidence"
+          }
+        ],
+        "function": "ReviewOpportunityCandidate"
+      },
+      {
         "apiName": "ReviewPaperSession",
         "description": "Record a pending review for a completed paper checkpoint without granting trading authority",
         "parameters": {
@@ -32517,6 +33846,148 @@
           "feesUsdt": "properties.feesUsdt",
           "slippageUsdt": "properties.slippageUsdt",
           "netUsdt": "properties.netUsdt"
+        }
+      },
+      {
+        "apiName": "AssetSource",
+        "objectType": "Asset",
+        "function": "ReadDomainSource",
+        "properties": {
+          "assetId": "key",
+          "title": "properties.title",
+          "symbol": "properties.symbol"
+        }
+      },
+      {
+        "apiName": "BlockchainNetworkSource",
+        "objectType": "BlockchainNetwork",
+        "function": "ReadDomainSource",
+        "properties": {
+          "blockchainNetworkId": "key",
+          "title": "properties.title",
+          "chainId": "properties.chainId",
+          "networkFamily": "properties.networkFamily"
+        }
+      },
+      {
+        "apiName": "AssetRepresentationSource",
+        "objectType": "AssetRepresentation",
+        "function": "ReadDomainSource",
+        "properties": {
+          "assetRepresentationId": "key",
+          "title": "properties.title",
+          "assetRef": "properties.assetRef",
+          "networkRef": "properties.networkRef",
+          "nativeId": "properties.nativeId",
+          "kind": "properties.kind",
+          "decimals": "properties.decimals"
+        }
+      },
+      {
+        "apiName": "ProtocolDeploymentSource",
+        "objectType": "ProtocolDeployment",
+        "function": "ReadDomainSource",
+        "properties": {
+          "protocolDeploymentId": "key",
+          "title": "properties.title",
+          "networkRef": "properties.networkRef",
+          "protocolId": "properties.protocolId",
+          "factory": "properties.factory"
+        }
+      },
+      {
+        "apiName": "MarketSource",
+        "objectType": "Market",
+        "function": "ReadDomainSource",
+        "properties": {
+          "marketId": "key",
+          "title": "properties.title",
+          "venueRef": "properties.venueRef",
+          "instrumentRef": "properties.instrumentRef",
+          "deploymentRef": "properties.deploymentRef",
+          "baseRef": "properties.baseRef",
+          "quoteRef": "properties.quoteRef",
+          "poolId": "properties.poolId",
+          "feePpm": "properties.feePpm"
+        }
+      },
+      {
+        "apiName": "MarketObservationSource",
+        "objectType": "MarketObservation",
+        "function": "ReadDomainSource",
+        "properties": {
+          "marketObservationId": "key",
+          "title": "properties.title",
+          "marketRef": "properties.marketRef",
+          "eventAt": "properties.eventAt",
+          "knownAt": "properties.knownAt",
+          "evidenceDigest": "properties.evidenceDigest",
+          "eventId": "properties.eventId",
+          "price": "properties.price",
+          "size": "properties.size",
+          "sizeUnit": "properties.sizeUnit",
+          "observationKind": "properties.observationKind",
+          "side": "properties.side",
+          "blockHash": "properties.blockHash",
+          "blockNumber": "properties.blockNumber",
+          "inputRef": "properties.inputRef",
+          "outputRef": "properties.outputRef",
+          "inputAtoms": "properties.inputAtoms",
+          "outputAtoms": "properties.outputAtoms"
+        }
+      },
+      {
+        "apiName": "SearchRunSource",
+        "objectType": "SearchRun",
+        "function": "ReadDomainSource",
+        "properties": {
+          "searchRunId": "key",
+          "title": "properties.title",
+          "strategyId": "properties.strategyId",
+          "startedAt": "properties.startedAt",
+          "evidenceDigest": "properties.evidenceDigest",
+          "policyDigest": "properties.policyDigest"
+        }
+      },
+      {
+        "apiName": "OpportunityCandidateSource",
+        "objectType": "OpportunityCandidate",
+        "function": "ReadDomainSource",
+        "properties": {
+          "opportunityCandidateId": "key",
+          "title": "properties.title",
+          "runRef": "properties.runRef",
+          "firstObservationRef": "properties.firstObservationRef",
+          "secondObservationRef": "properties.secondObservationRef",
+          "detectedAt": "properties.detectedAt",
+          "evidenceDigest": "properties.evidenceDigest",
+          "principalWethWei": "properties.principalWethWei",
+          "returnWethWei": "properties.returnWethWei",
+          "gasUnitsEstimate": "properties.gasUnitsEstimate",
+          "gasPriceWei": "properties.gasPriceWei",
+          "afterEstimatedGasWei": "properties.afterEstimatedGasWei",
+          "costCoverage": "properties.costCoverage",
+          "unverifiedCosts": "properties.unverifiedCosts",
+          "executable": "properties.executable"
+        }
+      },
+      {
+        "apiName": "StrategyRunMetricsSource",
+        "objectType": "StrategyRunMetrics",
+        "function": "ReadDomainSource",
+        "properties": {
+          "strategyRunMetricsId": "key",
+          "title": "properties.title",
+          "runRef": "properties.runRef",
+          "signals": "properties.signals",
+          "roundTrips": "properties.roundTrips",
+          "netUsdt": "properties.netUsdt",
+          "unresolved": "properties.unresolved",
+          "benchmarkUnresolved": "properties.benchmarkUnresolved",
+          "unfilled": "properties.unfilled",
+          "open": "properties.open",
+          "benchmarkRoundTrips": "properties.benchmarkRoundTrips",
+          "benchmarkNetUsdt": "properties.benchmarkNetUsdt"
         }
       },
       {

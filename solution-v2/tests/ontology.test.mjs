@@ -26,7 +26,9 @@ const ARCHITECTURE = {
   Risk: ['RiskPolicy', 'RiskLimit', 'RiskAssessment', 'StressTestReport', 'RiskApproval', 'RiskObservation', 'RiskIncident'],
   Trading: ['TradingRuntime', 'ExecutionVenue', 'Instrument', 'Order', 'Fill', 'TradingPerformanceSnapshot', 'ExecutionHealthObservation', 'ReconciliationCase', 'OperationalReview',
     'PaperSession', 'SearcherStrategy', 'TradingOpportunity', 'TradingRoute', 'OpportunityLeg',
-    'MarketState', 'OrderBookSnapshot', 'ExecutionCostEstimate', 'OpportunitySimulation', 'OpportunityOutcome'],
+    'MarketState', 'OrderBookSnapshot', 'ExecutionCostEstimate', 'OpportunitySimulation', 'OpportunityOutcome',
+    'Asset', 'BlockchainNetwork', 'AssetRepresentation', 'ProtocolDeployment', 'Market',
+    'MarketObservation', 'SearchRun', 'OpportunityCandidate', 'StrategyRunMetrics'],
   Security: ['SecurityPolicy', 'SecurityObservation', 'SecurityIncident'],
   Data: ['DataSource', 'Dataset', 'DatasetVersion', 'DataQualityReport', 'DataUsagePolicy', 'ValidationSplit', 'DataExposureRecord', 'DataPreparationRequest'],
   Infrastructure: ['CloudProvider', 'CloudAccount', 'CloudScope', 'CloudRegion', 'DeploymentEnvironment', 'InfrastructureResource', 'ComputePool', 'ComputeInstance', 'ComputeLease',
@@ -38,7 +40,7 @@ const ARCHITECTURE = {
 };
 
 test('it compiles in the pinned engine as its own release', () => {
-  assert.deepEqual([model.document.id, model.document.version], ['MondayV2', '2.3.0']);
+  assert.deepEqual([model.document.id, model.document.version], ['MondayV2', '2.4.0']);
   assert.notEqual(model.document.id, v1.id, 'V1 stays as it is');
 });
 
@@ -157,7 +159,7 @@ test('one stable identity for each entity; an external resource is known by prov
 // Budget is a period.
 const PILING = ['ComputeLease', 'ComputeInstance', 'ResearchEnvironmentInstance', 'ComputeJob', 'ExecutionReceipt', 'SoftwareArtifact', 'ResearchArtifact', 'DatasetVersion',
   'UsageRecord', 'ResourceHealthObservation', 'PerformanceObservation', 'RiskObservation', 'ExecutionHealthObservation', 'SecurityObservation', 'TradingPerformanceSnapshot',
-  'PortfolioSnapshot', 'Order', 'Fill'];
+  'PortfolioSnapshot', 'Order', 'Fill', 'MarketObservation'];
 const BOUNDED = ['Study', 'Experiment', 'ExperimentRun', 'Budget'];
 test('a record that piles up names the standing object it belongs to, but never by a relation, so no relation grows without bound', () => {
   for (const r of REFERENCES.filter(r => PILING.includes(r.type) && ![...PILING, ...BOUNDED].includes(r.to)))

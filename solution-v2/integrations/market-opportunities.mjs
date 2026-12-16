@@ -72,15 +72,23 @@ function classify({ principal, first, second, fees }, gasPrice) {
   };
 }
 
-async function observeNetwork(market, fetchImpl, now, signal) {
+// The offline projection and the live reader use the same deployment and cost boundaries.
+export function poolRoundtripSource(market) {
+  check(Object.hasOwn(secondPools, market), 'unsupported_market');
   const { chain, rpcUrl, factory, base, quote: usdc, pool } = uniswapMarket(market);
   const quoter = market === 'base' ? '0x3d4e44eb1374240ce5f1b871ab261cd16335b76a' : '0x61ffe014ba17989e743c5f6cb21bf9697530b21e';
   const pools = { 500: pool, 3000: secondPools[market] };
-  const record = {
+  return {
     market, chainId: 'eip155:' + chain, rpcUrl, factory, quoter, pools, weth: base, usdc, receipts: [],
     gasAsset: 'ETH', maximumBlockAgeMs: chain === 1 ? 45_000 : 15_000,
     unverifiedCosts: ['router_overhead', 'inclusion_bid', 'funding', 'state_drift', ...(chain === 1 ? [] : ['l1_data_fee'])],
   };
+}
+
+async function observeNetwork(market, fetchImpl, now, signal) {
+  const record = poolRoundtripSource(market);
+  const { rpcUrl, factory, quoter, pools, weth: base, usdc } = record;
+  const { chain, pool } = uniswapMarket(market);
   try {
     const read = batchReader(rpcUrl, fetchImpl, signal, record.receipts, now);
     const [id, block, price] = await read([['eth_chainId', []], ['eth_getBlockByNumber', ['latest', false]], ['eth_gasPrice', []]]);

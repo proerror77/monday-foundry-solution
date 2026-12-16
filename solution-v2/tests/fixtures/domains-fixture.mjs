@@ -1,5 +1,6 @@
 // Shared deterministic fixture covering all 6 remaining Business Domains (Research, Data, Strategy, Portfolio, Risk, Trading)
 // and paper journal checkpoints for P4 unit and isolated e2e tests.
+import { syntheticMarketFacts } from './market-facts.mjs';
 import { paperManifest } from '../../integrations/paper-projection.mjs';
 import { paperCheckpoint } from './paper-checkpoint.mjs';
 
@@ -11,6 +12,7 @@ export const SHA_4 = '4'.repeat(64);
 export const SHA_5 = '5'.repeat(64);
 
 export function makeCompleteDomainsFixture(at = DEFAULT_AT) {
+  const facts = syntheticMarketFacts(DEFAULT_AT);
   return {
     at,
     domains: {
@@ -196,11 +198,12 @@ export function makeCompleteDomainsFixture(at = DEFAULT_AT) {
         scope: 'trading-ledger:duckdb-ro',
         records: {
           ...paperManifest(paperCheckpoint()).records,
-          ExecutionVenue: [{
+          ...facts,
+          ExecutionVenue: [...facts.ExecutionVenue, {
             venueId: 'venue:binance-usdm', title: 'Binance USD-M Futures',
             kind: 'exchange', rulesVersion: '2026-11', status: 'active',
           }],
-          Instrument: [{
+          Instrument: [...facts.Instrument, {
             instrumentId: 'inst:binance:BTCUSDT', title: 'BTCUSDT Perpetual',
             venueRef: 'venue:binance-usdm', symbol: 'BTCUSDT', rulesVersion: '2026-11', status: 'trading',
           }],
