@@ -998,6 +998,141 @@
         }
       }
     },
+    "microTransformerLayerWeightsV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Single Pre-LN TransformerEncoderLayer weights matching MicroTransformerLayerWeightsV1 in hft-model-runtime/src/micro_transformer.rs.",
+      "required": [
+        "self_attn_in_proj_weight",
+        "self_attn_in_proj_bias",
+        "self_attn_out_proj_weight",
+        "self_attn_out_proj_bias",
+        "linear1_weight",
+        "linear1_bias",
+        "linear2_weight",
+        "linear2_bias",
+        "norm1_weight",
+        "norm1_bias",
+        "norm2_weight",
+        "norm2_bias"
+      ],
+      "properties": {
+        "self_attn_in_proj_weight": { "type": "array", "minItems": 12288, "maxItems": 12288, "items": { "type": "number" } },
+        "self_attn_in_proj_bias": { "type": "array", "minItems": 192, "maxItems": 192, "items": { "type": "number" } },
+        "self_attn_out_proj_weight": { "type": "array", "minItems": 4096, "maxItems": 4096, "items": { "type": "number" } },
+        "self_attn_out_proj_bias": { "type": "array", "minItems": 64, "maxItems": 64, "items": { "type": "number" } },
+        "linear1_weight": { "type": "array", "minItems": 8192, "maxItems": 8192, "items": { "type": "number" } },
+        "linear1_bias": { "type": "array", "minItems": 128, "maxItems": 128, "items": { "type": "number" } },
+        "linear2_weight": { "type": "array", "minItems": 8192, "maxItems": 8192, "items": { "type": "number" } },
+        "linear2_bias": { "type": "array", "minItems": 64, "maxItems": 64, "items": { "type": "number" } },
+        "norm1_weight": { "type": "array", "minItems": 64, "maxItems": 64, "items": { "type": "number" } },
+        "norm1_bias": { "type": "array", "minItems": 64, "maxItems": 64, "items": { "type": "number" } },
+        "norm2_weight": { "type": "array", "minItems": 64, "maxItems": 64, "items": { "type": "number" } },
+        "norm2_bias": { "type": "array", "minItems": 64, "maxItems": 64, "items": { "type": "number" } }
+      }
+    },
+    "microTransformerSeedWeightsV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Single trained seed of MicroTransformer30s2mNet matching MicroTransformerSeedWeightsV1 in hft-model-runtime/src/micro_transformer.rs.",
+      "required": [
+        "seed",
+        "pos_emb",
+        "patch_proj_weight",
+        "patch_proj_bias",
+        "patch_ln_weight",
+        "patch_ln_bias",
+        "layers",
+        "attn_pool_weight",
+        "attn_pool_bias",
+        "head_0_weight",
+        "head_0_bias",
+        "head_ln_weight",
+        "head_ln_bias",
+        "head_out_weight",
+        "head_out_bias"
+      ],
+      "properties": {
+        "seed": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "pos_emb": { "type": "array", "minItems": 768, "maxItems": 768, "items": { "type": "number" } },
+        "patch_proj_weight": { "type": "array", "minItems": 5760, "maxItems": 5760, "items": { "type": "number" } },
+        "patch_proj_bias": { "type": "array", "minItems": 64, "maxItems": 64, "items": { "type": "number" } },
+        "patch_ln_weight": { "type": "array", "minItems": 64, "maxItems": 64, "items": { "type": "number" } },
+        "patch_ln_bias": { "type": "array", "minItems": 64, "maxItems": 64, "items": { "type": "number" } },
+        "layers": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": { "$ref": "#/$defs/microTransformerLayerWeightsV1" }
+        },
+        "attn_pool_weight": { "type": "array", "minItems": 64, "maxItems": 64, "items": { "type": "number" } },
+        "attn_pool_bias": { "type": "number" },
+        "head_0_weight": { "type": "array", "minItems": 8192, "maxItems": 8192, "items": { "type": "number" } },
+        "head_0_bias": { "type": "array", "minItems": 64, "maxItems": 64, "items": { "type": "number" } },
+        "head_ln_weight": { "type": "array", "minItems": 64, "maxItems": 64, "items": { "type": "number" } },
+        "head_ln_bias": { "type": "array", "minItems": 64, "maxItems": 64, "items": { "type": "number" } },
+        "head_out_weight": { "type": "array", "minItems": 192, "maxItems": 192, "items": { "type": "number" } },
+        "head_out_bias": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } }
+      }
+    },
+    "microTransformer30s2mV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Frozen 30s+2m MicroTransformer ensemble matching MicroTransformer30s2mV1 in hft-model-runtime/src/micro_transformer.rs.",
+      "required": [
+        "schema_version",
+        "model_id",
+        "model_sha256",
+        "dataset_snapshot_digest",
+        "symbols",
+        "norm_mu",
+        "norm_sd",
+        "seeds"
+      ],
+      "properties": {
+        "schema_version": { "const": "monday.micro_transformer_30s2m.v1" },
+        "model_id": { "type": "string", "minLength": 1 },
+        "model_sha256": { "$ref": "#/$defs/sha256" },
+        "dataset_snapshot_digest": { "$ref": "#/$defs/sha256" },
+        "symbols": {
+          "type": "array",
+          "minItems": 36,
+          "maxItems": 36,
+          "uniqueItems": true,
+          "contains": { "const": "BTCUSDT" },
+          "items": { "type": "string", "minLength": 1, "pattern": "^[A-Z0-9._-]+$" }
+        },
+        "norm_mu": { "type": "array", "minItems": 18, "maxItems": 18, "items": { "type": "number" } },
+        "norm_sd": { "type": "array", "minItems": 18, "maxItems": 18, "items": { "type": "number", "exclusiveMinimum": 0 } },
+        "seeds": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": { "$ref": "#/$defs/microTransformerSeedWeightsV1" }
+        }
+      }
+    },
+    "runtimeMicroToxicityGuard": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional passive-entry toxic-flow guard matching RuntimeMicroToxicityGuard in hft-governance-contracts/src/runtime_bundle.rs (proerror77/monday#1560).",
+      "required": [
+        "mode",
+        "bid_pull_threshold_bps",
+        "ask_pull_threshold_bps",
+        "min_eval_interval_ms",
+        "require_full_warmup",
+        "model"
+      ],
+      "properties": {
+        "mode": { "type": "string", "enum": ["Shadow", "ActiveBidGuard"] },
+        "bid_pull_threshold_bps": { "type": "number", "exclusiveMinimum": 0, "maximum": 100 },
+        "ask_pull_threshold_bps": { "type": "number", "exclusiveMinimum": 0, "maximum": 100 },
+        "min_eval_interval_ms": { "type": "integer", "minimum": 50, "maximum": 5000 },
+        "require_full_warmup": { "type": "boolean" },
+        "model": { "$ref": "#/$defs/microTransformer30s2mV1" }
+      }
+    },
     "runtimeSymbolPrecision": {
       "type": "object",
       "additionalProperties": false,
@@ -1107,6 +1242,13 @@
             { "type": "null" }
           ],
           "description": "Optional runtime checkpoint state file path (no parent traversal, NUL bytes, or whitespace-only values)."
+        },
+        "micro_toxicity_guard": {
+          "oneOf": [
+            { "$ref": "#/$defs/runtimeMicroToxicityGuard" },
+            { "type": "null" }
+          ],
+          "description": "Optional RSI-R29 30s+2m MicroTransformer passive-entry toxic-flow guard (Shadow observational or ActiveBidGuard; omitted when unused to preserve existing bundle hashes)."
         }
       },
       "oneOf": [
