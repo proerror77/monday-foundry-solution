@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV2",
-  "version": "2.4.0",
-  "digest": "b270efcaa237ecbeb4a614bfce1bad83fb76dd37df64b4250ba80a8f863dbfff",
+  "version": "2.5.0",
+  "digest": "8c9e5d3f27c8afc145ba27c3370dbfe13553386d90bdeec3057c55681b000e78",
   "document": {
     "id": "MondayV2",
-    "version": "2.4.0",
+    "version": "2.5.0",
     "typeGroups": [
       {
         "apiName": "Research",
@@ -7364,6 +7364,52 @@
             "schema": {
               "type": "string",
               "pattern": "^[a-f0-9]{64}$"
+            },
+            "required": false
+          },
+          "rejectionReason": {
+            "description": "Why a quoted route produced no candidate",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "no_pool_edge",
+                "gas_exceeds_edge"
+              ]
+            },
+            "required": false
+          },
+          "detectedAt": {
+            "description": "When the route was rejected",
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "required": false
+          },
+          "gasUnitsEstimate": {
+            "description": "Estimated gas units for the rejected route",
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$",
+              "maxLength": 100
+            },
+            "required": false
+          },
+          "gasPriceWei": {
+            "description": "Estimated gas price in wei for the rejected route",
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$",
+              "maxLength": 100
+            },
+            "required": false
+          },
+          "afterEstimatedGasWei": {
+            "description": "Nonpositive quoted residual in wei, before unverified costs",
+            "schema": {
+              "type": "string",
+              "pattern": "^(0|-[1-9][0-9]*)$",
+              "maxLength": 100
             },
             "required": false
           }
@@ -33946,7 +33992,12 @@
           "strategyId": "properties.strategyId",
           "startedAt": "properties.startedAt",
           "evidenceDigest": "properties.evidenceDigest",
-          "policyDigest": "properties.policyDigest"
+          "policyDigest": "properties.policyDigest",
+          "rejectionReason": "properties.rejectionReason",
+          "detectedAt": "properties.detectedAt",
+          "gasUnitsEstimate": "properties.gasUnitsEstimate",
+          "gasPriceWei": "properties.gasPriceWei",
+          "afterEstimatedGasWei": "properties.afterEstimatedGasWei"
         }
       },
       {

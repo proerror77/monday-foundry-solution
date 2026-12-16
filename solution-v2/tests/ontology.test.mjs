@@ -40,7 +40,7 @@ const ARCHITECTURE = {
 };
 
 test('it compiles in the pinned engine as its own release', () => {
-  assert.deepEqual([model.document.id, model.document.version], ['MondayV2', '2.4.0']);
+  assert.deepEqual([model.document.id, model.document.version], ['MondayV2', '2.5.0']);
   assert.notEqual(model.document.id, v1.id, 'V1 stays as it is');
 });
 

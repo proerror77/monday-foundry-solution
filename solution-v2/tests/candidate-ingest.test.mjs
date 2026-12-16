@@ -121,3 +121,56 @@ test('partial public swap batches resolve both units and enforce positive amount
   rows.find(r => r.kind === 'AssetRepresentation').properties.nativeId = 'wrong';
   assert.throws(() => validate({}), /swap units/);
 });
+
+test('generic rejected routes require both ordered quotes and correct gas arithmetic before SQL', () => {
+  const run = sample();
+  const [candidate] = run.rows.filter(r => r.kind === 'OpportunityCandidate');
+  const { detectedAt, gasUnitsEstimate, gasPriceWei } = candidate.properties;
+  run.rows = run.rows.filter(r => r !== candidate);
+  const search = run.rows.find(r => r.kind === 'SearchRun' && r.properties.strategyId === 'dex_dex');
+  const output = run.rows.find(r => r.key === candidate.properties.secondObservationRef);
+  output.properties.outputAtoms = String(BigInt(candidate.properties.principalWethWei) + BigInt(gasUnitsEstimate) * BigInt(gasPriceWei));
+  Object.assign(search.properties, {
+    detectedAt, gasUnitsEstimate, gasPriceWei, afterEstimatedGasWei: '0', rejectionReason: 'gas_exceeds_edge',
+  });
+  assert.ok(buildWriteDomainRunSql(run));
+  assert.throws(() => validateDomainRows([...run.rows, candidate], 'Trading'), /rejected run/);
+  for (const key of [search.key, output.key, candidate.properties.firstObservationRef]) {
+    assert.throws(() => validateDomainRows(run.rows.filter(r => r.key !== key), 'Trading'), /missing|orphan/);
+  }
+  for (const field of ['rejectionReason', 'gasPriceWei', 'gasUnitsEstimate', 'afterEstimatedGasWei', 'detectedAt']) {
+    const partial = structuredClone(run);
+    delete partial.rows.find(r => r.key === search.key).properties[field];
+    assert.throws(() => buildWriteDomainRunSql(partial), /incomplete rejection/);
+  }
+  for (const [kind, patch] of [
+    ['SearchRun', { strategyId: 'cross-perp' }],
+    ['SearchRun', { policyDigest: 'a'.repeat(64) }],
+    ['SearchRun', { rejectionReason: 'no_pool_edge' }],
+    ['SearchRun', { afterEstimatedGasWei: '-1' }],
+    ['SearchRun', { afterEstimatedGasWei: '1' }],
+    ['SearchRun', { afterEstimatedGasWei: '-0' }],
+    ['SearchRun', { gasPriceWei: '1' }],
+    ['SearchRun', { detectedAt: '2026-01-01T23:59:59Z' }],
+    ['SearchRun', { detectedAt: '2026-01-02T00:00:13Z' }],
+    ['MarketObservation', { blockHash: '0x' + 'e'.repeat(64) }],
+    ['MarketObservation', { outputAtoms: '1' }],
+    ['MarketObservation', { evidenceDigest: 'd'.repeat(64) }],
+    ['BlockchainNetwork', { chainId: 'eip155:10' }],
+    ['Instrument', { venueRef: 'unrelated' }],
+  ]) {
+    const invalid = structuredClone(run);
+    Object.assign(invalid.rows.find(r => r.kind === kind && (kind !== 'SearchRun' || r.key === search.key)).properties, patch);
+    assert.throws(() => buildWriteDomainRunSql(invalid), kind + '.' + Object.keys(patch)[0]);
+  }
+});
+
+test('an orphan cannot reuse the key of a referenced fact of another type', () => {
+  const { rows } = sample();
+  const run = rows.find(r => r.kind === 'SearchRun');
+  const quote = rows.find(r => r.kind === 'MarketObservation');
+  for (const [row, key, primaryKey] of [[run, quote.key, 'searchRunId'], [quote, run.key, 'marketObservationId']]) {
+    const orphan = { ...row, key, properties: { ...row.properties, [primaryKey]: key } };
+    assert.throws(() => validateDomainRows([...rows, orphan], 'Trading'), /orphan/);
+  }
+});

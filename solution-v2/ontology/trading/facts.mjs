@@ -59,6 +59,12 @@ export const factTypes = [
   entity('SearchRun', 'Search Run', 'One bounded search or verified paper checkpoint with its source evidence', {
     idSchema, strategyId: required('Source strategy identifier'), startedAt: required('Observation start', instant),
     evidenceDigest: evidence, policyDigest: field('Frozen research policy digest', sha256),
+    rejectionReason: field('Why a quoted route produced no candidate', oneOf('no_pool_edge', 'gas_exceeds_edge')),
+    detectedAt: field('When the route was rejected', instant),
+    gasUnitsEstimate: field('Estimated gas units for the rejected route', positive),
+    gasPriceWei: field('Estimated gas price in wei for the rejected route', positive),
+    afterEstimatedGasWei: field('Nonpositive quoted residual in wei, before unverified costs',
+      { type: 'string', pattern: '^(0|-[1-9][0-9]*)$', maxLength: 100 }),
   }),
   entity('OpportunityCandidate', 'Opportunity Candidate', 'Positive WETH route estimate with incomplete cost coverage. Research only', {
     idSchema, runRef: parent('SearchRun', 'candidates', 'Search that discovered the candidate'),

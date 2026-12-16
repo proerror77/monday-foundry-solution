@@ -11,6 +11,10 @@ const secondPools = {
   optimism: '0xc1738d90e2e26c35784a0d3e3d8a9f795074bca4',
 };
 const principals = [10n ** 16n, 10n ** 17n]; // 0.01 and 0.1 WETH
+export const poolRoundtripMarkets = Object.freeze(Object.keys(secondPools));
+export function poolRoundtripPlan() {
+  return principals.flatMap(principal => [[500, 3000], [3000, 500]].map(fees => ({ principal, fees })));
+}
 const deadlineMs = 12_000;
 const word = n => BigInt(n).toString(16).padStart(64, '0');
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -104,7 +108,7 @@ async function observeNetwork(market, fetchImpl, now, signal) {
     record.block = { number: block.number, hash: block.hash, timestampMs: blockTime, baseFeeWei: String(BigInt(block.baseFeePerGas)) };
     const ref = { blockHash: block.hash, requireCanonical: true };
     const call = (to, data) => ['eth_call', [{ to, data }, ref]];
-    const routes = principals.flatMap(principal => [[500, 3000], [3000, 500]].map(fees => ({ principal, fees })));
+    const routes = poolRoundtripPlan();
     const [reportedFactory, primary, secondary, ...outbound] = await read([
       call(quoter, '0xc45a0155'), // factory()
       ...[500, 3000].map(f => call(factory, '0x1698ee82' + word(base) + word(usdc) + word(f))),
@@ -127,7 +131,7 @@ async function observeNetwork(market, fetchImpl, now, signal) {
 export async function observeOpportunities({ fetchImpl = fetch, now = Date.now } = {}) {
   const start = now();
   const signal = AbortSignal.timeout(deadlineMs);
-  const networks = await Promise.all(Object.keys(secondPools).map(market => observeNetwork(market, fetchImpl, now, signal)));
+  const networks = await Promise.all(poolRoundtripMarkets.map(market => observeNetwork(market, fetchImpl, now, signal)));
   const end = now();
   // A slow peer can make the first network's quote stale by the time we publish this scan.
   for (const n of networks) {
