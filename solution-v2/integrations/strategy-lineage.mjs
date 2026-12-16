@@ -1,5 +1,6 @@
 // Compose visible Monday records and native Registry reads. A digest match
 // identifies bytes. Only the registry can identify the producing TrainingRun.
+import { isDeepStrictEqual } from 'node:util';
 import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
 import { compareDefinitions } from './definition-comparison.mjs';
 import { verifyModelBytes } from './model-bytes.mjs';
@@ -83,7 +84,23 @@ function windowIssues(trial) {
   return issues;
 }
 
-export async function strategyLineage(client, candidate, { organization = 'monday', files = {} } = {}) {
+// A shared Foundry runtime can be rebound without changing the definition.
+export async function readRuntime(base, fetchImpl = fetch) {
+  const response = await fetchImpl(base + '/health?strict=1', { redirect: 'error', signal: AbortSignal.timeout(15000) });
+  if (!response.ok) throw new Error('Unified Foundry health unavailable');
+  const health = await response.json();
+  const matches = health.extraSolutions.filter(x => x.org === 'monday' && x.ontology === 'MondayV2');
+  const [entry] = matches;
+  if (matches.length !== 1 || !sha(entry.activeReleaseId) || !sha(entry.activeRuntimeId)) {
+    throw new Error('No unique active MondayV2 release');
+  }
+  return fields(entry, 'activeReleaseId activeRuntimeId expectedRuntimeId runtimeIdMatch definitionMatch bindingsMatch actionReady');
+}
+
+export async function strategyLineage(client, candidate, { files = {}, fetchImpl } = {}) {
+  const organization = 'monday';
+  if (client.organization !== organization || client.ontology !== 'MondayV2') throw new Error('Wrong Foundry scope');
+  const runtime = await readRuntime(client.base, fetchImpl);
   const startedAt = new Date().toISOString();
   const live = await client.service('raw_definition');
   const definitions = compareDefinitions(live, candidate);
@@ -134,7 +151,10 @@ export async function strategyLineage(client, candidate, { organization = 'monda
   if (new Ontology(await client.service('raw_definition')).digest !== definitions.live.digest) {
     throw new Error('MondayV2 definition changed during query');
   }
-  return JSON.parse(JSON.stringify({ organization, ontology: 'MondayV2', startedAt, finishedAt: new Date().toISOString(),
+  if (!isDeepStrictEqual(runtime, await readRuntime(client.base, fetchImpl))) {
+    throw new Error('MondayV2 runtime changed during query');
+  }
+  return JSON.parse(JSON.stringify({ runtime, organization, ontology: 'MondayV2', startedAt, finishedAt: new Date().toISOString(),
     scope: 'visible_records_across_reads', definitions, coverage: researchCoverage(records), versions }, (k, v) =>
     FORBIDDEN_FIELD_RE.test(k) ? undefined : typeof v === 'string' ? redactText(v) : v));
 }

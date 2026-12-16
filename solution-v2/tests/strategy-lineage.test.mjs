@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { document } from '../ontology/index.mjs';
-import { strategyLineage } from '../integrations/strategy-lineage.mjs';
+import { strategyLineage as readLineage } from '../integrations/strategy-lineage.mjs';
 
 const digest = '1'.repeat(64), hash = '2'.repeat(64);
 const scope = { owner: 'org:monday', ontology: 'MondayV2' };
+const runtime = { org: 'monday', ontology: 'MondayV2', activeReleaseId: digest, activeRuntimeId: hash };
+const health = entries => Response.json({ extraSolutions: entries });
+const strategyLineage = (client, candidate) => readLineage(client, candidate, { fetchImpl: async () => health([runtime]) });
 const model = { ...scope, id: 'a', modelName: 'm', modelVersion: 'v', trainingRunId: 'training', artifactDigest: digest };
 const run = { ...scope, id: 'training', modelName: 'm', targetVersion: 'v', status: 'succeeded', datasetSnapshotDigest: hash };
 const dataset = { snapshotId: 'snapshot', hash };
@@ -13,7 +16,7 @@ function reader({ models = [model], training = run, datasets = [dataset], versio
   let reads = 0;
   const calls = [];
   return {
-    calls,
+    calls, organization: 'monday', ontology: 'MondayV2', base: 'https://foundry.invalid',
     async service(name, input) {
       calls.push(name);
       if (name === 'raw_definition') return reads++ ? after : document;
@@ -92,4 +95,12 @@ test('simultaneous claims and trial restarts remain visible without choosing a w
   assert.equal(trial.observations.length, 3);
   assert.deepEqual(trial.windowIssues, [{ reason: 'outside_trial_window', observationId: 'o3' },
     { reason: 'conflicting_summaries', observationIds: ['o1', 'o2'] }]);
+});
+
+test('a runtime-only rebind cannot silently mix releases under the same definition', async () => {
+  let reads = 0;
+  await assert.rejects(readLineage(reader(), document, { fetchImpl: async () =>
+    health([reads++ ? { ...runtime, activeReleaseId: hash } : runtime]) }), /runtime changed/);
+  await assert.rejects(readLineage(reader(), document, { fetchImpl: async () => health([runtime, runtime]) }), /unique/);
+  await assert.rejects(readLineage({ ...reader(), organization: 'other' }, document), /scope/);
 });

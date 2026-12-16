@@ -15,6 +15,8 @@ FOUNDRY_URL="$endpoint" FOUNDRY_TOKEN_FILE="$operator_token_file" \
 输出包含内部研究、模型身份和绩效摘要。请仅保存在受控目录。输入身份需要读取完整定义、
 [研究与试验涉及的对象](../../solution-v2/integrations/research-path.mjs)、Strategy、DatasetVersion 和模型登记服务。
 不授予新权限。接口拒绝访问、分页身份冲突或定义摘要在读取期间变化都会中止查询。
+查询前后还会核对统一端点的 `/health?strict=1`。
+`runtime` 单列活动发布、运行时和绑定状态。即使定义相同，运行时切换也会中止查询。
 多次读取没有数据库快照隔离。不存在可见匹配项时，不能推断原始证据已丢失。
 
 ## 可选的模型字节核验
