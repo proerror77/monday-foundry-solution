@@ -61,7 +61,7 @@ export const SQL_FUNCTIONS = [
     dependencies: { interfaceTypes: ['Observable'] },
     implementation: {
       kind: 'ontology_sql',
-      sql: 'SELECT eventAt, knownAt, sourceSystem FROM Observable ORDER BY eventAt DESC',
+      sql: 'SELECT "eventAt", "knownAt", "sourceSystem" FROM "Observable" ORDER BY "eventAt" DESC',
       maxRows: 200,
     },
     typeClasses: [{ kind: 'function-kind', name: 'analytics-sql' }],
@@ -76,7 +76,7 @@ export const SQL_FUNCTIONS = [
     dependencies: { interfaceTypes: ['EvidenceBacked'] },
     implementation: {
       kind: 'ontology_sql',
-      sql: 'SELECT evidenceDigest, sourceSystem, knownAt FROM EvidenceBacked ORDER BY knownAt DESC',
+      sql: 'SELECT "evidenceDigest", "sourceSystem", "knownAt" FROM "EvidenceBacked" ORDER BY "knownAt" DESC',
       maxRows: 200,
     },
     typeClasses: [{ kind: 'function-kind', name: 'analytics-sql' }],
@@ -91,7 +91,7 @@ export const SQL_FUNCTIONS = [
     dependencies: { interfaceTypes: ['Reconcilable'] },
     implementation: {
       kind: 'ontology_sql',
-      sql: "SELECT reconciliationStatus, asOf, nativeSource FROM Reconcilable WHERE reconciliationStatus != 'reconciled' ORDER BY asOf DESC",
+      sql: 'SELECT "reconciliationStatus", "asOf", "nativeSource" FROM "Reconcilable" WHERE "reconciliationStatus" != \'reconciled\' ORDER BY "asOf" DESC',
       maxRows: 200,
     },
     typeClasses: [{ kind: 'function-kind', name: 'analytics-sql' }],
@@ -106,7 +106,7 @@ export const SQL_FUNCTIONS = [
     dependencies: { interfaceTypes: ['ProcessLog'] },
     implementation: {
       kind: 'ontology_sql',
-      sql: 'SELECT processId, property, oldState, newState, actor, action, timestamp FROM ProcessLog ORDER BY timestamp DESC',
+      sql: 'SELECT "processId", "property", "oldState", "newState", "actor", "action", "timestamp" FROM "ProcessLog" ORDER BY "timestamp" DESC',
       maxRows: 200,
     },
     typeClasses: [{ kind: 'function-kind', name: 'analytics-sql' }],
@@ -121,7 +121,7 @@ export const SQL_FUNCTIONS = [
     dependencies: { objectTypes: ['StrategyDeployment'] },
     implementation: {
       kind: 'ontology_sql',
-      sql: "SELECT deploymentId, title, environment, state, desiredState, observedState, strategyVersionRef, configDigest FROM StrategyDeployment WHERE state = 'Active'",
+      sql: 'SELECT "deploymentId", "title", "environment", "state", "desiredState", "observedState", "strategyVersionRef", "configDigest" FROM "StrategyDeployment" WHERE "state" = \'Active\'',
       maxRows: 100,
     },
     typeClasses: [{ kind: 'function-kind', name: 'analytics-sql' }],
@@ -136,7 +136,7 @@ export const SQL_FUNCTIONS = [
     dependencies: { objectTypes: ['Opportunity'] },
     implementation: {
       kind: 'ontology_sql',
-      sql: 'SELECT opportunityId, title, opportunityFamily, estimatedEdgeBps, estimatedCostBps, costCoverage, executable, detectedAt FROM Opportunity WHERE executable = false ORDER BY detectedAt DESC',
+      sql: 'SELECT "opportunityId", "title", "opportunityFamily", "estimatedEdgeBps", "estimatedCostBps", "costCoverage", "executable", "detectedAt" FROM "Opportunity" WHERE "executable" = false ORDER BY "detectedAt" DESC',
       maxRows: 200,
     },
     typeClasses: [{ kind: 'function-kind', name: 'analytics-sql' }],

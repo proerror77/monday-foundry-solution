@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
-  "version": "3.0.0",
-  "digest": "637e7825838167871381c47d24ab5a354f8300b865aede64ebbaca2b70184eff",
+  "version": "3.0.1",
+  "digest": "b51c6af47594d7d7831b84c14157e2014aaf7cb82f5fd93c4a539c8bd94d3d96",
   "document": {
     "id": "MondayV3",
-    "version": "3.0.0",
+    "version": "3.0.1",
     "sharedProperties": [
       {
         "description": "Source event timestamp when the underlying market, execution, or risk event occurred",
@@ -13785,7 +13785,7 @@
         },
         "implementation": {
           "kind": "ontology_sql",
-          "sql": "SELECT eventAt, knownAt, sourceSystem FROM Observable ORDER BY eventAt DESC",
+          "sql": "SELECT \"eventAt\", \"knownAt\", \"sourceSystem\" FROM \"Observable\" ORDER BY \"eventAt\" DESC",
           "maxRows": 200
         }
       },
@@ -13831,7 +13831,7 @@
         },
         "implementation": {
           "kind": "ontology_sql",
-          "sql": "SELECT evidenceDigest, sourceSystem, knownAt FROM EvidenceBacked ORDER BY knownAt DESC",
+          "sql": "SELECT \"evidenceDigest\", \"sourceSystem\", \"knownAt\" FROM \"EvidenceBacked\" ORDER BY \"knownAt\" DESC",
           "maxRows": 200
         }
       },
@@ -13877,7 +13877,7 @@
         },
         "implementation": {
           "kind": "ontology_sql",
-          "sql": "SELECT reconciliationStatus, asOf, nativeSource FROM Reconcilable WHERE reconciliationStatus != 'reconciled' ORDER BY asOf DESC",
+          "sql": "SELECT \"reconciliationStatus\", \"asOf\", \"nativeSource\" FROM \"Reconcilable\" WHERE \"reconciliationStatus\" != 'reconciled' ORDER BY \"asOf\" DESC",
           "maxRows": 200
         }
       },
@@ -13923,7 +13923,7 @@
         },
         "implementation": {
           "kind": "ontology_sql",
-          "sql": "SELECT processId, property, oldState, newState, actor, action, timestamp FROM ProcessLog ORDER BY timestamp DESC",
+          "sql": "SELECT \"processId\", \"property\", \"oldState\", \"newState\", \"actor\", \"action\", \"timestamp\" FROM \"ProcessLog\" ORDER BY \"timestamp\" DESC",
           "maxRows": 200
         }
       },
@@ -13969,7 +13969,7 @@
         },
         "implementation": {
           "kind": "ontology_sql",
-          "sql": "SELECT deploymentId, title, environment, state, desiredState, observedState, strategyVersionRef, configDigest FROM StrategyDeployment WHERE state = 'Active'",
+          "sql": "SELECT \"deploymentId\", \"title\", \"environment\", \"state\", \"desiredState\", \"observedState\", \"strategyVersionRef\", \"configDigest\" FROM \"StrategyDeployment\" WHERE \"state\" = 'Active'",
           "maxRows": 100
         }
       },
@@ -14015,7 +14015,7 @@
         },
         "implementation": {
           "kind": "ontology_sql",
-          "sql": "SELECT opportunityId, title, opportunityFamily, estimatedEdgeBps, estimatedCostBps, costCoverage, executable, detectedAt FROM Opportunity WHERE executable = false ORDER BY detectedAt DESC",
+          "sql": "SELECT \"opportunityId\", \"title\", \"opportunityFamily\", \"estimatedEdgeBps\", \"estimatedCostBps\", \"costCoverage\", \"executable\", \"detectedAt\" FROM \"Opportunity\" WHERE \"executable\" = false ORDER BY \"detectedAt\" DESC",
           "maxRows": 200
         }
       },
