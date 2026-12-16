@@ -30,11 +30,17 @@ const reservationAllocations = {
     required: ['allocation', 'resource', 'start', 'end'],
     properties: {
       allocation: { type: 'string', minLength: 1, maxLength: 200 },
-      resource: { type: 'string', minLength: 1, maxLength: 200 },
+      resource: objRef('Budget'),
       start: instant,
       end: instant,
     },
   },
+};
+
+const releaseReservationAllocations = {
+  type: 'array',
+  maxItems: 0,
+  items: reservationAllocations.items,
 };
 
 const sqlRowsReturn = {
@@ -499,15 +505,36 @@ export const EDIT_FUNCTIONS = [
     edits: true,
   },
   {
+    apiName: 'UpdateOpportunityCostAssumption',
+    description: 'Atomically update costBreakdown, estimatedCostBps, and costCoverage on an Opportunity for Scenario counterfactual analysis',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['opportunity', 'expectedRevision', 'venueFeeBps', 'networkFeeBps', 'slippageBps', 'totalCostBps', 'coverage'],
+      properties: {
+        opportunity: objRef('Opportunity'),
+        expectedRevision: { type: 'integer', minimum: 1 },
+        venueFeeBps: { type: 'number', minimum: 0 },
+        networkFeeBps: { type: 'number', minimum: 0 },
+        slippageBps: { type: 'number', minimum: 0 },
+        totalCostBps: { type: 'number' },
+        coverage: { type: 'string', enum: ['complete', 'partial', 'unknown'] },
+      },
+    },
+    returns: objRef('Opportunity'),
+    edits: true,
+    dependencies: { objectTypes: ['Opportunity'] },
+  },
+  {
     apiName: 'ReleaseComputeBudgetReservation',
-    description: 'Release compute reservation (state: released) and advance ComputeLease to Released',
+    description: 'Release compute reservation (state: released, empty allocations) and advance ComputeLease to Released',
     parameters: {
       type: 'object',
       additionalProperties: false,
       required: ['lease', 'allocations'],
       properties: {
         lease: objRef('ComputeLease'),
-        allocations: reservationAllocations,
+        allocations: releaseReservationAllocations,
       },
     },
     returns: objRef('ComputeLease'),

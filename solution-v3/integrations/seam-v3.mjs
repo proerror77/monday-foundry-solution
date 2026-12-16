@@ -175,14 +175,15 @@ export function projectAccountLedgerProjection(payload, { knownAt } = {}) {
   };
 
   const positions = (payload.positions ?? []).map((pos) => {
-    const symSlug = slug(pos.symbol);
-    const positionId = `ledger:pos:${acctSlug}:${venueSlug}:${symSlug}`;
+    const symSlug = slug(pos.symbol).slice(0, 28);
+    const posHash = sha256Canonical([payload.venue_id, payload.account_id, pos.symbol]).slice(0, 12);
+    const positionId = `ledger:pos:${acctSlug.slice(0, 28)}:${venueSlug.slice(0, 24)}:${symSlug}:${posHash}`;
     assertPipelineKey('Position', positionId);
     return {
       positionId,
       title: `Position ${pos.symbol} on ${payload.venue_id}`,
       accountRef: refs.trading_account_ref,
-      instrumentRef: `src:instrument:${venueSlug}:${symSlug}`,
+      instrumentRef: `src:instrument:${venueSlug}:${slug(pos.symbol)}`,
       quantity: pos.exact_decimal_qty,
       vwapPrice: pos.vwap_price,
       realizedPnl: { assetId: 'USD', amount: pos.realized_pnl_usd },
@@ -194,7 +195,9 @@ export function projectAccountLedgerProjection(payload, { knownAt } = {}) {
   });
 
   const openOrders = (payload.open_orders ?? []).map((ord) => {
-    const orderId = `ledger:open-order:${slug(ord.order_id)}`;
+    // Namespace Order PK by venue + account + full order_id with collision-resistant SHA-256 suffix.
+    const orderHash = sha256Canonical([payload.venue_id, payload.account_id, ord.order_id]).slice(0, 24);
+    const orderId = `ledger:order:${venueSlug.slice(0, 24)}:${acctSlug.slice(0, 24)}:${orderHash}`;
     assertPipelineKey('Order', orderId);
     const statusMap = {
       PendingNew: 'pending',

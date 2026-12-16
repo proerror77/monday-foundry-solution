@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.0.0",
-  "digest": "980a0051852a5db95ff628c722b10a9ada462b7a79dc59100d36c9fd497ee7ac",
+  "digest": "637e7825838167871381c47d24ab5a354f8300b865aede64ebbaca2b70184eff",
   "document": {
     "id": "MondayV3",
     "version": "3.0.0",
@@ -3411,7 +3411,7 @@
             ]
           },
           "portfolioRef": {
-            "description": "Snapshotted portfolio",
+            "description": "Snapshotted portfolio (high-cardinality history key)",
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
@@ -12720,20 +12720,6 @@
         }
       },
       {
-        "apiName": "PortfolioSnapshotPortfolio",
-        "description": "Snapshotted portfolio",
-        "from": {
-          "type": "PortfolioSnapshot",
-          "name": "portfolio",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "Portfolio",
-          "name": "snapshots",
-          "cardinality": "many"
-        }
-      },
-      {
         "apiName": "FillOrder",
         "description": "Parent order",
         "from": {
@@ -15241,9 +15227,25 @@
                     "maxLength": 200
                   },
                   "resource": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 200
+                    "type": "object",
+                    "required": [
+                      "type",
+                      "id"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "Budget"
+                        ]
+                      },
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200
+                      }
+                    }
                   },
                   "start": {
                     "type": "string",
@@ -15333,9 +15335,25 @@
                     "maxLength": 200
                   },
                   "resource": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 200
+                    "type": "object",
+                    "required": [
+                      "type",
+                      "id"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "Budget"
+                        ]
+                      },
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200
+                      }
+                    }
                   },
                   "start": {
                     "type": "string",
@@ -15374,8 +15392,102 @@
         "edits": true
       },
       {
+        "apiName": "UpdateOpportunityCostAssumption",
+        "description": "Atomically update costBreakdown, estimatedCostBps, and costCoverage on an Opportunity for Scenario counterfactual analysis",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "opportunity",
+            "expectedRevision",
+            "venueFeeBps",
+            "networkFeeBps",
+            "slippageBps",
+            "totalCostBps",
+            "coverage"
+          ],
+          "properties": {
+            "opportunity": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "Opportunity"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "venueFeeBps": {
+              "type": "number",
+              "minimum": 0
+            },
+            "networkFeeBps": {
+              "type": "number",
+              "minimum": 0
+            },
+            "slippageBps": {
+              "type": "number",
+              "minimum": 0
+            },
+            "totalCostBps": {
+              "type": "number"
+            },
+            "coverage": {
+              "type": "string",
+              "enum": [
+                "complete",
+                "partial",
+                "unknown"
+              ]
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "Opportunity"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true,
+        "dependencies": {
+          "objectTypes": [
+            "Opportunity"
+          ]
+        }
+      },
+      {
         "apiName": "ReleaseComputeBudgetReservation",
-        "description": "Release compute reservation (state: released) and advance ComputeLease to Released",
+        "description": "Release compute reservation (state: released, empty allocations) and advance ComputeLease to Released",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -15407,8 +15519,7 @@
             },
             "allocations": {
               "type": "array",
-              "minItems": 1,
-              "maxItems": 20,
+              "maxItems": 0,
               "items": {
                 "type": "object",
                 "additionalProperties": false,
@@ -15425,9 +15536,25 @@
                     "maxLength": 200
                   },
                   "resource": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 200
+                    "type": "object",
+                    "required": [
+                      "type",
+                      "id"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "Budget"
+                        ]
+                      },
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200
+                      }
+                    }
                   },
                   "start": {
                     "type": "string",
@@ -17577,11 +17704,11 @@
       },
       {
         "apiName": "UpdateOpportunityCostAssumption",
-        "description": "Declaratively update structured ExecutionCostBreakdown on an Opportunity inside a Scenario for counterfactual analysis",
+        "description": "Atomically update structured ExecutionCostBreakdown, scalar estimatedCostBps, and costCoverage on an Opportunity inside a Scenario for counterfactual analysis",
         "typeClasses": [
           {
             "kind": "action-kind",
-            "name": "declarative-edit-struct"
+            "name": "counterfactual-cost-edit"
           }
         ],
         "parameters": {
@@ -17651,44 +17778,7 @@
           "opportunity": "Opportunity"
         },
         "submissionCriteria": [],
-        "rules": [
-          {
-            "op": "editStruct",
-            "object": {
-              "parameter": "opportunity"
-            },
-            "expectedRevision": {
-              "parameter": "expectedRevision"
-            },
-            "property": "costBreakdown",
-            "fields": {
-              "venueFeeBps": {
-                "parameter": "venueFeeBps"
-              },
-              "networkFeeBps": {
-                "parameter": "networkFeeBps"
-              },
-              "slippageBps": {
-                "parameter": "slippageBps"
-              },
-              "totalCostBps": {
-                "parameter": "totalCostBps"
-              },
-              "coverage": {
-                "parameter": "coverage"
-              }
-            }
-          }
-        ],
-        "result": {
-          "type": "Opportunity",
-          "id": {
-            "parameter": "opportunity",
-            "path": [
-              "id"
-            ]
-          }
-        }
+        "function": "UpdateOpportunityCostAssumption"
       },
       {
         "apiName": "OpenOperationalReview",
@@ -17918,9 +18008,25 @@
                     "maxLength": 200
                   },
                   "resource": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 200
+                    "type": "object",
+                    "required": [
+                      "type",
+                      "id"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "Budget"
+                        ]
+                      },
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200
+                      }
+                    }
                   },
                   "start": {
                     "type": "string",
@@ -18014,9 +18120,25 @@
                     "maxLength": 200
                   },
                   "resource": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 200
+                    "type": "object",
+                    "required": [
+                      "type",
+                      "id"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "Budget"
+                        ]
+                      },
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200
+                      }
+                    }
                   },
                   "start": {
                     "type": "string",
@@ -18044,7 +18166,7 @@
       },
       {
         "apiName": "ReleaseComputeBudgetReservation",
-        "description": "Release a compute budget reservation via Foundry native Action.reservation and advance ComputeLease to Released",
+        "description": "Release a compute budget reservation via Foundry native Action.reservation (empty allocations per engine contract) and advance ComputeLease to Released",
         "typeClasses": [
           {
             "kind": "action-kind",
@@ -18082,8 +18204,7 @@
             },
             "allocations": {
               "type": "array",
-              "minItems": 1,
-              "maxItems": 20,
+              "maxItems": 0,
               "items": {
                 "type": "object",
                 "additionalProperties": false,
@@ -18100,9 +18221,25 @@
                     "maxLength": 200
                   },
                   "resource": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 200
+                    "type": "object",
+                    "required": [
+                      "type",
+                      "id"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "type": {
+                        "type": "string",
+                        "enum": [
+                          "Budget"
+                        ]
+                      },
+                      "id": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 200
+                      }
+                    }
                   },
                   "start": {
                     "type": "string",

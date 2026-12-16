@@ -116,7 +116,7 @@ export const tradingDomain = domain(
     entity('PortfolioSnapshot', 'Portfolio Snapshot', 'Immutable, bitemporal, reconciled snapshot of portfolio state bound to SHA-256 payload digest', {
       id: 'snapshotId',
       bitemporal: true,
-      portfolioRef: reqRef('Portfolio', 'snapshots', 'Snapshotted portfolio'),
+      portfolioRef: { ...history('Portfolio', 'Snapshotted portfolio (high-cardinality history key)'), required: true },
       revision: field('Monotonic ledger sequence or snapshot revision', text, true),
       takenAt: sharedField('eventAt', true),
       knownAt: sharedField('knownAt', true),

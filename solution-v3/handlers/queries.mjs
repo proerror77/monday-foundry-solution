@@ -11,6 +11,18 @@ async function tryRead(objects, ref) {
   }
 }
 
+async function queryAll(objects, spec, maxPages = 1000) {
+  const items = [];
+  let cursor;
+  for (let page = 0; page < maxPages; page += 1) {
+    const res = await objects.query({ ...spec, limit: spec.limit ?? 100, ...(cursor ? { cursor } : {}) });
+    if (Array.isArray(res?.items)) items.push(...res.items);
+    cursor = res?.cursor;
+    if (!cursor) break;
+  }
+  return items;
+}
+
 function scenarioSafe(fn) {
   fn.scenarioEvaluation = true;
   return fn;
@@ -38,6 +50,7 @@ export const queries = {
     const now = Date.now();
     const allocationApproved = proposal?.properties.state === 'Approved';
     const riskPassed = assessment?.properties.result === 'pass'
+      && assessment?.properties.allocationProposalRef === dp.allocationProposalRef
       && Number.isFinite(Date.parse(assessment?.properties.validUntil ?? ''))
       && Date.parse(assessment.properties.validUntil) > now;
     const approvalValid = Boolean(approval)
@@ -62,7 +75,7 @@ export const queries = {
   InspectObservableFreshness: scenarioSafe(async ({ asOf, maxAgeSeconds }, { objects }) => {
     const cutoffMs = Date.parse(asOf);
     const maxAgeMs = maxAgeSeconds * 1000;
-    const items = (await objects.query({ type: 'Observable', limit: 100 })).items ?? [];
+    const items = await queryAll(objects, { type: 'Observable' });
     const stale = [];
     const fresh = [];
     const byType = {};
@@ -100,7 +113,7 @@ export const queries = {
   }),
 
   InspectEvidenceLineage: scenarioSafe(async ({ digest }, { objects }) => {
-    const items = (await objects.query({ type: 'EvidenceBacked', where: { evidenceDigest: digest }, limit: 100 })).items ?? [];
+    const items = await queryAll(objects, { type: 'EvidenceBacked', where: { evidenceDigest: digest } });
     return {
       digest,
       matchCount: items.length,
@@ -114,7 +127,7 @@ export const queries = {
   }),
 
   InspectProcessBottlenecks: scenarioSafe(async (_input, { objects }) => {
-    const logs = (await objects.query({ type: 'ProcessLog', limit: 100 })).items ?? [];
+    const logs = await queryAll(objects, { type: 'ProcessLog' });
     const byProcess = {};
     let stateChanges = 0;
     const failureTransitions = [];
@@ -147,10 +160,10 @@ export const queries = {
   }),
 
   InspectDataWindow: scenarioSafe(async ({ dataset, rangeFrom, rangeTo }, { objects }) => {
-    const versions = (await objects.query({ type: 'DatasetVersion', where: { datasetRef: dataset.id }, limit: 100 })).items ?? [];
+    const versions = await queryAll(objects, { type: 'DatasetVersion', where: { datasetRef: dataset.id } });
     const versionIds = new Set(versions.map((v) => v.ref?.id ?? v.properties?.snapshotId));
-    const splits = (await objects.query({ type: 'ValidationSplit', limit: 100 })).items ?? [];
-    const exposures = (await objects.query({ type: 'DataExposureRecord', limit: 100 })).items ?? [];
+    const splits = await queryAll(objects, { type: 'ValidationSplit' });
+    const exposures = await queryAll(objects, { type: 'DataExposureRecord' });
 
     const reqStart = Date.parse(rangeFrom);
     const reqEnd = Date.parse(rangeTo);
@@ -179,18 +192,20 @@ export const queries = {
     const opp = await objects.read(opportunity);
     const p = opp.properties;
     const legs = await objects.follow(opportunity, 'legs');
-    const baselineNetBps = p.estimatedEdgeBps - p.estimatedCostBps;
-    const stressedCostBps = p.estimatedCostBps * costMultiplier + extraSlippageBps;
+    const baseCostBps = typeof p.costBreakdown?.totalCostBps === 'number' ? p.costBreakdown.totalCostBps : p.estimatedCostBps;
+    const costCoverage = p.costBreakdown?.coverage ?? p.costCoverage;
+    const baselineNetBps = p.estimatedEdgeBps - baseCostBps;
+    const stressedCostBps = baseCostBps * costMultiplier + extraSlippageBps;
     const stressedNetBps = p.estimatedEdgeBps - stressedCostBps;
 
     return {
       opportunityId: p.opportunityId,
       opportunityFamily: p.opportunityFamily,
       legCount: legs.length,
-      costCoverage: p.costCoverage,
+      costCoverage,
       executable: false,
       estimatedEdgeBps: p.estimatedEdgeBps,
-      baselineCostBps: p.estimatedCostBps,
+      baselineCostBps: baseCostBps,
       baselineNetBps,
       stressedCostBps,
       stressedNetBps,

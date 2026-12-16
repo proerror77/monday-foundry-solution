@@ -2,6 +2,7 @@
 // real `@mdn-foundry/engine` object validators & timeSeries window math, and Contract 4 seam projections.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { digest as engineDigest } from '@mdn-foundry/engine/packages/core/identity.js';
 import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
 import { timeSeriesWindows } from '@mdn-foundry/engine/packages/ontology/time-series.js';
 import { projectAccountLedgerProjection, projectExecutionQualityRollup, sha256Canonical } from '../integrations/seam-v3.mjs';
@@ -18,6 +19,7 @@ function mockGraph(initialRecords = {}, initialLinks = {}) {
   const records = new Map(Object.entries(initialRecords).map(([k, v]) => [k, structuredClone(v)]));
   const links = new Map(Object.entries(initialLinks).map(([k, v]) => [k, structuredClone(v)]));
   const createdLinks = [];
+  const removedLinks = [];
 
   const api = {
     async read(ref) {
@@ -28,9 +30,9 @@ function mockGraph(initialRecords = {}, initialLinks = {}) {
     async follow(ref, nav) {
       return (links.get(`${ref.type}:${ref.id}:${nav}`) ?? []).map((item) => (item.ref ? item : { ref: { type: item.type, id: item.id }, properties: item.properties }));
     },
-    async query({ type, where = {} }) {
+    async query({ type, where = {}, limit = 50, cursor }) {
       const targetTypes = new Set(model.concreteTypes(type));
-      const items = [];
+      const allItems = [];
       for (const [key, val] of records.entries()) {
         const idx = key.indexOf(':');
         const objType = key.slice(0, idx);
@@ -50,10 +52,13 @@ function mockGraph(initialRecords = {}, initialLinks = {}) {
             : viewProps[k] === expected
         ));
         if (ok) {
-          items.push({ ref: { type: objType, id: objId }, revision: val.revision ?? 1, properties: viewProps });
+          allItems.push({ ref: { type: objType, id: objId }, revision: val.revision ?? 1, properties: viewProps });
         }
       }
-      return { items };
+      const start = cursor ? Number(cursor) : 0;
+      const slice = allItems.slice(start, start + limit);
+      const nextCursor = start + limit < allItems.length ? String(start + limit) : undefined;
+      return { items: slice, ...(nextCursor ? { cursor: nextCursor } : {}) };
     },
     async create(ref, properties) {
       records.set(`${ref.type}:${ref.id}`, { revision: 1, properties: structuredClone(properties) });
@@ -74,6 +79,15 @@ function mockGraph(initialRecords = {}, initialLinks = {}) {
         links.set(key, list);
       }
     },
+    async unlink(edge) {
+      removedLinks.push(edge);
+      const nav = model.links.get(edge.type)?.from?.name;
+      if (nav) {
+        const key = `${edge.from.type}:${edge.from.id}:${nav}`;
+        const list = (links.get(key) ?? []).filter((item) => item.ref.id !== edge.to.id);
+        links.set(key, list);
+      }
+    },
   };
 
   return {
@@ -89,6 +103,7 @@ function mockGraph(initialRecords = {}, initialLinks = {}) {
     }),
     records,
     createdLinks,
+    removedLinks,
   };
 }
 
@@ -172,11 +187,35 @@ test('Submission guards pass valid inputs and fail closed on violations (positiv
       deploymentId: 'gov:dep:1',
       strategyVersionRef: 'src:ver:1',
       targetPortfolioRef: 'src:portfolio:main',
+      allocationProposalRef: 'gov:prop:1',
       configDigest: SHA_A,
       requestedBy: 'strategy-ops',
       state: 'AwaitingApproval',
       desiredState: 'active',
       observedState: 'unknown',
+    },
+    'AllocationProposal:gov:prop:small': {
+      proposalId: 'gov:prop:small',
+      portfolioRef: 'src:portfolio:main',
+      amount: 100,
+      state: 'Approved',
+    },
+    'RiskAssessment:gov:assess:wrong-prop': {
+      assessmentId: 'gov:assess:wrong-prop',
+      portfolioSnapshotRef: 'ledger:snap:1',
+      strategyVersionRef: 'src:ver:1',
+      allocationProposalRef: 'gov:prop:small',
+      result: 'pass',
+      validUntil: FUTURE,
+    },
+    'RiskApproval:gov:app:wrong-prop': {
+      approvalId: 'gov:app:wrong-prop',
+      assessmentRef: 'gov:assess:wrong-prop',
+      approver: 'risk-reviewer',
+      portfolioRevision: 'ledger-seq:42',
+      deploymentDigest: SHA_A,
+      amount: 100,
+      validUntil: FUTURE,
     },
   });
 
@@ -211,6 +250,11 @@ test('Submission guards pass valid inputs and fail closed on violations (positiv
   assert.equal(await guards.DeploymentApprovalIsIndependent(
     { deployment: { type: 'StrategyDeployment', id: 'gov:dep:1' }, approval: { type: 'RiskApproval', id: 'gov:app:self' } },
     { objects: g.objects, principal: { owner: 'strategy-ops' } },
+  ), false);
+  // Rejects approval referencing a DIFFERENT approved AllocationProposal!
+  assert.equal(await guards.DeploymentApprovalIsIndependent(
+    { deployment: { type: 'StrategyDeployment', id: 'gov:dep:1' }, approval: { type: 'RiskApproval', id: 'gov:app:wrong-prop' } },
+    { objects: g.objects, principal: { owner: 'risk-reviewer' } },
   ), false);
 
   // 5. ExecutionReceiptIsVerified
@@ -265,6 +309,52 @@ test('Submission guards pass valid inputs and fail closed on violations (positiv
   assert.equal(depAfter.properties.observedAt, receiptAt);
   assert.equal(depAfter.properties.externalDeploymentId, 'monday:v2:abc');
   assert.equal(depAfter.properties.lastReceiptRef, 'rcpt:wire:1');
+
+  // 8. Replacing StrategyDeploymentLastReceipt on subsequent suspension unlinks prior receipt edge first!
+  const suspendAt = '2026-12-16T09:00:00.000Z';
+  gDep.records.set('ExecutionReceipt:rcpt:wire:2', {
+    revision: 1,
+    properties: {
+      receiptId: 'rcpt:wire:2',
+      title: 'Host Suspend Receipt',
+      operationId: 'monday-executor:SuspendStrategy',
+      externalId: 'monday:v2:abc',
+      providerRef: 'monday-runtime',
+      status: 'suspended',
+      sequence: 2,
+      observedAt: suspendAt,
+      payloadDigest: SHA_A,
+      verifiedSource: 'monday-executor',
+    },
+  });
+  await edits.RecordDeploymentSuspended(
+    {
+      deployment: { type: 'StrategyDeployment', id: 'gov:dep:wire' },
+      receipt: { type: 'ExecutionReceipt', id: 'rcpt:wire:2' },
+    },
+    gDep.context('strategy-deployment-agent'),
+  );
+  assert.equal(gDep.removedLinks.length, 1);
+  assert.equal(gDep.removedLinks[0].to.id, 'rcpt:wire:1');
+  const lastReceipts = await gDep.objects.follow({ type: 'StrategyDeployment', id: 'gov:dep:wire' }, 'lastReceipt');
+  assert.deepEqual(lastReceipts.map((r) => r.ref.id), ['rcpt:wire:2']);
+
+  // 9. Pagination beyond page 1 (>100 active LearningDirectives) is enforced by PlanAddressesActiveDirectives!
+  const manyDirectives = {};
+  const allDirIds = [];
+  for (let i = 0; i < 125; i += 1) {
+    const id = `gov:dir:page-${String(i).padStart(3, '0')}`;
+    allDirIds.push(id);
+    manyDirectives[`LearningDirective:${id}`] = {
+      directiveId: id,
+      status: 'active',
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    };
+  }
+  const gPaged = mockGraph(manyDirectives);
+  assert.equal(await guards.PlanAddressesActiveDirectives({ addressedDirectiveRefs: allDirIds.slice(0, 100) }, { objects: gPaged.objects }), false);
+  assert.equal(await guards.PlanAddressesActiveDirectives({ addressedDirectiveRefs: allDirIds }, { objects: gPaged.objects }), true);
 });
 
 test('Polymorphic Interface queries, OpenOperationalReview, native Reservation accounting, and DecisionLoop close cleanly', async () => {
@@ -381,6 +471,48 @@ test('Polymorphic Interface queries, OpenOperationalReview, native Reservation a
   }, g.context('independent-evaluator'));
   assert.equal(g.records.get('DecisionLog:dec:1').properties.state, 'verified');
   assert.equal(g.records.get('DecisionLog:dec:1').properties.outcome.assessment, 'supported');
+  // Exact SHA-256 parity with @mdn-foundry/engine `digest(observation.properties)` for DecisionLoopEngine.verifyPriorLesson!
+  const obsAfter = await g.objects.read({ type: 'DecisionObservation', id: 'obs:1' });
+  assert.equal(
+    g.records.get('DecisionLog:dec:1').properties.outcome.observationDigest,
+    engineDigest(obsAfter.properties),
+  );
+
+  // Per-target Automate review IDs do not collapse two distinct mismatched objects, while staying idempotent per target!
+  g.records.set('Position:ledger:pos:2', { revision: 1, properties: { positionId: 'ledger:pos:2', reconciliationStatus: 'mismatch' } });
+  const r1 = await edits.OpenOperationalReview({
+    reviewId: 'auto-review:reconciliation-mismatch:',
+    target: { type: 'Opportunity', id: 'src:opp:1' },
+    reason: 'Mismatch 1',
+  }, g.context('trading-operations-agent'));
+  const r2 = await edits.OpenOperationalReview({
+    reviewId: 'auto-review:reconciliation-mismatch:',
+    target: { type: 'Position', id: 'ledger:pos:2' },
+    reason: 'Mismatch 2',
+  }, g.context('trading-operations-agent'));
+  assert.notEqual(r1.id, r2.id);
+  assert.equal(r1.id, 'auto-review:reconciliation-mismatch:Opportunity:src:opp:1');
+  assert.equal(r2.id, 'auto-review:reconciliation-mismatch:Position:ledger:pos:2');
+
+  // UpdateOpportunityCostAssumption updates costBreakdown, estimatedCostBps, and costCoverage atomically
+  // so SimulateOpportunitySensitivity reflects the counterfactual immediately!
+  await edits.UpdateOpportunityCostAssumption({
+    opportunity: { type: 'Opportunity', id: 'src:opp:1' },
+    expectedRevision: 1,
+    venueFeeBps: 5,
+    networkFeeBps: 3,
+    slippageBps: 10,
+    totalCostBps: 18,
+    coverage: 'complete',
+  }, g.context('market-intelligence-agent'));
+  const oppAfterCost = await g.objects.read({ type: 'Opportunity', id: 'src:opp:1' });
+  assert.equal(oppAfterCost.properties.estimatedCostBps, 18);
+  assert.equal(oppAfterCost.properties.costCoverage, 'complete');
+  const simAfter = await queries.SimulateOpportunitySensitivity({ opportunity: { type: 'Opportunity', id: 'src:opp:1' }, costMultiplier: 1.0 }, { objects: g.objects });
+  assert.equal(simAfter.baselineCostBps, 18);
+  assert.equal(simAfter.costCoverage, 'complete');
+  assert.equal(simAfter.baselineNetBps, -5.5);
+  assert.equal(simAfter.remainsPositive, false);
 });
 
 test('Contract 4 payloads project into MondayV3 records passing strict engine objectValidators + native TimeSeries windows', () => {
@@ -461,6 +593,21 @@ test('Contract 4 payloads project into MondayV3 records passing strict engine ob
   model.objectValidators.get('PortfolioSnapshot').parse(projected.portfolioSnapshot);
   model.objectValidators.get('Position').parse(projected.positions[0]);
   model.objectValidators.get('Order').parse(projected.openOrders[0]);
+
+  // Same external order_id on two different venues/accounts produces DISTINCT collision-resistant Order PKs!
+  const otherVenueBody = {
+    ...ledgerBody,
+    venue_id: 'binance-futures',
+    account_id: 'acct-binance-1',
+    monday_v2_refs: {
+      ...ledgerBody.monday_v2_refs,
+      execution_venue_ref: 'src:venue:binance-futures',
+      trading_account_ref: 'src:account:binance-futures:acct-binance-1',
+    },
+  };
+  const otherProjected = projectAccountLedgerProjection({ ...otherVenueBody, payload_digest: sha256Canonical(otherVenueBody) });
+  assert.notEqual(projected.openOrders[0].orderId, otherProjected.openOrders[0].orderId);
+  assert.notEqual(projected.positions[0].positionId, otherProjected.positions[0].positionId);
 
   // Airgap enforcement fails closed when hot_path_foundry_calls_forbidden !== true
   assert.throws(

@@ -127,6 +127,10 @@ test('Scenarios, DecisionPolicies, Reservations, and Machinery SLAs/metrics are 
       'ReleaseComputeBudgetReservation:released',
     ],
   );
+  assert.equal(model.actions.get('HoldComputeBudgetReservation').parameters.properties.allocations.items.properties.resource.type, 'object');
+  assert.equal(model.actions.get('ReleaseComputeBudgetReservation').parameters.properties.allocations.maxItems, 0);
+  // Standing Portfolio must not accumulate unbounded PortfolioSnapshot relations (AGENTS.md L33).
+  assert.equal(model.links.has('PortfolioSnapshotPortfolio'), false);
 
   const compiled = compileMachineryExecution(model);
   assert.equal(compiled.byType.size, V3_MACHINERY.length);

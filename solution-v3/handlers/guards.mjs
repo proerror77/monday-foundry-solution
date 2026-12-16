@@ -29,6 +29,18 @@ async function tryRead(objects, ref) {
   }
 }
 
+async function queryAll(objects, spec, maxPages = 1000) {
+  const items = [];
+  let cursor;
+  for (let page = 0; page < maxPages; page += 1) {
+    const res = await objects.query({ ...spec, limit: spec.limit ?? 100, ...(cursor ? { cursor } : {}) });
+    if (Array.isArray(res?.items)) items.push(...res.items);
+    cursor = res?.cursor;
+    if (!cursor) break;
+  }
+  return items;
+}
+
 export const guards = {
   async CanOpenOperationalReview({ reviewId, target }, { objects }) {
     if (!reviewId || SOURCE_MIRROR_KEY_RE.test(reviewId)) return false;
@@ -44,7 +56,7 @@ export const guards = {
     const e = Date.parse(rangeTo);
     if (!Number.isFinite(s) || !Number.isFinite(e) || s > e) return false;
 
-    const splits = (await objects.query({ type: 'ValidationSplit', where: { datasetVersionRef: datasetVersion.id } })).items ?? [];
+    const splits = await queryAll(objects, { type: 'ValidationSplit', where: { datasetVersionRef: datasetVersion.id } });
     const holdoutOverlap = splits.some((sp) => {
       const p = sp.properties ?? sp;
       return p.role === 'holdout' && p.frozen === true && intervalsOverlap(rangeFrom, rangeTo, p.rangeFrom, p.rangeTo);
@@ -57,9 +69,9 @@ export const guards = {
 
   async PlanAddressesActiveDirectives({ addressedDirectiveRefs }, { objects }) {
     const addressed = new Set(addressedDirectiveRefs ?? []);
-    // Push array exclusion into SQL filter so principals holding SEALED_HOLDOUT do not
-    // read sealed rows or taint unmarked ResearchPlanVersion edits under Bell-LaPadula MAC.
-    const all = (await objects.query({
+    // Push array exclusion into SQL filter and exhaust all cursor pages so principals holding
+    // SEALED_HOLDOUT do not read sealed rows and plans cannot bypass directives beyond page 1.
+    const all = await queryAll(objects, {
       type: 'LearningDirective',
       where: { status: 'active' },
       filter: {
@@ -69,7 +81,7 @@ export const guards = {
           { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'FOLD_VALIDATION' } },
         ],
       },
-    })).items ?? [];
+    });
     const unmarkedActive = all.filter((item) => {
       const p = item.properties ?? item;
       const marks = p.markings ?? [];
@@ -97,15 +109,20 @@ export const guards = {
     // Pinned deployment digest must match configDigest
     if (ap.deploymentDigest !== dp.configDigest) return false;
 
-    // Passing, unexpired RiskAssessment linked to reconciled PortfolioSnapshot & Approved AllocationProposal
+    // Deployment must bind to an explicit AllocationProposal (and matching RiskAssessment when already pinned)
+    if (!dp.allocationProposalRef) return false;
+    if (dp.riskAssessmentRef && dp.riskAssessmentRef !== ap.assessmentRef) return false;
+
+    // Passing, unexpired RiskAssessment linked to the deployment's EXACT AllocationProposal & reconciled PortfolioSnapshot
     const assessment = await tryRead(objects, { type: 'RiskAssessment', id: ap.assessmentRef });
     if (!assessment) return false;
     const asp = assessment.properties;
     if (asp.result !== 'pass') return false;
     if (!Number.isFinite(Date.parse(asp.validUntil)) || Date.parse(asp.validUntil) <= Date.now()) return false;
     if (asp.strategyVersionRef !== dp.strategyVersionRef) return false;
+    if (asp.allocationProposalRef !== dp.allocationProposalRef) return false;
 
-    const proposal = await tryRead(objects, { type: 'AllocationProposal', id: asp.allocationProposalRef });
+    const proposal = await tryRead(objects, { type: 'AllocationProposal', id: dp.allocationProposalRef });
     if (!proposal || proposal.properties.state !== 'Approved') return false;
     if (proposal.properties.portfolioRef !== dp.targetPortfolioRef) return false;
     if (ap.amount < proposal.properties.amount) return false;
@@ -131,9 +148,9 @@ export const guards = {
     if (!l) return false;
     const lp = l.properties;
     if (typeof lp.estimatedCost !== 'number' || !Number.isFinite(lp.estimatedCost) || lp.estimatedCost < 0) return false;
-    const b = await tryRead(objects, { type: 'Budget', id: lp.budgetRef });
-    if (!b) return false;
-    const bp = b.properties;
+    const budget = await tryRead(objects, { type: 'Budget', id: lp.budgetRef });
+    if (!budget) return false;
+    const bp = budget.properties;
     return (bp.reservedAmount ?? 0) + lp.estimatedCost <= bp.limitAmount;
   },
 
@@ -141,9 +158,8 @@ export const guards = {
     const d = await tryRead(objects, decision);
     const o = await tryRead(objects, observation);
     if (!d || !o) return false;
-    const state = d.properties.state;
-    if (state !== 'pending_observation' && state !== 'ready_for_review') return false;
-    const expectedId = d.properties.id ?? d.ref.id;
-    return o.properties.decisionId === expectedId;
+    const openStates = new Set(['pending_observation', 'ready_for_review']);
+    if (!openStates.has(d.properties.state)) return false;
+    return o.properties.decisionId === decision.id;
   },
 };

@@ -195,15 +195,6 @@ const V3_DOMAIN_RELATIONS = [
   },
   {
     "domain": "Trading",
-    "type": "PortfolioSnapshot",
-    "key": "portfolioRef",
-    "link": "PortfolioSnapshotPortfolio",
-    "name": "portfolio",
-    "to": "Portfolio",
-    "many": false
-  },
-  {
-    "domain": "Trading",
     "type": "Fill",
     "key": "orderRef",
     "link": "FillOrder",
@@ -416,6 +407,18 @@ async function tryReadGuard(objects, ref) {
   }
 }
 
+async function queryAllGuard(objects, spec, maxPages = 1000) {
+  const items = [];
+  let cursor;
+  for (let page = 0; page < maxPages; page += 1) {
+    const res = await objects.query({ ...spec, limit: spec.limit ?? 100, ...(cursor ? { cursor } : {}) });
+    if (Array.isArray(res?.items)) items.push(...res.items);
+    cursor = res?.cursor;
+    if (!cursor) break;
+  }
+  return items;
+}
+
 const guards = {
   async CanOpenOperationalReview({ reviewId, target }, { objects }) {
     if (!reviewId || SOURCE_MIRROR_KEY_RE.test(reviewId)) return false;
@@ -431,7 +434,7 @@ const guards = {
     const e = Date.parse(rangeTo);
     if (!Number.isFinite(s) || !Number.isFinite(e) || s > e) return false;
 
-    const splits = (await objects.query({ type: 'ValidationSplit', where: { datasetVersionRef: datasetVersion.id } })).items ?? [];
+    const splits = await queryAllGuard(objects, { type: 'ValidationSplit', where: { datasetVersionRef: datasetVersion.id } });
     const holdoutOverlap = splits.some((sp) => {
       const p = sp.properties ?? sp;
       return p.role === 'holdout' && p.frozen === true && intervalsOverlap(rangeFrom, rangeTo, p.rangeFrom, p.rangeTo);
@@ -444,9 +447,9 @@ const guards = {
 
   async PlanAddressesActiveDirectives({ addressedDirectiveRefs }, { objects }) {
     const addressed = new Set(addressedDirectiveRefs ?? []);
-    // Push array exclusion into SQL filter so principals holding SEALED_HOLDOUT do not
-    // read sealed rows or taint unmarked ResearchPlanVersion edits under Bell-LaPadula MAC.
-    const all = (await objects.query({
+    // Push array exclusion into SQL filter and exhaust all cursor pages so principals holding
+    // SEALED_HOLDOUT do not read sealed rows and plans cannot bypass directives beyond page 1.
+    const all = await queryAllGuard(objects, {
       type: 'LearningDirective',
       where: { status: 'active' },
       filter: {
@@ -456,7 +459,7 @@ const guards = {
           { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'FOLD_VALIDATION' } },
         ],
       },
-    })).items ?? [];
+    });
     const unmarkedActive = all.filter((item) => {
       const p = item.properties ?? item;
       const marks = p.markings ?? [];
@@ -484,15 +487,20 @@ const guards = {
     // Pinned deployment digest must match configDigest
     if (ap.deploymentDigest !== dp.configDigest) return false;
 
-    // Passing, unexpired RiskAssessment linked to reconciled PortfolioSnapshot & Approved AllocationProposal
+    // Deployment must bind to an explicit AllocationProposal (and matching RiskAssessment when already pinned)
+    if (!dp.allocationProposalRef) return false;
+    if (dp.riskAssessmentRef && dp.riskAssessmentRef !== ap.assessmentRef) return false;
+
+    // Passing, unexpired RiskAssessment linked to the deployment's EXACT AllocationProposal & reconciled PortfolioSnapshot
     const assessment = await tryReadGuard(objects, { type: 'RiskAssessment', id: ap.assessmentRef });
     if (!assessment) return false;
     const asp = assessment.properties;
     if (asp.result !== 'pass') return false;
     if (!Number.isFinite(Date.parse(asp.validUntil)) || Date.parse(asp.validUntil) <= Date.now()) return false;
     if (asp.strategyVersionRef !== dp.strategyVersionRef) return false;
+    if (asp.allocationProposalRef !== dp.allocationProposalRef) return false;
 
-    const proposal = await tryReadGuard(objects, { type: 'AllocationProposal', id: asp.allocationProposalRef });
+    const proposal = await tryReadGuard(objects, { type: 'AllocationProposal', id: dp.allocationProposalRef });
     if (!proposal || proposal.properties.state !== 'Approved') return false;
     if (proposal.properties.portfolioRef !== dp.targetPortfolioRef) return false;
     if (ap.amount < proposal.properties.amount) return false;
@@ -518,9 +526,9 @@ const guards = {
     if (!l) return false;
     const lp = l.properties;
     if (typeof lp.estimatedCost !== 'number' || !Number.isFinite(lp.estimatedCost) || lp.estimatedCost < 0) return false;
-    const b = await tryReadGuard(objects, { type: 'Budget', id: lp.budgetRef });
-    if (!b) return false;
-    const bp = b.properties;
+    const budget = await tryReadGuard(objects, { type: 'Budget', id: lp.budgetRef });
+    if (!budget) return false;
+    const bp = budget.properties;
     return (bp.reservedAmount ?? 0) + lp.estimatedCost <= bp.limitAmount;
   },
 
@@ -528,10 +536,9 @@ const guards = {
     const d = await tryReadGuard(objects, decision);
     const o = await tryReadGuard(objects, observation);
     if (!d || !o) return false;
-    const state = d.properties.state;
-    if (state !== 'pending_observation' && state !== 'ready_for_review') return false;
-    const expectedId = d.properties.id ?? d.ref.id;
-    return o.properties.decisionId === expectedId;
+    const openStates = new Set(['pending_observation', 'ready_for_review']);
+    if (!openStates.has(d.properties.state)) return false;
+    return o.properties.decisionId === decision.id;
   },
 };
 
@@ -547,6 +554,18 @@ async function tryReadQuery(objects, ref) {
   } catch {
     return null;
   }
+}
+
+async function queryAllQuery(objects, spec, maxPages = 1000) {
+  const items = [];
+  let cursor;
+  for (let page = 0; page < maxPages; page += 1) {
+    const res = await objects.query({ ...spec, limit: spec.limit ?? 100, ...(cursor ? { cursor } : {}) });
+    if (Array.isArray(res?.items)) items.push(...res.items);
+    cursor = res?.cursor;
+    if (!cursor) break;
+  }
+  return items;
 }
 
 function scenarioSafe(fn) {
@@ -576,6 +595,7 @@ const queries = {
     const now = Date.now();
     const allocationApproved = proposal?.properties.state === 'Approved';
     const riskPassed = assessment?.properties.result === 'pass'
+      && assessment?.properties.allocationProposalRef === dp.allocationProposalRef
       && Number.isFinite(Date.parse(assessment?.properties.validUntil ?? ''))
       && Date.parse(assessment.properties.validUntil) > now;
     const approvalValid = Boolean(approval)
@@ -600,7 +620,7 @@ const queries = {
   InspectObservableFreshness: scenarioSafe(async ({ asOf, maxAgeSeconds }, { objects }) => {
     const cutoffMs = Date.parse(asOf);
     const maxAgeMs = maxAgeSeconds * 1000;
-    const items = (await objects.query({ type: 'Observable', limit: 100 })).items ?? [];
+    const items = await queryAllQuery(objects, { type: 'Observable' });
     const stale = [];
     const fresh = [];
     const byType = {};
@@ -638,7 +658,7 @@ const queries = {
   }),
 
   InspectEvidenceLineage: scenarioSafe(async ({ digest }, { objects }) => {
-    const items = (await objects.query({ type: 'EvidenceBacked', where: { evidenceDigest: digest }, limit: 100 })).items ?? [];
+    const items = await queryAllQuery(objects, { type: 'EvidenceBacked', where: { evidenceDigest: digest } });
     return {
       digest,
       matchCount: items.length,
@@ -652,7 +672,7 @@ const queries = {
   }),
 
   InspectProcessBottlenecks: scenarioSafe(async (_input, { objects }) => {
-    const logs = (await objects.query({ type: 'ProcessLog', limit: 100 })).items ?? [];
+    const logs = await queryAllQuery(objects, { type: 'ProcessLog' });
     const byProcess = {};
     let stateChanges = 0;
     const failureTransitions = [];
@@ -685,10 +705,10 @@ const queries = {
   }),
 
   InspectDataWindow: scenarioSafe(async ({ dataset, rangeFrom, rangeTo }, { objects }) => {
-    const versions = (await objects.query({ type: 'DatasetVersion', where: { datasetRef: dataset.id }, limit: 100 })).items ?? [];
+    const versions = await queryAllQuery(objects, { type: 'DatasetVersion', where: { datasetRef: dataset.id } });
     const versionIds = new Set(versions.map((v) => v.ref?.id ?? v.properties?.snapshotId));
-    const splits = (await objects.query({ type: 'ValidationSplit', limit: 100 })).items ?? [];
-    const exposures = (await objects.query({ type: 'DataExposureRecord', limit: 100 })).items ?? [];
+    const splits = await queryAllQuery(objects, { type: 'ValidationSplit' });
+    const exposures = await queryAllQuery(objects, { type: 'DataExposureRecord' });
 
     const reqStart = Date.parse(rangeFrom);
     const reqEnd = Date.parse(rangeTo);
@@ -717,18 +737,20 @@ const queries = {
     const opp = await objects.read(opportunity);
     const p = opp.properties;
     const legs = await objects.follow(opportunity, 'legs');
-    const baselineNetBps = p.estimatedEdgeBps - p.estimatedCostBps;
-    const stressedCostBps = p.estimatedCostBps * costMultiplier + extraSlippageBps;
+    const baseCostBps = typeof p.costBreakdown?.totalCostBps === 'number' ? p.costBreakdown.totalCostBps : p.estimatedCostBps;
+    const costCoverage = p.costBreakdown?.coverage ?? p.costCoverage;
+    const baselineNetBps = p.estimatedEdgeBps - baseCostBps;
+    const stressedCostBps = baseCostBps * costMultiplier + extraSlippageBps;
     const stressedNetBps = p.estimatedEdgeBps - stressedCostBps;
 
     return {
       opportunityId: p.opportunityId,
       opportunityFamily: p.opportunityFamily,
       legCount: legs.length,
-      costCoverage: p.costCoverage,
+      costCoverage,
       executable: false,
       estimatedEdgeBps: p.estimatedEdgeBps,
-      baselineCostBps: p.estimatedCostBps,
+      baselineCostBps: baseCostBps,
       baselineNetBps,
       stressedCostBps,
       stressedNetBps,
@@ -789,7 +811,7 @@ const queries = {
 // Follows exact @mdn-foundry/engine edit staging contract:
 //   return context.edit(resultRef, async (graph) => { ... graph.create / graph.edit / graph.link ... });
 // Strictly §7.3 pure governance: zero live order placement, zero live risk limit mutation,
-// zero signing, zero external I/O.
+// zero signing, zero external I/O, zero Node imports (self-contained RFC-4634 SHA-256).
 
 
 
@@ -805,6 +827,87 @@ const REVIEWABLE_TARGET_LINK = {
   PortfolioSnapshot: { prop: 'portfolioSnapshotRef', link: 'OperationalReviewPortfolioSnapshot' },
 };
 
+// Exact mirror of @mdn-foundry/engine/packages/core/identity.js `canonical` + `digest` (zero imports).
+function canonicalJson(value) {
+  const normalize = (item) => {
+    if (Array.isArray(item)) return item.map(normalize);
+    if (item && typeof item === 'object') {
+      return Object.fromEntries(
+        Object.entries(item)
+          .filter(([, v]) => v !== undefined)
+          .sort(([left], [right]) => left.localeCompare(right, 'en'))
+          .map(([k, v]) => [k, normalize(v)]),
+      );
+    }
+    return item;
+  };
+  return JSON.stringify(normalize(value));
+}
+
+const SHA256_K = [
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+function sha256Hex(str) {
+  const bytes = new TextEncoder().encode(str);
+  const bitLen = bytes.length * 8;
+  const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
+  const buf = new Uint8Array(paddedLen);
+  buf.set(bytes);
+  buf[bytes.length] = 0x80;
+  const view = new DataView(buf.buffer);
+  view.setUint32(paddedLen - 8, Math.floor(bitLen / 0x100000000), false);
+  view.setUint32(paddedLen - 4, bitLen >>> 0, false);
+
+  let h0 = 0x6a09e667; let h1 = 0xbb67ae85; let h2 = 0x3c6ef372; let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f; let h5 = 0x9b05688c; let h6 = 0x1f83d9ab; let h7 = 0x5be0cd19;
+  const w = new Uint32Array(64);
+
+  for (let offset = 0; offset < paddedLen; offset += 64) {
+    for (let i = 0; i < 16; i += 1) w[i] = view.getUint32(offset + i * 4, false);
+    for (let i = 16; i < 64; i += 1) {
+      const s0 = ((w[i - 15] >>> 7) | (w[i - 15] << 25)) ^ ((w[i - 15] >>> 18) | (w[i - 15] << 14)) ^ (w[i - 15] >>> 3);
+      const s1 = ((w[i - 2] >>> 17) | (w[i - 2] << 15)) ^ ((w[i - 2] >>> 19) | (w[i - 2] << 13)) ^ (w[i - 2] >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+    }
+    let a = h0; let b = h1; let c = h2; let d = h3;
+    let e = h4; let f = h5; let g = h6; let h = h7;
+    for (let i = 0; i < 64; i += 1) {
+      const S1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+      const ch = (e & f) ^ (~e & g);
+      const temp1 = (h + S1 + ch + SHA256_K[i] + w[i]) >>> 0;
+      const S0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+      const maj = (a & b) ^ (a & c) ^ (b & c);
+      const temp2 = (S0 + maj) >>> 0;
+      h = g; g = f; f = e; e = (d + temp1) >>> 0;
+      d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+    }
+    h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0; h5 = (h5 + f) >>> 0; h6 = (h6 + g) >>> 0; h7 = (h7 + h) >>> 0;
+  }
+  return [h0, h1, h2, h3, h4, h5, h6, h7].map((n) => n.toString(16).padStart(8, '0')).join('');
+}
+
+function nativeDigest(value) {
+  return sha256Hex(canonicalJson(value));
+}
+
+function resolveOperationalReviewId(reviewId, target) {
+  if (!reviewId.endsWith(':')) return reviewId;
+  const safeTargetId = String(target.id).replace(/[^A-Za-z0-9._:/-]+/g, '_');
+  const candidate = `${reviewId}${target.type}:${safeTargetId}`;
+  if (candidate.length <= 200) return candidate;
+  const suffix = sha256Hex(`${reviewId}\0${target.type}\0${target.id}`).slice(0, 16);
+  return `${candidate.slice(0, 183)}:${suffix}`;
+}
+
 function assertGovernanceKey(type, id) {
   if (typeof id === 'string' && SOURCE_MIRROR_KEY_RE.test(id)) {
     throw new Error(`Single-writer violation: ${type} key "${id}" is reserved for read-only source pipelines`);
@@ -817,6 +920,18 @@ async function tryReadEdit(objects, ref) {
   } catch {
     return null;
   }
+}
+
+async function queryAllEdit(objects, spec, maxPages = 1000) {
+  const items = [];
+  let cursor;
+  for (let page = 0; page < maxPages; page += 1) {
+    const res = await objects.query({ ...spec, limit: spec.limit ?? 100, ...(cursor ? { cursor } : {}) });
+    if (Array.isArray(res?.items)) items.push(...res.items);
+    cursor = res?.cursor;
+    if (!cursor) break;
+  }
+  return items;
 }
 
 function createEdits({ domainRelations }) {
@@ -853,8 +968,17 @@ function createEdits({ domainRelations }) {
       }
       await graph.edit(deployment, dep.revision, patch);
       if (receipt) {
+        // StrategyDeploymentLastReceipt has source cardinality `one`; unlink any previous receipt edge first.
         const existingLinks = await graph.follow(deployment, 'lastReceipt');
-        if (!existingLinks.some((item) => item.ref.id === receipt.id)) {
+        let alreadyLinked = false;
+        for (const item of existingLinks) {
+          if (item.ref.id === receipt.id) {
+            alreadyLinked = true;
+          } else {
+            await graph.unlink({ type: 'StrategyDeploymentLastReceipt', from: deployment, to: item.ref });
+          }
+        }
+        if (!alreadyLinked) {
           await graph.link({ type: 'StrategyDeploymentLastReceipt', from: deployment, to: receipt });
         }
       }
@@ -867,7 +991,7 @@ function createEdits({ domainRelations }) {
       const anchor = { type: 'OperationalReview', id: `relate:${domain}` };
       return context.edit(anchor, async (graph) => {
         for (const spec of specs) {
-          const rows = (await graph.query({ type: spec.type, limit: 100 })).items ?? [];
+          const rows = await queryAllEdit(graph, { type: spec.type, limit: 100 });
           for (const row of rows) {
             const raw = row.properties?.[spec.key];
             const targetIds = spec.many ? (Array.isArray(raw) ? raw : []) : (raw ? [raw] : []);
@@ -886,19 +1010,42 @@ function createEdits({ domainRelations }) {
       });
     },
 
+    UpdateOpportunityCostAssumption(
+      { opportunity, expectedRevision, venueFeeBps, networkFeeBps, slippageBps, totalCostBps, coverage },
+      context,
+    ) {
+      return context.edit(opportunity, async (graph) => {
+        const current = await graph.read(opportunity);
+        const before = current.properties?.costBreakdown ?? {};
+        await graph.edit(opportunity, expectedRevision, {
+          costBreakdown: {
+            ...before,
+            venueFeeBps,
+            networkFeeBps,
+            slippageBps,
+            totalCostBps,
+            coverage,
+          },
+          estimatedCostBps: totalCostBps,
+          costCoverage: coverage,
+        });
+      });
+    },
+
     OpenOperationalReview({ reviewId, target, reason, recommendations }, context) {
       assertGovernanceKey('OperationalReview', reviewId);
       const binding = REVIEWABLE_TARGET_LINK[target.type];
       if (!binding) throw new Error(`Type ${target.type} does not implement Reviewable`);
       const actor = context.principal?.owner ?? 'monday-automate';
-      const reviewRef = { type: 'OperationalReview', id: reviewId };
+      const effectiveReviewId = resolveOperationalReviewId(reviewId, target);
+      const reviewRef = { type: 'OperationalReview', id: effectiveReviewId };
 
       return context.edit(reviewRef, async (graph) => {
         await graph.read(target);
         const existing = await tryReadEdit(graph, reviewRef);
         if (!existing) {
           const props = {
-            reviewId,
+            reviewId: effectiveReviewId,
             title: `Operational review for ${target.type}:${target.id}`,
             targetType: target.type,
             targetId: target.id,
@@ -1099,16 +1246,8 @@ function createEdits({ domainRelations }) {
         await graph.read(decision);
         const o = await graph.read(observation);
         const obsRev = o.revision ?? 1;
-        // Deterministic observation digest computed from canonical JSON without node:crypto import
-        const obsPayload = JSON.stringify({ id: o.ref.id, revision: obsRev, observedAt: o.properties.observedAt, metrics: o.properties.metrics ?? {} });
-        let h1 = 0x811c9dc5;
-        let h2 = 0x9e3779b9;
-        for (let i = 0; i < obsPayload.length; i += 1) {
-          const c = obsPayload.charCodeAt(i);
-          h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
-          h2 = Math.imul(h2 ^ (c + i), 0x85ebca6b) >>> 0;
-        }
-        const obsDigest = (h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0')).repeat(4);
+        // Exact SHA-256 over canonical observation.properties matching DecisionLoopEngine.verifyPriorLesson!
+        const obsDigest = nativeDigest(o.properties);
 
         await graph.edit(decision, revision, {
           state: 'verified',

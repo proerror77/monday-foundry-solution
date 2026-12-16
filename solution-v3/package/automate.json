@@ -11,7 +11,7 @@
           "action": "OpenOperationalReview",
           "input": {
             "reviewId": {
-              "literal": "auto-review:reconciliation-mismatch"
+              "literal": "auto-review:reconciliation-mismatch:"
             },
             "target": {
               "object": true
@@ -49,7 +49,7 @@
           "action": "OpenOperationalReview",
           "input": {
             "reviewId": {
-              "literal": "auto-review:opportunity-partial-cost"
+              "literal": "auto-review:opportunity-partial-cost:"
             },
             "target": {
               "object": true
@@ -88,7 +88,7 @@
           "action": "OpenOperationalReview",
           "input": {
             "reviewId": {
-              "literal": "auto-review:data-quality-fail"
+              "literal": "auto-review:data-quality-fail:"
             },
             "target": {
               "object": true
@@ -155,7 +155,7 @@
           "action": "OpenOperationalReview",
           "input": {
             "reviewId": {
-              "literal": "auto-review:deployment-suspended"
+              "literal": "auto-review:deployment-suspended:"
             },
             "target": {
               "object": true
@@ -193,7 +193,7 @@
           "action": "OpenOperationalReview",
           "input": {
             "reviewId": {
-              "literal": "auto-review:deployment-unknown"
+              "literal": "auto-review:deployment-unknown:"
             },
             "target": {
               "object": true

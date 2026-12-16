@@ -15,7 +15,7 @@ export const V3_AUTOMATE_RULES = [
           name: 'OpenMismatchReview',
           action: 'OpenOperationalReview',
           input: {
-            reviewId: { literal: 'auto-review:reconciliation-mismatch' },
+            reviewId: { literal: 'auto-review:reconciliation-mismatch:' },
             target: { object: true },
             reason: { literal: 'Reconcilable ledger projection reported exchange mismatch; investigate before approving allocations or deployments.' },
             recommendations: { literal: 'Inspect AccountLedgerProjectionV1 sequence and open or update a ReconciliationCase.' },
@@ -40,7 +40,7 @@ export const V3_AUTOMATE_RULES = [
           name: 'OpenCostReview',
           action: 'OpenOperationalReview',
           input: {
-            reviewId: { literal: 'auto-review:opportunity-partial-cost' },
+            reviewId: { literal: 'auto-review:opportunity-partial-cost:' },
             target: { object: true },
             reason: { literal: 'Opportunity carries costCoverage=partial and executable=false; verify missing fees, gas, or inclusion assumptions.' },
             recommendations: { literal: 'Run SimulateOpportunitySensitivity and verify complete cost coverage before any study promotion.' },
@@ -65,7 +65,7 @@ export const V3_AUTOMATE_RULES = [
           name: 'OpenQualityReview',
           action: 'OpenOperationalReview',
           input: {
-            reviewId: { literal: 'auto-review:data-quality-fail' },
+            reviewId: { literal: 'auto-review:data-quality-fail:' },
             target: { object: true },
             reason: { literal: 'DataQualityReport failed completeness, gap, or clock-consistency gate.' },
             recommendations: { literal: 'Inspect DataQualityMetrics struct and quarantine incomplete dataset windows.' },
@@ -112,7 +112,7 @@ export const V3_AUTOMATE_RULES = [
           name: 'OpenSuspensionReview',
           action: 'OpenOperationalReview',
           input: {
-            reviewId: { literal: 'auto-review:deployment-suspended' },
+            reviewId: { literal: 'auto-review:deployment-suspended:' },
             target: { object: true },
             reason: { literal: 'StrategyDeployment reached Suspended state; operational review and fresh four-eyes risk approval required prior to RequestResume.' },
             recommendations: { literal: 'Verify host suspension receipt and ExecutionQualityRollup markouts before resuming.' },
@@ -137,7 +137,7 @@ export const V3_AUTOMATE_RULES = [
           name: 'OpenUnknownStateReview',
           action: 'OpenOperationalReview',
           input: {
-            reviewId: { literal: 'auto-review:deployment-unknown' },
+            reviewId: { literal: 'auto-review:deployment-unknown:' },
             target: { object: true },
             reason: { literal: 'StrategyDeployment observed state became Unknown; manual reconciliation with host runtime required.' },
             recommendations: { literal: 'Verify host process identity and run StartDeploymentReconciliation.' },

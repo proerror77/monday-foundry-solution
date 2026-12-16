@@ -37,11 +37,17 @@ const reservationAllocations = {
     required: ['allocation', 'resource', 'start', 'end'],
     properties: {
       allocation: { type: 'string', minLength: 1, maxLength: 200 },
-      resource: { type: 'string', minLength: 1, maxLength: 200 },
+      resource: objRef('Budget'),
       start: instant,
       end: instant,
     },
   },
+};
+
+const releaseReservationAllocations = {
+  type: 'array',
+  maxItems: 0,
+  items: reservationAllocations.items,
 };
 
 const deploymentTransitionAction = (apiName, description, toStates, extraProps = {}, extraObjParams = {}) => {
@@ -202,7 +208,7 @@ export const V3_ACTIONS = [
   },
   {
     apiName: 'UpdateOpportunityCostAssumption',
-    description: 'Declaratively update structured ExecutionCostBreakdown on an Opportunity inside a Scenario for counterfactual analysis',
+    description: 'Atomically update structured ExecutionCostBreakdown, scalar estimatedCostBps, and costCoverage on an Opportunity inside a Scenario for counterfactual analysis',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -219,21 +225,8 @@ export const V3_ACTIONS = [
     },
     objectParameters: { opportunity: 'Opportunity' },
     submissionCriteria: [],
-    rules: [{
-      op: 'editStruct',
-      object: p('opportunity'),
-      expectedRevision: p('expectedRevision'),
-      property: 'costBreakdown',
-      fields: {
-        venueFeeBps: p('venueFeeBps'),
-        networkFeeBps: p('networkFeeBps'),
-        slippageBps: p('slippageBps'),
-        totalCostBps: p('totalCostBps'),
-        coverage: p('coverage'),
-      },
-    }],
-    result: { type: 'Opportunity', id: p('opportunity', ['id']) },
-    typeClasses: [{ kind: 'action-kind', name: 'declarative-edit-struct' }],
+    function: 'UpdateOpportunityCostAssumption',
+    typeClasses: [{ kind: 'action-kind', name: 'counterfactual-cost-edit' }],
   },
 
   // 4. Polymorphic Interface Actions
@@ -320,14 +313,14 @@ export const V3_ACTIONS = [
   },
   {
     apiName: 'ReleaseComputeBudgetReservation',
-    description: 'Release a compute budget reservation via Foundry native Action.reservation and advance ComputeLease to Released',
+    description: 'Release a compute budget reservation via Foundry native Action.reservation (empty allocations per engine contract) and advance ComputeLease to Released',
     parameters: {
       type: 'object',
       additionalProperties: false,
       required: ['lease', 'allocations'],
       properties: {
         lease: objRef('ComputeLease'),
-        allocations: reservationAllocations,
+        allocations: releaseReservationAllocations,
       },
     },
     objectParameters: { lease: 'ComputeLease' },
