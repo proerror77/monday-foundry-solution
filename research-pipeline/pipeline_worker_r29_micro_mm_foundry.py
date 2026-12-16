@@ -248,6 +248,7 @@ def simulate_passive_mm(
     markout_2m_sum = 0.0
     markout_2m_cnt = 0
     sym_fills = {}
+    last_fill_bar = [-1] * ns
 
     bid1_f = np.asarray(bid1, dtype=np.float64)
     ask1_f = np.asarray(ask1, dtype=np.float64)
@@ -328,41 +329,47 @@ def simulate_passive_mm(
             inc_orders = []
             inc_bid = 0.0
             inc_ask = 0.0
-            bid_q_inc = None
-            ask_q_inc = None
+            dn_bid_inc = None
+            dn_ask_inc = None
 
-            # Bid quote: post if inventory below cap AND alpha not strongly bearish (toxic-side pull)
-            if cn + clip_usd <= max_inv_usd + 1e-6 and al >= -pull_thr_bps:
+            # Bid quote: compute actual quoted fill exposure (clip_usd * m_t / bid_q) before checking caps;
+            # strictly inventory-reducing quotes remain allowed even if price drift pushed |cn| > max_inv_usd
+            if al >= -pull_thr_bps:
                 bid_q = m_t * (1.0 + (skew_bps - half_spr) * 1e-4)
                 if b1 < bid_q:
                     bid_q = b1
                 if bid_q > 0.0:
-                    d_bid = abs(cn + clip_usd) - cur_abs
+                    dn_bid = clip_usd * m_t / bid_q
+                    new_abs_bid = abs(cn + dn_bid)
+                    d_bid = new_abs_bid - cur_abs
                     if d_bid <= 1e-6:
                         reducing_orders.append((s, 1, bid_q))
-                    else:
+                    elif new_abs_bid <= max_inv_usd + 1e-6:
                         inc_bid = d_bid
-                        bid_q_inc = bid_q
+                        dn_bid_inc = dn_bid
                         inc_orders.append((s, 1, bid_q))
 
-            # Ask quote: post if inventory above -cap AND alpha not strongly bullish (toxic-side pull)
-            if cn - clip_usd >= -max_inv_usd - 1e-6 and al <= pull_thr_bps:
+            # Ask quote: compute actual quoted fill exposure (clip_usd * m_t / ask_q) before checking caps;
+            # strictly inventory-reducing quotes remain allowed even if price drift pushed |cn| > max_inv_usd
+            if al <= pull_thr_bps:
                 ask_q = m_t * (1.0 + (skew_bps + half_spr) * 1e-4)
                 if a1 > ask_q:
                     ask_q = a1
                 if ask_q > 0.0:
-                    d_ask = abs(cn - clip_usd) - cur_abs
+                    dn_ask = clip_usd * m_t / ask_q
+                    new_abs_ask = abs(cn - dn_ask)
+                    d_ask = new_abs_ask - cur_abs
                     if d_ask <= 1e-6:
                         reducing_orders.append((s, -1, ask_q))
-                    else:
+                    elif new_abs_ask <= max_inv_usd + 1e-6:
                         inc_ask = d_ask
-                        ask_q_inc = ask_q
+                        dn_ask_inc = dn_ask
                         inc_orders.append((s, -1, ask_q))
 
             if inc_orders:
                 sym_inc = inc_bid if inc_bid >= inc_ask else inc_ask
-                if bid_q_inc is not None and ask_q_inc is not None:
-                    both_delta = abs(cn + clip_usd * m_t * (1.0 / bid_q_inc - 1.0 / ask_q_inc)) - cur_abs
+                if dn_bid_inc is not None and dn_ask_inc is not None:
+                    both_delta = abs(cn + dn_bid_inc - dn_ask_inc) - cur_abs
                     if both_delta > sym_inc:
                         sym_inc = both_delta
                     prio = abs(al)
@@ -400,6 +407,7 @@ def simulate_passive_mm(
                     tot_fee_usd += fee
                     tot_vol_usd += clip_usd
                     n_buy_fills += 1
+                    last_fill_bar[s] = fill_bar
                     sym_fills[s] = sym_fills.get(s, 0) + 1
                     if has_m30 and v_m30[s]:
                         markout_30s_sum += 1e4 * (mid_m30[s] - qpx) / qpx
@@ -417,6 +425,7 @@ def simulate_passive_mm(
                     tot_fee_usd += fee
                     tot_vol_usd += clip_usd
                     n_sell_fills += 1
+                    last_fill_bar[s] = fill_bar
                     sym_fills[s] = sym_fills.get(s, 0) + 1
                     if has_m30 and v_m30[s]:
                         markout_30s_sum += 1e4 * (qpx - mid_m30[s]) / qpx
@@ -454,17 +463,27 @@ def simulate_passive_mm(
         if dd > max_dd:
             max_dd = dd
 
-    # 4. Explicitly liquidate all remaining inventory at final valid L1 cross-spread paying conservative taker fee
+    # 4. Liquidate remaining inventory strictly at a valid L1 quote AT OR AFTER the symbol's last fill;
+    #    never liquidate retrospectively using a pre-fill quote (leave unliquidated at MTM if slice ends in outage)
     liq_fee_rate = taker_exit_fee_one_way_bps * 1e-4
+    n_unliquidated_symbols = 0
+    unliquidated_notional_usd = 0.0
+    unliq_mtm = 0.0
     for s in range(ns):
         if abs(qty[s]) <= 1e-12:
             continue
+        min_liq_bar = last_fill_bar[s] if last_fill_bar[s] >= 0 else 0
         t_liq = None
-        for tc in range(L - 1, -1, -1):
+        for tc in range(L - 1, min_liq_bar - 1, -1):
             if val_T[tc][s]:
                 t_liq = tc
                 break
         if t_liq is None:
+            n_unliquidated_symbols += 1
+            if isfinite(last_mid[s]):
+                nv = qty[s] * last_mid[s]
+                unliq_mtm += nv
+                unliquidated_notional_usd += abs(nv)
             continue
         if qty[s] > 0.0:
             ex_px = bid1_T[t_liq][s]
@@ -482,7 +501,7 @@ def simulate_passive_mm(
             tot_vol_usd += cost
         qty[s] = 0.0
 
-    final_eq = cash
+    final_eq = cash + unliq_mtm
     hourly_pnl[-1] += (final_eq - prev_eq)
     if final_eq > peak:
         peak = final_eq
@@ -517,6 +536,8 @@ def simulate_passive_mm(
         "markout_2m_bps": round(markout_2m_sum / markout_2m_cnt, 3) if markout_2m_cnt else 0.0,
         "avg_gross_usd": round(sum_gross_obs / max(L - 1, 1), 2),
         "max_gross_usd_obs": round(max_gross_obs, 2),
+        "n_unliquidated_symbols": n_unliquidated_symbols,
+        "unliquidated_notional_usd": round(unliquidated_notional_usd, 2),
         "ann_sharpe": ann_sh,
         "max_dd_pct": round(max_dd, 3),
         "n_unique_symbols": len(sym_fills),

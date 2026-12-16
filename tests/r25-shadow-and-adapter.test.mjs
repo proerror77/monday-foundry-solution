@@ -1119,7 +1119,7 @@ assert abs(sim_reb['gross_pnl_usd']) < 1e-3 and abs(sim_0['gross_pnl_usd']) < 1e
 assert sim_reb['net_pnl_usd'] > sim_0['net_pnl_usd'] > sim_vip0['net_pnl_usd'], f'fee tier ordering broken: {sim_reb} {sim_0} {sim_vip0}'
 assert abs(sim_0['fee_usd'] - 0.014) <= 0.001, f'expected 5.5bp terminal exit fee on $25 ($0.01375), got {sim_0}'
 
-# 3. Causal gross-exposure reservation at time t MUST block t+1 lookahead fallthrough AND still admit inventory-reducing orders at cap
+# 3. Quoted-quantity exposure caps + causal gross reservation at time t (no t+1 fallthrough) + reducing orders at/above cap
 alpha_g = np.zeros((2, 6), np.float64)
 alpha_g[0, 1] = 3.0  # sym 0 ranked #1 at bar 1
 alpha_g[1, 1] = 1.0  # sym 1 ranked #2 at bar 1
@@ -1129,23 +1129,54 @@ spr_g = np.full((2, 6), 2.0, np.float64)
 vol_g = np.full((2, 6), 5.0, np.float64)
 tr_lo_g = np.full((2, 6), 100.0, np.float64)
 tr_hi_g = np.full((2, 6), 100.0, np.float64)
+tr_lo_g[0, 2] = 99.0
+# 3a. Bid below mid (bid_q=100.0 < m_t=100.01) settles at clip_usd*m_t/bid_q = $25.0025 > $25.0 -> MUST be blocked when caps are $25.0!
+sim_qcap = ns['simulate_passive_mm'](
+    alpha_g[:1], vol_g[:1], bid_g[:1], ask_g[:1], spr_g[:1], tr_hi_g[:1], tr_lo_g[:1], np.ones((1, 6), np.bool_),
+    maker_fee_one_way_bps=0.0, base_half_spr_bps=2.0, k_alpha=1.0, pull_thr_bps=4.0,
+    clip_usd=25.0, max_inv_usd=25.0, max_gross_usd=25.0,
+)
+assert sim_qcap['n_buy_fills'] == 0, f'bid exceeding $25 settled exposure was not blocked by quoted-quantity cap: {sim_qcap}'
+
+# 3b. With max_gross_usd=26.0 (room for 1 symbol only), unfilled #1 symbol MUST still consume gross budget at time t (no t+1 fallthrough to #2)
+tr_lo_g[0, 2] = 100.0
 tr_lo_g[1, 2] = 99.0  # ONLY sym 1 trades through at bar 2; sym 0 does NOT fill!
 sim_nolook = ns['simulate_passive_mm'](
     alpha_g, vol_g, bid_g, ask_g, spr_g, tr_hi_g, tr_lo_g, np.ones((2, 6), np.bool_),
     maker_fee_one_way_bps=0.0, base_half_spr_bps=2.0, k_alpha=1.0, pull_thr_bps=4.0,
-    clip_usd=25.0, max_inv_usd=100.0, max_gross_usd=25.0,
+    clip_usd=25.0, max_inv_usd=100.0, max_gross_usd=26.0,
 )
 assert sim_nolook['n_fills'] == 0, f'unfilled #1 symbol leaked gross budget to #2 symbol at t+1: {sim_nolook}'
 
-# When sym 0 fills at bar 2 (hitting max_gross_usd=25), its inventory-REDUCING ask MUST still be submitted at bar 2 and fill at bar 3!
-tr_lo_g[0, 2] = 99.0   # sym 0 fills buy ($25) at bar 2 -> cur_gross == max_gross_usd
-tr_hi_g[0, 3] = 101.0  # sym 0 trades above ask at bar 3 -> reducing ask MUST fill!
+# 3c. When sym 0 fills at bar 2 (hitting gross cap) AND spikes above max_inv_usd at bar 2, its inventory-REDUCING ask MUST still fill at bar 3!
+tr_lo_g[0, 2] = 99.0   # sym 0 fills buy ($25) at bar 2 -> cur_gross ~ $25
+bid_g[0, 2:] = 150.0; ask_g[0, 2:] = 150.03  # price jump pushes notional to $37.50 > max_inv_usd=30 & max_gross_usd=26
+tr_hi_g[0, 3] = 155.0  # reducing ask submitted at bar 2 MUST still fill at bar 3!
 sim_red = ns['simulate_passive_mm'](
     alpha_g, vol_g, bid_g, ask_g, spr_g, tr_hi_g, tr_lo_g, np.ones((2, 6), np.bool_),
     maker_fee_one_way_bps=0.0, base_half_spr_bps=2.0, k_alpha=1.0, pull_thr_bps=4.0,
-    clip_usd=25.0, max_inv_usd=100.0, max_gross_usd=25.0,
+    clip_usd=25.0, max_inv_usd=30.0, max_gross_usd=26.0,
 )
-assert sim_red['n_buy_fills'] == 1 and sim_red['n_sell_fills'] == 1, f'reducing order blocked at gross cap: {sim_red}'
+assert sim_red['n_buy_fills'] == 1 and sim_red['n_sell_fills'] == 1, f'reducing order blocked at/above caps: {sim_red}'
+
+# 3d. Terminal liquidation MUST NEVER use a pre-fill quote when slice ends in invalid/stale BBO after a fill
+val_out = np.array([[True, True, True, True, False, False]], dtype=np.bool_)
+bid_out = np.full((1, 6), 100.0, np.float64)
+ask_out = np.full((1, 6), 100.02, np.float64)
+spr_out = np.full((1, 6), 2.0, np.float64)
+vol_out = np.full((1, 6), 5.0, np.float64)
+al_out = np.zeros((1, 6), np.float64)
+al_out[0, 3] = 6.0  # quote bid at last valid BBO bar 3
+tr_lo_out = np.full((1, 6), 100.0, np.float64)
+tr_hi_out = np.full((1, 6), 100.0, np.float64)
+tr_lo_out[0, 4] = 99.0  # fills in bar 4 where valid_bbo is False (bars 4..5 have no valid exit quote!)
+sim_out = ns['simulate_passive_mm'](
+    al_out, vol_out, bid_out, ask_out, spr_out, tr_hi_out, tr_lo_out, val_out,
+    maker_fee_one_way_bps=0.0, base_half_spr_bps=2.0, k_alpha=1.0, pull_thr_bps=4.0,
+    clip_usd=25.0, taker_exit_fee_one_way_bps=5.5,
+)
+assert sim_out['n_buy_fills'] == 1 and sim_out['n_unliquidated_symbols'] == 1, f'expected unliquidated post-fill outage position: {sim_out}'
+assert abs(sim_out['fee_usd']) < 1e-6 and abs(sim_out['volume_usd'] - 25.0) < 1e-6, f'pre-fill retrospective liquidation charged exit fee/vol: {sim_out}'
 
 # 4. Flat 36-symbol blind MM (arm0, alpha==0) MUST NOT double-count 2-sided clips and starve symbol 35!
 alpha_36 = np.zeros((36, 5), np.float64)
