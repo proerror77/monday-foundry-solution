@@ -73,7 +73,7 @@ export function buildV3OperationsSpec() {
 
   return {
     ontology: 'MondayV3',
-    version: '3.0.1',
+    version: '3.0.2',
     pipelineSyncSchedules,
     dataHealthChecks: V3_DATA_HEALTH_CHECKS,
     timeSeriesSyncs: V3_TIMESERIES_SYNCS,

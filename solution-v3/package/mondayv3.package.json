@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
-  "version": "3.0.1",
-  "digest": "b51c6af47594d7d7831b84c14157e2014aaf7cb82f5fd93c4a539c8bd94d3d96",
+  "version": "3.0.2",
+  "digest": "24845006b4d3f5120dbcd6f346a2ba3a2096cd514ab887782697e87297149c07",
   "document": {
     "id": "MondayV3",
-    "version": "3.0.1",
+    "version": "3.0.2",
     "sharedProperties": [
       {
         "description": "Source event timestamp when the underlying market, execution, or risk event occurred",
@@ -13777,7 +13777,7 @@
         "renderHints": {
           "category": "observation"
         },
-        "version": "1.0.0",
+        "version": "1.0.1",
         "dependencies": {
           "interfaceTypes": [
             "Observable"
@@ -13823,7 +13823,7 @@
         "renderHints": {
           "category": "provenance"
         },
-        "version": "1.0.0",
+        "version": "1.0.1",
         "dependencies": {
           "interfaceTypes": [
             "EvidenceBacked"
@@ -13869,7 +13869,7 @@
         "renderHints": {
           "category": "reconciliation"
         },
-        "version": "1.0.0",
+        "version": "1.0.1",
         "dependencies": {
           "interfaceTypes": [
             "Reconcilable"
@@ -13915,7 +13915,7 @@
         "renderHints": {
           "category": "machinery"
         },
-        "version": "1.0.0",
+        "version": "1.0.1",
         "dependencies": {
           "interfaceTypes": [
             "ProcessLog"
@@ -13961,7 +13961,7 @@
         "renderHints": {
           "category": "trading"
         },
-        "version": "1.0.0",
+        "version": "1.0.1",
         "dependencies": {
           "objectTypes": [
             "StrategyDeployment"
@@ -14007,7 +14007,7 @@
         "renderHints": {
           "category": "opportunity"
         },
-        "version": "1.0.0",
+        "version": "1.0.1",
         "dependencies": {
           "objectTypes": [
             "Opportunity"
