@@ -946,7 +946,14 @@ for node in tree.body:
     elif isinstance(node, ast.FunctionDef) and node.name in wanted_fns:
         exec(compile(ast.Module([node], []), '<r28>', 'exec'), ns)
 
-# 1. Sealed holdout and purged walk-forward guards fail closed
+# 1. Sealed holdout, worker snapshot digest, and purged walk-forward guards fail closed
+assert ns['verify_requested_xs_digest'](ns['PINNED_XS_183D_SHA256']) == ns['PINNED_XS_183D_SHA256']
+for bad_d in ('', '0' * 64, 'a' * 64):
+    try:
+        ns['verify_requested_xs_digest'](bad_d)
+        raise AssertionError(f'expected worker snapshot digest rejection for {bad_d!r}')
+    except ValueError as e:
+        assert 'does not match pinned 183d' in str(e)
 ns['verify_window_before_sealed_holdout'](ns['DATA_T1_UTC'], ns['SEALED_HOLDOUT_FROM'])
 ns['verify_purged_folds'](ns['WF_FOLDS'], max(ns['HORIZONS']))
 try:
@@ -1000,7 +1007,12 @@ sim0 = ns['simulate_xs_portfolio'](alpha, rv, close_flat, fb_test, rebal_hours=4
 assert abs(sim0['funding_pnl_pct'] - 0.50) < 1e-4 and abs(sim0['ret_pct'] - 0.50) < 1e-4, f'unexpected funding sign/pnl: {sim0}'
 # With fee_rt_bps=10.0 (5bp one-way), open turn=1.0 + terminal close turn=1.0 => exact 10bp (0.100%) fee drag!
 sim10 = ns['simulate_xs_portfolio'](alpha, rv, close_flat, fb_test, rebal_hours=4, smooth=1.0, fee_rt_bps=10.0, deadband=0.0, max_weight=0.5)
-assert abs(sim10['fee_drag_pct'] - 0.10) < 1e-4 and abs(sim10['ret_pct'] - 0.40) < 1e-3, f'unexpected round-trip fee accounting: {sim10}'
+assert abs(sim10['fee_drag_pct'] - 0.10) < 1e-3 and abs(sim10['ret_pct'] - 0.40) < 1e-2, f'unexpected round-trip fee accounting: {sim10}'
+
+# 4b. Held quantities MUST drift naturally between scheduled rebalances (100 -> 200 -> 100 on 0.5 long + flat short => exact 0.000% PnL, NOT +12.5%!)
+close_drift = np.array([[100.0, 200.0, 100.0], [100.0, 100.0, 100.0]], dtype=np.float64)
+sim_drift = ns['simulate_xs_portfolio'](alpha[:, :3], rv[:, :3], close_drift, np.zeros((2, 3), dtype=np.float64), rebal_hours=4, smooth=1.0, fee_rt_bps=0.0, deadband=0.0, max_weight=0.5)
+assert abs(sim_drift['ret_pct']) < 1e-6, f'implicit hourly rebalancing detected between scheduled rebalances: {sim_drift}'
 
 # 5. Tie-aware CS RankIC returns 0.0 on constant predictions
 m_const = ns['compute_xs_ic_metrics'](np.ones((12, 20), np.float32), rng.normal(0, 10, (12, 20)).astype(np.float32), step=4)

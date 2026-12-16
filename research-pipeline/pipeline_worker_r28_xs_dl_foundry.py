@@ -410,7 +410,7 @@ def simulate_xs_portfolio(
             "avg_daily_turnover": 0.0, "avg_gross_leverage": 0.0, "n_rebalances": 0,
         }
     fee_one_way = 0.5 * fee_rt_bps * 1e-4
-    w = np.zeros(ns, dtype=np.float64)
+    qty = np.zeros(ns, dtype=np.float64)  # Actual signed coin quantities held (drifts naturally between scheduled rebalances!)
     equity = 1.0
     peak = 1.0
     max_dd = 0.0
@@ -423,15 +423,22 @@ def simulate_xs_portfolio(
     n_rebal = 0
 
     for t in range(L - 1):
-        trade_cost = 0.0
+        prev_eq = max(equity, 1e-6)
+        c0 = close[:, t]
+        c1 = close[:, t + 1]
+        valid_c0 = (c0 > 0.0) & np.isfinite(c0)
+        notional = np.where(valid_c0, qty * c0, 0.0)
+        w_cur = notional / prev_eq
+        fee_usd = 0.0
+
         if t % rebal_hours == 0:
             w_tgt = build_dollar_neutral_target_weights(alpha[:, t], rv72[:, t], max_weight=max_weight)
-            w_prop = (1.0 - smooth) * w + smooth * w_tgt
-            # No-trade deadband suppresses tiny churn
-            delta = w_prop - w
+            w_prop = (1.0 - smooth) * w_cur + smooth * w_tgt
+            # No-trade deadband suppresses tiny churn against actual drifting weights
+            delta = w_prop - w_cur
             small = np.abs(delta) < deadband
-            w_new = np.where(small, w, w_prop)
-            # Re-center residual dollar imbalance if deadband broke neutrality
+            w_new = np.where(small, w_cur, w_prop)
+            # Re-center residual dollar imbalance if deadband or drift broke neutrality
             net_imb = float(np.sum(w_new))
             if abs(net_imb) > 1e-9:
                 active = np.abs(w_new) > 1e-9
@@ -448,35 +455,36 @@ def simulate_xs_portfolio(
                             w_new[neg] *= leg / sn
                     else:
                         w_new[:] = 0.0
-            turn = float(np.sum(np.abs(w_new - w)))
-            trade_cost = fee_one_way * turn
-            tot_turnover += turn
-            w = w_new
+            tgt_notional = np.where(valid_c0, w_new * prev_eq, 0.0)
+            trade_usd = float(np.sum(np.abs(tgt_notional - notional)))
+            fee_usd += fee_one_way * trade_usd
+            tot_turnover += trade_usd / prev_eq
+            qty = np.where(valid_c0, tgt_notional / np.maximum(c0, 1e-12), 0.0)
             n_rebal += 1
 
-        # Exact mark-to-market price return + realized funding cashflow over bar t -> t+1
-        c0 = close[:, t]
-        c1 = close[:, t + 1]
-        valid_px = (c0 > 0.0) & (c1 > 0.0) & np.isfinite(c0) & np.isfinite(c1)
-        px_r = np.where(valid_px, (c1 - c0) / np.maximum(c0, 1e-12), 0.0)
+        # Exact mark-to-market price PnL + realized funding cashflow on held coin quantities over bar t -> t+1
+        valid_px = valid_c0 & (c1 > 0.0) & np.isfinite(c1)
+        px_diff = np.where(valid_px, c1 - c0, 0.0)
+        end_notional = np.where(valid_px, qty * c1, np.where(valid_c0, qty * c0, 0.0))
         fb_next = np.nan_to_num(funding_bar[:, t + 1], nan=0.0)
-        price_pnl = float(np.dot(w, px_r))
-        fund_pnl = float(-np.dot(w, fb_next))  # Longs pay positive funding; Shorts RECEIVE positive funding!
+        price_pnl_usd = float(np.dot(qty, px_diff))
+        fund_pnl_usd = float(-np.dot(end_notional, fb_next))  # Longs pay positive funding; Shorts RECEIVE positive funding!
 
-        # Charge terminal flattening fee on the final bar so open positions never escape exit cost
+        # Charge terminal flattening fee on the final bar using actual end-of-slice held notionals
         if t == L - 2:
-            close_turn = float(np.sum(np.abs(w)))
-            trade_cost += fee_one_way * close_turn
-            tot_turnover += close_turn
+            close_usd = float(np.sum(np.abs(end_notional)))
+            fee_usd += fee_one_way * close_usd
+            tot_turnover += close_usd / prev_eq
 
-        bar_r = price_pnl + fund_pnl - trade_cost
+        bar_pnl_usd = price_pnl_usd + fund_pnl_usd - fee_usd
+        bar_r = bar_pnl_usd / prev_eq
         hourly_rets[t] = bar_r
-        tot_price_ret += price_pnl
-        tot_fund_ret += fund_pnl
-        tot_fee_ret += trade_cost
-        tot_gross += float(np.sum(np.abs(w)))
+        tot_price_ret += price_pnl_usd / prev_eq
+        tot_fund_ret += fund_pnl_usd / prev_eq
+        tot_fee_ret += fee_usd / prev_eq
 
-        equity = max(1e-6, equity * (1.0 + bar_r))
+        equity = max(1e-6, equity + bar_pnl_usd)
+        tot_gross += float(np.sum(np.abs(end_notional))) / max(equity, 1e-6)
         peak = max(peak, equity)
         max_dd = max(max_dd, 100.0 * (peak - equity) / max(peak, 1e-6))
 
