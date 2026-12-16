@@ -881,8 +881,7 @@ def simulate_nonrigid_execution(
         sd = pos["side"]
         gross = 1e4 * sd * (ex_px - pos["entry_px"]) / pos["entry_px"]
         net = gross - eff_fee_bps
-        slot_usd = (equity / float(max_concurrent)) * pos["size_w"]
-        pnl_usd = slot_usd * net * 1e-4
+        pnl_usd = pos["slot_usd"] * net * 1e-4
         equity = max(1.0, equity + pnl_usd)
         peak = max(peak, equity)
         max_dd = max(max_dd, 100.0 * (peak - equity) / max(peak, 1.0))
@@ -956,9 +955,10 @@ def simulate_nonrigid_execution(
             al = float(alpha_bps[si, t])
             sd = 1 if al > 0.0 else -1
             sz_w = float(np.clip(abs(al) / max(float(vol_hat[si, t]), 10.0), 0.25, 1.0))
+            slot_usd = (equity / float(max_concurrent)) * sz_w
             if mode == "taker":
                 epx = float(ask1[si, t]) if sd == 1 else float(bid1[si, t])
-                open_pos[si] = {"side": sd, "entry_px": epx, "entry_t": t, "size_w": sz_w}
+                open_pos[si] = {"side": sd, "entry_px": epx, "entry_t": t, "size_w": sz_w, "slot_usd": slot_usd}
             else:
                 # Passive L1 limit at bar t, filled strictly on trade-through during bar t+1 (unfilled order still consumed its reserved slot at t)
                 lim = float(bid1[si, t]) if sd == 1 else float(ask1[si, t])
@@ -967,7 +967,7 @@ def simulate_nonrigid_execution(
                     or (sd == -1 and np.isfinite(tr_hi[si, t + 1]) and float(tr_hi[si, t + 1]) > lim)
                 )
                 if filled:
-                    open_pos[si] = {"side": sd, "entry_px": lim, "entry_t": t + 1, "size_w": sz_w}
+                    open_pos[si] = {"side": sd, "entry_px": lim, "entry_t": t + 1, "size_w": sz_w, "slot_usd": slot_usd}
 
     # 3. Explicitly settle any remaining open positions at the final valid L1 quote with conservative exit fees
     for s in list(open_pos.keys()):

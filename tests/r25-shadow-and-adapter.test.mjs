@@ -871,6 +871,19 @@ bid3[0, 7] = 101.0  # +100bp terminal move at final bar 7
 ask3[0, 7] = 101.0
 res_eod = ns['simulate_nonrigid_execution'](alpha3, vol[:, :8], bid3, ask3, spr[:, :8], bid3, bid3, valid[:, :8], hurdle_bps=10.0, max_hold_bars=50, mode='taker', fee_rt_bps=11.0, max_concurrent=1)
 assert res_eod['n'] == 1 and abs(res_eod['mean_gross_bps'] - 100.0) < 1e-4 and abs(res_eod['mean_net_bps'] - 89.0) < 1e-4, f'unsettled terminal position: {res_eod}'
+
+# 6. Overlapping positions freeze notional at entry (two full-size simultaneous positions +10% and -10% at 0 fee net to 0.000%!)
+alpha4 = np.zeros((2, 8), np.float32)
+alpha4[:, 1] = 30.0   # both enter full size (size_w=1.0) at bar 1
+alpha4[:, 3] = 0.0    # both exit at bar 3
+vol4 = np.full((2, 8), 10.0, np.float32)
+bid4 = np.full((2, 8), 100.0, np.float32)
+ask4 = np.full((2, 8), 100.0, np.float32)
+spr4 = np.zeros((2, 8), np.float32)
+bid4[0, 3] = 110.0; ask4[0, 3] = 110.0  # sym 0: +10%
+bid4[1, 3] = 90.0; ask4[1, 3] = 90.0    # sym 1: -10%
+res_fz = ns['simulate_nonrigid_execution'](alpha4, vol4, bid4, ask4, spr4, bid4, bid4, np.ones((2, 8), np.bool_), hurdle_bps=10.0, max_hold_bars=10, mode='taker', fee_rt_bps=0.0, max_concurrent=2)
+assert res_fz['n'] == 2 and abs(res_fz['ret_pct']) < 1e-6, f'entry notional not frozen across overlapping closes: {res_fz}'
 print('R27_GUARDS_OK')
 `);
   assert.ok(out === 'R27_GUARDS_OK' || out === 'R27_NUMPY_SKIP', `unexpected R27 output: ${out}`);
