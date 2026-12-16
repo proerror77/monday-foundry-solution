@@ -1,7 +1,7 @@
 // Guard the general Trading ingest as well as the evidence adapter. References in
-// a candidate must resolve in the same batch, independently of any prior graph.
+// a quoted route must resolve in the same batch, independently of any prior graph.
 import { createHash } from 'node:crypto';
-import { poolRoundtripSource } from './market-opportunities.mjs';
+import { poolRoundtripPlan, poolRoundtripSource } from './market-opportunities.mjs';
 import { marketChains } from './market-reception.mjs';
 
 function requireFact(valid, reason) {
@@ -34,6 +34,8 @@ function validateEvent(event, market, lookup) {
   if (network.networkFamily === 'evm') requireFact(event.blockHash && event.blockNumber, 'swap block');
 }
 
+const rejectionFields = ['rejectionReason', 'detectedAt', 'gasUnitsEstimate', 'gasPriceWei', 'afterEstimatedGasWei'];
+
 export function validateCandidates(rows) {
   const now = Date.now();
   const id = (kind, identity) => 'src:fact:' + kind + ':' + createHash('sha256')
@@ -53,7 +55,7 @@ export function validateCandidates(rows) {
         && c.strategyRunMetricsId === id('metrics', c.runRef), 'paper identity');
       requireFact(c.roundTrips + c.unresolved <= c.signals && (c.roundTrips || c.netUsdt === 0)
         && (c.benchmarkRoundTrips || c.benchmarkNetUsdt === 0), 'paper metrics');
-      referenced.add(c.runRef);
+      referenced.add('SearchRun:' + c.runRef);
     }
     if (kind === 'MarketObservation') {
       const market = lookup('Market', c.marketRef);
@@ -64,17 +66,29 @@ export function validateCandidates(rows) {
         validateEvent(c, market, lookup);
       }
     }
-    if (kind !== 'OpportunityCandidate') continue;
-    requireFact(c.firstObservationRef === id('quote', [c.evidenceDigest, 0])
-      && c.secondObservationRef === id('quote', [c.evidenceDigest, 1]), 'quote identity');
-    for (const ref of [c.runRef, c.firstObservationRef, c.secondObservationRef]) referenced.add(ref);
-    const run = lookup('SearchRun', c.runRef);
-    const a = lookup('MarketObservation', c.firstObservationRef);
-    const b = lookup('MarketObservation', c.secondObservationRef);
-    requireFact(c.opportunityCandidateId === 'src:fact:candidate:' + c.evidenceDigest
-      && c.runRef === 'src:fact:run:' + c.evidenceDigest && run.strategyId === 'dex_dex'
-      && [run, a, b].every(x => x.evidenceDigest === c.evidenceDigest), 'evidence');
-    requireFact(a.observationKind === 'quote' && b.observationKind === 'quote' && a.blockHash && a.blockNumber
+    const candidate = kind === 'OpportunityCandidate';
+    if (!candidate) {
+      if (kind !== 'SearchRun' || !rejectionFields.some(k => Object.hasOwn(c, k))) continue;
+      requireFact(rejectionFields.every(k => Object.hasOwn(c, k)), 'incomplete rejection');
+    }
+    // Rejected routes have no candidate or Link. Both outcomes share the
+    // same ordered quote identities and evidence requirements.
+    const run = candidate ? lookup('SearchRun', c.runRef) : c;
+    const firstId = id('quote', [c.evidenceDigest, 0]), secondId = id('quote', [c.evidenceDigest, 1]);
+    if (candidate) {
+      requireFact(c.opportunityCandidateId === 'src:fact:candidate:' + c.evidenceDigest
+        && !rejectionFields.some(k => Object.hasOwn(run, k)), 'candidate identity or rejected run');
+      requireFact(c.firstObservationRef === firstId && c.secondObservationRef === secondId, 'quote identity');
+    }
+    referenced.add('SearchRun:' + run.searchRunId);
+    referenced.add('MarketObservation:' + firstId);
+    referenced.add('MarketObservation:' + secondId);
+    const a = lookup('MarketObservation', firstId);
+    const b = lookup('MarketObservation', secondId);
+    requireFact(run.searchRunId === 'src:fact:run:' + c.evidenceDigest && run.strategyId === 'dex_dex'
+      && !run.policyDigest && [run, a, b].every(x => x.evidenceDigest === c.evidenceDigest), 'evidence');
+    requireFact(a.observationKind === 'quote' && b.observationKind === 'quote' && a.blockHash && BigInt(a.blockHash) > 0n
+      && a.blockNumber && BigInt(a.blockNumber) < 2n ** 256n
       && a.blockHash === b.blockHash && a.blockNumber === b.blockNumber && a.eventAt === b.eventAt, 'quoted block');
     const buy = lookup('Market', a.marketRef), sell = lookup('Market', b.marketRef);
     const deployment = lookup('ProtocolDeployment', buy.deploymentRef);
@@ -82,7 +96,7 @@ export function validateCandidates(rows) {
     const source = poolRoundtripSource(marketChains.get(network.chainId)?.market);
     const first = Date.parse(a.knownAt), second = Date.parse(b.knownAt), detected = Date.parse(c.detectedAt);
     requireFact(Date.parse(run.startedAt) <= first && Date.parse(a.eventAt) <= first && first <= second
-      && second <= detected && detected - Date.parse(a.eventAt) <= source.maximumBlockAgeMs
+      && second <= detected && detected <= now && detected - Date.parse(a.eventAt) <= source.maximumBlockAgeMs
       && detected - Date.parse(run.startedAt) <= 12000, 'sequence');
     const venue = lookup('ExecutionVenue', buy.venueRef);
     requireFact(buy.deploymentRef === sell.deploymentRef && buy.venueRef === sell.venueRef
@@ -104,20 +118,26 @@ export function validateCandidates(rows) {
     }
     requireFact(buy.baseRef === sell.baseRef && buy.quoteRef === sell.quoteRef
       && a.inputRef === buy.baseRef && a.outputRef === buy.quoteRef && b.inputRef === a.outputRef && b.outputRef === a.inputRef
-      && a.inputAtoms === c.principalWethWei && a.outputAtoms === b.inputAtoms && b.inputAtoms
-      && b.outputAtoms === c.returnWethWei, 'route');
-    const expected = BigInt(c.returnWethWei) - BigInt(c.principalWethWei) - BigInt(c.gasUnitsEstimate) * BigInt(c.gasPriceWei);
-    requireFact(['10000000000000000', '100000000000000000'].includes(c.principalWethWei)
-      && BigInt(c.gasUnitsEstimate) >= 21002n && BigInt(c.gasUnitsEstimate) < 21000n + 2n ** 65n
+      && a.outputAtoms === b.inputAtoms && b.inputAtoms && b.outputAtoms, 'route');
+    const spread = BigInt(b.outputAtoms) - BigInt(a.inputAtoms);
+    const expected = spread - BigInt(c.gasUnitsEstimate) * BigInt(c.gasPriceWei);
+    requireFact(poolRoundtripPlan().some(({ principal, fees }) => String(principal) === a.inputAtoms
+      && buy.feePpm === fees[0] && sell.feePpm === fees[1]), 'route plan');
+    requireFact(BigInt(c.gasUnitsEstimate) >= 21002n && BigInt(c.gasUnitsEstimate) <= 21000n + 2n * (2n ** 64n - 1n)
       && BigInt(c.gasPriceWei) > 0n && BigInt(c.gasPriceWei) < 2n ** 256n
-      && BigInt(c.returnWethWei) < 2n ** 255n && BigInt(a.outputAtoms) < 2n ** 255n
-      && expected > 0n && expected.toString() === c.afterEstimatedGasWei, 'amounts');
-    requireFact(c.costCoverage === 'partial' && c.executable === false
-      && source.unverifiedCosts.every(item => c.unverifiedCosts.includes(item)), 'costs');
+      && BigInt(b.outputAtoms) > 0n && BigInt(b.outputAtoms) < 2n ** 255n && BigInt(a.outputAtoms) < 2n ** 255n
+      && expected.toString() === c.afterEstimatedGasWei, 'amounts');
+    if (candidate) {
+      requireFact(expected > 0n && a.inputAtoms === c.principalWethWei && b.outputAtoms === c.returnWethWei, 'candidate amounts');
+      requireFact(c.costCoverage === 'partial' && c.executable === false
+        && source.unverifiedCosts.every(item => c.unverifiedCosts.includes(item)), 'costs');
+    } else {
+      requireFact(expected <= 0n && c.rejectionReason === (spread <= 0n ? 'no_pool_edge' : 'gas_exceeds_edge'), 'rejection');
+    }
   }
   for (const row of rows) {
     if (row.kind === 'SearchRun' || (row.kind === 'MarketObservation' && row.properties.observationKind === 'quote')) {
-      requireFact(referenced.has(row.key), 'orphan ' + row.kind);
+      requireFact(referenced.has(row.kind + ':' + row.key), 'orphan ' + row.kind);
     }
   }
 }

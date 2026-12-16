@@ -1,4 +1,4 @@
-# MondayV2 2.4.0 候选版的市场事实
+# MondayV2 2.5.0 候选版的市场事实
 
 先问市场发生了什么，再问哪次搜索发现了什么。即使没有策略运行，公开成交也可以单独成为
 `MarketObservation`。一条双池报价路径可以产生一个研究候选。只有原生账户账本能证明基金的
@@ -18,9 +18,27 @@
 | ProtocolDeployment | 网络与协议部署标识 | domain.ProtocolDeployment | 候选校验器核对工厂与网络 |
 | Market | 场所、标的与已确认的池信息 | domain.Market | 交易运营人员定位报价所属市场 |
 | MarketObservation | 公开市场快照或逐段报价回执 | domain.MarketObservation | CompareCandidateGas 核对报价 |
-| SearchRun | 路线扫描导出或模拟账本检查点 | domain.SearchRun | 候选复核程序核对来源，研究人员区分模拟批次 |
+| SearchRun | 路线扫描导出或模拟账本检查点 | domain.SearchRun | 研究人员按路线复算淘汰原因，按策略区分模拟批次 |
 | OpportunityCandidate | 同一区块的双池路线报价及成本估算 | domain.OpportunityCandidate | ReviewOpportunityCandidate 发起成本复核 |
 | StrategyRunMetrics | 按冻结策略重放的模拟账本 | domain.StrategyRunMetrics | 交易运营人员分别核对策略与基准结果 |
+
+## 怎样核对一次搜索
+
+一次扫描会读取多个网络。一次网络读取会尝试多条路线。每条有完整报价的路线生成一条
+`SearchRun` 和两条 `MarketObservation`，用同一 `evidenceDigest` 核对。
+按输入资产和报价方向区分两段。搜索记录数不能直接当作扫描次数或独立机会数。
+
+| 证据 | 在 Ontology 中保留什么 | 后续处理 |
+|---|---|---|
+| 网络读取失败或过期 | 只在本次导出覆盖统计中记一次未知 | 不生成报价、淘汰记录或候选 |
+| 池费后价差小于等于零 | 搜索记录的 `rejectionReason = no_pool_edge` 与两段报价 | 可复算原始价差 |
+| 池费后价差为正，扣估算 Gas 后小于等于零 | `rejectionReason = gas_exceeds_edge` 与两段报价 | 可核对 Gas 成本 |
+| 扣估算 Gas 后为正 | 原有候选对象及其搜索和报价关系 | 仅进入成本复核 |
+
+淘汰记录必须同时保存原因、判定时间、Gas 用量估计、Gas 单价和扣除后的有符号余量。
+这些记录没有候选，不触发候选复核。正余量路线的成本仍从候选读取。
+按 `strategyId` 和 `policyDigest` 区分模拟检查点。没有淘汰原因本身不能证明存在候选。
+历史正余量记录和模拟检查点保持原有内容和身份。
 
 ## 怎样读一条候选
 
@@ -44,19 +62,25 @@
 
 ## 用真实证据预览
 
-从仓库根目录运行。三个输入至少选一个，也可以合并。
+从仓库根目录运行。完整扫描适合核对覆盖率。逐行从同一扫描账本导出
+`[sequence, observation.latest]`，按原序号升序排列。
 
 ```sh
 node scripts/market-facts.mjs --dry-run \
   --snapshot "$snapshot_dir" \
-  --candidates "$candidate_jsonl" \
+  --scans "$scan_jsonl" \
   --paper "$journal_dir"
 ```
 
 - `--snapshot` 指向[公开市场快照](market-reception.md)目录，包含索引、Trading 和 Data 清单及原始证据文件。
-- `--candidates` 读取可信扫描导出的 JSONL。每行是一个数组 `[sequence, scan, network, route]`。
+- `--scans` 要求原序号连续、时间递增。每次都应包含扫描器登记的所有网络。
+  每个可用网络都要包含两种本金和两个池方向的四条路线。重复、缺失或与原始金额不符时拒绝整批。
+  `coverage.observedNetworks` 与 `unknownNetworks` 统计网络读取次数，`reasons` 按路线统计判定原因。
+  覆盖范围限于输入区间，不能证明区间以外的采集连续性。只有未知读取且没有其他输入时，返回覆盖统计和零条记录，省略清单。
+- 只核对选定路线时，用 `--routes` 代替 `--scans`。原来的 `--candidates` 只接受正余量候选。
+  两种逐路线输入均不报告扫描覆盖率，均不能与 `--scans` 合用。每行是一个数组 `[sequence, scan, network, route]`。
   从[扫描账本](../../solution-v2/integrations/opportunity-monitor.mjs)取原序号和 `observation.latest`。
-  从 `latest.networks` 选取已观测的网络，再从该网络的 `routes` 选取一条候选。
+  从 `latest.networks` 选取已观测的网络，再从该网络的 `routes` 选取一条完整路线。
   `scan` 保留 `latest` 除 `networks` 外的字段，`network` 保留该网络除 `routes` 外的字段。
   `route` 保留原路线全部字段。保留完整回执摘要和时间。格式、摘要和金额校验无法独立证明 RPC 来源或区块最终性。
 - `--paper` 指向包含 `paper.sqlite` 的完整模拟账本目录。分别核对 `signals`、`roundTrips`、`netUsdt`

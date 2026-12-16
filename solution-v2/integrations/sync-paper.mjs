@@ -19,7 +19,7 @@ function check(valid, message) {
 async function preflight(client, target, secretRef) {
   check(client.organization === 'monday' && client.ontology === 'MondayV2', 'Unexpected paper target');
   const live = new Ontology(await client.service('raw_definition'));
-  check(live.digest === local.digest && live.document.version === '2.4.0', 'Unexpected MondayV2 schema');
+  check(live.digest === local.digest && live.document.version === '2.5.0', 'Unexpected MondayV2 schema');
   const connections = (await client.service('list_data_connections')).items;
   // Anchor first registration to the existing market inventory. Never redirect existing readers.
   for (const type of ['ExecutionVenue', ...PAPER_TYPES]) {

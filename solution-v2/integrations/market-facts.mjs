@@ -6,7 +6,7 @@ import { isDeepStrictEqual as equal } from 'node:util';
 import { collectDomain, sha256Text } from './domain-collectors.mjs';
 import { validateDomainRows } from './domain-store.mjs';
 import { marketChains, verifyMarketSnapshot } from './market-reception.mjs';
-import { poolRoundtripSource } from './market-opportunities.mjs';
+import { poolRoundtripPlan, poolRoundtripSource } from './market-opportunities.mjs';
 import { verifyPaperMarket } from './paper-market.mjs';
 
 function check(ok, label) {
@@ -93,15 +93,22 @@ function addSnapshot(records, dir) {
   }
 }
 
-function validateCandidate(tuple) {
-  check(Array.isArray(tuple) && tuple.length === 4, 'route tuple');
-  const [sequence, scan, network, route] = tuple;
+export function validateScan(sequence, scan, { unavailable = false } = {}) {
   const { observedAt, elapsedMs } = scan;
   const end = Date.parse(observedAt);
-  check(natural(sequence) && sequence > 0 && natural(elapsedMs) && elapsedMs <= 12000
+  check(natural(sequence) && sequence > 0 && natural(elapsedMs) && elapsedMs <= end
+    && (elapsedMs <= 12000 || unavailable === true)
     && Number.isFinite(end) && iso(end) === observedAt && end <= Date.now()
     && equal(scan, { schema: 'monday.public_pool_roundtrip.v1', observedAt, elapsedMs, strategy: 'dex_dex',
       finality: 'latest', costCoverage: 'partial', researchOnly: true }), 'research scan');
+  return end;
+}
+
+function validateRoute(tuple, candidatesOnly) {
+  check(Array.isArray(tuple) && tuple.length === 4, 'route tuple');
+  const [sequence, scan, network, route] = tuple;
+  const end = validateScan(sequence, scan);
+  const { elapsedMs } = scan;
   const { block, receipts, suggestedGasPriceWei } = network;
   const expected = poolRoundtripSource(network.market);
   check(equal(network, { ...expected, status: 'observed', block, receipts, suggestedGasPriceWei })
@@ -122,18 +129,19 @@ function validateCandidate(tuple) {
     previous = time;
   }
   const { feesPpm, principalWethWei, intermediateUsdcMicros, returnWethWei, gasUnitsEstimate, gasPriceWei } = route;
-  check((equal(feesPpm, [500, 3000]) || equal(feesPpm, [3000, 500]))
-    && ['10000000000000000', '100000000000000000'].includes(principalWethWei)
+  check(poolRoundtripPlan().some(({ principal, fees }) => String(principal) === principalWethWei && equal(fees, feesPpm))
     && [intermediateUsdcMicros, returnWethWei].every(x => uint(x) && BigInt(x) > 0n && BigInt(x) < 2n ** 255n)
-    && uint(gasUnitsEstimate) && BigInt(gasUnitsEstimate) >= 21002n && BigInt(gasUnitsEstimate) < 21000n + 2n ** 65n
+    && uint(gasUnitsEstimate) && BigInt(gasUnitsEstimate) >= 21002n && BigInt(gasUnitsEstimate) <= 21000n + 2n * (2n ** 64n - 1n)
     && gasPriceWei === (BigInt(suggestedGasPriceWei) > BigInt(block.baseFeeWei) ? suggestedGasPriceWei : block.baseFeeWei),
   'route amounts');
   const spread = BigInt(returnWethWei) - BigInt(principalWethWei);
   const gas = BigInt(gasPriceWei) * BigInt(gasUnitsEstimate);
-  check(spread > gas && equal(route, { feesPpm, principalWethWei, intermediateUsdcMicros, returnWethWei,
+  const status = spread > gas ? 'candidate' : 'rejected';
+  const reason = spread <= 0n ? 'no_pool_edge' : spread <= gas ? 'gas_exceeds_edge' : 'requires_cost_validation';
+  check((!candidatesOnly || status === 'candidate') && equal(route, { feesPpm, principalWethWei, intermediateUsdcMicros, returnWethWei,
     gasUnitsEstimate, gasPriceWei, afterPoolFeesWei: String(spread), estimatedGasWei: String(gas),
-    afterEstimatedGasWei: String(spread - gas), status: 'candidate', reason: 'requires_cost_validation',
-    verifiedNetProfitWei: null, executable: false }), 'unverified candidate');
+    afterEstimatedGasWei: String(spread - gas), status, reason,
+    verifiedNetProfitWei: null, executable: false }), 'unverified route');
 }
 
 // Canonicalize field order so equivalent JSON encodings identify a single research claim.
@@ -145,8 +153,8 @@ function ordered(value) {
   return value;
 }
 
-function addCandidate(records, tuple, seen) {
-  validateCandidate(tuple);
+function addRoute(records, tuple, seen, candidatesOnly) {
+  validateRoute(tuple, candidatesOnly);
   const [, scan, network, route] = tuple;
   const { chainId, block, weth, usdc, receipts, pools, factory, unverifiedCosts } = network;
   const { principalWethWei, intermediateUsdcMicros, returnWethWei, gasUnitsEstimate, gasPriceWei, afterEstimatedGasWei } = route;
@@ -163,7 +171,9 @@ function addCandidate(records, tuple, seen) {
   const venue = { venueId, title, kind: 'exchange', exchangeModel: 'dex', networkFamily: 'evm',
     settlementModel: 'on_chain', chainId, protocolId: factory };
   records.SearchRun.push({ searchRunId: runRef, title, strategyId: scan.strategy,
-    startedAt: iso(Date.parse(scan.observedAt) - scan.elapsedMs), evidenceDigest });
+    startedAt: iso(Date.parse(scan.observedAt) - scan.elapsedMs), evidenceDigest,
+    ...(route.status === 'rejected' && { rejectionReason: route.reason, detectedAt: scan.observedAt,
+      gasUnitsEstimate, gasPriceWei, afterEstimatedGasWei }) });
   const observations = route.feesPpm.map((feePpm, i) => {
     const poolId = pools[feePpm];
     const instrument = { instrumentId: venueId + ':' + poolId, poolId, venueRef: venueId,
@@ -182,6 +192,7 @@ function addCandidate(records, tuple, seen) {
     });
     return marketObservationId;
   });
+  if (route.status === 'rejected') return;
   records.OpportunityCandidate.push({
     opportunityCandidateId: 'src:fact:candidate:' + evidenceDigest, title, evidenceDigest, runRef,
     firstObservationRef: observations[0], secondObservationRef: observations[1], detectedAt: scan.observedAt,
@@ -205,17 +216,21 @@ function addPaper(records, dir) {
 }
 
 // A partial manifest never reconciles unrelated records or marks a whole market complete.
-export function marketFacts({ candidates, snapshot, paper }) {
+export function marketFacts({ candidates, routes, routeTuples = [], snapshot, paper }) {
   const records = { Asset: [], BlockchainNetwork: [], AssetRepresentation: [], ProtocolDeployment: [],
     ExecutionVenue: [], Instrument: [], Market: [], MarketObservation: [], SearchRun: [], OpportunityCandidate: [], StrategyRunMetrics: [] };
   if (snapshot) addSnapshot(records, snapshot);
   if (paper) addPaper(records, paper);
-  if (candidates) {
-    const stat = lstatSync(candidates);
-    check(stat.isFile() && stat.size <= 16 * 1024 * 1024, 'candidate export');
-    const seen = new Map();
-    for (const line of readFileSync(candidates, 'utf8').trim().split(/\r?\n/)) addCandidate(records, JSON.parse(line), seen);
+  const seen = new Map();
+  for (const [path, candidatesOnly] of [[candidates, true], [routes, false]]) {
+    if (!path) continue;
+    const stat = lstatSync(path);
+    check(stat.isFile() && stat.size <= 16 * 1024 * 1024, 'route export');
+    for (const line of readFileSync(path, 'utf8').trim().split(/\r?\n/)) {
+      addRoute(records, JSON.parse(line), seen, candidatesOnly);
+    }
   }
+  for (const tuple of routeTuples) addRoute(records, tuple, seen, false);
   for (const kind of Object.keys(records)) if (!records[kind].length) delete records[kind];
   const run = collectDomain('Trading', { records, complete: false });
   check(run.rows.length && run.inputs.every(x => x.status === 'ok'), 'Trading source schema');

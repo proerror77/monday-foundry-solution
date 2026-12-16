@@ -147,3 +147,64 @@ test('the CLI replays the journal, isolates controls and rejects apply', t => {
   assert.equal(records.OpportunityCandidate, undefined);
   assert.equal(cli('--apply').status, 1);
 });
+
+function rejected(spread) {
+  const row = sample();
+  const route = row[3];
+  Object.assign(route, {
+    returnWethWei: String(BigInt(route.principalWethWei) + spread),
+    afterPoolFeesWei: String(spread), afterEstimatedGasWei: String(spread - BigInt(route.estimatedGasWei)),
+    status: 'rejected', reason: spread <= 0n ? 'no_pool_edge' : 'gas_exceeds_edge',
+  });
+  return row;
+}
+
+test('a rejected route preserves both quotes and the signed residual, including exact gas break-even', t => {
+  const routes = join(directory(t), 'routes.jsonl');
+  for (const spread of [-1n, 0n, 1n, 300000n]) {
+    const row = rejected(spread);
+    put(routes, row, row);
+    const result = marketFacts({ routes });
+    assert.deepEqual(marketFacts({ routeTuples: [row] }), result);
+    const { SearchRun: runs, MarketObservation: quotes, OpportunityCandidate } = result.records;
+    assert.equal(OpportunityCandidate, undefined);
+    assert.equal(runs.length, 1);
+    const [run] = runs;
+    assert.equal(run.rejectionReason, row[3].reason);
+    assert.equal(run.detectedAt, row[1].observedAt);
+    assert.equal(run.gasPriceWei, '3');
+    assert.equal(run.gasUnitsEstimate, '100000');
+    assert.equal(run.afterEstimatedGasWei, String(spread - 300000n));
+    assert.equal(quotes.length, 2);
+    assert.ok(quotes.every(q => q.evidenceDigest === run.evidenceDigest));
+    assert.throws(() => marketFacts({ candidates: routes }), /unverified route/);
+  }
+});
+
+test('mixed imports retain legacy candidates, deduplicate across input types and fail on conflict', t => {
+  const dir = directory(t), candidates = join(dir, 'positive.jsonl'), routes = join(dir, 'mixed.jsonl');
+  const positive = sample('base'), negative = rejected(0n);
+  put(candidates, positive);
+  const legacy = marketFacts({ candidates });
+  assert.deepEqual(marketFacts({ routeTuples: [positive] }), legacy);
+  put(routes, positive, negative);
+  const mixed = marketFacts({ candidates, routes, routeTuples: [positive, negative] });
+  assert.deepEqual(mixed, marketFacts({ routes }));
+  assert.deepEqual(mixed.records.OpportunityCandidate, legacy.records.OpportunityCandidate);
+  assert.equal(mixed.records.MarketObservation.length, 4);
+  assert.equal(mixed.records.SearchRun.length, 2);
+  assert.deepEqual(mixed.records.SearchRun.filter(r => !r.rejectionReason), legacy.records.SearchRun);
+  assert.throws(() => marketFacts({ routes, routeTuples: [sample()] }), /conflicting route/);
+});
+
+test('the route adapter verifies negative arithmetic and the source decision independently', () => {
+  for (const patch of [
+    { reason: 'no_pool_edge' }, { status: 'candidate' }, { afterEstimatedGasWei: '-0' },
+    { afterPoolFeesWei: '0' }, { estimatedGasWei: '299999' }, { executable: true }, { verifiedNetProfitWei: '0' },
+  ]) {
+    const row = rejected(300000n);
+    Object.assign(row[3], patch);
+    assert.throws(() => marketFacts({ routeTuples: [row] }), /unverified route/);
+  }
+  assert.throws(() => marketFacts({ routeTuples: [rejected(300001n)] }), /unverified route/);
+});

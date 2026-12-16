@@ -90,7 +90,7 @@ const actionTypes = [
 ];
 
 export const document = {
-  id: 'MondayV2', version: '2.4.0',
+  id: 'MondayV2', version: '2.5.0',
   typeGroups: DOMAINS.map(d => ({ apiName: d.apiName, displayName: d.displayName, description: d.description, objectTypes: d.types.map(t => t.apiName) })),
   agentProfiles: AGENT_PROFILES,
   objectTypes, linkTypes, interfaceTypes: [observable], functionTypes, actionTypes, dataSources,
