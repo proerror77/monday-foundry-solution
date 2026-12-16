@@ -872,10 +872,10 @@ ask3[0, 7] = 101.0
 res_eod = ns['simulate_nonrigid_execution'](alpha3, vol[:, :8], bid3, ask3, spr[:, :8], bid3, bid3, valid[:, :8], hurdle_bps=10.0, max_hold_bars=50, mode='taker', fee_rt_bps=11.0, max_concurrent=1)
 assert res_eod['n'] == 1 and abs(res_eod['mean_gross_bps'] - 100.0) < 1e-4 and abs(res_eod['mean_net_bps'] - 89.0) < 1e-4, f'unsettled terminal position: {res_eod}'
 
-# 6. Overlapping positions freeze notional at entry (two full-size simultaneous positions +10% and -10% at 0 fee net to 0.000%!)
+# 6. Overlapping positions freeze notional at entry AND aggregate simultaneous settlements before updating drawdown (0.000% ret AND 0.000% DD!)
 alpha4 = np.zeros((2, 8), np.float32)
 alpha4[:, 1] = 30.0   # both enter full size (size_w=1.0) at bar 1
-alpha4[:, 3] = 0.0    # both exit at bar 3
+alpha4[:, 3] = 0.0    # both exit simultaneously at bar 3
 vol4 = np.full((2, 8), 10.0, np.float32)
 bid4 = np.full((2, 8), 100.0, np.float32)
 ask4 = np.full((2, 8), 100.0, np.float32)
@@ -883,7 +883,28 @@ spr4 = np.zeros((2, 8), np.float32)
 bid4[0, 3] = 110.0; ask4[0, 3] = 110.0  # sym 0: +10%
 bid4[1, 3] = 90.0; ask4[1, 3] = 90.0    # sym 1: -10%
 res_fz = ns['simulate_nonrigid_execution'](alpha4, vol4, bid4, ask4, spr4, bid4, bid4, np.ones((2, 8), np.bool_), hurdle_bps=10.0, max_hold_bars=10, mode='taker', fee_rt_bps=0.0, max_concurrent=2)
-assert res_fz['n'] == 2 and abs(res_fz['ret_pct']) < 1e-6, f'entry notional not frozen across overlapping closes: {res_fz}'
+assert res_fz['n'] == 2 and abs(res_fz['ret_pct']) < 1e-6 and abs(res_fz['max_dd_pct']) < 1e-6, f'simultaneous settlement ret/dd distortion: {res_fz}'
+
+# 7. Passive-exit proceeds at close_t=t+1 MUST stay deferred until t+1 (never inflate slot_usd for another symbol entering at t!)
+alpha5 = np.zeros((2, 10), np.float32)
+alpha5[0, 1] = 30.0   # sym 0 submits passive Long at bar 1, fills at bar 2 @ 100.0 (slot_usd = 500)
+alpha5[0, 3] = 0.0    # sym 0 triggers passive exit at bar 3 -> settles at close_t = bar 4 @ mid=200 (+100% -> +500 USD at bar 4!)
+alpha5[1, 3:6] = 30.0 # sym 1 submits passive Long at bar 3 (same bar 3!) and holds until bar 6 -> MUST size from bar-3 equity=1000 (slot_usd=500, NOT 750!)
+alpha5[1, 6] = 0.0    # sym 1 triggers passive exit at bar 6 -> settles at bar 7 @ mid=110 (+10% -> +50 USD if slot_usd=500, vs +75 if leaked!)
+vol5 = np.full((2, 10), 10.0, np.float32)
+bid5 = np.full((2, 10), 100.0, np.float32)
+ask5 = np.full((2, 10), 100.0, np.float32)
+bid5[0, 3] = 200.0; ask5[0, 3] = 200.0
+bid5[1, 6] = 110.0; ask5[1, 6] = 110.0
+tr_lo5 = np.full((2, 10), 100.0, np.float32)
+tr_hi5 = np.full((2, 10), 100.0, np.float32)
+tr_lo5[0, 2] = 99.0   # sym 0 fills at bar 2 @ 100
+tr_hi5[0, 4] = 201.0  # sym 0 passive exit fills at bar 4 @ 200
+tr_lo5[1, 4] = 99.0   # sym 1 fills at bar 4 @ 100
+tr_hi5[1, 7] = 111.0  # sym 1 passive exit fills at bar 7 @ 110
+res_def = ns['simulate_nonrigid_execution'](alpha5, vol5, bid5, ask5, np.zeros((2, 10), np.float32), tr_hi5, tr_lo5, np.ones((2, 10), np.bool_), hurdle_bps=10.0, max_hold_bars=10, mode='passive_entry', fee_rt_bps=0.0, max_concurrent=2)
+# Exact total profit = 500*(+100%) + 500*(+10%) = +550 USD => +55.000% (leaking bar-4 proceeds into bar-3 sizing would give +57.500%!)
+assert res_def['n'] == 2 and abs(res_def['ret_pct'] - 55.0) < 1e-3, f'passive exit proceeds leaked into earlier bar sizing: {res_def}'
 print('R27_GUARDS_OK')
 `);
   assert.ok(out === 'R27_GUARDS_OK' || out === 'R27_NUMPY_SKIP', `unexpected R27 output: ${out}`);

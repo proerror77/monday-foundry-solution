@@ -876,25 +876,39 @@ def simulate_nonrigid_execution(
     sym_counts = {}
     hourly_pnl = np.zeros(max(1, (L + BINS_PER_HOUR - 1) // BINS_PER_HOUR), np.float64)
 
-    def _settle_close(s: int, pos: dict, ex_px: float, eff_fee_bps: float, close_t: int):
-        nonlocal equity, peak, max_dd, n_long, n_short
+    pending_settlements = {}  # close_t -> list[(s, sd, gross, net, pnl_usd)]
+
+    def _queue_close(s: int, pos: dict, ex_px: float, eff_fee_bps: float, close_t: int):
         sd = pos["side"]
         gross = 1e4 * sd * (ex_px - pos["entry_px"]) / pos["entry_px"]
         net = gross - eff_fee_bps
         pnl_usd = pos["slot_usd"] * net * 1e-4
-        equity = max(1.0, equity + pnl_usd)
+        pending_settlements.setdefault(close_t, []).append((s, sd, gross, net, pnl_usd))
+
+    def _flush_settlements(ts: int):
+        nonlocal equity, peak, max_dd, n_long, n_short
+        items = pending_settlements.pop(ts, None)
+        if not items:
+            return
+        bar_pnl = 0.0
+        for s, sd, gross, net, pnl_usd in items:
+            bar_pnl += pnl_usd
+            trades_gross.append(gross)
+            trades_net.append(net)
+            if sd == 1:
+                n_long += 1
+            else:
+                n_short += 1
+            sym_counts[s] = sym_counts.get(s, 0) + 1
+        equity = max(1.0, equity + bar_pnl)
         peak = max(peak, equity)
         max_dd = max(max_dd, 100.0 * (peak - equity) / max(peak, 1.0))
-        trades_gross.append(gross)
-        trades_net.append(net)
-        hourly_pnl[min(close_t // BINS_PER_HOUR, len(hourly_pnl) - 1)] += pnl_usd
-        if sd == 1:
-            n_long += 1
-        else:
-            n_short += 1
-        sym_counts[s] = sym_counts.get(s, 0) + 1
+        hourly_pnl[min(ts // BINS_PER_HOUR, len(hourly_pnl) - 1)] += bar_pnl
 
     for t in range(L - 2):
+        # 0. Apply any passive exits scheduled to settle at bar t BEFORE sizing or checking exits at t
+        _flush_settlements(t)
+
         # 1. Model-driven dynamic exit check on open positions
         for s in list(open_pos.keys()):
             pos = open_pos[s]
@@ -926,9 +940,12 @@ def simulate_nonrigid_execution(
                             continue
                         ex_px = float(bid1[s, t + 1]) if sd == 1 else float(ask1[s, t + 1])
                         eff_fee_bps = max(fee_rt_bps, 7.5)
-                _settle_close(s, pos, ex_px, eff_fee_bps, close_t)
+                _queue_close(s, pos, ex_px, eff_fee_bps, close_t)
                 reentry_blocked_until[s] = t + 2 if (mode != "taker" and fee_rt_bps < 7.0) else t + 1
                 del open_pos[s]
+
+        # Aggregate & apply all immediate bar-t settlements once before sizing new bar-t entries (passive t+1 exits stay deferred!)
+        _flush_settlements(t)
 
         # 2. Non-rigid continuous entry ranking across all 36 symbols (reserve slots strictly using time-t info!)
         settling_slots = sum(1 for u in reentry_blocked_until.values() if u > t + 1)
@@ -969,7 +986,7 @@ def simulate_nonrigid_execution(
                 if filled:
                     open_pos[si] = {"side": sd, "entry_px": lim, "entry_t": t + 1, "size_w": sz_w, "slot_usd": slot_usd}
 
-    # 3. Explicitly settle any remaining open positions at the final valid L1 quote with conservative exit fees
+    # 3. Explicitly settle any remaining open positions at the final valid L1 quote, then flush all settlements in timestamp order
     for s in list(open_pos.keys()):
         pos = open_pos[s]
         sd = pos["side"]
@@ -981,8 +998,10 @@ def simulate_nonrigid_execution(
         if t_liq is not None:
             ex_px = float(bid1[s, t_liq]) if sd == 1 else float(ask1[s, t_liq])
             eff_fee_bps = fee_rt_bps if mode == "taker" else max(fee_rt_bps, 7.5)
-            _settle_close(s, pos, ex_px, eff_fee_bps, t_liq)
+            _queue_close(s, pos, ex_px, eff_fee_bps, t_liq)
         del open_pos[s]
+    for ts in sorted(list(pending_settlements.keys())):
+        _flush_settlements(ts)
 
     n_tr = len(trades_net)
     arr_n = np.array(trades_net, np.float64) if n_tr else np.zeros(0)
