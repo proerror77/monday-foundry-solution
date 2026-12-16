@@ -11,8 +11,8 @@
 //    (`runApolloAdapter` apply + verify) -> native `install_solution_package` into an isolated Org/Ontology
 //    namespace (`org:monday-v3-apollo` / `MondayV3Apollo`) with Automate parity & live `validate_action` probe.
 //
-// Runs on its own throwaway Compose project (`monday-foundry-v3-e2e`) and dedicated port (`3399`),
-// cleaning up all containers, networks, volumes, and temp files in `after()`.
+// Runs on its own throwaway Compose project (`monday-foundry-v3-e2e`) and dedicated port (`3390`),
+// avoiding ports 3391..3399 used by V1/V2 concurrent E2E suites and cleaning up in `after()`.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -32,7 +32,7 @@ import { unifiedClient } from '../../solution-v2/integrations/foundry-target.mjs
 import { V3_AUTOMATE_RULES } from '../automate/rules.mjs';
 
 const backups = mkdtempSync(join(tmpdir(), 'monday-v3-e2e-backups-'));
-const env = environment('monday-foundry-v3-e2e', 3399, { backups });
+const env = environment('monday-foundry-v3-e2e', 3390, { backups });
 
 const SHA_CODE = 'a'.repeat(64);
 const AT = '2026-12-16T08:00:00.000Z';
