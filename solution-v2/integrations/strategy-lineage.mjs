@@ -76,7 +76,7 @@ function windowIssues(trial) {
   }
   for (const rows of groups.values()) {
     if (rows.length === 1) continue;
-    const summaries = new Set(rows.map(o => JSON.stringify([o.returnSummary, o.costSummary, o.volumeSummary, o.riskSummary])));
+    const summaries = new Set(rows.map(o => JSON.stringify([o.returnSummary, o.costSummary, o.volumeSummary, o.riskSummary, o.executionQuality])));
     issues.push({ reason: summaries.size > 1 ? 'conflicting_summaries' : 'repeated_window',
       observationIds: rows.map(o => o.observationId) });
   }

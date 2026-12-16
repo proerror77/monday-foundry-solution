@@ -83,7 +83,7 @@ test('simultaneous claims and trial restarts remain visible without choosing a w
     const items = (rows, key) => ({ items: rows.map(properties => ({ ref: { type: input.type, id: properties[key] }, properties })) });
     if (input.type === 'TrialDeployment') return items([{ trialId: 't', versionRef: 'first', environment: 'shadow',
       windowFrom: '2025-01-01T10:00:00Z', windowTo: '2025-01-02T10:00:00Z' }], 'trialId');
-    if (input.type === 'PerformanceObservation') return items([first, { ...first, observationId: 'o2', returnSummary: 'negative' },
+    if (input.type === 'PerformanceObservation') return items([first, { ...first, observationId: 'o2', executionQuality: 'queue delay' },
       { ...first, observationId: 'o3', windowFrom: '2024-12-31T10:00:00Z' }], 'observationId');
     return query(input);
   };
