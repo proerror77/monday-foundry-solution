@@ -633,3 +633,102 @@ test('3.1.1 dynamic closed-loop: drift/heartbeat loss & upstream invalidation ca
   assert.equal(readinessStale.driftFree, false);
   assert.equal(readinessStale.syncDriftStatus, 'heartbeat_lost');
 });
+
+test('3.2.0: latest MarketRegime selection, TransferCorridor pause guard, MEV compiler params, and local Chinese/English embedTextLocal', async () => {
+  // 1. Historical toxic_flow_spike superseded by newer normal MarketRegime must NOT permanently block approval
+  const gRecovered = mockGraph(
+    {
+      'RiskPolicy:gov:risk:1': { policyId: 'gov:risk:1', allowLiveExecution: false, maxOrderNotionalUsd: 5000, maxSlippageBps: 12 },
+      'MarginAccount:src:acc:1': { accountId: 'src:acc:1', reconciliationStatus: 'reconciled', status: 'active' },
+      'PlaybookProgram:gov:prog:1': { programId: 'gov:prog:1', archetype: 'TargetExposure', paradigm: 'trend_alpha', upstreamHealth: 'healthy', applicableRegimes: ['normal'] },
+      'Market:src:mkt:1': { marketId: 'src:mkt:1', venueRef: 'src:venue:bybit', baseUnitRef: 'src:unit:btc', quoteUnitRef: 'src:unit:usdt-bybit' },
+      'MarketRegime:src:reg:old-toxic': { regimeId: 'src:reg:old-toxic', marketRef: 'src:mkt:1', eventAt: '2026-12-17T01:00:00.000Z', regimeState: 'toxic_flow_spike' },
+      'MarketRegime:src:reg:new-normal': { regimeId: 'src:reg:new-normal', marketRef: 'src:mkt:1', eventAt: '2026-12-17T02:00:00.000Z', regimeState: 'normal' },
+      'TradingMandate:gov:m:1': {
+        mandateId: 'gov:m:1',
+        programRef: 'gov:prog:1',
+        riskPolicyRef: 'gov:risk:1',
+        marginAccountRefs: ['src:acc:1'],
+        targetMarketRefs: ['src:mkt:1'],
+        syncDriftStatus: 'in_sync',
+        configDigest: SHA_A,
+        observedDigest: SHA_A,
+        requestedBy: 'strategy-deployment-agent',
+        state: 'AwaitingApproval',
+      },
+    },
+    {
+      'Market:src:mkt:1:regimes': [
+        { type: 'MarketRegime', id: 'src:reg:old-toxic' },
+        { type: 'MarketRegime', id: 'src:reg:new-normal' },
+      ],
+    },
+  );
+  assert.equal(await guards.MandateApprovalIsEligible({ mandate: { type: 'TradingMandate', id: 'gov:m:1' } }, gRecovered.context('risk-officer')), true);
+  const readinessRecovered = await queries.InspectMandateReadiness({ mandate: { type: 'TradingMandate', id: 'gov:m:1' } }, { objects: gRecovered.objects });
+  assert.equal(readinessRecovered.toxicOrBlockedRegimeCount, 0);
+
+  // 2. Paused TransferCorridor blocks cross_arb_carry approval and surfaces in CompileMandateToRustBundle
+  const gCorridor = mockGraph(
+    {
+      'RiskPolicy:gov:risk:arb': { policyId: 'gov:risk:arb', allowLiveExecution: false, maxOrderNotionalUsd: 2000, maxSlippageBps: 10 },
+      'ExecutionVenue:src:venue:bsc': { venueId: 'src:venue:bsc', venueCode: 'pancakeswap_v3', exchangeModel: 'dex', timeRegime: 'discrete_block', capabilities: {} },
+      'SettlementUnit:src:unit:usdt-bsc': { unitId: 'src:unit:usdt-bsc' },
+      'TransferCorridor:src:corridor:binance-bsc-usdt': {
+        corridorId: 'src:corridor:binance-bsc-usdt',
+        title: 'Binance USDT -> BSC BEP20 USDT',
+        fromUnitRef: 'src:unit:usdt-binance',
+        toUnitRef: 'src:unit:usdt-bsc',
+        corridorKind: 'cex_withdrawal',
+        status: 'paused',
+      },
+      'PlaybookProgram:gov:prog:arb': {
+        programId: 'gov:prog:arb',
+        archetype: 'AtomicOnchain',
+        paradigm: 'cross_arb_carry',
+        upstreamHealth: 'healthy',
+        executionRules: { toxicityGuardMode: 'widen' },
+      },
+      'Market:src:mkt:bsc-bnb': {
+        marketId: 'src:mkt:bsc-bnb',
+        venueRef: 'src:venue:bsc',
+        quoteUnitRef: 'src:unit:usdt-bsc',
+        venueSymbol: 'WBNB/USDT',
+        marketMechanism: 'clmm',
+      },
+      'TradingMandate:gov:m:arb': {
+        mandateId: 'gov:m:arb',
+        programRef: 'gov:prog:arb',
+        riskPolicyRef: 'gov:risk:arb',
+        targetMarketRefs: ['src:mkt:bsc-bnb'],
+        allocatedCapital: { amount: '1500', asset: 'USDT' },
+        computeEndpointResourceId: 'aliyun-tyo-ecs-edge',
+        environment: 'shadow',
+        syncDriftStatus: 'in_sync',
+        configDigest: SHA_A,
+        observedDigest: SHA_A,
+        requestedBy: 'strategy-deployment-agent',
+      },
+    },
+    {
+      'SettlementUnit:src:unit:usdt-bsc:inboundCorridors': [{ type: 'TransferCorridor', id: 'src:corridor:binance-bsc-usdt' }],
+    },
+  );
+  assert.equal(await guards.MandateApprovalIsEligible({ mandate: { type: 'TradingMandate', id: 'gov:m:arb' } }, gCorridor.context('risk-officer')), false);
+  const compiledArb = await queries.CompileMandateToRustBundle({ mandate: { type: 'TradingMandate', id: 'gov:m:arb' } }, { objects: gCorridor.objects });
+  assert.equal(compiledArb.compatible, false);
+  assert.equal(compiledArb.pausedTransferCorridors.length, 1);
+  assert.match(compiledArb.compatibilityIssues[0], /^transfer_corridor_paused:src:corridor:binance-bsc-usdt$/);
+  assert.equal(compiledArb.mevSearcherParams.principalUsd, 1500);
+  assert.equal(compiledArb.mevSearcherParams.executable, false);
+  assert.equal(compiledArb.mevSearcherParams.researchOnly, true);
+
+  // 3. embedTextLocal returns deterministic 64-dim unit vector with meaningful Chinese/English similarity
+  const v1 = await queries.embedTextLocal({ text: '跨链充提通道暂停导致 Binance USDT 无法补血 BSC 钱包' });
+  const v2 = await queries.embedTextLocal({ text: 'BSC 跨链通道暂停，Binance USDT 划转受阻' });
+  const v3 = await queries.embedTextLocal({ text: 'Bybit 永续合约高频做市 16 秒逆向选择 Markout 毒流告警' });
+  assert.equal(v1.length, 64);
+  const dot = (a, b) => a.reduce((acc, x, i) => acc + x * b[i], 0);
+  assert.ok(Math.abs(dot(v1, v1) - 1) < 1e-4, 'embedTextLocal must produce unit vector');
+  assert.ok(dot(v1, v2) > dot(v1, v3), `Related Chinese/English text should score higher: ${dot(v1, v2)} vs ${dot(v1, v3)}`);
+});

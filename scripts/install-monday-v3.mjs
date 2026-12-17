@@ -588,6 +588,8 @@ async function listAllSavedSets(orgClient, maxPages = 100) {
 export async function provisionOperationsSpec(orgClient, operationsSpec = {}, { organizationId = null } = {}) {
   const summary = {
     savedObjectSets: { total: 0, created: 0, updated: 0, unchanged: 0, items: [] },
+    objectViews: { total: 0, saved: 0, unchanged: 0, supported: true },
+    semanticSearchIndexes: { total: 0, configured: 0, autoEnabled: 0, unchanged: 0, supported: true },
     computeEndpoints: { total: 0, registered: 0, unchanged: 0, supported: true },
     dataHealthChecks: { total: 0, registered: 0, unchanged: 0, supported: true },
   };
@@ -632,6 +634,88 @@ export async function provisionOperationsSpec(orgClient, operationsSpec = {}, { 
         mode: spec.mode,
         action: prev ? 'updated' : 'created',
       });
+    }
+  }
+
+  const declaredViews = operationsSpec.objectViews ?? [];
+  summary.objectViews.total = declaredViews.length;
+  if (declaredViews.length > 0) {
+    try {
+      for (const viewSpec of declaredViews) {
+        const currentView = await orgClient.service('object_view', { type: viewSpec.type });
+        const desiredBody = {
+          type: viewSpec.type,
+          title: viewSpec.title,
+          properties: viewSpec.properties,
+          links: viewSpec.links,
+          actions: viewSpec.actions,
+        };
+        const currentBody = currentView ? {
+          type: currentView.type,
+          title: currentView.title,
+          properties: currentView.properties,
+          links: currentView.links,
+          actions: currentView.actions,
+        } : null;
+        if (currentView && Number(currentView.revision) > 0 && digest(currentBody) === digest(desiredBody)) {
+          summary.objectViews.unchanged += 1;
+          continue;
+        }
+        await orgClient.service('save_object_view', {
+          ...desiredBody,
+          revision: Number(currentView?.revision ?? 0),
+        });
+        summary.objectViews.saved += 1;
+      }
+    } catch (error) {
+      if (error?.status === 404 || /unknown service|not found/i.test(String(error?.message ?? ''))) {
+        summary.objectViews.supported = false;
+      } else {
+        throw error;
+      }
+    }
+  }
+
+  const declaredSemantic = (operationsSpec.semanticSearchIndexes ?? []).filter(
+    (idx) => idx?.name && idx?.type && idx?.property && idx?.embeddingFunction && idx?.dimensions,
+  );
+  summary.semanticSearchIndexes.total = declaredSemantic.length;
+  if (declaredSemantic.length > 0) {
+    try {
+      for (const idx of declaredSemantic) {
+        let alreadyConfigured = false;
+        try {
+          const st = await orgClient.service('semantic_status', { name: idx.name });
+          if (st?.name === idx.name) alreadyConfigured = true;
+        } catch (stErr) {
+          if (stErr?.status !== 404) throw stErr;
+        }
+        if (alreadyConfigured) {
+          summary.semanticSearchIndexes.unchanged += 1;
+        } else {
+          await orgClient.service('semantic_configure', {
+            name: idx.name,
+            type: idx.type,
+            property: idx.property,
+            embeddingFunction: idx.embeddingFunction,
+            dimensions: idx.dimensions,
+          });
+          summary.semanticSearchIndexes.configured += 1;
+        }
+        if (idx.autoIndex) {
+          await orgClient.service('semantic_enable_auto_index', {
+            name: idx.name,
+            backfill: Boolean(idx.backfill ?? true),
+          });
+          summary.semanticSearchIndexes.autoEnabled += 1;
+        }
+      }
+    } catch (error) {
+      if (error?.status === 404 || /unknown service|not found/i.test(String(error?.message ?? ''))) {
+        summary.semanticSearchIndexes.supported = false;
+      } else {
+        throw error;
+      }
     }
   }
 
@@ -746,6 +830,8 @@ export async function installMondayV3(opts, { getClient, getHealth, actionProbe 
       automate: { total: loaded.automateSpecs.length, workflowsSaved: 0, rulesSaved: 0, unchanged: 0, skipped: opts.skipAutomate },
       operations: {
         savedObjectSets: { total: loaded.operations.savedObjectSets?.length ?? 0, skipped: opts.skipOperations },
+        objectViews: { total: loaded.operations.objectViews?.length ?? 0, skipped: opts.skipOperations },
+        semanticSearchIndexes: { total: loaded.operations.semanticSearchIndexes?.length ?? 0, skipped: opts.skipOperations },
         computeEndpoints: { total: loaded.operations.multiCloudComputeEndpoints?.length ?? 0, skipped: opts.skipOperations },
         dataHealthChecks: { total: loaded.operations.dataHealthChecks?.length ?? 0, skipped: opts.skipOperations },
       },
@@ -758,7 +844,7 @@ export async function installMondayV3(opts, { getClient, getHealth, actionProbe 
     : await resolveFoundryClient(opts, 'operator');
   const controlClient = baseClient.withOrganization(opts.org ?? null).withOntology(null);
   const orgClient = baseClient.withOrganization(opts.org ?? null).withOntology(opts.ontology);
-  const automateClient = baseClient.withOrganization(null).withOntology(opts.ontology);
+  const automateClient = orgClient;
   const personalClient = baseClient.withOrganization(null).withOntology(null);
 
   if (opts.verifyOnly) {

@@ -315,12 +315,36 @@ export async function provisionAutomateRules(client, automateSpecs) {
 
     const ruleRow = existingRules.get(spec.rule.name);
     const normalizeQuery = (q) => (q && typeof q === 'object' ? { where: {}, ...q } : q);
-    const desiredRule = { name: spec.rule.name, workflow: workflowId, query: spec.rule.query, enabled: spec.rule.enabled };
+    const normalizeOnModified = (om) => (om && typeof om === 'object' ? {
+      includeAdded: Boolean(om.includeAdded ?? false),
+      watch: (om.watch ?? []).map((w) => ({ path: w.path ?? [], properties: w.properties ?? [] })),
+    } : undefined);
+    const desiredRule = {
+      name: spec.rule.name,
+      workflow: workflowId,
+      query: spec.rule.query,
+      ...(spec.rule.onModified ? { onModified: spec.rule.onModified } : {}),
+      ...(spec.rule.onRemoved !== undefined ? { onRemoved: spec.rule.onRemoved } : {}),
+      enabled: spec.rule.enabled,
+    };
     const ruleSame = Boolean(
       ruleRow
       && ruleRow.enabled === desiredRule.enabled
-      && digest({ name: ruleRow.name, workflow: ruleRow.workflow, query: normalizeQuery(ruleRow.query), enabled: ruleRow.enabled })
-        === digest({ ...desiredRule, query: normalizeQuery(desiredRule.query) }),
+      && digest({
+        name: ruleRow.name,
+        workflow: ruleRow.workflow,
+        query: normalizeQuery(ruleRow.query),
+        onModified: normalizeOnModified(ruleRow.onModified),
+        onRemoved: ruleRow.onRemoved,
+        enabled: ruleRow.enabled,
+      }) === digest({
+        name: desiredRule.name,
+        workflow: desiredRule.workflow,
+        query: normalizeQuery(desiredRule.query),
+        onModified: normalizeOnModified(desiredRule.onModified),
+        onRemoved: desiredRule.onRemoved,
+        enabled: desiredRule.enabled,
+      }),
     );
     if (!ruleSame) {
       await client.service('save_rule', {

@@ -316,5 +316,93 @@
       },
       "enabled": true
     }
+  },
+  {
+    "name": "ReviewMarginBufferDrop",
+    "description": "事件驱动规则（5 秒字段变更监听）：当隔离保证金池进入 margin_warning 或 marginBufferRatio 发生变动时即时开单告警",
+    "workflow": {
+      "name": "ReviewMarginBufferDropWorkflow",
+      "description": "利用 Foundry 原生 onModified 5 秒字段变更监听捕获保证金安全缓冲跌破阈值并挂载复核工单",
+      "steps": [
+        {
+          "name": "OpenMarginBufferReview",
+          "action": "OpenOperationalReview",
+          "input": {
+            "reviewId": {
+              "literal": "auto-review:margin-buffer-drop:"
+            },
+            "target": {
+              "object": true
+            },
+            "reason": {
+              "literal": "隔离保证金池状态进入 margin_warning 或安全缓冲倍数发生剧烈变动（5 秒事件监听触发），存在单边爆仓强平风险。"
+            },
+            "recommendations": {
+              "literal": "核查对应 MarginAccount 的 marginBufferRatio 与关联多腿头寸包，必要时通过 TransferCorridor 补保证金或双腿同步减仓。"
+            }
+          }
+        }
+      ]
+    },
+    "rule": {
+      "name": "ReviewMarginBufferDrop",
+      "query": {
+        "type": "MarginAccount",
+        "where": {
+          "status": "margin_warning"
+        }
+      },
+      "onModified": {
+        "watch": [
+          {
+            "path": [],
+            "properties": [
+              "marginBufferRatio",
+              "status"
+            ]
+          }
+        ],
+        "includeAdded": true
+      },
+      "enabled": true
+    }
+  },
+  {
+    "name": "ReviewPausedTransferCorridor",
+    "description": "当交易所充提或跨链桥通道（TransferCorridor）状态变为 paused 时自动开出通道中断复核工单",
+    "workflow": {
+      "name": "ReviewPausedTransferCorridorWorkflow",
+      "description": "通道暂停会导致跨场所库存无法再平衡，自动挂载复核工单并点亮波及市场与作战令动态集",
+      "steps": [
+        {
+          "name": "OpenPausedCorridorReview",
+          "action": "OpenOperationalReview",
+          "input": {
+            "reviewId": {
+              "literal": "auto-review:transfer-corridor-paused:"
+            },
+            "target": {
+              "object": true
+            },
+            "reason": {
+              "literal": "充提或跨链通道（TransferCorridor）当前已暂停（paused），跨场所库存再平衡与保证金跨池调拨受阻。"
+            },
+            "recommendations": {
+              "literal": "核查受波及市场与作战令多跳动态集，暂停依赖该通道调拨的跨所套利策略直至通道恢复 open。"
+            }
+          }
+        }
+      ]
+    },
+    "rule": {
+      "name": "ReviewPausedTransferCorridor",
+      "query": {
+        "type": "TransferCorridor",
+        "where": {
+          "status": "paused"
+        }
+      },
+      "enabled": true
+    }
   }
 ]

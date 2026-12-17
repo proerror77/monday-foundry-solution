@@ -27,7 +27,85 @@ function scenarioSafe(fn) {
   return fn;
 }
 
+function latestRegimeByEventAtQuery(regimes) {
+  let latest = null;
+  let latestTs = Number.NEGATIVE_INFINITY;
+  for (const reg of regimes ?? []) {
+    const raw = reg?.properties?.eventAt;
+    const ts = raw ? Date.parse(raw) : Number.NEGATIVE_INFINITY;
+    const score = Number.isFinite(ts) ? ts : Number.NEGATIVE_INFINITY;
+    if (!latest || score > latestTs || (score === latestTs && String(reg?.ref?.id ?? '') > String(latest?.ref?.id ?? ''))) {
+      latest = reg;
+      latestTs = score;
+    }
+  }
+  return latest;
+}
+
+function fnv1aHash32(str, seed = 2166136261) {
+  let h = seed >>> 0;
+  for (let i = 0; i < str.length; i += 1) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h;
+}
+
+function embedTextLocal64(rawText) {
+  const dims = 64;
+  const vec = new Float64Array(dims);
+  const text = String(rawText ?? '').normalize('NFKC').toLowerCase().trim();
+  const addFeature = (token, weight = 1) => {
+    if (!token) return;
+    const h1 = fnv1aHash32(token, 2166136261);
+    const h2 = fnv1aHash32(token, 374761393);
+    const idx = h1 % dims;
+    const sign = (h2 & 1) === 0 ? 1 : -1;
+    vec[idx] += sign * weight;
+  };
+
+  // ASCII/alphanumeric words and word bigrams
+  const words = text.match(/[a-z0-9_.:/-]{2,}/g) ?? [];
+  for (let i = 0; i < words.length; i += 1) {
+    addFeature(`w:${words[i]}`, 1.5);
+    if (i + 1 < words.length) {
+      addFeature(`wb:${words[i]}_${words[i + 1]}`, 1.0);
+    }
+  }
+
+  // CJK & general non-whitespace character unigrams / bigrams / trigrams for strong Chinese + mixed recall
+  const chars = [...text.replace(/\s+/g, '')];
+  for (let i = 0; i < chars.length; i += 1) {
+    const ch = chars[i];
+    if (ch.charCodeAt(0) > 0x2e7f) {
+      addFeature(`c1:${ch}`, 1.2);
+    }
+    if (i + 1 < chars.length) {
+      addFeature(`c2:${ch}${chars[i + 1]}`, 1.0);
+    }
+    if (i + 2 < chars.length) {
+      addFeature(`c3:${ch}${chars[i + 1]}${chars[i + 2]}`, 0.7);
+    }
+  }
+
+  let normSq = 0;
+  for (let i = 0; i < dims; i += 1) normSq += vec[i] * vec[i];
+  const norm = Math.sqrt(normSq);
+  if (!Number.isFinite(norm) || norm === 0) {
+    const fallback = new Array(dims).fill(0);
+    fallback[0] = 1;
+    return fallback;
+  }
+  const out = new Array(dims);
+  for (let i = 0; i < dims; i += 1) {
+    out[i] = Number((vec[i] / norm).toFixed(8));
+  }
+  return out;
+}
+
 export const queries = {
+  embedTextLocal: async ({ text }) => embedTextLocal64(text),
+
   ReadV3DomainSource: async () => ({ readOnly: true, channel: 'data-connection-pipeline' }),
 
   CompileMandateToRustBundle: scenarioSafe(async ({ mandate }, { objects }) => {
@@ -43,6 +121,7 @@ export const queries = {
 
     const markets = [];
     const compatibilityIssues = [];
+    const unitIds = new Set();
     for (const mktId of mp.targetMarketRefs ?? []) {
       const mkt = await tryRead(objects, { type: 'Market', id: mktId });
       if (!mkt) {
@@ -50,6 +129,8 @@ export const queries = {
         continue;
       }
       const mkp = mkt.properties;
+      if (mkp.baseUnitRef) unitIds.add(mkp.baseUnitRef);
+      if (mkp.quoteUnitRef) unitIds.add(mkp.quoteUnitRef);
       const venue = await tryRead(objects, { type: 'ExecutionVenue', id: mkp.venueRef });
       if (!venue) {
         compatibilityIssues.push(`missing_venue:${mkp.venueRef}:${mktId}`);
@@ -75,9 +156,36 @@ export const queries = {
         timeRegime: mkp.timeRegime ?? vp.timeRegime ?? 'continuous_clob',
         poolAddress: mkp.poolId ?? null,
         feePpm: mkp.feePpm ?? null,
+        baseUnitRef: mkp.baseUnitRef ?? null,
+        quoteUnitRef: mkp.quoteUnitRef ?? null,
         precision: mkp.precisionSpec ?? null,
         venueCapabilities: caps,
       });
+    }
+
+    const pausedCorridorsById = new Map();
+    for (const unitId of unitIds) {
+      const unitRef = { type: 'SettlementUnit', id: unitId };
+      const outbound = await objects.follow(unitRef, 'outboundCorridors');
+      const inbound = await objects.follow(unitRef, 'inboundCorridors');
+      for (const corridor of [...outbound, ...inbound]) {
+        if (corridor.properties?.status === 'paused') {
+          pausedCorridorsById.set(corridor.ref.id, {
+            corridorId: corridor.ref.id,
+            title: corridor.properties.title,
+            fromUnitRef: corridor.properties.fromUnitRef,
+            toUnitRef: corridor.properties.toUnitRef,
+            corridorKind: corridor.properties.corridorKind,
+            status: corridor.properties.status,
+          });
+        }
+      }
+    }
+    const pausedTransferCorridors = [...pausedCorridorsById.values()];
+    if (pp.paradigm === 'cross_arb_carry' && pausedTransferCorridors.length > 0) {
+      for (const cor of pausedTransferCorridors) {
+        compatibilityIssues.push(`transfer_corridor_paused:${cor.corridorId}`);
+      }
     }
 
     const evals = await queryAll(objects, { type: 'EvaluationReport', where: { programRef: mp.programRef } });
@@ -95,21 +203,38 @@ export const queries = {
       compatibilityIssues.push('mandate_observed_digest_mismatch');
     }
 
+    const allocatedUsdRaw = Number(mp.allocatedCapital?.amount ?? 1000);
+    const allocatedUsd = Number.isFinite(allocatedUsdRaw) && allocatedUsdRaw > 0 ? allocatedUsdRaw : 1000;
+    const maxOrderUsd = Number(rp.maxOrderNotionalUsd ?? allocatedUsd);
+    const principalUsd = Number.isFinite(maxOrderUsd) && maxOrderUsd > 0 ? Math.min(allocatedUsd, maxOrderUsd) : allocatedUsd;
+    const mevSearcherParams = pp.archetype === 'AtomicOnchain' ? {
+      principalUsd,
+      minNetBps: 5.0,
+      cexFeeBps: 10.0,
+      cexSlippageBps: Math.min(25.0, Number(rp.maxSlippageBps ?? 15.0)),
+      maxCexAgeMs: 15_000,
+      researchOnly: !Boolean(rp.allowLiveExecution),
+      executable: false,
+    } : null;
+
     return {
       schemaVersion: 'monday.ontology_compiled_bundle.v3_1',
       mandateId: mp.mandateId,
+      programId: mp.programRef,
       computeEndpointResourceId: mp.computeEndpointResourceId,
       environment: mp.environment,
       rustExecutionArchetype: pp.archetype,
       paradigm: pp.paradigm,
       compatible: compatibilityIssues.length === 0,
       compatibilityIssues,
+      pausedTransferCorridors,
       upstreamHealth: pp.upstreamHealth ?? 'healthy',
       syncDriftStatus: mp.syncDriftStatus ?? 'unknown',
       sealedEvaluationHash: passingEval?.properties?.sealedEvaluationHash ?? null,
       modelArtifactResourceId: pp.modelArtifactResourceId ?? null,
       factorAstJson: pp.factorAstJson ?? null,
       executionRules: pp.executionRules,
+      mevSearcherParams,
       applicableRegimes: pp.applicableRegimes ?? [],
       hardRiskEnvelope: {
         allowLiveExecution: Boolean(rp.allowLiveExecution),
@@ -220,17 +345,34 @@ export const queries = {
       : null;
 
     let toxicOrBlockedRegimeCount = 0;
+    const readinessUnitIds = new Set();
     for (const mktId of mp.targetMarketRefs ?? []) {
-      const regimes = await objects.follow({ type: 'Market', id: mktId }, 'regimes');
-      for (const reg of regimes) {
-        const regState = reg.properties?.regimeState;
-        const regReviews = await objects.follow(reg.ref, 'reviews');
+      const mktRef = { type: 'Market', id: mktId };
+      const mkt = await tryRead(objects, mktRef);
+      if (mkt?.properties?.baseUnitRef) readinessUnitIds.add(mkt.properties.baseUnitRef);
+      if (mkt?.properties?.quoteUnitRef) readinessUnitIds.add(mkt.properties.quoteUnitRef);
+      const regimes = await objects.follow(mktRef, 'regimes');
+      const latestReg = latestRegimeByEventAtQuery(regimes);
+      if (latestReg) {
+        const regState = latestReg.properties?.regimeState;
+        const regReviews = await objects.follow(latestReg.ref, 'reviews');
         const regBlocked = regReviews.some((r) => !['resolved', 'dismissed'].includes(r.properties?.status));
         if (regBlocked || (['toxic_flow_spike', 'chain_congested'].includes(regState) && (!allowedRegimes || !allowedRegimes.has(regState)))) {
           toxicOrBlockedRegimeCount += 1;
         }
       }
     }
+
+    const pausedCorridorIds = new Set();
+    for (const unitId of readinessUnitIds) {
+      const unitRef = { type: 'SettlementUnit', id: unitId };
+      const outbound = await objects.follow(unitRef, 'outboundCorridors');
+      const inbound = await objects.follow(unitRef, 'inboundCorridors');
+      for (const cor of [...outbound, ...inbound]) {
+        if (cor.properties?.status === 'paused') pausedCorridorIds.add(cor.ref.id);
+      }
+    }
+    const pausedCorridorCount = pausedCorridorIds.size;
 
     const groups = await objects.follow(mandate, 'positionGroups');
     let imbalancedGroupCount = 0;
@@ -242,10 +384,12 @@ export const queries = {
       }
     }
 
+    const corridorBlocked = program?.properties?.paradigm === 'cross_arb_carry' && pausedCorridorCount > 0;
     const upstreamHealthy = !['model_invalidated', 'data_stale', 'evaluation_failed'].includes(program?.properties?.upstreamHealth)
       && !hasFailedEvaluation
       && programBlockingReviewCount === 0
       && toxicOrBlockedRegimeCount === 0
+      && !corridorBlocked
       && imbalancedGroupCount === 0;
     const obsMs = mp.observedAt ? Date.parse(mp.observedAt) : null;
     const heartbeatStale = (typeof mp.heartbeatAgeSeconds === 'number' && mp.heartbeatAgeSeconds > 120)
@@ -271,6 +415,7 @@ export const queries = {
       upstreamHealthy,
       programBlockingReviewCount,
       toxicOrBlockedRegimeCount,
+      pausedCorridorCount,
       imbalancedGroupCount,
       driftFree,
       heartbeatStale,

@@ -1,6 +1,6 @@
 {
   "ontology": "MondayV3",
-  "version": "3.1.1",
+  "version": "3.2.0",
   "multiCloudComputeEndpoints": [
     {
       "name": "gcp-tyo-control-plane",
@@ -77,6 +77,14 @@
       "source": "SettlementUnitSource",
       "domain": "Market",
       "cronExpression": "0 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "TransferCorridorPipeline",
+      "source": "TransferCorridorSource",
+      "domain": "Market",
+      "cronExpression": "*/2 * * * *",
       "quarantineOnSchemaError": true,
       "enabled": true
     },
@@ -291,43 +299,274 @@
   ],
   "semanticSearchIndexes": [
     {
-      "objectType": "LearningDirective",
-      "fields": [
-        "title",
-        "scope",
-        "summary",
-        "falsifiedClaim"
-      ],
+      "name": "LearningDirectiveSummary",
+      "type": "LearningDirective",
+      "property": "summary",
+      "embeddingFunction": "embedTextLocal",
+      "dimensions": 64,
       "autoIndex": true,
-      "rationale": "语义召回过往被证伪的交易假设与跨链/手续费教训"
+      "backfill": true,
+      "rationale": "语义召回过往被证伪的交易假设与跨链/手续费教训（零外网本地向量化）"
     },
     {
-      "objectType": "DecisionLog",
-      "fields": [
-        "name",
-        "matchKey"
-      ],
+      "name": "DecisionLogName",
+      "type": "DecisionLog",
+      "property": "name",
+      "embeddingFunction": "embedTextLocal",
+      "dimensions": 64,
       "autoIndex": true,
+      "backfill": true,
       "rationale": "跨方案语义检索四眼审批闭环决策档案"
     },
     {
-      "objectType": "OperationalReview",
-      "fields": [
-        "title",
-        "assessment",
-        "recommendations"
-      ],
+      "name": "OperationalReviewAssessment",
+      "type": "OperationalReview",
+      "property": "assessment",
+      "embeddingFunction": "embedTextLocal",
+      "dimensions": 64,
       "autoIndex": true,
-      "rationale": "跨范式检索成本残缺、单腿失衡、毒流与对账异常处置经验"
+      "backfill": true,
+      "rationale": "跨范式检索成本残缺、单腿失衡、毒流、通道暂停与对账异常处置经验"
     },
     {
-      "objectType": "PlaybookProgram",
-      "fields": [
-        "title",
-        "objective"
-      ],
+      "name": "PlaybookProgramObjective",
+      "type": "PlaybookProgram",
+      "property": "objective",
+      "embeddingFunction": "embedTextLocal",
+      "dimensions": 64,
       "autoIndex": true,
+      "backfill": true,
       "rationale": "语义检索适用于特定市场体制的可编译剧本程序"
+    }
+  ],
+  "objectViews": [
+    {
+      "type": "TradingMandate",
+      "title": "前线驻场作战令总览",
+      "properties": [
+        "mandateId",
+        "title",
+        "environment",
+        "state",
+        "desiredState",
+        "observedState",
+        "syncDriftStatus",
+        "heartbeatAgeSeconds",
+        "configDigest",
+        "observedDigest",
+        "computeEndpointResourceId",
+        "observedAt",
+        "markout16sAvg5",
+        "reviewCount"
+      ],
+      "links": [
+        "program",
+        "portfolio",
+        "marginAccounts",
+        "targetMarkets",
+        "riskPolicy",
+        "lastReceipt",
+        "positionGroups",
+        "discoveredOpportunities",
+        "reviews"
+      ],
+      "actions": [
+        "ApproveMandate",
+        "ActivateMandate",
+        "RequestSuspendMandate",
+        "RequestRetireMandate",
+        "OpenOperationalReview"
+      ]
+    },
+    {
+      "type": "Market",
+      "title": "具体市场与流动性池盘口视图",
+      "properties": [
+        "marketId",
+        "title",
+        "venueSymbol",
+        "marketMechanism",
+        "timeRegime",
+        "feePpm",
+        "status",
+        "poolId",
+        "priceSeriesRef",
+        "spreadBpsAvg5"
+      ],
+      "links": [
+        "venue",
+        "instrument",
+        "baseUnit",
+        "quoteUnit",
+        "regimes",
+        "mandates",
+        "positions",
+        "opportunityLegs"
+      ],
+      "actions": []
+    },
+    {
+      "type": "OperationalReview",
+      "title": "异常拦截与复核工单处置台",
+      "properties": [
+        "reviewId",
+        "title",
+        "targetType",
+        "targetId",
+        "triggerCategory",
+        "severity",
+        "status",
+        "assessment",
+        "recommendations",
+        "openedBy",
+        "openedAt"
+      ],
+      "links": [
+        "mandate",
+        "program",
+        "marketRegime",
+        "corridor",
+        "opportunity",
+        "marginAccount",
+        "positionGroup",
+        "study"
+      ],
+      "actions": [
+        "AdvanceOperationalReview"
+      ]
+    },
+    {
+      "type": "Opportunity",
+      "title": "全范式交易机会与摩擦成本审计",
+      "properties": [
+        "opportunityId",
+        "title",
+        "paradigm",
+        "opportunityFamily",
+        "horizonKind",
+        "estimatedEdgeBps",
+        "estimatedCostBps",
+        "netEdgeBps",
+        "costCoverage",
+        "riskState",
+        "rejectionReason",
+        "executable",
+        "legCount",
+        "detectedAt"
+      ],
+      "links": [
+        "mandate",
+        "program",
+        "legs",
+        "reviews"
+      ],
+      "actions": [
+        "UpdateOpportunityCostAssumption",
+        "OpenOperationalReview"
+      ]
+    },
+    {
+      "type": "PlaybookProgram",
+      "title": "可执行剧本程序与编译血缘",
+      "properties": [
+        "programId",
+        "title",
+        "archetype",
+        "paradigm",
+        "upstreamHealth",
+        "objective",
+        "applicableRegimes",
+        "modelArtifactResourceId",
+        "codeDigest",
+        "mandateCount"
+      ],
+      "links": [
+        "targetUnderlyings",
+        "addressedDirectives",
+        "mandates",
+        "evaluations",
+        "matchedOpportunities",
+        "reviews"
+      ],
+      "actions": [
+        "OpenOperationalReview"
+      ]
+    },
+    {
+      "type": "MarginAccount",
+      "title": "隔离保证金池与账实对账看板",
+      "properties": [
+        "accountId",
+        "title",
+        "accountMode",
+        "marginMode",
+        "equityUsd",
+        "maintenanceMarginUsd",
+        "marginBufferRatio",
+        "reconciliationStatus",
+        "mismatchCount",
+        "status",
+        "asOf"
+      ],
+      "links": [
+        "portfolio",
+        "venue",
+        "balances",
+        "positions",
+        "mandates",
+        "reviews"
+      ],
+      "actions": [
+        "OpenOperationalReview"
+      ]
+    },
+    {
+      "type": "PositionGroup",
+      "title": "多腿协同对冲头寸包风险视图",
+      "properties": [
+        "groupId",
+        "title",
+        "structureKind",
+        "state",
+        "riskProfile",
+        "realizedNetPnl",
+        "fundingCarryEarned",
+        "legPositionCount"
+      ],
+      "links": [
+        "portfolio",
+        "mandate",
+        "positions",
+        "reviews"
+      ],
+      "actions": [
+        "AdvancePositionGroup",
+        "OpenOperationalReview"
+      ]
+    },
+    {
+      "type": "TransferCorridor",
+      "title": "充提与跨链通道实时状态视图",
+      "properties": [
+        "corridorId",
+        "title",
+        "corridorKind",
+        "status",
+        "feeUsd",
+        "etaSeconds",
+        "minAmountUsd",
+        "asOf",
+        "sourceSystem",
+        "evidenceDigest"
+      ],
+      "links": [
+        "fromUnit",
+        "toUnit",
+        "reviews"
+      ],
+      "actions": [
+        "OpenOperationalReview"
+      ]
     }
   ],
   "savedObjectSets": [
@@ -667,6 +906,107 @@
           },
           {
             "link": "positions"
+          }
+        ]
+      }
+    },
+    {
+      "name": "充提或跨链通道暂停波及市场与作战令多跳集 (暂停通道 -> 结算载体 -> 关联市场 -> 驻场作战令)",
+      "mode": "dynamic",
+      "expression": {
+        "op": "union",
+        "sets": [
+          {
+            "op": "traverse",
+            "set": {
+              "op": "query",
+              "query": {
+                "type": "TransferCorridor",
+                "where": {
+                  "status": "paused"
+                }
+              }
+            },
+            "path": [
+              {
+                "link": "fromUnit"
+              },
+              {
+                "link": "quoteMarkets"
+              },
+              {
+                "link": "mandates"
+              }
+            ]
+          },
+          {
+            "op": "traverse",
+            "set": {
+              "op": "query",
+              "query": {
+                "type": "TransferCorridor",
+                "where": {
+                  "status": "paused"
+                }
+              }
+            },
+            "path": [
+              {
+                "link": "toUnit"
+              },
+              {
+                "link": "quoteMarkets"
+              },
+              {
+                "link": "mandates"
+              }
+            ]
+          },
+          {
+            "op": "traverse",
+            "set": {
+              "op": "query",
+              "query": {
+                "type": "TransferCorridor",
+                "where": {
+                  "status": "paused"
+                }
+              }
+            },
+            "path": [
+              {
+                "link": "fromUnit"
+              },
+              {
+                "link": "baseMarkets"
+              },
+              {
+                "link": "mandates"
+              }
+            ]
+          },
+          {
+            "op": "traverse",
+            "set": {
+              "op": "query",
+              "query": {
+                "type": "TransferCorridor",
+                "where": {
+                  "status": "paused"
+                }
+              }
+            },
+            "path": [
+              {
+                "link": "toUnit"
+              },
+              {
+                "link": "baseMarkets"
+              },
+              {
+                "link": "mandates"
+              }
+            ]
           }
         ]
       }
