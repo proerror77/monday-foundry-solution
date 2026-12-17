@@ -525,44 +525,91 @@ test('R30 Tokyo -> MondayV3 3.1.0 projector: warmup + armed + schema parity + fa
 
 test('R30 shadow runner splits Binance /public (depth20) vs /market (aggTrade + !forceOrder@arr) streams', () => {
   const py = `
-import json, sys
-sys.path.insert(0, "research-pipeline/paper_engine")
-import r30_ofp_l2_shadow_runner as mod
+import ast, json, pathlib, sys
 
-d0, m0 = mod.R30ShadowDaemon._binance_stream_urls(0, ["BTCUSDT", "ETHUSDT"])
-d1, m1 = mod.R30ShadowDaemon._binance_stream_urls(1, ["SOLUSDT", "DOGEUSDT"])
+src_path = pathlib.Path("research-pipeline/paper_engine/r30_ofp_l2_shadow_runner.py")
+src = src_path.read_text()
+tree = ast.parse(src, filename=str(src_path))
+assert "wss://fstream.binance.com/public/stream?streams=" in src
+assert "wss://fstream.binance.com/market/stream?streams=" in src
+assert "wss://fstream.binance.com/stream?streams=" not in src
+
+# Extract and execute _binance_stream_urls and _dispatch_binance_msg with stdlib only (works without numpy)
+daemon_cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "R30ShadowDaemon")
+ns = {}
+for fn_name in ("_binance_stream_urls", "_dispatch_binance_msg"):
+    fn_node = next(n for n in daemon_cls.body if isinstance(n, ast.FunctionDef) and n.name == fn_name)
+    mod_ast = ast.Module(body=[fn_node], type_ignores=[])
+    ast.fix_missing_locations(mod_ast)
+    exec(compile(mod_ast, str(src_path), "exec"), {}, ns)
+
+d0, m0 = ns["_binance_stream_urls"](0, ["BTCUSDT", "ETHUSDT"])
+d1, m1 = ns["_binance_stream_urls"](1, ["SOLUSDT", "DOGEUSDT"])
 assert d0.startswith("wss://fstream.binance.com/public/stream?streams="), d0
 assert m0.startswith("wss://fstream.binance.com/market/stream?streams="), m0
 assert "btcusdt@depth20@500ms" in d0 and "@aggTrade" not in d0 and "forceOrder" not in d0
 assert "btcusdt@aggTrade" in m0 and "!forceOrder@arr" in m0 and "@depth20" not in m0
 assert "solusdt@aggTrade" in m1 and "!forceOrder@arr" not in m1
 
-# Verify _dispatch_binance_msg routes aggTrade, depth20, and forceOrder and updates stats + accumulator
-dummy = object.__new__(mod.R30ShadowDaemon)
-dummy.acc = mod.LiveBarAccumulator()
-dummy.stats = {
-    "bybit_connected": [True, True],
-    "binance_depth_connected": [True, True],
-    "binance_market_connected": [True, False],
-    "binance_depth_msgs": 0,
-    "binance_aggtrade_msgs": 0,
-    "binance_liq_events": 0,
-}
-dummy._dispatch_binance_msg({"stream": "btcusdt@aggTrade", "data": {"s": "BTCUSDT", "p": "50000.0", "q": "0.5", "m": False}})
-dummy._dispatch_binance_msg({"stream": "btcusdt@depth20@500ms", "data": {"s": "BTCUSDT", "b": [["49999.0", "2.0"]], "a": [["50001.0", "1.5"]]}})
-dummy._dispatch_binance_msg({"stream": "!forceOrder@arr", "data": {"e": "forceOrder", "o": {"s": "BTCUSDT", "S": "SELL", "ap": "49900.0", "q": "1.0"}}})
-dummy._dispatch_binance_msg({"stream": "!forceOrder@arr", "data": {"e": "forceOrder", "o": {"s": "UNKNOWNUSDT", "S": "BUY", "ap": "1.0", "q": "10.0"}}})
+class _StubAcc:
+    def __init__(self):
+        self.calls = []
+    def on_binance_aggtrade(self, dd):
+        self.calls.append(("agg", dd["s"]))
+    def on_binance_depth20(self, dd, fallback_sym=""):
+        self.calls.append(("depth", fallback_sym))
+    def on_binance_forceorder(self, oo):
+        if oo.get("s") == "BTCUSDT":
+            self.calls.append(("liq", oo["s"]))
+            return True
+        return False
 
-assert dummy.stats["binance_aggtrade_msgs"] == 1
-assert dummy.stats["binance_depth_msgs"] == 1
-assert dummy.stats["binance_liq_events"] == 1
-assert float(dummy.acc.bn_last[0]) == 50000.0
-assert float(dummy.acc.bn_buy_usd[0]) == 25000.0
-assert float(dummy.acc.bn_bid5_usd[0]) == 99998.0
-assert float(dummy.acc.bn_fsell_liq[0]) == 49900.0
-# Combined binance_connected must fail closed when any market shard is down
-assert not (all(dummy.stats["binance_depth_connected"]) and all(dummy.stats["binance_market_connected"]))
-print(json.dumps({"ok": True}))
+class _StubDaemon:
+    def __init__(self):
+        self.acc = _StubAcc()
+        self.stats = {
+            "binance_depth_msgs": 0,
+            "binance_aggtrade_msgs": 0,
+            "binance_liq_events": 0,
+        }
+
+stub = _StubDaemon()
+ns["_dispatch_binance_msg"](stub, {"stream": "btcusdt@aggTrade", "data": {"s": "BTCUSDT", "p": "50000.0", "q": "0.5", "m": False}})
+ns["_dispatch_binance_msg"](stub, {"stream": "btcusdt@depth20@500ms", "data": {"s": "BTCUSDT", "b": [["49999.0", "2.0"]], "a": [["50001.0", "1.5"]]}})
+ns["_dispatch_binance_msg"](stub, {"stream": "!forceOrder@arr", "data": {"e": "forceOrder", "o": {"s": "BTCUSDT", "S": "SELL", "ap": "49900.0", "q": "1.0"}}})
+ns["_dispatch_binance_msg"](stub, {"stream": "!forceOrder@arr", "data": {"e": "forceOrder", "o": {"s": "UNKNOWNUSDT", "S": "BUY", "ap": "1.0", "q": "10.0"}}})
+assert stub.stats == {"binance_depth_msgs": 1, "binance_aggtrade_msgs": 1, "binance_liq_events": 1}
+assert stub.acc.calls == [("agg", "BTCUSDT"), ("depth", "BTCUSDT"), ("liq", "BTCUSDT")]
+
+# Full live-accumulator runtime parity check when numpy is available
+mode = "stdlib_only"
+try:
+    import numpy  # noqa: F401
+    sys.path.insert(0, "research-pipeline/paper_engine")
+    import r30_ofp_l2_shadow_runner as mod
+    dummy = object.__new__(mod.R30ShadowDaemon)
+    dummy.acc = mod.LiveBarAccumulator()
+    dummy.stats = {
+        "bybit_connected": [True, True],
+        "binance_depth_connected": [True, True],
+        "binance_market_connected": [True, False],
+        "binance_depth_msgs": 0,
+        "binance_aggtrade_msgs": 0,
+        "binance_liq_events": 0,
+    }
+    dummy._dispatch_binance_msg({"stream": "btcusdt@aggTrade", "data": {"s": "BTCUSDT", "p": "50000.0", "q": "0.5", "m": False}})
+    dummy._dispatch_binance_msg({"stream": "btcusdt@depth20@500ms", "data": {"s": "BTCUSDT", "b": [["49999.0", "2.0"]], "a": [["50001.0", "1.5"]]}})
+    dummy._dispatch_binance_msg({"stream": "!forceOrder@arr", "data": {"e": "forceOrder", "o": {"s": "BTCUSDT", "S": "SELL", "ap": "49900.0", "q": "1.0"}}})
+    assert float(dummy.acc.bn_last[0]) == 50000.0
+    assert float(dummy.acc.bn_buy_usd[0]) == 25000.0
+    assert float(dummy.acc.bn_bid5_usd[0]) == 99998.0
+    assert float(dummy.acc.bn_fsell_liq[0]) == 49900.0
+    assert not (all(dummy.stats["binance_depth_connected"]) and all(dummy.stats["binance_market_connected"]))
+    mode = "full_numpy"
+except ModuleNotFoundError:
+    pass
+
+print(json.dumps({"ok": True, "mode": mode}))
 `;
   const out = execFileSync('python3', ['-B', '-c', py], {
     encoding: 'utf8',
