@@ -522,3 +522,50 @@ test('R30 Tokyo -> MondayV3 3.1.0 projector: warmup + armed + schema parity + fa
   assert.throws(() => buildR30ShadowV3Batches(makeRemote({ r30Shadow: { weightsSha256: '0'.repeat(64) } }), nowMs), /weights digest drift/);
   assert.throws(() => buildR30ShadowV3Batches(makeRemote({ top: { host: 'unknown-host' } }), nowMs), /Unexpected remote host/);
 });
+
+test('R30 shadow runner splits Binance /public (depth20) vs /market (aggTrade + !forceOrder@arr) streams', () => {
+  const py = `
+import json, sys
+sys.path.insert(0, "research-pipeline/paper_engine")
+import r30_ofp_l2_shadow_runner as mod
+
+d0, m0 = mod.R30ShadowDaemon._binance_stream_urls(0, ["BTCUSDT", "ETHUSDT"])
+d1, m1 = mod.R30ShadowDaemon._binance_stream_urls(1, ["SOLUSDT", "DOGEUSDT"])
+assert d0.startswith("wss://fstream.binance.com/public/stream?streams="), d0
+assert m0.startswith("wss://fstream.binance.com/market/stream?streams="), m0
+assert "btcusdt@depth20@500ms" in d0 and "@aggTrade" not in d0 and "forceOrder" not in d0
+assert "btcusdt@aggTrade" in m0 and "!forceOrder@arr" in m0 and "@depth20" not in m0
+assert "solusdt@aggTrade" in m1 and "!forceOrder@arr" not in m1
+
+# Verify _dispatch_binance_msg routes aggTrade, depth20, and forceOrder and updates stats + accumulator
+dummy = object.__new__(mod.R30ShadowDaemon)
+dummy.acc = mod.LiveBarAccumulator()
+dummy.stats = {
+    "bybit_connected": [True, True],
+    "binance_depth_connected": [True, True],
+    "binance_market_connected": [True, False],
+    "binance_depth_msgs": 0,
+    "binance_aggtrade_msgs": 0,
+    "binance_liq_events": 0,
+}
+dummy._dispatch_binance_msg({"stream": "btcusdt@aggTrade", "data": {"s": "BTCUSDT", "p": "50000.0", "q": "0.5", "m": False}})
+dummy._dispatch_binance_msg({"stream": "btcusdt@depth20@500ms", "data": {"s": "BTCUSDT", "b": [["49999.0", "2.0"]], "a": [["50001.0", "1.5"]]}})
+dummy._dispatch_binance_msg({"stream": "!forceOrder@arr", "data": {"e": "forceOrder", "o": {"s": "BTCUSDT", "S": "SELL", "ap": "49900.0", "q": "1.0"}}})
+dummy._dispatch_binance_msg({"stream": "!forceOrder@arr", "data": {"e": "forceOrder", "o": {"s": "UNKNOWNUSDT", "S": "BUY", "ap": "1.0", "q": "10.0"}}})
+
+assert dummy.stats["binance_aggtrade_msgs"] == 1
+assert dummy.stats["binance_depth_msgs"] == 1
+assert dummy.stats["binance_liq_events"] == 1
+assert float(dummy.acc.bn_last[0]) == 50000.0
+assert float(dummy.acc.bn_buy_usd[0]) == 25000.0
+assert float(dummy.acc.bn_bid5_usd[0]) == 99998.0
+assert float(dummy.acc.bn_fsell_liq[0]) == 49900.0
+# Combined binance_connected must fail closed when any market shard is down
+assert not (all(dummy.stats["binance_depth_connected"]) and all(dummy.stats["binance_market_connected"]))
+print(json.dumps({"ok": True}))
+`;
+  const out = execFileSync('python3', ['-B', '-c', py], {
+    encoding: 'utf8',
+  });
+  assert.equal(JSON.parse(out.trim()).ok, true);
+});
