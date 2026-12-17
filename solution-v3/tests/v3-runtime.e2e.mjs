@@ -374,7 +374,10 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
       text: 'BSC 跨链通道暂停禁止追加套利资金',
       limit: 5,
     });
-    assert.ok(semRes.items.some((item) => item.object?.id === 'gov:dir:e2e-semantic-corridor'), `Expected semantic hit, got ${JSON.stringify(semRes)}`);
+    assert.ok(
+      semRes.items.some((item) => item.object?.ref?.id === 'gov:dir:e2e-semantic-corridor' && item.score > 0.3),
+      `Expected semantic hit, got ${JSON.stringify(semRes)}`,
+    );
   } finally {
     rmSync(packDir, { recursive: true, force: true });
   }
