@@ -1133,8 +1133,8 @@ def main():
             "val_event_ic_excess": val_ic_ex,
             "blind_dec7_event_ic": te_ic_raw,
             "blind_dec7_event_ic_excess": te_ic_ex,
-            "val_selected_taker": {"horizon": h_names[hi_t], "hurdle_bps": h_t},
-            "val_selected_passive": {"horizon": h_names[hi_m], "hurdle_bps": h_m},
+            "val_selected_taker": {"horizon": h_names[hi_t], "horizon_idx": int(hi_t), "hold_bars": int(HORIZONS[hi_t]), "hurdle_bps": float(h_t)},
+            "val_selected_passive": {"horizon": h_names[hi_m], "horizon_idx": int(hi_m), "hold_bars": int(HORIZONS[hi_m]), "hurdle_bps": float(h_m)},
             "blind_dec7_taker_0fee": simulate_event_portfolio(p_te[:, :, hi_t], sh_te, b1_te, a1_te, thi_te, tlo_te, vb_te, h_t, HORIZONS[hi_t], "taker", 0.0, stop_loss_bps=120.0),
             "blind_dec7_taker_vip0_11bp": simulate_event_portfolio(p_te[:, :, hi_t], sh_te, b1_te, a1_te, thi_te, tlo_te, vb_te, h_t, HORIZONS[hi_t], "taker", 11.0, stop_loss_bps=120.0),
             "blind_dec7_taker_vip0_11bp_sl250": simulate_event_portfolio(p_te[:, :, hi_t], sh_te, b1_te, a1_te, thi_te, tlo_te, vb_te, h_t, HORIZONS[hi_t], "taker", 11.0, stop_loss_bps=250.0),
@@ -1160,6 +1160,17 @@ def main():
             m.save_model(str(bundle_dir / f"lgbm_v3_{h_label}_s{SEEDS[si]}.txt"))
     torch.save([m.state_dict() for m in tfm_models], bundle_dir / "micro_transformer_r30_v3_equiv_3seed.pt")
     torch.save([m.state_dict() for m in tcn_models], bundle_dir / "causal_tcn_r30_v3_equiv_3seed.pt")
+    selected_policy = {
+        arm: {
+            "passive": dict(arms_out[arm]["val_selected_passive"]),
+            "taker": dict(arms_out[arm]["val_selected_taker"]),
+        }
+        for arm in (
+            "arm4_tcn_sym_ofp_l2_3seed",
+            "arm5_micro_transformer_sym_ofp_l2_3seed",
+            "arm6_pure_dl_tcn_tfm_ensemble",
+        )
+    }
     manifest = {
         "schema": "monday.r30_ofp_l2_bundle.v3",
         "worker_version": WORKER_VERSION,
@@ -1170,6 +1181,8 @@ def main():
         "parity_34": [int(x) for x in CH_PARITY_34.tolist()],
         "swap_pair": list(SWAP_PAIR),
         "seeds": list(SEEDS),
+        "horizons_bars": list(HORIZONS),
+        "selected_policy": selected_policy,
     }
     manifest_path = bundle_dir / "shadow_manifest_r30.json"
     manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")

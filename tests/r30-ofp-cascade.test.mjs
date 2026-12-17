@@ -37,9 +37,13 @@ except ValueError as e:
 # 2. Static AST & holdout boundary audit (runs even when numpy/torch are absent on minimal CI)
 worker_src = pathlib.Path('research-pipeline/pipeline_worker_r30_ofp_cascade_foundry.py').read_text()
 mat_src = pathlib.Path('research-pipeline/materialize_r30_ofp_l2_panel.py').read_text()
+zf_src = pathlib.Path('research-pipeline/zero_fit_r30_ofp_audit.py').read_text()
 assert '2026-12-08' in mat_src and 'Holdout violation' in mat_src
 assert adapter.PINNED_R30_OFP_L2_PANEL_SHA256 in worker_src
-assert 'Liquidation sign parity failed' in worker_src
+assert adapter.PINNED_R30_OFP_L2_PANEL_SHA256 in zf_src
+assert 'bb_fsell_liq' in zf_src and 'bn_fsell_liq' in zf_src and 'liq_buy_usd' not in zf_src
+assert 'Liquidation sign parity failed' in worker_src and 'Liquidation sign parity failed' in zf_src
+assert '"selected_policy"' in worker_src
 worker_fns = {n.name for n in ast.parse(worker_src).body if isinstance(n, ast.FunctionDef)}
 for req_fn in ('verify_splits_and_holdout', 'build_r30_channels_and_events', 'simulate_event_portfolio', 'reflect_seq_torch', 'reflect_tab_np'):
     assert req_fn in worker_fns, f'missing required function {req_fn}'
@@ -198,12 +202,14 @@ sys.path.insert(0, 'research-pipeline')
 sys.path.insert(0, 'research-pipeline/lib')
 sys.path.insert(0, 'research-pipeline/paper_engine')
 
-# 0. Static safety & AST audit (runs even when numpy/torch are absent on minimal CI)
+# 0. Static safety, public-repo boundary & AST audit (runs even when numpy/torch are absent on minimal CI)
 runner_src = pathlib.Path('research-pipeline/paper_engine/r30_ofp_l2_shadow_runner.py').read_text()
 infer_src = pathlib.Path('research-pipeline/lib/numpy_r30_dl_infer.py').read_text()
-deploy_src = pathlib.Path('research-pipeline/paper_engine/deploy_r30_shadow_tokyo.sh').read_text()
+assert not pathlib.Path('research-pipeline/paper_engine/deploy_r30_shadow_tokyo.sh').exists(), 'host deployment runbooks must stay outside public repo'
+assert not pathlib.Path('research-pipeline/paper_engine/check_r30_shadow_status.sh').exists(), 'host status runbooks must stay outside public repo'
 assert 'SHADOW_ONLY_ZERO_REAL_MONEY' in runner_src
-assert 'DEPLOY_R30_SHADOW_APPROVED' in deploy_src
+assert 'submit_ms = int(time.time() * 1000)' in runner_src
+assert runner_src.index('predict_bps(') < runner_src.index('submit_ms = int(time.time() * 1000)')
 for forbidden in ('/v5/order/create', 'X-BAPI-SIGN', 'BYBIT_API_SECRET', 'import torch'):
     assert forbidden not in runner_src, f'forbidden live/torch token {forbidden!r} in shadow runner'
 ast.parse(runner_src)
@@ -344,6 +350,44 @@ assert bk.on_live_bybit_trade(0, 100.00, 1_000_500, 100) is None
 # Trade strictly below lim_px AFTER 250ms MUST fill!
 ev = bk.on_live_bybit_trade(0, 99.99, 1_000_500, 100)
 assert ev is not None and 0 in bk.open_pos
+assert abs(ev['base_qty'] - 2.5) < 1e-6 and abs(ev['notional_usd'] - 250.0) < 1e-4
+
+# 5. BBO freshness: non-BBO ticker delta (funding/markPrice) MUST NOT refresh bb_ticker_obs or cached bid/ask
+acc_bbo = sr.LiveBarAccumulator()
+acc_bbo.on_bybit_ticker({'symbol': 'BTCUSDT', 'bid1Price': '100000', 'ask1Price': '100010'})
+snap1 = acc_bbo.snapshot_and_reset()
+assert snap1['bb_ticker_obs'][0] == 1 and snap1['bb_bid1'][0] == 100000.0
+acc_bbo.on_bybit_ticker({'symbol': 'BTCUSDT', 'fundingRate': '0.0001', 'markPrice': '100005'})
+snap2 = acc_bbo.snapshot_and_reset()
+assert snap2['bb_ticker_obs'][0] == 0 and np.isnan(snap2['bb_bid1'][0]) and snap2['bb_funding'][0] == np.float32(0.0001)
+
+# 6. Export policy guard: custom selected_policy honored; unknown tar without selected_policy fails closed
+custom_pol = {
+    'arm6_pure_dl_tcn_tfm_ensemble': {
+        'passive': {'horizon': '15m', 'horizon_idx': 1, 'hold_bars': 180, 'hurdle_bps': 22.5},
+        'taker': {'horizon': '15m', 'horizon_idx': 1, 'hold_bars': 180, 'hurdle_bps': 25.0},
+    },
+    'arm5_micro_transformer_sym_ofp_l2_3seed': {
+        'passive': {'horizon': '15m', 'horizon_idx': 1, 'hold_bars': 180, 'hurdle_bps': 28.0},
+        'taker': {'horizon': '15m', 'horizon_idx': 1, 'hold_bars': 180, 'hurdle_bps': 30.0},
+    },
+}
+assert npdl.resolve_selected_policy({'selected_policy': custom_pol}, '0' * 64)['arm6_pure_dl_tcn_tfm_ensemble']['passive']['horizon_idx'] == 1
+assert npdl.resolve_selected_policy({}, npdl.VERIFIED_V3_SOURCE_TAR_SHA256)['arm6_pure_dl_tcn_tfm_ensemble']['passive']['hurdle_bps'] == 34.63
+try:
+    npdl.resolve_selected_policy({}, '0' * 64)
+    raise AssertionError('Expected unknown bundle without selected_policy to fail closed')
+except ValueError as e:
+    assert 'omits selected_policy' in str(e)
+
+# 7. Restart recovery: restore open_pos + 24h fill cap + wall-clock TTL exit
+bk_restored = sr.ShadowBook('test_book', 'passive_entry', 30.0, 7.5, 120.0, hold_bars=5)
+bk_restored.reload_event(ev, now_ms=1_010_000)
+assert 0 in bk_restored.open_pos and len(bk_restored.sym_fill_times[0]) == 1
+# Advance past 5-bar (25s) wall-clock TTL after restart (bar_seq=1 < 5, so ONLY wall-clock TTL triggers close!)
+close_evs = bk_restored.on_bar_close(1, 1_030_000, np.zeros(36, np.float32), feat, armed=True)
+assert len(close_evs) == 1 and close_evs[0]['event'] == 'close' and close_evs[0]['reason'] == 'ttl'
+assert 0 not in bk_restored.open_pos and abs(close_evs[0]['base_qty'] - 2.5) < 1e-6
 
 print('R30_SHADOW_TESTS_OK')
 `], { encoding: 'utf8' });
@@ -442,14 +486,16 @@ test('R30 Tokyo -> MondayV3 projector: warmup + settled trades + fail-closed dri
     trades: [
       { event: 'passive_fill', ts: '2026-12-17T06:00:00Z', book: 'book0_arm6_pas7p5_sl120', sym: 'ETHUSDT' },
       {
-        event: 'close', ts: '2026-12-17T06:25:00Z', ts_ms: 1797488700000,
+        event: 'close', ts: '2026-12-17T06:25:00Z', ts_ms: 1797488700000, entry_ms: 1797486900000,
         book: 'book0_arm6_pas7p5_sl120', sym: 'ETHUSDT', side: 1, is_cont: false,
-        entry_px: 3500.5, exit_px: 3510.25, gross_bp: 27.85, net_bp: 20.35, pnl_usd: 0.5088, hold_bars: 360, reason: 'ttl',
+        entry_px: 3500.5, exit_px: 3510.25, notional_usd: 250.0, base_qty: 0.07141837,
+        gross_bp: 27.85, net_bp: 20.35, pnl_usd: 0.5088, hold_bars: 360, reason: 'ttl',
       },
       {
-        event: 'close', ts: '2026-12-17T06:26:00Z', ts_ms: 1797488760000,
+        event: 'close', ts: '2026-12-17T06:26:00Z', ts_ms: 1797488760000, entry_ms: 1797486960000,
         book: 'book2_arm6_taker11_sl250', sym: 'SOLUSDT', side: -1, is_cont: true,
-        entry_px: 210.1, exit_px: 209.0, gross_bp: 52.36, net_bp: 41.36, pnl_usd: 1.034, hold_bars: 360, reason: 'ttl',
+        entry_px: 210.1, exit_px: 209.0, notional_usd: 250.0, base_qty: 1.18990957,
+        gross_bp: 52.36, net_bp: 41.36, pnl_usd: 1.034, hold_bars: 360, reason: 'ttl',
       },
     ],
   }), nowMs);
@@ -461,10 +507,17 @@ test('R30 Tokyo -> MondayV3 projector: warmup + settled trades + fail-closed dri
   assert.equal(armedBySource.FillSource.length, 4);
   const ethEntryOrder = armedBySource.OrderSource.find(o => o.properties.title.includes('ETHUSDT') && o.properties.reduceOnly === false);
   const solEntryOrder = armedBySource.OrderSource.find(o => o.properties.title.includes('SOLUSDT') && o.properties.reduceOnly === false);
+  const ethExitFill = armedBySource.FillSource.find(f => f.properties.title.includes('ETHUSDT') && f.properties.liquidityRole === 'taker');
   assert.equal(ethEntryOrder.properties.tif, 'PostOnly');
   assert.equal(ethEntryOrder.properties.side, 'buy');
+  assert.equal(ethEntryOrder.properties.filledQty.assetId, 'ETH');
+  assert.equal(ethEntryOrder.properties.filledQty.amount, '0.07141837');
+  assert.equal(ethExitFill.properties.executedQty.assetId, 'ETH');
+  assert.equal(ethExitFill.properties.feePaid.assetId, 'USDT');
   assert.equal(solEntryOrder.properties.tif, 'IOC');
   assert.equal(solEntryOrder.properties.side, 'sell');
+  assert.equal(solEntryOrder.properties.filledQty.assetId, 'SOL');
+  assert.equal(solEntryOrder.properties.filledQty.amount, '1.18990957');
 
   // 3. Fail-closed rejections
   assert.throws(() => buildR30ShadowV3Batches(makeRemote({ status: { mode: 'LIVE_SMALL' } }), nowMs), /Refusing non-shadow/);

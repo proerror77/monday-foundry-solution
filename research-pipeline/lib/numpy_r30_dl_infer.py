@@ -220,6 +220,49 @@ def _fold_conv_bn_state(sd: dict, conv_prefix: str, bn_prefix: str) -> tuple:
     return w_fold, b_fold
 
 
+VERIFIED_V3_SOURCE_TAR_SHA256 = "a8e2356e4c154b6cde1019a06f2df4545304a6b30560227e0e5e38af9dce668d"
+VERIFIED_V3_SELECTED_POLICY = {
+    "arm6_pure_dl_tcn_tfm_ensemble": {
+        "passive": {"horizon": "30m", "horizon_idx": 2, "hold_bars": 360, "hurdle_bps": 34.63},
+        "taker": {"horizon": "30m", "horizon_idx": 2, "hold_bars": 360, "hurdle_bps": 34.63},
+    },
+    "arm5_micro_transformer_sym_ofp_l2_3seed": {
+        "passive": {"horizon": "30m", "horizon_idx": 2, "hold_bars": 360, "hurdle_bps": 41.46},
+        "taker": {"horizon": "30m", "horizon_idx": 2, "hold_bars": 360, "hurdle_bps": 41.46},
+    },
+}
+
+
+def resolve_selected_policy(src_manifest: dict, tar_sha: str) -> dict:
+    """Resolve validation-selected horizon/hurdle policy from source manifest; fail closed on unknown bundles."""
+    pol = src_manifest.get("selected_policy")
+    if isinstance(pol, dict):
+        for arm in ("arm6_pure_dl_tcn_tfm_ensemble", "arm5_micro_transformer_sym_ofp_l2_3seed"):
+            arm_pol = pol.get(arm)
+            if not isinstance(arm_pol, dict):
+                raise ValueError(f"Source manifest selected_policy missing required arm {arm!r}")
+            for mode in ("passive", "taker"):
+                mp = arm_pol.get(mode)
+                if not isinstance(mp, dict):
+                    raise ValueError(f"Source manifest selected_policy[{arm!r}] missing mode {mode!r}")
+                h_idx = mp.get("horizon_idx")
+                hold_bars = mp.get("hold_bars")
+                hurdle = mp.get("hurdle_bps")
+                if not isinstance(h_idx, int) or h_idx not in (0, 1, 2):
+                    raise ValueError(f"Invalid horizon_idx for {arm}.{mode}: {h_idx!r}")
+                if not isinstance(hold_bars, int) or hold_bars <= 0:
+                    raise ValueError(f"Invalid hold_bars for {arm}.{mode}: {hold_bars!r}")
+                if not isinstance(hurdle, (int, float)) or not np.isfinite(hurdle) or hurdle <= 0:
+                    raise ValueError(f"Invalid hurdle_bps for {arm}.{mode}: {hurdle!r}")
+        return pol
+    if tar_sha == VERIFIED_V3_SOURCE_TAR_SHA256:
+        return json.loads(json.dumps(VERIFIED_V3_SELECTED_POLICY))
+    raise ValueError(
+        f"Refusing export: source bundle {tar_sha[:12]} omits selected_policy in shadow_manifest_r30.json "
+        f"and does not match verified v3 artifact {VERIFIED_V3_SOURCE_TAR_SHA256[:12]}"
+    )
+
+
 def export_r30_v3_tar_to_numpy_bundle(tar_path: Path, out_dir: Path, expected_tar_sha256: str = "") -> dict:
     """Offline conversion (uses PyTorch) from frozen `shadow_bundle_r30_v3.tar.gz` to Pure-NumPy `.npz`
     plus automated float32 numerical parity proof against PyTorch `model.eval()`.
@@ -239,9 +282,13 @@ def export_r30_v3_tar_to_numpy_bundle(tar_path: Path, out_dir: Path, expected_ta
     out_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as td:
         with tarfile.open(tar_path, "r:gz") as tf:
+            for m in tf.getmembers():
+                if m.name.startswith("/") or ".." in Path(m.name).parts:
+                    raise ValueError(f"Unsafe tar member path: {m.name}")
             tf.extractall(td)
         bdir = Path(td) / "shadow_bundle_r30"
         src_manifest = json.loads((bdir / "shadow_manifest_r30.json").read_text())
+        selected_policy = resolve_selected_policy(src_manifest, tar_sha)
         norm_npz = np.load(bdir / "norm_stats_r30_v3.npz", allow_pickle=False)
         tcn_states = torch.load(bdir / "causal_tcn_r30_v3_equiv_3seed.pt", map_location="cpu", weights_only=True)
         tfm_states = torch.load(bdir / "micro_transformer_r30_v3_equiv_3seed.pt", map_location="cpu", weights_only=True)
@@ -326,7 +373,7 @@ def export_r30_v3_tar_to_numpy_bundle(tar_path: Path, out_dir: Path, expected_ta
 
         shadow_manifest = {
             "schema": "monday.r30_ofp_l2_numpy_shadow_bundle.v3",
-            "study_id": "gov:study:micro-ofp-cascade-202612",
+            "study_id": src_manifest.get("study_id", "gov:study:micro-ofp-cascade-202612"),
             "plan_version_id": "gov:plan:micro-ofp-cascade-v3",
             "source_bundle_sha256": tar_sha,
             "source_manifest_schema": src_manifest.get("schema"),
@@ -335,9 +382,10 @@ def export_r30_v3_tar_to_numpy_bundle(tar_path: Path, out_dir: Path, expected_ta
             "numpy_weights_bytes": npz_path.stat().st_size,
             "n_channels": N_CHANNELS,
             "seq_len": SEQ_LEN,
+            "selected_policy": selected_policy,
             "frozen_hurdles_30m_bps": {
-                "arm6_pure_dl_tcn_tfm_ensemble": 34.63,
-                "arm5_micro_transformer_sym_ofp_l2_3seed": 41.46,
+                "arm6_pure_dl_tcn_tfm_ensemble": float(selected_policy["arm6_pure_dl_tcn_tfm_ensemble"]["passive"]["hurdle_bps"]),
+                "arm5_micro_transformer_sym_ofp_l2_3seed": float(selected_policy["arm5_micro_transformer_sym_ofp_l2_3seed"]["passive"]["hurdle_bps"]),
             },
             "parity_proof_max_abs_err_bps": {
                 "tcn_3seed": round(err_tcn, 6),

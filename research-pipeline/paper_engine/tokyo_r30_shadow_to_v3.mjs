@@ -80,6 +80,11 @@ export function slug(raw, maxLen = 80) {
   return String(raw || 'unknown').replace(/[^A-Za-z0-9._:/-]+/g, '-').slice(0, maxLen);
 }
 
+export function baseAssetFromPerp(symbol) {
+  const cleaned = String(symbol || 'UNKNOWN').replace(/USDT$/i, '').replace(/[^A-Za-z0-9._:/-]+/g, '');
+  return cleaned || 'UNKNOWN';
+}
+
 /**
  * Pure fail-closed builder turning the Tokyo forced-command `r30-shadow` export
  * payload into ordered MondayV3 `submit_stream_batch` rows.
@@ -394,21 +399,32 @@ export function buildR30ShadowV3Batches(remote, nowMs = Date.now()) {
 
     const closeAt = isoOr(tr.ts, updatedAt);
     const holdSec = Math.max(5, Number(tr.hold_bars ?? 1) * 5);
-    const entryAt = new Date(Date.parse(closeAt) - holdSec * 1000).toISOString();
+    const entryAt = Number.isFinite(Number(tr.entry_ms))
+      ? new Date(Number(tr.entry_ms)).toISOString()
+      : new Date(Date.parse(closeAt) - holdSec * 1000).toISOString();
     const tradeHash = sha256(
       `${bookKey}:${tr.sym}:${tr.ts_ms ?? closeAt}:${tr.side}:${tr.entry_px}:${tr.exit_px}`,
     ).slice(0, 16);
 
     const entrySide = Number(tr.side) === 1 ? 'buy' : 'sell';
     const exitSide = entrySide === 'buy' ? 'sell' : 'buy';
+    const entryPxNum = Number(tr.entry_px ?? 0);
     const entryPx = decPos(tr.entry_px);
     const exitPx = decPos(tr.exit_px);
     const netBp = Number(tr.net_bp ?? 0);
     const pnlUsd = Number(tr.pnl_usd ?? 0);
-    const notionalUsd = (Number.isFinite(netBp) && Math.abs(netBp) > 1e-6 && Number.isFinite(pnlUsd))
-      ? Math.abs(pnlUsd / (netBp / 10_000))
-      : 250.0;
-    const qtyObj = { assetId: 'USDT', amount: decPos(notionalUsd.toFixed(4)) };
+    const recordedNotional = Number(tr.notional_usd);
+    const notionalUsd = (Number.isFinite(recordedNotional) && recordedNotional > 0)
+      ? recordedNotional
+      : ((Number.isFinite(netBp) && Math.abs(netBp) > 1e-6 && Number.isFinite(pnlUsd))
+        ? Math.abs(pnlUsd / (netBp / 10_000))
+        : 250.0);
+    const recordedBaseQty = Number(tr.base_qty);
+    const baseQty = (Number.isFinite(recordedBaseQty) && recordedBaseQty > 0)
+      ? recordedBaseQty
+      : (entryPxNum > 0 ? notionalUsd / entryPxNum : 0);
+    const baseAsset = baseAssetFromPerp(tr.sym);
+    const qtyObj = { assetId: baseAsset, amount: decPos(baseQty) };
     const feeUsd = decSigned(((notionalUsd * feeRtBps) / 10_000).toFixed(6));
     const ledgerRef = `bybit-r30-ofp-l2-shadow:trades.jsonl:${tradesDigest.slice(0, 12)}:${tradeHash}`;
 

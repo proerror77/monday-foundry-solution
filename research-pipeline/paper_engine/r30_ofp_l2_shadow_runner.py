@@ -175,23 +175,29 @@ class LiveBarAccumulator:
         if s is None:
             return
         st = self.bb_ticker_latest[s]
+        incoming_bbo = False
         for k in ("bid1Price", "ask1Price", "bid1Size", "ask1Size", "openInterestValue", "markPrice", "indexPrice", "fundingRate"):
             v = dd.get(k)
             if v not in (None, ""):
                 try:
-                    st[k] = float(v)
+                    fv = float(v)
                 except ValueError:
-                    pass
-        if "bid1Price" in st:
-            self.bb_bid1[s] = st["bid1Price"]
+                    continue
+                if np.isfinite(fv):
+                    st[k] = fv
+                    if k in ("bid1Price", "ask1Price") and fv > 0.0:
+                        incoming_bbo = True
+        # Update BBO and freshness ONLY when this message carried an incoming bid1/ask1 quote!
+        if incoming_bbo:
+            if "bid1Price" in st:
+                self.bb_bid1[s] = st["bid1Price"]
+            if "ask1Price" in st:
+                self.bb_ask1[s] = st["ask1Price"]
+            if "bid1Size" in st:
+                self.bb_bid1_sz[s] = st["bid1Size"]
+            if "ask1Size" in st:
+                self.bb_ask1_sz[s] = st["ask1Size"]
             self.bb_ticker_obs[s] = 1
-        if "ask1Price" in st:
-            self.bb_ask1[s] = st["ask1Price"]
-            self.bb_ticker_obs[s] = 1
-        if "bid1Size" in st:
-            self.bb_bid1_sz[s] = st["bid1Size"]
-        if "ask1Size" in st:
-            self.bb_ask1_sz[s] = st["ask1Size"]
         if "openInterestValue" in st:
             self.bb_oi_usd[s] = st["openInterestValue"]
         if "markPrice" in st:
@@ -702,18 +708,37 @@ class ShadowBook:
         lim_px = ord_d["lim_px"]
         if (sd == 1 and px < lim_px) or (sd == -1 and px > lim_px):
             self.pending_limit.pop(s, None)
+            notional = float(ord_d["notional"])
+            base_qty = notional / max(lim_px, 1e-12)
             self.open_pos[s] = {
                 "side": sd,
                 "shock_dir": ord_d["shock_dir"],
                 "entry_px": lim_px,
                 "entry_bar": bar_seq,
                 "entry_ms": recv_ms,
-                "notional": ord_d["notional"],
+                "notional": notional,
+                "base_qty": base_qty,
                 "score_bps": ord_d["score_bps"],
                 "meta": ord_d["meta"],
             }
             self.sym_fill_times[s].append(recv_ms)
-            return {"event": "fill", "book": self.name, "sym": SYMBOLS_36[s], "side": sd, "entry_px": lim_px, "trade_px": px, "ts_ms": recv_ms}
+            return {
+                "event": "fill",
+                "ts": utc_now_iso(),
+                "ts_ms": recv_ms,
+                "entry_ms": recv_ms,
+                "book": self.name,
+                "sym": SYMBOLS_36[s],
+                "sym_idx": s,
+                "side": sd,
+                "shock_dir": ord_d["shock_dir"],
+                "entry_px": round(lim_px, 8),
+                "trade_px": round(px, 8),
+                "notional_usd": round(notional, 4),
+                "base_qty": round(base_qty, 8),
+                "score_bps": round(float(ord_d["score_bps"]), 2),
+                "meta": ord_d["meta"],
+            }
         return None
 
     def on_bar_close(self, bar_seq: int, now_ms: int, scores: np.ndarray, feat: dict, armed: bool) -> list:
@@ -724,8 +749,9 @@ class ShadowBook:
                 self.pending_limit.pop(s, None)
                 self.passive_expired += 1
 
-        # 2. Check exits on live Bybit L1 bid1/ask1
+        # 2. Check exits on live Bybit L1 bid1/ask1 (wall-clock TTL survives daemon restarts cleanly)
         bid1, ask1, valid = feat["bid1"], feat["ask1"], feat["valid_bbo"]
+        ttl_ms = self.hold_bars * BIN_MS
         for s in list(self.open_pos.keys()):
             if not valid[s]:
                 continue
@@ -734,17 +760,22 @@ class ShadowBook:
             exit_px = float(bid1[s]) if sd == 1 else float(ask1[s])
             gross_bp = sd * 1e4 * (exit_px - pos["entry_px"]) / pos["entry_px"]
             hit_sl = gross_bp <= -self.stop_loss_bps
-            hit_ttl = (bar_seq - pos["entry_bar"]) >= self.hold_bars
+            elapsed_ms = max(0, int(now_ms - pos["entry_ms"]))
+            hit_ttl = elapsed_ms >= ttl_ms or (pos.get("entry_bar") is not None and (bar_seq - pos["entry_bar"]) >= self.hold_bars)
             if hit_sl or hit_ttl:
                 net_bp = gross_bp - self.fee_rt_bps
-                pnl_usd = pos["notional"] * (net_bp / 1e4)
+                notional = float(pos["notional"])
+                base_qty = float(pos.get("base_qty", notional / max(pos["entry_px"], 1e-12)))
+                pnl_usd = notional * (net_bp / 1e4)
                 self.equity += pnl_usd
                 self.peak = max(self.peak, self.equity)
                 self.max_dd = max(self.max_dd, (self.peak - self.equity) / max(self.peak, 1e-9))
+                hold_bars_est = max(1, int(round(elapsed_ms / (BIN_MS))))
                 tr = {
                     "event": "close",
                     "ts": utc_now_iso(),
                     "ts_ms": now_ms,
+                    "entry_ms": int(pos["entry_ms"]),
                     "book": self.name,
                     "sym": SYMBOLS_36[s],
                     "sym_idx": s,
@@ -752,10 +783,12 @@ class ShadowBook:
                     "is_cont": bool(sd == pos["shock_dir"]),
                     "entry_px": round(pos["entry_px"], 8),
                     "exit_px": round(exit_px, 8),
+                    "notional_usd": round(notional, 4),
+                    "base_qty": round(base_qty, 8),
                     "gross_bp": round(float(gross_bp), 3),
                     "net_bp": round(float(net_bp), 3),
                     "pnl_usd": round(float(pnl_usd), 4),
-                    "hold_bars": int(bar_seq - pos["entry_bar"]),
+                    "hold_bars": hold_bars_est,
                     "reason": "sl" if hit_sl else "ttl",
                     "score_bps": round(float(pos["score_bps"]), 2),
                     "entry_meta": pos["meta"],
@@ -801,6 +834,7 @@ class ShadowBook:
                 }
                 if self.mode == "taker":
                     entry_px = float(ask1[s]) if sd == 1 else float(bid1[s])
+                    base_qty = notional / max(entry_px, 1e-12)
                     self.open_pos[s] = {
                         "side": sd,
                         "shock_dir": sh_d,
@@ -808,11 +842,27 @@ class ShadowBook:
                         "entry_bar": bar_seq,
                         "entry_ms": now_ms,
                         "notional": notional,
+                        "base_qty": base_qty,
                         "score_bps": sc,
                         "meta": meta,
                     }
                     self.sym_fill_times[s].append(now_ms)
-                    events.append({"event": "taker_entry", "ts": utc_now_iso(), "book": self.name, "sym": SYMBOLS_36[s], "side": sd, "entry_px": entry_px, "score_bps": round(sc, 2)})
+                    events.append({
+                        "event": "taker_entry",
+                        "ts": utc_now_iso(),
+                        "ts_ms": now_ms,
+                        "entry_ms": now_ms,
+                        "book": self.name,
+                        "sym": SYMBOLS_36[s],
+                        "sym_idx": s,
+                        "side": sd,
+                        "shock_dir": sh_d,
+                        "entry_px": round(entry_px, 8),
+                        "notional_usd": round(notional, 4),
+                        "base_qty": round(base_qty, 8),
+                        "score_bps": round(sc, 2),
+                        "meta": meta,
+                    })
                 else:
                     lim_px = float(bid1[s]) if sd == 1 else float(ask1[s])
                     self.pending_limit[s] = {
@@ -828,11 +878,58 @@ class ShadowBook:
                     self.passive_submitted += 1
         return events
 
+    def reload_event(self, rec: dict, now_ms: int = None):
+        """Replay append-only trades.jsonl events chronologically to restore equity, open positions, and 24h cap."""
+        ev = rec.get("event")
+        s = rec.get("sym_idx")
+        if s is None and rec.get("sym") in SYM_IDX:
+            s = SYM_IDX[rec["sym"]]
+        if now_ms is None:
+            now_ms = int(time.time() * 1000)
+
+        if ev in ("fill", "taker_entry"):
+            if s is None or s not in range(NS):
+                return
+            entry_px = float(rec.get("entry_px", 0.0))
+            if entry_px <= 0.0:
+                return
+            entry_ms = int(rec.get("entry_ms") or rec.get("ts_ms") or now_ms)
+            notional = float(rec.get("notional_usd") or (self.equity / float(MAX_CONCURRENT)))
+            base_qty = float(rec.get("base_qty") or (notional / max(entry_px, 1e-12)))
+            sd = int(rec.get("side", 1))
+            sh_d = int(rec.get("shock_dir", -sd))
+            self.open_pos[s] = {
+                "side": sd,
+                "shock_dir": sh_d,
+                "entry_px": entry_px,
+                "entry_bar": None,
+                "entry_ms": entry_ms,
+                "notional": notional,
+                "base_qty": base_qty,
+                "score_bps": float(rec.get("score_bps", 0.0)),
+                "meta": rec.get("meta") or {},
+            }
+            if entry_ms >= now_ms - ROLLING_24H_MS:
+                self.sym_fill_times[s].append(entry_ms)
+                self._prune_24h(s, now_ms)
+        elif ev == "close":
+            if s is not None and s in self.open_pos:
+                del self.open_pos[s]
+            self.closed_trades.append(rec)
+            self.equity += float(rec.get("pnl_usd", 0.0))
+            self.peak = max(self.peak, self.equity)
+            self.max_dd = max(self.max_dd, (self.peak - self.equity) / max(self.peak, 1e-9))
+            if s is not None and s in range(NS):
+                entry_ms = rec.get("entry_ms")
+                if entry_ms is None and rec.get("ts_ms") is not None:
+                    entry_ms = int(rec["ts_ms"]) - int(rec.get("hold_bars", self.hold_bars)) * BIN_MS
+                if entry_ms is not None and int(entry_ms) >= now_ms - ROLLING_24H_MS:
+                    if int(entry_ms) not in self.sym_fill_times[s]:
+                        self.sym_fill_times[s].append(int(entry_ms))
+                    self._prune_24h(s, now_ms)
+
     def reload_closed_trade(self, tr: dict):
-        self.closed_trades.append(tr)
-        self.equity += float(tr.get("pnl_usd", 0.0))
-        self.peak = max(self.peak, self.equity)
-        self.max_dd = max(self.max_dd, (self.peak - self.equity) / max(self.peak, 1e-9))
+        self.reload_event(tr)
 
     def summary(self) -> dict:
         n = len(self.closed_trades)
@@ -906,11 +1003,27 @@ class R30ShadowDaemon:
         weights_path = bundle_dir / self.manifest["numpy_weights_file"]
         self.ensemble = NumpyR30EquivariantEnsemble.from_npz(weights_path, expected_sha256=self.manifest["numpy_weights_sha256"])
 
-        hurdles = self.manifest["frozen_hurdles_30m_bps"]
+        pol = self.manifest.get("selected_policy")
+        if isinstance(pol, dict):
+            arm6_pas = pol["arm6_pure_dl_tcn_tfm_ensemble"]["passive"]
+            arm6_tak = pol["arm6_pure_dl_tcn_tfm_ensemble"]["taker"]
+            arm5_pas = pol["arm5_micro_transformer_sym_ofp_l2_3seed"]["passive"]
+        else:
+            from numpy_r30_dl_infer import VERIFIED_V3_SOURCE_TAR_SHA256, VERIFIED_V3_SELECTED_POLICY
+            if self.manifest.get("source_bundle_sha256") != VERIFIED_V3_SOURCE_TAR_SHA256:
+                raise RuntimeError("Shadow manifest missing selected_policy for non-v3 bundle")
+            arm6_pas = VERIFIED_V3_SELECTED_POLICY["arm6_pure_dl_tcn_tfm_ensemble"]["passive"]
+            arm6_tak = VERIFIED_V3_SELECTED_POLICY["arm6_pure_dl_tcn_tfm_ensemble"]["taker"]
+            arm5_pas = VERIFIED_V3_SELECTED_POLICY["arm5_micro_transformer_sym_ofp_l2_3seed"]["passive"]
+
+        self.arm6_pas_h_idx = int(arm6_pas["horizon_idx"])
+        self.arm6_tak_h_idx = int(arm6_tak["horizon_idx"])
+        self.arm5_pas_h_idx = int(arm5_pas["horizon_idx"])
+
         self.books = {
-            "book0_arm6_pas7p5_sl120": ShadowBook("book0_arm6_pas7p5_sl120", "passive_entry", float(hurdles["arm6_pure_dl_tcn_tfm_ensemble"]), 7.5, 120.0),
-            "book1_arm5_tfm_pas7p5_sl120": ShadowBook("book1_arm5_tfm_pas7p5_sl120", "passive_entry", float(hurdles["arm5_micro_transformer_sym_ofp_l2_3seed"]), 7.5, 120.0),
-            "book2_arm6_taker11_sl250": ShadowBook("book2_arm6_taker11_sl250", "taker", float(hurdles["arm6_pure_dl_tcn_tfm_ensemble"]), 11.0, 250.0),
+            "book0_arm6_pas7p5_sl120": ShadowBook("book0_arm6_pas7p5_sl120", "passive_entry", float(arm6_pas["hurdle_bps"]), 7.5, 120.0, hold_bars=int(arm6_pas["hold_bars"])),
+            "book1_arm5_tfm_pas7p5_sl120": ShadowBook("book1_arm5_tfm_pas7p5_sl120", "passive_entry", float(arm5_pas["hurdle_bps"]), 7.5, 120.0, hold_bars=int(arm5_pas["hold_bars"])),
+            "book2_arm6_taker11_sl250": ShadowBook("book2_arm6_taker11_sl250", "taker", float(arm6_tak["hurdle_bps"]), 11.0, 250.0, hold_bars=int(arm6_tak["hold_bars"])),
             "book3_arm1_syncfade_pas7p5": ShadowBook("book3_arm1_syncfade_pas7p5", "passive_entry", 15.0, 7.5, 120.0),
             "book4_arm0_cont_pas7p5": ShadowBook("book4_arm0_cont_pas7p5", "passive_entry", 15.0, 7.5, 120.0),
         }
@@ -935,7 +1048,8 @@ class R30ShadowDaemon:
     def _reload_prior_trades(self):
         if not self.trades_path.exists():
             return
-        reloaded = 0
+        now_ms = int(time.time() * 1000)
+        reloaded_events = 0
         for line in self.trades_path.read_text().splitlines():
             if not line.strip():
                 continue
@@ -943,11 +1057,17 @@ class R30ShadowDaemon:
                 rec = json.loads(line)
             except Exception:
                 continue
-            if rec.get("event") == "close" and rec.get("book") in self.books:
-                self.books[rec["book"]].reload_closed_trade(rec)
-                reloaded += 1
-        if reloaded:
-            print(f"[r30-shadow] Reloaded {reloaded} historical closed shadow trades from {self.trades_path}", flush=True)
+            if rec.get("book") in self.books and rec.get("event") in ("fill", "taker_entry", "close"):
+                self.books[rec["book"]].reload_event(rec, now_ms=now_ms)
+                reloaded_events += 1
+        if reloaded_events:
+            n_open = sum(len(bk.open_pos) for bk in self.books.values())
+            n_closed = sum(len(bk.closed_trades) for bk in self.books.values())
+            print(
+                f"[r30-shadow] Replayed {reloaded_events} events from {self.trades_path} "
+                f"(restored {n_closed} closed trades, {n_open} open positions)",
+                flush=True,
+            )
 
     def _append_trade_log(self, rec: dict):
         with open(self.trades_path, "a", encoding="utf-8") as fp:
@@ -1108,29 +1228,32 @@ class R30ShadowDaemon:
                 sh_mask = (feat["shock_dir"] != 0) & feat["valid_bbo"]
                 sh_idx = np.where(sh_mask)[0]
 
-                s_arm6 = np.zeros(NS, dtype=np.float32)
-                s_arm5 = np.zeros(NS, dtype=np.float32)
+                s_arm6_pas = np.zeros(NS, dtype=np.float32)
+                s_arm6_tak = np.zeros(NS, dtype=np.float32)
+                s_arm5_pas = np.zeros(NS, dtype=np.float32)
                 if len(sh_idx) > 0:
                     ti0 = time.monotonic()
                     out = self.ensemble.predict_bps(feat["norm_seq"][sh_idx])
                     self.stats["last_infer_ms"] = (time.monotonic() - ti0) * 1000.0
                     self.stats["shocks_scored"] += int(len(sh_idx))
-                    # Index 2 = 30m head (val-frozen v3 horizon for both arm5 & arm6)
-                    s_arm6[sh_idx] = out["ens_bps"][:, 2]
-                    s_arm5[sh_idx] = out["tfm_bps"][:, 2]
+                    s_arm6_pas[sh_idx] = out["ens_bps"][:, self.arm6_pas_h_idx]
+                    s_arm6_tak[sh_idx] = out["ens_bps"][:, self.arm6_tak_h_idx]
+                    s_arm5_pas[sh_idx] = out["tfm_bps"][:, self.arm5_pas_h_idx]
 
                 s_arm1 = feat["fade_trigger"].astype(np.float32) * 20.0
                 s_arm0 = feat["shock_dir"].astype(np.float32) * 20.0
 
                 score_map = {
-                    "book0_arm6_pas7p5_sl120": s_arm6,
-                    "book1_arm5_tfm_pas7p5_sl120": s_arm5,
-                    "book2_arm6_taker11_sl250": s_arm6,
+                    "book0_arm6_pas7p5_sl120": s_arm6_pas,
+                    "book1_arm5_tfm_pas7p5_sl120": s_arm5_pas,
+                    "book2_arm6_taker11_sl250": s_arm6_tak,
                     "book3_arm1_syncfade_pas7p5": s_arm1,
                     "book4_arm0_cont_pas7p5": s_arm0,
                 }
+                # Capture submission timestamp AFTER feature extraction & inference so compute time never satisfies LATENCY_MS!
+                submit_ms = int(time.time() * 1000)
                 for bname, bk in self.books.items():
-                    evs = bk.on_bar_close(self.bar_seq, now_ms, score_map[bname], feat, armed=armed)
+                    evs = bk.on_bar_close(self.bar_seq, submit_ms, score_map[bname], feat, armed=armed)
                     for ev in evs:
                         self._append_trade_log(ev)
                         if ev.get("event") == "close":

@@ -3,8 +3,9 @@
 
 Strictly causal, zero fitted parameters, operating ONLY on the authorized development split
 (`train`: 2026-12-03..2026-12-05, or optionally `val`: 2026-12-06 with 1h purge) of the pinned
-immutable 5-day 5-second multi-exchange panel (`bybit_bn_micro_5s_5d_36sym.npz`,
-SHA-256 = 88681d3d6d2611af0819eeedcfea2da95a8d90d4912929525275392bd2a4d994).
+immutable venue-separated, sign-verified 5-day 5-second multi-exchange panel
+(`bybit_bn_micro_ofp_l2_5s_5d_36sym_v1.npz`,
+SHA-256 = c1d30bc2af94beebe7b6552ec8ea7aac076adc6bdc88863189957a08c2111208).
 NEVER touches blind inner_dev (Dec 7) or sealed holdout (>= 2026-12-08T00:00:00Z).
 
 Measures:
@@ -30,7 +31,7 @@ from pathlib import Path
 
 import numpy as np
 
-PINNED_PANEL_SHA256 = "88681d3d6d2611af0819eeedcfea2da95a8d90d4912929525275392bd2a4d994"
+PINNED_PANEL_SHA256 = "c1d30bc2af94beebe7b6552ec8ea7aac076adc6bdc88863189957a08c2111208"
 SYMBOLS_36 = [
     "BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT", "ADAUSDT", "AVAXUSDT",
     "SUIUSDT", "LINKUSDT", "LTCUSDT", "BCHUSDT", "NEARUSDT", "UNIUSDT", "AAVEUSDT", "TAOUSDT",
@@ -425,9 +426,23 @@ def run_zero_fit_audit(panel_path: Path, split: str) -> dict:
     bid_thin = bid1_usd < 0.5 * np.maximum(bid1_base, 1.0)
     ask_thin = ask1_usd < 0.5 * np.maximum(ask1_base, 1.0)
 
-    # Forced liquidations & OI collapse
-    liq_b = panel["liq_buy_usd"][:, :hi].astype(np.float64)   # short liquidations (forced buy)
-    liq_s = panel["liq_sell_usd"][:, :hi].astype(np.float64)  # long liquidations (forced sell)
+    # Forced liquidations & OI collapse (strictly require venue-separated, sign-verified arrays!)
+    req_liq_keys = ("bb_fbuy_liq", "bb_fsell_liq", "bn_fbuy_liq", "bn_fsell_liq")
+    missing_liq = [k for k in req_liq_keys if k not in panel]
+    if missing_liq:
+        raise RuntimeError(
+            f"Refusing mixed/legacy liquidation panel missing venue-separated keys {missing_liq}; "
+            "use sign-corrected R30 panel (Bybit S==Buy and Binance S==SELL -> forced SELL)."
+        )
+    liq_b = panel["bb_fbuy_liq"][:, :hi].astype(np.float64) + panel["bn_fbuy_liq"][:, :hi].astype(np.float64)
+    liq_s = panel["bb_fsell_liq"][:, :hi].astype(np.float64) + panel["bn_fsell_liq"][:, :hi].astype(np.float64)
+    # Fail-closed contemporaneous liquidation sign parity verification
+    m_fs = liq_s[:, lo:hi] > 0
+    m_fb = liq_b[:, lo:hi] > 0
+    if int(m_fs.sum()) > 0 and float(ret_5s[:, lo:hi][m_fs].mean()) >= 0.0:
+        raise RuntimeError(f"Liquidation sign parity failed: forced SELL mean ret_5s={float(ret_5s[:, lo:hi][m_fs].mean()):.3f}bp >= 0")
+    if int(m_fb.sum()) > 0 and float(ret_5s[:, lo:hi][m_fb].mean()) <= 0.0:
+        raise RuntimeError(f"Liquidation sign parity failed: forced BUY mean ret_5s={float(ret_5s[:, lo:hi][m_fb].mean()):.3f}bp <= 0")
     liq_net_60s = causal_rolling_sum_2d(liq_b - liq_s, 12)
     liq_tot_60s = causal_rolling_sum_2d(liq_b + liq_s, 12)
     vol_60s_usd = causal_rolling_sum_2d(comb_tot, 12)
