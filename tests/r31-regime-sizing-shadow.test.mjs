@@ -7,7 +7,7 @@ import {
   buildR31ShadowV3Batches,
 } from '../research-pipeline/paper_engine/tokyo_r31_shadow_to_v3.mjs';
 
-test('R31 5-book regime-sizing shadow runner: causal regime classification, P7/P4/P1 slot sizing, 250ms fills, and restart replay', () => {
+test('R31 6-book regime-sizing shadow runner: causal regime classification, P2/P6/P7/P4 slot sizing & depth routing, 250ms fills, and restart replay', () => {
   const py = `
 import ast, json, pathlib, sys
 
@@ -44,48 +44,69 @@ try:
     t0 = 1797500000000
 
     books = {k: mod.R31ShadowBook(k, v, syms) for k, v in mod.BOOK_SPECS.items()}
-    # 1. Isolated regime: book3 P7 must arm ONLY 200bp at 0.25x; book4 P1 Anti-Knife must arm 0 quotes; book1 P4 arms 200bp at 0.50x
+    assert len(books) == 6
+    assert "book4_r31_120bp_p1_anti_knife" not in books
+
+    # 1. Isolated regime:
+    #    - book3 P7 and book5 P6 arm ONLY 200bp at 0.25x
+    #    - book4 P2 soft sizing arms BOTH {120, 200}bp at 0.25x (zero signals dropped)
+    #    - book1 P4 arms 200bp at 0.50x
     for bk in books.values():
         bk.requote(t0, "1_isolated", {"btc_r60": 15.0}, False, scores, thrs, bid1, ask1, valid_bbo)
-    assert len(books["book4_r31_120bp_p1_anti_knife"].armed_quotes[3]) == 0
     assert [q["depth_bps"] for q in books["book3_r31_comb_p7_deep_iso025"].armed_quotes[3]] == [200.0]
     assert books["book3_r31_comb_p7_deep_iso025"].armed_quotes[3][0]["slot_mult"] == 0.25
+    assert sorted([q["depth_bps"] for q in books["book4_r31_comb_p2_soft"].armed_quotes[3]]) == [120.0, 200.0]
+    assert all(q["slot_mult"] == 0.25 for q in books["book4_r31_comb_p2_soft"].armed_quotes[3])
+    assert [q["depth_bps"] for q in books["book5_r31_comb_p6_depth_route"].armed_quotes[3]] == [200.0]
+    assert books["book5_r31_comb_p6_depth_route"].armed_quotes[3][0]["slot_mult"] == 0.25
     assert books["book1_r31_200bp_p4_sync1_other05"].armed_quotes[3][0]["slot_mult"] == 0.50
     assert sorted([q["depth_bps"] for q in books["book2_ctrl_sb_comb_120_200_1x"].armed_quotes[3]]) == [120.0, 200.0]
 
     # 2. Enforce 250ms placement latency before trade-through fill
-    early = books["book3_r31_comb_p7_deep_iso025"].on_public_trade(3, t0 + 100, 0.97, 0.97)
+    early = books["book5_r31_comb_p6_depth_route"].on_public_trade(3, t0 + 100, 0.97, 0.97)
     assert early == []
     # Strict trade-through below 200bp bid (~0.98049) after 250ms fills at 0.25x ($62.5 notional)
-    fills_p7 = books["book3_r31_comb_p7_deep_iso025"].on_public_trade(3, t0 + 300, 0.97, 0.97)
+    fills_p6 = books["book5_r31_comb_p6_depth_route"].on_public_trade(3, t0 + 300, 0.97, 0.97)
     fills_ctrl = books["book0_ctrl_sb_200bp_1x"].on_public_trade(3, t0 + 300, 0.97, 0.97)
-    assert len(fills_p7) == 1 and len(fills_ctrl) == 1
-    assert abs(fills_p7[0]["notional_usd"] - 62.5) < 1e-3
+    assert len(fills_p6) == 1 and len(fills_ctrl) == 1
+    assert abs(fills_p6[0]["notional_usd"] - 62.5) < 1e-3
     assert abs(fills_ctrl[0]["notional_usd"] - 250.0) < 1e-3
 
-    # 3. Catastrophic SL (-800bp) closes both proportionally (P7 loses 1/4 of Ctrl!)
-    sl_p7 = books["book3_r31_comb_p7_deep_iso025"].on_public_trade(3, t0 + 5000, 0.89, 0.89)
+    # 3. Catastrophic SL (-800bp) closes both proportionally (P6 loses 1/4 of Ctrl!)
+    sl_p6 = books["book5_r31_comb_p6_depth_route"].on_public_trade(3, t0 + 5000, 0.89, 0.89)
     sl_ctrl = books["book0_ctrl_sb_200bp_1x"].on_public_trade(3, t0 + 5000, 0.89, 0.89)
-    assert sl_p7[0]["reason"] == "CATASTROPHIC_SL" and sl_ctrl[0]["reason"] == "CATASTROPHIC_SL"
-    assert abs(sl_p7[0]["pnl_usd"] - 0.25 * sl_ctrl[0]["pnl_usd"]) < 0.02
+    assert sl_p6[0]["reason"] == "CATASTROPHIC_SL" and sl_ctrl[0]["reason"] == "CATASTROPHIC_SL"
+    assert abs(sl_p6[0]["pnl_usd"] - 0.25 * sl_ctrl[0]["pnl_usd"]) < 0.02
 
     # 4. Restart replay restores exact closed + open state
-    replayed = mod.R31ShadowBook("book3_r31_comb_p7_deep_iso025", mod.BOOK_SPECS["book3_r31_comb_p7_deep_iso025"], syms)
-    replayed.reload_event(fills_p7[0])
+    replayed = mod.R31ShadowBook("book5_r31_comb_p6_depth_route", mod.BOOK_SPECS["book5_r31_comb_p6_depth_route"], syms)
+    replayed.reload_event(fills_p6[0])
     assert 3 in replayed.open_positions
-    replayed.reload_event(sl_p7[0])
+    replayed.reload_event(sl_p6[0])
     assert 3 not in replayed.open_positions and len(replayed.closed_trades) == 1
-    assert abs(replayed.equity_usd - books["book3_r31_comb_p7_deep_iso025"].equity_usd) < 0.01
+    assert abs(replayed.equity_usd - books["book5_r31_comb_p6_depth_route"].equity_usd) < 0.01
 
-    # 5. Broad-sync regime unlocks full 1.0x and both 120bp + 200bp on P7 and P1
+    # 5a. Partial-sync regime: key differentiator between P6 vs P7/P2!
+    #     - P6 blocks 120bp in partial_sync (arms ONLY 200bp at 0.50x)
+    #     - P7 and P2 both arm {120, 200}bp at 0.50x
+    t_part = t0 + 30_000
+    for bk in books.values():
+        bk.requote(t_part, "2_partial_sync", {"btc_r60": -15.0}, False, scores, thrs, bid1, ask1, valid_bbo)
+    p6_part = [q for q in books["book5_r31_comb_p6_depth_route"].armed_quotes[3] if q["cancel_at_ms"] is None]
+    assert [q["depth_bps"] for q in p6_part] == [200.0] and p6_part[0]["slot_mult"] == 0.50
+    p2_part = [q for q in books["book4_r31_comb_p2_soft"].armed_quotes[3] if q["cancel_at_ms"] is None]
+    assert sorted(q["depth_bps"] for q in p2_part) == [120.0, 200.0] and all(q["slot_mult"] == 0.50 for q in p2_part)
+    p7_part = [q for q in books["book3_r31_comb_p7_deep_iso025"].armed_quotes[3] if q["cancel_at_ms"] is None]
+    assert sorted(q["depth_bps"] for q in p7_part) == [120.0, 200.0] and all(q["slot_mult"] == 0.50 for q in p7_part)
+
+    # 5b. Broad-sync regime unlocks full 1.0x and both 120bp + 200bp on P7, P2, and P6
     t1 = t0 + 60_000
     for bk in books.values():
         bk.requote(t1, "3_broad_sync", {"btc_r60": -75.0}, False, scores, thrs, bid1, ask1, valid_bbo)
-    p7_active = [q for q in books["book3_r31_comb_p7_deep_iso025"].armed_quotes[3] if q["cancel_at_ms"] is None]
-    assert sorted(q["depth_bps"] for q in p7_active) == [120.0, 200.0]
-    assert all(q["slot_mult"] == 1.0 for q in p7_active)
-    p1_active = [q for q in books["book4_r31_120bp_p1_anti_knife"].armed_quotes[3] if q["cancel_at_ms"] is None]
-    assert [q["depth_bps"] for q in p1_active] == [120.0] and p1_active[0]["slot_mult"] == 1.0
+    for bkey in ("book3_r31_comb_p7_deep_iso025", "book4_r31_comb_p2_soft", "book5_r31_comb_p6_depth_route"):
+        active = [q for q in books[bkey].armed_quotes[3] if q["cancel_at_ms"] is None]
+        assert sorted(q["depth_bps"] for q in active) == [120.0, 200.0], bkey
+        assert all(q["slot_mult"] == 1.0 for q in active), bkey
 
     # 6. Midnight day rollover counts first post-midnight loss against pre-close equity (never swallows daily kill)
     bk_day = mod.R31ShadowBook("book0_ctrl_sb_200bp_1x", mod.BOOK_SPECS["book0_ctrl_sb_200bp_1x"], syms)
@@ -115,8 +136,16 @@ try:
             "model_sha256": "deadbeef" * 8,
             "started_at": "2026-12-15T00:00:00Z",
             "ws_health": {"cb_blocked_until_ms": 1797509999000},
+            "books": {
+                "book0_ctrl_sb_200bp_1x": {"n_trades": 1},
+                "book1_r31_200bp_p4_sync1_other05": {"n_trades": 1, "started_at": "2026-12-15T01:00:00Z"},
+                "book4_r31_120bp_p1_anti_knife": {"n_trades": 1},
+            },
         }))
-        tr_p.write_text("")
+        tr_p.write_text(json.dumps({
+            "event": "close", "book": "book4_r31_120bp_p1_anti_knife", "sym": "STRKUSDT",
+            "entry_utc": "2026-12-16T00:00:00Z", "ts": "2026-12-16T00:10:00Z", "equity_usd": 995.0,
+        }) + "\\n")
         d = object.__new__(mod.R31RegimeShadowDaemon)
         d.ns = 2
         d.btc_idx = 0
@@ -126,11 +155,19 @@ try:
         d.status_path = st_p
         d.trades_path = tr_p
         d.started_at = "2026-12-17T10:00:00Z"
-        d.books = {}
+        d.books = {k: mod.R31ShadowBook(k, v, syms, started_at="2026-12-17T10:00:00Z") for k, v in mod.BOOK_SPECS.items()}
         d.scorer = type("S", (), {"sha256": "deadbeef" * 8})()
         d._restore_persisted_daemon_state()
+        d._reload_prior_trades()
         assert d.started_at == "2026-12-15T00:00:00Z"
         assert d.cb_blocked_until_ms == 1797509999000
+        assert all(len(bk.closed_trades) == 0 for bk in d.books.values())
+        # Pre-existing books inherit prior start time; newly introduced P2/P6 books retain their fresh inception time
+        assert d.books["book0_ctrl_sb_200bp_1x"].started_at == "2026-12-15T00:00:00Z"
+        assert d.books["book1_r31_200bp_p4_sync1_other05"].started_at == "2026-12-15T01:00:00Z"
+        assert d.books["book4_r31_comb_p2_soft"].started_at == "2026-12-17T10:00:00Z"
+        assert d.books["book5_r31_comb_p6_depth_route"].started_at == "2026-12-17T10:00:00Z"
+        assert d.books["book5_r31_comb_p6_depth_route"].summary()["started_at"] == "2026-12-17T10:00:00Z"
 
         d.O = np.full((2, mod.RING_LEN), 100.0)
         d.H = np.full((2, mod.RING_LEN), 100.5)
@@ -216,7 +253,8 @@ test('R31 Tokyo -> MondayV3 3.2.0 projector: schema parity, enum checks, selecti
           book1_r31_200bp_p4_sync1_other05: { depths_bps: [200], slot_mult: { '1_isolated': 0.5, '2_partial_sync': 0.5, '3_broad_sync': 1 }, min_depth_by_regime: {}, n_trades: 2, n_open: 1, signals_seen: 5, quotes_armed_total: 4, equity_usd: 1006.0, ret_pct: 0.6, max_dd_pct: 0.1, wr: 0.5, mean_net_bps: 55.0, w_mean_net_bps: 60.0 },
           book2_ctrl_sb_comb_120_200_1x: { depths_bps: [200, 120], slot_mult: { '1_isolated': 1, '2_partial_sync': 1, '3_broad_sync': 1 }, min_depth_by_regime: {}, n_trades: 3, n_open: 0, signals_seen: 10, quotes_armed_total: 10, equity_usd: 1005.0, ret_pct: 0.5, max_dd_pct: 0.3, wr: 0.667, mean_net_bps: 30.0, w_mean_net_bps: 30.0 },
           book3_r31_comb_p7_deep_iso025: { depths_bps: [200, 120], slot_mult: { '1_isolated': 0.25, '2_partial_sync': 0.5, '3_broad_sync': 1 }, min_depth_by_regime: { '1_isolated': 200 }, n_trades: 3, n_open: 0, signals_seen: 8, quotes_armed_total: 8, equity_usd: 1007.2, ret_pct: 0.72, max_dd_pct: 0.09, wr: 0.667, mean_net_bps: 42.0, w_mean_net_bps: 54.0 },
-          book4_r31_120bp_p1_anti_knife: { depths_bps: [120], slot_mult: { '1_isolated': 0, '2_partial_sync': 1, '3_broad_sync': 1 }, min_depth_by_regime: {}, n_trades: 2, n_open: 0, signals_seen: 6, quotes_armed_total: 6, equity_usd: 1003.8, ret_pct: 0.38, max_dd_pct: 0.05, wr: 1.0, mean_net_bps: 76.0, w_mean_net_bps: 76.0 },
+          book4_r31_comb_p2_soft: { started_at: '2026-12-17T09:45:00Z', depths_bps: [200, 120], slot_mult: { '1_isolated': 0.25, '2_partial_sync': 0.5, '3_broad_sync': 1 }, min_depth_by_regime: {}, n_trades: 4, n_open: 0, signals_seen: 10, quotes_armed_total: 10, equity_usd: 1008.4, ret_pct: 0.84, max_dd_pct: 0.08, wr: 0.75, mean_net_bps: 51.8, w_mean_net_bps: 51.8 },
+          book5_r31_comb_p6_depth_route: { started_at: '2026-12-17T09:45:00Z', depths_bps: [200, 120], slot_mult: { '1_isolated': 0.25, '2_partial_sync': 0.5, '3_broad_sync': 1 }, min_depth_by_regime: { '1_isolated': 200, '2_partial_sync': 200 }, n_trades: 2, n_open: 0, signals_seen: 6, quotes_armed_total: 6, equity_usd: 1009.1, ret_pct: 0.91, max_dd_pct: 0.06, wr: 1.0, mean_net_bps: 64.0, w_mean_net_bps: 64.0 },
         },
         ...overrides.status,
       },
@@ -226,7 +264,13 @@ test('R31 Tokyo -> MondayV3 3.2.0 projector: schema parity, enum checks, selecti
     ...overrides.top,
   });
 
-  const built = buildR31ShadowV3Batches(makeRemote(), nowMs);
+  const built = buildR31ShadowV3Batches(makeRemote({
+    trades: [
+      { event: 'close', sym: 'STRKUSDT', book: 'book4_r31_120bp_p1_anti_knife' },
+      { event: 'close', sym: 'STRKUSDT', book: 'book5_r31_comb_p6_depth_route' },
+    ],
+  }), nowMs);
+  assert.equal(built.closedTradeCount, 1);
   assert.equal(built.programId, 'src:program:r31-regime-sizing-shadow-ab');
   for (const [source] of built.orderedBatches) {
     assert.ok(validSources.has(source), `Source ${source} missing from MondayV3 operations.json`);
@@ -236,9 +280,33 @@ test('R31 Tokyo -> MondayV3 3.2.0 projector: schema parity, enum checks, selecti
   for (const reg of bySource.PlaybookProgramSource[0].properties.applicableRegimes) {
     assert.ok(allowedRegimes.has(reg), `Invalid applicableRegime enum value: ${reg}`);
   }
-  assert.equal(bySource.PortfolioSource.length, 5);
-  assert.equal(bySource.TradingMandateSource.length, 5);
-  assert.equal(bySource.ExecutionTelemetrySource.length, 5);
+  // 6 active books + 1 explicit retirement update for superseded legacy P1 (preserving historical Balance & ExecutionTelemetry)
+  assert.equal(bySource.PortfolioSource.length, 7);
+  assert.equal(bySource.MarginAccountSource.length, 7);
+  assert.equal(bySource.BalanceSource.length, 6);
+  assert.equal(bySource.TradingMandateSource.length, 7);
+  assert.equal(bySource.ExecutionTelemetrySource.length, 6);
+
+  const mandateByKey = Object.fromEntries(bySource.TradingMandateSource.map((m) => [m.key, m.properties]));
+  assert.equal(mandateByKey['src:mandate:r31-shadow:book4-r31-comb-p2'].desiredState, 'active');
+  assert.equal(mandateByKey['src:mandate:r31-shadow:book5-r31-comb-p6'].desiredState, 'active');
+  const retiredMandate = mandateByKey['src:mandate:r31-shadow:book4-r31-120bp-p1'];
+  assert.equal(retiredMandate.state, 'Retired');
+  assert.equal(retiredMandate.desiredState, 'retired');
+  assert.equal(retiredMandate.observedState, 'retired');
+  assert.equal(retiredMandate.syncDriftStatus, 'in_sync');
+  assert.equal(retiredMandate.allocatedCapital.amount, '0');
+  const retiredPortfolio = bySource.PortfolioSource.find((p) => p.key === 'src:portfolio:r31-regime-shadow:book4-r31-120bp-p1');
+  assert.equal(retiredPortfolio.properties.status, 'closed');
+  const retiredAccount = bySource.MarginAccountSource.find((a) => a.key === 'src:account:bybit:r31-regime-shadow:book4-r31-120bp-p1');
+  assert.equal(retiredAccount.properties.status, 'closed');
+
+  // Per-book telemetry windowFrom honors each book's inception timestamp rather than daemon's legacy start
+  const telByMandate = Object.fromEntries(bySource.ExecutionTelemetrySource.map((t) => [t.properties.mandateRef, t.properties]));
+  assert.equal(telByMandate['src:mandate:r31-shadow:book0-ctrl-sb-200bp-1x'].windowFrom, '2026-12-17T09:30:00.000Z');
+  assert.equal(telByMandate['src:mandate:r31-shadow:book4-r31-comb-p2'].windowFrom, '2026-12-17T09:45:00.000Z');
+  assert.equal(telByMandate['src:mandate:r31-shadow:book5-r31-comb-p6'].windowFrom, '2026-12-17T09:45:00.000Z');
+  assert.equal(telByMandate['src:mandate:r31-shadow:book4-r31-120bp-p1'], undefined);
   // Selectivity monotonicity holds even after restart when in-memory quote counters reset to 0
   const b0Tel = bySource.ExecutionTelemetrySource[0].properties.selectivity;
   assert.ok(b0Tel.evaluatedArmedSignals >= b0Tel.submittedOrders && b0Tel.submittedOrders >= b0Tel.filledOrders);

@@ -1,22 +1,25 @@
 #!/usr/bin/env python3
-"""RSI-R31 Live Read-Only 5-Book Regime-Conditioned Sizing A/B Shadow Engine.
+"""RSI-R31 Live Read-Only 6-Book Regime-Conditioned Sizing A/B Shadow Engine.
 
-Study: gov:study:sync-flush-liquidity-gate-202612
+Study: gov:study:sync-flush-liquidity-gate-202612 (Concluded on Dec 8-15 sealed holdout)
 Directive: gov:dir:deep-wick-sync-liquidity-fee-vs-isolated-knife
 
-Runs 5 synchronized live shadow books on ONE shared Bybit V5 Public WebSocket + REST feed
+Runs 6 synchronized live shadow books on ONE shared Bybit V5 Public WebSocket + REST feed
 using the exact frozen live production `Strategy B v2` pooled multi-depth LightGBM model
 (`strategy_b_gbdt_v2.json`, SHA-256 `409dbab56900...`, Pure-NumPy evaluator verified to
 0.000e+00 max abs error vs golden vectors — ZERO LightGBM native runtime dependency, ZERO
 private keys, ZERO real orders, ZERO modification to `bybit-strategy-b-paper.service`).
 
-Synchronized 5-Book A/B Design (all <= 1.0x gross leverage, $1000 reference, max_concurrent=4):
+Synchronized 6-Book A/B Design (all <= 1.0x gross leverage, $1000 reference, max_concurrent=4):
   - book0_ctrl_sb_200bp_1x           : Control — exact live prod 200bp, uniform 1.0x slot
   - book1_r31_200bp_p4_sync1_other05 : R31 200bp Winner — 1.0x broad_sync, 0.5x partial/isolated
   - book2_ctrl_sb_comb_120_200_1x    : Control — pooled {120, 200}bp, uniform 1.0x slot
-  - book3_r31_comb_p7_deep_iso025    : R31 Phase 3 Champion — {120,200}bp at 1.0x sync / 0.5x partial;
+  - book3_r31_comb_p7_deep_iso025    : R31 Phase 3 Candidate P7 — {120,200}bp at 1.0x sync / 0.5x partial;
                                        200bp-only at 0.25x isolated (100% inside {120,200} support)
-  - book4_r31_120bp_p1_anti_knife    : R31 120bp Winner — 120bp, 0.0x isolated / 1.0x partial & sync
+  - book4_r31_comb_p2_soft           : R31 Sealed-Holdout Winner P2 — {120,200}bp continuous soft sizing
+                                       (1.0x broad_sync / 0.5x partial_sync / 0.25x isolated; 0 signals dropped)
+  - book5_r31_comb_p6_depth_route    : R31 Sealed-Holdout #1 Champion P6 — 120bp ONLY in broad_sync (1.0x),
+                                       200bp-only in partial_sync (0.5x) and isolated (0.25x)
 """
 import asyncio
 import datetime
@@ -71,11 +74,17 @@ BOOK_SPECS = {
         "min_depth_by_regime": {"1_isolated": 200.0},
         "role": "r31_phase3_champion_p7",
     },
-    "book4_r31_120bp_p1_anti_knife": {
-        "depths": (120.0,),
-        "slot_mult": {"1_isolated": 0.00, "2_partial_sync": 1.00, "3_broad_sync": 1.00},
+    "book4_r31_comb_p2_soft": {
+        "depths": (200.0, 120.0),
+        "slot_mult": {"1_isolated": 0.25, "2_partial_sync": 0.50, "3_broad_sync": 1.00},
         "min_depth_by_regime": {},
-        "role": "r31_120bp_anti_knife_p1",
+        "role": "r31_sealed_winner_p2_soft",
+    },
+    "book5_r31_comb_p6_depth_route": {
+        "depths": (200.0, 120.0),
+        "slot_mult": {"1_isolated": 0.25, "2_partial_sync": 0.50, "3_broad_sync": 1.00},
+        "min_depth_by_regime": {"1_isolated": 200.0, "2_partial_sync": 200.0},
+        "role": "r31_sealed_winner_p6_depth_route",
     },
 }
 
@@ -217,6 +226,7 @@ class R31ShadowBook:
         max_concurrent: int = 4,
         catastrophic_sl_bps: float = 800.0,
         initial_usd: float = 1000.0,
+        started_at: str = None,
     ):
         self.name = name
         self.depths = tuple(float(d) for d in spec["depths"])
@@ -229,6 +239,7 @@ class R31ShadowBook:
         self.max_concurrent = int(max_concurrent)
         self.catastrophic_sl_bps = float(catastrophic_sl_bps)
         self.initial_usd = float(initial_usd)
+        self.started_at = started_at or utc_now_iso()
 
         self.equity_usd = float(initial_usd)
         self.peak_usd = float(initial_usd)
@@ -523,6 +534,7 @@ class R31ShadowBook:
         n_armed = sum(len([q for q in qs if q["cancel_at_ms"] is None]) for qs in self.armed_quotes.values())
         base = {
             "role": self.role,
+            "started_at": self.started_at,
             "depths_bps": list(self.depths),
             "slot_mult": self.slot_mult,
             "min_depth_by_regime": self.min_depth_by_regime,
@@ -588,7 +600,7 @@ class R31ShadowBook:
 
 
 class R31RegimeShadowDaemon:
-    """Shared-feed 5-book synchronized live shadow orchestrator for RSI-R31 Phase 3 A/B validation."""
+    """Shared-feed 6-book synchronized live shadow orchestrator for RSI-R31 A/B validation."""
 
     def __init__(self, model_path: Path, state_dir: Path, expected_sha: str = PINNED_STRATEGY_B_V2_SHA256, parity_spec_path: Path = None):
         self.model_path = model_path
@@ -632,11 +644,18 @@ class R31RegimeShadowDaemon:
         self.last_infer_ms = 0.0
         self.requote_count = 0
 
+        self.started_at = utc_now_iso()
         self.books = {
-            name: R31ShadowBook(name, spec, self.symbols, max_concurrent=self.max_concurrent, catastrophic_sl_bps=self.catastrophic_sl_bps)
+            name: R31ShadowBook(
+                name,
+                spec,
+                self.symbols,
+                max_concurrent=self.max_concurrent,
+                catastrophic_sl_bps=self.catastrophic_sl_bps,
+                started_at=self.started_at,
+            )
             for name, spec in BOOK_SPECS.items()
         }
-        self.started_at = utc_now_iso()
         self._restore_persisted_daemon_state()
         self._reload_prior_trades()
 
@@ -657,6 +676,16 @@ class R31RegimeShadowDaemon:
         prior_started = st.get("started_at")
         if isinstance(prior_started, str) and prior_started:
             self.started_at = prior_started
+        prior_books = st.get("books") if isinstance(st.get("books"), dict) else {}
+        for bname, bk in self.books.items():
+            pb = prior_books.get(bname)
+            if isinstance(pb, dict):
+                b_start = pb.get("started_at")
+                if isinstance(b_start, str) and b_start:
+                    bk.started_at = b_start
+                elif isinstance(prior_started, str) and prior_started:
+                    # Legacy 5-book status.json predated per-book started_at: inherit daemon start only for pre-existing books.
+                    bk.started_at = prior_started
         ws_h = st.get("ws_health") or {}
         cb_until = int(ws_h.get("cb_blocked_until_ms") or st.get("cb_blocked_until_ms") or 0)
         if cb_until > self.cb_blocked_until_ms:
@@ -679,8 +708,11 @@ class R31RegimeShadowDaemon:
                 bk.reload_event(rec)
                 reloaded += 1
                 ts_val = rec.get("entry_utc") or rec.get("ts")
-                if isinstance(ts_val, str) and ts_val and (earliest_ts is None or ts_val < earliest_ts):
-                    earliest_ts = ts_val
+                if isinstance(ts_val, str) and ts_val:
+                    if ts_val < bk.started_at:
+                        bk.started_at = ts_val
+                    if earliest_ts is None or ts_val < earliest_ts:
+                        earliest_ts = ts_val
         if earliest_ts is not None and earliest_ts < self.started_at:
             self.started_at = earliest_ts
         if reloaded:
@@ -1026,11 +1058,15 @@ class R31RegimeShadowDaemon:
         if self.requote_count % 15 == 1:
             b0 = self.books["book0_ctrl_sb_200bp_1x"].summary()
             b3 = self.books["book3_r31_comb_p7_deep_iso025"].summary()
+            b4 = self.books["book4_r31_comb_p2_soft"].summary()
+            b5 = self.books["book5_r31_comb_p6_depth_route"].summary()
             print(
                 f"[{utc_now_iso()}] [r31-shadow] HEARTBEAT req={self.requote_count} regime={regime} cb={cb_active} "
                 f"bbo={int(valid_bbo.sum())}/{self.ns} infer={self.last_infer_ms:.1f}ms "
                 f"b0_ctrl(n={b0['n_trades']},open={b0['n_open']},eq=${b0['equity_usd']:.2f}) "
-                f"b3_p7(n={b3['n_trades']},open={b3['n_open']},eq=${b3['equity_usd']:.2f})",
+                f"b3_p7(n={b3['n_trades']},open={b3['n_open']},eq=${b3['equity_usd']:.2f}) "
+                f"b4_p2(n={b4['n_trades']},open={b4['n_open']},eq=${b4['equity_usd']:.2f}) "
+                f"b5_p6(n={b5['n_trades']},open={b5['n_open']},eq=${b5['equity_usd']:.2f})",
                 flush=True,
             )
 
@@ -1230,7 +1266,7 @@ def main():
     daemon = R31RegimeShadowDaemon(model_path, state_dir, expected_sha=expected_sha, parity_spec_path=parity_spec)
     print(
         f"[{utc_now_iso()}] [r31-shadow] Loaded frozen {daemon.scorer.model_id} sha={daemon.scorer.sha256[:12]} "
-        f"parity_err={daemon.scorer.parity_max_err} [SHADOW ONLY, 5 A/B BOOKS]",
+        f"parity_err={daemon.scorer.parity_max_err} [SHADOW ONLY, {len(daemon.books)} A/B BOOKS]",
         flush=True,
     )
     asyncio.run(daemon.run())
