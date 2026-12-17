@@ -146,6 +146,30 @@ export function buildV3OperationsSpec() {
               },
             },
           },
+          {
+            op: 'query',
+            query: {
+              type: 'TradingMandate',
+              where: { desiredState: 'suspended' },
+              filter: {
+                op: 'in',
+                property: 'observedState',
+                values: ['active', 'retired', 'unknown'],
+              },
+            },
+          },
+          {
+            op: 'query',
+            query: {
+              type: 'TradingMandate',
+              where: { desiredState: 'retired' },
+              filter: {
+                op: 'in',
+                property: 'observedState',
+                values: ['active', 'suspended', 'unknown'],
+              },
+            },
+          },
         ],
       },
     },

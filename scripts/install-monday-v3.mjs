@@ -572,6 +572,18 @@ export function packApolloV3Release({
  * - Multi-Cloud Compute Endpoints (`multiCloudComputeEndpoints` via `register_compute_endpoint`)
  * - Declarative Data Health Checks (`dataHealthChecks` when supported by Foundry engine)
  */
+async function listAllSavedSets(orgClient, maxPages = 100) {
+  const all = [];
+  let cursor;
+  for (let page = 0; page < maxPages; page += 1) {
+    const listed = await orgClient.service('list_sets', { limit: 100, ...(cursor ? { cursor } : {}) });
+    if (Array.isArray(listed?.items)) all.push(...listed.items);
+    cursor = listed?.cursor;
+    if (!cursor) break;
+  }
+  return all;
+}
+
 export async function provisionOperationsSpec(orgClient, operationsSpec = {}, { organizationId = null } = {}) {
   const summary = {
     savedObjectSets: { total: 0, created: 0, updated: 0, unchanged: 0, items: [] },
@@ -582,8 +594,8 @@ export async function provisionOperationsSpec(orgClient, operationsSpec = {}, { 
   const declaredSets = operationsSpec.savedObjectSets ?? [];
   summary.savedObjectSets.total = declaredSets.length;
   if (declaredSets.length > 0) {
-    const listed = await orgClient.service('list_sets', { limit: 100 });
-    const existingByName = new Map((listed?.items ?? []).map((item) => [item.name, item]));
+    const existingList = await listAllSavedSets(orgClient);
+    const existingByName = new Map(existingList.map((item) => [item.name, item]));
     for (const spec of declaredSets) {
       const prev = existingByName.get(spec.name);
       const desiredDigest = digest({ mode: spec.mode, set: spec.expression });
@@ -683,8 +695,8 @@ async function verifyOperationsDynamicSets(orgClient, operationsSpec = {}) {
   if (declaredSets.length === 0) {
     return { name: 'operations_dynamic_sets', ok: true, detail: '0 declared' };
   }
-  const listed = await orgClient.service('list_sets', { limit: 100 });
-  const byName = new Map((listed?.items ?? []).map((item) => [item.name, item]));
+  const existingList = await listAllSavedSets(orgClient);
+  const byName = new Map(existingList.map((item) => [item.name, item]));
   const missing = declaredSets.filter((spec) => {
     const found = byName.get(spec.name);
     return !found || found.mode !== spec.mode;

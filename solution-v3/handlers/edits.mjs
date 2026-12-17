@@ -154,8 +154,14 @@ export function createEdits({ domainRelations }) {
         patch.desiredState = 'active';
       } else if (['PausedByRegimeOrRisk', 'SuspensionRequested', 'Suspended'].includes(toState)) {
         patch.desiredState = 'suspended';
+        if (toState !== 'Suspended' && doc.properties?.observedState && doc.properties.observedState !== 'suspended') {
+          patch.syncDriftStatus = 'state_mismatch';
+        }
       } else if (['RetirementRequested', 'Retired'].includes(toState)) {
         patch.desiredState = 'retired';
+        if (toState !== 'Retired' && doc.properties?.observedState && doc.properties.observedState !== 'retired') {
+          patch.syncDriftStatus = 'state_mismatch';
+        }
       }
       if (['LiveGuarded', 'ShadowProbing', 'PaperSimulating'].includes(toState) && receipt) {
         patch.observedState = 'active';

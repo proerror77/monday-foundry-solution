@@ -17,6 +17,21 @@ const UNRESOLVED_REVIEW_STATES = new Set([
 const BLOCKING_DRIFT_STATES = new Set(['state_mismatch', 'digest_mismatch', 'heartbeat_lost']);
 const INVALID_UPSTREAM_HEALTH = new Set(['model_invalidated', 'data_stale', 'evaluation_failed']);
 
+const MAX_HEARTBEAT_AGE_SECONDS = 120;
+
+function isHeartbeatStale(mp, nowMs = Date.now()) {
+  if (typeof mp.heartbeatAgeSeconds === 'number' && mp.heartbeatAgeSeconds > MAX_HEARTBEAT_AGE_SECONDS) {
+    return true;
+  }
+  if (mp.observedAt) {
+    const obsMs = Date.parse(mp.observedAt);
+    if (!Number.isFinite(obsMs) || (nowMs - obsMs) > MAX_HEARTBEAT_AGE_SECONDS * 1000) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function hasUnresolvedReview(reviews) {
   return (reviews ?? []).some((r) => {
     const st = r.properties?.status;
@@ -89,9 +104,10 @@ export const guards = {
       : null;
     if (!policy) return false;
 
-    // 3. No active state/digest drift or heartbeat loss on this Mandate
+    // 3. No active state/digest drift or stale/lost heartbeat on this Mandate
     if (BLOCKING_DRIFT_STATES.has(mp.syncDriftStatus)) return false;
     if (mp.observedDigest && mp.configDigest && mp.observedDigest !== mp.configDigest) return false;
+    if (isHeartbeatStale(mp)) return false;
 
     // 4. Zero unresolved OperationalReviews attached to this Mandate
     const reviews = await objects.follow(mandate, 'reviews');

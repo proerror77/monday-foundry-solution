@@ -211,11 +211,48 @@ export const queries = {
     const evals = await queryAll(objects, { type: 'EvaluationReport', where: { programRef: mp.programRef } });
     const hasSealedEvaluation = evals.some((e) => e.properties?.conclusion === 'meets_objectives' && Boolean(e.properties?.sealedEvaluationHash));
     const hasFailedEvaluation = evals.some((e) => e.properties?.conclusion === 'does_not_meet');
-    const program = mp.programRef ? await tryRead(objects, { type: 'PlaybookProgram', id: mp.programRef }) : null;
+    const programRef = mp.programRef ? { type: 'PlaybookProgram', id: mp.programRef } : null;
+    const program = programRef ? await tryRead(objects, programRef) : null;
+    const programReviews = programRef && program ? await objects.follow(programRef, 'reviews') : [];
+    const programBlockingReviewCount = programReviews.filter((r) => !['resolved', 'dismissed'].includes(r.properties?.status)).length;
+    const allowedRegimes = Array.isArray(program?.properties?.applicableRegimes)
+      ? new Set(program.properties.applicableRegimes)
+      : null;
+
+    let toxicOrBlockedRegimeCount = 0;
+    for (const mktId of mp.targetMarketRefs ?? []) {
+      const regimes = await objects.follow({ type: 'Market', id: mktId }, 'regimes');
+      for (const reg of regimes) {
+        const regState = reg.properties?.regimeState;
+        const regReviews = await objects.follow(reg.ref, 'reviews');
+        const regBlocked = regReviews.some((r) => !['resolved', 'dismissed'].includes(r.properties?.status));
+        if (regBlocked || (['toxic_flow_spike', 'chain_congested'].includes(regState) && (!allowedRegimes || !allowedRegimes.has(regState)))) {
+          toxicOrBlockedRegimeCount += 1;
+        }
+      }
+    }
+
+    const groups = await objects.follow(mandate, 'positionGroups');
+    let imbalancedGroupCount = 0;
+    for (const grp of groups) {
+      const grpReviews = await objects.follow(grp.ref, 'reviews');
+      const grpBlocked = grpReviews.some((r) => !['resolved', 'dismissed'].includes(r.properties?.status));
+      if (grp.properties?.state === 'LegImbalanced' || grpBlocked) {
+        imbalancedGroupCount += 1;
+      }
+    }
+
     const upstreamHealthy = !['model_invalidated', 'data_stale', 'evaluation_failed'].includes(program?.properties?.upstreamHealth)
-      && !hasFailedEvaluation;
+      && !hasFailedEvaluation
+      && programBlockingReviewCount === 0
+      && toxicOrBlockedRegimeCount === 0
+      && imbalancedGroupCount === 0;
+    const obsMs = mp.observedAt ? Date.parse(mp.observedAt) : null;
+    const heartbeatStale = (typeof mp.heartbeatAgeSeconds === 'number' && mp.heartbeatAgeSeconds > 120)
+      || (obsMs !== null && (!Number.isFinite(obsMs) || (Date.now() - obsMs) > 120_000));
     const driftFree = !['state_mismatch', 'digest_mismatch', 'heartbeat_lost'].includes(mp.syncDriftStatus)
-      && (!mp.observedDigest || mp.observedDigest === mp.configDigest);
+      && (!mp.observedDigest || mp.observedDigest === mp.configDigest)
+      && !heartbeatStale;
     const riskPolicyValid = Boolean(policy);
     const liveEligible = riskPolicyValid
       && Boolean(policy?.properties?.allowLiveExecution)
@@ -230,9 +267,13 @@ export const queries = {
       state: mp.state,
       desiredState: mp.desiredState,
       observedState: mp.observedState,
-      syncDriftStatus: mp.syncDriftStatus ?? 'unknown',
+      syncDriftStatus: heartbeatStale ? 'heartbeat_lost' : (mp.syncDriftStatus ?? 'unknown'),
       upstreamHealthy,
+      programBlockingReviewCount,
+      toxicOrBlockedRegimeCount,
+      imbalancedGroupCount,
       driftFree,
+      heartbeatStale,
       riskPolicyValid,
       ledgerReconciled,
       blockingReviewCount,

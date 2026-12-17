@@ -406,6 +406,21 @@ const UNRESOLVED_REVIEW_STATES = new Set([
 const BLOCKING_DRIFT_STATES = new Set(['state_mismatch', 'digest_mismatch', 'heartbeat_lost']);
 const INVALID_UPSTREAM_HEALTH = new Set(['model_invalidated', 'data_stale', 'evaluation_failed']);
 
+const MAX_HEARTBEAT_AGE_SECONDS = 120;
+
+function isHeartbeatStale(mp, nowMs = Date.now()) {
+  if (typeof mp.heartbeatAgeSeconds === 'number' && mp.heartbeatAgeSeconds > MAX_HEARTBEAT_AGE_SECONDS) {
+    return true;
+  }
+  if (mp.observedAt) {
+    const obsMs = Date.parse(mp.observedAt);
+    if (!Number.isFinite(obsMs) || (nowMs - obsMs) > MAX_HEARTBEAT_AGE_SECONDS * 1000) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function hasUnresolvedReview(reviews) {
   return (reviews ?? []).some((r) => {
     const st = r.properties?.status;
@@ -478,9 +493,10 @@ const guards = {
       : null;
     if (!policy) return false;
 
-    // 3. No active state/digest drift or heartbeat loss on this Mandate
+    // 3. No active state/digest drift or stale/lost heartbeat on this Mandate
     if (BLOCKING_DRIFT_STATES.has(mp.syncDriftStatus)) return false;
     if (mp.observedDigest && mp.configDigest && mp.observedDigest !== mp.configDigest) return false;
+    if (isHeartbeatStale(mp)) return false;
 
     // 4. Zero unresolved OperationalReviews attached to this Mandate
     const reviews = await objects.follow(mandate, 'reviews');
@@ -767,11 +783,48 @@ const queries = {
     const evals = await queryAllQuery(objects, { type: 'EvaluationReport', where: { programRef: mp.programRef } });
     const hasSealedEvaluation = evals.some((e) => e.properties?.conclusion === 'meets_objectives' && Boolean(e.properties?.sealedEvaluationHash));
     const hasFailedEvaluation = evals.some((e) => e.properties?.conclusion === 'does_not_meet');
-    const program = mp.programRef ? await tryReadQuery(objects, { type: 'PlaybookProgram', id: mp.programRef }) : null;
+    const programRef = mp.programRef ? { type: 'PlaybookProgram', id: mp.programRef } : null;
+    const program = programRef ? await tryReadQuery(objects, programRef) : null;
+    const programReviews = programRef && program ? await objects.follow(programRef, 'reviews') : [];
+    const programBlockingReviewCount = programReviews.filter((r) => !['resolved', 'dismissed'].includes(r.properties?.status)).length;
+    const allowedRegimes = Array.isArray(program?.properties?.applicableRegimes)
+      ? new Set(program.properties.applicableRegimes)
+      : null;
+
+    let toxicOrBlockedRegimeCount = 0;
+    for (const mktId of mp.targetMarketRefs ?? []) {
+      const regimes = await objects.follow({ type: 'Market', id: mktId }, 'regimes');
+      for (const reg of regimes) {
+        const regState = reg.properties?.regimeState;
+        const regReviews = await objects.follow(reg.ref, 'reviews');
+        const regBlocked = regReviews.some((r) => !['resolved', 'dismissed'].includes(r.properties?.status));
+        if (regBlocked || (['toxic_flow_spike', 'chain_congested'].includes(regState) && (!allowedRegimes || !allowedRegimes.has(regState)))) {
+          toxicOrBlockedRegimeCount += 1;
+        }
+      }
+    }
+
+    const groups = await objects.follow(mandate, 'positionGroups');
+    let imbalancedGroupCount = 0;
+    for (const grp of groups) {
+      const grpReviews = await objects.follow(grp.ref, 'reviews');
+      const grpBlocked = grpReviews.some((r) => !['resolved', 'dismissed'].includes(r.properties?.status));
+      if (grp.properties?.state === 'LegImbalanced' || grpBlocked) {
+        imbalancedGroupCount += 1;
+      }
+    }
+
     const upstreamHealthy = !['model_invalidated', 'data_stale', 'evaluation_failed'].includes(program?.properties?.upstreamHealth)
-      && !hasFailedEvaluation;
+      && !hasFailedEvaluation
+      && programBlockingReviewCount === 0
+      && toxicOrBlockedRegimeCount === 0
+      && imbalancedGroupCount === 0;
+    const obsMs = mp.observedAt ? Date.parse(mp.observedAt) : null;
+    const heartbeatStale = (typeof mp.heartbeatAgeSeconds === 'number' && mp.heartbeatAgeSeconds > 120)
+      || (obsMs !== null && (!Number.isFinite(obsMs) || (Date.now() - obsMs) > 120_000));
     const driftFree = !['state_mismatch', 'digest_mismatch', 'heartbeat_lost'].includes(mp.syncDriftStatus)
-      && (!mp.observedDigest || mp.observedDigest === mp.configDigest);
+      && (!mp.observedDigest || mp.observedDigest === mp.configDigest)
+      && !heartbeatStale;
     const riskPolicyValid = Boolean(policy);
     const liveEligible = riskPolicyValid
       && Boolean(policy?.properties?.allowLiveExecution)
@@ -786,9 +839,13 @@ const queries = {
       state: mp.state,
       desiredState: mp.desiredState,
       observedState: mp.observedState,
-      syncDriftStatus: mp.syncDriftStatus ?? 'unknown',
+      syncDriftStatus: heartbeatStale ? 'heartbeat_lost' : (mp.syncDriftStatus ?? 'unknown'),
       upstreamHealthy,
+      programBlockingReviewCount,
+      toxicOrBlockedRegimeCount,
+      imbalancedGroupCount,
       driftFree,
+      heartbeatStale,
       riskPolicyValid,
       ledgerReconciled,
       blockingReviewCount,
@@ -1137,8 +1194,14 @@ function createEdits({ domainRelations }) {
         patch.desiredState = 'active';
       } else if (['PausedByRegimeOrRisk', 'SuspensionRequested', 'Suspended'].includes(toState)) {
         patch.desiredState = 'suspended';
+        if (toState !== 'Suspended' && doc.properties?.observedState && doc.properties.observedState !== 'suspended') {
+          patch.syncDriftStatus = 'state_mismatch';
+        }
       } else if (['RetirementRequested', 'Retired'].includes(toState)) {
         patch.desiredState = 'retired';
+        if (toState !== 'Retired' && doc.properties?.observedState && doc.properties.observedState !== 'retired') {
+          patch.syncDriftStatus = 'state_mismatch';
+        }
       }
       if (['LiveGuarded', 'ShadowProbing', 'PaperSimulating'].includes(toState) && receipt) {
         patch.observedState = 'active';

@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
+import { registerComputeEndpointSchema } from '@mdn-foundry/engine/packages/runtime/compute-registry.js';
 import { resolveSolutionForCustomer } from '@mdn-foundry/engine/packages/runtime/solution-packages.js';
 import {
   buildApolloV3ContractManifest,
@@ -122,8 +123,14 @@ function createMockFoundryClient({ loaded }) {
           rules.set(row.name, row);
           return row;
         }
-        case 'list_sets':
-          return { items: [...savedSets.values()] };
+        case 'list_sets': {
+          const all = [...savedSets.values()];
+          const start = input.cursor ? Number(input.cursor) : 0;
+          const pageSize = Math.min(input.limit ?? 100, 4);
+          const slice = all.slice(start, start + pageSize);
+          const nextCursor = start + pageSize < all.length ? String(start + pageSize) : undefined;
+          return { items: slice, ...(nextCursor ? { cursor: nextCursor } : {}) };
+        }
         case 'save_set': {
           const id = input.id ?? `00000000-0000-4000-8000-${String(idSeq++).padStart(12, '0')}`;
           const row = { id, name: input.name, mode: input.mode, expression: input.set, readers: input.readers ?? [], revision: (input.revision ?? 0) + 1 };
@@ -133,7 +140,8 @@ function createMockFoundryClient({ loaded }) {
         case 'list_compute_endpoints':
           return { items: [...computeEndpoints.values()] };
         case 'register_compute_endpoint': {
-          const row = { id: `ep-${idSeq++}`, ...input };
+          const parsed = registerComputeEndpointSchema.parse(input);
+          const row = { id: `ep-${idSeq++}`, ...parsed };
           computeEndpoints.set(row.name, row);
           return row;
         }

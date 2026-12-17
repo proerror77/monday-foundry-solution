@@ -616,4 +616,20 @@ test('3.1.1 dynamic closed-loop: drift/heartbeat loss & upstream invalidation ca
     'PlaybookProgram:gov:prog:1:reviews': [{ type: 'OperationalReview', id: revId }],
   });
   assert.equal(await guards.MandateApprovalIsEligible({ mandate: { type: 'TradingMandate', id: 'gov:m:1' } }, gProgRevBlocked.context('risk-officer')), false);
+  const readinessBlocked = await queries.InspectMandateReadiness({ mandate: { type: 'TradingMandate', id: 'gov:m:1' } }, { objects: gProgRevBlocked.objects });
+  assert.equal(readinessBlocked.upstreamHealthy, false);
+  assert.equal(readinessBlocked.programBlockingReviewCount, 1);
+  assert.equal(readinessBlocked.liveEligible, false);
+
+  // 8. Stale observedAt expires heartbeat even when persisted syncDriftStatus still says in_sync
+  const staleAt = new Date(Date.now() - 180_000).toISOString();
+  const gStale = mockGraph({
+    ...baseRecords,
+    'TradingMandate:gov:m:1': { ...baseRecords['TradingMandate:gov:m:1'], syncDriftStatus: 'in_sync', observedAt: staleAt },
+  }, baseLinks);
+  assert.equal(await guards.MandateApprovalIsEligible({ mandate: { type: 'TradingMandate', id: 'gov:m:1' } }, gStale.context('risk-officer')), false);
+  const readinessStale = await queries.InspectMandateReadiness({ mandate: { type: 'TradingMandate', id: 'gov:m:1' } }, { objects: gStale.objects });
+  assert.equal(readinessStale.heartbeatStale, true);
+  assert.equal(readinessStale.driftFree, false);
+  assert.equal(readinessStale.syncDriftStatus, 'heartbeat_lost');
 });
