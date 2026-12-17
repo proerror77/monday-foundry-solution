@@ -18,6 +18,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { digest } from '@mdn-foundry/engine/packages/core/identity.js';
 import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
+import { setExpressionSchema } from '@mdn-foundry/engine/packages/runtime/object-sets.js';
 import { packageSolution, resolveSolutionForCustomer } from '@mdn-foundry/engine/packages/runtime/solution-packages.js';
 import {
   applyTargetOption, createTargetDefaults, DEFAULT_ORG,
@@ -598,9 +599,17 @@ export async function provisionOperationsSpec(orgClient, operationsSpec = {}, { 
     const existingByName = new Map(existingList.map((item) => [item.name, item]));
     for (const spec of declaredSets) {
       const prev = existingByName.get(spec.name);
-      const desiredDigest = digest({ mode: spec.mode, set: spec.expression });
+      const normDesired = setExpressionSchema.parse(spec.expression);
+      const desiredDigest = digest({ mode: spec.mode, set: normDesired });
       const currentExpr = prev?.expression ?? prev?.set;
-      const currentDigest = prev ? digest({ mode: prev.mode, set: currentExpr }) : null;
+      let currentDigest = null;
+      if (prev && currentExpr) {
+        try {
+          currentDigest = digest({ mode: prev.mode, set: setExpressionSchema.parse(currentExpr) });
+        } catch {
+          currentDigest = digest({ mode: prev.mode, set: currentExpr });
+        }
+      }
       if (prev && currentDigest === desiredDigest) {
         summary.savedObjectSets.unchanged += 1;
         summary.savedObjectSets.items.push({ name: spec.name, id: prev.id, mode: prev.mode, action: 'unchanged' });

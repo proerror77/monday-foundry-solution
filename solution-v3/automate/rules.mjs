@@ -176,6 +176,7 @@ export const V3_AUTOMATE_RULES = [
       name: 'ReviewMandateStateOrDigestDrift',
       query: {
         type: 'TradingMandate',
+        where: {},
         filter: { op: 'in', property: 'syncDriftStatus', values: ['state_mismatch', 'digest_mismatch'] },
       },
       enabled: true,
@@ -204,6 +205,7 @@ export const V3_AUTOMATE_RULES = [
       name: 'ReviewUpstreamProgramInvalidation',
       query: {
         type: 'PlaybookProgram',
+        where: {},
         filter: { op: 'in', property: 'upstreamHealth', values: ['model_invalidated', 'data_stale', 'evaluation_failed'] },
       },
       enabled: true,

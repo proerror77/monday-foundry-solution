@@ -314,11 +314,13 @@ export async function provisionAutomateRules(client, automateSpecs) {
     }
 
     const ruleRow = existingRules.get(spec.rule.name);
+    const normalizeQuery = (q) => (q && typeof q === 'object' ? { where: {}, ...q } : q);
     const desiredRule = { name: spec.rule.name, workflow: workflowId, query: spec.rule.query, enabled: spec.rule.enabled };
     const ruleSame = Boolean(
       ruleRow
       && ruleRow.enabled === desiredRule.enabled
-      && digest({ name: ruleRow.name, workflow: ruleRow.workflow, query: ruleRow.query, enabled: ruleRow.enabled }) === digest(desiredRule),
+      && digest({ name: ruleRow.name, workflow: ruleRow.workflow, query: normalizeQuery(ruleRow.query), enabled: ruleRow.enabled })
+        === digest({ ...desiredRule, query: normalizeQuery(desiredRule.query) }),
     );
     if (!ruleSame) {
       await client.service('save_rule', {

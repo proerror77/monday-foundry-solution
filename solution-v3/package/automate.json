@@ -259,6 +259,7 @@
       "name": "ReviewMandateStateOrDigestDrift",
       "query": {
         "type": "TradingMandate",
+        "where": {},
         "filter": {
           "op": "in",
           "property": "syncDriftStatus",
@@ -302,6 +303,7 @@
       "name": "ReviewUpstreamProgramInvalidation",
       "query": {
         "type": "PlaybookProgram",
+        "where": {},
         "filter": {
           "op": "in",
           "property": "upstreamHealth",
