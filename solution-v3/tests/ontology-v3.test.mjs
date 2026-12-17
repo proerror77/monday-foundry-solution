@@ -65,6 +65,9 @@ test('Orthogonal Market/Instrument separation & Platform Resource eviction invar
   for (const retired of evictedTypes) {
     assert.equal(model.objects.has(retired), false, `${retired} must be evicted from Ontology business graph`);
   }
+  assert.equal(model.links.has('ExecutionTelemetryMandate'), false, 'Time-windowed ExecutionTelemetry must not fan out standing-object relations');
+  assert.equal(model.links.has('ExecutionTelemetryPortfolio'), false);
+  assert.equal(model.links.has('ExecutionTelemetryMarket'), false);
   assert.equal(V3_MULTI_CLOUD_ENDPOINTS.length, 5, 'Multi-cloud ComputeEndpoint catalog covers GCP, Aliyun ECS, ACK, Colab GPU, AWS');
 });
 

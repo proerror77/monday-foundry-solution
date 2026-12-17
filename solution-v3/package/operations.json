@@ -352,8 +352,16 @@
               "op": "query",
               "query": {
                 "type": "OperationalReview",
-                "where": {
-                  "status": "pending_review"
+                "filter": {
+                  "op": "in",
+                  "property": "status",
+                  "values": [
+                    "pending_review",
+                    "acknowledged",
+                    "investigating",
+                    "mitigated",
+                    "hard_blocked"
+                  ]
                 }
               }
             },

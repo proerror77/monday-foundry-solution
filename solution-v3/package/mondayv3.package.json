@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.1.0",
-  "digest": "1642b7890a64a2c34021522564220d8c349f0cde55c3157f9e705d2c9316bbaf",
+  "digest": "013e7f7577cfbe87ece2ad2e8904734bb3ae07a64634033c6d29c0ffb90e076d",
   "document": {
     "id": "MondayV3",
     "version": "3.1.0",
@@ -4916,7 +4916,7 @@
       {
         "apiName": "ExecutionTelemetry",
         "displayName": "微观执行质量与毒流遥测",
-        "description": "Rust 前线按时间窗汇总回传的高频微观神经反馈：0s~16s 逆向选择 Markout、单腿自救计数、链上回滚/重组及五维盈亏归因（无需把每秒挂撤单灌爆图谱）",
+        "description": "Rust 前线按时间窗汇总回传的高频微观神经反馈：0s~16s 逆向选择 Markout、单腿自救计数、链上回滚/重组及五维盈亏归因（采用无外扩历史外键，不随时间拉爆常驻对象关系边）",
         "primaryKey": "telemetryId",
         "titleProperty": "title",
         "scope": "organization",
@@ -4951,7 +4951,7 @@
             ]
           },
           "mandateRef": {
-            "description": "产生该遥测的前线驻场作战令",
+            "description": "产生该遥测的前线驻场作战令 ID（历史时间窗只读外键，不建常驻对象扇出边）",
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
@@ -4959,7 +4959,7 @@
             "required": true
           },
           "portfolioRef": {
-            "description": "关联投资组合",
+            "description": "关联投资组合 ID（历史时间窗只读外键）",
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
@@ -4967,7 +4967,7 @@
             "required": false
           },
           "marketRef": {
-            "description": "关联重点市场（单市场汇总适用）",
+            "description": "关联重点市场 ID（历史时间窗只读外键）",
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
@@ -9622,48 +9622,6 @@
         "to": {
           "type": "PositionGroup",
           "name": "positions",
-          "cardinality": "many"
-        }
-      },
-      {
-        "apiName": "ExecutionTelemetryMandate",
-        "description": "产生该遥测的前线驻场作战令",
-        "from": {
-          "type": "ExecutionTelemetry",
-          "name": "mandate",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "TradingMandate",
-          "name": "telemetryRollups",
-          "cardinality": "many"
-        }
-      },
-      {
-        "apiName": "ExecutionTelemetryPortfolio",
-        "description": "关联投资组合",
-        "from": {
-          "type": "ExecutionTelemetry",
-          "name": "portfolio",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "Portfolio",
-          "name": "telemetryRollups",
-          "cardinality": "many"
-        }
-      },
-      {
-        "apiName": "ExecutionTelemetryMarket",
-        "description": "关联重点市场（单市场汇总适用）",
-        "from": {
-          "type": "ExecutionTelemetry",
-          "name": "market",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "Market",
-          "name": "telemetryRollups",
           "cardinality": "many"
         }
       },

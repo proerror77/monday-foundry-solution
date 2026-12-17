@@ -43,7 +43,7 @@
     "portfolio-risk-agent": {
       "purpose": "全范式组合风险聚合、隔离保证金与多腿头寸包监控、风控契约 Scenario 四眼审批（不直接触碰热路径硬限额）。",
       "organizationRole": "editor",
-      "reads": ["Market", "Strategy", "Trading", "Risk"],
+      "reads": ["Market", "Strategy", "Trading", "Risk", "Research"],
       "submits": ["Strategy", "Trading", "Risk"],
       "markings": [],
       "actions": [
@@ -55,7 +55,7 @@
     "strategy-deployment-agent": {
       "purpose": "作战令编译打包与期望态/观测态生命周期流转及宿主机回执登记（零直接下单权限）。",
       "organizationRole": "editor",
-      "reads": ["Market", "Strategy", "Trading", "Risk"],
+      "reads": ["Market", "Strategy", "Trading", "Risk", "Research"],
       "submits": ["Strategy", "Risk"],
       "markings": [],
       "actions": [

@@ -67,7 +67,17 @@ export function buildV3OperationsSpec() {
           { op: 'query', query: { type: 'TradingMandate', where: { desiredState: 'active' } } },
           {
             op: 'traverse',
-            set: { op: 'query', query: { type: 'OperationalReview', where: { status: 'pending_review' } } },
+            set: {
+              op: 'query',
+              query: {
+                type: 'OperationalReview',
+                filter: {
+                  op: 'in',
+                  property: 'status',
+                  values: ['pending_review', 'acknowledged', 'investigating', 'mitigated', 'hard_blocked'],
+                },
+              },
+            },
             path: [{ link: 'mandate' }],
           },
         ],

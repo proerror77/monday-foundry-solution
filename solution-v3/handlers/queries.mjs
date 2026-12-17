@@ -51,7 +51,11 @@ export const queries = {
       }
       const mkp = mkt.properties;
       const venue = await tryRead(objects, { type: 'ExecutionVenue', id: mkp.venueRef });
-      const vp = venue?.properties ?? {};
+      if (!venue) {
+        compatibilityIssues.push(`missing_venue:${mkp.venueRef}:${mktId}`);
+        continue;
+      }
+      const vp = venue.properties ?? {};
       const caps = vp.capabilities ?? {};
 
       // Automatic Ontology-Driven physical capability validation against execution archetype!
@@ -98,10 +102,13 @@ export const queries = {
         maxOrderNotionalUsd: rp.maxOrderNotionalUsd ?? null,
         maxSlippageBps: rp.maxSlippageBps ?? null,
         maxAbsDeltaUsd: rp.maxAbsDeltaUsd ?? null,
+        maxAbsGammaUsd: rp.maxAbsGammaUsd ?? null,
+        maxInventorySkewRatio: rp.maxInventorySkewRatio ?? null,
         maxSingleLegUnhedgedMs: rp.maxSingleLegUnhedgedMs ?? null,
         minMarginBufferRatio: rp.minMarginBufferRatio ?? null,
         maxEventJumpLossUsd: rp.maxEventJumpLossUsd ?? null,
         dailyKillSwitchPct: rp.dailyKillSwitchPct ?? null,
+        allowCrossOracleBasis: rp.allowCrossOracleBasis ?? null,
       },
       compiledMarkets: markets,
       configDigest: mp.configDigest,

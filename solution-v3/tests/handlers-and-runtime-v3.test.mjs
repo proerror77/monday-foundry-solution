@@ -190,8 +190,19 @@ test('CompileMandateToRustBundle validates ExecutionArchetype vs VenueCapabiliti
       allowLiveExecution: false,
       maxOrderNotionalUsd: 500,
       maxSlippageBps: 5,
+      maxAbsDeltaUsd: 5000,
+      maxAbsGammaUsd: 250,
+      maxInventorySkewRatio: 0.35,
       maxSingleLegUnhedgedMs: 250,
       minMarginBufferRatio: 1.5,
+      allowCrossOracleBasis: false,
+    },
+    'Market:src:mkt:orphan': {
+      marketId: 'src:mkt:orphan',
+      title: 'Market With Missing Venue',
+      venueRef: 'src:venue:missing',
+      venueSymbol: 'ORPHAN',
+      marketMechanism: 'order_book',
     },
     'EvaluationReport:gov:eval:quoting': {
       reportId: 'gov:eval:quoting',
@@ -227,6 +238,9 @@ test('CompileMandateToRustBundle validates ExecutionArchetype vs VenueCapabiliti
   assert.equal(validBundle.rustExecutionArchetype, 'ContinuousQuoting');
   assert.equal(validBundle.sealedEvaluationHash, SHA_A);
   assert.equal(validBundle.hardRiskEnvelope.allowLiveExecution, false);
+  assert.equal(validBundle.hardRiskEnvelope.maxAbsGammaUsd, 250);
+  assert.equal(validBundle.hardRiskEnvelope.maxInventorySkewRatio, 0.35);
+  assert.equal(validBundle.hardRiskEnvelope.allowCrossOracleBasis, false);
   assert.equal(validBundle.compiledMarkets[0].precision.tickSize, '0.1');
 
   // Incompatible binding (AtomicOnchain on CEX venue) is flagged automatically by Ontology compiler!
@@ -236,6 +250,26 @@ test('CompileMandateToRustBundle validates ExecutionArchetype vs VenueCapabiliti
   );
   assert.equal(badBundle.compatible, false);
   assert.match(badBundle.compatibilityIssues[0], /atomic_onchain_requires_dex_or_chain/);
+
+  // Missing ExecutionVenue fails closed (compatible: false, missing_venue issue)
+  g.records.set('TradingMandate:gov:mandate:missing-venue', {
+    revision: 1,
+    properties: {
+      mandateId: 'gov:mandate:missing-venue',
+      programRef: 'gov:prog:atomic',
+      riskPolicyRef: 'gov:risk:shadow',
+      computeEndpointResourceId: 'aliyun-tyo-ecs-edge',
+      environment: 'shadow',
+      targetMarketRefs: ['src:mkt:orphan'],
+      configDigest: SHA_B,
+    },
+  });
+  const missingVenueBundle = await queries.CompileMandateToRustBundle(
+    { mandate: { type: 'TradingMandate', id: 'gov:mandate:missing-venue' } },
+    { objects: g.objects },
+  );
+  assert.equal(missingVenueBundle.compatible, false);
+  assert.match(missingVenueBundle.compatibilityIssues[0], /^missing_venue:src:venue:missing:src:mkt:orphan$/);
 });
 
 test('Submission guards, four-eyes Mandate approval, PositionGroup risk aggregation, and Receipt lifecycle pass', async () => {
