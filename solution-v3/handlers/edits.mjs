@@ -6,6 +6,7 @@ const SOURCE_MIRROR_KEY_RE = /^(?:src|sync|ledger|rollup|mirror):/i;
 
 const REVIEWABLE_TARGET_LINK = {
   MarketRegime: { prop: 'marketRegimeRef', link: 'OperationalReviewMarketRegime', label: '市场体制异常' },
+  TransferCorridor: { prop: 'corridorRef', link: 'OperationalReviewTransferCorridor', label: '充提与跨链通道暂停复核' },
   Opportunity: { prop: 'opportunityRef', link: 'OperationalReviewOpportunity', label: '交易机会成本复核' },
   PlaybookProgram: { prop: 'programRef', link: 'OperationalReviewPlaybookProgram', label: '上游剧本与模型失效复核' },
   TradingMandate: { prop: 'mandateRef', link: 'OperationalReviewMandate', label: '驻场作战令复核' },
@@ -107,8 +108,10 @@ function inferTriggerCategory(reviewId, targetType) {
   if (s.includes('heartbeat')) return 'heartbeat_lost';
   if (s.includes('drift')) return 'state_or_digest_drift';
   if (s.includes('upstream')) return 'upstream_invalidation';
+  if (s.includes('corridor')) return 'transfer_corridor_paused';
   if (s.includes('activation')) return 'activation_failure';
   if (targetType === 'MarketRegime') return 'regime_mismatch';
+  if (targetType === 'TransferCorridor') return 'transfer_corridor_paused';
   if (targetType === 'PlaybookProgram') return 'upstream_invalidation';
   return 'manual';
 }

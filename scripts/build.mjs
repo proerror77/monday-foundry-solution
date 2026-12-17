@@ -10,6 +10,7 @@ import { AUTOMATE_RULES } from '../solution-v2/automate/rules.mjs';
 import { document as v2 } from '../solution-v2/ontology/index.mjs';
 import { V3_AUTOMATE_RULES } from '../solution-v3/automate/rules.mjs';
 import { buildV3OperationsSpec } from '../solution-v3/integrations/operations-config.mjs';
+import { EMBED_TEXT_LOCAL_DEFINITION } from '../solution-v3/ontology/functions.mjs';
 import { V3_DOMAIN_RELATIONS, document as v3 } from '../solution-v3/ontology/index.mjs';
 import { V3_SOURCE_TYPES } from '../solution-v3/resources/sources.mjs';
 import { verifyVendor } from './verify-vendor.mjs';
@@ -86,6 +87,7 @@ export function bundleV3Implementation() {
     '// Loaded by @mdn-foundry/engine from its exact bytes; imports nothing and performs zero external I/O.',
     `const V3_SOURCE_TYPES = ${JSON.stringify(V3_SOURCE_TYPES, null, 2)};`,
     `const V3_DOMAIN_RELATIONS = ${JSON.stringify(V3_DOMAIN_RELATIONS, null, 2)};`,
+    `const EMBED_TEXT_LOCAL_DEFINITION = ${JSON.stringify(EMBED_TEXT_LOCAL_DEFINITION, null, 2)};`,
     '',
     '// --- guards.mjs ---',
     guardsFixed,
@@ -105,6 +107,13 @@ export function bundleV3Implementation() {
     'export function register() {',
     '  return {',
     '    handlers: new Map(Object.entries({ ...queries, ...guards, ...edits })),',
+    '    functions: [',
+    '      {',
+    '        definition: EMBED_TEXT_LOCAL_DEFINITION,',
+    '        implementationId: "monday-embed-text-local-64d-v1",',
+    '        handler: queries.embedTextLocal,',
+    '      },',
+    '    ],',
     '    sources: new Map(V3_SOURCE_TYPES.map((type) => [`${type}Source`, readOnlySourceProjection])),',
     '  };',
     '}',

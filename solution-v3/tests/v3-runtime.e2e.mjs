@@ -310,12 +310,14 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(applied.target, 'monday-v3-e2e-site');
     assert.equal(applied.digest, packed.archiveSha256);
     assert.equal(applied.installation.projection, 'MondayV3Apollo');
-    assert.equal(applied.installation.components['monday-v3'], '3.1.1');
+    assert.equal(applied.installation.components['monday-v3'], '3.2.0');
     assert.equal(applied.manifest.action, 'install');
     assert.equal(applied.manifest.verification.ok, true, JSON.stringify(applied.manifest.verification.checks));
     assert.equal(applied.manifest.automate.workflowsSaved, V3_AUTOMATE_RULES.length);
     assert.equal(applied.manifest.automate.rulesSaved, V3_AUTOMATE_RULES.length);
-    assert.equal(applied.manifest.operations.savedObjectSets.created, 9);
+    assert.equal(applied.manifest.operations.savedObjectSets.created, 10);
+    assert.equal(applied.manifest.operations.objectViews.saved, 8);
+    assert.equal(applied.manifest.operations.semanticSearchIndexes.configured, 4);
 
     // 3. Execute MDN-Apollo Site Rollout Adapter `verify` (read-only readback).
     const verifyOpts = parseV3InstallArgs([
@@ -343,8 +345,39 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(rerun.automate.rulesSaved, 0);
     assert.equal(rerun.automate.unchanged, V3_AUTOMATE_RULES.length);
     assert.equal(rerun.operations.savedObjectSets.created, 0);
-    assert.equal(rerun.operations.savedObjectSets.unchanged, 9);
+    assert.equal(rerun.operations.savedObjectSets.unchanged, 10);
+    assert.equal(rerun.operations.objectViews.saved, 0);
+    assert.equal(rerun.operations.objectViews.unchanged, 8);
+    assert.equal(rerun.operations.semanticSearchIndexes.configured, 0);
+    assert.equal(rerun.operations.semanticSearchIndexes.unchanged, 4);
     assert.equal(rerun.verification.ok, true);
+
+    // 5. Verify live semantic_index + semantic_search with zero-egress embedTextLocal!
+    const apolloClient = await getClient();
+    await apolloClient.apply('CreateLearningDirective', {
+      directiveId: 'gov:dir:e2e-semantic-corridor',
+      title: '跨链充提通道暂停复核约束',
+      scope: 'cross_arb_carry',
+      summary: 'Binance 与 BSC 之间充提通道暂停时禁止自动追加跨所套利本金。',
+      falsifiedClaim: '假设跨所库存随时可以零时延划转补血。',
+      recordedAt: AT,
+      recordedBy: 'operator',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    });
+    await apolloClient.service('semantic_index', {
+      name: 'LearningDirectiveSummary',
+      objects: [{ type: 'LearningDirective', id: 'gov:dir:e2e-semantic-corridor' }],
+    });
+    const semRes = await apolloClient.service('semantic_search', {
+      name: 'LearningDirectiveSummary',
+      text: 'BSC 跨链通道暂停禁止追加套利资金',
+      limit: 5,
+    });
+    assert.ok(
+      semRes.items.some((item) => item.object?.ref?.id === 'gov:dir:e2e-semantic-corridor' && item.score > 0.3),
+      `Expected semantic hit, got ${JSON.stringify(semRes)}`,
+    );
   } finally {
     rmSync(packDir, { recursive: true, force: true });
   }

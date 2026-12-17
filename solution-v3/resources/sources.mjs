@@ -10,9 +10,10 @@ export const V3_DOMAINS = ['Market', 'Opportunity', 'Strategy', 'Trading', 'Risk
  * TrainingRuns, ModelArtifacts, CandidateBundles) live natively in Foundry Platform Resources.
  */
 export const V3_SOURCES = {
-  // 1. Market Core (6)
+  // 1. Market Core (7)
   Underlying: { domain: 'Market', cadenceMinutes: 60, unknownPatch: {} },
   SettlementUnit: { domain: 'Market', cadenceMinutes: 60, unknownPatch: {} },
+  TransferCorridor: { domain: 'Market', cadenceMinutes: 2, unknownPatch: { status: 'paused' } },
   Instrument: { domain: 'Market', cadenceMinutes: 15, unknownPatch: { status: 'unknown' } },
   ExecutionVenue: { domain: 'Market', cadenceMinutes: 15, unknownPatch: { status: 'unknown' } },
   Market: { domain: 'Market', cadenceMinutes: 15, unknownPatch: { status: 'unknown' } },

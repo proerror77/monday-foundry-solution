@@ -1,5 +1,5 @@
-// 域 1：标的原语、逻辑约束图与市场物理域（6 个核心对象）
-// Underlying -> SettlementUnit + Instrument(递归合成与平价关系，无交易所耦合) + ExecutionVenue(物理接口能力) -> Market -> MarketRegime
+// 域 1：标的原语、逻辑约束图与市场物理域（7 个核心对象）
+// Underlying -> SettlementUnit <-> TransferCorridor + Instrument(递归合成与平价关系，无交易所耦合) + ExecutionVenue(物理接口能力) -> Market -> MarketRegime
 import { timeSeriesJsonSchema } from '@mdn-foundry/engine/packages/ontology/time-series.js';
 import {
   count, derivedField, domain, entity, field, inlineTimeSeries, list, number, oneOf,
@@ -39,6 +39,36 @@ export const marketDomain = domain(
       contractAddress: valueField('链上代币合约地址或原生标识', 'EntityKey'),
       decimals: field('最小原子单位小数位数', { ...count, maximum: 36 }),
       bridgeLatencySec: field('跨所充提或跨链桥平均到账秒数（用于计算库存再平衡在途风险）', count),
+    }),
+
+    entity('TransferCorridor', '充提与跨链通道', '连接两个物理结算载体（SettlementUnit）的交易所充提或跨链桥通道（实时通断、费率与在途时延直接决定跨场所套利与保证金紧急补血可行性）', {
+      id: 'corridorId',
+      fromUnitRef: reqRef('SettlementUnit', 'outboundCorridors', '起始结算与托管载体', 'TransferCorridorFromUnit'),
+      toUnitRef: reqRef('SettlementUnit', 'inboundCorridors', '目标结算与托管载体', 'TransferCorridorToUnit'),
+      corridorKind: field('通道物理类型', oneOf(
+        'cex_deposit', 'cex_withdrawal', 'canonical_bridge', 'third_party_bridge', 'internal_transfer',
+      ), true),
+      status: field('通道实时通断状态', oneOf('open', 'congested', 'paused', 'unknown'), true),
+      feeUsd: field('单次划转预估固定/Gas成本（USD）', number),
+      etaSeconds: field('单次划转预估到账秒数', count),
+      minAmountUsd: field('通道最小允许划转金额（USD）', number),
+      asOf: sharedField('eventAt', true),
+      knownAt: sharedField('knownAt', true),
+      sourceSystem: sharedField('sourceSystem', true),
+      evidenceDigest: sharedField('evidenceDigest', true),
+      interfaces: {
+        PointInTimeObservation: {
+          properties: {
+            eventAt: 'asOf',
+            knownAt: 'knownAt',
+            evidenceDigest: 'evidenceDigest',
+            sourceSystem: 'sourceSystem',
+          },
+          links: {},
+          actions: {},
+        },
+        Reviewable: reviewableImpl('reviews'),
+      },
     }),
 
     entity('Instrument', '收益合约与合成配方', '彻底去场所化的标准金融或事件收益合约（现货、永续、期权、预测结果合约，以及通过递归组合边构成的期现 Carry / 期权平价合成资产）', {

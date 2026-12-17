@@ -7,7 +7,7 @@ const ALLOWED_RECEIPT_PREFIX_RE = /^(?:monday-executor:|monday:|ActivateStrategy
 const SHA256_RE = /^[a-f0-9]{64}$/;
 
 const REVIEWABLE_TYPES = new Set([
-  'MarketRegime', 'Opportunity', 'PlaybookProgram', 'TradingMandate', 'Portfolio', 'MarginAccount',
+  'MarketRegime', 'TransferCorridor', 'Opportunity', 'PlaybookProgram', 'TradingMandate', 'Portfolio', 'MarginAccount',
   'Balance', 'PositionGroup', 'Position', 'Study',
 ]);
 
@@ -37,6 +37,21 @@ function hasUnresolvedReview(reviews) {
     const st = r.properties?.status;
     return st ? UNRESOLVED_REVIEW_STATES.has(st) || !['resolved', 'dismissed'].includes(st) : false;
   });
+}
+
+function latestRegimeByEventAt(regimes) {
+  let latest = null;
+  let latestTs = Number.NEGATIVE_INFINITY;
+  for (const reg of regimes ?? []) {
+    const raw = reg?.properties?.eventAt;
+    const ts = raw ? Date.parse(raw) : Number.NEGATIVE_INFINITY;
+    const score = Number.isFinite(ts) ? ts : Number.NEGATIVE_INFINITY;
+    if (!latest || score > latestTs || (score === latestTs && String(reg?.ref?.id ?? '') > String(latest?.ref?.id ?? ''))) {
+      latest = reg;
+      latestTs = score;
+    }
+  }
+  return latest;
 }
 
 async function tryRead(objects, ref) {
@@ -122,10 +137,12 @@ export const guards = {
 
     // 6. Upstream PlaybookProgram, Model/Data health & EvaluationReport cascade guard
     let allowedRegimes = null;
+    let programParadigm = null;
     if (mp.programRef) {
       const programRef = { type: 'PlaybookProgram', id: mp.programRef };
       const program = await tryRead(objects, programRef);
       if (program) {
+        programParadigm = program.properties?.paradigm ?? null;
         if (INVALID_UPSTREAM_HEALTH.has(program.properties?.upstreamHealth)) return false;
         if (Array.isArray(program.properties?.applicableRegimes)) {
           allowedRegimes = new Set(program.properties.applicableRegimes);
@@ -139,16 +156,37 @@ export const guards = {
       }
     }
 
-    // 7. Upstream MarketRegime toxicity/congestion cascade guard across target markets
+    // 7. Upstream MarketRegime toxicity/congestion cascade guard across target markets (evaluate ONLY latest regime per market!)
+    const inspectedUnitIds = new Set();
     for (const mktId of mp.targetMarketRefs ?? []) {
-      const regimes = await objects.follow({ type: 'Market', id: mktId }, 'regimes');
-      for (const reg of regimes) {
-        const regState = reg.properties?.regimeState;
+      const mktRef = { type: 'Market', id: mktId };
+      const mkt = await tryRead(objects, mktRef);
+      if (mkt?.properties?.baseUnitRef) inspectedUnitIds.add(mkt.properties.baseUnitRef);
+      if (mkt?.properties?.quoteUnitRef) inspectedUnitIds.add(mkt.properties.quoteUnitRef);
+
+      const regimes = await objects.follow(mktRef, 'regimes');
+      const latestReg = latestRegimeByEventAt(regimes);
+      if (latestReg) {
+        const regState = latestReg.properties?.regimeState;
         if (['toxic_flow_spike', 'chain_congested'].includes(regState)) {
           if (!allowedRegimes || !allowedRegimes.has(regState)) return false;
         }
-        const regReviews = await objects.follow(reg.ref, 'reviews');
+        const regReviews = await objects.follow(latestReg.ref, 'reviews');
         if (hasUnresolvedReview(regReviews)) return false;
+      }
+    }
+
+    // 7b. TransferCorridor pause guard for cross-venue arbitrage mandates
+    if (programParadigm === 'cross_arb_carry' && inspectedUnitIds.size > 0) {
+      for (const unitId of inspectedUnitIds) {
+        const unitRef = { type: 'SettlementUnit', id: unitId };
+        const outbound = await objects.follow(unitRef, 'outboundCorridors');
+        const inbound = await objects.follow(unitRef, 'inboundCorridors');
+        for (const corridor of [...outbound, ...inbound]) {
+          if (corridor.properties?.status === 'paused') return false;
+          const corReviews = await objects.follow(corridor.ref, 'reviews');
+          if (hasUnresolvedReview(corReviews)) return false;
+        }
       }
     }
 

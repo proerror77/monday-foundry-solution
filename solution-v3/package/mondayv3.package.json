@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
-  "version": "3.1.1",
-  "digest": "681739efbd3f69d90e0acb8c5441960b5a2ac4e0a930a21abde39b49c6819cc3",
+  "version": "3.2.0",
+  "digest": "5acd89c0b93997792008a23e4a2ed692e08577c08179f269e7b98464d342f943",
   "document": {
     "id": "MondayV3",
-    "version": "3.1.1",
+    "version": "3.2.0",
     "sharedProperties": [
       {
         "description": "物理事件发生时间（交易所撮合或区块打包时间）",
@@ -1231,6 +1231,7 @@
         "objectTypes": [
           "Underlying",
           "SettlementUnit",
+          "TransferCorridor",
           "Instrument",
           "ExecutionVenue",
           "Market",
@@ -1965,6 +1966,166 @@
           "Market"
         ],
         "interfaces": {}
+      },
+      {
+        "apiName": "TransferCorridor",
+        "displayName": "充提与跨链通道",
+        "description": "连接两个物理结算载体（SettlementUnit）的交易所充提或跨链桥通道（实时通断、费率与在途时延直接决定跨场所套利与保证金紧急补血可行性）",
+        "primaryKey": "corridorId",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "corridorId": {
+            "description": "Stable entity identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "identity",
+                "name": "primary-key"
+              }
+            ]
+          },
+          "title": {
+            "description": "Human-readable display name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "identity",
+                "name": "display-title"
+              }
+            ]
+          },
+          "fromUnitRef": {
+            "description": "起始结算与托管载体",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "toUnitRef": {
+            "description": "目标结算与托管载体",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "corridorKind": {
+            "description": "通道物理类型",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "cex_deposit",
+                "cex_withdrawal",
+                "canonical_bridge",
+                "third_party_bridge",
+                "internal_transfer"
+              ]
+            },
+            "required": true
+          },
+          "status": {
+            "description": "通道实时通断状态",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "open",
+                "congested",
+                "paused",
+                "unknown"
+              ]
+            },
+            "required": true
+          },
+          "feeUsd": {
+            "description": "单次划转预估固定/Gas成本（USD）",
+            "schema": {
+              "type": "number"
+            },
+            "required": false
+          },
+          "etaSeconds": {
+            "description": "单次划转预估到账秒数",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": false
+          },
+          "minAmountUsd": {
+            "description": "通道最小允许划转金额（USD）",
+            "schema": {
+              "type": "number"
+            },
+            "required": false
+          },
+          "asOf": {
+            "description": "Shared property",
+            "schema": {},
+            "required": true,
+            "sharedProperty": "eventAt"
+          },
+          "knownAt": {
+            "description": "Shared property",
+            "schema": {},
+            "required": true,
+            "sharedProperty": "knownAt"
+          },
+          "sourceSystem": {
+            "description": "Shared property",
+            "schema": {},
+            "required": true,
+            "sharedProperty": "sourceSystem"
+          },
+          "evidenceDigest": {
+            "description": "Shared property",
+            "schema": {},
+            "required": true,
+            "sharedProperty": "evidenceDigest"
+          }
+        },
+        "groups": [
+          "Market"
+        ],
+        "interfaces": {
+          "PointInTimeObservation": {
+            "properties": {
+              "eventAt": "asOf",
+              "knownAt": "knownAt",
+              "evidenceDigest": "evidenceDigest",
+              "sourceSystem": "sourceSystem"
+            },
+            "links": {},
+            "actions": {}
+          },
+          "Reviewable": {
+            "properties": {},
+            "links": {
+              "reviews": "reviews"
+            },
+            "actions": {
+              "openReview": {
+                "action": "OpenOperationalReview",
+                "parameters": {
+                  "reviewId": "reviewId",
+                  "target": "target",
+                  "reason": "reason",
+                  "recommendations": "recommendations"
+                }
+              }
+            }
+          }
+        }
       },
       {
         "apiName": "Instrument",
@@ -5347,6 +5508,7 @@
               "type": "string",
               "enum": [
                 "MarketRegime",
+                "TransferCorridor",
                 "Opportunity",
                 "PlaybookProgram",
                 "TradingMandate",
@@ -5371,6 +5533,14 @@
           },
           "marketRegimeRef": {
             "description": "关联异常市场体制",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false
+          },
+          "corridorRef": {
+            "description": "关联充提/跨链通道暂停复核",
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
@@ -5465,6 +5635,7 @@
                 "heartbeat_lost",
                 "state_or_digest_drift",
                 "upstream_invalidation",
+                "transfer_corridor_paused",
                 "manual"
               ]
             },
@@ -9279,6 +9450,34 @@
         }
       },
       {
+        "apiName": "TransferCorridorFromUnit",
+        "description": "起始结算与托管载体",
+        "from": {
+          "type": "TransferCorridor",
+          "name": "fromUnit",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "SettlementUnit",
+          "name": "outboundCorridors",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "TransferCorridorToUnit",
+        "description": "目标结算与托管载体",
+        "from": {
+          "type": "TransferCorridor",
+          "name": "toUnit",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "SettlementUnit",
+          "name": "inboundCorridors",
+          "cardinality": "many"
+        }
+      },
+      {
         "apiName": "InstrumentUnderlying",
         "description": "主标的资产或现实事件原语",
         "from": {
@@ -9708,6 +9907,20 @@
         },
         "to": {
           "type": "MarketRegime",
+          "name": "reviews",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "OperationalReviewTransferCorridor",
+        "description": "关联充提/跨链通道暂停复核",
+        "from": {
+          "type": "OperationalReview",
+          "name": "corridor",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "TransferCorridor",
           "name": "reviews",
           "cardinality": "many"
         }
@@ -10401,6 +10614,40 @@
         }
       },
       {
+        "apiName": "embedTextLocal",
+        "description": "纯本地零出网确定性 64 维中英文词元与字符双元组哈希语义向量化函数（满足零外网密钥与受保护对象零出网要求）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "text"
+          ],
+          "properties": {
+            "text": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32000
+            }
+          }
+        },
+        "returns": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "local-embedding"
+          }
+        ],
+        "renderHints": {
+          "category": "semantic"
+        },
+        "version": "1.0.0"
+      },
+      {
         "apiName": "ReadV3DomainSource",
         "description": "通过 Foundry 原生数据连接与管道喂入只读业务投影的源函数",
         "parameters": {
@@ -10414,7 +10661,7 @@
       },
       {
         "apiName": "CompileMandateToRustBundle",
-        "description": "Ontology 大脑 -> Rust 编译器函数：沿图谱读取 TradingMandate、PlaybookProgram、各 Market 精确 Tick/Lot、各 ExecutionVenue 接口能力与 RiskPolicy，自动校验接口兼容性并编译生成驱动 Rust 4 大执行原语的运行包规格",
+        "description": "Ontology 大脑 -> Rust 编译器函数：沿图谱读取 TradingMandate、PlaybookProgram、各 Market 精确 Tick/Lot、各 ExecutionVenue 接口能力、TransferCorridor 通断与 RiskPolicy，自动校验接口兼容性并编译生成驱动 Rust 4 大执行原语的运行包规格",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -10460,6 +10707,8 @@
             "PlaybookProgram",
             "Market",
             "ExecutionVenue",
+            "SettlementUnit",
+            "TransferCorridor",
             "MarginAccount",
             "RiskPolicy",
             "EvaluationReport",
@@ -14693,6 +14942,26 @@
           "contractAddress": "properties.contractAddress",
           "decimals": "properties.decimals",
           "bridgeLatencySec": "properties.bridgeLatencySec"
+        }
+      },
+      {
+        "apiName": "TransferCorridorSource",
+        "objectType": "TransferCorridor",
+        "function": "ReadV3DomainSource",
+        "properties": {
+          "corridorId": "key",
+          "title": "properties.title",
+          "fromUnitRef": "properties.fromUnitRef",
+          "toUnitRef": "properties.toUnitRef",
+          "corridorKind": "properties.corridorKind",
+          "status": "properties.status",
+          "feeUsd": "properties.feeUsd",
+          "etaSeconds": "properties.etaSeconds",
+          "minAmountUsd": "properties.minAmountUsd",
+          "asOf": "properties.asOf",
+          "knownAt": "properties.knownAt",
+          "sourceSystem": "properties.sourceSystem",
+          "evidenceDigest": "properties.evidenceDigest"
         }
       },
       {

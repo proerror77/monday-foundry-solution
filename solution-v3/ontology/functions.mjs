@@ -138,7 +138,28 @@ export const SQL_FUNCTIONS = [
   },
 ];
 
+export const EMBED_TEXT_LOCAL_DEFINITION = {
+  apiName: 'embedTextLocal',
+  version: '1.0.0',
+  description: '纯本地零出网确定性 64 维中英文词元与字符双元组哈希语义向量化函数（满足零外网密钥与受保护对象零出网要求）',
+  parameters: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['text'],
+    properties: {
+      text: { type: 'string', minLength: 1, maxLength: 32_000 },
+    },
+  },
+  returns: {
+    type: 'array',
+    items: { type: 'number' },
+  },
+  typeClasses: [{ kind: 'function-kind', name: 'local-embedding' }],
+  renderHints: { category: 'semantic' },
+};
+
 export const ANALYTICS_AND_DECISION_FUNCTIONS = [
+  EMBED_TEXT_LOCAL_DEFINITION,
   {
     apiName: 'ReadV3DomainSource',
     description: '通过 Foundry 原生数据连接与管道喂入只读业务投影的源函数',
@@ -147,7 +168,7 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
   },
   {
     apiName: 'CompileMandateToRustBundle',
-    description: 'Ontology 大脑 -> Rust 编译器函数：沿图谱读取 TradingMandate、PlaybookProgram、各 Market 精确 Tick/Lot、各 ExecutionVenue 接口能力与 RiskPolicy，自动校验接口兼容性并编译生成驱动 Rust 4 大执行原语的运行包规格',
+    description: 'Ontology 大脑 -> Rust 编译器函数：沿图谱读取 TradingMandate、PlaybookProgram、各 Market 精确 Tick/Lot、各 ExecutionVenue 接口能力、TransferCorridor 通断与 RiskPolicy，自动校验接口兼容性并编译生成驱动 Rust 4 大执行原语的运行包规格',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -156,7 +177,7 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
     },
     returns: { type: 'object' },
     dependencies: {
-      objectTypes: ['TradingMandate', 'PlaybookProgram', 'Market', 'ExecutionVenue', 'MarginAccount', 'RiskPolicy', 'EvaluationReport', 'OperationalReview'],
+      objectTypes: ['TradingMandate', 'PlaybookProgram', 'Market', 'ExecutionVenue', 'SettlementUnit', 'TransferCorridor', 'MarginAccount', 'RiskPolicy', 'EvaluationReport', 'OperationalReview'],
     },
     typeClasses: [{ kind: 'function-kind', name: 'brain-rust-compiler' }],
   },

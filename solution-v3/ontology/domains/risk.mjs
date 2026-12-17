@@ -34,11 +34,12 @@ export const riskDomain = domain(
       id: 'reviewId',
       objectScope: null,
       targetType: field('被复核的具体业务对象类型', oneOf(
-        'MarketRegime', 'Opportunity', 'PlaybookProgram', 'TradingMandate', 'Portfolio', 'MarginAccount',
+        'MarketRegime', 'TransferCorridor', 'Opportunity', 'PlaybookProgram', 'TradingMandate', 'Portfolio', 'MarginAccount',
         'Balance', 'PositionGroup', 'Position', 'Study',
       ), true),
       targetId: valueField('被复核对象的业务主键', 'EntityKey', true),
       marketRegimeRef: ref('MarketRegime', 'reviews', '关联异常市场体制', 'OperationalReviewMarketRegime'),
+      corridorRef: ref('TransferCorridor', 'reviews', '关联充提/跨链通道暂停复核', 'OperationalReviewTransferCorridor'),
       opportunityRef: ref('Opportunity', 'reviews', '关联成本不全或待核查交易机会', 'OperationalReviewOpportunity'),
       programRef: ref('PlaybookProgram', 'reviews', '关联上游数据/模型失效的可执行剧本', 'OperationalReviewPlaybookProgram'),
       mandateRef: ref('TradingMandate', 'reviews', '关联被挂起、漂移或失联的驻场作战令', 'OperationalReviewMandate'),
@@ -51,7 +52,7 @@ export const riskDomain = domain(
       triggerCategory: field('触发异常分类', oneOf(
         'partial_cost', 'leg_imbalance', 'margin_low', 'negative_markout_toxicity',
         'regime_mismatch', 'ledger_mismatch', 'oracle_rule_dispute', 'activation_failure',
-        'heartbeat_lost', 'state_or_digest_drift', 'upstream_invalidation', 'manual',
+        'heartbeat_lost', 'state_or_digest_drift', 'upstream_invalidation', 'transfer_corridor_paused', 'manual',
       )),
       severity: field('严重等级', oneOf('low', 'medium', 'high', 'critical')),
       status: lifecycle('复核工单处置状态机', [

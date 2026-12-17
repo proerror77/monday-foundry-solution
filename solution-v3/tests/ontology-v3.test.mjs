@@ -8,9 +8,12 @@ import { test } from 'node:test';
 import { Ontology, parseOntologySql } from '@mdn-foundry/engine/packages/ontology/model.js';
 import { compileMachineryExecution } from '@mdn-foundry/engine/packages/ontology/process-definition.js';
 import { ontologySchema } from '@mdn-foundry/engine/packages/ontology/schema.js';
+import { objectViewSchema } from '@mdn-foundry/engine/packages/runtime/applications.js';
 import { saveRuleSchema, workflowSchema } from '@mdn-foundry/engine/packages/runtime/automation.js';
 import { loadInstallation } from '@mdn-foundry/engine/packages/runtime/installation.js';
 import { setExpressionSchema } from '@mdn-foundry/engine/packages/runtime/object-sets.js';
+import { semanticConfigureSchema } from '@mdn-foundry/engine/packages/runtime/semantic.js';
+import { semanticIndexBinding } from '@mdn-foundry/engine/packages/runtime/semantic-publication.js';
 import { document as v2 } from '../../solution-v2/ontology/index.mjs';
 import { V3_AUTOMATE_RULES } from '../automate/rules.mjs';
 import { buildV3OperationsSpec } from '../integrations/operations-config.mjs';
@@ -23,15 +26,18 @@ const roles = JSON.parse(readFileSync(new URL('../policies/roles.json', import.m
 const builtPkg = JSON.parse(readFileSync(new URL('../package/mondayv3.package.json', import.meta.url), 'utf8'));
 const builtImplBytes = readFileSync(new URL('../package/implementation.mjs', import.meta.url), 'utf8');
 
-test('MondayV3 3.1.1 compiles cleanly with 25 orthogonal business objects (+ Scenario + 5 ProcessLogs) and Chinese metadata', () => {
+test('MondayV3 3.2.0 compiles cleanly with 26 orthogonal business objects (+ Scenario + 5 ProcessLogs) and Chinese metadata', () => {
   ontologySchema.parse(document);
-  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.1.1']);
+  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.2.0']);
   assert.notEqual(model.document.id, v2.id);
   assert.equal(builtPkg.digest, model.digest, 'Built mondayv3.package.json matches live model digest');
   assert.equal(DOMAINS.map((d) => d.apiName).join(','), 'Market,Opportunity,Strategy,Trading,Risk,Research');
 
-  // 25 core business objects + 1 OntologyScenario + 5 Machinery ProcessLogs = 31 total objectTypes
-  assert.equal(model.document.objectTypes.length, 31);
+  // 26 core business objects (+ TransferCorridor) + 1 OntologyScenario + 5 Machinery ProcessLogs = 32 total objectTypes
+  assert.equal(model.document.objectTypes.length, 32);
+  assert.ok(model.objects.has('TransferCorridor'));
+  assert.ok(model.links.has('TransferCorridorFromUnit'));
+  assert.ok(model.links.has('TransferCorridorToUnit'));
   assert.ok(model.document.objectTypes.length < v2.objectTypes.length);
 
   // Every typeGroup and objectType has Chinese displayName
@@ -177,17 +183,20 @@ test('Scenarios, DecisionPolicies, Machinery SLAs, Automate rules, and Algebraic
   const reviewLog = model.object('OperationalReviewStatusLog');
   assert.ok(reviewLog.machinery.states.some((s) => s.name === 'pending_review' && s.dwellSeconds === 3600));
 
-  assert.equal(V3_AUTOMATE_RULES.length, 8);
+  assert.equal(V3_AUTOMATE_RULES.length, 10);
   let hasInterfaceRule = false;
+  let hasOnModifiedRule = false;
   for (const entry of V3_AUTOMATE_RULES) {
     workflowSchema.parse(entry.workflow);
     saveRuleSchema.parse({ ...entry.rule, workflow: '00000000-0000-4000-8000-000000000001' });
     if (model.interfaces.has(entry.rule.query.type)) hasInterfaceRule = true;
+    if (entry.rule.onModified) hasOnModifiedRule = true;
   }
   assert.ok(hasInterfaceRule, 'At least one Automate rule must query an Interface directly');
+  assert.ok(hasOnModifiedRule, 'At least one Automate rule must exercise 5s onModified field-change trigger');
 
   const ops = buildV3OperationsSpec();
-  assert.equal(ops.savedObjectSets.length, 9);
+  assert.equal(ops.savedObjectSets.length, 10);
   const opsUsed = new Set();
   for (const saved of ops.savedObjectSets) {
     assert.equal(saved.mode, 'dynamic', `Saved Object Set ${saved.name} must be dynamic`);
@@ -196,6 +205,15 @@ test('Scenarios, DecisionPolicies, Machinery SLAs, Automate rules, and Algebraic
   }
   for (const expectedOp of ['difference', 'intersection', 'union', 'traverse', 'query']) {
     assert.ok(opsUsed.has(expectedOp), `Algebraic Object Sets must exercise ${expectedOp}`);
+  }
+
+  // Every ObjectView validates against objectViewSchema and real Ontology properties/links/actions
+  assert.equal(ops.objectViews.length, 8);
+  for (const view of ops.objectViews) {
+    const parsed = objectViewSchema.parse({ ...view, revision: 0 });
+    for (const field of parsed.properties) model.propertyName(parsed.type, parsed.type, field);
+    for (const link of parsed.links) model.navigation(parsed.type, link);
+    for (const action of parsed.actions) model.action(action);
   }
 });
 
@@ -234,6 +252,17 @@ test('§7.3 airgap invariant: zero external effects, zero hot-path ledger mutati
   assert.ok(ops.pipelineSyncSchedules.every((s) => s.quarantineOnSchemaError === true));
   assert.equal(ops.timeSeriesSyncs.length, 3);
   assert.equal(ops.semanticSearchIndexes.length, 4);
+  for (const idx of ops.semanticSearchIndexes) {
+    const cfg = semanticConfigureSchema.parse({
+      name: idx.name,
+      type: idx.type,
+      property: idx.property,
+      embeddingFunction: idx.embeddingFunction,
+      dimensions: idx.dimensions,
+    });
+    const bound = semanticIndexBinding(inst.model, described, cfg);
+    assert.equal(bound.modelVersion, '1.0.0');
+  }
 
   assert.deepEqual(Object.keys(roles.markedTypes).sort(), ['EvaluationReport', 'LearningDirective', 'ValidationSplit']);
   assert.equal(new Set(KEYS.map((k) => k.link)).size, KEYS.length);
