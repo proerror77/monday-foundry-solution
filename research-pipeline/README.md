@@ -11,13 +11,15 @@ All scripts here belong strictly to the **latency-insensitive control & research
 | Path | Role |
 | --- | --- |
 | `configs/*.json` | Pre-registered study specifications (`rsi_r8`, `rsi_r10`), dataset SHA-256 pins, split windows, and Colab specs |
-| `lib/*.py` | Dataset loader (SHA-256 + sealed-holdout guard), feature factories, pure-NumPy folded ResNet inference (`numpy_resnet_infer.py`), statistical gates, and `monday-foundry-seam/v1` emitters |
+| `lib/*.py` | Dataset loader (SHA-256 + sealed-holdout guard), feature factories, pure-NumPy folded ResNet/R30 DL inference (`numpy_resnet_infer.py`, `numpy_r30_dl_infer.py`), statistical gates, and `monday-foundry-seam/v1` emitters |
 | `colab_gpu_aip_adapter.py` | Lightweight Foundry `ComputeEndpoint` (`async_callback`) dispatcher offloading training and inner-dev jobs to Google Colab GPU |
 | `pipeline_worker_r25_foundry.py` | Canonical Foundry-invoked Colab GPU worker (`workerMode="monday_deep_wick_v1"`) training 3-seed LightGBM + 3-seed 1D ResNet and exporting pure-NumPy shadow bundles |
 | `pipeline_worker_r26_foundry.py` | Canonical Foundry-invoked Colab GPU worker (`workerMode="monday_deep_wick_r26_cql_v1"`) training 3-seed PyTorch Offline RL (CQL) post-fill dynamic exit + volatility-adaptive depth + per-symbol cooldown |
 | `pipeline_worker_r27_micro_dl_foundry.py` | Non-rigid Pure DL/ML 5-second multi-exchange microstructure alpha worker (`workerMode="monday_micro_dl_v1"`) training DeepLOB-TCN, MicroTransformer, and multi-scale LightGBM on Bybit L1+Taker+OI+Liq & Binance lead streams |
 | `pipeline_worker_r28_xs_dl_foundry.py` | Non-rigid 4h-24h Cross-Sectional Pure ML/DL Long-Short portfolio worker (`workerMode="monday_xs_dl_4h_v1"`) training Ridge, 3-Seed LightGBM, Temporal-TCN, and Cross-Asset Transformer over 183d Bybit 1h OHLCV+OI+Funding+Premium |
 | `pipeline_worker_r29_micro_mm_foundry.py` | Non-rigid Pure DL `MicroTransformer` 30s+2m Passive Quote-Skew & Adverse-Selection Market-Making worker (`workerMode="monday_micro_mm_v1"`) evaluated across MM rebate, zero-fee, VIP3, and VIP0 Maker fee tiers |
+| `pipeline_worker_r30_ofp_cascade_foundry.py` | Event-driven Order-Flow Persistence × Binance L2 `depth20` Depletion × Sign-Verified Forced Liquidation directional ML/DL worker (`workerMode="monday_ofp_l2_cascade_v1"`) comparing Zero-Fit Continuation, Zero-Fit Exhaustion Fade, Ridge, 3-Seed LightGBM, 3-Seed Causal TCN, and 3-Seed MicroTransformer on `monday.micro_ofp_l2_5s.v1` |
+| `materialize_r30_ofp_l2_panel.py` / `zero_fit_r30_ofp_audit.py` | Strictly causal L2 `depth20` + tick-level run-length + sign-verified liquidation panel materializer (`monday.micro_ofp_l2_5s.v1`) and Phase 1A/1B zero-fit structural audits (`< 2026-12-08` only) |
 | `eval_worker_r25_foundry.py` | Canonical Foundry-invoked frozen-model `inner_development` Colab evaluator (`workerMode="monday_deep_wick_eval_v1"`, strictly `< 2026-12-08T00:00:00Z`, zero refitting) |
 | `pipeline_worker.py` / `pipeline_worker_r8.py` / `pipeline_worker_r10.py` | Frozen admission, R8 template, and R10 diagnostic Colab worker entrypoints retained for contract tests |
 | `foundry_env.sh` | Shell helper loading runtime-only credentials from `~/.config/monday/` (`0600`, never printed or committed) |
@@ -26,6 +28,9 @@ All scripts here belong strictly to the **latency-insensitive control & research
 | `consolidate_seam.py` | Deduplicates and normalizes per-run `seam-manifest/` directories into a single SHA-256-indexed `monday-foundry-seam/v1` bundle (`--base-dir` / `RSI_RESEARCH_ROOT`) |
 | `register_strategy_b_v2_and_directives.mjs` | Idempotent registration of `LD-RSI-R7-01`, `LD-RSI-R8-01`, and `Strategy B v2` (`Strategy -> StrategyProposal -> StrategyVersion -> ValidationProtocol -> StrategyValidation`) |
 | `paper_engine/l2_shadow_runner.py` | Canonical 5-book pure-NumPy L2 `orderbook.200` + Taker Flow CVD + `tickers` shadow engine (zero real money, zero PyTorch runtime; host deployment runbooks live outside this public repo per `AGENTS.md`) |
+| `paper_engine/r30_ofp_l2_shadow_runner.py` | Live read-only dual-venue (Bybit V5 + Binance Futures `depth20`/`aggTrade`/`forceOrder`) 5-book pure-NumPy RSI-R30 v3 equivariant DL shadow engine (zero real money, zero private keys, 250ms latency-aware trade-through) |
+| `paper_engine/deploy_r30_shadow_tokyo.sh` / `check_r30_shadow_status.sh` | Explicit-approval (`DEPLOY_R30_SHADOW_APPROVED=1`) shadow-only deployment helper and read-only status probe targeting `bybit-100usd-paper-tokyo` with SHA-256 Pure-NumPy bundle verification |
+| `paper_engine/tokyo_r30_shadow_to_v3.mjs` | Cloud-native Aliyun Tokyo -> GCP `MondayV3` read-only R30 v3 5-book shadow projector (forced-command SSH, SHA-256/freshness fail-closed, `submit_stream_batch` + `RelateV3DomainRecords`) |
 | `paper_engine/emit_tokyo_shadow_domain_manifests.mjs` | Read-only Paper + R25 L2 Shadow collector emitting `Strategy` and `Trading` `monday-foundry-seam/v1` manifests for `npm run sync:domains` |
 | `paper_engine/strategy_b_paper_runner.py` | Isolated Paper-only Strategy B v2 runner (`PAPER_ONLY_ZERO_REAL_MONEY`, public WS/REST only, zero private keys) |
 | `paper_engine/deploy_paper_tokyo.sh` | Explicit-approval (`DEPLOY_PAPER_APPROVED=1`) Paper deployment helper targeting `bybit-100usd-paper-tokyo` with SHA-256 model verification |

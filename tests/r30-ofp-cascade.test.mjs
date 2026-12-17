@@ -1,0 +1,474 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { buildR30ShadowV3Batches } from '../research-pipeline/paper_engine/tokyo_r30_shadow_to_v3.mjs';
+
+test('R30 OFP x L2 Cascade v2 worker: holdout isolation, liquidation parity, exact Buy<->Sell equivariance, causality, and portfolio accounting', () => {
+  const out = execFileSync('python3', ['-B', '-c', `
+import ast, pathlib, sys
+sys.path.insert(0, 'research-pipeline')
+import colab_gpu_aip_adapter as adapter
+
+# 1. Adapter pins R30 workerMode & exact SHA-256 fail-closed (stdlib-only, runs on every CI host)
+svc = adapter.ColabAipService('train', 'x' * 40, '/bin/false', '', '')
+ok_req = {
+    'ontology': 'MondayV2',
+    'executionMode': 'async_callback',
+    'invocationId': 'inv-r30-ok',
+    'input': {
+        'op': 'train',
+        'trainingSplitName': 'train',
+        'trainingRunId': 'tr-r30-2',
+        'workerMode': 'monday_ofp_l2_cascade_v1',
+        'datasetSnapshotDigest': adapter.PINNED_R30_OFP_L2_PANEL_SHA256,
+        'hyperparameters': {'workerMode': 'monday_ofp_l2_cascade_v1'},
+    },
+}
+parsed = svc.validate_request(ok_req)
+assert parsed['input']['workerMode'] == 'monday_ofp_l2_cascade_v1'
+
+bad_req = dict(ok_req, input=dict(ok_req['input'], datasetSnapshotDigest='0' * 64))
+try:
+    svc.validate_request(bad_req)
+    raise AssertionError('Expected digest mismatch failure')
+except ValueError as e:
+    assert 'Snapshot provenance mismatch' in str(e)
+
+# 2. Static AST & holdout boundary audit (runs even when numpy/torch are absent on minimal CI)
+worker_src = pathlib.Path('research-pipeline/pipeline_worker_r30_ofp_cascade_foundry.py').read_text()
+mat_src = pathlib.Path('research-pipeline/materialize_r30_ofp_l2_panel.py').read_text()
+assert '2026-12-08' in mat_src and 'Holdout violation' in mat_src
+assert adapter.PINNED_R30_OFP_L2_PANEL_SHA256 in worker_src
+assert 'Liquidation sign parity failed' in worker_src
+worker_fns = {n.name for n in ast.parse(worker_src).body if isinstance(n, ast.FunctionDef)}
+for req_fn in ('verify_splits_and_holdout', 'build_r30_channels_and_events', 'simulate_event_portfolio', 'reflect_seq_torch', 'reflect_tab_np'):
+    assert req_fn in worker_fns, f'missing required function {req_fn}'
+
+try:
+    import numpy as np
+    import torch
+except ImportError:
+    print('R30_V3_STATIC_ONLY_OK')
+    sys.exit(0)
+
+import pipeline_worker_r30_ofp_cascade_foundry as r30
+import materialize_r30_ofp_l2_panel as mat
+
+# 2b. Holdout guard rejects >= 2026-12-08
+try:
+    mat.verify_days_before_sealed_holdout(('2026-12-07', '2026-12-08'))
+    raise AssertionError('Expected holdout boundary rejection')
+except ValueError as e:
+    assert 'Holdout violation' in str(e)
+r30.verify_splits_and_holdout()
+
+# 3. Exact Buy<->Sell reflection involution & DL odd-equivariance + strict causality
+torch.manual_seed(7)
+x1 = torch.randn(3, r30.N_CHANNELS, r30.SEQ_LEN)
+x1_ref = r30.reflect_seq_torch(x1)
+assert torch.allclose(r30.reflect_seq_torch(x1_ref), x1, atol=1e-7), 'Seq reflection is not an involution'
+# Verify bid5 (16) <-> ask5 (17) swap
+assert torch.allclose(x1_ref[:, 16, :], x1[:, 17, :]) and torch.allclose(x1_ref[:, 17, :], x1[:, 16, :])
+
+tab_x = np.random.default_rng(7).standard_normal((5, 3 * r30.N_CHANNELS + 6)).astype(np.float64)
+assert np.allclose(r30.reflect_tab_np(r30.reflect_tab_np(tab_x)), tab_x, atol=1e-12), 'Tabular reflection is not an involution'
+
+# Exact odd equivariance: f_eq(reflect(x)) == -f_eq(x) to machine precision
+tcn_eq = r30.EquivariantSeqWrapper(r30.CausalTCNNet()).eval()
+tfm_eq = r30.EquivariantSeqWrapper(r30.MicroTransformerOFPNet()).eval()
+with torch.no_grad():
+    y_tcn = tcn_eq(x1)
+    y_tcn_ref = tcn_eq(x1_ref)
+    assert y_tcn.shape == (3, 3) and torch.isfinite(y_tcn).all()
+    assert float((y_tcn + y_tcn_ref).abs().max().item()) < 1e-5, 'CausalTCN broke Buy<->Sell odd equivariance'
+
+    y_tfm = tfm_eq(x1)
+    y_tfm_ref = tfm_eq(x1_ref)
+    assert y_tfm.shape == (3, 3) and torch.isfinite(y_tfm).all()
+    assert float((y_tfm + y_tfm_ref).abs().max().item()) < 1e-5, 'MicroTransformer broke Buy<->Sell odd equivariance'
+
+# Strict causality check on CausalTCNNet conv stack
+tcn = tcn_eq.base
+with torch.no_grad():
+    x_fut = x1.clone()
+    x_fut[:, :, 40:] = torch.randn_like(x_fut[:, :, 40:]) * 100.0
+    ha = tcn.stem(x1)
+    hb = tcn.stem(x_fut)
+    for dil, blk in zip(tcn.dilations, tcn.blocks):
+        ha = torch.nn.functional.silu(ha + blk(torch.nn.functional.pad(ha, (2 * dil, 0))))
+        hb = torch.nn.functional.silu(hb + blk(torch.nn.functional.pad(hb, (2 * dil, 0))))
+    max_prefix_diff = float((ha[:, :, :40] - hb[:, :, :40]).abs().max().item())
+    assert max_prefix_diff < 1e-6, f'CausalTCN leaked future bars into prefix: {max_prefix_diff}'
+
+# 4. Liquidation sign-parity fail-closed guard + 34-channel build + market-neutralized y_ex
+old_tr = (r30.TR_LO, r30.TR_HI)
+try:
+    r30.TR_LO, r30.TR_HI = 10, 380
+    ns, nb = 36, 400
+    base_px = np.full((ns, nb), 100.0, np.float32)
+    base_px[:, 50:] = 99.5
+    base_px[:, 80:] = 100.0
+    p_syn = {
+        'bb_bid1': base_px - 0.01, 'bb_ask1': base_px + 0.01,
+        'bb_bid1_sz': np.full((ns, nb), 100.0, np.float32), 'bb_ask1_sz': np.full((ns, nb), 100.0, np.float32),
+        'bb_ticker_obs': np.ones((ns, nb), np.uint8),
+        'bb_oi_usd': np.full((ns, nb), 1e7, np.float32), 'bb_mark': base_px, 'bb_index': base_px,
+        'bb_funding': np.zeros((ns, nb), np.float32),
+        'bb_buy_usd': np.full((ns, nb), 1e4, np.float32), 'bb_sell_usd': np.full((ns, nb), 1e4, np.float32),
+        'bb_lrg_buy': np.zeros((ns, nb), np.float32), 'bb_lrg_sell': np.zeros((ns, nb), np.float32),
+        'bb_buy_cnt': np.ones((ns, nb), np.int32), 'bb_sell_cnt': np.ones((ns, nb), np.int32),
+        'bb_same_pairs': np.ones((ns, nb), np.int32), 'bb_tot_pairs': np.full((ns, nb), 2, np.int32),
+        'bb_max_buy_run': np.ones((ns, nb), np.int16), 'bb_max_sell_run': np.ones((ns, nb), np.int16),
+        'bb_end_run_signed': np.zeros((ns, nb), np.int16),
+        'bb_tr_hi': base_px + 0.02, 'bb_tr_lo': base_px - 0.02,
+        'bn_last': base_px,
+        'bn_buy_usd': np.full((ns, nb), 1e4, np.float32), 'bn_sell_usd': np.full((ns, nb), 1e4, np.float32),
+        'bn_lrg_buy': np.zeros((ns, nb), np.float32), 'bn_lrg_sell': np.zeros((ns, nb), np.float32),
+        'bn_buy_cnt': np.ones((ns, nb), np.int32), 'bn_sell_cnt': np.ones((ns, nb), np.int32),
+        'bn_same_pairs': np.ones((ns, nb), np.int32), 'bn_tot_pairs': np.full((ns, nb), 2, np.int32),
+        'bn_max_buy_run': np.ones((ns, nb), np.int16), 'bn_max_sell_run': np.ones((ns, nb), np.int16),
+        'bn_end_run_signed': np.zeros((ns, nb), np.int16),
+        'bn_bid5_usd': np.full((ns, nb), 5e5, np.float32), 'bn_ask5_usd': np.full((ns, nb), 5e5, np.float32),
+        'bn_bid20_usd': np.full((ns, nb), 2e6, np.float32), 'bn_ask20_usd': np.full((ns, nb), 2e6, np.float32),
+        'bn_bid5_min_usd': np.full((ns, nb), 4e5, np.float32), 'bn_ask5_min_usd': np.full((ns, nb), 4e5, np.float32),
+        'bn_bid20_min_usd': np.full((ns, nb), 1.8e6, np.float32), 'bn_ask20_min_usd': np.full((ns, nb), 1.8e6, np.float32),
+        'bn_l2_bid1': base_px - 0.01, 'bn_l2_ask1': base_px + 0.01,
+        'bn_depth_obs': np.ones((ns, nb), np.uint16),
+        'bb_fsell_liq': np.zeros((ns, nb), np.float32), 'bb_fbuy_liq': np.zeros((ns, nb), np.float32),
+        'bn_fsell_liq': np.zeros((ns, nb), np.float32), 'bn_fbuy_liq': np.zeros((ns, nb), np.float32),
+    }
+    p_syn['bb_fsell_liq'][:, 50] = 50000.0
+    p_syn['bb_fbuy_liq'][:, 80] = 50000.0
+    res = r30.build_r30_channels_and_events(p_syn)
+    assert res['norm_34'].shape == (ns, nb, 34) and res['tab_108'].shape == (ns, nb, 108)
+    assert res['y_ex'].shape == (ns, nb, 3)
+    assert res['liq_sign_parity_train']['fsell_ret5_bp'] < 0
+    assert res['liq_sign_parity_train']['fbuy_ret5_bp'] > 0
+    # Verify odd channels are strictly zero-centered and swap pair shares identical (mu, sd)
+    for c in range(34):
+        if r30.CH_PARITY_34[c] < 0:
+            assert res['norm_mu'][0, 0, c] == 0.0
+    assert res['norm_mu'][0, 0, 16] == res['norm_mu'][0, 0, 17]
+    assert res['norm_sd'][0, 0, 16] == res['norm_sd'][0, 0, 17]
+
+    # Inverted sign must fail closed!
+    p_bad = dict(p_syn)
+    p_bad['bb_fsell_liq'] = p_syn['bb_fbuy_liq']
+    p_bad['bb_fbuy_liq'] = p_syn['bb_fsell_liq']
+    try:
+        r30.build_r30_channels_and_events(p_bad)
+        raise AssertionError('Expected inverted liquidation sign rejection')
+    except RuntimeError as e:
+        assert 'Liquidation sign parity failed' in str(e)
+finally:
+    r30.TR_LO, r30.TR_HI = old_tr
+
+# 5. Portfolio simulator exact Continuation vs Fade, Long/Short, & passive trade-through verification
+L = 200
+score = np.zeros((2, L), np.float32)
+shock = np.zeros((2, L), np.int8)
+bid1 = np.full((2, L), 100.0, np.float32)
+ask1 = np.full((2, L), 100.02, np.float32)
+tr_hi = np.full((2, L), 100.01, np.float32)
+tr_lo = np.full((2, L), 100.01, np.float32)
+vb = np.ones((2, L), np.bool_)
+score[0, 10] = 25.0   # Long Fade
+shock[0, 10] = -1
+bid1[0, 30:] = 101.0
+ask1[0, 30:] = 101.02
+
+sim_nofill = r30.simulate_event_portfolio(score, shock, bid1, ask1, tr_hi, tr_lo, vb, 15.0, 20, 'passive_entry', 7.5)
+assert sim_nofill['n'] == 0
+
+tr_lo[0, 11] = 99.99
+sim_fill = r30.simulate_event_portfolio(score, shock, bid1, ask1, tr_hi, tr_lo, vb, 15.0, 20, 'passive_entry', 7.5)
+assert sim_fill['n'] == 1 and sim_fill['n_fade'] == 1 and sim_fill['n_cont'] == 0 and sim_fill['n_long'] == 1 and sim_fill['n_short'] == 0
+assert sim_fill['mean_gross_bps'] > 95.0 and sim_fill['mean_net_bps'] > 85.0
+
+print('R30_V3_TESTS_OK')
+`], { encoding: 'utf8' });
+  const lastLine = out.trim().split(/\r?\n/).at(-1) ?? '';
+  assert.ok(lastLine === 'R30_V3_TESTS_OK' || lastLine === 'R30_V3_STATIC_ONLY_OK', `unexpected output: ${out}`);
+});
+
+test('R30 Live Shadow Engine: Pure-NumPy PyTorch parity, ring feature parity, liquidation convention, and 250ms trade-through fills', () => {
+  const out = execFileSync('python3', ['-B', '-c', `
+import ast, pathlib, sys, time
+sys.path.insert(0, 'research-pipeline')
+sys.path.insert(0, 'research-pipeline/lib')
+sys.path.insert(0, 'research-pipeline/paper_engine')
+
+# 0. Static safety & AST audit (runs even when numpy/torch are absent on minimal CI)
+runner_src = pathlib.Path('research-pipeline/paper_engine/r30_ofp_l2_shadow_runner.py').read_text()
+infer_src = pathlib.Path('research-pipeline/lib/numpy_r30_dl_infer.py').read_text()
+deploy_src = pathlib.Path('research-pipeline/paper_engine/deploy_r30_shadow_tokyo.sh').read_text()
+assert 'SHADOW_ONLY_ZERO_REAL_MONEY' in runner_src
+assert 'DEPLOY_R30_SHADOW_APPROVED' in deploy_src
+for forbidden in ('/v5/order/create', 'X-BAPI-SIGN', 'BYBIT_API_SECRET', 'import torch'):
+    assert forbidden not in runner_src, f'forbidden live/torch token {forbidden!r} in shadow runner'
+ast.parse(runner_src)
+ast.parse(infer_src)
+
+try:
+    import numpy as np
+except ImportError:
+    print('R30_SHADOW_STATIC_ONLY_OK')
+    sys.exit(0)
+
+import numpy_r30_dl_infer as npdl
+import r30_ofp_l2_shadow_runner as sr
+
+# 1. Pure-NumPy CausalTCN + MicroTransformer exact parity vs PyTorch (when torch is installed)
+try:
+    import torch
+    import pipeline_worker_r30_ofp_cascade_foundry as r30
+    HAS_TORCH = True
+except ImportError:
+    HAS_TORCH = False
+
+if HAS_TORCH:
+    torch.manual_seed(123)
+    pt_tcn = r30.EquivariantSeqWrapper(r30.CausalTCNNet()).eval()
+    pt_tfm = r30.EquivariantSeqWrapper(r30.MicroTransformerOFPNet()).eval()
+    weights = {'norm_mu': np.zeros((1, 1, 34), np.float32), 'norm_sd': np.ones((1, 1, 34), np.float32)}
+    sd_t = pt_tcn.state_dict()
+    weights['tcn_s0_stem_w'], weights['tcn_s0_stem_b'] = npdl._fold_conv_bn_state(sd_t, 'base.stem.0', 'base.stem.1')
+    for bi in range(5):
+        weights[f'tcn_s0_b{bi}_c1_w'], weights[f'tcn_s0_b{bi}_c1_b'] = npdl._fold_conv_bn_state(sd_t, f'base.blocks.{bi}.0', f'base.blocks.{bi}.1')
+        weights[f'tcn_s0_b{bi}_c2_w'], weights[f'tcn_s0_b{bi}_c2_b'] = npdl._fold_conv_bn_state(sd_t, f'base.blocks.{bi}.4', f'base.blocks.{bi}.5')
+    for kd, ks in (('h0_w','base.head.0.weight'),('h0_b','base.head.0.bias'),('h1_w','base.head.1.weight'),('h1_b','base.head.1.bias'),('h4_w','base.head.4.weight'),('h4_b','base.head.4.bias')):
+        weights[f'tcn_s0_{kd}'] = sd_t[ks].numpy().astype(np.float32)
+
+    sd_m = pt_tfm.state_dict()
+    for kd, ks in (('pp0_w','base.patch_proj.0.weight'),('pp0_b','base.patch_proj.0.bias'),('pp1_w','base.patch_proj.1.weight'),('pp1_b','base.patch_proj.1.bias'),('pos_emb','base.pos_emb'),('ap_w','base.attn_pool.weight'),('ap_b','base.attn_pool.bias'),('h0_w','base.head.0.weight'),('h0_b','base.head.0.bias'),('h1_w','base.head.1.weight'),('h1_b','base.head.1.bias'),('h4_w','base.head.4.weight'),('h4_b','base.head.4.bias')):
+        weights[f'tfm_s0_{kd}'] = sd_m[ks].numpy().astype(np.float32)
+    for li in range(2):
+        bp = f'base.encoder.layers.{li}'
+        for kd, ks in (('n1_w',f'{bp}.norm1.weight'),('n1_b',f'{bp}.norm1.bias'),('in_w',f'{bp}.self_attn.in_proj_weight'),('in_b',f'{bp}.self_attn.in_proj_bias'),('out_w',f'{bp}.self_attn.out_proj.weight'),('out_b',f'{bp}.self_attn.out_proj.bias'),('n2_w',f'{bp}.norm2.weight'),('n2_b',f'{bp}.norm2.bias'),('f1_w',f'{bp}.linear1.weight'),('f1_b',f'{bp}.linear1.bias'),('f2_w',f'{bp}.linear2.weight'),('f2_b',f'{bp}.linear2.bias')):
+            weights[f'tfm_s0_l{li}_{kd}'] = sd_m[ks].numpy().astype(np.float32)
+
+    ens = npdl.NumpyR30EquivariantEnsemble(weights, n_seeds=1)
+    x = np.random.default_rng(77).standard_normal((8, 34, 60)).astype(np.float32)
+    with torch.no_grad():
+        yt = pt_tcn(torch.from_numpy(x)).numpy() * 20.0
+        ym = pt_tfm(torch.from_numpy(x)).numpy() * 20.0
+    got = ens.predict_bps(x)
+    assert np.max(np.abs(got['tcn_bps'] - yt)) < 1e-3, f'TCN parity diff {np.max(np.abs(got[\"tcn_bps\"] - yt))}'
+    assert np.max(np.abs(got['tfm_bps'] - ym)) < 1e-3, f'TFM parity diff {np.max(np.abs(got[\"tfm_bps\"] - ym))}'
+    got_ref = ens.predict_bps(npdl.reflect_seq_np(x))
+    assert np.max(np.abs(got['ens_bps'] + got_ref['ens_bps'])) < 1e-5, 'Ensemble broke antisymmetry'
+
+# 2. LiveBarAccumulator liquidation sign convention (Bybit S==Buy is forced SELL; Binance S==SELL is forced SELL)
+acc = sr.LiveBarAccumulator()
+acc.on_bybit_liquidation({'s': 'BTCUSDT', 'S': 'Buy', 'p': '100000', 'v': '0.5'})
+acc.on_bybit_liquidation({'s': 'BTCUSDT', 'S': 'Sell', 'p': '100000', 'v': '0.1'})
+acc.on_binance_forceorder({'s': 'BTCUSDT', 'S': 'SELL', 'ap': '100000', 'q': '0.4'})
+acc.on_binance_forceorder({'s': 'BTCUSDT', 'S': 'BUY', 'ap': '100000', 'q': '0.2'})
+snap = acc.snapshot_and_reset()
+assert snap['bb_fsell_liq'][0] == 50000.0 and snap['bb_fbuy_liq'][0] == 10000.0
+assert snap['bn_fsell_liq'][0] == 40000.0 and snap['bn_fbuy_liq'][0] == 20000.0
+
+# 3. RingBuffer 34-channel parity vs offline build_r30_channels_and_events
+ring = sr.R30RingBuffer(cap=200)
+ns, nb = 36, 120
+rng = np.random.default_rng(42)
+base_px = np.full((ns, nb), 100.0, np.float32)
+base_px[:, 50:] = 99.5
+base_px[:, 80:] = 100.0
+panel = {
+    'bb_bid1': base_px - 0.01, 'bb_ask1': base_px + 0.01,
+    'bb_bid1_sz': np.full((ns, nb), 100.0, np.float32), 'bb_ask1_sz': np.full((ns, nb), 100.0, np.float32),
+    'bb_ticker_obs': np.ones((ns, nb), np.uint8),
+    'bb_oi_usd': np.full((ns, nb), 1e7, np.float32), 'bb_mark': base_px, 'bb_index': base_px,
+    'bb_funding': np.zeros((ns, nb), np.float32),
+    'bb_buy_usd': rng.uniform(5e3, 2e4, (ns, nb)).astype(np.float32), 'bb_sell_usd': rng.uniform(5e3, 2e4, (ns, nb)).astype(np.float32),
+    'bb_lrg_buy': np.zeros((ns, nb), np.float32), 'bb_lrg_sell': np.zeros((ns, nb), np.float32),
+    'bb_buy_cnt': np.ones((ns, nb), np.int32), 'bb_sell_cnt': np.ones((ns, nb), np.int32),
+    'bb_same_pairs': np.ones((ns, nb), np.int32), 'bb_tot_pairs': np.full((ns, nb), 6, np.int32),
+    'bb_max_buy_run': np.ones((ns, nb), np.int16), 'bb_max_sell_run': np.ones((ns, nb), np.int16),
+    'bb_end_run_signed': np.zeros((ns, nb), np.int16),
+    'bb_tr_hi': base_px + 0.02, 'bb_tr_lo': base_px - 0.02,
+    'bn_last': base_px,
+    'bn_buy_usd': rng.uniform(5e3, 2e4, (ns, nb)).astype(np.float32), 'bn_sell_usd': rng.uniform(5e3, 2e4, (ns, nb)).astype(np.float32),
+    'bn_lrg_buy': np.zeros((ns, nb), np.float32), 'bn_lrg_sell': np.zeros((ns, nb), np.float32),
+    'bn_buy_cnt': np.ones((ns, nb), np.int32), 'bn_sell_cnt': np.ones((ns, nb), np.int32),
+    'bn_same_pairs': np.ones((ns, nb), np.int32), 'bn_tot_pairs': np.full((ns, nb), 6, np.int32),
+    'bn_max_buy_run': np.ones((ns, nb), np.int16), 'bn_max_sell_run': np.ones((ns, nb), np.int16),
+    'bn_end_run_signed': np.zeros((ns, nb), np.int16),
+    'bn_bid5_usd': np.full((ns, nb), 5e5, np.float32), 'bn_ask5_usd': np.full((ns, nb), 5e5, np.float32),
+    'bn_bid20_usd': np.full((ns, nb), 2e6, np.float32), 'bn_ask20_usd': np.full((ns, nb), 2e6, np.float32),
+    'bn_bid5_min_usd': np.full((ns, nb), 4e5, np.float32), 'bn_ask5_min_usd': np.full((ns, nb), 4e5, np.float32),
+    'bn_bid20_min_usd': np.full((ns, nb), 1.8e6, np.float32), 'bn_ask20_min_usd': np.full((ns, nb), 1.8e6, np.float32),
+    'bn_l2_bid1': base_px - 0.01, 'bn_l2_ask1': base_px + 0.01,
+    'bn_depth_obs': np.ones((ns, nb), np.uint16),
+    'bb_fsell_liq': np.zeros((ns, nb), np.float32), 'bb_fbuy_liq': np.zeros((ns, nb), np.float32),
+    'bn_fsell_liq': np.zeros((ns, nb), np.float32), 'bn_fbuy_liq': np.zeros((ns, nb), np.float32),
+}
+panel['bb_fsell_liq'][:, 50] = 50000.0
+panel['bb_fbuy_liq'][:, 80] = 50000.0
+if HAS_TORCH:
+    old_tr = (r30.TR_LO, r30.TR_HI)
+    try:
+        r30.TR_LO, r30.TR_HI = 10, 110
+        off = r30.build_r30_channels_and_events(panel)
+    finally:
+        r30.TR_LO, r30.TR_HI = old_tr
+    for t in range(nb):
+        ring.append({k: panel[k][:, t] for k in panel})
+    live = ring.compute_latest_features(off['norm_mu'], off['norm_sd'])
+    off_seq = np.transpose(off['norm_34'][:, nb - 60:nb, :], (0, 2, 1))
+    max_feat_diff = float(np.max(np.abs(live['norm_seq'] - off_seq)))
+    assert max_feat_diff < 1e-4, f'Live ring vs offline training 34ch feature mismatch: {max_feat_diff}'
+else:
+    for t in range(nb):
+        ring.append({k: panel[k][:, t] for k in panel})
+    live = ring.compute_latest_features(np.zeros((1, 1, 34), np.float32), np.ones((1, 1, 34), np.float32))
+    assert live is not None and live['norm_seq'].shape == (36, 34, 60)
+
+# 4. ShadowBook 250ms latency-aware trade-through fill verification
+bk = sr.ShadowBook('test_book', 'passive_entry', 30.0, 7.5, 120.0, hold_bars=5)
+scores = np.zeros(36, np.float32)
+scores[0] = 40.0  # Long signal
+feat = {
+    'bid1': np.full(36, 100.0), 'ask1': np.full(36, 100.02), 'valid_bbo': np.ones(36, np.bool_),
+    'shock_dir': np.full(36, -1, np.int8), 'spread_bps': np.full(36, 2.0),
+    'b5_usd': np.full(36, 5e5), 'a5_usd': np.full(36, 5e5),
+    'fsell_60s': np.full(36, 5e4), 'fbuy_60s': np.zeros(36), 'idio_liq_share': np.full(36, -0.2),
+}
+bk.on_bar_close(100, 1_000_000, scores, feat, armed=True)
+assert 0 in bk.pending_limit and len(bk.open_pos) == 0
+# Trade within 250ms latency window MUST NOT fill!
+assert bk.on_live_bybit_trade(0, 99.90, 1_000_200, 100) is None
+# Trade at lim_px (no trade-through) MUST NOT fill!
+assert bk.on_live_bybit_trade(0, 100.00, 1_000_500, 100) is None
+# Trade strictly below lim_px AFTER 250ms MUST fill!
+ev = bk.on_live_bybit_trade(0, 99.99, 1_000_500, 100)
+assert ev is not None and 0 in bk.open_pos
+
+print('R30_SHADOW_TESTS_OK')
+`], { encoding: 'utf8' });
+  const lastLine = out.trim().split(/\r?\n/).at(-1) ?? '';
+  assert.ok(lastLine === 'R30_SHADOW_TESTS_OK' || lastLine === 'R30_SHADOW_STATIC_ONLY_OK', `unexpected output: ${out}`);
+});
+
+test('R30 Tokyo -> MondayV3 projector: warmup + settled trades + fail-closed drift/staleness gates', () => {
+  const nowMs = Date.parse('2026-12-17T06:30:00.000Z');
+  const srcSha = 'a8e2356e4c154b6cde1019a06f2df4545304a6b30560227e0e5e38af9dce668d';
+  const wtSha = 'ffc8b16a138a9dac3b93a9c90baadaba2871d7e662be0a05acbe28daf705a2ce';
+  const codeSha = '20b895efb2650a4e0eb796a25bd36cf6598accefdb58f206290a6c2348af01cd';
+  const statusSha = '1111111111111111111111111111111111111111111111111111111111111111';
+  const tradesSha = '2222222222222222222222222222222222222222222222222222222222222222';
+
+  const makeRemote = (overrides = {}) => ({
+    host: 'bybit-paper-tyo',
+    r30Shadow: {
+      statusSha256: statusSha,
+      tradesSha256: tradesSha,
+      codeSha256: codeSha,
+      inferSha256: 'bfd6f6d61692f98addd3ad0cc47834f4f6b2cc87f363f261aa6cac2527473c80',
+      manifestSha256: '000770f228523bdd908ff490aaab30ad06833fa0056dd30863ba7ab5ee876b91',
+      weightsSha256: wtSha,
+      status: {
+        schema: 'monday.r30_ofp_l2_shadow_status.v1',
+        service: 'bybit-r30-ofp-l2-shadow',
+        mode: 'SHADOW_ONLY_ZERO_REAL_MONEY',
+        study_id: 'gov:study:micro-ofp-cascade-202612',
+        plan_version_id: 'gov:plan:micro-ofp-cascade-v3',
+        source_bundle_sha256: srcSha,
+        numpy_weights_sha256: wtSha,
+        started_at: '2026-12-17T05:46:35Z',
+        updated_at: '2026-12-17T06:29:55Z',
+        rss_mb: 74.1,
+        ws_health: {
+          bybit_connected: true,
+          binance_connected: true,
+          bars_completed: 50,
+          warmup_bars_required: 360,
+          armed: false,
+          valid_bbo_syms: 36,
+          l2_covered_syms: 36,
+          last_infer_ms: 4.2,
+        },
+        books: {
+          book0_arm6_pas7p5_sl120: { mode: 'passive_entry', hurdle_bps: 34.63, fee_rt_bps: 7.5, stop_loss_bps: 120.0, n_trades: 0, n_open: 0, n_pending: 0, signals_seen: 0, passive_submitted: 0, passive_expired: 0, equity_usd: 1000.0, ret_pct: 0.0, max_dd_pct: 0.0 },
+          book1_arm5_tfm_pas7p5_sl120: { mode: 'passive_entry', hurdle_bps: 41.46, fee_rt_bps: 7.5, stop_loss_bps: 120.0, n_trades: 0, n_open: 0, n_pending: 0, signals_seen: 0, passive_submitted: 0, passive_expired: 0, equity_usd: 1000.0, ret_pct: 0.0, max_dd_pct: 0.0 },
+          book2_arm6_taker11_sl250: { mode: 'taker', hurdle_bps: 34.63, fee_rt_bps: 11.0, stop_loss_bps: 250.0, n_trades: 0, n_open: 0, n_pending: 0, signals_seen: 0, passive_submitted: 0, passive_expired: 0, equity_usd: 1000.0, ret_pct: 0.0, max_dd_pct: 0.0 },
+          book3_arm1_syncfade_pas7p5: { mode: 'passive_entry', hurdle_bps: 15.0, fee_rt_bps: 7.5, stop_loss_bps: 120.0, n_trades: 0, n_open: 0, n_pending: 0, signals_seen: 0, passive_submitted: 0, passive_expired: 0, equity_usd: 1000.0, ret_pct: 0.0, max_dd_pct: 0.0 },
+          book4_arm0_cont_pas7p5: { mode: 'passive_entry', hurdle_bps: 15.0, fee_rt_bps: 7.5, stop_loss_bps: 120.0, n_trades: 0, n_open: 0, n_pending: 0, signals_seen: 0, passive_submitted: 0, passive_expired: 0, equity_usd: 1000.0, ret_pct: 0.0, max_dd_pct: 0.0 },
+        },
+        ...overrides.status,
+      },
+      trades: overrides.trades || [],
+      ...overrides.r30Shadow,
+    },
+    ...overrides.top,
+  });
+
+  // 1. Warmup snapshot (0 trades, armed=false)
+  const warmup = buildR30ShadowV3Batches(makeRemote(), nowMs);
+  const bySource = Object.fromEntries(warmup.orderedBatches);
+  assert.equal(warmup.strategyId, 'src:strategy:r30-ofp-l2-cascade-dl');
+  assert.equal(warmup.versionId, `src:version:r30-ofp-l2-cascade-dl:${srcSha.slice(0, 12)}`);
+  assert.equal(bySource.StrategySource.length, 1);
+  assert.equal(bySource.StrategySource[0].properties.strategyFamily, 'frozen_model');
+  assert.equal(bySource.StrategyVersionSource[0].properties.modelDigest, wtSha);
+  assert.equal(bySource.StrategyVersionSource[0].properties.bundleDigest, undefined);
+  assert.equal(bySource.TradingRuntimeSource[0].properties.environment, 'shadow');
+  assert.equal(bySource.TradingRuntimeSource[0].properties.tradingMode, 'paused');
+  assert.equal(bySource.PortfolioSource.length, 5);
+  assert.equal(bySource.TradingAccountSource.length, 5);
+  assert.equal(bySource.TradingAccountSource[0].properties.accountMode, 'SHADOW');
+  assert.equal(bySource.BalanceSource.length, 5);
+  assert.equal(bySource.PortfolioSnapshotSource.length, 5);
+  assert.equal(bySource.ExecutionQualityRollupSource.length, 5);
+  assert.equal(bySource.ExecutionHealthObservationSource.length, 1);
+  assert.equal(bySource.OrderSource.length, 0);
+  assert.equal(bySource.FillSource.length, 0);
+
+  // 2. Armed snapshot with settled passive + taker trades
+  const armed = buildR30ShadowV3Batches(makeRemote({
+    status: {
+      ws_health: {
+        bybit_connected: true,
+        binance_connected: true,
+        bars_completed: 420,
+        warmup_bars_required: 360,
+        armed: true,
+        valid_bbo_syms: 36,
+        l2_covered_syms: 36,
+        last_infer_ms: 5.1,
+      },
+    },
+    trades: [
+      { event: 'passive_fill', ts: '2026-12-17T06:00:00Z', book: 'book0_arm6_pas7p5_sl120', sym: 'ETHUSDT' },
+      {
+        event: 'close', ts: '2026-12-17T06:25:00Z', ts_ms: 1797488700000,
+        book: 'book0_arm6_pas7p5_sl120', sym: 'ETHUSDT', side: 1, is_cont: false,
+        entry_px: 3500.5, exit_px: 3510.25, gross_bp: 27.85, net_bp: 20.35, pnl_usd: 0.5088, hold_bars: 360, reason: 'ttl',
+      },
+      {
+        event: 'close', ts: '2026-12-17T06:26:00Z', ts_ms: 1797488760000,
+        book: 'book2_arm6_taker11_sl250', sym: 'SOLUSDT', side: -1, is_cont: true,
+        entry_px: 210.1, exit_px: 209.0, gross_bp: 52.36, net_bp: 41.36, pnl_usd: 1.034, hold_bars: 360, reason: 'ttl',
+      },
+    ],
+  }), nowMs);
+  const armedBySource = Object.fromEntries(armed.orderedBatches);
+  assert.equal(armedBySource.TradingRuntimeSource[0].properties.tradingMode, 'normal');
+  assert.equal(armedBySource.InstrumentSource.length, 2);
+  assert.equal(armedBySource.MarketSource.length, 2);
+  assert.equal(armedBySource.OrderSource.length, 4);
+  assert.equal(armedBySource.FillSource.length, 4);
+  const ethEntryOrder = armedBySource.OrderSource.find(o => o.properties.title.includes('ETHUSDT') && o.properties.reduceOnly === false);
+  const solEntryOrder = armedBySource.OrderSource.find(o => o.properties.title.includes('SOLUSDT') && o.properties.reduceOnly === false);
+  assert.equal(ethEntryOrder.properties.tif, 'PostOnly');
+  assert.equal(ethEntryOrder.properties.side, 'buy');
+  assert.equal(solEntryOrder.properties.tif, 'IOC');
+  assert.equal(solEntryOrder.properties.side, 'sell');
+
+  // 3. Fail-closed rejections
+  assert.throws(() => buildR30ShadowV3Batches(makeRemote({ status: { mode: 'LIVE_SMALL' } }), nowMs), /Refusing non-shadow/);
+  assert.throws(() => buildR30ShadowV3Batches(makeRemote({ status: { updated_at: '2026-12-17T05:00:00Z' } }), nowMs), /heartbeat stale/);
+  assert.throws(() => buildR30ShadowV3Batches(makeRemote({ r30Shadow: { weightsSha256: '0'.repeat(64) } }), nowMs), /weights digest drift/);
+  assert.throws(() => buildR30ShadowV3Batches(makeRemote({ top: { host: 'unknown-host' } }), nowMs), /Unexpected remote host/);
+});
