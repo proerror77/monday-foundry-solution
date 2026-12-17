@@ -1,13 +1,10 @@
-// Native Foundry DecisionPolicies powering closed-loop learning across
-// Strategy Promotion, Capital Allocation, and Research Decisions.
-// Each policy binds `DecisionLog` (implements `DecisionRecord`) to `DecisionObservation`
-// (implements `DecisionOutcomeObservation`), automatically recalling prior verified lessons
-// at Scenario review time and tracking post-decision outcomes via Machinery `autoObserve`.
+// MondayV3 (v3.1.0) Native Foundry DecisionPolicies powering closed-loop learning across
+// Frontline Mandate Promotion, Portfolio Risk & Margin Governance, and Multi-Cloud Research Studies.
 
 export const DECISION_POLICIES = [
   {
-    apiName: 'StrategyPromotionDecisionLoop',
-    description: 'Recall prior promotion lessons during StrategyDeployment/StrategyValidation Scenario review and verify outcomes against subsequent ExecutionQualityRollup observations',
+    apiName: 'MandatePromotionDecisionLoop',
+    description: '在审阅 TradingMandate / PlaybookProgram 派发与晋升方案时自动召回历史教训，并用后续前线 ExecutionTelemetry 核验实测结果',
     decisionType: 'DecisionLog',
     observationType: 'DecisionObservation',
     observationSource: 'DecisionObservationSource',
@@ -26,8 +23,8 @@ export const DECISION_POLICIES = [
     sandboxOnly: false,
   },
   {
-    apiName: 'AllocationDecisionLoop',
-    description: 'Track capital allocation Scenario approvals against realized PortfolioSnapshot drawdown and PnL outcomes',
+    apiName: 'PortfolioRiskDecisionLoop',
+    description: '在审阅 RiskPolicy / Portfolio / PositionGroup 风控与保证金调仓方案时召回历史风控经验，并对账后续实际回撤与缓冲率',
     decisionType: 'DecisionLog',
     observationType: 'DecisionObservation',
     observationSource: 'DecisionObservationSource',
@@ -47,7 +44,7 @@ export const DECISION_POLICIES = [
   },
   {
     apiName: 'ResearchDecisionLoop',
-    description: 'Recall prior falsified research assumptions and verify Study direction decisions against independent EvaluationReports',
+    description: '在审阅 Study / EvaluationReport 研究方案时自动召回过往被证伪假设，并用独立盲测与纸面实测结果完成核验闭环',
     decisionType: 'DecisionLog',
     observationType: 'DecisionObservation',
     observationSource: 'DecisionObservationSource',

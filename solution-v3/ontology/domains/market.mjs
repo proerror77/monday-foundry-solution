@@ -1,119 +1,141 @@
-// Market Core Domain: Asset, BlockchainNetwork, AssetRepresentation,
-// ExecutionVenue, ProtocolDeployment, Instrument, Market, MarketObservation.
-// Unified across CEX, DEX/AMM, and Prediction Markets with bitemporal rules
-// and native TimeSeries attached directly to Market.
+// 域 1：标的原语、逻辑约束图与市场物理域（6 个核心对象）
+// Underlying -> SettlementUnit + Instrument(递归合成与平价关系，无交易所耦合) + ExecutionVenue(物理接口能力) -> Market -> MarketRegime
 import { timeSeriesJsonSchema } from '@mdn-foundry/engine/packages/ontology/time-series.js';
 import {
-  count, derivedField, domain, entity, field, history, inlineTimeSeries, oneOf,
+  count, derivedField, domain, entity, field, inlineTimeSeries, list, number, oneOf,
   ref, refs, reqRef, sharedField, structField, text, timeSeriesRef, valueField,
 } from '../define.mjs';
+import { reviewableImpl } from '../interfaces.mjs';
 
 export const marketDomain = domain(
   'Market',
-  '市场内核',
-  'Canonical multi-venue assets, chains, venues, instruments, markets, and point-in-time observations',
+  '市场原语与约束图',
+  '统一抽象资产与现实事件原语、结算托管载体、去场所化的收益/合成合约、场所物理接口能力、具体市场/流动性池与实时市场体制',
   [
-    entity('Asset', 'Asset', 'Canonical asset identified by source identity; symbol alone never implies cross-chain fungibility', {
-      symbol: valueField('Display symbol', 'AssetCode', true),
-      assetClass: field('Asset class aligned with rust_hft AssetClass', oneOf(
+    entity('Underlying', '底层标的原语', '一切收益与风险的底层锚点：既涵盖加密/法币资产与宏观指数，也涵盖预测市场的现实世界事件命题及事件间互斥/蕴含逻辑树', {
+      id: 'underlyingId',
+      symbol: valueField('标准代号（如 ETH、BTC、USDT、FOMC-202612）', 'AssetCode', true),
+      kind: field('标的原语类别', oneOf('crypto_asset', 'fiat', 'macro_index', 'tokenized_security', 'world_event'), true),
+      assetClass: field('资产大类（对齐 rust_hft AssetClass）', oneOf(
         'crypto', 'tokenized_security', 'equity', 'etf', 'pre_ipo', 'rwa', 'prediction_market', 'fiat',
       ), true),
-    }),
-
-    entity('BlockchainNetwork', 'Blockchain Network', 'Distinct ledger and execution environment with explicit finality semantics', {
-      chainId: valueField('Namespaced chain identifier', 'ChainId', true),
-      networkFamily: field('Ledger family', oneOf('evm', 'solana', 'move', 'other'), true),
-      finalityProfile: field('Finality profile matching hft-evm-chain-feed', oneOf('l1_finalized', 'l2_rollup', 'pos_checkpoint', 'slot_finalized', 'other')),
-    }),
-
-    entity('AssetRepresentation', 'Asset Representation', 'Venue or network unit with independent custody, transfer, and redemption rules', {
-      assetRef: reqRef('Asset', 'representations', 'Underlying asset'),
-      networkRef: ref('BlockchainNetwork', 'representations', 'Issuing network when on-chain'),
-      nativeId: valueField('Native token contract, mint, or venue currency ID', 'EntityKey', true),
-      kind: field('Representation form', oneOf('custodial', 'native', 'wrapped', 'bridged', 'token', 'other'), true),
-      decimals: field('Decimal places in atomic units', { ...count, maximum: 36 }),
-    }),
-
-    entity('ExecutionVenue', 'Execution Venue', 'Unified CEX, DEX, broker, or chain execution venue aligned with rust_hft VenueId', {
-      id: 'venueId',
-      bitemporal: true,
-      venueCode: sharedField('venueCode', true),
-      kind: field('Venue category', oneOf('exchange', 'broker', 'chain', 'prediction_clob'), true),
-      exchangeModel: field('Operating model', oneOf('cex', 'dex', 'hybrid'), true),
-      networkFamily: field('Network family when on-chain', oneOf('evm', 'solana', 'move', 'other')),
-      chainId: valueField('Execution chain ID when on-chain', 'ChainId'),
-      settlementChainId: valueField('Settlement chain ID when distinct from execution chain', 'ChainId'),
-      protocolId: valueField('Protocol deployment identifier', 'EntityKey'),
-      deploymentVersion: field('Protocol deployment version', text),
-      settlementModel: field('How trades settle', oneOf('internal_ledger', 'on_chain', 'clearing', 'hybrid')),
-      custodyModel: field('Asset custody model', oneOf('custodial', 'self_custody', 'smart_contract', 'hybrid')),
-      rulesVersion: field('Rules or capability version', text),
-      status: field('Venue status', oneOf('active', 'restricted', 'closed', 'unknown'), true),
-    }),
-
-    entity('ProtocolDeployment', 'Protocol Deployment', 'Immutable smart-contract protocol deployment on one network', {
-      networkRef: reqRef('BlockchainNetwork', 'deployments', 'Execution network'),
-      venueRef: ref('ExecutionVenue', 'deployments', 'Logical execution venue'),
-      protocolId: valueField('Protocol identifier (e.g. uniswap_v3, uniswap_v4, orca_whirlpool)', 'EntityKey', true),
-      factoryAddress: valueField('Factory or program address', 'EntityKey'),
-      version: field('Protocol version', text),
-    }),
-
-    entity('Instrument', 'Instrument', 'Unified tradable instrument covering spot, perp, future, AMM pool, and event contract', {
-      id: 'instrumentId',
-      bitemporal: true,
-      venueRef: reqRef('ExecutionVenue', 'instruments', 'Owning execution venue'),
-      instrumentKey: sharedField('instrumentKey', true),
-      symbol: field('Native symbol on the venue', text, true),
-      marketMechanism: field('Matching or pricing mechanism', oneOf('order_book', 'amm', 'hybrid', 'rfq', 'auction', 'other'), true),
-      productKind: field('Product kind aligned with rust_hft ProductType', oneOf('spot', 'perpetual', 'future', 'option', 'event_contract', 'tokenized_security', 'other'), true),
-      pricingModel: field('Price formation model', oneOf('order_book', 'amm_curve', 'oracle', 'index', 'hybrid')),
-      baseAssetRef: ref('Asset', 'baseInstruments', 'Base asset'),
-      quoteAssetRef: ref('Asset', 'quoteInstruments', 'Quote asset'),
-      poolId: valueField('Pool ID or contract address for AMM instruments', 'EntityKey'),
-      derivativeSpec: structField('Derivative contract specification', 'DerivativeSpec'),
-      predictionSpec: structField('Prediction market outcome & adjudication terms', 'PredictionSpec'),
-      rulesVersion: field('Venue instrument rules version', text),
-      status: field('Instrument trading status', oneOf('trading', 'halted', 'delisted', 'unknown'), true),
-    }),
-
-    entity('Market', 'Market', 'Concrete tradable market joining venue, instrument, asset units, and native live TimeSeries', {
-      id: 'marketId',
-      bitemporal: true,
-      venueRef: reqRef('ExecutionVenue', 'markets', 'Execution venue'),
-      instrumentRef: reqRef('Instrument', 'markets', 'Tradable instrument'),
-      deploymentRef: ref('ProtocolDeployment', 'markets', 'On-chain protocol deployment when applicable'),
-      baseUnitRef: ref('AssetRepresentation', 'baseMarkets', 'Base asset representation'),
-      quoteUnitRef: ref('AssetRepresentation', 'quoteMarkets', 'Quote asset representation'),
-      poolId: valueField('Pool identifier within deployment', 'EntityKey'),
-      feePpm: field('Pool or maker/taker fee in parts per million', { ...count, maximum: 1_000_000 }),
-      priceSeriesRef: timeSeriesRef('External high-resolution mid/trade price series in QuestDB or Foundry TimeSeries'),
-      spreadBpsSeries: inlineTimeSeries('Recent sampled top-of-book spread series in bps'),
-      spreadBpsAvg5: derivedField(
-        '5-sample rolling average spread in bps derived natively by the engine',
-        timeSeriesJsonSchema,
-        { op: 'timeseries', property: 'spreadBpsSeries', aggregate: 'avg', window: { size: 5, step: 1 } },
+      eventOutcomeSpace: field('事件结果空间列表（预测市场专属，如 YES/NO 或多候选人互斥集合）', list({ type: 'string', minLength: 1, maxLength: 120 })),
+      expectedResolutionAt: valueField('事件预计揭晓时间（预测市场专属）', 'UtcTimestamp'),
+      mutuallyExclusiveRefs: refs('Underlying', 'exclusivePeers', '互斥事件约束边（概率之和受 <= 1 无套利约束）', 'UnderlyingMutuallyExclusive'),
+      impliesRefs: refs('Underlying', 'impliedByEvents', '条件蕴含事件边（子事件概率 <= 父事件概率）', 'UnderlyingImplies'),
+      instrumentCount: derivedField(
+        '挂载在该标的原语下的收益与合成合约数量',
+        count,
+        { op: 'linked', path: [{ link: 'instruments' }], aggregate: 'count' },
       ),
     }),
 
-    entity('MarketObservation', 'Market Observation', 'Point-in-time public quote, trade, swap, or orderbook sample independent of strategy decisions', {
-      id: 'observationId',
-      marketRef: { ...history('Market', 'Observed market (high-cardinality history key)'), required: true },
+    entity('SettlementUnit', '结算与托管载体', '资产在特定中心化托管账本或特定公链合约上的物理存在形态（决定双边库存能否直接交割冲抵或必须经充提/跨链再平衡）', {
+      id: 'unitId',
+      underlyingRef: reqRef('Underlying', 'settlementUnits', '对应的底层经济标的原语', 'SettlementUnitUnderlying'),
+      custodyVenueRef: ref('ExecutionVenue', 'custodiedUnits', '托管交易所（CEX 内部账本载体适用）', 'SettlementUnitCustodyVenue'),
+      custodyModel: field('托管与存在形态', oneOf('cex_ledger', 'native_coin', 'erc20_spl', 'bridged_token', 'ctf_conditional_token'), true),
+      chainId: valueField('所属公链标识（链上载体适用，如 eip155:56）', 'ChainId'),
+      contractAddress: valueField('链上代币合约地址或原生标识', 'EntityKey'),
+      decimals: field('最小原子单位小数位数', { ...count, maximum: 36 }),
+      bridgeLatencySec: field('跨所充提或跨链桥平均到账秒数（用于计算库存再平衡在途风险）', count),
+    }),
+
+    entity('Instrument', '收益合约与合成配方', '彻底去场所化的标准金融或事件收益合约（现货、永续、期权、预测结果合约，以及通过递归组合边构成的期现 Carry / 期权平价合成资产）', {
+      id: 'instrumentId',
+      bitemporal: true,
+      underlyingRef: ref('Underlying', 'instruments', '主标的资产或现实事件原语', 'InstrumentUnderlying'),
+      quoteUnderlyingRef: ref('Underlying', 'quotedInstruments', '计价标的资产原语', 'InstrumentQuoteUnderlying'),
+      componentInstrumentRefs: refs('Instrument', 'compositeParents', '合成资产或结构化组合的成分子合约腿（递归组合）', 'InstrumentComponent'),
+      parityPeerRefs: refs('Instrument', 'parityCounterparts', '无套利平价或跨平台同命题等价合约关联', 'InstrumentParity'),
+      productKind: field('合约产品类型', oneOf(
+        'spot', 'perpetual', 'future', 'option', 'event_contract', 'prediction_outcome', 'synthetic_composite', 'tokenized_security', 'other',
+      ), true),
+      payoffShape: field('收益曲线与结算机制形态', oneOf('linear', 'convex_option', 'binary_event', 'synthetic_basket', 'clmm_range')),
+      syntheticFormula: field('合成资产权重与复制公式说明（如 +1 ETH/USDT 现货 -1 ETH/USDT 永续）', text),
+      derivativeSpec: structField('衍生品与期权条款（乘数、行权价、看涨/看跌、资金费周期、到期日）', 'DerivativeSpec'),
+      predictionSpec: structField('预测市场裁决预言机、条款摘要与跨平台条款基差风险', 'PredictionSpec'),
+      status: field('品种全局状态', oneOf('trading', 'halted', 'delisted', 'settled', 'unknown'), true),
+      listedMarketCount: derivedField(
+        '全网挂牌交易该标准品种的具体市场/流动性池数量（1 对 N 跨所收敛）',
+        count,
+        { op: 'linked', path: [{ link: 'markets' }], aggregate: 'count' },
+      ),
+    }),
+
+    entity('ExecutionVenue', '交易场所与接口能力', '统一的中心化交易所、链上 DEX 协议部署或预测市场平台，内聚编译 Rust 执行包所需的物理接口能力与链终局参数', {
+      id: 'venueId',
+      bitemporal: true,
+      venueCode: sharedField('venueCode', true),
+      kind: field('场所大类', oneOf('exchange', 'broker', 'chain', 'prediction_clob'), true),
+      exchangeModel: field('撮合与运营模式', oneOf('cex', 'dex', 'hybrid'), true),
+      timeRegime: field('时间体制（连续毫秒订单簿 vs 离散区块 Slot）', oneOf('continuous_clob', 'discrete_block', 'hybrid')),
+      capabilities: structField('物理下单/改单/批量/原子Bundle/CTF铸造接口能力矩阵', 'VenueCapabilitySpec'),
+      networkFamily: field('公链虚拟机体系（链上场所适用）', oneOf('evm', 'solana', 'move', 'other')),
+      chainId: valueField('执行公链 ID（如 eip155:56）', 'ChainId'),
+      settlementChainId: valueField('结算公链 ID', 'ChainId'),
+      protocolId: valueField('链上协议部署标识（如 pancakeswap_v3、uniswap_v3）', 'EntityKey'),
+      slotDurationMs: field('区块出块周期毫秒数（如 BSC 为 750ms）', count),
+      finalityBlocks: field('安全终局确认区块数', count),
+      settlementModel: field('交割结算模型', oneOf('internal_ledger', 'on_chain', 'clearing', 'hybrid')),
+      custodyModel: field('资产托管方式', oneOf('custodial', 'self_custody', 'smart_contract', 'hybrid')),
+      rulesVersion: field('接口规则摘要版本', text),
+      status: field('场所运行状态', oneOf('active', 'restricted', 'closed', 'unknown'), true),
+      interfaces: {
+        ExecutionSurface: {
+          properties: { timeRegime: 'timeRegime', status: 'status' },
+          links: {},
+          actions: {},
+        },
+      },
+    }),
+
+    entity('Market', '具体市场与流动性池', '某标准品种在某交易场所上的具体挂牌盘口、CLMM 流动性池或事件订单簿（多对一收敛回同一个标准 Instrument）', {
+      id: 'marketId',
+      bitemporal: true,
+      venueRef: reqRef('ExecutionVenue', 'markets', '所属交易场所', 'MarketVenue'),
+      instrumentRef: reqRef('Instrument', 'markets', '对应的去场所化标准合约品种', 'MarketInstrument'),
+      baseUnitRef: ref('SettlementUnit', 'baseMarkets', '基础资产实际结算载体', 'MarketBaseSettlementUnit'),
+      quoteUnitRef: ref('SettlementUnit', 'quoteMarkets', '计价资产实际结算载体', 'MarketQuoteSettlementUnit'),
+      venueSymbol: field('场所原生交易对代号（如 ETHUSDT、ETH-USDT-SWAP、WBNB/USDT-100ppm）', text),
+      marketMechanism: field('交易与定价微观机制', oneOf('order_book', 'clmm', 'cpmm', 'amm', 'ctf_clob', 'hybrid', 'rfq', 'other')),
+      timeRegime: field('市场时间体制', oneOf('continuous_clob', 'discrete_block', 'hybrid')),
+      poolId: valueField('链上流动性池合约地址或条件盘口 ID', 'EntityKey'),
+      feePpm: field('池子费率或基础吃单费率（百万分比 ppm，100 ppm = 1 bp）', { ...count, maximum: 1_000_000 }),
+      precisionSpec: structField('精确 Tick/Lot 步长、最小名义额与预测价格上下界', 'MarketPrecisionSpec'),
+      status: field('市场可交易状态', oneOf('trading', 'halted', 'delisted', 'unknown')),
+      priceSeriesRef: timeSeriesRef('绑定 Foundry 原生高分辨率中间价/成交价时序曲线'),
+      spreadBpsSeries: inlineTimeSeries('近期盘口或池子有效点差采样时序（bps）'),
+      spreadBpsAvg5: derivedField(
+        '引擎原生计算的 5 窗口滚动平均点差（bps）',
+        timeSeriesJsonSchema,
+        { op: 'timeseries', property: 'spreadBpsSeries', aggregate: 'avg', window: { size: 5, step: 1 } },
+      ),
+      interfaces: {
+        ExecutionSurface: {
+          properties: { timeRegime: 'timeRegime', status: 'status' },
+          links: {},
+          actions: {},
+        },
+      },
+    }),
+
+    entity('MarketRegime', '市场体制与截面定价面', '大脑对各市场的实时物理体制诊断（趋势/均值回归/高频毒流/链拥堵/临近裁决）及多维定价面锚点，用于动态调度前线作战令', {
+      id: 'regimeId',
+      marketRef: reqRef('Market', 'regimes', '被诊断的具体市场或流动性池', 'MarketRegimeMarket'),
       eventAt: sharedField('eventAt', true),
       knownAt: sharedField('knownAt', true),
       evidenceDigest: sharedField('evidenceDigest', true),
       sourceSystem: sharedField('sourceSystem', true),
-      observationKind: field('Kind of market observation', oneOf('trade', 'swap', 'quote', 'top_of_book'), true),
-      nativeEventId: field('Native trade/event locator (txHash:logIndex or tradeId)', text),
-      side: field('Taker side when known', oneOf('buy', 'sell', 'unknown')),
-      price: valueField('Observed exact-decimal price', 'DecimalString'),
-      bidPrice: valueField('Best bid exact-decimal price when top_of_book/quote', 'DecimalString'),
-      askPrice: valueField('Best ask exact-decimal price when top_of_book/quote', 'DecimalString'),
-      size: structField('Observed size or top-of-book capacity with explicit asset unit', 'MoneyAmount'),
-      inputAmount: structField('Quoted or swapped input amount for AMM observations', 'MoneyAmount'),
-      outputAmount: structField('Quoted or swapped output amount for AMM observations', 'MoneyAmount'),
-      blockNumber: valueField('Quoted or finalized block height when on-chain', 'AtomicUnits'),
-      blockHash: field('Block hash when on-chain', { type: 'string', pattern: '^0x[0-9a-fA-F]{64}$' }),
+      regimeState: field('当前市场物理体制分类', oneOf(
+        'normal', 'trending', 'mean_reverting', 'toxic_flow_spike', 'chain_congested', 'pre_resolution_jump', 'illiquid',
+      ), true),
+      midPrice: valueField('截面精确中间价或池子现价', 'DecimalString'),
+      bidPrice: valueField('买一价', 'DecimalString'),
+      askPrice: valueField('卖一价', 'DecimalString'),
+      spreadBps: valueField('当期盘口点差（bps）', 'BasisPoints'),
+      pricingSurface: structField('衍生品波动率曲面、资金费率、链上 Gas、CLMM Tick/流动性与事件概率和', 'PricingSurfaceSpec'),
+      nativeEventId: field('原始区块哈希或撮合序列定位符', text),
       interfaces: {
         PointInTimeObservation: {
           properties: {
@@ -125,6 +147,7 @@ export const marketDomain = domain(
           links: {},
           actions: {},
         },
+        Reviewable: reviewableImpl('reviews'),
       },
     }),
   ],

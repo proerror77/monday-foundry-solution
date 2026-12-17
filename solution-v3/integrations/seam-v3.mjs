@@ -1,5 +1,5 @@
 // Contract 4 (`monday.execution_quality_rollup.v1` + `monday.account_ledger_projection.v1`)
-// and Contract 1 (`monday-foundry-seam/v1`) projection adapter into MondayV3.
+// projection adapter into MondayV3 (v3.1.0): `ExecutionTelemetry`, `MarginAccount`, `Position`, and `Balance`.
 // Strictly read-only & fail-closed: validates schema_version, hot_path_foundry_calls_forbidden === true,
 // canonical SHA-256 payload_digest, and single-writer key namespaces.
 import { createHash } from 'node:crypto';
@@ -29,10 +29,6 @@ function slug(raw) {
   return String(raw).replace(/[^A-Za-z0-9._:/-]+/g, '-').slice(0, 80);
 }
 
-/**
- * Projects a verified Contract 4 `monday.execution_quality_rollup.v1` payload into a
- * strongly-typed MondayV3 `ExecutionQualityRollup` record (zero free-text metric blobs!).
- */
 export function projectExecutionQualityRollup(payload, { sourceSystem = 'monday-cold-telemetry', knownAt } = {}) {
   if (!payload || payload.schema_version !== 'monday.execution_quality_rollup.v1') {
     throw new Error(`Unsupported execution quality rollup schema_version: ${payload?.schema_version}`);
@@ -46,8 +42,9 @@ export function projectExecutionQualityRollup(payload, { sourceSystem = 'monday-
     throw new Error(`executionQualityRollup payload_digest mismatch (expected ${expected}, got ${digest})`);
   }
 
-  const rollupId = `rollup:${slug(payload.strategy_version_id ?? payload.deployment_id ?? 'run')}:${digest.slice(0, 16)}`;
-  assertPipelineKey('ExecutionQualityRollup', rollupId);
+  const mandateId = payload.mandate_id ?? payload.deployment_id ?? `src:mandate:${slug(payload.strategy_version_id ?? 'run')}`;
+  const telemetryId = `rollup:${slug(mandateId)}:${digest.slice(0, 16)}`;
+  assertPipelineKey('ExecutionTelemetry', telemetryId);
 
   const envMap = { PAPER: 'paper', SHADOW: 'shadow', LIVE_SMALL: 'live_small', LIVE: 'live', paper: 'paper', shadow: 'shadow', live_small: 'live_small', live: 'live' };
   const environment = envMap[payload.environment] ?? 'paper';
@@ -60,15 +57,16 @@ export function projectExecutionQualityRollup(payload, { sourceSystem = 'monday-
     ...(typeof payload.realized_half_spread_p90_bps === 'number' ? { realizedHalfSpreadP90Bps: payload.realized_half_spread_p90_bps } : {}),
   };
 
-  const markouts = payload.fill_markouts_bps
+  const fm = payload.fill_markouts_bps;
+  const markouts = fm
     ? {
-        sampleCount: payload.fill_markouts_bps.sample_count ?? payload.trade_count ?? 0,
-        ...(payload.fill_markouts_bps.m0s != null ? { markout0sBps: String(payload.fill_markouts_bps.m0s) } : {}),
-        ...(payload.fill_markouts_bps.m1s != null ? { markout1sBps: String(payload.fill_markouts_bps.m1s) } : {}),
-        ...(payload.fill_markouts_bps.m2s != null ? { markout2sBps: String(payload.fill_markouts_bps.m2s) } : {}),
-        ...(payload.fill_markouts_bps.m4s != null ? { markout4sBps: String(payload.fill_markouts_bps.m4s) } : {}),
-        ...(payload.fill_markouts_bps.m8s != null ? { markout8sBps: String(payload.fill_markouts_bps.m8s) } : {}),
-        ...(payload.fill_markouts_bps.m16s != null ? { markout16sBps: String(payload.fill_markouts_bps.m16s) } : {}),
+        sampleCount: fm.sample_count ?? payload.trade_count ?? 0,
+        ...((fm.h0s ?? fm.m0s) != null ? { markout0sBps: String(fm.h0s ?? fm.m0s) } : {}),
+        ...((fm.h1s ?? fm.m1s) != null ? { markout1sBps: String(fm.h1s ?? fm.m1s) } : {}),
+        ...((fm.h2s ?? fm.m2s) != null ? { markout2sBps: String(fm.h2s ?? fm.m2s) } : {}),
+        ...((fm.h4s ?? fm.m4s) != null ? { markout4sBps: String(fm.h4s ?? fm.m4s) } : {}),
+        ...((fm.h8s ?? fm.m8s) != null ? { markout8sBps: String(fm.h8s ?? fm.m8s) } : {}),
+        ...((fm.h16s ?? fm.m16s) != null ? { markout16sBps: String(fm.h16s ?? fm.m16s) } : {}),
       }
     : undefined;
 
@@ -77,7 +75,10 @@ export function projectExecutionQualityRollup(payload, { sourceSystem = 'monday-
         evaluatedArmedSignals: payload.evaluated_armed_signals ?? payload.selectivity_counters?.evaluated_armed_signals ?? 0,
         submittedOrders: payload.selectivity_counters?.submitted_orders ?? payload.trade_count ?? 0,
         filledOrders: payload.selectivity_counters?.filled_orders ?? payload.trade_count ?? 0,
-        missedDeepWicksCount: payload.missed_deep_wicks_count ?? 0,
+        missedDeepWicksCount: payload.missed_deep_wicks_count ?? payload.selectivity_counters?.missed_touch_queue_count ?? 0,
+        cancelRaceFillCount: payload.selectivity_counters?.cancel_race_fill_count ?? 0,
+        legRecoveryTriggers: payload.selectivity_counters?.leg_recovery_triggers ?? 0,
+        bundleRevertCount: payload.selectivity_counters?.bundle_revert_count ?? 0,
         ...(typeof payload.fill_selectivity_gap_bps === 'number' ? { fillSelectivityGapBps: payload.fill_selectivity_gap_bps } : {}),
       }
     : undefined;
@@ -85,11 +86,11 @@ export function projectExecutionQualityRollup(payload, { sourceSystem = 'monday-
   const feedHealth = (payload.feed_validity_transitions || payload.oms_reject_escalation || payload.onchain_state_checks)
     ? {
         validTransitions: payload.feed_validity_transitions?.valid_transitions ?? 0,
-        staleTransitions: payload.feed_validity_transitions?.stale_transitions ?? 0,
-        crossedTransitions: payload.feed_validity_transitions?.crossed_transitions ?? 0,
+        staleTransitions: payload.feed_validity_transitions?.stale_transitions ?? payload.feed_validity_transitions?.stale_count ?? 0,
+        crossedTransitions: payload.feed_validity_transitions?.crossed_transitions ?? payload.feed_validity_transitions?.crossed_count ?? 0,
         cancelAllTriggers: payload.feed_validity_transitions?.cancel_all_triggers ?? 0,
-        omsExpectedRejects: payload.oms_reject_escalation?.expected_rejects ?? 0,
-        omsFatalRejects: payload.oms_reject_escalation?.fatal_rejects ?? 0,
+        omsExpectedRejects: payload.oms_reject_escalation?.expected_rejects ?? payload.oms_reject_escalation?.expected_reject_cooldowns ?? 0,
+        omsFatalRejects: payload.oms_reject_escalation?.fatal_rejects ?? payload.oms_reject_escalation?.fatal_reject_halts ?? 0,
         onchainReorgCount: Array.isArray(payload.onchain_state_checks)
           ? payload.onchain_state_checks.reduce((acc, item) => acc + (item.reorg_resync_count ?? 0), 0)
           : 0,
@@ -97,18 +98,17 @@ export function projectExecutionQualityRollup(payload, { sourceSystem = 'monday-
     : undefined;
 
   return {
-    rollupId,
-    title: `Execution quality rollup (${environment}) ${payload.window_start ?? payload.window_from}..${payload.window_end ?? payload.window_to}`,
-    ...(payload.deployment_id ? { deploymentRef: payload.deployment_id } : {}),
+    telemetryId,
+    title: `执行质量与毒流遥测 (${environment}) ${payload.window_start ?? payload.window_from}..${payload.window_end ?? payload.window_to}`,
+    mandateRef: mandateId,
     ...(payload.portfolio_id ? { portfolioRef: payload.portfolio_id } : {}),
-    ...(payload.strategy_version_id ? { strategyVersionRef: payload.strategy_version_id } : {}),
+    ...(payload.market_id ? { marketRef: payload.market_id } : {}),
     environment,
     windowFrom: payload.window_start ?? payload.window_from,
     windowTo: payload.window_end ?? payload.window_to,
     knownAt: knownAt ?? payload.emitted_at ?? payload.window_end ?? payload.window_to,
     evidenceDigest: digest,
     sourceSystem,
-    ...(payload.questdb_table_ref ? { questdbTableRef: payload.questdb_table_ref } : {}),
     performance,
     ...(markouts ? { markouts } : {}),
     ...(selectivity ? { selectivity } : {}),
@@ -116,11 +116,6 @@ export function projectExecutionQualityRollup(payload, { sourceSystem = 'monday-
   };
 }
 
-/**
- * Projects a verified Contract 4 `monday.account_ledger_projection.v1` payload into
- * MondayV3 `TradingAccount`, `Position` (Reconcilable), `PortfolioSnapshot` (PointInTimeObservation + Reconcilable),
- * and non-terminal open `Order` records.
- */
 export function projectAccountLedgerProjection(payload, { knownAt } = {}) {
   if (!payload || payload.schema_version !== 'monday.account_ledger_projection.v1') {
     throw new Error(`Unsupported accountLedgerProjection schema_version: ${payload?.schema_version}`);
@@ -147,31 +142,28 @@ export function projectAccountLedgerProjection(payload, { knownAt } = {}) {
       ? 'mismatch'
       : 'pending';
 
-  assertPipelineKey('TradingAccount', refs.trading_account_ref);
+  assertPipelineKey('MarginAccount', refs.trading_account_ref);
   assertPipelineKey('Portfolio', refs.portfolio_ref);
 
-  const tradingAccount = {
+  const modeMap = {
+    PAPER: 'PAPER_ONLY_ZERO_REAL_MONEY',
+    PAPER_ONLY_ZERO_REAL_MONEY: 'PAPER_ONLY_ZERO_REAL_MONEY',
+    SHADOW: 'SHADOW',
+    LIVE_SMALL: 'LIVE_SMALL',
+    LIVE: 'LIVE',
+  };
+  const marginAccount = {
     accountId: refs.trading_account_ref,
-    title: `Trading Account ${payload.account_id} (${payload.venue_id})`,
+    title: `隔离保证金账户 ${payload.account_id} (${payload.venue_id})`,
     portfolioRef: refs.portfolio_ref,
     venueRef: refs.execution_venue_ref,
-    accountMode: payload.account_mode,
-    status: 'active',
-  };
-
-  const snapshotId = refs.latest_snapshot_ref ?? `ledger:snap:${acctSlug}:${payload.ledger_sequence}:${digest.slice(0, 12)}`;
-  assertPipelineKey('PortfolioSnapshot', snapshotId);
-  const portfolioSnapshot = {
-    snapshotId,
-    title: `Ledger snapshot ${payload.portfolio_id} seq ${payload.ledger_sequence}`,
-    portfolioRef: refs.portfolio_ref,
-    revision: `ledger-seq:${payload.ledger_sequence}`,
-    takenAt: payload.projected_at,
-    knownAt: knownAt ?? payload.projected_at,
-    evidenceDigest: digest,
+    accountMode: modeMap[payload.account_mode] ?? payload.account_mode,
+    marginMode: 'cross_margin',
+    asOf: payload.projected_at,
     nativeSource,
     reconciliationStatus,
     mismatchCount: payload.reconciliation.mismatch_count,
+    status: 'active',
   };
 
   const positions = (payload.positions ?? []).map((pos) => {
@@ -179,11 +171,14 @@ export function projectAccountLedgerProjection(payload, { knownAt } = {}) {
     const posHash = sha256Canonical([payload.venue_id, payload.account_id, pos.symbol]).slice(0, 12);
     const positionId = `ledger:pos:${acctSlug.slice(0, 28)}:${venueSlug.slice(0, 24)}:${symSlug}:${posHash}`;
     assertPipelineKey('Position', positionId);
+    const qtyNum = Number(pos.exact_decimal_qty);
+    const side = qtyNum > 0 ? 'long' : qtyNum < 0 ? 'short' : 'flat';
     return {
       positionId,
-      title: `Position ${pos.symbol} on ${payload.venue_id}`,
+      title: `${payload.venue_id} ${pos.symbol} 头寸 (${pos.exact_decimal_qty})`,
       accountRef: refs.trading_account_ref,
-      instrumentRef: `src:instrument:${venueSlug}:${slug(pos.symbol)}`,
+      marketRef: `src:market:mkt:${venueSlug}:${slug(pos.symbol)}`,
+      side,
       quantity: pos.exact_decimal_qty,
       vwapPrice: pos.vwap_price,
       realizedPnl: { assetId: 'USD', amount: pos.realized_pnl_usd },
@@ -194,36 +189,9 @@ export function projectAccountLedgerProjection(payload, { knownAt } = {}) {
     };
   });
 
-  const openOrders = (payload.open_orders ?? []).map((ord) => {
-    // Namespace Order PK by venue + account + full order_id with collision-resistant SHA-256 suffix.
-    const orderHash = sha256Canonical([payload.venue_id, payload.account_id, ord.order_id]).slice(0, 24);
-    const orderId = `ledger:order:${venueSlug.slice(0, 24)}:${acctSlug.slice(0, 24)}:${orderHash}`;
-    assertPipelineKey('Order', orderId);
-    const statusMap = {
-      PendingNew: 'pending',
-      Accepted: 'open',
-      PartiallyFilled: 'partially_filled',
-      CancelPending: 'open',
-    };
-    return {
-      orderId,
-      title: `Open order ${ord.order_id} (${ord.symbol})`,
-      accountRef: refs.trading_account_ref,
-      instrumentRef: `src:instrument:${venueSlug}:${slug(ord.symbol)}`,
-      externalOrderId: ord.order_id,
-      clientOrderId: ord.client_order_id,
-      side: ord.side === 'Buy' ? 'buy' : 'sell',
-      orderType: ord.order_type === 'Limit' ? 'limit' : 'market',
-      tif: ord.tif,
-      reduceOnly: ord.reduce_only,
-      orderStatus: statusMap[ord.state] ?? 'open',
-      requestedQty: { assetId: ord.symbol, amount: ord.original_qty },
-      filledQty: { assetId: ord.symbol, amount: ord.filled_qty },
-      ...(ord.limit_price ? { limitPrice: ord.limit_price } : {}),
-      knownAt: knownAt ?? payload.projected_at,
-      ledgerRef: nativeSource,
-    };
-  });
-
-  return { tradingAccount, portfolioSnapshot, positions, openOrders };
+  return {
+    marginAccount,
+    positions,
+    knownAt: knownAt ?? payload.projected_at,
+  };
 }

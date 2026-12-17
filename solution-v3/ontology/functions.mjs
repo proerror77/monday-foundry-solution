@@ -1,10 +1,12 @@
-// MondayV3 FunctionTypes:
-// 1. Declarative `ontology_sql` analytics Functions (cross-interface & domain SQL, verified by parseOntologySql)
-// 2. Polymorphic JS read-only analytics & DecisionPolicy Functions (declaring dependencies.interfaceTypes)
-// 3. Pure submission-guard Functions (re-evaluated under write lock)
-// 4. Atomic governance edit Functions (zero hot-path execution, zero external I/O)
+// MondayV3 (v3.1.0) FunctionTypes:
+// 1. Declarative DataFusion `ontology_sql` analytics Functions (version 2.0.0, quoted identifiers)
+// 2. Brain -> Rust Compiler (`CompileMandateToRustBundle`), Multi-Paradigm Risk Aggregator (`AggregatePortfolioRiskSurface`),
+//    Interface diagnostics, Counterfactual Stress, and DecisionPolicy Functions
+// 3. Submission Guards (re-evaluated under write lock)
+// 4. Atomic Governance Edit Functions (zero hot-path order execution, zero external I/O)
 import { V3_DOMAINS } from '../resources/sources.mjs';
 
+const FN_VER = '2.0.0';
 const empty = { type: 'object', additionalProperties: false, properties: {} };
 const key = { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$' };
 const sha256 = { type: 'string', pattern: '^[a-f0-9]{64}$' };
@@ -20,29 +22,6 @@ const objRef = (type) => ({
   },
 });
 
-const reservationAllocations = {
-  type: 'array',
-  minItems: 1,
-  maxItems: 20,
-  items: {
-    type: 'object',
-    additionalProperties: false,
-    required: ['allocation', 'resource', 'start', 'end'],
-    properties: {
-      allocation: { type: 'string', minLength: 1, maxLength: 200 },
-      resource: objRef('Budget'),
-      start: instant,
-      end: instant,
-    },
-  },
-};
-
-const releaseReservationAllocations = {
-  type: 'array',
-  maxItems: 0,
-  items: reservationAllocations.items,
-};
-
 const sqlRowsReturn = {
   type: 'object',
   properties: {
@@ -54,8 +33,8 @@ const sqlRowsReturn = {
 export const SQL_FUNCTIONS = [
   {
     apiName: 'QueryObservableFeed',
-    version: '1.0.1',
-    description: 'Cross-type Ontology SQL feed over all Observable objects ordered by source event time',
+    version: FN_VER,
+    description: '跨类型查询所有实现 Observable 接口的截面观测记录（按物理发生时间倒序）',
     parameters: empty,
     returns: sqlRowsReturn,
     dependencies: { interfaceTypes: ['Observable'] },
@@ -69,8 +48,8 @@ export const SQL_FUNCTIONS = [
   },
   {
     apiName: 'QueryEvidenceLineage',
-    version: '1.0.1',
-    description: 'Cross-domain Ontology SQL provenance audit over all EvidenceBacked objects',
+    version: FN_VER,
+    description: '跨全本体查询所有实现 EvidenceBacked 接口的不可变 SHA-256 证据链记录',
     parameters: empty,
     returns: sqlRowsReturn,
     dependencies: { interfaceTypes: ['EvidenceBacked'] },
@@ -84,8 +63,8 @@ export const SQL_FUNCTIONS = [
   },
   {
     apiName: 'QueryUnreconciledLedgerItems',
-    version: '1.0.1',
-    description: 'Cross-type Ontology SQL audit finding any Position, Balance, or PortfolioSnapshot not yet reconciled',
+    version: FN_VER,
+    description: '跨保证金池、载体余额与原子头寸审计所有尚未完成对账（非 reconciled）的账本项',
     parameters: empty,
     returns: sqlRowsReturn,
     dependencies: { interfaceTypes: ['Reconcilable'] },
@@ -98,9 +77,24 @@ export const SQL_FUNCTIONS = [
     renderHints: { category: 'reconciliation' },
   },
   {
+    apiName: 'QueryExecutionSurfaces',
+    version: FN_VER,
+    description: '跨 CEX、DEX 与预测市场统一查询所有实现 ExecutionSurface 接口的场所与市场时间体制',
+    parameters: empty,
+    returns: sqlRowsReturn,
+    dependencies: { interfaceTypes: ['ExecutionSurface'] },
+    implementation: {
+      kind: 'ontology_sql',
+      sql: 'SELECT "timeRegime", "status" FROM "ExecutionSurface"',
+      maxRows: 200,
+    },
+    typeClasses: [{ kind: 'function-kind', name: 'analytics-sql' }],
+    renderHints: { category: 'market' },
+  },
+  {
     apiName: 'QueryProcessTransitions',
-    version: '1.0.1',
-    description: 'Cross-process Machinery SQL stream over all ProcessLog entries',
+    version: FN_VER,
+    description: '跨所有业务状态机查询已提交的 ProcessLog 状态跃迁流水',
     parameters: empty,
     returns: sqlRowsReturn,
     dependencies: { interfaceTypes: ['ProcessLog'] },
@@ -113,15 +107,15 @@ export const SQL_FUNCTIONS = [
     renderHints: { category: 'machinery' },
   },
   {
-    apiName: 'QueryActiveDeployments',
-    version: '1.0.1',
-    description: 'Ontology SQL view of currently active StrategyDeployments and their pinned version digests',
+    apiName: 'QueryActiveMandates',
+    version: FN_VER,
+    description: '查询所有前线活跃驻场作战令（Shadow 侦察 / Paper 纸面 / LiveGuarded 受控实盘）及其端点绑定',
     parameters: empty,
     returns: sqlRowsReturn,
-    dependencies: { objectTypes: ['StrategyDeployment'] },
+    dependencies: { objectTypes: ['TradingMandate'] },
     implementation: {
       kind: 'ontology_sql',
-      sql: 'SELECT "deploymentId", "title", "environment", "state", "desiredState", "observedState", "strategyVersionRef", "configDigest" FROM "StrategyDeployment" WHERE "state" = \'Active\'',
+      sql: 'SELECT "mandateId", "title", "environment", "state", "desiredState", "observedState", "programRef", "computeEndpointResourceId", "configDigest" FROM "TradingMandate" WHERE "desiredState" = \'active\'',
       maxRows: 100,
     },
     typeClasses: [{ kind: 'function-kind', name: 'analytics-sql' }],
@@ -129,8 +123,8 @@ export const SQL_FUNCTIONS = [
   },
   {
     apiName: 'QueryOpportunityCostAudit',
-    version: '1.0.1',
-    description: 'Ontology SQL audit of non-executable opportunities with gross edge, cost coverage, and rejection reasons',
+    version: FN_VER,
+    description: '审计全范式候选交易机会的毛边际、预计全摩擦成本、成本覆盖完整度与拒绝原因',
     parameters: empty,
     returns: sqlRowsReturn,
     dependencies: { objectTypes: ['Opportunity'] },
@@ -147,40 +141,73 @@ export const SQL_FUNCTIONS = [
 export const ANALYTICS_AND_DECISION_FUNCTIONS = [
   {
     apiName: 'ReadV3DomainSource',
-    description: 'Authoritative read-only projection source function fed through Foundry Data Connections and Pipelines',
+    description: '通过 Foundry 原生数据连接与管道喂入只读业务投影的源函数',
     parameters: empty,
     returns: { type: 'object' },
   },
   {
-    apiName: 'InspectDeploymentReadiness',
-    description: 'Wire-compatible governance readiness summary consumed by pull-only monday-executor before host activation',
+    apiName: 'CompileMandateToRustBundle',
+    description: 'Ontology 大脑 -> Rust 编译器函数：沿图谱读取 TradingMandate、PlaybookProgram、各 Market 精确 Tick/Lot、各 ExecutionVenue 接口能力与 RiskPolicy，自动校验接口兼容性并编译生成驱动 Rust 4 大执行原语的运行包规格',
     parameters: {
       type: 'object',
       additionalProperties: false,
-      required: ['deployment'],
-      properties: { deployment: objRef('StrategyDeployment') },
+      required: ['mandate'],
+      properties: { mandate: objRef('TradingMandate') },
+    },
+    returns: { type: 'object' },
+    dependencies: {
+      objectTypes: ['TradingMandate', 'PlaybookProgram', 'Market', 'ExecutionVenue', 'MarginAccount', 'RiskPolicy', 'EvaluationReport', 'OperationalReview'],
+    },
+    typeClasses: [{ kind: 'function-kind', name: 'brain-rust-compiler' }],
+  },
+  {
+    apiName: 'AggregatePortfolioRiskSurface',
+    description: '跨趋势、套利、HFT、链上 MEV、期权合成与预测市场聚合组合的净 Greeks、单腿/回滚敞口、事件跳变风险、最低隔离保证金缓冲率与库存偏斜（支持 Scenario 沙箱求值）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['portfolio'],
+      properties: { portfolio: objRef('Portfolio') },
+    },
+    returns: { type: 'object' },
+    dependencies: {
+      interfaceTypes: ['RiskBearing', 'Reconcilable'],
+      objectTypes: ['Portfolio', 'MarginAccount', 'PositionGroup', 'Position', 'Balance', 'RiskPolicy'],
+    },
+    typeClasses: [{ kind: 'function-kind', name: 'risk-aggregation' }],
+  },
+  {
+    apiName: 'InspectMandateReadiness',
+    description: '核验前线驻场作战令的门禁就绪状态（风控契约、盲测报告、保证金账户对账一致性、无阻塞复核单及宿主机回执）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['mandate'],
+      properties: { mandate: objRef('TradingMandate') },
     },
     returns: {
       type: 'object',
-      required: ['deploymentId', 'state', 'desiredState', 'observedState', 'allocationApproved', 'riskPassed', 'approvalValid', 'hasExternalReceipt', 'governanceOnly'],
+      required: ['mandateId', 'state', 'desiredState', 'observedState', 'riskPolicyValid', 'ledgerReconciled', 'blockingReviewCount', 'hasSealedEvaluation', 'hasExternalReceipt', 'liveEligible', 'governanceOnly'],
       properties: {
-        deploymentId: { type: 'string' },
+        mandateId: { type: 'string' },
         state: { type: 'string' },
         desiredState: { type: 'string' },
         observedState: { type: 'string' },
-        allocationApproved: { type: 'boolean' },
-        riskPassed: { type: 'boolean' },
-        approvalValid: { type: 'boolean' },
+        riskPolicyValid: { type: 'boolean' },
+        ledgerReconciled: { type: 'boolean' },
+        blockingReviewCount: { type: 'integer' },
+        hasSealedEvaluation: { type: 'boolean' },
         hasExternalReceipt: { type: 'boolean' },
+        liveEligible: { type: 'boolean' },
         governanceOnly: { type: 'boolean', enum: [true] },
       },
     },
-    dependencies: { objectTypes: ['StrategyDeployment', 'AllocationProposal', 'RiskAssessment', 'RiskApproval', 'ExecutionReceipt'] },
+    dependencies: { objectTypes: ['TradingMandate', 'PlaybookProgram', 'RiskPolicy', 'MarginAccount', 'EvaluationReport', 'ExecutionReceipt', 'OperationalReview'] },
     typeClasses: [{ kind: 'function-kind', name: 'readiness-inspection' }],
   },
   {
     apiName: 'InspectObservableFreshness',
-    description: 'Polymorphic freshness & staleness check across all Observable implementations against a caller-supplied cutoff',
+    description: '多态检查所有 Observable 实现对象的时效性与断流过期情况',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -196,7 +223,7 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
   },
   {
     apiName: 'InspectEvidenceLineage',
-    description: 'Polymorphic SHA-256 digest provenance lookup across all EvidenceBacked objects',
+    description: '多态检索指定 SHA-256 证据摘要在全本体中的血缘归属',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -209,28 +236,28 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
   },
   {
     apiName: 'InspectProcessBottlenecks',
-    description: 'Cross-process Machinery health summary aggregating committed transitions and state distributions via ProcessLog',
+    description: '跨 5 大业务状态机聚合跃迁分布与异常滞留节点',
     parameters: empty,
     returns: { type: 'object' },
     dependencies: { interfaceTypes: ['ProcessLog'] },
     typeClasses: [{ kind: 'function-kind', name: 'interface-analytics' }],
   },
   {
-    apiName: 'InspectDataWindow',
-    description: 'Holdout isolation and exposure overlap inspection for a Dataset date window',
+    apiName: 'InspectHoldoutWindow',
+    description: '检查指定研究课题下目标时间区间是否与已冻结的盲测集（holdout / sealed_holdout）发生重叠',
     parameters: {
       type: 'object',
       additionalProperties: false,
-      required: ['dataset', 'rangeFrom', 'rangeTo'],
-      properties: { dataset: objRef('Dataset'), rangeFrom: instant, rangeTo: instant },
+      required: ['study', 'rangeFrom', 'rangeTo'],
+      properties: { study: objRef('Study'), rangeFrom: instant, rangeTo: instant },
     },
     returns: { type: 'object' },
-    dependencies: { objectTypes: ['Dataset', 'DatasetVersion', 'ValidationSplit', 'DataExposureRecord'] },
+    dependencies: { objectTypes: ['Study', 'ValidationSplit'] },
     typeClasses: [{ kind: 'function-kind', name: 'holdout-inspection' }],
   },
   {
     apiName: 'SimulateOpportunitySensitivity',
-    description: 'Asset-agnostic counterfactual cost & slippage stress calculator for any Opportunity (read-only)',
+    description: '对任意候选交易机会做摩擦成本倍数放大与额外滑点压力反事实试算',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -247,7 +274,7 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
   },
   {
     apiName: 'MatchTradingDecision',
-    description: 'Native DecisionPolicy matchFunction classifying reviewed Scenarios into trading/allocation/research decision recall buckets',
+    description: '原生 DecisionPolicy 匹配函数：将审阅中的 Scenario 自动归类到派发晋升、组合风控或投研决策记忆桶',
     parameters: {
       type: 'object',
       properties: {
@@ -263,7 +290,7 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
   },
   {
     apiName: 'EvaluateTradingDecisionOutcome',
-    description: 'Native DecisionPolicy evaluateOutcomeFunction comparing realized DecisionObservation metrics against expected judgment thresholds',
+    description: '原生 DecisionPolicy 事后评估函数：比对四眼审批预期阈值与前线实测 DecisionObservation 指标',
     parameters: {
       type: 'object',
       properties: {
@@ -280,7 +307,7 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
 export const GUARD_FUNCTIONS = [
   {
     apiName: 'CanOpenOperationalReview',
-    description: 'Validates that the polymorphic Reviewable target exists and reviewId is governance-writable',
+    description: '校验多态 Reviewable 目标存在且工单 ID 属于治理可写命名空间',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -292,26 +319,8 @@ export const GUARD_FUNCTIONS = [
     typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
   },
   {
-    apiName: 'ExposureRespectsHoldout',
-    description: 'Fail-closed guard blocking unapproved or overlapping looks into frozen holdout ValidationSplits',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['datasetVersion', 'rangeFrom', 'rangeTo', 'purpose'],
-      properties: {
-        datasetVersion: objRef('DatasetVersion'),
-        rangeFrom: instant,
-        rangeTo: instant,
-        purpose: text,
-      },
-    },
-    returns: { type: 'boolean' },
-    dependencies: { objectTypes: ['DatasetVersion', 'ValidationSplit'] },
-    typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
-  },
-  {
-    apiName: 'PlanAddressesActiveDirectives',
-    description: 'Requires every submitted ResearchPlanVersion to address all active unmarked LearningDirectives',
+    apiName: 'ProgramAddressesActiveDirectives',
+    description: '强制要求每个新登记的 PlaybookProgram 必须显式遵守所有生效中的无标记 LearningDirective',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -325,24 +334,21 @@ export const GUARD_FUNCTIONS = [
     typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
   },
   {
-    apiName: 'DeploymentApprovalIsIndependent',
-    description: 'Enforces four-eyes separation: approver must differ from requester and hold a valid unexpired passing RiskAssessment & reconciled PortfolioSnapshot',
+    apiName: 'MandateApprovalIsEligible',
+    description: '强制四眼分离与门禁校验：审批人不得与发起人相同、作战令无未决异常工单、且关联保证金账户无账实 mismatch',
     parameters: {
       type: 'object',
       additionalProperties: false,
-      required: ['deployment', 'approval'],
-      properties: {
-        deployment: objRef('StrategyDeployment'),
-        approval: objRef('RiskApproval'),
-      },
+      required: ['mandate'],
+      properties: { mandate: objRef('TradingMandate') },
     },
     returns: { type: 'boolean' },
-    dependencies: { objectTypes: ['StrategyDeployment', 'RiskApproval', 'RiskAssessment', 'PortfolioSnapshot', 'AllocationProposal'] },
+    dependencies: { objectTypes: ['TradingMandate', 'RiskPolicy', 'MarginAccount', 'OperationalReview'] },
     typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
   },
   {
     apiName: 'ExecutionReceiptIsVerified',
-    description: 'Validates that a host ExecutionReceipt carries an allowed external operationId prefix and valid SHA-256 payloadDigest',
+    description: '校验宿主机回执携带合法外部执行器前缀与 64 位 SHA-256 载荷摘要',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -358,21 +364,8 @@ export const GUARD_FUNCTIONS = [
     typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
   },
   {
-    apiName: 'ComputeLeaseFitsBudget',
-    description: 'Ensures compute lease estimatedCost fits within remaining Budget headroom before reserving',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['lease'],
-      properties: { lease: objRef('ComputeLease') },
-    },
-    returns: { type: 'boolean' },
-    dependencies: { objectTypes: ['ComputeLease', 'Budget'] },
-    typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
-  },
-  {
     apiName: 'DecisionOutcomeIsVerifiable',
-    description: 'Ensures DecisionObservation matches DecisionLog and DecisionLog is in pending_observation or ready_for_review state',
+    description: '校验 DecisionObservation 与待核验 DecisionLog 精确绑定',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -391,7 +384,7 @@ export const GUARD_FUNCTIONS = [
 export const EDIT_FUNCTIONS = [
   {
     apiName: 'RelateV3DomainRecords',
-    description: 'Idempotently reconcile graph links from key properties for ingested records in one V3 Domain',
+    description: '幂等补齐指定业务域所有对象外键对应的图谱关系边（Link）',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -403,7 +396,7 @@ export const EDIT_FUNCTIONS = [
   },
   {
     apiName: 'OpenOperationalReview',
-    description: 'Polymorphically create an idempotent OperationalReview linked to any Reviewable target',
+    description: '在任意 Reviewable 业务对象上幂等创建并关联异常复核工单',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -420,93 +413,94 @@ export const EDIT_FUNCTIONS = [
     dependencies: { interfaceTypes: ['Reviewable'], objectTypes: ['OperationalReview'] },
   },
   {
-    apiName: 'RecordDataExposure',
-    description: 'Append an immutable pre-look DataExposureRecord with holdout classification',
+    apiName: 'AdvanceOperationalReview',
+    description: '推进异常复核工单状态机（pending_review -> acknowledged / investigating / mitigated / resolved / dismissed / hard_blocked）',
     parameters: {
       type: 'object',
       additionalProperties: false,
-      required: ['exposureId', 'study', 'datasetVersion', 'rangeFrom', 'rangeTo', 'purpose'],
+      required: ['review', 'toStatus'],
       properties: {
-        exposureId: key,
-        study: objRef('Study'),
-        datasetVersion: objRef('DatasetVersion'),
-        split: objRef('ValidationSplit'),
-        rangeFrom: instant,
-        rangeTo: instant,
-        purpose: text,
-        exposedAt: instant,
+        review: objRef('OperationalReview'),
+        toStatus: { type: 'string', enum: ['acknowledged', 'investigating', 'mitigated', 'resolved', 'dismissed', 'hard_blocked'] },
+        recommendations: text,
       },
     },
-    returns: objRef('DataExposureRecord'),
+    returns: objRef('OperationalReview'),
     edits: true,
   },
   {
     apiName: 'AdvanceStudyState',
-    description: 'Transition a Study along its Machinery lifecycle',
+    description: '推进研究课题在多云训练与评审生命周期中的状态',
     parameters: {
       type: 'object',
       additionalProperties: false,
       required: ['study', 'toState'],
       properties: {
         study: objRef('Study'),
-        toState: { type: 'string', enum: ['Planning', 'AwaitingPlanApproval', 'Executing', 'AwaitingEvidence', 'Reviewing', 'Concluded', 'Stopped', 'Blocked'] },
+        toState: {
+          type: 'string',
+          enum: ['Planning', 'AwaitingPlanApproval', 'Executing', 'RunningOnCloud', 'AwaitingEvidence', 'Reviewing', 'Concluded', 'Stopped', 'Blocked'],
+        },
       },
     },
     returns: objRef('Study'),
     edits: true,
   },
   {
-    apiName: 'SubmitResearchPlan',
-    description: 'Register an immutable ResearchPlanVersion addressing active LearningDirectives and move Study to AwaitingPlanApproval',
+    apiName: 'RegisterPlaybookProgram',
+    description: '登记遵守全部生效教训的可执行剧本程序（绑定 Rust 4 大执行原语之一）',
     parameters: {
       type: 'object',
       additionalProperties: false,
-      required: ['planVersionId', 'study', 'version', 'codeDigest', 'addressedDirectiveRefs', 'complianceRationale'],
+      required: ['programId', 'title', 'archetype', 'paradigm', 'objective', 'codeDigest', 'legFailurePolicy', 'addressedDirectiveRefs'],
       properties: {
-        planVersionId: key,
-        study: objRef('Study'),
-        version: text,
+        programId: key,
+        title: text,
+        archetype: { type: 'string', enum: ['TargetExposure', 'ContinuousQuoting', 'SynchronizedMultiLeg', 'AtomicOnchain'] },
+        paradigm: { type: 'string', enum: ['trend_alpha', 'cross_arb_carry', 'hft_microstructure', 'onchain_mev', 'prediction_parity', 'risk_rebalance'] },
+        objective: text,
         codeDigest: sha256,
+        factorAstJson: text,
+        modelArtifactResourceId: text,
+        toxicityGuardMode: { type: 'string', enum: ['off', 'pull_quotes', 'widen_spread', 'halt_mandate'] },
+        legFailurePolicy: { type: 'string', enum: ['atomic_revert', 'ioc_unwind_immediately', 'passive_flatten', 'halt_and_alert'] },
+        maxLegUnhedgedMs: { type: 'integer', minimum: 0 },
+        targetUnderlyingRefs: { type: 'array', items: key },
         addressedDirectiveRefs: { type: 'array', items: key },
-        complianceRationale: text,
       },
     },
-    returns: objRef('ResearchPlanVersion'),
+    returns: objRef('PlaybookProgram'),
     edits: true,
   },
   {
-    apiName: 'HoldComputeBudgetReservation',
-    description: 'Reserve compute budget natively via Foundry Action.reservation (state: held) and advance ComputeLease to BudgetReserved',
+    apiName: 'CreateTradingMandate',
+    description: '创建前线 ECS 驻场作战令（默认仅允许 Draft / ShadowProbing / PaperSimulating 非真钱档位）',
     parameters: {
       type: 'object',
       additionalProperties: false,
-      required: ['lease', 'allocations'],
+      required: ['mandateId', 'title', 'program', 'portfolio', 'riskPolicy', 'computeEndpointResourceId', 'environment', 'capitalAsset', 'capitalAmount', 'configDigest'],
       properties: {
-        lease: objRef('ComputeLease'),
-        allocations: reservationAllocations,
+        mandateId: key,
+        title: text,
+        program: objRef('PlaybookProgram'),
+        portfolio: objRef('Portfolio'),
+        riskPolicy: objRef('RiskPolicy'),
+        computeEndpointResourceId: text,
+        environment: { type: 'string', enum: ['shadow', 'paper'] },
+        initialState: { type: 'string', enum: ['Draft', 'ShadowProbing', 'PaperSimulating'] },
+        capitalAsset: text,
+        capitalAmount: text,
+        configDigest: sha256,
+        targetMarketRefs: { type: 'array', items: key },
+        marginAccountRefs: { type: 'array', items: key },
       },
     },
-    returns: objRef('ComputeLease'),
-    edits: true,
-  },
-  {
-    apiName: 'CommitComputeBudgetReservation',
-    description: 'Commit reserved compute capacity (state: committed) and advance ComputeLease to Allocated',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['lease', 'allocations'],
-      properties: {
-        lease: objRef('ComputeLease'),
-        allocations: reservationAllocations,
-      },
-    },
-    returns: objRef('ComputeLease'),
+    returns: objRef('TradingMandate'),
     edits: true,
   },
   {
     apiName: 'UpdateOpportunityCostAssumption',
-    description: 'Atomically update costBreakdown, estimatedCostBps, and costCoverage on an Opportunity for Scenario counterfactual analysis',
+    description: '在 Scenario 沙箱内更新交易机会的摩擦成本拆解与覆盖度以做反事实对比',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -526,75 +520,8 @@ export const EDIT_FUNCTIONS = [
     dependencies: { objectTypes: ['Opportunity'] },
   },
   {
-    apiName: 'ReleaseComputeBudgetReservation',
-    description: 'Release compute reservation (state: released, empty allocations) and advance ComputeLease to Released',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['lease', 'allocations'],
-      properties: {
-        lease: objRef('ComputeLease'),
-        allocations: releaseReservationAllocations,
-      },
-    },
-    returns: objRef('ComputeLease'),
-    edits: true,
-  },
-  {
-    apiName: 'AdvanceComputeLeaseState',
-    description: 'Transition ComputeLease across non-reservation lifecycle steps (Authorized, Allocating, Releasing, Failed, Reconciled)',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['lease', 'toState'],
-      properties: {
-        lease: objRef('ComputeLease'),
-        toState: { type: 'string', enum: ['Authorized', 'Allocating', 'Releasing', 'Failed', 'Reconciled'] },
-      },
-    },
-    returns: objRef('ComputeLease'),
-    edits: true,
-  },
-  {
-    apiName: 'AdvanceStrategyValidation',
-    description: 'Transition StrategyValidation across Paper/Shadow/Eligibility lifecycle states',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['validation', 'toState'],
-      properties: {
-        validation: objRef('StrategyValidation'),
-        toState: {
-          type: 'string',
-          enum: [
-            'ReviewingEvidence', 'Validating', 'PaperRequested', 'PaperRunning', 'PaperEvaluated',
-            'ShadowRequested', 'ShadowRunning', 'EligibleForPortfolioReview', 'NeedsEvidence', 'Rejected', 'Blocked', 'Canceled',
-          ],
-        },
-        conclusion: { type: 'string', enum: ['pending', 'eligible', 'needs_evidence', 'rejected'] },
-      },
-    },
-    returns: objRef('StrategyValidation'),
-    edits: true,
-  },
-  {
-    apiName: 'AdvanceAllocationProposal',
-    description: 'Transition AllocationProposal across SnapshotReady/Assessing/ReviewRequired/Approved/Rejected/Expired/Blocked',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['proposal', 'toState'],
-      properties: {
-        proposal: objRef('AllocationProposal'),
-        toState: { type: 'string', enum: ['Requested', 'SnapshotReady', 'Assessing', 'ReviewRequired', 'Approved', 'Rejected', 'Expired', 'Blocked'] },
-      },
-    },
-    returns: objRef('AllocationProposal'),
-    edits: true,
-  },
-  {
     apiName: 'RecordExecutionReceipt',
-    description: 'Record a verified external execution receipt from pull-only monday-executor (Contract 3 wire-compatible)',
+    description: '登记前线宿主机验签执行回执（ExecutionReceipt）',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -605,6 +532,7 @@ export const EDIT_FUNCTIONS = [
         operationId: text,
         externalId: text,
         providerRef: text,
+        computeEndpointResourceId: text,
         status: text,
         sequence: { type: 'integer', minimum: 0 },
         observedAt: instant,
@@ -616,101 +544,77 @@ export const EDIT_FUNCTIONS = [
     edits: true,
   },
   {
-    apiName: 'ApproveDeployment',
-    description: 'Four-eyes approval advancing StrategyDeployment from AwaitingApproval to Authorized',
+    apiName: 'ApproveMandate',
+    description: '独立四眼审批通过驻场作战令，将其推进至 Authorized',
     parameters: {
       type: 'object',
       additionalProperties: false,
-      required: ['deployment', 'approval'],
-      properties: {
-        deployment: objRef('StrategyDeployment'),
-        approval: objRef('RiskApproval'),
-      },
+      required: ['mandate'],
+      properties: { mandate: objRef('TradingMandate') },
     },
-    returns: objRef('StrategyDeployment'),
+    returns: objRef('TradingMandate'),
     edits: true,
   },
   {
-    apiName: 'TransitionStrategyDeployment',
-    description: 'Governed multi-target desired/observed state transition for StrategyDeployment',
+    apiName: 'TransitionTradingMandate',
+    description: '受控切换前线驻场作战令的期望态或观测态（含体制/毒流挂起与宿主机回执确认）',
     parameters: {
       type: 'object',
       additionalProperties: false,
-      required: ['deployment', 'toState'],
+      required: ['mandate', 'toState'],
       properties: {
-        deployment: objRef('StrategyDeployment'),
+        mandate: objRef('TradingMandate'),
         toState: {
           type: 'string',
           enum: [
-            'AwaitingPortfolioRisk', 'AwaitingApproval', 'Activating', 'Active', 'ActivationFailed',
-            'SuspensionRequested', 'Suspended', 'RetirementRequested', 'Retired',
-            'Reconciling', 'Unknown', 'Blocked', 'CancelRequested',
+            'ShadowProbing', 'PaperSimulating', 'AwaitingApproval', 'Activating', 'LiveGuarded',
+            'PausedByRegimeOrRisk', 'SuspensionRequested', 'Suspended', 'RetirementRequested', 'Retired', 'ActivationFailed',
           ],
         },
         receipt: objRef('ExecutionReceipt'),
-        externalDeploymentId: text,
       },
     },
-    returns: objRef('StrategyDeployment'),
+    returns: objRef('TradingMandate'),
     edits: true,
   },
   ...[
-    ['SubmitDeploymentForRisk', 'Submit StrategyDeployment to portfolio risk review', {}],
-    ['SubmitDeploymentForApproval', 'Submit StrategyDeployment for four-eyes approval', {}],
-    ['ActivateStrategy', 'Record desired activation intent (Activating)', {}],
-    ['RecordDeploymentActivated', 'Confirm Active observed state from verified host receipt (monday-executor wire contract)', { receipt: objRef('ExecutionReceipt'), externalDeploymentId: text }],
-    ['RecordDeploymentActivationFailed', 'Confirm ActivationFailed observed state from verified host receipt', { receipt: objRef('ExecutionReceipt') }],
-    ['RequestSuspendDeployment', 'Record desired suspension intent (SuspensionRequested)', {}],
-    ['RecordDeploymentSuspended', 'Confirm Suspended observed state from verified host receipt', { receipt: objRef('ExecutionReceipt') }],
-    ['RequestResume', 'Route Suspended deployment back to AwaitingPortfolioRisk', {}],
-    ['RequestRetireDeployment', 'Record desired retirement intent (RetirementRequested)', {}],
-    ['RecordDeploymentRetired', 'Confirm Retired observed state from verified host receipt', { receipt: objRef('ExecutionReceipt') }],
-    ['StartDeploymentReconciliation', 'Start out-of-band deployment reconciliation', {}],
+    ['ActivateMandate', '下达激活期望态（Activating），由前线 Rust 守护进程拉取执行', {}],
+    ['RecordMandateActivated', '根据宿主机验签回执确认作战令进入 LiveGuarded 运行态', { receipt: objRef('ExecutionReceipt') }],
+    ['RecordMandateActivationFailed', '根据宿主机回执记录激活失败（ActivationFailed）', { receipt: objRef('ExecutionReceipt') }],
+    ['RequestSuspendMandate', '下达暂停期望态（SuspensionRequested）让前线 Rust 撤单停火', {}],
+    ['RecordMandateSuspended', '根据宿主机回执确认前线已停火（Suspended）', { receipt: objRef('ExecutionReceipt') }],
+    ['RequestRetireMandate', '下达退役期望态（RetirementRequested）', {}],
+    ['RecordMandateRetired', '根据宿主机回执确认作战令已退役（Retired）', { receipt: objRef('ExecutionReceipt') }],
   ].map(([apiName, description, extra]) => ({
     apiName,
     description,
     parameters: {
       type: 'object',
       additionalProperties: false,
-      required: ['deployment', ...Object.keys(extra)],
-      properties: { deployment: objRef('StrategyDeployment'), ...extra },
+      required: ['mandate', ...Object.keys(extra)],
+      properties: { mandate: objRef('TradingMandate'), ...extra },
     },
-    returns: objRef('StrategyDeployment'),
+    returns: objRef('TradingMandate'),
     edits: true,
   })),
   {
-    apiName: 'AdvanceRiskIncident',
-    description: 'Advance a RiskIncident across Detected -> Contained -> Investigating -> MitigationRequested -> Mitigated -> Verified -> Closed',
+    apiName: 'AdvancePositionGroup',
+    description: '推进多腿协同头寸包的平衡/失衡/补保证金/平仓生命周期状态',
     parameters: {
       type: 'object',
       additionalProperties: false,
-      required: ['incident', 'toState'],
+      required: ['positionGroup', 'toState'],
       properties: {
-        incident: objRef('RiskIncident'),
-        toState: { type: 'string', enum: ['Contained', 'Investigating', 'MitigationRequested', 'Mitigated', 'Verified', 'Closed'] },
+        positionGroup: objRef('PositionGroup'),
+        toState: { type: 'string', enum: ['BalancedActive', 'LegImbalanced', 'RebalancingMargin', 'Unwinding', 'Closed'] },
       },
     },
-    returns: objRef('RiskIncident'),
-    edits: true,
-  },
-  {
-    apiName: 'AdvanceReconciliationCase',
-    description: 'Advance a ReconciliationCase across Opened -> Investigating -> Resolved -> Confirmed',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['reconciliationCase', 'toState'],
-      properties: {
-        reconciliationCase: objRef('ReconciliationCase'),
-        toState: { type: 'string', enum: ['Investigating', 'Resolved', 'Confirmed'] },
-      },
-    },
-    returns: objRef('ReconciliationCase'),
+    returns: objRef('PositionGroup'),
     edits: true,
   },
   {
     apiName: 'ConfirmTradingDecisionOutcome',
-    description: 'Close a DecisionRecord loop by binding a verified DecisionObservation and distilled lesson (implements DecisionRecord.confirmOutcome)',
+    description: '绑定独立事后观测（DecisionObservation）与经验总结，完成四眼审批决策闭环核验',
     parameters: {
       type: 'object',
       additionalProperties: false,

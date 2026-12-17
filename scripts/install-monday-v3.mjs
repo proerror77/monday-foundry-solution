@@ -249,21 +249,24 @@ export function loadBuiltMondayV3Package(packageDir = DEFAULT_V3_PACKAGE_DIR) {
 
 function defaultV3ViewsFor(model) {
   const candidates = [
-    { id: 'markets', title: 'Trading Markets', kind: 'list', objectType: 'Market', columns: ['marketId', 'title', 'venueRef', 'instrumentRef', 'feePpm'] },
-    { id: 'portfolios', title: 'Portfolios', kind: 'list', objectType: 'Portfolio', columns: ['portfolioId', 'title', 'kind', 'baseAsset', 'status'] },
-    { id: 'opportunities', title: 'Non-Executable Opportunities', kind: 'list', objectType: 'Opportunity', columns: ['opportunityId', 'title', 'opportunityFamily', 'costCoverage', 'executable'] },
+    { id: 'underlyings', title: '底层标的原语与事件树', kind: 'list', objectType: 'Underlying', columns: ['underlyingId', 'title', 'symbol', 'kind', 'assetClass'] },
+    { id: 'instruments', title: '标准收益与合成合约', kind: 'list', objectType: 'Instrument', columns: ['instrumentId', 'title', 'productKind', 'payoffShape', 'status'] },
+    { id: 'markets', title: '全网具体市场与流动性池', kind: 'list', objectType: 'Market', columns: ['marketId', 'title', 'venueRef', 'instrumentRef', 'marketMechanism', 'feePpm'] },
+    { id: 'opportunities', title: '全范式交易机会与成本核查', kind: 'list', objectType: 'Opportunity', columns: ['opportunityId', 'title', 'opportunityFamily', 'estimatedEdgeBps', 'estimatedCostBps', 'costCoverage', 'executable'] },
     {
-      id: 'strategy-deployments',
-      title: 'Strategy Deployments',
+      id: 'trading-mandates',
+      title: '前线驻场作战令审批队列',
       kind: 'approval_queue',
-      objectType: 'StrategyDeployment',
-      action: 'ApproveDeployment',
-      columns: ['deploymentId', 'title', 'environment', 'state', 'desiredState', 'observedState'],
+      objectType: 'TradingMandate',
+      action: 'ApproveMandate',
+      columns: ['mandateId', 'title', 'environment', 'state', 'desiredState', 'observedState', 'computeEndpointResourceId'],
       where: { state: 'AwaitingApproval' },
     },
-    { id: 'risk-incidents', title: 'Risk Incidents', kind: 'list', objectType: 'RiskIncident', columns: ['incidentId', 'title', 'severity', 'state'] },
-    { id: 'studies', title: 'Research Studies', kind: 'list', objectType: 'Study', columns: ['studyId', 'title', 'owner', 'state'] },
-    { id: 'decision-logs', title: 'Closed-Loop Decision Logs', kind: 'list', objectType: 'DecisionLog', columns: ['id', 'name', 'state'] },
+    { id: 'portfolios', title: '投资组合与风险暴露面', kind: 'list', objectType: 'Portfolio', columns: ['portfolioId', 'title', 'kind', 'baseAsset', 'status'] },
+    { id: 'position-groups', title: '多腿协同对冲头寸包', kind: 'list', objectType: 'PositionGroup', columns: ['groupId', 'title', 'structureKind', 'state'] },
+    { id: 'operational-reviews', title: '异常拦截与复核工单', kind: 'list', objectType: 'OperationalReview', columns: ['reviewId', 'title', 'targetType', 'status', 'severity'] },
+    { id: 'studies', title: '多云研究与进化课题', kind: 'list', objectType: 'Study', columns: ['studyId', 'title', 'owner', 'state'] },
+    { id: 'decision-logs', title: '四眼审批决策闭环档案', kind: 'list', objectType: 'DecisionLog', columns: ['id', 'name', 'state'] },
   ];
   return candidates.filter((view) => {
     const ot = model.objects.get(view.objectType);

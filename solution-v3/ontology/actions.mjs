@@ -1,11 +1,10 @@
-// MondayV3 ActionTypes:
+// MondayV3 (v3.1.0) ActionTypes:
 // - Platform Scenario review & atomic merge actions (`scenarioReviewDefinitions`)
-// - Declarative `applyScenario` merge actions (Allocation & RiskPolicy counterfactual trials)
-// - Declarative `createObject` / `editStruct` rules (zero JS handler boilerplate!)
+// - Declarative `applyScenario` merge actions (Mandate & RiskPolicy counterfactual trials)
+// - Declarative `createObject` actions (`CreateStudy`, `CreateLearningDirective`)
 // - Polymorphic Interface actions (`OpenOperationalReview` on `Reviewable`, `ConfirmTradingDecisionOutcome` on `DecisionRecord`)
-// - Native `reservation` actions (`Hold`/`Commit`/`Release` ComputeBudgetReservation)
-// - Wire-compatible `monday-executor` deployment actions
-// §7.3 invariant: ZERO external dispatch effects (`effects === undefined`), ZERO Order/Fill/Position/Balance/RiskLimit mutations.
+// - Controlled Brain -> Rust Mandate lifecycle & Multi-Leg PositionGroup actions
+// §7.3 invariant: ZERO external dispatch effects, ZERO direct live order submission, ZERO live Rust hard-limit override.
 import { scenarioReviewDefinitions } from '@mdn-foundry/engine/packages/ontology/scenario-definition.js';
 import { V3_DOMAINS } from '../resources/sources.mjs';
 import { OPEN_REVIEW_INTERFACE_PARAMS } from './interfaces.mjs';
@@ -15,7 +14,7 @@ const sha256 = { type: 'string', pattern: '^[a-f0-9]{64}$' };
 const instant = { type: 'string', format: 'date-time' };
 const text = { type: 'string', minLength: 1, maxLength: 4000 };
 const uuid = { type: 'string', format: 'uuid' };
-const p = (parameter, path) => (path ? { parameter, path } : { parameter });
+const p = (parameter) => ({ parameter });
 const lit = (literal) => ({ literal });
 const objRef = (type) => ({
   type: 'object',
@@ -27,30 +26,7 @@ const objRef = (type) => ({
   },
 });
 
-const reservationAllocations = {
-  type: 'array',
-  minItems: 1,
-  maxItems: 20,
-  items: {
-    type: 'object',
-    additionalProperties: false,
-    required: ['allocation', 'resource', 'start', 'end'],
-    properties: {
-      allocation: { type: 'string', minLength: 1, maxLength: 200 },
-      resource: objRef('Budget'),
-      start: instant,
-      end: instant,
-    },
-  },
-};
-
-const releaseReservationAllocations = {
-  type: 'array',
-  maxItems: 0,
-  items: reservationAllocations.items,
-};
-
-const deploymentTransitionAction = (apiName, description, toStates, extraProps = {}, extraObjParams = {}) => {
+const mandateTransitionAction = (apiName, description, toStates, extraProps = {}, extraObjParams = {}) => {
   const allowed = Array.isArray(toStates) ? toStates : [toStates];
   const singleTarget = allowed.length === 1;
   return {
@@ -59,16 +35,16 @@ const deploymentTransitionAction = (apiName, description, toStates, extraProps =
     parameters: {
       type: 'object',
       additionalProperties: false,
-      required: ['deployment', ...(singleTarget ? [] : ['toState']), ...(extraProps.receipt ? ['receipt'] : []), ...(extraProps.externalDeploymentId ? ['externalDeploymentId'] : [])],
+      required: ['mandate', ...(singleTarget ? [] : ['toState']), ...(extraProps.receipt ? ['receipt'] : [])],
       properties: {
-        deployment: objRef('StrategyDeployment'),
+        mandate: objRef('TradingMandate'),
         ...(singleTarget ? {} : { toState: { type: 'string', enum: allowed } }),
         ...extraProps,
       },
     },
-    objectParameters: { deployment: 'StrategyDeployment', ...extraObjParams },
+    objectParameters: { mandate: 'TradingMandate', ...extraObjParams },
     submissionCriteria: [],
-    function: singleTarget ? apiName : 'TransitionStrategyDeployment',
+    function: singleTarget ? apiName : 'TransitionTradingMandate',
     typeClasses: [{ kind: 'domain', name: 'strategy' }],
   };
 };
@@ -77,10 +53,10 @@ export const V3_ACTIONS = [
   // 1. Platform Scenario review & atomic merge actions (5)
   ...scenarioReviewDefinitions,
 
-  // 2. Domain `applyScenario` declarative merge actions (Counterfactual Allocation & Risk Policy Trials!)
+  // 2. Domain `applyScenario` declarative merge actions
   {
-    apiName: 'ApplyAllocationScenario',
-    description: 'Atomically merge an approved counterfactual CapitalAllocation / AllocationProposal Scenario into live governance state',
+    apiName: 'ApplyMandateScenario',
+    description: '将经四眼审批通过的前线驻场作战令或可执行剧本反事实推演方案原子合并至治理层状态',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -93,8 +69,8 @@ export const V3_ACTIONS = [
       op: 'applyScenario',
       scenario: p('scenario'),
       expectedRevision: p('expectedRevision'),
-      objectTypes: ['AllocationProposal', 'CapitalAllocation', 'RiskAssessment'],
-      linkTypes: ['AllocationProposalPortfolio', 'AllocationProposalPortfolioSnapshot', 'CapitalAllocationPortfolio'],
+      objectTypes: ['PlaybookProgram', 'TradingMandate'],
+      linkTypes: ['TradingMandateProgram', 'TradingMandatePortfolio', 'TradingMandateRiskPolicy', 'TradingMandateMarkets', 'TradingMandateMarginAccounts'],
     }],
     result: { type: 'OntologyScenario', id: p('scenario') },
     typeClasses: [{ kind: 'action-kind', name: 'scenario-merge' }],
@@ -102,7 +78,7 @@ export const V3_ACTIONS = [
   },
   {
     apiName: 'ApplyRiskPolicyScenario',
-    description: 'Atomically merge an approved counterfactual RiskPolicy / ValidationProtocol Scenario (mirror governance only; never mutates live Rust hard limits)',
+    description: '将经四眼审批通过的风控契约反事实推演方案原子合并至治理镜像层（不越权直接修改运行中 Rust 热路径内存限额）',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -115,7 +91,7 @@ export const V3_ACTIONS = [
       op: 'applyScenario',
       scenario: p('scenario'),
       expectedRevision: p('expectedRevision'),
-      objectTypes: ['RiskPolicy', 'ValidationProtocol'],
+      objectTypes: ['RiskPolicy'],
       linkTypes: [],
     }],
     result: { type: 'OntologyScenario', id: p('scenario') },
@@ -123,10 +99,10 @@ export const V3_ACTIONS = [
     renderHints: { category: 'scenario', confirmRequired: true },
   },
 
-  // 3. Declarative rule-backed Actions (Zero JS handler boilerplate!)
+  // 3. Declarative rule-backed Actions
   {
     apiName: 'CreateStudy',
-    description: 'Declaratively create a new research Study in Proposed state',
+    description: '创建新的多云研究与规则进化课题（初始状态为 Proposed）',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -160,7 +136,7 @@ export const V3_ACTIONS = [
   },
   {
     apiName: 'CreateLearningDirective',
-    description: 'Declaratively record a durable LearningDirective with native classificationProperty',
+    description: '沉淀带原生机密隔离标签的历史决策教训与规则生成约束（LearningDirective）',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -208,7 +184,7 @@ export const V3_ACTIONS = [
   },
   {
     apiName: 'UpdateOpportunityCostAssumption',
-    description: 'Atomically update structured ExecutionCostBreakdown, scalar estimatedCostBps, and costCoverage on an Opportunity inside a Scenario for counterfactual analysis',
+    description: '在 Scenario 沙箱内更新交易机会的摩擦成本假设与成本覆盖度以做反事实对比',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -232,21 +208,38 @@ export const V3_ACTIONS = [
   // 4. Polymorphic Interface Actions
   {
     apiName: 'OpenOperationalReview',
-    description: 'Polymorphically open an OperationalReview linked to any Reviewable object (DataQualityReport, Opportunity, SearchSession, StrategyDeployment, ReconciliationCase, RiskIncident)',
+    description: '在任意实现 Reviewable 接口的业务对象上多态创建异常拦截与复核工单',
     parameters: OPEN_REVIEW_INTERFACE_PARAMS,
     objectParameters: { target: 'Reviewable' },
     submissionCriteria: [{
       function: 'CanOpenOperationalReview',
       arguments: { reviewId: p('reviewId'), target: p('target') },
-      message: 'Target must exist as a Reviewable object and reviewId must be governance-writable',
+      message: '目标对象必须存在并实现 Reviewable 接口，且 reviewId 必须属于治理可写命名空间',
     }],
     function: 'OpenOperationalReview',
     typeClasses: [{ kind: 'action-kind', name: 'polymorphic-interface-action' }],
     renderHints: { category: 'governance', prominent: true },
   },
   {
+    apiName: 'AdvanceOperationalReview',
+    description: '推进异常复核工单处置状态并记录核查意见',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['review', 'toStatus'],
+      properties: {
+        review: objRef('OperationalReview'),
+        toStatus: { type: 'string', enum: ['acknowledged', 'investigating', 'mitigated', 'resolved', 'dismissed', 'hard_blocked'] },
+        recommendations: text,
+      },
+    },
+    objectParameters: { review: 'OperationalReview' },
+    submissionCriteria: [],
+    function: 'AdvanceOperationalReview',
+  },
+  {
     apiName: 'ConfirmTradingDecisionOutcome',
-    description: 'Polymorphically confirm a DecisionRecord outcome against an independent DecisionOutcomeObservation',
+    description: '对照独立事后实测观测（DecisionObservation）闭环核验四眼审批决策档案（DecisionRecord）',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -264,76 +257,16 @@ export const V3_ACTIONS = [
     submissionCriteria: [{
       function: 'DecisionOutcomeIsVerifiable',
       arguments: { decision: p('decision'), observation: p('observation') },
-      message: 'Decision must be open for review and linked observation must match decisionId',
+      message: '决策档案必须处于待核验状态，且观测记录的 decisionId 必须精确匹配',
     }],
     function: 'ConfirmTradingDecisionOutcome',
     typeClasses: [{ kind: 'action-kind', name: 'decision-loop-action' }],
   },
 
-  // 5. Native Foundry Resource Reservation Actions (ComputeBudget)
-  {
-    apiName: 'HoldComputeBudgetReservation',
-    description: 'Hold an exclusive compute budget reservation via Foundry native Action.reservation and advance ComputeLease to BudgetReserved',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['lease', 'allocations'],
-      properties: {
-        lease: objRef('ComputeLease'),
-        allocations: reservationAllocations,
-      },
-    },
-    objectParameters: { lease: 'ComputeLease' },
-    submissionCriteria: [{
-      function: 'ComputeLeaseFitsBudget',
-      arguments: { lease: p('lease') },
-      message: 'ComputeLease estimatedCost exceeds remaining Budget capacity',
-    }],
-    reservation: { holderParameter: 'lease', allocationsParameter: 'allocations', state: 'held' },
-    function: 'HoldComputeBudgetReservation',
-    typeClasses: [{ kind: 'action-kind', name: 'native-reservation' }],
-  },
-  {
-    apiName: 'CommitComputeBudgetReservation',
-    description: 'Commit a held compute budget reservation via Foundry native Action.reservation and advance ComputeLease to Allocated',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['lease', 'allocations'],
-      properties: {
-        lease: objRef('ComputeLease'),
-        allocations: reservationAllocations,
-      },
-    },
-    objectParameters: { lease: 'ComputeLease' },
-    submissionCriteria: [],
-    reservation: { holderParameter: 'lease', allocationsParameter: 'allocations', state: 'committed' },
-    function: 'CommitComputeBudgetReservation',
-    typeClasses: [{ kind: 'action-kind', name: 'native-reservation' }],
-  },
-  {
-    apiName: 'ReleaseComputeBudgetReservation',
-    description: 'Release a compute budget reservation via Foundry native Action.reservation (empty allocations per engine contract) and advance ComputeLease to Released',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['lease', 'allocations'],
-      properties: {
-        lease: objRef('ComputeLease'),
-        allocations: releaseReservationAllocations,
-      },
-    },
-    objectParameters: { lease: 'ComputeLease' },
-    submissionCriteria: [],
-    reservation: { holderParameter: 'lease', allocationsParameter: 'allocations', state: 'released' },
-    function: 'ReleaseComputeBudgetReservation',
-    typeClasses: [{ kind: 'action-kind', name: 'native-reservation' }],
-  },
-
-  // 6. Domain reconciliation & governance lifecycle Actions
+  // 5. Domain graph reconciliation, Playbook compilation & Mandate dispatch Actions
   {
     apiName: 'RelateV3DomainRecords',
-    description: 'Idempotently reconcile graph links from ingested source keys for one V3 domain',
+    description: '幂等补齐指定业务域所有外键关联的图谱关系边（Link）',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -345,70 +278,18 @@ export const V3_ACTIONS = [
     function: 'RelateV3DomainRecords',
   },
   {
-    apiName: 'RecordDataExposure',
-    description: 'Append an immutable pre-look DataExposureRecord guarded by ExposureRespectsHoldout',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['exposureId', 'study', 'datasetVersion', 'rangeFrom', 'rangeTo', 'purpose'],
-      properties: {
-        exposureId: key,
-        study: objRef('Study'),
-        datasetVersion: objRef('DatasetVersion'),
-        split: objRef('ValidationSplit'),
-        rangeFrom: instant,
-        rangeTo: instant,
-        purpose: text,
-        exposedAt: instant,
-      },
-    },
-    objectParameters: { study: 'Study', datasetVersion: 'DatasetVersion' },
-    submissionCriteria: [{
-      function: 'ExposureRespectsHoldout',
-      arguments: {
-        datasetVersion: p('datasetVersion'),
-        rangeFrom: p('rangeFrom'),
-        rangeTo: p('rangeTo'),
-        purpose: p('purpose'),
-      },
-      message: 'Unapproved exposure into a frozen holdout ValidationSplit is forbidden',
-    }],
-    function: 'RecordDataExposure',
-  },
-  {
-    apiName: 'SubmitResearchPlan',
-    description: 'Submit an immutable ResearchPlanVersion guarded by PlanAddressesActiveDirectives',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['planVersionId', 'study', 'version', 'codeDigest', 'addressedDirectiveRefs', 'complianceRationale'],
-      properties: {
-        planVersionId: key,
-        study: objRef('Study'),
-        version: text,
-        codeDigest: sha256,
-        addressedDirectiveRefs: { type: 'array', items: key },
-        complianceRationale: text,
-      },
-    },
-    objectParameters: { study: 'Study' },
-    submissionCriteria: [{
-      function: 'PlanAddressesActiveDirectives',
-      arguments: { addressedDirectiveRefs: p('addressedDirectiveRefs') },
-      message: 'ResearchPlanVersion must address every active unmarked LearningDirective',
-    }],
-    function: 'SubmitResearchPlan',
-  },
-  {
     apiName: 'AdvanceStudyState',
-    description: 'Transition a Study along its governed Machinery lifecycle',
+    description: '推进多云研究课题的状态机生命周期',
     parameters: {
       type: 'object',
       additionalProperties: false,
       required: ['study', 'toState'],
       properties: {
         study: objRef('Study'),
-        toState: { type: 'string', enum: ['Planning', 'AwaitingPlanApproval', 'Executing', 'AwaitingEvidence', 'Reviewing', 'Concluded', 'Stopped', 'Blocked'] },
+        toState: {
+          type: 'string',
+          enum: ['Planning', 'AwaitingPlanApproval', 'Executing', 'RunningOnCloud', 'AwaitingEvidence', 'Reviewing', 'Concluded', 'Stopped', 'Blocked'],
+        },
       },
     },
     objectParameters: { study: 'Study' },
@@ -416,63 +297,66 @@ export const V3_ACTIONS = [
     function: 'AdvanceStudyState',
   },
   {
-    apiName: 'AdvanceComputeLeaseState',
-    description: 'Transition ComputeLease across Authorized / Allocating / Releasing / Failed / Reconciled',
+    apiName: 'RegisterPlaybookProgram',
+    description: '登记新的可执行剧本程序（受 ProgramAddressesActiveDirectives 门禁保护，强制遵守所有生效中的无标记历史教训）',
     parameters: {
       type: 'object',
       additionalProperties: false,
-      required: ['lease', 'toState'],
+      required: ['programId', 'title', 'archetype', 'paradigm', 'objective', 'codeDigest', 'legFailurePolicy', 'addressedDirectiveRefs'],
       properties: {
-        lease: objRef('ComputeLease'),
-        toState: { type: 'string', enum: ['Authorized', 'Allocating', 'Releasing', 'Failed', 'Reconciled'] },
+        programId: key,
+        title: text,
+        archetype: { type: 'string', enum: ['TargetExposure', 'ContinuousQuoting', 'SynchronizedMultiLeg', 'AtomicOnchain'] },
+        paradigm: { type: 'string', enum: ['trend_alpha', 'cross_arb_carry', 'hft_microstructure', 'onchain_mev', 'prediction_parity', 'risk_rebalance'] },
+        objective: text,
+        codeDigest: sha256,
+        factorAstJson: text,
+        modelArtifactResourceId: text,
+        toxicityGuardMode: { type: 'string', enum: ['off', 'pull_quotes', 'widen_spread', 'halt_mandate'] },
+        legFailurePolicy: { type: 'string', enum: ['atomic_revert', 'ioc_unwind_immediately', 'passive_flatten', 'halt_and_alert'] },
+        maxLegUnhedgedMs: { type: 'integer', minimum: 0 },
+        targetUnderlyingRefs: { type: 'array', items: key },
+        addressedDirectiveRefs: { type: 'array', items: key },
       },
     },
-    objectParameters: { lease: 'ComputeLease' },
-    submissionCriteria: [],
-    function: 'AdvanceComputeLeaseState',
+    objectParameters: {},
+    submissionCriteria: [{
+      function: 'ProgramAddressesActiveDirectives',
+      arguments: { addressedDirectiveRefs: p('addressedDirectiveRefs') },
+      message: '新登记的 PlaybookProgram 必须显式遵守每一条生效中的无标记 LearningDirective',
+    }],
+    function: 'RegisterPlaybookProgram',
   },
   {
-    apiName: 'AdvanceStrategyValidation',
-    description: 'Transition StrategyValidation across Paper/Shadow/Eligibility lifecycle states',
+    apiName: 'CreateTradingMandate',
+    description: '创建派往前端云 ECS Rust 节点的驻场作战令（初始仅允许 Shadow 侦察或 Paper 纸面验证档位）',
     parameters: {
       type: 'object',
       additionalProperties: false,
-      required: ['validation', 'toState'],
+      required: ['mandateId', 'title', 'program', 'portfolio', 'riskPolicy', 'computeEndpointResourceId', 'environment', 'capitalAsset', 'capitalAmount', 'configDigest'],
       properties: {
-        validation: objRef('StrategyValidation'),
-        toState: {
-          type: 'string',
-          enum: [
-            'ReviewingEvidence', 'Validating', 'PaperRequested', 'PaperRunning', 'PaperEvaluated',
-            'ShadowRequested', 'ShadowRunning', 'EligibleForPortfolioReview', 'NeedsEvidence', 'Rejected', 'Blocked', 'Canceled',
-          ],
-        },
-        conclusion: { type: 'string', enum: ['pending', 'eligible', 'needs_evidence', 'rejected'] },
+        mandateId: key,
+        title: text,
+        program: objRef('PlaybookProgram'),
+        portfolio: objRef('Portfolio'),
+        riskPolicy: objRef('RiskPolicy'),
+        computeEndpointResourceId: text,
+        environment: { type: 'string', enum: ['shadow', 'paper'] },
+        initialState: { type: 'string', enum: ['Draft', 'ShadowProbing', 'PaperSimulating'] },
+        capitalAsset: text,
+        capitalAmount: text,
+        configDigest: sha256,
+        targetMarketRefs: { type: 'array', items: key },
+        marginAccountRefs: { type: 'array', items: key },
       },
     },
-    objectParameters: { validation: 'StrategyValidation' },
+    objectParameters: { program: 'PlaybookProgram', portfolio: 'Portfolio', riskPolicy: 'RiskPolicy' },
     submissionCriteria: [],
-    function: 'AdvanceStrategyValidation',
-  },
-  {
-    apiName: 'AdvanceAllocationProposal',
-    description: 'Transition AllocationProposal across its Machinery lifecycle',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['proposal', 'toState'],
-      properties: {
-        proposal: objRef('AllocationProposal'),
-        toState: { type: 'string', enum: ['Requested', 'SnapshotReady', 'Assessing', 'ReviewRequired', 'Approved', 'Rejected', 'Expired', 'Blocked'] },
-      },
-    },
-    objectParameters: { proposal: 'AllocationProposal' },
-    submissionCriteria: [],
-    function: 'AdvanceAllocationProposal',
+    function: 'CreateTradingMandate',
   },
   {
     apiName: 'RecordExecutionReceipt',
-    description: 'Record a verified external ExecutionReceipt from pull-only monday-executor (Contract 3)',
+    description: '记录前线 Rust 宿主机守护进程回写的验签执行回执',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -483,6 +367,7 @@ export const V3_ACTIONS = [
         operationId: text,
         externalId: text,
         providerRef: text,
+        computeEndpointResourceId: text,
         status: text,
         sequence: { type: 'integer', minimum: 0 },
         observedAt: instant,
@@ -494,100 +379,77 @@ export const V3_ACTIONS = [
     submissionCriteria: [{
       function: 'ExecutionReceiptIsVerified',
       arguments: { receiptId: p('receiptId'), operationId: p('operationId'), payloadDigest: p('payloadDigest') },
-      message: 'ExecutionReceipt failed external source / digest verification',
+      message: '宿主机执行回执未能通过执行器来源前缀或 SHA-256 摘要校验',
     }],
     function: 'RecordExecutionReceipt',
   },
   {
-    apiName: 'ApproveDeployment',
-    description: 'Independent four-eyes approval advancing StrategyDeployment to Authorized',
+    apiName: 'ApproveMandate',
+    description: '独立四眼审批通过驻场作战令（受 MandateApprovalIsEligible 门禁保护：无未决复核单、无对账差异、审批人与发起人分离）',
     parameters: {
       type: 'object',
       additionalProperties: false,
-      required: ['deployment', 'approval'],
-      properties: {
-        deployment: objRef('StrategyDeployment'),
-        approval: objRef('RiskApproval'),
-      },
+      required: ['mandate'],
+      properties: { mandate: objRef('TradingMandate') },
     },
-    objectParameters: { deployment: 'StrategyDeployment', approval: 'RiskApproval' },
+    objectParameters: { mandate: 'TradingMandate' },
     submissionCriteria: [{
-      function: 'DeploymentApprovalIsIndependent',
-      arguments: { deployment: p('deployment'), approval: p('approval') },
-      message: 'Four-eyes approval requires independent approver, passing RiskAssessment, approved AllocationProposal, and reconciled PortfolioSnapshot',
+      function: 'MandateApprovalIsEligible',
+      arguments: { mandate: p('mandate') },
+      message: '四眼审批要求：审批人必须独立于发起人、无未关闭异常复核工单、且关联保证金池全部账实一致（reconciled）',
     }],
-    function: 'ApproveDeployment',
+    function: 'ApproveMandate',
   },
-
-  // Wire-compatible StrategyDeployment lifecycle actions consumed by monday-executor
-  deploymentTransitionAction('SubmitDeploymentForRisk', 'Submit StrategyDeployment to portfolio risk review', 'AwaitingPortfolioRisk'),
-  deploymentTransitionAction('SubmitDeploymentForApproval', 'Submit StrategyDeployment for four-eyes approval', 'AwaitingApproval'),
-  deploymentTransitionAction('ActivateStrategy', 'Record desired activation intent (Activating); pull-only monday-executor applies host state', 'Activating'),
-  deploymentTransitionAction(
-    'RecordDeploymentActivated',
-    'Confirm Active observed state from verified host receipt (called by monday-executor)',
-    'Active',
-    { receipt: objRef('ExecutionReceipt'), externalDeploymentId: text },
+  mandateTransitionAction(
+    'TransitionTradingMandate',
+    '受控推进或挂起前线驻场作战令状态（ShadowProbing / PaperSimulating / AwaitingApproval / PausedByRegimeOrRisk）',
+    ['ShadowProbing', 'PaperSimulating', 'AwaitingApproval', 'PausedByRegimeOrRisk'],
+  ),
+  mandateTransitionAction('ActivateMandate', '下达激活期望态（Activating），由前线 Rust 守护进程验签执行', 'Activating'),
+  mandateTransitionAction(
+    'RecordMandateActivated',
+    '根据宿主机验签回执确认作战令进入 LiveGuarded 状态',
+    'LiveGuarded',
+    { receipt: objRef('ExecutionReceipt') },
     { receipt: 'ExecutionReceipt' },
   ),
-  deploymentTransitionAction(
-    'RecordDeploymentActivationFailed',
-    'Confirm ActivationFailed observed state from verified host receipt (called by monday-executor)',
+  mandateTransitionAction(
+    'RecordMandateActivationFailed',
+    '根据宿主机回执确认作战令激活失败（ActivationFailed）',
     'ActivationFailed',
     { receipt: objRef('ExecutionReceipt') },
     { receipt: 'ExecutionReceipt' },
   ),
-  deploymentTransitionAction('RequestSuspendDeployment', 'Record desired suspension intent (SuspensionRequested)', 'SuspensionRequested'),
-  deploymentTransitionAction(
-    'RecordDeploymentSuspended',
-    'Confirm Suspended observed state from verified host receipt (called by monday-executor)',
+  mandateTransitionAction('RequestSuspendMandate', '下达暂停期望态（SuspensionRequested）让前线 Rust 停火', 'SuspensionRequested'),
+  mandateTransitionAction(
+    'RecordMandateSuspended',
+    '根据宿主机回执确认作战令已暂停（Suspended）',
     'Suspended',
     { receipt: objRef('ExecutionReceipt') },
     { receipt: 'ExecutionReceipt' },
   ),
-  deploymentTransitionAction('RequestResume', 'Structurally route Suspended deployment back through AwaitingPortfolioRisk for fresh four-eyes approval', 'AwaitingPortfolioRisk'),
-  deploymentTransitionAction('RequestRetireDeployment', 'Record desired retirement intent (RetirementRequested)', 'RetirementRequested'),
-  deploymentTransitionAction(
-    'RecordDeploymentRetired',
-    'Confirm Retired observed state from verified host receipt (called by monday-executor)',
+  mandateTransitionAction('RequestRetireMandate', '下达退役期望态（RetirementRequested）', 'RetirementRequested'),
+  mandateTransitionAction(
+    'RecordMandateRetired',
+    '根据宿主机回执确认作战令已退役（Retired）',
     'Retired',
     { receipt: objRef('ExecutionReceipt') },
     { receipt: 'ExecutionReceipt' },
   ),
-  deploymentTransitionAction('StartDeploymentReconciliation', 'Start out-of-band deployment reconciliation', 'Reconciling'),
-  deploymentTransitionAction('ResolveDeploymentReconciliation', 'Resolve deployment reconciliation to observed state', ['Active', 'Suspended', 'Retired', 'Unknown']),
-  deploymentTransitionAction('BlockOrCancelDeployment', 'Block or cancel a pre-activation StrategyDeployment', ['Blocked', 'CancelRequested', 'Retired']),
-
   {
-    apiName: 'AdvanceRiskIncident',
-    description: 'Advance RiskIncident through containment, mitigation, verification, and closure',
+    apiName: 'AdvancePositionGroup',
+    description: '推进多腿协同头寸包的生命周期状态（BalancedActive / LegImbalanced / RebalancingMargin / Unwinding / Closed）',
     parameters: {
       type: 'object',
       additionalProperties: false,
-      required: ['incident', 'toState'],
+      required: ['positionGroup', 'toState'],
       properties: {
-        incident: objRef('RiskIncident'),
-        toState: { type: 'string', enum: ['Contained', 'Investigating', 'MitigationRequested', 'Mitigated', 'Verified', 'Closed'] },
+        positionGroup: objRef('PositionGroup'),
+        toState: { type: 'string', enum: ['BalancedActive', 'LegImbalanced', 'RebalancingMargin', 'Unwinding', 'Closed'] },
       },
     },
-    objectParameters: { incident: 'RiskIncident' },
+    objectParameters: { positionGroup: 'PositionGroup' },
     submissionCriteria: [],
-    function: 'AdvanceRiskIncident',
-  },
-  {
-    apiName: 'AdvanceReconciliationCase',
-    description: 'Advance ReconciliationCase through investigation, resolution, and confirmation',
-    parameters: {
-      type: 'object',
-      additionalProperties: false,
-      required: ['reconciliationCase', 'toState'],
-      properties: {
-        reconciliationCase: objRef('ReconciliationCase'),
-        toState: { type: 'string', enum: ['Investigating', 'Resolved', 'Confirmed'] },
-      },
-    },
-    objectParameters: { reconciliationCase: 'ReconciliationCase' },
-    submissionCriteria: [],
-    function: 'AdvanceReconciliationCase',
+    function: 'AdvancePositionGroup',
   },
 ];
