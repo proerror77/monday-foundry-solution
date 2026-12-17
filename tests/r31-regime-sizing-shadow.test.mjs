@@ -136,6 +136,11 @@ try:
             "model_sha256": "deadbeef" * 8,
             "started_at": "2026-12-15T00:00:00Z",
             "ws_health": {"cb_blocked_until_ms": 1797509999000},
+            "books": {
+                "book0_ctrl_sb_200bp_1x": {"n_trades": 1},
+                "book1_r31_200bp_p4_sync1_other05": {"n_trades": 1, "started_at": "2026-12-15T01:00:00Z"},
+                "book4_r31_120bp_p1_anti_knife": {"n_trades": 1},
+            },
         }))
         tr_p.write_text(json.dumps({
             "event": "close", "book": "book4_r31_120bp_p1_anti_knife", "sym": "STRKUSDT",
@@ -150,13 +155,19 @@ try:
         d.status_path = st_p
         d.trades_path = tr_p
         d.started_at = "2026-12-17T10:00:00Z"
-        d.books = {k: mod.R31ShadowBook(k, v, syms) for k, v in mod.BOOK_SPECS.items()}
+        d.books = {k: mod.R31ShadowBook(k, v, syms, started_at="2026-12-17T10:00:00Z") for k, v in mod.BOOK_SPECS.items()}
         d.scorer = type("S", (), {"sha256": "deadbeef" * 8})()
         d._restore_persisted_daemon_state()
         d._reload_prior_trades()
         assert d.started_at == "2026-12-15T00:00:00Z"
         assert d.cb_blocked_until_ms == 1797509999000
         assert all(len(bk.closed_trades) == 0 for bk in d.books.values())
+        # Pre-existing books inherit prior start time; newly introduced P2/P6 books retain their fresh inception time
+        assert d.books["book0_ctrl_sb_200bp_1x"].started_at == "2026-12-15T00:00:00Z"
+        assert d.books["book1_r31_200bp_p4_sync1_other05"].started_at == "2026-12-15T01:00:00Z"
+        assert d.books["book4_r31_comb_p2_soft"].started_at == "2026-12-17T10:00:00Z"
+        assert d.books["book5_r31_comb_p6_depth_route"].started_at == "2026-12-17T10:00:00Z"
+        assert d.books["book5_r31_comb_p6_depth_route"].summary()["started_at"] == "2026-12-17T10:00:00Z"
 
         d.O = np.full((2, mod.RING_LEN), 100.0)
         d.H = np.full((2, mod.RING_LEN), 100.5)
@@ -242,8 +253,8 @@ test('R31 Tokyo -> MondayV3 3.2.0 projector: schema parity, enum checks, selecti
           book1_r31_200bp_p4_sync1_other05: { depths_bps: [200], slot_mult: { '1_isolated': 0.5, '2_partial_sync': 0.5, '3_broad_sync': 1 }, min_depth_by_regime: {}, n_trades: 2, n_open: 1, signals_seen: 5, quotes_armed_total: 4, equity_usd: 1006.0, ret_pct: 0.6, max_dd_pct: 0.1, wr: 0.5, mean_net_bps: 55.0, w_mean_net_bps: 60.0 },
           book2_ctrl_sb_comb_120_200_1x: { depths_bps: [200, 120], slot_mult: { '1_isolated': 1, '2_partial_sync': 1, '3_broad_sync': 1 }, min_depth_by_regime: {}, n_trades: 3, n_open: 0, signals_seen: 10, quotes_armed_total: 10, equity_usd: 1005.0, ret_pct: 0.5, max_dd_pct: 0.3, wr: 0.667, mean_net_bps: 30.0, w_mean_net_bps: 30.0 },
           book3_r31_comb_p7_deep_iso025: { depths_bps: [200, 120], slot_mult: { '1_isolated': 0.25, '2_partial_sync': 0.5, '3_broad_sync': 1 }, min_depth_by_regime: { '1_isolated': 200 }, n_trades: 3, n_open: 0, signals_seen: 8, quotes_armed_total: 8, equity_usd: 1007.2, ret_pct: 0.72, max_dd_pct: 0.09, wr: 0.667, mean_net_bps: 42.0, w_mean_net_bps: 54.0 },
-          book4_r31_comb_p2_soft: { depths_bps: [200, 120], slot_mult: { '1_isolated': 0.25, '2_partial_sync': 0.5, '3_broad_sync': 1 }, min_depth_by_regime: {}, n_trades: 4, n_open: 0, signals_seen: 10, quotes_armed_total: 10, equity_usd: 1008.4, ret_pct: 0.84, max_dd_pct: 0.08, wr: 0.75, mean_net_bps: 51.8, w_mean_net_bps: 51.8 },
-          book5_r31_comb_p6_depth_route: { depths_bps: [200, 120], slot_mult: { '1_isolated': 0.25, '2_partial_sync': 0.5, '3_broad_sync': 1 }, min_depth_by_regime: { '1_isolated': 200, '2_partial_sync': 200 }, n_trades: 2, n_open: 0, signals_seen: 6, quotes_armed_total: 6, equity_usd: 1009.1, ret_pct: 0.91, max_dd_pct: 0.06, wr: 1.0, mean_net_bps: 64.0, w_mean_net_bps: 64.0 },
+          book4_r31_comb_p2_soft: { started_at: '2026-12-17T09:45:00Z', depths_bps: [200, 120], slot_mult: { '1_isolated': 0.25, '2_partial_sync': 0.5, '3_broad_sync': 1 }, min_depth_by_regime: {}, n_trades: 4, n_open: 0, signals_seen: 10, quotes_armed_total: 10, equity_usd: 1008.4, ret_pct: 0.84, max_dd_pct: 0.08, wr: 0.75, mean_net_bps: 51.8, w_mean_net_bps: 51.8 },
+          book5_r31_comb_p6_depth_route: { started_at: '2026-12-17T09:45:00Z', depths_bps: [200, 120], slot_mult: { '1_isolated': 0.25, '2_partial_sync': 0.5, '3_broad_sync': 1 }, min_depth_by_regime: { '1_isolated': 200, '2_partial_sync': 200 }, n_trades: 2, n_open: 0, signals_seen: 6, quotes_armed_total: 6, equity_usd: 1009.1, ret_pct: 0.91, max_dd_pct: 0.06, wr: 1.0, mean_net_bps: 64.0, w_mean_net_bps: 64.0 },
         },
         ...overrides.status,
       },
@@ -269,13 +280,33 @@ test('R31 Tokyo -> MondayV3 3.2.0 projector: schema parity, enum checks, selecti
   for (const reg of bySource.PlaybookProgramSource[0].properties.applicableRegimes) {
     assert.ok(allowedRegimes.has(reg), `Invalid applicableRegime enum value: ${reg}`);
   }
-  assert.equal(bySource.PortfolioSource.length, 6);
-  assert.equal(bySource.TradingMandateSource.length, 6);
+  // 6 active books + 1 explicit retirement update for superseded legacy P1 (preserving historical Balance & ExecutionTelemetry)
+  assert.equal(bySource.PortfolioSource.length, 7);
+  assert.equal(bySource.MarginAccountSource.length, 7);
+  assert.equal(bySource.BalanceSource.length, 6);
+  assert.equal(bySource.TradingMandateSource.length, 7);
   assert.equal(bySource.ExecutionTelemetrySource.length, 6);
-  const mandateKeys = bySource.TradingMandateSource.map((m) => m.key);
-  assert.ok(mandateKeys.includes('src:mandate:r31-shadow:book4-r31-comb-p2'));
-  assert.ok(mandateKeys.includes('src:mandate:r31-shadow:book5-r31-comb-p6'));
-  assert.ok(!mandateKeys.includes('src:mandate:r31-shadow:book4-r31-120bp-p1'));
+
+  const mandateByKey = Object.fromEntries(bySource.TradingMandateSource.map((m) => [m.key, m.properties]));
+  assert.equal(mandateByKey['src:mandate:r31-shadow:book4-r31-comb-p2'].desiredState, 'active');
+  assert.equal(mandateByKey['src:mandate:r31-shadow:book5-r31-comb-p6'].desiredState, 'active');
+  const retiredMandate = mandateByKey['src:mandate:r31-shadow:book4-r31-120bp-p1'];
+  assert.equal(retiredMandate.state, 'Retired');
+  assert.equal(retiredMandate.desiredState, 'retired');
+  assert.equal(retiredMandate.observedState, 'retired');
+  assert.equal(retiredMandate.syncDriftStatus, 'in_sync');
+  assert.equal(retiredMandate.allocatedCapital.amount, '0');
+  const retiredPortfolio = bySource.PortfolioSource.find((p) => p.key === 'src:portfolio:r31-regime-shadow:book4-r31-120bp-p1');
+  assert.equal(retiredPortfolio.properties.status, 'closed');
+  const retiredAccount = bySource.MarginAccountSource.find((a) => a.key === 'src:account:bybit:r31-regime-shadow:book4-r31-120bp-p1');
+  assert.equal(retiredAccount.properties.status, 'closed');
+
+  // Per-book telemetry windowFrom honors each book's inception timestamp rather than daemon's legacy start
+  const telByMandate = Object.fromEntries(bySource.ExecutionTelemetrySource.map((t) => [t.properties.mandateRef, t.properties]));
+  assert.equal(telByMandate['src:mandate:r31-shadow:book0-ctrl-sb-200bp-1x'].windowFrom, '2026-12-17T09:30:00.000Z');
+  assert.equal(telByMandate['src:mandate:r31-shadow:book4-r31-comb-p2'].windowFrom, '2026-12-17T09:45:00.000Z');
+  assert.equal(telByMandate['src:mandate:r31-shadow:book5-r31-comb-p6'].windowFrom, '2026-12-17T09:45:00.000Z');
+  assert.equal(telByMandate['src:mandate:r31-shadow:book4-r31-120bp-p1'], undefined);
   // Selectivity monotonicity holds even after restart when in-memory quote counters reset to 0
   const b0Tel = bySource.ExecutionTelemetrySource[0].properties.selectivity;
   assert.ok(b0Tel.evaluatedArmedSignals >= b0Tel.submittedOrders && b0Tel.submittedOrders >= b0Tel.filledOrders);

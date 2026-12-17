@@ -226,6 +226,7 @@ class R31ShadowBook:
         max_concurrent: int = 4,
         catastrophic_sl_bps: float = 800.0,
         initial_usd: float = 1000.0,
+        started_at: str = None,
     ):
         self.name = name
         self.depths = tuple(float(d) for d in spec["depths"])
@@ -238,6 +239,7 @@ class R31ShadowBook:
         self.max_concurrent = int(max_concurrent)
         self.catastrophic_sl_bps = float(catastrophic_sl_bps)
         self.initial_usd = float(initial_usd)
+        self.started_at = started_at or utc_now_iso()
 
         self.equity_usd = float(initial_usd)
         self.peak_usd = float(initial_usd)
@@ -532,6 +534,7 @@ class R31ShadowBook:
         n_armed = sum(len([q for q in qs if q["cancel_at_ms"] is None]) for qs in self.armed_quotes.values())
         base = {
             "role": self.role,
+            "started_at": self.started_at,
             "depths_bps": list(self.depths),
             "slot_mult": self.slot_mult,
             "min_depth_by_regime": self.min_depth_by_regime,
@@ -597,7 +600,7 @@ class R31ShadowBook:
 
 
 class R31RegimeShadowDaemon:
-    """Shared-feed 5-book synchronized live shadow orchestrator for RSI-R31 Phase 3 A/B validation."""
+    """Shared-feed 6-book synchronized live shadow orchestrator for RSI-R31 A/B validation."""
 
     def __init__(self, model_path: Path, state_dir: Path, expected_sha: str = PINNED_STRATEGY_B_V2_SHA256, parity_spec_path: Path = None):
         self.model_path = model_path
@@ -641,11 +644,18 @@ class R31RegimeShadowDaemon:
         self.last_infer_ms = 0.0
         self.requote_count = 0
 
+        self.started_at = utc_now_iso()
         self.books = {
-            name: R31ShadowBook(name, spec, self.symbols, max_concurrent=self.max_concurrent, catastrophic_sl_bps=self.catastrophic_sl_bps)
+            name: R31ShadowBook(
+                name,
+                spec,
+                self.symbols,
+                max_concurrent=self.max_concurrent,
+                catastrophic_sl_bps=self.catastrophic_sl_bps,
+                started_at=self.started_at,
+            )
             for name, spec in BOOK_SPECS.items()
         }
-        self.started_at = utc_now_iso()
         self._restore_persisted_daemon_state()
         self._reload_prior_trades()
 
@@ -666,6 +676,16 @@ class R31RegimeShadowDaemon:
         prior_started = st.get("started_at")
         if isinstance(prior_started, str) and prior_started:
             self.started_at = prior_started
+        prior_books = st.get("books") if isinstance(st.get("books"), dict) else {}
+        for bname, bk in self.books.items():
+            pb = prior_books.get(bname)
+            if isinstance(pb, dict):
+                b_start = pb.get("started_at")
+                if isinstance(b_start, str) and b_start:
+                    bk.started_at = b_start
+                elif isinstance(prior_started, str) and prior_started:
+                    # Legacy 5-book status.json predated per-book started_at: inherit daemon start only for pre-existing books.
+                    bk.started_at = prior_started
         ws_h = st.get("ws_health") or {}
         cb_until = int(ws_h.get("cb_blocked_until_ms") or st.get("cb_blocked_until_ms") or 0)
         if cb_until > self.cb_blocked_until_ms:
@@ -688,8 +708,11 @@ class R31RegimeShadowDaemon:
                 bk.reload_event(rec)
                 reloaded += 1
                 ts_val = rec.get("entry_utc") or rec.get("ts")
-                if isinstance(ts_val, str) and ts_val and (earliest_ts is None or ts_val < earliest_ts):
-                    earliest_ts = ts_val
+                if isinstance(ts_val, str) and ts_val:
+                    if ts_val < bk.started_at:
+                        bk.started_at = ts_val
+                    if earliest_ts is None or ts_val < earliest_ts:
+                        earliest_ts = ts_val
         if earliest_ts is not None and earliest_ts < self.started_at:
             self.started_at = earliest_ts
         if reloaded:

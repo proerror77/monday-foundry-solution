@@ -54,6 +54,14 @@ export const R31_BOOK_METADATA = {
   },
 };
 
+export const R31_RETIRED_BOOK_METADATA = {
+  book4_r31_120bp_p1_anti_knife: {
+    slug: 'book4-r31-120bp-p1',
+    label: 'Book 4 R31 120bp P1 Anti-Knife (Retired after sealed-holdout falsification)',
+    benchmark: 'Retired R31 120bp hard-drop P1 candidate ($1000 book)',
+  },
+};
+
 export function sha256(str) {
   return createHash('sha256').update(String(str)).digest('hex');
 }
@@ -311,6 +319,9 @@ export function buildR31ShadowV3Batches(remote, nowMs = Date.now(), opts = {}) {
       },
     });
 
+    const rawBookStartedAt = isoOr(bk.started_at, startedAt);
+    const bookStartedAt = Date.parse(rawBookStartedAt) <= updatedMs ? rawBookStartedAt : updatedAt;
+
     telemetry.push({
       key: `src:telemetry:r31-shadow:${meta.slug}:${statusDigest.slice(0, 16)}`,
       properties: {
@@ -318,7 +329,7 @@ export function buildR31ShadowV3Batches(remote, nowMs = Date.now(), opts = {}) {
         mandateRef: mandateId,
         portfolioRef: portfolioId,
         environment: 'shadow',
-        windowFrom: startedAt,
+        windowFrom: bookStartedAt,
         windowTo: updatedAt,
         knownAt: nowIso,
         evidenceDigest: statusDigest,
@@ -338,6 +349,65 @@ export function buildR31ShadowV3Batches(remote, nowMs = Date.now(), opts = {}) {
           filledOrders,
         },
         feedHealth,
+      },
+    });
+  }
+
+  // Emit explicit terminal retirement state for superseded legacy books while preserving their historical
+  // Balance and ExecutionTelemetry objects untouched.
+  for (const [retiredKey, meta] of Object.entries(R31_RETIRED_BOOK_METADATA)) {
+    if (Object.hasOwn(books, retiredKey)) continue;
+    const portfolioId = `src:portfolio:r31-regime-shadow:${meta.slug}`;
+    const accountId = `src:account:bybit:r31-regime-shadow:${meta.slug}`;
+    const mandateId = `src:mandate:r31-shadow:${meta.slug}`;
+
+    portfolios.push({
+      key: portfolioId,
+      properties: {
+        title: `R31 A/B Shadow ${meta.label}`,
+        kind: 'shadow',
+        baseAsset: 'USDT',
+        benchmark: meta.benchmark,
+        status: 'closed',
+      },
+    });
+
+    marginAccounts.push({
+      key: accountId,
+      properties: {
+        title: `Bybit R31 Shadow MarginAccount ${meta.slug} (RETIRED)`,
+        portfolioRef: portfolioId,
+        venueRef: 'src:market:bybit',
+        accountMode: 'SHADOW',
+        marginMode: 'cross_margin',
+        asOf: updatedAt,
+        nativeSource: 'aliyun-tokyo:bybit-r31-regime-shadow',
+        reconciliationStatus: 'reconciled',
+        mismatchCount: 0,
+        status: 'closed',
+      },
+    });
+
+    mandates.push({
+      key: mandateId,
+      properties: {
+        title: `Aliyun Tokyo R31 A/B Shadow Mandate (${meta.slug}, RETIRED)`,
+        programRef: programId,
+        portfolioRef: portfolioId,
+        marginAccountRefs: [accountId],
+        riskPolicyRef: 'gov:risk:shadow-readonly-default',
+        lastReceiptRef: receiptId,
+        computeEndpointResourceId: 'aliyun-tyo-ecs-edge',
+        environment: 'shadow',
+        desiredState: 'retired',
+        observedState: 'retired',
+        syncDriftStatus: 'in_sync',
+        heartbeatAgeSeconds: 0,
+        allocatedCapital: { assetId: 'USDT', amount: '0' },
+        configDigest: paramDigest,
+        requestedBy: 'operator',
+        observedAt: updatedAt,
+        state: 'Retired',
       },
     });
   }
