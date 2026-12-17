@@ -83,7 +83,7 @@ export function buildV3OperationsSpec() {
       title: '具体市场与流动性池盘口视图',
       properties: [
         'marketId', 'title', 'venueSymbol', 'marketMechanism', 'timeRegime',
-        'feePpm', 'status', 'poolId', 'priceSeriesRef', 'spreadBpsAvg5',
+        'feePpm', 'status', 'poolId', 'priceSeriesRef', 'fundingSeriesRef', 'spreadBpsAvg5',
       ],
       links: [
         'venue', 'instrument', 'baseUnit', 'quoteUnit', 'regimes',
@@ -385,11 +385,22 @@ export function buildV3OperationsSpec() {
         ],
       },
     },
+    {
+      name: '跨所高净费率套利机会动态集 (Funding Arb Bounded Net > 0)',
+      mode: 'dynamic',
+      expression: {
+        op: 'query',
+        query: {
+          type: 'Opportunity',
+          where: { opportunityFamily: 'funding_arb', riskState: 'bounded' },
+        },
+      },
+    },
   ];
 
   return {
     ontology: 'MondayV3',
-    version: '3.2.0',
+    version: '3.2.1',
     multiCloudComputeEndpoints: V3_MULTI_CLOUD_ENDPOINTS,
     pipelineSyncSchedules,
     dataHealthChecks: V3_DATA_HEALTH_CHECKS,

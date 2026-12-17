@@ -760,3 +760,189 @@ test('3.2.0: latest MarketRegime selection, TransferCorridor pause guard, MEV co
   assert.ok(Math.abs(dot(v1, v1) - 1) < 1e-4, 'embedTextLocal must produce unit vector');
   assert.ok(dot(v1, v2) > dot(v1, v3), `Related Chinese/English text should score higher: ${dot(v1, v2)} vs ${dot(v1, v3)}`);
 });
+
+test('3.2.1: ScanCrossVenueFundingOpportunities normalizes 1h/4h/8h intervals, 1000x/k meme multipliers, fees, entry basis & collision guard', async () => {
+  const nowIso = '2026-12-17T16:30:00.000Z';
+  const g = mockGraph({
+    'Underlying:src:und:pepe': { underlyingId: 'src:und:pepe', symbol: 'PEPE', kind: 'crypto_asset', assetClass: 'crypto' },
+    'Underlying:src:und:collision': { underlyingId: 'src:und:collision', symbol: 'FAKE', kind: 'crypto_asset', assetClass: 'crypto' },
+    'Instrument:src:inst:perp:pepe': { instrumentId: 'src:inst:perp:pepe', underlyingRef: 'src:und:pepe', productKind: 'perpetual', status: 'trading' },
+    'Instrument:src:inst:perp:collision': { instrumentId: 'src:inst:perp:collision', underlyingRef: 'src:und:collision', productKind: 'perpetual', status: 'trading' },
+    'ExecutionVenue:src:venue:hyperliquid': { venueId: 'src:venue:hyperliquid', venueCode: 'hyperliquid', status: 'active' },
+    'ExecutionVenue:src:venue:binance': { venueId: 'src:venue:binance', venueCode: 'binance', status: 'active' },
+    'ExecutionVenue:src:venue:okx': { venueId: 'src:venue:okx', venueCode: 'okx', status: 'active' },
+    // Hyperliquid kPEPE (1h funding = +2.5 bps/h, 1000x unit, taker fee 3.5 bps)
+    'Market:src:mkt:hl:kpepe': {
+      marketId: 'src:mkt:hl:kpepe',
+      venueRef: 'src:venue:hyperliquid',
+      instrumentRef: 'src:inst:perp:pepe',
+      venueSymbol: 'kPEPE',
+      feePpm: 350,
+      status: 'trading',
+    },
+    'MarketRegime:src:reg:hl:kpepe': {
+      regimeId: 'src:reg:hl:kpepe',
+      marketRef: 'src:mkt:hl:kpepe',
+      eventAt: nowIso,
+      regimeState: 'normal',
+      midPrice: '0.01005',
+      bidPrice: '0.01004',
+      askPrice: '0.01006',
+      spreadBps: 1.99,
+      fundingIntervalHours: 1,
+      fundingRateBpsPerHour: 2.5,
+      fundingAprPct: 219.0,
+      nextFundingAt: '2026-12-17T17:00:00.000Z',
+      pricingSurface: {
+        markPrice: '0.01005',
+        fundingRateBps: 2.5,
+        fundingIntervalHours: 1,
+        fundingRateBpsPerHour: 2.5,
+        volume24hUsd: 45_000_000,
+      },
+    },
+    // Binance 1000PEPEUSDT (4h funding = -2.0 bps => -0.5 bps/h, 1000x unit, taker fee 5.0 bps)
+    'Market:src:mkt:bn:1000pepe': {
+      marketId: 'src:mkt:bn:1000pepe',
+      venueRef: 'src:venue:binance',
+      instrumentRef: 'src:inst:perp:pepe',
+      venueSymbol: '1000PEPEUSDT',
+      feePpm: 500,
+      status: 'trading',
+    },
+    'MarketRegime:src:reg:bn:1000pepe': {
+      regimeId: 'src:reg:bn:1000pepe',
+      marketRef: 'src:mkt:bn:1000pepe',
+      eventAt: nowIso,
+      regimeState: 'normal',
+      midPrice: '0.01000',
+      bidPrice: '0.00999',
+      askPrice: '0.01001',
+      spreadBps: 2.0,
+      fundingIntervalHours: 4,
+      fundingRateBpsPerHour: -0.5,
+      fundingAprPct: -43.8,
+      nextFundingAt: '2026-12-17T20:00:00.000Z',
+      pricingSurface: {
+        markPrice: '0.01000',
+        fundingRateBps: -2.0,
+        fundingIntervalHours: 4,
+        fundingRateBpsPerHour: -0.5,
+        volume24hUsd: 180_000_000,
+      },
+    },
+    // OKX PEPE-USDT-SWAP (8h funding = +1.6 bps => +0.2 bps/h, 1x unit!, taker fee 5.0 bps)
+    'Market:src:mkt:okx:pepe': {
+      marketId: 'src:mkt:okx:pepe',
+      venueRef: 'src:venue:okx',
+      instrumentRef: 'src:inst:perp:pepe',
+      venueSymbol: 'PEPE-USDT-SWAP',
+      feePpm: 500,
+      status: 'trading',
+    },
+    'MarketRegime:src:reg:okx:pepe': {
+      regimeId: 'src:reg:okx:pepe',
+      marketRef: 'src:mkt:okx:pepe',
+      eventAt: nowIso,
+      regimeState: 'normal',
+      midPrice: '0.00001002',
+      bidPrice: '0.00001001',
+      askPrice: '0.00001003',
+      spreadBps: 2.0,
+      fundingIntervalHours: 8,
+      fundingRateBpsPerHour: 0.2,
+      fundingAprPct: 17.52,
+      nextFundingAt: '2026-12-18T00:00:00.000Z',
+      pricingSurface: {
+        markPrice: '0.00001002',
+        fundingRateBps: 1.6,
+        fundingIntervalHours: 8,
+        fundingRateBpsPerHour: 0.2,
+        volume24hUsd: 60_000_000,
+      },
+    },
+    // Collision guard pair: two different tokens with 10x price ratio must be filtered out
+    'Market:src:mkt:bn:fake': {
+      marketId: 'src:mkt:bn:fake',
+      venueRef: 'src:venue:binance',
+      instrumentRef: 'src:inst:perp:collision',
+      venueSymbol: 'FAKEUSDT',
+      feePpm: 500,
+      status: 'trading',
+    },
+    'MarketRegime:src:reg:bn:fake': {
+      regimeId: 'src:reg:bn:fake',
+      marketRef: 'src:mkt:bn:fake',
+      eventAt: nowIso,
+      regimeState: 'normal',
+      midPrice: '10.0',
+      bidPrice: '9.99',
+      askPrice: '10.01',
+      fundingIntervalHours: 8,
+      fundingRateBpsPerHour: -2.0,
+      pricingSurface: { fundingRateBps: -16, fundingIntervalHours: 8, volume24hUsd: 50_000_000 },
+    },
+    'Market:src:mkt:okx:fake': {
+      marketId: 'src:mkt:okx:fake',
+      venueRef: 'src:venue:okx',
+      instrumentRef: 'src:inst:perp:collision',
+      venueSymbol: 'FAKE-USDT-SWAP',
+      feePpm: 500,
+      status: 'trading',
+    },
+    'MarketRegime:src:reg:okx:fake': {
+      regimeId: 'src:reg:okx:fake',
+      marketRef: 'src:mkt:okx:fake',
+      eventAt: nowIso,
+      regimeState: 'normal',
+      midPrice: '1.0',
+      bidPrice: '0.999',
+      askPrice: '1.001',
+      fundingIntervalHours: 8,
+      fundingRateBpsPerHour: 4.0,
+      pricingSurface: { fundingRateBps: 32, fundingIntervalHours: 8, volume24hUsd: 50_000_000 },
+    },
+  });
+
+  const res = await queries.ScanCrossVenueFundingOpportunities(
+    { asOf: nowIso, holdingHours: 24, feeMode: 'taker', minNetEdge24hBps: 0, extraSlippageBps: 2 },
+    { objects: g.objects },
+  );
+  assert.equal(res.executable, false);
+  assert.equal(res.scannedMarketCount, 5);
+  assert.ok(res.opportunities.every((o) => o.underlyingSymbol !== 'FAKE'), 'Price ratio > 1.25x collision must be rejected');
+  assert.equal(res.opportunities.length, 2, 'Two positive 24h net PEPE pairs (Long BN/Short HL and Long OKX/Short HL)');
+
+  // Top pair must be Long Binance 4h (-0.5 bps/h) vs Short Hyperliquid 1h (+2.5 bps/h) => +3.0 bps/h = +72 bps/24h!
+  const top = res.opportunities[0];
+  assert.equal(top.underlyingSymbol, 'PEPE');
+  assert.equal(top.longVenueCode, 'binance');
+  assert.equal(top.longFundingIntervalHours, 4);
+  assert.equal(top.shortVenueCode, 'hyperliquid');
+  assert.equal(top.shortFundingIntervalHours, 1);
+  assert.equal(top.grossSpreadBpsPerHour, 3);
+  assert.equal(top.grossAprPct, 262.8);
+  assert.equal(top.roundTripFeeBps, 17); // 2 * (5.0 + 3.5)
+  assert.ok(top.rawEntryBasisBps < 0, 'Short HL trading at premium gives favorable negative rawEntryBasisBps');
+  assert.equal(top.adverseEntryBasisCostBps, 0, 'Conservative model caps favorable entry basis credit at 0');
+  assert.ok(top.netEdge24hBps > 50, `Expected netEdge24hBps > 50, got ${top.netEdge24hBps}`);
+  assert.ok(top.breakevenHours < 8, `Expected breakevenHours < 8h, got ${top.breakevenHours}`);
+  assert.equal(top.intervalsMatch, false);
+  assert.equal(top.settlementAligned, false);
+  assert.equal(top.nextSettlementSkewMinutes, 180);
+
+  // Second pair verifies 1x OKX PEPE-USDT-SWAP normalized cleanly against 1000x Hyperliquid kPEPE (not rejected as 1000x mismatch!)
+  const second = res.opportunities[1];
+  assert.equal(second.longVenueCode, 'okx');
+  assert.equal(second.shortVenueCode, 'hyperliquid');
+  assert.equal(second.grossSpreadBpsPerHour, 2.3);
+  assert.ok(Math.abs(second.rawEntryBasisBps) < 100, `1x OKX vs 1000x HL normalized entry basis must be realistic: ${second.rawEntryBasisBps}`);
+
+  // Maker mode significantly lowers roundTripFeeBps
+  const makerRes = await queries.ScanCrossVenueFundingOpportunities(
+    { asOf: nowIso, holdingHours: 24, feeMode: 'maker', minNetEdge24hBps: 0, extraSlippageBps: 2 },
+    { objects: g.objects },
+  );
+  assert.ok(makerRes.opportunities[0].roundTripFeeBps < top.roundTripFeeBps);
+  assert.ok(makerRes.opportunities[0].netEdge24hBps > top.netEdge24hBps);
+});

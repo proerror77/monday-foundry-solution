@@ -54,6 +54,7 @@ export const SOURCE_MIRROR_KEY_RE = /^(?:src|sync|ledger|rollup|mirror):/i;
 /** External TimeSeries sync channels bridging high-frequency telemetry to Foundry native TimeSeries. */
 export const V3_TIMESERIES_SYNCS = [
   { sync: 'market-mid-price', objectType: 'Market', property: 'priceSeriesRef', unit: 'quote_price', valueKind: 'numeric' },
+  { sync: 'market-funding-rate-bps-per-hour', objectType: 'Market', property: 'fundingSeriesRef', unit: 'bps_per_hour', valueKind: 'numeric' },
   { sync: 'mandate-net-bps', objectType: 'TradingMandate', property: 'netBpsSeriesRef', unit: 'bps', valueKind: 'numeric' },
   { sync: 'portfolio-equity-usd', objectType: 'Portfolio', property: 'equitySeriesRef', unit: 'base_asset', valueKind: 'numeric' },
 ];

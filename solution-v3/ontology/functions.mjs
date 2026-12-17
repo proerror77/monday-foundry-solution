@@ -136,6 +136,21 @@ export const SQL_FUNCTIONS = [
     typeClasses: [{ kind: 'function-kind', name: 'analytics-sql' }],
     renderHints: { category: 'opportunity' },
   },
+  {
+    apiName: 'QueryCrossVenueFundingSurface',
+    version: FN_VER,
+    description: '跨交易所按统一小时化资金费率（bps/h）与真实结算周期（1h/2h/4h/8h）排序查询全市场永续合约费率截面',
+    parameters: empty,
+    returns: sqlRowsReturn,
+    dependencies: { objectTypes: ['MarketRegime'] },
+    implementation: {
+      kind: 'ontology_sql',
+      sql: 'SELECT "regimeId", "marketRef", "fundingRateBpsPerHour", "fundingIntervalHours", "fundingAprPct", "nextFundingAt", "spreadBps", "eventAt" FROM "MarketRegime" WHERE "fundingRateBpsPerHour" IS NOT NULL ORDER BY "fundingRateBpsPerHour" DESC',
+      maxRows: 200,
+    },
+    typeClasses: [{ kind: 'function-kind', name: 'analytics-sql' }],
+    renderHints: { category: 'market' },
+  },
 ];
 
 export const EMBED_TEXT_LOCAL_DEFINITION = {
@@ -292,6 +307,27 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
     returns: { type: 'object' },
     dependencies: { objectTypes: ['Opportunity', 'OpportunityLeg'] },
     typeClasses: [{ kind: 'function-kind', name: 'counterfactual-analytics' }],
+  },
+  {
+    apiName: 'ScanCrossVenueFundingOpportunities',
+    description: '跨多交易所（1h/2h/4h/8h 不同结算周期统一小时化换算）实时扫描同标的永续合约资金费率套利机会，扣除往返双边手续费、不利建仓基差与滑点并输出回本小时数与结算钟点对齐度（支持 Scenario 推演）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        asOf: instant,
+        holdingHours: { type: 'number', minimum: 1, maximum: 720 },
+        minNetEdge24hBps: { type: 'number', minimum: -10_000, maximum: 10_000 },
+        minVolume24hUsd: { type: 'number', minimum: 0 },
+        feeMode: { type: 'string', enum: ['taker', 'maker'] },
+        extraSlippageBps: { type: 'number', minimum: 0, maximum: 1_000 },
+        maxAgeSeconds: { type: 'integer', minimum: 60, maximum: 86_400 },
+        limit: { type: 'integer', minimum: 1, maximum: 100 },
+      },
+    },
+    returns: { type: 'object' },
+    dependencies: { objectTypes: ['MarketRegime', 'Market', 'ExecutionVenue', 'Instrument', 'Underlying'] },
+    typeClasses: [{ kind: 'function-kind', name: 'cross-venue-funding-scanner' }],
   },
   {
     apiName: 'MatchTradingDecision',
