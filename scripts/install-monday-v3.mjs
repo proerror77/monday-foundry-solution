@@ -648,7 +648,8 @@ export async function provisionOperationsSpec(orgClient, operationsSpec = {}, { 
           });
           summary.computeEndpoints.registered += 1;
         } catch (epErr) {
-          if (/ENOTFOUND|EAI_AGAIN|EAI_NONAME/i.test(String(epErr?.message ?? ''))) {
+          const msg = String(epErr?.message ?? '');
+          if (epErr?.status === 500 || /^500\b|ENOTFOUND|EAI_AGAIN|EAI_NONAME/i.test(msg)) {
             summary.computeEndpoints.dnsSkipped = (summary.computeEndpoints.dnsSkipped ?? 0) + 1;
           } else {
             throw epErr;
