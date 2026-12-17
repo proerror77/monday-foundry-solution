@@ -1036,9 +1036,12 @@ class R30ShadowDaemon:
         self.bar_seq = 0
         self.stats = {
             "bybit_connected": [False, False],
-            "binance_connected": [False, False],
+            "binance_depth_connected": [False, False],
+            "binance_market_connected": [False, False],
             "bybit_msgs": 0,
             "binance_msgs": 0,
+            "binance_depth_msgs": 0,
+            "binance_aggtrade_msgs": 0,
             "bybit_liq_events": 0,
             "binance_liq_events": 0,
             "shocks_scored": 0,
@@ -1141,37 +1144,50 @@ class R30ShadowDaemon:
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2.0, 30.0)
 
-    async def _binance_ws_loop(self, shard_id: int, syms: list):
-        streams = [f"{s.lower()}@aggTrade" for s in syms] + [f"{s.lower()}@depth20@500ms" for s in syms]
+    @staticmethod
+    def _binance_stream_urls(shard_id: int, syms: list) -> tuple:
+        """Build Binance USD-M routed WebSocket URLs matching the /public (depth) vs /market (trades/liq) split."""
+        depth_streams = [f"{s.lower()}@depth20@500ms" for s in syms]
+        market_streams = [f"{s.lower()}@aggTrade" for s in syms]
         if shard_id == 0:
-            streams.append("!forceOrder@arr")
-        url = "wss://fstream.binance.com/stream?streams=" + "/".join(streams)
+            market_streams.append("!forceOrder@arr")
+        depth_url = "wss://fstream.binance.com/public/stream?streams=" + "/".join(depth_streams)
+        market_url = "wss://fstream.binance.com/market/stream?streams=" + "/".join(market_streams)
+        return depth_url, market_url
+
+    def _dispatch_binance_msg(self, msg: dict):
+        """Route one Binance combined-stream frame from /public (depth20) or /market (aggTrade/forceOrder)."""
+        stream = msg.get("stream") or ""
+        dd = msg.get("data")
+        if not isinstance(dd, dict):
+            return
+        if stream.endswith("@aggTrade"):
+            self.stats["binance_aggtrade_msgs"] += 1
+            self.acc.on_binance_aggtrade(dd)
+        elif "@depth20" in stream:
+            self.stats["binance_depth_msgs"] += 1
+            fb_sym = stream.split("@")[0].upper()
+            self.acc.on_binance_depth20(dd, fallback_sym=fb_sym)
+        elif stream == "!forceOrder@arr" or stream.endswith("@forceOrder"):
+            oo = dd.get("o")
+            if isinstance(oo, dict) and self.acc.on_binance_forceorder(oo):
+                self.stats["binance_liq_events"] += 1
+
+    async def _binance_routed_ws_loop(self, kind: str, shard_id: int, url: str):
+        conn_key = "binance_depth_connected" if kind == "depth" else "binance_market_connected"
         backoff = 1.0
         while True:
             try:
                 async with websockets.connect(url, ping_interval=20, ping_timeout=20, max_size=4 * 1024 * 1024, open_timeout=15) as ws:
-                    self.stats["binance_connected"][shard_id] = True
+                    self.stats[conn_key][shard_id] = True
                     backoff = 1.0
-                    print(f"[r30-shadow] Binance WS shard {shard_id} connected ({len(streams)} streams)", flush=True)
+                    print(f"[r30-shadow] Binance {kind} WS shard {shard_id} connected", flush=True)
                     async for raw in ws:
                         self.stats["binance_msgs"] += 1
-                        msg = json.loads(raw)
-                        stream = msg.get("stream") or ""
-                        dd = msg.get("data")
-                        if not isinstance(dd, dict):
-                            continue
-                        if stream.endswith("@aggTrade"):
-                            self.acc.on_binance_aggtrade(dd)
-                        elif "@depth20" in stream:
-                            fb_sym = stream.split("@")[0].upper()
-                            self.acc.on_binance_depth20(dd, fallback_sym=fb_sym)
-                        elif stream == "!forceOrder@arr":
-                            oo = dd.get("o")
-                            if isinstance(oo, dict) and self.acc.on_binance_forceorder(oo):
-                                self.stats["binance_liq_events"] += 1
+                        self._dispatch_binance_msg(json.loads(raw))
             except Exception as e:
-                self.stats["binance_connected"][shard_id] = False
-                print(f"[r30-shadow] Binance WS shard {shard_id} reconnect in {backoff:.1f}s: {e}", flush=True)
+                self.stats[conn_key][shard_id] = False
+                print(f"[r30-shadow] Binance {kind} WS shard {shard_id} reconnect in {backoff:.1f}s: {e}", flush=True)
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2.0, 30.0)
 
@@ -1192,9 +1208,13 @@ class R30ShadowDaemon:
             "rss_mb": round(rss_mb, 1),
             "ws_health": {
                 "bybit_connected": all(self.stats["bybit_connected"]),
-                "binance_connected": all(self.stats["binance_connected"]),
+                "binance_connected": all(self.stats["binance_depth_connected"]) and all(self.stats["binance_market_connected"]),
+                "binance_depth_connected": all(self.stats["binance_depth_connected"]),
+                "binance_market_connected": all(self.stats["binance_market_connected"]),
                 "bybit_msgs": self.stats["bybit_msgs"],
                 "binance_msgs": self.stats["binance_msgs"],
+                "binance_depth_msgs": self.stats["binance_depth_msgs"],
+                "binance_aggtrade_msgs": self.stats["binance_aggtrade_msgs"],
                 "bybit_liq_events": self.stats["bybit_liq_events"],
                 "binance_liq_events": self.stats["binance_liq_events"],
                 "bars_completed": self.ring.count,
@@ -1288,11 +1308,15 @@ class R30ShadowDaemon:
         self.seed_bybit_rest_tickers()
         self._write_status(None)
         half = NS // 2
+        d0_url, m0_url = self._binance_stream_urls(0, SYMBOLS_36[:half])
+        d1_url, m1_url = self._binance_stream_urls(1, SYMBOLS_36[half:])
         await asyncio.gather(
             self._bybit_ws_loop(0, SYMBOLS_36[:half]),
             self._bybit_ws_loop(1, SYMBOLS_36[half:]),
-            self._binance_ws_loop(0, SYMBOLS_36[:half]),
-            self._binance_ws_loop(1, SYMBOLS_36[half:]),
+            self._binance_routed_ws_loop("depth", 0, d0_url),
+            self._binance_routed_ws_loop("depth", 1, d1_url),
+            self._binance_routed_ws_loop("market", 0, m0_url),
+            self._binance_routed_ws_loop("market", 1, m1_url),
             self._bar_clock_loop(),
         )
 
