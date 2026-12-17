@@ -118,6 +118,7 @@ test('Built zero-import bundle registers all 3.1.0 read-only analytics & compile
     'CompileMandateToRustBundle', 'AggregatePortfolioRiskSurface', 'InspectMandateReadiness',
     'InspectObservableFreshness', 'InspectEvidenceLineage', 'InspectProcessBottlenecks',
     'SimulateOpportunitySensitivity', 'MatchTradingDecision', 'EvaluateTradingDecisionOutcome', 'ValidateFundingArbTriage',
+    'RecordOpportunityTriage', 'UpdateOpportunityCostAssumption', 'OpenOperationalReview', 'CanOpenOperationalReview',
   ]) {
     assert.equal(handlers.get(name)?.scenarioEvaluation, true, `${name} must support Foundry Scenario evaluation`);
   }

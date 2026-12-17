@@ -202,7 +202,7 @@ export function createEdits({ domainRelations }) {
     });
   }
 
-  return {
+  const editHandlers = {
     RelateV3DomainRecords({ domain }, context) {
       const specs = domainRelations.filter((r) => r.domain === domain);
       const anchor = { type: 'OperationalReview', id: `relate:${domain}` };
@@ -476,4 +476,8 @@ export function createEdits({ domainRelations }) {
       });
     },
   };
+  for (const fn of Object.values(editHandlers)) {
+    if (typeof fn === 'function') fn.scenarioEvaluation = true;
+  }
+  return editHandlers;
 }

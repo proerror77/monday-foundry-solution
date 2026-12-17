@@ -659,6 +659,9 @@ const guards = {
     return o.properties.decisionId === decision.id;
   },
 };
+for (const fn of Object.values(guards)) {
+  if (typeof fn === 'function') fn.scenarioEvaluation = true;
+}
 
 // --- queries.mjs ---
 // MondayV3 (v3.1.0) read-only Brain -> Rust Compiler, Multi-Paradigm Risk Aggregator,
@@ -1847,7 +1850,7 @@ function createEdits({ domainRelations }) {
     });
   }
 
-  return {
+  const editHandlers = {
     RelateV3DomainRecords({ domain }, context) {
       const specs = domainRelations.filter((r) => r.domain === domain);
       const anchor = { type: 'OperationalReview', id: `relate:${domain}` };
@@ -2121,6 +2124,10 @@ function createEdits({ domainRelations }) {
       });
     },
   };
+  for (const fn of Object.values(editHandlers)) {
+    if (typeof fn === 'function') fn.scenarioEvaluation = true;
+  }
+  return editHandlers;
 }
 
 const edits = createEdits({ domainRelations: V3_DOMAIN_RELATIONS });
