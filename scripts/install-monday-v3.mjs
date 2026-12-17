@@ -705,7 +705,7 @@ export async function provisionOperationsSpec(orgClient, operationsSpec = {}, { 
         if (idx.autoIndex) {
           await orgClient.service('semantic_enable_auto_index', {
             name: idx.name,
-            backfill: Boolean(idx.backfill ?? true),
+            backfill: !alreadyConfigured && Boolean(idx.backfill ?? true),
           });
           summary.semanticSearchIndexes.autoEnabled += 1;
         }

@@ -866,19 +866,31 @@ const queries = {
       compatibilityIssues.push('mandate_observed_digest_mismatch');
     }
 
+    const USD_STABLE_DENOMINATIONS = new Set(['USD', 'USDT', 'USDC', 'FDUSD', 'DAI', 'USDE']);
+    const capAsset = String(mp.allocatedCapital?.assetId ?? mp.allocatedCapital?.asset ?? 'USDT').toUpperCase();
     const allocatedUsdRaw = Number(mp.allocatedCapital?.amount ?? 1000);
-    const allocatedUsd = Number.isFinite(allocatedUsdRaw) && allocatedUsdRaw > 0 ? allocatedUsdRaw : 1000;
-    const maxOrderUsd = Number(rp.maxOrderNotionalUsd ?? allocatedUsd);
-    const principalUsd = Number.isFinite(maxOrderUsd) && maxOrderUsd > 0 ? Math.min(allocatedUsd, maxOrderUsd) : allocatedUsd;
-    const mevSearcherParams = pp.archetype === 'AtomicOnchain' ? {
-      principalUsd,
-      minNetBps: 5.0,
-      cexFeeBps: 10.0,
-      cexSlippageBps: Math.min(25.0, Number(rp.maxSlippageBps ?? 15.0)),
-      maxCexAgeMs: 15_000,
-      researchOnly: !Boolean(rp.allowLiveExecution),
-      executable: false,
-    } : null;
+    let mevSearcherParams = null;
+    if (pp.archetype === 'AtomicOnchain') {
+      if (!USD_STABLE_DENOMINATIONS.has(capAsset)) {
+        compatibilityIssues.push(`unsupported_mev_capital_denomination:${capAsset}`);
+      } else if (!Number.isFinite(allocatedUsdRaw) || allocatedUsdRaw <= 0) {
+        compatibilityIssues.push('invalid_mev_allocated_capital_amount');
+      } else {
+        const maxOrderUsd = Number(rp.maxOrderNotionalUsd ?? allocatedUsdRaw);
+        const principalUsd = Number.isFinite(maxOrderUsd) && maxOrderUsd > 0
+          ? Math.min(allocatedUsdRaw, maxOrderUsd)
+          : allocatedUsdRaw;
+        mevSearcherParams = {
+          principalUsd,
+          minNetBps: 5.0,
+          cexFeeBps: 10.0,
+          cexSlippageBps: Math.min(25.0, Number(rp.maxSlippageBps ?? 15.0)),
+          maxCexAgeMs: 15_000,
+          researchOnly: !Boolean(rp.allowLiveExecution),
+          executable: false,
+        };
+      }
+    }
 
     return {
       schemaVersion: 'monday.ontology_compiled_bundle.v3_1',
@@ -1026,16 +1038,20 @@ const queries = {
       }
     }
 
-    const pausedCorridorIds = new Set();
+    const blockedCorridorIds = new Set();
     for (const unitId of readinessUnitIds) {
       const unitRef = { type: 'SettlementUnit', id: unitId };
       const outbound = await objects.follow(unitRef, 'outboundCorridors');
       const inbound = await objects.follow(unitRef, 'inboundCorridors');
       for (const cor of [...outbound, ...inbound]) {
-        if (cor.properties?.status === 'paused') pausedCorridorIds.add(cor.ref.id);
+        const corReviews = await objects.follow(cor.ref, 'reviews');
+        const corReviewBlocked = corReviews.some((r) => !['resolved', 'dismissed'].includes(r.properties?.status));
+        if (cor.properties?.status === 'paused' || corReviewBlocked) {
+          blockedCorridorIds.add(cor.ref.id);
+        }
       }
     }
-    const pausedCorridorCount = pausedCorridorIds.size;
+    const pausedCorridorCount = blockedCorridorIds.size;
 
     const groups = await objects.follow(mandate, 'positionGroups');
     let imbalancedGroupCount = 0;

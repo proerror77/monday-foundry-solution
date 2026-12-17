@@ -723,6 +723,34 @@ test('3.2.0: latest MarketRegime selection, TransferCorridor pause guard, MEV co
   assert.equal(compiledArb.mevSearcherParams.executable, false);
   assert.equal(compiledArb.mevSearcherParams.researchOnly, true);
 
+  // 2b. Non-USD allocatedCapital denomination on AtomicOnchain fails closed instead of assuming USD
+  const baseCorridorProps = Object.fromEntries([...gCorridor.records.entries()].map(([k, v]) => [k, v.properties ?? v]));
+  const gBtcCap = mockGraph({
+    ...baseCorridorProps,
+    'TransferCorridor:src:corridor:binance-bsc-usdt': {
+      corridorId: 'src:corridor:binance-bsc-usdt',
+      status: 'open',
+    },
+    'TradingMandate:gov:m:arb': {
+      ...baseCorridorProps['TradingMandate:gov:m:arb'],
+      allocatedCapital: { assetId: 'BTC', amount: '1' },
+    },
+    'OperationalReview:auto-review:cor:open': {
+      reviewId: 'auto-review:cor:open',
+      status: 'pending_review',
+    },
+  }, {
+    'SettlementUnit:src:unit:usdt-bsc:inboundCorridors': [{ type: 'TransferCorridor', id: 'src:corridor:binance-bsc-usdt' }],
+    'TransferCorridor:src:corridor:binance-bsc-usdt:reviews': [{ type: 'OperationalReview', id: 'auto-review:cor:open' }],
+  });
+  const badDenomCompiled = await queries.CompileMandateToRustBundle({ mandate: { type: 'TradingMandate', id: 'gov:m:arb' } }, { objects: gBtcCap.objects });
+  assert.equal(badDenomCompiled.compatible, false);
+  assert.equal(badDenomCompiled.mevSearcherParams, null);
+  assert.ok(badDenomCompiled.compatibilityIssues.includes('unsupported_mev_capital_denomination:BTC'));
+  const readinessCorRev = await queries.InspectMandateReadiness({ mandate: { type: 'TradingMandate', id: 'gov:m:arb' } }, { objects: gBtcCap.objects });
+  assert.equal(readinessCorRev.pausedCorridorCount, 1);
+  assert.equal(readinessCorRev.upstreamHealthy, false);
+
   // 3. embedTextLocal returns deterministic 64-dim unit vector with meaningful Chinese/English similarity
   const v1 = await queries.embedTextLocal({ text: '跨链充提通道暂停导致 Binance USDT 无法补血 BSC 钱包' });
   const v2 = await queries.embedTextLocal({ text: 'BSC 跨链通道暂停，Binance USDT 划转受阻' });
