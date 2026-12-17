@@ -906,7 +906,9 @@ export const queries = {
     }
 
     let recommendedDisposition = 'shadow_candidate';
-    if (pausedCorridorCount > 0 || !costComplete || !hasTwoLegs) {
+    if (riskState === 'rejected' && rejectionReason !== 'none') {
+      recommendedDisposition = `reject_${rejectionReason}`;
+    } else if (pausedCorridorCount > 0 || !costComplete || !hasTwoLegs) {
       recommendedDisposition = 'reject_corridor_or_cost';
     } else if (!(netEdgeBps > 0)) {
       recommendedDisposition = 'reject_cost_exceeds_edge';

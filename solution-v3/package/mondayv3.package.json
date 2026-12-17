@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.2.2",
-  "digest": "5f522c72e93177a0c1f716f68e97db4d1f64de1201d3cb6b16db2865617fe2d1",
+  "digest": "07e84140b66c48d0d9ec9224a9768bb8eba0019c5b3bfa5ddc458b5b74289be2",
   "document": {
     "id": "MondayV3",
     "version": "3.2.2",
@@ -1355,12 +1355,14 @@
         "objects": [
           "Underlying",
           "SettlementUnit",
+          "TransferCorridor",
           "Instrument",
           "ExecutionVenue",
           "Market",
           "MarketRegime",
           "Opportunity",
-          "OpportunityLeg"
+          "OpportunityLeg",
+          "OperationalReview"
         ],
         "interfaces": [
           "ExecutionSurface",
@@ -1523,6 +1525,8 @@
           "reconciliation"
         ],
         "objects": [
+          "Opportunity",
+          "OpportunityLeg",
           "Portfolio",
           "MarginAccount",
           "Balance",

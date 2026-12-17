@@ -6,7 +6,7 @@ export const V3_AGENT_PROFILES = [
   {
     apiName: 'MarketIntelligenceAgent',
     terms: ['underlying', 'market', 'venue', 'instrument', 'regime', 'opportunity', 'spread', 'funding', 'carry', 'cex', 'dex', 'mev', 'prediction', 'cost'],
-    objects: ['Underlying', 'SettlementUnit', 'Instrument', 'ExecutionVenue', 'Market', 'MarketRegime', 'Opportunity', 'OpportunityLeg'],
+    objects: ['Underlying', 'SettlementUnit', 'TransferCorridor', 'Instrument', 'ExecutionVenue', 'Market', 'MarketRegime', 'Opportunity', 'OpportunityLeg', 'OperationalReview'],
     interfaces: ['ExecutionSurface', 'Observable', 'PointInTimeObservation', 'EvidenceBacked', 'RiskBearing', 'Reviewable'],
     functions: [
       'QueryObservableFeed', 'QueryEvidenceLineage', 'QueryOpportunityCostAudit', 'QueryCrossVenueFundingSurface',
@@ -47,7 +47,7 @@ export const V3_AGENT_PROFILES = [
   {
     apiName: 'PortfolioRiskAgent',
     terms: ['portfolio', 'margin', 'position', 'group', 'greeks', 'delta', 'risk', 'policy', 'scenario', 'drawdown', 'reconciliation'],
-    objects: ['Portfolio', 'MarginAccount', 'Balance', 'PositionGroup', 'Position', 'RiskPolicy', 'OperationalReview', 'OntologyScenario'],
+    objects: ['Opportunity', 'OpportunityLeg', 'Portfolio', 'MarginAccount', 'Balance', 'PositionGroup', 'Position', 'RiskPolicy', 'OperationalReview', 'OntologyScenario'],
     interfaces: ['RiskBearing', 'Reconcilable', 'Observable', 'EvidenceBacked', 'Reviewable', 'Scenario', 'DecisionRecord'],
     functions: ['AggregatePortfolioRiskSurface', 'QueryUnreconciledLedgerItems', 'QueryObservableFeed', 'InspectMandateReadiness'],
     actions: [

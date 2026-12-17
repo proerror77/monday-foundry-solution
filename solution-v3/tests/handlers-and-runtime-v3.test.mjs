@@ -1066,13 +1066,23 @@ test('3.2.2: ValidateFundingArbTriage & RecordOpportunityTriage enforce non-exec
   assert.equal(after.properties.executable, false);
   assert.match(after.properties.costBreakdown.unverifiedNotes, /src:cor:paused/);
 
-  // 4. After triage marks rejected with explicit reason, ValidateFundingArbTriage succeeds!
+  // 4. After triage marks rejected with explicit reason, ValidateFundingArbTriage succeeds and preserves explicit rejection
   const afterCheck = await queries.ValidateFundingArbTriage({ opportunity: oppRef }, { objects: gPaused.objects });
   assert.equal(afterCheck.valid, true);
   assert.deepEqual(afterCheck.issues, []);
+  assert.equal(afterCheck.recommendedDisposition, 'reject_rule_basis_mismatch');
+
+  // 4b. Explicit non-numeric rejection (e.g. stale_quote) on an otherwise positive-net pair must not be overwritten as shadow_candidate
+  await edits.RecordOpportunityTriage(
+    { opportunity: oppRef, riskState: 'rejected', rejectionReason: 'stale_quote' },
+    g.context('market-intelligence-agent'),
+  );
+  const staleCheck = await queries.ValidateFundingArbTriage({ opportunity: oppRef }, { objects: g.objects });
+  assert.equal(staleCheck.valid, true);
+  assert.equal(staleCheck.recommendedDisposition, 'reject_stale_quote');
 
   // 5. Executable=true must always fail closed
-  await g.objects.edit(oppRef, 1, { executable: true });
+  await g.objects.edit(oppRef, 2, { executable: true });
   const execCheck = await queries.ValidateFundingArbTriage({ opportunity: oppRef }, { objects: g.objects });
   assert.equal(execCheck.valid, false);
   assert.ok(execCheck.issues.includes('opportunity_must_remain_non_executable'));
