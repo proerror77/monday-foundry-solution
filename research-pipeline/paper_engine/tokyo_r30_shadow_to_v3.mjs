@@ -1,20 +1,27 @@
 #!/usr/bin/env node
-// Cloud-native Aliyun Tokyo (bybit-paper-tyo) -> GCP Tokyo (MondayV3 3.0.2)
-// Read-only R30 v3 OFP+L2 5-Book Shadow projection service.
-// Pulls read-only telemetry via forced-command SSH (`r30-shadow`), verifies SHA-256
-// digests and heartbeat freshness fail-closed, projects canonical MondayV3 objects
-// via Foundry `submit_stream_batch`, waits for terminal indexer application, and
-// reconciles graph links via `RelateV3DomainRecords`.
+// Cloud-native Aliyun Tokyo (bybit-paper-tyo) -> GCP Tokyo (MondayV3 3.1.0)
+// Read-only R30 v3 OFP+L2 5-Book Shadow projector (`ssh ... r30-shadow`).
+// Verifies SHA-256 model/bundle digests and heartbeat freshness fail-closed,
+// projects canonical MondayV3 3.1.0 Meta-Ontology objects (`PlaybookProgram`,
+// `ExecutionReceipt`, `Portfolio`, `MarginAccount`, `Balance`, `TradingMandate`,
+// `ExecutionTelemetry`) via Foundry `submit_stream_batch`, waits for terminal
+// indexer application, and reconciles graph links via `RelateV3DomainRecords`.
 // Strictly read-only, zero hot-path coupling, zero real-money authority.
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
-export const STREAM_NAME = 'aliyun-tokyo-r30-ofp-l2-shadow';
+export const STREAM_NAME = 'aliyun-tokyo-r30-shadow-v31';
 export const MAX_STALE_MS = 600_000; // 10 min max heartbeat age
 export const MAX_FUTURE_SKEW_MS = 60_000; // 1 min max clock skew
-export const MAX_TRADES_PER_BATCH = 200;
+export const DEFAULT_NUMPY_MODEL_ARTIFACT_ID = 'f6199efa-e4bc-4c8d-8b45-aee20a9698a9';
+
+export const R30_ADDRESSED_DIRECTIVES = [
+  'gov:dir:bybit-vs-binance-liquidation-side-opposite-convention',
+  'gov:dir:r30-ofp-continuation-falsified-seq-dl-beats-tabular',
+  'gov:dir:r30-v2-idiosyncratic-5m-vs-synchronized-15m30m-impact',
+];
 
 export const BOOK_METADATA = {
   book0_arm6_pas7p5_sl120: {
@@ -52,14 +59,6 @@ export function isHex64(val) {
   return typeof val === 'string' && /^[a-f0-9]{64}$/.test(val);
 }
 
-export function decPos(val, fallback = '0') {
-  if (val === null || val === undefined) return fallback;
-  const n = Number(val);
-  if (!Number.isFinite(n) || n < 0) return fallback;
-  const s = n.toFixed(10).replace(/\.?0+$/, '');
-  return /^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/.test(s) ? s : fallback;
-}
-
 export function decSigned(val, fallback = '0') {
   if (val === null || val === undefined) return fallback;
   const n = Number(val);
@@ -76,20 +75,18 @@ export function isoOr(raw, fallback) {
   return fallback;
 }
 
-export function slug(raw, maxLen = 80) {
-  return String(raw || 'unknown').replace(/[^A-Za-z0-9._:/-]+/g, '-').slice(0, maxLen);
-}
-
-export function baseAssetFromPerp(symbol) {
-  const cleaned = String(symbol || 'UNKNOWN').replace(/USDT$/i, '').replace(/[^A-Za-z0-9._:/-]+/g, '');
-  return cleaned || 'UNKNOWN';
+export function slug(raw, maxLen = 72) {
+  return String(raw || 'unknown')
+    .replace(/[^A-Za-z0-9._:/-]+/g, '-')
+    .replace(/^[^A-Za-z0-9]+/, '')
+    .slice(0, maxLen) || 'unknown';
 }
 
 /**
  * Pure fail-closed builder turning the Tokyo forced-command `r30-shadow` export
- * payload into ordered MondayV3 `submit_stream_batch` rows.
+ * payload into ordered MondayV3 3.1.0 `submit_stream_batch` rows.
  */
-export function buildR30ShadowV3Batches(remote, nowMs = Date.now()) {
+export function buildR30ShadowV3Batches(remote, nowMs = Date.now(), opts = {}) {
   const nowIso = new Date(nowMs).toISOString();
   if (remote?.host !== 'bybit-paper-tyo') {
     throw new Error(`Unexpected remote host: ${remote?.host}`);
@@ -132,7 +129,6 @@ export function buildR30ShadowV3Batches(remote, nowMs = Date.now()) {
   const updatedAt = new Date(updatedMs).toISOString();
   const startedAt = isoOr(st.started_at, updatedAt);
   const statusDigest = isHex64(r30.statusSha256) ? r30.statusSha256 : sha256(JSON.stringify(st));
-  const tradesDigest = isHex64(r30.tradesSha256) ? r30.tradesSha256 : sha256(JSON.stringify(r30.trades || []));
   const codeDigest = isHex64(r30.codeSha256) ? r30.codeSha256 : statusDigest;
   const inferDigest = isHex64(r30.inferSha256) ? r30.inferSha256 : codeDigest;
   const manifestDigest = isHex64(r30.manifestSha256) ? r30.manifestSha256 : statusDigest;
@@ -155,102 +151,58 @@ export function buildR30ShadowV3Batches(remote, nowMs = Date.now()) {
     ),
   }));
 
-  const strategyId = 'src:strategy:r30-ofp-l2-cascade-dl';
-  const versionId = `src:version:r30-ofp-l2-cascade-dl:${st.source_bundle_sha256.slice(0, 12)}`;
-  const runtimeId = 'src:runtime:bybit-r30-ofp-l2-shadow-tyo';
-
-  const instruments = new Map();
-  const markets = new Map();
-  const strategies = new Map();
-  const strategyVersions = new Map();
-  const runtimes = new Map();
-  const portfolios = new Map();
-  const accounts = new Map();
-  const balances = new Map();
-  const snapshots = new Map();
-  const orders = new Map();
-  const fills = new Map();
-  const rollups = new Map();
-  const healthObs = new Map();
-
-  function ensureBybitPerp(symbol) {
-    const venueRef = 'src:market:bybit';
-    const instId = `src:market:bybit:perpetual:${symbol}`;
-    const mktId = `src:market:mkt:bybit:perpetual:${symbol}`;
-    if (!instruments.has(instId)) {
-      instruments.set(instId, {
-        key: instId,
-        properties: {
-          title: `BYBIT perpetual ${symbol}`,
-          venueRef,
-          instrumentKey: `bybit:perpetual:${symbol}`,
-          symbol,
-          marketMechanism: 'order_book',
-          productKind: 'perpetual',
-          status: 'trading',
-        },
-      });
-    }
-    if (!markets.has(mktId)) {
-      markets.set(mktId, {
-        key: mktId,
-        properties: {
-          title: `BYBIT perpetual ${symbol}`,
-          venueRef,
-          instrumentRef: instId,
-        },
-      });
-    }
-    return { venueRef, instId, mktId };
-  }
-
-  strategies.set(strategyId, {
-    key: strategyId,
-    properties: {
-      title: 'RSI-R30 v3 Dual-Venue OFP+L2 Sign-Equivariant Sequence DL Ensemble (arm6)',
-      strategyFamily: 'frozen_model',
-      targetVenues: ['bybit', 'binance'],
-      owner: 'operator',
-      objective: '5s dual-venue OFP+L2 cascade continuation/fade classification via frozen 3-seed CausalTCN + 3-seed Patch MicroTransformer ensemble (SHADOW_ONLY_ZERO_REAL_MONEY; study gov:study:micro-ofp-cascade-202612)',
-    },
-  });
-
-  strategyVersions.set(versionId, {
-    key: versionId,
-    properties: {
-      title: `r30-v3-arm6-numpy (${st.source_bundle_sha256.slice(0, 12)})`,
-      strategyRef: strategyId,
-      codeDigest,
-      modelDigest: st.numpy_weights_sha256,
-      parameterDigest: paramDigest,
-      featureContract: 'monday.r30_ofp_l2.34ch.v3',
-      knownAt: updatedAt,
-    },
-  });
-
   const ws = st.ws_health || {};
   const bybitUp = Boolean(ws.bybit_connected);
   const binanceUp = Boolean(ws.binance_connected);
-  const validBbo = Number(ws.valid_bbo_syms ?? 0);
-  const l2Cov = Number(ws.l2_covered_syms ?? 0);
-  const barsCompleted = Number(ws.bars_completed ?? 0);
+  const validBbo = Math.max(0, Math.trunc(Number(ws.valid_bbo_syms ?? 0)));
+  const l2Cov = Math.max(0, Math.trunc(Number(ws.l2_covered_syms ?? 0)));
+  const barsCompleted = Math.max(0, Math.trunc(Number(ws.bars_completed ?? 0)));
   const armed = Boolean(ws.armed);
-  const lastInferMs = Number(ws.last_infer_ms ?? 0);
   const feedHealthy = bybitUp && binanceUp && validBbo >= 30 && l2Cov >= 30;
 
-  runtimes.set(runtimeId, {
-    key: runtimeId,
+  const programId = 'src:program:r30-ofp-l2-cascade-dl';
+  const receiptId = `src:receipt:r30-shadow:${statusDigest.slice(0, 16)}`;
+  const modelArtifactResourceId = opts.modelArtifactResourceId || DEFAULT_NUMPY_MODEL_ARTIFACT_ID;
+
+  const programs = [{
+    key: programId,
     properties: {
-      title: 'Aliyun Tokyo R30 v3 Pure-NumPy 5-Book OFP+L2 Shadow Runtime (Zero Real Money)',
-      engineVersion: `python-r30-shadow:${codeDigest.slice(0, 12)}`,
-      environment: 'shadow',
-      health: feedHealthy ? 'healthy' : 'degraded',
-      tradingMode: !feedHealthy ? 'degraded' : (armed ? 'normal' : 'paused'),
+      title: `RSI-R30 v3 Dual-Venue OFP+L2 Sequence DL Ensemble (${st.source_bundle_sha256.slice(0, 12)})`,
+      archetype: 'ContinuousQuoting',
+      paradigm: 'hft_microstructure',
+      addressedDirectiveRefs: R30_ADDRESSED_DIRECTIVES,
+      objective: '5s dual-venue OFP+L2 cascade continuation/fade classification via frozen 3-seed CausalTCN + 3-seed Patch MicroTransformer Pure-NumPy ensemble (SHADOW_ONLY_ZERO_REAL_MONEY; study gov:study:micro-ofp-cascade-202612)',
+      executionRules: {
+        toxicityGuardMode: 'pull_quotes',
+        legFailurePolicy: 'passive_flatten',
+        maxLegUnhedgedMs: 500,
+      },
+      applicableRegimes: ['normal', 'mean_reverting'],
+      modelArtifactResourceId,
+      codeDigest,
+      parameterDigest: paramDigest,
+      knownAt: updatedAt,
     },
-  });
+  }];
+
+  const receipts = [{
+    key: receiptId,
+    properties: {
+      title: `Tokyo R30 Shadow Heartbeat (bars=${barsCompleted} bbo=${validBbo}/36 l2=${l2Cov}/36 armed=${armed} rss=${st.rss_mb}MB)`,
+      operationId: 'r30-shadow:heartbeat',
+      externalId: 'bybit-r30-ofp-l2-shadow.service',
+      providerRef: 'aliyun-tyo-ecs',
+      computeEndpointResourceId: 'aliyun-tyo-ecs-edge',
+      status: feedHealthy ? (armed ? 'active' : 'warming_up') : 'degraded',
+      sequence: Math.max(1, barsCompleted),
+      observedAt: updatedAt,
+      payloadDigest: statusDigest,
+      verifiedSource: 'aliyun-tokyo:bybit-r30-ofp-l2-shadow',
+    },
+  }];
 
   const feedHealth = {
-    validTransitions: Math.max(0, Math.trunc(barsCompleted)),
+    validTransitions: barsCompleted,
     staleTransitions: feedHealthy ? 0 : 1,
     crossedTransitions: 0,
     cancelAllTriggers: 0,
@@ -259,24 +211,12 @@ export function buildR30ShadowV3Batches(remote, nowMs = Date.now()) {
     onchainReorgCount: 0,
   };
 
-  healthObs.set(`src:health:bybit-r30-ofp-l2-shadow-tyo:${statusDigest.slice(0, 16)}`, {
-    key: `src:health:bybit-r30-ofp-l2-shadow-tyo:${statusDigest.slice(0, 16)}`,
-    properties: {
-      title: `R30 Shadow Health (bbo=${validBbo}/36 l2=${l2Cov}/36 bars=${barsCompleted} armed=${armed} rss=${st.rss_mb}MB)`,
-      runtimeRef: runtimeId,
-      eventAt: updatedAt,
-      knownAt: nowIso,
-      sourceSystem: 'aliyun-tokyo:bybit-r30-ofp-l2-shadow',
-      latencyP99Ms: Number.isFinite(lastInferMs) && lastInferMs >= 0 ? lastInferMs : 0,
-      rejectionRate: 0,
-      connectionState: (bybitUp && binanceUp) ? 'connected' : ((bybitUp || binanceUp) ? 'degraded' : 'disconnected'),
-      marketDataState: (validBbo >= 30 && l2Cov >= 30) ? 'valid' : 'stale',
-      feedHealth,
-    },
-  });
+  const portfolios = [];
+  const marginAccounts = [];
+  const balances = [];
+  const mandates = [];
+  const telemetry = [];
 
-  // Project all 5 parallel shadow books under canonical Portfolio / Account / Balance / Snapshot / Rollup
-  const accountByBook = new Map();
   for (const [bookKey, bk] of Object.entries(books)) {
     const meta = BOOK_METADATA[bookKey] || {
       slug: slug(bookKey, 48).toLowerCase(),
@@ -285,7 +225,7 @@ export function buildR30ShadowV3Batches(remote, nowMs = Date.now()) {
     };
     const portfolioId = `src:portfolio:r30-ofp-l2-shadow:${meta.slug}`;
     const accountId = `src:account:bybit:r30-ofp-l2-shadow:${meta.slug}`;
-    accountByBook.set(bookKey, accountId);
+    const mandateId = `src:mandate:r30-shadow:${meta.slug}`;
 
     const eqUsd = Number(bk.equity_usd ?? 1000);
     const netPnlUsd = eqUsd - 1000;
@@ -302,7 +242,7 @@ export function buildR30ShadowV3Batches(remote, nowMs = Date.now()) {
     const retPct = Number.isFinite(Number(bk.ret_pct)) ? Number(bk.ret_pct) : 0;
     const maxDdPct = Number.isFinite(Number(bk.max_dd_pct)) ? Number(bk.max_dd_pct) : 0;
 
-    portfolios.set(portfolioId, {
+    portfolios.push({
       key: portfolioId,
       properties: {
         title: `R30 Shadow ${meta.label} ($1000 Reference)`,
@@ -310,25 +250,34 @@ export function buildR30ShadowV3Batches(remote, nowMs = Date.now()) {
         baseAsset: 'USDT',
         benchmark: meta.benchmark,
         status: 'active',
+        navUsd: eqUsd,
       },
     });
 
-    accounts.set(accountId, {
+    marginAccounts.push({
       key: accountId,
       properties: {
-        title: `Bybit R30 Shadow Account ${meta.slug} (ZERO REAL MONEY)`,
+        title: `Bybit R30 Shadow MarginAccount ${meta.slug} (ZERO REAL MONEY)`,
         portfolioRef: portfolioId,
         venueRef: 'src:market:bybit',
         accountMode: 'SHADOW',
+        marginMode: 'cross_margin',
+        equityUsd: eqUsd,
+        marginBufferRatio: 5.0,
+        asOf: updatedAt,
+        nativeSource: 'aliyun-tokyo:bybit-r30-ofp-l2-shadow',
+        reconciliationStatus: 'reconciled',
+        mismatchCount: 0,
         status: 'active',
       },
     });
 
-    balances.set(`src:balance:bybit:r30-ofp-l2-shadow:${meta.slug}:USDT`, {
+    balances.push({
       key: `src:balance:bybit:r30-ofp-l2-shadow:${meta.slug}:USDT`,
       properties: {
         title: `R30 Shadow USDT Equity ${meta.slug} ($${eqUsd.toFixed(2)})`,
         accountRef: accountId,
+        settlementUnitRef: 'src:unit:USDT-CEX',
         amount: { assetId: 'USDT', amount: decSigned(eqUsd) },
         available: { assetId: 'USDT', amount: decSigned(eqUsd) },
         asOf: updatedAt,
@@ -337,27 +286,35 @@ export function buildR30ShadowV3Batches(remote, nowMs = Date.now()) {
       },
     });
 
-    snapshots.set(`src:snapshot:r30-ofp-l2-shadow:${meta.slug}:${statusDigest.slice(0, 16)}`, {
-      key: `src:snapshot:r30-ofp-l2-shadow:${meta.slug}:${statusDigest.slice(0, 16)}`,
+    // TradingMandate.observedState enum: 'active' | 'suspended' | 'retired' | 'unknown'
+    const observedState = !feedHealthy ? 'unknown' : (armed ? 'active' : 'suspended');
+    mandates.push({
+      key: mandateId,
       properties: {
-        title: `R30 ${meta.slug} Snapshot (n=${nTrades}, open=${nOpen}, eq=$${eqUsd.toFixed(2)})`,
+        title: `Aliyun Tokyo R30 Shadow Mandate (${meta.slug})`,
+        programRef: programId,
         portfolioRef: portfolioId,
-        revision: `bars-${barsCompleted}-trades-${nTrades}-${updatedAt}`,
-        takenAt: updatedAt,
-        knownAt: nowIso,
-        evidenceDigest: statusDigest,
-        nativeSource: 'aliyun-tokyo:bybit-r30-ofp-l2-shadow',
-        reconciliationStatus: 'reconciled',
-        mismatchCount: 0,
+        marginAccountRefs: [accountId],
+        riskPolicyRef: 'gov:risk:shadow-readonly-default',
+        lastReceiptRef: receiptId,
+        computeEndpointResourceId: 'aliyun-tyo-ecs-edge',
+        environment: 'shadow',
+        desiredState: 'active',
+        observedState,
+        allocatedCapital: { assetId: 'USDT', amount: '1000' },
+        configDigest: paramDigest,
+        requestedBy: 'operator',
+        observedAt: updatedAt,
+        state: 'ShadowProbing',
       },
     });
 
-    rollups.set(`src:rollup:r30-ofp-l2-shadow:${meta.slug}:${statusDigest.slice(0, 16)}`, {
-      key: `src:rollup:r30-ofp-l2-shadow:${meta.slug}:${statusDigest.slice(0, 16)}`,
+    telemetry.push({
+      key: `src:telemetry:r30-shadow:${meta.slug}:${statusDigest.slice(0, 16)}`,
       properties: {
-        title: `R30 ${meta.slug} Rollup (n=${nTrades}, mean=${meanNetBps.toFixed(2)}bps, ret=${retPct >= 0 ? '+' : ''}${retPct.toFixed(3)}%)`,
+        title: `R30 ${meta.slug} Telemetry (n=${nTrades}, open=${nOpen}, mean=${meanNetBps.toFixed(2)}bps, ret=${retPct >= 0 ? '+' : ''}${retPct.toFixed(3)}%)`,
+        mandateRef: mandateId,
         portfolioRef: portfolioId,
-        strategyVersionRef: versionId,
         environment: 'shadow',
         windowFrom: startedAt,
         windowTo: updatedAt,
@@ -383,160 +340,33 @@ export function buildR30ShadowV3Batches(remote, nowMs = Date.now()) {
     });
   }
 
-  // Project recent settled shadow trades (`event === 'close'`) as read-only Orders + Fills
   const rawTrades = Array.isArray(r30.trades) ? r30.trades : [];
-  const closedTrades = rawTrades.filter((t) => t && t.event === 'close' && t.sym && t.book);
-  const recentClosed = closedTrades.slice(-MAX_TRADES_PER_BATCH);
-  for (let i = 0; i < recentClosed.length; i += 1) {
-    const tr = recentClosed[i];
-    const bookKey = String(tr.book);
-    const accountId = accountByBook.get(bookKey);
-    if (!accountId) continue;
-    const bookSpec = books[bookKey] || {};
-    const isPassive = bookSpec.mode !== 'taker';
-    const feeRtBps = Number(bookSpec.fee_rt_bps ?? (isPassive ? 7.5 : 11.0));
-    const { instId } = ensureBybitPerp(String(tr.sym));
-
-    const closeAt = isoOr(tr.ts, updatedAt);
-    const holdSec = Math.max(5, Number(tr.hold_bars ?? 1) * 5);
-    const entryAt = Number.isFinite(Number(tr.entry_ms))
-      ? new Date(Number(tr.entry_ms)).toISOString()
-      : new Date(Date.parse(closeAt) - holdSec * 1000).toISOString();
-    const tradeHash = sha256(
-      `${bookKey}:${tr.sym}:${tr.ts_ms ?? closeAt}:${tr.side}:${tr.entry_px}:${tr.exit_px}`,
-    ).slice(0, 16);
-
-    const entrySide = Number(tr.side) === 1 ? 'buy' : 'sell';
-    const exitSide = entrySide === 'buy' ? 'sell' : 'buy';
-    const entryPxNum = Number(tr.entry_px ?? 0);
-    const entryPx = decPos(tr.entry_px);
-    const exitPx = decPos(tr.exit_px);
-    const netBp = Number(tr.net_bp ?? 0);
-    const pnlUsd = Number(tr.pnl_usd ?? 0);
-    const recordedNotional = Number(tr.notional_usd);
-    const notionalUsd = (Number.isFinite(recordedNotional) && recordedNotional > 0)
-      ? recordedNotional
-      : ((Number.isFinite(netBp) && Math.abs(netBp) > 1e-6 && Number.isFinite(pnlUsd))
-        ? Math.abs(pnlUsd / (netBp / 10_000))
-        : 250.0);
-    const recordedBaseQty = Number(tr.base_qty);
-    const baseQty = (Number.isFinite(recordedBaseQty) && recordedBaseQty > 0)
-      ? recordedBaseQty
-      : (entryPxNum > 0 ? notionalUsd / entryPxNum : 0);
-    const baseAsset = baseAssetFromPerp(tr.sym);
-    const qtyObj = { assetId: baseAsset, amount: decPos(baseQty) };
-    const feeUsd = decSigned(((notionalUsd * feeRtBps) / 10_000).toFixed(6));
-    const ledgerRef = `bybit-r30-ofp-l2-shadow:trades.jsonl:${tradesDigest.slice(0, 12)}:${tradeHash}`;
-
-    const entryOrderId = `src:order:r30-shadow:${tradeHash}:entry`;
-    const exitOrderId = `src:order:r30-shadow:${tradeHash}:exit`;
-    const bookTag = slug(bookKey, 32);
-
-    orders.set(entryOrderId, {
-      key: entryOrderId,
-      properties: {
-        title: `R30 Shadow ${bookTag} ${entrySide.toUpperCase()} ${tr.sym} @ ${entryPx}`,
-        accountRef: accountId,
-        instrumentRef: instId,
-        externalOrderId: `r30-entry-${tradeHash}`,
-        clientOrderId: `r30-${bookTag}-${tradeHash}-in`,
-        side: entrySide,
-        orderType: isPassive ? 'limit' : 'market',
-        tif: isPassive ? 'PostOnly' : 'IOC',
-        reduceOnly: false,
-        orderStatus: 'filled',
-        requestedQty: qtyObj,
-        filledQty: qtyObj,
-        limitPrice: entryPx,
-        fillCount: 1,
-        knownAt: entryAt,
-        ledgerRef,
-      },
-    });
-    fills.set(`src:fill:r30-shadow:${tradeHash}:entry`, {
-      key: `src:fill:r30-shadow:${tradeHash}:entry`,
-      properties: {
-        title: `R30 Shadow Fill ${entrySide.toUpperCase()} ${tr.sym} @ ${entryPx}`,
-        orderRef: entryOrderId,
-        externalFillId: `r30-fill-in-${tradeHash}`,
-        liquidityRole: isPassive ? 'maker' : 'taker',
-        executedQty: qtyObj,
-        executionPrice: entryPx,
-        feePaid: { assetId: 'USDT', amount: '0' },
-        executedAt: entryAt,
-        knownAt: entryAt,
-        ledgerRef,
-      },
-    });
-
-    orders.set(exitOrderId, {
-      key: exitOrderId,
-      properties: {
-        title: `R30 Shadow ${bookTag} ${exitSide.toUpperCase()} ${tr.sym} @ ${exitPx} (${tr.reason || 'ttl'})`,
-        accountRef: accountId,
-        instrumentRef: instId,
-        externalOrderId: `r30-exit-${tradeHash}`,
-        clientOrderId: `r30-${bookTag}-${tradeHash}-out`,
-        side: exitSide,
-        orderType: 'market',
-        tif: 'IOC',
-        reduceOnly: true,
-        orderStatus: 'filled',
-        requestedQty: qtyObj,
-        filledQty: qtyObj,
-        limitPrice: exitPx,
-        fillCount: 1,
-        knownAt: closeAt,
-        ledgerRef,
-      },
-    });
-    fills.set(`src:fill:r30-shadow:${tradeHash}:exit`, {
-      key: `src:fill:r30-shadow:${tradeHash}:exit`,
-      properties: {
-        title: `R30 Shadow Fill ${exitSide.toUpperCase()} ${tr.sym} @ ${exitPx} (${netBp}bps)`,
-        orderRef: exitOrderId,
-        externalFillId: `r30-fill-out-${tradeHash}`,
-        liquidityRole: 'taker',
-        executedQty: qtyObj,
-        executionPrice: exitPx,
-        feePaid: { assetId: 'USDT', amount: feeUsd },
-        executedAt: closeAt,
-        knownAt: closeAt,
-        ledgerRef,
-      },
-    });
-  }
+  const closedTradeCount = rawTrades.filter((t) => t && t.event === 'close' && t.sym && t.book).length;
 
   const orderedBatches = [
-    ['InstrumentSource', [...instruments.values()]],
-    ['MarketSource', [...markets.values()]],
-    ['StrategySource', [...strategies.values()]],
-    ['StrategyVersionSource', [...strategyVersions.values()]],
-    ['TradingRuntimeSource', [...runtimes.values()]],
-    ['PortfolioSource', [...portfolios.values()]],
-    ['TradingAccountSource', [...accounts.values()]],
-    ['BalanceSource', [...balances.values()]],
-    ['PortfolioSnapshotSource', [...snapshots.values()]],
-    ['OrderSource', [...orders.values()]],
-    ['FillSource', [...fills.values()]],
-    ['ExecutionQualityRollupSource', [...rollups.values()]],
-    ['ExecutionHealthObservationSource', [...healthObs.values()]],
+    ['PlaybookProgramSource', programs],
+    ['ExecutionReceiptSource', receipts],
+    ['PortfolioSource', portfolios],
+    ['MarginAccountSource', marginAccounts],
+    ['BalanceSource', balances],
+    ['TradingMandateSource', mandates],
+    ['ExecutionTelemetrySource', telemetry],
   ];
 
   return {
+    ontologyVersion: '3.1.0',
     nowIso,
     updatedAt,
     startedAt,
-    strategyId,
-    versionId,
-    runtimeId,
+    programId,
+    receiptId,
     statusDigest,
     codeDigest,
     weightsDigest: st.numpy_weights_sha256,
     sourceBundleDigest: st.source_bundle_sha256,
     barsCompleted,
     armed,
-    closedTradeCount: closedTrades.length,
+    closedTradeCount,
     orderedBatches,
   };
 }
@@ -585,9 +415,10 @@ export async function main() {
   const sshKey = process.env.MONDAY_TOKYO_SSH_KEY || '/etc/monday-foundry/secrets/tokyo-reader-ed25519';
   const knownHosts = process.env.MONDAY_TOKYO_KNOWN_HOSTS || '/etc/monday-foundry/tokyo-known-hosts';
   const mintBin = process.env.MONDAY_MINT_TOKEN_BIN || '/usr/local/bin/monday-mint-token';
+  const modelArtifactResourceId = process.env.MONDAY_R30_MODEL_ARTIFACT_ID || DEFAULT_NUMPY_MODEL_ARTIFACT_ID;
 
   const remote = pullTokyoR30Shadow({ host: tokyoHost, sshKey, knownHosts });
-  const built = buildR30ShadowV3Batches(remote, Date.now());
+  const built = buildR30ShadowV3Batches(remote, Date.now(), { modelArtifactResourceId });
 
   const token = execFileSync(mintBin, ['operator', '15m'], { encoding: 'utf8' }).trim();
   const runTag = built.nowIso.replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
@@ -598,7 +429,7 @@ export async function main() {
     const res = await foundryPost(foundryUrl, token, '/ontology/services/submit_stream_batch', {
       source,
       stream: STREAM_NAME,
-      batchId: `r30-shadow-${runTag}-${source}`,
+      batchId: `r30-v31-${runTag}-${source}`,
       mode: 'stream',
       observedAt: built.nowIso,
       rows,
@@ -631,22 +462,22 @@ export async function main() {
   }
 
   const relate = {};
-  for (const dom of ['Market', 'Strategy', 'Trading']) {
+  for (const dom of ['Strategy', 'Trading']) {
     relate[dom] = await foundryPost(foundryUrl, token, '/ontology/actions', {
       action: 'RelateV3DomainRecords',
       input: { domain: dom },
-      requestId: `r30-shadow-relate-${dom}-${runTag}-${randomUUID().slice(0, 8)}`,
+      requestId: `r30-v31-relate-${dom}-${runTag}-${randomUUID().slice(0, 8)}`,
       organization: 'monday',
     });
   }
 
   console.log(JSON.stringify({
     ok: true,
+    ontologyVersion: built.ontologyVersion,
     syncedAt: built.nowIso,
     r30UpdatedAt: built.updatedAt,
-    strategyId: built.strategyId,
-    versionId: built.versionId,
-    runtimeId: built.runtimeId,
+    programId: built.programId,
+    receiptId: built.receiptId,
     barsCompleted: built.barsCompleted,
     armed: built.armed,
     closedTradeCount: built.closedTradeCount,

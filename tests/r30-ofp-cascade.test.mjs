@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { buildR30ShadowV3Batches } from '../research-pipeline/paper_engine/tokyo_r30_shadow_to_v3.mjs';
 
 test('R30 OFP x L2 Cascade v2 worker: holdout isolation, liquidation parity, exact Buy<->Sell equivariance, causality, and portfolio accounting', () => {
@@ -395,13 +396,15 @@ print('R30_SHADOW_TESTS_OK')
   assert.ok(lastLine === 'R30_SHADOW_TESTS_OK' || lastLine === 'R30_SHADOW_STATIC_ONLY_OK', `unexpected output: ${out}`);
 });
 
-test('R30 Tokyo -> MondayV3 projector: warmup + settled trades + fail-closed drift/staleness gates', () => {
+test('R30 Tokyo -> MondayV3 3.1.0 projector: warmup + armed + schema parity + fail-closed drift/staleness gates', () => {
   const nowMs = Date.parse('2026-12-17T06:30:00.000Z');
   const srcSha = 'a8e2356e4c154b6cde1019a06f2df4545304a6b30560227e0e5e38af9dce668d';
   const wtSha = 'ffc8b16a138a9dac3b93a9c90baadaba2871d7e662be0a05acbe28daf705a2ce';
   const codeSha = '20b895efb2650a4e0eb796a25bd36cf6598accefdb58f206290a6c2348af01cd';
   const statusSha = '1111111111111111111111111111111111111111111111111111111111111111';
   const tradesSha = '2222222222222222222222222222222222222222222222222222222222222222';
+  const ops = JSON.parse(readFileSync('solution-v3/package/operations.json', 'utf8'));
+  const validSources = new Set((ops.pipelines || ops.syncs || Object.values(ops).flat()).map(x => x?.source).filter(Boolean));
 
   const makeRemote = (overrides = {}) => ({
     host: 'bybit-paper-tyo',
@@ -450,26 +453,29 @@ test('R30 Tokyo -> MondayV3 projector: warmup + settled trades + fail-closed dri
 
   // 1. Warmup snapshot (0 trades, armed=false)
   const warmup = buildR30ShadowV3Batches(makeRemote(), nowMs);
+  for (const [source] of warmup.orderedBatches) {
+    assert.ok(validSources.has(source), `Source ${source} missing from MondayV3 3.1.0 operations.json`);
+  }
   const bySource = Object.fromEntries(warmup.orderedBatches);
-  assert.equal(warmup.strategyId, 'src:strategy:r30-ofp-l2-cascade-dl');
-  assert.equal(warmup.versionId, `src:version:r30-ofp-l2-cascade-dl:${srcSha.slice(0, 12)}`);
-  assert.equal(bySource.StrategySource.length, 1);
-  assert.equal(bySource.StrategySource[0].properties.strategyFamily, 'frozen_model');
-  assert.equal(bySource.StrategyVersionSource[0].properties.modelDigest, wtSha);
-  assert.equal(bySource.StrategyVersionSource[0].properties.bundleDigest, undefined);
-  assert.equal(bySource.TradingRuntimeSource[0].properties.environment, 'shadow');
-  assert.equal(bySource.TradingRuntimeSource[0].properties.tradingMode, 'paused');
+  assert.equal(warmup.ontologyVersion, '3.1.0');
+  assert.equal(warmup.programId, 'src:program:r30-ofp-l2-cascade-dl');
+  assert.equal(bySource.PlaybookProgramSource.length, 1);
+  assert.equal(bySource.PlaybookProgramSource[0].properties.archetype, 'ContinuousQuoting');
+  assert.equal(bySource.PlaybookProgramSource[0].properties.bundleDigest, undefined);
+  assert.equal(bySource.PlaybookProgramSource[0].properties.executionRules.orderStyle, undefined);
+  assert.equal(bySource.PlaybookProgramSource[0].properties.executionRules.legFailurePolicy, 'passive_flatten');
+  assert.equal(bySource.ExecutionReceiptSource.length, 1);
+  assert.equal(bySource.ExecutionReceiptSource[0].properties.status, 'warming_up');
   assert.equal(bySource.PortfolioSource.length, 5);
-  assert.equal(bySource.TradingAccountSource.length, 5);
-  assert.equal(bySource.TradingAccountSource[0].properties.accountMode, 'SHADOW');
+  assert.equal(bySource.MarginAccountSource.length, 5);
+  assert.equal(bySource.MarginAccountSource[0].properties.accountMode, 'SHADOW');
   assert.equal(bySource.BalanceSource.length, 5);
-  assert.equal(bySource.PortfolioSnapshotSource.length, 5);
-  assert.equal(bySource.ExecutionQualityRollupSource.length, 5);
-  assert.equal(bySource.ExecutionHealthObservationSource.length, 1);
-  assert.equal(bySource.OrderSource.length, 0);
-  assert.equal(bySource.FillSource.length, 0);
+  assert.equal(bySource.TradingMandateSource.length, 5);
+  assert.equal(bySource.TradingMandateSource[0].properties.observedState, 'suspended');
+  assert.equal(bySource.TradingMandateSource[0].properties.state, 'ShadowProbing');
+  assert.equal(bySource.ExecutionTelemetrySource.length, 5);
 
-  // 2. Armed snapshot with settled passive + taker trades
+  // 2. Armed snapshot with settled trades + degraded feed observedState check
   const armed = buildR30ShadowV3Batches(makeRemote({
     status: {
       ws_health: {
@@ -482,42 +488,33 @@ test('R30 Tokyo -> MondayV3 projector: warmup + settled trades + fail-closed dri
         l2_covered_syms: 36,
         last_infer_ms: 5.1,
       },
+      books: {
+        book0_arm6_pas7p5_sl120: { mode: 'passive_entry', hurdle_bps: 34.63, fee_rt_bps: 7.5, stop_loss_bps: 120.0, n_trades: 2, n_open: 1, n_pending: 0, signals_seen: 5, passive_submitted: 5, passive_expired: 2, equity_usd: 1005.5, ret_pct: 0.55, max_dd_pct: 0.12, wr: 1.0, mean_net_bps: 22.0 },
+      },
     },
     trades: [
-      { event: 'passive_fill', ts: '2026-12-17T06:00:00Z', book: 'book0_arm6_pas7p5_sl120', sym: 'ETHUSDT' },
       {
         event: 'close', ts: '2026-12-17T06:25:00Z', ts_ms: 1797488700000, entry_ms: 1797486900000,
         book: 'book0_arm6_pas7p5_sl120', sym: 'ETHUSDT', side: 1, is_cont: false,
         entry_px: 3500.5, exit_px: 3510.25, notional_usd: 250.0, base_qty: 0.07141837,
         gross_bp: 27.85, net_bp: 20.35, pnl_usd: 0.5088, hold_bars: 360, reason: 'ttl',
       },
-      {
-        event: 'close', ts: '2026-12-17T06:26:00Z', ts_ms: 1797488760000, entry_ms: 1797486960000,
-        book: 'book2_arm6_taker11_sl250', sym: 'SOLUSDT', side: -1, is_cont: true,
-        entry_px: 210.1, exit_px: 209.0, notional_usd: 250.0, base_qty: 1.18990957,
-        gross_bp: 52.36, net_bp: 41.36, pnl_usd: 1.034, hold_bars: 360, reason: 'ttl',
-      },
     ],
   }), nowMs);
   const armedBySource = Object.fromEntries(armed.orderedBatches);
-  assert.equal(armedBySource.TradingRuntimeSource[0].properties.tradingMode, 'normal');
-  assert.equal(armedBySource.InstrumentSource.length, 2);
-  assert.equal(armedBySource.MarketSource.length, 2);
-  assert.equal(armedBySource.OrderSource.length, 4);
-  assert.equal(armedBySource.FillSource.length, 4);
-  const ethEntryOrder = armedBySource.OrderSource.find(o => o.properties.title.includes('ETHUSDT') && o.properties.reduceOnly === false);
-  const solEntryOrder = armedBySource.OrderSource.find(o => o.properties.title.includes('SOLUSDT') && o.properties.reduceOnly === false);
-  const ethExitFill = armedBySource.FillSource.find(f => f.properties.title.includes('ETHUSDT') && f.properties.liquidityRole === 'taker');
-  assert.equal(ethEntryOrder.properties.tif, 'PostOnly');
-  assert.equal(ethEntryOrder.properties.side, 'buy');
-  assert.equal(ethEntryOrder.properties.filledQty.assetId, 'ETH');
-  assert.equal(ethEntryOrder.properties.filledQty.amount, '0.07141837');
-  assert.equal(ethExitFill.properties.executedQty.assetId, 'ETH');
-  assert.equal(ethExitFill.properties.feePaid.assetId, 'USDT');
-  assert.equal(solEntryOrder.properties.tif, 'IOC');
-  assert.equal(solEntryOrder.properties.side, 'sell');
-  assert.equal(solEntryOrder.properties.filledQty.assetId, 'SOL');
-  assert.equal(solEntryOrder.properties.filledQty.amount, '1.18990957');
+  assert.equal(armedBySource.TradingMandateSource[0].properties.observedState, 'active');
+  assert.equal(armedBySource.ExecutionReceiptSource[0].properties.status, 'active');
+  assert.equal(armedBySource.ExecutionTelemetrySource[0].properties.performance.tradeCount, 2);
+  assert.equal(armedBySource.ExecutionTelemetrySource[0].properties.selectivity.filledOrders, 3);
+  assert.equal(armed.closedTradeCount, 1);
+
+  const degraded = buildR30ShadowV3Batches(makeRemote({
+    status: {
+      ws_health: { bybit_connected: false, binance_connected: true, bars_completed: 420, armed: true, valid_bbo_syms: 0, l2_covered_syms: 36 },
+    },
+  }), nowMs);
+  const degBySource = Object.fromEntries(degraded.orderedBatches);
+  assert.equal(degBySource.TradingMandateSource[0].properties.observedState, 'unknown');
 
   // 3. Fail-closed rejections
   assert.throws(() => buildR30ShadowV3Batches(makeRemote({ status: { mode: 'LIVE_SMALL' } }), nowMs), /Refusing non-shadow/);
