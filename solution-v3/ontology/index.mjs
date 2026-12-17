@@ -1,8 +1,7 @@
-// MondayV3 (v3.0.0): Clean-slate Ontology-Driven Quantitative Trading Control Plane.
-// Composes ValueTypes, StructTypes, SharedProperties, 6 Trading-First Domains,
-// 10 Polymorphic Interfaces (6 Domain + Scenario + DecisionRecord + DecisionOutcomeObservation + ProcessLog),
-// Native Bitemporal & TimeSeries & Derived Properties, Ontology SQL Functions,
-// Declarative Scenario/Create/EditStruct/Reservation Actions, DecisionPolicies, and Machinery SLAs.
+// MondayV3 (v3.1.0): True Ontology-Driven Quantitative Trading Brain & Rust Compiler Control Plane.
+// 25 Pure Business Objects (+ OntologyScenario + 5 active Machinery ProcessLog types) across 6 Chinese Domains,
+// 8 Polymorphic Domain Interfaces (+ Scenario + DecisionRecord + DecisionOutcomeObservation + ProcessLog),
+// Multi-Cloud Native Foundry Resources decoupling, Algebraic ObjectSets, and Rust 4-Archetype Compiler.
 import { decisionInterfaces } from '@mdn-foundry/engine/packages/ontology/decision-definition.js';
 import { addProcessLogs } from '@mdn-foundry/engine/packages/ontology/process-definition.js';
 import { scenarioInterface, scenarioObjectType } from '@mdn-foundry/engine/packages/ontology/scenario-definition.js';
@@ -23,9 +22,9 @@ import { SHARED_PROPERTIES, STRUCT_TYPES, VALUE_TYPES } from './types.mjs';
 
 export const DOMAINS = [
   marketDomain,
-  tradingDomain,
   opportunityDomain,
   strategyDomain,
+  tradingDomain,
   riskDomain,
   researchDomain,
 ];
@@ -68,7 +67,7 @@ const objectTypes = [
       properties: Object.fromEntries(Object.entries(properties).map(([name, prop]) => [name, stripMeta(prop)])),
     })),
   ),
-  { ...scenarioObjectType, groups: ['Strategy'] },
+  { ...scenarioObjectType, displayName: '推演方案沙箱', groups: ['Strategy'] },
 ];
 
 const linkTypes = KEYS.map(({ link, type, name, many, to, back, description }) => ({
@@ -96,7 +95,7 @@ const dataSources = Object.keys(V3_SOURCES).map((name) => {
 
 export const document = {
   id: 'MondayV3',
-  version: '3.0.2',
+  version: '3.1.0',
   sharedProperties: SHARED_PROPERTIES,
   valueTypes: VALUE_TYPES,
   structTypes: STRUCT_TYPES,
@@ -114,8 +113,14 @@ export const document = {
   objectTypes,
   interfaceTypes: [
     ...DOMAIN_INTERFACES,
-    scenarioInterface,
-    ...decisionInterfaces,
+    { ...scenarioInterface, description: '【反事实推演方案】受治理的假设调仓、风控包络与策略剧本沙箱推演容器' },
+    ...decisionInterfaces.map((iface) => ({
+      ...iface,
+      description:
+        iface.apiName === 'DecisionRecord'
+          ? '【闭环决策档案契约】记录事前假设、风险与预期结果的可审计决策记录'
+          : '【决策事后实测观测契约】独立测量决策生效后真实市场与损益结果的观测事实',
+    })),
   ],
   linkTypes,
   functionTypes: V3_FUNCTIONS,
@@ -123,13 +128,18 @@ export const document = {
   dataSources,
 };
 
-// Attach Machinery ProcessLog types, dwellSeconds SLAs, numeric metrics, subprocesses, and executable transitions.
+// Attach Machinery ProcessLog types, Chinese displayNames, dwellSeconds SLAs, and quantitative metrics.
 addProcessLogs(document, V3_MACHINERY.map(({ type, property }) => ({ type, property })));
-for (const { type, terminal, dwell, transitions, subprocesses, metrics } of V3_MACHINERY) {
-  const log = document.objectTypes.find((t) => t.apiName === `${type}StateLog`);
+const procLogIface = document.interfaceTypes.find((i) => i.apiName === 'ProcessLog');
+if (procLogIface) procLogIface.description = '【状态机跃迁日志契约】统一投影业务状态机前后状态、停留耗时与操作者的不可变过程日志';
+
+for (const { displayName, type, property, terminal, dwell, transitions, subprocesses, metrics } of V3_MACHINERY) {
+  const logName = `${type}${property[0].toUpperCase()}${property.slice(1)}Log`;
+  const log = document.objectTypes.find((t) => t.apiName === logName);
   const owner = document.typeGroups.find((g) => g.objectTypes.includes(type));
-  const states = document.objectTypes.find((t) => t.apiName === type).properties.state.schema.enum;
+  const states = document.objectTypes.find((t) => t.apiName === type).properties[property].schema.enum;
   Object.assign(log, {
+    displayName,
     groups: [owner.apiName],
     machinery: {
       states: states.map((name) => ({

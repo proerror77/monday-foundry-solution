@@ -1,83 +1,68 @@
-// Trading & Account Core Domain: 1:1 cold semantic projection of rust_hft AccountLedger,
-// ExecutionClient, Sentinel, FeedValidityGate, and Contract 4 (ExecutionQualityRollup + AccountLedgerProjection).
-// §7.3 invariant: all execution/ledger records are strictly read-only projections; Foundry never writes live orders.
+// 域 4：隔离保证金、多腿头寸包与微观遥测域（6 个核心对象）
+// 彻底剥离服务器进程对象（移归 Foundry ComputeEndpoint 资源），聚焦真实交易的组合风险、隔离保证金池、多腿协同保护头寸包与 0s~16s Markout 遥测反馈
 import { timeSeriesJsonSchema } from '@mdn-foundry/engine/packages/ontology/time-series.js';
 import {
-  count, derivedField, domain, entity, field, history, inlineTimeSeries, lifecycle,
-  number, oneOf, ref, reqRef, sharedField, structField, text, timeSeriesRef, valueField,
+  count, derivedField, domain, entity, field, inlineTimeSeries, lifecycle, number,
+  oneOf, ref, reqRef, sharedField, structField, text, timeSeriesRef, valueField,
 } from '../define.mjs';
 import { reviewableImpl } from '../interfaces.mjs';
 
 export const tradingDomain = domain(
   'Trading',
-  '交易与账本',
-  'Read-only execution runtimes, portfolios, accounts, reconciled positions/balances, orders, fills, and Contract 4 execution quality rollups',
+  '保证金、多腿头寸与遥测',
+  '只读精确账本投影：顶层组合、隔离保证金池/链上钱包、结算载体库存、多腿协同对冲头寸包、单市场原子头寸及 Rust 微秒级 Markout/五维盈亏归因遥测',
   [
-    entity('TradingRuntime', 'Trading Runtime', 'Pure Rust hft-live runtime process with native latency and reject-rate time series', {
-      id: 'runtimeId',
-      engineVersion: field('Compiled Rust engine version or git SHA', text, true),
-      environment: field('Deployment environment', oneOf('replay', 'paper', 'shadow', 'live_small', 'live'), true),
-      health: field('Latest reported runtime health', oneOf('healthy', 'degraded', 'unhealthy', 'unknown'), true),
-      tradingMode: field('Latest observed Sentinel TradingMode', oneOf('normal', 'degraded', 'paused', 'emergency', 'unknown')),
-      latencyMsSeriesRef: timeSeriesRef('External p50/p99 hot-path latency series'),
-      rejectRateSeries: inlineTimeSeries('Recent sampled OMS submission reject-rate series'),
-      rejectRateMax5: derivedField(
-        '5-sample rolling maximum reject rate',
-        timeSeriesJsonSchema,
-        { op: 'timeseries', property: 'rejectRateSeries', aggregate: 'max', window: { size: 5, step: 1 } },
-      ),
-    }),
-
-    entity('Portfolio', 'Portfolio', 'Governed live or simulated trading portfolio with native equity/drawdown time series and derived rollups', {
+    entity('Portfolio', '投资组合', '顶层资产组合，汇聚跨场所净值曲线与全范式多维风险暴露面（Greeks / 事件跳变 / 最大回撤）', {
       id: 'portfolioId',
-      kind: field('Portfolio execution class', oneOf('live', 'simulated', 'shadow'), true),
-      baseAsset: valueField('Accounting base currency/asset code', 'AssetCode', true),
-      benchmark: field('Performance benchmark description', text),
-      status: field('Portfolio status', oneOf('active', 'frozen', 'closed'), true),
-      equitySeriesRef: timeSeriesRef('External portfolio equity curve series'),
-      drawdownPctSeries: inlineTimeSeries('Recent sampled portfolio drawdown percentage series'),
+      kind: field('组合运行性质', oneOf('live', 'simulated', 'paper', 'shadow'), true),
+      baseAsset: valueField('记账本位币（如 USDT、USD）', 'AssetCode', true),
+      benchmark: field('业绩比较基准说明', text),
+      status: field('组合状态', oneOf('active', 'frozen', 'closed'), true),
+      navUsd: field('当前组合净值（USD 等值）', number),
+      riskProfile: structField('跨全品种与多腿冲抵后的组合净风险向量', 'RiskVectorSpec'),
+      equitySeriesRef: timeSeriesRef('绑定 Foundry 原生组合净值时序曲线'),
+      drawdownPctSeries: inlineTimeSeries('近期组合回撤百分比采样时序'),
       drawdownMax5: derivedField(
-        '5-sample rolling maximum drawdown percentage',
+        '5 窗口滚动最大回撤百分比',
         timeSeriesJsonSchema,
         { op: 'timeseries', property: 'drawdownPctSeries', aggregate: 'max', window: { size: 5, step: 1 } },
       ),
-      positionCount: derivedField(
-        'Active position count across linked accounts',
+      accountCount: derivedField(
+        '下辖隔离保证金池与链上钱包账户数',
         count,
-        { op: 'linked', path: [{ link: 'accounts' }, { link: 'positions' }], aggregate: 'count' },
+        { op: 'linked', path: [{ link: 'marginAccounts' }], aggregate: 'count' },
       ),
-      openProposalCount: derivedField(
-        'Allocation proposals targeting this portfolio',
+      positionGroupCount: derivedField(
+        '组合下辖多腿协同头寸包数量',
         count,
-        { op: 'linked', path: [{ link: 'allocationProposals' }], aggregate: 'count' },
+        { op: 'linked', path: [{ link: 'positionGroups' }], aggregate: 'count' },
       ),
       interfaces: {
         RiskBearing: { properties: { riskState: 'status' }, links: {}, actions: {} },
+        Reviewable: reviewableImpl('reviews'),
       },
     }),
 
-    entity('TradingAccount', 'Trading Account', 'Venue-scoped trading account aligned with rust_hft AccountModeV1; zero secrets stored', {
+    entity('MarginAccount', '隔离保证金池与链上钱包', '真实资金与爆仓强平的物理隔离边界（各 CEX 保证金账户或各公链自托管钱包；盈利与保证金不可跨池自动互通，零密钥存储）', {
       id: 'accountId',
-      portfolioRef: reqRef('Portfolio', 'accounts', 'Owning portfolio'),
-      venueRef: reqRef('ExecutionVenue', 'accounts', 'Target execution venue'),
-      accountMode: field('Operating mode aligned with AccountModeV1', oneOf(
+      portfolioRef: reqRef('Portfolio', 'marginAccounts', '所属投资组合', 'MarginAccountPortfolio'),
+      venueRef: reqRef('ExecutionVenue', 'marginAccounts', '开户交易场所或所属公链协议', 'MarginAccountVenue'),
+      accountMode: field('账户资金权限模式（对齐 rust_hft AccountModeV1）', oneOf(
         'PAPER_ONLY_ZERO_REAL_MONEY', 'SHADOW', 'LIVE_SMALL', 'LIVE',
       ), true),
-      status: field('Account operational status', oneOf('active', 'restricted', 'closed', 'unknown'), true),
-    }),
-
-    entity('Position', 'Position', 'Reconciled exact-decimal position projected from rust_hft AccountLedgerProjectionV1', {
-      id: 'positionId',
-      accountRef: reqRef('TradingAccount', 'positions', 'Holding account'),
-      instrumentRef: reqRef('Instrument', 'positions', 'Held instrument'),
-      quantity: valueField('Exact signed decimal quantity', 'SignedDecimalString', true),
-      vwapPrice: valueField('Exact non-negative VWAP entry price', 'DecimalString', true),
-      realizedPnl: structField('Realized PnL with explicit quote asset', 'MoneyAmount'),
-      unrealizedPnl: structField('Unrealized PnL with explicit quote asset', 'MoneyAmount'),
+      marginMode: field('保证金与质押体制', oneOf(
+        'self_custody_wallet', 'spot_cash', 'isolated_margin', 'cross_margin', 'portfolio_margin',
+      ), true),
+      equityUsd: field('该保证金池当前净权益（USD）', number),
+      maintenanceMarginUsd: field('维持保证金占用（USD）', number),
+      marginBufferRatio: field('距离强平线的安全缓冲倍数（低于阈值需紧急跨所补保证金或双腿同步减仓）', number),
       asOf: sharedField('eventAt', true),
       nativeSource: sharedField('sourceSystem', true),
       reconciliationStatus: sharedField('reconciliationStatus', true),
+      mismatchCount: field('账实对账差异项数', count),
+      status: field('账户可用状态', oneOf('active', 'margin_warning', 'restricted', 'closed', 'unknown'), true),
       interfaces: {
+        RiskBearing: { properties: { riskState: 'status' }, links: {}, actions: {} },
         Reconcilable: {
           properties: {
             reconciliationStatus: 'reconciliationStatus',
@@ -91,11 +76,13 @@ export const tradingDomain = domain(
       },
     }),
 
-    entity('Balance', 'Balance', 'Reconciled exact-decimal asset balance projected from rust_hft AccountLedger', {
+    entity('Balance', '结算载体库存余额', '具体保证金池或链上钱包中某一结算载体（SettlementUnit）的精确余额与跨链在途库存（用于识别 CEX vs DEX 库存偏斜）', {
       id: 'balanceId',
-      accountRef: reqRef('TradingAccount', 'balances', 'Holding account'),
-      amount: structField('Exact total asset balance', 'MoneyAmount', true),
-      available: structField('Exact unreserved available balance', 'MoneyAmount'),
+      accountRef: ref('MarginAccount', 'balances', '所属保证金池或链上钱包', 'BalanceMarginAccount'),
+      settlementUnitRef: ref('SettlementUnit', 'balances', '对应的结算与托管载体', 'BalanceSettlementUnit'),
+      amount: structField('精确总余额', 'MoneyAmount', true),
+      available: structField('精确可用未冻结余额', 'MoneyAmount'),
+      inFlightTransfer: structField('跨所充提或跨链桥在途金额', 'MoneyAmount'),
       asOf: sharedField('eventAt', true),
       nativeSource: sharedField('sourceSystem', true),
       reconciliationStatus: sharedField('reconciliationStatus', true),
@@ -113,32 +100,58 @@ export const tradingDomain = domain(
       },
     }),
 
-    entity('PortfolioSnapshot', 'Portfolio Snapshot', 'Immutable, bitemporal, reconciled snapshot of portfolio state bound to SHA-256 payload digest', {
-      id: 'snapshotId',
-      bitemporal: true,
-      portfolioRef: { ...history('Portfolio', 'Snapshotted portfolio (high-cardinality history key)'), required: true },
-      revision: field('Monotonic ledger sequence or snapshot revision', text, true),
-      takenAt: sharedField('eventAt', true),
-      knownAt: sharedField('knownAt', true),
-      evidenceDigest: sharedField('evidenceDigest', true),
+    entity('PositionGroup', '多腿协同对冲头寸包', '将期现 Carry、跨所套利、期权 Delta 对冲组合、跨平台预测对冲或同一趋势波段的多条单边头寸绑定为一个生死协同整体，防止误砍保护腿', {
+      id: 'groupId',
+      portfolioRef: reqRef('Portfolio', 'positionGroups', '所属投资组合', 'PositionGroupPortfolio'),
+      mandateRef: ref('TradingMandate', 'positionGroups', '创建并管理该头寸包的驻场作战令', 'PositionGroupMandate'),
+      structureKind: field('头寸组合结构类型', oneOf(
+        'directional_wave', 'cash_and_carry', 'cross_venue_arb', 'option_spread_delta_hedged', 'prediction_arb_pair', 'clmm_lp_hedged',
+      ), true),
+      riskProfile: structField('多腿内部对冲冲抵后的净残余风险向量（如净 Delta 是否接近 0）', 'RiskVectorSpec'),
+      realizedNetPnl: structField('该头寸包累计已实现净盈亏', 'MoneyAmount'),
+      fundingCarryEarned: structField('累计已收取或支付的资金费/Theta 收益', 'MoneyAmount'),
+      legPositionCount: derivedField(
+        '归属该协同头寸包的单市场原子头寸腿数',
+        count,
+        { op: 'linked', path: [{ link: 'positions' }], aggregate: 'count' },
+      ),
+      state: lifecycle('多腿头寸包协同生命周期（一旦发生单腿成交另一腿卡死即进入 LegImbalanced 告警）', [
+        'Opening',
+        'BalancedActive',
+        'LegImbalanced',
+        'RebalancingMargin',
+        'Unwinding',
+        'Closed',
+      ]),
+      interfaces: {
+        RiskBearing: { properties: { riskState: 'state' }, links: {}, actions: {} },
+        Reviewable: reviewableImpl('reviews'),
+      },
+    }),
+
+    entity('Position', '单市场原子头寸', '从 Rust AccountLedger 投影的单个具体市场精确十进制持仓与单腿风险（统一挂钩 Market 与所属 PositionGroup）', {
+      id: 'positionId',
+      accountRef: ref('MarginAccount', 'positions', '所在保证金池或链上钱包', 'PositionMarginAccount'),
+      marketRef: ref('Market', 'positions', '持仓所在的具体市场或流动性池', 'PositionMarket'),
+      groupRef: ref('PositionGroup', 'positions', '归属的多腿协同头寸包（保护腿关联）', 'PositionParentGroup'),
+      side: field('持仓方向', oneOf('long', 'short', 'lp_range', 'flat')),
+      quantity: valueField('精确有符号十进制持仓数量', 'SignedDecimalString', true),
+      vwapPrice: valueField('精确持仓均价', 'DecimalString', true),
+      markPrice: valueField('当前标记价格或公允价', 'DecimalString'),
+      liquidationPrice: valueField('单账户预估强平价格', 'DecimalString'),
+      realizedPnl: structField('已实现盈亏', 'MoneyAmount'),
+      unrealizedPnl: structField('未实现浮动盈亏', 'MoneyAmount'),
+      riskProfile: structField('该单腿头寸的原始 Greeks 与事件赔付敞口', 'RiskVectorSpec'),
+      riskState: field('单腿风险状态', text),
+      asOf: sharedField('eventAt', true),
       nativeSource: sharedField('sourceSystem', true),
       reconciliationStatus: sharedField('reconciliationStatus', true),
-      mismatchCount: field('Exchange reconciliation mismatch count', count),
       interfaces: {
-        PointInTimeObservation: {
-          properties: {
-            eventAt: 'takenAt',
-            knownAt: 'knownAt',
-            evidenceDigest: 'evidenceDigest',
-            sourceSystem: 'nativeSource',
-          },
-          links: {},
-          actions: {},
-        },
+        RiskBearing: { properties: { riskState: 'reconciliationStatus' }, links: {}, actions: {} },
         Reconcilable: {
           properties: {
             reconciliationStatus: 'reconciliationStatus',
-            asOf: 'takenAt',
+            asOf: 'asOf',
             nativeSource: 'nativeSource',
           },
           links: {},
@@ -148,54 +161,22 @@ export const tradingDomain = domain(
       },
     }),
 
-    entity('Order', 'Order', 'Read-only aggregated order projection aligned with rust_hft LedgerOrder (no multi-fill PK collisions)', {
-      id: 'orderId',
-      accountRef: history('TradingAccount', 'Submitting account'),
-      instrumentRef: history('Instrument', 'Traded instrument'),
-      externalOrderId: field('Venue or client order identifier', text, true),
-      clientOrderId: field('Deterministic strategy client_order_id', text),
-      side: field('Order side', oneOf('buy', 'sell'), true),
-      orderType: field('Order instruction type', oneOf('market', 'limit', 'stop', 'stop_limit', 'other'), true),
-      tif: field('Time in force', oneOf('GTC', 'IOC', 'FOK', 'PostOnly')),
-      reduceOnly: field('Whether the order is reduce-only', { type: 'boolean' }),
-      orderStatus: field('Latest venue/ledger state', oneOf('pending', 'open', 'partially_filled', 'filled', 'cancelled', 'rejected', 'expired', 'unknown'), true),
-      requestedQty: structField('Requested order quantity', 'MoneyAmount'),
-      filledQty: structField('Cumulative filled quantity', 'MoneyAmount'),
-      limitPrice: valueField('Limit price in quote units', 'DecimalString'),
-      fillCount: field('Count of fills aggregated into this order', count),
-      knownAt: sharedField('knownAt', true),
-      ledgerRef: field('Authoritative native ledger or signed feedback log reference', text, true),
-    }),
-
-    entity('Fill', 'Fill', 'Read-only fill execution and settlement record referencing its parent Order', {
-      id: 'fillId',
-      orderRef: reqRef('Order', 'fills', 'Parent order'),
-      externalFillId: field('Native fill or transaction log identifier', text, true),
-      liquidityRole: field('Maker or taker role', oneOf('maker', 'taker', 'unknown')),
-      executedQty: structField('Executed base/contract quantity', 'MoneyAmount', true),
-      executionPrice: valueField('Exact-decimal execution price', 'DecimalString', true),
-      feePaid: structField('Explicit fee paid on this fill', 'MoneyAmount'),
-      executedAt: sharedField('eventAt', true),
-      knownAt: sharedField('knownAt', true),
-      ledgerRef: field('Authoritative native ledger reference', text, true),
-    }),
-
-    entity('ExecutionQualityRollup', 'Execution Quality Rollup', 'Contract 4 (monday.execution_quality_rollup.v1) structured rollup linking QuestDB microsecond telemetry to MondayV3', {
-      id: 'rollupId',
-      deploymentRef: history('StrategyDeployment', 'Target strategy deployment'),
-      portfolioRef: history('Portfolio', 'Target portfolio'),
-      strategyVersionRef: history('StrategyVersion', 'Evaluated strategy version'),
-      environment: field('Execution environment', oneOf('paper', 'shadow', 'live_small', 'live'), true),
+    entity('ExecutionTelemetry', '微观执行质量与毒流遥测', 'Rust 前线按时间窗汇总回传的高频微观神经反馈：0s~16s 逆向选择 Markout、单腿自救计数、链上回滚/重组及五维盈亏归因（无需把每秒挂撤单灌爆图谱）', {
+      id: 'telemetryId',
+      mandateRef: reqRef('TradingMandate', 'telemetryRollups', '产生该遥测的前线驻场作战令', 'ExecutionTelemetryMandate'),
+      portfolioRef: ref('Portfolio', 'telemetryRollups', '关联投资组合', 'ExecutionTelemetryPortfolio'),
+      marketRef: ref('Market', 'telemetryRollups', '关联重点市场（单市场汇总适用）', 'ExecutionTelemetryMarket'),
+      environment: field('运行环境档位', oneOf('shadow', 'paper', 'live_small', 'live'), true),
       windowFrom: sharedField('windowFrom', true),
       windowTo: sharedField('windowTo', true),
       knownAt: sharedField('knownAt', true),
       evidenceDigest: sharedField('evidenceDigest', true),
       sourceSystem: sharedField('sourceSystem', true),
-      questdbTableRef: field('Off-box QuestDB table/window reference for microsecond ASOF drilldown', text),
-      performance: structField('Structured window return, drawdown, and realized spread metrics', 'PerformanceMetrics', true),
-      markouts: structField('Exact-decimal [0,1,2,4,8,16]s fill markout profile', 'MarkoutProfile'),
-      selectivity: structField('Signal selectivity & fill gap counters', 'SelectivityStats'),
-      feedHealth: structField('FeedValidityGate, OMS reject escalation, and on-chain reorg summary', 'FeedHealthSummary'),
+      performance: structField('窗口期净收益、胜率、回撤与点差指标', 'PerformanceMetrics', true),
+      markouts: structField('成交后 [0,1,2,4,8,16] 秒微价格逆向选择曲线（判断毒流收割的金标准）', 'MarkoutProfile'),
+      selectivity: structField('挂吃单成交选择性、撤单竞态、单腿自救与 Bundle 回滚计数', 'SelectivityStats'),
+      feedHealth: structField('行情门禁断流、OMS 拒单与链上重组统计', 'FeedHealthSummary'),
+      pnlAttribution: structField('五维盈亏归因（Delta / Gamma / Vega / 资金费Carry / 价差捕获 − 全摩擦成本）', 'PnlAttributionSpec'),
       interfaces: {
         PointInTimeObservation: {
           properties: {
@@ -207,44 +188,6 @@ export const tradingDomain = domain(
           links: {},
           actions: {},
         },
-      },
-    }),
-
-    entity('ExecutionHealthObservation', 'Execution Health Observation', 'Runtime connectivity, latency, feed validity, and OMS reject snapshot', {
-      id: 'observationId',
-      runtimeRef: history('TradingRuntime', 'Observed runtime'),
-      eventAt: sharedField('eventAt', true),
-      knownAt: sharedField('knownAt', false),
-      sourceSystem: sharedField('sourceSystem', true),
-      latencyP99Ms: field('Observed p99 decision-to-submit latency in ms', number),
-      rejectionRate: field('Observed OMS rejection ratio [0..1]', number),
-      connectionState: field('Venue connection state', oneOf('connected', 'degraded', 'disconnected', 'reconnecting', 'unknown'), true),
-      marketDataState: field('FeedValidityGate state', oneOf('valid', 'stale', 'crossed', 'gap', 'unknown'), true),
-      feedHealth: structField('Detailed FeedValidityGate and OMS escalation counters', 'FeedHealthSummary'),
-      interfaces: {
-        Observable: {
-          properties: {
-            eventAt: 'eventAt',
-            knownAt: 'knownAt',
-            sourceSystem: 'sourceSystem',
-          },
-          links: {},
-          actions: {},
-        },
-      },
-    }),
-
-    entity('ReconciliationCase', 'Reconciliation Case', 'Governed exception tracking ledger vs venue discrepancies to confirmed resolution', {
-      id: 'caseId',
-      objectScope: null,
-      accountRef: reqRef('TradingAccount', 'reconciliationCases', 'Affected trading account'),
-      runtimeRef: ref('TradingRuntime', 'reconciliationCases', 'Reporting runtime'),
-      evidenceDigest: sharedField('evidenceDigest', true),
-      mismatchSummary: field('Structured description of discrepancy', text, true),
-      state: lifecycle('Reconciliation case lifecycle state', ['Opened', 'Investigating', 'Resolved', 'Confirmed']),
-      interfaces: {
-        EvidenceBacked: { properties: { evidenceDigest: 'evidenceDigest' }, links: {}, actions: {} },
-        Reviewable: reviewableImpl('reviews'),
       },
     }),
   ],

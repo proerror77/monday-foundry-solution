@@ -1,7 +1,6 @@
-// MondayV3 Machinery Process Models.
-// Upgrades V2 with native `dwellSeconds` SLA timers, quantitative `metrics`
-// (node/edge aggregations + green/amber/red thresholds), `subprocesses`,
-// acyclic cross-process `requires` guards, and DecisionLog autoObserve tracking.
+// MondayV3 (v3.1.0) Machinery Process Models (5 active lifecycles, zero dead process logs).
+// Covers Study (research), TradingMandate (frontline Rust dispatch), PositionGroup (multi-leg lifecycle),
+// OperationalReview (anomaly resolution), and DecisionLog (closed-loop outcome verification).
 
 const edge = (from, to, action, subject, requires) => [
   from,
@@ -10,10 +9,11 @@ const edge = (from, to, action, subject, requires) => [
 ];
 const same = (pairs, action, subject, requires) => pairs.map(([from, to]) => edge(from, to, action, subject, requires));
 
-const process = (name, type, terminal, transitions, { dwell = {}, subprocesses = [], metrics } = {}) => ({
+const process = (name, displayName, type, terminal, transitions, { property = 'state', dwell = {}, subprocesses = [], metrics } = {}) => ({
   name,
+  displayName,
   type,
-  property: 'state',
+  property,
   terminal,
   dwell,
   transitions,
@@ -21,149 +21,133 @@ const process = (name, type, terminal, transitions, { dwell = {}, subprocesses =
   ...(metrics ? { metrics } : {}),
 });
 
-const ACTIVE_STUDY = [{ process: 'StudyStateLog', link: 'study', states: ['Planning', 'AwaitingPlanApproval', 'Executing', 'AwaitingEvidence'] }];
-const ELIGIBLE_VALIDATION = [{ process: 'StrategyValidationStateLog', link: 'validation', states: ['EligibleForPortfolioReview'] }];
-const APPROVED_ALLOCATION = [{ process: 'AllocationProposalStateLog', link: 'allocationProposal', states: ['Approved'] }];
-
 export const V3_MACHINERY = [
-  process('ResearchLifecycle', 'Study', ['Concluded', 'Stopped'], [
+  process('ResearchLifecycle', '研究课题演进日志', 'Study', ['Concluded', 'Stopped'], [
     [null, 'Proposed'],
-    ...same([['Proposed', 'Planning'], ['AwaitingPlanApproval', 'Planning'], ['Reviewing', 'Planning'], ['Blocked', 'Planning']], 'AdvanceStudyState', 'study'),
-    edge('Planning', 'AwaitingPlanApproval', 'SubmitResearchPlan', 'study'),
     ...same([
+      ['Proposed', 'Planning'],
+      ['AwaitingPlanApproval', 'Planning'],
+      ['Reviewing', 'Planning'],
+      ['Blocked', 'Planning'],
+      ['Planning', 'AwaitingPlanApproval'],
       ['AwaitingPlanApproval', 'Executing'],
-      ['Executing', 'AwaitingEvidence'], ['AwaitingEvidence', 'Executing'],
-      ['Executing', 'Reviewing'], ['AwaitingEvidence', 'Reviewing'],
-      ['Executing', 'Blocked'], ['AwaitingEvidence', 'Blocked'],
+      ['AwaitingPlanApproval', 'RunningOnCloud'],
+      ['Planning', 'RunningOnCloud'],
+      ['Executing', 'RunningOnCloud'],
+      ['RunningOnCloud', 'AwaitingEvidence'],
+      ['Executing', 'AwaitingEvidence'],
+      ['AwaitingEvidence', 'Executing'],
+      ['RunningOnCloud', 'Reviewing'],
+      ['Executing', 'Reviewing'],
+      ['AwaitingEvidence', 'Reviewing'],
+      ['Executing', 'Blocked'],
+      ['RunningOnCloud', 'Blocked'],
+      ['AwaitingEvidence', 'Blocked'],
       ['Reviewing', 'Concluded'],
-      ['Proposed', 'Stopped'], ['Planning', 'Stopped'], ['Blocked', 'Stopped'],
+      ['Proposed', 'Stopped'],
+      ['Planning', 'Stopped'],
+      ['Blocked', 'Stopped'],
     ], 'AdvanceStudyState', 'study'),
     ['Concluded', null],
     ['Stopped', null],
   ], {
-    dwell: { AwaitingPlanApproval: 86_400, AwaitingEvidence: 7 * 86_400, Blocked: 3 * 86_400 },
-    subprocesses: [{ link: 'computeLeases', process: 'ComputeLeaseStateLog' }],
+    dwell: { AwaitingPlanApproval: 86_400, RunningOnCloud: 3 * 86_400, AwaitingEvidence: 7 * 86_400, Blocked: 3 * 86_400 },
     metrics: {
-      node: { label: 'Studies', aggregation: { op: 'count' } },
-      edge: { label: 'Transitions', aggregation: { op: 'count' } },
+      node: { label: '研究课题数', aggregation: { op: 'count' } },
+      edge: { label: '状态跃迁数', aggregation: { op: 'count' } },
     },
   }),
 
-  process('ComputeAllocation', 'ComputeLease', ['Reconciled'], [
-    [null, 'Requested'],
-    edge('Requested', 'Authorized', 'AdvanceComputeLeaseState', 'lease', ACTIVE_STUDY),
-    edge('Authorized', 'BudgetReserved', 'HoldComputeBudgetReservation', 'lease'),
-    edge('BudgetReserved', 'Allocating', 'AdvanceComputeLeaseState', 'lease'),
-    edge('Allocating', 'Allocated', 'CommitComputeBudgetReservation', 'lease'),
-    edge('Allocated', 'Releasing', 'AdvanceComputeLeaseState', 'lease'),
-    edge('Releasing', 'Released', 'ReleaseComputeBudgetReservation', 'lease'),
+  process('FrontlineMandateLifecycle', '前线驻场作战令演进日志', 'TradingMandate', ['Retired'], [
+    [null, 'Draft'],
+    [null, 'ShadowProbing'],
+    [null, 'PaperSimulating'],
     ...same([
-      ['Requested', 'Failed'], ['Authorized', 'Failed'], ['BudgetReserved', 'Failed'],
-      ['Allocating', 'Failed'], ['Releasing', 'Failed'],
-      ['Released', 'Reconciled'], ['Failed', 'Reconciled'],
-    ], 'AdvanceComputeLeaseState', 'lease'),
+      ['Draft', 'ShadowProbing'],
+      ['ShadowProbing', 'PaperSimulating'],
+      ['PaperSimulating', 'AwaitingApproval'],
+      ['PausedByRegimeOrRisk', 'ShadowProbing'],
+      ['PausedByRegimeOrRisk', 'PaperSimulating'],
+      ['Suspended', 'AwaitingApproval'],
+      ['LiveGuarded', 'PausedByRegimeOrRisk'],
+      ['PaperSimulating', 'PausedByRegimeOrRisk'],
+      ['ShadowProbing', 'PausedByRegimeOrRisk'],
+    ], 'TransitionTradingMandate', 'mandate'),
+    edge('AwaitingApproval', 'Authorized', 'ApproveMandate', 'mandate'),
+    edge('Authorized', 'Activating', 'ActivateMandate', 'mandate'),
+    edge('Activating', 'LiveGuarded', 'RecordMandateActivated', 'mandate'),
+    edge('Activating', 'ActivationFailed', 'RecordMandateActivationFailed', 'mandate'),
+    ...same([
+      ['LiveGuarded', 'SuspensionRequested'],
+      ['PaperSimulating', 'SuspensionRequested'],
+      ['ShadowProbing', 'SuspensionRequested'],
+      ['PausedByRegimeOrRisk', 'SuspensionRequested'],
+      ['ActivationFailed', 'SuspensionRequested'],
+    ], 'RequestSuspendMandate', 'mandate'),
+    edge('SuspensionRequested', 'Suspended', 'RecordMandateSuspended', 'mandate'),
+    ...same([
+      ['Draft', 'RetirementRequested'],
+      ['ShadowProbing', 'RetirementRequested'],
+      ['PaperSimulating', 'RetirementRequested'],
+      ['LiveGuarded', 'RetirementRequested'],
+      ['Suspended', 'RetirementRequested'],
+      ['PausedByRegimeOrRisk', 'RetirementRequested'],
+    ], 'RequestRetireMandate', 'mandate'),
+    edge('RetirementRequested', 'Retired', 'RecordMandateRetired', 'mandate'),
   ], {
-    dwell: { BudgetReserved: 3600, Allocating: 1800, Releasing: 1800 },
+    dwell: { AwaitingApproval: 86_400, Activating: 900, ActivationFailed: 1800, SuspensionRequested: 900, PausedByRegimeOrRisk: 14_400 },
     metrics: {
-      node: {
-        label: 'Reserved Compute Spend',
-        aggregation: { op: 'sum', property: 'estimatedCost' },
-        unit: 'USD',
-        decimals: 2,
-        colors: [{ min: 0, color: 'green' }, { min: 500, color: 'amber' }, { min: 2000, color: 'red' }],
-      },
+      node: { label: '驻场作战令数', aggregation: { op: 'count' } },
+      edge: { label: '派发跃迁数', aggregation: { op: 'count' } },
     },
   }),
 
-  process('StrategyValidation', 'StrategyValidation', ['EligibleForPortfolioReview', 'NeedsEvidence', 'Rejected', 'Canceled'], [
-    [null, 'Submitted'],
+  process('MultiLegPositionGroupLifecycle', '多腿头寸包协同日志', 'PositionGroup', ['Closed'], [
+    [null, 'Opening'],
+    [null, 'BalancedActive'],
     ...same([
-      ['Submitted', 'ReviewingEvidence'], ['ReviewingEvidence', 'Validating'], ['Validating', 'PaperRequested'],
-      ['PaperRequested', 'PaperRunning'], ['PaperRunning', 'PaperEvaluated'],
-      ['PaperEvaluated', 'ShadowRequested'], ['ShadowRequested', 'ShadowRunning'],
-      ['ShadowRunning', 'EligibleForPortfolioReview'], ['PaperEvaluated', 'EligibleForPortfolioReview'],
-      ['ReviewingEvidence', 'NeedsEvidence'], ['Validating', 'Rejected'], ['PaperEvaluated', 'Rejected'], ['ShadowRunning', 'Rejected'],
-      ...['Submitted', 'ReviewingEvidence', 'Validating', 'PaperRequested', 'PaperRunning', 'ShadowRequested', 'ShadowRunning']
-        .flatMap(from => [[from, 'Blocked'], [from, 'Canceled']]),
-      ['Blocked', 'ReviewingEvidence'], ['Blocked', 'Canceled'],
-    ], 'AdvanceStrategyValidation', 'validation'),
+      ['Opening', 'BalancedActive'],
+      ['Opening', 'LegImbalanced'],
+      ['BalancedActive', 'LegImbalanced'],
+      ['LegImbalanced', 'BalancedActive'],
+      ['LegImbalanced', 'Unwinding'],
+      ['BalancedActive', 'RebalancingMargin'],
+      ['RebalancingMargin', 'BalancedActive'],
+      ['RebalancingMargin', 'Unwinding'],
+      ['BalancedActive', 'Unwinding'],
+      ['Unwinding', 'Closed'],
+    ], 'AdvancePositionGroup', 'positionGroup'),
   ], {
-    dwell: { PaperRequested: 86_400, ShadowRequested: 86_400, Blocked: 3 * 86_400 },
-    metrics: { node: { label: 'Validations', aggregation: { op: 'count' } } },
-  }),
-
-  process('PortfolioAllocation', 'AllocationProposal', ['Rejected', 'Expired'], [
-    [null, 'Requested'],
-    ...same([
-      ['Requested', 'SnapshotReady'], ['SnapshotReady', 'Assessing'], ['Assessing', 'ReviewRequired'],
-      ['Requested', 'Blocked'], ['SnapshotReady', 'Blocked'], ['Assessing', 'Blocked'], ['Blocked', 'Requested'],
-      ['ReviewRequired', 'Rejected'], ['Approved', 'Expired'], ['ReviewRequired', 'Expired'],
-    ], 'AdvanceAllocationProposal', 'proposal'),
-    edge('ReviewRequired', 'Approved', 'AdvanceAllocationProposal', 'proposal', ELIGIBLE_VALIDATION),
-  ], {
-    dwell: { ReviewRequired: 86_400, Blocked: 86_400 },
+    dwell: { Opening: 300, LegImbalanced: 60, RebalancingMargin: 1800, Unwinding: 900 },
     metrics: {
-      node: {
-        label: 'Proposed Capital',
-        aggregation: { op: 'sum', property: 'amount' },
-        decimals: 0,
-        colors: [{ min: 0, color: 'green' }, { min: 50_000, color: 'amber' }, { min: 250_000, color: 'red' }],
-      },
+      node: { label: '多腿头寸包数', aggregation: { op: 'count' } },
     },
   }),
 
-  process('StrategyDeployment', 'StrategyDeployment', ['Retired'], [
-    [null, 'Requested'],
-    ...same([['Requested', 'AwaitingPortfolioRisk'], ['Blocked', 'AwaitingPortfolioRisk']], 'SubmitDeploymentForRisk', 'deployment'),
-    edge('AwaitingPortfolioRisk', 'AwaitingApproval', 'SubmitDeploymentForApproval', 'deployment', APPROVED_ALLOCATION),
-    edge('AwaitingApproval', 'Authorized', 'ApproveDeployment', 'deployment', APPROVED_ALLOCATION),
-    edge('Authorized', 'Activating', 'ActivateStrategy', 'deployment', APPROVED_ALLOCATION),
-    edge('Activating', 'Active', 'RecordDeploymentActivated', 'deployment'),
-    edge('Activating', 'ActivationFailed', 'RecordDeploymentActivationFailed', 'deployment'),
-    edge('Active', 'SuspensionRequested', 'RequestSuspendDeployment', 'deployment'),
-    edge('SuspensionRequested', 'Suspended', 'RecordDeploymentSuspended', 'deployment'),
-    edge('Suspended', 'AwaitingPortfolioRisk', 'RequestResume', 'deployment'),
-    ...same([['Active', 'RetirementRequested'], ['Suspended', 'RetirementRequested']], 'RequestRetireDeployment', 'deployment'),
-    edge('RetirementRequested', 'Retired', 'RecordDeploymentRetired', 'deployment'),
+  process('OperationalReviewLifecycle', '异常复核工单处置日志', 'OperationalReview', ['resolved', 'dismissed'], [
+    [null, 'pending_review'],
     ...same([
-      ['ActivationFailed', 'Reconciling'], ['Activating', 'Reconciling'], ['Active', 'Reconciling'],
-      ['SuspensionRequested', 'Reconciling'], ['RetirementRequested', 'Reconciling'], ['Unknown', 'Reconciling'],
-    ], 'StartDeploymentReconciliation', 'deployment'),
-    ...same([
-      ['Reconciling', 'Active'], ['Reconciling', 'Suspended'], ['Reconciling', 'Retired'], ['Reconciling', 'Unknown'],
-    ], 'ResolveDeploymentReconciliation', 'deployment'),
-    ...same([
-      ...['Requested', 'AwaitingPortfolioRisk', 'AwaitingApproval', 'Authorized'].flatMap(from => [[from, 'Blocked'], [from, 'CancelRequested']]),
-      ['CancelRequested', 'Retired'],
-    ], 'BlockOrCancelDeployment', 'deployment'),
+      ['pending_review', 'acknowledged'],
+      ['pending_review', 'investigating'],
+      ['pending_review', 'hard_blocked'],
+      ['acknowledged', 'investigating'],
+      ['investigating', 'mitigated'],
+      ['investigating', 'hard_blocked'],
+      ['hard_blocked', 'investigating'],
+      ['mitigated', 'resolved'],
+      ['investigating', 'resolved'],
+      ['pending_review', 'dismissed'],
+      ['acknowledged', 'dismissed'],
+    ], 'AdvanceOperationalReview', 'review'),
   ], {
-    dwell: { Activating: 900, ActivationFailed: 3600, Reconciling: 3600, Unknown: 1800, SuspensionRequested: 900 },
-    metrics: { node: { label: 'Deployments', aggregation: { op: 'count' } } },
+    property: 'status',
+    dwell: { pending_review: 3600, investigating: 14_400, hard_blocked: 86_400 },
+    metrics: {
+      node: { label: '异常复核工单数', aggregation: { op: 'count' } },
+    },
   }),
 
-  process('RiskIncidentResponse', 'RiskIncident', ['Closed'], [
-    [null, 'Detected'],
-    ...same([
-      ['Detected', 'Contained'], ['Detected', 'Investigating'], ['Contained', 'Investigating'],
-      ['Contained', 'MitigationRequested'], ['Investigating', 'MitigationRequested'],
-      ['MitigationRequested', 'Mitigated'], ['Mitigated', 'Verified'], ['Verified', 'Closed'],
-    ], 'AdvanceRiskIncident', 'incident'),
-  ], {
-    dwell: { Detected: 900, Investigating: 14_400 },
-    metrics: { node: { label: 'Risk Incidents', aggregation: { op: 'count' } } },
-  }),
-
-  process('LedgerReconciliation', 'ReconciliationCase', ['Confirmed'], [
-    [null, 'Opened'],
-    ...same([
-      ['Opened', 'Investigating'], ['Investigating', 'Resolved'], ['Resolved', 'Confirmed'], ['Resolved', 'Investigating'],
-    ], 'AdvanceReconciliationCase', 'reconciliationCase'),
-  ], {
-    dwell: { Opened: 1800, Investigating: 14_400 },
-    metrics: { node: { label: 'Reconciliation Cases', aggregation: { op: 'count' } } },
-  }),
-
-  process('DecisionClosedLoop', 'DecisionLog', ['verified', 'expired'], [
+  process('DecisionClosedLoop', '决策闭环核验日志', 'DecisionLog', ['verified', 'expired'], [
     [null, 'pending_observation'],
     ['pending_observation', 'ready_for_review'],
     edge('pending_observation', 'verified', 'ConfirmTradingDecisionOutcome', 'decision'),
@@ -172,6 +156,6 @@ export const V3_MACHINERY = [
     ['ready_for_review', 'expired'],
   ], {
     dwell: { ready_for_review: 3 * 86_400 },
-    metrics: { node: { label: 'Closed-Loop Decisions', aggregation: { op: 'count' } } },
+    metrics: { node: { label: '闭环决策档案数', aggregation: { op: 'count' } } },
   }),
 ];

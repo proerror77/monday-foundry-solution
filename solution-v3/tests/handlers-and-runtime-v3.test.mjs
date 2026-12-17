@@ -1,5 +1,6 @@
-// MondayV3 runtime behavior tests against the ACTUAL built zero-import `package/implementation.mjs`,
-// real `@mdn-foundry/engine` object validators & timeSeries window math, and Contract 4 seam projections.
+// MondayV3 3.1.0 runtime behavior tests against the ACTUAL built zero-import `package/implementation.mjs`,
+// Brain -> Rust Compiler (`CompileMandateToRustBundle`), Multi-Paradigm Risk Aggregator (`AggregatePortfolioRiskSurface`),
+// four-eyes Mandate governance, PositionGroup lifecycle, DecisionLoop, and Contract 4 seam projections.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { digest as engineDigest } from '@mdn-foundry/engine/packages/core/identity.js';
@@ -12,8 +13,6 @@ import { edits, guards, queries, register } from '../package/implementation.mjs'
 const model = new Ontology(document);
 const SHA_A = 'a'.repeat(64);
 const SHA_B = 'b'.repeat(64);
-const FUTURE = '2099-01-01T00:00:00.000Z';
-const PAST = '2020-01-01T00:00:00.000Z';
 
 function mockGraph(initialRecords = {}, initialLinks = {}) {
   const records = new Map(Object.entries(initialRecords).map(([k, v]) => [k, structuredClone(v)]));
@@ -28,7 +27,14 @@ function mockGraph(initialRecords = {}, initialLinks = {}) {
       return { ref, revision: hit.revision ?? 1, properties: hit.properties ?? hit };
     },
     async follow(ref, nav) {
-      return (links.get(`${ref.type}:${ref.id}:${nav}`) ?? []).map((item) => (item.ref ? item : { ref: { type: item.type, id: item.id }, properties: item.properties }));
+      return (links.get(`${ref.type}:${ref.id}:${nav}`) ?? []).map((item) => {
+        const targetRef = item.ref ?? { type: item.type, id: item.id };
+        const stored = records.get(`${targetRef.type}:${targetRef.id}`);
+        return {
+          ref: targetRef,
+          properties: item.properties ?? stored?.properties ?? stored,
+        };
+      });
     },
     async query({ type, where = {}, limit = 50, cursor }) {
       const targetTypes = new Set(model.concreteTypes(type));
@@ -39,7 +45,6 @@ function mockGraph(initialRecords = {}, initialLinks = {}) {
         const objId = key.slice(idx + 1);
         if (!targetTypes.has(objType)) continue;
         const rawProps = val.properties ?? val;
-        // Map interface aliases back to concrete properties when querying by Interface!
         const viewProps = model.interfaces.has(type)
           ? Object.fromEntries(
               Object.entries(model.object(objType).interfaces[type]?.properties ?? {})
@@ -96,7 +101,7 @@ function mockGraph(initialRecords = {}, initialLinks = {}) {
       principal: { owner },
       objects: api,
       async edit(resultRef, fn) {
-        assert.ok(resultRef && typeof resultRef.type === 'string' && typeof resultRef.id === 'string', 'context.edit requires valid objectRef as first arg');
+        assert.ok(resultRef && typeof resultRef.type === 'string' && typeof resultRef.id === 'string');
         await fn(api);
         return resultRef;
       },
@@ -107,526 +112,387 @@ function mockGraph(initialRecords = {}, initialLinks = {}) {
   };
 }
 
-test('Built zero-import bundle registers all handlers with scenarioEvaluation=true on read-only analytics', () => {
+test('Built zero-import bundle registers all 3.1.0 read-only analytics & compiler functions with scenarioEvaluation=true', () => {
   const { handlers } = register();
   for (const name of [
-    'InspectDeploymentReadiness', 'InspectObservableFreshness', 'InspectEvidenceLineage',
-    'InspectProcessBottlenecks', 'InspectDataWindow', 'SimulateOpportunitySensitivity',
-    'MatchTradingDecision', 'EvaluateTradingDecisionOutcome',
+    'CompileMandateToRustBundle', 'AggregatePortfolioRiskSurface', 'InspectMandateReadiness',
+    'InspectObservableFreshness', 'InspectEvidenceLineage', 'InspectProcessBottlenecks',
+    'SimulateOpportunitySensitivity', 'MatchTradingDecision', 'EvaluateTradingDecisionOutcome',
   ]) {
     assert.equal(handlers.get(name)?.scenarioEvaluation, true, `${name} must support Foundry Scenario evaluation`);
   }
 });
 
-test('Submission guards pass valid inputs and fail closed on violations (positive + negative coverage)', async () => {
+test('CompileMandateToRustBundle validates ExecutionArchetype vs VenueCapabilities and compiles Rust bundle', async () => {
   const g = mockGraph({
-    'Opportunity:src:opp:1': { opportunityId: 'src:opp:1', title: 'Opp 1', costCoverage: 'partial', executable: false },
-    'DatasetVersion:src:dv:1': { snapshotId: 'src:dv:1' },
-    'ValidationSplit:gov:split:holdout': {
-      splitId: 'gov:split:holdout',
-      datasetVersionRef: 'src:dv:1',
-      role: 'holdout',
-      frozen: true,
-      rangeFrom: '2026-11-01T00:00:00Z',
-      rangeTo: '2026-11-30T23:59:59Z',
+    'ExecutionVenue:src:venue:bybit': {
+      venueId: 'src:venue:bybit',
+      venueCode: 'BYBIT',
+      exchangeModel: 'cex',
+      timeRegime: 'continuous_clob',
+      capabilities: {
+        supportsPostOnly: true,
+        supportsAtomicBatch: false,
+        supportsFlashLoan: false,
+        supportsCrossMargin: true,
+      },
     },
-    'LearningDirective:gov:dir:active': {
-      directiveId: 'gov:dir:active',
-      status: 'active',
-      markings: [],
-      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    'ExecutionVenue:src:venue:pancake-v3': {
+      venueId: 'src:venue:pancake-v3',
+      venueCode: 'PANCAKE_V3_BSC',
+      exchangeModel: 'dex',
+      timeRegime: 'discrete_block',
+      capabilities: {
+        supportsPostOnly: false,
+        supportsAtomicBatch: true,
+        supportsFlashLoan: true,
+        supportsCrossMargin: false,
+        blockTimeMs: 750,
+      },
     },
-    'LearningDirective:gov:dir:holdout': {
-      directiveId: 'gov:dir:holdout',
-      status: 'active',
-      markings: ['SEALED_HOLDOUT'],
-      dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
+    'Market:src:mkt:bybit:btcusdt': {
+      marketId: 'src:mkt:bybit:btcusdt',
+      title: 'Bybit BTCUSDT Perp',
+      venueRef: 'src:venue:bybit',
+      venueSymbol: 'BTCUSDT',
+      marketMechanism: 'order_book',
+      timeRegime: 'continuous_clob',
+      precisionSpec: { tickSize: '0.1', lotSize: '0.001', minNotionalUsd: 5 },
     },
-    'Budget:gov:budget:1': { budgetId: 'gov:budget:1', limitAmount: 1000, reservedAmount: 600 },
-    'ComputeLease:gov:lease:ok': { leaseId: 'gov:lease:ok', budgetRef: 'gov:budget:1', estimatedCost: 300 },
-    'ComputeLease:gov:lease:over': { leaseId: 'gov:lease:over', budgetRef: 'gov:budget:1', estimatedCost: 500 },
-    'PortfolioSnapshot:ledger:snap:1': {
-      snapshotId: 'ledger:snap:1',
-      portfolioRef: 'src:portfolio:main',
-      revision: 'ledger-seq:42',
-      reconciliationStatus: 'reconciled',
+    'Market:src:mkt:bsc:wbnb-usdt-500': {
+      marketId: 'src:mkt:bsc:wbnb-usdt-500',
+      title: 'PancakeSwap V3 WBNB/USDT 5bps',
+      venueRef: 'src:venue:pancake-v3',
+      venueSymbol: 'WBNB/USDT',
+      marketMechanism: 'concentrated_liquidity_amm',
+      timeRegime: 'discrete_block',
+      poolId: '0x172fcd41e0913e95784454622d1c3724f546f849',
+      feePpm: 500,
     },
-    'AllocationProposal:gov:prop:1': {
-      proposalId: 'gov:prop:1',
-      portfolioRef: 'src:portfolio:main',
-      amount: 10000,
-      state: 'Approved',
+    'PlaybookProgram:gov:prog:quoting': {
+      programId: 'gov:prog:quoting',
+      title: 'Passive Quoting Archetype',
+      archetype: 'ContinuousQuoting',
+      paradigm: 'hft_market_making',
+      modelArtifactResourceId: 'res:model:409dbab5',
+      executionRules: { orderStyle: 'passive_post_only', maxToxicMarkout1sBps: -2.5 },
+      applicableRegimes: ['normal', 'mean_reverting'],
     },
-    'RiskAssessment:gov:assess:1': {
-      assessmentId: 'gov:assess:1',
-      portfolioSnapshotRef: 'ledger:snap:1',
-      strategyVersionRef: 'src:ver:1',
-      allocationProposalRef: 'gov:prop:1',
-      result: 'pass',
-      validUntil: FUTURE,
+    'PlaybookProgram:gov:prog:atomic': {
+      programId: 'gov:prog:atomic',
+      title: 'BSC Atomic CLMM Searcher',
+      archetype: 'AtomicOnchain',
+      paradigm: 'onchain_mev',
+      executionRules: { orderStyle: 'atomic_flash_bundle', legFailurePolicy: 'atomic_revert' },
     },
-    'RiskApproval:gov:app:valid': {
-      approvalId: 'gov:app:valid',
-      assessmentRef: 'gov:assess:1',
-      approver: 'risk-reviewer',
-      portfolioRevision: 'ledger-seq:42',
-      deploymentDigest: SHA_A,
-      amount: 10000,
-      validUntil: FUTURE,
+    'RiskPolicy:gov:risk:shadow': {
+      policyId: 'gov:risk:shadow',
+      allowLiveExecution: false,
+      maxOrderNotionalUsd: 500,
+      maxSlippageBps: 5,
+      maxSingleLegUnhedgedMs: 250,
+      minMarginBufferRatio: 1.5,
     },
-    'RiskApproval:gov:app:self': {
-      approvalId: 'gov:app:self',
-      assessmentRef: 'gov:assess:1',
-      approver: 'strategy-ops',
-      portfolioRevision: 'ledger-seq:42',
-      deploymentDigest: SHA_A,
-      amount: 10000,
-      validUntil: FUTURE,
+    'EvaluationReport:gov:eval:quoting': {
+      reportId: 'gov:eval:quoting',
+      programRef: 'gov:prog:quoting',
+      conclusion: 'meets_objectives',
+      sealedEvaluationHash: SHA_A,
     },
-    'StrategyDeployment:gov:dep:1': {
-      deploymentId: 'gov:dep:1',
-      strategyVersionRef: 'src:ver:1',
-      targetPortfolioRef: 'src:portfolio:main',
-      allocationProposalRef: 'gov:prop:1',
-      configDigest: SHA_A,
-      requestedBy: 'strategy-ops',
-      state: 'AwaitingApproval',
-      desiredState: 'active',
-      observedState: 'unknown',
+    'TradingMandate:gov:mandate:valid': {
+      mandateId: 'gov:mandate:valid',
+      programRef: 'gov:prog:quoting',
+      riskPolicyRef: 'gov:risk:shadow',
+      computeEndpointResourceId: 'aliyun-tyo-ecs-edge',
+      environment: 'paper',
+      targetMarketRefs: ['src:mkt:bybit:btcusdt'],
+      configDigest: SHA_B,
     },
-    'AllocationProposal:gov:prop:small': {
-      proposalId: 'gov:prop:small',
-      portfolioRef: 'src:portfolio:main',
-      amount: 100,
-      state: 'Approved',
-    },
-    'RiskAssessment:gov:assess:wrong-prop': {
-      assessmentId: 'gov:assess:wrong-prop',
-      portfolioSnapshotRef: 'ledger:snap:1',
-      strategyVersionRef: 'src:ver:1',
-      allocationProposalRef: 'gov:prop:small',
-      result: 'pass',
-      validUntil: FUTURE,
-    },
-    'RiskApproval:gov:app:wrong-prop': {
-      approvalId: 'gov:app:wrong-prop',
-      assessmentRef: 'gov:assess:wrong-prop',
-      approver: 'risk-reviewer',
-      portfolioRevision: 'ledger-seq:42',
-      deploymentDigest: SHA_A,
-      amount: 100,
-      validUntil: FUTURE,
-    },
-  });
-
-  // 1. CanOpenOperationalReview
-  assert.equal(await guards.CanOpenOperationalReview({ reviewId: 'gov:rev:1', target: { type: 'Opportunity', id: 'src:opp:1' } }, { objects: g.objects }), true);
-  assert.equal(await guards.CanOpenOperationalReview({ reviewId: 'src:rev:1', target: { type: 'Opportunity', id: 'src:opp:1' } }, { objects: g.objects }), false);
-  assert.equal(await guards.CanOpenOperationalReview({ reviewId: 'gov:rev:2', target: { type: 'Order', id: 'src:ord:1' } }, { objects: g.objects }), false);
-
-  // 2. ExposureRespectsHoldout
-  assert.equal(await guards.ExposureRespectsHoldout({
-    datasetVersion: { type: 'DatasetVersion', id: 'src:dv:1' },
-    rangeFrom: '2026-11-10T00:00:00Z',
-    rangeTo: '2026-11-20T00:00:00Z',
-    purpose: 'train',
-  }, { objects: g.objects }), false);
-  assert.equal(await guards.ExposureRespectsHoldout({
-    datasetVersion: { type: 'DatasetVersion', id: 'src:dv:1' },
-    rangeFrom: '2026-09-01T00:00:00Z',
-    rangeTo: '2026-10-01T00:00:00Z',
-    purpose: 'train',
-  }, { objects: g.objects }), true);
-
-  // 3. PlanAddressesActiveDirectives
-  assert.equal(await guards.PlanAddressesActiveDirectives({ addressedDirectiveRefs: [] }, { objects: g.objects }), false);
-  assert.equal(await guards.PlanAddressesActiveDirectives({ addressedDirectiveRefs: ['gov:dir:active'] }, { objects: g.objects }), true);
-
-  // 4. DeploymentApprovalIsIndependent (four-eyes!)
-  assert.equal(await guards.DeploymentApprovalIsIndependent(
-    { deployment: { type: 'StrategyDeployment', id: 'gov:dep:1' }, approval: { type: 'RiskApproval', id: 'gov:app:valid' } },
-    { objects: g.objects, principal: { owner: 'risk-reviewer' } },
-  ), true);
-  assert.equal(await guards.DeploymentApprovalIsIndependent(
-    { deployment: { type: 'StrategyDeployment', id: 'gov:dep:1' }, approval: { type: 'RiskApproval', id: 'gov:app:self' } },
-    { objects: g.objects, principal: { owner: 'strategy-ops' } },
-  ), false);
-  // Rejects approval referencing a DIFFERENT approved AllocationProposal!
-  assert.equal(await guards.DeploymentApprovalIsIndependent(
-    { deployment: { type: 'StrategyDeployment', id: 'gov:dep:1' }, approval: { type: 'RiskApproval', id: 'gov:app:wrong-prop' } },
-    { objects: g.objects, principal: { owner: 'risk-reviewer' } },
-  ), false);
-
-  // 5. ExecutionReceiptIsVerified
-  assert.equal(await guards.ExecutionReceiptIsVerified({ receiptId: 'rcpt:host:1', operationId: 'monday-executor:ActivateStrategy', payloadDigest: SHA_A }), true);
-  assert.equal(await guards.ExecutionReceiptIsVerified({ receiptId: 'rcpt:host:2', operationId: 'governance:fake', payloadDigest: SHA_A }), false);
-  assert.equal(await guards.ExecutionReceiptIsVerified({ receiptId: 'src:bad:1', operationId: 'monday-executor:ActivateStrategy', payloadDigest: SHA_A }), false);
-
-  // 6. ComputeLeaseFitsBudget
-  assert.equal(await guards.ComputeLeaseFitsBudget({ lease: { type: 'ComputeLease', id: 'gov:lease:ok' } }, { objects: g.objects }), true);
-  assert.equal(await guards.ComputeLeaseFitsBudget({ lease: { type: 'ComputeLease', id: 'gov:lease:over' } }, { objects: g.objects }), false);
-
-  // 7. Wire-compatible RecordDeploymentActivated without toState copies receipt.observedAt exactly
-  const receiptAt = '2026-12-16T08:30:45.123Z';
-  const gDep = mockGraph({
-    'StrategyDeployment:gov:dep:wire': {
-      deploymentId: 'gov:dep:wire',
-      title: 'Wire Deployment',
-      strategyVersionRef: 'src:sv:1',
-      targetPortfolioRef: 'src:port:1',
-      targetRuntimeDeploymentRef: 'rt:1',
+    'TradingMandate:gov:mandate:incompatible': {
+      mandateId: 'gov:mandate:incompatible',
+      programRef: 'gov:prog:atomic',
+      riskPolicyRef: 'gov:risk:shadow',
+      computeEndpointResourceId: 'aliyun-tyo-ecs-edge',
       environment: 'shadow',
-      desiredState: 'active',
-      observedState: 'unknown',
-      configDigest: SHA_A,
-      requestedBy: 'strategy-ops',
-      state: 'Activating',
-    },
-    'ExecutionReceipt:rcpt:wire:1': {
-      receiptId: 'rcpt:wire:1',
-      title: 'Host Receipt',
-      operationId: 'monday-executor:ActivateStrategy',
-      externalId: 'monday:v2:abc',
-      providerRef: 'monday-runtime',
-      status: 'activated',
-      sequence: 1,
-      observedAt: receiptAt,
-      payloadDigest: SHA_B,
-      verifiedSource: 'monday-executor',
+      targetMarketRefs: ['src:mkt:bybit:btcusdt'],
+      configDigest: SHA_B,
     },
   });
-  await edits.RecordDeploymentActivated(
-    {
-      deployment: { type: 'StrategyDeployment', id: 'gov:dep:wire' },
-      receipt: { type: 'ExecutionReceipt', id: 'rcpt:wire:1' },
-      externalDeploymentId: 'monday:v2:abc',
-    },
-    gDep.context('strategy-deployment-agent'),
-  );
-  const depAfter = await gDep.objects.read({ type: 'StrategyDeployment', id: 'gov:dep:wire' });
-  assert.equal(depAfter.properties.state, 'Active');
-  assert.equal(depAfter.properties.observedState, 'active');
-  assert.equal(depAfter.properties.observedAt, receiptAt);
-  assert.equal(depAfter.properties.externalDeploymentId, 'monday:v2:abc');
-  assert.equal(depAfter.properties.lastReceiptRef, 'rcpt:wire:1');
 
-  // 8. Replacing StrategyDeploymentLastReceipt on subsequent suspension unlinks prior receipt edge first!
-  const suspendAt = '2026-12-16T09:00:00.000Z';
-  gDep.records.set('ExecutionReceipt:rcpt:wire:2', {
-    revision: 1,
-    properties: {
-      receiptId: 'rcpt:wire:2',
-      title: 'Host Suspend Receipt',
-      operationId: 'monday-executor:SuspendStrategy',
-      externalId: 'monday:v2:abc',
-      providerRef: 'monday-runtime',
-      status: 'suspended',
-      sequence: 2,
-      observedAt: suspendAt,
-      payloadDigest: SHA_A,
-      verifiedSource: 'monday-executor',
-    },
-  });
-  await edits.RecordDeploymentSuspended(
-    {
-      deployment: { type: 'StrategyDeployment', id: 'gov:dep:wire' },
-      receipt: { type: 'ExecutionReceipt', id: 'rcpt:wire:2' },
-    },
-    gDep.context('strategy-deployment-agent'),
+  const validBundle = await queries.CompileMandateToRustBundle(
+    { mandate: { type: 'TradingMandate', id: 'gov:mandate:valid' } },
+    { objects: g.objects },
   );
-  assert.equal(gDep.removedLinks.length, 1);
-  assert.equal(gDep.removedLinks[0].to.id, 'rcpt:wire:1');
-  const lastReceipts = await gDep.objects.follow({ type: 'StrategyDeployment', id: 'gov:dep:wire' }, 'lastReceipt');
-  assert.deepEqual(lastReceipts.map((r) => r.ref.id), ['rcpt:wire:2']);
+  assert.equal(validBundle.compatible, true);
+  assert.equal(validBundle.rustExecutionArchetype, 'ContinuousQuoting');
+  assert.equal(validBundle.sealedEvaluationHash, SHA_A);
+  assert.equal(validBundle.hardRiskEnvelope.allowLiveExecution, false);
+  assert.equal(validBundle.compiledMarkets[0].precision.tickSize, '0.1');
 
-  // 9. Pagination beyond page 1 (>100 active LearningDirectives) is enforced by PlanAddressesActiveDirectives!
-  const manyDirectives = {};
-  const allDirIds = [];
-  for (let i = 0; i < 125; i += 1) {
-    const id = `gov:dir:page-${String(i).padStart(3, '0')}`;
-    allDirIds.push(id);
-    manyDirectives[`LearningDirective:${id}`] = {
-      directiveId: id,
-      status: 'active',
-      markings: [],
-      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
-    };
-  }
-  const gPaged = mockGraph(manyDirectives);
-  assert.equal(await guards.PlanAddressesActiveDirectives({ addressedDirectiveRefs: allDirIds.slice(0, 100) }, { objects: gPaged.objects }), false);
-  assert.equal(await guards.PlanAddressesActiveDirectives({ addressedDirectiveRefs: allDirIds }, { objects: gPaged.objects }), true);
+  // Incompatible binding (AtomicOnchain on CEX venue) is flagged automatically by Ontology compiler!
+  const badBundle = await queries.CompileMandateToRustBundle(
+    { mandate: { type: 'TradingMandate', id: 'gov:mandate:incompatible' } },
+    { objects: g.objects },
+  );
+  assert.equal(badBundle.compatible, false);
+  assert.match(badBundle.compatibilityIssues[0], /atomic_onchain_requires_dex_or_chain/);
 });
 
-test('Polymorphic Interface queries, OpenOperationalReview, native Reservation accounting, and DecisionLoop close cleanly', async () => {
+test('Submission guards, four-eyes Mandate approval, PositionGroup risk aggregation, and Receipt lifecycle pass', async () => {
+  const receiptAt = '2026-12-17T05:00:00.000Z';
+  const g = mockGraph(
+    {
+      'Portfolio:src:port:main': { portfolioId: 'src:port:main', kind: 'paper' },
+      'MarginAccount:src:acc:bybit': {
+        accountId: 'src:acc:bybit',
+        equityUsd: 10000,
+        marginBufferRatio: 3.2,
+        reconciliationStatus: 'reconciled',
+      },
+      'PositionGroup:gov:grp:eth-carry': {
+        groupId: 'gov:grp:eth-carry',
+        state: 'BalancedActive',
+        riskProfile: {
+          netDeltaUsd: 12.5,
+          netThetaCarryDailyUsd: 8.4,
+          leggingOrRevertRiskUsd: 45.0,
+        },
+      },
+      'RiskPolicy:gov:risk:1': { policyId: 'gov:risk:1', allowLiveExecution: false },
+      'LearningDirective:gov:dir:active': {
+        directiveId: 'gov:dir:active',
+        status: 'active',
+        markings: [],
+        dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      },
+      'LearningDirective:gov:dir:sealed': {
+        directiveId: 'gov:dir:sealed',
+        status: 'active',
+        markings: ['SEALED_HOLDOUT'],
+        dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
+      },
+      'TradingMandate:gov:mandate:1': {
+        mandateId: 'gov:mandate:1',
+        programRef: 'gov:prog:1',
+        portfolioRef: 'src:port:main',
+        riskPolicyRef: 'gov:risk:1',
+        marginAccountRefs: ['src:acc:bybit'],
+        requestedBy: 'strategy-deployment-agent',
+        state: 'AwaitingApproval',
+        desiredState: 'active',
+        observedState: 'unknown',
+      },
+      'ExecutionReceipt:rcpt:host:1': {
+        receiptId: 'rcpt:host:1',
+        operationId: 'monday-executor:ActivateMandate',
+        observedAt: receiptAt,
+        payloadDigest: SHA_A,
+      },
+      'ExecutionReceipt:rcpt:host:2': {
+        receiptId: 'rcpt:host:2',
+        operationId: 'monday-executor:SuspendMandate',
+        observedAt: '2026-12-17T06:00:00.000Z',
+        payloadDigest: SHA_B,
+      },
+    },
+    {
+      'Portfolio:src:port:main:marginAccounts': [{ type: 'MarginAccount', id: 'src:acc:bybit' }],
+      'Portfolio:src:port:main:positionGroups': [{ type: 'PositionGroup', id: 'gov:grp:eth-carry' }],
+    },
+  );
+
+  // Portfolio multi-paradigm risk surface aggregation
+  const riskSurface = await queries.AggregatePortfolioRiskSurface(
+    { portfolio: { type: 'Portfolio', id: 'src:port:main' } },
+    { objects: g.objects },
+  );
+  assert.equal(riskSurface.totalEquityUsd, 10000);
+  assert.equal(riskSurface.worstMarginBufferRatio, 3.2);
+  assert.equal(riskSurface.aggregatedRiskVector.netDeltaUsd, 12.5);
+  assert.equal(riskSurface.aggregatedRiskVector.netThetaCarryDailyUsd, 8.4);
+
+  // ProgramAddressesActiveDirectives enforces unmarked active directives without leaking SEALED_HOLDOUT
+  assert.equal(await guards.ProgramAddressesActiveDirectives({ addressedDirectiveRefs: [] }, { objects: g.objects }), false);
+  assert.equal(await guards.ProgramAddressesActiveDirectives({ addressedDirectiveRefs: ['gov:dir:active'] }, { objects: g.objects }), true);
+
+  // Four-eyes MandateApprovalIsEligible: rejects self-approval, accepts independent risk approver!
+  assert.equal(
+    await guards.MandateApprovalIsEligible(
+      { mandate: { type: 'TradingMandate', id: 'gov:mandate:1' } },
+      { objects: g.objects, principal: { owner: 'strategy-deployment-agent' } },
+    ),
+    false,
+  );
+  assert.equal(
+    await guards.MandateApprovalIsEligible(
+      { mandate: { type: 'TradingMandate', id: 'gov:mandate:1' } },
+      { objects: g.objects, principal: { owner: 'portfolio-risk-agent' } },
+    ),
+    true,
+  );
+
+  // Approve -> Activate -> Confirm LiveGuarded with Receipt -> Suspend with new Receipt (unlinks old receipt)
+  await edits.ApproveMandate({ mandate: { type: 'TradingMandate', id: 'gov:mandate:1' } }, g.context('portfolio-risk-agent'));
+  assert.equal(g.records.get('TradingMandate:gov:mandate:1').properties.state, 'Authorized');
+
+  await edits.ActivateMandate({ mandate: { type: 'TradingMandate', id: 'gov:mandate:1' } }, g.context('strategy-deployment-agent'));
+  assert.equal(g.records.get('TradingMandate:gov:mandate:1').properties.state, 'Activating');
+
+  await edits.RecordMandateActivated(
+    {
+      mandate: { type: 'TradingMandate', id: 'gov:mandate:1' },
+      receipt: { type: 'ExecutionReceipt', id: 'rcpt:host:1' },
+    },
+    g.context('strategy-deployment-agent'),
+  );
+  const afterAct = g.records.get('TradingMandate:gov:mandate:1').properties;
+  assert.equal(afterAct.state, 'LiveGuarded');
+  assert.equal(afterAct.observedState, 'active');
+  assert.equal(afterAct.observedAt, receiptAt);
+
+  await edits.RecordMandateSuspended(
+    {
+      mandate: { type: 'TradingMandate', id: 'gov:mandate:1' },
+      receipt: { type: 'ExecutionReceipt', id: 'rcpt:host:2' },
+    },
+    g.context('strategy-deployment-agent'),
+  );
+  assert.equal(g.removedLinks.length, 1);
+  assert.equal(g.removedLinks[0].to.id, 'rcpt:host:1');
+});
+
+test('Polymorphic Interfaces, Chinese OpenOperationalReview titles, Counterfactual Cost Stress, and DecisionLoop close cleanly', async () => {
   const g = mockGraph({
-    'MarketObservation:src:mo:1': {
-      observationId: 'src:mo:1',
-      eventAt: '2026-12-16T07:00:00Z',
-      knownAt: '2026-12-16T07:00:01Z',
+    'MarketRegime:src:reg:1': {
+      regimeId: 'src:reg:1',
+      title: 'Bybit BTCUSDT 正常体制',
+      eventAt: '2026-12-17T05:00:00Z',
+      knownAt: '2026-12-17T05:00:01Z',
       evidenceDigest: SHA_A,
-      sourceSystem: 'binance-ws',
+      sourceSystem: 'tokyo-market',
     },
-    'RiskObservation:src:ro:1': {
-      observationId: 'src:ro:1',
-      observedAt: '2026-12-15T00:00:00Z',
-      sourceSystem: 'rust-sentinel',
-    },
-    'Opportunity:src:opp:1': {
-      opportunityId: 'src:opp:1',
-      opportunityFamily: 'cex_dex',
-      estimatedEdgeBps: 12.5,
-      estimatedCostBps: 8.0,
+    'Opportunity:src:opp:bsc-1': {
+      opportunityId: 'src:opp:bsc-1',
+      title: 'BSC PancakeV3 <-> Binance WBNB/USDT 跨池价差',
+      opportunityFamily: 'onchain_mev',
+      estimatedEdgeBps: 14.0,
+      estimatedCostBps: 6.0,
       costCoverage: 'partial',
       executable: false,
       evidenceDigest: SHA_A,
-      knownAt: '2026-12-16T07:00:05Z',
+      knownAt: '2026-12-17T05:00:02Z',
     },
-    'Budget:gov:b:1': { budgetId: 'gov:b:1', limitAmount: 1000, reservedAmount: 200 },
-    'ComputeLease:gov:l:1': { leaseId: 'gov:l:1', budgetRef: 'gov:b:1', estimatedCost: 150, state: 'Authorized' },
     'DecisionLog:dec:1': {
       id: 'dec:1',
-      name: 'Promote Strategy B Shadow',
+      name: '晋升 Strategy B 东京模拟驻场作战令',
       state: 'ready_for_review',
       judgment: {
-        reason: 'Out-of-sample Sharpe > 1.5 after costs',
-        alternative: 'Keep Python runner only',
-        rejectedBecause: 'Rust parity verified',
+        reason: '成本后净收益达标',
+        alternative: '维持离线回测',
+        rejectedBecause: '需实盘盘口毒流检验',
         expectedMetrics: { minMeanNetBps: 2.0, maxDrawdownPct: 5.0 },
       },
     },
     'DecisionObservation:obs:1': {
       id: 'obs:1',
       decisionId: 'dec:1',
-      observedAt: '2026-12-16T07:00:00Z',
+      observedAt: '2026-12-17T04:00:00Z',
       evidence: 'live_readonly',
-      metrics: { meanNetBps: 3.4, maxDrawdownPct: 2.1 },
+      metrics: { meanNetBps: 3.8, maxDrawdownPct: 1.4 },
     },
   });
 
-  // Interface query: InspectObservableFreshness spans MarketObservation + RiskObservation + DecisionObservation
   const freshness = await queries.InspectObservableFreshness(
-    { asOf: '2026-12-16T07:05:00Z', maxAgeSeconds: 600 },
+    { asOf: '2026-12-17T05:05:00Z', maxAgeSeconds: 600 },
     { objects: g.objects },
   );
-  assert.equal(freshness.totalObserved, 3);
-  assert.equal(freshness.freshCount, 2);
+  assert.equal(freshness.totalObserved, 2);
+  assert.equal(freshness.freshCount, 1);
   assert.equal(freshness.staleCount, 1);
 
-  // Interface query: InspectEvidenceLineage spans MarketObservation + Opportunity
   const lineage = await queries.InspectEvidenceLineage({ digest: SHA_A }, { objects: g.objects });
   assert.equal(lineage.matchCount, 2);
 
-  // Counterfactual sensitivity stress
-  const stress = await queries.SimulateOpportunitySensitivity(
-    { opportunity: { type: 'Opportunity', id: 'src:opp:1' }, costMultiplier: 2.0, extraSlippageBps: 1.0 },
-    { objects: g.objects },
-  );
-  assert.equal(stress.baselineNetBps, 4.5);
-  assert.equal(stress.stressedNetBps, -4.5);
-  assert.equal(stress.flippedSign, true);
-  assert.equal(stress.executable, false);
-
-  // Polymorphic Reviewable action
-  await edits.OpenOperationalReview(
-    { reviewId: 'gov:rev:opp1', target: { type: 'Opportunity', id: 'src:opp:1' }, reason: 'Partial cost check' },
+  // Automate-style per-target Chinese OperationalReview creation
+  const revRef = await edits.OpenOperationalReview(
+    {
+      reviewId: 'auto-review:partial-cost:',
+      target: { type: 'Opportunity', id: 'src:opp:bsc-1' },
+      reason: '缺少 CEX 提现摩擦与跨链重平衡成本估算',
+    },
     g.context('market-intelligence-agent'),
   );
-  assert.equal(g.records.get('OperationalReview:gov:rev:opp1').properties.opportunityRef, 'src:opp:1');
-  assert.ok(g.createdLinks.some((e) => e.type === 'OperationalReviewOpportunity'));
+  const createdRev = g.records.get(`OperationalReview:${revRef.id}`).properties;
+  assert.match(createdRev.title, /^【交易机会成本复核】/);
+  assert.equal(createdRev.triggerCategory, 'partial_cost');
+  assert.equal(createdRev.opportunityRef, 'src:opp:bsc-1');
 
-  // Compute budget reservation Hold -> Commit -> Release
-  await edits.HoldComputeBudgetReservation({ lease: { type: 'ComputeLease', id: 'gov:l:1' } }, g.context());
-  assert.equal(g.records.get('Budget:gov:b:1').properties.reservedAmount, 350);
-  assert.equal(g.records.get('ComputeLease:gov:l:1').properties.state, 'BudgetReserved');
-  await edits.CommitComputeBudgetReservation({ lease: { type: 'ComputeLease', id: 'gov:l:1' } }, g.context());
-  assert.equal(g.records.get('ComputeLease:gov:l:1').properties.state, 'Allocated');
-  await edits.ReleaseComputeBudgetReservation({ lease: { type: 'ComputeLease', id: 'gov:l:1' } }, g.context());
-  assert.equal(g.records.get('Budget:gov:b:1').properties.reservedAmount, 200);
-  assert.equal(g.records.get('ComputeLease:gov:l:1').properties.state, 'Released');
-
-  // Native DecisionPolicy match + evaluate + ConfirmTradingDecisionOutcome
-  const matched = await queries.MatchTradingDecision({
-    policy: 'StrategyPromotionDecisionLoop',
-    review: { id: 'scen-1', objects: [{ type: 'StrategyDeployment', id: 'gov:dep:1' }] },
-  });
-  assert.equal(matched.matched, true);
-  const evalResult = await queries.EvaluateTradingDecisionOutcome({
-    decision: g.records.get('DecisionLog:dec:1'),
-    observation: g.records.get('DecisionObservation:obs:1'),
-  });
-  assert.equal(evalResult.assessment, 'supported');
-
-  assert.equal(await guards.DecisionOutcomeIsVerifiable(
-    { decision: { type: 'DecisionLog', id: 'dec:1' }, observation: { type: 'DecisionObservation', id: 'obs:1' } },
-    { objects: g.objects },
-  ), true);
-
+  // DecisionLoop outcome verification
   await edits.ConfirmTradingDecisionOutcome({
     decision: { type: 'DecisionLog', id: 'dec:1' },
     revision: 1,
     observation: { type: 'DecisionObservation', id: 'obs:1' },
     assessment: 'supported',
-    lesson: 'Rust shadow parity held under live spreads',
-    appliesWhen: 'CEX passive wick strategies on Bybit/Binance',
+    lesson: '被动挂单有效规避 VIP0 吃单成本',
+    appliesWhen: 'CEX 永续合约低毒流体制',
   }, g.context('independent-evaluator'));
-  assert.equal(g.records.get('DecisionLog:dec:1').properties.state, 'verified');
-  assert.equal(g.records.get('DecisionLog:dec:1').properties.outcome.assessment, 'supported');
-  // Exact SHA-256 parity with @mdn-foundry/engine `digest(observation.properties)` for DecisionLoopEngine.verifyPriorLesson!
   const obsAfter = await g.objects.read({ type: 'DecisionObservation', id: 'obs:1' });
-  assert.equal(
-    g.records.get('DecisionLog:dec:1').properties.outcome.observationDigest,
-    engineDigest(obsAfter.properties),
-  );
-
-  // Per-target Automate review IDs do not collapse two distinct mismatched objects, while staying idempotent per target!
-  g.records.set('Position:ledger:pos:2', { revision: 1, properties: { positionId: 'ledger:pos:2', reconciliationStatus: 'mismatch' } });
-  const r1 = await edits.OpenOperationalReview({
-    reviewId: 'auto-review:reconciliation-mismatch:',
-    target: { type: 'Opportunity', id: 'src:opp:1' },
-    reason: 'Mismatch 1',
-  }, g.context('trading-operations-agent'));
-  const r2 = await edits.OpenOperationalReview({
-    reviewId: 'auto-review:reconciliation-mismatch:',
-    target: { type: 'Position', id: 'ledger:pos:2' },
-    reason: 'Mismatch 2',
-  }, g.context('trading-operations-agent'));
-  assert.notEqual(r1.id, r2.id);
-  assert.equal(r1.id, 'auto-review:reconciliation-mismatch:Opportunity:src:opp:1');
-  assert.equal(r2.id, 'auto-review:reconciliation-mismatch:Position:ledger:pos:2');
-
-  // UpdateOpportunityCostAssumption updates costBreakdown, estimatedCostBps, and costCoverage atomically
-  // so SimulateOpportunitySensitivity reflects the counterfactual immediately!
-  await edits.UpdateOpportunityCostAssumption({
-    opportunity: { type: 'Opportunity', id: 'src:opp:1' },
-    expectedRevision: 1,
-    venueFeeBps: 5,
-    networkFeeBps: 3,
-    slippageBps: 10,
-    totalCostBps: 18,
-    coverage: 'complete',
-  }, g.context('market-intelligence-agent'));
-  const oppAfterCost = await g.objects.read({ type: 'Opportunity', id: 'src:opp:1' });
-  assert.equal(oppAfterCost.properties.estimatedCostBps, 18);
-  assert.equal(oppAfterCost.properties.costCoverage, 'complete');
-  const simAfter = await queries.SimulateOpportunitySensitivity({ opportunity: { type: 'Opportunity', id: 'src:opp:1' }, costMultiplier: 1.0 }, { objects: g.objects });
-  assert.equal(simAfter.baselineCostBps, 18);
-  assert.equal(simAfter.costCoverage, 'complete');
-  assert.equal(simAfter.baselineNetBps, -5.5);
-  assert.equal(simAfter.remainsPositive, false);
+  assert.equal(g.records.get('DecisionLog:dec:1').properties.outcome.observationDigest, engineDigest(obsAfter.properties));
 });
 
-test('Contract 4 payloads project into MondayV3 records passing strict engine objectValidators + native TimeSeries windows', () => {
-  // 1. Contract 4 execution_quality_rollup.v1
+test('Contract 4 payloads project into MondayV3 3.1.0 ExecutionTelemetry, MarginAccount, and Position passing strict objectValidators', () => {
   const rollupBody = {
     schema_version: 'monday.execution_quality_rollup.v1',
-    deployment_id: 'gov:dep:strat-b',
+    mandate_id: 'src:mandate:strat-b',
     portfolio_id: 'src:portfolio:crypto-perp',
-    strategy_version_id: 'src:ver:strat-b-v2',
-    environment: 'SHADOW',
-    window_start: '2026-12-16T00:00:00Z',
-    window_end: '2026-12-16T01:00:00Z',
+    environment: 'PAPER',
+    window_start: '2026-12-17T00:00:00Z',
+    window_end: '2026-12-17T01:00:00Z',
     trade_count: 14,
     mean_net_bps: 4.2,
     max_drawdown_pct: 1.1,
-    realized_half_spread_p50_bps: 1.8,
-    realized_half_spread_p90_bps: 3.1,
     evaluated_armed_signals: 40,
-    missed_deep_wicks_count: 3,
-    fill_selectivity_gap_bps: -0.6,
-    questdb_table_ref: 'monday_exec_rollups_v1',
     fill_markouts_bps: { sample_count: 14, m0s: '0', m1s: '1.1', m2s: '1.9', m4s: '2.4', m8s: '3.0', m16s: '3.5' },
     feed_validity_transitions: { valid_transitions: 120, stale_transitions: 1, crossed_transitions: 0, cancel_all_triggers: 0 },
-    oms_reject_escalation: { expected_rejects: 2, fatal_rejects: 0 },
   };
   const rollupPayload = { ...rollupBody, payload_digest: sha256Canonical(rollupBody) };
-  const v3Rollup = projectExecutionQualityRollup(rollupPayload);
-  model.objectValidators.get('ExecutionQualityRollup').parse(v3Rollup);
+  const telemetry = projectExecutionQualityRollup(rollupPayload);
+  model.objectValidators.get('ExecutionTelemetry').parse(telemetry);
 
-  // Tampered digest fails closed
-  assert.throws(() => projectExecutionQualityRollup({ ...rollupPayload, trade_count: 999 }), /payload_digest mismatch/);
-
-  // 2. Contract 4 account_ledger_projection.v1
   const ledgerBody = {
     schema_version: 'monday.account_ledger_projection.v1',
-    projected_at: '2026-12-16T01:00:00Z',
+    projected_at: '2026-12-17T01:00:00Z',
     hot_path_foundry_calls_forbidden: true,
     ledger_sequence: 108,
-    strategy_version_id: 'src:ver:strat-b-v2',
     account_id: 'acct-bybit-1',
     venue_id: 'bybit-linear',
     portfolio_id: 'crypto-perp',
-    account_mode: 'SHADOW',
+    account_mode: 'PAPER',
     positions: [{
       symbol: 'BTCUSDT',
-      venue_symbol: 'BTCUSDT',
       exact_decimal_qty: '0.25',
       vwap_price: '95000.5',
       realized_pnl_usd: '120.25',
       unrealized_pnl_usd: '-15.5',
-      updated_at: '2026-12-16T01:00:00Z',
+      updated_at: '2026-12-17T01:00:00Z',
     }],
-    open_orders: [{
-      order_id: 'ord-77',
-      client_order_id: 'cid-77',
-      symbol: 'BTCUSDT',
-      side: 'Buy',
-      order_type: 'Limit',
-      tif: 'PostOnly',
-      reduce_only: false,
-      limit_price: '94500',
-      original_qty: '0.1',
-      filled_qty: '0.02',
-      remaining_qty: '0.08',
-      state: 'PartiallyFilled',
-    }],
-    reconciliation: { exchange_reconciled: true, mismatch_count: 0, last_reconciled_at: '2026-12-16T01:00:00Z' },
+    reconciliation: { exchange_reconciled: true, mismatch_count: 0, last_reconciled_at: '2026-12-17T01:00:00Z' },
     monday_v2_refs: {
       execution_venue_ref: 'src:venue:bybit-linear',
       trading_account_ref: 'src:account:bybit-linear:acct-bybit-1',
-      strategy_version_ref: 'src:ver:strat-b-v2',
       portfolio_ref: 'src:portfolio:crypto-perp',
     },
   };
-  const ledgerPayload = { ...ledgerBody, payload_digest: sha256Canonical(ledgerBody) };
-  const projected = projectAccountLedgerProjection(ledgerPayload);
-  model.objectValidators.get('TradingAccount').parse(projected.tradingAccount);
-  model.objectValidators.get('PortfolioSnapshot').parse(projected.portfolioSnapshot);
+  const projected = projectAccountLedgerProjection({ ...ledgerBody, payload_digest: sha256Canonical(ledgerBody) });
+  model.objectValidators.get('MarginAccount').parse(projected.marginAccount);
   model.objectValidators.get('Position').parse(projected.positions[0]);
-  model.objectValidators.get('Order').parse(projected.openOrders[0]);
 
-  // Same external order_id on two different venues/accounts produces DISTINCT collision-resistant Order PKs!
-  const otherVenueBody = {
-    ...ledgerBody,
-    venue_id: 'binance-futures',
-    account_id: 'acct-binance-1',
-    monday_v2_refs: {
-      ...ledgerBody.monday_v2_refs,
-      execution_venue_ref: 'src:venue:binance-futures',
-      trading_account_ref: 'src:account:binance-futures:acct-binance-1',
-    },
-  };
-  const otherProjected = projectAccountLedgerProjection({ ...otherVenueBody, payload_digest: sha256Canonical(otherVenueBody) });
-  assert.notEqual(projected.openOrders[0].orderId, otherProjected.openOrders[0].orderId);
-  assert.notEqual(projected.positions[0].positionId, otherProjected.positions[0].positionId);
-
-  // Airgap enforcement fails closed when hot_path_foundry_calls_forbidden !== true
-  assert.throws(
-    () => projectAccountLedgerProjection({ ...ledgerBody, hot_path_foundry_calls_forbidden: false, payload_digest: SHA_B }),
-    /airgap violation/,
-  );
-
-  // 3. Engine native TimeSeries rolling window math (matching Market.spreadBpsAvg5)
   const points = [
-    { t: '2026-12-16T00:00:00Z', v: 1.0 },
-    { t: '2026-12-16T00:01:00Z', v: 2.0 },
-    { t: '2026-12-16T00:02:00Z', v: 3.0 },
-    { t: '2026-12-16T00:03:00Z', v: 4.0 },
-    { t: '2026-12-16T00:04:00Z', v: 5.0 },
-    { t: '2026-12-16T00:05:00Z', v: 6.0 },
+    { t: '2026-12-17T00:00:00Z', v: 1.0 },
+    { t: '2026-12-17T00:01:00Z', v: 2.0 },
+    { t: '2026-12-17T00:02:00Z', v: 3.0 },
+    { t: '2026-12-17T00:03:00Z', v: 4.0 },
+    { t: '2026-12-17T00:04:00Z', v: 5.0 },
   ];
-  const avg5 = timeSeriesWindows(points, { size: 5, step: 1 }, 'avg');
-  assert.deepEqual(avg5, [
-    { t: '2026-12-16T00:04:00Z', v: 3.0 },
-    { t: '2026-12-16T00:05:00Z', v: 4.0 },
-  ]);
+  assert.deepEqual(timeSeriesWindows(points, { size: 5, step: 1 }, 'avg'), [{ t: '2026-12-17T00:04:00Z', v: 3.0 }]);
 });

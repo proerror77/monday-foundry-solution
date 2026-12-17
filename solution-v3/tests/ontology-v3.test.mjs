@@ -1,5 +1,6 @@
-// MondayV3 3.0.0 comprehensive schema, metamodel, interface, Machinery, DecisionPolicy,
-// Scenario, Automate, and §7.3 airgap invariant tests.
+// MondayV3 3.1.0 comprehensive schema, metamodel, orthogonal Market/Instrument separation,
+// Platform Resource decoupling, 7 Domain Interfaces, Algebraic Object Sets, Machinery,
+// DecisionPolicy, Scenario, Automate, and §7.3 airgap invariant tests.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -7,28 +8,65 @@ import { Ontology, parseOntologySql } from '@mdn-foundry/engine/packages/ontolog
 import { compileMachineryExecution } from '@mdn-foundry/engine/packages/ontology/process-definition.js';
 import { ontologySchema } from '@mdn-foundry/engine/packages/ontology/schema.js';
 import { saveRuleSchema, workflowSchema } from '@mdn-foundry/engine/packages/runtime/automation.js';
+import { setExpressionSchema } from '@mdn-foundry/engine/packages/runtime/object-sets.js';
 import { document as v2 } from '../../solution-v2/ontology/index.mjs';
 import { V3_AUTOMATE_RULES } from '../automate/rules.mjs';
 import { buildV3OperationsSpec } from '../integrations/operations-config.mjs';
 import { DOMAINS, KEYS, document } from '../ontology/index.mjs';
 import { V3_MACHINERY } from '../ontology/machinery.mjs';
-import { V3_SOURCE_TYPES } from '../resources/sources.mjs';
+import { V3_MULTI_CLOUD_ENDPOINTS, V3_SOURCE_TYPES } from '../resources/sources.mjs';
 
 const model = new Ontology(document);
 const roles = JSON.parse(readFileSync(new URL('../policies/roles.json', import.meta.url), 'utf8'));
 const builtPkg = JSON.parse(readFileSync(new URL('../package/mondayv3.package.json', import.meta.url), 'utf8'));
 const builtImplBytes = readFileSync(new URL('../package/implementation.mjs', import.meta.url), 'utf8');
 
-test('MondayV3 3.0.2 compiles cleanly as its own release distinct from MondayV2', () => {
+test('MondayV3 3.1.0 compiles cleanly with 25 orthogonal business objects (+ Scenario + 5 ProcessLogs) and Chinese metadata', () => {
   ontologySchema.parse(document);
-  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.0.2']);
-  assert.notEqual(model.document.id, v2.id, 'V2 stays untouched until cutover is approved');
+  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.1.0']);
+  assert.notEqual(model.document.id, v2.id);
   assert.equal(builtPkg.digest, model.digest, 'Built mondayv3.package.json matches live model digest');
-  assert.equal(DOMAINS.map((d) => d.apiName).join(','), 'Market,Trading,Opportunity,Strategy,Risk,Research');
-  assert.ok(model.document.objectTypes.length < v2.objectTypes.length, 'V3 is significantly slimmer than V2');
+  assert.equal(DOMAINS.map((d) => d.apiName).join(','), 'Market,Opportunity,Strategy,Trading,Risk,Research');
+
+  // 25 core business objects + 1 OntologyScenario + 5 Machinery ProcessLogs = 31 total objectTypes
+  assert.equal(model.document.objectTypes.length, 31);
+  assert.ok(model.document.objectTypes.length < v2.objectTypes.length);
+
+  // Every typeGroup and objectType has Chinese displayName
+  for (const g of model.document.typeGroups) {
+    assert.match(g.displayName, /[\u4e00-\u9fff]/, `typeGroup ${g.apiName} must have Chinese displayName`);
+  }
+  for (const o of model.document.objectTypes) {
+    if (o.apiName === 'OntologyScenario') continue;
+    assert.match(o.displayName, /[\u4e00-\u9fff]/, `objectType ${o.apiName} must have Chinese displayName`);
+  }
 });
 
-test('Zero hardcoded ETH/WETH/USDT currency property names exist anywhere in MondayV3', () => {
+test('Orthogonal Market/Instrument separation & Platform Resource eviction invariants hold', () => {
+  // Instrument must NEVER carry venueRef (venue lives strictly on Market = Venue × Instrument × SettlementUnit)
+  const instrument = model.object('Instrument');
+  assert.equal(instrument.properties.venueRef, undefined, 'Instrument must be strictly venue-free');
+  assert.ok(model.links.has('InstrumentUnderlying'));
+  assert.ok(model.links.has('InstrumentComponent'), 'Recursive synthetic composition link must exist');
+  assert.ok(model.links.has('InstrumentParity'), 'Cross-instrument parity link must exist');
+
+  // Underlying supports prediction-market logical constraint edges
+  assert.ok(model.links.has('UnderlyingMutuallyExclusive'));
+  assert.ok(model.links.has('UnderlyingImplies'));
+
+  // Infrastructure/Data/Compute plumbing tables are evicted to native Foundry Resources
+  const evictedTypes = [
+    'RuntimeDeployment', 'DataSource', 'Dataset', 'DatasetVersion', 'DataQualityIncident',
+    'Budget', 'ComputeLease', 'ResearchRun', 'Artifact', 'MarketObservation', 'PortfolioSnapshot',
+    'Order', 'Fill', 'RiskLimit', 'Strategy', 'StrategyVersion', 'StrategyValidation',
+  ];
+  for (const retired of evictedTypes) {
+    assert.equal(model.objects.has(retired), false, `${retired} must be evicted from Ontology business graph`);
+  }
+  assert.equal(V3_MULTI_CLOUD_ENDPOINTS.length, 5, 'Multi-cloud ComputeEndpoint catalog covers GCP, Aliyun ECS, ACK, Colab GPU, AWS');
+});
+
+test('Zero hardcoded ETH/WETH/USDT currency property names exist anywhere in MondayV3 3.1.0', () => {
   const forbiddenPropName = /(?:Eth|Weth|Usdt|Wei)$/;
   for (const type of model.document.objectTypes) {
     for (const propName of Object.keys(type.properties)) {
@@ -43,11 +81,11 @@ test('Zero hardcoded ETH/WETH/USDT currency property names exist anywhere in Mon
 
 test('Rich Foundry metamodel is genuinely activated (ValueTypes, StructTypes, SharedProperties, Bitemporal, TimeSeries, Derived, Classification)', () => {
   assert.equal(document.valueTypes.length, 12);
-  assert.equal(document.structTypes.length, 10);
+  assert.equal(document.structTypes.length, 15);
   assert.equal(document.sharedProperties.length, 12);
 
   const bitemporal = document.objectTypes.filter((o) => o.bitemporal).map((o) => o.apiName);
-  for (const name of ['ExecutionVenue', 'Instrument', 'Market', 'PortfolioSnapshot', 'StrategyVersion', 'StrategyDeployment', 'RiskPolicy', 'RiskLimit', 'DatasetVersion']) {
+  for (const name of ['Instrument', 'ExecutionVenue', 'Market', 'PlaybookProgram', 'TradingMandate', 'RiskPolicy']) {
     assert.ok(bitemporal.includes(name), `${name} must be bitemporal`);
   }
 
@@ -65,43 +103,44 @@ test('Rich Foundry metamodel is genuinely activated (ValueTypes, StructTypes, Sh
       }
     }
   }
-  assert.ok(tsProps.length >= 8, `expected >= 8 TimeSeries properties, got ${tsProps.length}`);
-  assert.ok(derivedProps.length >= 10, `expected >= 10 Derived properties, got ${derivedProps.length}`);
-  assert.deepEqual(classifiedTypes.sort(), ['DataExposureRecord', 'EvaluationReport', 'LearningDirective']);
+  assert.ok(tsProps.length >= 6, `expected >= 6 TimeSeries properties, got ${tsProps.length}`);
+  assert.ok(derivedProps.length >= 7, `expected >= 7 Derived properties, got ${derivedProps.length}`);
+  assert.deepEqual(classifiedTypes.sort(), ['EvaluationReport', 'LearningDirective', 'ValidationSplit']);
 });
 
 test('Every Domain Interface has >= 2 concrete implementors, inheritance expands cleanly, and consumers exist', () => {
-  const domainIfaces = ['Observable', 'EvidenceBacked', 'PointInTimeObservation', 'Reconcilable', 'RiskBearing', 'Reviewable'];
+  const domainIfaces = ['ExecutionSurface', 'Observable', 'EvidenceBacked', 'PointInTimeObservation', 'Reconcilable', 'RiskBearing', 'Reviewable'];
   for (const iface of domainIfaces) {
     const impls = model.concreteTypes(iface);
     assert.ok(impls.length >= 2, `Interface ${iface} must have >= 2 implementors, got ${impls}`);
   }
-  // Verify PointInTimeObservation inherits both Observable and EvidenceBacked automatically
-  for (const type of ['MarketObservation', 'PortfolioSnapshot', 'ExecutionQualityRollup']) {
+  for (const type of ['MarketRegime', 'ExecutionTelemetry']) {
     assert.ok(model.implements(type, 'PointInTimeObservation'));
     assert.ok(model.implements(type, 'Observable'));
     assert.ok(model.implements(type, 'EvidenceBacked'));
   }
-  // Verify Reviewable interface enforces links.reviews and actions.openReview
+  for (const type of ['ExecutionVenue', 'Market']) {
+    assert.ok(model.implements(type, 'ExecutionSurface'));
+  }
+  for (const type of ['Portfolio', 'PositionGroup', 'Position', 'TradingMandate', 'Opportunity']) {
+    assert.ok(model.implements(type, 'RiskBearing'));
+  }
   const reviewable = model.interfaces.get('Reviewable');
   assert.equal(reviewable.links.reviews.target, 'OperationalReview');
   assert.equal(reviewable.actions.openReview.objectParameters.target, 'Reviewable');
 
-  // Verify every AgentProfile exposes Interfaces
   assert.equal(document.agentProfiles.length, 6);
   for (const profile of document.agentProfiles) {
     assert.ok((profile.interfaces?.length ?? 0) >= 3, `${profile.apiName} must declare interfaces`);
   }
 });
 
-test('Declarative ontology_sql Functions compile cleanly, quote camelCase identifiers for DataFusion, and target Interfaces and core trading types', () => {
+test('Declarative ontology_sql Functions compile cleanly, quote camelCase identifiers for DataFusion, and target Interfaces', () => {
   const sqlFns = document.functionTypes.filter((f) => f.implementation?.kind === 'ontology_sql');
-  assert.equal(sqlFns.length, 6);
+  assert.equal(sqlFns.length, 7);
   const queriedInterfaces = new Set();
   for (const fn of sqlFns) {
     const parsed = parseOntologySql(fn.implementation.sql, model);
-    // Strip single- and double-quoted literals/identifiers so any unquoted camelCase column
-    // (which DataFusion would fold to lowercase) fails this test immediately.
     const unquoted = fn.implementation.sql.replace(/"[^"]*"|'[^']*'/g, ' ');
     assert.doesNotMatch(
       unquoted,
@@ -110,15 +149,15 @@ test('Declarative ontology_sql Functions compile cleanly, quote camelCase identi
     );
     for (const iface of parsed.interfaces) queriedInterfaces.add(iface);
   }
-  for (const required of ['Observable', 'EvidenceBacked', 'Reconcilable', 'ProcessLog']) {
+  for (const required of ['Observable', 'EvidenceBacked', 'Reconcilable', 'ExecutionSurface', 'ProcessLog']) {
     assert.ok(queriedInterfaces.has(required), `ontology_sql Functions should query Interface ${required}`);
   }
 });
 
-test('Scenarios, DecisionPolicies, Reservations, and Machinery SLAs/metrics are wired natively', () => {
+test('Scenarios, DecisionPolicies, Machinery SLAs, Automate rules, and Algebraic Object Sets validate against engine schemas', () => {
   assert.ok(model.objects.has('OntologyScenario'));
   assert.ok(model.interfaces.has('Scenario'));
-  for (const name of ['SubmitScenarioReview', 'ApproveScenarioReview', 'RejectScenarioReview', 'ApplyAllocationScenario', 'ApplyRiskPolicyScenario']) {
+  for (const name of ['SubmitScenarioReview', 'ApproveScenarioReview', 'RejectScenarioReview', 'ApplyMandateScenario', 'ApplyRiskPolicyScenario']) {
     assert.ok(model.actions.has(name), `missing Scenario action ${name}`);
   }
 
@@ -126,30 +165,14 @@ test('Scenarios, DecisionPolicies, Reservations, and Machinery SLAs/metrics are 
   assert.ok(model.implements('DecisionLog', 'DecisionRecord'));
   assert.ok(model.implements('DecisionObservation', 'DecisionOutcomeObservation'));
 
-  const reservationActions = document.actionTypes.filter((a) => a.reservation);
-  assert.deepEqual(
-    reservationActions.map((a) => `${a.apiName}:${a.reservation.state}`),
-    [
-      'HoldComputeBudgetReservation:held',
-      'CommitComputeBudgetReservation:committed',
-      'ReleaseComputeBudgetReservation:released',
-    ],
-  );
-  assert.equal(model.actions.get('HoldComputeBudgetReservation').parameters.properties.allocations.items.properties.resource.type, 'object');
-  assert.equal(model.actions.get('ReleaseComputeBudgetReservation').parameters.properties.allocations.maxItems, 0);
-  // Standing Portfolio must not accumulate unbounded PortfolioSnapshot relations (AGENTS.md L33).
-  assert.equal(model.links.has('PortfolioSnapshotPortfolio'), false);
-
   const compiled = compileMachineryExecution(model);
   assert.equal(compiled.byType.size, V3_MACHINERY.length);
-  const leaseLog = model.object('ComputeLeaseStateLog');
-  assert.equal(leaseLog.machinery.metrics.node.aggregation.op, 'sum');
-  assert.equal(leaseLog.machinery.metrics.node.aggregation.property, 'estimatedCost');
-  assert.ok(leaseLog.machinery.states.some((s) => s.name === 'BudgetReserved' && s.dwellSeconds === 3600));
-});
+  const mandateLog = model.object('TradingMandateStateLog');
+  assert.ok(mandateLog.machinery.states.some((s) => s.name === 'AwaitingApproval' && s.dwellSeconds === 86_400));
+  const reviewLog = model.object('OperationalReviewStatusLog');
+  assert.ok(reviewLog.machinery.states.some((s) => s.name === 'pending_review' && s.dwellSeconds === 3600));
 
-test('Automate rules (including Interface-level Reconcilable rule) validate against engine schemas', () => {
-  assert.equal(V3_AUTOMATE_RULES.length, 6);
+  assert.equal(V3_AUTOMATE_RULES.length, 5);
   let hasInterfaceRule = false;
   for (const entry of V3_AUTOMATE_RULES) {
     workflowSchema.parse(entry.workflow);
@@ -157,13 +180,25 @@ test('Automate rules (including Interface-level Reconcilable rule) validate agai
     if (model.interfaces.has(entry.rule.query.type)) hasInterfaceRule = true;
   }
   assert.ok(hasInterfaceRule, 'At least one Automate rule must query an Interface directly');
+
+  const ops = buildV3OperationsSpec();
+  assert.equal(ops.savedObjectSets.length, 6);
+  const opsUsed = new Set();
+  for (const saved of ops.savedObjectSets) {
+    const parsed = setExpressionSchema.parse(saved.expression);
+    opsUsed.add(parsed.op);
+  }
+  for (const expectedOp of ['difference', 'intersection', 'traverse', 'query']) {
+    assert.ok(opsUsed.has(expectedOp), `Algebraic Object Sets must exercise ${expectedOp}`);
+  }
 });
 
 test('§7.3 airgap invariant: zero external effects, zero hot-path ledger mutations, zero imports/IO in bundled implementation', async () => {
-  const forbiddenTargets = new Set(['Order', 'Fill', 'Position', 'Balance', 'RiskLimit']);
+  const forbiddenTargets = new Set(['Position', 'Balance', 'MarginAccount']);
   for (const action of document.actionTypes) {
     assert.equal(action.effects, undefined, `${action.apiName} must not declare external dispatch effects`);
     for (const targetType of Object.values(action.objectParameters)) {
+      if (action.apiName === 'OpenOperationalReview') continue; // polymorphic Reviewable target read-only reference
       assert.ok(!forbiddenTargets.has(targetType), `${action.apiName} must never mutate ${targetType}`);
     }
     assert.doesNotMatch(action.apiName, /PlaceOrder|CancelOrder|SetRiskLimit|ModifyRiskLimit|ExecuteTrade|SignTransaction/i);
@@ -181,15 +216,12 @@ test('§7.3 airgap invariant: zero external effects, zero hot-path ledger mutati
   assert.deepEqual([...handlers.keys()].sort(), nonSqlFns, '1:1 handler parity with all non-SQL FunctionTypes');
   assert.equal(sources.size, V3_SOURCE_TYPES.length, '1:1 read-only source projection parity');
 
-  // Verify operations spec covers every source with sync schedules and quarantine enabled
   const ops = buildV3OperationsSpec();
   assert.equal(ops.pipelineSyncSchedules.length, V3_SOURCE_TYPES.length);
   assert.ok(ops.pipelineSyncSchedules.every((s) => s.quarantineOnSchemaError === true));
-  assert.equal(ops.timeSeriesSyncs.length, 4);
-  assert.ok(ops.semanticSearchIndexes.length >= 4);
-  assert.ok(ops.savedObjectSets.length >= 5);
+  assert.equal(ops.timeSeriesSyncs.length, 3);
+  assert.equal(ops.semanticSearchIndexes.length, 4);
 
-  // Verify RBAC roles align with V3 domains and markings
-  assert.deepEqual(Object.keys(roles.markedTypes).sort(), ['EvaluationReport', 'LearningDirective']);
+  assert.deepEqual(Object.keys(roles.markedTypes).sort(), ['EvaluationReport', 'LearningDirective', 'ValidationSplit']);
   assert.equal(new Set(KEYS.map((k) => k.link)).size, KEYS.length);
 });

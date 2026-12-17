@@ -1,12 +1,12 @@
-// Research, Data & Closed-Loop Decision Domain.
-// Integrates holdout/marking classificationProperty, native DecisionRecord & DecisionOutcomeObservation
-// closed-loop learning, LearningDirective institutional memory, and reserved ComputeLease/Budget.
+// 域 6：多云后置进化、盲测门禁与决策记忆域（6 个核心对象）
+// 数据管道与文件版本全部归位 Foundry 原生 Resources（InputSnapshot / Pipeline / Colab & ACK TrainingRun / ModelArtifact）；
+// 本体层只保留高价值投研课题、SEALED_HOLDOUT 机密盲测切分、独立评估报告与四眼审批决策记忆闭环。
 import {
   decisionOutcomeObservationInterface,
   decisionRecordInterface,
 } from '@mdn-foundry/engine/packages/ontology/decision-definition.js';
 import {
-  count, domain, entity, field, flag, history, lifecycle, list, number, oneOf,
+  domain, entity, field, flag, lifecycle, list, number, oneOf,
   ref, refs, reqRef, sharedField, structField, text, valueField,
 } from '../define.mjs';
 import { reviewableImpl } from '../interfaces.mjs';
@@ -25,174 +25,58 @@ const decisionObsProps = Object.fromEntries(
 
 export const researchDomain = domain(
   'Research',
-  '数据与投研闭环',
-  'Data lineage, holdout isolation with native classificationProperty, studies, frozen evaluations, native DecisionPolicies closed-loop records, and reserved compute budgets',
+  '多云进化、盲测与决策记忆',
+  '调度 Colab GPU / 阿里云 ACK 的后置研究课题、原生 SEALED_HOLDOUT 盲测隔离、独立评估报告（产出 sealedEvaluationHash）及四眼审批决策记忆闭环',
   [
-    entity('DataSource', 'Data Source', 'Authoritative market or alternative data vendor/feed registry', {
-      id: 'dataSourceId',
-      vendor: field('Upstream data provider', text, true),
-      dataOwner: field('Internal data owner', text, true),
-      license: field('License and usage scope', text),
-      connectionRid: field('Foundry Data Connection identifier', text),
-      updateFrequency: field('Expected refresh cadence', text),
-    }),
-
-    entity('Dataset', 'Dataset', 'Canonical versioned dataset catalog entry', {
-      id: 'datasetId',
-      dataSourceRef: reqRef('DataSource', 'datasets', 'Upstream data source'),
-      assetClass: field('Asset class covered', oneOf('crypto', 'tokenized_security', 'prediction_market', 'multi_asset'), true),
-      venueCode: sharedField('venueCode', false),
-      granularity: field('Time or event granularity (e.g. tick, l2_book, 1m_bar)', text, true),
-      schemaRef: field('Pinned dataset schema reference', text),
-    }),
-
-    entity('DatasetVersion', 'Dataset Version', 'Immutable, bitemporal dataset snapshot bound to SHA-256 content hash', {
-      id: 'snapshotId',
-      bitemporal: true,
-      datasetRef: reqRef('Dataset', 'versions', 'Parent dataset'),
-      version: field('Snapshot version identifier', text, true),
-      coverageFrom: sharedField('windowFrom', true),
-      coverageTo: sharedField('windowTo', true),
-      asOf: sharedField('knownAt', true),
-      hash: sharedField('evidenceDigest', true),
-      storageUri: field('Content-addressed storage URI (no secrets)', text),
-      interfaces: {
-        EvidenceBacked: {
-          properties: {
-            evidenceDigest: 'hash',
-            knownAt: 'asOf',
-          },
-          links: {},
-          actions: {},
-        },
-      },
-    }),
-
-    entity('DataQualityReport', 'Data Quality Report', 'Structured completeness, gap, duplicate, and clock-skew quality report', {
-      id: 'reportId',
-      datasetVersionRef: reqRef('DatasetVersion', 'qualityReports', 'Assessed dataset snapshot'),
-      metrics: structField('Structured quality and coverage metrics', 'DataQualityMetrics', true),
-      result: field('Quality gate outcome', oneOf('pass', 'fail'), true),
-      checkedAt: sharedField('eventAt', true),
+    entity('Study', '多云研究与进化课题', '围绕特定市场假设与执行原语开展的后置挖掘与模型/规则训练课题（算力与数据快照直接绑定 Foundry 原生多云 Resources）', {
+      id: 'studyId',
+      owner: field('课题负责人或发起智能体', text, true),
+      problem: field('研究目标市场、交易范式与核心量化假设', text, true),
+      targetMetric: field('扣除全摩擦后的核心评估指标名称', text, true),
+      targetThreshold: field('晋升所需的最低量化达标阈值', number, true),
+      inputSnapshotResourceIds: field('引用的 Foundry 原生 InputSnapshot 数据快照资源 ID 列表', list(text)),
+      trainingRunResourceIds: field('调度的 Google Colab GPU / 阿里云 ACK 原生 TrainingRun 资源 ID 列表', list(text)),
+      addressedDirectiveRefs: refs('LearningDirective', 'addressingStudies', '立项时已显式核对遵守的历史教训指令', 'StudyAddressedDirectives'),
+      periodFrom: sharedField('windowFrom', false),
+      periodTo: sharedField('windowTo', false),
+      state: lifecycle('投研课题状态机', [
+        'Proposed', 'Planning', 'AwaitingPlanApproval', 'Executing', 'RunningOnCloud',
+        'AwaitingEvidence', 'Reviewing', 'Concluded', 'Stopped', 'Blocked',
+      ]),
       interfaces: {
         Reviewable: reviewableImpl('reviews'),
       },
     }),
 
-    entity('ValidationSplit', 'Validation Split', 'Frozen train/validation/holdout date partition enforcing strict holdout isolation', {
+    entity('ValidationSplit', '样本切分与盲测隔离', '冻结的训练集/验证集/封存盲测集时间窗切分，通过原生 classificationProperty 在引擎底层对投研智能体硬件级隐藏 SEALED_HOLDOUT', {
       id: 'splitId',
-      datasetVersionRef: reqRef('DatasetVersion', 'splits', 'Partitioned snapshot'),
-      role: field('Split partition role', oneOf('train', 'validation', 'holdout'), true),
-      rangeFrom: sharedField('windowFrom', true),
-      rangeTo: sharedField('windowTo', true),
-      frozen: field('Whether the split boundary is immutable', flag, true),
-      rule: field('Partition rule or claim provenance', text),
-    }),
-
-    entity('DataExposureRecord', 'Data Exposure Record', 'Immutable pre-look record tracking every principal look at a dataset range (never deleted)', {
-      id: 'exposureId',
       classificationProperty: 'dataClassification',
-      principalRef: field('Authenticated principal looking at data', text, true),
-      studyRef: reqRef('Study', 'exposures', 'Owning study'),
-      datasetVersionRef: reqRef('DatasetVersion', 'exposures', 'Accessed dataset version'),
-      splitRef: ref('ValidationSplit', 'exposures', 'Referenced split when applicable'),
+      studyRef: ref('Study', 'splits', '所属研究课题', 'ValidationSplitStudy'),
+      inputSnapshotResourceId: field('绑定的 Foundry 原生 InputSnapshot 资源 ID', text),
+      role: field('样本切分角色', oneOf('train', 'inner_dev', 'validation', 'holdout', 'sealed_holdout'), true),
       rangeFrom: sharedField('windowFrom', true),
       rangeTo: sharedField('windowTo', true),
-      purpose: field('Declared look purpose (train, inner_dev, validation, holdout_scored)', text, true),
-      exposedAt: sharedField('eventAt', true),
+      frozen: field('时间边界是否已永久冻结不可篡改', flag, true),
+      rule: field('切分防泄漏规则与间隔（Purge/Embargo）说明', text),
+      evidenceDigest: sharedField('evidenceDigest', false),
+      knownAt: sharedField('knownAt', false),
       dataClassification: sharedField('dataClassification', false),
+      markings: sharedField('markings', false),
     }),
 
-    entity('Budget', 'Budget', 'Time-bounded compute or research spend ceiling with native reservation compatibility', {
-      id: 'budgetId',
-      owner: field('Budget owner', text, true),
-      currency: valueField('Budget currency', 'AssetCode', true),
-      limitAmount: field('Total budget limit', number, true),
-      reservedAmount: field('Currently held/committed amount', number, true),
-      periodFrom: sharedField('windowFrom', true),
-      periodTo: sharedField('windowTo', true),
-    }),
-
-    entity('Study', 'Study', 'Bounded quantitative research study governed by Machinery lifecycle and stop criteria', {
-      id: 'studyId',
-      owner: field('Study owner principal', text, true),
-      problem: field('Market, hypothesis, and target trading domain', text, true),
-      targetMetric: field('Primary net-of-cost metric name', text, true),
-      targetThreshold: field('Required quantitative threshold after costs', number, true),
-      budgetRef: ref('Budget', 'studies', 'Allocated compute budget'),
-      datasetVersionRefs: refs('DatasetVersion', 'studies', 'Pinned input dataset snapshots'),
-      periodFrom: sharedField('windowFrom', false),
-      periodTo: sharedField('windowTo', false),
-      state: lifecycle('Study Machinery state', [
-        'Proposed', 'Planning', 'AwaitingPlanApproval', 'Executing', 'AwaitingEvidence', 'Reviewing', 'Concluded', 'Stopped', 'Blocked',
-      ]),
-    }),
-
-    entity('ResearchPlanVersion', 'Research Plan Version', 'Immutable approved research plan addressing all active LearningDirectives', {
-      id: 'planVersionId',
-      studyRef: reqRef('Study', 'planVersions', 'Parent study'),
-      version: field('Plan semantic version', text, true),
-      proposedBy: field('Author principal', text, true),
-      codeDigest: valueField('Pinned research worker code SHA-256', 'Sha256Digest', true),
-      addressedDirectiveRefs: refs('LearningDirective', 'addressingPlans', 'Active directives explicitly addressed'),
-      complianceRationale: field('How this plan avoids prior falsified hypotheses', text),
-      approvalState: field('Approval status', oneOf('proposed', 'approved', 'revision_requested', 'superseded'), true),
-      approvedBy: field('Approving principal', text),
-    }),
-
-    entity('ComputeLease', 'Compute Lease', 'Bounded sandbox GPU/CPU lease paired with Foundry native Action reservations', {
-      id: 'leaseId',
-      studyRef: reqRef('Study', 'computeLeases', 'Parent study'),
-      budgetRef: reqRef('Budget', 'computeLeases', 'Funding budget'),
-      provider: field('Compute provider (e.g. colab_gpu, ack_cpu_spot)', text, true),
-      accelerator: field('Declared accelerator class (never ad-hoc GPU)', oneOf('cpu_spot', 'cuda_gpu'), true),
-      estimatedCost: field('Estimated lease spend', number, true),
-      state: lifecycle('ComputeLease Machinery state', [
-        'Requested', 'Authorized', 'BudgetReserved', 'Allocating', 'Allocated', 'Releasing', 'Released', 'Failed', 'Reconciled',
-      ]),
-    }),
-
-    entity('ExperimentRun', 'Experiment Run', 'One bounded training or scoring run bound to code, data, seed, and Compute Registry artifact', {
-      id: 'runId',
-      studyRef: reqRef('Study', 'experimentRuns', 'Parent study'),
-      planVersionRef: reqRef('ResearchPlanVersion', 'experimentRuns', 'Approved plan version'),
-      computeLeaseRef: ref('ComputeLease', 'experimentRuns', 'Backing compute lease'),
-      externalRunId: field('Foundry TrainingRun or external job identifier', text, true),
-      inputDigest: valueField('Canonical input dataset/config digest', 'Sha256Digest', true),
-      status: field('Run status', oneOf('accepted', 'running', 'succeeded', 'failed', 'canceled', 'unknown'), true),
-      startedAt: sharedField('eventAt', true),
-    }),
-
-    entity('ResearchArtifact', 'Research Artifact', 'Immutable frozen model, feature set, or diagnostic artifact bound to SHA-256 digest', {
-      id: 'artifactId',
-      runRef: reqRef('ExperimentRun', 'artifacts', 'Producing run'),
-      kind: field('Artifact kind', oneOf('model', 'feature_schema', 'zero_fit_diagnostic', 'candidate_bundle', 'code', 'other'), true),
-      digest: sharedField('evidenceDigest', true),
-      storageUri: field('Content-addressed storage location', text, true),
-      knownAt: sharedField('knownAt', true),
-      interfaces: {
-        EvidenceBacked: {
-          properties: {
-            evidenceDigest: 'digest',
-            knownAt: 'knownAt',
-          },
-          links: {},
-          actions: {},
-        },
-      },
-    }),
-
-    entity('EvaluationReport', 'Evaluation Report', 'Independent structured evaluation report enforcing native classificationProperty holdout isolation', {
+    entity('EvaluationReport', '独立盲测与压力评估报告', '由独立评估官在 GCP 隔离环境内出具的盲测与成本压力测试成绩单，产出 Rust 实盘验签必需的 sealedEvaluationHash', {
       id: 'reportId',
       classificationProperty: 'dataClassification',
-      studyRef: reqRef('Study', 'evaluations', 'Evaluated study'),
-      artifactRef: ref('ResearchArtifact', 'evaluations', 'Evaluated model/candidate artifact'),
-      datasetVersionRef: reqRef('DatasetVersion', 'evaluations', 'Evaluation dataset snapshot'),
-      protocolVersion: field('Frozen evaluation protocol version', text, true),
-      evaluatorRole: field('Independent evaluator role', text, true),
-      metrics: structField('Structured quantitative evaluation metrics after costs', 'PerformanceMetrics', true),
-      costBreakdown: structField('Cost assumptions applied during evaluation', 'ExecutionCostBreakdown'),
-      conclusion: field('Independent evaluation verdict', oneOf('meets_objectives', 'does_not_meet', 'inconclusive'), true),
+      studyRef: reqRef('Study', 'evaluations', '所属研究课题', 'EvaluationReportStudy'),
+      programRef: ref('PlaybookProgram', 'evaluations', '被评估的可执行剧本程序', 'EvaluationReportProgram'),
+      splitRef: ref('ValidationSplit', 'evaluations', '使用的冻结样本切分', 'EvaluationReportSplit'),
+      modelArtifactResourceId: field('被评估的 Foundry 原生 ModelArtifact 资源 ID', text),
+      protocolVersion: field('冻结评估协议版本', text, true),
+      evaluatorRole: field('执行评估的独立角色身份', text, true),
+      metrics: structField('扣除全摩擦后的实测收益、夏普、胜率与回撤指标', 'PerformanceMetrics', true),
+      costBreakdown: structField('评估所采用的摩擦成本假设', 'ExecutionCostBreakdown'),
+      conclusion: field('独立评估裁定结论', oneOf('meets_objectives', 'does_not_meet', 'inconclusive'), true),
+      sealedEvaluationHash: valueField('写入 monday.runtime_bundle.v1 的盲测放行哈希摘要', 'Sha256Digest'),
       evidenceDigest: sharedField('evidenceDigest', true),
       dataClassification: sharedField('dataClassification', true),
       markings: sharedField('markings', true),
@@ -205,27 +89,26 @@ export const researchDomain = domain(
       },
     }),
 
-    entity('LearningDirective', 'Learning Directive', 'Durable institutional lesson distilled from falsified claims or DecisionLog outcomes', {
+    entity('LearningDirective', '历史教训与规则约束', '从被证伪假设或前线实测复盘中提炼出的永久制度化教训，在后续新建剧本或审阅 Scenario 方案时自动强制召回', {
       id: 'directiveId',
       classificationProperty: 'dataClassification',
-      status: field('Directive lifecycle status', oneOf('active', 'superseded', 'archived'), true),
-      scope: field('Markets, horizons, or strategy families governed', text, true),
-      summary: field('Actionable rule future ResearchPlanVersions must address', text, true),
-      falsifiedClaim: field('Prior assumption or hypothesis falsified by evidence', text, true),
-      supersededByRef: ref('LearningDirective', 'supersedes', 'Replacement directive'),
+      status: field('教训生效状态', oneOf('active', 'superseded', 'archived'), true),
+      scope: field('受约束的市场、交易范式或执行原语范围', text, true),
+      summary: field('后续剧本与研究计划必须遵守的可执行硬规则', text, true),
+      falsifiedClaim: field('已被真实证据证伪的旧假设', text, true),
+      supersededByRef: ref('LearningDirective', 'supersedes', '替代本条的新教训指令', 'LearningDirectiveSupersededBy'),
       recordedAt: sharedField('eventAt', true),
-      recordedBy: field('Recording principal', text, true),
+      recordedBy: field('记录主体', text, true),
       dataClassification: sharedField('dataClassification', true),
       markings: sharedField('markings', true),
     }),
 
-    // Native Foundry Decision Closed-Loop Observation implementing `DecisionOutcomeObservation` + `Observable`.
-    entity('DecisionObservation', 'Decision Observation', 'Independent post-decision observation closing the Foundry DecisionPolicy feedback loop', {
+    entity('DecisionObservation', '决策事后实测观测', '四眼审批决策生效后，从前线 Rust 驻场遥测或独立盲测回传的事后客观表现证据，用于闭环核验当初决策对错', {
       id: 'id',
       ...decisionObsProps,
       sourceSystem: sharedField('sourceSystem', false),
-      deploymentRef: history('StrategyDeployment', 'Observed deployment when applicable'),
-      rollupRef: history('ExecutionQualityRollup', 'Supporting Contract 4 execution quality rollup'),
+      mandateRef: ref('TradingMandate', 'decisionObservations', '关联的前线驻场作战令', 'DecisionObservationMandate'),
+      telemetryRef: ref('ExecutionTelemetry', 'decisionObservations', '支撑该观测的微观执行遥测记录', 'DecisionObservationTelemetry'),
       interfaces: {
         DecisionOutcomeObservation: {
           properties: {
@@ -249,18 +132,17 @@ export const researchDomain = domain(
       },
     }),
 
-    // Native Foundry Decision Closed-Loop Record implementing `DecisionRecord` with Machinery autoObserve!
-    entity('DecisionLog', 'Decision Log', 'Platform-standard closed-loop trading/research decision record bound to a reviewed Scenario, independent observation, and reusable lesson', {
+    entity('DecisionLog', '四眼审批决策档案', '每次 Scenario 沙箱推演获四眼审批通过时自动生成的决策闭环档案：挂载预期指标、追踪事后观测并将经验回灌制度记忆', {
       id: 'id',
       title: 'name',
       ...decisionRecordProps,
-      state: lifecycle('Decision closed-loop lifecycle state', [
+      state: lifecycle('决策闭环核验状态机', [
         'pending_observation', 'ready_for_review', 'verified', 'expired',
       ]),
-      studyRef: ref('Study', 'decisionLogs', 'Related study when research decision'),
-      deploymentRef: ref('StrategyDeployment', 'decisionLogs', 'Related deployment when promotion/allocation decision'),
-      observationRef: ref('DecisionObservation', 'decisions', 'Linked independent outcome observation', 'DecisionLogObservation'),
-      adoptedFromRef: ref('DecisionLog', 'adoptedBy', 'Prior verified DecisionLog lesson adopted here', 'DecisionLogAdoptedFrom'),
+      studyRef: ref('Study', 'decisionLogs', '关联投研课题', 'DecisionLogStudy'),
+      mandateRef: ref('TradingMandate', 'decisionLogs', '关联前线驻场作战令', 'DecisionLogMandate'),
+      observationRef: ref('DecisionObservation', 'decisions', '关联事后独立实测观测', 'DecisionLogObservation'),
+      adoptedFromRef: ref('DecisionLog', 'adoptedBy', '本次审批采纳的过往已核验决策经验', 'DecisionLogAdoptedFrom'),
       interfaces: {
         DecisionRecord: {
           properties: {

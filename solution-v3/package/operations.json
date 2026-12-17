@@ -1,42 +1,55 @@
 {
   "ontology": "MondayV3",
-  "version": "3.0.2",
+  "version": "3.1.0",
+  "multiCloudComputeEndpoints": [
+    {
+      "name": "gcp-tyo-control-plane",
+      "provider": "gcp",
+      "region": "asia-northeast1",
+      "tier": "control_and_sealed_holdout",
+      "description": "GCP 东京控制中枢（Foundry + Apollo Hub + SEALED_HOLDOUT 隔离盲测核验节点）"
+    },
+    {
+      "name": "aliyun-tyo-ecs-edge",
+      "provider": "alibabacloud_ecs",
+      "region": "ap-northeast-1",
+      "tier": "low_latency_rust_edge",
+      "description": "阿里云东京前端低延迟 ECS（驻场运行纯 Rust BSC MEV Searcher、17 市场采集与 Bybit 纸面引擎）"
+    },
+    {
+      "name": "aliyun-ack-cpu-spot",
+      "provider": "alibabacloud_ack",
+      "region": "ap-northeast-1",
+      "tier": "batch_backtest_cpu_spot",
+      "description": "阿里云 ACK CPU Spot 弹性集群（workload=backtest 大规模 Walk-Forward 回测与成本敏感性扫描）"
+    },
+    {
+      "name": "google-colab-gpu-lab",
+      "provider": "google_colab",
+      "region": "ephemeral_global",
+      "tier": "ephemeral_gpu_high_mem_lab",
+      "description": "Google Colab 按需 GPU(T4/L4/A100)/大内存实验沙箱（仅投递脱敏训练集，零密钥、零 Holdout 接触）"
+    },
+    {
+      "name": "aws-tyo-us-edge-slot",
+      "provider": "aws_ec2",
+      "region": "ap-northeast-1_us-east-1",
+      "tier": "low_latency_rust_edge_reserved",
+      "description": "AWS 东京/美东前端低延迟 ECS 预留接入槽（贴近日本撮合引擎与美东 Polymarket/Kalshi/Coinbase）"
+    }
+  ],
   "pipelineSyncSchedules": [
     {
-      "pipeline": "AssetPipeline",
-      "source": "AssetSource",
+      "pipeline": "UnderlyingPipeline",
+      "source": "UnderlyingSource",
       "domain": "Market",
       "cronExpression": "0 * * * *",
       "quarantineOnSchemaError": true,
       "enabled": true
     },
     {
-      "pipeline": "BlockchainNetworkPipeline",
-      "source": "BlockchainNetworkSource",
-      "domain": "Market",
-      "cronExpression": "0 * * * *",
-      "quarantineOnSchemaError": true,
-      "enabled": true
-    },
-    {
-      "pipeline": "AssetRepresentationPipeline",
-      "source": "AssetRepresentationSource",
-      "domain": "Market",
-      "cronExpression": "0 * * * *",
-      "quarantineOnSchemaError": true,
-      "enabled": true
-    },
-    {
-      "pipeline": "ExecutionVenuePipeline",
-      "source": "ExecutionVenueSource",
-      "domain": "Market",
-      "cronExpression": "*/15 * * * *",
-      "quarantineOnSchemaError": true,
-      "enabled": true
-    },
-    {
-      "pipeline": "ProtocolDeploymentPipeline",
-      "source": "ProtocolDeploymentSource",
+      "pipeline": "SettlementUnitPipeline",
+      "source": "SettlementUnitSource",
       "domain": "Market",
       "cronExpression": "0 * * * *",
       "quarantineOnSchemaError": true,
@@ -51,6 +64,14 @@
       "enabled": true
     },
     {
+      "pipeline": "ExecutionVenuePipeline",
+      "source": "ExecutionVenueSource",
+      "domain": "Market",
+      "cronExpression": "*/15 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
       "pipeline": "MarketPipeline",
       "source": "MarketSource",
       "domain": "Market",
@@ -59,97 +80,9 @@
       "enabled": true
     },
     {
-      "pipeline": "MarketObservationPipeline",
-      "source": "MarketObservationSource",
+      "pipeline": "MarketRegimePipeline",
+      "source": "MarketRegimeSource",
       "domain": "Market",
-      "cronExpression": "*/5 * * * *",
-      "quarantineOnSchemaError": true,
-      "enabled": true
-    },
-    {
-      "pipeline": "TradingRuntimePipeline",
-      "source": "TradingRuntimeSource",
-      "domain": "Trading",
-      "cronExpression": "*/5 * * * *",
-      "quarantineOnSchemaError": true,
-      "enabled": true
-    },
-    {
-      "pipeline": "PortfolioPipeline",
-      "source": "PortfolioSource",
-      "domain": "Trading",
-      "cronExpression": "*/15 * * * *",
-      "quarantineOnSchemaError": true,
-      "enabled": true
-    },
-    {
-      "pipeline": "TradingAccountPipeline",
-      "source": "TradingAccountSource",
-      "domain": "Trading",
-      "cronExpression": "*/15 * * * *",
-      "quarantineOnSchemaError": true,
-      "enabled": true
-    },
-    {
-      "pipeline": "PositionPipeline",
-      "source": "PositionSource",
-      "domain": "Trading",
-      "cronExpression": "*/5 * * * *",
-      "quarantineOnSchemaError": true,
-      "enabled": true
-    },
-    {
-      "pipeline": "BalancePipeline",
-      "source": "BalanceSource",
-      "domain": "Trading",
-      "cronExpression": "*/5 * * * *",
-      "quarantineOnSchemaError": true,
-      "enabled": true
-    },
-    {
-      "pipeline": "PortfolioSnapshotPipeline",
-      "source": "PortfolioSnapshotSource",
-      "domain": "Trading",
-      "cronExpression": "*/5 * * * *",
-      "quarantineOnSchemaError": true,
-      "enabled": true
-    },
-    {
-      "pipeline": "OrderPipeline",
-      "source": "OrderSource",
-      "domain": "Trading",
-      "cronExpression": "*/5 * * * *",
-      "quarantineOnSchemaError": true,
-      "enabled": true
-    },
-    {
-      "pipeline": "FillPipeline",
-      "source": "FillSource",
-      "domain": "Trading",
-      "cronExpression": "*/5 * * * *",
-      "quarantineOnSchemaError": true,
-      "enabled": true
-    },
-    {
-      "pipeline": "ExecutionQualityRollupPipeline",
-      "source": "ExecutionQualityRollupSource",
-      "domain": "Trading",
-      "cronExpression": "*/5 * * * *",
-      "quarantineOnSchemaError": true,
-      "enabled": true
-    },
-    {
-      "pipeline": "ExecutionHealthObservationPipeline",
-      "source": "ExecutionHealthObservationSource",
-      "domain": "Trading",
-      "cronExpression": "*/5 * * * *",
-      "quarantineOnSchemaError": true,
-      "enabled": true
-    },
-    {
-      "pipeline": "SearchSessionPipeline",
-      "source": "SearchSessionSource",
-      "domain": "Opportunity",
       "cronExpression": "*/5 * * * *",
       "quarantineOnSchemaError": true,
       "enabled": true
@@ -171,34 +104,74 @@
       "enabled": true
     },
     {
-      "pipeline": "OpportunitySimulationPipeline",
-      "source": "OpportunitySimulationSource",
-      "domain": "Opportunity",
+      "pipeline": "PlaybookProgramPipeline",
+      "source": "PlaybookProgramSource",
+      "domain": "Strategy",
+      "cronExpression": "*/30 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "TradingMandatePipeline",
+      "source": "TradingMandateSource",
+      "domain": "Strategy",
+      "cronExpression": "*/15 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "ExecutionReceiptPipeline",
+      "source": "ExecutionReceiptSource",
+      "domain": "Strategy",
       "cronExpression": "*/5 * * * *",
       "quarantineOnSchemaError": true,
       "enabled": true
     },
     {
-      "pipeline": "StrategyPipeline",
-      "source": "StrategySource",
-      "domain": "Strategy",
-      "cronExpression": "*/30 * * * *",
-      "quarantineOnSchemaError": true,
-      "enabled": true
-    },
-    {
-      "pipeline": "StrategyVersionPipeline",
-      "source": "StrategyVersionSource",
-      "domain": "Strategy",
-      "cronExpression": "*/30 * * * *",
-      "quarantineOnSchemaError": true,
-      "enabled": true
-    },
-    {
-      "pipeline": "CapitalAllocationPipeline",
-      "source": "CapitalAllocationSource",
-      "domain": "Strategy",
+      "pipeline": "PortfolioPipeline",
+      "source": "PortfolioSource",
+      "domain": "Trading",
       "cronExpression": "*/15 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "MarginAccountPipeline",
+      "source": "MarginAccountSource",
+      "domain": "Trading",
+      "cronExpression": "*/5 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "BalancePipeline",
+      "source": "BalanceSource",
+      "domain": "Trading",
+      "cronExpression": "*/5 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "PositionGroupPipeline",
+      "source": "PositionGroupSource",
+      "domain": "Trading",
+      "cronExpression": "*/5 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "PositionPipeline",
+      "source": "PositionSource",
+      "domain": "Trading",
+      "cronExpression": "*/5 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "ExecutionTelemetryPipeline",
+      "source": "ExecutionTelemetrySource",
+      "domain": "Trading",
+      "cronExpression": "*/5 * * * *",
       "quarantineOnSchemaError": true,
       "enabled": true
     },
@@ -211,74 +184,10 @@
       "enabled": true
     },
     {
-      "pipeline": "RiskLimitPipeline",
-      "source": "RiskLimitSource",
-      "domain": "Risk",
-      "cronExpression": "*/15 * * * *",
-      "quarantineOnSchemaError": true,
-      "enabled": true
-    },
-    {
-      "pipeline": "RiskObservationPipeline",
-      "source": "RiskObservationSource",
-      "domain": "Risk",
-      "cronExpression": "*/5 * * * *",
-      "quarantineOnSchemaError": true,
-      "enabled": true
-    },
-    {
-      "pipeline": "DataSourcePipeline",
-      "source": "DataSourceSource",
-      "domain": "Research",
-      "cronExpression": "0 * * * *",
-      "quarantineOnSchemaError": true,
-      "enabled": true
-    },
-    {
-      "pipeline": "DatasetPipeline",
-      "source": "DatasetSource",
-      "domain": "Research",
-      "cronExpression": "0 * * * *",
-      "quarantineOnSchemaError": true,
-      "enabled": true
-    },
-    {
-      "pipeline": "DatasetVersionPipeline",
-      "source": "DatasetVersionSource",
-      "domain": "Research",
-      "cronExpression": "*/30 * * * *",
-      "quarantineOnSchemaError": true,
-      "enabled": true
-    },
-    {
-      "pipeline": "DataQualityReportPipeline",
-      "source": "DataQualityReportSource",
-      "domain": "Research",
-      "cronExpression": "*/30 * * * *",
-      "quarantineOnSchemaError": true,
-      "enabled": true
-    },
-    {
       "pipeline": "ValidationSplitPipeline",
       "source": "ValidationSplitSource",
       "domain": "Research",
       "cronExpression": "0 * * * *",
-      "quarantineOnSchemaError": true,
-      "enabled": true
-    },
-    {
-      "pipeline": "ExperimentRunPipeline",
-      "source": "ExperimentRunSource",
-      "domain": "Research",
-      "cronExpression": "*/15 * * * *",
-      "quarantineOnSchemaError": true,
-      "enabled": true
-    },
-    {
-      "pipeline": "ResearchArtifactPipeline",
-      "source": "ResearchArtifactSource",
-      "domain": "Research",
-      "cronExpression": "*/15 * * * *",
       "quarantineOnSchemaError": true,
       "enabled": true
     },
@@ -301,61 +210,46 @@
   ],
   "dataHealthChecks": [
     {
-      "name": "PortfolioSnapshotFreshness",
-      "objectType": "PortfolioSnapshot",
-      "kind": "freshness",
-      "maxAgeSeconds": 900,
-      "severity": "high",
-      "description": "Alert when cold AccountLedger PortfolioSnapshot projections lag beyond 15 minutes"
-    },
-    {
-      "name": "ExecutionQualityRollupFreshness",
-      "objectType": "ExecutionQualityRollup",
-      "kind": "freshness",
-      "maxAgeSeconds": 1800,
-      "severity": "medium",
-      "description": "Alert when Contract 4 ExecutionQualityRollup ingestion stalls beyond 30 minutes"
-    },
-    {
-      "name": "PositionReconciliationIntegrity",
-      "objectType": "Position",
-      "kind": "row_count_non_negative",
-      "severity": "high",
-      "description": "Track Position pipeline completeness and quarantine malformed rows instead of dropping Trading/Portfolio domains"
-    },
-    {
-      "name": "MarketObservationFreshness",
-      "objectType": "MarketObservation",
+      "name": "MarketRegimeFreshness",
+      "objectType": "MarketRegime",
       "kind": "freshness",
       "maxAgeSeconds": 600,
       "severity": "medium",
-      "description": "Ensure live public market observations remain fresh across configured venues"
+      "description": "监测 17 市场与链上池子的体制与截面定价快照是否在 10 分钟内保持新鲜"
+    },
+    {
+      "name": "ExecutionTelemetryFreshness",
+      "objectType": "ExecutionTelemetry",
+      "kind": "freshness",
+      "maxAgeSeconds": 1800,
+      "severity": "medium",
+      "description": "监测前线 Rust 驻场作战令回传的 Markout 与执行质量遥测是否在 30 分钟内持续更新"
+    },
+    {
+      "name": "MarginAccountReconciliationIntegrity",
+      "objectType": "MarginAccount",
+      "kind": "row_count_non_negative",
+      "severity": "high",
+      "description": "监测隔离保证金池与链上钱包投影完整性，异常行自动隔离不拖垮账本域"
     }
   ],
   "timeSeriesSyncs": [
     {
-      "sync": "questdb-market-mid",
+      "sync": "market-mid-price",
       "objectType": "Market",
       "property": "priceSeriesRef",
       "unit": "quote_price",
       "valueKind": "numeric"
     },
     {
-      "sync": "questdb-runtime-latency",
-      "objectType": "TradingRuntime",
-      "property": "latencyMsSeriesRef",
-      "unit": "ms",
-      "valueKind": "numeric"
-    },
-    {
-      "sync": "questdb-deployment-net-bps",
-      "objectType": "StrategyDeployment",
+      "sync": "mandate-net-bps",
+      "objectType": "TradingMandate",
       "property": "netBpsSeriesRef",
       "unit": "bps",
       "valueKind": "numeric"
     },
     {
-      "sync": "questdb-portfolio-equity",
+      "sync": "portfolio-equity-usd",
       "objectType": "Portfolio",
       "property": "equitySeriesRef",
       "unit": "base_asset",
@@ -372,7 +266,7 @@
         "falsifiedClaim"
       ],
       "autoIndex": true,
-      "rationale": "Enable AI Agents to semantically recall prior falsified trading assumptions"
+      "rationale": "语义召回过往被证伪的交易假设与跨链/手续费教训"
     },
     {
       "objectType": "DecisionLog",
@@ -381,7 +275,7 @@
         "matchKey"
       ],
       "autoIndex": true,
-      "rationale": "Enable semantic recall over closed-loop DecisionRecord rationale and verified lessons"
+      "rationale": "跨方案语义检索四眼审批闭环决策档案"
     },
     {
       "objectType": "OperationalReview",
@@ -391,67 +285,155 @@
         "recommendations"
       ],
       "autoIndex": true,
-      "rationale": "Enable cross-domain root-cause retrieval over operational reviews"
+      "rationale": "跨范式检索成本残缺、单腿失衡、毒流与对账异常处置经验"
     },
     {
-      "objectType": "RiskIncident",
+      "objectType": "PlaybookProgram",
       "fields": [
         "title",
-        "evidence"
+        "objective"
       ],
       "autoIndex": true,
-      "rationale": "Enable incident pattern matching and post-mortem search"
+      "rationale": "语义检索适用于特定市场体制的可编译剧本程序"
     }
   ],
   "savedObjectSets": [
     {
-      "name": "ActiveStrategyDeployments",
-      "view": "StrategyDeployment",
-      "query": {
-        "type": "StrategyDeployment",
-        "where": {
-          "state": "Active"
+      "name": "跨市场盲区差集 (活跃市场 \\ 已派驻作战令覆盖市场)",
+      "mode": "dynamic",
+      "expression": {
+        "op": "difference",
+        "left": {
+          "op": "query",
+          "query": {
+            "type": "Market",
+            "where": {
+              "status": "trading"
+            }
+          }
+        },
+        "right": {
+          "op": "traverse",
+          "set": {
+            "op": "query",
+            "query": {
+              "type": "TradingMandate",
+              "where": {
+                "desiredState": "active"
+              }
+            }
+          },
+          "path": [
+            {
+              "link": "targetMarkets"
+            }
+          ]
         }
       }
     },
     {
-      "name": "UnreconciledLedgerItems",
-      "view": "Reconcilable",
-      "query": {
-        "type": "Reconcilable",
-        "where": {
-          "reconciliationStatus": "mismatch"
+      "name": "带病禁晋升作战令交集 (活跃作战令 ∩ 挂有未关闭复核工单对象)",
+      "mode": "dynamic",
+      "expression": {
+        "op": "intersection",
+        "sets": [
+          {
+            "op": "query",
+            "query": {
+              "type": "TradingMandate",
+              "where": {
+                "desiredState": "active"
+              }
+            }
+          },
+          {
+            "op": "traverse",
+            "set": {
+              "op": "query",
+              "query": {
+                "type": "OperationalReview",
+                "where": {
+                  "status": "pending_review"
+                }
+              }
+            },
+            "path": [
+              {
+                "link": "mandate"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "异常体制波及作战令多跳传染集 (毒流/拥堵体制 -> 市场 -> 驻场作战令)",
+      "mode": "dynamic",
+      "expression": {
+        "op": "traverse",
+        "set": {
+          "op": "query",
+          "query": {
+            "type": "MarketRegime",
+            "where": {
+              "regimeState": "toxic_flow_spike"
+            }
+          }
+        },
+        "path": [
+          {
+            "link": "market"
+          },
+          {
+            "link": "mandates"
+          }
+        ]
+      }
+    },
+    {
+      "name": "单腿失衡波及保证金池跨图集 (失衡头寸包 -> 原子头寸 -> 隔离保证金池)",
+      "mode": "dynamic",
+      "expression": {
+        "op": "traverse",
+        "set": {
+          "op": "query",
+          "query": {
+            "type": "PositionGroup",
+            "where": {
+              "state": "LegImbalanced"
+            }
+          }
+        },
+        "path": [
+          {
+            "link": "positions"
+          },
+          {
+            "link": "account"
+          }
+        ]
+      }
+    },
+    {
+      "name": "全范式风险承载多态聚合集 (RiskBearing 接口)",
+      "mode": "dynamic",
+      "expression": {
+        "op": "query",
+        "query": {
+          "type": "RiskBearing"
         }
       }
     },
     {
-      "name": "PendingOperationalReviews",
-      "view": "OperationalReview",
-      "query": {
-        "type": "OperationalReview",
-        "where": {
-          "status": "pending_review"
-        }
-      }
-    },
-    {
-      "name": "OpenClosedLoopDecisions",
-      "view": "DecisionRecord",
-      "query": {
-        "type": "DecisionRecord",
-        "where": {
-          "state": "ready_for_review"
-        }
-      }
-    },
-    {
-      "name": "PartialCostOpportunities",
-      "view": "Opportunity",
-      "query": {
-        "type": "Opportunity",
-        "where": {
-          "costCoverage": "partial",
-          "executable": false
+      "name": "跨场所账实不符多态集 (Reconcilable 接口)",
+      "mode": "dynamic",
+      "expression": {
+        "op": "query",
+        "query": {
+          "type": "Reconcilable",
+          "where": {
+            "reconciliationStatus": "mismatch"
+          }
         }
       }
     }

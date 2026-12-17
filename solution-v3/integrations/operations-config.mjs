@@ -1,10 +1,10 @@
-// Declarative Foundry operational configuration for MondayV3:
-// - Pipeline Sync Schedules (replacing manual ad-hoc `run_pipeline`)
-// - Data Health Checks & Quarantine policies (isolating bad rows instead of dropping whole domains)
-// - External TimeSeries Sync bindings (QuestDB <-> Foundry TimeSeries)
-// - Semantic Search auto-indexing for institutional memory & operational reviews
-// - Saved Object Sets for core trading desks and AI Agents
-import { V3_DATA_HEALTH_CHECKS, V3_SOURCES, V3_TIMESERIES_SYNCS } from '../resources/sources.mjs';
+// Declarative Foundry operational configuration for MondayV3 (v3.1.0):
+// - Multi-Cloud ComputeEndpoints catalog
+// - Pipeline Sync Schedules & Data Health Checks
+// - External TimeSeries Sync bindings
+// - Semantic Search auto-indexing
+// - True Algebraic Object Sets (`traverse`, `union`, `intersection`, `difference`, `machinery`, `query`)
+import { V3_DATA_HEALTH_CHECKS, V3_MULTI_CLOUD_ENDPOINTS, V3_SOURCES, V3_TIMESERIES_SYNCS } from '../resources/sources.mjs';
 
 export function buildV3OperationsSpec() {
   const pipelineSyncSchedules = Object.entries(V3_SOURCES).map(([objectType, cfg]) => ({
@@ -21,59 +21,98 @@ export function buildV3OperationsSpec() {
       objectType: 'LearningDirective',
       fields: ['title', 'scope', 'summary', 'falsifiedClaim'],
       autoIndex: true,
-      rationale: 'Enable AI Agents to semantically recall prior falsified trading assumptions',
+      rationale: '语义召回过往被证伪的交易假设与跨链/手续费教训',
     },
     {
       objectType: 'DecisionLog',
       fields: ['name', 'matchKey'],
       autoIndex: true,
-      rationale: 'Enable semantic recall over closed-loop DecisionRecord rationale and verified lessons',
+      rationale: '跨方案语义检索四眼审批闭环决策档案',
     },
     {
       objectType: 'OperationalReview',
       fields: ['title', 'assessment', 'recommendations'],
       autoIndex: true,
-      rationale: 'Enable cross-domain root-cause retrieval over operational reviews',
+      rationale: '跨范式检索成本残缺、单腿失衡、毒流与对账异常处置经验',
     },
     {
-      objectType: 'RiskIncident',
-      fields: ['title', 'evidence'],
+      objectType: 'PlaybookProgram',
+      fields: ['title', 'objective'],
       autoIndex: true,
-      rationale: 'Enable incident pattern matching and post-mortem search',
+      rationale: '语义检索适用于特定市场体制的可编译剧本程序',
     },
   ];
 
+  // True Algebraic Object Sets powered by @mdn-foundry/engine `setExpressionSchema`
   const savedObjectSets = [
     {
-      name: 'ActiveStrategyDeployments',
-      view: 'StrategyDeployment',
-      query: { type: 'StrategyDeployment', where: { state: 'Active' } },
+      name: '跨市场盲区差集 (活跃市场 \\ 已派驻作战令覆盖市场)',
+      mode: 'dynamic',
+      expression: {
+        op: 'difference',
+        left: { op: 'query', query: { type: 'Market', where: { status: 'trading' } } },
+        right: {
+          op: 'traverse',
+          set: { op: 'query', query: { type: 'TradingMandate', where: { desiredState: 'active' } } },
+          path: [{ link: 'targetMarkets' }],
+        },
+      },
     },
     {
-      name: 'UnreconciledLedgerItems',
-      view: 'Reconcilable',
-      query: { type: 'Reconcilable', where: { reconciliationStatus: 'mismatch' } },
+      name: '带病禁晋升作战令交集 (活跃作战令 ∩ 挂有未关闭复核工单对象)',
+      mode: 'dynamic',
+      expression: {
+        op: 'intersection',
+        sets: [
+          { op: 'query', query: { type: 'TradingMandate', where: { desiredState: 'active' } } },
+          {
+            op: 'traverse',
+            set: { op: 'query', query: { type: 'OperationalReview', where: { status: 'pending_review' } } },
+            path: [{ link: 'mandate' }],
+          },
+        ],
+      },
     },
     {
-      name: 'PendingOperationalReviews',
-      view: 'OperationalReview',
-      query: { type: 'OperationalReview', where: { status: 'pending_review' } },
+      name: '异常体制波及作战令多跳传染集 (毒流/拥堵体制 -> 市场 -> 驻场作战令)',
+      mode: 'dynamic',
+      expression: {
+        op: 'traverse',
+        set: { op: 'query', query: { type: 'MarketRegime', where: { regimeState: 'toxic_flow_spike' } } },
+        path: [{ link: 'market' }, { link: 'mandates' }],
+      },
     },
     {
-      name: 'OpenClosedLoopDecisions',
-      view: 'DecisionRecord',
-      query: { type: 'DecisionRecord', where: { state: 'ready_for_review' } },
+      name: '单腿失衡波及保证金池跨图集 (失衡头寸包 -> 原子头寸 -> 隔离保证金池)',
+      mode: 'dynamic',
+      expression: {
+        op: 'traverse',
+        set: { op: 'query', query: { type: 'PositionGroup', where: { state: 'LegImbalanced' } } },
+        path: [{ link: 'positions' }, { link: 'account' }],
+      },
     },
     {
-      name: 'PartialCostOpportunities',
-      view: 'Opportunity',
-      query: { type: 'Opportunity', where: { costCoverage: 'partial', executable: false } },
+      name: '全范式风险承载多态聚合集 (RiskBearing 接口)',
+      mode: 'dynamic',
+      expression: {
+        op: 'query',
+        query: { type: 'RiskBearing' },
+      },
+    },
+    {
+      name: '跨场所账实不符多态集 (Reconcilable 接口)',
+      mode: 'dynamic',
+      expression: {
+        op: 'query',
+        query: { type: 'Reconcilable', where: { reconciliationStatus: 'mismatch' } },
+      },
     },
   ];
 
   return {
     ontology: 'MondayV3',
-    version: '3.0.2',
+    version: '3.1.0',
+    multiCloudComputeEndpoints: V3_MULTI_CLOUD_ENDPOINTS,
     pipelineSyncSchedules,
     dataHealthChecks: V3_DATA_HEALTH_CHECKS,
     timeSeriesSyncs: V3_TIMESERIES_SYNCS,

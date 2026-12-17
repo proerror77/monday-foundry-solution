@@ -1,7 +1,6 @@
-// MondayV3 read-only analytics, Interface queries, counterfactual sensitivity,
-// and native DecisionPolicy match/evaluate Functions.
-// All functions here declare `scenarioEvaluation = true` so Foundry can evaluate them
-// inside isolated Scenarios (`ontology_trial_scenarios` / `ontology_compare_scenarios`).
+// MondayV3 (v3.1.0) read-only Brain -> Rust Compiler, Multi-Paradigm Risk Aggregator,
+// Interface queries, Counterfactual Sensitivity, and DecisionPolicy match/evaluate Functions.
+// All functions declare `scenarioEvaluation = true` for native Scenario counterfactual evaluation.
 
 async function tryRead(objects, ref) {
   try {
@@ -31,43 +30,183 @@ function scenarioSafe(fn) {
 export const queries = {
   ReadV3DomainSource: async () => ({ readOnly: true, channel: 'data-connection-pipeline' }),
 
-  InspectDeploymentReadiness: scenarioSafe(async ({ deployment }, { objects }) => {
-    const dep = await objects.read(deployment);
-    const dp = dep.properties;
-    const proposal = dp.allocationProposalRef
-      ? await tryRead(objects, { type: 'AllocationProposal', id: dp.allocationProposalRef })
-      : null;
-    const assessment = dp.riskAssessmentRef
-      ? await tryRead(objects, { type: 'RiskAssessment', id: dp.riskAssessmentRef })
-      : null;
-    const approval = dp.approvalRef
-      ? await tryRead(objects, { type: 'RiskApproval', id: dp.approvalRef })
-      : null;
-    const receipt = dp.lastReceiptRef
-      ? await tryRead(objects, { type: 'ExecutionReceipt', id: dp.lastReceiptRef })
-      : null;
+  CompileMandateToRustBundle: scenarioSafe(async ({ mandate }, { objects }) => {
+    const doc = await objects.read(mandate);
+    const mp = doc.properties;
+    const program = await tryRead(objects, { type: 'PlaybookProgram', id: mp.programRef });
+    if (!program) throw new Error(`Missing PlaybookProgram: ${mp.programRef}`);
+    const pp = program.properties;
 
-    const now = Date.now();
-    const allocationApproved = proposal?.properties.state === 'Approved';
-    const riskPassed = assessment?.properties.result === 'pass'
-      && assessment?.properties.allocationProposalRef === dp.allocationProposalRef
-      && Number.isFinite(Date.parse(assessment?.properties.validUntil ?? ''))
-      && Date.parse(assessment.properties.validUntil) > now;
-    const approvalValid = Boolean(approval)
-      && approval.properties.approver !== dp.requestedBy
-      && approval.properties.deploymentDigest === dp.configDigest
-      && Number.isFinite(Date.parse(approval.properties.validUntil ?? ''))
-      && Date.parse(approval.properties.validUntil) > now;
+    const policy = await tryRead(objects, { type: 'RiskPolicy', id: mp.riskPolicyRef });
+    if (!policy) throw new Error(`Missing RiskPolicy: ${mp.riskPolicyRef}`);
+    const rp = policy.properties;
+
+    const markets = [];
+    const compatibilityIssues = [];
+    for (const mktId of mp.targetMarketRefs ?? []) {
+      const mkt = await tryRead(objects, { type: 'Market', id: mktId });
+      if (!mkt) {
+        compatibilityIssues.push(`missing_market:${mktId}`);
+        continue;
+      }
+      const mkp = mkt.properties;
+      const venue = await tryRead(objects, { type: 'ExecutionVenue', id: mkp.venueRef });
+      const vp = venue?.properties ?? {};
+      const caps = vp.capabilities ?? {};
+
+      // Automatic Ontology-Driven physical capability validation against execution archetype!
+      if (pp.archetype === 'ContinuousQuoting' && caps.supportsPostOnly === false) {
+        compatibilityIssues.push(`venue_lacks_post_only:${mkp.venueRef}:${mktId}`);
+      }
+      if (pp.archetype === 'AtomicOnchain' && vp.exchangeModel === 'cex') {
+        compatibilityIssues.push(`atomic_onchain_requires_dex_or_chain:${mkp.venueRef}:${mktId}`);
+      }
+
+      markets.push({
+        marketId: mktId,
+        venueId: mkp.venueRef,
+        venueCode: vp.venueCode ?? mkp.venueRef,
+        venueSymbol: mkp.venueSymbol ?? mkp.title,
+        mechanism: mkp.marketMechanism ?? 'order_book',
+        timeRegime: mkp.timeRegime ?? vp.timeRegime ?? 'continuous_clob',
+        poolAddress: mkp.poolId ?? null,
+        feePpm: mkp.feePpm ?? null,
+        precision: mkp.precisionSpec ?? null,
+        venueCapabilities: caps,
+      });
+    }
+
+    const evals = await queryAll(objects, { type: 'EvaluationReport', where: { programRef: mp.programRef } });
+    const passingEval = evals.find((e) => e.properties?.conclusion === 'meets_objectives' && e.properties?.sealedEvaluationHash);
 
     return {
-      deploymentId: dp.deploymentId,
-      state: dp.state,
-      desiredState: dp.desiredState,
-      observedState: dp.observedState,
-      allocationApproved,
-      riskPassed,
-      approvalValid,
+      schemaVersion: 'monday.ontology_compiled_bundle.v3_1',
+      mandateId: mp.mandateId,
+      computeEndpointResourceId: mp.computeEndpointResourceId,
+      environment: mp.environment,
+      rustExecutionArchetype: pp.archetype,
+      paradigm: pp.paradigm,
+      compatible: compatibilityIssues.length === 0,
+      compatibilityIssues,
+      sealedEvaluationHash: passingEval?.properties?.sealedEvaluationHash ?? null,
+      modelArtifactResourceId: pp.modelArtifactResourceId ?? null,
+      factorAstJson: pp.factorAstJson ?? null,
+      executionRules: pp.executionRules,
+      applicableRegimes: pp.applicableRegimes ?? [],
+      hardRiskEnvelope: {
+        allowLiveExecution: Boolean(rp.allowLiveExecution),
+        maxOrderNotionalUsd: rp.maxOrderNotionalUsd ?? null,
+        maxSlippageBps: rp.maxSlippageBps ?? null,
+        maxAbsDeltaUsd: rp.maxAbsDeltaUsd ?? null,
+        maxSingleLegUnhedgedMs: rp.maxSingleLegUnhedgedMs ?? null,
+        minMarginBufferRatio: rp.minMarginBufferRatio ?? null,
+        maxEventJumpLossUsd: rp.maxEventJumpLossUsd ?? null,
+        dailyKillSwitchPct: rp.dailyKillSwitchPct ?? null,
+      },
+      compiledMarkets: markets,
+      configDigest: mp.configDigest,
+    };
+  }),
+
+  AggregatePortfolioRiskSurface: scenarioSafe(async ({ portfolio }, { objects }) => {
+    const port = await objects.read(portfolio);
+    const accounts = await objects.follow(portfolio, 'marginAccounts');
+    const groups = await objects.follow(portfolio, 'positionGroups');
+
+    let netDeltaUsd = 0;
+    let netGammaUsd = 0;
+    let netVegaUsd = 0;
+    let netThetaCarryDailyUsd = 0;
+    let leggingOrRevertRiskUsd = 0;
+    let eventJumpMaxLossUsd = 0;
+    let totalEquityUsd = 0;
+    let worstMarginBufferRatio = null;
+    let unreconciledAccountCount = 0;
+    let imbalancedGroupCount = 0;
+
+    for (const acc of accounts) {
+      const ap = acc.properties ?? {};
+      if (typeof ap.equityUsd === 'number') totalEquityUsd += ap.equityUsd;
+      if (typeof ap.marginBufferRatio === 'number') {
+        worstMarginBufferRatio = worstMarginBufferRatio === null
+          ? ap.marginBufferRatio
+          : Math.min(worstMarginBufferRatio, ap.marginBufferRatio);
+      }
+      if (ap.reconciliationStatus !== 'reconciled') unreconciledAccountCount += 1;
+    }
+
+    for (const grp of groups) {
+      const gp = grp.properties ?? {};
+      if (gp.state === 'LegImbalanced') imbalancedGroupCount += 1;
+      const rv = gp.riskProfile ?? {};
+      netDeltaUsd += rv.netDeltaUsd ?? 0;
+      netGammaUsd += rv.netGammaUsd ?? 0;
+      netVegaUsd += rv.netVegaUsd ?? 0;
+      netThetaCarryDailyUsd += rv.netThetaCarryDailyUsd ?? 0;
+      leggingOrRevertRiskUsd += rv.leggingOrRevertRiskUsd ?? 0;
+      eventJumpMaxLossUsd += rv.eventJumpMaxLossUsd ?? 0;
+    }
+
+    return {
+      portfolioId: port.properties.portfolioId,
+      environment: port.properties.kind,
+      accountCount: accounts.length,
+      positionGroupCount: groups.length,
+      totalEquityUsd,
+      worstMarginBufferRatio,
+      unreconciledAccountCount,
+      imbalancedGroupCount,
+      aggregatedRiskVector: {
+        netDeltaUsd,
+        netGammaUsd,
+        netVegaUsd,
+        netThetaCarryDailyUsd,
+        leggingOrRevertRiskUsd,
+        eventJumpMaxLossUsd,
+      },
+    };
+  }),
+
+  InspectMandateReadiness: scenarioSafe(async ({ mandate }, { objects }) => {
+    const doc = await objects.read(mandate);
+    const mp = doc.properties;
+    const policy = mp.riskPolicyRef
+      ? await tryRead(objects, { type: 'RiskPolicy', id: mp.riskPolicyRef })
+      : null;
+    const receipt = mp.lastReceiptRef
+      ? await tryRead(objects, { type: 'ExecutionReceipt', id: mp.lastReceiptRef })
+      : null;
+    const reviews = await objects.follow(mandate, 'reviews');
+    const blockingReviewCount = reviews.filter((r) => !['resolved', 'dismissed'].includes(r.properties?.status)).length;
+
+    let ledgerReconciled = true;
+    for (const accId of mp.marginAccountRefs ?? []) {
+      const acc = await tryRead(objects, { type: 'MarginAccount', id: accId });
+      if (!acc || acc.properties?.reconciliationStatus !== 'reconciled') {
+        ledgerReconciled = false;
+      }
+    }
+
+    const evals = await queryAll(objects, { type: 'EvaluationReport', where: { programRef: mp.programRef } });
+    const hasSealedEvaluation = evals.some((e) => e.properties?.conclusion === 'meets_objectives' && Boolean(e.properties?.sealedEvaluationHash));
+    const riskPolicyValid = Boolean(policy);
+    const liveEligible = riskPolicyValid
+      && Boolean(policy?.properties?.allowLiveExecution)
+      && ledgerReconciled
+      && blockingReviewCount === 0
+      && hasSealedEvaluation;
+
+    return {
+      mandateId: mp.mandateId,
+      state: mp.state,
+      desiredState: mp.desiredState,
+      observedState: mp.observedState,
+      riskPolicyValid,
+      ledgerReconciled,
+      blockingReviewCount,
+      hasSealedEvaluation,
       hasExternalReceipt: Boolean(receipt),
+      liveEligible,
       governanceOnly: true,
     };
   }),
@@ -137,7 +276,7 @@ export const queries = {
       const key = log.ref?.type ?? 'ProcessLog';
       byProcess[key] = (byProcess[key] ?? 0) + 1;
       if (p.oldState !== p.newState) stateChanges += 1;
-      if (['ActivationFailed', 'Unknown', 'Failed', 'Blocked', 'Rejected'].includes(p.newState)) {
+      if (['ActivationFailed', 'LegImbalanced', 'Blocked', 'hard_blocked'].includes(p.newState)) {
         failureTransitions.push({
           logType: key,
           processId: p.processId,
@@ -159,32 +298,23 @@ export const queries = {
     };
   }),
 
-  InspectDataWindow: scenarioSafe(async ({ dataset, rangeFrom, rangeTo }, { objects }) => {
-    const versions = await queryAll(objects, { type: 'DatasetVersion', where: { datasetRef: dataset.id } });
-    const versionIds = new Set(versions.map((v) => v.ref?.id ?? v.properties?.snapshotId));
-    const splits = await queryAll(objects, { type: 'ValidationSplit' });
-    const exposures = await queryAll(objects, { type: 'DataExposureRecord' });
-
+  InspectHoldoutWindow: scenarioSafe(async ({ study, rangeFrom, rangeTo }, { objects }) => {
+    const splits = await queryAll(objects, { type: 'ValidationSplit', where: { studyRef: study.id } });
     const reqStart = Date.parse(rangeFrom);
     const reqEnd = Date.parse(rangeTo);
     const overlaps = (from, to) => Date.parse(from) <= reqEnd && Date.parse(to) >= reqStart;
 
     const overlappingHoldouts = splits
-      .filter((s) => versionIds.has(s.properties?.datasetVersionRef) && s.properties?.role === 'holdout' && overlaps(s.properties.rangeFrom, s.properties.rangeTo))
-      .map((s) => ({ splitId: s.ref?.id, rangeFrom: s.properties.rangeFrom, rangeTo: s.properties.rangeTo, frozen: s.properties.frozen }));
-
-    const overlappingExposures = exposures
-      .filter((e) => versionIds.has(e.properties?.datasetVersionRef) && overlaps(e.properties.rangeFrom, e.properties.rangeTo))
-      .map((e) => ({ exposureId: e.ref?.id, studyRef: e.properties.studyRef, purpose: e.properties.purpose, rangeFrom: e.properties.rangeFrom, rangeTo: e.properties.rangeTo }));
+      .filter((s) => ['holdout', 'sealed_holdout'].includes(s.properties?.role) && overlaps(s.properties.rangeFrom, s.properties.rangeTo))
+      .map((s) => ({ splitId: s.ref?.id, role: s.properties.role, rangeFrom: s.properties.rangeFrom, rangeTo: s.properties.rangeTo, frozen: s.properties.frozen }));
 
     return {
-      datasetId: dataset.id,
+      studyId: study.id,
       rangeFrom,
       rangeTo,
-      versionCount: versions.length,
+      splitCount: splits.length,
       holdoutBlocked: overlappingHoldouts.some((h) => h.frozen),
       overlappingHoldouts,
-      overlappingExposures,
     };
   }),
 
@@ -200,6 +330,7 @@ export const queries = {
 
     return {
       opportunityId: p.opportunityId,
+      paradigm: p.paradigm ?? null,
       opportunityFamily: p.opportunityFamily,
       legCount: legs.length,
       costCoverage,
@@ -218,9 +349,9 @@ export const queries = {
     const objs = review?.objects ?? [];
     const types = new Set(objs.map((o) => o.type ?? o.ref?.type).filter(Boolean));
     const policyTargets = {
-      StrategyPromotionDecisionLoop: ['StrategyDeployment', 'StrategyValidation'],
-      AllocationDecisionLoop: ['AllocationProposal', 'CapitalAllocation'],
-      ResearchDecisionLoop: ['Study', 'ResearchPlanVersion', 'EvaluationReport'],
+      MandatePromotionDecisionLoop: ['TradingMandate', 'PlaybookProgram'],
+      PortfolioRiskDecisionLoop: ['RiskPolicy', 'Portfolio', 'PositionGroup', 'MarginAccount'],
+      ResearchDecisionLoop: ['Study', 'EvaluationReport', 'PlaybookProgram'],
     };
     const expected = policyTargets[policy] ?? [];
     const matchedType = expected.find((t) => types.has(t));
@@ -232,7 +363,7 @@ export const queries = {
     return {
       matched: true,
       matchKey: `${policy}:${matchedType}:${targetId}`,
-      name: `${policy} decision for ${matchedType}:${targetId}`,
+      name: `${policy} 决策档案 (${matchedType}:${targetId})`,
       evidence: 'live_readonly',
     };
   }),
@@ -247,7 +378,7 @@ export const queries = {
     const actualDd = typeof actual.maxDrawdownPct === 'number' ? actual.maxDrawdownPct : null;
 
     if (actualNetBps === null && actualDd === null) {
-      return { assessment: 'insufficient', reason: 'Observation carries neither meanNetBps nor maxDrawdownPct' };
+      return { assessment: 'insufficient', reason: '事后观测缺少 meanNetBps 或 maxDrawdownPct 指标' };
     }
     const netOk = minNetBps === null || (actualNetBps !== null && actualNetBps >= minNetBps);
     const ddOk = maxDd === null || (actualDd !== null && actualDd <= maxDd);

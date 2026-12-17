@@ -1,61 +1,45 @@
-// Single source of truth for MondayV3 read-only DataSource projections,
-// Pipeline Sync Schedules, Data Health Checks, and external TimeSeries sync definitions.
-// Eliminates V2's manual copy-pasting of type arrays into implementation.mjs.
+// Single source of truth for MondayV3 (v3.1.0) read-only DataSource projections,
+// Multi-Cloud ComputeEndpoint catalog specs, Pipeline Sync Schedules, Data Health Checks,
+// and external TimeSeries sync definitions.
 
-export const V3_DOMAINS = ['Market', 'Trading', 'Opportunity', 'Strategy', 'Risk', 'Research'];
+export const V3_DOMAINS = ['Market', 'Opportunity', 'Strategy', 'Trading', 'Risk', 'Research'];
 
 /**
- * Authoritative read-only projections ingested via Foundry Data Connections & Pipelines
- * (or Inbound Stream Batches for cold execution telemetry).
- * Derived properties are excluded automatically when building dataSources mappings.
+ * Read-only stream/pipeline projections for MondayV3 3.1.0.
+ * Infrastructure entities (DataConnections, Pipelines, InputSnapshots, ComputeEndpoints,
+ * TrainingRuns, ModelArtifacts, CandidateBundles) live natively in Foundry Platform Resources.
  */
 export const V3_SOURCES = {
-  // Market Core (8)
-  Asset: { domain: 'Market', cadenceMinutes: 60, unknownPatch: {} },
-  BlockchainNetwork: { domain: 'Market', cadenceMinutes: 60, unknownPatch: {} },
-  AssetRepresentation: { domain: 'Market', cadenceMinutes: 60, unknownPatch: {} },
-  ExecutionVenue: { domain: 'Market', cadenceMinutes: 15, unknownPatch: { status: 'unknown' } },
-  ProtocolDeployment: { domain: 'Market', cadenceMinutes: 60, unknownPatch: {} },
+  // 1. Market Core (6)
+  Underlying: { domain: 'Market', cadenceMinutes: 60, unknownPatch: {} },
+  SettlementUnit: { domain: 'Market', cadenceMinutes: 60, unknownPatch: {} },
   Instrument: { domain: 'Market', cadenceMinutes: 15, unknownPatch: { status: 'unknown' } },
-  Market: { domain: 'Market', cadenceMinutes: 15, unknownPatch: {} },
-  MarketObservation: { domain: 'Market', cadenceMinutes: 5, unknownPatch: {} },
+  ExecutionVenue: { domain: 'Market', cadenceMinutes: 15, unknownPatch: { status: 'unknown' } },
+  Market: { domain: 'Market', cadenceMinutes: 15, unknownPatch: { status: 'unknown' } },
+  MarketRegime: { domain: 'Market', cadenceMinutes: 5, unknownPatch: {} },
 
-  // Trading & Account Core (10 — ReconciliationCase is governance-owned)
-  TradingRuntime: { domain: 'Trading', cadenceMinutes: 5, unknownPatch: { health: 'unknown', tradingMode: 'unknown' } },
-  Portfolio: { domain: 'Trading', cadenceMinutes: 15, unknownPatch: {} },
-  TradingAccount: { domain: 'Trading', cadenceMinutes: 15, unknownPatch: { status: 'unknown' } },
-  Position: { domain: 'Trading', cadenceMinutes: 5, unknownPatch: { reconciliationStatus: 'unknown' } },
-  Balance: { domain: 'Trading', cadenceMinutes: 5, unknownPatch: { reconciliationStatus: 'unknown' } },
-  PortfolioSnapshot: { domain: 'Trading', cadenceMinutes: 5, unknownPatch: {} },
-  Order: { domain: 'Trading', cadenceMinutes: 5, unknownPatch: {} },
-  Fill: { domain: 'Trading', cadenceMinutes: 5, unknownPatch: {} },
-  ExecutionQualityRollup: { domain: 'Trading', cadenceMinutes: 5, unknownPatch: {} },
-  ExecutionHealthObservation: { domain: 'Trading', cadenceMinutes: 5, unknownPatch: {} },
-
-  // Opportunity Core (4)
-  SearchSession: { domain: 'Opportunity', cadenceMinutes: 5, unknownPatch: {} },
+  // 2. Opportunity & Route Core (2)
   Opportunity: { domain: 'Opportunity', cadenceMinutes: 5, unknownPatch: {} },
   OpportunityLeg: { domain: 'Opportunity', cadenceMinutes: 5, unknownPatch: {} },
-  OpportunitySimulation: { domain: 'Opportunity', cadenceMinutes: 5, unknownPatch: {} },
 
-  // Strategy Core mirrors (3 — ValidationProtocol/Validation/Proposal/Deployment/Receipt are governance-owned)
-  Strategy: { domain: 'Strategy', cadenceMinutes: 30, unknownPatch: {} },
-  StrategyVersion: { domain: 'Strategy', cadenceMinutes: 30, unknownPatch: {} },
-  CapitalAllocation: { domain: 'Strategy', cadenceMinutes: 15, unknownPatch: {} },
+  // 3. Playbook & Mandate Mirrors (3 — ExecutionReceipt & governance transitions also writable via controlled Actions)
+  PlaybookProgram: { domain: 'Strategy', cadenceMinutes: 30, unknownPatch: {} },
+  TradingMandate: { domain: 'Strategy', cadenceMinutes: 15, unknownPatch: { observedState: 'unknown' } },
+  ExecutionReceipt: { domain: 'Strategy', cadenceMinutes: 5, unknownPatch: {} },
 
-  // Risk Core mirrors (3 — Assessment/Approval/Incident/Review are governance-owned)
+  // 4. Isolated Margin, Multi-Leg PositionGroup & Microstructure Telemetry (6)
+  Portfolio: { domain: 'Trading', cadenceMinutes: 15, unknownPatch: {} },
+  MarginAccount: { domain: 'Trading', cadenceMinutes: 5, unknownPatch: { status: 'unknown', reconciliationStatus: 'unknown' } },
+  Balance: { domain: 'Trading', cadenceMinutes: 5, unknownPatch: { reconciliationStatus: 'unknown' } },
+  PositionGroup: { domain: 'Trading', cadenceMinutes: 5, unknownPatch: {} },
+  Position: { domain: 'Trading', cadenceMinutes: 5, unknownPatch: { reconciliationStatus: 'unknown' } },
+  ExecutionTelemetry: { domain: 'Trading', cadenceMinutes: 5, unknownPatch: {} },
+
+  // 5. Risk Policy Mirror (1 — OperationalReview is strictly governance/Automate owned)
   RiskPolicy: { domain: 'Risk', cadenceMinutes: 15, unknownPatch: {} },
-  RiskLimit: { domain: 'Risk', cadenceMinutes: 15, unknownPatch: {} },
-  RiskObservation: { domain: 'Risk', cadenceMinutes: 5, unknownPatch: {} },
 
-  // Research & Data Core mirrors (9)
-  DataSource: { domain: 'Research', cadenceMinutes: 60, unknownPatch: {} },
-  Dataset: { domain: 'Research', cadenceMinutes: 60, unknownPatch: {} },
-  DatasetVersion: { domain: 'Research', cadenceMinutes: 30, unknownPatch: {} },
-  DataQualityReport: { domain: 'Research', cadenceMinutes: 30, unknownPatch: {} },
+  // 6. Research Splits, Evaluations & Decision Observations (3)
   ValidationSplit: { domain: 'Research', cadenceMinutes: 60, unknownPatch: {} },
-  ExperimentRun: { domain: 'Research', cadenceMinutes: 15, unknownPatch: { status: 'unknown' } },
-  ResearchArtifact: { domain: 'Research', cadenceMinutes: 15, unknownPatch: {} },
   EvaluationReport: { domain: 'Research', cadenceMinutes: 30, unknownPatch: {} },
   DecisionObservation: { domain: 'Research', cadenceMinutes: 15, unknownPatch: {} },
 };
@@ -66,45 +50,75 @@ export const V3_SOURCE_TYPES = Object.keys(V3_SOURCES);
 export const GOVERNANCE_RESERVED_KEY_RE = /^(?:gov|claim|v1|auto-review|auto-risk|auto-recon|dec):/i;
 export const SOURCE_MIRROR_KEY_RE = /^(?:src|sync|ledger|rollup|mirror):/i;
 
-/** External TimeSeries sync channels bridging off-box QuestDB & cold monitors to Foundry TimeSeries. */
+/** External TimeSeries sync channels bridging high-frequency telemetry to Foundry native TimeSeries. */
 export const V3_TIMESERIES_SYNCS = [
-  { sync: 'questdb-market-mid', objectType: 'Market', property: 'priceSeriesRef', unit: 'quote_price', valueKind: 'numeric' },
-  { sync: 'questdb-runtime-latency', objectType: 'TradingRuntime', property: 'latencyMsSeriesRef', unit: 'ms', valueKind: 'numeric' },
-  { sync: 'questdb-deployment-net-bps', objectType: 'StrategyDeployment', property: 'netBpsSeriesRef', unit: 'bps', valueKind: 'numeric' },
-  { sync: 'questdb-portfolio-equity', objectType: 'Portfolio', property: 'equitySeriesRef', unit: 'base_asset', valueKind: 'numeric' },
+  { sync: 'market-mid-price', objectType: 'Market', property: 'priceSeriesRef', unit: 'quote_price', valueKind: 'numeric' },
+  { sync: 'mandate-net-bps', objectType: 'TradingMandate', property: 'netBpsSeriesRef', unit: 'bps', valueKind: 'numeric' },
+  { sync: 'portfolio-equity-usd', objectType: 'Portfolio', property: 'equitySeriesRef', unit: 'base_asset', valueKind: 'numeric' },
+];
+
+/** Multi-Cloud Compute Fabric registered into Foundry Native `compute_endpoints`. */
+export const V3_MULTI_CLOUD_ENDPOINTS = [
+  {
+    name: 'gcp-tyo-control-plane',
+    provider: 'gcp',
+    region: 'asia-northeast1',
+    tier: 'control_and_sealed_holdout',
+    description: 'GCP 东京控制中枢（Foundry + Apollo Hub + SEALED_HOLDOUT 隔离盲测核验节点）',
+  },
+  {
+    name: 'aliyun-tyo-ecs-edge',
+    provider: 'alibabacloud_ecs',
+    region: 'ap-northeast-1',
+    tier: 'low_latency_rust_edge',
+    description: '阿里云东京前端低延迟 ECS（驻场运行纯 Rust BSC MEV Searcher、17 市场采集与 Bybit 纸面引擎）',
+  },
+  {
+    name: 'aliyun-ack-cpu-spot',
+    provider: 'alibabacloud_ack',
+    region: 'ap-northeast-1',
+    tier: 'batch_backtest_cpu_spot',
+    description: '阿里云 ACK CPU Spot 弹性集群（workload=backtest 大规模 Walk-Forward 回测与成本敏感性扫描）',
+  },
+  {
+    name: 'google-colab-gpu-lab',
+    provider: 'google_colab',
+    region: 'ephemeral_global',
+    tier: 'ephemeral_gpu_high_mem_lab',
+    description: 'Google Colab 按需 GPU(T4/L4/A100)/大内存实验沙箱（仅投递脱敏训练集，零密钥、零 Holdout 接触）',
+  },
+  {
+    name: 'aws-tyo-us-edge-slot',
+    provider: 'aws_ec2',
+    region: 'ap-northeast-1_us-east-1',
+    tier: 'low_latency_rust_edge_reserved',
+    description: 'AWS 东京/美东前端低延迟 ECS 预留接入槽（贴近日本撮合引擎与美东 Polymarket/Kalshi/Coinbase）',
+  },
 ];
 
 /** Declarative Foundry Data Health Checks registered for critical trading/ledger pipelines. */
 export const V3_DATA_HEALTH_CHECKS = [
   {
-    name: 'PortfolioSnapshotFreshness',
-    objectType: 'PortfolioSnapshot',
-    kind: 'freshness',
-    maxAgeSeconds: 900,
-    severity: 'high',
-    description: 'Alert when cold AccountLedger PortfolioSnapshot projections lag beyond 15 minutes',
-  },
-  {
-    name: 'ExecutionQualityRollupFreshness',
-    objectType: 'ExecutionQualityRollup',
-    kind: 'freshness',
-    maxAgeSeconds: 1800,
-    severity: 'medium',
-    description: 'Alert when Contract 4 ExecutionQualityRollup ingestion stalls beyond 30 minutes',
-  },
-  {
-    name: 'PositionReconciliationIntegrity',
-    objectType: 'Position',
-    kind: 'row_count_non_negative',
-    severity: 'high',
-    description: 'Track Position pipeline completeness and quarantine malformed rows instead of dropping Trading/Portfolio domains',
-  },
-  {
-    name: 'MarketObservationFreshness',
-    objectType: 'MarketObservation',
+    name: 'MarketRegimeFreshness',
+    objectType: 'MarketRegime',
     kind: 'freshness',
     maxAgeSeconds: 600,
     severity: 'medium',
-    description: 'Ensure live public market observations remain fresh across configured venues',
+    description: '监测 17 市场与链上池子的体制与截面定价快照是否在 10 分钟内保持新鲜',
+  },
+  {
+    name: 'ExecutionTelemetryFreshness',
+    objectType: 'ExecutionTelemetry',
+    kind: 'freshness',
+    maxAgeSeconds: 1800,
+    severity: 'medium',
+    description: '监测前线 Rust 驻场作战令回传的 Markout 与执行质量遥测是否在 30 分钟内持续更新',
+  },
+  {
+    name: 'MarginAccountReconciliationIntegrity',
+    objectType: 'MarginAccount',
+    kind: 'row_count_non_negative',
+    severity: 'high',
+    description: '监测隔离保证金池与链上钱包投影完整性，异常行自动隔离不拖垮账本域',
   },
 ];

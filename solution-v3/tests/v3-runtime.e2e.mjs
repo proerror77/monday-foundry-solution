@@ -108,37 +108,45 @@ test('MondayV3 live declarative Actions, classificationProperty MAC isolation, s
     toState: 'Planning',
   });
 
-  // 3. SubmitResearchPlan FAILS CLOSED (409) when omitting active directive; SUCCEEDS when addressing it.
+  // 3. RegisterPlaybookProgram FAILS CLOSED (409) when omitting active directive; SUCCEEDS when addressing it.
   await assert.rejects(
-    research.apply('SubmitResearchPlan', {
-      planVersionId: 'gov:plan:v3-bad-1',
-      study: { type: 'Study', id: 'gov:study:v3-maker-1' },
-      version: '1.0.0',
+    research.apply('RegisterPlaybookProgram', {
+      programId: 'gov:prog:v3-bad-1',
+      title: '15m Passive Maker Quoting Program (Missing Directive)',
+      archetype: 'ContinuousQuoting',
+      paradigm: 'hft_microstructure',
+      objective: 'Passive quoting without directive acknowledgment',
       codeDigest: SHA_CODE,
+      legFailurePolicy: 'passive_flatten',
       addressedDirectiveRefs: [],
-      complianceRationale: 'Missing active directive',
     }),
     (err) => err.status === 409 && /LearningDirective/i.test(err.message),
   );
 
-  await research.apply('SubmitResearchPlan', {
-    planVersionId: 'gov:plan:v3-ok-1',
-    study: { type: 'Study', id: 'gov:study:v3-maker-1' },
-    version: '1.0.0',
+  await research.apply('RegisterPlaybookProgram', {
+    programId: 'gov:prog:v3-ok-1',
+    title: '15m Passive Maker Quoting Program',
+    archetype: 'ContinuousQuoting',
+    paradigm: 'hft_microstructure',
+    objective: 'Uses passive post-only limit orders on 15m horizon with explicit maker/taker sensitivity.',
     codeDigest: SHA_CODE,
+    legFailurePolicy: 'passive_flatten',
     addressedDirectiveRefs: ['gov:dir:v3-maker-only'],
-    complianceRationale: 'Uses passive post-only limit orders on 15m horizon with explicit maker/taker sensitivity.',
+  });
+  await research.apply('AdvanceStudyState', {
+    study: { type: 'Study', id: 'gov:study:v3-maker-1' },
+    toState: 'AwaitingPlanApproval',
   });
   const studyAfter = (await research.query({ type: 'Study', where: { studyId: 'gov:study:v3-maker-1' } })).items[0];
   assert.equal(studyAfter.properties.state, 'AwaitingPlanApproval');
 
   // 4. Bell-LaPadula MAC check: `operator` holds SEALED_HOLDOUT and CAN read sealed directives,
-  //    yet SubmitResearchPlan MUST NOT taint the unmarked ResearchPlanVersion (where: { markings: [] }).
+  //    yet RegisterPlaybookProgram MUST NOT taint the unmarked PlaybookProgram.
   await operator.apply('CreateStudy', {
     studyId: 'gov:study:v3-mac-check',
     title: 'MAC Clean Study',
     owner: 'operator',
-    problem: 'Confirm privileged operator does not taint unmarked plan writes.',
+    problem: 'Confirm privileged operator does not taint unmarked program writes.',
     targetMetric: 'net_bps',
     targetThreshold: 2.0,
   });
@@ -146,13 +154,15 @@ test('MondayV3 live declarative Actions, classificationProperty MAC isolation, s
     study: { type: 'Study', id: 'gov:study:v3-mac-check' },
     toState: 'Planning',
   });
-  await operator.apply('SubmitResearchPlan', {
-    planVersionId: 'gov:plan:v3-mac-ok',
-    study: { type: 'Study', id: 'gov:study:v3-mac-check' },
-    version: '1.0.0',
+  await operator.apply('RegisterPlaybookProgram', {
+    programId: 'gov:prog:v3-mac-ok',
+    title: 'MAC Clean Passive Quoting Program',
+    archetype: 'ContinuousQuoting',
+    paradigm: 'hft_microstructure',
+    objective: 'Addresses visible unmarked directives without reading SEALED_HOLDOUT rows.',
     codeDigest: SHA_CODE,
+    legFailurePolicy: 'passive_flatten',
     addressedDirectiveRefs: ['gov:dir:v3-maker-only'],
-    complianceRationale: 'Addresses visible unmarked directives without reading SEALED_HOLDOUT rows.',
   });
 
   // 5. Cross-type ProcessLog Interface query + JS InspectProcessBottlenecks
@@ -300,7 +310,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(applied.target, 'monday-v3-e2e-site');
     assert.equal(applied.digest, packed.archiveSha256);
     assert.equal(applied.installation.projection, 'MondayV3Apollo');
-    assert.equal(applied.installation.components['monday-v3'], '3.0.2');
+    assert.equal(applied.installation.components['monday-v3'], '3.1.0');
     assert.equal(applied.manifest.action, 'install');
     assert.equal(applied.manifest.verification.ok, true, JSON.stringify(applied.manifest.verification.checks));
     assert.equal(applied.manifest.automate.workflowsSaved, V3_AUTOMATE_RULES.length);
