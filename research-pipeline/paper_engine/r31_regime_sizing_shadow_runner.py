@@ -1,22 +1,25 @@
 #!/usr/bin/env python3
-"""RSI-R31 Live Read-Only 5-Book Regime-Conditioned Sizing A/B Shadow Engine.
+"""RSI-R31 Live Read-Only 6-Book Regime-Conditioned Sizing A/B Shadow Engine.
 
-Study: gov:study:sync-flush-liquidity-gate-202612
+Study: gov:study:sync-flush-liquidity-gate-202612 (Concluded on Dec 8-15 sealed holdout)
 Directive: gov:dir:deep-wick-sync-liquidity-fee-vs-isolated-knife
 
-Runs 5 synchronized live shadow books on ONE shared Bybit V5 Public WebSocket + REST feed
+Runs 6 synchronized live shadow books on ONE shared Bybit V5 Public WebSocket + REST feed
 using the exact frozen live production `Strategy B v2` pooled multi-depth LightGBM model
 (`strategy_b_gbdt_v2.json`, SHA-256 `409dbab56900...`, Pure-NumPy evaluator verified to
 0.000e+00 max abs error vs golden vectors — ZERO LightGBM native runtime dependency, ZERO
 private keys, ZERO real orders, ZERO modification to `bybit-strategy-b-paper.service`).
 
-Synchronized 5-Book A/B Design (all <= 1.0x gross leverage, $1000 reference, max_concurrent=4):
+Synchronized 6-Book A/B Design (all <= 1.0x gross leverage, $1000 reference, max_concurrent=4):
   - book0_ctrl_sb_200bp_1x           : Control — exact live prod 200bp, uniform 1.0x slot
   - book1_r31_200bp_p4_sync1_other05 : R31 200bp Winner — 1.0x broad_sync, 0.5x partial/isolated
   - book2_ctrl_sb_comb_120_200_1x    : Control — pooled {120, 200}bp, uniform 1.0x slot
-  - book3_r31_comb_p7_deep_iso025    : R31 Phase 3 Champion — {120,200}bp at 1.0x sync / 0.5x partial;
+  - book3_r31_comb_p7_deep_iso025    : R31 Phase 3 Candidate P7 — {120,200}bp at 1.0x sync / 0.5x partial;
                                        200bp-only at 0.25x isolated (100% inside {120,200} support)
-  - book4_r31_120bp_p1_anti_knife    : R31 120bp Winner — 120bp, 0.0x isolated / 1.0x partial & sync
+  - book4_r31_comb_p2_soft           : R31 Sealed-Holdout Winner P2 — {120,200}bp continuous soft sizing
+                                       (1.0x broad_sync / 0.5x partial_sync / 0.25x isolated; 0 signals dropped)
+  - book5_r31_comb_p6_depth_route    : R31 Sealed-Holdout #1 Champion P6 — 120bp ONLY in broad_sync (1.0x),
+                                       200bp-only in partial_sync (0.5x) and isolated (0.25x)
 """
 import asyncio
 import datetime
@@ -71,11 +74,17 @@ BOOK_SPECS = {
         "min_depth_by_regime": {"1_isolated": 200.0},
         "role": "r31_phase3_champion_p7",
     },
-    "book4_r31_120bp_p1_anti_knife": {
-        "depths": (120.0,),
-        "slot_mult": {"1_isolated": 0.00, "2_partial_sync": 1.00, "3_broad_sync": 1.00},
+    "book4_r31_comb_p2_soft": {
+        "depths": (200.0, 120.0),
+        "slot_mult": {"1_isolated": 0.25, "2_partial_sync": 0.50, "3_broad_sync": 1.00},
         "min_depth_by_regime": {},
-        "role": "r31_120bp_anti_knife_p1",
+        "role": "r31_sealed_winner_p2_soft",
+    },
+    "book5_r31_comb_p6_depth_route": {
+        "depths": (200.0, 120.0),
+        "slot_mult": {"1_isolated": 0.25, "2_partial_sync": 0.50, "3_broad_sync": 1.00},
+        "min_depth_by_regime": {"1_isolated": 200.0, "2_partial_sync": 200.0},
+        "role": "r31_sealed_winner_p6_depth_route",
     },
 }
 
@@ -1026,11 +1035,15 @@ class R31RegimeShadowDaemon:
         if self.requote_count % 15 == 1:
             b0 = self.books["book0_ctrl_sb_200bp_1x"].summary()
             b3 = self.books["book3_r31_comb_p7_deep_iso025"].summary()
+            b4 = self.books["book4_r31_comb_p2_soft"].summary()
+            b5 = self.books["book5_r31_comb_p6_depth_route"].summary()
             print(
                 f"[{utc_now_iso()}] [r31-shadow] HEARTBEAT req={self.requote_count} regime={regime} cb={cb_active} "
                 f"bbo={int(valid_bbo.sum())}/{self.ns} infer={self.last_infer_ms:.1f}ms "
                 f"b0_ctrl(n={b0['n_trades']},open={b0['n_open']},eq=${b0['equity_usd']:.2f}) "
-                f"b3_p7(n={b3['n_trades']},open={b3['n_open']},eq=${b3['equity_usd']:.2f})",
+                f"b3_p7(n={b3['n_trades']},open={b3['n_open']},eq=${b3['equity_usd']:.2f}) "
+                f"b4_p2(n={b4['n_trades']},open={b4['n_open']},eq=${b4['equity_usd']:.2f}) "
+                f"b5_p6(n={b5['n_trades']},open={b5['n_open']},eq=${b5['equity_usd']:.2f})",
                 flush=True,
             )
 
@@ -1230,7 +1243,7 @@ def main():
     daemon = R31RegimeShadowDaemon(model_path, state_dir, expected_sha=expected_sha, parity_spec_path=parity_spec)
     print(
         f"[{utc_now_iso()}] [r31-shadow] Loaded frozen {daemon.scorer.model_id} sha={daemon.scorer.sha256[:12]} "
-        f"parity_err={daemon.scorer.parity_max_err} [SHADOW ONLY, 5 A/B BOOKS]",
+        f"parity_err={daemon.scorer.parity_max_err} [SHADOW ONLY, {len(daemon.books)} A/B BOOKS]",
         flush=True,
     )
     asyncio.run(daemon.run())

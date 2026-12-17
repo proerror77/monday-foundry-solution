@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Cloud-native Aliyun Tokyo (bybit-paper-tyo) -> GCP Tokyo (MondayV3 3.2.0)
-// Read-only RSI-R31 5-Book Regime-Conditioned Sizing A/B Shadow projector (`ssh ... r31-shadow`).
+// Read-only RSI-R31 6-Book Regime-Conditioned Sizing A/B Shadow projector (`ssh ... r31-shadow`).
 // Verifies SHA-256 frozen Strategy B v2 model digest and heartbeat freshness fail-closed,
 // projects canonical MondayV3 Meta-Ontology objects (`PlaybookProgram`, `ExecutionReceipt`,
 // `Portfolio`, `MarginAccount`, `Balance`, `TradingMandate`, `ExecutionTelemetry`) via
@@ -42,10 +42,15 @@ export const R31_BOOK_METADATA = {
     label: 'Book 3 R31 Champion P7 (120+200bp 1.0x/0.5x; Isolated 200bp-Only 0.25x)',
     benchmark: 'R31 Phase 3 overall champion P7 vs Book 2 control ($1000 book)',
   },
-  book4_r31_120bp_p1_anti_knife: {
-    slug: 'book4-r31-120bp-p1',
-    label: 'Book 4 R31 120bp P1 Anti-Knife (0.0x Isolated / 1.0x Sync & Partial)',
-    benchmark: 'R31 Phase 2/3 120bp Anti-Knife winner ($1000 book)',
+  book4_r31_comb_p2_soft: {
+    slug: 'book4-r31-comb-p2',
+    label: 'Book 4 R31 Sealed Winner P2 (120+200bp Continuous Soft 1.0x/0.5x/0.25x)',
+    benchmark: 'R31 sealed-holdout winner P2 continuous soft sizing vs Book 2 control ($1000 book)',
+  },
+  book5_r31_comb_p6_depth_route: {
+    slug: 'book5-r31-comb-p6',
+    label: 'Book 5 R31 Sealed Champion P6 (Broad-Sync 120+200bp 1.0x; Partial/Isolated 200bp-Only 0.5x/0.25x)',
+    benchmark: 'R31 sealed-holdout #1 champion P6 depth routing + soft sizing vs Book 2 control ($1000 book)',
   },
 };
 
@@ -162,11 +167,11 @@ export function buildR31ShadowV3Batches(remote, nowMs = Date.now(), opts = {}) {
   const programs = [{
     key: programId,
     properties: {
-      title: `RSI-R31 Strategy B v2 Regime-Conditioned Sizing 5-Book A/B Shadow (${st.model_sha256.slice(0, 12)})`,
+      title: `RSI-R31 Strategy B v2 Regime-Conditioned Sizing 6-Book A/B Shadow (${st.model_sha256.slice(0, 12)})`,
       archetype: 'ContinuousQuoting',
       paradigm: 'hft_microstructure',
       addressedDirectiveRefs: R31_ADDRESSED_DIRECTIVES,
-      objective: 'Synchronized 5-book A/B shadow comparing frozen Strategy B v2 uniform controls vs R31 Phase 3 P4/P7/P1 regime-conditioned slot sizing and in-support {120,200}bp depth routing (SHADOW_ONLY_ZERO_REAL_MONEY; study gov:study:sync-flush-liquidity-gate-202612)',
+      objective: 'Synchronized 6-book A/B shadow comparing frozen Strategy B v2 uniform controls vs R31 sealed-adjudicated P4/P7/P2/P6 regime-conditioned slot sizing and in-support {120,200}bp depth routing (SHADOW_ONLY_ZERO_REAL_MONEY; study gov:study:sync-flush-liquidity-gate-202612; falsified P1 retired)',
       executionRules: {
         toxicityGuardMode: 'pull_quotes',
         legFailurePolicy: 'passive_flatten',
@@ -338,7 +343,9 @@ export function buildR31ShadowV3Batches(remote, nowMs = Date.now(), opts = {}) {
   }
 
   const rawTrades = Array.isArray(r31.trades) ? r31.trades : [];
-  const closedTradeCount = rawTrades.filter((t) => t && t.event === 'close' && t.sym && t.book).length;
+  const closedTradeCount = rawTrades.filter(
+    (t) => t && t.event === 'close' && t.sym && t.book && Object.hasOwn(books, t.book),
+  ).length;
 
   const orderedBatches = [
     ['PlaybookProgramSource', programs],
@@ -380,9 +387,29 @@ async function foundryPost(baseUrl, token, path, body) {
   });
   const payload = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(`POST ${path} failed (${res.status}): ${JSON.stringify(payload)}`);
+    const err = new Error(`POST ${path} failed (${res.status}): ${JSON.stringify(payload)}`);
+    err.status = res.status;
+    throw err;
   }
   return payload;
+}
+
+async function foundryPostWithTransientRetry(baseUrl, token, path, bodyOrFactory, maxAttempts = 3) {
+  let lastErr = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const body = typeof bodyOrFactory === 'function' ? bodyOrFactory(attempt) : bodyOrFactory;
+      return await foundryPost(baseUrl, token, path, body);
+    } catch (err) {
+      lastErr = err;
+      const retryable = err?.status >= 500 || err?.status === 429 || err?.name === 'TimeoutError';
+      if (!retryable || attempt === maxAttempts) {
+        throw err;
+      }
+      await delay(attempt * 3_000);
+    }
+  }
+  throw lastErr;
 }
 
 function pullTokyoR31Shadow({ host, sshKey, knownHosts }) {
@@ -422,7 +449,7 @@ export async function main() {
   const submitted = [];
   for (const [source, rows] of built.orderedBatches) {
     if (!rows.length) continue;
-    const res = await foundryPost(foundryUrl, token, '/ontology/services/submit_stream_batch', {
+    const res = await foundryPostWithTransientRetry(foundryUrl, token, '/ontology/services/submit_stream_batch', {
       source,
       stream: STREAM_NAME,
       batchId: `r31-v32-${runTag}-${source}`,
@@ -441,14 +468,14 @@ export async function main() {
     let state = item.state || 'pending';
     let last = null;
     if (item.txId) {
-      for (let attempt = 0; attempt < 50; attempt += 1) {
-        last = await foundryPost(foundryUrl, token, '/ontology/services/index_status', {
+      for (let attempt = 0; attempt < 120; attempt += 1) {
+        last = await foundryPostWithTransientRetry(foundryUrl, token, '/ontology/services/index_status', {
           id: item.txId,
           _organization: 'monday',
         });
         state = last.state || last.status || state;
         if (state === 'applied' || state === 'failed' || state === 'canceled') break;
-        await delay(500);
+        await delay(1_000);
       }
       if (state !== 'applied') {
         throw new Error(`Batch ${item.source} (${item.txId}) ended in state=${state}: ${JSON.stringify(last)}`);
@@ -459,12 +486,12 @@ export async function main() {
 
   const relate = {};
   for (const dom of ['Strategy', 'Trading']) {
-    relate[dom] = await foundryPost(foundryUrl, token, '/ontology/actions', {
+    relate[dom] = await foundryPostWithTransientRetry(foundryUrl, token, '/ontology/actions', () => ({
       action: 'RelateV3DomainRecords',
       input: { domain: dom },
       requestId: `r31-v32-relate-${dom}-${runTag}-${randomUUID().slice(0, 8)}`,
       organization: 'monday',
-    });
+    }));
   }
 
   console.log(JSON.stringify({
