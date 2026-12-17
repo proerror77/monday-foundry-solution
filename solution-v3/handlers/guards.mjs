@@ -7,9 +7,22 @@ const ALLOWED_RECEIPT_PREFIX_RE = /^(?:monday-executor:|monday:|ActivateStrategy
 const SHA256_RE = /^[a-f0-9]{64}$/;
 
 const REVIEWABLE_TYPES = new Set([
-  'MarketRegime', 'Opportunity', 'TradingMandate', 'Portfolio', 'MarginAccount',
+  'MarketRegime', 'Opportunity', 'PlaybookProgram', 'TradingMandate', 'Portfolio', 'MarginAccount',
   'Balance', 'PositionGroup', 'Position', 'Study',
 ]);
+
+const UNRESOLVED_REVIEW_STATES = new Set([
+  'pending_review', 'acknowledged', 'investigating', 'mitigated', 'hard_blocked',
+]);
+const BLOCKING_DRIFT_STATES = new Set(['state_mismatch', 'digest_mismatch', 'heartbeat_lost']);
+const INVALID_UPSTREAM_HEALTH = new Set(['model_invalidated', 'data_stale', 'evaluation_failed']);
+
+function hasUnresolvedReview(reviews) {
+  return (reviews ?? []).some((r) => {
+    const st = r.properties?.status;
+    return st ? UNRESOLVED_REVIEW_STATES.has(st) || !['resolved', 'dismissed'].includes(st) : false;
+  });
+}
 
 async function tryRead(objects, ref) {
   try {
@@ -76,18 +89,59 @@ export const guards = {
       : null;
     if (!policy) return false;
 
-    // 3. Zero unresolved OperationalReviews attached to this Mandate
-    const reviews = await objects.follow(mandate, 'reviews');
-    const hasBlockingReview = reviews.some((r) => {
-      const st = r.properties?.status;
-      return !['resolved', 'dismissed'].includes(st);
-    });
-    if (hasBlockingReview) return false;
+    // 3. No active state/digest drift or heartbeat loss on this Mandate
+    if (BLOCKING_DRIFT_STATES.has(mp.syncDriftStatus)) return false;
+    if (mp.observedDigest && mp.configDigest && mp.observedDigest !== mp.configDigest) return false;
 
-    // 4. Every linked MarginAccount must be reconciled (no ledger mismatch)
+    // 4. Zero unresolved OperationalReviews attached to this Mandate
+    const reviews = await objects.follow(mandate, 'reviews');
+    if (hasUnresolvedReview(reviews)) return false;
+
+    // 5. Every linked MarginAccount must be reconciled and active (no ledger mismatch or restriction)
     for (const accId of mp.marginAccountRefs ?? []) {
       const acc = await tryRead(objects, { type: 'MarginAccount', id: accId });
       if (!acc || acc.properties?.reconciliationStatus !== 'reconciled') return false;
+      if (['restricted', 'closed'].includes(acc.properties?.status)) return false;
+    }
+
+    // 6. Upstream PlaybookProgram, Model/Data health & EvaluationReport cascade guard
+    let allowedRegimes = null;
+    if (mp.programRef) {
+      const programRef = { type: 'PlaybookProgram', id: mp.programRef };
+      const program = await tryRead(objects, programRef);
+      if (program) {
+        if (INVALID_UPSTREAM_HEALTH.has(program.properties?.upstreamHealth)) return false;
+        if (Array.isArray(program.properties?.applicableRegimes)) {
+          allowedRegimes = new Set(program.properties.applicableRegimes);
+        }
+        const progReviews = await objects.follow(programRef, 'reviews');
+        if (hasUnresolvedReview(progReviews)) return false;
+        const linkedEvals = await objects.follow(programRef, 'evaluations');
+        const queriedEvals = await queryAll(objects, { type: 'EvaluationReport', where: { programRef: mp.programRef } });
+        const allEvals = [...linkedEvals, ...queriedEvals];
+        if (allEvals.some((e) => e.properties?.conclusion === 'does_not_meet')) return false;
+      }
+    }
+
+    // 7. Upstream MarketRegime toxicity/congestion cascade guard across target markets
+    for (const mktId of mp.targetMarketRefs ?? []) {
+      const regimes = await objects.follow({ type: 'Market', id: mktId }, 'regimes');
+      for (const reg of regimes) {
+        const regState = reg.properties?.regimeState;
+        if (['toxic_flow_spike', 'chain_congested'].includes(regState)) {
+          if (!allowedRegimes || !allowedRegimes.has(regState)) return false;
+        }
+        const regReviews = await objects.follow(reg.ref, 'reviews');
+        if (hasUnresolvedReview(regReviews)) return false;
+      }
+    }
+
+    // 8. Downstream PositionGroup imbalance / review cascade guard
+    const groups = await objects.follow(mandate, 'positionGroups');
+    for (const grp of groups) {
+      if (grp.properties?.state === 'LegImbalanced') return false;
+      const grpReviews = await objects.follow(grp.ref, 'reviews');
+      if (hasUnresolvedReview(grpReviews)) return false;
     }
 
     return true;

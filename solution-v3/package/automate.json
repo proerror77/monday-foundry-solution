@@ -189,5 +189,130 @@
       },
       "enabled": true
     }
+  },
+  {
+    "name": "ReviewMandateHeartbeatLost",
+    "description": "当前线驻场作战令心跳失联（syncDriftStatus=heartbeat_lost，超 120s 无新鲜回报）时在 1–2 分钟内自动开出失联拦截工单",
+    "workflow": {
+      "name": "ReviewMandateHeartbeatLostWorkflow",
+      "description": "发现前线节点或执行守护进程失联时自动挂起审批并创建失联复核工单",
+      "steps": [
+        {
+          "name": "OpenHeartbeatLostReview",
+          "action": "OpenOperationalReview",
+          "input": {
+            "reviewId": {
+              "literal": "auto-review:mandate-heartbeat-lost:"
+            },
+            "target": {
+              "object": true
+            },
+            "reason": {
+              "literal": "前线驻场作战令心跳超过 120 秒未更新（heartbeat_lost），已自动归入失联异常动态集并阻断晋升。"
+            },
+            "recommendations": {
+              "literal": "立即排查对应阿里云/AWS ECS 节点进程存活、网络连通性与只读导出通道，核清前线真实持仓后再恢复。"
+            }
+          }
+        }
+      ]
+    },
+    "rule": {
+      "name": "ReviewMandateHeartbeatLost",
+      "query": {
+        "type": "TradingMandate",
+        "where": {
+          "syncDriftStatus": "heartbeat_lost"
+        }
+      },
+      "enabled": true
+    }
+  },
+  {
+    "name": "ReviewMandateStateOrDigestDrift",
+    "description": "当大脑期望态与前线观测态或运行摘要持续漂移（state_mismatch / digest_mismatch）时自动开出脑裂拦截工单",
+    "workflow": {
+      "name": "ReviewMandateStateOrDigestDriftWorkflow",
+      "description": "监测 desiredState != observedState 或 configDigest != observedDigest 脑裂漂移并自动拦截晋升",
+      "steps": [
+        {
+          "name": "OpenMandateDriftReview",
+          "action": "OpenOperationalReview",
+          "input": {
+            "reviewId": {
+              "literal": "auto-review:mandate-drift:"
+            },
+            "target": {
+              "object": true
+            },
+            "reason": {
+              "literal": "大脑期望态与前线观测态或运行配置摘要发生持续漂移（state_mismatch / digest_mismatch），存在脑裂风险。"
+            },
+            "recommendations": {
+              "literal": "比对前线 ExecutionReceipt 摘要与签名 monday.runtime_bundle.v1，核验后执行受控同步或挂起。"
+            }
+          }
+        }
+      ]
+    },
+    "rule": {
+      "name": "ReviewMandateStateOrDigestDrift",
+      "query": {
+        "type": "TradingMandate",
+        "filter": {
+          "op": "in",
+          "property": "syncDriftStatus",
+          "values": [
+            "state_mismatch",
+            "digest_mismatch"
+          ]
+        }
+      },
+      "enabled": true
+    }
+  },
+  {
+    "name": "ReviewUpstreamProgramInvalidation",
+    "description": "当上游数据快照、训练模型或盲测评估失效（PlaybookProgram.upstreamHealth != healthy）时自动开单并触发下游作战令级联阻断",
+    "workflow": {
+      "name": "ReviewUpstreamProgramInvalidationWorkflow",
+      "description": "在失效剧本上创建未关闭复核工单，自动沿图点亮受波及作战令与持仓动态传染集并级联阻断晋升",
+      "steps": [
+        {
+          "name": "OpenUpstreamInvalidationReview",
+          "action": "OpenOperationalReview",
+          "input": {
+            "reviewId": {
+              "literal": "auto-review:upstream-program-invalid:"
+            },
+            "target": {
+              "object": true
+            },
+            "reason": {
+              "literal": "上游数据、训练模型工件或独立评估已失效（upstreamHealth != healthy），下游所有关联作战令与持仓已被纳入动态传染集并阻断晋升。"
+            },
+            "recommendations": {
+              "literal": "检查受波及作战令动态传染集，暂停受影响策略并在完成重新评估与盲测验证前禁止放行。"
+            }
+          }
+        }
+      ]
+    },
+    "rule": {
+      "name": "ReviewUpstreamProgramInvalidation",
+      "query": {
+        "type": "PlaybookProgram",
+        "filter": {
+          "op": "in",
+          "property": "upstreamHealth",
+          "values": [
+            "model_invalidated",
+            "data_stale",
+            "evaluation_failed"
+          ]
+        }
+      },
+      "enabled": true
+    }
   }
 ]

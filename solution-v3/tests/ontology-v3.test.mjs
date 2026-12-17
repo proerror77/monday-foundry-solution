@@ -23,9 +23,9 @@ const roles = JSON.parse(readFileSync(new URL('../policies/roles.json', import.m
 const builtPkg = JSON.parse(readFileSync(new URL('../package/mondayv3.package.json', import.meta.url), 'utf8'));
 const builtImplBytes = readFileSync(new URL('../package/implementation.mjs', import.meta.url), 'utf8');
 
-test('MondayV3 3.1.0 compiles cleanly with 25 orthogonal business objects (+ Scenario + 5 ProcessLogs) and Chinese metadata', () => {
+test('MondayV3 3.1.1 compiles cleanly with 25 orthogonal business objects (+ Scenario + 5 ProcessLogs) and Chinese metadata', () => {
   ontologySchema.parse(document);
-  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.1.0']);
+  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.1.1']);
   assert.notEqual(model.document.id, v2.id);
   assert.equal(builtPkg.digest, model.digest, 'Built mondayv3.package.json matches live model digest');
   assert.equal(DOMAINS.map((d) => d.apiName).join(','), 'Market,Opportunity,Strategy,Trading,Risk,Research');
@@ -177,7 +177,7 @@ test('Scenarios, DecisionPolicies, Machinery SLAs, Automate rules, and Algebraic
   const reviewLog = model.object('OperationalReviewStatusLog');
   assert.ok(reviewLog.machinery.states.some((s) => s.name === 'pending_review' && s.dwellSeconds === 3600));
 
-  assert.equal(V3_AUTOMATE_RULES.length, 5);
+  assert.equal(V3_AUTOMATE_RULES.length, 8);
   let hasInterfaceRule = false;
   for (const entry of V3_AUTOMATE_RULES) {
     workflowSchema.parse(entry.workflow);
@@ -187,13 +187,14 @@ test('Scenarios, DecisionPolicies, Machinery SLAs, Automate rules, and Algebraic
   assert.ok(hasInterfaceRule, 'At least one Automate rule must query an Interface directly');
 
   const ops = buildV3OperationsSpec();
-  assert.equal(ops.savedObjectSets.length, 6);
+  assert.equal(ops.savedObjectSets.length, 9);
   const opsUsed = new Set();
   for (const saved of ops.savedObjectSets) {
+    assert.equal(saved.mode, 'dynamic', `Saved Object Set ${saved.name} must be dynamic`);
     const parsed = setExpressionSchema.parse(saved.expression);
     opsUsed.add(parsed.op);
   }
-  for (const expectedOp of ['difference', 'intersection', 'traverse', 'query']) {
+  for (const expectedOp of ['difference', 'intersection', 'union', 'traverse', 'query']) {
     assert.ok(opsUsed.has(expectedOp), `Algebraic Object Sets must exercise ${expectedOp}`);
   }
 });

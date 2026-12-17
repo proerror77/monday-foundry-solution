@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
-  "version": "3.1.0",
-  "digest": "013e7f7577cfbe87ece2ad2e8904734bb3ae07a64634033c6d29c0ffb90e076d",
+  "version": "3.1.1",
+  "digest": "681739efbd3f69d90e0acb8c5441960b5a2ac4e0a930a21abde39b49c6819cc3",
   "document": {
     "id": "MondayV3",
-    "version": "3.1.0",
+    "version": "3.1.1",
     "sharedProperties": [
       {
         "description": "物理事件发生时间（交易所撮合或区块打包时间）",
@@ -3436,6 +3436,19 @@
               "version": "1.0.0"
             }
           },
+          "upstreamHealth": {
+            "description": "上游数据快照、训练模型与独立评估健康状态（失效时自动沿图传染并阻断下游晋升）",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "healthy",
+                "model_invalidated",
+                "data_stale",
+                "evaluation_failed"
+              ]
+            },
+            "required": false
+          },
           "knownAt": {
             "description": "Shared property",
             "schema": {},
@@ -3472,6 +3485,23 @@
             },
             "links": {},
             "actions": {}
+          },
+          "Reviewable": {
+            "properties": {},
+            "links": {
+              "reviews": "reviews"
+            },
+            "actions": {
+              "openReview": {
+                "action": "OpenOperationalReview",
+                "parameters": {
+                  "reviewId": "reviewId",
+                  "target": "target",
+                  "reason": "reason",
+                  "recommendations": "recommendations"
+                }
+              }
+            }
           }
         }
       },
@@ -3764,6 +3794,37 @@
               "name": "Sha256Digest",
               "version": "1.0.0"
             }
+          },
+          "observedDigest": {
+            "description": "前线宿主机实测运行的配置/签名包 SHA-256 摘要（与 configDigest 失配触发漂移告警）",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            }
+          },
+          "syncDriftStatus": {
+            "description": "大脑期望态与前线观测态、配置摘要及心跳的新鲜对齐状态",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "in_sync",
+                "state_mismatch",
+                "digest_mismatch",
+                "heartbeat_lost",
+                "unknown"
+              ]
+            },
+            "required": false
+          },
+          "heartbeatAgeSeconds": {
+            "description": "前线最新心跳距今秒数（超过 120 秒判定失联）",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": false
           },
           "requestedBy": {
             "description": "发起或最后变更该作战令的主体身份",
@@ -5287,6 +5348,7 @@
               "enum": [
                 "MarketRegime",
                 "Opportunity",
+                "PlaybookProgram",
                 "TradingMandate",
                 "Portfolio",
                 "MarginAccount",
@@ -5323,8 +5385,16 @@
             },
             "required": false
           },
+          "programRef": {
+            "description": "关联上游数据/模型失效的可执行剧本",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false
+          },
           "mandateRef": {
-            "description": "关联被挂起或异常的驻场作战令",
+            "description": "关联被挂起、漂移或失联的驻场作战令",
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
@@ -5392,6 +5462,9 @@
                 "ledger_mismatch",
                 "oracle_rule_dispute",
                 "activation_failure",
+                "heartbeat_lost",
+                "state_or_digest_drift",
+                "upstream_invalidation",
                 "manual"
               ]
             },
@@ -9654,8 +9727,22 @@
         }
       },
       {
+        "apiName": "OperationalReviewPlaybookProgram",
+        "description": "关联上游数据/模型失效的可执行剧本",
+        "from": {
+          "type": "OperationalReview",
+          "name": "program",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "PlaybookProgram",
+          "name": "reviews",
+          "cardinality": "many"
+        }
+      },
+      {
         "apiName": "OperationalReviewMandate",
-        "description": "关联被挂起或异常的驻场作战令",
+        "description": "关联被挂起、漂移或失联的驻场作战令",
         "from": {
           "type": "OperationalReview",
           "name": "mandate",
@@ -14764,6 +14851,7 @@
           "codeDigest": "properties.codeDigest",
           "parameterDigest": "properties.parameterDigest",
           "bundleDigest": "properties.bundleDigest",
+          "upstreamHealth": "properties.upstreamHealth",
           "knownAt": "properties.knownAt"
         }
       },
@@ -14787,6 +14875,9 @@
           "observedState": "properties.observedState",
           "allocatedCapital": "properties.allocatedCapital",
           "configDigest": "properties.configDigest",
+          "observedDigest": "properties.observedDigest",
+          "syncDriftStatus": "properties.syncDriftStatus",
+          "heartbeatAgeSeconds": "properties.heartbeatAgeSeconds",
           "requestedBy": "properties.requestedBy",
           "observedAt": "properties.observedAt",
           "riskProfile": "properties.riskProfile",

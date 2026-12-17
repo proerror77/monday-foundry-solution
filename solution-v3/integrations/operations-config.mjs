@@ -117,11 +117,111 @@ export function buildV3OperationsSpec() {
         query: { type: 'Reconcilable', where: { reconciliationStatus: 'mismatch' } },
       },
     },
+    {
+      name: '期望态与观测态漂移或失联作战令动态集 (Desired != Observed / Heartbeat Lost)',
+      mode: 'dynamic',
+      expression: {
+        op: 'union',
+        sets: [
+          {
+            op: 'query',
+            query: {
+              type: 'TradingMandate',
+              filter: {
+                op: 'in',
+                property: 'syncDriftStatus',
+                values: ['state_mismatch', 'digest_mismatch', 'heartbeat_lost'],
+              },
+            },
+          },
+          {
+            op: 'query',
+            query: {
+              type: 'TradingMandate',
+              where: { desiredState: 'active' },
+              filter: {
+                op: 'in',
+                property: 'observedState',
+                values: ['suspended', 'retired', 'unknown'],
+              },
+            },
+          },
+        ],
+      },
+    },
+    {
+      name: '上游数据或模型失效波及作战令多跳传染集 (上游失效/不达标评估 -> 剧本 -> 驻场作战令)',
+      mode: 'dynamic',
+      expression: {
+        op: 'union',
+        sets: [
+          {
+            op: 'traverse',
+            set: {
+              op: 'query',
+              query: {
+                type: 'PlaybookProgram',
+                filter: {
+                  op: 'in',
+                  property: 'upstreamHealth',
+                  values: ['model_invalidated', 'data_stale', 'evaluation_failed'],
+                },
+              },
+            },
+            path: [{ link: 'mandates' }],
+          },
+          {
+            op: 'traverse',
+            set: {
+              op: 'query',
+              query: { type: 'EvaluationReport', where: { conclusion: 'does_not_meet' } },
+            },
+            path: [{ link: 'program' }, { link: 'mandates' }],
+          },
+        ],
+      },
+    },
+    {
+      name: '上游失效波及持仓敞口多跳传染集 (上游失效/不达标评估 -> 剧本 -> 作战令 -> 头寸包 -> 原子头寸)',
+      mode: 'dynamic',
+      expression: {
+        op: 'traverse',
+        set: {
+          op: 'union',
+          sets: [
+            {
+              op: 'traverse',
+              set: {
+                op: 'query',
+                query: {
+                  type: 'PlaybookProgram',
+                  filter: {
+                    op: 'in',
+                    property: 'upstreamHealth',
+                    values: ['model_invalidated', 'data_stale', 'evaluation_failed'],
+                  },
+                },
+              },
+              path: [{ link: 'mandates' }],
+            },
+            {
+              op: 'traverse',
+              set: {
+                op: 'query',
+                query: { type: 'EvaluationReport', where: { conclusion: 'does_not_meet' } },
+              },
+              path: [{ link: 'program' }, { link: 'mandates' }],
+            },
+          ],
+        },
+        path: [{ link: 'positionGroups' }, { link: 'positions' }],
+      },
+    },
   ];
 
   return {
     ontology: 'MondayV3',
-    version: '3.1.0',
+    version: '3.1.1',
     multiCloudComputeEndpoints: V3_MULTI_CLOUD_ENDPOINTS,
     pipelineSyncSchedules,
     dataHealthChecks: V3_DATA_HEALTH_CHECKS,

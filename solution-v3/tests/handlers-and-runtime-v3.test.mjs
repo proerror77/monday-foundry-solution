@@ -530,3 +530,90 @@ test('Contract 4 payloads project into MondayV3 3.1.0 ExecutionTelemetry, Margin
   ];
   assert.deepEqual(timeSeriesWindows(points, { size: 5, step: 1 }, 'avg'), [{ t: '2026-12-17T00:04:00Z', v: 3.0 }]);
 });
+
+test('3.1.1 dynamic closed-loop: drift/heartbeat loss & upstream invalidation cascade-block MandateApprovalIsEligible', async () => {
+  const baseRecords = {
+    'RiskPolicy:gov:risk:1': { policyId: 'gov:risk:1', allowLiveExecution: false },
+    'MarginAccount:src:acc:1': { accountId: 'src:acc:1', reconciliationStatus: 'reconciled', status: 'active' },
+    'PlaybookProgram:gov:prog:1': {
+      programId: 'gov:prog:1',
+      archetype: 'ContinuousQuoting',
+      paradigm: 'hft_microstructure',
+      upstreamHealth: 'healthy',
+      applicableRegimes: ['normal', 'mean_reverting'],
+      executionRules: { legFailurePolicy: 'passive_flatten' },
+      codeDigest: SHA_A,
+    },
+    'Market:src:mkt:1': { marketId: 'src:mkt:1', venueRef: 'src:venue:bybit' },
+    'MarketRegime:src:reg:1': { regimeId: 'src:reg:1', marketRef: 'src:mkt:1', regimeState: 'normal' },
+    'PositionGroup:src:grp:1': { groupId: 'src:grp:1', state: 'BalancedActive' },
+    'TradingMandate:gov:m:1': {
+      mandateId: 'gov:m:1',
+      programRef: 'gov:prog:1',
+      riskPolicyRef: 'gov:risk:1',
+      marginAccountRefs: ['src:acc:1'],
+      targetMarketRefs: ['src:mkt:1'],
+      computeEndpointResourceId: 'aliyun-tyo-ecs-edge',
+      environment: 'paper',
+      desiredState: 'active',
+      observedState: 'active',
+      syncDriftStatus: 'in_sync',
+      configDigest: SHA_A,
+      observedDigest: SHA_A,
+      requestedBy: 'strategy-deployment-agent',
+      state: 'AwaitingApproval',
+    },
+  };
+  const baseLinks = {
+    'Market:src:mkt:1:regimes': [{ type: 'MarketRegime', id: 'src:reg:1' }],
+    'TradingMandate:gov:m:1:positionGroups': [{ type: 'PositionGroup', id: 'src:grp:1' }],
+  };
+
+  // Baseline healthy graph approves cleanly under four-eyes
+  const gOk = mockGraph(baseRecords, baseLinks);
+  assert.equal(await guards.MandateApprovalIsEligible({ mandate: { type: 'TradingMandate', id: 'gov:m:1' } }, gOk.context('risk-officer')), true);
+
+  // 1. Heartbeat lost blocks approval
+  const gHb = mockGraph({ ...baseRecords, 'TradingMandate:gov:m:1': { ...baseRecords['TradingMandate:gov:m:1'], syncDriftStatus: 'heartbeat_lost' } }, baseLinks);
+  assert.equal(await guards.MandateApprovalIsEligible({ mandate: { type: 'TradingMandate', id: 'gov:m:1' } }, gHb.context('risk-officer')), false);
+
+  // 2. Digest mismatch blocks approval
+  const gDig = mockGraph({ ...baseRecords, 'TradingMandate:gov:m:1': { ...baseRecords['TradingMandate:gov:m:1'], observedDigest: SHA_B } }, baseLinks);
+  assert.equal(await guards.MandateApprovalIsEligible({ mandate: { type: 'TradingMandate', id: 'gov:m:1' } }, gDig.context('risk-officer')), false);
+
+  // 3. Upstream PlaybookProgram model invalidation cascades to block Mandate approval
+  const gProg = mockGraph({ ...baseRecords, 'PlaybookProgram:gov:prog:1': { ...baseRecords['PlaybookProgram:gov:prog:1'], upstreamHealth: 'model_invalidated' } }, baseLinks);
+  assert.equal(await guards.MandateApprovalIsEligible({ mandate: { type: 'TradingMandate', id: 'gov:m:1' } }, gProg.context('risk-officer')), false);
+
+  // 4. Upstream failed EvaluationReport cascades to block Mandate approval
+  const gEval = mockGraph(
+    { ...baseRecords, 'EvaluationReport:gov:eval:fail': { reportId: 'gov:eval:fail', programRef: 'gov:prog:1', conclusion: 'does_not_meet' } },
+    { ...baseLinks, 'PlaybookProgram:gov:prog:1:evaluations': [{ type: 'EvaluationReport', id: 'gov:eval:fail' }] },
+  );
+  assert.equal(await guards.MandateApprovalIsEligible({ mandate: { type: 'TradingMandate', id: 'gov:m:1' } }, gEval.context('risk-officer')), false);
+
+  // 5. Toxic flow MarketRegime on target market cascades to block Mandate approval
+  const gToxic = mockGraph({ ...baseRecords, 'MarketRegime:src:reg:1': { regimeId: 'src:reg:1', marketRef: 'src:mkt:1', regimeState: 'toxic_flow_spike' } }, baseLinks);
+  assert.equal(await guards.MandateApprovalIsEligible({ mandate: { type: 'TradingMandate', id: 'gov:m:1' } }, gToxic.context('risk-officer')), false);
+
+  // 6. Downstream LegImbalanced PositionGroup cascades to block Mandate approval
+  const gLeg = mockGraph({ ...baseRecords, 'PositionGroup:src:grp:1': { groupId: 'src:grp:1', state: 'LegImbalanced' } }, baseLinks);
+  assert.equal(await guards.MandateApprovalIsEligible({ mandate: { type: 'TradingMandate', id: 'gov:m:1' } }, gLeg.context('risk-officer')), false);
+
+  // 7. OpenOperationalReview on PlaybookProgram works and triggers upstream cascade block
+  const gProgRev = mockGraph(baseRecords, baseLinks);
+  assert.equal(await guards.CanOpenOperationalReview({ reviewId: 'auto-review:upstream-program-invalid:1', target: { type: 'PlaybookProgram', id: 'gov:prog:1' } }, gProgRev.context('operator')), true);
+  await edits.OpenOperationalReview({
+    reviewId: 'auto-review:upstream-program-invalid:',
+    target: { type: 'PlaybookProgram', id: 'gov:prog:1' },
+    reason: '模型工件已撤销',
+    recommendations: '暂停下游作战令',
+  }, gProgRev.context('operator'));
+  // Link back-nav `PlaybookProgram:gov:prog:1:reviews` so follow simulates graph edge
+  const revId = [...gProgRev.records.keys()].find((k) => k.startsWith('OperationalReview:')).slice('OperationalReview:'.length);
+  const gProgRevBlocked = mockGraph(Object.fromEntries(gProgRev.records), {
+    ...baseLinks,
+    'PlaybookProgram:gov:prog:1:reviews': [{ type: 'OperationalReview', id: revId }],
+  });
+  assert.equal(await guards.MandateApprovalIsEligible({ mandate: { type: 'TradingMandate', id: 'gov:m:1' } }, gProgRevBlocked.context('risk-officer')), false);
+});

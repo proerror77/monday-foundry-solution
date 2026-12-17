@@ -396,9 +396,22 @@ const ALLOWED_RECEIPT_PREFIX_RE = /^(?:monday-executor:|monday:|ActivateStrategy
 const SHA256_RE = /^[a-f0-9]{64}$/;
 
 const REVIEWABLE_TYPES = new Set([
-  'MarketRegime', 'Opportunity', 'TradingMandate', 'Portfolio', 'MarginAccount',
+  'MarketRegime', 'Opportunity', 'PlaybookProgram', 'TradingMandate', 'Portfolio', 'MarginAccount',
   'Balance', 'PositionGroup', 'Position', 'Study',
 ]);
+
+const UNRESOLVED_REVIEW_STATES = new Set([
+  'pending_review', 'acknowledged', 'investigating', 'mitigated', 'hard_blocked',
+]);
+const BLOCKING_DRIFT_STATES = new Set(['state_mismatch', 'digest_mismatch', 'heartbeat_lost']);
+const INVALID_UPSTREAM_HEALTH = new Set(['model_invalidated', 'data_stale', 'evaluation_failed']);
+
+function hasUnresolvedReview(reviews) {
+  return (reviews ?? []).some((r) => {
+    const st = r.properties?.status;
+    return st ? UNRESOLVED_REVIEW_STATES.has(st) || !['resolved', 'dismissed'].includes(st) : false;
+  });
+}
 
 async function tryReadGuard(objects, ref) {
   try {
@@ -465,18 +478,59 @@ const guards = {
       : null;
     if (!policy) return false;
 
-    // 3. Zero unresolved OperationalReviews attached to this Mandate
-    const reviews = await objects.follow(mandate, 'reviews');
-    const hasBlockingReview = reviews.some((r) => {
-      const st = r.properties?.status;
-      return !['resolved', 'dismissed'].includes(st);
-    });
-    if (hasBlockingReview) return false;
+    // 3. No active state/digest drift or heartbeat loss on this Mandate
+    if (BLOCKING_DRIFT_STATES.has(mp.syncDriftStatus)) return false;
+    if (mp.observedDigest && mp.configDigest && mp.observedDigest !== mp.configDigest) return false;
 
-    // 4. Every linked MarginAccount must be reconciled (no ledger mismatch)
+    // 4. Zero unresolved OperationalReviews attached to this Mandate
+    const reviews = await objects.follow(mandate, 'reviews');
+    if (hasUnresolvedReview(reviews)) return false;
+
+    // 5. Every linked MarginAccount must be reconciled and active (no ledger mismatch or restriction)
     for (const accId of mp.marginAccountRefs ?? []) {
       const acc = await tryReadGuard(objects, { type: 'MarginAccount', id: accId });
       if (!acc || acc.properties?.reconciliationStatus !== 'reconciled') return false;
+      if (['restricted', 'closed'].includes(acc.properties?.status)) return false;
+    }
+
+    // 6. Upstream PlaybookProgram, Model/Data health & EvaluationReport cascade guard
+    let allowedRegimes = null;
+    if (mp.programRef) {
+      const programRef = { type: 'PlaybookProgram', id: mp.programRef };
+      const program = await tryReadGuard(objects, programRef);
+      if (program) {
+        if (INVALID_UPSTREAM_HEALTH.has(program.properties?.upstreamHealth)) return false;
+        if (Array.isArray(program.properties?.applicableRegimes)) {
+          allowedRegimes = new Set(program.properties.applicableRegimes);
+        }
+        const progReviews = await objects.follow(programRef, 'reviews');
+        if (hasUnresolvedReview(progReviews)) return false;
+        const linkedEvals = await objects.follow(programRef, 'evaluations');
+        const queriedEvals = await queryAllGuard(objects, { type: 'EvaluationReport', where: { programRef: mp.programRef } });
+        const allEvals = [...linkedEvals, ...queriedEvals];
+        if (allEvals.some((e) => e.properties?.conclusion === 'does_not_meet')) return false;
+      }
+    }
+
+    // 7. Upstream MarketRegime toxicity/congestion cascade guard across target markets
+    for (const mktId of mp.targetMarketRefs ?? []) {
+      const regimes = await objects.follow({ type: 'Market', id: mktId }, 'regimes');
+      for (const reg of regimes) {
+        const regState = reg.properties?.regimeState;
+        if (['toxic_flow_spike', 'chain_congested'].includes(regState)) {
+          if (!allowedRegimes || !allowedRegimes.has(regState)) return false;
+        }
+        const regReviews = await objects.follow(reg.ref, 'reviews');
+        if (hasUnresolvedReview(regReviews)) return false;
+      }
+    }
+
+    // 8. Downstream PositionGroup imbalance / review cascade guard
+    const groups = await objects.follow(mandate, 'positionGroups');
+    for (const grp of groups) {
+      if (grp.properties?.state === 'LegImbalanced') return false;
+      const grpReviews = await objects.follow(grp.ref, 'reviews');
+      if (hasUnresolvedReview(grpReviews)) return false;
     }
 
     return true;
@@ -584,6 +638,18 @@ const queries = {
 
     const evals = await queryAllQuery(objects, { type: 'EvaluationReport', where: { programRef: mp.programRef } });
     const passingEval = evals.find((e) => e.properties?.conclusion === 'meets_objectives' && e.properties?.sealedEvaluationHash);
+    if (['model_invalidated', 'data_stale', 'evaluation_failed'].includes(pp.upstreamHealth)) {
+      compatibilityIssues.push(`upstream_program_invalid:${pp.upstreamHealth}`);
+    }
+    if (evals.some((e) => e.properties?.conclusion === 'does_not_meet')) {
+      compatibilityIssues.push(`failed_evaluation_on_program:${mp.programRef}`);
+    }
+    if (['state_mismatch', 'digest_mismatch', 'heartbeat_lost'].includes(mp.syncDriftStatus)) {
+      compatibilityIssues.push(`mandate_sync_drift:${mp.syncDriftStatus}`);
+    }
+    if (mp.observedDigest && mp.configDigest && mp.observedDigest !== mp.configDigest) {
+      compatibilityIssues.push('mandate_observed_digest_mismatch');
+    }
 
     return {
       schemaVersion: 'monday.ontology_compiled_bundle.v3_1',
@@ -594,6 +660,8 @@ const queries = {
       paradigm: pp.paradigm,
       compatible: compatibilityIssues.length === 0,
       compatibilityIssues,
+      upstreamHealth: pp.upstreamHealth ?? 'healthy',
+      syncDriftStatus: mp.syncDriftStatus ?? 'unknown',
       sealedEvaluationHash: passingEval?.properties?.sealedEvaluationHash ?? null,
       modelArtifactResourceId: pp.modelArtifactResourceId ?? null,
       factorAstJson: pp.factorAstJson ?? null,
@@ -698,18 +766,29 @@ const queries = {
 
     const evals = await queryAllQuery(objects, { type: 'EvaluationReport', where: { programRef: mp.programRef } });
     const hasSealedEvaluation = evals.some((e) => e.properties?.conclusion === 'meets_objectives' && Boolean(e.properties?.sealedEvaluationHash));
+    const hasFailedEvaluation = evals.some((e) => e.properties?.conclusion === 'does_not_meet');
+    const program = mp.programRef ? await tryReadQuery(objects, { type: 'PlaybookProgram', id: mp.programRef }) : null;
+    const upstreamHealthy = !['model_invalidated', 'data_stale', 'evaluation_failed'].includes(program?.properties?.upstreamHealth)
+      && !hasFailedEvaluation;
+    const driftFree = !['state_mismatch', 'digest_mismatch', 'heartbeat_lost'].includes(mp.syncDriftStatus)
+      && (!mp.observedDigest || mp.observedDigest === mp.configDigest);
     const riskPolicyValid = Boolean(policy);
     const liveEligible = riskPolicyValid
       && Boolean(policy?.properties?.allowLiveExecution)
       && ledgerReconciled
       && blockingReviewCount === 0
-      && hasSealedEvaluation;
+      && hasSealedEvaluation
+      && upstreamHealthy
+      && driftFree;
 
     return {
       mandateId: mp.mandateId,
       state: mp.state,
       desiredState: mp.desiredState,
       observedState: mp.observedState,
+      syncDriftStatus: mp.syncDriftStatus ?? 'unknown',
+      upstreamHealthy,
+      driftFree,
       riskPolicyValid,
       ledgerReconciled,
       blockingReviewCount,
@@ -911,6 +990,7 @@ const queries = {
 const REVIEWABLE_TARGET_LINK = {
   MarketRegime: { prop: 'marketRegimeRef', link: 'OperationalReviewMarketRegime', label: '市场体制异常' },
   Opportunity: { prop: 'opportunityRef', link: 'OperationalReviewOpportunity', label: '交易机会成本复核' },
+  PlaybookProgram: { prop: 'programRef', link: 'OperationalReviewPlaybookProgram', label: '上游剧本与模型失效复核' },
   TradingMandate: { prop: 'mandateRef', link: 'OperationalReviewMandate', label: '驻场作战令复核' },
   Portfolio: { prop: 'portfolioRef', link: 'OperationalReviewPortfolio', label: '投资组合风控复核' },
   MarginAccount: { prop: 'marginAccountRef', link: 'OperationalReviewMarginAccount', label: '隔离保证金与对账复核' },
@@ -1007,8 +1087,12 @@ function inferTriggerCategory(reviewId, targetType) {
   if (s.includes('margin')) return 'margin_low';
   if (s.includes('toxic')) return 'negative_markout_toxicity';
   if (s.includes('mismatch') || s.includes('reconciliation')) return 'ledger_mismatch';
+  if (s.includes('heartbeat')) return 'heartbeat_lost';
+  if (s.includes('drift')) return 'state_or_digest_drift';
+  if (s.includes('upstream')) return 'upstream_invalidation';
   if (s.includes('activation')) return 'activation_failure';
   if (targetType === 'MarketRegime') return 'regime_mismatch';
+  if (targetType === 'PlaybookProgram') return 'upstream_invalidation';
   return 'manual';
 }
 
@@ -1059,15 +1143,20 @@ function createEdits({ domainRelations }) {
       if (['LiveGuarded', 'ShadowProbing', 'PaperSimulating'].includes(toState) && receipt) {
         patch.observedState = 'active';
         patch.observedAt = receiptObservedAt ?? new Date().toISOString();
+        patch.syncDriftStatus = 'in_sync';
+        patch.heartbeatAgeSeconds = 0;
       } else if (toState === 'Suspended') {
         patch.observedState = 'suspended';
         patch.observedAt = receiptObservedAt ?? new Date().toISOString();
+        patch.syncDriftStatus = 'in_sync';
       } else if (toState === 'Retired') {
         patch.observedState = 'retired';
         patch.observedAt = receiptObservedAt ?? new Date().toISOString();
+        patch.syncDriftStatus = 'in_sync';
       } else if (toState === 'ActivationFailed') {
         patch.observedState = 'unknown';
         patch.observedAt = receiptObservedAt ?? new Date().toISOString();
+        patch.syncDriftStatus = 'state_mismatch';
       }
       await graph.edit(mandate, doc.revision, patch);
       if (receipt) {
@@ -1099,7 +1188,15 @@ function createEdits({ domainRelations }) {
             const targetIds = spec.many ? (Array.isArray(raw) ? raw : []) : (raw ? [raw] : []);
             if (!targetIds.length) continue;
             const current = await graph.follow(row.ref, spec.name);
-            const existing = new Set(current.map((item) => item.ref.id));
+            const desiredSet = new Set(targetIds);
+            const existing = new Set();
+            for (const item of current) {
+              if (!spec.many && !desiredSet.has(item.ref.id)) {
+                await graph.unlink({ type: spec.link, from: row.ref, to: item.ref });
+              } else {
+                existing.add(item.ref.id);
+              }
+            }
             for (const targetId of targetIds) {
               if (existing.has(targetId)) continue;
               const targetRef = { type: spec.to, id: targetId };

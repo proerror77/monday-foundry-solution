@@ -36,6 +36,9 @@ export const strategyDomain = domain(
       codeDigest: valueField('Rust 执行内核二进制或规则版本 SHA-256', 'Sha256Digest', true),
       parameterDigest: valueField('参数与成本契约 SHA-256', 'Sha256Digest'),
       bundleDigest: valueField('签发 monday.runtime_bundle.v1 摘要', 'Sha256Digest'),
+      upstreamHealth: field('上游数据快照、训练模型与独立评估健康状态（失效时自动沿图传染并阻断下游晋升）', oneOf(
+        'healthy', 'model_invalidated', 'data_stale', 'evaluation_failed',
+      )),
       knownAt: sharedField('knownAt', false),
       mandateCount: derivedField(
         '当前加载该剧本的前线驻场作战令数量',
@@ -51,6 +54,7 @@ export const strategyDomain = domain(
           links: {},
           actions: {},
         },
+        Reviewable: reviewableImpl('reviews'),
       },
     }),
 
@@ -94,6 +98,11 @@ export const strategyDomain = domain(
       observedState: field('前线实测回读运行态', oneOf('active', 'suspended', 'retired', 'unknown'), true),
       allocatedCapital: structField('授权动用资金或测算本金上限', 'MoneyAmount', true),
       configDigest: valueField('编译后的运行配置与风控包 SHA-256 摘要', 'Sha256Digest', true),
+      observedDigest: valueField('前线宿主机实测运行的配置/签名包 SHA-256 摘要（与 configDigest 失配触发漂移告警）', 'Sha256Digest'),
+      syncDriftStatus: field('大脑期望态与前线观测态、配置摘要及心跳的新鲜对齐状态', oneOf(
+        'in_sync', 'state_mismatch', 'digest_mismatch', 'heartbeat_lost', 'unknown',
+      )),
+      heartbeatAgeSeconds: field('前线最新心跳距今秒数（超过 120 秒判定失联）', count),
       requestedBy: field('发起或最后变更该作战令的主体身份', text, true),
       observedAt: sharedField('eventAt', false),
       riskProfile: structField('该作战令当前承载的多维风险向量', 'RiskVectorSpec'),
