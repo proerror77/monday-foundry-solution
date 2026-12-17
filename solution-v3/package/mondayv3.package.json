@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
-  "version": "3.2.0",
-  "digest": "5acd89c0b93997792008a23e4a2ed692e08577c08179f269e7b98464d342f943",
+  "version": "3.2.1",
+  "digest": "3361279e53a844ff48b062a08979c2b4bfdf51cd7b073131388905624d1c4d2c",
   "document": {
     "id": "MondayV3",
-    "version": "3.2.0",
+    "version": "3.2.1",
     "sharedProperties": [
       {
         "description": "物理事件发生时间（交易所撮合或区块打包时间）",
@@ -591,7 +591,7 @@
       },
       {
         "apiName": "PricingSurfaceSpec",
-        "description": "多维截面定价面载荷（期权波动率曲面、永续资金费率、链上 Gas、CLMM 流动性与预测概率和）",
+        "description": "多维截面定价面载荷（期权波动率曲面、多周期永续资金费率与结算钟点、基差、流动性、链上 Gas、CLMM 与预测概率和）",
         "fields": {
           "markPrice": {
             "valueType": {
@@ -605,8 +605,42 @@
               "version": "1.0.0"
             }
           },
-          "fundingRateBps8h": {
+          "fundingRateBps": {
             "type": "number"
+          },
+          "fundingIntervalHours": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "maximum": 24
+          },
+          "nextFundingAt": {
+            "valueType": {
+              "name": "UtcTimestamp",
+              "version": "1.0.0"
+            }
+          },
+          "fundingRateBpsPerHour": {
+            "type": "number"
+          },
+          "fundingAprPct": {
+            "type": "number"
+          },
+          "fundingRateCapBps": {
+            "type": "number"
+          },
+          "fundingRateFloorBps": {
+            "type": "number"
+          },
+          "basisBps": {
+            "type": "number"
+          },
+          "openInterestUsd": {
+            "type": "number",
+            "minimum": 0
+          },
+          "volume24hUsd": {
+            "type": "number",
+            "minimum": 0
           },
           "impliedVolPct": {
             "type": "number",
@@ -1310,6 +1344,8 @@
           "regime",
           "opportunity",
           "spread",
+          "funding",
+          "carry",
           "cex",
           "dex",
           "mev",
@@ -1343,14 +1379,20 @@
           "QueryObservableFeed",
           "QueryEvidenceLineage",
           "QueryOpportunityCostAudit",
+          "QueryCrossVenueFundingSurface",
           "InspectObservableFreshness",
           "InspectEvidenceLineage",
-          "SimulateOpportunitySensitivity"
+          "SimulateOpportunitySensitivity",
+          "ScanCrossVenueFundingOpportunities"
         ],
         "instructions": [
           {
             "function": "QueryObservableFeed",
             "text": "先按 knownAt 检查跨市场截面新鲜度，再比较多维价差或事件隐含概率。"
+          },
+          {
+            "function": "ScanCrossVenueFundingOpportunities",
+            "text": "比较跨交易所永续资金费率套利时，一律按真实 fundingIntervalHours（1h/2h/4h/8h）小时化后再扣除双边手续费与不利基差。"
           },
           {
             "function": "SimulateOpportunitySensitivity",
@@ -2696,6 +2738,49 @@
               }
             ]
           },
+          "fundingSeriesRef": {
+            "description": "绑定 Foundry 原生小时化资金费率时序曲线（bps/h，跨 1h/2h/4h/8h 交易所统一换算）",
+            "schema": {
+              "type": "object",
+              "format": "eigos-timeseries-ref",
+              "properties": {
+                "sync": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 80
+                },
+                "seriesId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                },
+                "valueKind": {
+                  "type": "string",
+                  "enum": [
+                    "numeric",
+                    "string"
+                  ]
+                },
+                "unit": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 40
+                }
+              },
+              "required": [
+                "sync",
+                "seriesId"
+              ],
+              "additionalProperties": false
+            },
+            "required": false,
+            "typeClasses": [
+              {
+                "kind": "timeseries",
+                "name": "external-sync"
+              }
+            ]
+          },
           "spreadBpsSeries": {
             "description": "近期盘口或池子有效点差采样时序（bps）",
             "schema": {
@@ -2900,8 +2985,44 @@
               "version": "1.0.0"
             }
           },
+          "fundingRateBpsPerHour": {
+            "description": "统一小时化永续资金费率（bps/h = 单期费率 / 真实结算周期小时数）",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "BasisPoints",
+              "version": "1.0.0"
+            }
+          },
+          "fundingIntervalHours": {
+            "description": "该合约当前实时资金费结算周期（小时，如 1/2/4/8）",
+            "schema": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 24
+            },
+            "required": false
+          },
+          "fundingAprPct": {
+            "description": "按当前小时化资金费率换算的年化费率（%）",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "Percentage",
+              "version": "1.0.0"
+            }
+          },
+          "nextFundingAt": {
+            "description": "下一次资金费率结算 UTC 精确时刻",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "UtcTimestamp",
+              "version": "1.0.0"
+            }
+          },
           "pricingSurface": {
-            "description": "衍生品波动率曲面、资金费率、链上 Gas、CLMM Tick/流动性与事件概率和",
+            "description": "衍生品波动率曲面、多周期资金费率、基差、流动性、链上 Gas、CLMM 与事件概率和",
             "schema": {},
             "required": false,
             "struct": {
@@ -10614,6 +10735,52 @@
         }
       },
       {
+        "apiName": "QueryCrossVenueFundingSurface",
+        "description": "跨交易所按统一小时化资金费率（bps/h）与真实结算周期（1h/2h/4h/8h）排序查询全市场永续合约费率截面",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {}
+        },
+        "returns": {
+          "type": "object",
+          "properties": {
+            "columns": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "analytics-sql"
+          }
+        ],
+        "renderHints": {
+          "category": "market"
+        },
+        "version": "2.0.0",
+        "dependencies": {
+          "objectTypes": [
+            "MarketRegime"
+          ]
+        },
+        "implementation": {
+          "kind": "ontology_sql",
+          "sql": "SELECT \"regimeId\", \"marketRef\", \"fundingRateBpsPerHour\", \"fundingIntervalHours\", \"fundingAprPct\", \"nextFundingAt\", \"spreadBps\", \"eventAt\" FROM \"MarketRegime\" WHERE \"fundingRateBpsPerHour\" IS NOT NULL ORDER BY \"fundingRateBpsPerHour\" DESC",
+          "maxRows": 200
+        }
+      },
+      {
         "apiName": "embedTextLocal",
         "description": "纯本地零出网确定性 64 维中英文词元与字符双元组哈希语义向量化函数（满足零外网密钥与受保护对象零出网要求）",
         "parameters": {
@@ -11085,6 +11252,74 @@
           "objectTypes": [
             "Opportunity",
             "OpportunityLeg"
+          ]
+        }
+      },
+      {
+        "apiName": "ScanCrossVenueFundingOpportunities",
+        "description": "跨多交易所（1h/2h/4h/8h 不同结算周期统一小时化换算）实时扫描同标的永续合约资金费率套利机会，扣除往返双边手续费、不利建仓基差与滑点并输出回本小时数与结算钟点对齐度（支持 Scenario 推演）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "asOf": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "holdingHours": {
+              "type": "number",
+              "minimum": 1,
+              "maximum": 720
+            },
+            "minNetEdge24hBps": {
+              "type": "number",
+              "minimum": -10000,
+              "maximum": 10000
+            },
+            "minVolume24hUsd": {
+              "type": "number",
+              "minimum": 0
+            },
+            "feeMode": {
+              "type": "string",
+              "enum": [
+                "taker",
+                "maker"
+              ]
+            },
+            "extraSlippageBps": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1000
+            },
+            "maxAgeSeconds": {
+              "type": "integer",
+              "minimum": 60,
+              "maximum": 86400
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          }
+        },
+        "returns": {
+          "type": "object"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "cross-venue-funding-scanner"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "MarketRegime",
+            "Market",
+            "ExecutionVenue",
+            "Instrument",
+            "Underlying"
           ]
         }
       },
@@ -15026,6 +15261,7 @@
           "precisionSpec": "properties.precisionSpec",
           "status": "properties.status",
           "priceSeriesRef": "properties.priceSeriesRef",
+          "fundingSeriesRef": "properties.fundingSeriesRef",
           "spreadBpsSeries": "properties.spreadBpsSeries"
         }
       },
@@ -15046,6 +15282,10 @@
           "bidPrice": "properties.bidPrice",
           "askPrice": "properties.askPrice",
           "spreadBps": "properties.spreadBps",
+          "fundingRateBpsPerHour": "properties.fundingRateBpsPerHour",
+          "fundingIntervalHours": "properties.fundingIntervalHours",
+          "fundingAprPct": "properties.fundingAprPct",
+          "nextFundingAt": "properties.nextFundingAt",
           "pricingSurface": "properties.pricingSurface",
           "nativeEventId": "properties.nativeEventId"
         }

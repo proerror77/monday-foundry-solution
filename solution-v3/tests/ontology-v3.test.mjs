@@ -26,9 +26,9 @@ const roles = JSON.parse(readFileSync(new URL('../policies/roles.json', import.m
 const builtPkg = JSON.parse(readFileSync(new URL('../package/mondayv3.package.json', import.meta.url), 'utf8'));
 const builtImplBytes = readFileSync(new URL('../package/implementation.mjs', import.meta.url), 'utf8');
 
-test('MondayV3 3.2.0 compiles cleanly with 26 orthogonal business objects (+ Scenario + 5 ProcessLogs) and Chinese metadata', () => {
+test('MondayV3 3.2.1 compiles cleanly with 26 orthogonal business objects (+ Scenario + 5 ProcessLogs) and Chinese metadata', () => {
   ontologySchema.parse(document);
-  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.2.0']);
+  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.2.1']);
   assert.notEqual(model.document.id, v2.id);
   assert.equal(builtPkg.digest, model.digest, 'Built mondayv3.package.json matches live model digest');
   assert.equal(DOMAINS.map((d) => d.apiName).join(','), 'Market,Opportunity,Strategy,Trading,Risk,Research');
@@ -114,7 +114,13 @@ test('Rich Foundry metamodel is genuinely activated (ValueTypes, StructTypes, Sh
       }
     }
   }
-  assert.ok(tsProps.length >= 6, `expected >= 6 TimeSeries properties, got ${tsProps.length}`);
+  const pricingSurface = document.structTypes.find((s) => s.apiName === 'PricingSurfaceSpec');
+  assert.equal(pricingSurface.fields.fundingRateBps8h, undefined, 'Legacy hardcoded 8h funding field must be removed');
+  for (const fieldName of ['fundingRateBps', 'fundingIntervalHours', 'nextFundingAt', 'fundingRateBpsPerHour', 'fundingAprPct', 'basisBps', 'volume24hUsd']) {
+    assert.ok(pricingSurface.fields[fieldName], `PricingSurfaceSpec must declare ${fieldName}`);
+  }
+  assert.ok(tsProps.includes('Market.fundingSeriesRef'), 'Market must declare fundingSeriesRef native TimeSeries');
+  assert.ok(tsProps.length >= 7, `expected >= 7 TimeSeries properties, got ${tsProps.length}`);
   assert.ok(derivedProps.length >= 7, `expected >= 7 Derived properties, got ${derivedProps.length}`);
   assert.deepEqual(classifiedTypes.sort(), ['EvaluationReport', 'LearningDirective', 'ValidationSplit']);
 });
@@ -148,7 +154,8 @@ test('Every Domain Interface has >= 2 concrete implementors, inheritance expands
 
 test('Declarative ontology_sql Functions compile cleanly, quote camelCase identifiers for DataFusion, and target Interfaces', () => {
   const sqlFns = document.functionTypes.filter((f) => f.implementation?.kind === 'ontology_sql');
-  assert.equal(sqlFns.length, 7);
+  assert.equal(sqlFns.length, 8);
+  assert.ok(sqlFns.some((f) => f.apiName === 'QueryCrossVenueFundingSurface'));
   const queriedInterfaces = new Set();
   for (const fn of sqlFns) {
     const parsed = parseOntologySql(fn.implementation.sql, model);
@@ -196,7 +203,9 @@ test('Scenarios, DecisionPolicies, Machinery SLAs, Automate rules, and Algebraic
   assert.ok(hasOnModifiedRule, 'At least one Automate rule must exercise 5s onModified field-change trigger');
 
   const ops = buildV3OperationsSpec();
-  assert.equal(ops.savedObjectSets.length, 10);
+  assert.equal(ops.savedObjectSets.length, 11);
+  const fundingSet = ops.savedObjectSets.find((s) => s.name.includes('Funding Arb Bounded Net > 0'));
+  assert.deepEqual(fundingSet?.expression?.query?.filter, { op: 'gt', property: 'netEdgeBps', value: 0 });
   const opsUsed = new Set();
   for (const saved of ops.savedObjectSets) {
     assert.equal(saved.mode, 'dynamic', `Saved Object Set ${saved.name} must be dynamic`);
@@ -250,7 +259,8 @@ test('§7.3 airgap invariant: zero external effects, zero hot-path ledger mutati
   const ops = buildV3OperationsSpec();
   assert.equal(ops.pipelineSyncSchedules.length, V3_SOURCE_TYPES.length);
   assert.ok(ops.pipelineSyncSchedules.every((s) => s.quarantineOnSchemaError === true));
-  assert.equal(ops.timeSeriesSyncs.length, 3);
+  assert.equal(ops.timeSeriesSyncs.length, 4);
+  assert.ok(ops.timeSeriesSyncs.some((s) => s.sync === 'market-funding-rate-bps-per-hour'));
   assert.equal(ops.semanticSearchIndexes.length, 4);
   for (const idx of ops.semanticSearchIndexes) {
     const cfg = semanticConfigureSchema.parse({

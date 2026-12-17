@@ -1,6 +1,6 @@
 {
   "ontology": "MondayV3",
-  "version": "3.2.0",
+  "version": "3.2.1",
   "multiCloudComputeEndpoints": [
     {
       "name": "gcp-tyo-control-plane",
@@ -283,6 +283,13 @@
       "valueKind": "numeric"
     },
     {
+      "sync": "market-funding-rate-bps-per-hour",
+      "objectType": "Market",
+      "property": "fundingSeriesRef",
+      "unit": "bps_per_hour",
+      "valueKind": "numeric"
+    },
+    {
       "sync": "mandate-net-bps",
       "objectType": "TradingMandate",
       "property": "netBpsSeriesRef",
@@ -391,6 +398,7 @@
         "status",
         "poolId",
         "priceSeriesRef",
+        "fundingSeriesRef",
         "spreadBpsAvg5"
       ],
       "links": [
@@ -1009,6 +1017,25 @@
             ]
           }
         ]
+      }
+    },
+    {
+      "name": "跨所高净费率套利机会动态集 (Funding Arb Bounded Net > 0)",
+      "mode": "dynamic",
+      "expression": {
+        "op": "query",
+        "query": {
+          "type": "Opportunity",
+          "where": {
+            "opportunityFamily": "funding_arb",
+            "riskState": "bounded"
+          },
+          "filter": {
+            "op": "gt",
+            "property": "netEdgeBps",
+            "value": 0
+          }
+        }
       }
     }
   ]

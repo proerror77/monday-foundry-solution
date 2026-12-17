@@ -135,6 +135,7 @@ export const marketDomain = domain(
       precisionSpec: structField('精确 Tick/Lot 步长、最小名义额与预测价格上下界', 'MarketPrecisionSpec'),
       status: field('市场可交易状态', oneOf('trading', 'halted', 'delisted', 'unknown')),
       priceSeriesRef: timeSeriesRef('绑定 Foundry 原生高分辨率中间价/成交价时序曲线'),
+      fundingSeriesRef: timeSeriesRef('绑定 Foundry 原生小时化资金费率时序曲线（bps/h，跨 1h/2h/4h/8h 交易所统一换算）'),
       spreadBpsSeries: inlineTimeSeries('近期盘口或池子有效点差采样时序（bps）'),
       spreadBpsAvg5: derivedField(
         '引擎原生计算的 5 窗口滚动平均点差（bps）',
@@ -164,7 +165,11 @@ export const marketDomain = domain(
       bidPrice: valueField('买一价', 'DecimalString'),
       askPrice: valueField('卖一价', 'DecimalString'),
       spreadBps: valueField('当期盘口点差（bps）', 'BasisPoints'),
-      pricingSurface: structField('衍生品波动率曲面、资金费率、链上 Gas、CLMM Tick/流动性与事件概率和', 'PricingSurfaceSpec'),
+      fundingRateBpsPerHour: valueField('统一小时化永续资金费率（bps/h = 单期费率 / 真实结算周期小时数）', 'BasisPoints'),
+      fundingIntervalHours: field('该合约当前实时资金费结算周期（小时，如 1/2/4/8）', { type: 'number', exclusiveMinimum: 0, maximum: 24 }),
+      fundingAprPct: valueField('按当前小时化资金费率换算的年化费率（%）', 'Percentage'),
+      nextFundingAt: valueField('下一次资金费率结算 UTC 精确时刻', 'UtcTimestamp'),
+      pricingSurface: structField('衍生品波动率曲面、多周期资金费率、基差、流动性、链上 Gas、CLMM 与事件概率和', 'PricingSurfaceSpec'),
       nativeEventId: field('原始区块哈希或撮合序列定位符', text),
       interfaces: {
         PointInTimeObservation: {

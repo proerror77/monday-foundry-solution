@@ -705,6 +705,25 @@ function latestRegimeByEventAtQuery(regimes) {
   return latest;
 }
 
+function roundFundingNum(value, decimals = 4) {
+  if (!Number.isFinite(value)) return null;
+  const factor = 10 ** decimals;
+  return Math.round(value * factor) / factor;
+}
+
+function parsePerpUnitMultiplierQuery(venueSymbol, instrumentProps) {
+  const specMult = Number(instrumentProps?.derivativeSpec?.contractMultiplier);
+  if (Number.isFinite(specMult) && specMult > 0) return specMult;
+  const raw = String(venueSymbol ?? '').trim();
+  if (/^k[A-Z0-9]{2,}(?:$|[-_/])/.test(raw)) return 1000;
+  const upper = raw.toUpperCase();
+  const lead = upper.match(/^(1000000|10000|1000)(?=[A-Z])/);
+  if (lead) return Number(lead[1]);
+  const trail = upper.match(/^[A-Z]+(1000000|10000|1000)(?:USDT|USDC|USD|PERP|-)/);
+  if (trail) return Number(trail[1]);
+  return 1;
+}
+
 function fnv1aHash32(str, seed = 2166136261) {
   let h = seed >>> 0;
   for (let i = 0; i < str.length; i += 1) {
@@ -1239,6 +1258,258 @@ const queries = {
       stressedNetBps,
       remainsPositive: stressedNetBps > 0,
       flippedSign: baselineNetBps > 0 && stressedNetBps <= 0,
+    };
+  }),
+
+  ScanCrossVenueFundingOpportunities: scenarioSafe(async (input = {}, { objects }) => {
+    const holdingHours = Number.isFinite(input.holdingHours) ? input.holdingHours : 24;
+    const minNetEdge24hBps = Number.isFinite(input.minNetEdge24hBps) ? input.minNetEdge24hBps : 0;
+    const minVolume24hUsd = Number.isFinite(input.minVolume24hUsd) ? input.minVolume24hUsd : 1_000_000;
+    const feeMode = input.feeMode === 'maker' ? 'maker' : 'taker';
+    const extraSlippageBps = Number.isFinite(input.extraSlippageBps) ? input.extraSlippageBps : 2;
+    const maxAgeSeconds = Number.isFinite(input.maxAgeSeconds) ? input.maxAgeSeconds : 1800;
+    const limit = Number.isFinite(input.limit) ? Math.min(100, Math.max(1, Math.floor(input.limit))) : 25;
+
+    const [regimes, markets, instruments, venues, underlyings] = await Promise.all([
+      queryAllQuery(objects, { type: 'MarketRegime' }),
+      queryAllQuery(objects, { type: 'Market' }),
+      queryAllQuery(objects, { type: 'Instrument' }),
+      queryAllQuery(objects, { type: 'ExecutionVenue' }),
+      queryAllQuery(objects, { type: 'Underlying' }),
+    ]);
+
+    const marketById = new Map(markets.map((m) => [m.ref?.id ?? m.properties?.marketId, m]));
+    const instrumentById = new Map(instruments.map((i) => [i.ref?.id ?? i.properties?.instrumentId, i]));
+    const venueById = new Map(venues.map((v) => [v.ref?.id ?? v.properties?.venueId, v]));
+    const underlyingById = new Map(underlyings.map((u) => [u.ref?.id ?? u.properties?.underlyingId, u]));
+
+    const refMs = input.asOf ? Date.parse(input.asOf) : Date.now();
+    if (!Number.isFinite(refMs)) {
+      throw new Error(`Invalid asOf timestamp: ${input.asOf}`);
+    }
+    const maxAgeMs = maxAgeSeconds * 1000;
+
+    // Apply Point-in-Time asOf cutoff & freshness window BEFORE selecting each market's latest regime
+    const latestByMarket = new Map();
+    for (const reg of regimes) {
+      const mktId = reg.properties?.marketRef;
+      if (!mktId) continue;
+      const eventMs = Date.parse(reg.properties?.eventAt);
+      if (!Number.isFinite(eventMs) || eventMs > (refMs + 60_000) || (refMs - eventMs) > maxAgeMs) continue;
+      const prev = latestByMarket.get(mktId);
+      latestByMarket.set(mktId, prev ? latestRegimeByEventAtQuery([prev, reg]) : reg);
+    }
+
+    const byUnderlying = new Map();
+    const venueCoverage = {};
+    let scannedMarketCount = 0;
+    let skippedMissingPriceCount = 0;
+
+    for (const [mktId, reg] of latestByMarket.entries()) {
+      const mkt = marketById.get(mktId);
+      if (!mkt) continue;
+      const mkp = mkt.properties ?? {};
+      if (mkp.status && mkp.status !== 'trading') continue;
+
+      const inst = instrumentById.get(mkp.instrumentRef);
+      const ip = inst?.properties ?? {};
+      if (ip.productKind !== 'perpetual') continue;
+
+      const venue = venueById.get(mkp.venueRef);
+      const vp = venue?.properties ?? {};
+      if (vp.status && vp.status !== 'active') continue;
+
+      const rp = reg.properties ?? {};
+      const ps = rp.pricingSurface ?? {};
+
+      const intervalHours = Number(rp.fundingIntervalHours ?? ps.fundingIntervalHours);
+      if (!Number.isFinite(intervalHours) || intervalHours <= 0 || intervalHours > 24) continue;
+
+      const rawPeriodBps = Number(ps.fundingRateBps);
+      const ratePerHour = Number.isFinite(Number(rp.fundingRateBpsPerHour))
+        ? Number(rp.fundingRateBpsPerHour)
+        : Number.isFinite(Number(ps.fundingRateBpsPerHour))
+          ? Number(ps.fundingRateBpsPerHour)
+          : (Number.isFinite(rawPeriodBps) ? rawPeriodBps / intervalHours : Number.NaN);
+      if (!Number.isFinite(ratePerHour)) continue;
+
+      const volume24hUsd = Number.isFinite(Number(ps.volume24hUsd)) ? Number(ps.volume24hUsd) : null;
+      if (minVolume24hUsd > 0 && (volume24hUsd === null || volume24hUsd < minVolume24hUsd)) continue;
+
+      const underlyingId = ip.underlyingRef;
+      if (!underlyingId) continue;
+      const underlying = underlyingById.get(underlyingId);
+      const underlyingSymbol = underlying?.properties?.symbol ?? underlyingId;
+
+      const mult = parsePerpUnitMultiplierQuery(mkp.venueSymbol, ip);
+      const bidRaw = Number(rp.bidPrice);
+      const askRaw = Number(rp.askPrice);
+      const hasBook = Number.isFinite(bidRaw) && Number.isFinite(askRaw) && bidRaw > 0 && askRaw >= bidRaw;
+      const midRaw = Number(rp.midPrice ?? ps.markPrice);
+      const effectiveMidRaw = Number.isFinite(midRaw) && midRaw > 0 ? midRaw : (hasBook ? (bidRaw + askRaw) / 2 : Number.NaN);
+      const storedSpreadBps = Number(rp.spreadBps);
+
+      // Fail closed: require real executable top-of-book (or midPrice + explicit spreadBps) so unknown entry basis is never treated as free
+      if (!Number.isFinite(effectiveMidRaw) || effectiveMidRaw <= 0 || (!hasBook && !Number.isFinite(storedSpreadBps))) {
+        skippedMissingPriceCount += 1;
+        continue;
+      }
+
+      const normMid = effectiveMidRaw / mult;
+      const spreadBps = hasBook
+        ? Math.max(0, ((askRaw - bidRaw) / effectiveMidRaw) * 10_000)
+        : Math.max(0, storedSpreadBps);
+      const halfSpreadFrac = (spreadBps / 10_000) / 2;
+      const normBid = hasBook ? (bidRaw / mult) : (normMid * (1 - halfSpreadFrac));
+      const normAsk = hasBook ? (askRaw / mult) : (normMid * (1 + halfSpreadFrac));
+      const takerFeeBps = Number.isFinite(Number(mkp.feePpm)) ? Number(mkp.feePpm) / 100 : 5.0;
+      const legFeeBps = feeMode === 'maker' ? takerFeeBps * 0.35 : takerFeeBps;
+      const venueCode = vp.venueCode ?? mkp.venueRef;
+
+      scannedMarketCount += 1;
+      venueCoverage[venueCode] = (venueCoverage[venueCode] ?? 0) + 1;
+
+      const entry = {
+        marketId: mktId,
+        regimeId: reg.ref?.id ?? rp.regimeId,
+        venueId: mkp.venueRef,
+        venueCode,
+        venueSymbol: mkp.venueSymbol ?? mkp.title ?? mktId,
+        underlyingId,
+        underlyingSymbol,
+        fundingRateBps: Number.isFinite(rawPeriodBps) ? rawPeriodBps : ratePerHour * intervalHours,
+        fundingIntervalHours: intervalHours,
+        fundingRateBpsPerHour: ratePerHour,
+        fundingAprPct: Number.isFinite(Number(rp.fundingAprPct)) ? Number(rp.fundingAprPct) : (ratePerHour * 24 * 365) / 100,
+        nextFundingAt: rp.nextFundingAt ?? ps.nextFundingAt ?? null,
+        basisBps: Number.isFinite(Number(ps.basisBps)) ? Number(ps.basisBps) : null,
+        openInterestUsd: Number.isFinite(Number(ps.openInterestUsd)) ? Number(ps.openInterestUsd) : null,
+        volume24hUsd,
+        normMid,
+        normBid,
+        normAsk,
+        spreadBps: Math.max(0, spreadBps),
+        legFeeBps,
+        eventAt: rp.eventAt,
+      };
+      const list = byUnderlying.get(underlyingId) ?? [];
+      list.push(entry);
+      byUnderlying.set(underlyingId, list);
+    }
+
+    const candidates = [];
+    for (const [, legs] of byUnderlying.entries()) {
+      if (legs.length < 2) continue;
+      for (let i = 0; i < legs.length; i += 1) {
+        for (let j = i + 1; j < legs.length; j += 1) {
+          const a = legs[i];
+          const b = legs[j];
+          if (a.venueId === b.venueId) continue;
+
+          // Mechanical price-sanity guard against ticker collisions across exchanges
+          if (a.normMid && b.normMid) {
+            const ratio = Math.max(a.normMid, b.normMid) / Math.min(a.normMid, b.normMid);
+            if (ratio > 1.25) continue;
+          }
+
+          const longLeg = a.fundingRateBpsPerHour <= b.fundingRateBpsPerHour ? a : b;
+          const shortLeg = longLeg === a ? b : a;
+          const grossSpreadBpsPerHour = shortLeg.fundingRateBpsPerHour - longLeg.fundingRateBpsPerHour;
+          if (!(grossSpreadBpsPerHour > 0)) continue;
+
+          const grossAprPct = (grossSpreadBpsPerHour * 24 * 365) / 100;
+          const grossEdgeHorizonBps = grossSpreadBpsPerHour * holdingHours;
+          const grossEdge24hBps = grossSpreadBpsPerHour * 24;
+          const grossEdge72hBps = grossSpreadBpsPerHour * 72;
+
+          const roundTripFeeBps = 2 * (longLeg.legFeeBps + shortLeg.legFeeBps);
+          let rawEntryBasisBps = 0;
+          if (longLeg.normAsk && shortLeg.normBid && longLeg.normMid && shortLeg.normMid) {
+            const avgMid = (longLeg.normMid + shortLeg.normMid) / 2;
+            rawEntryBasisBps = ((longLeg.normAsk - shortLeg.normBid) / avgMid) * 10_000;
+          }
+          const adverseEntryBasisCostBps = Math.max(0, rawEntryBasisBps);
+          const exitHalfSpreadBps = 0.5 * (longLeg.spreadBps + shortLeg.spreadBps);
+          const totalRoundTripCostBps = roundTripFeeBps + adverseEntryBasisCostBps + exitHalfSpreadBps + extraSlippageBps;
+
+          const netEdgeHorizonBps = grossEdgeHorizonBps - totalRoundTripCostBps;
+          const netEdge24hBps = grossEdge24hBps - totalRoundTripCostBps;
+          const netEdge72hBps = grossEdge72hBps - totalRoundTripCostBps;
+          const breakevenHours = totalRoundTripCostBps / grossSpreadBpsPerHour;
+
+          const longNextMs = longLeg.nextFundingAt ? Date.parse(longLeg.nextFundingAt) : Number.NaN;
+          const shortNextMs = shortLeg.nextFundingAt ? Date.parse(shortLeg.nextFundingAt) : Number.NaN;
+          const nextSettlementSkewMinutes = Number.isFinite(longNextMs) && Number.isFinite(shortNextMs)
+            ? Math.abs(longNextMs - shortNextMs) / 60_000
+            : null;
+          const intervalsMatch = longLeg.fundingIntervalHours === shortLeg.fundingIntervalHours;
+          const settlementAligned = intervalsMatch && nextSettlementSkewMinutes !== null && nextSettlementSkewMinutes <= 5;
+
+          const minPairVolume24hUsd = longLeg.volume24hUsd !== null && shortLeg.volume24hUsd !== null
+            ? Math.min(longLeg.volume24hUsd, shortLeg.volume24hUsd)
+            : null;
+
+          candidates.push({
+            underlyingId: longLeg.underlyingId,
+            underlyingSymbol: longLeg.underlyingSymbol,
+            longMarketId: longLeg.marketId,
+            longVenueCode: longLeg.venueCode,
+            longVenueSymbol: longLeg.venueSymbol,
+            longFundingRateBps: roundFundingNum(longLeg.fundingRateBps, 4),
+            longFundingIntervalHours: longLeg.fundingIntervalHours,
+            longFundingRateBpsPerHour: roundFundingNum(longLeg.fundingRateBpsPerHour, 4),
+            longNextFundingAt: longLeg.nextFundingAt,
+            longVolume24hUsd: longLeg.volume24hUsd !== null ? Math.round(longLeg.volume24hUsd) : null,
+            shortMarketId: shortLeg.marketId,
+            shortVenueCode: shortLeg.venueCode,
+            shortVenueSymbol: shortLeg.venueSymbol,
+            shortFundingRateBps: roundFundingNum(shortLeg.fundingRateBps, 4),
+            shortFundingIntervalHours: shortLeg.fundingIntervalHours,
+            shortFundingRateBpsPerHour: roundFundingNum(shortLeg.fundingRateBpsPerHour, 4),
+            shortNextFundingAt: shortLeg.nextFundingAt,
+            shortVolume24hUsd: shortLeg.volume24hUsd !== null ? Math.round(shortLeg.volume24hUsd) : null,
+            grossSpreadBpsPerHour: roundFundingNum(grossSpreadBpsPerHour, 4),
+            grossAprPct: roundFundingNum(grossAprPct, 2),
+            grossEdgeHorizonBps: roundFundingNum(grossEdgeHorizonBps, 3),
+            rawEntryBasisBps: roundFundingNum(rawEntryBasisBps, 3),
+            adverseEntryBasisCostBps: roundFundingNum(adverseEntryBasisCostBps, 3),
+            roundTripFeeBps: roundFundingNum(roundTripFeeBps, 3),
+            exitHalfSpreadBps: roundFundingNum(exitHalfSpreadBps, 3),
+            extraSlippageBps: roundFundingNum(extraSlippageBps, 3),
+            totalRoundTripCostBps: roundFundingNum(totalRoundTripCostBps, 3),
+            netEdgeHorizonBps: roundFundingNum(netEdgeHorizonBps, 3),
+            netEdge24hBps: roundFundingNum(netEdge24hBps, 3),
+            netEdge72hBps: roundFundingNum(netEdge72hBps, 3),
+            breakevenHours: roundFundingNum(breakevenHours, 2),
+            intervalsMatch,
+            nextSettlementSkewMinutes: roundFundingNum(nextSettlementSkewMinutes, 1),
+            settlementAligned,
+            minPairVolume24hUsd: minPairVolume24hUsd !== null ? Math.round(minPairVolume24hUsd) : null,
+            executable: false,
+          });
+        }
+      }
+    }
+
+    const filtered = candidates
+      .filter((c) => c.netEdge24hBps >= minNetEdge24hBps)
+      .sort((a, b) => (b.netEdgeHorizonBps - a.netEdgeHorizonBps) || (b.grossSpreadBpsPerHour - a.grossSpreadBpsPerHour));
+
+    return {
+      asOf: new Date(refMs).toISOString(),
+      holdingHours,
+      feeMode,
+      minNetEdge24hBps,
+      minVolume24hUsd,
+      scannedMarketCount,
+      skippedMissingPriceCount,
+      scannedUnderlyingCount: byUnderlying.size,
+      venueCoverage,
+      candidatePairCount: candidates.length,
+      positiveNetCount: candidates.filter((c) => c.netEdge24hBps > 0).length,
+      returnedCount: Math.min(limit, filtered.length),
+      executable: false,
+      opportunities: filtered.slice(0, limit),
     };
   }),
 
