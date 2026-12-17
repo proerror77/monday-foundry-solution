@@ -217,3 +217,6 @@ export const guards = {
     return o.properties.decisionId === decision.id;
   },
 };
+for (const fn of Object.values(guards)) {
+  if (typeof fn === 'function') fn.scenarioEvaluation = true;
+}

@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
-  "version": "3.2.2",
-  "digest": "07e84140b66c48d0d9ec9224a9768bb8eba0019c5b3bfa5ddc458b5b74289be2",
+  "version": "3.2.3",
+  "digest": "5cf751c4df49dc250180aa62d4e8a4c7bd4dfc1c8a660ae1da0c8fb366a555d4",
   "document": {
     "id": "MondayV3",
-    "version": "3.2.2",
+    "version": "3.2.3",
     "sharedProperties": [
       {
         "description": "物理事件发生时间（交易所撮合或区块打包时间）",
