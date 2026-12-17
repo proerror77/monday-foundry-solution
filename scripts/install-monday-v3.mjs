@@ -628,11 +628,11 @@ export async function provisionOperationsSpec(orgClient, operationsSpec = {}, { 
         try {
           await orgClient.service('register_compute_endpoint', {
             name: ep.name,
-            kind: ep.kind ?? 'custom',
+            version: operationsSpec.version ?? '3.1.1',
+            kind: ep.kind ?? 'optimizer',
+            executionMode: ep.executionMode ?? 'sync',
             endpointUrl: ep.endpointUrl,
-            authType: 'none',
-            timeoutMs: 15000,
-            description: ep.description ?? `${ep.provider}/${ep.region} ${ep.tier}`,
+            boundFunctions: ep.boundFunctions ?? [],
           });
           summary.computeEndpoints.registered += 1;
         } catch (epErr) {
