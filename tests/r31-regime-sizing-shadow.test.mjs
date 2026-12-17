@@ -86,6 +86,76 @@ try:
     assert all(q["slot_mult"] == 1.0 for q in p7_active)
     p1_active = [q for q in books["book4_r31_120bp_p1_anti_knife"].armed_quotes[3] if q["cancel_at_ms"] is None]
     assert [q["depth_bps"] for q in p1_active] == [120.0] and p1_active[0]["slot_mult"] == 1.0
+
+    # 6. Midnight day rollover counts first post-midnight loss against pre-close equity (never swallows daily kill)
+    bk_day = mod.R31ShadowBook("book0_ctrl_sb_200bp_1x", mod.BOOK_SPECS["book0_ctrl_sb_200bp_1x"], syms)
+    bk_day.day_utc = "2026-12-16"
+    bk_day.day_start_usd = 1000.0
+    bk_day.equity_usd = 1000.0
+    bk_day.peak_usd = 1000.0
+    bk_day.open_positions[3] = {
+        "symbol": "STRKUSDT", "sym_idx": 3, "sleeve": "bps_200__long_only", "depth_bps": 200.0,
+        "regime": "1_isolated", "regime_ctx": {}, "slot_mult": 1.0, "score": 0.9, "thr": 0.5,
+        "entry_ms": 1797465500000, "entry_utc": "2026-12-16T23:58:20Z", "fill_px": 1.0, "trigger_px": 0.99,
+        "tp_px": 1.02, "sl_px": 0.92, "tp_active_ms": 1797465500250, "deadline_ms": 1797469100000,
+        "notional_usd": 1000.0, "base_qty": 1000.0, "was_cancel_race": False,
+    }
+    midnight_plus_10s = 1797465610000  # 2026-12-17T00:00:10Z
+    bk_day._close_position(3, midnight_plus_10s, 0.94, "CATASTROPHIC_SL", 0.0)
+    assert bk_day.day_utc == "2026-12-17" and bk_day.day_start_usd == 1000.0
+    assert bk_day.halted_reason and bk_day.halted_reason.startswith("DAILY_KILL_")
+
+    # 7. Candle continuity check fails closed on any timestamp gap or symbol misalignment + restart restores started_at & cb cooldown
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        td_p = pathlib.Path(td)
+        st_p = td_p / "status.json"
+        tr_p = td_p / "trades.jsonl"
+        st_p.write_text(json.dumps({
+            "model_sha256": "deadbeef" * 8,
+            "started_at": "2026-12-15T00:00:00Z",
+            "ws_health": {"cb_blocked_until_ms": 1797509999000},
+        }))
+        tr_p.write_text("")
+        d = object.__new__(mod.R31RegimeShadowDaemon)
+        d.ns = 2
+        d.btc_idx = 0
+        d.cb_mode = "cb_moderate"
+        d.cb_cooldown_ms = 3_600_000
+        d.cb_blocked_until_ms = 0
+        d.status_path = st_p
+        d.trades_path = tr_p
+        d.started_at = "2026-12-17T10:00:00Z"
+        d.books = {}
+        d.scorer = type("S", (), {"sha256": "deadbeef" * 8})()
+        d._restore_persisted_daemon_state()
+        assert d.started_at == "2026-12-15T00:00:00Z"
+        assert d.cb_blocked_until_ms == 1797509999000
+
+        d.O = np.full((2, mod.RING_LEN), 100.0)
+        d.H = np.full((2, mod.RING_LEN), 100.5)
+        d.L = np.full((2, mod.RING_LEN), 99.5)
+        d.C = np.full((2, mod.RING_LEN), 100.0)
+        d.TV = np.full((2, mod.RING_LEN), 1000.0)
+        d.bar_ts = np.zeros((2, mod.RING_LEN), np.int64)
+        d.bar_len = np.zeros(2, np.int64)
+        d.last_bar_ms = np.zeros(2, np.int64)
+        d.needs_resync = False
+        d.bars_contiguous = False
+        base_ms = 1797500040000
+        for i in range(mod.MIN_BARS_REQUIRED):
+            ts_i = base_ms + i * 60_000
+            d._append_bar(0, ts_i, 100.0, 100.5, 99.5, 100.0, 1000.0)
+            d._append_bar(1, ts_i, 100.0, 100.5, 99.5, 100.0, 1000.0)
+        now_ok = base_ms + mod.MIN_BARS_REQUIRED * 60_000
+        assert d._extract_aligned_window(now_ok) is not None and d.bars_contiguous
+        # Inject a 2-minute gap on symbol 1 -> must fail closed and flag needs_resync
+        gap_ts = base_ms + (mod.MIN_BARS_REQUIRED + 1) * 60_000
+        d._append_bar(0, gap_ts - 60_000, 100.0, 100.5, 99.5, 100.0, 1000.0)
+        d._append_bar(0, gap_ts, 100.0, 100.5, 99.5, 100.0, 1000.0)
+        d._append_bar(1, gap_ts, 100.0, 100.5, 99.5, 100.0, 1000.0)
+        assert d.needs_resync is True
+        assert d._extract_aligned_window(gap_ts + 60_000) is None and d.bars_contiguous is False
     mode = "full_numpy"
 except ModuleNotFoundError:
     pass
@@ -173,6 +243,14 @@ test('R31 Tokyo -> MondayV3 3.2.0 projector: schema parity, enum checks, selecti
   const b0Tel = bySource.ExecutionTelemetrySource[0].properties.selectivity;
   assert.ok(b0Tel.evaluatedArmedSignals >= b0Tel.submittedOrders && b0Tel.submittedOrders >= b0Tel.filledOrders);
   assert.equal(b0Tel.filledOrders, 3);
+
+  // Halted book must project as suspended mandate while healthy sibling books stay active
+  const haltedRemote = makeRemote();
+  haltedRemote.r31Shadow.status.books.book0_ctrl_sb_200bp_1x.halted_reason = 'DAILY_KILL_-5.20pct';
+  const haltedBuilt = buildR31ShadowV3Batches(haltedRemote, nowMs);
+  const haltedMandates = Object.fromEntries(haltedBuilt.orderedBatches).TradingMandateSource;
+  assert.equal(haltedMandates.find((m) => m.key.includes('book0-ctrl')).properties.observedState, 'suspended');
+  assert.equal(haltedMandates.find((m) => m.key.includes('book3-r31')).properties.observedState, 'active');
 
   // Fail-closed rejections
   assert.throws(() => buildR31ShadowV3Batches(makeRemote({ status: { mode: 'LIVE_SMALL' } }), nowMs), /Refusing non-shadow/);

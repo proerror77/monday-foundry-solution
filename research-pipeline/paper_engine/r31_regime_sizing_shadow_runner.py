@@ -243,13 +243,16 @@ class R31ShadowBook:
         self.signals_seen = 0
         self.quotes_armed_total = 0
 
-    def _check_risk_halts(self, now_ms: int):
+    def _roll_daily_baseline(self, now_ms: int):
         cur_day = datetime.datetime.fromtimestamp(now_ms / 1000.0, tz=datetime.timezone.utc).strftime("%Y-%m-%d")
         if cur_day != self.day_utc:
             self.day_utc = cur_day
             self.day_start_usd = self.equity_usd
             if self.halted_reason and self.halted_reason.startswith("DAILY_KILL"):
                 self.halted_reason = None
+
+    def _check_risk_halts(self, now_ms: int):
+        self._roll_daily_baseline(now_ms)
         day_pnl_pct = 100.0 * (self.equity_usd / max(self.day_start_usd, 1.0) - 1.0)
         dd_pct = 100.0 * (self.peak_usd - self.equity_usd) / max(self.peak_usd, 1.0)
         if dd_pct >= MAX_DD_KILL_PCT:
@@ -405,6 +408,8 @@ class R31ShadowBook:
         }
 
     def _close_position(self, s: int, rx_ms: int, exit_px: float, reason: str, half_spread_bps: float) -> dict:
+        # Roll UTC day baseline using pre-close equity so the first post-midnight close is counted against the new day
+        self._roll_daily_baseline(rx_ms)
         pos = self.open_positions.pop(s)
         gross_bps = 1e4 * (exit_px - pos["fill_px"]) / pos["fill_px"]
         fee_bps = (FEE_MAKER_BPS + FEE_MAKER_BPS) if reason == "TP_PASSIVE" else (FEE_MAKER_BPS + FEE_TAKER_BPS)
@@ -608,8 +613,11 @@ class R31RegimeShadowDaemon:
         self.L = np.full((self.ns, RING_LEN), np.nan, np.float64)
         self.C = np.full((self.ns, RING_LEN), np.nan, np.float64)
         self.TV = np.full((self.ns, RING_LEN), np.nan, np.float64)
+        self.bar_ts = np.zeros((self.ns, RING_LEN), np.int64)
         self.bar_len = np.zeros(self.ns, np.int64)
         self.last_bar_ms = np.zeros(self.ns, np.int64)
+        self.needs_resync = False
+        self.bars_contiguous = False
 
         self.bid1 = np.full(self.ns, np.nan, np.float64)
         self.ask1 = np.full(self.ns, np.nan, np.float64)
@@ -628,18 +636,37 @@ class R31RegimeShadowDaemon:
             name: R31ShadowBook(name, spec, self.symbols, max_concurrent=self.max_concurrent, catastrophic_sl_bps=self.catastrophic_sl_bps)
             for name, spec in BOOK_SPECS.items()
         }
+        self.started_at = utc_now_iso()
+        self._restore_persisted_daemon_state()
         self._reload_prior_trades()
 
-        self.started_at = utc_now_iso()
         self.started_mono = time.monotonic()
         self.bybit_connected = False
         self.bybit_msgs = 0
         self.last_ws_ms = 0
 
+    def _restore_persisted_daemon_state(self):
+        if not self.status_path.exists():
+            return
+        try:
+            st = json.loads(self.status_path.read_text())
+        except Exception:
+            return
+        if st.get("model_sha256") != self.scorer.sha256:
+            return
+        prior_started = st.get("started_at")
+        if isinstance(prior_started, str) and prior_started:
+            self.started_at = prior_started
+        ws_h = st.get("ws_health") or {}
+        cb_until = int(ws_h.get("cb_blocked_until_ms") or st.get("cb_blocked_until_ms") or 0)
+        if cb_until > self.cb_blocked_until_ms:
+            self.cb_blocked_until_ms = cb_until
+
     def _reload_prior_trades(self):
         if not self.trades_path.exists():
             return
         reloaded = 0
+        earliest_ts = None
         for line in self.trades_path.read_text().splitlines():
             if not line.strip():
                 continue
@@ -651,18 +678,35 @@ class R31RegimeShadowDaemon:
             if bk is not None and rec.get("event") in ("fill", "close"):
                 bk.reload_event(rec)
                 reloaded += 1
+                ts_val = rec.get("entry_utc") or rec.get("ts")
+                if isinstance(ts_val, str) and ts_val and (earliest_ts is None or ts_val < earliest_ts):
+                    earliest_ts = ts_val
+        if earliest_ts is not None and earliest_ts < self.started_at:
+            self.started_at = earliest_ts
         if reloaded:
             n_closed = sum(len(bk.closed_trades) for bk in self.books.values())
             n_open = sum(len(bk.open_positions) for bk in self.books.values())
-            print(f"[r31-shadow] Replayed {reloaded} events from {self.trades_path} (restored {n_closed} closed, {n_open} open)", flush=True)
+            print(f"[r31-shadow] Replayed {reloaded} events from {self.trades_path} (restored {n_closed} closed, {n_open} open, started_at={self.started_at})", flush=True)
 
     def _append_trade_log(self, rec: dict):
         with open(self.trades_path, "a", encoding="utf-8") as fp:
             fp.write(json.dumps(rec, sort_keys=True) + "\n")
 
+    def _reset_bar_rings(self):
+        self.O.fill(np.nan)
+        self.H.fill(np.nan)
+        self.L.fill(np.nan)
+        self.C.fill(np.nan)
+        self.TV.fill(np.nan)
+        self.bar_ts.fill(0)
+        self.bar_len.fill(0)
+        self.last_bar_ms.fill(0)
+
     def _append_bar(self, s: int, ts_ms: int, o: float, h: float, l: float, c: float, tv: float):
         if ts_ms <= self.last_bar_ms[s]:
             return
+        if self.last_bar_ms[s] > 0 and ts_ms != self.last_bar_ms[s] + 60_000:
+            self.needs_resync = True
         n = int(self.bar_len[s])
         if n < RING_LEN:
             self.O[s, n] = o
@@ -670,6 +714,7 @@ class R31RegimeShadowDaemon:
             self.L[s, n] = l
             self.C[s, n] = c
             self.TV[s, n] = tv
+            self.bar_ts[s, n] = ts_ms
             self.bar_len[s] = n + 1
         else:
             self.O[s, :-1] = self.O[s, 1:]
@@ -682,6 +727,8 @@ class R31RegimeShadowDaemon:
             self.C[s, -1] = c
             self.TV[s, :-1] = self.TV[s, 1:]
             self.TV[s, -1] = tv
+            self.bar_ts[s, :-1] = self.bar_ts[s, 1:]
+            self.bar_ts[s, -1] = ts_ms
         self.last_bar_ms[s] = ts_ms
 
     def on_bybit_ticker(self, s: int, rx_ms: int, data: dict):
@@ -701,6 +748,8 @@ class R31RegimeShadowDaemon:
 
     def warmup_from_public_rest(self):
         print(f"[{utc_now_iso()}] [r31-shadow] Warming up {self.ns} symbols x {WARMUP_BARS} 1m bars via Bybit Public REST...", flush=True)
+        self._reset_bar_rings()
+        self.needs_resync = False
         sess = requests.Session()
         now_min_ms = (int(time.time() * 1000) // 60_000) * 60_000
         start_ms = now_min_ms - WARMUP_BARS * 60_000
@@ -736,17 +785,65 @@ class R31RegimeShadowDaemon:
             s = self.sym_idx.get(it.get("symbol"))
             if s is not None:
                 self.on_bybit_ticker(s, now_ms, it)
-        print(f"[{utc_now_iso()}] [r31-shadow] Warmup complete (min_bars={int(self.bar_len.min())}, books={len(self.books)})", flush=True)
+        self._reconstruct_cb_cooldown_from_ring()
+        print(f"[{utc_now_iso()}] [r31-shadow] Warmup complete (min_bars={int(self.bar_len.min())}, cb_blocked_until={self.cb_blocked_until_ms}, books={len(self.books)})", flush=True)
 
-    def compute_features_and_regime(self, depths: tuple, ts_ms: int):
+    def _eval_cb_trigger_on_slice(self, O: np.ndarray, H: np.ndarray, L: np.ndarray, C: np.ndarray) -> bool:
+        lc = np.log(np.maximum(C, 1e-12))
+        r15m = 1e4 * (lc[:, -1] - lc[:, -16])
+        r60m = 1e4 * (lc[:, -1] - lc[:, -61])
+        btc = self.btc_idx
+        btc_r15_v, btc_r60_v = float(r15m[btc]), float(r60m[btc])
+        cs_fd15_v = float(np.mean(r15m < 0))
+        cs_med15_v = float(np.nanmedian(r15m))
+        wick120 = (
+            ((O[:, -15:] - L[:, -15:]) / np.maximum(O[:, -15:], 1e-12) >= 0.012)
+            | ((H[:, -15:] - O[:, -15:]) / np.maximum(O[:, -15:], 1e-12) >= 0.012)
+        ).sum()
+        rw15_v = float(wick120)
+        if self.cb_mode == "cb_moderate":
+            return (rw15_v >= 8.0) or (btc_r15_v <= -150.0) or (btc_r60_v <= -250.0) or (cs_fd15_v >= 0.90 and cs_med15_v <= -80.0)
+        if self.cb_mode == "cb_strict":
+            return (rw15_v >= 5.0) or (btc_r15_v <= -100.0) or (btc_r60_v <= -180.0) or (cs_fd15_v >= 0.85 and cs_med15_v <= -60.0)
+        return False
+
+    def _reconstruct_cb_cooldown_from_ring(self):
+        """Reconstruct any active circuit-breaker cooldown from the trailing 60 aligned historical bars."""
+        min_len = int(self.bar_len.min())
+        if min_len < 65:
+            return
+        lookback = min(60, min_len - 61)
+        for off in range(lookback, -1, -1):
+            # Evaluate bars ending at bar index (bar_len[s] - 1 - off)
+            ts_end = np.array([self.bar_ts[s, int(self.bar_len[s]) - 1 - off] for s in range(self.ns)], dtype=np.int64)
+            if np.any(ts_end <= 0) or not np.all(ts_end == ts_end[0]):
+                continue
+            O_sl = np.empty((self.ns, 61), np.float64)
+            H_sl = np.empty((self.ns, 61), np.float64)
+            L_sl = np.empty((self.ns, 61), np.float64)
+            C_sl = np.empty((self.ns, 61), np.float64)
+            for s in range(self.ns):
+                end_i = int(self.bar_len[s]) - off
+                O_sl[s] = self.O[s, end_i - 61:end_i]
+                H_sl[s] = self.H[s, end_i - 61:end_i]
+                L_sl[s] = self.L[s, end_i - 61:end_i]
+                C_sl[s] = self.C[s, end_i - 61:end_i]
+            if self._eval_cb_trigger_on_slice(O_sl, H_sl, L_sl, C_sl):
+                bar_close_ms = int(ts_end[0]) + 60_000
+                self.cb_blocked_until_ms = max(self.cb_blocked_until_ms, bar_close_ms + self.cb_cooldown_ms)
+
+    def _extract_aligned_window(self, ts_ms: int):
+        """Fail-closed validation that all symbols hold a current, aligned, 60s-contiguous 1445-bar window."""
         if int(self.bar_len.min()) < MIN_BARS_REQUIRED:
-            return None, False, "unknown", {}
+            self.bars_contiguous = False
+            return None
         W = MIN_BARS_REQUIRED
         O = np.empty((self.ns, W), np.float64)
         H = np.empty((self.ns, W), np.float64)
         L = np.empty((self.ns, W), np.float64)
         C = np.empty((self.ns, W), np.float64)
         TV = np.empty((self.ns, W), np.float64)
+        TS = np.empty((self.ns, W), np.int64)
         for s in range(self.ns):
             n = int(self.bar_len[s])
             O[s] = self.O[s, n - W:n]
@@ -754,6 +851,34 @@ class R31RegimeShadowDaemon:
             L[s] = self.L[s, n - W:n]
             C[s] = self.C[s, n - W:n]
             TV[s] = self.TV[s, n - W:n]
+            TS[s] = self.bar_ts[s, n - W:n]
+
+        latest_ts = int(TS[0, -1])
+        if latest_ts <= 0:
+            self.bars_contiguous = False
+            self.needs_resync = True
+            return None
+        # All symbols must end on the exact same confirmed 1m bar, have exact 60_000ms steps, and be within 3m of now
+        if not np.all(TS[:, -1] == latest_ts):
+            self.bars_contiguous = False
+            return None
+        if not np.all(np.diff(TS, axis=1) == 60_000):
+            self.bars_contiguous = False
+            self.needs_resync = True
+            return None
+        if (ts_ms - latest_ts) > 180_000:
+            self.bars_contiguous = False
+            self.needs_resync = True
+            return None
+        self.bars_contiguous = True
+        return O, H, L, C, TV
+
+    def compute_features_and_regime(self, depths: tuple, ts_ms: int):
+        win = self._extract_aligned_window(ts_ms)
+        if win is None:
+            return None, False, "unknown", {}
+        O, H, L, C, TV = win
+        W = MIN_BARS_REQUIRED
 
         lc = np.log(np.maximum(C, 1e-12))
         hl = 1e4 * (H - L) / np.maximum(O, 1e-12)
@@ -961,7 +1086,7 @@ class R31RegimeShadowDaemon:
         rss_mb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1024.0 * 1024.0 if sys.platform == "darwin" else 1024.0)
         valid_bbo = self._valid_bbo_mask(now_ms)
         min_bars = int(self.bar_len.min())
-        armed = min_bars >= MIN_BARS_REQUIRED and self.requote_count > 0
+        armed = min_bars >= MIN_BARS_REQUIRED and self.bars_contiguous and self.requote_count > 0
         payload = {
             "schema": "monday.r31_regime_sizing_shadow_status.v1",
             "service": "bybit-r31-regime-shadow",
@@ -985,8 +1110,10 @@ class R31RegimeShadowDaemon:
                 "symbols_tracked": self.ns,
                 "min_bars_ready": min_bars,
                 "min_bars_required": MIN_BARS_REQUIRED,
+                "bars_contiguous": self.bars_contiguous,
                 "armed": armed,
                 "cb_active": now_ms < self.cb_blocked_until_ms,
+                "cb_blocked_until_ms": int(self.cb_blocked_until_ms),
                 "current_regime": self.current_regime,
                 "regime_ctx": self.current_regime_ctx,
                 "requote_count": self.requote_count,
@@ -1020,10 +1147,17 @@ class R31RegimeShadowDaemon:
                 if cur_min > last_minute_bucket:
                     await asyncio.sleep(1.5)
                     last_minute_bucket = cur_min
+                    if self.needs_resync:
+                        print(f"[{utc_now_iso()}] [r31-shadow] Detected bar gap/staleness; backfilling contiguous 1m bars via REST...", flush=True)
+                        try:
+                            await asyncio.to_thread(self.warmup_from_public_rest)
+                        except Exception as exc:
+                            print(f"[{utc_now_iso()}] [r31-shadow] REST backfill failed (quotes withheld): {exc}", flush=True)
                     self.requote_all_books(int(time.time() * 1000))
 
         sched_task = asyncio.create_task(scheduler())
         backoff = 1.0
+        ever_connected = False
         try:
             while True:
                 try:
@@ -1031,6 +1165,9 @@ class R31RegimeShadowDaemon:
                         for i in range(0, len(topics), 10):
                             await ws.send(json.dumps({"op": "subscribe", "args": topics[i:i + 10]}))
                             await asyncio.sleep(0.05)
+                        if ever_connected:
+                            self.needs_resync = True
+                        ever_connected = True
                         self.bybit_connected = True
                         backoff = 1.0
                         print(f"[{utc_now_iso()}] [r31-shadow] Connected Bybit Public Linear WS ({len(topics)} topics)", flush=True)

@@ -283,7 +283,8 @@ export function buildR31ShadowV3Batches(remote, nowMs = Date.now(), opts = {}) {
       },
     });
 
-    const observedState = !feedHealthy ? 'unknown' : (armed ? 'active' : 'suspended');
+    const bookHalted = Boolean(bk.halted_reason);
+    const observedState = !feedHealthy ? 'unknown' : (armed && !bookHalted ? 'active' : 'suspended');
     mandates.push({
       key: mandateId,
       properties: {
