@@ -113,7 +113,12 @@ export const marketDomain = domain(
       inputAmount: structField('Quoted or swapped input amount for AMM observations', 'MoneyAmount'),
       outputAmount: structField('Quoted or swapped output amount for AMM observations', 'MoneyAmount'),
       blockNumber: valueField('Quoted or finalized block height when on-chain', 'AtomicUnits'),
-      blockHash: field('Block hash when on-chain', { type: 'string', pattern: '^0x[0-9a-fA-F]{64}$' }),
+      blockHash: field('Block hash when on-chain (EVM 0x 32-byte hex or Solana Base58)', {
+        type: 'string',
+        pattern: '^(?:0x[0-9a-fA-F]{64}|[1-9A-HJ-NP-Za-km-z]{32,44})$',
+      }),
+      slot: field('Observed ledger slot height for slot-based chains (e.g. Solana)', count),
+      commitment: field('On-chain finality or commitment level when observed', oneOf('processed', 'confirmed', 'finalized')),
       interfaces: {
         PointInTimeObservation: {
           properties: {

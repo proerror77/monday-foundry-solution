@@ -193,3 +193,87 @@ test('§7.3 airgap invariant: zero external effects, zero hot-path ledger mutati
   assert.deepEqual(Object.keys(roles.markedTypes).sort(), ['EvaluationReport', 'LearningDirective']);
   assert.equal(new Set(KEYS.map((k) => k.link)).size, KEYS.length);
 });
+
+test('MarketObservation validates EVM hex and Solana Base58 blockHash plus optional slot and commitment, failing closed on malformed inputs', () => {
+  const baseObs = {
+    observationId: 'src:obs:solana:482444719',
+    title: 'Solana Raydium CLMM swap observation',
+    marketRef: 'src:market:solana:raydium:pool1',
+    eventAt: '2026-12-17T03:20:00Z',
+    knownAt: '2026-12-17T03:20:01Z',
+    evidenceDigest: 'a'.repeat(64),
+    sourceSystem: 'gmgn-collector',
+    observationKind: 'swap',
+  };
+
+  // 1. EVM 0x 64-hex blockHash remains valid without slot/commitment.
+  const evm = model.parseObject(
+    { type: 'MarketObservation', id: 'src:obs:evm:1' },
+    {
+      ...baseObs,
+      observationId: 'src:obs:evm:1',
+      blockNumber: '21000042',
+      blockHash: '0x' + 'ab'.repeat(32),
+    },
+  );
+  assert.equal(evm.blockHash, '0x' + 'ab'.repeat(32));
+
+  // 2. Solana Base58 blockHash (32..44 chars) + slot + commitment all validate.
+  for (const commitment of ['processed', 'confirmed', 'finalized']) {
+    const sol = model.parseObject(
+      { type: 'MarketObservation', id: `src:obs:sol:${commitment}` },
+      {
+        ...baseObs,
+        observationId: `src:obs:sol:${commitment}`,
+        blockHash: '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d',
+        slot: 482444719,
+        commitment,
+      },
+    );
+    assert.equal(sol.blockHash, '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d');
+    assert.equal(sol.slot, 482444719);
+    assert.equal(sol.commitment, commitment);
+  }
+
+  // 3. Malformed blockHash values fail closed.
+  const badHashes = [
+    '',
+    '0x1234',
+    '0x' + 'a'.repeat(63),
+    '0x' + 'a'.repeat(65),
+    '0x' + 'g'.repeat(64),
+    'shortBase58Hash',
+    '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9dExtra',
+    '0OIl1111111111111111111111111111111111111111',
+    '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp 123',
+  ];
+  for (const badHash of badHashes) {
+    assert.throws(
+      () => model.parseObject(
+        { type: 'MarketObservation', id: 'src:obs:bad' },
+        { ...baseObs, observationId: 'src:obs:bad', blockHash: badHash },
+      ),
+      `must reject malformed blockHash '${badHash}'`,
+    );
+  }
+
+  // 4. Negative/non-integer slot and unknown commitment fail closed.
+  for (const badSlot of [-1, 1.5, '482444719']) {
+    assert.throws(
+      () => model.parseObject(
+        { type: 'MarketObservation', id: 'src:obs:bad-slot' },
+        { ...baseObs, observationId: 'src:obs:bad-slot', slot: badSlot },
+      ),
+      `must reject invalid slot '${badSlot}'`,
+    );
+  }
+  for (const badCommitment of ['', 'latest', 'safe', 'FINALIZED']) {
+    assert.throws(
+      () => model.parseObject(
+        { type: 'MarketObservation', id: 'src:obs:bad-commit' },
+        { ...baseObs, observationId: 'src:obs:bad-commit', commitment: badCommitment },
+      ),
+      `must reject invalid commitment '${badCommitment}'`,
+    );
+  }
+});

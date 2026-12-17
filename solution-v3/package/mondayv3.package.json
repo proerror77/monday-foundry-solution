@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.0.2",
-  "digest": "24845006b4d3f5120dbcd6f346a2ba3a2096cd514ab887782697e87297149c07",
+  "digest": "17bad871b257a0119788ddce147d32b5b3454414e74215207f6376b96dc4f3db",
   "document": {
     "id": "MondayV3",
     "version": "3.0.2",
@@ -2571,10 +2571,30 @@
             }
           },
           "blockHash": {
-            "description": "Block hash when on-chain",
+            "description": "Block hash when on-chain (EVM 0x 32-byte hex or Solana Base58)",
             "schema": {
               "type": "string",
-              "pattern": "^0x[0-9a-fA-F]{64}$"
+              "pattern": "^(?:0x[0-9a-fA-F]{64}|[1-9A-HJ-NP-Za-km-z]{32,44})$"
+            },
+            "required": false
+          },
+          "slot": {
+            "description": "Observed ledger slot height for slot-based chains (e.g. Solana)",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": false
+          },
+          "commitment": {
+            "description": "On-chain finality or commitment level when observed",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "processed",
+                "confirmed",
+                "finalized"
+              ]
             },
             "required": false
           }
@@ -19819,7 +19839,9 @@
           "inputAmount": "properties.inputAmount",
           "outputAmount": "properties.outputAmount",
           "blockNumber": "properties.blockNumber",
-          "blockHash": "properties.blockHash"
+          "blockHash": "properties.blockHash",
+          "slot": "properties.slot",
+          "commitment": "properties.commitment"
         }
       },
       {
