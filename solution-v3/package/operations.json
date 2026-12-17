@@ -1029,6 +1029,11 @@
           "where": {
             "opportunityFamily": "funding_arb",
             "riskState": "bounded"
+          },
+          "filter": {
+            "op": "gt",
+            "property": "netEdgeBps",
+            "value": 0
           }
         }
       }

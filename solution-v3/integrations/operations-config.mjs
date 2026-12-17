@@ -393,6 +393,7 @@ export function buildV3OperationsSpec() {
         query: {
           type: 'Opportunity',
           where: { opportunityFamily: 'funding_arb', riskState: 'bounded' },
+          filter: { op: 'gt', property: 'netEdgeBps', value: 0 },
         },
       },
     },

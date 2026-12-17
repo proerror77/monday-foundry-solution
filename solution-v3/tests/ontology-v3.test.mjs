@@ -204,6 +204,8 @@ test('Scenarios, DecisionPolicies, Machinery SLAs, Automate rules, and Algebraic
 
   const ops = buildV3OperationsSpec();
   assert.equal(ops.savedObjectSets.length, 11);
+  const fundingSet = ops.savedObjectSets.find((s) => s.name.includes('Funding Arb Bounded Net > 0'));
+  assert.deepEqual(fundingSet?.expression?.query?.filter, { op: 'gt', property: 'netEdgeBps', value: 0 });
   const opsUsed = new Set();
   for (const saved of ops.savedObjectSets) {
     assert.equal(saved.mode, 'dynamic', `Saved Object Set ${saved.name} must be dynamic`);

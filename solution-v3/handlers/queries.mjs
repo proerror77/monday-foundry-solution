@@ -620,27 +620,27 @@ export const queries = {
     const venueById = new Map(venues.map((v) => [v.ref?.id ?? v.properties?.venueId, v]));
     const underlyingById = new Map(underlyings.map((u) => [u.ref?.id ?? u.properties?.underlyingId, u]));
 
+    const refMs = input.asOf ? Date.parse(input.asOf) : Date.now();
+    if (!Number.isFinite(refMs)) {
+      throw new Error(`Invalid asOf timestamp: ${input.asOf}`);
+    }
+    const maxAgeMs = maxAgeSeconds * 1000;
+
+    // Apply Point-in-Time asOf cutoff & freshness window BEFORE selecting each market's latest regime
     const latestByMarket = new Map();
     for (const reg of regimes) {
       const mktId = reg.properties?.marketRef;
       if (!mktId) continue;
+      const eventMs = Date.parse(reg.properties?.eventAt);
+      if (!Number.isFinite(eventMs) || eventMs > (refMs + 60_000) || (refMs - eventMs) > maxAgeMs) continue;
       const prev = latestByMarket.get(mktId);
       latestByMarket.set(mktId, prev ? latestRegimeByEventAtQuery([prev, reg]) : reg);
     }
 
-    let refMs = input.asOf ? Date.parse(input.asOf) : Number.NEGATIVE_INFINITY;
-    if (!Number.isFinite(refMs)) {
-      for (const reg of latestByMarket.values()) {
-        const ts = Date.parse(reg.properties?.eventAt);
-        if (Number.isFinite(ts) && ts > refMs) refMs = ts;
-      }
-    }
-    if (!Number.isFinite(refMs)) refMs = Date.now();
-    const maxAgeMs = maxAgeSeconds * 1000;
-
     const byUnderlying = new Map();
     const venueCoverage = {};
     let scannedMarketCount = 0;
+    let skippedMissingPriceCount = 0;
 
     for (const [mktId, reg] of latestByMarket.entries()) {
       const mkt = marketById.get(mktId);
@@ -658,8 +658,6 @@ export const queries = {
 
       const rp = reg.properties ?? {};
       const ps = rp.pricingSurface ?? {};
-      const eventMs = Date.parse(rp.eventAt);
-      if (!Number.isFinite(eventMs) || (refMs - eventMs) > maxAgeMs || (eventMs - refMs) > 60_000) continue;
 
       const intervalHours = Number(rp.fundingIntervalHours ?? ps.fundingIntervalHours);
       if (!Number.isFinite(intervalHours) || intervalHours <= 0 || intervalHours > 24) continue;
@@ -681,15 +679,26 @@ export const queries = {
       const underlyingSymbol = underlying?.properties?.symbol ?? underlyingId;
 
       const mult = parsePerpUnitMultiplierQuery(mkp.venueSymbol, ip);
+      const bidRaw = Number(rp.bidPrice);
+      const askRaw = Number(rp.askPrice);
+      const hasBook = Number.isFinite(bidRaw) && Number.isFinite(askRaw) && bidRaw > 0 && askRaw >= bidRaw;
       const midRaw = Number(rp.midPrice ?? ps.markPrice);
-      const bidRaw = Number(rp.bidPrice ?? rp.midPrice ?? ps.markPrice);
-      const askRaw = Number(rp.askPrice ?? rp.midPrice ?? ps.markPrice);
-      const normMid = Number.isFinite(midRaw) && midRaw > 0 ? midRaw / mult : null;
-      const normBid = Number.isFinite(bidRaw) && bidRaw > 0 ? bidRaw / mult : normMid;
-      const normAsk = Number.isFinite(askRaw) && askRaw > 0 ? askRaw / mult : normMid;
-      const spreadBps = Number.isFinite(Number(rp.spreadBps))
-        ? Number(rp.spreadBps)
-        : (normBid && normAsk && normMid ? ((normAsk - normBid) / normMid) * 10_000 : 2.0);
+      const effectiveMidRaw = Number.isFinite(midRaw) && midRaw > 0 ? midRaw : (hasBook ? (bidRaw + askRaw) / 2 : Number.NaN);
+      const storedSpreadBps = Number(rp.spreadBps);
+
+      // Fail closed: require real executable top-of-book (or midPrice + explicit spreadBps) so unknown entry basis is never treated as free
+      if (!Number.isFinite(effectiveMidRaw) || effectiveMidRaw <= 0 || (!hasBook && !Number.isFinite(storedSpreadBps))) {
+        skippedMissingPriceCount += 1;
+        continue;
+      }
+
+      const normMid = effectiveMidRaw / mult;
+      const spreadBps = hasBook
+        ? Math.max(0, ((askRaw - bidRaw) / effectiveMidRaw) * 10_000)
+        : Math.max(0, storedSpreadBps);
+      const halfSpreadFrac = (spreadBps / 10_000) / 2;
+      const normBid = hasBook ? (bidRaw / mult) : (normMid * (1 - halfSpreadFrac));
+      const normAsk = hasBook ? (askRaw / mult) : (normMid * (1 + halfSpreadFrac));
       const takerFeeBps = Number.isFinite(Number(mkp.feePpm)) ? Number(mkp.feePpm) / 100 : 5.0;
       const legFeeBps = feeMode === 'maker' ? takerFeeBps * 0.35 : takerFeeBps;
       const venueCode = vp.venueCode ?? mkp.venueRef;
@@ -830,6 +839,7 @@ export const queries = {
       minNetEdge24hBps,
       minVolume24hUsd,
       scannedMarketCount,
+      skippedMissingPriceCount,
       scannedUnderlyingCount: byUnderlying.size,
       venueCoverage,
       candidatePairCount: candidates.length,

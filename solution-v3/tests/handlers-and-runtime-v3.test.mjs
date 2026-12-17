@@ -786,8 +786,8 @@ test('3.2.1: ScanCrossVenueFundingOpportunities normalizes 1h/4h/8h intervals, 1
       eventAt: nowIso,
       regimeState: 'normal',
       midPrice: '0.01005',
-      bidPrice: '0.01004',
-      askPrice: '0.01006',
+      bidPrice: '0.010049',
+      askPrice: '0.010051',
       spreadBps: 1.99,
       fundingIntervalHours: 1,
       fundingRateBpsPerHour: 2.5,
@@ -816,8 +816,8 @@ test('3.2.1: ScanCrossVenueFundingOpportunities normalizes 1h/4h/8h intervals, 1
       eventAt: nowIso,
       regimeState: 'normal',
       midPrice: '0.01000',
-      bidPrice: '0.00999',
-      askPrice: '0.01001',
+      bidPrice: '0.009999',
+      askPrice: '0.010001',
       spreadBps: 2.0,
       fundingIntervalHours: 4,
       fundingRateBpsPerHour: -0.5,
@@ -846,8 +846,8 @@ test('3.2.1: ScanCrossVenueFundingOpportunities normalizes 1h/4h/8h intervals, 1
       eventAt: nowIso,
       regimeState: 'normal',
       midPrice: '0.00001002',
-      bidPrice: '0.00001001',
-      askPrice: '0.00001003',
+      bidPrice: '0.000010019',
+      askPrice: '0.000010021',
       spreadBps: 2.0,
       fundingIntervalHours: 8,
       fundingRateBpsPerHour: 0.2,
@@ -945,4 +945,53 @@ test('3.2.1: ScanCrossVenueFundingOpportunities normalizes 1h/4h/8h intervals, 1
   );
   assert.ok(makerRes.opportunities[0].roundTripFeeBps < top.roundTripFeeBps);
   assert.ok(makerRes.opportunities[0].netEdge24hBps > top.netEdge24hBps);
+
+  // Review regression 1: historical asOf cutoff applies BEFORE latest regime selection (next-day obs must NOT mask historical pair)
+  const baseRecords = Object.fromEntries([...g.records.entries()].map(([k, v]) => [k, v.properties ?? v]));
+  const gPitAndMissing = mockGraph({
+    ...baseRecords,
+    'MarketRegime:src:reg:hl:kpepe:nextday': {
+      regimeId: 'src:reg:hl:kpepe:nextday',
+      marketRef: 'src:mkt:hl:kpepe',
+      eventAt: '2026-12-18T16:30:00.000Z',
+      regimeState: 'normal',
+      midPrice: '0.01010',
+      bidPrice: '0.01009',
+      askPrice: '0.01011',
+      fundingIntervalHours: 1,
+      fundingRateBpsPerHour: 0.1,
+      pricingSurface: { fundingRateBps: 0.1, fundingIntervalHours: 1, volume24hUsd: 45_000_000 },
+    },
+    // Review regression 3: missing bid/ask/mid quotes must be rejected fail-closed (never treated as zero entry cost)
+    'Underlying:src:und:nopx': { underlyingId: 'src:und:nopx', symbol: 'NOPX', kind: 'crypto_asset', assetClass: 'crypto' },
+    'Instrument:src:inst:perp:nopx': { instrumentId: 'src:inst:perp:nopx', underlyingRef: 'src:und:nopx', productKind: 'perpetual', status: 'trading' },
+    'Market:src:mkt:bn:nopx': { marketId: 'src:mkt:bn:nopx', venueRef: 'src:venue:binance', instrumentRef: 'src:inst:perp:nopx', venueSymbol: 'NOPXUSDT', feePpm: 500, status: 'trading' },
+    'Market:src:mkt:okx:nopx': { marketId: 'src:mkt:okx:nopx', venueRef: 'src:venue:okx', instrumentRef: 'src:inst:perp:nopx', venueSymbol: 'NOPX-USDT-SWAP', feePpm: 500, status: 'trading' },
+    'MarketRegime:src:reg:bn:nopx': { regimeId: 'src:reg:bn:nopx', marketRef: 'src:mkt:bn:nopx', eventAt: nowIso, regimeState: 'normal', fundingIntervalHours: 4, fundingRateBpsPerHour: -3.0, pricingSurface: { fundingRateBps: -12, fundingIntervalHours: 4, volume24hUsd: 50_000_000 } },
+    'MarketRegime:src:reg:okx:nopx': { regimeId: 'src:reg:okx:nopx', marketRef: 'src:mkt:okx:nopx', eventAt: nowIso, regimeState: 'normal', fundingIntervalHours: 4, fundingRateBpsPerHour: 3.0, pricingSurface: { fundingRateBps: 12, fundingIntervalHours: 4, volume24hUsd: 50_000_000 } },
+  });
+  const pitRes = await queries.ScanCrossVenueFundingOpportunities(
+    { asOf: nowIso, holdingHours: 24, feeMode: 'taker', minNetEdge24hBps: 0, extraSlippageBps: 2 },
+    { objects: gPitAndMissing.objects },
+  );
+  assert.equal(pitRes.opportunities.length, 2, 'Historical asOf scan must remain reproducible after next-day regimes arrive');
+  assert.equal(pitRes.opportunities[0].grossSpreadBpsPerHour, 3);
+  assert.equal(pitRes.skippedMissingPriceCount, 2, 'Regimes missing quotes must be skipped rather than assuming zero entry basis');
+  assert.ok(pitRes.opportunities.every((o) => o.underlyingSymbol !== 'NOPX'));
+
+  // Review regression 2: omitting asOf defaults to current clock, rejecting stale historical data fail-closed
+  const gStaleOnly = mockGraph({
+    ...baseRecords,
+    'MarketRegime:src:reg:hl:kpepe': { ...baseRecords['MarketRegime:src:reg:hl:kpepe'], eventAt: '2020-01-01T00:00:00.000Z' },
+    'MarketRegime:src:reg:bn:1000pepe': { ...baseRecords['MarketRegime:src:reg:bn:1000pepe'], eventAt: '2020-01-01T00:00:00.000Z' },
+    'MarketRegime:src:reg:okx:pepe': { ...baseRecords['MarketRegime:src:reg:okx:pepe'], eventAt: '2020-01-01T00:00:00.000Z' },
+    'MarketRegime:src:reg:bn:fake': { ...baseRecords['MarketRegime:src:reg:bn:fake'], eventAt: '2020-01-01T00:00:00.000Z' },
+    'MarketRegime:src:reg:okx:fake': { ...baseRecords['MarketRegime:src:reg:okx:fake'], eventAt: '2020-01-01T00:00:00.000Z' },
+  });
+  const staleDefaultRes = await queries.ScanCrossVenueFundingOpportunities(
+    { holdingHours: 24, minNetEdge24hBps: 0 },
+    { objects: gStaleOnly.objects },
+  );
+  assert.equal(staleDefaultRes.scannedMarketCount, 0, 'Default asOf=now must reject stale historical observations');
+  assert.equal(staleDefaultRes.opportunities.length, 0);
 });
