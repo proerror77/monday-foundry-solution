@@ -1,5 +1,6 @@
-// MondayV3 polymorphic Domain Interfaces.
-// Every interface has >= 2 concrete implementing ObjectTypes and real SQL/Function/Action/Automate/Agent consumers.
+// MondayV3 (v3.1.0) polymorphic Domain Interfaces with Chinese displayNames.
+// Unifies Trend, Cross-Venue Arbitrage, HFT Market Making, On-Chain MEV, Options/Synthetics,
+// and Prediction Markets under shared contracts consumed by SQL, Functions, ObjectSets, Automate, and Agents.
 import { sharedField } from './define.mjs';
 
 const refParam = {
@@ -26,8 +27,29 @@ export const OPEN_REVIEW_INTERFACE_PARAMS = {
 
 export const DOMAIN_INTERFACES = [
   {
+    apiName: 'ExecutionSurface',
+    description: '【可执行交易面】统一抽象 CEX 订单簿、链上 AMM/CLMM 池与预测市场 CTF 盘口的时间体制与交易状态',
+    properties: {
+      timeRegime: {
+        description: '时间体制（连续毫秒撮合 vs 离散区块 Slot）',
+        schema: { type: 'string', enum: ['continuous_clob', 'discrete_block', 'hybrid'] },
+        required: false,
+      },
+      status: {
+        description: '场所或市场当前可用状态',
+        schema: { type: 'string' },
+        required: false,
+      },
+    },
+    optionalProperties: ['timeRegime', 'status'],
+    links: {},
+    actions: {},
+    typeClasses: [{ kind: 'role', name: 'execution-surface' }],
+    renderHints: { category: 'market', prominent: true },
+  },
+  {
     apiName: 'Observable',
-    description: 'Any market, execution, risk, or portfolio observation anchored to an event timestamp',
+    description: '【可观测截面】任何锚定物理事件发生时间（eventAt）的市场体制、执行遥测或决策观测事实',
     properties: {
       eventAt: sharedField('eventAt', true),
       knownAt: sharedField('knownAt', false),
@@ -41,7 +63,7 @@ export const DOMAIN_INTERFACES = [
   },
   {
     apiName: 'EvidenceBacked',
-    description: 'Any fact, artifact, evaluation, receipt, or approval cryptographically bound to immutable source evidence',
+    description: '【不可变证据锚定】任何绑定 SHA-256 原始证据摘要与获知时间（knownAt）的事实、剧本、回执或评估报告',
     properties: {
       evidenceDigest: sharedField('evidenceDigest', true),
       sourceSystem: sharedField('sourceSystem', false),
@@ -55,7 +77,7 @@ export const DOMAIN_INTERFACES = [
   },
   {
     apiName: 'PointInTimeObservation',
-    description: 'Strict PIT observation inheriting both Observable (eventAt) and EvidenceBacked (evidenceDigest)',
+    description: '【严格无未来函数截面观测】同时继承 Observable(eventAt) 与 EvidenceBacked(evidenceDigest) 的严格 PIT 截面事实',
     extends: ['Observable', 'EvidenceBacked'],
     properties: {},
     optionalProperties: [],
@@ -66,7 +88,7 @@ export const DOMAIN_INTERFACES = [
   },
   {
     apiName: 'Reconcilable',
-    description: 'Any account-ledger projection subject to exchange reconciliation verification',
+    description: '【可对账账本实体】跨 CEX 托管账本与多链自托管钱包参与实时账实一致性核对的保证金池、余额或头寸',
     properties: {
       reconciliationStatus: sharedField('reconciliationStatus', true),
       asOf: sharedField('eventAt', true),
@@ -80,9 +102,9 @@ export const DOMAIN_INTERFACES = [
   },
   {
     apiName: 'RiskBearing',
-    description: 'Any portfolio, strategy deployment, or allocation proposal carrying governed risk exposure',
+    description: '【全范式风险承载实体】承载多维 Greeks、单腿/回滚风险、库存偏斜、预测事件跳变与保证金缓冲的组合、头寸组、头寸、作战令或机会',
     properties: {
-      riskState: { description: 'Current operational or governance risk state', schema: { type: 'string' }, required: false },
+      riskState: { description: '当前风险或运行健康状态', schema: { type: 'string' }, required: false },
     },
     optionalProperties: ['riskState'],
     links: {},
@@ -92,7 +114,7 @@ export const DOMAIN_INTERFACES = [
   },
   {
     apiName: 'Reviewable',
-    description: 'Any object that can accumulate governed OperationalReview records via the polymorphic OpenOperationalReview action',
+    description: '【可挂载异常复核实体】支持通过多态 OpenOperationalReview 自动或人工挂载异常拦截与复核工单的业务实体',
     properties: {},
     optionalProperties: [],
     links: {
@@ -110,7 +132,6 @@ export const DOMAIN_INTERFACES = [
   },
 ];
 
-/** Helper for binding the standard Reviewable interface on concrete ObjectTypes. */
 export const reviewableImpl = (reviewsLink = 'reviews') => ({
   properties: {},
   links: { reviews: reviewsLink },

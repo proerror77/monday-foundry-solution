@@ -1,44 +1,47 @@
-// Strategy & Deployment Core Domain: Strategy, StrategyVersion, ValidationProtocol,
-// StrategyValidation, StrategyDeployment, CapitalAllocation, AllocationProposal, ExecutionReceipt.
-// Wire-compatible with proerror77/monday `monday-executor` and `monday.runtime_bundle.v1`.
+// 域 3：可执行剧本编译与前线 Rust 派发控制域（3 个核心对象）
+// PlaybookProgram（绑定 Rust 4 大通用执行原语，彻底告别按币对写死的死脚本） -> TradingMandate（期望态驻场令） <-> ExecutionReceipt（宿主机验签观测回执）
 import { timeSeriesJsonSchema } from '@mdn-foundry/engine/packages/ontology/time-series.js';
 import {
-  count, derivedField, domain, entity, field, inlineTimeSeries, lifecycle, list, number,
+  count, derivedField, domain, entity, field, inlineTimeSeries, lifecycle, list,
   oneOf, ref, refs, reqRef, sharedField, structField, text, timeSeriesRef, valueField,
 } from '../define.mjs';
 import { reviewableImpl } from '../interfaces.mjs';
 
 export const strategyDomain = domain(
   'Strategy',
-  '策略与部署',
-  'Strategy identities, immutable frozen versions, structured validation protocols, capital allocation proposals, governed deployment intent, and verified host receipts',
+  '可执行剧本与前线派发',
+  'Ontology 大脑编译生成的通用可执行剧本（驱动 Rust 4 大高速执行原语内核）、前线 ECS 驻场作战令与宿主机独立验签回执',
   [
-    entity('Strategy', 'Strategy', 'Canonical strategy family aligned with rust_hft StrategyType', {
-      id: 'strategyId',
-      strategyFamily: field('Strategy implementation family', oneOf(
-        'formula', 'frozen_model', 'gbdt_wick', 'probability_reversal', 'market_making', 'cross_sectional', 'mev', 'other',
-      ), true),
-      mevFamily: field('Optional MEV classification', oneOf('cex_dex', 'dex_dex', 'backrun', 'liquidation', 'jit_liquidity', 'intent_solver', 'cross_chain')),
-      targetVenues: field('Target venue codes', list({ type: 'string', minLength: 1, maxLength: 80 })),
-      owner: field('Strategy owner principal', text, true),
-      objective: field('Concise economic objective', text, true),
-      versionCount: derivedField(
-        'Immutable versions registered for this strategy',
-        count,
-        { op: 'linked', path: [{ link: 'versions' }], aggregate: 'count' },
-      ),
-    }),
-
-    entity('StrategyVersion', 'Strategy Version', 'Immutable frozen strategy version pinning code, model, parameters, and runtime bundle digest', {
-      id: 'versionId',
+    entity('PlaybookProgram', '可执行剧本程序', 'Ontology 编译生成、可直接打包为 monday.runtime_bundle.v1 驱动 Rust 4 大通用高速执行原语的参数化规则与模型程序（零硬编码币对死脚本）', {
+      id: 'programId',
       bitemporal: true,
-      strategyRef: reqRef('Strategy', 'versions', 'Parent strategy'),
-      codeDigest: valueField('SHA-256 digest of pinned strategy code', 'Sha256Digest', true),
-      modelDigest: valueField('SHA-256 digest of frozen model artifact when applicable', 'Sha256Digest'),
-      parameterDigest: valueField('SHA-256 digest of frozen parameter set', 'Sha256Digest'),
-      bundleDigest: valueField('SHA-256 digest of sealed monday.runtime_bundle.v1', 'Sha256Digest'),
-      featureContract: field('Feature contract version (e.g. monday.strategy_b.features.v1)', text),
+      archetype: field('绑定的 Rust 通用高速执行原语内核', oneOf(
+        'TargetExposure',
+        'ContinuousQuoting',
+        'SynchronizedMultiLeg',
+        'AtomicOnchain',
+      ), true),
+      paradigm: field('适用交易范式', oneOf(
+        'trend_alpha', 'cross_arb_carry', 'hft_microstructure', 'onchain_mev', 'prediction_parity', 'risk_rebalance',
+      ), true),
+      targetUnderlyingRefs: refs('Underlying', 'programs', '剧本作用的标的原语集合', 'PlaybookProgramUnderlyings'),
+      addressedDirectiveRefs: refs('LearningDirective', 'addressingPrograms', '已显式遵守的历史决策教训集合', 'PlaybookProgramDirectives'),
+      objective: field('核心经济逻辑与收益来源说明', text, true),
+      factorAstJson: field('可由 Rust factor-dsl 直接执行的公式/公允价语法树 JSON（适用时）', text),
+      executionRules: structField('高频毒流护栏、库存偏斜惩罚、多腿失败毫秒自救与链上竞价规则', 'PlaybookExecutionSpec', true),
+      applicableRegimes: field('允许激活该剧本的市场体制白名单（体制滑出时大脑自动挂起）', list(oneOf(
+        'normal', 'trending', 'mean_reverting', 'toxic_flow_spike', 'chain_congested', 'pre_resolution_jump',
+      ))),
+      modelArtifactResourceId: field('绑定的 Foundry 原生 ModelArtifact 资源 ID（Colab GPU / ACK 训练产出）', text),
+      codeDigest: valueField('Rust 执行内核二进制或规则版本 SHA-256', 'Sha256Digest', true),
+      parameterDigest: valueField('参数与成本契约 SHA-256', 'Sha256Digest'),
+      bundleDigest: valueField('签发 monday.runtime_bundle.v1 摘要', 'Sha256Digest'),
       knownAt: sharedField('knownAt', false),
+      mandateCount: derivedField(
+        '当前加载该剧本的前线驻场作战令数量',
+        count,
+        { op: 'linked', path: [{ link: 'mandates' }], aggregate: 'count' },
+      ),
       interfaces: {
         EvidenceBacked: {
           properties: {
@@ -51,65 +54,14 @@ export const strategyDomain = domain(
       },
     }),
 
-    entity('ValidationProtocol', 'Validation Protocol', 'Frozen quantitative admission thresholds (structured metrics — zero free-text gates)', {
-      id: 'protocolId',
-      version: field('Protocol semantic version', text, true),
-      frozenAt: valueField('Timestamp when thresholds were frozen', 'UtcTimestamp', true),
-      minSharpe: field('Minimum required out-of-sample Sharpe ratio', number, true),
-      maxDrawdownPct: valueField('Maximum tolerated drawdown percentage', 'Percentage', true),
-      minMeanNetBps: valueField('Minimum required mean net return after costs in bps', 'BasisPoints', true),
-      minTradeCount: field('Minimum settled trades in Paper/Shadow evaluation', count, true),
-      requirePaperSoak: field('Whether Paper soak is mandatory', { type: 'boolean' }, true),
-      requireShadowSoak: field('Whether Shadow parity verification is mandatory', { type: 'boolean' }, true),
-    }),
-
-    entity('StrategyValidation', 'Strategy Validation', 'Governed Paper/Shadow progression lifecycle for one StrategyVersion under one ValidationProtocol', {
-      id: 'validationId',
-      versionRef: reqRef('StrategyVersion', 'validations', 'Candidate strategy version'),
-      protocolRef: reqRef('ValidationProtocol', 'validations', 'Frozen admission protocol'),
-      environment: field('Target admission environment', oneOf('paper', 'shadow', 'live_small', 'live'), true),
-      windowFrom: sharedField('windowFrom', false),
-      windowTo: sharedField('windowTo', false),
-      observedMetrics: structField('Structured observed metrics for this validation', 'PerformanceMetrics'),
-      conclusion: field('Independent evaluator conclusion', oneOf('pending', 'eligible', 'needs_evidence', 'rejected'), true),
-      state: lifecycle('StrategyValidation Machinery state', [
-        'Submitted', 'ReviewingEvidence', 'Validating', 'PaperRequested', 'PaperRunning', 'PaperEvaluated',
-        'ShadowRequested', 'ShadowRunning', 'EligibleForPortfolioReview', 'NeedsEvidence', 'Rejected', 'Blocked', 'Canceled',
-      ]),
-    }),
-
-    entity('CapitalAllocation', 'Capital Allocation', 'Desired or actual capital allocation bound to a Portfolio with explicit asset unit', {
-      id: 'allocationId',
-      portfolioRef: reqRef('Portfolio', 'allocations', 'Target portfolio'),
-      kind: field('Desired or actual allocation', oneOf('actual', 'desired'), true),
-      capital: structField('Allocated capital with explicit asset unit', 'MoneyAmount', true),
-      maxNotionalLimit: structField('Hard notional cap', 'RiskThresholdSpec'),
-    }),
-
-    entity('AllocationProposal', 'Allocation Proposal', 'Governed capital allocation proposal assessed against a reconciled PortfolioSnapshot', {
-      id: 'proposalId',
-      versionRef: reqRef('StrategyVersion', 'allocationProposals', 'Candidate strategy version'),
-      validationRef: reqRef('StrategyValidation', 'allocationProposals', 'Passing strategy validation'),
-      portfolioRef: reqRef('Portfolio', 'allocationProposals', 'Target portfolio'),
-      portfolioSnapshotRef: reqRef('PortfolioSnapshot', 'allocationProposals', 'Reconciled baseline portfolio snapshot'),
-      amount: field('Proposed allocation amount in portfolio base asset (wire-compatible with monday-executor)', number, true),
-      currency: valueField('Allocation currency/asset code', 'AssetCode', true),
-      proposedLimits: structField('Proposed risk thresholds', 'RiskThresholdSpec', false, { array: true }),
-      state: lifecycle('AllocationProposal Machinery state', [
-        'Requested', 'SnapshotReady', 'Assessing', 'ReviewRequired', 'Approved', 'Rejected', 'Expired', 'Blocked',
-      ]),
-      interfaces: {
-        RiskBearing: { properties: { riskState: 'state' }, links: {}, actions: {} },
-      },
-    }),
-
-    entity('ExecutionReceipt', 'Execution Receipt', 'Cryptographically verifiable external receipt returned by pull-only monday-executor or compute adapter', {
+    entity('ExecutionReceipt', '宿主机验签执行回执', '前线 ECS 上的 Rust 守护进程（monday-executor / Shadow 监控器）验签执行后回写的不可伪造观测态凭证（防止大脑与前线脑裂）', {
       id: 'receiptId',
-      operationId: field('Operation identifier (e.g. monday-executor:ActivateStrategy)', text, true),
-      externalId: field('External runtime or provider execution identifier', text, true),
-      providerRef: field('Executor or provider namespace', text, true),
-      status: field('Observed execution status', text, true),
-      sequence: field('Monotonic receipt sequence number', count, true),
+      operationId: field('宿主机受控操作标识（如 monday-executor:ActivateStrategy）', text, true),
+      externalId: field('前线 systemd 单元或运行会话标识', text, true),
+      providerRef: field('云厂商与节点命名空间（如 aliyun-tyo-ecs）', text, true),
+      computeEndpointResourceId: field('关联的 Foundry 原生 ComputeEndpoint 资源 ID', text),
+      status: field('宿主机实测运行状态', text, true),
+      sequence: field('单调递增回执序号', count, true),
       observedAt: sharedField('eventAt', true),
       payloadDigest: sharedField('evidenceDigest', true),
       verifiedSource: sharedField('sourceSystem', true),
@@ -126,41 +78,52 @@ export const strategyDomain = domain(
       },
     }),
 
-    entity('StrategyDeployment', 'Strategy Deployment', 'Desired vs observed deployment intent for a StrategyVersion, wire-compatible with monday-executor and carrying native markout/netBps TimeSeries', {
-      id: 'deploymentId',
+    entity('TradingMandate', '前线驻场作战令', 'Ontology 大脑下派给前端云 ECS Rust 引擎的驻场指令单（绑定剧本、授权市场子图、隔离保证金账户、硬风控契约及期望态 vs 观测态闭环）', {
+      id: 'mandateId',
       bitemporal: true,
-      strategyVersionRef: reqRef('StrategyVersion', 'deployments', 'Pinned strategy version'),
-      targetPortfolioRef: reqRef('Portfolio', 'deployments', 'Target portfolio'),
-      tradingAccountRef: ref('TradingAccount', 'deployments', 'Target venue account'),
-      targetRuntimeDeploymentRef: valueField('Target host runtime identifier', 'EntityKey', true),
-      environment: field('Target deployment environment', oneOf('paper', 'shadow', 'live_small', 'live'), true),
-      allocationRef: ref('CapitalAllocation', 'deployments', 'Assigned capital allocation'),
-      allocationProposalRef: ref('AllocationProposal', 'deployments', 'Approved allocation proposal'),
-      riskAssessmentRef: ref('RiskAssessment', 'deployments', 'Passing risk assessment'),
-      approvalRef: ref('RiskApproval', 'deployments', 'Independent four-eyes risk approval'),
-      lastReceiptRef: ref('ExecutionReceipt', 'deployments', 'Latest verified external execution receipt'),
-      desiredState: field('Governed desired state', oneOf('active', 'suspended', 'retired'), true),
-      observedState: field('Independently read-back observed state', oneOf('active', 'suspended', 'retired', 'unknown'), true),
-      externalDeploymentId: field('External host process or deployment identifier', text),
-      configDigest: valueField('SHA-256 digest of pinned runtime config', 'Sha256Digest', true),
-      requestedBy: field('Authenticated principal who last requested activation or resume', text, true),
+      programRef: reqRef('PlaybookProgram', 'mandates', '加载的可执行剧本程序', 'TradingMandateProgram'),
+      portfolioRef: reqRef('Portfolio', 'mandates', '归属投资组合', 'TradingMandatePortfolio'),
+      marginAccountRefs: refs('MarginAccount', 'mandates', '授权调用的隔离保证金账户或链上钱包', 'TradingMandateMarginAccounts'),
+      targetMarketRefs: refs('Market', 'mandates', '授权实时订阅与执行的具体市场/池子集合', 'TradingMandateMarkets'),
+      riskPolicyRef: reqRef('RiskPolicy', 'mandates', '强制绑定的硬风控契约', 'TradingMandateRiskPolicy'),
+      lastReceiptRef: ref('ExecutionReceipt', 'mandates', '最新宿主机验签执行回执', 'TradingMandateLastReceipt'),
+      computeEndpointResourceId: field('派驻的 Foundry 原生前端 ECS ComputeEndpoint 资源 ID', text, true),
+      candidateBundleResourceId: field('签发的 Foundry 原生 CandidateBundle 资源 ID', text),
+      environment: field('驻场执行档位', oneOf('shadow', 'paper', 'live_small', 'live'), true),
+      desiredState: field('大脑期望运行态', oneOf('active', 'suspended', 'retired'), true),
+      observedState: field('前线实测回读运行态', oneOf('active', 'suspended', 'retired', 'unknown'), true),
+      allocatedCapital: structField('授权动用资金或测算本金上限', 'MoneyAmount', true),
+      configDigest: valueField('编译后的运行配置与风控包 SHA-256 摘要', 'Sha256Digest', true),
+      requestedBy: field('发起或最后变更该作战令的主体身份', text, true),
       observedAt: sharedField('eventAt', false),
-      netBpsSeriesRef: timeSeriesRef('External rolling net-return-bps series from QuestDB/Foundry TimeSeries'),
-      markout16sSeries: inlineTimeSeries('Recent sampled 16s post-fill markout series in bps'),
+      riskProfile: structField('该作战令当前承载的多维风险向量', 'RiskVectorSpec'),
+      riskState: field('风控健康摘要', text),
+      netBpsSeriesRef: timeSeriesRef('绑定 Foundry 原生滚动净收益曲线（bps）'),
+      markout16sSeries: inlineTimeSeries('近期成交后 16 秒逆向选择 Markout 时序（bps）'),
       markout16sAvg5: derivedField(
-        '5-window rolling average 16s markout in bps',
+        '5 窗口滚动平均 16 秒 Markout（低于 0 表示遭受毒流逆向收割）',
         timeSeriesJsonSchema,
         { op: 'timeseries', property: 'markout16sSeries', aggregate: 'avg', window: { size: 5, step: 1 } },
       ),
       reviewCount: derivedField(
-        'Total operational reviews attached to this deployment',
+        '挂载在该作战令上的异常复核工单数',
         count,
         { op: 'linked', path: [{ link: 'reviews' }], aggregate: 'count' },
       ),
-      state: lifecycle('StrategyDeployment Machinery state', [
-        'Requested', 'AwaitingPortfolioRisk', 'AwaitingApproval', 'Authorized', 'Activating', 'Active',
-        'SuspensionRequested', 'Suspended', 'RetirementRequested', 'Retired', 'Blocked', 'ActivationFailed',
-        'Reconciling', 'Unknown', 'CancelRequested',
+      state: lifecycle('前线驻场作战令状态机（支持 Shadow 侦察 -> Paper 实战 -> LiveGuarded 实盘及体制/毒流自动挂起）', [
+        'Draft',
+        'ShadowProbing',
+        'PaperSimulating',
+        'AwaitingApproval',
+        'Authorized',
+        'Activating',
+        'LiveGuarded',
+        'PausedByRegimeOrRisk',
+        'SuspensionRequested',
+        'Suspended',
+        'RetirementRequested',
+        'Retired',
+        'ActivationFailed',
       ]),
       interfaces: {
         RiskBearing: { properties: { riskState: 'state' }, links: {}, actions: {} },

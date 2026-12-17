@@ -1,7 +1,7 @@
-// MondayV3 canonical ValueTypes, StructTypes, and SharedProperties.
-// Every monetary amount, basis-point figure, timestamp, digest, and trading metric
-// is strongly typed once here — zero hardcoded ETH/WETH/USDT field names and zero
-// free-text metric blobs.
+// MondayV3 (v3.1.0) canonical ValueTypes, StructTypes, and SharedProperties.
+// Strongly types exact decimals, basis points, digests, venue capabilities, market precision,
+// multi-paradigm risk vectors (Greeks + Legging/Revert + Markout + Inventory + EventJump + Margin),
+// pricing surfaces, decay windows, playbook execution specs, and 5-way PnL attribution.
 
 const VT_VER = '1.0.0';
 
@@ -87,17 +87,17 @@ export const VALUE_TYPES = [
   {
     apiName: 'ChainId',
     version: VT_VER,
-    description: 'Namespaced ledger identifier (e.g. eip155:1, eip155:137, solana:mainnet)',
+    description: 'Namespaced ledger identifier (e.g. eip155:1, eip155:56, eip155:137, solana:mainnet)',
     schema: { type: 'string', pattern: '^[a-z0-9-]+:[A-Za-z0-9._-]+$', maxLength: 80 },
     typeClasses: [{ kind: 'onchain', name: 'chain-id' }],
   },
 ];
 
-// Note: @mdn-foundry/engine StructTypes require scalar fields (string, number, integer, boolean).
+// @mdn-foundry/engine StructTypes require scalar fields (string, number, integer, boolean).
 export const STRUCT_TYPES = [
   {
     apiName: 'MoneyAmount',
-    description: 'Exact asset-scoped monetary or unit quantity without float loss or hardcoded currency names',
+    description: '精确十进制金额或资产数量（无浮点截断误差）',
     fields: {
       assetId: { valueType: { name: 'AssetCode', version: VT_VER } },
       amount: { valueType: { name: 'SignedDecimalString', version: VT_VER } },
@@ -109,8 +109,119 @@ export const STRUCT_TYPES = [
     typeClasses: [{ kind: 'quant', name: 'money-amount' }],
   },
   {
+    apiName: 'VenueCapabilitySpec',
+    description: '交易场所物理接口与执行能力矩阵（对齐 rust_hft VenueExecutionCapabilities）',
+    fields: {
+      supportsPostOnly: { type: 'boolean' },
+      supportsNativeModify: { type: 'boolean' },
+      supportsBatchOrders: { type: 'boolean' },
+      canCancelByClientId: { type: 'boolean' },
+      supportsAtomicBundle: { type: 'boolean' },
+      supportsCtfSplitMerge: { type: 'boolean' },
+      clientOrderIdMaxLen: { type: 'integer', minimum: 1, maximum: 256 },
+    },
+    required: ['supportsPostOnly', 'supportsBatchOrders'],
+    mainField: 'supportsPostOnly',
+    typeClasses: [{ kind: 'trading', name: 'venue-capabilities' }],
+  },
+  {
+    apiName: 'MarketPrecisionSpec',
+    description: '市场精确价格步长、数量步长与预测市场价格边界（对齐 rust_hft InstrumentPrecision）',
+    fields: {
+      tickSize: { valueType: { name: 'DecimalString', version: VT_VER } },
+      lotSize: { valueType: { name: 'DecimalString', version: VT_VER } },
+      minOrderQty: { valueType: { name: 'DecimalString', version: VT_VER } },
+      minNotional: { valueType: { name: 'DecimalString', version: VT_VER } },
+      priceFloor: { valueType: { name: 'DecimalString', version: VT_VER } },
+      priceCeiling: { valueType: { name: 'DecimalString', version: VT_VER } },
+    },
+    required: ['tickSize', 'lotSize'],
+    mainField: 'tickSize',
+    typeClasses: [{ kind: 'trading', name: 'market-precision' }],
+  },
+  {
+    apiName: 'PricingSurfaceSpec',
+    description: '多维截面定价面载荷（期权波动率曲面、永续资金费率、链上 Gas、CLMM 流动性与预测概率和）',
+    fields: {
+      markPrice: { valueType: { name: 'DecimalString', version: VT_VER } },
+      indexPrice: { valueType: { name: 'DecimalString', version: VT_VER } },
+      fundingRateBps8h: { type: 'number' },
+      impliedVolPct: { type: 'number', minimum: 0 },
+      skew25dPct: { type: 'number' },
+      gasPriceGwei: { type: 'number', minimum: 0 },
+      probabilitySum: { type: 'number', minimum: 0 },
+      clmmTick: { type: 'integer' },
+      clmmLiquidity: { valueType: { name: 'AtomicUnits', version: VT_VER } },
+    },
+    required: [],
+    mainField: 'markPrice',
+    typeClasses: [{ kind: 'quant', name: 'pricing-surface' }],
+  },
+  {
+    apiName: 'DecayWindowSpec',
+    description: '机会存活与衰减实测统计（存活区块数、毫秒数与关闭原因）',
+    fields: {
+      survivedBlocks: { type: 'integer', minimum: 0 },
+      survivedMs: { type: 'integer', minimum: 0 },
+      peakNetBps: { type: 'number' },
+      closeReason: { type: 'string', enum: ['confirmed_closed', 'observation_interrupted', 'active', 'unobserved'] },
+    },
+    required: ['closeReason'],
+    mainField: 'survivedMs',
+    typeClasses: [{ kind: 'quant', name: 'decay-window' }],
+  },
+  {
+    apiName: 'PlaybookExecutionSpec',
+    description: 'Ontology 编译下发给 Rust 4 大通用执行原语的参数化控制与应急规则',
+    fields: {
+      toxicityGuardMode: { type: 'string', enum: ['off', 'pull_quotes', 'widen_spread', 'halt_mandate'] },
+      inventorySkewCoeff: { type: 'number', minimum: 0 },
+      legFailurePolicy: { type: 'string', enum: ['atomic_revert', 'ioc_unwind_immediately', 'passive_flatten', 'halt_and_alert'] },
+      maxLegUnhedgedMs: { type: 'integer', minimum: 0 },
+      bribeShareBps: { type: 'number', minimum: 0, maximum: 10000 },
+      rebalanceTriggerSkew: { type: 'number', minimum: 0, maximum: 1 },
+    },
+    required: ['legFailurePolicy'],
+    mainField: 'legFailurePolicy',
+    typeClasses: [{ kind: 'execution', name: 'playbook-rules' }],
+  },
+  {
+    apiName: 'RiskVectorSpec',
+    description: '跨趋势、套利、HFT、链上 MEV、期权与预测市场的全范式统一风险向量',
+    fields: {
+      netDeltaUsd: { type: 'number' },
+      netGammaUsd: { type: 'number' },
+      netVegaUsd: { type: 'number' },
+      netThetaCarryDailyUsd: { type: 'number' },
+      leggingOrRevertRiskUsd: { type: 'number', minimum: 0 },
+      adverseSelectionBps: { type: 'number' },
+      inventorySkewRatio: { type: 'number', minimum: 0, maximum: 1 },
+      eventJumpMaxLossUsd: { type: 'number', minimum: 0 },
+      marginBufferRatio: { type: 'number' },
+      maxDrawdownPct: { type: 'number', minimum: 0 },
+    },
+    required: [],
+    mainField: 'netDeltaUsd',
+    typeClasses: [{ kind: 'risk', name: 'risk-vector' }],
+  },
+  {
+    apiName: 'PnlAttributionSpec',
+    description: '五维盈亏归因拆解（方向 Delta / 曲率 Gamma / 波动率 Vega / 资金费与时间 Carry / 价差捕获 vs 全摩擦成本）',
+    fields: {
+      deltaPnlUsd: { type: 'number' },
+      gammaPnlUsd: { type: 'number' },
+      vegaPnlUsd: { type: 'number' },
+      carryFundingPnlUsd: { type: 'number' },
+      spreadCapturePnlUsd: { type: 'number' },
+      frictionCostUsd: { type: 'number', minimum: 0 },
+    },
+    required: ['frictionCostUsd'],
+    mainField: 'spreadCapturePnlUsd',
+    typeClasses: [{ kind: 'quant', name: 'pnl-attribution' }],
+  },
+  {
     apiName: 'PerformanceMetrics',
-    description: 'Structured return, drawdown, cost, turnover, and fill metrics usable directly by SQL and Automate',
+    description: '结构化净收益、回撤、胜率与成交指标',
     fields: {
       netReturnBps: { type: 'number' },
       grossReturnBps: { type: 'number' },
@@ -131,12 +242,13 @@ export const STRUCT_TYPES = [
   },
   {
     apiName: 'ExecutionCostBreakdown',
-    description: 'Structured pre-trade or post-trade execution cost decomposition with explicit coverage state',
+    description: '全口径执行摩擦成本拆解（场所费率、链上 Gas/Tip、滑点、资金费/跨链调仓摊销及覆盖度）',
     fields: {
       venueFeeBps: { type: 'number', minimum: 0 },
       networkFeeBps: { type: 'number', minimum: 0 },
       slippageBps: { type: 'number', minimum: 0 },
       financingBps: { type: 'number' },
+      rebalanceAmortizedBps: { type: 'number', minimum: 0 },
       totalCostBps: { type: 'number' },
       coverage: { type: 'string', enum: ['complete', 'partial', 'unknown'] },
       unverifiedNotes: { type: 'string', maxLength: 1000 },
@@ -147,7 +259,7 @@ export const STRUCT_TYPES = [
   },
   {
     apiName: 'MarkoutProfile',
-    description: 'Exact-decimal post-fill microprice markout profile matching Contract 4 fill_markouts_bps',
+    description: '成交后 [0,1,2,4,8,16] 秒微价格逆向选择（Markout）曲线',
     fields: {
       markout0sBps: { valueType: { name: 'SignedDecimalString', version: VT_VER } },
       markout1sBps: { valueType: { name: 'SignedDecimalString', version: VT_VER } },
@@ -163,12 +275,15 @@ export const STRUCT_TYPES = [
   },
   {
     apiName: 'SelectivityStats',
-    description: 'Signal-to-fill selectivity and adverse selection metrics matching Contract 4 selectivity_counters',
+    description: '信号选择性、撤单竞态、单腿自救与链上 Bundle 回滚统计',
     fields: {
       evaluatedArmedSignals: { type: 'integer', minimum: 0 },
       submittedOrders: { type: 'integer', minimum: 0 },
       filledOrders: { type: 'integer', minimum: 0 },
       missedDeepWicksCount: { type: 'integer', minimum: 0 },
+      cancelRaceFillCount: { type: 'integer', minimum: 0 },
+      legRecoveryTriggers: { type: 'integer', minimum: 0 },
+      bundleRevertCount: { type: 'integer', minimum: 0 },
       fillSelectivityGapBps: { type: 'number' },
     },
     required: ['evaluatedArmedSignals', 'filledOrders'],
@@ -177,7 +292,7 @@ export const STRUCT_TYPES = [
   },
   {
     apiName: 'FeedHealthSummary',
-    description: 'FeedValidityGate, OMS reject escalation, and on-chain reorg health counters matching Contract 4',
+    description: '行情门禁、OMS 拒单升级与链上重组健康统计',
     fields: {
       validTransitions: { type: 'integer', minimum: 0 },
       staleTransitions: { type: 'integer', minimum: 0 },
@@ -193,11 +308,12 @@ export const STRUCT_TYPES = [
   },
   {
     apiName: 'DerivativeSpec',
-    description: 'Venue-reported derivative contract specification',
+    description: '衍生品与期权合约条款（乘数、行权价、看涨/看跌、资金费周期与到期日）',
     fields: {
       underlyingAssetId: { valueType: { name: 'AssetCode', version: VT_VER } },
       settlementAssetId: { valueType: { name: 'AssetCode', version: VT_VER } },
-      payoff: { type: 'string', enum: ['linear', 'inverse', 'quanto'] },
+      payoff: { type: 'string', enum: ['linear', 'inverse', 'quanto', 'european_call', 'european_put', 'american_call', 'american_put'] },
+      strikePrice: { valueType: { name: 'DecimalString', version: VT_VER } },
       contractMultiplier: { valueType: { name: 'DecimalString', version: VT_VER } },
       fundingIntervalSeconds: { type: 'integer', minimum: 1 },
       expiry: { valueType: { name: 'UtcTimestamp', version: VT_VER } },
@@ -208,14 +324,16 @@ export const STRUCT_TYPES = [
   },
   {
     apiName: 'PredictionSpec',
-    description: 'Venue-scoped binary/event contract outcome and resolution specification',
+    description: '预测市场事件结果、预言机裁决源与跨平台条款基差风险说明',
     fields: {
       eventId: { type: 'string', minLength: 1, maxLength: 400 },
       marketId: { type: 'string', minLength: 1, maxLength: 400 },
       outcomeId: { type: 'string', minLength: 1, maxLength: 400 },
       conditionId: { type: 'string', maxLength: 200 },
       tokenId: { type: 'string', maxLength: 200 },
+      resolutionOracle: { type: 'string', maxLength: 200 },
       resolutionSource: { type: 'string', maxLength: 400 },
+      ruleBasisRiskLevel: { type: 'string', enum: ['low', 'medium', 'high', 'unknown'] },
       rulesDigest: { valueType: { name: 'Sha256Digest', version: VT_VER } },
       closesAt: { valueType: { name: 'UtcTimestamp', version: VT_VER } },
       resolutionState: { type: 'string', enum: ['open', 'closed', 'proposed', 'disputed', 'resolved', 'settled', 'void', 'unknown'] },
@@ -224,42 +342,12 @@ export const STRUCT_TYPES = [
     mainField: 'resolutionState',
     typeClasses: [{ kind: 'trading', name: 'prediction-spec' }],
   },
-  {
-    apiName: 'DataQualityMetrics',
-    description: 'Structured dataset quality, completeness, and clock-consistency metrics',
-    fields: {
-      completenessRatio: { type: 'number', minimum: 0, maximum: 1 },
-      coverageRatio: { type: 'number', minimum: 0, maximum: 1 },
-      duplicateCount: { type: 'integer', minimum: 0 },
-      missingCount: { type: 'integer', minimum: 0 },
-      outOfOrderCount: { type: 'integer', minimum: 0 },
-      maxGapMs: { type: 'integer', minimum: 0 },
-      clockSkewMs: { type: 'integer', minimum: 0 },
-    },
-    required: ['completenessRatio', 'coverageRatio'],
-    mainField: 'coverageRatio',
-    typeClasses: [{ kind: 'data', name: 'quality-metrics' }],
-  },
-  {
-    apiName: 'RiskThresholdSpec',
-    description: 'Structured risk limit measure, numeric threshold, unit, and enforcement scope',
-    fields: {
-      measure: { type: 'string', minLength: 1, maxLength: 120 },
-      threshold: { type: 'number' },
-      unit: { type: 'string', minLength: 1, maxLength: 40 },
-      scope: { type: 'string', minLength: 1, maxLength: 200 },
-      hardLimit: { type: 'boolean' },
-    },
-    required: ['measure', 'threshold', 'unit', 'scope'],
-    mainField: 'threshold',
-    typeClasses: [{ kind: 'risk', name: 'risk-threshold' }],
-  },
 ];
 
 export const SHARED_PROPERTIES = [
   {
     apiName: 'eventAt',
-    description: 'Source event timestamp when the underlying market, execution, or risk event occurred',
+    description: '物理事件发生时间（交易所撮合或区块打包时间）',
     valueType: { name: 'UtcTimestamp', version: VT_VER },
     schema: {},
     required: false,
@@ -269,7 +357,7 @@ export const SHARED_PROPERTIES = [
   },
   {
     apiName: 'knownAt',
-    description: 'Point-in-time timestamp when the system became aware of this fact',
+    description: '系统获知时间（前线服务器收到字节的物理时间，用于严格无未来函数切截面）',
     valueType: { name: 'UtcTimestamp', version: VT_VER },
     schema: {},
     required: false,
@@ -279,7 +367,7 @@ export const SHARED_PROPERTIES = [
   },
   {
     apiName: 'evidenceDigest',
-    description: 'SHA-256 content digest binding this record to immutable source evidence',
+    description: '锚定原始不可变证据的 SHA-256 哈希摘要',
     valueType: { name: 'Sha256Digest', version: VT_VER },
     schema: {},
     required: false,
@@ -288,7 +376,7 @@ export const SHARED_PROPERTIES = [
   },
   {
     apiName: 'sourceSystem',
-    description: 'Authoritative upstream system or collector emitting this fact',
+    description: '产生该事实的权威前线采集或执行系统标识',
     schema: { type: 'string', minLength: 1, maxLength: 200 },
     required: false,
     typeClasses: [{ kind: 'provenance', name: 'source-system' }],
@@ -296,7 +384,7 @@ export const SHARED_PROPERTIES = [
   },
   {
     apiName: 'venueCode',
-    description: 'Canonical trading venue identifier',
+    description: '交易场所标准代号',
     valueType: { name: 'VenueCode', version: VT_VER },
     schema: {},
     required: false,
@@ -305,7 +393,7 @@ export const SHARED_PROPERTIES = [
   },
   {
     apiName: 'instrumentKey',
-    description: 'Canonical VENUE:PRODUCT:SYMBOL instrument key aligned with rust_hft',
+    description: '标准化跨品种合约键',
     valueType: { name: 'InstrumentKey', version: VT_VER },
     schema: {},
     required: false,
@@ -314,7 +402,7 @@ export const SHARED_PROPERTIES = [
   },
   {
     apiName: 'reconciliationStatus',
-    description: 'Exchange/ledger reconciliation verification status',
+    description: '场所/链上账实核对状态',
     schema: { type: 'string', enum: ['reconciled', 'pending', 'mismatch', 'unknown'] },
     required: false,
     typeClasses: [{ kind: 'trading', name: 'reconciliation' }],
@@ -322,7 +410,7 @@ export const SHARED_PROPERTIES = [
   },
   {
     apiName: 'windowFrom',
-    description: 'Inclusive UTC start of an evaluation or observation window',
+    description: '统计或观测时间窗起点（UTC）',
     valueType: { name: 'UtcTimestamp', version: VT_VER },
     schema: {},
     required: false,
@@ -330,7 +418,7 @@ export const SHARED_PROPERTIES = [
   },
   {
     apiName: 'windowTo',
-    description: 'Inclusive UTC end of an evaluation or observation window',
+    description: '统计或观测时间窗终点（UTC）',
     valueType: { name: 'UtcTimestamp', version: VT_VER },
     schema: {},
     required: false,
@@ -338,21 +426,21 @@ export const SHARED_PROPERTIES = [
   },
   {
     apiName: 'executable',
-    description: 'Structural §7.3 guard: research/observation opportunities never grant execution authority',
+    description: '§7.3 气隙硬约束：研究与扫描机会候选恒为 false，绝不直接授予下单权限',
     schema: { type: 'boolean', enum: [false] },
     required: false,
     typeClasses: [{ kind: 'governance', name: 'execution-airgap' }],
   },
   {
     apiName: 'markings',
-    description: 'Data-leakage isolation markings enforced natively via classificationProperty',
+    description: '防数据泄漏权限隔离标签（FOLD_VALIDATION / SEALED_HOLDOUT）',
     schema: { type: 'array', items: { type: 'string', enum: ['FOLD_VALIDATION', 'SEALED_HOLDOUT'] }, uniqueItems: true },
     required: false,
     typeClasses: [{ kind: 'security', name: 'markings' }],
   },
   {
     apiName: 'dataClassification',
-    description: 'Native Foundry classification object ({ sensitivity, compartments }) enforcing pre-query SQL & ObjectSet masking',
+    description: '原生行级机密分级对象（在 SQL 与 ObjectSet 求值前强制掩码隔离）',
     schema: {
       type: 'object',
       additionalProperties: false,
