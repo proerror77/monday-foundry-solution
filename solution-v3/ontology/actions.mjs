@@ -98,6 +98,32 @@ export const V3_ACTIONS = [
     typeClasses: [{ kind: 'action-kind', name: 'scenario-merge' }],
     renderHints: { category: 'scenario', confirmRequired: true },
   },
+  {
+    apiName: 'ApplyOpportunityTriageScenario',
+    description: '将经四眼审阅通过的跨所套利机会会诊 Scenario 方案原子合并至治理态（严格保持 executable=false）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['opportunity', 'scenarioId', 'revision'],
+      properties: {
+        opportunity: objRef('Opportunity'),
+        scenarioId: uuid,
+        revision: { type: 'integer', minimum: 1 },
+      },
+    },
+    objectParameters: { opportunity: 'Opportunity' },
+    submissionCriteria: [],
+    rules: [{
+      op: 'applyScenario',
+      scenario: p('scenarioId'),
+      expectedRevision: p('revision'),
+      objectTypes: ['Opportunity', 'OperationalReview'],
+      linkTypes: ['OperationalReviewOpportunity'],
+    }],
+    result: { type: 'OntologyScenario', id: p('scenarioId') },
+    typeClasses: [{ kind: 'action-kind', name: 'scenario-merge' }],
+    renderHints: { category: 'scenario', confirmRequired: true },
+  },
 
   // 3. Declarative rule-backed Actions
   {
@@ -276,6 +302,28 @@ export const V3_ACTIONS = [
     objectParameters: {},
     submissionCriteria: [],
     function: 'RelateV3DomainRecords',
+  },
+  {
+    apiName: 'RecordOpportunityTriage',
+    description: '记录跨所资金费率套利机会的风险分诊结论与拒绝原因（严格保持 executable=false，供 Cognitive/Graph 工作流与 AI Evolve 试跑调用）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['opportunity', 'riskState', 'rejectionReason'],
+      properties: {
+        opportunity: objRef('Opportunity'),
+        riskState: { type: 'string', enum: ['bounded', 'partial_cost_unverified', 'rule_basis_exposed', 'rejected'] },
+        rejectionReason: {
+          type: 'string',
+          enum: ['none', 'no_gross_edge', 'cost_exceeds_edge', 'thin_liquidity', 'stale_quote', 'rule_basis_mismatch'],
+        },
+        triageNotes: { type: 'string', minLength: 1, maxLength: 990 },
+      },
+    },
+    objectParameters: { opportunity: 'Opportunity' },
+    submissionCriteria: [],
+    function: 'RecordOpportunityTriage',
+    typeClasses: [{ kind: 'domain', name: 'opportunity' }],
   },
   {
     apiName: 'AdvanceStudyState',

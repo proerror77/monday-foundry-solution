@@ -13,10 +13,10 @@
     "market-intelligence-agent": {
       "purpose": "跨场所市场体制诊断、全范式机会摩擦敏感性测算与异常复核开单（零下单权限）。",
       "organizationRole": "editor",
-      "reads": ["Market", "Opportunity"],
+      "reads": ["Market", "Opportunity", "Risk"],
       "submits": ["Opportunity", "Risk"],
       "markings": [],
-      "actions": ["OpenOperationalReview", "UpdateOpportunityCostAssumption", "RelateV3DomainRecords"]
+      "actions": ["OpenOperationalReview", "UpdateOpportunityCostAssumption", "RecordOpportunityTriage", "RelateV3DomainRecords"]
     },
     "research-agent": {
       "purpose": "多云研究课题推进、遵守历史教训的可执行剧本登记（硬件级隔离 SEALED_HOLDOUT 盲测集）。",
@@ -43,13 +43,13 @@
     "portfolio-risk-agent": {
       "purpose": "全范式组合风险聚合、隔离保证金与多腿头寸包监控、风控契约 Scenario 四眼审批（不直接触碰热路径硬限额）。",
       "organizationRole": "editor",
-      "reads": ["Market", "Strategy", "Trading", "Risk", "Research"],
+      "reads": ["Market", "Opportunity", "Strategy", "Trading", "Risk", "Research"],
       "submits": ["Strategy", "Trading", "Risk"],
       "markings": [],
       "actions": [
         "ApproveMandate", "AdvancePositionGroup", "AdvanceOperationalReview", "OpenOperationalReview",
         "SubmitScenarioReview", "SubmitScenarioReviewForMerge", "ApproveScenarioReview", "ApproveAndMergeScenarioReview",
-        "RejectScenarioReview", "ApplyRiskPolicyScenario", "ApplyMandateScenario", "RelateV3DomainRecords"
+        "RejectScenarioReview", "ApplyRiskPolicyScenario", "ApplyMandateScenario", "ApplyOpportunityTriageScenario", "RelateV3DomainRecords"
       ]
     },
     "strategy-deployment-agent": {

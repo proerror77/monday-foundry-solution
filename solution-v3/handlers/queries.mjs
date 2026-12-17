@@ -850,6 +850,88 @@ export const queries = {
     };
   }),
 
+  ValidateFundingArbTriage: scenarioSafe(async ({ opportunity }, { objects }) => {
+    const doc = await objects.read(opportunity);
+    const p = doc.properties ?? {};
+    const legs = await objects.follow(opportunity, 'legs');
+    const reviews = await objects.follow(opportunity, 'reviews');
+    const openReviewCount = reviews.filter((r) => !['resolved', 'dismissed'].includes(r.properties?.status)).length;
+
+    const unitIds = new Set();
+    for (const leg of legs) {
+      const mktId = leg.properties?.marketRef;
+      if (!mktId) continue;
+      const mkt = await tryRead(objects, { type: 'Market', id: mktId });
+      if (mkt?.properties?.baseUnitRef) unitIds.add(mkt.properties.baseUnitRef);
+      if (mkt?.properties?.quoteUnitRef) unitIds.add(mkt.properties.quoteUnitRef);
+    }
+
+    const pausedCorridors = new Set();
+    for (const unitId of unitIds) {
+      const uRef = { type: 'SettlementUnit', id: unitId };
+      const outbound = await objects.follow(uRef, 'outboundCorridors');
+      const inbound = await objects.follow(uRef, 'inboundCorridors');
+      for (const cor of [...outbound, ...inbound]) {
+        if (cor.properties?.status === 'paused') pausedCorridors.add(cor.ref?.id ?? cor.properties?.corridorId);
+      }
+    }
+
+    const edgeBps = Number(p.estimatedEdgeBps);
+    const costBps = Number(typeof p.costBreakdown?.totalCostBps === 'number' ? p.costBreakdown.totalCostBps : p.estimatedCostBps);
+    const netEdgeBps = Number.isFinite(edgeBps) && Number.isFinite(costBps) ? roundFundingNum(edgeBps - costBps, 4) : null;
+    const issues = [];
+
+    if (p.executable !== false) issues.push('opportunity_must_remain_non_executable');
+    if (p.opportunityFamily !== 'funding_arb') issues.push(`unexpected_opportunity_family:${p.opportunityFamily ?? 'missing'}`);
+    if (netEdgeBps === null) issues.push('missing_edge_or_cost_metrics');
+
+    const costComplete = (p.costBreakdown?.coverage ?? p.costCoverage) === 'complete';
+    const hasTwoLegs = legs.length >= 2;
+    const pausedCorridorCount = pausedCorridors.size;
+    const riskState = p.riskState ?? null;
+    const rejectionReason = p.rejectionReason ?? 'none';
+
+    if (!riskState) {
+      issues.push('missing_risk_state');
+    } else if (riskState === 'bounded') {
+      if (!costComplete) issues.push('bounded_requires_complete_cost_coverage');
+      if (!hasTwoLegs) issues.push('bounded_requires_at_least_two_legs');
+      if (!(netEdgeBps > 0)) issues.push('bounded_requires_positive_net_edge');
+      if (pausedCorridorCount > 0) issues.push('bounded_blocked_by_paused_transfer_corridor');
+      if (rejectionReason !== 'none') issues.push(`bounded_conflicts_with_rejection_reason:${rejectionReason}`);
+    } else if (riskState === 'rejected') {
+      if (rejectionReason === 'none') issues.push('rejected_requires_explicit_rejection_reason');
+    } else if (riskState === 'partial_cost_unverified' && costComplete && !(netEdgeBps > 0)) {
+      issues.push('negative_net_edge_with_complete_cost_must_be_rejected');
+    }
+
+    let recommendedDisposition = 'shadow_candidate';
+    if (riskState === 'rejected' && rejectionReason !== 'none') {
+      recommendedDisposition = `reject_${rejectionReason}`;
+    } else if (pausedCorridorCount > 0 || !costComplete || !hasTwoLegs) {
+      recommendedDisposition = 'reject_corridor_or_cost';
+    } else if (!(netEdgeBps > 0)) {
+      recommendedDisposition = 'reject_cost_exceeds_edge';
+    } else if (openReviewCount > 0) {
+      recommendedDisposition = 'needs_human_review';
+    }
+
+    return {
+      valid: issues.length === 0,
+      opportunityId: p.opportunityId ?? doc.ref?.id,
+      netEdgeBps,
+      costCoverage: p.costBreakdown?.coverage ?? p.costCoverage ?? 'unknown',
+      riskState,
+      rejectionReason,
+      legCount: legs.length,
+      pausedCorridorCount,
+      openReviewCount,
+      recommendedDisposition,
+      issues,
+      executable: false,
+    };
+  }),
+
   MatchTradingDecision: scenarioSafe(async ({ policy, review }) => {
     const objs = review?.objects ?? [];
     const types = new Set(objs.map((o) => o.type ?? o.ref?.type).filter(Boolean));

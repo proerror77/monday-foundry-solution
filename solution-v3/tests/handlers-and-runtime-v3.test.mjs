@@ -117,7 +117,7 @@ test('Built zero-import bundle registers all 3.1.0 read-only analytics & compile
   for (const name of [
     'CompileMandateToRustBundle', 'AggregatePortfolioRiskSurface', 'InspectMandateReadiness',
     'InspectObservableFreshness', 'InspectEvidenceLineage', 'InspectProcessBottlenecks',
-    'SimulateOpportunitySensitivity', 'MatchTradingDecision', 'EvaluateTradingDecisionOutcome',
+    'SimulateOpportunitySensitivity', 'MatchTradingDecision', 'EvaluateTradingDecisionOutcome', 'ValidateFundingArbTriage',
   ]) {
     assert.equal(handlers.get(name)?.scenarioEvaluation, true, `${name} must support Foundry Scenario evaluation`);
   }
@@ -994,4 +994,96 @@ test('3.2.1: ScanCrossVenueFundingOpportunities normalizes 1h/4h/8h intervals, 1
   );
   assert.equal(staleDefaultRes.scannedMarketCount, 0, 'Default asOf=now must reject stale historical observations');
   assert.equal(staleDefaultRes.opportunities.length, 0);
+});
+
+test('3.2.2: ValidateFundingArbTriage & RecordOpportunityTriage enforce non-executable invariant, corridor checks, and riskState consistency', async () => {
+  const oppRef = { type: 'Opportunity', id: 'src:opp:funding-arb:slot-01' };
+  const legLong = { type: 'OpportunityLeg', id: 'src:leg:slot-01:long' };
+  const legShort = { type: 'OpportunityLeg', id: 'src:leg:slot-01:short' };
+  const g = mockGraph(
+    {
+      'Opportunity:src:opp:funding-arb:slot-01': {
+        opportunityId: 'src:opp:funding-arb:slot-01',
+        opportunityFamily: 'funding_arb',
+        estimatedEdgeBps: 42.5,
+        estimatedCostBps: 14.0,
+        costCoverage: 'complete',
+        costBreakdown: { coverage: 'complete', totalCostBps: 14.0 },
+        riskState: 'bounded',
+        rejectionReason: 'none',
+        executable: false,
+      },
+      'OpportunityLeg:src:leg:slot-01:long': { legId: 'src:leg:slot-01:long', marketRef: 'src:mkt:bn:eth' },
+      'OpportunityLeg:src:leg:slot-01:short': { legId: 'src:leg:slot-01:short', marketRef: 'src:mkt:hl:eth' },
+      'Market:src:mkt:bn:eth': { marketId: 'src:mkt:bn:eth', baseUnitRef: 'src:unit:bn:eth', quoteUnitRef: 'src:unit:bn:usdt' },
+      'Market:src:mkt:hl:eth': { marketId: 'src:mkt:hl:eth', baseUnitRef: 'src:unit:hl:eth', quoteUnitRef: 'src:unit:hl:usdc' },
+      'SettlementUnit:src:unit:bn:usdt': { unitId: 'src:unit:bn:usdt' },
+      'SettlementUnit:src:unit:hl:usdc': { unitId: 'src:unit:hl:usdc' },
+      'TransferCorridor:src:cor:ok': { corridorId: 'src:cor:ok', status: 'open' },
+      'TransferCorridor:src:cor:paused': { corridorId: 'src:cor:paused', status: 'paused' },
+    },
+    {
+      'Opportunity:src:opp:funding-arb:slot-01:legs': [{ ref: legLong }, { ref: legShort }],
+      'SettlementUnit:src:unit:bn:usdt:outboundCorridors': [{ ref: { type: 'TransferCorridor', id: 'src:cor:ok' } }],
+    },
+  );
+
+  // 1. Clean bounded positive-net opportunity passes validation
+  const ok = await queries.ValidateFundingArbTriage({ opportunity: oppRef }, { objects: g.objects });
+  assert.equal(ok.valid, true);
+  assert.equal(ok.executable, false);
+  assert.equal(ok.netEdgeBps, 28.5);
+  assert.equal(ok.pausedCorridorCount, 0);
+  assert.equal(ok.recommendedDisposition, 'shadow_candidate');
+
+  // 2. Paused linked TransferCorridor blocks bounded state fail-closed
+  const gPaused = mockGraph(
+    Object.fromEntries([...g.records.entries()].map(([k, v]) => [k, v.properties ?? v])),
+    {
+      'Opportunity:src:opp:funding-arb:slot-01:legs': [{ ref: legLong }, { ref: legShort }],
+      'SettlementUnit:src:unit:bn:usdt:outboundCorridors': [{ ref: { type: 'TransferCorridor', id: 'src:cor:paused' } }],
+    },
+  );
+  const pausedCheck = await queries.ValidateFundingArbTriage({ opportunity: oppRef }, { objects: gPaused.objects });
+  assert.equal(pausedCheck.valid, false);
+  assert.ok(pausedCheck.issues.includes('bounded_blocked_by_paused_transfer_corridor'));
+  assert.equal(pausedCheck.recommendedDisposition, 'reject_corridor_or_cost');
+
+  // 3. RecordOpportunityTriage updates riskState/rejectionReason/unverifiedNotes and keeps executable=false
+  const edited = await edits.RecordOpportunityTriage(
+    {
+      opportunity: oppRef,
+      riskState: 'rejected',
+      rejectionReason: 'rule_basis_mismatch',
+      triageNotes: 'Corridor src:cor:paused is halted; hold as rejected until reopened',
+    },
+    gPaused.context('market-intelligence-agent'),
+  );
+  assert.deepEqual(edited, oppRef);
+  const after = await gPaused.objects.read(oppRef);
+  assert.equal(after.properties.riskState, 'rejected');
+  assert.equal(after.properties.rejectionReason, 'rule_basis_mismatch');
+  assert.equal(after.properties.executable, false);
+  assert.match(after.properties.costBreakdown.unverifiedNotes, /src:cor:paused/);
+
+  // 4. After triage marks rejected with explicit reason, ValidateFundingArbTriage succeeds and preserves explicit rejection
+  const afterCheck = await queries.ValidateFundingArbTriage({ opportunity: oppRef }, { objects: gPaused.objects });
+  assert.equal(afterCheck.valid, true);
+  assert.deepEqual(afterCheck.issues, []);
+  assert.equal(afterCheck.recommendedDisposition, 'reject_rule_basis_mismatch');
+
+  // 4b. Explicit non-numeric rejection (e.g. stale_quote) on an otherwise positive-net pair must not be overwritten as shadow_candidate
+  await edits.RecordOpportunityTriage(
+    { opportunity: oppRef, riskState: 'rejected', rejectionReason: 'stale_quote' },
+    g.context('market-intelligence-agent'),
+  );
+  const staleCheck = await queries.ValidateFundingArbTriage({ opportunity: oppRef }, { objects: g.objects });
+  assert.equal(staleCheck.valid, true);
+  assert.equal(staleCheck.recommendedDisposition, 'reject_stale_quote');
+
+  // 5. Executable=true must always fail closed
+  await g.objects.edit(oppRef, 2, { executable: true });
+  const execCheck = await queries.ValidateFundingArbTriage({ opportunity: oppRef }, { objects: g.objects });
+  assert.equal(execCheck.valid, false);
+  assert.ok(execCheck.issues.includes('opportunity_must_remain_non_executable'));
 });

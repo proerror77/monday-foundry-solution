@@ -257,6 +257,25 @@ export function createEdits({ domainRelations }) {
       });
     },
 
+    RecordOpportunityTriage({ opportunity, riskState, rejectionReason, triageNotes }, context) {
+      return context.edit(opportunity, async (graph) => {
+        const current = await graph.read(opportunity);
+        const before = current.properties?.costBreakdown ?? {};
+        const patch = {
+          riskState,
+          rejectionReason,
+          executable: false,
+        };
+        if (typeof triageNotes === 'string' && triageNotes.trim()) {
+          patch.costBreakdown = {
+            ...before,
+            unverifiedNotes: triageNotes.trim().slice(0, 990),
+          };
+        }
+        await graph.edit(opportunity, current.revision, patch);
+      });
+    },
+
     OpenOperationalReview({ reviewId, target, reason, recommendations }, context) {
       assertGovernanceKey('OperationalReview', reviewId);
       const binding = REVIEWABLE_TARGET_LINK[target.type];
