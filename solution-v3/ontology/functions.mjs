@@ -330,6 +330,21 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
     typeClasses: [{ kind: 'function-kind', name: 'cross-venue-funding-scanner' }],
   },
   {
+    apiName: 'ValidateFundingArbTriage',
+    description: '跨所资金费率套利会诊工作流的确定性校验函数：校验净收益、成本完整度、双腿完整度、关联充提通道通断与分诊结论一致性（支持 Scenario 沙箱与 AI Evolve 试跑校验）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['opportunity'],
+      properties: {
+        opportunity: objRef('Opportunity'),
+      },
+    },
+    returns: { type: 'object' },
+    dependencies: { objectTypes: ['Opportunity', 'OpportunityLeg', 'Market', 'SettlementUnit', 'TransferCorridor', 'OperationalReview'] },
+    typeClasses: [{ kind: 'function-kind', name: 'workflow-validation' }],
+  },
+  {
     apiName: 'MatchTradingDecision',
     description: '原生 DecisionPolicy 匹配函数：将审阅中的 Scenario 自动归类到派发晋升、组合风控或投研决策记忆桶',
     parameters: {
@@ -570,6 +585,27 @@ export const EDIT_FUNCTIONS = [
         slippageBps: { type: 'number', minimum: 0 },
         totalCostBps: { type: 'number' },
         coverage: { type: 'string', enum: ['complete', 'partial', 'unknown'] },
+      },
+    },
+    returns: objRef('Opportunity'),
+    edits: true,
+    dependencies: { objectTypes: ['Opportunity'] },
+  },
+  {
+    apiName: 'RecordOpportunityTriage',
+    description: '更新候选交易机会的风险分诊状态与拒绝原因（强制维持 executable=false）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['opportunity', 'riskState', 'rejectionReason'],
+      properties: {
+        opportunity: objRef('Opportunity'),
+        riskState: { type: 'string', enum: ['bounded', 'partial_cost_unverified', 'rule_basis_exposed', 'rejected'] },
+        rejectionReason: {
+          type: 'string',
+          enum: ['none', 'no_gross_edge', 'cost_exceeds_edge', 'thin_liquidity', 'stale_quote', 'rule_basis_mismatch'],
+        },
+        triageNotes: { type: 'string', minLength: 1, maxLength: 990 },
       },
     },
     returns: objRef('Opportunity'),

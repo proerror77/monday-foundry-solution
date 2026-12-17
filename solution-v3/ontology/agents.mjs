@@ -10,9 +10,10 @@ export const V3_AGENT_PROFILES = [
     interfaces: ['ExecutionSurface', 'Observable', 'PointInTimeObservation', 'EvidenceBacked', 'RiskBearing', 'Reviewable'],
     functions: [
       'QueryObservableFeed', 'QueryEvidenceLineage', 'QueryOpportunityCostAudit', 'QueryCrossVenueFundingSurface',
-      'InspectObservableFreshness', 'InspectEvidenceLineage', 'SimulateOpportunitySensitivity', 'ScanCrossVenueFundingOpportunities',
+      'InspectObservableFreshness', 'InspectEvidenceLineage', 'SimulateOpportunitySensitivity',
+      'ScanCrossVenueFundingOpportunities', 'ValidateFundingArbTriage',
     ],
-    actions: ['OpenOperationalReview', 'UpdateOpportunityCostAssumption', 'RelateV3DomainRecords'],
+    actions: ['OpenOperationalReview', 'UpdateOpportunityCostAssumption', 'RecordOpportunityTriage', 'RelateV3DomainRecords'],
     instructions: [
       { function: 'QueryObservableFeed', text: '先按 knownAt 检查跨市场截面新鲜度，再比较多维价差或事件隐含概率。' },
       { function: 'ScanCrossVenueFundingOpportunities', text: '比较跨交易所永续资金费率套利时，一律按真实 fundingIntervalHours（1h/2h/4h/8h）小时化后再扣除双边手续费与不利基差。' },
@@ -52,7 +53,7 @@ export const V3_AGENT_PROFILES = [
     actions: [
       'ApproveMandate', 'AdvancePositionGroup', 'AdvanceOperationalReview', 'OpenOperationalReview',
       'SubmitScenarioReview', 'SubmitScenarioReviewForMerge', 'ApproveScenarioReview', 'ApproveAndMergeScenarioReview',
-      'RejectScenarioReview', 'ApplyRiskPolicyScenario', 'ApplyMandateScenario',
+      'RejectScenarioReview', 'ApplyRiskPolicyScenario', 'ApplyMandateScenario', 'ApplyOpportunityTriageScenario',
     ],
     instructions: [
       { function: 'AggregatePortfolioRiskSurface', text: '跨现货、永续、期权、CLMM 与预测市场统一聚合净 Greeks、保证金缓冲率与事件跳变风险。' },

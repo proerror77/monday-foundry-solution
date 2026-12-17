@@ -16,7 +16,7 @@
       "reads": ["Market", "Opportunity"],
       "submits": ["Opportunity", "Risk"],
       "markings": [],
-      "actions": ["OpenOperationalReview", "UpdateOpportunityCostAssumption", "RelateV3DomainRecords"]
+      "actions": ["OpenOperationalReview", "UpdateOpportunityCostAssumption", "RecordOpportunityTriage", "RelateV3DomainRecords"]
     },
     "research-agent": {
       "purpose": "多云研究课题推进、遵守历史教训的可执行剧本登记（硬件级隔离 SEALED_HOLDOUT 盲测集）。",
@@ -49,7 +49,7 @@
       "actions": [
         "ApproveMandate", "AdvancePositionGroup", "AdvanceOperationalReview", "OpenOperationalReview",
         "SubmitScenarioReview", "SubmitScenarioReviewForMerge", "ApproveScenarioReview", "ApproveAndMergeScenarioReview",
-        "RejectScenarioReview", "ApplyRiskPolicyScenario", "ApplyMandateScenario", "RelateV3DomainRecords"
+        "RejectScenarioReview", "ApplyRiskPolicyScenario", "ApplyMandateScenario", "ApplyOpportunityTriageScenario", "RelateV3DomainRecords"
       ]
     },
     "strategy-deployment-agent": {

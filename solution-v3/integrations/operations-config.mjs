@@ -113,7 +113,7 @@ export function buildV3OperationsSpec() {
         'riskState', 'rejectionReason', 'executable', 'legCount', 'detectedAt',
       ],
       links: ['mandate', 'program', 'legs', 'reviews'],
-      actions: ['UpdateOpportunityCostAssumption', 'OpenOperationalReview'],
+      actions: ['UpdateOpportunityCostAssumption', 'RecordOpportunityTriage', 'OpenOperationalReview'],
     },
     {
       type: 'PlaybookProgram',
@@ -401,7 +401,7 @@ export function buildV3OperationsSpec() {
 
   return {
     ontology: 'MondayV3',
-    version: '3.2.1',
+    version: '3.2.2',
     multiCloudComputeEndpoints: V3_MULTI_CLOUD_ENDPOINTS,
     pipelineSyncSchedules,
     dataHealthChecks: V3_DATA_HEALTH_CHECKS,
