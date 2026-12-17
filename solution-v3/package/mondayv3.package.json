@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.1.0",
-  "digest": "ac95874afcf97fb2df991ba8ed97e51e82d9e1050134453a53124f78b23014b0",
+  "digest": "1642b7890a64a2c34021522564220d8c349f0cde55c3157f9e705d2c9316bbaf",
   "document": {
     "id": "MondayV3",
     "version": "3.1.0",
@@ -10365,8 +10365,7 @@
         },
         "returns": {
           "type": "object"
-        },
-        "version": "2.0.0"
+        }
       },
       {
         "apiName": "CompileMandateToRustBundle",
@@ -10410,7 +10409,6 @@
             "name": "brain-rust-compiler"
           }
         ],
-        "version": "2.0.0",
         "dependencies": {
           "objectTypes": [
             "TradingMandate",
@@ -10466,7 +10464,6 @@
             "name": "risk-aggregation"
           }
         ],
-        "version": "2.0.0",
         "dependencies": {
           "objectTypes": [
             "Portfolio",
@@ -10575,7 +10572,6 @@
             "name": "readiness-inspection"
           }
         ],
-        "version": "2.0.0",
         "dependencies": {
           "objectTypes": [
             "TradingMandate",
@@ -10619,7 +10615,6 @@
             "name": "interface-analytics"
           }
         ],
-        "version": "2.0.0",
         "dependencies": {
           "interfaceTypes": [
             "Observable"
@@ -10651,7 +10646,6 @@
             "name": "interface-analytics"
           }
         ],
-        "version": "2.0.0",
         "dependencies": {
           "interfaceTypes": [
             "EvidenceBacked"
@@ -10675,7 +10669,6 @@
             "name": "interface-analytics"
           }
         ],
-        "version": "2.0.0",
         "dependencies": {
           "interfaceTypes": [
             "ProcessLog"
@@ -10734,7 +10727,6 @@
             "name": "holdout-inspection"
           }
         ],
-        "version": "2.0.0",
         "dependencies": {
           "objectTypes": [
             "Study",
@@ -10795,7 +10787,6 @@
             "name": "counterfactual-analytics"
           }
         ],
-        "version": "2.0.0",
         "dependencies": {
           "objectTypes": [
             "Opportunity",
@@ -10832,7 +10823,6 @@
             "name": "decision-policy-match"
           }
         ],
-        "version": "2.0.0",
         "dependencies": {
           "interfaceTypes": [
             "DecisionRecord"
@@ -10862,7 +10852,6 @@
             "name": "decision-policy-eval"
           }
         ],
-        "version": "2.0.0",
         "dependencies": {
           "interfaceTypes": [
             "DecisionRecord",
@@ -10916,7 +10905,6 @@
             "name": "submission-guard"
           }
         ],
-        "version": "2.0.0",
         "dependencies": {
           "interfaceTypes": [
             "Reviewable"
@@ -10951,7 +10939,6 @@
             "name": "submission-guard"
           }
         ],
-        "version": "2.0.0",
         "dependencies": {
           "objectTypes": [
             "LearningDirective"
@@ -11000,7 +10987,6 @@
             "name": "submission-guard"
           }
         ],
-        "version": "2.0.0",
         "dependencies": {
           "objectTypes": [
             "TradingMandate",
@@ -11046,7 +11032,6 @@
             "name": "submission-guard"
           }
         ],
-        "version": "2.0.0",
         "dependencies": {
           "objectTypes": [
             "ExecutionReceipt"
@@ -11115,7 +11100,6 @@
             "name": "submission-guard"
           }
         ],
-        "version": "2.0.0",
         "dependencies": {
           "interfaceTypes": [
             "DecisionRecord",
@@ -11149,8 +11133,7 @@
         "returns": {
           "type": "object"
         },
-        "edits": true,
-        "version": "2.0.0"
+        "edits": true
       },
       {
         "apiName": "OpenOperationalReview",
@@ -11222,7 +11205,6 @@
           }
         },
         "edits": true,
-        "version": "2.0.0",
         "dependencies": {
           "objectTypes": [
             "OperationalReview"
@@ -11303,8 +11285,7 @@
             }
           }
         },
-        "edits": true,
-        "version": "2.0.0"
+        "edits": true
       },
       {
         "apiName": "AdvanceStudyState",
@@ -11375,8 +11356,7 @@
             }
           }
         },
-        "edits": true,
-        "version": "2.0.0"
+        "edits": true
       },
       {
         "apiName": "RegisterPlaybookProgram",
@@ -11502,8 +11482,7 @@
             }
           }
         },
-        "edits": true,
-        "version": "2.0.0"
+        "edits": true
       },
       {
         "apiName": "CreateTradingMandate",
@@ -11667,8 +11646,7 @@
             }
           }
         },
-        "edits": true,
-        "version": "2.0.0"
+        "edits": true
       },
       {
         "apiName": "UpdateOpportunityCostAssumption",
@@ -11758,7 +11736,6 @@
           }
         },
         "edits": true,
-        "version": "2.0.0",
         "dependencies": {
           "objectTypes": [
             "Opportunity"
@@ -11858,8 +11835,7 @@
             }
           }
         },
-        "edits": true,
-        "version": "2.0.0"
+        "edits": true
       },
       {
         "apiName": "ApproveMandate",
@@ -11915,8 +11891,7 @@
             }
           }
         },
-        "edits": true,
-        "version": "2.0.0"
+        "edits": true
       },
       {
         "apiName": "TransitionTradingMandate",
@@ -12010,8 +11985,7 @@
             }
           }
         },
-        "edits": true,
-        "version": "2.0.0"
+        "edits": true
       },
       {
         "apiName": "ActivateMandate",
@@ -12067,8 +12041,7 @@
             }
           }
         },
-        "edits": true,
-        "version": "2.0.0"
+        "edits": true
       },
       {
         "apiName": "RecordMandateActivated",
@@ -12146,8 +12119,7 @@
             }
           }
         },
-        "edits": true,
-        "version": "2.0.0"
+        "edits": true
       },
       {
         "apiName": "RecordMandateActivationFailed",
@@ -12225,8 +12197,7 @@
             }
           }
         },
-        "edits": true,
-        "version": "2.0.0"
+        "edits": true
       },
       {
         "apiName": "RequestSuspendMandate",
@@ -12282,8 +12253,7 @@
             }
           }
         },
-        "edits": true,
-        "version": "2.0.0"
+        "edits": true
       },
       {
         "apiName": "RecordMandateSuspended",
@@ -12361,8 +12331,7 @@
             }
           }
         },
-        "edits": true,
-        "version": "2.0.0"
+        "edits": true
       },
       {
         "apiName": "RequestRetireMandate",
@@ -12418,8 +12387,7 @@
             }
           }
         },
-        "edits": true,
-        "version": "2.0.0"
+        "edits": true
       },
       {
         "apiName": "RecordMandateRetired",
@@ -12497,8 +12465,7 @@
             }
           }
         },
-        "edits": true,
-        "version": "2.0.0"
+        "edits": true
       },
       {
         "apiName": "AdvancePositionGroup",
@@ -12565,8 +12532,7 @@
             }
           }
         },
-        "edits": true,
-        "version": "2.0.0"
+        "edits": true
       },
       {
         "apiName": "ConfirmTradingDecisionOutcome",
@@ -12665,7 +12631,6 @@
           }
         },
         "edits": true,
-        "version": "2.0.0",
         "dependencies": {
           "objectTypes": [
             "DecisionLog",

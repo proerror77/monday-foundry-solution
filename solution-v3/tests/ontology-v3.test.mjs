@@ -3,11 +3,13 @@
 // DecisionPolicy, Scenario, Automate, and §7.3 airgap invariant tests.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { test } from 'node:test';
 import { Ontology, parseOntologySql } from '@mdn-foundry/engine/packages/ontology/model.js';
 import { compileMachineryExecution } from '@mdn-foundry/engine/packages/ontology/process-definition.js';
 import { ontologySchema } from '@mdn-foundry/engine/packages/ontology/schema.js';
 import { saveRuleSchema, workflowSchema } from '@mdn-foundry/engine/packages/runtime/automation.js';
+import { loadInstallation } from '@mdn-foundry/engine/packages/runtime/installation.js';
 import { setExpressionSchema } from '@mdn-foundry/engine/packages/runtime/object-sets.js';
 import { document as v2 } from '../../solution-v2/ontology/index.mjs';
 import { V3_AUTOMATE_RULES } from '../automate/rules.mjs';
@@ -215,6 +217,13 @@ test('§7.3 airgap invariant: zero external effects, zero hot-path ledger mutati
     .sort();
   assert.deepEqual([...handlers.keys()].sort(), nonSqlFns, '1:1 handler parity with all non-SQL FunctionTypes');
   assert.equal(sources.size, V3_SOURCE_TYPES.length, '1:1 read-only source projection parity');
+
+  // Verify loadInstallation + assembleRuntime().describe() binds every Function & Source cleanly!
+  const inst = await loadInstallation(resolve(new URL('../package/manifest.json', import.meta.url).pathname));
+  const cap = inst.assemble({ query: async () => ({ rows: [] }), schema: 'eigos_monday' });
+  const described = cap.describe(inst.model);
+  assert.equal(Object.keys(described.functions).length, inst.model.resolvedDocument.functionTypes.length);
+  assert.equal(Object.keys(described.sources).length, V3_SOURCE_TYPES.length);
 
   const ops = buildV3OperationsSpec();
   assert.equal(ops.pipelineSyncSchedules.length, V3_SOURCE_TYPES.length);

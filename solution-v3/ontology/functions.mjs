@@ -141,14 +141,12 @@ export const SQL_FUNCTIONS = [
 export const ANALYTICS_AND_DECISION_FUNCTIONS = [
   {
     apiName: 'ReadV3DomainSource',
-    version: FN_VER,
     description: '通过 Foundry 原生数据连接与管道喂入只读业务投影的源函数',
     parameters: empty,
     returns: { type: 'object' },
   },
   {
     apiName: 'CompileMandateToRustBundle',
-    version: FN_VER,
     description: 'Ontology 大脑 -> Rust 编译器函数：沿图谱读取 TradingMandate、PlaybookProgram、各 Market 精确 Tick/Lot、各 ExecutionVenue 接口能力与 RiskPolicy，自动校验接口兼容性并编译生成驱动 Rust 4 大执行原语的运行包规格',
     parameters: {
       type: 'object',
@@ -164,7 +162,6 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
   },
   {
     apiName: 'AggregatePortfolioRiskSurface',
-    version: FN_VER,
     description: '跨趋势、套利、HFT、链上 MEV、期权合成与预测市场聚合组合的净 Greeks、单腿/回滚敞口、事件跳变风险、最低隔离保证金缓冲率与库存偏斜（支持 Scenario 沙箱求值）',
     parameters: {
       type: 'object',
@@ -181,7 +178,6 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
   },
   {
     apiName: 'InspectMandateReadiness',
-    version: FN_VER,
     description: '核验前线驻场作战令的门禁就绪状态（风控契约、盲测报告、保证金账户对账一致性、无阻塞复核单及宿主机回执）',
     parameters: {
       type: 'object',
@@ -211,7 +207,6 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
   },
   {
     apiName: 'InspectObservableFreshness',
-    version: FN_VER,
     description: '多态检查所有 Observable 实现对象的时效性与断流过期情况',
     parameters: {
       type: 'object',
@@ -228,7 +223,6 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
   },
   {
     apiName: 'InspectEvidenceLineage',
-    version: FN_VER,
     description: '多态检索指定 SHA-256 证据摘要在全本体中的血缘归属',
     parameters: {
       type: 'object',
@@ -242,7 +236,6 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
   },
   {
     apiName: 'InspectProcessBottlenecks',
-    version: FN_VER,
     description: '跨 5 大业务状态机聚合跃迁分布与异常滞留节点',
     parameters: empty,
     returns: { type: 'object' },
@@ -251,7 +244,6 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
   },
   {
     apiName: 'InspectHoldoutWindow',
-    version: FN_VER,
     description: '检查指定研究课题下目标时间区间是否与已冻结的盲测集（holdout / sealed_holdout）发生重叠',
     parameters: {
       type: 'object',
@@ -265,7 +257,6 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
   },
   {
     apiName: 'SimulateOpportunitySensitivity',
-    version: FN_VER,
     description: '对任意候选交易机会做摩擦成本倍数放大与额外滑点压力反事实试算',
     parameters: {
       type: 'object',
@@ -283,7 +274,6 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
   },
   {
     apiName: 'MatchTradingDecision',
-    version: FN_VER,
     description: '原生 DecisionPolicy 匹配函数：将审阅中的 Scenario 自动归类到派发晋升、组合风控或投研决策记忆桶',
     parameters: {
       type: 'object',
@@ -300,7 +290,6 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
   },
   {
     apiName: 'EvaluateTradingDecisionOutcome',
-    version: FN_VER,
     description: '原生 DecisionPolicy 事后评估函数：比对四眼审批预期阈值与前线实测 DecisionObservation 指标',
     parameters: {
       type: 'object',
@@ -318,7 +307,6 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
 export const GUARD_FUNCTIONS = [
   {
     apiName: 'CanOpenOperationalReview',
-    version: FN_VER,
     description: '校验多态 Reviewable 目标存在且工单 ID 属于治理可写命名空间',
     parameters: {
       type: 'object',
@@ -332,7 +320,6 @@ export const GUARD_FUNCTIONS = [
   },
   {
     apiName: 'ProgramAddressesActiveDirectives',
-    version: FN_VER,
     description: '强制要求每个新登记的 PlaybookProgram 必须显式遵守所有生效中的无标记 LearningDirective',
     parameters: {
       type: 'object',
@@ -348,7 +335,6 @@ export const GUARD_FUNCTIONS = [
   },
   {
     apiName: 'MandateApprovalIsEligible',
-    version: FN_VER,
     description: '强制四眼分离与门禁校验：审批人不得与发起人相同、作战令无未决异常工单、且关联保证金账户无账实 mismatch',
     parameters: {
       type: 'object',
@@ -362,7 +348,6 @@ export const GUARD_FUNCTIONS = [
   },
   {
     apiName: 'ExecutionReceiptIsVerified',
-    version: FN_VER,
     description: '校验宿主机回执携带合法外部执行器前缀与 64 位 SHA-256 载荷摘要',
     parameters: {
       type: 'object',
@@ -380,7 +365,6 @@ export const GUARD_FUNCTIONS = [
   },
   {
     apiName: 'DecisionOutcomeIsVerifiable',
-    version: FN_VER,
     description: '校验 DecisionObservation 与待核验 DecisionLog 精确绑定',
     parameters: {
       type: 'object',
@@ -400,7 +384,6 @@ export const GUARD_FUNCTIONS = [
 export const EDIT_FUNCTIONS = [
   {
     apiName: 'RelateV3DomainRecords',
-    version: FN_VER,
     description: '幂等补齐指定业务域所有对象外键对应的图谱关系边（Link）',
     parameters: {
       type: 'object',
@@ -413,7 +396,6 @@ export const EDIT_FUNCTIONS = [
   },
   {
     apiName: 'OpenOperationalReview',
-    version: FN_VER,
     description: '在任意 Reviewable 业务对象上幂等创建并关联异常复核工单',
     parameters: {
       type: 'object',
@@ -432,7 +414,6 @@ export const EDIT_FUNCTIONS = [
   },
   {
     apiName: 'AdvanceOperationalReview',
-    version: FN_VER,
     description: '推进异常复核工单状态机（pending_review -> acknowledged / investigating / mitigated / resolved / dismissed / hard_blocked）',
     parameters: {
       type: 'object',
@@ -449,7 +430,6 @@ export const EDIT_FUNCTIONS = [
   },
   {
     apiName: 'AdvanceStudyState',
-    version: FN_VER,
     description: '推进研究课题在多云训练与评审生命周期中的状态',
     parameters: {
       type: 'object',
@@ -468,7 +448,6 @@ export const EDIT_FUNCTIONS = [
   },
   {
     apiName: 'RegisterPlaybookProgram',
-    version: FN_VER,
     description: '登记遵守全部生效教训的可执行剧本程序（绑定 Rust 4 大执行原语之一）',
     parameters: {
       type: 'object',
@@ -495,7 +474,6 @@ export const EDIT_FUNCTIONS = [
   },
   {
     apiName: 'CreateTradingMandate',
-    version: FN_VER,
     description: '创建前线 ECS 驻场作战令（默认仅允许 Draft / ShadowProbing / PaperSimulating 非真钱档位）',
     parameters: {
       type: 'object',
@@ -522,7 +500,6 @@ export const EDIT_FUNCTIONS = [
   },
   {
     apiName: 'UpdateOpportunityCostAssumption',
-    version: FN_VER,
     description: '在 Scenario 沙箱内更新交易机会的摩擦成本拆解与覆盖度以做反事实对比',
     parameters: {
       type: 'object',
@@ -544,7 +521,6 @@ export const EDIT_FUNCTIONS = [
   },
   {
     apiName: 'RecordExecutionReceipt',
-    version: FN_VER,
     description: '登记前线宿主机验签执行回执（ExecutionReceipt）',
     parameters: {
       type: 'object',
@@ -569,7 +545,6 @@ export const EDIT_FUNCTIONS = [
   },
   {
     apiName: 'ApproveMandate',
-    version: FN_VER,
     description: '独立四眼审批通过驻场作战令，将其推进至 Authorized',
     parameters: {
       type: 'object',
@@ -582,7 +557,6 @@ export const EDIT_FUNCTIONS = [
   },
   {
     apiName: 'TransitionTradingMandate',
-    version: FN_VER,
     description: '受控切换前线驻场作战令的期望态或观测态（含体制/毒流挂起与宿主机回执确认）',
     parameters: {
       type: 'object',
@@ -613,7 +587,6 @@ export const EDIT_FUNCTIONS = [
     ['RecordMandateRetired', '根据宿主机回执确认作战令已退役（Retired）', { receipt: objRef('ExecutionReceipt') }],
   ].map(([apiName, description, extra]) => ({
     apiName,
-    version: FN_VER,
     description,
     parameters: {
       type: 'object',
@@ -626,7 +599,6 @@ export const EDIT_FUNCTIONS = [
   })),
   {
     apiName: 'AdvancePositionGroup',
-    version: FN_VER,
     description: '推进多腿协同头寸包的平衡/失衡/补保证金/平仓生命周期状态',
     parameters: {
       type: 'object',
@@ -642,7 +614,6 @@ export const EDIT_FUNCTIONS = [
   },
   {
     apiName: 'ConfirmTradingDecisionOutcome',
-    version: FN_VER,
     description: '绑定独立事后观测（DecisionObservation）与经验总结，完成四眼审批决策闭环核验',
     parameters: {
       type: 'object',
