@@ -1,12 +1,19 @@
 {
   "ontology": "MondayV3",
-  "version": "3.1.0",
+  "version": "3.1.1",
   "multiCloudComputeEndpoints": [
     {
       "name": "gcp-tyo-control-plane",
       "provider": "gcp",
       "region": "asia-northeast1",
       "tier": "control_and_sealed_holdout",
+      "kind": "optimizer",
+      "executionMode": "sync",
+      "endpointUrl": "https://asia-northeast1-aiplatform.googleapis.com/v1/monday-control-plane-gcp",
+      "boundFunctions": [
+        "CompileMandateToRustBundle",
+        "AggregatePortfolioRiskSurface"
+      ],
       "description": "GCP 东京控制中枢（Foundry + Apollo Hub + SEALED_HOLDOUT 隔离盲测核验节点）"
     },
     {
@@ -14,6 +21,12 @@
       "provider": "alibabacloud_ecs",
       "region": "ap-northeast-1",
       "tier": "low_latency_rust_edge",
+      "kind": "optimizer",
+      "executionMode": "sync",
+      "endpointUrl": "https://ecs.ap-northeast-1.aliyuncs.com/v1/bybit-paper-tyo",
+      "boundFunctions": [
+        "InspectMandateReadiness"
+      ],
       "description": "阿里云东京前端低延迟 ECS（驻场运行纯 Rust BSC MEV Searcher、17 市场采集与 Bybit 纸面引擎）"
     },
     {
@@ -21,6 +34,10 @@
       "provider": "alibabacloud_ack",
       "region": "ap-northeast-1",
       "tier": "batch_backtest_cpu_spot",
+      "kind": "gpu_compute",
+      "executionMode": "async_callback",
+      "endpointUrl": "https://cs.ap-northeast-1.aliyuncs.com/v1/ack-cpu-spot",
+      "boundFunctions": [],
       "description": "阿里云 ACK CPU Spot 弹性集群（workload=backtest 大规模 Walk-Forward 回测与成本敏感性扫描）"
     },
     {
@@ -28,6 +45,10 @@
       "provider": "google_colab",
       "region": "ephemeral_global",
       "tier": "ephemeral_gpu_high_mem_lab",
+      "kind": "gpu_compute",
+      "executionMode": "async_callback",
+      "endpointUrl": "https://colab.research.google.com/v1/monday-gpu-lab",
+      "boundFunctions": [],
       "description": "Google Colab 按需 GPU(T4/L4/A100)/大内存实验沙箱（仅投递脱敏训练集，零密钥、零 Holdout 接触）"
     },
     {
@@ -35,6 +56,10 @@
       "provider": "aws_ec2",
       "region": "ap-northeast-1_us-east-1",
       "tier": "low_latency_rust_edge_reserved",
+      "kind": "ml_model",
+      "executionMode": "sync",
+      "endpointUrl": "https://ec2.ap-northeast-1.amazonaws.com/v1/monday-edge-slot",
+      "boundFunctions": [],
       "description": "AWS 东京/美东前端低延迟 ECS 预留接入槽（贴近日本撮合引擎与美东 Polymarket/Kalshi/Coinbase）"
     }
   ],
@@ -83,7 +108,7 @@
       "pipeline": "MarketRegimePipeline",
       "source": "MarketRegimeSource",
       "domain": "Market",
-      "cronExpression": "*/5 * * * *",
+      "cronExpression": "*/2 * * * *",
       "quarantineOnSchemaError": true,
       "enabled": true
     },
@@ -91,7 +116,7 @@
       "pipeline": "OpportunityPipeline",
       "source": "OpportunitySource",
       "domain": "Opportunity",
-      "cronExpression": "*/5 * * * *",
+      "cronExpression": "*/2 * * * *",
       "quarantineOnSchemaError": true,
       "enabled": true
     },
@@ -99,7 +124,7 @@
       "pipeline": "OpportunityLegPipeline",
       "source": "OpportunityLegSource",
       "domain": "Opportunity",
-      "cronExpression": "*/5 * * * *",
+      "cronExpression": "*/2 * * * *",
       "quarantineOnSchemaError": true,
       "enabled": true
     },
@@ -107,7 +132,7 @@
       "pipeline": "PlaybookProgramPipeline",
       "source": "PlaybookProgramSource",
       "domain": "Strategy",
-      "cronExpression": "*/30 * * * *",
+      "cronExpression": "*/5 * * * *",
       "quarantineOnSchemaError": true,
       "enabled": true
     },
@@ -115,7 +140,7 @@
       "pipeline": "TradingMandatePipeline",
       "source": "TradingMandateSource",
       "domain": "Strategy",
-      "cronExpression": "*/15 * * * *",
+      "cronExpression": "*/1 * * * *",
       "quarantineOnSchemaError": true,
       "enabled": true
     },
@@ -123,7 +148,7 @@
       "pipeline": "ExecutionReceiptPipeline",
       "source": "ExecutionReceiptSource",
       "domain": "Strategy",
-      "cronExpression": "*/5 * * * *",
+      "cronExpression": "*/1 * * * *",
       "quarantineOnSchemaError": true,
       "enabled": true
     },
@@ -131,7 +156,7 @@
       "pipeline": "PortfolioPipeline",
       "source": "PortfolioSource",
       "domain": "Trading",
-      "cronExpression": "*/15 * * * *",
+      "cronExpression": "*/2 * * * *",
       "quarantineOnSchemaError": true,
       "enabled": true
     },
@@ -139,7 +164,7 @@
       "pipeline": "MarginAccountPipeline",
       "source": "MarginAccountSource",
       "domain": "Trading",
-      "cronExpression": "*/5 * * * *",
+      "cronExpression": "*/1 * * * *",
       "quarantineOnSchemaError": true,
       "enabled": true
     },
@@ -147,7 +172,7 @@
       "pipeline": "BalancePipeline",
       "source": "BalanceSource",
       "domain": "Trading",
-      "cronExpression": "*/5 * * * *",
+      "cronExpression": "*/1 * * * *",
       "quarantineOnSchemaError": true,
       "enabled": true
     },
@@ -155,7 +180,7 @@
       "pipeline": "PositionGroupPipeline",
       "source": "PositionGroupSource",
       "domain": "Trading",
-      "cronExpression": "*/5 * * * *",
+      "cronExpression": "*/1 * * * *",
       "quarantineOnSchemaError": true,
       "enabled": true
     },
@@ -163,7 +188,7 @@
       "pipeline": "PositionPipeline",
       "source": "PositionSource",
       "domain": "Trading",
-      "cronExpression": "*/5 * * * *",
+      "cronExpression": "*/1 * * * *",
       "quarantineOnSchemaError": true,
       "enabled": true
     },
@@ -171,7 +196,7 @@
       "pipeline": "ExecutionTelemetryPipeline",
       "source": "ExecutionTelemetrySource",
       "domain": "Trading",
-      "cronExpression": "*/5 * * * *",
+      "cronExpression": "*/2 * * * *",
       "quarantineOnSchemaError": true,
       "enabled": true
     },
@@ -210,20 +235,28 @@
   ],
   "dataHealthChecks": [
     {
+      "name": "TradingMandateHeartbeatFreshness",
+      "objectType": "TradingMandate",
+      "kind": "freshness",
+      "maxAgeSeconds": 120,
+      "severity": "high",
+      "description": "监测前线 Rust 驻场作战令心跳与观测态是否在 120 秒（2 分钟）内保持新鲜，超时即判定失联"
+    },
+    {
       "name": "MarketRegimeFreshness",
       "objectType": "MarketRegime",
       "kind": "freshness",
-      "maxAgeSeconds": 600,
+      "maxAgeSeconds": 300,
       "severity": "medium",
-      "description": "监测 17 市场与链上池子的体制与截面定价快照是否在 10 分钟内保持新鲜"
+      "description": "监测 17 市场与链上池子的体制与截面定价快照是否在 5 分钟内保持新鲜"
     },
     {
       "name": "ExecutionTelemetryFreshness",
       "objectType": "ExecutionTelemetry",
       "kind": "freshness",
-      "maxAgeSeconds": 1800,
+      "maxAgeSeconds": 300,
       "severity": "medium",
-      "description": "监测前线 Rust 驻场作战令回传的 Markout 与执行质量遥测是否在 30 分钟内持续更新"
+      "description": "监测前线 Rust 驻场作战令回传的 Markout 与执行质量遥测是否在 5 分钟内持续更新"
     },
     {
       "name": "MarginAccountReconciliationIntegrity",
@@ -443,6 +476,199 @@
             "reconciliationStatus": "mismatch"
           }
         }
+      }
+    },
+    {
+      "name": "期望态与观测态漂移或失联作战令动态集 (Desired != Observed / Heartbeat Lost)",
+      "mode": "dynamic",
+      "expression": {
+        "op": "union",
+        "sets": [
+          {
+            "op": "query",
+            "query": {
+              "type": "TradingMandate",
+              "filter": {
+                "op": "in",
+                "property": "syncDriftStatus",
+                "values": [
+                  "state_mismatch",
+                  "digest_mismatch",
+                  "heartbeat_lost"
+                ]
+              }
+            }
+          },
+          {
+            "op": "query",
+            "query": {
+              "type": "TradingMandate",
+              "where": {
+                "desiredState": "active"
+              },
+              "filter": {
+                "op": "in",
+                "property": "observedState",
+                "values": [
+                  "suspended",
+                  "retired",
+                  "unknown"
+                ]
+              }
+            }
+          },
+          {
+            "op": "query",
+            "query": {
+              "type": "TradingMandate",
+              "where": {
+                "desiredState": "suspended"
+              },
+              "filter": {
+                "op": "in",
+                "property": "observedState",
+                "values": [
+                  "active",
+                  "retired",
+                  "unknown"
+                ]
+              }
+            }
+          },
+          {
+            "op": "query",
+            "query": {
+              "type": "TradingMandate",
+              "where": {
+                "desiredState": "retired"
+              },
+              "filter": {
+                "op": "in",
+                "property": "observedState",
+                "values": [
+                  "active",
+                  "suspended",
+                  "unknown"
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "上游数据或模型失效波及作战令多跳传染集 (上游失效/不达标评估 -> 剧本 -> 驻场作战令)",
+      "mode": "dynamic",
+      "expression": {
+        "op": "union",
+        "sets": [
+          {
+            "op": "traverse",
+            "set": {
+              "op": "query",
+              "query": {
+                "type": "PlaybookProgram",
+                "filter": {
+                  "op": "in",
+                  "property": "upstreamHealth",
+                  "values": [
+                    "model_invalidated",
+                    "data_stale",
+                    "evaluation_failed"
+                  ]
+                }
+              }
+            },
+            "path": [
+              {
+                "link": "mandates"
+              }
+            ]
+          },
+          {
+            "op": "traverse",
+            "set": {
+              "op": "query",
+              "query": {
+                "type": "EvaluationReport",
+                "where": {
+                  "conclusion": "does_not_meet"
+                }
+              }
+            },
+            "path": [
+              {
+                "link": "program"
+              },
+              {
+                "link": "mandates"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "上游失效波及持仓敞口多跳传染集 (上游失效/不达标评估 -> 剧本 -> 作战令 -> 头寸包 -> 原子头寸)",
+      "mode": "dynamic",
+      "expression": {
+        "op": "traverse",
+        "set": {
+          "op": "union",
+          "sets": [
+            {
+              "op": "traverse",
+              "set": {
+                "op": "query",
+                "query": {
+                  "type": "PlaybookProgram",
+                  "filter": {
+                    "op": "in",
+                    "property": "upstreamHealth",
+                    "values": [
+                      "model_invalidated",
+                      "data_stale",
+                      "evaluation_failed"
+                    ]
+                  }
+                }
+              },
+              "path": [
+                {
+                  "link": "mandates"
+                }
+              ]
+            },
+            {
+              "op": "traverse",
+              "set": {
+                "op": "query",
+                "query": {
+                  "type": "EvaluationReport",
+                  "where": {
+                    "conclusion": "does_not_meet"
+                  }
+                }
+              },
+              "path": [
+                {
+                  "link": "program"
+                },
+                {
+                  "link": "mandates"
+                }
+              ]
+            }
+          ]
+        },
+        "path": [
+          {
+            "link": "positionGroups"
+          },
+          {
+            "link": "positions"
+          }
+        ]
       }
     }
   ]

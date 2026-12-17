@@ -16,24 +16,24 @@ export const V3_SOURCES = {
   Instrument: { domain: 'Market', cadenceMinutes: 15, unknownPatch: { status: 'unknown' } },
   ExecutionVenue: { domain: 'Market', cadenceMinutes: 15, unknownPatch: { status: 'unknown' } },
   Market: { domain: 'Market', cadenceMinutes: 15, unknownPatch: { status: 'unknown' } },
-  MarketRegime: { domain: 'Market', cadenceMinutes: 5, unknownPatch: {} },
+  MarketRegime: { domain: 'Market', cadenceMinutes: 2, unknownPatch: {} },
 
   // 2. Opportunity & Route Core (2)
-  Opportunity: { domain: 'Opportunity', cadenceMinutes: 5, unknownPatch: {} },
-  OpportunityLeg: { domain: 'Opportunity', cadenceMinutes: 5, unknownPatch: {} },
+  Opportunity: { domain: 'Opportunity', cadenceMinutes: 2, unknownPatch: {} },
+  OpportunityLeg: { domain: 'Opportunity', cadenceMinutes: 2, unknownPatch: {} },
 
   // 3. Playbook & Mandate Mirrors (3 — ExecutionReceipt & governance transitions also writable via controlled Actions)
-  PlaybookProgram: { domain: 'Strategy', cadenceMinutes: 30, unknownPatch: {} },
-  TradingMandate: { domain: 'Strategy', cadenceMinutes: 15, unknownPatch: { observedState: 'unknown' } },
-  ExecutionReceipt: { domain: 'Strategy', cadenceMinutes: 5, unknownPatch: {} },
+  PlaybookProgram: { domain: 'Strategy', cadenceMinutes: 5, unknownPatch: {} },
+  TradingMandate: { domain: 'Strategy', cadenceMinutes: 1, unknownPatch: { observedState: 'unknown', syncDriftStatus: 'heartbeat_lost' } },
+  ExecutionReceipt: { domain: 'Strategy', cadenceMinutes: 1, unknownPatch: {} },
 
   // 4. Isolated Margin, Multi-Leg PositionGroup & Microstructure Telemetry (6)
-  Portfolio: { domain: 'Trading', cadenceMinutes: 15, unknownPatch: {} },
-  MarginAccount: { domain: 'Trading', cadenceMinutes: 5, unknownPatch: { status: 'unknown', reconciliationStatus: 'unknown' } },
-  Balance: { domain: 'Trading', cadenceMinutes: 5, unknownPatch: { reconciliationStatus: 'unknown' } },
-  PositionGroup: { domain: 'Trading', cadenceMinutes: 5, unknownPatch: {} },
-  Position: { domain: 'Trading', cadenceMinutes: 5, unknownPatch: { reconciliationStatus: 'unknown' } },
-  ExecutionTelemetry: { domain: 'Trading', cadenceMinutes: 5, unknownPatch: {} },
+  Portfolio: { domain: 'Trading', cadenceMinutes: 2, unknownPatch: {} },
+  MarginAccount: { domain: 'Trading', cadenceMinutes: 1, unknownPatch: { status: 'unknown', reconciliationStatus: 'unknown' } },
+  Balance: { domain: 'Trading', cadenceMinutes: 1, unknownPatch: { reconciliationStatus: 'unknown' } },
+  PositionGroup: { domain: 'Trading', cadenceMinutes: 1, unknownPatch: {} },
+  Position: { domain: 'Trading', cadenceMinutes: 1, unknownPatch: { reconciliationStatus: 'unknown' } },
+  ExecutionTelemetry: { domain: 'Trading', cadenceMinutes: 2, unknownPatch: {} },
 
   // 5. Risk Policy Mirror (1 — OperationalReview is strictly governance/Automate owned)
   RiskPolicy: { domain: 'Risk', cadenceMinutes: 15, unknownPatch: {} },
@@ -64,6 +64,10 @@ export const V3_MULTI_CLOUD_ENDPOINTS = [
     provider: 'gcp',
     region: 'asia-northeast1',
     tier: 'control_and_sealed_holdout',
+    kind: 'optimizer',
+    executionMode: 'sync',
+    endpointUrl: 'https://asia-northeast1-aiplatform.googleapis.com/v1/monday-control-plane-gcp',
+    boundFunctions: ['CompileMandateToRustBundle', 'AggregatePortfolioRiskSurface'],
     description: 'GCP 东京控制中枢（Foundry + Apollo Hub + SEALED_HOLDOUT 隔离盲测核验节点）',
   },
   {
@@ -71,6 +75,10 @@ export const V3_MULTI_CLOUD_ENDPOINTS = [
     provider: 'alibabacloud_ecs',
     region: 'ap-northeast-1',
     tier: 'low_latency_rust_edge',
+    kind: 'optimizer',
+    executionMode: 'sync',
+    endpointUrl: 'https://ecs.ap-northeast-1.aliyuncs.com/v1/bybit-paper-tyo',
+    boundFunctions: ['InspectMandateReadiness'],
     description: '阿里云东京前端低延迟 ECS（驻场运行纯 Rust BSC MEV Searcher、17 市场采集与 Bybit 纸面引擎）',
   },
   {
@@ -78,6 +86,10 @@ export const V3_MULTI_CLOUD_ENDPOINTS = [
     provider: 'alibabacloud_ack',
     region: 'ap-northeast-1',
     tier: 'batch_backtest_cpu_spot',
+    kind: 'gpu_compute',
+    executionMode: 'async_callback',
+    endpointUrl: 'https://cs.ap-northeast-1.aliyuncs.com/v1/ack-cpu-spot',
+    boundFunctions: [],
     description: '阿里云 ACK CPU Spot 弹性集群（workload=backtest 大规模 Walk-Forward 回测与成本敏感性扫描）',
   },
   {
@@ -85,6 +97,10 @@ export const V3_MULTI_CLOUD_ENDPOINTS = [
     provider: 'google_colab',
     region: 'ephemeral_global',
     tier: 'ephemeral_gpu_high_mem_lab',
+    kind: 'gpu_compute',
+    executionMode: 'async_callback',
+    endpointUrl: 'https://colab.research.google.com/v1/monday-gpu-lab',
+    boundFunctions: [],
     description: 'Google Colab 按需 GPU(T4/L4/A100)/大内存实验沙箱（仅投递脱敏训练集，零密钥、零 Holdout 接触）',
   },
   {
@@ -92,6 +108,10 @@ export const V3_MULTI_CLOUD_ENDPOINTS = [
     provider: 'aws_ec2',
     region: 'ap-northeast-1_us-east-1',
     tier: 'low_latency_rust_edge_reserved',
+    kind: 'ml_model',
+    executionMode: 'sync',
+    endpointUrl: 'https://ec2.ap-northeast-1.amazonaws.com/v1/monday-edge-slot',
+    boundFunctions: [],
     description: 'AWS 东京/美东前端低延迟 ECS 预留接入槽（贴近日本撮合引擎与美东 Polymarket/Kalshi/Coinbase）',
   },
 ];
@@ -99,20 +119,28 @@ export const V3_MULTI_CLOUD_ENDPOINTS = [
 /** Declarative Foundry Data Health Checks registered for critical trading/ledger pipelines. */
 export const V3_DATA_HEALTH_CHECKS = [
   {
+    name: 'TradingMandateHeartbeatFreshness',
+    objectType: 'TradingMandate',
+    kind: 'freshness',
+    maxAgeSeconds: 120,
+    severity: 'high',
+    description: '监测前线 Rust 驻场作战令心跳与观测态是否在 120 秒（2 分钟）内保持新鲜，超时即判定失联',
+  },
+  {
     name: 'MarketRegimeFreshness',
     objectType: 'MarketRegime',
     kind: 'freshness',
-    maxAgeSeconds: 600,
+    maxAgeSeconds: 300,
     severity: 'medium',
-    description: '监测 17 市场与链上池子的体制与截面定价快照是否在 10 分钟内保持新鲜',
+    description: '监测 17 市场与链上池子的体制与截面定价快照是否在 5 分钟内保持新鲜',
   },
   {
     name: 'ExecutionTelemetryFreshness',
     objectType: 'ExecutionTelemetry',
     kind: 'freshness',
-    maxAgeSeconds: 1800,
+    maxAgeSeconds: 300,
     severity: 'medium',
-    description: '监测前线 Rust 驻场作战令回传的 Markout 与执行质量遥测是否在 30 分钟内持续更新',
+    description: '监测前线 Rust 驻场作战令回传的 Markout 与执行质量遥测是否在 5 分钟内持续更新',
   },
   {
     name: 'MarginAccountReconciliationIntegrity',

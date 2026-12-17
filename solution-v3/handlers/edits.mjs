@@ -7,6 +7,7 @@ const SOURCE_MIRROR_KEY_RE = /^(?:src|sync|ledger|rollup|mirror):/i;
 const REVIEWABLE_TARGET_LINK = {
   MarketRegime: { prop: 'marketRegimeRef', link: 'OperationalReviewMarketRegime', label: '市场体制异常' },
   Opportunity: { prop: 'opportunityRef', link: 'OperationalReviewOpportunity', label: '交易机会成本复核' },
+  PlaybookProgram: { prop: 'programRef', link: 'OperationalReviewPlaybookProgram', label: '上游剧本与模型失效复核' },
   TradingMandate: { prop: 'mandateRef', link: 'OperationalReviewMandate', label: '驻场作战令复核' },
   Portfolio: { prop: 'portfolioRef', link: 'OperationalReviewPortfolio', label: '投资组合风控复核' },
   MarginAccount: { prop: 'marginAccountRef', link: 'OperationalReviewMarginAccount', label: '隔离保证金与对账复核' },
@@ -103,8 +104,12 @@ function inferTriggerCategory(reviewId, targetType) {
   if (s.includes('margin')) return 'margin_low';
   if (s.includes('toxic')) return 'negative_markout_toxicity';
   if (s.includes('mismatch') || s.includes('reconciliation')) return 'ledger_mismatch';
+  if (s.includes('heartbeat')) return 'heartbeat_lost';
+  if (s.includes('drift')) return 'state_or_digest_drift';
+  if (s.includes('upstream')) return 'upstream_invalidation';
   if (s.includes('activation')) return 'activation_failure';
   if (targetType === 'MarketRegime') return 'regime_mismatch';
+  if (targetType === 'PlaybookProgram') return 'upstream_invalidation';
   return 'manual';
 }
 
@@ -149,21 +154,32 @@ export function createEdits({ domainRelations }) {
         patch.desiredState = 'active';
       } else if (['PausedByRegimeOrRisk', 'SuspensionRequested', 'Suspended'].includes(toState)) {
         patch.desiredState = 'suspended';
+        if (toState !== 'Suspended' && doc.properties?.observedState && doc.properties.observedState !== 'suspended') {
+          patch.syncDriftStatus = 'state_mismatch';
+        }
       } else if (['RetirementRequested', 'Retired'].includes(toState)) {
         patch.desiredState = 'retired';
+        if (toState !== 'Retired' && doc.properties?.observedState && doc.properties.observedState !== 'retired') {
+          patch.syncDriftStatus = 'state_mismatch';
+        }
       }
       if (['LiveGuarded', 'ShadowProbing', 'PaperSimulating'].includes(toState) && receipt) {
         patch.observedState = 'active';
         patch.observedAt = receiptObservedAt ?? new Date().toISOString();
+        patch.syncDriftStatus = 'in_sync';
+        patch.heartbeatAgeSeconds = 0;
       } else if (toState === 'Suspended') {
         patch.observedState = 'suspended';
         patch.observedAt = receiptObservedAt ?? new Date().toISOString();
+        patch.syncDriftStatus = 'in_sync';
       } else if (toState === 'Retired') {
         patch.observedState = 'retired';
         patch.observedAt = receiptObservedAt ?? new Date().toISOString();
+        patch.syncDriftStatus = 'in_sync';
       } else if (toState === 'ActivationFailed') {
         patch.observedState = 'unknown';
         patch.observedAt = receiptObservedAt ?? new Date().toISOString();
+        patch.syncDriftStatus = 'state_mismatch';
       }
       await graph.edit(mandate, doc.revision, patch);
       if (receipt) {
@@ -195,7 +211,15 @@ export function createEdits({ domainRelations }) {
             const targetIds = spec.many ? (Array.isArray(raw) ? raw : []) : (raw ? [raw] : []);
             if (!targetIds.length) continue;
             const current = await graph.follow(row.ref, spec.name);
-            const existing = new Set(current.map((item) => item.ref.id));
+            const desiredSet = new Set(targetIds);
+            const existing = new Set();
+            for (const item of current) {
+              if (!spec.many && !desiredSet.has(item.ref.id)) {
+                await graph.unlink({ type: spec.link, from: row.ref, to: item.ref });
+              } else {
+                existing.add(item.ref.id);
+              }
+            }
             for (const targetId of targetIds) {
               if (existing.has(targetId)) continue;
               const targetRef = { type: spec.to, id: targetId };

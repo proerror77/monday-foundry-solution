@@ -18,6 +18,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { digest } from '@mdn-foundry/engine/packages/core/identity.js';
 import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
+import { setExpressionSchema } from '@mdn-foundry/engine/packages/runtime/object-sets.js';
 import { packageSolution, resolveSolutionForCustomer } from '@mdn-foundry/engine/packages/runtime/solution-packages.js';
 import {
   applyTargetOption, createTargetDefaults, DEFAULT_ORG,
@@ -79,6 +80,7 @@ ${UNIFIED_TARGET_USAGE.replace('default: MondayV2', 'default: MondayV3')}
   --rebind-if-drifted          rebind unchanged installation in-place on 409 runtimeId drift (default: enabled)
   --no-rebind-if-drifted       fail verification instead of auto-rebinding on 409 runtimeId drift
   --skip-automate              skip Automate workflow/rule provisioning & verification
+  --skip-operations            skip operations.json (Dynamic Object Sets / ComputeEndpoints / DataHealthChecks) provisioning & verification
   --dry-run                    validate package, seal SolutionPackage, resolve overlay & emit manifest without calling Foundry
   --verify-only                read-only verification of installed package digest, namespace, Automate parity & live action probe
   --apollo-adapter <op> <target> <sha256> <archive.tar.gz>
@@ -138,6 +140,7 @@ export function parseV3InstallArgs(argv, env = process.env) {
     mode: 'auto',
     rebindIfDrifted: true,
     skipAutomate: false,
+    skipOperations: false,
     dryRun: false,
     verifyOnly: false,
     outPath: undefined,
@@ -190,6 +193,7 @@ export function parseV3InstallArgs(argv, env = process.env) {
       case '--rebind-if-drifted': options.rebindIfDrifted = true; break;
       case '--no-rebind-if-drifted': options.rebindIfDrifted = false; break;
       case '--skip-automate': options.skipAutomate = true; break;
+      case '--skip-operations': options.skipOperations = true; break;
       case '--dry-run': options.dryRun = true; break;
       case '--verify-only': options.verifyOnly = true; break;
       case '--out': options.outPath = next(); break;
@@ -410,6 +414,7 @@ export function buildApolloV3ReleaseManifest({
   installation = null,
   rebind = null,
   automate = null,
+  operations = null,
   verification = null,
 }) {
   const body = {
@@ -451,6 +456,7 @@ export function buildApolloV3ReleaseManifest({
     } : null,
     ...(rebind ? { rebind } : {}),
     automate,
+    operations,
     verification,
   };
   return {
@@ -562,6 +568,159 @@ export function packApolloV3Release({
 }
 
 /**
+ * Idempotently provisions declarative `operations.json` artifacts into Foundry:
+ * - True Dynamic Object Sets (`savedObjectSets` via `list_sets` + `save_set`)
+ * - Multi-Cloud Compute Endpoints (`multiCloudComputeEndpoints` via `register_compute_endpoint`)
+ * - Declarative Data Health Checks (`dataHealthChecks` when supported by Foundry engine)
+ */
+async function listAllSavedSets(orgClient, maxPages = 100) {
+  const all = [];
+  let cursor;
+  for (let page = 0; page < maxPages; page += 1) {
+    const listed = await orgClient.service('list_sets', { limit: 100, ...(cursor ? { cursor } : {}) });
+    if (Array.isArray(listed?.items)) all.push(...listed.items);
+    cursor = listed?.cursor;
+    if (!cursor) break;
+  }
+  return all;
+}
+
+export async function provisionOperationsSpec(orgClient, operationsSpec = {}, { organizationId = null } = {}) {
+  const summary = {
+    savedObjectSets: { total: 0, created: 0, updated: 0, unchanged: 0, items: [] },
+    computeEndpoints: { total: 0, registered: 0, unchanged: 0, supported: true },
+    dataHealthChecks: { total: 0, registered: 0, unchanged: 0, supported: true },
+  };
+
+  const declaredSets = operationsSpec.savedObjectSets ?? [];
+  summary.savedObjectSets.total = declaredSets.length;
+  if (declaredSets.length > 0) {
+    const existingList = await listAllSavedSets(orgClient);
+    const existingByName = new Map(existingList.map((item) => [item.name, item]));
+    for (const spec of declaredSets) {
+      const prev = existingByName.get(spec.name);
+      const normDesired = setExpressionSchema.parse(spec.expression);
+      const desiredDigest = digest({ mode: spec.mode, set: normDesired });
+      const currentExpr = prev?.expression ?? prev?.set;
+      let currentDigest = null;
+      if (prev && currentExpr) {
+        try {
+          currentDigest = digest({ mode: prev.mode, set: setExpressionSchema.parse(currentExpr) });
+        } catch {
+          currentDigest = digest({ mode: prev.mode, set: currentExpr });
+        }
+      }
+      if (prev && currentDigest === desiredDigest) {
+        summary.savedObjectSets.unchanged += 1;
+        summary.savedObjectSets.items.push({ name: spec.name, id: prev.id, mode: prev.mode, action: 'unchanged' });
+        continue;
+      }
+      const saved = await orgClient.service('save_set', {
+        ...(prev ? { id: prev.id, revision: prev.revision } : {}),
+        requestId: `v3-ops-set-${sha256Hex(`${spec.name}:${desiredDigest}:${prev?.revision ?? 0}`).slice(0, 24)}`,
+        name: spec.name,
+        mode: spec.mode,
+        set: spec.expression,
+        readers: prev?.readers ?? [],
+        ...(organizationId ? { organizationId } : {}),
+      });
+      if (prev) summary.savedObjectSets.updated += 1;
+      else summary.savedObjectSets.created += 1;
+      summary.savedObjectSets.items.push({
+        name: spec.name,
+        id: saved?.id ?? prev?.id ?? null,
+        mode: spec.mode,
+        action: prev ? 'updated' : 'created',
+      });
+    }
+  }
+
+  const declaredEndpoints = (operationsSpec.multiCloudComputeEndpoints ?? []).filter((ep) => Boolean(ep.endpointUrl));
+  summary.computeEndpoints.total = declaredEndpoints.length;
+  if (declaredEndpoints.length > 0) {
+    try {
+      const listed = await orgClient.service('list_compute_endpoints', {});
+      const existingNames = new Set((listed?.items ?? []).map((item) => item.name));
+      for (const ep of declaredEndpoints) {
+        if (existingNames.has(ep.name)) {
+          summary.computeEndpoints.unchanged += 1;
+          continue;
+        }
+        try {
+          await orgClient.service('register_compute_endpoint', {
+            name: ep.name,
+            version: operationsSpec.version ?? '3.1.1',
+            kind: ep.kind ?? 'optimizer',
+            executionMode: ep.executionMode ?? 'sync',
+            endpointUrl: ep.endpointUrl,
+            boundFunctions: ep.boundFunctions ?? [],
+          });
+          summary.computeEndpoints.registered += 1;
+        } catch (epErr) {
+          const msg = String(epErr?.message ?? '');
+          if (epErr?.status === 500 || /^500\b|ENOTFOUND|EAI_AGAIN|EAI_NONAME/i.test(msg)) {
+            summary.computeEndpoints.dnsSkipped = (summary.computeEndpoints.dnsSkipped ?? 0) + 1;
+          } else {
+            throw epErr;
+          }
+        }
+      }
+    } catch (error) {
+      if (error?.status === 404 || /unknown service|not found/i.test(String(error?.message ?? ''))) {
+        summary.computeEndpoints.supported = false;
+      } else {
+        throw error;
+      }
+    }
+  }
+
+  const declaredChecks = operationsSpec.dataHealthChecks ?? [];
+  summary.dataHealthChecks.total = declaredChecks.length;
+  if (declaredChecks.length > 0) {
+    try {
+      const listed = await orgClient.service('list_data_health_checks', {});
+      const existingNames = new Set((listed?.items ?? []).map((item) => item.name));
+      for (const check of declaredChecks) {
+        if (existingNames.has(check.name)) {
+          summary.dataHealthChecks.unchanged += 1;
+          continue;
+        }
+        await orgClient.service('register_data_health_check', check);
+        summary.dataHealthChecks.registered += 1;
+      }
+    } catch (error) {
+      if (error?.status === 404 || /unknown service|not found/i.test(String(error?.message ?? ''))) {
+        summary.dataHealthChecks.supported = false;
+      } else {
+        throw error;
+      }
+    }
+  }
+
+  return summary;
+}
+
+async function verifyOperationsDynamicSets(orgClient, operationsSpec = {}) {
+  const declaredSets = operationsSpec.savedObjectSets ?? [];
+  if (declaredSets.length === 0) {
+    return { name: 'operations_dynamic_sets', ok: true, detail: '0 declared' };
+  }
+  const existingList = await listAllSavedSets(orgClient);
+  const byName = new Map(existingList.map((item) => [item.name, item]));
+  const missing = declaredSets.filter((spec) => {
+    const found = byName.get(spec.name);
+    return !found || found.mode !== spec.mode;
+  });
+  return {
+    name: 'operations_dynamic_sets',
+    ok: missing.length === 0,
+    detail: missing.length === 0
+      ? `${declaredSets.length}/${declaredSets.length} dynamic sets verified`
+      : `missing/mismatched sets: ${missing.map((s) => s.name).join(', ')}`,
+  };
+}
+
+/**
  * Installs, prepares an upgrade for, or verifies MondayV3 on a unified MDN Foundry endpoint.
  */
 export async function installMondayV3(opts, { getClient, getHealth, actionProbe = DEFAULT_V3_ACTION_PROBE } = {}) {
@@ -585,6 +744,11 @@ export async function installMondayV3(opts, { getClient, getHealth, actionProbe 
       action: 'dry-run',
       installation: null,
       automate: { total: loaded.automateSpecs.length, workflowsSaved: 0, rulesSaved: 0, unchanged: 0, skipped: opts.skipAutomate },
+      operations: {
+        savedObjectSets: { total: loaded.operations.savedObjectSets?.length ?? 0, skipped: opts.skipOperations },
+        computeEndpoints: { total: loaded.operations.multiCloudComputeEndpoints?.length ?? 0, skipped: opts.skipOperations },
+        dataHealthChecks: { total: loaded.operations.dataHealthChecks?.length ?? 0, skipped: opts.skipOperations },
+      },
       verification: { ok: true, mode: 'offline-dry-run', checks: [{ name: 'solution_package_sealed', ok: true, detail: pkg.packageDigest }] },
     });
   }
@@ -611,6 +775,11 @@ export async function installMondayV3(opts, { getClient, getHealth, actionProbe 
       actionProbe,
       getHealth,
     });
+    if (!opts.skipOperations) {
+      const opsCheck = await verifyOperationsDynamicSets(orgClient, loaded.operations);
+      verification.checks = [...(verification.checks ?? []), opsCheck];
+      verification.ok = Boolean(verification.ok && opsCheck.ok);
+    }
     return buildApolloV3ReleaseManifest({
       loaded,
       pkg,
@@ -620,6 +789,7 @@ export async function installMondayV3(opts, { getClient, getHealth, actionProbe 
       action: 'verify-only',
       installation: verification.installation,
       automate: null,
+      operations: null,
       verification,
     });
   }
@@ -684,6 +854,11 @@ export async function installMondayV3(opts, { getClient, getHealth, actionProbe 
     automate = await provisionAutomateRules(automateClient, loaded.automateSpecs);
   }
 
+  let operations = null;
+  if (!opts.skipOperations && action !== 'upgrade-prepared') {
+    operations = await provisionOperationsSpec(orgClient, loaded.operations, { organizationId: opts.org ?? null });
+  }
+
   const verification = action === 'upgrade-prepared'
     ? {
       ok: Boolean(installResult?.installation?.state === 'upgrade_prepared' && installResult?.bundleDigest),
@@ -707,6 +882,12 @@ export async function installMondayV3(opts, { getClient, getHealth, actionProbe 
       getHealth,
     });
 
+  if (!opts.skipOperations && action !== 'upgrade-prepared') {
+    const opsCheck = await verifyOperationsDynamicSets(orgClient, loaded.operations);
+    verification.checks = [...(verification.checks ?? []), opsCheck];
+    verification.ok = Boolean(verification.ok && opsCheck.ok);
+  }
+
   return buildApolloV3ReleaseManifest({
     loaded,
     pkg,
@@ -717,6 +898,7 @@ export async function installMondayV3(opts, { getClient, getHealth, actionProbe 
     installation: installResult,
     rebind,
     automate,
+    operations,
     verification,
   });
 }

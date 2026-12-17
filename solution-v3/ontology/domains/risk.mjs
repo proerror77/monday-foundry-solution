@@ -34,13 +34,14 @@ export const riskDomain = domain(
       id: 'reviewId',
       objectScope: null,
       targetType: field('被复核的具体业务对象类型', oneOf(
-        'MarketRegime', 'Opportunity', 'TradingMandate', 'Portfolio', 'MarginAccount',
+        'MarketRegime', 'Opportunity', 'PlaybookProgram', 'TradingMandate', 'Portfolio', 'MarginAccount',
         'Balance', 'PositionGroup', 'Position', 'Study',
       ), true),
       targetId: valueField('被复核对象的业务主键', 'EntityKey', true),
       marketRegimeRef: ref('MarketRegime', 'reviews', '关联异常市场体制', 'OperationalReviewMarketRegime'),
       opportunityRef: ref('Opportunity', 'reviews', '关联成本不全或待核查交易机会', 'OperationalReviewOpportunity'),
-      mandateRef: ref('TradingMandate', 'reviews', '关联被挂起或异常的驻场作战令', 'OperationalReviewMandate'),
+      programRef: ref('PlaybookProgram', 'reviews', '关联上游数据/模型失效的可执行剧本', 'OperationalReviewPlaybookProgram'),
+      mandateRef: ref('TradingMandate', 'reviews', '关联被挂起、漂移或失联的驻场作战令', 'OperationalReviewMandate'),
       portfolioRef: ref('Portfolio', 'reviews', '关联投资组合', 'OperationalReviewPortfolio'),
       marginAccountRef: ref('MarginAccount', 'reviews', '关联保证金缓冲不足或账实不符账户', 'OperationalReviewMarginAccount'),
       balanceRef: ref('Balance', 'reviews', '关联账实不符载体余额', 'OperationalReviewBalance'),
@@ -49,7 +50,8 @@ export const riskDomain = domain(
       studyRef: ref('Study', 'reviews', '关联投研课题复核', 'OperationalReviewStudy'),
       triggerCategory: field('触发异常分类', oneOf(
         'partial_cost', 'leg_imbalance', 'margin_low', 'negative_markout_toxicity',
-        'regime_mismatch', 'ledger_mismatch', 'oracle_rule_dispute', 'activation_failure', 'manual',
+        'regime_mismatch', 'ledger_mismatch', 'oracle_rule_dispute', 'activation_failure',
+        'heartbeat_lost', 'state_or_digest_drift', 'upstream_invalidation', 'manual',
       )),
       severity: field('严重等级', oneOf('low', 'medium', 'high', 'critical')),
       status: lifecycle('复核工单处置状态机', [

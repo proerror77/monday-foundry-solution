@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
+import { registerComputeEndpointSchema } from '@mdn-foundry/engine/packages/runtime/compute-registry.js';
 import { resolveSolutionForCustomer } from '@mdn-foundry/engine/packages/runtime/solution-packages.js';
 import {
   buildApolloV3ContractManifest,
@@ -32,6 +33,9 @@ function createMockFoundryClient({ loaded }) {
   const jobs = [];
   const workflows = new Map();
   const rules = new Map();
+  const savedSets = new Map();
+  const computeEndpoints = new Map();
+  const healthChecks = new Map();
   let idSeq = 1;
   let activeOntologyDoc = loaded.ontologyPackage.document;
 
@@ -119,6 +123,35 @@ function createMockFoundryClient({ loaded }) {
           rules.set(row.name, row);
           return row;
         }
+        case 'list_sets': {
+          const all = [...savedSets.values()];
+          const start = input.cursor ? Number(input.cursor) : 0;
+          const pageSize = Math.min(input.limit ?? 100, 4);
+          const slice = all.slice(start, start + pageSize);
+          const nextCursor = start + pageSize < all.length ? String(start + pageSize) : undefined;
+          return { items: slice, ...(nextCursor ? { cursor: nextCursor } : {}) };
+        }
+        case 'save_set': {
+          const id = input.id ?? `00000000-0000-4000-8000-${String(idSeq++).padStart(12, '0')}`;
+          const row = { id, name: input.name, mode: input.mode, expression: input.set, readers: input.readers ?? [], revision: (input.revision ?? 0) + 1 };
+          savedSets.set(row.name, row);
+          return row;
+        }
+        case 'list_compute_endpoints':
+          return { items: [...computeEndpoints.values()] };
+        case 'register_compute_endpoint': {
+          const parsed = registerComputeEndpointSchema.parse(input);
+          const row = { id: `ep-${idSeq++}`, ...parsed };
+          computeEndpoints.set(row.name, row);
+          return row;
+        }
+        case 'list_data_health_checks':
+          return { items: [...healthChecks.values()] };
+        case 'register_data_health_check': {
+          const row = { id: `hc-${idSeq++}`, ...input };
+          healthChecks.set(row.name, row);
+          return row;
+        }
         default:
           throw new Error(`Unexpected mock service call: ${name}`);
       }
@@ -137,12 +170,12 @@ test('MondayV3 SolutionPackage & Overlay seal deterministically and dry-run succ
   const loaded = loadBuiltMondayV3Package();
   assert.deepEqual(Object.keys(loaded.files).sort(), [...REQUIRED_V3_PACKAGE_FILES].sort());
   assert.equal(loaded.ontologyPackage.document.id, 'MondayV3');
-  assert.equal(loaded.ontologyPackage.version, '3.1.0');
+  assert.equal(loaded.ontologyPackage.version, '3.1.1');
 
   const pkg = buildMondayV3SolutionPackage({ loaded });
   assert.equal(pkg.format, 'mdn-solution-package-v1');
   assert.equal(pkg.solutionId, DEFAULT_V3_SOLUTION_ID);
-  assert.equal(pkg.version, '3.1.0');
+  assert.equal(pkg.version, '3.1.1');
   assert.equal(pkg.views.length, 10);
   assert.deepEqual(
     pkg.views.map((v) => v.id).sort(),
@@ -176,7 +209,7 @@ test('packApolloV3Release produces content-addressed MDN-Apollo v0.7.0 archive c
     const receipt = packApolloV3Release({ outDir, sourceSha: SHA_SOURCE, channel: 'rc' });
     assert.equal(receipt.format, 'mdn-apollo-pack-receipt-v1');
     assert.equal(receipt.solutionId, 'monday-v3');
-    assert.equal(receipt.solutionVersion, '3.1.0');
+    assert.equal(receipt.solutionVersion, '3.1.1');
     assert.equal(receipt.kind, 'solution');
     assert.equal(receipt.channel, 'rc');
     assert.match(receipt.archiveSha256, /^[a-f0-9]{64}$/);
@@ -189,13 +222,13 @@ test('packApolloV3Release produces content-addressed MDN-Apollo v0.7.0 archive c
     const release = JSON.parse(readFileSync(join(extractDir, 'release.json'), 'utf8'));
     assert.equal(release.format, 'monday-apollo-solution-v1');
     assert.equal(release.solutionId, 'monday-v3');
-    assert.equal(release.solutionVersion, '3.1.0');
+    assert.equal(release.solutionVersion, '3.1.1');
     assert.equal(release.kind, 'solution');
     assert.equal(release.channel, 'rc');
     assert.equal(release.source, SHA_SOURCE);
     assert.match(release.foundry.version, /^\d+\.\d+\.\d+/);
     assert.equal(release.ontology.id, 'MondayV3');
-    assert.equal(release.ontology.version, '3.1.0');
+    assert.equal(release.ontology.version, '3.1.1');
     assert.deepEqual(release.migration, { mode: 'online', reversible: true, minFromVersion: '2.5.0' });
     assert.deepEqual(release.namespace.coexistsWith, ['Monday', 'MondayV2']);
     assert.equal(release.dependencies['mdn-foundry'], '>=0.20.2 <1.0.0');
@@ -256,26 +289,33 @@ test('installMondayV3 & runApolloAdapter execute full install -> noop -> verify 
     assert.equal(applied.target, 'monday-prod-site');
     assert.equal(applied.digest, packed.archiveSha256);
     assert.equal(applied.installation.projection, 'MondayV3');
-    assert.equal(applied.installation.components['monday-v3'], '3.1.0');
+    assert.equal(applied.installation.components['monday-v3'], '3.1.1');
     assert.equal(applied.manifest.action, 'install');
     assert.equal(applied.manifest.automate.workflowsSaved, V3_AUTOMATE_RULES.length);
     assert.equal(applied.manifest.automate.rulesSaved, V3_AUTOMATE_RULES.length);
+    assert.equal(applied.manifest.operations.savedObjectSets.created, loaded.operations.savedObjectSets.length);
+    assert.equal(applied.manifest.operations.computeEndpoints.registered, loaded.operations.multiCloudComputeEndpoints.length);
+    assert.equal(applied.manifest.operations.dataHealthChecks.registered, loaded.operations.dataHealthChecks.length);
     assert.equal(applied.manifest.verification.ok, true);
 
-    // 3. Apollo Site Rollout Adapter verify -> pure readback verification.
+    // 3. Apollo Site Rollout Adapter verify -> pure readback verification (including dynamic Object Sets).
     const verified = await runApolloAdapter(
       parseV3InstallArgs(['--apollo-adapter', 'verify', 'monday-prod-site', packed.archiveSha256, packed.archivePath]),
       { getClient },
     );
     assert.equal(verified.manifest.action, 'verify-only');
     assert.equal(verified.manifest.verification.ok, true);
+    assert.ok(verified.manifest.verification.checks.some((c) => c.name === 'operations_dynamic_sets' && c.ok));
 
-    // 4. Direct second install -> idempotent noop with zero Automate revisions bumped.
+    // 4. Direct second install -> idempotent noop with zero Automate & Dynamic Set revisions bumped.
     const second = await installMondayV3(parseV3InstallArgs([]), { getClient });
     assert.equal(second.action, 'noop-already-installed');
     assert.equal(second.automate.workflowsSaved, 0);
     assert.equal(second.automate.rulesSaved, 0);
     assert.equal(second.automate.unchanged, V3_AUTOMATE_RULES.length);
+    assert.equal(second.operations.savedObjectSets.created, 0);
+    assert.equal(second.operations.savedObjectSets.updated, 0);
+    assert.equal(second.operations.savedObjectSets.unchanged, loaded.operations.savedObjectSets.length);
     assert.equal(second.verification.ok, true);
 
     // 5. Digest drift triggers native prepare_solution_upgrade.
