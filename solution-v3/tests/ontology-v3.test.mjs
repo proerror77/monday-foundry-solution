@@ -26,12 +26,24 @@ const roles = JSON.parse(readFileSync(new URL('../policies/roles.json', import.m
 const builtPkg = JSON.parse(readFileSync(new URL('../package/mondayv3.package.json', import.meta.url), 'utf8'));
 const builtImplBytes = readFileSync(new URL('../package/implementation.mjs', import.meta.url), 'utf8');
 
-test('MondayV3 3.4.1 compiles cleanly with 28 orthogonal business objects (+ Scenario + 5 ProcessLogs) and Chinese metadata', () => {
+test('MondayV3 3.5.0 compiles cleanly with 28 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
   ontologySchema.parse(document);
-  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.4.1']);
+  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.5.0']);
   assert.notEqual(model.document.id, v2.id);
   assert.equal(builtPkg.digest, model.digest, 'Built mondayv3.package.json matches live model digest');
-  assert.equal(DOMAINS.map((d) => d.apiName).join(','), 'Market,Opportunity,Strategy,Trading,Risk,Research');
+  assert.equal(DOMAINS.map((d) => d.apiName).join(','), 'Market,Opportunity,Strategy,Trading,Risk,Research,Operations');
+
+  // Verify Palantir Pattern-A domain isolation: Market stays pure (7 objects), Operations holds exchange API surfaces & notices (2 objects)
+  const marketGroup = model.document.typeGroups.find((g) => g.apiName === 'Market');
+  const opsGroup = model.document.typeGroups.find((g) => g.apiName === 'Operations');
+  assert.deepEqual(
+    marketGroup?.objectTypes,
+    ['Underlying', 'SettlementUnit', 'TransferCorridor', 'Instrument', 'ExecutionVenue', 'Market', 'MarketRegime'],
+  );
+  assert.deepEqual(opsGroup?.objectTypes, ['VenueApiSurface', 'VenueApiChangeNotice']);
+  assert.equal(roles.principals['research-agent'].reads.includes('Operations'), false, 'Research agent stays isolated from Operations');
+  assert.equal(roles.principals['independent-evaluator'].reads.includes('Operations'), false, 'Independent evaluator stays isolated from Operations');
+  assert.equal(roles.principals['trading-operations-agent'].reads.includes('Operations'), true);
 
   // 28 core business objects (+ TransferCorridor + VenueApiSurface + VenueApiChangeNotice) + 1 OntologyScenario + 5 Machinery ProcessLogs = 34 total objectTypes
   assert.equal(model.document.objectTypes.length, 34);

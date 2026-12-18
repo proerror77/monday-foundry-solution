@@ -30,6 +30,29 @@ function isBlockingVenueApiNoticeGuard(props, nowMs = Date.now()) {
   return false;
 }
 
+function addMarketScopesToSet(scopeSet, mkt, inst, venueDoc) {
+  const productKind = inst?.properties?.productKind;
+  const mech = mkt?.properties?.marketMechanism;
+  if (productKind === 'spot' || productKind === 'tokenized_security') {
+    scopeSet.add('spot');
+  } else if (productKind === 'perpetual' || productKind === 'future' || productKind === 'option') {
+    scopeSet.add('perp_futures');
+  } else if (productKind === 'prediction_outcome' || productKind === 'event_contract' || mech === 'ctf_clob') {
+    scopeSet.add('prediction_clob');
+  } else if (venueDoc?.properties?.kind === 'prediction_clob') {
+    scopeSet.add('prediction_clob');
+  } else {
+    // Fail-closed wildcard when Instrument productKind is absent or synthetic/unknown.
+    scopeSet.add('*');
+  }
+}
+
+function impactScopeMatchesMandate(itemScope, venueScopes) {
+  const scope = itemScope || 'all_venue';
+  if (!venueScopes || scope === 'all_venue' || venueScopes.has('*')) return true;
+  return venueScopes.has(scope);
+}
+
 const MAX_HEARTBEAT_AGE_SECONDS = 120;
 
 function isHeartbeatStale(mp, nowMs = Date.now()) {
@@ -175,12 +198,31 @@ export const guards = {
 
     // 7. Upstream MarketRegime toxicity/congestion cascade guard across target markets (evaluate ONLY latest regime per market!)
     const inspectedUnitIds = new Set();
+    const mandateScopesByVenue = new Map();
+    const ensureVenueScopes = (venueId) => {
+      let s = mandateScopesByVenue.get(venueId);
+      if (!s) {
+        s = new Set(['all_venue']);
+        mandateScopesByVenue.set(venueId, s);
+      }
+      return s;
+    };
     for (const mktId of mp.targetMarketRefs ?? []) {
       const mktRef = { type: 'Market', id: mktId };
       const mkt = await tryRead(objects, mktRef);
       if (mkt?.properties?.baseUnitRef) inspectedUnitIds.add(mkt.properties.baseUnitRef);
       if (mkt?.properties?.quoteUnitRef) inspectedUnitIds.add(mkt.properties.quoteUnitRef);
-      if (mkt?.properties?.venueRef) inspectedVenueIds.add(mkt.properties.venueRef);
+      if (mkt?.properties?.venueRef) {
+        const vid = mkt.properties.venueRef;
+        inspectedVenueIds.add(vid);
+        const inst = mkt.properties.instrumentRef
+          ? await tryRead(objects, { type: 'Instrument', id: mkt.properties.instrumentRef })
+          : null;
+        const venueDoc = await tryRead(objects, { type: 'ExecutionVenue', id: vid });
+        const scopeSet = ensureVenueScopes(vid);
+        addMarketScopesToSet(scopeSet, mkt, inst, venueDoc);
+        if (programParadigm === 'cross_arb_carry') scopeSet.add('funding_transfer');
+      }
 
       const regimes = await objects.follow(mktRef, 'regimes');
       const latestReg = latestRegimeByEventAt(regimes);
@@ -194,17 +236,23 @@ export const guards = {
       }
     }
 
-    // 7a. Upstream ExecutionVenue breaking API change & schema drift cascade guard
+    // 7a. Upstream ExecutionVenue breaking API change & schema drift cascade guard (scope-aware: no false cross-product blocking)
     for (const venueId of inspectedVenueIds) {
       const venueRef = { type: 'ExecutionVenue', id: venueId };
+      const venueScopes = mandateScopesByVenue.get(venueId);
+      if (venueScopes && programParadigm === 'cross_arb_carry') {
+        venueScopes.add('funding_transfer');
+      }
       const notices = await objects.follow(venueRef, 'apiChangeNotices');
       for (const notice of notices) {
+        if (!impactScopeMatchesMandate(notice.properties?.impactScope, venueScopes)) continue;
         if (isBlockingVenueApiNoticeGuard(notice.properties)) return false;
         const noticeReviews = await objects.follow(notice.ref, 'reviews');
         if (hasUnresolvedReview(noticeReviews)) return false;
       }
       const surfaces = await objects.follow(venueRef, 'apiSurfaces');
       for (const surface of surfaces) {
+        if (!impactScopeMatchesMandate(surface.properties?.impactScope, venueScopes)) continue;
         if (surface.properties?.driftStatus === 'schema_drifted') return false;
         const surfReviews = await objects.follow(surface.ref, 'reviews');
         if (hasUnresolvedReview(surfReviews)) return false;

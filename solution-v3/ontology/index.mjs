@@ -10,6 +10,7 @@ import { V3_ACTIONS } from './actions.mjs';
 import { V3_AGENT_PROFILES } from './agents.mjs';
 import { DECISION_POLICIES } from './decisions.mjs';
 import { marketDomain } from './domains/market.mjs';
+import { operationsDomain } from './domains/operations.mjs';
 import { opportunityDomain } from './domains/opportunity.mjs';
 import { researchDomain } from './domains/research.mjs';
 import { riskDomain } from './domains/risk.mjs';
@@ -27,6 +28,7 @@ export const DOMAINS = [
   tradingDomain,
   riskDomain,
   researchDomain,
+  operationsDomain,
 ];
 
 const plural = (name) => (name.endsWith('y') ? `${name.slice(0, -1)}ies` : name.endsWith('s') ? name : `${name}s`);
@@ -95,7 +97,7 @@ const dataSources = Object.keys(V3_SOURCES).map((name) => {
 
 export const document = {
   id: 'MondayV3',
-  version: '3.4.1',
+  version: '3.5.0',
   sharedProperties: SHARED_PROPERTIES,
   valueTypes: VALUE_TYPES,
   structTypes: STRUCT_TYPES,

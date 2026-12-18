@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
-  "version": "3.4.1",
-  "digest": "88d5b71900519407744d39919622b78cf2fb9db95322b109bcc329ba038ab1bf",
+  "version": "3.5.0",
+  "digest": "86a3251d7da408e00502e005ff43065d6583964b6179d9dc88046d5ab33493ae",
   "document": {
     "id": "MondayV3",
-    "version": "3.4.1",
+    "version": "3.5.0",
     "sharedProperties": [
       {
         "description": "物理事件发生时间（交易所撮合或区块打包时间）",
@@ -1268,8 +1268,6 @@
           "TransferCorridor",
           "Instrument",
           "ExecutionVenue",
-          "VenueApiSurface",
-          "VenueApiChangeNotice",
           "Market",
           "MarketRegime"
         ]
@@ -1332,6 +1330,15 @@
           "DecisionLog",
           "StudyStateLog",
           "DecisionLogStateLog"
+        ]
+      },
+      {
+        "apiName": "Operations",
+        "displayName": "交易所运维与公告域",
+        "description": "严格聚焦相关交易场所的官方接口能力面与经清洗过滤的高信噪比公告变更，通过 impactScope 精准匹配受波及合约类型与跨所通道，避免污染行情域或误伤无关作战令",
+        "objectTypes": [
+          "VenueApiSurface",
+          "VenueApiChangeNotice"
         ]
       }
     ],
@@ -2582,444 +2589,6 @@
             },
             "links": {},
             "actions": {}
-          }
-        }
-      },
-      {
-        "apiName": "VenueApiSurface",
-        "displayName": "场所接口依赖面",
-        "description": "交易场所暴露且被 Monday 适配器或采集器依赖的外部 REST/WS/SDK/公告契约面（常驻实体，用于追踪协议漂移与受影响模块映射）",
-        "primaryKey": "surfaceId",
-        "titleProperty": "title",
-        "scope": "organization",
-        "properties": {
-          "surfaceId": {
-            "description": "Stable entity identity",
-            "schema": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
-            },
-            "required": true,
-            "typeClasses": [
-              {
-                "kind": "identity",
-                "name": "primary-key"
-              }
-            ]
-          },
-          "title": {
-            "description": "Human-readable display name",
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 4000
-            },
-            "required": true,
-            "typeClasses": [
-              {
-                "kind": "identity",
-                "name": "display-title"
-              }
-            ]
-          },
-          "venueRef": {
-            "description": "所属交易场所",
-            "schema": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
-            },
-            "required": true
-          },
-          "surfaceKey": {
-            "description": "场所内标准接口面标识（如 predictions-changelog、data-api-v2-openapi、spot-api-changelog、v5-api-changelog）",
-            "schema": {},
-            "required": true,
-            "valueType": {
-              "name": "EntityKey",
-              "version": "1.0.0"
-            }
-          },
-          "sourceKind": {
-            "description": "权威监控源类型",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "changelog_md",
-                "openapi_json",
-                "asyncapi_json",
-                "announcement_api",
-                "github_releases",
-                "github_changelog"
-              ]
-            },
-            "required": true
-          },
-          "sourceUrl": {
-            "description": "权威公开文档、规范或公告接口地址",
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 4000
-            },
-            "required": true
-          },
-          "contractVersion": {
-            "description": "当前已适配协议或 SDK 版本标识",
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 200
-            },
-            "required": false
-          },
-          "consumerCrates": {
-            "description": "依赖该接口面的 Monday Rust Crate 列表",
-            "schema": {
-              "type": "array",
-              "items": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 200
-              },
-              "uniqueItems": true
-            },
-            "required": false
-          },
-          "consumerServices": {
-            "description": "依赖该接口面的前线采集或执行服务列表",
-            "schema": {
-              "type": "array",
-              "items": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 200
-              },
-              "uniqueItems": true
-            },
-            "required": false
-          },
-          "driftStatus": {
-            "description": "接口契约漂移与探活状态",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "current",
-                "notice_detected",
-                "breaking_pending",
-                "schema_drifted",
-                "probe_failed",
-                "unknown"
-              ]
-            },
-            "required": true
-          },
-          "lastObservedDigest": {
-            "description": "Shared property",
-            "schema": {},
-            "required": true,
-            "sharedProperty": "evidenceDigest"
-          },
-          "lastCheckedAt": {
-            "description": "Shared property",
-            "schema": {},
-            "required": true,
-            "sharedProperty": "knownAt"
-          },
-          "sourceSystem": {
-            "description": "Shared property",
-            "schema": {},
-            "required": true,
-            "sharedProperty": "sourceSystem"
-          },
-          "noticeCount": {
-            "description": "挂载在该接口依赖面上的变更与公告数量",
-            "schema": {
-              "type": "integer",
-              "minimum": 0
-            },
-            "required": false,
-            "derived": {
-              "op": "linked",
-              "path": [
-                {
-                  "link": "changeNotices"
-                }
-              ],
-              "aggregate": "count"
-            }
-          }
-        },
-        "bitemporal": true,
-        "groups": [
-          "Market"
-        ],
-        "interfaces": {
-          "EvidenceBacked": {
-            "properties": {
-              "evidenceDigest": "lastObservedDigest",
-              "sourceSystem": "sourceSystem",
-              "knownAt": "lastCheckedAt"
-            },
-            "links": {},
-            "actions": {}
-          },
-          "Reviewable": {
-            "properties": {},
-            "links": {
-              "reviews": "reviews"
-            },
-            "actions": {
-              "openReview": {
-                "action": "OpenOperationalReview",
-                "parameters": {
-                  "reviewId": "reviewId",
-                  "target": "target",
-                  "reason": "reason",
-                  "recommendations": "recommendations"
-                }
-              }
-            }
-          }
-        }
-      },
-      {
-        "apiName": "VenueApiChangeNotice",
-        "displayName": "场所接口变更与公告",
-        "description": "从官方公告 API、变更日志、OpenAPI/AsyncAPI 规范或 SDK Release 采集的不可伪造外部变更事实（触发运维复核工单与下游作战令阻断）",
-        "primaryKey": "noticeId",
-        "titleProperty": "title",
-        "scope": "organization",
-        "properties": {
-          "noticeId": {
-            "description": "Stable entity identity",
-            "schema": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
-            },
-            "required": true,
-            "typeClasses": [
-              {
-                "kind": "identity",
-                "name": "primary-key"
-              }
-            ]
-          },
-          "title": {
-            "description": "Human-readable display name",
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 4000
-            },
-            "required": true,
-            "typeClasses": [
-              {
-                "kind": "identity",
-                "name": "display-title"
-              }
-            ]
-          },
-          "venueRef": {
-            "description": "发布变更公告的交易场所",
-            "schema": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
-            },
-            "required": true
-          },
-          "surfaceRef": {
-            "description": "受影响的场所外部接口依赖面",
-            "schema": {
-              "type": "string",
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
-            },
-            "required": true
-          },
-          "externalNoticeId": {
-            "description": "上游公告或变更条目的稳定外部标识",
-            "schema": {},
-            "required": true,
-            "valueType": {
-              "name": "EntityKey",
-              "version": "1.0.0"
-            }
-          },
-          "noticeKind": {
-            "description": "变更与公告类别",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "api_breaking",
-                "api_update",
-                "schema_drift",
-                "sdk_release",
-                "delisting",
-                "maintenance_upgrade"
-              ]
-            },
-            "required": true
-          },
-          "severity": {
-            "description": "对 Monday 接口兼容性的破坏等级",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "info",
-                "minor",
-                "breaking_upcoming",
-                "breaking_live"
-              ]
-            },
-            "required": true
-          },
-          "mitigationStatus": {
-            "description": "工程与运维适配闭环处置状态",
-            "schema": {
-              "type": "string",
-              "enum": [
-                "open",
-                "acknowledged",
-                "action_required",
-                "mitigated",
-                "not_applicable",
-                "verified"
-              ]
-            },
-            "required": true
-          },
-          "publishedAt": {
-            "description": "Shared property",
-            "schema": {},
-            "required": true,
-            "sharedProperty": "eventAt"
-          },
-          "detectedAt": {
-            "description": "Shared property",
-            "schema": {},
-            "required": true,
-            "sharedProperty": "knownAt"
-          },
-          "effectiveAt": {
-            "description": "公告声明的强制切换、下线或生效 UTC 时间（若已披露）",
-            "schema": {},
-            "required": false,
-            "valueType": {
-              "name": "UtcTimestamp",
-              "version": "1.0.0"
-            }
-          },
-          "sourceUrl": {
-            "description": "官方公告、变更日志或规范原始链接",
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 4000
-            },
-            "required": true
-          },
-          "evidenceDigest": {
-            "description": "Shared property",
-            "schema": {},
-            "required": true,
-            "sharedProperty": "evidenceDigest"
-          },
-          "sourceSystem": {
-            "description": "Shared property",
-            "schema": {},
-            "required": true,
-            "sharedProperty": "sourceSystem"
-          },
-          "summary": {
-            "description": "变更摘要与受影响接口字段说明",
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 4000
-            },
-            "required": true
-          },
-          "affectedCrates": {
-            "description": "按依赖面与关键词命中的受影响 Rust Crate 列表",
-            "schema": {
-              "type": "array",
-              "items": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 200
-              },
-              "uniqueItems": true
-            },
-            "required": false
-          },
-          "affectedServices": {
-            "description": "按依赖面与关键词命中的受影响采集或执行服务列表",
-            "schema": {
-              "type": "array",
-              "items": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 200
-              },
-              "uniqueItems": true
-            },
-            "required": false
-          },
-          "remediationRef": {
-            "description": "完成适配或验证的 PR / Commit / 工单引用",
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 200
-            },
-            "required": false
-          },
-          "triageNotes": {
-            "description": "工程与运维分诊核查说明",
-            "schema": {
-              "type": "string",
-              "minLength": 1,
-              "maxLength": 4000
-            },
-            "required": false
-          }
-        },
-        "groups": [
-          "Market"
-        ],
-        "interfaces": {
-          "PointInTimeObservation": {
-            "properties": {
-              "eventAt": "publishedAt",
-              "knownAt": "detectedAt",
-              "evidenceDigest": "evidenceDigest",
-              "sourceSystem": "sourceSystem"
-            },
-            "links": {},
-            "actions": {}
-          },
-          "RiskBearing": {
-            "properties": {
-              "riskState": "mitigationStatus"
-            },
-            "links": {},
-            "actions": {}
-          },
-          "Reviewable": {
-            "properties": {},
-            "links": {
-              "reviews": "reviews"
-            },
-            "actions": {
-              "openReview": {
-                "action": "OpenOperationalReview",
-                "parameters": {
-                  "reviewId": "reviewId",
-                  "target": "target",
-                  "reason": "reason",
-                  "recommendations": "recommendations"
-                }
-              }
-            }
           }
         }
       },
@@ -7332,6 +6901,472 @@
         }
       },
       {
+        "apiName": "VenueApiSurface",
+        "displayName": "交易所接口能力面",
+        "description": "交易场所暴露且被 Monday 真实消费的外部 REST/WS/官方公告/规范契约面（常驻运维实体，按 impactScope 绑定业务作用域与契约摘要）",
+        "primaryKey": "surfaceId",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "surfaceId": {
+            "description": "Stable entity identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "identity",
+                "name": "primary-key"
+              }
+            ]
+          },
+          "title": {
+            "description": "Human-readable display name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "identity",
+                "name": "display-title"
+              }
+            ]
+          },
+          "venueRef": {
+            "description": "所属交易场所",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "surfaceKey": {
+            "description": "场所内标准接口面标识（如 predictions-changelog、data-api-v2-openapi、announcements-api-updates、v5-api-changelog）",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "EntityKey",
+              "version": "1.0.0"
+            }
+          },
+          "sourceKind": {
+            "description": "权威监控源类型",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "changelog_md",
+                "openapi_json",
+                "asyncapi_json",
+                "announcement_api",
+                "github_releases",
+                "github_changelog"
+              ]
+            },
+            "required": true
+          },
+          "impactScope": {
+            "description": "该接口能力面默认影响的业务作用域（精准匹配受波及合约类型或跨所通道，缺省按 all_venue 闭环兜底）",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "all_venue",
+                "spot",
+                "perp_futures",
+                "prediction_clob",
+                "funding_transfer"
+              ]
+            },
+            "required": false
+          },
+          "sourceUrl": {
+            "description": "权威公开文档、规范或公告接口地址",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "contractVersion": {
+            "description": "当前已适配协议或规范版本标识",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": false
+          },
+          "consumerServices": {
+            "description": "受该接口面影响的前线采集或执行服务（可选运维参考）",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "uniqueItems": true
+            },
+            "required": false
+          },
+          "consumerCrates": {
+            "description": "关联代码模块参考标签（可选工程备注，不作 CMDB 强耦合）",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "uniqueItems": true
+            },
+            "required": false
+          },
+          "driftStatus": {
+            "description": "接口契约漂移与探活状态",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "current",
+                "notice_detected",
+                "breaking_pending",
+                "schema_drifted",
+                "probe_failed",
+                "unknown"
+              ]
+            },
+            "required": true
+          },
+          "lastObservedDigest": {
+            "description": "Shared property",
+            "schema": {},
+            "required": true,
+            "sharedProperty": "evidenceDigest"
+          },
+          "lastCheckedAt": {
+            "description": "Shared property",
+            "schema": {},
+            "required": true,
+            "sharedProperty": "knownAt"
+          },
+          "sourceSystem": {
+            "description": "Shared property",
+            "schema": {},
+            "required": true,
+            "sharedProperty": "sourceSystem"
+          },
+          "noticeCount": {
+            "description": "挂载在该接口能力面上的有效公告数量",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": false,
+            "derived": {
+              "op": "linked",
+              "path": [
+                {
+                  "link": "changeNotices"
+                }
+              ],
+              "aggregate": "count"
+            }
+          }
+        },
+        "bitemporal": true,
+        "groups": [
+          "Operations"
+        ],
+        "interfaces": {
+          "EvidenceBacked": {
+            "properties": {
+              "evidenceDigest": "lastObservedDigest",
+              "sourceSystem": "sourceSystem",
+              "knownAt": "lastCheckedAt"
+            },
+            "links": {},
+            "actions": {}
+          },
+          "Reviewable": {
+            "properties": {},
+            "links": {
+              "reviews": "reviews"
+            },
+            "actions": {
+              "openReview": {
+                "action": "OpenOperationalReview",
+                "parameters": {
+                  "reviewId": "reviewId",
+                  "target": "target",
+                  "reason": "reason",
+                  "recommendations": "recommendations"
+                }
+              }
+            }
+          }
+        }
+      },
+      {
+        "apiName": "VenueApiChangeNotice",
+        "displayName": "交易所相关公告与变更",
+        "description": "经时间窗口与协议白名单过滤后的高信噪比交易所官方公告或规范漂移事实（按 impactScope 精准触发复核与作战令门禁，不灌入历史考古或无关协议噪声）",
+        "primaryKey": "noticeId",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "noticeId": {
+            "description": "Stable entity identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "identity",
+                "name": "primary-key"
+              }
+            ]
+          },
+          "title": {
+            "description": "Human-readable display name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "identity",
+                "name": "display-title"
+              }
+            ]
+          },
+          "venueRef": {
+            "description": "发布变更公告的交易场所",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "surfaceRef": {
+            "description": "所属交易所接口能力面",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true
+          },
+          "externalNoticeId": {
+            "description": "上游公告或变更条目的稳定外部标识",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "EntityKey",
+              "version": "1.0.0"
+            }
+          },
+          "noticeKind": {
+            "description": "变更与公告类别",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "api_breaking",
+                "api_update",
+                "schema_drift",
+                "sdk_release",
+                "delisting",
+                "maintenance_upgrade"
+              ]
+            },
+            "required": true
+          },
+          "impactScope": {
+            "description": "该条公告实际影响的业务作用域（all_venue / spot / perp_futures / prediction_clob / funding_transfer）",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "all_venue",
+                "spot",
+                "perp_futures",
+                "prediction_clob",
+                "funding_transfer"
+              ]
+            },
+            "required": false
+          },
+          "severity": {
+            "description": "对 Monday 接口兼容性的破坏等级",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "info",
+                "minor",
+                "breaking_upcoming",
+                "breaking_live"
+              ]
+            },
+            "required": true
+          },
+          "mitigationStatus": {
+            "description": "运维与工程适配闭环处置状态",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "open",
+                "acknowledged",
+                "action_required",
+                "mitigated",
+                "not_applicable",
+                "verified"
+              ]
+            },
+            "required": true
+          },
+          "publishedAt": {
+            "description": "Shared property",
+            "schema": {},
+            "required": true,
+            "sharedProperty": "eventAt"
+          },
+          "detectedAt": {
+            "description": "Shared property",
+            "schema": {},
+            "required": true,
+            "sharedProperty": "knownAt"
+          },
+          "effectiveAt": {
+            "description": "公告声明的强制切换、下线或生效 UTC 时间（若已披露）",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "UtcTimestamp",
+              "version": "1.0.0"
+            }
+          },
+          "sourceUrl": {
+            "description": "官方公告、变更日志或规范原始链接",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "evidenceDigest": {
+            "description": "Shared property",
+            "schema": {},
+            "required": true,
+            "sharedProperty": "evidenceDigest"
+          },
+          "sourceSystem": {
+            "description": "Shared property",
+            "schema": {},
+            "required": true,
+            "sharedProperty": "sourceSystem"
+          },
+          "summary": {
+            "description": "公告摘要与受影响接口契约说明",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true
+          },
+          "affectedServices": {
+            "description": "预计受波及的前线采集或执行服务（可选运维参考）",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "uniqueItems": true
+            },
+            "required": false
+          },
+          "affectedCrates": {
+            "description": "预计涉及的代码模块参考标签（可选工程备注）",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "uniqueItems": true
+            },
+            "required": false
+          },
+          "remediationRef": {
+            "description": "完成适配或验证的 PR / Commit / 工单引用",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": false
+          },
+          "triageNotes": {
+            "description": "运维分诊核查说明",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false
+          }
+        },
+        "groups": [
+          "Operations"
+        ],
+        "interfaces": {
+          "PointInTimeObservation": {
+            "properties": {
+              "eventAt": "publishedAt",
+              "knownAt": "detectedAt",
+              "evidenceDigest": "evidenceDigest",
+              "sourceSystem": "sourceSystem"
+            },
+            "links": {},
+            "actions": {}
+          },
+          "RiskBearing": {
+            "properties": {
+              "riskState": "mitigationStatus"
+            },
+            "links": {},
+            "actions": {}
+          },
+          "Reviewable": {
+            "properties": {},
+            "links": {
+              "reviews": "reviews"
+            },
+            "actions": {
+              "openReview": {
+                "action": "OpenOperationalReview",
+                "parameters": {
+                  "reviewId": "reviewId",
+                  "target": "target",
+                  "reason": "reason",
+                  "recommendations": "recommendations"
+                }
+              }
+            }
+          }
+        }
+      },
+      {
         "apiName": "OntologyScenario",
         "displayName": "推演方案沙箱",
         "description": "A persisted proposal and its review lifecycle metadata.",
@@ -10181,48 +10216,6 @@
         }
       },
       {
-        "apiName": "VenueApiSurfaceVenue",
-        "description": "所属交易场所",
-        "from": {
-          "type": "VenueApiSurface",
-          "name": "venue",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "ExecutionVenue",
-          "name": "apiSurfaces",
-          "cardinality": "many"
-        }
-      },
-      {
-        "apiName": "VenueApiChangeNoticeVenue",
-        "description": "发布变更公告的交易场所",
-        "from": {
-          "type": "VenueApiChangeNotice",
-          "name": "venue",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "ExecutionVenue",
-          "name": "apiChangeNotices",
-          "cardinality": "many"
-        }
-      },
-      {
-        "apiName": "VenueApiChangeNoticeSurface",
-        "description": "受影响的场所外部接口依赖面",
-        "from": {
-          "type": "VenueApiChangeNotice",
-          "name": "surface",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "VenueApiSurface",
-          "name": "changeNotices",
-          "cardinality": "many"
-        }
-      },
-      {
         "apiName": "MarketVenue",
         "description": "所属交易场所",
         "from": {
@@ -10937,6 +10930,48 @@
         }
       },
       {
+        "apiName": "VenueApiSurfaceVenue",
+        "description": "所属交易场所",
+        "from": {
+          "type": "VenueApiSurface",
+          "name": "venue",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "ExecutionVenue",
+          "name": "apiSurfaces",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "VenueApiChangeNoticeVenue",
+        "description": "发布变更公告的交易场所",
+        "from": {
+          "type": "VenueApiChangeNotice",
+          "name": "venue",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "ExecutionVenue",
+          "name": "apiChangeNotices",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "VenueApiChangeNoticeSurface",
+        "description": "所属交易所接口能力面",
+        "from": {
+          "type": "VenueApiChangeNotice",
+          "name": "surface",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "VenueApiSurface",
+          "name": "changeNotices",
+          "cardinality": "many"
+        }
+      },
+      {
         "apiName": "StudyStateLogProcess",
         "description": "State changes of Study.state",
         "from": {
@@ -11378,7 +11413,7 @@
       },
       {
         "apiName": "QueryOpenVenueApiChanges",
-        "description": "查询所有尚未闭环处置的外部交易场所 API 变更与破坏性公告（按官方发布时间倒序）",
+        "description": "查询 Operations 域中尚未闭环处置的相关交易所 API 变更与破坏性公告（含 impactScope，按官方发布时间倒序）",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -11408,7 +11443,7 @@
           }
         ],
         "renderHints": {
-          "category": "market"
+          "category": "operations"
         },
         "version": "2.0.0",
         "dependencies": {
@@ -11418,7 +11453,7 @@
         },
         "implementation": {
           "kind": "ontology_sql",
-          "sql": "SELECT \"noticeId\", \"title\", \"venueRef\", \"surfaceRef\", \"noticeKind\", \"severity\", \"mitigationStatus\", \"publishedAt\", \"effectiveAt\", \"sourceUrl\" FROM \"VenueApiChangeNotice\" WHERE \"mitigationStatus\" NOT IN ('mitigated', 'not_applicable', 'verified') ORDER BY \"publishedAt\" DESC",
+          "sql": "SELECT \"noticeId\", \"title\", \"venueRef\", \"surfaceRef\", \"impactScope\", \"noticeKind\", \"severity\", \"mitigationStatus\", \"publishedAt\", \"effectiveAt\", \"sourceUrl\" FROM \"VenueApiChangeNotice\" WHERE \"mitigationStatus\" NOT IN ('mitigated', 'not_applicable', 'verified') ORDER BY \"publishedAt\" DESC",
           "maxRows": 200
         }
       },
@@ -11515,6 +11550,7 @@
             "TradingMandate",
             "PlaybookProgram",
             "Market",
+            "Instrument",
             "ExecutionVenue",
             "VenueApiSurface",
             "VenueApiChangeNotice",
@@ -11529,7 +11565,7 @@
       },
       {
         "apiName": "InspectVenueApiImpact",
-        "description": "沿图谱计算指定交易场所的外部 API 变更与接口漂移影响半径（受影响 Rust Crate/服务、活跃市场、活跃驻场作战令、隔离保证金池及未闭环复核单）",
+        "description": "沿图谱按 impactScope 精准计算指定交易场所相关公告与接口漂移的影响半径（受影响活跃市场、精准匹配的驻场作战令、隔离保证金池及未闭环复核单）",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -11575,6 +11611,8 @@
             "VenueApiSurface",
             "VenueApiChangeNotice",
             "Market",
+            "Instrument",
+            "PlaybookProgram",
             "TradingMandate",
             "MarginAccount",
             "OperationalReview"
@@ -11738,6 +11776,8 @@
           "objectTypes": [
             "TradingMandate",
             "PlaybookProgram",
+            "Market",
+            "Instrument",
             "RiskPolicy",
             "MarginAccount",
             "ExecutionVenue",
@@ -12478,7 +12518,8 @@
                 "Strategy",
                 "Trading",
                 "Risk",
-                "Research"
+                "Research",
+                "Operations"
               ]
             },
             "objectTypes": {
@@ -15248,7 +15289,8 @@
                 "Strategy",
                 "Trading",
                 "Risk",
-                "Research"
+                "Research",
+                "Operations"
               ]
             },
             "objectTypes": {
@@ -16491,52 +16533,6 @@
         }
       },
       {
-        "apiName": "VenueApiSurfaceSource",
-        "objectType": "VenueApiSurface",
-        "function": "ReadV3DomainSource",
-        "properties": {
-          "surfaceId": "key",
-          "title": "properties.title",
-          "venueRef": "properties.venueRef",
-          "surfaceKey": "properties.surfaceKey",
-          "sourceKind": "properties.sourceKind",
-          "sourceUrl": "properties.sourceUrl",
-          "contractVersion": "properties.contractVersion",
-          "consumerCrates": "properties.consumerCrates",
-          "consumerServices": "properties.consumerServices",
-          "driftStatus": "properties.driftStatus",
-          "lastObservedDigest": "properties.lastObservedDigest",
-          "lastCheckedAt": "properties.lastCheckedAt",
-          "sourceSystem": "properties.sourceSystem"
-        }
-      },
-      {
-        "apiName": "VenueApiChangeNoticeSource",
-        "objectType": "VenueApiChangeNotice",
-        "function": "ReadV3DomainSource",
-        "properties": {
-          "noticeId": "key",
-          "title": "properties.title",
-          "venueRef": "properties.venueRef",
-          "surfaceRef": "properties.surfaceRef",
-          "externalNoticeId": "properties.externalNoticeId",
-          "noticeKind": "properties.noticeKind",
-          "severity": "properties.severity",
-          "mitigationStatus": "properties.mitigationStatus",
-          "publishedAt": "properties.publishedAt",
-          "detectedAt": "properties.detectedAt",
-          "effectiveAt": "properties.effectiveAt",
-          "sourceUrl": "properties.sourceUrl",
-          "evidenceDigest": "properties.evidenceDigest",
-          "sourceSystem": "properties.sourceSystem",
-          "summary": "properties.summary",
-          "affectedCrates": "properties.affectedCrates",
-          "affectedServices": "properties.affectedServices",
-          "remediationRef": "properties.remediationRef",
-          "triageNotes": "properties.triageNotes"
-        }
-      },
-      {
         "apiName": "MarketSource",
         "objectType": "Market",
         "function": "ReadV3DomainSource",
@@ -16907,6 +16903,54 @@
           "sourceSystem": "properties.sourceSystem",
           "mandateRef": "properties.mandateRef",
           "telemetryRef": "properties.telemetryRef"
+        }
+      },
+      {
+        "apiName": "VenueApiSurfaceSource",
+        "objectType": "VenueApiSurface",
+        "function": "ReadV3DomainSource",
+        "properties": {
+          "surfaceId": "key",
+          "title": "properties.title",
+          "venueRef": "properties.venueRef",
+          "surfaceKey": "properties.surfaceKey",
+          "sourceKind": "properties.sourceKind",
+          "impactScope": "properties.impactScope",
+          "sourceUrl": "properties.sourceUrl",
+          "contractVersion": "properties.contractVersion",
+          "consumerServices": "properties.consumerServices",
+          "consumerCrates": "properties.consumerCrates",
+          "driftStatus": "properties.driftStatus",
+          "lastObservedDigest": "properties.lastObservedDigest",
+          "lastCheckedAt": "properties.lastCheckedAt",
+          "sourceSystem": "properties.sourceSystem"
+        }
+      },
+      {
+        "apiName": "VenueApiChangeNoticeSource",
+        "objectType": "VenueApiChangeNotice",
+        "function": "ReadV3DomainSource",
+        "properties": {
+          "noticeId": "key",
+          "title": "properties.title",
+          "venueRef": "properties.venueRef",
+          "surfaceRef": "properties.surfaceRef",
+          "externalNoticeId": "properties.externalNoticeId",
+          "noticeKind": "properties.noticeKind",
+          "impactScope": "properties.impactScope",
+          "severity": "properties.severity",
+          "mitigationStatus": "properties.mitigationStatus",
+          "publishedAt": "properties.publishedAt",
+          "detectedAt": "properties.detectedAt",
+          "effectiveAt": "properties.effectiveAt",
+          "sourceUrl": "properties.sourceUrl",
+          "evidenceDigest": "properties.evidenceDigest",
+          "sourceSystem": "properties.sourceSystem",
+          "summary": "properties.summary",
+          "affectedServices": "properties.affectedServices",
+          "affectedCrates": "properties.affectedCrates",
+          "remediationRef": "properties.remediationRef",
+          "triageNotes": "properties.triageNotes"
         }
       }
     ]

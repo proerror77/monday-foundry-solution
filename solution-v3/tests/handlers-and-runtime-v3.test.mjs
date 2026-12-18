@@ -1383,15 +1383,147 @@ test('3.4.1: RelateV3DomainRecords scopes lock anchor and queried objectTypes wh
   };
 
   await edits.RelateV3DomainRecords(
-    { domain: 'Market', objectTypes: ['VenueApiSurface', 'VenueApiChangeNotice'] },
+    { domain: 'Operations', objectTypes: ['VenueApiSurface', 'VenueApiChangeNotice'] },
     fakeContext,
   );
   assert.deepEqual(seenAnchors, [
-    { type: 'OperationalReview', id: 'relate:Market:VenueApiChangeNotice,VenueApiSurface' },
+    { type: 'OperationalReview', id: 'relate:Operations:VenueApiChangeNotice,VenueApiSurface' },
   ]);
   assert.ok(queriedTypes.length > 0);
   assert.ok(
     queriedTypes.every((t) => t === 'VenueApiSurface' || t === 'VenueApiChangeNotice'),
     `Expected only VenueApi* queries, got ${JSON.stringify(queriedTypes)}`,
+  );
+});
+
+test('3.5.0: scope-aware VenueApi guards isolate spot/funding_transfer notices from single-venue perp_futures mandates', async () => {
+  const venueRef = { type: 'ExecutionVenue', id: 'src:market:binance' };
+  const spotInstRef = { type: 'Instrument', id: 'src:inst:btc-spot' };
+  const perpInstRef = { type: 'Instrument', id: 'src:inst:btc-usdm-perp' };
+  const spotMktRef = { type: 'Market', id: 'src:mkt:binance:btcusdt-spot' };
+  const perpMktRef = { type: 'Market', id: 'src:mkt:binance:btcusdt-perp' };
+  const dirProgRef = { type: 'PlaybookProgram', id: 'gov:prog:bn-perp-dir' };
+  const arbProgRef = { type: 'PlaybookProgram', id: 'gov:prog:bn-cross-arb' };
+  const policyRef = { type: 'RiskPolicy', id: 'gov:policy:bn-shadow' };
+  const acctRef = { type: 'MarginAccount', id: 'src:acct:binance:main' };
+  const perpMandateRef = { type: 'TradingMandate', id: 'gov:mandate:bn-perp-only' };
+  const spotMandateRef = { type: 'TradingMandate', id: 'gov:mandate:bn-spot-only' };
+  const arbMandateRef = { type: 'TradingMandate', id: 'gov:mandate:bn-cross-arb' };
+  const spotNoticeRef = { type: 'VenueApiChangeNotice', id: 'src:api-notice:binance:spot-break' };
+  const transferNoticeRef = { type: 'VenueApiChangeNotice', id: 'src:api-notice:binance:transfer-sunset' };
+
+  const mkMandate = (id, programRef, targetMarketRefs) => ({
+    mandateId: id,
+    title: id,
+    environment: 'shadow',
+    state: 'AwaitingApproval',
+    desiredState: 'active',
+    observedState: 'active',
+    syncDriftStatus: 'in_sync',
+    observedAt: new Date().toISOString(),
+    configDigest: SHA_A,
+    observedDigest: SHA_A,
+    programRef,
+    riskPolicyRef: policyRef.id,
+    targetMarketRefs,
+    marginAccountRefs: [acctRef.id],
+    requestedBy: 'strategy-deployment-agent',
+    computeEndpointResourceId: 'gcp-monday-funding-scorer',
+  });
+
+  const baseRecords = {
+    [`ExecutionVenue:${venueRef.id}`]: {
+      venueId: venueRef.id,
+      venueCode: 'binance',
+      kind: 'exchange',
+      exchangeModel: 'cex',
+      status: 'active',
+      capabilities: { supportsPostOnly: true },
+    },
+    [`Instrument:${spotInstRef.id}`]: { instrumentId: spotInstRef.id, productKind: 'spot', status: 'trading' },
+    [`Instrument:${perpInstRef.id}`]: { instrumentId: perpInstRef.id, productKind: 'perpetual', status: 'trading' },
+    [`Market:${spotMktRef.id}`]: { marketId: spotMktRef.id, venueRef: venueRef.id, instrumentRef: spotInstRef.id, marketMechanism: 'order_book' },
+    [`Market:${perpMktRef.id}`]: { marketId: perpMktRef.id, venueRef: venueRef.id, instrumentRef: perpInstRef.id, marketMechanism: 'order_book' },
+    [`PlaybookProgram:${dirProgRef.id}`]: { programId: dirProgRef.id, archetype: 'ContinuousQuoting', paradigm: 'microstructure_mm', upstreamHealth: 'healthy', executionRules: {} },
+    [`PlaybookProgram:${arbProgRef.id}`]: { programId: arbProgRef.id, archetype: 'ContinuousQuoting', paradigm: 'cross_arb_carry', upstreamHealth: 'healthy', executionRules: {} },
+    [`RiskPolicy:${policyRef.id}`]: { policyId: policyRef.id, allowLiveExecution: false, maxOrderNotionalUsd: 1000, maxSlippageBps: 10 },
+    [`MarginAccount:${acctRef.id}`]: { accountId: acctRef.id, venueRef: venueRef.id, reconciliationStatus: 'reconciled', marginBufferRatio: 2.5 },
+    [`TradingMandate:${perpMandateRef.id}`]: mkMandate(perpMandateRef.id, dirProgRef.id, [perpMktRef.id]),
+    [`TradingMandate:${spotMandateRef.id}`]: mkMandate(spotMandateRef.id, dirProgRef.id, [spotMktRef.id]),
+    [`TradingMandate:${arbMandateRef.id}`]: mkMandate(arbMandateRef.id, arbProgRef.id, [perpMktRef.id]),
+    [`EvaluationReport:src:eval:dir`]: { reportId: 'src:eval:dir', programRef: dirProgRef.id, conclusion: 'meets_objectives', sealedEvaluationHash: SHA_B },
+    [`EvaluationReport:src:eval:arb`]: { reportId: 'src:eval:arb', programRef: arbProgRef.id, conclusion: 'meets_objectives', sealedEvaluationHash: SHA_B },
+    [`VenueApiChangeNotice:${spotNoticeRef.id}`]: {
+      noticeId: spotNoticeRef.id,
+      title: 'Binance Spot Legacy Endpoint Removed',
+      venueRef: venueRef.id,
+      surfaceRef: 'src:api-surface:binance:spot-api-changelog',
+      impactScope: 'spot',
+      noticeKind: 'api_breaking',
+      severity: 'breaking_live',
+      mitigationStatus: 'open',
+    },
+    [`VenueApiChangeNotice:${transferNoticeRef.id}`]: {
+      noticeId: transferNoticeRef.id,
+      title: 'Binance Cease Support for Deposits and Withdrawals on Selected Networks',
+      venueRef: venueRef.id,
+      surfaceRef: 'src:api-surface:binance:announcements-maintenance',
+      impactScope: 'funding_transfer',
+      noticeKind: 'maintenance_upgrade',
+      severity: 'breaking_live',
+      mitigationStatus: 'open',
+    },
+  };
+
+  const baseLinks = {
+    [`ExecutionVenue:${venueRef.id}:apiChangeNotices`]: [{ ref: spotNoticeRef }, { ref: transferNoticeRef }],
+    [`ExecutionVenue:${venueRef.id}:markets`]: [{ ref: spotMktRef }, { ref: perpMktRef }],
+    [`ExecutionVenue:${venueRef.id}:marginAccounts`]: [{ ref: acctRef }],
+    [`Market:${spotMktRef.id}:mandates`]: [{ ref: spotMandateRef }],
+    [`Market:${perpMktRef.id}:mandates`]: [{ ref: perpMandateRef }, { ref: arbMandateRef }],
+  };
+
+  const g = mockGraph(baseRecords, baseLinks);
+  const approverCtx = { objects: g.objects, principal: { actorOwner: 'portfolio-risk-agent' } };
+
+  // 1. Single-venue perp_futures mandate is NOT falsely blocked by spot OR funding_transfer notices!
+  assert.equal(
+    await guards.MandateApprovalIsEligible({ mandate: perpMandateRef }, approverCtx),
+    true,
+    'Single-venue perp_futures mandate must NOT be blocked by spot or funding_transfer notices',
+  );
+  const perpCompile = await queries.CompileMandateToRustBundle({ mandate: perpMandateRef }, { objects: g.objects });
+  assert.equal(perpCompile.compatible, true);
+  assert.equal(perpCompile.blockingVenueApiNotices.length, 0);
+  const perpReadiness = await queries.InspectMandateReadiness({ mandate: perpMandateRef }, { objects: g.objects });
+  assert.equal(perpReadiness.blockingVenueApiNoticeCount, 0);
+
+  // 2. Spot mandate IS blocked by spot notice!
+  assert.equal(
+    await guards.MandateApprovalIsEligible({ mandate: spotMandateRef }, approverCtx),
+    false,
+    'Spot mandate must be blocked by spot breaking notice',
+  );
+  const spotCompile = await queries.CompileMandateToRustBundle({ mandate: spotMandateRef }, { objects: g.objects });
+  assert.equal(spotCompile.compatible, false);
+  assert.deepEqual(spotCompile.blockingVenueApiNotices.map((n) => n.noticeId), [spotNoticeRef.id]);
+
+  // 3. Cross-venue arbitrage mandate IS blocked by funding_transfer notice!
+  assert.equal(
+    await guards.MandateApprovalIsEligible({ mandate: arbMandateRef }, approverCtx),
+    false,
+    'cross_arb_carry mandate must be blocked by funding_transfer breaking notice',
+  );
+  const arbCompile = await queries.CompileMandateToRustBundle({ mandate: arbMandateRef }, { objects: g.objects });
+  assert.equal(arbCompile.compatible, false);
+  assert.deepEqual(arbCompile.blockingVenueApiNotices.map((n) => n.noticeId), [transferNoticeRef.id]);
+
+  // 4. InspectVenueApiImpact reports ONLY the 2 genuinely impacted mandates (spot + cross_arb), excluding single-venue perp!
+  const impact = await queries.InspectVenueApiImpact({ venue: venueRef }, { objects: g.objects });
+  assert.equal(impact.totalVenueMandateCount, 3);
+  assert.deepEqual(impact.blockingScopes, ['funding_transfer', 'spot']);
+  assert.deepEqual(
+    impact.impactedMandates.map((m) => m.mandateId).sort(),
+    [arbMandateRef.id, spotMandateRef.id].sort(),
   );
 });

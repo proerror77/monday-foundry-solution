@@ -168,20 +168,20 @@ export function buildV3OperationsSpec() {
     },
     {
       type: 'VenueApiSurface',
-      title: '场所外部接口依赖面视图',
+      title: '交易所接口能力面视图（Operations 域）',
       properties: [
-        'surfaceId', 'title', 'surfaceKey', 'sourceKind', 'contractVersion',
-        'driftStatus', 'consumerCrates', 'consumerServices', 'lastCheckedAt', 'noticeCount',
+        'surfaceId', 'title', 'surfaceKey', 'impactScope', 'sourceKind', 'contractVersion',
+        'driftStatus', 'consumerServices', 'lastCheckedAt', 'noticeCount',
       ],
       links: ['venue', 'changeNotices', 'reviews'],
       actions: ['OpenOperationalReview'],
     },
     {
       type: 'VenueApiChangeNotice',
-      title: '场所接口变更与公告处置台',
+      title: '交易所相关公告与变更处置台（Operations 域）',
       properties: [
-        'noticeId', 'title', 'noticeKind', 'severity', 'mitigationStatus',
-        'publishedAt', 'effectiveAt', 'sourceUrl', 'affectedCrates', 'affectedServices', 'remediationRef',
+        'noticeId', 'title', 'impactScope', 'noticeKind', 'severity', 'mitigationStatus',
+        'publishedAt', 'effectiveAt', 'sourceUrl', 'affectedServices', 'remediationRef',
       ],
       links: ['venue', 'surface', 'reviews'],
       actions: ['RecordVenueApiNoticeTriage', 'OpenOperationalReview'],
@@ -489,7 +489,7 @@ export function buildV3OperationsSpec() {
 
   return {
     ontology: 'MondayV3',
-    version: '3.4.1',
+    version: '3.5.0',
     multiCloudComputeEndpoints: V3_MULTI_CLOUD_ENDPOINTS,
     pipelineSyncSchedules,
     dataHealthChecks: V3_DATA_HEALTH_CHECKS,

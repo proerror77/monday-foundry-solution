@@ -310,7 +310,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(applied.target, 'monday-v3-e2e-site');
     assert.equal(applied.digest, packed.archiveSha256);
     assert.equal(applied.installation.projection, 'MondayV3Apollo');
-    assert.equal(applied.installation.components['monday-v3'], '3.4.1');
+    assert.equal(applied.installation.components['monday-v3'], '3.5.0');
     assert.equal(applied.manifest.action, 'install');
     assert.equal(applied.manifest.verification.ok, true, JSON.stringify(applied.manifest.verification.checks));
     assert.equal(applied.manifest.automate.workflowsSaved, V3_AUTOMATE_RULES.length);
@@ -444,6 +444,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
         venueRef: 'src:market:polymarket',
         surfaceKey: 'predictions-changelog',
         sourceKind: 'changelog_md',
+        impactScope: 'prediction_clob',
         sourceUrl: 'https://docs.polymarket.com/changelog/predictions.md',
         contractVersion: 'protocol-v2-nex-2026-12',
         consumerCrates: ['hft-data-adapter-polymarket', 'hft-execution-adapter-polymarket'],
@@ -460,6 +461,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
         surfaceRef: e2eSurfaceId,
         externalNoticeId: 'pm-cl:2026-12-09:e2e-dec18',
         noticeKind: 'api_breaking',
+        impactScope: 'prediction_clob',
         severity: 'breaking_live',
         mitigationStatus: 'open',
         publishedAt: '2026-12-09T00:00:00.000Z',
@@ -475,6 +477,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     });
     assert.equal(syncReceipt.surfacesSubmitted, 1);
     assert.equal(syncReceipt.noticesSubmitted, 1);
+    assert.equal(syncReceipt.relatedDomain, 'Operations');
 
     const queriedNotice = (await apolloClient.query({ type: 'VenueApiChangeNotice', where: { noticeId: e2eNoticeId }, limit: 10 })).items;
     assert.equal(queriedNotice.length, 1);
@@ -558,6 +561,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
         surfaceRef: e2eSurfaceId,
         externalNoticeId: 'pm-cl:2026-12-09:e2e-dec18',
         noticeKind: 'api_breaking',
+        impactScope: 'prediction_clob',
         severity: 'breaking_live',
         mitigationStatus: 'open',
         publishedAt: '2026-12-09T00:00:00.000Z',

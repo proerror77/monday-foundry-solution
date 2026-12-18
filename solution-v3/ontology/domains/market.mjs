@@ -1,9 +1,9 @@
-// 域 1：标的原语、逻辑约束图与市场物理域（9 个核心对象）
-// Underlying -> SettlementUnit <-> TransferCorridor + Instrument(递归合成与平价关系，无交易所耦合) + ExecutionVenue(物理接口能力) <-> VenueApiSurface <-> VenueApiChangeNotice + Market -> MarketRegime
+// 域 1：标的原语、逻辑约束图与市场物理域（7 个核心对象，严格保持纯粹市场语义）
+// Underlying -> SettlementUnit <-> TransferCorridor + Instrument(递归合成与平价关系，无交易所耦合) + ExecutionVenue(物理接口能力) + Market -> MarketRegime
 import { timeSeriesJsonSchema } from '@mdn-foundry/engine/packages/ontology/time-series.js';
 import {
   count, derivedField, domain, entity, field, inlineTimeSeries, list, number, oneOf,
-  ref, refs, reqRef, sharedField, shortText, structField, text, timeSeriesRef, valueField,
+  ref, refs, reqRef, sharedField, structField, text, timeSeriesRef, valueField,
 } from '../define.mjs';
 import { reviewableImpl } from '../interfaces.mjs';
 
@@ -117,84 +117,6 @@ export const marketDomain = domain(
           links: {},
           actions: {},
         },
-      },
-    }),
-
-    entity('VenueApiSurface', '场所接口依赖面', '交易场所暴露且被 Monday 适配器或采集器依赖的外部 REST/WS/SDK/公告契约面（常驻实体，用于追踪协议漂移与受影响模块映射）', {
-      id: 'surfaceId',
-      bitemporal: true,
-      venueRef: reqRef('ExecutionVenue', 'apiSurfaces', '所属交易场所', 'VenueApiSurfaceVenue'),
-      surfaceKey: valueField('场所内标准接口面标识（如 predictions-changelog、data-api-v2-openapi、spot-api-changelog、v5-api-changelog）', 'EntityKey', true),
-      sourceKind: field('权威监控源类型', oneOf(
-        'changelog_md', 'openapi_json', 'asyncapi_json', 'announcement_api', 'github_releases', 'github_changelog',
-      ), true),
-      sourceUrl: field('权威公开文档、规范或公告接口地址', text, true),
-      contractVersion: field('当前已适配协议或 SDK 版本标识', shortText),
-      consumerCrates: field('依赖该接口面的 Monday Rust Crate 列表', list(shortText)),
-      consumerServices: field('依赖该接口面的前线采集或执行服务列表', list(shortText)),
-      driftStatus: field('接口契约漂移与探活状态', oneOf(
-        'current', 'notice_detected', 'breaking_pending', 'schema_drifted', 'probe_failed', 'unknown',
-      ), true),
-      lastObservedDigest: sharedField('evidenceDigest', true),
-      lastCheckedAt: sharedField('knownAt', true),
-      sourceSystem: sharedField('sourceSystem', true),
-      noticeCount: derivedField(
-        '挂载在该接口依赖面上的变更与公告数量',
-        count,
-        { op: 'linked', path: [{ link: 'changeNotices' }], aggregate: 'count' },
-      ),
-      interfaces: {
-        EvidenceBacked: {
-          properties: {
-            evidenceDigest: 'lastObservedDigest',
-            sourceSystem: 'sourceSystem',
-            knownAt: 'lastCheckedAt',
-          },
-          links: {},
-          actions: {},
-        },
-        Reviewable: reviewableImpl('reviews'),
-      },
-    }),
-
-    entity('VenueApiChangeNotice', '场所接口变更与公告', '从官方公告 API、变更日志、OpenAPI/AsyncAPI 规范或 SDK Release 采集的不可伪造外部变更事实（触发运维复核工单与下游作战令阻断）', {
-      id: 'noticeId',
-      venueRef: reqRef('ExecutionVenue', 'apiChangeNotices', '发布变更公告的交易场所', 'VenueApiChangeNoticeVenue'),
-      surfaceRef: reqRef('VenueApiSurface', 'changeNotices', '受影响的场所外部接口依赖面', 'VenueApiChangeNoticeSurface'),
-      externalNoticeId: valueField('上游公告或变更条目的稳定外部标识', 'EntityKey', true),
-      noticeKind: field('变更与公告类别', oneOf(
-        'api_breaking', 'api_update', 'schema_drift', 'sdk_release', 'delisting', 'maintenance_upgrade',
-      ), true),
-      severity: field('对 Monday 接口兼容性的破坏等级', oneOf(
-        'info', 'minor', 'breaking_upcoming', 'breaking_live',
-      ), true),
-      mitigationStatus: field('工程与运维适配闭环处置状态', oneOf(
-        'open', 'acknowledged', 'action_required', 'mitigated', 'not_applicable', 'verified',
-      ), true),
-      publishedAt: sharedField('eventAt', true),
-      detectedAt: sharedField('knownAt', true),
-      effectiveAt: valueField('公告声明的强制切换、下线或生效 UTC 时间（若已披露）', 'UtcTimestamp'),
-      sourceUrl: field('官方公告、变更日志或规范原始链接', text, true),
-      evidenceDigest: sharedField('evidenceDigest', true),
-      sourceSystem: sharedField('sourceSystem', true),
-      summary: field('变更摘要与受影响接口字段说明', text, true),
-      affectedCrates: field('按依赖面与关键词命中的受影响 Rust Crate 列表', list(shortText)),
-      affectedServices: field('按依赖面与关键词命中的受影响采集或执行服务列表', list(shortText)),
-      remediationRef: field('完成适配或验证的 PR / Commit / 工单引用', shortText),
-      triageNotes: field('工程与运维分诊核查说明', text),
-      interfaces: {
-        PointInTimeObservation: {
-          properties: {
-            eventAt: 'publishedAt',
-            knownAt: 'detectedAt',
-            evidenceDigest: 'evidenceDigest',
-            sourceSystem: 'sourceSystem',
-          },
-          links: {},
-          actions: {},
-        },
-        RiskBearing: { properties: { riskState: 'mitigationStatus' }, links: {}, actions: {} },
-        Reviewable: reviewableImpl('reviews'),
       },
     }),
 

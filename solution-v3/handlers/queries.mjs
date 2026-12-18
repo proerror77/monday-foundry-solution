@@ -40,7 +40,29 @@ function isBlockingVenueApiNoticeQuery(props, nowMs = Date.now()) {
   return false;
 }
 
-async function collectVenueApiBlockersQuery(objects, venueIds) {
+function addMarketScopesToSetQuery(scopeSet, mkt, inst, venueDoc) {
+  const productKind = inst?.properties?.productKind;
+  const mech = mkt?.properties?.marketMechanism;
+  if (productKind === 'spot' || productKind === 'tokenized_security') {
+    scopeSet.add('spot');
+  } else if (productKind === 'perpetual' || productKind === 'future' || productKind === 'option') {
+    scopeSet.add('perp_futures');
+  } else if (productKind === 'prediction_outcome' || productKind === 'event_contract' || mech === 'ctf_clob') {
+    scopeSet.add('prediction_clob');
+  } else if (venueDoc?.properties?.kind === 'prediction_clob') {
+    scopeSet.add('prediction_clob');
+  } else {
+    scopeSet.add('*');
+  }
+}
+
+function impactScopeMatchesQuery(itemScope, allowedScopes) {
+  const scope = itemScope || 'all_venue';
+  if (!allowedScopes || scope === 'all_venue' || allowedScopes.has('*')) return true;
+  return allowedScopes.has(scope);
+}
+
+async function collectVenueApiBlockersQuery(objects, venueIds, scopesByVenue = null) {
   const blockingNotices = [];
   const driftedSurfaces = [];
   const seenNotices = new Set();
@@ -48,9 +70,11 @@ async function collectVenueApiBlockersQuery(objects, venueIds) {
 
   for (const venueId of venueIds) {
     const venueRef = { type: 'ExecutionVenue', id: venueId };
+    const venueScopes = scopesByVenue ? scopesByVenue.get(venueId) ?? null : null;
     const notices = await objects.follow(venueRef, 'apiChangeNotices');
     for (const notice of notices) {
       if (seenNotices.has(notice.ref.id)) continue;
+      if (!impactScopeMatchesQuery(notice.properties?.impactScope, venueScopes)) continue;
       const reviews = await objects.follow(notice.ref, 'reviews');
       const openReviewCount = reviews.filter((r) => !['resolved', 'dismissed'].includes(r.properties?.status)).length;
       if (isBlockingVenueApiNoticeQuery(notice.properties) || openReviewCount > 0) {
@@ -60,6 +84,7 @@ async function collectVenueApiBlockersQuery(objects, venueIds) {
           venueId,
           surfaceId: notice.properties?.surfaceRef ?? null,
           title: notice.properties?.title ?? notice.ref.id,
+          impactScope: notice.properties?.impactScope ?? 'all_venue',
           noticeKind: notice.properties?.noticeKind ?? null,
           severity: notice.properties?.severity ?? null,
           mitigationStatus: notice.properties?.mitigationStatus ?? null,
@@ -74,6 +99,7 @@ async function collectVenueApiBlockersQuery(objects, venueIds) {
     const surfaces = await objects.follow(venueRef, 'apiSurfaces');
     for (const surface of surfaces) {
       if (seenSurfaces.has(surface.ref.id)) continue;
+      if (!impactScopeMatchesQuery(surface.properties?.impactScope, venueScopes)) continue;
       const reviews = await objects.follow(surface.ref, 'reviews');
       const openReviewCount = reviews.filter((r) => !['resolved', 'dismissed'].includes(r.properties?.status)).length;
       if (surface.properties?.driftStatus === 'schema_drifted' || openReviewCount > 0) {
@@ -82,6 +108,7 @@ async function collectVenueApiBlockersQuery(objects, venueIds) {
           surfaceId: surface.ref.id,
           venueId,
           surfaceKey: surface.properties?.surfaceKey ?? null,
+          impactScope: surface.properties?.impactScope ?? 'all_venue',
           driftStatus: surface.properties?.driftStatus ?? null,
           consumerCrates: surface.properties?.consumerCrates ?? [],
           consumerServices: surface.properties?.consumerServices ?? [],
@@ -208,6 +235,7 @@ export const queries = {
     const compatibilityIssues = [];
     const unitIds = new Set();
     const compiledVenueIds = new Set();
+    const compiledScopesByVenue = new Map();
     for (const mktId of mp.targetMarketRefs ?? []) {
       const mkt = await tryRead(objects, { type: 'Market', id: mktId });
       if (!mkt) {
@@ -223,6 +251,16 @@ export const queries = {
         compatibilityIssues.push(`missing_venue:${mkp.venueRef}:${mktId}`);
         continue;
       }
+      const inst = mkp.instrumentRef
+        ? await tryRead(objects, { type: 'Instrument', id: mkp.instrumentRef })
+        : null;
+      let vScopes = compiledScopesByVenue.get(mkp.venueRef);
+      if (!vScopes) {
+        vScopes = new Set(['all_venue']);
+        compiledScopesByVenue.set(mkp.venueRef, vScopes);
+      }
+      addMarketScopesToSetQuery(vScopes, mkt, inst, venue);
+      if (pp.paradigm === 'cross_arb_carry') vScopes.add('funding_transfer');
       const vp = venue.properties ?? {};
       const caps = vp.capabilities ?? {};
 
@@ -278,6 +316,7 @@ export const queries = {
     const { blockingNotices: blockingVenueApiNotices, driftedSurfaces: driftedVenueApiSurfaces } = await collectVenueApiBlockersQuery(
       objects,
       compiledVenueIds,
+      compiledScopesByVenue,
     );
     for (const notice of blockingVenueApiNotices) {
       compatibilityIssues.push(`venue_api_breaking_notice:${notice.venueId}:${notice.noticeId}`);
@@ -411,19 +450,48 @@ export const queries = {
       for (const svc of surf.consumerServices ?? []) affectedServices.add(svc);
     }
 
-    const impactedMandatesById = new Map();
+    const blockingScopes = new Set([
+      ...blockingNotices.map((n) => n.impactScope ?? 'all_venue'),
+      ...driftedSurfaces.map((s) => s.impactScope ?? 'all_venue'),
+    ]);
+
+    const venueMandateScopes = new Map();
+    const venueMandatesById = new Map();
     for (const mkt of markets) {
+      const inst = mkt.properties?.instrumentRef
+        ? await tryRead(objects, { type: 'Instrument', id: mkt.properties.instrumentRef })
+        : null;
       const mktMandates = await objects.follow(mkt.ref, 'mandates');
       for (const m of mktMandates) {
-        impactedMandatesById.set(m.ref.id, {
-          mandateId: m.ref.id,
-          title: m.properties?.title ?? m.ref.id,
-          environment: m.properties?.environment ?? null,
-          state: m.properties?.state ?? null,
-          desiredState: m.properties?.desiredState ?? null,
-          observedState: m.properties?.observedState ?? null,
-        });
+        venueMandatesById.set(m.ref.id, m);
+        let scopeSet = venueMandateScopes.get(m.ref.id);
+        if (!scopeSet) {
+          scopeSet = new Set(['all_venue']);
+          venueMandateScopes.set(m.ref.id, scopeSet);
+        }
+        addMarketScopesToSetQuery(scopeSet, mkt, inst, venueDoc);
       }
+    }
+
+    const impactedMandates = [];
+    for (const [mandateId, m] of venueMandatesById.entries()) {
+      const scopeSet = venueMandateScopes.get(mandateId) ?? new Set(['all_venue']);
+      if (m.properties?.programRef) {
+        const prog = await tryRead(objects, { type: 'PlaybookProgram', id: m.properties.programRef });
+        if (prog?.properties?.paradigm === 'cross_arb_carry') scopeSet.add('funding_transfer');
+      }
+      const matchedScopes = [...blockingScopes].filter((sc) => impactScopeMatchesQuery(sc, scopeSet));
+      if (blockingScopes.size > 0 && matchedScopes.length === 0) continue;
+      if (blockingScopes.size === 0) continue;
+      impactedMandates.push({
+        mandateId,
+        title: m.properties?.title ?? mandateId,
+        environment: m.properties?.environment ?? null,
+        state: m.properties?.state ?? null,
+        desiredState: m.properties?.desiredState ?? null,
+        observedState: m.properties?.observedState ?? null,
+        matchedScopes: matchedScopes.sort(),
+      });
     }
 
     return {
@@ -435,13 +503,15 @@ export const queries = {
       openNoticeCount: openNotices.length,
       blockingNoticeCount: blockingNotices.length,
       driftedSurfaceCount: driftedSurfaces.length,
+      blockingScopes: [...blockingScopes].sort(),
       approvalBlocked: blockingNotices.length > 0 || driftedSurfaces.length > 0,
       affectedCrates: [...affectedCrates].sort(),
       affectedServices: [...affectedServices].sort(),
       blockingNotices,
       driftedSurfaces,
       impactedMarketCount: markets.length,
-      impactedMandates: [...impactedMandatesById.values()],
+      totalVenueMandateCount: venueMandatesById.size,
+      impactedMandates,
       impactedMarginAccountIds: marginAccounts.map((a) => a.ref.id).sort(),
       governanceOnly: true,
     };
@@ -541,12 +611,27 @@ export const queries = {
 
     let toxicOrBlockedRegimeCount = 0;
     const readinessUnitIds = new Set();
+    const readinessScopesByVenue = new Map();
     for (const mktId of mp.targetMarketRefs ?? []) {
       const mktRef = { type: 'Market', id: mktId };
       const mkt = await tryRead(objects, mktRef);
       if (mkt?.properties?.baseUnitRef) readinessUnitIds.add(mkt.properties.baseUnitRef);
       if (mkt?.properties?.quoteUnitRef) readinessUnitIds.add(mkt.properties.quoteUnitRef);
-      if (mkt?.properties?.venueRef) readinessVenueIds.add(mkt.properties.venueRef);
+      if (mkt?.properties?.venueRef) {
+        const vid = mkt.properties.venueRef;
+        readinessVenueIds.add(vid);
+        const inst = mkt.properties.instrumentRef
+          ? await tryRead(objects, { type: 'Instrument', id: mkt.properties.instrumentRef })
+          : null;
+        const venueDoc = await tryRead(objects, { type: 'ExecutionVenue', id: vid });
+        let vScopes = readinessScopesByVenue.get(vid);
+        if (!vScopes) {
+          vScopes = new Set(['all_venue']);
+          readinessScopesByVenue.set(vid, vScopes);
+        }
+        addMarketScopesToSetQuery(vScopes, mkt, inst, venueDoc);
+        if (program?.properties?.paradigm === 'cross_arb_carry') vScopes.add('funding_transfer');
+      }
       const regimes = await objects.follow(mktRef, 'regimes');
       const latestReg = latestRegimeByEventAtQuery(regimes);
       if (latestReg) {
@@ -587,7 +672,7 @@ export const queries = {
     const {
       blockingNotices: readinessVenueApiNotices,
       driftedSurfaces: readinessVenueApiSurfaces,
-    } = await collectVenueApiBlockersQuery(objects, readinessVenueIds);
+    } = await collectVenueApiBlockersQuery(objects, readinessVenueIds, readinessScopesByVenue);
     const blockingVenueApiNoticeCount = readinessVenueApiNotices.length + readinessVenueApiSurfaces.length;
 
     const corridorBlocked = program?.properties?.paradigm === 'cross_arb_carry' && pausedCorridorCount > 0;

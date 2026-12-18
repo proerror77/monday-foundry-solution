@@ -23,6 +23,8 @@ for Batch-1 venues (Polymarket, Binance, Bybit) and emits deterministic MondayV3
 Options:
   --venues <csv>               comma-separated venues (default: polymarket,binance,bybit)
   --max-entries <n>            max notices per changelog/announcement surface (default: 10)
+  --lookback-days <n>          keep notices published within N days or with future effectiveAt (default: 45; 0 disables)
+  --prune-filtered             prune stale/filtered legacy notices in Foundry (preserves verified/mitigated/acknowledged)
   --state-file <path>          optional baseline digest JSON to detect OpenAPI/AsyncAPI schema drift
   --out <path>                 optional output path for normalized JSON report
   --dry-run                    fetch and normalize only; write nothing to Foundry (default)
@@ -40,6 +42,8 @@ export function parseWatchArgs(argv, env = process.env) {
     }),
     venues: ['polymarket', 'binance', 'bybit'],
     maxEntries: 10,
+    lookbackDays: 45,
+    pruneFiltered: false,
     stateFile: undefined,
     outPath: undefined,
     apply: false,
@@ -60,6 +64,10 @@ export function parseWatchArgs(argv, env = process.env) {
       case '--max-entries':
         options.maxEntries = Math.max(1, Math.min(50, Number(next())));
         break;
+      case '--lookback-days':
+        options.lookbackDays = Math.max(0, Number(next()));
+        break;
+      case '--prune-filtered': options.pruneFiltered = true; break;
       case '--state-file': options.stateFile = resolve(next()); break;
       case '--out': options.outPath = resolve(next()); break;
       case '--dry-run': options.apply = false; break;
@@ -84,12 +92,15 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       venues: opts.venues,
       previousState,
       maxEntriesPerSurface: opts.maxEntries,
+      lookbackDays: opts.lookbackDays,
     });
 
     let foundrySync = null;
     if (opts.apply) {
       const client = await resolveFoundryClient(opts, 'operator');
-      foundrySync = await syncVenueApiWatchToFoundry(client, report);
+      foundrySync = await syncVenueApiWatchToFoundry(client, report, {
+        pruneFilteredNotices: opts.pruneFiltered,
+      });
     }
 
     if (opts.stateFile) {

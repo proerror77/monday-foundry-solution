@@ -2,7 +2,7 @@
 // Multi-Cloud ComputeEndpoint catalog specs, Pipeline Sync Schedules, Data Health Checks,
 // and external TimeSeries sync definitions.
 
-export const V3_DOMAINS = ['Market', 'Opportunity', 'Strategy', 'Trading', 'Risk', 'Research'];
+export const V3_DOMAINS = ['Market', 'Opportunity', 'Strategy', 'Trading', 'Risk', 'Research', 'Operations'];
 
 /**
  * Read-only stream/pipeline projections for MondayV3 3.1.0.
@@ -10,14 +10,12 @@ export const V3_DOMAINS = ['Market', 'Opportunity', 'Strategy', 'Trading', 'Risk
  * TrainingRuns, ModelArtifacts, CandidateBundles) live natively in Foundry Platform Resources.
  */
 export const V3_SOURCES = {
-  // 1. Market Core (9)
+  // 1. Market Core (7)
   Underlying: { domain: 'Market', cadenceMinutes: 60, unknownPatch: {} },
   SettlementUnit: { domain: 'Market', cadenceMinutes: 60, unknownPatch: {} },
   TransferCorridor: { domain: 'Market', cadenceMinutes: 2, unknownPatch: { status: 'paused' } },
   Instrument: { domain: 'Market', cadenceMinutes: 15, unknownPatch: { status: 'unknown' } },
   ExecutionVenue: { domain: 'Market', cadenceMinutes: 15, unknownPatch: { status: 'unknown' } },
-  VenueApiSurface: { domain: 'Market', cadenceMinutes: 15, unknownPatch: { driftStatus: 'unknown' } },
-  VenueApiChangeNotice: { domain: 'Market', cadenceMinutes: 15, unknownPatch: {} },
   Market: { domain: 'Market', cadenceMinutes: 15, unknownPatch: { status: 'unknown' } },
   MarketRegime: { domain: 'Market', cadenceMinutes: 2, unknownPatch: {} },
 
@@ -45,6 +43,10 @@ export const V3_SOURCES = {
   ValidationSplit: { domain: 'Research', cadenceMinutes: 60, unknownPatch: {} },
   EvaluationReport: { domain: 'Research', cadenceMinutes: 30, unknownPatch: {} },
   DecisionObservation: { domain: 'Research', cadenceMinutes: 15, unknownPatch: {} },
+
+  // 7. Operations: Relevant Exchange API Compatibility & Announcements (2)
+  VenueApiSurface: { domain: 'Operations', cadenceMinutes: 15, unknownPatch: { driftStatus: 'unknown' } },
+  VenueApiChangeNotice: { domain: 'Operations', cadenceMinutes: 15, unknownPatch: {} },
 };
 
 export const V3_SOURCE_TYPES = Object.keys(V3_SOURCES);
