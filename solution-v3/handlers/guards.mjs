@@ -7,6 +7,7 @@ const ALLOWED_RECEIPT_PREFIX_RE = /^(?:monday-executor:|monday:|ActivateStrategy
 const SHA256_RE = /^[a-f0-9]{64}$/;
 
 const REVIEWABLE_TYPES = new Set([
+  'VenueApiSurface', 'VenueApiChangeNotice',
   'MarketRegime', 'TransferCorridor', 'Opportunity', 'PlaybookProgram', 'TradingMandate', 'Portfolio', 'MarginAccount',
   'Balance', 'PositionGroup', 'Position', 'Study',
 ]);
@@ -14,8 +15,20 @@ const REVIEWABLE_TYPES = new Set([
 const UNRESOLVED_REVIEW_STATES = new Set([
   'pending_review', 'acknowledged', 'investigating', 'mitigated', 'hard_blocked',
 ]);
+const MITIGATED_NOTICE_STATES = new Set(['mitigated', 'not_applicable', 'verified']);
 const BLOCKING_DRIFT_STATES = new Set(['state_mismatch', 'digest_mismatch', 'heartbeat_lost']);
 const INVALID_UPSTREAM_HEALTH = new Set(['model_invalidated', 'data_stale', 'evaluation_failed']);
+
+function isBlockingVenueApiNoticeGuard(props, nowMs = Date.now()) {
+  if (!props) return false;
+  if (MITIGATED_NOTICE_STATES.has(props.mitigationStatus)) return false;
+  if (props.severity === 'breaking_live') return true;
+  if (props.severity === 'breaking_upcoming' && props.effectiveAt) {
+    const effMs = Date.parse(props.effectiveAt);
+    if (Number.isFinite(effMs) && effMs <= nowMs) return true;
+  }
+  return false;
+}
 
 const MAX_HEARTBEAT_AGE_SECONDS = 120;
 
@@ -131,10 +144,12 @@ export const guards = {
     if (hasUnresolvedReview(reviews)) return false;
 
     // 5. Every linked MarginAccount must be reconciled and active (no ledger mismatch or restriction)
+    const inspectedVenueIds = new Set();
     for (const accId of mp.marginAccountRefs ?? []) {
       const acc = await tryRead(objects, { type: 'MarginAccount', id: accId });
       if (!acc || acc.properties?.reconciliationStatus !== 'reconciled') return false;
       if (['restricted', 'closed'].includes(acc.properties?.status)) return false;
+      if (acc.properties?.venueRef) inspectedVenueIds.add(acc.properties.venueRef);
     }
 
     // 6. Upstream PlaybookProgram, Model/Data health & EvaluationReport cascade guard
@@ -165,6 +180,7 @@ export const guards = {
       const mkt = await tryRead(objects, mktRef);
       if (mkt?.properties?.baseUnitRef) inspectedUnitIds.add(mkt.properties.baseUnitRef);
       if (mkt?.properties?.quoteUnitRef) inspectedUnitIds.add(mkt.properties.quoteUnitRef);
+      if (mkt?.properties?.venueRef) inspectedVenueIds.add(mkt.properties.venueRef);
 
       const regimes = await objects.follow(mktRef, 'regimes');
       const latestReg = latestRegimeByEventAt(regimes);
@@ -175,6 +191,23 @@ export const guards = {
         }
         const regReviews = await objects.follow(latestReg.ref, 'reviews');
         if (hasUnresolvedReview(regReviews)) return false;
+      }
+    }
+
+    // 7a. Upstream ExecutionVenue breaking API change & schema drift cascade guard
+    for (const venueId of inspectedVenueIds) {
+      const venueRef = { type: 'ExecutionVenue', id: venueId };
+      const notices = await objects.follow(venueRef, 'apiChangeNotices');
+      for (const notice of notices) {
+        if (isBlockingVenueApiNoticeGuard(notice.properties)) return false;
+        const noticeReviews = await objects.follow(notice.ref, 'reviews');
+        if (hasUnresolvedReview(noticeReviews)) return false;
+      }
+      const surfaces = await objects.follow(venueRef, 'apiSurfaces');
+      for (const surface of surfaces) {
+        if (surface.properties?.driftStatus === 'schema_drifted') return false;
+        const surfReviews = await objects.follow(surface.ref, 'reviews');
+        if (hasUnresolvedReview(surfReviews)) return false;
       }
     }
 
@@ -200,6 +233,16 @@ export const guards = {
       if (hasUnresolvedReview(grpReviews)) return false;
     }
 
+    return true;
+  },
+
+  async VenueApiNoticeTriageIsValid({ notice, mitigationStatus, remediationRef }, { objects }) {
+    if (!notice || notice.type !== 'VenueApiChangeNotice') return false;
+    const found = await tryRead(objects, notice);
+    if (!found) return false;
+    if (['mitigated', 'verified'].includes(mitigationStatus)) {
+      if (typeof remediationRef !== 'string' || remediationRef.trim().length < 3) return false;
+    }
     return true;
   },
 

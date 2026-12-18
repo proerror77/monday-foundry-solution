@@ -269,6 +269,7 @@ function defaultV3ViewsFor(model) {
     { id: 'portfolios', title: '投资组合与风险暴露面', kind: 'list', objectType: 'Portfolio', columns: ['portfolioId', 'title', 'kind', 'baseAsset', 'status'] },
     { id: 'position-groups', title: '多腿协同对冲头寸包', kind: 'list', objectType: 'PositionGroup', columns: ['groupId', 'title', 'structureKind', 'state'] },
     { id: 'operational-reviews', title: '异常拦截与复核工单', kind: 'list', objectType: 'OperationalReview', columns: ['reviewId', 'title', 'targetType', 'status', 'severity'] },
+    { id: 'venue-api-notices', title: '场所外部接口变更与公告', kind: 'list', objectType: 'VenueApiChangeNotice', columns: ['noticeId', 'title', 'venueRef', 'noticeKind', 'severity', 'mitigationStatus', 'effectiveAt'] },
     { id: 'studies', title: '多云研究与进化课题', kind: 'list', objectType: 'Study', columns: ['studyId', 'title', 'owner', 'state'] },
     { id: 'decision-logs', title: '四眼审批决策闭环档案', kind: 'list', objectType: 'DecisionLog', columns: ['id', 'name', 'state'] },
   ];

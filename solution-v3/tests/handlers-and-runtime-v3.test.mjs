@@ -1111,3 +1111,254 @@ test('3.2.2: ValidateFundingArbTriage & RecordOpportunityTriage enforce non-exec
   assert.equal(execCheck.valid, false);
   assert.ok(execCheck.issues.includes('opportunity_must_remain_non_executable'));
 });
+
+test('3.4.0: VenueApiChangeNotice & VenueApiSurface fail-closed guards block approval/compile until triaged & reviews closed', async () => {
+  const venueRef = { type: 'ExecutionVenue', id: 'src:venue:polymarket' };
+  const surfaceRef = { type: 'VenueApiSurface', id: 'src:api-surface:polymarket:predictions-changelog' };
+  const noticeRef = { type: 'VenueApiChangeNotice', id: 'src:api-notice:polymarket:dec18nexhash0001' };
+  const marketRef = { type: 'Market', id: 'src:mkt:pm:btc-100k' };
+  const acctRef = { type: 'MarginAccount', id: 'src:acct:pm:main' };
+  const progRef = { type: 'PlaybookProgram', id: 'gov:prog:pm-parity' };
+  const policyRef = { type: 'RiskPolicy', id: 'gov:policy:pm-small' };
+  const mandateRef = { type: 'TradingMandate', id: 'gov:mandate:pm-shadow-1' };
+
+  const baseRecords = {
+    'ExecutionVenue:src:venue:polymarket': {
+      venueId: 'src:venue:polymarket',
+      title: 'Polymarket',
+      venueCode: 'POLYMARKET',
+      kind: 'prediction_clob',
+      exchangeModel: 'hybrid',
+      status: 'active',
+      capabilities: { supportsPostOnly: true, supportsBatchOrders: true },
+    },
+    'VenueApiSurface:src:api-surface:polymarket:predictions-changelog': {
+      surfaceId: surfaceRef.id,
+      title: 'Polymarket Predictions 官方变更日志',
+      venueRef: venueRef.id,
+      surfaceKey: 'predictions-changelog',
+      sourceKind: 'changelog_md',
+      sourceUrl: 'https://docs.polymarket.com/changelog/predictions.md',
+      consumerCrates: ['hft-data-adapter-polymarket', 'hft-execution-adapter-polymarket'],
+      consumerServices: ['polymarket-market-recorder', 'hft-live'],
+      driftStatus: 'breaking_pending',
+      lastObservedDigest: SHA_A,
+      lastCheckedAt: '2026-12-18T08:00:00.000Z',
+      sourceSystem: 'venue-api-watch:polymarket',
+    },
+    'VenueApiChangeNotice:src:api-notice:polymarket:dec18nexhash0001': {
+      noticeId: noticeRef.id,
+      title: 'Polymarket: Dec 18 Crypto Taker Delay and Empty Order Book Hash',
+      venueRef: venueRef.id,
+      surfaceRef: surfaceRef.id,
+      externalNoticeId: 'pm-cl:2026-12-09:dec18-hash',
+      noticeKind: 'api_breaking',
+      severity: 'breaking_live',
+      mitigationStatus: 'open',
+      publishedAt: '2026-12-09T00:00:00.000Z',
+      detectedAt: '2026-12-18T08:00:00.000Z',
+      effectiveAt: '2026-12-18T15:00:00.000Z',
+      sourceUrl: 'https://docs.polymarket.com/changelog/predictions.md',
+      evidenceDigest: SHA_B,
+      sourceSystem: 'venue-api-watch:polymarket',
+      summary: 'Empty hash on NEX snapshots; switch to (epoch, sequence) tracking.',
+      affectedCrates: ['hft-data-adapter-polymarket', 'hft-execution-adapter-polymarket'],
+      affectedServices: ['hft-live'],
+    },
+    'Market:src:mkt:pm:btc-100k': {
+      marketId: marketRef.id,
+      title: 'Polymarket BTC > 100k',
+      venueRef: venueRef.id,
+      instrumentRef: 'src:inst:pm:btc-100k',
+      venueSymbol: 'PM-BTC-100K',
+      marketMechanism: 'ctf_clob',
+      status: 'trading',
+    },
+    'MarginAccount:src:acct:pm:main': {
+      accountId: acctRef.id,
+      portfolioRef: 'src:port:main',
+      venueRef: venueRef.id,
+      accountMode: 'SHADOW',
+      marginMode: 'self_custody_wallet',
+      reconciliationStatus: 'reconciled',
+      status: 'active',
+    },
+    'PlaybookProgram:gov:prog:pm-parity': {
+      programId: progRef.id,
+      title: 'PM Parity',
+      archetype: 'ContinuousQuoting',
+      paradigm: 'prediction_parity',
+      upstreamHealth: 'healthy',
+      codeDigest: SHA_A,
+      executionRules: { legFailurePolicy: 'halt_and_alert' },
+    },
+    'RiskPolicy:gov:policy:pm-small': {
+      policyId: policyRef.id,
+      allowLiveExecution: true,
+      maxOrderNotionalUsd: 500,
+      maxSlippageBps: 25,
+    },
+    'TradingMandate:gov:mandate:pm-shadow-1': {
+      mandateId: mandateRef.id,
+      title: 'PM Shadow 1',
+      programRef: progRef.id,
+      portfolioRef: 'src:port:main',
+      riskPolicyRef: policyRef.id,
+      computeEndpointResourceId: 'ep-pm-1',
+      environment: 'live',
+      desiredState: 'active',
+      observedState: 'active',
+      syncDriftStatus: 'in_sync',
+      heartbeatAgeSeconds: 5,
+      configDigest: SHA_A,
+      observedDigest: SHA_A,
+      requestedBy: 'strategy-deployment-agent',
+      targetMarketRefs: [marketRef.id],
+      marginAccountRefs: [acctRef.id],
+      state: 'AwaitingApproval',
+    },
+    'EvaluationReport:src:eval:pm-1': {
+      reportId: 'src:eval:pm-1',
+      programRef: progRef.id,
+      conclusion: 'meets_objectives',
+      sealedEvaluationHash: SHA_B,
+    },
+  };
+
+  const baseLinks = {
+    [`ExecutionVenue:${venueRef.id}:apiSurfaces`]: [{ ref: surfaceRef }],
+    [`ExecutionVenue:${venueRef.id}:apiChangeNotices`]: [{ ref: noticeRef }],
+    [`ExecutionVenue:${venueRef.id}:markets`]: [{ ref: marketRef }],
+    [`ExecutionVenue:${venueRef.id}:marginAccounts`]: [{ ref: acctRef }],
+    [`Market:${marketRef.id}:mandates`]: [{ ref: mandateRef }],
+  };
+
+  const g = mockGraph(baseRecords, baseLinks);
+
+  // 1. Open breaking_live notice blocks MandateApprovalIsEligible, CompileMandateToRustBundle, InspectMandateReadiness, InspectVenueApiImpact
+  const blockedApproval = await guards.MandateApprovalIsEligible(
+    { mandate: mandateRef },
+    { objects: g.objects, principal: { actorOwner: 'portfolio-risk-agent' } },
+  );
+  assert.equal(blockedApproval, false, 'Unmitigated breaking_live venue API notice must block MandateApprovalIsEligible');
+
+  const compiledBlocked = await queries.CompileMandateToRustBundle({ mandate: mandateRef }, { objects: g.objects });
+  assert.equal(compiledBlocked.compatible, false);
+  assert.ok(compiledBlocked.compatibilityIssues.some((i) => i.startsWith('venue_api_breaking_notice:')));
+  assert.equal(compiledBlocked.blockingVenueApiNotices.length, 1);
+
+  const readinessBlocked = await queries.InspectMandateReadiness({ mandate: mandateRef }, { objects: g.objects });
+  assert.equal(readinessBlocked.blockingVenueApiNoticeCount, 1);
+  assert.equal(readinessBlocked.upstreamHealthy, false);
+  assert.equal(readinessBlocked.liveEligible, false);
+
+  const impactBlocked = await queries.InspectVenueApiImpact({ venue: venueRef }, { objects: g.objects });
+  assert.equal(impactBlocked.approvalBlocked, true);
+  assert.equal(impactBlocked.blockingNoticeCount, 1);
+  assert.deepEqual(impactBlocked.affectedCrates, ['hft-data-adapter-polymarket', 'hft-execution-adapter-polymarket']);
+  assert.equal(impactBlocked.impactedMandates.length, 1);
+  assert.equal(impactBlocked.impactedMandates[0].mandateId, mandateRef.id);
+  assert.deepEqual(impactBlocked.impactedMarginAccountIds, [acctRef.id]);
+  assert.equal(impactBlocked.governanceOnly, true);
+
+  // 2. Reviewable polymorphic OpenOperationalReview works on VenueApiChangeNotice with high severity & venue_api_change category
+  assert.equal(
+    await guards.CanOpenOperationalReview({ reviewId: 'auto-review:venue-api-change:', target: noticeRef }, { objects: g.objects }),
+    true,
+  );
+  const reviewRef = await edits.OpenOperationalReview(
+    {
+      reviewId: 'auto-review:venue-api-change:',
+      target: noticeRef,
+      reason: 'NEX empty hash breaking change requires adapter sequence migration.',
+      recommendations: 'Upgrade adapter-polymarket and run parity tests.',
+    },
+    g.context('monday-automate'),
+  );
+  const revDoc = await g.objects.read(reviewRef);
+  assert.equal(revDoc.properties.targetType, 'VenueApiChangeNotice');
+  assert.equal(revDoc.properties.triggerCategory, 'venue_api_change');
+  assert.equal(revDoc.properties.severity, 'high');
+  assert.equal(revDoc.properties.apiChangeNoticeRef, noticeRef.id);
+  // Register reverse link in mockGraph for review follow
+  const noticeReviewLinkKey = `VenueApiChangeNotice:${noticeRef.id}:reviews`;
+  const origFollow = g.objects.follow;
+  g.objects.follow = async (ref, nav) => {
+    if (`${ref.type}:${ref.id}:${nav}` === noticeReviewLinkKey) {
+      return [{ ref: reviewRef, properties: (await g.objects.read(reviewRef)).properties }];
+    }
+    return origFollow(ref, nav);
+  };
+
+  // 3. VenueApiNoticeTriageIsValid fails closed when closing as mitigated/verified without remediationRef
+  assert.equal(
+    await guards.VenueApiNoticeTriageIsValid({ notice: noticeRef, mitigationStatus: 'verified' }, { objects: g.objects }),
+    false,
+  );
+  assert.equal(
+    await guards.VenueApiNoticeTriageIsValid({ notice: noticeRef, mitigationStatus: 'mitigated', remediationRef: '  ' }, { objects: g.objects }),
+    false,
+  );
+  assert.equal(
+    await guards.VenueApiNoticeTriageIsValid({ notice: noticeRef, mitigationStatus: 'acknowledged' }, { objects: g.objects }),
+    true,
+  );
+  assert.equal(
+    await guards.VenueApiNoticeTriageIsValid({ notice: noticeRef, mitigationStatus: 'verified', remediationRef: 'proerror77/monday#1577' }, { objects: g.objects }),
+    true,
+  );
+
+  // 4. Triage notice as verified with PR ref, STILL blocked while OperationalReview remains open!
+  await edits.RecordVenueApiNoticeTriage(
+    {
+      notice: noticeRef,
+      mitigationStatus: 'verified',
+      remediationRef: 'proerror77/monday#1577',
+      triageNotes: 'Upgraded to SDK 0.10.0 and NEX (epoch, seq) cursor.',
+    },
+    g.context('trading-operations-agent'),
+  );
+  const afterTriage = await g.objects.read(noticeRef);
+  assert.equal(afterTriage.properties.mitigationStatus, 'verified');
+  assert.equal(afterTriage.properties.remediationRef, 'proerror77/monday#1577');
+  assert.equal(afterTriage.properties.evidenceDigest, SHA_B, 'Upstream immutable evidenceDigest must remain untouched');
+
+  assert.equal(
+    await guards.MandateApprovalIsEligible(
+      { mandate: mandateRef },
+      { objects: g.objects, principal: { actorOwner: 'portfolio-risk-agent' } },
+    ),
+    false,
+    'Open OperationalReview on the notice must continue blocking approval until resolved',
+  );
+
+  // 5. Resolve OperationalReview -> approval, compiler, readiness, and impact all turn green!
+  await edits.AdvanceOperationalReview(
+    { review: reviewRef, toStatus: 'resolved', recommendations: 'Verified against PR #1577 and #1578.' },
+    g.context('portfolio-risk-agent'),
+  );
+  assert.equal(
+    await guards.MandateApprovalIsEligible(
+      { mandate: mandateRef },
+      { objects: g.objects, principal: { actorOwner: 'portfolio-risk-agent' } },
+    ),
+    true,
+  );
+  const compiledOk = await queries.CompileMandateToRustBundle({ mandate: mandateRef }, { objects: g.objects });
+  assert.equal(compiledOk.compatible, true);
+  assert.deepEqual(compiledOk.blockingVenueApiNotices, []);
+
+  // 6. Schema drift on VenueApiSurface also blocks approval & compile fail-closed!
+  await g.objects.edit(surfaceRef, 1, { driftStatus: 'schema_drifted' });
+  assert.equal(
+    await guards.MandateApprovalIsEligible(
+      { mandate: mandateRef },
+      { objects: g.objects, principal: { actorOwner: 'portfolio-risk-agent' } },
+    ),
+    false,
+    'schema_drifted VenueApiSurface must block MandateApprovalIsEligible fail-closed',
+  );
+  const compiledDrifted = await queries.CompileMandateToRustBundle({ mandate: mandateRef }, { objects: g.objects });
+  assert.equal(compiledDrifted.compatible, false);
+  assert.ok(compiledDrifted.compatibilityIssues.some((i) => i.startsWith('venue_api_surface_drifted:')));
+});

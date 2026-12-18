@@ -57,6 +57,16 @@ export function buildV3OperationsSpec() {
       backfill: true,
       rationale: '语义检索适用于特定市场体制的可编译剧本程序',
     },
+    {
+      name: 'VenueApiChangeNoticeSummary',
+      type: 'VenueApiChangeNotice',
+      property: 'summary',
+      embeddingFunction: 'embedTextLocal',
+      dimensions: 64,
+      autoIndex: true,
+      backfill: true,
+      rationale: '语义检索 Polymarket / Binance / Bybit 外部接口变更公告、废弃字段与迁移截止时间',
+    },
   ];
 
   // Curated Chinese Workbench ObjectViews matching @mdn-foundry/engine `objectViewSchema`
@@ -100,7 +110,7 @@ export function buildV3OperationsSpec() {
       ],
       links: [
         'mandate', 'program', 'marketRegime', 'corridor', 'opportunity',
-        'marginAccount', 'positionGroup', 'study',
+        'marginAccount', 'positionGroup', 'study', 'apiSurface', 'apiChangeNotice',
       ],
       actions: ['AdvanceOperationalReview'],
     },
@@ -155,6 +165,26 @@ export function buildV3OperationsSpec() {
       ],
       links: ['fromUnit', 'toUnit', 'reviews'],
       actions: ['OpenOperationalReview'],
+    },
+    {
+      type: 'VenueApiSurface',
+      title: '场所外部接口依赖面视图',
+      properties: [
+        'surfaceId', 'title', 'surfaceKey', 'sourceKind', 'contractVersion',
+        'driftStatus', 'consumerCrates', 'consumerServices', 'lastCheckedAt', 'noticeCount',
+      ],
+      links: ['venue', 'changeNotices', 'reviews'],
+      actions: ['OpenOperationalReview'],
+    },
+    {
+      type: 'VenueApiChangeNotice',
+      title: '场所接口变更与公告处置台',
+      properties: [
+        'noticeId', 'title', 'noticeKind', 'severity', 'mitigationStatus',
+        'publishedAt', 'effectiveAt', 'sourceUrl', 'affectedCrates', 'affectedServices', 'remediationRef',
+      ],
+      links: ['venue', 'surface', 'reviews'],
+      actions: ['RecordVenueApiNoticeTriage', 'OpenOperationalReview'],
     },
   ];
 
@@ -397,11 +427,69 @@ export function buildV3OperationsSpec() {
         },
       },
     },
+    {
+      name: '破坏性接口变更波及作战令多跳传染集 (未处置破坏性公告 -> 场所 -> 市场 -> 驻场作战令)',
+      mode: 'dynamic',
+      expression: {
+        op: 'traverse',
+        set: {
+          op: 'query',
+          query: {
+            type: 'VenueApiChangeNotice',
+            filter: {
+              op: 'all',
+              predicates: [
+                { op: 'in', property: 'severity', values: ['breaking_upcoming', 'breaking_live'] },
+                { op: 'in', property: 'mitigationStatus', values: ['open', 'acknowledged', 'action_required'] },
+              ],
+            },
+          },
+        },
+        path: [{ link: 'venue' }, { link: 'markets' }, { link: 'mandates' }],
+      },
+    },
+    {
+      name: '接口漂移或破坏性变更波及保证金池多跳集 (异常接口面/公告 -> 场所 -> 隔离保证金池)',
+      mode: 'dynamic',
+      expression: {
+        op: 'union',
+        sets: [
+          {
+            op: 'traverse',
+            set: {
+              op: 'query',
+              query: {
+                type: 'VenueApiSurface',
+                filter: { op: 'in', property: 'driftStatus', values: ['schema_drifted', 'probe_failed'] },
+              },
+            },
+            path: [{ link: 'venue' }, { link: 'marginAccounts' }],
+          },
+          {
+            op: 'traverse',
+            set: {
+              op: 'query',
+              query: {
+                type: 'VenueApiChangeNotice',
+                filter: {
+                  op: 'all',
+                  predicates: [
+                    { op: 'in', property: 'severity', values: ['breaking_upcoming', 'breaking_live'] },
+                    { op: 'in', property: 'mitigationStatus', values: ['open', 'acknowledged', 'action_required'] },
+                  ],
+                },
+              },
+            },
+            path: [{ link: 'venue' }, { link: 'marginAccounts' }],
+          },
+        ],
+      },
+    },
   ];
 
   return {
     ontology: 'MondayV3',
-    version: '3.2.2',
+    version: '3.4.0',
     multiCloudComputeEndpoints: V3_MULTI_CLOUD_ENDPOINTS,
     pipelineSyncSchedules,
     dataHealthChecks: V3_DATA_HEALTH_CHECKS,

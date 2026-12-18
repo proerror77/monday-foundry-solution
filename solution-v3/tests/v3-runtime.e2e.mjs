@@ -310,14 +310,14 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(applied.target, 'monday-v3-e2e-site');
     assert.equal(applied.digest, packed.archiveSha256);
     assert.equal(applied.installation.projection, 'MondayV3Apollo');
-    assert.equal(applied.installation.components['monday-v3'], '3.3.1');
+    assert.equal(applied.installation.components['monday-v3'], '3.4.0');
     assert.equal(applied.manifest.action, 'install');
     assert.equal(applied.manifest.verification.ok, true, JSON.stringify(applied.manifest.verification.checks));
     assert.equal(applied.manifest.automate.workflowsSaved, V3_AUTOMATE_RULES.length);
     assert.equal(applied.manifest.automate.rulesSaved, V3_AUTOMATE_RULES.length);
-    assert.equal(applied.manifest.operations.savedObjectSets.created, 11);
-    assert.equal(applied.manifest.operations.objectViews.saved, 8);
-    assert.equal(applied.manifest.operations.semanticSearchIndexes.configured, 4);
+    assert.equal(applied.manifest.operations.savedObjectSets.created, 13);
+    assert.equal(applied.manifest.operations.objectViews.saved, 10);
+    assert.equal(applied.manifest.operations.semanticSearchIndexes.configured, 5);
 
     // 3. Execute MDN-Apollo Site Rollout Adapter `verify` (read-only readback).
     const verifyOpts = parseV3InstallArgs([
@@ -345,11 +345,11 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(rerun.automate.rulesSaved, 0);
     assert.equal(rerun.automate.unchanged, V3_AUTOMATE_RULES.length);
     assert.equal(rerun.operations.savedObjectSets.created, 0);
-    assert.equal(rerun.operations.savedObjectSets.unchanged, 11);
+    assert.equal(rerun.operations.savedObjectSets.unchanged, 13);
     assert.equal(rerun.operations.objectViews.saved, 0);
-    assert.equal(rerun.operations.objectViews.unchanged, 8);
+    assert.equal(rerun.operations.objectViews.unchanged, 10);
     assert.equal(rerun.operations.semanticSearchIndexes.configured, 0);
-    assert.equal(rerun.operations.semanticSearchIndexes.unchanged, 4);
+    assert.equal(rerun.operations.semanticSearchIndexes.unchanged, 5);
     assert.equal(rerun.verification.ok, true);
 
     // 5. Verify live semantic_index + semantic_search with zero-egress embedTextLocal!
@@ -378,6 +378,201 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
       semRes.items.some((item) => item.object?.ref?.id === 'gov:dir:e2e-semantic-corridor' && item.score > 0.3),
       `Expected semantic hit, got ${JSON.stringify(semRes)}`,
     );
+
+    // 6. Verify MondayV3 3.4.0 VenueApiSurface + VenueApiChangeNotice live Stream Proxy ingestion,
+    //    real DataFusion ontology_sql (`QueryOpenVenueApiChanges`), fail-closed `RecordVenueApiNoticeTriage`,
+    //    polymorphic `OpenOperationalReview`, and `InspectVenueApiImpact` blast-radius query!
+    const { syncVenueApiWatchToFoundry } = await import('../integrations/venue-api-watch.mjs');
+    const venueBatch = await apolloClient.service('submit_stream_batch', {
+      source: 'ExecutionVenueSource',
+      stream: 'e2e-venues',
+      observedAt: AT,
+      batchId: 'e2e-venues-1',
+      mode: 'stream',
+      rows: [
+        {
+          key: 'src:venue:polymarket',
+          properties: {
+            venueId: 'src:venue:polymarket',
+            title: 'Polymarket',
+            venueCode: 'POLYMARKET',
+            kind: 'prediction_clob',
+            exchangeModel: 'hybrid',
+            timeRegime: 'continuous_clob',
+            status: 'active',
+          },
+        },
+        {
+          key: 'src:venue:binance',
+          properties: {
+            venueId: 'src:venue:binance',
+            title: 'Binance',
+            venueCode: 'BINANCE',
+            kind: 'exchange',
+            exchangeModel: 'cex',
+            timeRegime: 'continuous_clob',
+            status: 'active',
+          },
+        },
+        {
+          key: 'src:venue:bybit',
+          properties: {
+            venueId: 'src:venue:bybit',
+            title: 'Bybit',
+            venueCode: 'BYBIT',
+            kind: 'exchange',
+            exchangeModel: 'cex',
+            timeRegime: 'continuous_clob',
+            status: 'active',
+          },
+        },
+      ],
+    });
+    for (let i = 0; i < 60; i += 1) {
+      const st = await apolloClient.service('index_status', { id: venueBatch.id });
+      if (st.state === 'applied') break;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+
+    const e2eNoticeId = 'src:api-notice:polymarket:e2edec18nex00001';
+    const e2eSurfaceId = 'src:api-surface:polymarket:predictions-changelog';
+    const syncReceipt = await syncVenueApiWatchToFoundry(apolloClient, {
+      observedAt: AT,
+      surfaces: [{
+        surfaceId: e2eSurfaceId,
+        title: 'Polymarket Predictions 官方变更日志',
+        venueRef: 'src:venue:polymarket',
+        surfaceKey: 'predictions-changelog',
+        sourceKind: 'changelog_md',
+        sourceUrl: 'https://docs.polymarket.com/changelog/predictions.md',
+        contractVersion: 'protocol-v2-nex-2026-12',
+        consumerCrates: ['hft-data-adapter-polymarket', 'hft-execution-adapter-polymarket'],
+        consumerServices: ['polymarket-market-recorder', 'hft-live'],
+        driftStatus: 'breaking_pending',
+        lastObservedDigest: SHA_CODE,
+        lastCheckedAt: AT,
+        sourceSystem: 'venue-api-watch:polymarket',
+      }],
+      notices: [{
+        noticeId: e2eNoticeId,
+        title: 'Polymarket: Dec 18 Empty Order Book Hash',
+        venueRef: 'src:venue:polymarket',
+        surfaceRef: e2eSurfaceId,
+        externalNoticeId: 'pm-cl:2026-12-09:e2e-dec18',
+        noticeKind: 'api_breaking',
+        severity: 'breaking_live',
+        mitigationStatus: 'open',
+        publishedAt: '2026-12-09T00:00:00.000Z',
+        detectedAt: AT,
+        effectiveAt: '2026-12-18T15:00:00.000Z',
+        sourceUrl: 'https://docs.polymarket.com/changelog/predictions.md',
+        evidenceDigest: SHA_CODE,
+        sourceSystem: 'venue-api-watch:polymarket',
+        summary: 'Empty hash on NEX snapshots requires sequence tracking.',
+        affectedCrates: ['hft-data-adapter-polymarket', 'hft-execution-adapter-polymarket'],
+        affectedServices: ['hft-live'],
+      }],
+    });
+    assert.equal(syncReceipt.surfacesSubmitted, 1);
+    assert.equal(syncReceipt.noticesSubmitted, 1);
+
+    const queriedNotice = (await apolloClient.query({ type: 'VenueApiChangeNotice', where: { noticeId: e2eNoticeId }, limit: 10 })).items;
+    assert.equal(queriedNotice.length, 1);
+    assert.equal(queriedNotice[0].properties.severity, 'breaking_live');
+
+    try {
+      const openSql = await apolloClient.call('QueryOpenVenueApiChanges', {});
+      assert.ok(openSql.rows.some((r) => r.noticeId === e2eNoticeId), `Expected live SQL row for ${e2eNoticeId}`);
+    } catch (err) {
+      assert.equal(err.status, 503, `Unexpected QueryOpenVenueApiChanges error: ${err.message}`);
+      assert.match(err.message, /DataFusion Query Kernel/i);
+    }
+
+    const impactBefore = await apolloClient.call('InspectVenueApiImpact', {
+      venue: { type: 'ExecutionVenue', id: 'src:venue:polymarket' },
+    });
+    assert.equal(impactBefore.approvalBlocked, true);
+    assert.equal(impactBefore.blockingNoticeCount, 1);
+
+    // Live polymorphic OpenOperationalReview on VenueApiChangeNotice + Machinery AdvanceOperationalReview!
+    await apolloClient.apply('OpenOperationalReview', {
+      reviewId: 'auto-review:venue-api-change:',
+      target: { type: 'VenueApiChangeNotice', id: e2eNoticeId },
+      reason: 'E2E Polymarket NEX empty hash requires adapter verification.',
+      recommendations: 'Verify PR #1577 and #1578 before closing.',
+    });
+    const openedReviews = (await apolloClient.query({
+      type: 'OperationalReview',
+      where: { targetType: 'VenueApiChangeNotice', targetId: e2eNoticeId },
+      limit: 10,
+    })).items;
+    assert.equal(openedReviews.length, 1);
+    assert.equal(openedReviews[0].properties.triggerCategory, 'venue_api_change');
+    assert.equal(openedReviews[0].properties.severity, 'high');
+
+    // Fail-closed: closing as verified without remediationRef must reject with 409!
+    await assert.rejects(
+      apolloClient.apply('RecordVenueApiNoticeTriage', {
+        notice: { type: 'VenueApiChangeNotice', id: e2eNoticeId },
+        mitigationStatus: 'verified',
+      }),
+      (err) => err.status === 409,
+    );
+
+    // Succeeds with remediationRef, still blocked while OperationalReview is open!
+    await apolloClient.apply('RecordVenueApiNoticeTriage', {
+      notice: { type: 'VenueApiChangeNotice', id: e2eNoticeId },
+      mitigationStatus: 'verified',
+      remediationRef: 'proerror77/monday#1577',
+      triageNotes: 'Adapted in PR #1577 and #1578.',
+    });
+    const impactStillReviewBlocked = await apolloClient.call('InspectVenueApiImpact', {
+      venue: { type: 'ExecutionVenue', id: 'src:venue:polymarket' },
+    });
+    assert.equal(impactStillReviewBlocked.approvalBlocked, true);
+
+    await apolloClient.apply('AdvanceOperationalReview', {
+      review: openedReviews[0].ref,
+      toStatus: 'investigating',
+    });
+    await apolloClient.apply('AdvanceOperationalReview', {
+      review: openedReviews[0].ref,
+      toStatus: 'resolved',
+      recommendations: 'Verified PR #1577 and #1578.',
+    });
+
+    const impactAfter = await apolloClient.call('InspectVenueApiImpact', {
+      venue: { type: 'ExecutionVenue', id: 'src:venue:polymarket' },
+    });
+    assert.equal(impactAfter.approvalBlocked, false);
+    assert.equal(impactAfter.blockingNoticeCount, 0);
+
+    // Second sync with unchanged digest skips notice & preserves mitigationStatus=verified!
+    const syncAgain = await syncVenueApiWatchToFoundry(apolloClient, {
+      observedAt: '2026-12-18T08:15:00.000Z',
+      surfaces: [],
+      notices: [{
+        noticeId: e2eNoticeId,
+        title: 'Polymarket: Dec 18 Empty Order Book Hash',
+        venueRef: 'src:venue:polymarket',
+        surfaceRef: e2eSurfaceId,
+        externalNoticeId: 'pm-cl:2026-12-09:e2e-dec18',
+        noticeKind: 'api_breaking',
+        severity: 'breaking_live',
+        mitigationStatus: 'open',
+        publishedAt: '2026-12-09T00:00:00.000Z',
+        detectedAt: '2026-12-18T08:15:00.000Z',
+        effectiveAt: '2026-12-18T15:00:00.000Z',
+        sourceUrl: 'https://docs.polymarket.com/changelog/predictions.md',
+        evidenceDigest: SHA_CODE,
+        sourceSystem: 'venue-api-watch:polymarket',
+        summary: 'Empty hash on NEX snapshots requires sequence tracking.',
+        affectedCrates: ['hft-data-adapter-polymarket', 'hft-execution-adapter-polymarket'],
+        affectedServices: ['hft-live'],
+      }],
+    });
+    assert.equal(syncAgain.noticesSkippedUnchanged, 1);
+    assert.equal(syncAgain.noticesSubmitted, 0);
   } finally {
     rmSync(packDir, { recursive: true, force: true });
   }

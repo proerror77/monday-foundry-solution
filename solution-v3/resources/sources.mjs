@@ -10,12 +10,14 @@ export const V3_DOMAINS = ['Market', 'Opportunity', 'Strategy', 'Trading', 'Risk
  * TrainingRuns, ModelArtifacts, CandidateBundles) live natively in Foundry Platform Resources.
  */
 export const V3_SOURCES = {
-  // 1. Market Core (7)
+  // 1. Market Core (9)
   Underlying: { domain: 'Market', cadenceMinutes: 60, unknownPatch: {} },
   SettlementUnit: { domain: 'Market', cadenceMinutes: 60, unknownPatch: {} },
   TransferCorridor: { domain: 'Market', cadenceMinutes: 2, unknownPatch: { status: 'paused' } },
   Instrument: { domain: 'Market', cadenceMinutes: 15, unknownPatch: { status: 'unknown' } },
   ExecutionVenue: { domain: 'Market', cadenceMinutes: 15, unknownPatch: { status: 'unknown' } },
+  VenueApiSurface: { domain: 'Market', cadenceMinutes: 15, unknownPatch: { driftStatus: 'unknown' } },
+  VenueApiChangeNotice: { domain: 'Market', cadenceMinutes: 15, unknownPatch: {} },
   Market: { domain: 'Market', cadenceMinutes: 15, unknownPatch: { status: 'unknown' } },
   MarketRegime: { domain: 'Market', cadenceMinutes: 2, unknownPatch: {} },
 
@@ -107,5 +109,13 @@ export const V3_DATA_HEALTH_CHECKS = [
     kind: 'row_count_non_negative',
     severity: 'high',
     description: '监测隔离保证金池与链上钱包投影完整性，异常行自动隔离不拖垮账本域',
+  },
+  {
+    name: 'VenueApiSurfaceWatchFreshness',
+    objectType: 'VenueApiSurface',
+    kind: 'freshness',
+    maxAgeSeconds: 3600,
+    severity: 'high',
+    description: '监测 Polymarket / Binance / Bybit 外部接口依赖面巡检是否在 60 分钟内保持新鲜，避免漏检破坏性 API 公告',
   },
 ];

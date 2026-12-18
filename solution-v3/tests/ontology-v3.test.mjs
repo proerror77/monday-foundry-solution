@@ -26,18 +26,25 @@ const roles = JSON.parse(readFileSync(new URL('../policies/roles.json', import.m
 const builtPkg = JSON.parse(readFileSync(new URL('../package/mondayv3.package.json', import.meta.url), 'utf8'));
 const builtImplBytes = readFileSync(new URL('../package/implementation.mjs', import.meta.url), 'utf8');
 
-test('MondayV3 3.3.1 compiles cleanly with 26 orthogonal business objects (+ Scenario + 5 ProcessLogs) and Chinese metadata', () => {
+test('MondayV3 3.4.0 compiles cleanly with 28 orthogonal business objects (+ Scenario + 5 ProcessLogs) and Chinese metadata', () => {
   ontologySchema.parse(document);
-  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.3.1']);
+  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.4.0']);
   assert.notEqual(model.document.id, v2.id);
   assert.equal(builtPkg.digest, model.digest, 'Built mondayv3.package.json matches live model digest');
   assert.equal(DOMAINS.map((d) => d.apiName).join(','), 'Market,Opportunity,Strategy,Trading,Risk,Research');
 
-  // 26 core business objects (+ TransferCorridor) + 1 OntologyScenario + 5 Machinery ProcessLogs = 32 total objectTypes
-  assert.equal(model.document.objectTypes.length, 32);
+  // 28 core business objects (+ TransferCorridor + VenueApiSurface + VenueApiChangeNotice) + 1 OntologyScenario + 5 Machinery ProcessLogs = 34 total objectTypes
+  assert.equal(model.document.objectTypes.length, 34);
   assert.ok(model.objects.has('TransferCorridor'));
+  assert.ok(model.objects.has('VenueApiSurface'));
+  assert.ok(model.objects.has('VenueApiChangeNotice'));
   assert.ok(model.links.has('TransferCorridorFromUnit'));
   assert.ok(model.links.has('TransferCorridorToUnit'));
+  assert.ok(model.links.has('VenueApiSurfaceVenue'));
+  assert.ok(model.links.has('VenueApiChangeNoticeVenue'));
+  assert.ok(model.links.has('VenueApiChangeNoticeSurface'));
+  assert.ok(model.links.has('OperationalReviewVenueApiSurface'));
+  assert.ok(model.links.has('OperationalReviewVenueApiChangeNotice'));
   assert.ok(model.document.objectTypes.length < v2.objectTypes.length);
 
   // Every typeGroup and objectType has Chinese displayName
@@ -99,7 +106,7 @@ test('Rich Foundry metamodel is genuinely activated (ValueTypes, StructTypes, Sh
   assert.equal(document.sharedProperties.length, 12);
 
   const bitemporal = document.objectTypes.filter((o) => o.bitemporal).map((o) => o.apiName);
-  for (const name of ['Instrument', 'ExecutionVenue', 'Market', 'PlaybookProgram', 'TradingMandate', 'RiskPolicy']) {
+  for (const name of ['Instrument', 'ExecutionVenue', 'VenueApiSurface', 'Market', 'PlaybookProgram', 'TradingMandate', 'RiskPolicy']) {
     assert.ok(bitemporal.includes(name), `${name} must be bitemporal`);
   }
 
@@ -157,8 +164,9 @@ test('Every Domain Interface has >= 2 concrete implementors, inheritance expands
 
 test('Declarative ontology_sql Functions compile cleanly, quote camelCase identifiers for DataFusion, and target Interfaces', () => {
   const sqlFns = document.functionTypes.filter((f) => f.implementation?.kind === 'ontology_sql');
-  assert.equal(sqlFns.length, 8);
+  assert.equal(sqlFns.length, 9);
   assert.ok(sqlFns.some((f) => f.apiName === 'QueryCrossVenueFundingSurface'));
+  assert.ok(sqlFns.some((f) => f.apiName === 'QueryOpenVenueApiChanges'));
   const queriedInterfaces = new Set();
   for (const fn of sqlFns) {
     const parsed = parseOntologySql(fn.implementation.sql, model);
@@ -193,7 +201,7 @@ test('Scenarios, DecisionPolicies, Machinery SLAs, Automate rules, and Algebraic
   const reviewLog = model.object('OperationalReviewStatusLog');
   assert.ok(reviewLog.machinery.states.some((s) => s.name === 'pending_review' && s.dwellSeconds === 3600));
 
-  assert.equal(V3_AUTOMATE_RULES.length, 10);
+  assert.equal(V3_AUTOMATE_RULES.length, 12);
   let hasInterfaceRule = false;
   let hasOnModifiedRule = false;
   for (const entry of V3_AUTOMATE_RULES) {
@@ -206,7 +214,7 @@ test('Scenarios, DecisionPolicies, Machinery SLAs, Automate rules, and Algebraic
   assert.ok(hasOnModifiedRule, 'At least one Automate rule must exercise 5s onModified field-change trigger');
 
   const ops = buildV3OperationsSpec();
-  assert.equal(ops.savedObjectSets.length, 11);
+  assert.equal(ops.savedObjectSets.length, 13);
   const fundingSet = ops.savedObjectSets.find((s) => s.name.includes('Funding Arb Bounded Net > 0'));
   assert.deepEqual(fundingSet?.expression?.query?.filter, { op: 'gt', property: 'netEdgeBps', value: 0 });
   const opsUsed = new Set();
@@ -220,7 +228,7 @@ test('Scenarios, DecisionPolicies, Machinery SLAs, Automate rules, and Algebraic
   }
 
   // Every ObjectView validates against objectViewSchema and real Ontology properties/links/actions
-  assert.equal(ops.objectViews.length, 8);
+  assert.equal(ops.objectViews.length, 10);
   for (const view of ops.objectViews) {
     const parsed = objectViewSchema.parse({ ...view, revision: 0 });
     for (const field of parsed.properties) model.propertyName(parsed.type, parsed.type, field);
@@ -264,7 +272,7 @@ test('§7.3 airgap invariant: zero external effects, zero hot-path ledger mutati
   assert.ok(ops.pipelineSyncSchedules.every((s) => s.quarantineOnSchemaError === true));
   assert.equal(ops.timeSeriesSyncs.length, 4);
   assert.ok(ops.timeSeriesSyncs.some((s) => s.sync === 'market-funding-rate-bps-per-hour'));
-  assert.equal(ops.semanticSearchIndexes.length, 4);
+  assert.equal(ops.semanticSearchIndexes.length, 5);
   for (const idx of ops.semanticSearchIndexes) {
     const cfg = semanticConfigureSchema.parse({
       name: idx.name,

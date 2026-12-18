@@ -27,6 +27,72 @@ function scenarioSafe(fn) {
   return fn;
 }
 
+const RESOLVED_NOTICE_STATES_QUERY = new Set(['mitigated', 'not_applicable', 'verified']);
+
+function isBlockingVenueApiNoticeQuery(props, nowMs = Date.now()) {
+  if (!props) return false;
+  if (RESOLVED_NOTICE_STATES_QUERY.has(props.mitigationStatus)) return false;
+  if (props.severity === 'breaking_live') return true;
+  if (props.severity === 'breaking_upcoming' && props.effectiveAt) {
+    const effMs = Date.parse(props.effectiveAt);
+    if (Number.isFinite(effMs) && effMs <= nowMs) return true;
+  }
+  return false;
+}
+
+async function collectVenueApiBlockersQuery(objects, venueIds) {
+  const blockingNotices = [];
+  const driftedSurfaces = [];
+  const seenNotices = new Set();
+  const seenSurfaces = new Set();
+
+  for (const venueId of venueIds) {
+    const venueRef = { type: 'ExecutionVenue', id: venueId };
+    const notices = await objects.follow(venueRef, 'apiChangeNotices');
+    for (const notice of notices) {
+      if (seenNotices.has(notice.ref.id)) continue;
+      const reviews = await objects.follow(notice.ref, 'reviews');
+      const openReviewCount = reviews.filter((r) => !['resolved', 'dismissed'].includes(r.properties?.status)).length;
+      if (isBlockingVenueApiNoticeQuery(notice.properties) || openReviewCount > 0) {
+        seenNotices.add(notice.ref.id);
+        blockingNotices.push({
+          noticeId: notice.ref.id,
+          venueId,
+          surfaceId: notice.properties?.surfaceRef ?? null,
+          title: notice.properties?.title ?? notice.ref.id,
+          noticeKind: notice.properties?.noticeKind ?? null,
+          severity: notice.properties?.severity ?? null,
+          mitigationStatus: notice.properties?.mitigationStatus ?? null,
+          effectiveAt: notice.properties?.effectiveAt ?? null,
+          sourceUrl: notice.properties?.sourceUrl ?? null,
+          affectedCrates: notice.properties?.affectedCrates ?? [],
+          affectedServices: notice.properties?.affectedServices ?? [],
+          openReviewCount,
+        });
+      }
+    }
+    const surfaces = await objects.follow(venueRef, 'apiSurfaces');
+    for (const surface of surfaces) {
+      if (seenSurfaces.has(surface.ref.id)) continue;
+      const reviews = await objects.follow(surface.ref, 'reviews');
+      const openReviewCount = reviews.filter((r) => !['resolved', 'dismissed'].includes(r.properties?.status)).length;
+      if (surface.properties?.driftStatus === 'schema_drifted' || openReviewCount > 0) {
+        seenSurfaces.add(surface.ref.id);
+        driftedSurfaces.push({
+          surfaceId: surface.ref.id,
+          venueId,
+          surfaceKey: surface.properties?.surfaceKey ?? null,
+          driftStatus: surface.properties?.driftStatus ?? null,
+          consumerCrates: surface.properties?.consumerCrates ?? [],
+          consumerServices: surface.properties?.consumerServices ?? [],
+          openReviewCount,
+        });
+      }
+    }
+  }
+  return { blockingNotices, driftedSurfaces };
+}
+
 function latestRegimeByEventAtQuery(regimes) {
   let latest = null;
   let latestTs = Number.NEGATIVE_INFINITY;
@@ -141,6 +207,7 @@ export const queries = {
     const markets = [];
     const compatibilityIssues = [];
     const unitIds = new Set();
+    const compiledVenueIds = new Set();
     for (const mktId of mp.targetMarketRefs ?? []) {
       const mkt = await tryRead(objects, { type: 'Market', id: mktId });
       if (!mkt) {
@@ -150,6 +217,7 @@ export const queries = {
       const mkp = mkt.properties;
       if (mkp.baseUnitRef) unitIds.add(mkp.baseUnitRef);
       if (mkp.quoteUnitRef) unitIds.add(mkp.quoteUnitRef);
+      if (mkp.venueRef) compiledVenueIds.add(mkp.venueRef);
       const venue = await tryRead(objects, { type: 'ExecutionVenue', id: mkp.venueRef });
       if (!venue) {
         compatibilityIssues.push(`missing_venue:${mkp.venueRef}:${mktId}`);
@@ -205,6 +273,17 @@ export const queries = {
       for (const cor of pausedTransferCorridors) {
         compatibilityIssues.push(`transfer_corridor_paused:${cor.corridorId}`);
       }
+    }
+
+    const { blockingNotices: blockingVenueApiNotices, driftedSurfaces: driftedVenueApiSurfaces } = await collectVenueApiBlockersQuery(
+      objects,
+      compiledVenueIds,
+    );
+    for (const notice of blockingVenueApiNotices) {
+      compatibilityIssues.push(`venue_api_breaking_notice:${notice.venueId}:${notice.noticeId}`);
+    }
+    for (const surface of driftedVenueApiSurfaces) {
+      compatibilityIssues.push(`venue_api_surface_drifted:${surface.venueId}:${surface.surfaceId}`);
     }
 
     const evals = await queryAll(objects, { type: 'EvaluationReport', where: { programRef: mp.programRef } });
@@ -282,6 +361,8 @@ export const queries = {
       compatible: compatibilityIssues.length === 0,
       compatibilityIssues,
       pausedTransferCorridors,
+      blockingVenueApiNotices,
+      driftedVenueApiSurfaces,
       upstreamHealth: pp.upstreamHealth ?? 'healthy',
       syncDriftStatus: mp.syncDriftStatus ?? 'unknown',
       sealedEvaluationHash: passingEval?.properties?.sealedEvaluationHash ?? null,
@@ -305,6 +386,64 @@ export const queries = {
       },
       compiledMarkets: markets,
       configDigest: mp.configDigest,
+    };
+  }),
+
+  InspectVenueApiImpact: scenarioSafe(async ({ venue }, { objects }) => {
+    const venueDoc = await objects.read(venue);
+    const vp = venueDoc.properties ?? {};
+    const surfaces = await objects.follow(venue, 'apiSurfaces');
+    const notices = await objects.follow(venue, 'apiChangeNotices');
+    const markets = await objects.follow(venue, 'markets');
+    const marginAccounts = await objects.follow(venue, 'marginAccounts');
+
+    const { blockingNotices, driftedSurfaces } = await collectVenueApiBlockersQuery(objects, new Set([venue.id]));
+    const openNotices = notices.filter((n) => !RESOLVED_NOTICE_STATES_QUERY.has(n.properties?.mitigationStatus));
+
+    const affectedCrates = new Set();
+    const affectedServices = new Set();
+    for (const notice of openNotices) {
+      for (const crate of notice.properties?.affectedCrates ?? []) affectedCrates.add(crate);
+      for (const svc of notice.properties?.affectedServices ?? []) affectedServices.add(svc);
+    }
+    for (const surf of driftedSurfaces) {
+      for (const crate of surf.consumerCrates ?? []) affectedCrates.add(crate);
+      for (const svc of surf.consumerServices ?? []) affectedServices.add(svc);
+    }
+
+    const impactedMandatesById = new Map();
+    for (const mkt of markets) {
+      const mktMandates = await objects.follow(mkt.ref, 'mandates');
+      for (const m of mktMandates) {
+        impactedMandatesById.set(m.ref.id, {
+          mandateId: m.ref.id,
+          title: m.properties?.title ?? m.ref.id,
+          environment: m.properties?.environment ?? null,
+          state: m.properties?.state ?? null,
+          desiredState: m.properties?.desiredState ?? null,
+          observedState: m.properties?.observedState ?? null,
+        });
+      }
+    }
+
+    return {
+      venueId: venue.id,
+      venueCode: vp.venueCode ?? venue.id,
+      venueStatus: vp.status ?? 'unknown',
+      surfaceCount: surfaces.length,
+      totalNoticeCount: notices.length,
+      openNoticeCount: openNotices.length,
+      blockingNoticeCount: blockingNotices.length,
+      driftedSurfaceCount: driftedSurfaces.length,
+      approvalBlocked: blockingNotices.length > 0 || driftedSurfaces.length > 0,
+      affectedCrates: [...affectedCrates].sort(),
+      affectedServices: [...affectedServices].sort(),
+      blockingNotices,
+      driftedSurfaces,
+      impactedMarketCount: markets.length,
+      impactedMandates: [...impactedMandatesById.values()],
+      impactedMarginAccountIds: marginAccounts.map((a) => a.ref.id).sort(),
+      governanceOnly: true,
     };
   }),
 
@@ -380,11 +519,13 @@ export const queries = {
     const blockingReviewCount = reviews.filter((r) => !['resolved', 'dismissed'].includes(r.properties?.status)).length;
 
     let ledgerReconciled = true;
+    const readinessVenueIds = new Set();
     for (const accId of mp.marginAccountRefs ?? []) {
       const acc = await tryRead(objects, { type: 'MarginAccount', id: accId });
       if (!acc || acc.properties?.reconciliationStatus !== 'reconciled') {
         ledgerReconciled = false;
       }
+      if (acc?.properties?.venueRef) readinessVenueIds.add(acc.properties.venueRef);
     }
 
     const evals = await queryAll(objects, { type: 'EvaluationReport', where: { programRef: mp.programRef } });
@@ -405,6 +546,7 @@ export const queries = {
       const mkt = await tryRead(objects, mktRef);
       if (mkt?.properties?.baseUnitRef) readinessUnitIds.add(mkt.properties.baseUnitRef);
       if (mkt?.properties?.quoteUnitRef) readinessUnitIds.add(mkt.properties.quoteUnitRef);
+      if (mkt?.properties?.venueRef) readinessVenueIds.add(mkt.properties.venueRef);
       const regimes = await objects.follow(mktRef, 'regimes');
       const latestReg = latestRegimeByEventAtQuery(regimes);
       if (latestReg) {
@@ -442,12 +584,19 @@ export const queries = {
       }
     }
 
+    const {
+      blockingNotices: readinessVenueApiNotices,
+      driftedSurfaces: readinessVenueApiSurfaces,
+    } = await collectVenueApiBlockersQuery(objects, readinessVenueIds);
+    const blockingVenueApiNoticeCount = readinessVenueApiNotices.length + readinessVenueApiSurfaces.length;
+
     const corridorBlocked = program?.properties?.paradigm === 'cross_arb_carry' && pausedCorridorCount > 0;
     const upstreamHealthy = !['model_invalidated', 'data_stale', 'evaluation_failed'].includes(program?.properties?.upstreamHealth)
       && !hasFailedEvaluation
       && programBlockingReviewCount === 0
       && toxicOrBlockedRegimeCount === 0
       && !corridorBlocked
+      && blockingVenueApiNoticeCount === 0
       && imbalancedGroupCount === 0;
     const obsMs = mp.observedAt ? Date.parse(mp.observedAt) : null;
     const heartbeatStale = (typeof mp.heartbeatAgeSeconds === 'number' && mp.heartbeatAgeSeconds > 120)
@@ -480,6 +629,7 @@ export const queries = {
       riskPolicyValid,
       ledgerReconciled,
       blockingReviewCount,
+      blockingVenueApiNoticeCount,
       hasSealedEvaluation,
       hasExternalReceipt: Boolean(receipt),
       liveEligible,

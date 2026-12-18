@@ -326,6 +326,36 @@ export const V3_ACTIONS = [
     typeClasses: [{ kind: 'domain', name: 'opportunity' }],
   },
   {
+    apiName: 'RecordVenueApiNoticeTriage',
+    description: '登记场所外部接口变更公告的工程/运维分诊与适配状态（关闭为 mitigated/verified 时必须绑定 PR 或 Commit 引用，绝不修改上游不可变公告事实）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['notice', 'mitigationStatus'],
+      properties: {
+        notice: objRef('VenueApiChangeNotice'),
+        mitigationStatus: {
+          type: 'string',
+          enum: ['acknowledged', 'action_required', 'mitigated', 'not_applicable', 'verified'],
+        },
+        remediationRef: { type: 'string', minLength: 1, maxLength: 200 },
+        triageNotes: { type: 'string', minLength: 1, maxLength: 2000 },
+      },
+    },
+    objectParameters: { notice: 'VenueApiChangeNotice' },
+    submissionCriteria: [{
+      function: 'VenueApiNoticeTriageIsValid',
+      arguments: {
+        notice: p('notice'),
+        mitigationStatus: p('mitigationStatus'),
+        remediationRef: p('remediationRef'),
+      },
+      message: '目标公告必须存在；将变更标记为 mitigated 或 verified 时必须提供非空的 remediationRef（如 PR 或 Commit 引用）',
+    }],
+    function: 'RecordVenueApiNoticeTriage',
+    typeClasses: [{ kind: 'domain', name: 'market' }],
+  },
+  {
     apiName: 'AdvanceStudyState',
     description: '推进多云研究课题的状态机生命周期',
     parameters: {
