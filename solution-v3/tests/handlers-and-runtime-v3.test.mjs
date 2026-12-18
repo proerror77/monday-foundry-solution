@@ -1362,3 +1362,36 @@ test('3.4.0: VenueApiChangeNotice & VenueApiSurface fail-closed guards block app
   assert.equal(compiledDrifted.compatible, false);
   assert.ok(compiledDrifted.compatibilityIssues.some((i) => i.startsWith('venue_api_surface_drifted:')));
 });
+
+test('3.4.1: RelateV3DomainRecords scopes lock anchor and queried objectTypes when objectTypes filter is provided', async () => {
+  const seenAnchors = [];
+  const queriedTypes = [];
+  const fakeContext = {
+    async edit(anchor, fn) {
+      seenAnchors.push(anchor);
+      await fn({
+        async query(q) {
+          queriedTypes.push(q.type);
+          return { items: [], nextCursor: null };
+        },
+        async follow() { return []; },
+        async read() { throw new Error('unexpected read'); },
+        async link() {},
+        async unlink() {},
+      });
+    },
+  };
+
+  await edits.RelateV3DomainRecords(
+    { domain: 'Market', objectTypes: ['VenueApiSurface', 'VenueApiChangeNotice'] },
+    fakeContext,
+  );
+  assert.deepEqual(seenAnchors, [
+    { type: 'OperationalReview', id: 'relate:Market:VenueApiChangeNotice,VenueApiSurface' },
+  ]);
+  assert.ok(queriedTypes.length > 0);
+  assert.ok(
+    queriedTypes.every((t) => t === 'VenueApiSurface' || t === 'VenueApiChangeNotice'),
+    `Expected only VenueApi* queries, got ${JSON.stringify(queriedTypes)}`,
+  );
+});
