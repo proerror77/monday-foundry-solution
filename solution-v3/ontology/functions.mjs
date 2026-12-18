@@ -153,7 +153,7 @@ export const SQL_FUNCTIONS = [
   },
   {
     apiName: 'QueryOpenVenueApiChanges',
-    version: FN_VER,
+    version: '2.1.0',
     description: '查询 Operations 域中尚未闭环处置的相关交易所 API 变更与破坏性公告（含 impactScope，按官方发布时间倒序）',
     parameters: empty,
     returns: sqlRowsReturn,
