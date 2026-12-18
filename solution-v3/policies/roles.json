@@ -14,9 +14,9 @@
       "purpose": "跨场所市场体制诊断、全范式机会摩擦敏感性测算与异常复核开单（零下单权限）。",
       "organizationRole": "editor",
       "reads": ["Market", "Opportunity", "Risk"],
-      "submits": ["Opportunity", "Risk"],
+      "submits": ["Market", "Opportunity", "Risk"],
       "markings": [],
-      "actions": ["OpenOperationalReview", "UpdateOpportunityCostAssumption", "RecordOpportunityTriage", "RelateV3DomainRecords"]
+      "actions": ["OpenOperationalReview", "UpdateOpportunityCostAssumption", "RecordOpportunityTriage", "RecordVenueApiNoticeTriage", "RelateV3DomainRecords"]
     },
     "research-agent": {
       "purpose": "多云研究课题推进、遵守历史教训的可执行剧本登记（硬件级隔离 SEALED_HOLDOUT 盲测集）。",
@@ -44,10 +44,11 @@
       "purpose": "全范式组合风险聚合、隔离保证金与多腿头寸包监控、风控契约 Scenario 四眼审批（不直接触碰热路径硬限额）。",
       "organizationRole": "editor",
       "reads": ["Market", "Opportunity", "Strategy", "Trading", "Risk", "Research"],
-      "submits": ["Strategy", "Trading", "Risk"],
+      "submits": ["Market", "Strategy", "Trading", "Risk"],
       "markings": [],
       "actions": [
         "ApproveMandate", "AdvancePositionGroup", "AdvanceOperationalReview", "OpenOperationalReview",
+        "RecordVenueApiNoticeTriage",
         "SubmitScenarioReview", "SubmitScenarioReviewForMerge", "ApproveScenarioReview", "ApproveAndMergeScenarioReview",
         "RejectScenarioReview", "ApplyRiskPolicyScenario", "ApplyMandateScenario", "ApplyOpportunityTriageScenario", "RelateV3DomainRecords"
       ]
@@ -56,23 +57,23 @@
       "purpose": "作战令编译打包与期望态/观测态生命周期流转及宿主机回执登记（零直接下单权限）。",
       "organizationRole": "editor",
       "reads": ["Market", "Strategy", "Trading", "Risk", "Research"],
-      "submits": ["Strategy", "Risk"],
+      "submits": ["Market", "Strategy", "Risk"],
       "markings": [],
       "actions": [
         "CreateTradingMandate", "TransitionTradingMandate", "ActivateMandate",
         "RecordExecutionReceipt", "RecordMandateActivated", "RecordMandateActivationFailed",
         "RequestSuspendMandate", "RecordMandateSuspended", "RequestRetireMandate", "RecordMandateRetired",
-        "OpenOperationalReview", "RelateV3DomainRecords"
+        "RecordVenueApiNoticeTriage", "OpenOperationalReview", "RelateV3DomainRecords"
       ]
     },
     "trading-operations-agent": {
       "purpose": "账本对账排查、Markout 毒流遥测分诊与多腿失衡应急复核。",
       "organizationRole": "editor",
       "reads": ["Market", "Strategy", "Trading", "Risk"],
-      "submits": ["Trading", "Risk"],
+      "submits": ["Market", "Trading", "Risk"],
       "markings": [],
       "actions": [
-        "AdvancePositionGroup", "AdvanceOperationalReview", "OpenOperationalReview",
+        "AdvancePositionGroup", "AdvanceOperationalReview", "RecordVenueApiNoticeTriage", "OpenOperationalReview",
         "RecordExecutionReceipt", "RelateV3DomainRecords"
       ]
     }

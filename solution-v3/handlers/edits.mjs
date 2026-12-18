@@ -5,6 +5,8 @@
 const SOURCE_MIRROR_KEY_RE = /^(?:src|sync|ledger|rollup|mirror):/i;
 
 const REVIEWABLE_TARGET_LINK = {
+  VenueApiSurface: { prop: 'apiSurfaceRef', link: 'OperationalReviewVenueApiSurface', label: '场所接口依赖面漂移复核' },
+  VenueApiChangeNotice: { prop: 'apiChangeNoticeRef', link: 'OperationalReviewVenueApiChangeNotice', label: '场所接口变更公告复核' },
   MarketRegime: { prop: 'marketRegimeRef', link: 'OperationalReviewMarketRegime', label: '市场体制异常' },
   TransferCorridor: { prop: 'corridorRef', link: 'OperationalReviewTransferCorridor', label: '充提与跨链通道暂停复核' },
   Opportunity: { prop: 'opportunityRef', link: 'OperationalReviewOpportunity', label: '交易机会成本复核' },
@@ -109,7 +111,11 @@ function inferTriggerCategory(reviewId, targetType) {
   if (s.includes('drift')) return 'state_or_digest_drift';
   if (s.includes('upstream')) return 'upstream_invalidation';
   if (s.includes('corridor')) return 'transfer_corridor_paused';
+  if (s.includes('venue-api-surface-drift') || s.includes('api-surface')) return 'venue_api_surface_drift';
+  if (s.includes('venue-api-change') || s.includes('api-notice')) return 'venue_api_change';
   if (s.includes('activation')) return 'activation_failure';
+  if (targetType === 'VenueApiSurface') return 'venue_api_surface_drift';
+  if (targetType === 'VenueApiChangeNotice') return 'venue_api_change';
   if (targetType === 'MarketRegime') return 'regime_mismatch';
   if (targetType === 'TransferCorridor') return 'transfer_corridor_paused';
   if (targetType === 'PlaybookProgram') return 'upstream_invalidation';
@@ -281,6 +287,20 @@ export function createEdits({ domainRelations }) {
       });
     },
 
+    RecordVenueApiNoticeTriage({ notice, mitigationStatus, remediationRef, triageNotes }, context) {
+      return context.edit(notice, async (graph) => {
+        const current = await graph.read(notice);
+        const patch = { mitigationStatus };
+        if (typeof remediationRef === 'string' && remediationRef.trim()) {
+          patch.remediationRef = remediationRef.trim().slice(0, 200);
+        }
+        if (typeof triageNotes === 'string' && triageNotes.trim()) {
+          patch.triageNotes = triageNotes.trim().slice(0, 2000);
+        }
+        await graph.edit(notice, current.revision, patch);
+      });
+    },
+
     OpenOperationalReview({ reviewId, target, reason, recommendations }, context) {
       assertGovernanceKey('OperationalReview', reviewId);
       const binding = REVIEWABLE_TARGET_LINK[target.type];
@@ -302,7 +322,7 @@ export function createEdits({ domainRelations }) {
             targetId: target.id,
             [binding.prop]: target.id,
             triggerCategory,
-            severity: ['leg_imbalance', 'margin_low', 'ledger_mismatch', 'activation_failure'].includes(triggerCategory) ? 'high' : 'medium',
+            severity: ['leg_imbalance', 'margin_low', 'ledger_mismatch', 'activation_failure', 'venue_api_change', 'venue_api_surface_drift'].includes(triggerCategory) ? 'high' : 'medium',
             status: 'pending_review',
             assessment: reason,
             ...(recommendations ? { recommendations } : {}),

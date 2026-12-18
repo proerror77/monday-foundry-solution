@@ -265,4 +265,66 @@ export const V3_AUTOMATE_RULES = [
       enabled: true,
     },
   },
+  {
+    name: 'ReviewBreakingVenueApiChange',
+    description: '当外部交易场所（Polymarket / Binance / Bybit）发现未处置的破坏性接口变更公告（breaking_upcoming / breaking_live）时自动开出运维适配复核工单',
+    workflow: {
+      name: 'ReviewBreakingVenueApiChangeWorkflow',
+      description: '自动捕获外部场所破坏性 API 变更或退场公告，挂载 OperationalReview 并联动阻断受波及作战令审批',
+      steps: [
+        {
+          name: 'OpenVenueApiChangeReview',
+          action: 'OpenOperationalReview',
+          input: {
+            reviewId: { literal: 'auto-review:venue-api-change:' },
+            target: { object: true },
+            reason: { literal: '上游交易场所发布破坏性 API 变更、字段移除或强制迁移公告（breaking_upcoming / breaking_live），在完成适配器与采集器修复验证前禁止受波及作战令晋升。' },
+            recommendations: { literal: '运行 InspectVenueApiImpact 核查受影响 Rust Crate/服务与活跃作战令，合入适配 PR 后调用 RecordVenueApiNoticeTriage(mitigated/verified) 并关闭复核单。' },
+          },
+        },
+      ],
+    },
+    rule: {
+      name: 'ReviewBreakingVenueApiChange',
+      query: {
+        type: 'VenueApiChangeNotice',
+        where: { mitigationStatus: 'open' },
+        filter: { op: 'in', property: 'severity', values: ['breaking_upcoming', 'breaking_live'] },
+      },
+      enabled: true,
+    },
+  },
+  {
+    name: 'ReviewVenueApiSurfaceDrift',
+    description: '事件驱动规则（5 秒字段变更监听）：当场所外部接口依赖面（OpenAPI/AsyncAPI/Changelog）发生契约结构漂移或探活失败时即时开单告警',
+    workflow: {
+      name: 'ReviewVenueApiSurfaceDriftWorkflow',
+      description: '捕获外部 OpenAPI/AsyncAPI 规范摘要漂移或公告源探活失败，防止静默协议变更导致前线行情/下单异常',
+      steps: [
+        {
+          name: 'OpenVenueApiSurfaceDriftReview',
+          action: 'OpenOperationalReview',
+          input: {
+            reviewId: { literal: 'auto-review:venue-api-surface-drift:' },
+            target: { object: true },
+            reason: { literal: '场所外部接口依赖面（VenueApiSurface）检测到 OpenAPI/AsyncAPI 规范摘要漂移（schema_drifted）或探活失败（probe_failed）。' },
+            recommendations: { literal: '比对最新官方规范与对应 Monday 适配器/采集器字段契约，核验兼容或完成适配并更新基线后再关闭复核单。' },
+          },
+        },
+      ],
+    },
+    rule: {
+      name: 'ReviewVenueApiSurfaceDrift',
+      query: {
+        type: 'VenueApiSurface',
+        where: {},
+        filter: { op: 'in', property: 'driftStatus', values: ['schema_drifted', 'probe_failed'] },
+      },
+      onModified: {
+        watch: [{ path: [], properties: ['driftStatus', 'lastObservedDigest'] }],
+        includeAdded: true,
+      },
+      enabled: true,
+    },
+  },
 ];

@@ -1,6 +1,6 @@
 {
   "ontology": "MondayV3",
-  "version": "3.2.2",
+  "version": "3.4.0",
   "multiCloudComputeEndpoints": [
     {
       "name": "gcp-monday-funding-scorer",
@@ -54,6 +54,22 @@
     {
       "pipeline": "ExecutionVenuePipeline",
       "source": "ExecutionVenueSource",
+      "domain": "Market",
+      "cronExpression": "*/15 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "VenueApiSurfacePipeline",
+      "source": "VenueApiSurfaceSource",
+      "domain": "Market",
+      "cronExpression": "*/15 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "VenueApiChangeNoticePipeline",
+      "source": "VenueApiChangeNoticeSource",
       "domain": "Market",
       "cronExpression": "*/15 * * * *",
       "quarantineOnSchemaError": true,
@@ -227,6 +243,14 @@
       "kind": "row_count_non_negative",
       "severity": "high",
       "description": "监测隔离保证金池与链上钱包投影完整性，异常行自动隔离不拖垮账本域"
+    },
+    {
+      "name": "VenueApiSurfaceWatchFreshness",
+      "objectType": "VenueApiSurface",
+      "kind": "freshness",
+      "maxAgeSeconds": 3600,
+      "severity": "high",
+      "description": "监测 Polymarket / Binance / Bybit 外部接口依赖面巡检是否在 60 分钟内保持新鲜，避免漏检破坏性 API 公告"
     }
   ],
   "timeSeriesSyncs": [
@@ -299,6 +323,16 @@
       "autoIndex": true,
       "backfill": true,
       "rationale": "语义检索适用于特定市场体制的可编译剧本程序"
+    },
+    {
+      "name": "VenueApiChangeNoticeSummary",
+      "type": "VenueApiChangeNotice",
+      "property": "summary",
+      "embeddingFunction": "embedTextLocal",
+      "dimensions": 64,
+      "autoIndex": true,
+      "backfill": true,
+      "rationale": "语义检索 Polymarket / Binance / Bybit 外部接口变更公告、废弃字段与迁移截止时间"
     }
   ],
   "objectViews": [
@@ -392,7 +426,9 @@
         "opportunity",
         "marginAccount",
         "positionGroup",
-        "study"
+        "study",
+        "apiSurface",
+        "apiChangeNotice"
       ],
       "actions": [
         "AdvanceOperationalReview"
@@ -529,6 +565,56 @@
         "reviews"
       ],
       "actions": [
+        "OpenOperationalReview"
+      ]
+    },
+    {
+      "type": "VenueApiSurface",
+      "title": "场所外部接口依赖面视图",
+      "properties": [
+        "surfaceId",
+        "title",
+        "surfaceKey",
+        "sourceKind",
+        "contractVersion",
+        "driftStatus",
+        "consumerCrates",
+        "consumerServices",
+        "lastCheckedAt",
+        "noticeCount"
+      ],
+      "links": [
+        "venue",
+        "changeNotices",
+        "reviews"
+      ],
+      "actions": [
+        "OpenOperationalReview"
+      ]
+    },
+    {
+      "type": "VenueApiChangeNotice",
+      "title": "场所接口变更与公告处置台",
+      "properties": [
+        "noticeId",
+        "title",
+        "noticeKind",
+        "severity",
+        "mitigationStatus",
+        "publishedAt",
+        "effectiveAt",
+        "sourceUrl",
+        "affectedCrates",
+        "affectedServices",
+        "remediationRef"
+      ],
+      "links": [
+        "venue",
+        "surface",
+        "reviews"
+      ],
+      "actions": [
+        "RecordVenueApiNoticeTriage",
         "OpenOperationalReview"
       ]
     }
@@ -992,6 +1078,125 @@
             "value": 0
           }
         }
+      }
+    },
+    {
+      "name": "破坏性接口变更波及作战令多跳传染集 (未处置破坏性公告 -> 场所 -> 市场 -> 驻场作战令)",
+      "mode": "dynamic",
+      "expression": {
+        "op": "traverse",
+        "set": {
+          "op": "query",
+          "query": {
+            "type": "VenueApiChangeNotice",
+            "filter": {
+              "op": "all",
+              "predicates": [
+                {
+                  "op": "in",
+                  "property": "severity",
+                  "values": [
+                    "breaking_upcoming",
+                    "breaking_live"
+                  ]
+                },
+                {
+                  "op": "in",
+                  "property": "mitigationStatus",
+                  "values": [
+                    "open",
+                    "acknowledged",
+                    "action_required"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "path": [
+          {
+            "link": "venue"
+          },
+          {
+            "link": "markets"
+          },
+          {
+            "link": "mandates"
+          }
+        ]
+      }
+    },
+    {
+      "name": "接口漂移或破坏性变更波及保证金池多跳集 (异常接口面/公告 -> 场所 -> 隔离保证金池)",
+      "mode": "dynamic",
+      "expression": {
+        "op": "union",
+        "sets": [
+          {
+            "op": "traverse",
+            "set": {
+              "op": "query",
+              "query": {
+                "type": "VenueApiSurface",
+                "filter": {
+                  "op": "in",
+                  "property": "driftStatus",
+                  "values": [
+                    "schema_drifted",
+                    "probe_failed"
+                  ]
+                }
+              }
+            },
+            "path": [
+              {
+                "link": "venue"
+              },
+              {
+                "link": "marginAccounts"
+              }
+            ]
+          },
+          {
+            "op": "traverse",
+            "set": {
+              "op": "query",
+              "query": {
+                "type": "VenueApiChangeNotice",
+                "filter": {
+                  "op": "all",
+                  "predicates": [
+                    {
+                      "op": "in",
+                      "property": "severity",
+                      "values": [
+                        "breaking_upcoming",
+                        "breaking_live"
+                      ]
+                    },
+                    {
+                      "op": "in",
+                      "property": "mitigationStatus",
+                      "values": [
+                        "open",
+                        "acknowledged",
+                        "action_required"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
+            "path": [
+              {
+                "link": "venue"
+              },
+              {
+                "link": "marginAccounts"
+              }
+            ]
+          }
+        ]
       }
     }
   ]

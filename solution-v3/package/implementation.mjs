@@ -6,6 +6,8 @@ const V3_SOURCE_TYPES = [
   "TransferCorridor",
   "Instrument",
   "ExecutionVenue",
+  "VenueApiSurface",
+  "VenueApiChangeNotice",
   "Market",
   "MarketRegime",
   "Opportunity",
@@ -114,6 +116,33 @@ const V3_DOMAIN_RELATIONS = [
     "name": "parityPeers",
     "to": "Instrument",
     "many": true
+  },
+  {
+    "domain": "Market",
+    "type": "VenueApiSurface",
+    "key": "venueRef",
+    "link": "VenueApiSurfaceVenue",
+    "name": "venue",
+    "to": "ExecutionVenue",
+    "many": false
+  },
+  {
+    "domain": "Market",
+    "type": "VenueApiChangeNotice",
+    "key": "venueRef",
+    "link": "VenueApiChangeNoticeVenue",
+    "name": "venue",
+    "to": "ExecutionVenue",
+    "many": false
+  },
+  {
+    "domain": "Market",
+    "type": "VenueApiChangeNotice",
+    "key": "surfaceRef",
+    "link": "VenueApiChangeNoticeSurface",
+    "name": "surface",
+    "to": "VenueApiSurface",
+    "many": false
   },
   {
     "domain": "Market",
@@ -449,6 +478,7 @@ const ALLOWED_RECEIPT_PREFIX_RE = /^(?:monday-executor:|monday:|ActivateStrategy
 const SHA256_RE = /^[a-f0-9]{64}$/;
 
 const REVIEWABLE_TYPES = new Set([
+  'VenueApiSurface', 'VenueApiChangeNotice',
   'MarketRegime', 'TransferCorridor', 'Opportunity', 'PlaybookProgram', 'TradingMandate', 'Portfolio', 'MarginAccount',
   'Balance', 'PositionGroup', 'Position', 'Study',
 ]);
@@ -456,8 +486,20 @@ const REVIEWABLE_TYPES = new Set([
 const UNRESOLVED_REVIEW_STATES = new Set([
   'pending_review', 'acknowledged', 'investigating', 'mitigated', 'hard_blocked',
 ]);
+const MITIGATED_NOTICE_STATES = new Set(['mitigated', 'not_applicable', 'verified']);
 const BLOCKING_DRIFT_STATES = new Set(['state_mismatch', 'digest_mismatch', 'heartbeat_lost']);
 const INVALID_UPSTREAM_HEALTH = new Set(['model_invalidated', 'data_stale', 'evaluation_failed']);
+
+function isBlockingVenueApiNoticeGuard(props, nowMs = Date.now()) {
+  if (!props) return false;
+  if (MITIGATED_NOTICE_STATES.has(props.mitigationStatus)) return false;
+  if (props.severity === 'breaking_live') return true;
+  if (props.severity === 'breaking_upcoming' && props.effectiveAt) {
+    const effMs = Date.parse(props.effectiveAt);
+    if (Number.isFinite(effMs) && effMs <= nowMs) return true;
+  }
+  return false;
+}
 
 const MAX_HEARTBEAT_AGE_SECONDS = 120;
 
@@ -573,10 +615,12 @@ const guards = {
     if (hasUnresolvedReview(reviews)) return false;
 
     // 5. Every linked MarginAccount must be reconciled and active (no ledger mismatch or restriction)
+    const inspectedVenueIds = new Set();
     for (const accId of mp.marginAccountRefs ?? []) {
       const acc = await tryReadGuard(objects, { type: 'MarginAccount', id: accId });
       if (!acc || acc.properties?.reconciliationStatus !== 'reconciled') return false;
       if (['restricted', 'closed'].includes(acc.properties?.status)) return false;
+      if (acc.properties?.venueRef) inspectedVenueIds.add(acc.properties.venueRef);
     }
 
     // 6. Upstream PlaybookProgram, Model/Data health & EvaluationReport cascade guard
@@ -607,6 +651,7 @@ const guards = {
       const mkt = await tryReadGuard(objects, mktRef);
       if (mkt?.properties?.baseUnitRef) inspectedUnitIds.add(mkt.properties.baseUnitRef);
       if (mkt?.properties?.quoteUnitRef) inspectedUnitIds.add(mkt.properties.quoteUnitRef);
+      if (mkt?.properties?.venueRef) inspectedVenueIds.add(mkt.properties.venueRef);
 
       const regimes = await objects.follow(mktRef, 'regimes');
       const latestReg = latestRegimeByEventAt(regimes);
@@ -617,6 +662,23 @@ const guards = {
         }
         const regReviews = await objects.follow(latestReg.ref, 'reviews');
         if (hasUnresolvedReview(regReviews)) return false;
+      }
+    }
+
+    // 7a. Upstream ExecutionVenue breaking API change & schema drift cascade guard
+    for (const venueId of inspectedVenueIds) {
+      const venueRef = { type: 'ExecutionVenue', id: venueId };
+      const notices = await objects.follow(venueRef, 'apiChangeNotices');
+      for (const notice of notices) {
+        if (isBlockingVenueApiNoticeGuard(notice.properties)) return false;
+        const noticeReviews = await objects.follow(notice.ref, 'reviews');
+        if (hasUnresolvedReview(noticeReviews)) return false;
+      }
+      const surfaces = await objects.follow(venueRef, 'apiSurfaces');
+      for (const surface of surfaces) {
+        if (surface.properties?.driftStatus === 'schema_drifted') return false;
+        const surfReviews = await objects.follow(surface.ref, 'reviews');
+        if (hasUnresolvedReview(surfReviews)) return false;
       }
     }
 
@@ -642,6 +704,16 @@ const guards = {
       if (hasUnresolvedReview(grpReviews)) return false;
     }
 
+    return true;
+  },
+
+  async VenueApiNoticeTriageIsValid({ notice, mitigationStatus, remediationRef }, { objects }) {
+    if (!notice || notice.type !== 'VenueApiChangeNotice') return false;
+    const found = await tryReadGuard(objects, notice);
+    if (!found) return false;
+    if (['mitigated', 'verified'].includes(mitigationStatus)) {
+      if (typeof remediationRef !== 'string' || remediationRef.trim().length < 3) return false;
+    }
     return true;
   },
 
@@ -693,6 +765,72 @@ async function queryAllQuery(objects, spec, maxPages = 1000) {
 function scenarioSafe(fn) {
   fn.scenarioEvaluation = true;
   return fn;
+}
+
+const RESOLVED_NOTICE_STATES_QUERY = new Set(['mitigated', 'not_applicable', 'verified']);
+
+function isBlockingVenueApiNoticeQuery(props, nowMs = Date.now()) {
+  if (!props) return false;
+  if (RESOLVED_NOTICE_STATES_QUERY.has(props.mitigationStatus)) return false;
+  if (props.severity === 'breaking_live') return true;
+  if (props.severity === 'breaking_upcoming' && props.effectiveAt) {
+    const effMs = Date.parse(props.effectiveAt);
+    if (Number.isFinite(effMs) && effMs <= nowMs) return true;
+  }
+  return false;
+}
+
+async function collectVenueApiBlockersQuery(objects, venueIds) {
+  const blockingNotices = [];
+  const driftedSurfaces = [];
+  const seenNotices = new Set();
+  const seenSurfaces = new Set();
+
+  for (const venueId of venueIds) {
+    const venueRef = { type: 'ExecutionVenue', id: venueId };
+    const notices = await objects.follow(venueRef, 'apiChangeNotices');
+    for (const notice of notices) {
+      if (seenNotices.has(notice.ref.id)) continue;
+      const reviews = await objects.follow(notice.ref, 'reviews');
+      const openReviewCount = reviews.filter((r) => !['resolved', 'dismissed'].includes(r.properties?.status)).length;
+      if (isBlockingVenueApiNoticeQuery(notice.properties) || openReviewCount > 0) {
+        seenNotices.add(notice.ref.id);
+        blockingNotices.push({
+          noticeId: notice.ref.id,
+          venueId,
+          surfaceId: notice.properties?.surfaceRef ?? null,
+          title: notice.properties?.title ?? notice.ref.id,
+          noticeKind: notice.properties?.noticeKind ?? null,
+          severity: notice.properties?.severity ?? null,
+          mitigationStatus: notice.properties?.mitigationStatus ?? null,
+          effectiveAt: notice.properties?.effectiveAt ?? null,
+          sourceUrl: notice.properties?.sourceUrl ?? null,
+          affectedCrates: notice.properties?.affectedCrates ?? [],
+          affectedServices: notice.properties?.affectedServices ?? [],
+          openReviewCount,
+        });
+      }
+    }
+    const surfaces = await objects.follow(venueRef, 'apiSurfaces');
+    for (const surface of surfaces) {
+      if (seenSurfaces.has(surface.ref.id)) continue;
+      const reviews = await objects.follow(surface.ref, 'reviews');
+      const openReviewCount = reviews.filter((r) => !['resolved', 'dismissed'].includes(r.properties?.status)).length;
+      if (surface.properties?.driftStatus === 'schema_drifted' || openReviewCount > 0) {
+        seenSurfaces.add(surface.ref.id);
+        driftedSurfaces.push({
+          surfaceId: surface.ref.id,
+          venueId,
+          surfaceKey: surface.properties?.surfaceKey ?? null,
+          driftStatus: surface.properties?.driftStatus ?? null,
+          consumerCrates: surface.properties?.consumerCrates ?? [],
+          consumerServices: surface.properties?.consumerServices ?? [],
+          openReviewCount,
+        });
+      }
+    }
+  }
+  return { blockingNotices, driftedSurfaces };
 }
 
 function latestRegimeByEventAtQuery(regimes) {
@@ -809,6 +947,7 @@ const queries = {
     const markets = [];
     const compatibilityIssues = [];
     const unitIds = new Set();
+    const compiledVenueIds = new Set();
     for (const mktId of mp.targetMarketRefs ?? []) {
       const mkt = await tryReadQuery(objects, { type: 'Market', id: mktId });
       if (!mkt) {
@@ -818,6 +957,7 @@ const queries = {
       const mkp = mkt.properties;
       if (mkp.baseUnitRef) unitIds.add(mkp.baseUnitRef);
       if (mkp.quoteUnitRef) unitIds.add(mkp.quoteUnitRef);
+      if (mkp.venueRef) compiledVenueIds.add(mkp.venueRef);
       const venue = await tryReadQuery(objects, { type: 'ExecutionVenue', id: mkp.venueRef });
       if (!venue) {
         compatibilityIssues.push(`missing_venue:${mkp.venueRef}:${mktId}`);
@@ -873,6 +1013,17 @@ const queries = {
       for (const cor of pausedTransferCorridors) {
         compatibilityIssues.push(`transfer_corridor_paused:${cor.corridorId}`);
       }
+    }
+
+    const { blockingNotices: blockingVenueApiNotices, driftedSurfaces: driftedVenueApiSurfaces } = await collectVenueApiBlockersQuery(
+      objects,
+      compiledVenueIds,
+    );
+    for (const notice of blockingVenueApiNotices) {
+      compatibilityIssues.push(`venue_api_breaking_notice:${notice.venueId}:${notice.noticeId}`);
+    }
+    for (const surface of driftedVenueApiSurfaces) {
+      compatibilityIssues.push(`venue_api_surface_drifted:${surface.venueId}:${surface.surfaceId}`);
     }
 
     const evals = await queryAllQuery(objects, { type: 'EvaluationReport', where: { programRef: mp.programRef } });
@@ -950,6 +1101,8 @@ const queries = {
       compatible: compatibilityIssues.length === 0,
       compatibilityIssues,
       pausedTransferCorridors,
+      blockingVenueApiNotices,
+      driftedVenueApiSurfaces,
       upstreamHealth: pp.upstreamHealth ?? 'healthy',
       syncDriftStatus: mp.syncDriftStatus ?? 'unknown',
       sealedEvaluationHash: passingEval?.properties?.sealedEvaluationHash ?? null,
@@ -973,6 +1126,64 @@ const queries = {
       },
       compiledMarkets: markets,
       configDigest: mp.configDigest,
+    };
+  }),
+
+  InspectVenueApiImpact: scenarioSafe(async ({ venue }, { objects }) => {
+    const venueDoc = await objects.read(venue);
+    const vp = venueDoc.properties ?? {};
+    const surfaces = await objects.follow(venue, 'apiSurfaces');
+    const notices = await objects.follow(venue, 'apiChangeNotices');
+    const markets = await objects.follow(venue, 'markets');
+    const marginAccounts = await objects.follow(venue, 'marginAccounts');
+
+    const { blockingNotices, driftedSurfaces } = await collectVenueApiBlockersQuery(objects, new Set([venue.id]));
+    const openNotices = notices.filter((n) => !RESOLVED_NOTICE_STATES_QUERY.has(n.properties?.mitigationStatus));
+
+    const affectedCrates = new Set();
+    const affectedServices = new Set();
+    for (const notice of openNotices) {
+      for (const crate of notice.properties?.affectedCrates ?? []) affectedCrates.add(crate);
+      for (const svc of notice.properties?.affectedServices ?? []) affectedServices.add(svc);
+    }
+    for (const surf of driftedSurfaces) {
+      for (const crate of surf.consumerCrates ?? []) affectedCrates.add(crate);
+      for (const svc of surf.consumerServices ?? []) affectedServices.add(svc);
+    }
+
+    const impactedMandatesById = new Map();
+    for (const mkt of markets) {
+      const mktMandates = await objects.follow(mkt.ref, 'mandates');
+      for (const m of mktMandates) {
+        impactedMandatesById.set(m.ref.id, {
+          mandateId: m.ref.id,
+          title: m.properties?.title ?? m.ref.id,
+          environment: m.properties?.environment ?? null,
+          state: m.properties?.state ?? null,
+          desiredState: m.properties?.desiredState ?? null,
+          observedState: m.properties?.observedState ?? null,
+        });
+      }
+    }
+
+    return {
+      venueId: venue.id,
+      venueCode: vp.venueCode ?? venue.id,
+      venueStatus: vp.status ?? 'unknown',
+      surfaceCount: surfaces.length,
+      totalNoticeCount: notices.length,
+      openNoticeCount: openNotices.length,
+      blockingNoticeCount: blockingNotices.length,
+      driftedSurfaceCount: driftedSurfaces.length,
+      approvalBlocked: blockingNotices.length > 0 || driftedSurfaces.length > 0,
+      affectedCrates: [...affectedCrates].sort(),
+      affectedServices: [...affectedServices].sort(),
+      blockingNotices,
+      driftedSurfaces,
+      impactedMarketCount: markets.length,
+      impactedMandates: [...impactedMandatesById.values()],
+      impactedMarginAccountIds: marginAccounts.map((a) => a.ref.id).sort(),
+      governanceOnly: true,
     };
   }),
 
@@ -1048,11 +1259,13 @@ const queries = {
     const blockingReviewCount = reviews.filter((r) => !['resolved', 'dismissed'].includes(r.properties?.status)).length;
 
     let ledgerReconciled = true;
+    const readinessVenueIds = new Set();
     for (const accId of mp.marginAccountRefs ?? []) {
       const acc = await tryReadQuery(objects, { type: 'MarginAccount', id: accId });
       if (!acc || acc.properties?.reconciliationStatus !== 'reconciled') {
         ledgerReconciled = false;
       }
+      if (acc?.properties?.venueRef) readinessVenueIds.add(acc.properties.venueRef);
     }
 
     const evals = await queryAllQuery(objects, { type: 'EvaluationReport', where: { programRef: mp.programRef } });
@@ -1073,6 +1286,7 @@ const queries = {
       const mkt = await tryReadQuery(objects, mktRef);
       if (mkt?.properties?.baseUnitRef) readinessUnitIds.add(mkt.properties.baseUnitRef);
       if (mkt?.properties?.quoteUnitRef) readinessUnitIds.add(mkt.properties.quoteUnitRef);
+      if (mkt?.properties?.venueRef) readinessVenueIds.add(mkt.properties.venueRef);
       const regimes = await objects.follow(mktRef, 'regimes');
       const latestReg = latestRegimeByEventAtQuery(regimes);
       if (latestReg) {
@@ -1110,12 +1324,19 @@ const queries = {
       }
     }
 
+    const {
+      blockingNotices: readinessVenueApiNotices,
+      driftedSurfaces: readinessVenueApiSurfaces,
+    } = await collectVenueApiBlockersQuery(objects, readinessVenueIds);
+    const blockingVenueApiNoticeCount = readinessVenueApiNotices.length + readinessVenueApiSurfaces.length;
+
     const corridorBlocked = program?.properties?.paradigm === 'cross_arb_carry' && pausedCorridorCount > 0;
     const upstreamHealthy = !['model_invalidated', 'data_stale', 'evaluation_failed'].includes(program?.properties?.upstreamHealth)
       && !hasFailedEvaluation
       && programBlockingReviewCount === 0
       && toxicOrBlockedRegimeCount === 0
       && !corridorBlocked
+      && blockingVenueApiNoticeCount === 0
       && imbalancedGroupCount === 0;
     const obsMs = mp.observedAt ? Date.parse(mp.observedAt) : null;
     const heartbeatStale = (typeof mp.heartbeatAgeSeconds === 'number' && mp.heartbeatAgeSeconds > 120)
@@ -1148,6 +1369,7 @@ const queries = {
       riskPolicyValid,
       ledgerReconciled,
       blockingReviewCount,
+      blockingVenueApiNoticeCount,
       hasSealedEvaluation,
       hasExternalReceipt: Boolean(receipt),
       liveEligible,
@@ -1678,6 +1900,8 @@ const queries = {
 
 
 const REVIEWABLE_TARGET_LINK = {
+  VenueApiSurface: { prop: 'apiSurfaceRef', link: 'OperationalReviewVenueApiSurface', label: '场所接口依赖面漂移复核' },
+  VenueApiChangeNotice: { prop: 'apiChangeNoticeRef', link: 'OperationalReviewVenueApiChangeNotice', label: '场所接口变更公告复核' },
   MarketRegime: { prop: 'marketRegimeRef', link: 'OperationalReviewMarketRegime', label: '市场体制异常' },
   TransferCorridor: { prop: 'corridorRef', link: 'OperationalReviewTransferCorridor', label: '充提与跨链通道暂停复核' },
   Opportunity: { prop: 'opportunityRef', link: 'OperationalReviewOpportunity', label: '交易机会成本复核' },
@@ -1782,7 +2006,11 @@ function inferTriggerCategory(reviewId, targetType) {
   if (s.includes('drift')) return 'state_or_digest_drift';
   if (s.includes('upstream')) return 'upstream_invalidation';
   if (s.includes('corridor')) return 'transfer_corridor_paused';
+  if (s.includes('venue-api-surface-drift') || s.includes('api-surface')) return 'venue_api_surface_drift';
+  if (s.includes('venue-api-change') || s.includes('api-notice')) return 'venue_api_change';
   if (s.includes('activation')) return 'activation_failure';
+  if (targetType === 'VenueApiSurface') return 'venue_api_surface_drift';
+  if (targetType === 'VenueApiChangeNotice') return 'venue_api_change';
   if (targetType === 'MarketRegime') return 'regime_mismatch';
   if (targetType === 'TransferCorridor') return 'transfer_corridor_paused';
   if (targetType === 'PlaybookProgram') return 'upstream_invalidation';
@@ -1954,6 +2182,20 @@ function createEdits({ domainRelations }) {
       });
     },
 
+    RecordVenueApiNoticeTriage({ notice, mitigationStatus, remediationRef, triageNotes }, context) {
+      return context.edit(notice, async (graph) => {
+        const current = await graph.read(notice);
+        const patch = { mitigationStatus };
+        if (typeof remediationRef === 'string' && remediationRef.trim()) {
+          patch.remediationRef = remediationRef.trim().slice(0, 200);
+        }
+        if (typeof triageNotes === 'string' && triageNotes.trim()) {
+          patch.triageNotes = triageNotes.trim().slice(0, 2000);
+        }
+        await graph.edit(notice, current.revision, patch);
+      });
+    },
+
     OpenOperationalReview({ reviewId, target, reason, recommendations }, context) {
       assertGovernanceKey('OperationalReview', reviewId);
       const binding = REVIEWABLE_TARGET_LINK[target.type];
@@ -1975,7 +2217,7 @@ function createEdits({ domainRelations }) {
             targetId: target.id,
             [binding.prop]: target.id,
             triggerCategory,
-            severity: ['leg_imbalance', 'margin_low', 'ledger_mismatch', 'activation_failure'].includes(triggerCategory) ? 'high' : 'medium',
+            severity: ['leg_imbalance', 'margin_low', 'ledger_mismatch', 'activation_failure', 'venue_api_change', 'venue_api_surface_drift'].includes(triggerCategory) ? 'high' : 'medium',
             status: 'pending_review',
             assessment: reason,
             ...(recommendations ? { recommendations } : {}),

@@ -151,6 +151,21 @@ export const SQL_FUNCTIONS = [
     typeClasses: [{ kind: 'function-kind', name: 'analytics-sql' }],
     renderHints: { category: 'market' },
   },
+  {
+    apiName: 'QueryOpenVenueApiChanges',
+    version: FN_VER,
+    description: '查询所有尚未闭环处置的外部交易场所 API 变更与破坏性公告（按官方发布时间倒序）',
+    parameters: empty,
+    returns: sqlRowsReturn,
+    dependencies: { objectTypes: ['VenueApiChangeNotice'] },
+    implementation: {
+      kind: 'ontology_sql',
+      sql: 'SELECT "noticeId", "title", "venueRef", "surfaceRef", "noticeKind", "severity", "mitigationStatus", "publishedAt", "effectiveAt", "sourceUrl" FROM "VenueApiChangeNotice" WHERE "mitigationStatus" NOT IN (\'mitigated\', \'not_applicable\', \'verified\') ORDER BY "publishedAt" DESC',
+      maxRows: 200,
+    },
+    typeClasses: [{ kind: 'function-kind', name: 'analytics-sql' }],
+    renderHints: { category: 'market' },
+  },
 ];
 
 export const EMBED_TEXT_LOCAL_DEFINITION = {
@@ -192,9 +207,24 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
     },
     returns: { type: 'object' },
     dependencies: {
-      objectTypes: ['TradingMandate', 'PlaybookProgram', 'Market', 'ExecutionVenue', 'SettlementUnit', 'TransferCorridor', 'MarginAccount', 'RiskPolicy', 'EvaluationReport', 'OperationalReview'],
+      objectTypes: ['TradingMandate', 'PlaybookProgram', 'Market', 'ExecutionVenue', 'VenueApiSurface', 'VenueApiChangeNotice', 'SettlementUnit', 'TransferCorridor', 'MarginAccount', 'RiskPolicy', 'EvaluationReport', 'OperationalReview'],
     },
     typeClasses: [{ kind: 'function-kind', name: 'brain-rust-compiler' }],
+  },
+  {
+    apiName: 'InspectVenueApiImpact',
+    description: '沿图谱计算指定交易场所的外部 API 变更与接口漂移影响半径（受影响 Rust Crate/服务、活跃市场、活跃驻场作战令、隔离保证金池及未闭环复核单）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['venue'],
+      properties: { venue: objRef('ExecutionVenue') },
+    },
+    returns: { type: 'object' },
+    dependencies: {
+      objectTypes: ['ExecutionVenue', 'VenueApiSurface', 'VenueApiChangeNotice', 'Market', 'TradingMandate', 'MarginAccount', 'OperationalReview'],
+    },
+    typeClasses: [{ kind: 'function-kind', name: 'venue-api-impact' }],
   },
   {
     apiName: 'AggregatePortfolioRiskSurface',
@@ -232,13 +262,14 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
         riskPolicyValid: { type: 'boolean' },
         ledgerReconciled: { type: 'boolean' },
         blockingReviewCount: { type: 'integer' },
+        blockingVenueApiNoticeCount: { type: 'integer' },
         hasSealedEvaluation: { type: 'boolean' },
         hasExternalReceipt: { type: 'boolean' },
         liveEligible: { type: 'boolean' },
         governanceOnly: { type: 'boolean', enum: [true] },
       },
     },
-    dependencies: { objectTypes: ['TradingMandate', 'PlaybookProgram', 'RiskPolicy', 'MarginAccount', 'EvaluationReport', 'ExecutionReceipt', 'OperationalReview'] },
+    dependencies: { objectTypes: ['TradingMandate', 'PlaybookProgram', 'RiskPolicy', 'MarginAccount', 'ExecutionVenue', 'VenueApiSurface', 'VenueApiChangeNotice', 'EvaluationReport', 'ExecutionReceipt', 'OperationalReview'] },
     typeClasses: [{ kind: 'function-kind', name: 'readiness-inspection' }],
   },
   {
@@ -415,7 +446,27 @@ export const GUARD_FUNCTIONS = [
       properties: { mandate: objRef('TradingMandate') },
     },
     returns: { type: 'boolean' },
-    dependencies: { objectTypes: ['TradingMandate', 'RiskPolicy', 'MarginAccount', 'OperationalReview'] },
+    dependencies: { objectTypes: ['TradingMandate', 'RiskPolicy', 'MarginAccount', 'ExecutionVenue', 'VenueApiSurface', 'VenueApiChangeNotice', 'OperationalReview'] },
+    typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
+  },
+  {
+    apiName: 'VenueApiNoticeTriageIsValid',
+    description: '校验场所接口变更分诊请求：目标公告必须存在，且标记为 mitigated 或 verified 时必须附带非空 PR/Commit 修复引用',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['notice', 'mitigationStatus'],
+      properties: {
+        notice: objRef('VenueApiChangeNotice'),
+        mitigationStatus: {
+          type: 'string',
+          enum: ['acknowledged', 'action_required', 'mitigated', 'not_applicable', 'verified'],
+        },
+        remediationRef: { type: 'string', minLength: 1, maxLength: 200 },
+      },
+    },
+    returns: { type: 'boolean' },
+    dependencies: { objectTypes: ['VenueApiChangeNotice'] },
     typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
   },
   {
@@ -611,6 +662,27 @@ export const EDIT_FUNCTIONS = [
     returns: objRef('Opportunity'),
     edits: true,
     dependencies: { objectTypes: ['Opportunity'] },
+  },
+  {
+    apiName: 'RecordVenueApiNoticeTriage',
+    description: '登记场所外部接口变更公告的分诊状态、修复 PR/Commit 引用与运维核查备注（保持上游公告证据不可变）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['notice', 'mitigationStatus'],
+      properties: {
+        notice: objRef('VenueApiChangeNotice'),
+        mitigationStatus: {
+          type: 'string',
+          enum: ['acknowledged', 'action_required', 'mitigated', 'not_applicable', 'verified'],
+        },
+        remediationRef: { type: 'string', minLength: 1, maxLength: 200 },
+        triageNotes: { type: 'string', minLength: 1, maxLength: 2000 },
+      },
+    },
+    returns: objRef('VenueApiChangeNotice'),
+    edits: true,
+    dependencies: { objectTypes: ['VenueApiChangeNotice'] },
   },
   {
     apiName: 'RecordExecutionReceipt',

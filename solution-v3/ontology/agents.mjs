@@ -5,20 +5,22 @@
 export const V3_AGENT_PROFILES = [
   {
     apiName: 'MarketIntelligenceAgent',
-    terms: ['underlying', 'market', 'venue', 'instrument', 'regime', 'opportunity', 'spread', 'funding', 'carry', 'cex', 'dex', 'mev', 'prediction', 'cost'],
-    objects: ['Underlying', 'SettlementUnit', 'TransferCorridor', 'Instrument', 'ExecutionVenue', 'Market', 'MarketRegime', 'Opportunity', 'OpportunityLeg', 'OperationalReview'],
+    terms: ['underlying', 'market', 'venue', 'instrument', 'regime', 'opportunity', 'spread', 'funding', 'carry', 'cex', 'dex', 'mev', 'prediction', 'cost', 'api', 'changelog', 'announcement'],
+    objects: ['Underlying', 'SettlementUnit', 'TransferCorridor', 'Instrument', 'ExecutionVenue', 'VenueApiSurface', 'VenueApiChangeNotice', 'Market', 'MarketRegime', 'Opportunity', 'OpportunityLeg', 'OperationalReview'],
     interfaces: ['ExecutionSurface', 'Observable', 'PointInTimeObservation', 'EvidenceBacked', 'RiskBearing', 'Reviewable'],
     functions: [
       'QueryObservableFeed', 'QueryEvidenceLineage', 'QueryOpportunityCostAudit', 'QueryCrossVenueFundingSurface',
+      'QueryOpenVenueApiChanges', 'InspectVenueApiImpact',
       'InspectObservableFreshness', 'InspectEvidenceLineage', 'SimulateOpportunitySensitivity',
       'ScanCrossVenueFundingOpportunities', 'ValidateFundingArbTriage',
     ],
-    actions: ['OpenOperationalReview', 'UpdateOpportunityCostAssumption', 'RecordOpportunityTriage', 'RelateV3DomainRecords'],
+    actions: ['OpenOperationalReview', 'UpdateOpportunityCostAssumption', 'RecordOpportunityTriage', 'RecordVenueApiNoticeTriage', 'RelateV3DomainRecords'],
     instructions: [
       { function: 'QueryObservableFeed', text: '先按 knownAt 检查跨市场截面新鲜度，再比较多维价差或事件隐含概率。' },
+      { function: 'QueryOpenVenueApiChanges', text: '巡检 Polymarket / Binance / Bybit 未闭环 API 变更公告，调用 InspectVenueApiImpact 定位受影响 Crate 与活跃作战令。' },
       { function: 'ScanCrossVenueFundingOpportunities', text: '比较跨交易所永续资金费率套利时，一律按真实 fundingIntervalHours（1h/2h/4h/8h）小时化后再扣除双边手续费与不利基差。' },
       { function: 'SimulateOpportunitySensitivity', text: '任何 executable=false 的候选机会必须先跑摩擦与滑点压力测试，缺成本项必标 partial。' },
-      { action: 'OpenOperationalReview', text: '发现成本不全、条款基差或毒流体制时，统一调用多态 Reviewable.openReview 开单。' },
+      { action: 'OpenOperationalReview', text: '发现成本不全、条款基差、接口破坏性变更或毒流体制时，统一调用多态 Reviewable.openReview 开单。' },
     ],
   },
   {
@@ -62,30 +64,30 @@ export const V3_AGENT_PROFILES = [
   },
   {
     apiName: 'StrategyDeploymentAgent',
-    terms: ['mandate', 'dispatch', 'compile', 'bundle', 'activate', 'suspend', 'retire', 'receipt', 'rust', 'ecs'],
-    objects: ['PlaybookProgram', 'TradingMandate', 'ExecutionReceipt', 'ExecutionTelemetry', 'RiskPolicy', 'OntologyScenario'],
+    terms: ['mandate', 'dispatch', 'compile', 'bundle', 'activate', 'suspend', 'retire', 'receipt', 'rust', 'ecs', 'api', 'notice'],
+    objects: ['PlaybookProgram', 'TradingMandate', 'ExecutionReceipt', 'ExecutionTelemetry', 'RiskPolicy', 'VenueApiSurface', 'VenueApiChangeNotice', 'OntologyScenario'],
     interfaces: ['RiskBearing', 'Reviewable', 'EvidenceBacked', 'ProcessLog', 'Scenario'],
-    functions: ['CompileMandateToRustBundle', 'QueryActiveMandates', 'QueryProcessTransitions', 'InspectMandateReadiness', 'InspectProcessBottlenecks'],
+    functions: ['CompileMandateToRustBundle', 'QueryActiveMandates', 'QueryOpenVenueApiChanges', 'InspectVenueApiImpact', 'QueryProcessTransitions', 'InspectMandateReadiness', 'InspectProcessBottlenecks'],
     actions: [
       'CreateTradingMandate', 'TransitionTradingMandate', 'ActivateMandate',
       'RecordExecutionReceipt', 'RecordMandateActivated', 'RecordMandateActivationFailed',
       'RequestSuspendMandate', 'RecordMandateSuspended', 'RequestRetireMandate', 'RecordMandateRetired',
-      'OpenOperationalReview',
+      'RecordVenueApiNoticeTriage', 'OpenOperationalReview',
     ],
     instructions: [
-      { function: 'CompileMandateToRustBundle', text: '从图谱中的 Market 精度、Venue 接口能力、PlaybookProgram 与 RiskPolicy 自动编译 Rust 执行包规格，禁止手抄死配置。' },
+      { function: 'CompileMandateToRustBundle', text: '从图谱中的 Market 精度、Venue 接口能力、VenueApiChangeNotice 兼容性、PlaybookProgram 与 RiskPolicy 自动编译 Rust 执行包规格，禁止手抄死配置。' },
       { function: 'InspectMandateReadiness', text: '切换期望态前核验门禁就绪度，宿主机启停由前线 Rust 守护进程验签执行并回写 ExecutionReceipt。' },
     ],
   },
   {
     apiName: 'TradingOperationsAgent',
-    terms: ['telemetry', 'markout', 'toxicity', 'reconciliation', 'margin', 'imbalance', 'review'],
-    objects: ['Portfolio', 'MarginAccount', 'Balance', 'PositionGroup', 'Position', 'ExecutionTelemetry', 'OperationalReview'],
+    terms: ['telemetry', 'markout', 'toxicity', 'reconciliation', 'margin', 'imbalance', 'review', 'api', 'announcement', 'deprecation'],
+    objects: ['Portfolio', 'MarginAccount', 'Balance', 'PositionGroup', 'Position', 'ExecutionTelemetry', 'VenueApiSurface', 'VenueApiChangeNotice', 'OperationalReview'],
     interfaces: ['Observable', 'PointInTimeObservation', 'Reconcilable', 'Reviewable', 'EvidenceBacked', 'ProcessLog'],
-    functions: ['QueryObservableFeed', 'QueryUnreconciledLedgerItems', 'QueryActiveMandates', 'QueryProcessTransitions', 'InspectObservableFreshness', 'InspectProcessBottlenecks'],
-    actions: ['AdvancePositionGroup', 'AdvanceOperationalReview', 'OpenOperationalReview', 'RecordExecutionReceipt', 'RelateV3DomainRecords'],
+    functions: ['QueryObservableFeed', 'QueryUnreconciledLedgerItems', 'QueryActiveMandates', 'QueryOpenVenueApiChanges', 'InspectVenueApiImpact', 'QueryProcessTransitions', 'InspectObservableFreshness', 'InspectProcessBottlenecks'],
+    actions: ['AdvancePositionGroup', 'AdvanceOperationalReview', 'RecordVenueApiNoticeTriage', 'OpenOperationalReview', 'RecordExecutionReceipt', 'RelateV3DomainRecords'],
     instructions: [
-      { function: 'InspectProcessBottlenecks', text: '监控多腿头寸包 LegImbalanced、作战令 ActivationFailed 及复核工单 SLA 超时卡点。' },
+      { function: 'InspectProcessBottlenecks', text: '监控多腿头寸包 LegImbalanced、作战令 ActivationFailed、场所破坏性 API 变更及复核工单 SLA 超时卡点。' },
     ],
   },
 ];

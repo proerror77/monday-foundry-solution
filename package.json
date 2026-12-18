@@ -22,6 +22,7 @@
     "install:unified": "node scripts/install-unified-foundry.mjs",
     "install:v3": "node scripts/install-monday-v3.mjs",
     "pack:apollo:v3": "node scripts/install-monday-v3.mjs --pack dist/apollo-v3",
+    "watch:venue-apis": "node scripts/sync-venue-api-notices.mjs",
     "seed:rsi-directives": "node scripts/seed-rsi-directives.mjs"
   },
   "dependencies": {
