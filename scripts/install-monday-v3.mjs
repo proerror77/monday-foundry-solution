@@ -742,8 +742,11 @@ export async function provisionOperationsSpec(orgClient, operationsSpec = {}, { 
           summary.computeEndpoints.registered += 1;
         } catch (epErr) {
           const msg = String(epErr?.message ?? '');
+          const isLoopbackHttp = /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\//i.test(String(ep.endpointUrl ?? ''));
           if (epErr?.status === 500 || /^500\b|ENOTFOUND|EAI_AGAIN|EAI_NONAME/i.test(msg)) {
             summary.computeEndpoints.dnsSkipped = (summary.computeEndpoints.dnsSkipped ?? 0) + 1;
+          } else if (isLoopbackHttp && epErr?.status === 400 && /must use https|loopback|private/i.test(msg)) {
+            summary.computeEndpoints.loopbackPolicySkipped = (summary.computeEndpoints.loopbackPolicySkipped ?? 0) + 1;
           } else {
             throw epErr;
           }

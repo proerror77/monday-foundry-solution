@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
-  "version": "3.2.3",
-  "digest": "5cf751c4df49dc250180aa62d4e8a4c7bd4dfc1c8a660ae1da0c8fb366a555d4",
+  "version": "3.3.1",
+  "digest": "12de17f12f36f11153adc7d26a92f48f6de5634af19bb88ce28c5f5d46ba71a1",
   "document": {
     "id": "MondayV3",
-    "version": "3.2.3",
+    "version": "3.3.1",
     "sharedProperties": [
       {
         "description": "物理事件发生时间（交易所撮合或区块打包时间）",
@@ -7574,8 +7574,24 @@
               }
             },
             {
+              "from": "Draft",
+              "to": "AwaitingApproval",
+              "action": "TransitionTradingMandate",
+              "execution": {
+                "subject": "mandate"
+              }
+            },
+            {
               "from": "ShadowProbing",
               "to": "PaperSimulating",
+              "action": "TransitionTradingMandate",
+              "execution": {
+                "subject": "mandate"
+              }
+            },
+            {
+              "from": "ShadowProbing",
+              "to": "AwaitingApproval",
               "action": "TransitionTradingMandate",
               "execution": {
                 "subject": "mandate"
@@ -7649,6 +7665,22 @@
               "from": "Authorized",
               "to": "Activating",
               "action": "ActivateMandate",
+              "execution": {
+                "subject": "mandate"
+              }
+            },
+            {
+              "from": "Activating",
+              "to": "ShadowProbing",
+              "action": "RecordMandateActivated",
+              "execution": {
+                "subject": "mandate"
+              }
+            },
+            {
+              "from": "Activating",
+              "to": "PaperSimulating",
+              "action": "RecordMandateActivated",
               "execution": {
                 "subject": "mandate"
               }

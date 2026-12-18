@@ -64,7 +64,9 @@ export const V3_MACHINERY = [
     [null, 'PaperSimulating'],
     ...same([
       ['Draft', 'ShadowProbing'],
+      ['Draft', 'AwaitingApproval'],
       ['ShadowProbing', 'PaperSimulating'],
+      ['ShadowProbing', 'AwaitingApproval'],
       ['PaperSimulating', 'AwaitingApproval'],
       ['PausedByRegimeOrRisk', 'ShadowProbing'],
       ['PausedByRegimeOrRisk', 'PaperSimulating'],
@@ -75,6 +77,8 @@ export const V3_MACHINERY = [
     ], 'TransitionTradingMandate', 'mandate'),
     edge('AwaitingApproval', 'Authorized', 'ApproveMandate', 'mandate'),
     edge('Authorized', 'Activating', 'ActivateMandate', 'mandate'),
+    edge('Activating', 'ShadowProbing', 'RecordMandateActivated', 'mandate'),
+    edge('Activating', 'PaperSimulating', 'RecordMandateActivated', 'mandate'),
     edge('Activating', 'LiveGuarded', 'RecordMandateActivated', 'mandate'),
     edge('Activating', 'ActivationFailed', 'RecordMandateActivationFailed', 'mandate'),
     ...same([
