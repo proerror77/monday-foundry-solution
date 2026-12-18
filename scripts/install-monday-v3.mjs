@@ -65,7 +65,7 @@ export const V3_APOLLO_COMPATIBILITY = Object.freeze({
 export const USAGE = `npm run -s install:v3 -- [options]
 npm run -s pack:apollo:v3 -- [options]
 
-Packages MondayV3 (3.0.0) into an MDN-Apollo v0.7.0 content-addressed release archive or installs/verifies
+Packages MondayV3 into an MDN-Apollo v0.7.0 content-addressed release archive or installs/verifies
 the sealed SolutionPackage on a unified MDN Foundry endpoint inside its own RLS-isolated namespace.
 
 Options:

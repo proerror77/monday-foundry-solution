@@ -217,7 +217,8 @@ export function createEdits({ domainRelations }) {
     RelateV3DomainRecords({ domain, objectTypes }, context) {
       const allowedTypes = Array.isArray(objectTypes) && objectTypes.length > 0 ? new Set(objectTypes) : null;
       const specs = domainRelations.filter((r) => r.domain === domain && (!allowedTypes || allowedTypes.has(r.type)));
-      const anchor = { type: 'OperationalReview', id: `relate:${domain}` };
+      const anchorSuffix = allowedTypes ? `:${[...allowedTypes].sort().join(',')}` : '';
+      const anchor = { type: 'OperationalReview', id: `relate:${domain}${anchorSuffix}` };
       return context.edit(anchor, async (graph) => {
         for (const spec of specs) {
           const rows = await queryAll(graph, { type: spec.type, limit: 100 });
