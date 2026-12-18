@@ -391,11 +391,11 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
       mode: 'stream',
       rows: [
         {
-          key: 'src:venue:polymarket',
+          key: 'src:market:polymarket',
           properties: {
-            venueId: 'src:venue:polymarket',
+            venueId: 'src:market:polymarket',
             title: 'Polymarket',
-            venueCode: 'POLYMARKET',
+            venueCode: 'polymarket',
             kind: 'prediction_clob',
             exchangeModel: 'hybrid',
             timeRegime: 'continuous_clob',
@@ -403,11 +403,11 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
           },
         },
         {
-          key: 'src:venue:binance',
+          key: 'src:market:binance',
           properties: {
-            venueId: 'src:venue:binance',
+            venueId: 'src:market:binance',
             title: 'Binance',
-            venueCode: 'BINANCE',
+            venueCode: 'binance',
             kind: 'exchange',
             exchangeModel: 'cex',
             timeRegime: 'continuous_clob',
@@ -415,11 +415,11 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
           },
         },
         {
-          key: 'src:venue:bybit',
+          key: 'src:market:bybit',
           properties: {
-            venueId: 'src:venue:bybit',
+            venueId: 'src:market:bybit',
             title: 'Bybit',
-            venueCode: 'BYBIT',
+            venueCode: 'bybit',
             kind: 'exchange',
             exchangeModel: 'cex',
             timeRegime: 'continuous_clob',
@@ -441,7 +441,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
       surfaces: [{
         surfaceId: e2eSurfaceId,
         title: 'Polymarket Predictions 官方变更日志',
-        venueRef: 'src:venue:polymarket',
+        venueRef: 'src:market:polymarket',
         surfaceKey: 'predictions-changelog',
         sourceKind: 'changelog_md',
         sourceUrl: 'https://docs.polymarket.com/changelog/predictions.md',
@@ -456,7 +456,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
       notices: [{
         noticeId: e2eNoticeId,
         title: 'Polymarket: Dec 18 Empty Order Book Hash',
-        venueRef: 'src:venue:polymarket',
+        venueRef: 'src:market:polymarket',
         surfaceRef: e2eSurfaceId,
         externalNoticeId: 'pm-cl:2026-12-09:e2e-dec18',
         noticeKind: 'api_breaking',
@@ -489,7 +489,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     }
 
     const impactBefore = await apolloClient.call('InspectVenueApiImpact', {
-      venue: { type: 'ExecutionVenue', id: 'src:venue:polymarket' },
+      venue: { type: 'ExecutionVenue', id: 'src:market:polymarket' },
     });
     assert.equal(impactBefore.approvalBlocked, true);
     assert.equal(impactBefore.blockingNoticeCount, 1);
@@ -527,7 +527,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
       triageNotes: 'Adapted in PR #1577 and #1578.',
     });
     const impactStillReviewBlocked = await apolloClient.call('InspectVenueApiImpact', {
-      venue: { type: 'ExecutionVenue', id: 'src:venue:polymarket' },
+      venue: { type: 'ExecutionVenue', id: 'src:market:polymarket' },
     });
     assert.equal(impactStillReviewBlocked.approvalBlocked, true);
 
@@ -542,7 +542,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     });
 
     const impactAfter = await apolloClient.call('InspectVenueApiImpact', {
-      venue: { type: 'ExecutionVenue', id: 'src:venue:polymarket' },
+      venue: { type: 'ExecutionVenue', id: 'src:market:polymarket' },
     });
     assert.equal(impactAfter.approvalBlocked, false);
     assert.equal(impactAfter.blockingNoticeCount, 0);
@@ -554,7 +554,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
       notices: [{
         noticeId: e2eNoticeId,
         title: 'Polymarket: Dec 18 Empty Order Book Hash',
-        venueRef: 'src:venue:polymarket',
+        venueRef: 'src:market:polymarket',
         surfaceRef: e2eSurfaceId,
         externalNoticeId: 'pm-cl:2026-12-09:e2e-dec18',
         noticeKind: 'api_breaking',

@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.4.0",
-  "digest": "ddacf6246879c71651eaca13e6856e2ce913876561c512d3ab92c46a01c180a5",
+  "digest": "73958a4ef001cceee79c3bd5faa6318f749b87019dc2a40308957bcdd91fe45c",
   "document": {
     "id": "MondayV3",
     "version": "3.4.0",
@@ -12462,7 +12462,7 @@
       },
       {
         "apiName": "RelateV3DomainRecords",
-        "description": "幂等补齐指定业务域所有对象外键对应的图谱关系边（Link）",
+        "description": "幂等补齐指定业务域（或其中指定对象类型子集）所有对象外键对应的图谱关系边（Link）",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -12480,6 +12480,15 @@
                 "Risk",
                 "Research"
               ]
+            },
+            "objectTypes": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "uniqueItems": true
             }
           }
         },
@@ -15223,7 +15232,7 @@
       },
       {
         "apiName": "RelateV3DomainRecords",
-        "description": "幂等补齐指定业务域所有外键关联的图谱关系边（Link）",
+        "description": "幂等补齐指定业务域（或其中指定对象类型子集）所有外键关联的图谱关系边（Link）",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -15241,6 +15250,15 @@
                 "Risk",
                 "Research"
               ]
+            },
+            "objectTypes": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "uniqueItems": true
             }
           }
         },
