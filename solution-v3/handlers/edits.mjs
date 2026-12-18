@@ -148,9 +148,11 @@ export function createEdits({ domainRelations }) {
       const doc = await graph.read(mandate);
       const patch = { state: toState };
       let receiptObservedAt = null;
+      let receiptPayloadDigest = null;
       if (receipt) {
         const rec = await graph.read(receipt);
         receiptObservedAt = rec.properties?.observedAt ?? null;
+        receiptPayloadDigest = rec.properties?.payloadDigest ?? null;
         patch.lastReceiptRef = receipt.id;
       }
       if (['ShadowProbing', 'PaperSimulating', 'Activating', 'LiveGuarded'].includes(toState)) {
@@ -169,15 +171,18 @@ export function createEdits({ domainRelations }) {
       if (['LiveGuarded', 'ShadowProbing', 'PaperSimulating'].includes(toState) && receipt) {
         patch.observedState = 'active';
         patch.observedAt = receiptObservedAt ?? new Date().toISOString();
+        if (receiptPayloadDigest) patch.observedDigest = receiptPayloadDigest;
         patch.syncDriftStatus = 'in_sync';
         patch.heartbeatAgeSeconds = 0;
       } else if (toState === 'Suspended') {
         patch.observedState = 'suspended';
         patch.observedAt = receiptObservedAt ?? new Date().toISOString();
+        if (receiptPayloadDigest) patch.observedDigest = receiptPayloadDigest;
         patch.syncDriftStatus = 'in_sync';
       } else if (toState === 'Retired') {
         patch.observedState = 'retired';
         patch.observedAt = receiptObservedAt ?? new Date().toISOString();
+        if (receiptPayloadDigest) patch.observedDigest = receiptPayloadDigest;
         patch.syncDriftStatus = 'in_sync';
       } else if (toState === 'ActivationFailed') {
         patch.observedState = 'unknown';
@@ -280,7 +285,7 @@ export function createEdits({ domainRelations }) {
       assertGovernanceKey('OperationalReview', reviewId);
       const binding = REVIEWABLE_TARGET_LINK[target.type];
       if (!binding) throw new Error(`Type ${target.type} does not implement Reviewable`);
-      const actor = context.principal?.owner ?? 'monday-automate';
+      const actor = context.principal?.actorOwner ?? context.principal?.owner ?? 'monday-automate';
       const effectiveReviewId = resolveOperationalReviewId(reviewId, target);
       const reviewRef = { type: 'OperationalReview', id: effectiveReviewId };
 
@@ -373,7 +378,7 @@ export function createEdits({ domainRelations }) {
       targetMarketRefs = [], marginAccountRefs = [],
     }, context) {
       assertGovernanceKey('TradingMandate', mandateId);
-      const actor = context.principal?.owner ?? 'operator';
+      const actor = context.principal?.actorOwner ?? context.principal?.owner ?? 'operator';
       const state = initialState ?? (environment === 'shadow' ? 'ShadowProbing' : 'PaperSimulating');
       const mandateRef = { type: 'TradingMandate', id: mandateId };
 
@@ -391,6 +396,7 @@ export function createEdits({ domainRelations }) {
           environment,
           desiredState: state === 'Draft' ? 'suspended' : 'active',
           observedState: 'unknown',
+          ...(state === 'Draft' ? { syncDriftStatus: 'in_sync' } : {}),
           allocatedCapital: { assetId: capitalAsset, amount: capitalAmount },
           configDigest,
           requestedBy: actor,
@@ -436,7 +442,55 @@ export function createEdits({ domainRelations }) {
 
     TransitionTradingMandate: transitionMandate,
     ActivateMandate: (input, context) => transitionMandate({ ...input, toState: 'Activating' }, context),
-    RecordMandateActivated: (input, context) => transitionMandate({ ...input, toState: 'LiveGuarded' }, context),
+    RecordMandateActivated({ mandate, receipt }, context) {
+      return context.edit(mandate, async (graph) => {
+        const doc = await graph.read(mandate);
+        const env = doc.properties?.environment ?? 'shadow';
+        let toState = 'ShadowProbing';
+        if (env === 'paper') {
+          toState = 'PaperSimulating';
+        } else if (env === 'live') {
+          const policyId = doc.properties?.riskPolicyRef;
+          const policy = policyId ? await tryRead(graph, { type: 'RiskPolicy', id: policyId }) : null;
+          if (!policy?.properties?.allowLiveExecution) {
+            throw new Error(`Fail-closed: live TradingMandate '${mandate.id}' cannot enter LiveGuarded while RiskPolicy.allowLiveExecution is false`);
+          }
+          toState = 'LiveGuarded';
+        }
+        let receiptObservedAt = null;
+        let receiptPayloadDigest = null;
+        if (receipt) {
+          const rec = await graph.read(receipt);
+          receiptObservedAt = rec.properties?.observedAt ?? null;
+          receiptPayloadDigest = rec.properties?.payloadDigest ?? null;
+        }
+        const patch = {
+          state: toState,
+          desiredState: 'active',
+          observedState: 'active',
+          observedAt: receiptObservedAt ?? new Date().toISOString(),
+          syncDriftStatus: 'in_sync',
+          heartbeatAgeSeconds: 0,
+          ...(receipt ? { lastReceiptRef: receipt.id } : {}),
+          ...(receiptPayloadDigest ? { observedDigest: receiptPayloadDigest } : {}),
+        };
+        await graph.edit(mandate, doc.revision, patch);
+        if (receipt) {
+          const existingLinks = await graph.follow(mandate, 'lastReceipt');
+          let alreadyLinked = false;
+          for (const item of existingLinks) {
+            if (item.ref.id === receipt.id) {
+              alreadyLinked = true;
+            } else {
+              await graph.unlink({ type: 'TradingMandateLastReceipt', from: mandate, to: item.ref });
+            }
+          }
+          if (!alreadyLinked) {
+            await graph.link({ type: 'TradingMandateLastReceipt', from: mandate, to: receipt });
+          }
+        }
+      });
+    },
     RecordMandateActivationFailed: (input, context) => transitionMandate({ ...input, toState: 'ActivationFailed' }, context),
     RequestSuspendMandate: (input, context) => transitionMandate({ ...input, toState: 'SuspensionRequested' }, context),
     RecordMandateSuspended: (input, context) => transitionMandate({ ...input, toState: 'Suspended' }, context),
@@ -451,7 +505,7 @@ export function createEdits({ domainRelations }) {
     },
 
     ConfirmTradingDecisionOutcome({ decision, revision, observation, assessment, lesson, appliesWhen }, context) {
-      const reviewer = context.principal?.owner ?? 'independent-evaluator';
+      const reviewer = context.principal?.actorOwner ?? context.principal?.owner ?? 'independent-evaluator';
       return context.edit(decision, async (graph) => {
         await graph.read(decision);
         const o = await graph.read(observation);

@@ -110,8 +110,10 @@ export const guards = {
     if (!doc) return false;
     const mp = doc.properties;
 
-    // 1. Strict four-eyes separation: approver cannot equal requester
-    if (!principal?.owner || !mp.requestedBy || principal.owner === mp.requestedBy) return false;
+    // 1. Strict four-eyes separation using individual actorOwner (not shared org: scope)
+    const approverActor = principal?.actorOwner ?? principal?.owner;
+    if (!approverActor || !mp.requestedBy || approverActor === mp.requestedBy) return false;
+    if (mp.requestedBy.startsWith('org:') || approverActor.startsWith('org:')) return false;
 
     // 2. RiskPolicy must exist
     const policy = mp.riskPolicyRef

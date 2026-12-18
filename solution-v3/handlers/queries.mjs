@@ -236,20 +236,43 @@ export const queries = {
         const principalUsd = Number.isFinite(maxOrderUsd) && maxOrderUsd > 0
           ? Math.min(allocatedUsdRaw, maxOrderUsd)
           : allocatedUsdRaw;
+        const marketFeeBpsList = markets
+          .map((m) => (Number.isFinite(Number(m.feePpm)) && Number(m.feePpm) > 0 ? Number(m.feePpm) / 100 : null))
+          .filter((v) => v !== null);
+        const derivedCexFeeBps = marketFeeBpsList.length > 0
+          ? Number(Math.max(...marketFeeBpsList).toFixed(4))
+          : Number(rp.maxSlippageBps ?? 10.0);
+        const derivedSlipBps = Math.min(25.0, Number(rp.maxSlippageBps ?? 15.0));
         mevSearcherParams = {
           principalUsd,
-          minNetBps: 5.0,
-          cexFeeBps: 10.0,
-          cexSlippageBps: Math.min(25.0, Number(rp.maxSlippageBps ?? 15.0)),
-          maxCexAgeMs: 15_000,
+          minNetBps: Number(Math.max(1.0, Math.min(derivedSlipBps, 10.0)).toFixed(4)),
+          cexFeeBps: derivedCexFeeBps,
+          cexSlippageBps: derivedSlipBps,
+          maxCexAgeMs: Number(rp.maxSingleLegUnhedgedMs ? Math.max(5_000, Number(rp.maxSingleLegUnhedgedMs) * 20) : 15_000),
           researchOnly: !Boolean(rp.allowLiveExecution),
           executable: false,
         };
       }
     }
 
+    const executionMode = Boolean(rp.allowLiveExecution) && mp.environment === 'live'
+      ? 'live_guarded'
+      : mp.environment;
+
     return {
       schemaVersion: 'monday.ontology_compiled_bundle.v3_1',
+      runtimeContract: {
+        schemaVersion: 'monday.runtime_bundle.v1',
+        mandateId: mp.mandateId,
+        programId: mp.programRef,
+        environment: mp.environment,
+        executionMode,
+        allowLiveExecution: Boolean(rp.allowLiveExecution),
+        maxOrderNotionalUsd: rp.maxOrderNotionalUsd ?? null,
+        maxSlippageBps: rp.maxSlippageBps ?? null,
+        configDigest: mp.configDigest,
+        marketCount: markets.length,
+      },
       mandateId: mp.mandateId,
       programId: mp.programRef,
       computeEndpointResourceId: mp.computeEndpointResourceId,

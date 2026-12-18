@@ -59,62 +59,19 @@ export const V3_TIMESERIES_SYNCS = [
   { sync: 'portfolio-equity-usd', objectType: 'Portfolio', property: 'equitySeriesRef', unit: 'base_asset', valueKind: 'numeric' },
 ];
 
-/** Multi-Cloud Compute Fabric registered into Foundry Native `compute_endpoints`. */
+/** Verified Reachable Compute Fabric registered into Foundry Native `compute_endpoints` (zero fake placeholder URLs). */
 export const V3_MULTI_CLOUD_ENDPOINTS = [
   {
-    name: 'gcp-tyo-control-plane',
+    name: 'gcp-monday-funding-scorer',
     provider: 'gcp',
     region: 'asia-northeast1',
-    tier: 'control_and_sealed_holdout',
+    tier: 'control_and_scoring_compute',
     kind: 'optimizer',
     executionMode: 'sync',
-    endpointUrl: 'https://asia-northeast1-aiplatform.googleapis.com/v1/monday-control-plane-gcp',
+    endpointUrl: 'http://127.0.0.1:4795/v1/score',
+    healthUrl: 'http://127.0.0.1:4795/health',
     boundFunctions: ['CompileMandateToRustBundle', 'AggregatePortfolioRiskSurface'],
-    description: 'GCP 东京控制中枢（Foundry + Apollo Hub + SEALED_HOLDOUT 隔离盲测核验节点）',
-  },
-  {
-    name: 'aliyun-tyo-ecs-edge',
-    provider: 'alibabacloud_ecs',
-    region: 'ap-northeast-1',
-    tier: 'low_latency_rust_edge',
-    kind: 'optimizer',
-    executionMode: 'sync',
-    endpointUrl: 'https://ecs.ap-northeast-1.aliyuncs.com/v1/bybit-paper-tyo',
-    boundFunctions: ['InspectMandateReadiness'],
-    description: '阿里云东京前端低延迟 ECS（驻场运行纯 Rust BSC MEV Searcher、17 市场采集与 Bybit 纸面引擎）',
-  },
-  {
-    name: 'aliyun-ack-cpu-spot',
-    provider: 'alibabacloud_ack',
-    region: 'ap-northeast-1',
-    tier: 'batch_backtest_cpu_spot',
-    kind: 'gpu_compute',
-    executionMode: 'async_callback',
-    endpointUrl: 'https://cs.ap-northeast-1.aliyuncs.com/v1/ack-cpu-spot',
-    boundFunctions: [],
-    description: '阿里云 ACK CPU Spot 弹性集群（workload=backtest 大规模 Walk-Forward 回测与成本敏感性扫描）',
-  },
-  {
-    name: 'google-colab-gpu-lab',
-    provider: 'google_colab',
-    region: 'ephemeral_global',
-    tier: 'ephemeral_gpu_high_mem_lab',
-    kind: 'gpu_compute',
-    executionMode: 'async_callback',
-    endpointUrl: 'https://colab.research.google.com/v1/monday-gpu-lab',
-    boundFunctions: [],
-    description: 'Google Colab 按需 GPU(T4/L4/A100)/大内存实验沙箱（仅投递脱敏训练集，零密钥、零 Holdout 接触）',
-  },
-  {
-    name: 'aws-tyo-us-edge-slot',
-    provider: 'aws_ec2',
-    region: 'ap-northeast-1_us-east-1',
-    tier: 'low_latency_rust_edge_reserved',
-    kind: 'ml_model',
-    executionMode: 'sync',
-    endpointUrl: 'https://ec2.ap-northeast-1.amazonaws.com/v1/monday-edge-slot',
-    boundFunctions: [],
-    description: 'AWS 东京/美东前端低延迟 ECS 预留接入槽（贴近日本撮合引擎与美东 Polymarket/Kalshi/Coinbase）',
+    description: 'GCP 东京本机只读跨所资金费率成本与压力评分计算模块（仅允许已通过真实 HTTP 探活的可达端点注册）',
   },
 ];
 

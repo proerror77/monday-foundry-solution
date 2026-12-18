@@ -312,6 +312,7 @@ test('Submission guards, four-eyes Mandate approval, PositionGroup risk aggregat
         portfolioRef: 'src:port:main',
         riskPolicyRef: 'gov:risk:1',
         marginAccountRefs: ['src:acc:bybit'],
+        environment: 'shadow',
         requestedBy: 'strategy-deployment-agent',
         state: 'AwaitingApproval',
         desiredState: 'active',
@@ -350,18 +351,18 @@ test('Submission guards, four-eyes Mandate approval, PositionGroup risk aggregat
   assert.equal(await guards.ProgramAddressesActiveDirectives({ addressedDirectiveRefs: [] }, { objects: g.objects }), false);
   assert.equal(await guards.ProgramAddressesActiveDirectives({ addressedDirectiveRefs: ['gov:dir:active'] }, { objects: g.objects }), true);
 
-  // Four-eyes MandateApprovalIsEligible: rejects self-approval, accepts independent risk approver!
+  // Four-eyes MandateApprovalIsEligible: rejects self-approval (including shared org: scope), accepts independent actorOwner!
   assert.equal(
     await guards.MandateApprovalIsEligible(
       { mandate: { type: 'TradingMandate', id: 'gov:mandate:1' } },
-      { objects: g.objects, principal: { owner: 'strategy-deployment-agent' } },
+      { objects: g.objects, principal: { owner: 'org:monday', actorOwner: 'strategy-deployment-agent' } },
     ),
     false,
   );
   assert.equal(
     await guards.MandateApprovalIsEligible(
       { mandate: { type: 'TradingMandate', id: 'gov:mandate:1' } },
-      { objects: g.objects, principal: { owner: 'portfolio-risk-agent' } },
+      { objects: g.objects, principal: { owner: 'org:monday', actorOwner: 'portfolio-risk-agent' } },
     ),
     true,
   );
@@ -381,9 +382,31 @@ test('Submission guards, four-eyes Mandate approval, PositionGroup risk aggregat
     g.context('strategy-deployment-agent'),
   );
   const afterAct = g.records.get('TradingMandate:gov:mandate:1').properties;
-  assert.equal(afterAct.state, 'LiveGuarded');
+  assert.equal(afterAct.state, 'ShadowProbing');
   assert.equal(afterAct.observedState, 'active');
   assert.equal(afterAct.observedAt, receiptAt);
+  assert.equal(afterAct.observedDigest, SHA_A);
+
+  // Live mandate with allowLiveExecution=false must fail closed on RecordMandateActivated
+  g.records.set('TradingMandate:gov:mandate:live-blocked', {
+    revision: 1,
+    properties: {
+      mandateId: 'gov:mandate:live-blocked',
+      riskPolicyRef: 'gov:risk:1',
+      environment: 'live',
+      state: 'Activating',
+    },
+  });
+  await assert.rejects(
+    edits.RecordMandateActivated(
+      {
+        mandate: { type: 'TradingMandate', id: 'gov:mandate:live-blocked' },
+        receipt: { type: 'ExecutionReceipt', id: 'rcpt:host:1' },
+      },
+      g.context('strategy-deployment-agent'),
+    ),
+    /allowLiveExecution is false/i,
+  );
 
   await edits.RecordMandateSuspended(
     {
