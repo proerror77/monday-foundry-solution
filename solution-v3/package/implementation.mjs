@@ -2109,8 +2109,9 @@ function createEdits({ domainRelations }) {
   }
 
   const editHandlers = {
-    RelateV3DomainRecords({ domain }, context) {
-      const specs = domainRelations.filter((r) => r.domain === domain);
+    RelateV3DomainRecords({ domain, objectTypes }, context) {
+      const allowedTypes = Array.isArray(objectTypes) && objectTypes.length > 0 ? new Set(objectTypes) : null;
+      const specs = domainRelations.filter((r) => r.domain === domain && (!allowedTypes || allowedTypes.has(r.type)));
       const anchor = { type: 'OperationalReview', id: `relate:${domain}` };
       return context.edit(anchor, async (graph) => {
         for (const spec of specs) {

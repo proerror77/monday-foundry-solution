@@ -14,8 +14,8 @@ export const BATCH1_VENUE_API_SURFACES = Object.freeze([
   // --- Polymarket (4 authoritative surfaces) ---
   {
     venueSlug: 'polymarket',
-    venueRef: 'src:venue:polymarket',
-    venueCode: 'POLYMARKET',
+    venueRef: 'src:market:polymarket',
+    venueCode: 'polymarket',
     surfaceKey: 'predictions-changelog',
     title: 'Polymarket Predictions 官方变更日志',
     sourceKind: 'changelog_md',
@@ -27,8 +27,8 @@ export const BATCH1_VENUE_API_SURFACES = Object.freeze([
   },
   {
     venueSlug: 'polymarket',
-    venueRef: 'src:venue:polymarket',
-    venueCode: 'POLYMARKET',
+    venueRef: 'src:market:polymarket',
+    venueCode: 'polymarket',
     surfaceKey: 'data-api-v2-openapi',
     title: 'Polymarket Data API v2 OpenAPI 规范',
     sourceKind: 'openapi_json',
@@ -40,8 +40,8 @@ export const BATCH1_VENUE_API_SURFACES = Object.freeze([
   },
   {
     venueSlug: 'polymarket',
-    venueRef: 'src:venue:polymarket',
-    venueCode: 'POLYMARKET',
+    venueRef: 'src:market:polymarket',
+    venueCode: 'polymarket',
     surfaceKey: 'polybolt-ws-asyncapi',
     title: 'Polymarket PolyBolt WS AsyncAPI 规范',
     sourceKind: 'asyncapi_json',
@@ -53,8 +53,8 @@ export const BATCH1_VENUE_API_SURFACES = Object.freeze([
   },
   {
     venueSlug: 'polymarket',
-    venueRef: 'src:venue:polymarket',
-    venueCode: 'POLYMARKET',
+    venueRef: 'src:market:polymarket',
+    venueCode: 'polymarket',
     surfaceKey: 'rs-clob-client-v2-releases',
     title: 'Polymarket Rust SDK (rs-clob-client-v2) Release',
     sourceKind: 'github_releases',
@@ -68,8 +68,8 @@ export const BATCH1_VENUE_API_SURFACES = Object.freeze([
   // --- Binance (4 authoritative surfaces) ---
   {
     venueSlug: 'binance',
-    venueRef: 'src:venue:binance',
-    venueCode: 'BINANCE',
+    venueRef: 'src:market:binance',
+    venueCode: 'binance',
     surfaceKey: 'announcements-api-updates',
     title: 'Binance 官方公告：API Updates (catalogId=51)',
     sourceKind: 'announcement_api',
@@ -81,8 +81,8 @@ export const BATCH1_VENUE_API_SURFACES = Object.freeze([
   },
   {
     venueSlug: 'binance',
-    venueRef: 'src:venue:binance',
-    venueCode: 'BINANCE',
+    venueRef: 'src:market:binance',
+    venueCode: 'binance',
     surfaceKey: 'announcements-delisting',
     title: 'Binance 官方公告：现货与合约下架 (catalogId=161)',
     sourceKind: 'announcement_api',
@@ -94,8 +94,8 @@ export const BATCH1_VENUE_API_SURFACES = Object.freeze([
   },
   {
     venueSlug: 'binance',
-    venueRef: 'src:venue:binance',
-    venueCode: 'BINANCE',
+    venueRef: 'src:market:binance',
+    venueCode: 'binance',
     surfaceKey: 'announcements-maintenance',
     title: 'Binance 官方公告：系统维护与充提升级 (catalogId=157)',
     sourceKind: 'announcement_api',
@@ -107,8 +107,8 @@ export const BATCH1_VENUE_API_SURFACES = Object.freeze([
   },
   {
     venueSlug: 'binance',
-    venueRef: 'src:venue:binance',
-    venueCode: 'BINANCE',
+    venueRef: 'src:market:binance',
+    venueCode: 'binance',
     surfaceKey: 'spot-api-changelog',
     title: 'Binance Spot REST/WS/SBE 官方 GitHub Changelog',
     sourceKind: 'github_changelog',
@@ -122,8 +122,8 @@ export const BATCH1_VENUE_API_SURFACES = Object.freeze([
   // --- Bybit (3 authoritative surfaces) ---
   {
     venueSlug: 'bybit',
-    venueRef: 'src:venue:bybit',
-    venueCode: 'BYBIT',
+    venueRef: 'src:market:bybit',
+    venueCode: 'bybit',
     surfaceKey: 'v5-api-changelog',
     title: 'Bybit V5 REST/WebSocket 官方 GitHub Changelog',
     sourceKind: 'github_changelog',
@@ -135,8 +135,8 @@ export const BATCH1_VENUE_API_SURFACES = Object.freeze([
   },
   {
     venueSlug: 'bybit',
-    venueRef: 'src:venue:bybit',
-    venueCode: 'BYBIT',
+    venueRef: 'src:market:bybit',
+    venueCode: 'bybit',
     surfaceKey: 'v5-announcements-maintenance',
     title: 'Bybit V5 官方公告：维护与网络升级 (maintenance_updates)',
     sourceKind: 'announcement_api',
@@ -148,8 +148,8 @@ export const BATCH1_VENUE_API_SURFACES = Object.freeze([
   },
   {
     venueSlug: 'bybit',
-    venueRef: 'src:venue:bybit',
-    venueCode: 'BYBIT',
+    venueRef: 'src:market:bybit',
+    venueCode: 'bybit',
     surfaceKey: 'v5-announcements-delistings',
     title: 'Bybit V5 官方公告：合约与现货下架 (delistings)',
     sourceKind: 'announcement_api',
@@ -660,7 +660,7 @@ export function parseGithubReleases(releases, surface, { nowIso, maxEntries = 6 
 
     notices.push({
       noticeId: buildNoticeId(surface.venueSlug, surface.surfaceKey, externalNoticeId),
-      title: `${surface.venueCode} SDK Release ${tag}: ${title}`.slice(0, 240),
+      title: `${surface.venueCode.toUpperCase()} SDK Release ${tag}: ${title}`.slice(0, 240),
       venueRef: surface.venueRef,
       surfaceRef: surfaceId,
       externalNoticeId,
@@ -822,7 +822,7 @@ export async function collectVenueApiWatch({
         const externalNoticeId = cleanEntityKey(`drift:${surface.surfaceKey}:${observedDigest.slice(0, 12)}`, 'drift');
         parsedNotices.push({
           noticeId: buildNoticeId(surface.venueSlug, surface.surfaceKey, externalNoticeId),
-          title: `${surface.venueCode} 契约规范漂移: ${surface.surfaceKey}`,
+          title: `${surface.venueCode.toUpperCase()} 契约规范漂移: ${surface.surfaceKey}`,
           venueRef: surface.venueRef,
           surfaceRef: surfaceId,
           externalNoticeId,
@@ -950,11 +950,43 @@ async function listExistingNoticesById(client) {
   return existing;
 }
 
+async function listLiveVenues(client) {
+  const byId = new Map();
+  const byCode = new Map();
+  if (typeof client.query !== 'function') return { byId, byCode };
+  let cursor;
+  for (let page = 0; page < 20; page += 1) {
+    const res = await client.query({
+      type: 'ExecutionVenue',
+      limit: 100,
+      ...(cursor ? { cursor } : {}),
+    });
+    for (const item of res?.items ?? []) {
+      const id = item.ref?.id ?? item.properties?.venueId;
+      if (!id) continue;
+      byId.set(id, id);
+      const code = String(item.properties?.venueCode ?? '').trim().toLowerCase();
+      if (code) byCode.set(code, id);
+    }
+    cursor = res?.cursor;
+    if (!cursor) break;
+  }
+  return { byId, byCode };
+}
+
+function resolveCanonicalVenueId(rawVenueRef, liveVenues) {
+  if (!rawVenueRef) return null;
+  if (liveVenues.byId.has(rawVenueRef)) return liveVenues.byId.get(rawVenueRef);
+  const slug = String(rawVenueRef).split(':').at(-1)?.trim().toLowerCase();
+  if (slug && liveVenues.byCode.has(slug)) return liveVenues.byCode.get(slug);
+  return null;
+}
+
 /**
  * Streams collected `VenueApiSurface` and `VenueApiChangeNotice` records into MondayV3 via Foundry's
  * native `submit_stream_batch` service, waits for indexing to commit, and reconciles Market domain links.
- * Preserves existing human/agent triage state (`mitigationStatus`, `remediationRef`, `triageNotes`)
- * for notices whose upstream `evidenceDigest` has not changed.
+ * Resolves live `ExecutionVenue` IDs by exact ID or `venueCode` (fail-closed if missing) and preserves
+ * existing human/agent triage state (`mitigationStatus`, `remediationRef`, `triageNotes`) for unchanged digests.
  */
 export async function syncVenueApiWatchToFoundry(
   client,
@@ -963,21 +995,53 @@ export async function syncVenueApiWatchToFoundry(
     streamPrefix = 'venue-api-watch',
     waitForIndex = true,
     timeoutMs = 30_000,
+    strictVenueResolution = true,
+    relateMarketDomain = true,
   } = {},
 ) {
   const observedAt = watchReport.observedAt ?? new Date().toISOString();
+  const liveVenues = await listLiveVenues(client);
   const existingNotices = await listExistingNoticesById(client);
 
-  const surfaceRows = watchReport.surfaces.map((s) => ({
+  const missingVenues = new Set();
+  const resolvedVenueMap = {};
+  const mapVenueRef = (rawVenueRef) => {
+    const hit = resolveCanonicalVenueId(rawVenueRef, liveVenues);
+    if (hit) {
+      resolvedVenueMap[rawVenueRef] = hit;
+      return hit;
+    }
+    if (strictVenueResolution) {
+      missingVenues.add(rawVenueRef);
+    }
+    return rawVenueRef;
+  };
+
+  const mappedSurfaces = (watchReport.surfaces ?? []).map((s) => ({
+    ...s,
+    venueRef: mapVenueRef(s.venueRef),
+  }));
+  const mappedNotices = (watchReport.notices ?? []).map((n) => ({
+    ...n,
+    venueRef: mapVenueRef(n.venueRef),
+  }));
+
+  if (missingVenues.size > 0) {
+    throw new Error(
+      `Fail-closed: target ExecutionVenue missing in live Foundry (${[...missingVenues].sort().join(', ')}); refusing to write dangling VenueApiSurface/VenueApiChangeNotice rows`,
+    );
+  }
+
+  const surfaceRows = mappedSurfaces.map((s) => ({
     key: s.surfaceId,
     properties: s,
   }));
 
   let noticesSkippedUnchanged = 0;
   const noticeRows = [];
-  for (const n of watchReport.notices) {
+  for (const n of mappedNotices) {
     const prior = existingNotices.get(n.noticeId);
-    if (prior && prior.evidenceDigest === n.evidenceDigest) {
+    if (prior && prior.evidenceDigest === n.evidenceDigest && prior.venueRef === n.venueRef) {
       noticesSkippedUnchanged += 1;
       continue;
     }
@@ -1028,15 +1092,22 @@ export async function syncVenueApiWatchToFoundry(
     }
   }
 
-  await client.apply('RelateV3DomainRecords', { domain: 'Market' });
+  const shouldRelate = relateMarketDomain && (surfaceRows.length > 0 || noticeRows.length > 0);
+  if (shouldRelate) {
+    await client.apply('RelateV3DomainRecords', {
+      domain: 'Market',
+      objectTypes: ['VenueApiSurface', 'VenueApiChangeNotice'],
+    });
+  }
   return {
     surfacesSubmitted: surfaceRows.length,
     noticesSubmitted: noticeRows.length,
     noticesSkippedUnchanged,
+    resolvedVenueMap,
     surfaceBatch,
     surfaceIndexStatus,
     noticeBatch,
     noticeIndexStatus,
-    relatedDomain: 'Market',
+    relatedDomain: shouldRelate ? 'Market' : null,
   };
 }

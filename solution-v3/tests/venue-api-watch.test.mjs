@@ -237,9 +237,9 @@ test('Batch-1 venue API watcher covers Polymarket, Binance, and Bybit and emits 
   assert.equal(report.summary.surfaceCount, 11);
   assert.equal(report.summary.probeFailureCount, 0);
   assert.deepEqual(Object.keys(report.summary.byVenue).sort(), [
-    'src:venue:binance',
-    'src:venue:bybit',
-    'src:venue:polymarket',
+    'src:market:binance',
+    'src:market:bybit',
+    'src:market:polymarket',
   ]);
 
   // Every emitted surface & notice validates directly against compiled @mdn-foundry/engine MondayV3 validators!
@@ -339,6 +339,14 @@ test('syncVenueApiWatchToFoundry submits valid Stream Proxy batches, waits for a
   const calls = [];
   const mockClient = {
     async query({ type }) {
+      if (type === 'ExecutionVenue') {
+        return {
+          items: [{
+            ref: { type: 'ExecutionVenue', id: 'src:market:polymarket' },
+            properties: { venueId: 'src:market:polymarket', venueCode: 'polymarket' },
+          }],
+        };
+      }
       if (type === 'VenueApiChangeNotice') {
         return {
           items: [{
@@ -370,11 +378,56 @@ test('syncVenueApiWatchToFoundry submits valid Stream Proxy batches, waits for a
   assert.equal(syncRes.noticesSkippedUnchanged, 1, 'Unchanged triaged notice must be skipped to preserve mitigationStatus');
   assert.equal(syncRes.noticesSubmitted, report.notices.length - 1);
   assert.equal(syncRes.relatedDomain, 'Market');
+  assert.equal(syncRes.resolvedVenueMap['src:market:polymarket'], 'src:market:polymarket');
+
+  // Fail-closed when target ExecutionVenue is missing in live Foundry!
+  const emptyVenueClient = {
+    async query() { return { items: [] }; },
+    async service() { throw new Error('must not submit batch when venue is missing'); },
+    async apply() { throw new Error('must not relate when venue is missing'); },
+  };
+  await assert.rejects(
+    syncVenueApiWatchToFoundry(emptyVenueClient, report),
+    /target ExecutionVenue missing in live Foundry/i,
+  );
+
+  // Resolves custom live ExecutionVenue ID dynamically by venueCode!
+  const remappedBatches = [];
+  const customIdClient = {
+    async query({ type }) {
+      if (type === 'ExecutionVenue') {
+        return {
+          items: [{
+            ref: { type: 'ExecutionVenue', id: 'src:custom:pm-live' },
+            properties: { venueId: 'src:custom:pm-live', venueCode: 'POLYMARKET' },
+          }],
+        };
+      }
+      return { items: [] };
+    },
+    async service(name, input) {
+      if (name === 'submit_stream_batch') {
+        remappedBatches.push(input);
+        return { id: `tx-${remappedBatches.length}`, batchId: input.batchId, offset: remappedBatches.length };
+      }
+      if (name === 'index_status') return { id: input.id, state: 'applied' };
+      throw new Error(`Unexpected service ${name}`);
+    },
+    async apply() { return { ok: true }; },
+  };
+  const remapped = await syncVenueApiWatchToFoundry(customIdClient, report);
+  assert.equal(remapped.resolvedVenueMap['src:market:polymarket'], 'src:custom:pm-live');
+  assert.ok(remappedBatches[0].rows.every((r) => r.properties.venueRef === 'src:custom:pm-live'));
 
   const noticeBatchCall = calls.find((c) => c.name === 'submit_stream_batch' && c.input.source === 'VenueApiChangeNoticeSource');
   assert.ok(noticeBatchCall);
   assert.equal(noticeBatchCall.input.rows.some((r) => r.key === existingNotice.noticeId), false);
-  assert.ok(calls.some((c) => c.kind === 'apply' && c.action === 'RelateV3DomainRecords' && c.input.domain === 'Market'));
+  assert.ok(calls.some((c) => (
+    c.kind === 'apply'
+    && c.action === 'RelateV3DomainRecords'
+    && c.input.domain === 'Market'
+    && JSON.stringify(c.input.objectTypes) === JSON.stringify(['VenueApiSurface', 'VenueApiChangeNotice'])
+  )));
 
   const fp = extractContractFingerprint(SAMPLE_ASYNCAPI_V1, 'asyncapi_json');
   assert.equal(fp.specKind, 'asyncapi');
