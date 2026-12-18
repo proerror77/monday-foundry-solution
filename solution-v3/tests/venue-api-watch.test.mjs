@@ -35,6 +35,12 @@ CLOB price history endpoints removed
 
 **Dec 9, 2026**
 
+Docs: legacy fee fields marked deprecated
+
+Documentation update only; API behavior is unchanged.
+
+**Dec 9, 2026**
+
 CLOB API updates: crypto taker delay, order book hash and approvals
 
 ### Dec 18: Crypto Taker Delay and Order Book Hash
@@ -94,6 +100,12 @@ const SAMPLE_BINANCE_API_UPDATES = {
           title: 'Binance Futures API Updates (2026-12-10)',
           releaseDate: 1796860800000,
         },
+        {
+          id: 100001,
+          code: 'old202401',
+          title: 'Binance Futures API Updates (2024-10-30)',
+          releaseDate: 1729591223290,
+        },
       ],
     }],
   },
@@ -146,6 +158,10 @@ const SAMPLE_BINANCE_SPOT_CHANGELOG = `# CHANGELOG for Binance's API
 ### 2026-12-03
 
 - Documentation correction: \`aboveIcebergQty\` is \`DECIMAL\`. API behavior is unchanged.
+
+### 2026-11-28
+
+- FIX API: Removed top-level \`Symbol (55)\` from QuickFIX Order Entry schema.
 
 ### 2026-11-20
 
@@ -266,23 +282,37 @@ test('Batch-1 venue API watcher covers Polymarket, Binance, and Bybit and emits 
   const pmSdk = report.notices.find((n) => n.noticeKind === 'sdk_release');
   assert.equal(pmSdk?.severity, 'breaking_upcoming');
 
-  // Verify Binance classifications (Spot API Update future date = breaking_upcoming, Alpha delist = info, Doc-only = info, Breaking Spot = breaking_upcoming)
+  const pmDocOnly = report.notices.find((n) => n.title.includes('legacy fee fields marked deprecated'));
+  assert.equal(pmDocOnly?.severity, 'info', 'Doc-only Polymarket notice must downgrade to info, not breaking');
+  assert.equal(pmDocOnly?.impactScope, 'prediction_clob');
+
+  // Verify Binance classifications & high-SNR filtering (Spot API Update = spot, Futures = perp_futures, Maintenance = funding_transfer; 2024 stale + Alpha + FIX filtered out!)
   const bnApiFuture = report.notices.find((n) => n.title.includes('2026-12-28'));
   assert.equal(bnApiFuture?.severity, 'breaking_upcoming');
+  assert.equal(bnApiFuture?.impactScope, 'spot');
   assert.equal(bnApiFuture?.effectiveAt, '2026-12-28T00:00:00Z');
   assert.match(bnApiFuture?.sourceUrl ?? '', /^https:\/\/www\.binance\.com\/en\/support\/announcement\/detail\/fbd5537d/);
 
-  const bnAlpha = report.notices.find((n) => n.title.includes('Binance Alpha'));
-  assert.equal(bnAlpha?.severity, 'info', 'Unrelated Binance Alpha removals must stay low-noise info');
+  const bnFutures = report.notices.find((n) => n.title.includes('2026-12-10'));
+  assert.equal(bnFutures?.impactScope, 'perp_futures');
+
+  const bnMaint = report.notices.find((n) => n.title.includes('Cease Support for Deposits'));
+  assert.equal(bnMaint?.impactScope, 'funding_transfer');
+
+  assert.equal(report.notices.some((n) => n.title.includes('2024-10-30')), false, 'Stale >45d 2024 notice must be filtered out before Ontology ingestion');
+  assert.equal(report.notices.some((n) => n.title.includes('Binance Alpha')), false, 'Unrelated Binance Alpha product notice must be filtered out');
+  assert.equal(report.notices.some((n) => n.externalNoticeId === 'bn-spot-cl:2026-11-28'), false, 'Unrelated Binance FIX API notice must be filtered out');
+  assert.ok(report.summary.filteredOut.staleHistorical >= 1);
+  assert.ok(report.summary.filteredOut.unrelatedProtocol >= 3);
 
   const bnDocOnly = report.notices.find((n) => n.externalNoticeId === 'bn-spot-cl:2026-12-03');
   assert.equal(bnDocOnly?.severity, 'info');
   const bnSpotBreak = report.notices.find((n) => n.externalNoticeId === 'bn-spot-cl:2026-11-20');
   assert.equal(bnSpotBreak?.severity, 'breaking_upcoming');
+  assert.equal(bnSpotBreak?.impactScope, 'spot');
 
-  // Verify Bybit classifications (crypto-loan NEW = info; v5/order DEPRECATED = breaking_upcoming; UTA upgrade = breaking_upcoming)
-  const bybitLoan = report.notices.find((n) => n.externalNoticeId === 'bybit-v5-cl:2026-12-18');
-  assert.equal(bybitLoan?.severity, 'info', 'Non-trading Bybit crypto-loan addition must not raise breaking alert');
+  // Verify Bybit classifications (crypto-loan filtered out; v5/order DEPRECATED = breaking_upcoming; UTA upgrade = breaking_upcoming)
+  assert.equal(report.notices.some((n) => n.externalNoticeId === 'bybit-v5-cl:2026-12-18'), false, 'Unrelated Bybit crypto-loan notice must be filtered out');
   const bybitOrderDep = report.notices.find((n) => n.externalNoticeId === 'bybit-v5-cl:2026-12-12');
   assert.equal(bybitOrderDep?.severity, 'breaking_upcoming');
   assert.ok(bybitOrderDep?.affectedCrates.includes('hft-execution-adapter-bybit'));
@@ -329,13 +359,15 @@ test('OpenAPI/AsyncAPI digest drift detection emits schema_drifted surface + sch
   assert.equal(withError.surfaces.find((s) => s.surfaceKey === 'spot-api-changelog')?.driftStatus, 'breaking_pending');
 });
 
-test('syncVenueApiWatchToFoundry submits valid Stream Proxy batches, waits for applied index, relates Market domain, and preserves triaged notices', async () => {
+test('syncVenueApiWatchToFoundry submits valid Stream Proxy batches, waits for applied index, relates Operations domain, prunes filtered noise, and preserves triaged notices', async () => {
   const report = await collectVenueApiWatch({
     venues: ['polymarket'],
     fetchImpl: makeFixtureFetch(),
     nowIso: NOW,
   });
   const existingNotice = report.notices[0];
+  const staleUnactionedId = 'src:api-notice:polymarket:stale-noise-0001';
+  const staleVerifiedId = 'src:api-notice:polymarket:stale-verified-0002';
   const calls = [];
   const mockClient = {
     async query({ type }) {
@@ -349,14 +381,24 @@ test('syncVenueApiWatchToFoundry submits valid Stream Proxy batches, waits for a
       }
       if (type === 'VenueApiChangeNotice') {
         return {
-          items: [{
-            ref: { type: 'VenueApiChangeNotice', id: existingNotice.noticeId },
-            properties: {
-              ...existingNotice,
-              mitigationStatus: 'verified',
-              remediationRef: 'proerror77/monday#1577',
+          items: [
+            {
+              ref: { type: 'VenueApiChangeNotice', id: existingNotice.noticeId },
+              properties: {
+                ...existingNotice,
+                mitigationStatus: 'verified',
+                remediationRef: 'proerror77/monday#1577',
+              },
             },
-          }],
+            {
+              ref: { type: 'VenueApiChangeNotice', id: staleUnactionedId },
+              properties: { noticeId: staleUnactionedId, mitigationStatus: 'not_applicable' },
+            },
+            {
+              ref: { type: 'VenueApiChangeNotice', id: staleVerifiedId },
+              properties: { noticeId: staleVerifiedId, mitigationStatus: 'verified', remediationRef: 'proerror77/monday#1578' },
+            },
+          ],
         };
       }
       return { items: [] };
@@ -373,11 +415,12 @@ test('syncVenueApiWatchToFoundry submits valid Stream Proxy batches, waits for a
     },
   };
 
-  const syncRes = await syncVenueApiWatchToFoundry(mockClient, report);
+  const syncRes = await syncVenueApiWatchToFoundry(mockClient, report, { pruneFilteredNotices: true });
   assert.equal(syncRes.surfacesSubmitted, report.surfaces.length);
   assert.equal(syncRes.noticesSkippedUnchanged, 1, 'Unchanged triaged notice must be skipped to preserve mitigationStatus');
   assert.equal(syncRes.noticesSubmitted, report.notices.length - 1);
-  assert.equal(syncRes.relatedDomain, 'Market');
+  assert.equal(syncRes.noticesPruned, 1, 'Only filtered non-audit legacy noise should be pruned, never verified audit records');
+  assert.equal(syncRes.relatedDomain, 'Operations');
   assert.equal(syncRes.resolvedVenueMap['src:market:polymarket'], 'src:market:polymarket');
 
   // Fail-closed when target ExecutionVenue is missing in live Foundry!
@@ -422,19 +465,21 @@ test('syncVenueApiWatchToFoundry submits valid Stream Proxy batches, waits for a
   const noticeBatchCall = calls.find((c) => c.name === 'submit_stream_batch' && c.input.source === 'VenueApiChangeNoticeSource');
   assert.ok(noticeBatchCall);
   assert.equal(noticeBatchCall.input.rows.some((r) => r.key === existingNotice.noticeId), false);
+  assert.deepEqual(noticeBatchCall.input.deleted, [staleUnactionedId]);
   assert.ok(calls.some((c) => (
     c.kind === 'apply'
     && c.action === 'RelateV3DomainRecords'
-    && c.input.domain === 'Market'
-    && JSON.stringify(c.input.objectTypes) === JSON.stringify(['VenueApiSurface', 'VenueApiChangeNotice'])
+    && c.input.domain === 'Operations'
   )));
 
   const fp = extractContractFingerprint(SAMPLE_ASYNCAPI_V1, 'asyncapi_json');
   assert.equal(fp.specKind, 'asyncapi');
   assert.deepEqual(fp.operations, ['subscribe']);
 
-  const parsed = parseWatchArgs(['--venues', 'polymarket,binance,bybit', '--max-entries', '5', '--dry-run']);
+  const parsed = parseWatchArgs(['--venues', 'polymarket,binance,bybit', '--max-entries', '5', '--lookback-days', '30', '--prune-filtered', '--dry-run']);
   assert.deepEqual(parsed.venues, ['polymarket', 'binance', 'bybit']);
   assert.equal(parsed.maxEntries, 5);
+  assert.equal(parsed.lookbackDays, 30);
+  assert.equal(parsed.pruneFiltered, true);
   assert.equal(parsed.apply, false);
 });

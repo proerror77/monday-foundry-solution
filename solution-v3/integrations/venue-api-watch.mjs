@@ -6,9 +6,14 @@ import { createHash } from 'node:crypto';
 import { GOVERNANCE_RESERVED_KEY_RE } from '../resources/sources.mjs';
 import { sha256Canonical } from './seam-v3.mjs';
 
-const DEFAULT_USER_AGENT = 'monday-foundry-venue-api-watch/3.4.1';
+const DEFAULT_USER_AGENT = 'monday-foundry-venue-api-watch/3.5.0';
 const DEFAULT_TIMEOUT_MS = 15_000;
+const DEFAULT_LOOKBACK_DAYS = 45;
 const ENTITY_KEY_SAFE_RE = /[^A-Za-z0-9._:/-]+/g;
+
+// Protocols/products Monday does NOT consume; notices exclusively about these stay out of MondayV3 Operations domain.
+const UNRELATED_PROTOCOL_RE = /\b(?:fix api|quickfix|sbe\s+\d+:\d+|sbe schema|binance alpha|simple earn|vip loan|crypto loan|dual investment|launchpool|launchpad|p2p|copy trading|nft|mining pool|web3 wallet|binance pay|gift card|binance card|margin loan|normal loan|crypto-loan-common|broker program|sub-account broker)\b/i;
+const CORE_TRADING_OVERRIDE_RE = /\b(?:usds?-?m|usdⓈ-m|perpetual|futures api|fapi|spot api|clob|polybolt|order book|\/v5\/order|\/v5\/market|\/v5\/position|\/v5\/execution|unified trading|deposits? and withdrawals?|network upgrade|cease support for deposits)\b/i;
 
 export const BATCH1_VENUE_API_SURFACES = Object.freeze([
   // --- Polymarket (4 authoritative surfaces) ---
@@ -19,6 +24,7 @@ export const BATCH1_VENUE_API_SURFACES = Object.freeze([
     surfaceKey: 'predictions-changelog',
     title: 'Polymarket Predictions 官方变更日志',
     sourceKind: 'changelog_md',
+    impactScope: 'prediction_clob',
     sourceUrl: 'https://docs.polymarket.com/changelog/predictions.md',
     contractVersion: 'protocol-v2-nex-2026-12',
     consumerCrates: ['hft-data-adapter-polymarket', 'hft-execution-adapter-polymarket', 'hft-collector'],
@@ -32,6 +38,7 @@ export const BATCH1_VENUE_API_SURFACES = Object.freeze([
     surfaceKey: 'data-api-v2-openapi',
     title: 'Polymarket Data API v2 OpenAPI 规范',
     sourceKind: 'openapi_json',
+    impactScope: 'prediction_clob',
     sourceUrl: 'https://data-api.polymarket.com/v2/openapi.json',
     contractVersion: 'data-api-v2',
     consumerCrates: ['hft-execution-adapter-polymarket', 'hft-collector'],
@@ -45,6 +52,7 @@ export const BATCH1_VENUE_API_SURFACES = Object.freeze([
     surfaceKey: 'polybolt-ws-asyncapi',
     title: 'Polymarket PolyBolt WS AsyncAPI 规范',
     sourceKind: 'asyncapi_json',
+    impactScope: 'prediction_clob',
     sourceUrl: 'https://ws-live-v2.polymarket.com/asyncapi.json',
     contractVersion: 'polybolt-ws-2.0.0',
     consumerCrates: ['hft-collector'],
@@ -58,6 +66,7 @@ export const BATCH1_VENUE_API_SURFACES = Object.freeze([
     surfaceKey: 'rs-clob-client-v2-releases',
     title: 'Polymarket Rust SDK (rs-clob-client-v2) Release',
     sourceKind: 'github_releases',
+    impactScope: 'prediction_clob',
     sourceUrl: 'https://api.github.com/repos/Polymarket/rs-clob-client-v2/releases?per_page=10',
     contractVersion: '0.10.0',
     consumerCrates: ['hft-data-adapter-polymarket', 'hft-execution-adapter-polymarket'],
@@ -73,6 +82,7 @@ export const BATCH1_VENUE_API_SURFACES = Object.freeze([
     surfaceKey: 'announcements-api-updates',
     title: 'Binance 官方公告：API Updates (catalogId=51)',
     sourceKind: 'announcement_api',
+    impactScope: 'all_venue',
     sourceUrl: 'https://www.binance.com/bapi/composite/v1/public/cms/article/list/query?type=1&catalogId=51&pageNo=1&pageSize=20',
     contractVersion: 'binance-spot-v3-usdm-fapi-v1',
     consumerCrates: ['hft-data-adapter-binance', 'hft-execution-adapter-binance', 'hft-collector'],
@@ -86,6 +96,7 @@ export const BATCH1_VENUE_API_SURFACES = Object.freeze([
     surfaceKey: 'announcements-delisting',
     title: 'Binance 官方公告：现货与合约下架 (catalogId=161)',
     sourceKind: 'announcement_api',
+    impactScope: 'all_venue',
     sourceUrl: 'https://www.binance.com/bapi/composite/v1/public/cms/article/list/query?type=1&catalogId=161&pageNo=1&pageSize=20',
     contractVersion: 'binance-spot-v3-usdm-fapi-v1',
     consumerCrates: ['hft-data-adapter-binance', 'hft-execution-adapter-binance', 'hft-collector'],
@@ -99,6 +110,7 @@ export const BATCH1_VENUE_API_SURFACES = Object.freeze([
     surfaceKey: 'announcements-maintenance',
     title: 'Binance 官方公告：系统维护与充提升级 (catalogId=157)',
     sourceKind: 'announcement_api',
+    impactScope: 'funding_transfer',
     sourceUrl: 'https://www.binance.com/bapi/composite/v1/public/cms/article/list/query?type=1&catalogId=157&pageNo=1&pageSize=20',
     contractVersion: 'binance-spot-v3-usdm-fapi-v1',
     consumerCrates: ['hft-data-adapter-binance', 'hft-execution-adapter-binance'],
@@ -110,10 +122,11 @@ export const BATCH1_VENUE_API_SURFACES = Object.freeze([
     venueRef: 'src:market:binance',
     venueCode: 'binance',
     surfaceKey: 'spot-api-changelog',
-    title: 'Binance Spot REST/WS/SBE 官方 GitHub Changelog',
+    title: 'Binance Spot REST/WS 官方 GitHub Changelog',
     sourceKind: 'github_changelog',
+    impactScope: 'spot',
     sourceUrl: 'https://raw.githubusercontent.com/binance/binance-spot-api-docs/master/CHANGELOG.md',
-    contractVersion: 'binance-spot-ws-api-v3-sbe',
+    contractVersion: 'binance-spot-ws-api-v3',
     consumerCrates: ['hft-data-adapter-binance', 'hft-execution-adapter-binance'],
     consumerServices: ['hft-live'],
     parser: 'binance_spot_changelog',
@@ -127,6 +140,7 @@ export const BATCH1_VENUE_API_SURFACES = Object.freeze([
     surfaceKey: 'v5-api-changelog',
     title: 'Bybit V5 REST/WebSocket 官方 GitHub Changelog',
     sourceKind: 'github_changelog',
+    impactScope: 'all_venue',
     sourceUrl: 'https://raw.githubusercontent.com/bybit-exchange/docs/master/docs/changelog/v5.mdx',
     contractVersion: 'bybit-v5',
     consumerCrates: ['hft-data-adapter-bybit', 'hft-execution-adapter-bybit', 'hft-collector'],
@@ -140,6 +154,7 @@ export const BATCH1_VENUE_API_SURFACES = Object.freeze([
     surfaceKey: 'v5-announcements-maintenance',
     title: 'Bybit V5 官方公告：维护与网络升级 (maintenance_updates)',
     sourceKind: 'announcement_api',
+    impactScope: 'all_venue',
     sourceUrl: 'https://api.bybit.com/v5/announcements/index?locale=en-US&type=maintenance_updates&limit=20',
     contractVersion: 'bybit-v5',
     consumerCrates: ['hft-data-adapter-bybit', 'hft-execution-adapter-bybit'],
@@ -153,6 +168,7 @@ export const BATCH1_VENUE_API_SURFACES = Object.freeze([
     surfaceKey: 'v5-announcements-delistings',
     title: 'Bybit V5 官方公告：合约与现货下架 (delistings)',
     sourceKind: 'announcement_api',
+    impactScope: 'all_venue',
     sourceUrl: 'https://api.bybit.com/v5/announcements/index?locale=en-US&type=delistings&limit=20',
     contractVersion: 'bybit-v5',
     consumerCrates: ['hft-data-adapter-bybit', 'hft-execution-adapter-bybit', 'hft-collector'],
@@ -160,6 +176,55 @@ export const BATCH1_VENUE_API_SURFACES = Object.freeze([
     parser: 'bybit_announcements_delistings',
   },
 ]);
+
+function inferImpactScopeFromText(text, fallback = 'all_venue') {
+  const lower = String(text ?? '').toLowerCase();
+  if (/polymarket|clob|polybolt|ctf|conditional token|exchangev3/.test(lower)) return 'prediction_clob';
+  const mentionsTransfer = /deposits? and withdrawals?|wallet maintenance|network upgrade|hard fork|cease support for deposits|suspend deposits|suspend withdrawals/.test(lower);
+  const mentionsPerp = /futures|perpetual|usd[sⓈ]-?m|coin-m|fapi|dapi|linear|inverse|derivative|funding rate/.test(lower);
+  const mentionsSpot = /\bspot\b|\/api\/v3\/|public\/spot/.test(lower);
+  const mentionsGlobal = /unified trading|matching engine|system upgrade|rate limit|api key|authentication|gateway/.test(lower);
+  if (mentionsTransfer && !mentionsGlobal && !mentionsPerp && !mentionsSpot) return 'funding_transfer';
+  if (mentionsPerp && !mentionsSpot && !mentionsGlobal) return 'perp_futures';
+  if (mentionsSpot && !mentionsPerp && !mentionsGlobal) return 'spot';
+  return fallback;
+}
+
+export function isUnrelatedProtocolNotice(text) {
+  const str = String(text ?? '');
+  if (!UNRELATED_PROTOCOL_RE.test(str)) return false;
+  if (CORE_TRADING_OVERRIDE_RE.test(str)) return false;
+  return true;
+}
+
+export function filterHighSnrNotices(notices, { nowIso, lookbackDays = DEFAULT_LOOKBACK_DAYS, excludeUnrelatedProtocols = true } = {}) {
+  const nowMs = Date.parse(nowIso);
+  const cutoffMs = Number.isFinite(lookbackDays) && lookbackDays > 0
+    ? nowMs - (lookbackDays * 86_400_000)
+    : Number.NEGATIVE_INFINITY;
+  const kept = [];
+  const filteredOut = { staleHistorical: 0, unrelatedProtocol: 0 };
+
+  for (const notice of notices) {
+    if (notice.noticeKind !== 'schema_drift' && Number.isFinite(cutoffMs)) {
+      const pubMs = Date.parse(notice.publishedAt);
+      const effMs = notice.effectiveAt ? Date.parse(notice.effectiveAt) : Number.NaN;
+      const isUpcomingEffective = Number.isFinite(effMs) && effMs >= nowMs;
+      if (Number.isFinite(pubMs) && pubMs < cutoffMs && !isUpcomingEffective) {
+        filteredOut.staleHistorical += 1;
+        continue;
+      }
+    }
+    if (excludeUnrelatedProtocols && notice.noticeKind !== 'schema_drift') {
+      if (isUnrelatedProtocolNotice(`${notice.title}\n${notice.summary}`)) {
+        filteredOut.unrelatedProtocol += 1;
+        continue;
+      }
+    }
+    kept.push(notice);
+  }
+  return { kept, filteredOut };
+}
 
 function sha256Text(str) {
   return createHash('sha256').update(String(str)).digest('hex');
@@ -276,12 +341,17 @@ function classifyPolymarketImpact(title, body, publishedAt, nowMs) {
     effectiveAt = parseLooseUtcDate(subDateMatch[1], pubYear);
   }
 
-  const isAlreadyRemoved = /\b410 gone\b|\bnow return\b|\bremoved\b|\bretired\b|\bdiscontinued\b/.test(lower);
-  const isBreakingSignal = /\bbreaking\b|\bdeprecated\b|\bsunset\b|\bwill be removed\b|\bonly maximum\b|\bswitch to sequence\b|\bskip hash verification\b|\bmust migrate\b|\brequired\b|\breplace[sd]?\b/.test(lower);
+  const isDocOnly = /documentation update only|api behavior is unchanged|docs:/i.test(combined)
+    && !/\b410 gone\b|\bwill be removed\b|\bswitch to sequence\b|\bmust migrate\b/.test(lower);
+  const isAlreadyRemoved = !isDocOnly && /\b410 gone\b|\bnow returns?\s+(?:`?410|`?404|an?\s+error)|\bremoved\b|\bretired\b|\bdiscontinued\b/.test(lower);
+  const isBreakingSignal = !isDocOnly && /\bbreaking\b|\bwill be removed\b|\bsunset\b|\bonly maximum\b|\bswitch to sequence\b|\bskip hash verification\b|\bmust migrate\b|\bprotocol v2 rollout\b|\bexchangev3\b/.test(lower);
 
   let noticeKind = 'api_update';
   let severity = 'minor';
-  if (isAlreadyRemoved) {
+  if (isDocOnly) {
+    noticeKind = 'api_update';
+    severity = 'info';
+  } else if (isAlreadyRemoved) {
     noticeKind = 'api_breaking';
     severity = 'breaking_live';
   } else if (isBreakingSignal) {
@@ -337,6 +407,7 @@ export function parsePolymarketChangelog(markdown, surface, { nowIso, maxEntries
       surfaceRef: surfaceId,
       externalNoticeId,
       noticeKind: impact.noticeKind,
+      impactScope: surface.impactScope ?? 'prediction_clob',
       severity: impact.severity,
       mitigationStatus: 'open',
       publishedAt,
@@ -421,6 +492,7 @@ export function parseBinanceBapiAnnouncements(payload, surface, { nowIso, maxEnt
       surfaceRef: surfaceId,
       externalNoticeId,
       noticeKind,
+      impactScope: inferImpactScopeFromText(title, surface.impactScope ?? 'all_venue'),
       severity,
       mitigationStatus: 'open',
       publishedAt,
@@ -491,6 +563,7 @@ export function parseBinanceSpotChangelog(markdown, surface, { nowIso, maxEntrie
       surfaceRef: surfaceId,
       externalNoticeId,
       noticeKind,
+      impactScope: surface.impactScope ?? 'spot',
       severity,
       mitigationStatus: 'open',
       publishedAt,
@@ -572,6 +645,7 @@ export function parseBybitV5Changelog(mdx, surface, { nowIso, maxEntries = 6 } =
       surfaceRef: surfaceId,
       externalNoticeId,
       noticeKind,
+      impactScope: inferImpactScopeFromText(body, surface.impactScope ?? 'all_venue'),
       severity,
       mitigationStatus: 'open',
       publishedAt,
@@ -621,6 +695,7 @@ export function parseBybitAnnouncements(payload, surface, { nowIso, maxEntries =
       surfaceRef: surfaceId,
       externalNoticeId,
       noticeKind,
+      impactScope: inferImpactScopeFromText(`${title} ${desc}`, surface.impactScope ?? 'all_venue'),
       severity,
       mitigationStatus: 'open',
       publishedAt,
@@ -656,7 +731,11 @@ export function parseGithubReleases(releases, surface, { nowIso, maxEntries = 6 
     const combined = `${tag}\n${title}\n${body}`.toLowerCase();
     const publishedAt = rel.published_at || nowIso;
     const externalNoticeId = cleanEntityKey(`gh-rel:${surface.surfaceKey}:${tag}`, 'gh-rel');
-    const isBreaking = /\bbreaking\b|\bprotocol v2\b|\bremoved\b|\bdeprecated\b|\bmigration\b|\bexchangev3\b|\bnex\b/.test(combined);
+    const isAdditiveOptionalOnly = /###\s*added\b/i.test(body)
+      && /\boptional\b/i.test(body)
+      && !/\bbreaking\b|\bremoved\b|\bprotocol v2\b|\bexchangev3\b|\bmigration\b/.test(combined);
+    const isBreaking = !isAdditiveOptionalOnly
+      && /\bbreaking\b|\bprotocol v2\b|\bremoved\b|\bdeprecated\b|\bmigration\b|\bexchangev3\b/.test(combined);
 
     notices.push({
       noticeId: buildNoticeId(surface.venueSlug, surface.surfaceKey, externalNoticeId),
@@ -665,6 +744,7 @@ export function parseGithubReleases(releases, surface, { nowIso, maxEntries = 6 
       surfaceRef: surfaceId,
       externalNoticeId,
       noticeKind: 'sdk_release',
+      impactScope: surface.impactScope ?? 'all_venue',
       severity: isBreaking ? 'breaking_upcoming' : 'minor',
       mitigationStatus: 'open',
       publishedAt,
@@ -746,6 +826,8 @@ export async function collectVenueApiWatch({
   nowIso = new Date().toISOString(),
   timeoutMs = DEFAULT_TIMEOUT_MS,
   maxEntriesPerSurface = 10,
+  lookbackDays = DEFAULT_LOOKBACK_DAYS,
+  excludeUnrelatedProtocols = true,
 } = {}) {
   if (typeof fetchImpl !== 'function') {
     throw new Error('collectVenueApiWatch requires a fetch implementation');
@@ -757,6 +839,7 @@ export async function collectVenueApiWatch({
   const noticeRecords = [];
   const nextState = {};
   const probeErrors = [];
+  const filteredOutTotal = { staleHistorical: 0, unrelatedProtocol: 0 };
 
   for (const surface of selected) {
     const surfaceId = buildSurfaceId(surface.venueSlug, surface.surfaceKey);
@@ -794,6 +877,7 @@ export async function collectVenueApiWatch({
         venueRef: surface.venueRef,
         surfaceKey: surface.surfaceKey,
         sourceKind: surface.sourceKind,
+        impactScope: surface.impactScope ?? 'all_venue',
         sourceUrl: surface.sourceUrl,
         contractVersion: surface.contractVersion,
         consumerCrates: [...surface.consumerCrates],
@@ -827,6 +911,7 @@ export async function collectVenueApiWatch({
           surfaceRef: surfaceId,
           externalNoticeId,
           noticeKind: 'schema_drift',
+          impactScope: surface.impactScope ?? 'all_venue',
           severity: 'breaking_upcoming',
           mitigationStatus: 'open',
           publishedAt: nowIso,
@@ -853,8 +938,16 @@ export async function collectVenueApiWatch({
       parsedNotices = parseGithubReleases(JSON.parse(rawText), surface, { nowIso, maxEntries: maxEntriesPerSurface });
     }
 
+    const { kept: filteredNotices, filteredOut } = filterHighSnrNotices(parsedNotices, {
+      nowIso,
+      lookbackDays,
+      excludeUnrelatedProtocols,
+    });
+    filteredOutTotal.staleHistorical += filteredOut.staleHistorical;
+    filteredOutTotal.unrelatedProtocol += filteredOut.unrelatedProtocol;
+
     if (driftStatus === 'current') {
-      const hasBreaking = parsedNotices.some((n) => ['breaking_upcoming', 'breaking_live'].includes(n.severity));
+      const hasBreaking = filteredNotices.some((n) => ['breaking_upcoming', 'breaking_live'].includes(n.severity));
       if (hasBreaking) {
         driftStatus = 'breaking_pending';
       } else if (prev?.lastObservedDigest && prev.lastObservedDigest !== observedDigest) {
@@ -868,6 +961,7 @@ export async function collectVenueApiWatch({
       venueRef: surface.venueRef,
       surfaceKey: surface.surfaceKey,
       sourceKind: surface.sourceKind,
+      impactScope: surface.impactScope ?? 'all_venue',
       sourceUrl: surface.sourceUrl,
       contractVersion: surface.contractVersion,
       consumerCrates: [...surface.consumerCrates],
@@ -877,7 +971,7 @@ export async function collectVenueApiWatch({
       lastCheckedAt: nowIso,
       sourceSystem: `venue-api-watch:${surface.venueSlug}`,
     });
-    noticeRecords.push(...parsedNotices);
+    noticeRecords.push(...filteredNotices);
     nextState[surfaceId] = {
       lastObservedDigest: observedDigest,
       lastCheckedAt: nowIso,
@@ -912,6 +1006,7 @@ export async function collectVenueApiWatch({
       noticeCount: noticeRecords.length,
       breakingNoticeCount: noticeRecords.filter((n) => ['breaking_upcoming', 'breaking_live'].includes(n.severity)).length,
       probeFailureCount: probeErrors.length,
+      filteredOut: filteredOutTotal,
       byVenue,
     },
   };
@@ -996,9 +1091,12 @@ export async function syncVenueApiWatchToFoundry(
     waitForIndex = true,
     timeoutMs = 30_000,
     strictVenueResolution = true,
-    relateMarketDomain = true,
+    relateOperationsDomain = true,
+    relateMarketDomain,
+    pruneFilteredNotices = false,
   } = {},
 ) {
+  const shouldRelateDomain = relateMarketDomain !== undefined ? relateMarketDomain : relateOperationsDomain;
   const observedAt = watchReport.observedAt ?? new Date().toISOString();
   const liveVenues = await listLiveVenues(client);
   const existingNotices = await listExistingNoticesById(client);
@@ -1039,15 +1137,24 @@ export async function syncVenueApiWatchToFoundry(
 
   let noticesSkippedUnchanged = 0;
   const noticeRows = [];
+  const currentNoticeIds = new Set();
   for (const n of mappedNotices) {
+    currentNoticeIds.add(n.noticeId);
     const prior = existingNotices.get(n.noticeId);
-    if (prior && prior.evidenceDigest === n.evidenceDigest && prior.venueRef === n.venueRef) {
+    if (
+      prior
+      && prior.evidenceDigest === n.evidenceDigest
+      && prior.venueRef === n.venueRef
+      && (prior.impactScope ?? 'all_venue') === (n.impactScope ?? 'all_venue')
+      && prior.severity === n.severity
+    ) {
       noticesSkippedUnchanged += 1;
       continue;
     }
     const merged = prior
       ? {
           ...n,
+          ...(prior.mitigationStatus ? { mitigationStatus: prior.mitigationStatus } : {}),
           ...(prior.remediationRef ? { remediationRef: prior.remediationRef } : {}),
           ...(prior.triageNotes ? { triageNotes: prior.triageNotes } : {}),
         }
@@ -1056,6 +1163,17 @@ export async function syncVenueApiWatchToFoundry(
       key: merged.noticeId,
       properties: merged,
     });
+  }
+
+  // Optional cleanup: prune filtered-out legacy noise notices without deleting verified/mitigated/acknowledged audit records.
+  const PRESERVED_AUDIT_STATES = new Set(['verified', 'mitigated', 'acknowledged', 'action_required']);
+  const deletedNoticeIds = [];
+  if (pruneFilteredNotices) {
+    for (const [existingId, prior] of existingNotices.entries()) {
+      if (currentNoticeIds.has(existingId)) continue;
+      if (PRESERVED_AUDIT_STATES.has(prior?.mitigationStatus)) continue;
+      deletedNoticeIds.push(existingId);
+    }
   }
 
   let surfaceBatch = null;
@@ -1077,8 +1195,8 @@ export async function syncVenueApiWatchToFoundry(
 
   let noticeBatch = null;
   let noticeIndexStatus = null;
-  if (noticeRows.length > 0) {
-    const batchId = `van:${sha256Canonical({ observedAt, rows: noticeRows }).slice(0, 24)}`;
+  if (noticeRows.length > 0 || deletedNoticeIds.length > 0) {
+    const batchId = `van:${sha256Canonical({ observedAt, rows: noticeRows, deleted: deletedNoticeIds }).slice(0, 24)}`;
     noticeBatch = await client.service('submit_stream_batch', {
       source: 'VenueApiChangeNoticeSource',
       stream: `${streamPrefix}-notices`,
@@ -1086,28 +1204,29 @@ export async function syncVenueApiWatchToFoundry(
       batchId,
       mode: 'stream',
       rows: noticeRows,
+      ...(deletedNoticeIds.length > 0 ? { deleted: deletedNoticeIds } : {}),
     });
     if (waitForIndex && noticeBatch?.id) {
       noticeIndexStatus = await waitForIndexApplied(client, noticeBatch.id, { timeoutMs });
     }
   }
 
-  const shouldRelate = relateMarketDomain && (surfaceRows.length > 0 || noticeRows.length > 0);
+  const shouldRelate = shouldRelateDomain && (surfaceRows.length > 0 || noticeRows.length > 0);
   if (shouldRelate) {
     await client.apply('RelateV3DomainRecords', {
-      domain: 'Market',
-      objectTypes: ['VenueApiSurface', 'VenueApiChangeNotice'],
+      domain: 'Operations',
     });
   }
   return {
     surfacesSubmitted: surfaceRows.length,
     noticesSubmitted: noticeRows.length,
+    noticesPruned: deletedNoticeIds.length,
     noticesSkippedUnchanged,
     resolvedVenueMap,
     surfaceBatch,
     surfaceIndexStatus,
     noticeBatch,
     noticeIndexStatus,
-    relatedDomain: shouldRelate ? 'Market' : null,
+    relatedDomain: shouldRelate ? 'Operations' : null,
   };
 }

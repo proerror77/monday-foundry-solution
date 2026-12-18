@@ -1,6 +1,6 @@
 {
   "ontology": "MondayV3",
-  "version": "3.4.1",
+  "version": "3.5.0",
   "multiCloudComputeEndpoints": [
     {
       "name": "gcp-monday-funding-scorer",
@@ -54,22 +54,6 @@
     {
       "pipeline": "ExecutionVenuePipeline",
       "source": "ExecutionVenueSource",
-      "domain": "Market",
-      "cronExpression": "*/15 * * * *",
-      "quarantineOnSchemaError": true,
-      "enabled": true
-    },
-    {
-      "pipeline": "VenueApiSurfacePipeline",
-      "source": "VenueApiSurfaceSource",
-      "domain": "Market",
-      "cronExpression": "*/15 * * * *",
-      "quarantineOnSchemaError": true,
-      "enabled": true
-    },
-    {
-      "pipeline": "VenueApiChangeNoticePipeline",
-      "source": "VenueApiChangeNoticeSource",
       "domain": "Market",
       "cronExpression": "*/15 * * * *",
       "quarantineOnSchemaError": true,
@@ -207,6 +191,22 @@
       "pipeline": "DecisionObservationPipeline",
       "source": "DecisionObservationSource",
       "domain": "Research",
+      "cronExpression": "*/15 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "VenueApiSurfacePipeline",
+      "source": "VenueApiSurfaceSource",
+      "domain": "Operations",
+      "cronExpression": "*/15 * * * *",
+      "quarantineOnSchemaError": true,
+      "enabled": true
+    },
+    {
+      "pipeline": "VenueApiChangeNoticePipeline",
+      "source": "VenueApiChangeNoticeSource",
+      "domain": "Operations",
       "cronExpression": "*/15 * * * *",
       "quarantineOnSchemaError": true,
       "enabled": true
@@ -570,15 +570,15 @@
     },
     {
       "type": "VenueApiSurface",
-      "title": "场所外部接口依赖面视图",
+      "title": "交易所接口能力面视图（Operations 域）",
       "properties": [
         "surfaceId",
         "title",
         "surfaceKey",
+        "impactScope",
         "sourceKind",
         "contractVersion",
         "driftStatus",
-        "consumerCrates",
         "consumerServices",
         "lastCheckedAt",
         "noticeCount"
@@ -594,17 +594,17 @@
     },
     {
       "type": "VenueApiChangeNotice",
-      "title": "场所接口变更与公告处置台",
+      "title": "交易所相关公告与变更处置台（Operations 域）",
       "properties": [
         "noticeId",
         "title",
+        "impactScope",
         "noticeKind",
         "severity",
         "mitigationStatus",
         "publishedAt",
         "effectiveAt",
         "sourceUrl",
-        "affectedCrates",
         "affectedServices",
         "remediationRef"
       ],

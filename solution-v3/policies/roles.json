@@ -2,19 +2,19 @@
   "organization": { "id": "monday", "displayName": "Monday" },
   "principals": {
     "operator": {
-      "purpose": "主控操作员：全 6 域只读与治理总览、Scenario 推演提交与合并、多云资源与决策闭环统筹。",
+      "purpose": "主控操作员：全 7 域只读与治理总览、Scenario 推演提交与合并、多云资源与决策闭环统筹。",
       "organizationRole": "admin",
       "modeler": true,
-      "reads": ["Market", "Opportunity", "Strategy", "Trading", "Risk", "Research"],
-      "submits": ["Market", "Opportunity", "Strategy", "Trading", "Risk", "Research"],
+      "reads": ["Market", "Opportunity", "Strategy", "Trading", "Risk", "Research", "Operations"],
+      "submits": ["Market", "Opportunity", "Strategy", "Trading", "Risk", "Research", "Operations"],
       "markings": ["FOLD_VALIDATION", "SEALED_HOLDOUT"],
       "actions": "all"
     },
     "market-intelligence-agent": {
       "purpose": "跨场所市场体制诊断、全范式机会摩擦敏感性测算与异常复核开单（零下单权限）。",
       "organizationRole": "editor",
-      "reads": ["Market", "Opportunity", "Risk"],
-      "submits": ["Market", "Opportunity", "Risk"],
+      "reads": ["Market", "Opportunity", "Risk", "Operations"],
+      "submits": ["Market", "Opportunity", "Risk", "Operations"],
       "markings": [],
       "actions": ["OpenOperationalReview", "UpdateOpportunityCostAssumption", "RecordOpportunityTriage", "RecordVenueApiNoticeTriage", "RelateV3DomainRecords"]
     },
@@ -43,8 +43,8 @@
     "portfolio-risk-agent": {
       "purpose": "全范式组合风险聚合、隔离保证金与多腿头寸包监控、风控契约 Scenario 四眼审批（不直接触碰热路径硬限额）。",
       "organizationRole": "editor",
-      "reads": ["Market", "Opportunity", "Strategy", "Trading", "Risk", "Research"],
-      "submits": ["Market", "Strategy", "Trading", "Risk"],
+      "reads": ["Market", "Opportunity", "Strategy", "Trading", "Risk", "Research", "Operations"],
+      "submits": ["Market", "Strategy", "Trading", "Risk", "Operations"],
       "markings": [],
       "actions": [
         "ApproveMandate", "AdvancePositionGroup", "AdvanceOperationalReview", "OpenOperationalReview",
@@ -56,8 +56,8 @@
     "strategy-deployment-agent": {
       "purpose": "作战令编译打包与期望态/观测态生命周期流转及宿主机回执登记（零直接下单权限）。",
       "organizationRole": "editor",
-      "reads": ["Market", "Strategy", "Trading", "Risk", "Research"],
-      "submits": ["Market", "Strategy", "Risk"],
+      "reads": ["Market", "Strategy", "Trading", "Risk", "Research", "Operations"],
+      "submits": ["Market", "Strategy", "Risk", "Operations"],
       "markings": [],
       "actions": [
         "CreateTradingMandate", "TransitionTradingMandate", "ActivateMandate",
@@ -67,10 +67,10 @@
       ]
     },
     "trading-operations-agent": {
-      "purpose": "账本对账排查、Markout 毒流遥测分诊与多腿失衡应急复核。",
+      "purpose": "账本对账排查、交易所公告运维分诊、Markout 毒流遥测分诊与多腿失衡应急复核。",
       "organizationRole": "editor",
-      "reads": ["Market", "Strategy", "Trading", "Risk"],
-      "submits": ["Market", "Trading", "Risk"],
+      "reads": ["Market", "Strategy", "Trading", "Risk", "Operations"],
+      "submits": ["Market", "Trading", "Risk", "Operations"],
       "markings": [],
       "actions": [
         "AdvancePositionGroup", "AdvanceOperationalReview", "RecordVenueApiNoticeTriage", "OpenOperationalReview",

@@ -154,17 +154,17 @@ export const SQL_FUNCTIONS = [
   {
     apiName: 'QueryOpenVenueApiChanges',
     version: FN_VER,
-    description: '查询所有尚未闭环处置的外部交易场所 API 变更与破坏性公告（按官方发布时间倒序）',
+    description: '查询 Operations 域中尚未闭环处置的相关交易所 API 变更与破坏性公告（含 impactScope，按官方发布时间倒序）',
     parameters: empty,
     returns: sqlRowsReturn,
     dependencies: { objectTypes: ['VenueApiChangeNotice'] },
     implementation: {
       kind: 'ontology_sql',
-      sql: 'SELECT "noticeId", "title", "venueRef", "surfaceRef", "noticeKind", "severity", "mitigationStatus", "publishedAt", "effectiveAt", "sourceUrl" FROM "VenueApiChangeNotice" WHERE "mitigationStatus" NOT IN (\'mitigated\', \'not_applicable\', \'verified\') ORDER BY "publishedAt" DESC',
+      sql: 'SELECT "noticeId", "title", "venueRef", "surfaceRef", "impactScope", "noticeKind", "severity", "mitigationStatus", "publishedAt", "effectiveAt", "sourceUrl" FROM "VenueApiChangeNotice" WHERE "mitigationStatus" NOT IN (\'mitigated\', \'not_applicable\', \'verified\') ORDER BY "publishedAt" DESC',
       maxRows: 200,
     },
     typeClasses: [{ kind: 'function-kind', name: 'analytics-sql' }],
-    renderHints: { category: 'market' },
+    renderHints: { category: 'operations' },
   },
 ];
 
@@ -207,13 +207,13 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
     },
     returns: { type: 'object' },
     dependencies: {
-      objectTypes: ['TradingMandate', 'PlaybookProgram', 'Market', 'ExecutionVenue', 'VenueApiSurface', 'VenueApiChangeNotice', 'SettlementUnit', 'TransferCorridor', 'MarginAccount', 'RiskPolicy', 'EvaluationReport', 'OperationalReview'],
+      objectTypes: ['TradingMandate', 'PlaybookProgram', 'Market', 'Instrument', 'ExecutionVenue', 'VenueApiSurface', 'VenueApiChangeNotice', 'SettlementUnit', 'TransferCorridor', 'MarginAccount', 'RiskPolicy', 'EvaluationReport', 'OperationalReview'],
     },
     typeClasses: [{ kind: 'function-kind', name: 'brain-rust-compiler' }],
   },
   {
     apiName: 'InspectVenueApiImpact',
-    description: '沿图谱计算指定交易场所的外部 API 变更与接口漂移影响半径（受影响 Rust Crate/服务、活跃市场、活跃驻场作战令、隔离保证金池及未闭环复核单）',
+    description: '沿图谱按 impactScope 精准计算指定交易场所相关公告与接口漂移的影响半径（受影响活跃市场、精准匹配的驻场作战令、隔离保证金池及未闭环复核单）',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -222,7 +222,7 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
     },
     returns: { type: 'object' },
     dependencies: {
-      objectTypes: ['ExecutionVenue', 'VenueApiSurface', 'VenueApiChangeNotice', 'Market', 'TradingMandate', 'MarginAccount', 'OperationalReview'],
+      objectTypes: ['ExecutionVenue', 'VenueApiSurface', 'VenueApiChangeNotice', 'Market', 'Instrument', 'PlaybookProgram', 'TradingMandate', 'MarginAccount', 'OperationalReview'],
     },
     typeClasses: [{ kind: 'function-kind', name: 'venue-api-impact' }],
   },
@@ -269,7 +269,7 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
         governanceOnly: { type: 'boolean', enum: [true] },
       },
     },
-    dependencies: { objectTypes: ['TradingMandate', 'PlaybookProgram', 'RiskPolicy', 'MarginAccount', 'ExecutionVenue', 'VenueApiSurface', 'VenueApiChangeNotice', 'EvaluationReport', 'ExecutionReceipt', 'OperationalReview'] },
+    dependencies: { objectTypes: ['TradingMandate', 'PlaybookProgram', 'Market', 'Instrument', 'RiskPolicy', 'MarginAccount', 'ExecutionVenue', 'VenueApiSurface', 'VenueApiChangeNotice', 'EvaluationReport', 'ExecutionReceipt', 'OperationalReview'] },
     typeClasses: [{ kind: 'function-kind', name: 'readiness-inspection' }],
   },
   {
