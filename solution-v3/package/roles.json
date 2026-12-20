@@ -63,7 +63,7 @@
       "markings": [],
       "actions": [
         "CreateTradingMandate", "UpdateTradingMandateConfig", "TransitionTradingMandate", "RejectMandate", "ActivateMandate",
-        "RecordExecutionReceipt", "RecordMandateActivated", "RecordMandateActivationFailed",
+        "RecordExecutionReceipt", "RecordMandateHeartbeat", "RecordMandateActivated", "RecordMandateActivationFailed",
         "RequestSuspendMandate", "RecordMandateSuspended", "RequestRetireMandate", "RecordMandateRetired",
         "RecordVenueApiNoticeTriage", "OpenOperationalReview", "RelateV3DomainRecords"
       ]
@@ -76,7 +76,7 @@
       "markings": [],
       "actions": [
         "AdvancePositionGroup", "AdvanceOperationalReview", "RecordVenueApiNoticeTriage", "OpenOperationalReview",
-        "RecordExecutionReceipt", "RelateV3DomainRecords"
+        "RecordExecutionReceipt", "RecordMandateHeartbeat", "RelateV3DomainRecords"
       ]
     }
   },
