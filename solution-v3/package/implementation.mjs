@@ -2253,19 +2253,30 @@ function createEdits({ domainRelations }) {
 
   const editHandlers = {
     RelateV3DomainRecords(input, context) {
-      const { domain, objectTypes, objectIds } = input;
+      const { domain, objectTypes, objectIds, relationNames, additionsOnly } = input;
       if (Object.hasOwn(input, 'objectTypes') && (!Array.isArray(objectTypes) || !objectTypes.length
         || objectTypes.some((type) => typeof type !== 'string' || !type || type.length > 80)
         || new Set(objectTypes).size !== objectTypes.length)) {
         throw new Error('Expected a nonempty list of unique objectTypes');
       }
       const allowedTypes = objectTypes ? new Set(objectTypes) : null;
-      const specs = domainRelations.filter((r) => r.domain === domain && (!allowedTypes || allowedTypes.has(r.type)));
+      let specs = domainRelations.filter((r) => r.domain === domain && (!allowedTypes || allowedTypes.has(r.type)));
       const selected = Object.hasOwn(input, 'objectIds');
       if (selected && (allowedTypes?.size !== 1 || !specs.length || !Array.isArray(objectIds)
         || !objectIds.length || objectIds.length > 32 || !objectIds.every(relationKey)
         || new Set(objectIds).size !== objectIds.length)) {
         throw new Error('Expected one related type in this domain and 1–32 unique objectIds');
+      }
+      if (Object.hasOwn(input, 'additionsOnly') && (!selected || typeof additionsOnly !== 'boolean')) {
+        throw new Error('Expected boolean additionsOnly with an explicit key batch');
+      }
+      if (Object.hasOwn(input, 'relationNames')) {
+        if (!selected || !Array.isArray(relationNames) || !relationNames.length || relationNames.length > 32
+          || new Set(relationNames).size !== relationNames.length
+          || !relationNames.every((name) => specs.some((spec) => spec.name === name))) {
+          throw new Error('Expected unique relationNames owned by the selected source type');
+        }
+        specs = specs.filter((spec) => relationNames.includes(spec.name));
       }
       const anchorSuffix = allowedTypes ? `:${[...allowedTypes].sort().join(',')}` : '';
       const anchor = { type: 'OperationalReview', id: `relate:${domain}${anchorSuffix}` };
@@ -2277,6 +2288,7 @@ function createEdits({ domainRelations }) {
             sources.push(await readRelationObject(graph, { type: objectTypes[0], id }));
           }
         }
+        const additions = [];
         let remainingTargets = 256;
         for (const spec of specs) {
           const rows = selected ? sources : await queryAllEdit(graph, { type: spec.type, limit: 100 });
@@ -2292,31 +2304,29 @@ function createEdits({ domainRelations }) {
             }
             const current = await graph.follow(row.ref, spec.name);
             const desiredSet = new Set(targetIds);
+            const stale = spec.many ? [] : current.filter((item) => !desiredSet.has(item.ref.id));
+            if (additionsOnly && stale.length) {
+              throw new Error('Conflicting single-valued relation in additionsOnly batch');
+            }
+            const existing = new Set(current.map((item) => item.ref.id));
+            const missing = [...desiredSet].filter((id) => !existing.has(id))
+              .map((id) => ({ type: spec.link, from: row.ref, to: { type: spec.to, id } }));
             // A denied or absent replacement must abort before we unlink the previous target.
             if (selected) {
-              for (const id of desiredSet) {
-                if (!current.some((item) => item.ref.id === id)) {
-                  await readRelationObject(graph, { type: spec.to, id });
-                }
-              }
+              for (const edge of missing) await readRelationObject(graph, edge.to);
             }
-            const existing = new Set();
-            for (const item of current) {
-              if (!spec.many && !desiredSet.has(item.ref.id)) {
-                await graph.unlink({ type: spec.link, from: row.ref, to: item.ref });
-              } else {
-                existing.add(item.ref.id);
-              }
+            if (additionsOnly) {
+              additions.push(...missing);
+              continue;
             }
-            for (const targetId of desiredSet) {
-              if (existing.has(targetId)) continue;
-              const targetRef = { type: spec.to, id: targetId };
-              if (selected || await tryReadEdit(graph, targetRef)) {
-                await graph.link({ type: spec.link, from: row.ref, to: targetRef });
-              }
+            for (const item of stale) await graph.unlink({ type: spec.link, from: row.ref, to: item.ref });
+            for (const edge of missing) {
+              if (selected || await tryReadEdit(graph, edge.to)) await graph.link(edge);
             }
           }
         }
+        // Check the entire additions-only batch for conflicts before staging any links.
+        for (const edge of additions) await graph.link(edge);
       });
     },
 

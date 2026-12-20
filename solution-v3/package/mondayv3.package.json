@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.5.2",
-  "digest": "4f413ffa260c8aaa2aa2ca735f58b8ddef9985eab1e0e904d5e09732a49dd878",
+  "digest": "5100e3eeecaaa2852ee4529fa0eddee3c4af20e611e69bbc63cdc8b51e292e41",
   "document": {
     "id": "MondayV3",
     "version": "3.5.2",
@@ -12502,7 +12502,7 @@
       },
       {
         "apiName": "RelateV3DomainRecords",
-        "description": "幂等补齐业务域或指定类型的外键关联。提供 objectIds 时，objectTypes 须指定一个类型，每批处理 1 至 32 个对象。",
+        "description": "幂等补齐业务域或指定类型的外键关联。提供 objectIds 时，objectTypes 须指定一个类型，每批处理 1 至 32 个对象。此时可用 relationNames 指定关联名，additionsOnly 只补缺失关联，遇到冲突的单值关联则取消整批。",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -12541,6 +12541,20 @@
               "minItems": 1,
               "maxItems": 32,
               "uniqueItems": true
+            },
+            "relationNames": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "minItems": 1,
+              "maxItems": 32,
+              "uniqueItems": true
+            },
+            "additionsOnly": {
+              "type": "boolean"
             }
           }
         },
@@ -15284,7 +15298,7 @@
       },
       {
         "apiName": "RelateV3DomainRecords",
-        "description": "幂等补齐业务域或指定类型的外键关联。提供 objectIds 时，objectTypes 须指定一个类型，每批处理 1 至 32 个对象。",
+        "description": "幂等补齐业务域或指定类型的外键关联。提供 objectIds 时，objectTypes 须指定一个类型，每批处理 1 至 32 个对象。此时可用 relationNames 指定关联名，additionsOnly 只补缺失关联，遇到冲突的单值关联则取消整批。",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -15323,6 +15337,20 @@
               "minItems": 1,
               "maxItems": 32,
               "uniqueItems": true
+            },
+            "relationNames": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "minItems": 1,
+              "maxItems": 32,
+              "uniqueItems": true
+            },
+            "additionsOnly": {
+              "type": "boolean"
             }
           }
         },

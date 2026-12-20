@@ -1454,12 +1454,68 @@ test('RelateV3DomainRecords repairs 32 selected Markets across all four bindings
   assert.equal(batch.g.removedLinks.length, 32, 'replay must not remove edges');
 });
 
+test('RelateV3DomainRecords only fills named bindings and leaves unrelated stale edges untouched', async (t) => {
+  const records = { 'ExecutionVenue:v': {}, 'SettlementUnit:correct': {}, 'SettlementUnit:old': {} };
+  const links = {};
+  const objectIds = Array.from({ length: 32 }, (_, i) => 'm' + i);
+  for (const id of objectIds) {
+    records['Market:' + id] = { venueRef: 'v', baseUnitRef: 'correct' };
+    links['Market:' + id + ':baseUnit'] = [{ ref: { type: 'SettlementUnit', id: 'old' } }];
+  }
+  const input = { domain: 'Market', objectTypes: ['Market'], objectIds };
+  for (const narrow of [false, true]) {
+    const g = mockGraph(records, links);
+    const follows = [];
+    const follow = g.objects.follow;
+    g.objects.follow = (ref, name) => {
+      follows.push(name);
+      return follow(ref, name);
+    };
+    g.objects.query = () => assert.fail('unexpected set query');
+    const selection = narrow ? { ...input, relationNames: ['venue'], additionsOnly: true } : input;
+    await edits.RelateV3DomainRecords(selection, g.context());
+    t.diagnostic(JSON.stringify({ narrow, follow: follows.length, link: g.createdLinks.length, unlink: g.removedLinks.length }));
+    assert.equal(follows.length, narrow ? 32 : 64);
+    assert.equal(g.createdLinks.length, narrow ? 32 : 64);
+    assert.equal(g.removedLinks.length, narrow ? 0 : 32);
+    if (narrow) {
+      assert.deepEqual([...new Set(follows)], ['venue']);
+      assert.ok(g.createdLinks.every((edge) => edge.type === 'MarketVenue'));
+      await edits.RelateV3DomainRecords(selection, g.context());
+      assert.equal(g.createdLinks.length, 32, 'replay does not add duplicate edges');
+    }
+  }
+});
+
+test('RelateV3DomainRecords checks every additions-only singleton before writing and never follows lastReceipt implicitly', async () => {
+  const g = mockGraph({
+    'TradingMandate:m': { programRef: 'p', portfolioRef: 'new', lastReceiptRef: 'r' },
+    'PlaybookProgram:p': {}, 'Portfolio:new': {}, 'Portfolio:old': {},
+  }, {
+    'TradingMandate:m:portfolio': [{ ref: { type: 'Portfolio', id: 'old' } }],
+    'TradingMandate:m:lastReceipt': [{ ref: { type: 'ExecutionReceipt', id: 'old' } }],
+  });
+  const input = {
+    domain: 'Strategy', objectTypes: ['TradingMandate'], objectIds: ['m'],
+    relationNames: ['program', 'portfolio'], additionsOnly: true,
+  };
+  await assert.rejects(edits.RelateV3DomainRecords(input, g.context()), /Conflicting single-valued relation/);
+  assert.deepEqual(g.createdLinks, []);
+  assert.deepEqual(g.removedLinks, []);
+  await edits.RelateV3DomainRecords({ ...input, relationNames: ['program'] }, g.context());
+  assert.deepEqual(g.createdLinks.map((edge) => edge.type), ['TradingMandateProgram']);
+  assert.deepEqual(g.removedLinks, []);
+});
+
 test('RelateV3DomainRecords rejects invalid key selections before an edit or set query', async () => {
   const input = { domain: 'Market', objectTypes: ['Market'], objectIds: ['src:market:1'] };
   const invalid = [
     { objectTypes: undefined }, { objectTypes: [] }, { objectTypes: 'Market' }, { objectTypes: [42] },
     { objectTypes: ['Market', 'Instrument'] }, { objectTypes: ['Market', 'Market'] },
     { domain: 'Operations' }, { objectTypes: ['Unknown'] },
+    { additionsOnly: null }, { additionsOnly: 'false' }, { additionsOnly: 1 },
+    ...[null, [], 'venue', [1], ['venue', 'venue'], ['venue', 'lastReceipt'], ['MarketVenue']]
+      .map((relationNames) => ({ relationNames })),
     ...[undefined, null, [], 'a', [123], [''], ['a', 'a'], ['a b'], ['a'.repeat(201)],
       Array.from({ length: 33 }, (_, i) => String(i))].map((objectIds) => ({ objectIds })),
   ];
@@ -1468,6 +1524,9 @@ test('RelateV3DomainRecords rejects invalid key selections before an edit or set
     await assert.rejects(async () => edits.RelateV3DomainRecords({ ...input, ...patch }, context), /Expected/);
   }
   await assert.rejects(async () => edits.RelateV3DomainRecords({ domain: 'Market', objectIds: ['a'] }, context), /Expected/);
+  for (const flags of [{ relationNames: ['venue'] }, { additionsOnly: true }, { additionsOnly: false }]) {
+    await assert.rejects(async () => edits.RelateV3DomainRecords({ domain: 'Market', objectTypes: ['Market'], ...flags }, context), /Expected/);
+  }
 });
 
 test('RelateV3DomainRecords preserves existing links on missing, mismatched or denied reads', async () => {

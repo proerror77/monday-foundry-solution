@@ -502,6 +502,11 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.deepEqual(await noticeLinks(e2eNoticeId), []);
     assert.deepEqual(await noticeLinks(unselectedNoticeId), []);
     const selectedNotice = { domain: 'Operations', objectTypes: ['VenueApiChangeNotice'], objectIds: [e2eNoticeId] };
+    await apolloClient.apply('RelateV3DomainRecords', {
+      ...selectedNotice, relationNames: ['venue'], additionsOnly: true,
+    });
+    assert.deepEqual(await noticeLinks(e2eNoticeId), ['src:market:polymarket']);
+    assert.deepEqual(await noticeLinks(unselectedNoticeId), []);
     const related = await apolloClient.apply('RelateV3DomainRecords', selectedNotice);
     assert.deepEqual(related, { type: 'OperationalReview', id: 'relate:Operations:VenueApiChangeNotice' });
     assert.deepEqual(await noticeLinks(e2eNoticeId), expectedLinks);
