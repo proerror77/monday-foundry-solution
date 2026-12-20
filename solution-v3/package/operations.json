@@ -1,6 +1,6 @@
 {
   "ontology": "MondayV3",
-  "version": "3.5.4",
+  "version": "3.5.5",
   "multiCloudComputeEndpoints": [
     {
       "name": "gcp-monday-funding-scorer",
@@ -369,6 +369,7 @@
       "actions": [
         "UpdateTradingMandateConfig",
         "ApproveMandate",
+        "RejectMandate",
         "ActivateMandate",
         "RequestSuspendMandate",
         "RequestRetireMandate",
@@ -715,7 +716,8 @@
               "property": "regimeState",
               "values": [
                 "toxic_flow_spike",
-                "chain_congested"
+                "chain_congested",
+                "pre_resolution_jump"
               ]
             }
           }

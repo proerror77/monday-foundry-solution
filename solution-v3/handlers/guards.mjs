@@ -553,10 +553,18 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     return isAllowedTransition('TradingMandate', action, mp.state, toState);
   },
 
-  async StudyTransitionIsValid({ study, toState }, { objects }) {
+  async StudyTransitionIsValid({ study, toState }, { objects, principal }) {
     const doc = await tryRead(objects, study);
     if (!doc) return false;
-    return isAllowedTransition('Study', 'AdvanceStudyState', doc.properties?.state, toState);
+    const fromState = doc.properties?.state;
+    if (!isAllowedTransition('Study', 'AdvanceStudyState', fromState, toState)) return false;
+    if (fromState === 'AwaitingPlanApproval' && (toState === 'Executing' || toState === 'RunningOnCloud')) {
+      const approver = principal?.actorOwner ?? principal?.owner;
+      const owner = doc.properties?.owner;
+      if (!approver || approver.startsWith('org:')) return false;
+      if (owner && approver === owner) return false;
+    }
+    return true;
   },
 
   async PositionGroupTransitionIsValid({ positionGroup, toState }, { objects }) {

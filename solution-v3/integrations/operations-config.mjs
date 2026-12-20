@@ -84,8 +84,8 @@ export function buildV3OperationsSpec() {
         'lastReceipt', 'positionGroups', 'discoveredOpportunities', 'reviews',
       ],
       actions: [
-        'UpdateTradingMandateConfig', 'ApproveMandate', 'ActivateMandate', 'RequestSuspendMandate',
-        'RequestRetireMandate', 'OpenOperationalReview',
+        'UpdateTradingMandateConfig', 'ApproveMandate', 'RejectMandate', 'ActivateMandate',
+        'RequestSuspendMandate', 'RequestRetireMandate', 'OpenOperationalReview',
       ],
     },
     {
@@ -238,7 +238,7 @@ export function buildV3OperationsSpec() {
           op: 'query',
           query: {
             type: 'MarketRegime',
-            filter: { op: 'in', property: 'regimeState', values: ['toxic_flow_spike', 'chain_congested'] },
+            filter: { op: 'in', property: 'regimeState', values: ['toxic_flow_spike', 'chain_congested', 'pre_resolution_jump'] },
           },
         },
         path: [{ link: 'market' }, { link: 'mandates' }],
@@ -496,7 +496,7 @@ export function buildV3OperationsSpec() {
 
   return {
     ontology: 'MondayV3',
-    version: '3.5.4',
+    version: '3.5.5',
     multiCloudComputeEndpoints: V3_MULTI_CLOUD_ENDPOINTS,
     pipelineSyncSchedules,
     dataHealthChecks: V3_DATA_HEALTH_CHECKS,

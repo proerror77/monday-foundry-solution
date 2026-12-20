@@ -36,7 +36,7 @@
       "submits": ["Strategy", "Research"],
       "markings": ["FOLD_VALIDATION", "SEALED_HOLDOUT"],
       "actions": [
-        "RecordProgramEvaluationAttestation", "ConfirmTradingDecisionOutcome",
+        "AdvanceStudyState", "RecordProgramEvaluationAttestation", "ConfirmTradingDecisionOutcome",
         "CreateLearningDirective", "TransitionLearningDirectiveStatus",
         "ApproveScenarioReview", "ApproveAndMergeScenarioReview", "RejectScenarioReview", "RelateV3DomainRecords"
       ]
@@ -48,7 +48,7 @@
       "submits": ["Market", "Strategy", "Trading", "Risk", "Operations"],
       "markings": [],
       "actions": [
-        "ApproveMandate", "UpdateRiskPolicy", "UpdateTradingMandateConfig", "TransitionLearningDirectiveStatus",
+        "ApproveMandate", "RejectMandate", "UpdateRiskPolicy", "UpdateTradingMandateConfig", "TransitionLearningDirectiveStatus",
         "AdvancePositionGroup", "AdvanceOperationalReview", "OpenOperationalReview",
         "RecordVenueApiNoticeTriage",
         "SubmitScenarioReview", "SubmitScenarioReviewForMerge", "ApproveScenarioReview", "ApproveAndMergeScenarioReview",
@@ -62,7 +62,7 @@
       "submits": ["Market", "Strategy", "Risk", "Operations"],
       "markings": [],
       "actions": [
-        "CreateTradingMandate", "UpdateTradingMandateConfig", "TransitionTradingMandate", "ActivateMandate",
+        "CreateTradingMandate", "UpdateTradingMandateConfig", "TransitionTradingMandate", "RejectMandate", "ActivateMandate",
         "RecordExecutionReceipt", "RecordMandateActivated", "RecordMandateActivationFailed",
         "RequestSuspendMandate", "RecordMandateSuspended", "RequestRetireMandate", "RecordMandateRetired",
         "RecordVenueApiNoticeTriage", "OpenOperationalReview", "RelateV3DomainRecords"

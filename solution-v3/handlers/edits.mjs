@@ -241,6 +241,18 @@ export function createEdits({ domainRelations }) {
       }
       if (['ShadowProbing', 'PaperSimulating', 'Activating', 'LiveGuarded'].includes(toState)) {
         patch.desiredState = 'active';
+      } else if (toState === 'AwaitingApproval') {
+        const submitter = context.principal?.actorOwner ?? context.principal?.owner;
+        if (submitter && !submitter.startsWith('org:')) {
+          patch.requestedBy = submitter;
+        }
+      } else if (toState === 'Draft') {
+        patch.desiredState = 'suspended';
+        if (doc.properties?.observedState && !['suspended', 'unknown'].includes(doc.properties.observedState)) {
+          patch.syncDriftStatus = 'state_mismatch';
+        } else {
+          patch.syncDriftStatus = 'in_sync';
+        }
       } else if (['PausedByRegimeOrRisk', 'SuspensionRequested', 'Suspended'].includes(toState)) {
         patch.desiredState = 'suspended';
         if (toState !== 'Suspended' && doc.properties?.observedState && doc.properties.observedState !== 'suspended') {
@@ -838,6 +850,7 @@ export function createEdits({ domainRelations }) {
     },
 
     TransitionTradingMandate: transitionMandate,
+    RejectMandate: (input, context) => transitionMandate({ ...input, toState: 'Draft' }, context),
     ActivateMandate: (input, context) => transitionMandate({ ...input, toState: 'Activating' }, context),
     RecordMandateActivated({ mandate, receipt }, context) {
       return context.edit(mandate, async (graph) => {

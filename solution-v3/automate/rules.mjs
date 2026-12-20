@@ -80,10 +80,10 @@ export const V3_AUTOMATE_RULES = [
   },
   {
     name: 'ReviewToxicFlowRegime',
-    description: '当市场体制诊断出现高频毒流爆发（toxic_flow_spike）时自动创建体制预警复核单',
+    description: '当市场体制诊断出现高频毒流爆发（toxic_flow_spike）、链上拥堵（chain_congested）或结算前跳变（pre_resolution_jump）时自动创建体制预警复核单',
     workflow: {
       name: 'ReviewToxicFlowRegimeWorkflow',
-      description: '记录市场毒流体制异常，提醒核查关联连续做市或套利作战令是否已自动拉宽点差或挂起',
+      description: '记录市场毒流/拥堵/结算前跳变体制异常，提醒核查关联做市、套利或预测作战令是否已自动拉宽点差或挂起',
       steps: [
         {
           name: 'OpenToxicRegimeReview',
@@ -91,15 +91,19 @@ export const V3_AUTOMATE_RULES = [
           input: {
             reviewId: { literal: 'auto-review:toxic-flow-regime:' },
             target: { object: true },
-            reason: { literal: '市场体制进入高频毒流爆发（toxic_flow_spike），连续挂单面临极高逆向选择被吃风险。' },
-            recommendations: { literal: '核查关联 TradingMandate 的 4s/16s Markout 曲线与 toxicityGuardMode 是否已生效保护。' },
+            reason: { literal: '市场体制进入阻塞级异常（toxic_flow_spike / chain_congested / pre_resolution_jump），连续挂单或跨所/预测执行面临逆向选择、拥堵回滚或事件跳变风险。' },
+            recommendations: { literal: '核查关联 TradingMandate 的 4s/16s Markout 曲线、PlaybookProgram.applicableRegimes 与 toxicityGuardMode 是否已生效保护。' },
           },
         },
       ],
     },
     rule: {
       name: 'ReviewToxicFlowRegime',
-      query: { type: 'MarketRegime', where: { regimeState: 'toxic_flow_spike' } },
+      query: {
+        type: 'MarketRegime',
+        where: {},
+        filter: { op: 'in', property: 'regimeState', values: ['toxic_flow_spike', 'chain_congested', 'pre_resolution_jump'] },
+      },
       enabled: true,
     },
   },
@@ -213,10 +217,10 @@ export const V3_AUTOMATE_RULES = [
   },
   {
     name: 'ReviewMarginBufferDrop',
-    description: '事件驱动规则（5 秒字段变更监听）：当隔离保证金池进入 margin_warning 或 marginBufferRatio 发生变动时即时开单告警',
+    description: '事件驱动规则（5 秒字段变更监听）：当隔离保证金池进入异常状态（margin_warning / restricted / closed / unknown）或 marginBufferRatio 发生变动时即时开单告警',
     workflow: {
       name: 'ReviewMarginBufferDropWorkflow',
-      description: '利用 Foundry 原生 onModified 5 秒字段变更监听捕获保证金安全缓冲跌破阈值并挂载复核工单',
+      description: '利用 Foundry 原生 onModified 5 秒字段变更监听捕获保证金安全缓冲跌破阈值或账户受限/关闭状态并挂载复核工单',
       steps: [
         {
           name: 'OpenMarginBufferReview',
@@ -224,15 +228,19 @@ export const V3_AUTOMATE_RULES = [
           input: {
             reviewId: { literal: 'auto-review:margin-buffer-drop:' },
             target: { object: true },
-            reason: { literal: '隔离保证金池状态进入 margin_warning 或安全缓冲倍数发生剧烈变动（5 秒事件监听触发），存在单边爆仓强平风险。' },
-            recommendations: { literal: '核查对应 MarginAccount 的 marginBufferRatio 与关联多腿头寸包，必要时通过 TransferCorridor 补保证金或双腿同步减仓。' },
+            reason: { literal: '隔离保证金池状态进入 margin_warning / restricted / closed / unknown 或安全缓冲倍数发生剧烈变动（5 秒事件监听触发），存在强平或账户受限风险。' },
+            recommendations: { literal: '核查对应 MarginAccount 的 status、marginBufferRatio 与关联多腿头寸包，必要时通过 TransferCorridor 补保证金或双腿同步减仓。' },
           },
         },
       ],
     },
     rule: {
       name: 'ReviewMarginBufferDrop',
-      query: { type: 'MarginAccount', where: { status: 'margin_warning' } },
+      query: {
+        type: 'MarginAccount',
+        where: {},
+        filter: { op: 'in', property: 'status', values: ['margin_warning', 'restricted', 'closed', 'unknown'] },
+      },
       onModified: {
         watch: [{ path: [], properties: ['marginBufferRatio', 'status'] }],
         includeAdded: true,

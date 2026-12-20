@@ -2505,3 +2505,139 @@ test('3.5.4: P0/P1/P2 logic hardening — blind-eval attestation, live_small, TO
     ['src:mk:2'],
   );
 });
+
+test('3.5.5: RejectMandate & AwaitingApproval unblock, Study four-eyes approval, OperationalReview recovery, and MarginAccount seam metrics', async () => {
+  // 1. Legacy TradingMandate stuck in AwaitingApproval with requestedBy=org:monday can be rejected to Draft or retired,
+  //    and re-submitting Draft -> AwaitingApproval refreshes requestedBy to the individual submitting actor.
+  const gMandate = mockGraph({
+    'TradingMandate:gov:m:stuck': {
+      mandateId: 'gov:m:stuck',
+      title: 'Legacy Stuck Mandate',
+      environment: 'shadow',
+      state: 'AwaitingApproval',
+      desiredState: 'suspended',
+      observedState: 'unknown',
+      requestedBy: 'org:monday',
+      configDigest: SHA_A,
+    },
+  });
+  assert.equal(
+    await guards.MandateTransitionIsValid(
+      { mandate: { type: 'TradingMandate', id: 'gov:m:stuck' }, action: 'RequestRetireMandate', toState: 'RetirementRequested' },
+      { objects: gMandate.objects },
+    ),
+    true,
+  );
+  assert.equal(
+    await guards.MandateTransitionIsValid(
+      { mandate: { type: 'TradingMandate', id: 'gov:m:stuck' }, action: 'RejectMandate', toState: 'Draft' },
+      { objects: gMandate.objects },
+    ),
+    true,
+  );
+  await edits.RejectMandate(
+    { mandate: { type: 'TradingMandate', id: 'gov:m:stuck' } },
+    gMandate.context('portfolio-risk-agent'),
+  );
+  assert.equal(gMandate.records.get('TradingMandate:gov:m:stuck').properties.state, 'Draft');
+  assert.equal(gMandate.records.get('TradingMandate:gov:m:stuck').properties.desiredState, 'suspended');
+  assert.equal(gMandate.records.get('TradingMandate:gov:m:stuck').properties.syncDriftStatus, 'in_sync');
+
+  await edits.TransitionTradingMandate(
+    { mandate: { type: 'TradingMandate', id: 'gov:m:stuck' }, toState: 'AwaitingApproval' },
+    gMandate.context('strategy-deployment-agent'),
+  );
+  assert.equal(gMandate.records.get('TradingMandate:gov:m:stuck').properties.state, 'AwaitingApproval');
+  assert.equal(gMandate.records.get('TradingMandate:gov:m:stuck').properties.requestedBy, 'strategy-deployment-agent');
+
+  // 2. Study four-eyes separation on AwaitingPlanApproval -> Executing/RunningOnCloud + no Planning -> RunningOnCloud bypass + direct -> Stopped
+  const gStudy = mockGraph({
+    'Study:gov:study:plan': { studyId: 'gov:study:plan', owner: 'research-agent', state: 'Planning' },
+    'Study:gov:study:await': { studyId: 'gov:study:await', owner: 'research-agent', state: 'AwaitingPlanApproval' },
+    'Study:gov:study:run': { studyId: 'gov:study:run', owner: 'research-agent', state: 'RunningOnCloud' },
+  });
+  assert.equal(
+    await guards.StudyTransitionIsValid(
+      { study: { type: 'Study', id: 'gov:study:plan' }, toState: 'RunningOnCloud' },
+      { objects: gStudy.objects, principal: { actorOwner: 'research-agent', owner: 'org:monday' } },
+    ),
+    false,
+    'Planning -> RunningOnCloud bypass must be rejected',
+  );
+  assert.equal(
+    await guards.StudyTransitionIsValid(
+      { study: { type: 'Study', id: 'gov:study:await' }, toState: 'RunningOnCloud' },
+      { objects: gStudy.objects, principal: { actorOwner: 'research-agent', owner: 'org:monday' } },
+    ),
+    false,
+    'Study owner must not self-approve AwaitingPlanApproval -> RunningOnCloud',
+  );
+  assert.equal(
+    await guards.StudyTransitionIsValid(
+      { study: { type: 'Study', id: 'gov:study:await' }, toState: 'RunningOnCloud' },
+      { objects: gStudy.objects, principal: { actorOwner: 'org:monday', owner: 'org:monday' } },
+    ),
+    false,
+    'Shared org: principal must not approve Study plan',
+  );
+  assert.equal(
+    await guards.StudyTransitionIsValid(
+      { study: { type: 'Study', id: 'gov:study:await' }, toState: 'RunningOnCloud' },
+      { objects: gStudy.objects, principal: { actorOwner: 'independent-evaluator', owner: 'org:monday' } },
+    ),
+    true,
+    'Independent evaluator must be able to approve Study plan',
+  );
+  assert.equal(
+    await guards.StudyTransitionIsValid(
+      { study: { type: 'Study', id: 'gov:study:run' }, toState: 'Stopped' },
+      { objects: gStudy.objects, principal: { actorOwner: 'research-agent', owner: 'org:monday' } },
+    ),
+    true,
+    'Active study can transition directly to Stopped',
+  );
+
+  // 3. OperationalReview recovery edges
+  const gRev = mockGraph({
+    'OperationalReview:gov:rev:inv': { reviewId: 'gov:rev:inv', status: 'investigating' },
+    'OperationalReview:gov:rev:mit': { reviewId: 'gov:rev:mit', status: 'mitigated' },
+  });
+  assert.equal(await guards.OperationalReviewTransitionIsValid({ review: { type: 'OperationalReview', id: 'gov:rev:inv' }, toStatus: 'dismissed' }, { objects: gRev.objects }), true);
+  assert.equal(await guards.OperationalReviewTransitionIsValid({ review: { type: 'OperationalReview', id: 'gov:rev:mit' }, toStatus: 'investigating' }, { objects: gRev.objects }), true);
+  assert.equal(await guards.OperationalReviewTransitionIsValid({ review: { type: 'OperationalReview', id: 'gov:rev:mit' }, toStatus: 'hard_blocked' }, { objects: gRev.objects }), true);
+
+  // 4. projectAccountLedgerProjection projects equityUsd, maintenanceMarginUsd, marginBufferRatio, and status
+  const ledgerBody = {
+    schema_version: 'monday.account_ledger_projection.v1',
+    hot_path_foundry_calls_forbidden: true,
+    venue_id: 'bybit',
+    account_id: 'bybit-main',
+    account_mode: 'LIVE_SMALL',
+    ledger_sequence: 42,
+    projected_at: '2026-12-20T15:00:00.000Z',
+    equity_usd: 1500,
+    maintenance_margin_usd: 300,
+    status: 'margin_warning',
+    monday_v2_refs: {
+      trading_account_ref: 'ledger:acct:bybit-main',
+      portfolio_ref: 'src:pf:main',
+      execution_venue_ref: 'src:market:bybit',
+    },
+    reconciliation: { exchange_reconciled: true, mismatch_count: 0 },
+    positions: [],
+  };
+  const proj = projectAccountLedgerProjection({ ...ledgerBody, payload_digest: sha256Canonical(ledgerBody) });
+  assert.equal(proj.marginAccount.equityUsd, 1500);
+  assert.equal(proj.marginAccount.maintenanceMarginUsd, 300);
+  assert.equal(proj.marginAccount.marginBufferRatio, 5);
+  assert.equal(proj.marginAccount.status, 'margin_warning');
+
+  const belowBody = {
+    ...ledgerBody,
+    equity_usd: 1499.99,
+    maintenance_margin_usd: 1000,
+    status: 'active',
+  };
+  const projBelow = projectAccountLedgerProjection({ ...belowBody, payload_digest: sha256Canonical(belowBody) });
+  assert.ok(projBelow.marginAccount.marginBufferRatio < 1.5, 'unrounded marginBufferRatio must not round 1.49999 up to 1.5');
+});

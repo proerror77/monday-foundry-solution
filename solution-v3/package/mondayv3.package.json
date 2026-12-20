@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
-  "version": "3.5.4",
-  "digest": "368f456040d76fd1d5b9f8bdf01364baffd57c3d3ce210d165db01f2ecd12409",
+  "version": "3.5.5",
+  "digest": "76a6c2795062e79c51acde85a1f44a99d686176c81e08aa02f044f4c8e7e66ce",
   "document": {
     "id": "MondayV3",
-    "version": "3.5.4",
+    "version": "3.5.5",
     "sharedProperties": [
       {
         "description": "物理事件发生时间（交易所撮合或区块打包时间）",
@@ -1449,7 +1449,9 @@
           "PlaybookProgram",
           "LearningDirective",
           "MarketRegime",
-          "Opportunity"
+          "Opportunity",
+          "RiskPolicy",
+          "OperationalReview"
         ],
         "interfaces": [
           "EvidenceBacked",
@@ -1462,7 +1464,8 @@
           "AdvanceStudyState",
           "RegisterPlaybookProgram",
           "CreateLearningDirective",
-          "OpenOperationalReview"
+          "OpenOperationalReview",
+          "RelateV3DomainRecords"
         ],
         "functions": [
           "InspectHoldoutWindow",
@@ -1494,6 +1497,7 @@
           "verdict"
         ],
         "objects": [
+          "Study",
           "PlaybookProgram",
           "TradingMandate",
           "EvaluationReport",
@@ -1501,7 +1505,11 @@
           "ExecutionTelemetry",
           "DecisionLog",
           "DecisionObservation",
-          "LearningDirective"
+          "LearningDirective",
+          "RiskPolicy",
+          "Opportunity",
+          "OperationalReview",
+          "OntologyScenario"
         ],
         "interfaces": [
           "EvidenceBacked",
@@ -1511,13 +1519,15 @@
           "ProcessLog"
         ],
         "actions": [
+          "AdvanceStudyState",
           "RecordProgramEvaluationAttestation",
           "ConfirmTradingDecisionOutcome",
           "CreateLearningDirective",
           "TransitionLearningDirectiveStatus",
           "ApproveScenarioReview",
           "ApproveAndMergeScenarioReview",
-          "RejectScenarioReview"
+          "RejectScenarioReview",
+          "RelateV3DomainRecords"
         ],
         "functions": [
           "InspectHoldoutWindow",
@@ -1555,6 +1565,9 @@
         "objects": [
           "Opportunity",
           "OpportunityLeg",
+          "PlaybookProgram",
+          "TradingMandate",
+          "LearningDirective",
           "Portfolio",
           "MarginAccount",
           "Balance",
@@ -1562,6 +1575,8 @@
           "Position",
           "RiskPolicy",
           "OperationalReview",
+          "VenueApiSurface",
+          "VenueApiChangeNotice",
           "OntologyScenario"
         ],
         "interfaces": [
@@ -1575,12 +1590,14 @@
         ],
         "actions": [
           "ApproveMandate",
+          "RejectMandate",
           "UpdateRiskPolicy",
           "UpdateTradingMandateConfig",
           "TransitionLearningDirectiveStatus",
           "AdvancePositionGroup",
           "AdvanceOperationalReview",
           "OpenOperationalReview",
+          "RecordVenueApiNoticeTriage",
           "SubmitScenarioReview",
           "SubmitScenarioReviewForMerge",
           "ApproveScenarioReview",
@@ -1588,12 +1605,16 @@
           "RejectScenarioReview",
           "ApplyRiskPolicyScenario",
           "ApplyMandateScenario",
-          "ApplyOpportunityTriageScenario"
+          "ApplyOpportunityTriageScenario",
+          "RelateV3DomainRecords"
         ],
         "functions": [
           "AggregatePortfolioRiskSurface",
           "QueryUnreconciledLedgerItems",
           "QueryObservableFeed",
+          "QueryActiveMandates",
+          "QueryOpenVenueApiChanges",
+          "InspectVenueApiImpact",
           "InspectMandateReadiness"
         ],
         "instructions": [
@@ -1624,11 +1645,17 @@
           "notice"
         ],
         "objects": [
+          "Market",
+          "Instrument",
+          "ExecutionVenue",
           "PlaybookProgram",
           "TradingMandate",
+          "Portfolio",
+          "MarginAccount",
           "ExecutionReceipt",
           "ExecutionTelemetry",
           "RiskPolicy",
+          "OperationalReview",
           "VenueApiSurface",
           "VenueApiChangeNotice",
           "OntologyScenario"
@@ -1644,6 +1671,7 @@
           "CreateTradingMandate",
           "UpdateTradingMandateConfig",
           "TransitionTradingMandate",
+          "RejectMandate",
           "ActivateMandate",
           "RecordExecutionReceipt",
           "RecordMandateActivated",
@@ -1653,7 +1681,8 @@
           "RequestRetireMandate",
           "RecordMandateRetired",
           "RecordVenueApiNoticeTriage",
-          "OpenOperationalReview"
+          "OpenOperationalReview",
+          "RelateV3DomainRecords"
         ],
         "functions": [
           "CompileMandateToRustBundle",
@@ -1690,11 +1719,15 @@
           "deprecation"
         ],
         "objects": [
+          "ExecutionVenue",
+          "Market",
+          "TradingMandate",
           "Portfolio",
           "MarginAccount",
           "Balance",
           "PositionGroup",
           "Position",
+          "ExecutionReceipt",
           "ExecutionTelemetry",
           "VenueApiSurface",
           "VenueApiChangeNotice",
@@ -1722,6 +1755,7 @@
           "QueryActiveMandates",
           "QueryOpenVenueApiChanges",
           "InspectVenueApiImpact",
+          "InspectMandateReadiness",
           "QueryProcessTransitions",
           "InspectObservableFreshness",
           "InspectProcessBottlenecks"
@@ -7782,14 +7816,6 @@
               }
             },
             {
-              "from": "Planning",
-              "to": "RunningOnCloud",
-              "action": "AdvanceStudyState",
-              "execution": {
-                "subject": "study"
-              }
-            },
-            {
               "from": "Executing",
               "to": "RunningOnCloud",
               "action": "AdvanceStudyState",
@@ -7887,6 +7913,46 @@
             },
             {
               "from": "Planning",
+              "to": "Stopped",
+              "action": "AdvanceStudyState",
+              "execution": {
+                "subject": "study"
+              }
+            },
+            {
+              "from": "AwaitingPlanApproval",
+              "to": "Stopped",
+              "action": "AdvanceStudyState",
+              "execution": {
+                "subject": "study"
+              }
+            },
+            {
+              "from": "Executing",
+              "to": "Stopped",
+              "action": "AdvanceStudyState",
+              "execution": {
+                "subject": "study"
+              }
+            },
+            {
+              "from": "RunningOnCloud",
+              "to": "Stopped",
+              "action": "AdvanceStudyState",
+              "execution": {
+                "subject": "study"
+              }
+            },
+            {
+              "from": "AwaitingEvidence",
+              "to": "Stopped",
+              "action": "AdvanceStudyState",
+              "execution": {
+                "subject": "study"
+              }
+            },
+            {
+              "from": "Reviewing",
               "to": "Stopped",
               "action": "AdvanceStudyState",
               "execution": {
@@ -8269,6 +8335,14 @@
               }
             },
             {
+              "from": "AwaitingApproval",
+              "to": "Draft",
+              "action": "RejectMandate",
+              "execution": {
+                "subject": "mandate"
+              }
+            },
+            {
               "from": "Authorized",
               "to": "Activating",
               "action": "ActivateMandate",
@@ -8366,6 +8440,14 @@
             },
             {
               "from": "Draft",
+              "to": "RetirementRequested",
+              "action": "RequestRetireMandate",
+              "execution": {
+                "subject": "mandate"
+              }
+            },
+            {
+              "from": "AwaitingApproval",
               "to": "RetirementRequested",
               "action": "RequestRetireMandate",
               "execution": {
@@ -9000,8 +9082,32 @@
               }
             },
             {
+              "from": "investigating",
+              "to": "dismissed",
+              "action": "AdvanceOperationalReview",
+              "execution": {
+                "subject": "review"
+              }
+            },
+            {
               "from": "hard_blocked",
               "to": "investigating",
+              "action": "AdvanceOperationalReview",
+              "execution": {
+                "subject": "review"
+              }
+            },
+            {
+              "from": "mitigated",
+              "to": "investigating",
+              "action": "AdvanceOperationalReview",
+              "execution": {
+                "subject": "review"
+              }
+            },
+            {
+              "from": "mitigated",
+              "to": "hard_blocked",
               "action": "AdvanceOperationalReview",
               "execution": {
                 "subject": "review"
@@ -11846,6 +11952,33 @@
             "observedState": {
               "type": "string"
             },
+            "syncDriftStatus": {
+              "type": "string"
+            },
+            "upstreamHealthy": {
+              "type": "boolean"
+            },
+            "programBlockingReviewCount": {
+              "type": "integer"
+            },
+            "missingMarketCount": {
+              "type": "integer"
+            },
+            "toxicOrBlockedRegimeCount": {
+              "type": "integer"
+            },
+            "pausedCorridorCount": {
+              "type": "integer"
+            },
+            "imbalancedGroupCount": {
+              "type": "integer"
+            },
+            "driftFree": {
+              "type": "boolean"
+            },
+            "heartbeatStale": {
+              "type": "boolean"
+            },
             "riskPolicyValid": {
               "type": "boolean"
             },
@@ -11885,10 +12018,17 @@
           "objectTypes": [
             "TradingMandate",
             "PlaybookProgram",
+            "Portfolio",
             "Market",
+            "MarketRegime",
             "Instrument",
+            "SettlementUnit",
+            "TransferCorridor",
             "RiskPolicy",
             "MarginAccount",
+            "Balance",
+            "Position",
+            "PositionGroup",
             "ExecutionVenue",
             "VenueApiSurface",
             "VenueApiChangeNotice",
@@ -15114,6 +15254,7 @@
             "toState": {
               "type": "string",
               "enum": [
+                "Draft",
                 "ShadowProbing",
                 "PaperSimulating",
                 "AwaitingApproval",
@@ -15139,6 +15280,62 @@
                   "type": "string",
                   "enum": [
                     "ExecutionReceipt"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "TradingMandate"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true
+      },
+      {
+        "apiName": "RejectMandate",
+        "description": "驳回或撤回待审批作战令至草稿态（AwaitingApproval -> Draft）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mandate"
+          ],
+          "properties": {
+            "mandate": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "TradingMandate"
                   ]
                 },
                 "id": {
@@ -17493,7 +17690,7 @@
                 "parameter": "toState"
               }
             },
-            "message": "研究课题状态跃迁不符合 ResearchLifecycle 状态机规则（如终态 Concluded/Stopped 不可逆转）"
+            "message": "研究课题状态跃迁不符合 ResearchLifecycle 状态机规则（终态不可逆转；从 AwaitingPlanApproval 进入 Executing/RunningOnCloud 须独立于课题 owner 四眼审批）"
           }
         ],
         "function": "AdvanceStudyState"
@@ -18066,6 +18263,67 @@
           }
         ],
         "function": "ApproveMandate"
+      },
+      {
+        "apiName": "RejectMandate",
+        "description": "驳回或撤回待审批作战令（AwaitingApproval -> Draft），重置期望态为 suspended 以便修订后重新提审",
+        "typeClasses": [
+          {
+            "kind": "domain",
+            "name": "strategy"
+          }
+        ],
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mandate"
+          ],
+          "properties": {
+            "mandate": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "TradingMandate"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            }
+          }
+        },
+        "objectParameters": {
+          "mandate": "TradingMandate"
+        },
+        "submissionCriteria": [
+          {
+            "function": "MandateTransitionIsValid",
+            "arguments": {
+              "mandate": {
+                "parameter": "mandate"
+              },
+              "action": {
+                "literal": "RejectMandate"
+              },
+              "toState": {
+                "literal": "Draft"
+              }
+            },
+            "message": "仅允许对处于 AwaitingApproval 态的作战令执行驳回或撤回（AwaitingApproval -> Draft）"
+          }
+        ],
+        "function": "RejectMandate"
       },
       {
         "apiName": "TransitionTradingMandate",
