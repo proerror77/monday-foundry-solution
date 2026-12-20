@@ -76,7 +76,7 @@ export const V3_AGENT_PROFILES = [
     functions: ['CompileMandateToRustBundle', 'QueryActiveMandates', 'QueryOpenVenueApiChanges', 'InspectVenueApiImpact', 'QueryProcessTransitions', 'InspectMandateReadiness', 'InspectProcessBottlenecks'],
     actions: [
       'CreateTradingMandate', 'UpdateTradingMandateConfig', 'TransitionTradingMandate', 'RejectMandate', 'ActivateMandate',
-      'RecordExecutionReceipt', 'RecordMandateActivated', 'RecordMandateActivationFailed',
+      'RecordExecutionReceipt', 'RecordMandateHeartbeat', 'RecordMandateActivated', 'RecordMandateActivationFailed',
       'RequestSuspendMandate', 'RecordMandateSuspended', 'RequestRetireMandate', 'RecordMandateRetired',
       'RecordVenueApiNoticeTriage', 'OpenOperationalReview', 'RelateV3DomainRecords',
     ],
@@ -91,7 +91,7 @@ export const V3_AGENT_PROFILES = [
     objects: ['ExecutionVenue', 'Market', 'TradingMandate', 'Portfolio', 'MarginAccount', 'Balance', 'PositionGroup', 'Position', 'ExecutionReceipt', 'ExecutionTelemetry', 'VenueApiSurface', 'VenueApiChangeNotice', 'OperationalReview'],
     interfaces: ['Observable', 'PointInTimeObservation', 'Reconcilable', 'Reviewable', 'EvidenceBacked', 'ProcessLog'],
     functions: ['QueryObservableFeed', 'QueryUnreconciledLedgerItems', 'QueryActiveMandates', 'QueryOpenVenueApiChanges', 'InspectVenueApiImpact', 'InspectMandateReadiness', 'QueryProcessTransitions', 'InspectObservableFreshness', 'InspectProcessBottlenecks'],
-    actions: ['AdvancePositionGroup', 'AdvanceOperationalReview', 'RecordVenueApiNoticeTriage', 'OpenOperationalReview', 'RecordExecutionReceipt', 'RelateV3DomainRecords'],
+    actions: ['AdvancePositionGroup', 'AdvanceOperationalReview', 'RecordVenueApiNoticeTriage', 'OpenOperationalReview', 'RecordExecutionReceipt', 'RecordMandateHeartbeat', 'RelateV3DomainRecords'],
     instructions: [
       { function: 'InspectProcessBottlenecks', text: '监控多腿头寸包 LegImbalanced、作战令 ActivationFailed、场所破坏性 API 变更及复核工单 SLA 超时卡点。' },
     ],

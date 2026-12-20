@@ -596,6 +596,36 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     return ALLOWED_RECEIPT_PREFIX_RE.test(operationId ?? '');
   },
 
+  async MandateHeartbeatIsValid(
+    { mandate, operationId, observedState, observedAt, observedDigest, evidenceDigest, verifiedSource },
+    { objects },
+  ) {
+    if (!mandate?.id || SOURCE_MIRROR_KEY_RE.test(mandate.id)) return false;
+    if (!SHA256_RE.test(evidenceDigest ?? '')) return false;
+    if (observedDigest !== undefined && !SHA256_RE.test(observedDigest)) return false;
+    if (!['active', 'suspended', 'retired', 'unknown'].includes(observedState)) return false;
+    if (!operationId || FORBIDDEN_RECEIPT_PREFIX_RE.test(operationId)) return false;
+    if (!ALLOWED_RECEIPT_PREFIX_RE.test(operationId) || !/(?:HeartbeatMandate|heartbeat)/i.test(operationId)) {
+      return false;
+    }
+    if (!verifiedSource || typeof verifiedSource !== 'string' || FORBIDDEN_RECEIPT_PREFIX_RE.test(verifiedSource)) {
+      return false;
+    }
+    const obsMs = Date.parse(observedAt ?? '');
+    const nowMs = Date.now();
+    if (!Number.isFinite(obsMs) || obsMs > nowMs + 300_000) return false;
+    const doc = await tryRead(objects, mandate);
+    if (!doc) return false;
+    const mp = doc.properties ?? {};
+    if (!['ShadowProbing', 'PaperSimulating', 'LiveGuarded'].includes(mp.state)) return false;
+    if (mp.desiredState !== 'active') return false;
+    if (mp.observedAt) {
+      const prevMs = Date.parse(mp.observedAt);
+      if (Number.isFinite(prevMs) && obsMs < prevMs) return false;
+    }
+    return true;
+  },
+
   async DecisionOutcomeIsVerifiable({ decision, observation }, { objects }) {
     const d = await tryRead(objects, decision);
     const o = await tryRead(objects, observation);

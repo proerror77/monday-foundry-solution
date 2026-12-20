@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
-  "version": "3.5.5",
-  "digest": "76a6c2795062e79c51acde85a1f44a99d686176c81e08aa02f044f4c8e7e66ce",
+  "version": "3.5.6",
+  "digest": "ed5374b8e78632837a980d8ca069525022ad8ec28dad150838f04f98a9872f08",
   "document": {
     "id": "MondayV3",
-    "version": "3.5.5",
+    "version": "3.5.6",
     "sharedProperties": [
       {
         "description": "物理事件发生时间（交易所撮合或区块打包时间）",
@@ -1674,6 +1674,7 @@
           "RejectMandate",
           "ActivateMandate",
           "RecordExecutionReceipt",
+          "RecordMandateHeartbeat",
           "RecordMandateActivated",
           "RecordMandateActivationFailed",
           "RequestSuspendMandate",
@@ -1747,6 +1748,7 @@
           "RecordVenueApiNoticeTriage",
           "OpenOperationalReview",
           "RecordExecutionReceipt",
+          "RecordMandateHeartbeat",
           "RelateV3DomainRecords"
         ],
         "functions": [
@@ -13500,6 +13502,90 @@
         }
       },
       {
+        "apiName": "MandateHeartbeatIsValid",
+        "description": "校验运行中治理作战令的定期只读宿主机回读心跳合法性（非 src 源键、运行态、合法执行器前缀、非未来/非回退时间戳、合法 SHA-256 摘要）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mandate",
+            "operationId",
+            "observedState",
+            "observedAt",
+            "evidenceDigest",
+            "verifiedSource"
+          ],
+          "properties": {
+            "mandate": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "TradingMandate"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "operationId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "observedState": {
+              "type": "string",
+              "enum": [
+                "active",
+                "suspended",
+                "retired",
+                "unknown"
+              ]
+            },
+            "observedAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observedDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "evidenceDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "verifiedSource": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "TradingMandate"
+          ]
+        }
+      },
+      {
         "apiName": "DecisionOutcomeIsVerifiable",
         "description": "校验 DecisionObservation 与待核验 DecisionLog 精确绑定",
         "parameters": {
@@ -15162,6 +15248,103 @@
           }
         },
         "edits": true
+      },
+      {
+        "apiName": "RecordMandateHeartbeat",
+        "description": "根据前线 Rust 执行器只读宿主机回读刷新运行中治理作战令的 observedState/observedAt/observedDigest/syncDriftStatus/heartbeatAgeSeconds",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mandate",
+            "operationId",
+            "observedState",
+            "observedAt",
+            "evidenceDigest",
+            "verifiedSource"
+          ],
+          "properties": {
+            "mandate": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "TradingMandate"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "operationId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "observedState": {
+              "type": "string",
+              "enum": [
+                "active",
+                "suspended",
+                "retired",
+                "unknown"
+              ]
+            },
+            "observedAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observedDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "evidenceDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "verifiedSource": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "TradingMandate"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true,
+        "dependencies": {
+          "objectTypes": [
+            "TradingMandate"
+          ]
+        }
       },
       {
         "apiName": "ApproveMandate",
@@ -18214,6 +18397,115 @@
           }
         ],
         "function": "RecordExecutionReceipt"
+      },
+      {
+        "apiName": "RecordMandateHeartbeat",
+        "description": "记录前线 Rust 宿主机守护进程对运行中治理作战令的只读回读心跳（不改变状态机状态、不新增无界 ExecutionReceipt，仅刷新 observedState/observedAt/observedDigest/syncDriftStatus/heartbeatAgeSeconds）",
+        "typeClasses": [
+          {
+            "kind": "domain",
+            "name": "strategy"
+          }
+        ],
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mandate",
+            "operationId",
+            "observedState",
+            "observedAt",
+            "evidenceDigest",
+            "verifiedSource"
+          ],
+          "properties": {
+            "mandate": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "TradingMandate"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "operationId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "observedState": {
+              "type": "string",
+              "enum": [
+                "active",
+                "suspended",
+                "retired",
+                "unknown"
+              ]
+            },
+            "observedAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "observedDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "evidenceDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "verifiedSource": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          }
+        },
+        "objectParameters": {
+          "mandate": "TradingMandate"
+        },
+        "submissionCriteria": [
+          {
+            "function": "MandateHeartbeatIsValid",
+            "arguments": {
+              "mandate": {
+                "parameter": "mandate"
+              },
+              "operationId": {
+                "parameter": "operationId"
+              },
+              "observedState": {
+                "parameter": "observedState"
+              },
+              "observedAt": {
+                "parameter": "observedAt"
+              },
+              "observedDigest": {
+                "parameter": "observedDigest"
+              },
+              "evidenceDigest": {
+                "parameter": "evidenceDigest"
+              },
+              "verifiedSource": {
+                "parameter": "verifiedSource"
+              }
+            },
+            "message": "仅允许对运行中的治理命名空间作战令（ShadowProbing/PaperSimulating/LiveGuarded）写入有效执行器前缀、时间单调且通过 SHA-256 摘要校验的只读心跳"
+          }
+        ],
+        "function": "RecordMandateHeartbeat"
       },
       {
         "apiName": "ApproveMandate",

@@ -1,6 +1,6 @@
 {
   "ontology": "MondayV3",
-  "version": "3.5.5",
+  "version": "3.5.6",
   "multiCloudComputeEndpoints": [
     {
       "name": "gcp-monday-funding-scorer",
@@ -371,6 +371,7 @@
         "ApproveMandate",
         "RejectMandate",
         "ActivateMandate",
+        "RecordMandateHeartbeat",
         "RequestSuspendMandate",
         "RequestRetireMandate",
         "OpenOperationalReview"

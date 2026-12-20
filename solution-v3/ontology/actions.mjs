@@ -634,6 +634,40 @@ export const V3_ACTIONS = [
     function: 'RecordExecutionReceipt',
   },
   {
+    apiName: 'RecordMandateHeartbeat',
+    description: '记录前线 Rust 宿主机守护进程对运行中治理作战令的只读回读心跳（不改变状态机状态、不新增无界 ExecutionReceipt，仅刷新 observedState/observedAt/observedDigest/syncDriftStatus/heartbeatAgeSeconds）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['mandate', 'operationId', 'observedState', 'observedAt', 'evidenceDigest', 'verifiedSource'],
+      properties: {
+        mandate: objRef('TradingMandate'),
+        operationId: text,
+        observedState: { type: 'string', enum: ['active', 'suspended', 'retired', 'unknown'] },
+        observedAt: instant,
+        observedDigest: sha256,
+        evidenceDigest: sha256,
+        verifiedSource: text,
+      },
+    },
+    objectParameters: { mandate: 'TradingMandate' },
+    submissionCriteria: [{
+      function: 'MandateHeartbeatIsValid',
+      arguments: {
+        mandate: p('mandate'),
+        operationId: p('operationId'),
+        observedState: p('observedState'),
+        observedAt: p('observedAt'),
+        observedDigest: p('observedDigest'),
+        evidenceDigest: p('evidenceDigest'),
+        verifiedSource: p('verifiedSource'),
+      },
+      message: '仅允许对运行中的治理命名空间作战令（ShadowProbing/PaperSimulating/LiveGuarded）写入有效执行器前缀、时间单调且通过 SHA-256 摘要校验的只读心跳',
+    }],
+    function: 'RecordMandateHeartbeat',
+    typeClasses: [{ kind: 'domain', name: 'strategy' }],
+  },
+  {
     apiName: 'ApproveMandate',
     description: '独立四眼审批通过驻场作战令（要求当前态为 AwaitingApproval，受 MandateApprovalIsEligible 门禁保护：无未决复核单、无对账差异、审批人与发起人分离）',
     parameters: {

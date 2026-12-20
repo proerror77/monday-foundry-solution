@@ -2641,3 +2641,82 @@ test('3.5.5: RejectMandate & AwaitingApproval unblock, Study four-eyes approval,
   const projBelow = projectAccountLedgerProjection({ ...belowBody, payload_digest: sha256Canonical(belowBody) });
   assert.ok(projBelow.marginAccount.marginBufferRatio < 1.5, 'unrounded marginBufferRatio must not round 1.49999 up to 1.5');
 });
+
+test('3.5.6: RecordMandateHeartbeat & MandateHeartbeatIsValid enforce readback provenance, monotonic clock, and fail-closed drift detection', async () => {
+  const nowIso = new Date().toISOString();
+  const prevIso = new Date(Date.now() - 3600_000).toISOString();
+  const olderIso = new Date(Date.now() - 7200_000).toISOString();
+  const futureIso = new Date(Date.now() + 600_000).toISOString();
+
+  const gHb = mockGraph({
+    'TradingMandate:gov:m:hb': {
+      mandateId: 'gov:m:hb',
+      title: 'Governed Active Shadow Mandate',
+      environment: 'shadow',
+      state: 'ShadowProbing',
+      desiredState: 'active',
+      observedState: 'active',
+      observedAt: prevIso,
+      configDigest: SHA_A,
+      observedDigest: SHA_A,
+      syncDriftStatus: 'heartbeat_lost',
+      heartbeatAgeSeconds: 3600,
+      lastReceiptRef: 'rcpt:v3:orig',
+    },
+    'TradingMandate:src:m:ro': {
+      mandateId: 'src:m:ro',
+      state: 'ShadowProbing',
+      desiredState: 'active',
+      configDigest: SHA_A,
+    },
+    'TradingMandate:gov:m:draft': {
+      mandateId: 'gov:m:draft',
+      state: 'Draft',
+      desiredState: 'suspended',
+      configDigest: SHA_A,
+    },
+  });
+
+  const baseInput = {
+    mandate: { type: 'TradingMandate', id: 'gov:m:hb' },
+    operationId: 'monday-executor:HeartbeatMandate',
+    observedState: 'active',
+    observedAt: nowIso,
+    observedDigest: SHA_A,
+    evidenceDigest: SHA_B,
+    verifiedSource: 'monday-executor:gcp-rust-v3-executor',
+  };
+
+  assert.equal(await guards.MandateHeartbeatIsValid(baseInput, { objects: gHb.objects }), true);
+  // Rejects src: mandate, non-active mandate, forged operationId, backward timestamp, and >+5m future timestamp
+  assert.equal(await guards.MandateHeartbeatIsValid({ ...baseInput, mandate: { type: 'TradingMandate', id: 'src:m:ro' } }, { objects: gHb.objects }), false);
+  assert.equal(await guards.MandateHeartbeatIsValid({ ...baseInput, mandate: { type: 'TradingMandate', id: 'gov:m:draft' } }, { objects: gHb.objects }), false);
+  assert.equal(await guards.MandateHeartbeatIsValid({ ...baseInput, operationId: 'governance:heartbeat' }, { objects: gHb.objects }), false);
+  assert.equal(await guards.MandateHeartbeatIsValid({ ...baseInput, operationId: 'monday-executor:ActivateMandate' }, { objects: gHb.objects }), false);
+  assert.equal(await guards.MandateHeartbeatIsValid({ ...baseInput, observedAt: olderIso }, { objects: gHb.objects }), false);
+  assert.equal(await guards.MandateHeartbeatIsValid({ ...baseInput, observedAt: futureIso }, { objects: gHb.objects }), false);
+
+  // Valid active heartbeat restores in_sync + fresh observedAt without mutating state or lastReceiptRef
+  await edits.RecordMandateHeartbeat(baseInput, gHb.context('strategy-deployment-agent'));
+  let props = gHb.records.get('TradingMandate:gov:m:hb').properties;
+  assert.equal(props.state, 'ShadowProbing');
+  assert.equal(props.lastReceiptRef, 'rcpt:v3:orig');
+  assert.equal(props.observedAt, nowIso);
+  assert.equal(props.syncDriftStatus, 'in_sync');
+  assert.equal(props.heartbeatAgeSeconds, 0);
+
+  // Digest mismatch or missing digest while active flips fail-closed to digest_mismatch
+  await edits.RecordMandateHeartbeat({ ...baseInput, observedDigest: SHA_B }, gHb.context('strategy-deployment-agent'));
+  props = gHb.records.get('TradingMandate:gov:m:hb').properties;
+  assert.equal(props.syncDriftStatus, 'digest_mismatch');
+
+  await edits.RecordMandateHeartbeat({ ...baseInput, observedDigest: undefined }, gHb.context('strategy-deployment-agent'));
+  props = gHb.records.get('TradingMandate:gov:m:hb').properties;
+  assert.equal(props.syncDriftStatus, 'digest_mismatch');
+
+  // Host process stopped/unknown flips fail-closed to state_mismatch
+  await edits.RecordMandateHeartbeat({ ...baseInput, observedState: 'unknown', observedDigest: undefined }, gHb.context('strategy-deployment-agent'));
+  props = gHb.records.get('TradingMandate:gov:m:hb').properties;
+  assert.equal(props.observedState, 'unknown');
+  assert.equal(props.syncDriftStatus, 'state_mismatch');
+});

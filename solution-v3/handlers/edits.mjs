@@ -842,6 +842,28 @@ export function createEdits({ domainRelations }) {
       });
     },
 
+    RecordMandateHeartbeat({ mandate, observedState, observedAt, observedDigest }, context) {
+      assertGovernanceKey('TradingMandate', mandate.id);
+      return context.edit(mandate, async (graph) => {
+        const doc = await graph.read(mandate);
+        const mp = doc.properties ?? {};
+        let syncDriftStatus = 'in_sync';
+        if (observedState !== mp.desiredState) {
+          syncDriftStatus = 'state_mismatch';
+        } else if (mp.configDigest && (!observedDigest || observedDigest !== mp.configDigest)) {
+          syncDriftStatus = 'digest_mismatch';
+        }
+        const patch = {
+          observedState,
+          observedAt,
+          syncDriftStatus,
+          heartbeatAgeSeconds: 0,
+          ...(observedDigest ? { observedDigest } : {}),
+        };
+        await graph.edit(mandate, doc.revision, patch);
+      });
+    },
+
     ApproveMandate({ mandate }, context) {
       return context.edit(mandate, async (graph) => {
         const doc = await graph.read(mandate);

@@ -1498,6 +1498,36 @@ function createGuards({ machineryTransitions = {} } = {}) {
     return ALLOWED_RECEIPT_PREFIX_RE.test(operationId ?? '');
   },
 
+  async MandateHeartbeatIsValid(
+    { mandate, operationId, observedState, observedAt, observedDigest, evidenceDigest, verifiedSource },
+    { objects },
+  ) {
+    if (!mandate?.id || SOURCE_MIRROR_KEY_RE.test(mandate.id)) return false;
+    if (!SHA256_RE.test(evidenceDigest ?? '')) return false;
+    if (observedDigest !== undefined && !SHA256_RE.test(observedDigest)) return false;
+    if (!['active', 'suspended', 'retired', 'unknown'].includes(observedState)) return false;
+    if (!operationId || FORBIDDEN_RECEIPT_PREFIX_RE.test(operationId)) return false;
+    if (!ALLOWED_RECEIPT_PREFIX_RE.test(operationId) || !/(?:HeartbeatMandate|heartbeat)/i.test(operationId)) {
+      return false;
+    }
+    if (!verifiedSource || typeof verifiedSource !== 'string' || FORBIDDEN_RECEIPT_PREFIX_RE.test(verifiedSource)) {
+      return false;
+    }
+    const obsMs = Date.parse(observedAt ?? '');
+    const nowMs = Date.now();
+    if (!Number.isFinite(obsMs) || obsMs > nowMs + 300_000) return false;
+    const doc = await tryReadGuard(objects, mandate);
+    if (!doc) return false;
+    const mp = doc.properties ?? {};
+    if (!['ShadowProbing', 'PaperSimulating', 'LiveGuarded'].includes(mp.state)) return false;
+    if (mp.desiredState !== 'active') return false;
+    if (mp.observedAt) {
+      const prevMs = Date.parse(mp.observedAt);
+      if (Number.isFinite(prevMs) && obsMs < prevMs) return false;
+    }
+    return true;
+  },
+
   async DecisionOutcomeIsVerifiable({ decision, observation }, { objects }) {
     const d = await tryReadGuard(objects, decision);
     const o = await tryReadGuard(objects, observation);
@@ -3833,6 +3863,28 @@ function createEdits({ domainRelations }) {
         if (!existing) {
           await graph.create(ref, { ...input });
         }
+      });
+    },
+
+    RecordMandateHeartbeat({ mandate, observedState, observedAt, observedDigest }, context) {
+      assertGovernanceKey('TradingMandate', mandate.id);
+      return context.edit(mandate, async (graph) => {
+        const doc = await graph.read(mandate);
+        const mp = doc.properties ?? {};
+        let syncDriftStatus = 'in_sync';
+        if (observedState !== mp.desiredState) {
+          syncDriftStatus = 'state_mismatch';
+        } else if (mp.configDigest && (!observedDigest || observedDigest !== mp.configDigest)) {
+          syncDriftStatus = 'digest_mismatch';
+        }
+        const patch = {
+          observedState,
+          observedAt,
+          syncDriftStatus,
+          heartbeatAgeSeconds: 0,
+          ...(observedDigest ? { observedDigest } : {}),
+        };
+        await graph.edit(mandate, doc.revision, patch);
       });
     },
 

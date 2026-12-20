@@ -85,7 +85,7 @@ export function buildV3OperationsSpec() {
       ],
       actions: [
         'UpdateTradingMandateConfig', 'ApproveMandate', 'RejectMandate', 'ActivateMandate',
-        'RequestSuspendMandate', 'RequestRetireMandate', 'OpenOperationalReview',
+        'RecordMandateHeartbeat', 'RequestSuspendMandate', 'RequestRetireMandate', 'OpenOperationalReview',
       ],
     },
     {
@@ -496,7 +496,7 @@ export function buildV3OperationsSpec() {
 
   return {
     ontology: 'MondayV3',
-    version: '3.5.5',
+    version: '3.5.6',
     multiCloudComputeEndpoints: V3_MULTI_CLOUD_ENDPOINTS,
     pipelineSyncSchedules,
     dataHealthChecks: V3_DATA_HEALTH_CHECKS,

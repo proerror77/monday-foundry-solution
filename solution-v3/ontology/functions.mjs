@@ -722,6 +722,27 @@ export const GUARD_FUNCTIONS = [
     typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
   },
   {
+    apiName: 'MandateHeartbeatIsValid',
+    description: '校验运行中治理作战令的定期只读宿主机回读心跳合法性（非 src 源键、运行态、合法执行器前缀、非未来/非回退时间戳、合法 SHA-256 摘要）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['mandate', 'operationId', 'observedState', 'observedAt', 'evidenceDigest', 'verifiedSource'],
+      properties: {
+        mandate: objRef('TradingMandate'),
+        operationId: text,
+        observedState: { type: 'string', enum: ['active', 'suspended', 'retired', 'unknown'] },
+        observedAt: instant,
+        observedDigest: sha256,
+        evidenceDigest: sha256,
+        verifiedSource: text,
+      },
+    },
+    returns: { type: 'boolean' },
+    dependencies: { objectTypes: ['TradingMandate'] },
+    typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
+  },
+  {
     apiName: 'DecisionOutcomeIsVerifiable',
     description: '校验 DecisionObservation 与待核验 DecisionLog 精确绑定',
     parameters: {
@@ -1096,6 +1117,27 @@ export const EDIT_FUNCTIONS = [
     },
     returns: objRef('ExecutionReceipt'),
     edits: true,
+  },
+  {
+    apiName: 'RecordMandateHeartbeat',
+    description: '根据前线 Rust 执行器只读宿主机回读刷新运行中治理作战令的 observedState/observedAt/observedDigest/syncDriftStatus/heartbeatAgeSeconds',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['mandate', 'operationId', 'observedState', 'observedAt', 'evidenceDigest', 'verifiedSource'],
+      properties: {
+        mandate: objRef('TradingMandate'),
+        operationId: text,
+        observedState: { type: 'string', enum: ['active', 'suspended', 'retired', 'unknown'] },
+        observedAt: instant,
+        observedDigest: sha256,
+        evidenceDigest: sha256,
+        verifiedSource: text,
+      },
+    },
+    returns: objRef('TradingMandate'),
+    edits: true,
+    dependencies: { objectTypes: ['TradingMandate'] },
   },
   {
     apiName: 'ApproveMandate',
