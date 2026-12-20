@@ -449,11 +449,13 @@ const V3_MACHINERY_TRANSITIONS = {
       "AwaitingPlanApproval": [
         "Planning",
         "Executing",
-        "RunningOnCloud"
+        "RunningOnCloud",
+        "Stopped"
       ],
       "Reviewing": [
         "Planning",
-        "Concluded"
+        "Concluded",
+        "Stopped"
       ],
       "Blocked": [
         "Planning",
@@ -461,24 +463,26 @@ const V3_MACHINERY_TRANSITIONS = {
       ],
       "Planning": [
         "AwaitingPlanApproval",
-        "RunningOnCloud",
         "Stopped"
       ],
       "Executing": [
         "RunningOnCloud",
         "AwaitingEvidence",
         "Reviewing",
-        "Blocked"
+        "Blocked",
+        "Stopped"
       ],
       "RunningOnCloud": [
         "AwaitingEvidence",
         "Reviewing",
-        "Blocked"
+        "Blocked",
+        "Stopped"
       ],
       "AwaitingEvidence": [
         "Executing",
         "Reviewing",
-        "Blocked"
+        "Blocked",
+        "Stopped"
       ]
     },
     "byAction": {
@@ -490,11 +494,13 @@ const V3_MACHINERY_TRANSITIONS = {
         "AwaitingPlanApproval": [
           "Planning",
           "Executing",
-          "RunningOnCloud"
+          "RunningOnCloud",
+          "Stopped"
         ],
         "Reviewing": [
           "Planning",
-          "Concluded"
+          "Concluded",
+          "Stopped"
         ],
         "Blocked": [
           "Planning",
@@ -502,24 +508,26 @@ const V3_MACHINERY_TRANSITIONS = {
         ],
         "Planning": [
           "AwaitingPlanApproval",
-          "RunningOnCloud",
           "Stopped"
         ],
         "Executing": [
           "RunningOnCloud",
           "AwaitingEvidence",
           "Reviewing",
-          "Blocked"
+          "Blocked",
+          "Stopped"
         ],
         "RunningOnCloud": [
           "AwaitingEvidence",
           "Reviewing",
-          "Blocked"
+          "Blocked",
+          "Stopped"
         ],
         "AwaitingEvidence": [
           "Executing",
           "Reviewing",
-          "Blocked"
+          "Blocked",
+          "Stopped"
         ]
       }
     }
@@ -571,7 +579,9 @@ const V3_MACHINERY_TRANSITIONS = {
         "RetirementRequested"
       ],
       "AwaitingApproval": [
-        "Authorized"
+        "Authorized",
+        "Draft",
+        "RetirementRequested"
       ],
       "Authorized": [
         "Activating",
@@ -626,6 +636,11 @@ const V3_MACHINERY_TRANSITIONS = {
           "Authorized"
         ]
       },
+      "RejectMandate": {
+        "AwaitingApproval": [
+          "Draft"
+        ]
+      },
       "ActivateMandate": {
         "Authorized": [
           "Activating"
@@ -670,6 +685,9 @@ const V3_MACHINERY_TRANSITIONS = {
       },
       "RequestRetireMandate": {
         "Draft": [
+          "RetirementRequested"
+        ],
+        "AwaitingApproval": [
           "RetirementRequested"
         ],
         "Authorized": [
@@ -775,12 +793,15 @@ const V3_MACHINERY_TRANSITIONS = {
       "investigating": [
         "mitigated",
         "hard_blocked",
+        "dismissed",
         "resolved"
       ],
       "hard_blocked": [
         "investigating"
       ],
       "mitigated": [
+        "investigating",
+        "hard_blocked",
         "resolved"
       ]
     },
@@ -799,12 +820,15 @@ const V3_MACHINERY_TRANSITIONS = {
         "investigating": [
           "mitigated",
           "hard_blocked",
+          "dismissed",
           "resolved"
         ],
         "hard_blocked": [
           "investigating"
         ],
         "mitigated": [
+          "investigating",
+          "hard_blocked",
           "resolved"
         ]
       }
@@ -1431,10 +1455,18 @@ function createGuards({ machineryTransitions = {} } = {}) {
     return isAllowedTransition('TradingMandate', action, mp.state, toState);
   },
 
-  async StudyTransitionIsValid({ study, toState }, { objects }) {
+  async StudyTransitionIsValid({ study, toState }, { objects, principal }) {
     const doc = await tryReadGuard(objects, study);
     if (!doc) return false;
-    return isAllowedTransition('Study', 'AdvanceStudyState', doc.properties?.state, toState);
+    const fromState = doc.properties?.state;
+    if (!isAllowedTransition('Study', 'AdvanceStudyState', fromState, toState)) return false;
+    if (fromState === 'AwaitingPlanApproval' && (toState === 'Executing' || toState === 'RunningOnCloud')) {
+      const approver = principal?.actorOwner ?? principal?.owner;
+      const owner = doc.properties?.owner;
+      if (!approver || approver.startsWith('org:')) return false;
+      if (owner && approver === owner) return false;
+    }
+    return true;
   },
 
   async PositionGroupTransitionIsValid({ positionGroup, toState }, { objects }) {
@@ -3203,6 +3235,18 @@ function createEdits({ domainRelations }) {
       }
       if (['ShadowProbing', 'PaperSimulating', 'Activating', 'LiveGuarded'].includes(toState)) {
         patch.desiredState = 'active';
+      } else if (toState === 'AwaitingApproval') {
+        const submitter = context.principal?.actorOwner ?? context.principal?.owner;
+        if (submitter && !submitter.startsWith('org:')) {
+          patch.requestedBy = submitter;
+        }
+      } else if (toState === 'Draft') {
+        patch.desiredState = 'suspended';
+        if (doc.properties?.observedState && !['suspended', 'unknown'].includes(doc.properties.observedState)) {
+          patch.syncDriftStatus = 'state_mismatch';
+        } else {
+          patch.syncDriftStatus = 'in_sync';
+        }
       } else if (['PausedByRegimeOrRisk', 'SuspensionRequested', 'Suspended'].includes(toState)) {
         patch.desiredState = 'suspended';
         if (toState !== 'Suspended' && doc.properties?.observedState && doc.properties.observedState !== 'suspended') {
@@ -3800,6 +3844,7 @@ function createEdits({ domainRelations }) {
     },
 
     TransitionTradingMandate: transitionMandate,
+    RejectMandate: (input, context) => transitionMandate({ ...input, toState: 'Draft' }, context),
     ActivateMandate: (input, context) => transitionMandate({ ...input, toState: 'Activating' }, context),
     RecordMandateActivated({ mandate, receipt }, context) {
       return context.edit(mandate, async (graph) => {

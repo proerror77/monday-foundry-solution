@@ -26,9 +26,9 @@ const roles = JSON.parse(readFileSync(new URL('../policies/roles.json', import.m
 const builtPkg = JSON.parse(readFileSync(new URL('../package/mondayv3.package.json', import.meta.url), 'utf8'));
 const builtImplBytes = readFileSync(new URL('../package/implementation.mjs', import.meta.url), 'utf8');
 
-test('MondayV3 3.5.4 compiles cleanly with 28 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
+test('MondayV3 3.5.5 compiles cleanly with 28 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
   ontologySchema.parse(document);
-  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.5.4']);
+  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.5.5']);
   assert.notEqual(model.document.id, v2.id);
   assert.equal(builtPkg.digest, model.digest, 'Built mondayv3.package.json matches live model digest');
   assert.equal(DOMAINS.map((d) => d.apiName).join(','), 'Market,Opportunity,Strategy,Trading,Risk,Research,Operations');
@@ -338,12 +338,65 @@ test('MondayV3 3.5.4 invariants: OperationalReview org scope, Scenario approval 
   assert.equal(roles.principals['portfolio-risk-agent'].actions.includes('UpdateTradingMandateConfig'), true);
   assert.equal(roles.principals['strategy-deployment-agent'].actions.includes('UpdateTradingMandateConfig'), true);
 
-  // Dynamic set for toxic regime contagion filters both toxic_flow_spike and chain_congested
+  // Dynamic set for toxic regime contagion filters toxic_flow_spike, chain_congested, and pre_resolution_jump
   const ops = buildV3OperationsSpec();
   const toxicSet = ops.savedObjectSets.find((s) => s.name.includes('异常体制波及作战令'));
   assert.deepEqual(toxicSet?.expression?.set?.query?.filter, {
     op: 'in',
     property: 'regimeState',
-    values: ['toxic_flow_spike', 'chain_congested'],
+    values: ['toxic_flow_spike', 'chain_congested', 'pre_resolution_jump'],
   });
+});
+
+test('MondayV3 3.5.5 invariants: RejectMandate/Study four-eyes FSM, Automate coverage, Readiness schema, and 1:1 AgentProfile <-> roles parity', () => {
+  // 1. TradingMandate AwaitingApproval can be rejected/withdrawn (Draft) or retired (RetirementRequested)
+  assert.ok(model.actions.has('RejectMandate'));
+  const mandateProc = V3_MACHINERY.find((p) => p.type === 'TradingMandate');
+  assert.ok(mandateProc.transitions.some(([f, t, m]) => f === 'AwaitingApproval' && t === 'Draft' && m?.action === 'RejectMandate'));
+  assert.ok(mandateProc.transitions.some(([f, t, m]) => f === 'AwaitingApproval' && t === 'RetirementRequested' && m?.action === 'RequestRetireMandate'));
+
+  // 2. Study closes Planning -> RunningOnCloud bypass and supports direct -> Stopped from active states
+  const studyProc = V3_MACHINERY.find((p) => p.type === 'Study');
+  assert.equal(studyProc.transitions.some(([f, t]) => f === 'Planning' && t === 'RunningOnCloud'), false);
+  for (const active of ['AwaitingPlanApproval', 'Executing', 'RunningOnCloud', 'AwaitingEvidence', 'Reviewing']) {
+    assert.ok(studyProc.transitions.some(([f, t]) => f === active && t === 'Stopped'), `Study ${active} -> Stopped must exist`);
+  }
+
+  // 3. OperationalReview recovery edges exist
+  const revProc = V3_MACHINERY.find((p) => p.type === 'OperationalReview');
+  assert.ok(revProc.transitions.some(([f, t]) => f === 'investigating' && t === 'dismissed'));
+  assert.ok(revProc.transitions.some(([f, t]) => f === 'mitigated' && t === 'investigating'));
+  assert.ok(revProc.transitions.some(([f, t]) => f === 'mitigated' && t === 'hard_blocked'));
+
+  // 4. Automate rules align with 3.5.4/3.5.5 runtime gates
+  const toxicRule = V3_AUTOMATE_RULES.find((r) => r.name === 'ReviewToxicFlowRegime');
+  assert.deepEqual(toxicRule?.rule?.query?.filter?.values, ['toxic_flow_spike', 'chain_congested', 'pre_resolution_jump']);
+  const marginRule = V3_AUTOMATE_RULES.find((r) => r.name === 'ReviewMarginBufferDrop');
+  assert.deepEqual(marginRule?.rule?.query?.filter?.values, ['margin_warning', 'restricted', 'closed', 'unknown']);
+
+  // 5. InspectMandateReadiness return contract & dependencies cover all evaluated fields/objects
+  const readinessFn = document.functionTypes.find((f) => f.apiName === 'InspectMandateReadiness');
+  for (const field of ['syncDriftStatus', 'upstreamHealthy', 'driftFree', 'heartbeatStale', 'programBlockingReviewCount', 'missingMarketCount', 'toxicOrBlockedRegimeCount', 'pausedCorridorCount', 'imbalancedGroupCount']) {
+    assert.ok(readinessFn?.returns?.properties?.[field], `InspectMandateReadiness returns must declare ${field}`);
+  }
+  for (const obj of ['Portfolio', 'Balance', 'Position', 'PositionGroup', 'MarketRegime', 'SettlementUnit', 'TransferCorridor']) {
+    assert.ok(readinessFn?.dependencies?.objectTypes?.includes(obj), `InspectMandateReadiness dependencies must include ${obj}`);
+  }
+
+  // 6. Strict 1:1 AgentProfile <-> roles.json action parity (OAG least-privilege contract)
+  const profileToPrincipal = {
+    MarketIntelligenceAgent: 'market-intelligence-agent',
+    ResearchAgent: 'research-agent',
+    IndependentEvaluatorAgent: 'independent-evaluator',
+    PortfolioRiskAgent: 'portfolio-risk-agent',
+    StrategyDeploymentAgent: 'strategy-deployment-agent',
+    TradingOperationsAgent: 'trading-operations-agent',
+  };
+  for (const profile of document.agentProfiles) {
+    const principalKey = profileToPrincipal[profile.apiName];
+    assert.ok(principalKey, `Unknown AgentProfile ${profile.apiName}`);
+    const roleActions = [...roles.principals[principalKey].actions].sort();
+    const profileActions = [...profile.actions].sort();
+    assert.deepEqual(profileActions, roleActions, `AgentProfile ${profile.apiName} actions must match roles.json[${principalKey}]`);
+  }
 });

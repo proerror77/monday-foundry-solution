@@ -1,6 +1,6 @@
 {
   "ontology": "MondayV3",
-  "version": "3.5.4",
+  "version": "3.5.5",
   "multiCloudComputeEndpoints": [
     {
       "name": "gcp-monday-funding-scorer",
@@ -369,6 +369,7 @@
       "actions": [
         "UpdateTradingMandateConfig",
         "ApproveMandate",
+        "RejectMandate",
         "ActivateMandate",
         "RequestSuspendMandate",
         "RequestRetireMandate",
@@ -702,7 +703,7 @@
       }
     },
     {
-      "name": "异常体制波及作战令多跳传染集 (毒流/拥堵体制 -> 市场 -> 驻场作战令)",
+      "name": "异常体制波及作战令多跳传染集 (毒流/拥堵/结算前跳变体制 -> 市场 -> 驻场作战令)",
       "mode": "dynamic",
       "expression": {
         "op": "traverse",
@@ -715,7 +716,8 @@
               "property": "regimeState",
               "values": [
                 "toxic_flow_spike",
-                "chain_congested"
+                "chain_congested",
+                "pre_resolution_jump"
               ]
             }
           }

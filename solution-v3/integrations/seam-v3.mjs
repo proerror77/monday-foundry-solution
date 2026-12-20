@@ -152,6 +152,24 @@ export function projectAccountLedgerProjection(payload, { knownAt } = {}) {
     LIVE_SMALL: 'LIVE_SMALL',
     LIVE: 'LIVE',
   };
+  const parseOptionalFinite = (value) => {
+    if (value === null || value === undefined || value === '') return undefined;
+    const n = Number(value);
+    return Number.isFinite(n) ? n : undefined;
+  };
+  const equityUsd = parseOptionalFinite(payload.equity_usd);
+  const maintenanceMarginUsd = parseOptionalFinite(payload.maintenance_margin_usd);
+  const explicitMarginBuffer = parseOptionalFinite(payload.margin_buffer_ratio);
+  const marginBufferRatio = explicitMarginBuffer !== undefined
+    ? explicitMarginBuffer
+    : (equityUsd !== undefined && maintenanceMarginUsd !== undefined && maintenanceMarginUsd > 0
+      ? Number((equityUsd / maintenanceMarginUsd).toFixed(4))
+      : undefined);
+  const validStatuses = new Set(['active', 'margin_warning', 'restricted', 'closed', 'unknown']);
+  const status = validStatuses.has(payload.status)
+    ? payload.status
+    : (payload.margin_warning === true ? 'margin_warning' : 'active');
+
   const marginAccount = {
     accountId: refs.trading_account_ref,
     title: `隔离保证金账户 ${payload.account_id} (${payload.venue_id})`,
@@ -159,11 +177,14 @@ export function projectAccountLedgerProjection(payload, { knownAt } = {}) {
     venueRef: refs.execution_venue_ref,
     accountMode: modeMap[payload.account_mode] ?? payload.account_mode,
     marginMode: 'cross_margin',
+    ...(equityUsd !== undefined ? { equityUsd } : {}),
+    ...(maintenanceMarginUsd !== undefined ? { maintenanceMarginUsd } : {}),
+    ...(marginBufferRatio !== undefined ? { marginBufferRatio } : {}),
     asOf: payload.projected_at,
     nativeSource,
     reconciliationStatus,
     mismatchCount: payload.reconciliation.mismatch_count,
-    status: 'active',
+    status,
   };
 
   const positions = (payload.positions ?? []).map((pos) => {

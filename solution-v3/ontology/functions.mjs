@@ -262,6 +262,15 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
         state: { type: 'string' },
         desiredState: { type: 'string' },
         observedState: { type: 'string' },
+        syncDriftStatus: { type: 'string' },
+        upstreamHealthy: { type: 'boolean' },
+        programBlockingReviewCount: { type: 'integer' },
+        missingMarketCount: { type: 'integer' },
+        toxicOrBlockedRegimeCount: { type: 'integer' },
+        pausedCorridorCount: { type: 'integer' },
+        imbalancedGroupCount: { type: 'integer' },
+        driftFree: { type: 'boolean' },
+        heartbeatStale: { type: 'boolean' },
         riskPolicyValid: { type: 'boolean' },
         ledgerReconciled: { type: 'boolean' },
         blockingReviewCount: { type: 'integer' },
@@ -272,7 +281,7 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
         governanceOnly: { type: 'boolean', enum: [true] },
       },
     },
-    dependencies: { objectTypes: ['TradingMandate', 'PlaybookProgram', 'Market', 'Instrument', 'RiskPolicy', 'MarginAccount', 'ExecutionVenue', 'VenueApiSurface', 'VenueApiChangeNotice', 'EvaluationReport', 'ExecutionReceipt', 'OperationalReview'] },
+    dependencies: { objectTypes: ['TradingMandate', 'PlaybookProgram', 'Portfolio', 'Market', 'MarketRegime', 'Instrument', 'SettlementUnit', 'TransferCorridor', 'RiskPolicy', 'MarginAccount', 'Balance', 'Position', 'PositionGroup', 'ExecutionVenue', 'VenueApiSurface', 'VenueApiChangeNotice', 'EvaluationReport', 'ExecutionReceipt', 'OperationalReview'] },
     typeClasses: [{ kind: 'function-kind', name: 'readiness-inspection' }],
   },
   {
@@ -1112,7 +1121,7 @@ export const EDIT_FUNCTIONS = [
         toState: {
           type: 'string',
           enum: [
-            'ShadowProbing', 'PaperSimulating', 'AwaitingApproval', 'Activating', 'LiveGuarded',
+            'Draft', 'ShadowProbing', 'PaperSimulating', 'AwaitingApproval', 'Activating', 'LiveGuarded',
             'PausedByRegimeOrRisk', 'SuspensionRequested', 'Suspended', 'RetirementRequested', 'Retired', 'ActivationFailed',
           ],
         },
@@ -1123,6 +1132,7 @@ export const EDIT_FUNCTIONS = [
     edits: true,
   },
   ...[
+    ['RejectMandate', '驳回或撤回待审批作战令至草稿态（AwaitingApproval -> Draft）', {}],
     ['ActivateMandate', '下达激活期望态（Activating），由前线 Rust 守护进程拉取执行', {}],
     ['RecordMandateActivated', '根据宿主机验签回执确认作战令进入 LiveGuarded 运行态', { receipt: objRef('ExecutionReceipt') }],
     ['RecordMandateActivationFailed', '根据宿主机回执记录激活失败（ActivationFailed）', { receipt: objRef('ExecutionReceipt') }],

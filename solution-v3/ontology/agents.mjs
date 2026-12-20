@@ -26,10 +26,10 @@ export const V3_AGENT_PROFILES = [
   {
     apiName: 'ResearchAgent',
     terms: ['study', 'research', 'playbook', 'split', 'holdout', 'directive', 'colab', 'ack', 'ast', 'model'],
-    objects: ['Study', 'ValidationSplit', 'PlaybookProgram', 'LearningDirective', 'MarketRegime', 'Opportunity'],
+    objects: ['Study', 'ValidationSplit', 'PlaybookProgram', 'LearningDirective', 'MarketRegime', 'Opportunity', 'RiskPolicy', 'OperationalReview'],
     interfaces: ['EvidenceBacked', 'Reviewable', 'ProcessLog', 'DecisionRecord'],
     functions: ['InspectHoldoutWindow', 'InspectEvidenceLineage', 'InspectProcessBottlenecks', 'QueryEvidenceLineage', 'QueryProcessTransitions'],
-    actions: ['CreateStudy', 'AdvanceStudyState', 'RegisterPlaybookProgram', 'CreateLearningDirective', 'OpenOperationalReview'],
+    actions: ['CreateStudy', 'AdvanceStudyState', 'RegisterPlaybookProgram', 'CreateLearningDirective', 'OpenOperationalReview', 'RelateV3DomainRecords'],
     instructions: [
       { function: 'InspectHoldoutWindow', text: '调用 Colab GPU 或 ACK 训练前，必须核查 ValidationSplit 边界，严禁触碰 SEALED_HOLDOUT。' },
       { action: 'RegisterPlaybookProgram', text: '注册新可执行剧本时必须显式覆盖所有生效中的无标记 LearningDirective，并绑定 4 大 Rust 执行原语之一。' },
@@ -38,13 +38,13 @@ export const V3_AGENT_PROFILES = [
   {
     apiName: 'IndependentEvaluatorAgent',
     terms: ['evaluation', 'holdout', 'sealed', 'decision', 'lesson', 'markout', 'verdict'],
-    objects: ['PlaybookProgram', 'TradingMandate', 'EvaluationReport', 'ValidationSplit', 'ExecutionTelemetry', 'DecisionLog', 'DecisionObservation', 'LearningDirective'],
+    objects: ['Study', 'PlaybookProgram', 'TradingMandate', 'EvaluationReport', 'ValidationSplit', 'ExecutionTelemetry', 'DecisionLog', 'DecisionObservation', 'LearningDirective', 'RiskPolicy', 'Opportunity', 'OperationalReview', 'OntologyScenario'],
     interfaces: ['EvidenceBacked', 'PointInTimeObservation', 'DecisionRecord', 'DecisionOutcomeObservation', 'ProcessLog'],
     functions: ['InspectHoldoutWindow', 'InspectEvidenceLineage', 'MatchTradingDecision', 'EvaluateTradingDecisionOutcome', 'QueryProcessTransitions'],
     actions: [
-      'RecordProgramEvaluationAttestation', 'ConfirmTradingDecisionOutcome',
+      'AdvanceStudyState', 'RecordProgramEvaluationAttestation', 'ConfirmTradingDecisionOutcome',
       'CreateLearningDirective', 'TransitionLearningDirectiveStatus',
-      'ApproveScenarioReview', 'ApproveAndMergeScenarioReview', 'RejectScenarioReview',
+      'ApproveScenarioReview', 'ApproveAndMergeScenarioReview', 'RejectScenarioReview', 'RelateV3DomainRecords',
     ],
     instructions: [
       { action: 'RecordProgramEvaluationAttestation', text: '在隔离环境完成 SEALED_HOLDOUT 评估后，向 PlaybookProgram 签发无泄漏放行结论与 sealedEvaluationHash，绝不暴露盲测明细给投研智能体。' },
@@ -54,14 +54,14 @@ export const V3_AGENT_PROFILES = [
   {
     apiName: 'PortfolioRiskAgent',
     terms: ['portfolio', 'margin', 'position', 'group', 'greeks', 'delta', 'risk', 'policy', 'scenario', 'drawdown', 'reconciliation'],
-    objects: ['Opportunity', 'OpportunityLeg', 'Portfolio', 'MarginAccount', 'Balance', 'PositionGroup', 'Position', 'RiskPolicy', 'OperationalReview', 'OntologyScenario'],
+    objects: ['Opportunity', 'OpportunityLeg', 'PlaybookProgram', 'TradingMandate', 'LearningDirective', 'Portfolio', 'MarginAccount', 'Balance', 'PositionGroup', 'Position', 'RiskPolicy', 'OperationalReview', 'VenueApiSurface', 'VenueApiChangeNotice', 'OntologyScenario'],
     interfaces: ['RiskBearing', 'Reconcilable', 'Observable', 'EvidenceBacked', 'Reviewable', 'Scenario', 'DecisionRecord'],
-    functions: ['AggregatePortfolioRiskSurface', 'QueryUnreconciledLedgerItems', 'QueryObservableFeed', 'InspectMandateReadiness'],
+    functions: ['AggregatePortfolioRiskSurface', 'QueryUnreconciledLedgerItems', 'QueryObservableFeed', 'QueryActiveMandates', 'QueryOpenVenueApiChanges', 'InspectVenueApiImpact', 'InspectMandateReadiness'],
     actions: [
-      'ApproveMandate', 'UpdateRiskPolicy', 'UpdateTradingMandateConfig', 'TransitionLearningDirectiveStatus',
-      'AdvancePositionGroup', 'AdvanceOperationalReview', 'OpenOperationalReview',
+      'ApproveMandate', 'RejectMandate', 'UpdateRiskPolicy', 'UpdateTradingMandateConfig', 'TransitionLearningDirectiveStatus',
+      'AdvancePositionGroup', 'AdvanceOperationalReview', 'OpenOperationalReview', 'RecordVenueApiNoticeTriage',
       'SubmitScenarioReview', 'SubmitScenarioReviewForMerge', 'ApproveScenarioReview', 'ApproveAndMergeScenarioReview',
-      'RejectScenarioReview', 'ApplyRiskPolicyScenario', 'ApplyMandateScenario', 'ApplyOpportunityTriageScenario',
+      'RejectScenarioReview', 'ApplyRiskPolicyScenario', 'ApplyMandateScenario', 'ApplyOpportunityTriageScenario', 'RelateV3DomainRecords',
     ],
     instructions: [
       { function: 'AggregatePortfolioRiskSurface', text: '跨现货、永续、期权、CLMM 与预测市场统一聚合净 Greeks、保证金缓冲率与事件跳变风险。' },
@@ -71,14 +71,14 @@ export const V3_AGENT_PROFILES = [
   {
     apiName: 'StrategyDeploymentAgent',
     terms: ['mandate', 'dispatch', 'compile', 'bundle', 'activate', 'suspend', 'retire', 'receipt', 'rust', 'ecs', 'api', 'notice'],
-    objects: ['PlaybookProgram', 'TradingMandate', 'ExecutionReceipt', 'ExecutionTelemetry', 'RiskPolicy', 'VenueApiSurface', 'VenueApiChangeNotice', 'OntologyScenario'],
+    objects: ['Market', 'Instrument', 'ExecutionVenue', 'PlaybookProgram', 'TradingMandate', 'Portfolio', 'MarginAccount', 'ExecutionReceipt', 'ExecutionTelemetry', 'RiskPolicy', 'OperationalReview', 'VenueApiSurface', 'VenueApiChangeNotice', 'OntologyScenario'],
     interfaces: ['RiskBearing', 'Reviewable', 'EvidenceBacked', 'ProcessLog', 'Scenario'],
     functions: ['CompileMandateToRustBundle', 'QueryActiveMandates', 'QueryOpenVenueApiChanges', 'InspectVenueApiImpact', 'QueryProcessTransitions', 'InspectMandateReadiness', 'InspectProcessBottlenecks'],
     actions: [
-      'CreateTradingMandate', 'UpdateTradingMandateConfig', 'TransitionTradingMandate', 'ActivateMandate',
+      'CreateTradingMandate', 'UpdateTradingMandateConfig', 'TransitionTradingMandate', 'RejectMandate', 'ActivateMandate',
       'RecordExecutionReceipt', 'RecordMandateActivated', 'RecordMandateActivationFailed',
       'RequestSuspendMandate', 'RecordMandateSuspended', 'RequestRetireMandate', 'RecordMandateRetired',
-      'RecordVenueApiNoticeTriage', 'OpenOperationalReview',
+      'RecordVenueApiNoticeTriage', 'OpenOperationalReview', 'RelateV3DomainRecords',
     ],
     instructions: [
       { function: 'CompileMandateToRustBundle', text: '从图谱中的 Market 精度、Venue 接口能力、VenueApiChangeNotice 兼容性、PlaybookProgram 与 RiskPolicy 自动编译 Rust 执行包规格，禁止手抄死配置。' },
@@ -88,9 +88,9 @@ export const V3_AGENT_PROFILES = [
   {
     apiName: 'TradingOperationsAgent',
     terms: ['telemetry', 'markout', 'toxicity', 'reconciliation', 'margin', 'imbalance', 'review', 'api', 'announcement', 'deprecation'],
-    objects: ['Portfolio', 'MarginAccount', 'Balance', 'PositionGroup', 'Position', 'ExecutionTelemetry', 'VenueApiSurface', 'VenueApiChangeNotice', 'OperationalReview'],
+    objects: ['ExecutionVenue', 'Market', 'TradingMandate', 'Portfolio', 'MarginAccount', 'Balance', 'PositionGroup', 'Position', 'ExecutionReceipt', 'ExecutionTelemetry', 'VenueApiSurface', 'VenueApiChangeNotice', 'OperationalReview'],
     interfaces: ['Observable', 'PointInTimeObservation', 'Reconcilable', 'Reviewable', 'EvidenceBacked', 'ProcessLog'],
-    functions: ['QueryObservableFeed', 'QueryUnreconciledLedgerItems', 'QueryActiveMandates', 'QueryOpenVenueApiChanges', 'InspectVenueApiImpact', 'QueryProcessTransitions', 'InspectObservableFreshness', 'InspectProcessBottlenecks'],
+    functions: ['QueryObservableFeed', 'QueryUnreconciledLedgerItems', 'QueryActiveMandates', 'QueryOpenVenueApiChanges', 'InspectVenueApiImpact', 'InspectMandateReadiness', 'QueryProcessTransitions', 'InspectObservableFreshness', 'InspectProcessBottlenecks'],
     actions: ['AdvancePositionGroup', 'AdvanceOperationalReview', 'RecordVenueApiNoticeTriage', 'OpenOperationalReview', 'RecordExecutionReceipt', 'RelateV3DomainRecords'],
     instructions: [
       { function: 'InspectProcessBottlenecks', text: '监控多腿头寸包 LegImbalanced、作战令 ActivationFailed、场所破坏性 API 变更及复核工单 SLA 超时卡点。' },

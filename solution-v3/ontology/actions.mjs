@@ -491,7 +491,7 @@ export const V3_ACTIONS = [
     submissionCriteria: [{
       function: 'StudyTransitionIsValid',
       arguments: { study: p('study'), toState: p('toState') },
-      message: '研究课题状态跃迁不符合 ResearchLifecycle 状态机规则（如终态 Concluded/Stopped 不可逆转）',
+      message: '研究课题状态跃迁不符合 ResearchLifecycle 状态机规则（终态不可逆转；从 AwaitingPlanApproval 进入 Executing/RunningOnCloud 须独立于课题 owner 四眼审批）',
     }],
     function: 'AdvanceStudyState',
   },
@@ -650,6 +650,18 @@ export const V3_ACTIONS = [
     }],
     function: 'ApproveMandate',
   },
+  mandateTransitionAction(
+    'RejectMandate',
+    '驳回或撤回待审批作战令（AwaitingApproval -> Draft），重置期望态为 suspended 以便修订后重新提审',
+    'Draft',
+    {},
+    {},
+    [{
+      function: 'MandateTransitionIsValid',
+      arguments: { mandate: p('mandate'), action: lit('RejectMandate'), toState: lit('Draft') },
+      message: '仅允许对处于 AwaitingApproval 态的作战令执行驳回或撤回（AwaitingApproval -> Draft）',
+    }],
+  ),
   mandateTransitionAction(
     'TransitionTradingMandate',
     '按 FrontlineMandateLifecycle 状态机受控推进或挂起前线驻场作战令状态（ShadowProbing / PaperSimulating / AwaitingApproval / PausedByRegimeOrRisk）',
