@@ -1,10 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import {
   PINNED_STRATEGY_B_V2_SHA256,
   buildR31ShadowV3Batches,
+  pullLocalR31Shadow,
 } from '../research-pipeline/paper_engine/tokyo_r31_shadow_to_v3.mjs';
 
 test('R31 6-book regime-sizing shadow runner: causal regime classification, P2/P6/P7/P4 slot sizing & depth routing, 250ms fills, and restart replay', () => {
@@ -326,4 +330,49 @@ test('R31 Tokyo -> MondayV3 3.2.0 projector: schema parity, enum checks, selecti
   assert.throws(() => buildR31ShadowV3Batches(makeRemote({ r31Shadow: { modelSha256: '0'.repeat(64) } }), nowMs), /Live model digest drift/);
   assert.throws(() => buildR31ShadowV3Batches(makeRemote({ status: { updated_at: '2026-12-17T08:00:00Z' } }), nowMs), /heartbeat stale/);
   assert.throws(() => buildR31ShadowV3Batches(makeRemote({ top: { host: 'other-host' } }), nowMs), /Unexpected remote host/);
+
+  // Local GCP isolated-host reader preserves exact SHA-256 & fail-closed checks
+  const tmpDir = mkdtempSync(join(tmpdir(), 'r31-local-test-'));
+  try {
+    const modelBytes = Buffer.from('{"frozen":"strategy_b_v2_test"}');
+    const modelSha = createHash('sha256').update(modelBytes).digest('hex');
+    const runnerPath = join(tmpDir, 'r31_regime_sizing_shadow_runner.py');
+    const modelPath = join(tmpDir, 'strategy_b_gbdt_v2.json');
+    writeFileSync(runnerPath, '# shadow runner\n');
+    writeFileSync(modelPath, modelBytes);
+    const localRemote = makeRemote({
+      top: { host: 'monday-control-plane-gcp' },
+      status: { model_sha256: modelSha },
+    });
+    writeFileSync(join(tmpDir, 'status.json'), JSON.stringify(localRemote.r31Shadow.status));
+    writeFileSync(
+      join(tmpDir, 'trades.jsonl'),
+      `${JSON.stringify({ event: 'close', sym: 'STRKUSDT', book: 'book5_r31_comb_p6_depth_route' })}\n{"event":"open","truncated":\n`,
+    );
+    const pulled = pullLocalR31Shadow({
+      stateDir: tmpDir,
+      runnerPath,
+      modelPath,
+      host: 'monday-control-plane-gcp',
+    });
+    assert.equal(pulled.host, 'monday-control-plane-gcp');
+    assert.equal(pulled.r31Shadow.modelSha256, modelSha);
+    assert.equal(pulled.r31Shadow.trades.length, 1);
+    assert.equal(pulled.r31Shadow.malformedTradeLines, 1);
+    const builtLocal = buildR31ShadowV3Batches(pulled, nowMs, { expectedModelSha256: modelSha });
+    assert.equal(builtLocal.programId, 'src:program:r31-regime-sizing-shadow-ab');
+    assert.equal(builtLocal.closedTradeCount, 1);
+    const localBySource = Object.fromEntries(builtLocal.orderedBatches);
+    assert.equal(localBySource.TradingMandateSource.length, 7);
+    assert.equal(localBySource.ExecutionReceiptSource[0].properties.providerRef, 'gcp-tyo-control-plane');
+    assert.equal(localBySource.ExecutionReceiptSource[0].properties.computeEndpointResourceId, 'gcp-tyo-control-plane');
+    assert.equal(localBySource.ExecutionReceiptSource[0].properties.verifiedSource, 'gcp-tokyo:monday-r31-regime-shadow');
+    assert.equal(localBySource.ExecutionReceiptSource[0].properties.externalId, 'monday-r31-regime-shadow.service');
+    assert.equal(localBySource.MarginAccountSource[0].properties.nativeSource, 'gcp-tokyo:monday-r31-regime-shadow');
+    assert.equal(localBySource.BalanceSource[0].properties.nativeSource, 'gcp-tokyo:monday-r31-regime-shadow');
+    assert.equal(localBySource.TradingMandateSource[0].properties.computeEndpointResourceId, 'gcp-tyo-control-plane');
+    assert.equal(localBySource.ExecutionTelemetrySource[0].properties.sourceSystem, 'gcp-tokyo:monday-r31-regime-shadow');
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
