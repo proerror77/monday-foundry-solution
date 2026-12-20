@@ -2176,6 +2176,16 @@ async function queryAllEdit(objects, spec, maxPages = 1000) {
   return items;
 }
 
+const relationKey = (id) => typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(id);
+
+async function readRelationObject(graph, ref) {
+  const row = await graph.read(ref);
+  if (row?.ref?.type !== ref.type || row.ref.id !== ref.id) {
+    throw new Error('Expected an accessible relation object with the requested key');
+  }
+  return row;
+}
+
 function createEdits({ domainRelations }) {
   function transitionMandate({ mandate, toState, receipt }, context) {
     return context.edit(mandate, async (graph) => {
@@ -2242,20 +2252,54 @@ function createEdits({ domainRelations }) {
   }
 
   const editHandlers = {
-    RelateV3DomainRecords({ domain, objectTypes }, context) {
-      const allowedTypes = Array.isArray(objectTypes) && objectTypes.length > 0 ? new Set(objectTypes) : null;
+    RelateV3DomainRecords(input, context) {
+      const { domain, objectTypes, objectIds } = input;
+      if (Object.hasOwn(input, 'objectTypes') && (!Array.isArray(objectTypes) || !objectTypes.length
+        || objectTypes.some((type) => typeof type !== 'string' || !type || type.length > 80)
+        || new Set(objectTypes).size !== objectTypes.length)) {
+        throw new Error('Expected a nonempty list of unique objectTypes');
+      }
+      const allowedTypes = objectTypes ? new Set(objectTypes) : null;
       const specs = domainRelations.filter((r) => r.domain === domain && (!allowedTypes || allowedTypes.has(r.type)));
+      const selected = Object.hasOwn(input, 'objectIds');
+      if (selected && (allowedTypes?.size !== 1 || !specs.length || !Array.isArray(objectIds)
+        || !objectIds.length || objectIds.length > 32 || !objectIds.every(relationKey)
+        || new Set(objectIds).size !== objectIds.length)) {
+        throw new Error('Expected one related type in this domain and 1–32 unique objectIds');
+      }
       const anchorSuffix = allowedTypes ? `:${[...allowedTypes].sort().join(',')}` : '';
       const anchor = { type: 'OperationalReview', id: `relate:${domain}${anchorSuffix}` };
       return context.edit(anchor, async (graph) => {
+        // Read the selected source rows once, in key order, and reuse them across bindings.
+        const sources = [];
+        if (selected) {
+          for (const id of [...objectIds].sort()) {
+            sources.push(await readRelationObject(graph, { type: objectTypes[0], id }));
+          }
+        }
+        let remainingTargets = 256;
         for (const spec of specs) {
-          const rows = await queryAllEdit(graph, { type: spec.type, limit: 100 });
+          const rows = selected ? sources : await queryAllEdit(graph, { type: spec.type, limit: 100 });
           for (const row of rows) {
             const raw = row.properties?.[spec.key];
             const targetIds = spec.many ? (Array.isArray(raw) ? raw : []) : (raw ? [raw] : []);
             if (!targetIds.length) continue;
+            if (selected) {
+              remainingTargets -= targetIds.length;
+              if (remainingTargets < 0 || !targetIds.every(relationKey)) {
+                throw new Error('Expected at most 256 valid relation targets per key batch');
+              }
+            }
             const current = await graph.follow(row.ref, spec.name);
             const desiredSet = new Set(targetIds);
+            // A denied or absent replacement must abort before we unlink the previous target.
+            if (selected) {
+              for (const id of desiredSet) {
+                if (!current.some((item) => item.ref.id === id)) {
+                  await readRelationObject(graph, { type: spec.to, id });
+                }
+              }
+            }
             const existing = new Set();
             for (const item of current) {
               if (!spec.many && !desiredSet.has(item.ref.id)) {
@@ -2264,10 +2308,10 @@ function createEdits({ domainRelations }) {
                 existing.add(item.ref.id);
               }
             }
-            for (const targetId of targetIds) {
+            for (const targetId of desiredSet) {
               if (existing.has(targetId)) continue;
               const targetRef = { type: spec.to, id: targetId };
-              if (await tryReadEdit(graph, targetRef)) {
+              if (selected || await tryReadEdit(graph, targetRef)) {
                 await graph.link({ type: spec.link, from: row.ref, to: targetRef });
               }
             }

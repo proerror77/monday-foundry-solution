@@ -507,14 +507,15 @@ export const GUARD_FUNCTIONS = [
 export const EDIT_FUNCTIONS = [
   {
     apiName: 'RelateV3DomainRecords',
-    description: '幂等补齐指定业务域（或其中指定对象类型子集）所有对象外键对应的图谱关系边（Link）',
+    description: '幂等补齐业务域或指定类型的外键关联。提供 objectIds 时，objectTypes 须指定一个类型，每批处理 1 至 32 个对象。',
     parameters: {
       type: 'object',
       additionalProperties: false,
       required: ['domain'],
       properties: {
         domain: { type: 'string', enum: V3_DOMAINS },
-        objectTypes: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 80 }, uniqueItems: true },
+        objectTypes: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 80 }, minItems: 1, uniqueItems: true },
+        objectIds: { type: 'array', items: key, minItems: 1, maxItems: 32, uniqueItems: true },
       },
     },
     returns: { type: 'object' },
