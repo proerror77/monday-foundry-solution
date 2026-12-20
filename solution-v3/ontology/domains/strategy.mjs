@@ -60,6 +60,7 @@ export const strategyDomain = domain(
 
     entity('ExecutionReceipt', '宿主机验签执行回执', '前线 ECS 上的 Rust 守护进程（monday-executor / Shadow 监控器）验签执行后回写的不可伪造观测态凭证（防止大脑与前线脑裂）', {
       id: 'receiptId',
+      mandateRef: ref('TradingMandate', 'receipts', '所属前线驻场作战令（永久保留历史回执血缘，不被最新回执指针覆盖）', 'ExecutionReceiptMandate'),
       operationId: field('宿主机受控操作标识（如 monday-executor:ActivateStrategy）', text, true),
       externalId: field('前线 systemd 单元或运行会话标识', text, true),
       providerRef: field('云厂商与节点命名空间（如 aliyun-tyo-ecs）', text, true),

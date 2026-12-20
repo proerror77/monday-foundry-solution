@@ -728,6 +728,7 @@ test('3.2.0: latest MarketRegime selection, TransferCorridor pause guard, MEV co
         allocatedCapital: { amount: '1500', asset: 'USDT' },
         computeEndpointResourceId: 'aliyun-tyo-ecs-edge',
         environment: 'shadow',
+        state: 'AwaitingApproval',
         syncDriftStatus: 'in_sync',
         configDigest: SHA_A,
         observedDigest: SHA_A,
@@ -1696,4 +1697,191 @@ test('3.5.0: scope-aware VenueApi guards isolate spot/funding_transfer notices f
     impact.impactedMandates.map((m) => m.mandateId).sort(),
     [arbMandateRef.id, spotMandateRef.id].sort(),
   );
+});
+
+test('3.5.3: strict Machinery FSM submission guards, governance create links, ExecutionReceiptMandate history, and DecisionLog upstream links', async () => {
+  const AT = '2026-12-20T12:00:00.000Z';
+  const g = mockGraph({
+    'RiskPolicy:gov:risk:shadow': { policyId: 'gov:risk:shadow', allowLiveExecution: false },
+    'RiskPolicy:gov:risk:live': { policyId: 'gov:risk:live', allowLiveExecution: true },
+    'MarginAccount:src:acc:1': { accountId: 'src:acc:1', reconciliationStatus: 'reconciled', status: 'active' },
+    'PlaybookProgram:gov:prog:1': { programId: 'gov:prog:1', archetype: 'ContinuousQuoting', paradigm: 'hft_microstructure', upstreamHealth: 'healthy' },
+    'TradingMandate:gov:m:draft': {
+      mandateId: 'gov:m:draft', programRef: 'gov:prog:1', riskPolicyRef: 'gov:risk:shadow',
+      marginAccountRefs: ['src:acc:1'], environment: 'shadow', state: 'Draft',
+      requestedBy: 'strategy-deployment-agent', syncDriftStatus: 'in_sync',
+    },
+    'TradingMandate:gov:m:auth': {
+      mandateId: 'gov:m:auth', programRef: 'gov:prog:1', riskPolicyRef: 'gov:risk:shadow',
+      marginAccountRefs: ['src:acc:1'], environment: 'shadow', state: 'Authorized',
+      requestedBy: 'strategy-deployment-agent', syncDriftStatus: 'in_sync',
+    },
+    'TradingMandate:gov:m:live-small-activating': {
+      mandateId: 'gov:m:live-small-activating', programRef: 'gov:prog:1', riskPolicyRef: 'gov:risk:shadow',
+      environment: 'live_small', state: 'Activating', requestedBy: 'strategy-deployment-agent',
+    },
+    'TradingMandate:gov:m:retired': {
+      mandateId: 'gov:m:retired', programRef: 'gov:prog:1', riskPolicyRef: 'gov:risk:shadow',
+      environment: 'shadow', state: 'Retired', requestedBy: 'strategy-deployment-agent',
+    },
+    'Study:gov:study:concluded': { studyId: 'gov:study:concluded', state: 'Concluded' },
+    'Study:gov:study:proposed': { studyId: 'gov:study:proposed', state: 'Proposed' },
+    'PositionGroup:gov:pg:closed': { groupId: 'gov:pg:closed', state: 'Closed' },
+    'PositionGroup:gov:pg:balanced': { groupId: 'gov:pg:balanced', state: 'BalancedActive' },
+    'OperationalReview:gov:rev:pending': { reviewId: 'gov:rev:pending', status: 'pending_review' },
+    'OperationalReview:gov:rev:resolved': { reviewId: 'gov:rev:resolved', status: 'resolved' },
+    'ExecutionTelemetry:src:tel:1': { telemetryId: 'src:tel:1' },
+    'DecisionLog:dec:prev': { id: 'dec:prev', name: 'Prior Verified Decision', state: 'verified' },
+    'DecisionLog:dec:cur': {
+      id: 'dec:cur',
+      name: 'Current Decision With Full Provenance',
+      state: 'ready_for_review',
+      studyRef: 'gov:study:concluded',
+      mandateRef: 'gov:m:auth',
+      adoptedFromRef: 'dec:prev',
+    },
+    'DecisionObservation:obs:cur': {
+      id: 'obs:cur',
+      decisionId: 'dec:cur',
+      observedAt: AT,
+      evidence: 'live_readonly',
+      metrics: { meanNetBps: 5.1 },
+      mandateRef: 'gov:m:auth',
+      telemetryRef: 'src:tel:1',
+    },
+  });
+  const approverCtx = { objects: g.objects, principal: { actorOwner: 'portfolio-risk-agent' } };
+
+  // 1. ActivateMandate closes Draft -> Activating 4-eyes bypass; accepts Authorized only
+  assert.equal(await guards.MandateCanActivate({ mandate: { type: 'TradingMandate', id: 'gov:m:draft' } }, { objects: g.objects }), false);
+  assert.equal(await guards.MandateCanActivate({ mandate: { type: 'TradingMandate', id: 'gov:m:retired' } }, { objects: g.objects }), false);
+  assert.equal(await guards.MandateCanActivate({ mandate: { type: 'TradingMandate', id: 'gov:m:auth' } }, { objects: g.objects }), true);
+
+  // 2. ApproveMandate rejects Draft / Authorized / Retired (requires AwaitingApproval!)
+  assert.equal(await guards.MandateApprovalIsEligible({ mandate: { type: 'TradingMandate', id: 'gov:m:draft' } }, approverCtx), false);
+  assert.equal(await guards.MandateApprovalIsEligible({ mandate: { type: 'TradingMandate', id: 'gov:m:auth' } }, approverCtx), false);
+  assert.equal(await guards.MandateApprovalIsEligible({ mandate: { type: 'TradingMandate', id: 'gov:m:retired' } }, approverCtx), false);
+
+  // 3. MandateTransitionIsValid enforces exact Machinery edges & blocks live_small when allowLiveExecution=false
+  assert.equal(await guards.MandateTransitionIsValid({ mandate: { type: 'TradingMandate', id: 'gov:m:retired' }, action: 'TransitionTradingMandate', toState: 'ShadowProbing' }, { objects: g.objects }), false);
+  assert.equal(await guards.MandateTransitionIsValid({ mandate: { type: 'TradingMandate', id: 'gov:m:draft' }, action: 'TransitionTradingMandate', toState: 'AwaitingApproval' }, { objects: g.objects }), true);
+  assert.equal(await guards.MandateTransitionIsValid({ mandate: { type: 'TradingMandate', id: 'gov:m:draft' }, action: 'RecordMandateSuspended', toState: 'Suspended' }, { objects: g.objects }), false);
+  assert.equal(await guards.MandateTransitionIsValid({ mandate: { type: 'TradingMandate', id: 'gov:m:live-small-activating' }, action: 'RecordMandateActivated' }, { objects: g.objects }), false);
+  await g.objects.edit({ type: 'TradingMandate', id: 'gov:m:live-small-activating' }, 1, { riskPolicyRef: 'gov:risk:live' });
+  assert.equal(await guards.MandateTransitionIsValid({ mandate: { type: 'TradingMandate', id: 'gov:m:live-small-activating' }, action: 'RecordMandateActivated' }, { objects: g.objects }), true);
+
+  // 4. Study, PositionGroup, OperationalReview FSM guards block terminal reversals and illegal skips
+  assert.equal(await guards.StudyTransitionIsValid({ study: { type: 'Study', id: 'gov:study:concluded' }, toState: 'Planning' }, { objects: g.objects }), false);
+  assert.equal(await guards.StudyTransitionIsValid({ study: { type: 'Study', id: 'gov:study:proposed' }, toState: 'Concluded' }, { objects: g.objects }), false);
+  assert.equal(await guards.StudyTransitionIsValid({ study: { type: 'Study', id: 'gov:study:proposed' }, toState: 'Planning' }, { objects: g.objects }), true);
+
+  assert.equal(await guards.PositionGroupTransitionIsValid({ positionGroup: { type: 'PositionGroup', id: 'gov:pg:closed' }, toState: 'BalancedActive' }, { objects: g.objects }), false);
+  assert.equal(await guards.PositionGroupTransitionIsValid({ positionGroup: { type: 'PositionGroup', id: 'gov:pg:balanced' }, toState: 'Closed' }, { objects: g.objects }), false);
+  assert.equal(await guards.PositionGroupTransitionIsValid({ positionGroup: { type: 'PositionGroup', id: 'gov:pg:balanced' }, toState: 'Unwinding' }, { objects: g.objects }), true);
+
+  assert.equal(await guards.OperationalReviewTransitionIsValid({ review: { type: 'OperationalReview', id: 'gov:rev:pending' }, toStatus: 'resolved' }, { objects: g.objects }), false);
+  assert.equal(await guards.OperationalReviewTransitionIsValid({ review: { type: 'OperationalReview', id: 'gov:rev:resolved' }, toStatus: 'investigating' }, { objects: g.objects }), false);
+  assert.equal(await guards.OperationalReviewTransitionIsValid({ review: { type: 'OperationalReview', id: 'gov:rev:pending' }, toStatus: 'investigating' }, { objects: g.objects }), true);
+
+  // 5. CanCreateGovernanceRecord + CreateLearningDirective + CreateStudy emit links and reject src: prefix
+  assert.equal(await guards.CanCreateGovernanceRecord({ id: 'src:bad:1' }), false);
+  assert.equal(await guards.CanCreateGovernanceRecord({ id: 'gov:ok:1' }), true);
+  await edits.CreateLearningDirective({
+    directiveId: 'gov:dir:new',
+    title: 'New Directive',
+    scope: 'all',
+    summary: 'Rule v2',
+    falsifiedClaim: 'Old claim',
+    recordedAt: AT,
+    recordedBy: 'operator',
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    markings: [],
+  }, g.context('operator'));
+  await edits.CreateLearningDirective({
+    directiveId: 'gov:dir:old',
+    title: 'Old Directive',
+    scope: 'all',
+    summary: 'Rule v1',
+    falsifiedClaim: 'Older claim',
+    recordedAt: AT,
+    recordedBy: 'operator',
+    supersededByRef: 'gov:dir:new',
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    markings: [],
+  }, g.context('operator'));
+  assert.ok(g.createdLinks.some((l) => l.type === 'LearningDirectiveSupersededBy' && l.from.id === 'gov:dir:old' && l.to.id === 'gov:dir:new'));
+
+  await edits.CreateStudy({
+    studyId: 'gov:study:linked-1',
+    title: 'Linked Study',
+    owner: 'research-agent',
+    problem: 'Test study directive links',
+    targetMetric: 'net_bps',
+    targetThreshold: 2.0,
+    addressedDirectiveRefs: ['gov:dir:new'],
+  }, g.context('research-agent'));
+  assert.ok(g.createdLinks.some((l) => l.type === 'StudyAddressedDirectives' && l.from.id === 'gov:study:linked-1' && l.to.id === 'gov:dir:new'));
+  assert.throws(
+    () => edits.CreateStudy({ studyId: 'src:study:bad', title: 'Bad', owner: 'op', problem: 'p', targetMetric: 'm', targetThreshold: 1 }, g.context('operator')),
+    /Single-writer violation/i,
+  );
+
+  // 6. RecordExecutionReceipt + Mandate transitions preserve permanent ExecutionReceiptMandate history on BOTH receipts
+  await edits.RecordExecutionReceipt({
+    receiptId: 'rcpt:hist:1',
+    title: 'Activation Receipt',
+    mandateRef: 'gov:m:auth',
+    operationId: 'monday-executor:ActivateMandate',
+    externalId: 'unit-1',
+    providerRef: 'gcp',
+    status: 'activated',
+    sequence: 1,
+    observedAt: AT,
+    payloadDigest: SHA_A,
+    verifiedSource: 'monday-executor',
+  }, g.context('strategy-deployment-agent'));
+  await edits.RecordExecutionReceipt({
+    receiptId: 'rcpt:hist:2',
+    title: 'Suspend Receipt (no initial mandateRef)',
+    operationId: 'monday-executor:SuspendMandate',
+    externalId: 'unit-1',
+    providerRef: 'gcp',
+    status: 'suspended',
+    sequence: 2,
+    observedAt: AT,
+    payloadDigest: SHA_B,
+    verifiedSource: 'monday-executor',
+  }, g.context('strategy-deployment-agent'));
+  assert.ok(g.createdLinks.some((l) => l.type === 'ExecutionReceiptMandate' && l.from.id === 'rcpt:hist:1' && l.to.id === 'gov:m:auth'));
+  await edits.ActivateMandate({ mandate: { type: 'TradingMandate', id: 'gov:m:auth' } }, g.context('strategy-deployment-agent'));
+  await edits.RecordMandateActivated({ mandate: { type: 'TradingMandate', id: 'gov:m:auth' }, receipt: { type: 'ExecutionReceipt', id: 'rcpt:hist:1' } }, g.context('strategy-deployment-agent'));
+  await edits.RequestSuspendMandate({ mandate: { type: 'TradingMandate', id: 'gov:m:auth' } }, g.context('strategy-deployment-agent'));
+  await edits.RecordMandateSuspended({ mandate: { type: 'TradingMandate', id: 'gov:m:auth' }, receipt: { type: 'ExecutionReceipt', id: 'rcpt:hist:2' } }, g.context('strategy-deployment-agent'));
+  assert.equal((await g.objects.follow({ type: 'TradingMandate', id: 'gov:m:auth' }, 'lastReceipt')).map((x) => x.ref.id).join(','), 'rcpt:hist:2');
+  assert.equal((await g.objects.follow({ type: 'ExecutionReceipt', id: 'rcpt:hist:1' }, 'mandate')).map((x) => x.ref.id).join(','), 'gov:m:auth');
+  assert.equal((await g.objects.follow({ type: 'ExecutionReceipt', id: 'rcpt:hist:2' }, 'mandate')).map((x) => x.ref.id).join(','), 'gov:m:auth');
+  assert.equal(g.records.get('ExecutionReceipt:rcpt:hist:2').properties.mandateRef, 'gov:m:auth');
+
+  // 7. ConfirmTradingDecisionOutcome auto-links all upstream DecisionLog & DecisionObservation provenance edges
+  await edits.ConfirmTradingDecisionOutcome({
+    decision: { type: 'DecisionLog', id: 'dec:cur' },
+    revision: 1,
+    observation: { type: 'DecisionObservation', id: 'obs:cur' },
+    assessment: 'supported',
+    lesson: 'Provenance links preserved end-to-end',
+    appliesWhen: 'All verified decisions',
+  }, g.context('independent-evaluator'));
+  for (const expectedLinkType of [
+    'DecisionLogObservation',
+    'DecisionLogStudy',
+    'DecisionLogMandate',
+    'DecisionLogAdoptedFrom',
+    'DecisionObservationMandate',
+    'DecisionObservationTelemetry',
+  ]) {
+    assert.ok(
+      g.createdLinks.some((l) => l.type === expectedLinkType),
+      `ConfirmTradingDecisionOutcome must emit ${expectedLinkType} link`,
+    );
+  }
 });

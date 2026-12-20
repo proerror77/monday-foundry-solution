@@ -94,7 +94,19 @@ test('MondayV3 live declarative Actions, classificationProperty MAC isolation, s
   const evalDirectives = (await evaluator.query({ type: 'LearningDirective', limit: 50 })).items;
   assert.equal(evalDirectives.length, 2);
 
-  // 2. Declarative CreateStudy + Machinery AdvanceStudyState -> generates real StudyStateLog (ProcessLog)!
+  // 2. Governance CreateStudy (single-writer prefix guard + Machinery FSM guard) -> generates real StudyStateLog (ProcessLog)!
+  await assert.rejects(
+    research.apply('CreateStudy', {
+      studyId: 'src:study:forbidden-prefix',
+      title: 'Forbidden Mirror Prefix Study',
+      owner: 'research-agent',
+      problem: 'Must be rejected by CanCreateGovernanceRecord.',
+      targetMetric: 'net_sharpe_after_cost',
+      targetThreshold: 1.2,
+    }),
+    (err) => err.status === 409,
+    'CreateStudy must fail closed on src: mirror prefix',
+  );
   await research.apply('CreateStudy', {
     studyId: 'gov:study:v3-maker-1',
     title: '15m Passive Maker Spread Study',
@@ -102,7 +114,16 @@ test('MondayV3 live declarative Actions, classificationProperty MAC isolation, s
     problem: 'Verify positive net markouts after VIP0 maker rebates on BTC/ETH perps.',
     targetMetric: 'net_sharpe_after_cost',
     targetThreshold: 1.2,
+    addressedDirectiveRefs: ['gov:dir:v3-maker-only'],
   });
+  await assert.rejects(
+    research.apply('AdvanceStudyState', {
+      study: { type: 'Study', id: 'gov:study:v3-maker-1' },
+      toState: 'Concluded',
+    }),
+    (err) => err.status === 409,
+    'AdvanceStudyState must reject illegal Proposed -> Concluded skip',
+  );
   await research.apply('AdvanceStudyState', {
     study: { type: 'Study', id: 'gov:study:v3-maker-1' },
     toState: 'Planning',
@@ -310,7 +331,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(applied.target, 'monday-v3-e2e-site');
     assert.equal(applied.digest, packed.archiveSha256);
     assert.equal(applied.installation.projection, 'MondayV3Apollo');
-    assert.equal(applied.installation.components['monday-v3'], '3.5.2');
+    assert.equal(applied.installation.components['monday-v3'], '3.5.3');
     assert.equal(applied.manifest.action, 'install');
     assert.equal(applied.manifest.verification.ok, true, JSON.stringify(applied.manifest.verification.checks));
     assert.equal(applied.manifest.automate.workflowsSaved, V3_AUTOMATE_RULES.length);
@@ -572,6 +593,15 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     });
     assert.equal(impactStillReviewBlocked.approvalBlocked, true);
 
+    // Fail-closed: OperationalReview cannot skip pending_review -> resolved directly
+    await assert.rejects(
+      apolloClient.apply('AdvanceOperationalReview', {
+        review: openedReviews[0].ref,
+        toStatus: 'resolved',
+      }),
+      (err) => err.status === 409,
+      'AdvanceOperationalReview must reject pending_review -> resolved skip',
+    );
     await apolloClient.apply('AdvanceOperationalReview', {
       review: openedReviews[0].ref,
       toStatus: 'investigating',

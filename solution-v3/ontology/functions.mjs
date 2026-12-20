@@ -409,6 +409,18 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
 
 export const GUARD_FUNCTIONS = [
   {
+    apiName: 'CanCreateGovernanceRecord',
+    description: '校验新建治理对象主键归属治理可写命名空间（严禁使用 src:/sync:/ledger:/rollup:/mirror: 只读源管道前缀）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['id'],
+      properties: { id: key },
+    },
+    returns: { type: 'boolean' },
+    typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
+  },
+  {
     apiName: 'CanOpenOperationalReview',
     description: '校验多态 Reviewable 目标存在且工单 ID 属于治理可写命名空间',
     parameters: {
@@ -438,7 +450,7 @@ export const GUARD_FUNCTIONS = [
   },
   {
     apiName: 'MandateApprovalIsEligible',
-    description: '强制四眼分离与门禁校验：审批人不得与发起人相同、作战令无未决异常工单、且关联保证金账户无账实 mismatch',
+    description: '强制前置状态（AwaitingApproval）、四眼分离与门禁校验：审批人不得与发起人相同、作战令无未决异常工单、且关联保证金账户无账实 mismatch',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -447,6 +459,87 @@ export const GUARD_FUNCTIONS = [
     },
     returns: { type: 'boolean' },
     dependencies: { objectTypes: ['TradingMandate', 'RiskPolicy', 'MarginAccount', 'ExecutionVenue', 'VenueApiSurface', 'VenueApiChangeNotice', 'OperationalReview'] },
+    typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
+  },
+  {
+    apiName: 'MandateCanActivate',
+    description: '强制仅允许经四眼审批处于 Authorized 态、风控契约有效、无漂移且无未关闭复核工单的作战令进入 Activating（杜绝绕过四眼审批直接激活）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['mandate'],
+      properties: { mandate: objRef('TradingMandate') },
+    },
+    returns: { type: 'boolean' },
+    dependencies: { objectTypes: ['TradingMandate', 'RiskPolicy', 'OperationalReview'] },
+    typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
+  },
+  {
+    apiName: 'MandateTransitionIsValid',
+    description: '按 FrontlineMandateLifecycle 状态机严格校验 TradingMandate 当前态到目标态的合法跃迁边（含 LiveGuarded 的 allowLiveExecution 校验）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['mandate', 'action'],
+      properties: {
+        mandate: objRef('TradingMandate'),
+        action: text,
+        toState: text,
+      },
+    },
+    returns: { type: 'boolean' },
+    dependencies: { objectTypes: ['TradingMandate', 'RiskPolicy'] },
+    typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
+  },
+  {
+    apiName: 'StudyTransitionIsValid',
+    description: '按 ResearchLifecycle 状态机严格校验 Study 当前态到目标态的合法跃迁边（终态 Concluded/Stopped 不可逆转）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['study', 'toState'],
+      properties: {
+        study: objRef('Study'),
+        toState: {
+          type: 'string',
+          enum: ['Planning', 'AwaitingPlanApproval', 'Executing', 'RunningOnCloud', 'AwaitingEvidence', 'Reviewing', 'Concluded', 'Stopped', 'Blocked'],
+        },
+      },
+    },
+    returns: { type: 'boolean' },
+    dependencies: { objectTypes: ['Study'] },
+    typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
+  },
+  {
+    apiName: 'PositionGroupTransitionIsValid',
+    description: '按 MultiLegPositionGroupLifecycle 状态机严格校验 PositionGroup 当前态到目标态的合法跃迁边（终态 Closed 不可逆转）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['positionGroup', 'toState'],
+      properties: {
+        positionGroup: objRef('PositionGroup'),
+        toState: { type: 'string', enum: ['BalancedActive', 'LegImbalanced', 'RebalancingMargin', 'Unwinding', 'Closed'] },
+      },
+    },
+    returns: { type: 'boolean' },
+    dependencies: { objectTypes: ['PositionGroup'] },
+    typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
+  },
+  {
+    apiName: 'OperationalReviewTransitionIsValid',
+    description: '按 OperationalReviewLifecycle 状态机严格校验 OperationalReview 当前处置状态到目标状态的合法跃迁边（终态 resolved/dismissed 不可逆转）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['review', 'toStatus'],
+      properties: {
+        review: objRef('OperationalReview'),
+        toStatus: { type: 'string', enum: ['acknowledged', 'investigating', 'mitigated', 'resolved', 'dismissed', 'hard_blocked'] },
+      },
+    },
+    returns: { type: 'boolean' },
+    dependencies: { objectTypes: ['OperationalReview'] },
     typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
   },
   {
@@ -505,6 +598,63 @@ export const GUARD_FUNCTIONS = [
 ];
 
 export const EDIT_FUNCTIONS = [
+  {
+    apiName: 'CreateStudy',
+    description: '在治理可写命名空间创建多云研究与规则进化课题（初始状态 Proposed），并自动建立 StudyAddressedDirectives 教训关联边',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['studyId', 'title', 'owner', 'problem', 'targetMetric', 'targetThreshold'],
+      properties: {
+        studyId: key,
+        title: text,
+        owner: text,
+        problem: text,
+        targetMetric: text,
+        targetThreshold: { type: 'number' },
+        addressedDirectiveRefs: { type: 'array', items: key },
+        periodFrom: instant,
+        periodTo: instant,
+        inputSnapshotResourceIds: { type: 'array', items: text },
+        trainingRunResourceIds: { type: 'array', items: text },
+      },
+    },
+    returns: objRef('Study'),
+    edits: true,
+    dependencies: { objectTypes: ['Study', 'LearningDirective'] },
+  },
+  {
+    apiName: 'CreateLearningDirective',
+    description: '在治理可写命名空间沉淀带原生机密隔离标签的历史决策教训（LearningDirective），并在指定替代指令时自动建立 LearningDirectiveSupersededBy 关联边',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['directiveId', 'title', 'scope', 'summary', 'falsifiedClaim', 'recordedAt', 'recordedBy', 'dataClassification', 'markings'],
+      properties: {
+        directiveId: key,
+        title: text,
+        scope: text,
+        summary: text,
+        falsifiedClaim: text,
+        recordedAt: instant,
+        recordedBy: text,
+        supersededByRef: key,
+        dataClassification: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['sensitivity', 'compartments'],
+          properties: {
+            sensitivity: { type: 'string', enum: ['PUBLIC', 'INTERNAL', 'CONFIDENTIAL', 'RESTRICTED'] },
+            compartments: { type: 'array', items: { type: 'string', enum: ['FOLD_VALIDATION', 'SEALED_HOLDOUT'] }, uniqueItems: true },
+          },
+        },
+        markings: { type: 'array', items: { type: 'string', enum: ['FOLD_VALIDATION', 'SEALED_HOLDOUT'] }, uniqueItems: true },
+      },
+    },
+    returns: objRef('LearningDirective'),
+    edits: true,
+    dependencies: { objectTypes: ['LearningDirective'] },
+  },
   {
     apiName: 'RelateV3DomainRecords',
     description: '幂等补齐业务域或指定类型的外键关联。提供 objectIds 时，objectTypes 须指定一个类型，每批处理 1 至 32 个对象。此时可用 relationNames 指定关联名，additionsOnly 只补缺失关联，遇到冲突的单值关联则取消整批。',
@@ -692,7 +842,7 @@ export const EDIT_FUNCTIONS = [
   },
   {
     apiName: 'RecordExecutionReceipt',
-    description: '登记前线宿主机验签执行回执（ExecutionReceipt）',
+    description: '登记前线宿主机验签执行回执（ExecutionReceipt），并在指定 mandateRef 时自动建立永久历史关联边 ExecutionReceiptMandate',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -700,6 +850,7 @@ export const EDIT_FUNCTIONS = [
       properties: {
         receiptId: key,
         title: text,
+        mandateRef: key,
         operationId: text,
         externalId: text,
         providerRef: text,

@@ -159,16 +159,51 @@ async function readRelationObject(graph, ref) {
 }
 
 export function createEdits({ domainRelations }) {
+  async function ensureLinked(graph, linkType, from, nav, to, { single = false } = {}) {
+    if (!to?.id) return false;
+    const existing = await graph.follow(from, nav);
+    if (existing.some((item) => item.ref.id === to.id)) return false;
+    if (single && existing.length > 0) return false;
+    if (!(await tryRead(graph, to))) return false;
+    await graph.link({ type: linkType, from, to });
+    return true;
+  }
+
+  async function linkMandateReceipt(graph, mandate, receipt, recDoc) {
+    // 1. Update single-cardinality TradingMandateLastReceipt pointer to latest receipt
+    const existingLinks = await graph.follow(mandate, 'lastReceipt');
+    let alreadyLinked = false;
+    for (const item of existingLinks) {
+      if (item.ref.id === receipt.id) {
+        alreadyLinked = true;
+      } else {
+        await graph.unlink({ type: 'TradingMandateLastReceipt', from: mandate, to: item.ref });
+      }
+    }
+    if (!alreadyLinked) {
+      await graph.link({ type: 'TradingMandateLastReceipt', from: mandate, to: receipt });
+    }
+    // 2. Preserve permanent historical ExecutionReceiptMandate edge (never unlinked when newer receipts arrive)
+    if (recDoc && !recDoc.properties?.mandateRef) {
+      await graph.edit(receipt, recDoc.revision, { mandateRef: mandate.id });
+    }
+    const existingMandates = await graph.follow(receipt, 'mandate');
+    if (existingMandates.length === 0) {
+      await graph.link({ type: 'ExecutionReceiptMandate', from: receipt, to: mandate });
+    }
+  }
+
   function transitionMandate({ mandate, toState, receipt }, context) {
     return context.edit(mandate, async (graph) => {
       const doc = await graph.read(mandate);
       const patch = { state: toState };
+      let recDoc = null;
       let receiptObservedAt = null;
       let receiptPayloadDigest = null;
       if (receipt) {
-        const rec = await graph.read(receipt);
-        receiptObservedAt = rec.properties?.observedAt ?? null;
-        receiptPayloadDigest = rec.properties?.payloadDigest ?? null;
+        recDoc = await graph.read(receipt);
+        receiptObservedAt = recDoc.properties?.observedAt ?? null;
+        receiptPayloadDigest = recDoc.properties?.payloadDigest ?? null;
         patch.lastReceiptRef = receipt.id;
       }
       if (['ShadowProbing', 'PaperSimulating', 'Activating', 'LiveGuarded'].includes(toState)) {
@@ -207,23 +242,72 @@ export function createEdits({ domainRelations }) {
       }
       await graph.edit(mandate, doc.revision, patch);
       if (receipt) {
-        const existingLinks = await graph.follow(mandate, 'lastReceipt');
-        let alreadyLinked = false;
-        for (const item of existingLinks) {
-          if (item.ref.id === receipt.id) {
-            alreadyLinked = true;
-          } else {
-            await graph.unlink({ type: 'TradingMandateLastReceipt', from: mandate, to: item.ref });
-          }
-        }
-        if (!alreadyLinked) {
-          await graph.link({ type: 'TradingMandateLastReceipt', from: mandate, to: receipt });
-        }
+        await linkMandateReceipt(graph, mandate, receipt, recDoc);
       }
     });
   }
 
   const editHandlers = {
+    CreateStudy({
+      studyId, title, owner, problem, targetMetric, targetThreshold,
+      addressedDirectiveRefs = [], periodFrom, periodTo,
+      inputSnapshotResourceIds, trainingRunResourceIds,
+    }, context) {
+      assertGovernanceKey('Study', studyId);
+      const studyRef = { type: 'Study', id: studyId };
+      return context.edit(studyRef, async (graph) => {
+        await graph.create(studyRef, {
+          studyId,
+          title,
+          owner,
+          problem,
+          targetMetric,
+          targetThreshold,
+          ...(addressedDirectiveRefs.length ? { addressedDirectiveRefs } : {}),
+          ...(periodFrom ? { periodFrom } : {}),
+          ...(periodTo ? { periodTo } : {}),
+          ...(inputSnapshotResourceIds?.length ? { inputSnapshotResourceIds } : {}),
+          ...(trainingRunResourceIds?.length ? { trainingRunResourceIds } : {}),
+          state: 'Proposed',
+        });
+        for (const dId of addressedDirectiveRefs) {
+          const dRef = { type: 'LearningDirective', id: dId };
+          if (await tryRead(graph, dRef)) {
+            await graph.link({ type: 'StudyAddressedDirectives', from: studyRef, to: dRef });
+          }
+        }
+      });
+    },
+
+    CreateLearningDirective({
+      directiveId, title, scope, summary, falsifiedClaim, recordedAt, recordedBy,
+      supersededByRef, dataClassification, markings,
+    }, context) {
+      assertGovernanceKey('LearningDirective', directiveId);
+      const dirRef = { type: 'LearningDirective', id: directiveId };
+      return context.edit(dirRef, async (graph) => {
+        await graph.create(dirRef, {
+          directiveId,
+          title,
+          status: 'active',
+          scope,
+          summary,
+          falsifiedClaim,
+          ...(supersededByRef ? { supersededByRef } : {}),
+          recordedAt,
+          recordedBy,
+          dataClassification,
+          markings,
+        });
+        if (supersededByRef) {
+          const supRef = { type: 'LearningDirective', id: supersededByRef };
+          if (await tryRead(graph, supRef)) {
+            await graph.link({ type: 'LearningDirectiveSupersededBy', from: dirRef, to: supRef });
+          }
+        }
+      });
+    },
+
     RelateV3DomainRecords(input, context) {
       const { domain, objectTypes, objectIds, relationNames, additionsOnly } = input;
       if (Object.hasOwn(input, 'objectTypes') && (!Array.isArray(objectTypes) || !objectTypes.length
@@ -506,6 +590,9 @@ export function createEdits({ domainRelations }) {
         if (!existing) {
           await graph.create(ref, { ...input });
         }
+        if (input.mandateRef) {
+          await ensureLinked(graph, 'ExecutionReceiptMandate', ref, 'mandate', { type: 'TradingMandate', id: input.mandateRef }, { single: true });
+        }
       });
     },
 
@@ -525,7 +612,7 @@ export function createEdits({ domainRelations }) {
         let toState = 'ShadowProbing';
         if (env === 'paper') {
           toState = 'PaperSimulating';
-        } else if (env === 'live') {
+        } else if (env === 'live' || env === 'live_small') {
           const policyId = doc.properties?.riskPolicyRef;
           const policy = policyId ? await tryRead(graph, { type: 'RiskPolicy', id: policyId }) : null;
           if (!policy?.properties?.allowLiveExecution) {
@@ -533,12 +620,13 @@ export function createEdits({ domainRelations }) {
           }
           toState = 'LiveGuarded';
         }
+        let recDoc = null;
         let receiptObservedAt = null;
         let receiptPayloadDigest = null;
         if (receipt) {
-          const rec = await graph.read(receipt);
-          receiptObservedAt = rec.properties?.observedAt ?? null;
-          receiptPayloadDigest = rec.properties?.payloadDigest ?? null;
+          recDoc = await graph.read(receipt);
+          receiptObservedAt = recDoc.properties?.observedAt ?? null;
+          receiptPayloadDigest = recDoc.properties?.payloadDigest ?? null;
         }
         const patch = {
           state: toState,
@@ -552,18 +640,7 @@ export function createEdits({ domainRelations }) {
         };
         await graph.edit(mandate, doc.revision, patch);
         if (receipt) {
-          const existingLinks = await graph.follow(mandate, 'lastReceipt');
-          let alreadyLinked = false;
-          for (const item of existingLinks) {
-            if (item.ref.id === receipt.id) {
-              alreadyLinked = true;
-            } else {
-              await graph.unlink({ type: 'TradingMandateLastReceipt', from: mandate, to: item.ref });
-            }
-          }
-          if (!alreadyLinked) {
-            await graph.link({ type: 'TradingMandateLastReceipt', from: mandate, to: receipt });
-          }
+          await linkMandateReceipt(graph, mandate, receipt, recDoc);
         }
       });
     },
@@ -583,7 +660,7 @@ export function createEdits({ domainRelations }) {
     ConfirmTradingDecisionOutcome({ decision, revision, observation, assessment, lesson, appliesWhen }, context) {
       const reviewer = context.principal?.actorOwner ?? context.principal?.owner ?? 'independent-evaluator';
       return context.edit(decision, async (graph) => {
-        await graph.read(decision);
+        const d = await graph.read(decision);
         const o = await graph.read(observation);
         const obsRev = o.revision ?? 1;
         const obsDigest = nativeDigest(o.properties);
@@ -602,7 +679,22 @@ export function createEdits({ domainRelations }) {
             reviewedAt: new Date().toISOString(),
           },
         });
-        await graph.link({ type: 'DecisionLogObservation', from: decision, to: observation });
+        await ensureLinked(graph, 'DecisionLogObservation', decision, 'observation', observation, { single: true });
+        if (d.properties?.studyRef) {
+          await ensureLinked(graph, 'DecisionLogStudy', decision, 'study', { type: 'Study', id: d.properties.studyRef }, { single: true });
+        }
+        if (d.properties?.mandateRef) {
+          await ensureLinked(graph, 'DecisionLogMandate', decision, 'mandate', { type: 'TradingMandate', id: d.properties.mandateRef }, { single: true });
+        }
+        if (d.properties?.adoptedFromRef) {
+          await ensureLinked(graph, 'DecisionLogAdoptedFrom', decision, 'adoptedFrom', { type: 'DecisionLog', id: d.properties.adoptedFromRef }, { single: true });
+        }
+        if (o.properties?.mandateRef) {
+          await ensureLinked(graph, 'DecisionObservationMandate', observation, 'mandate', { type: 'TradingMandate', id: o.properties.mandateRef }, { single: true });
+        }
+        if (o.properties?.telemetryRef) {
+          await ensureLinked(graph, 'DecisionObservationTelemetry', observation, 'telemetry', { type: 'ExecutionTelemetry', id: o.properties.telemetryRef }, { single: true });
+        }
       });
     },
   };

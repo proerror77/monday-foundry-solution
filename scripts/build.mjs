@@ -12,6 +12,7 @@ import { V3_AUTOMATE_RULES } from '../solution-v3/automate/rules.mjs';
 import { buildV3OperationsSpec } from '../solution-v3/integrations/operations-config.mjs';
 import { EMBED_TEXT_LOCAL_DEFINITION } from '../solution-v3/ontology/functions.mjs';
 import { V3_DOMAIN_RELATIONS, document as v3 } from '../solution-v3/ontology/index.mjs';
+import { V3_MACHINERY_TRANSITIONS } from '../solution-v3/ontology/machinery.mjs';
 import { V3_SOURCE_TYPES } from '../solution-v3/resources/sources.mjs';
 import { verifyVendor } from './verify-vendor.mjs';
 
@@ -87,6 +88,7 @@ export function bundleV3Implementation() {
     '// Loaded by @mdn-foundry/engine from its exact bytes; imports nothing and performs zero external I/O.',
     `const V3_SOURCE_TYPES = ${JSON.stringify(V3_SOURCE_TYPES, null, 2)};`,
     `const V3_DOMAIN_RELATIONS = ${JSON.stringify(V3_DOMAIN_RELATIONS, null, 2)};`,
+    `const V3_MACHINERY_TRANSITIONS = ${JSON.stringify(V3_MACHINERY_TRANSITIONS, null, 2)};`,
     `const EMBED_TEXT_LOCAL_DEFINITION = ${JSON.stringify(EMBED_TEXT_LOCAL_DEFINITION, null, 2)};`,
     '',
     '// --- guards.mjs ---',
@@ -98,6 +100,7 @@ export function bundleV3Implementation() {
     '// --- edits.mjs ---',
     editsFixed,
     '',
+    'const guards = createGuards({ machineryTransitions: V3_MACHINERY_TRANSITIONS });',
     'const edits = createEdits({ domainRelations: V3_DOMAIN_RELATIONS });',
     'const readOnlySourceProjection = {',
     '  async assertCurrent() {},',

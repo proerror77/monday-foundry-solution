@@ -110,8 +110,28 @@ async function queryAll(objects, spec, maxPages = 1000) {
   return items;
 }
 
-export const guards = {
-  async CanOpenOperationalReview({ reviewId, target }, { objects }) {
+export function createGuards({ machineryTransitions = {} } = {}) {
+  function isAllowedTransition(objectType, actionName, fromState, toState) {
+    if (!fromState || !toState) return false;
+    const spec = machineryTransitions[objectType];
+    if (!spec) return false;
+    const allowedFromAction = spec.byAction?.[actionName]?.[fromState];
+    if (Array.isArray(allowedFromAction)) return allowedFromAction.includes(toState);
+    return false;
+  }
+
+  function resolveActivatedTargetState(environment) {
+    if (environment === 'paper') return 'PaperSimulating';
+    if (environment === 'live' || environment === 'live_small') return 'LiveGuarded';
+    return 'ShadowProbing';
+  }
+
+  const guardHandlers = {
+    async CanCreateGovernanceRecord({ id }) {
+      return typeof id === 'string' && id.length > 0 && !SOURCE_MIRROR_KEY_RE.test(id);
+    },
+
+    async CanOpenOperationalReview({ reviewId, target }, { objects }) {
     if (!reviewId || SOURCE_MIRROR_KEY_RE.test(reviewId)) return false;
     if (!target || !REVIEWABLE_TYPES.has(target.type)) return false;
     const found = await tryRead(objects, target);
@@ -145,6 +165,9 @@ export const guards = {
     const doc = await tryRead(objects, mandate);
     if (!doc) return false;
     const mp = doc.properties;
+
+    // 0. Strict Machinery pre-state guard: ApproveMandate is legal ONLY from AwaitingApproval -> Authorized
+    if (!isAllowedTransition('TradingMandate', 'ApproveMandate', mp.state, 'Authorized')) return false;
 
     // 1. Strict four-eyes separation using individual actorOwner (not shared org: scope)
     const approverActor = principal?.actorOwner ?? principal?.owner;
@@ -284,6 +307,58 @@ export const guards = {
     return true;
   },
 
+  async MandateCanActivate({ mandate }, { objects }) {
+    const doc = await tryRead(objects, mandate);
+    if (!doc) return false;
+    const mp = doc.properties;
+    // Strict Machinery pre-state guard: closes Draft -> Activating four-eyes bypass!
+    if (!isAllowedTransition('TradingMandate', 'ActivateMandate', mp.state, 'Activating')) return false;
+    const policy = mp.riskPolicyRef
+      ? await tryRead(objects, { type: 'RiskPolicy', id: mp.riskPolicyRef })
+      : null;
+    if (!policy) return false;
+    if (BLOCKING_DRIFT_STATES.has(mp.syncDriftStatus)) return false;
+    const reviews = await objects.follow(mandate, 'reviews');
+    if (hasUnresolvedReview(reviews)) return false;
+    return true;
+  },
+
+  async MandateTransitionIsValid({ mandate, action, toState }, { objects }) {
+    const doc = await tryRead(objects, mandate);
+    if (!doc) return false;
+    const mp = doc.properties;
+    if (action === 'RecordMandateActivated') {
+      const targetState = resolveActivatedTargetState(mp.environment);
+      if (!isAllowedTransition('TradingMandate', 'RecordMandateActivated', mp.state, targetState)) return false;
+      if (targetState === 'LiveGuarded') {
+        const policy = mp.riskPolicyRef
+          ? await tryRead(objects, { type: 'RiskPolicy', id: mp.riskPolicyRef })
+          : null;
+        if (!policy?.properties?.allowLiveExecution) return false;
+      }
+      return true;
+    }
+    return isAllowedTransition('TradingMandate', action, mp.state, toState);
+  },
+
+  async StudyTransitionIsValid({ study, toState }, { objects }) {
+    const doc = await tryRead(objects, study);
+    if (!doc) return false;
+    return isAllowedTransition('Study', 'AdvanceStudyState', doc.properties?.state, toState);
+  },
+
+  async PositionGroupTransitionIsValid({ positionGroup, toState }, { objects }) {
+    const doc = await tryRead(objects, positionGroup);
+    if (!doc) return false;
+    return isAllowedTransition('PositionGroup', 'AdvancePositionGroup', doc.properties?.state, toState);
+  },
+
+  async OperationalReviewTransitionIsValid({ review, toStatus }, { objects }) {
+    const doc = await tryRead(objects, review);
+    if (!doc) return false;
+    return isAllowedTransition('OperationalReview', 'AdvanceOperationalReview', doc.properties?.status, toStatus);
+  },
+
   async VenueApiNoticeTriageIsValid({ notice, mitigationStatus, remediationRef }, { objects }) {
     if (!notice || notice.type !== 'VenueApiChangeNotice') return false;
     const found = await tryRead(objects, notice);
@@ -309,7 +384,9 @@ export const guards = {
     if (!openStates.has(d.properties.state)) return false;
     return o.properties.decisionId === decision.id;
   },
-};
-for (const fn of Object.values(guards)) {
-  if (typeof fn === 'function') fn.scenarioEvaluation = true;
+  };
+  for (const fn of Object.values(guardHandlers)) {
+    if (typeof fn === 'function') fn.scenarioEvaluation = true;
+  }
+  return guardHandlers;
 }

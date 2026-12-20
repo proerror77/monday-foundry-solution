@@ -163,3 +163,37 @@ export const V3_MACHINERY = [
     metrics: { node: { label: '闭环决策档案数', aggregation: { op: 'count' } } },
   }),
 ];
+
+/**
+ * Compiles `V3_MACHINERY` into a deterministic lookup table keyed by objectType and actionName,
+ * so runtime FSM submission guards stay 1:1 aligned with the declared Machinery state graph.
+ */
+export function buildMachineryTransitionMap(processes = V3_MACHINERY) {
+  const map = {};
+  for (const proc of processes) {
+    const edges = {};
+    const byAction = {};
+    for (const entry of proc.transitions) {
+      const [from, to, meta] = entry;
+      if (from == null || to == null) continue;
+      if (!edges[from]) edges[from] = [];
+      if (!edges[from].includes(to)) edges[from].push(to);
+      const action = meta?.action;
+      if (action) {
+        if (!byAction[action]) byAction[action] = {};
+        if (!byAction[action][from]) byAction[action][from] = [];
+        if (!byAction[action][from].includes(to)) byAction[action][from].push(to);
+      }
+    }
+    map[proc.type] = {
+      name: proc.name,
+      property: proc.property ?? 'state',
+      terminal: [...(proc.terminal ?? [])],
+      edges,
+      byAction,
+    };
+  }
+  return map;
+}
+
+export const V3_MACHINERY_TRANSITIONS = buildMachineryTransitionMap(V3_MACHINERY);
