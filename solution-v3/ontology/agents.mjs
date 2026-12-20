@@ -41,8 +41,13 @@ export const V3_AGENT_PROFILES = [
     objects: ['PlaybookProgram', 'TradingMandate', 'EvaluationReport', 'ValidationSplit', 'ExecutionTelemetry', 'DecisionLog', 'DecisionObservation', 'LearningDirective'],
     interfaces: ['EvidenceBacked', 'PointInTimeObservation', 'DecisionRecord', 'DecisionOutcomeObservation', 'ProcessLog'],
     functions: ['InspectHoldoutWindow', 'InspectEvidenceLineage', 'MatchTradingDecision', 'EvaluateTradingDecisionOutcome', 'QueryProcessTransitions'],
-    actions: ['ConfirmTradingDecisionOutcome', 'CreateLearningDirective', 'ApproveScenarioReview', 'RejectScenarioReview'],
+    actions: [
+      'RecordProgramEvaluationAttestation', 'ConfirmTradingDecisionOutcome',
+      'CreateLearningDirective', 'TransitionLearningDirectiveStatus',
+      'ApproveScenarioReview', 'ApproveAndMergeScenarioReview', 'RejectScenarioReview',
+    ],
     instructions: [
+      { action: 'RecordProgramEvaluationAttestation', text: '在隔离环境完成 SEALED_HOLDOUT 评估后，向 PlaybookProgram 签发无泄漏放行结论与 sealedEvaluationHash，绝不暴露盲测明细给投研智能体。' },
       { action: 'ConfirmTradingDecisionOutcome', text: '用前线回传的独立 DecisionObservation（含真实 Markout 与净边际）闭环核验每一条四眼审批决策。' },
     ],
   },
@@ -53,7 +58,8 @@ export const V3_AGENT_PROFILES = [
     interfaces: ['RiskBearing', 'Reconcilable', 'Observable', 'EvidenceBacked', 'Reviewable', 'Scenario', 'DecisionRecord'],
     functions: ['AggregatePortfolioRiskSurface', 'QueryUnreconciledLedgerItems', 'QueryObservableFeed', 'InspectMandateReadiness'],
     actions: [
-      'ApproveMandate', 'AdvancePositionGroup', 'AdvanceOperationalReview', 'OpenOperationalReview',
+      'ApproveMandate', 'UpdateRiskPolicy', 'UpdateTradingMandateConfig', 'TransitionLearningDirectiveStatus',
+      'AdvancePositionGroup', 'AdvanceOperationalReview', 'OpenOperationalReview',
       'SubmitScenarioReview', 'SubmitScenarioReviewForMerge', 'ApproveScenarioReview', 'ApproveAndMergeScenarioReview',
       'RejectScenarioReview', 'ApplyRiskPolicyScenario', 'ApplyMandateScenario', 'ApplyOpportunityTriageScenario',
     ],
@@ -69,7 +75,7 @@ export const V3_AGENT_PROFILES = [
     interfaces: ['RiskBearing', 'Reviewable', 'EvidenceBacked', 'ProcessLog', 'Scenario'],
     functions: ['CompileMandateToRustBundle', 'QueryActiveMandates', 'QueryOpenVenueApiChanges', 'InspectVenueApiImpact', 'QueryProcessTransitions', 'InspectMandateReadiness', 'InspectProcessBottlenecks'],
     actions: [
-      'CreateTradingMandate', 'TransitionTradingMandate', 'ActivateMandate',
+      'CreateTradingMandate', 'UpdateTradingMandateConfig', 'TransitionTradingMandate', 'ActivateMandate',
       'RecordExecutionReceipt', 'RecordMandateActivated', 'RecordMandateActivationFailed',
       'RequestSuspendMandate', 'RecordMandateSuspended', 'RequestRetireMandate', 'RecordMandateRetired',
       'RecordVenueApiNoticeTriage', 'OpenOperationalReview',

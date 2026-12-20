@@ -552,6 +552,12 @@ const V3_MACHINERY_TRANSITIONS = {
       "PausedByRegimeOrRisk": [
         "ShadowProbing",
         "PaperSimulating",
+        "AwaitingApproval",
+        "SuspensionRequested",
+        "RetirementRequested"
+      ],
+      "ActivationFailed": [
+        "AwaitingApproval",
         "SuspensionRequested",
         "RetirementRequested"
       ],
@@ -568,16 +574,15 @@ const V3_MACHINERY_TRANSITIONS = {
         "Authorized"
       ],
       "Authorized": [
-        "Activating"
+        "Activating",
+        "SuspensionRequested",
+        "RetirementRequested"
       ],
       "Activating": [
         "ShadowProbing",
         "PaperSimulating",
         "LiveGuarded",
         "ActivationFailed"
-      ],
-      "ActivationFailed": [
-        "SuspensionRequested"
       ],
       "SuspensionRequested": [
         "Suspended"
@@ -603,7 +608,11 @@ const V3_MACHINERY_TRANSITIONS = {
         ],
         "PausedByRegimeOrRisk": [
           "ShadowProbing",
-          "PaperSimulating"
+          "PaperSimulating",
+          "AwaitingApproval"
+        ],
+        "ActivationFailed": [
+          "AwaitingApproval"
         ],
         "Suspended": [
           "AwaitingApproval"
@@ -635,6 +644,9 @@ const V3_MACHINERY_TRANSITIONS = {
         ]
       },
       "RequestSuspendMandate": {
+        "Authorized": [
+          "SuspensionRequested"
+        ],
         "LiveGuarded": [
           "SuspensionRequested"
         ],
@@ -660,6 +672,9 @@ const V3_MACHINERY_TRANSITIONS = {
         "Draft": [
           "RetirementRequested"
         ],
+        "Authorized": [
+          "RetirementRequested"
+        ],
         "ShadowProbing": [
           "RetirementRequested"
         ],
@@ -673,6 +688,9 @@ const V3_MACHINERY_TRANSITIONS = {
           "RetirementRequested"
         ],
         "PausedByRegimeOrRisk": [
+          "RetirementRequested"
+        ],
+        "ActivationFailed": [
           "RetirementRequested"
         ]
       },
@@ -878,6 +896,63 @@ const UNRESOLVED_REVIEW_STATES = new Set([
 const MITIGATED_NOTICE_STATES = new Set(['mitigated', 'not_applicable', 'verified']);
 const BLOCKING_DRIFT_STATES = new Set(['state_mismatch', 'digest_mismatch', 'heartbeat_lost']);
 const INVALID_UPSTREAM_HEALTH = new Set(['model_invalidated', 'data_stale', 'evaluation_failed']);
+const BLOCKING_ACCOUNT_STATUSES = new Set(['restricted', 'closed', 'margin_warning', 'unknown']);
+const BLOCKING_REGIME_STATES_GUARD = new Set(['toxic_flow_spike', 'chain_congested', 'pre_resolution_jump']);
+const BLOCKING_SURFACE_DRIFT_GUARD = new Set(['schema_drifted', 'probe_failed']);
+const MUTABLE_MANDATE_CONFIG_STATES = new Set(['Draft', 'Suspended', 'ActivationFailed', 'PausedByRegimeOrRisk']);
+
+function isLiveEnvGuard(env) {
+  return env === 'live' || env === 'live_small';
+}
+
+function isRiskPolicyActiveGuard(policyProps, nowMs = Date.now()) {
+  if (!policyProps) return false;
+  if (policyProps.validFrom) {
+    const fromMs = Date.parse(policyProps.validFrom);
+    if (!Number.isFinite(fromMs) || fromMs > nowMs) return false;
+  }
+  if (policyProps.validUntil) {
+    const untilMs = Date.parse(policyProps.validUntil);
+    if (!Number.isFinite(untilMs) || untilMs <= nowMs) return false;
+  }
+  return true;
+}
+
+function sortedUniqueStringsGuard(values) {
+  return [...new Set((values ?? []).filter((v) => typeof v === 'string'))].sort();
+}
+
+function receiptMatchesActionGuard(actionName, recProps, mandateId, mandateProps, lastReceiptProps) {
+  if (!recProps) return false;
+  if (recProps.mandateRef && recProps.mandateRef !== mandateId) return false;
+  const status = typeof recProps.status === 'string' ? recProps.status.trim().toLowerCase() : '';
+  const opId = typeof recProps.operationId === 'string' ? recProps.operationId.trim() : '';
+
+  if (actionName === 'RecordMandateActivated') {
+    if (status && !/^(?:activated|active|running|ok)$/.test(status)) return false;
+    if (opId && !/(?:ActivateStrategy|ActivateMandate|heartbeat)/i.test(opId)) return false;
+    if (mandateProps?.configDigest && recProps.payloadDigest && recProps.payloadDigest !== mandateProps.configDigest) {
+      return false;
+    }
+  } else if (actionName === 'RecordMandateActivationFailed') {
+    if (status && !/^(?:activation_failed|failed|error)$/.test(status)) return false;
+    if (opId && !/(?:ActivateStrategy|ActivateMandate)/i.test(opId)) return false;
+  } else if (actionName === 'RecordMandateSuspended') {
+    if (status && !/^(?:suspended|paused|stopped)$/.test(status)) return false;
+    if (opId && !/(?:SuspendStrategy|SuspendMandate)/i.test(opId)) return false;
+  } else if (actionName === 'RecordMandateRetired') {
+    if (status && !/^(?:retired|stopped|absent)$/.test(status)) return false;
+    if (opId && !/(?:RetireStrategy|RetireMandate)/i.test(opId)) return false;
+  }
+
+  if (lastReceiptProps
+    && typeof lastReceiptProps.sequence === 'number'
+    && typeof recProps.sequence === 'number'
+    && recProps.sequence < lastReceiptProps.sequence) {
+    return false;
+  }
+  return true;
+}
 
 function isBlockingVenueApiNoticeGuard(props, nowMs = Date.now()) {
   if (!props) return false;
@@ -986,9 +1061,271 @@ function createGuards({ machineryTransitions = {} } = {}) {
     return 'ShadowProbing';
   }
 
+  async function evaluateMandateGatesGuard(mandate, mp, objects, nowMs = Date.now()) {
+    // 1. RiskPolicy must exist and be within its active [validFrom, validUntil) window
+    const policy = mp.riskPolicyRef
+      ? await tryReadGuard(objects, { type: 'RiskPolicy', id: mp.riskPolicyRef })
+      : null;
+    if (!policy || !isRiskPolicyActiveGuard(policy.properties, nowMs)) return false;
+
+    const liveEnv = isLiveEnvGuard(mp.environment);
+    if (liveEnv && !policy.properties?.allowLiveExecution) return false;
+
+    // 2. No active state/digest drift or stale/lost heartbeat on this Mandate
+    if (BLOCKING_DRIFT_STATES.has(mp.syncDriftStatus)) return false;
+    if (mp.observedDigest && mp.configDigest && mp.observedDigest !== mp.configDigest) return false;
+    if (isHeartbeatStale(mp, nowMs)) return false;
+
+    // 3. Zero unresolved OperationalReviews attached to this Mandate (or its Portfolio if present)
+    const reviews = await objects.follow(mandate, 'reviews');
+    if (hasUnresolvedReview(reviews)) return false;
+    if (mp.portfolioRef) {
+      const portRef = { type: 'Portfolio', id: mp.portfolioRef };
+      const port = await tryReadGuard(objects, portRef);
+      if (port) {
+        const portReviews = await objects.follow(portRef, 'reviews');
+        if (hasUnresolvedReview(portReviews)) return false;
+      }
+    }
+
+    // 4. Every linked MarginAccount must be reconciled, healthy, above minMarginBufferRatio, and review-free
+    //    (along with its linked Balances and Positions)
+    const accIds = mp.marginAccountRefs ?? [];
+    if (liveEnv && accIds.length === 0) return false;
+    const minMarginBuffer = typeof policy.properties?.minMarginBufferRatio === 'number'
+      ? policy.properties.minMarginBufferRatio
+      : null;
+    const inspectedVenueIds = new Set();
+    for (const accId of accIds) {
+      const accRef = { type: 'MarginAccount', id: accId };
+      const acc = await tryReadGuard(objects, accRef);
+      if (!acc || acc.properties?.reconciliationStatus !== 'reconciled') return false;
+      if (BLOCKING_ACCOUNT_STATUSES.has(acc.properties?.status)) return false;
+      if (minMarginBuffer !== null
+        && (typeof acc.properties?.marginBufferRatio !== 'number'
+          || !Number.isFinite(acc.properties.marginBufferRatio)
+          || acc.properties.marginBufferRatio < minMarginBuffer)) {
+        return false;
+      }
+      const accReviews = await objects.follow(accRef, 'reviews');
+      if (hasUnresolvedReview(accReviews)) return false;
+      const balances = await objects.follow(accRef, 'balances');
+      for (const bal of balances) {
+        if (bal.properties?.reconciliationStatus === 'mismatch') return false;
+        const balReviews = await objects.follow(bal.ref, 'reviews');
+        if (hasUnresolvedReview(balReviews)) return false;
+      }
+      const positions = await objects.follow(accRef, 'positions');
+      for (const pos of positions) {
+        if (pos.properties?.reconciliationStatus === 'mismatch') return false;
+        const posReviews = await objects.follow(pos.ref, 'reviews');
+        if (hasUnresolvedReview(posReviews)) return false;
+      }
+      if (acc.properties?.venueRef) inspectedVenueIds.add(acc.properties.venueRef);
+    }
+
+    // 5. Upstream PlaybookProgram MUST exist (fail-closed!), be healthy, and pass sealed evaluation checks
+    if (!mp.programRef) return false;
+    const programRef = { type: 'PlaybookProgram', id: mp.programRef };
+    const program = await tryReadGuard(objects, programRef);
+    if (!program) return false;
+    const pp = program.properties ?? {};
+    const programParadigm = pp.paradigm ?? null;
+    if (INVALID_UPSTREAM_HEALTH.has(pp.upstreamHealth)) return false;
+    const allowedRegimes = Array.isArray(pp.applicableRegimes) ? new Set(pp.applicableRegimes) : null;
+    const progReviews = await objects.follow(programRef, 'reviews');
+    if (hasUnresolvedReview(progReviews)) return false;
+
+    const linkedEvals = await objects.follow(programRef, 'evaluations');
+    const queriedEvals = await queryAllGuard(objects, { type: 'EvaluationReport', where: { programRef: mp.programRef } });
+    const allEvals = [...linkedEvals, ...queriedEvals];
+    const hasFailedEval = pp.sealedEvaluationConclusion === 'does_not_meet'
+      || allEvals.some((e) => e.properties?.conclusion === 'does_not_meet');
+    if (hasFailedEval) return false;
+
+    const hasAttestedSealedEval = pp.sealedEvaluationConclusion === 'meets_objectives'
+      && SHA256_RE.test(pp.sealedEvaluationHash ?? '');
+    const hasVisibleSealedEval = allEvals.some(
+      (e) => e.properties?.conclusion === 'meets_objectives' && SHA256_RE.test(e.properties?.sealedEvaluationHash ?? ''),
+    );
+    if (liveEnv && !hasAttestedSealedEval && !hasVisibleSealedEval) return false;
+
+    // 6. Upstream Market & MarketRegime toxicity/congestion cascade guard across target markets (fail-closed on missing market)
+    const mktIds = mp.targetMarketRefs ?? [];
+    if (liveEnv && mktIds.length === 0) return false;
+    const inspectedUnitIds = new Set();
+    const mandateScopesByVenue = new Map();
+    const ensureVenueScopes = (venueId) => {
+      let s = mandateScopesByVenue.get(venueId);
+      if (!s) {
+        s = new Set(['all_venue']);
+        mandateScopesByVenue.set(venueId, s);
+      }
+      return s;
+    };
+    for (const mktId of mktIds) {
+      const mktRef = { type: 'Market', id: mktId };
+      const mkt = await tryReadGuard(objects, mktRef);
+      if (!mkt) return false;
+      if (mkt.properties?.baseUnitRef) inspectedUnitIds.add(mkt.properties.baseUnitRef);
+      if (mkt.properties?.quoteUnitRef) inspectedUnitIds.add(mkt.properties.quoteUnitRef);
+      if (mkt.properties?.venueRef) {
+        const vid = mkt.properties.venueRef;
+        inspectedVenueIds.add(vid);
+        const inst = mkt.properties.instrumentRef
+          ? await tryReadGuard(objects, { type: 'Instrument', id: mkt.properties.instrumentRef })
+          : null;
+        const venueDoc = await tryReadGuard(objects, { type: 'ExecutionVenue', id: vid });
+        const scopeSet = ensureVenueScopes(vid);
+        addMarketScopesToSet(scopeSet, mkt, inst, venueDoc);
+        if (programParadigm === 'cross_arb_carry') scopeSet.add('funding_transfer');
+      }
+
+      const regimes = await objects.follow(mktRef, 'regimes');
+      const latestReg = latestRegimeByEventAt(regimes);
+      if (latestReg) {
+        const regState = latestReg.properties?.regimeState;
+        if (BLOCKING_REGIME_STATES_GUARD.has(regState)) {
+          if (!allowedRegimes || !allowedRegimes.has(regState)) return false;
+        }
+        const regReviews = await objects.follow(latestReg.ref, 'reviews');
+        if (hasUnresolvedReview(regReviews)) return false;
+      }
+    }
+
+    // 6a. Upstream ExecutionVenue breaking API change & schema/probe drift cascade guard (scope-aware)
+    for (const venueId of inspectedVenueIds) {
+      const venueRef = { type: 'ExecutionVenue', id: venueId };
+      const venueScopes = mandateScopesByVenue.get(venueId);
+      if (venueScopes && programParadigm === 'cross_arb_carry') {
+        venueScopes.add('funding_transfer');
+      }
+      const notices = await objects.follow(venueRef, 'apiChangeNotices');
+      for (const notice of notices) {
+        if (!impactScopeMatchesMandate(notice.properties?.impactScope, venueScopes)) continue;
+        if (isBlockingVenueApiNoticeGuard(notice.properties, nowMs)) return false;
+        const noticeReviews = await objects.follow(notice.ref, 'reviews');
+        if (hasUnresolvedReview(noticeReviews)) return false;
+      }
+      const surfaces = await objects.follow(venueRef, 'apiSurfaces');
+      for (const surface of surfaces) {
+        if (!impactScopeMatchesMandate(surface.properties?.impactScope, venueScopes)) continue;
+        if (BLOCKING_SURFACE_DRIFT_GUARD.has(surface.properties?.driftStatus)) return false;
+        const surfReviews = await objects.follow(surface.ref, 'reviews');
+        if (hasUnresolvedReview(surfReviews)) return false;
+      }
+    }
+
+    // 6b. TransferCorridor pause guard for cross-venue arbitrage mandates
+    if (programParadigm === 'cross_arb_carry' && inspectedUnitIds.size > 0) {
+      for (const unitId of inspectedUnitIds) {
+        const unitRef = { type: 'SettlementUnit', id: unitId };
+        const outbound = await objects.follow(unitRef, 'outboundCorridors');
+        const inbound = await objects.follow(unitRef, 'inboundCorridors');
+        for (const corridor of [...outbound, ...inbound]) {
+          if (corridor.properties?.status === 'paused') return false;
+          const corReviews = await objects.follow(corridor.ref, 'reviews');
+          if (hasUnresolvedReview(corReviews)) return false;
+        }
+      }
+    }
+
+    // 7. Downstream PositionGroup imbalance / review cascade guard
+    const groups = await objects.follow(mandate, 'positionGroups');
+    for (const grp of groups) {
+      if (grp.properties?.state === 'LegImbalanced') return false;
+      const grpReviews = await objects.follow(grp.ref, 'reviews');
+      if (hasUnresolvedReview(grpReviews)) return false;
+    }
+
+    return true;
+  }
+
   const guardHandlers = {
     async CanCreateGovernanceRecord({ id }) {
       return typeof id === 'string' && id.length > 0 && !SOURCE_MIRROR_KEY_RE.test(id);
+    },
+
+    async ScenarioIsApprovedForMerge({ scenario, expectedRevision }, { objects }) {
+      if (!scenario) return false;
+      const doc = await tryReadGuard(objects, { type: 'OntologyScenario', id: scenario });
+      if (!doc) return false;
+      const sp = doc.properties ?? {};
+      if (sp.state !== 'open') return false;
+      if (sp.reviewStatus !== 'approved') return false;
+      if (typeof expectedRevision === 'number' && Number(sp.revision) !== expectedRevision) return false;
+      return true;
+    },
+
+    async CanCreateLearningDirective({ directiveId, dataClassification, markings, supersededByRef }) {
+      if (typeof directiveId !== 'string' || !directiveId || SOURCE_MIRROR_KEY_RE.test(directiveId)) return false;
+      if (supersededByRef) return false;
+      const m = sortedUniqueStringsGuard(markings);
+      const c = sortedUniqueStringsGuard(dataClassification?.compartments);
+      if (m.length !== c.length || m.some((v, idx) => v !== c[idx])) return false;
+      return true;
+    },
+
+    async CanTransitionLearningDirectiveStatus({ directive, toStatus, supersededBy }, { objects }) {
+      const doc = await tryReadGuard(objects, directive);
+      if (!doc) return false;
+      const cur = doc.properties?.status;
+      if (cur === 'archived') return false;
+      if (cur === 'superseded' && toStatus === 'superseded') return false;
+      if (toStatus === 'superseded') {
+        if (!supersededBy || supersededBy.id === directive.id) return false;
+        const supDoc = await tryReadGuard(objects, supersededBy);
+        if (!supDoc || supDoc.properties?.status === 'archived') return false;
+      }
+      return true;
+    },
+
+    async CanRecordProgramEvaluationAttestation({ program, conclusion, sealedEvaluationHash }, { objects }) {
+      const doc = await tryReadGuard(objects, program);
+      if (!doc) return false;
+      if (conclusion === 'meets_objectives' && !SHA256_RE.test(sealedEvaluationHash ?? '')) return false;
+      return true;
+    },
+
+    async CanUpdateRiskPolicy({ riskPolicy, validFrom, validUntil }, { objects }) {
+      if (!riskPolicy?.id || SOURCE_MIRROR_KEY_RE.test(riskPolicy.id)) return false;
+      const doc = await tryReadGuard(objects, riskPolicy);
+      if (!doc) return false;
+      const effFrom = validFrom ?? doc.properties?.validFrom;
+      const effUntil = validUntil ?? doc.properties?.validUntil;
+      if (effFrom && effUntil) {
+        const fromMs = Date.parse(effFrom);
+        const untilMs = Date.parse(effUntil);
+        if (!Number.isFinite(fromMs) || !Number.isFinite(untilMs) || untilMs <= fromMs) return false;
+      }
+      return true;
+    },
+
+    async CanCreateTradingMandate({ mandateId, environment, initialState, targetMarketRefs = [], marginAccountRefs = [] }, { objects }) {
+      if (typeof mandateId !== 'string' || !mandateId || SOURCE_MIRROR_KEY_RE.test(mandateId)) return false;
+      if (isLiveEnvGuard(environment) && initialState && initialState !== 'Draft') return false;
+      for (const mId of targetMarketRefs) {
+        if (!(await tryReadGuard(objects, { type: 'Market', id: mId }))) return false;
+      }
+      for (const aId of marginAccountRefs) {
+        if (!(await tryReadGuard(objects, { type: 'MarginAccount', id: aId }))) return false;
+      }
+      return true;
+    },
+
+    async CanUpdateTradingMandateConfig({ mandate, riskPolicy, targetMarketRefs, marginAccountRefs }, { objects }) {
+      if (!mandate?.id || SOURCE_MIRROR_KEY_RE.test(mandate.id)) return false;
+      const doc = await tryReadGuard(objects, mandate);
+      if (!doc) return false;
+      if (!MUTABLE_MANDATE_CONFIG_STATES.has(doc.properties?.state)) return false;
+      if (riskPolicy && !(await tryReadGuard(objects, riskPolicy))) return false;
+      for (const mId of targetMarketRefs ?? []) {
+        if (!(await tryReadGuard(objects, { type: 'Market', id: mId }))) return false;
+      }
+      for (const aId of marginAccountRefs ?? []) {
+        if (!(await tryReadGuard(objects, { type: 'MarginAccount', id: aId }))) return false;
+      }
+      return true;
     },
 
     async CanOpenOperationalReview({ reviewId, target }, { objects }) {
@@ -1034,137 +1371,7 @@ function createGuards({ machineryTransitions = {} } = {}) {
     if (!approverActor || !mp.requestedBy || approverActor === mp.requestedBy) return false;
     if (mp.requestedBy.startsWith('org:') || approverActor.startsWith('org:')) return false;
 
-    // 2. RiskPolicy must exist
-    const policy = mp.riskPolicyRef
-      ? await tryReadGuard(objects, { type: 'RiskPolicy', id: mp.riskPolicyRef })
-      : null;
-    if (!policy) return false;
-
-    // 3. No active state/digest drift or stale/lost heartbeat on this Mandate
-    if (BLOCKING_DRIFT_STATES.has(mp.syncDriftStatus)) return false;
-    if (mp.observedDigest && mp.configDigest && mp.observedDigest !== mp.configDigest) return false;
-    if (isHeartbeatStale(mp)) return false;
-
-    // 4. Zero unresolved OperationalReviews attached to this Mandate
-    const reviews = await objects.follow(mandate, 'reviews');
-    if (hasUnresolvedReview(reviews)) return false;
-
-    // 5. Every linked MarginAccount must be reconciled and active (no ledger mismatch or restriction)
-    const inspectedVenueIds = new Set();
-    for (const accId of mp.marginAccountRefs ?? []) {
-      const acc = await tryReadGuard(objects, { type: 'MarginAccount', id: accId });
-      if (!acc || acc.properties?.reconciliationStatus !== 'reconciled') return false;
-      if (['restricted', 'closed'].includes(acc.properties?.status)) return false;
-      if (acc.properties?.venueRef) inspectedVenueIds.add(acc.properties.venueRef);
-    }
-
-    // 6. Upstream PlaybookProgram, Model/Data health & EvaluationReport cascade guard
-    let allowedRegimes = null;
-    let programParadigm = null;
-    if (mp.programRef) {
-      const programRef = { type: 'PlaybookProgram', id: mp.programRef };
-      const program = await tryReadGuard(objects, programRef);
-      if (program) {
-        programParadigm = program.properties?.paradigm ?? null;
-        if (INVALID_UPSTREAM_HEALTH.has(program.properties?.upstreamHealth)) return false;
-        if (Array.isArray(program.properties?.applicableRegimes)) {
-          allowedRegimes = new Set(program.properties.applicableRegimes);
-        }
-        const progReviews = await objects.follow(programRef, 'reviews');
-        if (hasUnresolvedReview(progReviews)) return false;
-        const linkedEvals = await objects.follow(programRef, 'evaluations');
-        const queriedEvals = await queryAllGuard(objects, { type: 'EvaluationReport', where: { programRef: mp.programRef } });
-        const allEvals = [...linkedEvals, ...queriedEvals];
-        if (allEvals.some((e) => e.properties?.conclusion === 'does_not_meet')) return false;
-      }
-    }
-
-    // 7. Upstream MarketRegime toxicity/congestion cascade guard across target markets (evaluate ONLY latest regime per market!)
-    const inspectedUnitIds = new Set();
-    const mandateScopesByVenue = new Map();
-    const ensureVenueScopes = (venueId) => {
-      let s = mandateScopesByVenue.get(venueId);
-      if (!s) {
-        s = new Set(['all_venue']);
-        mandateScopesByVenue.set(venueId, s);
-      }
-      return s;
-    };
-    for (const mktId of mp.targetMarketRefs ?? []) {
-      const mktRef = { type: 'Market', id: mktId };
-      const mkt = await tryReadGuard(objects, mktRef);
-      if (mkt?.properties?.baseUnitRef) inspectedUnitIds.add(mkt.properties.baseUnitRef);
-      if (mkt?.properties?.quoteUnitRef) inspectedUnitIds.add(mkt.properties.quoteUnitRef);
-      if (mkt?.properties?.venueRef) {
-        const vid = mkt.properties.venueRef;
-        inspectedVenueIds.add(vid);
-        const inst = mkt.properties.instrumentRef
-          ? await tryReadGuard(objects, { type: 'Instrument', id: mkt.properties.instrumentRef })
-          : null;
-        const venueDoc = await tryReadGuard(objects, { type: 'ExecutionVenue', id: vid });
-        const scopeSet = ensureVenueScopes(vid);
-        addMarketScopesToSet(scopeSet, mkt, inst, venueDoc);
-        if (programParadigm === 'cross_arb_carry') scopeSet.add('funding_transfer');
-      }
-
-      const regimes = await objects.follow(mktRef, 'regimes');
-      const latestReg = latestRegimeByEventAt(regimes);
-      if (latestReg) {
-        const regState = latestReg.properties?.regimeState;
-        if (['toxic_flow_spike', 'chain_congested'].includes(regState)) {
-          if (!allowedRegimes || !allowedRegimes.has(regState)) return false;
-        }
-        const regReviews = await objects.follow(latestReg.ref, 'reviews');
-        if (hasUnresolvedReview(regReviews)) return false;
-      }
-    }
-
-    // 7a. Upstream ExecutionVenue breaking API change & schema drift cascade guard (scope-aware: no false cross-product blocking)
-    for (const venueId of inspectedVenueIds) {
-      const venueRef = { type: 'ExecutionVenue', id: venueId };
-      const venueScopes = mandateScopesByVenue.get(venueId);
-      if (venueScopes && programParadigm === 'cross_arb_carry') {
-        venueScopes.add('funding_transfer');
-      }
-      const notices = await objects.follow(venueRef, 'apiChangeNotices');
-      for (const notice of notices) {
-        if (!impactScopeMatchesMandate(notice.properties?.impactScope, venueScopes)) continue;
-        if (isBlockingVenueApiNoticeGuard(notice.properties)) return false;
-        const noticeReviews = await objects.follow(notice.ref, 'reviews');
-        if (hasUnresolvedReview(noticeReviews)) return false;
-      }
-      const surfaces = await objects.follow(venueRef, 'apiSurfaces');
-      for (const surface of surfaces) {
-        if (!impactScopeMatchesMandate(surface.properties?.impactScope, venueScopes)) continue;
-        if (surface.properties?.driftStatus === 'schema_drifted') return false;
-        const surfReviews = await objects.follow(surface.ref, 'reviews');
-        if (hasUnresolvedReview(surfReviews)) return false;
-      }
-    }
-
-    // 7b. TransferCorridor pause guard for cross-venue arbitrage mandates
-    if (programParadigm === 'cross_arb_carry' && inspectedUnitIds.size > 0) {
-      for (const unitId of inspectedUnitIds) {
-        const unitRef = { type: 'SettlementUnit', id: unitId };
-        const outbound = await objects.follow(unitRef, 'outboundCorridors');
-        const inbound = await objects.follow(unitRef, 'inboundCorridors');
-        for (const corridor of [...outbound, ...inbound]) {
-          if (corridor.properties?.status === 'paused') return false;
-          const corReviews = await objects.follow(corridor.ref, 'reviews');
-          if (hasUnresolvedReview(corReviews)) return false;
-        }
-      }
-    }
-
-    // 8. Downstream PositionGroup imbalance / review cascade guard
-    const groups = await objects.follow(mandate, 'positionGroups');
-    for (const grp of groups) {
-      if (grp.properties?.state === 'LegImbalanced') return false;
-      const grpReviews = await objects.follow(grp.ref, 'reviews');
-      if (hasUnresolvedReview(grpReviews)) return false;
-    }
-
-    return true;
+    return evaluateMandateGatesGuard(mandate, mp, objects);
   },
 
   async MandateCanActivate({ mandate }, { objects }) {
@@ -1173,31 +1380,54 @@ function createGuards({ machineryTransitions = {} } = {}) {
     const mp = doc.properties;
     // Strict Machinery pre-state guard: closes Draft -> Activating four-eyes bypass!
     if (!isAllowedTransition('TradingMandate', 'ActivateMandate', mp.state, 'Activating')) return false;
-    const policy = mp.riskPolicyRef
-      ? await tryReadGuard(objects, { type: 'RiskPolicy', id: mp.riskPolicyRef })
-      : null;
-    if (!policy) return false;
-    if (BLOCKING_DRIFT_STATES.has(mp.syncDriftStatus)) return false;
-    const reviews = await objects.follow(mandate, 'reviews');
-    if (hasUnresolvedReview(reviews)) return false;
-    return true;
+    // Full TOCTOU gate re-verification under write lock!
+    return evaluateMandateGatesGuard(mandate, mp, objects);
   },
 
-  async MandateTransitionIsValid({ mandate, action, toState }, { objects }) {
+  async MandateTransitionIsValid({ mandate, action, toState, receipt }, { objects }) {
     const doc = await tryReadGuard(objects, mandate);
     if (!doc) return false;
     const mp = doc.properties;
-    if (action === 'RecordMandateActivated') {
-      const targetState = resolveActivatedTargetState(mp.environment);
-      if (!isAllowedTransition('TradingMandate', 'RecordMandateActivated', mp.state, targetState)) return false;
-      if (targetState === 'LiveGuarded') {
+
+    if (action === 'TransitionTradingMandate') {
+      if (isLiveEnvGuard(mp.environment) && ['ShadowProbing', 'PaperSimulating'].includes(toState)) {
+        return false;
+      }
+      return isAllowedTransition('TradingMandate', action, mp.state, toState);
+    }
+
+    const receiptActions = new Set([
+      'RecordMandateActivated',
+      'RecordMandateActivationFailed',
+      'RecordMandateSuspended',
+      'RecordMandateRetired',
+    ]);
+    if (receiptActions.has(action)) {
+      const targetState = action === 'RecordMandateActivated'
+        ? resolveActivatedTargetState(mp.environment)
+        : toState;
+      if (!isAllowedTransition('TradingMandate', action, mp.state, targetState)) return false;
+      if (action === 'RecordMandateActivated' && targetState === 'LiveGuarded') {
         const policy = mp.riskPolicyRef
           ? await tryReadGuard(objects, { type: 'RiskPolicy', id: mp.riskPolicyRef })
           : null;
-        if (!policy?.properties?.allowLiveExecution) return false;
+        if (!policy || !isRiskPolicyActiveGuard(policy.properties) || !policy.properties?.allowLiveExecution) {
+          return false;
+        }
+      }
+      if (receipt) {
+        const recDoc = await tryReadGuard(objects, receipt);
+        if (!recDoc) return false;
+        const lastRecDoc = mp.lastReceiptRef && mp.lastReceiptRef !== receipt.id
+          ? await tryReadGuard(objects, { type: 'ExecutionReceipt', id: mp.lastReceiptRef })
+          : null;
+        if (!receiptMatchesActionGuard(action, recDoc.properties, mandate.id, mp, lastRecDoc?.properties)) {
+          return false;
+        }
       }
       return true;
     }
+
     return isAllowedTransition('TradingMandate', action, mp.state, toState);
   },
 
@@ -1240,9 +1470,19 @@ function createGuards({ machineryTransitions = {} } = {}) {
     const d = await tryReadGuard(objects, decision);
     const o = await tryReadGuard(objects, observation);
     if (!d || !o) return false;
+    const dp = d.properties ?? {};
+    const op = o.properties ?? {};
     const openStates = new Set(['pending_observation', 'ready_for_review']);
-    if (!openStates.has(d.properties.state)) return false;
-    if (o.properties.decisionId !== decision.id) return false;
+    if (!openStates.has(dp.state)) return false;
+    if (dp.outcome != null) return false;
+    if (op.decisionId !== decision.id) return false;
+    if (dp.approvedAt && dp.verifyBy) {
+      const obsMs = Date.parse(op.observedAt);
+      const appMs = Date.parse(dp.approvedAt);
+      const verMs = Date.parse(dp.verifyBy);
+      if (!Number.isFinite(obsMs) || !Number.isFinite(appMs) || !Number.isFinite(verMs)) return false;
+      if (obsMs < appMs || obsMs > verMs) return false;
+    }
     const existingObs = await objects.follow(decision, 'observation');
     if (existingObs.some((item) => item.ref.id !== observation.id)) return false;
     return true;
@@ -1285,6 +1525,63 @@ function scenarioSafe(fn) {
 }
 
 const RESOLVED_NOTICE_STATES_QUERY = new Set(['mitigated', 'not_applicable', 'verified']);
+const BLOCKING_SURFACE_DRIFT_QUERY = new Set(['schema_drifted', 'probe_failed']);
+const BLOCKING_ACCOUNT_STATUSES_QUERY = new Set(['restricted', 'closed', 'margin_warning', 'unknown']);
+const BLOCKING_REGIME_STATES_QUERY = new Set(['toxic_flow_spike', 'chain_congested', 'pre_resolution_jump']);
+const SHA256_RE_QUERY = /^[a-f0-9]{64}$/;
+const MAX_HEARTBEAT_AGE_SECONDS_QUERY = 120;
+
+function finiteNumQuery(val) {
+  if (val === null || val === undefined || val === '') return Number.NaN;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : Number.NaN;
+}
+
+function isLiveEnvQuery(env) {
+  return env === 'live' || env === 'live_small';
+}
+
+function isRiskPolicyActiveQuery(policyProps, nowMs = Date.now()) {
+  if (!policyProps) return false;
+  if (policyProps.validFrom) {
+    const fromMs = Date.parse(policyProps.validFrom);
+    if (!Number.isFinite(fromMs) || fromMs > nowMs) return false;
+  }
+  if (policyProps.validUntil) {
+    const untilMs = Date.parse(policyProps.validUntil);
+    if (!Number.isFinite(untilMs) || untilMs <= nowMs) return false;
+  }
+  return true;
+}
+
+function isHeartbeatStaleQuery(mp, nowMs = Date.now()) {
+  if (typeof mp.heartbeatAgeSeconds === 'number' && mp.heartbeatAgeSeconds > MAX_HEARTBEAT_AGE_SECONDS_QUERY) {
+    return true;
+  }
+  if (mp.observedAt) {
+    const obsMs = Date.parse(mp.observedAt);
+    if (!Number.isFinite(obsMs) || (nowMs - obsMs) > MAX_HEARTBEAT_AGE_SECONDS_QUERY * 1000) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasUnresolvedReviewQuery(reviews) {
+  return (reviews ?? []).some((r) => !['resolved', 'dismissed'].includes(r.properties?.status));
+}
+
+async function tryFollowQuery(objects, ref, nav) {
+  try {
+    const items = await objects.follow(ref, nav);
+    return { items: Array.isArray(items) ? items : [], denied: false };
+  } catch (err) {
+    if (err?.status === 403 || /permission|denied|forbidden|not allowed/i.test(String(err?.message ?? ''))) {
+      return { items: [], denied: true };
+    }
+    throw err;
+  }
+}
 
 function isBlockingVenueApiNoticeQuery(props, nowMs = Date.now()) {
   if (!props) return false;
@@ -1359,7 +1656,7 @@ async function collectVenueApiBlockersQuery(objects, venueIds, scopesByVenue = n
       if (!impactScopeMatchesQuery(surface.properties?.impactScope, venueScopes)) continue;
       const reviews = await objects.follow(surface.ref, 'reviews');
       const openReviewCount = reviews.filter((r) => !['resolved', 'dismissed'].includes(r.properties?.status)).length;
-      if (surface.properties?.driftStatus === 'schema_drifted' || openReviewCount > 0) {
+      if (BLOCKING_SURFACE_DRIFT_QUERY.has(surface.properties?.driftStatus) || openReviewCount > 0) {
         seenSurfaces.add(surface.ref.id);
         driftedSurfaces.push({
           surfaceId: surface.ref.id,
@@ -1399,7 +1696,7 @@ function roundFundingNum(value, decimals = 4) {
 }
 
 function parsePerpUnitMultiplierQuery(venueSymbol, instrumentProps) {
-  const specMult = Number(instrumentProps?.derivativeSpec?.contractMultiplier);
+  const specMult = finiteNumQuery(instrumentProps?.derivativeSpec?.contractMultiplier);
   if (Number.isFinite(specMult) && specMult > 0) return specMult;
   const raw = String(venueSymbol ?? '').trim();
   if (/^k[A-Z0-9]{2,}(?:$|[-_/])/.test(raw)) return 1000;
@@ -1551,7 +1848,9 @@ const queries = {
       const outbound = await objects.follow(unitRef, 'outboundCorridors');
       const inbound = await objects.follow(unitRef, 'inboundCorridors');
       for (const corridor of [...outbound, ...inbound]) {
-        if (corridor.properties?.status === 'paused') {
+        const corReviews = await objects.follow(corridor.ref, 'reviews');
+        const corReviewBlocked = hasUnresolvedReviewQuery(corReviews);
+        if (corridor.properties?.status === 'paused' || corReviewBlocked) {
           pausedCorridorsById.set(corridor.ref.id, {
             corridorId: corridor.ref.id,
             title: corridor.properties.title,
@@ -1559,6 +1858,7 @@ const queries = {
             toUnitRef: corridor.properties.toUnitRef,
             corridorKind: corridor.properties.corridorKind,
             status: corridor.properties.status,
+            openReviewBlocked: corReviewBlocked,
           });
         }
       }
@@ -1582,12 +1882,23 @@ const queries = {
       compatibilityIssues.push(`venue_api_surface_drifted:${surface.venueId}:${surface.surfaceId}`);
     }
 
+    const nowMs = Date.now();
+    if (!isRiskPolicyActiveQuery(rp, nowMs)) {
+      compatibilityIssues.push(`risk_policy_inactive_or_expired:${mp.riskPolicyRef}`);
+    }
+
     const evals = await queryAllQuery(objects, { type: 'EvaluationReport', where: { programRef: mp.programRef } });
-    const passingEval = evals.find((e) => e.properties?.conclusion === 'meets_objectives' && e.properties?.sealedEvaluationHash);
+    const passingEval = evals.find((e) => e.properties?.conclusion === 'meets_objectives' && SHA256_RE_QUERY.test(e.properties?.sealedEvaluationHash ?? ''));
+    const attestedSealedHash = pp.sealedEvaluationConclusion === 'meets_objectives'
+      && SHA256_RE_QUERY.test(pp.sealedEvaluationHash ?? '')
+      ? pp.sealedEvaluationHash
+      : null;
+    const resolvedSealedHash = attestedSealedHash ?? (passingEval?.properties?.sealedEvaluationHash ?? null);
+
     if (['model_invalidated', 'data_stale', 'evaluation_failed'].includes(pp.upstreamHealth)) {
       compatibilityIssues.push(`upstream_program_invalid:${pp.upstreamHealth}`);
     }
-    if (evals.some((e) => e.properties?.conclusion === 'does_not_meet')) {
+    if (pp.sealedEvaluationConclusion === 'does_not_meet' || evals.some((e) => e.properties?.conclusion === 'does_not_meet')) {
       compatibilityIssues.push(`failed_evaluation_on_program:${mp.programRef}`);
     }
     if (['state_mismatch', 'digest_mismatch', 'heartbeat_lost'].includes(mp.syncDriftStatus)) {
@@ -1596,10 +1907,21 @@ const queries = {
     if (mp.observedDigest && mp.configDigest && mp.observedDigest !== mp.configDigest) {
       compatibilityIssues.push('mandate_observed_digest_mismatch');
     }
+    if (isHeartbeatStaleQuery(mp, nowMs)) {
+      compatibilityIssues.push('mandate_heartbeat_stale');
+    }
+
+    const liveEnv = isLiveEnvQuery(mp.environment);
+    if (liveEnv) {
+      if (!rp.allowLiveExecution) compatibilityIssues.push(`live_requires_allow_live_execution:${mp.riskPolicyRef}`);
+      if (!resolvedSealedHash) compatibilityIssues.push(`live_requires_sealed_evaluation:${mp.programRef}`);
+      if (markets.length === 0) compatibilityIssues.push(`live_requires_target_markets:${mp.mandateId}`);
+      if ((mp.marginAccountRefs ?? []).length === 0) compatibilityIssues.push(`live_requires_margin_accounts:${mp.mandateId}`);
+    }
 
     const USD_STABLE_DENOMINATIONS = new Set(['USD', 'USDT', 'USDC', 'FDUSD', 'DAI', 'USDE']);
     const capAsset = String(mp.allocatedCapital?.assetId ?? mp.allocatedCapital?.asset ?? 'USDT').toUpperCase();
-    const allocatedUsdRaw = Number(mp.allocatedCapital?.amount ?? 1000);
+    const allocatedUsdRaw = finiteNumQuery(mp.allocatedCapital?.amount ?? 1000);
     let mevSearcherParams = null;
     if (pp.archetype === 'AtomicOnchain') {
       if (!USD_STABLE_DENOMINATIONS.has(capAsset)) {
@@ -1607,12 +1929,15 @@ const queries = {
       } else if (!Number.isFinite(allocatedUsdRaw) || allocatedUsdRaw <= 0) {
         compatibilityIssues.push('invalid_mev_allocated_capital_amount');
       } else {
-        const maxOrderUsd = Number(rp.maxOrderNotionalUsd ?? allocatedUsdRaw);
+        const maxOrderUsd = finiteNumQuery(rp.maxOrderNotionalUsd ?? allocatedUsdRaw);
         const principalUsd = Number.isFinite(maxOrderUsd) && maxOrderUsd > 0
           ? Math.min(allocatedUsdRaw, maxOrderUsd)
           : allocatedUsdRaw;
         const marketFeeBpsList = markets
-          .map((m) => (Number.isFinite(Number(m.feePpm)) && Number(m.feePpm) > 0 ? Number(m.feePpm) / 100 : null))
+          .map((m) => {
+            const ppm = finiteNumQuery(m.feePpm);
+            return Number.isFinite(ppm) && ppm > 0 ? ppm / 100 : null;
+          })
           .filter((v) => v !== null);
         const derivedCexFeeBps = marketFeeBpsList.length > 0
           ? Number(Math.max(...marketFeeBpsList).toFixed(4))
@@ -1630,7 +1955,7 @@ const queries = {
       }
     }
 
-    const executionMode = Boolean(rp.allowLiveExecution) && mp.environment === 'live'
+    const executionMode = Boolean(rp.allowLiveExecution) && liveEnv
       ? 'live_guarded'
       : mp.environment;
 
@@ -1660,8 +1985,8 @@ const queries = {
       blockingVenueApiNotices,
       driftedVenueApiSurfaces,
       upstreamHealth: pp.upstreamHealth ?? 'healthy',
-      syncDriftStatus: mp.syncDriftStatus ?? 'unknown',
-      sealedEvaluationHash: passingEval?.properties?.sealedEvaluationHash ?? null,
+      syncDriftStatus: isHeartbeatStaleQuery(mp, nowMs) ? 'heartbeat_lost' : (mp.syncDriftStatus ?? 'unknown'),
+      sealedEvaluationHash: resolvedSealedHash,
       modelArtifactResourceId: pp.modelArtifactResourceId ?? null,
       factorAstJson: pp.factorAstJson ?? null,
       executionRules: pp.executionRules,
@@ -1691,7 +2016,9 @@ const queries = {
     const surfaces = await objects.follow(venue, 'apiSurfaces');
     const notices = await objects.follow(venue, 'apiChangeNotices');
     const markets = await objects.follow(venue, 'markets');
-    const marginAccounts = await objects.follow(venue, 'marginAccounts');
+    const redactedDomains = new Set();
+    const { items: marginAccounts, denied: tradingDenied } = await tryFollowQuery(objects, venue, 'marginAccounts');
+    if (tradingDenied) redactedDomains.add('Trading');
 
     const { blockingNotices, driftedSurfaces } = await collectVenueApiBlockersQuery(objects, new Set([venue.id]));
     const openNotices = notices.filter((n) => !RESOLVED_NOTICE_STATES_QUERY.has(n.properties?.mitigationStatus));
@@ -1718,7 +2045,11 @@ const queries = {
       const inst = mkt.properties?.instrumentRef
         ? await tryReadQuery(objects, { type: 'Instrument', id: mkt.properties.instrumentRef })
         : null;
-      const mktMandates = await objects.follow(mkt.ref, 'mandates');
+      const { items: mktMandates, denied: strategyDenied } = await tryFollowQuery(objects, mkt.ref, 'mandates');
+      if (strategyDenied) {
+        redactedDomains.add('Strategy');
+        continue;
+      }
       for (const m of mktMandates) {
         venueMandatesById.set(m.ref.id, m);
         let scopeSet = venueMandateScopes.get(m.ref.id);
@@ -1770,6 +2101,7 @@ const queries = {
       totalVenueMandateCount: venueMandatesById.size,
       impactedMandates,
       impactedMarginAccountIds: marginAccounts.map((a) => a.ref.id).sort(),
+      redactedDomains: [...redactedDomains].sort(),
       governanceOnly: true,
     };
   }),
@@ -1785,10 +2117,37 @@ const queries = {
     let netThetaCarryDailyUsd = 0;
     let leggingOrRevertRiskUsd = 0;
     let eventJumpMaxLossUsd = 0;
+    let maxInventorySkewRatio = null;
+    let worstAdverseSelectionBps = null;
     let totalEquityUsd = 0;
     let worstMarginBufferRatio = null;
     let unreconciledAccountCount = 0;
+    let unreconciledBalanceCount = 0;
+    let unreconciledPositionCount = 0;
+    let ungroupedOpenPositionCount = 0;
     let imbalancedGroupCount = 0;
+    let activeGroupCount = 0;
+    let closedGroupCount = 0;
+
+    const addRiskProfile = (rv) => {
+      if (!rv) return;
+      netDeltaUsd += rv.netDeltaUsd ?? 0;
+      netGammaUsd += rv.netGammaUsd ?? 0;
+      netVegaUsd += rv.netVegaUsd ?? 0;
+      netThetaCarryDailyUsd += rv.netThetaCarryDailyUsd ?? 0;
+      leggingOrRevertRiskUsd += rv.leggingOrRevertRiskUsd ?? 0;
+      eventJumpMaxLossUsd += rv.eventJumpMaxLossUsd ?? 0;
+      if (typeof rv.inventorySkewRatio === 'number') {
+        maxInventorySkewRatio = maxInventorySkewRatio === null
+          ? rv.inventorySkewRatio
+          : Math.max(maxInventorySkewRatio, rv.inventorySkewRatio);
+      }
+      if (typeof rv.adverseSelectionBps === 'number') {
+        worstAdverseSelectionBps = worstAdverseSelectionBps === null
+          ? rv.adverseSelectionBps
+          : Math.min(worstAdverseSelectionBps, rv.adverseSelectionBps);
+      }
+    };
 
     for (const acc of accounts) {
       const ap = acc.properties ?? {};
@@ -1799,28 +2158,48 @@ const queries = {
           : Math.min(worstMarginBufferRatio, ap.marginBufferRatio);
       }
       if (ap.reconciliationStatus !== 'reconciled') unreconciledAccountCount += 1;
+
+      const balances = await objects.follow(acc.ref, 'balances');
+      for (const bal of balances) {
+        if (bal.properties?.reconciliationStatus === 'mismatch') unreconciledBalanceCount += 1;
+      }
+
+      const positions = await objects.follow(acc.ref, 'positions');
+      for (const pos of positions) {
+        const pp = pos.properties ?? {};
+        if (pp.reconciliationStatus === 'mismatch') unreconciledPositionCount += 1;
+        const qty = finiteNumQuery(pp.quantity);
+        const isFlat = pp.side === 'flat' || (Number.isFinite(qty) && qty === 0);
+        if (!pp.groupRef && !isFlat) {
+          ungroupedOpenPositionCount += 1;
+          addRiskProfile(pp.riskProfile);
+        }
+      }
     }
 
     for (const grp of groups) {
       const gp = grp.properties ?? {};
+      if (gp.state === 'Closed') {
+        closedGroupCount += 1;
+        continue;
+      }
+      activeGroupCount += 1;
       if (gp.state === 'LegImbalanced') imbalancedGroupCount += 1;
-      const rv = gp.riskProfile ?? {};
-      netDeltaUsd += rv.netDeltaUsd ?? 0;
-      netGammaUsd += rv.netGammaUsd ?? 0;
-      netVegaUsd += rv.netVegaUsd ?? 0;
-      netThetaCarryDailyUsd += rv.netThetaCarryDailyUsd ?? 0;
-      leggingOrRevertRiskUsd += rv.leggingOrRevertRiskUsd ?? 0;
-      eventJumpMaxLossUsd += rv.eventJumpMaxLossUsd ?? 0;
+      addRiskProfile(gp.riskProfile);
     }
 
     return {
       portfolioId: port.properties.portfolioId,
       environment: port.properties.kind,
       accountCount: accounts.length,
-      positionGroupCount: groups.length,
+      positionGroupCount: activeGroupCount,
+      closedGroupCount,
+      ungroupedOpenPositionCount,
       totalEquityUsd,
       worstMarginBufferRatio,
       unreconciledAccountCount,
+      unreconciledBalanceCount,
+      unreconciledPositionCount,
       imbalancedGroupCount,
       aggregatedRiskVector: {
         netDeltaUsd,
@@ -1829,6 +2208,8 @@ const queries = {
         netThetaCarryDailyUsd,
         leggingOrRevertRiskUsd,
         eventJumpMaxLossUsd,
+        maxInventorySkewRatio,
+        worstAdverseSelectionBps,
       },
     };
   }),
@@ -1836,45 +2217,96 @@ const queries = {
   InspectMandateReadiness: scenarioSafe(async ({ mandate }, { objects }) => {
     const doc = await objects.read(mandate);
     const mp = doc.properties;
+    const nowMs = Date.now();
     const policy = mp.riskPolicyRef
       ? await tryReadQuery(objects, { type: 'RiskPolicy', id: mp.riskPolicyRef })
       : null;
+    const riskPolicyValid = Boolean(policy) && isRiskPolicyActiveQuery(policy.properties, nowMs);
     const receipt = mp.lastReceiptRef
       ? await tryReadQuery(objects, { type: 'ExecutionReceipt', id: mp.lastReceiptRef })
       : null;
     const reviews = await objects.follow(mandate, 'reviews');
-    const blockingReviewCount = reviews.filter((r) => !['resolved', 'dismissed'].includes(r.properties?.status)).length;
+    let blockingReviewCount = reviews.filter((r) => !['resolved', 'dismissed'].includes(r.properties?.status)).length;
+    if (mp.portfolioRef) {
+      const portRef = { type: 'Portfolio', id: mp.portfolioRef };
+      const port = await tryReadQuery(objects, portRef);
+      if (port) {
+        const portReviews = await objects.follow(portRef, 'reviews');
+        blockingReviewCount += portReviews.filter((r) => !['resolved', 'dismissed'].includes(r.properties?.status)).length;
+      }
+    }
 
+    const minMarginBuffer = typeof policy?.properties?.minMarginBufferRatio === 'number'
+      ? policy.properties.minMarginBufferRatio
+      : null;
     let ledgerReconciled = true;
     const readinessVenueIds = new Set();
-    for (const accId of mp.marginAccountRefs ?? []) {
-      const acc = await tryReadQuery(objects, { type: 'MarginAccount', id: accId });
+    const accIds = mp.marginAccountRefs ?? [];
+    for (const accId of accIds) {
+      const accRef = { type: 'MarginAccount', id: accId };
+      const acc = await tryReadQuery(objects, accRef);
       if (!acc || acc.properties?.reconciliationStatus !== 'reconciled') {
         ledgerReconciled = false;
+      } else {
+        if (BLOCKING_ACCOUNT_STATUSES_QUERY.has(acc.properties?.status)) ledgerReconciled = false;
+        if (minMarginBuffer !== null
+          && (typeof acc.properties?.marginBufferRatio !== 'number'
+            || !Number.isFinite(acc.properties.marginBufferRatio)
+            || acc.properties.marginBufferRatio < minMarginBuffer)) {
+          ledgerReconciled = false;
+        }
+        const accReviews = await objects.follow(accRef, 'reviews');
+        const openAccRev = accReviews.filter((r) => !['resolved', 'dismissed'].includes(r.properties?.status)).length;
+        blockingReviewCount += openAccRev;
+        const balances = await objects.follow(accRef, 'balances');
+        for (const bal of balances) {
+          if (bal.properties?.reconciliationStatus === 'mismatch') ledgerReconciled = false;
+          const balReviews = await objects.follow(bal.ref, 'reviews');
+          blockingReviewCount += balReviews.filter((r) => !['resolved', 'dismissed'].includes(r.properties?.status)).length;
+        }
+        const positions = await objects.follow(accRef, 'positions');
+        for (const pos of positions) {
+          if (pos.properties?.reconciliationStatus === 'mismatch') ledgerReconciled = false;
+          const posReviews = await objects.follow(pos.ref, 'reviews');
+          blockingReviewCount += posReviews.filter((r) => !['resolved', 'dismissed'].includes(r.properties?.status)).length;
+        }
       }
       if (acc?.properties?.venueRef) readinessVenueIds.add(acc.properties.venueRef);
     }
 
-    const evals = await queryAllQuery(objects, { type: 'EvaluationReport', where: { programRef: mp.programRef } });
-    const hasSealedEvaluation = evals.some((e) => e.properties?.conclusion === 'meets_objectives' && Boolean(e.properties?.sealedEvaluationHash));
-    const hasFailedEvaluation = evals.some((e) => e.properties?.conclusion === 'does_not_meet');
     const programRef = mp.programRef ? { type: 'PlaybookProgram', id: mp.programRef } : null;
     const program = programRef ? await tryReadQuery(objects, programRef) : null;
+    const pp = program?.properties ?? null;
+    const evals = await queryAllQuery(objects, { type: 'EvaluationReport', where: { programRef: mp.programRef } });
+    const hasAttestedSealedEval = pp?.sealedEvaluationConclusion === 'meets_objectives'
+      && SHA256_RE_QUERY.test(pp?.sealedEvaluationHash ?? '');
+    const hasVisibleSealedEval = evals.some(
+      (e) => e.properties?.conclusion === 'meets_objectives' && SHA256_RE_QUERY.test(e.properties?.sealedEvaluationHash ?? ''),
+    );
+    const hasSealedEvaluation = hasAttestedSealedEval || hasVisibleSealedEval;
+    const hasFailedEvaluation = pp?.sealedEvaluationConclusion === 'does_not_meet'
+      || evals.some((e) => e.properties?.conclusion === 'does_not_meet');
     const programReviews = programRef && program ? await objects.follow(programRef, 'reviews') : [];
     const programBlockingReviewCount = programReviews.filter((r) => !['resolved', 'dismissed'].includes(r.properties?.status)).length;
-    const allowedRegimes = Array.isArray(program?.properties?.applicableRegimes)
-      ? new Set(program.properties.applicableRegimes)
+    const allowedRegimes = Array.isArray(pp?.applicableRegimes)
+      ? new Set(pp.applicableRegimes)
       : null;
 
     let toxicOrBlockedRegimeCount = 0;
+    let missingMarketCount = 0;
     const readinessUnitIds = new Set();
     const readinessScopesByVenue = new Map();
-    for (const mktId of mp.targetMarketRefs ?? []) {
+    const mktIds = mp.targetMarketRefs ?? [];
+    for (const mktId of mktIds) {
       const mktRef = { type: 'Market', id: mktId };
       const mkt = await tryReadQuery(objects, mktRef);
-      if (mkt?.properties?.baseUnitRef) readinessUnitIds.add(mkt.properties.baseUnitRef);
-      if (mkt?.properties?.quoteUnitRef) readinessUnitIds.add(mkt.properties.quoteUnitRef);
-      if (mkt?.properties?.venueRef) {
+      if (!mkt) {
+        missingMarketCount += 1;
+        continue;
+      }
+      if (mkt.properties?.baseUnitRef) readinessUnitIds.add(mkt.properties.baseUnitRef);
+      if (mkt.properties?.quoteUnitRef) readinessUnitIds.add(mkt.properties.quoteUnitRef);
+      if (mkt.properties?.venueRef) {
         const vid = mkt.properties.venueRef;
         readinessVenueIds.add(vid);
         const inst = mkt.properties.instrumentRef
@@ -1887,15 +2319,15 @@ const queries = {
           readinessScopesByVenue.set(vid, vScopes);
         }
         addMarketScopesToSetQuery(vScopes, mkt, inst, venueDoc);
-        if (program?.properties?.paradigm === 'cross_arb_carry') vScopes.add('funding_transfer');
+        if (pp?.paradigm === 'cross_arb_carry') vScopes.add('funding_transfer');
       }
       const regimes = await objects.follow(mktRef, 'regimes');
       const latestReg = latestRegimeByEventAtQuery(regimes);
       if (latestReg) {
         const regState = latestReg.properties?.regimeState;
         const regReviews = await objects.follow(latestReg.ref, 'reviews');
-        const regBlocked = regReviews.some((r) => !['resolved', 'dismissed'].includes(r.properties?.status));
-        if (regBlocked || (['toxic_flow_spike', 'chain_congested'].includes(regState) && (!allowedRegimes || !allowedRegimes.has(regState)))) {
+        const regBlocked = hasUnresolvedReviewQuery(regReviews);
+        if (regBlocked || (BLOCKING_REGIME_STATES_QUERY.has(regState) && (!allowedRegimes || !allowedRegimes.has(regState)))) {
           toxicOrBlockedRegimeCount += 1;
         }
       }
@@ -1908,7 +2340,7 @@ const queries = {
       const inbound = await objects.follow(unitRef, 'inboundCorridors');
       for (const cor of [...outbound, ...inbound]) {
         const corReviews = await objects.follow(cor.ref, 'reviews');
-        const corReviewBlocked = corReviews.some((r) => !['resolved', 'dismissed'].includes(r.properties?.status));
+        const corReviewBlocked = hasUnresolvedReviewQuery(corReviews);
         if (cor.properties?.status === 'paused' || corReviewBlocked) {
           blockedCorridorIds.add(cor.ref.id);
         }
@@ -1920,7 +2352,7 @@ const queries = {
     let imbalancedGroupCount = 0;
     for (const grp of groups) {
       const grpReviews = await objects.follow(grp.ref, 'reviews');
-      const grpBlocked = grpReviews.some((r) => !['resolved', 'dismissed'].includes(r.properties?.status));
+      const grpBlocked = hasUnresolvedReviewQuery(grpReviews);
       if (grp.properties?.state === 'LegImbalanced' || grpBlocked) {
         imbalancedGroupCount += 1;
       }
@@ -1932,28 +2364,29 @@ const queries = {
     } = await collectVenueApiBlockersQuery(objects, readinessVenueIds, readinessScopesByVenue);
     const blockingVenueApiNoticeCount = readinessVenueApiNotices.length + readinessVenueApiSurfaces.length;
 
-    const corridorBlocked = program?.properties?.paradigm === 'cross_arb_carry' && pausedCorridorCount > 0;
-    const upstreamHealthy = !['model_invalidated', 'data_stale', 'evaluation_failed'].includes(program?.properties?.upstreamHealth)
+    const corridorBlocked = pp?.paradigm === 'cross_arb_carry' && pausedCorridorCount > 0;
+    const upstreamHealthy = Boolean(program)
+      && missingMarketCount === 0
+      && !['model_invalidated', 'data_stale', 'evaluation_failed'].includes(pp?.upstreamHealth)
       && !hasFailedEvaluation
       && programBlockingReviewCount === 0
       && toxicOrBlockedRegimeCount === 0
       && !corridorBlocked
       && blockingVenueApiNoticeCount === 0
       && imbalancedGroupCount === 0;
-    const obsMs = mp.observedAt ? Date.parse(mp.observedAt) : null;
-    const heartbeatStale = (typeof mp.heartbeatAgeSeconds === 'number' && mp.heartbeatAgeSeconds > 120)
-      || (obsMs !== null && (!Number.isFinite(obsMs) || (Date.now() - obsMs) > 120_000));
+    const heartbeatStale = isHeartbeatStaleQuery(mp, nowMs);
     const driftFree = !['state_mismatch', 'digest_mismatch', 'heartbeat_lost'].includes(mp.syncDriftStatus)
       && (!mp.observedDigest || mp.observedDigest === mp.configDigest)
       && !heartbeatStale;
-    const riskPolicyValid = Boolean(policy);
+    const liveScopeComplete = mktIds.length > 0 && accIds.length > 0;
     const liveEligible = riskPolicyValid
       && Boolean(policy?.properties?.allowLiveExecution)
       && ledgerReconciled
       && blockingReviewCount === 0
       && hasSealedEvaluation
       && upstreamHealthy
-      && driftFree;
+      && driftFree
+      && liveScopeComplete;
 
     return {
       mandateId: mp.mandateId,
@@ -1963,6 +2396,7 @@ const queries = {
       syncDriftStatus: heartbeatStale ? 'heartbeat_lost' : (mp.syncDriftStatus ?? 'unknown'),
       upstreamHealthy,
       programBlockingReviewCount,
+      missingMarketCount,
       toxicOrBlockedRegimeCount,
       pausedCorridorCount,
       imbalancedGroupCount,
@@ -2174,18 +2608,21 @@ const queries = {
       const rp = reg.properties ?? {};
       const ps = rp.pricingSurface ?? {};
 
-      const intervalHours = Number(rp.fundingIntervalHours ?? ps.fundingIntervalHours);
+      const intervalHours = finiteNumQuery(rp.fundingIntervalHours ?? ps.fundingIntervalHours);
       if (!Number.isFinite(intervalHours) || intervalHours <= 0 || intervalHours > 24) continue;
 
-      const rawPeriodBps = Number(ps.fundingRateBps);
-      const ratePerHour = Number.isFinite(Number(rp.fundingRateBpsPerHour))
-        ? Number(rp.fundingRateBpsPerHour)
-        : Number.isFinite(Number(ps.fundingRateBpsPerHour))
-          ? Number(ps.fundingRateBpsPerHour)
+      const rawPeriodBps = finiteNumQuery(ps.fundingRateBps);
+      const rpRatePerHour = finiteNumQuery(rp.fundingRateBpsPerHour);
+      const psRatePerHour = finiteNumQuery(ps.fundingRateBpsPerHour);
+      const ratePerHour = Number.isFinite(rpRatePerHour)
+        ? rpRatePerHour
+        : Number.isFinite(psRatePerHour)
+          ? psRatePerHour
           : (Number.isFinite(rawPeriodBps) ? rawPeriodBps / intervalHours : Number.NaN);
       if (!Number.isFinite(ratePerHour)) continue;
 
-      const volume24hUsd = Number.isFinite(Number(ps.volume24hUsd)) ? Number(ps.volume24hUsd) : null;
+      const volNum = finiteNumQuery(ps.volume24hUsd);
+      const volume24hUsd = Number.isFinite(volNum) ? volNum : null;
       if (minVolume24hUsd > 0 && (volume24hUsd === null || volume24hUsd < minVolume24hUsd)) continue;
 
       const underlyingId = ip.underlyingRef;
@@ -2194,12 +2631,12 @@ const queries = {
       const underlyingSymbol = underlying?.properties?.symbol ?? underlyingId;
 
       const mult = parsePerpUnitMultiplierQuery(mkp.venueSymbol, ip);
-      const bidRaw = Number(rp.bidPrice);
-      const askRaw = Number(rp.askPrice);
+      const bidRaw = finiteNumQuery(rp.bidPrice);
+      const askRaw = finiteNumQuery(rp.askPrice);
       const hasBook = Number.isFinite(bidRaw) && Number.isFinite(askRaw) && bidRaw > 0 && askRaw >= bidRaw;
-      const midRaw = Number(rp.midPrice ?? ps.markPrice);
+      const midRaw = finiteNumQuery(rp.midPrice ?? ps.markPrice);
       const effectiveMidRaw = Number.isFinite(midRaw) && midRaw > 0 ? midRaw : (hasBook ? (bidRaw + askRaw) / 2 : Number.NaN);
-      const storedSpreadBps = Number(rp.spreadBps);
+      const storedSpreadBps = finiteNumQuery(rp.spreadBps);
 
       // Fail closed: require real executable top-of-book (or midPrice + explicit spreadBps) so unknown entry basis is never treated as free
       if (!Number.isFinite(effectiveMidRaw) || effectiveMidRaw <= 0 || (!hasBook && !Number.isFinite(storedSpreadBps))) {
@@ -2214,12 +2651,17 @@ const queries = {
       const halfSpreadFrac = (spreadBps / 10_000) / 2;
       const normBid = hasBook ? (bidRaw / mult) : (normMid * (1 - halfSpreadFrac));
       const normAsk = hasBook ? (askRaw / mult) : (normMid * (1 + halfSpreadFrac));
-      const takerFeeBps = Number.isFinite(Number(mkp.feePpm)) ? Number(mkp.feePpm) / 100 : 5.0;
+      const feePpmNum = finiteNumQuery(mkp.feePpm);
+      const takerFeeBps = Number.isFinite(feePpmNum) ? feePpmNum / 100 : 5.0;
       const legFeeBps = feeMode === 'maker' ? takerFeeBps * 0.35 : takerFeeBps;
       const venueCode = vp.venueCode ?? mkp.venueRef;
 
       scannedMarketCount += 1;
       venueCoverage[venueCode] = (venueCoverage[venueCode] ?? 0) + 1;
+
+      const fundingAprNum = finiteNumQuery(rp.fundingAprPct);
+      const basisNum = finiteNumQuery(ps.basisBps);
+      const oiNum = finiteNumQuery(ps.openInterestUsd);
 
       const entry = {
         marketId: mktId,
@@ -2232,10 +2674,10 @@ const queries = {
         fundingRateBps: Number.isFinite(rawPeriodBps) ? rawPeriodBps : ratePerHour * intervalHours,
         fundingIntervalHours: intervalHours,
         fundingRateBpsPerHour: ratePerHour,
-        fundingAprPct: Number.isFinite(Number(rp.fundingAprPct)) ? Number(rp.fundingAprPct) : (ratePerHour * 24 * 365) / 100,
+        fundingAprPct: Number.isFinite(fundingAprNum) ? fundingAprNum : (ratePerHour * 24 * 365) / 100,
         nextFundingAt: rp.nextFundingAt ?? ps.nextFundingAt ?? null,
-        basisBps: Number.isFinite(Number(ps.basisBps)) ? Number(ps.basisBps) : null,
-        openInterestUsd: Number.isFinite(Number(ps.openInterestUsd)) ? Number(ps.openInterestUsd) : null,
+        basisBps: Number.isFinite(basisNum) ? basisNum : null,
+        openInterestUsd: Number.isFinite(oiNum) ? oiNum : null,
         volume24hUsd,
         normMid,
         normBid,
@@ -2450,23 +2892,46 @@ const queries = {
   MatchTradingDecision: scenarioSafe(async ({ policy, review }) => {
     const objs = review?.objects ?? [];
     const types = new Set(objs.map((o) => o.type ?? o.ref?.type).filter(Boolean));
-    const policyTargets = {
-      MandatePromotionDecisionLoop: ['TradingMandate', 'PlaybookProgram'],
-      PortfolioRiskDecisionLoop: ['RiskPolicy', 'Portfolio', 'PositionGroup', 'MarginAccount'],
-      ResearchDecisionLoop: ['Study', 'EvaluationReport', 'PlaybookProgram'],
-    };
-    const expected = policyTargets[policy] ?? [];
-    const matchedType = expected.find((t) => types.has(t));
+    let matchedType = null;
+    if (policy === 'MandatePromotionDecisionLoop') {
+      if (types.has('TradingMandate')) matchedType = 'TradingMandate';
+    } else if (policy === 'PortfolioRiskDecisionLoop') {
+      matchedType = ['RiskPolicy', 'Portfolio', 'PositionGroup', 'MarginAccount'].find((t) => types.has(t)) ?? null;
+    } else if (policy === 'ResearchDecisionLoop') {
+      if (types.has('Study')) matchedType = 'Study';
+      else if (types.has('EvaluationReport')) matchedType = 'EvaluationReport';
+      else if (types.has('PlaybookProgram') && !types.has('TradingMandate')) matchedType = 'PlaybookProgram';
+    }
     if (!matchedType) {
       return { matched: false };
     }
     const primary = objs.find((o) => (o.type ?? o.ref?.type) === matchedType);
     const targetId = primary?.id ?? primary?.ref?.id ?? review?.id ?? 'unknown';
+    const extraProperties = {};
+    const extraLinks = [];
+    const mandateObj = objs.find((o) => (o.type ?? o.ref?.type) === 'TradingMandate');
+    const studyObj = objs.find((o) => (o.type ?? o.ref?.type) === 'Study');
+    if (mandateObj) {
+      const mId = mandateObj.id ?? mandateObj.ref?.id;
+      if (mId) {
+        extraProperties.mandateRef = mId;
+        extraLinks.push({ type: 'DecisionLogMandate', to: { type: 'TradingMandate', id: mId } });
+      }
+    }
+    if (studyObj) {
+      const sId = studyObj.id ?? studyObj.ref?.id;
+      if (sId) {
+        extraProperties.studyRef = sId;
+        extraLinks.push({ type: 'DecisionLogStudy', to: { type: 'Study', id: sId } });
+      }
+    }
     return {
       matched: true,
       matchKey: `${policy}:${matchedType}:${targetId}`,
       name: `${policy} 决策档案 (${matchedType}:${targetId})`,
       evidence: 'live_readonly',
+      ...(Object.keys(extraProperties).length ? { extraProperties } : {}),
+      ...(extraLinks.length ? { extraLinks } : {}),
     };
   }),
 
@@ -2597,6 +3062,40 @@ function resolveOperationalReviewId(reviewId, target) {
   return `${candidate.slice(0, 183)}:${suffix}`;
 }
 
+function buildRecurringReviewIdEdit(baseId, occurrence) {
+  const suffix = `:r${occurrence}`;
+  if (baseId.length + suffix.length <= 200) return `${baseId}${suffix}`;
+  const hash = sha256Hex(`${baseId}\0${occurrence}`).slice(0, 12);
+  return `${baseId.slice(0, 200 - suffix.length - 13)}:${hash}${suffix}`;
+}
+
+const HIGH_SEVERITY_CATEGORIES_EDIT = new Set([
+  'leg_imbalance',
+  'margin_low',
+  'ledger_mismatch',
+  'activation_failure',
+  'venue_api_change',
+  'venue_api_surface_drift',
+  'heartbeat_lost',
+  'state_or_digest_drift',
+  'upstream_invalidation',
+  'transfer_corridor_paused',
+  'negative_markout_toxicity',
+]);
+
+function isRiskPolicyActiveEdit(policyProps, nowMs = Date.now()) {
+  if (!policyProps) return false;
+  if (policyProps.validFrom) {
+    const fromMs = Date.parse(policyProps.validFrom);
+    if (!Number.isFinite(fromMs) || fromMs > nowMs) return false;
+  }
+  if (policyProps.validUntil) {
+    const untilMs = Date.parse(policyProps.validUntil);
+    if (!Number.isFinite(untilMs) || untilMs <= nowMs) return false;
+  }
+  return true;
+}
+
 function inferTriggerCategory(reviewId, targetType) {
   const s = String(reviewId);
   if (s.includes('partial-cost')) return 'partial_cost';
@@ -2605,11 +3104,11 @@ function inferTriggerCategory(reviewId, targetType) {
   if (s.includes('toxic')) return 'negative_markout_toxicity';
   if (s.includes('mismatch') || s.includes('reconciliation')) return 'ledger_mismatch';
   if (s.includes('heartbeat')) return 'heartbeat_lost';
+  if (s.includes('venue-api-surface-drift') || s.includes('api-surface')) return 'venue_api_surface_drift';
+  if (s.includes('venue-api-change') || s.includes('api-notice')) return 'venue_api_change';
   if (s.includes('drift')) return 'state_or_digest_drift';
   if (s.includes('upstream')) return 'upstream_invalidation';
   if (s.includes('corridor')) return 'transfer_corridor_paused';
-  if (s.includes('venue-api-surface-drift') || s.includes('api-surface')) return 'venue_api_surface_drift';
-  if (s.includes('venue-api-change') || s.includes('api-notice')) return 'venue_api_change';
   if (s.includes('activation')) return 'activation_failure';
   if (targetType === 'VenueApiSurface') return 'venue_api_surface_drift';
   if (targetType === 'VenueApiChangeNotice') return 'venue_api_change';
@@ -2719,7 +3218,10 @@ function createEdits({ domainRelations }) {
         patch.observedState = 'active';
         patch.observedAt = receiptObservedAt ?? new Date().toISOString();
         if (receiptPayloadDigest) patch.observedDigest = receiptPayloadDigest;
-        patch.syncDriftStatus = 'in_sync';
+        const digestMatches = !receiptPayloadDigest
+          || !doc.properties?.configDigest
+          || receiptPayloadDigest === doc.properties.configDigest;
+        patch.syncDriftStatus = digestMatches ? 'in_sync' : 'digest_mismatch';
         patch.heartbeatAgeSeconds = 0;
       } else if (toState === 'Suspended') {
         patch.observedState = 'suspended';
@@ -2804,8 +3306,83 @@ function createEdits({ domainRelations }) {
       });
     },
 
+    TransitionLearningDirectiveStatus({ directive, toStatus, supersededBy }, context) {
+      return context.edit(directive, async (graph) => {
+        const cur = await graph.read(directive);
+        const patch = { status: toStatus };
+        if (toStatus === 'superseded' && supersededBy) {
+          await graph.read(supersededBy);
+          patch.supersededByRef = supersededBy.id;
+        }
+        await graph.edit(directive, cur.revision, patch);
+        if (toStatus === 'superseded' && supersededBy) {
+          const existing = await graph.follow(directive, 'supersededBy');
+          for (const item of existing) {
+            if (item.ref.id !== supersededBy.id) {
+              await graph.unlink({ type: 'LearningDirectiveSupersededBy', from: directive, to: item.ref });
+            }
+          }
+          if (!existing.some((item) => item.ref.id === supersededBy.id)) {
+            await graph.link({ type: 'LearningDirectiveSupersededBy', from: directive, to: supersededBy });
+          }
+        }
+      });
+    },
+
+    RecordProgramEvaluationAttestation(
+      { program, conclusion, sealedEvaluationHash, evidenceDigest, attestedAt },
+      context,
+    ) {
+      const actor = context.principal?.actorOwner ?? context.principal?.owner ?? 'independent-evaluator';
+      return context.edit(program, async (graph) => {
+        const cur = await graph.read(program);
+        const patch = {
+          sealedEvaluationConclusion: conclusion,
+          sealedEvaluationEvidenceDigest: evidenceDigest,
+          sealedEvaluationAttestedBy: actor,
+          sealedEvaluationAttestedAt: attestedAt ?? new Date().toISOString(),
+        };
+        if (sealedEvaluationHash) patch.sealedEvaluationHash = sealedEvaluationHash;
+        if (conclusion === 'does_not_meet') {
+          patch.upstreamHealth = 'evaluation_failed';
+        } else if (conclusion === 'meets_objectives' && cur.properties?.upstreamHealth === 'evaluation_failed') {
+          patch.upstreamHealth = 'healthy';
+        }
+        await graph.edit(program, cur.revision, patch);
+      });
+    },
+
+    UpdateRiskPolicy(input, context) {
+      const { riskPolicy, expectedRevision, version } = input;
+      assertGovernanceKey('RiskPolicy', riskPolicy.id);
+      return context.edit(riskPolicy, async (graph) => {
+        await graph.read(riskPolicy);
+        const patch = { version };
+        for (const field of [
+          'maxOrderNotionalUsd',
+          'maxSlippageBps',
+          'maxAbsDeltaUsd',
+          'maxAbsGammaUsd',
+          'maxSingleLegUnhedgedMs',
+          'minMarginBufferRatio',
+          'maxInventorySkewRatio',
+          'maxEventJumpLossUsd',
+          'allowCrossOracleBasis',
+          'dailyKillSwitchPct',
+          'allowLiveExecution',
+          'validFrom',
+          'validUntil',
+        ]) {
+          if (Object.hasOwn(input, field) && input[field] !== undefined) {
+            patch[field] = input[field];
+          }
+        }
+        await graph.edit(riskPolicy, expectedRevision, patch);
+      });
+    },
+
     RelateV3DomainRecords(input, context) {
-      const { domain, objectTypes, objectIds, relationNames, additionsOnly } = input;
+      const { domain, objectTypes, objectIds, relationNames, additionsOnly, pruneMany } = input;
       if (Object.hasOwn(input, 'objectTypes') && (!Array.isArray(objectTypes) || !objectTypes.length
         || objectTypes.some((type) => typeof type !== 'string' || !type || type.length > 80)
         || new Set(objectTypes).size !== objectTypes.length)) {
@@ -2821,6 +3398,9 @@ function createEdits({ domainRelations }) {
       }
       if (Object.hasOwn(input, 'additionsOnly') && (!selected || typeof additionsOnly !== 'boolean')) {
         throw new Error('Expected boolean additionsOnly with an explicit key batch');
+      }
+      if (Object.hasOwn(input, 'pruneMany') && (!selected || typeof pruneMany !== 'boolean' || (additionsOnly && pruneMany))) {
+        throw new Error('Expected boolean pruneMany with an explicit key batch and additionsOnly !== true');
       }
       if (Object.hasOwn(input, 'relationNames')) {
         if (!selected || !Array.isArray(relationNames) || !relationNames.length || relationNames.length > 32
@@ -2847,7 +3427,8 @@ function createEdits({ domainRelations }) {
           for (const row of rows) {
             const raw = row.properties?.[spec.key];
             const targetIds = spec.many ? (Array.isArray(raw) ? raw : []) : (raw ? [raw] : []);
-            if (!targetIds.length) continue;
+            const shouldPruneMany = Boolean(spec.many && pruneMany);
+            if (!targetIds.length && !shouldPruneMany) continue;
             if (selected) {
               remainingTargets -= targetIds.length;
               if (remainingTargets < 0 || !targetIds.every(relationKey)) {
@@ -2856,7 +3437,9 @@ function createEdits({ domainRelations }) {
             }
             const current = await graph.follow(row.ref, spec.name);
             const desiredSet = new Set(targetIds);
-            const stale = spec.many ? [] : current.filter((item) => !desiredSet.has(item.ref.id));
+            const stale = (!spec.many || shouldPruneMany)
+              ? current.filter((item) => !desiredSet.has(item.ref.id))
+              : [];
             if (additionsOnly && stale.length) {
               throw new Error('Conflicting single-valued relation in additionsOnly batch');
             }
@@ -2937,12 +3520,34 @@ function createEdits({ domainRelations }) {
       });
     },
 
-    OpenOperationalReview({ reviewId, target, reason, recommendations }, context) {
+    async OpenOperationalReview({ reviewId, target, reason, recommendations }, context) {
       assertGovernanceKey('OperationalReview', reviewId);
       const binding = REVIEWABLE_TARGET_LINK[target.type];
       if (!binding) throw new Error(`Type ${target.type} does not implement Reviewable`);
       const actor = context.principal?.actorOwner ?? context.principal?.owner ?? 'monday-automate';
-      const effectiveReviewId = resolveOperationalReviewId(reviewId, target);
+      const baseReviewId = resolveOperationalReviewId(reviewId, target);
+      let effectiveReviewId = baseReviewId;
+
+      // For Automate-style prefix IDs (ending in ':'), remain idempotent while an active review exists,
+      // but open a new recurring review (:r2, :r3, ...) if all prior reviews for this incident were closed!
+      if (reviewId.endsWith(':') && context.objects) {
+        const baseExisting = await tryReadEdit(context.objects, { type: 'OperationalReview', id: baseReviewId });
+        if (baseExisting && ['resolved', 'dismissed'].includes(baseExisting.properties?.status)) {
+          let chosen = null;
+          for (let occurrence = 2; occurrence <= 100; occurrence += 1) {
+            const candId = buildRecurringReviewIdEdit(baseReviewId, occurrence);
+            const candExisting = await tryReadEdit(context.objects, { type: 'OperationalReview', id: candId });
+            if (!candExisting || !['resolved', 'dismissed'].includes(candExisting.properties?.status)) {
+              chosen = candId;
+              break;
+            }
+          }
+          if (!chosen) {
+            throw new Error(`OperationalReview recurrence limit exceeded for ${baseReviewId}`);
+          }
+          effectiveReviewId = chosen;
+        }
+      }
       const reviewRef = { type: 'OperationalReview', id: effectiveReviewId };
 
       return context.edit(reviewRef, async (graph) => {
@@ -2958,7 +3563,7 @@ function createEdits({ domainRelations }) {
             targetId: target.id,
             [binding.prop]: target.id,
             triggerCategory,
-            severity: ['leg_imbalance', 'margin_low', 'ledger_mismatch', 'activation_failure', 'venue_api_change', 'venue_api_surface_drift'].includes(triggerCategory) ? 'high' : 'medium',
+            severity: HIGH_SEVERITY_CATEGORIES_EDIT.has(triggerCategory) ? 'high' : 'medium',
             status: 'pending_review',
             assessment: reason,
             ...(recommendations ? { recommendations } : {}),
@@ -3035,13 +3640,23 @@ function createEdits({ domainRelations }) {
     }, context) {
       assertGovernanceKey('TradingMandate', mandateId);
       const actor = context.principal?.actorOwner ?? context.principal?.owner ?? 'operator';
-      const state = initialState ?? (environment === 'shadow' ? 'ShadowProbing' : 'PaperSimulating');
+      const isLive = environment === 'live' || environment === 'live_small';
+      const state = initialState ?? (isLive ? 'Draft' : (environment === 'shadow' ? 'ShadowProbing' : 'PaperSimulating'));
+      if (isLive && state !== 'Draft') {
+        throw new Error(`Fail-closed: ${environment} TradingMandate must start in Draft state`);
+      }
       const mandateRef = { type: 'TradingMandate', id: mandateId };
 
       return context.edit(mandateRef, async (graph) => {
         await graph.read(program);
         await graph.read(portfolio);
         await graph.read(riskPolicy);
+        for (const mId of targetMarketRefs) {
+          await graph.read({ type: 'Market', id: mId });
+        }
+        for (const aId of marginAccountRefs) {
+          await graph.read({ type: 'MarginAccount', id: aId });
+        }
         await graph.create(mandateRef, {
           mandateId,
           title,
@@ -3064,15 +3679,103 @@ function createEdits({ domainRelations }) {
         await graph.link({ type: 'TradingMandatePortfolio', from: mandateRef, to: portfolio });
         await graph.link({ type: 'TradingMandateRiskPolicy', from: mandateRef, to: riskPolicy });
         for (const mId of targetMarketRefs) {
-          const mRef = { type: 'Market', id: mId };
-          if (await tryReadEdit(graph, mRef)) {
-            await graph.link({ type: 'TradingMandateMarkets', from: mandateRef, to: mRef });
-          }
+          await graph.link({ type: 'TradingMandateMarkets', from: mandateRef, to: { type: 'Market', id: mId } });
         }
         for (const aId of marginAccountRefs) {
-          const aRef = { type: 'MarginAccount', id: aId };
-          if (await tryReadEdit(graph, aRef)) {
-            await graph.link({ type: 'TradingMandateMarginAccounts', from: mandateRef, to: aRef });
+          await graph.link({ type: 'TradingMandateMarginAccounts', from: mandateRef, to: { type: 'MarginAccount', id: aId } });
+        }
+      });
+    },
+
+    UpdateTradingMandateConfig(
+      {
+        mandate, expectedRevision, environment, riskPolicy,
+        capitalAsset, capitalAmount, configDigest, targetMarketRefs, marginAccountRefs,
+      },
+      context,
+    ) {
+      assertGovernanceKey('TradingMandate', mandate.id);
+      return context.edit(mandate, async (graph) => {
+        const cur = await graph.read(mandate);
+        const cp = cur.properties ?? {};
+        const patch = {};
+        if (environment !== undefined) patch.environment = environment;
+        if (riskPolicy !== undefined) {
+          await graph.read(riskPolicy);
+          patch.riskPolicyRef = riskPolicy.id;
+        }
+        if (capitalAsset !== undefined || capitalAmount !== undefined) {
+          patch.allocatedCapital = {
+            assetId: capitalAsset ?? cp.allocatedCapital?.assetId ?? 'USDT',
+            amount: capitalAmount ?? cp.allocatedCapital?.amount ?? '0',
+          };
+        }
+        if (configDigest !== undefined) {
+          patch.configDigest = configDigest;
+          // When reconfiguring a stopped/non-active mandate with a new digest, clear stale
+          // prior-deployment observations so redeployment approval is not blocked by the old run.
+          // If observedState === 'active', keep the live observation intact so real drift stays visible.
+          if (configDigest !== cp.configDigest && cp.observedState !== 'active') {
+            patch.observedDigest = undefined;
+            patch.observedAt = undefined;
+            patch.heartbeatAgeSeconds = undefined;
+            patch.observedState = 'unknown';
+            patch.syncDriftStatus = 'in_sync';
+          }
+        }
+        if (targetMarketRefs !== undefined) {
+          for (const mId of targetMarketRefs) {
+            await graph.read({ type: 'Market', id: mId });
+          }
+          patch.targetMarketRefs = targetMarketRefs;
+        }
+        if (marginAccountRefs !== undefined) {
+          for (const aId of marginAccountRefs) {
+            await graph.read({ type: 'MarginAccount', id: aId });
+          }
+          patch.marginAccountRefs = marginAccountRefs;
+        }
+        await graph.edit(mandate, expectedRevision, patch);
+
+        if (riskPolicy !== undefined) {
+          const existingPolicies = await graph.follow(mandate, 'riskPolicy');
+          for (const item of existingPolicies) {
+            if (item.ref.id !== riskPolicy.id) {
+              await graph.unlink({ type: 'TradingMandateRiskPolicy', from: mandate, to: item.ref });
+            }
+          }
+          if (!existingPolicies.some((item) => item.ref.id === riskPolicy.id)) {
+            await graph.link({ type: 'TradingMandateRiskPolicy', from: mandate, to: riskPolicy });
+          }
+        }
+        if (targetMarketRefs !== undefined) {
+          const existingMarkets = await graph.follow(mandate, 'targetMarkets');
+          const desired = new Set(targetMarketRefs);
+          for (const item of existingMarkets) {
+            if (!desired.has(item.ref.id)) {
+              await graph.unlink({ type: 'TradingMandateMarkets', from: mandate, to: item.ref });
+            }
+          }
+          const existingSet = new Set(existingMarkets.map((item) => item.ref.id));
+          for (const mId of desired) {
+            if (!existingSet.has(mId)) {
+              await graph.link({ type: 'TradingMandateMarkets', from: mandate, to: { type: 'Market', id: mId } });
+            }
+          }
+        }
+        if (marginAccountRefs !== undefined) {
+          const existingAccounts = await graph.follow(mandate, 'marginAccounts');
+          const desired = new Set(marginAccountRefs);
+          for (const item of existingAccounts) {
+            if (!desired.has(item.ref.id)) {
+              await graph.unlink({ type: 'TradingMandateMarginAccounts', from: mandate, to: item.ref });
+            }
+          }
+          const existingSet = new Set(existingAccounts.map((item) => item.ref.id));
+          for (const aId of desired) {
+            if (!existingSet.has(aId)) {
+              await graph.link({ type: 'TradingMandateMarginAccounts', from: mandate, to: { type: 'MarginAccount', id: aId } });
+            }
           }
         }
       });
@@ -3108,8 +3811,8 @@ function createEdits({ domainRelations }) {
         } else if (env === 'live' || env === 'live_small') {
           const policyId = doc.properties?.riskPolicyRef;
           const policy = policyId ? await tryReadEdit(graph, { type: 'RiskPolicy', id: policyId }) : null;
-          if (!policy?.properties?.allowLiveExecution) {
-            throw new Error(`Fail-closed: live TradingMandate '${mandate.id}' cannot enter LiveGuarded while RiskPolicy.allowLiveExecution is false`);
+          if (!policy?.properties?.allowLiveExecution || !isRiskPolicyActiveEdit(policy.properties)) {
+            throw new Error(`Fail-closed: live TradingMandate '${mandate.id}' cannot enter LiveGuarded while RiskPolicy is inactive or allowLiveExecution is false`);
           }
           toState = 'LiveGuarded';
         }
@@ -3121,12 +3824,15 @@ function createEdits({ domainRelations }) {
           receiptObservedAt = recDoc.properties?.observedAt ?? null;
           receiptPayloadDigest = recDoc.properties?.payloadDigest ?? null;
         }
+        const digestMatches = !receiptPayloadDigest
+          || !doc.properties?.configDigest
+          || receiptPayloadDigest === doc.properties.configDigest;
         const patch = {
           state: toState,
           desiredState: 'active',
           observedState: 'active',
           observedAt: receiptObservedAt ?? new Date().toISOString(),
-          syncDriftStatus: 'in_sync',
+          syncDriftStatus: digestMatches ? 'in_sync' : 'digest_mismatch',
           heartbeatAgeSeconds: 0,
           ...(receipt ? { lastReceiptRef: receipt.id } : {}),
           ...(receiptPayloadDigest ? { observedDigest: receiptPayloadDigest } : {}),
@@ -3155,6 +3861,20 @@ function createEdits({ domainRelations }) {
       return context.edit(decision, async (graph) => {
         const d = await graph.read(decision);
         const o = await graph.read(observation);
+        const expected = d.properties?.judgment?.expectedMetrics ?? {};
+        const actual = o.properties?.metrics ?? {};
+        const minNetBps = typeof expected.minMeanNetBps === 'number' ? expected.minMeanNetBps : null;
+        const actualNetBps = typeof actual.meanNetBps === 'number' ? actual.meanNetBps : null;
+        const maxDd = typeof expected.maxDrawdownPct === 'number' ? expected.maxDrawdownPct : null;
+        const actualDd = typeof actual.maxDrawdownPct === 'number' ? actual.maxDrawdownPct : null;
+        if (assessment === 'supported') {
+          if (minNetBps !== null && (actualNetBps === null || actualNetBps < minNetBps)) {
+            throw new Error(`Fail-closed: cannot confirm assessment=supported because observed meanNetBps (${actualNetBps}) < expected minMeanNetBps (${minNetBps})`);
+          }
+          if (maxDd !== null && (actualDd === null || actualDd > maxDd)) {
+            throw new Error(`Fail-closed: cannot confirm assessment=supported because observed maxDrawdownPct (${actualDd}) > expected maxDrawdownPct (${maxDd})`);
+          }
+        }
         const obsRev = o.revision ?? 1;
         const obsDigest = nativeDigest(o.properties);
 
@@ -3165,7 +3885,7 @@ function createEdits({ domainRelations }) {
             assessment,
             lesson,
             appliesWhen,
-            actualMetrics: o.properties.metrics ?? {},
+            actualMetrics: actual,
             observationRevision: obsRev,
             observationDigest: obsDigest,
             reviewer,

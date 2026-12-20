@@ -1,6 +1,6 @@
 {
   "ontology": "MondayV3",
-  "version": "3.5.3",
+  "version": "3.5.4",
   "multiCloudComputeEndpoints": [
     {
       "name": "gcp-monday-funding-scorer",
@@ -367,6 +367,7 @@
         "reviews"
       ],
       "actions": [
+        "UpdateTradingMandateConfig",
         "ApproveMandate",
         "ActivateMandate",
         "RequestSuspendMandate",
@@ -474,6 +475,9 @@
         "archetype",
         "paradigm",
         "upstreamHealth",
+        "sealedEvaluationConclusion",
+        "sealedEvaluationHash",
+        "sealedEvaluationEvidenceDigest",
         "objective",
         "applicableRegimes",
         "modelArtifactResourceId",
@@ -489,6 +493,7 @@
         "reviews"
       ],
       "actions": [
+        "RecordProgramEvaluationAttestation",
         "OpenOperationalReview"
       ]
     },
@@ -705,8 +710,13 @@
           "op": "query",
           "query": {
             "type": "MarketRegime",
-            "where": {
-              "regimeState": "toxic_flow_spike"
+            "filter": {
+              "op": "in",
+              "property": "regimeState",
+              "values": [
+                "toxic_flow_spike",
+                "chain_congested"
+              ]
             }
           }
         },

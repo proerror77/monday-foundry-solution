@@ -70,6 +70,8 @@ export const V3_MACHINERY = [
       ['PaperSimulating', 'AwaitingApproval'],
       ['PausedByRegimeOrRisk', 'ShadowProbing'],
       ['PausedByRegimeOrRisk', 'PaperSimulating'],
+      ['PausedByRegimeOrRisk', 'AwaitingApproval'],
+      ['ActivationFailed', 'AwaitingApproval'],
       ['Suspended', 'AwaitingApproval'],
       ['LiveGuarded', 'PausedByRegimeOrRisk'],
       ['PaperSimulating', 'PausedByRegimeOrRisk'],
@@ -82,6 +84,7 @@ export const V3_MACHINERY = [
     edge('Activating', 'LiveGuarded', 'RecordMandateActivated', 'mandate'),
     edge('Activating', 'ActivationFailed', 'RecordMandateActivationFailed', 'mandate'),
     ...same([
+      ['Authorized', 'SuspensionRequested'],
       ['LiveGuarded', 'SuspensionRequested'],
       ['PaperSimulating', 'SuspensionRequested'],
       ['ShadowProbing', 'SuspensionRequested'],
@@ -91,11 +94,13 @@ export const V3_MACHINERY = [
     edge('SuspensionRequested', 'Suspended', 'RecordMandateSuspended', 'mandate'),
     ...same([
       ['Draft', 'RetirementRequested'],
+      ['Authorized', 'RetirementRequested'],
       ['ShadowProbing', 'RetirementRequested'],
       ['PaperSimulating', 'RetirementRequested'],
       ['LiveGuarded', 'RetirementRequested'],
       ['Suspended', 'RetirementRequested'],
       ['PausedByRegimeOrRisk', 'RetirementRequested'],
+      ['ActivationFailed', 'RetirementRequested'],
     ], 'RequestRetireMandate', 'mandate'),
     edge('RetirementRequested', 'Retired', 'RecordMandateRetired', 'mandate'),
   ], {
