@@ -23,6 +23,7 @@ Zero-dependency pure Python stdlib runner implementing the exact frozen RSI-R36/
       * Tracks BOTH realistic VIP0 Maker (4bp RT = 2bp/way) and VIP0 Taker (11bp RT = 5.5bp/way) NAV.
 """
 import argparse
+from bisect import bisect_right
 import hashlib
 import json
 import math
@@ -164,20 +165,39 @@ def fetch_recent_funding(symbol: str, since_ms: int = 0, page_limit: int = 200, 
     return sorted(collected.items(), key=lambda x: x[0])
 
 
-def align_bars_to_common_endpoint(bars_by_sym: dict[str, list[tuple[int, float]]]) -> tuple[int, dict[str, list[float]], dict[str, float]]:
+def align_bars_to_common_endpoint(
+    bars_by_sym: dict[str, list[tuple[int, float]]],
+) -> tuple[int, dict[str, list[float]], dict[str, float], dict[str, list[tuple[int, float]]]]:
     """Align all 8 symbols strictly to the latest completed bar open_ms present across ALL symbols."""
     if not all(bars_by_sym.get(s) for s in MAJORS_8):
-        return 0, {}, {}
+        return 0, {}, {}, {}
     common_open_ms = min(bars_by_sym[s][-1][0] for s in MAJORS_8)
     closes_by_sym: dict[str, list[float]] = {}
     latest_prices: dict[str, float] = {}
+    bar_end_prices_by_sym: dict[str, list[tuple[int, float]]] = {}
     for sym in MAJORS_8:
         trunc = [(ts, px) for ts, px in bars_by_sym[sym] if ts <= common_open_ms]
         if not trunc or trunc[-1][0] != common_open_ms:
-            return 0, {}, {}
+            return 0, {}, {}, {}
         closes_by_sym[sym] = [px for _, px in trunc]
         latest_prices[sym] = trunc[-1][1]
-    return common_open_ms + 3_600_000, closes_by_sym, latest_prices
+        bar_end_prices_by_sym[sym] = [(ts + 3_600_000, px) for ts, px in trunc]
+    return common_open_ms + 3_600_000, closes_by_sym, latest_prices, bar_end_prices_by_sym
+
+
+def lookup_settlement_price(
+    bar_end_prices: list[tuple[int, float]] | None,
+    settlement_ts_ms: int,
+    fallback_px: float,
+) -> float:
+    """Lookup historical completed-bar close price at or immediately preceding funding settlement timestamp."""
+    if not bar_end_prices:
+        return fallback_px
+    ts_list = [x[0] for x in bar_end_prices]
+    idx = bisect_right(ts_list, settlement_ts_ms) - 1
+    if idx >= 0:
+        return float(bar_end_prices[idx][1])
+    return float(bar_end_prices[0][1])
 
 
 def compute_symbol_tsmom_signal(closes: list[float]) -> tuple[float | None, float | None]:
@@ -323,6 +343,7 @@ def apply_mark_funding_and_maybe_rebalance(
     latest_bar_end_ms: int,
     funding_by_sym: dict[str, list[tuple[int, float]]],
     now_iso: str,
+    bar_end_prices_by_sym: dict[str, list[tuple[int, float]]] | None = None,
 ) -> dict | None:
     """Mark persistent position quantities to aligned 1h prices, accrue real funding, and rebalance on new 12h bucket."""
     eq = float(book["equity_usd"])
@@ -348,7 +369,7 @@ def apply_mark_funding_and_maybe_rebalance(
         eq_tk += pnl_tk_usd
         book["cumulative_price_pnl_usd"] = round(float(book["cumulative_price_pnl_usd"]) + pnl_usd, 6)
 
-    # 2. Accrue strictly new real Bybit 8h funding settlements using persistent position quantities
+    # 2. Accrue strictly new real Bybit 8h funding settlements valued at each event's historical settlement price
     last_fts = book.setdefault("last_funding_ts_by_sym", {})
     if book["rebalance_count"] > 0:
         fpnl = 0.0
@@ -356,14 +377,16 @@ def apply_mark_funding_and_maybe_rebalance(
         for sym in MAJORS_8:
             prev_ts = int(last_fts.get(sym) or latest_bar_end_ms)
             events = funding_by_sym.get(sym) or []
-            mark_p = float(latest_prices.get(sym) or prev_prices.get(sym) or 0.0)
+            fallback_p = float(latest_prices.get(sym) or prev_prices.get(sym) or 0.0)
+            hist_series = (bar_end_prices_by_sym or {}).get(sym)
             max_seen = prev_ts
             for fts, frate in events:
                 if fts > prev_ts and fts <= latest_bar_end_ms:
+                    settle_p = lookup_settlement_price(hist_series, fts, fallback_p)
                     # Long pays funding (-qty * price * frate), Short earns funding (-qty * price * frate)
-                    if mark_p > 0.0:
-                        fpnl += -qty_mk[sym] * mark_p * frate
-                        fpnl_tk += -qty_tk[sym] * mark_p * frate
+                    if settle_p > 0.0:
+                        fpnl += -qty_mk[sym] * settle_p * frate
+                        fpnl_tk += -qty_tk[sym] * settle_p * frate
                     if fts > max_seen:
                         max_seen = fts
             last_fts[sym] = max_seen
@@ -396,34 +419,39 @@ def apply_mark_funding_and_maybe_rebalance(
         turnover_mk_usd = 0.0
         turnover_tk_usd = 0.0
         changed_legs = 0
-        # Reserve estimated fee before sizing so post-fee gross leverage stays strictly <= 1.0x
-        est_turn = sum(abs(new_weights[s] - eff_weights[s]) for s in MAJORS_8)
-        eq_avail_mk = max(eq - eq * est_turn * ONEWAY_FEE_MAKER, 0.01)
-        eq_avail_tk = max(eq_tk - eq_tk * est_turn * ONEWAY_FEE_TAKER, 0.01)
-        for sym in MAJORS_8:
-            px = float(latest_prices.get(sym) or 0.0)
-            if px > 0.0:
-                tgt_q_mk = (eq_avail_mk * new_weights[sym]) / px
-                tgt_q_tk = (eq_avail_tk * new_weights[sym]) / px
-                if abs(new_weights[sym] - eff_weights[sym]) < 1e-12:
-                    # Deadband preserved -> keep exact coin quantity untouched (zero trade!)
-                    tgt_q_mk = qty_mk[sym]
-                    tgt_q_tk = qty_tk[sym]
-                dq_mk = abs(tgt_q_mk - qty_mk[sym])
-                dq_tk = abs(tgt_q_tk - qty_tk[sym])
-                if dq_mk * px >= 1e-6:
-                    changed_legs += 1
-                turnover_mk_usd += dq_mk * px
-                turnover_tk_usd += dq_tk * px
-                new_qty_mk[sym] = tgt_q_mk
-                new_qty_tk[sym] = tgt_q_tk
-            else:
-                new_qty_mk[sym] = qty_mk[sym]
-                new_qty_tk[sym] = qty_tk[sym]
+        # Compute target coin quantities, then enforce hard post-fee <= 1.0x gross cap even with deadband-preserved legs
+        def _size_book_legs(eq_cur: float, qty_cur: dict[str, float], oneway_fee: float) -> tuple[dict[str, float], float, float]:
+            est_turn = sum(abs(new_weights[s] - eff_weights[s]) for s in MAJORS_8)
+            eq_avail = max(eq_cur - eq_cur * est_turn * oneway_fee, 0.01)
+            q_new: dict[str, float] = {}
+            for sym in MAJORS_8:
+                px = float(latest_prices.get(sym) or 0.0)
+                if px > 0.0:
+                    if abs(new_weights[sym] - eff_weights[sym]) < 1e-12:
+                        q_new[sym] = qty_cur[sym]
+                    else:
+                        q_new[sym] = (eq_avail * new_weights[sym]) / px
+                else:
+                    q_new[sym] = qty_cur[sym]
+            # Final post-fee gross cap enforcement (converges in <= 2 steps when deadband legs keep gross > post-fee eq)
+            for _ in range(3):
+                turn_usd = sum(abs(q_new[s] - qty_cur[s]) * float(latest_prices.get(s) or 0.0) for s in MAJORS_8)
+                fee_usd = turn_usd * oneway_fee
+                eq_post = max(eq_cur - fee_usd, 0.01)
+                gross_notional = sum(abs(q_new[s]) * float(latest_prices.get(s) or 0.0) for s in MAJORS_8)
+                if gross_notional <= eq_post + 1e-9:
+                    return q_new, turn_usd, fee_usd
+                scale = (eq_post / gross_notional) * (1.0 - 1e-9)
+                q_new = {s: q_new[s] * scale for s in MAJORS_8}
+            turn_usd = sum(abs(q_new[s] - qty_cur[s]) * float(latest_prices.get(s) or 0.0) for s in MAJORS_8)
+            return q_new, turn_usd, turn_usd * oneway_fee
 
+        new_qty_mk, turnover_mk_usd, fee_mk = _size_book_legs(eq, qty_mk, ONEWAY_FEE_MAKER)
+        new_qty_tk, turnover_tk_usd, fee_tk = _size_book_legs(eq_tk, qty_tk, ONEWAY_FEE_TAKER)
+        changed_legs = sum(
+            1 for s in MAJORS_8 if abs(new_qty_mk[s] - qty_mk[s]) * float(latest_prices.get(s) or 0.0) >= 1e-6
+        )
         turnover_frac = turnover_mk_usd / max(eq, 1e-9)
-        fee_mk = turnover_mk_usd * ONEWAY_FEE_MAKER
-        fee_tk = turnover_tk_usd * ONEWAY_FEE_TAKER
         eq = max(eq - fee_mk, 0.01)
         eq_tk = max(eq_tk - fee_tk, 0.01)
         qty_mk = new_qty_mk
@@ -540,7 +568,7 @@ def run_tick(state_dir: Path) -> dict:
             fetch_errors.append(f"{sym}: {exc}")
             bars_by_sym[sym] = []
 
-    latest_bar_end_ms, closes_by_sym, latest_prices = align_bars_to_common_endpoint(bars_by_sym)
+    latest_bar_end_ms, closes_by_sym, latest_prices, bar_end_prices_by_sym = align_bars_to_common_endpoint(bars_by_sym)
     bar_counts = {s: len(closes_by_sym.get(s) or []) for s in MAJORS_8}
     valid_syms = sum(1 for c in bar_counts.values() if c >= MIN_CLOSED_BARS)
     min_bars = min(bar_counts.values()) if bar_counts else 0
@@ -557,6 +585,7 @@ def run_tick(state_dir: Path) -> dict:
                 latest_bar_end_ms,
                 funding_by_sym,
                 now_iso,
+                bar_end_prices_by_sym=bar_end_prices_by_sym,
             )
             if ev is not None:
                 rebal_events.append(ev)

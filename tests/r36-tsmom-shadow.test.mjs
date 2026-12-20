@@ -117,8 +117,9 @@ ev0_back = r.apply_mark_funding_and_maybe_rebalance(b0, c_map, p0, t1 + 7200000,
 assert ev0_back is None
 assert abs(b0["equity_usd"] - eq_before) < 1e-3, f"Path-independence violated: {b0['equity_usd']} vs {eq_before}"
 
-# Verify >12 funding settlements accrue completely when cursor lags
+# Verify >12 funding settlements accrue at their exact historical settlement prices
 f_many = {s: [(t1 + (k + 1) * 300000, 0.0001) for k in range(15)] for s in r.MAJORS_8}
+hist_px = {s: [(t1 + 3600000, 110.0), (t1 + 7200000, 100.0)] for s in r.MAJORS_8}
 b_fund = r.init_book_state("book0_r36_tsmom_f1_majors", False, "2026-12-21T00:00:00Z")
 b_fund["rebalance_count"] = 1
 b_fund["last_rebalance_bucket"] = (t1 + 7200000) // (12 * 3600000)
@@ -126,15 +127,32 @@ b_fund["last_mark_bar_ms"] = t1
 b_fund["last_mark_prices"] = {s: 100.0 for s in r.MAJORS_8}
 b_fund["position_qty"] = {"BTCUSDT": 5.0, **{s: 0.0 for s in r.MAJORS_8[1:]}}
 b_fund["last_funding_ts_by_sym"] = {s: t1 for s in r.MAJORS_8}
-r.apply_mark_funding_and_maybe_rebalance(b_fund, c_map, {s: 100.0 for s in r.MAJORS_8}, t1 + 7200000, f_many, "2026-12-21T02:01:00Z")
-assert abs(b_fund["cumulative_funding_pnl_usd"] - (-0.75)) < 1e-6, f"Expected -0.75 funding across 15 settlements, got {b_fund['cumulative_funding_pnl_usd']}"
+r.apply_mark_funding_and_maybe_rebalance(
+    b_fund, c_map, {s: 100.0 for s in r.MAJORS_8}, t1 + 7200000, f_many, "2026-12-21T02:01:00Z",
+    bar_end_prices_by_sym=hist_px,
+)
+# All 15 events occur <= t1 + 4.5M ms (< t1 + 7.2M ms), so all 15 value at historical price 110.0 -> -5 * 110 * 0.0001 * 15 = -0.825
+assert abs(b_fund["cumulative_funding_pnl_usd"] - (-0.825)) < 1e-6, f"Expected -0.825 historical-price funding, got {b_fund['cumulative_funding_pnl_usd']}"
+
+# Verify post-fee <= 1.0x gross cap even when 4 legs are preserved by deadband and 4 legs flip!
+b_cap = r.init_book_state("book0_r36_tsmom_f1_majors", False, "2026-12-21T00:00:00Z")
+b_cap["rebalance_count"] = 1
+b_cap["last_rebalance_bucket"] = (t1 // (12 * 3600000)) - 1
+b_cap["last_mark_bar_ms"] = t1
+b_cap["last_mark_prices"] = p0
+b_cap["position_qty"] = {s: (125.0 / p0[s]) for s in r.MAJORS_8}
+b_cap["position_qty_taker"] = {s: (125.0 / p0[s]) for s in r.MAJORS_8}
+b_cap["last_funding_ts_by_sym"] = {s: t1 for s in r.MAJORS_8}
+ev_cap = r.apply_mark_funding_and_maybe_rebalance(b_cap, c_map, p0, t1, f_none, "2026-12-21T00:01:00Z")
+assert ev_cap is not None
+assert b_cap["gross_leverage"] <= 1.0 + 1e-9, f"Post-fee gross cap violated with deadband legs: {b_cap['gross_leverage']}"
 
 # Verify common bar endpoint alignment truncates leading symbols to the lagging symbol's bar
 bars_skewed = {
     s: [(t1 - 7200000, 100.0), (t1 - 3600000, 105.0)] if s != "AVAXUSDT" else [(t1 - 7200000, 100.0)]
     for s in r.MAJORS_8
 }
-common_end, aligned_c, aligned_p = r.align_bars_to_common_endpoint(bars_skewed)
+common_end, aligned_c, aligned_p, _ = r.align_bars_to_common_endpoint(bars_skewed)
 assert common_end == t1 - 3600000, f"Expected common end {t1 - 3600000}, got {common_end}"
 assert all(aligned_p[s] == 100.0 for s in r.MAJORS_8), f"Leading symbols were not truncated: {aligned_p}"
 print(json.dumps({"ok": True, "eq0": b0["equity_usd"], "lev0": b0["gross_leverage"], "lev1": b1["gross_leverage"]}))
