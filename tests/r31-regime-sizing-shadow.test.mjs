@@ -347,7 +347,7 @@ test('R31 Tokyo -> MondayV3 3.2.0 projector: schema parity, enum checks, selecti
     writeFileSync(join(tmpDir, 'status.json'), JSON.stringify(localRemote.r31Shadow.status));
     writeFileSync(
       join(tmpDir, 'trades.jsonl'),
-      `${localRemote.r31Shadow.trades.map((t) => JSON.stringify(t)).join('\n')}\n`,
+      `${JSON.stringify({ event: 'close', sym: 'STRKUSDT', book: 'book5_r31_comb_p6_depth_route' })}\n{"event":"open","truncated":\n`,
     );
     const pulled = pullLocalR31Shadow({
       stateDir: tmpDir,
@@ -357,10 +357,21 @@ test('R31 Tokyo -> MondayV3 3.2.0 projector: schema parity, enum checks, selecti
     });
     assert.equal(pulled.host, 'monday-control-plane-gcp');
     assert.equal(pulled.r31Shadow.modelSha256, modelSha);
-    assert.equal(pulled.r31Shadow.trades.length, localRemote.r31Shadow.trades.length);
+    assert.equal(pulled.r31Shadow.trades.length, 1);
+    assert.equal(pulled.r31Shadow.malformedTradeLines, 1);
     const builtLocal = buildR31ShadowV3Batches(pulled, nowMs, { expectedModelSha256: modelSha });
     assert.equal(builtLocal.programId, 'src:program:r31-regime-sizing-shadow-ab');
-    assert.equal(Object.fromEntries(builtLocal.orderedBatches).TradingMandateSource.length, 7);
+    assert.equal(builtLocal.closedTradeCount, 1);
+    const localBySource = Object.fromEntries(builtLocal.orderedBatches);
+    assert.equal(localBySource.TradingMandateSource.length, 7);
+    assert.equal(localBySource.ExecutionReceiptSource[0].properties.providerRef, 'gcp-tyo-control-plane');
+    assert.equal(localBySource.ExecutionReceiptSource[0].properties.computeEndpointResourceId, 'gcp-tyo-control-plane');
+    assert.equal(localBySource.ExecutionReceiptSource[0].properties.verifiedSource, 'gcp-tokyo:monday-r31-regime-shadow');
+    assert.equal(localBySource.ExecutionReceiptSource[0].properties.externalId, 'monday-r31-regime-shadow.service');
+    assert.equal(localBySource.MarginAccountSource[0].properties.nativeSource, 'gcp-tokyo:monday-r31-regime-shadow');
+    assert.equal(localBySource.BalanceSource[0].properties.nativeSource, 'gcp-tokyo:monday-r31-regime-shadow');
+    assert.equal(localBySource.TradingMandateSource[0].properties.computeEndpointResourceId, 'gcp-tyo-control-plane');
+    assert.equal(localBySource.ExecutionTelemetrySource[0].properties.sourceSystem, 'gcp-tokyo:monday-r31-regime-shadow');
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }
