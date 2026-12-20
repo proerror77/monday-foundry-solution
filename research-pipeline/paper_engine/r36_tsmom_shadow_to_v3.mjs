@@ -34,12 +34,12 @@ export const R36_BOOK_METADATA = {
   book0_r36_tsmom_f1_majors: {
     slug: 'book0-r36-tsmom-f1-majors',
     label: 'Book 0 R36 Engine 2 F1 TSMOM Majors (24h/72h/168h/336h Long+Short, 8 Liquid Majors)',
-    benchmark: 'R36 29m (+56.2% Mk4 / +43.1% Tk11) & R37 Sealed (+1.54%, rho=-0.132 vs Wick) ($1000 book)',
+    benchmark: 'Zero-fit volatility-targeted multi-horizon Long+Short TSMOM across 8 liquid Bybit majors ($1000 shadow book; study gov:study:lowfreq-4h-72h-directional-carry-202612)',
   },
   book1_r36_tsmom_f5_long_cash: {
     slug: 'book1-r36-tsmom-f5-long-cash',
     label: 'Book 1 R36 Engine 2 F5 TSMOM Long-Only Cash (Defensive Cash-on-Downtrend Variant)',
-    benchmark: 'R36 29m (+49.8% Mk4, Sharpe +1.24, DD 18.3%) & R37 Sealed (-0.03% flat) ($1000 book)',
+    benchmark: 'Zero-fit volatility-targeted multi-horizon Long-Only Cash TSMOM across 8 liquid Bybit majors ($1000 shadow book; study gov:study:lowfreq-4h-72h-directional-carry-202612)',
   },
 };
 
@@ -150,7 +150,7 @@ export function buildR36TsmomShadowV3Batches(remote, nowMs = Date.now()) {
       title: 'RSI-R36 Engine 2 Multi-Horizon TSMOM Majors 2-Book Shadow (F1 L/S + F5 Long-Cash)',
       archetype: 'TargetExposure',
       paradigm: 'trend_alpha',
-      objective: 'Zero-fit volatility-targeted multi-horizon (24h/72h/168h/336h) time-series momentum across 8 liquid Bybit majors, rebalanced every 12h with real funding accrual (SHADOW_ONLY_ZERO_REAL_MONEY; validated 29m RSI-R36 & sealed holdout RSI-R37)',
+      objective: 'Zero-fit volatility-targeted multi-horizon (24h/72h/168h/336h) time-series momentum across 8 liquid Bybit majors, rebalanced every 12h with real funding accrual (SHADOW_ONLY_ZERO_REAL_MONEY; study gov:study:lowfreq-4h-72h-directional-carry-202612, sealed review gov:study:sealed-holdout-dual-engine-final-202612)',
       executionRules: {
         toxicityGuardMode: 'halt_mandate',
         legFailurePolicy: 'passive_flatten',

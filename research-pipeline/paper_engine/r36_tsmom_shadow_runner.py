@@ -123,26 +123,61 @@ def fetch_closed_1h_klines(symbol: str, now_ms: int, need_bars: int = 380) -> li
     return bars[-need_bars:]
 
 
-def fetch_recent_funding(symbol: str, limit: int = 12) -> list[tuple[int, float]]:
-    """Fetch recent settled Bybit funding events [(ts_ms, rate_decimal), ...] sorted ascending."""
-    qs = urllib.parse.urlencode({
-        "category": "linear",
-        "symbol": symbol,
-        "limit": str(limit),
-    })
-    payload = http_get_json(f"{BYBIT_BASE_URL}/v5/market/funding/history?{qs}")
-    rows = (payload.get("result") or {}).get("list") or []
-    out = []
-    for r in rows:
-        try:
-            ts_ms = int(r["fundingRateTimestamp"])
-            rate = float(r["fundingRate"])
-            if math.isfinite(rate):
-                out.append((ts_ms, rate))
-        except (KeyError, TypeError, ValueError):
-            continue
-    out.sort(key=lambda x: x[0])
-    return out
+def fetch_recent_funding(symbol: str, since_ms: int = 0, page_limit: int = 200, max_pages: int = 10) -> list[tuple[int, float]]:
+    """Fetch settled Bybit funding events [(ts_ms, rate_decimal), ...] ascending, paginating back to since_ms."""
+    collected: dict[int, float] = {}
+    end_ms: int | None = None
+    covered = (since_ms <= 0)
+    for _ in range(max_pages):
+        params = {
+            "category": "linear",
+            "symbol": symbol,
+            "limit": str(page_limit),
+        }
+        if end_ms is not None:
+            params["endTime"] = str(end_ms)
+        qs = urllib.parse.urlencode(params)
+        payload = http_get_json(f"{BYBIT_BASE_URL}/v5/market/funding/history?{qs}")
+        rows = (payload.get("result") or {}).get("list") or []
+        if not rows:
+            covered = True
+            break
+        earliest_ts = None
+        for r in rows:
+            try:
+                ts_ms = int(r["fundingRateTimestamp"])
+                rate = float(r["fundingRate"])
+                if math.isfinite(rate):
+                    collected[ts_ms] = rate
+                    if earliest_ts is None or ts_ms < earliest_ts:
+                        earliest_ts = ts_ms
+            except (KeyError, TypeError, ValueError):
+                continue
+        if earliest_ts is None:
+            break
+        if since_ms <= 0 or earliest_ts <= since_ms or len(rows) < page_limit:
+            covered = True
+            break
+        end_ms = earliest_ts - 1
+    if since_ms > 0 and not covered:
+        raise RuntimeError(f"Funding history for {symbol} did not reach persisted cursor {since_ms} within {max_pages} pages")
+    return sorted(collected.items(), key=lambda x: x[0])
+
+
+def align_bars_to_common_endpoint(bars_by_sym: dict[str, list[tuple[int, float]]]) -> tuple[int, dict[str, list[float]], dict[str, float]]:
+    """Align all 8 symbols strictly to the latest completed bar open_ms present across ALL symbols."""
+    if not all(bars_by_sym.get(s) for s in MAJORS_8):
+        return 0, {}, {}
+    common_open_ms = min(bars_by_sym[s][-1][0] for s in MAJORS_8)
+    closes_by_sym: dict[str, list[float]] = {}
+    latest_prices: dict[str, float] = {}
+    for sym in MAJORS_8:
+        trunc = [(ts, px) for ts, px in bars_by_sym[sym] if ts <= common_open_ms]
+        if not trunc or trunc[-1][0] != common_open_ms:
+            return 0, {}, {}
+        closes_by_sym[sym] = [px for _, px in trunc]
+        latest_prices[sym] = trunc[-1][1]
+    return common_open_ms + 3_600_000, closes_by_sym, latest_prices
 
 
 def compute_symbol_tsmom_signal(closes: list[float]) -> tuple[float | None, float | None]:
@@ -261,6 +296,8 @@ def init_book_state(book_key: str, long_only: bool, now_iso: str) -> dict:
         "ret_pct": 0.0,
         "ret_taker_pct": 0.0,
         "weights": {s: 0.0 for s in MAJORS_8},
+        "position_qty": {s: 0.0 for s in MAJORS_8},
+        "position_qty_taker": {s: 0.0 for s in MAJORS_8},
         "last_mark_prices": {},
         "last_mark_bar_ms": 0,
         "last_rebalance_bucket": 0,
@@ -287,45 +324,50 @@ def apply_mark_funding_and_maybe_rebalance(
     funding_by_sym: dict[str, list[tuple[int, float]]],
     now_iso: str,
 ) -> dict | None:
-    """Mark open weights to latest completed 1h prices, accrue real funding, and rebalance on new 12h bucket."""
-    weights = {s: float(book["weights"].get(s, 0.0)) for s in MAJORS_8}
+    """Mark persistent position quantities to aligned 1h prices, accrue real funding, and rebalance on new 12h bucket."""
     eq = float(book["equity_usd"])
     eq_tk = float(book["equity_taker_usd"])
-
-    # 1. Mark-to-market price PnL from last_mark_prices -> latest_prices (only if bar advanced)
     prev_prices = book.get("last_mark_prices") or {}
-    if latest_bar_end_ms > int(book.get("last_mark_bar_ms") or 0) and prev_prices:
-        bar_price_ret = 0.0
+    # Migrate/initialize signed coin quantities (path-independent PnL between 12h rebalances!)
+    qty_mk = {s: float((book.get("position_qty") or {}).get(s, 0.0)) for s in MAJORS_8}
+    qty_tk = {s: float((book.get("position_qty_taker") or {}).get(s, 0.0)) for s in MAJORS_8}
+
+    # 1. Mark-to-market price PnL using fixed position quantities ONLY when aligned bar endpoint advances
+    bar_advanced = latest_bar_end_ms > int(book.get("last_mark_bar_ms") or 0)
+    if bar_advanced and prev_prices:
+        pnl_usd = 0.0
+        pnl_tk_usd = 0.0
         for sym in MAJORS_8:
-            w = weights[sym]
             p0 = float(prev_prices.get(sym) or 0.0)
             p1 = float(latest_prices.get(sym) or 0.0)
-            if w != 0.0 and p0 > 0.0 and p1 > 0.0:
-                bar_price_ret += w * ((p1 - p0) / p0)
-        pnl_usd = eq * bar_price_ret
-        pnl_tk_usd = eq_tk * bar_price_ret
+            if p0 > 0.0 and p1 > 0.0:
+                dp = p1 - p0
+                pnl_usd += qty_mk[sym] * dp
+                pnl_tk_usd += qty_tk[sym] * dp
         eq += pnl_usd
         eq_tk += pnl_tk_usd
         book["cumulative_price_pnl_usd"] = round(float(book["cumulative_price_pnl_usd"]) + pnl_usd, 6)
 
-    # 2. Accrue strictly new real Bybit 8h funding settlements (after book initialized!)
+    # 2. Accrue strictly new real Bybit 8h funding settlements using persistent position quantities
     last_fts = book.setdefault("last_funding_ts_by_sym", {})
     if book["rebalance_count"] > 0:
-        fund_ret = 0.0
+        fpnl = 0.0
+        fpnl_tk = 0.0
         for sym in MAJORS_8:
             prev_ts = int(last_fts.get(sym) or latest_bar_end_ms)
             events = funding_by_sym.get(sym) or []
+            mark_p = float(latest_prices.get(sym) or prev_prices.get(sym) or 0.0)
             max_seen = prev_ts
             for fts, frate in events:
-                if fts > prev_ts:
-                    # Long pays funding (-w * frate), Short receives funding (-w * frate where w < 0)
-                    fund_ret += -weights[sym] * frate
+                if fts > prev_ts and fts <= latest_bar_end_ms:
+                    # Long pays funding (-qty * price * frate), Short earns funding (-qty * price * frate)
+                    if mark_p > 0.0:
+                        fpnl += -qty_mk[sym] * mark_p * frate
+                        fpnl_tk += -qty_tk[sym] * mark_p * frate
                     if fts > max_seen:
                         max_seen = fts
             last_fts[sym] = max_seen
-        if fund_ret != 0.0:
-            fpnl = eq * fund_ret
-            fpnl_tk = eq_tk * fund_ret
+        if fpnl != 0.0 or fpnl_tk != 0.0:
             eq += fpnl
             eq_tk += fpnl_tk
             book["cumulative_funding_pnl_usd"] = round(float(book["cumulative_funding_pnl_usd"]) + fpnl, 6)
@@ -335,25 +377,67 @@ def apply_mark_funding_and_maybe_rebalance(
             events = funding_by_sym.get(sym) or []
             last_fts[sym] = max(latest_bar_end_ms, int(events[-1][0])) if events else latest_bar_end_ms
 
-    # 3. Check if a new 12h UTC boundary has closed (idempotent!)
+    eq = max(eq, 0.01)
+    eq_tk = max(eq_tk, 0.01)
+
+    # Compute current effective weights from persistent quantities & latest prices
+    eff_weights = {
+        s: (qty_mk[s] * float(latest_prices[s]) / eq) if (s in latest_prices and latest_prices[s] > 0.0) else 0.0
+        for s in MAJORS_8
+    }
+
+    # 3. Check if a new 12h UTC boundary has closed (ONLY scheduled rebalances resize position quantities!)
     rebal_bucket = latest_bar_end_ms // (REBAL_HOURS * 3_600_000)
     rebal_event = None
     if rebal_bucket > int(book.get("last_rebalance_bucket") or 0):
-        new_weights, diag = compute_target_weights(closes_by_sym, weights, long_only=bool(book["long_only"]))
-        turnover = sum(abs(new_weights[s] - weights[s]) for s in MAJORS_8)
-        changed_legs = sum(1 for s in MAJORS_8 if abs(new_weights[s] - weights[s]) >= 1e-6)
-        fee_mk = eq * turnover * ONEWAY_FEE_MAKER
-        fee_tk = eq_tk * turnover * ONEWAY_FEE_TAKER
-        eq -= fee_mk
-        eq_tk -= fee_tk
-        weights = new_weights
+        new_weights, diag = compute_target_weights(closes_by_sym, eff_weights, long_only=bool(book["long_only"]))
+        new_qty_mk: dict[str, float] = {}
+        new_qty_tk: dict[str, float] = {}
+        turnover_mk_usd = 0.0
+        turnover_tk_usd = 0.0
+        changed_legs = 0
+        # Reserve estimated fee before sizing so post-fee gross leverage stays strictly <= 1.0x
+        est_turn = sum(abs(new_weights[s] - eff_weights[s]) for s in MAJORS_8)
+        eq_avail_mk = max(eq - eq * est_turn * ONEWAY_FEE_MAKER, 0.01)
+        eq_avail_tk = max(eq_tk - eq_tk * est_turn * ONEWAY_FEE_TAKER, 0.01)
+        for sym in MAJORS_8:
+            px = float(latest_prices.get(sym) or 0.0)
+            if px > 0.0:
+                tgt_q_mk = (eq_avail_mk * new_weights[sym]) / px
+                tgt_q_tk = (eq_avail_tk * new_weights[sym]) / px
+                if abs(new_weights[sym] - eff_weights[sym]) < 1e-12:
+                    # Deadband preserved -> keep exact coin quantity untouched (zero trade!)
+                    tgt_q_mk = qty_mk[sym]
+                    tgt_q_tk = qty_tk[sym]
+                dq_mk = abs(tgt_q_mk - qty_mk[sym])
+                dq_tk = abs(tgt_q_tk - qty_tk[sym])
+                if dq_mk * px >= 1e-6:
+                    changed_legs += 1
+                turnover_mk_usd += dq_mk * px
+                turnover_tk_usd += dq_tk * px
+                new_qty_mk[sym] = tgt_q_mk
+                new_qty_tk[sym] = tgt_q_tk
+            else:
+                new_qty_mk[sym] = qty_mk[sym]
+                new_qty_tk[sym] = qty_tk[sym]
 
-        book["weights"] = {s: round(float(weights[s]), 6) for s in MAJORS_8}
+        turnover_frac = turnover_mk_usd / max(eq, 1e-9)
+        fee_mk = turnover_mk_usd * ONEWAY_FEE_MAKER
+        fee_tk = turnover_tk_usd * ONEWAY_FEE_TAKER
+        eq = max(eq - fee_mk, 0.01)
+        eq_tk = max(eq_tk - fee_tk, 0.01)
+        qty_mk = new_qty_mk
+        qty_tk = new_qty_tk
+        eff_weights = {
+            s: (qty_mk[s] * float(latest_prices[s]) / eq) if (s in latest_prices and latest_prices[s] > 0.0) else 0.0
+            for s in MAJORS_8
+        }
+
         book["last_rebalance_bucket"] = int(rebal_bucket)
         book["last_rebalance_at"] = now_iso
         book["rebalance_count"] = int(book["rebalance_count"]) + 1
         book["trade_leg_count"] = int(book["trade_leg_count"]) + changed_legs
-        book["cumulative_turnover"] = round(float(book["cumulative_turnover"]) + turnover, 6)
+        book["cumulative_turnover"] = round(float(book["cumulative_turnover"]) + turnover_frac, 6)
         book["cumulative_fee_maker_usd"] = round(float(book["cumulative_fee_maker_usd"]) + fee_mk, 6)
         book["cumulative_fee_taker_usd"] = round(float(book["cumulative_fee_taker_usd"]) + fee_tk, 6)
         rebal_event = {
@@ -362,24 +446,26 @@ def apply_mark_funding_and_maybe_rebalance(
             "timestamp": now_iso,
             "bar_end_ms": int(latest_bar_end_ms),
             "rebal_bucket": int(rebal_bucket),
-            "turnover": round(turnover, 6),
+            "turnover": round(turnover_frac, 6),
             "changed_legs": changed_legs,
             "fee_maker_usd": round(fee_mk, 6),
             "fee_taker_usd": round(fee_tk, 6),
             "equity_usd": round(eq, 4),
             "equity_taker_usd": round(eq_tk, 4),
-            "weights": book["weights"],
+            "weights": {s: round(float(eff_weights[s]), 6) for s in MAJORS_8},
+            "position_qty": {s: round(float(qty_mk[s]), 8) for s in MAJORS_8},
             "prices": {s: latest_prices.get(s) for s in MAJORS_8},
             "signals": diag,
         }
 
-    # 4. Update mark state, drawdown, and exposure summary
-    if latest_bar_end_ms >= int(book.get("last_mark_bar_ms") or 0):
+    # 4. Update mark state ONLY when bar advanced or on initial baseline seed
+    if bar_advanced or not prev_prices:
         book["last_mark_prices"] = {s: latest_prices[s] for s in MAJORS_8 if s in latest_prices}
         book["last_mark_bar_ms"] = int(latest_bar_end_ms)
 
-    eq = max(eq, 0.01)
-    eq_tk = max(eq_tk, 0.01)
+    book["position_qty"] = {s: round(float(qty_mk[s]), 10) for s in MAJORS_8}
+    book["position_qty_taker"] = {s: round(float(qty_tk[s]), 10) for s in MAJORS_8}
+    book["weights"] = {s: round(float(eff_weights[s]), 6) for s in MAJORS_8}
     book["equity_usd"] = round(eq, 4)
     book["equity_taker_usd"] = round(eq_tk, 4)
     book["peak_equity_usd"] = round(max(float(book["peak_equity_usd"]), eq), 4)
@@ -390,8 +476,8 @@ def apply_mark_funding_and_maybe_rebalance(
     book["max_dd_taker_pct"] = round(max(float(book["max_dd_taker_pct"]), dd_tk), 4)
     book["ret_pct"] = round((eq - INITIAL_NAV_USD) / INITIAL_NAV_USD * 100.0, 4)
     book["ret_taker_pct"] = round((eq_tk - INITIAL_NAV_USD) / INITIAL_NAV_USD * 100.0, 4)
-    book["gross_leverage"] = round(sum(abs(v) for v in weights.values()), 6)
-    book["net_exposure"] = round(sum(weights.values()), 6)
+    book["gross_leverage"] = round(sum(abs(v) for v in eff_weights.values()), 6)
+    book["net_exposure"] = round(sum(eff_weights.values()), 6)
     return rebal_event
 
 
@@ -435,29 +521,29 @@ def run_tick(state_dir: Path) -> dict:
     journal_path = state_dir / "rebalances.jsonl"
 
     state = load_or_init_state(status_path, now_iso)
-    closes_by_sym: dict[str, list[float]] = {}
-    latest_prices: dict[str, float] = {}
+    bars_by_sym: dict[str, list[tuple[int, float]]] = {}
     funding_by_sym: dict[str, list[tuple[int, float]]] = {}
-    bar_counts: dict[str, int] = {}
-    latest_bar_ends: list[int] = []
     fetch_errors: list[str] = []
 
     for sym in MAJORS_8:
+        # Find earliest persisted funding cursor across active books so backfill never skips unpaid settlements
+        cursors = [
+            int((bk.get("last_funding_ts_by_sym") or {}).get(sym) or 0)
+            for bk in state["books"].values()
+            if int(bk.get("rebalance_count") or 0) > 0
+        ]
+        since_ms = min((c for c in cursors if c > 0), default=0)
         try:
-            bars = fetch_closed_1h_klines(sym, now_ms, need_bars=380)
-            closes_by_sym[sym] = [px for _, px in bars]
-            bar_counts[sym] = len(bars)
-            if bars:
-                latest_prices[sym] = bars[-1][1]
-                latest_bar_ends.append(bars[-1][0] + 3_600_000)
-            funding_by_sym[sym] = fetch_recent_funding(sym, limit=12)
+            bars_by_sym[sym] = fetch_closed_1h_klines(sym, now_ms, need_bars=380)
+            funding_by_sym[sym] = fetch_recent_funding(sym, since_ms=since_ms)
         except Exception as exc:
             fetch_errors.append(f"{sym}: {exc}")
-            bar_counts[sym] = 0
+            bars_by_sym[sym] = []
 
+    latest_bar_end_ms, closes_by_sym, latest_prices = align_bars_to_common_endpoint(bars_by_sym)
+    bar_counts = {s: len(closes_by_sym.get(s) or []) for s in MAJORS_8}
     valid_syms = sum(1 for c in bar_counts.values() if c >= MIN_CLOSED_BARS)
     min_bars = min(bar_counts.values()) if bar_counts else 0
-    latest_bar_end_ms = min(latest_bar_ends) if latest_bar_ends else 0
     feed_healthy = (len(fetch_errors) == 0) and (valid_syms == len(MAJORS_8)) and (latest_bar_end_ms > 0)
     armed = feed_healthy and (min_bars >= MIN_CLOSED_BARS)
 

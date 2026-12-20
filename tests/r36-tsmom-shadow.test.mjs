@@ -106,18 +106,43 @@ assert b0["gross_leverage"] <= 1.0 + 1e-9 and b1["gross_leverage"] <= 1.0 + 1e-9
 assert all(b1["weights"][s] >= 0.0 for s in r.MAJORS_8)
 assert any(b0["weights"][s] < 0.0 for s in r.MAJORS_8)
 
-# Same 12h bucket tick (+1h) must NOT rebalance again, but MUST mark price and accrue new funding!
-p1 = {s: (p0[s] * 1.01 if i < 4 else p0[s] * 0.99) for i, s in enumerate(r.MAJORS_8)}
-f1 = {s: [(t1 - 28800000, 0.0001), (t1 + 3600000, 0.0002)] for s in r.MAJORS_8}
-ev0_same = r.apply_mark_funding_and_maybe_rebalance(b0, c_map, p1, t1 + 3600000, f1, "2026-12-21T01:01:00Z")
+# Same 12h bucket tick (+1h) must NOT rebalance again, MUST mark price via fixed qty, and MUST be path-independent (100->110->100 == unchanged)!
+p1 = {s: (p0[s] * 1.10 if i < 4 else p0[s] * 0.90) for i, s in enumerate(r.MAJORS_8)}
+f_none = {s: [(t1 - 28800000, 0.0001)] for s in r.MAJORS_8}
+eq_before = b0["equity_usd"]
+ev0_same = r.apply_mark_funding_and_maybe_rebalance(b0, c_map, p1, t1 + 3600000, f_none, "2026-12-21T01:01:00Z")
 assert ev0_same is None, "Must not rebalance twice in same 12h bucket"
-assert b0["equity_usd"] > 1000.0, f"Expected positive MTM PnL, got {b0['equity_usd']}"
+assert b0["equity_usd"] > eq_before, f"Expected positive MTM PnL, got {b0['equity_usd']}"
+ev0_back = r.apply_mark_funding_and_maybe_rebalance(b0, c_map, p0, t1 + 7200000, f_none, "2026-12-21T02:01:00Z")
+assert ev0_back is None
+assert abs(b0["equity_usd"] - eq_before) < 1e-3, f"Path-independence violated: {b0['equity_usd']} vs {eq_before}"
+
+# Verify >12 funding settlements accrue completely when cursor lags
+f_many = {s: [(t1 + (k + 1) * 300000, 0.0001) for k in range(15)] for s in r.MAJORS_8}
+b_fund = r.init_book_state("book0_r36_tsmom_f1_majors", False, "2026-12-21T00:00:00Z")
+b_fund["rebalance_count"] = 1
+b_fund["last_rebalance_bucket"] = (t1 + 7200000) // (12 * 3600000)
+b_fund["last_mark_bar_ms"] = t1
+b_fund["last_mark_prices"] = {s: 100.0 for s in r.MAJORS_8}
+b_fund["position_qty"] = {"BTCUSDT": 5.0, **{s: 0.0 for s in r.MAJORS_8[1:]}}
+b_fund["last_funding_ts_by_sym"] = {s: t1 for s in r.MAJORS_8}
+r.apply_mark_funding_and_maybe_rebalance(b_fund, c_map, {s: 100.0 for s in r.MAJORS_8}, t1 + 7200000, f_many, "2026-12-21T02:01:00Z")
+assert abs(b_fund["cumulative_funding_pnl_usd"] - (-0.75)) < 1e-6, f"Expected -0.75 funding across 15 settlements, got {b_fund['cumulative_funding_pnl_usd']}"
+
+# Verify common bar endpoint alignment truncates leading symbols to the lagging symbol's bar
+bars_skewed = {
+    s: [(t1 - 7200000, 100.0), (t1 - 3600000, 105.0)] if s != "AVAXUSDT" else [(t1 - 7200000, 100.0)]
+    for s in r.MAJORS_8
+}
+common_end, aligned_c, aligned_p = r.align_bars_to_common_endpoint(bars_skewed)
+assert common_end == t1 - 3600000, f"Expected common end {t1 - 3600000}, got {common_end}"
+assert all(aligned_p[s] == 100.0 for s in r.MAJORS_8), f"Leading symbols were not truncated: {aligned_p}"
 print(json.dumps({"ok": True, "eq0": b0["equity_usd"], "lev0": b0["gross_leverage"], "lev1": b1["gross_leverage"]}))
 `;
   const checkOut = execFileSync('python3', ['-c', pyCheck], { encoding: 'utf8' });
   const checkParsed = JSON.parse(checkOut);
   assert.equal(checkParsed.ok, true);
-  assert.ok(checkParsed.eq0 > 1000.0);
+  assert.ok(checkParsed.eq0 > 999.0 && checkParsed.eq0 <= 1000.0);
 });
 
 test('buildR36TsmomShadowV3Batches projects both books with valid MondayV3 TargetExposure schema', () => {
