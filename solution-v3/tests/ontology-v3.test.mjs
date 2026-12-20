@@ -57,7 +57,6 @@ test('MondayV3 3.5.3 compiles cleanly with 28 orthogonal business objects (+ Sce
   assert.ok(model.links.has('VenueApiChangeNoticeSurface'));
   assert.ok(model.links.has('OperationalReviewVenueApiSurface'));
   assert.ok(model.links.has('OperationalReviewVenueApiChangeNotice'));
-  assert.ok(model.links.has('ExecutionReceiptMandate'), 'ExecutionReceipt must preserve permanent historical mandate provenance link');
   assert.ok(model.document.objectTypes.length < v2.objectTypes.length);
 
   // Every typeGroup and objectType has Chinese displayName
@@ -94,6 +93,8 @@ test('Orthogonal Market/Instrument separation & Platform Resource eviction invar
   assert.equal(model.links.has('ExecutionTelemetryMandate'), false, 'Time-windowed ExecutionTelemetry must not fan out standing-object relations');
   assert.equal(model.links.has('ExecutionTelemetryPortfolio'), false);
   assert.equal(model.links.has('ExecutionTelemetryMarket'), false);
+  assert.equal(model.links.has('ExecutionReceiptMandate'), false, 'High-frequency ExecutionReceipt must use key-only mandateRef and never fan out unbounded mandate links');
+  assert.ok(model.object('ExecutionReceipt').properties.mandateRef, 'ExecutionReceipt must expose key-only mandateRef provenance field');
   assert.equal(V3_MULTI_CLOUD_ENDPOINTS.length, 1, 'Only real verified reachable ComputeEndpoints are declared (zero fake cloud placeholders)');
   for (const ep of V3_MULTI_CLOUD_ENDPOINTS) {
     assert.doesNotMatch(ep.endpointUrl, /colab\.research\.google\.com|aiplatform\.googleapis\.com|aliyuncs\.com|amazonaws\.com/, 'No placeholder cloud URLs permitted');

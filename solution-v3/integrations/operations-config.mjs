@@ -81,7 +81,7 @@ export function buildV3OperationsSpec() {
       ],
       links: [
         'program', 'portfolio', 'marginAccounts', 'targetMarkets', 'riskPolicy',
-        'lastReceipt', 'receipts', 'positionGroups', 'discoveredOpportunities', 'reviews',
+        'lastReceipt', 'positionGroups', 'discoveredOpportunities', 'reviews',
       ],
       actions: [
         'ApproveMandate', 'ActivateMandate', 'RequestSuspendMandate',

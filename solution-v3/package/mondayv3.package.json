@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.5.3",
-  "digest": "10ded1d7236cec421a841476996c30d8235d0cab4e4ef78706981c15beb2b15b",
+  "digest": "b21d91b81e15ba2ad40250db61cb262cfc380267324c502c32d2fda39e94909b",
   "document": {
     "id": "MondayV3",
     "version": "3.5.3",
@@ -3868,10 +3868,11 @@
             ]
           },
           "mandateRef": {
-            "description": "所属前线驻场作战令（永久保留历史回执血缘，不被最新回执指针覆盖）",
+            "description": "所属前线驻场作战令主键（仅保留标量主键，不建随时间无限扇出的关系边；最新回执指针由 TradingMandateLastReceipt 维护）",
             "schema": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+              "minLength": 1,
+              "maxLength": 4000
             },
             "required": false
           },
@@ -10378,20 +10379,6 @@
         }
       },
       {
-        "apiName": "ExecutionReceiptMandate",
-        "description": "所属前线驻场作战令（永久保留历史回执血缘，不被最新回执指针覆盖）",
-        "from": {
-          "type": "ExecutionReceipt",
-          "name": "mandate",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "TradingMandate",
-          "name": "receipts",
-          "cardinality": "many"
-        }
-      },
-      {
         "apiName": "TradingMandateProgram",
         "description": "加载的可执行剧本程序",
         "from": {
@@ -13912,7 +13899,7 @@
       },
       {
         "apiName": "RecordExecutionReceipt",
-        "description": "登记前线宿主机验签执行回执（ExecutionReceipt），并在指定 mandateRef 时自动建立永久历史关联边 ExecutionReceiptMandate",
+        "description": "登记前线宿主机验签执行回执（ExecutionReceipt），支持记录标量 mandateRef 归属主键（不建无界扇出关系边）",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -16421,7 +16408,7 @@
       },
       {
         "apiName": "RecordExecutionReceipt",
-        "description": "记录前线 Rust 宿主机守护进程回写的验签执行回执（支持自动建立永久历史 ExecutionReceiptMandate 血缘）",
+        "description": "记录前线 Rust 宿主机守护进程回写的验签执行回执（支持记录标量 mandateRef 归属主键，避免高频回执关系边随时间无限扇出）",
         "parameters": {
           "type": "object",
           "additionalProperties": false,

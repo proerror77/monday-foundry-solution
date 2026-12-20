@@ -842,7 +842,7 @@ export const EDIT_FUNCTIONS = [
   },
   {
     apiName: 'RecordExecutionReceipt',
-    description: '登记前线宿主机验签执行回执（ExecutionReceipt），并在指定 mandateRef 时自动建立永久历史关联边 ExecutionReceiptMandate',
+    description: '登记前线宿主机验签执行回执（ExecutionReceipt），支持记录标量 mandateRef 归属主键（不建无界扇出关系边）',
     parameters: {
       type: 'object',
       additionalProperties: false,

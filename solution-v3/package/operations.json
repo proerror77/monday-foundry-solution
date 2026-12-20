@@ -362,7 +362,6 @@
         "targetMarkets",
         "riskPolicy",
         "lastReceipt",
-        "receipts",
         "positionGroups",
         "discoveredOpportunities",
         "reviews"

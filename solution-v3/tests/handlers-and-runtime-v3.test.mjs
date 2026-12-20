@@ -1826,7 +1826,7 @@ test('3.5.3: strict Machinery FSM submission guards, governance create links, Ex
     /Single-writer violation/i,
   );
 
-  // 6. RecordExecutionReceipt + Mandate transitions preserve permanent ExecutionReceiptMandate history on BOTH receipts
+  // 6. RecordExecutionReceipt + Mandate transitions record key-only mandateRef without unbounded receipt links
   await edits.RecordExecutionReceipt({
     receiptId: 'rcpt:hist:1',
     title: 'Activation Receipt',
@@ -1852,17 +1852,54 @@ test('3.5.3: strict Machinery FSM submission guards, governance create links, Ex
     payloadDigest: SHA_B,
     verifiedSource: 'monday-executor',
   }, g.context('strategy-deployment-agent'));
-  assert.ok(g.createdLinks.some((l) => l.type === 'ExecutionReceiptMandate' && l.from.id === 'rcpt:hist:1' && l.to.id === 'gov:m:auth'));
+  assert.equal(g.records.get('ExecutionReceipt:rcpt:hist:1').properties.mandateRef, 'gov:m:auth');
   await edits.ActivateMandate({ mandate: { type: 'TradingMandate', id: 'gov:m:auth' } }, g.context('strategy-deployment-agent'));
   await edits.RecordMandateActivated({ mandate: { type: 'TradingMandate', id: 'gov:m:auth' }, receipt: { type: 'ExecutionReceipt', id: 'rcpt:hist:1' } }, g.context('strategy-deployment-agent'));
   await edits.RequestSuspendMandate({ mandate: { type: 'TradingMandate', id: 'gov:m:auth' } }, g.context('strategy-deployment-agent'));
   await edits.RecordMandateSuspended({ mandate: { type: 'TradingMandate', id: 'gov:m:auth' }, receipt: { type: 'ExecutionReceipt', id: 'rcpt:hist:2' } }, g.context('strategy-deployment-agent'));
   assert.equal((await g.objects.follow({ type: 'TradingMandate', id: 'gov:m:auth' }, 'lastReceipt')).map((x) => x.ref.id).join(','), 'rcpt:hist:2');
-  assert.equal((await g.objects.follow({ type: 'ExecutionReceipt', id: 'rcpt:hist:1' }, 'mandate')).map((x) => x.ref.id).join(','), 'gov:m:auth');
-  assert.equal((await g.objects.follow({ type: 'ExecutionReceipt', id: 'rcpt:hist:2' }, 'mandate')).map((x) => x.ref.id).join(','), 'gov:m:auth');
+  assert.equal(g.records.get('ExecutionReceipt:rcpt:hist:1').properties.mandateRef, 'gov:m:auth');
   assert.equal(g.records.get('ExecutionReceipt:rcpt:hist:2').properties.mandateRef, 'gov:m:auth');
 
-  // 7. ConfirmTradingDecisionOutcome auto-links all upstream DecisionLog & DecisionObservation provenance edges
+  // 7. ConfirmTradingDecisionOutcome rejects conflicting observation links fail-closed and emits upstream provenance links
+  const gConflict = mockGraph(
+    {
+      'DecisionLog:dec:conflict': { id: 'dec:conflict', name: 'Already Linked Decision', state: 'ready_for_review' },
+      'DecisionObservation:obs:old': { id: 'obs:old', decisionId: 'dec:conflict', observedAt: AT, evidence: 'live_readonly', metrics: {} },
+      'DecisionObservation:obs:new': { id: 'obs:new', decisionId: 'dec:conflict', observedAt: AT, evidence: 'live_readonly', metrics: {} },
+    },
+    {
+      'DecisionLog:dec:conflict:observation': [{ type: 'DecisionObservation', id: 'obs:old' }],
+    },
+  );
+  assert.equal(
+    await guards.DecisionOutcomeIsVerifiable(
+      { decision: { type: 'DecisionLog', id: 'dec:conflict' }, observation: { type: 'DecisionObservation', id: 'obs:new' } },
+      { objects: gConflict.objects },
+    ),
+    false,
+    'DecisionOutcomeIsVerifiable must reject a conflicting observation link',
+  );
+  assert.equal(
+    await guards.DecisionOutcomeIsVerifiable(
+      { decision: { type: 'DecisionLog', id: 'dec:conflict' }, observation: { type: 'DecisionObservation', id: 'obs:old' } },
+      { objects: gConflict.objects },
+    ),
+    true,
+    'DecisionOutcomeIsVerifiable must allow matching already-linked observation',
+  );
+  await assert.rejects(
+    edits.ConfirmTradingDecisionOutcome({
+      decision: { type: 'DecisionLog', id: 'dec:conflict' },
+      revision: 1,
+      observation: { type: 'DecisionObservation', id: 'obs:new' },
+      assessment: 'supported',
+      lesson: 'Should fail closed on conflicting observation edge',
+      appliesWhen: 'Always',
+    }, gConflict.context('independent-evaluator')),
+    /Conflicting DecisionLogObservation link/i,
+  );
+
   await edits.ConfirmTradingDecisionOutcome({
     decision: { type: 'DecisionLog', id: 'dec:cur' },
     revision: 1,

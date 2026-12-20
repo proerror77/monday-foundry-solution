@@ -382,7 +382,10 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     if (!d || !o) return false;
     const openStates = new Set(['pending_observation', 'ready_for_review']);
     if (!openStates.has(d.properties.state)) return false;
-    return o.properties.decisionId === decision.id;
+    if (o.properties.decisionId !== decision.id) return false;
+    const existingObs = await objects.follow(decision, 'observation');
+    if (existingObs.some((item) => item.ref.id !== observation.id)) return false;
+    return true;
   },
   };
   for (const fn of Object.values(guardHandlers)) {

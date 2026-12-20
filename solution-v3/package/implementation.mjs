@@ -218,15 +218,6 @@ const V3_DOMAIN_RELATIONS = [
   },
   {
     "domain": "Strategy",
-    "type": "ExecutionReceipt",
-    "key": "mandateRef",
-    "link": "ExecutionReceiptMandate",
-    "name": "mandate",
-    "to": "TradingMandate",
-    "many": false
-  },
-  {
-    "domain": "Strategy",
     "type": "TradingMandate",
     "key": "programRef",
     "link": "TradingMandateProgram",
@@ -1251,7 +1242,10 @@ function createGuards({ machineryTransitions = {} } = {}) {
     if (!d || !o) return false;
     const openStates = new Set(['pending_observation', 'ready_for_review']);
     if (!openStates.has(d.properties.state)) return false;
-    return o.properties.decisionId === decision.id;
+    if (o.properties.decisionId !== decision.id) return false;
+    const existingObs = await objects.follow(decision, 'observation');
+    if (existingObs.some((item) => item.ref.id !== observation.id)) return false;
+    return true;
   },
   };
   for (const fn of Object.values(guardHandlers)) {
@@ -2666,14 +2660,16 @@ function createEdits({ domainRelations }) {
     if (!to?.id) return false;
     const existing = await graph.follow(from, nav);
     if (existing.some((item) => item.ref.id === to.id)) return false;
-    if (single && existing.length > 0) return false;
+    if (single && existing.length > 0) {
+      throw new Error(`Conflicting ${linkType} link on ${from.type}:${from.id}: already linked to ${existing[0].ref.id}, cannot link ${to.id}`);
+    }
     if (!(await tryReadEdit(graph, to))) return false;
     await graph.link({ type: linkType, from, to });
     return true;
   }
 
   async function linkMandateReceipt(graph, mandate, receipt, recDoc) {
-    // 1. Update single-cardinality TradingMandateLastReceipt pointer to latest receipt
+    // 1. Update bounded 1:1 TradingMandateLastReceipt pointer to latest receipt
     const existingLinks = await graph.follow(mandate, 'lastReceipt');
     let alreadyLinked = false;
     for (const item of existingLinks) {
@@ -2686,13 +2682,10 @@ function createEdits({ domainRelations }) {
     if (!alreadyLinked) {
       await graph.link({ type: 'TradingMandateLastReceipt', from: mandate, to: receipt });
     }
-    // 2. Preserve permanent historical ExecutionReceiptMandate edge (never unlinked when newer receipts arrive)
+    // 2. Record key-only scalar mandateRef on the receipt so historical ownership stays queryable
+    //    without fanning out an unbounded many-side relation on TradingMandate.
     if (recDoc && !recDoc.properties?.mandateRef) {
       await graph.edit(receipt, recDoc.revision, { mandateRef: mandate.id });
-    }
-    const existingMandates = await graph.follow(receipt, 'mandate');
-    if (existingMandates.length === 0) {
-      await graph.link({ type: 'ExecutionReceiptMandate', from: receipt, to: mandate });
     }
   }
 
@@ -3092,9 +3085,6 @@ function createEdits({ domainRelations }) {
         const existing = await tryReadEdit(graph, ref);
         if (!existing) {
           await graph.create(ref, { ...input });
-        }
-        if (input.mandateRef) {
-          await ensureLinked(graph, 'ExecutionReceiptMandate', ref, 'mandate', { type: 'TradingMandate', id: input.mandateRef }, { single: true });
         }
       });
     },

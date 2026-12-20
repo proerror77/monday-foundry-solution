@@ -444,7 +444,7 @@ export const V3_ACTIONS = [
   },
   {
     apiName: 'RecordExecutionReceipt',
-    description: '记录前线 Rust 宿主机守护进程回写的验签执行回执（支持自动建立永久历史 ExecutionReceiptMandate 血缘）',
+    description: '记录前线 Rust 宿主机守护进程回写的验签执行回执（支持记录标量 mandateRef 归属主键，避免高频回执关系边随时间无限扇出）',
     parameters: {
       type: 'object',
       additionalProperties: false,
