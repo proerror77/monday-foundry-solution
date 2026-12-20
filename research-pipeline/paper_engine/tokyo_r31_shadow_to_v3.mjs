@@ -9,6 +9,8 @@
 // Strictly read-only, zero hot-path coupling, zero real-money authority.
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
@@ -16,6 +18,7 @@ export const STREAM_NAME = 'aliyun-tokyo-r31-shadow-v32';
 export const MAX_STALE_MS = 600_000;
 export const MAX_FUTURE_SKEW_MS = 60_000;
 export const PINNED_STRATEGY_B_V2_SHA256 = '409dbab56900f6d5d5ff0d982baedb0107f7ce83a64da2bc2a9b85aa91cd01da';
+export const ALLOWED_R31_HOSTS = new Set(['bybit-paper-tyo', 'monday-control-plane-gcp']);
 
 export const R31_ADDRESSED_DIRECTIVES = [
   'gov:dir:deep-wick-sync-liquidity-fee-vs-isolated-knife',
@@ -99,7 +102,7 @@ export function slug(raw, maxLen = 72) {
  */
 export function buildR31ShadowV3Batches(remote, nowMs = Date.now(), opts = {}) {
   const nowIso = new Date(nowMs).toISOString();
-  if (remote?.host !== 'bybit-paper-tyo') {
+  if (!ALLOWED_R31_HOSTS.has(remote?.host)) {
     throw new Error(`Unexpected remote host: ${remote?.host}`);
   }
   const r31 = remote?.r31Shadow;
@@ -482,6 +485,42 @@ async function foundryPostWithTransientRetry(baseUrl, token, path, bodyOrFactory
   throw lastErr;
 }
 
+function sha256Buf(buf) {
+  return createHash('sha256').update(buf).digest('hex');
+}
+
+export function pullLocalR31Shadow({
+  stateDir,
+  runnerPath,
+  modelPath,
+  host = 'monday-control-plane-gcp',
+}) {
+  if (!stateDir || !runnerPath || !modelPath) {
+    throw new Error('MONDAY_R31_LOCAL_STATE_DIR, MONDAY_R31_RUNNER_PATH, and MONDAY_R31_MODEL_PATH are required for local R31 sync');
+  }
+  const statusBytes = readFileSync(join(stateDir, 'status.json'));
+  const tradesPath = join(stateDir, 'trades.jsonl');
+  const tradesBytes = existsSync(tradesPath) ? readFileSync(tradesPath) : Buffer.alloc(0);
+  const codeBytes = readFileSync(runnerPath);
+  const modelBytes = readFileSync(modelPath);
+  const trades = tradesBytes
+    .toString('utf8')
+    .split(/\r?\n/)
+    .filter((line) => line.trim().length > 0)
+    .map((line) => JSON.parse(line));
+  return {
+    host,
+    r31Shadow: {
+      statusSha256: sha256Buf(statusBytes),
+      tradesSha256: sha256Buf(tradesBytes),
+      codeSha256: sha256Buf(codeBytes),
+      modelSha256: sha256Buf(modelBytes),
+      status: JSON.parse(statusBytes.toString('utf8')),
+      trades,
+    },
+  };
+}
+
 function pullTokyoR31Shadow({ host, sshKey, knownHosts }) {
   if (!host) {
     throw new Error('MONDAY_TOKYO_HOST environment variable is required');
@@ -505,12 +544,23 @@ function pullTokyoR31Shadow({ host, sshKey, knownHosts }) {
 
 export async function main() {
   const foundryUrl = process.env.MONDAY_FOUNDRY_URL || 'http://127.0.0.1:4780';
+  const localStateDir = process.env.MONDAY_R31_LOCAL_STATE_DIR || '';
+  const localRunnerPath = process.env.MONDAY_R31_RUNNER_PATH || '/opt/monday-r31-shadow/r31_regime_sizing_shadow_runner.py';
+  const localModelPath = process.env.MONDAY_R31_MODEL_PATH || '/opt/monday-r31-shadow/strategy_b_gbdt_v2.json';
+  const localHost = process.env.MONDAY_R31_HOST || 'monday-control-plane-gcp';
   const tokyoHost = process.env.MONDAY_TOKYO_HOST || '';
   const sshKey = process.env.MONDAY_TOKYO_SSH_KEY || '/etc/monday-foundry/secrets/tokyo-reader-ed25519';
   const knownHosts = process.env.MONDAY_TOKYO_KNOWN_HOSTS || '/etc/monday-foundry/tokyo-known-hosts';
   const mintBin = process.env.MONDAY_MINT_TOKEN_BIN || '/usr/local/bin/monday-mint-token';
 
-  const remote = pullTokyoR31Shadow({ host: tokyoHost, sshKey, knownHosts });
+  const remote = localStateDir
+    ? pullLocalR31Shadow({
+      stateDir: localStateDir,
+      runnerPath: localRunnerPath,
+      modelPath: localModelPath,
+      host: localHost,
+    })
+    : pullTokyoR31Shadow({ host: tokyoHost, sshKey, knownHosts });
   const built = buildR31ShadowV3Batches(remote, Date.now());
 
   const token = execFileSync(mintBin, ['operator', '15m'], { encoding: 'utf8' }).trim();
