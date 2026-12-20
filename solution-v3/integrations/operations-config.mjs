@@ -130,7 +130,7 @@ export function buildV3OperationsSpec() {
       title: '可执行剧本程序与编译血缘',
       properties: [
         'programId', 'title', 'archetype', 'paradigm', 'upstreamHealth',
-        'sealedEvaluationConclusion', 'sealedEvaluationHash',
+        'sealedEvaluationConclusion', 'sealedEvaluationHash', 'sealedEvaluationEvidenceDigest',
         'objective', 'applicableRegimes', 'modelArtifactResourceId', 'codeDigest', 'mandateCount',
       ],
       links: ['targetUnderlyings', 'addressedDirectives', 'mandates', 'evaluations', 'matchedOpportunities', 'reviews'],

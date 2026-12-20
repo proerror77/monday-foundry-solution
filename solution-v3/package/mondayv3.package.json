@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.5.4",
-  "digest": "2821707da4dec39608122d854272fb8aada0cd0075ea13014d22bd5fb0b982cf",
+  "digest": "368f456040d76fd1d5b9f8bdf01364baffd57c3d3ce210d165db01f2ecd12409",
   "document": {
     "id": "MondayV3",
     "version": "3.5.4",
@@ -3799,6 +3799,15 @@
           },
           "sealedEvaluationHash": {
             "description": "独立评估官签发的无泄漏盲测放行 SHA-256 摘要（写入 monday.runtime_bundle.v1）",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            }
+          },
+          "sealedEvaluationEvidenceDigest": {
+            "description": "签发盲测放行凭证时绑定的独立评估证据 SHA-256 摘要",
             "schema": {},
             "required": false,
             "valueType": {
@@ -18932,6 +18941,7 @@
           "upstreamHealth": "properties.upstreamHealth",
           "sealedEvaluationConclusion": "properties.sealedEvaluationConclusion",
           "sealedEvaluationHash": "properties.sealedEvaluationHash",
+          "sealedEvaluationEvidenceDigest": "properties.sealedEvaluationEvidenceDigest",
           "sealedEvaluationAttestedBy": "properties.sealedEvaluationAttestedBy",
           "sealedEvaluationAttestedAt": "properties.sealedEvaluationAttestedAt",
           "knownAt": "properties.knownAt"

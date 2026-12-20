@@ -309,7 +309,7 @@ test('MondayV3 3.5.4 invariants: OperationalReview org scope, Scenario approval 
 
   // PlaybookProgram carries unmarked sealed evaluation attestation properties
   const progProps = model.object('PlaybookProgram').properties;
-  for (const prop of ['sealedEvaluationConclusion', 'sealedEvaluationHash', 'sealedEvaluationAttestedBy', 'sealedEvaluationAttestedAt']) {
+  for (const prop of ['sealedEvaluationConclusion', 'sealedEvaluationHash', 'sealedEvaluationEvidenceDigest', 'sealedEvaluationAttestedBy', 'sealedEvaluationAttestedAt']) {
     assert.ok(progProps[prop], `PlaybookProgram must declare ${prop}`);
   }
 

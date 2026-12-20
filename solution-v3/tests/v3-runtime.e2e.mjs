@@ -165,6 +165,8 @@ test('MondayV3 live declarative Actions, classificationProperty MAC isolation, s
   const attestedProg = (await research.query({ type: 'PlaybookProgram', where: { programId: 'gov:prog:v3-ok-1' } })).items[0];
   assert.equal(attestedProg.properties.sealedEvaluationConclusion, 'meets_objectives');
   assert.equal(attestedProg.properties.sealedEvaluationHash, 'c'.repeat(64));
+  assert.equal(attestedProg.properties.sealedEvaluationEvidenceDigest, 'd'.repeat(64));
+  assert.equal(attestedProg.properties.codeDigest, SHA_CODE);
   await research.apply('AdvanceStudyState', {
     study: { type: 'Study', id: 'gov:study:v3-maker-1' },
     toState: 'AwaitingPlanApproval',

@@ -224,8 +224,9 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       if (!acc || acc.properties?.reconciliationStatus !== 'reconciled') return false;
       if (BLOCKING_ACCOUNT_STATUSES.has(acc.properties?.status)) return false;
       if (minMarginBuffer !== null
-        && typeof acc.properties?.marginBufferRatio === 'number'
-        && acc.properties.marginBufferRatio < minMarginBuffer) {
+        && (typeof acc.properties?.marginBufferRatio !== 'number'
+          || !Number.isFinite(acc.properties.marginBufferRatio)
+          || acc.properties.marginBufferRatio < minMarginBuffer)) {
         return false;
       }
       const accReviews = await objects.follow(accRef, 'reviews');

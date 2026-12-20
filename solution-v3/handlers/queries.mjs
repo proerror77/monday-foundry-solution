@@ -753,8 +753,9 @@ export const queries = {
       } else {
         if (BLOCKING_ACCOUNT_STATUSES_QUERY.has(acc.properties?.status)) ledgerReconciled = false;
         if (minMarginBuffer !== null
-          && typeof acc.properties?.marginBufferRatio === 'number'
-          && acc.properties.marginBufferRatio < minMarginBuffer) {
+          && (typeof acc.properties?.marginBufferRatio !== 'number'
+            || !Number.isFinite(acc.properties.marginBufferRatio)
+            || acc.properties.marginBufferRatio < minMarginBuffer)) {
           ledgerReconciled = false;
         }
         const accReviews = await objects.follow(accRef, 'reviews');

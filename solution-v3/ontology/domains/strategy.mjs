@@ -43,6 +43,7 @@ export const strategyDomain = domain(
         'meets_objectives', 'does_not_meet', 'inconclusive',
       )),
       sealedEvaluationHash: valueField('独立评估官签发的无泄漏盲测放行 SHA-256 摘要（写入 monday.runtime_bundle.v1）', 'Sha256Digest'),
+      sealedEvaluationEvidenceDigest: valueField('签发盲测放行凭证时绑定的独立评估证据 SHA-256 摘要', 'Sha256Digest'),
       sealedEvaluationAttestedBy: field('签发盲测放行凭证的独立评估主体', text),
       sealedEvaluationAttestedAt: valueField('签发盲测放行凭证的 UTC 时间', 'UtcTimestamp'),
       knownAt: sharedField('knownAt', false),

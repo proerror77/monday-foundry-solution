@@ -1102,8 +1102,9 @@ function createGuards({ machineryTransitions = {} } = {}) {
       if (!acc || acc.properties?.reconciliationStatus !== 'reconciled') return false;
       if (BLOCKING_ACCOUNT_STATUSES.has(acc.properties?.status)) return false;
       if (minMarginBuffer !== null
-        && typeof acc.properties?.marginBufferRatio === 'number'
-        && acc.properties.marginBufferRatio < minMarginBuffer) {
+        && (typeof acc.properties?.marginBufferRatio !== 'number'
+          || !Number.isFinite(acc.properties.marginBufferRatio)
+          || acc.properties.marginBufferRatio < minMarginBuffer)) {
         return false;
       }
       const accReviews = await objects.follow(accRef, 'reviews');
@@ -2249,8 +2250,9 @@ const queries = {
       } else {
         if (BLOCKING_ACCOUNT_STATUSES_QUERY.has(acc.properties?.status)) ledgerReconciled = false;
         if (minMarginBuffer !== null
-          && typeof acc.properties?.marginBufferRatio === 'number'
-          && acc.properties.marginBufferRatio < minMarginBuffer) {
+          && (typeof acc.properties?.marginBufferRatio !== 'number'
+            || !Number.isFinite(acc.properties.marginBufferRatio)
+            || acc.properties.marginBufferRatio < minMarginBuffer)) {
           ledgerReconciled = false;
         }
         const accReviews = await objects.follow(accRef, 'reviews');
@@ -3336,9 +3338,9 @@ function createEdits({ domainRelations }) {
         const cur = await graph.read(program);
         const patch = {
           sealedEvaluationConclusion: conclusion,
+          sealedEvaluationEvidenceDigest: evidenceDigest,
           sealedEvaluationAttestedBy: actor,
           sealedEvaluationAttestedAt: attestedAt ?? new Date().toISOString(),
-          evidenceDigest,
         };
         if (sealedEvaluationHash) patch.sealedEvaluationHash = sealedEvaluationHash;
         if (conclusion === 'does_not_meet') {
@@ -3708,7 +3710,19 @@ function createEdits({ domainRelations }) {
             amount: capitalAmount ?? cp.allocatedCapital?.amount ?? '0',
           };
         }
-        if (configDigest !== undefined) patch.configDigest = configDigest;
+        if (configDigest !== undefined) {
+          patch.configDigest = configDigest;
+          // When reconfiguring a stopped/non-active mandate with a new digest, clear stale
+          // prior-deployment observations so redeployment approval is not blocked by the old run.
+          // If observedState === 'active', keep the live observation intact so real drift stays visible.
+          if (configDigest !== cp.configDigest && cp.observedState !== 'active') {
+            patch.observedDigest = undefined;
+            patch.observedAt = undefined;
+            patch.heartbeatAgeSeconds = undefined;
+            patch.observedState = 'unknown';
+            patch.syncDriftStatus = 'in_sync';
+          }
+        }
         if (targetMarketRefs !== undefined) {
           for (const mId of targetMarketRefs) {
             await graph.read({ type: 'Market', id: mId });

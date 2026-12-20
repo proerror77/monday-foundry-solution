@@ -477,6 +477,7 @@
         "upstreamHealth",
         "sealedEvaluationConclusion",
         "sealedEvaluationHash",
+        "sealedEvaluationEvidenceDigest",
         "objective",
         "applicableRegimes",
         "modelArtifactResourceId",

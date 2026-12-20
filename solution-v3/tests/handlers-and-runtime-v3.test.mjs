@@ -2028,6 +2028,13 @@ test('3.5.4: P0/P1/P2 logic hardening — blind-eval attestation, live_small, TO
     },
     gLive.context('independent-evaluator'),
   );
+  const attestedLiveProg = gLive.records.get('PlaybookProgram:gov:prog:live').properties;
+  assert.equal(attestedLiveProg.sealedEvaluationEvidenceDigest, SHA_A);
+  assert.equal(attestedLiveProg.evidenceDigest, undefined, 'Must not write undeclared evidenceDigest onto PlaybookProgram');
+  model.parseObject(
+    { type: 'PlaybookProgram', id: 'gov:prog:live' },
+    { objective: 'Live small test', codeDigest: SHA_A, ...attestedLiveProg },
+  );
   assert.equal(
     await guards.MandateApprovalIsEligible(
       { mandate: { type: 'TradingMandate', id: 'gov:m:live-small' } },
@@ -2054,7 +2061,10 @@ test('3.5.4: P0/P1/P2 logic hardening — blind-eval attestation, live_small, TO
   assert.ok((await queries.CompileMandateToRustBundle({ mandate: { type: 'TradingMandate', id: 'gov:m:live-small' } }, { objects: gLive.objects })).compatibilityIssues.some((i) => i.startsWith('risk_policy_inactive_or_expired:')));
   propsOf(gLive, 'RiskPolicy:gov:risk:live').validUntil = futureIso;
 
-  // 2b. MarginAccount margin_warning or buffer below minMarginBufferRatio blocks MandateCanActivate
+  // 2b. MarginAccount margin_warning, missing marginBufferRatio, or buffer below minMarginBufferRatio blocks MandateCanActivate
+  propsOf(gLive, 'MarginAccount:src:acc:bybit-live').marginBufferRatio = undefined;
+  assert.equal(await guards.MandateCanActivate({ mandate: { type: 'TradingMandate', id: 'gov:m:live-small' } }, { objects: gLive.objects }), false, 'Missing marginBufferRatio must fail closed when RiskPolicy configures minMarginBufferRatio');
+  assert.equal((await queries.InspectMandateReadiness({ mandate: { type: 'TradingMandate', id: 'gov:m:live-small' } }, { objects: gLive.objects })).ledgerReconciled, false);
   propsOf(gLive, 'MarginAccount:src:acc:bybit-live').marginBufferRatio = 1.4;
   assert.equal(await guards.MandateCanActivate({ mandate: { type: 'TradingMandate', id: 'gov:m:live-small' } }, { objects: gLive.objects }), false);
   assert.equal((await queries.InspectMandateReadiness({ mandate: { type: 'TradingMandate', id: 'gov:m:live-small' } }, { objects: gLive.objects })).ledgerReconciled, false);
@@ -2243,6 +2253,70 @@ test('3.5.4: P0/P1/P2 logic hardening — blind-eval attestation, live_small, TO
   assert.equal(gMgmt.records.get('TradingMandate:gov:m:ls').properties.riskPolicyRef, 'gov:rp:new');
   assert.deepEqual(gMgmt.records.get('TradingMandate:gov:m:ls').properties.targetMarketRefs, ['src:m:2']);
   assert.equal(gMgmt.records.get('TradingMandate:gov:m:ls').properties.configDigest, SHA_B);
+
+  // Suspended mandate reconfigured with new configDigest clears prior suspended observedDigest/observedAt so redeployment approval succeeds,
+  // whereas an actively running PausedByRegimeOrRisk mandate preserves observedDigest so live host drift stays visible!
+  gMgmt.records.set('TradingMandate:gov:m:susp', {
+    revision: 1,
+    properties: {
+      mandateId: 'gov:m:susp',
+      title: 'Suspended Redeploy Mandate',
+      programRef: 'gov:p:1',
+      portfolioRef: 'src:pf:1',
+      riskPolicyRef: 'gov:rp:old',
+      computeEndpointResourceId: 'aliyun-tyo-ecs-edge',
+      environment: 'paper',
+      allocatedCapital: { assetId: 'USDT', amount: '500' },
+      configDigest: SHA_A,
+      observedDigest: SHA_A,
+      observedAt: pastIso,
+      heartbeatAgeSeconds: 900,
+      observedState: 'suspended',
+      syncDriftStatus: 'in_sync',
+      requestedBy: 'strategy-deployment-agent',
+      state: 'Suspended',
+    },
+  });
+  await edits.UpdateTradingMandateConfig(
+    { mandate: { type: 'TradingMandate', id: 'gov:m:susp' }, expectedRevision: 1, configDigest: SHA_B },
+    gMgmt.context('strategy-deployment-agent'),
+  );
+  const reconfSusp = gMgmt.records.get('TradingMandate:gov:m:susp').properties;
+  assert.equal(reconfSusp.configDigest, SHA_B);
+  assert.equal(reconfSusp.observedDigest, undefined);
+  assert.equal(reconfSusp.observedAt, undefined);
+  assert.equal(reconfSusp.observedState, 'unknown');
+  assert.equal(reconfSusp.syncDriftStatus, 'in_sync');
+
+  gMgmt.records.set('TradingMandate:gov:m:active-drift', {
+    revision: 1,
+    properties: {
+      mandateId: 'gov:m:active-drift',
+      title: 'Still Running Mandate',
+      programRef: 'gov:p:1',
+      portfolioRef: 'src:pf:1',
+      riskPolicyRef: 'gov:rp:old',
+      computeEndpointResourceId: 'aliyun-tyo-ecs-edge',
+      environment: 'paper',
+      allocatedCapital: { assetId: 'USDT', amount: '500' },
+      configDigest: SHA_A,
+      observedDigest: SHA_A,
+      observedAt: nowIso,
+      observedState: 'active',
+      syncDriftStatus: 'in_sync',
+      requestedBy: 'strategy-deployment-agent',
+      state: 'PausedByRegimeOrRisk',
+    },
+  });
+  await edits.UpdateTradingMandateConfig(
+    { mandate: { type: 'TradingMandate', id: 'gov:m:active-drift' }, expectedRevision: 1, configDigest: SHA_B },
+    gMgmt.context('strategy-deployment-agent'),
+  );
+  assert.equal(
+    gMgmt.records.get('TradingMandate:gov:m:active-drift').properties.observedDigest,
+    SHA_A,
+    'Active host observation must NOT be cleared when changing configDigest',
+  );
 
   await edits.UpdateRiskPolicy(
     {
