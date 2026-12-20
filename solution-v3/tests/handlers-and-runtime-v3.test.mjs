@@ -89,7 +89,7 @@ function mockGraph(initialRecords = {}, initialLinks = {}) {
       const nav = model.links.get(edge.type)?.from?.name;
       if (nav) {
         const key = `${edge.from.type}:${edge.from.id}:${nav}`;
-        const list = (links.get(key) ?? []).filter((item) => item.ref.id !== edge.to.id);
+        const list = (links.get(key) ?? []).filter((item) => (item.ref?.id ?? item.id) !== edge.to.id);
         links.set(key, list);
       }
     },
@@ -107,6 +107,7 @@ function mockGraph(initialRecords = {}, initialLinks = {}) {
       },
     }),
     records,
+    links,
     createdLinks,
     removedLinks,
   };
@@ -294,6 +295,13 @@ test('Submission guards, four-eyes Mandate approval, PositionGroup risk aggregat
         },
       },
       'RiskPolicy:gov:risk:1': { policyId: 'gov:risk:1', allowLiveExecution: false },
+      'PlaybookProgram:gov:prog:1': {
+        programId: 'gov:prog:1',
+        title: 'Shadow Test Program',
+        archetype: 'ContinuousQuoting',
+        paradigm: 'hft_microstructure',
+        upstreamHealth: 'healthy',
+      },
       'LearningDirective:gov:dir:active': {
         directiveId: 'gov:dir:active',
         status: 'active',
@@ -1921,4 +1929,505 @@ test('3.5.3: strict Machinery FSM submission guards, governance create links, Ex
       `ConfirmTradingDecisionOutcome must emit ${expectedLinkType} link`,
     );
   }
+});
+
+test('3.5.4: P0/P1/P2 logic hardening — blind-eval attestation, live_small, TOCTOU ActivateMandate, review recurrence, null coercion, and risk aggregation', async () => {
+  const futureIso = new Date(Date.now() + 86_400_000).toISOString();
+  const pastIso = new Date(Date.now() - 86_400_000).toISOString();
+  const nowIso = new Date().toISOString();
+
+  // 1. Sealed Evaluation Attestation unblocks unmarked strategy-deployment-agent & portfolio-risk-agent (no EvaluationReport visible),
+  //    while does_not_meet attestation fails closed across MandateApprovalIsEligible, MandateCanActivate, InspectMandateReadiness, CompileMandateToRustBundle!
+  const gLive = mockGraph(
+    {
+      'Portfolio:src:port:live': { portfolioId: 'src:port:live', kind: 'live', status: 'active' },
+      'ExecutionVenue:src:venue:bybit': { venueId: 'src:venue:bybit', venueCode: 'bybit', kind: 'exchange', exchangeModel: 'cex', status: 'active', capabilities: { supportsPostOnly: true } },
+      'Instrument:src:inst:btcperp': { instrumentId: 'src:inst:btcperp', productKind: 'perpetual', underlyingRef: 'src:und:btc' },
+      'Market:src:mkt:bybit:btc': { marketId: 'src:mkt:bybit:btc', title: 'BTCUSDT Perp', venueRef: 'src:venue:bybit', instrumentRef: 'src:inst:btcperp', marketMechanism: 'order_book', status: 'trading' },
+      'MarginAccount:src:acc:bybit-live': {
+        accountId: 'src:acc:bybit-live',
+        portfolioRef: 'src:port:live',
+        venueRef: 'src:venue:bybit',
+        equityUsd: 5000,
+        marginBufferRatio: 2.5,
+        reconciliationStatus: 'reconciled',
+        status: 'active',
+      },
+      'RiskPolicy:gov:risk:live': {
+        policyId: 'gov:risk:live',
+        version: 'v1',
+        allowLiveExecution: true,
+        minMarginBufferRatio: 2.0,
+        maxOrderNotionalUsd: 200,
+        maxSlippageBps: 8,
+        validFrom: pastIso,
+        validUntil: futureIso,
+      },
+      'PlaybookProgram:gov:prog:live': {
+        programId: 'gov:prog:live',
+        title: 'Live Small Quoter',
+        archetype: 'ContinuousQuoting',
+        paradigm: 'hft_microstructure',
+        upstreamHealth: 'healthy',
+        executionRules: { toxicityGuardMode: 'pull_quotes', legFailurePolicy: 'passive_flatten' },
+      },
+      'TradingMandate:gov:m:live-small': {
+        mandateId: 'gov:m:live-small',
+        title: 'Live Small Mandate',
+        programRef: 'gov:prog:live',
+        portfolioRef: 'src:port:live',
+        riskPolicyRef: 'gov:risk:live',
+        computeEndpointResourceId: 'aliyun-tyo-ecs-edge',
+        environment: 'live_small',
+        targetMarketRefs: ['src:mkt:bybit:btc'],
+        marginAccountRefs: ['src:acc:bybit-live'],
+        allocatedCapital: { assetId: 'USDT', amount: '1000' },
+        configDigest: SHA_A,
+        requestedBy: 'strategy-deployment-agent',
+        state: 'AwaitingApproval',
+        desiredState: 'suspended',
+        observedState: 'unknown',
+        syncDriftStatus: 'in_sync',
+      },
+    },
+    {},
+  );
+
+  // Without EvaluationReport OR attestation -> live_small approval & liveEligible MUST fail closed!
+  assert.equal(
+    await guards.MandateApprovalIsEligible(
+      { mandate: { type: 'TradingMandate', id: 'gov:m:live-small' } },
+      { objects: gLive.objects, principal: { owner: 'org:monday', actorOwner: 'portfolio-risk-agent' } },
+    ),
+    false,
+  );
+  const readBeforeAttest = await queries.InspectMandateReadiness({ mandate: { type: 'TradingMandate', id: 'gov:m:live-small' } }, { objects: gLive.objects });
+  assert.equal(readBeforeAttest.liveEligible, false);
+  const compBeforeAttest = await queries.CompileMandateToRustBundle({ mandate: { type: 'TradingMandate', id: 'gov:m:live-small' } }, { objects: gLive.objects });
+  assert.equal(compBeforeAttest.compatible, false);
+  assert.ok(compBeforeAttest.compatibilityIssues.some((i) => i.startsWith('live_requires_sealed_evaluation:')));
+  assert.equal(compBeforeAttest.runtimeContract.executionMode, 'live_guarded');
+
+  // RecordProgramEvaluationAttestation rejects meets_objectives without SHA-256 hash
+  assert.equal(
+    await guards.CanRecordProgramEvaluationAttestation(
+      { program: { type: 'PlaybookProgram', id: 'gov:prog:live' }, conclusion: 'meets_objectives' },
+      { objects: gLive.objects },
+    ),
+    false,
+  );
+
+  // Issue meets_objectives attestation -> live_small now passes approval, readiness, and compilation without reading sealed rows!
+  await edits.RecordProgramEvaluationAttestation(
+    {
+      program: { type: 'PlaybookProgram', id: 'gov:prog:live' },
+      conclusion: 'meets_objectives',
+      sealedEvaluationHash: SHA_B,
+      evidenceDigest: SHA_A,
+      attestedAt: nowIso,
+    },
+    gLive.context('independent-evaluator'),
+  );
+  assert.equal(
+    await guards.MandateApprovalIsEligible(
+      { mandate: { type: 'TradingMandate', id: 'gov:m:live-small' } },
+      { objects: gLive.objects, principal: { owner: 'org:monday', actorOwner: 'portfolio-risk-agent' } },
+    ),
+    true,
+  );
+  const readAfterAttest = await queries.InspectMandateReadiness({ mandate: { type: 'TradingMandate', id: 'gov:m:live-small' } }, { objects: gLive.objects });
+  assert.equal(readAfterAttest.liveEligible, true);
+  assert.equal(readAfterAttest.hasSealedEvaluation, true);
+  const compAfterAttest = await queries.CompileMandateToRustBundle({ mandate: { type: 'TradingMandate', id: 'gov:m:live-small' } }, { objects: gLive.objects });
+  assert.equal(compAfterAttest.compatible, true);
+  assert.equal(compAfterAttest.sealedEvaluationHash, SHA_B);
+
+  // 2. TOCTOU hardening on MandateCanActivate (Authorized -> Activating)
+  const propsOf = (graph, key) => graph.records.get(key).properties ?? graph.records.get(key);
+  propsOf(gLive, 'TradingMandate:gov:m:live-small').state = 'Authorized';
+  assert.equal(await guards.MandateCanActivate({ mandate: { type: 'TradingMandate', id: 'gov:m:live-small' } }, { objects: gLive.objects }), true);
+
+  // 2a. Expired RiskPolicy blocks MandateCanActivate, InspectMandateReadiness, and CompileMandateToRustBundle
+  propsOf(gLive, 'RiskPolicy:gov:risk:live').validUntil = pastIso;
+  assert.equal(await guards.MandateCanActivate({ mandate: { type: 'TradingMandate', id: 'gov:m:live-small' } }, { objects: gLive.objects }), false);
+  assert.equal((await queries.InspectMandateReadiness({ mandate: { type: 'TradingMandate', id: 'gov:m:live-small' } }, { objects: gLive.objects })).riskPolicyValid, false);
+  assert.ok((await queries.CompileMandateToRustBundle({ mandate: { type: 'TradingMandate', id: 'gov:m:live-small' } }, { objects: gLive.objects })).compatibilityIssues.some((i) => i.startsWith('risk_policy_inactive_or_expired:')));
+  propsOf(gLive, 'RiskPolicy:gov:risk:live').validUntil = futureIso;
+
+  // 2b. MarginAccount margin_warning or buffer below minMarginBufferRatio blocks MandateCanActivate
+  propsOf(gLive, 'MarginAccount:src:acc:bybit-live').marginBufferRatio = 1.4;
+  assert.equal(await guards.MandateCanActivate({ mandate: { type: 'TradingMandate', id: 'gov:m:live-small' } }, { objects: gLive.objects }), false);
+  assert.equal((await queries.InspectMandateReadiness({ mandate: { type: 'TradingMandate', id: 'gov:m:live-small' } }, { objects: gLive.objects })).ledgerReconciled, false);
+  propsOf(gLive, 'MarginAccount:src:acc:bybit-live').marginBufferRatio = 2.5;
+
+  propsOf(gLive, 'MarginAccount:src:acc:bybit-live').status = 'margin_warning';
+  assert.equal(await guards.MandateCanActivate({ mandate: { type: 'TradingMandate', id: 'gov:m:live-small' } }, { objects: gLive.objects }), false);
+  propsOf(gLive, 'MarginAccount:src:acc:bybit-live').status = 'active';
+
+  // 2c. Balance/Position mismatch or VenueApiSurface probe_failed or pre_resolution_jump blocks MandateCanActivate
+  gLive.records.set('Balance:src:bal:usdt', { revision: 1, properties: { balanceId: 'src:bal:usdt', reconciliationStatus: 'mismatch' } });
+  gLive.links.set('MarginAccount:src:acc:bybit-live:balances', [{ type: 'Balance', id: 'src:bal:usdt' }]);
+  assert.equal(await guards.MandateCanActivate({ mandate: { type: 'TradingMandate', id: 'gov:m:live-small' } }, { objects: gLive.objects }), false);
+  gLive.records.get('Balance:src:bal:usdt').properties.reconciliationStatus = 'reconciled';
+
+  gLive.records.set('VenueApiSurface:src:surf:bybit', { revision: 1, properties: { surfaceId: 'src:surf:bybit', impactScope: 'perp_futures', driftStatus: 'probe_failed' } });
+  gLive.links.set('ExecutionVenue:src:venue:bybit:apiSurfaces', [{ type: 'VenueApiSurface', id: 'src:surf:bybit' }]);
+  assert.equal(await guards.MandateCanActivate({ mandate: { type: 'TradingMandate', id: 'gov:m:live-small' } }, { objects: gLive.objects }), false);
+  assert.equal((await queries.InspectMandateReadiness({ mandate: { type: 'TradingMandate', id: 'gov:m:live-small' } }, { objects: gLive.objects })).blockingVenueApiNoticeCount, 1);
+  gLive.records.get('VenueApiSurface:src:surf:bybit').properties.driftStatus = 'healthy';
+
+  gLive.records.set('MarketRegime:src:reg:jump', { revision: 1, properties: { regimeId: 'src:reg:jump', regimeState: 'pre_resolution_jump', eventAt: nowIso } });
+  gLive.links.set('Market:src:mkt:bybit:btc:regimes', [{ type: 'MarketRegime', id: 'src:reg:jump' }]);
+  assert.equal(await guards.MandateCanActivate({ mandate: { type: 'TradingMandate', id: 'gov:m:live-small' } }, { objects: gLive.objects }), false);
+  gLive.links.delete('Market:src:mkt:bybit:btc:regimes');
+
+  // 2d. does_not_meet attestation sets upstreamHealth=evaluation_failed and blocks MandateCanActivate
+  await edits.RecordProgramEvaluationAttestation(
+    {
+      program: { type: 'PlaybookProgram', id: 'gov:prog:live' },
+      conclusion: 'does_not_meet',
+      evidenceDigest: SHA_B,
+      attestedAt: nowIso,
+    },
+    gLive.context('independent-evaluator'),
+  );
+  assert.equal(gLive.records.get('PlaybookProgram:gov:prog:live').properties.upstreamHealth, 'evaluation_failed');
+  assert.equal(await guards.MandateCanActivate({ mandate: { type: 'TradingMandate', id: 'gov:m:live-small' } }, { objects: gLive.objects }), false);
+
+  // 3. Automate OpenOperationalReview recurrence + triggerCategory ordering + high severity
+  const gRev = mockGraph({
+    'VenueApiSurface:src:surf:1': { surfaceId: 'src:surf:1', title: 'Bybit WS Public', driftStatus: 'schema_drifted' },
+  });
+  const rev1 = await edits.OpenOperationalReview(
+    {
+      reviewId: 'auto-review:venue-api-surface-drift:',
+      target: { type: 'VenueApiSurface', id: 'src:surf:1' },
+      reason: 'First drift incident',
+    },
+    gRev.context('monday-automate'),
+  );
+  assert.equal(gRev.records.get(`OperationalReview:${rev1.id}`).properties.triggerCategory, 'venue_api_surface_drift');
+  assert.equal(gRev.records.get(`OperationalReview:${rev1.id}`).properties.severity, 'high');
+  // Calling again while still open is idempotent (same ID)
+  const rev1Dup = await edits.OpenOperationalReview(
+    {
+      reviewId: 'auto-review:venue-api-surface-drift:',
+      target: { type: 'VenueApiSurface', id: 'src:surf:1' },
+      reason: 'Duplicate trigger while still pending',
+    },
+    gRev.context('monday-automate'),
+  );
+  assert.equal(rev1Dup.id, rev1.id);
+  // Close rev1 -> recurring trigger MUST open :r2 instead of silently swallowing the incident!
+  gRev.records.get(`OperationalReview:${rev1.id}`).properties.status = 'resolved';
+  const rev2 = await edits.OpenOperationalReview(
+    {
+      reviewId: 'auto-review:venue-api-surface-drift:',
+      target: { type: 'VenueApiSurface', id: 'src:surf:1' },
+      reason: 'Second drift incident after resolution',
+    },
+    gRev.context('monday-automate'),
+  );
+  assert.equal(rev2.id, `${rev1.id}:r2`);
+  assert.equal(gRev.records.get(`OperationalReview:${rev2.id}`).properties.status, 'pending_review');
+  assert.equal(gRev.records.get(`OperationalReview:${rev1.id}`).properties.status, 'resolved');
+
+  // 4. ScenarioIsApprovedForMerge + MandateTransitionIsValid receipt checks + FSM recovery edges
+  const gScen = mockGraph({
+    'OntologyScenario:sc-draft': { id: 'sc-draft', state: 'open', reviewStatus: 'draft', revision: 1 },
+    'OntologyScenario:sc-in-review': { id: 'sc-in-review', state: 'open', reviewStatus: 'in-review', revision: 2 },
+    'OntologyScenario:sc-approved': { id: 'sc-approved', state: 'open', reviewStatus: 'approved', revision: 2 },
+    'RiskPolicy:gov:rp:1': { policyId: 'gov:rp:1', allowLiveExecution: true },
+    'TradingMandate:gov:m:fsm': {
+      mandateId: 'gov:m:fsm',
+      environment: 'live_small',
+      riskPolicyRef: 'gov:rp:1',
+      configDigest: SHA_A,
+      state: 'Activating',
+      lastReceiptRef: 'rcpt:old',
+    },
+    'ExecutionReceipt:rcpt:old': { receiptId: 'rcpt:old', mandateRef: 'gov:m:fsm', operationId: 'monday-executor:ActivateMandate', status: 'activated', sequence: 5, payloadDigest: SHA_A },
+    'ExecutionReceipt:rcpt:wrong-mandate': { receiptId: 'rcpt:wrong-mandate', mandateRef: 'gov:m:other', operationId: 'monday-executor:ActivateMandate', status: 'activated', sequence: 6, payloadDigest: SHA_A },
+    'ExecutionReceipt:rcpt:wrong-status': { receiptId: 'rcpt:wrong-status', mandateRef: 'gov:m:fsm', operationId: 'monday-executor:SuspendMandate', status: 'suspended', sequence: 6, payloadDigest: SHA_A },
+    'ExecutionReceipt:rcpt:stale-seq': { receiptId: 'rcpt:stale-seq', mandateRef: 'gov:m:fsm', operationId: 'monday-executor:ActivateMandate', status: 'activated', sequence: 4, payloadDigest: SHA_A },
+    'ExecutionReceipt:rcpt:ok': { receiptId: 'rcpt:ok', mandateRef: 'gov:m:fsm', operationId: 'monday-executor:ActivateMandate', status: 'activated', sequence: 6, payloadDigest: SHA_A },
+  });
+  assert.equal(await guards.ScenarioIsApprovedForMerge({ scenario: 'sc-draft', expectedRevision: 1 }, { objects: gScen.objects }), false);
+  assert.equal(await guards.ScenarioIsApprovedForMerge({ scenario: 'sc-in-review', expectedRevision: 2 }, { objects: gScen.objects }), false);
+  assert.equal(await guards.ScenarioIsApprovedForMerge({ scenario: 'sc-approved', expectedRevision: 2 }, { objects: gScen.objects }), true);
+  assert.equal(await guards.ScenarioIsApprovedForMerge({ scenario: 'sc-approved', expectedRevision: 3 }, { objects: gScen.objects }), false);
+
+  assert.equal(await guards.MandateTransitionIsValid({ mandate: { type: 'TradingMandate', id: 'gov:m:fsm' }, action: 'RecordMandateActivated', receipt: { type: 'ExecutionReceipt', id: 'rcpt:wrong-mandate' } }, { objects: gScen.objects }), false);
+  assert.equal(await guards.MandateTransitionIsValid({ mandate: { type: 'TradingMandate', id: 'gov:m:fsm' }, action: 'RecordMandateActivated', receipt: { type: 'ExecutionReceipt', id: 'rcpt:wrong-status' } }, { objects: gScen.objects }), false);
+  assert.equal(await guards.MandateTransitionIsValid({ mandate: { type: 'TradingMandate', id: 'gov:m:fsm' }, action: 'RecordMandateActivated', receipt: { type: 'ExecutionReceipt', id: 'rcpt:stale-seq' } }, { objects: gScen.objects }), false);
+  assert.equal(await guards.MandateTransitionIsValid({ mandate: { type: 'TradingMandate', id: 'gov:m:fsm' }, action: 'RecordMandateActivated', receipt: { type: 'ExecutionReceipt', id: 'rcpt:ok' } }, { objects: gScen.objects }), true);
+
+  // live_small cannot bypass to ShadowProbing/PaperSimulating, while Authorized -> RetirementRequested and ActivationFailed/PausedByRegimeOrRisk -> AwaitingApproval are valid
+  propsOf(gScen, 'TradingMandate:gov:m:fsm').state = 'Draft';
+  assert.equal(await guards.MandateTransitionIsValid({ mandate: { type: 'TradingMandate', id: 'gov:m:fsm' }, action: 'TransitionTradingMandate', toState: 'ShadowProbing' }, { objects: gScen.objects }), false);
+  propsOf(gScen, 'TradingMandate:gov:m:fsm').state = 'Authorized';
+  assert.equal(await guards.MandateTransitionIsValid({ mandate: { type: 'TradingMandate', id: 'gov:m:fsm' }, action: 'RequestRetireMandate', toState: 'RetirementRequested' }, { objects: gScen.objects }), true);
+  propsOf(gScen, 'TradingMandate:gov:m:fsm').state = 'ActivationFailed';
+  assert.equal(await guards.MandateTransitionIsValid({ mandate: { type: 'TradingMandate', id: 'gov:m:fsm' }, action: 'TransitionTradingMandate', toState: 'AwaitingApproval' }, { objects: gScen.objects }), true);
+  propsOf(gScen, 'TradingMandate:gov:m:fsm').state = 'PausedByRegimeOrRisk';
+  assert.equal(await guards.MandateTransitionIsValid({ mandate: { type: 'TradingMandate', id: 'gov:m:fsm' }, action: 'TransitionTradingMandate', toState: 'AwaitingApproval' }, { objects: gScen.objects }), true);
+
+  // 5. CreateTradingMandate live_small Draft rule, UpdateTradingMandateConfig, UpdateRiskPolicy, TransitionLearningDirectiveStatus, CanCreateLearningDirective
+  assert.equal(
+    await guards.CanCreateLearningDirective({
+      directiveId: 'gov:dir:mismatch',
+      dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
+      markings: [],
+    }),
+    false,
+  );
+  assert.equal(
+    await guards.CanCreateLearningDirective({
+      directiveId: 'gov:dir:ok',
+      dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
+      markings: ['SEALED_HOLDOUT'],
+    }),
+    true,
+  );
+
+  const gMgmt = mockGraph(
+    {
+      'PlaybookProgram:gov:p:1': { programId: 'gov:p:1', title: 'P1' },
+      'Portfolio:src:pf:1': { portfolioId: 'src:pf:1', kind: 'live' },
+      'RiskPolicy:gov:rp:old': { policyId: 'gov:rp:old', version: 'v1', allowLiveExecution: false },
+      'RiskPolicy:gov:rp:new': { policyId: 'gov:rp:new', version: 'v2', allowLiveExecution: true },
+      'Market:src:m:1': { marketId: 'src:m:1' },
+      'Market:src:m:2': { marketId: 'src:m:2' },
+      'MarginAccount:src:a:1': { accountId: 'src:a:1' },
+      'LearningDirective:gov:d:1': { directiveId: 'gov:d:1', status: 'active' },
+      'LearningDirective:gov:d:2': { directiveId: 'gov:d:2', status: 'active' },
+    },
+    {},
+  );
+  assert.equal(
+    await guards.CanCreateTradingMandate(
+      { mandateId: 'gov:m:ls', environment: 'live_small', initialState: 'PaperSimulating', targetMarketRefs: ['src:m:1'], marginAccountRefs: ['src:a:1'] },
+      { objects: gMgmt.objects },
+    ),
+    false,
+  );
+  await edits.CreateTradingMandate(
+    {
+      mandateId: 'gov:m:ls',
+      title: 'Live Small Draft',
+      program: { type: 'PlaybookProgram', id: 'gov:p:1' },
+      portfolio: { type: 'Portfolio', id: 'src:pf:1' },
+      riskPolicy: { type: 'RiskPolicy', id: 'gov:rp:old' },
+      computeEndpointResourceId: 'aliyun-tyo-ecs-edge',
+      environment: 'live_small',
+      capitalAsset: 'USDT',
+      capitalAmount: '500',
+      configDigest: SHA_A,
+      targetMarketRefs: ['src:m:1'],
+      marginAccountRefs: ['src:a:1'],
+    },
+    gMgmt.context('strategy-deployment-agent'),
+  );
+  assert.equal(gMgmt.records.get('TradingMandate:gov:m:ls').properties.state, 'Draft');
+
+  await edits.UpdateTradingMandateConfig(
+    {
+      mandate: { type: 'TradingMandate', id: 'gov:m:ls' },
+      expectedRevision: 1,
+      riskPolicy: { type: 'RiskPolicy', id: 'gov:rp:new' },
+      targetMarketRefs: ['src:m:2'],
+      configDigest: SHA_B,
+    },
+    gMgmt.context('strategy-deployment-agent'),
+  );
+  assert.equal(gMgmt.records.get('TradingMandate:gov:m:ls').properties.riskPolicyRef, 'gov:rp:new');
+  assert.deepEqual(gMgmt.records.get('TradingMandate:gov:m:ls').properties.targetMarketRefs, ['src:m:2']);
+  assert.equal(gMgmt.records.get('TradingMandate:gov:m:ls').properties.configDigest, SHA_B);
+
+  await edits.UpdateRiskPolicy(
+    {
+      riskPolicy: { type: 'RiskPolicy', id: 'gov:rp:old' },
+      expectedRevision: 1,
+      version: 'v1.1',
+      maxOrderNotionalUsd: 250,
+      validFrom: pastIso,
+      validUntil: futureIso,
+    },
+    gMgmt.context('portfolio-risk-agent'),
+  );
+  assert.equal(gMgmt.records.get('RiskPolicy:gov:rp:old').properties.maxOrderNotionalUsd, 250);
+
+  await edits.TransitionLearningDirectiveStatus(
+    { directive: { type: 'LearningDirective', id: 'gov:d:1' }, toStatus: 'superseded', supersededBy: { type: 'LearningDirective', id: 'gov:d:2' } },
+    gMgmt.context('independent-evaluator'),
+  );
+  assert.equal(gMgmt.records.get('LearningDirective:gov:d:1').properties.status, 'superseded');
+  assert.equal(gMgmt.records.get('LearningDirective:gov:d:1').properties.supersededByRef, 'gov:d:2');
+
+  // 6. ScanCrossVenueFundingOpportunities null coercion fix (null feePpm -> 5bps default, null spreadBps -> skipped fail-closed)
+  const gFund = mockGraph({
+    'Underlying:src:u:eth': { underlyingId: 'src:u:eth', symbol: 'ETH' },
+    'ExecutionVenue:src:v:a': { venueId: 'src:v:a', venueCode: 'binance', status: 'active' },
+    'ExecutionVenue:src:v:b': { venueId: 'src:v:b', venueCode: 'bybit', status: 'active' },
+    'Instrument:src:i:eth': { instrumentId: 'src:i:eth', productKind: 'perpetual', underlyingRef: 'src:u:eth' },
+    'Market:src:mk:a': { marketId: 'src:mk:a', venueRef: 'src:v:a', instrumentRef: 'src:i:eth', venueSymbol: 'ETHUSDT', status: 'trading', feePpm: null },
+    'Market:src:mk:b': { marketId: 'src:mk:b', venueRef: 'src:v:b', instrumentRef: 'src:i:eth', venueSymbol: 'ETHUSDT', status: 'trading', feePpm: 500 },
+    'MarketRegime:src:rg:a': {
+      regimeId: 'src:rg:a',
+      marketRef: 'src:mk:a',
+      eventAt: nowIso,
+      fundingIntervalHours: 8,
+      fundingRateBpsPerHour: 1.0,
+      midPrice: 3000,
+      bidPrice: 2999.5,
+      askPrice: 3000.5,
+      pricingSurface: { volume24hUsd: 5_000_000 },
+    },
+    'MarketRegime:src:rg:b': {
+      regimeId: 'src:rg:b',
+      marketRef: 'src:mk:b',
+      eventAt: nowIso,
+      fundingIntervalHours: 8,
+      fundingRateBpsPerHour: 3.0,
+      midPrice: 3000,
+      spreadBps: null,
+      pricingSurface: { volume24hUsd: 5_000_000 },
+    },
+  });
+  const scanNullSpread = await queries.ScanCrossVenueFundingOpportunities({ asOf: nowIso, minNetEdge24hBps: -100 }, { objects: gFund.objects });
+  assert.equal(scanNullSpread.skippedMissingPriceCount, 1, 'null spreadBps without bid/ask must NOT coerce to 0');
+  assert.equal(scanNullSpread.candidatePairCount, 0);
+  // Give leg B real bid/ask, keep leg A feePpm: null -> leg A MUST use 5.0 bps fallback (NOT 0 bps)!
+  propsOf(gFund, 'MarketRegime:src:rg:b').bidPrice = 2999.5;
+  propsOf(gFund, 'MarketRegime:src:rg:b').askPrice = 3000.5;
+  const scanNullFee = await queries.ScanCrossVenueFundingOpportunities({ asOf: nowIso, minNetEdge24hBps: -100 }, { objects: gFund.objects });
+  assert.equal(scanNullFee.candidatePairCount, 1);
+  assert.equal(scanNullFee.opportunities[0].roundTripFeeBps, 20, 'null feePpm must default to 5bps/leg (20bps round-trip), not 0');
+
+  // 7. AggregatePortfolioRiskSurface skips Closed groups, includes ungrouped open Positions, and counts unreconciled Balances/Positions
+  const gPort = mockGraph(
+    {
+      'Portfolio:src:pf:agg': { portfolioId: 'src:pf:agg', kind: 'live' },
+      'MarginAccount:src:acc:1': { accountId: 'src:acc:1', equityUsd: 1000, marginBufferRatio: 4.0, reconciliationStatus: 'reconciled' },
+      'Balance:src:bal:bad': { balanceId: 'src:bal:bad', reconciliationStatus: 'mismatch' },
+      'Position:src:pos:ungrouped': {
+        positionId: 'src:pos:ungrouped',
+        side: 'long',
+        quantity: '0.5',
+        reconciliationStatus: 'reconciled',
+        riskProfile: { netDeltaUsd: 500, inventorySkewRatio: 0.4, adverseSelectionBps: -1.5 },
+      },
+      'Position:src:pos:flat': {
+        positionId: 'src:pos:flat',
+        side: 'flat',
+        quantity: '0',
+        reconciliationStatus: 'mismatch',
+        riskProfile: { netDeltaUsd: 9999 },
+      },
+      'PositionGroup:gov:grp:open': { groupId: 'gov:grp:open', state: 'BalancedActive', riskProfile: { netDeltaUsd: 100, inventorySkewRatio: 0.2 } },
+      'PositionGroup:gov:grp:closed': { groupId: 'gov:grp:closed', state: 'Closed', riskProfile: { netDeltaUsd: 8888 } },
+    },
+    {
+      'Portfolio:src:pf:agg:marginAccounts': [{ type: 'MarginAccount', id: 'src:acc:1' }],
+      'Portfolio:src:pf:agg:positionGroups': [{ type: 'PositionGroup', id: 'gov:grp:open' }, { type: 'PositionGroup', id: 'gov:grp:closed' }],
+      'MarginAccount:src:acc:1:balances': [{ type: 'Balance', id: 'src:bal:bad' }],
+      'MarginAccount:src:acc:1:positions': [{ type: 'Position', id: 'src:pos:ungrouped' }, { type: 'Position', id: 'src:pos:flat' }],
+    },
+  );
+  const agg = await queries.AggregatePortfolioRiskSurface({ portfolio: { type: 'Portfolio', id: 'src:pf:agg' } }, { objects: gPort.objects });
+  assert.equal(agg.positionGroupCount, 1);
+  assert.equal(agg.closedGroupCount, 1);
+  assert.equal(agg.ungroupedOpenPositionCount, 1);
+  assert.equal(agg.unreconciledBalanceCount, 1);
+  assert.equal(agg.unreconciledPositionCount, 1);
+  assert.equal(agg.aggregatedRiskVector.netDeltaUsd, 600, 'Must include open group (100) + ungrouped open position (500), excluding Closed (8888) and flat (9999)');
+  assert.equal(agg.aggregatedRiskVector.maxInventorySkewRatio, 0.4);
+  assert.equal(agg.aggregatedRiskVector.worstAdverseSelectionBps, -1.5);
+
+  // 8. InspectVenueApiImpact degrades gracefully when Trading/Strategy follow returns 403 (market-intelligence-agent)
+  const gDenied = mockGraph(
+    {
+      'ExecutionVenue:src:v:pm': { venueId: 'src:v:pm', venueCode: 'polymarket', status: 'active' },
+      'Market:src:m:pm': { marketId: 'src:m:pm', venueRef: 'src:v:pm' },
+    },
+    {
+      'ExecutionVenue:src:v:pm:markets': [{ type: 'Market', id: 'src:m:pm' }],
+    },
+  );
+  const origFollow = gDenied.objects.follow.bind(gDenied.objects);
+  gDenied.objects.follow = async (ref, nav) => {
+    if (nav === 'marginAccounts' || nav === 'mandates') {
+      throw Object.assign(new Error('Permission denied'), { status: 403 });
+    }
+    return origFollow(ref, nav);
+  };
+  const impactDenied = await queries.InspectVenueApiImpact({ venue: { type: 'ExecutionVenue', id: 'src:v:pm' } }, { objects: gDenied.objects });
+  assert.deepEqual(impactDenied.redactedDomains, ['Strategy', 'Trading']);
+  assert.deepEqual(impactDenied.impactedMandates, []);
+  assert.deepEqual(impactDenied.impactedMarginAccountIds, []);
+
+  // 9. MatchTradingDecision disambiguation + DecisionOutcomeIsVerifiable window + ConfirmTradingDecisionOutcome metric consistency
+  const matchMandate = await queries.MatchTradingDecision({
+    policy: 'MandatePromotionDecisionLoop',
+    review: { id: 'sc-1', objects: [{ type: 'TradingMandate', id: 'gov:m:1' }, { type: 'PlaybookProgram', id: 'gov:p:1' }] },
+  });
+  assert.equal(matchMandate.matched, true);
+  assert.equal(matchMandate.extraProperties.mandateRef, 'gov:m:1');
+  assert.equal(matchMandate.extraLinks[0].type, 'DecisionLogMandate');
+  const matchResearchOnMandate = await queries.MatchTradingDecision({
+    policy: 'ResearchDecisionLoop',
+    review: { id: 'sc-1', objects: [{ type: 'TradingMandate', id: 'gov:m:1' }, { type: 'PlaybookProgram', id: 'gov:p:1' }] },
+  });
+  assert.equal(matchResearchOnMandate.matched, false, 'ResearchDecisionLoop must not collide on TradingMandate+PlaybookProgram review');
+
+  const gDec = mockGraph({
+    'DecisionLog:dec:win': {
+      id: 'dec:win',
+      state: 'ready_for_review',
+      approvedAt: '2026-12-10T00:00:00.000Z',
+      verifyBy: '2026-12-20T00:00:00.000Z',
+      judgment: { expectedMetrics: { minMeanNetBps: 5, maxDrawdownPct: 2 } },
+    },
+    'DecisionObservation:obs:early': { id: 'obs:early', decisionId: 'dec:win', observedAt: '2026-12-09T00:00:00.000Z', metrics: { meanNetBps: 8, maxDrawdownPct: 1 } },
+    'DecisionObservation:obs:bad-metrics': { id: 'obs:bad-metrics', decisionId: 'dec:win', observedAt: '2026-12-15T00:00:00.000Z', metrics: { meanNetBps: 1, maxDrawdownPct: 1 } },
+  });
+  assert.equal(
+    await guards.DecisionOutcomeIsVerifiable({ decision: { type: 'DecisionLog', id: 'dec:win' }, observation: { type: 'DecisionObservation', id: 'obs:early' } }, { objects: gDec.objects }),
+    false,
+    'Observation before approvedAt must fail DecisionOutcomeIsVerifiable',
+  );
+  await assert.rejects(
+    edits.ConfirmTradingDecisionOutcome(
+      {
+        decision: { type: 'DecisionLog', id: 'dec:win' },
+        revision: 1,
+        observation: { type: 'DecisionObservation', id: 'obs:bad-metrics' },
+        assessment: 'supported',
+        lesson: 'Cannot rubber-stamp refuted metrics',
+        appliesWhen: 'Never',
+      },
+      gDec.context('independent-evaluator'),
+    ),
+    /Fail-closed: cannot confirm assessment=supported/i,
+  );
+
+  // 10. RelateV3DomainRecords pruneMany: true unlinks stale many-valued edges while default preserves them
+  const gPrune = mockGraph(
+    {
+      'TradingMandate:gov:m:p': { mandateId: 'gov:m:p', targetMarketRefs: ['src:mk:2'] },
+      'Market:src:mk:1': { marketId: 'src:mk:1' },
+      'Market:src:mk:2': { marketId: 'src:mk:2' },
+    },
+    {
+      'TradingMandate:gov:m:p:targetMarkets': [{ type: 'Market', id: 'src:mk:1' }],
+    },
+  );
+  await edits.RelateV3DomainRecords(
+    { domain: 'Strategy', objectTypes: ['TradingMandate'], objectIds: ['gov:m:p'], relationNames: ['targetMarkets'], pruneMany: true },
+    gPrune.context('operator'),
+  );
+  assert.deepEqual(
+    (await gPrune.objects.follow({ type: 'TradingMandate', id: 'gov:m:p' }, 'targetMarkets')).map((x) => x.ref.id),
+    ['src:mk:2'],
+  );
 });

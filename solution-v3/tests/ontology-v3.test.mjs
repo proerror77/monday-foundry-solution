@@ -26,9 +26,9 @@ const roles = JSON.parse(readFileSync(new URL('../policies/roles.json', import.m
 const builtPkg = JSON.parse(readFileSync(new URL('../package/mondayv3.package.json', import.meta.url), 'utf8'));
 const builtImplBytes = readFileSync(new URL('../package/implementation.mjs', import.meta.url), 'utf8');
 
-test('MondayV3 3.5.3 compiles cleanly with 28 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
+test('MondayV3 3.5.4 compiles cleanly with 28 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
   ontologySchema.parse(document);
-  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.5.3']);
+  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.5.4']);
   assert.notEqual(model.document.id, v2.id);
   assert.equal(builtPkg.digest, model.digest, 'Built mondayv3.package.json matches live model digest');
   assert.equal(DOMAINS.map((d) => d.apiName).join(','), 'Market,Opportunity,Strategy,Trading,Risk,Research,Operations');
@@ -301,4 +301,49 @@ test('§7.3 airgap invariant: zero external effects, zero hot-path ledger mutati
 
   assert.deepEqual(Object.keys(roles.markedTypes).sort(), ['EvaluationReport', 'LearningDirective', 'ValidationSplit']);
   assert.equal(new Set(KEYS.map((k) => k.link)).size, KEYS.length);
+});
+
+test('MondayV3 3.5.4 invariants: OperationalReview org scope, Scenario approval gate, attestation fields, and least-privilege role parity', () => {
+  // OperationalReview inherits organization scope (not null)
+  assert.notEqual(model.object('OperationalReview').objectScope, null);
+
+  // PlaybookProgram carries unmarked sealed evaluation attestation properties
+  const progProps = model.object('PlaybookProgram').properties;
+  for (const prop of ['sealedEvaluationConclusion', 'sealedEvaluationHash', 'sealedEvaluationAttestedBy', 'sealedEvaluationAttestedAt']) {
+    assert.ok(progProps[prop], `PlaybookProgram must declare ${prop}`);
+  }
+
+  // All three Apply*Scenario merge actions enforce ScenarioIsApprovedForMerge submissionCriteria
+  for (const mergeAction of ['ApplyMandateScenario', 'ApplyRiskPolicyScenario', 'ApplyOpportunityTriageScenario']) {
+    const act = model.action(mergeAction);
+    assert.ok(
+      act.submissionCriteria.some((c) => c.function === 'ScenarioIsApprovedForMerge'),
+      `${mergeAction} must require ScenarioIsApprovedForMerge`,
+    );
+  }
+  const applyMandateRule = model.action('ApplyMandateScenario').rules.find((r) => r.op === 'applyScenario');
+  for (const link of ['PlaybookProgramUnderlyings', 'PlaybookProgramDirectives', 'TradingMandateLastReceipt']) {
+    assert.ok(applyMandateRule.linkTypes.includes(link), `ApplyMandateScenario must include ${link}`);
+  }
+
+  // Role permissions: research-agent can read Risk (for OpenOperationalReview), independent-evaluator can read Risk & Opportunity
+  // and issue RecordProgramEvaluationAttestation without ever gaining Operations read or live execution rights.
+  assert.equal(roles.principals['research-agent'].reads.includes('Risk'), true);
+  assert.equal(roles.principals['independent-evaluator'].reads.includes('Risk'), true);
+  assert.equal(roles.principals['independent-evaluator'].reads.includes('Opportunity'), true);
+  assert.equal(roles.principals['independent-evaluator'].actions.includes('RecordProgramEvaluationAttestation'), true);
+  assert.equal(roles.principals['strategy-deployment-agent'].actions.includes('RecordProgramEvaluationAttestation'), false);
+  assert.equal(roles.principals['research-agent'].actions.includes('RecordProgramEvaluationAttestation'), false);
+  assert.equal(roles.principals['portfolio-risk-agent'].actions.includes('UpdateRiskPolicy'), true);
+  assert.equal(roles.principals['portfolio-risk-agent'].actions.includes('UpdateTradingMandateConfig'), true);
+  assert.equal(roles.principals['strategy-deployment-agent'].actions.includes('UpdateTradingMandateConfig'), true);
+
+  // Dynamic set for toxic regime contagion filters both toxic_flow_spike and chain_congested
+  const ops = buildV3OperationsSpec();
+  const toxicSet = ops.savedObjectSets.find((s) => s.name.includes('异常体制波及作战令'));
+  assert.deepEqual(toxicSet?.expression?.set?.query?.filter, {
+    op: 'in',
+    property: 'regimeState',
+    values: ['toxic_flow_spike', 'chain_congested'],
+  });
 });

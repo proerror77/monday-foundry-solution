@@ -21,7 +21,7 @@
     "research-agent": {
       "purpose": "多云研究课题推进、遵守历史教训的可执行剧本登记（硬件级隔离 SEALED_HOLDOUT 盲测集）。",
       "organizationRole": "editor",
-      "reads": ["Market", "Opportunity", "Strategy", "Research"],
+      "reads": ["Market", "Opportunity", "Strategy", "Risk", "Research"],
       "submits": ["Strategy", "Research", "Risk"],
       "markings": [],
       "actions": [
@@ -30,14 +30,15 @@
       ]
     },
     "independent-evaluator": {
-      "purpose": "在 GCP 隔离环境内访问 SEALED_HOLDOUT 出具独立盲测报告，并完成四眼审批与 DecisionLog 事后核验。",
+      "purpose": "在 GCP 隔离环境内访问 SEALED_HOLDOUT 出具独立盲测报告与无泄漏放行凭证，并完成四眼审批与 DecisionLog 事后核验。",
       "organizationRole": "editor",
-      "reads": ["Market", "Strategy", "Trading", "Research"],
+      "reads": ["Market", "Opportunity", "Strategy", "Trading", "Risk", "Research"],
       "submits": ["Strategy", "Research"],
       "markings": ["FOLD_VALIDATION", "SEALED_HOLDOUT"],
       "actions": [
-        "ConfirmTradingDecisionOutcome", "CreateLearningDirective",
-        "ApproveScenarioReview", "RejectScenarioReview", "RelateV3DomainRecords"
+        "RecordProgramEvaluationAttestation", "ConfirmTradingDecisionOutcome",
+        "CreateLearningDirective", "TransitionLearningDirectiveStatus",
+        "ApproveScenarioReview", "ApproveAndMergeScenarioReview", "RejectScenarioReview", "RelateV3DomainRecords"
       ]
     },
     "portfolio-risk-agent": {
@@ -47,7 +48,8 @@
       "submits": ["Market", "Strategy", "Trading", "Risk", "Operations"],
       "markings": [],
       "actions": [
-        "ApproveMandate", "AdvancePositionGroup", "AdvanceOperationalReview", "OpenOperationalReview",
+        "ApproveMandate", "UpdateRiskPolicy", "UpdateTradingMandateConfig", "TransitionLearningDirectiveStatus",
+        "AdvancePositionGroup", "AdvanceOperationalReview", "OpenOperationalReview",
         "RecordVenueApiNoticeTriage",
         "SubmitScenarioReview", "SubmitScenarioReviewForMerge", "ApproveScenarioReview", "ApproveAndMergeScenarioReview",
         "RejectScenarioReview", "ApplyRiskPolicyScenario", "ApplyMandateScenario", "ApplyOpportunityTriageScenario", "RelateV3DomainRecords"
@@ -60,7 +62,7 @@
       "submits": ["Market", "Strategy", "Risk", "Operations"],
       "markings": [],
       "actions": [
-        "CreateTradingMandate", "TransitionTradingMandate", "ActivateMandate",
+        "CreateTradingMandate", "UpdateTradingMandateConfig", "TransitionTradingMandate", "ActivateMandate",
         "RecordExecutionReceipt", "RecordMandateActivated", "RecordMandateActivationFailed",
         "RequestSuspendMandate", "RecordMandateSuspended", "RequestRetireMandate", "RecordMandateRetired",
         "RecordVenueApiNoticeTriage", "OpenOperationalReview", "RelateV3DomainRecords"

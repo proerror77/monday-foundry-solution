@@ -154,6 +154,17 @@ test('MondayV3 live declarative Actions, classificationProperty MAC isolation, s
     legFailurePolicy: 'passive_flatten',
     addressedDirectiveRefs: ['gov:dir:v3-maker-only'],
   });
+  // Independent evaluator issues an unmarked blind-evaluation attestation without Bell-LaPadula MAC taint!
+  await evaluator.apply('RecordProgramEvaluationAttestation', {
+    program: { type: 'PlaybookProgram', id: 'gov:prog:v3-ok-1' },
+    conclusion: 'meets_objectives',
+    sealedEvaluationHash: 'c'.repeat(64),
+    evidenceDigest: 'd'.repeat(64),
+    attestedAt: AT,
+  });
+  const attestedProg = (await research.query({ type: 'PlaybookProgram', where: { programId: 'gov:prog:v3-ok-1' } })).items[0];
+  assert.equal(attestedProg.properties.sealedEvaluationConclusion, 'meets_objectives');
+  assert.equal(attestedProg.properties.sealedEvaluationHash, 'c'.repeat(64));
   await research.apply('AdvanceStudyState', {
     study: { type: 'Study', id: 'gov:study:v3-maker-1' },
     toState: 'AwaitingPlanApproval',
@@ -263,6 +274,16 @@ test('MondayV3 live native Scenario review workflow (create -> SubmitScenarioRev
   assert.ok(scenario.id, 'Scenario id must be returned');
 
   const evaluatorOwner = digest([ISSUER, TENANT, 'independent-evaluator']);
+  // Unapproved draft scenario MUST fail closed on ApplyMandateScenario (ScenarioIsApprovedForMerge)
+  await assert.rejects(
+    riskAgent.apply('ApplyMandateScenario', {
+      scenario: scenario.id,
+      expectedRevision: scenario.revision,
+    }),
+    (err) => err.status === 409,
+    'ApplyMandateScenario must reject unapproved draft scenario',
+  );
+
   const submitted = await riskAgent.apply('SubmitScenarioReview', {
     id: scenario.id,
     revision: scenario.revision,
@@ -277,6 +298,11 @@ test('MondayV3 live native Scenario review workflow (create -> SubmitScenarioRev
     id: scenario.id,
     revision: review.revision,
     snapshot: review.snapshot,
+  });
+  // Approved scenario now passes ScenarioIsApprovedForMerge and merges cleanly!
+  await riskAgent.apply('ApplyMandateScenario', {
+    scenario: scenario.id,
+    expectedRevision: review.revision,
   });
 });
 
@@ -331,7 +357,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(applied.target, 'monday-v3-e2e-site');
     assert.equal(applied.digest, packed.archiveSha256);
     assert.equal(applied.installation.projection, 'MondayV3Apollo');
-    assert.equal(applied.installation.components['monday-v3'], '3.5.3');
+    assert.equal(applied.installation.components['monday-v3'], '3.5.4');
     assert.equal(applied.manifest.action, 'install');
     assert.equal(applied.manifest.verification.ok, true, JSON.stringify(applied.manifest.verification.checks));
     assert.equal(applied.manifest.automate.workflowsSaved, V3_AUTOMATE_RULES.length);

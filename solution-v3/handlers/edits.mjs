@@ -100,6 +100,40 @@ function resolveOperationalReviewId(reviewId, target) {
   return `${candidate.slice(0, 183)}:${suffix}`;
 }
 
+function buildRecurringReviewIdEdit(baseId, occurrence) {
+  const suffix = `:r${occurrence}`;
+  if (baseId.length + suffix.length <= 200) return `${baseId}${suffix}`;
+  const hash = sha256Hex(`${baseId}\0${occurrence}`).slice(0, 12);
+  return `${baseId.slice(0, 200 - suffix.length - 13)}:${hash}${suffix}`;
+}
+
+const HIGH_SEVERITY_CATEGORIES_EDIT = new Set([
+  'leg_imbalance',
+  'margin_low',
+  'ledger_mismatch',
+  'activation_failure',
+  'venue_api_change',
+  'venue_api_surface_drift',
+  'heartbeat_lost',
+  'state_or_digest_drift',
+  'upstream_invalidation',
+  'transfer_corridor_paused',
+  'negative_markout_toxicity',
+]);
+
+function isRiskPolicyActiveEdit(policyProps, nowMs = Date.now()) {
+  if (!policyProps) return false;
+  if (policyProps.validFrom) {
+    const fromMs = Date.parse(policyProps.validFrom);
+    if (!Number.isFinite(fromMs) || fromMs > nowMs) return false;
+  }
+  if (policyProps.validUntil) {
+    const untilMs = Date.parse(policyProps.validUntil);
+    if (!Number.isFinite(untilMs) || untilMs <= nowMs) return false;
+  }
+  return true;
+}
+
 function inferTriggerCategory(reviewId, targetType) {
   const s = String(reviewId);
   if (s.includes('partial-cost')) return 'partial_cost';
@@ -108,11 +142,11 @@ function inferTriggerCategory(reviewId, targetType) {
   if (s.includes('toxic')) return 'negative_markout_toxicity';
   if (s.includes('mismatch') || s.includes('reconciliation')) return 'ledger_mismatch';
   if (s.includes('heartbeat')) return 'heartbeat_lost';
+  if (s.includes('venue-api-surface-drift') || s.includes('api-surface')) return 'venue_api_surface_drift';
+  if (s.includes('venue-api-change') || s.includes('api-notice')) return 'venue_api_change';
   if (s.includes('drift')) return 'state_or_digest_drift';
   if (s.includes('upstream')) return 'upstream_invalidation';
   if (s.includes('corridor')) return 'transfer_corridor_paused';
-  if (s.includes('venue-api-surface-drift') || s.includes('api-surface')) return 'venue_api_surface_drift';
-  if (s.includes('venue-api-change') || s.includes('api-notice')) return 'venue_api_change';
   if (s.includes('activation')) return 'activation_failure';
   if (targetType === 'VenueApiSurface') return 'venue_api_surface_drift';
   if (targetType === 'VenueApiChangeNotice') return 'venue_api_change';
@@ -222,7 +256,10 @@ export function createEdits({ domainRelations }) {
         patch.observedState = 'active';
         patch.observedAt = receiptObservedAt ?? new Date().toISOString();
         if (receiptPayloadDigest) patch.observedDigest = receiptPayloadDigest;
-        patch.syncDriftStatus = 'in_sync';
+        const digestMatches = !receiptPayloadDigest
+          || !doc.properties?.configDigest
+          || receiptPayloadDigest === doc.properties.configDigest;
+        patch.syncDriftStatus = digestMatches ? 'in_sync' : 'digest_mismatch';
         patch.heartbeatAgeSeconds = 0;
       } else if (toState === 'Suspended') {
         patch.observedState = 'suspended';
@@ -307,8 +344,83 @@ export function createEdits({ domainRelations }) {
       });
     },
 
+    TransitionLearningDirectiveStatus({ directive, toStatus, supersededBy }, context) {
+      return context.edit(directive, async (graph) => {
+        const cur = await graph.read(directive);
+        const patch = { status: toStatus };
+        if (toStatus === 'superseded' && supersededBy) {
+          await graph.read(supersededBy);
+          patch.supersededByRef = supersededBy.id;
+        }
+        await graph.edit(directive, cur.revision, patch);
+        if (toStatus === 'superseded' && supersededBy) {
+          const existing = await graph.follow(directive, 'supersededBy');
+          for (const item of existing) {
+            if (item.ref.id !== supersededBy.id) {
+              await graph.unlink({ type: 'LearningDirectiveSupersededBy', from: directive, to: item.ref });
+            }
+          }
+          if (!existing.some((item) => item.ref.id === supersededBy.id)) {
+            await graph.link({ type: 'LearningDirectiveSupersededBy', from: directive, to: supersededBy });
+          }
+        }
+      });
+    },
+
+    RecordProgramEvaluationAttestation(
+      { program, conclusion, sealedEvaluationHash, evidenceDigest, attestedAt },
+      context,
+    ) {
+      const actor = context.principal?.actorOwner ?? context.principal?.owner ?? 'independent-evaluator';
+      return context.edit(program, async (graph) => {
+        const cur = await graph.read(program);
+        const patch = {
+          sealedEvaluationConclusion: conclusion,
+          sealedEvaluationAttestedBy: actor,
+          sealedEvaluationAttestedAt: attestedAt ?? new Date().toISOString(),
+          evidenceDigest,
+        };
+        if (sealedEvaluationHash) patch.sealedEvaluationHash = sealedEvaluationHash;
+        if (conclusion === 'does_not_meet') {
+          patch.upstreamHealth = 'evaluation_failed';
+        } else if (conclusion === 'meets_objectives' && cur.properties?.upstreamHealth === 'evaluation_failed') {
+          patch.upstreamHealth = 'healthy';
+        }
+        await graph.edit(program, cur.revision, patch);
+      });
+    },
+
+    UpdateRiskPolicy(input, context) {
+      const { riskPolicy, expectedRevision, version } = input;
+      assertGovernanceKey('RiskPolicy', riskPolicy.id);
+      return context.edit(riskPolicy, async (graph) => {
+        await graph.read(riskPolicy);
+        const patch = { version };
+        for (const field of [
+          'maxOrderNotionalUsd',
+          'maxSlippageBps',
+          'maxAbsDeltaUsd',
+          'maxAbsGammaUsd',
+          'maxSingleLegUnhedgedMs',
+          'minMarginBufferRatio',
+          'maxInventorySkewRatio',
+          'maxEventJumpLossUsd',
+          'allowCrossOracleBasis',
+          'dailyKillSwitchPct',
+          'allowLiveExecution',
+          'validFrom',
+          'validUntil',
+        ]) {
+          if (Object.hasOwn(input, field) && input[field] !== undefined) {
+            patch[field] = input[field];
+          }
+        }
+        await graph.edit(riskPolicy, expectedRevision, patch);
+      });
+    },
+
     RelateV3DomainRecords(input, context) {
-      const { domain, objectTypes, objectIds, relationNames, additionsOnly } = input;
+      const { domain, objectTypes, objectIds, relationNames, additionsOnly, pruneMany } = input;
       if (Object.hasOwn(input, 'objectTypes') && (!Array.isArray(objectTypes) || !objectTypes.length
         || objectTypes.some((type) => typeof type !== 'string' || !type || type.length > 80)
         || new Set(objectTypes).size !== objectTypes.length)) {
@@ -324,6 +436,9 @@ export function createEdits({ domainRelations }) {
       }
       if (Object.hasOwn(input, 'additionsOnly') && (!selected || typeof additionsOnly !== 'boolean')) {
         throw new Error('Expected boolean additionsOnly with an explicit key batch');
+      }
+      if (Object.hasOwn(input, 'pruneMany') && (!selected || typeof pruneMany !== 'boolean' || (additionsOnly && pruneMany))) {
+        throw new Error('Expected boolean pruneMany with an explicit key batch and additionsOnly !== true');
       }
       if (Object.hasOwn(input, 'relationNames')) {
         if (!selected || !Array.isArray(relationNames) || !relationNames.length || relationNames.length > 32
@@ -350,7 +465,8 @@ export function createEdits({ domainRelations }) {
           for (const row of rows) {
             const raw = row.properties?.[spec.key];
             const targetIds = spec.many ? (Array.isArray(raw) ? raw : []) : (raw ? [raw] : []);
-            if (!targetIds.length) continue;
+            const shouldPruneMany = Boolean(spec.many && pruneMany);
+            if (!targetIds.length && !shouldPruneMany) continue;
             if (selected) {
               remainingTargets -= targetIds.length;
               if (remainingTargets < 0 || !targetIds.every(relationKey)) {
@@ -359,7 +475,9 @@ export function createEdits({ domainRelations }) {
             }
             const current = await graph.follow(row.ref, spec.name);
             const desiredSet = new Set(targetIds);
-            const stale = spec.many ? [] : current.filter((item) => !desiredSet.has(item.ref.id));
+            const stale = (!spec.many || shouldPruneMany)
+              ? current.filter((item) => !desiredSet.has(item.ref.id))
+              : [];
             if (additionsOnly && stale.length) {
               throw new Error('Conflicting single-valued relation in additionsOnly batch');
             }
@@ -440,12 +558,34 @@ export function createEdits({ domainRelations }) {
       });
     },
 
-    OpenOperationalReview({ reviewId, target, reason, recommendations }, context) {
+    async OpenOperationalReview({ reviewId, target, reason, recommendations }, context) {
       assertGovernanceKey('OperationalReview', reviewId);
       const binding = REVIEWABLE_TARGET_LINK[target.type];
       if (!binding) throw new Error(`Type ${target.type} does not implement Reviewable`);
       const actor = context.principal?.actorOwner ?? context.principal?.owner ?? 'monday-automate';
-      const effectiveReviewId = resolveOperationalReviewId(reviewId, target);
+      const baseReviewId = resolveOperationalReviewId(reviewId, target);
+      let effectiveReviewId = baseReviewId;
+
+      // For Automate-style prefix IDs (ending in ':'), remain idempotent while an active review exists,
+      // but open a new recurring review (:r2, :r3, ...) if all prior reviews for this incident were closed!
+      if (reviewId.endsWith(':') && context.objects) {
+        const baseExisting = await tryRead(context.objects, { type: 'OperationalReview', id: baseReviewId });
+        if (baseExisting && ['resolved', 'dismissed'].includes(baseExisting.properties?.status)) {
+          let chosen = null;
+          for (let occurrence = 2; occurrence <= 100; occurrence += 1) {
+            const candId = buildRecurringReviewIdEdit(baseReviewId, occurrence);
+            const candExisting = await tryRead(context.objects, { type: 'OperationalReview', id: candId });
+            if (!candExisting || !['resolved', 'dismissed'].includes(candExisting.properties?.status)) {
+              chosen = candId;
+              break;
+            }
+          }
+          if (!chosen) {
+            throw new Error(`OperationalReview recurrence limit exceeded for ${baseReviewId}`);
+          }
+          effectiveReviewId = chosen;
+        }
+      }
       const reviewRef = { type: 'OperationalReview', id: effectiveReviewId };
 
       return context.edit(reviewRef, async (graph) => {
@@ -461,7 +601,7 @@ export function createEdits({ domainRelations }) {
             targetId: target.id,
             [binding.prop]: target.id,
             triggerCategory,
-            severity: ['leg_imbalance', 'margin_low', 'ledger_mismatch', 'activation_failure', 'venue_api_change', 'venue_api_surface_drift'].includes(triggerCategory) ? 'high' : 'medium',
+            severity: HIGH_SEVERITY_CATEGORIES_EDIT.has(triggerCategory) ? 'high' : 'medium',
             status: 'pending_review',
             assessment: reason,
             ...(recommendations ? { recommendations } : {}),
@@ -538,13 +678,23 @@ export function createEdits({ domainRelations }) {
     }, context) {
       assertGovernanceKey('TradingMandate', mandateId);
       const actor = context.principal?.actorOwner ?? context.principal?.owner ?? 'operator';
-      const state = initialState ?? (environment === 'shadow' ? 'ShadowProbing' : 'PaperSimulating');
+      const isLive = environment === 'live' || environment === 'live_small';
+      const state = initialState ?? (isLive ? 'Draft' : (environment === 'shadow' ? 'ShadowProbing' : 'PaperSimulating'));
+      if (isLive && state !== 'Draft') {
+        throw new Error(`Fail-closed: ${environment} TradingMandate must start in Draft state`);
+      }
       const mandateRef = { type: 'TradingMandate', id: mandateId };
 
       return context.edit(mandateRef, async (graph) => {
         await graph.read(program);
         await graph.read(portfolio);
         await graph.read(riskPolicy);
+        for (const mId of targetMarketRefs) {
+          await graph.read({ type: 'Market', id: mId });
+        }
+        for (const aId of marginAccountRefs) {
+          await graph.read({ type: 'MarginAccount', id: aId });
+        }
         await graph.create(mandateRef, {
           mandateId,
           title,
@@ -567,15 +717,91 @@ export function createEdits({ domainRelations }) {
         await graph.link({ type: 'TradingMandatePortfolio', from: mandateRef, to: portfolio });
         await graph.link({ type: 'TradingMandateRiskPolicy', from: mandateRef, to: riskPolicy });
         for (const mId of targetMarketRefs) {
-          const mRef = { type: 'Market', id: mId };
-          if (await tryRead(graph, mRef)) {
-            await graph.link({ type: 'TradingMandateMarkets', from: mandateRef, to: mRef });
-          }
+          await graph.link({ type: 'TradingMandateMarkets', from: mandateRef, to: { type: 'Market', id: mId } });
         }
         for (const aId of marginAccountRefs) {
-          const aRef = { type: 'MarginAccount', id: aId };
-          if (await tryRead(graph, aRef)) {
-            await graph.link({ type: 'TradingMandateMarginAccounts', from: mandateRef, to: aRef });
+          await graph.link({ type: 'TradingMandateMarginAccounts', from: mandateRef, to: { type: 'MarginAccount', id: aId } });
+        }
+      });
+    },
+
+    UpdateTradingMandateConfig(
+      {
+        mandate, expectedRevision, environment, riskPolicy,
+        capitalAsset, capitalAmount, configDigest, targetMarketRefs, marginAccountRefs,
+      },
+      context,
+    ) {
+      assertGovernanceKey('TradingMandate', mandate.id);
+      return context.edit(mandate, async (graph) => {
+        const cur = await graph.read(mandate);
+        const cp = cur.properties ?? {};
+        const patch = {};
+        if (environment !== undefined) patch.environment = environment;
+        if (riskPolicy !== undefined) {
+          await graph.read(riskPolicy);
+          patch.riskPolicyRef = riskPolicy.id;
+        }
+        if (capitalAsset !== undefined || capitalAmount !== undefined) {
+          patch.allocatedCapital = {
+            assetId: capitalAsset ?? cp.allocatedCapital?.assetId ?? 'USDT',
+            amount: capitalAmount ?? cp.allocatedCapital?.amount ?? '0',
+          };
+        }
+        if (configDigest !== undefined) patch.configDigest = configDigest;
+        if (targetMarketRefs !== undefined) {
+          for (const mId of targetMarketRefs) {
+            await graph.read({ type: 'Market', id: mId });
+          }
+          patch.targetMarketRefs = targetMarketRefs;
+        }
+        if (marginAccountRefs !== undefined) {
+          for (const aId of marginAccountRefs) {
+            await graph.read({ type: 'MarginAccount', id: aId });
+          }
+          patch.marginAccountRefs = marginAccountRefs;
+        }
+        await graph.edit(mandate, expectedRevision, patch);
+
+        if (riskPolicy !== undefined) {
+          const existingPolicies = await graph.follow(mandate, 'riskPolicy');
+          for (const item of existingPolicies) {
+            if (item.ref.id !== riskPolicy.id) {
+              await graph.unlink({ type: 'TradingMandateRiskPolicy', from: mandate, to: item.ref });
+            }
+          }
+          if (!existingPolicies.some((item) => item.ref.id === riskPolicy.id)) {
+            await graph.link({ type: 'TradingMandateRiskPolicy', from: mandate, to: riskPolicy });
+          }
+        }
+        if (targetMarketRefs !== undefined) {
+          const existingMarkets = await graph.follow(mandate, 'targetMarkets');
+          const desired = new Set(targetMarketRefs);
+          for (const item of existingMarkets) {
+            if (!desired.has(item.ref.id)) {
+              await graph.unlink({ type: 'TradingMandateMarkets', from: mandate, to: item.ref });
+            }
+          }
+          const existingSet = new Set(existingMarkets.map((item) => item.ref.id));
+          for (const mId of desired) {
+            if (!existingSet.has(mId)) {
+              await graph.link({ type: 'TradingMandateMarkets', from: mandate, to: { type: 'Market', id: mId } });
+            }
+          }
+        }
+        if (marginAccountRefs !== undefined) {
+          const existingAccounts = await graph.follow(mandate, 'marginAccounts');
+          const desired = new Set(marginAccountRefs);
+          for (const item of existingAccounts) {
+            if (!desired.has(item.ref.id)) {
+              await graph.unlink({ type: 'TradingMandateMarginAccounts', from: mandate, to: item.ref });
+            }
+          }
+          const existingSet = new Set(existingAccounts.map((item) => item.ref.id));
+          for (const aId of desired) {
+            if (!existingSet.has(aId)) {
+              await graph.link({ type: 'TradingMandateMarginAccounts', from: mandate, to: { type: 'MarginAccount', id: aId } });
+            }
           }
         }
       });
@@ -611,8 +837,8 @@ export function createEdits({ domainRelations }) {
         } else if (env === 'live' || env === 'live_small') {
           const policyId = doc.properties?.riskPolicyRef;
           const policy = policyId ? await tryRead(graph, { type: 'RiskPolicy', id: policyId }) : null;
-          if (!policy?.properties?.allowLiveExecution) {
-            throw new Error(`Fail-closed: live TradingMandate '${mandate.id}' cannot enter LiveGuarded while RiskPolicy.allowLiveExecution is false`);
+          if (!policy?.properties?.allowLiveExecution || !isRiskPolicyActiveEdit(policy.properties)) {
+            throw new Error(`Fail-closed: live TradingMandate '${mandate.id}' cannot enter LiveGuarded while RiskPolicy is inactive or allowLiveExecution is false`);
           }
           toState = 'LiveGuarded';
         }
@@ -624,12 +850,15 @@ export function createEdits({ domainRelations }) {
           receiptObservedAt = recDoc.properties?.observedAt ?? null;
           receiptPayloadDigest = recDoc.properties?.payloadDigest ?? null;
         }
+        const digestMatches = !receiptPayloadDigest
+          || !doc.properties?.configDigest
+          || receiptPayloadDigest === doc.properties.configDigest;
         const patch = {
           state: toState,
           desiredState: 'active',
           observedState: 'active',
           observedAt: receiptObservedAt ?? new Date().toISOString(),
-          syncDriftStatus: 'in_sync',
+          syncDriftStatus: digestMatches ? 'in_sync' : 'digest_mismatch',
           heartbeatAgeSeconds: 0,
           ...(receipt ? { lastReceiptRef: receipt.id } : {}),
           ...(receiptPayloadDigest ? { observedDigest: receiptPayloadDigest } : {}),
@@ -658,6 +887,20 @@ export function createEdits({ domainRelations }) {
       return context.edit(decision, async (graph) => {
         const d = await graph.read(decision);
         const o = await graph.read(observation);
+        const expected = d.properties?.judgment?.expectedMetrics ?? {};
+        const actual = o.properties?.metrics ?? {};
+        const minNetBps = typeof expected.minMeanNetBps === 'number' ? expected.minMeanNetBps : null;
+        const actualNetBps = typeof actual.meanNetBps === 'number' ? actual.meanNetBps : null;
+        const maxDd = typeof expected.maxDrawdownPct === 'number' ? expected.maxDrawdownPct : null;
+        const actualDd = typeof actual.maxDrawdownPct === 'number' ? actual.maxDrawdownPct : null;
+        if (assessment === 'supported') {
+          if (minNetBps !== null && (actualNetBps === null || actualNetBps < minNetBps)) {
+            throw new Error(`Fail-closed: cannot confirm assessment=supported because observed meanNetBps (${actualNetBps}) < expected minMeanNetBps (${minNetBps})`);
+          }
+          if (maxDd !== null && (actualDd === null || actualDd > maxDd)) {
+            throw new Error(`Fail-closed: cannot confirm assessment=supported because observed maxDrawdownPct (${actualDd}) > expected maxDrawdownPct (${maxDd})`);
+          }
+        }
         const obsRev = o.revision ?? 1;
         const obsDigest = nativeDigest(o.properties);
 
@@ -668,7 +911,7 @@ export function createEdits({ domainRelations }) {
             assessment,
             lesson,
             appliesWhen,
-            actualMetrics: o.properties.metrics ?? {},
+            actualMetrics: actual,
             observationRevision: obsRev,
             observationDigest: obsDigest,
             reviewer,

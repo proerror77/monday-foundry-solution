@@ -84,7 +84,7 @@ export function buildV3OperationsSpec() {
         'lastReceipt', 'positionGroups', 'discoveredOpportunities', 'reviews',
       ],
       actions: [
-        'ApproveMandate', 'ActivateMandate', 'RequestSuspendMandate',
+        'UpdateTradingMandateConfig', 'ApproveMandate', 'ActivateMandate', 'RequestSuspendMandate',
         'RequestRetireMandate', 'OpenOperationalReview',
       ],
     },
@@ -130,10 +130,11 @@ export function buildV3OperationsSpec() {
       title: '可执行剧本程序与编译血缘',
       properties: [
         'programId', 'title', 'archetype', 'paradigm', 'upstreamHealth',
+        'sealedEvaluationConclusion', 'sealedEvaluationHash',
         'objective', 'applicableRegimes', 'modelArtifactResourceId', 'codeDigest', 'mandateCount',
       ],
       links: ['targetUnderlyings', 'addressedDirectives', 'mandates', 'evaluations', 'matchedOpportunities', 'reviews'],
-      actions: ['OpenOperationalReview'],
+      actions: ['RecordProgramEvaluationAttestation', 'OpenOperationalReview'],
     },
     {
       type: 'MarginAccount',
@@ -233,7 +234,13 @@ export function buildV3OperationsSpec() {
       mode: 'dynamic',
       expression: {
         op: 'traverse',
-        set: { op: 'query', query: { type: 'MarketRegime', where: { regimeState: 'toxic_flow_spike' } } },
+        set: {
+          op: 'query',
+          query: {
+            type: 'MarketRegime',
+            filter: { op: 'in', property: 'regimeState', values: ['toxic_flow_spike', 'chain_congested'] },
+          },
+        },
         path: [{ link: 'market' }, { link: 'mandates' }],
       },
     },
@@ -489,7 +496,7 @@ export function buildV3OperationsSpec() {
 
   return {
     ontology: 'MondayV3',
-    version: '3.5.3',
+    version: '3.5.4',
     multiCloudComputeEndpoints: V3_MULTI_CLOUD_ENDPOINTS,
     pipelineSyncSchedules,
     dataHealthChecks: V3_DATA_HEALTH_CHECKS,

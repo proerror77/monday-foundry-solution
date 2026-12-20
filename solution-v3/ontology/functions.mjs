@@ -12,6 +12,9 @@ const key = { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$' };
 const sha256 = { type: 'string', pattern: '^[a-f0-9]{64}$' };
 const instant = { type: 'string', format: 'date-time' };
 const text = { type: 'string', minLength: 1, maxLength: 4000 };
+const assetCode = { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$' };
+const signedDecimal = { type: 'string', pattern: '^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$', maxLength: 100 };
+const uuid = { type: 'string', format: 'uuid' };
 const objRef = (type) => ({
   type: 'object',
   required: ['type', 'id'],
@@ -421,6 +424,135 @@ export const GUARD_FUNCTIONS = [
     typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
   },
   {
+    apiName: 'ScenarioIsApprovedForMerge',
+    description: '强制要求待合并的 Scenario 已由独立审阅人完成当前 revision 的四眼审批（reviewStatus=approved 且 state=open）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['scenario', 'expectedRevision'],
+      properties: {
+        scenario: uuid,
+        expectedRevision: { type: 'integer', minimum: 1 },
+      },
+    },
+    returns: { type: 'boolean' },
+    dependencies: { objectTypes: ['OntologyScenario'] },
+    typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
+  },
+  {
+    apiName: 'CanCreateLearningDirective',
+    description: '校验新建历史教训指令主键属治理命名空间、markings 与 dataClassification.compartments 一致且不自带 supersededByRef',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['directiveId', 'dataClassification', 'markings'],
+      properties: {
+        directiveId: key,
+        supersededByRef: key,
+        dataClassification: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['sensitivity', 'compartments'],
+          properties: {
+            sensitivity: { type: 'string', enum: ['PUBLIC', 'INTERNAL', 'CONFIDENTIAL', 'RESTRICTED'] },
+            compartments: { type: 'array', items: { type: 'string', enum: ['FOLD_VALIDATION', 'SEALED_HOLDOUT'] }, uniqueItems: true },
+          },
+        },
+        markings: { type: 'array', items: { type: 'string', enum: ['FOLD_VALIDATION', 'SEALED_HOLDOUT'] }, uniqueItems: true },
+      },
+    },
+    returns: { type: 'boolean' },
+    typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
+  },
+  {
+    apiName: 'CanTransitionLearningDirectiveStatus',
+    description: '校验历史教训指令状态流转合法（不可从 archived 回退，superseded 必须指向存在且不同于自身的替代指令）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['directive', 'toStatus'],
+      properties: {
+        directive: objRef('LearningDirective'),
+        toStatus: { type: 'string', enum: ['superseded', 'archived'] },
+        supersededBy: objRef('LearningDirective'),
+      },
+    },
+    returns: { type: 'boolean' },
+    dependencies: { objectTypes: ['LearningDirective'] },
+    typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
+  },
+  {
+    apiName: 'CanRecordProgramEvaluationAttestation',
+    description: '校验独立评估官向 PlaybookProgram 签发无泄漏盲测放行凭证的合法性（meets_objectives 必带 64 位 SHA-256 摘要）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['program', 'conclusion'],
+      properties: {
+        program: objRef('PlaybookProgram'),
+        conclusion: { type: 'string', enum: ['meets_objectives', 'does_not_meet', 'inconclusive'] },
+        sealedEvaluationHash: sha256,
+      },
+    },
+    returns: { type: 'boolean' },
+    dependencies: { objectTypes: ['PlaybookProgram'] },
+    typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
+  },
+  {
+    apiName: 'CanUpdateRiskPolicy',
+    description: '校验待更新 RiskPolicy 属于治理命名空间且生效时间窗合法（validUntil > validFrom）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['riskPolicy'],
+      properties: {
+        riskPolicy: objRef('RiskPolicy'),
+        validFrom: instant,
+        validUntil: instant,
+      },
+    },
+    returns: { type: 'boolean' },
+    dependencies: { objectTypes: ['RiskPolicy'] },
+    typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
+  },
+  {
+    apiName: 'CanCreateTradingMandate',
+    description: '校验新建作战令属于治理命名空间、live/live_small 仅允许 Draft 初始态、且所有引用的市场与保证金账户存在',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['mandateId', 'environment'],
+      properties: {
+        mandateId: key,
+        environment: { type: 'string', enum: ['shadow', 'paper', 'live_small', 'live'] },
+        initialState: { type: 'string', enum: ['Draft', 'ShadowProbing', 'PaperSimulating'] },
+        targetMarketRefs: { type: 'array', items: key },
+        marginAccountRefs: { type: 'array', items: key },
+      },
+    },
+    returns: { type: 'boolean' },
+    dependencies: { objectTypes: ['Market', 'MarginAccount'] },
+    typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
+  },
+  {
+    apiName: 'CanUpdateTradingMandateConfig',
+    description: '校验仅对治理命名空间内处于非运行态的作战令更新配置，且引用的风控契约/市场/保证金池真实存在',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['mandate'],
+      properties: {
+        mandate: objRef('TradingMandate'),
+        riskPolicy: objRef('RiskPolicy'),
+        targetMarketRefs: { type: 'array', items: key },
+        marginAccountRefs: { type: 'array', items: key },
+      },
+    },
+    returns: { type: 'boolean' },
+    dependencies: { objectTypes: ['TradingMandate', 'RiskPolicy', 'Market', 'MarginAccount'] },
+    typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
+  },
+  {
     apiName: 'CanOpenOperationalReview',
     description: '校验多态 Reviewable 目标存在且工单 ID 属于治理可写命名空间',
     parameters: {
@@ -450,7 +582,7 @@ export const GUARD_FUNCTIONS = [
   },
   {
     apiName: 'MandateApprovalIsEligible',
-    description: '强制前置状态（AwaitingApproval）、四眼分离与门禁校验：审批人不得与发起人相同、作战令无未决异常工单、且关联保证金账户无账实 mismatch',
+    description: '强制前置状态（AwaitingApproval）、四眼分离与全链路门禁校验（风控契约有效期、盲测放行、无漂移与心跳新鲜、保证金/余额/头寸账实一致、无未决复核单）',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -458,12 +590,12 @@ export const GUARD_FUNCTIONS = [
       properties: { mandate: objRef('TradingMandate') },
     },
     returns: { type: 'boolean' },
-    dependencies: { objectTypes: ['TradingMandate', 'RiskPolicy', 'MarginAccount', 'ExecutionVenue', 'VenueApiSurface', 'VenueApiChangeNotice', 'OperationalReview'] },
+    dependencies: { objectTypes: ['TradingMandate', 'PlaybookProgram', 'Portfolio', 'RiskPolicy', 'MarginAccount', 'Balance', 'Position', 'PositionGroup', 'Market', 'MarketRegime', 'Instrument', 'SettlementUnit', 'TransferCorridor', 'ExecutionVenue', 'VenueApiSurface', 'VenueApiChangeNotice', 'EvaluationReport', 'OperationalReview'] },
     typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
   },
   {
     apiName: 'MandateCanActivate',
-    description: '强制仅允许经四眼审批处于 Authorized 态、风控契约有效、无漂移且无未关闭复核工单的作战令进入 Activating（杜绝绕过四眼审批直接激活）',
+    description: '强制仅允许经四眼审批处于 Authorized 态、且审批后仍满足全部实时风控/对账/盲测/体制/API 兼容性/通道/无漂移门禁的作战令进入 Activating（彻底封堵 TOCTOU 绕过）',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -471,12 +603,12 @@ export const GUARD_FUNCTIONS = [
       properties: { mandate: objRef('TradingMandate') },
     },
     returns: { type: 'boolean' },
-    dependencies: { objectTypes: ['TradingMandate', 'RiskPolicy', 'OperationalReview'] },
+    dependencies: { objectTypes: ['TradingMandate', 'PlaybookProgram', 'Portfolio', 'RiskPolicy', 'MarginAccount', 'Balance', 'Position', 'PositionGroup', 'Market', 'MarketRegime', 'Instrument', 'SettlementUnit', 'TransferCorridor', 'ExecutionVenue', 'VenueApiSurface', 'VenueApiChangeNotice', 'EvaluationReport', 'OperationalReview'] },
     typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
   },
   {
     apiName: 'MandateTransitionIsValid',
-    description: '按 FrontlineMandateLifecycle 状态机严格校验 TradingMandate 当前态到目标态的合法跃迁边（含 LiveGuarded 的 allowLiveExecution 校验）',
+    description: '按 FrontlineMandateLifecycle 状态机严格校验 TradingMandate 合法跃迁边（含实盘档位约束及宿主机回执归属/状态/摘要/序号核验）',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -485,10 +617,11 @@ export const GUARD_FUNCTIONS = [
         mandate: objRef('TradingMandate'),
         action: text,
         toState: text,
+        receipt: objRef('ExecutionReceipt'),
       },
     },
     returns: { type: 'boolean' },
-    dependencies: { objectTypes: ['TradingMandate', 'RiskPolicy'] },
+    dependencies: { objectTypes: ['TradingMandate', 'RiskPolicy', 'ExecutionReceipt'] },
     typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
   },
   {
@@ -656,8 +789,74 @@ export const EDIT_FUNCTIONS = [
     dependencies: { objectTypes: ['LearningDirective'] },
   },
   {
+    apiName: 'TransitionLearningDirectiveStatus',
+    description: '受控推进历史教训指令至 superseded 或 archived，并在替代时自动建立 LearningDirectiveSupersededBy 关联边',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['directive', 'toStatus'],
+      properties: {
+        directive: objRef('LearningDirective'),
+        toStatus: { type: 'string', enum: ['superseded', 'archived'] },
+        supersededBy: objRef('LearningDirective'),
+      },
+    },
+    returns: objRef('LearningDirective'),
+    edits: true,
+    dependencies: { objectTypes: ['LearningDirective'] },
+  },
+  {
+    apiName: 'RecordProgramEvaluationAttestation',
+    description: '向 PlaybookProgram 写入独立评估官签发的无泄漏盲测裁定结论与 sealedEvaluationHash（同步维护 upstreamHealth）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['program', 'conclusion', 'evidenceDigest'],
+      properties: {
+        program: objRef('PlaybookProgram'),
+        conclusion: { type: 'string', enum: ['meets_objectives', 'does_not_meet', 'inconclusive'] },
+        sealedEvaluationHash: sha256,
+        evidenceDigest: sha256,
+        attestedAt: instant,
+      },
+    },
+    returns: objRef('PlaybookProgram'),
+    edits: true,
+    dependencies: { objectTypes: ['PlaybookProgram'] },
+  },
+  {
+    apiName: 'UpdateRiskPolicy',
+    description: '在 Scenario 沙箱或治理层更新全范式硬风控契约镜像（严格不触碰运行中 Rust 热路径内存限额）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['riskPolicy', 'expectedRevision', 'version'],
+      properties: {
+        riskPolicy: objRef('RiskPolicy'),
+        expectedRevision: { type: 'integer', minimum: 1 },
+        version: text,
+        maxOrderNotionalUsd: { type: 'number', exclusiveMinimum: 0 },
+        maxSlippageBps: { type: 'number', minimum: 0 },
+        maxAbsDeltaUsd: { type: 'number', minimum: 0 },
+        maxAbsGammaUsd: { type: 'number', minimum: 0 },
+        maxSingleLegUnhedgedMs: { type: 'number', minimum: 0 },
+        minMarginBufferRatio: { type: 'number', exclusiveMinimum: 0 },
+        maxInventorySkewRatio: { type: 'number', minimum: 0, maximum: 1 },
+        maxEventJumpLossUsd: { type: 'number', minimum: 0 },
+        allowCrossOracleBasis: { type: 'boolean' },
+        dailyKillSwitchPct: { type: 'number', minimum: 0 },
+        allowLiveExecution: { type: 'boolean' },
+        validFrom: instant,
+        validUntil: instant,
+      },
+    },
+    returns: objRef('RiskPolicy'),
+    edits: true,
+    dependencies: { objectTypes: ['RiskPolicy'] },
+  },
+  {
     apiName: 'RelateV3DomainRecords',
-    description: '幂等补齐业务域或指定类型的外键关联。提供 objectIds 时，objectTypes 须指定一个类型，每批处理 1 至 32 个对象。此时可用 relationNames 指定关联名，additionsOnly 只补缺失关联，遇到冲突的单值关联则取消整批。',
+    description: '幂等补齐业务域或指定类型的外键关联。提供 objectIds 时，objectTypes 须指定一个类型，每批处理 1 至 32 个对象。此时可用 relationNames 指定关联名，additionsOnly 只补缺失关联，pruneMany 可在非 additionsOnly 模式下清理陈旧多值边，遇到冲突的单值关联则取消整批。',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -668,6 +867,7 @@ export const EDIT_FUNCTIONS = [
         objectIds: { type: 'array', items: key, minItems: 1, maxItems: 32, uniqueItems: true },
         relationNames: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 80 }, minItems: 1, maxItems: 32, uniqueItems: true },
         additionsOnly: { type: 'boolean' },
+        pruneMany: { type: 'boolean' },
       },
     },
     returns: { type: 'object' },
@@ -753,7 +953,7 @@ export const EDIT_FUNCTIONS = [
   },
   {
     apiName: 'CreateTradingMandate',
-    description: '创建前线 ECS 驻场作战令（默认仅允许 Draft / ShadowProbing / PaperSimulating 非真钱档位）',
+    description: '创建前线 ECS 驻场作战令（shadow/paper 可建草稿或非实盘态；live_small/live 强制以 Draft 草稿态创建）',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -765,10 +965,10 @@ export const EDIT_FUNCTIONS = [
         portfolio: objRef('Portfolio'),
         riskPolicy: objRef('RiskPolicy'),
         computeEndpointResourceId: text,
-        environment: { type: 'string', enum: ['shadow', 'paper'] },
+        environment: { type: 'string', enum: ['shadow', 'paper', 'live_small', 'live'] },
         initialState: { type: 'string', enum: ['Draft', 'ShadowProbing', 'PaperSimulating'] },
-        capitalAsset: text,
-        capitalAmount: text,
+        capitalAsset: assetCode,
+        capitalAmount: signedDecimal,
         configDigest: sha256,
         targetMarketRefs: { type: 'array', items: key },
         marginAccountRefs: { type: 'array', items: key },
@@ -776,6 +976,29 @@ export const EDIT_FUNCTIONS = [
     },
     returns: objRef('TradingMandate'),
     edits: true,
+  },
+  {
+    apiName: 'UpdateTradingMandateConfig',
+    description: '在非运行态受控更新作战令环境档位、配置摘要、风控契约、授权市场与保证金池（并同步对应关系边）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['mandate', 'expectedRevision'],
+      properties: {
+        mandate: objRef('TradingMandate'),
+        expectedRevision: { type: 'integer', minimum: 1 },
+        environment: { type: 'string', enum: ['shadow', 'paper', 'live_small', 'live'] },
+        riskPolicy: objRef('RiskPolicy'),
+        capitalAsset: assetCode,
+        capitalAmount: signedDecimal,
+        configDigest: sha256,
+        targetMarketRefs: { type: 'array', items: key },
+        marginAccountRefs: { type: 'array', items: key },
+      },
+    },
+    returns: objRef('TradingMandate'),
+    edits: true,
+    dependencies: { objectTypes: ['TradingMandate', 'RiskPolicy', 'Market', 'MarginAccount'] },
   },
   {
     apiName: 'UpdateOpportunityCostAssumption',

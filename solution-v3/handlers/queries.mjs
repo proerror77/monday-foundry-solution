@@ -28,6 +28,63 @@ function scenarioSafe(fn) {
 }
 
 const RESOLVED_NOTICE_STATES_QUERY = new Set(['mitigated', 'not_applicable', 'verified']);
+const BLOCKING_SURFACE_DRIFT_QUERY = new Set(['schema_drifted', 'probe_failed']);
+const BLOCKING_ACCOUNT_STATUSES_QUERY = new Set(['restricted', 'closed', 'margin_warning', 'unknown']);
+const BLOCKING_REGIME_STATES_QUERY = new Set(['toxic_flow_spike', 'chain_congested', 'pre_resolution_jump']);
+const SHA256_RE_QUERY = /^[a-f0-9]{64}$/;
+const MAX_HEARTBEAT_AGE_SECONDS_QUERY = 120;
+
+function finiteNumQuery(val) {
+  if (val === null || val === undefined || val === '') return Number.NaN;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : Number.NaN;
+}
+
+function isLiveEnvQuery(env) {
+  return env === 'live' || env === 'live_small';
+}
+
+function isRiskPolicyActiveQuery(policyProps, nowMs = Date.now()) {
+  if (!policyProps) return false;
+  if (policyProps.validFrom) {
+    const fromMs = Date.parse(policyProps.validFrom);
+    if (!Number.isFinite(fromMs) || fromMs > nowMs) return false;
+  }
+  if (policyProps.validUntil) {
+    const untilMs = Date.parse(policyProps.validUntil);
+    if (!Number.isFinite(untilMs) || untilMs <= nowMs) return false;
+  }
+  return true;
+}
+
+function isHeartbeatStaleQuery(mp, nowMs = Date.now()) {
+  if (typeof mp.heartbeatAgeSeconds === 'number' && mp.heartbeatAgeSeconds > MAX_HEARTBEAT_AGE_SECONDS_QUERY) {
+    return true;
+  }
+  if (mp.observedAt) {
+    const obsMs = Date.parse(mp.observedAt);
+    if (!Number.isFinite(obsMs) || (nowMs - obsMs) > MAX_HEARTBEAT_AGE_SECONDS_QUERY * 1000) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasUnresolvedReviewQuery(reviews) {
+  return (reviews ?? []).some((r) => !['resolved', 'dismissed'].includes(r.properties?.status));
+}
+
+async function tryFollowQuery(objects, ref, nav) {
+  try {
+    const items = await objects.follow(ref, nav);
+    return { items: Array.isArray(items) ? items : [], denied: false };
+  } catch (err) {
+    if (err?.status === 403 || /permission|denied|forbidden|not allowed/i.test(String(err?.message ?? ''))) {
+      return { items: [], denied: true };
+    }
+    throw err;
+  }
+}
 
 function isBlockingVenueApiNoticeQuery(props, nowMs = Date.now()) {
   if (!props) return false;
@@ -102,7 +159,7 @@ async function collectVenueApiBlockersQuery(objects, venueIds, scopesByVenue = n
       if (!impactScopeMatchesQuery(surface.properties?.impactScope, venueScopes)) continue;
       const reviews = await objects.follow(surface.ref, 'reviews');
       const openReviewCount = reviews.filter((r) => !['resolved', 'dismissed'].includes(r.properties?.status)).length;
-      if (surface.properties?.driftStatus === 'schema_drifted' || openReviewCount > 0) {
+      if (BLOCKING_SURFACE_DRIFT_QUERY.has(surface.properties?.driftStatus) || openReviewCount > 0) {
         seenSurfaces.add(surface.ref.id);
         driftedSurfaces.push({
           surfaceId: surface.ref.id,
@@ -142,7 +199,7 @@ function roundFundingNum(value, decimals = 4) {
 }
 
 function parsePerpUnitMultiplierQuery(venueSymbol, instrumentProps) {
-  const specMult = Number(instrumentProps?.derivativeSpec?.contractMultiplier);
+  const specMult = finiteNumQuery(instrumentProps?.derivativeSpec?.contractMultiplier);
   if (Number.isFinite(specMult) && specMult > 0) return specMult;
   const raw = String(venueSymbol ?? '').trim();
   if (/^k[A-Z0-9]{2,}(?:$|[-_/])/.test(raw)) return 1000;
@@ -294,7 +351,9 @@ export const queries = {
       const outbound = await objects.follow(unitRef, 'outboundCorridors');
       const inbound = await objects.follow(unitRef, 'inboundCorridors');
       for (const corridor of [...outbound, ...inbound]) {
-        if (corridor.properties?.status === 'paused') {
+        const corReviews = await objects.follow(corridor.ref, 'reviews');
+        const corReviewBlocked = hasUnresolvedReviewQuery(corReviews);
+        if (corridor.properties?.status === 'paused' || corReviewBlocked) {
           pausedCorridorsById.set(corridor.ref.id, {
             corridorId: corridor.ref.id,
             title: corridor.properties.title,
@@ -302,6 +361,7 @@ export const queries = {
             toUnitRef: corridor.properties.toUnitRef,
             corridorKind: corridor.properties.corridorKind,
             status: corridor.properties.status,
+            openReviewBlocked: corReviewBlocked,
           });
         }
       }
@@ -325,12 +385,23 @@ export const queries = {
       compatibilityIssues.push(`venue_api_surface_drifted:${surface.venueId}:${surface.surfaceId}`);
     }
 
+    const nowMs = Date.now();
+    if (!isRiskPolicyActiveQuery(rp, nowMs)) {
+      compatibilityIssues.push(`risk_policy_inactive_or_expired:${mp.riskPolicyRef}`);
+    }
+
     const evals = await queryAll(objects, { type: 'EvaluationReport', where: { programRef: mp.programRef } });
-    const passingEval = evals.find((e) => e.properties?.conclusion === 'meets_objectives' && e.properties?.sealedEvaluationHash);
+    const passingEval = evals.find((e) => e.properties?.conclusion === 'meets_objectives' && SHA256_RE_QUERY.test(e.properties?.sealedEvaluationHash ?? ''));
+    const attestedSealedHash = pp.sealedEvaluationConclusion === 'meets_objectives'
+      && SHA256_RE_QUERY.test(pp.sealedEvaluationHash ?? '')
+      ? pp.sealedEvaluationHash
+      : null;
+    const resolvedSealedHash = attestedSealedHash ?? (passingEval?.properties?.sealedEvaluationHash ?? null);
+
     if (['model_invalidated', 'data_stale', 'evaluation_failed'].includes(pp.upstreamHealth)) {
       compatibilityIssues.push(`upstream_program_invalid:${pp.upstreamHealth}`);
     }
-    if (evals.some((e) => e.properties?.conclusion === 'does_not_meet')) {
+    if (pp.sealedEvaluationConclusion === 'does_not_meet' || evals.some((e) => e.properties?.conclusion === 'does_not_meet')) {
       compatibilityIssues.push(`failed_evaluation_on_program:${mp.programRef}`);
     }
     if (['state_mismatch', 'digest_mismatch', 'heartbeat_lost'].includes(mp.syncDriftStatus)) {
@@ -339,10 +410,21 @@ export const queries = {
     if (mp.observedDigest && mp.configDigest && mp.observedDigest !== mp.configDigest) {
       compatibilityIssues.push('mandate_observed_digest_mismatch');
     }
+    if (isHeartbeatStaleQuery(mp, nowMs)) {
+      compatibilityIssues.push('mandate_heartbeat_stale');
+    }
+
+    const liveEnv = isLiveEnvQuery(mp.environment);
+    if (liveEnv) {
+      if (!rp.allowLiveExecution) compatibilityIssues.push(`live_requires_allow_live_execution:${mp.riskPolicyRef}`);
+      if (!resolvedSealedHash) compatibilityIssues.push(`live_requires_sealed_evaluation:${mp.programRef}`);
+      if (markets.length === 0) compatibilityIssues.push(`live_requires_target_markets:${mp.mandateId}`);
+      if ((mp.marginAccountRefs ?? []).length === 0) compatibilityIssues.push(`live_requires_margin_accounts:${mp.mandateId}`);
+    }
 
     const USD_STABLE_DENOMINATIONS = new Set(['USD', 'USDT', 'USDC', 'FDUSD', 'DAI', 'USDE']);
     const capAsset = String(mp.allocatedCapital?.assetId ?? mp.allocatedCapital?.asset ?? 'USDT').toUpperCase();
-    const allocatedUsdRaw = Number(mp.allocatedCapital?.amount ?? 1000);
+    const allocatedUsdRaw = finiteNumQuery(mp.allocatedCapital?.amount ?? 1000);
     let mevSearcherParams = null;
     if (pp.archetype === 'AtomicOnchain') {
       if (!USD_STABLE_DENOMINATIONS.has(capAsset)) {
@@ -350,12 +432,15 @@ export const queries = {
       } else if (!Number.isFinite(allocatedUsdRaw) || allocatedUsdRaw <= 0) {
         compatibilityIssues.push('invalid_mev_allocated_capital_amount');
       } else {
-        const maxOrderUsd = Number(rp.maxOrderNotionalUsd ?? allocatedUsdRaw);
+        const maxOrderUsd = finiteNumQuery(rp.maxOrderNotionalUsd ?? allocatedUsdRaw);
         const principalUsd = Number.isFinite(maxOrderUsd) && maxOrderUsd > 0
           ? Math.min(allocatedUsdRaw, maxOrderUsd)
           : allocatedUsdRaw;
         const marketFeeBpsList = markets
-          .map((m) => (Number.isFinite(Number(m.feePpm)) && Number(m.feePpm) > 0 ? Number(m.feePpm) / 100 : null))
+          .map((m) => {
+            const ppm = finiteNumQuery(m.feePpm);
+            return Number.isFinite(ppm) && ppm > 0 ? ppm / 100 : null;
+          })
           .filter((v) => v !== null);
         const derivedCexFeeBps = marketFeeBpsList.length > 0
           ? Number(Math.max(...marketFeeBpsList).toFixed(4))
@@ -373,7 +458,7 @@ export const queries = {
       }
     }
 
-    const executionMode = Boolean(rp.allowLiveExecution) && mp.environment === 'live'
+    const executionMode = Boolean(rp.allowLiveExecution) && liveEnv
       ? 'live_guarded'
       : mp.environment;
 
@@ -403,8 +488,8 @@ export const queries = {
       blockingVenueApiNotices,
       driftedVenueApiSurfaces,
       upstreamHealth: pp.upstreamHealth ?? 'healthy',
-      syncDriftStatus: mp.syncDriftStatus ?? 'unknown',
-      sealedEvaluationHash: passingEval?.properties?.sealedEvaluationHash ?? null,
+      syncDriftStatus: isHeartbeatStaleQuery(mp, nowMs) ? 'heartbeat_lost' : (mp.syncDriftStatus ?? 'unknown'),
+      sealedEvaluationHash: resolvedSealedHash,
       modelArtifactResourceId: pp.modelArtifactResourceId ?? null,
       factorAstJson: pp.factorAstJson ?? null,
       executionRules: pp.executionRules,
@@ -434,7 +519,9 @@ export const queries = {
     const surfaces = await objects.follow(venue, 'apiSurfaces');
     const notices = await objects.follow(venue, 'apiChangeNotices');
     const markets = await objects.follow(venue, 'markets');
-    const marginAccounts = await objects.follow(venue, 'marginAccounts');
+    const redactedDomains = new Set();
+    const { items: marginAccounts, denied: tradingDenied } = await tryFollowQuery(objects, venue, 'marginAccounts');
+    if (tradingDenied) redactedDomains.add('Trading');
 
     const { blockingNotices, driftedSurfaces } = await collectVenueApiBlockersQuery(objects, new Set([venue.id]));
     const openNotices = notices.filter((n) => !RESOLVED_NOTICE_STATES_QUERY.has(n.properties?.mitigationStatus));
@@ -461,7 +548,11 @@ export const queries = {
       const inst = mkt.properties?.instrumentRef
         ? await tryRead(objects, { type: 'Instrument', id: mkt.properties.instrumentRef })
         : null;
-      const mktMandates = await objects.follow(mkt.ref, 'mandates');
+      const { items: mktMandates, denied: strategyDenied } = await tryFollowQuery(objects, mkt.ref, 'mandates');
+      if (strategyDenied) {
+        redactedDomains.add('Strategy');
+        continue;
+      }
       for (const m of mktMandates) {
         venueMandatesById.set(m.ref.id, m);
         let scopeSet = venueMandateScopes.get(m.ref.id);
@@ -513,6 +604,7 @@ export const queries = {
       totalVenueMandateCount: venueMandatesById.size,
       impactedMandates,
       impactedMarginAccountIds: marginAccounts.map((a) => a.ref.id).sort(),
+      redactedDomains: [...redactedDomains].sort(),
       governanceOnly: true,
     };
   }),
@@ -528,10 +620,37 @@ export const queries = {
     let netThetaCarryDailyUsd = 0;
     let leggingOrRevertRiskUsd = 0;
     let eventJumpMaxLossUsd = 0;
+    let maxInventorySkewRatio = null;
+    let worstAdverseSelectionBps = null;
     let totalEquityUsd = 0;
     let worstMarginBufferRatio = null;
     let unreconciledAccountCount = 0;
+    let unreconciledBalanceCount = 0;
+    let unreconciledPositionCount = 0;
+    let ungroupedOpenPositionCount = 0;
     let imbalancedGroupCount = 0;
+    let activeGroupCount = 0;
+    let closedGroupCount = 0;
+
+    const addRiskProfile = (rv) => {
+      if (!rv) return;
+      netDeltaUsd += rv.netDeltaUsd ?? 0;
+      netGammaUsd += rv.netGammaUsd ?? 0;
+      netVegaUsd += rv.netVegaUsd ?? 0;
+      netThetaCarryDailyUsd += rv.netThetaCarryDailyUsd ?? 0;
+      leggingOrRevertRiskUsd += rv.leggingOrRevertRiskUsd ?? 0;
+      eventJumpMaxLossUsd += rv.eventJumpMaxLossUsd ?? 0;
+      if (typeof rv.inventorySkewRatio === 'number') {
+        maxInventorySkewRatio = maxInventorySkewRatio === null
+          ? rv.inventorySkewRatio
+          : Math.max(maxInventorySkewRatio, rv.inventorySkewRatio);
+      }
+      if (typeof rv.adverseSelectionBps === 'number') {
+        worstAdverseSelectionBps = worstAdverseSelectionBps === null
+          ? rv.adverseSelectionBps
+          : Math.min(worstAdverseSelectionBps, rv.adverseSelectionBps);
+      }
+    };
 
     for (const acc of accounts) {
       const ap = acc.properties ?? {};
@@ -542,28 +661,48 @@ export const queries = {
           : Math.min(worstMarginBufferRatio, ap.marginBufferRatio);
       }
       if (ap.reconciliationStatus !== 'reconciled') unreconciledAccountCount += 1;
+
+      const balances = await objects.follow(acc.ref, 'balances');
+      for (const bal of balances) {
+        if (bal.properties?.reconciliationStatus === 'mismatch') unreconciledBalanceCount += 1;
+      }
+
+      const positions = await objects.follow(acc.ref, 'positions');
+      for (const pos of positions) {
+        const pp = pos.properties ?? {};
+        if (pp.reconciliationStatus === 'mismatch') unreconciledPositionCount += 1;
+        const qty = finiteNumQuery(pp.quantity);
+        const isFlat = pp.side === 'flat' || (Number.isFinite(qty) && qty === 0);
+        if (!pp.groupRef && !isFlat) {
+          ungroupedOpenPositionCount += 1;
+          addRiskProfile(pp.riskProfile);
+        }
+      }
     }
 
     for (const grp of groups) {
       const gp = grp.properties ?? {};
+      if (gp.state === 'Closed') {
+        closedGroupCount += 1;
+        continue;
+      }
+      activeGroupCount += 1;
       if (gp.state === 'LegImbalanced') imbalancedGroupCount += 1;
-      const rv = gp.riskProfile ?? {};
-      netDeltaUsd += rv.netDeltaUsd ?? 0;
-      netGammaUsd += rv.netGammaUsd ?? 0;
-      netVegaUsd += rv.netVegaUsd ?? 0;
-      netThetaCarryDailyUsd += rv.netThetaCarryDailyUsd ?? 0;
-      leggingOrRevertRiskUsd += rv.leggingOrRevertRiskUsd ?? 0;
-      eventJumpMaxLossUsd += rv.eventJumpMaxLossUsd ?? 0;
+      addRiskProfile(gp.riskProfile);
     }
 
     return {
       portfolioId: port.properties.portfolioId,
       environment: port.properties.kind,
       accountCount: accounts.length,
-      positionGroupCount: groups.length,
+      positionGroupCount: activeGroupCount,
+      closedGroupCount,
+      ungroupedOpenPositionCount,
       totalEquityUsd,
       worstMarginBufferRatio,
       unreconciledAccountCount,
+      unreconciledBalanceCount,
+      unreconciledPositionCount,
       imbalancedGroupCount,
       aggregatedRiskVector: {
         netDeltaUsd,
@@ -572,6 +711,8 @@ export const queries = {
         netThetaCarryDailyUsd,
         leggingOrRevertRiskUsd,
         eventJumpMaxLossUsd,
+        maxInventorySkewRatio,
+        worstAdverseSelectionBps,
       },
     };
   }),
@@ -579,45 +720,95 @@ export const queries = {
   InspectMandateReadiness: scenarioSafe(async ({ mandate }, { objects }) => {
     const doc = await objects.read(mandate);
     const mp = doc.properties;
+    const nowMs = Date.now();
     const policy = mp.riskPolicyRef
       ? await tryRead(objects, { type: 'RiskPolicy', id: mp.riskPolicyRef })
       : null;
+    const riskPolicyValid = Boolean(policy) && isRiskPolicyActiveQuery(policy.properties, nowMs);
     const receipt = mp.lastReceiptRef
       ? await tryRead(objects, { type: 'ExecutionReceipt', id: mp.lastReceiptRef })
       : null;
     const reviews = await objects.follow(mandate, 'reviews');
-    const blockingReviewCount = reviews.filter((r) => !['resolved', 'dismissed'].includes(r.properties?.status)).length;
+    let blockingReviewCount = reviews.filter((r) => !['resolved', 'dismissed'].includes(r.properties?.status)).length;
+    if (mp.portfolioRef) {
+      const portRef = { type: 'Portfolio', id: mp.portfolioRef };
+      const port = await tryRead(objects, portRef);
+      if (port) {
+        const portReviews = await objects.follow(portRef, 'reviews');
+        blockingReviewCount += portReviews.filter((r) => !['resolved', 'dismissed'].includes(r.properties?.status)).length;
+      }
+    }
 
+    const minMarginBuffer = typeof policy?.properties?.minMarginBufferRatio === 'number'
+      ? policy.properties.minMarginBufferRatio
+      : null;
     let ledgerReconciled = true;
     const readinessVenueIds = new Set();
-    for (const accId of mp.marginAccountRefs ?? []) {
-      const acc = await tryRead(objects, { type: 'MarginAccount', id: accId });
+    const accIds = mp.marginAccountRefs ?? [];
+    for (const accId of accIds) {
+      const accRef = { type: 'MarginAccount', id: accId };
+      const acc = await tryRead(objects, accRef);
       if (!acc || acc.properties?.reconciliationStatus !== 'reconciled') {
         ledgerReconciled = false;
+      } else {
+        if (BLOCKING_ACCOUNT_STATUSES_QUERY.has(acc.properties?.status)) ledgerReconciled = false;
+        if (minMarginBuffer !== null
+          && typeof acc.properties?.marginBufferRatio === 'number'
+          && acc.properties.marginBufferRatio < minMarginBuffer) {
+          ledgerReconciled = false;
+        }
+        const accReviews = await objects.follow(accRef, 'reviews');
+        const openAccRev = accReviews.filter((r) => !['resolved', 'dismissed'].includes(r.properties?.status)).length;
+        blockingReviewCount += openAccRev;
+        const balances = await objects.follow(accRef, 'balances');
+        for (const bal of balances) {
+          if (bal.properties?.reconciliationStatus === 'mismatch') ledgerReconciled = false;
+          const balReviews = await objects.follow(bal.ref, 'reviews');
+          blockingReviewCount += balReviews.filter((r) => !['resolved', 'dismissed'].includes(r.properties?.status)).length;
+        }
+        const positions = await objects.follow(accRef, 'positions');
+        for (const pos of positions) {
+          if (pos.properties?.reconciliationStatus === 'mismatch') ledgerReconciled = false;
+          const posReviews = await objects.follow(pos.ref, 'reviews');
+          blockingReviewCount += posReviews.filter((r) => !['resolved', 'dismissed'].includes(r.properties?.status)).length;
+        }
       }
       if (acc?.properties?.venueRef) readinessVenueIds.add(acc.properties.venueRef);
     }
 
-    const evals = await queryAll(objects, { type: 'EvaluationReport', where: { programRef: mp.programRef } });
-    const hasSealedEvaluation = evals.some((e) => e.properties?.conclusion === 'meets_objectives' && Boolean(e.properties?.sealedEvaluationHash));
-    const hasFailedEvaluation = evals.some((e) => e.properties?.conclusion === 'does_not_meet');
     const programRef = mp.programRef ? { type: 'PlaybookProgram', id: mp.programRef } : null;
     const program = programRef ? await tryRead(objects, programRef) : null;
+    const pp = program?.properties ?? null;
+    const evals = await queryAll(objects, { type: 'EvaluationReport', where: { programRef: mp.programRef } });
+    const hasAttestedSealedEval = pp?.sealedEvaluationConclusion === 'meets_objectives'
+      && SHA256_RE_QUERY.test(pp?.sealedEvaluationHash ?? '');
+    const hasVisibleSealedEval = evals.some(
+      (e) => e.properties?.conclusion === 'meets_objectives' && SHA256_RE_QUERY.test(e.properties?.sealedEvaluationHash ?? ''),
+    );
+    const hasSealedEvaluation = hasAttestedSealedEval || hasVisibleSealedEval;
+    const hasFailedEvaluation = pp?.sealedEvaluationConclusion === 'does_not_meet'
+      || evals.some((e) => e.properties?.conclusion === 'does_not_meet');
     const programReviews = programRef && program ? await objects.follow(programRef, 'reviews') : [];
     const programBlockingReviewCount = programReviews.filter((r) => !['resolved', 'dismissed'].includes(r.properties?.status)).length;
-    const allowedRegimes = Array.isArray(program?.properties?.applicableRegimes)
-      ? new Set(program.properties.applicableRegimes)
+    const allowedRegimes = Array.isArray(pp?.applicableRegimes)
+      ? new Set(pp.applicableRegimes)
       : null;
 
     let toxicOrBlockedRegimeCount = 0;
+    let missingMarketCount = 0;
     const readinessUnitIds = new Set();
     const readinessScopesByVenue = new Map();
-    for (const mktId of mp.targetMarketRefs ?? []) {
+    const mktIds = mp.targetMarketRefs ?? [];
+    for (const mktId of mktIds) {
       const mktRef = { type: 'Market', id: mktId };
       const mkt = await tryRead(objects, mktRef);
-      if (mkt?.properties?.baseUnitRef) readinessUnitIds.add(mkt.properties.baseUnitRef);
-      if (mkt?.properties?.quoteUnitRef) readinessUnitIds.add(mkt.properties.quoteUnitRef);
-      if (mkt?.properties?.venueRef) {
+      if (!mkt) {
+        missingMarketCount += 1;
+        continue;
+      }
+      if (mkt.properties?.baseUnitRef) readinessUnitIds.add(mkt.properties.baseUnitRef);
+      if (mkt.properties?.quoteUnitRef) readinessUnitIds.add(mkt.properties.quoteUnitRef);
+      if (mkt.properties?.venueRef) {
         const vid = mkt.properties.venueRef;
         readinessVenueIds.add(vid);
         const inst = mkt.properties.instrumentRef
@@ -630,15 +821,15 @@ export const queries = {
           readinessScopesByVenue.set(vid, vScopes);
         }
         addMarketScopesToSetQuery(vScopes, mkt, inst, venueDoc);
-        if (program?.properties?.paradigm === 'cross_arb_carry') vScopes.add('funding_transfer');
+        if (pp?.paradigm === 'cross_arb_carry') vScopes.add('funding_transfer');
       }
       const regimes = await objects.follow(mktRef, 'regimes');
       const latestReg = latestRegimeByEventAtQuery(regimes);
       if (latestReg) {
         const regState = latestReg.properties?.regimeState;
         const regReviews = await objects.follow(latestReg.ref, 'reviews');
-        const regBlocked = regReviews.some((r) => !['resolved', 'dismissed'].includes(r.properties?.status));
-        if (regBlocked || (['toxic_flow_spike', 'chain_congested'].includes(regState) && (!allowedRegimes || !allowedRegimes.has(regState)))) {
+        const regBlocked = hasUnresolvedReviewQuery(regReviews);
+        if (regBlocked || (BLOCKING_REGIME_STATES_QUERY.has(regState) && (!allowedRegimes || !allowedRegimes.has(regState)))) {
           toxicOrBlockedRegimeCount += 1;
         }
       }
@@ -651,7 +842,7 @@ export const queries = {
       const inbound = await objects.follow(unitRef, 'inboundCorridors');
       for (const cor of [...outbound, ...inbound]) {
         const corReviews = await objects.follow(cor.ref, 'reviews');
-        const corReviewBlocked = corReviews.some((r) => !['resolved', 'dismissed'].includes(r.properties?.status));
+        const corReviewBlocked = hasUnresolvedReviewQuery(corReviews);
         if (cor.properties?.status === 'paused' || corReviewBlocked) {
           blockedCorridorIds.add(cor.ref.id);
         }
@@ -663,7 +854,7 @@ export const queries = {
     let imbalancedGroupCount = 0;
     for (const grp of groups) {
       const grpReviews = await objects.follow(grp.ref, 'reviews');
-      const grpBlocked = grpReviews.some((r) => !['resolved', 'dismissed'].includes(r.properties?.status));
+      const grpBlocked = hasUnresolvedReviewQuery(grpReviews);
       if (grp.properties?.state === 'LegImbalanced' || grpBlocked) {
         imbalancedGroupCount += 1;
       }
@@ -675,28 +866,29 @@ export const queries = {
     } = await collectVenueApiBlockersQuery(objects, readinessVenueIds, readinessScopesByVenue);
     const blockingVenueApiNoticeCount = readinessVenueApiNotices.length + readinessVenueApiSurfaces.length;
 
-    const corridorBlocked = program?.properties?.paradigm === 'cross_arb_carry' && pausedCorridorCount > 0;
-    const upstreamHealthy = !['model_invalidated', 'data_stale', 'evaluation_failed'].includes(program?.properties?.upstreamHealth)
+    const corridorBlocked = pp?.paradigm === 'cross_arb_carry' && pausedCorridorCount > 0;
+    const upstreamHealthy = Boolean(program)
+      && missingMarketCount === 0
+      && !['model_invalidated', 'data_stale', 'evaluation_failed'].includes(pp?.upstreamHealth)
       && !hasFailedEvaluation
       && programBlockingReviewCount === 0
       && toxicOrBlockedRegimeCount === 0
       && !corridorBlocked
       && blockingVenueApiNoticeCount === 0
       && imbalancedGroupCount === 0;
-    const obsMs = mp.observedAt ? Date.parse(mp.observedAt) : null;
-    const heartbeatStale = (typeof mp.heartbeatAgeSeconds === 'number' && mp.heartbeatAgeSeconds > 120)
-      || (obsMs !== null && (!Number.isFinite(obsMs) || (Date.now() - obsMs) > 120_000));
+    const heartbeatStale = isHeartbeatStaleQuery(mp, nowMs);
     const driftFree = !['state_mismatch', 'digest_mismatch', 'heartbeat_lost'].includes(mp.syncDriftStatus)
       && (!mp.observedDigest || mp.observedDigest === mp.configDigest)
       && !heartbeatStale;
-    const riskPolicyValid = Boolean(policy);
+    const liveScopeComplete = mktIds.length > 0 && accIds.length > 0;
     const liveEligible = riskPolicyValid
       && Boolean(policy?.properties?.allowLiveExecution)
       && ledgerReconciled
       && blockingReviewCount === 0
       && hasSealedEvaluation
       && upstreamHealthy
-      && driftFree;
+      && driftFree
+      && liveScopeComplete;
 
     return {
       mandateId: mp.mandateId,
@@ -706,6 +898,7 @@ export const queries = {
       syncDriftStatus: heartbeatStale ? 'heartbeat_lost' : (mp.syncDriftStatus ?? 'unknown'),
       upstreamHealthy,
       programBlockingReviewCount,
+      missingMarketCount,
       toxicOrBlockedRegimeCount,
       pausedCorridorCount,
       imbalancedGroupCount,
@@ -917,18 +1110,21 @@ export const queries = {
       const rp = reg.properties ?? {};
       const ps = rp.pricingSurface ?? {};
 
-      const intervalHours = Number(rp.fundingIntervalHours ?? ps.fundingIntervalHours);
+      const intervalHours = finiteNumQuery(rp.fundingIntervalHours ?? ps.fundingIntervalHours);
       if (!Number.isFinite(intervalHours) || intervalHours <= 0 || intervalHours > 24) continue;
 
-      const rawPeriodBps = Number(ps.fundingRateBps);
-      const ratePerHour = Number.isFinite(Number(rp.fundingRateBpsPerHour))
-        ? Number(rp.fundingRateBpsPerHour)
-        : Number.isFinite(Number(ps.fundingRateBpsPerHour))
-          ? Number(ps.fundingRateBpsPerHour)
+      const rawPeriodBps = finiteNumQuery(ps.fundingRateBps);
+      const rpRatePerHour = finiteNumQuery(rp.fundingRateBpsPerHour);
+      const psRatePerHour = finiteNumQuery(ps.fundingRateBpsPerHour);
+      const ratePerHour = Number.isFinite(rpRatePerHour)
+        ? rpRatePerHour
+        : Number.isFinite(psRatePerHour)
+          ? psRatePerHour
           : (Number.isFinite(rawPeriodBps) ? rawPeriodBps / intervalHours : Number.NaN);
       if (!Number.isFinite(ratePerHour)) continue;
 
-      const volume24hUsd = Number.isFinite(Number(ps.volume24hUsd)) ? Number(ps.volume24hUsd) : null;
+      const volNum = finiteNumQuery(ps.volume24hUsd);
+      const volume24hUsd = Number.isFinite(volNum) ? volNum : null;
       if (minVolume24hUsd > 0 && (volume24hUsd === null || volume24hUsd < minVolume24hUsd)) continue;
 
       const underlyingId = ip.underlyingRef;
@@ -937,12 +1133,12 @@ export const queries = {
       const underlyingSymbol = underlying?.properties?.symbol ?? underlyingId;
 
       const mult = parsePerpUnitMultiplierQuery(mkp.venueSymbol, ip);
-      const bidRaw = Number(rp.bidPrice);
-      const askRaw = Number(rp.askPrice);
+      const bidRaw = finiteNumQuery(rp.bidPrice);
+      const askRaw = finiteNumQuery(rp.askPrice);
       const hasBook = Number.isFinite(bidRaw) && Number.isFinite(askRaw) && bidRaw > 0 && askRaw >= bidRaw;
-      const midRaw = Number(rp.midPrice ?? ps.markPrice);
+      const midRaw = finiteNumQuery(rp.midPrice ?? ps.markPrice);
       const effectiveMidRaw = Number.isFinite(midRaw) && midRaw > 0 ? midRaw : (hasBook ? (bidRaw + askRaw) / 2 : Number.NaN);
-      const storedSpreadBps = Number(rp.spreadBps);
+      const storedSpreadBps = finiteNumQuery(rp.spreadBps);
 
       // Fail closed: require real executable top-of-book (or midPrice + explicit spreadBps) so unknown entry basis is never treated as free
       if (!Number.isFinite(effectiveMidRaw) || effectiveMidRaw <= 0 || (!hasBook && !Number.isFinite(storedSpreadBps))) {
@@ -957,12 +1153,17 @@ export const queries = {
       const halfSpreadFrac = (spreadBps / 10_000) / 2;
       const normBid = hasBook ? (bidRaw / mult) : (normMid * (1 - halfSpreadFrac));
       const normAsk = hasBook ? (askRaw / mult) : (normMid * (1 + halfSpreadFrac));
-      const takerFeeBps = Number.isFinite(Number(mkp.feePpm)) ? Number(mkp.feePpm) / 100 : 5.0;
+      const feePpmNum = finiteNumQuery(mkp.feePpm);
+      const takerFeeBps = Number.isFinite(feePpmNum) ? feePpmNum / 100 : 5.0;
       const legFeeBps = feeMode === 'maker' ? takerFeeBps * 0.35 : takerFeeBps;
       const venueCode = vp.venueCode ?? mkp.venueRef;
 
       scannedMarketCount += 1;
       venueCoverage[venueCode] = (venueCoverage[venueCode] ?? 0) + 1;
+
+      const fundingAprNum = finiteNumQuery(rp.fundingAprPct);
+      const basisNum = finiteNumQuery(ps.basisBps);
+      const oiNum = finiteNumQuery(ps.openInterestUsd);
 
       const entry = {
         marketId: mktId,
@@ -975,10 +1176,10 @@ export const queries = {
         fundingRateBps: Number.isFinite(rawPeriodBps) ? rawPeriodBps : ratePerHour * intervalHours,
         fundingIntervalHours: intervalHours,
         fundingRateBpsPerHour: ratePerHour,
-        fundingAprPct: Number.isFinite(Number(rp.fundingAprPct)) ? Number(rp.fundingAprPct) : (ratePerHour * 24 * 365) / 100,
+        fundingAprPct: Number.isFinite(fundingAprNum) ? fundingAprNum : (ratePerHour * 24 * 365) / 100,
         nextFundingAt: rp.nextFundingAt ?? ps.nextFundingAt ?? null,
-        basisBps: Number.isFinite(Number(ps.basisBps)) ? Number(ps.basisBps) : null,
-        openInterestUsd: Number.isFinite(Number(ps.openInterestUsd)) ? Number(ps.openInterestUsd) : null,
+        basisBps: Number.isFinite(basisNum) ? basisNum : null,
+        openInterestUsd: Number.isFinite(oiNum) ? oiNum : null,
         volume24hUsd,
         normMid,
         normBid,
@@ -1193,23 +1394,46 @@ export const queries = {
   MatchTradingDecision: scenarioSafe(async ({ policy, review }) => {
     const objs = review?.objects ?? [];
     const types = new Set(objs.map((o) => o.type ?? o.ref?.type).filter(Boolean));
-    const policyTargets = {
-      MandatePromotionDecisionLoop: ['TradingMandate', 'PlaybookProgram'],
-      PortfolioRiskDecisionLoop: ['RiskPolicy', 'Portfolio', 'PositionGroup', 'MarginAccount'],
-      ResearchDecisionLoop: ['Study', 'EvaluationReport', 'PlaybookProgram'],
-    };
-    const expected = policyTargets[policy] ?? [];
-    const matchedType = expected.find((t) => types.has(t));
+    let matchedType = null;
+    if (policy === 'MandatePromotionDecisionLoop') {
+      if (types.has('TradingMandate')) matchedType = 'TradingMandate';
+    } else if (policy === 'PortfolioRiskDecisionLoop') {
+      matchedType = ['RiskPolicy', 'Portfolio', 'PositionGroup', 'MarginAccount'].find((t) => types.has(t)) ?? null;
+    } else if (policy === 'ResearchDecisionLoop') {
+      if (types.has('Study')) matchedType = 'Study';
+      else if (types.has('EvaluationReport')) matchedType = 'EvaluationReport';
+      else if (types.has('PlaybookProgram') && !types.has('TradingMandate')) matchedType = 'PlaybookProgram';
+    }
     if (!matchedType) {
       return { matched: false };
     }
     const primary = objs.find((o) => (o.type ?? o.ref?.type) === matchedType);
     const targetId = primary?.id ?? primary?.ref?.id ?? review?.id ?? 'unknown';
+    const extraProperties = {};
+    const extraLinks = [];
+    const mandateObj = objs.find((o) => (o.type ?? o.ref?.type) === 'TradingMandate');
+    const studyObj = objs.find((o) => (o.type ?? o.ref?.type) === 'Study');
+    if (mandateObj) {
+      const mId = mandateObj.id ?? mandateObj.ref?.id;
+      if (mId) {
+        extraProperties.mandateRef = mId;
+        extraLinks.push({ type: 'DecisionLogMandate', to: { type: 'TradingMandate', id: mId } });
+      }
+    }
+    if (studyObj) {
+      const sId = studyObj.id ?? studyObj.ref?.id;
+      if (sId) {
+        extraProperties.studyRef = sId;
+        extraLinks.push({ type: 'DecisionLogStudy', to: { type: 'Study', id: sId } });
+      }
+    }
     return {
       matched: true,
       matchKey: `${policy}:${matchedType}:${targetId}`,
       name: `${policy} 决策档案 (${matchedType}:${targetId})`,
       evidence: 'live_readonly',
+      ...(Object.keys(extraProperties).length ? { extraProperties } : {}),
+      ...(extraLinks.length ? { extraLinks } : {}),
     };
   }),
 

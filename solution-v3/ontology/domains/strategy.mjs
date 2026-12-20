@@ -39,6 +39,12 @@ export const strategyDomain = domain(
       upstreamHealth: field('上游数据快照、训练模型与独立评估健康状态（失效时自动沿图传染并阻断下游晋升）', oneOf(
         'healthy', 'model_invalidated', 'data_stale', 'evaluation_failed',
       )),
+      sealedEvaluationConclusion: field('独立评估官签发的无泄漏盲测裁定结论（不暴露盲测明细指标，供风控与派发门禁核验）', oneOf(
+        'meets_objectives', 'does_not_meet', 'inconclusive',
+      )),
+      sealedEvaluationHash: valueField('独立评估官签发的无泄漏盲测放行 SHA-256 摘要（写入 monday.runtime_bundle.v1）', 'Sha256Digest'),
+      sealedEvaluationAttestedBy: field('签发盲测放行凭证的独立评估主体', text),
+      sealedEvaluationAttestedAt: valueField('签发盲测放行凭证的 UTC 时间', 'UtcTimestamp'),
       knownAt: sharedField('knownAt', false),
       mandateCount: derivedField(
         '当前加载该剧本的前线驻场作战令数量',

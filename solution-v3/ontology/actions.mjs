@@ -13,6 +13,8 @@ const key = { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$' };
 const sha256 = { type: 'string', pattern: '^[a-f0-9]{64}$' };
 const instant = { type: 'string', format: 'date-time' };
 const text = { type: 'string', minLength: 1, maxLength: 4000 };
+const assetCode = { type: 'string', pattern: '^[A-Za-z0-9][A-Za-z0-9._:/-]{0,119}$' };
+const signedDecimal = { type: 'string', pattern: '^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?$', maxLength: 100 };
 const uuid = { type: 'string', format: 'uuid' };
 const p = (parameter) => ({ parameter });
 const lit = (literal) => ({ literal });
@@ -53,7 +55,7 @@ export const V3_ACTIONS = [
   // 1. Platform Scenario review & atomic merge actions (5)
   ...scenarioReviewDefinitions,
 
-  // 2. Domain `applyScenario` declarative merge actions
+  // 2. Domain `applyScenario` declarative merge actions (all enforce four-eyes Scenario approval!)
   {
     apiName: 'ApplyMandateScenario',
     description: '将经四眼审批通过的前线驻场作战令或可执行剧本反事实推演方案原子合并至治理层状态',
@@ -64,13 +66,26 @@ export const V3_ACTIONS = [
       properties: { scenario: uuid, expectedRevision: { type: 'integer', minimum: 1 } },
     },
     objectParameters: {},
-    submissionCriteria: [],
+    submissionCriteria: [{
+      function: 'ScenarioIsApprovedForMerge',
+      arguments: { scenario: p('scenario'), expectedRevision: p('expectedRevision') },
+      message: '合并前必须先由独立审阅人完成该 Scenario 当前 revision 的四眼审批（reviewStatus=approved）',
+    }],
     rules: [{
       op: 'applyScenario',
       scenario: p('scenario'),
       expectedRevision: p('expectedRevision'),
       objectTypes: ['PlaybookProgram', 'TradingMandate'],
-      linkTypes: ['TradingMandateProgram', 'TradingMandatePortfolio', 'TradingMandateRiskPolicy', 'TradingMandateMarkets', 'TradingMandateMarginAccounts'],
+      linkTypes: [
+        'PlaybookProgramUnderlyings',
+        'PlaybookProgramDirectives',
+        'TradingMandateProgram',
+        'TradingMandatePortfolio',
+        'TradingMandateRiskPolicy',
+        'TradingMandateMarkets',
+        'TradingMandateMarginAccounts',
+        'TradingMandateLastReceipt',
+      ],
     }],
     result: { type: 'OntologyScenario', id: p('scenario') },
     typeClasses: [{ kind: 'action-kind', name: 'scenario-merge' }],
@@ -86,7 +101,11 @@ export const V3_ACTIONS = [
       properties: { scenario: uuid, expectedRevision: { type: 'integer', minimum: 1 } },
     },
     objectParameters: {},
-    submissionCriteria: [],
+    submissionCriteria: [{
+      function: 'ScenarioIsApprovedForMerge',
+      arguments: { scenario: p('scenario'), expectedRevision: p('expectedRevision') },
+      message: '合并前必须先由独立审阅人完成该 Scenario 当前 revision 的四眼审批（reviewStatus=approved）',
+    }],
     rules: [{
       op: 'applyScenario',
       scenario: p('scenario'),
@@ -112,7 +131,11 @@ export const V3_ACTIONS = [
       },
     },
     objectParameters: { opportunity: 'Opportunity' },
-    submissionCriteria: [],
+    submissionCriteria: [{
+      function: 'ScenarioIsApprovedForMerge',
+      arguments: { scenario: p('scenarioId'), expectedRevision: p('revision') },
+      message: '合并前必须先由独立审阅人完成该 Scenario 当前 revision 的四眼审批（reviewStatus=approved）',
+    }],
     rules: [{
       op: 'applyScenario',
       scenario: p('scenarioId'),
@@ -186,12 +209,110 @@ export const V3_ACTIONS = [
     },
     objectParameters: {},
     submissionCriteria: [{
-      function: 'CanCreateGovernanceRecord',
-      arguments: { id: p('directiveId') },
-      message: 'directiveId 必须属于治理可写命名空间（禁止使用 src:/sync:/ledger:/rollup:/mirror: 只读源前缀）',
+      function: 'CanCreateLearningDirective',
+      arguments: {
+        directiveId: p('directiveId'),
+        dataClassification: p('dataClassification'),
+        markings: p('markings'),
+        supersededByRef: p('supersededByRef'),
+      },
+      message: 'directiveId 必须属于治理可写命名空间、markings 与 dataClassification.compartments 必须严格一致，且新建 active 教训不可自带 supersededByRef',
     }],
     function: 'CreateLearningDirective',
     typeClasses: [{ kind: 'action-kind', name: 'governance-create' }],
+  },
+  {
+    apiName: 'TransitionLearningDirectiveStatus',
+    description: '受控将历史教训指令置为 superseded 或 archived，并在替代时自动建立 LearningDirectiveSupersededBy 关系边（不再永久阻塞后续剧本登记）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['directive', 'toStatus'],
+      properties: {
+        directive: objRef('LearningDirective'),
+        toStatus: { type: 'string', enum: ['superseded', 'archived'] },
+        supersededBy: objRef('LearningDirective'),
+      },
+    },
+    objectParameters: { directive: 'LearningDirective' },
+    submissionCriteria: [{
+      function: 'CanTransitionLearningDirectiveStatus',
+      arguments: {
+        directive: p('directive'),
+        toStatus: p('toStatus'),
+        supersededBy: p('supersededBy'),
+      },
+      message: '教训指令流转非法：不可从 archived 回退，且 superseded 必须绑定存在且不同于自身的替代指令',
+    }],
+    function: 'TransitionLearningDirectiveStatus',
+    typeClasses: [{ kind: 'domain', name: 'research' }],
+  },
+  {
+    apiName: 'RecordProgramEvaluationAttestation',
+    description: '由独立评估官在隔离盲测完成后向 PlaybookProgram 签发无泄漏放行凭证（仅写入裁定结论与 sealedEvaluationHash，不暴露盲测明细指标，彻底消除 MAC 污染与门禁盲区）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['program', 'conclusion', 'evidenceDigest'],
+      properties: {
+        program: objRef('PlaybookProgram'),
+        conclusion: { type: 'string', enum: ['meets_objectives', 'does_not_meet', 'inconclusive'] },
+        sealedEvaluationHash: sha256,
+        evidenceDigest: sha256,
+        attestedAt: instant,
+      },
+    },
+    objectParameters: { program: 'PlaybookProgram' },
+    submissionCriteria: [{
+      function: 'CanRecordProgramEvaluationAttestation',
+      arguments: {
+        program: p('program'),
+        conclusion: p('conclusion'),
+        sealedEvaluationHash: p('sealedEvaluationHash'),
+      },
+      message: '签发 meets_objectives 盲测凭证时必须提供有效的 64 位 SHA-256 sealedEvaluationHash，且目标剧本必须存在',
+    }],
+    function: 'RecordProgramEvaluationAttestation',
+    typeClasses: [{ kind: 'domain', name: 'research' }],
+  },
+  {
+    apiName: 'UpdateRiskPolicy',
+    description: '在 Scenario 沙箱或治理层受控更新全范式硬风控契约镜像（严格 §7.3 治理镜像，绝不直接改写运行中 Rust 热路径内存限额）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['riskPolicy', 'expectedRevision', 'version'],
+      properties: {
+        riskPolicy: objRef('RiskPolicy'),
+        expectedRevision: { type: 'integer', minimum: 1 },
+        version: text,
+        maxOrderNotionalUsd: { type: 'number', exclusiveMinimum: 0 },
+        maxSlippageBps: { type: 'number', minimum: 0 },
+        maxAbsDeltaUsd: { type: 'number', minimum: 0 },
+        maxAbsGammaUsd: { type: 'number', minimum: 0 },
+        maxSingleLegUnhedgedMs: { type: 'number', minimum: 0 },
+        minMarginBufferRatio: { type: 'number', exclusiveMinimum: 0 },
+        maxInventorySkewRatio: { type: 'number', minimum: 0, maximum: 1 },
+        maxEventJumpLossUsd: { type: 'number', minimum: 0 },
+        allowCrossOracleBasis: { type: 'boolean' },
+        dailyKillSwitchPct: { type: 'number', minimum: 0 },
+        allowLiveExecution: { type: 'boolean' },
+        validFrom: instant,
+        validUntil: instant,
+      },
+    },
+    objectParameters: { riskPolicy: 'RiskPolicy' },
+    submissionCriteria: [{
+      function: 'CanUpdateRiskPolicy',
+      arguments: {
+        riskPolicy: p('riskPolicy'),
+        validFrom: p('validFrom'),
+        validUntil: p('validUntil'),
+      },
+      message: '仅允许更新治理命名空间内的 RiskPolicy，且若同时指定 validFrom/validUntil 则必须满足 validUntil > validFrom',
+    }],
+    function: 'UpdateRiskPolicy',
+    typeClasses: [{ kind: 'domain', name: 'risk' }],
   },
   {
     apiName: 'UpdateOpportunityCostAssumption',
@@ -292,6 +413,7 @@ export const V3_ACTIONS = [
         objectIds: { type: 'array', items: key, minItems: 1, maxItems: 32, uniqueItems: true },
         relationNames: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 80 }, minItems: 1, maxItems: 32, uniqueItems: true },
         additionsOnly: { type: 'boolean' },
+        pruneMany: { type: 'boolean' },
       },
     },
     objectParameters: {},
@@ -413,7 +535,7 @@ export const V3_ACTIONS = [
   },
   {
     apiName: 'CreateTradingMandate',
-    description: '创建派往前端云 ECS Rust 节点的驻场作战令（初始仅允许 Shadow 侦察或 Paper 纸面验证档位）',
+    description: '创建派往前端云 ECS Rust 节点的驻场作战令（shadow/paper 可建草稿或非实盘侦察态；live_small/live 强制以 Draft 草稿态创建，必须经四眼审批与盲测放行后方可激活）',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -425,10 +547,10 @@ export const V3_ACTIONS = [
         portfolio: objRef('Portfolio'),
         riskPolicy: objRef('RiskPolicy'),
         computeEndpointResourceId: text,
-        environment: { type: 'string', enum: ['shadow', 'paper'] },
+        environment: { type: 'string', enum: ['shadow', 'paper', 'live_small', 'live'] },
         initialState: { type: 'string', enum: ['Draft', 'ShadowProbing', 'PaperSimulating'] },
-        capitalAsset: text,
-        capitalAmount: text,
+        capitalAsset: assetCode,
+        capitalAmount: signedDecimal,
         configDigest: sha256,
         targetMarketRefs: { type: 'array', items: key },
         marginAccountRefs: { type: 'array', items: key },
@@ -436,11 +558,50 @@ export const V3_ACTIONS = [
     },
     objectParameters: { program: 'PlaybookProgram', portfolio: 'Portfolio', riskPolicy: 'RiskPolicy' },
     submissionCriteria: [{
-      function: 'CanCreateGovernanceRecord',
-      arguments: { id: p('mandateId') },
-      message: 'mandateId 必须属于治理可写命名空间（禁止使用只读源前缀）',
+      function: 'CanCreateTradingMandate',
+      arguments: {
+        mandateId: p('mandateId'),
+        environment: p('environment'),
+        initialState: p('initialState'),
+        targetMarketRefs: p('targetMarketRefs'),
+        marginAccountRefs: p('marginAccountRefs'),
+      },
+      message: 'mandateId 必须属于治理可写命名空间；live/live_small 档位仅允许以 Draft 草稿态创建；所引用的 Market 与 MarginAccount 必须真实存在',
     }],
     function: 'CreateTradingMandate',
+  },
+  {
+    apiName: 'UpdateTradingMandateConfig',
+    description: '在非运行态（Draft / Suspended / ActivationFailed / PausedByRegimeOrRisk）受控更新作战令环境档位、配置摘要、风控契约、授权市场与保证金池（支持在 Scenario 内发起实盘晋升）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['mandate', 'expectedRevision'],
+      properties: {
+        mandate: objRef('TradingMandate'),
+        expectedRevision: { type: 'integer', minimum: 1 },
+        environment: { type: 'string', enum: ['shadow', 'paper', 'live_small', 'live'] },
+        riskPolicy: objRef('RiskPolicy'),
+        capitalAsset: assetCode,
+        capitalAmount: signedDecimal,
+        configDigest: sha256,
+        targetMarketRefs: { type: 'array', items: key },
+        marginAccountRefs: { type: 'array', items: key },
+      },
+    },
+    objectParameters: { mandate: 'TradingMandate' },
+    submissionCriteria: [{
+      function: 'CanUpdateTradingMandateConfig',
+      arguments: {
+        mandate: p('mandate'),
+        riskPolicy: p('riskPolicy'),
+        targetMarketRefs: p('targetMarketRefs'),
+        marginAccountRefs: p('marginAccountRefs'),
+      },
+      message: '仅允许对治理命名空间内处于 Draft / Suspended / ActivationFailed / PausedByRegimeOrRisk 态的作战令更新配置，且引用的风控契约/市场/保证金池必须存在',
+    }],
+    function: 'UpdateTradingMandateConfig',
+    typeClasses: [{ kind: 'domain', name: 'strategy' }],
   },
   {
     apiName: 'RecordExecutionReceipt',
@@ -515,26 +676,26 @@ export const V3_ACTIONS = [
   ),
   mandateTransitionAction(
     'RecordMandateActivated',
-    '根据宿主机验签回执确认作战令进入活跃运行态（要求前置态为 Activating；live/live_small 必须 allowLiveExecution=true）',
+    '根据宿主机验签回执确认作战令进入活跃运行态（要求前置态为 Activating、回执归属/状态/摘要/序号一致，且 live/live_small 必须 allowLiveExecution=true）',
     'LiveGuarded',
     { receipt: objRef('ExecutionReceipt') },
     { receipt: 'ExecutionReceipt' },
     [{
       function: 'MandateTransitionIsValid',
-      arguments: { mandate: p('mandate'), action: lit('RecordMandateActivated') },
-      message: '仅允许处于 Activating 态的作战令确认激活，且实盘档位要求 RiskPolicy.allowLiveExecution 为 true',
+      arguments: { mandate: p('mandate'), action: lit('RecordMandateActivated'), receipt: p('receipt') },
+      message: '仅允许处于 Activating 态的作战令凭匹配的宿主机激活回执确认运行，且实盘档位要求 RiskPolicy.allowLiveExecution 为 true',
     }],
   ),
   mandateTransitionAction(
     'RecordMandateActivationFailed',
-    '根据宿主机回执确认作战令激活失败（要求前置态为 Activating）',
+    '根据宿主机回执确认作战令激活失败（要求前置态为 Activating 且回执归属与失败状态匹配）',
     'ActivationFailed',
     { receipt: objRef('ExecutionReceipt') },
     { receipt: 'ExecutionReceipt' },
     [{
       function: 'MandateTransitionIsValid',
-      arguments: { mandate: p('mandate'), action: lit('RecordMandateActivationFailed'), toState: lit('ActivationFailed') },
-      message: '仅允许处于 Activating 态的作战令记录 ActivationFailed',
+      arguments: { mandate: p('mandate'), action: lit('RecordMandateActivationFailed'), toState: lit('ActivationFailed'), receipt: p('receipt') },
+      message: '仅允许处于 Activating 态的作战令凭匹配的失败回执记录 ActivationFailed',
     }],
   ),
   mandateTransitionAction(
@@ -546,19 +707,19 @@ export const V3_ACTIONS = [
     [{
       function: 'MandateTransitionIsValid',
       arguments: { mandate: p('mandate'), action: lit('RequestSuspendMandate'), toState: lit('SuspensionRequested') },
-      message: '当前作战令状态不允许发起暂停请求（需处于运行态、挂起态或激活失败态）',
+      message: '当前作战令状态不允许发起暂停请求（需处于审批态、运行态、挂起态或激活失败态）',
     }],
   ),
   mandateTransitionAction(
     'RecordMandateSuspended',
-    '根据宿主机回执确认作战令已暂停（要求前置态为 SuspensionRequested）',
+    '根据宿主机回执确认作战令已暂停（要求前置态为 SuspensionRequested 且回执归属与停火状态匹配）',
     'Suspended',
     { receipt: objRef('ExecutionReceipt') },
     { receipt: 'ExecutionReceipt' },
     [{
       function: 'MandateTransitionIsValid',
-      arguments: { mandate: p('mandate'), action: lit('RecordMandateSuspended'), toState: lit('Suspended') },
-      message: '仅允许处于 SuspensionRequested 态的作战令确认进入 Suspended',
+      arguments: { mandate: p('mandate'), action: lit('RecordMandateSuspended'), toState: lit('Suspended'), receipt: p('receipt') },
+      message: '仅允许处于 SuspensionRequested 态的作战令凭匹配的停火回执确认进入 Suspended',
     }],
   ),
   mandateTransitionAction(
@@ -575,14 +736,14 @@ export const V3_ACTIONS = [
   ),
   mandateTransitionAction(
     'RecordMandateRetired',
-    '根据宿主机回执确认作战令已退役（要求前置态为 RetirementRequested）',
+    '根据宿主机回执确认作战令已退役（要求前置态为 RetirementRequested 且回执归属与退役状态匹配）',
     'Retired',
     { receipt: objRef('ExecutionReceipt') },
     { receipt: 'ExecutionReceipt' },
     [{
       function: 'MandateTransitionIsValid',
-      arguments: { mandate: p('mandate'), action: lit('RecordMandateRetired'), toState: lit('Retired') },
-      message: '仅允许处于 RetirementRequested 态的作战令确认进入终态 Retired',
+      arguments: { mandate: p('mandate'), action: lit('RecordMandateRetired'), toState: lit('Retired'), receipt: p('receipt') },
+      message: '仅允许处于 RetirementRequested 态的作战令凭匹配的退役回执确认进入终态 Retired',
     }],
   ),
   {

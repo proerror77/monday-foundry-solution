@@ -32,7 +32,6 @@ export const riskDomain = domain(
 
     entity('OperationalReview', '异常拦截与复核工单', '由 Automate 规则或风控人员通过 Reviewable 多态接口创建的统一异常复核与晋升拦截工单（带 Machinery 状态机与 SLA 计时）', {
       id: 'reviewId',
-      objectScope: null,
       targetType: field('被复核的具体业务对象类型', oneOf(
         'VenueApiSurface', 'VenueApiChangeNotice',
         'MarketRegime', 'TransferCorridor', 'Opportunity', 'PlaybookProgram', 'TradingMandate', 'Portfolio', 'MarginAccount',
