@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
-  "version": "3.5.2",
-  "digest": "5100e3eeecaaa2852ee4529fa0eddee3c4af20e611e69bbc63cdc8b51e292e41",
+  "version": "3.5.3",
+  "digest": "b21d91b81e15ba2ad40250db61cb262cfc380267324c502c32d2fda39e94909b",
   "document": {
     "id": "MondayV3",
-    "version": "3.5.2",
+    "version": "3.5.3",
     "sharedProperties": [
       {
         "description": "物理事件发生时间（交易所撮合或区块打包时间）",
@@ -3866,6 +3866,15 @@
                 "name": "display-title"
               }
             ]
+          },
+          "mandateRef": {
+            "description": "所属前线驻场作战令主键（仅保留标量主键，不建随时间无限扇出的关系边；最新回执指针由 TradingMandateLastReceipt 维护）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false
           },
           "operationId": {
             "description": "宿主机受控操作标识（如 monday-executor:ActivateStrategy）",
@@ -12186,6 +12195,32 @@
         }
       },
       {
+        "apiName": "CanCreateGovernanceRecord",
+        "description": "校验新建治理对象主键归属治理可写命名空间（严禁使用 src:/sync:/ledger:/rollup:/mirror: 只读源管道前缀）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ]
+      },
+      {
         "apiName": "CanOpenOperationalReview",
         "description": "校验多态 Reviewable 目标存在且工单 ID 属于治理可写命名空间",
         "parameters": {
@@ -12273,7 +12308,7 @@
       },
       {
         "apiName": "MandateApprovalIsEligible",
-        "description": "强制四眼分离与门禁校验：审批人不得与发起人相同、作战令无未决异常工单、且关联保证金账户无账实 mismatch",
+        "description": "强制前置状态（AwaitingApproval）、四眼分离与门禁校验：审批人不得与发起人相同、作战令无未决异常工单、且关联保证金账户无账实 mismatch",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -12321,6 +12356,298 @@
             "ExecutionVenue",
             "VenueApiSurface",
             "VenueApiChangeNotice",
+            "OperationalReview"
+          ]
+        }
+      },
+      {
+        "apiName": "MandateCanActivate",
+        "description": "强制仅允许经四眼审批处于 Authorized 态、风控契约有效、无漂移且无未关闭复核工单的作战令进入 Activating（杜绝绕过四眼审批直接激活）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mandate"
+          ],
+          "properties": {
+            "mandate": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "TradingMandate"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "TradingMandate",
+            "RiskPolicy",
+            "OperationalReview"
+          ]
+        }
+      },
+      {
+        "apiName": "MandateTransitionIsValid",
+        "description": "按 FrontlineMandateLifecycle 状态机严格校验 TradingMandate 当前态到目标态的合法跃迁边（含 LiveGuarded 的 allowLiveExecution 校验）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mandate",
+            "action"
+          ],
+          "properties": {
+            "mandate": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "TradingMandate"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "action": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "toState": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "TradingMandate",
+            "RiskPolicy"
+          ]
+        }
+      },
+      {
+        "apiName": "StudyTransitionIsValid",
+        "description": "按 ResearchLifecycle 状态机严格校验 Study 当前态到目标态的合法跃迁边（终态 Concluded/Stopped 不可逆转）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "study",
+            "toState"
+          ],
+          "properties": {
+            "study": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "Study"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "toState": {
+              "type": "string",
+              "enum": [
+                "Planning",
+                "AwaitingPlanApproval",
+                "Executing",
+                "RunningOnCloud",
+                "AwaitingEvidence",
+                "Reviewing",
+                "Concluded",
+                "Stopped",
+                "Blocked"
+              ]
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Study"
+          ]
+        }
+      },
+      {
+        "apiName": "PositionGroupTransitionIsValid",
+        "description": "按 MultiLegPositionGroupLifecycle 状态机严格校验 PositionGroup 当前态到目标态的合法跃迁边（终态 Closed 不可逆转）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "positionGroup",
+            "toState"
+          ],
+          "properties": {
+            "positionGroup": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "PositionGroup"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "toState": {
+              "type": "string",
+              "enum": [
+                "BalancedActive",
+                "LegImbalanced",
+                "RebalancingMargin",
+                "Unwinding",
+                "Closed"
+              ]
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "PositionGroup"
+          ]
+        }
+      },
+      {
+        "apiName": "OperationalReviewTransitionIsValid",
+        "description": "按 OperationalReviewLifecycle 状态机严格校验 OperationalReview 当前处置状态到目标状态的合法跃迁边（终态 resolved/dismissed 不可逆转）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "review",
+            "toStatus"
+          ],
+          "properties": {
+            "review": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "OperationalReview"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "toStatus": {
+              "type": "string",
+              "enum": [
+                "acknowledged",
+                "investigating",
+                "mitigated",
+                "resolved",
+                "dismissed",
+                "hard_blocked"
+              ]
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
             "OperationalReview"
           ]
         }
@@ -12497,6 +12824,236 @@
           "interfaceTypes": [
             "DecisionRecord",
             "DecisionOutcomeObservation"
+          ]
+        }
+      },
+      {
+        "apiName": "CreateStudy",
+        "description": "在治理可写命名空间创建多云研究与规则进化课题（初始状态 Proposed），并自动建立 StudyAddressedDirectives 教训关联边",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "studyId",
+            "title",
+            "owner",
+            "problem",
+            "targetMetric",
+            "targetThreshold"
+          ],
+          "properties": {
+            "studyId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "owner": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "problem": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "targetMetric": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "targetThreshold": {
+              "type": "number"
+            },
+            "addressedDirectiveRefs": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+              }
+            },
+            "periodFrom": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "periodTo": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "inputSnapshotResourceIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000
+              }
+            },
+            "trainingRunResourceIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000
+              }
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "Study"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true,
+        "dependencies": {
+          "objectTypes": [
+            "Study",
+            "LearningDirective"
+          ]
+        }
+      },
+      {
+        "apiName": "CreateLearningDirective",
+        "description": "在治理可写命名空间沉淀带原生机密隔离标签的历史决策教训（LearningDirective），并在指定替代指令时自动建立 LearningDirectiveSupersededBy 关联边",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "directiveId",
+            "title",
+            "scope",
+            "summary",
+            "falsifiedClaim",
+            "recordedAt",
+            "recordedBy",
+            "dataClassification",
+            "markings"
+          ],
+          "properties": {
+            "directiveId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "scope": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "summary": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "falsifiedClaim": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "recordedAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "recordedBy": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "supersededByRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "dataClassification": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "sensitivity",
+                "compartments"
+              ],
+              "properties": {
+                "sensitivity": {
+                  "type": "string",
+                  "enum": [
+                    "PUBLIC",
+                    "INTERNAL",
+                    "CONFIDENTIAL",
+                    "RESTRICTED"
+                  ]
+                },
+                "compartments": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "FOLD_VALIDATION",
+                      "SEALED_HOLDOUT"
+                    ]
+                  },
+                  "uniqueItems": true
+                }
+              }
+            },
+            "markings": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "FOLD_VALIDATION",
+                  "SEALED_HOLDOUT"
+                ]
+              },
+              "uniqueItems": true
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "LearningDirective"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true,
+        "dependencies": {
+          "objectTypes": [
+            "LearningDirective"
           ]
         }
       },
@@ -13342,7 +13899,7 @@
       },
       {
         "apiName": "RecordExecutionReceipt",
-        "description": "登记前线宿主机验签执行回执（ExecutionReceipt）",
+        "description": "登记前线宿主机验签执行回执（ExecutionReceipt），支持记录标量 mandateRef 归属主键（不建无界扇出关系边）",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -13367,6 +13924,10 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4000
+            },
+            "mandateRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
             },
             "operationId": {
               "type": "string",
@@ -14749,11 +15310,11 @@
       },
       {
         "apiName": "CreateStudy",
-        "description": "创建新的多云研究与规则进化课题（初始状态为 Proposed）",
+        "description": "创建新的多云研究与规则进化课题（初始状态为 Proposed），强校验治理命名空间并自动建立历史教训关联边",
         "typeClasses": [
           {
             "kind": "action-kind",
-            "name": "declarative-create"
+            "name": "governance-create"
           }
         ],
         "parameters": {
@@ -14794,59 +15355,61 @@
             },
             "targetThreshold": {
               "type": "number"
+            },
+            "addressedDirectiveRefs": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+              }
+            },
+            "periodFrom": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "periodTo": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "inputSnapshotResourceIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000
+              }
+            },
+            "trainingRunResourceIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000
+              }
             }
           }
         },
         "objectParameters": {},
-        "submissionCriteria": [],
-        "rules": [
+        "submissionCriteria": [
           {
-            "op": "createObject",
-            "object": {
-              "type": "Study",
+            "function": "CanCreateGovernanceRecord",
+            "arguments": {
               "id": {
                 "parameter": "studyId"
               }
             },
-            "properties": {
-              "studyId": {
-                "parameter": "studyId"
-              },
-              "title": {
-                "parameter": "title"
-              },
-              "owner": {
-                "parameter": "owner"
-              },
-              "problem": {
-                "parameter": "problem"
-              },
-              "targetMetric": {
-                "parameter": "targetMetric"
-              },
-              "targetThreshold": {
-                "parameter": "targetThreshold"
-              },
-              "state": {
-                "literal": "Proposed"
-              }
-            }
+            "message": "studyId 必须属于治理可写命名空间（禁止使用 src:/sync:/ledger:/rollup:/mirror: 只读源前缀）"
           }
         ],
-        "result": {
-          "type": "Study",
-          "id": {
-            "parameter": "studyId"
-          }
-        }
+        "function": "CreateStudy"
       },
       {
         "apiName": "CreateLearningDirective",
-        "description": "沉淀带原生机密隔离标签的历史决策教训与规则生成约束（LearningDirective）",
+        "description": "沉淀带原生机密隔离标签的历史决策教训与规则生成约束（LearningDirective），强校验治理命名空间并支持自动建立替代关系边",
         "typeClasses": [
           {
             "kind": "action-kind",
-            "name": "declarative-create"
+            "name": "governance-create"
           }
         ],
         "parameters": {
@@ -14897,6 +15460,10 @@
               "minLength": 1,
               "maxLength": 4000
             },
+            "supersededByRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
             "dataClassification": {
               "type": "object",
               "additionalProperties": false,
@@ -14941,56 +15508,18 @@
           }
         },
         "objectParameters": {},
-        "submissionCriteria": [],
-        "rules": [
+        "submissionCriteria": [
           {
-            "op": "createObject",
-            "object": {
-              "type": "LearningDirective",
+            "function": "CanCreateGovernanceRecord",
+            "arguments": {
               "id": {
                 "parameter": "directiveId"
               }
             },
-            "properties": {
-              "directiveId": {
-                "parameter": "directiveId"
-              },
-              "title": {
-                "parameter": "title"
-              },
-              "status": {
-                "literal": "active"
-              },
-              "scope": {
-                "parameter": "scope"
-              },
-              "summary": {
-                "parameter": "summary"
-              },
-              "falsifiedClaim": {
-                "parameter": "falsifiedClaim"
-              },
-              "recordedAt": {
-                "parameter": "recordedAt"
-              },
-              "recordedBy": {
-                "parameter": "recordedBy"
-              },
-              "dataClassification": {
-                "parameter": "dataClassification"
-              },
-              "markings": {
-                "parameter": "markings"
-              }
-            }
+            "message": "directiveId 必须属于治理可写命名空间（禁止使用 src:/sync:/ledger:/rollup:/mirror: 只读源前缀）"
           }
         ],
-        "result": {
-          "type": "LearningDirective",
-          "id": {
-            "parameter": "directiveId"
-          }
-        }
+        "function": "CreateLearningDirective"
       },
       {
         "apiName": "UpdateOpportunityCostAssumption",
@@ -15149,7 +15678,7 @@
       },
       {
         "apiName": "AdvanceOperationalReview",
-        "description": "推进异常复核工单处置状态并记录核查意见",
+        "description": "按 OperationalReviewLifecycle 状态机受控推进异常复核工单处置状态并记录核查意见",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -15200,7 +15729,20 @@
         "objectParameters": {
           "review": "OperationalReview"
         },
-        "submissionCriteria": [],
+        "submissionCriteria": [
+          {
+            "function": "OperationalReviewTransitionIsValid",
+            "arguments": {
+              "review": {
+                "parameter": "review"
+              },
+              "toStatus": {
+                "parameter": "toStatus"
+              }
+            },
+            "message": "异常复核工单状态跃迁不符合 OperationalReviewLifecycle 状态机规则（如不可从终态回退或跳步直接关闭）"
+          }
+        ],
         "function": "AdvanceOperationalReview"
       },
       {
@@ -15514,7 +16056,7 @@
       },
       {
         "apiName": "AdvanceStudyState",
-        "description": "推进多云研究课题的状态机生命周期",
+        "description": "按 ResearchLifecycle 状态机受控推进多云研究课题生命周期",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -15563,12 +16105,25 @@
         "objectParameters": {
           "study": "Study"
         },
-        "submissionCriteria": [],
+        "submissionCriteria": [
+          {
+            "function": "StudyTransitionIsValid",
+            "arguments": {
+              "study": {
+                "parameter": "study"
+              },
+              "toState": {
+                "parameter": "toState"
+              }
+            },
+            "message": "研究课题状态跃迁不符合 ResearchLifecycle 状态机规则（如终态 Concluded/Stopped 不可逆转）"
+          }
+        ],
         "function": "AdvanceStudyState"
       },
       {
         "apiName": "RegisterPlaybookProgram",
-        "description": "登记新的可执行剧本程序（受 ProgramAddressesActiveDirectives 门禁保护，强制遵守所有生效中的无标记历史教训）",
+        "description": "登记新的可执行剧本程序（受治理主键与 ProgramAddressesActiveDirectives 门禁保护，强制遵守所有生效中的无标记历史教训）",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -15671,6 +16226,15 @@
         },
         "objectParameters": {},
         "submissionCriteria": [
+          {
+            "function": "CanCreateGovernanceRecord",
+            "arguments": {
+              "id": {
+                "parameter": "programId"
+              }
+            },
+            "message": "programId 必须属于治理可写命名空间（禁止使用只读源前缀）"
+          },
           {
             "function": "ProgramAddressesActiveDirectives",
             "arguments": {
@@ -15829,12 +16393,22 @@
           "portfolio": "Portfolio",
           "riskPolicy": "RiskPolicy"
         },
-        "submissionCriteria": [],
+        "submissionCriteria": [
+          {
+            "function": "CanCreateGovernanceRecord",
+            "arguments": {
+              "id": {
+                "parameter": "mandateId"
+              }
+            },
+            "message": "mandateId 必须属于治理可写命名空间（禁止使用只读源前缀）"
+          }
+        ],
         "function": "CreateTradingMandate"
       },
       {
         "apiName": "RecordExecutionReceipt",
-        "description": "记录前线 Rust 宿主机守护进程回写的验签执行回执",
+        "description": "记录前线 Rust 宿主机守护进程回写的验签执行回执（支持记录标量 mandateRef 归属主键，避免高频回执关系边随时间无限扇出）",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -15859,6 +16433,10 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4000
+            },
+            "mandateRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
             },
             "operationId": {
               "type": "string",
@@ -15926,7 +16504,7 @@
       },
       {
         "apiName": "ApproveMandate",
-        "description": "独立四眼审批通过驻场作战令（受 MandateApprovalIsEligible 门禁保护：无未决复核单、无对账差异、审批人与发起人分离）",
+        "description": "独立四眼审批通过驻场作战令（要求当前态为 AwaitingApproval，受 MandateApprovalIsEligible 门禁保护：无未决复核单、无对账差异、审批人与发起人分离）",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -15968,14 +16546,14 @@
                 "parameter": "mandate"
               }
             },
-            "message": "四眼审批要求：审批人必须独立于发起人、无未关闭异常复核工单、且关联保证金池全部账实一致（reconciled）"
+            "message": "四眼审批要求：作战令必须处于 AwaitingApproval 态、审批人独立于发起人、无未关闭异常复核工单、且关联保证金池全部账实一致（reconciled）"
           }
         ],
         "function": "ApproveMandate"
       },
       {
         "apiName": "TransitionTradingMandate",
-        "description": "受控推进或挂起前线驻场作战令状态（ShadowProbing / PaperSimulating / AwaitingApproval / PausedByRegimeOrRisk）",
+        "description": "按 FrontlineMandateLifecycle 状态机受控推进或挂起前线驻场作战令状态（ShadowProbing / PaperSimulating / AwaitingApproval / PausedByRegimeOrRisk）",
         "typeClasses": [
           {
             "kind": "domain",
@@ -16025,12 +16603,28 @@
         "objectParameters": {
           "mandate": "TradingMandate"
         },
-        "submissionCriteria": [],
+        "submissionCriteria": [
+          {
+            "function": "MandateTransitionIsValid",
+            "arguments": {
+              "mandate": {
+                "parameter": "mandate"
+              },
+              "action": {
+                "literal": "TransitionTradingMandate"
+              },
+              "toState": {
+                "parameter": "toState"
+              }
+            },
+            "message": "作战令状态跃迁不符合 FrontlineMandateLifecycle 合法路径"
+          }
+        ],
         "function": "TransitionTradingMandate"
       },
       {
         "apiName": "ActivateMandate",
-        "description": "下达激活期望态（Activating），由前线 Rust 守护进程验签执行",
+        "description": "下达激活期望态（Activating），强制要求作战令已经过四眼审批处于 Authorized 态，由前线 Rust 守护进程验签执行",
         "typeClasses": [
           {
             "kind": "domain",
@@ -16070,12 +16664,22 @@
         "objectParameters": {
           "mandate": "TradingMandate"
         },
-        "submissionCriteria": [],
+        "submissionCriteria": [
+          {
+            "function": "MandateCanActivate",
+            "arguments": {
+              "mandate": {
+                "parameter": "mandate"
+              }
+            },
+            "message": "仅允许已通过四眼审批处于 Authorized 态、风控契约有效、无漂移且无未关闭异常复核单的作战令下达激活"
+          }
+        ],
         "function": "ActivateMandate"
       },
       {
         "apiName": "RecordMandateActivated",
-        "description": "根据宿主机验签回执确认作战令进入 LiveGuarded 状态",
+        "description": "根据宿主机验签回执确认作战令进入活跃运行态（要求前置态为 Activating；live/live_small 必须 allowLiveExecution=true）",
         "typeClasses": [
           {
             "kind": "domain",
@@ -16138,12 +16742,25 @@
           "mandate": "TradingMandate",
           "receipt": "ExecutionReceipt"
         },
-        "submissionCriteria": [],
+        "submissionCriteria": [
+          {
+            "function": "MandateTransitionIsValid",
+            "arguments": {
+              "mandate": {
+                "parameter": "mandate"
+              },
+              "action": {
+                "literal": "RecordMandateActivated"
+              }
+            },
+            "message": "仅允许处于 Activating 态的作战令确认激活，且实盘档位要求 RiskPolicy.allowLiveExecution 为 true"
+          }
+        ],
         "function": "RecordMandateActivated"
       },
       {
         "apiName": "RecordMandateActivationFailed",
-        "description": "根据宿主机回执确认作战令激活失败（ActivationFailed）",
+        "description": "根据宿主机回执确认作战令激活失败（要求前置态为 Activating）",
         "typeClasses": [
           {
             "kind": "domain",
@@ -16206,7 +16823,23 @@
           "mandate": "TradingMandate",
           "receipt": "ExecutionReceipt"
         },
-        "submissionCriteria": [],
+        "submissionCriteria": [
+          {
+            "function": "MandateTransitionIsValid",
+            "arguments": {
+              "mandate": {
+                "parameter": "mandate"
+              },
+              "action": {
+                "literal": "RecordMandateActivationFailed"
+              },
+              "toState": {
+                "literal": "ActivationFailed"
+              }
+            },
+            "message": "仅允许处于 Activating 态的作战令记录 ActivationFailed"
+          }
+        ],
         "function": "RecordMandateActivationFailed"
       },
       {
@@ -16251,12 +16884,28 @@
         "objectParameters": {
           "mandate": "TradingMandate"
         },
-        "submissionCriteria": [],
+        "submissionCriteria": [
+          {
+            "function": "MandateTransitionIsValid",
+            "arguments": {
+              "mandate": {
+                "parameter": "mandate"
+              },
+              "action": {
+                "literal": "RequestSuspendMandate"
+              },
+              "toState": {
+                "literal": "SuspensionRequested"
+              }
+            },
+            "message": "当前作战令状态不允许发起暂停请求（需处于运行态、挂起态或激活失败态）"
+          }
+        ],
         "function": "RequestSuspendMandate"
       },
       {
         "apiName": "RecordMandateSuspended",
-        "description": "根据宿主机回执确认作战令已暂停（Suspended）",
+        "description": "根据宿主机回执确认作战令已暂停（要求前置态为 SuspensionRequested）",
         "typeClasses": [
           {
             "kind": "domain",
@@ -16319,7 +16968,23 @@
           "mandate": "TradingMandate",
           "receipt": "ExecutionReceipt"
         },
-        "submissionCriteria": [],
+        "submissionCriteria": [
+          {
+            "function": "MandateTransitionIsValid",
+            "arguments": {
+              "mandate": {
+                "parameter": "mandate"
+              },
+              "action": {
+                "literal": "RecordMandateSuspended"
+              },
+              "toState": {
+                "literal": "Suspended"
+              }
+            },
+            "message": "仅允许处于 SuspensionRequested 态的作战令确认进入 Suspended"
+          }
+        ],
         "function": "RecordMandateSuspended"
       },
       {
@@ -16364,12 +17029,28 @@
         "objectParameters": {
           "mandate": "TradingMandate"
         },
-        "submissionCriteria": [],
+        "submissionCriteria": [
+          {
+            "function": "MandateTransitionIsValid",
+            "arguments": {
+              "mandate": {
+                "parameter": "mandate"
+              },
+              "action": {
+                "literal": "RequestRetireMandate"
+              },
+              "toState": {
+                "literal": "RetirementRequested"
+              }
+            },
+            "message": "当前作战令状态不允许发起退役请求"
+          }
+        ],
         "function": "RequestRetireMandate"
       },
       {
         "apiName": "RecordMandateRetired",
-        "description": "根据宿主机回执确认作战令已退役（Retired）",
+        "description": "根据宿主机回执确认作战令已退役（要求前置态为 RetirementRequested）",
         "typeClasses": [
           {
             "kind": "domain",
@@ -16432,12 +17113,28 @@
           "mandate": "TradingMandate",
           "receipt": "ExecutionReceipt"
         },
-        "submissionCriteria": [],
+        "submissionCriteria": [
+          {
+            "function": "MandateTransitionIsValid",
+            "arguments": {
+              "mandate": {
+                "parameter": "mandate"
+              },
+              "action": {
+                "literal": "RecordMandateRetired"
+              },
+              "toState": {
+                "literal": "Retired"
+              }
+            },
+            "message": "仅允许处于 RetirementRequested 态的作战令确认进入终态 Retired"
+          }
+        ],
         "function": "RecordMandateRetired"
       },
       {
         "apiName": "AdvancePositionGroup",
-        "description": "推进多腿协同头寸包的生命周期状态（BalancedActive / LegImbalanced / RebalancingMargin / Unwinding / Closed）",
+        "description": "按 MultiLegPositionGroupLifecycle 状态机推进多腿协同头寸包的生命周期状态（BalancedActive / LegImbalanced / RebalancingMargin / Unwinding / Closed）",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -16482,7 +17179,20 @@
         "objectParameters": {
           "positionGroup": "PositionGroup"
         },
-        "submissionCriteria": [],
+        "submissionCriteria": [
+          {
+            "function": "PositionGroupTransitionIsValid",
+            "arguments": {
+              "positionGroup": {
+                "parameter": "positionGroup"
+              },
+              "toState": {
+                "parameter": "toState"
+              }
+            },
+            "message": "多腿头寸包状态跃迁不符合 MultiLegPositionGroupLifecycle 状态机规则（如终态 Closed 不可逆转）"
+          }
+        ],
         "function": "AdvancePositionGroup"
       }
     ],
@@ -16743,6 +17453,7 @@
         "properties": {
           "receiptId": "key",
           "title": "properties.title",
+          "mandateRef": "properties.mandateRef",
           "operationId": "properties.operationId",
           "externalId": "properties.externalId",
           "providerRef": "properties.providerRef",

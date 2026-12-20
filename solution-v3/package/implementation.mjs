@@ -433,6 +433,395 @@ const V3_DOMAIN_RELATIONS = [
     "many": false
   }
 ];
+const V3_MACHINERY_TRANSITIONS = {
+  "Study": {
+    "name": "ResearchLifecycle",
+    "property": "state",
+    "terminal": [
+      "Concluded",
+      "Stopped"
+    ],
+    "edges": {
+      "Proposed": [
+        "Planning",
+        "Stopped"
+      ],
+      "AwaitingPlanApproval": [
+        "Planning",
+        "Executing",
+        "RunningOnCloud"
+      ],
+      "Reviewing": [
+        "Planning",
+        "Concluded"
+      ],
+      "Blocked": [
+        "Planning",
+        "Stopped"
+      ],
+      "Planning": [
+        "AwaitingPlanApproval",
+        "RunningOnCloud",
+        "Stopped"
+      ],
+      "Executing": [
+        "RunningOnCloud",
+        "AwaitingEvidence",
+        "Reviewing",
+        "Blocked"
+      ],
+      "RunningOnCloud": [
+        "AwaitingEvidence",
+        "Reviewing",
+        "Blocked"
+      ],
+      "AwaitingEvidence": [
+        "Executing",
+        "Reviewing",
+        "Blocked"
+      ]
+    },
+    "byAction": {
+      "AdvanceStudyState": {
+        "Proposed": [
+          "Planning",
+          "Stopped"
+        ],
+        "AwaitingPlanApproval": [
+          "Planning",
+          "Executing",
+          "RunningOnCloud"
+        ],
+        "Reviewing": [
+          "Planning",
+          "Concluded"
+        ],
+        "Blocked": [
+          "Planning",
+          "Stopped"
+        ],
+        "Planning": [
+          "AwaitingPlanApproval",
+          "RunningOnCloud",
+          "Stopped"
+        ],
+        "Executing": [
+          "RunningOnCloud",
+          "AwaitingEvidence",
+          "Reviewing",
+          "Blocked"
+        ],
+        "RunningOnCloud": [
+          "AwaitingEvidence",
+          "Reviewing",
+          "Blocked"
+        ],
+        "AwaitingEvidence": [
+          "Executing",
+          "Reviewing",
+          "Blocked"
+        ]
+      }
+    }
+  },
+  "TradingMandate": {
+    "name": "FrontlineMandateLifecycle",
+    "property": "state",
+    "terminal": [
+      "Retired"
+    ],
+    "edges": {
+      "Draft": [
+        "ShadowProbing",
+        "AwaitingApproval",
+        "RetirementRequested"
+      ],
+      "ShadowProbing": [
+        "PaperSimulating",
+        "AwaitingApproval",
+        "PausedByRegimeOrRisk",
+        "SuspensionRequested",
+        "RetirementRequested"
+      ],
+      "PaperSimulating": [
+        "AwaitingApproval",
+        "PausedByRegimeOrRisk",
+        "SuspensionRequested",
+        "RetirementRequested"
+      ],
+      "PausedByRegimeOrRisk": [
+        "ShadowProbing",
+        "PaperSimulating",
+        "SuspensionRequested",
+        "RetirementRequested"
+      ],
+      "Suspended": [
+        "AwaitingApproval",
+        "RetirementRequested"
+      ],
+      "LiveGuarded": [
+        "PausedByRegimeOrRisk",
+        "SuspensionRequested",
+        "RetirementRequested"
+      ],
+      "AwaitingApproval": [
+        "Authorized"
+      ],
+      "Authorized": [
+        "Activating"
+      ],
+      "Activating": [
+        "ShadowProbing",
+        "PaperSimulating",
+        "LiveGuarded",
+        "ActivationFailed"
+      ],
+      "ActivationFailed": [
+        "SuspensionRequested"
+      ],
+      "SuspensionRequested": [
+        "Suspended"
+      ],
+      "RetirementRequested": [
+        "Retired"
+      ]
+    },
+    "byAction": {
+      "TransitionTradingMandate": {
+        "Draft": [
+          "ShadowProbing",
+          "AwaitingApproval"
+        ],
+        "ShadowProbing": [
+          "PaperSimulating",
+          "AwaitingApproval",
+          "PausedByRegimeOrRisk"
+        ],
+        "PaperSimulating": [
+          "AwaitingApproval",
+          "PausedByRegimeOrRisk"
+        ],
+        "PausedByRegimeOrRisk": [
+          "ShadowProbing",
+          "PaperSimulating"
+        ],
+        "Suspended": [
+          "AwaitingApproval"
+        ],
+        "LiveGuarded": [
+          "PausedByRegimeOrRisk"
+        ]
+      },
+      "ApproveMandate": {
+        "AwaitingApproval": [
+          "Authorized"
+        ]
+      },
+      "ActivateMandate": {
+        "Authorized": [
+          "Activating"
+        ]
+      },
+      "RecordMandateActivated": {
+        "Activating": [
+          "ShadowProbing",
+          "PaperSimulating",
+          "LiveGuarded"
+        ]
+      },
+      "RecordMandateActivationFailed": {
+        "Activating": [
+          "ActivationFailed"
+        ]
+      },
+      "RequestSuspendMandate": {
+        "LiveGuarded": [
+          "SuspensionRequested"
+        ],
+        "PaperSimulating": [
+          "SuspensionRequested"
+        ],
+        "ShadowProbing": [
+          "SuspensionRequested"
+        ],
+        "PausedByRegimeOrRisk": [
+          "SuspensionRequested"
+        ],
+        "ActivationFailed": [
+          "SuspensionRequested"
+        ]
+      },
+      "RecordMandateSuspended": {
+        "SuspensionRequested": [
+          "Suspended"
+        ]
+      },
+      "RequestRetireMandate": {
+        "Draft": [
+          "RetirementRequested"
+        ],
+        "ShadowProbing": [
+          "RetirementRequested"
+        ],
+        "PaperSimulating": [
+          "RetirementRequested"
+        ],
+        "LiveGuarded": [
+          "RetirementRequested"
+        ],
+        "Suspended": [
+          "RetirementRequested"
+        ],
+        "PausedByRegimeOrRisk": [
+          "RetirementRequested"
+        ]
+      },
+      "RecordMandateRetired": {
+        "RetirementRequested": [
+          "Retired"
+        ]
+      }
+    }
+  },
+  "PositionGroup": {
+    "name": "MultiLegPositionGroupLifecycle",
+    "property": "state",
+    "terminal": [
+      "Closed"
+    ],
+    "edges": {
+      "Opening": [
+        "BalancedActive",
+        "LegImbalanced"
+      ],
+      "BalancedActive": [
+        "LegImbalanced",
+        "RebalancingMargin",
+        "Unwinding"
+      ],
+      "LegImbalanced": [
+        "BalancedActive",
+        "Unwinding"
+      ],
+      "RebalancingMargin": [
+        "BalancedActive",
+        "Unwinding"
+      ],
+      "Unwinding": [
+        "Closed"
+      ]
+    },
+    "byAction": {
+      "AdvancePositionGroup": {
+        "Opening": [
+          "BalancedActive",
+          "LegImbalanced"
+        ],
+        "BalancedActive": [
+          "LegImbalanced",
+          "RebalancingMargin",
+          "Unwinding"
+        ],
+        "LegImbalanced": [
+          "BalancedActive",
+          "Unwinding"
+        ],
+        "RebalancingMargin": [
+          "BalancedActive",
+          "Unwinding"
+        ],
+        "Unwinding": [
+          "Closed"
+        ]
+      }
+    }
+  },
+  "OperationalReview": {
+    "name": "OperationalReviewLifecycle",
+    "property": "status",
+    "terminal": [
+      "resolved",
+      "dismissed"
+    ],
+    "edges": {
+      "pending_review": [
+        "acknowledged",
+        "investigating",
+        "hard_blocked",
+        "dismissed"
+      ],
+      "acknowledged": [
+        "investigating",
+        "dismissed"
+      ],
+      "investigating": [
+        "mitigated",
+        "hard_blocked",
+        "resolved"
+      ],
+      "hard_blocked": [
+        "investigating"
+      ],
+      "mitigated": [
+        "resolved"
+      ]
+    },
+    "byAction": {
+      "AdvanceOperationalReview": {
+        "pending_review": [
+          "acknowledged",
+          "investigating",
+          "hard_blocked",
+          "dismissed"
+        ],
+        "acknowledged": [
+          "investigating",
+          "dismissed"
+        ],
+        "investigating": [
+          "mitigated",
+          "hard_blocked",
+          "resolved"
+        ],
+        "hard_blocked": [
+          "investigating"
+        ],
+        "mitigated": [
+          "resolved"
+        ]
+      }
+    }
+  },
+  "DecisionLog": {
+    "name": "DecisionClosedLoop",
+    "property": "state",
+    "terminal": [
+      "verified",
+      "expired"
+    ],
+    "edges": {
+      "pending_observation": [
+        "ready_for_review",
+        "verified",
+        "expired"
+      ],
+      "ready_for_review": [
+        "verified",
+        "expired"
+      ]
+    },
+    "byAction": {
+      "ConfirmTradingDecisionOutcome": {
+        "pending_observation": [
+          "verified"
+        ],
+        "ready_for_review": [
+          "verified"
+        ]
+      }
+    }
+  }
+};
 const EMBED_TEXT_LOCAL_DEFINITION = {
   "apiName": "embedTextLocal",
   "version": "1.0.0",
@@ -581,8 +970,28 @@ async function queryAllGuard(objects, spec, maxPages = 1000) {
   return items;
 }
 
-const guards = {
-  async CanOpenOperationalReview({ reviewId, target }, { objects }) {
+function createGuards({ machineryTransitions = {} } = {}) {
+  function isAllowedTransition(objectType, actionName, fromState, toState) {
+    if (!fromState || !toState) return false;
+    const spec = machineryTransitions[objectType];
+    if (!spec) return false;
+    const allowedFromAction = spec.byAction?.[actionName]?.[fromState];
+    if (Array.isArray(allowedFromAction)) return allowedFromAction.includes(toState);
+    return false;
+  }
+
+  function resolveActivatedTargetState(environment) {
+    if (environment === 'paper') return 'PaperSimulating';
+    if (environment === 'live' || environment === 'live_small') return 'LiveGuarded';
+    return 'ShadowProbing';
+  }
+
+  const guardHandlers = {
+    async CanCreateGovernanceRecord({ id }) {
+      return typeof id === 'string' && id.length > 0 && !SOURCE_MIRROR_KEY_RE.test(id);
+    },
+
+    async CanOpenOperationalReview({ reviewId, target }, { objects }) {
     if (!reviewId || SOURCE_MIRROR_KEY_RE.test(reviewId)) return false;
     if (!target || !REVIEWABLE_TYPES.has(target.type)) return false;
     const found = await tryReadGuard(objects, target);
@@ -616,6 +1025,9 @@ const guards = {
     const doc = await tryReadGuard(objects, mandate);
     if (!doc) return false;
     const mp = doc.properties;
+
+    // 0. Strict Machinery pre-state guard: ApproveMandate is legal ONLY from AwaitingApproval -> Authorized
+    if (!isAllowedTransition('TradingMandate', 'ApproveMandate', mp.state, 'Authorized')) return false;
 
     // 1. Strict four-eyes separation using individual actorOwner (not shared org: scope)
     const approverActor = principal?.actorOwner ?? principal?.owner;
@@ -755,6 +1167,58 @@ const guards = {
     return true;
   },
 
+  async MandateCanActivate({ mandate }, { objects }) {
+    const doc = await tryReadGuard(objects, mandate);
+    if (!doc) return false;
+    const mp = doc.properties;
+    // Strict Machinery pre-state guard: closes Draft -> Activating four-eyes bypass!
+    if (!isAllowedTransition('TradingMandate', 'ActivateMandate', mp.state, 'Activating')) return false;
+    const policy = mp.riskPolicyRef
+      ? await tryReadGuard(objects, { type: 'RiskPolicy', id: mp.riskPolicyRef })
+      : null;
+    if (!policy) return false;
+    if (BLOCKING_DRIFT_STATES.has(mp.syncDriftStatus)) return false;
+    const reviews = await objects.follow(mandate, 'reviews');
+    if (hasUnresolvedReview(reviews)) return false;
+    return true;
+  },
+
+  async MandateTransitionIsValid({ mandate, action, toState }, { objects }) {
+    const doc = await tryReadGuard(objects, mandate);
+    if (!doc) return false;
+    const mp = doc.properties;
+    if (action === 'RecordMandateActivated') {
+      const targetState = resolveActivatedTargetState(mp.environment);
+      if (!isAllowedTransition('TradingMandate', 'RecordMandateActivated', mp.state, targetState)) return false;
+      if (targetState === 'LiveGuarded') {
+        const policy = mp.riskPolicyRef
+          ? await tryReadGuard(objects, { type: 'RiskPolicy', id: mp.riskPolicyRef })
+          : null;
+        if (!policy?.properties?.allowLiveExecution) return false;
+      }
+      return true;
+    }
+    return isAllowedTransition('TradingMandate', action, mp.state, toState);
+  },
+
+  async StudyTransitionIsValid({ study, toState }, { objects }) {
+    const doc = await tryReadGuard(objects, study);
+    if (!doc) return false;
+    return isAllowedTransition('Study', 'AdvanceStudyState', doc.properties?.state, toState);
+  },
+
+  async PositionGroupTransitionIsValid({ positionGroup, toState }, { objects }) {
+    const doc = await tryReadGuard(objects, positionGroup);
+    if (!doc) return false;
+    return isAllowedTransition('PositionGroup', 'AdvancePositionGroup', doc.properties?.state, toState);
+  },
+
+  async OperationalReviewTransitionIsValid({ review, toStatus }, { objects }) {
+    const doc = await tryReadGuard(objects, review);
+    if (!doc) return false;
+    return isAllowedTransition('OperationalReview', 'AdvanceOperationalReview', doc.properties?.status, toStatus);
+  },
+
   async VenueApiNoticeTriageIsValid({ notice, mitigationStatus, remediationRef }, { objects }) {
     if (!notice || notice.type !== 'VenueApiChangeNotice') return false;
     const found = await tryReadGuard(objects, notice);
@@ -778,11 +1242,16 @@ const guards = {
     if (!d || !o) return false;
     const openStates = new Set(['pending_observation', 'ready_for_review']);
     if (!openStates.has(d.properties.state)) return false;
-    return o.properties.decisionId === decision.id;
+    if (o.properties.decisionId !== decision.id) return false;
+    const existingObs = await objects.follow(decision, 'observation');
+    if (existingObs.some((item) => item.ref.id !== observation.id)) return false;
+    return true;
   },
-};
-for (const fn of Object.values(guards)) {
-  if (typeof fn === 'function') fn.scenarioEvaluation = true;
+  };
+  for (const fn of Object.values(guardHandlers)) {
+    if (typeof fn === 'function') fn.scenarioEvaluation = true;
+  }
+  return guardHandlers;
 }
 
 // --- queries.mjs ---
@@ -2187,16 +2656,50 @@ async function readRelationObject(graph, ref) {
 }
 
 function createEdits({ domainRelations }) {
+  async function ensureLinked(graph, linkType, from, nav, to, { single = false } = {}) {
+    if (!to?.id) return false;
+    const existing = await graph.follow(from, nav);
+    if (existing.some((item) => item.ref.id === to.id)) return false;
+    if (single && existing.length > 0) {
+      throw new Error(`Conflicting ${linkType} link on ${from.type}:${from.id}: already linked to ${existing[0].ref.id}, cannot link ${to.id}`);
+    }
+    if (!(await tryReadEdit(graph, to))) return false;
+    await graph.link({ type: linkType, from, to });
+    return true;
+  }
+
+  async function linkMandateReceipt(graph, mandate, receipt, recDoc) {
+    // 1. Update bounded 1:1 TradingMandateLastReceipt pointer to latest receipt
+    const existingLinks = await graph.follow(mandate, 'lastReceipt');
+    let alreadyLinked = false;
+    for (const item of existingLinks) {
+      if (item.ref.id === receipt.id) {
+        alreadyLinked = true;
+      } else {
+        await graph.unlink({ type: 'TradingMandateLastReceipt', from: mandate, to: item.ref });
+      }
+    }
+    if (!alreadyLinked) {
+      await graph.link({ type: 'TradingMandateLastReceipt', from: mandate, to: receipt });
+    }
+    // 2. Record key-only scalar mandateRef on the receipt so historical ownership stays queryable
+    //    without fanning out an unbounded many-side relation on TradingMandate.
+    if (recDoc && !recDoc.properties?.mandateRef) {
+      await graph.edit(receipt, recDoc.revision, { mandateRef: mandate.id });
+    }
+  }
+
   function transitionMandate({ mandate, toState, receipt }, context) {
     return context.edit(mandate, async (graph) => {
       const doc = await graph.read(mandate);
       const patch = { state: toState };
+      let recDoc = null;
       let receiptObservedAt = null;
       let receiptPayloadDigest = null;
       if (receipt) {
-        const rec = await graph.read(receipt);
-        receiptObservedAt = rec.properties?.observedAt ?? null;
-        receiptPayloadDigest = rec.properties?.payloadDigest ?? null;
+        recDoc = await graph.read(receipt);
+        receiptObservedAt = recDoc.properties?.observedAt ?? null;
+        receiptPayloadDigest = recDoc.properties?.payloadDigest ?? null;
         patch.lastReceiptRef = receipt.id;
       }
       if (['ShadowProbing', 'PaperSimulating', 'Activating', 'LiveGuarded'].includes(toState)) {
@@ -2235,23 +2738,72 @@ function createEdits({ domainRelations }) {
       }
       await graph.edit(mandate, doc.revision, patch);
       if (receipt) {
-        const existingLinks = await graph.follow(mandate, 'lastReceipt');
-        let alreadyLinked = false;
-        for (const item of existingLinks) {
-          if (item.ref.id === receipt.id) {
-            alreadyLinked = true;
-          } else {
-            await graph.unlink({ type: 'TradingMandateLastReceipt', from: mandate, to: item.ref });
-          }
-        }
-        if (!alreadyLinked) {
-          await graph.link({ type: 'TradingMandateLastReceipt', from: mandate, to: receipt });
-        }
+        await linkMandateReceipt(graph, mandate, receipt, recDoc);
       }
     });
   }
 
   const editHandlers = {
+    CreateStudy({
+      studyId, title, owner, problem, targetMetric, targetThreshold,
+      addressedDirectiveRefs = [], periodFrom, periodTo,
+      inputSnapshotResourceIds, trainingRunResourceIds,
+    }, context) {
+      assertGovernanceKey('Study', studyId);
+      const studyRef = { type: 'Study', id: studyId };
+      return context.edit(studyRef, async (graph) => {
+        await graph.create(studyRef, {
+          studyId,
+          title,
+          owner,
+          problem,
+          targetMetric,
+          targetThreshold,
+          ...(addressedDirectiveRefs.length ? { addressedDirectiveRefs } : {}),
+          ...(periodFrom ? { periodFrom } : {}),
+          ...(periodTo ? { periodTo } : {}),
+          ...(inputSnapshotResourceIds?.length ? { inputSnapshotResourceIds } : {}),
+          ...(trainingRunResourceIds?.length ? { trainingRunResourceIds } : {}),
+          state: 'Proposed',
+        });
+        for (const dId of addressedDirectiveRefs) {
+          const dRef = { type: 'LearningDirective', id: dId };
+          if (await tryReadEdit(graph, dRef)) {
+            await graph.link({ type: 'StudyAddressedDirectives', from: studyRef, to: dRef });
+          }
+        }
+      });
+    },
+
+    CreateLearningDirective({
+      directiveId, title, scope, summary, falsifiedClaim, recordedAt, recordedBy,
+      supersededByRef, dataClassification, markings,
+    }, context) {
+      assertGovernanceKey('LearningDirective', directiveId);
+      const dirRef = { type: 'LearningDirective', id: directiveId };
+      return context.edit(dirRef, async (graph) => {
+        await graph.create(dirRef, {
+          directiveId,
+          title,
+          status: 'active',
+          scope,
+          summary,
+          falsifiedClaim,
+          ...(supersededByRef ? { supersededByRef } : {}),
+          recordedAt,
+          recordedBy,
+          dataClassification,
+          markings,
+        });
+        if (supersededByRef) {
+          const supRef = { type: 'LearningDirective', id: supersededByRef };
+          if (await tryReadEdit(graph, supRef)) {
+            await graph.link({ type: 'LearningDirectiveSupersededBy', from: dirRef, to: supRef });
+          }
+        }
+      });
+    },
+
     RelateV3DomainRecords(input, context) {
       const { domain, objectTypes, objectIds, relationNames, additionsOnly } = input;
       if (Object.hasOwn(input, 'objectTypes') && (!Array.isArray(objectTypes) || !objectTypes.length
@@ -2553,7 +3105,7 @@ function createEdits({ domainRelations }) {
         let toState = 'ShadowProbing';
         if (env === 'paper') {
           toState = 'PaperSimulating';
-        } else if (env === 'live') {
+        } else if (env === 'live' || env === 'live_small') {
           const policyId = doc.properties?.riskPolicyRef;
           const policy = policyId ? await tryReadEdit(graph, { type: 'RiskPolicy', id: policyId }) : null;
           if (!policy?.properties?.allowLiveExecution) {
@@ -2561,12 +3113,13 @@ function createEdits({ domainRelations }) {
           }
           toState = 'LiveGuarded';
         }
+        let recDoc = null;
         let receiptObservedAt = null;
         let receiptPayloadDigest = null;
         if (receipt) {
-          const rec = await graph.read(receipt);
-          receiptObservedAt = rec.properties?.observedAt ?? null;
-          receiptPayloadDigest = rec.properties?.payloadDigest ?? null;
+          recDoc = await graph.read(receipt);
+          receiptObservedAt = recDoc.properties?.observedAt ?? null;
+          receiptPayloadDigest = recDoc.properties?.payloadDigest ?? null;
         }
         const patch = {
           state: toState,
@@ -2580,18 +3133,7 @@ function createEdits({ domainRelations }) {
         };
         await graph.edit(mandate, doc.revision, patch);
         if (receipt) {
-          const existingLinks = await graph.follow(mandate, 'lastReceipt');
-          let alreadyLinked = false;
-          for (const item of existingLinks) {
-            if (item.ref.id === receipt.id) {
-              alreadyLinked = true;
-            } else {
-              await graph.unlink({ type: 'TradingMandateLastReceipt', from: mandate, to: item.ref });
-            }
-          }
-          if (!alreadyLinked) {
-            await graph.link({ type: 'TradingMandateLastReceipt', from: mandate, to: receipt });
-          }
+          await linkMandateReceipt(graph, mandate, receipt, recDoc);
         }
       });
     },
@@ -2611,7 +3153,7 @@ function createEdits({ domainRelations }) {
     ConfirmTradingDecisionOutcome({ decision, revision, observation, assessment, lesson, appliesWhen }, context) {
       const reviewer = context.principal?.actorOwner ?? context.principal?.owner ?? 'independent-evaluator';
       return context.edit(decision, async (graph) => {
-        await graph.read(decision);
+        const d = await graph.read(decision);
         const o = await graph.read(observation);
         const obsRev = o.revision ?? 1;
         const obsDigest = nativeDigest(o.properties);
@@ -2630,7 +3172,22 @@ function createEdits({ domainRelations }) {
             reviewedAt: new Date().toISOString(),
           },
         });
-        await graph.link({ type: 'DecisionLogObservation', from: decision, to: observation });
+        await ensureLinked(graph, 'DecisionLogObservation', decision, 'observation', observation, { single: true });
+        if (d.properties?.studyRef) {
+          await ensureLinked(graph, 'DecisionLogStudy', decision, 'study', { type: 'Study', id: d.properties.studyRef }, { single: true });
+        }
+        if (d.properties?.mandateRef) {
+          await ensureLinked(graph, 'DecisionLogMandate', decision, 'mandate', { type: 'TradingMandate', id: d.properties.mandateRef }, { single: true });
+        }
+        if (d.properties?.adoptedFromRef) {
+          await ensureLinked(graph, 'DecisionLogAdoptedFrom', decision, 'adoptedFrom', { type: 'DecisionLog', id: d.properties.adoptedFromRef }, { single: true });
+        }
+        if (o.properties?.mandateRef) {
+          await ensureLinked(graph, 'DecisionObservationMandate', observation, 'mandate', { type: 'TradingMandate', id: o.properties.mandateRef }, { single: true });
+        }
+        if (o.properties?.telemetryRef) {
+          await ensureLinked(graph, 'DecisionObservationTelemetry', observation, 'telemetry', { type: 'ExecutionTelemetry', id: o.properties.telemetryRef }, { single: true });
+        }
       });
     },
   };
@@ -2640,6 +3197,7 @@ function createEdits({ domainRelations }) {
   return editHandlers;
 }
 
+const guards = createGuards({ machineryTransitions: V3_MACHINERY_TRANSITIONS });
 const edits = createEdits({ domainRelations: V3_DOMAIN_RELATIONS });
 const readOnlySourceProjection = {
   async assertCurrent() {},

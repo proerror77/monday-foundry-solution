@@ -26,7 +26,7 @@ const objRef = (type) => ({
   },
 });
 
-const mandateTransitionAction = (apiName, description, toStates, extraProps = {}, extraObjParams = {}) => {
+const mandateTransitionAction = (apiName, description, toStates, extraProps = {}, extraObjParams = {}, criteria = []) => {
   const allowed = Array.isArray(toStates) ? toStates : [toStates];
   const singleTarget = allowed.length === 1;
   return {
@@ -43,7 +43,7 @@ const mandateTransitionAction = (apiName, description, toStates, extraProps = {}
       },
     },
     objectParameters: { mandate: 'TradingMandate', ...extraObjParams },
-    submissionCriteria: [],
+    submissionCriteria: criteria,
     function: singleTarget ? apiName : 'TransitionTradingMandate',
     typeClasses: [{ kind: 'domain', name: 'strategy' }],
   };
@@ -125,10 +125,10 @@ export const V3_ACTIONS = [
     renderHints: { category: 'scenario', confirmRequired: true },
   },
 
-  // 3. Declarative rule-backed Actions
+  // 3. Governance creation Actions (single-writer key guard + automatic Link emission)
   {
     apiName: 'CreateStudy',
-    description: '创建新的多云研究与规则进化课题（初始状态为 Proposed）',
+    description: '创建新的多云研究与规则进化课题（初始状态为 Proposed），强校验治理命名空间并自动建立历史教训关联边',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -140,29 +140,25 @@ export const V3_ACTIONS = [
         problem: text,
         targetMetric: text,
         targetThreshold: { type: 'number' },
+        addressedDirectiveRefs: { type: 'array', items: key },
+        periodFrom: instant,
+        periodTo: instant,
+        inputSnapshotResourceIds: { type: 'array', items: text },
+        trainingRunResourceIds: { type: 'array', items: text },
       },
     },
     objectParameters: {},
-    submissionCriteria: [],
-    rules: [{
-      op: 'createObject',
-      object: { type: 'Study', id: p('studyId') },
-      properties: {
-        studyId: p('studyId'),
-        title: p('title'),
-        owner: p('owner'),
-        problem: p('problem'),
-        targetMetric: p('targetMetric'),
-        targetThreshold: p('targetThreshold'),
-        state: lit('Proposed'),
-      },
+    submissionCriteria: [{
+      function: 'CanCreateGovernanceRecord',
+      arguments: { id: p('studyId') },
+      message: 'studyId 必须属于治理可写命名空间（禁止使用 src:/sync:/ledger:/rollup:/mirror: 只读源前缀）',
     }],
-    result: { type: 'Study', id: p('studyId') },
-    typeClasses: [{ kind: 'action-kind', name: 'declarative-create' }],
+    function: 'CreateStudy',
+    typeClasses: [{ kind: 'action-kind', name: 'governance-create' }],
   },
   {
     apiName: 'CreateLearningDirective',
-    description: '沉淀带原生机密隔离标签的历史决策教训与规则生成约束（LearningDirective）',
+    description: '沉淀带原生机密隔离标签的历史决策教训与规则生成约束（LearningDirective），强校验治理命名空间并支持自动建立替代关系边',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -175,6 +171,7 @@ export const V3_ACTIONS = [
         falsifiedClaim: text,
         recordedAt: instant,
         recordedBy: text,
+        supersededByRef: key,
         dataClassification: {
           type: 'object',
           additionalProperties: false,
@@ -188,25 +185,13 @@ export const V3_ACTIONS = [
       },
     },
     objectParameters: {},
-    submissionCriteria: [],
-    rules: [{
-      op: 'createObject',
-      object: { type: 'LearningDirective', id: p('directiveId') },
-      properties: {
-        directiveId: p('directiveId'),
-        title: p('title'),
-        status: lit('active'),
-        scope: p('scope'),
-        summary: p('summary'),
-        falsifiedClaim: p('falsifiedClaim'),
-        recordedAt: p('recordedAt'),
-        recordedBy: p('recordedBy'),
-        dataClassification: p('dataClassification'),
-        markings: p('markings'),
-      },
+    submissionCriteria: [{
+      function: 'CanCreateGovernanceRecord',
+      arguments: { id: p('directiveId') },
+      message: 'directiveId 必须属于治理可写命名空间（禁止使用 src:/sync:/ledger:/rollup:/mirror: 只读源前缀）',
     }],
-    result: { type: 'LearningDirective', id: p('directiveId') },
-    typeClasses: [{ kind: 'action-kind', name: 'declarative-create' }],
+    function: 'CreateLearningDirective',
+    typeClasses: [{ kind: 'action-kind', name: 'governance-create' }],
   },
   {
     apiName: 'UpdateOpportunityCostAssumption',
@@ -248,7 +233,7 @@ export const V3_ACTIONS = [
   },
   {
     apiName: 'AdvanceOperationalReview',
-    description: '推进异常复核工单处置状态并记录核查意见',
+    description: '按 OperationalReviewLifecycle 状态机受控推进异常复核工单处置状态并记录核查意见',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -260,7 +245,11 @@ export const V3_ACTIONS = [
       },
     },
     objectParameters: { review: 'OperationalReview' },
-    submissionCriteria: [],
+    submissionCriteria: [{
+      function: 'OperationalReviewTransitionIsValid',
+      arguments: { review: p('review'), toStatus: p('toStatus') },
+      message: '异常复核工单状态跃迁不符合 OperationalReviewLifecycle 状态机规则（如不可从终态回退或跳步直接关闭）',
+    }],
     function: 'AdvanceOperationalReview',
   },
   {
@@ -363,7 +352,7 @@ export const V3_ACTIONS = [
   },
   {
     apiName: 'AdvanceStudyState',
-    description: '推进多云研究课题的状态机生命周期',
+    description: '按 ResearchLifecycle 状态机受控推进多云研究课题生命周期',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -377,12 +366,16 @@ export const V3_ACTIONS = [
       },
     },
     objectParameters: { study: 'Study' },
-    submissionCriteria: [],
+    submissionCriteria: [{
+      function: 'StudyTransitionIsValid',
+      arguments: { study: p('study'), toState: p('toState') },
+      message: '研究课题状态跃迁不符合 ResearchLifecycle 状态机规则（如终态 Concluded/Stopped 不可逆转）',
+    }],
     function: 'AdvanceStudyState',
   },
   {
     apiName: 'RegisterPlaybookProgram',
-    description: '登记新的可执行剧本程序（受 ProgramAddressesActiveDirectives 门禁保护，强制遵守所有生效中的无标记历史教训）',
+    description: '登记新的可执行剧本程序（受治理主键与 ProgramAddressesActiveDirectives 门禁保护，强制遵守所有生效中的无标记历史教训）',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -404,11 +397,18 @@ export const V3_ACTIONS = [
       },
     },
     objectParameters: {},
-    submissionCriteria: [{
-      function: 'ProgramAddressesActiveDirectives',
-      arguments: { addressedDirectiveRefs: p('addressedDirectiveRefs') },
-      message: '新登记的 PlaybookProgram 必须显式遵守每一条生效中的无标记 LearningDirective',
-    }],
+    submissionCriteria: [
+      {
+        function: 'CanCreateGovernanceRecord',
+        arguments: { id: p('programId') },
+        message: 'programId 必须属于治理可写命名空间（禁止使用只读源前缀）',
+      },
+      {
+        function: 'ProgramAddressesActiveDirectives',
+        arguments: { addressedDirectiveRefs: p('addressedDirectiveRefs') },
+        message: '新登记的 PlaybookProgram 必须显式遵守每一条生效中的无标记 LearningDirective',
+      },
+    ],
     function: 'RegisterPlaybookProgram',
   },
   {
@@ -435,12 +435,16 @@ export const V3_ACTIONS = [
       },
     },
     objectParameters: { program: 'PlaybookProgram', portfolio: 'Portfolio', riskPolicy: 'RiskPolicy' },
-    submissionCriteria: [],
+    submissionCriteria: [{
+      function: 'CanCreateGovernanceRecord',
+      arguments: { id: p('mandateId') },
+      message: 'mandateId 必须属于治理可写命名空间（禁止使用只读源前缀）',
+    }],
     function: 'CreateTradingMandate',
   },
   {
     apiName: 'RecordExecutionReceipt',
-    description: '记录前线 Rust 宿主机守护进程回写的验签执行回执',
+    description: '记录前线 Rust 宿主机守护进程回写的验签执行回执（支持记录标量 mandateRef 归属主键，避免高频回执关系边随时间无限扇出）',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -448,6 +452,7 @@ export const V3_ACTIONS = [
       properties: {
         receiptId: key,
         title: text,
+        mandateRef: key,
         operationId: text,
         externalId: text,
         providerRef: text,
@@ -469,7 +474,7 @@ export const V3_ACTIONS = [
   },
   {
     apiName: 'ApproveMandate',
-    description: '独立四眼审批通过驻场作战令（受 MandateApprovalIsEligible 门禁保护：无未决复核单、无对账差异、审批人与发起人分离）',
+    description: '独立四眼审批通过驻场作战令（要求当前态为 AwaitingApproval，受 MandateApprovalIsEligible 门禁保护：无未决复核单、无对账差异、审批人与发起人分离）',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -480,49 +485,109 @@ export const V3_ACTIONS = [
     submissionCriteria: [{
       function: 'MandateApprovalIsEligible',
       arguments: { mandate: p('mandate') },
-      message: '四眼审批要求：审批人必须独立于发起人、无未关闭异常复核工单、且关联保证金池全部账实一致（reconciled）',
+      message: '四眼审批要求：作战令必须处于 AwaitingApproval 态、审批人独立于发起人、无未关闭异常复核工单、且关联保证金池全部账实一致（reconciled）',
     }],
     function: 'ApproveMandate',
   },
   mandateTransitionAction(
     'TransitionTradingMandate',
-    '受控推进或挂起前线驻场作战令状态（ShadowProbing / PaperSimulating / AwaitingApproval / PausedByRegimeOrRisk）',
+    '按 FrontlineMandateLifecycle 状态机受控推进或挂起前线驻场作战令状态（ShadowProbing / PaperSimulating / AwaitingApproval / PausedByRegimeOrRisk）',
     ['ShadowProbing', 'PaperSimulating', 'AwaitingApproval', 'PausedByRegimeOrRisk'],
+    {},
+    {},
+    [{
+      function: 'MandateTransitionIsValid',
+      arguments: { mandate: p('mandate'), action: lit('TransitionTradingMandate'), toState: p('toState') },
+      message: '作战令状态跃迁不符合 FrontlineMandateLifecycle 合法路径',
+    }],
   ),
-  mandateTransitionAction('ActivateMandate', '下达激活期望态（Activating），由前线 Rust 守护进程验签执行', 'Activating'),
+  mandateTransitionAction(
+    'ActivateMandate',
+    '下达激活期望态（Activating），强制要求作战令已经过四眼审批处于 Authorized 态，由前线 Rust 守护进程验签执行',
+    'Activating',
+    {},
+    {},
+    [{
+      function: 'MandateCanActivate',
+      arguments: { mandate: p('mandate') },
+      message: '仅允许已通过四眼审批处于 Authorized 态、风控契约有效、无漂移且无未关闭异常复核单的作战令下达激活',
+    }],
+  ),
   mandateTransitionAction(
     'RecordMandateActivated',
-    '根据宿主机验签回执确认作战令进入 LiveGuarded 状态',
+    '根据宿主机验签回执确认作战令进入活跃运行态（要求前置态为 Activating；live/live_small 必须 allowLiveExecution=true）',
     'LiveGuarded',
     { receipt: objRef('ExecutionReceipt') },
     { receipt: 'ExecutionReceipt' },
+    [{
+      function: 'MandateTransitionIsValid',
+      arguments: { mandate: p('mandate'), action: lit('RecordMandateActivated') },
+      message: '仅允许处于 Activating 态的作战令确认激活，且实盘档位要求 RiskPolicy.allowLiveExecution 为 true',
+    }],
   ),
   mandateTransitionAction(
     'RecordMandateActivationFailed',
-    '根据宿主机回执确认作战令激活失败（ActivationFailed）',
+    '根据宿主机回执确认作战令激活失败（要求前置态为 Activating）',
     'ActivationFailed',
     { receipt: objRef('ExecutionReceipt') },
     { receipt: 'ExecutionReceipt' },
+    [{
+      function: 'MandateTransitionIsValid',
+      arguments: { mandate: p('mandate'), action: lit('RecordMandateActivationFailed'), toState: lit('ActivationFailed') },
+      message: '仅允许处于 Activating 态的作战令记录 ActivationFailed',
+    }],
   ),
-  mandateTransitionAction('RequestSuspendMandate', '下达暂停期望态（SuspensionRequested）让前线 Rust 停火', 'SuspensionRequested'),
+  mandateTransitionAction(
+    'RequestSuspendMandate',
+    '下达暂停期望态（SuspensionRequested）让前线 Rust 停火',
+    'SuspensionRequested',
+    {},
+    {},
+    [{
+      function: 'MandateTransitionIsValid',
+      arguments: { mandate: p('mandate'), action: lit('RequestSuspendMandate'), toState: lit('SuspensionRequested') },
+      message: '当前作战令状态不允许发起暂停请求（需处于运行态、挂起态或激活失败态）',
+    }],
+  ),
   mandateTransitionAction(
     'RecordMandateSuspended',
-    '根据宿主机回执确认作战令已暂停（Suspended）',
+    '根据宿主机回执确认作战令已暂停（要求前置态为 SuspensionRequested）',
     'Suspended',
     { receipt: objRef('ExecutionReceipt') },
     { receipt: 'ExecutionReceipt' },
+    [{
+      function: 'MandateTransitionIsValid',
+      arguments: { mandate: p('mandate'), action: lit('RecordMandateSuspended'), toState: lit('Suspended') },
+      message: '仅允许处于 SuspensionRequested 态的作战令确认进入 Suspended',
+    }],
   ),
-  mandateTransitionAction('RequestRetireMandate', '下达退役期望态（RetirementRequested）', 'RetirementRequested'),
+  mandateTransitionAction(
+    'RequestRetireMandate',
+    '下达退役期望态（RetirementRequested）',
+    'RetirementRequested',
+    {},
+    {},
+    [{
+      function: 'MandateTransitionIsValid',
+      arguments: { mandate: p('mandate'), action: lit('RequestRetireMandate'), toState: lit('RetirementRequested') },
+      message: '当前作战令状态不允许发起退役请求',
+    }],
+  ),
   mandateTransitionAction(
     'RecordMandateRetired',
-    '根据宿主机回执确认作战令已退役（Retired）',
+    '根据宿主机回执确认作战令已退役（要求前置态为 RetirementRequested）',
     'Retired',
     { receipt: objRef('ExecutionReceipt') },
     { receipt: 'ExecutionReceipt' },
+    [{
+      function: 'MandateTransitionIsValid',
+      arguments: { mandate: p('mandate'), action: lit('RecordMandateRetired'), toState: lit('Retired') },
+      message: '仅允许处于 RetirementRequested 态的作战令确认进入终态 Retired',
+    }],
   ),
   {
     apiName: 'AdvancePositionGroup',
-    description: '推进多腿协同头寸包的生命周期状态（BalancedActive / LegImbalanced / RebalancingMargin / Unwinding / Closed）',
+    description: '按 MultiLegPositionGroupLifecycle 状态机推进多腿协同头寸包的生命周期状态（BalancedActive / LegImbalanced / RebalancingMargin / Unwinding / Closed）',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -533,7 +598,11 @@ export const V3_ACTIONS = [
       },
     },
     objectParameters: { positionGroup: 'PositionGroup' },
-    submissionCriteria: [],
+    submissionCriteria: [{
+      function: 'PositionGroupTransitionIsValid',
+      arguments: { positionGroup: p('positionGroup'), toState: p('toState') },
+      message: '多腿头寸包状态跃迁不符合 MultiLegPositionGroupLifecycle 状态机规则（如终态 Closed 不可逆转）',
+    }],
     function: 'AdvancePositionGroup',
   },
 ];

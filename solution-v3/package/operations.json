@@ -1,6 +1,6 @@
 {
   "ontology": "MondayV3",
-  "version": "3.5.2",
+  "version": "3.5.3",
   "multiCloudComputeEndpoints": [
     {
       "name": "gcp-monday-funding-scorer",

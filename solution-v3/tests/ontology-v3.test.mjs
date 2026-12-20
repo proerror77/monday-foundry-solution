@@ -26,9 +26,9 @@ const roles = JSON.parse(readFileSync(new URL('../policies/roles.json', import.m
 const builtPkg = JSON.parse(readFileSync(new URL('../package/mondayv3.package.json', import.meta.url), 'utf8'));
 const builtImplBytes = readFileSync(new URL('../package/implementation.mjs', import.meta.url), 'utf8');
 
-test('MondayV3 3.5.2 compiles cleanly with 28 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
+test('MondayV3 3.5.3 compiles cleanly with 28 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
   ontologySchema.parse(document);
-  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.5.2']);
+  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.5.3']);
   assert.notEqual(model.document.id, v2.id);
   assert.equal(builtPkg.digest, model.digest, 'Built mondayv3.package.json matches live model digest');
   assert.equal(DOMAINS.map((d) => d.apiName).join(','), 'Market,Opportunity,Strategy,Trading,Risk,Research,Operations');
@@ -93,6 +93,8 @@ test('Orthogonal Market/Instrument separation & Platform Resource eviction invar
   assert.equal(model.links.has('ExecutionTelemetryMandate'), false, 'Time-windowed ExecutionTelemetry must not fan out standing-object relations');
   assert.equal(model.links.has('ExecutionTelemetryPortfolio'), false);
   assert.equal(model.links.has('ExecutionTelemetryMarket'), false);
+  assert.equal(model.links.has('ExecutionReceiptMandate'), false, 'High-frequency ExecutionReceipt must use key-only mandateRef and never fan out unbounded mandate links');
+  assert.ok(model.object('ExecutionReceipt').properties.mandateRef, 'ExecutionReceipt must expose key-only mandateRef provenance field');
   assert.equal(V3_MULTI_CLOUD_ENDPOINTS.length, 1, 'Only real verified reachable ComputeEndpoints are declared (zero fake cloud placeholders)');
   for (const ep of V3_MULTI_CLOUD_ENDPOINTS) {
     assert.doesNotMatch(ep.endpointUrl, /colab\.research\.google\.com|aiplatform\.googleapis\.com|aliyuncs\.com|amazonaws\.com/, 'No placeholder cloud URLs permitted');

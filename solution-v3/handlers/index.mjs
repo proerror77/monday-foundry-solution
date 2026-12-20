@@ -3,13 +3,15 @@
 // `scripts/build.mjs` bundles these modules into a deterministic, zero-import `solution-v3/package/implementation.mjs`.
 import { EMBED_TEXT_LOCAL_DEFINITION } from '../ontology/functions.mjs';
 import { V3_DOMAIN_RELATIONS } from '../ontology/index.mjs';
+import { V3_MACHINERY_TRANSITIONS } from '../ontology/machinery.mjs';
 import { V3_SOURCE_TYPES } from '../resources/sources.mjs';
 import { createEdits } from './edits.mjs';
-import { guards } from './guards.mjs';
+import { createGuards } from './guards.mjs';
 import { queries } from './queries.mjs';
 
+export const guards = createGuards({ machineryTransitions: V3_MACHINERY_TRANSITIONS });
 export const edits = createEdits({ domainRelations: V3_DOMAIN_RELATIONS });
-export { guards, queries };
+export { queries };
 
 const readOnlySourceProjection = {
   async assertCurrent() {},
