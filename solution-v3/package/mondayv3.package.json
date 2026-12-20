@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
-  "version": "3.5.1",
-  "digest": "3e741970a3fa730d5d7251e2ee9bcc71762e3aa9878235a2ef64e8cee46d892e",
+  "version": "3.5.2",
+  "digest": "5100e3eeecaaa2852ee4529fa0eddee3c4af20e611e69bbc63cdc8b51e292e41",
   "document": {
     "id": "MondayV3",
-    "version": "3.5.1",
+    "version": "3.5.2",
     "sharedProperties": [
       {
         "description": "物理事件发生时间（交易所撮合或区块打包时间）",
@@ -12502,7 +12502,7 @@
       },
       {
         "apiName": "RelateV3DomainRecords",
-        "description": "幂等补齐指定业务域（或其中指定对象类型子集）所有对象外键对应的图谱关系边（Link）",
+        "description": "幂等补齐业务域或指定类型的外键关联。提供 objectIds 时，objectTypes 须指定一个类型，每批处理 1 至 32 个对象。此时可用 relationNames 指定关联名，additionsOnly 只补缺失关联，遇到冲突的单值关联则取消整批。",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -12529,7 +12529,32 @@
                 "minLength": 1,
                 "maxLength": 80
               },
+              "minItems": 1,
               "uniqueItems": true
+            },
+            "objectIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+              },
+              "minItems": 1,
+              "maxItems": 32,
+              "uniqueItems": true
+            },
+            "relationNames": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "minItems": 1,
+              "maxItems": 32,
+              "uniqueItems": true
+            },
+            "additionsOnly": {
+              "type": "boolean"
             }
           }
         },
@@ -15273,7 +15298,7 @@
       },
       {
         "apiName": "RelateV3DomainRecords",
-        "description": "幂等补齐指定业务域（或其中指定对象类型子集）所有外键关联的图谱关系边（Link）",
+        "description": "幂等补齐业务域或指定类型的外键关联。提供 objectIds 时，objectTypes 须指定一个类型，每批处理 1 至 32 个对象。此时可用 relationNames 指定关联名，additionsOnly 只补缺失关联，遇到冲突的单值关联则取消整批。",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -15300,7 +15325,32 @@
                 "minLength": 1,
                 "maxLength": 80
               },
+              "minItems": 1,
               "uniqueItems": true
+            },
+            "objectIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+              },
+              "minItems": 1,
+              "maxItems": 32,
+              "uniqueItems": true
+            },
+            "relationNames": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "minItems": 1,
+              "maxItems": 32,
+              "uniqueItems": true
+            },
+            "additionsOnly": {
+              "type": "boolean"
             }
           }
         },

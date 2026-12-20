@@ -292,14 +292,17 @@ export const V3_ACTIONS = [
   // 5. Domain graph reconciliation, Playbook compilation & Mandate dispatch Actions
   {
     apiName: 'RelateV3DomainRecords',
-    description: '幂等补齐指定业务域（或其中指定对象类型子集）所有外键关联的图谱关系边（Link）',
+    description: '幂等补齐业务域或指定类型的外键关联。提供 objectIds 时，objectTypes 须指定一个类型，每批处理 1 至 32 个对象。此时可用 relationNames 指定关联名，additionsOnly 只补缺失关联，遇到冲突的单值关联则取消整批。',
     parameters: {
       type: 'object',
       additionalProperties: false,
       required: ['domain'],
       properties: {
         domain: { type: 'string', enum: V3_DOMAINS },
-        objectTypes: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 80 }, uniqueItems: true },
+        objectTypes: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 80 }, minItems: 1, uniqueItems: true },
+        objectIds: { type: 'array', items: key, minItems: 1, maxItems: 32, uniqueItems: true },
+        relationNames: { type: 'array', items: { type: 'string', minLength: 1, maxLength: 80 }, minItems: 1, maxItems: 32, uniqueItems: true },
+        additionsOnly: { type: 'boolean' },
       },
     },
     objectParameters: {},

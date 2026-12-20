@@ -310,7 +310,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(applied.target, 'monday-v3-e2e-site');
     assert.equal(applied.digest, packed.archiveSha256);
     assert.equal(applied.installation.projection, 'MondayV3Apollo');
-    assert.equal(applied.installation.components['monday-v3'], '3.5.1');
+    assert.equal(applied.installation.components['monday-v3'], '3.5.2');
     assert.equal(applied.manifest.action, 'install');
     assert.equal(applied.manifest.verification.ok, true, JSON.stringify(applied.manifest.verification.checks));
     assert.equal(applied.manifest.automate.workflowsSaved, V3_AUTOMATE_RULES.length);
@@ -436,7 +436,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
 
     const e2eNoticeId = 'src:api-notice:polymarket:e2edec18nex00001';
     const e2eSurfaceId = 'src:api-surface:polymarket:predictions-changelog';
-    const syncReceipt = await syncVenueApiWatchToFoundry(apolloClient, {
+    const watchReport = {
       observedAt: AT,
       surfaces: [{
         surfaceId: e2eSurfaceId,
@@ -474,14 +474,52 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
         affectedCrates: ['hft-data-adapter-polymarket', 'hft-execution-adapter-polymarket'],
         affectedServices: ['hft-live'],
       }],
+    };
+    const unselectedNoticeId = 'src:api-notice:polymarket:e2e-control';
+    watchReport.notices.push({
+      ...watchReport.notices[0],
+      noticeId: unselectedNoticeId,
+      externalNoticeId: 'pm-cl:2026-12-09:e2e-control',
+      severity: 'info',
+      mitigationStatus: 'verified',
     });
+    const syncReceipt = await syncVenueApiWatchToFoundry(apolloClient, watchReport, { relateOperationsDomain: false });
     assert.equal(syncReceipt.surfacesSubmitted, 1);
-    assert.equal(syncReceipt.noticesSubmitted, 1);
-    assert.equal(syncReceipt.relatedDomain, 'Operations');
+    assert.equal(syncReceipt.noticesSubmitted, 2);
+    assert.equal(syncReceipt.relatedDomain, null);
 
     const queriedNotice = (await apolloClient.query({ type: 'VenueApiChangeNotice', where: { noticeId: e2eNoticeId }, limit: 10 })).items;
     assert.equal(queriedNotice.length, 1);
     assert.equal(queriedNotice[0].properties.severity, 'breaking_live');
+
+    const noticeLinks = async (id) => {
+      const ref = { type: 'VenueApiChangeNotice', id };
+      const venue = await apolloClient.linked(ref, 'venue', 'ExecutionVenue');
+      const surface = await apolloClient.linked(ref, 'surface', 'VenueApiSurface');
+      return [...venue, ...surface].map((item) => item.ref.id);
+    };
+    const expectedLinks = ['src:market:polymarket', e2eSurfaceId];
+    assert.deepEqual(await noticeLinks(e2eNoticeId), []);
+    assert.deepEqual(await noticeLinks(unselectedNoticeId), []);
+    const selectedNotice = { domain: 'Operations', objectTypes: ['VenueApiChangeNotice'], objectIds: [e2eNoticeId] };
+    await apolloClient.apply('RelateV3DomainRecords', {
+      ...selectedNotice, relationNames: ['venue'], additionsOnly: true,
+    });
+    assert.deepEqual(await noticeLinks(e2eNoticeId), ['src:market:polymarket']);
+    assert.deepEqual(await noticeLinks(unselectedNoticeId), []);
+    const related = await apolloClient.apply('RelateV3DomainRecords', selectedNotice);
+    assert.deepEqual(related, { type: 'OperationalReview', id: 'relate:Operations:VenueApiChangeNotice' });
+    assert.deepEqual(await noticeLinks(e2eNoticeId), expectedLinks);
+    assert.deepEqual(await noticeLinks(unselectedNoticeId), []);
+    await assert.rejects(apolloClient.apply('RelateV3DomainRecords', {
+      ...selectedNotice, objectIds: ['src:api-notice:missing'],
+    }), (error) => error.status === 404);
+    await assert.rejects(apolloClient.apply('RelateV3DomainRecords', {
+      ...selectedNotice, objectIds: [],
+    }), (error) => error.status === 400);
+    assert.deepEqual(await noticeLinks(unselectedNoticeId), []);
+    await apolloClient.apply('RelateV3DomainRecords', { domain: 'Operations' });
+    assert.deepEqual(await noticeLinks(unselectedNoticeId), expectedLinks);
 
     try {
       const openSql = await apolloClient.call('QueryOpenVenueApiChanges', {});
