@@ -2696,14 +2696,21 @@ test('3.5.6: RecordMandateHeartbeat & MandateHeartbeatIsValid enforce readback p
   assert.equal(await guards.MandateHeartbeatIsValid({ ...baseInput, observedAt: olderIso }, { objects: gHb.objects }), false);
   assert.equal(await guards.MandateHeartbeatIsValid({ ...baseInput, observedAt: futureIso }, { objects: gHb.objects }), false);
 
-  // Valid active heartbeat restores in_sync + fresh observedAt without mutating state or lastReceiptRef
-  await edits.RecordMandateHeartbeat(baseInput, gHb.context('strategy-deployment-agent'));
+  // Stale/delayed observation (> 120s old) must preserve heartbeat_lost and derive real age
+  const staleIso = new Date(Date.now() - 3600_000).toISOString();
+  await edits.RecordMandateHeartbeat({ ...baseInput, observedAt: staleIso }, gHb.context('strategy-deployment-agent'));
   let props = gHb.records.get('TradingMandate:gov:m:hb').properties;
+  assert.equal(props.syncDriftStatus, 'heartbeat_lost');
+  assert.ok(props.heartbeatAgeSeconds >= 3599, `expected stale heartbeatAgeSeconds >= 3599, got ${props.heartbeatAgeSeconds}`);
+
+  // Valid active fresh heartbeat restores in_sync + fresh observedAt without mutating state or lastReceiptRef
+  await edits.RecordMandateHeartbeat(baseInput, gHb.context('strategy-deployment-agent'));
+  props = gHb.records.get('TradingMandate:gov:m:hb').properties;
   assert.equal(props.state, 'ShadowProbing');
   assert.equal(props.lastReceiptRef, 'rcpt:v3:orig');
   assert.equal(props.observedAt, nowIso);
   assert.equal(props.syncDriftStatus, 'in_sync');
-  assert.equal(props.heartbeatAgeSeconds, 0);
+  assert.ok(props.heartbeatAgeSeconds <= 5, `expected fresh heartbeatAgeSeconds <= 5, got ${props.heartbeatAgeSeconds}`);
 
   // Digest mismatch or missing digest while active flips fail-closed to digest_mismatch
   await edits.RecordMandateHeartbeat({ ...baseInput, observedDigest: SHA_B }, gHb.context('strategy-deployment-agent'));

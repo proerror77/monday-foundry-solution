@@ -3027,6 +3027,7 @@ const queries = {
 // zero signing, zero external I/O, zero Node imports (self-contained RFC-4634 SHA-256).
 
 
+const MAX_HEARTBEAT_AGE_SECONDS_EDIT = 120;
 
 const REVIEWABLE_TARGET_LINK = {
   VenueApiSurface: { prop: 'apiSurfaceRef', link: 'OperationalReviewVenueApiSurface', label: '场所接口依赖面漂移复核' },
@@ -3871,17 +3872,24 @@ function createEdits({ domainRelations }) {
       return context.edit(mandate, async (graph) => {
         const doc = await graph.read(mandate);
         const mp = doc.properties ?? {};
+        const obsMs = Date.parse(observedAt ?? '');
+        const nowMs = Date.now();
+        const heartbeatAgeSeconds = Number.isFinite(obsMs)
+          ? Math.max(0, Math.floor((nowMs - obsMs) / 1000))
+          : MAX_HEARTBEAT_AGE_SECONDS_EDIT + 1;
         let syncDriftStatus = 'in_sync';
         if (observedState !== mp.desiredState) {
           syncDriftStatus = 'state_mismatch';
         } else if (mp.configDigest && (!observedDigest || observedDigest !== mp.configDigest)) {
           syncDriftStatus = 'digest_mismatch';
+        } else if (heartbeatAgeSeconds > MAX_HEARTBEAT_AGE_SECONDS_EDIT) {
+          syncDriftStatus = 'heartbeat_lost';
         }
         const patch = {
           observedState,
           observedAt,
           syncDriftStatus,
-          heartbeatAgeSeconds: 0,
+          heartbeatAgeSeconds,
           ...(observedDigest ? { observedDigest } : {}),
         };
         await graph.edit(mandate, doc.revision, patch);
