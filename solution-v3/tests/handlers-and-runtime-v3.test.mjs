@@ -2631,4 +2631,13 @@ test('3.5.5: RejectMandate & AwaitingApproval unblock, Study four-eyes approval,
   assert.equal(proj.marginAccount.maintenanceMarginUsd, 300);
   assert.equal(proj.marginAccount.marginBufferRatio, 5);
   assert.equal(proj.marginAccount.status, 'margin_warning');
+
+  const belowBody = {
+    ...ledgerBody,
+    equity_usd: 1499.99,
+    maintenance_margin_usd: 1000,
+    status: 'active',
+  };
+  const projBelow = projectAccountLedgerProjection({ ...belowBody, payload_digest: sha256Canonical(belowBody) });
+  assert.ok(projBelow.marginAccount.marginBufferRatio < 1.5, 'unrounded marginBufferRatio must not round 1.49999 up to 1.5');
 });

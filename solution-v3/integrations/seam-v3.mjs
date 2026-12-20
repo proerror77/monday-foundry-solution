@@ -163,7 +163,7 @@ export function projectAccountLedgerProjection(payload, { knownAt } = {}) {
   const marginBufferRatio = explicitMarginBuffer !== undefined
     ? explicitMarginBuffer
     : (equityUsd !== undefined && maintenanceMarginUsd !== undefined && maintenanceMarginUsd > 0
-      ? Number((equityUsd / maintenanceMarginUsd).toFixed(4))
+      ? equityUsd / maintenanceMarginUsd
       : undefined);
   const validStatuses = new Set(['active', 'margin_warning', 'restricted', 'closed', 'unknown']);
   const status = validStatuses.has(payload.status)

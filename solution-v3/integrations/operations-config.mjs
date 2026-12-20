@@ -230,7 +230,7 @@ export function buildV3OperationsSpec() {
       },
     },
     {
-      name: '异常体制波及作战令多跳传染集 (毒流/拥堵/结算前跳变体制 -> 市场 -> 驻场作战令)',
+      name: '异常体制波及作战令多跳传染集 (毒流/拥堵体制 -> 市场 -> 驻场作战令)',
       mode: 'dynamic',
       expression: {
         op: 'traverse',
