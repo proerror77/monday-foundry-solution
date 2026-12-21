@@ -111,14 +111,14 @@ export const SQL_FUNCTIONS = [
   },
   {
     apiName: 'QueryActiveMandates',
-    version: FN_VER,
-    description: '查询所有前线活跃驻场作战令（Shadow 侦察 / Paper 纸面 / LiveGuarded 受控实盘）及其端点绑定',
+    version: '2.1.0',
+    description: '查询所有前线活跃驻场作战令（Shadow 侦察 / Paper 纸面 / LiveGuarded 受控实盘）及其端点绑定、漂移/心跳状态与最新回执/遥测指针',
     parameters: empty,
     returns: sqlRowsReturn,
     dependencies: { objectTypes: ['TradingMandate'] },
     implementation: {
       kind: 'ontology_sql',
-      sql: 'SELECT "mandateId", "title", "environment", "state", "desiredState", "observedState", "programRef", "computeEndpointResourceId", "configDigest" FROM "TradingMandate" WHERE "desiredState" = \'active\'',
+      sql: 'SELECT "mandateId", "title", "environment", "state", "desiredState", "observedState", "syncDriftStatus", "heartbeatAgeSeconds", "lastReceiptRef", "lastTelemetryRef", "programRef", "computeEndpointResourceId", "configDigest" FROM "TradingMandate" WHERE "desiredState" = \'active\'',
       maxRows: 100,
     },
     typeClasses: [{ kind: 'function-kind', name: 'analytics-sql' }],
