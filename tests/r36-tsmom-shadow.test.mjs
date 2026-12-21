@@ -157,7 +157,10 @@ assert common_end == t1 - 3600000, f"Expected common end {t1 - 3600000}, got {co
 assert all(aligned_p[s] == 100.0 for s in r.MAJORS_8), f"Leading symbols were not truncated: {aligned_p}"
 print(json.dumps({"ok": True, "eq0": b0["equity_usd"], "lev0": b0["gross_leverage"], "lev1": b1["gross_leverage"]}))
 `;
-  const checkOut = execFileSync('python3', ['-c', pyCheck], { encoding: 'utf8' });
+  const checkOut = execFileSync('python3', ['-B', '-c', pyCheck], {
+    encoding: 'utf8',
+    env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
+  });
   const checkParsed = JSON.parse(checkOut);
   assert.equal(checkParsed.ok, true);
   assert.ok(checkParsed.eq0 > 999.0 && checkParsed.eq0 <= 1000.0);
@@ -182,8 +185,20 @@ test('buildR36TsmomShadowV3Batches projects both books with valid MondayV3 Targe
     assert.equal(m.properties.environment, 'shadow');
     assert.equal(m.properties.state, 'ShadowProbing');
     assert.equal(m.properties.observedState, 'active');
+    assert.equal(m.properties.syncDriftStatus, 'in_sync');
+    assert.equal(m.properties.observedDigest, m.properties.configDigest);
     assert.equal(m.properties.computeEndpointResourceId, 'gcp-tyo-control-plane');
   }
+
+  // Halted book must project fail-closed observedState='suspended' and syncDriftStatus='state_mismatch'
+  const haltedPayload = makeValidPayload('2026-12-21T00:15:00.000Z');
+  haltedPayload.r36Shadow.status.books.book0_r36_tsmom_f1_majors.halted_reason = 'max_drawdown';
+  const haltedBuilt = buildR36TsmomShadowV3Batches(haltedPayload, nowMs);
+  const haltedBySource = Object.fromEntries(haltedBuilt.orderedBatches);
+  const haltedBook0 = haltedBySource.TradingMandateSource.find((m) => m.key.includes('book0'));
+  assert.equal(haltedBook0.properties.observedState, 'suspended');
+  assert.equal(haltedBook0.properties.syncDriftStatus, 'state_mismatch');
+  assert.equal(haltedBook0.properties.observedDigest, haltedBook0.properties.configDigest);
 });
 
 test('buildR36TsmomShadowV3Batches fails closed on non-shadow mode, stale heartbeat, parity failure, or unknown host', () => {
