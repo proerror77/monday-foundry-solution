@@ -2,7 +2,7 @@
 // PlaybookProgram（绑定 Rust 4 大通用执行原语，彻底告别按币对写死的死脚本） -> TradingMandate（期望态驻场令） <-> ExecutionReceipt（宿主机验签观测回执）
 import { timeSeriesJsonSchema } from '@mdn-foundry/engine/packages/ontology/time-series.js';
 import {
-  count, derivedField, domain, entity, field, inlineTimeSeries, lifecycle, list,
+  count, derivedField, domain, entity, field, history, inlineTimeSeries, lifecycle, list,
   oneOf, ref, refs, reqRef, sharedField, structField, text, timeSeriesRef, valueField,
 } from '../define.mjs';
 import { reviewableImpl } from '../interfaces.mjs';
@@ -67,7 +67,7 @@ export const strategyDomain = domain(
 
     entity('ExecutionReceipt', '宿主机验签执行回执', '前线 ECS 上的 Rust 守护进程（monday-executor / Shadow 监控器）验签执行后回写的不可伪造观测态凭证（防止大脑与前线脑裂）', {
       id: 'receiptId',
-      mandateRef: field('所属前线驻场作战令主键（仅保留标量主键，不建随时间无限扇出的关系边；最新回执指针由 TradingMandateLastReceipt 维护）', text),
+      mandateRef: history('TradingMandate', '所属前线驻场作战令主键（仅保留 history 标量主键，不建随时间无限扇出的关系边；最新回执指针由 TradingMandateLastReceipt 维护）', 'ExecutionReceiptMandate'),
       operationId: field('宿主机受控操作标识（如 monday-executor:ActivateStrategy）', text, true),
       externalId: field('前线 systemd 单元或运行会话标识', text, true),
       providerRef: field('云厂商与节点命名空间（如 aliyun-tyo-ecs）', text, true),
@@ -99,6 +99,7 @@ export const strategyDomain = domain(
       targetMarketRefs: refs('Market', 'mandates', '授权实时订阅与执行的具体市场/池子集合', 'TradingMandateMarkets'),
       riskPolicyRef: reqRef('RiskPolicy', 'mandates', '强制绑定的硬风控契约', 'TradingMandateRiskPolicy'),
       lastReceiptRef: ref('ExecutionReceipt', 'mandates', '最新宿主机验签执行回执', 'TradingMandateLastReceipt'),
+      lastTelemetryRef: ref('ExecutionTelemetry', 'latestForMandates', '最新微观执行质量与毒流遥测指针（O(1) 1:1 指针，防历史遥测边扇出）', 'TradingMandateLastTelemetry'),
       computeEndpointResourceId: field('派驻的 Foundry 原生前端 ECS ComputeEndpoint 资源 ID', text, true),
       candidateBundleResourceId: field('签发的 Foundry 原生 CandidateBundle 资源 ID', text),
       environment: field('驻场执行档位', oneOf('shadow', 'paper', 'live_small', 'live'), true),

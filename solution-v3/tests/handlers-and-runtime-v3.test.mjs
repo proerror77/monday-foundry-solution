@@ -2727,3 +2727,42 @@ test('3.5.6: RecordMandateHeartbeat & MandateHeartbeatIsValid enforce readback p
   assert.equal(props.observedState, 'unknown');
   assert.equal(props.syncDriftStatus, 'state_mismatch');
 });
+
+test('3.5.7: RelateV3DomainRecords maintains bounded TradingMandateLastTelemetry and isolates governed types to explicit objectTypes', async () => {
+  const g = mockGraph(
+    {
+      'TradingMandate:src:m:1': {
+        mandateId: 'src:m:1',
+        lastTelemetryRef: 'src:tel:new',
+      },
+      'ExecutionTelemetry:src:tel:old': { telemetryId: 'src:tel:old', mandateRef: 'src:m:1' },
+      'ExecutionTelemetry:src:tel:new': { telemetryId: 'src:tel:new', mandateRef: 'src:m:1' },
+      'Study:gov:study:1': { studyId: 'gov:study:1' },
+      'DecisionLog:dec:1': { id: 'dec:1', studyRef: 'gov:study:1', mandateRef: 'src:m:1' },
+      'DecisionObservation:src:obs:1': { id: 'src:obs:1', mandateRef: 'src:m:1' },
+    },
+    {
+      'TradingMandate:src:m:1:lastTelemetry': [{ type: 'ExecutionTelemetry', id: 'src:tel:old' }],
+    },
+  );
+
+  // 1. Strategy sweep swaps TradingMandateLastTelemetry from old -> new (O(1) 1:1 pointer)
+  await edits.RelateV3DomainRecords({ domain: 'Strategy' }, g.context('operator'));
+  const linkedTel = await g.objects.follow({ type: 'TradingMandate', id: 'src:m:1' }, 'lastTelemetry');
+  assert.deepEqual(linkedTel.map((x) => x.ref.id), ['src:tel:new']);
+  assert.ok(g.removedLinks.some((e) => e.type === 'TradingMandateLastTelemetry' && e.to.id === 'src:tel:old'));
+
+  // 2. Domain-wide Research sweep links sourceBacked DecisionObservation without sweeping governed DecisionLog (MAC isolation)
+  await edits.RelateV3DomainRecords({ domain: 'Research' }, g.context('operator'));
+  assert.deepEqual((await g.objects.follow({ type: 'DecisionObservation', id: 'src:obs:1' }, 'mandate')).map((x) => x.ref.id), ['src:m:1']);
+  assert.deepEqual(await g.objects.follow({ type: 'DecisionLog', id: 'dec:1' }, 'study'), []);
+
+  // 3. Explicit objectTypes=['DecisionLog'] reconciles governed DecisionLog links cleanly
+  await edits.RelateV3DomainRecords({
+    domain: 'Research',
+    objectTypes: ['DecisionLog'],
+    objectIds: ['dec:1'],
+  }, g.context('operator'));
+  assert.deepEqual((await g.objects.follow({ type: 'DecisionLog', id: 'dec:1' }, 'study')).map((x) => x.ref.id), ['gov:study:1']);
+  assert.deepEqual((await g.objects.follow({ type: 'DecisionLog', id: 'dec:1' }, 'mandate')).map((x) => x.ref.id), ['src:m:1']);
+});

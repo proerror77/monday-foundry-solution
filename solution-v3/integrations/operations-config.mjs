@@ -81,7 +81,7 @@ export function buildV3OperationsSpec() {
       ],
       links: [
         'program', 'portfolio', 'marginAccounts', 'targetMarkets', 'riskPolicy',
-        'lastReceipt', 'positionGroups', 'discoveredOpportunities', 'reviews',
+        'lastReceipt', 'lastTelemetry', 'positionGroups', 'discoveredOpportunities', 'reviews',
       ],
       actions: [
         'UpdateTradingMandateConfig', 'ApproveMandate', 'RejectMandate', 'ActivateMandate',
@@ -496,7 +496,7 @@ export function buildV3OperationsSpec() {
 
   return {
     ontology: 'MondayV3',
-    version: '3.5.6',
+    version: '3.5.7',
     multiCloudComputeEndpoints: V3_MULTI_CLOUD_ENDPOINTS,
     pipelineSyncSchedules,
     dataHealthChecks: V3_DATA_HEALTH_CHECKS,

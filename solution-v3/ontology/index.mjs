@@ -55,8 +55,17 @@ export const REFERENCES = DOMAINS.flatMap((d) =>
 
 export const KEYS = REFERENCES.filter((r) => !r.history);
 
-export const V3_DOMAIN_RELATIONS = KEYS.filter((k) => Object.hasOwn(V3_SOURCES, k.type)).map(
-  ({ domain, type, key, link, name, to, many }) => ({ domain, type, key, link, name, to, many }),
+export const V3_DOMAIN_RELATIONS = KEYS.map(
+  ({ domain, type, key, link, name, to, many }) => ({
+    domain,
+    type,
+    key,
+    link,
+    name,
+    to,
+    many,
+    sourceBacked: Object.hasOwn(V3_SOURCES, type),
+  }),
 );
 
 const stripMeta = ({ relation, lifecycle, ...property }) => property;
@@ -97,7 +106,7 @@ const dataSources = Object.keys(V3_SOURCES).map((name) => {
 
 export const document = {
   id: 'MondayV3',
-  version: '3.5.6',
+  version: '3.5.7',
   sharedProperties: SHARED_PROPERTIES,
   valueTypes: VALUE_TYPES,
   structTypes: STRUCT_TYPES,

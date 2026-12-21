@@ -85,6 +85,7 @@ export const V3_ACTIONS = [
         'TradingMandateMarkets',
         'TradingMandateMarginAccounts',
         'TradingMandateLastReceipt',
+        'TradingMandateLastTelemetry',
       ],
     }],
     result: { type: 'OntologyScenario', id: p('scenario') },
@@ -402,7 +403,7 @@ export const V3_ACTIONS = [
   // 5. Domain graph reconciliation, Playbook compilation & Mandate dispatch Actions
   {
     apiName: 'RelateV3DomainRecords',
-    description: '幂等补齐业务域或指定类型的外键关联。提供 objectIds 时，objectTypes 须指定一个类型，每批处理 1 至 32 个对象。此时可用 relationNames 指定关联名，additionsOnly 只补缺失关联，遇到冲突的单值关联则取消整批。',
+    description: '幂等补齐业务域（默认仅扫描只读源投影类型以隔离机密标签）或显式指定 objectTypes（含 Study/LearningDirective/DecisionLog/OperationalReview 等治理类型）的外键关联。提供 objectIds 时，objectTypes 须指定一个类型，每批处理 1 至 32 个对象；可用 relationNames 指定关联名，additionsOnly 只补缺失关联，pruneMany 清理陈旧多值边，遇到冲突的单值关联则取消整批。',
     parameters: {
       type: 'object',
       additionalProperties: false,

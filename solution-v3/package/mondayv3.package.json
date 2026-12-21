@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
-  "version": "3.5.6",
-  "digest": "ed5374b8e78632837a980d8ca069525022ad8ec28dad150838f04f98a9872f08",
+  "version": "3.5.7",
+  "digest": "73e801b6df5c25800eb221a21cfeb65199d765204d884028543478fcf3fa1517",
   "document": {
     "id": "MondayV3",
-    "version": "3.5.6",
+    "version": "3.5.7",
     "sharedProperties": [
       {
         "description": "物理事件发生时间（交易所撮合或区块打包时间）",
@@ -3963,11 +3963,10 @@
             ]
           },
           "mandateRef": {
-            "description": "所属前线驻场作战令主键（仅保留标量主键，不建随时间无限扇出的关系边；最新回执指针由 TradingMandateLastReceipt 维护）",
+            "description": "所属前线驻场作战令主键（仅保留 history 标量主键，不建随时间无限扇出的关系边；最新回执指针由 TradingMandateLastReceipt 维护）",
             "schema": {
               "type": "string",
-              "minLength": 1,
-              "maxLength": 4000
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
             },
             "required": false
           },
@@ -4145,6 +4144,14 @@
           },
           "lastReceiptRef": {
             "description": "最新宿主机验签执行回执",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false
+          },
+          "lastTelemetryRef": {
+            "description": "最新微观执行质量与毒流遥测指针（O(1) 1:1 指针，防历史遥测边扇出）",
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
@@ -5441,7 +5448,7 @@
             ]
           },
           "mandateRef": {
-            "description": "产生该遥测的前线驻场作战令 ID（历史时间窗只读外键，不建常驻对象扇出边）",
+            "description": "产生该遥测的前线驻场作战令 ID（history 标量外键，不建常驻对象扇出边；最新遥测指针由 TradingMandateLastTelemetry 维护）",
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
@@ -5449,7 +5456,7 @@
             "required": true
           },
           "portfolioRef": {
-            "description": "关联投资组合 ID（历史时间窗只读外键）",
+            "description": "关联投资组合 ID（history 标量外键，不建常驻对象扇出边）",
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
@@ -5457,7 +5464,7 @@
             "required": false
           },
           "marketRef": {
-            "description": "关联重点市场 ID（历史时间窗只读外键）",
+            "description": "关联重点市场 ID（history 标量外键，不建常驻对象扇出边）",
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
@@ -10667,6 +10674,20 @@
         "to": {
           "type": "ExecutionReceipt",
           "name": "mandates",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "TradingMandateLastTelemetry",
+        "description": "最新微观执行质量与毒流遥测指针（O(1) 1:1 指针，防历史遥测边扇出）",
+        "from": {
+          "type": "TradingMandate",
+          "name": "lastTelemetry",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "ExecutionTelemetry",
+          "name": "latestForMandates",
           "cardinality": "many"
         }
       },
@@ -16583,7 +16604,8 @@
               "TradingMandateRiskPolicy",
               "TradingMandateMarkets",
               "TradingMandateMarginAccounts",
-              "TradingMandateLastReceipt"
+              "TradingMandateLastReceipt",
+              "TradingMandateLastTelemetry"
             ]
           }
         ],
@@ -17594,7 +17616,7 @@
       },
       {
         "apiName": "RelateV3DomainRecords",
-        "description": "幂等补齐业务域或指定类型的外键关联。提供 objectIds 时，objectTypes 须指定一个类型，每批处理 1 至 32 个对象。此时可用 relationNames 指定关联名，additionsOnly 只补缺失关联，遇到冲突的单值关联则取消整批。",
+        "description": "幂等补齐业务域（默认仅扫描只读源投影类型以隔离机密标签）或显式指定 objectTypes（含 Study/LearningDirective/DecisionLog/OperationalReview 等治理类型）的外键关联。提供 objectIds 时，objectTypes 须指定一个类型，每批处理 1 至 32 个对象；可用 relationNames 指定关联名，additionsOnly 只补缺失关联，pruneMany 清理陈旧多值边，遇到冲突的单值关联则取消整批。",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -19510,6 +19532,7 @@
           "targetMarketRefs": "properties.targetMarketRefs",
           "riskPolicyRef": "properties.riskPolicyRef",
           "lastReceiptRef": "properties.lastReceiptRef",
+          "lastTelemetryRef": "properties.lastTelemetryRef",
           "computeEndpointResourceId": "properties.computeEndpointResourceId",
           "candidateBundleResourceId": "properties.candidateBundleResourceId",
           "environment": "properties.environment",

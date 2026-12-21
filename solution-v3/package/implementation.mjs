@@ -34,7 +34,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "UnderlyingMutuallyExclusive",
     "name": "mutuallyExclusives",
     "to": "Underlying",
-    "many": true
+    "many": true,
+    "sourceBacked": true
   },
   {
     "domain": "Market",
@@ -43,7 +44,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "UnderlyingImplies",
     "name": "implies",
     "to": "Underlying",
-    "many": true
+    "many": true,
+    "sourceBacked": true
   },
   {
     "domain": "Market",
@@ -52,7 +54,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "SettlementUnitUnderlying",
     "name": "underlying",
     "to": "Underlying",
-    "many": false
+    "many": false,
+    "sourceBacked": true
   },
   {
     "domain": "Market",
@@ -61,7 +64,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "SettlementUnitCustodyVenue",
     "name": "custodyVenue",
     "to": "ExecutionVenue",
-    "many": false
+    "many": false,
+    "sourceBacked": true
   },
   {
     "domain": "Market",
@@ -70,7 +74,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "TransferCorridorFromUnit",
     "name": "fromUnit",
     "to": "SettlementUnit",
-    "many": false
+    "many": false,
+    "sourceBacked": true
   },
   {
     "domain": "Market",
@@ -79,7 +84,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "TransferCorridorToUnit",
     "name": "toUnit",
     "to": "SettlementUnit",
-    "many": false
+    "many": false,
+    "sourceBacked": true
   },
   {
     "domain": "Market",
@@ -88,7 +94,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "InstrumentUnderlying",
     "name": "underlying",
     "to": "Underlying",
-    "many": false
+    "many": false,
+    "sourceBacked": true
   },
   {
     "domain": "Market",
@@ -97,7 +104,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "InstrumentQuoteUnderlying",
     "name": "quoteUnderlying",
     "to": "Underlying",
-    "many": false
+    "many": false,
+    "sourceBacked": true
   },
   {
     "domain": "Market",
@@ -106,7 +114,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "InstrumentComponent",
     "name": "componentInstruments",
     "to": "Instrument",
-    "many": true
+    "many": true,
+    "sourceBacked": true
   },
   {
     "domain": "Market",
@@ -115,7 +124,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "InstrumentParity",
     "name": "parityPeers",
     "to": "Instrument",
-    "many": true
+    "many": true,
+    "sourceBacked": true
   },
   {
     "domain": "Market",
@@ -124,7 +134,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "MarketVenue",
     "name": "venue",
     "to": "ExecutionVenue",
-    "many": false
+    "many": false,
+    "sourceBacked": true
   },
   {
     "domain": "Market",
@@ -133,7 +144,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "MarketInstrument",
     "name": "instrument",
     "to": "Instrument",
-    "many": false
+    "many": false,
+    "sourceBacked": true
   },
   {
     "domain": "Market",
@@ -142,7 +154,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "MarketBaseSettlementUnit",
     "name": "baseUnit",
     "to": "SettlementUnit",
-    "many": false
+    "many": false,
+    "sourceBacked": true
   },
   {
     "domain": "Market",
@@ -151,7 +164,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "MarketQuoteSettlementUnit",
     "name": "quoteUnit",
     "to": "SettlementUnit",
-    "many": false
+    "many": false,
+    "sourceBacked": true
   },
   {
     "domain": "Market",
@@ -160,7 +174,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "MarketRegimeMarket",
     "name": "market",
     "to": "Market",
-    "many": false
+    "many": false,
+    "sourceBacked": true
   },
   {
     "domain": "Opportunity",
@@ -169,7 +184,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "OpportunityMandate",
     "name": "mandate",
     "to": "TradingMandate",
-    "many": false
+    "many": false,
+    "sourceBacked": true
   },
   {
     "domain": "Opportunity",
@@ -178,7 +194,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "OpportunityProgram",
     "name": "program",
     "to": "PlaybookProgram",
-    "many": false
+    "many": false,
+    "sourceBacked": true
   },
   {
     "domain": "Opportunity",
@@ -187,7 +204,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "OpportunityLegOpportunity",
     "name": "opportunity",
     "to": "Opportunity",
-    "many": false
+    "many": false,
+    "sourceBacked": true
   },
   {
     "domain": "Opportunity",
@@ -196,7 +214,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "OpportunityLegMarket",
     "name": "market",
     "to": "Market",
-    "many": false
+    "many": false,
+    "sourceBacked": true
   },
   {
     "domain": "Strategy",
@@ -205,7 +224,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "PlaybookProgramUnderlyings",
     "name": "targetUnderlyings",
     "to": "Underlying",
-    "many": true
+    "many": true,
+    "sourceBacked": true
   },
   {
     "domain": "Strategy",
@@ -214,7 +234,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "PlaybookProgramDirectives",
     "name": "addressedDirectives",
     "to": "LearningDirective",
-    "many": true
+    "many": true,
+    "sourceBacked": true
   },
   {
     "domain": "Strategy",
@@ -223,7 +244,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "TradingMandateProgram",
     "name": "program",
     "to": "PlaybookProgram",
-    "many": false
+    "many": false,
+    "sourceBacked": true
   },
   {
     "domain": "Strategy",
@@ -232,7 +254,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "TradingMandatePortfolio",
     "name": "portfolio",
     "to": "Portfolio",
-    "many": false
+    "many": false,
+    "sourceBacked": true
   },
   {
     "domain": "Strategy",
@@ -241,7 +264,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "TradingMandateMarginAccounts",
     "name": "marginAccounts",
     "to": "MarginAccount",
-    "many": true
+    "many": true,
+    "sourceBacked": true
   },
   {
     "domain": "Strategy",
@@ -250,7 +274,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "TradingMandateMarkets",
     "name": "targetMarkets",
     "to": "Market",
-    "many": true
+    "many": true,
+    "sourceBacked": true
   },
   {
     "domain": "Strategy",
@@ -259,7 +284,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "TradingMandateRiskPolicy",
     "name": "riskPolicy",
     "to": "RiskPolicy",
-    "many": false
+    "many": false,
+    "sourceBacked": true
   },
   {
     "domain": "Strategy",
@@ -268,7 +294,18 @@ const V3_DOMAIN_RELATIONS = [
     "link": "TradingMandateLastReceipt",
     "name": "lastReceipt",
     "to": "ExecutionReceipt",
-    "many": false
+    "many": false,
+    "sourceBacked": true
+  },
+  {
+    "domain": "Strategy",
+    "type": "TradingMandate",
+    "key": "lastTelemetryRef",
+    "link": "TradingMandateLastTelemetry",
+    "name": "lastTelemetry",
+    "to": "ExecutionTelemetry",
+    "many": false,
+    "sourceBacked": true
   },
   {
     "domain": "Trading",
@@ -277,7 +314,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "MarginAccountPortfolio",
     "name": "portfolio",
     "to": "Portfolio",
-    "many": false
+    "many": false,
+    "sourceBacked": true
   },
   {
     "domain": "Trading",
@@ -286,7 +324,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "MarginAccountVenue",
     "name": "venue",
     "to": "ExecutionVenue",
-    "many": false
+    "many": false,
+    "sourceBacked": true
   },
   {
     "domain": "Trading",
@@ -295,7 +334,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "BalanceMarginAccount",
     "name": "account",
     "to": "MarginAccount",
-    "many": false
+    "many": false,
+    "sourceBacked": true
   },
   {
     "domain": "Trading",
@@ -304,7 +344,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "BalanceSettlementUnit",
     "name": "settlementUnit",
     "to": "SettlementUnit",
-    "many": false
+    "many": false,
+    "sourceBacked": true
   },
   {
     "domain": "Trading",
@@ -313,7 +354,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "PositionGroupPortfolio",
     "name": "portfolio",
     "to": "Portfolio",
-    "many": false
+    "many": false,
+    "sourceBacked": true
   },
   {
     "domain": "Trading",
@@ -322,7 +364,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "PositionGroupMandate",
     "name": "mandate",
     "to": "TradingMandate",
-    "many": false
+    "many": false,
+    "sourceBacked": true
   },
   {
     "domain": "Trading",
@@ -331,7 +374,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "PositionMarginAccount",
     "name": "account",
     "to": "MarginAccount",
-    "many": false
+    "many": false,
+    "sourceBacked": true
   },
   {
     "domain": "Trading",
@@ -340,7 +384,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "PositionMarket",
     "name": "market",
     "to": "Market",
-    "many": false
+    "many": false,
+    "sourceBacked": true
   },
   {
     "domain": "Trading",
@@ -349,7 +394,148 @@ const V3_DOMAIN_RELATIONS = [
     "link": "PositionParentGroup",
     "name": "group",
     "to": "PositionGroup",
-    "many": false
+    "many": false,
+    "sourceBacked": true
+  },
+  {
+    "domain": "Risk",
+    "type": "OperationalReview",
+    "key": "apiSurfaceRef",
+    "link": "OperationalReviewVenueApiSurface",
+    "name": "apiSurface",
+    "to": "VenueApiSurface",
+    "many": false,
+    "sourceBacked": false
+  },
+  {
+    "domain": "Risk",
+    "type": "OperationalReview",
+    "key": "apiChangeNoticeRef",
+    "link": "OperationalReviewVenueApiChangeNotice",
+    "name": "apiChangeNotice",
+    "to": "VenueApiChangeNotice",
+    "many": false,
+    "sourceBacked": false
+  },
+  {
+    "domain": "Risk",
+    "type": "OperationalReview",
+    "key": "marketRegimeRef",
+    "link": "OperationalReviewMarketRegime",
+    "name": "marketRegime",
+    "to": "MarketRegime",
+    "many": false,
+    "sourceBacked": false
+  },
+  {
+    "domain": "Risk",
+    "type": "OperationalReview",
+    "key": "corridorRef",
+    "link": "OperationalReviewTransferCorridor",
+    "name": "corridor",
+    "to": "TransferCorridor",
+    "many": false,
+    "sourceBacked": false
+  },
+  {
+    "domain": "Risk",
+    "type": "OperationalReview",
+    "key": "opportunityRef",
+    "link": "OperationalReviewOpportunity",
+    "name": "opportunity",
+    "to": "Opportunity",
+    "many": false,
+    "sourceBacked": false
+  },
+  {
+    "domain": "Risk",
+    "type": "OperationalReview",
+    "key": "programRef",
+    "link": "OperationalReviewPlaybookProgram",
+    "name": "program",
+    "to": "PlaybookProgram",
+    "many": false,
+    "sourceBacked": false
+  },
+  {
+    "domain": "Risk",
+    "type": "OperationalReview",
+    "key": "mandateRef",
+    "link": "OperationalReviewMandate",
+    "name": "mandate",
+    "to": "TradingMandate",
+    "many": false,
+    "sourceBacked": false
+  },
+  {
+    "domain": "Risk",
+    "type": "OperationalReview",
+    "key": "portfolioRef",
+    "link": "OperationalReviewPortfolio",
+    "name": "portfolio",
+    "to": "Portfolio",
+    "many": false,
+    "sourceBacked": false
+  },
+  {
+    "domain": "Risk",
+    "type": "OperationalReview",
+    "key": "marginAccountRef",
+    "link": "OperationalReviewMarginAccount",
+    "name": "marginAccount",
+    "to": "MarginAccount",
+    "many": false,
+    "sourceBacked": false
+  },
+  {
+    "domain": "Risk",
+    "type": "OperationalReview",
+    "key": "balanceRef",
+    "link": "OperationalReviewBalance",
+    "name": "balance",
+    "to": "Balance",
+    "many": false,
+    "sourceBacked": false
+  },
+  {
+    "domain": "Risk",
+    "type": "OperationalReview",
+    "key": "positionGroupRef",
+    "link": "OperationalReviewPositionGroup",
+    "name": "positionGroup",
+    "to": "PositionGroup",
+    "many": false,
+    "sourceBacked": false
+  },
+  {
+    "domain": "Risk",
+    "type": "OperationalReview",
+    "key": "positionRef",
+    "link": "OperationalReviewPosition",
+    "name": "position",
+    "to": "Position",
+    "many": false,
+    "sourceBacked": false
+  },
+  {
+    "domain": "Risk",
+    "type": "OperationalReview",
+    "key": "studyRef",
+    "link": "OperationalReviewStudy",
+    "name": "study",
+    "to": "Study",
+    "many": false,
+    "sourceBacked": false
+  },
+  {
+    "domain": "Research",
+    "type": "Study",
+    "key": "addressedDirectiveRefs",
+    "link": "StudyAddressedDirectives",
+    "name": "addressedDirectives",
+    "to": "LearningDirective",
+    "many": true,
+    "sourceBacked": false
   },
   {
     "domain": "Research",
@@ -358,7 +544,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "ValidationSplitStudy",
     "name": "study",
     "to": "Study",
-    "many": false
+    "many": false,
+    "sourceBacked": true
   },
   {
     "domain": "Research",
@@ -367,7 +554,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "EvaluationReportStudy",
     "name": "study",
     "to": "Study",
-    "many": false
+    "many": false,
+    "sourceBacked": true
   },
   {
     "domain": "Research",
@@ -376,7 +564,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "EvaluationReportProgram",
     "name": "program",
     "to": "PlaybookProgram",
-    "many": false
+    "many": false,
+    "sourceBacked": true
   },
   {
     "domain": "Research",
@@ -385,7 +574,18 @@ const V3_DOMAIN_RELATIONS = [
     "link": "EvaluationReportSplit",
     "name": "split",
     "to": "ValidationSplit",
-    "many": false
+    "many": false,
+    "sourceBacked": true
+  },
+  {
+    "domain": "Research",
+    "type": "LearningDirective",
+    "key": "supersededByRef",
+    "link": "LearningDirectiveSupersededBy",
+    "name": "supersededBy",
+    "to": "LearningDirective",
+    "many": false,
+    "sourceBacked": false
   },
   {
     "domain": "Research",
@@ -394,7 +594,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "DecisionObservationMandate",
     "name": "mandate",
     "to": "TradingMandate",
-    "many": false
+    "many": false,
+    "sourceBacked": true
   },
   {
     "domain": "Research",
@@ -403,7 +604,48 @@ const V3_DOMAIN_RELATIONS = [
     "link": "DecisionObservationTelemetry",
     "name": "telemetry",
     "to": "ExecutionTelemetry",
-    "many": false
+    "many": false,
+    "sourceBacked": true
+  },
+  {
+    "domain": "Research",
+    "type": "DecisionLog",
+    "key": "studyRef",
+    "link": "DecisionLogStudy",
+    "name": "study",
+    "to": "Study",
+    "many": false,
+    "sourceBacked": false
+  },
+  {
+    "domain": "Research",
+    "type": "DecisionLog",
+    "key": "mandateRef",
+    "link": "DecisionLogMandate",
+    "name": "mandate",
+    "to": "TradingMandate",
+    "many": false,
+    "sourceBacked": false
+  },
+  {
+    "domain": "Research",
+    "type": "DecisionLog",
+    "key": "observationRef",
+    "link": "DecisionLogObservation",
+    "name": "observation",
+    "to": "DecisionObservation",
+    "many": false,
+    "sourceBacked": false
+  },
+  {
+    "domain": "Research",
+    "type": "DecisionLog",
+    "key": "adoptedFromRef",
+    "link": "DecisionLogAdoptedFrom",
+    "name": "adoptedFrom",
+    "to": "DecisionLog",
+    "many": false,
+    "sourceBacked": false
   },
   {
     "domain": "Operations",
@@ -412,7 +654,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "VenueApiSurfaceVenue",
     "name": "venue",
     "to": "ExecutionVenue",
-    "many": false
+    "many": false,
+    "sourceBacked": true
   },
   {
     "domain": "Operations",
@@ -421,7 +664,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "VenueApiChangeNoticeVenue",
     "name": "venue",
     "to": "ExecutionVenue",
-    "many": false
+    "many": false,
+    "sourceBacked": true
   },
   {
     "domain": "Operations",
@@ -430,7 +674,8 @@ const V3_DOMAIN_RELATIONS = [
     "link": "VenueApiChangeNoticeSurface",
     "name": "surface",
     "to": "VenueApiSurface",
-    "many": false
+    "many": false,
+    "sourceBacked": true
   }
 ];
 const V3_MACHINERY_TRANSITIONS = {
@@ -3464,7 +3709,7 @@ function createEdits({ domainRelations }) {
         throw new Error('Expected a nonempty list of unique objectTypes');
       }
       const allowedTypes = objectTypes ? new Set(objectTypes) : null;
-      let specs = domainRelations.filter((r) => r.domain === domain && (!allowedTypes || allowedTypes.has(r.type)));
+      let specs = domainRelations.filter((r) => r.domain === domain && (allowedTypes ? allowedTypes.has(r.type) : r.sourceBacked !== false));
       const selected = Object.hasOwn(input, 'objectIds');
       if (selected && (allowedTypes?.size !== 1 || !specs.length || !Array.isArray(objectIds)
         || !objectIds.length || objectIds.length > 32 || !objectIds.every(relationKey)
