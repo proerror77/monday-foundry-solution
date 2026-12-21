@@ -358,7 +358,7 @@ export function buildR36TsmomShadowV3Batches(remote, nowMs = Date.now(), opts = 
   ];
 
   return {
-    ontologyVersion: '3.5.7',
+    ontologyVersion: '3.5.8',
     nowIso,
     updatedAt,
     startedAt,

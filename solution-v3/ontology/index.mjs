@@ -106,7 +106,7 @@ const dataSources = Object.keys(V3_SOURCES).map((name) => {
 
 export const document = {
   id: 'MondayV3',
-  version: '3.5.7',
+  version: '3.5.8',
   sharedProperties: SHARED_PROPERTIES,
   valueTypes: VALUE_TYPES,
   structTypes: STRUCT_TYPES,
