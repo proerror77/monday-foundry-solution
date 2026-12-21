@@ -2,7 +2,7 @@
 // 彻底剥离服务器进程对象（移归 Foundry ComputeEndpoint 资源），聚焦真实交易的组合风险、隔离保证金池、多腿协同保护头寸包与 0s~16s Markout 遥测反馈
 import { timeSeriesJsonSchema } from '@mdn-foundry/engine/packages/ontology/time-series.js';
 import {
-  count, derivedField, domain, entity, field, inlineTimeSeries, key, lifecycle, number,
+  count, derivedField, domain, entity, field, history, inlineTimeSeries, lifecycle, number,
   oneOf, ref, reqRef, sharedField, structField, text, timeSeriesRef, valueField,
 } from '../define.mjs';
 import { reviewableImpl } from '../interfaces.mjs';
@@ -163,9 +163,9 @@ export const tradingDomain = domain(
 
     entity('ExecutionTelemetry', '微观执行质量与毒流遥测', 'Rust 前线按时间窗汇总回传的高频微观神经反馈：0s~16s 逆向选择 Markout、单腿自救计数、链上回滚/重组及五维盈亏归因（采用无外扩历史外键，不随时间拉爆常驻对象关系边）', {
       id: 'telemetryId',
-      mandateRef: field('产生该遥测的前线驻场作战令 ID（历史时间窗只读外键，不建常驻对象扇出边）', key, true),
-      portfolioRef: field('关联投资组合 ID（历史时间窗只读外键）', key),
-      marketRef: field('关联重点市场 ID（历史时间窗只读外键）', key),
+      mandateRef: { ...history('TradingMandate', '产生该遥测的前线驻场作战令 ID（history 标量外键，不建常驻对象扇出边；最新遥测指针由 TradingMandateLastTelemetry 维护）', 'ExecutionTelemetryMandate'), required: true },
+      portfolioRef: history('Portfolio', '关联投资组合 ID（history 标量外键，不建常驻对象扇出边）', 'ExecutionTelemetryPortfolio'),
+      marketRef: history('Market', '关联重点市场 ID（history 标量外键，不建常驻对象扇出边）', 'ExecutionTelemetryMarket'),
       environment: field('运行环境档位', oneOf('shadow', 'paper', 'live_small', 'live'), true),
       windowFrom: sharedField('windowFrom', true),
       windowTo: sharedField('windowTo', true),

@@ -1,6 +1,6 @@
 {
   "ontology": "MondayV3",
-  "version": "3.5.6",
+  "version": "3.5.7",
   "multiCloudComputeEndpoints": [
     {
       "name": "gcp-monday-funding-scorer",
@@ -362,6 +362,7 @@
         "targetMarkets",
         "riskPolicy",
         "lastReceipt",
+        "lastTelemetry",
         "positionGroups",
         "discoveredOpportunities",
         "reviews"

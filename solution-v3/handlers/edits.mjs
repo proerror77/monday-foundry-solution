@@ -440,7 +440,7 @@ export function createEdits({ domainRelations }) {
         throw new Error('Expected a nonempty list of unique objectTypes');
       }
       const allowedTypes = objectTypes ? new Set(objectTypes) : null;
-      let specs = domainRelations.filter((r) => r.domain === domain && (!allowedTypes || allowedTypes.has(r.type)));
+      let specs = domainRelations.filter((r) => r.domain === domain && (allowedTypes ? allowedTypes.has(r.type) : r.sourceBacked !== false));
       const selected = Object.hasOwn(input, 'objectIds');
       if (selected && (allowedTypes?.size !== 1 || !specs.length || !Array.isArray(objectIds)
         || !objectIds.length || objectIds.length > 32 || !objectIds.every(relationKey)

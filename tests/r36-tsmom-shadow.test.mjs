@@ -188,7 +188,23 @@ test('buildR36TsmomShadowV3Batches projects both books with valid MondayV3 Targe
     assert.equal(m.properties.syncDriftStatus, 'in_sync');
     assert.equal(m.properties.observedDigest, m.properties.configDigest);
     assert.equal(m.properties.computeEndpointResourceId, 'gcp-tyo-control-plane');
+    assert.equal(m.properties.targetMarketRefs.length, 8);
+    assert.ok(m.properties.targetMarketRefs.includes('src:market:mkt:bybit:perp:BTCUSDT'));
+    assert.ok(m.properties.lastTelemetryRef.startsWith('src:telemetry:r36-tsmom-shadow:'));
   }
+
+  // existingMarketIds prefers :perp:, falls back to :perpetual:, and skips uningested symbols (0 dangling refs)
+  const filteredBuilt = buildR36TsmomShadowV3Batches(makeValidPayload('2026-12-21T00:15:00.000Z'), nowMs, {
+    existingMarketIds: new Set([
+      'src:market:mkt:bybit:perp:BTCUSDT',
+      'src:market:mkt:bybit:perpetual:ETHUSDT',
+    ]),
+  });
+  const filteredMandate = Object.fromEntries(filteredBuilt.orderedBatches).TradingMandateSource[0];
+  assert.deepEqual(filteredMandate.properties.targetMarketRefs, [
+    'src:market:mkt:bybit:perp:BTCUSDT',
+    'src:market:mkt:bybit:perpetual:ETHUSDT',
+  ]);
 
   // Halted book must project fail-closed observedState='suspended' and syncDriftStatus='state_mismatch'
   const haltedPayload = makeValidPayload('2026-12-21T00:15:00.000Z');

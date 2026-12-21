@@ -74,11 +74,34 @@ export function slug(raw, maxLen = 72) {
     .slice(0, maxLen) || 'unknown';
 }
 
+export function resolveBybitTargetMarkets(symbols, existingMarketIds = null) {
+  const out = [];
+  const seen = new Set();
+  for (const rawSym of Array.isArray(symbols) ? symbols : []) {
+    const sym = slug(rawSym, 40);
+    if (!sym || sym === 'unknown') continue;
+    const perpId = `src:market:mkt:bybit:perp:${sym}`;
+    const perpetualId = `src:market:mkt:bybit:perpetual:${sym}`;
+    let chosen = null;
+    if (existingMarketIds instanceof Set) {
+      if (existingMarketIds.has(perpId)) chosen = perpId;
+      else if (existingMarketIds.has(perpetualId)) chosen = perpetualId;
+    } else {
+      chosen = perpId;
+    }
+    if (chosen && !seen.has(chosen)) {
+      seen.add(chosen);
+      out.push(chosen);
+    }
+  }
+  return out;
+}
+
 /**
  * Pure fail-closed builder turning the local GCP R36 TSMOM shadow payload
  * into ordered MondayV3 `submit_stream_batch` rows.
  */
-export function buildR36TsmomShadowV3Batches(remote, nowMs = Date.now()) {
+export function buildR36TsmomShadowV3Batches(remote, nowMs = Date.now(), opts = {}) {
   const nowIso = new Date(nowMs).toISOString();
   if (!ALLOWED_R36_HOSTS.has(remote?.host)) {
     throw new Error(`Unexpected R36 host: ${remote?.host}`);
@@ -189,6 +212,7 @@ export function buildR36TsmomShadowV3Batches(remote, nowMs = Date.now()) {
     onchainReorgCount: 0,
   };
 
+  const targetMarketRefs = resolveBybitTargetMarkets(st.universe, opts.existingMarketIds ?? null);
   const portfolios = [];
   const marginAccounts = [];
   const balances = [];
@@ -204,6 +228,7 @@ export function buildR36TsmomShadowV3Batches(remote, nowMs = Date.now()) {
     const portfolioId = `src:portfolio:r36-tsmom-shadow:${meta.slug}`;
     const accountId = `src:account:bybit:r36-tsmom-shadow:${meta.slug}`;
     const mandateId = `src:mandate:r36-tsmom-shadow:${meta.slug}`;
+    const telemetryId = `src:telemetry:r36-tsmom-shadow:${meta.slug}:${statusDigest.slice(0, 16)}`;
 
     const eqUsd = Number(bk.equity_usd ?? 1000);
     const netPnlUsd = eqUsd - 1000;
@@ -267,8 +292,10 @@ export function buildR36TsmomShadowV3Batches(remote, nowMs = Date.now()) {
         programRef: programId,
         portfolioRef: portfolioId,
         marginAccountRefs: [accountId],
+        ...(targetMarketRefs.length ? { targetMarketRefs } : {}),
         riskPolicyRef: 'gov:risk:shadow-readonly-default',
         lastReceiptRef: receiptId,
+        lastTelemetryRef: telemetryId,
         computeEndpointResourceId: hostProv.computeEndpointResourceId,
         environment: 'shadow',
         desiredState: 'active',
@@ -287,7 +314,7 @@ export function buildR36TsmomShadowV3Batches(remote, nowMs = Date.now()) {
     const bookStartedAt = Date.parse(rawBookStartedAt) <= updatedMs ? rawBookStartedAt : updatedAt;
 
     telemetry.push({
-      key: `src:telemetry:r36-tsmom-shadow:${meta.slug}:${statusDigest.slice(0, 16)}`,
+      key: telemetryId,
       properties: {
         title: `R36 ${meta.slug} Telemetry (rebal=${rebalCount}, legs=${tradeLegs}, lev=${grossLev.toFixed(2)}x, net=${netExp >= 0 ? '+' : ''}${netExp.toFixed(2)}, ret=${retPct >= 0 ? '+' : ''}${retPct.toFixed(3)}%)`,
         mandateRef: mandateId,
@@ -331,7 +358,7 @@ export function buildR36TsmomShadowV3Batches(remote, nowMs = Date.now()) {
   ];
 
   return {
-    ontologyVersion: '3.2.0',
+    ontologyVersion: '3.5.7',
     nowIso,
     updatedAt,
     startedAt,
@@ -423,6 +450,60 @@ async function foundryPostWithTransientRetry(baseUrl, token, path, bodyOrFactory
   throw lastErr;
 }
 
+async function fetchExistingBybitMarketIds(foundryUrl, token, maxAttempts = 3) {
+  const ids = new Set();
+  let cursor;
+  for (let page = 0; page < 30; page += 1) {
+    const query = { type: 'Market', where: { venueRef: 'src:market:bybit' }, limit: 100, ...(cursor ? { cursor } : {}) };
+    let out = null;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        const res = await fetch(`${foundryUrl}/mcp`, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${token}`,
+            'content-type': 'application/json',
+            accept: 'application/json, text/event-stream',
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: page + 1,
+            method: 'tools/call',
+            params: {
+              name: 'query_ontology',
+              arguments: { ontology: 'MondayV3', organization: 'monday', query },
+            },
+          }),
+          signal: AbortSignal.timeout(30_000),
+        });
+        const text = await res.text();
+        if (!res.ok) {
+          const err = new Error(`MCP query_ontology(Market) HTTP ${res.status}: ${text.slice(0, 200)}`);
+          err.status = res.status;
+          throw err;
+        }
+        const line = text.split('\n').find((l) => l.startsWith('data:'));
+        const parsed = JSON.parse(line ? line.slice(5).trim() : text);
+        if (parsed.error) throw new Error(`MCP query_ontology(Market) RPC error: ${JSON.stringify(parsed.error)}`);
+        if (parsed.result?.isError) throw new Error(`MCP query_ontology(Market) tool error: ${parsed.result?.content?.[0]?.text ?? ''}`);
+        out = parsed.result?.structuredContent ?? JSON.parse(parsed.result?.content?.[0]?.text ?? '{}');
+        break;
+      } catch (err) {
+        const retryable = err?.status >= 500 || err?.status === 429 || err?.name === 'TimeoutError';
+        if (!retryable || attempt === maxAttempts) throw err;
+        await delay(attempt * 2_000);
+      }
+    }
+    for (const item of out?.items ?? []) {
+      const id = item?.ref?.id ?? item?.properties?.marketId;
+      if (typeof id === 'string' && id) ids.add(id);
+    }
+    cursor = out?.cursor;
+    if (!cursor) break;
+  }
+  return ids;
+}
+
 export async function main() {
   const foundryUrl = process.env.MONDAY_FOUNDRY_URL || 'http://127.0.0.1:4780';
   const localStateDir = process.env.MONDAY_R36_LOCAL_STATE_DIR || '/var/lib/monday-r36-tsmom-shadow';
@@ -435,9 +516,9 @@ export async function main() {
     runnerPath: localRunnerPath,
     host: localHost,
   });
-  const built = buildR36TsmomShadowV3Batches(remote, Date.now());
-
   const token = execFileSync(mintBin, ['operator', '15m'], { encoding: 'utf8' }).trim();
+  const existingMarketIds = await fetchExistingBybitMarketIds(foundryUrl, token);
+  const built = buildR36TsmomShadowV3Batches(remote, Date.now(), { existingMarketIds });
   const runTag = built.nowIso.replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
 
   const submitted = [];

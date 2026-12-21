@@ -17,7 +17,7 @@ import { semanticIndexBinding } from '@mdn-foundry/engine/packages/runtime/seman
 import { document as v2 } from '../../solution-v2/ontology/index.mjs';
 import { V3_AUTOMATE_RULES } from '../automate/rules.mjs';
 import { buildV3OperationsSpec } from '../integrations/operations-config.mjs';
-import { DOMAINS, KEYS, document } from '../ontology/index.mjs';
+import { DOMAINS, KEYS, REFERENCES, V3_DOMAIN_RELATIONS, document } from '../ontology/index.mjs';
 import { V3_MACHINERY } from '../ontology/machinery.mjs';
 import { V3_MULTI_CLOUD_ENDPOINTS, V3_SOURCE_TYPES } from '../resources/sources.mjs';
 
@@ -26,9 +26,9 @@ const roles = JSON.parse(readFileSync(new URL('../policies/roles.json', import.m
 const builtPkg = JSON.parse(readFileSync(new URL('../package/mondayv3.package.json', import.meta.url), 'utf8'));
 const builtImplBytes = readFileSync(new URL('../package/implementation.mjs', import.meta.url), 'utf8');
 
-test('MondayV3 3.5.6 compiles cleanly with 28 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
+test('MondayV3 3.5.7 compiles cleanly with 28 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
   ontologySchema.parse(document);
-  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.5.6']);
+  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.5.7']);
   assert.notEqual(model.document.id, v2.id);
   assert.equal(builtPkg.digest, model.digest, 'Built mondayv3.package.json matches live model digest');
   assert.equal(DOMAINS.map((d) => d.apiName).join(','), 'Market,Opportunity,Strategy,Trading,Risk,Research,Operations');
@@ -406,4 +406,38 @@ test('MondayV3 3.5.5 invariants: RejectMandate/Study four-eyes FSM, Automate cov
   assert.equal(roles.principals['strategy-deployment-agent'].actions.includes('RecordMandateHeartbeat'), true);
   assert.equal(roles.principals['trading-operations-agent'].actions.includes('RecordMandateHeartbeat'), true);
   assert.equal(roles.principals['research-agent'].actions.includes('RecordMandateHeartbeat'), false);
+});
+
+test('MondayV3 3.5.7 invariants: bounded TradingMandateLastTelemetry 1:1 link, explicit history:true refs, and governed V3_DOMAIN_RELATIONS', () => {
+  // 1. Bounded O(1) 1:1 TradingMandate -> latest ExecutionTelemetry link exists and is wired into Scenario merge & ObjectView
+  assert.ok(model.links.has('TradingMandateLastTelemetry'));
+  assert.equal(model.links.get('TradingMandateLastTelemetry').from.cardinality, 'one');
+  assert.equal(model.links.get('TradingMandateLastTelemetry').to.type, 'ExecutionTelemetry');
+  const applyMandateRule = model.action('ApplyMandateScenario').rules.find((r) => r.op === 'applyScenario');
+  assert.ok(applyMandateRule.linkTypes.includes('TradingMandateLastTelemetry'));
+  const ops = buildV3OperationsSpec();
+  const mandateView = ops.objectViews.find((v) => v.type === 'TradingMandate');
+  assert.ok(mandateView.links.includes('lastTelemetry'));
+
+  // 2. Append-only history references are explicitly declared with history:true in REFERENCES while keeping 0 fan-out LinkTypes
+  const historyRefs = REFERENCES.filter((r) => r.history).map((r) => `${r.type}.${r.key}`).sort();
+  assert.deepEqual(historyRefs, [
+    'ExecutionReceipt.mandateRef',
+    'ExecutionTelemetry.mandateRef',
+    'ExecutionTelemetry.marketRef',
+    'ExecutionTelemetry.portfolioRef',
+  ]);
+  for (const fanOutLink of ['ExecutionReceiptMandate', 'ExecutionTelemetryMandate', 'ExecutionTelemetryPortfolio', 'ExecutionTelemetryMarket']) {
+    assert.equal(model.links.has(fanOutLink), false, `${fanOutLink} must remain excluded from LinkTypes`);
+  }
+
+  // 3. V3_DOMAIN_RELATIONS covers both source-backed and governed types with explicit sourceBacked isolation flag
+  const governedTypes = ['Study', 'LearningDirective', 'DecisionLog', 'OperationalReview'];
+  for (const t of governedTypes) {
+    const specs = V3_DOMAIN_RELATIONS.filter((r) => r.type === t);
+    assert.ok(specs.length > 0, `V3_DOMAIN_RELATIONS must include governed type ${t}`);
+    assert.ok(specs.every((r) => r.sourceBacked === false), `${t} must be flagged sourceBacked=false`);
+  }
+  const tmSpec = V3_DOMAIN_RELATIONS.find((r) => r.type === 'TradingMandate' && r.name === 'lastTelemetry');
+  assert.ok(tmSpec && tmSpec.sourceBacked === true && tmSpec.many === false);
 });

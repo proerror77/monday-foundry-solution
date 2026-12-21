@@ -269,11 +269,17 @@ test('R31 Tokyo -> MondayV3 3.2.0 projector: schema parity, enum checks, selecti
   });
 
   const built = buildR31ShadowV3Batches(makeRemote({
+    r31Shadow: { symbols: ['BTCUSDT', 'WIFUSDT', 'JUPUSDT'] },
     trades: [
       { event: 'close', sym: 'STRKUSDT', book: 'book4_r31_120bp_p1_anti_knife' },
       { event: 'close', sym: 'STRKUSDT', book: 'book5_r31_comb_p6_depth_route' },
     ],
-  }), nowMs);
+  }), nowMs, {
+    existingMarketIds: new Set([
+      'src:market:mkt:bybit:perp:BTCUSDT',
+      'src:market:mkt:bybit:perpetual:WIFUSDT',
+    ]),
+  });
   assert.equal(built.closedTradeCount, 1);
   assert.equal(built.programId, 'src:program:r31-regime-sizing-shadow-ab');
   for (const [source] of built.orderedBatches) {
@@ -294,6 +300,16 @@ test('R31 Tokyo -> MondayV3 3.2.0 projector: schema parity, enum checks, selecti
   const mandateByKey = Object.fromEntries(bySource.TradingMandateSource.map((m) => [m.key, m.properties]));
   assert.equal(mandateByKey['src:mandate:r31-shadow:book4-r31-comb-p2'].desiredState, 'active');
   assert.equal(mandateByKey['src:mandate:r31-shadow:book5-r31-comb-p6'].desiredState, 'active');
+  assert.equal(mandateByKey['src:mandate:r31-shadow:book5-r31-comb-p6'].syncDriftStatus, 'in_sync');
+  assert.equal(
+    mandateByKey['src:mandate:r31-shadow:book5-r31-comb-p6'].observedDigest,
+    mandateByKey['src:mandate:r31-shadow:book5-r31-comb-p6'].configDigest,
+  );
+  assert.deepEqual(mandateByKey['src:mandate:r31-shadow:book5-r31-comb-p6'].targetMarketRefs, [
+    'src:market:mkt:bybit:perp:BTCUSDT',
+    'src:market:mkt:bybit:perpetual:WIFUSDT',
+  ]);
+  assert.ok(mandateByKey['src:mandate:r31-shadow:book5-r31-comb-p6'].lastTelemetryRef.startsWith('src:telemetry:r31-shadow:book5-r31-comb-p6:'));
   const retiredMandate = mandateByKey['src:mandate:r31-shadow:book4-r31-120bp-p1'];
   assert.equal(retiredMandate.state, 'Retired');
   assert.equal(retiredMandate.desiredState, 'retired');
@@ -334,7 +350,7 @@ test('R31 Tokyo -> MondayV3 3.2.0 projector: schema parity, enum checks, selecti
   // Local GCP isolated-host reader preserves exact SHA-256 & fail-closed checks
   const tmpDir = mkdtempSync(join(tmpdir(), 'r31-local-test-'));
   try {
-    const modelBytes = Buffer.from('{"frozen":"strategy_b_v2_test"}');
+    const modelBytes = Buffer.from('{"frozen":"strategy_b_v2_test","symbols":["BTCUSDT","STRKUSDT"]}');
     const modelSha = createHash('sha256').update(modelBytes).digest('hex');
     const runnerPath = join(tmpDir, 'r31_regime_sizing_shadow_runner.py');
     const modelPath = join(tmpDir, 'strategy_b_gbdt_v2.json');
@@ -357,6 +373,7 @@ test('R31 Tokyo -> MondayV3 3.2.0 projector: schema parity, enum checks, selecti
     });
     assert.equal(pulled.host, 'monday-control-plane-gcp');
     assert.equal(pulled.r31Shadow.modelSha256, modelSha);
+    assert.deepEqual(pulled.r31Shadow.symbols, ['BTCUSDT', 'STRKUSDT']);
     assert.equal(pulled.r31Shadow.trades.length, 1);
     assert.equal(pulled.r31Shadow.malformedTradeLines, 1);
     const builtLocal = buildR31ShadowV3Batches(pulled, nowMs, { expectedModelSha256: modelSha });
