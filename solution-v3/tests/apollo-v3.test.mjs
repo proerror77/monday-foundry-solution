@@ -188,7 +188,7 @@ function createMockFoundryClient({ loaded, strictLegacyEditPolicy = false }) {
         }
         case 'edit_policy': {
           if (strictLegacyEditPolicy && (input.propertyPolicies || input.sourcePriorities)) {
-            const err = new Error('Invalid input: Unrecognized key: "propertyPolicies"');
+            const err = new Error('400 Invalid request');
             err.status = 400;
             throw err;
           }

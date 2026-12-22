@@ -806,7 +806,7 @@ export async function provisionOperationsSpec(orgClient, operationsSpec = {}, { 
           if (
             hasPerProperty
             && epErr?.status === 400
-            && /unrecognized key/i.test(String(epErr?.message ?? ''))
+            && /unrecognized key|invalid request/i.test(String(epErr?.message ?? ''))
           ) {
             await orgClient.service('edit_policy', { type: ep.type, policy: ep.policy });
             summary.editPolicies.propertyPoliciesSupported = false;
