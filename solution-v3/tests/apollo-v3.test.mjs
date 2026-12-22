@@ -27,7 +27,7 @@ import { V3_AUTOMATE_RULES } from '../automate/rules.mjs';
 
 const SHA_SOURCE = 'a'.repeat(40);
 
-function createMockFoundryClient({ loaded }) {
+function createMockFoundryClient({ loaded, strictLegacyEditPolicy = false }) {
   const orgs = [];
   const installations = new Map();
   const jobs = [];
@@ -38,6 +38,7 @@ function createMockFoundryClient({ loaded }) {
   const semanticIndexes = new Map();
   const computeEndpoints = new Map();
   const healthChecks = new Map();
+  const editPolicies = new Map();
   let lastRuleOrgScope = null;
   let idSeq = 1;
   let activeOntologyDoc = loaded.ontologyPackage.document;
@@ -185,6 +186,15 @@ function createMockFoundryClient({ loaded }) {
           healthChecks.set(row.name, row);
           return row;
         }
+        case 'edit_policy': {
+          if (strictLegacyEditPolicy && (input.propertyPolicies || input.sourcePriorities)) {
+            const err = new Error('Invalid input: Unrecognized key: "propertyPolicies"');
+            err.status = 400;
+            throw err;
+          }
+          editPolicies.set(input.type, { ...input });
+          return { ...input };
+        }
         default:
           throw new Error(`Unexpected mock service call: ${name}`);
       }
@@ -195,6 +205,7 @@ function createMockFoundryClient({ loaded }) {
     client: make(),
     getLastRuleOrgScope: () => lastRuleOrgScope,
     getRule: (name) => rules.get(name),
+    getEditPolicy: (type) => editPolicies.get(type),
     setInstalledConfigDigest(newDigest) {
       for (const rec of installations.values()) rec.solutionConfigDigest = newDigest;
     },
@@ -335,6 +346,17 @@ test('installMondayV3 & runApolloAdapter execute full install -> noop -> verify 
     assert.equal(applied.manifest.operations.semanticSearchIndexes.configured, loaded.operations.semanticSearchIndexes.length);
     assert.equal(applied.manifest.operations.computeEndpoints.registered, loaded.operations.multiCloudComputeEndpoints.length);
     assert.equal(applied.manifest.operations.dataHealthChecks.registered, loaded.operations.dataHealthChecks.length);
+    assert.equal(applied.manifest.operations.editPolicies.configured, loaded.operations.editPolicies.length);
+    assert.equal(applied.manifest.operations.editPolicies.propertyPoliciesSupported, true);
+    assert.deepEqual(mock.getEditPolicy('Opportunity'), {
+      type: 'Opportunity',
+      policy: 'user_wins',
+      propertyPolicies: {
+        rejectionReason: 'latest_value',
+        riskState: 'latest_value',
+        costBreakdown: 'latest_value',
+      },
+    });
     assert.equal(applied.manifest.verification.ok, true);
 
     // 3. Apollo Site Rollout Adapter verify -> pure readback verification (including dynamic Object Sets).
@@ -366,6 +388,13 @@ test('installMondayV3 & runApolloAdapter execute full install -> noop -> verify 
     const upgraded = await installMondayV3(parseV3InstallArgs([]), { getClient });
     assert.equal(upgraded.action, 'upgrade-prepared');
     assert.equal(upgraded.verification.ok, true);
+
+    // 6. Legacy Foundry engine without per-property propertyPolicies falls back cleanly to type-level policy.
+    const legacyMock = createMockFoundryClient({ loaded, strictLegacyEditPolicy: true });
+    const legacyInstalled = await installMondayV3(parseV3InstallArgs([]), { getClient: async () => legacyMock.client });
+    assert.equal(legacyInstalled.operations.editPolicies.configured, loaded.operations.editPolicies.length);
+    assert.equal(legacyInstalled.operations.editPolicies.propertyPoliciesSupported, false);
+    assert.deepEqual(legacyMock.getEditPolicy('Opportunity'), { type: 'Opportunity', policy: 'user_wins' });
   } finally {
     rmSync(outDir, { recursive: true, force: true });
   }

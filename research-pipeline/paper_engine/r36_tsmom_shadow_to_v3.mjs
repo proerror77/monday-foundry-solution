@@ -165,7 +165,8 @@ export function buildR36TsmomShadowV3Batches(remote, nowMs = Date.now(), opts = 
   const feedHealthy = restOk && validSyms >= totalSyms && barLagSec >= 0 && barLagSec <= 7_200;
 
   const programId = 'src:program:r36-tsmom-majors-shadow';
-  const receiptId = `src:receipt:r36-tsmom-shadow:${statusDigest.slice(0, 16)}`;
+  const hourBucket = nowIso.slice(0, 13);
+  const receiptId = `src:receipt:r36-tsmom-shadow:${hourBucket}`;
 
   const programs = [{
     key: programId,
@@ -218,6 +219,7 @@ export function buildR36TsmomShadowV3Batches(remote, nowMs = Date.now(), opts = 
   const balances = [];
   const mandates = [];
   const telemetry = [];
+  const timeSeriesPoints = [];
 
   for (const [bookKey, bk] of Object.entries(books)) {
     const meta = R36_BOOK_METADATA[bookKey] || {
@@ -228,7 +230,7 @@ export function buildR36TsmomShadowV3Batches(remote, nowMs = Date.now(), opts = 
     const portfolioId = `src:portfolio:r36-tsmom-shadow:${meta.slug}`;
     const accountId = `src:account:bybit:r36-tsmom-shadow:${meta.slug}`;
     const mandateId = `src:mandate:r36-tsmom-shadow:${meta.slug}`;
-    const telemetryId = `src:telemetry:r36-tsmom-shadow:${meta.slug}:${statusDigest.slice(0, 16)}`;
+    const telemetryId = `src:telemetry:r36-tsmom-shadow:${meta.slug}:${hourBucket}`;
 
     const eqUsd = Number(bk.equity_usd ?? 1000);
     const netPnlUsd = eqUsd - 1000;
@@ -248,6 +250,7 @@ export function buildR36TsmomShadowV3Batches(remote, nowMs = Date.now(), opts = 
         benchmark: meta.benchmark,
         status: 'active',
         navUsd: eqUsd,
+        equitySeriesRef: { sync: 'portfolio-equity-usd', seriesId: portfolioId, valueKind: 'numeric', unit: 'base_asset' },
       },
     });
 
@@ -306,6 +309,7 @@ export function buildR36TsmomShadowV3Batches(remote, nowMs = Date.now(), opts = 
         observedDigest: paramDigest,
         requestedBy: 'operator',
         observedAt: updatedAt,
+        netBpsSeriesRef: { sync: 'mandate-net-bps', seriesId: mandateId, valueKind: 'numeric', unit: 'bps' },
         state: 'ShadowProbing',
       },
     });
@@ -342,6 +346,10 @@ export function buildR36TsmomShadowV3Batches(remote, nowMs = Date.now(), opts = 
         feedHealth,
       },
     });
+    timeSeriesPoints.push(
+      { sync: 'portfolio-equity-usd', seriesId: portfolioId, ts: updatedAt, value: eqUsd },
+      { sync: 'mandate-net-bps', seriesId: mandateId, ts: updatedAt, value: Number((retPct * 100).toFixed(4)) },
+    );
   }
 
   const rawRebals = Array.isArray(r36.rebalances) ? r36.rebalances : [];
@@ -370,6 +378,7 @@ export function buildR36TsmomShadowV3Batches(remote, nowMs = Date.now(), opts = 
     armed,
     validRebalEvents,
     orderedBatches,
+    timeSeriesPoints,
   };
 }
 
@@ -559,6 +568,22 @@ export async function main() {
     applied.push({ ...item, finalState: state });
   }
 
+  let timeSeriesIngested = 0;
+  for (const pt of (built.timeSeriesPoints || [])) {
+    if (!Number.isFinite(pt.value)) continue;
+    try {
+      await foundryPostWithTransientRetry(foundryUrl, token, '/ontology/services/ingest_time_series', {
+        sync: pt.sync,
+        seriesId: pt.seriesId,
+        points: [{ ts: pt.ts, value: pt.value }],
+        _organization: 'monday',
+      });
+      timeSeriesIngested += 1;
+    } catch {
+      // Non-fatal: hourly telemetry objects remain authoritative if time-series sync is unavailable
+    }
+  }
+
   const relate = {};
   for (const dom of ['Strategy', 'Trading']) {
     relate[dom] = await foundryPostWithTransientRetry(foundryUrl, token, '/ontology/actions', () => ({
@@ -580,6 +605,7 @@ export async function main() {
     armed: built.armed,
     validRebalEvents: built.validRebalEvents,
     batches: applied,
+    timeSeriesIngested,
     relateSummary: Object.fromEntries(
       Object.entries(relate).map(([k, v]) => [k, v?.status || v?.outcome || 'ok']),
     ),

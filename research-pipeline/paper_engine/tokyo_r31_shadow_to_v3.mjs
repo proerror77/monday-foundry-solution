@@ -214,7 +214,8 @@ export function buildR31ShadowV3Batches(remote, nowMs = Date.now(), opts = {}) {
   const feedHealthy = bybitUp && validBbo >= 30 && wsAgeMs >= 0 && wsAgeMs <= 120_000;
 
   const programId = 'src:program:r31-regime-sizing-shadow-ab';
-  const receiptId = `src:receipt:r31-shadow:${statusDigest.slice(0, 16)}`;
+  const hourBucket = nowIso.slice(0, 13);
+  const receiptId = `src:receipt:r31-shadow:${hourBucket}`;
   const modelArtifactResourceId = opts.modelArtifactResourceId || `res:model:strategy-b-gbdt-v2-${st.model_sha256.slice(0, 12)}`;
 
   const programs = [{
@@ -274,6 +275,7 @@ export function buildR31ShadowV3Batches(remote, nowMs = Date.now(), opts = {}) {
   const balances = [];
   const mandates = [];
   const telemetry = [];
+  const timeSeriesPoints = [];
 
   for (const [bookKey, bk] of Object.entries(books)) {
     const meta = R31_BOOK_METADATA[bookKey] || {
@@ -284,7 +286,7 @@ export function buildR31ShadowV3Batches(remote, nowMs = Date.now(), opts = {}) {
     const portfolioId = `src:portfolio:r31-regime-shadow:${meta.slug}`;
     const accountId = `src:account:bybit:r31-regime-shadow:${meta.slug}`;
     const mandateId = `src:mandate:r31-shadow:${meta.slug}`;
-    const telemetryId = `src:telemetry:r31-shadow:${meta.slug}:${statusDigest.slice(0, 16)}`;
+    const telemetryId = `src:telemetry:r31-shadow:${meta.slug}:${hourBucket}`;
 
     const eqUsd = Number(bk.equity_usd ?? 1000);
     const netPnlUsd = eqUsd - 1000;
@@ -312,6 +314,7 @@ export function buildR31ShadowV3Batches(remote, nowMs = Date.now(), opts = {}) {
         benchmark: meta.benchmark,
         status: 'active',
         navUsd: eqUsd,
+        equitySeriesRef: { sync: 'portfolio-equity-usd', seriesId: portfolioId, valueKind: 'numeric', unit: 'base_asset' },
       },
     });
 
@@ -370,6 +373,7 @@ export function buildR31ShadowV3Batches(remote, nowMs = Date.now(), opts = {}) {
         observedDigest: paramDigest,
         requestedBy: 'operator',
         observedAt: updatedAt,
+        netBpsSeriesRef: { sync: 'mandate-net-bps', seriesId: mandateId, valueKind: 'numeric', unit: 'bps' },
         state: 'ShadowProbing',
       },
     });
@@ -406,6 +410,10 @@ export function buildR31ShadowV3Batches(remote, nowMs = Date.now(), opts = {}) {
         feedHealth,
       },
     });
+    timeSeriesPoints.push(
+      { sync: 'portfolio-equity-usd', seriesId: portfolioId, ts: updatedAt, value: eqUsd },
+      { sync: 'mandate-net-bps', seriesId: mandateId, ts: updatedAt, value: Number((retPct * 100).toFixed(4)) },
+    );
   }
 
   // Emit explicit terminal retirement state for superseded legacy books while preserving their historical
@@ -497,6 +505,7 @@ export function buildR31ShadowV3Batches(remote, nowMs = Date.now(), opts = {}) {
     armed,
     closedTradeCount,
     orderedBatches,
+    timeSeriesPoints,
   };
 }
 
@@ -727,6 +736,22 @@ export async function main() {
     applied.push({ ...item, finalState: state });
   }
 
+  let timeSeriesIngested = 0;
+  for (const pt of (built.timeSeriesPoints || [])) {
+    if (!Number.isFinite(pt.value)) continue;
+    try {
+      await foundryPostWithTransientRetry(foundryUrl, token, '/ontology/services/ingest_time_series', {
+        sync: pt.sync,
+        seriesId: pt.seriesId,
+        points: [{ ts: pt.ts, value: pt.value }],
+        _organization: 'monday',
+      });
+      timeSeriesIngested += 1;
+    } catch {
+      // Non-fatal: hourly telemetry objects remain authoritative if time-series sync is unavailable
+    }
+  }
+
   const relate = {};
   for (const dom of ['Strategy', 'Trading']) {
     relate[dom] = await foundryPostWithTransientRetry(foundryUrl, token, '/ontology/actions', () => ({
@@ -749,6 +774,7 @@ export async function main() {
     armed: built.armed,
     closedTradeCount: built.closedTradeCount,
     batches: applied,
+    timeSeriesIngested,
     relateSummary: Object.fromEntries(
       Object.entries(relate).map(([k, v]) => [k, v?.status || v?.outcome || 'ok']),
     ),

@@ -573,6 +573,7 @@ export function packApolloV3Release({
  * - True Dynamic Object Sets (`savedObjectSets` via `list_sets` + `save_set`)
  * - Multi-Cloud Compute Endpoints (`multiCloudComputeEndpoints` via `register_compute_endpoint`)
  * - Declarative Data Health Checks (`dataHealthChecks` when supported by Foundry engine)
+ * - Declarative Edit Policies (`editPolicies` with per-property `propertyPolicies` when supported by Foundry engine)
  */
 async function listAllSavedSets(orgClient, maxPages = 100) {
   const all = [];
@@ -593,6 +594,7 @@ export async function provisionOperationsSpec(orgClient, operationsSpec = {}, { 
     semanticSearchIndexes: { total: 0, configured: 0, autoEnabled: 0, unchanged: 0, supported: true },
     computeEndpoints: { total: 0, registered: 0, unchanged: 0, supported: true },
     dataHealthChecks: { total: 0, registered: 0, unchanged: 0, supported: true },
+    editPolicies: { total: 0, configured: 0, propertyPoliciesSupported: true, supported: true },
   };
 
   const declaredSets = operationsSpec.savedObjectSets ?? [];
@@ -785,6 +787,44 @@ export async function provisionOperationsSpec(orgClient, operationsSpec = {}, { 
     }
   }
 
+  const declaredEditPolicies = (operationsSpec.editPolicies ?? []).filter((ep) => ep?.type && ep?.policy);
+  summary.editPolicies.total = declaredEditPolicies.length;
+  if (declaredEditPolicies.length > 0) {
+    try {
+      for (const ep of declaredEditPolicies) {
+        const payload = {
+          type: ep.type,
+          policy: ep.policy,
+          ...(ep.propertyPolicies ? { propertyPolicies: ep.propertyPolicies } : {}),
+          ...(ep.sourcePriorities ? { sourcePriorities: ep.sourcePriorities } : {}),
+        };
+        try {
+          await orgClient.service('edit_policy', payload);
+          summary.editPolicies.configured += 1;
+        } catch (epErr) {
+          const hasPerProperty = Boolean(ep.propertyPolicies || ep.sourcePriorities);
+          if (
+            hasPerProperty
+            && epErr?.status === 400
+            && /unrecognized key/i.test(String(epErr?.message ?? ''))
+          ) {
+            await orgClient.service('edit_policy', { type: ep.type, policy: ep.policy });
+            summary.editPolicies.propertyPoliciesSupported = false;
+            summary.editPolicies.configured += 1;
+          } else {
+            throw epErr;
+          }
+        }
+      }
+    } catch (error) {
+      if (error?.status === 404 || /unknown service|not found/i.test(String(error?.message ?? ''))) {
+        summary.editPolicies.supported = false;
+      } else {
+        throw error;
+      }
+    }
+  }
+
   return summary;
 }
 
@@ -838,6 +878,7 @@ export async function installMondayV3(opts, { getClient, getHealth, actionProbe 
         semanticSearchIndexes: { total: loaded.operations.semanticSearchIndexes?.length ?? 0, skipped: opts.skipOperations },
         computeEndpoints: { total: loaded.operations.multiCloudComputeEndpoints?.length ?? 0, skipped: opts.skipOperations },
         dataHealthChecks: { total: loaded.operations.dataHealthChecks?.length ?? 0, skipped: opts.skipOperations },
+        editPolicies: { total: loaded.operations.editPolicies?.length ?? 0, skipped: opts.skipOperations },
       },
       verification: { ok: true, mode: 'offline-dry-run', checks: [{ name: 'solution_package_sealed', ok: true, detail: pkg.packageDigest }] },
     });

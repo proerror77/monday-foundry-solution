@@ -494,6 +494,19 @@ export function buildV3OperationsSpec() {
     },
   ];
 
+  const editPolicies = [
+    {
+      type: 'Opportunity',
+      policy: 'user_wins',
+      propertyPolicies: {
+        rejectionReason: 'latest_value',
+        riskState: 'latest_value',
+        costBreakdown: 'latest_value',
+      },
+      rationale: 'Keep Opportunity.executable and governance triage user_wins while allowing FundingArbScreeningGraph source stream to refresh rejectionReason, riskState, and costBreakdown via latest_value.',
+    },
+  ];
+
   return {
     ontology: 'MondayV3',
     version: '3.5.8',
@@ -504,5 +517,6 @@ export function buildV3OperationsSpec() {
     semanticSearchIndexes,
     objectViews,
     savedObjectSets,
+    editPolicies,
   };
 }
