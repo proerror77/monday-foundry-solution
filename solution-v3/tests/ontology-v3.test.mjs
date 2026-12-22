@@ -249,6 +249,22 @@ test('Scenarios, DecisionPolicies, Machinery SLAs, Automate rules, and Algebraic
     for (const link of parsed.links) model.navigation(parsed.type, link);
     for (const action of parsed.actions) model.action(action);
   }
+
+  // Declarative EditPolicies preserve fail-closed user_wins on Opportunity.executable while letting
+  // the FundingArbScreeningGraph source stream refresh diagnostic & cost fields via latest_value.
+  assert.ok(Array.isArray(ops.editPolicies) && ops.editPolicies.length >= 1);
+  const oppPolicy = ops.editPolicies.find((ep) => ep.type === 'Opportunity');
+  assert.ok(oppPolicy, 'Opportunity editPolicy must be declared in buildV3OperationsSpec()');
+  assert.equal(oppPolicy.policy, 'user_wins');
+  assert.deepEqual(oppPolicy.propertyPolicies, {
+    rejectionReason: 'latest_value',
+    riskState: 'latest_value',
+    costBreakdown: 'latest_value',
+  });
+  for (const prop of Object.keys(oppPolicy.propertyPolicies)) {
+    model.propertyName('Opportunity', 'Opportunity', prop);
+  }
+  assert.equal(Object.hasOwn(oppPolicy.propertyPolicies, 'executable'), false, 'Opportunity.executable must remain user_wins');
 });
 
 test('§7.3 airgap invariant: zero external effects, zero hot-path ledger mutations, zero imports/IO in bundled implementation', async () => {

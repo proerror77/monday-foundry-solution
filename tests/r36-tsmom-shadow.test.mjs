@@ -181,6 +181,16 @@ test('buildR36TsmomShadowV3Batches projects both books with valid MondayV3 Targe
   assert.equal(bySource.PortfolioSource.length, 2);
   assert.equal(bySource.TradingMandateSource.length, 2);
   assert.equal(bySource.ExecutionTelemetrySource.length, 2);
+  assert.equal(built.receiptId, 'src:receipt:r36-tsmom-shadow:2026-12-21T00');
+  assert.equal(built.timeSeriesPoints.length, 4);
+  for (const p of bySource.PortfolioSource) {
+    assert.deepEqual(p.properties.equitySeriesRef, {
+      sync: 'portfolio-equity-usd',
+      seriesId: p.key,
+      valueKind: 'numeric',
+      unit: 'base_asset',
+    });
+  }
   for (const m of bySource.TradingMandateSource) {
     assert.equal(m.properties.environment, 'shadow');
     assert.equal(m.properties.state, 'ShadowProbing');
@@ -190,8 +200,23 @@ test('buildR36TsmomShadowV3Batches projects both books with valid MondayV3 Targe
     assert.equal(m.properties.computeEndpointResourceId, 'gcp-tyo-control-plane');
     assert.equal(m.properties.targetMarketRefs.length, 8);
     assert.ok(m.properties.targetMarketRefs.includes('src:market:mkt:bybit:perp:BTCUSDT'));
-    assert.ok(m.properties.lastTelemetryRef.startsWith('src:telemetry:r36-tsmom-shadow:'));
+    assert.ok(m.properties.lastTelemetryRef.endsWith(':2026-12-21T00'));
+    assert.deepEqual(m.properties.netBpsSeriesRef, {
+      sync: 'mandate-net-bps',
+      seriesId: m.key,
+      valueKind: 'numeric',
+      unit: 'bps',
+    });
   }
+  // Bounded UTC hourly-bucket IDs stay stable across different status digests within the same hour
+  const sameHourPayload = makeValidPayload('2026-12-21T00:30:00.000Z');
+  sameHourPayload.r36Shadow.status.tick_count = 3;
+  const sameHourBuilt = buildR36TsmomShadowV3Batches(sameHourPayload, nowMs + 900_000);
+  assert.equal(sameHourBuilt.receiptId, built.receiptId);
+  assert.equal(
+    Object.fromEntries(sameHourBuilt.orderedBatches).ExecutionTelemetrySource[0].key,
+    bySource.ExecutionTelemetrySource[0].key,
+  );
 
   // existingMarketIds prefers :perp:, falls back to :perpetual:, and skips uningested symbols (0 dangling refs)
   const filteredBuilt = buildR36TsmomShadowV3Batches(makeValidPayload('2026-12-21T00:15:00.000Z'), nowMs, {

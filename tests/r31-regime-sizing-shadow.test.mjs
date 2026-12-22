@@ -309,7 +309,32 @@ test('R31 Tokyo -> MondayV3 3.2.0 projector: schema parity, enum checks, selecti
     'src:market:mkt:bybit:perp:BTCUSDT',
     'src:market:mkt:bybit:perpetual:WIFUSDT',
   ]);
-  assert.ok(mandateByKey['src:mandate:r31-shadow:book5-r31-comb-p6'].lastTelemetryRef.startsWith('src:telemetry:r31-shadow:book5-r31-comb-p6:'));
+  assert.equal(built.receiptId, 'src:receipt:r31-shadow:2026-12-17T09');
+  assert.equal(
+    mandateByKey['src:mandate:r31-shadow:book5-r31-comb-p6'].lastTelemetryRef,
+    'src:telemetry:r31-shadow:book5-r31-comb-p6:2026-12-17T09',
+  );
+  assert.deepEqual(mandateByKey['src:mandate:r31-shadow:book5-r31-comb-p6'].netBpsSeriesRef, {
+    sync: 'mandate-net-bps',
+    seriesId: 'src:mandate:r31-shadow:book5-r31-comb-p6',
+    valueKind: 'numeric',
+    unit: 'bps',
+  });
+  const p6Portfolio = bySource.PortfolioSource.find((p) => p.key === 'src:portfolio:r31-regime-shadow:book5-r31-comb-p6');
+  assert.deepEqual(p6Portfolio.properties.equitySeriesRef, {
+    sync: 'portfolio-equity-usd',
+    seriesId: 'src:portfolio:r31-regime-shadow:book5-r31-comb-p6',
+    valueKind: 'numeric',
+    unit: 'base_asset',
+  });
+  assert.equal(built.timeSeriesPoints.length, 12);
+  // Bounded UTC hourly-bucket IDs stay stable across different statusSha256 digests within the same hour
+  const sameHourBuilt = buildR31ShadowV3Batches(makeRemote({ r31Shadow: { statusSha256: 'c'.repeat(64) } }), nowMs + 60_000);
+  assert.equal(sameHourBuilt.receiptId, built.receiptId);
+  assert.equal(
+    Object.fromEntries(sameHourBuilt.orderedBatches).ExecutionTelemetrySource[0].key,
+    bySource.ExecutionTelemetrySource[0].key,
+  );
   const retiredMandate = mandateByKey['src:mandate:r31-shadow:book4-r31-120bp-p1'];
   assert.equal(retiredMandate.state, 'Retired');
   assert.equal(retiredMandate.desiredState, 'retired');

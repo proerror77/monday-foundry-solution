@@ -1213,5 +1213,17 @@
         ]
       }
     }
+  ],
+  "editPolicies": [
+    {
+      "type": "Opportunity",
+      "policy": "user_wins",
+      "propertyPolicies": {
+        "rejectionReason": "latest_value",
+        "riskState": "latest_value",
+        "costBreakdown": "latest_value"
+      },
+      "rationale": "Keep Opportunity.executable and governance triage user_wins while allowing FundingArbScreeningGraph source stream to refresh rejectionReason, riskState, and costBreakdown via latest_value."
+    }
   ]
 }
