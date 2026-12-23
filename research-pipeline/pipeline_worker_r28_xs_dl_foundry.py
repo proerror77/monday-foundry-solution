@@ -25,6 +25,7 @@ import hashlib
 import json
 import math
 import os
+import shutil
 import sys
 import tarfile
 import time
@@ -775,7 +776,10 @@ def export_r28_policy_artifacts(
 
     If no candidate passes the purged validation net-of-cost gates, emits `promotion_status="NO_PROMOTION"`
     with zero deployable model weight files so unverified or losing Transformer weights are never exported.
+    Always resets `bdir` cleanly first so reruns never leak stale weights from prior runs.
     """
+    if bdir.exists():
+        shutil.rmtree(bdir)
     bdir.mkdir(parents=True, exist_ok=True)
     seed_arr = np.array(seeds, dtype=np.int32)
 
@@ -1049,11 +1053,26 @@ def main():
         }
 
         off_lo, off_hi = oo_lo - oos_start, oo_hi - oos_start
+        va_len = va_hi - va_lo
+        cal_split = max(48, va_len // 2)
+        cal_end = max(24, cal_split - PURGE_HOURS)
         for nm in arm_names:
             p_va, p_oo = fold_preds[nm]
-            cfg = select_portfolio_params_on_val(
-                p_va, feats["rv72_bps"][:, va_lo:va_hi], feats["close"][:, va_lo:va_hi], feats["funding_bar"][:, va_lo:va_hi],
-            )
+            # Fit policy parameters (blend, rebalance interval, calibrator) strictly BEFORE the promotion gate window:
+            # - arm0b selects everything on inner-train OOF, leaving full [va_lo, va_hi) untouched for promotion gating.
+            # - other arms select blend/rebal/calibrator strictly on [0, cal_end) of val (with PURGE_HOURS gap before cal_split)
+            #   and evaluate promotion gates strictly on the disjoint [cal_split, va_len) window!
+            if nm == "arm0b_purged_cv_xs_ridge":
+                cfg = select_portfolio_params_on_val(
+                    p_va, feats["rv72_bps"][:, va_lo:va_hi], feats["close"][:, va_lo:va_hi], feats["funding_bar"][:, va_lo:va_hi],
+                )
+            else:
+                cfg = select_portfolio_params_on_val(
+                    p_va[:, :cal_end, :],
+                    feats["rv72_bps"][:, va_lo : va_lo + cal_end],
+                    feats["close"][:, va_lo : va_lo + cal_end],
+                    feats["funding_bar"][:, va_lo : va_lo + cal_end],
+                )
             bw = cfg["weights"]
             al_va = bw[0] * p_va[:, :, 0] + bw[1] * p_va[:, :, 1] + bw[2] * p_va[:, :, 2]
             al_oo = bw[0] * p_oo[:, :, 0] + bw[1] * p_oo[:, :, 1] + bw[2] * p_oo[:, :, 2]
@@ -1061,9 +1080,6 @@ def main():
             stitched_alpha[nm][:, off_lo:off_hi] = al_oo
             fold_cfgs[nm].append({"fold": fd["name"], **{k: v for k, v in cfg.items() if k != "weights"}})
 
-            # Fit causal return calibrator without touching blind OOS:
-            # For arm0b, calibrate strictly on inner-train OOF; for other arms, calibrate on first half of purged val
-            # and evaluate promotion gate on purged val second half (or inner OOF for arm0b) so blind_oos stays 100% untouched.
             if nm == "arm0b_purged_cv_xs_ridge":
                 oof_lo, oof_hi = cv_ridge["oof_slice"]
                 ca_pol = select_cost_aware_policy_on_inner_oof(
@@ -1080,19 +1096,20 @@ def main():
                 cbw = ca_pol["weights"]
                 al_va_ca = cbw[0] * p_va[:, :, 0] + cbw[1] * p_va[:, :, 1] + cbw[2] * p_va[:, :, 2]
                 al_oo_ca = cbw[0] * p_oo[:, :, 0] + cbw[1] * p_oo[:, :, 1] + cbw[2] * p_oo[:, :, 2]
-                val_eval_slice = slice(0, va_hi - va_lo)
+                val_eval_slice = slice(0, va_len)
             else:
-                va_len = va_hi - va_lo
-                cal_split = max(48, va_len // 2)
                 va_tgt = (
                     bw[0] * feats["y_cs"][:, va_lo:va_hi, 0]
                     + bw[1] * feats["y_cs"][:, va_lo:va_hi, 1]
                     + bw[2] * feats["y_cs"][:, va_lo:va_hi, 2]
                 )
+                eff_horizon_hours = float(
+                    bw[0] * HORIZONS[0] + bw[1] * HORIZONS[1] + bw[2] * HORIZONS[2]
+                )
                 cal_fold = fit_causal_return_calibrator(
-                    al_va[:, : max(16, cal_split - PURGE_HOURS)],
-                    va_tgt[:, : max(16, cal_split - PURGE_HOURS)],
-                    horizon_hours=19.2,
+                    al_va[:, :cal_end],
+                    va_tgt[:, :cal_end],
+                    horizon_hours=eff_horizon_hours,
                     rebal_hours=float(cfg["rebal_hours"]),
                 )
                 ca_rh = cfg["rebal_hours"]

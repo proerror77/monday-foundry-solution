@@ -2893,7 +2893,7 @@ const queries = {
       if (!mktId) continue;
       const eventMs = Date.parse(rp.eventAt);
       if (!Number.isFinite(eventMs) || eventMs > (refMs + maxFutureSkewMs) || (refMs - eventMs) > maxAgeMs) continue;
-      const rawArrival = rp.ingestedAt ?? rp.observedAt ?? rp.receivedAt;
+      const rawArrival = rp.knownAt ?? rp.ingestedAt ?? rp.observedAt ?? rp.receivedAt;
       if (rawArrival !== undefined && rawArrival !== null && String(rawArrival).trim() !== '') {
         const arrivalMs = Date.parse(rawArrival);
         if (!Number.isFinite(arrivalMs) || arrivalMs > (refMs + maxFutureSkewMs)) continue;

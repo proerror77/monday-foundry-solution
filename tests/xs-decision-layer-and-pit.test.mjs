@@ -103,6 +103,24 @@ assert cal_inv['effective_slope_step_bps'] == 0.0
 sim_inv = simulate_cost_aware_xs_portfolio(100.0 * unit_pattern, rv, close_flat, fb_zero, cal_inv, rebal_hours=8, fee_rt_bps=6.0)
 assert sim_inv['avg_gross_leverage'] == 0.0 and sim_inv['n_rebalances'] == 0
 
+# 5. extra_slippage_one_way_bps is deducted from simulated cashflows even when fee_rt_bps == 0
+sim_extra_slip = simulate_cost_aware_xs_portfolio(
+    100.0 * unit_pattern, rv, close_flat, fb_zero, cal,
+    rebal_hours=8, fee_rt_bps=0.0, extra_slippage_one_way_bps=3.0,
+)
+assert sim_extra_slip['fee_drag_pct'] > 0.02 and sim_extra_slip['ret_pct'] < -0.02, f'extra slippage not deducted from equity: {sim_extra_slip}'
+
+# 6. Non-tradable missing-price symbols are excluded INSIDE the dollar-neutral constraint (sum(w) == 0 exact!)
+w_tr = optimize_cost_aware_weights(
+    mu_step_bps=np.array([40.0, 0.0, -20.0, -20.0]),
+    cov_step_bps2=np.diag([400.0, 400.0, 400.0, 400.0]),
+    w_current=np.zeros(4),
+    one_way_cost_bps=2.0,
+    tradable_mask=np.array([True, False, True, True]),
+    max_weight=0.25,
+)['weights']
+assert w_tr[1] == 0.0 and abs(float(np.sum(w_tr))) < 1e-10 and w_tr[0] > 0.0, f'non-tradable symbol broke dollar neutrality: {w_tr}'
+
 print('OPTIMIZER_OK')
 `);
   assert.ok(out === 'OPTIMIZER_OK' || out === 'SKIP_NO_NUMPY', `unexpected output: ${out}`);
@@ -190,6 +208,7 @@ r28_src = pathlib.Path('research-pipeline/pipeline_worker_r28_xs_dl_foundry.py')
 r28_tree = ast.parse(r28_src)
 r28_ns = {
     'Path': pathlib.Path, 'np': np, 'json': json, 'hashlib': __import__('hashlib'),
+    'shutil': __import__('shutil'),
     'build_policy_bundle_v1': build_policy_bundle_v1,
 }
 for node in r28_tree.body:
@@ -239,14 +258,15 @@ with tempfile.TemporaryDirectory() as td:
             'val_net_metrics_6bp': {'ret_pct': -1.2, 'sharpe': -0.8, 'max_dd_pct': 6.0},
         },
     }
+    # Rerunning NO_PROMOTION in the SAME directory must wipe stale previous weights cleanly!
     res_neg = r28_ns['export_r28_policy_artifacts'](
-        bdir_neg, study_id='r28-neg', verified_ds='9' * 64, seeds=[42],
+        bdir, study_id='r28-neg', verified_ds='9' * 64, seeds=[42],
         candidate_evaluations=evals_neg, raw_model_state_by_arm=raw_states,
     )
     pb_neg = res_neg['policy_bundle']
     assert pb_neg['promotion_status'] == 'NO_PROMOTION' and pb_neg['promotable'] is False
     assert pb_neg['winning_arm'] is None and pb_neg['winning_artifact_files'] == {}
-    assert list(p.name for p in bdir_neg.iterdir() if p.suffix == '.npz') == []
+    assert list(p.name for p in bdir.iterdir() if p.suffix == '.npz') == [], 'stale weights survived rerun in same directory!'
 
 print('RIDGE_AND_BUNDLE_OK')
 `);
@@ -278,14 +298,14 @@ instruments = [
     {'instrumentId': 'inst:bybit:perp:btc', 'underlyingRef': 'und:btc', 'productKind': 'perpetual'},
     {'instrumentId': 'inst:binance:perp:btc', 'underlyingRef': 'und:btc', 'productKind': 'perpetual'},
     {'instrumentId': 'inst:binance:spot:btc', 'underlyingRef': 'und:btc', 'productKind': 'spot'},
-    {'instrumentId': 'inst:bybit:perp:1000pepe', 'underlyingRef': 'und:pepe', 'productKind': 'perpetual'},
+    {'instrumentId': 'inst:bybit:perp:1000pepe', 'underlyingRef': 'und:pepe', 'productKind': 'perpetual', 'derivativeSpec': {'contractMultiplier': '1000'}},
     {'instrumentId': 'inst:binance:perp:pepe', 'underlyingRef': 'und:pepe', 'productKind': 'perpetual'},
 ]
 markets = [
     {'marketId': 'mkt:bybit:btc', 'venueRef': 'ven:bybit', 'instrumentRef': 'inst:bybit:perp:btc', 'venueSymbol': 'BTCUSDT', 'status': 'trading'},
     {'marketId': 'mkt:binance:btc', 'venueRef': 'ven:binance', 'instrumentRef': 'inst:binance:perp:btc', 'venueSymbol': 'BTCUSDT', 'status': 'trading'},
     {'marketId': 'mkt:binance:spot:btc', 'venueRef': 'ven:binance', 'instrumentRef': 'inst:binance:spot:btc', 'venueSymbol': 'BTCUSDT', 'status': 'trading'},
-    {'marketId': 'mkt:bybit:1000pepe', 'venueRef': 'ven:bybit', 'instrumentRef': 'inst:bybit:perp:1000pepe', 'venueSymbol': '1000PEPEUSDT', 'status': 'trading'},
+    {'marketId': 'mkt:bybit:1000pepe', 'venueRef': 'ven:bybit', 'instrumentRef': 'inst:bybit:perp:1000pepe', 'venueSymbol': 'PEPEPERP', 'status': 'trading'},
     {'marketId': 'mkt:binance:pepe', 'venueRef': 'ven:binance', 'instrumentRef': 'inst:binance:perp:pepe', 'venueSymbol': 'PEPEUSDT', 'status': 'trading'},
 ]
 
@@ -326,11 +346,11 @@ regimes = [
         'fundingIntervalHours': 8, 'fundingRateBpsPerHour': 99.0,
         'pricingSurface': {'volume24hUsd': 3_000_000_000},
     },
-    # 3. Event happened at 11:59:30 (< as_of), BUT arrived 1 hour late (ingestedAt = 13:00:00Z) -> MUST BE EXCLUDED at 12:00:00Z!
+    # 3. Event happened at 11:59:30 (< as_of), BUT arrived 1 hour late via MondayV3 canonical knownAt = 13:00:00Z -> MUST BE EXCLUDED at 12:00:00Z!
     {
         'marketRef': 'mkt:bybit:btc',
         'eventAt': '2026-11-15T11:59:30Z',
-        'ingestedAt': '2026-11-15T13:00:00Z',
+        'knownAt': '2026-11-15T13:00:00Z',
         'bidPrice': 81000.0, 'askPrice': 81010.0,
         'fundingIntervalHours': 8, 'fundingRateBpsPerHour': -50.0,
         'pricingSurface': {'volume24hUsd': 2_000_000_000},
@@ -356,7 +376,7 @@ regimes = [
     },
 ]
 
-panel = extract_pit_relational_feature_panel(
+panel_open = extract_pit_relational_feature_panel(
     underlyings=underlyings,
     instruments=instruments,
     markets=markets,
@@ -365,6 +385,23 @@ panel = extract_pit_relational_feature_panel(
     as_of_timestamps=[as_of, '2026-11-15T13:05:00Z'],
     max_age_seconds=7200,
 )
+panel = extract_pit_relational_feature_panel(
+    underlyings=underlyings,
+    instruments=instruments,
+    markets=markets,
+    venues=venues,
+    regimes=regimes,
+    settlement_units=[
+        {'settlementUnitId': 'su:bybit:usdt', 'custodyVenueRef': 'ven:bybit'},
+        {'settlementUnitId': 'su:binance:usdt', 'custodyVenueRef': 'ven:binance'},
+    ],
+    transfer_corridors=[
+        {'corridorId': 'tc:1', 'fromUnitRef': 'su:bybit:usdt', 'toUnitRef': 'su:binance:usdt', 'status': 'paused'},
+    ],
+    as_of_timestamps=[as_of, '2026-11-15T13:05:00Z'],
+    max_age_seconds=7200,
+)
+assert float(panel['constraint_features'][0, 0, 1]) < float(panel_open['constraint_features'][0, 0, 1]), 'paused SettlementUnit corridor must lower tradability score!'
 assert panel['underlying_symbols'] == ['BTC', 'PEPE']
 audit = panel['pit_audit']
 assert audit['rejected_future_event_count'] >= 1, f'future +30s print was not rejected: {audit}'
@@ -569,13 +606,13 @@ test('MondayV3 ScanCrossVenueFundingOpportunities blocks +30s future events, +1h
           pricingSurface: { volume24hUsd: 50_000_000 },
         },
       },
-      // Event before asOf (11:59:40Z), arrived 1h late (13:00:00Z) -> MUST BE EXCLUDED!
+      // Event before asOf (11:59:40Z), arrived 1h late via canonical `knownAt` (13:00:00Z) -> MUST BE EXCLUDED!
       {
         ref: { id: 'r:bn:late1h' },
         properties: {
           marketRef: 'm:bn:btc',
           eventAt: '2026-11-15T11:59:40.000Z',
-          ingestedAt: '2026-11-15T13:00:00.000Z',
+          knownAt: '2026-11-15T13:00:00.000Z',
           bidPrice: 89995,
           askPrice: 90005,
           fundingIntervalHours: 8,

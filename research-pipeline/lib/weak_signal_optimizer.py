@@ -506,6 +506,7 @@ def optimize_cost_aware_weights(
     w_current: np.ndarray,
     one_way_cost_bps: float,
     uncertainty_step_bps: Optional[np.ndarray] = None,
+    tradable_mask: Optional[np.ndarray] = None,
     risk_aversion: float = 0.0025,
     uncertainty_aversion: float = 0.25,
     turnover_amortization: float = 0.50,
@@ -519,11 +520,60 @@ def optimize_cost_aware_weights(
     Maximizes:
       `w^T mu_step_bps - 0.5 * risk_aversion * w^T Sigma w - eff_cost_bps * ||w - w0||_1 - uncertainty_aversion * u^T |w|`
     subject to:
-      `sum(w) == 0`, `|w_i| <= max_weight`, `sum(|w_i|) <= max_gross_leverage`.
+      `sum(w) == 0`, `|w_i| <= max_weight`, `sum(|w_i|) <= max_gross_leverage`,
+      and `w_i == 0` for any non-tradable symbol (`tradable_mask[i] == False`).
     """
-    mu = np.nan_to_num(np.asarray(mu_step_bps, dtype=np.float64), nan=0.0)
-    n = len(mu)
-    w0_raw = np.nan_to_num(np.asarray(w_current, dtype=np.float64), nan=0.0)
+    mu_full = np.nan_to_num(np.asarray(mu_step_bps, dtype=np.float64), nan=0.0)
+    n_full = len(mu_full)
+    w0_full = np.nan_to_num(np.asarray(w_current, dtype=np.float64), nan=0.0)
+
+    if tradable_mask is not None:
+        tmask = np.asarray(tradable_mask, dtype=bool)
+        if tmask.shape != (n_full,):
+            raise ValueError(f"tradable_mask shape {tmask.shape} != ({n_full},)")
+        if not np.all(tmask):
+            idx_tr = np.flatnonzero(tmask)
+            if len(idx_tr) < 2:
+                return {
+                    "weights": np.zeros(n_full, dtype=np.float64),
+                    "action": "no_trade",
+                    "objective_bps": 0.0,
+                    "expected_gross_edge_bps": 0.0,
+                    "expected_turn_cost_bps": 0.0,
+                    "gross_leverage": 0.0,
+                    "turnover": 0.0,
+                }
+            u_sub = (
+                np.asarray(uncertainty_step_bps, dtype=np.float64)[idx_tr]
+                if uncertainty_step_bps is not None
+                else None
+            )
+            cov_sub = np.asarray(cov_step_bps2, dtype=np.float64)[np.ix_(idx_tr, idx_tr)]
+            sub_res = optimize_cost_aware_weights(
+                mu_step_bps=mu_full[idx_tr],
+                cov_step_bps2=cov_sub,
+                w_current=w0_full[idx_tr],
+                one_way_cost_bps=one_way_cost_bps,
+                uncertainty_step_bps=u_sub,
+                tradable_mask=None,
+                risk_aversion=risk_aversion,
+                uncertainty_aversion=uncertainty_aversion,
+                turnover_amortization=turnover_amortization,
+                max_weight=max_weight,
+                max_gross_leverage=max_gross_leverage,
+                no_trade_deadband=no_trade_deadband,
+                n_iters=n_iters,
+            )
+            w_out = np.zeros(n_full, dtype=np.float64)
+            w_out[idx_tr] = sub_res["weights"]
+            return {
+                **sub_res,
+                "weights": w_out,
+            }
+
+    mu = mu_full
+    n = n_full
+    w0_raw = w0_full
     w_hold = project_dollar_neutral_capped_box(
         w0_raw,
         max_weight=max_weight,
@@ -673,8 +723,9 @@ def simulate_cost_aware_xs_portfolio(
             "action_counts": {},
         }
 
-    fee_one_way_frac = 0.5 * float(fee_rt_bps) * 1e-4
     opt_one_way_cost_bps = 0.5 * float(fee_rt_bps) + max(0.0, float(extra_slippage_one_way_bps))
+    # Deduct full one-way execution friction (exchange fee + extra slippage) from simulated cashflows
+    fee_one_way_frac = opt_one_way_cost_bps * 1e-4
 
     # Precompute strictly causal 1h returns in bps for shrinkage covariance estimation
     ret_1h_bps = np.zeros((ns, length), dtype=np.float64)
@@ -707,8 +758,6 @@ def simulate_cost_aware_xs_portfolio(
 
         if t % rebal_hours == 0:
             mu_t, u_t = apply_return_calibrator(raw_scores[:, t], rv72_bps[:, t], calibrator)
-            # Zero-out untradeable symbols at bar t so optimizer never allocates to missing prices
-            mu_t = np.where(valid_c0, mu_t, 0.0)
             hist_lo = max(1, t - int(cov_lookback_hours) + 1)
             trailing = ret_1h_bps[:, hist_lo : t + 1] if (t + 1 - hist_lo) >= 24 else None
             cov_t = estimate_shrunk_covariance_bps2(
@@ -723,6 +772,7 @@ def simulate_cost_aware_xs_portfolio(
                 w_current=w_cur,
                 one_way_cost_bps=opt_one_way_cost_bps,
                 uncertainty_step_bps=u_t,
+                tradable_mask=valid_c0,
                 risk_aversion=risk_aversion,
                 uncertainty_aversion=uncertainty_aversion,
                 turnover_amortization=turnover_amortization,
@@ -732,13 +782,14 @@ def simulate_cost_aware_xs_portfolio(
             )
             act = decision["action"]
             action_counts[act] = action_counts.get(act, 0) + 1
-            w_new = np.where(valid_c0, decision["weights"], 0.0)
+            w_new = decision["weights"]
             tgt_notional = w_new * prev_eq
-            trade_usd = float(np.sum(np.abs(tgt_notional - notional)))
+            # Execute trades strictly on tradable symbols; halted/missing-price symbols hold existing qty untouched
+            trade_usd = float(np.sum(np.abs(tgt_notional[valid_c0] - notional[valid_c0])))
             if trade_usd / prev_eq > 1e-6:
                 fee_usd += fee_one_way_frac * trade_usd
                 tot_turnover += trade_usd / prev_eq
-                qty = np.where(valid_c0, tgt_notional / np.maximum(c0, 1e-12), 0.0)
+                qty = np.where(valid_c0, tgt_notional / np.maximum(c0, 1e-12), qty)
                 n_rebal += 1
             else:
                 n_skipped += 1

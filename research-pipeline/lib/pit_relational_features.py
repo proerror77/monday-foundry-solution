@@ -37,7 +37,9 @@ CONSTRAINT_RELATIONAL_FEATURES: Tuple[str, ...] = (
     "inventory_tradability_score",
 )
 
-_PREFIX_MULT_RE = re.compile(r"^(1000000|100000|10000|1000|[kKmM])(?=[A-Z])")
+_PREFIX_K_RE = re.compile(r"^k[A-Z0-9]{2,}(?:$|[-_/])")
+_LEAD_MULT_RE = re.compile(r"^(1000000|100000|10000|1000)(?=[A-Z])")
+_TRAIL_MULT_RE = re.compile(r"^[A-Z]+(1000000|100000|10000|1000)(?:USDT|USDC|USD|PERP|-)")
 
 
 def parse_utc_ms_strict(raw: Any) -> Optional[int]:
@@ -58,7 +60,20 @@ def parse_utc_ms_strict(raw: Any) -> Optional[int]:
 
 
 def _unit_multiplier(venue_symbol: str, instrument_props: Dict[str, Any]) -> float:
-    explicit = instrument_props.get("contractMultiplier") or instrument_props.get("unitMultiplier")
+    deriv_spec = (
+        instrument_props.get("derivativeSpec")
+        if isinstance(instrument_props.get("derivativeSpec"), dict)
+        else {}
+    )
+    explicit = (
+        deriv_spec.get("contractMultiplier")
+        if deriv_spec.get("contractMultiplier") is not None
+        else (
+            deriv_spec.get("unitMultiplier")
+            if deriv_spec.get("unitMultiplier") is not None
+            else (instrument_props.get("contractMultiplier") or instrument_props.get("unitMultiplier"))
+        )
+    )
     if explicit is not None:
         try:
             val = float(explicit)
@@ -66,16 +81,17 @@ def _unit_multiplier(venue_symbol: str, instrument_props: Dict[str, Any]) -> flo
                 return val
         except (TypeError, ValueError):
             pass
-    sym = str(venue_symbol or "").strip()
-    m = _PREFIX_MULT_RE.match(sym)
-    if not m:
-        return 1.0
-    tok = m.group(1)
-    if tok in ("k", "K"):
+    raw = str(venue_symbol or "").strip()
+    if _PREFIX_K_RE.match(raw):
         return 1000.0
-    if tok in ("m", "M"):
-        return 1_000_000.0
-    return float(tok)
+    upper = raw.upper()
+    m_lead = _LEAD_MULT_RE.match(upper)
+    if m_lead:
+        return float(m_lead.group(1))
+    m_trail = _TRAIL_MULT_RE.match(upper)
+    if m_trail:
+        return float(m_trail.group(1))
+    return 1.0
 
 
 def _prop_dict(obj: Dict[str, Any]) -> Dict[str, Any]:
@@ -110,6 +126,7 @@ def extract_pit_relational_feature_panel(
     as_of_timestamps: Sequence[Any],
     primary_venue_code: str = "bybit",
     transfer_corridors: Sequence[Dict[str, Any]] = (),
+    settlement_units: Sequence[Dict[str, Any]] = (),
     synthetic_parities: Optional[Dict[str, Sequence[Tuple[str, float]]]] = None,
     max_age_seconds: int = 1800,
     require_ingested_at: bool = True,
@@ -149,12 +166,25 @@ def extract_pit_relational_feature_panel(
     venue_by_id = {_obj_id(v, "venueId"): _prop_dict(v) for v in venues}
     mkt_by_id = {_obj_id(m, "marketId"): _prop_dict(m) for m in markets}
 
+    # Map SettlementUnit -> custodyVenueRef so TransferCorridor (fromUnitRef / toUnitRef) resolves to venues
+    unit_venue_by_id: Dict[str, str] = {}
+    for su in settlement_units:
+        sup = _prop_dict(su)
+        su_id = _obj_id(su, "settlementUnitId") or str(sup.get("unitId") or "")
+        v_ref = sup.get("custodyVenueRef") or sup.get("venueRef")
+        if su_id and v_ref:
+            unit_venue_by_id[su_id] = str(v_ref)
+
     # Index active corridor availability per venue pair / venue
     paused_venues: set[str] = set()
     for tc in transfer_corridors:
         tp = _prop_dict(tc)
-        st = str(tp.get("status") or "active").lower()
-        if st in ("paused", "halted", "degraded", "disabled"):
+        st = str(tp.get("status") or tp.get("corridorState") or "active").lower()
+        if st in ("paused", "halted", "degraded", "disabled", "suspended", "congested"):
+            for unit_key in ("fromUnitRef", "toUnitRef", "sourceUnitRef", "targetUnitRef"):
+                uid_ref = str(tp.get(unit_key) or "")
+                if uid_ref and uid_ref in unit_venue_by_id:
+                    paused_venues.add(unit_venue_by_id[uid_ref])
             for k in ("fromVenueRef", "toVenueRef", "sourceVenueRef", "targetVenueRef"):
                 if tp.get(k):
                     paused_venues.add(str(tp[k]))
@@ -173,7 +203,13 @@ def extract_pit_relational_feature_panel(
         if ev_ms is None:
             invalid_event_count += 1
             continue
-        raw_ing = rp.get("ingestedAt") or rp.get("observedAt") or rp.get("receivedAt")
+        # Recognize MondayV3's canonical MarketRegime availability timestamp `knownAt` first
+        raw_ing = (
+            rp.get("knownAt")
+            or rp.get("ingestedAt")
+            or rp.get("observedAt")
+            or rp.get("receivedAt")
+        )
         ing_ms = parse_utc_ms_strict(raw_ing)
         if ing_ms is None:
             if require_ingested_at:
