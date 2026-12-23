@@ -278,7 +278,9 @@ test('NBA cross-market projector bounds relations by month, preserves missing bo
       fetchImpl: fakeFetch,
     });
     assert.equal(pushed.timeSeriesIngested, builtA.timeSeriesPoints.length);
-    assert.ok(calls.some((c) => c.url.endsWith('/ingest_time_series')));
+    const tsCalls = calls.filter((c) => c.url.endsWith('/ingest_time_series'));
+    assert.equal(tsCalls.length, builtA.timeSeriesPoints.length);
+    assert.ok(tsCalls.every((c) => typeof c.body.datasource === 'string' && c.body.datasource.endsWith('Source')));
     assert.equal(pushed.liveEngineScan.actionableCount, 1);
   } finally {
     rmSync(dir, { recursive: true, force: true });

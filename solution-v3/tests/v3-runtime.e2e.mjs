@@ -744,6 +744,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     for (const pt of nbaBuilt.timeSeriesPoints) {
       await apolloClient.service('ingest_time_series', {
         sync: pt.sync,
+        ...(pt.datasource ? { datasource: pt.datasource } : {}),
         seriesId: pt.seriesId,
         points: [{ ts: pt.ts, value: pt.value }],
       });

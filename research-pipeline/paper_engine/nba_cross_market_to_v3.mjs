@@ -427,7 +427,7 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
             : {}),
         },
       });
-      timeSeriesPoints.push({ sync: 'market-mid-price', seriesId: polyMktId, ts: observedIso, value: polyMid });
+      timeSeriesPoints.push({ sync: 'market-mid-price', datasource: 'MarketSource', seriesId: polyMktId, ts: observedIso, value: polyMid });
 
       regimes.push({
         key: `src:regime:polymarket:${g.poly_slug}:${sc.team}`,
@@ -478,7 +478,7 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
             priceSeriesRef: { sync: 'market-mid-price', seriesId: kalshiMktId, valueKind: 'numeric', unit: 'quote_price' },
           },
         });
-        timeSeriesPoints.push({ sync: 'market-mid-price', seriesId: kalshiMktId, ts: observedIso, value: kMid });
+        timeSeriesPoints.push({ sync: 'market-mid-price', datasource: 'MarketSource', seriesId: kalshiMktId, ts: observedIso, value: kMid });
 
         regimes.push({
           key: `src:regime:kalshi:${g.kalshi_event_ticker}-${sc.team}`,
@@ -801,8 +801,8 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
   }];
 
   timeSeriesPoints.push(
-    { sync: 'portfolio-equity-usd', seriesId: portfolioId, ts: observedIso, value: eqUsd },
-    { sync: 'mandate-net-bps', seriesId: mandateId, ts: observedIso, value: Number(retBps.toFixed(4)) },
+    { sync: 'portfolio-equity-usd', datasource: 'PortfolioSource', seriesId: portfolioId, ts: observedIso, value: eqUsd },
+    { sync: 'mandate-net-bps', datasource: 'TradingMandateSource', seriesId: mandateId, ts: observedIso, value: Number(retBps.toFixed(4)) },
   );
 
   const orderedBatches = [
@@ -918,6 +918,7 @@ export async function pushToLiveFoundry({
     if (!Number.isFinite(pt.value)) continue;
     await defaultFoundryPost(foundryUrl, token, '/ontology/services/ingest_time_series', {
       sync: pt.sync,
+      ...(pt.datasource ? { datasource: pt.datasource } : {}),
       seriesId: pt.seriesId,
       points: [{ ts: pt.ts, value: pt.value }],
       _organization: org,
