@@ -636,10 +636,711 @@ test('MondayV3 ScanCrossVenueFundingOpportunities blocks +30s future events, +1h
   assert.equal(res24.opportunities.length, 1);
   assert.equal(res24.opportunities[0].grossSpreadBpsPerHour, 2);
 
-  // 1h strictPit scan (1h net edge ~ -21 bps < 0, even though 24h net edge is +25 bps) excludes the losing 1h trade!
-  const res1hStrict = await v3Queries.ScanCrossVenueFundingOpportunities(
-    { asOf, holdingHours: 1, minNetEdge24hBps: 0, strictPit: true },
+  // 1h scan EVEN WITHOUT strictPit: true (default mode) excludes the -21 bps 1h loser!
+  const res1hDefault = await v3Queries.ScanCrossVenueFundingOpportunities(
+    { asOf, holdingHours: 1, minNetEdge24hBps: 0 },
     { objects },
   );
-  assert.equal(res1hStrict.opportunities.length, 0);
+  assert.equal(res1hDefault.opportunities.length, 0);
+
+  // Default live-clock mode (NO asOf, NO strictPit) ALSO enforces 0ms future tolerance on +30s eventAt and +1h late knownAt!
+  const nowMs = Date.now();
+  const liveTables = {
+    ...tables,
+    MarketRegime: [
+      {
+        ref: { id: 'r:bn:now' },
+        properties: {
+          marketRef: 'm:bn:btc',
+          eventAt: new Date(nowMs - 20_000).toISOString(),
+          knownAt: new Date(nowMs - 15_000).toISOString(),
+          bidPrice: 89995,
+          askPrice: 90005,
+          fundingIntervalHours: 8,
+          fundingRateBpsPerHour: -0.5,
+          pricingSurface: { volume24hUsd: 50_000_000 },
+        },
+      },
+      {
+        ref: { id: 'r:bb:now' },
+        properties: {
+          marketRef: 'm:bb:btc',
+          eventAt: new Date(nowMs - 20_000).toISOString(),
+          knownAt: new Date(nowMs - 15_000).toISOString(),
+          bidPrice: 89995,
+          askPrice: 90005,
+          fundingIntervalHours: 8,
+          fundingRateBpsPerHour: 1.5,
+          pricingSurface: { volume24hUsd: 50_000_000 },
+        },
+      },
+      {
+        ref: { id: 'r:bb:future30s-live' },
+        properties: {
+          marketRef: 'm:bb:btc',
+          eventAt: new Date(nowMs + 30_000).toISOString(),
+          knownAt: new Date(nowMs + 30_000).toISOString(),
+          bidPrice: 89995,
+          askPrice: 90005,
+          fundingIntervalHours: 8,
+          fundingRateBpsPerHour: 99.0,
+          pricingSurface: { volume24hUsd: 50_000_000 },
+        },
+      },
+      {
+        ref: { id: 'r:bn:late1h-live' },
+        properties: {
+          marketRef: 'm:bn:btc',
+          eventAt: new Date(nowMs - 10_000).toISOString(),
+          knownAt: new Date(nowMs + 3_600_000).toISOString(),
+          bidPrice: 89995,
+          askPrice: 90005,
+          fundingIntervalHours: 8,
+          fundingRateBpsPerHour: -99.0,
+          pricingSurface: { volume24hUsd: 50_000_000 },
+        },
+      },
+    ],
+  };
+  const liveObjects = {
+    async query({ type }) {
+      return { items: liveTables[type] ?? [], nextPageToken: null };
+    },
+  };
+  const liveRes24 = await v3Queries.ScanCrossVenueFundingOpportunities(
+    { holdingHours: 24, minNetEdge24hBps: 0 },
+    { objects: liveObjects },
+  );
+  assert.equal(liveRes24.opportunities.length, 1);
+  assert.equal(liveRes24.opportunities[0].grossSpreadBpsPerHour, 2, 'Default live scan must exclude +30s future and +1h late arrival observations');
+
+  const liveRes1h = await v3Queries.ScanCrossVenueFundingOpportunities(
+    { holdingHours: 1, minNetEdge24hBps: 0 },
+    { objects: liveObjects },
+  );
+  assert.equal(liveRes1h.opportunities.length, 0, 'Default 1h scan must exclude negative 1h net edge even when 24h net edge is positive');
+});
+
+test('CompileMandateToRustBundle compiles TargetExposure XsPolicy LoadAllocatorPolicy mandates and blocks live execution fail-closed', async () => {
+  const { queries: v3Queries } = await import('../solution-v3/handlers/queries.mjs');
+  const sha = 'a'.repeat(64);
+  const store = new Map([
+    ['ExecutionVenue:src:venue:bybit', {
+      ref: { type: 'ExecutionVenue', id: 'src:venue:bybit' },
+      properties: { venueId: 'src:venue:bybit', venueCode: 'bybit', exchangeModel: 'cex', status: 'active', capabilities: { supportsPostOnly: true } },
+    }],
+    ['Instrument:src:inst:perp:btc', {
+      ref: { type: 'Instrument', id: 'src:inst:perp:btc' },
+      properties: {
+        instrumentId: 'src:inst:perp:btc',
+        productKind: 'perpetual',
+        payoffShape: 'linear',
+        derivativeSpec: { underlyingAssetId: 'BTC', settlementAssetId: 'USDT', payoff: 'linear' },
+        status: 'trading',
+      },
+    }],
+    ['Instrument:src:inst:perp:eth', {
+      ref: { type: 'Instrument', id: 'src:inst:perp:eth' },
+      properties: {
+        instrumentId: 'src:inst:perp:eth',
+        productKind: 'perpetual',
+        payoffShape: 'linear',
+        derivativeSpec: { underlyingAssetId: 'ETH', settlementAssetId: 'USDT', payoff: 'linear' },
+        status: 'trading',
+      },
+    }],
+    ['Instrument:src:inst:perp:sol', {
+      ref: { type: 'Instrument', id: 'src:inst:perp:sol' },
+      properties: {
+        instrumentId: 'src:inst:perp:sol',
+        productKind: 'perpetual',
+        payoffShape: 'linear',
+        derivativeSpec: { underlyingAssetId: 'SOL', settlementAssetId: 'USDT', payoff: 'linear' },
+        status: 'trading',
+      },
+    }],
+    ['Market:src:mkt:bybit:btcusdt', {
+      ref: { type: 'Market', id: 'src:mkt:bybit:btcusdt' },
+      properties: {
+        marketId: 'src:mkt:bybit:btcusdt',
+        venueRef: 'src:venue:bybit',
+        instrumentRef: 'src:inst:perp:btc',
+        venueSymbol: 'BTCUSDT',
+        status: 'trading',
+        precisionSpec: { tickSize: '0.1', lotSize: '0.001', minNotionalUsd: 5 },
+      },
+    }],
+    ['Market:src:mkt:bybit:ethusdt', {
+      ref: { type: 'Market', id: 'src:mkt:bybit:ethusdt' },
+      properties: {
+        marketId: 'src:mkt:bybit:ethusdt',
+        venueRef: 'src:venue:bybit',
+        instrumentRef: 'src:inst:perp:eth',
+        venueSymbol: 'ETHUSDT',
+        status: 'trading',
+        precisionSpec: { tickSize: '0.01', lotSize: '0.01', minNotionalUsd: 5 },
+      },
+    }],
+    ['PlaybookProgram:gov:prog:r28-xs', {
+      ref: { type: 'PlaybookProgram', id: 'gov:prog:r28-xs' },
+      properties: {
+        programId: 'gov:prog:r28-xs',
+        archetype: 'TargetExposure',
+        paradigm: 'trend_alpha',
+        executionRules: { legFailurePolicy: 'passive_flatten' },
+        sealedEvaluationConclusion: 'meets_objectives',
+        sealedEvaluationHash: sha,
+      },
+    }],
+    ['RiskPolicy:gov:risk:xs', {
+      ref: { type: 'RiskPolicy', id: 'gov:risk:xs' },
+      properties: {
+        policyId: 'gov:risk:xs',
+        allowLiveExecution: true,
+        maxOrderNotionalUsd: 250,
+        maxAbsDeltaUsd: 500,
+        maxSlippageBps: 12,
+        dailyKillSwitchPct: -3.0,
+      },
+    }],
+    ['TradingMandate:gov:m:xs-shadow', {
+      ref: { type: 'TradingMandate', id: 'gov:m:xs-shadow' },
+      properties: {
+        mandateId: 'gov:m:xs-shadow',
+        programRef: 'gov:prog:r28-xs',
+        riskPolicyRef: 'gov:risk:xs',
+        environment: 'shadow',
+        allocatedCapital: { assetId: 'USDT', amount: '1000' },
+        targetMarketRefs: ['src:mkt:bybit:btcusdt', 'src:mkt:bybit:ethusdt'],
+        configDigest: sha,
+      },
+    }],
+    ['TradingMandate:gov:m:xs-live', {
+      ref: { type: 'TradingMandate', id: 'gov:m:xs-live' },
+      properties: {
+        mandateId: 'gov:m:xs-live',
+        programRef: 'gov:prog:r28-xs',
+        riskPolicyRef: 'gov:risk:xs',
+        environment: 'live_small',
+        marginAccountRefs: ['src:acct:bybit:1'],
+        allocatedCapital: { assetId: 'USDT', amount: '1000' },
+        targetMarketRefs: ['src:mkt:bybit:btcusdt', 'src:mkt:bybit:ethusdt'],
+        configDigest: sha,
+      },
+    }],
+  ]);
+  const objects = {
+    async read(ref) {
+      const hit = store.get(`${ref.type}:${ref.id}`);
+      if (!hit) throw new Error(`Not found: ${ref.type}:${ref.id}`);
+      return hit;
+    },
+    async follow() {
+      return [];
+    },
+    async query() {
+      return { items: [], nextPageToken: null };
+    },
+  };
+
+  const shadowCompiled = await v3Queries.CompileMandateToRustBundle(
+    { mandate: { type: 'TradingMandate', id: 'gov:m:xs-shadow' } },
+    { objects },
+  );
+  assert.equal(shadowCompiled.compatible, true);
+  assert.deepEqual(shadowCompiled.runtimeContract.allowedIntentTypes, ['LoadAllocatorPolicy', 'StartShadow']);
+  assert.equal(shadowCompiled.runtimeContract.artifactKind, 'XsPolicy');
+  assert.equal(shadowCompiled.runtimeContract.allowLiveExecution, false);
+  assert.equal(shadowCompiled.runtimeContract.symbolPrecisions.length, 2);
+  assert.equal(shadowCompiled.xsPolicyAllocatorSpec.venue, 'bybit');
+  assert.equal(shadowCompiled.xsPolicyAllocatorSpec.market, 'linear');
+  assert.equal(shadowCompiled.xsPolicyAllocatorSpec.live_execution_permitted, false);
+
+  // Binance TargetExposure mandate derives market === 'usdm' and preserves explicit 0 risk limits without truthy fallback
+  store.set('ExecutionVenue:src:venue:binance', {
+    ref: { type: 'ExecutionVenue', id: 'src:venue:binance' },
+    properties: { venueId: 'src:venue:binance', venueCode: 'binance', exchangeModel: 'cex', status: 'active', capabilities: { supportsPostOnly: true } },
+  });
+  store.set('Market:src:mkt:bn:btcusdt', {
+    ref: { type: 'Market', id: 'src:mkt:bn:btcusdt' },
+    properties: {
+      marketId: 'src:mkt:bn:btcusdt',
+      venueRef: 'src:venue:binance',
+      instrumentRef: 'src:inst:perp:btc',
+      venueSymbol: 'BTCUSDT',
+      status: 'trading',
+      precisionSpec: { tickSize: '0.1', lotSize: '0.001', minNotionalUsd: 5 },
+    },
+  });
+  store.set('Market:src:mkt:bn:ethusdt', {
+    ref: { type: 'Market', id: 'src:mkt:bn:ethusdt' },
+    properties: {
+      marketId: 'src:mkt:bn:ethusdt',
+      venueRef: 'src:venue:binance',
+      instrumentRef: 'src:inst:perp:eth',
+      venueSymbol: 'ETHUSDT',
+      status: 'trading',
+      precisionSpec: { tickSize: '0.01', lotSize: '0.01', minNotionalUsd: 5 },
+    },
+  });
+  store.set('RiskPolicy:gov:risk:zero-caps', {
+    ref: { type: 'RiskPolicy', id: 'gov:risk:zero-caps' },
+    properties: {
+      policyId: 'gov:risk:zero-caps',
+      allowLiveExecution: false,
+      maxOrderNotionalUsd: 0,
+      maxAbsDeltaUsd: 0,
+      maxSlippageBps: 0,
+      dailyKillSwitchPct: 0,
+    },
+  });
+  store.set('TradingMandate:gov:m:xs-bn-zero', {
+    ref: { type: 'TradingMandate', id: 'gov:m:xs-bn-zero' },
+    properties: {
+      mandateId: 'gov:m:xs-bn-zero',
+      programRef: 'gov:prog:r28-xs',
+      riskPolicyRef: 'gov:risk:zero-caps',
+      environment: 'shadow',
+      allocatedCapital: { assetId: 'USDT', amount: '1000' },
+      targetMarketRefs: ['src:mkt:bn:btcusdt', 'src:mkt:bn:ethusdt'],
+      configDigest: sha,
+    },
+  });
+  const bnZeroCompiled = await v3Queries.CompileMandateToRustBundle(
+    { mandate: { type: 'TradingMandate', id: 'gov:m:xs-bn-zero' } },
+    { objects },
+  );
+  assert.equal(bnZeroCompiled.compatible, true);
+  assert.equal(bnZeroCompiled.xsPolicyAllocatorSpec.venue, 'binance');
+  assert.equal(bnZeroCompiled.xsPolicyAllocatorSpec.market, 'usdm');
+  assert.equal(bnZeroCompiled.xsPolicyAllocatorSpec.starting_balance_usd, 1000);
+  assert.equal(bnZeroCompiled.xsPolicyAllocatorSpec.risk.max_symbol_exposure_usd, 0);
+  assert.equal(bnZeroCompiled.xsPolicyAllocatorSpec.risk.max_order_notional, 0);
+  assert.equal(bnZeroCompiled.xsPolicyAllocatorSpec.risk.max_slippage_bps, 0);
+  assert.equal(bnZeroCompiled.xsPolicyAllocatorSpec.risk.daily_kill_switch_pct, 0);
+
+  // Single-symbol universe (only BTCUSDT), missing BTCUSDT benchmark, or duplicate symbols MUST fail closed
+  store.set('TradingMandate:gov:m:xs-one-sym', {
+    ref: { type: 'TradingMandate', id: 'gov:m:xs-one-sym' },
+    properties: {
+      mandateId: 'gov:m:xs-one-sym',
+      programRef: 'gov:prog:r28-xs',
+      riskPolicyRef: 'gov:risk:zero-caps',
+      environment: 'shadow',
+      allocatedCapital: { assetId: 'USDT', amount: '1000' },
+      targetMarketRefs: ['src:mkt:bn:btcusdt'],
+      configDigest: sha,
+    },
+  });
+  const oneSymCompiled = await v3Queries.CompileMandateToRustBundle(
+    { mandate: { type: 'TradingMandate', id: 'gov:m:xs-one-sym' } },
+    { objects },
+  );
+  assert.equal(oneSymCompiled.compatible, false);
+  assert.ok(oneSymCompiled.compatibilityIssues.includes('xs_policy_invalid_universe_size:1'));
+
+  store.set('Market:src:mkt:bn:solusdt', {
+    ref: { type: 'Market', id: 'src:mkt:bn:solusdt' },
+    properties: {
+      marketId: 'src:mkt:bn:solusdt',
+      venueRef: 'src:venue:binance',
+      instrumentRef: 'src:inst:perp:sol',
+      venueSymbol: 'SOLUSDT',
+      status: 'trading',
+      precisionSpec: { tickSize: '0.01', lotSize: '0.1', minNotionalUsd: 5 },
+    },
+  });
+  store.set('TradingMandate:gov:m:xs-no-btc', {
+    ref: { type: 'TradingMandate', id: 'gov:m:xs-no-btc' },
+    properties: {
+      mandateId: 'gov:m:xs-no-btc',
+      programRef: 'gov:prog:r28-xs',
+      riskPolicyRef: 'gov:risk:zero-caps',
+      environment: 'shadow',
+      allocatedCapital: { assetId: 'USDT', amount: '1000' },
+      targetMarketRefs: ['src:mkt:bn:ethusdt', 'src:mkt:bn:solusdt'],
+      configDigest: sha,
+    },
+  });
+  const noBtcCompiled = await v3Queries.CompileMandateToRustBundle(
+    { mandate: { type: 'TradingMandate', id: 'gov:m:xs-no-btc' } },
+    { objects },
+  );
+  assert.equal(noBtcCompiled.compatible, false);
+  assert.ok(noBtcCompiled.compatibilityIssues.includes('xs_policy_requires_btcusdt_benchmark:gov:m:xs-no-btc'));
+
+  // Non-USD allocatedCapital denomination or non-positive amount MUST fail closed instead of deriving bogus USD limits
+  store.set('TradingMandate:gov:m:xs-eth-cap', {
+    ref: { type: 'TradingMandate', id: 'gov:m:xs-eth-cap' },
+    properties: {
+      mandateId: 'gov:m:xs-eth-cap',
+      programRef: 'gov:prog:r28-xs',
+      riskPolicyRef: 'gov:risk:xs',
+      environment: 'shadow',
+      allocatedCapital: { assetId: 'ETH', amount: '10' },
+      targetMarketRefs: ['src:mkt:bybit:btcusdt', 'src:mkt:bybit:ethusdt'],
+      configDigest: sha,
+    },
+  });
+  const ethCapCompiled = await v3Queries.CompileMandateToRustBundle(
+    { mandate: { type: 'TradingMandate', id: 'gov:m:xs-eth-cap' } },
+    { objects },
+  );
+  assert.equal(ethCapCompiled.compatible, false);
+  assert.equal(ethCapCompiled.xsPolicyAllocatorSpec, null);
+  assert.ok(ethCapCompiled.compatibilityIssues.includes('unsupported_xs_policy_capital_denomination:ETH'));
+
+  // Market missing positive minNotionalUsd MUST fail closed (`missing_or_invalid_market_precision`)
+  store.set('Market:src:mkt:bn:nomin', {
+    ref: { type: 'Market', id: 'src:mkt:bn:nomin' },
+    properties: {
+      marketId: 'src:mkt:bn:nomin',
+      venueRef: 'src:venue:binance',
+      instrumentRef: 'src:inst:perp:sol',
+      venueSymbol: 'SOLUSDT',
+      status: 'trading',
+      precisionSpec: { tickSize: '0.01', lotSize: '0.1' },
+    },
+  });
+  store.set('TradingMandate:gov:m:xs-nomin', {
+    ref: { type: 'TradingMandate', id: 'gov:m:xs-nomin' },
+    properties: {
+      mandateId: 'gov:m:xs-nomin',
+      programRef: 'gov:prog:r28-xs',
+      riskPolicyRef: 'gov:risk:zero-caps',
+      environment: 'shadow',
+      allocatedCapital: { assetId: 'USDT', amount: '1000' },
+      targetMarketRefs: ['src:mkt:bn:btcusdt', 'src:mkt:bn:nomin'],
+      configDigest: sha,
+    },
+  });
+  const noMinCompiled = await v3Queries.CompileMandateToRustBundle(
+    { mandate: { type: 'TradingMandate', id: 'gov:m:xs-nomin' } },
+    { objects },
+  );
+  assert.equal(noMinCompiled.compatible, false);
+  assert.ok(noMinCompiled.compatibilityIssues.includes('missing_or_invalid_market_precision:src:mkt:bn:nomin'));
+
+  // Spot or inverse instruments on Bybit/Binance MUST fail closed instead of silently compiling as `linear` / `usdm` perpetuals!
+  store.set('Instrument:src:inst:spot:btc', {
+    ref: { type: 'Instrument', id: 'src:inst:spot:btc' },
+    properties: { instrumentId: 'src:inst:spot:btc', productKind: 'spot', status: 'trading' },
+  });
+  store.set('Instrument:src:inst:spot:eth', {
+    ref: { type: 'Instrument', id: 'src:inst:spot:eth' },
+    properties: { instrumentId: 'src:inst:spot:eth', productKind: 'spot', status: 'trading' },
+  });
+  store.set('Market:src:mkt:bybit:spot:btcusdt', {
+    ref: { type: 'Market', id: 'src:mkt:bybit:spot:btcusdt' },
+    properties: {
+      marketId: 'src:mkt:bybit:spot:btcusdt',
+      venueRef: 'src:venue:bybit',
+      instrumentRef: 'src:inst:spot:btc',
+      venueSymbol: 'BTCUSDT',
+      status: 'trading',
+      precisionSpec: { tickSize: '0.1', lotSize: '0.0001', minNotionalUsd: 5 },
+    },
+  });
+  store.set('Market:src:mkt:bybit:spot:ethusdt', {
+    ref: { type: 'Market', id: 'src:mkt:bybit:spot:ethusdt' },
+    properties: {
+      marketId: 'src:mkt:bybit:spot:ethusdt',
+      venueRef: 'src:venue:bybit',
+      instrumentRef: 'src:inst:spot:eth',
+      venueSymbol: 'ETHUSDT',
+      status: 'trading',
+      precisionSpec: { tickSize: '0.01', lotSize: '0.001', minNotionalUsd: 5 },
+    },
+  });
+  store.set('TradingMandate:gov:m:xs-spot', {
+    ref: { type: 'TradingMandate', id: 'gov:m:xs-spot' },
+    properties: {
+      mandateId: 'gov:m:xs-spot',
+      programRef: 'gov:prog:r28-xs',
+      riskPolicyRef: 'gov:risk:xs',
+      environment: 'shadow',
+      allocatedCapital: { assetId: 'USDT', amount: '1000' },
+      targetMarketRefs: ['src:mkt:bybit:spot:btcusdt', 'src:mkt:bybit:spot:ethusdt'],
+      configDigest: sha,
+    },
+  });
+  const spotCompiled = await v3Queries.CompileMandateToRustBundle(
+    { mandate: { type: 'TradingMandate', id: 'gov:m:xs-spot' } },
+    { objects },
+  );
+  assert.equal(spotCompiled.compatible, false);
+  assert.equal(spotCompiled.xsPolicyAllocatorSpec, null);
+  assert.equal(spotCompiled.runtimeContract.symbolPrecisions.length, 0);
+  assert.ok(spotCompiled.compatibilityIssues.includes('unsupported_xs_instrument_product_kind:src:mkt:bybit:spot:btcusdt:spot'));
+
+  store.set('Instrument:src:inst:inv:btc', {
+    ref: { type: 'Instrument', id: 'src:inst:inv:btc' },
+    properties: {
+      instrumentId: 'src:inst:inv:btc',
+      productKind: 'perpetual',
+      payoffShape: 'linear',
+      derivativeSpec: { underlyingAssetId: 'BTC', settlementAssetId: 'BTC', payoff: 'inverse' },
+      status: 'trading',
+    },
+  });
+  store.set('Market:src:mkt:bybit:inv:btc', {
+    ref: { type: 'Market', id: 'src:mkt:bybit:inv:btc' },
+    properties: {
+      marketId: 'src:mkt:bybit:inv:btc',
+      venueRef: 'src:venue:bybit',
+      instrumentRef: 'src:inst:inv:btc',
+      venueSymbol: 'BTCUSDT',
+      status: 'trading',
+      precisionSpec: { tickSize: '0.5', lotSize: '1', minNotionalUsd: 1 },
+    },
+  });
+  store.set('TradingMandate:gov:m:xs-inv', {
+    ref: { type: 'TradingMandate', id: 'gov:m:xs-inv' },
+    properties: {
+      mandateId: 'gov:m:xs-inv',
+      programRef: 'gov:prog:r28-xs',
+      riskPolicyRef: 'gov:risk:xs',
+      environment: 'shadow',
+      allocatedCapital: { assetId: 'USDT', amount: '1000' },
+      targetMarketRefs: ['src:mkt:bybit:inv:btc', 'src:mkt:bybit:ethusdt'],
+      configDigest: sha,
+    },
+  });
+  const invCompiled = await v3Queries.CompileMandateToRustBundle(
+    { mandate: { type: 'TradingMandate', id: 'gov:m:xs-inv' } },
+    { objects },
+  );
+  assert.equal(invCompiled.compatible, false);
+  assert.equal(invCompiled.xsPolicyAllocatorSpec, null);
+  assert.ok(invCompiled.compatibilityIssues.includes('unsupported_xs_derivative_payoff:src:mkt:bybit:inv:btc:inverse'));
+
+  const liveCompiled = await v3Queries.CompileMandateToRustBundle(
+    { mandate: { type: 'TradingMandate', id: 'gov:m:xs-live' } },
+    { objects },
+  );
+  assert.equal(liveCompiled.compatible, false);
+  assert.ok(
+    liveCompiled.compatibilityIssues.some((i) => i.startsWith('xs_policy_allocator_live_execution_disabled:')),
+    'TargetExposure XsPolicy must remain fail-closed disabled for live_small execution',
+  );
+});
+
+test('Field-level edit_policy service schema and resolveObjectState preserve Opportunity.executable & triageNotes under user_wins while refreshing stream latest_value fields', async () => {
+  const { resolveObjectState, conflictPolicySchema } = await import('@mdn-foundry/engine/packages/runtime/edit-history.js');
+  const { upgradeEditPolicyServiceMap } = await import('../docker/edit-policy-service.mjs');
+  const { z } = await import('zod');
+
+  const baseSchema = z.strictObject({ type: z.string(), policy: conflictPolicySchema });
+  const services = new Map([
+    ['edit_policy', {
+      schema: baseSchema,
+      mcpInputSchema: baseSchema,
+      description: 'Configure source and user edit conflict resolution.',
+      write: true,
+      invoke: async () => ({}),
+    }],
+  ]);
+  upgradeEditPolicyServiceMap(services, { db: {}, metadata: { active: async () => ({}) }, ontologyId: 'MondayV3' });
+  const parsed = services.get('edit_policy').schema.parse({
+    type: 'Opportunity',
+    policy: 'user_wins',
+    propertyPolicies: {
+      rejectionReason: 'latest_value',
+      riskState: 'latest_value',
+      costBreakdown: 'latest_value',
+    },
+  });
+  assert.equal(parsed.propertyPolicies.riskState, 'latest_value');
+
+  const resolved = resolveObjectState(
+    [{
+      source: 'OpportunitySource',
+      observed_at: '2026-12-23T10:05:00.000Z',
+      properties: {
+        opportunityId: 'src:opp:1',
+        executable: false,
+        riskState: 'bounded',
+        rejectionReason: 'none',
+        costBreakdown: { totalCostBps: 11.5, coverage: 'complete' },
+      },
+    }],
+    {
+      created: false,
+      deleted: false,
+      overrides: {
+        executable: { value: false, at: '2026-12-23T10:00:00.000Z' },
+        triageNotes: { value: 'Operator hold note', at: '2026-12-23T10:00:00.000Z' },
+        riskState: { value: 'rejected', at: '2026-12-23T10:00:00.000Z' },
+        rejectionReason: { value: 'stale_quote', at: '2026-12-23T10:00:00.000Z' },
+        costBreakdown: { value: { totalCostBps: 50.0, coverage: 'partial' }, at: '2026-12-23T10:00:00.000Z' },
+      },
+    },
+    parsed,
+  );
+  assert.equal(resolved.value.executable, false);
+  assert.equal(resolved.value.triageNotes, 'Operator hold note');
+  assert.equal(resolved.value.riskState, 'bounded');
+  assert.equal(resolved.value.rejectionReason, 'none');
+  assert.equal(resolved.value.costBreakdown.totalCostBps, 11.5);
+});
+
+test('R10, R27, R29, and R30 use dynamic purged inner-CV Ridge shrinkage and consistent winning-model PolicyBundleV1 / NO_PROMOTION export', () => {
+  const py = `
+import ast, json, pathlib, sys
+sys.path.insert(0, 'research-pipeline')
+
+# 1. Static AST verification across R10, R27, R29, R30 (runs on every CI host even without numpy)
+for worker_rel in (
+    'research-pipeline/pipeline_worker_r10.py',
+    'research-pipeline/pipeline_worker_r27_micro_dl_foundry.py',
+    'research-pipeline/pipeline_worker_r29_micro_mm_foundry.py',
+    'research-pipeline/pipeline_worker_r30_ofp_cascade_foundry.py',
+):
+    src = pathlib.Path(worker_rel).read_text()
+    ast.parse(src, filename=worker_rel)
+    assert 'fit_purged_ts_cv_ridge' in src, f'{worker_rel} missing fit_purged_ts_cv_ridge'
+    if worker_rel != 'research-pipeline/pipeline_worker_r10.py':
+        assert 'build_general_policy_bundle_v1' in src, f'{worker_rel} missing build_general_policy_bundle_v1'
+        assert 'policy_bundle_v1.json' in src, f'{worker_rel} missing policy_bundle_v1.json export'
+        assert 'NO_PROMOTION' in src, f'{worker_rel} missing NO_PROMOTION gate'
+
+try:
+    import numpy as np
+except ImportError:
+    print(json.dumps({'ok': True, 'mode': 'ast_only'}))
+    sys.exit(0)
+
+from lib.weak_signal_optimizer import build_general_policy_bundle_v1, fit_purged_ts_cv_ridge
+
+# 2. Verify fit_purged_ts_cv_ridge enforces strict purge_bars gap and adapts lambda to SNR
+rng = np.random.default_rng(2026)
+t_idx = np.repeat(np.arange(0, 600), 6)
+X_sig = rng.standard_normal((len(t_idx), 10))
+true_w = np.array([1.5, -1.2, 0.8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+y_high_snr = (X_sig @ true_w)[:, None] + 0.15 * rng.standard_normal((len(t_idx), 1))
+y_pure_noise = 5.0 * rng.standard_normal((len(t_idx), 1))
+
+fit_hi = fit_purged_ts_cv_ridge(X_sig, np.hstack([y_high_snr, y_pure_noise]), t_idx, purge_bars=72, fit_intercept=True)
+for itr_lo, itr_hi, iva_lo, iva_hi in fit_hi['inner_splits']:
+    assert iva_lo - itr_hi >= 72, f'Purge violation: {iva_lo} - {itr_hi} < 72'
+assert fit_hi['selected_lambdas'][0] < fit_hi['selected_lambdas'][1], (
+    f'Expected lower lambda on high-SNR head than noise head, got {fit_hi[\"selected_lambdas\"]}'
+)
+
+# 3. Verify build_general_policy_bundle_v1 exports ONLY the purged-val winner (never blind OOS) and emits NO_PROMOTION when unprofitable
+ds_sha = '9' * 64
+evals_win = {
+    'arm1_ridge': {
+        'model_family': 'ridge_purged_inner_cv',
+        'val_gate_metrics': {'ret_pct': 1.85, 'max_dd_pct': 0.9, 'n_trades': 28, 'sharpe': 2.1},
+        'blind_oos_metrics': {'ret_pct': 0.95, 'max_dd_pct': 1.1, 'n_trades': 25},
+        'execution_policy': {'hurdle_bps': 12.0},
+    },
+    'arm3_tfm': {
+        'model_family': 'micro_transformer_3seed',
+        'val_gate_metrics': {'ret_pct': 0.40, 'max_dd_pct': 1.5, 'n_trades': 22, 'sharpe': 0.6},
+        'blind_oos_metrics': {'ret_pct': 4.50, 'max_dd_pct': 0.8, 'n_trades': 30},
+        'execution_policy': {'hurdle_bps': 15.0},
+    },
+}
+pb_ok = build_general_policy_bundle_v1(
+    study_id='test-micro-policy',
+    dataset_snapshot_digest=ds_sha,
+    sealed_holdout_from='2026-12-08T00:00:00Z',
+    data_window=['2026-12-03', '2026-12-07'],
+    symbols=['BTCUSDT', 'ETHUSDT'],
+    selection_basis='purged_validation_net_of_cost',
+    cost_model={'fee_rt_bps': 7.5},
+    risk_constraints={'max_val_dd_pct_gate': 15.0},
+    feature_spec={'n_channels': 18},
+    candidate_evaluations=evals_win,
+    artifact_files_by_arm={'arm1_ridge': {'r27_arm1_ridge.npz': {'sha256': 'a' * 64, 'bytes': 512}}},
+)
+assert pb_ok['promotable'] is True
+assert pb_ok['winning_arm'] == 'arm1_ridge', 'Must select purged-validation winner, never post-hoc blind OOS winner'
+assert 'r27_arm1_ridge.npz' in pb_ok['winning_artifact_files']
+
+# 3b. Eligibility filter BEFORE winner selection: an ineligible high-return/high-DD arm MUST NOT block a lower-return eligible arm!
+evals_dd_gate = {
+    'arm_overfit_high_dd': {
+        'model_family': 'deeplob_tcn_3seed',
+        'val_gate_metrics': {'ret_pct': 20.0, 'max_dd_pct': 18.0, 'n_trades': 40, 'sharpe': 2.5},
+        'blind_oos_metrics': {'ret_pct': -5.0, 'max_dd_pct': 20.0, 'n_trades': 35},
+    },
+    'arm_clean_low_dd': {
+        'model_family': 'ridge_purged_inner_cv',
+        'val_gate_metrics': {'ret_pct': 1.25, 'max_dd_pct': 1.1, 'n_trades': 24, 'sharpe': 1.4},
+        'blind_oos_metrics': {'ret_pct': 1.10, 'max_dd_pct': 1.2, 'n_trades': 22},
+    },
+}
+pb_elig = build_general_policy_bundle_v1(
+    study_id='test-micro-elig-filter',
+    dataset_snapshot_digest=ds_sha,
+    sealed_holdout_from='2026-12-08T00:00:00Z',
+    data_window=['2026-12-03', '2026-12-07'],
+    symbols=['BTCUSDT', 'ETHUSDT'],
+    selection_basis='purged_validation_net_of_cost',
+    cost_model={'fee_rt_bps': 7.5},
+    risk_constraints={'max_val_dd_pct_gate': 15.0},
+    feature_spec={'n_channels': 18},
+    candidate_evaluations=evals_dd_gate,
+    artifact_files_by_arm={
+        'arm_overfit_high_dd': {'tcn.npz': {'sha256': 'b' * 64, 'bytes': 512}},
+        'arm_clean_low_dd': {'ridge.npz': {'sha256': 'c' * 64, 'bytes': 256}},
+    },
+    max_val_dd_pct=15.0,
+)
+assert pb_elig['promotable'] is True
+assert pb_elig['winning_arm'] == 'arm_clean_low_dd', f'Expected eligible arm_clean_low_dd, got {pb_elig[\"winning_arm\"]}'
+
+evals_lose = {
+    'arm1_ridge': {
+        'model_family': 'ridge_purged_inner_cv',
+        'val_gate_metrics': {'ret_pct': -0.45, 'max_dd_pct': 2.1, 'n_trades': 20},
+        'blind_oos_metrics': {'ret_pct': 1.20, 'max_dd_pct': 1.0, 'n_trades': 18},
+    },
+}
+pb_no = build_general_policy_bundle_v1(
+    study_id='test-micro-policy-fail',
+    dataset_snapshot_digest=ds_sha,
+    sealed_holdout_from='2026-12-08T00:00:00Z',
+    data_window=['2026-12-03', '2026-12-07'],
+    symbols=['BTCUSDT', 'ETHUSDT'],
+    selection_basis='purged_validation_net_of_cost',
+    cost_model={'fee_rt_bps': 7.5},
+    risk_constraints={'max_val_dd_pct_gate': 15.0},
+    feature_spec={'n_channels': 18},
+    candidate_evaluations=evals_lose,
+    artifact_files_by_arm={'arm1_ridge': {'r27_arm1_ridge.npz': {'sha256': 'a' * 64, 'bytes': 512}}},
+)
+assert pb_no['promotable'] is False
+assert pb_no['promotion_status'] == 'NO_PROMOTION'
+assert pb_no['winning_arm'] is None
+assert pb_no['winning_artifact_files'] == {}
+
+# 4. Execute R10 train_ridge_scores(..., alpha=None) pure-NumPy purged inner-CV end-to-end
+import pipeline_worker_r10 as r10
+n_sym, T = 10, 420
+close = 100.0 * np.exp(np.cumsum(0.002 * rng.standard_normal((n_sym, T)), axis=1))
+funding = np.zeros((n_sym, T))
+btc_beta = np.ones((n_sym, T))
+cs_feats = {
+    'f1': r10.cs_rank_norm(rng.standard_normal((n_sym, T))),
+    'f2': r10.cs_rank_norm(rng.standard_normal((n_sym, T))),
+    'f3': r10.cs_rank_norm(rng.standard_normal((n_sym, T))),
+}
+scores_cv, coefs_cv, sel_alpha = r10.train_ridge_scores(
+    cs_feats, ['f1', 'f2', 'f3'], close, funding, btc_beta, 0, 24, 360, 24, None, beta_resid_target=True,
+)
+assert scores_cv.shape == (n_sym, T)
+assert sel_alpha > 0.0 and len(coefs_cv) == 3
+
+print(json.dumps({'ok': True, 'mode': 'full_numpy', 'selected_lambdas': fit_hi['selected_lambdas'], 'r10_alpha': sel_alpha}))
+`;
+  const stdout = execFileSync('python3', ['-B', '-c', py], {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+  });
+  const parsed = JSON.parse(stdout.trim());
+  assert.equal(parsed.ok, true);
 });

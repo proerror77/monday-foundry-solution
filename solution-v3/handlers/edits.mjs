@@ -548,9 +548,11 @@ export function createEdits({ domainRelations }) {
           executable: false,
         };
         if (typeof triageNotes === 'string' && triageNotes.trim()) {
+          const trimmed = triageNotes.trim().slice(0, 990);
+          patch.triageNotes = trimmed;
           patch.costBreakdown = {
             ...before,
-            unverifiedNotes: triageNotes.trim().slice(0, 990),
+            unverifiedNotes: trimmed,
           };
         }
         await graph.edit(opportunity, current.revision, patch);

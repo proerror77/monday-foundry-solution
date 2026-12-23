@@ -2115,6 +2115,15 @@ const queries = {
       const inst = mkp.instrumentRef
         ? await tryReadQuery(objects, { type: 'Instrument', id: mkp.instrumentRef })
         : null;
+      const quoteUnd = inst?.properties?.quoteUnderlyingRef
+        ? await tryReadQuery(objects, { type: 'Underlying', id: inst.properties.quoteUnderlyingRef })
+        : null;
+      const quoteUnit = mkp.quoteUnitRef
+        ? await tryReadQuery(objects, { type: 'SettlementUnit', id: mkp.quoteUnitRef })
+        : null;
+      const quoteUnitUnd = !quoteUnd && quoteUnit?.properties?.underlyingRef
+        ? await tryReadQuery(objects, { type: 'Underlying', id: quoteUnit.properties.underlyingRef })
+        : null;
       let vScopes = compiledScopesByVenue.get(mkp.venueRef);
       if (!vScopes) {
         vScopes = new Set(['all_venue']);
@@ -2124,6 +2133,7 @@ const queries = {
       if (pp.paradigm === 'cross_arb_carry') vScopes.add('funding_transfer');
       const vp = venue.properties ?? {};
       const caps = vp.capabilities ?? {};
+      const ip = inst?.properties ?? {};
 
       // Automatic Ontology-Driven physical capability validation against execution archetype!
       if (pp.archetype === 'ContinuousQuoting' && caps.supportsPostOnly === false) {
@@ -2137,8 +2147,18 @@ const queries = {
         marketId: mktId,
         venueId: mkp.venueRef,
         venueCode: vp.venueCode ?? mkp.venueRef,
+        venueExchangeModel: vp.exchangeModel ?? null,
+        venueStatus: vp.status ?? null,
+        instrumentId: mkp.instrumentRef ?? null,
+        instrumentFound: Boolean(inst),
+        productKind: ip.productKind ?? null,
+        payoffShape: ip.payoffShape ?? null,
+        derivativeSpec: ip.derivativeSpec ?? null,
+        instrumentStatus: ip.status ?? null,
+        quoteAssetSymbol: quoteUnd?.properties?.symbol ?? quoteUnitUnd?.properties?.symbol ?? null,
         venueSymbol: mkp.venueSymbol ?? mkp.title,
         mechanism: mkp.marketMechanism ?? 'order_book',
+        marketStatus: mkp.status ?? null,
         timeRegime: mkp.timeRegime ?? vp.timeRegime ?? 'continuous_clob',
         poolAddress: mkp.poolId ?? null,
         feePpm: mkp.feePpm ?? null,
@@ -2262,9 +2282,218 @@ const queries = {
       }
     }
 
+    const isXsAllocator = pp.archetype === 'TargetExposure';
+    const XS_SYMBOL_RE = /^[A-Z0-9._-]+$/;
+    const compiledSymbolPrecisions = [];
+    const compiledVenueCodes = new Set();
+    let allMarketsValidXsPerps = markets.length > 0;
+    for (const m of markets) {
+      if (m.venueCode) compiledVenueCodes.add(String(m.venueCode).toLowerCase());
+      let marketValidForXs = true;
+      if (isXsAllocator) {
+        if (m.venueExchangeModel && m.venueExchangeModel !== 'cex') {
+          compatibilityIssues.push(`xs_policy_requires_cex_venue:${m.venueId}:${m.marketId}`);
+          marketValidForXs = false;
+        }
+        if (m.venueStatus && m.venueStatus !== 'active') {
+          compatibilityIssues.push(`inactive_xs_execution_venue:${m.venueId}:${m.venueStatus}`);
+          marketValidForXs = false;
+        }
+        if (m.mechanism && m.mechanism !== 'order_book') {
+          compatibilityIssues.push(`unsupported_xs_market_mechanism:${m.marketId}:${m.mechanism}`);
+          marketValidForXs = false;
+        }
+        if (m.marketStatus && m.marketStatus !== 'trading') {
+          compatibilityIssues.push(`inactive_xs_market:${m.marketId}:${m.marketStatus}`);
+          marketValidForXs = false;
+        }
+        if (!m.instrumentId || !m.instrumentFound) {
+          compatibilityIssues.push(`missing_xs_market_instrument:${m.marketId}`);
+          marketValidForXs = false;
+        } else {
+          if (m.productKind !== 'perpetual') {
+            compatibilityIssues.push(`unsupported_xs_instrument_product_kind:${m.marketId}:${m.productKind ?? 'unknown'}`);
+            marketValidForXs = false;
+          }
+          if (m.payoffShape && m.payoffShape !== 'linear') {
+            compatibilityIssues.push(`unsupported_xs_instrument_payoff_shape:${m.marketId}:${m.payoffShape}`);
+            marketValidForXs = false;
+          }
+          if (m.derivativeSpec?.payoff && m.derivativeSpec.payoff !== 'linear') {
+            compatibilityIssues.push(`unsupported_xs_derivative_payoff:${m.marketId}:${m.derivativeSpec.payoff}`);
+            marketValidForXs = false;
+          }
+          if (m.derivativeSpec?.settlementAssetId !== undefined && m.derivativeSpec?.settlementAssetId !== null) {
+            const settleAsset = String(m.derivativeSpec.settlementAssetId).trim().toUpperCase();
+            if (!USD_STABLE_DENOMINATIONS.has(settleAsset)) {
+              compatibilityIssues.push(`unsupported_xs_derivative_settlement_asset:${m.marketId}:${settleAsset || 'empty'}`);
+              marketValidForXs = false;
+            }
+          }
+          if (m.derivativeSpec?.expiry !== undefined && m.derivativeSpec?.expiry !== null && String(m.derivativeSpec.expiry).trim() !== '') {
+            compatibilityIssues.push(`dated_expiry_unsupported_for_xs_perpetual:${m.marketId}`);
+            marketValidForXs = false;
+          }
+          if (m.instrumentStatus && m.instrumentStatus !== 'trading') {
+            compatibilityIssues.push(`inactive_xs_instrument:${m.marketId}:${m.instrumentStatus}`);
+            marketValidForXs = false;
+          }
+          if (m.quoteAssetSymbol !== null && m.quoteAssetSymbol !== undefined) {
+            const quoteSym = String(m.quoteAssetSymbol).trim().toUpperCase();
+            if (!USD_STABLE_DENOMINATIONS.has(quoteSym)) {
+              compatibilityIssues.push(`unsupported_xs_quote_asset:${m.marketId}:${quoteSym || 'empty'}`);
+              marketValidForXs = false;
+            }
+          }
+        }
+        if (!marketValidForXs) {
+          allMarketsValidXsPerps = false;
+        }
+      }
+      const symStr = typeof m.venueSymbol === 'string' ? m.venueSymbol.trim() : '';
+      const validSymFormat = XS_SYMBOL_RE.test(symStr);
+      if (isXsAllocator && !validSymFormat) {
+        compatibilityIssues.push(`invalid_xs_policy_venue_symbol:${m.marketId}`);
+        marketValidForXs = false;
+        allMarketsValidXsPerps = false;
+      }
+      const tickSize = finiteNumQuery(m.precision?.tickSize);
+      const qtyStep = finiteNumQuery(m.precision?.lotSize ?? m.precision?.qtyStep ?? m.precision?.stepSize);
+      const minOrderQty = finiteNumQuery(m.precision?.minOrderQty ?? m.precision?.lotSize ?? m.precision?.qtyStep ?? m.precision?.stepSize);
+      const minNotionalValue = finiteNumQuery(m.precision?.minNotionalUsd ?? m.precision?.minNotional);
+      if (
+        (!isXsAllocator || marketValidForXs)
+        && validSymFormat
+        && Number.isFinite(tickSize) && tickSize > 0
+        && Number.isFinite(qtyStep) && qtyStep > 0
+        && Number.isFinite(minOrderQty) && minOrderQty > 0
+        && Number.isFinite(minNotionalValue) && minNotionalValue > 0
+      ) {
+        compiledSymbolPrecisions.push({
+          symbol: symStr,
+          tick_size: tickSize,
+          qty_step: qtyStep,
+          min_order_qty: minOrderQty,
+          min_notional_value: minNotionalValue,
+        });
+      } else if (isXsAllocator && marketValidForXs) {
+        compatibilityIssues.push(`missing_or_invalid_market_precision:${m.marketId}`);
+      }
+    }
+
+    const xsRawCapAsset = String(mp.allocatedCapital?.assetId ?? mp.allocatedCapital?.asset ?? '').trim().toUpperCase();
+    const xsAllocatedUsd = finiteNumQuery(mp.allocatedCapital?.amount);
+    const hasValidXsCapitalDenom = Boolean(xsRawCapAsset) && USD_STABLE_DENOMINATIONS.has(xsRawCapAsset);
+    const hasValidXsCapitalAmount = Number.isFinite(xsAllocatedUsd) && xsAllocatedUsd > 0;
+    const xsSymbols = markets.map((m) => (typeof m.venueSymbol === 'string' ? m.venueSymbol.trim() : ''));
+
+    if (isXsAllocator) {
+      if (liveEnv) {
+        compatibilityIssues.push(`xs_policy_allocator_live_execution_disabled:${mp.mandateId}`);
+      } else if (mp.environment !== 'shadow' && mp.environment !== 'paper') {
+        compatibilityIssues.push(`unsupported_xs_policy_environment:${mp.environment ?? 'missing'}`);
+      }
+      if (!hasValidXsCapitalDenom) {
+        compatibilityIssues.push(`unsupported_xs_policy_capital_denomination:${xsRawCapAsset || 'missing'}`);
+      } else if (!hasValidXsCapitalAmount) {
+        compatibilityIssues.push('invalid_xs_policy_allocated_capital_amount');
+      }
+      if (markets.length === 0) {
+        compatibilityIssues.push(`xs_policy_requires_target_markets:${mp.mandateId}`);
+      } else {
+        if (markets.length < 2 || markets.length > 128) {
+          compatibilityIssues.push(`xs_policy_invalid_universe_size:${markets.length}`);
+        }
+        if (new Set(xsSymbols).size !== xsSymbols.length) {
+          compatibilityIssues.push(`xs_policy_duplicate_venue_symbols:${mp.mandateId}`);
+        }
+        if (!xsSymbols.includes('BTCUSDT')) {
+          compatibilityIssues.push(`xs_policy_requires_btcusdt_benchmark:${mp.mandateId}`);
+        }
+      }
+      if (compiledVenueIds.size > 1) {
+        compatibilityIssues.push(`xs_policy_requires_single_execution_venue:${mp.mandateId}`);
+      }
+    }
+
+    const loadIntentType = isXsAllocator
+      ? 'LoadAllocatorPolicy'
+      : (pp.factorAstJson ? 'LoadFactor' : 'LoadModel');
+    const startIntentType = liveEnv
+      ? 'StartLiveSmall'
+      : (mp.environment === 'paper' ? 'StartPaper' : 'StartShadow');
+    const allowedIntentTypes = [loadIntentType, startIntentType];
+
     const executionMode = Boolean(rp.allowLiveExecution) && liveEnv
       ? 'live_guarded'
       : mp.environment;
+
+    const finiteOrDefault = (raw, fallback) => {
+      const n = finiteNumQuery(raw);
+      return Number.isFinite(n) ? n : fallback;
+    };
+    const firstFiniteOrDefault = (candidates, fallback) => {
+      for (const raw of candidates) {
+        const n = finiteNumQuery(raw);
+        if (Number.isFinite(n)) return n;
+      }
+      return fallback;
+    };
+    const primaryVenueCode = compiledVenueCodes.size === 1 ? [...compiledVenueCodes][0] : null;
+    const xsMarketByVenue = {
+      bybit: 'linear',
+      binance: 'usdm',
+    };
+    const venueSupportedXsMarket = primaryVenueCode ? (xsMarketByVenue[primaryVenueCode] ?? null) : null;
+    if (isXsAllocator && compiledVenueIds.size === 1 && venueSupportedXsMarket === null) {
+      compatibilityIssues.push(`unsupported_xs_policy_allocator_venue:${primaryVenueCode ?? 'unknown'}`);
+    }
+    const xsMarket = (!isXsAllocator || allMarketsValidXsPerps) ? venueSupportedXsMarket : null;
+    const xsMaxSymbolExposureUsd = hasValidXsCapitalDenom && hasValidXsCapitalAmount
+      ? firstFiniteOrDefault([rp.maxAbsDeltaUsd, rp.maxOrderNotionalUsd, xsAllocatedUsd], xsAllocatedUsd)
+      : null;
+    const xsMaxOrderNotionalUsd = hasValidXsCapitalDenom && hasValidXsCapitalAmount
+      ? firstFiniteOrDefault([rp.maxOrderNotionalUsd, xsAllocatedUsd], xsAllocatedUsd)
+      : null;
+    const xsMaxSlippageBps = finiteOrDefault(rp.maxSlippageBps, 15.0);
+    const xsDailyKillSwitchPct = finiteOrDefault(rp.dailyKillSwitchPct, -3.0);
+    if (
+      isXsAllocator
+      && (
+        (xsMaxSymbolExposureUsd !== null && xsMaxSymbolExposureUsd < 0)
+        || (xsMaxOrderNotionalUsd !== null && xsMaxOrderNotionalUsd < 0)
+        || xsMaxSlippageBps < 0
+        || xsDailyKillSwitchPct > 0
+        || xsDailyKillSwitchPct <= -100
+      )
+    ) {
+      compatibilityIssues.push(`invalid_xs_policy_risk_limit:${mp.riskPolicyRef}`);
+    }
+    const xsCompatible = isXsAllocator && compatibilityIssues.length === 0;
+    const xsPolicyAllocatorSpec = xsCompatible
+      ? {
+          artifactKind: 'XsPolicy',
+          venue: primaryVenueCode,
+          market: xsMarket,
+          symbols: xsSymbols,
+          symbol_precisions: compiledSymbolPrecisions,
+          starting_balance_usd: xsAllocatedUsd,
+          allowed_intent_types: allowedIntentTypes,
+          live_execution_permitted: false,
+          risk: {
+            max_gross_leverage: 1.0,
+            max_net_leverage: 0.05,
+            max_portfolio_notional: xsAllocatedUsd,
+            max_symbol_weight: markets.length > 0 ? Math.min(0.25, Math.max(0.05, 2.0 / markets.length)) : 0.10,
+            max_symbol_exposure_usd: xsMaxSymbolExposureUsd,
+            max_order_notional: xsMaxOrderNotionalUsd,
+            max_turnover_per_rebalance: 0.70,
+            max_slippage_bps: xsMaxSlippageBps,
+            daily_kill_switch_pct: xsDailyKillSwitchPct,
+            max_drawdown_halt_pct: 10.0,
+          },
+        }
+      : null;
 
     return {
       schemaVersion: 'monday.ontology_compiled_bundle.v3_1',
@@ -2274,12 +2503,18 @@ const queries = {
         programId: mp.programRef,
         environment: mp.environment,
         executionMode,
-        allowLiveExecution: Boolean(rp.allowLiveExecution),
+        allowLiveExecution: Boolean(rp.allowLiveExecution) && !isXsAllocator,
+        allowedIntentTypes: isXsAllocator && !xsCompatible ? [] : allowedIntentTypes,
+        artifactKind: isXsAllocator ? 'XsPolicy' : (pp.factorAstJson ? 'Formula' : 'FrozenModel'),
+        venue: primaryVenueCode,
+        symbols: isXsAllocator ? compiledSymbolPrecisions.map((p) => p.symbol) : markets.map((m) => m.venueSymbol),
+        symbolPrecisions: compiledSymbolPrecisions,
         maxOrderNotionalUsd: rp.maxOrderNotionalUsd ?? null,
         maxSlippageBps: rp.maxSlippageBps ?? null,
         configDigest: mp.configDigest,
         marketCount: markets.length,
       },
+      xsPolicyAllocatorSpec,
       mandateId: mp.mandateId,
       programId: mp.programRef,
       computeEndpointResourceId: mp.computeEndpointResourceId,
@@ -2877,27 +3112,26 @@ const queries = {
     const underlyingById = new Map(underlyings.map((u) => [u.ref?.id ?? u.properties?.underlyingId, u]));
 
     const hasExplicitAsOf = input.asOf !== undefined && input.asOf !== null && String(input.asOf).trim() !== '';
-    const strictPit = input.strictPit === true || hasExplicitAsOf;
     const refMs = hasExplicitAsOf ? Date.parse(input.asOf) : Date.now();
     if (!Number.isFinite(refMs)) {
       throw new Error(`Invalid asOf timestamp: ${input.asOf}`);
     }
     const maxAgeMs = maxAgeSeconds * 1000;
-    const maxFutureSkewMs = strictPit ? 0 : 60_000;
 
-    // Apply Point-in-Time asOf cutoff, arrival-time check, & freshness window BEFORE selecting each market's latest regime
+    // Apply strict Point-in-Time cutoff (0ms future tolerance on both eventAt and arrival time)
+    // and freshness window BEFORE selecting each market's latest regime.
     const latestByMarket = new Map();
     for (const reg of regimes) {
       const rp = reg.properties ?? {};
       const mktId = rp.marketRef;
       if (!mktId) continue;
       const eventMs = Date.parse(rp.eventAt);
-      if (!Number.isFinite(eventMs) || eventMs > (refMs + maxFutureSkewMs) || (refMs - eventMs) > maxAgeMs) continue;
+      if (!Number.isFinite(eventMs) || eventMs > refMs || (refMs - eventMs) > maxAgeMs) continue;
       const rawArrival = rp.knownAt ?? rp.ingestedAt ?? rp.observedAt ?? rp.receivedAt;
       if (rawArrival !== undefined && rawArrival !== null && String(rawArrival).trim() !== '') {
         const arrivalMs = Date.parse(rawArrival);
-        if (!Number.isFinite(arrivalMs) || arrivalMs > (refMs + maxFutureSkewMs)) continue;
-      } else if (input.strictPit === true && input.requireIngestedAt === true) {
+        if (!Number.isFinite(arrivalMs) || arrivalMs > refMs) continue;
+      } else if (input.requireIngestedAt === true) {
         continue;
       }
       const prev = latestByMarket.get(mktId);
@@ -3105,7 +3339,7 @@ const queries = {
 
     const minNetEdgeHorizonBps = Number.isFinite(input.minNetEdgeHorizonBps)
       ? input.minNetEdgeHorizonBps
-      : (input.strictPit === true ? minNetEdge24hBps : Number.NEGATIVE_INFINITY);
+      : minNetEdge24hBps;
     const filtered = candidates
       .filter((c) => c.netEdge24hBps >= minNetEdge24hBps && c.netEdgeHorizonBps >= minNetEdgeHorizonBps)
       .sort((a, b) => (b.netEdgeHorizonBps - a.netEdgeHorizonBps) || (b.grossSpreadBpsPerHour - a.grossSpreadBpsPerHour));
@@ -3327,19 +3561,20 @@ const queries = {
     const underlyingById = new Map(underlyings.map((u) => [u.ref?.id ?? u.properties?.underlyingId, u]));
     const instrumentById = new Map(instruments.map((i) => [i.ref?.id ?? i.properties?.instrumentId, i]));
 
-    // Point-in-time asOf + knownAt + freshness selection per Market (prevents look-ahead)
-    const hasExplicitAsOf = Boolean(input.asOf);
-    const upperBoundMs = hasExplicitAsOf ? refMs : (refMs + 60_000);
+    // Strict Point-in-time asOf + arrival time (0ms future tolerance) + freshness selection per Market (prevents look-ahead)
+    const hasExplicitAsOf = input.asOf !== undefined && input.asOf !== null && String(input.asOf).trim() !== '';
     const latestRegimeByMarket = new Map();
     for (const reg of regimes) {
-      const mktId = reg.properties?.marketRef;
+      const rp = reg.properties ?? {};
+      const mktId = rp.marketRef;
       if (!mktId) continue;
-      const eventMs = Date.parse(reg.properties?.eventAt);
-      if (!Number.isFinite(eventMs) || eventMs > upperBoundMs || (refMs - eventMs) > maxAgeMs) continue;
-      if (reg.properties?.knownAt !== undefined && reg.properties?.knownAt !== null) {
-        const knownMs = Date.parse(reg.properties.knownAt);
-        if (!Number.isFinite(knownMs) || knownMs > upperBoundMs) continue;
-      } else if (hasExplicitAsOf) {
+      const eventMs = Date.parse(rp.eventAt);
+      if (!Number.isFinite(eventMs) || eventMs > refMs || (refMs - eventMs) > maxAgeMs) continue;
+      const rawArrival = rp.knownAt ?? rp.ingestedAt ?? rp.observedAt ?? rp.receivedAt;
+      if (rawArrival !== undefined && rawArrival !== null && String(rawArrival).trim() !== '') {
+        const knownMs = Date.parse(rawArrival);
+        if (!Number.isFinite(knownMs) || knownMs > refMs) continue;
+      } else if (hasExplicitAsOf || input.requireIngestedAt === true) {
         continue;
       }
       const prev = latestRegimeByMarket.get(mktId);
@@ -4112,9 +4347,11 @@ function createEdits({ domainRelations }) {
           executable: false,
         };
         if (typeof triageNotes === 'string' && triageNotes.trim()) {
+          const trimmed = triageNotes.trim().slice(0, 990);
+          patch.triageNotes = trimmed;
           patch.costBreakdown = {
             ...before,
-            unverifiedNotes: triageNotes.trim().slice(0, 990),
+            unverifiedNotes: trimmed,
           };
         }
         await graph.edit(opportunity, current.revision, patch);

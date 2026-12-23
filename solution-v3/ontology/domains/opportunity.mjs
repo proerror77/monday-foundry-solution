@@ -2,7 +2,7 @@
 // 统一覆盖趋势 Alpha、跨所/期现套利、HFT 微观失衡、链上 MEV、期权平价、预测市场概率套利与风控再平衡
 import {
   count, derivedField, domain, entity, field, flag, number, oneOf, ref, reqRef,
-  sharedField, structField, valueField,
+  sharedField, structField, text, valueField,
 } from '../define.mjs';
 import { reviewableImpl } from '../interfaces.mjs';
 
@@ -42,6 +42,7 @@ export const opportunityDomain = domain(
       rejectionReason: field('未达放行阈值时的拒绝原因', oneOf(
         'none', 'no_gross_edge', 'cost_exceeds_edge', 'thin_liquidity', 'stale_quote', 'rule_basis_mismatch',
       )),
+      triageNotes: field('人工或风控分诊备注（遵循 user_wins 策略持久保留，不被后续行情流覆盖）', text),
       executable: sharedField('executable', true),
       netEdgeBps: derivedField(
         '引擎自动派生的预期净收益边际（estimatedEdgeBps - estimatedCostBps）',

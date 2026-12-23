@@ -31,6 +31,7 @@ import hashlib
 import json
 import math
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -45,6 +46,15 @@ import requests
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+from lib.weak_signal_optimizer import (
+    build_general_policy_bundle_v1,
+    fit_purged_ts_cv_ridge,
+)
 
 try:
     import orjson as _orjson
@@ -1069,11 +1079,16 @@ def main():
 
     feats = build_causal_channels_and_targets(panel, train_end=tr_hi)
     valid_y = feats["valid_bbo"] & np.all(np.isfinite(feats["y"]), axis=-1)
+    va_len = va_hi - va_lo
+    va_gate_rel = max(144, va_len // 2)
+    va_tune_end_rel = max(72, va_gate_rel - 72)
+    va_tune_hi = va_lo + va_tune_end_rel
     tr_s, tr_t = _sample_window_indices(valid_y, tr_lo, tr_hi, stride=train_stride)
-    va_s, va_t = _sample_window_indices(valid_y, va_lo, va_hi, stride=train_stride)
-    print(f"[R27] Samples: train={len(tr_t):,} val={len(va_t):,} (eval full 5s dense on val={va_hi - va_lo:,} & blind_dec7={te_hi - te_lo:,} bars/sym)", flush=True)
+    # Restrict DL checkpoint selection strictly to `[va_lo, va_tune_hi)` so `[va_lo + va_gate_rel, va_hi)` remains blind for promotion gating!
+    va_s, va_t = _sample_window_indices(valid_y, va_lo, va_tune_hi, stride=train_stride)
+    print(f"[R27] Samples: train={len(tr_t):,} val_tune={len(va_t):,} (eval full 5s dense on val={va_hi - va_lo:,} & blind_dec7={te_hi - te_lo:,} bars/sym)", flush=True)
 
-    # --- Arm 0: Zero-Fit Linear Ridge Control (instantaneous 18 causal channels) ---
+    # --- Arm 0: Zero-Fit Linear Ridge Control (fixed lambda=100.0 unguided reference) ---
     X_tr_lin = feats["norm_18"][tr_s, tr_t]
     Y_tr = feats["y"][tr_s, tr_t]  # [y_30s, y_2m, y_5m, log_vol_2m]
     XtX = X_tr_lin.T @ X_tr_lin + 100.0 * np.eye(N_CHANNELS, dtype=np.float64)
@@ -1081,12 +1096,19 @@ def main():
     pr_lin_va = feats["norm_18"][:, va_lo:va_hi, :] @ W_ridge
     pr_lin_te = feats["norm_18"][:, te_lo:te_hi, :] @ W_ridge
 
+    # --- Arm 0b: Dynamic Purged Time-Series Inner-CV Ridge (purge >= 5m = 72 bars strictly inside [tr_lo, tr_hi)) ---
+    cv_ridge_27 = fit_purged_ts_cv_ridge(X_tr_lin, Y_tr, tr_t, purge_bars=72, fit_intercept=False)
+    W_ridge_cv = np.asarray(cv_ridge_27["weights"], dtype=np.float32)
+    pr_lincv_va = feats["norm_18"][:, va_lo:va_hi, :] @ W_ridge_cv
+    pr_lincv_te = feats["norm_18"][:, te_lo:te_hi, :] @ W_ridge_cv
+
     # --- Arm 1: 3-Seed LightGBM on 54 multi-scale (5s/15s/60s) causal microstructure features ---
     X_tr_tab = feats["tab_54"][tr_s, tr_t]
     X_va_tab_flat = feats["tab_54"][:, va_lo:va_hi, :].reshape(-1, 54)
     X_te_tab_flat = feats["tab_54"][:, te_lo:te_hi, :].reshape(-1, 54)
     pr_lgb_va = np.zeros((len(SYMBOLS_36), va_hi - va_lo, 4), np.float32)
     pr_lgb_te = np.zeros((len(SYMBOLS_36), te_hi - te_lo, 4), np.float32)
+    lgbm_model_strs = {}
     for sd in seeds:
         for h_i in range(4):
             mdl = lgb.LGBMRegressor(
@@ -1097,7 +1119,8 @@ def main():
             ).fit(X_tr_tab, Y_tr[:, h_i])
             pr_lgb_va[:, :, h_i] += mdl.predict(X_va_tab_flat).reshape(len(SYMBOLS_36), va_hi - va_lo) / len(seeds)
             pr_lgb_te[:, :, h_i] += mdl.predict(X_te_tab_flat).reshape(len(SYMBOLS_36), te_hi - te_lo) / len(seeds)
-    print(f"[R27] Trained Arm0 Ridge + Arm1 3-Seed LightGBM ({time.time() - t0:.1f}s)", flush=True)
+            lgbm_model_strs[f"s{sd}_h{h_i}"] = mdl.booster_.model_to_string()
+    print(f"[R27] Trained Arm0/Arm0b Ridge (selected_lambdas={cv_ridge_27['selected_lambdas']}) + Arm1 3-Seed LightGBM ({time.time() - t0:.1f}s)", flush=True)
 
     # --- Arm 2: 3-Seed Pure PyTorch GPU DeepLOB-TCN on raw (18 x 60) 5s microstructure ---
     pr_tcn_va = np.zeros_like(pr_lgb_va)
@@ -1113,10 +1136,12 @@ def main():
     # --- Arm 3: 3-Seed Pure PyTorch GPU Patch/Temporal Transformer on raw (18 x 60) 5s microstructure ---
     pr_tfm_va = np.zeros_like(pr_lgb_va)
     pr_tfm_te = np.zeros_like(pr_lgb_te)
+    tfm_state_dicts = {}
     for sd in seeds:
         mdl_tfm, vl = train_torch_micro_seed(MicroTransformerNet, feats["norm_18"], feats["y"], tr_s, tr_t, va_s, va_t, sd, device, epochs=dl_epochs)
         pr_tfm_va += predict_torch_slice(mdl_tfm, feats["norm_18"], va_lo, va_hi, device) / len(seeds)
         pr_tfm_te += predict_torch_slice(mdl_tfm, feats["norm_18"], te_lo, te_hi, device) / len(seeds)
+        tfm_state_dicts[f"tfm_s{sd}"] = {k: v.detach().cpu().numpy() for k, v in mdl_tfm.state_dict().items()}
         print(f"  MicroTransformer seed={sd} best_val_loss={vl:.4f} ({time.time() - t0:.1f}s)", flush=True)
 
     # --- Arm 4: Heterogeneous 50% Pure DL (TCN + Transformer) + 50% LightGBM ---
@@ -1125,15 +1150,25 @@ def main():
 
     arm_preds = [
         ("arm0_zerofit_linear_ridge", pr_lin_va, pr_lin_te),
+        ("arm0b_purged_cv_linear_ridge", pr_lincv_va, pr_lincv_te),
         ("arm1_lgbm_micro_3seed", pr_lgb_va, pr_lgb_te),
         ("arm2_deeplob_tcn_3seed", pr_tcn_va, pr_tcn_te),
         ("arm3_micro_transformer_3seed", pr_tfm_va, pr_tfm_te),
         ("arm4_hetero_dl_lgbm_ensemble", pr_het_va, pr_het_te),
     ]
+    arm_families = {
+        "arm0_zerofit_linear_ridge": "ridge_fixed_l2",
+        "arm0b_purged_cv_linear_ridge": "ridge_purged_inner_cv",
+        "arm1_lgbm_micro_3seed": "lightgbm_3seed",
+        "arm2_deeplob_tcn_3seed": "deeplob_tcn_3seed",
+        "arm3_micro_transformer_3seed": "micro_transformer_3seed",
+        "arm4_hetero_dl_lgbm_ensemble": "hetero_dl_lgbm_ensemble",
+    }
 
-    # Evaluate Predictive Power (IC / RankIC / Top-0.5% L-S Gross bps) + Non-Rigid Execution on VAL & Blind Dec 7!
+    # Evaluate Predictive Power + Non-Rigid Execution with disjoint purged VAL tune vs gate split (72-bar = 6m >= 5m purge)
     horizon_names = ("30s", "2m", "5m")
     results = {}
+    candidate_evaluations = {}
     va_valid = valid_y[:, va_lo:va_hi]
     te_valid = valid_y[:, te_lo:te_hi]
 
@@ -1141,19 +1176,20 @@ def main():
         ic_va = {hnm: compute_ic_metrics(p_va[:, :, i], feats["y"][:, va_lo:va_hi, i], va_valid) for i, hnm in enumerate(horizon_names)}
         ic_te = {hnm: compute_ic_metrics(p_te[:, :, i], feats["y"][:, te_lo:te_hi, i], te_valid) for i, hnm in enumerate(horizon_names)}
 
-        # Select primary execution horizon (2m or 5m) and hurdle STRICTLY on VAL (never touching Dec 7!)
+        # Tune hurdle strictly on [0, va_tune_end_rel) of VAL; evaluate promotion gate strictly on disjoint [va_gate_rel, va_len)!
         vol_va = np.expm1(np.clip(p_va[:, :, 3], 0.0, 6.0))
         vol_te = np.expm1(np.clip(p_te[:, :, 3], 0.0, 6.0))
-        # Blend 2m + 5m fair-value alpha for execution (higher gross bps vs trading costs)
         al_va = 0.5 * p_va[:, :, 1] + 0.5 * p_va[:, :, 2]
         al_te = 0.5 * p_te[:, :, 1] + 0.5 * p_te[:, :, 2]
 
         best_h_taker, best_obj_t = 15.0, -1e9
         for hb in (8.0, 12.0, 18.0, 25.0, 35.0):
             sim = simulate_nonrigid_execution(
-                al_va, vol_va, feats["bid1"][:, va_lo:va_hi], feats["ask1"][:, va_lo:va_hi],
-                feats["spread_bps"][:, va_lo:va_hi], feats["tr_hi"][:, va_lo:va_hi], feats["tr_lo"][:, va_lo:va_hi],
-                feats["valid_bbo"][:, va_lo:va_hi], hb, max_hold_bars=36, mode="taker", fee_rt_bps=11.0,
+                al_va[:, :va_tune_end_rel], vol_va[:, :va_tune_end_rel],
+                feats["bid1"][:, va_lo : va_lo + va_tune_end_rel], feats["ask1"][:, va_lo : va_lo + va_tune_end_rel],
+                feats["spread_bps"][:, va_lo : va_lo + va_tune_end_rel], feats["tr_hi"][:, va_lo : va_lo + va_tune_end_rel],
+                feats["tr_lo"][:, va_lo : va_lo + va_tune_end_rel], feats["valid_bbo"][:, va_lo : va_lo + va_tune_end_rel],
+                hb, max_hold_bars=36, mode="taker", fee_rt_bps=11.0,
             )
             obj = sim["ret_pct"] - 0.3 * sim["max_dd_pct"] if sim["n"] >= 5 else -100.0
             if obj > best_obj_t:
@@ -1162,13 +1198,23 @@ def main():
         best_h_maker, best_obj_m = 10.0, -1e9
         for hb in (6.0, 10.0, 15.0, 22.0, 30.0):
             sim = simulate_nonrigid_execution(
-                al_va, vol_va, feats["bid1"][:, va_lo:va_hi], feats["ask1"][:, va_lo:va_hi],
-                feats["spread_bps"][:, va_lo:va_hi], feats["tr_hi"][:, va_lo:va_hi], feats["tr_lo"][:, va_lo:va_hi],
-                feats["valid_bbo"][:, va_lo:va_hi], hb, max_hold_bars=36, mode="passive_entry", fee_rt_bps=7.5,
+                al_va[:, :va_tune_end_rel], vol_va[:, :va_tune_end_rel],
+                feats["bid1"][:, va_lo : va_lo + va_tune_end_rel], feats["ask1"][:, va_lo : va_lo + va_tune_end_rel],
+                feats["spread_bps"][:, va_lo : va_lo + va_tune_end_rel], feats["tr_hi"][:, va_lo : va_lo + va_tune_end_rel],
+                feats["tr_lo"][:, va_lo : va_lo + va_tune_end_rel], feats["valid_bbo"][:, va_lo : va_lo + va_tune_end_rel],
+                hb, max_hold_bars=36, mode="passive_entry", fee_rt_bps=7.5,
             )
             obj = sim["ret_pct"] - 0.3 * sim["max_dd_pct"] if sim["n"] >= 5 else -100.0
             if obj > best_obj_m:
                 best_obj_m, best_h_maker = obj, hb
+
+        val_gate_maker_75 = simulate_nonrigid_execution(
+            al_va[:, va_gate_rel:], vol_va[:, va_gate_rel:],
+            feats["bid1"][:, va_lo + va_gate_rel : va_hi], feats["ask1"][:, va_lo + va_gate_rel : va_hi],
+            feats["spread_bps"][:, va_lo + va_gate_rel : va_hi], feats["tr_hi"][:, va_lo + va_gate_rel : va_hi],
+            feats["tr_lo"][:, va_lo + va_gate_rel : va_hi], feats["valid_bbo"][:, va_lo + va_gate_rel : va_hi],
+            best_h_maker, max_hold_bars=36, mode="passive_entry", fee_rt_bps=7.5,
+        )
 
         exec_te_taker_vip0 = simulate_nonrigid_execution(
             al_te, vol_te, feats["bid1"][:, te_lo:te_hi], feats["ask1"][:, te_lo:te_hi],
@@ -1196,10 +1242,33 @@ def main():
             "blind_dec7_ic": ic_te,
             "val_selected_hurdle_taker_bps": best_h_taker,
             "val_selected_hurdle_maker_bps": best_h_maker,
+            "val_gate_passive_entry_7p5bp": val_gate_maker_75,
             "blind_dec7_taker_vip0_11bp": exec_te_taker_vip0,
             "blind_dec7_taker_0fee_spread_only": exec_te_taker_0fee,
             "blind_dec7_passive_entry_7p5bp": exec_te_maker_75,
             "blind_dec7_passive_entry_4bp": exec_te_maker_40,
+        }
+        candidate_evaluations[nm] = {
+            "model_family": arm_families[nm],
+            "val_gate_metrics": {
+                "ret_pct": float(val_gate_maker_75["ret_pct"]),
+                "max_dd_pct": float(val_gate_maker_75["max_dd_pct"]),
+                "n_trades": int(val_gate_maker_75["n"]),
+                "pf": float(val_gate_maker_75["pf"]),
+            },
+            "blind_oos_metrics": {
+                "ret_pct": float(exec_te_maker_75["ret_pct"]),
+                "max_dd_pct": float(exec_te_maker_75["max_dd_pct"]),
+                "n_trades": int(exec_te_maker_75["n"]),
+                "pf": float(exec_te_maker_75["pf"]),
+            },
+            "execution_policy": {
+                "mode": "passive_entry",
+                "fee_rt_bps": 7.5,
+                "hurdle_maker_bps": float(best_h_maker),
+                "hurdle_taker_bps": float(best_h_taker),
+                "max_hold_bars": 36,
+            },
         }
         print(
             f"  [{nm:30s}] Dec7 IC(30s/2m/5m)=({ic_te['30s']['ic']:+.4f}/{ic_te['2m']['ic']:+.4f}/{ic_te['5m']['ic']:+.4f}) "
@@ -1210,21 +1279,92 @@ def main():
             flush=True,
         )
 
-    # Pack verified R27 Microstructure DL bundle
+    # Export consistent winning-model PolicyBundleV1 (or fail-closed NO_PROMOTION when no arm clears net-of-cost val gate)
     bdir = Path("/content/shadow_bundle_r27")
+    if bdir.exists():
+        shutil.rmtree(bdir)
     bdir.mkdir(parents=True, exist_ok=True)
-    flat_tcn = {f"{k}_{pk.replace('.', '_')}": v for k, sd_d in tcn_state_dicts.items() for pk, v in sd_d.items()}
-    np.savez_compressed(
-        bdir / "r27_micro_tcn_3seed.npz",
-        norm_mu=feats["norm_mu"], norm_sd=feats["norm_sd"],
-        W_ridge=W_ridge, seeds=np.array(seeds, np.int32),
-        **flat_tcn,
+    seed_arr = np.array(seeds, np.int32)
+
+    def _materialize_r27_arm(arm_name: str) -> dict:
+        written = {}
+        norm_path = bdir / "r27_norm_stats.npz"
+        if not norm_path.exists():
+            np.savez_compressed(norm_path, norm_mu=feats["norm_mu"], norm_sd=feats["norm_sd"])
+        written[norm_path.name] = {"sha256": sha256_file(norm_path), "bytes": norm_path.stat().st_size}
+        if arm_name in ("arm0_zerofit_linear_ridge", "arm0b_purged_cv_linear_ridge"):
+            w_mat = W_ridge if arm_name == "arm0_zerofit_linear_ridge" else W_ridge_cv
+            lams = [100.0] * 4 if arm_name == "arm0_zerofit_linear_ridge" else cv_ridge_27["selected_lambdas"]
+            fp = bdir / f"r27_{arm_name}.npz"
+            np.savez_compressed(fp, weights=w_mat, selected_lambdas=np.asarray(lams, np.float64))
+            written[fp.name] = {"sha256": sha256_file(fp), "bytes": fp.stat().st_size}
+        elif arm_name == "arm1_lgbm_micro_3seed":
+            fp = bdir / "r27_arm1_lgbm_micro_3seed.json"
+            fp.write_text(json.dumps({"seeds": list(seeds), "models": lgbm_model_strs}, sort_keys=True) + "\n")
+            written[fp.name] = {"sha256": sha256_file(fp), "bytes": fp.stat().st_size}
+        elif arm_name == "arm2_deeplob_tcn_3seed":
+            fp = bdir / "r27_micro_tcn_3seed.npz"
+            flat_tcn = {f"{k}_{pk.replace('.', '_')}": v for k, sd_d in tcn_state_dicts.items() for pk, v in sd_d.items()}
+            np.savez_compressed(fp, seeds=seed_arr, **flat_tcn)
+            written[fp.name] = {"sha256": sha256_file(fp), "bytes": fp.stat().st_size}
+        elif arm_name == "arm3_micro_transformer_3seed":
+            fp = bdir / "r27_micro_transformer_3seed.npz"
+            flat_tfm = {f"{k}_{pk.replace('.', '_')}": v for k, sd_d in tfm_state_dicts.items() for pk, v in sd_d.items()}
+            np.savez_compressed(fp, seeds=seed_arr, **flat_tfm)
+            written[fp.name] = {"sha256": sha256_file(fp), "bytes": fp.stat().st_size}
+        elif arm_name == "arm4_hetero_dl_lgbm_ensemble":
+            for sub in ("arm1_lgbm_micro_3seed", "arm2_deeplob_tcn_3seed", "arm3_micro_transformer_3seed"):
+                written.update(_materialize_r27_arm(sub))
+        return written
+
+    r27_feature_spec = {"feature_version": "r27_micro_18ch_54tab_v2", "n_channels": N_CHANNELS, "seq_len": SEQ_LEN, "bin_ms": BIN_MS}
+    r27_cost_model = {"venue": "bybit", "market": "linear", "primary_gate_tier": "passive_entry_maker_taker_7p5bp", "fee_rt_bps": 7.5}
+    r27_risk_spec = {"max_val_dd_pct_gate": 15.0, "min_val_trades": 5}
+    probe_27 = {nm: {"available": {"present": True}} for nm in candidate_evaluations}
+    pre_27 = build_general_policy_bundle_v1(
+        study_id=study_id,
+        dataset_snapshot_digest=panel_sha,
+        sealed_holdout_from=SEALED_HOLDOUT_FROM,
+        data_window=[MICRO_DAYS[0], MICRO_DAYS[-1]],
+        symbols=SYMBOLS_36,
+        selection_basis="purged_validation_passive_entry_7p5bp",
+        cost_model=r27_cost_model,
+        risk_constraints=r27_risk_spec,
+        feature_spec=r27_feature_spec,
+        candidate_evaluations=candidate_evaluations,
+        artifact_files_by_arm=probe_27,
     )
-    f_npz = bdir / "r27_micro_tcn_3seed.npz"
+    mat_27 = {}
+    if pre_27["promotable"] and pre_27["winning_arm"]:
+        mat_27[pre_27["winning_arm"]] = _materialize_r27_arm(pre_27["winning_arm"])
+    policy_bundle = build_general_policy_bundle_v1(
+        study_id=study_id,
+        dataset_snapshot_digest=panel_sha,
+        sealed_holdout_from=SEALED_HOLDOUT_FROM,
+        data_window=[MICRO_DAYS[0], MICRO_DAYS[-1]],
+        symbols=SYMBOLS_36,
+        selection_basis="purged_validation_passive_entry_7p5bp",
+        cost_model=r27_cost_model,
+        risk_constraints=r27_risk_spec,
+        feature_spec=r27_feature_spec,
+        candidate_evaluations=candidate_evaluations,
+        artifact_files_by_arm=mat_27,
+    )
+    pb_path = bdir / "policy_bundle_v1.json"
+    pb_path.write_text(json.dumps(policy_bundle, indent=2, sort_keys=True) + "\n")
+    all_files = {
+        pb_path.name: {"sha256": sha256_file(pb_path), "bytes": pb_path.stat().st_size},
+        **policy_bundle["winning_artifact_files"],
+    }
     manifest = {
-        "schema_version": "monday.shadow_bundle_r27_micro_manifest.v1",
+        "schema_version": "monday.shadow_bundle_r27_micro_manifest.v2",
         "study_id": study_id,
-        "model_id": "r27_micro_dl_5s_v1",
+        "model_id": f"r27_{policy_bundle['winning_arm']}" if policy_bundle["promotable"] else "NO_PROMOTION",
+        "promotion_status": policy_bundle["promotion_status"],
+        "promotable": policy_bundle["promotable"],
+        "winning_arm": policy_bundle["winning_arm"],
+        "model_family": policy_bundle["model_family"],
+        "policy_bundle_sha256": policy_bundle["policy_bundle_sha256"],
         "dataset_spec_sha256": verified_spec,
         "materialized_panel_sha256": panel_sha,
         "sealed_holdout_from": SEALED_HOLDOUT_FROM,
@@ -1234,8 +1374,9 @@ def main():
         "n_channels": N_CHANNELS,
         "symbols": SYMBOLS_36,
         "seeds": seeds,
+        "ridge_cv_selected_lambdas": cv_ridge_27["selected_lambdas"],
         "verified": True,
-        "files": {f_npz.name: {"sha256": sha256_file(f_npz), "bytes": f_npz.stat().st_size}},
+        "files": all_files,
     }
     man_path = bdir / "shadow_manifest_r27.json"
     man_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
@@ -1256,6 +1397,11 @@ def main():
         "binMs": BIN_MS,
         "trainSamples": int(len(tr_t)),
         "valSamples": int(len(va_t)),
+        "ridgeCvSelectedLambdas": cv_ridge_27["selected_lambdas"],
+        "promotionStatus": policy_bundle["promotion_status"],
+        "promotable": policy_bundle["promotable"],
+        "winningArm": policy_bundle["winning_arm"],
+        "policyBundleSha256": policy_bundle["policy_bundle_sha256"],
         "manifestSha256": sha256_file(man_path),
         "bundleTarSha256": tar_sha,
         "bundleTarBytes": tar_path.stat().st_size,

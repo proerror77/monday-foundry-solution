@@ -210,7 +210,8 @@ assert not pathlib.Path('research-pipeline/paper_engine/deploy_r30_shadow_tokyo.
 assert not pathlib.Path('research-pipeline/paper_engine/check_r30_shadow_status.sh').exists(), 'host status runbooks must stay outside public repo'
 assert 'SHADOW_ONLY_ZERO_REAL_MONEY' in runner_src
 assert 'submit_ms = int(time.time() * 1000)' in runner_src
-assert runner_src.index('predict_bps(') < runner_src.index('submit_ms = int(time.time() * 1000)')
+infer_call_idxs = [runner_src.index(tok) for tok in ('predict_bps(', 'predict_arm_bps(') if tok in runner_src]
+assert infer_call_idxs and min(infer_call_idxs) < runner_src.index('submit_ms = int(time.time() * 1000)')
 for forbidden in ('/v5/order/create', 'X-BAPI-SIGN', 'BYBIT_API_SECRET', 'import torch'):
     assert forbidden not in runner_src, f'forbidden live/torch token {forbidden!r} in shadow runner'
 ast.parse(runner_src)
@@ -326,6 +327,8 @@ if HAS_TORCH:
     off_seq = np.transpose(off['norm_34'][:, nb - 60:nb, :], (0, 2, 1))
     max_feat_diff = float(np.max(np.abs(live['norm_seq'] - off_seq)))
     assert max_feat_diff < 1e-4, f'Live ring vs offline training 34ch feature mismatch: {max_feat_diff}'
+    max_tab_diff = float(np.max(np.abs(live['tab_108'] - off['tab_108'][:, nb - 1, :])))
+    assert max_tab_diff < 1e-4, f'Live ring vs offline training 108-tab feature mismatch: {max_tab_diff}'
 else:
     for t in range(nb):
         ring.append({k: panel[k][:, t] for k in panel})
@@ -375,6 +378,151 @@ custom_pol = {
 }
 assert npdl.resolve_selected_policy({'selected_policy': custom_pol}, '0' * 64)['arm6_pure_dl_tcn_tfm_ensemble']['passive']['horizon_idx'] == 1
 assert npdl.resolve_selected_policy({}, npdl.VERIFIED_V3_SOURCE_TAR_SHA256)['arm6_pure_dl_tcn_tfm_ensemble']['passive']['hurdle_bps'] == 34.63
+
+# Winner-only v4 manifests (single winning arm, e.g. arm2b Ridge or arm6 Ensemble, or NO_PROMOTION)
+v4_win_only = {
+    'winning_arm': 'arm2b_purged_cv_ridge_sym_ofp_l2',
+    'promotable': True,
+    'promotion_status': 'PROMOTED_TO_SHADOW_CANDIDATE',
+    'selected_policy': {
+        'arm2b_purged_cv_ridge_sym_ofp_l2': {
+            'passive': {'horizon': '15m', 'horizon_idx': 1, 'hold_bars': 180, 'hurdle_bps': 18.0},
+            'taker': {'horizon': '15m', 'horizon_idx': 1, 'hold_bars': 180, 'hurdle_bps': 22.0},
+        },
+    },
+}
+assert npdl.resolve_selected_policy(v4_win_only, '1' * 64)['arm2b_purged_cv_ridge_sym_ofp_l2']['passive']['hurdle_bps'] == 18.0
+try:
+    npdl.resolve_selected_policy({'promotable': False, 'promotion_status': 'NO_PROMOTION', 'selected_policy': {}}, '1' * 64)
+    raise AssertionError('Expected NO_PROMOTION bundle to fail closed')
+except ValueError as e:
+    assert 'NO_PROMOTION' in str(e)
+
+# Winner-only v4 Ridge bundle export & pure-NumPy inference roundtrip (no unpromoted DL weights required!)
+import tarfile, tempfile
+with tempfile.TemporaryDirectory() as td_exp:
+    td_p = pathlib.Path(td_exp)
+    bsrc = td_p / 'shadow_bundle_r30'
+    bsrc.mkdir()
+    np.savez_compressed(
+        bsrc / 'norm_stats_r30_v3.npz',
+        norm_mu=np.zeros((1, 1, 34), np.float32),
+        norm_sd=np.ones((1, 1, 34), np.float32),
+        ch_parity=npdl.CH_PARITY_34,
+        tab_mu=np.zeros((1, 108), np.float64),
+        tab_sd=np.ones((1, 108), np.float64),
+    )
+    np.savez_compressed(
+        bsrc / 'r30_arm2b_purged_cv_ridge_sym_ofp_l2.npz',
+        weights=np.full((108, 3), 0.05, np.float64),
+        tab_mu=np.zeros((1, 108), np.float64),
+        tab_sd=np.ones((1, 108), np.float64),
+        selected_lambdas=np.array([300.0, 300.0, 300.0], np.float64),
+    )
+    (bsrc / 'shadow_manifest_r30.json').write_text(__import__('json').dumps({
+        'schema': 'monday.r30_ofp_l2_bundle.v4',
+        **v4_win_only,
+    }))
+    tar_p = td_p / 'winner_only_r30.tar.gz'
+    with tarfile.open(tar_p, 'w:gz') as tf:
+        tf.add(bsrc, arcname='shadow_bundle_r30')
+    out_np = td_p / 'np_out'
+    sm = npdl.export_r30_v3_tar_to_numpy_bundle(tar_p, out_np)
+    assert sm['winning_arm'] == 'arm2b_purged_cv_ridge_sym_ofp_l2'
+    ens_ridge = npdl.NumpyR30EquivariantEnsemble.from_npz(out_np / sm['numpy_weights_file'], expected_sha256=sm['numpy_weights_sha256'])
+    x_seq_dummy = np.zeros((4, 34, 60), np.float32)
+    x_tab_dummy = np.ones((4, 108), np.float64)
+    pr_ridge = ens_ridge.predict_arm_bps('arm2b_purged_cv_ridge_sym_ofp_l2', x_seq_dummy, tab_108=x_tab_dummy)
+    assert pr_ridge.shape == (4, 3) and np.all(np.isfinite(pr_ridge))
+
+    # Winner-only v4 LightGBM (.txt -> pure-NumPy tree tables, zero lightgbm dependency) + R30ShadowDaemon routing
+    bsrc_lgb = td_p / 'lgb_src' / 'shadow_bundle_r30'
+    bsrc_lgb.mkdir(parents=True)
+    np.savez_compressed(
+        bsrc_lgb / 'norm_stats_r30_v3.npz',
+        norm_mu=np.zeros((1, 1, 34), np.float32),
+        norm_sd=np.ones((1, 1, 34), np.float32),
+        ch_parity=npdl.CH_PARITY_34,
+    )
+    sample_lgb_txt = "\\n".join([
+        "tree",
+        "version=v4",
+        "num_class=1",
+        "max_feature_idx=107",
+        "objective=huber",
+        "Tree=0",
+        "num_leaves=3",
+        "split_feature=0 102",
+        "threshold=0.0 0.0",
+        "decision_type=2 2",
+        "left_child=-1 1",
+        "right_child=1 -3",
+        "leaf_value=-4.0 2.0 6.0",
+        "",
+        "end of trees",
+    ])
+    # Fix valid 3-leaf binary tree: root node 0 splits feature 0 -> left leaf -1 (-4.0), right node 1 splits feature 102 -> left leaf -2 (2.0), right leaf -3 (6.0)
+    sample_lgb_txt = sample_lgb_txt.replace("left_child=-1 1", "left_child=-1 -2")
+    for hl in ('5m', '15m', '30m'):
+        for sdv in (20261201, 20261202, 20261203):
+            (bsrc_lgb / f'lgbm_v3_{hl}_s{sdv}.txt').write_text(sample_lgb_txt)
+    (bsrc_lgb / 'shadow_manifest_r30.json').write_text(__import__('json').dumps({
+        'schema': 'monday.r30_ofp_l2_bundle.v4',
+        'winning_arm': 'arm3_lgbm_sym_ofp_l2_3seed',
+        'promotable': True,
+        'promotion_status': 'PROMOTED_TO_SHADOW_CANDIDATE',
+        'seeds': [20261201, 20261202, 20261203],
+        'selected_policy': {
+            'arm3_lgbm_sym_ofp_l2_3seed': {
+                'passive': {'horizon': '15m', 'horizon_idx': 1, 'hold_bars': 180, 'hurdle_bps': 16.0},
+                'taker': {'horizon': '15m', 'horizon_idx': 1, 'hold_bars': 180, 'hurdle_bps': 20.0},
+            },
+        },
+    }))
+    tar_lgb = td_p / 'winner_only_lgbm.tar.gz'
+    with tarfile.open(tar_lgb, 'w:gz') as tf:
+        tf.add(bsrc_lgb, arcname='shadow_bundle_r30')
+    out_lgb = td_p / 'np_lgb_out'
+    sm_lgb = npdl.export_r30_v3_tar_to_numpy_bundle(tar_lgb, out_lgb)
+    assert sm_lgb['winning_arm'] == 'arm3_lgbm_sym_ofp_l2_3seed'
+    daemon_lgb = sr.R30ShadowDaemon(out_lgb, td_p / 'daemon_runtime')
+    assert 'book0_arm3_lgbm_sym_ofp_l2_3seed_pas7p5_sl120' in daemon_lgb.books
+    assert 'book2_arm3_lgbm_sym_ofp_l2_3seed_taker11_sl250' in daemon_lgb.books
+
+    # Winner-only v4 single-DL MicroTransformer bundle export (no CausalTCN .pt present!)
+    if HAS_TORCH:
+        bsrc_tfm = td_p / 'tfm_src' / 'shadow_bundle_r30'
+        bsrc_tfm.mkdir(parents=True)
+        np.savez_compressed(
+            bsrc_tfm / 'norm_stats_r30_v3.npz',
+            norm_mu=np.zeros((1, 1, 34), np.float32),
+            norm_sd=np.ones((1, 1, 34), np.float32),
+            ch_parity=npdl.CH_PARITY_34,
+        )
+        torch.manual_seed(321)
+        tfm_3 = [r30.EquivariantSeqWrapper(r30.MicroTransformerOFPNet()).eval().state_dict() for _ in range(3)]
+        torch.save(tfm_3, bsrc_tfm / 'micro_transformer_r30_v3_equiv_3seed.pt')
+        (bsrc_tfm / 'shadow_manifest_r30.json').write_text(__import__('json').dumps({
+            'schema': 'monday.r30_ofp_l2_bundle.v4',
+            'winning_arm': 'arm5_micro_transformer_sym_ofp_l2_3seed',
+            'promotable': True,
+            'promotion_status': 'PROMOTED_TO_SHADOW_CANDIDATE',
+            'selected_policy': {
+                'arm5_micro_transformer_sym_ofp_l2_3seed': {
+                    'passive': {'horizon': '30m', 'horizon_idx': 2, 'hold_bars': 360, 'hurdle_bps': 24.0},
+                    'taker': {'horizon': '30m', 'horizon_idx': 2, 'hold_bars': 360, 'hurdle_bps': 28.0},
+                },
+            },
+        }))
+        tar_tfm = td_p / 'winner_only_tfm.tar.gz'
+        with tarfile.open(tar_tfm, 'w:gz') as tf:
+            tf.add(bsrc_tfm, arcname='shadow_bundle_r30')
+        out_tfm = td_p / 'np_tfm_out'
+        sm_tfm = npdl.export_r30_v3_tar_to_numpy_bundle(tar_tfm, out_tfm)
+        assert sm_tfm['winning_arm'] == 'arm5_micro_transformer_sym_ofp_l2_3seed'
+        assert 'micro_transformer_3seed' in sm_tfm['parity_proof_max_abs_err_bps']
+        assert 'tcn_3seed' not in sm_tfm['parity_proof_max_abs_err_bps']
+
 try:
     npdl.resolve_selected_policy({}, '0' * 64)
     raise AssertionError('Expected unknown bundle without selected_policy to fail closed')

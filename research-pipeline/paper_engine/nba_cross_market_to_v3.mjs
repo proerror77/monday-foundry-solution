@@ -20,6 +20,15 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import {
+  SIMULATED_ONTOLOGY_FORBIDDEN_SOURCES,
+  resolveShadowSinkMode,
+  writeShadowResearchEtlSnapshot,
+} from './shadow_etl_boundary.mjs';
+
+const NBA_ONTOLOGY_BLOCKED_SHADOW_SOURCES = new Set(
+  SIMULATED_ONTOLOGY_FORBIDDEN_SOURCES.filter((s) => s !== 'PlaybookProgramSource'),
+);
 
 export const STREAM_NAME = 'monday-nba-cross-market-shadow-v359';
 export const MAX_STALE_MS = 7_200_000; // 2h pre-game scan freshness window
@@ -563,7 +572,6 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
         key: oppId,
         properties: {
           title: `NBA ${away}@${home} [${sc.team}] L2=${fairProb.toFixed(4)} vs Poly=${polyMid.toFixed(4)} (${isActionable ? side.action : 'no_trade'})`,
-          mandateRef: mandateId,
           programRef: programId,
           paradigm: 'prediction_parity',
           opportunityFamily: isMaker ? 'market_making' : 'prediction_arb',
@@ -800,11 +808,14 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
     },
   }];
 
-  timeSeriesPoints.push(
+  const shadowTimeSeriesPoints = [
     { sync: 'portfolio-equity-usd', datasource: 'PortfolioSource', seriesId: portfolioId, ts: observedIso, value: eqUsd },
     { sync: 'mandate-net-bps', datasource: 'TradingMandateSource', seriesId: mandateId, ts: observedIso, value: Number(retBps.toFixed(4)) },
-  );
+  ];
 
+  // Live MondayV3 Ontology receives ONLY real cross-venue market/regime observations, PlaybookProgram metadata,
+  // and non-executable research Opportunity records. Simulated Shadow accounts/wallets/balances/mandates/telemetry
+  // are strictly isolated into Research ETL (`shadowEtlBatches`).
   const orderedBatches = [
     ['ExecutionVenueSource', venues],
     ['UnderlyingSource', underlyings],
@@ -813,14 +824,17 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
     ['MarketSource', markets],
     ['MarketRegimeSource', regimes],
     ['PlaybookProgramSource', programs],
+    ['OpportunitySource', opportunities],
+    ['OpportunityLegSource', opportunityLegs],
+  ];
+
+  const shadowEtlBatches = [
     ['ExecutionReceiptSource', receipts],
     ['PortfolioSource', portfolios],
     ['MarginAccountSource', marginAccounts],
     ['BalanceSource', balances],
     ['TradingMandateSource', mandates],
     ['ExecutionTelemetrySource', telemetry],
-    ['OpportunitySource', opportunities],
-    ['OpportunityLegSource', opportunityLegs],
   ];
 
   return {
@@ -829,6 +843,8 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
     yearMonth,
     nowIso,
     observedIso,
+    updatedAt: observedIso,
+    receiptId,
     frameSha256: frame.frame_sha256,
     specSha256: frame.spec_sha256,
     gameCount: games.length,
@@ -838,7 +854,9 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
     mandateId,
     portfolioId,
     orderedBatches,
+    shadowEtlBatches,
     timeSeriesPoints,
+    shadowTimeSeriesPoints,
   };
 }
 
@@ -874,7 +892,39 @@ export async function pushToLiveFoundry({
   ontology = 'MondayV3',
   fetchImpl = fetch,
   evaluateInEngine = true,
+  etlDir = null,
 }) {
+  for (const [source, rows] of built.orderedBatches || []) {
+    if (Array.isArray(rows) && rows.length > 0 && NBA_ONTOLOGY_BLOCKED_SHADOW_SOURCES.has(source)) {
+      throw new Error(
+        `Ontology storage boundary violation [${STREAM_NAME}]: refusing to write simulated shadow source ${source}(${rows.length}) into live ${ontology} Ontology`,
+      );
+    }
+  }
+  for (const pt of built.timeSeriesPoints || []) {
+    if (pt?.datasource && NBA_ONTOLOGY_BLOCKED_SHADOW_SOURCES.has(pt.datasource)) {
+      throw new Error(
+        `Ontology storage boundary violation [${STREAM_NAME}]: refusing to ingest simulated shadow time series ${pt.sync} (${pt.datasource}) into live ${ontology} Ontology`,
+      );
+    }
+  }
+
+  let shadowEtlReceipt = null;
+  if (etlDir && Array.isArray(built.shadowEtlBatches) && built.shadowEtlBatches.length > 0) {
+    shadowEtlReceipt = writeShadowResearchEtlSnapshot(
+      {
+        ...built,
+        orderedBatches: built.shadowEtlBatches,
+        timeSeriesPoints: built.shadowTimeSeriesPoints || [],
+      },
+      {
+        stream: STREAM_NAME,
+        etlDir,
+        host: 'gcp-tyo-control-plane',
+      },
+    );
+  }
+
   const runTag = built.nowIso.replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
   const submitted = [];
   for (const [source, rows] of built.orderedBatches) {
@@ -928,7 +978,7 @@ export async function pushToLiveFoundry({
   }
 
   const relateSummary = {};
-  for (const dom of ['Market', 'Opportunity', 'Strategy', 'Trading']) {
+  for (const dom of ['Market', 'Opportunity', 'Strategy']) {
     const out = await defaultFoundryPost(foundryUrl, token, '/ontology/actions', {
       action: 'RelateV3DomainRecords',
       input: { domain: dom },
@@ -958,10 +1008,17 @@ export async function pushToLiveFoundry({
     timeSeriesIngested,
     relateSummary,
     liveEngineScan,
+    shadowEtlReceipt,
   };
 }
 
 export async function main(argv = process.argv.slice(2)) {
+  const { sink, etlDir } = resolveShadowSinkMode(argv, process.env);
+  if (sink === 'ontology-v3') {
+    throw new Error(
+      `Ontology storage boundary violation [${STREAM_NAME}]: simulated shadow ledger/telemetry records must use research-etl sink`,
+    );
+  }
   let stateDir = process.env.MONDAY_NBA_STATE_DIR || '';
   let pushLive = false;
   let foundryUrl = process.env.MONDAY_FOUNDRY_URL || 'http://127.0.0.1:4780';
@@ -980,16 +1037,28 @@ export async function main(argv = process.argv.slice(2)) {
   }
 
   if (!stateDir) {
-    throw new Error('Usage: node nba_cross_market_to_v3.mjs --state-dir <dir> [--push-foundry] [--foundry-url <url>] [--token-file <file>]');
+    throw new Error('Usage: node nba_cross_market_to_v3.mjs --state-dir <dir> [--etl-dir=<dir>] [--push-foundry] [--foundry-url <url>] [--token-file <file>]');
   }
 
   const loadedState = pullLocalNbaCrossMarketState({ stateDir });
   const built = buildNbaCrossMarketV3Batches(loadedState, Date.now());
+  const shadowEtlReceipt = writeShadowResearchEtlSnapshot(
+    {
+      ...built,
+      orderedBatches: built.shadowEtlBatches,
+      timeSeriesPoints: built.shadowTimeSeriesPoints,
+    },
+    {
+      stream: STREAM_NAME,
+      etlDir,
+      host: 'gcp-tyo-control-plane',
+    },
+  );
 
   if (!pushLive) {
     console.log(JSON.stringify({
       ok: true,
-      mode: 'dry_run_manifest',
+      mode: 'shadow_etl_and_market_manifest',
       ontologyVersion: built.ontologyVersion,
       dateIso: built.dateIso,
       yearMonth: built.yearMonth,
@@ -1000,8 +1069,9 @@ export async function main(argv = process.argv.slice(2)) {
       actionableSignals: built.actionableSignals,
       programId: built.programId,
       mandateId: built.mandateId,
-      batchSummary: Object.fromEntries(built.orderedBatches.map(([src, rows]) => [src, rows.length])),
-      timeSeriesPointCount: built.timeSeriesPoints.length,
+      ontologyBatchSummary: Object.fromEntries(built.orderedBatches.map(([src, rows]) => [src, rows.length])),
+      shadowEtlBatchSummary: Object.fromEntries(built.shadowEtlBatches.map(([src, rows]) => [src, rows.length])),
+      shadowEtlReceipt,
     }, null, 2));
     return;
   }
@@ -1012,12 +1082,13 @@ export async function main(argv = process.argv.slice(2)) {
   const pushed = await pushToLiveFoundry({ foundryUrl, token, built, org, ontology });
   console.log(JSON.stringify({
     ok: true,
-    mode: 'live_foundry_stream_push',
+    mode: 'live_market_graph_push_with_shadow_etl_isolation',
     ontologyVersion: built.ontologyVersion,
     dateIso: built.dateIso,
     yearMonth: built.yearMonth,
     frameSha256: built.frameSha256,
     ...pushed,
+    shadowEtlReceipt,
   }, null, 2));
 }
 
