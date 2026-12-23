@@ -103,18 +103,12 @@ export const NBA_V3_STUDIES = Object.freeze([
     periodFrom: '2026-11-01T00:00:00.000Z',
     periodTo: '2026-12-22T23:59:59.000Z',
   },
-  {
-    studyId: 'gov:study:nba-outer-loop-shock-and-nonscore-2026q4',
-    title: 'NBA 外循环双假设课题：赛前 T-6h~T-15m 突发冲击漂移/反转 + 中场非比分方差与犯规特征',
-    owner: 'research-agent',
-    problem: '遵守全部 5 条已证伪 NBA 教训指令，在真实多月 Kalshi 1m 报价与 ESPN 逐回合数据上分两条独立外循环假设检验：(A) 赛前 T-6h 至 T-15m 突发大跳变（>=500 bps / 15m）后的真实 bid/ask 漂移与反转净收益；(B) 中场休息严格 PIT 上半场非比分特征（三分命中方差回归、核心犯规危机）在严格时间切分样本外是否显著超越中场市场隐含胜率。',
-    targetMetric: 'oos_paired_brier_skill_and_real_ask_net_bps',
-    targetThreshold: 75,
-    addressedDirectiveRefs: [...NBA_ADDRESSED_DIRECTIVES],
-    periodFrom: '2026-11-01T00:00:00.000Z',
-    periodTo: '2026-12-22T23:59:59.000Z',
-  },
 ]);
+
+export const NBA_V3_HISTORICAL_TERMINAL_STATES = Object.freeze({
+  'gov:study:nba-pregame-t3m-parity-2026q4': 'Stopped',
+  'gov:study:nba-inplay-intermission-stern-2026q4': 'Stopped',
+});
 
 export function sha256Canonical(value) {
   return createHash('sha256').update(canonicalJsonPyCompatible(value)).digest('hex');
@@ -277,6 +271,10 @@ async function foundryPost(baseUrl, token, path, body, fetchImpl = fetch) {
 export async function seedNbaOagResearch(opts = {}, { fetchImpl = fetch } = {}) {
   const directives = [...(opts.directives ?? NBA_V3_LEARNING_DIRECTIVES)];
   const studies = [...(opts.studies ?? NBA_V3_STUDIES)];
+  const terminalStateByStudy = {
+    ...NBA_V3_HISTORICAL_TERMINAL_STATES,
+    ...(opts.terminalStateByStudy ?? {}),
+  };
   let ingestedReport = null;
 
   if (opts.reportPath) {
@@ -290,6 +288,9 @@ export async function seedNbaOagResearch(opts = {}, { fetchImpl = fetch } = {}) 
     }
     if (!studies.some((s) => s.studyId === ingestedReport.studyPayload.studyId)) {
       studies.push(ingestedReport.studyPayload);
+    }
+    if (rawReport.falsified === true && !terminalStateByStudy[ingestedReport.studyPayload.studyId]) {
+      terminalStateByStudy[ingestedReport.studyPayload.studyId] = 'Stopped';
     }
   }
 
@@ -322,9 +323,8 @@ export async function seedNbaOagResearch(opts = {}, { fetchImpl = fetch } = {}) 
   const org = opts.org || 'monday';
   const ontology = opts.ontology || 'MondayV3';
 
-  const existingDirRes = await foundryPost(baseUrl, token, '/ontology/objects/query', {
-    type: 'LearningDirective',
-    limit: 500,
+  const existingDirRes = await foundryPost(baseUrl, token, '/ontology/query', {
+    query: { type: 'LearningDirective', limit: 500 },
     organization: org,
     ontology,
   }, fetchImpl);
@@ -332,15 +332,16 @@ export async function seedNbaOagResearch(opts = {}, { fetchImpl = fetch } = {}) 
     (existingDirRes.items || []).map((item) => item?.ref?.id ?? item?.properties?.directiveId).filter(Boolean),
   );
 
-  const existingStudyRes = await foundryPost(baseUrl, token, '/ontology/objects/query', {
-    type: 'Study',
-    limit: 500,
+  const existingStudyRes = await foundryPost(baseUrl, token, '/ontology/query', {
+    query: { type: 'Study', limit: 500 },
     organization: org,
     ontology,
   }, fetchImpl);
-  const existingStudyIds = new Set(
-    (existingStudyRes.items || []).map((item) => item?.ref?.id ?? item?.properties?.studyId).filter(Boolean),
-  );
+  const existingStudyStates = new Map();
+  for (const item of existingStudyRes.items || []) {
+    const id = item?.ref?.id ?? item?.properties?.studyId;
+    if (id) existingStudyStates.set(id, item?.properties?.state ?? 'Proposed');
+  }
 
   const createdDirectives = [];
   const skippedDirectives = [];
@@ -362,20 +363,39 @@ export async function seedNbaOagResearch(opts = {}, { fetchImpl = fetch } = {}) 
 
   const createdStudies = [];
   const skippedStudies = [];
+  const transitionedStudies = [];
   for (const study of studies) {
-    if (existingStudyIds.has(study.studyId)) {
+    let currentState = existingStudyStates.get(study.studyId);
+    if (currentState !== undefined) {
       skippedStudies.push(study.studyId);
-      continue;
+    } else {
+      await foundryPost(baseUrl, token, '/ontology/actions', {
+        action: 'CreateStudy',
+        input: study,
+        requestId: `nba-oag-study-${study.studyId.slice(-24)}-${randomUUID().slice(0, 8)}`,
+        organization: org,
+        ontology,
+      }, fetchImpl);
+      createdStudies.push(study.studyId);
+      currentState = 'Proposed';
+      existingStudyStates.set(study.studyId, currentState);
     }
-    await foundryPost(baseUrl, token, '/ontology/actions', {
-      action: 'CreateStudy',
-      input: study,
-      requestId: `nba-oag-study-${study.studyId.slice(-24)}-${randomUUID().slice(0, 8)}`,
-      organization: org,
-      ontology,
-    }, fetchImpl);
-    createdStudies.push(study.studyId);
-    existingStudyIds.add(study.studyId);
+
+    const desiredTerminal = terminalStateByStudy[study.studyId];
+    if (desiredTerminal && !['Concluded', 'Stopped'].includes(currentState)) {
+      await foundryPost(baseUrl, token, '/ontology/actions', {
+        action: 'AdvanceStudyState',
+        input: {
+          study: { type: 'Study', id: study.studyId },
+          toState: desiredTerminal,
+        },
+        requestId: `nba-oag-study-state-${study.studyId.slice(-24)}-${randomUUID().slice(0, 8)}`,
+        organization: org,
+        ontology,
+      }, fetchImpl);
+      transitionedStudies.push({ studyId: study.studyId, fromState: currentState, toState: desiredTerminal });
+      existingStudyStates.set(study.studyId, desiredTerminal);
+    }
   }
 
   let relateStatus = 'skipped';
@@ -413,6 +433,7 @@ export async function seedNbaOagResearch(opts = {}, { fetchImpl = fetch } = {}) 
     skippedDirectives,
     createdStudies,
     skippedStudies,
+    transitionedStudies,
     relateStatus,
     auditReadback,
     ingestedReport: ingestedReport

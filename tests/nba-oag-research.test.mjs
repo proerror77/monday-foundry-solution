@@ -42,10 +42,7 @@ test('NBA OAG LearningDirectives and Studies conform strictly to MondayV3 action
       assert.ok(allDirIds.has(refId), `Study ${study.studyId} references unknown directive ${refId}`);
     }
   }
-
-  const outerLoopStudy = NBA_V3_STUDIES.find((s) => s.studyId === 'gov:study:nba-outer-loop-shock-and-nonscore-2026q4');
-  assert.ok(outerLoopStudy);
-  assert.deepEqual([...outerLoopStudy.addressedDirectiveRefs].sort(), [...allDirIds].sort());
+  assert.equal(NBA_V3_STUDIES.length, 2, 'Default public seed must contain only completed falsification studies');
 
   const sqlFn = document.functionTypes.find((f) => f.apiName === 'QueryActiveLearningDirectives');
   assert.ok(sqlFn);
@@ -84,8 +81,17 @@ test('InspectPredictionResearchDirectives enforces PIT regime filtering, surface
     ],
     Study: [
       {
-        ref: { type: 'Study', id: 'gov:study:nba-outer-loop-shock-and-nonscore-2026q4' },
-        properties: { ...NBA_V3_STUDIES[2], state: 'Proposed' },
+        ref: { type: 'Study', id: 'gov:study:nba-compliant-active-test' },
+        properties: {
+          studyId: 'gov:study:nba-compliant-active-test',
+          title: 'NBA compliant active test study',
+          state: 'Proposed',
+          owner: 'research-agent',
+          problem: 'Test prediction study addressing all active directives',
+          targetMetric: 'oos_net_bps',
+          targetThreshold: 75,
+          addressedDirectiveRefs: NBA_V3_LEARNING_DIRECTIVES.map((d) => d.directiveId),
+        },
       },
       {
         ref: { type: 'Study', id: 'gov:study:nba-stale-uncompliant' },
@@ -212,25 +218,60 @@ test('seedNbaOagResearch supports report ingestion, dry-run, and idempotent live
     assert.equal(dry.ok, true);
     assert.equal(dry.mode, 'dry-run');
     assert.equal(dry.directiveCount, 6);
-    assert.equal(dry.studyCount, 4);
+    assert.equal(dry.studyCount, 3);
 
     const calls = [];
+    const store = {
+      LearningDirective: [
+        {
+          ref: { type: 'LearningDirective', id: 'gov:dir:nba-pregame-t3m-static-taker-falsified' },
+          properties: {
+            ...NBA_V3_LEARNING_DIRECTIVES.find((d) => d.directiveId === 'gov:dir:nba-pregame-t3m-static-taker-falsified'),
+            status: 'active',
+          },
+        },
+      ],
+      Study: [],
+      PlaybookProgram: [],
+      Instrument: [],
+      Market: [],
+      MarketRegime: [],
+    };
     const mockFetch = async (url, init) => {
       const path = new URL(url).pathname;
       const body = JSON.parse(init.body);
       calls.push({ path, body });
-      if (path === '/ontology/objects/query' && body.type === 'LearningDirective') {
-        return new Response(JSON.stringify({
-          items: [{ ref: { type: 'LearningDirective', id: 'gov:dir:nba-pregame-t3m-static-taker-falsified' } }],
-        }), { status: 200 });
+      if (path === '/ontology/query') {
+        assert.equal(typeof body.query, 'object', '/ontology/query must wrap spec inside body.query');
+        const qType = body.query.type;
+        assert.ok(qType, '/ontology/query must specify query.type');
+        return new Response(JSON.stringify({ items: store[qType] ?? [] }), { status: 200 });
       }
-      if (path === '/ontology/objects/query' && body.type === 'Study') {
-        return new Response(JSON.stringify({ items: [] }), { status: 200 });
+      if (path === '/ontology/actions') {
+        if (body.action === 'CreateLearningDirective') {
+          store.LearningDirective.push({
+            ref: { type: 'LearningDirective', id: body.input.directiveId },
+            properties: { ...body.input, status: 'active' },
+          });
+        } else if (body.action === 'CreateStudy') {
+          store.Study.push({
+            ref: { type: 'Study', id: body.input.studyId },
+            properties: { ...body.input, state: 'Proposed' },
+          });
+        } else if (body.action === 'AdvanceStudyState') {
+          const found = store.Study.find((s) => s.ref.id === body.input.study.id);
+          assert.ok(found, `Study ${body.input.study.id} must exist before AdvanceStudyState`);
+          found.properties.state = body.input.toState;
+        }
+        return new Response(JSON.stringify({ status: 'ok' }), { status: 200 });
       }
       if (path === '/ontology/functions' && body.function === 'InspectPredictionResearchDirectives') {
-        return new Response(JSON.stringify({ activePredictionDirectiveCount: 5, nonCompliantStudyCount: 0 }), { status: 200 });
+        const out = await queries.InspectPredictionResearchDirectives(body.input, {
+          objects: { query: async ({ type }) => ({ items: store[type] ?? [] }) },
+        });
+        return new Response(JSON.stringify(out), { status: 200 });
       }
-      return new Response(JSON.stringify({ status: 'ok' }), { status: 200 });
+      return new Response(JSON.stringify({ error: `unsupported route ${path}` }), { status: 404 });
     };
 
     const seeded = await seedNbaOagResearch(
@@ -240,9 +281,14 @@ test('seedNbaOagResearch supports report ingestion, dry-run, and idempotent live
     assert.equal(seeded.ok, true);
     assert.equal(seeded.skippedDirectives.length, 1);
     assert.equal(seeded.createdDirectives.length, 4);
-    assert.equal(seeded.createdStudies.length, 3);
+    assert.equal(seeded.createdStudies.length, 2);
+    assert.equal(seeded.transitionedStudies.length, 2);
+    assert.ok(seeded.transitionedStudies.every((t) => t.toState === 'Stopped'));
     assert.equal(seeded.relateStatus, 'ok');
     assert.equal(seeded.auditReadback.activePredictionDirectiveCount, 5);
+    assert.equal(seeded.auditReadback.nonCompliantStudyCount, 0, 'Historical falsified studies must be transitioned to terminal Stopped state');
+    assert.ok(calls.some((c) => c.path === '/ontology/query' && c.body.query?.type === 'LearningDirective'));
+    assert.ok(calls.some((c) => c.path === '/ontology/actions' && c.body.action === 'AdvanceStudyState'));
     assert.ok(calls.some((c) => c.path === '/ontology/actions' && c.body.action === 'RelateV3DomainRecords'));
   } finally {
     rmSync(dir, { recursive: true, force: true });
