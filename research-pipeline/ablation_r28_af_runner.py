@@ -802,6 +802,14 @@ def run_ablation_af(npz_path: Path, out_dir: Path, allow_gsutil_download: bool =
     )
 
     out_dir.mkdir(parents=True, exist_ok=True)
+    for stale_path in (
+        out_dir / "frozen_xs_allocator_policy_v1.json",
+        out_dir / "policy_bundle_v1.json",
+        out_dir / "ablation_r28_af_report.json",
+        *[out_dir / f"{arm_k}_weights.npz" for arm_k, _ in arm_specs],
+    ):
+        if stale_path.exists():
+            stale_path.unlink()
     candidate_evals = {
         k: {
             "model_family": fam,

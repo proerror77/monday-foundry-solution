@@ -1601,4 +1601,36 @@ print(json.dumps({'ok': True, 'mode': 'full_numpy'}))
   );
   assert.equal(holdoutRes.sampleExposure.evaluationTrialCount, 1);
   assert.equal(holdoutRes.sampleExposure.effectiveTrialCount, 2);
+
+  // (h) InspectHoldoutWindow scopes sample exposure to shared dataset/snapshot lineage (excludes unrelated NBA snapshot)
+  const datasetScopedRows = {
+    ValidationSplit: [
+      {
+        ref: { id: 'split:crypto:nov' },
+        properties: { splitId: 'split:crypto:nov', studyRef: 'study:crypto', role: 'validation', inputSnapshotResourceId: 'snap:bybit-36sym', rangeFrom: '2026-11-01T00:00:00Z', rangeTo: '2026-11-30T00:00:00Z', frozen: true },
+      },
+      {
+        ref: { id: 'split:nba:nov' },
+        properties: { splitId: 'split:nba:nov', studyRef: 'study:nba', role: 'validation', inputSnapshotResourceId: 'snap:polymarket-nba', rangeFrom: '2026-11-01T00:00:00Z', rangeTo: '2026-11-30T00:00:00Z', frozen: true },
+      },
+    ],
+    EvaluationReport: [],
+    Study: [],
+  };
+  const datasetScopedObjects = {
+    query: async ({ type, where }) => {
+      let items = datasetScopedRows[type] ?? [];
+      if (where?.studyRef) {
+        items = items.filter((r) => r.properties?.studyRef === where.studyRef);
+      }
+      return { items, nextPageToken: null };
+    },
+  };
+  const scopedRes = await v3Queries.InspectHoldoutWindow(
+    { study: { id: 'study:crypto' }, rangeFrom: '2026-11-01T00:00:00Z', rangeTo: '2026-11-30T00:00:00Z' },
+    { objects: datasetScopedObjects },
+  );
+  assert.equal(scopedRes.sampleExposure.distinctExposedStudyCount, 1);
+  assert.equal(scopedRes.sampleExposure.effectiveTrialCount, 1);
+  assert.equal(scopedRes.sampleExposure.expectedMaxSharpeNull, 0);
 });

@@ -1239,7 +1239,9 @@ export const queries = {
   }),
 
   InspectHoldoutWindow: scenarioSafe(async ({ study, rangeFrom, rangeTo }, { objects }) => {
-    const [splits, allSplits, allEvaluations] = await Promise.all([
+    const [studyDoc, allStudies, splits, allSplits, allEvaluations] = await Promise.all([
+      typeof objects?.read === 'function' ? tryRead(objects, { type: 'Study', id: study.id }) : Promise.resolve(null),
+      queryAll(objects, { type: 'Study' }),
       queryAll(objects, { type: 'ValidationSplit', where: { studyRef: study.id } }),
       queryAll(objects, { type: 'ValidationSplit' }),
       queryAll(objects, { type: 'EvaluationReport' }),
@@ -1256,10 +1258,68 @@ export const queries = {
       .filter((s) => ['holdout', 'sealed_holdout'].includes(s.properties?.role) && overlaps(s.properties.rangeFrom, s.properties.rangeTo))
       .map((s) => ({ splitId: s.ref?.id, role: s.properties.role, rangeFrom: s.properties.rangeFrom, rangeTo: s.properties.rangeTo, frozen: s.properties.frozen }));
 
-    // Cross-study sample exposure accounting across all studies touching the requested window
+    // Build dataset/snapshot lineage index per study so unrelated datasets (e.g. NBA vs CEX) never cross-contaminate exposure
+    const studySnapshotsById = new Map();
+    const recordSnap = (sid, rawSnap) => {
+      const snap = typeof rawSnap === 'string' ? rawSnap.trim() : '';
+      if (typeof sid !== 'string' || !sid || !snap) return;
+      let set = studySnapshotsById.get(sid);
+      if (!set) {
+        set = new Set();
+        studySnapshotsById.set(sid, set);
+      }
+      set.add(snap);
+    };
+    for (const st of allStudies) {
+      const sid = st.ref?.id ?? st.properties?.studyId;
+      for (const snap of st.properties?.inputSnapshotResourceIds ?? []) {
+        recordSnap(sid, snap);
+      }
+    }
+    if (studyDoc) {
+      for (const snap of studyDoc.properties?.inputSnapshotResourceIds ?? []) {
+        recordSnap(study.id, snap);
+      }
+    }
+    for (const sp of allSplits) {
+      recordSnap(sp.properties?.studyRef, sp.properties?.inputSnapshotResourceId);
+      recordSnap(sp.properties?.studyRef, sp.properties?.evidenceDigest);
+    }
+
+    const windowTargetSnapshots = new Set();
+    for (const sp of splits) {
+      if (overlaps(sp.properties?.rangeFrom, sp.properties?.rangeTo)) {
+        const snap = String(sp.properties?.inputSnapshotResourceId ?? sp.properties?.evidenceDigest ?? '').trim();
+        if (snap) windowTargetSnapshots.add(snap);
+      }
+    }
+    const targetSnapshots = windowTargetSnapshots.size > 0
+      ? windowTargetSnapshots
+      : (studySnapshotsById.get(study.id) ?? new Set());
+
+    const sharesDatasetLineage = (candStudyId, candSplitSnapRaw) => {
+      const candSnap = typeof candSplitSnapRaw === 'string' ? candSplitSnapRaw.trim() : '';
+      const candStudySnaps = studySnapshotsById.get(candStudyId) ?? new Set();
+      if (targetSnapshots.size > 0) {
+        if (candSnap) return targetSnapshots.has(candSnap);
+        if (candStudyId === study.id) return true;
+        if (candStudySnaps.size > 0) {
+          return [...candStudySnaps].some((id) => targetSnapshots.has(id));
+        }
+        return false;
+      }
+      if (candStudyId === study.id) return true;
+      return !candSnap && candStudySnaps.size === 0;
+    };
+
+    // Cross-study sample exposure accounting across studies sharing dataset lineage in the requested window
     const exposedSplits = allSplits.filter((s) => {
-      const role = s.properties?.role;
-      return !['train'].includes(role) && overlaps(s.properties?.rangeFrom, s.properties?.rangeTo);
+      const sp = s.properties ?? {};
+      return (
+        !['train'].includes(sp.role)
+        && overlaps(sp.rangeFrom, sp.rangeTo)
+        && sharesDatasetLineage(sp.studyRef, sp.inputSnapshotResourceId ?? sp.evidenceDigest)
+      );
     });
     const exposedStudyIds = new Set(
       exposedSplits
@@ -1276,6 +1336,9 @@ export const queries = {
       const splitRef = typeof ep.splitRef === 'string' ? ep.splitRef.trim() : '';
       if (splitRef.length > 0) {
         return exposedSplitIds.has(splitRef);
+      }
+      if (!sharesDatasetLineage(ep.studyRef, '')) {
+        return false;
       }
       if (ep.windowStart && ep.windowEnd) {
         return overlaps(ep.windowStart, ep.windowEnd);
