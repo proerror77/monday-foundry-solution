@@ -845,6 +845,34 @@ def optimize_cost_aware_weights(
     }
 
 
+def compute_realized_friction_usd(
+    trade_abs_usd_vec: np.ndarray,
+    eq_ref: float,
+    fee_one_way_frac: float,
+    rv_col: np.ndarray,
+    symbol_spread_bps_t: Optional[np.ndarray] = None,
+    spread_cost_multiplier: float = 0.0,
+    impact_bps_at_unit_turnover: float = 0.0,
+) -> float:
+    """Shared realized one-way fee + half-spread + quadratic size-impact cashflow charge in USD."""
+    tot_tr = float(np.sum(trade_abs_usd_vec))
+    if tot_tr <= 1e-12:
+        return 0.0
+    cost_usd = float(fee_one_way_frac) * tot_tr
+    sp_mult_c = max(0.0, min(2.0, float(spread_cost_multiplier)))
+    if sp_mult_c > 0.0 and symbol_spread_bps_t is not None:
+        sp_clean = np.maximum(np.nan_to_num(np.asarray(symbol_spread_bps_t, dtype=np.float64), nan=0.0), 0.0)
+        cost_usd += 1e-4 * float(np.sum((sp_mult_c * sp_clean) * trade_abs_usd_vec))
+    imp_u = max(0.0, float(impact_bps_at_unit_turnover))
+    if imp_u > 0.0 and eq_ref > 1e-12:
+        rv_clean = np.maximum(np.nan_to_num(np.asarray(rv_col, dtype=np.float64), nan=50.0), 12.0)
+        med_rv_c = max(float(np.median(rv_clean)), 12.0)
+        kap_vec = imp_u * np.clip(rv_clean / med_rv_c, 0.5, 4.0)
+        dw_abs = trade_abs_usd_vec / eq_ref
+        cost_usd += 1e-4 * eq_ref * 0.5 * float(np.sum(kap_vec * (dw_abs * dw_abs)))
+    return cost_usd
+
+
 def simulate_cost_aware_xs_portfolio(
     raw_scores: np.ndarray,
     rv72_bps: np.ndarray,
@@ -930,22 +958,15 @@ def simulate_cost_aware_xs_portfolio(
             sp_t = sp_arr[:, t] if sp_arr.ndim == 2 else sp_arr
 
         def _realized_friction_usd(trade_abs_usd_vec: np.ndarray, eq_ref: float, rv_col: np.ndarray) -> float:
-            tot_tr = float(np.sum(trade_abs_usd_vec))
-            if tot_tr <= 1e-12:
-                return 0.0
-            cost_usd = fee_one_way_frac * tot_tr
-            sp_mult_c = max(0.0, min(2.0, float(spread_cost_multiplier)))
-            if sp_mult_c > 0.0 and sp_t is not None:
-                sp_clean = np.maximum(np.nan_to_num(sp_t, nan=0.0), 0.0)
-                cost_usd += 1e-4 * float(np.sum((sp_mult_c * sp_clean) * trade_abs_usd_vec))
-            imp_u = max(0.0, float(impact_bps_at_unit_turnover))
-            if imp_u > 0.0 and eq_ref > 1e-12:
-                rv_clean = np.maximum(np.nan_to_num(rv_col, nan=50.0), 12.0)
-                med_rv_c = max(float(np.median(rv_clean)), 12.0)
-                kap_vec = imp_u * np.clip(rv_clean / med_rv_c, 0.5, 4.0)
-                dw_abs = trade_abs_usd_vec / eq_ref
-                cost_usd += 1e-4 * eq_ref * 0.5 * float(np.sum(kap_vec * (dw_abs * dw_abs)))
-            return cost_usd
+            return compute_realized_friction_usd(
+                trade_abs_usd_vec=trade_abs_usd_vec,
+                eq_ref=eq_ref,
+                fee_one_way_frac=fee_one_way_frac,
+                rv_col=rv_col,
+                symbol_spread_bps_t=sp_t,
+                spread_cost_multiplier=spread_cost_multiplier,
+                impact_bps_at_unit_turnover=impact_bps_at_unit_turnover,
+            )
 
         if t % rebal_hours == 0:
             mu_t, u_t = apply_return_calibrator(raw_scores[:, t], rv72_bps[:, t], calibrator)
@@ -1057,6 +1078,10 @@ def select_cost_aware_policy_on_inner_oof(
     close_oof: np.ndarray,
     fb_oof: np.ndarray,
     fee_rt_bps: float = 6.0,
+    symbol_spread_bps_panel: Optional[np.ndarray] = None,
+    btc_beta_risk_multiplier: float = 0.0,
+    spread_cost_multiplier: float = 0.0,
+    impact_bps_at_unit_turnover: float = 0.0,
 ) -> Dict[str, Any]:
     """Select horizon blend, return calibrator, and risk-aversion strictly on purged inner-train OOF!
 
@@ -1110,6 +1135,10 @@ def select_cost_aware_policy_on_inner_oof(
                     fee_rt_bps=fee_rt_bps,
                     risk_aversion=risk_av,
                     uncertainty_aversion=unc_av,
+                    btc_beta_risk_multiplier=btc_beta_risk_multiplier,
+                    spread_cost_multiplier=spread_cost_multiplier,
+                    symbol_spread_bps_panel=symbol_spread_bps_panel,
+                    impact_bps_at_unit_turnover=impact_bps_at_unit_turnover,
                 )
                 obj = sim["sharpe"] + 0.05 * sim["ret_pct"] - 0.20 * sim["max_dd_pct"]
                 if obj > best_obj:

@@ -1538,6 +1538,7 @@ assert sim_extra_f['fee_drag_pct'] > sim_base_f['fee_drag_pct']
 assert sim_extra_f['ret_pct'] < sim_base_f['ret_pct']
 
 # Legacy simulator strictly enforces max_weight=0.12 even on a concentrated 1-of-36 spike
+# and charges the exact same realized spread + quadratic impact friction model when trading
 al_spike = np.zeros((36, 24))
 al_spike[0, :] = 100.0
 sim_leg = ab_mod.simulate_legacy_scale_invariant_portfolio(
@@ -1545,6 +1546,20 @@ sim_leg = ab_mod.simulate_legacy_scale_invariant_portfolio(
     rebal_hours=8, smooth=1.0, fee_rt_bps=0.0, max_weight=0.12,
 )
 assert sim_leg['avg_gross_leverage'] <= 1.0 + 1e-6
+
+al_cross = np.tile(np.linspace(-20.0, 20.0, 36)[:, None], (1, 24))
+sim_leg_base = ab_mod.simulate_legacy_scale_invariant_portfolio(
+    al_cross, np.full((36, 24), 30.0), np.full((36, 24), 100.0), np.zeros((36, 24)),
+    rebal_hours=8, smooth=0.35, fee_rt_bps=4.0, max_weight=0.12,
+)
+sim_leg_fric = ab_mod.simulate_legacy_scale_invariant_portfolio(
+    al_cross, np.full((36, 24), 30.0), np.full((36, 24), 100.0), np.zeros((36, 24)),
+    rebal_hours=8, smooth=0.35, fee_rt_bps=4.0, max_weight=0.12,
+    symbol_spread_bps_panel=np.full((36, 24), 4.0), spread_cost_multiplier=0.35, impact_bps_at_unit_turnover=4.0,
+)
+assert sim_leg_base['avg_gross_leverage'] > 0.3
+assert sim_leg_fric['fee_drag_pct'] > sim_leg_base['fee_drag_pct']
+assert abs((sim_leg_fric['price_pnl_pct'] + sim_leg_fric['funding_pnl_pct'] - sim_leg_fric['fee_drag_pct']) - sim_leg_fric['ret_pct']) < 1e-2
 
 # (f) build_frozen_xs_allocator_policy_v1 emits valid 64-hex policy_sha256 for both Ridge and LightGBM
 pol_doc = build_frozen_xs_allocator_policy_v1(

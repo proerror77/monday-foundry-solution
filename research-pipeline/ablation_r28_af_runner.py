@@ -42,6 +42,7 @@ from lib.weak_signal_optimizer import (
     build_frozen_xs_allocator_policy_v1,
     build_policy_bundle_v1,
     compute_deflated_sharpe_ratio,
+    compute_realized_friction_usd,
     fit_causal_return_calibrator,
     fit_purged_cv_xs_ridge,
     project_dollar_neutral_capped_box,
@@ -488,8 +489,15 @@ def simulate_legacy_scale_invariant_portfolio(
     fee_rt_bps: float = 6.0,
     max_weight: float = 0.12,
     deadband: float = 0.005,
+    symbol_spread_bps_panel: Optional[np.ndarray] = None,
+    spread_cost_multiplier: float = 0.0,
+    impact_bps_at_unit_turnover: float = 0.0,
 ) -> Dict[str, Any]:
-    """Exact legacy R28 `simulate_xs_portfolio` smoothing from drifting `w_cur` (Arms A & C)."""
+    """Exact legacy R28 `simulate_xs_portfolio` smoothing from drifting `w_cur` (Arms A & C).
+
+    Sizing remains scale-invariant legacy rank + inverse-vol, while realized trade and liquidation
+    cashflows deduct the exact same `compute_realized_friction_usd` model as Arms B/D/E/F.
+    """
     ns, length = alpha_2d.shape
     if length < 2:
         return {
@@ -525,6 +533,11 @@ def simulate_legacy_scale_invariant_portfolio(
         w_cur = notional / prev_eq
         fee_usd = 0.0
 
+        sp_t: Optional[np.ndarray] = None
+        if symbol_spread_bps_panel is not None:
+            sp_arr = np.asarray(symbol_spread_bps_panel, dtype=np.float64)
+            sp_t = sp_arr[:, t] if sp_arr.ndim == 2 else sp_arr
+
         if t % rebal_hours == 0:
             w_tgt = _build_legacy_dollar_neutral_target_weights(
                 alpha_2d[:, t],
@@ -554,8 +567,18 @@ def simulate_legacy_scale_invariant_portfolio(
             else:
                 w_new[:] = 0.0
             tgt_notional = np.where(valid_c0, w_new * prev_eq, 0.0)
-            trade_usd = float(np.sum(np.abs(tgt_notional - notional)))
-            fee_usd += fee_one_way * trade_usd
+            trade_vec = np.where(valid_c0, np.abs(tgt_notional - notional), 0.0)
+            trade_usd = float(np.sum(trade_vec))
+            if trade_usd > 1e-12:
+                fee_usd += compute_realized_friction_usd(
+                    trade_abs_usd_vec=trade_vec,
+                    eq_ref=prev_eq,
+                    fee_one_way_frac=fee_one_way,
+                    rv_col=rv72_bps[:, t],
+                    symbol_spread_bps_t=sp_t,
+                    spread_cost_multiplier=spread_cost_multiplier,
+                    impact_bps_at_unit_turnover=impact_bps_at_unit_turnover,
+                )
             tot_turnover += trade_usd / prev_eq
             qty = np.where(valid_c0, tgt_notional / np.maximum(c0, 1e-12), 0.0)
             n_rebal += 1
@@ -567,9 +590,20 @@ def simulate_legacy_scale_invariant_portfolio(
         price_pnl = float(np.dot(qty, px_diff))
         fund_pnl = float(-np.dot(end_notional, fb_next))
         if t == length - 2:
-            close_usd = float(np.sum(np.abs(end_notional)))
-            fee_usd += fee_one_way * close_usd
-            tot_turnover += close_usd / prev_eq
+            close_vec = np.abs(end_notional)
+            close_usd = float(np.sum(close_vec))
+            if close_usd > 1e-12:
+                eq_end_ref = max(prev_eq + price_pnl + fund_pnl, 1e-6)
+                fee_usd += compute_realized_friction_usd(
+                    trade_abs_usd_vec=close_vec,
+                    eq_ref=eq_end_ref,
+                    fee_one_way_frac=fee_one_way,
+                    rv_col=rv72_bps[:, t],
+                    symbol_spread_bps_t=sp_t,
+                    spread_cost_multiplier=spread_cost_multiplier,
+                    impact_bps_at_unit_turnover=impact_bps_at_unit_turnover,
+                )
+                tot_turnover += close_usd / prev_eq
 
         bar_pnl = price_pnl + fund_pnl - fee_usd
         hourly_rets[t] = bar_pnl / prev_eq
@@ -703,7 +737,17 @@ def run_ablation_af(npz_path: Path, out_dir: Path, allow_gsutil_download: bool =
             p = np.nan_to_num(tab[:, lo:hi, :], nan=0.0) @ w_mat
             return p - np.mean(p, axis=0, keepdims=True)
 
-        # Legacy Arms A & C (fixed 0.4 * 12h + 0.6 * 24h blend, 8h cadence, smooth=0.35)
+        # Legacy Arms A & C (fixed 0.4 * 12h + 0.6 * 24h blend, 8h cadence, smooth=0.35, same realized friction model)
+        leg_fric_va = dict(
+            symbol_spread_bps_panel=mats["spread_proxy_bps"][:, va_lo:va_hi],
+            spread_cost_multiplier=0.35,
+            impact_bps_at_unit_turnover=4.0,
+        )
+        leg_fric_oo = dict(
+            symbol_spread_bps_panel=mats["spread_proxy_bps"][:, oo_lo:oo_hi],
+            spread_cost_multiplier=0.35,
+            impact_bps_at_unit_turnover=4.0,
+        )
         for arm_key, w_use in (
             ("A_fixed_ridge_legacy_sizing", w_fixed),
             ("C_purged_cv_ridge_legacy_sizing", fit_d["weights"]),
@@ -713,21 +757,49 @@ def run_ablation_af(npz_path: Path, out_dir: Path, allow_gsutil_download: bool =
             al_va = 0.4 * p_va[:, :, 1] + 0.6 * p_va[:, :, 2]
             al_oo = 0.4 * p_oo[:, :, 1] + 0.6 * p_oo[:, :, 2]
             v6 = simulate_legacy_scale_invariant_portfolio(
-                al_va, mats["rv72_bps"][:, va_lo:va_hi], mats["close"][:, va_lo:va_hi], mats["funding_bar"][:, va_lo:va_hi], 8, 0.35, 6.0
+                al_va,
+                mats["rv72_bps"][:, va_lo:va_hi],
+                mats["close"][:, va_lo:va_hi],
+                mats["funding_bar"][:, va_lo:va_hi],
+                8,
+                0.35,
+                6.0,
+                **leg_fric_va,
             )
             fold_oos_4bp[arm_key].append(
                 simulate_legacy_scale_invariant_portfolio(
-                    al_oo, mats["rv72_bps"][:, oo_lo:oo_hi], mats["close"][:, oo_lo:oo_hi], mats["funding_bar"][:, oo_lo:oo_hi], 8, 0.35, 4.0
+                    al_oo,
+                    mats["rv72_bps"][:, oo_lo:oo_hi],
+                    mats["close"][:, oo_lo:oo_hi],
+                    mats["funding_bar"][:, oo_lo:oo_hi],
+                    8,
+                    0.35,
+                    4.0,
+                    **leg_fric_oo,
                 )
             )
             fold_oos_6bp[arm_key].append(
                 simulate_legacy_scale_invariant_portfolio(
-                    al_oo, mats["rv72_bps"][:, oo_lo:oo_hi], mats["close"][:, oo_lo:oo_hi], mats["funding_bar"][:, oo_lo:oo_hi], 8, 0.35, 6.0
+                    al_oo,
+                    mats["rv72_bps"][:, oo_lo:oo_hi],
+                    mats["close"][:, oo_lo:oo_hi],
+                    mats["funding_bar"][:, oo_lo:oo_hi],
+                    8,
+                    0.35,
+                    6.0,
+                    **leg_fric_oo,
                 )
             )
             fold_oos_11bp[arm_key].append(
                 simulate_legacy_scale_invariant_portfolio(
-                    al_oo, mats["rv72_bps"][:, oo_lo:oo_hi], mats["close"][:, oo_lo:oo_hi], mats["funding_bar"][:, oo_lo:oo_hi], 8, 0.35, 11.0
+                    al_oo,
+                    mats["rv72_bps"][:, oo_lo:oo_hi],
+                    mats["close"][:, oo_lo:oo_hi],
+                    mats["funding_bar"][:, oo_lo:oo_hi],
+                    8,
+                    0.35,
+                    11.0,
+                    **leg_fric_oo,
                 )
             )
             if is_last:
@@ -764,6 +836,10 @@ def run_ablation_af(npz_path: Path, out_dir: Path, allow_gsutil_download: bool =
                 mats["close"][:, oof_lo:oof_hi],
                 mats["funding_bar"][:, oof_lo:oof_hi],
                 fee_rt_bps=6.0,
+                symbol_spread_bps_panel=mats["spread_proxy_bps"][:, oof_lo:oof_hi],
+                btc_beta_risk_multiplier=2.5,
+                spread_cost_multiplier=0.35,
+                impact_bps_at_unit_turnover=4.0,
             )
             bw = pol["weights"]
             cal = pol["calibrator"]
