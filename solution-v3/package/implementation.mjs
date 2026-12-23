@@ -2876,19 +2876,30 @@ const queries = {
     const venueById = new Map(venues.map((v) => [v.ref?.id ?? v.properties?.venueId, v]));
     const underlyingById = new Map(underlyings.map((u) => [u.ref?.id ?? u.properties?.underlyingId, u]));
 
-    const refMs = input.asOf ? Date.parse(input.asOf) : Date.now();
+    const hasExplicitAsOf = input.asOf !== undefined && input.asOf !== null && String(input.asOf).trim() !== '';
+    const strictPit = input.strictPit === true || hasExplicitAsOf;
+    const refMs = hasExplicitAsOf ? Date.parse(input.asOf) : Date.now();
     if (!Number.isFinite(refMs)) {
       throw new Error(`Invalid asOf timestamp: ${input.asOf}`);
     }
     const maxAgeMs = maxAgeSeconds * 1000;
+    const maxFutureSkewMs = strictPit ? 0 : 60_000;
 
-    // Apply Point-in-Time asOf cutoff & freshness window BEFORE selecting each market's latest regime
+    // Apply Point-in-Time asOf cutoff, arrival-time check, & freshness window BEFORE selecting each market's latest regime
     const latestByMarket = new Map();
     for (const reg of regimes) {
-      const mktId = reg.properties?.marketRef;
+      const rp = reg.properties ?? {};
+      const mktId = rp.marketRef;
       if (!mktId) continue;
-      const eventMs = Date.parse(reg.properties?.eventAt);
-      if (!Number.isFinite(eventMs) || eventMs > (refMs + 60_000) || (refMs - eventMs) > maxAgeMs) continue;
+      const eventMs = Date.parse(rp.eventAt);
+      if (!Number.isFinite(eventMs) || eventMs > (refMs + maxFutureSkewMs) || (refMs - eventMs) > maxAgeMs) continue;
+      const rawArrival = rp.ingestedAt ?? rp.observedAt ?? rp.receivedAt;
+      if (rawArrival !== undefined && rawArrival !== null && String(rawArrival).trim() !== '') {
+        const arrivalMs = Date.parse(rawArrival);
+        if (!Number.isFinite(arrivalMs) || arrivalMs > (refMs + maxFutureSkewMs)) continue;
+      } else if (input.strictPit === true && input.requireIngestedAt === true) {
+        continue;
+      }
       const prev = latestByMarket.get(mktId);
       latestByMarket.set(mktId, prev ? latestRegimeByEventAtQuery([prev, reg]) : reg);
     }
@@ -3092,8 +3103,11 @@ const queries = {
       }
     }
 
+    const minNetEdgeHorizonBps = Number.isFinite(input.minNetEdgeHorizonBps)
+      ? input.minNetEdgeHorizonBps
+      : (input.strictPit === true ? minNetEdge24hBps : Number.NEGATIVE_INFINITY);
     const filtered = candidates
-      .filter((c) => c.netEdge24hBps >= minNetEdge24hBps)
+      .filter((c) => c.netEdge24hBps >= minNetEdge24hBps && c.netEdgeHorizonBps >= minNetEdgeHorizonBps)
       .sort((a, b) => (b.netEdgeHorizonBps - a.netEdgeHorizonBps) || (b.grossSpreadBpsPerHour - a.grossSpreadBpsPerHour));
 
     return {

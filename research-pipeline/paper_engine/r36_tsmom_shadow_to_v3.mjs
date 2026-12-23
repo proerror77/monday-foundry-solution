@@ -7,12 +7,16 @@
 // Foundry `submit_stream_batch`, waits for terminal indexer application, and reconciles
 // graph links via `RelateV3DomainRecords`.
 // Strictly read-only, zero hot-path coupling, zero real-money authority.
-import { execFileSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import {
+  assertShadowOntologyWriteBlocked,
+  resolveShadowSinkMode,
+  writeShadowResearchEtlSnapshot,
+} from './shadow_etl_boundary.mjs';
 
 export const STREAM_NAME = 'gcp-tokyo-r36-tsmom-shadow-v32';
 export const MAX_STALE_MS = 2_400_000; // 40m (runner ticks every 15m)
@@ -513,90 +517,29 @@ async function fetchExistingBybitMarketIds(foundryUrl, token, maxAttempts = 3) {
   return ids;
 }
 
-export async function main() {
-  const foundryUrl = process.env.MONDAY_FOUNDRY_URL || 'http://127.0.0.1:4780';
-  const localStateDir = process.env.MONDAY_R36_LOCAL_STATE_DIR || '/var/lib/monday-r36-tsmom-shadow';
-  const localRunnerPath = process.env.MONDAY_R36_RUNNER_PATH || '/opt/monday-r36-tsmom-shadow/r36_tsmom_shadow_runner.py';
-  const localHost = process.env.MONDAY_R36_HOST || 'monday-control-plane-gcp';
-  const mintBin = process.env.MONDAY_MINT_TOKEN_BIN || '/usr/local/bin/monday-mint-token';
+export async function main(argv = process.argv.slice(2), env = process.env) {
+  const { sink, etlDir } = resolveShadowSinkMode(argv, env);
+  const localStateDir = env.MONDAY_R36_LOCAL_STATE_DIR || '/var/lib/monday-r36-tsmom-shadow';
+  const localRunnerPath = env.MONDAY_R36_RUNNER_PATH || '/opt/monday-r36-tsmom-shadow/r36_tsmom_shadow_runner.py';
+  const localHost = env.MONDAY_R36_HOST || 'monday-control-plane-gcp';
 
   const remote = pullLocalR36Shadow({
     stateDir: localStateDir,
     runnerPath: localRunnerPath,
     host: localHost,
   });
-  const token = execFileSync(mintBin, ['operator', '15m'], { encoding: 'utf8' }).trim();
-  const existingMarketIds = await fetchExistingBybitMarketIds(foundryUrl, token);
-  const built = buildR36TsmomShadowV3Batches(remote, Date.now(), { existingMarketIds });
-  const runTag = built.nowIso.replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+  const built = buildR36TsmomShadowV3Batches(remote, Date.now());
 
-  const submitted = [];
-  for (const [source, rows] of built.orderedBatches) {
-    if (!rows.length) continue;
-    const res = await foundryPostWithTransientRetry(foundryUrl, token, '/ontology/services/submit_stream_batch', {
-      source,
-      stream: STREAM_NAME,
-      batchId: `r36-v32-${runTag}-${source}`,
-      mode: 'stream',
-      observedAt: built.nowIso,
-      rows,
-      deleted: [],
-      _organization: 'monday',
-    });
-    const txId = res.transactionId || res.id || res.transaction?.id;
-    submitted.push({ source, count: rows.length, txId, state: res.state });
-  }
-
-  const applied = [];
-  for (const item of submitted) {
-    let state = item.state || 'pending';
-    let last = null;
-    if (item.txId) {
-      for (let attempt = 0; attempt < 120; attempt += 1) {
-        last = await foundryPostWithTransientRetry(foundryUrl, token, '/ontology/services/index_status', {
-          id: item.txId,
-          _organization: 'monday',
-        });
-        state = last.state || last.status || state;
-        if (state === 'applied' || state === 'failed' || state === 'canceled') break;
-        await delay(1_000);
-      }
-      if (state !== 'applied') {
-        throw new Error(`Batch ${item.source} (${item.txId}) ended in state=${state}: ${JSON.stringify(last)}`);
-      }
-    }
-    applied.push({ ...item, finalState: state });
-  }
-
-  let timeSeriesIngested = 0;
-  for (const pt of (built.timeSeriesPoints || [])) {
-    if (!Number.isFinite(pt.value)) continue;
-    try {
-      await foundryPostWithTransientRetry(foundryUrl, token, '/ontology/services/ingest_time_series', {
-        sync: pt.sync,
-        seriesId: pt.seriesId,
-        points: [{ ts: pt.ts, value: pt.value }],
-        _organization: 'monday',
-      });
-      timeSeriesIngested += 1;
-    } catch {
-      // Non-fatal: hourly telemetry objects remain authoritative if time-series sync is unavailable
-    }
-  }
-
-  const relate = {};
-  for (const dom of ['Strategy', 'Trading']) {
-    relate[dom] = await foundryPostWithTransientRetry(foundryUrl, token, '/ontology/actions', () => ({
-      action: 'RelateV3DomainRecords',
-      input: { domain: dom },
-      requestId: `r36-v32-relate-${dom}-${runTag}-${randomUUID().slice(0, 8)}`,
-      organization: 'monday',
-    }));
-  }
+  assertShadowOntologyWriteBlocked(built, { sink, stream: STREAM_NAME });
+  const etlReceipt = writeShadowResearchEtlSnapshot(built, {
+    stream: STREAM_NAME,
+    etlDir,
+    host: remote.host,
+  });
 
   console.log(JSON.stringify({
-    ok: true,
-    ontologyVersion: built.ontologyVersion,
+    ...etlReceipt,
+    ontologyVersionTarget: built.ontologyVersion,
     syncedAt: built.nowIso,
     r36UpdatedAt: built.updatedAt,
     programId: built.programId,
@@ -604,11 +547,6 @@ export async function main() {
     tickCount: built.tickCount,
     armed: built.armed,
     validRebalEvents: built.validRebalEvents,
-    batches: applied,
-    timeSeriesIngested,
-    relateSummary: Object.fromEntries(
-      Object.entries(relate).map(([k, v]) => [k, v?.status || v?.outcome || 'ok']),
-    ),
   }, null, 2));
 }
 

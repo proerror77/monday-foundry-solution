@@ -356,7 +356,9 @@ test('contracts/ JSON schemas parse cleanly and align with MondayV2 definitions'
     assert.match(key, /^[a-z][a-z0-9_]*$/, `monday.runtime_bundle.v1 property "${key}" must be snake_case`);
   }
   const artifactVariants = bundle.$defs.runtimeArtifact.oneOf.map(v => v.required[0]);
-  assert.deepEqual(artifactVariants, ['ProbabilityReversal', 'Formula', 'Onnx', 'CexFourStage', 'FrozenModel', 'GbdtWick']);
+  assert.deepEqual(artifactVariants, ['ProbabilityReversal', 'Formula', 'Onnx', 'CexFourStage', 'FrozenModel', 'GbdtWick', 'XsPolicy']);
+  assert.equal(bundle.$defs.runtimeXsPolicyStrategy.oneOf.length, 2);
+  assert.equal(bundle.$defs.frozenXsAllocatorPolicyV1.properties.schema_version.const, 'monday.xs_allocator_policy.v1');
   assert.equal(Object.keys(bundle.$defs.runtimeGbdtWickStrategy.properties).length, 33);
   assert.ok(Object.hasOwn(bundle.$defs.runtimeGbdtWickStrategy.properties, 'micro_toxicity_guard'));
   assert.ok(!bundle.$defs.runtimeGbdtWickStrategy.required.includes('micro_toxicity_guard'));

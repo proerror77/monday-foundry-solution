@@ -377,7 +377,12 @@ for req_fn in ('verify_requested_snapshot_digest', 'build_shadow_manifest', 'loa
     assert req_fn in fn_names, f'missing function {req_fn}'
 
 # Execute pure-stdlib helper functions extracted from AST so this test runs cleanly without torch/lightgbm
-ns = {'datetime': __import__('datetime'), 'hashlib': hashlib, 'Path': pathlib.Path}
+import typing as _typing
+ns = {
+    'datetime': __import__('datetime'), 'hashlib': hashlib, 'Path': pathlib.Path,
+    'Any': _typing.Any, 'Dict': _typing.Dict, 'List': _typing.List,
+    'Optional': _typing.Optional, 'Sequence': _typing.Sequence, 'Tuple': _typing.Tuple,
+}
 for node in tree.body:
     if isinstance(node, ast.Assign):
         targets = [t.id for t in node.targets if isinstance(t, ast.Name)]
@@ -426,10 +431,13 @@ src = pathlib.Path('research-pipeline/eval_worker_r25_foundry.py').read_text()
 for forbidden in ('rsi-r23-sealed-1208-1215', 'dec08_dec15', 'diag_dec08_15', '2026-12-15', '.fit('):
     assert forbidden not in src, f'forbidden sealed-holdout or training reference {forbidden!r} in eval worker'
 
+import typing as _typing
 tree = ast.parse(src)
 ns = {
     'datetime': __import__('datetime'), 'hashlib': hashlib, 'json': json, 'math': math,
     'os': os, 'Path': pathlib.Path, 're': re, 'tarfile': tarfile,
+    'Any': _typing.Any, 'Dict': _typing.Dict, 'List': _typing.List,
+    'Optional': _typing.Optional, 'Sequence': _typing.Sequence, 'Tuple': _typing.Tuple,
 }
 wanted_assigns = {
     'PINNED_GCS_BUCKET', 'PINNED_TRAIN_DATASET_SHA256', 'PINNED_INNER_DEV_DEC1_7_SHA256',
