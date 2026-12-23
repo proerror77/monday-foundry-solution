@@ -10,6 +10,7 @@ import { compileMachineryExecution } from '@mdn-foundry/engine/packages/ontology
 import { ontologySchema } from '@mdn-foundry/engine/packages/ontology/schema.js';
 import { objectViewSchema } from '@mdn-foundry/engine/packages/runtime/applications.js';
 import { saveRuleSchema, workflowSchema } from '@mdn-foundry/engine/packages/runtime/automation.js';
+import { registerDataHealthCheckSchema } from '@mdn-foundry/engine/packages/runtime/data-health.js';
 import { loadInstallation } from '@mdn-foundry/engine/packages/runtime/installation.js';
 import { setExpressionSchema } from '@mdn-foundry/engine/packages/runtime/object-sets.js';
 import { semanticConfigureSchema } from '@mdn-foundry/engine/packages/runtime/semantic.js';
@@ -285,6 +286,12 @@ test('Scenarios, DecisionPolicies, Machinery SLAs, Automate rules, and Algebraic
     model.propertyName('Opportunity', 'Opportunity', prop);
   }
   assert.equal(Object.hasOwn(oppPolicy.propertyPolicies, 'executable'), false, 'Opportunity.executable must remain user_wins');
+
+  // Every declared DataHealthCheck validates against @mdn-foundry/engine registerDataHealthCheckSchema
+  assert.equal(ops.dataHealthChecks.length, 5);
+  for (const check of ops.dataHealthChecks) {
+    registerDataHealthCheckSchema.parse(check);
+  }
 });
 
 test('§7.3 airgap invariant: zero external effects, zero hot-path ledger mutations, zero imports/IO in bundled implementation', async () => {

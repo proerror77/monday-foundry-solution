@@ -215,41 +215,62 @@
   "dataHealthChecks": [
     {
       "name": "TradingMandateHeartbeatFreshness",
-      "objectType": "TradingMandate",
       "kind": "freshness",
-      "maxAgeSeconds": 120,
-      "severity": "high",
+      "target": {
+        "kind": "object_type",
+        "objectType": "TradingMandate"
+      },
+      "config": {
+        "maxStalenessSeconds": 120
+      },
       "description": "监测前线 Rust 驻场作战令心跳与观测态是否在 120 秒（2 分钟）内保持新鲜，超时即判定失联"
     },
     {
       "name": "MarketRegimeFreshness",
-      "objectType": "MarketRegime",
       "kind": "freshness",
-      "maxAgeSeconds": 300,
-      "severity": "medium",
-      "description": "监测 17 市场与链上池子的体制与截面定价快照是否在 5 分钟内保持新鲜"
+      "target": {
+        "kind": "object_type",
+        "objectType": "MarketRegime"
+      },
+      "config": {
+        "maxStalenessSeconds": 300
+      },
+      "description": "监测市场与链上池子的体制与截面定价快照是否在 5 分钟内保持新鲜"
     },
     {
       "name": "ExecutionTelemetryFreshness",
-      "objectType": "ExecutionTelemetry",
       "kind": "freshness",
-      "maxAgeSeconds": 300,
-      "severity": "medium",
+      "target": {
+        "kind": "object_type",
+        "objectType": "ExecutionTelemetry"
+      },
+      "config": {
+        "maxStalenessSeconds": 300
+      },
       "description": "监测前线 Rust 驻场作战令回传的 Markout 与执行质量遥测是否在 5 分钟内持续更新"
     },
     {
       "name": "MarginAccountReconciliationIntegrity",
-      "objectType": "MarginAccount",
-      "kind": "row_count_non_negative",
-      "severity": "high",
-      "description": "监测隔离保证金池与链上钱包投影完整性，异常行自动隔离不拖垮账本域"
+      "kind": "quarantine_spike",
+      "target": {
+        "kind": "datasource",
+        "datasource": "MarginAccountSource"
+      },
+      "config": {
+        "criticalThreshold": 1
+      },
+      "description": "监测保证金账户与链上钱包投影完整性，异常隔离行 >= 1 立即触发告警"
     },
     {
       "name": "VenueApiSurfaceWatchFreshness",
-      "objectType": "VenueApiSurface",
       "kind": "freshness",
-      "maxAgeSeconds": 3600,
-      "severity": "high",
+      "target": {
+        "kind": "object_type",
+        "objectType": "VenueApiSurface"
+      },
+      "config": {
+        "maxStalenessSeconds": 3600
+      },
       "description": "监测 Polymarket / Binance / Bybit 外部接口依赖面巡检是否在 60 分钟内保持新鲜，避免漏检破坏性 API 公告"
     }
   ],
