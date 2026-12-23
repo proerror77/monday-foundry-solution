@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
-  "version": "3.6.0",
-  "digest": "bffbf0678a372b029b65ad67dbd70a9eb726c7d9080f204caf0fd766db95b986",
+  "version": "3.7.0",
+  "digest": "ce841d10baf54e609ae191525dc22e716d1b4b2aa2b39255d3401452eed1fe05",
   "document": {
     "id": "MondayV3",
-    "version": "3.6.0",
+    "version": "3.7.0",
     "sharedProperties": [
       {
         "description": "物理事件发生时间（交易所撮合或区块打包时间）",
@@ -641,6 +641,62 @@
           "label_minNotional": "最小名义额",
           "label_priceFloor": "价格下限",
           "label_priceCeiling": "价格上限"
+        }
+      },
+      {
+        "apiName": "MarketContractSpec",
+        "description": "具体交易场所盘口的微观合约条款（报价乘数、实际结算币种、保证金模式与单盘口资金费结算周期，支持同一标准 Instrument 下跨所差异化条款收敛）",
+        "fields": {
+          "contractMultiplier": {
+            "valueType": {
+              "name": "DecimalString",
+              "version": "1.0.0"
+            }
+          },
+          "settlementAssetId": {
+            "valueType": {
+              "name": "AssetCode",
+              "version": "1.0.0"
+            }
+          },
+          "quoteCurrency": {
+            "valueType": {
+              "name": "AssetCode",
+              "version": "1.0.0"
+            }
+          },
+          "marginMode": {
+            "type": "string",
+            "enum": [
+              "linear",
+              "inverse",
+              "quanto",
+              "spot",
+              "event_binary"
+            ]
+          },
+          "fundingIntervalSeconds": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "contractMultiplier",
+          "settlementAssetId"
+        ],
+        "mainField": "contractMultiplier",
+        "typeClasses": [
+          {
+            "kind": "trading",
+            "name": "market-contract-spec"
+          }
+        ],
+        "renderHints": {
+          "label_contractMultiplier": "盘口报价乘数",
+          "label_settlementAssetId": "盘口实际结算币种",
+          "label_quoteCurrency": "盘口报价币种",
+          "label_marginMode": "保证金与收益线性度",
+          "label_fundingIntervalSeconds": "盘口资金费周期 (秒)"
         }
       },
       {
@@ -3476,6 +3532,18 @@
               "group": "交易精度"
             }
           },
+          "contractSpec": {
+            "description": "该交易所盘口的微观合约条款（报价乘数如 1x/1000x、实际结算币种 USDT/USDC、保证金线性度与单所资金费周期 1h/4h/8h）",
+            "schema": {},
+            "required": false,
+            "struct": {
+              "type": "MarketContractSpec"
+            },
+            "renderHints": {
+              "label": "盘口合约微观条款",
+              "group": "盘口合约条款"
+            }
+          },
           "priceSeriesRef": {
             "description": "绑定 Foundry 原生高分辨率中间价/成交价时序曲线",
             "schema": {
@@ -4700,6 +4768,52 @@
               "label": "名称",
               "group": "身份标识",
               "isTitle": true
+            }
+          },
+          "studyRef": {
+            "description": "孵化该策略剧本的源头投研课题",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "backing-key"
+              }
+            ],
+            "renderHints": {
+              "hidden": true,
+              "navName": "study",
+              "targetType": "Study",
+              "cardinality": "one",
+              "backingLink": "PlaybookProgramStudy",
+              "label": "源头投研课题",
+              "group": "关联关系"
+            }
+          },
+          "primaryEvaluationRef": {
+            "description": "准入绑定的独立盲测评估报告",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "backing-key"
+              }
+            ],
+            "renderHints": {
+              "hidden": true,
+              "navName": "primaryEvaluation",
+              "targetType": "EvaluationReport",
+              "cardinality": "one",
+              "backingLink": "PlaybookProgramEvaluation",
+              "label": "准入评估报告",
+              "group": "关联关系"
             }
           },
           "targetUnderlyingRefs": {
@@ -13393,6 +13507,34 @@
         "to": {
           "type": "Market",
           "name": "opportunityLegs",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "PlaybookProgramStudy",
+        "description": "孵化该策略剧本的源头投研课题",
+        "from": {
+          "type": "PlaybookProgram",
+          "name": "study",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "Study",
+          "name": "programs",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "PlaybookProgramEvaluation",
+        "description": "准入绑定的独立盲测评估报告",
+        "from": {
+          "type": "PlaybookProgram",
+          "name": "primaryEvaluation",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "EvaluationReport",
+          "name": "promotedPrograms",
           "cardinality": "many"
         }
       },
@@ -22377,6 +22519,7 @@
           "feePpm": "properties.feePpm",
           "poolId": "properties.poolId",
           "precisionSpec": "properties.precisionSpec",
+          "contractSpec": "properties.contractSpec",
           "priceSeriesRef": "properties.priceSeriesRef",
           "fundingSeriesRef": "properties.fundingSeriesRef",
           "spreadBpsSeries": "properties.spreadBpsSeries"
@@ -22466,6 +22609,8 @@
         "properties": {
           "programId": "key",
           "title": "properties.title",
+          "studyRef": "properties.studyRef",
+          "primaryEvaluationRef": "properties.primaryEvaluationRef",
           "targetUnderlyingRefs": "properties.targetUnderlyingRefs",
           "addressedDirectiveRefs": "properties.addressedDirectiveRefs",
           "archetype": "properties.archetype",

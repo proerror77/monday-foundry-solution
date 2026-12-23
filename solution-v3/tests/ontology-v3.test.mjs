@@ -19,6 +19,11 @@ import { document as v2 } from '../../solution-v2/ontology/index.mjs';
 import { V3_AUTOMATE_RULES } from '../automate/rules.mjs';
 import {
   buildCanonicalLinearPerpRecords,
+  buildCanonicalPredictionEventContract,
+  canonicalPerpMarketId,
+  isOpaquePredictionTokenId,
+  normalizePerpMarketKey,
+  parseKalshiTickerExpiryIso,
   unwrapQuotedAssetMultiplier,
   validateMarketDomainInvariants,
 } from '../integrations/market-primitives.mjs';
@@ -32,9 +37,9 @@ const roles = JSON.parse(readFileSync(new URL('../policies/roles.json', import.m
 const builtPkg = JSON.parse(readFileSync(new URL('../package/mondayv3.package.json', import.meta.url), 'utf8'));
 const builtImplBytes = readFileSync(new URL('../package/implementation.mjs', import.meta.url), 'utf8');
 
-test('MondayV3 3.6.0 compiles cleanly with 28 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
+test('MondayV3 3.7.0 compiles cleanly with 28 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
   ontologySchema.parse(document);
-  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.6.0']);
+  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.7.0']);
   assert.notEqual(model.document.id, v2.id);
   assert.equal(builtPkg.digest, model.digest, 'Built mondayv3.package.json matches live model digest');
   assert.equal(DOMAINS.map((d) => d.apiName).join(','), 'Market,Opportunity,Strategy,Trading,Risk,Research,Operations');
@@ -122,7 +127,7 @@ test('Zero hardcoded ETH/WETH/USDT currency property names exist anywhere in Mon
 
 test('Rich Foundry metamodel is genuinely activated (ValueTypes, StructTypes, SharedProperties, Bitemporal, TimeSeries, Derived, Classification)', () => {
   assert.equal(document.valueTypes.length, 12);
-  assert.equal(document.structTypes.length, 15);
+  assert.equal(document.structTypes.length, 16);
   assert.equal(document.sharedProperties.length, 12);
 
   const bitemporal = document.objectTypes.filter((o) => o.bitemporal).map((o) => o.apiName);
@@ -491,7 +496,7 @@ test('MondayV3 3.5.7 invariants: bounded TradingMandateLastTelemetry 1:1 link, e
   }
 });
 
-test('MondayV3 3.6.0 display contract & primitive hygiene: Chinese property/struct labels, hidden relation backing keys, subtype visibility, and 1000PEPE canonicalization', () => {
+test('MondayV3 3.7.0 display contract & primitive hygiene: Chinese property/struct labels, hidden relation backing keys, MarketContractSpec, PlaybookProgram research lineage, and prediction/perp invariants', () => {
   const coreBusinessTypes = DOMAINS.flatMap((d) => d.types.map((t) => t.apiName));
   assert.equal(coreBusinessTypes.length, 28);
 
@@ -567,7 +572,88 @@ test('MondayV3 3.6.0 display contract & primitive hygiene: Chinese property/stru
   assert.equal(canonicalPepe.instrument.key, 'src:instrument:perpetual:1000PEPE-USDT');
   assert.equal(canonicalPepe.instrument.properties.underlyingRef, 'src:underlying:PEPE');
   assert.equal(canonicalPepe.instrument.properties.derivativeSpec.contractMultiplier, '1000');
+  assert.equal(canonicalPepe.market.key, 'src:market:mkt:bybit:perp:1000PEPEUSDT');
+  assert.deepEqual(canonicalPepe.market.properties.contractSpec, {
+    contractMultiplier: '1000',
+    settlementAssetId: 'USDT',
+    quoteCurrency: 'USDT',
+    marginMode: 'linear',
+    fundingIntervalSeconds: 28_800,
+  });
   assert.equal(canonicalPepe.quoteSettlementUnit.key, 'src:unit:USDT-BYBIT');
+
+  // 5b. Cross-venue unifyInstrument=true converges 1000PEPEUSDT (8h USDT), PEPEUSDT (1x 8h USDT), and kPEPE (1000x 1h USDC)
+  // onto one venue-agnostic Instrument(PEPE-USD) while keeping per-venue Market.contractSpec exact
+  const binancePepe = buildCanonicalLinearPerpRecords({
+    venueId: 'src:market:binance',
+    venueCode: 'binance',
+    venueSymbol: '1000PEPEUSDT',
+    unifyInstrument: true,
+    fundingIntervalSeconds: 28_800,
+  });
+  const bitgetPepe = buildCanonicalLinearPerpRecords({
+    venueId: 'src:market:bitget',
+    venueCode: 'bitget',
+    venueSymbol: 'PEPEUSDT',
+    unifyInstrument: true,
+    fundingIntervalSeconds: 28_800,
+  });
+  const hlPepe = buildCanonicalLinearPerpRecords({
+    venueId: 'src:market:hyperliquid',
+    venueCode: 'hyperliquid',
+    venueSymbol: 'kPEPE',
+    quoteSymbol: 'USDC',
+    unifyInstrument: true,
+    fundingIntervalSeconds: 3_600,
+  });
+  assert.equal(binancePepe.instrument.key, 'src:instrument:perpetual:PEPE-USD');
+  assert.equal(bitgetPepe.instrument.key, 'src:instrument:perpetual:PEPE-USD');
+  assert.equal(hlPepe.instrument.key, 'src:instrument:perpetual:PEPE-USD');
+  assert.equal(binancePepe.market.properties.contractSpec.contractMultiplier, '1000');
+  assert.equal(bitgetPepe.market.properties.contractSpec.contractMultiplier, '1');
+  assert.equal(hlPepe.market.properties.contractSpec.contractMultiplier, '1000');
+  assert.equal(hlPepe.market.properties.contractSpec.settlementAssetId, 'USDC');
+  assert.equal(hlPepe.market.properties.contractSpec.fundingIntervalSeconds, 3_600);
+
+  // 5c. PlaybookProgram exposes Study & EvaluationReport lineage links
+  assert.ok(model.links.has('PlaybookProgramStudy'));
+  assert.ok(model.links.has('PlaybookProgramEvaluation'));
+  assert.ok(model.navigation('PlaybookProgram', 'study'));
+  assert.ok(model.navigation('PlaybookProgram', 'primaryEvaluation'));
+  assert.ok(model.navigation('Study', 'programs'));
+  assert.ok(model.navigation('EvaluationReport', 'promotedPrograms'));
+
+  // 5d. Prediction event contract hygiene: rejects bare 77-digit ERC-1155 token IDs and settles expired Kalshi contracts
+  const opaqueToken = '102473938818456761775592727536186264983015000249573672368808174108170962154994';
+  assert.equal(isOpaquePredictionTokenId(opaqueToken), true);
+  assert.equal(isOpaquePredictionTokenId('KXBTC15M-26DEC161715-15'), false);
+  const rejectedPred = buildCanonicalPredictionEventContract({
+    venueId: 'src:market:polymarket',
+    venueCode: 'polymarket',
+    rawSymbol: opaqueToken,
+  });
+  assert.equal(rejectedPred.rejected, true);
+  assert.equal(rejectedPred.reason, 'opaque_unmapped_token_id');
+
+  assert.equal(parseKalshiTickerExpiryIso('KXBTC15M-26DEC161715-15'), '2026-12-16T22:15:00.000Z');
+  assert.equal(parseKalshiTickerExpiryIso('KXATPCHALLENGERMATCH-26DEC16MATPUR-MAT:no'), '2026-12-17T04:59:59.000Z');
+  assert.equal(parseKalshiTickerExpiryIso('KXT20MATCH-26DEC170800MALGAMBI-GAMBI:yes'), '2026-12-17T13:00:00.000Z');
+  assert.equal(parseKalshiTickerExpiryIso('KXGOOGLGUIDCAPEXA-FY27-T375B:no'), null);
+  const settledKalshi = buildCanonicalPredictionEventContract({
+    venueId: 'src:market:kalshi',
+    venueCode: 'kalshi',
+    rawSymbol: 'KXT20MATCH-26DEC170800MALGAMBI-GAMBI:no',
+    nowMs: Date.parse('2026-12-23T12:00:00.000Z'),
+  });
+  assert.equal(settledKalshi.rejected, false);
+  assert.equal(settledKalshi.isExpired, true);
+  assert.equal(settledKalshi.instrument.properties.status, 'settled');
+  assert.equal(settledKalshi.instrument.properties.predictionSpec.outcomeId, 'NO');
+  assert.equal(settledKalshi.instrument.properties.predictionSpec.resolutionState, 'settled');
+  assert.equal(settledKalshi.market.properties.status, 'delisted');
+
+  assert.equal(canonicalPerpMarketId('Binance', 'BTCUSDT'), 'src:market:mkt:binance:perp:BTCUSDT');
+  assert.equal(normalizePerpMarketKey('src:market:mkt:bybit:perpetual:ETHUSDT'), 'src:market:mkt:bybit:perp:ETHUSDT');
 
   // Detected USDC quote (without explicit quoteSymbol), USDT vs USDC instrument key disambiguation, and OKX -SWAP suffix stripping
   const ethUsdc = buildCanonicalLinearPerpRecords({
@@ -597,15 +683,34 @@ test('MondayV3 3.6.0 display contract & primitive hygiene: Chinese property/stru
   });
   assert.equal(cleanCheck.ok, true, JSON.stringify(cleanCheck.violations));
 
-  // 6. Dirty 1000PEPE Underlying + bogus 1000PEPE SettlementUnit + empty derivativeSpec fail closed
+  // 6. Dirty 1000PEPE Underlying + bogus 1000PEPE SettlementUnit + empty derivativeSpec + duplicate :perpetual: Market + opaque token fail closed
   const dirtyCheck = validateMarketDomainInvariants({
-    underlyings: [{ key: 'src:underlying:1000PEPE', properties: { symbol: '1000PEPE', kind: 'crypto_asset' } }],
+    underlyings: [
+      { key: 'src:underlying:1000PEPE', properties: { symbol: '1000PEPE', kind: 'crypto_asset' } },
+      { key: `src:underlying:event:${opaqueToken}`, properties: { symbol: opaqueToken, kind: 'world_event' } },
+    ],
     settlementUnits: [{ key: 'src:unit:1000PEPE-BYBIT', properties: { custodyModel: 'cex_ledger' } }],
-    instruments: [{ key: 'src:instrument:perpetual:1000PEPE-USD', properties: { productKind: 'perpetual' } }],
+    instruments: [
+      { key: 'src:instrument:perpetual:1000PEPE-USD', properties: { productKind: 'perpetual' } },
+      { key: `src:instrument:event:${opaqueToken}`, properties: { productKind: 'event_contract', title: opaqueToken } },
+    ],
+    markets: [
+      { key: 'src:market:mkt:bybit:perp:BTCUSDT', properties: { venueRef: 'src:market:bybit', venueSymbol: 'BTCUSDT' } },
+      { key: 'src:market:mkt:bybit:perpetual:BTCUSDT', properties: { venueRef: 'src:market:bybit', venueSymbol: 'BTCUSDT' } },
+    ],
   });
   assert.equal(dirtyCheck.ok, false);
   assert.deepEqual(
     dirtyCheck.violations.map((v) => v.code),
-    ['multiplier_wrapped_underlying', 'bogus_multiplier_settlement_unit', 'derivative_missing_spec'],
+    [
+      'multiplier_wrapped_underlying',
+      'opaque_prediction_token_underlying',
+      'bogus_multiplier_settlement_unit',
+      'derivative_missing_spec',
+      'opaque_prediction_token_instrument',
+      'prediction_missing_spec',
+      'non_canonical_perpetual_market_key',
+      'duplicate_venue_symbol_market',
+    ],
   );
 });

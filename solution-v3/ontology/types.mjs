@@ -1,4 +1,4 @@
-// MondayV3 (v3.6.0) canonical ValueTypes, StructTypes, and SharedProperties.
+// MondayV3 (v3.7.0) canonical ValueTypes, StructTypes, and SharedProperties.
 // Strongly types exact decimals, basis points, digests, venue capabilities, market precision,
 // multi-paradigm risk vectors (Greeks + Legging/Revert + Markout + Inventory + EventJump + Margin),
 // pricing surfaces, decay windows, playbook execution specs, and 5-way PnL attribution,
@@ -163,6 +163,27 @@ export const STRUCT_TYPES = [
       label_minNotional: '最小名义额',
       label_priceFloor: '价格下限',
       label_priceCeiling: '价格上限',
+    },
+  },
+  {
+    apiName: 'MarketContractSpec',
+    description: '具体交易场所盘口的微观合约条款（报价乘数、实际结算币种、保证金模式与单盘口资金费结算周期，支持同一标准 Instrument 下跨所差异化条款收敛）',
+    fields: {
+      contractMultiplier: { valueType: { name: 'DecimalString', version: VT_VER } },
+      settlementAssetId: { valueType: { name: 'AssetCode', version: VT_VER } },
+      quoteCurrency: { valueType: { name: 'AssetCode', version: VT_VER } },
+      marginMode: { type: 'string', enum: ['linear', 'inverse', 'quanto', 'spot', 'event_binary'] },
+      fundingIntervalSeconds: { type: 'integer', minimum: 1 },
+    },
+    required: ['contractMultiplier', 'settlementAssetId'],
+    mainField: 'contractMultiplier',
+    typeClasses: [{ kind: 'trading', name: 'market-contract-spec' }],
+    renderHints: {
+      label_contractMultiplier: '盘口报价乘数',
+      label_settlementAssetId: '盘口实际结算币种',
+      label_quoteCurrency: '盘口报价币种',
+      label_marginMode: '保证金与收益线性度',
+      label_fundingIntervalSeconds: '盘口资金费周期 (秒)',
     },
   },
   {

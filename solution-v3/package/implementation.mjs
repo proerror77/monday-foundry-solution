@@ -220,6 +220,26 @@ const V3_DOMAIN_RELATIONS = [
   {
     "domain": "Strategy",
     "type": "PlaybookProgram",
+    "key": "studyRef",
+    "link": "PlaybookProgramStudy",
+    "name": "study",
+    "to": "Study",
+    "many": false,
+    "sourceBacked": true
+  },
+  {
+    "domain": "Strategy",
+    "type": "PlaybookProgram",
+    "key": "primaryEvaluationRef",
+    "link": "PlaybookProgramEvaluation",
+    "name": "primaryEvaluation",
+    "to": "EvaluationReport",
+    "many": false,
+    "sourceBacked": true
+  },
+  {
+    "domain": "Strategy",
+    "type": "PlaybookProgram",
     "key": "targetUnderlyingRefs",
     "link": "PlaybookProgramUnderlyings",
     "name": "targetUnderlyings",
