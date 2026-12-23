@@ -23,7 +23,8 @@
     "install:v3": "node scripts/install-monday-v3.mjs",
     "pack:apollo:v3": "node scripts/install-monday-v3.mjs --pack dist/apollo-v3",
     "watch:venue-apis": "node scripts/sync-venue-api-notices.mjs",
-    "seed:rsi-directives": "node scripts/seed-rsi-directives.mjs"
+    "seed:rsi-directives": "node scripts/seed-rsi-directives.mjs",
+    "seed:nba-oag": "node scripts/seed-nba-oag-study.mjs"
   },
   "dependencies": {
     "@mdn-foundry/engine": "file:vendor/mdn-foundry/mdn-foundry-engine-0.20.2.tgz",

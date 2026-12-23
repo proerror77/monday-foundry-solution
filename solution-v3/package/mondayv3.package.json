@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.7.0",
-  "digest": "ce841d10baf54e609ae191525dc22e716d1b4b2aa2b39255d3401452eed1fe05",
+  "digest": "1033e9049125c542a7fb115e4f189a342a40b14aef6af18888e2836b3d5d15ba",
   "document": {
     "id": "MondayV3",
     "version": "3.7.0",
@@ -1661,7 +1661,7 @@
           },
           {
             "function": "ScanCrossVenuePredictionOpportunities",
-            "text": "扫描跨平台预测市场（Polymarket × Kalshi × 去水基准）时，一律采用 Logit-Offset L2 弱信号收缩定价，显式区分 Polymarket V2 p(1-p) 吃单费与赛前零费率 Maker 逆向选择门槛，并在活球/毒流体制下阻断挂单。"
+            "text": "扫描跨平台预测市场（Polymarket × Kalshi × 去水基准）时，一律采用 Logit-Offset L2 弱信号收缩定价，显式区分 Polymarket V2 p(1-p) 吃单费与赛前零费率 Maker 逆向选择门槛；已实盘证伪赛前 T-3min 静态吃单与纯比分中场 Stern 吃单，活球/毒流体制下阻断挂单。"
           },
           {
             "function": "SimulateOpportunitySensitivity",
@@ -1685,7 +1685,9 @@
           "colab",
           "ack",
           "ast",
-          "model"
+          "model",
+          "prediction",
+          "nba"
         ],
         "objects": [
           "Study",
@@ -1716,9 +1718,19 @@
           "InspectEvidenceLineage",
           "InspectProcessBottlenecks",
           "QueryEvidenceLineage",
-          "QueryProcessTransitions"
+          "QueryProcessTransitions",
+          "QueryActiveLearningDirectives",
+          "InspectPredictionResearchDirectives"
         ],
         "instructions": [
+          {
+            "function": "QueryActiveLearningDirectives",
+            "text": "发起新研究课题或调整假设前，先召回所有生效中的 LearningDirective，严禁重复已证伪的赛前 T-3min 静态吃单或纯比分中场 Stern 吃单。"
+          },
+          {
+            "function": "InspectPredictionResearchDirectives",
+            "text": "针对预测市场与 NBA 课题，先校验现有 Study 与 PlaybookProgram 是否逐条覆盖生效中的预测市场教训指令并核查 PIT 体制分布。"
+          },
           {
             "function": "InspectHoldoutWindow",
             "text": "调用 Colab GPU 或 ACK 训练前，必须核查 ValidationSplit 边界，严禁触碰 SEALED_HOLDOUT。"
@@ -1738,7 +1750,9 @@
           "decision",
           "lesson",
           "markout",
-          "verdict"
+          "verdict",
+          "prediction",
+          "nba"
         ],
         "objects": [
           "Study",
@@ -1778,9 +1792,15 @@
           "InspectEvidenceLineage",
           "MatchTradingDecision",
           "EvaluateTradingDecisionOutcome",
-          "QueryProcessTransitions"
+          "QueryProcessTransitions",
+          "QueryActiveLearningDirectives",
+          "InspectPredictionResearchDirectives"
         ],
         "instructions": [
+          {
+            "function": "InspectPredictionResearchDirectives",
+            "text": "审阅预测市场课题或签发盲测放行前，核验待评估剧本已覆盖所有生效中的预测市场证伪教训且未违规绕开成本/体制门禁。"
+          },
           {
             "action": "RecordProgramEvaluationAttestation",
             "text": "在隔离环境完成 SEALED_HOLDOUT 评估后，向 PlaybookProgram 签发无泄漏放行结论与 sealedEvaluationHash，绝不暴露盲测明细给投研智能体。"
@@ -14715,6 +14735,52 @@
         }
       },
       {
+        "apiName": "QueryActiveLearningDirectives",
+        "description": "查询 Research 域中所有生效中（status = active）的历史证伪教训与硬约束规则，供投研与评估智能体在立项或注册剧本前强制召回",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {}
+        },
+        "returns": {
+          "type": "object",
+          "properties": {
+            "columns": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "analytics-sql"
+          }
+        ],
+        "renderHints": {
+          "category": "research"
+        },
+        "version": "2.0.0",
+        "dependencies": {
+          "objectTypes": [
+            "LearningDirective"
+          ]
+        },
+        "implementation": {
+          "kind": "ontology_sql",
+          "sql": "SELECT \"directiveId\", \"title\", \"scope\", \"summary\", \"falsifiedClaim\", \"recordedBy\", \"recordedAt\" FROM \"LearningDirective\" WHERE \"status\" = 'active' ORDER BY \"recordedAt\" DESC",
+          "maxRows": 200
+        }
+      },
+      {
         "apiName": "embedTextLocal",
         "description": "纯本地零出网确定性 64 维中英文词元与字符双元组哈希语义向量化函数（满足零外网密钥与受保护对象零出网要求）",
         "parameters": {
@@ -15443,6 +15509,52 @@
             "Underlying",
             "Instrument",
             "ExecutionVenue",
+            "Market",
+            "MarketRegime"
+          ]
+        }
+      },
+      {
+        "apiName": "InspectPredictionResearchDirectives",
+        "description": "预测市场 OAG 治理闭环自检函数：召回所有生效中的预测市场/NBA 历史证伪 LearningDirective，核验 Study 与 PlaybookProgram 是否逐条覆盖已证伪约束，并汇总严格 PIT 下的预测市场活跃/毒流/赛前体制分布（零实盘下单权限）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "asOf": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "scopeFilter": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            },
+            "maxAgeSeconds": {
+              "type": "integer",
+              "minimum": 30,
+              "maximum": 604800
+            },
+            "includeAllDirectives": {
+              "type": "boolean"
+            }
+          }
+        },
+        "returns": {
+          "type": "object"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "prediction-research-oag-audit"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "LearningDirective",
+            "Study",
+            "PlaybookProgram",
+            "Instrument",
             "Market",
             "MarketRegime"
           ]

@@ -184,6 +184,21 @@ export const SQL_FUNCTIONS = [
     typeClasses: [{ kind: 'function-kind', name: 'analytics-sql' }],
     renderHints: { category: 'operations' },
   },
+  {
+    apiName: 'QueryActiveLearningDirectives',
+    version: FN_VER,
+    description: '查询 Research 域中所有生效中（status = active）的历史证伪教训与硬约束规则，供投研与评估智能体在立项或注册剧本前强制召回',
+    parameters: empty,
+    returns: sqlRowsReturn,
+    dependencies: { objectTypes: ['LearningDirective'] },
+    implementation: {
+      kind: 'ontology_sql',
+      sql: 'SELECT "directiveId", "title", "scope", "summary", "falsifiedClaim", "recordedBy", "recordedAt" FROM "LearningDirective" WHERE "status" = \'active\' ORDER BY "recordedAt" DESC',
+      maxRows: 200,
+    },
+    typeClasses: [{ kind: 'function-kind', name: 'analytics-sql' }],
+    renderHints: { category: 'research' },
+  },
 ];
 
 export const EMBED_TEXT_LOCAL_DEFINITION = {
@@ -412,6 +427,25 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
     returns: { type: 'object' },
     dependencies: { objectTypes: ['Underlying', 'Instrument', 'ExecutionVenue', 'Market', 'MarketRegime'] },
     typeClasses: [{ kind: 'function-kind', name: 'cross-venue-prediction-scanner' }],
+  },
+  {
+    apiName: 'InspectPredictionResearchDirectives',
+    description: '预测市场 OAG 治理闭环自检函数：召回所有生效中的预测市场/NBA 历史证伪 LearningDirective，核验 Study 与 PlaybookProgram 是否逐条覆盖已证伪约束，并汇总严格 PIT 下的预测市场活跃/毒流/赛前体制分布（零实盘下单权限）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        asOf: instant,
+        scopeFilter: { type: 'string', minLength: 1, maxLength: 120 },
+        maxAgeSeconds: { type: 'integer', minimum: 30, maximum: 86_400 * 7 },
+        includeAllDirectives: { type: 'boolean' },
+      },
+    },
+    returns: { type: 'object' },
+    dependencies: {
+      objectTypes: ['LearningDirective', 'Study', 'PlaybookProgram', 'Instrument', 'Market', 'MarketRegime'],
+    },
+    typeClasses: [{ kind: 'function-kind', name: 'prediction-research-oag-audit' }],
   },
   {
     apiName: 'ValidateFundingArbTriage',
