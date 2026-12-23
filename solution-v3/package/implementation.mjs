@@ -3043,14 +3043,82 @@ const queries = {
   }),
 
   InspectHoldoutWindow: scenarioSafe(async ({ study, rangeFrom, rangeTo }, { objects }) => {
-    const splits = await queryAllQuery(objects, { type: 'ValidationSplit', where: { studyRef: study.id } });
+    const [splits, allSplits, allEvaluations] = await Promise.all([
+      queryAllQuery(objects, { type: 'ValidationSplit', where: { studyRef: study.id } }),
+      queryAllQuery(objects, { type: 'ValidationSplit' }),
+      queryAllQuery(objects, { type: 'EvaluationReport' }),
+    ]);
     const reqStart = Date.parse(rangeFrom);
     const reqEnd = Date.parse(rangeTo);
-    const overlaps = (from, to) => Date.parse(from) <= reqEnd && Date.parse(to) >= reqStart;
+    const overlaps = (from, to) => {
+      const fMs = Date.parse(from);
+      const tMs = Date.parse(to);
+      return Number.isFinite(fMs) && Number.isFinite(tMs) && fMs <= reqEnd && tMs >= reqStart;
+    };
 
     const overlappingHoldouts = splits
       .filter((s) => ['holdout', 'sealed_holdout'].includes(s.properties?.role) && overlaps(s.properties.rangeFrom, s.properties.rangeTo))
       .map((s) => ({ splitId: s.ref?.id, role: s.properties.role, rangeFrom: s.properties.rangeFrom, rangeTo: s.properties.rangeTo, frozen: s.properties.frozen }));
+
+    // Cross-study sample exposure accounting across all studies touching the requested window
+    const exposedSplits = allSplits.filter((s) => {
+      const role = s.properties?.role;
+      return !['train'].includes(role) && overlaps(s.properties?.rangeFrom, s.properties?.rangeTo);
+    });
+    const exposedStudyIds = new Set(
+      exposedSplits
+        .map((s) => s.properties?.studyRef)
+        .filter((id) => typeof id === 'string' && id.length > 0),
+    );
+    const exposedSplitIds = new Set(
+      exposedSplits
+        .map((s) => s.ref?.id ?? s.properties?.splitId)
+        .filter((id) => typeof id === 'string' && id.length > 0),
+    );
+    const matchingEvals = allEvaluations.filter((ev) => {
+      const ep = ev.properties ?? {};
+      if (ep.splitRef && exposedSplitIds.has(ep.splitRef)) return true;
+      if (ep.studyRef && exposedStudyIds.has(ep.studyRef)) return true;
+      if (ep.windowStart && ep.windowEnd && overlaps(ep.windowStart, ep.windowEnd)) return true;
+      return false;
+    });
+    const effectiveTrialCount = Math.max(1, exposedSplits.length + matchingEvals.length);
+    // Bailey & Lopez de Prado (2014) expected max Sharpe under N_eff independent trials (unit SR variance)
+    const eulerGamma = 0.5772156649015329;
+    const invNormApprox = (p) => {
+      const q = Math.min(1 - 1e-12, Math.max(1e-12, p));
+      // Acklam / Beasley-Springer rational approximation
+      const a = [-3.969683028665376e1, 2.209460984245205e2, -2.759285104469687e2, 1.383577518672690e2, -3.066479806614716e1, 2.506628277459239];
+      const b = [-5.447609879822406e1, 1.615858368580409e2, -1.556989798598866e2, 6.680131188771972e1, -1.328068155288572e1];
+      const c = [-7.784894002430293e-3, -3.223964580411365e-1, -2.400758277161838, -2.549732539343734, 4.374664141464968, 2.938163982698783];
+      const d = [7.784695709041462e-3, 3.224671290700398e-1, 2.445134137142996, 3.754408661907416];
+      const pLow = 0.02425;
+      const pHigh = 1 - pLow;
+      if (q < pLow) {
+        const r = Math.sqrt(-2 * Math.log(q));
+        return (((((c[0] * r + c[1]) * r + c[2]) * r + c[3]) * r + c[4]) * r + c[5]) /
+          ((((d[0] * r + d[1]) * r + d[2]) * r + d[3]) * r + 1);
+      }
+      if (q <= pHigh) {
+        const u = q - 0.5;
+        const r = u * u;
+        return (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * u /
+          (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1);
+      }
+      const r = Math.sqrt(-2 * Math.log(1 - q));
+      return -(((((c[0] * r + c[1]) * r + c[2]) * r + c[3]) * r + c[4]) * r + c[5]) /
+        ((((d[0] * r + d[1]) * r + d[2]) * r + d[3]) * r + 1);
+    };
+    const windowYears = Math.max((reqEnd - reqStart) / (365.0 * 86_400_000), 1 / 52);
+    const srStdAnnual = Number.isFinite(windowYears) && windowYears > 0 ? (1.0 / Math.sqrt(windowYears)) : 1.0;
+    const expectedMaxSharpeNull = effectiveTrialCount <= 1
+      ? 0.0
+      : Number((
+          srStdAnnual * (
+            (1 - eulerGamma) * invNormApprox(1 - 1 / effectiveTrialCount)
+            + eulerGamma * invNormApprox(1 - 1 / (effectiveTrialCount * Math.E))
+          )
+        ).toFixed(4));
 
     return {
       studyId: study.id,
@@ -3059,6 +3127,14 @@ const queries = {
       splitCount: splits.length,
       holdoutBlocked: overlappingHoldouts.some((h) => h.frozen),
       overlappingHoldouts,
+      sampleExposure: {
+        crossStudyExposureCount: exposedSplits.length,
+        distinctExposedStudyCount: exposedStudyIds.size,
+        distinctExposedStudies: [...exposedStudyIds].sort(),
+        evaluationTrialCount: matchingEvals.length,
+        effectiveTrialCount,
+        expectedMaxSharpeNull,
+      },
     };
   }),
 

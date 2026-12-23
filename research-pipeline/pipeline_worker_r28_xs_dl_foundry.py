@@ -783,25 +783,84 @@ def export_r28_policy_artifacts(
     bdir.mkdir(parents=True, exist_ok=True)
     seed_arr = np.array(seeds, dtype=np.int32)
 
-    def _materialize_arm_files(arm_name: str) -> dict:
+    alloc_policy_sha: list = [None]
+
+    def _materialize_arm_files(arm_name: str, emit_frozen_policy: bool = True) -> dict:
+        from lib.weak_signal_optimizer import (
+            R28_CANONICAL_FEATURE_NAMES_52,
+            build_frozen_xs_allocator_policy_v1,
+        )
+
         state = raw_model_state_by_arm.get(arm_name)
         if not state:
             return {}
+        ev = candidate_evaluations.get(arm_name) or {}
+        cal = ev.get("calibrator") or {
+            "effective_slope_step_bps": 1.0,
+            "residual_mad_bps": 15.0,
+            "max_abs_mu_bps": 200.0,
+            "funding_already_deducted_in_target": True,
+        }
+        opt_pol = ev.get("optimizer_policy") or {
+            "horizon_weights": [0.0, 0.4, 0.6],
+            "rebal_hours": 8,
+            "max_weight": 0.12,
+            "max_gross_leverage": 1.0,
+        }
+        bw = opt_pol.get("horizon_weights") or [0.0, 0.4, 0.6]
         written = {}
         if arm_name in ("arm0_zerofit_xs_ridge", "arm0b_purged_cv_xs_ridge"):
             fname = f"r28_{arm_name}_weights.npz"
             fpath = bdir / fname
+            w_arr = np.asarray(state["weights"], dtype=np.float32)
             np.savez_compressed(
                 fpath,
-                weights=np.asarray(state["weights"], dtype=np.float32),
+                weights=w_arr,
                 lambdas=np.asarray(state["lambdas"], dtype=np.float64),
             )
             written[fname] = {"sha256": sha256_file(fpath), "bytes": fpath.stat().st_size}
+            if emit_frozen_policy and w_arr.shape == (len(R28_CANONICAL_FEATURE_NAMES_52), len(HORIZONS)):
+                frozen_doc = build_frozen_xs_allocator_policy_v1(
+                    policy_id=f"{study_id}-{arm_name}",
+                    feature_names=R28_CANONICAL_FEATURE_NAMES_52,
+                    horizons_hours=HORIZONS,
+                    horizon_blend_weights=bw,
+                    calibrator=cal,
+                    optimizer_policy=opt_pol,
+                    linear_weights=w_arr,
+                    one_way_cost_bps=3.0,
+                )
+                fp = bdir / "frozen_xs_allocator_policy_v1.json"
+                fp.write_text(json.dumps(frozen_doc, indent=2, sort_keys=True) + "\n")
+                alloc_policy_sha[0] = frozen_doc["policy_sha256"]
+                written[fp.name] = {"sha256": sha256_file(fp), "bytes": fp.stat().st_size}
         elif arm_name == "arm1_lgbm_xs_3seed":
             fname = "r28_arm1_lgbm_xs_3seed.json"
             fpath = bdir / fname
-            fpath.write_text(json.dumps({"seeds": list(seeds), "models": state["models"]}, sort_keys=True) + "\n")
+            models_dict = state["models"]
+            fpath.write_text(json.dumps({"seeds": list(seeds), "models": models_dict}, sort_keys=True) + "\n")
             written[fname] = {"sha256": sha256_file(fpath), "bytes": fpath.stat().st_size}
+            if emit_frozen_policy and isinstance(models_dict, dict):
+                by_h = [
+                    [models_dict[f"s{sd}_h{h_val}"] for sd in seeds if f"s{sd}_h{h_val}" in models_dict]
+                    for h_val in HORIZONS
+                ]
+                if all(len(hm) > 0 for hm in by_h):
+                    frozen_doc = build_frozen_xs_allocator_policy_v1(
+                        policy_id=f"{study_id}-{arm_name}",
+                        feature_names=R28_CANONICAL_FEATURE_NAMES_52,
+                        horizons_hours=HORIZONS,
+                        horizon_blend_weights=bw,
+                        calibrator=cal,
+                        optimizer_policy=opt_pol,
+                        lgbm_models_by_horizon=by_h,
+                        lgbm_blend_weight=1.0,
+                        one_way_cost_bps=3.0,
+                    )
+                    fp = bdir / "frozen_xs_allocator_policy_v1.json"
+                    fp.write_text(json.dumps(frozen_doc, indent=2, sort_keys=True) + "\n")
+                    alloc_policy_sha[0] = frozen_doc["policy_sha256"]
+                    written[fp.name] = {"sha256": sha256_file(fp), "bytes": fp.stat().st_size}
         elif arm_name == "arm2_temporal_tcn_3seed":
             fname = "r28_arm2_temporal_tcn_3seed.npz"
             fpath = bdir / fname
@@ -816,7 +875,7 @@ def export_r28_policy_artifacts(
             written[fname] = {"sha256": sha256_file(fpath), "bytes": fpath.stat().st_size}
         elif arm_name == "arm4_hetero_xs_dl_lgbm_ensemble":
             for sub_arm in ("arm1_lgbm_xs_3seed", "arm2_temporal_tcn_3seed", "arm3_xs_asset_transformer_3seed"):
-                sub_files = _materialize_arm_files(sub_arm)
+                sub_files = _materialize_arm_files(sub_arm, emit_frozen_policy=False)
                 if not sub_files:
                     return {}
                 written.update(sub_files)
@@ -867,6 +926,7 @@ def export_r28_policy_artifacts(
         min_val_net_sharpe_6bp=min_val_net_sharpe_6bp,
         min_val_net_ret_6bp_pct=min_val_net_ret_6bp_pct,
         max_val_dd_pct=max_val_dd_pct,
+        winning_allocator_policy_sha256=alloc_policy_sha[0],
     )
     pb_path = bdir / "policy_bundle_v1.json"
     pb_path.write_text(json.dumps(policy_bundle, indent=2, sort_keys=True) + "\n")
