@@ -5,6 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { digest } from '@mdn-foundry/engine/packages/core/identity.js';
 import { Access, businessGrants, resource, setGrants } from '@mdn-foundry/engine/packages/runtime/access.js';
 import { Automation } from '@mdn-foundry/engine/packages/runtime/automation.js';
+import { connectionSecretResource } from '@mdn-foundry/engine/packages/runtime/data-connections.js';
 import { loadInstallation } from '@mdn-foundry/engine/packages/runtime/installation.js';
 import { openInstallation } from '@mdn-foundry/engine/packages/runtime/open-installation.js';
 import { Organizations } from '@mdn-foundry/engine/packages/runtime/organizations.js';
@@ -81,9 +82,21 @@ for (const [name, role] of Object.entries(roles.principals)) {
     grant.permission === 'view_objects' ? reads(last(grant))
       : grant.permission === 'apply_action' ? allowed.has(last(grant))
       : grant.permission === 'execute_function' ? !edits.has(last(grant)) || allowed.has(last(grant)) : true),
-    // A principal that submits to Domains may feed their data sources, and nothing else.
+    // A principal that submits to Domains may feed their data sources (including the sealed inventory-reader connection secret), and nothing else.
     ...[...model.sources.values()].filter(source => (role.submits ?? []).some(group => groups.get(source.objectType)?.includes(group)))
       .map(source => ({ resource: resource(model.document.id, 'datasource', source.apiName), permission: 'ingest_source' })),
+    ...((role.submits ?? []).length > 0
+      ? [
+          {
+            resource: connectionSecretResource(model.document.id, ownerOf(name), 'postgres_readonly', 'inventory-reader'),
+            permission: 'ingest_source',
+          },
+          {
+            resource: connectionSecretResource(model.document.id, `org:${roles.organization.id}`, 'postgres_readonly', 'inventory-reader'),
+            permission: 'ingest_source',
+          },
+        ]
+      : []),
   ]);
   // A modeler explores the workbench and drafts definitions. Activating one needs a second identity,
   // and a role started from this image accepts only the definition it was built with.

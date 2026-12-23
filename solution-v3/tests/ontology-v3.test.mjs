@@ -10,12 +10,18 @@ import { compileMachineryExecution } from '@mdn-foundry/engine/packages/ontology
 import { ontologySchema } from '@mdn-foundry/engine/packages/ontology/schema.js';
 import { objectViewSchema } from '@mdn-foundry/engine/packages/runtime/applications.js';
 import { saveRuleSchema, workflowSchema } from '@mdn-foundry/engine/packages/runtime/automation.js';
+import { registerDataHealthCheckSchema } from '@mdn-foundry/engine/packages/runtime/data-health.js';
 import { loadInstallation } from '@mdn-foundry/engine/packages/runtime/installation.js';
 import { setExpressionSchema } from '@mdn-foundry/engine/packages/runtime/object-sets.js';
 import { semanticConfigureSchema } from '@mdn-foundry/engine/packages/runtime/semantic.js';
 import { semanticIndexBinding } from '@mdn-foundry/engine/packages/runtime/semantic-publication.js';
 import { document as v2 } from '../../solution-v2/ontology/index.mjs';
 import { V3_AUTOMATE_RULES } from '../automate/rules.mjs';
+import {
+  buildCanonicalLinearPerpRecords,
+  unwrapQuotedAssetMultiplier,
+  validateMarketDomainInvariants,
+} from '../integrations/market-primitives.mjs';
 import { buildV3OperationsSpec } from '../integrations/operations-config.mjs';
 import { DOMAINS, KEYS, REFERENCES, V3_DOMAIN_RELATIONS, document } from '../ontology/index.mjs';
 import { V3_MACHINERY } from '../ontology/machinery.mjs';
@@ -26,9 +32,9 @@ const roles = JSON.parse(readFileSync(new URL('../policies/roles.json', import.m
 const builtPkg = JSON.parse(readFileSync(new URL('../package/mondayv3.package.json', import.meta.url), 'utf8'));
 const builtImplBytes = readFileSync(new URL('../package/implementation.mjs', import.meta.url), 'utf8');
 
-test('MondayV3 3.5.9 compiles cleanly with 28 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
+test('MondayV3 3.6.0 compiles cleanly with 28 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
   ontologySchema.parse(document);
-  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.5.9']);
+  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.6.0']);
   assert.notEqual(model.document.id, v2.id);
   assert.equal(builtPkg.digest, model.digest, 'Built mondayv3.package.json matches live model digest');
   assert.equal(DOMAINS.map((d) => d.apiName).join(','), 'Market,Opportunity,Strategy,Trading,Risk,Research,Operations');
@@ -244,11 +250,23 @@ test('Scenarios, DecisionPolicies, Machinery SLAs, Automate rules, and Algebraic
     assert.ok(opsUsed.has(expectedOp), `Algebraic Object Sets must exercise ${expectedOp}`);
   }
 
-  // Every ObjectView validates against objectViewSchema and real Ontology properties/links/actions
-  assert.equal(ops.objectViews.length, 10);
+  // Every ObjectView validates against objectViewSchema, covers all 28 core business objects, and excludes raw *Ref backing columns
+  assert.equal(ops.objectViews.length, 28);
+  const coreBusinessTypes = DOMAINS.flatMap((d) => d.types.map((t) => t.apiName));
+  assert.deepEqual(ops.objectViews.map((v) => v.type).sort(), [...coreBusinessTypes].sort());
   for (const view of ops.objectViews) {
     const parsed = objectViewSchema.parse({ ...view, revision: 0 });
-    for (const field of parsed.properties) model.propertyName(parsed.type, parsed.type, field);
+    const objDef = model.object(parsed.type);
+    for (const field of parsed.properties) {
+      model.propertyName(parsed.type, parsed.type, field);
+      assert.notEqual(field, objDef.primaryKey, `${parsed.type} ObjectView must not duplicate primaryKey in properties`);
+      assert.notEqual(field, objDef.titleProperty, `${parsed.type} ObjectView must not duplicate titleProperty in properties`);
+      assert.notEqual(
+        objDef.properties[field]?.renderHints?.hidden,
+        true,
+        `${parsed.type}.${field} is a hidden relation backing key and must be exposed via links instead of properties`,
+      );
+    }
     for (const link of parsed.links) model.navigation(parsed.type, link);
     for (const action of parsed.actions) model.action(action);
   }
@@ -268,6 +286,12 @@ test('Scenarios, DecisionPolicies, Machinery SLAs, Automate rules, and Algebraic
     model.propertyName('Opportunity', 'Opportunity', prop);
   }
   assert.equal(Object.hasOwn(oppPolicy.propertyPolicies, 'executable'), false, 'Opportunity.executable must remain user_wins');
+
+  // Every declared DataHealthCheck validates against @mdn-foundry/engine registerDataHealthCheckSchema
+  assert.equal(ops.dataHealthChecks.length, 5);
+  for (const check of ops.dataHealthChecks) {
+    registerDataHealthCheckSchema.parse(check);
+  }
 });
 
 test('§7.3 airgap invariant: zero external effects, zero hot-path ledger mutations, zero imports/IO in bundled implementation', async () => {
@@ -465,4 +489,123 @@ test('MondayV3 3.5.7 invariants: bounded TradingMandateLastTelemetry 1:1 link, e
   for (const col of ['"syncDriftStatus"', '"heartbeatAgeSeconds"', '"lastReceiptRef"', '"lastTelemetryRef"']) {
     assert.ok(activeMandatesSql?.implementation?.sql?.includes(col), `QueryActiveMandates SQL must select ${col}`);
   }
+});
+
+test('MondayV3 3.6.0 display contract & primitive hygiene: Chinese property/struct labels, hidden relation backing keys, subtype visibility, and 1000PEPE canonicalization', () => {
+  const coreBusinessTypes = DOMAINS.flatMap((d) => d.types.map((t) => t.apiName));
+  assert.equal(coreBusinessTypes.length, 28);
+
+  // 1. Every property on all 28 core business objects has a Chinese renderHints.label, and every non-history relation key is hidden with navName
+  const keyRelationSet = new Set(KEYS.map((r) => `${r.type}.${r.key}`));
+  for (const typeName of coreBusinessTypes) {
+    const obj = model.object(typeName);
+    for (const [propName, prop] of Object.entries(obj.properties)) {
+      const label = prop.renderHints?.label;
+      assert.equal(typeof label, 'string', `${typeName}.${propName} must declare renderHints.label`);
+      assert.match(label, /[\u4e00-\u9fffA-Za-z]/, `${typeName}.${propName} renderHints.label must be non-empty`);
+      if (keyRelationSet.has(`${typeName}.${propName}`)) {
+        assert.equal(prop.renderHints?.hidden, true, `${typeName}.${propName} relation backing key must set renderHints.hidden=true`);
+        assert.equal(typeof prop.renderHints?.navName, 'string', `${typeName}.${propName} must expose renderHints.navName`);
+        model.navigation(typeName, prop.renderHints.navName);
+      }
+    }
+  }
+
+  // 2. Every StructType declares Chinese subfield labels (label_<fieldName>) for structured Workbench rendering
+  for (const st of document.structTypes) {
+    for (const fieldName of Object.keys(st.fields)) {
+      const subLabel = st.renderHints?.[`label_${fieldName}`];
+      assert.equal(typeof subLabel, 'string', `StructType ${st.apiName}.${fieldName} must declare renderHints.label_${fieldName}`);
+      assert.match(subLabel, /[\u4e00-\u9fff]/, `StructType ${st.apiName}.${fieldName} label must contain Chinese`);
+    }
+  }
+
+  // 3. Discriminated subtype properties carry explicit visibleWhenField contracts
+  const instProps = model.object('Instrument').properties;
+  assert.equal(instProps.derivativeSpec.renderHints.visibleWhenField, 'productKind');
+  assert.equal(instProps.derivativeSpec.renderHints.visibleWhenIn, 'perpetual,future,option');
+  assert.equal(instProps.predictionSpec.renderHints.visibleWhenIn, 'event_contract,prediction_outcome');
+  assert.equal(instProps.syntheticFormula.renderHints.visibleWhenIn, 'synthetic_composite');
+  assert.equal(model.object('Underlying').properties.eventOutcomeSpace.renderHints.visibleWhenIn, 'world_event');
+  assert.equal(model.object('ExecutionVenue').properties.chainId.renderHints.visibleWhenIn, 'dex,hybrid');
+  assert.equal(model.object('OperationalReview').properties.targetId.renderHints.polymorphicTargetTypeField, 'targetType');
+
+  // 4. Multiplier unwrapping canonicalizes 1000PEPE / kPEPE / 1000000MOG -> PEPE / MOG while preserving 1INCH
+  assert.deepEqual(unwrapQuotedAssetMultiplier('1000PEPEUSDT', { stripQuote: true }), {
+    rawToken: '1000PEPE',
+    canonicalSymbol: 'PEPE',
+    contractMultiplier: '1000',
+    wrapped: true,
+    detectedQuote: 'USDT',
+  });
+  assert.deepEqual(unwrapQuotedAssetMultiplier('kPEPE'), {
+    rawToken: 'kPEPE',
+    canonicalSymbol: 'PEPE',
+    contractMultiplier: '1000',
+    wrapped: true,
+    detectedQuote: null,
+  });
+  assert.deepEqual(unwrapQuotedAssetMultiplier('1INCHUSDT', { stripQuote: true }), {
+    rawToken: '1INCH',
+    canonicalSymbol: '1INCH',
+    contractMultiplier: '1',
+    wrapped: false,
+    detectedQuote: 'USDT',
+  });
+
+  // 5. Canonical linear perp builder emits Underlying(PEPE) + quote SettlementUnit + populated derivativeSpec (0 violations)
+  const canonicalPepe = buildCanonicalLinearPerpRecords({
+    venueId: 'src:market:bybit',
+    venueCode: 'bybit',
+    venueSymbol: '1000PEPEUSDT',
+    quoteSymbol: 'USDT',
+    canonicalQuoteAnchor: 'USD',
+    fundingIntervalSeconds: 28_800,
+    feePpm: 550,
+  });
+  assert.equal(canonicalPepe.underlying.key, 'src:underlying:PEPE');
+  assert.equal(canonicalPepe.instrument.key, 'src:instrument:perpetual:1000PEPE-USDT');
+  assert.equal(canonicalPepe.instrument.properties.underlyingRef, 'src:underlying:PEPE');
+  assert.equal(canonicalPepe.instrument.properties.derivativeSpec.contractMultiplier, '1000');
+  assert.equal(canonicalPepe.quoteSettlementUnit.key, 'src:unit:USDT-BYBIT');
+
+  // Detected USDC quote (without explicit quoteSymbol), USDT vs USDC instrument key disambiguation, and OKX -SWAP suffix stripping
+  const ethUsdc = buildCanonicalLinearPerpRecords({
+    venueId: 'src:market:binance',
+    venueCode: 'binance',
+    venueSymbol: 'ETHUSDC',
+  });
+  const ethUsdt = buildCanonicalLinearPerpRecords({
+    venueId: 'src:market:binance',
+    venueCode: 'binance',
+    venueSymbol: 'ETHUSDT',
+  });
+  assert.equal(ethUsdc.quoteSettlementUnit.key, 'src:unit:USDC-BINANCE');
+  assert.equal(ethUsdc.instrument.properties.derivativeSpec.settlementAssetId, 'USDC');
+  assert.notEqual(ethUsdc.instrument.key, ethUsdt.instrument.key, 'USDT- vs USDC-settled perps must have distinct Instrument keys');
+  const okxPepe = buildCanonicalLinearPerpRecords({
+    venueId: 'src:market:okx',
+    venueCode: 'okx',
+    venueSymbol: 'PEPE-USDT-SWAP',
+  });
+  assert.equal(okxPepe.underlying.key, 'src:underlying:PEPE');
+  assert.equal(okxPepe.instrument.properties.derivativeSpec.settlementAssetId, 'USDT');
+  const cleanCheck = validateMarketDomainInvariants({
+    underlyings: [canonicalPepe.underlying],
+    settlementUnits: [canonicalPepe.quoteSettlementUnit],
+    instruments: [canonicalPepe.instrument],
+  });
+  assert.equal(cleanCheck.ok, true, JSON.stringify(cleanCheck.violations));
+
+  // 6. Dirty 1000PEPE Underlying + bogus 1000PEPE SettlementUnit + empty derivativeSpec fail closed
+  const dirtyCheck = validateMarketDomainInvariants({
+    underlyings: [{ key: 'src:underlying:1000PEPE', properties: { symbol: '1000PEPE', kind: 'crypto_asset' } }],
+    settlementUnits: [{ key: 'src:unit:1000PEPE-BYBIT', properties: { custodyModel: 'cex_ledger' } }],
+    instruments: [{ key: 'src:instrument:perpetual:1000PEPE-USD', properties: { productKind: 'perpetual' } }],
+  });
+  assert.equal(dirtyCheck.ok, false);
+  assert.deepEqual(
+    dirtyCheck.violations.map((v) => v.code),
+    ['multiplier_wrapped_underlying', 'bogus_multiplier_settlement_unit', 'derivative_missing_spec'],
+  );
 });

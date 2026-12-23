@@ -14,19 +14,64 @@ process.env.EIGOS_SOLUTION_MANIFEST = '/app/solution/manifest.json';
 if (role === 'bootstrap') {
   await import('./bootstrap.mjs');
 } else if (role === 'gateway') {
-  const [{ loadInstallation }, { startGateway }, { createHostApp }, { attachFieldLevelEditPolicySupport }] =
-    await Promise.all([
-      import('@mdn-foundry/engine/packages/runtime/installation.js'),
-      import('@mdn-foundry/engine/apps/gateway/start.js'),
-      import('@mdn-foundry/engine/apps/gateway/host.js'),
-      import('./edit-policy-service.mjs'),
-    ]);
+  const [
+    { loadInstallation },
+    { configuredDataConnectionOptions },
+    { startGateway },
+    { createHostApp },
+    { attachFieldLevelEditPolicySupport },
+  ] = await Promise.all([
+    import('@mdn-foundry/engine/packages/runtime/installation.js'),
+    import('@mdn-foundry/engine/packages/runtime/data-connections.js'),
+    import('@mdn-foundry/engine/apps/gateway/start.js'),
+    import('@mdn-foundry/engine/apps/gateway/host.js'),
+    import('./edit-policy-service.mjs'),
+  ]);
   const installation = await loadInstallation(process.env.EIGOS_SOLUTION_MANIFEST);
+  const connOpts = configuredDataConnectionOptions();
   await startGateway(installation, (config, db, capabilities, options) => {
     const finalize = attachFieldLevelEditPolicySupport(capabilities, db);
-    const host = createHostApp(config, db, capabilities, installation.model.document.id, undefined, undefined, options);
+    const hostOpts = connOpts
+      ? { ...options, dataConnections: { ...connOpts, ...options?.dataConnections, allowLocalHttp: true } }
+      : options;
+    const host = createHostApp(config, db, capabilities, installation.model.document.id, undefined, undefined, hostOpts);
     return finalize(host);
   });
+} else if (role === 'worker') {
+  const [
+    { loadInstallation },
+    { checkInstallation, openInstallation },
+    { assertOwnerIsolation },
+    { configuredDataConnectionOptions },
+    { createWorker },
+  ] = await Promise.all([
+    import('@mdn-foundry/engine/packages/runtime/installation.js'),
+    import('@mdn-foundry/engine/packages/runtime/open-installation.js'),
+    import('@mdn-foundry/engine/packages/runtime/owner-isolation.js'),
+    import('@mdn-foundry/engine/packages/runtime/data-connections.js'),
+    import('@mdn-foundry/engine/apps/worker/start.js'),
+  ]);
+  const installation = await loadInstallation(process.env.EIGOS_SOLUTION_MANIFEST);
+  const { db, metadata } = openInstallation(installation);
+  await assertOwnerIsolation(db);
+  const capabilities = installation.assemble(db);
+  await checkInstallation(installation, metadata, capabilities);
+  const connOpts = configuredDataConnectionOptions();
+  const worker = createWorker(
+    db,
+    metadata,
+    capabilities,
+    installation.driver(),
+    process.env,
+    connOpts ? { dataConnections: { ...connOpts, allowLocalHttp: true } } : undefined,
+  );
+  process.on('SIGTERM', () => { void worker.stop(); });
+  process.on('SIGINT', () => { void worker.stop(); });
+  try {
+    await worker.run();
+  } finally {
+    await db.close();
+  }
 } else {
   await import('@mdn-foundry/engine/apps/engine.js');
 }

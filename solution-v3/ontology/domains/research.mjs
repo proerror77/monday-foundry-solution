@@ -1,4 +1,4 @@
-// 域 6：多云后置进化、盲测门禁与决策记忆域（6 个核心对象）
+// 域 6：投研进化、盲测门禁与决策记忆域（6 个核心对象）
 // 数据管道与文件版本全部归位 Foundry 原生 Resources（InputSnapshot / Pipeline / Colab & ACK TrainingRun / ModelArtifact）；
 // 本体层只保留高价值投研课题、SEALED_HOLDOUT 机密盲测切分、独立评估报告与四眼审批决策记忆闭环。
 import {
@@ -7,79 +7,123 @@ import {
 } from '@mdn-foundry/engine/packages/ontology/decision-definition.js';
 import {
   domain, entity, field, flag, lifecycle, list, number, oneOf,
-  ref, refs, reqRef, sharedField, structField, text, valueField,
+  ref, refs, reqRef, sharedField, structField, text, ui, valueField,
 } from '../define.mjs';
 import { reviewableImpl } from '../interfaces.mjs';
+
+const DECISION_RECORD_LABELS = {
+  decisionKind: '决策类别',
+  matchKey: '经验匹配键',
+  date: '决策日期',
+  release: '本体发布版本',
+  scenarioId: '关联推演方案 ID',
+  scenarioRevision: '方案修订号',
+  snapshot: '方案快照摘要',
+  reviewer: '四眼审批人',
+  approvedAt: '审批通过时间',
+  verifyBy: '最晚事后核验时间',
+  judgment: '事前判断与预期指标',
+  adoptedLesson: '采纳历史教训摘要',
+  outcome: '事后核验结论与复盘',
+};
+
+const DECISION_OBS_LABELS = {
+  decisionId: '关联决策档案 ID',
+  observedAt: '实测采样时间',
+  evidence: '客观观测证据说明',
+  metrics: '实测表现指标',
+};
 
 const decisionRecordProps = Object.fromEntries(
   Object.entries(decisionRecordInterface.properties)
     .filter(([k]) => !['id', 'name', 'state'].includes(k))
-    .map(([k, v]) => [k, { ...v }]),
+    .map(([k, v]) => [
+      k,
+      {
+        ...v,
+        renderHints: {
+          ...(v.renderHints ?? {}),
+          label: DECISION_RECORD_LABELS[k] ?? k,
+          group: k === 'outcome' ? '事后闭环核验' : '事前审批档案',
+          ...(k === 'outcome' ? { visibleWhenField: 'state', visibleWhenIn: 'verified' } : {}),
+        },
+      },
+    ]),
 );
 
 const decisionObsProps = Object.fromEntries(
   Object.entries(decisionOutcomeObservationInterface.properties)
     .filter(([k]) => k !== 'id')
-    .map(([k, v]) => [k, { ...v }]),
+    .map(([k, v]) => [
+      k,
+      {
+        ...v,
+        renderHints: {
+          ...(v.renderHints ?? {}),
+          label: DECISION_OBS_LABELS[k] ?? k,
+          group: '事后观测指标',
+        },
+      },
+    ]),
 );
 
 export const researchDomain = domain(
   'Research',
-  '多云进化、盲测与决策记忆',
+  '投研盲测与决策记忆',
   '调度 Colab GPU / 阿里云 ACK 的后置研究课题、原生 SEALED_HOLDOUT 盲测隔离、独立评估报告（产出 sealedEvaluationHash）及四眼审批决策记忆闭环',
   [
-    entity('Study', '多云研究与进化课题', '围绕特定市场假设与执行原语开展的后置挖掘与模型/规则训练课题（算力与数据快照直接绑定 Foundry 原生多云 Resources）', {
+    entity('Study', '投研课题', '围绕特定市场假设与执行原语开展的后置挖掘与模型/规则训练课题（算力与数据快照直接绑定 Foundry 原生多云 Resources）', {
       id: 'studyId',
-      owner: field('课题负责人或发起智能体', text, true),
-      problem: field('研究目标市场、交易范式与核心量化假设', text, true),
-      targetMetric: field('扣除全摩擦后的核心评估指标名称', text, true),
-      targetThreshold: field('晋升所需的最低量化达标阈值', number, true),
-      inputSnapshotResourceIds: field('引用的 Foundry 原生 InputSnapshot 数据快照资源 ID 列表', list(text)),
-      trainingRunResourceIds: field('调度的 Google Colab GPU / 阿里云 ACK 原生 TrainingRun 资源 ID 列表', list(text)),
-      addressedDirectiveRefs: refs('LearningDirective', 'addressingStudies', '立项时已显式核对遵守的历史教训指令', 'StudyAddressedDirectives'),
-      periodFrom: sharedField('windowFrom', false),
-      periodTo: sharedField('windowTo', false),
+      addressedDirectiveRefs: refs('LearningDirective', 'addressingStudies', '立项时已显式核对遵守的历史教训指令', 'StudyAddressedDirectives', ui('已核对历史教训', '关联关系')),
       state: lifecycle('投研课题状态机', [
         'Proposed', 'Planning', 'AwaitingPlanApproval', 'Executing', 'RunningOnCloud',
         'AwaitingEvidence', 'Reviewing', 'Concluded', 'Stopped', 'Blocked',
-      ]),
+      ], ui('课题阶段', '课题目标', { prominent: true })),
+      owner: field('课题负责人或发起智能体', text, true, ui('课题负责人', '课题目标')),
+      targetMetric: field('扣除全摩擦后的核心评估指标名称', text, true, ui('核心考核指标', '课题目标')),
+      targetThreshold: field('晋升所需的最低量化达标阈值', number, true, ui('最低晋升阈值', '课题目标')),
+      problem: field('研究目标市场、交易范式与核心量化假设', text, true, ui('研究问题与核心假设', '课题目标')),
+      periodFrom: sharedField('windowFrom', false, ui('样本时间窗起点', '数据与多云训练')),
+      periodTo: sharedField('windowTo', false, ui('样本时间窗终点', '数据与多云训练')),
+      inputSnapshotResourceIds: field('引用的 Foundry 原生 InputSnapshot 数据快照资源 ID 列表', list(text), false, ui('输入数据快照资源', '数据与多云训练')),
+      trainingRunResourceIds: field('调度的 Google Colab GPU / 阿里云 ACK 原生 TrainingRun 资源 ID 列表', list(text), false, ui('云端训练任务资源', '数据与多云训练')),
       interfaces: {
         Reviewable: reviewableImpl('reviews'),
       },
     }),
 
-    entity('ValidationSplit', '样本切分与盲测隔离', '冻结的训练集/验证集/封存盲测集时间窗切分，通过原生 classificationProperty 在引擎底层对投研智能体硬件级隐藏 SEALED_HOLDOUT', {
+    entity('ValidationSplit', '样本切分与盲测集', '冻结的训练集/验证集/封存盲测集时间窗切分，通过原生 classificationProperty 在引擎底层对投研智能体硬件级隐藏 SEALED_HOLDOUT', {
       id: 'splitId',
       classificationProperty: 'dataClassification',
-      studyRef: ref('Study', 'splits', '所属研究课题', 'ValidationSplitStudy'),
-      inputSnapshotResourceId: field('绑定的 Foundry 原生 InputSnapshot 资源 ID', text),
-      role: field('样本切分角色', oneOf('train', 'inner_dev', 'validation', 'holdout', 'sealed_holdout'), true),
-      rangeFrom: sharedField('windowFrom', true),
-      rangeTo: sharedField('windowTo', true),
-      frozen: field('时间边界是否已永久冻结不可篡改', flag, true),
-      rule: field('切分防泄漏规则与间隔（Purge/Embargo）说明', text),
-      evidenceDigest: sharedField('evidenceDigest', false),
-      knownAt: sharedField('knownAt', false),
-      dataClassification: sharedField('dataClassification', false),
-      markings: sharedField('markings', false),
+      studyRef: ref('Study', 'splits', '所属研究课题', 'ValidationSplitStudy', ui('所属投研课题', '关联关系')),
+      role: field('样本切分角色', oneOf('train', 'inner_dev', 'validation', 'holdout', 'sealed_holdout'), true, ui('切分样本角色', '切分边界', { prominent: true })),
+      frozen: field('时间边界是否已永久冻结不可篡改', flag, true, ui('边界已永久冻结', '切分边界', { prominent: true })),
+      rangeFrom: sharedField('windowFrom', true, ui('切分起始时间', '切分边界')),
+      rangeTo: sharedField('windowTo', true, ui('切分截止时间', '切分边界')),
+      rule: field('切分防泄漏规则与间隔（Purge/Embargo）说明', text, false, ui('Purge/Embargo 防泄漏规则', '切分边界')),
+      inputSnapshotResourceId: field('绑定的 Foundry 原生 InputSnapshot 资源 ID', text, false, ui('绑定数据快照 ID', '证据与密级')),
+      dataClassification: sharedField('dataClassification', false, ui('行级密级分类', '证据与密级')),
+      markings: sharedField('markings', false, ui('盲测隔离标签', '证据与密级')),
+      knownAt: sharedField('knownAt', false, ui('冻结登记时间', '证据与密级')),
+      evidenceDigest: sharedField('evidenceDigest', false, ui('快照证据 SHA-256', '证据与密级')),
     }),
 
-    entity('EvaluationReport', '独立盲测与压力评估报告', '由独立评估官在 GCP 隔离环境内出具的盲测与成本压力测试成绩单，产出 Rust 实盘验签必需的 sealedEvaluationHash', {
+    entity('EvaluationReport', '独立盲测评估报告', '由独立评估官在 GCP 隔离环境内出具的盲测与成本压力测试成绩单，产出 Rust 实盘验签必需的 sealedEvaluationHash', {
       id: 'reportId',
       classificationProperty: 'dataClassification',
-      studyRef: reqRef('Study', 'evaluations', '所属研究课题', 'EvaluationReportStudy'),
-      programRef: ref('PlaybookProgram', 'evaluations', '被评估的可执行剧本程序', 'EvaluationReportProgram'),
-      splitRef: ref('ValidationSplit', 'evaluations', '使用的冻结样本切分', 'EvaluationReportSplit'),
-      modelArtifactResourceId: field('被评估的 Foundry 原生 ModelArtifact 资源 ID', text),
-      protocolVersion: field('冻结评估协议版本', text, true),
-      evaluatorRole: field('执行评估的独立角色身份', text, true),
-      metrics: structField('扣除全摩擦后的实测收益、夏普、胜率与回撤指标', 'PerformanceMetrics', true),
-      costBreakdown: structField('评估所采用的摩擦成本假设', 'ExecutionCostBreakdown'),
-      conclusion: field('独立评估裁定结论', oneOf('meets_objectives', 'does_not_meet', 'inconclusive'), true),
-      sealedEvaluationHash: valueField('写入 monday.runtime_bundle.v1 的盲测放行哈希摘要', 'Sha256Digest'),
-      evidenceDigest: sharedField('evidenceDigest', true),
-      dataClassification: sharedField('dataClassification', true),
-      markings: sharedField('markings', true),
+      studyRef: reqRef('Study', 'evaluations', '所属研究课题', 'EvaluationReportStudy', ui('所属投研课题', '关联关系')),
+      programRef: ref('PlaybookProgram', 'evaluations', '被评估的策略剧本程序', 'EvaluationReportProgram', ui('被评估策略剧本', '关联关系')),
+      splitRef: ref('ValidationSplit', 'evaluations', '使用的冻结样本切分', 'EvaluationReportSplit', ui('使用样本切分集', '关联关系')),
+      conclusion: field('独立评估裁定结论', oneOf('meets_objectives', 'does_not_meet', 'inconclusive'), true, ui('独立裁定结论', '评估结论', { prominent: true })),
+      evaluatorRole: field('执行评估的独立角色身份', text, true, ui('独立评估角色', '评估结论')),
+      protocolVersion: field('冻结评估协议版本', text, true, ui('评估协议版本', '评估结论')),
+      modelArtifactResourceId: field('被评估的 Foundry 原生 ModelArtifact 资源 ID', text, false, ui('被评估模型产物 ID', '评估结论')),
+      metrics: structField('扣除全摩擦后的实测收益、夏普、胜率与回撤指标', 'PerformanceMetrics', true, ui('实测绩效成绩单', '盲测指标与成本')),
+      costBreakdown: structField('评估所采用的摩擦成本假设', 'ExecutionCostBreakdown', false, ui('压力测试摩擦假设', '盲测指标与成本')),
+      sealedEvaluationHash: valueField('写入 monday.runtime_bundle.v1 的盲测放行哈希摘要', 'Sha256Digest', false, ui('盲测放行凭证哈希', '盲测签章与密级')),
+      evidenceDigest: sharedField('evidenceDigest', true, ui('评估证据 SHA-256', '盲测签章与密级')),
+      dataClassification: sharedField('dataClassification', true, ui('行级密级分类', '盲测签章与密级')),
+      markings: sharedField('markings', true, ui('盲测隔离标签', '盲测签章与密级')),
       interfaces: {
         EvidenceBacked: {
           properties: { evidenceDigest: 'evidenceDigest' },
@@ -89,26 +133,26 @@ export const researchDomain = domain(
       },
     }),
 
-    entity('LearningDirective', '历史教训与规则约束', '从被证伪假设或前线实测复盘中提炼出的永久制度化教训，在后续新建剧本或审阅 Scenario 方案时自动强制召回', {
+    entity('LearningDirective', '历史教训约束', '从被证伪假设或前线实测复盘中提炼出的永久制度化教训，在后续新建剧本或审阅 Scenario 方案时自动强制召回', {
       id: 'directiveId',
       classificationProperty: 'dataClassification',
-      status: field('教训生效状态', oneOf('active', 'superseded', 'archived'), true),
-      scope: field('受约束的市场、交易范式或执行原语范围', text, true),
-      summary: field('后续剧本与研究计划必须遵守的可执行硬规则', text, true),
-      falsifiedClaim: field('已被真实证据证伪的旧假设', text, true),
-      supersededByRef: ref('LearningDirective', 'supersedes', '替代本条的新教训指令', 'LearningDirectiveSupersededBy'),
-      recordedAt: sharedField('eventAt', true),
-      recordedBy: field('记录主体', text, true),
-      dataClassification: sharedField('dataClassification', true),
-      markings: sharedField('markings', true),
+      supersededByRef: ref('LearningDirective', 'supersedes', '替代本条的新教训指令', 'LearningDirectiveSupersededBy', ui('替代新教训', '关联关系')),
+      status: field('教训生效状态', oneOf('active', 'superseded', 'archived'), true, ui('生效状态', '教训规则', { prominent: true })),
+      scope: field('受约束的市场、交易范式或执行原语范围', text, true, ui('约束适用范围', '教训规则')),
+      summary: field('后续剧本与研究计划必须遵守的可执行硬规则', text, true, ui('强制执行硬规则', '教训规则')),
+      falsifiedClaim: field('已被真实证据证伪的旧假设', text, true, ui('已被证伪的旧假设', '教训规则')),
+      recordedBy: field('记录主体', text, true, ui('提炼记录人', '审计与密级')),
+      recordedAt: sharedField('eventAt', true, ui('记录生效时间', '审计与密级')),
+      dataClassification: sharedField('dataClassification', true, ui('行级密级分类', '审计与密级')),
+      markings: sharedField('markings', true, ui('盲测隔离标签', '审计与密级')),
     }),
 
-    entity('DecisionObservation', '决策事后实测观测', '四眼审批决策生效后，从前线 Rust 驻场遥测或独立盲测回传的事后客观表现证据，用于闭环核验当初决策对错', {
+    entity('DecisionObservation', '决策事后观测', '四眼审批决策生效后，从前线 Rust 驻场遥测或独立盲测回传的事后客观表现证据，用于闭环核验当初决策对错', {
       id: 'id',
+      mandateRef: ref('TradingMandate', 'decisionObservations', '关联的前线驻场作战令', 'DecisionObservationMandate', ui('关联驻场作战令', '关联关系')),
+      telemetryRef: ref('ExecutionTelemetry', 'decisionObservations', '支撑该观测的执行质量遥测记录', 'DecisionObservationTelemetry', ui('支撑执行遥测', '关联关系')),
       ...decisionObsProps,
-      sourceSystem: sharedField('sourceSystem', false),
-      mandateRef: ref('TradingMandate', 'decisionObservations', '关联的前线驻场作战令', 'DecisionObservationMandate'),
-      telemetryRef: ref('ExecutionTelemetry', 'decisionObservations', '支撑该观测的微观执行遥测记录', 'DecisionObservationTelemetry'),
+      sourceSystem: sharedField('sourceSystem', false, ui('客观观测来源', '时间与证据')),
       interfaces: {
         DecisionOutcomeObservation: {
           properties: {
@@ -135,14 +179,14 @@ export const researchDomain = domain(
     entity('DecisionLog', '四眼审批决策档案', '每次 Scenario 沙箱推演获四眼审批通过时自动生成的决策闭环档案：挂载预期指标、追踪事后观测并将经验回灌制度记忆', {
       id: 'id',
       title: 'name',
-      ...decisionRecordProps,
+      studyRef: ref('Study', 'decisionLogs', '关联投研课题', 'DecisionLogStudy', ui('关联投研课题', '关联关系')),
+      mandateRef: ref('TradingMandate', 'decisionLogs', '关联前线驻场作战令', 'DecisionLogMandate', ui('关联驻场作战令', '关联关系')),
+      observationRef: ref('DecisionObservation', 'decisions', '关联事后独立实测观测', 'DecisionLogObservation', ui('事后实测观测', '关联关系')),
+      adoptedFromRef: ref('DecisionLog', 'adoptedBy', '本次审批采纳的过往已核验决策经验', 'DecisionLogAdoptedFrom', ui('采纳过往决策', '关联关系')),
       state: lifecycle('决策闭环核验状态机', [
         'pending_observation', 'ready_for_review', 'verified', 'expired',
-      ]),
-      studyRef: ref('Study', 'decisionLogs', '关联投研课题', 'DecisionLogStudy'),
-      mandateRef: ref('TradingMandate', 'decisionLogs', '关联前线驻场作战令', 'DecisionLogMandate'),
-      observationRef: ref('DecisionObservation', 'decisions', '关联事后独立实测观测', 'DecisionLogObservation'),
-      adoptedFromRef: ref('DecisionLog', 'adoptedBy', '本次审批采纳的过往已核验决策经验', 'DecisionLogAdoptedFrom'),
+      ], ui('闭环核验状态', '事前审批档案', { prominent: true })),
+      ...decisionRecordProps,
       interfaces: {
         DecisionRecord: {
           properties: {

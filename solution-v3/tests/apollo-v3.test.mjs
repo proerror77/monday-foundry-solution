@@ -216,12 +216,12 @@ test('MondayV3 SolutionPackage & Overlay seal deterministically and dry-run succ
   const loaded = loadBuiltMondayV3Package();
   assert.deepEqual(Object.keys(loaded.files).sort(), [...REQUIRED_V3_PACKAGE_FILES].sort());
   assert.equal(loaded.ontologyPackage.document.id, 'MondayV3');
-  assert.equal(loaded.ontologyPackage.version, '3.5.9');
+  assert.equal(loaded.ontologyPackage.version, '3.6.0');
 
   const pkg = buildMondayV3SolutionPackage({ loaded });
   assert.equal(pkg.format, 'mdn-solution-package-v1');
   assert.equal(pkg.solutionId, DEFAULT_V3_SOLUTION_ID);
-  assert.equal(pkg.version, '3.5.9');
+  assert.equal(pkg.version, '3.6.0');
   assert.equal(pkg.views.length, 11);
   assert.deepEqual(
     pkg.views.map((v) => v.id).sort(),
@@ -255,7 +255,7 @@ test('packApolloV3Release produces content-addressed MDN-Apollo v0.7.0 archive c
     const receipt = packApolloV3Release({ outDir, sourceSha: SHA_SOURCE, channel: 'rc' });
     assert.equal(receipt.format, 'mdn-apollo-pack-receipt-v1');
     assert.equal(receipt.solutionId, 'monday-v3');
-    assert.equal(receipt.solutionVersion, '3.5.9');
+    assert.equal(receipt.solutionVersion, '3.6.0');
     assert.equal(receipt.kind, 'solution');
     assert.equal(receipt.channel, 'rc');
     assert.match(receipt.archiveSha256, /^[a-f0-9]{64}$/);
@@ -268,13 +268,13 @@ test('packApolloV3Release produces content-addressed MDN-Apollo v0.7.0 archive c
     const release = JSON.parse(readFileSync(join(extractDir, 'release.json'), 'utf8'));
     assert.equal(release.format, 'monday-apollo-solution-v1');
     assert.equal(release.solutionId, 'monday-v3');
-    assert.equal(release.solutionVersion, '3.5.9');
+    assert.equal(release.solutionVersion, '3.6.0');
     assert.equal(release.kind, 'solution');
     assert.equal(release.channel, 'rc');
     assert.equal(release.source, SHA_SOURCE);
     assert.match(release.foundry.version, /^\d+\.\d+\.\d+/);
     assert.equal(release.ontology.id, 'MondayV3');
-    assert.equal(release.ontology.version, '3.5.9');
+    assert.equal(release.ontology.version, '3.6.0');
     assert.deepEqual(release.migration, { mode: 'online', reversible: true, minFromVersion: '2.5.0' });
     assert.deepEqual(release.namespace.coexistsWith, ['Monday', 'MondayV2']);
     assert.equal(release.dependencies['mdn-foundry'], '>=0.20.2 <1.0.0');
@@ -335,7 +335,7 @@ test('installMondayV3 & runApolloAdapter execute full install -> noop -> verify 
     assert.equal(applied.target, 'monday-prod-site');
     assert.equal(applied.digest, packed.archiveSha256);
     assert.equal(applied.installation.projection, 'MondayV3');
-    assert.equal(applied.installation.components['monday-v3'], '3.5.9');
+    assert.equal(applied.installation.components['monday-v3'], '3.6.0');
     assert.equal(applied.manifest.action, 'install');
     assert.equal(applied.manifest.automate.workflowsSaved, V3_AUTOMATE_RULES.length);
     assert.equal(applied.manifest.automate.rulesSaved, V3_AUTOMATE_RULES.length);
