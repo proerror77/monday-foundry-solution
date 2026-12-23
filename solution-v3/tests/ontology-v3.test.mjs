@@ -557,9 +557,32 @@ test('MondayV3 3.6.0 display contract & primitive hygiene: Chinese property/stru
     feePpm: 550,
   });
   assert.equal(canonicalPepe.underlying.key, 'src:underlying:PEPE');
+  assert.equal(canonicalPepe.instrument.key, 'src:instrument:perpetual:1000PEPE-USDT');
   assert.equal(canonicalPepe.instrument.properties.underlyingRef, 'src:underlying:PEPE');
   assert.equal(canonicalPepe.instrument.properties.derivativeSpec.contractMultiplier, '1000');
   assert.equal(canonicalPepe.quoteSettlementUnit.key, 'src:unit:USDT-BYBIT');
+
+  // Detected USDC quote (without explicit quoteSymbol), USDT vs USDC instrument key disambiguation, and OKX -SWAP suffix stripping
+  const ethUsdc = buildCanonicalLinearPerpRecords({
+    venueId: 'src:market:binance',
+    venueCode: 'binance',
+    venueSymbol: 'ETHUSDC',
+  });
+  const ethUsdt = buildCanonicalLinearPerpRecords({
+    venueId: 'src:market:binance',
+    venueCode: 'binance',
+    venueSymbol: 'ETHUSDT',
+  });
+  assert.equal(ethUsdc.quoteSettlementUnit.key, 'src:unit:USDC-BINANCE');
+  assert.equal(ethUsdc.instrument.properties.derivativeSpec.settlementAssetId, 'USDC');
+  assert.notEqual(ethUsdc.instrument.key, ethUsdt.instrument.key, 'USDT- vs USDC-settled perps must have distinct Instrument keys');
+  const okxPepe = buildCanonicalLinearPerpRecords({
+    venueId: 'src:market:okx',
+    venueCode: 'okx',
+    venueSymbol: 'PEPE-USDT-SWAP',
+  });
+  assert.equal(okxPepe.underlying.key, 'src:underlying:PEPE');
+  assert.equal(okxPepe.instrument.properties.derivativeSpec.settlementAssetId, 'USDT');
   const cleanCheck = validateMarketDomainInvariants({
     underlyings: [canonicalPepe.underlying],
     settlementUnits: [canonicalPepe.quoteSettlementUnit],

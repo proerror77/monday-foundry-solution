@@ -14,15 +14,17 @@
 
 const LEADING_MULTIPLIER_RE = /^(1000000|100000|10000|1000)([A-Z][A-Z0-9]{1,23})$/;
 const KILO_PREFIX_RE = /^k([A-Z][A-Z0-9]{1,23})$/;
-const TRAILING_QUOTE_RE = /^(.*?)(?:[-_/])?(USDT|USDC|USD|FDUSD|BUSD|PERP)$/i;
+const TRAILING_PRODUCT_SUFFIX_RE = /[-_/](?:SWAP|PERP|PERPETUAL)$/i;
+const TRAILING_QUOTE_RE = /^(.*?)(?:[-_/])?(USDT|USDC|USD|FDUSD|BUSD)$/i;
 
 const DERIVATIVE_KINDS = new Set(['perpetual', 'future', 'option']);
 const PREDICTION_KINDS = new Set(['event_contract', 'prediction_outcome']);
 
 /**
- * Strips quote suffix (when passed a venue pair like `1000PEPEUSDT` or `kPEPE-USD`) and unwraps
- * venue/contract multiplier prefixes (`1000`, `10000`, `100000`, `1000000`, `k`) into the true
- * canonical `Underlying` symbol + exact decimal string `contractMultiplier`.
+ * Strips product suffix (`-SWAP`, `-PERP`) and quote suffix (when `stripQuote: true` for pairs like
+ * `1000PEPEUSDT`, `PEPE-USDT-SWAP`, `ETHUSDC`, `kPEPE-USD`) and unwraps venue/contract multiplier
+ * prefixes (`1000`, `10000`, `100000`, `1000000`, `k`) into the true canonical `Underlying` symbol +
+ * exact decimal string `contractMultiplier`.
  */
 export function unwrapQuotedAssetMultiplier(rawSymbol, { stripQuote = false } = {}) {
   let token = String(rawSymbol ?? '').trim();
@@ -31,6 +33,7 @@ export function unwrapQuotedAssetMultiplier(rawSymbol, { stripQuote = false } = 
   }
   let detectedQuote = null;
   if (stripQuote) {
+    token = token.replace(TRAILING_PRODUCT_SUFFIX_RE, '');
     const m = token.match(TRAILING_QUOTE_RE);
     if (m && m[1] && m[1].length >= 2) {
       token = m[1].replace(/[-_/]+$/, '');
@@ -73,13 +76,21 @@ export function unwrapQuotedAssetMultiplier(rawSymbol, { stripQuote = false } = 
 /**
  * Builds canonical, non-sparse MondayV3 Market-domain records (`Underlying`, quote `SettlementUnit`,
  * `Instrument` with populated `derivativeSpec`, and venue `Market`) for a linear perpetual contract.
+ *
+ * Notice:
+ * - `quoteSymbol` defaults to `undefined` so `unwrapped.detectedQuote` (`ETHUSDC` -> `USDC`,
+ *   `PEPE-USDT-SWAP` -> `USDT`) takes precedence before falling back to `'USDT'`.
+ * - `instrumentId` includes `settleSym` (`src:instrument:perpetual:${instCode}-${settleSym}`) so
+ *   `ETHUSDT` and `ETHUSDC` never collide on one `Instrument` key with conflicting `settlementAssetId`,
+ *   while cross-venue markets with identical payoff/multiplier/settlement (`Binance 1000PEPEUSDT` and
+ *   `Bybit 1000PEPEUSDT`) converge cleanly onto the same `Instrument`.
  */
 export function buildCanonicalLinearPerpRecords({
   venueId,
   venueCode,
   venueSymbol,
-  quoteSymbol = 'USDT',
-  canonicalQuoteAnchor = 'USD',
+  quoteSymbol,
+  canonicalQuoteAnchor,
   fundingIntervalSeconds = 28_800,
   feePpm,
   precisionSpec,
@@ -99,7 +110,7 @@ export function buildCanonicalLinearPerpRecords({
   const quoteAnchorId = `src:underlying:${quoteAnchor}`;
   const settleUnderlyingId = `src:underlying:${settleSym}`;
   const quoteUnitId = `src:unit:${settleSym}-${String(venueCode).toUpperCase()}`;
-  const instrumentId = `src:instrument:perpetual:${instCode}-${quoteAnchor}`;
+  const instrumentId = `src:instrument:perpetual:${instCode}-${settleSym}`;
   const marketId = `src:market:mkt:${String(venueCode).toLowerCase()}:perp:${venueSymbol}`;
 
   const underlying = {
@@ -125,7 +136,7 @@ export function buildCanonicalLinearPerpRecords({
   const instrument = {
     key: instrumentId,
     properties: {
-      title: `${instCode}/${quoteAnchor} 永续线性合约${mult !== '1' ? ` (${mult}x 标的 ${baseSym})` : ''}`,
+      title: `${instCode}/${settleSym} 永续线性合约${mult !== '1' ? ` (${mult}x 标的 ${baseSym})` : ''}`,
       underlyingRef: underlyingId,
       quoteUnderlyingRef: quoteAnchorId,
       productKind: 'perpetual',
@@ -187,7 +198,16 @@ export function validateMarketDomainInvariants({
     const p = getProps(raw);
     const id = getId(raw, 'underlyingId');
     if (p.kind === 'crypto_asset' && typeof p.symbol === 'string' && p.symbol.trim()) {
-      const u = unwrapQuotedAssetMultiplier(p.symbol);
+      const rawSym = p.symbol.trim();
+      if (TRAILING_PRODUCT_SUFFIX_RE.test(rawSym) || (rawSym.length > 4 && TRAILING_QUOTE_RE.test(rawSym))) {
+        violations.push({
+          code: 'pair_or_product_in_underlying',
+          type: 'Underlying',
+          id,
+          detail: `Underlying '${id}' uses pair/contract ticker '${rawSym}'; must be canonical base asset symbol`,
+        });
+      }
+      const u = unwrapQuotedAssetMultiplier(rawSym);
       if (u.wrapped) {
         violations.push({
           code: 'multiplier_wrapped_underlying',
