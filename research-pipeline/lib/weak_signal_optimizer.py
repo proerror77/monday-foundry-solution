@@ -1160,7 +1160,25 @@ def build_policy_bundle_v1(
     if not dataset_snapshot_digest or len(dataset_snapshot_digest) != 64:
         raise ValueError("PolicyBundleV1 requires a 64-hex dataset_snapshot_digest")
 
+    def _check_xs_gates(arm_name: str, ev: Dict[str, Any]) -> List[str]:
+        reasons: List[str] = []
+        vm = ev.get("val_net_metrics_6bp") or {}
+        v_sh = float(vm.get("sharpe", -1e9))
+        v_ret = float(vm.get("ret_pct", -1e9))
+        v_dd = float(vm.get("max_dd_pct", 100.0))
+        if not math.isfinite(v_sh) or v_sh < float(min_val_net_sharpe_6bp):
+            reasons.append(f"val_sharpe_6bp_below_gate:{v_sh:.3f}<{min_val_net_sharpe_6bp:.3f}")
+        if not math.isfinite(v_ret) or v_ret <= float(min_val_net_ret_6bp_pct):
+            reasons.append(f"val_ret_6bp_not_positive:{v_ret:.3f}<={min_val_net_ret_6bp_pct:.3f}")
+        if not math.isfinite(v_dd) or v_dd > float(max_val_dd_pct):
+            reasons.append(f"val_max_dd_above_gate:{v_dd:.3f}>{max_val_dd_pct:.3f}")
+        if not (artifact_files_by_arm.get(arm_name) or {}):
+            reasons.append(f"missing_serialized_weights_for_winning_arm:{arm_name}")
+        return reasons
+
     ranked: List[Tuple[float, str, Dict[str, Any]]] = []
+    eligible: List[Tuple[float, str, Dict[str, Any]]] = []
+    reasons_by_arm: Dict[str, List[str]] = {}
     for arm_name, ev in sorted(candidate_evaluations.items()):
         val_m = ev.get("val_net_metrics_6bp") or {}
         sh = float(val_m.get("sharpe", -1e9))
@@ -1168,35 +1186,24 @@ def build_policy_bundle_v1(
         dd = float(val_m.get("max_dd_pct", 100.0))
         score = sh + 0.05 * ret - 0.15 * dd
         ranked.append((score, arm_name, ev))
+        arm_reasons = _check_xs_gates(arm_name, ev)
+        reasons_by_arm[arm_name] = arm_reasons
+        if not arm_reasons:
+            eligible.append((score, arm_name, ev))
 
     ranked.sort(key=lambda item: item[0], reverse=True)
+    eligible.sort(key=lambda item: item[0], reverse=True)
     rejection_reasons: List[str] = []
 
     if not ranked:
         rejection_reasons.append("no_candidate_arms_evaluated")
         best_arm = None
         best_ev: Dict[str, Any] = {}
+    elif eligible:
+        _, best_arm, best_ev = eligible[0]
     else:
         _, best_arm, best_ev = ranked[0]
-        vm = best_ev.get("val_net_metrics_6bp") or {}
-        v_sh = float(vm.get("sharpe", -1e9))
-        v_ret = float(vm.get("ret_pct", -1e9))
-        v_dd = float(vm.get("max_dd_pct", 100.0))
-        if not math.isfinite(v_sh) or v_sh < float(min_val_net_sharpe_6bp):
-            rejection_reasons.append(
-                f"val_sharpe_6bp_below_gate:{v_sh:.3f}<{min_val_net_sharpe_6bp:.3f}"
-            )
-        if not math.isfinite(v_ret) or v_ret <= float(min_val_net_ret_6bp_pct):
-            rejection_reasons.append(
-                f"val_ret_6bp_not_positive:{v_ret:.3f}<={min_val_net_ret_6bp_pct:.3f}"
-            )
-        if not math.isfinite(v_dd) or v_dd > float(max_val_dd_pct):
-            rejection_reasons.append(
-                f"val_max_dd_above_gate:{v_dd:.3f}>{max_val_dd_pct:.3f}"
-            )
-        arm_files = artifact_files_by_arm.get(best_arm) or {}
-        if not arm_files:
-            rejection_reasons.append(f"missing_serialized_weights_for_winning_arm:{best_arm}")
+        rejection_reasons.extend(reasons_by_arm.get(best_arm) or [])
 
     promotable = len(rejection_reasons) == 0 and best_arm is not None
     status = "PROMOTED_TO_SHADOW_CANDIDATE" if promotable else "NO_PROMOTION"
@@ -1442,7 +1449,28 @@ def build_general_policy_bundle_v1(
     if not dataset_snapshot_digest or len(dataset_snapshot_digest) != 64:
         raise ValueError("PolicyBundleV1 requires a 64-hex dataset_snapshot_digest")
 
+    def _check_general_gates(arm_name: str, ev: Dict[str, Any]) -> List[str]:
+        reasons: List[str] = []
+        vm = ev.get("val_gate_metrics") or {}
+        v_ret = float(vm.get("ret_pct", -1e9))
+        v_dd = float(vm.get("max_dd_pct", 100.0))
+        v_n = int(vm.get("n_trades", 0))
+        v_sh = float(vm.get("sharpe", -1e9))
+        if v_n < int(min_val_trades):
+            reasons.append(f"val_trades_below_gate:{v_n}<{int(min_val_trades)}")
+        if not math.isfinite(v_ret) or v_ret <= float(min_val_net_ret_pct):
+            reasons.append(f"val_net_ret_not_positive:{v_ret:.3f}<={float(min_val_net_ret_pct):.3f}")
+        if not math.isfinite(v_dd) or v_dd > float(max_val_dd_pct):
+            reasons.append(f"val_max_dd_above_gate:{v_dd:.3f}>{float(max_val_dd_pct):.3f}")
+        if min_val_sharpe is not None and (not math.isfinite(v_sh) or v_sh < float(min_val_sharpe)):
+            reasons.append(f"val_sharpe_below_gate:{v_sh:.3f}<{float(min_val_sharpe):.3f}")
+        if not (artifact_files_by_arm.get(arm_name) or {}):
+            reasons.append(f"missing_serialized_weights_for_winning_arm:{arm_name}")
+        return reasons
+
     ranked: List[Tuple[float, str, Dict[str, Any]]] = []
+    eligible: List[Tuple[float, str, Dict[str, Any]]] = []
+    reasons_by_arm: Dict[str, List[str]] = {}
     for arm_name, ev in sorted(candidate_evaluations.items()):
         vm = ev.get("val_gate_metrics") or {}
         ret = float(vm.get("ret_pct", -1e9))
@@ -1451,31 +1479,23 @@ def build_general_policy_bundle_v1(
         n_tr = int(vm.get("n_trades", 0))
         score = (ret - 0.35 * dd + 0.10 * sh) if n_tr >= int(min_val_trades) else (-1e6 + ret)
         ranked.append((score, arm_name, ev))
+        arm_reasons = _check_general_gates(arm_name, ev)
+        reasons_by_arm[arm_name] = arm_reasons
+        if not arm_reasons:
+            eligible.append((score, arm_name, ev))
 
     ranked.sort(key=lambda item: item[0], reverse=True)
+    eligible.sort(key=lambda item: item[0], reverse=True)
     rejection_reasons: List[str] = []
     if not ranked:
         rejection_reasons.append("no_candidate_arms_evaluated")
         best_arm = None
         best_ev: Dict[str, Any] = {}
+    elif eligible:
+        _, best_arm, best_ev = eligible[0]
     else:
         _, best_arm, best_ev = ranked[0]
-        vm = best_ev.get("val_gate_metrics") or {}
-        v_ret = float(vm.get("ret_pct", -1e9))
-        v_dd = float(vm.get("max_dd_pct", 100.0))
-        v_n = int(vm.get("n_trades", 0))
-        v_sh = float(vm.get("sharpe", -1e9))
-        if v_n < int(min_val_trades):
-            rejection_reasons.append(f"val_trades_below_gate:{v_n}<{int(min_val_trades)}")
-        if not math.isfinite(v_ret) or v_ret <= float(min_val_net_ret_pct):
-            rejection_reasons.append(f"val_net_ret_not_positive:{v_ret:.3f}<={float(min_val_net_ret_pct):.3f}")
-        if not math.isfinite(v_dd) or v_dd > float(max_val_dd_pct):
-            rejection_reasons.append(f"val_max_dd_above_gate:{v_dd:.3f}>{float(max_val_dd_pct):.3f}")
-        if min_val_sharpe is not None and (not math.isfinite(v_sh) or v_sh < float(min_val_sharpe)):
-            rejection_reasons.append(f"val_sharpe_below_gate:{v_sh:.3f}<{float(min_val_sharpe):.3f}")
-        arm_files = artifact_files_by_arm.get(best_arm) or {}
-        if not arm_files:
-            rejection_reasons.append(f"missing_serialized_weights_for_winning_arm:{best_arm}")
+        rejection_reasons.extend(reasons_by_arm.get(best_arm) or [])
 
     promotable = len(rejection_reasons) == 0 and best_arm is not None
     status = "PROMOTED_TO_SHADOW_CANDIDATE" if promotable else "NO_PROMOTION"

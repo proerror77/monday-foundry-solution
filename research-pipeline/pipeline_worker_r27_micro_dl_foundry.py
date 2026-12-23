@@ -1079,9 +1079,14 @@ def main():
 
     feats = build_causal_channels_and_targets(panel, train_end=tr_hi)
     valid_y = feats["valid_bbo"] & np.all(np.isfinite(feats["y"]), axis=-1)
+    va_len = va_hi - va_lo
+    va_gate_rel = max(144, va_len // 2)
+    va_tune_end_rel = max(72, va_gate_rel - 72)
+    va_tune_hi = va_lo + va_tune_end_rel
     tr_s, tr_t = _sample_window_indices(valid_y, tr_lo, tr_hi, stride=train_stride)
-    va_s, va_t = _sample_window_indices(valid_y, va_lo, va_hi, stride=train_stride)
-    print(f"[R27] Samples: train={len(tr_t):,} val={len(va_t):,} (eval full 5s dense on val={va_hi - va_lo:,} & blind_dec7={te_hi - te_lo:,} bars/sym)", flush=True)
+    # Restrict DL checkpoint selection strictly to `[va_lo, va_tune_hi)` so `[va_lo + va_gate_rel, va_hi)` remains blind for promotion gating!
+    va_s, va_t = _sample_window_indices(valid_y, va_lo, va_tune_hi, stride=train_stride)
+    print(f"[R27] Samples: train={len(tr_t):,} val_tune={len(va_t):,} (eval full 5s dense on val={va_hi - va_lo:,} & blind_dec7={te_hi - te_lo:,} bars/sym)", flush=True)
 
     # --- Arm 0: Zero-Fit Linear Ridge Control (fixed lambda=100.0 unguided reference) ---
     X_tr_lin = feats["norm_18"][tr_s, tr_t]
@@ -1164,9 +1169,6 @@ def main():
     horizon_names = ("30s", "2m", "5m")
     results = {}
     candidate_evaluations = {}
-    va_len = va_hi - va_lo
-    va_gate_rel = max(144, va_len // 2)
-    va_tune_end_rel = max(72, va_gate_rel - 72)
     va_valid = valid_y[:, va_lo:va_hi]
     te_valid = valid_y[:, te_lo:te_hi]
 

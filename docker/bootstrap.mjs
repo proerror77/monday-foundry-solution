@@ -147,11 +147,15 @@ let editPoliciesConfigured = 0;
 if (existsSync('/app/solution/operations.json')) {
   const ops = JSON.parse(readFileSync('/app/solution/operations.json', 'utf8'));
   if (Array.isArray(ops.editPolicies) && ops.editPolicies.length > 0) {
-    editPoliciesConfigured = await bootstrapDeclaredEditPolicies({
+    const publisherOwner = process.env.FOUNDRY_PUBLISHER_SUBJECT ?? process.env.EIGOS_PUBLISHER_SUBJECT ?? 'deployment';
+    const publisherAccess = await Access.load(db, { owner: publisherOwner, scopes: ['ontology:read', 'ontology:write'] });
+    const publishedModel = await metadata.active();
+    editPoliciesConfigured = await db.withOwner(publisherOwner, () => bootstrapDeclaredEditPolicies({
       db,
-      model,
+      access: publisherAccess,
+      model: publishedModel,
       editPolicies: ops.editPolicies,
-    });
+    }));
   }
 }
 

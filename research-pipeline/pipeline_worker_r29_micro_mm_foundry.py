@@ -608,10 +608,15 @@ def main():
 
     feats = build_causal_channels_and_targets(panel, train_end=tr_hi)
     valid_y = feats["valid_bbo"] & np.isfinite(feats["y"][:, :, 0]) & np.isfinite(feats["y"][:, :, 1]) & np.isfinite(feats["y"][:, :, 3])
+    va_len = va_hi - va_lo
+    va_gate_rel = max(96, va_len // 2)
+    va_tune_end_rel = max(48, va_gate_rel - 36)
+    va_tune_hi = va_lo + va_tune_end_rel
     tr_s, tr_t = _sample_window_indices(valid_y, tr_lo, tr_hi, stride=train_stride)
-    va_s, va_t = _sample_window_indices(valid_y, va_lo, va_hi, stride=train_stride)
+    # Restrict DL checkpoint selection strictly to `[va_lo, va_tune_hi)` so `[va_lo + va_gate_rel, va_hi)` remains blind for promotion gating!
+    va_s, va_t = _sample_window_indices(valid_y, va_lo, va_tune_hi, stride=train_stride)
     ns = len(SYMBOLS_36)
-    print(f"[R29] Loaded cached panel in {time.time() - t0:.1f}s | train={len(tr_t):,} val={len(va_t):,}", flush=True)
+    print(f"[R29] Loaded cached panel in {time.time() - t0:.1f}s | train={len(tr_t):,} val_tune={len(va_t):,}", flush=True)
 
     # --- Arm 1: Instantaneous Ridge Control (fixed lambda=100.0 unguided reference) ---
     X_tr_lin = feats["norm_18"][tr_s, tr_t].astype(np.float64)
@@ -696,9 +701,6 @@ def main():
         ("vip0_maker_2bp", 2.0),
     )
 
-    va_len = va_hi - va_lo
-    va_gate_rel = max(96, va_len // 2)
-    va_tune_end_rel = max(48, va_gate_rel - 36)
     va_valid = valid_y[:, va_lo:va_hi]
     te_valid = valid_y[:, te_lo:te_hi]
     results = {}

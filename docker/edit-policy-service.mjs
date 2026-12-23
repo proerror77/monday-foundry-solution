@@ -1,7 +1,6 @@
-// Wires field-level `propertyPolicies` and `sourcePriorities` on the `edit_policy` service
-// to `@mdn-foundry/engine@0.20.2`'s native `setConflictPolicy(db, access, model, type, policy, options)`
-// without modifying the byte-pinned vendor archive (`vendor/mdn-foundry/mdn-foundry-engine-0.20.2.tgz`).
-import { Conflict, requireScope } from '@mdn-foundry/engine/packages/core/identity.js';
+// Registers field-level `propertyPolicies` and `sourcePriorities` parameters on the gateway
+// `edit_policy` service and delegates persistence exclusively to `@mdn-foundry/engine`'s `setConflictPolicy`.
+import { requireScope } from '@mdn-foundry/engine/packages/core/identity.js';
 import { Access } from '@mdn-foundry/engine/packages/runtime/access.js';
 import {
   conflictPolicySchema,
@@ -64,11 +63,6 @@ export function upgradeEditPolicyServiceMap(services, { db, metadata, ontologyId
   return services;
 }
 
-/**
- * Installs gateway-wide field-level `edit_policy` support across both the primary ontology
- * (`MondayV3`, including MCP tool schema registration) and dynamically installed Apollo
- * namespaces (`MondayV3Apollo`, etc.).
- */
 export function attachFieldLevelEditPolicySupport(capabilities, db) {
   const prevRegisterServices = capabilities.registerServices;
   capabilities.registerServices = (register, runtimeDb, metadata, actions) => {
@@ -117,40 +111,11 @@ export function attachFieldLevelEditPolicySupport(capabilities, db) {
   };
 }
 
-/**
- * Validates and persists declarative `editPolicies` from `operations.json` during administrative
- * container bootstrap (`monday_admin`), matching `setConflictPolicy` schema & property checks.
- */
-export async function bootstrapDeclaredEditPolicies({ db, model, editPolicies = [] }) {
+export async function bootstrapDeclaredEditPolicies({ db, access, model, editPolicies = [] }) {
   let configured = 0;
   for (const ep of editPolicies) {
     if (!ep?.type || !ep?.policy) continue;
-    const objectDef = model.object(ep.type);
-    const parsedPolicy = conflictPolicySchema.parse(ep.policy);
-    const parsedPropertyPolicies = ep.propertyPolicies ? propertyPoliciesSchema.parse(ep.propertyPolicies) : {};
-    const parsedSourcePriorities = ep.sourcePriorities ? sourcePrioritiesSchema.parse(ep.sourcePriorities) : {};
-    for (const prop of [...Object.keys(parsedPropertyPolicies), ...Object.keys(parsedSourcePriorities)]) {
-      if (!objectDef.properties[prop]) {
-        throw new Conflict(`Unknown property "${prop}" on object type "${ep.type}"`);
-      }
-    }
-    await db.query(
-      `INSERT INTO ${db.schema}.edit_policies(ontology,type,policy,property_policies,source_priorities)
-       VALUES($1,$2,$3,$4::jsonb,$5::jsonb)
-       ON CONFLICT(ontology,type) DO UPDATE SET
-         policy=EXCLUDED.policy,
-         property_policies=EXCLUDED.property_policies,
-         source_priorities=EXCLUDED.source_priorities
-       WHERE (${db.schema}.edit_policies.policy, ${db.schema}.edit_policies.property_policies, ${db.schema}.edit_policies.source_priorities)
-         IS DISTINCT FROM (EXCLUDED.policy, EXCLUDED.property_policies, EXCLUDED.source_priorities)`,
-      [
-        model.document.id,
-        ep.type,
-        parsedPolicy,
-        JSON.stringify(parsedPropertyPolicies),
-        JSON.stringify(parsedSourcePriorities),
-      ],
-    );
+    await setConflictPolicy(db, access, model, ep.type, ep.policy, buildEditPolicyOptions(ep));
     configured += 1;
   }
   return configured;

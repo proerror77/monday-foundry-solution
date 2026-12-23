@@ -221,7 +221,11 @@ test('NBA cross-market projector bounds relations by month, preserves missing bo
         'TradingMandateSource',
       ],
     );
-    assert.equal(builtA.timeSeriesPoints.length, 0, 'Simulated shadow equity/mandate time series must not target Ontology');
+    assert.ok(
+      builtA.timeSeriesPoints.length > 0
+      && builtA.timeSeriesPoints.every((pt) => pt.sync === 'market-mid-price' && pt.datasource === 'MarketSource'),
+      'Real market-mid-price time series must be preserved on Ontology while simulated shadow equity/mandate series stay in shadowTimeSeriesPoints',
+    );
     assert.equal(builtA.shadowTimeSeriesPoints.length, 2);
 
     // Validate all rows (both Ontology market/opportunity graph and Research ETL shadow schema) against MondayV3 schema & verify DataFusion SQL
@@ -307,7 +311,10 @@ test('NBA cross-market projector bounds relations by month, preserves missing bo
       fetchImpl: fakeFetch,
       etlDir,
     });
-    assert.equal(pushed.timeSeriesIngested, 0);
+    assert.equal(pushed.timeSeriesIngested, builtA.timeSeriesPoints.length);
+    const tsCalls = calls.filter((c) => c.url.endsWith('/ingest_time_series'));
+    assert.equal(tsCalls.length, builtA.timeSeriesPoints.length);
+    assert.ok(tsCalls.every((c) => c.body.datasource === 'MarketSource'));
     assert.ok(pushed.shadowEtlReceipt?.ok);
     assert.equal(pushed.shadowEtlReceipt.timeSeriesPointCount, 2);
     const streamSourcesPushed = calls

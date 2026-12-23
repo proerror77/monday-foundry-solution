@@ -855,7 +855,7 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
     portfolioId,
     orderedBatches,
     shadowEtlBatches,
-    timeSeriesPoints: [],
+    timeSeriesPoints,
     shadowTimeSeriesPoints,
   };
 }

@@ -819,7 +819,57 @@ test('CompileMandateToRustBundle compiles TargetExposure XsPolicy LoadAllocatorP
   assert.equal(shadowCompiled.runtimeContract.allowLiveExecution, false);
   assert.equal(shadowCompiled.runtimeContract.symbolPrecisions.length, 2);
   assert.equal(shadowCompiled.xsPolicyAllocatorSpec.venue, 'bybit');
+  assert.equal(shadowCompiled.xsPolicyAllocatorSpec.market, 'linear');
   assert.equal(shadowCompiled.xsPolicyAllocatorSpec.live_execution_permitted, false);
+
+  // Binance TargetExposure mandate derives market === 'usdm' and preserves explicit 0 risk limits without truthy fallback
+  store.set('ExecutionVenue:src:venue:binance', {
+    ref: { type: 'ExecutionVenue', id: 'src:venue:binance' },
+    properties: { venueId: 'src:venue:binance', venueCode: 'binance', exchangeModel: 'cex', capabilities: { supportsPostOnly: true } },
+  });
+  store.set('Market:src:mkt:bn:btcusdt', {
+    ref: { type: 'Market', id: 'src:mkt:bn:btcusdt' },
+    properties: {
+      marketId: 'src:mkt:bn:btcusdt',
+      venueRef: 'src:venue:binance',
+      venueSymbol: 'BTCUSDT',
+      precisionSpec: { tickSize: '0.1', lotSize: '0.001', minNotionalUsd: 5 },
+    },
+  });
+  store.set('RiskPolicy:gov:risk:zero-caps', {
+    ref: { type: 'RiskPolicy', id: 'gov:risk:zero-caps' },
+    properties: {
+      policyId: 'gov:risk:zero-caps',
+      allowLiveExecution: false,
+      maxOrderNotionalUsd: 0,
+      maxAbsDeltaUsd: 0,
+      maxSlippageBps: 0,
+      dailyKillSwitchPct: 0,
+    },
+  });
+  store.set('TradingMandate:gov:m:xs-bn-zero', {
+    ref: { type: 'TradingMandate', id: 'gov:m:xs-bn-zero' },
+    properties: {
+      mandateId: 'gov:m:xs-bn-zero',
+      programRef: 'gov:prog:r28-xs',
+      riskPolicyRef: 'gov:risk:zero-caps',
+      environment: 'shadow',
+      allocatedCapital: { assetId: 'USDT', amount: '1000' },
+      targetMarketRefs: ['src:mkt:bn:btcusdt'],
+      configDigest: sha,
+    },
+  });
+  const bnZeroCompiled = await v3Queries.CompileMandateToRustBundle(
+    { mandate: { type: 'TradingMandate', id: 'gov:m:xs-bn-zero' } },
+    { objects },
+  );
+  assert.equal(bnZeroCompiled.compatible, true);
+  assert.equal(bnZeroCompiled.xsPolicyAllocatorSpec.venue, 'binance');
+  assert.equal(bnZeroCompiled.xsPolicyAllocatorSpec.market, 'usdm');
+  assert.equal(bnZeroCompiled.xsPolicyAllocatorSpec.risk.max_symbol_exposure_usd, 0);
+  assert.equal(bnZeroCompiled.xsPolicyAllocatorSpec.risk.max_order_notional, 0);
+  assert.equal(bnZeroCompiled.xsPolicyAllocatorSpec.risk.max_slippage_bps, 0);
+  assert.equal(bnZeroCompiled.xsPolicyAllocatorSpec.risk.daily_kill_switch_pct, 0);
 
   const liveCompiled = await v3Queries.CompileMandateToRustBundle(
     { mandate: { type: 'TradingMandate', id: 'gov:m:xs-live' } },
@@ -966,6 +1016,39 @@ pb_ok = build_general_policy_bundle_v1(
 assert pb_ok['promotable'] is True
 assert pb_ok['winning_arm'] == 'arm1_ridge', 'Must select purged-validation winner, never post-hoc blind OOS winner'
 assert 'r27_arm1_ridge.npz' in pb_ok['winning_artifact_files']
+
+# 3b. Eligibility filter BEFORE winner selection: an ineligible high-return/high-DD arm MUST NOT block a lower-return eligible arm!
+evals_dd_gate = {
+    'arm_overfit_high_dd': {
+        'model_family': 'deeplob_tcn_3seed',
+        'val_gate_metrics': {'ret_pct': 20.0, 'max_dd_pct': 18.0, 'n_trades': 40, 'sharpe': 2.5},
+        'blind_oos_metrics': {'ret_pct': -5.0, 'max_dd_pct': 20.0, 'n_trades': 35},
+    },
+    'arm_clean_low_dd': {
+        'model_family': 'ridge_purged_inner_cv',
+        'val_gate_metrics': {'ret_pct': 1.25, 'max_dd_pct': 1.1, 'n_trades': 24, 'sharpe': 1.4},
+        'blind_oos_metrics': {'ret_pct': 1.10, 'max_dd_pct': 1.2, 'n_trades': 22},
+    },
+}
+pb_elig = build_general_policy_bundle_v1(
+    study_id='test-micro-elig-filter',
+    dataset_snapshot_digest=ds_sha,
+    sealed_holdout_from='2026-12-08T00:00:00Z',
+    data_window=['2026-12-03', '2026-12-07'],
+    symbols=['BTCUSDT', 'ETHUSDT'],
+    selection_basis='purged_validation_net_of_cost',
+    cost_model={'fee_rt_bps': 7.5},
+    risk_constraints={'max_val_dd_pct_gate': 15.0},
+    feature_spec={'n_channels': 18},
+    candidate_evaluations=evals_dd_gate,
+    artifact_files_by_arm={
+        'arm_overfit_high_dd': {'tcn.npz': {'sha256': 'b' * 64, 'bytes': 512}},
+        'arm_clean_low_dd': {'ridge.npz': {'sha256': 'c' * 64, 'bytes': 256}},
+    },
+    max_val_dd_pct=15.0,
+)
+assert pb_elig['promotable'] is True
+assert pb_elig['winning_arm'] == 'arm_clean_low_dd', f'Expected eligible arm_clean_low_dd, got {pb_elig[\"winning_arm\"]}'
 
 evals_lose = {
     'arm1_ridge': {

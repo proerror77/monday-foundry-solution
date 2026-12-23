@@ -504,26 +504,46 @@ export const queries = {
       ? 'live_guarded'
       : mp.environment;
 
+    const finiteOrDefault = (raw, fallback) => {
+      const n = finiteNumQuery(raw);
+      return Number.isFinite(n) ? n : fallback;
+    };
+    const firstFiniteOrDefault = (candidates, fallback) => {
+      for (const raw of candidates) {
+        const n = finiteNumQuery(raw);
+        if (Number.isFinite(n)) return n;
+      }
+      return fallback;
+    };
     const primaryVenueCode = compiledVenueCodes.size === 1 ? [...compiledVenueCodes][0] : null;
+    const xsMarketByVenue = {
+      bybit: 'linear',
+      binance: 'usdm',
+    };
+    const xsMarket = primaryVenueCode ? (xsMarketByVenue[primaryVenueCode] ?? null) : null;
+    if (isXsAllocator && compiledVenueIds.size === 1 && xsMarket === null) {
+      compatibilityIssues.push(`unsupported_xs_policy_allocator_venue:${primaryVenueCode ?? 'unknown'}`);
+    }
+    const defaultPortfolioNotional = Number.isFinite(allocatedUsdRaw) && allocatedUsdRaw > 0 ? allocatedUsdRaw : 1000.0;
     const xsPolicyAllocatorSpec = isXsAllocator
       ? {
           artifactKind: 'XsPolicy',
           venue: primaryVenueCode,
-          market: 'linear',
+          market: xsMarket,
           symbols: markets.map((m) => m.venueSymbol),
           symbol_precisions: compiledSymbolPrecisions,
-          allowed_intent_types: isXsAllocator && !liveEnv ? allowedIntentTypes : [],
+          allowed_intent_types: isXsAllocator && !liveEnv && xsMarket !== null ? allowedIntentTypes : [],
           live_execution_permitted: false,
           risk: {
             max_gross_leverage: 1.0,
             max_net_leverage: 0.05,
-            max_portfolio_notional: Number.isFinite(allocatedUsdRaw) && allocatedUsdRaw > 0 ? allocatedUsdRaw : 1000.0,
+            max_portfolio_notional: defaultPortfolioNotional,
             max_symbol_weight: markets.length > 0 ? Math.min(0.25, Math.max(0.05, 2.0 / markets.length)) : 0.10,
-            max_symbol_exposure_usd: finiteNumQuery(rp.maxAbsDeltaUsd ?? rp.maxOrderNotionalUsd ?? allocatedUsdRaw) || 250.0,
-            max_order_notional: finiteNumQuery(rp.maxOrderNotionalUsd ?? allocatedUsdRaw) || 250.0,
+            max_symbol_exposure_usd: firstFiniteOrDefault([rp.maxAbsDeltaUsd, rp.maxOrderNotionalUsd, allocatedUsdRaw], 250.0),
+            max_order_notional: firstFiniteOrDefault([rp.maxOrderNotionalUsd, allocatedUsdRaw], 250.0),
             max_turnover_per_rebalance: 0.70,
-            max_slippage_bps: finiteNumQuery(rp.maxSlippageBps) || 15.0,
-            daily_kill_switch_pct: finiteNumQuery(rp.dailyKillSwitchPct) || -3.0,
+            max_slippage_bps: finiteOrDefault(rp.maxSlippageBps, 15.0),
+            daily_kill_switch_pct: finiteOrDefault(rp.dailyKillSwitchPct, -3.0),
             max_drawdown_halt_pct: 10.0,
           },
         }

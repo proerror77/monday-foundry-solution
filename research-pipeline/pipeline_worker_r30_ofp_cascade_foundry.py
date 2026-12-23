@@ -982,11 +982,19 @@ def main():
     data = build_r30_channels_and_events(panel)
     print("[R30-v3] Liquidation sign parity verified:", data["liq_sign_parity_train"], flush=True)
 
+    # Partition VAL into `[VA_LO, va_tune_hi)` (early stopping, DL checkpoint selection, hurdle tuning)
+    # and disjoint `[va_gate_lo, VA_HI)` (promotion gate, separated by `>= max(HORIZONS) = 360` bars = 30m purge gap)!
+    va_len = VA_HI - VA_LO
+    va_gate_rel = max(max(HORIZONS) * 2, va_len // 2)
+    va_tune_end_rel = max(max(HORIZONS), va_gate_rel - max(HORIZONS))
+    va_tune_hi = VA_LO + va_tune_end_rel
+    va_gate_lo = VA_LO + va_gate_rel
+
     # Train on y_raw (preserving 15m/30m synchronized cross-market leverage-flush rebounds!) with exact Buy<->Sell equivariance!
     tr_s, tr_t = extract_event_indices(data["shock_dir"], data["valid_bbo"], data["y_raw"], TR_LO, TR_HI, stride_bars=12)
-    va_s, va_t = extract_event_indices(data["shock_dir"], data["valid_bbo"], data["y_raw"], VA_LO, VA_HI, stride_bars=12)
+    va_s, va_t = extract_event_indices(data["shock_dir"], data["valid_bbo"], data["y_raw"], VA_LO, va_tune_hi, stride_bars=12)
     te_s, te_t = extract_event_indices(data["shock_dir"], data["valid_bbo"], data["y_raw"], TE_LO, TE_HI, stride_bars=12)
-    print(f"[R30-v3] Event samples (60s stride): train={len(tr_t)}, val={len(va_t)}, blind_dec7={len(te_t)}", flush=True)
+    print(f"[R30-v3] Event samples (60s stride): train={len(tr_t)}, val_tune={len(va_t)}, blind_dec7={len(te_t)}", flush=True)
 
     X_tr_raw = data["tab_108"][tr_s, tr_t].astype(np.float64)
     X_va_raw = data["tab_108"][va_s, va_t].astype(np.float64)
@@ -1151,11 +1159,6 @@ def main():
         "arm5_micro_transformer_sym_ofp_l2_3seed": "equivariant_micro_transformer_3seed",
         "arm6_pure_dl_tcn_tfm_ensemble": "equivariant_tcn_tfm_ensemble",
     }
-    va_len = VA_HI - VA_LO
-    va_gate_rel = max(max(HORIZONS) * 2, va_len // 2)
-    va_tune_end_rel = max(max(HORIZONS), va_gate_rel - max(HORIZONS))
-    va_tune_hi = VA_LO + va_tune_end_rel
-    va_gate_lo = VA_LO + va_gate_rel
     ev_mask_va_tune = ev_mask_va[:, :va_tune_end_rel]
 
     arms_out = {}
