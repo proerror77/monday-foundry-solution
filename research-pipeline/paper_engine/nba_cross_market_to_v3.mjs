@@ -1,25 +1,25 @@
 #!/usr/bin/env node
 // NBA Cross-Market (Polymarket V2 × Kalshi × Vig-Free Sportsbook) -> MondayV3 (3.5.9)
-// Ontology Projector & In-Engine Foundry Evaluator.
+// Read-Only Ontology Projector.
 //
-// 1. Verifies `python/nba_cross_market` SHA-256 hash-chained `snapshots.jsonl` and `shadow_ledger.json` fail-closed.
+// 1. Verifies `python/nba_cross_market` RFC-8785 SHA-256 hash-chained `snapshots.jsonl` and `shadow_ledger.json` fail-closed.
 // 2. Projects orthogonal MondayV3 objects across Market, Opportunity, Strategy, and Trading domains:
 //    - `Underlying` (`world_event`), venue-free `Instrument` (`prediction_outcome` + `parityPeerRefs` + `PredictionSpec`),
-//      `ExecutionVenue`, `SettlementUnit`, `Market` (3 venues converging N->1 onto each `Instrument`), `MarketRegime`
-//    - `Opportunity` (`prediction_parity`, `executable: false`, Foundry-derived `netEdgeBps`) & `OpportunityLeg`
-//    - `PlaybookProgram`, `ExecutionReceipt`, `Portfolio`, `MarginAccount`, `Balance`, `TradingMandate`, `ExecutionTelemetry`
-// 3. Supports live Foundry `submit_stream_batch` + `RelateV3DomainRecords` + `ingest_time_series` push OR
-//    `--eval-local-foundry` direct execution inside `@mdn-foundry/engine` (`ScanCrossVenuePredictionOpportunities`
-//    + Scenario counterfactual evaluation).
+//      `ExecutionVenue` (`src:market:polymarket`, `src:market:kalshi`, `src:market:sportsbook-consensus`),
+//      `SettlementUnit`, `Market` (3 venues converging N->1 onto each `Instrument`), and per-market standing `MarketRegime`
+//    - Per-game-outcome standing `Opportunity` (`prediction_parity`, `executable: false`, Foundry-derived `netEdgeBps`)
+//      & `OpportunityLeg`, linked to monthly-bounded `PlaybookProgram` & `TradingMandate` (`YYYY-MM`, zero time fan-out)
+//    - Bounded hourly `ExecutionReceipt` & `ExecutionTelemetry` plus native `TimeSeries` points (`ingest_time_series`)
+// 3. Pushes batches to unified MDN Foundry (`submit_stream_batch` -> `index_status` -> `ingest_time_series` ->
+//    `RelateV3DomainRecords`) and reads back live Foundry `ScanCrossVenuePredictionOpportunities` &
+//    `QueryPredictionParityOpportunities` results through the single Foundry engine.
 // Strictly read-only/Shadow, zero hot-path coupling, zero real-money order authority (§7.3 airgap).
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath, pathToFileURL } from 'node:url';
-
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+import { pathToFileURL } from 'node:url';
 
 export const STREAM_NAME = 'monday-nba-cross-market-shadow-v359';
 export const MAX_STALE_MS = 7_200_000; // 2h pre-game scan freshness window
@@ -61,13 +61,6 @@ export function decSigned(val, fallback = '0') {
   return /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/.test(norm) ? norm : fallback;
 }
 
-export function slug(raw, maxLen = 80) {
-  return String(raw || 'unknown')
-    .replace(/[^A-Za-z0-9._:/-]+/g, '-')
-    .replace(/^[^A-Za-z0-9]+/, '')
-    .slice(0, maxLen) || 'unknown';
-}
-
 function mapClockToRegimeState(clockWindow) {
   switch (clockWindow) {
     case 'pre_game_safe':
@@ -82,8 +75,9 @@ function mapClockToRegimeState(clockWindow) {
   }
 }
 
-function mapRejectionReason(side, ruleVerdict) {
+function mapRejectionReason(side, ruleVerdict, hasTwoSidedBook) {
   if (!ruleVerdict?.passed) return 'rule_basis_mismatch';
+  if (!hasTwoSidedBook) return 'thin_liquidity';
   if (side.action === 'taker_shock_snipe' || side.action === 'maker_zero_fee_bid') return 'none';
   if (side.action === 'blocked_by_gate') {
     return String(side.reason || '').includes('rule') ? 'rule_basis_mismatch' : 'stale_quote';
@@ -169,6 +163,11 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
   if (!isHex64(frame.frame_sha256) || !isHex64(frame.spec_sha256)) {
     throw new Error('Missing valid 64-hex frame_sha256 or spec_sha256');
   }
+  const slateDateIso = String(frame.date_iso || '');
+  const yearMonth = slateDateIso.slice(0, 7);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(slateDateIso) || !/^\d{4}-\d{2}$/.test(yearMonth)) {
+    throw new Error(`Invalid NBA slate date_iso: ${frame.date_iso}`);
+  }
 
   const maxStaleMs = opts.maxStaleMs ?? MAX_STALE_MS;
   const capturedMs = Number(frame.captured_utc_ms);
@@ -185,7 +184,7 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
 
   const nowIso = new Date(nowMs).toISOString();
   const observedIso = new Date(capturedMs).toISOString();
-  const hourBucket = observedIso.slice(0, 13).replace(/[^0-9T]/g, '');
+  const hourBucket = observedIso.slice(0, 13);
   const codeDigest = isHex64(loadedState.codeDigest) ? loadedState.codeDigest : frame.spec_sha256;
   const ledger = loadedState.ledger || {};
 
@@ -313,10 +312,12 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
   const targetUnderlyingRefs = [];
   const timeSeriesPoints = [];
 
-  const programId = 'src:program:nba-cross-market-l2-v1';
+  // Bound many-side relations (`matchedOpportunities`, `discoveredOpportunities`, `targetUnderlyings`,
+  // `targetMarkets`) strictly by calendar month (`YYYY-MM`) per MondayV3 relation-bounding rule.
+  const programId = `src:program:nba-cross-market-l2-v1:${yearMonth}`;
   const portfolioId = 'src:portfolio:nba-cross-market-shadow';
   const accountId = 'src:account:polymarket:nba-cross-market-shadow';
-  const mandateId = 'src:mandate:nba-cross-market-shadow';
+  const mandateId = `src:mandate:nba-cross-market-shadow:${yearMonth}`;
   const receiptId = `src:receipt:nba-cross-market:${hourBucket}`;
   const telemetryId = `src:telemetry:nba-cross-market:${hourBucket}`;
 
@@ -386,14 +387,17 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
         },
       });
 
-      // 2. Polymarket V2 CLOB Market + MarketRegime
+      // 2. Polymarket V2 CLOB Market + standing per-market MarketRegime (never invent missing bid/ask!)
       const polyMktId = `src:market:polymarket:${g.poly_slug}:${sc.team}`;
       targetMarketRefs.push(polyMktId);
       const polyMid = Number(side.poly_mid);
-      const polyBid = side.poly_best_bid != null ? Number(side.poly_best_bid) : polyMid;
-      const polyAsk = side.poly_best_ask != null ? Number(side.poly_best_ask) : polyMid;
-      const polySpreadBps = Math.max(0, (polyAsk - polyBid) * 10_000);
-      const polyFeeBps = side.taker_v2_fee != null ? Math.round(Number(side.taker_v2_fee) * 1_000_000) : 12_500;
+      const hasPolyBid = side.poly_best_bid != null && Number.isFinite(Number(side.poly_best_bid));
+      const hasPolyAsk = side.poly_best_ask != null && Number.isFinite(Number(side.poly_best_ask));
+      const polyBid = hasPolyBid ? Number(side.poly_best_bid) : null;
+      const polyAsk = hasPolyAsk ? Number(side.poly_best_ask) : null;
+      const hasTwoSidedBook = hasPolyBid && hasPolyAsk && polyAsk > polyBid && polyBid > 0 && polyAsk < 1;
+      const polySpreadBps = hasTwoSidedBook ? Math.max(0, (polyAsk - polyBid) * 10_000) : null;
+      const polyFeePpm = side.taker_v2_fee != null ? Math.round(Number(side.taker_v2_fee) * 1_000_000) : 12_500;
 
       markets.push({
         key: polyMktId,
@@ -407,7 +411,7 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
           marketMechanism: 'ctf_clob',
           timeRegime: 'continuous_clob',
           poolId: String(side.token_id || g.poly_slug),
-          feePpm: Math.min(1_000_000, Math.max(0, polyFeeBps)),
+          feePpm: Math.min(1_000_000, Math.max(0, polyFeePpm)),
           precisionSpec: {
             tickSize: '0.01',
             lotSize: '0.01',
@@ -418,25 +422,27 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
           },
           status: g.clock_window === 'final_settled' ? 'halted' : 'trading',
           priceSeriesRef: { sync: 'market-mid-price', seriesId: polyMktId, valueKind: 'numeric', unit: 'quote_price' },
-          spreadBpsSeries: [{ t: observedIso, v: Number(polySpreadBps.toFixed(2)) }],
+          ...(polySpreadBps !== null
+            ? { spreadBpsSeries: [{ t: observedIso, v: Number(polySpreadBps.toFixed(2)) }] }
+            : {}),
         },
       });
       timeSeriesPoints.push({ sync: 'market-mid-price', seriesId: polyMktId, ts: observedIso, value: polyMid });
 
       regimes.push({
-        key: `src:regime:polymarket:${g.poly_slug}:${sc.team}:${hourBucket}`,
+        key: `src:regime:polymarket:${g.poly_slug}:${sc.team}`,
         properties: {
           title: `Polymarket ${away}@${home} ${sc.team} Regime (${regimeState})`,
           marketRef: polyMktId,
           eventAt: observedIso,
-          knownAt: nowIso,
+          knownAt: observedIso,
           evidenceDigest: frame.frame_sha256,
           sourceSystem: 'monday:python-nba-cross-market',
           regimeState,
           midPrice: decUnsigned(polyMid),
-          bidPrice: decUnsigned(polyBid),
-          askPrice: decUnsigned(polyAsk),
-          spreadBps: Number(polySpreadBps.toFixed(2)),
+          ...(polyBid !== null ? { bidPrice: decUnsigned(polyBid) } : {}),
+          ...(polyAsk !== null ? { askPrice: decUnsigned(polyAsk) } : {}),
+          ...(polySpreadBps !== null ? { spreadBps: Number(polySpreadBps.toFixed(2)) } : {}),
           pricingSurface: {
             markPrice: decUnsigned(polyMid),
             volume24hUsd: Math.max(0, Number(g.volume_24h_usd ?? 0)),
@@ -445,7 +451,7 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
         },
       });
 
-      // 3. Kalshi Anchor Market + MarketRegime (converging N->1 onto the SAME `sc.instId`!)
+      // 3. Kalshi Anchor Market + standing MarketRegime (midpoint observation only unless real book bounds exist)
       let kalshiMktId = null;
       if (side.kalshi_mid != null && g.kalshi_event_ticker) {
         const kMid = Number(side.kalshi_mid);
@@ -475,19 +481,16 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
         timeSeriesPoints.push({ sync: 'market-mid-price', seriesId: kalshiMktId, ts: observedIso, value: kMid });
 
         regimes.push({
-          key: `src:regime:kalshi:${g.kalshi_event_ticker}-${sc.team}:${hourBucket}`,
+          key: `src:regime:kalshi:${g.kalshi_event_ticker}-${sc.team}`,
           properties: {
             title: `Kalshi ${g.kalshi_event_ticker}-${sc.team} Anchor Snapshot`,
             marketRef: kalshiMktId,
             eventAt: observedIso,
-            knownAt: nowIso,
+            knownAt: observedIso,
             evidenceDigest: frame.frame_sha256,
             sourceSystem: 'monday:python-nba-cross-market',
             regimeState: 'normal',
             midPrice: decUnsigned(kMid),
-            bidPrice: decUnsigned(Math.max(0.01, kMid - 0.005)),
-            askPrice: decUnsigned(Math.min(0.99, kMid + 0.005)),
-            spreadBps: 100,
             pricingSurface: {
               markPrice: decUnsigned(kMid),
             },
@@ -495,7 +498,7 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
         });
       }
 
-      // 4. Vig-Free Sportsbook Consensus Anchor Market + MarketRegime (3rd venue on `sc.instId`!)
+      // 4. Vig-Free Sportsbook Consensus Anchor Market + standing MarketRegime
       if (side.sportsbook_prob != null) {
         const sbProb = Number(side.sportsbook_prob);
         const sbMktId = `src:market:sportsbook:${dateIso}:${pairKey}:${sc.team}`;
@@ -512,12 +515,12 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
           },
         });
         regimes.push({
-          key: `src:regime:sportsbook:${dateIso}:${pairKey}:${sc.team}:${hourBucket}`,
+          key: `src:regime:sportsbook:${dateIso}:${pairKey}:${sc.team}`,
           properties: {
             title: `Sportsbook Vig-Free Anchor ${away}@${home} ${sc.team}`,
             marketRef: sbMktId,
             eventAt: observedIso,
-            knownAt: nowIso,
+            knownAt: observedIso,
             evidenceDigest: frame.frame_sha256,
             sourceSystem: 'monday:python-nba-cross-market',
             regimeState: 'normal',
@@ -527,9 +530,9 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
         });
       }
 
-      // 5. Opportunity & OpportunityLegs (Foundry automatically derives `netEdgeBps` and `legCount`!)
-      const isMaker = side.action === 'maker_zero_fee_bid';
-      const isTaker = side.action === 'taker_shock_snipe';
+      // 5. Standing per-game-outcome Opportunity & OpportunityLegs (updated in-place via stream + editPolicy)
+      const isMaker = hasTwoSidedBook && side.action === 'maker_zero_fee_bid';
+      const isTaker = hasTwoSidedBook && side.action === 'taker_shock_snipe';
       const isActionable = isMaker || isTaker;
       if (isActionable) actionableSignals += 1;
 
@@ -543,16 +546,15 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
         venueFeeBps = 0;
         slippageBps = 0;
       } else {
-        // Audit against aggressive taker execution cost so Foundry clearly proves why V2 taker fees reject quiet spreads
-        const askVwap = Number(side.taker_vwap_ask ?? polyAsk);
+        const askVwap = Number(side.taker_vwap_ask ?? polyAsk ?? polyMid);
         const v2Fee = Number(side.taker_v2_fee ?? (0.05 * askVwap * (1 - askVwap)));
         grossEdgeBps = Number(((fairProb - polyMid) * 10_000).toFixed(2));
         venueFeeBps = Number((v2Fee * 10_000).toFixed(2));
         slippageBps = Number((Math.max(0, askVwap - polyMid) * 10_000).toFixed(2));
       }
       const totalCostBps = Number((venueFeeBps + slippageBps).toFixed(2));
-      const oppId = `src:opp:nba:${dateIso}:${pairKey}:${sc.team}:${hourBucket}`;
-      const rejectionReason = mapRejectionReason(side, g.rule_verdict);
+      const oppId = `src:opp:nba:${dateIso}:${pairKey}:${sc.team}`;
+      const rejectionReason = mapRejectionReason(side, g.rule_verdict, hasTwoSidedBook);
       const riskState = !rulePassed
         ? 'rule_basis_exposed'
         : (isActionable ? 'bounded' : 'rejected');
@@ -560,7 +562,7 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
       opportunities.push({
         key: oppId,
         properties: {
-          title: `NBA ${away}@${home} [${sc.team}] L2=${fairProb.toFixed(4)} vs Poly=${polyMid.toFixed(4)} (${side.action})`,
+          title: `NBA ${away}@${home} [${sc.team}] L2=${fairProb.toFixed(4)} vs Poly=${polyMid.toFixed(4)} (${isActionable ? side.action : 'no_trade'})`,
           mandateRef: mandateId,
           programRef: programId,
           paradigm: 'prediction_parity',
@@ -569,7 +571,7 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
           atomicRequired: false,
           isBenchmark: !isActionable,
           detectedAt: observedIso,
-          knownAt: nowIso,
+          knownAt: observedIso,
           evidenceDigest: frame.frame_sha256,
           sourceSystem: 'monday:python-nba-cross-market',
           principal: {
@@ -598,9 +600,9 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
 
       const entryPx = isMaker
         ? Number(side.maker_bid_quote ?? polyBid)
-        : Number(side.taker_vwap_ask ?? polyAsk);
+        : Number(side.taker_vwap_ask ?? polyAsk ?? polyMid);
       opportunityLegs.push({
-        key: `src:oppleg:${dateIso}:${pairKey}:${sc.team}:${hourBucket}:0`,
+        key: `src:oppleg:nba:${dateIso}:${pairKey}:${sc.team}:0`,
         properties: {
           title: `Leg 0 Polymarket ${isMaker ? 'Zero-Fee Maker Bid' : 'CLOB V2 Taker'} ${sc.team}`,
           opportunityRef: oppId,
@@ -621,7 +623,7 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
 
       if (kalshiMktId && side.kalshi_mid != null) {
         opportunityLegs.push({
-          key: `src:oppleg:${dateIso}:${pairKey}:${sc.team}:${hourBucket}:1`,
+          key: `src:oppleg:nba:${dateIso}:${pairKey}:${sc.team}:1`,
           properties: {
             title: `Leg 1 Kalshi Institutional Pricing Anchor ${sc.team}`,
             opportunityRef: oppId,
@@ -643,7 +645,7 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
     }
   }
 
-  // 6. Strategy & Trading Shadow Governance Projections
+  // 6. Monthly-bounded Strategy & Trading Shadow Governance Projections
   const openMakersCount = Object.keys(ledger.open_maker_quotes || {}).length;
   const filledPositions = Array.isArray(ledger.filled_positions) ? ledger.filled_positions : [];
   const settledPositions = filledPositions.filter((p) => p.settled);
@@ -654,7 +656,7 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
   const programs = [{
     key: programId,
     properties: {
-      title: `NBA Cross-Market Logit-Offset L2 Weak-Signal & V2 Cost-Gated Playbook (${frame.spec_sha256.slice(0, 12)})`,
+      title: `NBA Cross-Market Logit-Offset L2 Playbook (${yearMonth} · ${frame.spec_sha256.slice(0, 12)})`,
       archetype: 'ContinuousQuoting',
       paradigm: 'prediction_parity',
       targetUnderlyingRefs,
@@ -679,8 +681,8 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
       mandateRef: mandateId,
       operationId: 'nba-cross-market:shadow-scan',
       externalId: 'python.nba_cross_market.runner',
-      providerRef: 'local-workstation',
-      computeEndpointResourceId: 'local-nba-shadow-scanner',
+      providerRef: 'gcp-tyo-control-plane',
+      computeEndpointResourceId: 'gcp-tyo-control-plane',
       status: games.length > 0 ? 'active' : 'warming_up',
       sequence: Math.max(1, Number(loadedState.frameCount ?? 1)),
       observedAt: observedIso,
@@ -737,7 +739,7 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
   const mandates = [{
     key: mandateId,
     properties: {
-      title: `NBA Cross-Market Prediction Parity Shadow Mandate (${frame.date_iso})`,
+      title: `NBA Cross-Market Prediction Parity Shadow Mandate (${yearMonth})`,
       programRef: programId,
       portfolioRef: portfolioId,
       marginAccountRefs: [accountId],
@@ -745,7 +747,7 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
       riskPolicyRef: 'gov:risk:shadow-readonly-default',
       lastReceiptRef: receiptId,
       lastTelemetryRef: telemetryId,
-      computeEndpointResourceId: 'local-nba-shadow-scanner',
+      computeEndpointResourceId: 'gcp-tyo-control-plane',
       environment: 'shadow',
       desiredState: 'active',
       observedState: games.length > 0 ? 'active' : 'unknown',
@@ -769,7 +771,7 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
       environment: 'shadow',
       windowFrom: observedIso,
       windowTo: observedIso,
-      knownAt: nowIso,
+      knownAt: observedIso,
       evidenceDigest: frame.frame_sha256,
       sourceSystem: 'monday:python-nba-cross-market',
       performance: {
@@ -823,7 +825,8 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
 
   return {
     ontologyVersion: '3.5.9',
-    dateIso: frame.date_iso,
+    dateIso: slateDateIso,
+    yearMonth,
     nowIso,
     observedIso,
     frameSha256: frame.frame_sha256,
@@ -839,151 +842,8 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
   };
 }
 
-/**
- * Hydrate an in-memory Foundry Ontology graph from `orderedBatches` and execute
- * `RelateV3DomainRecords` + `ScanCrossVenuePredictionOpportunities` + Scenario counterfactual
- * using the compiled `MondayV3` implementation handlers!
- */
-export async function evaluateBatchesInFoundryEngine(built, opts = {}) {
-  const implPath = resolve(REPO_ROOT, 'solution-v3/package/implementation.mjs');
-  const pkgPath = resolve(REPO_ROOT, 'solution-v3/package/mondayv3.package.json');
-  const impl = await import(pathToFileURL(implPath).href);
-  const ontologyPkg = JSON.parse(readFileSync(pkgPath, 'utf8'));
-  const { handlers } = impl.register();
-
-  const typePrimaryKey = new Map(
-    ontologyPkg.document.objectTypes.map((t) => [t.apiName, t.primaryKey]),
-  );
-  const linkDefs = new Map(
-    ontologyPkg.document.linkTypes.map((l) => [l.apiName, l]),
-  );
-  const sourceToType = new Map(
-    ontologyPkg.document.dataSources.map((ds) => [ds.apiName, ds.objectType]),
-  );
-
-  // Build in-memory Foundry Object/Link store supporting Scenario overlays
-  const rowsByType = new Map();
-  const links = [];
-
-  for (const [sourceName, rows] of built.orderedBatches) {
-    const objType = sourceToType.get(sourceName);
-    if (!objType) throw new Error(`Unknown DataSource ${sourceName}`);
-    const pk = typePrimaryKey.get(objType);
-    const bucket = rowsByType.get(objType) ?? new Map();
-    for (const r of rows) {
-      bucket.set(r.key, {
-        ref: { type: objType, id: r.key },
-        properties: { [pk]: r.key, ...r.properties },
-      });
-    }
-    rowsByType.set(objType, bucket);
-  }
-
-  const makeGraph = (overlayPatches = new Map()) => ({
-    async read(ref) {
-      const bucket = rowsByType.get(ref.type);
-      const base = bucket?.get(ref.id);
-      if (!base) throw new Error(`Not found: ${ref.type}:${ref.id}`);
-      const patch = overlayPatches.get(`${ref.type}:${ref.id}`);
-      return patch
-        ? { ref: base.ref, properties: { ...base.properties, ...patch } }
-        : base;
-    },
-    async query({ type, where = {}, limit = 500 }) {
-      const bucket = rowsByType.get(type);
-      if (!bucket) return { items: [] };
-      const out = [];
-      for (const base of bucket.values()) {
-        const patch = overlayPatches.get(`${base.ref.type}:${base.ref.id}`);
-        const item = patch
-          ? { ref: base.ref, properties: { ...base.properties, ...patch } }
-          : base;
-        let ok = true;
-        for (const [k, v] of Object.entries(where)) {
-          if (item.properties?.[k] !== v) {
-            ok = false;
-            break;
-          }
-        }
-        if (ok) out.push(item);
-        if (out.length >= limit) break;
-      }
-      return { items: out };
-    },
-    async follow(fromRef, navName) {
-      const results = [];
-      for (const lk of links) {
-        const def = linkDefs.get(lk.type);
-        if (!def) continue;
-        if (lk.from.type === fromRef.type && lk.from.id === fromRef.id && def.from.name === navName) {
-          const target = await this.read(lk.to).catch(() => null);
-          if (target) results.push(target);
-        } else if (lk.to.type === fromRef.type && lk.to.id === fromRef.id && def.to.name === navName) {
-          const source = await this.read(lk.from).catch(() => null);
-          if (source) results.push(source);
-        }
-      }
-      return results;
-    },
-    async link(edge) {
-      links.push(edge);
-    },
-    async unlink(edge) {
-      const idx = links.findIndex(
-        (e) => e.type === edge.type && e.from.id === edge.from.id && e.to.id === edge.to.id,
-      );
-      if (idx >= 0) links.splice(idx, 1);
-    },
-  });
-
-  const baseGraph = makeGraph();
-  const relateHandler = handlers.get('RelateV3DomainRecords');
-  for (const dom of ['Market', 'Opportunity', 'Strategy', 'Trading']) {
-    await relateHandler(
-      { domain: dom },
-      { objects: baseGraph, edit: (_anchor, fn) => fn(baseGraph) },
-    );
-  }
-
-  const scanHandler = handlers.get('ScanCrossVenuePredictionOpportunities');
-  const baseScan = await scanHandler(
-    {
-      asOf: built.observedIso,
-      includeRejected: Boolean(opts.includeRejected),
-      limit: 50,
-    },
-    { objects: baseGraph },
-  );
-
-  // Optional Scenario Counterfactual overlay: simulate breaking star-out injury news on Kalshi & Sportsbook
-  let scenarioScan = null;
-  if (opts.scenarioPatchMap instanceof Map && opts.scenarioPatchMap.size > 0) {
-    const scenarioGraph = makeGraph(opts.scenarioPatchMap);
-    scenarioScan = await scanHandler(
-      {
-        asOf: built.observedIso,
-        includeRejected: false,
-        limit: 50,
-      },
-      { objects: scenarioGraph },
-    );
-  }
-
-  return {
-    ontologyId: ontologyPkg.document.id,
-    ontologyVersion: ontologyPkg.version,
-    ontologyDigest: ontologyPkg.digest,
-    objectCounts: Object.fromEntries(
-      [...rowsByType.entries()].map(([k, v]) => [k, v.size]),
-    ),
-    linkedEdgeCount: links.length,
-    baseScan,
-    scenarioScan,
-  };
-}
-
-async function foundryPost(baseUrl, token, path, body) {
-  const res = await fetch(`${baseUrl}${path}`, {
+async function defaultFoundryPost(baseUrl, token, path, body, fetchImpl = fetch) {
+  const res = await fetchImpl(`${baseUrl}${path}`, {
     method: 'POST',
     headers: {
       authorization: `Bearer ${token}`,
@@ -1001,12 +861,25 @@ async function foundryPost(baseUrl, token, path, body) {
   return payload;
 }
 
-export async function pushToLiveFoundry({ foundryUrl, token, built, org = 'monday', ontology = 'MondayV3' }) {
+/**
+ * Push projected batches & TimeSeries points into the real MDN Foundry engine, reconcile
+ * domain relations via `RelateV3DomainRecords`, and invoke `ScanCrossVenuePredictionOpportunities`
+ * directly on Foundry.
+ */
+export async function pushToLiveFoundry({
+  foundryUrl,
+  token,
+  built,
+  org = 'monday',
+  ontology = 'MondayV3',
+  fetchImpl = fetch,
+  evaluateInEngine = true,
+}) {
   const runTag = built.nowIso.replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
   const submitted = [];
   for (const [source, rows] of built.orderedBatches) {
     if (!rows.length) continue;
-    const res = await foundryPost(foundryUrl, token, '/ontology/services/submit_stream_batch', {
+    const res = await defaultFoundryPost(foundryUrl, token, '/ontology/services/submit_stream_batch', {
       source,
       stream: STREAM_NAME,
       batchId: `nba-v359-${runTag}-${source}`,
@@ -1015,8 +888,8 @@ export async function pushToLiveFoundry({ foundryUrl, token, built, org = 'monda
       rows,
       deleted: [],
       _organization: org,
-      _ontology: ontology,
-    });
+      ...(ontology ? { _ontology: ontology } : {}),
+    }, fetchImpl);
     const txId = res.transactionId || res.id || res.transaction?.id;
     submitted.push({ source, count: rows.length, txId, state: res.state });
   }
@@ -1025,14 +898,14 @@ export async function pushToLiveFoundry({ foundryUrl, token, built, org = 'monda
     if (!item.txId) continue;
     let state = item.state || 'pending';
     for (let attempt = 0; attempt < 80; attempt += 1) {
-      const last = await foundryPost(foundryUrl, token, '/ontology/services/index_status', {
+      const last = await defaultFoundryPost(foundryUrl, token, '/ontology/services/index_status', {
         id: item.txId,
         _organization: org,
-        _ontology: ontology,
-      });
+        ...(ontology ? { _ontology: ontology } : {}),
+      }, fetchImpl);
       state = last.state || last.status || state;
       if (state === 'applied' || state === 'failed' || state === 'canceled') break;
-      await delay(400);
+      await delay(300);
     }
     if (state !== 'applied') {
       throw new Error(`Batch ${item.source} (${item.txId}) ended in state=${state}`);
@@ -1040,87 +913,111 @@ export async function pushToLiveFoundry({ foundryUrl, token, built, org = 'monda
     item.finalState = state;
   }
 
+  let timeSeriesIngested = 0;
+  for (const pt of built.timeSeriesPoints || []) {
+    if (!Number.isFinite(pt.value)) continue;
+    await defaultFoundryPost(foundryUrl, token, '/ontology/services/ingest_time_series', {
+      sync: pt.sync,
+      seriesId: pt.seriesId,
+      points: [{ ts: pt.ts, value: pt.value }],
+      _organization: org,
+      ...(ontology ? { _ontology: ontology } : {}),
+    }, fetchImpl);
+    timeSeriesIngested += 1;
+  }
+
   const relateSummary = {};
   for (const dom of ['Market', 'Opportunity', 'Strategy', 'Trading']) {
-    const out = await foundryPost(foundryUrl, token, '/ontology/actions', {
+    const out = await defaultFoundryPost(foundryUrl, token, '/ontology/actions', {
       action: 'RelateV3DomainRecords',
       input: { domain: dom },
       requestId: `nba-v359-relate-${dom}-${runTag}-${randomUUID().slice(0, 8)}`,
       organization: org,
-      ontology,
-    });
+      ...(ontology ? { ontology } : {}),
+    }, fetchImpl);
     relateSummary[dom] = out?.status || out?.outcome || 'ok';
   }
 
-  return { submitted, relateSummary };
+  let liveEngineScan = null;
+  if (evaluateInEngine) {
+    liveEngineScan = await defaultFoundryPost(foundryUrl, token, '/ontology/functions', {
+      function: 'ScanCrossVenuePredictionOpportunities',
+      input: {
+        asOf: built.observedIso,
+        includeRejected: false,
+        limit: 50,
+      },
+      organization: org,
+      ...(ontology ? { ontology } : {}),
+    }, fetchImpl);
+  }
+
+  return {
+    submitted,
+    timeSeriesIngested,
+    relateSummary,
+    liveEngineScan,
+  };
 }
 
 export async function main(argv = process.argv.slice(2)) {
   let stateDir = process.env.MONDAY_NBA_STATE_DIR || '';
-  let evalLocal = false;
   let pushLive = false;
   let foundryUrl = process.env.MONDAY_FOUNDRY_URL || 'http://127.0.0.1:4780';
   let tokenFile = process.env.FOUNDRY_TOKEN_FILE || '';
+  let org = process.env.FOUNDRY_ORG || 'monday';
+  let ontology = process.env.FOUNDRY_ONTOLOGY || 'MondayV3';
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--state-dir') stateDir = argv[++i];
-    else if (arg === '--eval-local-foundry') evalLocal = true;
     else if (arg === '--push-foundry') pushLive = true;
     else if (arg === '--foundry-url') foundryUrl = argv[++i];
     else if (arg === '--token-file') tokenFile = argv[++i];
+    else if (arg === '--org') org = argv[++i];
+    else if (arg === '--ontology') ontology = argv[++i];
   }
 
   if (!stateDir) {
-    throw new Error('Usage: node nba_cross_market_to_v3.mjs --state-dir <dir> [--eval-local-foundry] [--push-foundry]');
+    throw new Error('Usage: node nba_cross_market_to_v3.mjs --state-dir <dir> [--push-foundry] [--foundry-url <url>] [--token-file <file>]');
   }
 
   const loadedState = pullLocalNbaCrossMarketState({ stateDir });
   const built = buildNbaCrossMarketV3Batches(loadedState, Date.now());
 
-  if (evalLocal || !pushLive) {
-    // Build a realistic Scenario Counterfactual on the highest-volume or DET@ATL game:
-    // "What if breaking Injury Report news reprices DET@ATL (ATL) on Kalshi & Sportsbook to 0.59 while Polymarket stays at 0.50/0.51?"
-    const hourBucket = built.observedIso.slice(0, 13).replace(/[^0-9T]/g, '');
-    const scenarioPatches = new Map([
-      [
-        `MarketRegime:src:regime:kalshi:KXNBAGAME-26DEC23DETATL-ATL:${hourBucket}`,
-        { midPrice: '0.59', bidPrice: '0.585', askPrice: '0.595' },
-      ],
-      [
-        `MarketRegime:src:regime:sportsbook:${built.dateIso}:DET-ATL:ATL:${hourBucket}`,
-        { midPrice: '0.595', pricingSurface: { markPrice: '0.595' } },
-      ],
-    ]);
-
-    const evaluated = await evaluateBatchesInFoundryEngine(built, {
-      includeRejected: false,
-      scenarioPatchMap: scenarioPatches,
-    });
+  if (!pushLive) {
     console.log(JSON.stringify({
       ok: true,
-      mode: 'in_engine_monday_v3_evaluation',
+      mode: 'dry_run_manifest',
+      ontologyVersion: built.ontologyVersion,
       dateIso: built.dateIso,
+      yearMonth: built.yearMonth,
       frameSha256: built.frameSha256,
       specSha256: built.specSha256,
-      ontologyId: evaluated.ontologyId,
-      ontologyVersion: evaluated.ontologyVersion,
-      ontologyDigest: evaluated.ontologyDigest,
-      objectCounts: evaluated.objectCounts,
-      linkedEdgeCount: evaluated.linkedEdgeCount,
+      gameCount: built.gameCount,
+      opportunityCount: built.opportunityCount,
+      actionableSignals: built.actionableSignals,
+      programId: built.programId,
+      mandateId: built.mandateId,
+      batchSummary: Object.fromEntries(built.orderedBatches.map(([src, rows]) => [src, rows.length])),
       timeSeriesPointCount: built.timeSeriesPoints.length,
-      baseFoundryScan: evaluated.baseScan,
-      injuryShockScenarioCounterfactual: evaluated.scenarioScan,
     }, null, 2));
+    return;
   }
 
-  if (pushLive) {
-    const token = tokenFile
-      ? readFileSync(tokenFile, 'utf8').trim()
-      : execFileSync(process.env.MONDAY_MINT_TOKEN_BIN || '/usr/local/bin/monday-mint-token', ['operator', '15m'], { encoding: 'utf8' }).trim();
-    const pushed = await pushToLiveFoundry({ foundryUrl, token, built });
-    console.log(JSON.stringify({ ok: true, mode: 'live_foundry_stream_push', ...pushed }, null, 2));
-  }
+  const token = tokenFile
+    ? readFileSync(tokenFile, 'utf8').trim()
+    : execFileSync(process.env.MONDAY_MINT_TOKEN_BIN || '/usr/local/bin/monday-mint-token', ['operator', '15m'], { encoding: 'utf8' }).trim();
+  const pushed = await pushToLiveFoundry({ foundryUrl, token, built, org, ontology });
+  console.log(JSON.stringify({
+    ok: true,
+    mode: 'live_foundry_stream_push',
+    ontologyVersion: built.ontologyVersion,
+    dateIso: built.dateIso,
+    yearMonth: built.yearMonth,
+    frameSha256: built.frameSha256,
+    ...pushed,
+  }, null, 2));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

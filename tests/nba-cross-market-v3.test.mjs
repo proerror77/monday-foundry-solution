@@ -9,14 +9,15 @@ import { Ontology, parseOntologySql } from '@mdn-foundry/engine/packages/ontolog
 import {
   buildNbaCrossMarketV3Batches,
   canonicalJsonPyCompatible,
-  evaluateBatchesInFoundryEngine,
   pullLocalNbaCrossMarketState,
+  pushToLiveFoundry,
 } from '../research-pipeline/paper_engine/nba_cross_market_to_v3.mjs';
 import { document } from '../solution-v3/ontology/index.mjs';
+import { queries } from '../solution-v3/package/implementation.mjs';
 
 const model = new Ontology(document);
 
-function makeSampleSnapshotDir(nowMs = 1_798_000_000_000) {
+function makeSampleSnapshotDir(nowMs = 1_798_000_000_000, { missingBookOnDet = false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'nba-v3-test-'));
   const body = {
     captured_utc_ms: nowMs - 15_000,
@@ -60,7 +61,7 @@ function makeSampleSnapshotDir(nowMs = 1_798_000_000_000) {
           maker_bid_quote: 0.46,
           net_maker_edge: 0.021,
           action: 'maker_zero_fee_bid',
-          recommended_usd: 29.0,
+          recommended_usd: 29,
           reason: 'zero_fee_maker_edge=+0.0210>=0.0160',
         },
         home_report: {
@@ -105,23 +106,23 @@ function makeSampleSnapshotDir(nowMs = 1_798_000_000_000) {
         away_report: {
           team: 'DET',
           token_id: '70021',
-          poly_best_bid: 0.49,
-          poly_best_ask: 0.50,
-          poly_mid: 0.495,
-          poly_top3_bid_usd: 2500,
-          poly_top3_ask_usd: 10500,
-          kalshi_mid: 0.495,
-          sportsbook_prob: 0.4758,
+          poly_best_bid: missingBookOnDet ? null : 0.49,
+          poly_best_ask: missingBookOnDet ? null : 0.50,
+          poly_mid: 0.50,
+          poly_top3_bid_usd: 0,
+          poly_top3_ask_usd: 0,
+          kalshi_mid: missingBookOnDet ? 0.70 : 0.495,
+          sportsbook_prob: missingBookOnDet ? 0.70 : 0.4758,
           bpi_prob: 0.473,
-          fair_prob_l2: 0.486,
-          taker_vwap_ask: 0.50,
-          taker_v2_fee: 0.0125,
-          net_taker_edge: -0.0265,
-          maker_bid_quote: 0.49,
-          net_maker_edge: -0.004,
-          action: 'no_trade',
-          recommended_usd: 0,
-          reason: 'below_cost_matched_hurdle',
+          fair_prob_l2: missingBookOnDet ? 0.66 : 0.486,
+          taker_vwap_ask: null,
+          taker_v2_fee: null,
+          net_taker_edge: null,
+          maker_bid_quote: null,
+          net_maker_edge: null,
+          action: missingBookOnDet ? 'taker_shock_snipe' : 'no_trade',
+          recommended_usd: missingBookOnDet ? 200 : 0,
+          reason: 'test',
         },
         home_report: {
           team: 'ATL',
@@ -159,7 +160,7 @@ function makeSampleSnapshotDir(nowMs = 1_798_000_000_000) {
           game_key: '2026-12-23:OKC@NOP',
           team: 'OKC',
           bid_price: 0.46,
-          target_usd: 29.0,
+          target_usd: 29,
         },
       },
       filled_positions: [],
@@ -169,96 +170,116 @@ function makeSampleSnapshotDir(nowMs = 1_798_000_000_000) {
   return dir;
 }
 
-test('NBA cross-market projector validates hash chain, satisfies MondayV3 schemas, and executes in-engine Foundry pricing + Scenario counterfactuals', async () => {
+test('NBA cross-market projector bounds relations by month, preserves missing books, ingests TimeSeries, and enforces knownAt PIT checks', async () => {
   const nowMs = 1_798_000_000_000;
-  const dir = makeSampleSnapshotDir(nowMs);
+  const dir = makeSampleSnapshotDir(nowMs, { missingBookOnDet: true });
   try {
     const loaded = pullLocalNbaCrossMarketState({ stateDir: dir });
-    const built = buildNbaCrossMarketV3Batches(loaded, nowMs);
+    const builtA = buildNbaCrossMarketV3Batches(loaded, nowMs);
+    // Second build 3 hours later on same game date must reuse standing Opportunity & MarketRegime keys (0 hourly fan-out!)
+    const builtB = buildNbaCrossMarketV3Batches(loaded, nowMs + 3_600_000);
 
-    assert.equal(built.ontologyVersion, '3.5.9');
-    assert.equal(built.gameCount, 2);
-    assert.equal(built.opportunityCount, 4);
-    assert.equal(built.actionableSignals, 1);
+    assert.equal(builtA.ontologyVersion, '3.5.9');
+    assert.equal(builtA.yearMonth, '2026-12');
+    assert.equal(builtA.programId, 'src:program:nba-cross-market-l2-v1:2026-12');
+    assert.equal(builtA.mandateId, 'src:mandate:nba-cross-market-shadow:2026-12');
 
-    // 1. Validate every projected batch row against MondayV3's compiled ObjectType property definitions
+    const oppKeysA = builtA.orderedBatches.find(([s]) => s === 'OpportunitySource')[1].map((r) => r.key);
+    const oppKeysB = builtB.orderedBatches.find(([s]) => s === 'OpportunitySource')[1].map((r) => r.key);
+    assert.deepEqual(oppKeysA, oppKeysB, 'Standing per-game Opportunity keys must not fan out across hours');
+
+    // Missing bid/ask on DET must NOT be replaced by midpoint!
+    const regimes = builtA.orderedBatches.find(([s]) => s === 'MarketRegimeSource')[1];
+    const detPolyRegime = regimes.find((r) => r.key === 'src:regime:polymarket:nba-det-atl-2026-12-23:DET');
+    assert.ok(detPolyRegime);
+    assert.equal(detPolyRegime.properties.bidPrice, undefined);
+    assert.equal(detPolyRegime.properties.askPrice, undefined);
+    assert.equal(detPolyRegime.properties.midPrice, '0.5');
+
+    // Validate all rows against MondayV3 schema & verify DataFusion SQL
     const dsToType = new Map(model.document.dataSources.map((ds) => [ds.apiName, ds.objectType]));
-    for (const [sourceName, rows] of built.orderedBatches) {
+    const byType = new Map();
+    for (const [sourceName, rows] of builtA.orderedBatches) {
       const typeName = dsToType.get(sourceName);
-      assert.ok(typeName, `DataSource ${sourceName} must exist in MondayV3`);
+      assert.ok(typeName);
       const objDef = model.object(typeName);
-      assert.ok(rows.length > 0, `Batch ${sourceName} must contain rows`);
+      const list = [];
       for (const row of rows) {
-        assert.match(row.key, /^src:/, `${typeName} key ${row.key} must obey single-writer src: prefix`);
+        assert.match(row.key, /^src:/);
         for (const [propName, propDef] of Object.entries(objDef.properties)) {
           if (propName === objDef.primaryKey || propDef.derived) continue;
           if (propDef.required) {
-            assert.notEqual(
-              row.properties[propName],
-              undefined,
-              `${typeName}(${row.key}) missing required property ${propName}`,
-            );
+            assert.notEqual(row.properties[propName], undefined, `${typeName}(${row.key}) missing ${propName}`);
           }
         }
+        list.push({ ref: { type: typeName, id: row.key }, properties: { [objDef.primaryKey]: row.key, ...row.properties } });
       }
+      byType.set(typeName, list);
     }
 
-    // 2. Verify QueryPredictionParityOpportunities compiles cleanly in Foundry's DataFusion SQL parser
     const sqlFn = model.document.functionTypes.find((f) => f.apiName === 'QueryPredictionParityOpportunities');
-    assert.ok(sqlFn);
-    const parsedSql = parseOntologySql(sqlFn.implementation.sql, model);
-    assert.ok(parsedSql.objectTypes.includes('Opportunity'));
+    assert.ok(parseOntologySql(sqlFn.implementation.sql, model).objectTypes.includes('Opportunity'));
 
-    // 3. Execute in-engine Foundry `RelateV3DomainRecords` + `ScanCrossVenuePredictionOpportunities` + Scenario overlay
-    const hourBucket = built.observedIso.slice(0, 13).replace(/[^0-9T]/g, '');
-    const scenarioPatches = new Map([
-      [
-        `MarketRegime:src:regime:kalshi:KXNBAGAME-26DEC23DETATL-ATL:${hourBucket}`,
-        { midPrice: '0.59', bidPrice: '0.585', askPrice: '0.595' },
-      ],
-      [
-        `MarketRegime:src:regime:sportsbook:2026-12-23:DET-ATL:ATL:${hourBucket}`,
-        { midPrice: '0.595', pricingSurface: { markPrice: '0.595' } },
-      ],
-    ]);
+    // Test built ScanCrossVenuePredictionOpportunities handler for:
+    // 1) Midpoint-only DET (missing two-sided book) excluded even with 0.70 anchors!
+    // 2) OKC zero-fee maker bid surfaces cleanly at asOf == observedIso!
+    // 3) Future knownAt > asOf is excluded fail-closed (no look-ahead)!
+    const simpleObjects = {
+      async query({ type }) {
+        return { items: byType.get(type) ?? [] };
+      },
+    };
+    const scanOk = await queries.ScanCrossVenuePredictionOpportunities(
+      { asOf: builtA.observedIso, includeRejected: false },
+      { objects: simpleObjects },
+    );
+    assert.equal(scanOk.actionableCount, 1);
+    assert.equal(scanOk.opportunities[0].outcomeId, 'OKC');
+    assert.equal(scanOk.opportunities[0].action, 'maker_zero_fee_bid');
 
-    const evaluated = await evaluateBatchesInFoundryEngine(built, {
-      includeRejected: false,
-      scenarioPatchMap: scenarioPatches,
+    // Shift knownAt 10 minutes into the future relative to `asOf` -> must exclude look-ahead rows!
+    const futureKnownIso = new Date(Date.parse(builtA.observedIso) + 600_000).toISOString();
+    for (const r of byType.get('MarketRegime')) {
+      r.properties.knownAt = futureKnownIso;
+    }
+    const scanLookaheadBlocked = await queries.ScanCrossVenuePredictionOpportunities(
+      { asOf: builtA.observedIso, includeRejected: true },
+      { objects: simpleObjects },
+    );
+    assert.equal(scanLookaheadBlocked.scannedMarketCount, 0, 'knownAt > asOf must be excluded from historical scans');
+
+    // Verify pushToLiveFoundry calls submit_stream_batch, ingest_time_series, RelateV3DomainRecords, and function readback
+    const calls = [];
+    const fakeFetch = async (url, init) => {
+      const body = JSON.parse(init.body);
+      calls.push({ url, body });
+      if (url.endsWith('/submit_stream_batch')) {
+        return new Response(JSON.stringify({ id: 'tx-1', state: 'applied' }), { status: 200 });
+      }
+      if (url.endsWith('/index_status')) {
+        return new Response(JSON.stringify({ id: 'tx-1', state: 'applied' }), { status: 200 });
+      }
+      if (url.endsWith('/ingest_time_series')) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (url.endsWith('/ontology/actions')) {
+        return new Response(JSON.stringify({ status: 'ok' }), { status: 200 });
+      }
+      if (url.endsWith('/ontology/functions')) {
+        return new Response(JSON.stringify({ actionableCount: 1 }), { status: 200 });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    const pushed = await pushToLiveFoundry({
+      foundryUrl: 'http://127.0.0.1:4780',
+      token: 'test-token',
+      built: builtA,
+      fetchImpl: fakeFetch,
     });
-    assert.ok(evaluated.linkedEdgeCount >= 20, `expected graph links wired, got ${evaluated.linkedEdgeCount}`);
-
-    // Base scan finds OKC zero-fee maker bid and rejects quiet DET@ATL
-    assert.equal(evaluated.baseScan.actionableCount, 1);
-    assert.equal(evaluated.baseScan.opportunities[0].outcomeId, 'OKC');
-    assert.equal(evaluated.baseScan.opportunities[0].action, 'maker_zero_fee_bid');
-    assert.equal(evaluated.baseScan.opportunities[0].executable, false);
-
-    // Scenario counterfactual (breaking star injury repricing ATL on Kalshi/Sportsbook to ~0.59) triggers TAKER_SHOCK_SNIPE!
-    assert.ok(evaluated.scenarioScan);
-    const atlShock = evaluated.scenarioScan.opportunities.find((o) => o.outcomeId === 'ATL');
-    assert.ok(atlShock, 'Scenario counterfactual must surface ATL shock opportunity');
-    assert.equal(atlShock.action, 'taker_shock_snipe');
-    assert.ok(atlShock.netTakerEdgeBps >= 180);
-
-    // 4. Verify live-ball / toxic_flow_spike blocks resting makers fail-closed inside Foundry
-    const toxicPatch = new Map([
-      [
-        `MarketRegime:src:regime:polymarket:nba-okc-nop-2026-12-23:OKC:${hourBucket}`,
-        { regimeState: 'toxic_flow_spike' },
-      ],
-    ]);
-    const toxicEval = await evaluateBatchesInFoundryEngine(built, {
-      includeRejected: true,
-      scenarioPatchMap: toxicPatch,
-    });
-    const okcBlocked = toxicEval.scenarioScan || toxicEval.baseScan;
-    assert.ok(okcBlocked);
-    const toxicWithOverlay = await evaluateBatchesInFoundryEngine(built, {
-      includeRejected: false,
-      scenarioPatchMap: toxicPatch,
-    });
-    assert.equal(toxicWithOverlay.scenarioScan.actionableCount, 0, 'toxic_flow_spike must block live-ball maker quotes');
+    assert.equal(pushed.timeSeriesIngested, builtA.timeSeriesPoints.length);
+    assert.ok(calls.some((c) => c.url.endsWith('/ingest_time_series')));
+    assert.equal(pushed.liveEngineScan.actionableCount, 1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -3313,13 +3313,21 @@ const queries = {
     const underlyingById = new Map(underlyings.map((u) => [u.ref?.id ?? u.properties?.underlyingId, u]));
     const instrumentById = new Map(instruments.map((i) => [i.ref?.id ?? i.properties?.instrumentId, i]));
 
-    // Point-in-time asOf + freshness selection per Market
+    // Point-in-time asOf + knownAt + freshness selection per Market (prevents look-ahead)
+    const hasExplicitAsOf = Boolean(input.asOf);
+    const upperBoundMs = hasExplicitAsOf ? refMs : (refMs + 60_000);
     const latestRegimeByMarket = new Map();
     for (const reg of regimes) {
       const mktId = reg.properties?.marketRef;
       if (!mktId) continue;
       const eventMs = Date.parse(reg.properties?.eventAt);
-      if (!Number.isFinite(eventMs) || eventMs > (refMs + 60_000) || (refMs - eventMs) > maxAgeMs) continue;
+      if (!Number.isFinite(eventMs) || eventMs > upperBoundMs || (refMs - eventMs) > maxAgeMs) continue;
+      if (reg.properties?.knownAt !== undefined && reg.properties?.knownAt !== null) {
+        const knownMs = Date.parse(reg.properties.knownAt);
+        if (!Number.isFinite(knownMs) || knownMs > upperBoundMs) continue;
+      } else if (hasExplicitAsOf) {
+        continue;
+      }
       const prev = latestRegimeByMarket.get(mktId);
       latestRegimeByMarket.set(mktId, prev ? latestRegimeByEventAtQuery([prev, reg]) : reg);
     }
@@ -3349,7 +3357,7 @@ const queries = {
 
       const bid = finiteNumQuery(rp.bidPrice);
       const ask = finiteNumQuery(rp.askPrice);
-      const hasBook = Number.isFinite(bid) && Number.isFinite(ask) && bid > 0 && ask < 1 && ask >= bid;
+      const hasBook = Number.isFinite(bid) && Number.isFinite(ask) && bid > 0 && ask < 1 && ask > bid;
       const midRaw = finiteNumQuery(rp.midPrice ?? ps.markPrice);
       const mid = hasBook ? (bid + ask) / 2 : (Number.isFinite(midRaw) && midRaw > 0 && midRaw < 1 ? midRaw : Number.NaN);
       if (!Number.isFinite(mid)) continue;
