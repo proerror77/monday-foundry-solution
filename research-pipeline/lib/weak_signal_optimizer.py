@@ -34,6 +34,10 @@ DEFAULT_RIDGE_LAMBDA_GRID: Tuple[float, ...] = (
     5000.0,
     15000.0,
     50000.0,
+    150000.0,
+    500000.0,
+    1500000.0,
+    5000000.0,
 )
 
 HISTORICAL_FACTOR_DISPOSITIONS: Dict[str, str] = {
@@ -46,6 +50,77 @@ HISTORICAL_FACTOR_DISPOSITIONS: Dict[str, str] = {
 }
 
 POLICY_BUNDLE_SCHEMA_V1 = "monday.policy_bundle.v1"
+XS_ALLOCATOR_POLICY_SCHEMA_V1 = "monday.xs_allocator_policy.v1"
+
+R28_CANONICAL_FEATURE_NAMES_52: Tuple[str, ...] = (
+    "cs_r28_ret_1h",
+    "cs_r28_ret_4h",
+    "cs_r28_ret_12h",
+    "cs_r28_ret_24h",
+    "cs_r28_ret_72h",
+    "cs_r28_ret_168h",
+    "cs_r28_rel_btc_4h",
+    "cs_r28_rel_btc_24h",
+    "cs_r28_rel_btc_72h",
+    "cs_r28_rv_12h",
+    "cs_r28_rv_72h",
+    "cs_r28_vol_ratio",
+    "cs_r28_hl_range_4h",
+    "cs_r28_close_pos_24h",
+    "cs_r28_fund_last_bps",
+    "cs_r28_fund_cum_24h",
+    "cs_r28_fund_cum_72h",
+    "cs_r28_prem_bps",
+    "cs_r28_prem_ma_24h",
+    "cs_r28_prem_diff_24h",
+    "cs_r28_oi_ret_4h",
+    "cs_r28_oi_ret_24h",
+    "cs_r28_oi_ret_72h",
+    "cs_r28_oi_x_ret_24h",
+    "cs_r28_log_tv24",
+    "cs_r28_tv_surge",
+    "ts_r28_ret_1h",
+    "ts_r28_ret_4h",
+    "ts_r28_ret_12h",
+    "ts_r28_ret_24h",
+    "ts_r28_ret_72h",
+    "ts_r28_ret_168h",
+    "ts_r28_rel_btc_4h",
+    "ts_r28_rel_btc_24h",
+    "ts_r28_rel_btc_72h",
+    "ts_r28_rv_12h",
+    "ts_r28_rv_72h",
+    "ts_r28_vol_ratio",
+    "ts_r28_hl_range_4h",
+    "ts_r28_close_pos_24h",
+    "ts_r28_fund_last_bps",
+    "ts_r28_fund_cum_24h",
+    "ts_r28_fund_cum_72h",
+    "ts_r28_prem_bps",
+    "ts_r28_prem_ma_24h",
+    "ts_r28_prem_diff_24h",
+    "ts_r28_oi_ret_4h",
+    "ts_r28_oi_ret_24h",
+    "ts_r28_oi_ret_72h",
+    "ts_r28_oi_x_ret_24h",
+    "ts_r28_log_tv24",
+    "ts_r28_tv_surge",
+)
+
+RELATIONAL_CANONICAL_FEATURE_NAMES_12: Tuple[str, ...] = (
+    "cs_xvenue_funding_spread_bps",
+    "cs_xvenue_price_dev_bps",
+    "cs_spot_perp_basis_bps",
+    "cs_xvenue_lead_lag_bps",
+    "cs_xvenue_liq_imbalance",
+    "cs_funding_interval_mismatch_h",
+    "ts_xvenue_funding_spread_bps",
+    "ts_xvenue_price_dev_bps",
+    "ts_spot_perp_basis_bps",
+    "ts_xvenue_lead_lag_bps",
+    "ts_xvenue_liq_imbalance",
+    "ts_funding_interval_mismatch_h",
+)
 
 
 def build_purged_inner_splits(
@@ -320,11 +395,13 @@ def fit_causal_return_calibrator(
     oof_ic = sy / math.sqrt(ss * yy) if (ss > 1e-12 and yy > 1e-12) else 0.0
 
     # Clamp negative slope to 0.0 fail-closed: inverted OOF signal produces 0 expected edge -> 0 position!
-    raw_slope = max(0.0, sy / (ss + float(ridge_tau) * max(n_valid, 1)))
+    # Note: OLS slope `sy / ss = IC * (sigma_y / sigma_s)` ALREADY shrinks `sigma_y` by `IC`;
+    # apply Gaussian Empirical-Bayes slope shrinkage `t^2 / (1 + t^2)` over effective non-overlapping observations.
+    raw_slope = max(0.0, sy / (ss + float(ridge_tau) * max(ss, 1e-6)))
     step_scale = min(1.0, max(float(rebal_hours), 1.0) / max(float(horizon_hours), 1.0))
-    # Conservatively shrink raw slope by 1 / (1 + 1 / max(snr, 1e-3)) via empirical Bayes factor
-    r2 = max(0.0, oof_ic * oof_ic)
-    eb_shrink = min(1.0, max(0.25, math.sqrt(r2) * 4.0)) if raw_slope > 0.0 else 0.0
+    n_eff = max(float(n_valid) / max(float(horizon_hours), 1.0), 16.0)
+    t_stat = max(0.0, oof_ic) * math.sqrt(n_eff)
+    eb_shrink = min(1.0, max(0.20, (t_stat * t_stat) / (1.0 + t_stat * t_stat))) if raw_slope > 0.0 else 0.0
     eff_slope_horizon = raw_slope * eb_shrink
     eff_slope_step = eff_slope_horizon * step_scale
 
@@ -392,90 +469,119 @@ def estimate_shrunk_covariance_bps2(
     return 0.5 * (cov + cov.T) + 1e-6 * np.eye(len(rv_hr), dtype=np.float64)
 
 
+def _solve_neutral_soft_box_at_tau(
+    z: np.ndarray,
+    cap_w: float,
+    tau: float,
+) -> np.ndarray:
+    """Exact O(N log N) root of `sum_i clip(soft_threshold(z_i - nu, tau), -cap_w, cap_w) == 0`."""
+    knots = np.unique(
+        np.concatenate([z - tau - cap_w, z - tau, z + tau, z + tau + cap_w])
+    )
+    diff = z[None, :] - knots[:, None]
+    soft = np.sign(diff) * np.maximum(np.abs(diff) - tau, 0.0)
+    vals = np.sum(np.clip(soft, -cap_w, cap_w), axis=1)
+
+    zero_idx = np.flatnonzero(np.abs(vals) <= 1e-13)
+    if len(zero_idx) > 0:
+        nu = 0.5 * float(knots[zero_idx[0]] + knots[zero_idx[-1]])
+    else:
+        neg_idx = np.flatnonzero(vals < 0.0)
+        if len(neg_idx) == 0:
+            nu = float(knots[-1])
+        elif neg_idx[0] == 0:
+            nu = float(knots[0])
+        else:
+            hi_i = int(neg_idx[0])
+            lo_i = hi_i - 1
+            f_lo = float(vals[lo_i])
+            f_hi = float(vals[hi_i])
+            a = float(knots[lo_i])
+            b = float(knots[hi_i])
+            nu = a + (f_lo / max(f_lo - f_hi, 1e-18)) * (b - a)
+
+    d = z - nu
+    w = np.clip(np.sign(d) * np.maximum(np.abs(d) - tau, 0.0), -cap_w, cap_w)
+    w[np.abs(w) <= 1e-13] = 0.0
+    return w
+
+
 def project_dollar_neutral_capped_box(
     w_raw: np.ndarray,
     max_weight: float = 0.12,
     max_gross_leverage: float = 1.0,
 ) -> np.ndarray:
-    """Project `w_raw` onto `{sum(w) == 0, |w_i| <= max_weight, sum(|w_i|) <= max_gross_leverage}`.
+    """Exact Euclidean projection of `w_raw` onto `{sum(w) == 0, |w_i| <= max_weight, sum(|w_i|) <= max_gross_leverage}`.
 
-    CRITICAL DIFFERENCE FROM LEGACY R28:
-      Does NOT force `sum(|w_i|) == 1.0`! If `sum(|w_i|) < max_gross_leverage` (including `0.0`),
-      the smaller gross exposure is preserved cleanly.
+    Matches Rust `JointL1QpProblem` / `project_dollar_neutral_general_box` KKT conditions:
+      `w_i = clip(soft_threshold(z_i - nu, tau), -max_weight, max_weight)` with `tau >= 0`
+      active only when unconstrained gross exposure exceeds `max_gross_leverage`.
     """
-    w = np.nan_to_num(np.asarray(w_raw, dtype=np.float64), nan=0.0).copy()
-    n = len(w)
+    z = np.nan_to_num(np.asarray(w_raw, dtype=np.float64), nan=0.0)
+    n = len(z)
     if n < 2 or max_weight <= 0.0 or max_gross_leverage <= 0.0:
-        return np.zeros_like(w)
+        return np.zeros_like(z)
+    if float(np.max(np.abs(z - float(np.mean(z))))) <= 1e-13:
+        return np.zeros_like(z)
 
     cap_w = float(max_weight)
-    max_leg = 0.5 * float(max_gross_leverage)
+    max_g = float(max_gross_leverage)
 
-    for _ in range(12):
-        w -= float(np.mean(w))
-        w = np.clip(w, -cap_w, cap_w)
-        pos = w > 1e-12
-        neg = w < -1e-12
-        if not (np.any(pos) and np.any(neg)):
-            if float(np.max(np.abs(w))) <= 1e-11:
-                return np.zeros_like(w)
-            continue
-        sp = float(np.sum(w[pos]))
-        sn = float(-np.sum(w[neg]))
-        # Target leg size is capped at `max_leg` (<= 0.5 * max_gross), NEVER inflated up to 0.5!
-        target_leg = min(sp, sn, max_leg)
-        if target_leg <= 1e-11:
-            return np.zeros_like(w)
-        if sp > target_leg + 1e-12:
-            w[pos] *= target_leg / sp
-        if sn > target_leg + 1e-12:
-            w[neg] *= target_leg / sn
-        w = np.clip(w, -cap_w, cap_w)
-        if (
-            abs(float(np.sum(w))) <= 1e-10
-            and float(np.max(np.abs(w))) <= cap_w + 1e-10
-            and float(np.sum(np.abs(w))) <= float(max_gross_leverage) + 1e-10
-        ):
-            break
+    # 1. Complementary slackness check at tau = 0 (L1 gross leverage cap inactive)
+    w0 = _solve_neutral_soft_box_at_tau(z, cap_w, 0.0)
+    g0 = float(np.sum(np.abs(w0)))
+    if g0 <= 1e-12:
+        return np.zeros_like(z)
+    if g0 <= max_g + 1e-11:
+        return w0
 
-    pos = w > 1e-12
-    neg = w < -1e-12
-    if not (np.any(pos) and np.any(neg)):
-        return np.zeros_like(w)
-    sp = float(np.sum(w[pos]))
-    sn = float(-np.sum(w[neg]))
-    leg = min(sp, sn, max_leg)
-    if leg <= 1e-11:
-        return np.zeros_like(w)
-    w[pos] *= leg / sp
-    w[neg] *= leg / sn
-    w[~(pos | neg)] = 0.0
-    return w
+    # 2. Active L1 gross leverage cap: bisect tau > 0 so sum(|w(tau)|) == max_gross_leverage
+    tau_lo = 0.0
+    tau_hi = float(np.max(np.abs(z - float(np.median(z))))) + cap_w + 1.0
+    for _ in range(44):
+        tau_mid = 0.5 * (tau_lo + tau_hi)
+        w_mid = _solve_neutral_soft_box_at_tau(z, cap_w, tau_mid)
+        g_mid = float(np.sum(np.abs(w_mid)))
+        if abs(g_mid - max_g) <= 1e-11:
+            return w_mid
+        if g_mid > max_g:
+            tau_lo = tau_mid
+        else:
+            tau_hi = tau_mid
+    w_out = _solve_neutral_soft_box_at_tau(z, cap_w, 0.5 * (tau_lo + tau_hi))
+    if float(np.sum(np.abs(w_out))) <= 1e-12:
+        return np.zeros_like(z)
+    return w_out
 
 
 def _prox_two_point_l1(
     v: np.ndarray,
     w0: np.ndarray,
-    tau_turn: float,
+    tau_turn: Any,
     tau_unc: np.ndarray,
 ) -> np.ndarray:
     """Exact proximal operator of `tau_turn * |w - w0| + tau_unc * |w|` evaluated elementwise.
 
     Minimizes `0.5 * (w - v)^2 + tau_turn * |w - w0| + tau_unc * |w|` in closed form by testing
     the two kink points `{0, w0}` and the three smooth linear regions `(-inf, lo), (lo, hi), (hi, +inf)`.
+    `tau_turn` may be either a float scalar or a `(N,)` per-symbol cost vector.
     """
+    tau_t = np.asarray(tau_turn, dtype=np.float64)
+    if tau_t.ndim == 0:
+        tau_t_row = float(tau_t)
+    else:
+        tau_t_row = tau_t[None, :]
     cand_0 = np.zeros_like(v)
     cand_w0 = w0.copy()
-    # Smooth regions: derivative = (w - v) + tau_turn * sign(w - w0) + tau_unc * sign(w) = 0
-    c_pp = v - tau_turn - tau_unc
-    c_mm = v + tau_turn + tau_unc
-    c_pm = v - tau_turn + tau_unc
-    c_mp = v + tau_turn - tau_unc
+    c_pp = v - tau_t - tau_unc
+    c_mm = v + tau_t + tau_unc
+    c_pm = v - tau_t + tau_unc
+    c_mp = v + tau_t - tau_unc
 
     cands = np.stack([cand_0, cand_w0, c_pp, c_mm, c_pm, c_mp], axis=0)  # (6, N)
     objs = (
         0.5 * (cands - v[None, :]) ** 2
-        + tau_turn * np.abs(cands - w0[None, :])
+        + tau_t_row * np.abs(cands - w0[None, :])
         + tau_unc[None, :] * np.abs(cands)
     )
     best_idx = np.argmin(objs, axis=0)
@@ -487,17 +593,25 @@ def evaluate_portfolio_objective_bps(
     w0: np.ndarray,
     mu_bps: np.ndarray,
     cov_bps2: np.ndarray,
-    eff_cost_bps: float,
+    eff_cost_bps: Any,
     uncertainty_bps: np.ndarray,
     risk_aversion: float,
     uncertainty_aversion: float,
+    impact_kappa_bps: Optional[np.ndarray] = None,
 ) -> float:
-    """Evaluate `w^T mu - 0.5 * lambda * w^T Sigma w - C_eff * ||w - w0||_1 - gamma_u * sum(u_i * |w_i|)` in bps."""
+    """Evaluate `w^T mu - 0.5 * lambda * w^T Sigma w - sum(c_i |dw_i|) - 0.5 * sum(kappa_i dw_i^2) - gamma_u * sum(u_i * |w_i|)` in bps."""
+    dw = w - w0
     expected_edge = float(np.dot(w, mu_bps))
     risk_pen = 0.5 * float(risk_aversion) * float(w @ (cov_bps2 @ w))
-    turn_cost = float(eff_cost_bps) * float(np.sum(np.abs(w - w0)))
+    c_arr = np.asarray(eff_cost_bps, dtype=np.float64)
+    turn_cost = float(np.sum(c_arr * np.abs(dw))) if c_arr.ndim > 0 else float(c_arr) * float(np.sum(np.abs(dw)))
+    imp_cost = (
+        0.5 * float(np.sum(np.asarray(impact_kappa_bps, dtype=np.float64) * (dw * dw)))
+        if impact_kappa_bps is not None
+        else 0.0
+    )
     unc_pen = float(uncertainty_aversion) * float(np.sum(uncertainty_bps * np.abs(w)))
-    return expected_edge - risk_pen - turn_cost - unc_pen
+    return expected_edge - risk_pen - turn_cost - imp_cost - unc_pen
 
 
 def optimize_cost_aware_weights(
@@ -513,15 +627,17 @@ def optimize_cost_aware_weights(
     max_weight: float = 0.12,
     max_gross_leverage: float = 1.0,
     no_trade_deadband: float = 0.002,
-    n_iters: int = 28,
+    btc_beta_risk_multiplier: float = 0.0,
+    symbol_btc_betas: Optional[np.ndarray] = None,
+    market_var_step_bps2: Optional[float] = None,
+    spread_cost_multiplier: float = 0.0,
+    symbol_spread_bps: Optional[np.ndarray] = None,
+    impact_bps_at_unit_turnover: float = 0.0,
+    rv_bps_t: Optional[np.ndarray] = None,
+    n_iters: int = 96,
 ) -> Dict[str, Any]:
-    """Deterministic proximal-gradient Cost-Aware Portfolio Optimizer with explicit 5-action comparison.
-
-    Maximizes:
-      `w^T mu_step_bps - 0.5 * risk_aversion * w^T Sigma w - eff_cost_bps * ||w - w0||_1 - uncertainty_aversion * u^T |w|`
-    subject to:
-      `sum(w) == 0`, `|w_i| <= max_weight`, `sum(|w_i|) <= max_gross_leverage`,
-      and `w_i == 0` for any non-tradable symbol (`tradable_mask[i] == False`).
+    """Deterministic proximal-gradient Cost-Aware Portfolio Optimizer with factor covariance,
+    per-symbol spread + quadratic size impact, and explicit 5-action comparison.
     """
     mu_full = np.nan_to_num(np.asarray(mu_step_bps, dtype=np.float64), nan=0.0)
     n_full = len(mu_full)
@@ -549,6 +665,21 @@ def optimize_cost_aware_weights(
                 else None
             )
             cov_sub = np.asarray(cov_step_bps2, dtype=np.float64)[np.ix_(idx_tr, idx_tr)]
+            beta_sub = (
+                np.asarray(symbol_btc_betas, dtype=np.float64)[idx_tr]
+                if symbol_btc_betas is not None
+                else None
+            )
+            sp_sub = (
+                np.asarray(symbol_spread_bps, dtype=np.float64)[idx_tr]
+                if symbol_spread_bps is not None
+                else None
+            )
+            rv_sub = (
+                np.asarray(rv_bps_t, dtype=np.float64)[idx_tr]
+                if rv_bps_t is not None
+                else None
+            )
             sub_res = optimize_cost_aware_weights(
                 mu_step_bps=mu_full[idx_tr],
                 cov_step_bps2=cov_sub,
@@ -562,6 +693,13 @@ def optimize_cost_aware_weights(
                 max_weight=max_weight,
                 max_gross_leverage=max_gross_leverage,
                 no_trade_deadband=no_trade_deadband,
+                btc_beta_risk_multiplier=btc_beta_risk_multiplier,
+                symbol_btc_betas=beta_sub,
+                market_var_step_bps2=market_var_step_bps2,
+                spread_cost_multiplier=spread_cost_multiplier,
+                symbol_spread_bps=sp_sub,
+                impact_bps_at_unit_turnover=impact_bps_at_unit_turnover,
+                rv_bps_t=rv_sub,
                 n_iters=n_iters,
             )
             w_out = np.zeros(n_full, dtype=np.float64)
@@ -584,24 +722,55 @@ def optimize_cost_aware_weights(
         if uncertainty_step_bps is not None
         else np.zeros(n, dtype=np.float64)
     )
-    cov = np.asarray(cov_step_bps2, dtype=np.float64)
+    cov = np.asarray(cov_step_bps2, dtype=np.float64).copy()
     lam_risk = max(1e-8, float(risk_aversion))
     gamma_u = max(0.0, float(uncertainty_aversion))
-    eff_cost = max(0.0, float(one_way_cost_bps)) * max(0.1, min(2.0, float(turnover_amortization)))
+    amort = max(0.1, min(2.0, float(turnover_amortization)))
+    base_cost = max(0.0, float(one_way_cost_bps))
 
-    # Smooth Lipschitz constant L = lam_risk * ||Sigma||_2 (bounded tightly via Gershgorin row-sum norm)
-    row_abs_sum = float(np.max(np.sum(np.abs(cov), axis=1))) if n > 0 else 1.0
-    lip = max(lam_risk * row_abs_sum, 1.0)
+    # Optional explicit BTC-beta low-rank factor covariance augmentation: Sigma <- Sigma + m_beta * var_mkt * beta * beta^T
+    if float(btc_beta_risk_multiplier) > 0.0 and symbol_btc_betas is not None:
+        betas = np.clip(np.nan_to_num(np.asarray(symbol_btc_betas, dtype=np.float64), nan=1.0), -4.0, 4.0)
+        mkt_v = float(market_var_step_bps2) if (market_var_step_bps2 is not None and market_var_step_bps2 > 0.0) else float(np.median(np.diag(cov)))
+        cov = cov + float(btc_beta_risk_multiplier) * max(mkt_v, 1.0) * np.outer(betas, betas)
+
+    # Per-symbol linear turnover cost vector (base fee + spread_mult * spread_i) * amort
+    sp_mult = max(0.0, min(2.0, float(spread_cost_multiplier)))
+    if sp_mult > 0.0 and symbol_spread_bps is not None:
+        sp_vec = np.maximum(np.nan_to_num(np.asarray(symbol_spread_bps, dtype=np.float64), nan=0.0), 0.0)
+        eff_cost_vec = (base_cost + sp_mult * sp_vec) * amort
+    else:
+        eff_cost_vec = np.full(n, base_cost * amort, dtype=np.float64)
+
+    # Per-symbol quadratic size impact kappa_i * 0.5 * (w_i - w0_i)^2
+    imp_unit = max(0.0, float(impact_bps_at_unit_turnover)) * amort
+    if imp_unit > 0.0:
+        if rv_bps_t is not None:
+            rv_c = np.maximum(np.nan_to_num(np.asarray(rv_bps_t, dtype=np.float64), nan=50.0), 12.0)
+        else:
+            rv_c = np.sqrt(np.maximum(np.diag(cov), 144.0))
+        med_rv = max(float(np.median(rv_c)), 12.0)
+        kappa_vec = imp_unit * np.clip(rv_c / med_rv, 0.5, 4.0)
+    else:
+        kappa_vec = np.zeros(n, dtype=np.float64)
+
+    # Exact spectral Lipschitz constant L = ||lam_risk * Sigma + diag(kappa)||_2
+    smooth_mat = 0.5 * (lam_risk * (cov + cov.T)) + np.diag(kappa_vec)
+    if n > 0:
+        max_eig = float(np.linalg.eigvalsh(smooth_mat)[-1])
+    else:
+        max_eig = 1.0
+    lip = max(max_eig, 1e-4)
     step = 1.0 / lip
 
     w = w_hold.copy()
     y = w.copy()
     t_fista = 1.0
-    tau_turn = step * eff_cost
+    tau_turn = step * eff_cost_vec
     tau_unc = step * gamma_u * u
 
     for _ in range(max(8, int(n_iters))):
-        grad_smooth = lam_risk * (cov @ y) - mu
+        grad_smooth = (lam_risk * (cov @ y) + kappa_vec * (y - w0_raw)) - mu
         v = y - step * grad_smooth
         w_prox = _prox_two_point_l1(v, w0_raw, tau_turn, tau_unc)
         w_next = project_dollar_neutral_capped_box(
@@ -617,7 +786,6 @@ def optimize_cost_aware_weights(
         w = w_next
         t_fista = t_next
 
-    # Apply micro deadband around current holdings before re-projecting
     if no_trade_deadband > 0.0:
         small = np.abs(w - w_hold) < float(no_trade_deadband)
         if np.any(small):
@@ -627,12 +795,6 @@ def optimize_cost_aware_weights(
                 max_gross_leverage=max_gross_leverage,
             )
 
-    # Explicitly compare all 5 canonical trade choices against true `w0_raw`:
-    #   1. hold_current (`w_hold`)
-    #   2. full_exit (`0`)
-    #   3. reduce_half (`0.5 * w_hold`)
-    #   4. partial_rebalance (`0.5 * w_hold + 0.5 * w`)
-    #   5. full_rebalance (`w`)
     candidates: List[Tuple[str, np.ndarray]] = [
         ("hold_current", w_hold),
         ("full_exit", np.zeros(n, dtype=np.float64)),
@@ -651,16 +813,15 @@ def optimize_cost_aware_weights(
     best_action = "hold_current"
     best_w = w_hold
     best_obj = evaluate_portfolio_objective_bps(
-        w_hold, w0_raw, mu, cov, eff_cost, u, lam_risk, gamma_u
+        w_hold, w0_raw, mu, cov, eff_cost_vec, u, lam_risk, gamma_u, impact_kappa_bps=kappa_vec
     )
     best_turn = float(np.sum(np.abs(w_hold - w0_raw)))
 
     for act_name, w_c in candidates[1:]:
         obj_c = evaluate_portfolio_objective_bps(
-            w_c, w0_raw, mu, cov, eff_cost, u, lam_risk, gamma_u
+            w_c, w0_raw, mu, cov, eff_cost_vec, u, lam_risk, gamma_u, impact_kappa_bps=kappa_vec
         )
         turn_c = float(np.sum(np.abs(w_c - w0_raw)))
-        # Require strict net improvement (> 1e-6 bps) or identical objective with strictly lower turnover
         if obj_c > best_obj + 1e-6 or (abs(obj_c - best_obj) <= 1e-6 and turn_c < best_turn - 1e-9):
             best_action = act_name
             best_w = w_c
@@ -670,16 +831,46 @@ def optimize_cost_aware_weights(
     gross = float(np.sum(np.abs(best_w)))
     if gross <= 1e-9 and float(np.sum(np.abs(w0_raw))) <= 1e-9:
         best_action = "no_trade"
+    dw_best = best_w - w0_raw
+    exp_turn_cost = float(np.sum(eff_cost_vec * np.abs(dw_best)) + 0.5 * np.sum(kappa_vec * (dw_best * dw_best)))
 
     return {
         "weights": best_w,
         "action": best_action,
         "objective_bps": round(float(best_obj), 5),
         "expected_gross_edge_bps": round(float(np.dot(best_w, mu)), 5),
-        "expected_turn_cost_bps": round(float(eff_cost * best_turn), 5),
+        "expected_turn_cost_bps": round(exp_turn_cost, 5),
         "gross_leverage": round(gross, 6),
         "turnover": round(best_turn, 6),
     }
+
+
+def compute_realized_friction_usd(
+    trade_abs_usd_vec: np.ndarray,
+    eq_ref: float,
+    fee_one_way_frac: float,
+    rv_col: np.ndarray,
+    symbol_spread_bps_t: Optional[np.ndarray] = None,
+    spread_cost_multiplier: float = 0.0,
+    impact_bps_at_unit_turnover: float = 0.0,
+) -> float:
+    """Shared realized one-way fee + half-spread + quadratic size-impact cashflow charge in USD."""
+    tot_tr = float(np.sum(trade_abs_usd_vec))
+    if tot_tr <= 1e-12:
+        return 0.0
+    cost_usd = float(fee_one_way_frac) * tot_tr
+    sp_mult_c = max(0.0, min(2.0, float(spread_cost_multiplier)))
+    if sp_mult_c > 0.0 and symbol_spread_bps_t is not None:
+        sp_clean = np.maximum(np.nan_to_num(np.asarray(symbol_spread_bps_t, dtype=np.float64), nan=0.0), 0.0)
+        cost_usd += 1e-4 * float(np.sum((sp_mult_c * sp_clean) * trade_abs_usd_vec))
+    imp_u = max(0.0, float(impact_bps_at_unit_turnover))
+    if imp_u > 0.0 and eq_ref > 1e-12:
+        rv_clean = np.maximum(np.nan_to_num(np.asarray(rv_col, dtype=np.float64), nan=50.0), 12.0)
+        med_rv_c = max(float(np.median(rv_clean)), 12.0)
+        kap_vec = imp_u * np.clip(rv_clean / med_rv_c, 0.5, 4.0)
+        dw_abs = trade_abs_usd_vec / eq_ref
+        cost_usd += 1e-4 * eq_ref * 0.5 * float(np.sum(kap_vec * (dw_abs * dw_abs)))
+    return cost_usd
 
 
 def simulate_cost_aware_xs_portfolio(
@@ -699,6 +890,11 @@ def simulate_cost_aware_xs_portfolio(
     no_trade_deadband: float = 0.002,
     cov_lookback_hours: int = 168,
     cov_shrinkage: float = 0.50,
+    btc_beta_risk_multiplier: float = 0.0,
+    spread_cost_multiplier: float = 0.0,
+    symbol_spread_bps_panel: Optional[np.ndarray] = None,
+    impact_bps_at_unit_turnover: float = 0.0,
+    btc_index: int = 0,
 ) -> Dict[str, Any]:
     """Strictly causal hourly MTM portfolio simulator driven by `optimize_cost_aware_weights`.
 
@@ -756,6 +952,22 @@ def simulate_cost_aware_xs_portfolio(
         w_cur = notional / prev_eq
         fee_usd = 0.0
 
+        sp_t: Optional[np.ndarray] = None
+        if symbol_spread_bps_panel is not None:
+            sp_arr = np.asarray(symbol_spread_bps_panel, dtype=np.float64)
+            sp_t = sp_arr[:, t] if sp_arr.ndim == 2 else sp_arr
+
+        def _realized_friction_usd(trade_abs_usd_vec: np.ndarray, eq_ref: float, rv_col: np.ndarray) -> float:
+            return compute_realized_friction_usd(
+                trade_abs_usd_vec=trade_abs_usd_vec,
+                eq_ref=eq_ref,
+                fee_one_way_frac=fee_one_way_frac,
+                rv_col=rv_col,
+                symbol_spread_bps_t=sp_t,
+                spread_cost_multiplier=spread_cost_multiplier,
+                impact_bps_at_unit_turnover=impact_bps_at_unit_turnover,
+            )
+
         if t % rebal_hours == 0:
             mu_t, u_t = apply_return_calibrator(raw_scores[:, t], rv72_bps[:, t], calibrator)
             hist_lo = max(1, t - int(cov_lookback_hours) + 1)
@@ -766,6 +978,16 @@ def simulate_cost_aware_xs_portfolio(
                 shrinkage=cov_shrinkage,
                 rebal_hours=float(rebal_hours),
             )
+            betas_t: Optional[np.ndarray] = None
+            mkt_var_t: Optional[float] = None
+            if float(btc_beta_risk_multiplier) > 0.0 and trailing is not None and 0 <= btc_index < ns:
+                r_btc = trailing[btc_index]
+                v_btc = float(np.var(r_btc))
+                if v_btc > 1e-9:
+                    r_c = trailing - np.mean(trailing, axis=1, keepdims=True)
+                    rb_c = r_btc - float(np.mean(r_btc))
+                    betas_t = np.clip((r_c @ rb_c) / (float(len(rb_c)) * v_btc), -3.5, 3.5)
+                    mkt_var_t = v_btc * float(rebal_hours)
             decision = optimize_cost_aware_weights(
                 mu_step_bps=mu_t,
                 cov_step_bps2=cov_t,
@@ -779,15 +1001,23 @@ def simulate_cost_aware_xs_portfolio(
                 max_weight=max_weight,
                 max_gross_leverage=max_gross_leverage,
                 no_trade_deadband=no_trade_deadband,
+                btc_beta_risk_multiplier=btc_beta_risk_multiplier,
+                symbol_btc_betas=betas_t,
+                market_var_step_bps2=mkt_var_t,
+                spread_cost_multiplier=spread_cost_multiplier,
+                symbol_spread_bps=sp_t,
+                impact_bps_at_unit_turnover=impact_bps_at_unit_turnover,
+                rv_bps_t=rv72_bps[:, t],
             )
             act = decision["action"]
             action_counts[act] = action_counts.get(act, 0) + 1
             w_new = decision["weights"]
             tgt_notional = w_new * prev_eq
             # Execute trades strictly on tradable symbols; halted/missing-price symbols hold existing qty untouched
-            trade_usd = float(np.sum(np.abs(tgt_notional[valid_c0] - notional[valid_c0])))
+            trade_vec = np.where(valid_c0, np.abs(tgt_notional - notional), 0.0)
+            trade_usd = float(np.sum(trade_vec))
             if trade_usd / prev_eq > 1e-6:
-                fee_usd += fee_one_way_frac * trade_usd
+                fee_usd += _realized_friction_usd(trade_vec, prev_eq, rv72_bps[:, t])
                 tot_turnover += trade_usd / prev_eq
                 qty = np.where(valid_c0, tgt_notional / np.maximum(c0, 1e-12), qty)
                 n_rebal += 1
@@ -802,9 +1032,11 @@ def simulate_cost_aware_xs_portfolio(
         fund_pnl_usd = float(-np.dot(end_notional, fb_next))
 
         if t == length - 2:
-            close_usd = float(np.sum(np.abs(end_notional)))
+            close_vec = np.abs(end_notional)
+            close_usd = float(np.sum(close_vec))
             if close_usd > 1e-12:
-                fee_usd += fee_one_way_frac * close_usd
+                eq_end_ref = max(prev_eq + price_pnl_usd + fund_pnl_usd, 1e-6)
+                fee_usd += _realized_friction_usd(close_vec, eq_end_ref, rv72_bps[:, t])
                 tot_turnover += close_usd / prev_eq
 
         bar_pnl_usd = price_pnl_usd + fund_pnl_usd - fee_usd
@@ -846,17 +1078,25 @@ def select_cost_aware_policy_on_inner_oof(
     close_oof: np.ndarray,
     fb_oof: np.ndarray,
     fee_rt_bps: float = 6.0,
+    symbol_spread_bps_panel: Optional[np.ndarray] = None,
+    btc_beta_risk_multiplier: float = 0.0,
+    spread_cost_multiplier: float = 0.0,
+    impact_bps_at_unit_turnover: float = 0.0,
 ) -> Dict[str, Any]:
     """Select horizon blend, return calibrator, and risk-aversion strictly on purged inner-train OOF!
 
     Never touches outer `fold.validation`, `blind_oos`, or `sealed_holdout`.
     """
     blends = {
+        "h4_12": (0.5, 0.5, 0.0),
+        "h12_only": (0.0, 1.0, 0.0),
         "h12_24": (0.0, 0.4, 0.6),
         "h24_only": (0.0, 0.0, 1.0),
         "h4_12_24": (0.2, 0.35, 0.45),
     }
     horizon_eff_hours = {
+        "h4_12": 8.0,
+        "h12_only": 12.0,
         "h12_24": 19.2,
         "h24_only": 24.0,
         "h4_12_24": 15.8,
@@ -877,14 +1117,14 @@ def select_cost_aware_policy_on_inner_oof(
             + b_w[2] * oof_targets[:, :, 2]
         )
         h_eff = horizon_eff_hours[b_nm]
-        for rh in (8, 12):
+        for rh in (4, 8, 12):
             cal = fit_causal_return_calibrator(
                 oof_scores=score_oof,
                 oof_target_bps=target_oof,
                 horizon_hours=h_eff,
                 rebal_hours=float(rh),
             )
-            for risk_av in (0.0015, 0.0030, 0.0060):
+            for risk_av, unc_av in ((0.0015, 0.08), (0.0030, 0.15), (0.0060, 0.25)):
                 sim = simulate_cost_aware_xs_portfolio(
                     raw_scores=score_oof,
                     rv72_bps=rv_oof,
@@ -894,6 +1134,11 @@ def select_cost_aware_policy_on_inner_oof(
                     rebal_hours=rh,
                     fee_rt_bps=fee_rt_bps,
                     risk_aversion=risk_av,
+                    uncertainty_aversion=unc_av,
+                    btc_beta_risk_multiplier=btc_beta_risk_multiplier,
+                    spread_cost_multiplier=spread_cost_multiplier,
+                    symbol_spread_bps_panel=symbol_spread_bps_panel,
+                    impact_bps_at_unit_turnover=impact_bps_at_unit_turnover,
                 )
                 obj = sim["sharpe"] + 0.05 * sim["ret_pct"] - 0.20 * sim["max_dd_pct"]
                 if obj > best_obj:
@@ -904,7 +1149,7 @@ def select_cost_aware_policy_on_inner_oof(
                         "effective_horizon_hours": h_eff,
                         "rebal_hours": rh,
                         "risk_aversion": risk_av,
-                        "uncertainty_aversion": 0.25,
+                        "uncertainty_aversion": unc_av,
                         "turnover_amortization": 0.50,
                         "no_trade_deadband": 0.002,
                         "calibrator": cal,
@@ -1132,6 +1377,374 @@ def evaluate_incremental_factor_ablation(
     }
 
 
+EULER_MASCHERONI_GAMMA = 0.5772156649015329
+
+
+def _std_norm_cdf(z: float) -> float:
+    return 0.5 * (1.0 + math.erf(float(z) / math.sqrt(2.0)))
+
+
+def _std_norm_ppf(p: float) -> float:
+    """Acklam rational inverse standard normal CDF (max error < 1.15e-9 across (0, 1))."""
+    q = min(1.0 - 1e-12, max(1e-12, float(p)))
+    a = (
+        -3.969683028665376e01,
+        2.209460984245205e02,
+        -2.759285104469687e02,
+        1.383577518672690e02,
+        -3.066479806614716e01,
+        2.506628277459239e00,
+    )
+    b = (
+        -5.447609879822406e01,
+        1.615858368580409e02,
+        -1.556989798598866e02,
+        6.680131188771972e01,
+        -1.328068155288572e01,
+    )
+    c = (
+        -7.784894002430293e-03,
+        -3.223964580411365e-01,
+        -2.400758277161838e00,
+        -2.549732539343734e00,
+        4.374664141464968e00,
+        2.938163982698783e00,
+    )
+    d = (
+        7.784695709041462e-03,
+        3.224671290700398e-01,
+        2.445134137142996e00,
+        3.754408661907416e00,
+    )
+    p_low = 0.02425
+    p_high = 1.0 - p_low
+    if q < p_low:
+        r = math.sqrt(-2.0 * math.log(q))
+        return (((((c[0] * r + c[1]) * r + c[2]) * r + c[3]) * r + c[4]) * r + c[5]) / (
+            (((d[0] * r + d[1]) * r + d[2]) * r + d[3]) * r + 1.0
+        )
+    if q <= p_high:
+        u = q - 0.5
+        r = u * u
+        return ((((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * u) / (
+            ((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1.0
+        )
+    r = math.sqrt(-2.0 * math.log(1.0 - q))
+    return -(((((c[0] * r + c[1]) * r + c[2]) * r + c[3]) * r + c[4]) * r + c[5]) / (
+        (((d[0] * r + d[1]) * r + d[2]) * r + d[3]) * r + 1.0
+    )
+
+
+def compute_deflated_sharpe_ratio(
+    observed_ann_sharpe: float,
+    *,
+    effective_trial_count: int,
+    n_obs: int = 456,
+    obs_per_year: float = 8760.0,
+    skewness: float = 0.0,
+    kurtosis: float = 3.0,
+    cross_trial_sr_std_ann: Optional[float] = None,
+    min_dsr_gate: float = 0.65,
+) -> Dict[str, Any]:
+    """Compute Bailey & Lopez de Prado (2014) Deflated Sharpe Ratio (DSR) on annualized Sharpe inputs.
+
+    Converts annualized Sharpe (`SR_ann`) to per-observation Sharpe (`sr = SR_ann / sqrt(obs_per_year)`),
+    evaluates expected maximum null Sharpe `sr0(N_eff)` across `effective_trial_count` trials, and adjusts
+    for sample length `n_obs`, skewness `gamma_3`, and kurtosis `gamma_4` (`3.0` for Gaussian).
+    """
+    n_eff = max(1, int(effective_trial_count))
+    t_obs = max(4, int(n_obs))
+    ann_factor = math.sqrt(max(float(obs_per_year), 1.0))
+    sr_ann = float(observed_ann_sharpe) if math.isfinite(float(observed_ann_sharpe)) else -10.0
+    sr_step = sr_ann / ann_factor
+
+    if cross_trial_sr_std_ann is not None and math.isfinite(float(cross_trial_sr_std_ann)) and float(cross_trial_sr_std_ann) > 0.0:
+        sigma_sr_step = float(cross_trial_sr_std_ann) / ann_factor
+    else:
+        sigma_sr_step = 1.0 / math.sqrt(float(max(t_obs - 1, 1)))
+
+    if n_eff <= 1:
+        sr0_step = 0.0
+    else:
+        z1 = _std_norm_ppf(1.0 - 1.0 / float(n_eff))
+        z2 = _std_norm_ppf(1.0 - 1.0 / (float(n_eff) * math.e))
+        sr0_step = sigma_sr_step * ((1.0 - EULER_MASCHERONI_GAMMA) * z1 + EULER_MASCHERONI_GAMMA * z2)
+
+    g3 = float(skewness) if math.isfinite(float(skewness)) else 0.0
+    g4 = max(1.0, float(kurtosis) if math.isfinite(float(kurtosis)) else 3.0)
+    var_term = max(1e-8, 1.0 - g3 * sr_step + 0.25 * (g4 - 1.0) * (sr_step * sr_step))
+    z_dsr = ((sr_step - sr0_step) * math.sqrt(float(t_obs - 1))) / math.sqrt(var_term)
+    dsr = _std_norm_cdf(z_dsr)
+    req_z = _std_norm_ppf(min(0.9999, max(0.0001, float(min_dsr_gate))))
+    req_sr_ann = (sr0_step + req_z / math.sqrt(float(t_obs - 1))) * ann_factor
+    gate_passed = bool(math.isfinite(dsr) and dsr >= float(min_dsr_gate))
+
+    return {
+        "gate_passed": gate_passed,
+        "effective_trial_count": n_eff,
+        "n_obs": t_obs,
+        "observed_ann_sharpe": round(sr_ann, 4),
+        "expected_max_null_ann_sharpe": round(sr0_step * ann_factor, 4),
+        "required_ann_sharpe_hurdle": round(req_sr_ann, 4),
+        "deflated_sharpe_ratio": round(float(dsr), 6),
+        "min_dsr_gate": round(float(min_dsr_gate), 4),
+    }
+
+
+class SampleExposureLedgerV1:
+    """Append-only cross-study sample exposure tracker keyed by `(dataset_snapshot_digest, window_id)`."""
+
+    def __init__(self, entries: Optional[Sequence[Dict[str, Any]]] = None) -> None:
+        self._entries: List[Dict[str, Any]] = []
+        for e in entries or ():
+            self.record_trial(
+                study_id=str(e["study_id"]),
+                dataset_snapshot_digest=str(e["dataset_snapshot_digest"]),
+                window_id=str(e["window_id"]),
+                trial_arms=int(e.get("trial_arms", 1)),
+            )
+
+    def record_trial(
+        self,
+        *,
+        study_id: str,
+        dataset_snapshot_digest: str,
+        window_id: str,
+        trial_arms: int = 1,
+    ) -> Dict[str, Any]:
+        if len(dataset_snapshot_digest) != 64:
+            raise ValueError("dataset_snapshot_digest must be 64-hex SHA-256")
+        rec = {
+            "study_id": study_id.strip(),
+            "dataset_snapshot_digest": dataset_snapshot_digest,
+            "window_id": window_id.strip(),
+            "trial_arms": max(1, int(trial_arms)),
+        }
+        self._entries.append(rec)
+        return self.window_exposure(dataset_snapshot_digest, window_id)
+
+    def window_exposure(self, dataset_snapshot_digest: str, window_id: str) -> Dict[str, Any]:
+        matched = [
+            e
+            for e in self._entries
+            if e["dataset_snapshot_digest"] == dataset_snapshot_digest and e["window_id"] == window_id.strip()
+        ]
+        studies = sorted({e["study_id"] for e in matched})
+        total_arms = sum(int(e["trial_arms"]) for e in matched)
+        return {
+            "dataset_snapshot_digest": dataset_snapshot_digest,
+            "window_id": window_id.strip(),
+            "distinct_study_count": len(studies),
+            "studies": studies,
+            "effective_trial_count": max(1, total_arms),
+        }
+
+    def to_manifest(self) -> Dict[str, Any]:
+        payload = {"schema": "monday.sample_exposure_ledger.v1", "entries": list(self._entries)}
+        digest = hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        return {**payload, "ledger_sha256": digest}
+
+
+def build_frozen_xs_allocator_policy_v1(
+    *,
+    policy_id: str,
+    feature_names: Sequence[str],
+    horizons_hours: Sequence[int],
+    horizon_blend_weights: Sequence[float],
+    calibrator: Dict[str, Any],
+    optimizer_policy: Dict[str, Any],
+    linear_weights: Optional[np.ndarray] = None,
+    lgbm_models_by_horizon: Optional[Sequence[Sequence[str]]] = None,
+    lgbm_blend_weight: Optional[float] = None,
+    one_way_cost_bps: float = 3.0,
+) -> Dict[str, Any]:
+    """Emit a canonical `monday.xs_allocator_policy.v1` JSON dictionary matching Rust `FrozenXsAllocatorPolicyV1`."""
+    f_names = [str(f) for f in feature_names]
+    h_hours = [int(h) for h in horizons_hours]
+    b_weights = [float(w) for w in horizon_blend_weights]
+    n_f = len(f_names)
+    n_h = len(h_hours)
+    if n_f < 1 or n_h < 1 or len(b_weights) != n_h:
+        raise ValueError("Invalid feature_names / horizons_hours / horizon_blend_weights dimensions")
+    w_sum = sum(b_weights)
+    if w_sum <= 0.0:
+        raise ValueError("horizon_blend_weights must sum to positive value")
+    b_weights = [round(w / w_sum, 8) for w in b_weights]
+    b_weights[-1] = round(1.0 - sum(b_weights[:-1]), 8)
+
+    if linear_weights is not None:
+        w_arr = np.nan_to_num(np.asarray(linear_weights, dtype=np.float64), nan=0.0)
+        if w_arr.shape != (n_f, n_h):
+            raise ValueError(f"linear_weights shape {w_arr.shape} != ({n_f}, {n_h})")
+        lin_list = [[round(float(w_arr[i, j]), 8) for j in range(n_h)] for i in range(n_f)]
+    else:
+        lin_list = [[0.0 for _ in range(n_h)] for _ in range(n_f)]
+
+    cal_block = {
+        "effective_slope_step_bps": float(calibrator.get("effective_slope_step_bps", 0.0)),
+        "residual_mad_bps": max(0.01, float(calibrator.get("residual_mad_bps", 15.0))),
+        "max_abs_mu_bps": max(1.0, float(calibrator.get("max_abs_mu_bps", 200.0))),
+        "funding_already_deducted_in_target": bool(
+            calibrator.get("funding_already_deducted_in_target", True)
+        ),
+    }
+    rebal_h = int(optimizer_policy.get("rebal_hours", 8))
+    opt_block: Dict[str, Any] = {
+        "rebalance_interval_millis": max(60_000, rebal_h * 3_600_000),
+        "one_way_cost_bps": max(0.0, float(one_way_cost_bps)),
+        "risk_aversion": max(1e-6, float(optimizer_policy.get("risk_aversion", 0.0025))),
+        "uncertainty_aversion": max(0.0, float(optimizer_policy.get("uncertainty_aversion", 0.25))),
+        "turnover_amortization": min(
+            2.0, max(0.1, float(optimizer_policy.get("turnover_amortization", 0.50)))
+        ),
+        "max_symbol_weight": min(0.50, max(0.01, float(optimizer_policy.get("max_weight", 0.12)))),
+        "max_gross_leverage": min(
+            1.0, max(0.01, float(optimizer_policy.get("max_gross_leverage", 1.0)))
+        ),
+        "no_trade_deadband": min(
+            0.50, max(0.0, float(optimizer_policy.get("no_trade_deadband", 0.002)))
+        ),
+    }
+    for opt_key in (
+        "btc_beta_risk_multiplier",
+        "spread_cost_multiplier",
+        "impact_bps_at_unit_turnover",
+    ):
+        if optimizer_policy.get(opt_key) is not None:
+            opt_block[opt_key] = float(optimizer_policy[opt_key])
+
+    body_no_sha: Dict[str, Any] = {
+        "schema_version": XS_ALLOCATOR_POLICY_SCHEMA_V1,
+        "policy_id": str(policy_id).strip(),
+        "feature_names": f_names,
+        "horizons_hours": h_hours,
+        "horizon_blend_weights": b_weights,
+        "linear_weights": lin_list,
+        "calibrator": cal_block,
+        "optimizer": opt_block,
+    }
+    if lgbm_models_by_horizon is not None:
+        lgbm_clean = [[str(m) for m in h_models] for h_models in lgbm_models_by_horizon]
+        if len(lgbm_clean) != n_h:
+            raise ValueError(f"lgbm_models_by_horizon len {len(lgbm_clean)} != {n_h}")
+        body_no_sha["lgbm_models_by_horizon"] = lgbm_clean
+        body_no_sha["lgbm_blend_weight"] = (
+            float(lgbm_blend_weight) if lgbm_blend_weight is not None else 1.0
+        )
+
+    pol_sha = hashlib.sha256(
+        json.dumps(body_no_sha, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    return {
+        "schema_version": XS_ALLOCATOR_POLICY_SCHEMA_V1,
+        "policy_id": body_no_sha["policy_id"],
+        "policy_sha256": pol_sha,
+        **{k: v for k, v in body_no_sha.items() if k not in ("schema_version", "policy_id")},
+    }
+
+
+def backflow_learning_directives_and_negative_bundles(
+    *,
+    directives: Sequence[Dict[str, Any]],
+    factor_values_by_id: Dict[str, np.ndarray],
+    negative_policy_bundles: Sequence[Dict[str, Any]] = (),
+) -> List[Dict[str, Any]]:
+    """ deterministically convert MondayV3 `LearningDirective` objects and `NO_PROMOTION` research bundles
+    into typed `triage_historical_factors` candidate records with content-addressed provenance.
+    """
+    records: List[Dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    def _classify_directive_text(cat: str, summary: str) -> str:
+        blob = f"{cat} {summary}".lower()
+        if any(tok in blob for tok in ("lookahead", "future", "leak", "未来", "泄漏")):
+            return "lookahead_contaminated"
+        if any(tok in blob for tok in ("timestamp", "clock", "skew", "late_ingest", "时间戳")):
+            return "timestamp_corrupted"
+        if any(tok in blob for tok in ("collinear", "redundant", "duplicate", "corr", "共线", "高度相关")):
+            return "collinear_cluster"
+        if any(tok in blob for tok in ("regime", "conditional", "state", "体制", "特定市场")):
+            return "regime_conditional"
+        if any(tok in blob for tok in ("fee", "cost", "turnover", "slippage", "手续费", "成本", "换手")):
+            return "sub_cost_standalone"
+        return "weak_standalone"
+
+    for d in directives:
+        props = d.get("properties") if isinstance(d.get("properties"), dict) else d
+        fid = str(props.get("factorId") or props.get("directiveId") or "").strip()
+        if not fid or fid not in factor_values_by_id or fid in seen_ids:
+            continue
+        seen_ids.add(fid)
+        explicit_reason = str(props.get("failureReason") or "").strip()
+        directive_category = " ".join(
+            str(x)
+            for x in (
+                props.get("category"),
+                props.get("directiveType"),
+                props.get("failureMode"),
+                props.get("scope"),
+            )
+            if x
+        )
+        directive_text = " ".join(
+            str(x)
+            for x in (
+                props.get("summary"),
+                props.get("falsifiedClaim"),
+                props.get("title"),
+                props.get("ruleText"),
+                props.get("lessonSummary"),
+            )
+            if x
+        )
+        reason = (
+            explicit_reason
+            if explicit_reason in HISTORICAL_FACTOR_DISPOSITIONS
+            else _classify_directive_text(directive_category, directive_text)
+        )
+        arr = np.asarray(factor_values_by_id[fid], dtype=np.float32)
+        prov_sha = hashlib.sha256(arr.tobytes()).hexdigest()
+        records.append(
+            {
+                "factor_id": fid,
+                "failure_reason": reason,
+                "cluster_id": props.get("clusterId") or "directive_cluster",
+                "timestamp_repaired": bool(props.get("timestampRepaired", False)),
+                "pit_verified": bool(props.get("pitVerified", False)),
+                "source_directive_id": props.get("directiveId"),
+                "values_sha256": prov_sha,
+                "values": arr,
+            }
+        )
+
+    for pb in negative_policy_bundles:
+        if pb.get("promotion_status") != "NO_PROMOTION":
+            continue
+        study_id = str(pb.get("study_id") or "neg_study")
+        eval_map = pb.get("independent_evaluation_summary") or {}
+        for arm_nm, summary in sorted(eval_map.items()):
+            fid = f"{study_id}:{arm_nm}"
+            if fid not in factor_values_by_id or fid in seen_ids:
+                continue
+            seen_ids.add(fid)
+            vm = summary.get("val_net_metrics_6bp") or summary.get("val_gate_metrics") or {}
+            gross_pos = float(vm.get("price_pnl_pct", 0.0)) + float(vm.get("funding_pnl_pct", 0.0)) > 0.0
+            reason = "sub_cost_standalone" if gross_pos else "weak_standalone"
+            arr = np.asarray(factor_values_by_id[fid], dtype=np.float32)
+            records.append(
+                {
+                    "factor_id": fid,
+                    "failure_reason": reason,
+                    "source_policy_bundle_sha256": pb.get("policy_bundle_sha256"),
+                    "values_sha256": hashlib.sha256(arr.tobytes()).hexdigest(),
+                    "values": arr,
+                }
+            )
+    return records
+
+
 def build_policy_bundle_v1(
     *,
     study_id: str,
@@ -1145,6 +1758,10 @@ def build_policy_bundle_v1(
     min_val_net_sharpe_6bp: float = 0.25,
     min_val_net_ret_6bp_pct: float = 0.0,
     max_val_dd_pct: float = 15.0,
+    effective_trial_count: Optional[int] = None,
+    val_obs_count: int = 456,
+    min_dsr_gate: float = 0.65,
+    winning_allocator_policy_sha256: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Select the winning model arm strictly by purged-validation net-of-cost metrics and emit `PolicyBundleV1`.
 
@@ -1160,6 +1777,28 @@ def build_policy_bundle_v1(
     if not dataset_snapshot_digest or len(dataset_snapshot_digest) != 64:
         raise ValueError("PolicyBundleV1 requires a 64-hex dataset_snapshot_digest")
 
+    all_val_sharpes = [
+        float((ev.get("val_net_metrics_6bp") or {}).get("sharpe", 0.0))
+        for _, ev in sorted(candidate_evaluations.items())
+        if math.isfinite(float((ev.get("val_net_metrics_6bp") or {}).get("sharpe", 0.0)))
+    ]
+    n_trials_eff = (
+        max(len(candidate_evaluations), int(effective_trial_count))
+        if effective_trial_count is not None
+        else max(1, len(candidate_evaluations))
+    )
+    sr_std = float(np.std(all_val_sharpes)) if len(all_val_sharpes) >= 3 else None
+    shared_sr_std_ann = sr_std if (sr_std is not None and sr_std > 0.05) else None
+
+    def _eval_xs_dsr(sharpe_val: float) -> Dict[str, Any]:
+        return compute_deflated_sharpe_ratio(
+            sharpe_val,
+            effective_trial_count=n_trials_eff,
+            n_obs=int(val_obs_count),
+            cross_trial_sr_std_ann=shared_sr_std_ann,
+            min_dsr_gate=float(min_dsr_gate) if effective_trial_count is not None else 0.0,
+        )
+
     def _check_xs_gates(arm_name: str, ev: Dict[str, Any]) -> List[str]:
         reasons: List[str] = []
         vm = ev.get("val_net_metrics_6bp") or {}
@@ -1174,6 +1813,12 @@ def build_policy_bundle_v1(
             reasons.append(f"val_max_dd_above_gate:{v_dd:.3f}>{max_val_dd_pct:.3f}")
         if not (artifact_files_by_arm.get(arm_name) or {}):
             reasons.append(f"missing_serialized_weights_for_winning_arm:{arm_name}")
+        if effective_trial_count is not None:
+            dsr_check = _eval_xs_dsr(v_sh)
+            if not dsr_check["gate_passed"]:
+                reasons.append(
+                    f"val_dsr_below_multiple_testing_gate:{dsr_check['deflated_sharpe_ratio']:.4f}<{min_dsr_gate:.4f}(trials={dsr_check['effective_trial_count']})"
+                )
         return reasons
 
     ranked: List[Tuple[float, str, Dict[str, Any]]] = []
@@ -1209,6 +1854,9 @@ def build_policy_bundle_v1(
     status = "PROMOTED_TO_SHADOW_CANDIDATE" if promotable else "NO_PROMOTION"
     winning_files = (artifact_files_by_arm.get(best_arm) or {}) if (promotable and best_arm) else {}
 
+    best_val_sh = float(((best_ev.get("val_net_metrics_6bp") or {}).get("sharpe", 0.0))) if best_arm else 0.0
+    mt_summary = _eval_xs_dsr(best_val_sh)
+
     payload_without_hash: Dict[str, Any] = {
         "schema_version": POLICY_BUNDLE_SCHEMA_V1,
         "study_id": study_id,
@@ -1226,6 +1874,8 @@ def build_policy_bundle_v1(
         "feature_spec": feature_spec,
         "calibrator": best_ev.get("calibrator") if promotable else None,
         "optimizer_policy": best_ev.get("optimizer_policy") if promotable else None,
+        "winning_allocator_policy_sha256": winning_allocator_policy_sha256 if promotable else None,
+        "multiple_testing": mt_summary,
         "cost_model": {
             "venue": "bybit",
             "market": "linear",
@@ -1440,6 +2090,10 @@ def build_general_policy_bundle_v1(
     min_val_trades: int = 5,
     max_val_dd_pct: float = 15.0,
     min_val_sharpe: Optional[float] = None,
+    effective_trial_count: Optional[int] = None,
+    min_dsr_gate: float = 0.65,
+    val_obs_count: int = 365,
+    sample_exposure_ledger_summary: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Unified `monday.policy_bundle.v1` selector/exporter for multi-arm microstructure & event workers (R27/R29/R30).
 
@@ -1448,6 +2102,28 @@ def build_general_policy_bundle_v1(
     """
     if not dataset_snapshot_digest or len(dataset_snapshot_digest) != 64:
         raise ValueError("PolicyBundleV1 requires a 64-hex dataset_snapshot_digest")
+
+    gen_val_sharpes = [
+        float((ev.get("val_gate_metrics") or {}).get("sharpe", 0.0))
+        for _, ev in sorted(candidate_evaluations.items())
+        if math.isfinite(float((ev.get("val_gate_metrics") or {}).get("sharpe", 0.0)))
+    ]
+    gen_trials_eff = (
+        max(len(candidate_evaluations), int(effective_trial_count))
+        if effective_trial_count is not None
+        else max(1, len(candidate_evaluations))
+    )
+    gen_sr_std = float(np.std(gen_val_sharpes)) if len(gen_val_sharpes) >= 3 else None
+    gen_shared_sr_std_ann = gen_sr_std if (gen_sr_std is not None and gen_sr_std > 0.05) else None
+
+    def _eval_gen_dsr(sharpe_val: float) -> Dict[str, Any]:
+        return compute_deflated_sharpe_ratio(
+            sharpe_val,
+            effective_trial_count=gen_trials_eff,
+            n_obs=int(val_obs_count),
+            cross_trial_sr_std_ann=gen_shared_sr_std_ann,
+            min_dsr_gate=float(min_dsr_gate) if effective_trial_count is not None else 0.0,
+        )
 
     def _check_general_gates(arm_name: str, ev: Dict[str, Any]) -> List[str]:
         reasons: List[str] = []
@@ -1466,6 +2142,12 @@ def build_general_policy_bundle_v1(
             reasons.append(f"val_sharpe_below_gate:{v_sh:.3f}<{float(min_val_sharpe):.3f}")
         if not (artifact_files_by_arm.get(arm_name) or {}):
             reasons.append(f"missing_serialized_weights_for_winning_arm:{arm_name}")
+        if effective_trial_count is not None:
+            dsr_check = _eval_gen_dsr(v_sh)
+            if not dsr_check["gate_passed"]:
+                reasons.append(
+                    f"val_dsr_below_multiple_testing_gate:{dsr_check['deflated_sharpe_ratio']:.4f}<{min_dsr_gate:.4f}(trials={dsr_check['effective_trial_count']})"
+                )
         return reasons
 
     ranked: List[Tuple[float, str, Dict[str, Any]]] = []

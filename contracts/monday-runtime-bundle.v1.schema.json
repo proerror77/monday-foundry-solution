@@ -1417,7 +1417,10 @@
         "turnover_amortization": { "type": "number", "minimum": 0.1, "maximum": 2.0 },
         "max_symbol_weight": { "type": "number", "exclusiveMinimum": 0, "maximum": 0.5 },
         "max_gross_leverage": { "type": "number", "exclusiveMinimum": 0, "maximum": 1.0 },
-        "no_trade_deadband": { "type": "number", "minimum": 0, "maximum": 0.5 }
+        "no_trade_deadband": { "type": "number", "minimum": 0, "maximum": 0.5 },
+        "btc_beta_risk_multiplier": { "type": "number", "minimum": 0, "maximum": 50.0 },
+        "spread_cost_multiplier": { "type": "number", "minimum": 0, "maximum": 2.0 },
+        "impact_bps_at_unit_turnover": { "type": "number", "minimum": 0, "maximum": 5000.0 }
       }
     },
     "frozenXsAllocatorPolicyV1": {
@@ -1468,6 +1471,22 @@
             "maxItems": 8,
             "items": { "type": "number" }
           }
+        },
+        "lgbm_models_by_horizon": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "items": { "type": "string", "minLength": 1 }
+          }
+        },
+        "lgbm_blend_weight": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
         },
         "calibrator": { "$ref": "#/$defs/xsReturnCalibratorV1" },
         "optimizer": { "$ref": "#/$defs/xsCostAwareOptimizerConfigV1" }

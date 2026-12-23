@@ -1344,3 +1344,308 @@ print(json.dumps({'ok': True, 'mode': 'full_numpy', 'selected_lambdas': fit_hi['
   const parsed = JSON.parse(stdout.trim());
   assert.equal(parsed.ok, true);
 });
+
+test('Factor covariance, per-symbol spread/impact cost, DSR sample-exposure gate, LearningDirective backflow, and FrozenXsAllocatorPolicyV1 export', async () => {
+  const { queries: v3Queries } = await import('../solution-v3/handlers/queries.mjs');
+
+  // 1. MondayV3 InspectHoldoutWindow computes cumulative cross-study sample exposure and expected max null Sharpe
+  const splitRows = [
+    { ref: { id: 'sp:r28:hold' }, properties: { studyRef: 'gov:study:r28', role: 'sealed_holdout', rangeFrom: '2026-12-08T00:00:00Z', rangeTo: '2026-12-15T00:00:00Z', frozen: true } },
+    { ref: { id: 'sp:r10:val' }, properties: { studyRef: 'gov:study:r10', role: 'validation', rangeFrom: '2026-09-01T00:00:00Z', rangeTo: '2026-11-30T00:00:00Z', frozen: false } },
+    { ref: { id: 'sp:r28:val' }, properties: { studyRef: 'gov:study:r28', role: 'validation', rangeFrom: '2026-09-01T00:00:00Z', rangeTo: '2026-11-30T00:00:00Z', frozen: false } },
+    { ref: { id: 'sp:r36:val' }, properties: { studyRef: 'gov:study:r36', role: 'validation', rangeFrom: '2026-10-01T00:00:00Z', rangeTo: '2026-11-30T00:00:00Z', frozen: false } },
+  ];
+  const evalRows = [
+    { ref: { id: 'ev:1' }, properties: { studyRef: 'gov:study:r10', splitRef: 'sp:r10:val' } },
+    { ref: { id: 'ev:2' }, properties: { studyRef: 'gov:study:r28', splitRef: 'sp:r28:val' } },
+  ];
+  const objects = {
+    async query({ type, where }) {
+      if (type === 'ValidationSplit') {
+        const items = where?.studyRef ? splitRows.filter((s) => s.properties.studyRef === where.studyRef) : splitRows;
+        return { items, nextPageToken: null };
+      }
+      if (type === 'EvaluationReport') {
+        return { items: evalRows, nextPageToken: null };
+      }
+      return { items: [], nextPageToken: null };
+    },
+  };
+  const winInfo = await v3Queries.InspectHoldoutWindow(
+    { study: { id: 'gov:study:r28' }, rangeFrom: '2026-09-15T00:00:00Z', rangeTo: '2026-11-15T00:00:00Z' },
+    { objects },
+  );
+  assert.equal(winInfo.holdoutBlocked, false);
+  assert.equal(winInfo.sampleExposure.distinctExposedStudyCount, 3);
+  assert.equal(winInfo.sampleExposure.effectiveTrialCount, 5);
+  assert.ok(winInfo.sampleExposure.expectedMaxSharpeNull > 0.5);
+
+  // 2. Python optimizer factor covariance + spread/impact + DSR multiple-testing gate + LearningDirective backflow + R28 A-F AST check
+  const py = `
+import ast, json, pathlib, sys
+sys.path.insert(0, 'research-pipeline')
+
+ab_src = pathlib.Path('research-pipeline/ablation_r28_af_runner.py').read_text()
+ast.parse(ab_src, filename='ablation_r28_af_runner.py')
+assert '2026-12-08T00:00:00Z' in ab_src and 'A_fixed_ridge_legacy_sizing' in ab_src and 'F_plus_pit_ontology_relational' in ab_src
+
+try:
+    import numpy as np
+except ImportError:
+    print(json.dumps({'ok': True, 'mode': 'ast_only'}))
+    sys.exit(0)
+
+from lib.weak_signal_optimizer import (
+    R28_CANONICAL_FEATURE_NAMES_52,
+    SampleExposureLedgerV1,
+    backflow_learning_directives_and_negative_bundles,
+    build_frozen_xs_allocator_policy_v1,
+    build_policy_bundle_v1,
+    compute_deflated_sharpe_ratio,
+    optimize_cost_aware_weights,
+    triage_historical_factors,
+)
+
+# (a) BTC-beta factor covariance + per-symbol spread & quadratic size impact compress net beta and shift weight to liquid major
+mu = np.array([30.0, 26.0, -28.0, -28.0])
+cov = np.diag([625.0, 625.0, 625.0, 625.0])
+w0 = np.zeros(4)
+betas = np.array([2.2, 0.6, 0.5, 2.0])
+spreads = np.array([12.0, 0.8, 0.8, 1.5])
+
+res_diag = optimize_cost_aware_weights(
+    mu, cov, w0, one_way_cost_bps=1.0, risk_aversion=0.005, uncertainty_aversion=0.0,
+    turnover_amortization=1.0, max_weight=0.40, max_gross_leverage=1.0, no_trade_deadband=0.0,
+)
+res_fac = optimize_cost_aware_weights(
+    mu, cov, w0, one_way_cost_bps=1.0, risk_aversion=0.005, uncertainty_aversion=0.0,
+    turnover_amortization=1.0, max_weight=0.40, max_gross_leverage=1.0, no_trade_deadband=0.0,
+    btc_beta_risk_multiplier=4.0, symbol_btc_betas=betas, market_var_step_bps2=625.0,
+    spread_cost_multiplier=0.5, symbol_spread_bps=spreads, impact_bps_at_unit_turnover=8.0,
+    rv_bps_t=np.full(4, 25.0),
+)
+assert abs(float(np.sum(res_fac['weights']))) < 1e-9
+assert abs(float(res_fac['weights'] @ betas)) < 0.45 * abs(float(res_diag['weights'] @ betas))
+assert res_fac['weights'][1] > res_fac['weights'][0]
+
+# (b) Deflated Sharpe Ratio & SampleExposureLedgerV1 block marginal Sharpe under high trial multiplicity
+ledger = SampleExposureLedgerV1()
+ledger.record_trial(study_id='r10', dataset_snapshot_digest='a' * 64, window_id='val_q4', trial_arms=8)
+exp = ledger.record_trial(study_id='r28', dataset_snapshot_digest='a' * 64, window_id='val_q4', trial_arms=12)
+assert exp['effective_trial_count'] == 20
+dsr_weak = compute_deflated_sharpe_ratio(1.10, effective_trial_count=40, n_obs=456, min_dsr_gate=0.65)
+dsr_strong = compute_deflated_sharpe_ratio(6.50, effective_trial_count=10, n_obs=2184, min_dsr_gate=0.65)
+assert dsr_weak['gate_passed'] is False
+assert dsr_strong['gate_passed'] is True
+
+pb_blocked_dsr = build_policy_bundle_v1(
+    study_id='r28-dsr-block',
+    dataset_snapshot_digest='a' * 64,
+    sealed_holdout_from='2026-12-08T00:00:00Z',
+    data_window=['2026-06-01T00:00:00Z', '2026-12-01T00:00:00Z'],
+    symbols=['BTCUSDT', 'ETHUSDT'],
+    candidate_evaluations={
+        'arm0': {
+            'model_family': 'ridge',
+            'val_net_metrics_6bp': {'sharpe': 0.80, 'ret_pct': 0.6, 'max_dd_pct': 2.0},
+            'blind_oos_net_metrics_6bp': {'ret_91d_pct': 1.2, 'mean_fold_sharpe': 0.9},
+            'calibrator': {'effective_slope_step_bps': 1.0, 'residual_mad_bps': 15.0, 'max_abs_mu_bps': 150.0, 'funding_already_deducted_in_target': True},
+            'optimizer_policy': {'horizon_weights': [0.0, 0.4, 0.6], 'rebal_hours': 8, 'max_weight': 0.12, 'max_gross_leverage': 1.0},
+        },
+    },
+    artifact_files_by_arm={'arm0': {'w.npz': {'sha256': 'b' * 64, 'bytes': 128}}},
+    feature_spec={'n_feats': 52},
+    effective_trial_count=50,
+    val_obs_count=456,
+    min_dsr_gate=0.65,
+)
+assert pb_blocked_dsr['promotable'] is False and pb_blocked_dsr['promotion_status'] == 'NO_PROMOTION'
+assert any('val_dsr_below_multiple_testing_gate' in r for r in pb_blocked_dsr['rejection_reasons'])
+
+# (c) LearningDirective automated backflow -> triage_historical_factors (including canonical MondayV3 summary/falsifiedClaim)
+rng = np.random.default_rng(99)
+recs = backflow_learning_directives_and_negative_bundles(
+    directives=[
+        {'directiveId': 'gov:dir:1', 'factorId': 'f_fee', 'lessonSummary': 'Positive gross edge but standalone手续费/换手 too high'},
+        {'directiveId': 'gov:dir:2', 'factorId': 'f_leak', 'lessonSummary': 'Lookahead future window leak detected'},
+        {
+            'properties': {
+                'directiveId': 'gov:dir:v3-canon-leak',
+                'summary': 'Unshifted future close caused lookahead leakage in validation',
+                'falsifiedClaim': 'Causal 24h reversal edge',
+            },
+        },
+    ],
+    factor_values_by_id={
+        'f_fee': rng.standard_normal((8, 64)).astype(np.float32),
+        'f_leak': rng.standard_normal((8, 64)).astype(np.float32),
+        'gov:dir:v3-canon-leak': rng.standard_normal((8, 64)).astype(np.float32),
+    },
+)
+tri = triage_historical_factors(recs)
+assert [m['factor_id'] for m in tri['admitted']] == ['f_fee']
+assert sorted([m['factor_id'] for m in tri['quarantined']]) == ['f_leak', 'gov:dir:v3-canon-leak']
+
+# (d) Shared DSR inputs match identically between promotion decision and recorded multiple_testing summary
+pb_dsr_parity = build_policy_bundle_v1(
+    study_id='r28-dsr-parity',
+    dataset_snapshot_digest='c' * 64,
+    sealed_holdout_from='2026-12-08T00:00:00Z',
+    data_window=['2026-06-01T00:00:00Z', '2026-12-01T00:00:00Z'],
+    symbols=['BTCUSDT', 'ETHUSDT'],
+    candidate_evaluations={
+        f'arm{i}': {
+            'model_family': 'ridge',
+            'val_net_metrics_6bp': {'sharpe': sh, 'ret_pct': 2.5, 'max_dd_pct': 2.0},
+            'blind_oos_net_metrics_6bp': {'ret_91d_pct': 3.0, 'mean_fold_sharpe': sh},
+            'calibrator': {'effective_slope_step_bps': 1.0, 'residual_mad_bps': 15.0, 'max_abs_mu_bps': 150.0, 'funding_already_deducted_in_target': True},
+            'optimizer_policy': {'horizon_weights': [0.0, 0.4, 0.6], 'rebal_hours': 8, 'max_weight': 0.12, 'max_gross_leverage': 1.0},
+        }
+        for i, sh in enumerate((3.0, 4.0, 5.0))
+    },
+    artifact_files_by_arm={f'arm{i}': {'w.npz': {'sha256': 'd' * 64, 'bytes': 128}} for i in range(3)},
+    feature_spec={'n_feats': 52},
+    effective_trial_count=3,
+    val_obs_count=456,
+    min_dsr_gate=0.65,
+)
+assert pb_dsr_parity['promotable'] is True
+assert pb_dsr_parity['promotable'] == pb_dsr_parity['multiple_testing']['gate_passed']
+
+# (e) simulate_cost_aware_xs_portfolio charges spread and quadratic impact to realized cashflows & terminal close
+from lib.weak_signal_optimizer import simulate_cost_aware_xs_portfolio
+import ablation_r28_af_runner as ab_mod
+ns_s, T_s = 6, 48
+scores_s = np.zeros((ns_s, T_s))
+scores_s[0, :] = 12.0
+scores_s[-1, :] = -12.0
+rv_s = np.full((ns_s, T_s), 25.0)
+close_s = np.full((ns_s, T_s), 100.0)
+fb_s = np.zeros((ns_s, T_s))
+cal_s = {'effective_slope_step_bps': 4.0, 'residual_mad_bps': 10.0, 'max_abs_mu_bps': 200.0, 'funding_already_deducted_in_target': True}
+sim_base_f = simulate_cost_aware_xs_portfolio(
+    scores_s, rv_s, close_s, fb_s, calibrator=cal_s, rebal_hours=8, fee_rt_bps=4.0,
+    risk_aversion=0.001, uncertainty_aversion=0.0, max_weight=0.30,
+)
+sim_extra_f = simulate_cost_aware_xs_portfolio(
+    scores_s, rv_s, close_s, fb_s, calibrator=cal_s, rebal_hours=8, fee_rt_bps=4.0,
+    risk_aversion=0.001, uncertainty_aversion=0.0, max_weight=0.30,
+    spread_cost_multiplier=0.5, symbol_spread_bps_panel=np.full((ns_s, T_s), 4.0),
+    impact_bps_at_unit_turnover=6.0,
+)
+assert sim_extra_f['n_rebalances'] >= 1
+assert sim_extra_f['fee_drag_pct'] > sim_base_f['fee_drag_pct']
+assert sim_extra_f['ret_pct'] < sim_base_f['ret_pct']
+
+# Legacy simulator strictly enforces max_weight=0.12 even on a concentrated 1-of-36 spike
+# and charges the exact same realized spread + quadratic impact friction model when trading
+al_spike = np.zeros((36, 24))
+al_spike[0, :] = 100.0
+sim_leg = ab_mod.simulate_legacy_scale_invariant_portfolio(
+    al_spike, np.full((36, 24), 30.0), np.full((36, 24), 100.0), np.zeros((36, 24)),
+    rebal_hours=8, smooth=1.0, fee_rt_bps=0.0, max_weight=0.12,
+)
+assert sim_leg['avg_gross_leverage'] <= 1.0 + 1e-6
+
+al_cross = np.tile(np.linspace(-20.0, 20.0, 36)[:, None], (1, 24))
+sim_leg_base = ab_mod.simulate_legacy_scale_invariant_portfolio(
+    al_cross, np.full((36, 24), 30.0), np.full((36, 24), 100.0), np.zeros((36, 24)),
+    rebal_hours=8, smooth=0.35, fee_rt_bps=4.0, max_weight=0.12,
+)
+sim_leg_fric = ab_mod.simulate_legacy_scale_invariant_portfolio(
+    al_cross, np.full((36, 24), 30.0), np.full((36, 24), 100.0), np.zeros((36, 24)),
+    rebal_hours=8, smooth=0.35, fee_rt_bps=4.0, max_weight=0.12,
+    symbol_spread_bps_panel=np.full((36, 24), 4.0), spread_cost_multiplier=0.35, impact_bps_at_unit_turnover=4.0,
+)
+assert sim_leg_base['avg_gross_leverage'] > 0.3
+assert sim_leg_fric['fee_drag_pct'] > sim_leg_base['fee_drag_pct']
+assert abs((sim_leg_fric['price_pnl_pct'] + sim_leg_fric['funding_pnl_pct'] - sim_leg_fric['fee_drag_pct']) - sim_leg_fric['ret_pct']) < 1e-2
+
+# (f) build_frozen_xs_allocator_policy_v1 emits valid 64-hex policy_sha256 for both Ridge and LightGBM
+pol_doc = build_frozen_xs_allocator_policy_v1(
+    policy_id='r28-canonical-52',
+    feature_names=R28_CANONICAL_FEATURE_NAMES_52,
+    horizons_hours=(4, 12, 24),
+    horizon_blend_weights=(0.2, 0.3, 0.5),
+    calibrator={'effective_slope_step_bps': 1.5, 'residual_mad_bps': 18.0, 'max_abs_mu_bps': 180.0, 'funding_already_deducted_in_target': True},
+    optimizer_policy={'rebal_hours': 8, 'risk_aversion': 0.003, 'max_weight': 0.12, 'max_gross_leverage': 1.0, 'btc_beta_risk_multiplier': 2.5},
+    linear_weights=np.zeros((52, 3), dtype=np.float32),
+)
+assert len(pol_doc['policy_sha256']) == 64 and pol_doc['optimizer']['btc_beta_risk_multiplier'] == 2.5
+
+print(json.dumps({'ok': True, 'mode': 'full_numpy'}))
+`;
+  const out = execFileSync('python3', ['-B', '-c', py], { cwd: REPO_ROOT, encoding: 'utf8' });
+  assert.equal(JSON.parse(out.trim()).ok, true);
+
+  // (g) InspectHoldoutWindow excludes EvaluationReports whose splitRef explicitly targets a non-overlapping split
+  const mockRowsByType = {
+    ValidationSplit: [
+      {
+        ref: { id: 'split:jan' },
+        properties: { splitId: 'split:jan', studyRef: 'study:1', role: 'validation', rangeFrom: '2026-01-01T00:00:00Z', rangeTo: '2026-01-31T00:00:00Z', frozen: true },
+      },
+      {
+        ref: { id: 'split:nov' },
+        properties: { splitId: 'split:nov', studyRef: 'study:1', role: 'validation', rangeFrom: '2026-11-01T00:00:00Z', rangeTo: '2026-11-30T00:00:00Z', frozen: true },
+      },
+    ],
+    EvaluationReport: [
+      {
+        ref: { id: 'eval:jan-only' },
+        properties: { studyRef: 'study:1', splitRef: 'split:jan' },
+      },
+      {
+        ref: { id: 'eval:nov-hit' },
+        properties: { studyRef: 'study:1', splitRef: 'split:nov' },
+      },
+    ],
+  };
+  const mockObjects = {
+    query: async ({ type, where }) => {
+      let items = mockRowsByType[type] ?? [];
+      if (where?.studyRef) {
+        items = items.filter((r) => r.properties?.studyRef === where.studyRef);
+      }
+      return { items, nextPageToken: null };
+    },
+  };
+  const holdoutRes = await v3Queries.InspectHoldoutWindow(
+    { study: { id: 'study:1' }, rangeFrom: '2026-11-01T00:00:00Z', rangeTo: '2026-11-30T00:00:00Z' },
+    { objects: mockObjects },
+  );
+  assert.equal(holdoutRes.sampleExposure.evaluationTrialCount, 1);
+  assert.equal(holdoutRes.sampleExposure.effectiveTrialCount, 2);
+
+  // (h) InspectHoldoutWindow scopes sample exposure to shared dataset/snapshot lineage (excludes unrelated NBA snapshot)
+  const datasetScopedRows = {
+    ValidationSplit: [
+      {
+        ref: { id: 'split:crypto:nov' },
+        properties: { splitId: 'split:crypto:nov', studyRef: 'study:crypto', role: 'validation', inputSnapshotResourceId: 'snap:bybit-36sym', rangeFrom: '2026-11-01T00:00:00Z', rangeTo: '2026-11-30T00:00:00Z', frozen: true },
+      },
+      {
+        ref: { id: 'split:nba:nov' },
+        properties: { splitId: 'split:nba:nov', studyRef: 'study:nba', role: 'validation', inputSnapshotResourceId: 'snap:polymarket-nba', rangeFrom: '2026-11-01T00:00:00Z', rangeTo: '2026-11-30T00:00:00Z', frozen: true },
+      },
+    ],
+    EvaluationReport: [],
+    Study: [],
+  };
+  const datasetScopedObjects = {
+    query: async ({ type, where }) => {
+      let items = datasetScopedRows[type] ?? [];
+      if (where?.studyRef) {
+        items = items.filter((r) => r.properties?.studyRef === where.studyRef);
+      }
+      return { items, nextPageToken: null };
+    },
+  };
+  const scopedRes = await v3Queries.InspectHoldoutWindow(
+    { study: { id: 'study:crypto' }, rangeFrom: '2026-11-01T00:00:00Z', rangeTo: '2026-11-30T00:00:00Z' },
+    { objects: datasetScopedObjects },
+  );
+  assert.equal(scopedRes.sampleExposure.distinctExposedStudyCount, 1);
+  assert.equal(scopedRes.sampleExposure.effectiveTrialCount, 1);
+  assert.equal(scopedRes.sampleExposure.expectedMaxSharpeNull, 0);
+});
