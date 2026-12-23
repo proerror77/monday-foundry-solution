@@ -44,6 +44,7 @@ from lib.weak_signal_optimizer import (
     compute_deflated_sharpe_ratio,
     fit_causal_return_calibrator,
     fit_purged_cv_xs_ridge,
+    project_dollar_neutral_capped_box,
     select_cost_aware_policy_on_inner_oof,
     simulate_cost_aware_xs_portfolio,
     triage_historical_factors,
@@ -478,19 +479,24 @@ def simulate_legacy_scale_invariant_portfolio(
                 raw -= np.mean(raw)
                 g = float(np.sum(np.abs(raw)))
                 w_tgt = np.zeros(ns, dtype=np.float64) if g <= 1e-12 else (raw / g)
-                for _ in range(6):
+                for _ in range(8):
                     w_tgt = np.clip(w_tgt, -max_weight, max_weight)
                     w_tgt -= np.mean(w_tgt)
                     g2 = float(np.sum(np.abs(w_tgt)))
-                    if g2 > 1e-12:
+                    if g2 > 1.0 + 1e-9:
                         w_tgt /= g2
+                w_tgt = project_dollar_neutral_capped_box(
+                    w_tgt,
+                    max_weight=max_weight,
+                    max_gross_leverage=1.0,
+                )
             w_cand = (1.0 - smooth) * w_smooth + smooth * w_tgt
-            w_cand -= np.mean(w_cand)
             w_cand = np.where(np.abs(w_cand - w_cur) < deadband, w_cur, w_cand)
-            w_cand -= np.mean(w_cand)
-            g_c = float(np.sum(np.abs(w_cand)))
-            if g_c > 1.0 + 1e-9:
-                w_cand /= g_c
+            w_cand = project_dollar_neutral_capped_box(
+                w_cand,
+                max_weight=max_weight,
+                max_gross_leverage=1.0,
+            )
             w_smooth = w_cand
             tgt_notional = w_cand * prev_eq
             trade_usd = float(np.sum(np.abs(tgt_notional - notional)))
@@ -671,10 +677,21 @@ def run_ablation_af(npz_path: Path, out_dir: Path, allow_gsutil_download: bool =
             if is_last:
                 last_val_6bp[arm_key] = v6
                 last_meta[arm_key] = {
-                    "calibrator": {"effective_slope_step_bps": 1.0, "residual_mad_bps": 20.0, "max_abs_mu_bps": 200.0, "funding_already_deducted_in_target": True},
-                    "optimizer_policy": {"horizon_weights": [0.0, 0.4, 0.6], "rebal_hours": 8, "max_weight": 0.12, "max_gross_leverage": 1.0},
+                    "calibrator": None,
+                    "optimizer_policy": {
+                        "sizing_mode": "legacy_scale_invariant_rank_inv_vol",
+                        "horizon_weights": [0.0, 0.4, 0.6],
+                        "rebal_hours": 8,
+                        "smooth": 0.35,
+                        "max_weight": 0.12,
+                        "max_gross_leverage": 1.0,
+                    },
                 }
-                last_weights[arm_key] = {"weights": w_use, "feature_count": tab_base.shape[2]}
+                last_weights[arm_key] = {
+                    "weights": w_use,
+                    "feature_count": tab_base.shape[2],
+                    "rust_xs_policy_compatible": False,
+                }
 
         # Cost-Aware Arms B, D, E, F (calibrated & policy-selected strictly on inner-train OOF!)
         for arm_key, tab_use, fit_obj in (
@@ -755,6 +772,11 @@ def run_ablation_af(npz_path: Path, out_dir: Path, allow_gsutil_download: bool =
                     "weights": fit_obj["weights"],
                     "selected_lambdas": fit_obj["selected_lambdas"],
                     "feature_count": tab_use.shape[2],
+                    # Only emit executable FrozenXsAllocatorPolicyV1 when 100% of trained features
+                    # and optimizer semantics are natively represented in FrozenXsAllocatorPolicyV1
+                    # (never drop historical weak-factor columns from E or F).
+                    "rust_xs_policy_compatible": arm_key
+                    in ("B_fixed_ridge_cost_aware_opt", "D_purged_cv_ridge_cost_aware_opt"),
                 }
 
     comp_4bp = {k: _compound_fold_metrics(fold_oos_4bp[k], oos_total_hours) for k, _ in arm_specs}
@@ -814,35 +836,24 @@ def run_ablation_af(npz_path: Path, out_dir: Path, allow_gsutil_download: bool =
         np.savez_compressed(w_path, weights=w_info["weights"])
         mat_files[win] = {w_path.name: {"sha256": sha256_file(w_path), "bytes": w_path.stat().st_size}}
 
-        # When winning arm uses Rust-executable features (52 base or 52 base + 5 canonical relational),
-        # also emit FrozenXsAllocatorPolicyV1 JSON ready for `monday-bundle-sign compile-v3-xs-policy-bundle`!
+        # Emit FrozenXsAllocatorPolicyV1 ONLY when the winning arm uses cost-aware sizing AND
+        # 100% of its trained feature columns are natively executable in Rust without dropping weak factors.
         w_arr = np.asarray(w_info["weights"], dtype=np.float64)
-        if w_arr.shape[0] == 52:
-            f_names = list(R28_CANONICAL_FEATURE_NAMES_52)
-            w_rust = w_arr
-        else:
-            # Project/slice onto the 52 base + 5 relational canonical Rust runtime features
-            f_names = list(R28_CANONICAL_FEATURE_NAMES_52) + (
-                list(mats["rel_feature_names"]) if win == "F_plus_pit_ontology_relational" else []
+        if bool(w_info.get("rust_xs_policy_compatible")) and w_arr.shape[0] == len(R28_CANONICAL_FEATURE_NAMES_52):
+            frozen_pol = build_frozen_xs_allocator_policy_v1(
+                policy_id=f"r28-af-{win.lower()}",
+                feature_names=list(R28_CANONICAL_FEATURE_NAMES_52),
+                horizons_hours=HORIZONS,
+                horizon_blend_weights=last_meta[win]["optimizer_policy"]["horizon_weights"],
+                calibrator=last_meta[win]["calibrator"],
+                optimizer_policy=last_meta[win]["optimizer_policy"],
+                linear_weights=w_arr,
+                one_way_cost_bps=3.0,
             )
-            if win == "F_plus_pit_ontology_relational":
-                w_rust = np.concatenate([w_arr[:52, :], w_arr[-5:, :]], axis=0)
-            else:
-                w_rust = w_arr[:52, :]
-        frozen_pol = build_frozen_xs_allocator_policy_v1(
-            policy_id=f"r28-af-{win.lower()}",
-            feature_names=f_names,
-            horizons_hours=HORIZONS,
-            horizon_blend_weights=last_meta[win]["optimizer_policy"]["horizon_weights"],
-            calibrator=last_meta[win]["calibrator"],
-            optimizer_policy=last_meta[win]["optimizer_policy"],
-            linear_weights=w_rust,
-            one_way_cost_bps=3.0,
-        )
-        fp_path = out_dir / "frozen_xs_allocator_policy_v1.json"
-        fp_path.write_text(json.dumps(frozen_pol, indent=2, sort_keys=True) + "\n")
-        alloc_pol_sha = frozen_pol["policy_sha256"]
-        mat_files[win][fp_path.name] = {"sha256": sha256_file(fp_path), "bytes": fp_path.stat().st_size}
+            fp_path = out_dir / "frozen_xs_allocator_policy_v1.json"
+            fp_path.write_text(json.dumps(frozen_pol, indent=2, sort_keys=True) + "\n")
+            alloc_pol_sha = frozen_pol["policy_sha256"]
+            mat_files[win][fp_path.name] = {"sha256": sha256_file(fp_path), "bytes": fp_path.stat().st_size}
 
     final_pb = build_policy_bundle_v1(
         study_id="foundry-r28-af-ablation-v1",

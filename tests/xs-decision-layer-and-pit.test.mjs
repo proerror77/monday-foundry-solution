@@ -1462,23 +1462,91 @@ pb_blocked_dsr = build_policy_bundle_v1(
 assert pb_blocked_dsr['promotable'] is False and pb_blocked_dsr['promotion_status'] == 'NO_PROMOTION'
 assert any('val_dsr_below_multiple_testing_gate' in r for r in pb_blocked_dsr['rejection_reasons'])
 
-# (c) LearningDirective automated backflow -> triage_historical_factors
+# (c) LearningDirective automated backflow -> triage_historical_factors (including canonical MondayV3 summary/falsifiedClaim)
 rng = np.random.default_rng(99)
 recs = backflow_learning_directives_and_negative_bundles(
     directives=[
         {'directiveId': 'gov:dir:1', 'factorId': 'f_fee', 'lessonSummary': 'Positive gross edge but standalone手续费/换手 too high'},
         {'directiveId': 'gov:dir:2', 'factorId': 'f_leak', 'lessonSummary': 'Lookahead future window leak detected'},
+        {
+            'properties': {
+                'directiveId': 'gov:dir:v3-canon-leak',
+                'summary': 'Unshifted future close caused lookahead leakage in validation',
+                'falsifiedClaim': 'Causal 24h reversal edge',
+            },
+        },
     ],
     factor_values_by_id={
         'f_fee': rng.standard_normal((8, 64)).astype(np.float32),
         'f_leak': rng.standard_normal((8, 64)).astype(np.float32),
+        'gov:dir:v3-canon-leak': rng.standard_normal((8, 64)).astype(np.float32),
     },
 )
 tri = triage_historical_factors(recs)
 assert [m['factor_id'] for m in tri['admitted']] == ['f_fee']
-assert [m['factor_id'] for m in tri['quarantined']] == ['f_leak']
+assert sorted([m['factor_id'] for m in tri['quarantined']]) == ['f_leak', 'gov:dir:v3-canon-leak']
 
-# (d) build_frozen_xs_allocator_policy_v1 emits valid 64-hex policy_sha256 for both Ridge and LightGBM
+# (d) Shared DSR inputs match identically between promotion decision and recorded multiple_testing summary
+pb_dsr_parity = build_policy_bundle_v1(
+    study_id='r28-dsr-parity',
+    dataset_snapshot_digest='c' * 64,
+    sealed_holdout_from='2026-12-08T00:00:00Z',
+    data_window=['2026-06-01T00:00:00Z', '2026-12-01T00:00:00Z'],
+    symbols=['BTCUSDT', 'ETHUSDT'],
+    candidate_evaluations={
+        f'arm{i}': {
+            'model_family': 'ridge',
+            'val_net_metrics_6bp': {'sharpe': sh, 'ret_pct': 2.5, 'max_dd_pct': 2.0},
+            'blind_oos_net_metrics_6bp': {'ret_91d_pct': 3.0, 'mean_fold_sharpe': sh},
+            'calibrator': {'effective_slope_step_bps': 1.0, 'residual_mad_bps': 15.0, 'max_abs_mu_bps': 150.0, 'funding_already_deducted_in_target': True},
+            'optimizer_policy': {'horizon_weights': [0.0, 0.4, 0.6], 'rebal_hours': 8, 'max_weight': 0.12, 'max_gross_leverage': 1.0},
+        }
+        for i, sh in enumerate((3.0, 4.0, 5.0))
+    },
+    artifact_files_by_arm={f'arm{i}': {'w.npz': {'sha256': 'd' * 64, 'bytes': 128}} for i in range(3)},
+    feature_spec={'n_feats': 52},
+    effective_trial_count=3,
+    val_obs_count=456,
+    min_dsr_gate=0.65,
+)
+assert pb_dsr_parity['promotable'] is True
+assert pb_dsr_parity['promotable'] == pb_dsr_parity['multiple_testing']['gate_passed']
+
+# (e) simulate_cost_aware_xs_portfolio charges spread and quadratic impact to realized cashflows & terminal close
+from lib.weak_signal_optimizer import simulate_cost_aware_xs_portfolio
+import ablation_r28_af_runner as ab_mod
+ns_s, T_s = 6, 48
+scores_s = np.zeros((ns_s, T_s))
+scores_s[0, :] = 12.0
+scores_s[-1, :] = -12.0
+rv_s = np.full((ns_s, T_s), 25.0)
+close_s = np.full((ns_s, T_s), 100.0)
+fb_s = np.zeros((ns_s, T_s))
+cal_s = {'effective_slope_step_bps': 4.0, 'residual_mad_bps': 10.0, 'max_abs_mu_bps': 200.0, 'funding_already_deducted_in_target': True}
+sim_base_f = simulate_cost_aware_xs_portfolio(
+    scores_s, rv_s, close_s, fb_s, calibrator=cal_s, rebal_hours=8, fee_rt_bps=4.0,
+    risk_aversion=0.001, uncertainty_aversion=0.0, max_weight=0.30,
+)
+sim_extra_f = simulate_cost_aware_xs_portfolio(
+    scores_s, rv_s, close_s, fb_s, calibrator=cal_s, rebal_hours=8, fee_rt_bps=4.0,
+    risk_aversion=0.001, uncertainty_aversion=0.0, max_weight=0.30,
+    spread_cost_multiplier=0.5, symbol_spread_bps_panel=np.full((ns_s, T_s), 4.0),
+    impact_bps_at_unit_turnover=6.0,
+)
+assert sim_extra_f['n_rebalances'] >= 1
+assert sim_extra_f['fee_drag_pct'] > sim_base_f['fee_drag_pct']
+assert sim_extra_f['ret_pct'] < sim_base_f['ret_pct']
+
+# Legacy simulator strictly enforces max_weight=0.12 even on a concentrated 1-of-36 spike
+al_spike = np.zeros((36, 24))
+al_spike[0, :] = 100.0
+sim_leg = ab_mod.simulate_legacy_scale_invariant_portfolio(
+    al_spike, np.full((36, 24), 30.0), np.full((36, 24), 100.0), np.zeros((36, 24)),
+    rebal_hours=8, smooth=1.0, fee_rt_bps=0.0, max_weight=0.12,
+)
+assert sim_leg['avg_gross_leverage'] <= 1.0 + 1e-6
+
+# (f) build_frozen_xs_allocator_policy_v1 emits valid 64-hex policy_sha256 for both Ridge and LightGBM
 pol_doc = build_frozen_xs_allocator_policy_v1(
     policy_id='r28-canonical-52',
     feature_names=R28_CANONICAL_FEATURE_NAMES_52,
@@ -1494,4 +1562,43 @@ print(json.dumps({'ok': True, 'mode': 'full_numpy'}))
 `;
   const out = execFileSync('python3', ['-B', '-c', py], { cwd: REPO_ROOT, encoding: 'utf8' });
   assert.equal(JSON.parse(out.trim()).ok, true);
+
+  // (g) InspectHoldoutWindow excludes EvaluationReports whose splitRef explicitly targets a non-overlapping split
+  const mockRowsByType = {
+    ValidationSplit: [
+      {
+        ref: { id: 'split:jan' },
+        properties: { splitId: 'split:jan', studyRef: 'study:1', role: 'validation', rangeFrom: '2026-01-01T00:00:00Z', rangeTo: '2026-01-31T00:00:00Z', frozen: true },
+      },
+      {
+        ref: { id: 'split:nov' },
+        properties: { splitId: 'split:nov', studyRef: 'study:1', role: 'validation', rangeFrom: '2026-11-01T00:00:00Z', rangeTo: '2026-11-30T00:00:00Z', frozen: true },
+      },
+    ],
+    EvaluationReport: [
+      {
+        ref: { id: 'eval:jan-only' },
+        properties: { studyRef: 'study:1', splitRef: 'split:jan' },
+      },
+      {
+        ref: { id: 'eval:nov-hit' },
+        properties: { studyRef: 'study:1', splitRef: 'split:nov' },
+      },
+    ],
+  };
+  const mockObjects = {
+    query: async ({ type, where }) => {
+      let items = mockRowsByType[type] ?? [];
+      if (where?.studyRef) {
+        items = items.filter((r) => r.properties?.studyRef === where.studyRef);
+      }
+      return { items, nextPageToken: null };
+    },
+  };
+  const holdoutRes = await v3Queries.InspectHoldoutWindow(
+    { study: { id: 'study:1' }, rangeFrom: '2026-11-01T00:00:00Z', rangeTo: '2026-11-30T00:00:00Z' },
+    { objects: mockObjects },
+  );
+  assert.equal(holdoutRes.sampleExposure.evaluationTrialCount, 1);
+  assert.equal(holdoutRes.sampleExposure.effectiveTrialCount, 2);
 });

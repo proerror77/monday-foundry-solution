@@ -3077,9 +3077,16 @@ const queries = {
     );
     const matchingEvals = allEvaluations.filter((ev) => {
       const ep = ev.properties ?? {};
-      if (ep.splitRef && exposedSplitIds.has(ep.splitRef)) return true;
-      if (ep.studyRef && exposedStudyIds.has(ep.studyRef)) return true;
-      if (ep.windowStart && ep.windowEnd && overlaps(ep.windowStart, ep.windowEnd)) return true;
+      const splitRef = typeof ep.splitRef === 'string' ? ep.splitRef.trim() : '';
+      if (splitRef.length > 0) {
+        return exposedSplitIds.has(splitRef);
+      }
+      if (ep.windowStart && ep.windowEnd) {
+        return overlaps(ep.windowStart, ep.windowEnd);
+      }
+      if (ep.studyRef && exposedStudyIds.has(ep.studyRef)) {
+        return true;
+      }
       return false;
     });
     const effectiveTrialCount = Math.max(1, exposedSplits.length + matchingEvals.length);

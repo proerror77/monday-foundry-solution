@@ -924,6 +924,29 @@ def simulate_cost_aware_xs_portfolio(
         w_cur = notional / prev_eq
         fee_usd = 0.0
 
+        sp_t: Optional[np.ndarray] = None
+        if symbol_spread_bps_panel is not None:
+            sp_arr = np.asarray(symbol_spread_bps_panel, dtype=np.float64)
+            sp_t = sp_arr[:, t] if sp_arr.ndim == 2 else sp_arr
+
+        def _realized_friction_usd(trade_abs_usd_vec: np.ndarray, eq_ref: float, rv_col: np.ndarray) -> float:
+            tot_tr = float(np.sum(trade_abs_usd_vec))
+            if tot_tr <= 1e-12:
+                return 0.0
+            cost_usd = fee_one_way_frac * tot_tr
+            sp_mult_c = max(0.0, min(2.0, float(spread_cost_multiplier)))
+            if sp_mult_c > 0.0 and sp_t is not None:
+                sp_clean = np.maximum(np.nan_to_num(sp_t, nan=0.0), 0.0)
+                cost_usd += 1e-4 * float(np.sum((sp_mult_c * sp_clean) * trade_abs_usd_vec))
+            imp_u = max(0.0, float(impact_bps_at_unit_turnover))
+            if imp_u > 0.0 and eq_ref > 1e-12:
+                rv_clean = np.maximum(np.nan_to_num(rv_col, nan=50.0), 12.0)
+                med_rv_c = max(float(np.median(rv_clean)), 12.0)
+                kap_vec = imp_u * np.clip(rv_clean / med_rv_c, 0.5, 4.0)
+                dw_abs = trade_abs_usd_vec / eq_ref
+                cost_usd += 1e-4 * eq_ref * 0.5 * float(np.sum(kap_vec * (dw_abs * dw_abs)))
+            return cost_usd
+
         if t % rebal_hours == 0:
             mu_t, u_t = apply_return_calibrator(raw_scores[:, t], rv72_bps[:, t], calibrator)
             hist_lo = max(1, t - int(cov_lookback_hours) + 1)
@@ -944,10 +967,6 @@ def simulate_cost_aware_xs_portfolio(
                     rb_c = r_btc - float(np.mean(r_btc))
                     betas_t = np.clip((r_c @ rb_c) / (float(len(rb_c)) * v_btc), -3.5, 3.5)
                     mkt_var_t = v_btc * float(rebal_hours)
-            sp_t: Optional[np.ndarray] = None
-            if symbol_spread_bps_panel is not None:
-                sp_arr = np.asarray(symbol_spread_bps_panel, dtype=np.float64)
-                sp_t = sp_arr[:, t] if sp_arr.ndim == 2 else sp_arr
             decision = optimize_cost_aware_weights(
                 mu_step_bps=mu_t,
                 cov_step_bps2=cov_t,
@@ -974,9 +993,10 @@ def simulate_cost_aware_xs_portfolio(
             w_new = decision["weights"]
             tgt_notional = w_new * prev_eq
             # Execute trades strictly on tradable symbols; halted/missing-price symbols hold existing qty untouched
-            trade_usd = float(np.sum(np.abs(tgt_notional[valid_c0] - notional[valid_c0])))
+            trade_vec = np.where(valid_c0, np.abs(tgt_notional - notional), 0.0)
+            trade_usd = float(np.sum(trade_vec))
             if trade_usd / prev_eq > 1e-6:
-                fee_usd += fee_one_way_frac * trade_usd
+                fee_usd += _realized_friction_usd(trade_vec, prev_eq, rv72_bps[:, t])
                 tot_turnover += trade_usd / prev_eq
                 qty = np.where(valid_c0, tgt_notional / np.maximum(c0, 1e-12), qty)
                 n_rebal += 1
@@ -991,9 +1011,11 @@ def simulate_cost_aware_xs_portfolio(
         fund_pnl_usd = float(-np.dot(end_notional, fb_next))
 
         if t == length - 2:
-            close_usd = float(np.sum(np.abs(end_notional)))
+            close_vec = np.abs(end_notional)
+            close_usd = float(np.sum(close_vec))
             if close_usd > 1e-12:
-                fee_usd += fee_one_way_frac * close_usd
+                eq_end_ref = max(prev_eq + price_pnl_usd + fund_pnl_usd, 1e-6)
+                fee_usd += _realized_friction_usd(close_vec, eq_end_ref, rv72_bps[:, t])
                 tot_turnover += close_usd / prev_eq
 
         bar_pnl_usd = price_pnl_usd + fund_pnl_usd - fee_usd
@@ -1627,13 +1649,31 @@ def backflow_learning_directives_and_negative_bundles(
             continue
         seen_ids.add(fid)
         explicit_reason = str(props.get("failureReason") or "").strip()
+        directive_category = " ".join(
+            str(x)
+            for x in (
+                props.get("category"),
+                props.get("directiveType"),
+                props.get("failureMode"),
+                props.get("scope"),
+            )
+            if x
+        )
+        directive_text = " ".join(
+            str(x)
+            for x in (
+                props.get("summary"),
+                props.get("falsifiedClaim"),
+                props.get("title"),
+                props.get("ruleText"),
+                props.get("lessonSummary"),
+            )
+            if x
+        )
         reason = (
             explicit_reason
             if explicit_reason in HISTORICAL_FACTOR_DISPOSITIONS
-            else _classify_directive_text(
-                str(props.get("category") or ""),
-                f"{props.get('title') or ''} {props.get('ruleText') or props.get('lessonSummary') or ''}",
-            )
+            else _classify_directive_text(directive_category, directive_text)
         )
         arr = np.asarray(factor_values_by_id[fid], dtype=np.float32)
         prov_sha = hashlib.sha256(arr.tobytes()).hexdigest()
@@ -1708,6 +1748,28 @@ def build_policy_bundle_v1(
     if not dataset_snapshot_digest or len(dataset_snapshot_digest) != 64:
         raise ValueError("PolicyBundleV1 requires a 64-hex dataset_snapshot_digest")
 
+    all_val_sharpes = [
+        float((ev.get("val_net_metrics_6bp") or {}).get("sharpe", 0.0))
+        for _, ev in sorted(candidate_evaluations.items())
+        if math.isfinite(float((ev.get("val_net_metrics_6bp") or {}).get("sharpe", 0.0)))
+    ]
+    n_trials_eff = (
+        max(len(candidate_evaluations), int(effective_trial_count))
+        if effective_trial_count is not None
+        else max(1, len(candidate_evaluations))
+    )
+    sr_std = float(np.std(all_val_sharpes)) if len(all_val_sharpes) >= 3 else None
+    shared_sr_std_ann = sr_std if (sr_std is not None and sr_std > 0.05) else None
+
+    def _eval_xs_dsr(sharpe_val: float) -> Dict[str, Any]:
+        return compute_deflated_sharpe_ratio(
+            sharpe_val,
+            effective_trial_count=n_trials_eff,
+            n_obs=int(val_obs_count),
+            cross_trial_sr_std_ann=shared_sr_std_ann,
+            min_dsr_gate=float(min_dsr_gate) if effective_trial_count is not None else 0.0,
+        )
+
     def _check_xs_gates(arm_name: str, ev: Dict[str, Any]) -> List[str]:
         reasons: List[str] = []
         vm = ev.get("val_net_metrics_6bp") or {}
@@ -1723,12 +1785,7 @@ def build_policy_bundle_v1(
         if not (artifact_files_by_arm.get(arm_name) or {}):
             reasons.append(f"missing_serialized_weights_for_winning_arm:{arm_name}")
         if effective_trial_count is not None:
-            dsr_check = compute_deflated_sharpe_ratio(
-                v_sh,
-                effective_trial_count=int(effective_trial_count),
-                n_obs=int(val_obs_count),
-                min_dsr_gate=float(min_dsr_gate),
-            )
+            dsr_check = _eval_xs_dsr(v_sh)
             if not dsr_check["gate_passed"]:
                 reasons.append(
                     f"val_dsr_below_multiple_testing_gate:{dsr_check['deflated_sharpe_ratio']:.4f}<{min_dsr_gate:.4f}(trials={dsr_check['effective_trial_count']})"
@@ -1768,25 +1825,8 @@ def build_policy_bundle_v1(
     status = "PROMOTED_TO_SHADOW_CANDIDATE" if promotable else "NO_PROMOTION"
     winning_files = (artifact_files_by_arm.get(best_arm) or {}) if (promotable and best_arm) else {}
 
-    all_val_sharpes = [
-        float((ev.get("val_net_metrics_6bp") or {}).get("sharpe", 0.0))
-        for _, _, ev in ranked
-        if math.isfinite(float((ev.get("val_net_metrics_6bp") or {}).get("sharpe", 0.0)))
-    ]
-    n_trials_eff = (
-        max(len(ranked), int(effective_trial_count))
-        if effective_trial_count is not None
-        else max(1, len(ranked))
-    )
     best_val_sh = float(((best_ev.get("val_net_metrics_6bp") or {}).get("sharpe", 0.0))) if best_arm else 0.0
-    sr_std = float(np.std(all_val_sharpes)) if len(all_val_sharpes) >= 3 else None
-    mt_summary = compute_deflated_sharpe_ratio(
-        best_val_sh,
-        effective_trial_count=n_trials_eff,
-        n_obs=int(val_obs_count),
-        cross_trial_sr_std_ann=sr_std if (sr_std is not None and sr_std > 0.05) else None,
-        min_dsr_gate=float(min_dsr_gate) if effective_trial_count is not None else 0.0,
-    )
+    mt_summary = _eval_xs_dsr(best_val_sh)
 
     payload_without_hash: Dict[str, Any] = {
         "schema_version": POLICY_BUNDLE_SCHEMA_V1,
@@ -2034,6 +2074,28 @@ def build_general_policy_bundle_v1(
     if not dataset_snapshot_digest or len(dataset_snapshot_digest) != 64:
         raise ValueError("PolicyBundleV1 requires a 64-hex dataset_snapshot_digest")
 
+    gen_val_sharpes = [
+        float((ev.get("val_gate_metrics") or {}).get("sharpe", 0.0))
+        for _, ev in sorted(candidate_evaluations.items())
+        if math.isfinite(float((ev.get("val_gate_metrics") or {}).get("sharpe", 0.0)))
+    ]
+    gen_trials_eff = (
+        max(len(candidate_evaluations), int(effective_trial_count))
+        if effective_trial_count is not None
+        else max(1, len(candidate_evaluations))
+    )
+    gen_sr_std = float(np.std(gen_val_sharpes)) if len(gen_val_sharpes) >= 3 else None
+    gen_shared_sr_std_ann = gen_sr_std if (gen_sr_std is not None and gen_sr_std > 0.05) else None
+
+    def _eval_gen_dsr(sharpe_val: float) -> Dict[str, Any]:
+        return compute_deflated_sharpe_ratio(
+            sharpe_val,
+            effective_trial_count=gen_trials_eff,
+            n_obs=int(val_obs_count),
+            cross_trial_sr_std_ann=gen_shared_sr_std_ann,
+            min_dsr_gate=float(min_dsr_gate) if effective_trial_count is not None else 0.0,
+        )
+
     def _check_general_gates(arm_name: str, ev: Dict[str, Any]) -> List[str]:
         reasons: List[str] = []
         vm = ev.get("val_gate_metrics") or {}
@@ -2052,12 +2114,7 @@ def build_general_policy_bundle_v1(
         if not (artifact_files_by_arm.get(arm_name) or {}):
             reasons.append(f"missing_serialized_weights_for_winning_arm:{arm_name}")
         if effective_trial_count is not None:
-            dsr_check = compute_deflated_sharpe_ratio(
-                v_sh,
-                effective_trial_count=int(effective_trial_count),
-                n_obs=int(val_obs_count),
-                min_dsr_gate=float(min_dsr_gate),
-            )
+            dsr_check = _eval_gen_dsr(v_sh)
             if not dsr_check["gate_passed"]:
                 reasons.append(
                     f"val_dsr_below_multiple_testing_gate:{dsr_check['deflated_sharpe_ratio']:.4f}<{min_dsr_gate:.4f}(trials={dsr_check['effective_trial_count']})"
