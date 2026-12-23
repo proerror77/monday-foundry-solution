@@ -253,9 +253,9 @@ export function loadBuiltMondayV3Package(packageDir = DEFAULT_V3_PACKAGE_DIR) {
 
 function defaultV3ViewsFor(model) {
   const candidates = [
-    { id: 'underlyings', title: '底层标的原语与事件树', kind: 'list', objectType: 'Underlying', columns: ['underlyingId', 'title', 'symbol', 'kind', 'assetClass'] },
-    { id: 'instruments', title: '标准收益与合成合约', kind: 'list', objectType: 'Instrument', columns: ['instrumentId', 'title', 'productKind', 'payoffShape', 'status'] },
-    { id: 'markets', title: '全网具体市场与流动性池', kind: 'list', objectType: 'Market', columns: ['marketId', 'title', 'venueRef', 'instrumentRef', 'marketMechanism', 'feePpm'] },
+    { id: 'underlyings', title: '标的资产与事件列表', kind: 'list', objectType: 'Underlying', columns: ['underlyingId', 'title', 'symbol', 'kind', 'assetClass'] },
+    { id: 'instruments', title: '标准合约品种列表', kind: 'list', objectType: 'Instrument', columns: ['instrumentId', 'title', 'productKind', 'payoffShape', 'status'] },
+    { id: 'markets', title: '交易市场与盘口列表', kind: 'list', objectType: 'Market', columns: ['marketId', 'title', 'venueRef', 'instrumentRef', 'marketMechanism', 'feePpm'] },
     { id: 'opportunities', title: '全范式交易机会与成本核查', kind: 'list', objectType: 'Opportunity', columns: ['opportunityId', 'title', 'opportunityFamily', 'estimatedEdgeBps', 'estimatedCostBps', 'costCoverage', 'executable'] },
     {
       id: 'trading-mandates',

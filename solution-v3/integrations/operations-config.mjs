@@ -69,31 +69,75 @@ export function buildV3OperationsSpec() {
     },
   ];
 
-  // Curated Chinese Workbench ObjectViews matching @mdn-foundry/engine `objectViewSchema`
+  // Curated Chinese Workbench ObjectViews covering all 28 core business objects (zero raw *Ref backing columns)
   const objectViews = [
+    // Domain 1: Market (7)
     {
-      type: 'TradingMandate',
-      title: '前线驻场作战令总览',
+      type: 'Underlying',
+      title: '标的资产与事件视图',
       properties: [
-        'mandateId', 'title', 'environment', 'state', 'desiredState', 'observedState',
-        'syncDriftStatus', 'heartbeatAgeSeconds', 'configDigest', 'observedDigest',
-        'computeEndpointResourceId', 'observedAt', 'markout16sAvg5', 'reviewCount',
+        'symbol', 'kind', 'assetClass', 'instrumentCount',
+        'eventOutcomeSpace', 'expectedResolutionAt',
       ],
       links: [
-        'program', 'portfolio', 'marginAccounts', 'targetMarkets', 'riskPolicy',
-        'lastReceipt', 'lastTelemetry', 'positionGroups', 'discoveredOpportunities', 'reviews',
+        'instruments', 'quotedInstruments', 'settlementUnits', 'programs',
+        'mutuallyExclusives', 'exclusivePeers', 'implies', 'impliedByEvents',
       ],
-      actions: [
-        'UpdateTradingMandateConfig', 'ApproveMandate', 'RejectMandate', 'ActivateMandate',
-        'RecordMandateHeartbeat', 'RequestSuspendMandate', 'RequestRetireMandate', 'OpenOperationalReview',
+      actions: [],
+    },
+    {
+      type: 'SettlementUnit',
+      title: '资产托管载体与跨链拓扑视图',
+      properties: [
+        'custodyModel', 'decimals', 'bridgeLatencySec', 'chainId', 'contractAddress',
       ],
+      links: [
+        'underlying', 'custodyVenue', 'outboundCorridors', 'inboundCorridors',
+        'baseMarkets', 'quoteMarkets', 'balances',
+      ],
+      actions: [],
+    },
+    {
+      type: 'TransferCorridor',
+      title: '充提与跨链通道实时状态视图',
+      properties: [
+        'corridorKind', 'status', 'feeUsd', 'etaSeconds', 'minAmountUsd',
+        'asOf', 'knownAt', 'sourceSystem', 'evidenceDigest',
+      ],
+      links: ['fromUnit', 'toUnit', 'reviews'],
+      actions: ['OpenOperationalReview'],
+    },
+    {
+      type: 'Instrument',
+      title: '标准合约品种条款视图',
+      properties: [
+        'productKind', 'payoffShape', 'status', 'listedMarketCount',
+        'derivativeSpec', 'predictionSpec', 'syntheticFormula',
+      ],
+      links: [
+        'underlying', 'quoteUnderlying', 'markets',
+        'parityPeers', 'parityCounterparts', 'componentInstruments', 'compositeParents',
+      ],
+      actions: [],
+    },
+    {
+      type: 'ExecutionVenue',
+      title: '交易场所与接口能力视图',
+      properties: [
+        'venueCode', 'kind', 'exchangeModel', 'status', 'timeRegime',
+        'settlementModel', 'custodyModel', 'rulesVersion', 'capabilities',
+        'networkFamily', 'chainId', 'settlementChainId', 'protocolId',
+        'slotDurationMs', 'finalityBlocks',
+      ],
+      links: ['markets', 'custodiedUnits', 'marginAccounts', 'apiSurfaces', 'apiChangeNotices'],
+      actions: [],
     },
     {
       type: 'Market',
-      title: '具体市场与流动性池盘口视图',
+      title: '交易市场与盘口规格视图',
       properties: [
-        'marketId', 'title', 'venueSymbol', 'marketMechanism', 'timeRegime',
-        'feePpm', 'status', 'poolId', 'priceSeriesRef', 'fundingSeriesRef', 'spreadBpsAvg5',
+        'venueSymbol', 'status', 'marketMechanism', 'timeRegime', 'feePpm',
+        'poolId', 'precisionSpec', 'priceSeriesRef', 'fundingSeriesRef', 'spreadBpsAvg5',
       ],
       links: [
         'venue', 'instrument', 'baseUnit', 'quoteUnit', 'regimes',
@@ -102,87 +146,270 @@ export function buildV3OperationsSpec() {
       actions: [],
     },
     {
-      type: 'OperationalReview',
-      title: '异常拦截与复核工单处置台',
+      type: 'MarketRegime',
+      title: '市场体制与截面定价快照视图',
       properties: [
-        'reviewId', 'title', 'targetType', 'targetId', 'triggerCategory',
-        'severity', 'status', 'assessment', 'recommendations', 'openedBy', 'openedAt',
+        'regimeState', 'midPrice', 'bidPrice', 'askPrice', 'spreadBps',
+        'fundingRateBpsPerHour', 'fundingIntervalHours', 'fundingAprPct', 'nextFundingAt',
+        'pricingSurface', 'eventAt', 'knownAt', 'sourceSystem', 'evidenceDigest',
       ],
-      links: [
-        'mandate', 'program', 'marketRegime', 'corridor', 'opportunity',
-        'marginAccount', 'positionGroup', 'study', 'apiSurface', 'apiChangeNotice',
-      ],
-      actions: ['AdvanceOperationalReview'],
+      links: ['market', 'reviews'],
+      actions: ['OpenOperationalReview'],
     },
+
+    // Domain 2: Opportunity (2)
     {
       type: 'Opportunity',
-      title: '全范式交易机会与摩擦成本审计',
+      title: '交易机会候选与摩擦成本审计',
       properties: [
-        'opportunityId', 'title', 'paradigm', 'opportunityFamily', 'horizonKind',
-        'estimatedEdgeBps', 'estimatedCostBps', 'netEdgeBps', 'costCoverage',
-        'riskState', 'rejectionReason', 'executable', 'legCount', 'detectedAt',
+        'paradigm', 'opportunityFamily', 'horizonKind', 'legCount',
+        'principal', 'estimatedEdgeBps', 'estimatedCostBps', 'netEdgeBps',
+        'costCoverage', 'costBreakdown', 'decayWindow', 'riskProfile',
+        'riskState', 'rejectionReason', 'triageNotes', 'atomicRequired', 'isBenchmark',
+        'executable', 'detectedAt', 'knownAt', 'sourceSystem', 'evidenceDigest',
       ],
-      links: ['mandate', 'program', 'legs', 'reviews'],
+      links: ['legs', 'mandate', 'program', 'reviews'],
       actions: ['UpdateOpportunityCostAssumption', 'RecordOpportunityTriage', 'OpenOperationalReview'],
     },
     {
-      type: 'PlaybookProgram',
-      title: '可执行剧本程序与编译血缘',
+      type: 'OpportunityLeg',
+      title: '机会执行路径腿明细视图',
       properties: [
-        'programId', 'title', 'archetype', 'paradigm', 'upstreamHealth',
-        'sealedEvaluationConclusion', 'sealedEvaluationHash', 'sealedEvaluationEvidenceDigest',
-        'objective', 'applicableRegimes', 'modelArtifactResourceId', 'codeDigest', 'mandateCount',
+        'legIndex', 'role', 'mechanic', 'side', 'size',
+        'entryPrice', 'exitPrice', 'verificationMethod', 'entryAt', 'exitAt',
+      ],
+      links: ['opportunity', 'market'],
+      actions: [],
+    },
+
+    // Domain 3: Strategy (3)
+    {
+      type: 'PlaybookProgram',
+      title: '策略剧本程序与编译血缘视图',
+      properties: [
+        'archetype', 'paradigm', 'upstreamHealth', 'mandateCount',
+        'objective', 'applicableRegimes', 'executionRules',
+        'modelArtifactResourceId', 'factorAstJson',
+        'codeDigest', 'parameterDigest', 'bundleDigest',
+        'sealedEvaluationConclusion', 'sealedEvaluationHash',
+        'sealedEvaluationEvidenceDigest', 'sealedEvaluationAttestedBy',
+        'sealedEvaluationAttestedAt', 'knownAt',
       ],
       links: ['targetUnderlyings', 'addressedDirectives', 'mandates', 'evaluations', 'matchedOpportunities', 'reviews'],
       actions: ['RecordProgramEvaluationAttestation', 'OpenOperationalReview'],
     },
     {
-      type: 'MarginAccount',
-      title: '隔离保证金池与账实对账看板',
+      type: 'ExecutionReceipt',
+      title: '前线宿主机验签执行回执视图',
       properties: [
-        'accountId', 'title', 'accountMode', 'marginMode', 'equityUsd',
+        'mandateRef', 'operationId', 'status', 'sequence',
+        'providerRef', 'externalId', 'computeEndpointResourceId',
+        'observedAt', 'verifiedSource', 'payloadDigest',
+      ],
+      links: ['mandates'],
+      actions: [],
+    },
+    {
+      type: 'TradingMandate',
+      title: '前线驻场作战令总览',
+      properties: [
+        'environment', 'state', 'desiredState', 'observedState',
+        'syncDriftStatus', 'heartbeatAgeSeconds', 'allocatedCapital',
+        'computeEndpointResourceId', 'candidateBundleResourceId', 'requestedBy',
+        'configDigest', 'observedDigest', 'riskState', 'reviewCount',
+        'riskProfile', 'netBpsSeriesRef', 'markout16sAvg5', 'observedAt',
+      ],
+      links: [
+        'program', 'portfolio', 'marginAccounts', 'targetMarkets', 'riskPolicy',
+        'lastReceipt', 'lastTelemetry', 'positionGroups', 'discoveredOpportunities',
+        'decisionLogs', 'decisionObservations', 'reviews',
+      ],
+      actions: [
+        'UpdateTradingMandateConfig', 'ApproveMandate', 'RejectMandate', 'ActivateMandate',
+        'RecordMandateHeartbeat', 'RequestSuspendMandate', 'RequestRetireMandate', 'OpenOperationalReview',
+      ],
+    },
+
+    // Domain 4: Trading (6)
+    {
+      type: 'Portfolio',
+      title: '投资组合净值与风险暴露视图',
+      properties: [
+        'kind', 'status', 'baseAsset', 'navUsd', 'accountCount',
+        'positionGroupCount', 'benchmark', 'riskProfile',
+        'equitySeriesRef', 'drawdownMax5',
+      ],
+      links: ['marginAccounts', 'mandates', 'positionGroups', 'reviews'],
+      actions: ['OpenOperationalReview'],
+    },
+    {
+      type: 'MarginAccount',
+      title: '保证金账户与账实对账看板',
+      properties: [
+        'accountMode', 'marginMode', 'status', 'equityUsd',
         'maintenanceMarginUsd', 'marginBufferRatio', 'reconciliationStatus',
-        'mismatchCount', 'status', 'asOf',
+        'mismatchCount', 'asOf', 'nativeSource',
       ],
       links: ['portfolio', 'venue', 'balances', 'positions', 'mandates', 'reviews'],
       actions: ['OpenOperationalReview'],
     },
     {
-      type: 'PositionGroup',
-      title: '多腿协同对冲头寸包风险视图',
+      type: 'Balance',
+      title: '资产库存余额与在途核对视图',
       properties: [
-        'groupId', 'title', 'structureKind', 'state', 'riskProfile',
-        'realizedNetPnl', 'fundingCarryEarned', 'legPositionCount',
+        'amount', 'available', 'inFlightTransfer',
+        'reconciliationStatus', 'asOf', 'nativeSource',
+      ],
+      links: ['account', 'settlementUnit', 'reviews'],
+      actions: ['OpenOperationalReview'],
+    },
+    {
+      type: 'PositionGroup',
+      title: '多腿对冲头寸包风险视图',
+      properties: [
+        'structureKind', 'state', 'legPositionCount',
+        'realizedNetPnl', 'fundingCarryEarned', 'riskProfile',
       ],
       links: ['portfolio', 'mandate', 'positions', 'reviews'],
       actions: ['AdvancePositionGroup', 'OpenOperationalReview'],
     },
     {
-      type: 'TransferCorridor',
-      title: '充提与跨链通道实时状态视图',
+      type: 'Position',
+      title: '单市场持仓与强平风险视图',
       properties: [
-        'corridorId', 'title', 'corridorKind', 'status', 'feeUsd',
-        'etaSeconds', 'minAmountUsd', 'asOf', 'sourceSystem', 'evidenceDigest',
+        'side', 'quantity', 'vwapPrice', 'markPrice', 'liquidationPrice',
+        'unrealizedPnl', 'realizedPnl', 'riskState', 'riskProfile',
+        'reconciliationStatus', 'asOf', 'nativeSource',
       ],
-      links: ['fromUnit', 'toUnit', 'reviews'],
+      links: ['account', 'market', 'group', 'reviews'],
       actions: ['OpenOperationalReview'],
     },
     {
-      type: 'VenueApiSurface',
-      title: '交易所接口能力面视图（Operations 域）',
+      type: 'ExecutionTelemetry',
+      title: '执行质量与 0s~16s Markout 遥测视图',
       properties: [
-        'surfaceId', 'title', 'surfaceKey', 'impactScope', 'sourceKind', 'contractVersion',
-        'driftStatus', 'consumerServices', 'lastCheckedAt', 'noticeCount',
+        'mandateRef', 'portfolioRef', 'marketRef',
+        'environment', 'windowFrom', 'windowTo',
+        'performance', 'markouts', 'pnlAttribution', 'selectivity', 'feedHealth',
+        'knownAt', 'sourceSystem', 'evidenceDigest',
+      ],
+      links: ['latestForMandates', 'decisionObservations'],
+      actions: [],
+    },
+
+    // Domain 5: Risk (2)
+    {
+      type: 'RiskPolicy',
+      title: '硬风控边界契约视图',
+      properties: [
+        'version', 'scope', 'authority', 'allowLiveExecution',
+        'maxOrderNotionalUsd', 'maxSlippageBps', 'dailyKillSwitchPct', 'minMarginBufferRatio',
+        'maxAbsDeltaUsd', 'maxAbsGammaUsd', 'maxSingleLegUnhedgedMs',
+        'maxInventorySkewRatio', 'maxEventJumpLossUsd', 'allowCrossOracleBasis',
+        'validFrom', 'validUntil',
+      ],
+      links: ['mandates'],
+      actions: ['UpdateRiskPolicy'],
+    },
+    {
+      type: 'OperationalReview',
+      title: '异常复核工单处置台',
+      properties: [
+        'targetType', 'targetId', 'status', 'severity', 'triggerCategory',
+        'assessment', 'recommendations', 'openedBy', 'openedAt',
+      ],
+      links: [
+        'mandate', 'program', 'marketRegime', 'corridor', 'opportunity',
+        'portfolio', 'marginAccount', 'balance', 'positionGroup', 'position',
+        'study', 'apiSurface', 'apiChangeNotice',
+      ],
+      actions: ['AdvanceOperationalReview'],
+    },
+
+    // Domain 6: Research (6)
+    {
+      type: 'Study',
+      title: '投研课题与多云训练视图',
+      properties: [
+        'state', 'owner', 'targetMetric', 'targetThreshold', 'problem',
+        'periodFrom', 'periodTo', 'inputSnapshotResourceIds', 'trainingRunResourceIds',
+      ],
+      links: ['splits', 'evaluations', 'addressedDirectives', 'decisionLogs', 'reviews'],
+      actions: ['AdvanceStudyState', 'OpenOperationalReview'],
+    },
+    {
+      type: 'ValidationSplit',
+      title: '样本切分与盲测隔离视图',
+      properties: [
+        'role', 'frozen', 'rangeFrom', 'rangeTo', 'rule',
+        'inputSnapshotResourceId', 'dataClassification', 'markings',
+        'knownAt', 'evidenceDigest',
+      ],
+      links: ['study', 'evaluations'],
+      actions: [],
+    },
+    {
+      type: 'EvaluationReport',
+      title: '独立盲测评估报告视图',
+      properties: [
+        'conclusion', 'evaluatorRole', 'protocolVersion', 'modelArtifactResourceId',
+        'metrics', 'costBreakdown', 'sealedEvaluationHash', 'evidenceDigest',
+        'dataClassification', 'markings',
+      ],
+      links: ['study', 'program', 'split'],
+      actions: [],
+    },
+    {
+      type: 'LearningDirective',
+      title: '历史教训约束视图',
+      properties: [
+        'status', 'scope', 'summary', 'falsifiedClaim',
+        'recordedBy', 'recordedAt', 'dataClassification', 'markings',
+      ],
+      links: ['addressingPrograms', 'addressingStudies', 'supersededBy', 'supersedes'],
+      actions: ['TransitionLearningDirectiveStatus'],
+    },
+    {
+      type: 'DecisionObservation',
+      title: '决策事后实测观测视图',
+      properties: [
+        'decisionId', 'observedAt', 'metrics', 'evidence', 'sourceSystem',
+      ],
+      links: ['decisions', 'mandate', 'telemetry'],
+      actions: [],
+    },
+    {
+      type: 'DecisionLog',
+      title: '四眼审批决策闭环档案视图',
+      properties: [
+        'state', 'decisionKind', 'matchKey', 'date', 'release',
+        'reviewer', 'approvedAt', 'verifyBy', 'judgment', 'adoptedLesson',
+        'outcome', 'scenarioId', 'scenarioRevision', 'snapshot',
+      ],
+      links: ['study', 'mandate', 'observation', 'adoptedFrom', 'adoptedBy'],
+      actions: ['ConfirmTradingDecisionOutcome'],
+    },
+
+    // Domain 7: Operations (2)
+    {
+      type: 'VenueApiSurface',
+      title: '交易所接口能力面视图',
+      properties: [
+        'surfaceKey', 'driftStatus', 'impactScope', 'sourceKind', 'contractVersion',
+        'noticeCount', 'sourceUrl', 'consumerServices', 'consumerCrates',
+        'lastCheckedAt', 'sourceSystem', 'lastObservedDigest',
       ],
       links: ['venue', 'changeNotices', 'reviews'],
       actions: ['OpenOperationalReview'],
     },
     {
       type: 'VenueApiChangeNotice',
-      title: '交易所相关公告与变更处置台（Operations 域）',
+      title: '交易所接口变更公告处置台',
       properties: [
-        'noticeId', 'title', 'impactScope', 'noticeKind', 'severity', 'mitigationStatus',
-        'publishedAt', 'effectiveAt', 'sourceUrl', 'affectedServices', 'remediationRef',
+        'noticeKind', 'severity', 'mitigationStatus', 'impactScope', 'effectiveAt',
+        'summary', 'sourceUrl', 'remediationRef', 'triageNotes',
+        'affectedServices', 'affectedCrates', 'externalNoticeId',
+        'publishedAt', 'detectedAt', 'sourceSystem', 'evidenceDigest',
       ],
       links: ['venue', 'surface', 'reviews'],
       actions: ['RecordVenueApiNoticeTriage', 'OpenOperationalReview'],
@@ -521,7 +748,7 @@ export function buildV3OperationsSpec() {
 
   return {
     ontology: 'MondayV3',
-    version: '3.5.9',
+    version: '3.6.0',
     multiCloudComputeEndpoints: V3_MULTI_CLOUD_ENDPOINTS,
     pipelineSyncSchedules,
     dataHealthChecks: V3_DATA_HEALTH_CHECKS,

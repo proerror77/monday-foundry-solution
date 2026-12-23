@@ -1,7 +1,8 @@
-// MondayV3 (v3.1.0) canonical ValueTypes, StructTypes, and SharedProperties.
+// MondayV3 (v3.6.0) canonical ValueTypes, StructTypes, and SharedProperties.
 // Strongly types exact decimals, basis points, digests, venue capabilities, market precision,
 // multi-paradigm risk vectors (Greeks + Legging/Revert + Markout + Inventory + EventJump + Margin),
-// pricing surfaces, decay windows, playbook execution specs, and 5-way PnL attribution.
+// pricing surfaces, decay windows, playbook execution specs, and 5-way PnL attribution,
+// with full Chinese display renderHints for Workbench structured rendering.
 
 const VT_VER = '1.0.0';
 
@@ -62,6 +63,7 @@ export const VALUE_TYPES = [
     description: 'Numeric percentage value (e.g. drawdown, win rate, coverage)',
     schema: { type: 'number' },
     typeClasses: [{ kind: 'quant', name: 'percentage' }],
+    renderHints: { unit: '%' },
   },
   {
     apiName: 'AssetCode',
@@ -107,6 +109,13 @@ export const STRUCT_TYPES = [
     required: ['assetId', 'amount'],
     mainField: 'amount',
     typeClasses: [{ kind: 'quant', name: 'money-amount' }],
+    renderHints: {
+      displayStyle: 'money',
+      label_assetId: '币种',
+      label_amount: '数量',
+      label_atoms: '最小原子单位',
+      label_decimals: '精度位数',
+    },
   },
   {
     apiName: 'VenueCapabilitySpec',
@@ -123,6 +132,15 @@ export const STRUCT_TYPES = [
     required: ['supportsPostOnly', 'supportsBatchOrders'],
     mainField: 'supportsPostOnly',
     typeClasses: [{ kind: 'trading', name: 'venue-capabilities' }],
+    renderHints: {
+      label_supportsPostOnly: '支持 PostOnly',
+      label_supportsNativeModify: '支持原生改单',
+      label_supportsBatchOrders: '支持批量下单',
+      label_canCancelByClientId: '按客户端 ID 撤单',
+      label_supportsAtomicBundle: '支持原子 Bundle',
+      label_supportsCtfSplitMerge: '支持 CTF 铸造/合并',
+      label_clientOrderIdMaxLen: '订单号最大长度',
+    },
   },
   {
     apiName: 'MarketPrecisionSpec',
@@ -138,6 +156,14 @@ export const STRUCT_TYPES = [
     required: ['tickSize', 'lotSize'],
     mainField: 'tickSize',
     typeClasses: [{ kind: 'trading', name: 'market-precision' }],
+    renderHints: {
+      label_tickSize: '价格最小步长 (Tick)',
+      label_lotSize: '数量最小步长 (Lot)',
+      label_minOrderQty: '最小下单量',
+      label_minNotional: '最小名义额',
+      label_priceFloor: '价格下限',
+      label_priceCeiling: '价格上限',
+    },
   },
   {
     apiName: 'PricingSurfaceSpec',
@@ -165,6 +191,26 @@ export const STRUCT_TYPES = [
     required: [],
     mainField: 'markPrice',
     typeClasses: [{ kind: 'quant', name: 'pricing-surface' }],
+    renderHints: {
+      label_markPrice: '标记价格',
+      label_indexPrice: '指数价格',
+      label_fundingRateBps: '单期资金费率 (bps)',
+      label_fundingIntervalHours: '结算周期 (h)',
+      label_nextFundingAt: '下次资金费结算',
+      label_fundingRateBpsPerHour: '小时化资金费 (bps/h)',
+      label_fundingAprPct: '年化资金费率 (%)',
+      label_fundingRateCapBps: '费率上限 (bps)',
+      label_fundingRateFloorBps: '费率下限 (bps)',
+      label_basisBps: '期现基差 (bps)',
+      label_openInterestUsd: '未平仓量 (USD)',
+      label_volume24hUsd: '24h 成交额 (USD)',
+      label_impliedVolPct: '隐含波动率 (%)',
+      label_skew25dPct: '25D 偏度 (%)',
+      label_gasPriceGwei: '链上 Gas (Gwei)',
+      label_probabilitySum: '事件概率总和',
+      label_clmmTick: 'CLMM 当前 Tick',
+      label_clmmLiquidity: 'CLMM 活跃流动性',
+    },
   },
   {
     apiName: 'DecayWindowSpec',
@@ -178,6 +224,12 @@ export const STRUCT_TYPES = [
     required: ['closeReason'],
     mainField: 'survivedMs',
     typeClasses: [{ kind: 'quant', name: 'decay-window' }],
+    renderHints: {
+      label_survivedBlocks: '存活区块数',
+      label_survivedMs: '存活耗时 (ms)',
+      label_peakNetBps: '峰值净边际 (bps)',
+      label_closeReason: '窗口关闭原因',
+    },
   },
   {
     apiName: 'PlaybookExecutionSpec',
@@ -193,6 +245,14 @@ export const STRUCT_TYPES = [
     required: ['legFailurePolicy'],
     mainField: 'legFailurePolicy',
     typeClasses: [{ kind: 'execution', name: 'playbook-rules' }],
+    renderHints: {
+      label_toxicityGuardMode: '毒流护栏动作',
+      label_inventorySkewCoeff: '库存偏斜惩罚系数',
+      label_legFailurePolicy: '单腿失败自救策略',
+      label_maxLegUnhedgedMs: '最大裸露窗口 (ms)',
+      label_bribeShareBps: '区块竞价分成 (bps)',
+      label_rebalanceTriggerSkew: '调仓触发偏斜率',
+    },
   },
   {
     apiName: 'RiskVectorSpec',
@@ -212,6 +272,18 @@ export const STRUCT_TYPES = [
     required: [],
     mainField: 'netDeltaUsd',
     typeClasses: [{ kind: 'risk', name: 'risk-vector' }],
+    renderHints: {
+      label_netDeltaUsd: '净 Delta (USD)',
+      label_netGammaUsd: '净 Gamma (USD)',
+      label_netVegaUsd: '净 Vega (USD)',
+      label_netThetaCarryDailyUsd: '日均 Theta/Carry (USD)',
+      label_leggingOrRevertRiskUsd: '单腿/回滚敞口 (USD)',
+      label_adverseSelectionBps: '逆向选择损耗 (bps)',
+      label_inventorySkewRatio: '库存偏斜率',
+      label_eventJumpMaxLossUsd: '事件跳变最大亏损 (USD)',
+      label_marginBufferRatio: '保证金安全缓冲倍数',
+      label_maxDrawdownPct: '最大回撤 (%)',
+    },
   },
   {
     apiName: 'PnlAttributionSpec',
@@ -227,6 +299,14 @@ export const STRUCT_TYPES = [
     required: ['frictionCostUsd'],
     mainField: 'spreadCapturePnlUsd',
     typeClasses: [{ kind: 'quant', name: 'pnl-attribution' }],
+    renderHints: {
+      label_deltaPnlUsd: '方向 Delta 盈亏 (USD)',
+      label_gammaPnlUsd: '曲率 Gamma 盈亏 (USD)',
+      label_vegaPnlUsd: '波动率 Vega 盈亏 (USD)',
+      label_carryFundingPnlUsd: '资金费/时间 Carry (USD)',
+      label_spreadCapturePnlUsd: '盘口价差捕获 (USD)',
+      label_frictionCostUsd: '全口径摩擦成本 (USD)',
+    },
   },
   {
     apiName: 'PerformanceMetrics',
@@ -248,6 +328,20 @@ export const STRUCT_TYPES = [
     required: ['tradeCount'],
     mainField: 'netReturnBps',
     typeClasses: [{ kind: 'quant', name: 'performance-metrics' }],
+    renderHints: {
+      label_netReturnBps: '累计净收益 (bps)',
+      label_grossReturnBps: '累计毛收益 (bps)',
+      label_netPnl: '净盈亏额',
+      label_quoteAsset: '计价币种',
+      label_sharpe: '夏普比率',
+      label_maxDrawdownPct: '最大回撤 (%)',
+      label_turnover: '换手倍数',
+      label_tradeCount: '成交笔数',
+      label_winRate: '胜率',
+      label_meanNetBps: '单笔平均净收益 (bps)',
+      label_realizedHalfSpreadP50Bps: '实现半点差 P50 (bps)',
+      label_realizedHalfSpreadP90Bps: '实现半点差 P90 (bps)',
+    },
   },
   {
     apiName: 'ExecutionCostBreakdown',
@@ -265,6 +359,16 @@ export const STRUCT_TYPES = [
     required: ['totalCostBps', 'coverage'],
     mainField: 'totalCostBps',
     typeClasses: [{ kind: 'quant', name: 'cost-breakdown' }],
+    renderHints: {
+      label_venueFeeBps: '交易所手续费 (bps)',
+      label_networkFeeBps: '链上 Gas/Tip (bps)',
+      label_slippageBps: '冲击滑点 (bps)',
+      label_financingBps: '资金费成本 (bps)',
+      label_rebalanceAmortizedBps: '跨链调仓摊销 (bps)',
+      label_totalCostBps: '总摩擦成本 (bps)',
+      label_coverage: '成本核算完整度',
+      label_unverifiedNotes: '未核验成本备注',
+    },
   },
   {
     apiName: 'MarkoutProfile',
@@ -281,6 +385,15 @@ export const STRUCT_TYPES = [
     required: ['sampleCount'],
     mainField: 'markout16sBps',
     typeClasses: [{ kind: 'execution', name: 'markout-profile' }],
+    renderHints: {
+      label_markout0sBps: '0秒 成交瞬时价差 (bps)',
+      label_markout1sBps: '+1秒 逆向价差 (bps)',
+      label_markout2sBps: '+2秒 逆向价差 (bps)',
+      label_markout4sBps: '+4秒 逆向价差 (bps)',
+      label_markout8sBps: '+8秒 逆向价差 (bps)',
+      label_markout16sBps: '+16秒 逆向价差 (bps)',
+      label_sampleCount: '样本笔数',
+    },
   },
   {
     apiName: 'SelectivityStats',
@@ -298,6 +411,16 @@ export const STRUCT_TYPES = [
     required: ['evaluatedArmedSignals', 'filledOrders'],
     mainField: 'fillSelectivityGapBps',
     typeClasses: [{ kind: 'execution', name: 'selectivity-stats' }],
+    renderHints: {
+      label_evaluatedArmedSignals: '评估触发信号数',
+      label_submittedOrders: '实际发单数',
+      label_filledOrders: '实际成交数',
+      label_missedDeepWicksCount: '踏空深插针次数',
+      label_cancelRaceFillCount: '撤单竞态被动成交',
+      label_legRecoveryTriggers: '单腿自救触发次数',
+      label_bundleRevertCount: '链上 Bundle 回滚数',
+      label_fillSelectivityGapBps: '成交选择性偏差 (bps)',
+    },
   },
   {
     apiName: 'FeedHealthSummary',
@@ -314,6 +437,15 @@ export const STRUCT_TYPES = [
     required: ['cancelAllTriggers', 'omsFatalRejects'],
     mainField: 'omsFatalRejects',
     typeClasses: [{ kind: 'execution', name: 'feed-health' }],
+    renderHints: {
+      label_validTransitions: '有效行情切换数',
+      label_staleTransitions: '行情陈旧断流次数',
+      label_crossedTransitions: '盘口倒挂异常次数',
+      label_cancelAllTriggers: '全撤保护触发次数',
+      label_omsExpectedRejects: 'OMS 预期拒单数',
+      label_omsFatalRejects: 'OMS 致命拒单数',
+      label_onchainReorgCount: '区块重组次数',
+    },
   },
   {
     apiName: 'DerivativeSpec',
@@ -330,6 +462,15 @@ export const STRUCT_TYPES = [
     required: ['underlyingAssetId', 'settlementAssetId'],
     mainField: 'underlyingAssetId',
     typeClasses: [{ kind: 'trading', name: 'derivative-spec' }],
+    renderHints: {
+      label_underlyingAssetId: '真实底层资产',
+      label_settlementAssetId: '结算保证金币种',
+      label_payoff: '交割收益线性度',
+      label_strikePrice: '期权行权价',
+      label_contractMultiplier: '合约乘数',
+      label_fundingIntervalSeconds: '资金费结算周期 (秒)',
+      label_expiry: '交割到期时间',
+    },
   },
   {
     apiName: 'PredictionSpec',
@@ -350,6 +491,19 @@ export const STRUCT_TYPES = [
     required: ['eventId', 'marketId', 'outcomeId'],
     mainField: 'resolutionState',
     typeClasses: [{ kind: 'trading', name: 'prediction-spec' }],
+    renderHints: {
+      label_eventId: '事件标识',
+      label_marketId: '预测盘口标识',
+      label_outcomeId: '结果选项标识',
+      label_conditionId: 'CTF 条件 ID',
+      label_tokenId: '结果代币 Token ID',
+      label_resolutionOracle: '裁决预言机',
+      label_resolutionSource: '官方裁决数据源',
+      label_ruleBasisRiskLevel: '跨所条款基差等级',
+      label_rulesDigest: '裁决规则文本摘要',
+      label_closesAt: '预计截止时间',
+      label_resolutionState: '事件裁决状态',
+    },
   },
 ];
 
@@ -362,7 +516,7 @@ export const SHARED_PROPERTIES = [
     required: false,
     format: { kind: 'date', locale: 'en-US' },
     typeClasses: [{ kind: 'temporal', name: 'event-time' }],
-    renderHints: { group: 'temporal', prominent: true },
+    renderHints: { label: '发生时间', group: '时间与证据', prominent: true },
   },
   {
     apiName: 'knownAt',
@@ -372,7 +526,7 @@ export const SHARED_PROPERTIES = [
     required: false,
     format: { kind: 'date', locale: 'en-US' },
     typeClasses: [{ kind: 'temporal', name: 'knowledge-time' }],
-    renderHints: { group: 'temporal' },
+    renderHints: { label: '系统获知时间', group: '时间与证据' },
   },
   {
     apiName: 'evidenceDigest',
@@ -381,7 +535,7 @@ export const SHARED_PROPERTIES = [
     schema: {},
     required: false,
     typeClasses: [{ kind: 'provenance', name: 'evidence-digest' }],
-    renderHints: { group: 'provenance' },
+    renderHints: { label: '证据 SHA-256', group: '时间与证据' },
   },
   {
     apiName: 'sourceSystem',
@@ -389,7 +543,7 @@ export const SHARED_PROPERTIES = [
     schema: { type: 'string', minLength: 1, maxLength: 200 },
     required: false,
     typeClasses: [{ kind: 'provenance', name: 'source-system' }],
-    renderHints: { group: 'provenance' },
+    renderHints: { label: '权威数据源', group: '时间与证据' },
   },
   {
     apiName: 'venueCode',
@@ -398,7 +552,7 @@ export const SHARED_PROPERTIES = [
     schema: {},
     required: false,
     typeClasses: [{ kind: 'trading', name: 'venue' }],
-    renderHints: { group: 'trading' },
+    renderHints: { label: '场所代号', group: '核心标识' },
   },
   {
     apiName: 'instrumentKey',
@@ -407,7 +561,7 @@ export const SHARED_PROPERTIES = [
     schema: {},
     required: false,
     typeClasses: [{ kind: 'trading', name: 'instrument' }],
-    renderHints: { group: 'trading', prominent: true },
+    renderHints: { label: '标准合约键', group: '核心标识', prominent: true },
   },
   {
     apiName: 'reconciliationStatus',
@@ -415,7 +569,7 @@ export const SHARED_PROPERTIES = [
     schema: { type: 'string', enum: ['reconciled', 'pending', 'mismatch', 'unknown'] },
     required: false,
     typeClasses: [{ kind: 'trading', name: 'reconciliation' }],
-    renderHints: { group: 'reconciliation', prominent: true },
+    renderHints: { label: '账实对账状态', group: '账本与对账', prominent: true },
   },
   {
     apiName: 'windowFrom',
@@ -424,6 +578,7 @@ export const SHARED_PROPERTIES = [
     schema: {},
     required: false,
     typeClasses: [{ kind: 'temporal', name: 'window-start' }],
+    renderHints: { label: '时间窗起点', group: '时间与证据' },
   },
   {
     apiName: 'windowTo',
@@ -432,6 +587,7 @@ export const SHARED_PROPERTIES = [
     schema: {},
     required: false,
     typeClasses: [{ kind: 'temporal', name: 'window-end' }],
+    renderHints: { label: '时间窗终点', group: '时间与证据' },
   },
   {
     apiName: 'executable',
@@ -439,6 +595,7 @@ export const SHARED_PROPERTIES = [
     schema: { type: 'boolean', enum: [false] },
     required: false,
     typeClasses: [{ kind: 'governance', name: 'execution-airgap' }],
+    renderHints: { label: '直连实盘权限', group: '风控与气隙' },
   },
   {
     apiName: 'markings',
@@ -446,6 +603,7 @@ export const SHARED_PROPERTIES = [
     schema: { type: 'array', items: { type: 'string', enum: ['FOLD_VALIDATION', 'SEALED_HOLDOUT'] }, uniqueItems: true },
     required: false,
     typeClasses: [{ kind: 'security', name: 'markings' }],
+    renderHints: { label: '盲测隔离标签', group: '盲测与权限' },
   },
   {
     apiName: 'dataClassification',
@@ -465,5 +623,6 @@ export const SHARED_PROPERTIES = [
     },
     required: false,
     typeClasses: [{ kind: 'security', name: 'classification-label' }],
+    renderHints: { label: '行级密级分类', group: '盲测与权限' },
   },
 ];

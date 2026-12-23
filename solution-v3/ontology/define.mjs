@@ -1,6 +1,7 @@
 // Typed DSL for building MondayV3 Ontology definitions declaratively.
 // Supports ValueTypes, StructTypes, SharedProperties, DerivedProperties,
-// TimeSeries (inline & ref), Bitemporal entities, Interfaces, and Machinery lifecycles.
+// TimeSeries (inline & ref), Bitemporal entities, Interfaces, Machinery lifecycles,
+// and native renderHints (Chinese labels, semantic groups, hidden backing keys, conditional subtype visibility).
 import { timeSeriesJsonSchema, timeSeriesRefJsonSchema } from '@mdn-foundry/engine/packages/ontology/time-series.js';
 
 export const VT_VER = '1.0.0';
@@ -15,6 +16,24 @@ export const flag = { type: 'boolean' };
 export const sha256 = { type: 'string', pattern: '^[a-f0-9]{64}$' };
 export const oneOf = (...values) => ({ type: 'string', enum: values });
 export const list = items => ({ type: 'array', items, uniqueItems: true });
+
+export const ui = (label, group, hints = {}) => ({
+  renderHints: {
+    ...(label ? { label } : {}),
+    ...(group ? { group } : {}),
+    ...hints,
+  },
+});
+
+function mergeHints(baseHints, extra = {}) {
+  const { renderHints, typeClasses, ...rest } = extra;
+  const mergedHints = { ...(baseHints ?? {}), ...(renderHints ?? {}) };
+  return {
+    ...rest,
+    ...(typeClasses ? { typeClasses } : {}),
+    ...(Object.keys(mergedHints).length ? { renderHints: mergedHints } : {}),
+  };
+}
 
 export const field = (description, schema = text, required = false, extra = {}) => ({
   description,
@@ -52,21 +71,27 @@ export const sharedField = (sharedProperty, required = false, extra = {}) => ({
   ...extra,
 });
 
-export const inlineTimeSeries = (description, extra = {}) => ({
-  description,
-  schema: timeSeriesJsonSchema,
-  required: false,
-  typeClasses: [{ kind: 'timeseries', name: 'inline' }],
-  ...extra,
-});
+export const inlineTimeSeries = (description, extra = {}) => {
+  const { typeClasses: extraClasses, ...rest } = extra;
+  return {
+    description,
+    schema: timeSeriesJsonSchema,
+    required: false,
+    typeClasses: [{ kind: 'timeseries', name: 'inline' }, ...(extraClasses ?? [])],
+    ...rest,
+  };
+};
 
-export const timeSeriesRef = (description, extra = {}) => ({
-  description,
-  schema: timeSeriesRefJsonSchema,
-  required: false,
-  typeClasses: [{ kind: 'timeseries', name: 'external-sync' }],
-  ...extra,
-});
+export const timeSeriesRef = (description, extra = {}) => {
+  const { typeClasses: extraClasses, ...rest } = extra;
+  return {
+    description,
+    schema: timeSeriesRefJsonSchema,
+    required: false,
+    typeClasses: [{ kind: 'timeseries', name: 'external-sync' }, ...(extraClasses ?? [])],
+    ...rest,
+  };
+};
 
 export const derivedField = (description, schema, derived, extra = {}) => ({
   description,
@@ -76,37 +101,75 @@ export const derivedField = (description, schema, derived, extra = {}) => ({
   ...extra,
 });
 
-export const ref = (to, back, description, link) => ({
-  description,
-  schema: key,
-  required: false,
-  relation: { to, back, many: false, link },
-});
+export const ref = (to, back, description, link, extra = {}) => {
+  const merged = mergeHints(
+    {
+      hidden: true,
+      backingLink: link,
+      targetType: to,
+      cardinality: 'one',
+    },
+    extra,
+  );
+  return {
+    description,
+    schema: key,
+    required: false,
+    typeClasses: [{ kind: 'relation', name: 'backing-key' }, ...(merged.typeClasses ?? [])],
+    ...merged,
+    relation: { to, back, many: false, link },
+  };
+};
 
-export const reqRef = (to, back, description, link) => ({
-  ...ref(to, back, description, link),
+export const reqRef = (to, back, description, link, extra = {}) => ({
+  ...ref(to, back, description, link, extra),
   required: true,
 });
 
-export const refs = (to, back, description, link) => ({
-  description,
-  schema: list(key),
-  required: false,
-  relation: { to, back, many: true, link },
-});
+export const refs = (to, back, description, link, extra = {}) => {
+  const merged = mergeHints(
+    {
+      hidden: true,
+      backingLink: link,
+      targetType: to,
+      cardinality: 'many',
+    },
+    extra,
+  );
+  return {
+    description,
+    schema: list(key),
+    required: false,
+    typeClasses: [{ kind: 'relation', name: 'backing-key' }, ...(merged.typeClasses ?? [])],
+    ...merged,
+    relation: { to, back, many: true, link },
+  };
+};
 
-export const history = (to, description, link) => ({
-  description,
-  schema: key,
-  required: false,
-  relation: { to, history: true, link },
-});
+export const history = (to, description, link, extra = {}) => {
+  const merged = mergeHints(
+    {
+      refTargetType: to,
+      group: '关联锚点',
+    },
+    extra,
+  );
+  return {
+    description,
+    schema: key,
+    required: false,
+    typeClasses: [{ kind: 'relation', name: 'history-ref' }, ...(merged.typeClasses ?? [])],
+    ...merged,
+    relation: { to, history: true, link },
+  };
+};
 
-export const lifecycle = (description, states) => ({
+export const lifecycle = (description, states, extra = {}) => ({
   description,
   schema: oneOf(...states),
   required: true,
   lifecycle: states,
+  ...extra,
 });
 
 export const entity = (apiName, displayName, description, spec) => {
@@ -138,8 +201,14 @@ export const entity = (apiName, displayName, description, spec) => {
     ...(renderHints ? { renderHints } : {}),
     interfaces,
     properties: {
-      [id]: field('Stable entity identity', idSchema, true, { typeClasses: [{ kind: 'identity', name: 'primary-key' }] }),
-      [title]: field('Human-readable display name', text, true, { typeClasses: [{ kind: 'identity', name: 'display-title' }] }),
+      [id]: field('Stable entity identity', idSchema, true, {
+        typeClasses: [{ kind: 'identity', name: 'primary-key' }],
+        renderHints: { label: '唯一标识', group: '身份标识', isPrimaryKey: true },
+      }),
+      [title]: field('Human-readable display name', text, true, {
+        typeClasses: [{ kind: 'identity', name: 'display-title' }],
+        renderHints: { label: '名称', group: '身份标识', isTitle: true },
+      }),
       ...properties,
     },
   };
