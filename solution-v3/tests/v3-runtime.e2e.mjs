@@ -394,7 +394,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(rerun.automate.rulesSaved, 0);
     assert.equal(rerun.automate.unchanged, V3_AUTOMATE_RULES.length);
     assert.equal(rerun.operations.savedObjectSets.created, 0);
-    assert.equal(rerun.operations.savedObjectSets.unchanged, 13);
+    assert.equal(rerun.operations.savedObjectSets.unchanged, 14);
     assert.equal(rerun.operations.objectViews.saved, 0);
     assert.equal(rerun.operations.objectViews.unchanged, 10);
     assert.equal(rerun.operations.semanticSearchIndexes.configured, 0);
