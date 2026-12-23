@@ -2270,14 +2270,19 @@ const queries = {
       const tickSize = finiteNumQuery(m.precision?.tickSize);
       const qtyStep = finiteNumQuery(m.precision?.lotSize ?? m.precision?.qtyStep ?? m.precision?.stepSize);
       const minOrderQty = finiteNumQuery(m.precision?.minOrderQty ?? m.precision?.lotSize ?? m.precision?.qtyStep ?? m.precision?.stepSize);
-      const minNotionalValue = finiteNumQuery(m.precision?.minNotionalUsd ?? m.precision?.minNotional ?? 0);
-      if (Number.isFinite(tickSize) && tickSize > 0 && Number.isFinite(qtyStep) && qtyStep > 0) {
+      const minNotionalValue = finiteNumQuery(m.precision?.minNotionalUsd ?? m.precision?.minNotional);
+      if (
+        Number.isFinite(tickSize) && tickSize > 0
+        && Number.isFinite(qtyStep) && qtyStep > 0
+        && Number.isFinite(minOrderQty) && minOrderQty > 0
+        && Number.isFinite(minNotionalValue) && minNotionalValue > 0
+      ) {
         compiledSymbolPrecisions.push({
           symbol: m.venueSymbol,
           tick_size: tickSize,
           qty_step: qtyStep,
-          min_order_qty: Number.isFinite(minOrderQty) && minOrderQty > 0 ? minOrderQty : qtyStep,
-          min_notional_value: Number.isFinite(minNotionalValue) && minNotionalValue >= 0 ? minNotionalValue : 0,
+          min_order_qty: minOrderQty,
+          min_notional_value: minNotionalValue,
         });
       } else if (isXsAllocator) {
         compatibilityIssues.push(`missing_or_invalid_market_precision:${m.marketId}`);

@@ -871,6 +871,35 @@ test('CompileMandateToRustBundle compiles TargetExposure XsPolicy LoadAllocatorP
   assert.equal(bnZeroCompiled.xsPolicyAllocatorSpec.risk.max_slippage_bps, 0);
   assert.equal(bnZeroCompiled.xsPolicyAllocatorSpec.risk.daily_kill_switch_pct, 0);
 
+  // Market missing positive minNotionalUsd MUST fail closed (`missing_or_invalid_market_precision`)
+  store.set('Market:src:mkt:bn:nomin', {
+    ref: { type: 'Market', id: 'src:mkt:bn:nomin' },
+    properties: {
+      marketId: 'src:mkt:bn:nomin',
+      venueRef: 'src:venue:binance',
+      venueSymbol: 'SOLUSDT',
+      precisionSpec: { tickSize: '0.01', lotSize: '0.1' },
+    },
+  });
+  store.set('TradingMandate:gov:m:xs-nomin', {
+    ref: { type: 'TradingMandate', id: 'gov:m:xs-nomin' },
+    properties: {
+      mandateId: 'gov:m:xs-nomin',
+      programRef: 'gov:prog:r28-xs',
+      riskPolicyRef: 'gov:risk:zero-caps',
+      environment: 'shadow',
+      allocatedCapital: { assetId: 'USDT', amount: '1000' },
+      targetMarketRefs: ['src:mkt:bn:nomin'],
+      configDigest: sha,
+    },
+  });
+  const noMinCompiled = await v3Queries.CompileMandateToRustBundle(
+    { mandate: { type: 'TradingMandate', id: 'gov:m:xs-nomin' } },
+    { objects },
+  );
+  assert.equal(noMinCompiled.compatible, false);
+  assert.ok(noMinCompiled.compatibilityIssues.includes('missing_or_invalid_market_precision:src:mkt:bn:nomin'));
+
   const liveCompiled = await v3Queries.CompileMandateToRustBundle(
     { mandate: { type: 'TradingMandate', id: 'gov:m:xs-live' } },
     { objects },

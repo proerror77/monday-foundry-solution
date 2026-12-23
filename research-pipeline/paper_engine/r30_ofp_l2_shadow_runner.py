@@ -579,6 +579,7 @@ class R30RingBuffer:
         mk_basis = np.where(np.isfinite(mk) & np.isfinite(ix) & (ix > 0), np.clip(1e4 * (mk - ix) / np.maximum(ix, 1e-12), -200.0, 200.0), 0.0)
 
         ret_5m = _rsum_2d(bb_ret, 60)
+        ret_15m = _rsum_2d(bb_ret, 180)
         mkt_fnet_60s_l = np.broadcast_to(_signed_log1p((fbuy_60s - fsell_60s).sum(axis=0, keepdims=True)), (NS, nb)).copy()
 
         xs_med_5s = np.median(bb_ret, axis=0, keepdims=True)
@@ -648,8 +649,23 @@ class R30RingBuffer:
         sync_buy = (ret_5m[:, j] >= 60.0) & (fbuy_60s[:, j] >= 20_000.0) & (np.abs(idio_liq_share[:, j]) <= 0.45) & ((liq_decay_ratio[:, j] <= 0.40) | (ema_15s[:, j] < 0.05))
         fade_trigger = np.where(sync_sell & ~sync_buy, 1, np.where(sync_buy & ~sync_sell, -1, 0)).astype(np.int8)
 
+        sh_f = shock_dir.astype(np.float32)
+        inst_34 = raw_60[:, :, -1]
+        ms30_34 = raw_60[:, :, -6:].astype(np.float64).mean(axis=2).astype(np.float32)
+        ms180_34 = raw_60[:, :, -36:].astype(np.float64).mean(axis=2).astype(np.float32)
+        ctx_6 = np.stack([
+            sh_f,
+            (ret_5m[:, j] * shock_dir).astype(np.float32),
+            (ret_15m[:, j] * shock_dir).astype(np.float32),
+            (float(ret_5m[0, j]) * shock_dir).astype(np.float32),
+            (ema_15s[:, j] * shock_dir).astype(np.float32),
+            (ema_300s[:, j] * shock_dir).astype(np.float32),
+        ], axis=-1)
+        tab_108 = np.nan_to_num(np.concatenate([inst_34, ms30_34, ms180_34, ctx_6], axis=-1), nan=0.0, posinf=0.0, neginf=0.0).astype(np.float32)
+
         return {
             "norm_seq": norm_seq,
+            "tab_108": tab_108,
             "shock_dir": shock_dir,
             "fade_trigger": fade_trigger,
             "valid_bbo": valid_bbo[:, j],
@@ -1004,29 +1020,54 @@ class R30ShadowDaemon:
         self.ensemble = NumpyR30EquivariantEnsemble.from_npz(weights_path, expected_sha256=self.manifest["numpy_weights_sha256"])
 
         pol = self.manifest.get("selected_policy")
-        if isinstance(pol, dict):
-            arm6_pas = pol["arm6_pure_dl_tcn_tfm_ensemble"]["passive"]
-            arm6_tak = pol["arm6_pure_dl_tcn_tfm_ensemble"]["taker"]
-            arm5_pas = pol["arm5_micro_transformer_sym_ofp_l2_3seed"]["passive"]
-        else:
+        self.winning_arm = self.manifest.get("winning_arm")
+        if not isinstance(pol, dict):
             from numpy_r30_dl_infer import VERIFIED_V3_SOURCE_TAR_SHA256, VERIFIED_V3_SELECTED_POLICY
             if self.manifest.get("source_bundle_sha256") != VERIFIED_V3_SOURCE_TAR_SHA256:
                 raise RuntimeError("Shadow manifest missing selected_policy for non-v3 bundle")
-            arm6_pas = VERIFIED_V3_SELECTED_POLICY["arm6_pure_dl_tcn_tfm_ensemble"]["passive"]
-            arm6_tak = VERIFIED_V3_SELECTED_POLICY["arm6_pure_dl_tcn_tfm_ensemble"]["taker"]
-            arm5_pas = VERIFIED_V3_SELECTED_POLICY["arm5_micro_transformer_sym_ofp_l2_3seed"]["passive"]
+            pol = VERIFIED_V3_SELECTED_POLICY
 
-        self.arm6_pas_h_idx = int(arm6_pas["horizon_idx"])
-        self.arm6_tak_h_idx = int(arm6_tak["horizon_idx"])
-        self.arm5_pas_h_idx = int(arm5_pas["horizon_idx"])
-
-        self.books = {
-            "book0_arm6_pas7p5_sl120": ShadowBook("book0_arm6_pas7p5_sl120", "passive_entry", float(arm6_pas["hurdle_bps"]), 7.5, 120.0, hold_bars=int(arm6_pas["hold_bars"])),
-            "book1_arm5_tfm_pas7p5_sl120": ShadowBook("book1_arm5_tfm_pas7p5_sl120", "passive_entry", float(arm5_pas["hurdle_bps"]), 7.5, 120.0, hold_bars=int(arm5_pas["hold_bars"])),
-            "book2_arm6_taker11_sl250": ShadowBook("book2_arm6_taker11_sl250", "taker", float(arm6_tak["hurdle_bps"]), 11.0, 250.0, hold_bars=int(arm6_tak["hold_bars"])),
-            "book3_arm1_syncfade_pas7p5": ShadowBook("book3_arm1_syncfade_pas7p5", "passive_entry", 15.0, 7.5, 120.0),
-            "book4_arm0_cont_pas7p5": ShadowBook("book4_arm0_cont_pas7p5", "passive_entry", 15.0, 7.5, 120.0),
-        }
+        has_legacy_dual = (
+            "arm6_pure_dl_tcn_tfm_ensemble" in pol
+            and "arm5_micro_transformer_sym_ofp_l2_3seed" in pol
+            and not self.winning_arm
+        )
+        if has_legacy_dual:
+            arm6_pas = pol["arm6_pure_dl_tcn_tfm_ensemble"]["passive"]
+            arm6_tak = pol["arm6_pure_dl_tcn_tfm_ensemble"]["taker"]
+            arm5_pas = pol["arm5_micro_transformer_sym_ofp_l2_3seed"]["passive"]
+            self.book_routes = {
+                "book0_arm6_pas7p5_sl120": ("arm6_pure_dl_tcn_tfm_ensemble", int(arm6_pas["horizon_idx"])),
+                "book1_arm5_tfm_pas7p5_sl120": ("arm5_micro_transformer_sym_ofp_l2_3seed", int(arm5_pas["horizon_idx"])),
+                "book2_arm6_taker11_sl250": ("arm6_pure_dl_tcn_tfm_ensemble", int(arm6_tak["horizon_idx"])),
+                "book3_arm1_syncfade_pas7p5": ("arm1_zerofit_sync_flush_fade", 2),
+                "book4_arm0_cont_pas7p5": ("arm0_zerofit_continuation", 2),
+            }
+            self.books = {
+                "book0_arm6_pas7p5_sl120": ShadowBook("book0_arm6_pas7p5_sl120", "passive_entry", float(arm6_pas["hurdle_bps"]), 7.5, 120.0, hold_bars=int(arm6_pas["hold_bars"])),
+                "book1_arm5_tfm_pas7p5_sl120": ShadowBook("book1_arm5_tfm_pas7p5_sl120", "passive_entry", float(arm5_pas["hurdle_bps"]), 7.5, 120.0, hold_bars=int(arm5_pas["hold_bars"])),
+                "book2_arm6_taker11_sl250": ShadowBook("book2_arm6_taker11_sl250", "taker", float(arm6_tak["hurdle_bps"]), 11.0, 250.0, hold_bars=int(arm6_tak["hold_bars"])),
+                "book3_arm1_syncfade_pas7p5": ShadowBook("book3_arm1_syncfade_pas7p5", "passive_entry", 15.0, 7.5, 120.0),
+                "book4_arm0_cont_pas7p5": ShadowBook("book4_arm0_cont_pas7p5", "passive_entry", 15.0, 7.5, 120.0),
+            }
+        else:
+            win_arm = self.winning_arm if (isinstance(self.winning_arm, str) and self.winning_arm in pol) else next(iter(pol))
+            win_pas = pol[win_arm]["passive"]
+            win_tak = pol[win_arm]["taker"]
+            b0_name = f"book0_{win_arm}_pas7p5_sl120"
+            b2_name = f"book2_{win_arm}_taker11_sl250"
+            self.book_routes = {
+                b0_name: (win_arm, int(win_pas["horizon_idx"])),
+                b2_name: (win_arm, int(win_tak["horizon_idx"])),
+                "book3_arm1_syncfade_pas7p5": ("arm1_zerofit_sync_flush_fade", 2),
+                "book4_arm0_cont_pas7p5": ("arm0_zerofit_continuation", 2),
+            }
+            self.books = {
+                b0_name: ShadowBook(b0_name, "passive_entry", float(win_pas["hurdle_bps"]), 7.5, 120.0, hold_bars=int(win_pas["hold_bars"])),
+                b2_name: ShadowBook(b2_name, "taker", float(win_tak["hurdle_bps"]), 11.0, 250.0, hold_bars=int(win_tak["hold_bars"])),
+                "book3_arm1_syncfade_pas7p5": ShadowBook("book3_arm1_syncfade_pas7p5", "passive_entry", 15.0, 7.5, 120.0),
+                "book4_arm0_cont_pas7p5": ShadowBook("book4_arm0_cont_pas7p5", "passive_entry", 15.0, 7.5, 120.0),
+            }
         self._reload_prior_trades()
 
         self.acc = LiveBarAccumulator()
@@ -1248,28 +1289,36 @@ class R30ShadowDaemon:
                 sh_mask = (feat["shock_dir"] != 0) & feat["valid_bbo"]
                 sh_idx = np.where(sh_mask)[0]
 
-                s_arm6_pas = np.zeros(NS, dtype=np.float32)
-                s_arm6_tak = np.zeros(NS, dtype=np.float32)
-                s_arm5_pas = np.zeros(NS, dtype=np.float32)
-                if len(sh_idx) > 0:
+                needed_arms = {arm for arm, _ in self.book_routes.values() if arm not in ("arm0_zerofit_continuation", "arm1_zerofit_sync_flush_fade")}
+                shock_preds_by_arm = {}
+                if len(sh_idx) > 0 and needed_arms:
                     ti0 = time.monotonic()
-                    out = self.ensemble.predict_bps(feat["norm_seq"][sh_idx])
+                    tab_sh = feat["tab_108"][sh_idx] if "tab_108" in feat else None
+                    for arm_nm in sorted(needed_arms):
+                        shock_preds_by_arm[arm_nm] = self.ensemble.predict_arm_bps(
+                            arm_nm,
+                            feat["norm_seq"][sh_idx],
+                            tab_108=tab_sh,
+                            shock_dir=feat["shock_dir"][sh_idx],
+                            fade_trigger=feat["fade_trigger"][sh_idx],
+                        )
                     self.stats["last_infer_ms"] = (time.monotonic() - ti0) * 1000.0
                     self.stats["shocks_scored"] += int(len(sh_idx))
-                    s_arm6_pas[sh_idx] = out["ens_bps"][:, self.arm6_pas_h_idx]
-                    s_arm6_tak[sh_idx] = out["ens_bps"][:, self.arm6_tak_h_idx]
-                    s_arm5_pas[sh_idx] = out["tfm_bps"][:, self.arm5_pas_h_idx]
 
                 s_arm1 = feat["fade_trigger"].astype(np.float32) * 20.0
                 s_arm0 = feat["shock_dir"].astype(np.float32) * 20.0
 
-                score_map = {
-                    "book0_arm6_pas7p5_sl120": s_arm6_pas,
-                    "book1_arm5_tfm_pas7p5_sl120": s_arm5_pas,
-                    "book2_arm6_taker11_sl250": s_arm6_tak,
-                    "book3_arm1_syncfade_pas7p5": s_arm1,
-                    "book4_arm0_cont_pas7p5": s_arm0,
-                }
+                score_map = {}
+                for bname, (arm_nm, h_idx) in self.book_routes.items():
+                    if arm_nm == "arm1_zerofit_sync_flush_fade":
+                        score_map[bname] = s_arm1
+                    elif arm_nm == "arm0_zerofit_continuation":
+                        score_map[bname] = s_arm0
+                    else:
+                        vec = np.zeros(NS, dtype=np.float32)
+                        if len(sh_idx) > 0 and arm_nm in shock_preds_by_arm:
+                            vec[sh_idx] = shock_preds_by_arm[arm_nm][:, h_idx]
+                        score_map[bname] = vec
                 # Capture submission timestamp AFTER feature extraction & inference so compute time never satisfies LATENCY_MS!
                 submit_ms = int(time.time() * 1000)
                 for bname, bk in self.books.items():
@@ -1286,7 +1335,7 @@ class R30ShadowDaemon:
 
             self._write_status(feat)
             if self.bar_seq % 60 == 0:
-                b0 = self.books["book0_arm6_pas7p5_sl120"].summary()
+                b0 = next(iter(self.books.values())).summary()
                 print(
                     f"[r30-shadow] HEARTBEAT bars={self.ring.count}/{WARMUP_BARS} "
                     f"bbo={int(feat['valid_bbo'].sum()) if feat else 0}/36 l2={int(feat['has_l2'].sum()) if feat else 0}/36 "
