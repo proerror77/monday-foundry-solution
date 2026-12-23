@@ -3963,6 +3963,174 @@ const queries = {
       opportunities: candidates.slice(0, limit),
     };
   }),
+
+  InspectPredictionResearchDirectives: scenarioSafe(async (input = {}, { objects }) => {
+    const scopeFilter = typeof input.scopeFilter === 'string' && input.scopeFilter.trim()
+      ? input.scopeFilter.trim().toLowerCase()
+      : 'prediction';
+    const includeAllDirectives = Boolean(input.includeAllDirectives);
+    const maxAgeSeconds = Number.isFinite(input.maxAgeSeconds) ? input.maxAgeSeconds : 3600;
+    const refMs = input.asOf ? Date.parse(input.asOf) : Date.now();
+    if (!Number.isFinite(refMs)) {
+      throw new Error(`Invalid asOf timestamp: ${input.asOf}`);
+    }
+    const maxAgeMs = maxAgeSeconds * 1000;
+    const hasExplicitAsOf = input.asOf !== undefined && input.asOf !== null && String(input.asOf).trim() !== '';
+
+    const isPredictionKeyword = (raw) => {
+      const s = String(raw ?? '').toLowerCase();
+      if (!s) return false;
+      if (scopeFilter !== 'prediction') return s.includes(scopeFilter);
+      return /prediction|nba|polymarket|kalshi/.test(s);
+    };
+
+    const [directives, studies, programs, instruments, markets, regimes] = await Promise.all([
+      queryAllQuery(objects, { type: 'LearningDirective' }),
+      queryAllQuery(objects, { type: 'Study' }),
+      queryAllQuery(objects, { type: 'PlaybookProgram' }),
+      queryAllQuery(objects, { type: 'Instrument' }),
+      queryAllQuery(objects, { type: 'Market' }),
+      queryAllQuery(objects, { type: 'MarketRegime' }),
+    ]);
+
+    const activeDirectives = [];
+    for (const d of directives) {
+      const dp = d.properties ?? {};
+      if (dp.status !== 'active') continue;
+      if (Array.isArray(dp.markings) && dp.markings.length > 0) continue;
+      const matchesScope = includeAllDirectives
+        || isPredictionKeyword(dp.scope)
+        || isPredictionKeyword(dp.directiveId ?? d.ref?.id)
+        || isPredictionKeyword(dp.title);
+      if (!matchesScope) continue;
+      activeDirectives.push({
+        directiveId: dp.directiveId ?? d.ref?.id,
+        title: dp.title ?? d.ref?.id,
+        scope: dp.scope ?? '',
+        summary: dp.summary ?? '',
+        falsifiedClaim: dp.falsifiedClaim ?? '',
+        recordedBy: dp.recordedBy ?? '',
+        recordedAt: dp.recordedAt ?? null,
+      });
+    }
+    activeDirectives.sort((a, b) => String(b.recordedAt ?? '').localeCompare(String(a.recordedAt ?? '')) || String(a.directiveId).localeCompare(String(b.directiveId)));
+    const requiredDirectiveIds = activeDirectives.map((d) => d.directiveId);
+
+    const auditedStudies = [];
+    for (const st of studies) {
+      const sp = st.properties ?? {};
+      const stId = sp.studyId ?? st.ref?.id;
+      const matches = isPredictionKeyword(stId)
+        || isPredictionKeyword(sp.title)
+        || isPredictionKeyword(sp.problem);
+      if (!matches) continue;
+      const addressed = Array.isArray(sp.addressedDirectiveRefs) ? [...new Set(sp.addressedDirectiveRefs)] : [];
+      const addressedSet = new Set(addressed);
+      const missingDirectiveIds = requiredDirectiveIds.filter((id) => !addressedSet.has(id));
+      const isActiveLifecycle = !['Concluded', 'Stopped'].includes(sp.state);
+      auditedStudies.push({
+        studyId: stId,
+        title: sp.title ?? stId,
+        state: sp.state ?? 'Proposed',
+        owner: sp.owner ?? '',
+        targetMetric: sp.targetMetric ?? '',
+        targetThreshold: sp.targetThreshold ?? null,
+        addressedDirectiveIds: addressed,
+        missingDirectiveIds,
+        compliant: !isActiveLifecycle || missingDirectiveIds.length === 0,
+      });
+    }
+    auditedStudies.sort((a, b) => String(a.studyId).localeCompare(String(b.studyId)));
+
+    const auditedPrograms = [];
+    for (const prog of programs) {
+      const pp = prog.properties ?? {};
+      const progId = pp.programId ?? prog.ref?.id;
+      const matches = pp.paradigm === 'prediction_parity'
+        || isPredictionKeyword(progId)
+        || isPredictionKeyword(pp.title)
+        || isPredictionKeyword(pp.objective);
+      if (!matches) continue;
+      const addressed = Array.isArray(pp.addressedDirectiveRefs) ? [...new Set(pp.addressedDirectiveRefs)] : [];
+      const addressedSet = new Set(addressed);
+      const missingDirectiveIds = requiredDirectiveIds.filter((id) => !addressedSet.has(id));
+      auditedPrograms.push({
+        programId: progId,
+        title: pp.title ?? progId,
+        archetype: pp.archetype ?? '',
+        paradigm: pp.paradigm ?? '',
+        addressedDirectiveIds: addressed,
+        missingDirectiveIds,
+        compliant: missingDirectiveIds.length === 0,
+      });
+    }
+    auditedPrograms.sort((a, b) => String(a.programId).localeCompare(String(b.programId)));
+
+    const instrumentById = new Map(instruments.map((i) => [i.ref?.id ?? i.properties?.instrumentId, i]));
+    const latestRegimeByMarket = new Map();
+    for (const reg of regimes) {
+      const rp = reg.properties ?? {};
+      const mktId = rp.marketRef;
+      if (!mktId) continue;
+      const eventMs = Date.parse(rp.eventAt);
+      if (!Number.isFinite(eventMs) || eventMs > refMs || (refMs - eventMs) > maxAgeMs) continue;
+      const rawArrival = rp.knownAt ?? rp.ingestedAt ?? rp.observedAt ?? rp.receivedAt;
+      if (rawArrival !== undefined && rawArrival !== null && String(rawArrival).trim() !== '') {
+        const knownMs = Date.parse(rawArrival);
+        if (!Number.isFinite(knownMs) || knownMs > refMs) continue;
+      } else if (hasExplicitAsOf) {
+        continue;
+      }
+      const prev = latestRegimeByMarket.get(mktId);
+      latestRegimeByMarket.set(mktId, prev ? latestRegimeByEventAtQuery([prev, reg]) : reg);
+    }
+
+    const regimeCounts = {
+      normal: 0,
+      pre_resolution_jump: 0,
+      toxic_flow_spike: 0,
+      illiquid: 0,
+      other: 0,
+    };
+    let scannedPredictionMarketCount = 0;
+    for (const mkt of markets) {
+      const mkp = mkt.properties ?? {};
+      if (mkp.status && mkp.status !== 'trading') continue;
+      const inst = instrumentById.get(mkp.instrumentRef);
+      const ip = inst?.properties ?? {};
+      if (ip.productKind !== 'prediction_outcome' && ip.productKind !== 'event_contract') continue;
+      const mktId = mkt.ref?.id ?? mkp.marketId;
+      const reg = latestRegimeByMarket.get(mktId);
+      if (!reg) continue;
+      scannedPredictionMarketCount += 1;
+      const state = reg.properties?.regimeState ?? 'normal';
+      if (Object.hasOwn(regimeCounts, state)) {
+        regimeCounts[state] += 1;
+      } else {
+        regimeCounts.other += 1;
+      }
+    }
+
+    const nonCompliantStudyCount = auditedStudies.filter((s) => !s.compliant).length;
+    const nonCompliantProgramCount = auditedPrograms.filter((p) => !p.compliant).length;
+
+    return {
+      asOf: new Date(refMs).toISOString(),
+      scopeFilter,
+      activePredictionDirectiveCount: activeDirectives.length,
+      activeDirectives,
+      studies: auditedStudies,
+      programs: auditedPrograms,
+      nonCompliantStudyCount,
+      nonCompliantProgramCount,
+      predictionRegimeSummary: {
+        scannedPredictionMarketCount,
+        ...regimeCounts,
+        inPlayScoreOnlyTakerBlocked: activeDirectives.some((d) => /inplay|halftime|stern/i.test(`${d.directiveId} ${d.scope} ${d.falsifiedClaim}`)),
+      },
+      governanceAirgapExecutable: false,
+    };
+  }),
 };
 
 // --- edits.mjs ---

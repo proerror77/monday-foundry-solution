@@ -38,6 +38,8 @@ export const NBA_ADDRESSED_DIRECTIVES = [
   'gov:dir:polymarket-v2-taker-fee-dominates-quiet-1c-nba-spread',
   'gov:dir:mute-stale-bpi-when-team-injuries-exceed-opponent',
   'gov:dir:cancel-passive-prediction-makers-60s-before-tipoff',
+  'gov:dir:nba-pregame-t3m-static-taker-falsified',
+  'gov:dir:nba-inplay-halftime-stern-taker-falsified',
 ];
 
 export function sha256(str) {

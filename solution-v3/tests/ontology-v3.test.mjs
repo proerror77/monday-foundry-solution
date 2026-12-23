@@ -189,10 +189,17 @@ test('Every Domain Interface has >= 2 concrete implementors, inheritance expands
 
 test('Declarative ontology_sql Functions compile cleanly, quote camelCase identifiers for DataFusion, and target Interfaces', () => {
   const sqlFns = document.functionTypes.filter((f) => f.implementation?.kind === 'ontology_sql');
-  assert.equal(sqlFns.length, 10);
+  assert.equal(sqlFns.length, 11);
   assert.ok(sqlFns.some((f) => f.apiName === 'QueryCrossVenueFundingSurface'));
   assert.ok(sqlFns.some((f) => f.apiName === 'QueryPredictionParityOpportunities'));
   assert.ok(sqlFns.some((f) => f.apiName === 'QueryOpenVenueApiChanges'));
+  assert.ok(sqlFns.some((f) => f.apiName === 'QueryActiveLearningDirectives'));
+  const researchProfile = document.agentProfiles.find((p) => p.apiName === 'ResearchAgent');
+  const evaluatorProfile = document.agentProfiles.find((p) => p.apiName === 'IndependentEvaluatorAgent');
+  assert.ok(researchProfile?.functions?.includes('QueryActiveLearningDirectives'));
+  assert.ok(researchProfile?.functions?.includes('InspectPredictionResearchDirectives'));
+  assert.ok(evaluatorProfile?.functions?.includes('QueryActiveLearningDirectives'));
+  assert.ok(evaluatorProfile?.functions?.includes('InspectPredictionResearchDirectives'));
   const queriedInterfaces = new Set();
   for (const fn of sqlFns) {
     const parsed = parseOntologySql(fn.implementation.sql, model);
