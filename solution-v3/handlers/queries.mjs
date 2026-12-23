@@ -311,6 +311,15 @@ export const queries = {
       const inst = mkp.instrumentRef
         ? await tryRead(objects, { type: 'Instrument', id: mkp.instrumentRef })
         : null;
+      const quoteUnd = inst?.properties?.quoteUnderlyingRef
+        ? await tryRead(objects, { type: 'Underlying', id: inst.properties.quoteUnderlyingRef })
+        : null;
+      const quoteUnit = mkp.quoteUnitRef
+        ? await tryRead(objects, { type: 'SettlementUnit', id: mkp.quoteUnitRef })
+        : null;
+      const quoteUnitUnd = !quoteUnd && quoteUnit?.properties?.underlyingRef
+        ? await tryRead(objects, { type: 'Underlying', id: quoteUnit.properties.underlyingRef })
+        : null;
       let vScopes = compiledScopesByVenue.get(mkp.venueRef);
       if (!vScopes) {
         vScopes = new Set(['all_venue']);
@@ -320,6 +329,7 @@ export const queries = {
       if (pp.paradigm === 'cross_arb_carry') vScopes.add('funding_transfer');
       const vp = venue.properties ?? {};
       const caps = vp.capabilities ?? {};
+      const ip = inst?.properties ?? {};
 
       // Automatic Ontology-Driven physical capability validation against execution archetype!
       if (pp.archetype === 'ContinuousQuoting' && caps.supportsPostOnly === false) {
@@ -333,8 +343,18 @@ export const queries = {
         marketId: mktId,
         venueId: mkp.venueRef,
         venueCode: vp.venueCode ?? mkp.venueRef,
+        venueExchangeModel: vp.exchangeModel ?? null,
+        venueStatus: vp.status ?? null,
+        instrumentId: mkp.instrumentRef ?? null,
+        instrumentFound: Boolean(inst),
+        productKind: ip.productKind ?? null,
+        payoffShape: ip.payoffShape ?? null,
+        derivativeSpec: ip.derivativeSpec ?? null,
+        instrumentStatus: ip.status ?? null,
+        quoteAssetSymbol: quoteUnd?.properties?.symbol ?? quoteUnitUnd?.properties?.symbol ?? null,
         venueSymbol: mkp.venueSymbol ?? mkp.title,
         mechanism: mkp.marketMechanism ?? 'order_book',
+        marketStatus: mkp.status ?? null,
         timeRegime: mkp.timeRegime ?? vp.timeRegime ?? 'continuous_clob',
         poolAddress: mkp.poolId ?? null,
         feePpm: mkp.feePpm ?? null,
@@ -462,19 +482,84 @@ export const queries = {
     const XS_SYMBOL_RE = /^[A-Z0-9._-]+$/;
     const compiledSymbolPrecisions = [];
     const compiledVenueCodes = new Set();
+    let allMarketsValidXsPerps = markets.length > 0;
     for (const m of markets) {
       if (m.venueCode) compiledVenueCodes.add(String(m.venueCode).toLowerCase());
+      let marketValidForXs = true;
+      if (isXsAllocator) {
+        if (m.venueExchangeModel && m.venueExchangeModel !== 'cex') {
+          compatibilityIssues.push(`xs_policy_requires_cex_venue:${m.venueId}:${m.marketId}`);
+          marketValidForXs = false;
+        }
+        if (m.venueStatus && m.venueStatus !== 'active') {
+          compatibilityIssues.push(`inactive_xs_execution_venue:${m.venueId}:${m.venueStatus}`);
+          marketValidForXs = false;
+        }
+        if (m.mechanism && m.mechanism !== 'order_book') {
+          compatibilityIssues.push(`unsupported_xs_market_mechanism:${m.marketId}:${m.mechanism}`);
+          marketValidForXs = false;
+        }
+        if (m.marketStatus && m.marketStatus !== 'trading') {
+          compatibilityIssues.push(`inactive_xs_market:${m.marketId}:${m.marketStatus}`);
+          marketValidForXs = false;
+        }
+        if (!m.instrumentId || !m.instrumentFound) {
+          compatibilityIssues.push(`missing_xs_market_instrument:${m.marketId}`);
+          marketValidForXs = false;
+        } else {
+          if (m.productKind !== 'perpetual') {
+            compatibilityIssues.push(`unsupported_xs_instrument_product_kind:${m.marketId}:${m.productKind ?? 'unknown'}`);
+            marketValidForXs = false;
+          }
+          if (m.payoffShape && m.payoffShape !== 'linear') {
+            compatibilityIssues.push(`unsupported_xs_instrument_payoff_shape:${m.marketId}:${m.payoffShape}`);
+            marketValidForXs = false;
+          }
+          if (m.derivativeSpec?.payoff && m.derivativeSpec.payoff !== 'linear') {
+            compatibilityIssues.push(`unsupported_xs_derivative_payoff:${m.marketId}:${m.derivativeSpec.payoff}`);
+            marketValidForXs = false;
+          }
+          if (m.derivativeSpec?.settlementAssetId !== undefined && m.derivativeSpec?.settlementAssetId !== null) {
+            const settleAsset = String(m.derivativeSpec.settlementAssetId).trim().toUpperCase();
+            if (!USD_STABLE_DENOMINATIONS.has(settleAsset)) {
+              compatibilityIssues.push(`unsupported_xs_derivative_settlement_asset:${m.marketId}:${settleAsset || 'empty'}`);
+              marketValidForXs = false;
+            }
+          }
+          if (m.derivativeSpec?.expiry !== undefined && m.derivativeSpec?.expiry !== null && String(m.derivativeSpec.expiry).trim() !== '') {
+            compatibilityIssues.push(`dated_expiry_unsupported_for_xs_perpetual:${m.marketId}`);
+            marketValidForXs = false;
+          }
+          if (m.instrumentStatus && m.instrumentStatus !== 'trading') {
+            compatibilityIssues.push(`inactive_xs_instrument:${m.marketId}:${m.instrumentStatus}`);
+            marketValidForXs = false;
+          }
+          if (m.quoteAssetSymbol !== null && m.quoteAssetSymbol !== undefined) {
+            const quoteSym = String(m.quoteAssetSymbol).trim().toUpperCase();
+            if (!USD_STABLE_DENOMINATIONS.has(quoteSym)) {
+              compatibilityIssues.push(`unsupported_xs_quote_asset:${m.marketId}:${quoteSym || 'empty'}`);
+              marketValidForXs = false;
+            }
+          }
+        }
+        if (!marketValidForXs) {
+          allMarketsValidXsPerps = false;
+        }
+      }
       const symStr = typeof m.venueSymbol === 'string' ? m.venueSymbol.trim() : '';
       const validSymFormat = XS_SYMBOL_RE.test(symStr);
       if (isXsAllocator && !validSymFormat) {
         compatibilityIssues.push(`invalid_xs_policy_venue_symbol:${m.marketId}`);
+        marketValidForXs = false;
+        allMarketsValidXsPerps = false;
       }
       const tickSize = finiteNumQuery(m.precision?.tickSize);
       const qtyStep = finiteNumQuery(m.precision?.lotSize ?? m.precision?.qtyStep ?? m.precision?.stepSize);
       const minOrderQty = finiteNumQuery(m.precision?.minOrderQty ?? m.precision?.lotSize ?? m.precision?.qtyStep ?? m.precision?.stepSize);
       const minNotionalValue = finiteNumQuery(m.precision?.minNotionalUsd ?? m.precision?.minNotional);
       if (
-        validSymFormat
+        (!isXsAllocator || marketValidForXs)
+        && validSymFormat
         && Number.isFinite(tickSize) && tickSize > 0
         && Number.isFinite(qtyStep) && qtyStep > 0
         && Number.isFinite(minOrderQty) && minOrderQty > 0
@@ -487,7 +572,7 @@ export const queries = {
           min_order_qty: minOrderQty,
           min_notional_value: minNotionalValue,
         });
-      } else if (isXsAllocator) {
+      } else if (isXsAllocator && marketValidForXs) {
         compatibilityIssues.push(`missing_or_invalid_market_precision:${m.marketId}`);
       }
     }
@@ -501,6 +586,8 @@ export const queries = {
     if (isXsAllocator) {
       if (liveEnv) {
         compatibilityIssues.push(`xs_policy_allocator_live_execution_disabled:${mp.mandateId}`);
+      } else if (mp.environment !== 'shadow' && mp.environment !== 'paper') {
+        compatibilityIssues.push(`unsupported_xs_policy_environment:${mp.environment ?? 'missing'}`);
       }
       if (!hasValidXsCapitalDenom) {
         compatibilityIssues.push(`unsupported_xs_policy_capital_denomination:${xsRawCapAsset || 'missing'}`);
@@ -553,10 +640,11 @@ export const queries = {
       bybit: 'linear',
       binance: 'usdm',
     };
-    const xsMarket = primaryVenueCode ? (xsMarketByVenue[primaryVenueCode] ?? null) : null;
-    if (isXsAllocator && compiledVenueIds.size === 1 && xsMarket === null) {
+    const venueSupportedXsMarket = primaryVenueCode ? (xsMarketByVenue[primaryVenueCode] ?? null) : null;
+    if (isXsAllocator && compiledVenueIds.size === 1 && venueSupportedXsMarket === null) {
       compatibilityIssues.push(`unsupported_xs_policy_allocator_venue:${primaryVenueCode ?? 'unknown'}`);
     }
+    const xsMarket = (!isXsAllocator || allMarketsValidXsPerps) ? venueSupportedXsMarket : null;
     const xsMaxSymbolExposureUsd = hasValidXsCapitalDenom && hasValidXsCapitalAmount
       ? firstFiniteOrDefault([rp.maxAbsDeltaUsd, rp.maxOrderNotionalUsd, xsAllocatedUsd], xsAllocatedUsd)
       : null;
@@ -564,17 +652,21 @@ export const queries = {
       ? firstFiniteOrDefault([rp.maxOrderNotionalUsd, xsAllocatedUsd], xsAllocatedUsd)
       : null;
     const xsMaxSlippageBps = finiteOrDefault(rp.maxSlippageBps, 15.0);
+    const xsDailyKillSwitchPct = finiteOrDefault(rp.dailyKillSwitchPct, -3.0);
     if (
       isXsAllocator
       && (
         (xsMaxSymbolExposureUsd !== null && xsMaxSymbolExposureUsd < 0)
         || (xsMaxOrderNotionalUsd !== null && xsMaxOrderNotionalUsd < 0)
         || xsMaxSlippageBps < 0
+        || xsDailyKillSwitchPct > 0
+        || xsDailyKillSwitchPct <= -100
       )
     ) {
-      compatibilityIssues.push(`invalid_xs_policy_negative_risk_limit:${mp.riskPolicyRef}`);
+      compatibilityIssues.push(`invalid_xs_policy_risk_limit:${mp.riskPolicyRef}`);
     }
-    const xsPolicyAllocatorSpec = isXsAllocator && hasValidXsCapitalDenom && hasValidXsCapitalAmount
+    const xsCompatible = isXsAllocator && compatibilityIssues.length === 0;
+    const xsPolicyAllocatorSpec = xsCompatible
       ? {
           artifactKind: 'XsPolicy',
           venue: primaryVenueCode,
@@ -582,7 +674,7 @@ export const queries = {
           symbols: xsSymbols,
           symbol_precisions: compiledSymbolPrecisions,
           starting_balance_usd: xsAllocatedUsd,
-          allowed_intent_types: compatibilityIssues.length === 0 ? allowedIntentTypes : [],
+          allowed_intent_types: allowedIntentTypes,
           live_execution_permitted: false,
           risk: {
             max_gross_leverage: 1.0,
@@ -593,7 +685,7 @@ export const queries = {
             max_order_notional: xsMaxOrderNotionalUsd,
             max_turnover_per_rebalance: 0.70,
             max_slippage_bps: xsMaxSlippageBps,
-            daily_kill_switch_pct: finiteOrDefault(rp.dailyKillSwitchPct, -3.0),
+            daily_kill_switch_pct: xsDailyKillSwitchPct,
             max_drawdown_halt_pct: 10.0,
           },
         }
@@ -608,10 +700,10 @@ export const queries = {
         environment: mp.environment,
         executionMode,
         allowLiveExecution: Boolean(rp.allowLiveExecution) && !isXsAllocator,
-        allowedIntentTypes,
+        allowedIntentTypes: isXsAllocator && !xsCompatible ? [] : allowedIntentTypes,
         artifactKind: isXsAllocator ? 'XsPolicy' : (pp.factorAstJson ? 'Formula' : 'FrozenModel'),
         venue: primaryVenueCode,
-        symbols: markets.map((m) => m.venueSymbol),
+        symbols: isXsAllocator ? compiledSymbolPrecisions.map((p) => p.symbol) : markets.map((m) => m.venueSymbol),
         symbolPrecisions: compiledSymbolPrecisions,
         maxOrderNotionalUsd: rp.maxOrderNotionalUsd ?? null,
         maxSlippageBps: rp.maxSlippageBps ?? null,

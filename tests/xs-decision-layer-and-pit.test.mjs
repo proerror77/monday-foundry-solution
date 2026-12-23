@@ -727,14 +727,46 @@ test('CompileMandateToRustBundle compiles TargetExposure XsPolicy LoadAllocatorP
   const store = new Map([
     ['ExecutionVenue:src:venue:bybit', {
       ref: { type: 'ExecutionVenue', id: 'src:venue:bybit' },
-      properties: { venueId: 'src:venue:bybit', venueCode: 'bybit', exchangeModel: 'cex', capabilities: { supportsPostOnly: true } },
+      properties: { venueId: 'src:venue:bybit', venueCode: 'bybit', exchangeModel: 'cex', status: 'active', capabilities: { supportsPostOnly: true } },
+    }],
+    ['Instrument:src:inst:perp:btc', {
+      ref: { type: 'Instrument', id: 'src:inst:perp:btc' },
+      properties: {
+        instrumentId: 'src:inst:perp:btc',
+        productKind: 'perpetual',
+        payoffShape: 'linear',
+        derivativeSpec: { underlyingAssetId: 'BTC', settlementAssetId: 'USDT', payoff: 'linear' },
+        status: 'trading',
+      },
+    }],
+    ['Instrument:src:inst:perp:eth', {
+      ref: { type: 'Instrument', id: 'src:inst:perp:eth' },
+      properties: {
+        instrumentId: 'src:inst:perp:eth',
+        productKind: 'perpetual',
+        payoffShape: 'linear',
+        derivativeSpec: { underlyingAssetId: 'ETH', settlementAssetId: 'USDT', payoff: 'linear' },
+        status: 'trading',
+      },
+    }],
+    ['Instrument:src:inst:perp:sol', {
+      ref: { type: 'Instrument', id: 'src:inst:perp:sol' },
+      properties: {
+        instrumentId: 'src:inst:perp:sol',
+        productKind: 'perpetual',
+        payoffShape: 'linear',
+        derivativeSpec: { underlyingAssetId: 'SOL', settlementAssetId: 'USDT', payoff: 'linear' },
+        status: 'trading',
+      },
     }],
     ['Market:src:mkt:bybit:btcusdt', {
       ref: { type: 'Market', id: 'src:mkt:bybit:btcusdt' },
       properties: {
         marketId: 'src:mkt:bybit:btcusdt',
         venueRef: 'src:venue:bybit',
+        instrumentRef: 'src:inst:perp:btc',
         venueSymbol: 'BTCUSDT',
+        status: 'trading',
         precisionSpec: { tickSize: '0.1', lotSize: '0.001', minNotionalUsd: 5 },
       },
     }],
@@ -743,7 +775,9 @@ test('CompileMandateToRustBundle compiles TargetExposure XsPolicy LoadAllocatorP
       properties: {
         marketId: 'src:mkt:bybit:ethusdt',
         venueRef: 'src:venue:bybit',
+        instrumentRef: 'src:inst:perp:eth',
         venueSymbol: 'ETHUSDT',
+        status: 'trading',
         precisionSpec: { tickSize: '0.01', lotSize: '0.01', minNotionalUsd: 5 },
       },
     }],
@@ -825,14 +859,16 @@ test('CompileMandateToRustBundle compiles TargetExposure XsPolicy LoadAllocatorP
   // Binance TargetExposure mandate derives market === 'usdm' and preserves explicit 0 risk limits without truthy fallback
   store.set('ExecutionVenue:src:venue:binance', {
     ref: { type: 'ExecutionVenue', id: 'src:venue:binance' },
-    properties: { venueId: 'src:venue:binance', venueCode: 'binance', exchangeModel: 'cex', capabilities: { supportsPostOnly: true } },
+    properties: { venueId: 'src:venue:binance', venueCode: 'binance', exchangeModel: 'cex', status: 'active', capabilities: { supportsPostOnly: true } },
   });
   store.set('Market:src:mkt:bn:btcusdt', {
     ref: { type: 'Market', id: 'src:mkt:bn:btcusdt' },
     properties: {
       marketId: 'src:mkt:bn:btcusdt',
       venueRef: 'src:venue:binance',
+      instrumentRef: 'src:inst:perp:btc',
       venueSymbol: 'BTCUSDT',
+      status: 'trading',
       precisionSpec: { tickSize: '0.1', lotSize: '0.001', minNotionalUsd: 5 },
     },
   });
@@ -841,7 +877,9 @@ test('CompileMandateToRustBundle compiles TargetExposure XsPolicy LoadAllocatorP
     properties: {
       marketId: 'src:mkt:bn:ethusdt',
       venueRef: 'src:venue:binance',
+      instrumentRef: 'src:inst:perp:eth',
       venueSymbol: 'ETHUSDT',
+      status: 'trading',
       precisionSpec: { tickSize: '0.01', lotSize: '0.01', minNotionalUsd: 5 },
     },
   });
@@ -906,7 +944,9 @@ test('CompileMandateToRustBundle compiles TargetExposure XsPolicy LoadAllocatorP
     properties: {
       marketId: 'src:mkt:bn:solusdt',
       venueRef: 'src:venue:binance',
+      instrumentRef: 'src:inst:perp:sol',
       venueSymbol: 'SOLUSDT',
+      status: 'trading',
       precisionSpec: { tickSize: '0.01', lotSize: '0.1', minNotionalUsd: 5 },
     },
   });
@@ -956,7 +996,9 @@ test('CompileMandateToRustBundle compiles TargetExposure XsPolicy LoadAllocatorP
     properties: {
       marketId: 'src:mkt:bn:nomin',
       venueRef: 'src:venue:binance',
+      instrumentRef: 'src:inst:perp:sol',
       venueSymbol: 'SOLUSDT',
+      status: 'trading',
       precisionSpec: { tickSize: '0.01', lotSize: '0.1' },
     },
   });
@@ -978,6 +1020,99 @@ test('CompileMandateToRustBundle compiles TargetExposure XsPolicy LoadAllocatorP
   );
   assert.equal(noMinCompiled.compatible, false);
   assert.ok(noMinCompiled.compatibilityIssues.includes('missing_or_invalid_market_precision:src:mkt:bn:nomin'));
+
+  // Spot or inverse instruments on Bybit/Binance MUST fail closed instead of silently compiling as `linear` / `usdm` perpetuals!
+  store.set('Instrument:src:inst:spot:btc', {
+    ref: { type: 'Instrument', id: 'src:inst:spot:btc' },
+    properties: { instrumentId: 'src:inst:spot:btc', productKind: 'spot', status: 'trading' },
+  });
+  store.set('Instrument:src:inst:spot:eth', {
+    ref: { type: 'Instrument', id: 'src:inst:spot:eth' },
+    properties: { instrumentId: 'src:inst:spot:eth', productKind: 'spot', status: 'trading' },
+  });
+  store.set('Market:src:mkt:bybit:spot:btcusdt', {
+    ref: { type: 'Market', id: 'src:mkt:bybit:spot:btcusdt' },
+    properties: {
+      marketId: 'src:mkt:bybit:spot:btcusdt',
+      venueRef: 'src:venue:bybit',
+      instrumentRef: 'src:inst:spot:btc',
+      venueSymbol: 'BTCUSDT',
+      status: 'trading',
+      precisionSpec: { tickSize: '0.1', lotSize: '0.0001', minNotionalUsd: 5 },
+    },
+  });
+  store.set('Market:src:mkt:bybit:spot:ethusdt', {
+    ref: { type: 'Market', id: 'src:mkt:bybit:spot:ethusdt' },
+    properties: {
+      marketId: 'src:mkt:bybit:spot:ethusdt',
+      venueRef: 'src:venue:bybit',
+      instrumentRef: 'src:inst:spot:eth',
+      venueSymbol: 'ETHUSDT',
+      status: 'trading',
+      precisionSpec: { tickSize: '0.01', lotSize: '0.001', minNotionalUsd: 5 },
+    },
+  });
+  store.set('TradingMandate:gov:m:xs-spot', {
+    ref: { type: 'TradingMandate', id: 'gov:m:xs-spot' },
+    properties: {
+      mandateId: 'gov:m:xs-spot',
+      programRef: 'gov:prog:r28-xs',
+      riskPolicyRef: 'gov:risk:xs',
+      environment: 'shadow',
+      allocatedCapital: { assetId: 'USDT', amount: '1000' },
+      targetMarketRefs: ['src:mkt:bybit:spot:btcusdt', 'src:mkt:bybit:spot:ethusdt'],
+      configDigest: sha,
+    },
+  });
+  const spotCompiled = await v3Queries.CompileMandateToRustBundle(
+    { mandate: { type: 'TradingMandate', id: 'gov:m:xs-spot' } },
+    { objects },
+  );
+  assert.equal(spotCompiled.compatible, false);
+  assert.equal(spotCompiled.xsPolicyAllocatorSpec, null);
+  assert.equal(spotCompiled.runtimeContract.symbolPrecisions.length, 0);
+  assert.ok(spotCompiled.compatibilityIssues.includes('unsupported_xs_instrument_product_kind:src:mkt:bybit:spot:btcusdt:spot'));
+
+  store.set('Instrument:src:inst:inv:btc', {
+    ref: { type: 'Instrument', id: 'src:inst:inv:btc' },
+    properties: {
+      instrumentId: 'src:inst:inv:btc',
+      productKind: 'perpetual',
+      payoffShape: 'linear',
+      derivativeSpec: { underlyingAssetId: 'BTC', settlementAssetId: 'BTC', payoff: 'inverse' },
+      status: 'trading',
+    },
+  });
+  store.set('Market:src:mkt:bybit:inv:btc', {
+    ref: { type: 'Market', id: 'src:mkt:bybit:inv:btc' },
+    properties: {
+      marketId: 'src:mkt:bybit:inv:btc',
+      venueRef: 'src:venue:bybit',
+      instrumentRef: 'src:inst:inv:btc',
+      venueSymbol: 'BTCUSDT',
+      status: 'trading',
+      precisionSpec: { tickSize: '0.5', lotSize: '1', minNotionalUsd: 1 },
+    },
+  });
+  store.set('TradingMandate:gov:m:xs-inv', {
+    ref: { type: 'TradingMandate', id: 'gov:m:xs-inv' },
+    properties: {
+      mandateId: 'gov:m:xs-inv',
+      programRef: 'gov:prog:r28-xs',
+      riskPolicyRef: 'gov:risk:xs',
+      environment: 'shadow',
+      allocatedCapital: { assetId: 'USDT', amount: '1000' },
+      targetMarketRefs: ['src:mkt:bybit:inv:btc', 'src:mkt:bybit:ethusdt'],
+      configDigest: sha,
+    },
+  });
+  const invCompiled = await v3Queries.CompileMandateToRustBundle(
+    { mandate: { type: 'TradingMandate', id: 'gov:m:xs-inv' } },
+    { objects },
+  );
+  assert.equal(invCompiled.compatible, false);
+  assert.equal(invCompiled.xsPolicyAllocatorSpec, null);
+  assert.ok(invCompiled.compatibilityIssues.includes('unsupported_xs_derivative_payoff:src:mkt:bybit:inv:btc:inverse'));
 
   const liveCompiled = await v3Queries.CompileMandateToRustBundle(
     { mandate: { type: 'TradingMandate', id: 'gov:m:xs-live' } },
