@@ -432,6 +432,52 @@ def build_base_weak_and_relational_matrices(panel: Dict[str, np.ndarray]) -> Dic
     }
 
 
+def _build_legacy_dollar_neutral_target_weights(
+    alpha_t: np.ndarray,
+    rv_t: np.ndarray,
+    max_weight: float = 0.12,
+) -> np.ndarray:
+    """Exact legacy R28 `build_dollar_neutral_target_weights` (`sum(w)=0, |w_i|<=max_weight, sum(|w|)=1`)."""
+    a = np.nan_to_num(alpha_t.astype(np.float64), nan=0.0)
+    a = a - np.mean(a)
+    sd = float(np.std(a))
+    if sd <= 1e-12:
+        return np.zeros_like(a)
+    inv_vol = 1.0 / np.maximum(np.nan_to_num(rv_t.astype(np.float64), nan=50.0), 15.0)
+    raw = (a / sd) * inv_vol
+    raw -= np.mean(raw)
+    w = raw.copy()
+    for _ in range(10):
+        gross = float(np.sum(np.abs(w)))
+        if gross <= 1e-12:
+            return np.zeros_like(a)
+        w = w / gross
+        w = np.clip(w, -max_weight, max_weight)
+        pos = w > 0.0
+        neg = w < 0.0
+        if np.any(pos) and np.any(neg):
+            sp = float(w[pos].sum())
+            sn = float(-w[neg].sum())
+            if sp > 1e-12 and sn > 1e-12:
+                w[pos] *= 0.5 / sp
+                w[neg] *= 0.5 / sn
+                w = np.clip(w, -max_weight, max_weight)
+        else:
+            return np.zeros_like(a)
+    pos = w > 0.0
+    neg = w < 0.0
+    if not (np.any(pos) and np.any(neg)):
+        return np.zeros_like(a)
+    sp = float(w[pos].sum())
+    sn = float(-w[neg].sum())
+    leg = min(sp, sn, 0.5)
+    if leg <= 1e-9:
+        return np.zeros_like(a)
+    w[pos] *= leg / sp
+    w[neg] *= leg / sn
+    return w
+
+
 def simulate_legacy_scale_invariant_portfolio(
     alpha_2d: np.ndarray,
     rv72_bps: np.ndarray,
@@ -441,13 +487,25 @@ def simulate_legacy_scale_invariant_portfolio(
     smooth: float = 0.35,
     fee_rt_bps: float = 6.0,
     max_weight: float = 0.12,
-    deadband: float = 0.002,
+    deadband: float = 0.005,
 ) -> Dict[str, Any]:
-    """Exact legacy R28 scale-invariant rank/std -> inverse-vol -> 100% gross target simulator (Arms A & C)."""
+    """Exact legacy R28 `simulate_xs_portfolio` smoothing from drifting `w_cur` (Arms A & C)."""
     ns, length = alpha_2d.shape
+    if length < 2:
+        return {
+            "ret_pct": 0.0,
+            "ann_ret_pct": 0.0,
+            "sharpe": 0.0,
+            "max_dd_pct": 0.0,
+            "price_pnl_pct": 0.0,
+            "funding_pnl_pct": 0.0,
+            "fee_drag_pct": 0.0,
+            "avg_daily_turnover": 0.0,
+            "avg_gross_leverage": 0.0,
+            "n_rebalances": 0,
+        }
     fee_one_way = 0.5 * fee_rt_bps * 1e-4
     qty = np.zeros(ns, dtype=np.float64)
-    w_smooth = np.zeros(ns, dtype=np.float64)
     equity = 1.0
     peak = 1.0
     max_dd = 0.0
@@ -462,54 +520,52 @@ def simulate_legacy_scale_invariant_portfolio(
     for t in range(length - 1):
         prev_eq = max(equity, 1e-6)
         c0, c1 = close[:, t], close[:, t + 1]
-        notional = qty * c0
+        valid_c0 = (c0 > 0.0) & np.isfinite(c0)
+        notional = np.where(valid_c0, qty * c0, 0.0)
         w_cur = notional / prev_eq
         fee_usd = 0.0
 
         if t % rebal_hours == 0:
-            s = np.nan_to_num(alpha_2d[:, t].astype(np.float64), nan=0.0)
-            s -= np.mean(s)
-            sd = float(np.std(s))
-            if sd <= 1e-12:
-                w_tgt = np.zeros(ns, dtype=np.float64)
-            else:
-                z = np.clip(s / sd, -3.0, 3.0)
-                inv_v = 1.0 / np.maximum(rv72_bps[:, t].astype(np.float64), 15.0)
-                raw = z * inv_v
-                raw -= np.mean(raw)
-                g = float(np.sum(np.abs(raw)))
-                w_tgt = np.zeros(ns, dtype=np.float64) if g <= 1e-12 else (raw / g)
-                for _ in range(8):
-                    w_tgt = np.clip(w_tgt, -max_weight, max_weight)
-                    w_tgt -= np.mean(w_tgt)
-                    g2 = float(np.sum(np.abs(w_tgt)))
-                    if g2 > 1.0 + 1e-9:
-                        w_tgt /= g2
-                w_tgt = project_dollar_neutral_capped_box(
-                    w_tgt,
-                    max_weight=max_weight,
-                    max_gross_leverage=1.0,
-                )
-            w_cand = (1.0 - smooth) * w_smooth + smooth * w_tgt
-            w_cand = np.where(np.abs(w_cand - w_cur) < deadband, w_cur, w_cand)
-            w_cand = project_dollar_neutral_capped_box(
-                w_cand,
+            w_tgt = _build_legacy_dollar_neutral_target_weights(
+                alpha_2d[:, t],
+                rv72_bps[:, t],
                 max_weight=max_weight,
-                max_gross_leverage=1.0,
             )
-            w_smooth = w_cand
-            tgt_notional = w_cand * prev_eq
+            w_prop = (1.0 - smooth) * w_cur + smooth * w_tgt
+            delta = w_prop - w_cur
+            small = np.abs(delta) < deadband
+            w_new = np.where(small, w_cur, w_prop)
+            net_imb = float(np.sum(w_new))
+            if abs(net_imb) > 1e-9:
+                active = np.abs(w_new) > 1e-9
+                if np.any(active):
+                    w_new[active] -= net_imb / float(np.sum(active))
+            w_new = np.clip(w_new, -max_weight, max_weight)
+            pos = w_new > 0.0
+            neg = w_new < 0.0
+            if np.any(pos) and np.any(neg):
+                sp, sn = float(w_new[pos].sum()), float(-w_new[neg].sum())
+                leg = min(sp, sn, 0.5)
+                if leg > 1e-9:
+                    w_new[pos] *= leg / sp
+                    w_new[neg] *= leg / sn
+                else:
+                    w_new[:] = 0.0
+            else:
+                w_new[:] = 0.0
+            tgt_notional = np.where(valid_c0, w_new * prev_eq, 0.0)
             trade_usd = float(np.sum(np.abs(tgt_notional - notional)))
-            if trade_usd / prev_eq > 1e-6:
-                fee_usd += fee_one_way * trade_usd
-                tot_turnover += trade_usd / prev_eq
-                qty = tgt_notional / np.maximum(c0, 1e-12)
-                n_rebal += 1
+            fee_usd += fee_one_way * trade_usd
+            tot_turnover += trade_usd / prev_eq
+            qty = np.where(valid_c0, tgt_notional / np.maximum(c0, 1e-12), 0.0)
+            n_rebal += 1
 
-        px_diff = c1 - c0
-        end_notional = qty * c1
+        valid_px = valid_c0 & (c1 > 0.0) & np.isfinite(c1)
+        px_diff = np.where(valid_px, c1 - c0, 0.0)
+        end_notional = np.where(valid_px, qty * c1, np.where(valid_c0, qty * c0, 0.0))
+        fb_next = np.nan_to_num(funding_bar[:, t + 1], nan=0.0)
         price_pnl = float(np.dot(qty, px_diff))
-        fund_pnl = float(-np.dot(end_notional, funding_bar[:, t + 1]))
+        fund_pnl = float(-np.dot(end_notional, fb_next))
         if t == length - 2:
             close_usd = float(np.sum(np.abs(end_notional)))
             fee_usd += fee_one_way * close_usd
