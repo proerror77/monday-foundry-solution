@@ -1,6 +1,6 @@
 {
   "ontology": "MondayV3",
-  "version": "3.6.0",
+  "version": "3.7.0",
   "multiCloudComputeEndpoints": [
     {
       "name": "gcp-monday-funding-scorer",
@@ -485,6 +485,7 @@
         "marketMechanism",
         "timeRegime",
         "feePpm",
+        "contractSpec",
         "poolId",
         "precisionSpec",
         "priceSeriesRef",
@@ -614,6 +615,8 @@
         "knownAt"
       ],
       "links": [
+        "study",
+        "primaryEvaluation",
         "targetUnderlyings",
         "addressedDirectives",
         "mandates",
@@ -916,6 +919,7 @@
         "trainingRunResourceIds"
       ],
       "links": [
+        "programs",
         "splits",
         "evaluations",
         "addressedDirectives",
@@ -966,6 +970,7 @@
       "links": [
         "study",
         "program",
+        "promotedPrograms",
         "split"
       ],
       "actions": []

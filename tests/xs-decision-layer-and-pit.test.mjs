@@ -714,6 +714,93 @@ test('MondayV3 ScanCrossVenueFundingOpportunities blocks +30s future events, +1h
   assert.equal(liveRes24.opportunities.length, 1);
   assert.equal(liveRes24.opportunities[0].grossSpreadBpsPerHour, 2, 'Default live scan must exclude +30s future and +1h late arrival observations');
 
+  // Unified Instrument(PEPE-USD, contractMultiplier='1') with venue-specific Market.contractSpec ('1000' vs '1')
+  // normalizes 0.01 / 1000 == 0.00001 / 1 and discovers the cross-venue funding opportunity
+  const pepeTables = {
+    Underlying: [{ ref: { id: 'src:underlying:PEPE' }, properties: { underlyingId: 'src:underlying:PEPE', symbol: 'PEPE' } }],
+    ExecutionVenue: [
+      { ref: { id: 'src:market:binance' }, properties: { venueId: 'src:market:binance', venueCode: 'binance', status: 'active' } },
+      { ref: { id: 'src:market:bitget' }, properties: { venueId: 'src:market:bitget', venueCode: 'bitget', status: 'active' } },
+    ],
+    Instrument: [
+      {
+        ref: { id: 'src:instrument:perpetual:PEPE-USD' },
+        properties: {
+          instrumentId: 'src:instrument:perpetual:PEPE-USD',
+          underlyingRef: 'src:underlying:PEPE',
+          productKind: 'perpetual',
+          derivativeSpec: { underlyingAssetId: 'PEPE', settlementAssetId: 'USD', payoff: 'linear', contractMultiplier: '1' },
+        },
+      },
+    ],
+    Market: [
+      {
+        ref: { id: 'src:market:mkt:binance:perp:1000PEPEUSDT' },
+        properties: {
+          marketId: 'src:market:mkt:binance:perp:1000PEPEUSDT',
+          venueRef: 'src:market:binance',
+          instrumentRef: 'src:instrument:perpetual:PEPE-USD',
+          venueSymbol: '1000PEPEUSDT',
+          feePpm: 500,
+          status: 'trading',
+          contractSpec: { contractMultiplier: '1000', settlementAssetId: 'USDT', quoteCurrency: 'USDT', marginMode: 'linear', fundingIntervalSeconds: 28800 },
+        },
+      },
+      {
+        ref: { id: 'src:market:mkt:bitget:perp:PEPEUSDT' },
+        properties: {
+          marketId: 'src:market:mkt:bitget:perp:PEPEUSDT',
+          venueRef: 'src:market:bitget',
+          instrumentRef: 'src:instrument:perpetual:PEPE-USD',
+          venueSymbol: 'PEPEUSDT',
+          feePpm: 500,
+          status: 'trading',
+          contractSpec: { contractMultiplier: '1', settlementAssetId: 'USDT', quoteCurrency: 'USDT', marginMode: 'linear', fundingIntervalSeconds: 28800 },
+        },
+      },
+    ],
+    MarketRegime: [
+      {
+        ref: { id: 'r:bn:pepe' },
+        properties: {
+          marketRef: 'src:market:mkt:binance:perp:1000PEPEUSDT',
+          eventAt: '2026-11-15T11:59:00.000Z',
+          knownAt: '2026-11-15T11:59:01.000Z',
+          bidPrice: 0.009995,
+          askPrice: 0.010005,
+          fundingIntervalHours: 8,
+          fundingRateBpsPerHour: -1.0,
+          pricingSurface: { volume24hUsd: 80_000_000 },
+        },
+      },
+      {
+        ref: { id: 'r:bg:pepe' },
+        properties: {
+          marketRef: 'src:market:mkt:bitget:perp:PEPEUSDT',
+          eventAt: '2026-11-15T11:59:00.000Z',
+          knownAt: '2026-11-15T11:59:01.000Z',
+          bidPrice: 0.000009995,
+          askPrice: 0.000010005,
+          fundingIntervalHours: 8,
+          fundingRateBpsPerHour: 2.5,
+          pricingSurface: { volume24hUsd: 60_000_000 },
+        },
+      },
+    ],
+  };
+  const pepeRes = await v3Queries.ScanCrossVenueFundingOpportunities(
+    { asOf, holdingHours: 24, minNetEdge24hBps: 0 },
+    {
+      objects: {
+        async query({ type }) {
+          return { items: pepeTables[type] ?? [], nextPageToken: null };
+        },
+      },
+    },
+  );
+  assert.equal(pepeRes.opportunities.length, 1, 'Unified PEPE-USD with Market.contractSpec 1000x vs 1x must match normalized prices');
+  assert.equal(pepeRes.opportunities[0].grossSpreadBpsPerHour, 3.5);
+
   const liveRes1h = await v3Queries.ScanCrossVenueFundingOpportunities(
     { holdingHours: 1, minNetEdge24hBps: 0 },
     { objects: liveObjects },

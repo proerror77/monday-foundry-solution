@@ -137,7 +137,7 @@ export function buildV3OperationsSpec() {
       title: '交易市场与盘口规格视图',
       properties: [
         'venueSymbol', 'status', 'marketMechanism', 'timeRegime', 'feePpm',
-        'poolId', 'precisionSpec', 'priceSeriesRef', 'fundingSeriesRef', 'spreadBpsAvg5',
+        'contractSpec', 'poolId', 'precisionSpec', 'priceSeriesRef', 'fundingSeriesRef', 'spreadBpsAvg5',
       ],
       links: [
         'venue', 'instrument', 'baseUnit', 'quoteUnit', 'regimes',
@@ -195,7 +195,10 @@ export function buildV3OperationsSpec() {
         'sealedEvaluationEvidenceDigest', 'sealedEvaluationAttestedBy',
         'sealedEvaluationAttestedAt', 'knownAt',
       ],
-      links: ['targetUnderlyings', 'addressedDirectives', 'mandates', 'evaluations', 'matchedOpportunities', 'reviews'],
+      links: [
+        'study', 'primaryEvaluation', 'targetUnderlyings', 'addressedDirectives',
+        'mandates', 'evaluations', 'matchedOpportunities', 'reviews',
+      ],
       actions: ['RecordProgramEvaluationAttestation', 'OpenOperationalReview'],
     },
     {
@@ -334,7 +337,7 @@ export function buildV3OperationsSpec() {
         'state', 'owner', 'targetMetric', 'targetThreshold', 'problem',
         'periodFrom', 'periodTo', 'inputSnapshotResourceIds', 'trainingRunResourceIds',
       ],
-      links: ['splits', 'evaluations', 'addressedDirectives', 'decisionLogs', 'reviews'],
+      links: ['programs', 'splits', 'evaluations', 'addressedDirectives', 'decisionLogs', 'reviews'],
       actions: ['AdvanceStudyState', 'OpenOperationalReview'],
     },
     {
@@ -356,7 +359,7 @@ export function buildV3OperationsSpec() {
         'metrics', 'costBreakdown', 'sealedEvaluationHash', 'evidenceDigest',
         'dataClassification', 'markings',
       ],
-      links: ['study', 'program', 'split'],
+      links: ['study', 'program', 'promotedPrograms', 'split'],
       actions: [],
     },
     {
@@ -748,7 +751,7 @@ export function buildV3OperationsSpec() {
 
   return {
     ontology: 'MondayV3',
-    version: '3.6.0',
+    version: '3.7.0',
     multiCloudComputeEndpoints: V3_MULTI_CLOUD_ENDPOINTS,
     pipelineSyncSchedules,
     dataHealthChecks: V3_DATA_HEALTH_CHECKS,

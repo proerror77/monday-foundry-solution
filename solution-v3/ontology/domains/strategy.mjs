@@ -15,6 +15,8 @@ export const strategyDomain = domain(
     entity('PlaybookProgram', '策略剧本程序', 'Ontology 编译生成、可直接打包为 monday.runtime_bundle.v1 驱动 Rust 4 大通用高速执行原语的参数化规则与模型程序（零硬编码币对死脚本）', {
       id: 'programId',
       bitemporal: true,
+      studyRef: ref('Study', 'programs', '孵化该策略剧本的源头投研课题', 'PlaybookProgramStudy', ui('源头投研课题', '关联关系')),
+      primaryEvaluationRef: ref('EvaluationReport', 'promotedPrograms', '准入绑定的独立盲测评估报告', 'PlaybookProgramEvaluation', ui('准入评估报告', '关联关系')),
       targetUnderlyingRefs: refs('Underlying', 'programs', '剧本作用的标的集合', 'PlaybookProgramUnderlyings', ui('目标标的集合', '关联关系')),
       addressedDirectiveRefs: refs('LearningDirective', 'addressingPrograms', '已显式遵守的历史决策教训集合', 'PlaybookProgramDirectives', ui('已遵守历史教训', '关联关系')),
       archetype: field('绑定的 Rust 通用高速执行原语内核', oneOf(

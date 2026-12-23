@@ -182,6 +182,12 @@ export const marketDomain = domain(
         visibleWhenIn: 'clmm,cpmm,amm,ctf_clob',
       })),
       precisionSpec: structField('精确 Tick/Lot 步长、最小名义额与预测价格上下界', 'MarketPrecisionSpec', false, ui('精度与最小下单规格', '交易精度')),
+      contractSpec: structField(
+        '该交易所盘口的微观合约条款（报价乘数如 1x/1000x、实际结算币种 USDT/USDC、保证金线性度与单所资金费周期 1h/4h/8h）',
+        'MarketContractSpec',
+        false,
+        ui('盘口合约微观条款', '盘口合约条款'),
+      ),
       priceSeriesRef: timeSeriesRef('绑定 Foundry 原生高分辨率中间价/成交价时序曲线', ui('中间价时序曲线', '行情时序')),
       fundingSeriesRef: timeSeriesRef('绑定 Foundry 原生小时化资金费率时序曲线（bps/h，跨 1h/2h/4h/8h 交易所统一换算）', ui('小时化资金费时序', '行情时序')),
       spreadBpsSeries: inlineTimeSeries('近期盘口或池子有效点差采样时序（bps）', ui('有效点差采样时序 (bps)', '行情时序')),

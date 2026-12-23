@@ -59,7 +59,25 @@ def parse_utc_ms_strict(raw: Any) -> Optional[int]:
     return int(dt.timestamp() * 1000)
 
 
-def _unit_multiplier(venue_symbol: str, instrument_props: Dict[str, Any]) -> float:
+def _unit_multiplier(
+    venue_symbol: str,
+    instrument_props: Dict[str, Any],
+    market_props: Optional[Dict[str, Any]] = None,
+) -> float:
+    mkt_spec = (
+        market_props.get("contractSpec")
+        if isinstance(market_props, dict) and isinstance(market_props.get("contractSpec"), dict)
+        else {}
+    )
+    mkt_mult = mkt_spec.get("contractMultiplier")
+    if mkt_mult is not None:
+        try:
+            val = float(mkt_mult)
+            if math.isfinite(val) and val > 0.0:
+                return val
+        except (TypeError, ValueError):
+            pass
+
     deriv_spec = (
         instrument_props.get("derivativeSpec")
         if isinstance(instrument_props.get("derivativeSpec"), dict)
@@ -74,11 +92,14 @@ def _unit_multiplier(venue_symbol: str, instrument_props: Dict[str, Any]) -> flo
             else (instrument_props.get("contractMultiplier") or instrument_props.get("unitMultiplier"))
         )
     )
+    explicit_val: Optional[float] = None
     if explicit is not None:
         try:
             val = float(explicit)
             if math.isfinite(val) and val > 0.0:
-                return val
+                explicit_val = val
+                if val > 1.0:
+                    return val
         except (TypeError, ValueError):
             pass
     raw = str(venue_symbol or "").strip()
@@ -91,6 +112,8 @@ def _unit_multiplier(venue_symbol: str, instrument_props: Dict[str, Any]) -> flo
     m_trail = _TRAIL_MULT_RE.match(upper)
     if m_trail:
         return float(m_trail.group(1))
+    if explicit_val is not None:
+        return explicit_val
     return 1.0
 
 
@@ -277,7 +300,7 @@ def extract_pit_relational_feature_panel(
                 continue
 
             ps = chosen_rp.get("pricingSurface") if isinstance(chosen_rp.get("pricingSurface"), dict) else {}
-            mult = _unit_multiplier(str(mkp.get("venueSymbol") or ""), inst_p)
+            mult = _unit_multiplier(str(mkp.get("venueSymbol") or ""), inst_p, mkp)
             bid = _finite_float(chosen_rp.get("bidPrice"))
             ask = _finite_float(chosen_rp.get("askPrice"))
             mid_raw = _finite_float(chosen_rp.get("midPrice") if chosen_rp.get("midPrice") is not None else ps.get("markPrice"))
