@@ -2263,22 +2263,29 @@ const queries = {
     }
 
     const isXsAllocator = pp.archetype === 'TargetExposure';
+    const XS_SYMBOL_RE = /^[A-Z0-9._-]+$/;
     const compiledSymbolPrecisions = [];
     const compiledVenueCodes = new Set();
     for (const m of markets) {
       if (m.venueCode) compiledVenueCodes.add(String(m.venueCode).toLowerCase());
+      const symStr = typeof m.venueSymbol === 'string' ? m.venueSymbol.trim() : '';
+      const validSymFormat = XS_SYMBOL_RE.test(symStr);
+      if (isXsAllocator && !validSymFormat) {
+        compatibilityIssues.push(`invalid_xs_policy_venue_symbol:${m.marketId}`);
+      }
       const tickSize = finiteNumQuery(m.precision?.tickSize);
       const qtyStep = finiteNumQuery(m.precision?.lotSize ?? m.precision?.qtyStep ?? m.precision?.stepSize);
       const minOrderQty = finiteNumQuery(m.precision?.minOrderQty ?? m.precision?.lotSize ?? m.precision?.qtyStep ?? m.precision?.stepSize);
       const minNotionalValue = finiteNumQuery(m.precision?.minNotionalUsd ?? m.precision?.minNotional);
       if (
-        Number.isFinite(tickSize) && tickSize > 0
+        validSymFormat
+        && Number.isFinite(tickSize) && tickSize > 0
         && Number.isFinite(qtyStep) && qtyStep > 0
         && Number.isFinite(minOrderQty) && minOrderQty > 0
         && Number.isFinite(minNotionalValue) && minNotionalValue > 0
       ) {
         compiledSymbolPrecisions.push({
-          symbol: m.venueSymbol,
+          symbol: symStr,
           tick_size: tickSize,
           qty_step: qtyStep,
           min_order_qty: minOrderQty,
@@ -2289,12 +2296,33 @@ const queries = {
       }
     }
 
+    const xsRawCapAsset = String(mp.allocatedCapital?.assetId ?? mp.allocatedCapital?.asset ?? '').trim().toUpperCase();
+    const xsAllocatedUsd = finiteNumQuery(mp.allocatedCapital?.amount);
+    const hasValidXsCapitalDenom = Boolean(xsRawCapAsset) && USD_STABLE_DENOMINATIONS.has(xsRawCapAsset);
+    const hasValidXsCapitalAmount = Number.isFinite(xsAllocatedUsd) && xsAllocatedUsd > 0;
+    const xsSymbols = markets.map((m) => (typeof m.venueSymbol === 'string' ? m.venueSymbol.trim() : ''));
+
     if (isXsAllocator) {
       if (liveEnv) {
         compatibilityIssues.push(`xs_policy_allocator_live_execution_disabled:${mp.mandateId}`);
       }
+      if (!hasValidXsCapitalDenom) {
+        compatibilityIssues.push(`unsupported_xs_policy_capital_denomination:${xsRawCapAsset || 'missing'}`);
+      } else if (!hasValidXsCapitalAmount) {
+        compatibilityIssues.push('invalid_xs_policy_allocated_capital_amount');
+      }
       if (markets.length === 0) {
         compatibilityIssues.push(`xs_policy_requires_target_markets:${mp.mandateId}`);
+      } else {
+        if (markets.length < 2 || markets.length > 128) {
+          compatibilityIssues.push(`xs_policy_invalid_universe_size:${markets.length}`);
+        }
+        if (new Set(xsSymbols).size !== xsSymbols.length) {
+          compatibilityIssues.push(`xs_policy_duplicate_venue_symbols:${mp.mandateId}`);
+        }
+        if (!xsSymbols.includes('BTCUSDT')) {
+          compatibilityIssues.push(`xs_policy_requires_btcusdt_benchmark:${mp.mandateId}`);
+        }
       }
       if (compiledVenueIds.size > 1) {
         compatibilityIssues.push(`xs_policy_requires_single_execution_venue:${mp.mandateId}`);
@@ -2333,25 +2361,42 @@ const queries = {
     if (isXsAllocator && compiledVenueIds.size === 1 && xsMarket === null) {
       compatibilityIssues.push(`unsupported_xs_policy_allocator_venue:${primaryVenueCode ?? 'unknown'}`);
     }
-    const defaultPortfolioNotional = Number.isFinite(allocatedUsdRaw) && allocatedUsdRaw > 0 ? allocatedUsdRaw : 1000.0;
-    const xsPolicyAllocatorSpec = isXsAllocator
+    const xsMaxSymbolExposureUsd = hasValidXsCapitalDenom && hasValidXsCapitalAmount
+      ? firstFiniteOrDefault([rp.maxAbsDeltaUsd, rp.maxOrderNotionalUsd, xsAllocatedUsd], xsAllocatedUsd)
+      : null;
+    const xsMaxOrderNotionalUsd = hasValidXsCapitalDenom && hasValidXsCapitalAmount
+      ? firstFiniteOrDefault([rp.maxOrderNotionalUsd, xsAllocatedUsd], xsAllocatedUsd)
+      : null;
+    const xsMaxSlippageBps = finiteOrDefault(rp.maxSlippageBps, 15.0);
+    if (
+      isXsAllocator
+      && (
+        (xsMaxSymbolExposureUsd !== null && xsMaxSymbolExposureUsd < 0)
+        || (xsMaxOrderNotionalUsd !== null && xsMaxOrderNotionalUsd < 0)
+        || xsMaxSlippageBps < 0
+      )
+    ) {
+      compatibilityIssues.push(`invalid_xs_policy_negative_risk_limit:${mp.riskPolicyRef}`);
+    }
+    const xsPolicyAllocatorSpec = isXsAllocator && hasValidXsCapitalDenom && hasValidXsCapitalAmount
       ? {
           artifactKind: 'XsPolicy',
           venue: primaryVenueCode,
           market: xsMarket,
-          symbols: markets.map((m) => m.venueSymbol),
+          symbols: xsSymbols,
           symbol_precisions: compiledSymbolPrecisions,
-          allowed_intent_types: isXsAllocator && !liveEnv && xsMarket !== null ? allowedIntentTypes : [],
+          starting_balance_usd: xsAllocatedUsd,
+          allowed_intent_types: compatibilityIssues.length === 0 ? allowedIntentTypes : [],
           live_execution_permitted: false,
           risk: {
             max_gross_leverage: 1.0,
             max_net_leverage: 0.05,
-            max_portfolio_notional: defaultPortfolioNotional,
+            max_portfolio_notional: xsAllocatedUsd,
             max_symbol_weight: markets.length > 0 ? Math.min(0.25, Math.max(0.05, 2.0 / markets.length)) : 0.10,
-            max_symbol_exposure_usd: firstFiniteOrDefault([rp.maxAbsDeltaUsd, rp.maxOrderNotionalUsd, allocatedUsdRaw], 250.0),
-            max_order_notional: firstFiniteOrDefault([rp.maxOrderNotionalUsd, allocatedUsdRaw], 250.0),
+            max_symbol_exposure_usd: xsMaxSymbolExposureUsd,
+            max_order_notional: xsMaxOrderNotionalUsd,
             max_turnover_per_rebalance: 0.70,
-            max_slippage_bps: finiteOrDefault(rp.maxSlippageBps, 15.0),
+            max_slippage_bps: xsMaxSlippageBps,
             daily_kill_switch_pct: finiteOrDefault(rp.dailyKillSwitchPct, -3.0),
             max_drawdown_halt_pct: 10.0,
           },

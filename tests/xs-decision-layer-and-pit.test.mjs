@@ -836,6 +836,15 @@ test('CompileMandateToRustBundle compiles TargetExposure XsPolicy LoadAllocatorP
       precisionSpec: { tickSize: '0.1', lotSize: '0.001', minNotionalUsd: 5 },
     },
   });
+  store.set('Market:src:mkt:bn:ethusdt', {
+    ref: { type: 'Market', id: 'src:mkt:bn:ethusdt' },
+    properties: {
+      marketId: 'src:mkt:bn:ethusdt',
+      venueRef: 'src:venue:binance',
+      venueSymbol: 'ETHUSDT',
+      precisionSpec: { tickSize: '0.01', lotSize: '0.01', minNotionalUsd: 5 },
+    },
+  });
   store.set('RiskPolicy:gov:risk:zero-caps', {
     ref: { type: 'RiskPolicy', id: 'gov:risk:zero-caps' },
     properties: {
@@ -855,7 +864,7 @@ test('CompileMandateToRustBundle compiles TargetExposure XsPolicy LoadAllocatorP
       riskPolicyRef: 'gov:risk:zero-caps',
       environment: 'shadow',
       allocatedCapital: { assetId: 'USDT', amount: '1000' },
-      targetMarketRefs: ['src:mkt:bn:btcusdt'],
+      targetMarketRefs: ['src:mkt:bn:btcusdt', 'src:mkt:bn:ethusdt'],
       configDigest: sha,
     },
   });
@@ -866,10 +875,80 @@ test('CompileMandateToRustBundle compiles TargetExposure XsPolicy LoadAllocatorP
   assert.equal(bnZeroCompiled.compatible, true);
   assert.equal(bnZeroCompiled.xsPolicyAllocatorSpec.venue, 'binance');
   assert.equal(bnZeroCompiled.xsPolicyAllocatorSpec.market, 'usdm');
+  assert.equal(bnZeroCompiled.xsPolicyAllocatorSpec.starting_balance_usd, 1000);
   assert.equal(bnZeroCompiled.xsPolicyAllocatorSpec.risk.max_symbol_exposure_usd, 0);
   assert.equal(bnZeroCompiled.xsPolicyAllocatorSpec.risk.max_order_notional, 0);
   assert.equal(bnZeroCompiled.xsPolicyAllocatorSpec.risk.max_slippage_bps, 0);
   assert.equal(bnZeroCompiled.xsPolicyAllocatorSpec.risk.daily_kill_switch_pct, 0);
+
+  // Single-symbol universe (only BTCUSDT), missing BTCUSDT benchmark, or duplicate symbols MUST fail closed
+  store.set('TradingMandate:gov:m:xs-one-sym', {
+    ref: { type: 'TradingMandate', id: 'gov:m:xs-one-sym' },
+    properties: {
+      mandateId: 'gov:m:xs-one-sym',
+      programRef: 'gov:prog:r28-xs',
+      riskPolicyRef: 'gov:risk:zero-caps',
+      environment: 'shadow',
+      allocatedCapital: { assetId: 'USDT', amount: '1000' },
+      targetMarketRefs: ['src:mkt:bn:btcusdt'],
+      configDigest: sha,
+    },
+  });
+  const oneSymCompiled = await v3Queries.CompileMandateToRustBundle(
+    { mandate: { type: 'TradingMandate', id: 'gov:m:xs-one-sym' } },
+    { objects },
+  );
+  assert.equal(oneSymCompiled.compatible, false);
+  assert.ok(oneSymCompiled.compatibilityIssues.includes('xs_policy_invalid_universe_size:1'));
+
+  store.set('Market:src:mkt:bn:solusdt', {
+    ref: { type: 'Market', id: 'src:mkt:bn:solusdt' },
+    properties: {
+      marketId: 'src:mkt:bn:solusdt',
+      venueRef: 'src:venue:binance',
+      venueSymbol: 'SOLUSDT',
+      precisionSpec: { tickSize: '0.01', lotSize: '0.1', minNotionalUsd: 5 },
+    },
+  });
+  store.set('TradingMandate:gov:m:xs-no-btc', {
+    ref: { type: 'TradingMandate', id: 'gov:m:xs-no-btc' },
+    properties: {
+      mandateId: 'gov:m:xs-no-btc',
+      programRef: 'gov:prog:r28-xs',
+      riskPolicyRef: 'gov:risk:zero-caps',
+      environment: 'shadow',
+      allocatedCapital: { assetId: 'USDT', amount: '1000' },
+      targetMarketRefs: ['src:mkt:bn:ethusdt', 'src:mkt:bn:solusdt'],
+      configDigest: sha,
+    },
+  });
+  const noBtcCompiled = await v3Queries.CompileMandateToRustBundle(
+    { mandate: { type: 'TradingMandate', id: 'gov:m:xs-no-btc' } },
+    { objects },
+  );
+  assert.equal(noBtcCompiled.compatible, false);
+  assert.ok(noBtcCompiled.compatibilityIssues.includes('xs_policy_requires_btcusdt_benchmark:gov:m:xs-no-btc'));
+
+  // Non-USD allocatedCapital denomination or non-positive amount MUST fail closed instead of deriving bogus USD limits
+  store.set('TradingMandate:gov:m:xs-eth-cap', {
+    ref: { type: 'TradingMandate', id: 'gov:m:xs-eth-cap' },
+    properties: {
+      mandateId: 'gov:m:xs-eth-cap',
+      programRef: 'gov:prog:r28-xs',
+      riskPolicyRef: 'gov:risk:xs',
+      environment: 'shadow',
+      allocatedCapital: { assetId: 'ETH', amount: '10' },
+      targetMarketRefs: ['src:mkt:bybit:btcusdt', 'src:mkt:bybit:ethusdt'],
+      configDigest: sha,
+    },
+  });
+  const ethCapCompiled = await v3Queries.CompileMandateToRustBundle(
+    { mandate: { type: 'TradingMandate', id: 'gov:m:xs-eth-cap' } },
+    { objects },
+  );
+  assert.equal(ethCapCompiled.compatible, false);
+  assert.equal(ethCapCompiled.xsPolicyAllocatorSpec, null);
+  assert.ok(ethCapCompiled.compatibilityIssues.includes('unsupported_xs_policy_capital_denomination:ETH'));
 
   // Market missing positive minNotionalUsd MUST fail closed (`missing_or_invalid_market_precision`)
   store.set('Market:src:mkt:bn:nomin', {
@@ -889,7 +968,7 @@ test('CompileMandateToRustBundle compiles TargetExposure XsPolicy LoadAllocatorP
       riskPolicyRef: 'gov:risk:zero-caps',
       environment: 'shadow',
       allocatedCapital: { assetId: 'USDT', amount: '1000' },
-      targetMarketRefs: ['src:mkt:bn:nomin'],
+      targetMarketRefs: ['src:mkt:bn:btcusdt', 'src:mkt:bn:nomin'],
       configDigest: sha,
     },
   });
