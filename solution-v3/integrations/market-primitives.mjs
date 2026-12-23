@@ -102,6 +102,29 @@ export function normalizePerpMarketKey(marketKey) {
   return canonicalPerpMarketId(m[1], m[2]);
 }
 
+function slugifyEventQuestion(question, fallbackSeed) {
+  const ascii = String(question ?? '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  let h = 2166136261 >>> 0;
+  const seed = String(fallbackSeed || question || 'event');
+  for (let i = 0; i < seed.length; i += 1) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return `${ascii || 'mapped-event'}-${h.toString(16).padStart(8, '0')}`;
+}
+
+function inferMarketProductBucket(id, instrumentRef) {
+  if (instrumentRef) return String(instrumentRef);
+  const m = String(id ?? '').match(/^src:market:mkt:[^:]+:([^:]+):/);
+  if (!m) return 'unknown';
+  const seg = m[1].toLowerCase();
+  return seg === 'perpetual' ? 'perp' : seg;
+}
+
 export function isOpaquePredictionTokenId(raw) {
   const token = String(raw ?? '').trim();
   if (!token) return false;
@@ -170,17 +193,26 @@ export function buildCanonicalPredictionEventContract({
     };
   }
   const outcomeMatch = sym.match(/:(yes|no)$/i);
-  const resolvedOutcome = String(outcomeId || (outcomeMatch ? outcomeMatch[1].toUpperCase() : 'YES'));
+  const resolvedOutcome = String(outcomeId || (outcomeMatch ? outcomeMatch[1].toUpperCase() : 'YES')).toUpperCase();
+  const outcomeLower = resolvedOutcome.toLowerCase();
   const baseTicker = outcomeMatch ? sym.slice(0, -outcomeMatch[0].length) : sym;
+  const baseIsOpaque = isOpaquePredictionTokenId(baseTicker);
   const vLower = String(venueCode).trim().toLowerCase();
   const effectiveClosesAt = closesAt || (vLower === 'kalshi' ? parseKalshiTickerExpiryIso(baseTicker) : null);
   const closesMs = effectiveClosesAt ? Date.parse(effectiveClosesAt) : Number.NaN;
   const isExpired = Number.isFinite(closesMs) && closesMs <= nowMs;
   const displayLabel = cleanQuestion || sym;
-  const slugKey = String(eventId || baseTicker);
+  const slugKey = eventId && !isOpaquePredictionTokenId(eventId)
+    ? String(eventId)
+    : baseIsOpaque
+      ? slugifyEventQuestion(cleanQuestion, baseTicker)
+      : String(baseTicker);
+  const contractKey = `${slugKey}:${outcomeLower}`;
+  const effectiveTokenId = tokenId ? String(tokenId) : (baseIsOpaque ? baseTicker : null);
+  const effectiveVenueSymbol = outcomeMatch ? sym : `${sym}:${resolvedOutcome}`;
   const underlyingId = `src:underlying:event:${slugKey}`;
-  const instrumentId = `src:instrument:event:${sym}`;
-  const marketId = `src:market:mkt:${vLower}:event:${sym}`;
+  const instrumentId = `src:instrument:event:${contractKey}`;
+  const marketId = `src:market:mkt:${vLower}:event:${contractKey}`;
   const quoteAnchor = String(quoteSymbol || 'USD').toUpperCase();
   const oracle = resolutionOracle || (
     vLower === 'polymarket'
@@ -208,7 +240,7 @@ export function buildCanonicalPredictionEventContract({
     instrument: {
       key: instrumentId,
       properties: {
-        title: `${displayLabel} 事件二元合约`,
+        title: `${displayLabel} (${resolvedOutcome}) 事件二元合约`,
         underlyingRef: underlyingId,
         quoteUnderlyingRef: `src:underlying:${quoteAnchor}`,
         productKind: 'event_contract',
@@ -216,10 +248,10 @@ export function buildCanonicalPredictionEventContract({
         status: isExpired ? 'settled' : 'trading',
         predictionSpec: {
           eventId: slugKey.slice(0, 400),
-          marketId: sym.slice(0, 400),
+          marketId: baseTicker.slice(0, 400),
           outcomeId: resolvedOutcome.slice(0, 400),
           ...(conditionId ? { conditionId: String(conditionId).slice(0, 200) } : {}),
-          ...(tokenId ? { tokenId: String(tokenId).slice(0, 200) } : {}),
+          ...(effectiveTokenId ? { tokenId: effectiveTokenId.slice(0, 200) } : {}),
           resolutionOracle: oracle,
           ...(resolutionSource ? { resolutionSource: String(resolutionSource).slice(0, 400) } : {}),
           ruleBasisRiskLevel: 'medium',
@@ -231,10 +263,10 @@ export function buildCanonicalPredictionEventContract({
     market: {
       key: marketId,
       properties: {
-        title: `${String(venueCode).toUpperCase()} ${displayLabel} 事件盘口`,
+        title: `${String(venueCode).toUpperCase()} ${displayLabel} (${resolvedOutcome}) 事件盘口`,
         venueRef: venueId,
         instrumentRef: instrumentId,
-        venueSymbol: sym,
+        venueSymbol: effectiveVenueSymbol,
         marketMechanism: vLower === 'polymarket' ? 'ctf_clob' : 'order_book',
         timeRegime: 'continuous_clob',
         status: isExpired ? 'delisted' : 'trading',
@@ -541,7 +573,8 @@ export function validateMarketDomainInvariants({
       });
     }
     if (p.venueRef && p.venueSymbol) {
-      const pairKey = `${p.venueRef}::${p.venueSymbol}`;
+      const productBucket = inferMarketProductBucket(id, p.instrumentRef);
+      const pairKey = `${p.venueRef}::${productBucket}::${p.venueSymbol}`;
       const prior = seenVenueSymbols.get(pairKey);
       if (prior && prior !== id) {
         violations.push({

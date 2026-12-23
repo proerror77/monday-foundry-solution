@@ -652,6 +652,53 @@ test('MondayV3 3.7.0 display contract & primitive hygiene: Chinese property/stru
   assert.equal(settledKalshi.instrument.properties.predictionSpec.resolutionState, 'settled');
   assert.equal(settledKalshi.market.properties.status, 'delisted');
 
+  // Mapped Polymarket 77-digit token ID with question (and no eventId) derives a readable slug and passes validateMarketDomainInvariants
+  const mappedPoly = buildCanonicalPredictionEventContract({
+    venueId: 'src:market:polymarket',
+    venueCode: 'polymarket',
+    rawSymbol: opaqueToken,
+    question: 'Will BTC exceed $150k in 2026?',
+    nowMs: Date.parse('2026-12-23T12:00:00.000Z'),
+  });
+  assert.equal(mappedPoly.rejected, false);
+  assert.equal(mappedPoly.instrument.properties.predictionSpec.tokenId, opaqueToken);
+  assert.equal(isOpaquePredictionTokenId(mappedPoly.underlying.key), false);
+  assert.equal(isOpaquePredictionTokenId(mappedPoly.underlying.properties.symbol), false);
+
+  // Calling buildCanonicalPredictionEventContract with YES vs NO on the same ticker produces distinct Instrument and Market identities
+  const kalshiYes = buildCanonicalPredictionEventContract({
+    venueId: 'src:market:kalshi',
+    venueCode: 'kalshi',
+    rawSymbol: 'KXGOOGLGUIDCAPEXA-FY27-T375B',
+    outcomeId: 'YES',
+    nowMs: Date.parse('2026-12-23T12:00:00.000Z'),
+  });
+  const kalshiNo = buildCanonicalPredictionEventContract({
+    venueId: 'src:market:kalshi',
+    venueCode: 'kalshi',
+    rawSymbol: 'KXGOOGLGUIDCAPEXA-FY27-T375B',
+    outcomeId: 'NO',
+    nowMs: Date.parse('2026-12-23T12:00:00.000Z'),
+  });
+  assert.equal(kalshiYes.underlying.key, kalshiNo.underlying.key);
+  assert.notEqual(kalshiYes.instrument.key, kalshiNo.instrument.key);
+  assert.notEqual(kalshiYes.market.key, kalshiNo.market.key);
+
+  // Mixed spot + perpetual markets sharing venueSymbol ('BTCUSDT') on the same venue pass validateMarketDomainInvariants without false collision
+  const mixedProductCheck = validateMarketDomainInvariants({
+    underlyings: [mappedPoly.underlying, kalshiYes.underlying],
+    instruments: [mappedPoly.instrument, kalshiYes.instrument, kalshiNo.instrument],
+    markets: [
+      mappedPoly.market,
+      kalshiYes.market,
+      kalshiNo.market,
+      { key: 'src:market:mkt:binance:spot:BTCUSDT', properties: { venueRef: 'src:market:binance', instrumentRef: 'src:instrument:spot:BTC-USD', venueSymbol: 'BTCUSDT' } },
+      { key: 'src:market:mkt:binance:perp:BTCUSDT', properties: { venueRef: 'src:market:binance', instrumentRef: 'src:instrument:perpetual:BTC-USD', venueSymbol: 'BTCUSDT' } },
+    ],
+    nowMs: Date.parse('2026-12-23T12:00:00.000Z'),
+  });
+  assert.equal(mixedProductCheck.ok, true, JSON.stringify(mixedProductCheck.violations));
+
   assert.equal(canonicalPerpMarketId('Binance', 'BTCUSDT'), 'src:market:mkt:binance:perp:BTCUSDT');
   assert.equal(normalizePerpMarketKey('src:market:mkt:bybit:perpetual:ETHUSDT'), 'src:market:mkt:bybit:perp:ETHUSDT');
 

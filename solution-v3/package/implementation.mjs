@@ -2022,16 +2022,19 @@ function roundFundingNum(value, decimals = 4) {
   return Math.round(value * factor) / factor;
 }
 
-function parsePerpUnitMultiplierQuery(venueSymbol, instrumentProps) {
+function parsePerpUnitMultiplierQuery(venueSymbol, instrumentProps, marketProps) {
+  const mktMult = finiteNumQuery(marketProps?.contractSpec?.contractMultiplier);
+  if (Number.isFinite(mktMult) && mktMult > 0) return mktMult;
   const specMult = finiteNumQuery(instrumentProps?.derivativeSpec?.contractMultiplier);
-  if (Number.isFinite(specMult) && specMult > 0) return specMult;
+  if (Number.isFinite(specMult) && specMult > 1) return specMult;
   const raw = String(venueSymbol ?? '').trim();
   if (/^k[A-Z0-9]{2,}(?:$|[-_/])/.test(raw)) return 1000;
   const upper = raw.toUpperCase();
-  const lead = upper.match(/^(1000000|10000|1000)(?=[A-Z])/);
+  const lead = upper.match(/^(1000000|100000|10000|1000)(?=[A-Z])/);
   if (lead) return Number(lead[1]);
-  const trail = upper.match(/^[A-Z]+(1000000|10000|1000)(?:USDT|USDC|USD|PERP|-)/);
+  const trail = upper.match(/^[A-Z]+(1000000|100000|10000|1000)(?:USDT|USDC|USD|PERP|-)/);
   if (trail) return Number(trail[1]);
+  if (Number.isFinite(specMult) && specMult > 0) return specMult;
   return 1;
 }
 
@@ -3348,7 +3351,7 @@ const queries = {
       const underlying = underlyingById.get(underlyingId);
       const underlyingSymbol = underlying?.properties?.symbol ?? underlyingId;
 
-      const mult = parsePerpUnitMultiplierQuery(mkp.venueSymbol, ip);
+      const mult = parsePerpUnitMultiplierQuery(mkp.venueSymbol, ip, mkp);
       const bidRaw = finiteNumQuery(rp.bidPrice);
       const askRaw = finiteNumQuery(rp.askPrice);
       const hasBook = Number.isFinite(bidRaw) && Number.isFinite(askRaw) && bidRaw > 0 && askRaw >= bidRaw;
