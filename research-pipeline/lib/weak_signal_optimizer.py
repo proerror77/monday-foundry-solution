@@ -1249,3 +1249,270 @@ def build_policy_bundle_v1(
         **payload_without_hash,
         "policy_bundle_sha256": bundle_digest,
     }
+
+
+DEFAULT_SAMPLE_RIDGE_LAMBDA_GRID: Tuple[float, ...] = (
+    1.0,
+    10.0,
+    30.0,
+    100.0,
+    300.0,
+    1000.0,
+    3000.0,
+    10000.0,
+    30000.0,
+)
+
+
+def fit_purged_ts_cv_ridge(
+    X_samples: np.ndarray,
+    Y_samples: np.ndarray,
+    sample_t: np.ndarray,
+    purge_bars: int,
+    *,
+    fit_intercept: bool = False,
+    lambda_grid: Sequence[float] = DEFAULT_SAMPLE_RIDGE_LAMBDA_GRID,
+    n_splits: int = 3,
+    min_train_bars: Optional[int] = None,
+    min_val_bars: Optional[int] = None,
+    feature_penalties: Optional[np.ndarray] = None,
+) -> Dict[str, Any]:
+    """Select Ridge L2 shrinkage per target head via expanding purged time-series inner-CV on sample timestamps.
+
+    Strictly uses `(X_samples, Y_samples, sample_t)` inside the training window, enforcing
+    `iva_lo - itr_hi >= purge_bars` on every inner split so multi-bar forward labels never
+    overlap across inner train/validation boundaries.
+    """
+    X = np.nan_to_num(np.asarray(X_samples, dtype=np.float64), nan=0.0)
+    Y_raw = np.nan_to_num(np.asarray(Y_samples, dtype=np.float64), nan=0.0)
+    squeeze_y = Y_raw.ndim == 1
+    Y = Y_raw[:, None] if squeeze_y else Y_raw
+    t_arr = np.asarray(sample_t, dtype=np.int64)
+    if X.ndim != 2 or Y.ndim != 2 or len(X) != len(Y) or len(X) != len(t_arr):
+        raise ValueError(
+            f"fit_purged_ts_cv_ridge shape mismatch: X={X.shape}, Y={Y.shape}, sample_t={t_arr.shape}"
+        )
+    if len(X) < 8:
+        raise ValueError(f"fit_purged_ts_cv_ridge requires >= 8 samples, got {len(X)}")
+    if purge_bars < 0:
+        raise ValueError(f"purge_bars must be >= 0, got {purge_bars}")
+
+    n_samples, p_dim = X.shape
+    n_heads = Y.shape[1]
+    t_min = int(np.min(t_arr))
+    t_max = int(np.max(t_arr)) + 1
+    span = t_max - t_min
+    eff_min_tr = (
+        int(min_train_bars)
+        if min_train_bars is not None
+        else max(8, min(max(purge_bars * 2, 24), max(8, (span - purge_bars) // 2)))
+    )
+    eff_min_va = (
+        int(min_val_bars)
+        if min_val_bars is not None
+        else max(4, min(max(purge_bars, 12), max(4, (span - purge_bars - eff_min_tr) // max(1, n_splits))))
+    )
+    splits = build_purged_inner_splits(
+        t_min,
+        t_max,
+        purge_hours=int(purge_bars),
+        n_splits=int(n_splits),
+        min_train_bars=eff_min_tr,
+        min_val_bars=eff_min_va,
+    )
+
+    grid = tuple(float(l) for l in lambda_grid)
+    sse_by_lam: Dict[float, np.ndarray] = {lam: np.zeros(n_heads, dtype=np.float64) for lam in grid}
+    sst_total = np.zeros(n_heads, dtype=np.float64)
+    n_oof_rows = 0
+
+    for itr_lo, itr_hi, iva_lo, iva_hi in splits:
+        m_tr = (t_arr >= itr_lo) & (t_arr < itr_hi)
+        m_va = (t_arr >= iva_lo) & (t_arr < iva_hi)
+        if int(m_tr.sum()) < 4 or int(m_va.sum()) < 2:
+            continue
+        X_in = X[m_tr]
+        Y_in = Y[m_tr]
+        X_iv = X[m_va]
+        Y_iv = Y[m_va]
+        if fit_intercept:
+            mx = X_in.mean(axis=0, keepdims=True)
+            my = Y_in.mean(axis=0, keepdims=True)
+            X_in_c = X_in - mx
+            Y_in_c = Y_in - my
+            X_iv_c = X_iv - mx
+        else:
+            my = np.zeros((1, n_heads), dtype=np.float64)
+            X_in_c = X_in
+            Y_in_c = Y_in
+            X_iv_c = X_iv
+
+        w_by_lam = _solve_ridge_grid_from_gram(
+            X_in_c.T @ X_in_c,
+            X_in_c.T @ Y_in_c,
+            grid,
+            feature_penalties=feature_penalties,
+        )
+        y_iv_mean = Y_iv.mean(axis=0, keepdims=True)
+        sst_total += np.sum((Y_iv - y_iv_mean) ** 2, axis=0)
+        n_oof_rows += int(len(Y_iv))
+        for lam, w_mat in w_by_lam.items():
+            pred_iv = X_iv_c @ w_mat + my
+            sse_by_lam[lam] += np.sum((pred_iv - Y_iv) ** 2, axis=0)
+
+    selected_lambdas: List[float] = []
+    cv_diagnostics: List[Dict[str, Any]] = []
+    for h_i in range(n_heads):
+        best_lam = grid[len(grid) // 2]
+        best_r2 = -1e18
+        per_lam = {}
+        denom = max(float(sst_total[h_i]), 1e-12)
+        for lam in grid:
+            r2 = (1.0 - float(sse_by_lam[lam][h_i]) / denom) if n_oof_rows > 0 else -1.0
+            per_lam[str(lam)] = round(r2, 6)
+            if r2 > best_r2:
+                best_r2 = r2
+                best_lam = lam
+        selected_lambdas.append(float(best_lam))
+        cv_diagnostics.append(
+            {
+                "head_index": h_i,
+                "selected_lambda": float(best_lam),
+                "oof_r2": round(float(best_r2), 6) if n_oof_rows > 0 else 0.0,
+                "oof_samples": int(n_oof_rows),
+                "grid_oof_r2": per_lam,
+            }
+        )
+
+    if fit_intercept:
+        mu_x_full = X.mean(axis=0, keepdims=True)
+        mu_y_full = Y.mean(axis=0, keepdims=True)
+        Xc_full = X - mu_x_full
+        Yc_full = Y - mu_y_full
+    else:
+        mu_x_full = np.zeros((1, p_dim), dtype=np.float64)
+        mu_y_full = np.zeros((1, n_heads), dtype=np.float64)
+        Xc_full = X
+        Yc_full = Y
+
+    unique_lams = sorted(set(selected_lambdas))
+    solved_full = _solve_ridge_grid_from_gram(
+        Xc_full.T @ Xc_full,
+        Xc_full.T @ Yc_full,
+        unique_lams,
+        feature_penalties=feature_penalties,
+    )
+    W_final = np.zeros((p_dim, n_heads), dtype=np.float64)
+    for h_i, lam in enumerate(selected_lambdas):
+        W_final[:, h_i] = solved_full[lam][:, h_i]
+    b_final = (mu_y_full - mu_x_full @ W_final).reshape(-1) if fit_intercept else np.zeros(n_heads, dtype=np.float64)
+
+    return {
+        "weights": W_final[:, 0] if squeeze_y else W_final,
+        "intercept": float(b_final[0]) if squeeze_y else b_final,
+        "selected_lambdas": selected_lambdas,
+        "inner_splits": splits,
+        "cv_diagnostics": cv_diagnostics,
+    }
+
+
+def build_general_policy_bundle_v1(
+    *,
+    study_id: str,
+    dataset_snapshot_digest: str,
+    sealed_holdout_from: str,
+    data_window: Sequence[str],
+    symbols: Sequence[str],
+    selection_basis: str,
+    cost_model: Dict[str, Any],
+    risk_constraints: Dict[str, Any],
+    feature_spec: Dict[str, Any],
+    candidate_evaluations: Dict[str, Dict[str, Any]],
+    artifact_files_by_arm: Dict[str, Dict[str, Dict[str, Any]]],
+    min_val_net_ret_pct: float = 0.0,
+    min_val_trades: int = 5,
+    max_val_dd_pct: float = 15.0,
+    min_val_sharpe: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Unified `monday.policy_bundle.v1` selector/exporter for multi-arm microstructure & event workers (R27/R29/R30).
+
+    Selects the winning arm strictly by disjoint purged-validation net-of-cost metrics (`val_gate_metrics`),
+    never touching blind OOS metrics, and emits `NO_PROMOTION` whenever no arm clears net-of-cost validation gates.
+    """
+    if not dataset_snapshot_digest or len(dataset_snapshot_digest) != 64:
+        raise ValueError("PolicyBundleV1 requires a 64-hex dataset_snapshot_digest")
+
+    ranked: List[Tuple[float, str, Dict[str, Any]]] = []
+    for arm_name, ev in sorted(candidate_evaluations.items()):
+        vm = ev.get("val_gate_metrics") or {}
+        ret = float(vm.get("ret_pct", -1e9))
+        dd = float(vm.get("max_dd_pct", 100.0))
+        sh = float(vm.get("sharpe", 0.0))
+        n_tr = int(vm.get("n_trades", 0))
+        score = (ret - 0.35 * dd + 0.10 * sh) if n_tr >= int(min_val_trades) else (-1e6 + ret)
+        ranked.append((score, arm_name, ev))
+
+    ranked.sort(key=lambda item: item[0], reverse=True)
+    rejection_reasons: List[str] = []
+    if not ranked:
+        rejection_reasons.append("no_candidate_arms_evaluated")
+        best_arm = None
+        best_ev: Dict[str, Any] = {}
+    else:
+        _, best_arm, best_ev = ranked[0]
+        vm = best_ev.get("val_gate_metrics") or {}
+        v_ret = float(vm.get("ret_pct", -1e9))
+        v_dd = float(vm.get("max_dd_pct", 100.0))
+        v_n = int(vm.get("n_trades", 0))
+        v_sh = float(vm.get("sharpe", -1e9))
+        if v_n < int(min_val_trades):
+            rejection_reasons.append(f"val_trades_below_gate:{v_n}<{int(min_val_trades)}")
+        if not math.isfinite(v_ret) or v_ret <= float(min_val_net_ret_pct):
+            rejection_reasons.append(f"val_net_ret_not_positive:{v_ret:.3f}<={float(min_val_net_ret_pct):.3f}")
+        if not math.isfinite(v_dd) or v_dd > float(max_val_dd_pct):
+            rejection_reasons.append(f"val_max_dd_above_gate:{v_dd:.3f}>{float(max_val_dd_pct):.3f}")
+        if min_val_sharpe is not None and (not math.isfinite(v_sh) or v_sh < float(min_val_sharpe)):
+            rejection_reasons.append(f"val_sharpe_below_gate:{v_sh:.3f}<{float(min_val_sharpe):.3f}")
+        arm_files = artifact_files_by_arm.get(best_arm) or {}
+        if not arm_files:
+            rejection_reasons.append(f"missing_serialized_weights_for_winning_arm:{best_arm}")
+
+    promotable = len(rejection_reasons) == 0 and best_arm is not None
+    status = "PROMOTED_TO_SHADOW_CANDIDATE" if promotable else "NO_PROMOTION"
+    winning_files = (artifact_files_by_arm.get(best_arm) or {}) if (promotable and best_arm) else {}
+
+    payload_without_hash: Dict[str, Any] = {
+        "schema_version": POLICY_BUNDLE_SCHEMA_V1,
+        "study_id": study_id,
+        "promotion_status": status,
+        "promotable": promotable,
+        "rejection_reasons": rejection_reasons,
+        "selection_basis": selection_basis,
+        "winning_arm": best_arm if promotable else None,
+        "best_evaluated_arm": best_arm,
+        "model_family": best_ev.get("model_family") if promotable else None,
+        "dataset_snapshot_digest": dataset_snapshot_digest,
+        "sealed_holdout_from": sealed_holdout_from,
+        "data_window": list(data_window),
+        "symbols": list(symbols),
+        "feature_spec": feature_spec,
+        "calibrator": best_ev.get("calibrator") if promotable else None,
+        "optimizer_policy": best_ev.get("execution_policy") if promotable else None,
+        "cost_model": dict(cost_model),
+        "risk_constraints": dict(risk_constraints),
+        "winning_artifact_files": winning_files,
+        "independent_evaluation_summary": {
+            arm_nm: {
+                "model_family": ev.get("model_family"),
+                "val_gate_metrics": ev.get("val_gate_metrics"),
+                "blind_oos_metrics": ev.get("blind_oos_metrics"),
+            }
+            for _, arm_nm, ev in ranked
+        },
+    }
+    canonical_bytes = json.dumps(payload_without_hash, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    bundle_digest = hashlib.sha256(canonical_bytes).hexdigest()
+    return {
+        **payload_without_hash,
+        "policy_bundle_sha256": bundle_digest,
+    }

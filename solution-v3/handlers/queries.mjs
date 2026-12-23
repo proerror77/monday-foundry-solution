@@ -458,9 +458,76 @@ export const queries = {
       }
     }
 
+    const isXsAllocator = pp.archetype === 'TargetExposure';
+    const compiledSymbolPrecisions = [];
+    const compiledVenueCodes = new Set();
+    for (const m of markets) {
+      if (m.venueCode) compiledVenueCodes.add(String(m.venueCode).toLowerCase());
+      const tickSize = finiteNumQuery(m.precision?.tickSize);
+      const qtyStep = finiteNumQuery(m.precision?.lotSize ?? m.precision?.qtyStep ?? m.precision?.stepSize);
+      const minOrderQty = finiteNumQuery(m.precision?.minOrderQty ?? m.precision?.lotSize ?? m.precision?.qtyStep ?? m.precision?.stepSize);
+      const minNotionalValue = finiteNumQuery(m.precision?.minNotionalUsd ?? m.precision?.minNotional ?? 0);
+      if (Number.isFinite(tickSize) && tickSize > 0 && Number.isFinite(qtyStep) && qtyStep > 0) {
+        compiledSymbolPrecisions.push({
+          symbol: m.venueSymbol,
+          tick_size: tickSize,
+          qty_step: qtyStep,
+          min_order_qty: Number.isFinite(minOrderQty) && minOrderQty > 0 ? minOrderQty : qtyStep,
+          min_notional_value: Number.isFinite(minNotionalValue) && minNotionalValue >= 0 ? minNotionalValue : 0,
+        });
+      } else if (isXsAllocator) {
+        compatibilityIssues.push(`missing_or_invalid_market_precision:${m.marketId}`);
+      }
+    }
+
+    if (isXsAllocator) {
+      if (liveEnv) {
+        compatibilityIssues.push(`xs_policy_allocator_live_execution_disabled:${mp.mandateId}`);
+      }
+      if (markets.length === 0) {
+        compatibilityIssues.push(`xs_policy_requires_target_markets:${mp.mandateId}`);
+      }
+      if (compiledVenueIds.size > 1) {
+        compatibilityIssues.push(`xs_policy_requires_single_execution_venue:${mp.mandateId}`);
+      }
+    }
+
+    const loadIntentType = isXsAllocator
+      ? 'LoadAllocatorPolicy'
+      : (pp.factorAstJson ? 'LoadFactor' : 'LoadModel');
+    const startIntentType = liveEnv
+      ? 'StartLiveSmall'
+      : (mp.environment === 'paper' ? 'StartPaper' : 'StartShadow');
+    const allowedIntentTypes = [loadIntentType, startIntentType];
+
     const executionMode = Boolean(rp.allowLiveExecution) && liveEnv
       ? 'live_guarded'
       : mp.environment;
+
+    const primaryVenueCode = compiledVenueCodes.size === 1 ? [...compiledVenueCodes][0] : null;
+    const xsPolicyAllocatorSpec = isXsAllocator
+      ? {
+          artifactKind: 'XsPolicy',
+          venue: primaryVenueCode,
+          market: 'linear',
+          symbols: markets.map((m) => m.venueSymbol),
+          symbol_precisions: compiledSymbolPrecisions,
+          allowed_intent_types: isXsAllocator && !liveEnv ? allowedIntentTypes : [],
+          live_execution_permitted: false,
+          risk: {
+            max_gross_leverage: 1.0,
+            max_net_leverage: 0.05,
+            max_portfolio_notional: Number.isFinite(allocatedUsdRaw) && allocatedUsdRaw > 0 ? allocatedUsdRaw : 1000.0,
+            max_symbol_weight: markets.length > 0 ? Math.min(0.25, Math.max(0.05, 2.0 / markets.length)) : 0.10,
+            max_symbol_exposure_usd: finiteNumQuery(rp.maxAbsDeltaUsd ?? rp.maxOrderNotionalUsd ?? allocatedUsdRaw) || 250.0,
+            max_order_notional: finiteNumQuery(rp.maxOrderNotionalUsd ?? allocatedUsdRaw) || 250.0,
+            max_turnover_per_rebalance: 0.70,
+            max_slippage_bps: finiteNumQuery(rp.maxSlippageBps) || 15.0,
+            daily_kill_switch_pct: finiteNumQuery(rp.dailyKillSwitchPct) || -3.0,
+            max_drawdown_halt_pct: 10.0,
+          },
+        }
+      : null;
 
     return {
       schemaVersion: 'monday.ontology_compiled_bundle.v3_1',
@@ -470,12 +537,18 @@ export const queries = {
         programId: mp.programRef,
         environment: mp.environment,
         executionMode,
-        allowLiveExecution: Boolean(rp.allowLiveExecution),
+        allowLiveExecution: Boolean(rp.allowLiveExecution) && !isXsAllocator,
+        allowedIntentTypes,
+        artifactKind: isXsAllocator ? 'XsPolicy' : (pp.factorAstJson ? 'Formula' : 'FrozenModel'),
+        venue: primaryVenueCode,
+        symbols: markets.map((m) => m.venueSymbol),
+        symbolPrecisions: compiledSymbolPrecisions,
         maxOrderNotionalUsd: rp.maxOrderNotionalUsd ?? null,
         maxSlippageBps: rp.maxSlippageBps ?? null,
         configDigest: mp.configDigest,
         marketCount: markets.length,
       },
+      xsPolicyAllocatorSpec,
       mandateId: mp.mandateId,
       programId: mp.programRef,
       computeEndpointResourceId: mp.computeEndpointResourceId,
@@ -1073,27 +1146,26 @@ export const queries = {
     const underlyingById = new Map(underlyings.map((u) => [u.ref?.id ?? u.properties?.underlyingId, u]));
 
     const hasExplicitAsOf = input.asOf !== undefined && input.asOf !== null && String(input.asOf).trim() !== '';
-    const strictPit = input.strictPit === true || hasExplicitAsOf;
     const refMs = hasExplicitAsOf ? Date.parse(input.asOf) : Date.now();
     if (!Number.isFinite(refMs)) {
       throw new Error(`Invalid asOf timestamp: ${input.asOf}`);
     }
     const maxAgeMs = maxAgeSeconds * 1000;
-    const maxFutureSkewMs = strictPit ? 0 : 60_000;
 
-    // Apply Point-in-Time asOf cutoff, arrival-time check, & freshness window BEFORE selecting each market's latest regime
+    // Apply strict Point-in-Time cutoff (0ms future tolerance on both eventAt and arrival time)
+    // and freshness window BEFORE selecting each market's latest regime.
     const latestByMarket = new Map();
     for (const reg of regimes) {
       const rp = reg.properties ?? {};
       const mktId = rp.marketRef;
       if (!mktId) continue;
       const eventMs = Date.parse(rp.eventAt);
-      if (!Number.isFinite(eventMs) || eventMs > (refMs + maxFutureSkewMs) || (refMs - eventMs) > maxAgeMs) continue;
+      if (!Number.isFinite(eventMs) || eventMs > refMs || (refMs - eventMs) > maxAgeMs) continue;
       const rawArrival = rp.knownAt ?? rp.ingestedAt ?? rp.observedAt ?? rp.receivedAt;
       if (rawArrival !== undefined && rawArrival !== null && String(rawArrival).trim() !== '') {
         const arrivalMs = Date.parse(rawArrival);
-        if (!Number.isFinite(arrivalMs) || arrivalMs > (refMs + maxFutureSkewMs)) continue;
-      } else if (input.strictPit === true && input.requireIngestedAt === true) {
+        if (!Number.isFinite(arrivalMs) || arrivalMs > refMs) continue;
+      } else if (input.requireIngestedAt === true) {
         continue;
       }
       const prev = latestByMarket.get(mktId);
@@ -1301,7 +1373,7 @@ export const queries = {
 
     const minNetEdgeHorizonBps = Number.isFinite(input.minNetEdgeHorizonBps)
       ? input.minNetEdgeHorizonBps
-      : (input.strictPit === true ? minNetEdge24hBps : Number.NEGATIVE_INFINITY);
+      : minNetEdge24hBps;
     const filtered = candidates
       .filter((c) => c.netEdge24hBps >= minNetEdge24hBps && c.netEdgeHorizonBps >= minNetEdgeHorizonBps)
       .sort((a, b) => (b.netEdgeHorizonBps - a.netEdgeHorizonBps) || (b.grossSpreadBpsPerHour - a.grossSpreadBpsPerHour));
@@ -1523,19 +1595,20 @@ export const queries = {
     const underlyingById = new Map(underlyings.map((u) => [u.ref?.id ?? u.properties?.underlyingId, u]));
     const instrumentById = new Map(instruments.map((i) => [i.ref?.id ?? i.properties?.instrumentId, i]));
 
-    // Point-in-time asOf + knownAt + freshness selection per Market (prevents look-ahead)
-    const hasExplicitAsOf = Boolean(input.asOf);
-    const upperBoundMs = hasExplicitAsOf ? refMs : (refMs + 60_000);
+    // Strict Point-in-time asOf + arrival time (0ms future tolerance) + freshness selection per Market (prevents look-ahead)
+    const hasExplicitAsOf = input.asOf !== undefined && input.asOf !== null && String(input.asOf).trim() !== '';
     const latestRegimeByMarket = new Map();
     for (const reg of regimes) {
-      const mktId = reg.properties?.marketRef;
+      const rp = reg.properties ?? {};
+      const mktId = rp.marketRef;
       if (!mktId) continue;
-      const eventMs = Date.parse(reg.properties?.eventAt);
-      if (!Number.isFinite(eventMs) || eventMs > upperBoundMs || (refMs - eventMs) > maxAgeMs) continue;
-      if (reg.properties?.knownAt !== undefined && reg.properties?.knownAt !== null) {
-        const knownMs = Date.parse(reg.properties.knownAt);
-        if (!Number.isFinite(knownMs) || knownMs > upperBoundMs) continue;
-      } else if (hasExplicitAsOf) {
+      const eventMs = Date.parse(rp.eventAt);
+      if (!Number.isFinite(eventMs) || eventMs > refMs || (refMs - eventMs) > maxAgeMs) continue;
+      const rawArrival = rp.knownAt ?? rp.ingestedAt ?? rp.observedAt ?? rp.receivedAt;
+      if (rawArrival !== undefined && rawArrival !== null && String(rawArrival).trim() !== '') {
+        const knownMs = Date.parse(rawArrival);
+        if (!Number.isFinite(knownMs) || knownMs > refMs) continue;
+      } else if (hasExplicitAsOf || input.requireIngestedAt === true) {
         continue;
       }
       const prev = latestRegimeByMarket.get(mktId);

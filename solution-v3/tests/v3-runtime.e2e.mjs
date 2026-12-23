@@ -367,6 +367,8 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(applied.manifest.operations.savedObjectSets.created, 14);
     assert.equal(applied.manifest.operations.objectViews.saved, 10);
     assert.equal(applied.manifest.operations.semanticSearchIndexes.configured, 5);
+    assert.equal(applied.manifest.operations.editPolicies.configured, 1);
+    assert.equal(applied.manifest.operations.editPolicies.propertyPoliciesSupported, true);
 
     // 3. Execute MDN-Apollo Site Rollout Adapter `verify` (read-only readback).
     const verifyOpts = parseV3InstallArgs([
@@ -749,7 +751,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
         points: [{ ts: pt.ts, value: pt.value }],
       });
     }
-    for (const dom of ['Market', 'Opportunity', 'Strategy', 'Trading']) {
+    for (const dom of ['Market', 'Opportunity', 'Strategy']) {
       await apolloClient.apply('RelateV3DomainRecords', { domain: dom });
     }
 
@@ -776,6 +778,61 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(livePredScan.actionableCount, 1);
     assert.equal(livePredScan.opportunities[0].outcomeId, 'ATL');
     assert.equal(livePredScan.opportunities[0].action, 'taker_shock_snipe');
+
+    // 8. Verify live field-level `edit_policy` (`propertyPolicies`) on real @mdn-foundry/engine@0.20.2 + PostgreSQL 17:
+    //    `RecordOpportunityTriage` sets user_wins `triageNotes` + `executable: false`, while a subsequent stream batch
+    //    with newer `observedAt` refreshes `latest_value` fields (`riskState`, `rejectionReason`, `costBreakdown`)!
+    await apolloClient.apply('RecordOpportunityTriage', {
+      opportunity: { type: 'Opportunity', id: 'src:opp:nba:2026-12-23:DET-ATL:ATL' },
+      riskState: 'partial_cost_unverified',
+      rejectionReason: 'stale_quote',
+      triageNotes: 'E2E field-level edit_policy triage note must survive stream refresh',
+    });
+    const origOppRow = nbaBuilt.orderedBatches
+      .find(([s]) => s === 'OpportunitySource')[1]
+      .find((r) => r.key === 'src:opp:nba:2026-12-23:DET-ATL:ATL');
+    const refreshObservedIso = new Date(Date.now() + 5_000).toISOString();
+    const refreshBatch = await apolloClient.service('submit_stream_batch', {
+      source: 'OpportunitySource',
+      stream: 'e2e-nba-v359',
+      observedAt: refreshObservedIso,
+      batchId: 'e2e-nba-OpportunitySource-refresh-2',
+      mode: 'stream',
+      rows: [{
+        key: origOppRow.key,
+        properties: {
+          ...origOppRow.properties,
+          riskState: 'bounded',
+          rejectionReason: 'none',
+          costBreakdown: {
+            ...origOppRow.properties.costBreakdown,
+            totalCostBps: 142.5,
+          },
+        },
+      }],
+    });
+    for (let i = 0; i < 60; i += 1) {
+      const st = await apolloClient.service('index_status', { id: refreshBatch.id });
+      if (st.state === 'applied' || st.state === 'failed') {
+        assert.equal(st.state, 'applied');
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    const refreshedOpp = (await apolloClient.query({
+      type: 'Opportunity',
+      where: { opportunityId: 'src:opp:nba:2026-12-23:DET-ATL:ATL' },
+      limit: 5,
+    })).items[0];
+    assert.equal(refreshedOpp.properties.executable, false, 'executable must remain user_wins=false');
+    assert.equal(
+      refreshedOpp.properties.triageNotes,
+      'E2E field-level edit_policy triage note must survive stream refresh',
+      'triageNotes must remain user_wins across stream refreshes',
+    );
+    assert.equal(refreshedOpp.properties.riskState, 'bounded', 'riskState must refresh via latest_value');
+    assert.equal(refreshedOpp.properties.rejectionReason, 'none', 'rejectionReason must refresh via latest_value');
+    assert.equal(refreshedOpp.properties.costBreakdown.totalCostBps, 142.5, 'costBreakdown must refresh via latest_value');
   } finally {
     rmSync(packDir, { recursive: true, force: true });
   }

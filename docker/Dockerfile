@@ -17,7 +17,7 @@ COPY package.json ./
 ARG SOLUTION=solution
 COPY ${SOLUTION} ./solution
 COPY access ./access
-COPY docker/run.mjs docker/bootstrap.mjs docker/inventory.mjs ./docker/
+COPY docker/run.mjs docker/bootstrap.mjs docker/inventory.mjs docker/edit-policy-service.mjs ./docker/
 ARG BUILD
 ENV MONDAY_IMAGE_BUILD=${BUILD}
 # Input snapshots of Data Connections. A named volume mounted here starts out owned by the engine's user.

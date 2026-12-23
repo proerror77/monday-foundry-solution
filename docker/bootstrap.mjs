@@ -10,6 +10,7 @@ import { openInstallation } from '@mdn-foundry/engine/packages/runtime/open-inst
 import { Organizations } from '@mdn-foundry/engine/packages/runtime/organizations.js';
 import { objectPolicySchema } from '@mdn-foundry/engine/packages/runtime/security.js';
 import { manageInstallation } from '@mdn-foundry/engine/scripts/manage-installation.js';
+import { bootstrapDeclaredEditPolicies } from './edit-policy-service.mjs';
 import { ensureInventory } from './inventory.mjs';
 
 const { OAUTH_ISSUER: issuer, MONDAY_TENANT: tenant } = process.env;
@@ -142,5 +143,17 @@ if (existsSync('/app/solution/automate.json')) {
   }
 }
 
-console.log(JSON.stringify({ ontology: model.document.id, version: model.document.version, definition: model.digest, principals: Object.keys(roles.principals), automateRules: automateCount }));
+let editPoliciesConfigured = 0;
+if (existsSync('/app/solution/operations.json')) {
+  const ops = JSON.parse(readFileSync('/app/solution/operations.json', 'utf8'));
+  if (Array.isArray(ops.editPolicies) && ops.editPolicies.length > 0) {
+    editPoliciesConfigured = await bootstrapDeclaredEditPolicies({
+      db,
+      model,
+      editPolicies: ops.editPolicies,
+    });
+  }
+}
+
+console.log(JSON.stringify({ ontology: model.document.id, version: model.document.version, definition: model.digest, principals: Object.keys(roles.principals), automateRules: automateCount, editPolicies: editPoliciesConfigured }));
 await db.close();

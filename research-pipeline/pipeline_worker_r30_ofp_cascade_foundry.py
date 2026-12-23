@@ -17,6 +17,7 @@ import hashlib
 import json
 import math
 import os
+import shutil
 import sys
 import tarfile
 import time
@@ -32,6 +33,15 @@ import requests
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+from lib.weak_signal_optimizer import (
+    build_general_policy_bundle_v1,
+    fit_purged_ts_cv_ridge,
+)
 
 PINNED_GCS_BUCKET = os.environ.get("MONDAY_GCS_BUCKET", "monday-oi-research-2026")
 PINNED_R30_PANEL_OBJECT = "microstructure-dl-v1/bybit_bn_micro_ofp_l2_5s_5d_36sym_v1.npz"
@@ -891,8 +901,10 @@ def select_val_horizon_and_hurdle_v2(
     mode: str,
     fee_rt: float,
     stop_loss_bps: float = 120.0,
+    va_lo: int = VA_LO,
+    va_hi: int = VA_HI,
 ) -> tuple:
-    """Strictly on val (Dec 6) ONLY:
+    """Strictly on the validation tuning slice `[va_lo, va_hi)` ONLY:
     1. Anchor holding horizon by cost-aware val statistical edge `rank_ic * max(top10_ls_bps - 8, 0)`
        (prevents noisy 1-day return from overfitting to 5m!).
     2. Select hurdle_bps from (6, 9, 12, 16, 20) requiring sufficient two-sided trade count (`n >= 20`,
@@ -912,11 +924,11 @@ def select_val_horizon_and_hurdle_v2(
         # Fallback to highest rank_ic among 15m/30m
         best_hi = 1 if val_ic_raw["15m"]["rank_ic"] >= val_ic_raw["30m"]["rank_ic"] else 2
 
-    # Step 2: Calibrated hurdle strictly on val using val |score| quantiles (prevents Huber scale-shrinkage zero-trade collapse!)
-    sh_va = data["shock_dir"][:, VA_LO:VA_HI]
-    b1, a1 = data["bid1"][:, VA_LO:VA_HI], data["ask1"][:, VA_LO:VA_HI]
-    thi, tlo = data["tr_hi"][:, VA_LO:VA_HI], data["tr_lo"][:, VA_LO:VA_HI]
-    vb = data["valid_bbo"][:, VA_LO:VA_HI]
+    # Step 2: Calibrated hurdle strictly on `[va_lo, va_hi)` using |score| quantiles
+    sh_va = data["shock_dir"][:, va_lo:va_hi]
+    b1, a1 = data["bid1"][:, va_lo:va_hi], data["ask1"][:, va_lo:va_hi]
+    thi, tlo = data["tr_hi"][:, va_lo:va_hi], data["tr_lo"][:, va_lo:va_hi]
+    vb = data["valid_bbo"][:, va_lo:va_hi]
     sc = val_preds[:, :, best_hi]
 
     ev_scores = np.abs(sc[(sh_va != 0) & vb])
@@ -1011,8 +1023,8 @@ def main():
     pred_va["arm1_zerofit_sync_flush_fade"] = np.repeat((data["fade_trigger"][:, VA_LO:VA_HI].astype(np.float32) * 20.0)[:, :, None], 3, axis=-1)
     pred_te["arm1_zerofit_sync_flush_fade"] = np.repeat((data["fade_trigger"][:, TE_LO:TE_HI].astype(np.float32) * 20.0)[:, :, None], 3, axis=-1)
 
-    # --- Arm 2: Sign-Equivariant L2 Ridge ---
-    print("[R30-v2] Fitting Arm 2: Sign-Equivariant Ridge (108 features)...", flush=True)
+    # --- Arm 2: Sign-Equivariant L2 Ridge Control (fixed lambda=2000.0 reference) ---
+    print("[R30-v2] Fitting Arm 2 & Arm 2b: Sign-Equivariant Fixed + Purged Inner-CV Ridge (108 features)...", flush=True)
     XtX = X_tr_z.T @ X_tr_z + 2000.0 * np.eye(X_tr_z.shape[1])
     ridge_w = np.zeros((X_tr_z.shape[1], 3), dtype=np.float64)
     for hi_i in range(3):
@@ -1024,6 +1036,24 @@ def main():
 
     pred_va["arm2_ridge_sym_ofp_l2"] = dense_tab_predict_equiv(ridge_pred, VA_LO, VA_HI)
     pred_te["arm2_ridge_sym_ofp_l2"] = dense_tab_predict_equiv(ridge_pred, TE_LO, TE_HI)
+
+    # --- Arm 2b: Dynamic Purged Time-Series Inner-CV Sign-Equivariant Ridge (purge >= 30m = 360 bars) ---
+    tr_t_sym = np.concatenate([tr_t, tr_t], axis=0)
+    cv_ridge_30 = fit_purged_ts_cv_ridge(
+        X_tr_z,
+        y_tr_sym,
+        tr_t_sym,
+        purge_bars=max(HORIZONS),
+        fit_intercept=False,
+    )
+    ridge_w_cv = np.asarray(cv_ridge_30["weights"], dtype=np.float64)
+
+    def ridge_cv_pred(X_ev):
+        Xz = np.clip((X_ev - t_mu) / t_sd, -6.0, 6.0)
+        return Xz @ ridge_w_cv
+
+    pred_va["arm2b_purged_cv_ridge_sym_ofp_l2"] = dense_tab_predict_equiv(ridge_cv_pred, VA_LO, VA_HI)
+    pred_te["arm2b_purged_cv_ridge_sym_ofp_l2"] = dense_tab_predict_equiv(ridge_cv_pred, TE_LO, TE_HI)
 
     # --- Arm 3: Sign-Equivariant 3-Seed LightGBM ---
     print("[R30-v2] Fitting Arm 3: Sign-Equivariant 3-Seed LightGBM (108 features)...", flush=True)
@@ -1101,23 +1131,45 @@ def main():
     alt_dec7 = float(np.median([1e4 * (data["mid"][s, TE_HI - 1] - data["mid"][s, TE_LO]) / data["mid"][s, TE_LO] for s in range(NS) if np.isfinite(data["mid"][s, TE_LO]) and np.isfinite(data["mid"][s, TE_HI - 1])]))
 
     h_names = ("5m", "15m", "30m")
-    arms_out = {}
-    for arm_name in (
+    all_arm_names = (
         "arm0_zerofit_continuation",
         "arm1_zerofit_sync_flush_fade",
         "arm2_ridge_sym_ofp_l2",
+        "arm2b_purged_cv_ridge_sym_ofp_l2",
         "arm3_lgbm_sym_ofp_l2_3seed",
         "arm4_tcn_sym_ofp_l2_3seed",
         "arm5_micro_transformer_sym_ofp_l2_3seed",
         "arm6_pure_dl_tcn_tfm_ensemble",
-    ):
+    )
+    arm_families = {
+        "arm0_zerofit_continuation": "zerofit_physics_continuation",
+        "arm1_zerofit_sync_flush_fade": "zerofit_physics_sync_flush_fade",
+        "arm2_ridge_sym_ofp_l2": "equivariant_ridge_fixed_l2",
+        "arm2b_purged_cv_ridge_sym_ofp_l2": "equivariant_ridge_purged_inner_cv",
+        "arm3_lgbm_sym_ofp_l2_3seed": "equivariant_lightgbm_3seed",
+        "arm4_tcn_sym_ofp_l2_3seed": "equivariant_causal_tcn_3seed",
+        "arm5_micro_transformer_sym_ofp_l2_3seed": "equivariant_micro_transformer_3seed",
+        "arm6_pure_dl_tcn_tfm_ensemble": "equivariant_tcn_tfm_ensemble",
+    }
+    va_len = VA_HI - VA_LO
+    va_gate_rel = max(max(HORIZONS) * 2, va_len // 2)
+    va_tune_end_rel = max(max(HORIZONS), va_gate_rel - max(HORIZONS))
+    va_tune_hi = VA_LO + va_tune_end_rel
+    va_gate_lo = VA_LO + va_gate_rel
+    ev_mask_va_tune = ev_mask_va[:, :va_tune_end_rel]
+
+    arms_out = {}
+    candidate_evaluations = {}
+    for arm_name in all_arm_names:
         p_va = pred_va[arm_name]
         p_te = pred_te[arm_name]
         val_ic_raw, val_ic_ex = {}, {}
+        val_tune_ic_raw = {}
         te_ic_raw, te_ic_ex = {}, {}
         for hi_i, h_label in enumerate(h_names):
             val_ic_raw[h_label] = compute_event_ic(p_va[:, :, hi_i], data["y_raw"][:, VA_LO:VA_HI, hi_i], ev_mask_va)
             val_ic_ex[h_label] = compute_event_ic(p_va[:, :, hi_i], data["y_ex"][:, VA_LO:VA_HI, hi_i], ev_mask_va)
+            val_tune_ic_raw[h_label] = compute_event_ic(p_va[:, :va_tune_end_rel, hi_i], data["y_raw"][:, VA_LO:va_tune_hi, hi_i], ev_mask_va_tune)
             te_ic_raw[h_label] = compute_event_ic(p_te[:, :, hi_i], data["y_raw"][:, TE_LO:TE_HI, hi_i], ev_mask_te)
             te_ic_ex[h_label] = compute_event_ic(p_te[:, :, hi_i], data["y_ex"][:, TE_LO:TE_HI, hi_i], ev_mask_te)
 
@@ -1125,8 +1177,28 @@ def main():
             hi_t, h_t = 2, 15.0  # fixed 30m zero-fit reference
             hi_m, h_m = 2, 15.0
         else:
-            hi_t, h_t = select_val_horizon_and_hurdle_v2(p_va, val_ic_raw, data, "taker", 11.0, stop_loss_bps=120.0)
-            hi_m, h_m = select_val_horizon_and_hurdle_v2(p_va, val_ic_raw, data, "passive_entry", 7.5, stop_loss_bps=120.0)
+            hi_t, h_t = select_val_horizon_and_hurdle_v2(
+                p_va[:, :va_tune_end_rel, :], val_tune_ic_raw, data, "taker", 11.0, stop_loss_bps=120.0, va_lo=VA_LO, va_hi=va_tune_hi,
+            )
+            hi_m, h_m = select_val_horizon_and_hurdle_v2(
+                p_va[:, :va_tune_end_rel, :], val_tune_ic_raw, data, "passive_entry", 7.5, stop_loss_bps=120.0, va_lo=VA_LO, va_hi=va_tune_hi,
+            )
+
+        val_gate_passive_7p5 = simulate_event_portfolio(
+            p_va[:, va_gate_rel:, hi_m],
+            data["shock_dir"][:, va_gate_lo:VA_HI],
+            data["bid1"][:, va_gate_lo:VA_HI],
+            data["ask1"][:, va_gate_lo:VA_HI],
+            data["tr_hi"][:, va_gate_lo:VA_HI],
+            data["tr_lo"][:, va_gate_lo:VA_HI],
+            data["valid_bbo"][:, va_gate_lo:VA_HI],
+            h_m,
+            HORIZONS[hi_m],
+            "passive_entry",
+            7.5,
+            stop_loss_bps=120.0,
+        )
+        te_passive_7p5 = simulate_event_portfolio(p_te[:, :, hi_m], sh_te, b1_te, a1_te, thi_te, tlo_te, vb_te, h_m, HORIZONS[hi_m], "passive_entry", 7.5, stop_loss_bps=120.0)
 
         arms_out[arm_name] = {
             "val_event_ic": val_ic_raw,
@@ -1135,11 +1207,31 @@ def main():
             "blind_dec7_event_ic_excess": te_ic_ex,
             "val_selected_taker": {"horizon": h_names[hi_t], "horizon_idx": int(hi_t), "hold_bars": int(HORIZONS[hi_t]), "hurdle_bps": float(h_t)},
             "val_selected_passive": {"horizon": h_names[hi_m], "horizon_idx": int(hi_m), "hold_bars": int(HORIZONS[hi_m]), "hurdle_bps": float(h_m)},
+            "val_gate_passive_mt_7p5bp": val_gate_passive_7p5,
             "blind_dec7_taker_0fee": simulate_event_portfolio(p_te[:, :, hi_t], sh_te, b1_te, a1_te, thi_te, tlo_te, vb_te, h_t, HORIZONS[hi_t], "taker", 0.0, stop_loss_bps=120.0),
             "blind_dec7_taker_vip0_11bp": simulate_event_portfolio(p_te[:, :, hi_t], sh_te, b1_te, a1_te, thi_te, tlo_te, vb_te, h_t, HORIZONS[hi_t], "taker", 11.0, stop_loss_bps=120.0),
             "blind_dec7_taker_vip0_11bp_sl250": simulate_event_portfolio(p_te[:, :, hi_t], sh_te, b1_te, a1_te, thi_te, tlo_te, vb_te, h_t, HORIZONS[hi_t], "taker", 11.0, stop_loss_bps=250.0),
-            "blind_dec7_passive_mt_7p5bp": simulate_event_portfolio(p_te[:, :, hi_m], sh_te, b1_te, a1_te, thi_te, tlo_te, vb_te, h_m, HORIZONS[hi_m], "passive_entry", 7.5, stop_loss_bps=120.0),
+            "blind_dec7_passive_mt_7p5bp": te_passive_7p5,
             "blind_dec7_passive_mm_4bp": simulate_event_portfolio(p_te[:, :, hi_m], sh_te, b1_te, a1_te, thi_te, tlo_te, vb_te, h_m, HORIZONS[hi_m], "passive_entry", 4.0, stop_loss_bps=120.0),
+        }
+        candidate_evaluations[arm_name] = {
+            "model_family": arm_families[arm_name],
+            "val_gate_metrics": {
+                "ret_pct": float(val_gate_passive_7p5["ret_pct"]),
+                "max_dd_pct": float(val_gate_passive_7p5["max_dd_pct"]),
+                "n_trades": int(val_gate_passive_7p5["n"]),
+                "mean_net_bps": float(val_gate_passive_7p5["mean_net_bps"]),
+            },
+            "blind_oos_metrics": {
+                "ret_pct": float(te_passive_7p5["ret_pct"]),
+                "max_dd_pct": float(te_passive_7p5["max_dd_pct"]),
+                "n_trades": int(te_passive_7p5["n"]),
+                "mean_net_bps": float(te_passive_7p5["mean_net_bps"]),
+            },
+            "execution_policy": {
+                "passive": dict(arms_out[arm_name]["val_selected_passive"]),
+                "taker": dict(arms_out[arm_name]["val_selected_taker"]),
+            },
         }
 
     feat_names_108 = (
@@ -1151,30 +1243,108 @@ def main():
     imp = lgb_models[1][0].feature_importance(importance_type="gain")
     top_feats = sorted(zip(feat_names_108, imp.tolist()), key=lambda x: -x[1])[:15]
 
-    # Save frozen artifact bundle
+    # Export consistent winning-model PolicyBundleV1 (or fail-closed NO_PROMOTION when no arm clears net-of-cost val gate)
     bundle_dir = Path("/content/shadow_bundle_r30")
+    if bundle_dir.exists():
+        shutil.rmtree(bundle_dir)
     bundle_dir.mkdir(parents=True, exist_ok=True)
-    np.savez_compressed(bundle_dir / "norm_stats_r30_v3.npz", norm_mu=data["norm_mu"], norm_sd=data["norm_sd"], ch_parity=CH_PARITY_34)
-    for hi_i, h_label in enumerate(h_names):
-        for si, m in enumerate(lgb_models[hi_i]):
-            m.save_model(str(bundle_dir / f"lgbm_v3_{h_label}_s{SEEDS[si]}.txt"))
-    torch.save([m.state_dict() for m in tfm_models], bundle_dir / "micro_transformer_r30_v3_equiv_3seed.pt")
-    torch.save([m.state_dict() for m in tcn_models], bundle_dir / "causal_tcn_r30_v3_equiv_3seed.pt")
-    selected_policy = {
-        arm: {
-            "passive": dict(arms_out[arm]["val_selected_passive"]),
-            "taker": dict(arms_out[arm]["val_selected_taker"]),
+
+    def _materialize_r30_arm(arm_name: str) -> dict:
+        written = {}
+        norm_p = bundle_dir / "norm_stats_r30_v3.npz"
+        if not norm_p.exists():
+            np.savez_compressed(norm_p, norm_mu=data["norm_mu"], norm_sd=data["norm_sd"], ch_parity=CH_PARITY_34, tab_mu=t_mu, tab_sd=t_sd)
+        written[norm_p.name] = {"sha256": sha256_file(norm_p), "bytes": norm_p.stat().st_size}
+        if arm_name in ("arm0_zerofit_continuation", "arm1_zerofit_sync_flush_fade"):
+            fp = bundle_dir / f"r30_{arm_name}_rule.json"
+            fp.write_text(json.dumps({"arm": arm_name, "scale_bps": 20.0}, sort_keys=True) + "\n")
+            written[fp.name] = {"sha256": sha256_file(fp), "bytes": fp.stat().st_size}
+        elif arm_name in ("arm2_ridge_sym_ofp_l2", "arm2b_purged_cv_ridge_sym_ofp_l2"):
+            w_m = ridge_w if arm_name == "arm2_ridge_sym_ofp_l2" else ridge_w_cv
+            lams = [2000.0] * 3 if arm_name == "arm2_ridge_sym_ofp_l2" else cv_ridge_30["selected_lambdas"]
+            fp = bundle_dir / f"r30_{arm_name}.npz"
+            np.savez_compressed(fp, weights=w_m, tab_mu=t_mu, tab_sd=t_sd, selected_lambdas=np.asarray(lams, np.float64))
+            written[fp.name] = {"sha256": sha256_file(fp), "bytes": fp.stat().st_size}
+        elif arm_name == "arm3_lgbm_sym_ofp_l2_3seed":
+            for hi_i, h_label in enumerate(h_names):
+                for si, m in enumerate(lgb_models[hi_i]):
+                    fp = bundle_dir / f"lgbm_v3_{h_label}_s{SEEDS[si]}.txt"
+                    m.save_model(str(fp))
+                    written[fp.name] = {"sha256": sha256_file(fp), "bytes": fp.stat().st_size}
+        elif arm_name == "arm4_tcn_sym_ofp_l2_3seed":
+            fp = bundle_dir / "causal_tcn_r30_v3_equiv_3seed.pt"
+            torch.save([m.state_dict() for m in tcn_models], fp)
+            written[fp.name] = {"sha256": sha256_file(fp), "bytes": fp.stat().st_size}
+        elif arm_name == "arm5_micro_transformer_sym_ofp_l2_3seed":
+            fp = bundle_dir / "micro_transformer_r30_v3_equiv_3seed.pt"
+            torch.save([m.state_dict() for m in tfm_models], fp)
+            written[fp.name] = {"sha256": sha256_file(fp), "bytes": fp.stat().st_size}
+        elif arm_name == "arm6_pure_dl_tcn_tfm_ensemble":
+            for sub in ("arm4_tcn_sym_ofp_l2_3seed", "arm5_micro_transformer_sym_ofp_l2_3seed"):
+                written.update(_materialize_r30_arm(sub))
+        return written
+
+    r30_study_id = "gov:study:micro-ofp-cascade-202612"
+    r30_feature_spec = {"feature_version": "r30_ofp_l2_34ch_108tab_v3", "channels_34": list(CH_NAMES_34), "horizons_bars": list(HORIZONS)}
+    r30_cost_model = {"venue": "bybit", "market": "linear", "primary_gate_tier": "passive_entry_mt_7p5bp", "fee_rt_bps": 7.5, "stop_loss_bps": 120.0}
+    r30_risk_spec = {"max_val_dd_pct_gate": 15.0, "min_val_trades": 5}
+    probe_30 = {nm: {"available": {"present": True}} for nm in candidate_evaluations}
+    pre_30 = build_general_policy_bundle_v1(
+        study_id=r30_study_id,
+        dataset_snapshot_digest=PINNED_R30_PANEL_SHA256,
+        sealed_holdout_from=SEALED_HOLDOUT_FROM,
+        data_window=[MICRO_DAYS[0], MICRO_DAYS[-1]],
+        symbols=SYMBOLS_36,
+        selection_basis="purged_validation_passive_entry_7p5bp",
+        cost_model=r30_cost_model,
+        risk_constraints=r30_risk_spec,
+        feature_spec=r30_feature_spec,
+        candidate_evaluations=candidate_evaluations,
+        artifact_files_by_arm=probe_30,
+    )
+    mat_30 = {}
+    if pre_30["promotable"] and pre_30["winning_arm"]:
+        mat_30[pre_30["winning_arm"]] = _materialize_r30_arm(pre_30["winning_arm"])
+    policy_bundle = build_general_policy_bundle_v1(
+        study_id=r30_study_id,
+        dataset_snapshot_digest=PINNED_R30_PANEL_SHA256,
+        sealed_holdout_from=SEALED_HOLDOUT_FROM,
+        data_window=[MICRO_DAYS[0], MICRO_DAYS[-1]],
+        symbols=SYMBOLS_36,
+        selection_basis="purged_validation_passive_entry_7p5bp",
+        cost_model=r30_cost_model,
+        risk_constraints=r30_risk_spec,
+        feature_spec=r30_feature_spec,
+        candidate_evaluations=candidate_evaluations,
+        artifact_files_by_arm=mat_30,
+    )
+    pb_path = bundle_dir / "policy_bundle_v1.json"
+    pb_path.write_text(json.dumps(policy_bundle, indent=2, sort_keys=True) + "\n")
+
+    selected_policy = (
+        {
+            policy_bundle["winning_arm"]: {
+                "passive": dict(arms_out[policy_bundle["winning_arm"]]["val_selected_passive"]),
+                "taker": dict(arms_out[policy_bundle["winning_arm"]]["val_selected_taker"]),
+            }
         }
-        for arm in (
-            "arm4_tcn_sym_ofp_l2_3seed",
-            "arm5_micro_transformer_sym_ofp_l2_3seed",
-            "arm6_pure_dl_tcn_tfm_ensemble",
-        )
+        if policy_bundle["promotable"] and policy_bundle["winning_arm"]
+        else {}
+    )
+    all_files = {
+        pb_path.name: {"sha256": sha256_file(pb_path), "bytes": pb_path.stat().st_size},
+        **policy_bundle["winning_artifact_files"],
     }
     manifest = {
-        "schema": "monday.r30_ofp_l2_bundle.v3",
+        "schema": "monday.r30_ofp_l2_bundle.v4",
         "worker_version": WORKER_VERSION,
-        "study_id": "gov:study:micro-ofp-cascade-202612",
+        "study_id": r30_study_id,
+        "model_id": f"r30_{policy_bundle['winning_arm']}" if policy_bundle["promotable"] else "NO_PROMOTION",
+        "promotion_status": policy_bundle["promotion_status"],
+        "promotable": policy_bundle["promotable"],
+        "winning_arm": policy_bundle["winning_arm"],
+        "model_family": policy_bundle["model_family"],
+        "policy_bundle_sha256": policy_bundle["policy_bundle_sha256"],
         "dataset_sha256": PINNED_R30_PANEL_SHA256,
         "sealed_holdout_from": SEALED_HOLDOUT_FROM,
         "channels_34": list(CH_NAMES_34),
@@ -1182,7 +1352,9 @@ def main():
         "swap_pair": list(SWAP_PAIR),
         "seeds": list(SEEDS),
         "horizons_bars": list(HORIZONS),
+        "ridge_cv_selected_lambdas": cv_ridge_30["selected_lambdas"],
         "selected_policy": selected_policy,
+        "files": all_files,
     }
     manifest_path = bundle_dir / "shadow_manifest_r30.json"
     manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
@@ -1194,7 +1366,7 @@ def main():
     tar_sha = sha256_file(tar_path)
 
     result = {
-        "study_id": "gov:study:micro-ofp-cascade-202612",
+        "study_id": r30_study_id,
         "workerMode": "monday_ofp_l2_cascade_v1",
         "workerVersion": WORKER_VERSION,
         "datasetSnapshotDigest": PINNED_R30_PANEL_SHA256,
@@ -1206,6 +1378,11 @@ def main():
         "blindDec7EventSamples": int(len(te_t)),
         "blindDec7Market": {"btc_ret_bp": round(btc_dec7, 1), "median_36sym_ret_bp": round(alt_dec7, 1)},
         "liquidationSignParityTrain": data["liq_sign_parity_train"],
+        "ridgeCvSelectedLambdas": cv_ridge_30["selected_lambdas"],
+        "promotionStatus": policy_bundle["promotion_status"],
+        "promotable": policy_bundle["promotable"],
+        "winningArm": policy_bundle["winning_arm"],
+        "policyBundleSha256": policy_bundle["policy_bundle_sha256"],
         "topLgbmFeatures15m": [[k, round(v, 2)] for k, v in top_feats],
         "arms": arms_out,
         "manifestSha256": manifest_sha,

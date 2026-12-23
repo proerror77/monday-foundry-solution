@@ -18,7 +18,12 @@ import urllib.request
 from pathlib import Path
 
 import numpy as np
-from sklearn.linear_model import Ridge
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+from lib.weak_signal_optimizer import fit_purged_ts_cv_ridge
 
 
 def sha256_file(p: Path) -> str:
@@ -210,9 +215,9 @@ def train_ridge_scores(
     t_tr0: int,
     t_tr1: int,
     horizon_h: int,
-    alpha: float,
+    alpha: float | None = None,
     beta_resid_target: bool = False,
-) -> tuple[np.ndarray, list]:
+) -> tuple[np.ndarray, list, float]:
     n_sym, T = close.shape
     F = len(feat_subset)
     X_all = np.stack([cs_feats[k] for k in feat_subset], axis=-1)
@@ -234,26 +239,46 @@ def train_ridge_scores(
             fwd_ret[:, t] = np.clip((tot - mu) / sd, -3.0, 3.0)
 
     tr_end = min(t_tr1 - horizon_h, T - horizon_h)
-    X_tr_list, y_tr_list = [], []
+    X_tr_list, y_tr_list, t_tr_list = [], [], []
     for t in range(t_tr0, tr_end, 6):
         xt = X_all[:, t, :]
         yt = fwd_ret[:, t]
         mask = np.isfinite(yt) & np.all(np.isfinite(xt), axis=1)
-        if mask.sum() >= 6:
+        cnt = int(mask.sum())
+        if cnt >= 6:
             X_tr_list.append(xt[mask])
             y_tr_list.append(yt[mask])
+            t_tr_list.append(np.full(cnt, t, dtype=np.int64))
     X_tr = np.vstack(X_tr_list)
     y_tr = np.concatenate(y_tr_list)
+    t_tr = np.concatenate(t_tr_list)
 
-    ridge = Ridge(alpha=alpha)
-    ridge.fit(X_tr, y_tr)
+    if alpha is None or float(alpha) <= 0.0:
+        cv_fit = fit_purged_ts_cv_ridge(
+            X_tr,
+            y_tr,
+            t_tr,
+            purge_bars=int(horizon_h),
+            fit_intercept=True,
+        )
+        coef_vec = np.asarray(cv_fit["weights"], dtype=np.float64)
+        intercept_val = float(cv_fit["intercept"])
+        selected_alpha = float(cv_fit["selected_lambdas"][0])
+    else:
+        selected_alpha = float(alpha)
+        mu_x = X_tr.mean(axis=0, keepdims=True)
+        mu_y = float(y_tr.mean())
+        Xc = X_tr - mu_x
+        yc = y_tr - mu_y
+        coef_vec = np.linalg.solve(Xc.T @ Xc + selected_alpha * np.eye(F, dtype=np.float64), Xc.T @ yc)
+        intercept_val = float(mu_y - (mu_x @ coef_vec).item())
 
     flat_X = X_all.reshape(-1, F)
     valid_flat = np.all(np.isfinite(flat_X), axis=1)
     s = np.full(n_sym * T, np.nan, dtype=np.float64)
-    s[valid_flat] = ridge.predict(flat_X[valid_flat])
-    coefs = sorted(zip(feat_subset, [round(float(c), 4) for c in ridge.coef_]), key=lambda x: abs(x[1]), reverse=True)[:8]
-    return cs_rank_norm(s.reshape(n_sym, T)), coefs
+    s[valid_flat] = flat_X[valid_flat] @ coef_vec + intercept_val
+    coefs = sorted(zip(feat_subset, [round(float(c), 4) for c in coef_vec]), key=lambda x: abs(x[1]), reverse=True)[:8]
+    return cs_rank_norm(s.reshape(n_sym, T)), coefs, selected_alpha
 
 
 def cap_and_renorm_leg(w_leg: np.ndarray, target_sum: float, cap: float) -> np.ndarray:
@@ -503,13 +528,14 @@ def main():
     all_feats = sorted(cs_feats.keys())
     no_voldd_feats = [f for f in all_feats if f not in ("dd_168", "vol_ratio_24_168")]
 
-    print(f"[RSI-R10] Training 3 Ridge variants on [{t_tr0},{t_tr1}) (H={h}h, alpha={alpha})...", flush=True)
-    sc_full, coef_full = train_ridge_scores(cs_feats, all_feats, arrs["close"], arrs["funding_bar"], btc_beta, btc_idx, t_tr0, t_tr1, h, alpha, beta_resid_target=False)
-    sc_bresid, coef_bresid = train_ridge_scores(cs_feats, all_feats, arrs["close"], arrs["funding_bar"], btc_beta, btc_idx, t_tr0, t_tr1, h, alpha, beta_resid_target=True)
-    sc_novoldd, coef_novoldd = train_ridge_scores(cs_feats, no_voldd_feats, arrs["close"], arrs["funding_bar"], btc_beta, btc_idx, t_tr0, t_tr1, h, alpha, beta_resid_target=True)
+    print(f"[RSI-R10] Training Ridge variants on [{t_tr0},{t_tr1}) (H={h}h, control_alpha={alpha} + purged inner-CV)...", flush=True)
+    sc_ctrl_fixed, coef_ctrl_fixed, _ = train_ridge_scores(cs_feats, all_feats, arrs["close"], arrs["funding_bar"], btc_beta, btc_idx, t_tr0, t_tr1, h, alpha, beta_resid_target=False)
+    sc_full, coef_full, sel_alpha_full = train_ridge_scores(cs_feats, all_feats, arrs["close"], arrs["funding_bar"], btc_beta, btc_idx, t_tr0, t_tr1, h, None, beta_resid_target=False)
+    sc_bresid, coef_bresid, sel_alpha_bresid = train_ridge_scores(cs_feats, all_feats, arrs["close"], arrs["funding_bar"], btc_beta, btc_idx, t_tr0, t_tr1, h, None, beta_resid_target=True)
+    sc_novoldd, coef_novoldd, sel_alpha_novoldd = train_ridge_scores(cs_feats, no_voldd_feats, arrs["close"], arrs["funding_bar"], btc_beta, btc_idx, t_tr0, t_tr1, h, None, beta_resid_target=True)
 
     arms_spec = [
-        ("A0_Baseline_EqW_K6", sc_full, 6, 8, "eq_w", 0.25),
+        ("A0_Baseline_EqW_K6", sc_ctrl_fixed, 6, 8, "eq_w", 0.25),
         ("A1_InvVol_K6_Cap12", sc_full, 6, 8, "inv_vol", 0.12),
         ("A2_InvVol_K8_Cap10", sc_full, 8, 10, "inv_vol", 0.10),
         ("A3_BetaProj_K8_Cap10", sc_full, 8, 10, "beta_proj", 0.10),
@@ -562,7 +588,14 @@ def main():
         "elapsed_s": round(time.time() - t0_wall, 1),
         "dataset_sha256": ds_sha,
         "fresh_forward_holdout_from": cfg["dataset"]["fresh_forward_holdout_from"],
+        "ridge_selected_alphas": {
+            "control_fixed": alpha,
+            "full_raw_target": sel_alpha_full,
+            "full_beta_resid_target": sel_alpha_bresid,
+            "no_voldd_beta_resid_target": sel_alpha_novoldd,
+        },
         "ridge_coefs": {
+            "control_fixed_raw_target": coef_ctrl_fixed,
             "full_raw_target": coef_full,
             "full_beta_resid_target": coef_bresid,
             "no_voldd_beta_resid_target": coef_novoldd,

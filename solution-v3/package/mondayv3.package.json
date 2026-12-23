@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.5.9",
-  "digest": "2de190e9c103ef57dd7392e8a930ff4e30f40b894071e9139b84818d68147e8b",
+  "digest": "6aec460fca5c56e5720664dcbc026ab9a8eb5461e82d4565bba096bbd0bfc4b6",
   "document": {
     "id": "MondayV3",
     "version": "3.5.9",
@@ -3397,6 +3397,15 @@
                 "stale_quote",
                 "rule_basis_mismatch"
               ]
+            },
+            "required": false
+          },
+          "triageNotes": {
+            "description": "人工或风控分诊备注（遵循 user_wins 策略持久保留，不被后续行情流覆盖）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
             },
             "required": false
           },
@@ -19609,6 +19618,7 @@
           "riskProfile": "properties.riskProfile",
           "riskState": "properties.riskState",
           "rejectionReason": "properties.rejectionReason",
+          "triageNotes": "properties.triageNotes",
           "executable": "properties.executable"
         }
       },

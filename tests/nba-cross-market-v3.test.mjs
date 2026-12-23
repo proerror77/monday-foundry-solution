@@ -196,10 +196,38 @@ test('NBA cross-market projector bounds relations by month, preserves missing bo
     assert.equal(detPolyRegime.properties.askPrice, undefined);
     assert.equal(detPolyRegime.properties.midPrice, '0.5');
 
-    // Validate all rows against MondayV3 schema & verify DataFusion SQL
+    // Simulated Shadow accounts, balances, portfolios, shadow mandates, receipts, and telemetry
+    // MUST stay out of Ontology orderedBatches and live in shadowEtlBatches instead!
+    const ontologySources = new Set(builtA.orderedBatches.map(([s]) => s));
+    for (const forbidden of [
+      'PortfolioSource',
+      'MarginAccountSource',
+      'BalanceSource',
+      'TradingMandateSource',
+      'ExecutionReceiptSource',
+      'ExecutionTelemetrySource',
+    ]) {
+      assert.equal(ontologySources.has(forbidden), false, `${forbidden} must never enter MondayV3 Ontology batches`);
+    }
+    const shadowSources = new Set(builtA.shadowEtlBatches.map(([s]) => s));
+    assert.deepEqual(
+      [...shadowSources].sort(),
+      [
+        'BalanceSource',
+        'ExecutionReceiptSource',
+        'ExecutionTelemetrySource',
+        'MarginAccountSource',
+        'PortfolioSource',
+        'TradingMandateSource',
+      ],
+    );
+    assert.equal(builtA.timeSeriesPoints.length, 0, 'Simulated shadow equity/mandate time series must not target Ontology');
+    assert.equal(builtA.shadowTimeSeriesPoints.length, 2);
+
+    // Validate all rows (both Ontology market/opportunity graph and Research ETL shadow schema) against MondayV3 schema & verify DataFusion SQL
     const dsToType = new Map(model.document.dataSources.map((ds) => [ds.apiName, ds.objectType]));
     const byType = new Map();
-    for (const [sourceName, rows] of builtA.orderedBatches) {
+    for (const [sourceName, rows] of [...builtA.orderedBatches, ...builtA.shadowEtlBatches]) {
       const typeName = dsToType.get(sourceName);
       assert.ok(typeName);
       const objDef = model.object(typeName);
@@ -271,17 +299,39 @@ test('NBA cross-market projector bounds relations by month, preserves missing bo
       throw new Error(`Unexpected URL: ${url}`);
     };
 
+    const etlDir = join(dir, 'shadow-etl-out');
     const pushed = await pushToLiveFoundry({
       foundryUrl: 'http://127.0.0.1:4780',
       token: 'test-token',
       built: builtA,
       fetchImpl: fakeFetch,
+      etlDir,
     });
-    assert.equal(pushed.timeSeriesIngested, builtA.timeSeriesPoints.length);
-    const tsCalls = calls.filter((c) => c.url.endsWith('/ingest_time_series'));
-    assert.equal(tsCalls.length, builtA.timeSeriesPoints.length);
-    assert.ok(tsCalls.every((c) => typeof c.body.datasource === 'string' && c.body.datasource.endsWith('Source')));
+    assert.equal(pushed.timeSeriesIngested, 0);
+    assert.ok(pushed.shadowEtlReceipt?.ok);
+    assert.equal(pushed.shadowEtlReceipt.timeSeriesPointCount, 2);
+    const streamSourcesPushed = calls
+      .filter((c) => c.url.endsWith('/submit_stream_batch'))
+      .map((c) => c.body.source);
+    assert.equal(streamSourcesPushed.includes('MarginAccountSource'), false);
+    assert.equal(streamSourcesPushed.includes('PortfolioSource'), false);
+    assert.equal(streamSourcesPushed.includes('TradingMandateSource'), false);
+    assert.equal(streamSourcesPushed.includes('ExecutionTelemetrySource'), false);
     assert.equal(pushed.liveEngineScan.actionableCount, 1);
+
+    // Fail-closed: attempting to sneak simulated shadow batches into orderedBatches must throw before any HTTP request
+    await assert.rejects(
+      pushToLiveFoundry({
+        foundryUrl: 'http://127.0.0.1:4780',
+        token: 'test-token',
+        built: {
+          ...builtA,
+          orderedBatches: [...builtA.orderedBatches, ...builtA.shadowEtlBatches],
+        },
+        fetchImpl: fakeFetch,
+      }),
+      /Ontology storage boundary violation/,
+    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

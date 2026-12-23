@@ -389,12 +389,12 @@ test('installMondayV3 & runApolloAdapter execute full install -> noop -> verify 
     assert.equal(upgraded.action, 'upgrade-prepared');
     assert.equal(upgraded.verification.ok, true);
 
-    // 6. Legacy Foundry engine without per-property propertyPolicies falls back cleanly to type-level policy.
+    // 6. Fail-closed: if a target Foundry engine rejects per-property propertyPolicies, installer rejects rather than silently freezing fields under blanket user_wins.
     const legacyMock = createMockFoundryClient({ loaded, strictLegacyEditPolicy: true });
-    const legacyInstalled = await installMondayV3(parseV3InstallArgs([]), { getClient: async () => legacyMock.client });
-    assert.equal(legacyInstalled.operations.editPolicies.configured, loaded.operations.editPolicies.length);
-    assert.equal(legacyInstalled.operations.editPolicies.propertyPoliciesSupported, false);
-    assert.deepEqual(legacyMock.getEditPolicy('Opportunity'), { type: 'Opportunity', policy: 'user_wins' });
+    await assert.rejects(
+      installMondayV3(parseV3InstallArgs([]), { getClient: async () => legacyMock.client }),
+      (err) => err?.status === 400,
+    );
   } finally {
     rmSync(outDir, { recursive: true, force: true });
   }

@@ -636,10 +636,385 @@ test('MondayV3 ScanCrossVenueFundingOpportunities blocks +30s future events, +1h
   assert.equal(res24.opportunities.length, 1);
   assert.equal(res24.opportunities[0].grossSpreadBpsPerHour, 2);
 
-  // 1h strictPit scan (1h net edge ~ -21 bps < 0, even though 24h net edge is +25 bps) excludes the losing 1h trade!
-  const res1hStrict = await v3Queries.ScanCrossVenueFundingOpportunities(
-    { asOf, holdingHours: 1, minNetEdge24hBps: 0, strictPit: true },
+  // 1h scan EVEN WITHOUT strictPit: true (default mode) excludes the -21 bps 1h loser!
+  const res1hDefault = await v3Queries.ScanCrossVenueFundingOpportunities(
+    { asOf, holdingHours: 1, minNetEdge24hBps: 0 },
     { objects },
   );
-  assert.equal(res1hStrict.opportunities.length, 0);
+  assert.equal(res1hDefault.opportunities.length, 0);
+
+  // Default live-clock mode (NO asOf, NO strictPit) ALSO enforces 0ms future tolerance on +30s eventAt and +1h late knownAt!
+  const nowMs = Date.now();
+  const liveTables = {
+    ...tables,
+    MarketRegime: [
+      {
+        ref: { id: 'r:bn:now' },
+        properties: {
+          marketRef: 'm:bn:btc',
+          eventAt: new Date(nowMs - 20_000).toISOString(),
+          knownAt: new Date(nowMs - 15_000).toISOString(),
+          bidPrice: 89995,
+          askPrice: 90005,
+          fundingIntervalHours: 8,
+          fundingRateBpsPerHour: -0.5,
+          pricingSurface: { volume24hUsd: 50_000_000 },
+        },
+      },
+      {
+        ref: { id: 'r:bb:now' },
+        properties: {
+          marketRef: 'm:bb:btc',
+          eventAt: new Date(nowMs - 20_000).toISOString(),
+          knownAt: new Date(nowMs - 15_000).toISOString(),
+          bidPrice: 89995,
+          askPrice: 90005,
+          fundingIntervalHours: 8,
+          fundingRateBpsPerHour: 1.5,
+          pricingSurface: { volume24hUsd: 50_000_000 },
+        },
+      },
+      {
+        ref: { id: 'r:bb:future30s-live' },
+        properties: {
+          marketRef: 'm:bb:btc',
+          eventAt: new Date(nowMs + 30_000).toISOString(),
+          knownAt: new Date(nowMs + 30_000).toISOString(),
+          bidPrice: 89995,
+          askPrice: 90005,
+          fundingIntervalHours: 8,
+          fundingRateBpsPerHour: 99.0,
+          pricingSurface: { volume24hUsd: 50_000_000 },
+        },
+      },
+      {
+        ref: { id: 'r:bn:late1h-live' },
+        properties: {
+          marketRef: 'm:bn:btc',
+          eventAt: new Date(nowMs - 10_000).toISOString(),
+          knownAt: new Date(nowMs + 3_600_000).toISOString(),
+          bidPrice: 89995,
+          askPrice: 90005,
+          fundingIntervalHours: 8,
+          fundingRateBpsPerHour: -99.0,
+          pricingSurface: { volume24hUsd: 50_000_000 },
+        },
+      },
+    ],
+  };
+  const liveObjects = {
+    async query({ type }) {
+      return { items: liveTables[type] ?? [], nextPageToken: null };
+    },
+  };
+  const liveRes24 = await v3Queries.ScanCrossVenueFundingOpportunities(
+    { holdingHours: 24, minNetEdge24hBps: 0 },
+    { objects: liveObjects },
+  );
+  assert.equal(liveRes24.opportunities.length, 1);
+  assert.equal(liveRes24.opportunities[0].grossSpreadBpsPerHour, 2, 'Default live scan must exclude +30s future and +1h late arrival observations');
+
+  const liveRes1h = await v3Queries.ScanCrossVenueFundingOpportunities(
+    { holdingHours: 1, minNetEdge24hBps: 0 },
+    { objects: liveObjects },
+  );
+  assert.equal(liveRes1h.opportunities.length, 0, 'Default 1h scan must exclude negative 1h net edge even when 24h net edge is positive');
+});
+
+test('CompileMandateToRustBundle compiles TargetExposure XsPolicy LoadAllocatorPolicy mandates and blocks live execution fail-closed', async () => {
+  const { queries: v3Queries } = await import('../solution-v3/handlers/queries.mjs');
+  const sha = 'a'.repeat(64);
+  const store = new Map([
+    ['ExecutionVenue:src:venue:bybit', {
+      ref: { type: 'ExecutionVenue', id: 'src:venue:bybit' },
+      properties: { venueId: 'src:venue:bybit', venueCode: 'bybit', exchangeModel: 'cex', capabilities: { supportsPostOnly: true } },
+    }],
+    ['Market:src:mkt:bybit:btcusdt', {
+      ref: { type: 'Market', id: 'src:mkt:bybit:btcusdt' },
+      properties: {
+        marketId: 'src:mkt:bybit:btcusdt',
+        venueRef: 'src:venue:bybit',
+        venueSymbol: 'BTCUSDT',
+        precisionSpec: { tickSize: '0.1', lotSize: '0.001', minNotionalUsd: 5 },
+      },
+    }],
+    ['Market:src:mkt:bybit:ethusdt', {
+      ref: { type: 'Market', id: 'src:mkt:bybit:ethusdt' },
+      properties: {
+        marketId: 'src:mkt:bybit:ethusdt',
+        venueRef: 'src:venue:bybit',
+        venueSymbol: 'ETHUSDT',
+        precisionSpec: { tickSize: '0.01', lotSize: '0.01', minNotionalUsd: 5 },
+      },
+    }],
+    ['PlaybookProgram:gov:prog:r28-xs', {
+      ref: { type: 'PlaybookProgram', id: 'gov:prog:r28-xs' },
+      properties: {
+        programId: 'gov:prog:r28-xs',
+        archetype: 'TargetExposure',
+        paradigm: 'trend_alpha',
+        executionRules: { legFailurePolicy: 'passive_flatten' },
+        sealedEvaluationConclusion: 'meets_objectives',
+        sealedEvaluationHash: sha,
+      },
+    }],
+    ['RiskPolicy:gov:risk:xs', {
+      ref: { type: 'RiskPolicy', id: 'gov:risk:xs' },
+      properties: {
+        policyId: 'gov:risk:xs',
+        allowLiveExecution: true,
+        maxOrderNotionalUsd: 250,
+        maxAbsDeltaUsd: 500,
+        maxSlippageBps: 12,
+        dailyKillSwitchPct: -3.0,
+      },
+    }],
+    ['TradingMandate:gov:m:xs-shadow', {
+      ref: { type: 'TradingMandate', id: 'gov:m:xs-shadow' },
+      properties: {
+        mandateId: 'gov:m:xs-shadow',
+        programRef: 'gov:prog:r28-xs',
+        riskPolicyRef: 'gov:risk:xs',
+        environment: 'shadow',
+        allocatedCapital: { assetId: 'USDT', amount: '1000' },
+        targetMarketRefs: ['src:mkt:bybit:btcusdt', 'src:mkt:bybit:ethusdt'],
+        configDigest: sha,
+      },
+    }],
+    ['TradingMandate:gov:m:xs-live', {
+      ref: { type: 'TradingMandate', id: 'gov:m:xs-live' },
+      properties: {
+        mandateId: 'gov:m:xs-live',
+        programRef: 'gov:prog:r28-xs',
+        riskPolicyRef: 'gov:risk:xs',
+        environment: 'live_small',
+        marginAccountRefs: ['src:acct:bybit:1'],
+        allocatedCapital: { assetId: 'USDT', amount: '1000' },
+        targetMarketRefs: ['src:mkt:bybit:btcusdt', 'src:mkt:bybit:ethusdt'],
+        configDigest: sha,
+      },
+    }],
+  ]);
+  const objects = {
+    async read(ref) {
+      const hit = store.get(`${ref.type}:${ref.id}`);
+      if (!hit) throw new Error(`Not found: ${ref.type}:${ref.id}`);
+      return hit;
+    },
+    async follow() {
+      return [];
+    },
+    async query() {
+      return { items: [], nextPageToken: null };
+    },
+  };
+
+  const shadowCompiled = await v3Queries.CompileMandateToRustBundle(
+    { mandate: { type: 'TradingMandate', id: 'gov:m:xs-shadow' } },
+    { objects },
+  );
+  assert.equal(shadowCompiled.compatible, true);
+  assert.deepEqual(shadowCompiled.runtimeContract.allowedIntentTypes, ['LoadAllocatorPolicy', 'StartShadow']);
+  assert.equal(shadowCompiled.runtimeContract.artifactKind, 'XsPolicy');
+  assert.equal(shadowCompiled.runtimeContract.allowLiveExecution, false);
+  assert.equal(shadowCompiled.runtimeContract.symbolPrecisions.length, 2);
+  assert.equal(shadowCompiled.xsPolicyAllocatorSpec.venue, 'bybit');
+  assert.equal(shadowCompiled.xsPolicyAllocatorSpec.live_execution_permitted, false);
+
+  const liveCompiled = await v3Queries.CompileMandateToRustBundle(
+    { mandate: { type: 'TradingMandate', id: 'gov:m:xs-live' } },
+    { objects },
+  );
+  assert.equal(liveCompiled.compatible, false);
+  assert.ok(
+    liveCompiled.compatibilityIssues.some((i) => i.startsWith('xs_policy_allocator_live_execution_disabled:')),
+    'TargetExposure XsPolicy must remain fail-closed disabled for live_small execution',
+  );
+});
+
+test('Field-level edit_policy service schema and resolveObjectState preserve Opportunity.executable & triageNotes under user_wins while refreshing stream latest_value fields', async () => {
+  const { resolveObjectState, conflictPolicySchema } = await import('@mdn-foundry/engine/packages/runtime/edit-history.js');
+  const { upgradeEditPolicyServiceMap } = await import('../docker/edit-policy-service.mjs');
+  const { z } = await import('zod');
+
+  const baseSchema = z.strictObject({ type: z.string(), policy: conflictPolicySchema });
+  const services = new Map([
+    ['edit_policy', {
+      schema: baseSchema,
+      mcpInputSchema: baseSchema,
+      description: 'Configure source and user edit conflict resolution.',
+      write: true,
+      invoke: async () => ({}),
+    }],
+  ]);
+  upgradeEditPolicyServiceMap(services, { db: {}, metadata: { active: async () => ({}) }, ontologyId: 'MondayV3' });
+  const parsed = services.get('edit_policy').schema.parse({
+    type: 'Opportunity',
+    policy: 'user_wins',
+    propertyPolicies: {
+      rejectionReason: 'latest_value',
+      riskState: 'latest_value',
+      costBreakdown: 'latest_value',
+    },
+  });
+  assert.equal(parsed.propertyPolicies.riskState, 'latest_value');
+
+  const resolved = resolveObjectState(
+    [{
+      source: 'OpportunitySource',
+      observed_at: '2026-12-23T10:05:00.000Z',
+      properties: {
+        opportunityId: 'src:opp:1',
+        executable: false,
+        riskState: 'bounded',
+        rejectionReason: 'none',
+        costBreakdown: { totalCostBps: 11.5, coverage: 'complete' },
+      },
+    }],
+    {
+      created: false,
+      deleted: false,
+      overrides: {
+        executable: { value: false, at: '2026-12-23T10:00:00.000Z' },
+        triageNotes: { value: 'Operator hold note', at: '2026-12-23T10:00:00.000Z' },
+        riskState: { value: 'rejected', at: '2026-12-23T10:00:00.000Z' },
+        rejectionReason: { value: 'stale_quote', at: '2026-12-23T10:00:00.000Z' },
+        costBreakdown: { value: { totalCostBps: 50.0, coverage: 'partial' }, at: '2026-12-23T10:00:00.000Z' },
+      },
+    },
+    parsed,
+  );
+  assert.equal(resolved.value.executable, false);
+  assert.equal(resolved.value.triageNotes, 'Operator hold note');
+  assert.equal(resolved.value.riskState, 'bounded');
+  assert.equal(resolved.value.rejectionReason, 'none');
+  assert.equal(resolved.value.costBreakdown.totalCostBps, 11.5);
+});
+
+test('R10, R27, R29, and R30 use dynamic purged inner-CV Ridge shrinkage and consistent winning-model PolicyBundleV1 / NO_PROMOTION export', () => {
+  const py = `
+import ast, json, pathlib, sys
+sys.path.insert(0, 'research-pipeline')
+
+# 1. Static AST verification across R10, R27, R29, R30 (runs on every CI host even without numpy)
+for worker_rel in (
+    'research-pipeline/pipeline_worker_r10.py',
+    'research-pipeline/pipeline_worker_r27_micro_dl_foundry.py',
+    'research-pipeline/pipeline_worker_r29_micro_mm_foundry.py',
+    'research-pipeline/pipeline_worker_r30_ofp_cascade_foundry.py',
+):
+    src = pathlib.Path(worker_rel).read_text()
+    ast.parse(src, filename=worker_rel)
+    assert 'fit_purged_ts_cv_ridge' in src, f'{worker_rel} missing fit_purged_ts_cv_ridge'
+    if worker_rel != 'research-pipeline/pipeline_worker_r10.py':
+        assert 'build_general_policy_bundle_v1' in src, f'{worker_rel} missing build_general_policy_bundle_v1'
+        assert 'policy_bundle_v1.json' in src, f'{worker_rel} missing policy_bundle_v1.json export'
+        assert 'NO_PROMOTION' in src, f'{worker_rel} missing NO_PROMOTION gate'
+
+try:
+    import numpy as np
+except ImportError:
+    print(json.dumps({'ok': True, 'mode': 'ast_only'}))
+    sys.exit(0)
+
+from lib.weak_signal_optimizer import build_general_policy_bundle_v1, fit_purged_ts_cv_ridge
+
+# 2. Verify fit_purged_ts_cv_ridge enforces strict purge_bars gap and adapts lambda to SNR
+rng = np.random.default_rng(2026)
+t_idx = np.repeat(np.arange(0, 600), 6)
+X_sig = rng.standard_normal((len(t_idx), 10))
+true_w = np.array([1.5, -1.2, 0.8, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+y_high_snr = (X_sig @ true_w)[:, None] + 0.15 * rng.standard_normal((len(t_idx), 1))
+y_pure_noise = 5.0 * rng.standard_normal((len(t_idx), 1))
+
+fit_hi = fit_purged_ts_cv_ridge(X_sig, np.hstack([y_high_snr, y_pure_noise]), t_idx, purge_bars=72, fit_intercept=True)
+for itr_lo, itr_hi, iva_lo, iva_hi in fit_hi['inner_splits']:
+    assert iva_lo - itr_hi >= 72, f'Purge violation: {iva_lo} - {itr_hi} < 72'
+assert fit_hi['selected_lambdas'][0] < fit_hi['selected_lambdas'][1], (
+    f'Expected lower lambda on high-SNR head than noise head, got {fit_hi[\"selected_lambdas\"]}'
+)
+
+# 3. Verify build_general_policy_bundle_v1 exports ONLY the purged-val winner (never blind OOS) and emits NO_PROMOTION when unprofitable
+ds_sha = '9' * 64
+evals_win = {
+    'arm1_ridge': {
+        'model_family': 'ridge_purged_inner_cv',
+        'val_gate_metrics': {'ret_pct': 1.85, 'max_dd_pct': 0.9, 'n_trades': 28, 'sharpe': 2.1},
+        'blind_oos_metrics': {'ret_pct': 0.95, 'max_dd_pct': 1.1, 'n_trades': 25},
+        'execution_policy': {'hurdle_bps': 12.0},
+    },
+    'arm3_tfm': {
+        'model_family': 'micro_transformer_3seed',
+        'val_gate_metrics': {'ret_pct': 0.40, 'max_dd_pct': 1.5, 'n_trades': 22, 'sharpe': 0.6},
+        'blind_oos_metrics': {'ret_pct': 4.50, 'max_dd_pct': 0.8, 'n_trades': 30},
+        'execution_policy': {'hurdle_bps': 15.0},
+    },
+}
+pb_ok = build_general_policy_bundle_v1(
+    study_id='test-micro-policy',
+    dataset_snapshot_digest=ds_sha,
+    sealed_holdout_from='2026-12-08T00:00:00Z',
+    data_window=['2026-12-03', '2026-12-07'],
+    symbols=['BTCUSDT', 'ETHUSDT'],
+    selection_basis='purged_validation_net_of_cost',
+    cost_model={'fee_rt_bps': 7.5},
+    risk_constraints={'max_val_dd_pct_gate': 15.0},
+    feature_spec={'n_channels': 18},
+    candidate_evaluations=evals_win,
+    artifact_files_by_arm={'arm1_ridge': {'r27_arm1_ridge.npz': {'sha256': 'a' * 64, 'bytes': 512}}},
+)
+assert pb_ok['promotable'] is True
+assert pb_ok['winning_arm'] == 'arm1_ridge', 'Must select purged-validation winner, never post-hoc blind OOS winner'
+assert 'r27_arm1_ridge.npz' in pb_ok['winning_artifact_files']
+
+evals_lose = {
+    'arm1_ridge': {
+        'model_family': 'ridge_purged_inner_cv',
+        'val_gate_metrics': {'ret_pct': -0.45, 'max_dd_pct': 2.1, 'n_trades': 20},
+        'blind_oos_metrics': {'ret_pct': 1.20, 'max_dd_pct': 1.0, 'n_trades': 18},
+    },
+}
+pb_no = build_general_policy_bundle_v1(
+    study_id='test-micro-policy-fail',
+    dataset_snapshot_digest=ds_sha,
+    sealed_holdout_from='2026-12-08T00:00:00Z',
+    data_window=['2026-12-03', '2026-12-07'],
+    symbols=['BTCUSDT', 'ETHUSDT'],
+    selection_basis='purged_validation_net_of_cost',
+    cost_model={'fee_rt_bps': 7.5},
+    risk_constraints={'max_val_dd_pct_gate': 15.0},
+    feature_spec={'n_channels': 18},
+    candidate_evaluations=evals_lose,
+    artifact_files_by_arm={'arm1_ridge': {'r27_arm1_ridge.npz': {'sha256': 'a' * 64, 'bytes': 512}}},
+)
+assert pb_no['promotable'] is False
+assert pb_no['promotion_status'] == 'NO_PROMOTION'
+assert pb_no['winning_arm'] is None
+assert pb_no['winning_artifact_files'] == {}
+
+# 4. Execute R10 train_ridge_scores(..., alpha=None) pure-NumPy purged inner-CV end-to-end
+import pipeline_worker_r10 as r10
+n_sym, T = 10, 420
+close = 100.0 * np.exp(np.cumsum(0.002 * rng.standard_normal((n_sym, T)), axis=1))
+funding = np.zeros((n_sym, T))
+btc_beta = np.ones((n_sym, T))
+cs_feats = {
+    'f1': r10.cs_rank_norm(rng.standard_normal((n_sym, T))),
+    'f2': r10.cs_rank_norm(rng.standard_normal((n_sym, T))),
+    'f3': r10.cs_rank_norm(rng.standard_normal((n_sym, T))),
+}
+scores_cv, coefs_cv, sel_alpha = r10.train_ridge_scores(
+    cs_feats, ['f1', 'f2', 'f3'], close, funding, btc_beta, 0, 24, 360, 24, None, beta_resid_target=True,
+)
+assert scores_cv.shape == (n_sym, T)
+assert sel_alpha > 0.0 and len(coefs_cv) == 3
+
+print(json.dumps({'ok': True, 'mode': 'full_numpy', 'selected_lambdas': fit_hi['selected_lambdas'], 'r10_alpha': sel_alpha}))
+`;
+  const stdout = execFileSync('python3', ['-B', '-c', py], {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+  });
+  const parsed = JSON.parse(stdout.trim());
+  assert.equal(parsed.ok, true);
 });

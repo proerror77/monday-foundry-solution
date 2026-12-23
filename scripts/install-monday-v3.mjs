@@ -798,23 +798,8 @@ export async function provisionOperationsSpec(orgClient, operationsSpec = {}, { 
           ...(ep.propertyPolicies ? { propertyPolicies: ep.propertyPolicies } : {}),
           ...(ep.sourcePriorities ? { sourcePriorities: ep.sourcePriorities } : {}),
         };
-        try {
-          await orgClient.service('edit_policy', payload);
-          summary.editPolicies.configured += 1;
-        } catch (epErr) {
-          const hasPerProperty = Boolean(ep.propertyPolicies || ep.sourcePriorities);
-          if (
-            hasPerProperty
-            && epErr?.status === 400
-            && /unrecognized key|invalid request/i.test(String(epErr?.message ?? ''))
-          ) {
-            await orgClient.service('edit_policy', { type: ep.type, policy: ep.policy });
-            summary.editPolicies.propertyPoliciesSupported = false;
-            summary.editPolicies.configured += 1;
-          } else {
-            throw epErr;
-          }
-        }
+        await orgClient.service('edit_policy', payload);
+        summary.editPolicies.configured += 1;
       }
     } catch (error) {
       if (error?.status === 404 || /unknown service|not found/i.test(String(error?.message ?? ''))) {
