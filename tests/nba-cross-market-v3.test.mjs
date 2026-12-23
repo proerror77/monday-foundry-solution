@@ -1,0 +1,288 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { Ontology, parseOntologySql } from '@mdn-foundry/engine/packages/ontology/model.js';
+
+import {
+  buildNbaCrossMarketV3Batches,
+  canonicalJsonPyCompatible,
+  pullLocalNbaCrossMarketState,
+  pushToLiveFoundry,
+} from '../research-pipeline/paper_engine/nba_cross_market_to_v3.mjs';
+import { document } from '../solution-v3/ontology/index.mjs';
+import { queries } from '../solution-v3/package/implementation.mjs';
+
+const model = new Ontology(document);
+
+function makeSampleSnapshotDir(nowMs = 1_798_000_000_000, { missingBookOnDet = false } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'nba-v3-test-'));
+  const body = {
+    captured_utc_ms: nowMs - 15_000,
+    date_iso: '2026-12-23',
+    prev_frame_sha256: '0'.repeat(64),
+    spec_sha256: '2'.repeat(64),
+    spec_version: 'monday.nba_cross_market.v1',
+    games: [
+      {
+        date_iso: '2026-12-23',
+        away_team: 'OKC',
+        home_team: 'NOP',
+        poly_slug: 'nba-okc-nop-2026-12-23',
+        kalshi_event_ticker: 'KXNBAGAME-26DEC23OKCNOP',
+        clock_window: 'pre_game_safe',
+        rule_verdict: {
+          passed: true,
+          poly_includes_overtime: true,
+          kalshi_aligned: true,
+          postponement_clause_note: 'poly_cancel_50_50_vs_kalshi_48h_fair_price',
+          block_reason: null,
+        },
+        volume_24h_usd: 28_500,
+        away_out_count: 5,
+        home_out_count: 2,
+        away_report: {
+          team: 'OKC',
+          token_id: '70011',
+          poly_best_bid: 0.46,
+          poly_best_ask: 0.47,
+          poly_mid: 0.465,
+          poly_top3_bid_usd: 6200,
+          poly_top3_ask_usd: 2300,
+          kalshi_mid: 0.475,
+          sportsbook_prob: 0.4912,
+          bpi_prob: 0.663,
+          fair_prob_l2: 0.481,
+          taker_vwap_ask: 0.47,
+          taker_v2_fee: 0.012455,
+          net_taker_edge: -0.001455,
+          maker_bid_quote: 0.46,
+          net_maker_edge: 0.021,
+          action: 'maker_zero_fee_bid',
+          recommended_usd: 29,
+          reason: 'zero_fee_maker_edge=+0.0210>=0.0160',
+        },
+        home_report: {
+          team: 'NOP',
+          token_id: '70012',
+          poly_best_bid: 0.53,
+          poly_best_ask: 0.54,
+          poly_mid: 0.535,
+          poly_top3_bid_usd: 2500,
+          poly_top3_ask_usd: 7700,
+          kalshi_mid: 0.525,
+          sportsbook_prob: 0.5088,
+          bpi_prob: 0.337,
+          fair_prob_l2: 0.5134,
+          taker_vwap_ask: 0.54,
+          taker_v2_fee: 0.01242,
+          net_taker_edge: -0.03902,
+          maker_bid_quote: 0.53,
+          net_maker_edge: -0.0166,
+          action: 'no_trade',
+          recommended_usd: 0,
+          reason: 'below_cost_matched_hurdle',
+        },
+      },
+      {
+        date_iso: '2026-12-23',
+        away_team: 'DET',
+        home_team: 'ATL',
+        poly_slug: 'nba-det-atl-2026-12-23',
+        kalshi_event_ticker: 'KXNBAGAME-26DEC23DETATL',
+        clock_window: 'pre_game_safe',
+        rule_verdict: {
+          passed: true,
+          poly_includes_overtime: true,
+          kalshi_aligned: true,
+          postponement_clause_note: 'poly_cancel_50_50_vs_kalshi_48h_fair_price',
+          block_reason: null,
+        },
+        volume_24h_usd: 15_400,
+        away_out_count: 3,
+        home_out_count: 5,
+        away_report: {
+          team: 'DET',
+          token_id: '70021',
+          poly_best_bid: missingBookOnDet ? null : 0.49,
+          poly_best_ask: missingBookOnDet ? null : 0.50,
+          poly_mid: 0.50,
+          poly_top3_bid_usd: 0,
+          poly_top3_ask_usd: 0,
+          kalshi_mid: missingBookOnDet ? 0.70 : 0.495,
+          sportsbook_prob: missingBookOnDet ? 0.70 : 0.4758,
+          bpi_prob: 0.473,
+          fair_prob_l2: missingBookOnDet ? 0.66 : 0.486,
+          taker_vwap_ask: null,
+          taker_v2_fee: null,
+          net_taker_edge: null,
+          maker_bid_quote: null,
+          net_maker_edge: null,
+          action: missingBookOnDet ? 'taker_shock_snipe' : 'no_trade',
+          recommended_usd: missingBookOnDet ? 200 : 0,
+          reason: 'test',
+        },
+        home_report: {
+          team: 'ATL',
+          token_id: '70022',
+          poly_best_bid: 0.50,
+          poly_best_ask: 0.51,
+          poly_mid: 0.505,
+          poly_top3_bid_usd: 10000,
+          poly_top3_ask_usd: 2700,
+          kalshi_mid: 0.505,
+          sportsbook_prob: 0.5242,
+          bpi_prob: 0.527,
+          fair_prob_l2: 0.515,
+          taker_vwap_ask: 0.51,
+          taker_v2_fee: 0.012495,
+          net_taker_edge: -0.007495,
+          maker_bid_quote: 0.50,
+          net_maker_edge: 0.015,
+          action: 'no_trade',
+          recommended_usd: 0,
+          reason: 'below_cost_matched_hurdle',
+        },
+      },
+    ],
+  };
+  const frameHash = createHash('sha256').update(canonicalJsonPyCompatible(body)).digest('hex');
+  writeFileSync(join(dir, 'snapshots.jsonl'), JSON.stringify({ ...body, frame_sha256: frameHash }) + '\n');
+  writeFileSync(
+    join(dir, 'shadow_ledger.json'),
+    JSON.stringify({
+      spec_version: 'monday.nba_cross_market.v1',
+      spec_sha256: '2'.repeat(64),
+      open_maker_quotes: {
+        '2026-12-23:OKC@NOP': {
+          game_key: '2026-12-23:OKC@NOP',
+          team: 'OKC',
+          bid_price: 0.46,
+          target_usd: 29,
+        },
+      },
+      filled_positions: [],
+      canceled_quotes: [],
+    }),
+  );
+  return dir;
+}
+
+test('NBA cross-market projector bounds relations by month, preserves missing books, ingests TimeSeries, and enforces knownAt PIT checks', async () => {
+  const nowMs = 1_798_000_000_000;
+  const dir = makeSampleSnapshotDir(nowMs, { missingBookOnDet: true });
+  try {
+    const loaded = pullLocalNbaCrossMarketState({ stateDir: dir });
+    const builtA = buildNbaCrossMarketV3Batches(loaded, nowMs);
+    // Second build 3 hours later on same game date must reuse standing Opportunity & MarketRegime keys (0 hourly fan-out!)
+    const builtB = buildNbaCrossMarketV3Batches(loaded, nowMs + 3_600_000);
+
+    assert.equal(builtA.ontologyVersion, '3.5.9');
+    assert.equal(builtA.yearMonth, '2026-12');
+    assert.equal(builtA.programId, 'src:program:nba-cross-market-l2-v1:2026-12');
+    assert.equal(builtA.mandateId, 'src:mandate:nba-cross-market-shadow:2026-12');
+
+    const oppKeysA = builtA.orderedBatches.find(([s]) => s === 'OpportunitySource')[1].map((r) => r.key);
+    const oppKeysB = builtB.orderedBatches.find(([s]) => s === 'OpportunitySource')[1].map((r) => r.key);
+    assert.deepEqual(oppKeysA, oppKeysB, 'Standing per-game Opportunity keys must not fan out across hours');
+
+    // Missing bid/ask on DET must NOT be replaced by midpoint!
+    const regimes = builtA.orderedBatches.find(([s]) => s === 'MarketRegimeSource')[1];
+    const detPolyRegime = regimes.find((r) => r.key === 'src:regime:polymarket:nba-det-atl-2026-12-23:DET');
+    assert.ok(detPolyRegime);
+    assert.equal(detPolyRegime.properties.bidPrice, undefined);
+    assert.equal(detPolyRegime.properties.askPrice, undefined);
+    assert.equal(detPolyRegime.properties.midPrice, '0.5');
+
+    // Validate all rows against MondayV3 schema & verify DataFusion SQL
+    const dsToType = new Map(model.document.dataSources.map((ds) => [ds.apiName, ds.objectType]));
+    const byType = new Map();
+    for (const [sourceName, rows] of builtA.orderedBatches) {
+      const typeName = dsToType.get(sourceName);
+      assert.ok(typeName);
+      const objDef = model.object(typeName);
+      const list = [];
+      for (const row of rows) {
+        assert.match(row.key, /^src:/);
+        for (const [propName, propDef] of Object.entries(objDef.properties)) {
+          if (propName === objDef.primaryKey || propDef.derived) continue;
+          if (propDef.required) {
+            assert.notEqual(row.properties[propName], undefined, `${typeName}(${row.key}) missing ${propName}`);
+          }
+        }
+        list.push({ ref: { type: typeName, id: row.key }, properties: { [objDef.primaryKey]: row.key, ...row.properties } });
+      }
+      byType.set(typeName, list);
+    }
+
+    const sqlFn = model.document.functionTypes.find((f) => f.apiName === 'QueryPredictionParityOpportunities');
+    assert.ok(parseOntologySql(sqlFn.implementation.sql, model).objectTypes.includes('Opportunity'));
+
+    // Test built ScanCrossVenuePredictionOpportunities handler for:
+    // 1) Midpoint-only DET (missing two-sided book) excluded even with 0.70 anchors!
+    // 2) OKC zero-fee maker bid surfaces cleanly at asOf == observedIso!
+    // 3) Future knownAt > asOf is excluded fail-closed (no look-ahead)!
+    const simpleObjects = {
+      async query({ type }) {
+        return { items: byType.get(type) ?? [] };
+      },
+    };
+    const scanOk = await queries.ScanCrossVenuePredictionOpportunities(
+      { asOf: builtA.observedIso, includeRejected: false },
+      { objects: simpleObjects },
+    );
+    assert.equal(scanOk.actionableCount, 1);
+    assert.equal(scanOk.opportunities[0].outcomeId, 'OKC');
+    assert.equal(scanOk.opportunities[0].action, 'maker_zero_fee_bid');
+
+    // Shift knownAt 10 minutes into the future relative to `asOf` -> must exclude look-ahead rows!
+    const futureKnownIso = new Date(Date.parse(builtA.observedIso) + 600_000).toISOString();
+    for (const r of byType.get('MarketRegime')) {
+      r.properties.knownAt = futureKnownIso;
+    }
+    const scanLookaheadBlocked = await queries.ScanCrossVenuePredictionOpportunities(
+      { asOf: builtA.observedIso, includeRejected: true },
+      { objects: simpleObjects },
+    );
+    assert.equal(scanLookaheadBlocked.scannedMarketCount, 0, 'knownAt > asOf must be excluded from historical scans');
+
+    // Verify pushToLiveFoundry calls submit_stream_batch, ingest_time_series, RelateV3DomainRecords, and function readback
+    const calls = [];
+    const fakeFetch = async (url, init) => {
+      const body = JSON.parse(init.body);
+      calls.push({ url, body });
+      if (url.endsWith('/submit_stream_batch')) {
+        return new Response(JSON.stringify({ id: 'tx-1', state: 'applied' }), { status: 200 });
+      }
+      if (url.endsWith('/index_status')) {
+        return new Response(JSON.stringify({ id: 'tx-1', state: 'applied' }), { status: 200 });
+      }
+      if (url.endsWith('/ingest_time_series')) {
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      }
+      if (url.endsWith('/ontology/actions')) {
+        return new Response(JSON.stringify({ status: 'ok' }), { status: 200 });
+      }
+      if (url.endsWith('/ontology/functions')) {
+        return new Response(JSON.stringify({ actionableCount: 1 }), { status: 200 });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    const pushed = await pushToLiveFoundry({
+      foundryUrl: 'http://127.0.0.1:4780',
+      token: 'test-token',
+      built: builtA,
+      fetchImpl: fakeFetch,
+    });
+    assert.equal(pushed.timeSeriesIngested, builtA.timeSeriesPoints.length);
+    const tsCalls = calls.filter((c) => c.url.endsWith('/ingest_time_series'));
+    assert.equal(tsCalls.length, builtA.timeSeriesPoints.length);
+    assert.ok(tsCalls.every((c) => typeof c.body.datasource === 'string' && c.body.datasource.endsWith('Source')));
+    assert.equal(pushed.liveEngineScan.actionableCount, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -26,9 +26,9 @@ const roles = JSON.parse(readFileSync(new URL('../policies/roles.json', import.m
 const builtPkg = JSON.parse(readFileSync(new URL('../package/mondayv3.package.json', import.meta.url), 'utf8'));
 const builtImplBytes = readFileSync(new URL('../package/implementation.mjs', import.meta.url), 'utf8');
 
-test('MondayV3 3.5.8 compiles cleanly with 28 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
+test('MondayV3 3.5.9 compiles cleanly with 28 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
   ontologySchema.parse(document);
-  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.5.8']);
+  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.5.9']);
   assert.notEqual(model.document.id, v2.id);
   assert.equal(builtPkg.digest, model.digest, 'Built mondayv3.package.json matches live model digest');
   assert.equal(DOMAINS.map((d) => d.apiName).join(','), 'Market,Opportunity,Strategy,Trading,Risk,Research,Operations');
@@ -178,8 +178,9 @@ test('Every Domain Interface has >= 2 concrete implementors, inheritance expands
 
 test('Declarative ontology_sql Functions compile cleanly, quote camelCase identifiers for DataFusion, and target Interfaces', () => {
   const sqlFns = document.functionTypes.filter((f) => f.implementation?.kind === 'ontology_sql');
-  assert.equal(sqlFns.length, 9);
+  assert.equal(sqlFns.length, 10);
   assert.ok(sqlFns.some((f) => f.apiName === 'QueryCrossVenueFundingSurface'));
+  assert.ok(sqlFns.some((f) => f.apiName === 'QueryPredictionParityOpportunities'));
   assert.ok(sqlFns.some((f) => f.apiName === 'QueryOpenVenueApiChanges'));
   const queriedInterfaces = new Set();
   for (const fn of sqlFns) {
@@ -228,9 +229,11 @@ test('Scenarios, DecisionPolicies, Machinery SLAs, Automate rules, and Algebraic
   assert.ok(hasOnModifiedRule, 'At least one Automate rule must exercise 5s onModified field-change trigger');
 
   const ops = buildV3OperationsSpec();
-  assert.equal(ops.savedObjectSets.length, 13);
+  assert.equal(ops.savedObjectSets.length, 14);
   const fundingSet = ops.savedObjectSets.find((s) => s.name.includes('Funding Arb Bounded Net > 0'));
   assert.deepEqual(fundingSet?.expression?.query?.filter, { op: 'gt', property: 'netEdgeBps', value: 0 });
+  const predSet = ops.savedObjectSets.find((s) => s.name.includes('Prediction Parity Bounded Net > 0'));
+  assert.deepEqual(predSet?.expression?.query?.filter, { op: 'gt', property: 'netEdgeBps', value: 0 });
   const opsUsed = new Set();
   for (const saved of ops.savedObjectSets) {
     assert.equal(saved.mode, 'dynamic', `Saved Object Set ${saved.name} must be dynamic`);

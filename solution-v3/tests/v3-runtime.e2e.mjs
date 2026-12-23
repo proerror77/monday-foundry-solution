@@ -359,12 +359,12 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(applied.target, 'monday-v3-e2e-site');
     assert.equal(applied.digest, packed.archiveSha256);
     assert.equal(applied.installation.projection, 'MondayV3Apollo');
-    assert.equal(applied.installation.components['monday-v3'], '3.5.8');
+    assert.equal(applied.installation.components['monday-v3'], '3.5.9');
     assert.equal(applied.manifest.action, 'install');
     assert.equal(applied.manifest.verification.ok, true, JSON.stringify(applied.manifest.verification.checks));
     assert.equal(applied.manifest.automate.workflowsSaved, V3_AUTOMATE_RULES.length);
     assert.equal(applied.manifest.automate.rulesSaved, V3_AUTOMATE_RULES.length);
-    assert.equal(applied.manifest.operations.savedObjectSets.created, 13);
+    assert.equal(applied.manifest.operations.savedObjectSets.created, 14);
     assert.equal(applied.manifest.operations.objectViews.saved, 10);
     assert.equal(applied.manifest.operations.semanticSearchIndexes.configured, 5);
 
@@ -394,7 +394,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(rerun.automate.rulesSaved, 0);
     assert.equal(rerun.automate.unchanged, V3_AUTOMATE_RULES.length);
     assert.equal(rerun.operations.savedObjectSets.created, 0);
-    assert.equal(rerun.operations.savedObjectSets.unchanged, 13);
+    assert.equal(rerun.operations.savedObjectSets.unchanged, 14);
     assert.equal(rerun.operations.objectViews.saved, 0);
     assert.equal(rerun.operations.objectViews.unchanged, 10);
     assert.equal(rerun.operations.semanticSearchIndexes.configured, 0);
@@ -673,6 +673,109 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     });
     assert.equal(syncAgain.noticesSkippedUnchanged, 1);
     assert.equal(syncAgain.noticesSubmitted, 0);
+
+    // 7. Verify MondayV3 3.5.9 NBA Cross-Market Prediction Parity end-to-end inside the REAL Foundry engine
+    //    (submit_stream_batch -> ingest_time_series -> RelateV3DomainRecords -> derived netEdgeBps & listedMarketCount
+    //    -> ScanCrossVenuePredictionOpportunities + native Scenario counterfactual)!
+    const { buildNbaCrossMarketV3Batches, canonicalJsonPyCompatible, sha256: sha256Nba } = await import('../../research-pipeline/paper_engine/nba_cross_market_to_v3.mjs');
+    const nbaCapturedMs = Date.parse('2026-12-23T05:00:00.000Z');
+    const nbaFrameBody = {
+      captured_utc_ms: nbaCapturedMs,
+      date_iso: '2026-12-23',
+      prev_frame_sha256: '0'.repeat(64),
+      spec_sha256: SHA_CODE,
+      spec_version: 'monday.nba_cross_market.v1',
+      games: [{
+        date_iso: '2026-12-23',
+        away_team: 'DET',
+        home_team: 'ATL',
+        poly_slug: 'nba-det-atl-2026-12-23',
+        kalshi_event_ticker: 'KXNBAGAME-26DEC23DETATL',
+        clock_window: 'pre_game_safe',
+        rule_verdict: { passed: true, poly_includes_overtime: true, kalshi_aligned: true, postponement_clause_note: 'ok', block_reason: null },
+        volume_24h_usd: 25000,
+        away_out_count: 3,
+        home_out_count: 0,
+        away_report: {
+          team: 'DET', token_id: '9001', poly_best_bid: 0.48, poly_best_ask: 0.49, poly_mid: 0.485,
+          poly_top3_bid_usd: 4000, poly_top3_ask_usd: 5000, kalshi_mid: 0.41, sportsbook_prob: 0.405,
+          bpi_prob: 0.42, fair_prob_l2: 0.42, taker_vwap_ask: 0.49, taker_v2_fee: 0.012495,
+          net_taker_edge: -0.0825, maker_bid_quote: 0.48, net_maker_edge: -0.06,
+          action: 'no_trade', recommended_usd: 0, reason: 'below_cost_matched_hurdle',
+        },
+        home_report: {
+          team: 'ATL', token_id: '9002', poly_best_bid: 0.51, poly_best_ask: 0.52, poly_mid: 0.515,
+          poly_top3_bid_usd: 5000, poly_top3_ask_usd: 4000, kalshi_mid: 0.59, sportsbook_prob: 0.595,
+          bpi_prob: 0.58, fair_prob_l2: 0.583, taker_vwap_ask: 0.52, taker_v2_fee: 0.01248,
+          net_taker_edge: 0.0505, maker_bid_quote: 0.51, net_maker_edge: 0.073,
+          action: 'taker_shock_snipe', recommended_usd: 81, reason: 'net_taker_edge=+0.0505>=0.0180',
+        },
+      }],
+    };
+    const nbaBuilt = buildNbaCrossMarketV3Batches(
+      {
+        frameCount: 1,
+        latestFrame: { ...nbaFrameBody, frame_sha256: sha256Nba(canonicalJsonPyCompatible(nbaFrameBody)) },
+        ledger: { open_maker_quotes: {}, filled_positions: [], canceled_quotes: [] },
+        codeDigest: SHA_CODE,
+      },
+      nbaCapturedMs + 5_000,
+    );
+
+    for (const [source, rows] of nbaBuilt.orderedBatches) {
+      if (!rows.length) continue;
+      const b = await apolloClient.service('submit_stream_batch', {
+        source,
+        stream: 'e2e-nba-v359',
+        observedAt: nbaBuilt.observedIso,
+        batchId: `e2e-nba-${source}`,
+        mode: 'stream',
+        rows,
+      });
+      for (let i = 0; i < 60; i += 1) {
+        const st = await apolloClient.service('index_status', { id: b.id });
+        if (st.state === 'applied' || st.state === 'failed') {
+          assert.equal(st.state, 'applied', `Batch ${source} failed: ${JSON.stringify(st)}`);
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    }
+    for (const pt of nbaBuilt.timeSeriesPoints) {
+      await apolloClient.service('ingest_time_series', {
+        sync: pt.sync,
+        ...(pt.datasource ? { datasource: pt.datasource } : {}),
+        seriesId: pt.seriesId,
+        points: [{ ts: pt.ts, value: pt.value }],
+      });
+    }
+    for (const dom of ['Market', 'Opportunity', 'Strategy', 'Trading']) {
+      await apolloClient.apply('RelateV3DomainRecords', { domain: dom });
+    }
+
+    // Verify real Foundry derived properties (`Instrument.listedMarketCount === 3` and `Opportunity.netEdgeBps`)!
+    const atlInst = (await apolloClient.query({
+      type: 'Instrument',
+      where: { instrumentId: 'src:instrument:nba:2026-12-23:DET-ATL:ATL' },
+      limit: 5,
+    })).items[0];
+    assert.equal(atlInst?.properties?.listedMarketCount, 3, '3 venues must converge onto venue-free ATL Instrument');
+
+    const atlOpp = (await apolloClient.query({
+      type: 'Opportunity',
+      where: { opportunityId: 'src:opp:nba:2026-12-23:DET-ATL:ATL' },
+      limit: 5,
+    })).items[0];
+    assert.ok(atlOpp && atlOpp.properties.netEdgeBps > 400, `Expected positive Foundry-derived netEdgeBps, got ${JSON.stringify(atlOpp?.properties)}`);
+    assert.equal(atlOpp.properties.legCount, 2);
+
+    const livePredScan = await apolloClient.call('ScanCrossVenuePredictionOpportunities', {
+      asOf: nbaBuilt.observedIso,
+      includeRejected: false,
+    });
+    assert.equal(livePredScan.actionableCount, 1);
+    assert.equal(livePredScan.opportunities[0].outcomeId, 'ATL');
+    assert.equal(livePredScan.opportunities[0].action, 'taker_shock_snipe');
   } finally {
     rmSync(packDir, { recursive: true, force: true });
   }

@@ -1460,4 +1460,285 @@ export const queries = {
       actualMetrics: actual,
     };
   }),
+
+  ScanCrossVenuePredictionOpportunities: scenarioSafe(async (input = {}, { objects }) => {
+    const executionVenueCode = typeof input.executionVenueCode === 'string' && input.executionVenueCode.trim()
+      ? input.executionVenueCode.trim().toLowerCase()
+      : 'polymarket';
+    const bankrollUsd = Number.isFinite(input.bankrollUsd) && input.bankrollUsd > 0 ? input.bankrollUsd : 5000;
+    const maxSingleEventUsd = Number.isFinite(input.maxSingleEventUsd) && input.maxSingleEventUsd > 0 ? input.maxSingleEventUsd : 500;
+    const fractionalKelly = Number.isFinite(input.fractionalKelly) && input.fractionalKelly > 0 ? input.fractionalKelly : 0.15;
+    const polyV2FeeRate = Number.isFinite(input.polyV2FeeRate) && input.polyV2FeeRate >= 0 ? input.polyV2FeeRate : 0.05;
+    const polyV2FeeExponent = Number.isFinite(input.polyV2FeeExponent) && input.polyV2FeeExponent >= 0 ? input.polyV2FeeExponent : 1.0;
+    const minNetTakerEdgeBps = Number.isFinite(input.minNetTakerEdgeBps) ? input.minNetTakerEdgeBps : 180;
+    const minNetMakerEdgeBps = Number.isFinite(input.minNetMakerEdgeBps) ? input.minNetMakerEdgeBps : 160;
+    const minMakerMidAlphaBps = Number.isFinite(input.minMakerMidAlphaBps) ? input.minMakerMidAlphaBps : 120;
+    const maxAgeSeconds = Number.isFinite(input.maxAgeSeconds) ? input.maxAgeSeconds : 3600;
+    const includeRejected = Boolean(input.includeRejected);
+    const limit = Number.isFinite(input.limit) ? Math.min(200, Math.max(1, Math.floor(input.limit))) : 50;
+
+    const refMs = input.asOf ? Date.parse(input.asOf) : Date.now();
+    if (!Number.isFinite(refMs)) {
+      throw new Error(`Invalid asOf timestamp: ${input.asOf}`);
+    }
+    const maxAgeMs = maxAgeSeconds * 1000;
+
+    const clipProb = (p) => Math.min(Math.max(p, 1e-4), 1 - 1e-4);
+    const logitProb = (p) => {
+      const c = clipProb(p);
+      return Math.log(c / (1 - c));
+    };
+    const sigmoidLogit = (z) => {
+      if (z >= 0) {
+        const ez = Math.exp(-Math.min(z, 60));
+        return 1 / (1 + ez);
+      }
+      const ez = Math.exp(Math.max(z, -60));
+      return ez / (1 + ez);
+    };
+
+    const [regimes, markets, instruments, venues, underlyings] = await Promise.all([
+      queryAll(objects, { type: 'MarketRegime' }),
+      queryAll(objects, { type: 'Market' }),
+      queryAll(objects, { type: 'Instrument' }),
+      queryAll(objects, { type: 'ExecutionVenue' }),
+      queryAll(objects, { type: 'Underlying' }),
+    ]);
+
+    const venueById = new Map(venues.map((v) => [v.ref?.id ?? v.properties?.venueId, v]));
+    const underlyingById = new Map(underlyings.map((u) => [u.ref?.id ?? u.properties?.underlyingId, u]));
+    const instrumentById = new Map(instruments.map((i) => [i.ref?.id ?? i.properties?.instrumentId, i]));
+
+    // Point-in-time asOf + knownAt + freshness selection per Market (prevents look-ahead)
+    const hasExplicitAsOf = Boolean(input.asOf);
+    const upperBoundMs = hasExplicitAsOf ? refMs : (refMs + 60_000);
+    const latestRegimeByMarket = new Map();
+    for (const reg of regimes) {
+      const mktId = reg.properties?.marketRef;
+      if (!mktId) continue;
+      const eventMs = Date.parse(reg.properties?.eventAt);
+      if (!Number.isFinite(eventMs) || eventMs > upperBoundMs || (refMs - eventMs) > maxAgeMs) continue;
+      if (reg.properties?.knownAt !== undefined && reg.properties?.knownAt !== null) {
+        const knownMs = Date.parse(reg.properties.knownAt);
+        if (!Number.isFinite(knownMs) || knownMs > upperBoundMs) continue;
+      } else if (hasExplicitAsOf) {
+        continue;
+      }
+      const prev = latestRegimeByMarket.get(mktId);
+      latestRegimeByMarket.set(mktId, prev ? latestRegimeByEventAtQuery([prev, reg]) : reg);
+    }
+
+    // Group active Markets + PIT observations by canonical venue-free Instrument
+    const quotesByInstrument = new Map();
+    const venueCoverage = {};
+    let scannedMarketCount = 0;
+
+    for (const mkt of markets) {
+      const mktId = mkt.ref?.id ?? mkt.properties?.marketId;
+      const mkp = mkt.properties ?? {};
+      if (mkp.status && mkp.status !== 'trading') continue;
+      const inst = instrumentById.get(mkp.instrumentRef);
+      if (!inst) continue;
+      const ip = inst.properties ?? {};
+      if (ip.productKind !== 'prediction_outcome' && ip.productKind !== 'event_contract') continue;
+
+      const venue = venueById.get(mkp.venueRef);
+      const vp = venue?.properties ?? {};
+      if (vp.status && vp.status !== 'active') continue;
+
+      const reg = latestRegimeByMarket.get(mktId);
+      if (!reg) continue;
+      const rp = reg.properties ?? {};
+      const ps = rp.pricingSurface ?? {};
+
+      const bid = finiteNumQuery(rp.bidPrice);
+      const ask = finiteNumQuery(rp.askPrice);
+      const hasBook = Number.isFinite(bid) && Number.isFinite(ask) && bid > 0 && ask < 1 && ask > bid;
+      const midRaw = finiteNumQuery(rp.midPrice ?? ps.markPrice);
+      const mid = hasBook ? (bid + ask) / 2 : (Number.isFinite(midRaw) && midRaw > 0 && midRaw < 1 ? midRaw : Number.NaN);
+      if (!Number.isFinite(mid)) continue;
+
+      const venueCode = String(vp.venueCode ?? mkp.venueRef ?? '').toLowerCase();
+      scannedMarketCount += 1;
+      venueCoverage[venueCode] = (venueCoverage[venueCode] ?? 0) + 1;
+
+      const instId = inst.ref?.id ?? ip.instrumentId;
+      const quotes = quotesByInstrument.get(instId) ?? [];
+      quotes.push({
+        marketId: mktId,
+        venueId: mkp.venueRef,
+        venueCode,
+        venueKind: vp.kind ?? 'prediction_clob',
+        venueSymbol: mkp.venueSymbol ?? mkp.title ?? mktId,
+        tickSize: finiteNumQuery(mkp.precisionSpec?.tickSize) || 0.01,
+        minNotional: finiteNumQuery(mkp.precisionSpec?.minNotional) || 1.0,
+        bid: hasBook ? bid : null,
+        ask: hasBook ? ask : null,
+        mid,
+        spreadProb: hasBook ? Math.max(0, ask - bid) : null,
+        regimeState: rp.regimeState ?? 'normal',
+        volume24hUsd: Number.isFinite(finiteNumQuery(ps.volume24hUsd)) ? finiteNumQuery(ps.volume24hUsd) : 0,
+        eventAt: rp.eventAt,
+      });
+      quotesByInstrument.set(instId, quotes);
+    }
+
+    const candidates = [];
+    let actionableCount = 0;
+    let rejectedByCostCount = 0;
+    let blockedByRegimeOrRuleCount = 0;
+
+    for (const [instId, quotes] of quotesByInstrument.entries()) {
+      const inst = instrumentById.get(instId);
+      const ip = inst?.properties ?? {};
+      const underlying = underlyingById.get(ip.underlyingRef);
+      const up = underlying?.properties ?? {};
+      const predSpec = ip.predictionSpec ?? {};
+
+      const execLeg = quotes.find((q) => q.venueCode === executionVenueCode);
+      if (!execLeg || execLeg.bid === null || execLeg.ask === null) continue;
+
+      const anchorLegs = quotes.filter((q) => q.venueCode !== executionVenueCode);
+      if (anchorLegs.length === 0) continue;
+
+      const priorLogit = logitProb(execLeg.mid);
+      const kalshiAnchor = anchorLegs.find((q) => q.venueCode.includes('kalshi')) ?? anchorLegs[0];
+      const bookieAnchor = anchorLegs.find((q) => q !== kalshiAnchor && (q.venueCode.includes('sportsbook') || q.venueKind === 'broker'));
+
+      const kalshiRes = kalshiAnchor ? (logitProb(kalshiAnchor.mid) - priorLogit) : 0;
+      const bookieRes = bookieAnchor ? (logitProb(bookieAnchor.mid) - priorLogit) : 0;
+
+      // Ontology Graph parityPeerRefs residual: check complementary outcome on the same execution venue
+      let parityComplementRes = 0;
+      const peerIds = Array.isArray(ip.parityPeerRefs) ? ip.parityPeerRefs : [];
+      if (peerIds.length === 1) {
+        const peerQuotes = quotesByInstrument.get(peerIds[0]) ?? [];
+        const peerExec = peerQuotes.find((q) => q.venueCode === executionVenueCode);
+        if (peerExec && peerExec.mid > 0 && peerExec.mid < 1) {
+          const impliedFromComplement = clipProb(1 - peerExec.mid);
+          parityComplementRes = logitProb(impliedFromComplement) - priorLogit;
+        }
+      }
+
+      const l2Delta = (0.52 * kalshiRes) + (0.36 * bookieRes) + (0.10 * parityComplementRes);
+      const fairProb = sigmoidLogit(priorLogit + l2Delta);
+
+      const v2TakerFeeProb = polyV2FeeRate > 0
+        ? polyV2FeeRate * Math.pow(execLeg.ask * (1 - execLeg.ask), polyV2FeeExponent)
+        : 0;
+      const effTakerCost = Math.min(0.999, execLeg.ask + v2TakerFeeProb);
+      const netTakerEdgeBps = (fairProb - effTakerCost) * 10_000;
+
+      const candidateBid = Math.round((execLeg.bid + execLeg.tickSize) * 10_000) / 10_000;
+      const makerBidQuote = candidateBid < (execLeg.ask - 1e-6) ? candidateBid : execLeg.bid;
+      const midAlphaBps = (fairProb - execLeg.mid) * 10_000;
+      const netMakerEdgeBps = (fairProb - makerBidQuote) * 10_000;
+
+      const maxAnchorMid = Math.max(...anchorLegs.map((a) => a.mid));
+      const anchorConfirmsTaker = maxAnchorMid > (effTakerCost + 0.005);
+
+      let action = 'no_trade';
+      let riskState = 'rejected';
+      let rejectionReason = 'cost_exceeds_edge';
+      let recommendedUsd = 0;
+      let effectiveNetEdgeBps = Math.max(netTakerEdgeBps, netMakerEdgeBps);
+
+      const ruleRisk = predSpec.ruleBasisRiskLevel ?? 'low';
+      const blockedRegimes = new Set(['toxic_flow_spike', 'chain_congested', 'illiquid']);
+
+      if (ruleRisk === 'high' || ruleRisk === 'unknown') {
+        action = 'blocked_by_gate';
+        riskState = 'rule_basis_exposed';
+        rejectionReason = 'rule_basis_mismatch';
+        blockedByRegimeOrRuleCount += 1;
+      } else if (blockedRegimes.has(execLeg.regimeState)) {
+        action = 'blocked_by_gate';
+        riskState = 'rejected';
+        rejectionReason = 'stale_quote';
+        blockedByRegimeOrRuleCount += 1;
+      } else if (anchorConfirmsTaker && netTakerEdgeBps >= minNetTakerEdgeBps) {
+        action = 'taker_shock_snipe';
+        riskState = 'bounded';
+        rejectionReason = 'none';
+        effectiveNetEdgeBps = netTakerEdgeBps;
+        const fullKelly = (fairProb - effTakerCost) / (1 - effTakerCost);
+        recommendedUsd = Math.round(Math.min(maxSingleEventUsd, Math.max(0, bankrollUsd * fractionalKelly * fullKelly)) * 100) / 100;
+        if (recommendedUsd >= execLeg.minNotional) {
+          actionableCount += 1;
+        } else {
+          action = 'no_trade';
+          riskState = 'rejected';
+          rejectionReason = 'thin_liquidity';
+          recommendedUsd = 0;
+        }
+      } else if (
+        execLeg.regimeState === 'normal'
+        && midAlphaBps >= minMakerMidAlphaBps
+        && netMakerEdgeBps >= minNetMakerEdgeBps
+      ) {
+        action = 'maker_zero_fee_bid';
+        riskState = 'bounded';
+        rejectionReason = 'none';
+        effectiveNetEdgeBps = netMakerEdgeBps;
+        const fullKelly = (fairProb - makerBidQuote) / (1 - makerBidQuote);
+        recommendedUsd = Math.round(Math.min(maxSingleEventUsd, Math.max(0, bankrollUsd * fractionalKelly * fullKelly)) * 100) / 100;
+        if (recommendedUsd >= execLeg.minNotional) {
+          actionableCount += 1;
+        } else {
+          action = 'no_trade';
+          riskState = 'rejected';
+          rejectionReason = 'thin_liquidity';
+          recommendedUsd = 0;
+        }
+      } else {
+        rejectionReason = (fairProb - execLeg.mid) <= 0.0005 ? 'no_gross_edge' : 'cost_exceeds_edge';
+        rejectedByCostCount += 1;
+      }
+
+      if (!includeRejected && action !== 'taker_shock_snipe' && action !== 'maker_zero_fee_bid') {
+        continue;
+      }
+
+      candidates.push({
+        instrumentId: instId,
+        underlyingId: ip.underlyingRef ?? null,
+        underlyingSymbol: up.symbol ?? ip.underlyingRef ?? instId,
+        outcomeId: predSpec.outcomeId ?? ip.title ?? instId,
+        executionMarketId: execLeg.marketId,
+        executionVenueCode: execLeg.venueCode,
+        regimeState: execLeg.regimeState,
+        execBid: execLeg.bid,
+        execAsk: execLeg.ask,
+        execMid: Number(execLeg.mid.toFixed(6)),
+        kalshiAnchorMid: kalshiAnchor ? Number(kalshiAnchor.mid.toFixed(6)) : null,
+        sportsbookAnchorMid: bookieAnchor ? Number(bookieAnchor.mid.toFixed(6)) : null,
+        fairProbL2: Number(fairProb.toFixed(6)),
+        v2TakerFeeProb: Number(v2TakerFeeProb.toFixed(6)),
+        makerBidQuote: Number(makerBidQuote.toFixed(6)),
+        midAlphaBps: Number(midAlphaBps.toFixed(2)),
+        netTakerEdgeBps: Number(netTakerEdgeBps.toFixed(2)),
+        netMakerEdgeBps: Number(netMakerEdgeBps.toFixed(2)),
+        effectiveNetEdgeBps: Number(effectiveNetEdgeBps.toFixed(2)),
+        action,
+        riskState,
+        rejectionReason,
+        recommendedUsd,
+        executable: false,
+      });
+    }
+
+    candidates.sort((a, b) => b.effectiveNetEdgeBps - a.effectiveNetEdgeBps);
+
+    return {
+      asOf: new Date(refMs).toISOString(),
+      executionVenueCode,
+      scannedMarketCount,
+      venueCoverage,
+      actionableCount,
+      rejectedByCostCount,
+      blockedByRegimeOrRuleCount,
+      governanceAirgapExecutable: false,
+      opportunities: candidates.slice(0, limit),
+    };
+  }),
 };
