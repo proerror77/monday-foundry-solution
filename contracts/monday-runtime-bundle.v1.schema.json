@@ -1362,6 +1362,169 @@
               }
             }
           }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["XsPolicy"],
+          "properties": {
+            "XsPolicy": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["strategy"],
+              "properties": {
+                "strategy": { "$ref": "#/$defs/runtimeXsPolicyStrategy" }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "xsReturnCalibratorV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "effective_slope_step_bps",
+        "residual_mad_bps",
+        "max_abs_mu_bps",
+        "funding_already_deducted_in_target"
+      ],
+      "properties": {
+        "effective_slope_step_bps": { "type": "number", "minimum": 0, "maximum": 10000 },
+        "residual_mad_bps": { "type": "number", "exclusiveMinimum": 0, "maximum": 10000 },
+        "max_abs_mu_bps": { "type": "number", "exclusiveMinimum": 0, "maximum": 10000 },
+        "funding_already_deducted_in_target": { "const": true }
+      }
+    },
+    "xsCostAwareOptimizerConfigV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rebalance_interval_millis",
+        "one_way_cost_bps",
+        "risk_aversion",
+        "uncertainty_aversion",
+        "turnover_amortization",
+        "max_symbol_weight",
+        "max_gross_leverage",
+        "no_trade_deadband"
+      ],
+      "properties": {
+        "rebalance_interval_millis": { "type": "integer", "minimum": 60000, "maximum": 604800000 },
+        "one_way_cost_bps": { "type": "number", "minimum": 0, "maximum": 1000 },
+        "risk_aversion": { "type": "number", "exclusiveMinimum": 0, "maximum": 10 },
+        "uncertainty_aversion": { "type": "number", "minimum": 0, "maximum": 100 },
+        "turnover_amortization": { "type": "number", "minimum": 0.1, "maximum": 2.0 },
+        "max_symbol_weight": { "type": "number", "exclusiveMinimum": 0, "maximum": 0.5 },
+        "max_gross_leverage": { "type": "number", "exclusiveMinimum": 0, "maximum": 1.0 },
+        "no_trade_deadband": { "type": "number", "minimum": 0, "maximum": 0.5 }
+      }
+    },
+    "frozenXsAllocatorPolicyV1": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "policy_id",
+        "policy_sha256",
+        "feature_names",
+        "horizons_hours",
+        "horizon_blend_weights",
+        "linear_weights",
+        "calibrator",
+        "optimizer"
+      ],
+      "properties": {
+        "schema_version": { "const": "monday.xs_allocator_policy.v1" },
+        "policy_id": { "type": "string", "minLength": 1 },
+        "policy_sha256": { "$ref": "#/$defs/sha256" },
+        "feature_names": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "horizons_hours": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": { "type": "integer", "minimum": 1, "maximum": 720 }
+        },
+        "horizon_blend_weights": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": { "type": "number", "minimum": 0, "maximum": 1 }
+        },
+        "linear_weights": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "items": { "type": "number" }
+          }
+        },
+        "calibrator": { "$ref": "#/$defs/xsReturnCalibratorV1" },
+        "optimizer": { "$ref": "#/$defs/xsCostAwareOptimizerConfigV1" }
+      }
+    },
+    "runtimeXsPolicyStrategy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "study_id",
+        "precommit_id",
+        "venue",
+        "market",
+        "symbols",
+        "symbol_precisions",
+        "starting_balance_usd",
+        "policy"
+      ],
+      "properties": {
+        "study_id": { "type": "string", "minLength": 1 },
+        "precommit_id": { "type": "string", "pattern": "^(?:bybit|binance)-xs-policy-precommit:.+" },
+        "venue": { "type": "string", "enum": ["bybit", "binance"] },
+        "market": { "type": "string", "enum": ["linear", "usdm"] },
+        "symbols": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 128,
+          "uniqueItems": true,
+          "contains": { "const": "BTCUSDT" },
+          "items": { "type": "string", "minLength": 1, "pattern": "^[A-Z0-9._-]+$" }
+        },
+        "symbol_precisions": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 128,
+          "items": { "$ref": "#/$defs/runtimeSymbolPrecision" }
+        },
+        "starting_balance_usd": { "type": "number", "exclusiveMinimum": 0 },
+        "cross_spread": { "type": "boolean" },
+        "policy": { "$ref": "#/$defs/frozenXsAllocatorPolicyV1" }
+      },
+      "oneOf": [
+        {
+          "required": ["venue", "market", "precommit_id"],
+          "properties": {
+            "venue": { "const": "bybit" },
+            "market": { "const": "linear" },
+            "precommit_id": { "type": "string", "pattern": "^bybit-xs-policy-precommit:.+" }
+          }
+        },
+        {
+          "required": ["venue", "market", "precommit_id"],
+          "properties": {
+            "venue": { "const": "binance" },
+            "market": { "const": "usdm" },
+            "precommit_id": { "type": "string", "pattern": "^binance-xs-policy-precommit:.+" }
+          }
         }
       ]
     },

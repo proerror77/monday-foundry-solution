@@ -8,9 +8,13 @@
 // indexer application, and reconciles graph links via `RelateV3DomainRecords`.
 // Strictly read-only, zero hot-path coupling, zero real-money authority.
 import { execFileSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
+import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
+import {
+  assertShadowOntologyWriteBlocked,
+  resolveShadowSinkMode,
+  writeShadowResearchEtlSnapshot,
+} from './shadow_etl_boundary.mjs';
 
 export const STREAM_NAME = 'aliyun-tokyo-r30-shadow-v31';
 export const MAX_STALE_MS = 600_000; // 10 min max heartbeat age
@@ -409,71 +413,26 @@ function pullTokyoR30Shadow({ host, sshKey, knownHosts }) {
   return JSON.parse(stdout);
 }
 
-export async function main() {
-  const foundryUrl = process.env.MONDAY_FOUNDRY_URL || 'http://127.0.0.1:4780';
-  const tokyoHost = process.env.MONDAY_TOKYO_HOST || '';
-  const sshKey = process.env.MONDAY_TOKYO_SSH_KEY || '/etc/monday-foundry/secrets/tokyo-reader-ed25519';
-  const knownHosts = process.env.MONDAY_TOKYO_KNOWN_HOSTS || '/etc/monday-foundry/tokyo-known-hosts';
-  const mintBin = process.env.MONDAY_MINT_TOKEN_BIN || '/usr/local/bin/monday-mint-token';
-  const modelArtifactResourceId = process.env.MONDAY_R30_MODEL_ARTIFACT_ID || DEFAULT_NUMPY_MODEL_ARTIFACT_ID;
+export async function main(argv = process.argv.slice(2), env = process.env) {
+  const { sink, etlDir } = resolveShadowSinkMode(argv, env);
+  const tokyoHost = env.MONDAY_TOKYO_HOST || '';
+  const sshKey = env.MONDAY_TOKYO_SSH_KEY || '/etc/monday-foundry/secrets/tokyo-reader-ed25519';
+  const knownHosts = env.MONDAY_TOKYO_KNOWN_HOSTS || '/etc/monday-foundry/tokyo-known-hosts';
+  const modelArtifactResourceId = env.MONDAY_R30_MODEL_ARTIFACT_ID || DEFAULT_NUMPY_MODEL_ARTIFACT_ID;
 
   const remote = pullTokyoR30Shadow({ host: tokyoHost, sshKey, knownHosts });
   const built = buildR30ShadowV3Batches(remote, Date.now(), { modelArtifactResourceId });
 
-  const token = execFileSync(mintBin, ['operator', '15m'], { encoding: 'utf8' }).trim();
-  const runTag = built.nowIso.replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
-
-  const submitted = [];
-  for (const [source, rows] of built.orderedBatches) {
-    if (!rows.length) continue;
-    const res = await foundryPost(foundryUrl, token, '/ontology/services/submit_stream_batch', {
-      source,
-      stream: STREAM_NAME,
-      batchId: `r30-v31-${runTag}-${source}`,
-      mode: 'stream',
-      observedAt: built.nowIso,
-      rows,
-      deleted: [],
-      _organization: 'monday',
-    });
-    const txId = res.transactionId || res.id || res.transaction?.id;
-    submitted.push({ source, count: rows.length, txId, state: res.state });
-  }
-
-  const applied = [];
-  for (const item of submitted) {
-    let state = item.state || 'pending';
-    let last = null;
-    if (item.txId) {
-      for (let attempt = 0; attempt < 50; attempt += 1) {
-        last = await foundryPost(foundryUrl, token, '/ontology/services/index_status', {
-          id: item.txId,
-          _organization: 'monday',
-        });
-        state = last.state || last.status || state;
-        if (state === 'applied' || state === 'failed' || state === 'canceled') break;
-        await delay(500);
-      }
-      if (state !== 'applied') {
-        throw new Error(`Batch ${item.source} (${item.txId}) ended in state=${state}: ${JSON.stringify(last)}`);
-      }
-    }
-    applied.push({ ...item, finalState: state });
-  }
-
-  const relate = {};
-  for (const dom of ['Strategy', 'Trading']) {
-    relate[dom] = await foundryPost(foundryUrl, token, '/ontology/actions', {
-      action: 'RelateV3DomainRecords',
-      input: { domain: dom },
-      requestId: `r30-v31-relate-${dom}-${runTag}-${randomUUID().slice(0, 8)}`,
-      organization: 'monday',
-    });
-  }
+  assertShadowOntologyWriteBlocked(built, { sink, stream: STREAM_NAME });
+  const etlReceipt = writeShadowResearchEtlSnapshot(built, {
+    stream: STREAM_NAME,
+    etlDir,
+    host: tokyoHost || 'bybit-paper-tyo',
+  });
 
   console.log(JSON.stringify({
-    ok: true,
-    ontologyVersion: built.ontologyVersion,
+    ...etlReceipt,
+    ontologyVersionTarget: built.ontologyVersion,
     syncedAt: built.nowIso,
     r30UpdatedAt: built.updatedAt,
     programId: built.programId,
@@ -481,10 +440,6 @@ export async function main() {
     barsCompleted: built.barsCompleted,
     armed: built.armed,
     closedTradeCount: built.closedTradeCount,
-    batches: applied,
-    relateSummary: Object.fromEntries(
-      Object.entries(relate).map(([k, v]) => [k, v?.status || v?.outcome || 'ok']),
-    ),
   }, null, 2));
 }
 

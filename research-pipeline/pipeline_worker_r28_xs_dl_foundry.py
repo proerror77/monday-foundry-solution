@@ -25,6 +25,7 @@ import hashlib
 import json
 import math
 import os
+import shutil
 import sys
 import tarfile
 import time
@@ -37,6 +38,18 @@ import requests
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+
+from lib.weak_signal_optimizer import (
+    build_policy_bundle_v1,
+    fit_causal_return_calibrator,
+    fit_purged_cv_xs_ridge,
+    select_cost_aware_policy_on_inner_oof,
+    simulate_cost_aware_xs_portfolio,
+)
 
 PINNED_GCS_BUCKET = os.environ.get("MONDAY_GCS_BUCKET", "monday-oi-research-2026")
 PINNED_XS_183D_OBJECT = "rsi-r5-dirA-180d/bybit_1h_oi_funding_183d_36sym.npz"
@@ -747,6 +760,148 @@ def select_portfolio_params_on_val(pred_va: np.ndarray, rv_va: np.ndarray, close
     return best_cfg
 
 
+def export_r28_policy_artifacts(
+    bdir: Path,
+    *,
+    study_id: str,
+    verified_ds: str,
+    seeds: list,
+    candidate_evaluations: dict,
+    raw_model_state_by_arm: dict,
+    min_val_net_sharpe_6bp: float = 0.25,
+    min_val_net_ret_6bp_pct: float = 0.0,
+    max_val_dd_pct: float = 15.0,
+) -> dict:
+    """Serialize ONLY the validation-selected winning arm's weights + `policy_bundle_v1.json` + manifest.
+
+    If no candidate passes the purged validation net-of-cost gates, emits `promotion_status="NO_PROMOTION"`
+    with zero deployable model weight files so unverified or losing Transformer weights are never exported.
+    Always resets `bdir` cleanly first so reruns never leak stale weights from prior runs.
+    """
+    if bdir.exists():
+        shutil.rmtree(bdir)
+    bdir.mkdir(parents=True, exist_ok=True)
+    seed_arr = np.array(seeds, dtype=np.int32)
+
+    def _materialize_arm_files(arm_name: str) -> dict:
+        state = raw_model_state_by_arm.get(arm_name)
+        if not state:
+            return {}
+        written = {}
+        if arm_name in ("arm0_zerofit_xs_ridge", "arm0b_purged_cv_xs_ridge"):
+            fname = f"r28_{arm_name}_weights.npz"
+            fpath = bdir / fname
+            np.savez_compressed(
+                fpath,
+                weights=np.asarray(state["weights"], dtype=np.float32),
+                lambdas=np.asarray(state["lambdas"], dtype=np.float64),
+            )
+            written[fname] = {"sha256": sha256_file(fpath), "bytes": fpath.stat().st_size}
+        elif arm_name == "arm1_lgbm_xs_3seed":
+            fname = "r28_arm1_lgbm_xs_3seed.json"
+            fpath = bdir / fname
+            fpath.write_text(json.dumps({"seeds": list(seeds), "models": state["models"]}, sort_keys=True) + "\n")
+            written[fname] = {"sha256": sha256_file(fpath), "bytes": fpath.stat().st_size}
+        elif arm_name == "arm2_temporal_tcn_3seed":
+            fname = "r28_arm2_temporal_tcn_3seed.npz"
+            fpath = bdir / fname
+            flat = {f"{k}_{pk.replace('.', '_')}": v for k, sd_d in state["state_dicts"].items() for pk, v in sd_d.items()}
+            np.savez_compressed(fpath, seeds=seed_arr, **flat)
+            written[fname] = {"sha256": sha256_file(fpath), "bytes": fpath.stat().st_size}
+        elif arm_name == "arm3_xs_asset_transformer_3seed":
+            fname = "r28_xs_asset_transformer_3seed.npz"
+            fpath = bdir / fname
+            flat = {f"{k}_{pk.replace('.', '_')}": v for k, sd_d in state["state_dicts"].items() for pk, v in sd_d.items()}
+            np.savez_compressed(fpath, seeds=seed_arr, **flat)
+            written[fname] = {"sha256": sha256_file(fpath), "bytes": fpath.stat().st_size}
+        elif arm_name == "arm4_hetero_xs_dl_lgbm_ensemble":
+            for sub_arm in ("arm1_lgbm_xs_3seed", "arm2_temporal_tcn_3seed", "arm3_xs_asset_transformer_3seed"):
+                sub_files = _materialize_arm_files(sub_arm)
+                if not sub_files:
+                    return {}
+                written.update(sub_files)
+        return written
+
+    # Rank candidates strictly by purged validation net-of-cost metrics before writing weight files
+    probe_availability = {
+        arm_nm: ({"placeholder": {"present": True}} if raw_model_state_by_arm.get(arm_nm) else {})
+        for arm_nm in candidate_evaluations
+    }
+    feature_spec = {
+        "feature_version": "r28_xs_causal_52_v1",
+        "raw_channels": N_RAW_FEATS,
+        "tabular_dim": 52,
+        "sequence_hours": SEQ_LEN,
+        "horizons_hours": list(HORIZONS),
+        "cs_robust_z_clip": 4.0,
+        "ts_z_lookback_hours": 168,
+    }
+    pre_decision = build_policy_bundle_v1(
+        study_id=study_id,
+        dataset_snapshot_digest=verified_ds,
+        sealed_holdout_from=SEALED_HOLDOUT_FROM,
+        data_window=[DATA_T0_UTC, DATA_T1_UTC],
+        symbols=SYMBOLS_36,
+        candidate_evaluations=candidate_evaluations,
+        artifact_files_by_arm=probe_availability,
+        feature_spec=feature_spec,
+        min_val_net_sharpe_6bp=min_val_net_sharpe_6bp,
+        min_val_net_ret_6bp_pct=min_val_net_ret_6bp_pct,
+        max_val_dd_pct=max_val_dd_pct,
+    )
+
+    materialized_by_arm = {}
+    if pre_decision["promotable"] and pre_decision["winning_arm"]:
+        win_arm = pre_decision["winning_arm"]
+        materialized_by_arm[win_arm] = _materialize_arm_files(win_arm)
+
+    policy_bundle = build_policy_bundle_v1(
+        study_id=study_id,
+        dataset_snapshot_digest=verified_ds,
+        sealed_holdout_from=SEALED_HOLDOUT_FROM,
+        data_window=[DATA_T0_UTC, DATA_T1_UTC],
+        symbols=SYMBOLS_36,
+        candidate_evaluations=candidate_evaluations,
+        artifact_files_by_arm=materialized_by_arm,
+        feature_spec=feature_spec,
+        min_val_net_sharpe_6bp=min_val_net_sharpe_6bp,
+        min_val_net_ret_6bp_pct=min_val_net_ret_6bp_pct,
+        max_val_dd_pct=max_val_dd_pct,
+    )
+    pb_path = bdir / "policy_bundle_v1.json"
+    pb_path.write_text(json.dumps(policy_bundle, indent=2, sort_keys=True) + "\n")
+
+    all_files = {
+        pb_path.name: {"sha256": sha256_file(pb_path), "bytes": pb_path.stat().st_size},
+        **policy_bundle["winning_artifact_files"],
+    }
+    manifest = {
+        "schema_version": "monday.shadow_bundle_r28_xs_dl_manifest.v2",
+        "study_id": study_id,
+        "model_id": f"r28_{policy_bundle['winning_arm']}" if policy_bundle["promotable"] else "NO_PROMOTION",
+        "promotion_status": policy_bundle["promotion_status"],
+        "promotable": policy_bundle["promotable"],
+        "winning_arm": policy_bundle["winning_arm"],
+        "model_family": policy_bundle["model_family"],
+        "policy_bundle_sha256": policy_bundle["policy_bundle_sha256"],
+        "dataset_snapshot_digest": verified_ds,
+        "sealed_holdout_from": SEALED_HOLDOUT_FROM,
+        "data_window": [DATA_T0_UTC, DATA_T1_UTC],
+        "symbols": SYMBOLS_36,
+        "seeds": seeds,
+        "verified": True,
+        "files": all_files,
+    }
+    man_path = bdir / "shadow_manifest_r28.json"
+    man_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    return {
+        "policy_bundle": policy_bundle,
+        "manifest": manifest,
+        "manifest_path": man_path,
+        "policy_bundle_path": pb_path,
+    }
+
+
 def main():
     t0 = time.time()
     job = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
@@ -774,11 +929,20 @@ def main():
     ns = len(SYMBOLS_36)
     arm_names = (
         "arm0_zerofit_xs_ridge",
+        "arm0b_purged_cv_xs_ridge",
         "arm1_lgbm_xs_3seed",
         "arm2_temporal_tcn_3seed",
         "arm3_xs_asset_transformer_3seed",
         "arm4_hetero_xs_dl_lgbm_ensemble",
     )
+    arm_families = {
+        "arm0_zerofit_xs_ridge": "ridge_fixed_l2",
+        "arm0b_purged_cv_xs_ridge": "ridge_purged_inner_cv",
+        "arm1_lgbm_xs_3seed": "lightgbm_3seed",
+        "arm2_temporal_tcn_3seed": "temporal_tcn_3seed",
+        "arm3_xs_asset_transformer_3seed": "xs_asset_transformer_3seed",
+        "arm4_hetero_xs_dl_lgbm_ensemble": "hetero_dl_lgbm_ensemble",
+    }
 
     oos_start = WF_FOLDS[0]["oos_lo"]
     oos_end = WF_FOLDS[-1]["oos_hi"]
@@ -787,13 +951,16 @@ def main():
     stitched_alpha = {nm: np.zeros((ns, oos_len), dtype=np.float32) for nm in arm_names}
     fold_reports = {nm: [] for nm in arm_names}
     fold_cfgs = {nm: [] for nm in arm_names}
-    last_fold_xstfm_weights = {}
+    last_fold_raw_models = {}
+    last_fold_val_cost_aware = {}
+    last_fold_policy_meta = {}
 
     for fi, fd in enumerate(WF_FOLDS):
         tf0 = time.time()
         tr_lo, tr_hi = fd["tr_lo"], fd["tr_hi"]
         va_lo, va_hi = fd["va_lo"], fd["va_hi"]
         oo_lo, oo_hi = fd["oos_lo"], fd["oos_hi"]
+        is_last_fold = fi == len(WF_FOLDS) - 1
         print(f"[R28] Fold {fi + 1}/{len(WF_FOLDS)} ({fd['name']}): train=[{tr_lo},{tr_hi}) val=[{va_lo},{va_hi}) blind_oos=[{oo_lo},{oo_hi})", flush=True)
 
         X_tr = feats["tab_52"][:, tr_lo:tr_hi, :].reshape(-1, 52)
@@ -801,17 +968,33 @@ def main():
         X_va = feats["tab_52"][:, va_lo:va_hi, :].reshape(-1, 52)
         X_oo = feats["tab_52"][:, oo_lo:oo_hi, :].reshape(-1, 52)
 
-        # Arm 0: Zero-fit Ridge
+        # Arm 0: Unguided fixed-regularization Ridge control (lambda=500)
         XtX = (X_tr.T @ X_tr).astype(np.float64) + 500.0 * np.eye(52, dtype=np.float64)
         W_r = np.linalg.solve(XtX, (X_tr.T @ Y_tr).astype(np.float64)).astype(np.float32)
         pr_va_0 = (feats["tab_52"][:, va_lo:va_hi, :] @ W_r)
         pr_oo_0 = (feats["tab_52"][:, oo_lo:oo_hi, :] @ W_r)
         pr_va_0 -= pr_va_0.mean(axis=0, keepdims=True)
         pr_oo_0 -= pr_oo_0.mean(axis=0, keepdims=True)
+        if is_last_fold:
+            last_fold_raw_models["arm0_zerofit_xs_ridge"] = {"weights": W_r, "lambdas": [500.0, 500.0, 500.0]}
+
+        # Arm 0b: Dynamic Purged Inner-CV Ridge (strictly within [tr_lo, tr_hi), 24h purge gap)
+        cv_ridge = fit_purged_cv_xs_ridge(feats["tab_52"], feats["y_cs"], tr_lo, tr_hi, purge_hours=PURGE_HOURS)
+        W_cv = cv_ridge["weights"]
+        pr_va_0b = (feats["tab_52"][:, va_lo:va_hi, :] @ W_cv)
+        pr_oo_0b = (feats["tab_52"][:, oo_lo:oo_hi, :] @ W_cv)
+        pr_va_0b -= pr_va_0b.mean(axis=0, keepdims=True)
+        pr_oo_0b -= pr_oo_0b.mean(axis=0, keepdims=True)
+        if is_last_fold:
+            last_fold_raw_models["arm0b_purged_cv_xs_ridge"] = {
+                "weights": W_cv,
+                "lambdas": cv_ridge["selected_lambdas"],
+            }
 
         # Arm 1: 3-Seed LightGBM
         pr_va_1 = np.zeros((ns, va_hi - va_lo, 3), dtype=np.float32)
         pr_oo_1 = np.zeros((ns, oo_hi - oo_lo, 3), dtype=np.float32)
+        lgbm_strs = {}
         for sd in seeds:
             for hi_i in range(3):
                 mdl = lgb.LGBMRegressor(
@@ -822,26 +1005,39 @@ def main():
                 ).fit(X_tr, Y_tr[:, hi_i])
                 pr_va_1[:, :, hi_i] += mdl.predict(X_va).reshape(ns, va_hi - va_lo) / len(seeds)
                 pr_oo_1[:, :, hi_i] += mdl.predict(X_oo).reshape(ns, oo_hi - oo_lo) / len(seeds)
+                if is_last_fold:
+                    lgbm_strs[f"s{sd}_h{HORIZONS[hi_i]}"] = mdl.booster_.model_to_string()
         pr_va_1 -= pr_va_1.mean(axis=0, keepdims=True)
         pr_oo_1 -= pr_oo_1.mean(axis=0, keepdims=True)
+        if is_last_fold:
+            last_fold_raw_models["arm1_lgbm_xs_3seed"] = {"models": lgbm_strs}
 
         # Arm 2: 3-Seed GPU Temporal TCN
         pr_va_2 = np.zeros_like(pr_va_1)
         pr_oo_2 = np.zeros_like(pr_oo_1)
+        tcn_states = {}
         for sd in seeds:
             mdl_tcn, _ = train_tcn_fold_seed(feats["cs_z_26"], feats["y_cs"], tr_lo, tr_hi, va_lo, va_hi, sd, device, epochs=dl_epochs)
             pr_va_2 += predict_tcn_slice(mdl_tcn, feats["cs_z_26"], va_lo, va_hi, device) / len(seeds)
             pr_oo_2 += predict_tcn_slice(mdl_tcn, feats["cs_z_26"], oo_lo, oo_hi, device) / len(seeds)
+            if is_last_fold:
+                tcn_states[f"tcn_s{sd}"] = {k: v.detach().cpu().numpy() for k, v in mdl_tcn.state_dict().items()}
+        if is_last_fold:
+            last_fold_raw_models["arm2_temporal_tcn_3seed"] = {"state_dicts": tcn_states}
 
         # Arm 3: 3-Seed GPU Cross-Asset Transformer
         pr_va_3 = np.zeros_like(pr_va_1)
         pr_oo_3 = np.zeros_like(pr_oo_1)
+        xstfm_states = {}
         for sd in seeds:
             mdl_xs, _ = train_xstfm_fold_seed(feats["cs_z_26"], feats["tab_52"], feats["y_cs"], tr_lo, tr_hi, va_lo, va_hi, sd, device, epochs=dl_epochs)
-            pr_va_3 += predict_xstfm_slice(mdl_xs, feats["cs_z_26"], feats["tab_52"], va_lo, va_hi, device) / len(seeds)
+            pr_va_3 += predict_xstfm_slice(mdl_xs, feats["cs_z_26"], va_lo, va_hi, device) / len(seeds)
             pr_oo_3 += predict_xstfm_slice(mdl_xs, feats["cs_z_26"], feats["tab_52"], oo_lo, oo_hi, device) / len(seeds)
-            if fi == len(WF_FOLDS) - 1:
-                last_fold_xstfm_weights[f"xstfm_s{sd}"] = {k: v.detach().cpu().numpy() for k, v in mdl_xs.state_dict().items()}
+            if is_last_fold:
+                xstfm_states[f"xstfm_s{sd}"] = {k: v.detach().cpu().numpy() for k, v in mdl_xs.state_dict().items()}
+        if is_last_fold:
+            last_fold_raw_models["arm3_xs_asset_transformer_3seed"] = {"state_dicts": xstfm_states}
+            last_fold_raw_models["arm4_hetero_xs_dl_lgbm_ensemble"] = {"ensemble": True}
 
         # Arm 4: Heterogeneous 50% Pure DL (TCN + XS-Transformer) + 50% LightGBM
         pr_va_4 = 0.25 * pr_va_2 + 0.25 * pr_va_3 + 0.50 * pr_va_1
@@ -849,6 +1045,7 @@ def main():
 
         fold_preds = {
             "arm0_zerofit_xs_ridge": (pr_va_0, pr_oo_0),
+            "arm0b_purged_cv_xs_ridge": (pr_va_0b, pr_oo_0b),
             "arm1_lgbm_xs_3seed": (pr_va_1, pr_oo_1),
             "arm2_temporal_tcn_3seed": (pr_va_2, pr_oo_2),
             "arm3_xs_asset_transformer_3seed": (pr_va_3, pr_oo_3),
@@ -856,18 +1053,112 @@ def main():
         }
 
         off_lo, off_hi = oo_lo - oos_start, oo_hi - oos_start
+        va_len = va_hi - va_lo
+        cal_split = max(48, va_len // 2)
+        cal_end = max(24, cal_split - PURGE_HOURS)
         for nm in arm_names:
             p_va, p_oo = fold_preds[nm]
-            cfg = select_portfolio_params_on_val(
-                p_va, feats["rv72_bps"][:, va_lo:va_hi], feats["close"][:, va_lo:va_hi], feats["funding_bar"][:, va_lo:va_hi],
-            )
+            # Fit policy parameters (blend, rebalance interval, calibrator) strictly BEFORE the promotion gate window:
+            # - arm0b selects everything on inner-train OOF, leaving full [va_lo, va_hi) untouched for promotion gating.
+            # - other arms select blend/rebal/calibrator strictly on [0, cal_end) of val (with PURGE_HOURS gap before cal_split)
+            #   and evaluate promotion gates strictly on the disjoint [cal_split, va_len) window!
+            if nm == "arm0b_purged_cv_xs_ridge":
+                cfg = select_portfolio_params_on_val(
+                    p_va, feats["rv72_bps"][:, va_lo:va_hi], feats["close"][:, va_lo:va_hi], feats["funding_bar"][:, va_lo:va_hi],
+                )
+            else:
+                cfg = select_portfolio_params_on_val(
+                    p_va[:, :cal_end, :],
+                    feats["rv72_bps"][:, va_lo : va_lo + cal_end],
+                    feats["close"][:, va_lo : va_lo + cal_end],
+                    feats["funding_bar"][:, va_lo : va_lo + cal_end],
+                )
             bw = cfg["weights"]
+            al_va = bw[0] * p_va[:, :, 0] + bw[1] * p_va[:, :, 1] + bw[2] * p_va[:, :, 2]
             al_oo = bw[0] * p_oo[:, :, 0] + bw[1] * p_oo[:, :, 1] + bw[2] * p_oo[:, :, 2]
             stitched_preds[nm][:, off_lo:off_hi, :] = p_oo
             stitched_alpha[nm][:, off_lo:off_hi] = al_oo
             fold_cfgs[nm].append({"fold": fd["name"], **{k: v for k, v in cfg.items() if k != "weights"}})
 
-            # Evaluate blind fold month across all fee tiers
+            if nm == "arm0b_purged_cv_xs_ridge":
+                oof_lo, oof_hi = cv_ridge["oof_slice"]
+                ca_pol = select_cost_aware_policy_on_inner_oof(
+                    cv_ridge["oof_preds"],
+                    cv_ridge["oof_targets"],
+                    feats["rv72_bps"][:, oof_lo:oof_hi],
+                    feats["close"][:, oof_lo:oof_hi],
+                    feats["funding_bar"][:, oof_lo:oof_hi],
+                    fee_rt_bps=6.0,
+                )
+                cal_fold = ca_pol["calibrator"]
+                ca_rh = ca_pol["rebal_hours"]
+                ca_ra = ca_pol["risk_aversion"]
+                cbw = ca_pol["weights"]
+                al_va_ca = cbw[0] * p_va[:, :, 0] + cbw[1] * p_va[:, :, 1] + cbw[2] * p_va[:, :, 2]
+                al_oo_ca = cbw[0] * p_oo[:, :, 0] + cbw[1] * p_oo[:, :, 1] + cbw[2] * p_oo[:, :, 2]
+                val_eval_slice = slice(0, va_len)
+            else:
+                va_tgt = (
+                    bw[0] * feats["y_cs"][:, va_lo:va_hi, 0]
+                    + bw[1] * feats["y_cs"][:, va_lo:va_hi, 1]
+                    + bw[2] * feats["y_cs"][:, va_lo:va_hi, 2]
+                )
+                eff_horizon_hours = float(
+                    bw[0] * HORIZONS[0] + bw[1] * HORIZONS[1] + bw[2] * HORIZONS[2]
+                )
+                cal_fold = fit_causal_return_calibrator(
+                    al_va[:, :cal_end],
+                    va_tgt[:, :cal_end],
+                    horizon_hours=eff_horizon_hours,
+                    rebal_hours=float(cfg["rebal_hours"]),
+                )
+                ca_rh = cfg["rebal_hours"]
+                ca_ra = 0.0025
+                cbw = bw
+                al_va_ca = al_va
+                al_oo_ca = al_oo
+                val_eval_slice = slice(cal_split, va_len)
+
+            val_ca_6 = simulate_cost_aware_xs_portfolio(
+                al_va_ca[:, val_eval_slice],
+                feats["rv72_bps"][:, va_lo:va_hi][:, val_eval_slice],
+                feats["close"][:, va_lo:va_hi][:, val_eval_slice],
+                feats["funding_bar"][:, va_lo:va_hi][:, val_eval_slice],
+                calibrator=cal_fold,
+                rebal_hours=ca_rh,
+                fee_rt_bps=6.0,
+                risk_aversion=ca_ra,
+            )
+            oo_ca_4 = simulate_cost_aware_xs_portfolio(
+                al_oo_ca, feats["rv72_bps"][:, oo_lo:oo_hi], feats["close"][:, oo_lo:oo_hi], feats["funding_bar"][:, oo_lo:oo_hi],
+                calibrator=cal_fold, rebal_hours=ca_rh, fee_rt_bps=4.0, risk_aversion=ca_ra,
+            )
+            oo_ca_6 = simulate_cost_aware_xs_portfolio(
+                al_oo_ca, feats["rv72_bps"][:, oo_lo:oo_hi], feats["close"][:, oo_lo:oo_hi], feats["funding_bar"][:, oo_lo:oo_hi],
+                calibrator=cal_fold, rebal_hours=ca_rh, fee_rt_bps=6.0, risk_aversion=ca_ra,
+            )
+            oo_ca_11 = simulate_cost_aware_xs_portfolio(
+                al_oo_ca, feats["rv72_bps"][:, oo_lo:oo_hi], feats["close"][:, oo_lo:oo_hi], feats["funding_bar"][:, oo_lo:oo_hi],
+                calibrator=cal_fold, rebal_hours=ca_rh, fee_rt_bps=11.0, risk_aversion=ca_ra,
+            )
+
+            if is_last_fold:
+                last_fold_val_cost_aware[nm] = val_ca_6
+                last_fold_policy_meta[nm] = {
+                    "calibrator": cal_fold,
+                    "optimizer_policy": {
+                        "horizon_weights": list(cbw),
+                        "rebal_hours": ca_rh,
+                        "risk_aversion": ca_ra,
+                        "uncertainty_aversion": 0.25,
+                        "turnover_amortization": 0.50,
+                        "max_weight": 0.12,
+                        "max_gross_leverage": 1.0,
+                        "no_trade_deadband": 0.002,
+                    },
+                }
+
+            # Evaluate blind fold month across all fee tiers (legacy rule + cost-aware optimizer side by side)
             oo_sim_0 = simulate_xs_portfolio(al_oo, feats["rv72_bps"][:, oo_lo:oo_hi], feats["close"][:, oo_lo:oo_hi], feats["funding_bar"][:, oo_lo:oo_hi], cfg["rebal_hours"], cfg["smooth"], fee_rt_bps=0.0)
             oo_sim_4 = simulate_xs_portfolio(al_oo, feats["rv72_bps"][:, oo_lo:oo_hi], feats["close"][:, oo_lo:oo_hi], feats["funding_bar"][:, oo_lo:oo_hi], cfg["rebal_hours"], cfg["smooth"], fee_rt_bps=4.0)
             oo_sim_6 = simulate_xs_portfolio(al_oo, feats["rv72_bps"][:, oo_lo:oo_hi], feats["close"][:, oo_lo:oo_hi], feats["funding_bar"][:, oo_lo:oo_hi], cfg["rebal_hours"], cfg["smooth"], fee_rt_bps=6.0)
@@ -875,11 +1166,15 @@ def main():
             fold_reports[nm].append({
                 "fold": fd["name"],
                 "val_cfg": {k: v for k, v in cfg.items() if k != "weights"},
+                "val_cost_aware_6bp": val_ca_6,
                 "oos_ic_24h": compute_xs_ic_metrics(p_oo[:, :, 2], feats["y_cs"][:, oo_lo:oo_hi, 2], step=4),
                 "oos_0bp": oo_sim_0,
                 "oos_vip0_maker_4bp": oo_sim_4,
                 "oos_vip0_maker_slip_6bp": oo_sim_6,
                 "oos_vip0_taker_11bp": oo_sim_11,
+                "oos_cost_aware_maker_4bp": oo_ca_4,
+                "oos_cost_aware_maker_slip_6bp": oo_ca_6,
+                "oos_cost_aware_taker_11bp": oo_ca_11,
             })
         print(f"  completed fold {fd['name']} in {time.time() - tf0:.1f}s", flush=True)
 
@@ -894,7 +1189,15 @@ def main():
         # Compounded 3-month blind OOS across folds (using each fold's own val-selected rebal/smooth cleanly without re-tuning!)
         # Report both per-fold compounded summary AND fixed-cadence stitched continuous portfolio (8h, smooth=0.35)
         comp_summary = {}
-        for tier_key in ("oos_0bp", "oos_vip0_maker_4bp", "oos_vip0_maker_slip_6bp", "oos_vip0_taker_11bp"):
+        for tier_key in (
+            "oos_0bp",
+            "oos_vip0_maker_4bp",
+            "oos_vip0_maker_slip_6bp",
+            "oos_vip0_taker_11bp",
+            "oos_cost_aware_maker_4bp",
+            "oos_cost_aware_maker_slip_6bp",
+            "oos_cost_aware_taker_11bp",
+        ):
             eq = 1.0
             pos_m = 0
             sum_price = 0.0
@@ -958,26 +1261,28 @@ def main():
             flush=True,
         )
 
-    # Export verified R28 Cross-Asset Transformer weights bundle
-    bdir = Path("/content/shadow_bundle_r28")
-    bdir.mkdir(parents=True, exist_ok=True)
-    flat_w = {f"{k}_{pk.replace('.', '_')}": v for k, sd_d in last_fold_xstfm_weights.items() for pk, v in sd_d.items()}
-    f_npz = bdir / "r28_xs_asset_transformer_3seed.npz"
-    np.savez_compressed(f_npz, seeds=np.array(seeds, np.int32), **flat_w)
-    manifest = {
-        "schema_version": "monday.shadow_bundle_r28_xs_dl_manifest.v1",
-        "study_id": study_id,
-        "model_id": "r28_xs_dl_4h_v1",
-        "dataset_snapshot_digest": verified_ds,
-        "sealed_holdout_from": SEALED_HOLDOUT_FROM,
-        "data_window": [DATA_T0_UTC, DATA_T1_UTC],
-        "symbols": SYMBOLS_36,
-        "seeds": seeds,
-        "verified": True,
-        "files": {f_npz.name: {"sha256": sha256_file(f_npz), "bytes": f_npz.stat().st_size}},
+    # Export PolicyBundleV1 matching the ACTUAL purged-validation winning model (or NO_PROMOTION fail-closed)
+    candidate_evaluations = {
+        nm: {
+            "model_family": arm_families[nm],
+            "val_net_metrics_6bp": last_fold_val_cost_aware[nm],
+            "blind_oos_net_metrics_6bp": arms_out[nm]["blind_91d_val_selected_compounded"]["oos_cost_aware_maker_slip_6bp"],
+            "calibrator": last_fold_policy_meta[nm]["calibrator"],
+            "optimizer_policy": last_fold_policy_meta[nm]["optimizer_policy"],
+        }
+        for nm in arm_names
     }
-    man_path = bdir / "shadow_manifest_r28.json"
-    man_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    bdir = Path("/content/shadow_bundle_r28")
+    exported = export_r28_policy_artifacts(
+        bdir,
+        study_id=study_id,
+        verified_ds=verified_ds,
+        seeds=seeds,
+        candidate_evaluations=candidate_evaluations,
+        raw_model_state_by_arm=last_fold_raw_models,
+    )
+    man_path = exported["manifest_path"]
+    policy_bundle = exported["policy_bundle"]
     tar_path = Path("/content/shadow_bundle_r28.tar.gz")
     with tarfile.open(tar_path, "w:gz") as tf:
         tf.add(bdir, arcname="shadow_bundle_r28")
@@ -993,6 +1298,10 @@ def main():
         "gpuDevice": gpu_name,
         "torchVersion": torch.__version__,
         "cudaVersion": torch.version.cuda,
+        "promotionStatus": policy_bundle["promotion_status"],
+        "promotable": policy_bundle["promotable"],
+        "winningArm": policy_bundle["winning_arm"],
+        "policyBundleSha256": policy_bundle["policy_bundle_sha256"],
         "manifestSha256": sha256_file(man_path),
         "bundleTarSha256": tar_sha,
         "bundleTarBytes": tar_path.stat().st_size,
