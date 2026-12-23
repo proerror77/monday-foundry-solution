@@ -435,6 +435,18 @@ export function buildV3OperationsSpec() {
       },
     },
     {
+      name: '跨平台预测市场高净边际机会动态集 (Prediction Parity Bounded Net > 0)',
+      mode: 'dynamic',
+      expression: {
+        op: 'query',
+        query: {
+          type: 'Opportunity',
+          where: { paradigm: 'prediction_parity', riskState: 'bounded' },
+          filter: { op: 'gt', property: 'netEdgeBps', value: 0 },
+        },
+      },
+    },
+    {
       name: '破坏性接口变更波及作战令多跳传染集 (未处置破坏性公告 -> 场所 -> 市场 -> 驻场作战令)',
       mode: 'dynamic',
       expression: {
@@ -509,7 +521,7 @@ export function buildV3OperationsSpec() {
 
   return {
     ontology: 'MondayV3',
-    version: '3.5.8',
+    version: '3.5.9',
     multiCloudComputeEndpoints: V3_MULTI_CLOUD_ENDPOINTS,
     pipelineSyncSchedules,
     dataHealthChecks: V3_DATA_HEALTH_CHECKS,

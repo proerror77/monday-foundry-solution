@@ -1,6 +1,6 @@
 {
   "ontology": "MondayV3",
-  "version": "3.5.8",
+  "version": "3.5.9",
   "multiCloudComputeEndpoints": [
     {
       "name": "gcp-monday-funding-scorer",
@@ -1084,6 +1084,25 @@
           "type": "Opportunity",
           "where": {
             "opportunityFamily": "funding_arb",
+            "riskState": "bounded"
+          },
+          "filter": {
+            "op": "gt",
+            "property": "netEdgeBps",
+            "value": 0
+          }
+        }
+      }
+    },
+    {
+      "name": "跨平台预测市场高净边际机会动态集 (Prediction Parity Bounded Net > 0)",
+      "mode": "dynamic",
+      "expression": {
+        "op": "query",
+        "query": {
+          "type": "Opportunity",
+          "where": {
+            "paradigm": "prediction_parity",
             "riskState": "bounded"
           },
           "filter": {

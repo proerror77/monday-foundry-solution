@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
-  "version": "3.5.8",
-  "digest": "700daee08f9439d8bf4a7e03bbf434fe74fda38f27cc8b9622c968a78c39a65c",
+  "version": "3.5.9",
+  "digest": "2de190e9c103ef57dd7392e8a930ff4e30f40b894071e9139b84818d68147e8b",
   "document": {
     "id": "MondayV3",
-    "version": "3.5.8",
+    "version": "3.5.9",
     "sharedProperties": [
       {
         "description": "物理事件发生时间（交易所撮合或区块打包时间）",
@@ -1397,6 +1397,7 @@
           "QueryObservableFeed",
           "QueryEvidenceLineage",
           "QueryOpportunityCostAudit",
+          "QueryPredictionParityOpportunities",
           "QueryCrossVenueFundingSurface",
           "QueryOpenVenueApiChanges",
           "InspectVenueApiImpact",
@@ -1404,6 +1405,7 @@
           "InspectEvidenceLineage",
           "SimulateOpportunitySensitivity",
           "ScanCrossVenueFundingOpportunities",
+          "ScanCrossVenuePredictionOpportunities",
           "ValidateFundingArbTriage"
         ],
         "instructions": [
@@ -1418,6 +1420,10 @@
           {
             "function": "ScanCrossVenueFundingOpportunities",
             "text": "比较跨交易所永续资金费率套利时，一律按真实 fundingIntervalHours（1h/2h/4h/8h）小时化后再扣除双边手续费与不利基差。"
+          },
+          {
+            "function": "ScanCrossVenuePredictionOpportunities",
+            "text": "扫描跨平台预测市场（Polymarket × Kalshi × 去水基准）时，一律采用 Logit-Offset L2 弱信号收缩定价，显式区分 Polymarket V2 p(1-p) 吃单费与赛前零费率 Maker 逆向选择门槛，并在活球/毒流体制下阻断挂单。"
           },
           {
             "function": "SimulateOpportunitySensitivity",
@@ -11604,6 +11610,52 @@
         }
       },
       {
+        "apiName": "QueryPredictionParityOpportunities",
+        "description": "查询跨平台预测市场（Polymarket × Kalshi × 去水庄家锚）候选机会的毛边际、V2 费率与滑点成本、引擎自动派生的 netEdgeBps 与腿数及分诊拒绝原因",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {}
+        },
+        "returns": {
+          "type": "object",
+          "properties": {
+            "columns": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "rows": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "analytics-sql"
+          }
+        ],
+        "renderHints": {
+          "category": "opportunity"
+        },
+        "version": "2.0.0",
+        "dependencies": {
+          "objectTypes": [
+            "Opportunity"
+          ]
+        },
+        "implementation": {
+          "kind": "ontology_sql",
+          "sql": "SELECT \"opportunityId\", \"title\", \"opportunityFamily\", \"horizonKind\", \"estimatedEdgeBps\", \"estimatedCostBps\", \"netEdgeBps\", \"costCoverage\", \"riskState\", \"rejectionReason\", \"executable\", \"legCount\", \"detectedAt\" FROM \"Opportunity\" WHERE \"paradigm\" = 'prediction_parity' ORDER BY \"netEdgeBps\" DESC, \"detectedAt\" DESC",
+          "maxRows": 200
+        }
+      },
+      {
         "apiName": "QueryCrossVenueFundingSurface",
         "description": "跨交易所按统一小时化资金费率（bps/h）与真实结算周期（1h/2h/4h/8h）排序查询全市场永续合约费率截面",
         "parameters": {
@@ -12336,6 +12388,96 @@
             "ExecutionVenue",
             "Instrument",
             "Underlying"
+          ]
+        }
+      },
+      {
+        "apiName": "ScanCrossVenuePredictionOpportunities",
+        "description": "沿图谱遍历世界事件（Underlying -> 去场所化 Instrument 及其 parityPeerRefs 互补结果边 -> Polymarket V2 / Kalshi / 去水基准各挂牌 Market 与截面 MarketRegime），在 Foundry 引擎内直接执行 Logit-Offset L2 弱信号残差合成、Polymarket V2 p(1-p) 精确吃单费 vs 零费率 Maker 逆向选择门槛、真金外部锚确认、毒流/活球体制阻断及分数凯利测算（支持 Scenario 反事实推演）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "asOf": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "executionVenueCode": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            },
+            "bankrollUsd": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 100000000
+            },
+            "maxSingleEventUsd": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 10000000
+            },
+            "fractionalKelly": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 1
+            },
+            "polyV2FeeRate": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "polyV2FeeExponent": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 4
+            },
+            "minNetTakerEdgeBps": {
+              "type": "number",
+              "minimum": -5000,
+              "maximum": 5000
+            },
+            "minNetMakerEdgeBps": {
+              "type": "number",
+              "minimum": -5000,
+              "maximum": 5000
+            },
+            "minMakerMidAlphaBps": {
+              "type": "number",
+              "minimum": -5000,
+              "maximum": 5000
+            },
+            "maxAgeSeconds": {
+              "type": "integer",
+              "minimum": 30,
+              "maximum": 604800
+            },
+            "includeRejected": {
+              "type": "boolean"
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            }
+          }
+        },
+        "returns": {
+          "type": "object"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "cross-venue-prediction-scanner"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Underlying",
+            "Instrument",
+            "ExecutionVenue",
+            "Market",
+            "MarketRegime"
           ]
         }
       },
