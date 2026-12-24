@@ -4314,6 +4314,7 @@ const queries = {
               mid,
               tickSize: finiteNumQuery(mkt.properties?.precisionSpec?.tickSize) || 0.01,
               minNotional: finiteNumQuery(mkt.properties?.precisionSpec?.minNotional) || 1.0,
+              minOrderQty: finiteNumQuery(mkt.properties?.precisionSpec?.minOrderQty) || 0,
               regimeState: rp.regimeState ?? 'normal',
             };
           } else if (vCode !== executionVenueCode) {
@@ -4379,6 +4380,11 @@ const queries = {
           riskState = 'rejected';
           rejectionReason = 'stale_quote';
           reasons.push(`non_quiescent_window=${windowRegime}`);
+        } else if (cp.checkpointCode !== 'END_Q3') {
+          recommendedExecutionTier = 'blocked_by_gate';
+          riskState = 'rejected';
+          rejectionReason = 'no_gross_edge';
+          reasons.push(`unsupported_q4_model_checkpoint=${cp.checkpointCode ?? 'missing'}`);
         } else if (invalidationShockVeto) {
           recommendedExecutionTier = 'blocked_by_gate';
           riskState = 'rejected';
@@ -4418,15 +4424,19 @@ const queries = {
           reasons.push(`below_cost_hurdle(maker=${netMakerEdgeBps}bps,taker=${netTakerEdgeBps}bps)`);
         }
 
-        if (
-          (recommendedExecutionTier === 'taker_shock_snipe' || recommendedExecutionTier === 'maker_zero_fee_bid')
-          && recommendedUsd < execQuote.minNotional
-        ) {
-          recommendedExecutionTier = 'no_trade';
-          riskState = 'rejected';
-          rejectionReason = 'thin_liquidity';
-          recommendedUsd = 0;
-          reasons.push(`below_min_notional=${execQuote.minNotional}`);
+        if (recommendedExecutionTier === 'taker_shock_snipe' || recommendedExecutionTier === 'maker_zero_fee_bid') {
+          const entryPrice = recommendedExecutionTier === 'taker_shock_snipe' ? execQuote.ask : makerBidQuote;
+          const minQtyFloorUsd = (execQuote.minOrderQty > 0 && entryPrice > 0)
+            ? (execQuote.minOrderQty * entryPrice)
+            : 0;
+          const effectiveMinUsd = Math.max(execQuote.minNotional, minQtyFloorUsd);
+          if ((recommendedUsd + 1e-9) < effectiveMinUsd) {
+            recommendedExecutionTier = 'no_trade';
+            riskState = 'rejected';
+            rejectionReason = 'thin_liquidity';
+            recommendedUsd = 0;
+            reasons.push(`below_min_size_or_notional=${roundFundingNum(effectiveMinUsd, 4)}`);
+          }
         }
 
         const causalSummary = [
@@ -4531,11 +4541,13 @@ const queries = {
         const mktId = rp.marketRef;
         if (!mktId) continue;
         const eventMs = Date.parse(rp.eventAt);
-        if (!Number.isFinite(eventMs) || eventMs > refMs) continue;
+        if (!Number.isFinite(eventMs) || eventMs > refMs || (refMs - eventMs) > 3600_000) continue;
         const rawArrival = rp.knownAt ?? rp.ingestedAt ?? rp.observedAt;
         if (rawArrival !== undefined && rawArrival !== null && String(rawArrival).trim() !== '') {
           const knownMs = Date.parse(rawArrival);
           if (!Number.isFinite(knownMs) || knownMs > refMs) continue;
+        } else if (hasExplicitAsOf) {
+          continue;
         }
         const prev = latestRegimeByMarket.get(mktId);
         latestRegimeByMarket.set(mktId, prev ? latestRegimeByEventAtQuery([prev, reg]) : reg);
@@ -4568,11 +4580,15 @@ const queries = {
           issues.push(`bounded_blocked_by_inactive_venue:${vStatus ?? 'missing'}`);
         }
         const latestReg = latestRegimeByMarket.get(mktId);
-        const regState = latestReg?.properties?.regimeState;
-        const effectiveTier = fa?.recommendedExecutionTier
-          ?? (p.opportunityFamily === 'prediction_arb' ? 'taker_shock_snipe' : 'maker_zero_fee_bid');
-        if (regState && (blockedRegimes.has(regState) || (effectiveTier === 'maker_zero_fee_bid' && regState !== 'normal'))) {
-          issues.push(`bounded_blocked_by_market_regime:${regState}`);
+        if (!latestReg) {
+          issues.push('bounded_blocked_by_missing_or_stale_market_regime');
+        } else {
+          const regState = latestReg.properties?.regimeState ?? 'normal';
+          const effectiveTier = fa?.recommendedExecutionTier
+            ?? (p.opportunityFamily === 'prediction_arb' ? 'taker_shock_snipe' : 'maker_zero_fee_bid');
+          if (blockedRegimes.has(regState) || (effectiveTier === 'maker_zero_fee_bid' && regState !== 'normal')) {
+            issues.push(`bounded_blocked_by_market_regime:${regState}`);
+          }
         }
       }
       const inst = mkt?.properties?.instrumentRef
@@ -4606,6 +4622,9 @@ const queries = {
       if (cp && riskState === 'bounded') {
         if (cp.windowRegime !== 'quiescent_safe') {
           issues.push(`bounded_blocked_by_underlying_window_regime:${cp.windowRegime}`);
+        }
+        if (fa?.modelId === 'monday.nba_q4_ontology_l2_model.v2' && cp.checkpointCode !== 'END_Q3') {
+          issues.push(`bounded_blocked_by_unsupported_q4_checkpoint:${cp.checkpointCode ?? 'missing'}`);
         }
         if (cp.invalidationShock === true) {
           issues.push('bounded_blocked_by_underlying_invalidation_shock');

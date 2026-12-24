@@ -1053,4 +1053,34 @@ test('MondayV3 3.8.0 ForecastAssessmentSpec contract, EvaluateSportsInPlayRevers
   assert.equal(res12.actionableCount, 0);
   assert.equal(res12.assessments[0].recommendedUsd, 0);
   assert.equal(res12.assessments[0].riskState, 'rejected');
+
+  // 11. Unsupported checkpointCode (END_Q1) is blocked for Q4 model; minOrderQty > minNotional floor is enforced; missing/stale MarketRegime fails validation
+  const g13 = makeGraph();
+  g13.store.get('Underlying:src:underlying:nba:2026-12-23:BOS-NYK').properties.eventCheckpoint.checkpointCode = 'END_Q1';
+  const res13 = await queryHandlers.EvaluateSportsInPlayReversal({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g13.objects });
+  assert.equal(res13.actionableCount, 0);
+  assert.equal(res13.assessments[0].forecastAssessment.recommendedExecutionTier, 'blocked_by_gate');
+
+  const g14 = makeGraph();
+  g14.store.get('Market:src:mkt:poly:bos').properties.precisionSpec = { tickSize: '0.01', lotSize: '1', minOrderQty: '5', minNotional: '1' };
+  const res14 = await queryHandlers.EvaluateSportsInPlayReversal({
+    opportunity: { type: 'Opportunity', id: 'src:opp:bos' },
+    asOf,
+    bankrollUsd: 30,
+  }, { objects: g14.objects });
+  assert.equal(res14.actionableCount, 0);
+  assert.equal(res14.assessments[0].recommendedUsd, 0);
+  assert.equal(res14.assessments[0].rejectionReason, 'thin_liquidity');
+
+  const g15 = makeGraph();
+  await editHandlers.RecordOpportunityTriage({
+    opportunity: { type: 'Opportunity', id: 'src:opp:bos' },
+    riskState: 'bounded',
+    rejectionReason: 'none',
+    forecastAssessment: a1.forecastAssessment,
+  }, { edit: (_ref, fn) => fn(g15.objects) });
+  g15.store.get('MarketRegime:src:reg:poly:bos').properties.eventAt = '2025-12-23T02:04:40.000Z';
+  const val15 = await queryHandlers.ValidatePredictionOpportunityTriage({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g15.objects });
+  assert.equal(val15.valid, false);
+  assert.ok(val15.issues.includes('bounded_blocked_by_missing_or_stale_market_regime'));
 });
