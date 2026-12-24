@@ -2435,15 +2435,21 @@ export const queries = {
         }
       }
 
+      const strictFiniteField = (v) => (
+        v === null || v === undefined || v === '' || typeof v === 'boolean' || typeof v === 'object'
+          ? Number.NaN
+          : Number(v)
+      );
       const awayTeam = String(ctx.awayTeam ?? '').trim().toUpperCase();
       const homeTeam = String(ctx.homeTeam ?? '').trim().toUpperCase();
-      const q3ScoreDiff = Number(ctx.q3ScoreDiff ?? ctx.q3_score_diff ?? 0);
+      const q3ScoreDiff = strictFiniteField(ctx.q3ScoreDiff ?? ctx.q3_score_diff);
       const rawFeatures = {
-        pit_q4_margin_diff: Number(ctx.pitQ4MarginDiff ?? ctx.pit_q4_margin_diff ?? 0),
-        b2b_fatigue_diff: Number(ctx.b2bFatigueDiff ?? ctx.b2b_fatigue_diff ?? 0),
-        tactical_late_q3_rest_diff: Number(ctx.tacticalLateQ3RestDiff ?? ctx.tactical_late_q3_rest_diff ?? 0),
-        opp_key_foul_4plus_diff: Number(ctx.oppKeyFoul4PlusDiff ?? ctx.opp_key_foul_4plus_diff ?? 0),
+        pit_q4_margin_diff: strictFiniteField(ctx.pitQ4MarginDiff ?? ctx.pit_q4_margin_diff),
+        b2b_fatigue_diff: strictFiniteField(ctx.b2bFatigueDiff ?? ctx.b2b_fatigue_diff),
+        tactical_late_q3_rest_diff: strictFiniteField(ctx.tacticalLateQ3RestDiff ?? ctx.tactical_late_q3_rest_diff),
+        opp_key_foul_4plus_diff: strictFiniteField(ctx.oppKeyFoul4PlusDiff ?? ctx.opp_key_foul_4plus_diff),
       };
+      const hasNonNumericFeature = Object.values(rawFeatures).some((v) => !Number.isFinite(v));
 
       let awayLogitShift = 0;
       for (const [fk, spec] of Object.entries(L2_WEIGHTS)) {
@@ -2511,12 +2517,19 @@ export const queries = {
         const posteriorShiftBps = roundFundingNum((posteriorProb - marketAnchorProb) * 10_000, 2);
         const uncertaintyProb = roundFundingNum(Math.sqrt(posteriorProb * (1 - posteriorProb)) * 0.08, 6);
 
-        const sideStarShock = isAway
-          ? Number(ctx.awayStarShock ?? ctx.away_star_shock ?? 0)
-          : Number(ctx.homeStarShock ?? ctx.home_star_shock ?? 0);
-        const invalidationShockVeto = Boolean(cp.invalidationShock || ctx.parseError || sideStarShock > 0);
+        const rawSideShock = isAway
+          ? (ctx.awayStarShock ?? ctx.away_star_shock ?? 0)
+          : (ctx.homeStarShock ?? ctx.home_star_shock ?? 0);
+        const sideStarShock = strictFiniteField(rawSideShock);
+        const invalidationShockVeto = Boolean(
+          cp.invalidationShock
+          || ctx.parseError
+          || hasNonNumericFeature
+          || !Number.isFinite(sideStarShock)
+          || sideStarShock > 0,
+        );
         const windowRegime = cp.windowRegime ?? 'frozen';
-        const nonCompetitiveBlowout = Number.isFinite(q3ScoreDiff) && Math.abs(q3ScoreDiff) > 14;
+        const nonCompetitiveBlowout = !Number.isFinite(q3ScoreDiff) || Math.abs(q3ScoreDiff) > 14;
         const ruleRisk = predSpec.ruleBasisRiskLevel ?? 'low';
 
         const v2Fee = 0.05 * execQuote.ask * (1 - execQuote.ask);
@@ -2836,15 +2849,32 @@ export const queries = {
             if (requiresSportsContext && !isAway && !isHome) {
               issues.push(`bounded_blocked_by_unmatched_sports_outcome:${outcomeCode || 'missing'}`);
             }
-            const sideStarShock = isAway
-              ? Number(cpCtx.awayStarShock ?? cpCtx.away_star_shock ?? 0)
-              : (isHome ? Number(cpCtx.homeStarShock ?? cpCtx.home_star_shock ?? 0) : 0);
-            if (sideStarShock > 0) {
+            const strictFiniteVal = (v) => (
+              v === null || v === undefined || v === '' || typeof v === 'boolean' || typeof v === 'object'
+                ? Number.NaN
+                : Number(v)
+            );
+            const rawSideShock = isAway
+              ? (cpCtx.awayStarShock ?? cpCtx.away_star_shock ?? 0)
+              : (isHome ? (cpCtx.homeStarShock ?? cpCtx.home_star_shock ?? 0) : 0);
+            const sideStarShock = strictFiniteVal(rawSideShock);
+            if (!Number.isFinite(sideStarShock) || sideStarShock > 0) {
               issues.push(`bounded_blocked_by_side_star_shock:${outcomeCode}`);
             }
-            const q3ScoreDiff = Number(cpCtx.q3ScoreDiff ?? cpCtx.q3_score_diff ?? 0);
+            const q3ScoreDiff = strictFiniteVal(cpCtx.q3ScoreDiff ?? cpCtx.q3_score_diff);
             if (requiresSportsContext && (!Number.isFinite(q3ScoreDiff) || Math.abs(q3ScoreDiff) > 14)) {
               issues.push(`bounded_blocked_by_non_competitive_margin:${q3ScoreDiff}`);
+            }
+            if (requiresSportsContext) {
+              const ctxFeatures = [
+                strictFiniteVal(cpCtx.pitQ4MarginDiff ?? cpCtx.pit_q4_margin_diff),
+                strictFiniteVal(cpCtx.b2bFatigueDiff ?? cpCtx.b2b_fatigue_diff),
+                strictFiniteVal(cpCtx.tacticalLateQ3RestDiff ?? cpCtx.tactical_late_q3_rest_diff),
+                strictFiniteVal(cpCtx.oppKeyFoul4PlusDiff ?? cpCtx.opp_key_foul_4plus_diff),
+              ];
+              if (ctxFeatures.some((v) => !Number.isFinite(v))) {
+                issues.push('bounded_blocked_by_non_numeric_sports_features');
+              }
             }
           }
         }

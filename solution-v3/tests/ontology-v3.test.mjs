@@ -1095,4 +1095,11 @@ test('MondayV3 3.8.0 ForecastAssessmentSpec contract, EvaluateSportsInPlayRevers
   const val16 = await queryHandlers.ValidatePredictionOpportunityTriage({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g16.objects });
   assert.equal(val16.valid, false);
   assert.ok(val16.issues.includes('bounded_blocked_by_missing_sports_checkpoint_context'));
+
+  const g17 = makeGraph();
+  const cp17 = g17.store.get('Underlying:src:underlying:nba:2026-12-23:BOS-NYK').properties.eventCheckpoint;
+  cp17.domainContextJson = JSON.stringify({ ...JSON.parse(cp17.domainContextJson), q3ScoreDiff: 'unknown' });
+  const res17 = await queryHandlers.EvaluateSportsInPlayReversal({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g17.objects });
+  assert.equal(res17.actionableCount, 0);
+  assert.equal(res17.assessments[0].riskState, 'rejected');
 });
