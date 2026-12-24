@@ -1,6 +1,6 @@
 {
   "ontology": "MondayV3",
-  "version": "3.9.0",
+  "version": "3.10.0",
   "multiCloudComputeEndpoints": [
     {
       "name": "gcp-monday-funding-scorer",
@@ -672,7 +672,8 @@
         "riskProfile",
         "netBpsSeriesRef",
         "markout16sAvg5",
-        "observedAt"
+        "observedAt",
+        "retiredAt"
       ],
       "links": [
         "program",
@@ -1112,6 +1113,28 @@
   ],
   "savedObjectSets": [
     {
+      "name": "在役前线驻场作战令总览动态集 (排除已退役归档历史实例)",
+      "mode": "dynamic",
+      "expression": {
+        "op": "difference",
+        "left": {
+          "op": "query",
+          "query": {
+            "type": "TradingMandate"
+          }
+        },
+        "right": {
+          "op": "query",
+          "query": {
+            "type": "TradingMandate",
+            "where": {
+              "state": "Retired"
+            }
+          }
+        }
+      }
+    },
+    {
       "name": "跨市场盲区差集 (活跃市场 \\ 已派驻作战令覆盖市场)",
       "mode": "dynamic",
       "expression": {
@@ -1390,6 +1413,26 @@
                 "link": "mandates"
               }
             ]
+          },
+          {
+            "op": "traverse",
+            "set": {
+              "op": "query",
+              "query": {
+                "type": "EvaluationReport",
+                "where": {
+                  "conclusion": "does_not_meet"
+                }
+              }
+            },
+            "path": [
+              {
+                "link": "promotedPrograms"
+              },
+              {
+                "link": "mandates"
+              }
+            ]
           }
         ]
       }
@@ -1439,6 +1482,26 @@
               "path": [
                 {
                   "link": "program"
+                },
+                {
+                  "link": "mandates"
+                }
+              ]
+            },
+            {
+              "op": "traverse",
+              "set": {
+                "op": "query",
+                "query": {
+                  "type": "EvaluationReport",
+                  "where": {
+                    "conclusion": "does_not_meet"
+                  }
+                }
+              },
+              "path": [
+                {
+                  "link": "promotedPrograms"
                 },
                 {
                   "link": "mandates"

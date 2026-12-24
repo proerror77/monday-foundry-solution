@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
-  "version": "3.9.0",
-  "digest": "47be06eef3801c40c11e92e45637d8491fc26ac7d2c49ac89c91eec505fc1201",
+  "version": "3.10.0",
+  "digest": "e908e91daa5a364ef75f37f1a54bef494cff68ef4a3990ea8d732ce9284d0aec",
   "document": {
     "id": "MondayV3",
-    "version": "3.9.0",
+    "version": "3.10.0",
     "sharedProperties": [
       {
         "description": "物理事件发生时间（交易所撮合或区块打包时间）",
@@ -6274,6 +6274,21 @@
               "label": "最近心跳时间",
               "group": "时间与证据"
             }
+          },
+          "retiredAt": {
+            "description": "作战令正式退役归档时间",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "UtcTimestamp",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "退役归档时间",
+              "group": "时间与证据",
+              "visibleWhenField": "state",
+              "visibleWhenEquals": "Retired"
+            }
           }
         },
         "bitemporal": true,
@@ -7788,7 +7803,9 @@
             },
             "renderHints": {
               "label": "0s~16s 逆向选择 Markout",
-              "group": "执行绩效与归因"
+              "group": "执行绩效与归因",
+              "visibleWhenField": "environment",
+              "visibleWhenNotIn": "shadow"
             }
           },
           "selectivity": {
@@ -20971,6 +20988,7 @@
             "linkTypes": [
               "PlaybookProgramStudy",
               "PlaybookProgramBaseline",
+              "PlaybookProgramEvaluation",
               "PlaybookProgramUnderlyings",
               "PlaybookProgramDirectives",
               "TradingMandateProgram",
@@ -22522,6 +22540,10 @@
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
             },
+            "primaryEvaluationRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
             "targetUnderlyingRefs": {
               "type": "array",
               "items": {
@@ -22560,9 +22582,12 @@
               },
               "baselineProgramRef": {
                 "parameter": "baselineProgramRef"
+              },
+              "primaryEvaluationRef": {
+                "parameter": "primaryEvaluationRef"
               }
             },
-            "message": "若指定 studyRef 或 baselineProgramRef，所引用对象必须存在且 baselineProgramRef 不可指向自身"
+            "message": "若指定 studyRef、baselineProgramRef 或 primaryEvaluationRef，所引用对象必须存在且 baselineProgramRef 不可指向自身"
           },
           {
             "function": "ProgramAddressesActiveDirectives",
@@ -24106,7 +24131,8 @@
           "riskProfile": "properties.riskProfile",
           "netBpsSeriesRef": "properties.netBpsSeriesRef",
           "markout16sSeries": "properties.markout16sSeries",
-          "observedAt": "properties.observedAt"
+          "observedAt": "properties.observedAt",
+          "retiredAt": "properties.retiredAt"
         }
       },
       {

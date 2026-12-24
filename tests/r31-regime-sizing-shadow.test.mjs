@@ -309,10 +309,10 @@ test('R31 Tokyo -> MondayV3 3.2.0 projector: schema parity, enum checks, selecti
     'src:market:mkt:bybit:perp:BTCUSDT',
     'src:market:mkt:bybit:perpetual:WIFUSDT',
   ]);
-  assert.equal(built.receiptId, 'src:receipt:r31-shadow:2026-12-17T09');
+  assert.equal(built.receiptId, 'src:receipt:r31-shadow:latest');
   assert.equal(
     mandateByKey['src:mandate:r31-shadow:book5-r31-comb-p6'].lastTelemetryRef,
-    'src:telemetry:r31-shadow:book5-r31-comb-p6:2026-12-17T09',
+    'src:telemetry:r31-shadow:book5-r31-comb-p6:latest',
   );
   assert.deepEqual(mandateByKey['src:mandate:r31-shadow:book5-r31-comb-p6'].netBpsSeriesRef, {
     sync: 'mandate-net-bps',

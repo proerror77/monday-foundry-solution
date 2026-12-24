@@ -219,8 +219,7 @@ export function buildR31ShadowV3Batches(remote, nowMs = Date.now(), opts = {}) {
   const feedHealthy = bybitUp && validBbo >= 30 && wsAgeMs >= 0 && wsAgeMs <= 120_000;
 
   const programId = 'src:program:r31-regime-sizing-shadow-ab';
-  const hourBucket = nowIso.slice(0, 13);
-  const receiptId = `src:receipt:r31-shadow:${hourBucket}`;
+  const receiptId = 'src:receipt:r31-shadow:latest';
   const modelArtifactResourceId = opts.modelArtifactResourceId || `res:model:strategy-b-gbdt-v2-${st.model_sha256.slice(0, 12)}`;
 
   const programs = [{
@@ -291,7 +290,7 @@ export function buildR31ShadowV3Batches(remote, nowMs = Date.now(), opts = {}) {
     const portfolioId = `src:portfolio:r31-regime-shadow:${meta.slug}`;
     const accountId = `src:account:bybit:r31-regime-shadow:${meta.slug}`;
     const mandateId = `src:mandate:r31-shadow:${meta.slug}`;
-    const telemetryId = `src:telemetry:r31-shadow:${meta.slug}:${hourBucket}`;
+    const telemetryId = `src:telemetry:r31-shadow:${meta.slug}:latest`;
 
     const eqUsd = Number(bk.equity_usd ?? 1000);
     const netPnlUsd = eqUsd - 1000;
@@ -319,6 +318,11 @@ export function buildR31ShadowV3Batches(remote, nowMs = Date.now(), opts = {}) {
         benchmark: meta.benchmark,
         status: 'active',
         navUsd: eqUsd,
+        riskProfile: {
+          netDeltaUsd: Number((nOpen * 125).toFixed(2)),
+          marginBufferRatio: 5.0,
+          maxDrawdownPct: maxDdPct,
+        },
         equitySeriesRef: { sync: 'portfolio-equity-usd', seriesId: portfolioId, valueKind: 'numeric', unit: 'base_asset' },
       },
     });
@@ -346,7 +350,7 @@ export function buildR31ShadowV3Batches(remote, nowMs = Date.now(), opts = {}) {
       properties: {
         title: `R31 Shadow USDT Equity ${meta.slug} ($${eqUsd.toFixed(2)})`,
         accountRef: accountId,
-        settlementUnitRef: 'src:unit:USDT-CEX',
+        settlementUnitRef: 'src:unit:USDT-BYBIT',
         amount: { assetId: 'USDT', amount: decSigned(eqUsd) },
         available: { assetId: 'USDT', amount: decSigned(eqUsd) },
         asOf: updatedAt,
@@ -378,6 +382,11 @@ export function buildR31ShadowV3Batches(remote, nowMs = Date.now(), opts = {}) {
         observedDigest: paramDigest,
         requestedBy: 'operator',
         observedAt: updatedAt,
+        riskProfile: {
+          netDeltaUsd: Number((nOpen * 125).toFixed(2)),
+          marginBufferRatio: 5.0,
+          maxDrawdownPct: maxDdPct,
+        },
         netBpsSeriesRef: { sync: 'mandate-net-bps', seriesId: mandateId, valueKind: 'numeric', unit: 'bps' },
         state: 'ShadowProbing',
       },
@@ -406,6 +415,12 @@ export function buildR31ShadowV3Batches(remote, nowMs = Date.now(), opts = {}) {
           maxDrawdownPct: maxDdPct,
           netPnl: decSigned(netPnlUsd),
           quoteAsset: 'USDT',
+        },
+        pnlAttribution: {
+          deltaPnlUsd: 0,
+          spreadCapturePnlUsd: Number(netPnlUsd.toFixed(4)),
+          carryFundingPnlUsd: 0,
+          frictionCostUsd: 0,
         },
         selectivity: {
           evaluatedArmedSignals: evaluatedSignals,
@@ -475,6 +490,7 @@ export function buildR31ShadowV3Batches(remote, nowMs = Date.now(), opts = {}) {
         configDigest: paramDigest,
         requestedBy: 'operator',
         observedAt: updatedAt,
+        retiredAt: updatedAt,
         state: 'Retired',
       },
     });

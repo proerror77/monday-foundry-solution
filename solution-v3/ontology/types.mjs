@@ -1,4 +1,4 @@
-// MondayV3 (v3.9.0) canonical ValueTypes, StructTypes, and SharedProperties.
+// MondayV3 (v3.10.0) canonical ValueTypes, StructTypes, and SharedProperties.
 // Strongly types exact decimals, basis points, digests, venue capabilities, market precision,
 // multi-paradigm risk vectors (Greeks + Legging/Revert + Markout + Inventory + EventJump + Margin),
 // pricing surfaces, decay windows, playbook execution specs, and 5-way PnL attribution,

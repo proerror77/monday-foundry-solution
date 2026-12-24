@@ -296,6 +296,7 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
       properties: {
         title: 'Polygon PoS USDC / CTF Collateral',
         underlyingRef: 'src:underlying:USDC',
+        custodyVenueRef: 'src:market:polymarket',
         custodyModel: 'ctf_conditional_token',
         chainId: 'eip155:137',
         contractAddress: '0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174',
@@ -308,6 +309,16 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
         title: 'Kalshi Regulated Clearing USD',
         underlyingRef: 'src:underlying:USD',
         custodyVenueRef: 'src:market:kalshi',
+        custodyModel: 'cex_ledger',
+        decimals: 2,
+      },
+    },
+    {
+      key: 'src:unit:USD-SPORTSBOOK',
+      properties: {
+        title: 'Regulated Sportsbook Consensus Reference USD',
+        underlyingRef: 'src:underlying:USD',
+        custodyVenueRef: 'src:market:sportsbook-consensus',
         custodyModel: 'cex_ledger',
         decimals: 2,
       },
@@ -329,8 +340,8 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
   const portfolioId = 'src:portfolio:nba-cross-market-shadow';
   const accountId = 'src:account:polymarket:nba-cross-market-shadow';
   const mandateId = `src:mandate:nba-cross-market-shadow:${yearMonth}`;
-  const receiptId = `src:receipt:nba-cross-market:${hourBucket}`;
-  const telemetryId = `src:telemetry:nba-cross-market:${hourBucket}`;
+  const receiptId = 'src:receipt:nba-cross-market:latest';
+  const telemetryId = 'src:telemetry:nba-cross-market:latest';
 
   const games = Array.isArray(frame.games) ? frame.games : [];
   let actionableSignals = 0;
@@ -519,12 +530,23 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
             title: `Sportsbook Devigged ${away}@${home} (${dateIso}) ${sc.team}`,
             venueRef: 'src:market:sportsbook-consensus',
             instrumentRef: sc.instId,
+            baseUnitRef: 'src:unit:USD-SPORTSBOOK',
+            quoteUnitRef: 'src:unit:USD-SPORTSBOOK',
             venueSymbol: `DEVIG-${dateCompact}-${away}-${home}-${sc.team}`,
             marketMechanism: 'rfq',
             timeRegime: 'continuous_clob',
+            feePpm: 0,
+            precisionSpec: {
+              tickSize: '0.0001',
+              lotSize: '1',
+              priceFloor: '0.0001',
+              priceCeiling: '0.9999',
+            },
             status: 'trading',
+            priceSeriesRef: { sync: 'market-mid-price', seriesId: sbMktId, valueKind: 'numeric', unit: 'quote_price' },
           },
         });
+        timeSeriesPoints.push({ sync: 'market-mid-price', datasource: 'MarketSource', seriesId: sbMktId, ts: observedIso, value: sbProb });
         regimes.push({
           key: `src:regime:sportsbook:${dateIso}:${pairKey}:${sc.team}`,
           properties: {
@@ -710,6 +732,12 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
       benchmark: 'Event-disjoint Brier & post-V2-fee net return vs Polymarket pre-game midpoint',
       status: 'active',
       navUsd: eqUsd,
+      riskProfile: {
+        netDeltaUsd: 0,
+        eventJumpMaxLossUsd: Number((openMakersCount * 250).toFixed(2)),
+        marginBufferRatio: 5.0,
+        maxDrawdownPct: 0,
+      },
       equitySeriesRef: { sync: 'portfolio-equity-usd', seriesId: portfolioId, valueKind: 'numeric', unit: 'base_asset' },
     },
   }];
@@ -767,6 +795,12 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
       observedDigest: frame.spec_sha256,
       requestedBy: 'operator',
       observedAt: observedIso,
+      riskProfile: {
+        netDeltaUsd: 0,
+        eventJumpMaxLossUsd: Number((openMakersCount * 250).toFixed(2)),
+        marginBufferRatio: 5.0,
+        maxDrawdownPct: 0,
+      },
       netBpsSeriesRef: { sync: 'mandate-net-bps', seriesId: mandateId, valueKind: 'numeric', unit: 'bps' },
       state: 'ShadowProbing',
     },
@@ -792,6 +826,12 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
         maxDrawdownPct: 0,
         netPnl: decSigned(realizedPnlUsd),
         quoteAsset: 'USDC',
+      },
+      pnlAttribution: {
+        deltaPnlUsd: 0,
+        spreadCapturePnlUsd: Number(realizedPnlUsd.toFixed(4)),
+        carryFundingPnlUsd: 0,
+        frictionCostUsd: 0,
       },
       selectivity: {
         evaluatedArmedSignals: games.length * 2,
@@ -840,7 +880,7 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
   ];
 
   return {
-    ontologyVersion: '3.9.0',
+    ontologyVersion: '3.10.0',
     dateIso: slateDateIso,
     yearMonth,
     nowIso,
