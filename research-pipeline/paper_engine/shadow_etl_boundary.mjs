@@ -1,66 +1,290 @@
 // Authoritative MondayV3 Ontology vs. Research ETL Storage Boundary for Shadow/Paper Runners.
 //
-// Architectural Contract:
-//   - Live MondayV3 Ontology stores ONLY real accounts/balances/positions, formal TradingMandates,
-//     and formally promoted research conclusions.
-//   - Simulated Shadow/Paper accounts (`MarginAccountSource`, `BalanceSource`, `PortfolioSource`),
-//     shadow probing mandates (`TradingMandateSource` with `environment === "shadow"`), simulated
-//     telemetry (`ExecutionTelemetrySource`), and paper fills (`ExecutionReceiptSource`) belong in
-//     append-only Research ETL storage (`evidence/local/shadow-etl/`), NEVER written into live
-//     MondayV3 Ontology via `submit_stream_batch`.
-import { createHash } from 'node:crypto';
+// Architectural Contract (Refined 3-Layer Split):
+//   1. Real-Money Ledger (`MarginAccount`, `Balance`, `Position`, `PositionGroup`):
+//      ONLY real-money (`LIVE_SMALL` / `LIVE`) exchange accounts & self-custody wallets may ever
+//      enter Live MondayV3 Ontology. Simulated virtual accounts/balances (`SIMULATED_LEDGER_FORBIDDEN_SOURCES`)
+//      are ALWAYS strictly blocked from Live MondayV3 Ontology under every sink mode and diverted to
+//      append-only Research ETL (`evidence/local/shadow-etl/`).
+//   2. Objective Market Graph + Bounded Control-Plane Liveness (`--sink=control-plane-v3`):
+//      Objective market/event observations (`Underlying`, `Instrument`, `Market`, `MarketRegime`,
+//      `Opportunity`, `OpportunityLeg`, `market-mid-price` TimeSeries) and bounded O(1) control-plane
+//      state (`PlaybookProgram`, non-monetary shadow `Portfolio` grouping container with `navUsd` stripped,
+//      `TradingMandate` with `marginAccountRefs: []`, and `:latest`-keyed `ExecutionReceipt` /
+//      `ExecutionTelemetry` summaries) may sync to MondayV3 for watchdog/dashboard observability
+//      WHILE all raw simulated ledger/fill/equity snapshots are simultaneously persisted to Research ETL.
+//   3. Offline Default (`--sink=research-etl`):
+//      Writes all shadow records locally to append-only Research ETL with zero Foundry network calls.
+//      Raw unpartitioned `--sink=ontology-v3` dumps remain fail-closed rejected.
+import { createHash, randomUUID } from 'node:crypto';
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 export const SHADOW_ETL_SCHEMA_VERSION = 'monday.shadow_etl_snapshot.v1';
 
-export const SIMULATED_ONTOLOGY_FORBIDDEN_SOURCES = Object.freeze([
+/** Simulated virtual-money ledger sources strictly forbidden from Live MondayV3 Ontology under ALL modes. */
+export const SIMULATED_LEDGER_FORBIDDEN_SOURCES = Object.freeze([
   'MarginAccountSource',
   'BalanceSource',
-  'PortfolioSource',
-  'TradingMandateSource',
-  'ExecutionTelemetrySource',
-  'ExecutionReceiptSource',
-  'PlaybookProgramSource',
+  'PositionSource',
+  'PositionGroupSource',
 ]);
 
-const FORBIDDEN_SET = new Set(SIMULATED_ONTOLOGY_FORBIDDEN_SOURCES);
+/** Simulated monetary TimeSeries syncs that must stay in Research ETL (never mixed with real equity curves). */
+export const SIMULATED_MONETARY_TIMESERIES_SYNCS = Object.freeze([
+  'portfolio-equity-usd',
+  'mandate-net-bps',
+]);
+
+/** Control-plane sources eligible for Live MondayV3 ONLY after O(1) bounded-key & non-monetary sanitization. */
+export const CONTROL_PLANE_BOUNDED_SOURCES = Object.freeze([
+  'PlaybookProgramSource',
+  'PortfolioSource',
+  'TradingMandateSource',
+  'ExecutionReceiptSource',
+  'ExecutionTelemetrySource',
+]);
+
+/** Full legacy set rejected on raw unpartitioned `--sink=ontology-v3` pushes. */
+export const SIMULATED_ONTOLOGY_FORBIDDEN_SOURCES = Object.freeze([
+  ...SIMULATED_LEDGER_FORBIDDEN_SOURCES,
+  ...CONTROL_PLANE_BOUNDED_SOURCES,
+]);
+
+export const ALLOWED_SHADOW_SINKS = Object.freeze([
+  'research-etl',
+  'control-plane-v3',
+]);
+
+const LEDGER_FORBIDDEN_SET = new Set(SIMULATED_LEDGER_FORBIDDEN_SOURCES);
+const MONETARY_TS_FORBIDDEN_SET = new Set(SIMULATED_MONETARY_TIMESERIES_SYNCS);
+const ALL_SHADOW_FORBIDDEN_SET = new Set(SIMULATED_ONTOLOGY_FORBIDDEN_SOURCES);
+const HOURLY_BUCKET_SUFFIX_RE = /:\d{4}-\d{2}-\d{2}T\d{2}$/;
+const DIGEST_BOUNDED_RECEIPT_TELEMETRY_RE = /^(src:(?:receipt|telemetry):.+):[a-f0-9]{12,64}$/i;
 
 function sha256Json(value) {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex');
 }
 
-export function partitionShadowBatchesByStorageBoundary(built) {
+export function normalizeBoundedLatestKey(rawKey) {
+  if (typeof rawKey !== 'string' || !rawKey) return rawKey;
+  if (HOURLY_BUCKET_SUFFIX_RE.test(rawKey)) {
+    return rawKey.replace(HOURLY_BUCKET_SUFFIX_RE, ':latest');
+  }
+  if (DIGEST_BOUNDED_RECEIPT_TELEMETRY_RE.test(rawKey)) {
+    return rawKey.replace(DIGEST_BOUNDED_RECEIPT_TELEMETRY_RE, '$1:latest');
+  }
+  return rawKey;
+}
+
+function collectCombinedBatches(built) {
   const ordered = Array.isArray(built?.orderedBatches) ? built.orderedBatches : [];
+  const shadowExtra = Array.isArray(built?.shadowEtlBatches) && built.shadowEtlBatches !== built.orderedBatches
+    ? built.shadowEtlBatches
+    : [];
+  const bySource = new Map();
+  const seenKeysBySource = new Map();
+  for (const [source, rows] of [...ordered, ...shadowExtra]) {
+    if (!Array.isArray(rows) || rows.length === 0) continue;
+    let list = bySource.get(source);
+    let seen = seenKeysBySource.get(source);
+    if (!list) {
+      list = [];
+      seen = new Set();
+      bySource.set(source, list);
+      seenKeysBySource.set(source, seen);
+    }
+    for (const row of rows) {
+      const k = row?.key;
+      if (typeof k === 'string' && k) {
+        if (seen.has(k)) continue;
+        seen.add(k);
+      }
+      list.push(row);
+    }
+  }
+  return [...bySource.entries()];
+}
+
+export function partitionShadowBatchesByStorageBoundary(built) {
+  const ordered = collectCombinedBatches(built);
   const etlBatches = [];
   const blockedOntologySources = [];
+  const blockedLedgerSources = [];
 
   for (const [source, rows] of ordered) {
     if (!Array.isArray(rows) || rows.length === 0) continue;
     etlBatches.push([source, rows]);
-    if (FORBIDDEN_SET.has(source)) {
+    if (ALL_SHADOW_FORBIDDEN_SET.has(source)) {
       blockedOntologySources.push({ source, count: rows.length });
     }
+    if (LEDGER_FORBIDDEN_SET.has(source)) {
+      blockedLedgerSources.push({ source, count: rows.length });
+    }
+  }
+
+  const rawPrimaryTs = Array.isArray(built?.timeSeriesPoints) ? built.timeSeriesPoints : [];
+  const rawExtraTs = Array.isArray(built?.shadowTimeSeriesPoints) && built.shadowTimeSeriesPoints !== built.timeSeriesPoints
+    ? built.shadowTimeSeriesPoints
+    : [];
+  const seenTs = new Set();
+  const combinedTs = [];
+  for (const pt of [...rawPrimaryTs, ...rawExtraTs]) {
+    if (!pt) continue;
+    const sig = `${pt.sync}|${pt.seriesId}|${pt.ts}|${pt.value}`;
+    if (seenTs.has(sig)) continue;
+    seenTs.add(sig);
+    combinedTs.push(pt);
   }
 
   return {
     etlBatches,
     blockedOntologySources,
-    timeSeriesPoints: Array.isArray(built?.timeSeriesPoints) ? built.timeSeriesPoints : [],
+    blockedLedgerSources,
+    timeSeriesPoints: combinedTs,
   };
+}
+
+/**
+ * Sanitize shadow projector batches for `--sink=control-plane-v3`:
+ * - Strictly drops all simulated virtual-money ledger sources (`MarginAccountSource`, `BalanceSource`,
+ *   `PositionSource`, `PositionGroupSource`) and simulated monetary TimeSeries.
+ * - Strips virtual monetary balances (`navUsd`, `equitySeriesRef`, `drawdownPctSeries`, `riskProfile`)
+ *   from non-live `PortfolioSource` rows so `TradingMandate.portfolioRef` remains referentially valid
+ *   without polluting live net worth.
+ * - Clears `marginAccountRefs: []` and strips `netBpsSeriesRef` on non-live `TradingMandateSource` rows.
+ * - Collapses hourly `ExecutionReceiptSource` / `ExecutionTelemetrySource` keys into bounded O(1) `:latest`
+ *   keys and updates `TradingMandate.lastReceiptRef` / `lastTelemetryRef` to match.
+ */
+export function buildSanitizedControlPlaneV3Batches(built) {
+  const combined = collectCombinedBatches(built);
+  const controlPlaneBatches = [];
+  const strippedLedgerSources = [];
+  let boundedKeyRewrites = 0;
+
+  for (const [source, rows] of combined) {
+    if (LEDGER_FORBIDDEN_SET.has(source)) {
+      strippedLedgerSources.push({ source, count: rows.length });
+      continue;
+    }
+
+    if (source === 'PortfolioSource') {
+      const sanitized = rows.map((row) => {
+        const props = { ...(row.properties || {}) };
+        if (props.kind !== 'live') {
+          delete props.navUsd;
+          delete props.equitySeriesRef;
+          delete props.drawdownPctSeries;
+          delete props.riskProfile;
+        }
+        return { ...row, properties: props };
+      });
+      controlPlaneBatches.push([source, sanitized]);
+      continue;
+    }
+
+    if (source === 'TradingMandateSource') {
+      const sanitized = rows.map((row) => {
+        const props = { ...(row.properties || {}) };
+        if (props.environment !== 'live' && props.environment !== 'live_small') {
+          props.marginAccountRefs = [];
+          delete props.netBpsSeriesRef;
+          if (typeof props.lastReceiptRef === 'string') {
+            const nextReceipt = normalizeBoundedLatestKey(props.lastReceiptRef);
+            if (nextReceipt !== props.lastReceiptRef) boundedKeyRewrites += 1;
+            props.lastReceiptRef = nextReceipt;
+          }
+          if (typeof props.lastTelemetryRef === 'string') {
+            const nextTel = normalizeBoundedLatestKey(props.lastTelemetryRef);
+            if (nextTel !== props.lastTelemetryRef) boundedKeyRewrites += 1;
+            props.lastTelemetryRef = nextTel;
+          }
+        }
+        return { ...row, properties: props };
+      });
+      controlPlaneBatches.push([source, sanitized]);
+      continue;
+    }
+
+    if (source === 'ExecutionReceiptSource' || source === 'ExecutionTelemetrySource') {
+      const dedupByKey = new Map();
+      for (const row of rows) {
+        const nextKey = normalizeBoundedLatestKey(row.key);
+        if (nextKey !== row.key) boundedKeyRewrites += 1;
+        const props = { ...(row.properties || {}) };
+        if (typeof props.receiptId === 'string') {
+          props.receiptId = normalizeBoundedLatestKey(props.receiptId);
+        }
+        if (typeof props.telemetryId === 'string') {
+          props.telemetryId = normalizeBoundedLatestKey(props.telemetryId);
+        }
+        dedupByKey.set(nextKey, { ...row, key: nextKey, properties: props });
+      }
+      controlPlaneBatches.push([source, [...dedupByKey.values()]]);
+      continue;
+    }
+
+    controlPlaneBatches.push([source, rows]);
+  }
+
+  const rawTs = Array.isArray(built?.timeSeriesPoints) ? built.timeSeriesPoints : [];
+  const marketTimeSeriesPoints = rawTs.filter(
+    (pt) => pt && !MONETARY_TS_FORBIDDEN_SET.has(pt.sync) && !LEDGER_FORBIDDEN_SET.has(pt.datasource),
+  );
+
+  return {
+    controlPlaneBatches,
+    strippedLedgerSources,
+    boundedKeyRewrites,
+    marketTimeSeriesPoints,
+  };
+}
+
+export function assertControlPlaneV3Sanitized(sanitized, { stream = 'unknown-shadow' } = {}) {
+  for (const [source, rows] of sanitized?.controlPlaneBatches || []) {
+    if (LEDGER_FORBIDDEN_SET.has(source)) {
+      throw new Error(
+        `Ontology storage boundary violation [${stream}]: forbidden simulated ledger source ${source}(${rows.length}) leaked into control-plane-v3 batch`,
+      );
+    }
+    if (source === 'PortfolioSource') {
+      for (const row of rows) {
+        if (row?.properties?.kind !== 'live' && row?.properties?.navUsd !== undefined) {
+          throw new Error(
+            `Ontology storage boundary violation [${stream}]: non-live Portfolio ${row.key} must not write virtual navUsd into MondayV3`,
+          );
+        }
+      }
+    }
+    if (source === 'TradingMandateSource') {
+      for (const row of rows) {
+        const env = row?.properties?.environment;
+        const refs = row?.properties?.marginAccountRefs;
+        if (env !== 'live' && env !== 'live_small' && Array.isArray(refs) && refs.length > 0) {
+          throw new Error(
+            `Ontology storage boundary violation [${stream}]: non-live TradingMandate ${row.key} must not link simulated MarginAccounts`,
+          );
+        }
+      }
+    }
+  }
 }
 
 export function assertShadowOntologyWriteBlocked(built, { sink = 'research-etl', stream = 'unknown-shadow' } = {}) {
   if (sink === 'research-etl') {
-    return;
+    return { mode: 'research-etl', sanitized: null };
+  }
+  if (sink === 'control-plane-v3') {
+    const sanitized = buildSanitizedControlPlaneV3Batches(built);
+    assertControlPlaneV3Sanitized(sanitized, { stream });
+    return { mode: 'control-plane-v3', sanitized };
   }
   const { blockedOntologySources } = partitionShadowBatchesByStorageBoundary(built);
-  if (sink === 'ontology-v3' || blockedOntologySources.length > 0) {
-    const names = blockedOntologySources.map((b) => `${b.source}(${b.count})`).join(', ') || 'shadow_batches';
-    throw new Error(
-      `Ontology storage boundary violation [${stream}]: refusing to write simulated shadow records [${names}] into live MondayV3 Ontology; use research-etl sink`,
-    );
-  }
+  const names = blockedOntologySources.map((b) => `${b.source}(${b.count})`).join(', ') || 'shadow_batches';
+  throw new Error(
+    `Ontology storage boundary violation [${stream}]: refusing raw '${sink}' write of simulated shadow records [${names}] into live MondayV3 Ontology; use --sink=research-etl or --sink=control-plane-v3`,
+  );
 }
 
 export function resolveShadowSinkMode(argv = process.argv.slice(2), env = process.env) {
@@ -81,7 +305,7 @@ export function writeShadowResearchEtlSnapshot(built, { stream, etlDir, host = n
   const streamDir = join(baseDir, stream);
   mkdirSync(streamDir, { recursive: true });
 
-  const { etlBatches, blockedOntologySources, timeSeriesPoints } =
+  const { etlBatches, blockedOntologySources, blockedLedgerSources, timeSeriesPoints } =
     partitionShadowBatchesByStorageBoundary(built);
 
   const nowIso = built?.nowIso || new Date().toISOString();
@@ -96,6 +320,7 @@ export function writeShadowResearchEtlSnapshot(built, { stream, etlDir, host = n
     receiptId: built?.receiptId ?? null,
     ontologyWriteBlocked: true,
     redirectedSources: blockedOntologySources,
+    blockedLedgerSources,
     batches: Object.fromEntries(etlBatches),
     timeSeriesPoints,
   };
@@ -117,7 +342,132 @@ export function writeShadowResearchEtlSnapshot(built, { stream, etlDir, host = n
     snapshotPath,
     ledgerPath,
     redirectedSourceCount: blockedOntologySources.length,
+    blockedLedgerSourceCount: blockedLedgerSources.length,
     totalRows: etlBatches.reduce((acc, [, rows]) => acc + rows.length, 0),
     timeSeriesPointCount: timeSeriesPoints.length,
+  };
+}
+
+async function defaultFoundryPost(baseUrl, token, path, body, fetchImpl = fetch) {
+  const res = await fetchImpl(`${baseUrl}${path}`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${token}`,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(30_000),
+  });
+  const payload = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(`POST ${path} failed (${res.status}): ${JSON.stringify(payload)}`);
+    err.status = res.status;
+    throw err;
+  }
+  return payload;
+}
+
+/**
+ * Push sanitized O(1) control-plane & objective market-graph batches to Live MondayV3 while
+ * guaranteeing all simulated virtual accounts/balances/fills/equity series stay strictly in
+ * append-only Research ETL.
+ */
+export async function pushSanitizedControlPlaneToV3({
+  foundryUrl,
+  token,
+  built,
+  stream,
+  etlDir,
+  host = null,
+  org = 'monday',
+  ontology = 'MondayV3',
+  fetchImpl = fetch,
+}) {
+  const sanitized = buildSanitizedControlPlaneV3Batches(built);
+  assertControlPlaneV3Sanitized(sanitized, { stream });
+
+  const etlReceipt = writeShadowResearchEtlSnapshot(built, { stream, etlDir, host });
+  const nowIso = built?.nowIso || new Date().toISOString();
+  const runTag = nowIso.replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
+  const submitted = [];
+
+  for (const [source, rows] of sanitized.controlPlaneBatches) {
+    if (!rows.length) continue;
+    const res = await defaultFoundryPost(foundryUrl, token, '/ontology/services/submit_stream_batch', {
+      source,
+      stream,
+      batchId: `${stream}-cp-${runTag}-${source}`,
+      mode: 'stream',
+      observedAt: nowIso,
+      rows,
+      deleted: [],
+      _organization: org,
+      ...(ontology ? { _ontology: ontology } : {}),
+    }, fetchImpl);
+    const txId = res.transactionId || res.id || res.transaction?.id;
+    submitted.push({ source, count: rows.length, txId, state: res.state });
+  }
+
+  for (const item of submitted) {
+    if (!item.txId) continue;
+    let state = item.state || 'pending';
+    for (let attempt = 0; attempt < 80; attempt += 1) {
+      const last = await defaultFoundryPost(foundryUrl, token, '/ontology/services/index_status', {
+        id: item.txId,
+        _organization: org,
+        ...(ontology ? { _ontology: ontology } : {}),
+      }, fetchImpl);
+      state = last.state || last.status || state;
+      if (state === 'applied' || state === 'failed' || state === 'canceled') break;
+      await delay(300);
+    }
+    if (state !== 'applied') {
+      throw new Error(`Control-plane batch ${item.source} (${item.txId}) ended in state=${state}`);
+    }
+    item.finalState = state;
+  }
+
+  let timeSeriesIngested = 0;
+  for (const pt of sanitized.marketTimeSeriesPoints) {
+    if (!Number.isFinite(pt.value)) continue;
+    await defaultFoundryPost(foundryUrl, token, '/ontology/services/ingest_time_series', {
+      sync: pt.sync,
+      ...(pt.datasource ? { datasource: pt.datasource } : {}),
+      seriesId: pt.seriesId,
+      points: [{ ts: pt.ts, value: pt.value }],
+      _organization: org,
+      ...(ontology ? { _ontology: ontology } : {}),
+    }, fetchImpl);
+    timeSeriesIngested += 1;
+  }
+
+  const presentSources = new Set(sanitized.controlPlaneBatches.map(([src]) => src));
+  const domainsToRelate = [];
+  if (presentSources.has('MarketSource') || presentSources.has('MarketRegimeSource')) domainsToRelate.push('Market');
+  if (presentSources.has('OpportunitySource')) domainsToRelate.push('Opportunity');
+  if (presentSources.has('TradingMandateSource') || presentSources.has('PlaybookProgramSource')) domainsToRelate.push('Strategy');
+
+  const relateSummary = {};
+  for (const dom of domainsToRelate) {
+    const out = await defaultFoundryPost(foundryUrl, token, '/ontology/actions', {
+      action: 'RelateV3DomainRecords',
+      input: { domain: dom },
+      requestId: `${stream}-cp-relate-${dom}-${runTag}-${randomUUID().slice(0, 8)}`,
+      organization: org,
+      ...(ontology ? { ontology } : {}),
+    }, fetchImpl);
+    relateSummary[dom] = out?.status || out?.outcome || 'ok';
+  }
+
+  return {
+    ok: true,
+    sink: 'control-plane-v3',
+    stream,
+    strippedLedgerSources: sanitized.strippedLedgerSources,
+    boundedKeyRewrites: sanitized.boundedKeyRewrites,
+    submitted,
+    timeSeriesIngested,
+    relateSummary,
+    etlReceipt,
   };
 }

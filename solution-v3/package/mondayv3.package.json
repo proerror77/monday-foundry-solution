@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.10.0",
-  "digest": "42f706b4323d6e7123b2d4f789b54cdfe6198878d4f7e31b97892912e4bf5b7c",
+  "digest": "73da6055bd13730ab99880be10fbff2f94140346c249a71f41d2c3b62334a694",
   "document": {
     "id": "MondayV3",
     "version": "3.10.0",
@@ -1871,6 +1871,7 @@
           "SimulateOpportunitySensitivity",
           "ScanCrossVenueFundingOpportunities",
           "ScanCrossVenuePredictionOpportunities",
+          "ScanCombinatorialPredictionOpportunities",
           "EvaluateSportsInPlayReversal",
           "ValidateFundingArbTriage",
           "ValidatePredictionOpportunityTriage"
@@ -1891,6 +1892,10 @@
           {
             "function": "ScanCrossVenuePredictionOpportunities",
             "text": "扫描跨平台预测市场（Polymarket × Kalshi × 去水基准）时，一律采用 Logit-Offset L2 弱信号收缩定价，显式区分 Polymarket V2 p(1-p) 吃单费与赛前零费率 Maker 逆向选择门槛；已实盘证伪赛前 T-3min 静态吃单与纯比分中场 Stern 吃单，活球/毒流体制下阻断挂单。"
+          },
+          {
+            "function": "ScanCombinatorialPredictionOpportunities",
+            "text": "扫描预测市场逻辑约束（多结果互斥 NegRisk、条件蕴含 P(A)<=P(B) 与 YES/NO 互补平价）时，必须核验完整划分与到期日/条款基差一致，不完整篮子直接阻断；优先利用零费率 Maker 一致性挂单规避 Polymarket V2 吃单费。"
           },
           {
             "function": "EvaluateSportsInPlayReversal",
@@ -15934,6 +15939,81 @@
           {
             "kind": "function-kind",
             "name": "cross-venue-prediction-scanner"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Underlying",
+            "Instrument",
+            "ExecutionVenue",
+            "Market",
+            "MarketRegime"
+          ]
+        }
+      },
+      {
+        "apiName": "ScanCombinatorialPredictionOpportunities",
+        "description": "基于 MondayV3 本体逻辑约束图的预测市场组合套利与零费率 Maker 一致性扫描算子：遍历 Underlying.mutuallyExclusiveRefs / eventOutcomeSpace（多结果互斥 NegRisk 完备划分与 CTF split/merge）、Underlying.impliesRefs（条件蕴含单调性 P(A)<=P(B)）及 Instrument.parityPeerRefs（YES/NO 互补平价），严格校验 PIT 时点、完备性防残缺与条款基差门禁，对比 Polymarket V2 抛物线吃单费与 0 费率 Maker 一致性边际（严格 executable=false）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "asOf": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "executionVenueCode": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            },
+            "polyV2FeeRate": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "polyV2FeeExponent": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 4
+            },
+            "minNetTakerEdgeBps": {
+              "type": "number",
+              "minimum": -5000,
+              "maximum": 5000
+            },
+            "minNetMakerEdgeBps": {
+              "type": "number",
+              "minimum": -5000,
+              "maximum": 5000
+            },
+            "minLegVolume24hUsd": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100000000
+            },
+            "maxAgeSeconds": {
+              "type": "integer",
+              "minimum": 30,
+              "maximum": 604800
+            },
+            "includeRejected": {
+              "type": "boolean"
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            }
+          }
+        },
+        "returns": {
+          "type": "object"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "combinatorial-prediction-scanner"
           }
         ],
         "dependencies": {

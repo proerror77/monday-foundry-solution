@@ -14,6 +14,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import {
   assertShadowOntologyWriteBlocked,
+  pushSanitizedControlPlaneToV3,
   resolveShadowSinkMode,
   writeShadowResearchEtlSnapshot,
 } from './shadow_etl_boundary.mjs';
@@ -557,6 +558,37 @@ export async function main(argv = process.argv.slice(2), env = process.env) {
   const built = buildR36TsmomShadowV3Batches(remote, Date.now());
 
   assertShadowOntologyWriteBlocked(built, { sink, stream: STREAM_NAME });
+  if (sink === 'control-plane-v3') {
+    const foundryUrl = env.MONDAY_FOUNDRY_URL || 'http://127.0.0.1:4780';
+    const token = env.FOUNDRY_TOKEN_FILE
+      ? readFileSync(env.FOUNDRY_TOKEN_FILE, 'utf8').trim()
+      : (env.FOUNDRY_TOKEN || '');
+    if (!token) {
+      throw new Error('FOUNDRY_TOKEN_FILE or FOUNDRY_TOKEN is required for --sink=control-plane-v3');
+    }
+    const pushed = await pushSanitizedControlPlaneToV3({
+      foundryUrl,
+      token,
+      built,
+      stream: STREAM_NAME,
+      etlDir,
+      host: remote.host,
+      org: env.FOUNDRY_ORG || 'monday',
+      ontology: env.FOUNDRY_ONTOLOGY || 'MondayV3',
+    });
+    console.log(JSON.stringify({
+      ...pushed,
+      ontologyVersionTarget: built.ontologyVersion,
+      syncedAt: built.nowIso,
+      r36UpdatedAt: built.updatedAt,
+      programId: built.programId,
+      tickCount: built.tickCount,
+      armed: built.armed,
+      validRebalEvents: built.validRebalEvents,
+    }, null, 2));
+    return;
+  }
+
   const etlReceipt = writeShadowResearchEtlSnapshot(built, {
     stream: STREAM_NAME,
     etlDir,
