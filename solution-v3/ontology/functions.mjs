@@ -463,11 +463,12 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
         fractionalKelly: { type: 'number', exclusiveMinimum: 0, maximum: 0.5 },
         minNetMakerEdgeBps: { type: 'number' },
         minNetTakerEdgeBps: { type: 'number' },
+        maxCheckpointAgeSeconds: { type: 'integer', minimum: 30, maximum: 86_400 },
       },
     },
     returns: { type: 'object' },
     dependencies: {
-      objectTypes: ['Underlying', 'Instrument', 'Market', 'MarketRegime', 'Opportunity', 'OpportunityLeg'],
+      objectTypes: ['Underlying', 'Instrument', 'ExecutionVenue', 'Market', 'MarketRegime', 'Opportunity', 'OpportunityLeg'],
     },
     typeClasses: [{ kind: 'function-kind', name: 'domain-forecast-engine' }],
   },
@@ -484,7 +485,7 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
     },
     returns: { type: 'object' },
     dependencies: {
-      objectTypes: ['Opportunity', 'OpportunityLeg', 'Market', 'Instrument', 'Underlying', 'OperationalReview'],
+      objectTypes: ['Opportunity', 'OpportunityLeg', 'ExecutionVenue', 'Market', 'Instrument', 'Underlying', 'OperationalReview'],
     },
     typeClasses: [{ kind: 'function-kind', name: 'workflow-validation' }],
   },

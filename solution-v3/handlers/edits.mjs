@@ -549,6 +549,13 @@ export function createEdits({ domainRelations }) {
         };
         if (forecastAssessment && typeof forecastAssessment === 'object') {
           patch.forecastAssessment = forecastAssessment;
+          if (current.properties?.paradigm === 'prediction_parity') {
+            if (forecastAssessment.recommendedExecutionTier === 'taker_shock_snipe') {
+              patch.opportunityFamily = 'prediction_arb';
+            } else if (forecastAssessment.recommendedExecutionTier === 'maker_zero_fee_bid') {
+              patch.opportunityFamily = 'market_making';
+            }
+          }
         }
         if (typeof triageNotes === 'string' && triageNotes.trim()) {
           const trimmed = triageNotes.trim().slice(0, 990);

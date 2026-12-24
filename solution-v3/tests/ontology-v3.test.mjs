@@ -975,4 +975,69 @@ test('MondayV3 3.8.0 ForecastAssessmentSpec contract, EvaluateSportsInPlayRevers
   const val6 = await queryHandlers.ValidatePredictionOpportunityTriage({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' } }, { objects: g6.objects });
   assert.equal(val6.valid, true);
   assert.equal(val6.recommendedDisposition, 'reject_rule_basis_mismatch');
+
+  // 7. Stale checkpoint window (> maxCheckpointAgeSeconds) expires fail-closed
+  const g7 = makeGraph();
+  g7.store.get('Underlying:src:underlying:nba:2026-12-23:BOS-NYK').properties.eventCheckpoint.observedAt = '2026-12-23T02:04:30.000Z';
+  const res7 = await queryHandlers.EvaluateSportsInPlayReversal({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g7.objects });
+  assert.equal(res7.actionableCount, 0);
+  assert.equal(res7.assessments[0].riskState, 'rejected');
+
+  // 8. Newly observed side-specific injury shock after assessment fails ValidatePredictionOpportunityTriage
+  const g8 = makeGraph();
+  const res8 = await queryHandlers.EvaluateSportsInPlayReversal({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g8.objects });
+  const a8 = res8.assessments[0];
+  await editHandlers.RecordOpportunityTriage({
+    opportunity: { type: 'Opportunity', id: 'src:opp:bos' },
+    riskState: a8.riskState,
+    rejectionReason: a8.rejectionReason,
+    forecastAssessment: a8.forecastAssessment,
+  }, { edit: (_ref, fn) => fn(g8.objects) });
+  const cp8 = g8.store.get('Underlying:src:underlying:nba:2026-12-23:BOS-NYK').properties.eventCheckpoint;
+  cp8.domainContextJson = JSON.stringify({ ...JSON.parse(cp8.domainContextJson), awayStarShock: 1 });
+  const val8 = await queryHandlers.ValidatePredictionOpportunityTriage({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' } }, { objects: g8.objects });
+  assert.equal(val8.valid, false);
+  assert.ok(val8.issues.some((i) => i.startsWith('bounded_blocked_by_side_star_shock')));
+
+  // 9. Inactive/closed execution venue is excluded
+  const g9 = makeGraph();
+  g9.store.get('ExecutionVenue:src:market:polymarket').properties.status = 'closed';
+  const res9 = await queryHandlers.EvaluateSportsInPlayReversal({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g9.objects });
+  assert.equal(res9.actionableCount, 0);
+
+  // 10. Recommended execution tier governs 180bps taker floor, and zero-rounded tiny Kelly allocation is rejected below minNotional
+  const g10 = makeGraph();
+  g10.store.get('Opportunity:src:opp:bos').properties.opportunityFamily = 'prediction_arb';
+  g10.store.get('Opportunity:src:opp:bos').properties.estimatedEdgeBps = 170;
+  await editHandlers.RecordOpportunityTriage({
+    opportunity: { type: 'Opportunity', id: 'src:opp:bos' },
+    riskState: 'bounded',
+    rejectionReason: 'none',
+    forecastAssessment: a1.forecastAssessment,
+  }, { edit: (_ref, fn) => fn(g10.objects) });
+  const val10Maker = await queryHandlers.ValidatePredictionOpportunityTriage({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' } }, { objects: g10.objects });
+  assert.equal(val10Maker.valid, true, JSON.stringify(val10Maker.issues));
+
+  const g11 = makeGraph();
+  g11.store.get('Opportunity:src:opp:bos').properties.opportunityFamily = 'market_making';
+  g11.store.get('Opportunity:src:opp:bos').properties.estimatedEdgeBps = 100;
+  g11.store.get('Opportunity:src:opp:bos').properties.riskState = 'bounded';
+  g11.store.get('Opportunity:src:opp:bos').properties.rejectionReason = 'none';
+  g11.store.get('Opportunity:src:opp:bos').properties.forecastAssessment = {
+    ...a1.forecastAssessment,
+    recommendedExecutionTier: 'taker_shock_snipe',
+  };
+  const val11Taker = await queryHandlers.ValidatePredictionOpportunityTriage({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' } }, { objects: g11.objects });
+  assert.equal(val11Taker.valid, false);
+  assert.ok(val11Taker.issues.includes('prediction_taker_below_directive_min_net_edge_180bps'));
+
+  const g12 = makeGraph();
+  const res12 = await queryHandlers.EvaluateSportsInPlayReversal({
+    opportunity: { type: 'Opportunity', id: 'src:opp:bos' },
+    asOf,
+    fractionalKelly: 0.000001,
+  }, { objects: g12.objects });
+  assert.equal(res12.actionableCount, 0);
+  assert.equal(res12.assessments[0].recommendedUsd, 0);
+  assert.equal(res12.assessments[0].riskState, 'rejected');
 });

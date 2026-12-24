@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.8.0",
-  "digest": "2ad2b0925b7e94314d8b35dc65a6df07a4ff72dd19cbcd1369685691dd1f8a18",
+  "digest": "e9a4dc1830583aa13fa22163e1d9c652cd1624137016df5aa4e0b5976587a179",
   "document": {
     "id": "MondayV3",
     "version": "3.8.0",
@@ -15864,6 +15864,11 @@
             },
             "minNetTakerEdgeBps": {
               "type": "number"
+            },
+            "maxCheckpointAgeSeconds": {
+              "type": "integer",
+              "minimum": 30,
+              "maximum": 86400
             }
           }
         },
@@ -15880,6 +15885,7 @@
           "objectTypes": [
             "Underlying",
             "Instrument",
+            "ExecutionVenue",
             "Market",
             "MarketRegime",
             "Opportunity",
@@ -15933,6 +15939,7 @@
           "objectTypes": [
             "Opportunity",
             "OpportunityLeg",
+            "ExecutionVenue",
             "Market",
             "Instrument",
             "Underlying",
