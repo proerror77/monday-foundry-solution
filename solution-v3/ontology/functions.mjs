@@ -434,6 +434,29 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
     typeClasses: [{ kind: 'function-kind', name: 'cross-venue-prediction-scanner' }],
   },
   {
+    apiName: 'ScanCombinatorialPredictionOpportunities',
+    description: '基于 MondayV3 本体逻辑约束图的预测市场组合套利与零费率 Maker 一致性扫描算子：遍历 Underlying.mutuallyExclusiveRefs / eventOutcomeSpace（多结果互斥 NegRisk 完备划分与 CTF split/merge）、Underlying.impliesRefs（条件蕴含单调性 P(A)<=P(B)）及 Instrument.parityPeerRefs（YES/NO 互补平价），严格校验 PIT 时点、完备性防残缺与条款基差门禁，对比 Polymarket V2 抛物线吃单费与 0 费率 Maker 一致性边际（严格 executable=false）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        asOf: instant,
+        executionVenueCode: { type: 'string', minLength: 1, maxLength: 80 },
+        polyV2FeeRate: { type: 'number', minimum: 0, maximum: 1 },
+        polyV2FeeExponent: { type: 'number', minimum: 0, maximum: 4 },
+        minNetTakerEdgeBps: { type: 'number', minimum: -5_000, maximum: 5_000 },
+        minNetMakerEdgeBps: { type: 'number', minimum: -5_000, maximum: 5_000 },
+        minLegVolume24hUsd: { type: 'number', minimum: 0, maximum: 100_000_000 },
+        maxAgeSeconds: { type: 'integer', minimum: 30, maximum: 86_400 * 7 },
+        includeRejected: { type: 'boolean' },
+        limit: { type: 'integer', minimum: 1, maximum: 200 },
+      },
+    },
+    returns: { type: 'object' },
+    dependencies: { objectTypes: ['Underlying', 'Instrument', 'ExecutionVenue', 'Market', 'MarketRegime'] },
+    typeClasses: [{ kind: 'function-kind', name: 'combinatorial-prediction-scanner' }],
+  },
+  {
     apiName: 'InspectPredictionResearchDirectives',
     description: '预测市场 OAG 治理闭环自检函数：召回所有生效中的预测市场/NBA 历史证伪 LearningDirective，核验 Study 与 PlaybookProgram 是否逐条覆盖已证伪约束，并汇总严格 PIT 下的预测市场活跃/毒流/赛前体制分布（零实盘下单权限）',
     parameters: {

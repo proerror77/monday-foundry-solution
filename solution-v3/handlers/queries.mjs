@@ -3627,4 +3627,615 @@ export const queries = {
       governanceOnly: true,
     };
   }),
+
+  ScanCombinatorialPredictionOpportunities: scenarioSafe(async (input = {}, { objects }) => {
+    const executionVenueCode = typeof input.executionVenueCode === 'string' && input.executionVenueCode.trim()
+      ? input.executionVenueCode.trim().toLowerCase()
+      : 'polymarket';
+    const polyV2FeeRate = Number.isFinite(input.polyV2FeeRate) ? Math.max(0, input.polyV2FeeRate) : 0.05;
+    const polyV2FeeExponent = Number.isFinite(input.polyV2FeeExponent) ? Math.max(0, input.polyV2FeeExponent) : 1.0;
+    const minNetTakerEdgeBps = Number.isFinite(input.minNetTakerEdgeBps) ? input.minNetTakerEdgeBps : 50;
+    const minNetMakerEdgeBps = Number.isFinite(input.minNetMakerEdgeBps) ? input.minNetMakerEdgeBps : 100;
+    const minLegVolume24hUsd = Number.isFinite(input.minLegVolume24hUsd) ? Math.max(0, input.minLegVolume24hUsd) : 1000;
+    const maxAgeSeconds = Number.isFinite(input.maxAgeSeconds) ? input.maxAgeSeconds : 3600;
+    const includeRejected = Boolean(input.includeRejected);
+    const limit = Number.isFinite(input.limit) ? Math.min(200, Math.max(1, Math.trunc(input.limit))) : 100;
+
+    const refMs = input.asOf ? Date.parse(input.asOf) : Date.now();
+    if (!Number.isFinite(refMs)) {
+      throw new Error(`Invalid asOf timestamp: ${input.asOf}`);
+    }
+    const maxAgeMs = maxAgeSeconds * 1000;
+    const hasExplicitAsOf = input.asOf !== undefined && input.asOf !== null && String(input.asOf).trim() !== '';
+
+    const v2TakerFeeProb = (p, feeRate = polyV2FeeRate, feeExp = polyV2FeeExponent) => {
+      if (!(feeRate > 0) || !Number.isFinite(p) || p <= 0 || p >= 1) return 0;
+      return feeRate * Math.pow(p * (1 - p), feeExp);
+    };
+
+    const [underlyings, instruments, markets, regimes, venues] = await Promise.all([
+      queryAll(objects, { type: 'Underlying' }),
+      queryAll(objects, { type: 'Instrument' }),
+      queryAll(objects, { type: 'Market' }),
+      queryAll(objects, { type: 'MarketRegime' }),
+      queryAll(objects, { type: 'ExecutionVenue' }),
+    ]);
+
+    const venueById = new Map(venues.map((v) => [v.ref?.id ?? v.properties?.venueId, v]));
+    const underlyingById = new Map(underlyings.map((u) => [u.ref?.id ?? u.properties?.underlyingId, u]));
+    const instrumentById = new Map(instruments.map((i) => [i.ref?.id ?? i.properties?.instrumentId, i]));
+
+    // Strict Point-in-Time regime selection (0ms future tolerance; explicit asOf requires knownAt <= refMs)
+    const latestRegimeByMarket = new Map();
+    for (const reg of regimes) {
+      const rp = reg.properties ?? {};
+      const mktId = rp.marketRef;
+      if (!mktId) continue;
+      const eventMs = Date.parse(rp.eventAt);
+      if (!Number.isFinite(eventMs) || eventMs > refMs || (refMs - eventMs) > maxAgeMs) continue;
+      const rawArrival = rp.knownAt ?? rp.ingestedAt ?? rp.observedAt ?? rp.receivedAt;
+      if (rawArrival !== undefined && rawArrival !== null && String(rawArrival).trim() !== '') {
+        const knownMs = Date.parse(rawArrival);
+        if (!Number.isFinite(knownMs) || knownMs > refMs) continue;
+      } else if (hasExplicitAsOf || input.requireIngestedAt === true) {
+        continue;
+      }
+      const prev = latestRegimeByMarket.get(mktId);
+      latestRegimeByMarket.set(mktId, prev ? latestRegimeByEventAtQuery([prev, reg]) : reg);
+    }
+
+    const quoteByInstrument = new Map();
+    const quotesByUnderlying = new Map();
+    let scannedMarketCount = 0;
+
+    for (const mkt of markets) {
+      const mktId = mkt.ref?.id ?? mkt.properties?.marketId;
+      const mkp = mkt.properties ?? {};
+      if (mkp.status && mkp.status !== 'trading') continue;
+      const venue = venueById.get(mkp.venueRef);
+      const vp = venue?.properties ?? {};
+      if (vp.status && vp.status !== 'active') continue;
+      const venueCode = String(vp.venueCode ?? mkp.venueRef ?? '').toLowerCase();
+      if (venueCode !== executionVenueCode) continue;
+
+      const inst = instrumentById.get(mkp.instrumentRef);
+      if (!inst) continue;
+      const ip = inst.properties ?? {};
+      if (ip.productKind !== 'prediction_outcome' && ip.productKind !== 'event_contract') continue;
+      if (ip.status && ip.status !== 'trading') continue;
+
+      const reg = latestRegimeByMarket.get(mktId);
+      if (!reg) continue;
+      const rp = reg.properties ?? {};
+      const ps = rp.pricingSurface ?? {};
+      const bid = finiteNumQuery(rp.bidPrice);
+      const ask = finiteNumQuery(rp.askPrice);
+      if (!Number.isFinite(bid) || !Number.isFinite(ask) || bid <= 0 || ask >= 1 || ask <= bid) continue;
+
+      const mid = (bid + ask) / 2;
+      const tickSize = finiteNumQuery(mkp.precisionSpec?.tickSize) || 0.01;
+      const minNotional = finiteNumQuery(mkp.precisionSpec?.minNotional) || 1.0;
+      const volume24hUsd = Number.isFinite(finiteNumQuery(ps.volume24hUsd)) ? finiteNumQuery(ps.volume24hUsd) : 0;
+      const rawFeePpm = finiteNumQuery(mkp.feePpm);
+      const legFeeRate = Number.isFinite(rawFeePpm) && rawFeePpm >= 0 && rawFeePpm <= 1_000_000
+        ? rawFeePpm / 1_000_000
+        : polyV2FeeRate;
+      const predSpec = ip.predictionSpec ?? {};
+      const instId = inst.ref?.id ?? ip.instrumentId;
+      const underlyingId = ip.underlyingRef ?? null;
+
+      const quote = {
+        marketId: mktId,
+        instrumentId: instId,
+        underlyingId,
+        title: ip.title ?? mkp.title ?? instId,
+        outcomeId: predSpec.outcomeId ?? ip.title ?? instId,
+        venueCode,
+        bid,
+        ask,
+        mid,
+        spreadProb: ask - bid,
+        tickSize,
+        minNotional,
+        volume24hUsd,
+        feeRate: legFeeRate,
+        feeExponent: polyV2FeeExponent,
+        regimeState: rp.regimeState ?? 'normal',
+        ruleBasisRiskLevel: predSpec.ruleBasisRiskLevel ?? 'low',
+        resolutionOracle: predSpec.resolutionOracle ?? 'unknown',
+        rulesDigest: predSpec.rulesDigest ?? null,
+        eventAt: rp.eventAt,
+        knownAt: rp.knownAt ?? null,
+      };
+      scannedMarketCount += 1;
+      quoteByInstrument.set(instId, quote);
+      if (underlyingId) {
+        const list = quotesByUnderlying.get(underlyingId) ?? [];
+        list.push(quote);
+        quotesByUnderlying.set(underlyingId, list);
+      }
+    }
+
+    const blockedRegimes = new Set(['toxic_flow_spike', 'chain_congested', 'illiquid', 'pre_resolution_jump']);
+    const candidates = [];
+    let actionableTakerCount = 0;
+    let actionableMakerCount = 0;
+    let blockedByGateCount = 0;
+    let rejectedByCostCount = 0;
+
+    const pushCandidate = (cand) => {
+      if (cand.executionTier === 'taker_combinatorial_arb') actionableTakerCount += 1;
+      else if (cand.executionTier === 'maker_zero_fee_coherence') actionableMakerCount += 1;
+      else if (cand.executionTier === 'blocked_by_gate') blockedByGateCount += 1;
+      else rejectedByCostCount += 1;
+      if (includeRejected || cand.executionTier === 'taker_combinatorial_arb' || cand.executionTier === 'maker_zero_fee_coherence') {
+        candidates.push(cand);
+      }
+    };
+
+    const primaryYesQuoteForUnderlying = (uId) => {
+      const list = quotesByUnderlying.get(uId) ?? [];
+      if (list.length === 0) return null;
+      const explicitYes = list.find((q) => /^yes\b/i.test(String(q.outcomeId ?? '').trim()));
+      if (explicitYes) return explicitYes;
+      const nonNo = list.filter((q) => !/^no\b/i.test(String(q.outcomeId ?? '').trim()));
+      return nonNo.length === 1 ? nonNo[0] : null;
+    };
+
+    const evaluateMutualExclusionBasket = ({
+      groupKey,
+      groupTitle,
+      underlyingIds,
+      quotes,
+      expectedOutcomeCount,
+      exhaustivePartition,
+      hasPlaceholderRisk,
+    }) => {
+      if (quotes.length < 2) return;
+      const missingCount = expectedOutcomeCount !== null
+        ? Math.max(0, expectedOutcomeCount - quotes.length)
+        : 0;
+      const minVol = Math.min(...quotes.map((q) => q.volume24hUsd));
+      const anyRuleBlocked = quotes.some((q) => q.ruleBasisRiskLevel === 'high' || q.ruleBasisRiskLevel === 'unknown');
+      const anyRegimeBlocked = quotes.some((q) => blockedRegimes.has(q.regimeState));
+
+      const sumBid = quotes.reduce((acc, q) => acc + q.bid, 0);
+      const sumAsk = quotes.reduce((acc, q) => acc + q.ask, 0);
+      const sumMid = quotes.reduce((acc, q) => acc + q.mid, 0);
+
+      const shortTakerFees = quotes.reduce((acc, q) => acc + v2TakerFeeProb(q.bid, q.feeRate, q.feeExponent), 0);
+      const longTakerFees = quotes.reduce((acc, q) => acc + v2TakerFeeProb(q.ask, q.feeRate, q.feeExponent), 0);
+
+      // Overround (sum(bid) > 1): guaranteed violation of sum(P_i) <= 1 even for non-exhaustive mutually exclusive subsets
+      const grossShortEdgeBps = (sumBid - 1) * 10_000;
+      const netShortTakerEdgeBps = (sumBid - 1 - shortTakerFees) * 10_000;
+
+      // Underround (sum(ask) < 1): valid ONLY for complete exhaustive partitions without placeholder/augmented risk
+      const completeExhaustive = Boolean(exhaustivePartition) && missingCount === 0 && !hasPlaceholderRisk;
+      const grossLongEdgeBps = completeExhaustive ? (1 - sumAsk) * 10_000 : -10_000;
+      const netLongTakerEdgeBps = completeExhaustive ? (1 - sumAsk - longTakerFees) * 10_000 : -10_000;
+
+      // 0-fee Maker coherence edge on complete exhaustive partition:
+      // Gate BOTH true structural basket dislocation (|1 - sumMid|) AND quote edge against
+      // impliedFair = 1 - sum(other mids) so wide spreads with sumMid ~= 1.0 never look like alpha.
+      const structuralMidDislocationBps = completeExhaustive ? Math.abs(1 - sumMid) * 10_000 : 0;
+      let bestMakerEdgeBps = -10_000;
+      let bestMakerLeg = null;
+      let bestMakerAction = null;
+      let bestMakerQuotePrice = null;
+      if (completeExhaustive && structuralMidDislocationBps > 0) {
+        for (const q of quotes) {
+          const otherMidSum = sumMid - q.mid;
+          const impliedFair = Math.min(Math.max(1 - otherMidSum, 1e-4), 1 - 1e-4);
+          if (sumMid < 1 && impliedFair > q.mid) {
+            const candBid = Math.round((q.bid + q.tickSize) * 10_000) / 10_000;
+            const makerBid = candBid < (q.ask - 1e-6) ? candBid : q.bid;
+            const quoteEdgeBps = (impliedFair - makerBid) * 10_000;
+            const conservativeEdgeBps = Math.min(structuralMidDislocationBps, quoteEdgeBps);
+            if (conservativeEdgeBps > bestMakerEdgeBps) {
+              bestMakerEdgeBps = conservativeEdgeBps;
+              bestMakerLeg = q;
+              bestMakerAction = 'buy';
+              bestMakerQuotePrice = makerBid;
+            }
+          } else if (sumMid > 1 && impliedFair < q.mid) {
+            const candAsk = Math.round((q.ask - q.tickSize) * 10_000) / 10_000;
+            const makerAsk = candAsk > (q.bid + 1e-6) ? candAsk : q.ask;
+            const quoteEdgeBps = (makerAsk - impliedFair) * 10_000;
+            const conservativeEdgeBps = Math.min(structuralMidDislocationBps, quoteEdgeBps);
+            if (conservativeEdgeBps > bestMakerEdgeBps) {
+              bestMakerEdgeBps = conservativeEdgeBps;
+              bestMakerLeg = q;
+              bestMakerAction = 'sell';
+              bestMakerQuotePrice = makerAsk;
+            }
+          }
+        }
+      }
+
+      const chooseShort = netShortTakerEdgeBps >= netLongTakerEdgeBps;
+      const constraintKind = chooseShort
+        ? 'mutual_exclusion_overround_ctf_split'
+        : 'mutual_exclusion_underround';
+      const grossTakerEdgeBps = chooseShort ? grossShortEdgeBps : grossLongEdgeBps;
+      const takerFeeBps = (chooseShort ? shortTakerFees : longTakerFees) * 10_000;
+      const netTakerEdgeBps = chooseShort ? netShortTakerEdgeBps : netLongTakerEdgeBps;
+
+      let executionTier = 'no_trade';
+      let riskState = 'rejected';
+      let rejectionReason = 'cost_exceeds_edge';
+
+      if (anyRuleBlocked || hasPlaceholderRisk || (exhaustivePartition && missingCount > 0)) {
+        executionTier = 'blocked_by_gate';
+        riskState = 'rule_basis_exposed';
+        rejectionReason = 'rule_basis_mismatch';
+      } else if (anyRegimeBlocked) {
+        executionTier = 'blocked_by_gate';
+        riskState = 'rejected';
+        rejectionReason = 'stale_quote';
+      } else if (minVol < minLegVolume24hUsd) {
+        executionTier = 'no_trade';
+        riskState = 'rejected';
+        rejectionReason = 'thin_liquidity';
+      } else if (netTakerEdgeBps >= minNetTakerEdgeBps) {
+        executionTier = 'taker_combinatorial_arb';
+        riskState = 'bounded';
+        rejectionReason = 'none';
+      } else if (completeExhaustive && bestMakerEdgeBps >= minNetMakerEdgeBps && bestMakerLeg) {
+        executionTier = 'maker_zero_fee_coherence';
+        riskState = 'bounded';
+        rejectionReason = 'none';
+      } else {
+        const anyGross = Math.max(grossShortEdgeBps, completeExhaustive ? grossLongEdgeBps : -10_000, bestMakerEdgeBps);
+        rejectionReason = anyGross <= 5 ? 'no_gross_edge' : 'cost_exceeds_edge';
+      }
+
+      const legs = executionTier === 'maker_zero_fee_coherence' && bestMakerLeg
+        ? [{
+          marketId: bestMakerLeg.marketId,
+          instrumentId: bestMakerLeg.instrumentId,
+          outcomeId: bestMakerLeg.outcomeId,
+          mechanic: 'clob_order',
+          side: bestMakerAction,
+          quotePrice: bestMakerQuotePrice,
+          role: 'trigger_maker',
+        }]
+        : [
+          ...(chooseShort ? [{ marketId: quotes[0].marketId, instrumentId: quotes[0].instrumentId, outcomeId: 'COMPLETE_SET', mechanic: 'ctf_split', side: 'mint', quotePrice: 1.0, role: 'atomic_step' }] : []),
+          ...quotes.map((q) => ({
+            marketId: q.marketId,
+            instrumentId: q.instrumentId,
+            outcomeId: q.outcomeId,
+            mechanic: 'clob_order',
+            side: chooseShort ? 'sell' : 'buy',
+            quotePrice: chooseShort ? q.bid : q.ask,
+            role: 'hedge_taker',
+          })),
+          ...(!chooseShort ? [{ marketId: quotes[0].marketId, instrumentId: quotes[0].instrumentId, outcomeId: 'COMPLETE_SET', mechanic: 'ctf_merge', side: 'merge', quotePrice: 1.0, role: 'atomic_step' }] : []),
+        ];
+
+      const selectedEffectiveEdgeBps = executionTier === 'taker_combinatorial_arb'
+        ? netTakerEdgeBps
+        : (executionTier === 'maker_zero_fee_coherence'
+          ? bestMakerEdgeBps
+          : Math.max(netTakerEdgeBps, bestMakerEdgeBps > -9999 ? bestMakerEdgeBps : -10_000));
+
+      pushCandidate({
+        opportunityKey: `comb:mutex:${groupKey}`,
+        title: groupTitle,
+        constraintKind,
+        executionTier,
+        riskState,
+        rejectionReason,
+        underlyingIds,
+        quotedOutcomeCount: quotes.length,
+        expectedOutcomeCount,
+        missingOutcomeCount: missingCount,
+        completeExhaustive,
+        sumBid: Number(sumBid.toFixed(6)),
+        sumAsk: Number(sumAsk.toFixed(6)),
+        sumMid: Number(sumMid.toFixed(6)),
+        grossTakerEdgeBps: Number(grossTakerEdgeBps.toFixed(2)),
+        v2TakerFeeBps: Number(takerFeeBps.toFixed(2)),
+        netTakerEdgeBps: Number(netTakerEdgeBps.toFixed(2)),
+        netMakerEdgeBps: Number((bestMakerEdgeBps > -9999 ? bestMakerEdgeBps : 0).toFixed(2)),
+        effectiveNetEdgeBps: Number(selectedEffectiveEdgeBps.toFixed(2)),
+        minLegVolume24hUsd: Math.round(minVol),
+        legs,
+        executable: false,
+      });
+    };
+
+    // 1a. Same-Underlying multi-outcome NegRisk partitions (eventOutcomeSpace.length >= 3)
+    const selectBestQuotePerOutcome = (rawQuotes) => {
+      const byOutcome = new Map();
+      for (const q of rawQuotes) {
+        const key = String(q.outcomeId ?? q.instrumentId ?? '').trim();
+        if (!key) continue;
+        const prev = byOutcome.get(key);
+        if (
+          !prev
+          || q.volume24hUsd > prev.volume24hUsd
+          || (q.volume24hUsd === prev.volume24hUsd && q.spreadProb < prev.spreadProb)
+        ) {
+          byOutcome.set(key, q);
+        }
+      }
+      return byOutcome;
+    };
+
+    for (const u of underlyings) {
+      const up = u.properties ?? {};
+      const uId = u.ref?.id ?? up.underlyingId;
+      if (!uId || up.kind !== 'world_event') continue;
+      const expectedSpace = Array.isArray(up.eventOutcomeSpace)
+        ? [...new Set(up.eventOutcomeSpace.map((s) => String(s ?? '').trim()).filter(Boolean))]
+        : [];
+      const uQuotes = quotesByUnderlying.get(uId) ?? [];
+      const dedupByOutcome = selectBestQuotePerOutcome(uQuotes);
+      if (expectedSpace.length < 3 && dedupByOutcome.size < 3) continue;
+      const hasPlaceholderRisk = expectedSpace.some((s) => /\bplaceholder\b|\bunmapped\b/i.test(s));
+      const distinctQuotes = expectedSpace.length >= 3
+        ? expectedSpace.map((k) => dedupByOutcome.get(k)).filter(Boolean)
+        : [...dedupByOutcome.values()];
+      const expectedCount = expectedSpace.length >= 3 ? expectedSpace.length : distinctQuotes.length;
+      evaluateMutualExclusionBasket({
+        groupKey: uId,
+        groupTitle: up.title ?? up.symbol ?? uId,
+        underlyingIds: [uId],
+        quotes: distinctQuotes,
+        expectedOutcomeCount: expectedCount,
+        exhaustivePartition: expectedSpace.length >= 3,
+        hasPlaceholderRisk,
+      });
+    }
+
+    // 1b. Cross-Underlying mutuallyExclusiveRefs cliques (sum(P_i) <= 1)
+    const seenMutexCliques = new Set();
+    for (const u of underlyings) {
+      const up = u.properties ?? {};
+      const uId = u.ref?.id ?? up.underlyingId;
+      const peers = Array.isArray(up.mutuallyExclusiveRefs) ? up.mutuallyExclusiveRefs.filter(Boolean) : [];
+      if (!uId || peers.length === 0) continue;
+      const members = [...new Set([uId, ...peers])].sort();
+      const cliqueKey = members.join('|');
+      if (seenMutexCliques.has(cliqueKey)) continue;
+      // Verify mutual exclusivity symmetrically across all members in the clique
+      const isSymmetricClique = members.every((a) => {
+        const au = underlyingById.get(a)?.properties;
+        const aPeers = new Set(Array.isArray(au?.mutuallyExclusiveRefs) ? au.mutuallyExclusiveRefs : []);
+        return members.every((b) => b === a || aPeers.has(b));
+      });
+      if (!isSymmetricClique) continue;
+      seenMutexCliques.add(cliqueKey);
+      const quotes = members.map(primaryYesQuoteForUnderlying).filter(Boolean);
+      if (quotes.length >= 2) {
+        evaluateMutualExclusionBasket({
+          groupKey: cliqueKey,
+          groupTitle: `Mutually Exclusive Clique (${members.length} events)`,
+          underlyingIds: members,
+          quotes,
+          expectedOutcomeCount: null,
+          exhaustivePartition: false,
+          hasPlaceholderRisk: false,
+        });
+      }
+    }
+
+    // 2. Logical Implication Monotonicity (A implies B => P(A) <= P(B))
+    const seenImplicationPairs = new Set();
+    for (const child of underlyings) {
+      const cp = child.properties ?? {};
+      const childId = child.ref?.id ?? cp.underlyingId;
+      const parents = Array.isArray(cp.impliesRefs) ? cp.impliesRefs.filter(Boolean) : [];
+      if (!childId || parents.length === 0) continue;
+      const qA = primaryYesQuoteForUnderlying(childId);
+      if (!qA) continue;
+
+      for (const parentId of parents) {
+        if (!parentId || parentId === childId) continue;
+        const pairKey = `${childId}=>${parentId}`;
+        if (seenImplicationPairs.has(pairKey)) continue;
+        seenImplicationPairs.add(pairKey);
+
+        const parent = underlyingById.get(parentId);
+        const pp = parent?.properties ?? {};
+        const qB = primaryYesQuoteForUnderlying(parentId);
+        if (!qB) continue;
+
+        const childResMs = cp.expectedResolutionAt ? Date.parse(cp.expectedResolutionAt) : Number.NaN;
+        const parentResMs = pp.expectedResolutionAt ? Date.parse(pp.expectedResolutionAt) : Number.NaN;
+        const resolutionMismatch = Number.isFinite(childResMs) && Number.isFinite(parentResMs)
+          && (childResMs - parentResMs) > 60_000;
+
+        const ruleBlocked = resolutionMismatch
+          || qA.ruleBasisRiskLevel === 'high' || qA.ruleBasisRiskLevel === 'unknown'
+          || qB.ruleBasisRiskLevel === 'high' || qB.ruleBasisRiskLevel === 'unknown';
+        const regimeBlocked = blockedRegimes.has(qA.regimeState) || blockedRegimes.has(qB.regimeState);
+        const minVol = Math.min(qA.volume24hUsd, qB.volume24hUsd);
+
+        // Dominance arb: Sell A at bid_A + Buy B at ask_B (equivalently Buy NO_A + YES_B)
+        const grossTakerEdgeBps = (qA.bid - qB.ask) * 10_000;
+        const feeProb = v2TakerFeeProb(qA.bid, qA.feeRate, qA.feeExponent) + v2TakerFeeProb(qB.ask, qB.feeRate, qB.feeExponent);
+        const netTakerEdgeBps = (qA.bid - qB.ask - feeProb) * 10_000;
+
+        // 0-fee Maker coherence: when mid_A > mid_B, post 0-fee Maker bid on B or 0-fee Maker ask on A
+        const candMakerBidB = Math.round((qB.bid + qB.tickSize) * 10_000) / 10_000;
+        const makerBidB = candMakerBidB < (qB.ask - 1e-6) ? candMakerBidB : qB.bid;
+        const candMakerAskA = Math.round((qA.ask - qA.tickSize) * 10_000) / 10_000;
+        const makerAskA = candMakerAskA > (qA.bid + 1e-6) ? candMakerAskA : qA.ask;
+
+        const makerBidBEdgeBps = (qA.mid - makerBidB) * 10_000;
+        const makerAskAEdgeBps = (makerAskA - qB.mid) * 10_000;
+        const midViolationBps = (qA.mid - qB.mid) * 10_000;
+        // Conservative structural edge: bounded above by actual midpoint monotonicity violation
+        // so wide spreads with tiny mid violation never look like combinatorial alpha.
+        const netMakerEdgeBps = midViolationBps > 0
+          ? Math.min(midViolationBps, Math.max(makerBidBEdgeBps, makerAskAEdgeBps))
+          : -10_000;
+
+        let executionTier = 'no_trade';
+        let riskState = 'rejected';
+        let rejectionReason = 'cost_exceeds_edge';
+
+        if (ruleBlocked) {
+          executionTier = 'blocked_by_gate';
+          riskState = 'rule_basis_exposed';
+          rejectionReason = 'rule_basis_mismatch';
+        } else if (regimeBlocked) {
+          executionTier = 'blocked_by_gate';
+          riskState = 'rejected';
+          rejectionReason = 'stale_quote';
+        } else if (minVol < minLegVolume24hUsd) {
+          executionTier = 'no_trade';
+          riskState = 'rejected';
+          rejectionReason = 'thin_liquidity';
+        } else if (netTakerEdgeBps >= minNetTakerEdgeBps) {
+          executionTier = 'taker_combinatorial_arb';
+          riskState = 'bounded';
+          rejectionReason = 'none';
+        } else if (midViolationBps > 0 && netMakerEdgeBps >= minNetMakerEdgeBps) {
+          executionTier = 'maker_zero_fee_coherence';
+          riskState = 'bounded';
+          rejectionReason = 'none';
+        } else {
+          rejectionReason = Math.max(grossTakerEdgeBps, midViolationBps) <= 5 ? 'no_gross_edge' : 'cost_exceeds_edge';
+        }
+
+        const preferMakerB = makerBidBEdgeBps >= makerAskAEdgeBps;
+        const legs = executionTier === 'maker_zero_fee_coherence'
+          ? [preferMakerB
+            ? { marketId: qB.marketId, instrumentId: qB.instrumentId, outcomeId: qB.outcomeId, mechanic: 'clob_order', side: 'buy', quotePrice: makerBidB, role: 'trigger_maker' }
+            : { marketId: qA.marketId, instrumentId: qA.instrumentId, outcomeId: qA.outcomeId, mechanic: 'clob_order', side: 'sell', quotePrice: makerAskA, role: 'trigger_maker' }]
+          : [
+            { marketId: qA.marketId, instrumentId: qA.instrumentId, outcomeId: qA.outcomeId, mechanic: 'clob_order', side: 'sell', quotePrice: qA.bid, role: 'hedge_taker' },
+            { marketId: qB.marketId, instrumentId: qB.instrumentId, outcomeId: qB.outcomeId, mechanic: 'clob_order', side: 'buy', quotePrice: qB.ask, role: 'hedge_taker' },
+          ];
+
+        const selectedEffectiveEdgeBps = executionTier === 'taker_combinatorial_arb'
+          ? netTakerEdgeBps
+          : (executionTier === 'maker_zero_fee_coherence'
+            ? netMakerEdgeBps
+            : Math.max(netTakerEdgeBps, netMakerEdgeBps > -9999 ? netMakerEdgeBps : -10_000));
+
+        pushCandidate({
+          opportunityKey: `comb:implies:${pairKey}`,
+          title: `${cp.symbol ?? childId} => ${pp.symbol ?? parentId}`,
+          constraintKind: 'implication_dominance',
+          executionTier,
+          riskState,
+          rejectionReason,
+          underlyingIds: [childId, parentId],
+          childMid: Number(qA.mid.toFixed(6)),
+          parentMid: Number(qB.mid.toFixed(6)),
+          childBid: qA.bid,
+          parentAsk: qB.ask,
+          midViolationBps: Number(midViolationBps.toFixed(2)),
+          grossTakerEdgeBps: Number(grossTakerEdgeBps.toFixed(2)),
+          v2TakerFeeBps: Number((feeProb * 10_000).toFixed(2)),
+          netTakerEdgeBps: Number(netTakerEdgeBps.toFixed(2)),
+          netMakerEdgeBps: Number((netMakerEdgeBps > -9999 ? netMakerEdgeBps : 0).toFixed(2)),
+          effectiveNetEdgeBps: Number(selectedEffectiveEdgeBps.toFixed(2)),
+          minLegVolume24hUsd: Math.round(minVol),
+          legs,
+          executable: false,
+        });
+      }
+    }
+
+    // 3. Binary Complement Parity (Instrument.parityPeerRefs on same venue: P(YES) + P(NO) = 1)
+    const seenParityPairs = new Set();
+    for (const inst of instruments) {
+      const ip = inst.properties ?? {};
+      const instId = inst.ref?.id ?? ip.instrumentId;
+      const peers = Array.isArray(ip.parityPeerRefs) ? ip.parityPeerRefs.filter(Boolean) : [];
+      if (!instId || peers.length !== 1) continue;
+      const peerId = peers[0];
+      if (!peerId || peerId === instId) continue;
+      const pairKey = [instId, peerId].sort().join('|');
+      if (seenParityPairs.has(pairKey)) continue;
+      seenParityPairs.add(pairKey);
+
+      const q1 = quoteByInstrument.get(instId);
+      const q2 = quoteByInstrument.get(peerId);
+      if (!q1 || !q2) continue;
+
+      const grossUnderBps = (1 - (q1.ask + q2.ask)) * 10_000;
+      const feeUnderProb = v2TakerFeeProb(q1.ask, q1.feeRate, q1.feeExponent) + v2TakerFeeProb(q2.ask, q2.feeRate, q2.feeExponent);
+      const netUnderBps = (1 - (q1.ask + q2.ask) - feeUnderProb) * 10_000;
+
+      const grossOverBps = ((q1.bid + q2.bid) - 1) * 10_000;
+      const feeOverProb = v2TakerFeeProb(q1.bid, q1.feeRate, q1.feeExponent) + v2TakerFeeProb(q2.bid, q2.feeRate, q2.feeExponent);
+      const netOverBps = ((q1.bid + q2.bid) - 1 - feeOverProb) * 10_000;
+
+      const chooseOver = netOverBps >= netUnderBps;
+      const grossTakerEdgeBps = chooseOver ? grossOverBps : grossUnderBps;
+      const takerFeeBps = (chooseOver ? feeOverProb : feeUnderProb) * 10_000;
+      const netTakerEdgeBps = chooseOver ? netOverBps : netUnderBps;
+      const minVol = Math.min(q1.volume24hUsd, q2.volume24hUsd);
+      const ruleBlocked = [q1, q2].some((q) => q.ruleBasisRiskLevel === 'high' || q.ruleBasisRiskLevel === 'unknown');
+      const regimeBlocked = [q1, q2].some((q) => blockedRegimes.has(q.regimeState));
+
+      let executionTier = 'no_trade';
+      let riskState = 'rejected';
+      let rejectionReason = 'cost_exceeds_edge';
+      if (ruleBlocked) {
+        executionTier = 'blocked_by_gate';
+        riskState = 'rule_basis_exposed';
+        rejectionReason = 'rule_basis_mismatch';
+      } else if (regimeBlocked) {
+        executionTier = 'blocked_by_gate';
+        riskState = 'rejected';
+        rejectionReason = 'stale_quote';
+      } else if (minVol < minLegVolume24hUsd) {
+        executionTier = 'no_trade';
+        riskState = 'rejected';
+        rejectionReason = 'thin_liquidity';
+      } else if (netTakerEdgeBps >= minNetTakerEdgeBps) {
+        executionTier = 'taker_combinatorial_arb';
+        riskState = 'bounded';
+        rejectionReason = 'none';
+      } else {
+        rejectionReason = grossTakerEdgeBps <= 5 ? 'no_gross_edge' : 'cost_exceeds_edge';
+      }
+
+      pushCandidate({
+        opportunityKey: `comb:parity:${pairKey}`,
+        title: `${q1.outcomeId} + ${q2.outcomeId} Complement Parity`,
+        constraintKind: 'binary_complement_parity',
+        executionTier,
+        riskState,
+        rejectionReason,
+        underlyingIds: [...new Set([q1.underlyingId, q2.underlyingId].filter(Boolean))],
+        sumBid: Number((q1.bid + q2.bid).toFixed(6)),
+        sumAsk: Number((q1.ask + q2.ask).toFixed(6)),
+        grossTakerEdgeBps: Number(grossTakerEdgeBps.toFixed(2)),
+        v2TakerFeeBps: Number(takerFeeBps.toFixed(2)),
+        netTakerEdgeBps: Number(netTakerEdgeBps.toFixed(2)),
+        netMakerEdgeBps: 0,
+        effectiveNetEdgeBps: Number(netTakerEdgeBps.toFixed(2)),
+        minLegVolume24hUsd: Math.round(minVol),
+        legs: [
+          { marketId: q1.marketId, instrumentId: q1.instrumentId, outcomeId: q1.outcomeId, mechanic: 'clob_order', side: chooseOver ? 'sell' : 'buy', quotePrice: chooseOver ? q1.bid : q1.ask, role: 'hedge_taker' },
+          { marketId: q2.marketId, instrumentId: q2.instrumentId, outcomeId: q2.outcomeId, mechanic: 'clob_order', side: chooseOver ? 'sell' : 'buy', quotePrice: chooseOver ? q2.bid : q2.ask, role: 'hedge_taker' },
+          { marketId: q1.marketId, instrumentId: q1.instrumentId, outcomeId: 'COMPLETE_SET', mechanic: chooseOver ? 'ctf_split' : 'ctf_merge', side: chooseOver ? 'mint' : 'merge', quotePrice: 1.0, role: 'atomic_step' },
+        ],
+        executable: false,
+      });
+    }
+
+    candidates.sort((a, b) => b.effectiveNetEdgeBps - a.effectiveNetEdgeBps);
+
+    return {
+      asOf: new Date(refMs).toISOString(),
+      executionVenueCode,
+      scannedMarketCount,
+      actionableTakerCount,
+      actionableMakerCount,
+      blockedByGateCount,
+      rejectedByCostCount,
+      governanceAirgapExecutable: false,
+      opportunities: candidates.slice(0, limit),
+    };
+  }),
 };
