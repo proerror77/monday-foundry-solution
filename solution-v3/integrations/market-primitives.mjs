@@ -1,4 +1,4 @@
-// Canonical financial primitive normalizer & fail-closed Market domain invariant validator for MondayV3 (v3.9.0).
+// Canonical financial primitive normalizer & fail-closed Market domain invariant validator for MondayV3 (v3.10.0).
 //
 // Prevents five structural modeling defects at the ETL / stream-ingestion boundary:
 // 1. Multiplier-wrapped contract tickers (`1000PEPE`, `1000SHIB`, `1000BONK`, `10000SATS`, `1000000MOG`, `kPEPE`)
@@ -19,6 +19,7 @@
 //    - `synthetic_composite` -> requires `syntheticFormula` and >= 2 `componentInstrumentRefs`
 
 const LEADING_MULTIPLIER_RE = /^(1000000|100000|10000|1000)([A-Z][A-Z0-9]{1,23})$/;
+const TRAILING_MULTIPLIER_RE = /^([A-Z][A-Z0-9]{1,23}?)(1000000|100000|10000|1000)$/;
 const KILO_PREFIX_RE = /^k([A-Z][A-Z0-9]{1,23})$/;
 const TRAILING_PRODUCT_SUFFIX_RE = /[-_/](?:SWAP|PERP|PERPETUAL)$/i;
 const TRAILING_QUOTE_RE = /^(.*?)(?:[-_/])?(USDT|USDC|USD|FDUSD|BUSD)$/i;
@@ -79,6 +80,17 @@ export function unwrapQuotedAssetMultiplier(rawSymbol, { stripQuote = false } = 
     };
   }
 
+  const trailMatch = upper.match(TRAILING_MULTIPLIER_RE);
+  if (trailMatch) {
+    return {
+      rawToken: token,
+      canonicalSymbol: trailMatch[1],
+      contractMultiplier: trailMatch[2],
+      wrapped: true,
+      detectedQuote,
+    };
+  }
+
   return {
     rawToken: token,
     canonicalSymbol: upper,
@@ -100,6 +112,169 @@ export function normalizePerpMarketKey(marketKey) {
   const m = raw.match(LEGACY_PERPETUAL_MARKET_KEY_RE);
   if (!m) return raw;
   return canonicalPerpMarketId(m[1], m[2]);
+}
+
+function slugSeriesToken(raw) {
+  return String(raw ?? '')
+    .trim()
+    .replace(/[^A-Za-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .toLowerCase();
+}
+
+export function canonicalVenueSettlementUnitId(venueCode, assetSymbol) {
+  const v = String(venueCode ?? '').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+  const a = String(assetSymbol ?? '').trim().toUpperCase();
+  if (!v || !a) {
+    throw new Error('venueCode and assetSymbol are required to build canonical venue SettlementUnit key');
+  }
+  return `src:unit:${a}-${v}`;
+}
+
+export function canonicalPerpPriceSeriesId(venueCode, venueSymbol) {
+  const v = slugSeriesToken(venueCode);
+  const s = slugSeriesToken(venueSymbol);
+  if (!v || !s) throw new Error('venueCode and venueSymbol are required for canonicalPerpPriceSeriesId');
+  return `${v}-perp-${s}-mid`;
+}
+
+export function canonicalPerpFundingSeriesId(venueCode, venueSymbol) {
+  const v = slugSeriesToken(venueCode);
+  const s = slugSeriesToken(venueSymbol);
+  if (!v || !s) throw new Error('venueCode and venueSymbol are required for canonicalPerpFundingSeriesId');
+  return `${v}-perp-${s}-funding-bps-h`;
+}
+
+/**
+ * Normalizes explicit exchange precision filters or derives conservative positive tick/lot/minNotional
+ * bounds from an observed reference mid-price so perpetual `Market.precisionSpec` is never left null.
+ */
+export function derivePerpPrecisionSpec({ midPrice, explicitPrecision } = {}) {
+  const fmtDec = (val) => {
+    if (typeof val === 'string') {
+      const trimmed = val.trim();
+      if (/^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/.test(trimmed) && Number(trimmed) > 0) {
+        return trimmed;
+      }
+    }
+    const n = Number(val);
+    if (!Number.isFinite(n) || n <= 0) return null;
+    const rawStr = String(n);
+    let formatted;
+    if (/e/i.test(rawStr)) {
+      const [mantissa, expRaw] = rawStr.toLowerCase().split('e');
+      const exp = Number(expRaw);
+      const [intPart, fracPart = ''] = mantissa.split('.');
+      const digits = `${intPart}${fracPart}`;
+      if (exp < 0) {
+        const zeros = -exp - intPart.length;
+        formatted = zeros >= 0
+          ? `0.${'0'.repeat(zeros)}${digits}`.replace(/\.?0+$/, '')
+          : `${digits.slice(0, intPart.length + exp)}.${digits.slice(intPart.length + exp)}`.replace(/\.?0+$/, '');
+      } else {
+        const pad = exp - fracPart.length;
+        formatted = pad >= 0
+          ? `${digits}${'0'.repeat(pad)}`
+          : `${digits.slice(0, intPart.length + exp)}.${digits.slice(intPart.length + exp)}`.replace(/\.?0+$/, '');
+      }
+    } else {
+      formatted = n.toFixed(18).replace(/\.?0+$/, '');
+    }
+    return /^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/.test(formatted) && Number(formatted) > 0 ? formatted : null;
+  };
+  if (explicitPrecision && typeof explicitPrecision === 'object') {
+    const tick = fmtDec(explicitPrecision.tickSize ?? explicitPrecision.priceTick);
+    const lot = fmtDec(explicitPrecision.lotSize ?? explicitPrecision.qtyStep ?? explicitPrecision.stepSize);
+    const minQty = fmtDec(explicitPrecision.minOrderQty ?? lot);
+    const minNotional = fmtDec(explicitPrecision.minNotional ?? explicitPrecision.minNotionalUsd ?? '5');
+    if (tick && lot) {
+      return {
+        tickSize: tick,
+        lotSize: lot,
+        ...(minQty ? { minOrderQty: minQty } : {}),
+        ...(minNotional ? { minNotional } : {}),
+      };
+    }
+  }
+  const px = Number(midPrice);
+  if (!Number.isFinite(px) || px <= 0) {
+    return {
+      tickSize: '0.0001',
+      lotSize: '0.001',
+      minOrderQty: '0.001',
+      minNotional: '5',
+    };
+  }
+  let tickSize = '0.000001';
+  let lotSize = '1';
+  if (px >= 10_000) {
+    tickSize = '0.1';
+    lotSize = '0.001';
+  } else if (px >= 100) {
+    tickSize = '0.01';
+    lotSize = '0.01';
+  } else if (px >= 1) {
+    tickSize = '0.0001';
+    lotSize = '0.1';
+  } else if (px >= 0.01) {
+    tickSize = '0.00001';
+    lotSize = '1';
+  } else {
+    tickSize = '0.0000001';
+    lotSize = '100';
+  }
+  return {
+    tickSize,
+    lotSize,
+    minOrderQty: lotSize,
+    minNotional: '5',
+  };
+}
+
+/**
+ * Automatically wires bidirectional `parityPeerRefs` (`InstrumentParity`) between `spot` and `perpetual`
+ * `Instrument` records sharing the same canonical `underlyingRef`.
+ */
+export function wireSpotPerpInstrumentParity(instruments = []) {
+  const byUnderlying = new Map();
+  for (const inst of instruments) {
+    const p = inst?.properties ?? inst;
+    const id = inst?.key ?? inst?.ref?.id ?? p?.instrumentId;
+    if (!id || !p?.underlyingRef) continue;
+    if (p.productKind !== 'spot' && p.productKind !== 'perpetual') continue;
+    let bucket = byUnderlying.get(p.underlyingRef);
+    if (!bucket) {
+      bucket = { spot: [], perp: [] };
+      byUnderlying.set(p.underlyingRef, bucket);
+    }
+    if (p.productKind === 'spot') bucket.spot.push({ id, props: p });
+    else bucket.perp.push({ id, props: p });
+  }
+  let wiredEdges = 0;
+  for (const { spot, perp } of byUnderlying.values()) {
+    if (!spot.length || !perp.length) continue;
+    for (const s of spot) {
+      const peers = new Set(Array.isArray(s.props.parityPeerRefs) ? s.props.parityPeerRefs : []);
+      for (const p of perp) {
+        if (p.id !== s.id && !peers.has(p.id)) {
+          peers.add(p.id);
+          wiredEdges += 1;
+        }
+      }
+      s.props.parityPeerRefs = [...peers].sort();
+    }
+    for (const p of perp) {
+      const peers = new Set(Array.isArray(p.props.parityPeerRefs) ? p.props.parityPeerRefs : []);
+      for (const s of spot) {
+        if (s.id !== p.id && !peers.has(s.id)) {
+          peers.add(s.id);
+          wiredEdges += 1;
+        }
+      }
+      p.props.parityPeerRefs = [...peers].sort();
+    }
+  }
+  return wiredEdges;
 }
 
 function slugifyEventQuestion(question, fallbackSeed) {
@@ -304,6 +479,9 @@ export function buildCanonicalLinearPerpRecords({
   fundingIntervalSeconds = 28_800,
   feePpm,
   precisionSpec,
+  midPrice,
+  priceSeriesId,
+  fundingSeriesId,
   status = 'trading',
 }) {
   if (!venueId || !venueCode || !venueSymbol) {
@@ -321,9 +499,14 @@ export function buildCanonicalLinearPerpRecords({
   const underlyingId = `src:underlying:${baseSym}`;
   const quoteAnchorId = `src:underlying:${quoteAnchor}`;
   const settleUnderlyingId = `src:underlying:${settleSym}`;
-  const quoteUnitId = `src:unit:${settleSym}-${String(venueCode).toUpperCase()}`;
+  const quoteUnitId = canonicalVenueSettlementUnitId(venueCode, settleSym);
   const instrumentId = `src:instrument:perpetual:${instCode}-${instSettle}`;
   const marketId = canonicalPerpMarketId(venueCode, venueSymbol);
+  const resolvedPrecision = precisionSpec
+    ? derivePerpPrecisionSpec({ midPrice, explicitPrecision: precisionSpec })
+    : (midPrice !== undefined ? derivePerpPrecisionSpec({ midPrice }) : null);
+  const resolvedPriceSeriesId = priceSeriesId || canonicalPerpPriceSeriesId(venueCode, venueSymbol);
+  const resolvedFundingSeriesId = fundingSeriesId || canonicalPerpFundingSeriesId(venueCode, venueSymbol);
 
   const underlying = {
     key: underlyingId,
@@ -389,9 +572,9 @@ export function buildCanonicalLinearPerpRecords({
           : {}),
       },
       ...(typeof feePpm === 'number' ? { feePpm } : {}),
-      ...(precisionSpec ? { precisionSpec } : {}),
-      priceSeriesRef: { sync: 'market-mid-price', seriesId: marketId, valueKind: 'numeric', unit: 'quote_price' },
-      fundingSeriesRef: { sync: 'market-funding-rate-bps-per-hour', seriesId: marketId, valueKind: 'numeric', unit: 'bps_per_hour' },
+      ...(resolvedPrecision ? { precisionSpec: resolvedPrecision } : {}),
+      priceSeriesRef: { sync: 'market-mid-price', seriesId: resolvedPriceSeriesId, valueKind: 'numeric', unit: 'quote_price' },
+      fundingSeriesRef: { sync: 'market-funding-rate-bps-per-hour', seriesId: resolvedFundingSeriesId, valueKind: 'numeric', unit: 'bps_per_hour' },
     },
   };
 
@@ -460,9 +643,11 @@ export function validateMarketDomainInvariants({
     }
   }
 
+  const unitsById = new Map();
   for (const raw of settlementUnits) {
     const p = getProps(raw);
     const id = getId(raw, 'unitId');
+    unitsById.set(id, p);
     const idToken = String(id).split(':').pop() ?? '';
     const headSym = idToken.split(/[-_/]/)[0] ?? '';
     if (headSym && unwrapQuotedAssetMultiplier(headSym).wrapped) {
@@ -479,6 +664,14 @@ export function validateMarketDomainInvariants({
         type: 'SettlementUnit',
         id,
         detail: `CEX ledger SettlementUnit '${id}' must not populate chainId or contractAddress`,
+      });
+    }
+    if (p.custodyModel === 'cex_ledger' && !p.custodyVenueRef) {
+      violations.push({
+        code: 'unscoped_cex_ledger_settlement_unit',
+        type: 'SettlementUnit',
+        id,
+        detail: `CEX ledger SettlementUnit '${id}' must declare custodyVenueRef to enforce per-exchange ledger isolation`,
       });
     }
   }
@@ -585,6 +778,17 @@ export function validateMarketDomainInvariants({
         });
       } else {
         seenVenueSymbols.set(pairKey, id);
+      }
+    }
+    if (p.venueRef && p.quoteUnitRef && unitsById.has(p.quoteUnitRef)) {
+      const qu = unitsById.get(p.quoteUnitRef);
+      if (qu?.custodyModel === 'cex_ledger' && qu.custodyVenueRef && qu.custodyVenueRef !== p.venueRef) {
+        violations.push({
+          code: 'cross_venue_custody_unit_leak',
+          type: 'Market',
+          id,
+          detail: `Market '${id}' on venue '${p.venueRef}' references CEX SettlementUnit '${p.quoteUnitRef}' custodied by different venue '${qu.custodyVenueRef}'`,
+        });
       }
     }
   }

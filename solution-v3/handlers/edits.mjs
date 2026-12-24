@@ -282,8 +282,10 @@ export function createEdits({ domainRelations }) {
         if (receiptPayloadDigest) patch.observedDigest = receiptPayloadDigest;
         patch.syncDriftStatus = 'in_sync';
       } else if (toState === 'Retired') {
+        const retiredIso = receiptObservedAt ?? new Date().toISOString();
         patch.observedState = 'retired';
-        patch.observedAt = receiptObservedAt ?? new Date().toISOString();
+        patch.observedAt = retiredIso;
+        patch.retiredAt = doc.properties?.retiredAt ?? retiredIso;
         if (receiptPayloadDigest) patch.observedDigest = receiptPayloadDigest;
         patch.syncDriftStatus = 'in_sync';
       } else if (toState === 'ActivationFailed') {
@@ -702,7 +704,7 @@ export function createEdits({ domainRelations }) {
     RegisterPlaybookProgram({
       programId, title, archetype, paradigm, objective, codeDigest, factorAstJson,
       modelArtifactResourceId, toxicityGuardMode = 'off', legFailurePolicy,
-      maxLegUnhedgedMs = 500, studyRef, baselineProgramRef,
+      maxLegUnhedgedMs = 500, studyRef, baselineProgramRef, primaryEvaluationRef,
       targetUnderlyingRefs = [], addressedDirectiveRefs = [],
     }, context) {
       assertGovernanceKey('PlaybookProgram', programId);
@@ -717,6 +719,7 @@ export function createEdits({ domainRelations }) {
           codeDigest,
           ...(studyRef ? { studyRef } : {}),
           ...(baselineProgramRef ? { baselineProgramRef } : {}),
+          ...(primaryEvaluationRef ? { primaryEvaluationRef } : {}),
           ...(factorAstJson ? { factorAstJson } : {}),
           ...(modelArtifactResourceId ? { modelArtifactResourceId } : {}),
           executionRules: {
@@ -738,6 +741,12 @@ export function createEdits({ domainRelations }) {
           const bRef = { type: 'PlaybookProgram', id: baselineProgramRef };
           if (await tryRead(graph, bRef)) {
             await graph.link({ type: 'PlaybookProgramBaseline', from: progRef, to: bRef });
+          }
+        }
+        if (primaryEvaluationRef) {
+          const eRef = { type: 'EvaluationReport', id: primaryEvaluationRef };
+          if (await tryRead(graph, eRef)) {
+            await graph.link({ type: 'PlaybookProgramEvaluation', from: progRef, to: eRef });
           }
         }
         for (const uId of targetUnderlyingRefs) {

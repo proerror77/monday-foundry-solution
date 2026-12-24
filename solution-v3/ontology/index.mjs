@@ -1,4 +1,4 @@
-// MondayV3 (v3.9.0): True Ontology-Driven Quantitative Trading Brain & Rust Compiler Control Plane.
+// MondayV3 (v3.10.0): True Ontology-Driven Quantitative Trading Brain & Rust Compiler Control Plane.
 // 28 Pure Business Objects (+ OntologyScenario + 5 active Machinery ProcessLog types) across 7 Chinese Domains,
 // 7 Polymorphic Domain Interfaces (+ Scenario + DecisionRecord + DecisionOutcomeObservation + ProcessLog),
 // Multi-Cloud Native Foundry Resources decoupling, Algebraic ObjectSets, and Rust 4-Archetype Compiler.
@@ -123,7 +123,7 @@ const dataSources = Object.keys(V3_SOURCES).map((name) => {
 
 export const document = {
   id: 'MondayV3',
-  version: '3.9.0',
+  version: '3.10.0',
   sharedProperties: SHARED_PROPERTIES,
   valueTypes: VALUE_TYPES,
   structTypes: STRUCT_TYPES,

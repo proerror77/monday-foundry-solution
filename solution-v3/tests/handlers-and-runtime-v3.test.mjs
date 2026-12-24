@@ -3212,3 +3212,167 @@ test('3.9.0 OAG Capacity & Square-Root Market Impact Counterfactual (SimulateMan
   assert.equal(tooBig.scaleVerdict, 'reject_exceeds_participation_cap');
   assert.equal(tooBig.withinRiskPolicy, false);
 });
+
+test('3.10.0 CompileMandateToRustBundle consumes Market.contractSpec and enforces venue-level margin/settlement gates + RegisterPlaybookProgram primaryEvaluationRef & Mandate retiredAt', async () => {
+  const g = mockGraph({
+    'ExecutionVenue:src:market:bybit': {
+      venueId: 'src:market:bybit',
+      venueCode: 'bybit',
+      exchangeModel: 'cex',
+      status: 'active',
+      capabilities: { supportsPostOnly: true, supportsBatchOrders: true },
+    },
+    'Underlying:src:underlying:USDT': { underlyingId: 'src:underlying:USDT', symbol: 'USDT', kind: 'crypto_asset' },
+    'Underlying:src:underlying:USD': { underlyingId: 'src:underlying:USD', symbol: 'USD', kind: 'fiat' },
+    'SettlementUnit:src:unit:USDT-BYBIT': {
+      unitId: 'src:unit:USDT-BYBIT',
+      underlyingRef: 'src:underlying:USDT',
+      custodyVenueRef: 'src:market:bybit',
+      custodyModel: 'cex_ledger',
+    },
+    'Instrument:src:instrument:perpetual:BTC-USD': {
+      instrumentId: 'src:instrument:perpetual:BTC-USD',
+      quoteUnderlyingRef: 'src:underlying:USD',
+      productKind: 'perpetual',
+      payoffShape: 'linear',
+      status: 'trading',
+      derivativeSpec: { underlyingAssetId: 'BTC', settlementAssetId: 'USD', payoff: 'linear', contractMultiplier: '1' },
+    },
+    'Instrument:src:instrument:perpetual:PEPE-USD': {
+      instrumentId: 'src:instrument:perpetual:PEPE-USD',
+      quoteUnderlyingRef: 'src:underlying:USD',
+      productKind: 'perpetual',
+      payoffShape: 'linear',
+      status: 'trading',
+      derivativeSpec: { underlyingAssetId: 'PEPE', settlementAssetId: 'USD', payoff: 'linear', contractMultiplier: '1' },
+    },
+    'Market:src:market:mkt:bybit:perp:BTCUSDT': {
+      marketId: 'src:market:mkt:bybit:perp:BTCUSDT',
+      venueRef: 'src:market:bybit',
+      instrumentRef: 'src:instrument:perpetual:BTC-USD',
+      quoteUnitRef: 'src:unit:USDT-BYBIT',
+      venueSymbol: 'BTCUSDT',
+      marketMechanism: 'order_book',
+      status: 'trading',
+      contractSpec: { contractMultiplier: '1', settlementAssetId: 'USDT', quoteCurrency: 'USDT', marginMode: 'linear', fundingIntervalSeconds: 28800 },
+      precisionSpec: { tickSize: '0.1', lotSize: '0.001', minOrderQty: '0.001', minNotional: '5' },
+    },
+    'Market:src:market:mkt:bybit:perp:1000PEPEUSDT': {
+      marketId: 'src:market:mkt:bybit:perp:1000PEPEUSDT',
+      venueRef: 'src:market:bybit',
+      instrumentRef: 'src:instrument:perpetual:PEPE-USD',
+      quoteUnitRef: 'src:unit:USDT-BYBIT',
+      venueSymbol: '1000PEPEUSDT',
+      marketMechanism: 'order_book',
+      status: 'trading',
+      contractSpec: { contractMultiplier: '1000', settlementAssetId: 'USDT', quoteCurrency: 'USDT', marginMode: 'linear', fundingIntervalSeconds: 14400 },
+      precisionSpec: { tickSize: '0.00001', lotSize: '100', minOrderQty: '100', minNotional: '5' },
+    },
+    'RiskPolicy:gov:risk:xs': {
+      policyId: 'gov:risk:xs',
+      allowLiveExecution: false,
+      maxOrderNotionalUsd: 500,
+      maxSlippageBps: 12,
+      dailyKillSwitchPct: -3,
+    },
+    'PlaybookProgram:gov:prog:xs': {
+      programId: 'gov:prog:xs',
+      archetype: 'TargetExposure',
+      paradigm: 'trend_alpha',
+      upstreamHealth: 'healthy',
+      executionRules: { legFailurePolicy: 'passive_flatten' },
+      codeDigest: SHA_A,
+    },
+    'ExecutionReceipt:gov:rcpt:retire': {
+      receiptId: 'gov:rcpt:retire',
+      mandateRef: 'gov:m:xs-contract-spec',
+      operationId: 'monday-executor:RetireMandate',
+      status: 'retired',
+      sequence: 2,
+      observedAt: '2026-12-24T03:00:00.000Z',
+      payloadDigest: SHA_A,
+    },
+    'TradingMandate:gov:m:xs-contract-spec': {
+      mandateId: 'gov:m:xs-contract-spec',
+      programRef: 'gov:prog:xs',
+      portfolioRef: 'gov:port:xs',
+      riskPolicyRef: 'gov:risk:xs',
+      computeEndpointResourceId: 'gcp-tyo-control-plane',
+      environment: 'shadow',
+      state: 'RetirementRequested',
+      desiredState: 'retired',
+      observedState: 'retired',
+      syncDriftStatus: 'in_sync',
+      allocatedCapital: { assetId: 'USDT', amount: '1000' },
+      targetMarketRefs: ['src:market:mkt:bybit:perp:BTCUSDT', 'src:market:mkt:bybit:perp:1000PEPEUSDT'],
+      configDigest: SHA_A,
+      observedDigest: SHA_A,
+    },
+    'EvaluationReport:gov:eval:pass-1': {
+      evaluationId: 'gov:eval:pass-1',
+      conclusion: 'meets_objectives',
+    },
+  });
+
+  const compiled = await queries.CompileMandateToRustBundle(
+    { mandate: { type: 'TradingMandate', id: 'gov:m:xs-contract-spec' } },
+    { objects: g.objects },
+  );
+  assert.equal(compiled.compatible, true, JSON.stringify(compiled.compatibilityIssues));
+  const pepeContract = compiled.runtimeContract.marketContracts.find((c) => c.symbol === '1000PEPEUSDT');
+  assert.deepEqual(pepeContract, {
+    marketId: 'src:market:mkt:bybit:perp:1000PEPEUSDT',
+    venueId: 'src:market:bybit',
+    symbol: '1000PEPEUSDT',
+    contractMultiplier: 1000,
+    settlementAsset: 'USDT',
+    marginMode: 'linear',
+    fundingIntervalSeconds: 14400,
+  });
+
+  // Inverse marginMode or BTC settlement on Market.contractSpec must fail closed even when Instrument is 1x USD linear
+  g.records.get('Market:src:market:mkt:bybit:perp:1000PEPEUSDT').marginMode = undefined;
+  g.records.get('Market:src:market:mkt:bybit:perp:1000PEPEUSDT').contractSpec = {
+    contractMultiplier: '1000',
+    settlementAssetId: 'BTC',
+    marginMode: 'inverse',
+  };
+  const rejected = await queries.CompileMandateToRustBundle(
+    { mandate: { type: 'TradingMandate', id: 'gov:m:xs-contract-spec' } },
+    { objects: g.objects },
+  );
+  assert.equal(rejected.compatible, false);
+  assert.ok(rejected.compatibilityIssues.some((i) => i.startsWith('unsupported_xs_market_margin_mode:')));
+  assert.ok(rejected.compatibilityIssues.some((i) => i.startsWith('unsupported_xs_market_settlement_asset:')));
+
+  // RegisterPlaybookProgram validates and links primaryEvaluationRef, and RecordMandateRetired stamps retiredAt
+  assert.equal(
+    await guards.CanRegisterPlaybookProgram({ programId: 'gov:prog:new', primaryEvaluationRef: 'gov:eval:missing' }, { objects: g.objects }),
+    false,
+  );
+  assert.equal(
+    await guards.CanRegisterPlaybookProgram({ programId: 'gov:prog:new', primaryEvaluationRef: 'gov:eval:pass-1' }, { objects: g.objects }),
+    true,
+  );
+  await edits.RegisterPlaybookProgram({
+    programId: 'gov:prog:new',
+    title: 'New Lineage Program',
+    archetype: 'TargetExposure',
+    paradigm: 'trend_alpha',
+    objective: 'Test lineage',
+    codeDigest: SHA_A,
+    legFailurePolicy: 'passive_flatten',
+    primaryEvaluationRef: 'gov:eval:pass-1',
+    addressedDirectiveRefs: [],
+  }, g.context('operator'));
+  assert.ok(g.createdLinks.some((e) => e.type === 'PlaybookProgramEvaluation' && e.from.id === 'gov:prog:new' && e.to.id === 'gov:eval:pass-1'));
+
+  await edits.RecordMandateRetired({
+    mandate: { type: 'TradingMandate', id: 'gov:m:xs-contract-spec' },
+    receipt: { type: 'ExecutionReceipt', id: 'gov:rcpt:retire' },
+  }, g.context('operator'));
+  assert.equal(
+    g.records.get('TradingMandate:gov:m:xs-contract-spec').properties.retiredAt,
+    '2026-12-24T03:00:00.000Z',
+  );
+});

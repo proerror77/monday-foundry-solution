@@ -149,6 +149,10 @@ export const strategyDomain = domain(
         ui('5 窗口滚动 16s Markout', '风控与毒流监测'),
       ),
       observedAt: sharedField('eventAt', false, ui('最近心跳时间', '时间与证据')),
+      retiredAt: valueField('作战令正式退役归档时间', 'UtcTimestamp', false, ui('退役归档时间', '时间与证据', {
+        visibleWhenField: 'state',
+        visibleWhenEquals: 'Retired',
+      })),
       interfaces: {
         RiskBearing: { properties: { riskState: 'state' }, links: {}, actions: {} },
         Reviewable: reviewableImpl('reviews'),

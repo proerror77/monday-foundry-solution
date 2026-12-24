@@ -169,8 +169,7 @@ export function buildR36TsmomShadowV3Batches(remote, nowMs = Date.now(), opts = 
   const feedHealthy = restOk && validSyms >= totalSyms && barLagSec >= 0 && barLagSec <= 7_200;
 
   const programId = 'src:program:r36-tsmom-majors-shadow';
-  const hourBucket = nowIso.slice(0, 13);
-  const receiptId = `src:receipt:r36-tsmom-shadow:${hourBucket}`;
+  const receiptId = 'src:receipt:r36-tsmom-shadow:latest';
 
   const programs = [{
     key: programId,
@@ -234,7 +233,7 @@ export function buildR36TsmomShadowV3Batches(remote, nowMs = Date.now(), opts = 
     const portfolioId = `src:portfolio:r36-tsmom-shadow:${meta.slug}`;
     const accountId = `src:account:bybit:r36-tsmom-shadow:${meta.slug}`;
     const mandateId = `src:mandate:r36-tsmom-shadow:${meta.slug}`;
-    const telemetryId = `src:telemetry:r36-tsmom-shadow:${meta.slug}:${hourBucket}`;
+    const telemetryId = `src:telemetry:r36-tsmom-shadow:${meta.slug}:latest`;
 
     const eqUsd = Number(bk.equity_usd ?? 1000);
     const netPnlUsd = eqUsd - 1000;
@@ -254,6 +253,11 @@ export function buildR36TsmomShadowV3Batches(remote, nowMs = Date.now(), opts = 
         benchmark: meta.benchmark,
         status: 'active',
         navUsd: eqUsd,
+        riskProfile: {
+          netDeltaUsd: Number((netExp * eqUsd).toFixed(2)),
+          marginBufferRatio: 5.0,
+          maxDrawdownPct: maxDdPct,
+        },
         equitySeriesRef: { sync: 'portfolio-equity-usd', seriesId: portfolioId, valueKind: 'numeric', unit: 'base_asset' },
       },
     });
@@ -281,7 +285,7 @@ export function buildR36TsmomShadowV3Batches(remote, nowMs = Date.now(), opts = 
       properties: {
         title: `R36 TSMOM Shadow USDT Equity ${meta.slug} ($${eqUsd.toFixed(2)})`,
         accountRef: accountId,
-        settlementUnitRef: 'src:unit:USDT-CEX',
+        settlementUnitRef: 'src:unit:USDT-BYBIT',
         amount: { assetId: 'USDT', amount: decSigned(eqUsd) },
         available: { assetId: 'USDT', amount: decSigned(eqUsd) },
         asOf: updatedAt,
@@ -313,6 +317,11 @@ export function buildR36TsmomShadowV3Batches(remote, nowMs = Date.now(), opts = 
         observedDigest: paramDigest,
         requestedBy: 'operator',
         observedAt: updatedAt,
+        riskProfile: {
+          netDeltaUsd: Number((netExp * eqUsd).toFixed(2)),
+          marginBufferRatio: 5.0,
+          maxDrawdownPct: maxDdPct,
+        },
         netBpsSeriesRef: { sync: 'mandate-net-bps', seriesId: mandateId, valueKind: 'numeric', unit: 'bps' },
         state: 'ShadowProbing',
       },
@@ -320,6 +329,18 @@ export function buildR36TsmomShadowV3Batches(remote, nowMs = Date.now(), opts = 
 
     const rawBookStartedAt = isoOr(bk.started_at, startedAt);
     const bookStartedAt = Date.parse(rawBookStartedAt) <= updatedMs ? rawBookStartedAt : updatedAt;
+    const hasExplicitComponents = bk.cumulative_price_pnl_usd !== undefined
+      || bk.cumulative_funding_pnl_usd !== undefined
+      || bk.cumulative_fee_maker_usd !== undefined;
+    const pricePnlUsd = hasExplicitComponents
+      ? Number(bk.cumulative_price_pnl_usd ?? 0)
+      : netPnlUsd;
+    const fundingPnlUsd = hasExplicitComponents
+      ? Number(bk.cumulative_funding_pnl_usd ?? 0)
+      : 0;
+    const makerFeeUsd = hasExplicitComponents
+      ? Math.max(0, Number(bk.cumulative_fee_maker_usd ?? 0))
+      : 0;
 
     telemetry.push({
       key: telemetryId,
@@ -341,6 +362,11 @@ export function buildR36TsmomShadowV3Batches(remote, nowMs = Date.now(), opts = 
           maxDrawdownPct: maxDdPct,
           netPnl: decSigned(netPnlUsd),
           quoteAsset: 'USDT',
+        },
+        pnlAttribution: {
+          deltaPnlUsd: Number(pricePnlUsd.toFixed(4)),
+          carryFundingPnlUsd: Number(fundingPnlUsd.toFixed(4)),
+          frictionCostUsd: Number(makerFeeUsd.toFixed(4)),
         },
         selectivity: {
           evaluatedArmedSignals: Math.max(rebalCount, tickCount),
@@ -370,7 +396,7 @@ export function buildR36TsmomShadowV3Batches(remote, nowMs = Date.now(), opts = 
   ];
 
   return {
-    ontologyVersion: '3.5.8',
+    ontologyVersion: '3.10.0',
     nowIso,
     updatedAt,
     startedAt,

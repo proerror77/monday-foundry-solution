@@ -220,7 +220,7 @@ export function buildV3OperationsSpec() {
         'syncDriftStatus', 'heartbeatAgeSeconds', 'allocatedCapital',
         'computeEndpointResourceId', 'candidateBundleResourceId', 'requestedBy',
         'configDigest', 'observedDigest', 'riskState', 'reviewCount',
-        'riskProfile', 'netBpsSeriesRef', 'markout16sAvg5', 'observedAt',
+        'riskProfile', 'netBpsSeriesRef', 'markout16sAvg5', 'observedAt', 'retiredAt',
       ],
       links: [
         'program', 'portfolio', 'marginAccounts', 'targetMarkets', 'riskPolicy',
@@ -424,6 +424,15 @@ export function buildV3OperationsSpec() {
   // True Algebraic Object Sets powered by @mdn-foundry/engine `setExpressionSchema`
   const savedObjectSets = [
     {
+      name: '在役前线驻场作战令总览动态集 (排除已退役归档历史实例)',
+      mode: 'dynamic',
+      expression: {
+        op: 'difference',
+        left: { op: 'query', query: { type: 'TradingMandate' } },
+        right: { op: 'query', query: { type: 'TradingMandate', where: { state: 'Retired' } } },
+      },
+    },
+    {
       name: '跨市场盲区差集 (活跃市场 \\ 已派驻作战令覆盖市场)',
       mode: 'dynamic',
       expression: {
@@ -586,6 +595,14 @@ export function buildV3OperationsSpec() {
             },
             path: [{ link: 'program' }, { link: 'mandates' }],
           },
+          {
+            op: 'traverse',
+            set: {
+              op: 'query',
+              query: { type: 'EvaluationReport', where: { conclusion: 'does_not_meet' } },
+            },
+            path: [{ link: 'promotedPrograms' }, { link: 'mandates' }],
+          },
         ],
       },
     },
@@ -619,6 +636,14 @@ export function buildV3OperationsSpec() {
                 query: { type: 'EvaluationReport', where: { conclusion: 'does_not_meet' } },
               },
               path: [{ link: 'program' }, { link: 'mandates' }],
+            },
+            {
+              op: 'traverse',
+              set: {
+                op: 'query',
+                query: { type: 'EvaluationReport', where: { conclusion: 'does_not_meet' } },
+              },
+              path: [{ link: 'promotedPrograms' }, { link: 'mandates' }],
             },
           ],
         },
@@ -753,7 +778,7 @@ export function buildV3OperationsSpec() {
 
   return {
     ontology: 'MondayV3',
-    version: '3.9.0',
+    version: '3.10.0',
     multiCloudComputeEndpoints: V3_MULTI_CLOUD_ENDPOINTS,
     pipelineSyncSchedules,
     dataHealthChecks: V3_DATA_HEALTH_CHECKS,

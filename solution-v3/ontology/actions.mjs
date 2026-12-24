@@ -79,6 +79,7 @@ export const V3_ACTIONS = [
       linkTypes: [
         'PlaybookProgramStudy',
         'PlaybookProgramBaseline',
+        'PlaybookProgramEvaluation',
         'PlaybookProgramUnderlyings',
         'PlaybookProgramDirectives',
         'TradingMandateProgram',
@@ -548,6 +549,7 @@ export const V3_ACTIONS = [
         maxLegUnhedgedMs: { type: 'integer', minimum: 0 },
         studyRef: key,
         baselineProgramRef: key,
+        primaryEvaluationRef: key,
         targetUnderlyingRefs: { type: 'array', items: key },
         addressedDirectiveRefs: { type: 'array', items: key },
       },
@@ -565,8 +567,9 @@ export const V3_ACTIONS = [
           programId: p('programId'),
           studyRef: p('studyRef'),
           baselineProgramRef: p('baselineProgramRef'),
+          primaryEvaluationRef: p('primaryEvaluationRef'),
         },
-        message: '若指定 studyRef 或 baselineProgramRef，所引用对象必须存在且 baselineProgramRef 不可指向自身',
+        message: '若指定 studyRef、baselineProgramRef 或 primaryEvaluationRef，所引用对象必须存在且 baselineProgramRef 不可指向自身',
       },
       {
         function: 'ProgramAddressesActiveDirectives',

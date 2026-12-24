@@ -180,7 +180,10 @@ export const tradingDomain = domain(
       windowFrom: sharedField('windowFrom', true, ui('统计窗口起点', '观测窗口')),
       windowTo: sharedField('windowTo', true, ui('统计窗口终点', '观测窗口', { prominent: true })),
       performance: structField('窗口期净收益、胜率、回撤与点差指标', 'PerformanceMetrics', true, ui('窗口绩效指标', '执行绩效与归因')),
-      markouts: structField('成交后 [0,1,2,4,8,16] 秒微价格逆向选择曲线（判断毒流收割的金标准）', 'MarkoutProfile', false, ui('0s~16s 逆向选择 Markout', '执行绩效与归因')),
+      markouts: structField('成交后 [0,1,2,4,8,16] 秒微价格逆向选择曲线（判断毒流收割的金标准）', 'MarkoutProfile', false, ui('0s~16s 逆向选择 Markout', '执行绩效与归因', {
+        visibleWhenField: 'environment',
+        visibleWhenNotIn: 'shadow',
+      })),
       selectivity: structField('挂吃单成交选择性、撤单竞态、单腿自救与 Bundle 回滚计数', 'SelectivityStats', false, ui('信号与成交选择性统计', '微观行为与门禁')),
       feedHealth: structField('行情门禁断流、OMS 拒单与链上重组统计', 'FeedHealthSummary', false, ui('行情健康与拒单统计', '微观行为与门禁')),
       pnlAttribution: structField('五维盈亏归因（Delta / Gamma / Vega / 资金费Carry / 价差捕获 − 全摩擦成本）', 'PnlAttributionSpec', false, ui('五维盈亏归因拆解', '执行绩效与归因')),

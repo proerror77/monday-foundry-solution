@@ -723,7 +723,7 @@ export const GUARD_FUNCTIONS = [
   },
   {
     apiName: 'CanRegisterPlaybookProgram',
-    description: '校验新登记 PlaybookProgram 若绑定 studyRef 或 baselineProgramRef，目标对象必须真实存在且 baselineProgramRef 不可指向自身',
+    description: '校验新登记 PlaybookProgram 若绑定 studyRef、baselineProgramRef 或 primaryEvaluationRef，目标对象必须真实存在且 baselineProgramRef 不可指向自身',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -732,10 +732,11 @@ export const GUARD_FUNCTIONS = [
         programId: key,
         studyRef: key,
         baselineProgramRef: key,
+        primaryEvaluationRef: key,
       },
     },
     returns: { type: 'boolean' },
-    dependencies: { objectTypes: ['PlaybookProgram', 'Study'] },
+    dependencies: { objectTypes: ['PlaybookProgram', 'Study', 'EvaluationReport'] },
     typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
   },
   {
@@ -1219,6 +1220,7 @@ export const EDIT_FUNCTIONS = [
         maxLegUnhedgedMs: { type: 'integer', minimum: 0 },
         studyRef: key,
         baselineProgramRef: key,
+        primaryEvaluationRef: key,
         targetUnderlyingRefs: { type: 'array', items: key },
         addressedDirectiveRefs: { type: 'array', items: key },
       },
