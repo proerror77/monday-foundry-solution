@@ -481,11 +481,13 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
       required: ['opportunity'],
       properties: {
         opportunity: objRef('Opportunity'),
+        asOf: instant,
+        maxCheckpointAgeSeconds: { type: 'integer', minimum: 30, maximum: 86_400 },
       },
     },
     returns: { type: 'object' },
     dependencies: {
-      objectTypes: ['Opportunity', 'OpportunityLeg', 'ExecutionVenue', 'Market', 'Instrument', 'Underlying', 'OperationalReview'],
+      objectTypes: ['Opportunity', 'OpportunityLeg', 'ExecutionVenue', 'Market', 'MarketRegime', 'Instrument', 'Underlying', 'OperationalReview'],
     },
     typeClasses: [{ kind: 'function-kind', name: 'workflow-validation' }],
   },

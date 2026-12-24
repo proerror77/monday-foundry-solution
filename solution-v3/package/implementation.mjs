@@ -4280,7 +4280,9 @@ const queries = {
         const instId = inst.ref?.id ?? inst.properties?.instrumentId;
         if (targetInstrumentIds !== null && !targetInstrumentIds.has(instId)) continue;
         const ip = inst.properties ?? {};
+        if (ip.status && ip.status !== 'trading') continue;
         const predSpec = ip.predictionSpec ?? {};
+        if (predSpec.resolutionState && predSpec.resolutionState !== 'open') continue;
         const outcomeCode = String(predSpec.outcomeId ?? '').trim().toUpperCase();
         const isAway = awayTeam && outcomeCode === awayTeam;
         const isHome = homeTeam && outcomeCode === homeTeam;
@@ -4302,7 +4304,7 @@ const queries = {
           if (!Number.isFinite(mid)) continue;
           const vDoc = venueById.get(mkt.properties?.venueRef);
           const vp = vDoc?.properties ?? {};
-          if (vp.status && vp.status !== 'active') continue;
+          if (!vDoc || (vp.status && vp.status !== 'active')) continue;
           const vCode = String(vp.venueCode ?? mkt.properties?.venueRef ?? '').toLowerCase();
           if (vCode === executionVenueCode && hasBook) {
             execQuote = {
@@ -4486,7 +4488,19 @@ const queries = {
     };
   }),
 
-  ValidatePredictionOpportunityTriage: scenarioSafe(async ({ opportunity }, { objects }) => {
+  ValidatePredictionOpportunityTriage: scenarioSafe(async (input = {}, { objects }) => {
+    const { opportunity, asOf, maxCheckpointAgeSeconds } = input;
+    const hasExplicitAsOf = asOf !== undefined && asOf !== null && String(asOf).trim() !== '';
+    const refMs = hasExplicitAsOf ? Date.parse(asOf) : Date.now();
+    if (!Number.isFinite(refMs)) {
+      throw new Error(`Invalid asOf timestamp: ${asOf}`);
+    }
+    const maxCheckpointAgeMs = (
+      Number.isFinite(maxCheckpointAgeSeconds) && maxCheckpointAgeSeconds > 0
+        ? maxCheckpointAgeSeconds
+        : 300
+    ) * 1000;
+
     const doc = await objects.read(opportunity);
     const p = doc.properties ?? {};
     const legs = await objects.follow(opportunity, 'legs');
@@ -4509,20 +4523,75 @@ const queries = {
     }
     if (netEdgeBps === null) issues.push('missing_edge_or_cost_metrics');
 
+    const latestRegimeByMarket = new Map();
+    if (riskState === 'bounded') {
+      const regimes = await queryAllQuery(objects, { type: 'MarketRegime' });
+      for (const reg of regimes) {
+        const rp = reg.properties ?? {};
+        const mktId = rp.marketRef;
+        if (!mktId) continue;
+        const eventMs = Date.parse(rp.eventAt);
+        if (!Number.isFinite(eventMs) || eventMs > refMs) continue;
+        const rawArrival = rp.knownAt ?? rp.ingestedAt ?? rp.observedAt;
+        if (rawArrival !== undefined && rawArrival !== null && String(rawArrival).trim() !== '') {
+          const knownMs = Date.parse(rawArrival);
+          if (!Number.isFinite(knownMs) || knownMs > refMs) continue;
+        }
+        const prev = latestRegimeByMarket.get(mktId);
+        latestRegimeByMarket.set(mktId, prev ? latestRegimeByEventAtQuery([prev, reg]) : reg);
+      }
+    }
+
+    const blockedRegimes = new Set(['toxic_flow_spike', 'chain_congested', 'illiquid']);
+
     for (const leg of legs) {
       const mktId = leg.properties?.marketRef;
-      if (!mktId) continue;
+      if (!mktId) {
+        if (riskState === 'bounded') issues.push('bounded_blocked_by_missing_leg_market');
+        continue;
+      }
       const mkt = await tryReadQuery(objects, { type: 'Market', id: mktId });
-      if (riskState === 'bounded' && mkt?.properties?.venueRef) {
-        const vDoc = await tryReadQuery(objects, { type: 'ExecutionVenue', id: mkt.properties.venueRef });
+      if (riskState === 'bounded') {
+        if (!mkt) {
+          issues.push('bounded_blocked_by_missing_leg_market');
+          continue;
+        }
+        const mStatus = mkt.properties?.status;
+        if (mStatus && mStatus !== 'trading') {
+          issues.push(`bounded_blocked_by_non_trading_market:${mStatus}`);
+        }
+        const vDoc = mkt.properties?.venueRef
+          ? await tryReadQuery(objects, { type: 'ExecutionVenue', id: mkt.properties.venueRef })
+          : null;
         const vStatus = vDoc?.properties?.status;
-        if (vStatus && vStatus !== 'active') {
-          issues.push(`bounded_blocked_by_inactive_venue:${vStatus}`);
+        if (!vDoc || (vStatus && vStatus !== 'active')) {
+          issues.push(`bounded_blocked_by_inactive_venue:${vStatus ?? 'missing'}`);
+        }
+        const latestReg = latestRegimeByMarket.get(mktId);
+        const regState = latestReg?.properties?.regimeState;
+        const effectiveTier = fa?.recommendedExecutionTier
+          ?? (p.opportunityFamily === 'prediction_arb' ? 'taker_shock_snipe' : 'maker_zero_fee_bid');
+        if (regState && (blockedRegimes.has(regState) || (effectiveTier === 'maker_zero_fee_bid' && regState !== 'normal'))) {
+          issues.push(`bounded_blocked_by_market_regime:${regState}`);
         }
       }
       const inst = mkt?.properties?.instrumentRef
         ? await tryReadQuery(objects, { type: 'Instrument', id: mkt.properties.instrumentRef })
         : null;
+      if (riskState === 'bounded') {
+        if (!inst) {
+          issues.push('bounded_blocked_by_missing_leg_instrument');
+        } else {
+          const iStatus = inst.properties?.status;
+          if (iStatus && iStatus !== 'trading') {
+            issues.push(`bounded_blocked_by_non_trading_instrument:${iStatus}`);
+          }
+          const resState = inst.properties?.predictionSpec?.resolutionState;
+          if (resState && resState !== 'open') {
+            issues.push(`bounded_blocked_by_non_open_resolution_state:${resState}`);
+          }
+        }
+      }
       const ruleRisk = inst?.properties?.predictionSpec?.ruleBasisRiskLevel;
       if (riskState === 'bounded' && (ruleRisk === 'high' || ruleRisk === 'unknown')) {
         issues.push(`bounded_blocked_by_rule_basis_risk:${ruleRisk}`);
@@ -4531,6 +4600,9 @@ const queries = {
         ? await tryReadQuery(objects, { type: 'Underlying', id: inst.properties.underlyingRef })
         : null;
       const cp = uDoc?.properties?.eventCheckpoint;
+      if (riskState === 'bounded' && fa?.domainArchetype === 'sports_inplay' && !cp) {
+        issues.push('sports_inplay_bounded_requires_event_checkpoint');
+      }
       if (cp && riskState === 'bounded') {
         if (cp.windowRegime !== 'quiescent_safe') {
           issues.push(`bounded_blocked_by_underlying_window_regime:${cp.windowRegime}`);
@@ -4538,12 +4610,9 @@ const queries = {
         if (cp.invalidationShock === true) {
           issues.push('bounded_blocked_by_underlying_invalidation_shock');
         }
-        if (fa?.assessedAt) {
-          const cpMs = Date.parse(cp.observedAt);
-          const assessedMs = Date.parse(fa.assessedAt);
-          if (!Number.isFinite(cpMs) || (Number.isFinite(assessedMs) && (assessedMs - cpMs) > 300_000)) {
-            issues.push('bounded_blocked_by_stale_event_checkpoint');
-          }
+        const cpMs = Date.parse(cp.observedAt);
+        if (!Number.isFinite(cpMs) || cpMs > refMs || (refMs - cpMs) > maxCheckpointAgeMs) {
+          issues.push('bounded_blocked_by_stale_or_future_event_checkpoint');
         }
         if (typeof cp.domainContextJson === 'string' && cp.domainContextJson.trim()) {
           let cpCtx = null;
@@ -4569,6 +4638,10 @@ const queries = {
             if (sideStarShock > 0) {
               issues.push(`bounded_blocked_by_side_star_shock:${outcomeCode}`);
             }
+            const q3ScoreDiff = Number(cpCtx.q3ScoreDiff ?? cpCtx.q3_score_diff ?? 0);
+            if (cp.domainArchetype === 'sports_inplay' && Number.isFinite(q3ScoreDiff) && Math.abs(q3ScoreDiff) > 14) {
+              issues.push(`bounded_blocked_by_non_competitive_margin:${q3ScoreDiff}`);
+            }
           }
         }
       }
@@ -4588,6 +4661,10 @@ const queries = {
         issues.push('prediction_taker_below_directive_min_net_edge_180bps');
       }
       if (fa) {
+        const assessedMs = Date.parse(fa.assessedAt);
+        if (!Number.isFinite(assessedMs) || assessedMs > refMs || (refMs - assessedMs) > maxCheckpointAgeMs) {
+          issues.push('bounded_blocked_by_stale_or_future_forecast_assessment');
+        }
         if (fa.windowRegime !== 'quiescent_safe') {
           issues.push(`bounded_requires_quiescent_safe_forecast_window:${fa.windowRegime}`);
         }

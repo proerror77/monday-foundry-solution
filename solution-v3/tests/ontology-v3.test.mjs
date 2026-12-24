@@ -775,7 +775,7 @@ test('MondayV3 3.8.0 ForecastAssessmentSpec contract, EvaluateSportsInPlayRevers
   assert.ok(model.object('Underlying').properties.eventCheckpoint);
   assert.ok(model.object('Opportunity').properties.forecastAssessment);
 
-  const asOf = '2026-12-24T02:05:00.000Z';
+  const asOf = '2026-12-23T02:05:00.000Z';
   const makeGraph = ({ windowRegime = 'quiescent_safe', awayStarShock = 0, polyBid = '0.35', polyAsk = '0.36', kalshiMid = '0.365' } = {}) => {
     const store = new Map([
       ['ExecutionVenue:src:market:polymarket', { ref: { type: 'ExecutionVenue', id: 'src:market:polymarket' }, revision: 1, properties: { venueId: 'src:market:polymarket', venueCode: 'polymarket', status: 'active' } }],
@@ -805,7 +805,7 @@ test('MondayV3 3.8.0 ForecastAssessmentSpec contract, EvaluateSportsInPlayRevers
               awayStarShock,
               homeStarShock: 0,
             }),
-            observedAt: '2026-12-24T02:04:30.000Z',
+            observedAt: '2026-12-23T02:04:30.000Z',
           },
         },
       }],
@@ -851,8 +851,8 @@ test('MondayV3 3.8.0 ForecastAssessmentSpec contract, EvaluateSportsInPlayRevers
           bidPrice: polyBid,
           askPrice: polyAsk,
           midPrice: '0.355',
-          eventAt: '2026-12-24T02:04:40.000Z',
-          knownAt: '2026-12-24T02:04:41.000Z',
+          eventAt: '2026-12-23T02:04:40.000Z',
+          knownAt: '2026-12-23T02:04:41.000Z',
         },
       }],
       ['MarketRegime:src:reg:kalshi:bos', {
@@ -863,8 +863,8 @@ test('MondayV3 3.8.0 ForecastAssessmentSpec contract, EvaluateSportsInPlayRevers
           marketRef: 'src:mkt:kalshi:bos',
           regimeState: 'normal',
           midPrice: kalshiMid,
-          eventAt: '2026-12-24T02:04:40.000Z',
-          knownAt: '2026-12-24T02:04:41.000Z',
+          eventAt: '2026-12-23T02:04:40.000Z',
+          knownAt: '2026-12-23T02:04:41.000Z',
         },
       }],
       ['Opportunity:src:opp:bos', {
@@ -933,8 +933,21 @@ test('MondayV3 3.8.0 ForecastAssessmentSpec contract, EvaluateSportsInPlayRevers
   }, {
     edit: (_ref, fn) => fn(g1.objects),
   });
-  const val1 = await queryHandlers.ValidatePredictionOpportunityTriage({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' } }, { objects: g1.objects });
+  const val1 = await queryHandlers.ValidatePredictionOpportunityTriage({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g1.objects });
   assert.equal(val1.valid, true, JSON.stringify(val1.issues));
+
+  // Validation expires fail-closed when validation time advances by 1 day without checkpoint refresh, or when market becomes halted
+  const val1Expired = await queryHandlers.ValidatePredictionOpportunityTriage({
+    opportunity: { type: 'Opportunity', id: 'src:opp:bos' },
+    asOf: '2026-12-24T02:05:00.000Z',
+  }, { objects: g1.objects });
+  assert.equal(val1Expired.valid, false);
+  assert.ok(val1Expired.issues.includes('bounded_blocked_by_stale_or_future_event_checkpoint'));
+
+  g1.store.get('Market:src:mkt:poly:bos').properties.status = 'halted';
+  const val1Halted = await queryHandlers.ValidatePredictionOpportunityTriage({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g1.objects });
+  assert.equal(val1Halted.valid, false);
+  assert.ok(val1Halted.issues.includes('bounded_blocked_by_non_trading_market:halted'));
 
   // 2. Live running-clock window (`live_latency_exposed`) is fail-closed blocked
   const g2 = makeGraph({ windowRegime: 'live_latency_exposed' });
@@ -978,7 +991,7 @@ test('MondayV3 3.8.0 ForecastAssessmentSpec contract, EvaluateSportsInPlayRevers
 
   // 7. Stale checkpoint window (> maxCheckpointAgeSeconds) expires fail-closed
   const g7 = makeGraph();
-  g7.store.get('Underlying:src:underlying:nba:2026-12-23:BOS-NYK').properties.eventCheckpoint.observedAt = '2026-12-23T02:04:30.000Z';
+  g7.store.get('Underlying:src:underlying:nba:2026-12-23:BOS-NYK').properties.eventCheckpoint.observedAt = '2026-12-22T02:04:30.000Z';
   const res7 = await queryHandlers.EvaluateSportsInPlayReversal({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g7.objects });
   assert.equal(res7.actionableCount, 0);
   assert.equal(res7.assessments[0].riskState, 'rejected');
@@ -995,7 +1008,7 @@ test('MondayV3 3.8.0 ForecastAssessmentSpec contract, EvaluateSportsInPlayRevers
   }, { edit: (_ref, fn) => fn(g8.objects) });
   const cp8 = g8.store.get('Underlying:src:underlying:nba:2026-12-23:BOS-NYK').properties.eventCheckpoint;
   cp8.domainContextJson = JSON.stringify({ ...JSON.parse(cp8.domainContextJson), awayStarShock: 1 });
-  const val8 = await queryHandlers.ValidatePredictionOpportunityTriage({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' } }, { objects: g8.objects });
+  const val8 = await queryHandlers.ValidatePredictionOpportunityTriage({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g8.objects });
   assert.equal(val8.valid, false);
   assert.ok(val8.issues.some((i) => i.startsWith('bounded_blocked_by_side_star_shock')));
 
@@ -1015,7 +1028,7 @@ test('MondayV3 3.8.0 ForecastAssessmentSpec contract, EvaluateSportsInPlayRevers
     rejectionReason: 'none',
     forecastAssessment: a1.forecastAssessment,
   }, { edit: (_ref, fn) => fn(g10.objects) });
-  const val10Maker = await queryHandlers.ValidatePredictionOpportunityTriage({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' } }, { objects: g10.objects });
+  const val10Maker = await queryHandlers.ValidatePredictionOpportunityTriage({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g10.objects });
   assert.equal(val10Maker.valid, true, JSON.stringify(val10Maker.issues));
 
   const g11 = makeGraph();
@@ -1027,7 +1040,7 @@ test('MondayV3 3.8.0 ForecastAssessmentSpec contract, EvaluateSportsInPlayRevers
     ...a1.forecastAssessment,
     recommendedExecutionTier: 'taker_shock_snipe',
   };
-  const val11Taker = await queryHandlers.ValidatePredictionOpportunityTriage({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' } }, { objects: g11.objects });
+  const val11Taker = await queryHandlers.ValidatePredictionOpportunityTriage({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g11.objects });
   assert.equal(val11Taker.valid, false);
   assert.ok(val11Taker.issues.includes('prediction_taker_below_directive_min_net_edge_180bps'));
 
