@@ -1754,7 +1754,7 @@ function createGuards({ machineryTransitions = {} } = {}) {
       return true;
     },
 
-    async CanRegisterPlaybookProgram({ programId, studyRef, baselineProgramRef }, { objects }) {
+    async CanRegisterPlaybookProgram({ programId, studyRef, baselineProgramRef, primaryEvaluationRef }, { objects }) {
       if (studyRef) {
         const studyDoc = await tryReadGuard(objects, { type: 'Study', id: studyRef });
         if (!studyDoc) return false;
@@ -1763,6 +1763,10 @@ function createGuards({ machineryTransitions = {} } = {}) {
         if (baselineProgramRef === programId) return false;
         const baseDoc = await tryReadGuard(objects, { type: 'PlaybookProgram', id: baselineProgramRef });
         if (!baseDoc) return false;
+      }
+      if (primaryEvaluationRef) {
+        const evalDoc = await tryReadGuard(objects, { type: 'EvaluationReport', id: primaryEvaluationRef });
+        if (!evalDoc) return false;
       }
       return true;
     },
@@ -2460,7 +2464,7 @@ const queries = {
       const quoteUnit = mkp.quoteUnitRef
         ? await tryReadQuery(objects, { type: 'SettlementUnit', id: mkp.quoteUnitRef })
         : null;
-      const quoteUnitUnd = !quoteUnd && quoteUnit?.properties?.underlyingRef
+      const quoteUnitUnd = quoteUnit?.properties?.underlyingRef
         ? await tryReadQuery(objects, { type: 'Underlying', id: quoteUnit.properties.underlyingRef })
         : null;
       let vScopes = compiledScopesByVenue.get(mkp.venueRef);
@@ -2473,6 +2477,20 @@ const queries = {
       const vp = venue.properties ?? {};
       const caps = vp.capabilities ?? {};
       const ip = inst?.properties ?? {};
+      const cs = mkp.contractSpec ?? null;
+      const effectiveMultiplier = parsePerpUnitMultiplierQuery(mkp.venueSymbol ?? mkp.title, ip, mkp);
+      const effectiveSettlementAsset = cs?.settlementAssetId
+        ?? quoteUnitUnd?.properties?.symbol
+        ?? ip.derivativeSpec?.settlementAssetId
+        ?? quoteUnd?.properties?.symbol
+        ?? null;
+      const effectiveMarginMode = cs?.marginMode
+        ?? ip.payoffShape
+        ?? ip.derivativeSpec?.payoff
+        ?? null;
+      const effectiveFundingIntervalSeconds = cs?.fundingIntervalSeconds
+        ?? ip.derivativeSpec?.fundingIntervalSeconds
+        ?? null;
 
       // Automatic Ontology-Driven physical capability validation against execution archetype!
       if (pp.archetype === 'ContinuousQuoting' && caps.supportsPostOnly === false) {
@@ -2493,8 +2511,13 @@ const queries = {
         productKind: ip.productKind ?? null,
         payoffShape: ip.payoffShape ?? null,
         derivativeSpec: ip.derivativeSpec ?? null,
+        contractSpec: cs,
+        contractMultiplier: effectiveMultiplier,
+        settlementAssetSymbol: effectiveSettlementAsset,
+        marginMode: effectiveMarginMode,
+        fundingIntervalSeconds: effectiveFundingIntervalSeconds,
         instrumentStatus: ip.status ?? null,
-        quoteAssetSymbol: quoteUnd?.properties?.symbol ?? quoteUnitUnd?.properties?.symbol ?? null,
+        quoteAssetSymbol: cs?.quoteCurrency ?? quoteUnitUnd?.properties?.symbol ?? quoteUnd?.properties?.symbol ?? null,
         venueSymbol: mkp.venueSymbol ?? mkp.title,
         mechanism: mkp.marketMechanism ?? 'order_book',
         marketStatus: mkp.status ?? null,
@@ -2657,6 +2680,17 @@ const queries = {
           if (m.payoffShape && m.payoffShape !== 'linear') {
             compatibilityIssues.push(`unsupported_xs_instrument_payoff_shape:${m.marketId}:${m.payoffShape}`);
             marketValidForXs = false;
+          }
+          if (m.contractSpec?.marginMode && m.contractSpec.marginMode !== 'linear') {
+            compatibilityIssues.push(`unsupported_xs_market_margin_mode:${m.marketId}:${m.contractSpec.marginMode}`);
+            marketValidForXs = false;
+          }
+          if (m.contractSpec?.settlementAssetId !== undefined && m.contractSpec?.settlementAssetId !== null) {
+            const mktSettle = String(m.contractSpec.settlementAssetId).trim().toUpperCase();
+            if (!USD_STABLE_DENOMINATIONS.has(mktSettle)) {
+              compatibilityIssues.push(`unsupported_xs_market_settlement_asset:${m.marketId}:${mktSettle || 'empty'}`);
+              marketValidForXs = false;
+            }
           }
           if (m.derivativeSpec?.payoff && m.derivativeSpec.payoff !== 'linear') {
             compatibilityIssues.push(`unsupported_xs_derivative_payoff:${m.marketId}:${m.derivativeSpec.payoff}`);
@@ -2848,6 +2882,15 @@ const queries = {
         venue: primaryVenueCode,
         symbols: isXsAllocator ? compiledSymbolPrecisions.map((p) => p.symbol) : markets.map((m) => m.venueSymbol),
         symbolPrecisions: compiledSymbolPrecisions,
+        marketContracts: markets.map((m) => ({
+          marketId: m.marketId,
+          venueId: m.venueId,
+          symbol: m.venueSymbol,
+          contractMultiplier: m.contractMultiplier,
+          settlementAsset: m.settlementAssetSymbol,
+          marginMode: m.marginMode,
+          fundingIntervalSeconds: m.fundingIntervalSeconds,
+        })),
         maxOrderNotionalUsd: rp.maxOrderNotionalUsd ?? null,
         maxSlippageBps: rp.maxSlippageBps ?? null,
         configDigest: mp.configDigest,
@@ -5890,8 +5933,10 @@ function createEdits({ domainRelations }) {
         if (receiptPayloadDigest) patch.observedDigest = receiptPayloadDigest;
         patch.syncDriftStatus = 'in_sync';
       } else if (toState === 'Retired') {
+        const retiredIso = receiptObservedAt ?? new Date().toISOString();
         patch.observedState = 'retired';
-        patch.observedAt = receiptObservedAt ?? new Date().toISOString();
+        patch.observedAt = retiredIso;
+        patch.retiredAt = doc.properties?.retiredAt ?? retiredIso;
         if (receiptPayloadDigest) patch.observedDigest = receiptPayloadDigest;
         patch.syncDriftStatus = 'in_sync';
       } else if (toState === 'ActivationFailed') {
@@ -6310,7 +6355,7 @@ function createEdits({ domainRelations }) {
     RegisterPlaybookProgram({
       programId, title, archetype, paradigm, objective, codeDigest, factorAstJson,
       modelArtifactResourceId, toxicityGuardMode = 'off', legFailurePolicy,
-      maxLegUnhedgedMs = 500, studyRef, baselineProgramRef,
+      maxLegUnhedgedMs = 500, studyRef, baselineProgramRef, primaryEvaluationRef,
       targetUnderlyingRefs = [], addressedDirectiveRefs = [],
     }, context) {
       assertGovernanceKey('PlaybookProgram', programId);
@@ -6325,6 +6370,7 @@ function createEdits({ domainRelations }) {
           codeDigest,
           ...(studyRef ? { studyRef } : {}),
           ...(baselineProgramRef ? { baselineProgramRef } : {}),
+          ...(primaryEvaluationRef ? { primaryEvaluationRef } : {}),
           ...(factorAstJson ? { factorAstJson } : {}),
           ...(modelArtifactResourceId ? { modelArtifactResourceId } : {}),
           executionRules: {
@@ -6346,6 +6392,12 @@ function createEdits({ domainRelations }) {
           const bRef = { type: 'PlaybookProgram', id: baselineProgramRef };
           if (await tryReadEdit(graph, bRef)) {
             await graph.link({ type: 'PlaybookProgramBaseline', from: progRef, to: bRef });
+          }
+        }
+        if (primaryEvaluationRef) {
+          const eRef = { type: 'EvaluationReport', id: primaryEvaluationRef };
+          if (await tryReadEdit(graph, eRef)) {
+            await graph.link({ type: 'PlaybookProgramEvaluation', from: progRef, to: eRef });
           }
         }
         for (const uId of targetUnderlyingRefs) {

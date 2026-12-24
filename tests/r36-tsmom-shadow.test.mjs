@@ -181,7 +181,7 @@ test('buildR36TsmomShadowV3Batches projects both books with valid MondayV3 Targe
   assert.equal(bySource.PortfolioSource.length, 2);
   assert.equal(bySource.TradingMandateSource.length, 2);
   assert.equal(bySource.ExecutionTelemetrySource.length, 2);
-  assert.equal(built.receiptId, 'src:receipt:r36-tsmom-shadow:2026-12-21T00');
+  assert.equal(built.receiptId, 'src:receipt:r36-tsmom-shadow:latest');
   assert.equal(built.timeSeriesPoints.length, 4);
   for (const p of bySource.PortfolioSource) {
     assert.deepEqual(p.properties.equitySeriesRef, {
@@ -200,7 +200,7 @@ test('buildR36TsmomShadowV3Batches projects both books with valid MondayV3 Targe
     assert.equal(m.properties.computeEndpointResourceId, 'gcp-tyo-control-plane');
     assert.equal(m.properties.targetMarketRefs.length, 8);
     assert.ok(m.properties.targetMarketRefs.includes('src:market:mkt:bybit:perp:BTCUSDT'));
-    assert.ok(m.properties.lastTelemetryRef.endsWith(':2026-12-21T00'));
+    assert.ok(m.properties.lastTelemetryRef.endsWith(':latest'));
     assert.deepEqual(m.properties.netBpsSeriesRef, {
       sync: 'mandate-net-bps',
       seriesId: m.key,

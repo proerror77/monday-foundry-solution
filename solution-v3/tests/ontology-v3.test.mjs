@@ -20,12 +20,17 @@ import { V3_AUTOMATE_RULES } from '../automate/rules.mjs';
 import {
   buildCanonicalLinearPerpRecords,
   buildCanonicalPredictionEventContract,
+  canonicalPerpFundingSeriesId,
   canonicalPerpMarketId,
+  canonicalPerpPriceSeriesId,
+  canonicalVenueSettlementUnitId,
+  derivePerpPrecisionSpec,
   isOpaquePredictionTokenId,
   normalizePerpMarketKey,
   parseKalshiTickerExpiryIso,
   unwrapQuotedAssetMultiplier,
   validateMarketDomainInvariants,
+  wireSpotPerpInstrumentParity,
 } from '../integrations/market-primitives.mjs';
 import { buildV3OperationsSpec } from '../integrations/operations-config.mjs';
 import { DOMAINS, KEYS, REFERENCES, V3_DOMAIN_RELATIONS, document } from '../ontology/index.mjs';
@@ -37,9 +42,9 @@ const roles = JSON.parse(readFileSync(new URL('../policies/roles.json', import.m
 const builtPkg = JSON.parse(readFileSync(new URL('../package/mondayv3.package.json', import.meta.url), 'utf8'));
 const builtImplBytes = readFileSync(new URL('../package/implementation.mjs', import.meta.url), 'utf8');
 
-test('MondayV3 3.9.0 compiles cleanly with 28 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
+test('MondayV3 3.10.0 compiles cleanly with 28 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
   ontologySchema.parse(document);
-  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.9.0']);
+  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.10.0']);
   assert.notEqual(model.document.id, v2.id);
   assert.equal(builtPkg.digest, model.digest, 'Built mondayv3.package.json matches live model digest');
   assert.equal(DOMAINS.map((d) => d.apiName).join(','), 'Market,Opportunity,Strategy,Trading,Risk,Research,Operations');
@@ -247,7 +252,7 @@ test('Scenarios, DecisionPolicies, Machinery SLAs, Automate rules, and Algebraic
   assert.ok(hasOnModifiedRule, 'At least one Automate rule must exercise 5s onModified field-change trigger');
 
   const ops = buildV3OperationsSpec();
-  assert.equal(ops.savedObjectSets.length, 14);
+  assert.equal(ops.savedObjectSets.length, 15);
   const fundingSet = ops.savedObjectSets.find((s) => s.name.includes('Funding Arb Bounded Net > 0'));
   assert.deepEqual(fundingSet?.expression?.query?.filter, { op: 'gt', property: 'netEdgeBps', value: 0 });
   const predSet = ops.savedObjectSets.find((s) => s.name.includes('Prediction Parity Bounded Net > 0'));
@@ -760,6 +765,7 @@ test('MondayV3 3.8.0 display contract & primitive hygiene: Chinese property/stru
       'multiplier_wrapped_underlying',
       'opaque_prediction_token_underlying',
       'bogus_multiplier_settlement_unit',
+      'unscoped_cex_ledger_settlement_unit',
       'derivative_missing_spec',
       'opaque_prediction_token_instrument',
       'prediction_missing_spec',
@@ -1188,4 +1194,70 @@ test('MondayV3 3.9.0 OAG Research Governance Loop schema, AgentProfile bindings,
   assert.ok(readinessFn?.returns?.properties?.promotionVelocityLocked);
   assert.ok(readinessFn?.returns?.properties?.recentPromotionCount);
   assert.ok(readinessFn?.dependencies?.interfaceTypes?.includes('ProcessLog'));
+});
+
+test('MondayV3 3.10.0 custody isolation, trailing multiplier, canonical series/precision, spot-perp parity, and retirement/lineage hygiene', () => {
+  // 1. Trailing multiplier unwrapping (Bybit SHIB1000USDT -> SHIB, 1000x)
+  const shib = unwrapQuotedAssetMultiplier('SHIB1000USDT', { stripQuote: true });
+  assert.equal(shib.canonicalSymbol, 'SHIB');
+  assert.equal(shib.contractMultiplier, '1000');
+  assert.equal(shib.wrapped, true);
+  assert.equal(shib.detectedQuote, 'USDT');
+
+  // 2. Canonical per-venue custody SettlementUnit & unified TimeSeries IDs + derived precisionSpec
+  assert.equal(canonicalVenueSettlementUnitId('bybit', 'usdt'), 'src:unit:USDT-BYBIT');
+  assert.equal(canonicalPerpPriceSeriesId('BYBIT', '1000PEPEUSDT'), 'bybit-perp-1000pepeusdt-mid');
+  assert.equal(canonicalPerpFundingSeriesId('BYBIT', '1000PEPEUSDT'), 'bybit-perp-1000pepeusdt-funding-bps-h');
+  const btcPrec = derivePerpPrecisionSpec({ midPrice: 68_500 });
+  assert.deepEqual(btcPrec, { tickSize: '0.1', lotSize: '0.001', minOrderQty: '0.001', minNotional: '5' });
+  const tinyPrec = derivePerpPrecisionSpec({ explicitPrecision: { tickSize: 1e-12, lotSize: 1000 } });
+  assert.equal(tinyPrec.tickSize, '0.000000000001');
+  assert.equal(tinyPrec.lotSize, '1000');
+
+  const built = buildCanonicalLinearPerpRecords({
+    venueId: 'src:market:bybit',
+    venueCode: 'bybit',
+    venueSymbol: 'SHIB1000USDT',
+    unifyInstrument: true,
+    midPrice: 0.025,
+  });
+  assert.equal(built.underlying.key, 'src:underlying:SHIB');
+  assert.equal(built.quoteSettlementUnit.key, 'src:unit:USDT-BYBIT');
+  assert.equal(built.quoteSettlementUnit.properties.custodyVenueRef, 'src:market:bybit');
+  assert.equal(built.market.properties.contractSpec.contractMultiplier, '1000');
+  assert.ok(built.market.properties.precisionSpec?.tickSize);
+  assert.equal(built.market.properties.priceSeriesRef.seriesId, 'bybit-perp-shib1000usdt-mid');
+  assert.equal(built.market.properties.fundingSeriesRef.seriesId, 'bybit-perp-shib1000usdt-funding-bps-h');
+
+  // 3. Custody isolation invariants reject shared unscoped USDT-CEX and cross-venue custody leaks
+  const badCustody = validateMarketDomainInvariants({
+    settlementUnits: [
+      { key: 'src:unit:USDT-CEX', properties: { custodyModel: 'cex_ledger', underlyingRef: 'src:underlying:USDT' } },
+      { key: 'src:unit:USDC-HYPERLIQUID', properties: { custodyModel: 'cex_ledger', underlyingRef: 'src:underlying:USDC', custodyVenueRef: 'src:market:hyperliquid' } },
+    ],
+    markets: [
+      { key: 'src:market:mkt:lighter:perp:BTC-USDC', properties: { venueRef: 'src:market:lighter', quoteUnitRef: 'src:unit:USDC-HYPERLIQUID', venueSymbol: 'BTC-USDC' } },
+    ],
+  });
+  assert.equal(badCustody.ok, false);
+  assert.ok(badCustody.violations.some((v) => v.code === 'unscoped_cex_ledger_settlement_unit'));
+  assert.ok(badCustody.violations.some((v) => v.code === 'cross_venue_custody_unit_leak'));
+
+  // 4. Automatic Spot <-> Perp InstrumentParity wiring across underlyings
+  const insts = [
+    { key: 'src:instrument:spot:SOL-USD', properties: { underlyingRef: 'src:underlying:SOL', productKind: 'spot' } },
+    { key: 'src:instrument:perpetual:SOL-USD', properties: { underlyingRef: 'src:underlying:SOL', productKind: 'perpetual' } },
+  ];
+  assert.equal(wireSpotPerpInstrumentParity(insts), 2);
+  assert.deepEqual(insts[0].properties.parityPeerRefs, ['src:instrument:perpetual:SOL-USD']);
+  assert.deepEqual(insts[1].properties.parityPeerRefs, ['src:instrument:spot:SOL-USD']);
+
+  // 5. Scenario/Action lineage completeness, TradingMandate.retiredAt, shadow markout visibility, and active Mandate saved set
+  const applyMandateRule = model.action('ApplyMandateScenario').rules.find((r) => r.op === 'applyScenario');
+  assert.ok(applyMandateRule.linkTypes.includes('PlaybookProgramEvaluation'));
+  assert.ok(model.action('RegisterPlaybookProgram').parameters.properties.primaryEvaluationRef);
+  assert.ok(model.object('TradingMandate').properties.retiredAt);
+  assert.equal(model.object('ExecutionTelemetry').properties.markouts.renderHints.visibleWhenNotIn, 'shadow');
+  const ops = buildV3OperationsSpec();
+  assert.ok(ops.savedObjectSets.some((s) => s.name.includes('在役前线驻场作战令总览动态集')));
 });

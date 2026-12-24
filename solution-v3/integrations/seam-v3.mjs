@@ -97,6 +97,18 @@ export function projectExecutionQualityRollup(payload, { sourceSystem = 'monday-
       }
     : undefined;
 
+  const pa = payload.pnl_attribution;
+  const pnlAttribution = pa && typeof pa === 'object'
+    ? {
+        ...(typeof pa.delta_pnl_usd === 'number' ? { deltaPnlUsd: pa.delta_pnl_usd } : {}),
+        ...(typeof pa.gamma_pnl_usd === 'number' ? { gammaPnlUsd: pa.gamma_pnl_usd } : {}),
+        ...(typeof pa.vega_pnl_usd === 'number' ? { vegaPnlUsd: pa.vega_pnl_usd } : {}),
+        ...(typeof pa.carry_funding_pnl_usd === 'number' ? { carryFundingPnlUsd: pa.carry_funding_pnl_usd } : {}),
+        ...(typeof pa.spread_capture_pnl_usd === 'number' ? { spreadCapturePnlUsd: pa.spread_capture_pnl_usd } : {}),
+        frictionCostUsd: Math.max(0, Number(pa.friction_cost_usd ?? 0)),
+      }
+    : undefined;
+
   return {
     telemetryId,
     title: `执行质量与毒流遥测 (${environment}) ${payload.window_start ?? payload.window_from}..${payload.window_end ?? payload.window_to}`,
@@ -113,6 +125,7 @@ export function projectExecutionQualityRollup(payload, { sourceSystem = 'monday-
     ...(markouts ? { markouts } : {}),
     ...(selectivity ? { selectivity } : {}),
     ...(feedHealth ? { feedHealth } : {}),
+    ...(pnlAttribution ? { pnlAttribution } : {}),
   };
 }
 
@@ -202,6 +215,7 @@ export function projectAccountLedgerProjection(payload, { knownAt } = {}) {
       side,
       quantity: pos.exact_decimal_qty,
       vwapPrice: pos.vwap_price,
+      ...(pos.mark_price != null && String(pos.mark_price).trim() !== '' ? { markPrice: String(pos.mark_price).trim() } : {}),
       realizedPnl: { assetId: 'USD', amount: pos.realized_pnl_usd },
       unrealizedPnl: { assetId: 'USD', amount: pos.unrealized_pnl_usd },
       asOf: pos.updated_at,

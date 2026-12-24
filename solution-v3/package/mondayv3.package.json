@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
-  "version": "3.9.0",
-  "digest": "47be06eef3801c40c11e92e45637d8491fc26ac7d2c49ac89c91eec505fc1201",
+  "version": "3.10.0",
+  "digest": "42f706b4323d6e7123b2d4f789b54cdfe6198878d4f7e31b97892912e4bf5b7c",
   "document": {
     "id": "MondayV3",
-    "version": "3.9.0",
+    "version": "3.10.0",
     "sharedProperties": [
       {
         "description": "物理事件发生时间（交易所撮合或区块打包时间）",
@@ -6274,6 +6274,21 @@
               "label": "最近心跳时间",
               "group": "时间与证据"
             }
+          },
+          "retiredAt": {
+            "description": "作战令正式退役归档时间",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "UtcTimestamp",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "退役归档时间",
+              "group": "时间与证据",
+              "visibleWhenField": "state",
+              "visibleWhenEquals": "Retired"
+            }
           }
         },
         "bitemporal": true,
@@ -7788,7 +7803,9 @@
             },
             "renderHints": {
               "label": "0s~16s 逆向选择 Markout",
-              "group": "执行绩效与归因"
+              "group": "执行绩效与归因",
+              "visibleWhenField": "environment",
+              "visibleWhenNotIn": "shadow"
             }
           },
           "selectivity": {
@@ -16899,7 +16916,7 @@
       },
       {
         "apiName": "CanRegisterPlaybookProgram",
-        "description": "校验新登记 PlaybookProgram 若绑定 studyRef 或 baselineProgramRef，目标对象必须真实存在且 baselineProgramRef 不可指向自身",
+        "description": "校验新登记 PlaybookProgram 若绑定 studyRef、baselineProgramRef 或 primaryEvaluationRef，目标对象必须真实存在且 baselineProgramRef 不可指向自身",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -16918,6 +16935,10 @@
             "baselineProgramRef": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "primaryEvaluationRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
             }
           }
         },
@@ -16933,7 +16954,8 @@
         "dependencies": {
           "objectTypes": [
             "PlaybookProgram",
-            "Study"
+            "Study",
+            "EvaluationReport"
           ]
         }
       },
@@ -18855,6 +18877,10 @@
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
             },
             "baselineProgramRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "primaryEvaluationRef": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
             },
@@ -20971,6 +20997,7 @@
             "linkTypes": [
               "PlaybookProgramStudy",
               "PlaybookProgramBaseline",
+              "PlaybookProgramEvaluation",
               "PlaybookProgramUnderlyings",
               "PlaybookProgramDirectives",
               "TradingMandateProgram",
@@ -22522,6 +22549,10 @@
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
             },
+            "primaryEvaluationRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
             "targetUnderlyingRefs": {
               "type": "array",
               "items": {
@@ -22560,9 +22591,12 @@
               },
               "baselineProgramRef": {
                 "parameter": "baselineProgramRef"
+              },
+              "primaryEvaluationRef": {
+                "parameter": "primaryEvaluationRef"
               }
             },
-            "message": "若指定 studyRef 或 baselineProgramRef，所引用对象必须存在且 baselineProgramRef 不可指向自身"
+            "message": "若指定 studyRef、baselineProgramRef 或 primaryEvaluationRef，所引用对象必须存在且 baselineProgramRef 不可指向自身"
           },
           {
             "function": "ProgramAddressesActiveDirectives",
@@ -24106,7 +24140,8 @@
           "riskProfile": "properties.riskProfile",
           "netBpsSeriesRef": "properties.netBpsSeriesRef",
           "markout16sSeries": "properties.markout16sSeries",
-          "observedAt": "properties.observedAt"
+          "observedAt": "properties.observedAt",
+          "retiredAt": "properties.retiredAt"
         }
       },
       {

@@ -577,7 +577,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       return true;
     },
 
-    async CanRegisterPlaybookProgram({ programId, studyRef, baselineProgramRef }, { objects }) {
+    async CanRegisterPlaybookProgram({ programId, studyRef, baselineProgramRef, primaryEvaluationRef }, { objects }) {
       if (studyRef) {
         const studyDoc = await tryRead(objects, { type: 'Study', id: studyRef });
         if (!studyDoc) return false;
@@ -586,6 +586,10 @@ export function createGuards({ machineryTransitions = {} } = {}) {
         if (baselineProgramRef === programId) return false;
         const baseDoc = await tryRead(objects, { type: 'PlaybookProgram', id: baselineProgramRef });
         if (!baseDoc) return false;
+      }
+      if (primaryEvaluationRef) {
+        const evalDoc = await tryRead(objects, { type: 'EvaluationReport', id: primaryEvaluationRef });
+        if (!evalDoc) return false;
       }
       return true;
     },
