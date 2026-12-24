@@ -329,6 +329,18 @@ export function buildR36TsmomShadowV3Batches(remote, nowMs = Date.now(), opts = 
 
     const rawBookStartedAt = isoOr(bk.started_at, startedAt);
     const bookStartedAt = Date.parse(rawBookStartedAt) <= updatedMs ? rawBookStartedAt : updatedAt;
+    const hasExplicitComponents = bk.cumulative_price_pnl_usd !== undefined
+      || bk.cumulative_funding_pnl_usd !== undefined
+      || bk.cumulative_fee_maker_usd !== undefined;
+    const pricePnlUsd = hasExplicitComponents
+      ? Number(bk.cumulative_price_pnl_usd ?? 0)
+      : netPnlUsd;
+    const fundingPnlUsd = hasExplicitComponents
+      ? Number(bk.cumulative_funding_pnl_usd ?? 0)
+      : 0;
+    const makerFeeUsd = hasExplicitComponents
+      ? Math.max(0, Number(bk.cumulative_fee_maker_usd ?? 0))
+      : 0;
 
     telemetry.push({
       key: telemetryId,
@@ -352,9 +364,9 @@ export function buildR36TsmomShadowV3Batches(remote, nowMs = Date.now(), opts = 
           quoteAsset: 'USDT',
         },
         pnlAttribution: {
-          deltaPnlUsd: Number(netPnlUsd.toFixed(4)),
-          carryFundingPnlUsd: Number((Number(bk.cumulative_funding_pnl_usd ?? 0)).toFixed(4)),
-          frictionCostUsd: Math.max(0, Number((Number(bk.equity_usd ?? eqUsd) - Number(bk.equity_taker_usd ?? eqUsd)).toFixed(4))),
+          deltaPnlUsd: Number(pricePnlUsd.toFixed(4)),
+          carryFundingPnlUsd: Number(fundingPnlUsd.toFixed(4)),
+          frictionCostUsd: Number(makerFeeUsd.toFixed(4)),
         },
         selectivity: {
           evaluatedArmedSignals: Math.max(rebalCount, tickCount),

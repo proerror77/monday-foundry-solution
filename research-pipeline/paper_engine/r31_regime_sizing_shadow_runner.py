@@ -547,12 +547,14 @@ class R31ShadowBook:
             "equity_usd": round(self.equity_usd, 2),
             "ret_pct": round(100.0 * (self.equity_usd / self.initial_usd - 1.0), 3),
             "max_dd_pct": round(self.max_dd_pct, 3),
+            "open_notional_usd": round(sum(float(p["notional_usd"]) for p in self.open_positions.values()), 2),
             "open_positions": [
                 {
                     "sym": p["symbol"],
                     "depth_bps": p["depth_bps"],
                     "regime": p["regime"],
                     "slot_mult": round(float(p["slot_mult"]), 4),
+                    "notional_usd": round(float(p["notional_usd"]), 2),
                     "fill_px": round(float(p["fill_px"]), 8),
                     "tp_px": round(float(p["tp_px"]), 8),
                     "sl_px": round(float(p["sl_px"]), 8),

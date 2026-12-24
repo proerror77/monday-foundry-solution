@@ -1210,6 +1210,9 @@ test('MondayV3 3.10.0 custody isolation, trailing multiplier, canonical series/p
   assert.equal(canonicalPerpFundingSeriesId('BYBIT', '1000PEPEUSDT'), 'bybit-perp-1000pepeusdt-funding-bps-h');
   const btcPrec = derivePerpPrecisionSpec({ midPrice: 68_500 });
   assert.deepEqual(btcPrec, { tickSize: '0.1', lotSize: '0.001', minOrderQty: '0.001', minNotional: '5' });
+  const tinyPrec = derivePerpPrecisionSpec({ explicitPrecision: { tickSize: 1e-12, lotSize: 1000 } });
+  assert.equal(tinyPrec.tickSize, '0.000000000001');
+  assert.equal(tinyPrec.lotSize, '1000');
 
   const built = buildCanonicalLinearPerpRecords({
     venueId: 'src:market:bybit',

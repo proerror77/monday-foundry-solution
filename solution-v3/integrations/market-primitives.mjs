@@ -151,12 +151,36 @@ export function canonicalPerpFundingSeriesId(venueCode, venueSymbol) {
  */
 export function derivePerpPrecisionSpec({ midPrice, explicitPrecision } = {}) {
   const fmtDec = (val) => {
-    if (typeof val === 'string' && /^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/.test(val.trim()) && Number(val) > 0) {
-      return val.trim();
+    if (typeof val === 'string') {
+      const trimmed = val.trim();
+      if (/^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/.test(trimmed) && Number(trimmed) > 0) {
+        return trimmed;
+      }
     }
     const n = Number(val);
     if (!Number.isFinite(n) || n <= 0) return null;
-    return n.toFixed(10).replace(/\.?0+$/, '');
+    const rawStr = String(n);
+    let formatted;
+    if (/e/i.test(rawStr)) {
+      const [mantissa, expRaw] = rawStr.toLowerCase().split('e');
+      const exp = Number(expRaw);
+      const [intPart, fracPart = ''] = mantissa.split('.');
+      const digits = `${intPart}${fracPart}`;
+      if (exp < 0) {
+        const zeros = -exp - intPart.length;
+        formatted = zeros >= 0
+          ? `0.${'0'.repeat(zeros)}${digits}`.replace(/\.?0+$/, '')
+          : `${digits.slice(0, intPart.length + exp)}.${digits.slice(intPart.length + exp)}`.replace(/\.?0+$/, '');
+      } else {
+        const pad = exp - fracPart.length;
+        formatted = pad >= 0
+          ? `${digits}${'0'.repeat(pad)}`
+          : `${digits.slice(0, intPart.length + exp)}.${digits.slice(intPart.length + exp)}`.replace(/\.?0+$/, '');
+      }
+    } else {
+      formatted = n.toFixed(18).replace(/\.?0+$/, '');
+    }
+    return /^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/.test(formatted) && Number(formatted) > 0 ? formatted : null;
   };
   if (explicitPrecision && typeof explicitPrecision === 'object') {
     const tick = fmtDec(explicitPrecision.tickSize ?? explicitPrecision.priceTick);

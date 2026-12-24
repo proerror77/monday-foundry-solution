@@ -215,7 +215,7 @@ export function projectAccountLedgerProjection(payload, { knownAt } = {}) {
       side,
       quantity: pos.exact_decimal_qty,
       vwapPrice: pos.vwap_price,
-      ...(pos.mark_price ?? pos.vwap_price ? { markPrice: String(pos.mark_price ?? pos.vwap_price) } : {}),
+      ...(pos.mark_price != null && String(pos.mark_price).trim() !== '' ? { markPrice: String(pos.mark_price).trim() } : {}),
       realizedPnl: { assetId: 'USD', amount: pos.realized_pnl_usd },
       unrealizedPnl: { assetId: 'USD', amount: pos.unrealized_pnl_usd },
       asOf: pos.updated_at,

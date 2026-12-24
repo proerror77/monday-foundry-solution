@@ -85,6 +85,7 @@ export const R31_RETIRED_BOOK_METADATA = {
     slug: 'book4-r31-120bp-p1',
     label: 'Book 4 R31 120bp P1 Anti-Knife (Retired after sealed-holdout falsification)',
     benchmark: 'Retired R31 120bp hard-drop P1 candidate ($1000 book)',
+    retiredAt: '2026-12-17T00:00:00.000Z',
   },
 };
 
@@ -308,6 +309,29 @@ export function buildR31ShadowV3Batches(remote, nowMs = Date.now(), opts = {}) {
       : 0;
     const retPct = Number.isFinite(Number(bk.ret_pct)) ? Number(bk.ret_pct) : 0;
     const maxDdPct = Number.isFinite(Number(bk.max_dd_pct)) ? Number(bk.max_dd_pct) : 0;
+    let actualOpenDeltaUsd = null;
+    if (typeof bk.open_notional_usd === 'number' && Number.isFinite(bk.open_notional_usd)) {
+      actualOpenDeltaUsd = Number(bk.open_notional_usd.toFixed(2));
+    } else if (Array.isArray(bk.open_positions)) {
+      let sumNotional = 0;
+      let allKnown = true;
+      for (const pos of bk.open_positions) {
+        if (typeof pos?.notional_usd === 'number' && Number.isFinite(pos.notional_usd)) {
+          sumNotional += pos.notional_usd;
+        } else {
+          allKnown = false;
+          break;
+        }
+      }
+      if (allKnown) actualOpenDeltaUsd = Number(sumNotional.toFixed(2));
+    } else if (nOpen === 0) {
+      actualOpenDeltaUsd = 0;
+    }
+    const bookRiskProfile = {
+      ...(actualOpenDeltaUsd !== null ? { netDeltaUsd: actualOpenDeltaUsd } : {}),
+      marginBufferRatio: 5.0,
+      maxDrawdownPct: maxDdPct,
+    };
 
     portfolios.push({
       key: portfolioId,
@@ -318,11 +342,7 @@ export function buildR31ShadowV3Batches(remote, nowMs = Date.now(), opts = {}) {
         benchmark: meta.benchmark,
         status: 'active',
         navUsd: eqUsd,
-        riskProfile: {
-          netDeltaUsd: Number((nOpen * 125).toFixed(2)),
-          marginBufferRatio: 5.0,
-          maxDrawdownPct: maxDdPct,
-        },
+        riskProfile: bookRiskProfile,
         equitySeriesRef: { sync: 'portfolio-equity-usd', seriesId: portfolioId, valueKind: 'numeric', unit: 'base_asset' },
       },
     });
@@ -382,11 +402,7 @@ export function buildR31ShadowV3Batches(remote, nowMs = Date.now(), opts = {}) {
         observedDigest: paramDigest,
         requestedBy: 'operator',
         observedAt: updatedAt,
-        riskProfile: {
-          netDeltaUsd: Number((nOpen * 125).toFixed(2)),
-          marginBufferRatio: 5.0,
-          maxDrawdownPct: maxDdPct,
-        },
+        riskProfile: bookRiskProfile,
         netBpsSeriesRef: { sync: 'mandate-net-bps', seriesId: mandateId, valueKind: 'numeric', unit: 'bps' },
         state: 'ShadowProbing',
       },
@@ -490,7 +506,7 @@ export function buildR31ShadowV3Batches(remote, nowMs = Date.now(), opts = {}) {
         configDigest: paramDigest,
         requestedBy: 'operator',
         observedAt: updatedAt,
-        retiredAt: updatedAt,
+        ...(meta.retiredAt ? { retiredAt: meta.retiredAt } : {}),
         state: 'Retired',
       },
     });
