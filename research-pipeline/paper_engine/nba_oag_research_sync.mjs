@@ -333,8 +333,9 @@ export async function seedNbaOagResearch(opts = {}, { fetchImpl = fetch } = {}) 
         ontology,
       }, fetchImpl);
       if (Array.isArray(res.items)) items.push(...res.items);
-      if (!res.nextCursor) break;
-      cursor = res.nextCursor;
+      const nextToken = res.cursor ?? res.nextCursor;
+      if (!nextToken || nextToken === cursor) break;
+      cursor = nextToken;
     }
     return items;
   }
