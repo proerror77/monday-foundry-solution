@@ -538,7 +538,10 @@ export function createEdits({ domainRelations }) {
       });
     },
 
-    RecordOpportunityTriage({ opportunity, riskState, rejectionReason, triageNotes }, context) {
+    RecordOpportunityTriage(
+      { opportunity, riskState, rejectionReason, triageNotes, estimatedEdgeBps, totalCostBps, forecastAssessment },
+      context,
+    ) {
       return context.edit(opportunity, async (graph) => {
         const current = await graph.read(opportunity);
         const before = current.properties?.costBreakdown ?? {};
@@ -547,13 +550,42 @@ export function createEdits({ domainRelations }) {
           rejectionReason,
           executable: false,
         };
+        let nextCostBreakdown = { ...before };
+        let costBreakdownDirty = false;
+        if (Number.isFinite(estimatedEdgeBps)) {
+          patch.estimatedEdgeBps = estimatedEdgeBps;
+        }
+        if (Number.isFinite(totalCostBps) && totalCostBps >= 0) {
+          patch.estimatedCostBps = totalCostBps;
+          patch.costCoverage = 'complete';
+          nextCostBreakdown = {
+            ...nextCostBreakdown,
+            totalCostBps,
+            coverage: 'complete',
+          };
+          costBreakdownDirty = true;
+        }
+        if (forecastAssessment && typeof forecastAssessment === 'object') {
+          patch.forecastAssessment = forecastAssessment;
+          if (current.properties?.paradigm === 'prediction_parity') {
+            if (forecastAssessment.recommendedExecutionTier === 'taker_shock_snipe') {
+              patch.opportunityFamily = 'prediction_arb';
+            } else if (forecastAssessment.recommendedExecutionTier === 'maker_zero_fee_bid') {
+              patch.opportunityFamily = 'market_making';
+            }
+          }
+        }
         if (typeof triageNotes === 'string' && triageNotes.trim()) {
           const trimmed = triageNotes.trim().slice(0, 990);
           patch.triageNotes = trimmed;
-          patch.costBreakdown = {
-            ...before,
+          nextCostBreakdown = {
+            ...nextCostBreakdown,
             unverifiedNotes: trimmed,
           };
+          costBreakdownDirty = true;
+        }
+        if (costBreakdownDirty) {
+          patch.costBreakdown = nextCostBreakdown;
         }
         await graph.edit(opportunity, current.revision, patch);
       });

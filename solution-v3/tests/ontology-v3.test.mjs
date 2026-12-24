@@ -37,9 +37,9 @@ const roles = JSON.parse(readFileSync(new URL('../policies/roles.json', import.m
 const builtPkg = JSON.parse(readFileSync(new URL('../package/mondayv3.package.json', import.meta.url), 'utf8'));
 const builtImplBytes = readFileSync(new URL('../package/implementation.mjs', import.meta.url), 'utf8');
 
-test('MondayV3 3.7.0 compiles cleanly with 28 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
+test('MondayV3 3.8.0 compiles cleanly with 28 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
   ontologySchema.parse(document);
-  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.7.0']);
+  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.8.0']);
   assert.notEqual(model.document.id, v2.id);
   assert.equal(builtPkg.digest, model.digest, 'Built mondayv3.package.json matches live model digest');
   assert.equal(DOMAINS.map((d) => d.apiName).join(','), 'Market,Opportunity,Strategy,Trading,Risk,Research,Operations');
@@ -127,7 +127,7 @@ test('Zero hardcoded ETH/WETH/USDT currency property names exist anywhere in Mon
 
 test('Rich Foundry metamodel is genuinely activated (ValueTypes, StructTypes, SharedProperties, Bitemporal, TimeSeries, Derived, Classification)', () => {
   assert.equal(document.valueTypes.length, 12);
-  assert.equal(document.structTypes.length, 16);
+  assert.equal(document.structTypes.length, 18);
   assert.equal(document.sharedProperties.length, 12);
 
   const bitemporal = document.objectTypes.filter((o) => o.bitemporal).map((o) => o.apiName);
@@ -503,7 +503,7 @@ test('MondayV3 3.5.7 invariants: bounded TradingMandateLastTelemetry 1:1 link, e
   }
 });
 
-test('MondayV3 3.7.0 display contract & primitive hygiene: Chinese property/struct labels, hidden relation backing keys, MarketContractSpec, PlaybookProgram research lineage, and prediction/perp invariants', () => {
+test('MondayV3 3.8.0 display contract & primitive hygiene: Chinese property/struct labels, hidden relation backing keys, MarketContractSpec, PlaybookProgram research lineage, and prediction/perp invariants', () => {
   const coreBusinessTypes = DOMAINS.flatMap((d) => d.types.map((t) => t.apiName));
   assert.equal(coreBusinessTypes.length, 28);
 
@@ -767,4 +767,362 @@ test('MondayV3 3.7.0 display contract & primitive hygiene: Chinese property/stru
       'duplicate_venue_symbol_market',
     ],
   );
+});
+
+test('MondayV3 3.8.0 ForecastAssessmentSpec contract, EvaluateSportsInPlayReversal dead-ball reasoning, shock veto, and ValidatePredictionOpportunityTriage gate', async () => {
+  const { queries: queryHandlers, edits: editHandlers } = await import('../handlers/index.mjs');
+
+  assert.ok(model.object('Underlying').properties.eventCheckpoint);
+  assert.ok(model.object('Opportunity').properties.forecastAssessment);
+
+  const asOf = '2026-12-23T02:05:00.000Z';
+  const makeGraph = ({ windowRegime = 'quiescent_safe', awayStarShock = 0, polyBid = '0.35', polyAsk = '0.36', kalshiMid = '0.365' } = {}) => {
+    const store = new Map([
+      ['ExecutionVenue:src:market:polymarket', { ref: { type: 'ExecutionVenue', id: 'src:market:polymarket' }, revision: 1, properties: { venueId: 'src:market:polymarket', venueCode: 'polymarket', status: 'active' } }],
+      ['ExecutionVenue:src:market:kalshi', { ref: { type: 'ExecutionVenue', id: 'src:market:kalshi' }, revision: 1, properties: { venueId: 'src:market:kalshi', venueCode: 'kalshi', status: 'active' } }],
+      ['Underlying:src:underlying:nba:2026-12-23:BOS-NYK', {
+        ref: { type: 'Underlying', id: 'src:underlying:nba:2026-12-23:BOS-NYK' },
+        revision: 1,
+        properties: {
+          underlyingId: 'src:underlying:nba:2026-12-23:BOS-NYK',
+          symbol: 'NBA-BOS-NYK-20261223',
+          kind: 'world_event',
+          assetClass: 'prediction_market',
+          eventCheckpoint: {
+            domainArchetype: 'sports_inplay',
+            lifecycleStage: 'quiescent_intermission',
+            windowRegime,
+            checkpointCode: 'END_Q3',
+            invalidationShock: false,
+            domainContextJson: JSON.stringify({
+              awayTeam: 'BOS',
+              homeTeam: 'NYK',
+              q3ScoreDiff: -5,
+              pitQ4MarginDiff: 3.8,
+              b2bFatigueDiff: 1.0,
+              tacticalLateQ3RestDiff: 1.0,
+              oppKeyFoul4PlusDiff: 1.0,
+              awayStarShock,
+              homeStarShock: 0,
+            }),
+            observedAt: '2026-12-23T02:04:30.000Z',
+            knownAt: '2026-12-23T02:04:31.000Z',
+          },
+        },
+      }],
+      ['Instrument:src:inst:bos', {
+        ref: { type: 'Instrument', id: 'src:inst:bos' },
+        revision: 1,
+        properties: {
+          instrumentId: 'src:inst:bos',
+          underlyingRef: 'src:underlying:nba:2026-12-23:BOS-NYK',
+          productKind: 'prediction_outcome',
+          status: 'trading',
+          predictionSpec: { eventId: 'nba-bos-nyk', marketId: 'nba-bos-nyk:BOS', outcomeId: 'BOS', ruleBasisRiskLevel: 'low', resolutionState: 'open' },
+        },
+      }],
+      ['Market:src:mkt:poly:bos', {
+        ref: { type: 'Market', id: 'src:mkt:poly:bos' },
+        revision: 1,
+        properties: {
+          marketId: 'src:mkt:poly:bos',
+          venueRef: 'src:market:polymarket',
+          instrumentRef: 'src:inst:bos',
+          status: 'trading',
+          precisionSpec: { tickSize: '0.01', lotSize: '1', minNotional: '5' },
+        },
+      }],
+      ['Market:src:mkt:kalshi:bos', {
+        ref: { type: 'Market', id: 'src:mkt:kalshi:bos' },
+        revision: 1,
+        properties: {
+          marketId: 'src:mkt:kalshi:bos',
+          venueRef: 'src:market:kalshi',
+          instrumentRef: 'src:inst:bos',
+          status: 'trading',
+        },
+      }],
+      ['MarketRegime:src:reg:poly:bos', {
+        ref: { type: 'MarketRegime', id: 'src:reg:poly:bos' },
+        revision: 1,
+        properties: {
+          regimeId: 'src:reg:poly:bos',
+          marketRef: 'src:mkt:poly:bos',
+          regimeState: 'normal',
+          bidPrice: polyBid,
+          askPrice: polyAsk,
+          midPrice: '0.355',
+          eventAt: '2026-12-23T02:04:40.000Z',
+          knownAt: '2026-12-23T02:04:41.000Z',
+        },
+      }],
+      ['MarketRegime:src:reg:kalshi:bos', {
+        ref: { type: 'MarketRegime', id: 'src:reg:kalshi:bos' },
+        revision: 1,
+        properties: {
+          regimeId: 'src:reg:kalshi:bos',
+          marketRef: 'src:mkt:kalshi:bos',
+          regimeState: 'normal',
+          midPrice: kalshiMid,
+          eventAt: '2026-12-23T02:04:40.000Z',
+          knownAt: '2026-12-23T02:04:41.000Z',
+        },
+      }],
+      ['Opportunity:src:opp:bos', {
+        ref: { type: 'Opportunity', id: 'src:opp:bos' },
+        revision: 1,
+        properties: {
+          opportunityId: 'src:opp:bos',
+          paradigm: 'prediction_parity',
+          opportunityFamily: 'market_making',
+          estimatedEdgeBps: 210,
+          estimatedCostBps: 0,
+          costCoverage: 'complete',
+          costBreakdown: { totalCostBps: 0, coverage: 'complete' },
+          riskState: 'rejected',
+          rejectionReason: 'cost_exceeds_edge',
+          executable: false,
+        },
+      }],
+      ['OpportunityLeg:src:leg:bos:0', {
+        ref: { type: 'OpportunityLeg', id: 'src:leg:bos:0' },
+        revision: 1,
+        properties: { legId: 'src:leg:bos:0', opportunityRef: 'src:opp:bos', marketRef: 'src:mkt:poly:bos', legIndex: 0, side: 'buy' },
+      }],
+    ]);
+
+    const objects = {
+      async read(ref) {
+        const hit = store.get(`${ref.type}:${ref.id}`);
+        if (!hit) throw new Error(`Not found: ${ref.type}:${ref.id}`);
+        return hit;
+      },
+      async query({ type }) {
+        return { items: [...store.entries()].filter(([k]) => k.startsWith(`${type}:`)).map(([, v]) => v) };
+      },
+      async follow(ref, linkName) {
+        if (ref.type === 'Opportunity' && linkName === 'legs') return [store.get('OpportunityLeg:src:leg:bos:0')];
+        if (ref.type === 'Opportunity' && linkName === 'reviews') return [];
+        return [];
+      },
+      async edit(ref, _rev, patch) {
+        const cur = store.get(`${ref.type}:${ref.id}`);
+        cur.revision += 1;
+        cur.properties = { ...cur.properties, ...patch };
+      },
+    };
+    return { store, objects };
+  };
+
+  // 1. Quiescent END_Q3 dead-ball with positive Q4 team margin + B2B + tactical rest + opponent 4+ fouls -> maker_zero_fee_bid
+  const g1 = makeGraph();
+  const res1 = await queryHandlers.EvaluateSportsInPlayReversal({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g1.objects });
+  assert.equal(res1.evaluatedCount, 1);
+  assert.equal(res1.actionableCount, 1);
+  const a1 = res1.assessments[0];
+  assert.equal(a1.forecastAssessment.recommendedExecutionTier, 'maker_zero_fee_bid');
+  assert.equal(a1.forecastAssessment.cancelBeforeLiveResume, true);
+  assert.ok(a1.forecastAssessment.posteriorProb > a1.forecastAssessment.marketAnchorProb);
+
+  // Stamp via RecordOpportunityTriage and pass ValidatePredictionOpportunityTriage
+  await editHandlers.RecordOpportunityTriage({
+    opportunity: { type: 'Opportunity', id: 'src:opp:bos' },
+    riskState: a1.riskState,
+    rejectionReason: a1.rejectionReason,
+    triageNotes: a1.forecastAssessment.causalSummary,
+    forecastAssessment: a1.forecastAssessment,
+  }, {
+    edit: (_ref, fn) => fn(g1.objects),
+  });
+  const val1 = await queryHandlers.ValidatePredictionOpportunityTriage({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g1.objects });
+  assert.equal(val1.valid, true, JSON.stringify(val1.issues));
+
+  // Validation expires fail-closed when validation time advances by 1 day without checkpoint refresh, or when market becomes halted
+  const val1Expired = await queryHandlers.ValidatePredictionOpportunityTriage({
+    opportunity: { type: 'Opportunity', id: 'src:opp:bos' },
+    asOf: '2026-12-24T02:05:00.000Z',
+  }, { objects: g1.objects });
+  assert.equal(val1Expired.valid, false);
+  assert.ok(val1Expired.issues.includes('bounded_blocked_by_stale_or_future_event_checkpoint'));
+
+  g1.store.get('Market:src:mkt:poly:bos').properties.status = 'halted';
+  const val1Halted = await queryHandlers.ValidatePredictionOpportunityTriage({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g1.objects });
+  assert.equal(val1Halted.valid, false);
+  assert.ok(val1Halted.issues.includes('bounded_blocked_by_non_trading_market:halted'));
+
+  // 2. Live running-clock window (`live_latency_exposed`) is fail-closed blocked
+  const g2 = makeGraph({ windowRegime: 'live_latency_exposed' });
+  const res2 = await queryHandlers.EvaluateSportsInPlayReversal({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g2.objects });
+  assert.equal(res2.actionableCount, 0);
+  assert.equal(res2.assessments[0].forecastAssessment.recommendedExecutionTier, 'blocked_by_gate');
+
+  // 3. Star disappearance / injury shock (`awayStarShock = 1`) vetoes positive Q4 model lift
+  const g3 = makeGraph({ awayStarShock: 1 });
+  const res3 = await queryHandlers.EvaluateSportsInPlayReversal({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g3.objects });
+  assert.equal(res3.actionableCount, 0);
+  assert.equal(res3.assessments[0].forecastAssessment.invalidationShockVeto, true);
+  assert.equal(res3.assessments[0].forecastAssessment.recommendedExecutionTier, 'blocked_by_gate');
+
+  // 4. Toxic flow regime blocks taker even with wide Kalshi anchor; non-object domainContextJson ("null") fails closed without throwing; rule_basis_exposed yields reject_rule_basis_mismatch
+  const g4 = makeGraph({ kalshiMid: '0.50' });
+  g4.store.get('MarketRegime:src:reg:poly:bos').properties.regimeState = 'toxic_flow_spike';
+  const res4 = await queryHandlers.EvaluateSportsInPlayReversal({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g4.objects });
+  assert.equal(res4.actionableCount, 0);
+  assert.equal(res4.assessments[0].forecastAssessment.recommendedExecutionTier, 'blocked_by_gate');
+
+  const g5 = makeGraph();
+  g5.store.get('Underlying:src:underlying:nba:2026-12-23:BOS-NYK').properties.eventCheckpoint.domainContextJson = 'null';
+  const res5 = await queryHandlers.EvaluateSportsInPlayReversal({ asOf }, { objects: g5.objects });
+  assert.equal(res5.evaluatedCount, 0);
+
+  const g6 = makeGraph();
+  g6.store.get('Instrument:src:inst:bos').properties.predictionSpec.ruleBasisRiskLevel = 'high';
+  const res6 = await queryHandlers.EvaluateSportsInPlayReversal({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g6.objects });
+  const a6 = res6.assessments[0];
+  assert.equal(a6.riskState, 'rule_basis_exposed');
+  await editHandlers.RecordOpportunityTriage({
+    opportunity: { type: 'Opportunity', id: 'src:opp:bos' },
+    riskState: a6.riskState,
+    rejectionReason: a6.rejectionReason,
+    forecastAssessment: a6.forecastAssessment,
+  }, { edit: (_ref, fn) => fn(g6.objects) });
+  const val6 = await queryHandlers.ValidatePredictionOpportunityTriage({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' } }, { objects: g6.objects });
+  assert.equal(val6.valid, true);
+  assert.equal(val6.recommendedDisposition, 'reject_rule_basis_mismatch');
+
+  // 7. Stale checkpoint window (> maxCheckpointAgeSeconds) expires fail-closed
+  const g7 = makeGraph();
+  g7.store.get('Underlying:src:underlying:nba:2026-12-23:BOS-NYK').properties.eventCheckpoint.observedAt = '2026-12-22T02:04:30.000Z';
+  const res7 = await queryHandlers.EvaluateSportsInPlayReversal({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g7.objects });
+  assert.equal(res7.actionableCount, 0);
+  assert.equal(res7.assessments[0].riskState, 'rejected');
+
+  // 8. Newly observed side-specific injury shock after assessment fails ValidatePredictionOpportunityTriage
+  const g8 = makeGraph();
+  const res8 = await queryHandlers.EvaluateSportsInPlayReversal({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g8.objects });
+  const a8 = res8.assessments[0];
+  await editHandlers.RecordOpportunityTriage({
+    opportunity: { type: 'Opportunity', id: 'src:opp:bos' },
+    riskState: a8.riskState,
+    rejectionReason: a8.rejectionReason,
+    forecastAssessment: a8.forecastAssessment,
+  }, { edit: (_ref, fn) => fn(g8.objects) });
+  const cp8 = g8.store.get('Underlying:src:underlying:nba:2026-12-23:BOS-NYK').properties.eventCheckpoint;
+  cp8.domainContextJson = JSON.stringify({ ...JSON.parse(cp8.domainContextJson), awayStarShock: 1 });
+  const val8 = await queryHandlers.ValidatePredictionOpportunityTriage({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g8.objects });
+  assert.equal(val8.valid, false);
+  assert.ok(val8.issues.some((i) => i.startsWith('bounded_blocked_by_side_star_shock')));
+
+  // 9. Inactive/closed execution venue is excluded
+  const g9 = makeGraph();
+  g9.store.get('ExecutionVenue:src:market:polymarket').properties.status = 'closed';
+  const res9 = await queryHandlers.EvaluateSportsInPlayReversal({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g9.objects });
+  assert.equal(res9.actionableCount, 0);
+
+  // 10. Recommended execution tier governs 180bps taker floor, and zero-rounded tiny Kelly allocation is rejected below minNotional
+  const g10 = makeGraph();
+  g10.store.get('Opportunity:src:opp:bos').properties.opportunityFamily = 'prediction_arb';
+  g10.store.get('Opportunity:src:opp:bos').properties.estimatedEdgeBps = 170;
+  await editHandlers.RecordOpportunityTriage({
+    opportunity: { type: 'Opportunity', id: 'src:opp:bos' },
+    riskState: 'bounded',
+    rejectionReason: 'none',
+    forecastAssessment: a1.forecastAssessment,
+  }, { edit: (_ref, fn) => fn(g10.objects) });
+  const val10Maker = await queryHandlers.ValidatePredictionOpportunityTriage({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g10.objects });
+  assert.equal(val10Maker.valid, true, JSON.stringify(val10Maker.issues));
+
+  const g11 = makeGraph();
+  g11.store.get('Opportunity:src:opp:bos').properties.opportunityFamily = 'market_making';
+  g11.store.get('Opportunity:src:opp:bos').properties.estimatedEdgeBps = 100;
+  g11.store.get('Opportunity:src:opp:bos').properties.riskState = 'bounded';
+  g11.store.get('Opportunity:src:opp:bos').properties.rejectionReason = 'none';
+  g11.store.get('Opportunity:src:opp:bos').properties.forecastAssessment = {
+    ...a1.forecastAssessment,
+    recommendedExecutionTier: 'taker_shock_snipe',
+  };
+  const val11Taker = await queryHandlers.ValidatePredictionOpportunityTriage({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g11.objects });
+  assert.equal(val11Taker.valid, false);
+  assert.ok(val11Taker.issues.includes('prediction_taker_below_directive_min_net_edge_180bps'));
+
+  const g12 = makeGraph();
+  const res12 = await queryHandlers.EvaluateSportsInPlayReversal({
+    opportunity: { type: 'Opportunity', id: 'src:opp:bos' },
+    asOf,
+    fractionalKelly: 0.000001,
+  }, { objects: g12.objects });
+  assert.equal(res12.actionableCount, 0);
+  assert.equal(res12.assessments[0].recommendedUsd, 0);
+  assert.equal(res12.assessments[0].riskState, 'rejected');
+
+  // 11. Unsupported checkpointCode (END_Q1) is blocked for Q4 model; minOrderQty > minNotional floor is enforced; missing/stale MarketRegime fails validation
+  const g13 = makeGraph();
+  g13.store.get('Underlying:src:underlying:nba:2026-12-23:BOS-NYK').properties.eventCheckpoint.checkpointCode = 'END_Q1';
+  const res13 = await queryHandlers.EvaluateSportsInPlayReversal({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g13.objects });
+  assert.equal(res13.actionableCount, 0);
+  assert.equal(res13.assessments[0].forecastAssessment.recommendedExecutionTier, 'blocked_by_gate');
+
+  const g14 = makeGraph();
+  g14.store.get('Market:src:mkt:poly:bos').properties.precisionSpec = { tickSize: '0.01', lotSize: '1', minOrderQty: '5', minNotional: '1' };
+  const res14 = await queryHandlers.EvaluateSportsInPlayReversal({
+    opportunity: { type: 'Opportunity', id: 'src:opp:bos' },
+    asOf,
+    bankrollUsd: 30,
+  }, { objects: g14.objects });
+  assert.equal(res14.actionableCount, 0);
+  assert.equal(res14.assessments[0].recommendedUsd, 0);
+  assert.equal(res14.assessments[0].rejectionReason, 'thin_liquidity');
+
+  const g15 = makeGraph();
+  await editHandlers.RecordOpportunityTriage({
+    opportunity: { type: 'Opportunity', id: 'src:opp:bos' },
+    riskState: 'bounded',
+    rejectionReason: 'none',
+    forecastAssessment: a1.forecastAssessment,
+  }, { edit: (_ref, fn) => fn(g15.objects) });
+  g15.store.get('MarketRegime:src:reg:poly:bos').properties.eventAt = '2025-12-23T02:04:40.000Z';
+  const val15 = await queryHandlers.ValidatePredictionOpportunityTriage({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g15.objects });
+  assert.equal(val15.valid, false);
+  assert.ok(val15.issues.includes('bounded_blocked_by_missing_or_stale_market_regime'));
+
+  const g16 = makeGraph();
+  await editHandlers.RecordOpportunityTriage({
+    opportunity: { type: 'Opportunity', id: 'src:opp:bos' },
+    riskState: 'bounded',
+    rejectionReason: 'none',
+    forecastAssessment: a1.forecastAssessment,
+  }, { edit: (_ref, fn) => fn(g16.objects) });
+  delete g16.store.get('Underlying:src:underlying:nba:2026-12-23:BOS-NYK').properties.eventCheckpoint.domainContextJson;
+  const val16 = await queryHandlers.ValidatePredictionOpportunityTriage({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g16.objects });
+  assert.equal(val16.valid, false);
+  assert.ok(val16.issues.includes('bounded_blocked_by_missing_sports_checkpoint_context'));
+
+  const g17 = makeGraph();
+  const cp17 = g17.store.get('Underlying:src:underlying:nba:2026-12-23:BOS-NYK').properties.eventCheckpoint;
+  cp17.domainContextJson = JSON.stringify({ ...JSON.parse(cp17.domainContextJson), q3ScoreDiff: 'unknown' });
+  const res17 = await queryHandlers.EvaluateSportsInPlayReversal({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g17.objects });
+  assert.equal(res17.actionableCount, 0);
+  assert.equal(res17.assessments[0].riskState, 'rejected');
+
+  // 12. Delayed checkpoint arrival (knownAt > asOf) is excluded fail-closed; minNetTakerEdgeBps clamps to >= 180bps directive floor
+  const g18 = makeGraph();
+  g18.store.get('Underlying:src:underlying:nba:2026-12-23:BOS-NYK').properties.eventCheckpoint.knownAt = '2026-12-23T02:06:00.000Z';
+  const res18 = await queryHandlers.EvaluateSportsInPlayReversal({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g18.objects });
+  assert.equal(res18.evaluatedCount, 0);
+
+  const g19 = makeGraph({ kalshiMid: '0.38' });
+  const cp19 = g19.store.get('Underlying:src:underlying:nba:2026-12-23:BOS-NYK').properties.eventCheckpoint;
+  cp19.domainContextJson = JSON.stringify({
+    ...JSON.parse(cp19.domainContextJson),
+    pitQ4MarginDiff: 0.8,
+    b2bFatigueDiff: 0,
+    tacticalLateQ3RestDiff: 0,
+    oppKeyFoul4PlusDiff: 0,
+  });
+  const res19 = await queryHandlers.EvaluateSportsInPlayReversal({
+    opportunity: { type: 'Opportunity', id: 'src:opp:bos' },
+    asOf,
+    minNetTakerEdgeBps: 100,
+  }, { objects: g19.objects });
+  assert.notEqual(res19.assessments[0].forecastAssessment.recommendedExecutionTier, 'taker_shock_snipe');
 });

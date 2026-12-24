@@ -179,7 +179,7 @@ test('NBA cross-market projector bounds relations by month, preserves missing bo
     // Second build 3 hours later on same game date must reuse standing Opportunity & MarketRegime keys (0 hourly fan-out!)
     const builtB = buildNbaCrossMarketV3Batches(loaded, nowMs + 3_600_000);
 
-    assert.equal(builtA.ontologyVersion, '3.7.0');
+    assert.equal(builtA.ontologyVersion, '3.8.0');
     assert.equal(builtA.yearMonth, '2026-12');
     assert.equal(builtA.programId, 'src:program:nba-cross-market-l2-v1:2026-12');
     assert.equal(builtA.mandateId, 'src:mandate:nba-cross-market-shadow:2026-12');

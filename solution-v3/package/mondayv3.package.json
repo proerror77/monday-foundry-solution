@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
-  "version": "3.7.0",
-  "digest": "1033e9049125c542a7fb115e4f189a342a40b14aef6af18888e2836b3d5d15ba",
+  "version": "3.8.0",
+  "digest": "f27b2e7a37bbd48d3e6c8f08790a33ba40724d1bf47dfa41a0b258368f356311",
   "document": {
     "id": "MondayV3",
-    "version": "3.7.0",
+    "version": "3.8.0",
     "sharedProperties": [
       {
         "description": "物理事件发生时间（交易所撮合或区块打包时间）",
@@ -1493,6 +1493,206 @@
           "label_closesAt": "预计截止时间",
           "label_resolutionState": "事件裁决状态"
         }
+      },
+      {
+        "apiName": "EventCheckpointSpec",
+        "description": "跨品类预测事件严格无未来函数（PIT）观测切片与时间窗安全体制（统一支持体育滚球节间死球、气象集合发报窗、分县计票批次与博弈议程节点）",
+        "fields": {
+          "domainArchetype": {
+            "type": "string",
+            "enum": [
+              "sports_inplay",
+              "weather_ensemble",
+              "hierarchical_tally",
+              "catalyst_actor",
+              "pre_event_parity"
+            ]
+          },
+          "lifecycleStage": {
+            "type": "string",
+            "enum": [
+              "pre_event",
+              "in_progress_active",
+              "quiescent_intermission",
+              "late_freeze",
+              "settled"
+            ]
+          },
+          "windowRegime": {
+            "type": "string",
+            "enum": [
+              "quiescent_safe",
+              "live_latency_exposed",
+              "frozen"
+            ]
+          },
+          "checkpointCode": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "invalidationShock": {
+            "type": "boolean"
+          },
+          "shockSummary": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "domainContextJson": {
+            "type": "string",
+            "maxLength": 8000
+          },
+          "observedAt": {
+            "valueType": {
+              "name": "UtcTimestamp",
+              "version": "1.0.0"
+            }
+          },
+          "knownAt": {
+            "valueType": {
+              "name": "UtcTimestamp",
+              "version": "1.0.0"
+            }
+          }
+        },
+        "required": [
+          "domainArchetype",
+          "lifecycleStage",
+          "windowRegime",
+          "checkpointCode",
+          "observedAt"
+        ],
+        "mainField": "checkpointCode",
+        "typeClasses": [
+          {
+            "kind": "prediction",
+            "name": "event-checkpoint"
+          }
+        ],
+        "renderHints": {
+          "label_domainArchetype": "预测领域模式",
+          "label_lifecycleStage": "事件生命周期阶段",
+          "label_windowRegime": "执行时间窗安全体制",
+          "label_checkpointCode": "观测切片代号",
+          "label_invalidationShock": "突发结构冲击断路",
+          "label_shockSummary": "突发冲击或伤退摘要",
+          "label_domainContextJson": "领域专属语义状态载荷",
+          "label_observedAt": "事件状态采样时刻",
+          "label_knownAt": "切片到达已知时刻"
+        }
+      },
+      {
+        "apiName": "ForecastAssessmentSpec",
+        "description": "跨品类领域预测推理引擎对接 MondayV3 核心交易与自进化骨架的标准预测评估契约（输出后验概率、不确定度、静止安全窗许可、突发冲击一票否决与因果推理摘要）",
+        "fields": {
+          "domainArchetype": {
+            "type": "string",
+            "enum": [
+              "sports_inplay",
+              "weather_ensemble",
+              "hierarchical_tally",
+              "catalyst_actor",
+              "pre_event_parity"
+            ]
+          },
+          "modelId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "modelArtifactDigest": {
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            }
+          },
+          "marketAnchorProb": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "posteriorProb": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "uncertaintyProb": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "posteriorShiftBps": {
+            "valueType": {
+              "name": "BasisPoints",
+              "version": "1.0.0"
+            }
+          },
+          "windowRegime": {
+            "type": "string",
+            "enum": [
+              "quiescent_safe",
+              "live_latency_exposed",
+              "frozen"
+            ]
+          },
+          "invalidationShockVeto": {
+            "type": "boolean"
+          },
+          "recommendedExecutionTier": {
+            "type": "string",
+            "enum": [
+              "no_trade",
+              "maker_zero_fee_bid",
+              "taker_shock_snipe",
+              "blocked_by_gate"
+            ]
+          },
+          "cancelBeforeLiveResume": {
+            "type": "boolean"
+          },
+          "causalSummary": {
+            "type": "string",
+            "maxLength": 1000
+          },
+          "assessedAt": {
+            "valueType": {
+              "name": "UtcTimestamp",
+              "version": "1.0.0"
+            }
+          }
+        },
+        "required": [
+          "domainArchetype",
+          "modelId",
+          "marketAnchorProb",
+          "posteriorProb",
+          "windowRegime",
+          "invalidationShockVeto",
+          "recommendedExecutionTier",
+          "assessedAt"
+        ],
+        "mainField": "posteriorProb",
+        "typeClasses": [
+          {
+            "kind": "prediction",
+            "name": "forecast-assessment"
+          }
+        ],
+        "renderHints": {
+          "label_domainArchetype": "预测领域模式",
+          "label_modelId": "预测模型标识",
+          "label_modelArtifactDigest": "模型产物摘要",
+          "label_marketAnchorProb": "市场基准隐含概率",
+          "label_posteriorProb": "模型后验胜率",
+          "label_uncertaintyProb": "预测不确定度标准差",
+          "label_posteriorShiftBps": "后验概率修正幅度",
+          "label_windowRegime": "执行时间窗安全体制",
+          "label_invalidationShockVeto": "突发冲击一票否决",
+          "label_recommendedExecutionTier": "推荐成本匹配执行档位",
+          "label_cancelBeforeLiveResume": "活球恢复前强制撤单",
+          "label_causalSummary": "本体因果推理摘要",
+          "label_assessedAt": "推理评估时间"
+        }
       }
     ],
     "typeGroups": [
@@ -1644,7 +1844,9 @@
           "SimulateOpportunitySensitivity",
           "ScanCrossVenueFundingOpportunities",
           "ScanCrossVenuePredictionOpportunities",
-          "ValidateFundingArbTriage"
+          "EvaluateSportsInPlayReversal",
+          "ValidateFundingArbTriage",
+          "ValidatePredictionOpportunityTriage"
         ],
         "instructions": [
           {
@@ -1662,6 +1864,10 @@
           {
             "function": "ScanCrossVenuePredictionOpportunities",
             "text": "扫描跨平台预测市场（Polymarket × Kalshi × 去水基准）时，一律采用 Logit-Offset L2 弱信号收缩定价，显式区分 Polymarket V2 p(1-p) 吃单费与赛前零费率 Maker 逆向选择门槛；已实盘证伪赛前 T-3min 静态吃单与纯比分中场 Stern 吃单，活球/毒流体制下阻断挂单。"
+          },
+          {
+            "function": "EvaluateSportsInPlayReversal",
+            "text": "针对体育滚球节间死球窗口（如 NBA Q3 0:00），必须沿 Underlying.eventCheckpoint 与跨所盘口推理球队末节净效率、背靠背体能、主力战术轮休蓄力与早退伤退一票否决，产出标准 ForecastAssessmentSpec 并经 ValidatePredictionOpportunityTriage 门禁复核。"
           },
           {
             "function": "SimulateOpportunitySensitivity",
@@ -1879,7 +2085,8 @@
           "QueryActiveMandates",
           "QueryOpenVenueApiChanges",
           "InspectVenueApiImpact",
-          "InspectMandateReadiness"
+          "InspectMandateReadiness",
+          "ValidatePredictionOpportunityTriage"
         ],
         "instructions": [
           {
@@ -2259,6 +2466,20 @@
             },
             "renderHints": {
               "label": "预计揭晓时间",
+              "group": "预测事件条款",
+              "visibleWhenField": "kind",
+              "visibleWhenIn": "world_event"
+            }
+          },
+          "eventCheckpoint": {
+            "description": "现实世界事件实时观测切片与静止安全窗状态（支持体育滚球节间死球、气象集合发报窗、分县计票批次与博弈议程节点）",
+            "schema": {},
+            "required": false,
+            "struct": {
+              "type": "EventCheckpointSpec"
+            },
+            "renderHints": {
+              "label": "事件观测与安全窗切片",
               "group": "预测事件条款",
               "visibleWhenField": "kind",
               "visibleWhenIn": "world_event"
@@ -4297,6 +4518,20 @@
             "renderHints": {
               "label": "成本核算完整度",
               "group": "收益与摩擦核算"
+            }
+          },
+          "forecastAssessment": {
+            "description": "跨品类领域推理引擎产出的标准预测评估契约（后验概率、不确定度、静止安全窗许可、突发冲击一票否决、模型产物摘要与因果推理摘要）",
+            "schema": {},
+            "required": false,
+            "struct": {
+              "type": "ForecastAssessmentSpec"
+            },
+            "renderHints": {
+              "label": "标准预测评估契约",
+              "group": "收益与摩擦核算",
+              "visibleWhenField": "paradigm",
+              "visibleWhenIn": "prediction_parity"
             }
           },
           "costBreakdown": {
@@ -15561,6 +15796,176 @@
         }
       },
       {
+        "apiName": "EvaluateSportsInPlayReversal",
+        "description": "体育滚球节间死球本体多跳推理算子：遍历 Underlying(EventCheckpoint) -> Instrument -> Market -> MarketRegime 与生效中的 LearningDirective，综合球队历史末节净效率、背靠背体能、核心球员战术轮休蓄力、对手核心犯规危机及早退伤病一票否决，产出标准 ForecastAssessmentSpec 与成本匹配执行档位（严格 executable=false）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "underlying": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "Underlying"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "opportunity": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "Opportunity"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "asOf": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "executionVenueCode": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 80
+            },
+            "bankrollUsd": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "maxSingleEventUsd": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "fractionalKelly": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 0.5
+            },
+            "minNetMakerEdgeBps": {
+              "type": "number"
+            },
+            "minNetTakerEdgeBps": {
+              "type": "number",
+              "minimum": 180
+            },
+            "maxCheckpointAgeSeconds": {
+              "type": "integer",
+              "minimum": 30,
+              "maximum": 86400
+            }
+          }
+        },
+        "returns": {
+          "type": "object"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "domain-forecast-engine"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Underlying",
+            "Instrument",
+            "ExecutionVenue",
+            "Market",
+            "MarketRegime",
+            "Opportunity",
+            "OpportunityLeg"
+          ]
+        }
+      },
+      {
+        "apiName": "ValidatePredictionOpportunityTriage",
+        "description": "跨品类预测市场机会与 ForecastAssessmentSpec 契约的确定性门禁校验函数：核验 executable=false 气隙、成本完整度、静止安全窗（quiescent_safe）、突发冲击一票否决（invalidationShockVeto=false）及已证伪吃单模式拦截（供 Cognitive/Graph 工作流与 Scenario 四眼合并校验）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "opportunity"
+          ],
+          "properties": {
+            "opportunity": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "Opportunity"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "asOf": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "maxCheckpointAgeSeconds": {
+              "type": "integer",
+              "minimum": 30,
+              "maximum": 86400
+            }
+          }
+        },
+        "returns": {
+          "type": "object"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "workflow-validation"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Opportunity",
+            "OpportunityLeg",
+            "ExecutionVenue",
+            "Market",
+            "MarketRegime",
+            "Instrument",
+            "Underlying",
+            "OperationalReview"
+          ]
+        }
+      },
+      {
         "apiName": "ValidateFundingArbTriage",
         "description": "跨所资金费率套利会诊工作流的确定性校验函数：校验净收益、成本完整度、双腿完整度、关联充提通道通断与分诊结论一致性（支持 Scenario 沙箱与 AI Evolve 试跑校验）",
         "parameters": {
@@ -18279,6 +18684,97 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 990
+            },
+            "estimatedEdgeBps": {
+              "type": "number"
+            },
+            "totalCostBps": {
+              "type": "number",
+              "minimum": 0
+            },
+            "forecastAssessment": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "domainArchetype",
+                "modelId",
+                "marketAnchorProb",
+                "posteriorProb",
+                "windowRegime",
+                "invalidationShockVeto",
+                "recommendedExecutionTier",
+                "assessedAt"
+              ],
+              "properties": {
+                "domainArchetype": {
+                  "type": "string",
+                  "enum": [
+                    "sports_inplay",
+                    "weather_ensemble",
+                    "hierarchical_tally",
+                    "catalyst_actor",
+                    "pre_event_parity"
+                  ]
+                },
+                "modelId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 160
+                },
+                "modelArtifactDigest": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                "marketAnchorProb": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "posteriorProb": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "uncertaintyProb": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "posteriorShiftBps": {
+                  "type": "number"
+                },
+                "windowRegime": {
+                  "type": "string",
+                  "enum": [
+                    "quiescent_safe",
+                    "live_latency_exposed",
+                    "frozen"
+                  ]
+                },
+                "invalidationShockVeto": {
+                  "type": "boolean"
+                },
+                "recommendedExecutionTier": {
+                  "type": "string",
+                  "enum": [
+                    "no_trade",
+                    "maker_zero_fee_bid",
+                    "taker_shock_snipe",
+                    "blocked_by_gate"
+                  ]
+                },
+                "cancelBeforeLiveResume": {
+                  "type": "boolean"
+                },
+                "causalSummary": {
+                  "type": "string",
+                  "maxLength": 1000
+                },
+                "assessedAt": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              }
             }
           }
         },
@@ -20902,7 +21398,7 @@
       },
       {
         "apiName": "RecordOpportunityTriage",
-        "description": "记录跨所资金费率套利机会的风险分诊结论与拒绝原因（严格保持 executable=false，供 Cognitive/Graph 工作流与 AI Evolve 试跑调用）",
+        "description": "记录跨所套利或事件预测机会的风险分诊结论、拒绝原因与标准预测评估契约（严格保持 executable=false，供 Cognitive/Graph 工作流与 AI Evolve 试跑调用）",
         "typeClasses": [
           {
             "kind": "domain",
@@ -20963,6 +21459,97 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 990
+            },
+            "estimatedEdgeBps": {
+              "type": "number"
+            },
+            "totalCostBps": {
+              "type": "number",
+              "minimum": 0
+            },
+            "forecastAssessment": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "domainArchetype",
+                "modelId",
+                "marketAnchorProb",
+                "posteriorProb",
+                "windowRegime",
+                "invalidationShockVeto",
+                "recommendedExecutionTier",
+                "assessedAt"
+              ],
+              "properties": {
+                "domainArchetype": {
+                  "type": "string",
+                  "enum": [
+                    "sports_inplay",
+                    "weather_ensemble",
+                    "hierarchical_tally",
+                    "catalyst_actor",
+                    "pre_event_parity"
+                  ]
+                },
+                "modelId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 160
+                },
+                "modelArtifactDigest": {
+                  "type": "string",
+                  "pattern": "^[a-f0-9]{64}$"
+                },
+                "marketAnchorProb": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "posteriorProb": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "uncertaintyProb": {
+                  "type": "number",
+                  "minimum": 0,
+                  "maximum": 1
+                },
+                "posteriorShiftBps": {
+                  "type": "number"
+                },
+                "windowRegime": {
+                  "type": "string",
+                  "enum": [
+                    "quiescent_safe",
+                    "live_latency_exposed",
+                    "frozen"
+                  ]
+                },
+                "invalidationShockVeto": {
+                  "type": "boolean"
+                },
+                "recommendedExecutionTier": {
+                  "type": "string",
+                  "enum": [
+                    "no_trade",
+                    "maker_zero_fee_bid",
+                    "taker_shock_snipe",
+                    "blocked_by_gate"
+                  ]
+                },
+                "cancelBeforeLiveResume": {
+                  "type": "boolean"
+                },
+                "causalSummary": {
+                  "type": "string",
+                  "maxLength": 1000
+                },
+                "assessedAt": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              }
             }
           }
         },
@@ -22530,6 +23117,7 @@
           "assetClass": "properties.assetClass",
           "eventOutcomeSpace": "properties.eventOutcomeSpace",
           "expectedResolutionAt": "properties.expectedResolutionAt",
+          "eventCheckpoint": "properties.eventCheckpoint",
           "mutuallyExclusiveRefs": "properties.mutuallyExclusiveRefs",
           "impliesRefs": "properties.impliesRefs"
         }
@@ -22678,6 +23266,7 @@
           "estimatedEdgeBps": "properties.estimatedEdgeBps",
           "estimatedCostBps": "properties.estimatedCostBps",
           "costCoverage": "properties.costCoverage",
+          "forecastAssessment": "properties.forecastAssessment",
           "costBreakdown": "properties.costBreakdown",
           "decayWindow": "properties.decayWindow",
           "riskProfile": "properties.riskProfile",

@@ -1991,6 +1991,9 @@ export const queries = {
       const ip = inst?.properties ?? {};
       const underlying = underlyingById.get(ip.underlyingRef);
       const up = underlying?.properties ?? {};
+      if (up.eventCheckpoint?.lifecycleStage && up.eventCheckpoint.lifecycleStage !== 'pre_event') {
+        continue;
+      }
       const predSpec = ip.predictionSpec ?? {};
 
       const execLeg = quotes.find((q) => q.venueCode === executionVenueCode);
@@ -2305,6 +2308,669 @@ export const queries = {
         inPlayScoreOnlyTakerBlocked: activeDirectives.some((d) => /inplay|halftime|stern/i.test(`${d.directiveId} ${d.scope} ${d.falsifiedClaim}`)),
       },
       governanceAirgapExecutable: false,
+    };
+  }),
+
+  EvaluateSportsInPlayReversal: scenarioSafe(async (input = {}, { objects }) => {
+    const MODEL_ID = 'monday.nba_q4_ontology_l2_model.v2';
+    const MODEL_DIGEST = 'a9c50522057d1efc25ef4d3b423e8f679582767017e5e3b0e59145879a5ed4e9';
+    const L2_WEIGHTS = {
+      pit_q4_margin_diff: { mean: 0.069105, std: 2.342249, weight: 0.194997 },
+      b2b_fatigue_diff: { mean: 0.0, std: 0.468061, weight: 0.047392 },
+      tactical_late_q3_rest_diff: { mean: -0.04947, std: 0.731201, weight: 0.024606 },
+      opp_key_foul_4plus_diff: { mean: -0.007067, std: 0.723131, weight: 0.007343 },
+    };
+
+    const executionVenueCode = typeof input.executionVenueCode === 'string' && input.executionVenueCode.trim()
+      ? input.executionVenueCode.trim().toLowerCase()
+      : 'polymarket';
+    const bankrollUsd = Number.isFinite(input.bankrollUsd) && input.bankrollUsd > 0 ? input.bankrollUsd : 5000;
+    const maxSingleEventUsd = Number.isFinite(input.maxSingleEventUsd) && input.maxSingleEventUsd > 0 ? input.maxSingleEventUsd : 150;
+    const fractionalKelly = Number.isFinite(input.fractionalKelly) && input.fractionalKelly > 0 ? input.fractionalKelly : 0.25;
+    const minNetMakerEdgeBps = Number.isFinite(input.minNetMakerEdgeBps) ? input.minNetMakerEdgeBps : 160;
+    const minNetTakerEdgeBps = Math.max(
+      180,
+      Number.isFinite(input.minNetTakerEdgeBps) ? input.minNetTakerEdgeBps : 220,
+    );
+    const maxCheckpointAgeSeconds = Number.isFinite(input.maxCheckpointAgeSeconds) && input.maxCheckpointAgeSeconds > 0
+      ? input.maxCheckpointAgeSeconds
+      : 300;
+    const maxCheckpointAgeMs = maxCheckpointAgeSeconds * 1000;
+
+    const hasExplicitAsOf = input.asOf !== undefined && input.asOf !== null && String(input.asOf).trim() !== '';
+    const refMs = hasExplicitAsOf ? Date.parse(input.asOf) : Date.now();
+    if (!Number.isFinite(refMs)) {
+      throw new Error(`Invalid asOf timestamp: ${input.asOf}`);
+    }
+    const asOfIso = new Date(refMs).toISOString();
+
+    const clipProb = (p) => Math.min(Math.max(p, 1e-4), 1 - 1e-4);
+    const logitProb = (p) => {
+      const c = clipProb(p);
+      return Math.log(c / (1 - c));
+    };
+    const sigmoidLogit = (z) => {
+      if (z >= 0) return 1 / (1 + Math.exp(-Math.min(z, 60)));
+      const ez = Math.exp(Math.max(z, -60));
+      return ez / (1 + ez);
+    };
+
+    const [regimes, markets, instruments, venues, underlyings] = await Promise.all([
+      queryAll(objects, { type: 'MarketRegime' }),
+      queryAll(objects, { type: 'Market' }),
+      queryAll(objects, { type: 'Instrument' }),
+      queryAll(objects, { type: 'ExecutionVenue' }),
+      queryAll(objects, { type: 'Underlying' }),
+    ]);
+
+    // Enforces gov:dir:nba-inplay-halftime-stern-taker-falsified without requiring Research RBAC on MarketIntelligenceAgent
+    const scoreOnlyTakerBlocked = true;
+
+    const venueById = new Map(venues.map((v) => [v.ref?.id ?? v.properties?.venueId, v]));
+    const instrumentById = new Map(instruments.map((i) => [i.ref?.id ?? i.properties?.instrumentId, i]));
+    const underlyingById = new Map(underlyings.map((u) => [u.ref?.id ?? u.properties?.underlyingId, u]));
+    const marketById = new Map(markets.map((m) => [m.ref?.id ?? m.properties?.marketId, m]));
+
+    let targetUnderlyingIds = null;
+    let targetInstrumentIds = null;
+    if (input.opportunity) {
+      const oppDoc = await objects.read(input.opportunity);
+      const legs = await objects.follow(input.opportunity, 'legs');
+      const uSet = new Set();
+      const iSet = new Set();
+      for (const leg of legs) {
+        const mkt = marketById.get(leg.properties?.marketRef);
+        const inst = mkt ? instrumentById.get(mkt.properties?.instrumentRef) : null;
+        if (inst) {
+          const iId = inst.ref?.id ?? inst.properties?.instrumentId;
+          if (iId) iSet.add(iId);
+          if (inst.properties?.underlyingRef) uSet.add(inst.properties.underlyingRef);
+        }
+      }
+      targetInstrumentIds = iSet;
+      if (!uSet.size && oppDoc?.properties?.opportunityId) {
+        targetUnderlyingIds = new Set();
+      } else {
+        targetUnderlyingIds = uSet;
+      }
+    } else if (input.underlying) {
+      const uDoc = await objects.read(input.underlying);
+      targetUnderlyingIds = new Set([uDoc.ref?.id ?? uDoc.properties?.underlyingId]);
+    }
+
+    const latestRegimeByMarket = new Map();
+    for (const reg of regimes) {
+      const rp = reg.properties ?? {};
+      const mktId = rp.marketRef;
+      if (!mktId) continue;
+      const eventMs = Date.parse(rp.eventAt);
+      if (!Number.isFinite(eventMs) || eventMs > refMs || (refMs - eventMs) > 3600_000) continue;
+      const rawArrival = rp.knownAt ?? rp.ingestedAt ?? rp.observedAt;
+      if (rawArrival !== undefined && rawArrival !== null && String(rawArrival).trim() !== '') {
+        const knownMs = Date.parse(rawArrival);
+        if (!Number.isFinite(knownMs) || knownMs > refMs) continue;
+      } else if (hasExplicitAsOf) {
+        continue;
+      }
+      const prev = latestRegimeByMarket.get(mktId);
+      latestRegimeByMarket.set(mktId, prev ? latestRegimeByEventAtQuery([prev, reg]) : reg);
+    }
+
+    const assessments = [];
+    for (const [uId, uDoc] of underlyingById.entries()) {
+      if (targetUnderlyingIds !== null && !targetUnderlyingIds.has(uId)) continue;
+      const up = uDoc.properties ?? {};
+      const cp = up.eventCheckpoint;
+      if (!cp || cp.domainArchetype !== 'sports_inplay') continue;
+
+      const cpMs = Date.parse(cp.observedAt);
+      if (!Number.isFinite(cpMs) || cpMs > refMs) continue;
+      const rawCpArrival = cp.knownAt ?? up.knownAt ?? up.ingestedAt;
+      if (rawCpArrival !== undefined && rawCpArrival !== null && String(rawCpArrival).trim() !== '') {
+        const cpKnownMs = Date.parse(rawCpArrival);
+        if (!Number.isFinite(cpKnownMs) || cpKnownMs > refMs) continue;
+      } else if (hasExplicitAsOf) {
+        continue;
+      }
+      const checkpointExpired = (refMs - cpMs) > maxCheckpointAgeMs;
+
+      let ctx = {};
+      if (typeof cp.domainContextJson === 'string' && cp.domainContextJson.trim()) {
+        try {
+          const parsed = JSON.parse(cp.domainContextJson);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            ctx = parsed;
+          } else {
+            ctx = { parseError: true };
+          }
+        } catch {
+          ctx = { parseError: true };
+        }
+      }
+
+      const strictFiniteField = (v) => (
+        v === null || v === undefined || v === '' || typeof v === 'boolean' || typeof v === 'object'
+          ? Number.NaN
+          : Number(v)
+      );
+      const awayTeam = String(ctx.awayTeam ?? '').trim().toUpperCase();
+      const homeTeam = String(ctx.homeTeam ?? '').trim().toUpperCase();
+      const q3ScoreDiff = strictFiniteField(ctx.q3ScoreDiff ?? ctx.q3_score_diff);
+      const rawFeatures = {
+        pit_q4_margin_diff: strictFiniteField(ctx.pitQ4MarginDiff ?? ctx.pit_q4_margin_diff),
+        b2b_fatigue_diff: strictFiniteField(ctx.b2bFatigueDiff ?? ctx.b2b_fatigue_diff),
+        tactical_late_q3_rest_diff: strictFiniteField(ctx.tacticalLateQ3RestDiff ?? ctx.tactical_late_q3_rest_diff),
+        opp_key_foul_4plus_diff: strictFiniteField(ctx.oppKeyFoul4PlusDiff ?? ctx.opp_key_foul_4plus_diff),
+      };
+      const hasNonNumericFeature = Object.values(rawFeatures).some((v) => !Number.isFinite(v));
+
+      let awayLogitShift = 0;
+      for (const [fk, spec] of Object.entries(L2_WEIGHTS)) {
+        const val = Number.isFinite(rawFeatures[fk]) ? rawFeatures[fk] : spec.mean;
+        awayLogitShift += spec.weight * ((val - spec.mean) / spec.std);
+      }
+
+      const uInstruments = instruments.filter((i) => i.properties?.underlyingRef === uId);
+      for (const inst of uInstruments) {
+        const instId = inst.ref?.id ?? inst.properties?.instrumentId;
+        if (targetInstrumentIds !== null && !targetInstrumentIds.has(instId)) continue;
+        const ip = inst.properties ?? {};
+        if (ip.status && ip.status !== 'trading') continue;
+        const predSpec = ip.predictionSpec ?? {};
+        if (predSpec.resolutionState && predSpec.resolutionState !== 'open') continue;
+        const outcomeCode = String(predSpec.outcomeId ?? '').trim().toUpperCase();
+        const isAway = awayTeam && outcomeCode === awayTeam;
+        const isHome = homeTeam && outcomeCode === homeTeam;
+        if (!isAway && !isHome) continue;
+
+        const instMarkets = markets.filter((m) => m.properties?.instrumentRef === instId && (m.properties?.status ?? 'trading') === 'trading');
+        let execQuote = null;
+        const anchorMids = [];
+        for (const mkt of instMarkets) {
+          const mktId = mkt.ref?.id ?? mkt.properties?.marketId;
+          const reg = latestRegimeByMarket.get(mktId);
+          if (!reg) continue;
+          const rp = reg.properties ?? {};
+          const bid = finiteNumQuery(rp.bidPrice);
+          const ask = finiteNumQuery(rp.askPrice);
+          const hasBook = Number.isFinite(bid) && Number.isFinite(ask) && bid > 0 && ask < 1 && ask > bid;
+          const midRaw = finiteNumQuery(rp.midPrice ?? rp.pricingSurface?.markPrice);
+          const mid = hasBook ? (bid + ask) / 2 : (Number.isFinite(midRaw) && midRaw > 0 && midRaw < 1 ? midRaw : Number.NaN);
+          if (!Number.isFinite(mid)) continue;
+          const vDoc = venueById.get(mkt.properties?.venueRef);
+          const vp = vDoc?.properties ?? {};
+          if (!vDoc || (vp.status && vp.status !== 'active')) continue;
+          const vCode = String(vp.venueCode ?? mkt.properties?.venueRef ?? '').toLowerCase();
+          if (vCode === executionVenueCode && hasBook) {
+            execQuote = {
+              marketId: mktId,
+              bid,
+              ask,
+              mid,
+              tickSize: finiteNumQuery(mkt.properties?.precisionSpec?.tickSize) || 0.01,
+              minNotional: finiteNumQuery(mkt.properties?.precisionSpec?.minNotional) || 1.0,
+              minOrderQty: finiteNumQuery(mkt.properties?.precisionSpec?.minOrderQty) || 0,
+              regimeState: rp.regimeState ?? 'normal',
+            };
+          } else if (vCode !== executionVenueCode) {
+            anchorMids.push({ vCode, mid });
+          }
+        }
+        if (!execQuote) continue;
+
+        const kalshiAnchor = anchorMids.find((a) => a.vCode.includes('kalshi')) ?? anchorMids[0] ?? null;
+        const anchorLogit = kalshiAnchor
+          ? (0.60 * logitProb(kalshiAnchor.mid) + 0.40 * logitProb(execQuote.mid))
+          : logitProb(execQuote.mid);
+        const marketAnchorProb = roundFundingNum(sigmoidLogit(anchorLogit), 6);
+
+        const sideSign = isAway ? 1 : -1;
+        const sideLogitShift = sideSign * awayLogitShift;
+        const posteriorProb = roundFundingNum(sigmoidLogit(anchorLogit + sideLogitShift), 6);
+        const posteriorShiftBps = roundFundingNum((posteriorProb - marketAnchorProb) * 10_000, 2);
+        const uncertaintyProb = roundFundingNum(Math.sqrt(posteriorProb * (1 - posteriorProb)) * 0.08, 6);
+
+        const rawSideShock = isAway
+          ? (ctx.awayStarShock ?? ctx.away_star_shock ?? 0)
+          : (ctx.homeStarShock ?? ctx.home_star_shock ?? 0);
+        const sideStarShock = strictFiniteField(rawSideShock);
+        const invalidationShockVeto = Boolean(
+          cp.invalidationShock
+          || ctx.parseError
+          || hasNonNumericFeature
+          || !Number.isFinite(sideStarShock)
+          || sideStarShock > 0,
+        );
+        const windowRegime = cp.windowRegime ?? 'frozen';
+        const nonCompetitiveBlowout = !Number.isFinite(q3ScoreDiff) || Math.abs(q3ScoreDiff) > 14;
+        const ruleRisk = predSpec.ruleBasisRiskLevel ?? 'low';
+
+        const v2Fee = 0.05 * execQuote.ask * (1 - execQuote.ask);
+        const effTakerCost = Math.min(0.999, execQuote.ask + v2Fee);
+        const netTakerEdgeBps = roundFundingNum((posteriorProb - effTakerCost) * 10_000, 2);
+        const candBid = Math.round((execQuote.bid + execQuote.tickSize) * 10_000) / 10_000;
+        const makerBidQuote = candBid < (execQuote.ask - 1e-6) ? candBid : execQuote.bid;
+        const netMakerEdgeBps = roundFundingNum((posteriorProb - makerBidQuote) * 10_000, 2);
+        const midAlphaBps = roundFundingNum((posteriorProb - execQuote.mid) * 10_000, 2);
+        const anchorConfirmsTaker = kalshiAnchor ? kalshiAnchor.mid > (effTakerCost + 0.005) : false;
+        const hasPositiveNonScoreSignal = sideLogitShift >= 0.015 && posteriorProb > marketAnchorProb;
+        const blockedRegimes = new Set(['toxic_flow_spike', 'chain_congested', 'illiquid']);
+
+        let recommendedExecutionTier = 'no_trade';
+        let riskState = 'rejected';
+        let rejectionReason = 'cost_exceeds_edge';
+        let recommendedUsd = 0;
+        const reasons = [];
+
+        if (ruleRisk === 'high' || ruleRisk === 'unknown') {
+          recommendedExecutionTier = 'blocked_by_gate';
+          riskState = 'rule_basis_exposed';
+          rejectionReason = 'rule_basis_mismatch';
+          reasons.push(`rule_basis_risk=${ruleRisk}`);
+        } else if (blockedRegimes.has(execQuote.regimeState)) {
+          recommendedExecutionTier = 'blocked_by_gate';
+          riskState = 'rejected';
+          rejectionReason = 'stale_quote';
+          reasons.push(`blocked_market_regime=${execQuote.regimeState}`);
+        } else if (checkpointExpired) {
+          recommendedExecutionTier = 'blocked_by_gate';
+          riskState = 'rejected';
+          rejectionReason = 'stale_quote';
+          reasons.push(`stale_checkpoint_window_expired=${Math.round((refMs - cpMs) / 1000)}s`);
+        } else if (windowRegime !== 'quiescent_safe') {
+          recommendedExecutionTier = 'blocked_by_gate';
+          riskState = 'rejected';
+          rejectionReason = 'stale_quote';
+          reasons.push(`non_quiescent_window=${windowRegime}`);
+        } else if (cp.checkpointCode !== 'END_Q3') {
+          recommendedExecutionTier = 'blocked_by_gate';
+          riskState = 'rejected';
+          rejectionReason = 'no_gross_edge';
+          reasons.push(`unsupported_q4_model_checkpoint=${cp.checkpointCode ?? 'missing'}`);
+        } else if (invalidationShockVeto) {
+          recommendedExecutionTier = 'blocked_by_gate';
+          riskState = 'rejected';
+          rejectionReason = 'no_gross_edge';
+          reasons.push(cp.shockSummary ? `shock_veto:${cp.shockSummary}` : `star_disappearance_or_injury_veto=${sideStarShock}`);
+        } else if (nonCompetitiveBlowout) {
+          recommendedExecutionTier = 'no_trade';
+          riskState = 'rejected';
+          rejectionReason = 'no_gross_edge';
+          reasons.push(`non_competitive_q3_margin=${q3ScoreDiff}`);
+        } else if (
+          anchorConfirmsTaker
+          && netTakerEdgeBps >= minNetTakerEdgeBps
+          && (!scoreOnlyTakerBlocked || hasPositiveNonScoreSignal)
+          && posteriorProb > marketAnchorProb
+        ) {
+          recommendedExecutionTier = 'taker_shock_snipe';
+          riskState = 'bounded';
+          rejectionReason = 'none';
+          const fullKelly = (posteriorProb - effTakerCost) / (1 - effTakerCost);
+          recommendedUsd = Math.round(Math.min(maxSingleEventUsd, Math.max(0, bankrollUsd * fractionalKelly * fullKelly)) * 100) / 100;
+          reasons.push(`taker_snipe_net_bps=${netTakerEdgeBps}`);
+        } else if (
+          execQuote.regimeState === 'normal'
+          && midAlphaBps >= 100
+          && netMakerEdgeBps >= minNetMakerEdgeBps
+          && posteriorProb > marketAnchorProb
+        ) {
+          recommendedExecutionTier = 'maker_zero_fee_bid';
+          riskState = 'bounded';
+          rejectionReason = 'none';
+          const fullKelly = (posteriorProb - makerBidQuote) / (1 - makerBidQuote);
+          recommendedUsd = Math.round(Math.min(maxSingleEventUsd, Math.max(0, bankrollUsd * fractionalKelly * fullKelly)) * 100) / 100;
+          reasons.push(`dead_ball_zero_fee_maker_net_bps=${netMakerEdgeBps}`);
+        } else {
+          rejectionReason = (posteriorProb - execQuote.mid) <= 0.0005 ? 'no_gross_edge' : 'cost_exceeds_edge';
+          reasons.push(`below_cost_hurdle(maker=${netMakerEdgeBps}bps,taker=${netTakerEdgeBps}bps)`);
+        }
+
+        if (recommendedExecutionTier === 'taker_shock_snipe' || recommendedExecutionTier === 'maker_zero_fee_bid') {
+          const entryPrice = recommendedExecutionTier === 'taker_shock_snipe' ? execQuote.ask : makerBidQuote;
+          const minQtyFloorUsd = (execQuote.minOrderQty > 0 && entryPrice > 0)
+            ? (execQuote.minOrderQty * entryPrice)
+            : 0;
+          const effectiveMinUsd = Math.max(execQuote.minNotional, minQtyFloorUsd);
+          if ((recommendedUsd + 1e-9) < effectiveMinUsd) {
+            recommendedExecutionTier = 'no_trade';
+            riskState = 'rejected';
+            rejectionReason = 'thin_liquidity';
+            recommendedUsd = 0;
+            reasons.push(`below_min_size_or_notional=${roundFundingNum(effectiveMinUsd, 4)}`);
+          }
+        }
+
+        const causalSummary = [
+          `[${cp.checkpointCode}|${outcomeCode}]`,
+          `q4MarginDiff=${roundFundingNum(sideSign * rawFeatures.pit_q4_margin_diff, 2)}`,
+          `b2bDiff=${roundFundingNum(sideSign * rawFeatures.b2b_fatigue_diff, 1)}`,
+          `lateQ3RestDiff=${roundFundingNum(sideSign * rawFeatures.tactical_late_q3_rest_diff, 1)}`,
+          `oppFoul4PlusDiff=${roundFundingNum(sideSign * rawFeatures.opp_key_foul_4plus_diff, 1)}`,
+          ...reasons,
+        ].join(' ')
+          .slice(0, 990);
+
+        const forecastAssessment = {
+          domainArchetype: 'sports_inplay',
+          modelId: MODEL_ID,
+          modelArtifactDigest: MODEL_DIGEST,
+          marketAnchorProb,
+          posteriorProb,
+          uncertaintyProb,
+          posteriorShiftBps,
+          windowRegime,
+          invalidationShockVeto,
+          recommendedExecutionTier,
+          cancelBeforeLiveResume: true,
+          causalSummary,
+          assessedAt: asOfIso,
+        };
+
+        assessments.push({
+          underlyingId: uId,
+          instrumentId: instId,
+          executionMarketId: execQuote.marketId,
+          outcomeCode,
+          polyBid: execQuote.bid,
+          polyAsk: execQuote.ask,
+          polyMid: roundFundingNum(execQuote.mid, 6),
+          makerBidQuote,
+          netMakerEdgeBps,
+          netTakerEdgeBps,
+          recommendedUsd,
+          riskState,
+          rejectionReason,
+          forecastAssessment,
+          executable: false,
+        });
+      }
+    }
+
+    assessments.sort((a, b) => b.netMakerEdgeBps - a.netMakerEdgeBps);
+    return {
+      asOf: asOfIso,
+      modelId: MODEL_ID,
+      modelArtifactDigest: MODEL_DIGEST,
+      scoreOnlyTakerBlockedByDirective: scoreOnlyTakerBlocked,
+      evaluatedCount: assessments.length,
+      actionableCount: assessments.filter((a) => a.riskState === 'bounded').length,
+      assessments,
+      executable: false,
+    };
+  }),
+
+  ValidatePredictionOpportunityTriage: scenarioSafe(async (input = {}, { objects }) => {
+    const { opportunity, asOf, maxCheckpointAgeSeconds } = input;
+    const hasExplicitAsOf = asOf !== undefined && asOf !== null && String(asOf).trim() !== '';
+    const refMs = hasExplicitAsOf ? Date.parse(asOf) : Date.now();
+    if (!Number.isFinite(refMs)) {
+      throw new Error(`Invalid asOf timestamp: ${asOf}`);
+    }
+    const maxCheckpointAgeMs = (
+      Number.isFinite(maxCheckpointAgeSeconds) && maxCheckpointAgeSeconds > 0
+        ? maxCheckpointAgeSeconds
+        : 300
+    ) * 1000;
+
+    const doc = await objects.read(opportunity);
+    const p = doc.properties ?? {};
+    const legs = await objects.follow(opportunity, 'legs');
+    const reviews = await objects.follow(opportunity, 'reviews');
+    const openReviewCount = reviews.filter((r) => !['resolved', 'dismissed'].includes(r.properties?.status)).length;
+
+    const edgeBps = Number(p.estimatedEdgeBps);
+    const costBps = Number(typeof p.costBreakdown?.totalCostBps === 'number' ? p.costBreakdown.totalCostBps : p.estimatedCostBps);
+    const netEdgeBps = Number.isFinite(edgeBps) && Number.isFinite(costBps) ? roundFundingNum(edgeBps - costBps, 4) : null;
+    const costComplete = (p.costBreakdown?.coverage ?? p.costCoverage) === 'complete';
+    const riskState = p.riskState ?? null;
+    const rejectionReason = p.rejectionReason ?? 'none';
+    const fa = p.forecastAssessment ?? null;
+    const issues = [];
+
+    if (p.executable !== false) issues.push('opportunity_must_remain_non_executable');
+    if (p.paradigm !== 'prediction_parity') issues.push(`unexpected_paradigm:${p.paradigm ?? 'missing'}`);
+    if (!['market_making', 'prediction_arb'].includes(p.opportunityFamily)) {
+      issues.push(`unexpected_prediction_opportunity_family:${p.opportunityFamily ?? 'missing'}`);
+    }
+    if (netEdgeBps === null) issues.push('missing_edge_or_cost_metrics');
+
+    const latestRegimeByMarket = new Map();
+    if (riskState === 'bounded') {
+      const regimes = await queryAll(objects, { type: 'MarketRegime' });
+      for (const reg of regimes) {
+        const rp = reg.properties ?? {};
+        const mktId = rp.marketRef;
+        if (!mktId) continue;
+        const eventMs = Date.parse(rp.eventAt);
+        if (!Number.isFinite(eventMs) || eventMs > refMs || (refMs - eventMs) > 3600_000) continue;
+        const rawArrival = rp.knownAt ?? rp.ingestedAt ?? rp.observedAt;
+        if (rawArrival !== undefined && rawArrival !== null && String(rawArrival).trim() !== '') {
+          const knownMs = Date.parse(rawArrival);
+          if (!Number.isFinite(knownMs) || knownMs > refMs) continue;
+        } else if (hasExplicitAsOf) {
+          continue;
+        }
+        const prev = latestRegimeByMarket.get(mktId);
+        latestRegimeByMarket.set(mktId, prev ? latestRegimeByEventAtQuery([prev, reg]) : reg);
+      }
+    }
+
+    const blockedRegimes = new Set(['toxic_flow_spike', 'chain_congested', 'illiquid']);
+
+    for (const leg of legs) {
+      const mktId = leg.properties?.marketRef;
+      if (!mktId) {
+        if (riskState === 'bounded') issues.push('bounded_blocked_by_missing_leg_market');
+        continue;
+      }
+      const mkt = await tryRead(objects, { type: 'Market', id: mktId });
+      if (riskState === 'bounded') {
+        if (!mkt) {
+          issues.push('bounded_blocked_by_missing_leg_market');
+          continue;
+        }
+        const mStatus = mkt.properties?.status;
+        if (mStatus && mStatus !== 'trading') {
+          issues.push(`bounded_blocked_by_non_trading_market:${mStatus}`);
+        }
+        const vDoc = mkt.properties?.venueRef
+          ? await tryRead(objects, { type: 'ExecutionVenue', id: mkt.properties.venueRef })
+          : null;
+        const vStatus = vDoc?.properties?.status;
+        if (!vDoc || (vStatus && vStatus !== 'active')) {
+          issues.push(`bounded_blocked_by_inactive_venue:${vStatus ?? 'missing'}`);
+        }
+        const latestReg = latestRegimeByMarket.get(mktId);
+        if (!latestReg) {
+          issues.push('bounded_blocked_by_missing_or_stale_market_regime');
+        } else {
+          const regState = latestReg.properties?.regimeState ?? 'normal';
+          const effectiveTier = fa?.recommendedExecutionTier
+            ?? (p.opportunityFamily === 'prediction_arb' ? 'taker_shock_snipe' : 'maker_zero_fee_bid');
+          if (blockedRegimes.has(regState) || (effectiveTier === 'maker_zero_fee_bid' && regState !== 'normal')) {
+            issues.push(`bounded_blocked_by_market_regime:${regState}`);
+          }
+        }
+      }
+      const inst = mkt?.properties?.instrumentRef
+        ? await tryRead(objects, { type: 'Instrument', id: mkt.properties.instrumentRef })
+        : null;
+      if (riskState === 'bounded') {
+        if (!inst) {
+          issues.push('bounded_blocked_by_missing_leg_instrument');
+        } else {
+          const iStatus = inst.properties?.status;
+          if (iStatus && iStatus !== 'trading') {
+            issues.push(`bounded_blocked_by_non_trading_instrument:${iStatus}`);
+          }
+          const resState = inst.properties?.predictionSpec?.resolutionState;
+          if (resState && resState !== 'open') {
+            issues.push(`bounded_blocked_by_non_open_resolution_state:${resState}`);
+          }
+        }
+      }
+      const ruleRisk = inst?.properties?.predictionSpec?.ruleBasisRiskLevel;
+      if (riskState === 'bounded' && (ruleRisk === 'high' || ruleRisk === 'unknown')) {
+        issues.push(`bounded_blocked_by_rule_basis_risk:${ruleRisk}`);
+      }
+      const uDoc = inst?.properties?.underlyingRef
+        ? await tryRead(objects, { type: 'Underlying', id: inst.properties.underlyingRef })
+        : null;
+      const cp = uDoc?.properties?.eventCheckpoint;
+      if (riskState === 'bounded' && fa?.domainArchetype === 'sports_inplay' && !cp) {
+        issues.push('sports_inplay_bounded_requires_event_checkpoint');
+      }
+      if (cp && riskState === 'bounded') {
+        if (cp.windowRegime !== 'quiescent_safe') {
+          issues.push(`bounded_blocked_by_underlying_window_regime:${cp.windowRegime}`);
+        }
+        if (fa?.modelId === 'monday.nba_q4_ontology_l2_model.v2' && cp.checkpointCode !== 'END_Q3') {
+          issues.push(`bounded_blocked_by_unsupported_q4_checkpoint:${cp.checkpointCode ?? 'missing'}`);
+        }
+        if (cp.invalidationShock === true) {
+          issues.push('bounded_blocked_by_underlying_invalidation_shock');
+        }
+        const cpMs = Date.parse(cp.observedAt);
+        if (!Number.isFinite(cpMs) || cpMs > refMs || (refMs - cpMs) > maxCheckpointAgeMs) {
+          issues.push('bounded_blocked_by_stale_or_future_event_checkpoint');
+        }
+        const rawCpArrival = cp.knownAt ?? uDoc?.properties?.knownAt ?? uDoc?.properties?.ingestedAt;
+        if (rawCpArrival !== undefined && rawCpArrival !== null && String(rawCpArrival).trim() !== '') {
+          const cpKnownMs = Date.parse(rawCpArrival);
+          if (!Number.isFinite(cpKnownMs) || cpKnownMs > refMs) {
+            issues.push('bounded_blocked_by_future_checkpoint_arrival');
+          }
+        } else if (hasExplicitAsOf) {
+          issues.push('bounded_blocked_by_missing_checkpoint_known_at');
+        }
+        const requiresSportsContext = cp.domainArchetype === 'sports_inplay' || fa?.domainArchetype === 'sports_inplay';
+        const hasRawContext = typeof cp.domainContextJson === 'string' && cp.domainContextJson.trim() !== '';
+        if (!hasRawContext) {
+          if (requiresSportsContext) {
+            issues.push('bounded_blocked_by_missing_sports_checkpoint_context');
+          }
+        } else {
+          let cpCtx = null;
+          try {
+            const parsed = JSON.parse(cp.domainContextJson);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              cpCtx = parsed;
+            }
+          } catch {
+            cpCtx = null;
+          }
+          if (!cpCtx) {
+            issues.push('bounded_blocked_by_malformed_checkpoint_context');
+          } else {
+            const outcomeCode = String(inst?.properties?.predictionSpec?.outcomeId ?? '').trim().toUpperCase();
+            const awayTeam = String(cpCtx.awayTeam ?? '').trim().toUpperCase();
+            const homeTeam = String(cpCtx.homeTeam ?? '').trim().toUpperCase();
+            const isAway = Boolean(awayTeam && outcomeCode === awayTeam);
+            const isHome = Boolean(homeTeam && outcomeCode === homeTeam);
+            if (requiresSportsContext && !isAway && !isHome) {
+              issues.push(`bounded_blocked_by_unmatched_sports_outcome:${outcomeCode || 'missing'}`);
+            }
+            const strictFiniteVal = (v) => (
+              v === null || v === undefined || v === '' || typeof v === 'boolean' || typeof v === 'object'
+                ? Number.NaN
+                : Number(v)
+            );
+            const rawSideShock = isAway
+              ? (cpCtx.awayStarShock ?? cpCtx.away_star_shock ?? 0)
+              : (isHome ? (cpCtx.homeStarShock ?? cpCtx.home_star_shock ?? 0) : 0);
+            const sideStarShock = strictFiniteVal(rawSideShock);
+            if (!Number.isFinite(sideStarShock) || sideStarShock > 0) {
+              issues.push(`bounded_blocked_by_side_star_shock:${outcomeCode}`);
+            }
+            const q3ScoreDiff = strictFiniteVal(cpCtx.q3ScoreDiff ?? cpCtx.q3_score_diff);
+            if (requiresSportsContext && (!Number.isFinite(q3ScoreDiff) || Math.abs(q3ScoreDiff) > 14)) {
+              issues.push(`bounded_blocked_by_non_competitive_margin:${q3ScoreDiff}`);
+            }
+            if (requiresSportsContext) {
+              const ctxFeatures = [
+                strictFiniteVal(cpCtx.pitQ4MarginDiff ?? cpCtx.pit_q4_margin_diff),
+                strictFiniteVal(cpCtx.b2bFatigueDiff ?? cpCtx.b2b_fatigue_diff),
+                strictFiniteVal(cpCtx.tacticalLateQ3RestDiff ?? cpCtx.tactical_late_q3_rest_diff),
+                strictFiniteVal(cpCtx.oppKeyFoul4PlusDiff ?? cpCtx.opp_key_foul_4plus_diff),
+              ];
+              if (ctxFeatures.some((v) => !Number.isFinite(v))) {
+                issues.push('bounded_blocked_by_non_numeric_sports_features');
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (!riskState) {
+      issues.push('missing_risk_state');
+    } else if (riskState === 'bounded') {
+      if (!costComplete) issues.push('bounded_requires_complete_cost_coverage');
+      if (legs.length < 1) issues.push('bounded_requires_at_least_one_leg');
+      if (!(netEdgeBps > 0)) issues.push('bounded_requires_positive_net_edge');
+      if (rejectionReason !== 'none') issues.push(`bounded_conflicts_with_rejection_reason:${rejectionReason}`);
+      const effectiveTakerTier = fa?.recommendedExecutionTier
+        ? fa.recommendedExecutionTier === 'taker_shock_snipe'
+        : p.opportunityFamily === 'prediction_arb';
+      if (effectiveTakerTier && !(netEdgeBps >= 180)) {
+        issues.push('prediction_taker_below_directive_min_net_edge_180bps');
+      }
+      if (fa) {
+        const assessedMs = Date.parse(fa.assessedAt);
+        if (!Number.isFinite(assessedMs) || assessedMs > refMs || (refMs - assessedMs) > maxCheckpointAgeMs) {
+          issues.push('bounded_blocked_by_stale_or_future_forecast_assessment');
+        }
+        if (fa.windowRegime !== 'quiescent_safe') {
+          issues.push(`bounded_requires_quiescent_safe_forecast_window:${fa.windowRegime}`);
+        }
+        if (fa.invalidationShockVeto === true) {
+          issues.push('bounded_blocked_by_forecast_invalidation_shock_veto');
+        }
+        if (!(Number(fa.posteriorProb) > Number(fa.marketAnchorProb))) {
+          issues.push('bounded_requires_positive_posterior_lift_over_anchor');
+        }
+        if (!['maker_zero_fee_bid', 'taker_shock_snipe'].includes(fa.recommendedExecutionTier)) {
+          issues.push(`bounded_conflicts_with_recommended_tier:${fa.recommendedExecutionTier}`);
+        }
+        if (fa.domainArchetype === 'sports_inplay' && fa.cancelBeforeLiveResume !== true) {
+          issues.push('sports_inplay_bounded_requires_cancel_before_live_resume');
+        }
+      }
+    } else if (riskState === 'rule_basis_exposed') {
+      if (rejectionReason !== 'rule_basis_mismatch') {
+        issues.push('rule_basis_exposed_requires_rule_basis_mismatch_reason');
+      }
+    } else if (riskState === 'rejected') {
+      if (rejectionReason === 'none') issues.push('rejected_requires_explicit_rejection_reason');
+    }
+
+    let recommendedDisposition = 'shadow_candidate';
+    if (issues.length > 0) {
+      recommendedDisposition = 'reject_validation_gate';
+    } else if (riskState === 'rule_basis_exposed') {
+      recommendedDisposition = 'reject_rule_basis_mismatch';
+    } else if (riskState === 'partial_cost_unverified') {
+      recommendedDisposition = 'reject_partial_cost_unverified';
+    } else if (riskState === 'rejected' && rejectionReason !== 'none') {
+      recommendedDisposition = `reject_${rejectionReason}`;
+    } else if (openReviewCount > 0) {
+      recommendedDisposition = 'needs_human_review';
+    }
+
+    return {
+      valid: issues.length === 0,
+      opportunityId: p.opportunityId ?? doc.ref?.id,
+      netEdgeBps,
+      costCoverage: p.costBreakdown?.coverage ?? p.costCoverage ?? 'unknown',
+      riskState,
+      rejectionReason,
+      legCount: legs.length,
+      openReviewCount,
+      forecastAssessment: fa,
+      recommendedDisposition,
+      issues,
+      executable: false,
     };
   }),
 };

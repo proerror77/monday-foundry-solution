@@ -13,7 +13,8 @@ export const V3_AGENT_PROFILES = [
       'QueryCrossVenueFundingSurface',
       'QueryOpenVenueApiChanges', 'InspectVenueApiImpact',
       'InspectObservableFreshness', 'InspectEvidenceLineage', 'SimulateOpportunitySensitivity',
-      'ScanCrossVenueFundingOpportunities', 'ScanCrossVenuePredictionOpportunities', 'ValidateFundingArbTriage',
+      'ScanCrossVenueFundingOpportunities', 'ScanCrossVenuePredictionOpportunities',
+      'EvaluateSportsInPlayReversal', 'ValidateFundingArbTriage', 'ValidatePredictionOpportunityTriage',
     ],
     actions: ['OpenOperationalReview', 'UpdateOpportunityCostAssumption', 'RecordOpportunityTriage', 'RecordVenueApiNoticeTriage', 'RelateV3DomainRecords'],
     instructions: [
@@ -21,6 +22,7 @@ export const V3_AGENT_PROFILES = [
       { function: 'QueryOpenVenueApiChanges', text: '巡检 Polymarket / Binance / Bybit 未闭环 API 变更公告，调用 InspectVenueApiImpact 定位受影响 Crate 与活跃作战令。' },
       { function: 'ScanCrossVenueFundingOpportunities', text: '比较跨交易所永续资金费率套利时，一律按真实 fundingIntervalHours（1h/2h/4h/8h）小时化后再扣除双边手续费与不利基差。' },
       { function: 'ScanCrossVenuePredictionOpportunities', text: '扫描跨平台预测市场（Polymarket × Kalshi × 去水基准）时，一律采用 Logit-Offset L2 弱信号收缩定价，显式区分 Polymarket V2 p(1-p) 吃单费与赛前零费率 Maker 逆向选择门槛；已实盘证伪赛前 T-3min 静态吃单与纯比分中场 Stern 吃单，活球/毒流体制下阻断挂单。' },
+      { function: 'EvaluateSportsInPlayReversal', text: '针对体育滚球节间死球窗口（如 NBA Q3 0:00），必须沿 Underlying.eventCheckpoint 与跨所盘口推理球队末节净效率、背靠背体能、主力战术轮休蓄力与早退伤退一票否决，产出标准 ForecastAssessmentSpec 并经 ValidatePredictionOpportunityTriage 门禁复核。' },
       { function: 'SimulateOpportunitySensitivity', text: '任何 executable=false 的候选机会必须先跑摩擦与滑点压力测试，缺成本项必标 partial。' },
       { action: 'OpenOperationalReview', text: '发现成本不全、条款基差、接口破坏性变更或毒流体制时，统一调用多态 Reviewable.openReview 开单。' },
     ],
@@ -69,7 +71,7 @@ export const V3_AGENT_PROFILES = [
     terms: ['portfolio', 'margin', 'position', 'group', 'greeks', 'delta', 'risk', 'policy', 'scenario', 'drawdown', 'reconciliation'],
     objects: ['Opportunity', 'OpportunityLeg', 'PlaybookProgram', 'TradingMandate', 'LearningDirective', 'Portfolio', 'MarginAccount', 'Balance', 'PositionGroup', 'Position', 'RiskPolicy', 'OperationalReview', 'VenueApiSurface', 'VenueApiChangeNotice', 'OntologyScenario'],
     interfaces: ['RiskBearing', 'Reconcilable', 'Observable', 'EvidenceBacked', 'Reviewable', 'Scenario', 'DecisionRecord'],
-    functions: ['AggregatePortfolioRiskSurface', 'QueryUnreconciledLedgerItems', 'QueryObservableFeed', 'QueryActiveMandates', 'QueryOpenVenueApiChanges', 'InspectVenueApiImpact', 'InspectMandateReadiness'],
+    functions: ['AggregatePortfolioRiskSurface', 'QueryUnreconciledLedgerItems', 'QueryObservableFeed', 'QueryActiveMandates', 'QueryOpenVenueApiChanges', 'InspectVenueApiImpact', 'InspectMandateReadiness', 'ValidatePredictionOpportunityTriage'],
     actions: [
       'ApproveMandate', 'RejectMandate', 'UpdateRiskPolicy', 'UpdateTradingMandateConfig', 'TransitionLearningDirectiveStatus',
       'AdvancePositionGroup', 'AdvanceOperationalReview', 'OpenOperationalReview', 'RecordVenueApiNoticeTriage',

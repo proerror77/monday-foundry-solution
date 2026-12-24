@@ -840,7 +840,7 @@ export function buildNbaCrossMarketV3Batches(loadedState, nowMs = Date.now(), op
   ];
 
   return {
-    ontologyVersion: '3.7.0',
+    ontologyVersion: '3.8.0',
     dateIso: slateDateIso,
     yearMonth,
     nowIso,
