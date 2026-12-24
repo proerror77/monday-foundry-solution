@@ -436,6 +436,8 @@ export const V3_ACTIONS = [
           enum: ['none', 'no_gross_edge', 'cost_exceeds_edge', 'thin_liquidity', 'stale_quote', 'rule_basis_mismatch'],
         },
         triageNotes: { type: 'string', minLength: 1, maxLength: 990 },
+        estimatedEdgeBps: { type: 'number' },
+        totalCostBps: { type: 'number', minimum: 0 },
         forecastAssessment: {
           type: 'object',
           additionalProperties: false,

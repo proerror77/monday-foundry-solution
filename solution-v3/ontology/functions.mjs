@@ -462,7 +462,7 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
         maxSingleEventUsd: { type: 'number', exclusiveMinimum: 0 },
         fractionalKelly: { type: 'number', exclusiveMinimum: 0, maximum: 0.5 },
         minNetMakerEdgeBps: { type: 'number' },
-        minNetTakerEdgeBps: { type: 'number' },
+        minNetTakerEdgeBps: { type: 'number', minimum: 180 },
         maxCheckpointAgeSeconds: { type: 'integer', minimum: 30, maximum: 86_400 },
       },
     },
@@ -1185,6 +1185,8 @@ export const EDIT_FUNCTIONS = [
           enum: ['none', 'no_gross_edge', 'cost_exceeds_edge', 'thin_liquidity', 'stale_quote', 'rule_basis_mismatch'],
         },
         triageNotes: { type: 'string', minLength: 1, maxLength: 990 },
+        estimatedEdgeBps: { type: 'number' },
+        totalCostBps: { type: 'number', minimum: 0 },
         forecastAssessment: {
           type: 'object',
           additionalProperties: false,

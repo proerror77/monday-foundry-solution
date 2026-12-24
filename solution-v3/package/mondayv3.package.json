@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.8.0",
-  "digest": "4e3efac583e4118d93c2aa09b1b3b6d0b0009005f31a4c794c46793dde1e4a33",
+  "digest": "f27b2e7a37bbd48d3e6c8f08790a33ba40724d1bf47dfa41a0b258368f356311",
   "document": {
     "id": "MondayV3",
     "version": "3.8.0",
@@ -1547,6 +1547,12 @@
               "name": "UtcTimestamp",
               "version": "1.0.0"
             }
+          },
+          "knownAt": {
+            "valueType": {
+              "name": "UtcTimestamp",
+              "version": "1.0.0"
+            }
           }
         },
         "required": [
@@ -1571,7 +1577,8 @@
           "label_invalidationShock": "突发结构冲击断路",
           "label_shockSummary": "突发冲击或伤退摘要",
           "label_domainContextJson": "领域专属语义状态载荷",
-          "label_observedAt": "事件状态采样时刻"
+          "label_observedAt": "事件状态采样时刻",
+          "label_knownAt": "切片到达已知时刻"
         }
       },
       {
@@ -15863,7 +15870,8 @@
               "type": "number"
             },
             "minNetTakerEdgeBps": {
-              "type": "number"
+              "type": "number",
+              "minimum": 180
             },
             "maxCheckpointAgeSeconds": {
               "type": "integer",
@@ -18677,6 +18685,13 @@
               "minLength": 1,
               "maxLength": 990
             },
+            "estimatedEdgeBps": {
+              "type": "number"
+            },
+            "totalCostBps": {
+              "type": "number",
+              "minimum": 0
+            },
             "forecastAssessment": {
               "type": "object",
               "additionalProperties": false,
@@ -21444,6 +21459,13 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 990
+            },
+            "estimatedEdgeBps": {
+              "type": "number"
+            },
+            "totalCostBps": {
+              "type": "number",
+              "minimum": 0
             },
             "forecastAssessment": {
               "type": "object",

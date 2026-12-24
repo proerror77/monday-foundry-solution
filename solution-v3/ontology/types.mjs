@@ -547,6 +547,7 @@ export const STRUCT_TYPES = [
       shockSummary: { type: 'string', maxLength: 500 },
       domainContextJson: { type: 'string', maxLength: 8000 },
       observedAt: { valueType: { name: 'UtcTimestamp', version: VT_VER } },
+      knownAt: { valueType: { name: 'UtcTimestamp', version: VT_VER } },
     },
     required: ['domainArchetype', 'lifecycleStage', 'windowRegime', 'checkpointCode', 'observedAt'],
     mainField: 'checkpointCode',
@@ -560,6 +561,7 @@ export const STRUCT_TYPES = [
       label_shockSummary: '突发冲击或伤退摘要',
       label_domainContextJson: '领域专属语义状态载荷',
       label_observedAt: '事件状态采样时刻',
+      label_knownAt: '切片到达已知时刻',
     },
   },
   {

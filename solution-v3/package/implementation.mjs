@@ -3815,6 +3815,9 @@ const queries = {
       const ip = inst?.properties ?? {};
       const underlying = underlyingById.get(ip.underlyingRef);
       const up = underlying?.properties ?? {};
+      if (up.eventCheckpoint?.lifecycleStage && up.eventCheckpoint.lifecycleStage !== 'pre_event') {
+        continue;
+      }
       const predSpec = ip.predictionSpec ?? {};
 
       const execLeg = quotes.find((q) => q.venueCode === executionVenueCode);
@@ -4149,7 +4152,10 @@ const queries = {
     const maxSingleEventUsd = Number.isFinite(input.maxSingleEventUsd) && input.maxSingleEventUsd > 0 ? input.maxSingleEventUsd : 150;
     const fractionalKelly = Number.isFinite(input.fractionalKelly) && input.fractionalKelly > 0 ? input.fractionalKelly : 0.25;
     const minNetMakerEdgeBps = Number.isFinite(input.minNetMakerEdgeBps) ? input.minNetMakerEdgeBps : 160;
-    const minNetTakerEdgeBps = Number.isFinite(input.minNetTakerEdgeBps) ? input.minNetTakerEdgeBps : 220;
+    const minNetTakerEdgeBps = Math.max(
+      180,
+      Number.isFinite(input.minNetTakerEdgeBps) ? input.minNetTakerEdgeBps : 220,
+    );
     const maxCheckpointAgeSeconds = Number.isFinite(input.maxCheckpointAgeSeconds) && input.maxCheckpointAgeSeconds > 0
       ? input.maxCheckpointAgeSeconds
       : 300;
@@ -4243,6 +4249,13 @@ const queries = {
 
       const cpMs = Date.parse(cp.observedAt);
       if (!Number.isFinite(cpMs) || cpMs > refMs) continue;
+      const rawCpArrival = cp.knownAt ?? up.knownAt ?? up.ingestedAt;
+      if (rawCpArrival !== undefined && rawCpArrival !== null && String(rawCpArrival).trim() !== '') {
+        const cpKnownMs = Date.parse(rawCpArrival);
+        if (!Number.isFinite(cpKnownMs) || cpKnownMs > refMs) continue;
+      } else if (hasExplicitAsOf) {
+        continue;
+      }
       const checkpointExpired = (refMs - cpMs) > maxCheckpointAgeMs;
 
       let ctx = {};
@@ -4645,6 +4658,15 @@ const queries = {
         const cpMs = Date.parse(cp.observedAt);
         if (!Number.isFinite(cpMs) || cpMs > refMs || (refMs - cpMs) > maxCheckpointAgeMs) {
           issues.push('bounded_blocked_by_stale_or_future_event_checkpoint');
+        }
+        const rawCpArrival = cp.knownAt ?? uDoc?.properties?.knownAt ?? uDoc?.properties?.ingestedAt;
+        if (rawCpArrival !== undefined && rawCpArrival !== null && String(rawCpArrival).trim() !== '') {
+          const cpKnownMs = Date.parse(rawCpArrival);
+          if (!Number.isFinite(cpKnownMs) || cpKnownMs > refMs) {
+            issues.push('bounded_blocked_by_future_checkpoint_arrival');
+          }
+        } else if (hasExplicitAsOf) {
+          issues.push('bounded_blocked_by_missing_checkpoint_known_at');
         }
         const requiresSportsContext = cp.domainArchetype === 'sports_inplay' || fa?.domainArchetype === 'sports_inplay';
         const hasRawContext = typeof cp.domainContextJson === 'string' && cp.domainContextJson.trim() !== '';
@@ -5318,7 +5340,10 @@ function createEdits({ domainRelations }) {
       });
     },
 
-    RecordOpportunityTriage({ opportunity, riskState, rejectionReason, triageNotes, forecastAssessment }, context) {
+    RecordOpportunityTriage(
+      { opportunity, riskState, rejectionReason, triageNotes, estimatedEdgeBps, totalCostBps, forecastAssessment },
+      context,
+    ) {
       return context.edit(opportunity, async (graph) => {
         const current = await graph.read(opportunity);
         const before = current.properties?.costBreakdown ?? {};
@@ -5327,6 +5352,21 @@ function createEdits({ domainRelations }) {
           rejectionReason,
           executable: false,
         };
+        let nextCostBreakdown = { ...before };
+        let costBreakdownDirty = false;
+        if (Number.isFinite(estimatedEdgeBps)) {
+          patch.estimatedEdgeBps = estimatedEdgeBps;
+        }
+        if (Number.isFinite(totalCostBps) && totalCostBps >= 0) {
+          patch.estimatedCostBps = totalCostBps;
+          patch.costCoverage = 'complete';
+          nextCostBreakdown = {
+            ...nextCostBreakdown,
+            totalCostBps,
+            coverage: 'complete',
+          };
+          costBreakdownDirty = true;
+        }
         if (forecastAssessment && typeof forecastAssessment === 'object') {
           patch.forecastAssessment = forecastAssessment;
           if (current.properties?.paradigm === 'prediction_parity') {
@@ -5340,10 +5380,14 @@ function createEdits({ domainRelations }) {
         if (typeof triageNotes === 'string' && triageNotes.trim()) {
           const trimmed = triageNotes.trim().slice(0, 990);
           patch.triageNotes = trimmed;
-          patch.costBreakdown = {
-            ...before,
+          nextCostBreakdown = {
+            ...nextCostBreakdown,
             unverifiedNotes: trimmed,
           };
+          costBreakdownDirty = true;
+        }
+        if (costBreakdownDirty) {
+          patch.costBreakdown = nextCostBreakdown;
         }
         await graph.edit(opportunity, current.revision, patch);
       });

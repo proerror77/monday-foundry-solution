@@ -806,6 +806,7 @@ test('MondayV3 3.8.0 ForecastAssessmentSpec contract, EvaluateSportsInPlayRevers
               homeStarShock: 0,
             }),
             observedAt: '2026-12-23T02:04:30.000Z',
+            knownAt: '2026-12-23T02:04:31.000Z',
           },
         },
       }],
@@ -1102,4 +1103,26 @@ test('MondayV3 3.8.0 ForecastAssessmentSpec contract, EvaluateSportsInPlayRevers
   const res17 = await queryHandlers.EvaluateSportsInPlayReversal({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g17.objects });
   assert.equal(res17.actionableCount, 0);
   assert.equal(res17.assessments[0].riskState, 'rejected');
+
+  // 12. Delayed checkpoint arrival (knownAt > asOf) is excluded fail-closed; minNetTakerEdgeBps clamps to >= 180bps directive floor
+  const g18 = makeGraph();
+  g18.store.get('Underlying:src:underlying:nba:2026-12-23:BOS-NYK').properties.eventCheckpoint.knownAt = '2026-12-23T02:06:00.000Z';
+  const res18 = await queryHandlers.EvaluateSportsInPlayReversal({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g18.objects });
+  assert.equal(res18.evaluatedCount, 0);
+
+  const g19 = makeGraph({ kalshiMid: '0.38' });
+  const cp19 = g19.store.get('Underlying:src:underlying:nba:2026-12-23:BOS-NYK').properties.eventCheckpoint;
+  cp19.domainContextJson = JSON.stringify({
+    ...JSON.parse(cp19.domainContextJson),
+    pitQ4MarginDiff: 0.8,
+    b2bFatigueDiff: 0,
+    tacticalLateQ3RestDiff: 0,
+    oppKeyFoul4PlusDiff: 0,
+  });
+  const res19 = await queryHandlers.EvaluateSportsInPlayReversal({
+    opportunity: { type: 'Opportunity', id: 'src:opp:bos' },
+    asOf,
+    minNetTakerEdgeBps: 100,
+  }, { objects: g19.objects });
+  assert.notEqual(res19.assessments[0].forecastAssessment.recommendedExecutionTier, 'taker_shock_snipe');
 });
