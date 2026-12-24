@@ -16,6 +16,7 @@ export const strategyDomain = domain(
       id: 'programId',
       bitemporal: true,
       studyRef: ref('Study', 'programs', '孵化该策略剧本的源头投研课题', 'PlaybookProgramStudy', ui('源头投研课题', '关联关系')),
+      baselineProgramRef: ref('PlaybookProgram', 'challengers', '本剧本挑战的现役 Champion 基准剧本（设置后盲测放行须通过配对超额与回撤比门禁）', 'PlaybookProgramBaseline', ui('挑战基准剧本 (Champion)', '关联关系')),
       primaryEvaluationRef: ref('EvaluationReport', 'promotedPrograms', '准入绑定的独立盲测评估报告', 'PlaybookProgramEvaluation', ui('准入评估报告', '关联关系')),
       targetUnderlyingRefs: refs('Underlying', 'programs', '剧本作用的标的集合', 'PlaybookProgramUnderlyings', ui('目标标的集合', '关联关系')),
       addressedDirectiveRefs: refs('LearningDirective', 'addressingPrograms', '已显式遵守的历史决策教训集合', 'PlaybookProgramDirectives', ui('已遵守历史教训', '关联关系')),

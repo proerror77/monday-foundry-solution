@@ -111,6 +111,63 @@ function impactScopeMatchesMandate(itemScope, venueScopes) {
 }
 
 const MAX_HEARTBEAT_AGE_SECONDS = 120;
+const EULER_GAMMA_GUARD = 0.5772156649015329;
+const MIN_MULTIPLE_TESTING_TSTAT_GUARD = 3.0;
+const MIN_PAIRED_CHALLENGER_TSTAT_GUARD = 2.0;
+const MAX_CHALLENGER_DD_RATIO_GUARD = 1.2;
+
+function invNormApproxGuard(p) {
+  const q = Math.min(1 - 1e-12, Math.max(1e-12, p));
+  const a = [-3.969683028665376e1, 2.209460984245205e2, -2.759285104469687e2, 1.383577518672690e2, -3.066479806614716e1, 2.506628277459239];
+  const b = [-5.447609879822406e1, 1.615858368580409e2, -1.556989798598866e2, 6.680131188771972e1, -1.328068155288572e1];
+  const c = [-7.784894002430293e-3, -3.223964580411365e-1, -2.400758277161838, -2.549732539343734, 4.374664141464968, 2.938163982698783];
+  const d = [7.784695709041462e-3, 3.224671290700398e-1, 2.445134137142996, 3.754408661907416];
+  const pLow = 0.02425;
+  const pHigh = 1 - pLow;
+  if (q < pLow) {
+    const r = Math.sqrt(-2 * Math.log(q));
+    return (((((c[0] * r + c[1]) * r + c[2]) * r + c[3]) * r + c[4]) * r + c[5]) /
+      ((((d[0] * r + d[1]) * r + d[2]) * r + d[3]) * r + 1);
+  }
+  if (q <= pHigh) {
+    const u = q - 0.5;
+    const r = u * u;
+    return (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * u /
+      (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1);
+  }
+  const r = Math.sqrt(-2 * Math.log(1 - q));
+  return -(((((c[0] * r + c[1]) * r + c[2]) * r + c[3]) * r + c[4]) * r + c[5]) /
+    ((((d[0] * r + d[1]) * r + d[2]) * r + d[3]) * r + 1);
+}
+
+function computeLuckBarTStatGuard(trials) {
+  if (!Number.isFinite(trials) || trials < 2) return 0.0;
+  return (1 - EULER_GAMMA_GUARD) * invNormApproxGuard(1 - 1 / trials)
+    + EULER_GAMMA_GUARD * invNormApproxGuard(1 - 1 / (trials * Math.E));
+}
+
+async function countRecentPortfolioPromotionsGuard(objects, portfolioRef, windowDays, nowMs, excludeMandateId = null) {
+  if (!portfolioRef || !Number.isFinite(windowDays) || windowDays <= 0) return 0;
+  const [mandates, logs] = await Promise.all([
+    queryAll(objects, { type: 'TradingMandate', where: { portfolioRef } }),
+    queryAll(objects, { type: 'TradingMandateStateLog' }),
+  ]);
+  const portfolioMandateIds = new Set(mandates.map((m) => m.ref?.id ?? m.properties?.mandateId).filter(Boolean));
+  const cutoffMs = nowMs - windowDays * 86_400_000;
+  let count = 0;
+  for (const log of logs) {
+    const lp = log.properties ?? {};
+    if (!portfolioMandateIds.has(lp.processId)) continue;
+    if (excludeMandateId && lp.processId === excludeMandateId) continue;
+    if (lp.newState !== 'Authorized' && lp.action !== 'ApproveMandate') continue;
+    const tsMs = Date.parse(lp.timestamp ?? '');
+    if (!Number.isFinite(tsMs)) continue;
+    if (tsMs >= cutoffMs && tsMs <= nowMs + 60_000) {
+      count += 1;
+    }
+  }
+  return count;
+}
 
 function isHeartbeatStale(mp, nowMs = Date.now()) {
   if (typeof mp.heartbeatAgeSeconds === 'number' && mp.heartbeatAgeSeconds > MAX_HEARTBEAT_AGE_SECONDS) {
@@ -183,7 +240,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     return 'ShadowProbing';
   }
 
-  async function evaluateMandateGatesGuard(mandate, mp, objects, nowMs = Date.now()) {
+  async function evaluateMandateGatesGuard(mandate, mp, objects, nowMs = Date.now(), { excludeSelfPromotion = false } = {}) {
     // 1. RiskPolicy must exist and be within its active [validFrom, validUntil) window
     const policy = mp.riskPolicyRef
       ? await tryRead(objects, { type: 'RiskPolicy', id: mp.riskPolicyRef })
@@ -192,6 +249,20 @@ export function createGuards({ machineryTransitions = {} } = {}) {
 
     const liveEnv = isLiveEnvGuard(mp.environment);
     if (liveEnv && !policy.properties?.allowLiveExecution) return false;
+
+    // 1b. Coach Lock (promotion velocity guard): enforce maxPromotionsPerWindow within promotionWindowDays via ProcessLog
+    const maxPromotions = policy.properties?.maxPromotionsPerWindow;
+    const promoWindowDays = policy.properties?.promotionWindowDays;
+    if (typeof maxPromotions === 'number' && maxPromotions >= 1 && typeof promoWindowDays === 'number' && promoWindowDays >= 1 && mp.portfolioRef) {
+      const recentPromotions = await countRecentPortfolioPromotionsGuard(
+        objects,
+        mp.portfolioRef,
+        promoWindowDays,
+        nowMs,
+        excludeSelfPromotion ? mandate.id : null,
+      );
+      if (recentPromotions >= maxPromotions) return false;
+    }
 
     // 2. No active state/digest drift or stale/lost heartbeat on this Mandate
     if (BLOCKING_DRIFT_STATES.has(mp.syncDriftStatus)) return false;
@@ -402,10 +473,120 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       return true;
     },
 
-    async CanRecordProgramEvaluationAttestation({ program, conclusion, sealedEvaluationHash }, { objects }) {
+    async CanRecordProgramEvaluationAttestation({ program, evaluationReport, conclusion, sealedEvaluationHash }, { objects }) {
       const doc = await tryRead(objects, program);
       if (!doc) return false;
-      if (conclusion === 'meets_objectives' && !SHA256_RE.test(sealedEvaluationHash ?? '')) return false;
+      if (conclusion !== 'meets_objectives') return true;
+      if (!SHA256_RE.test(sealedEvaluationHash ?? '')) return false;
+
+      // Resolve explicit or linked EvaluationReport (evaluated under independent-evaluator clearance; never leaked back onto PlaybookProgram)
+      let reportDoc = null;
+      if (evaluationReport) {
+        reportDoc = await tryRead(objects, evaluationReport);
+        if (!reportDoc) return false;
+        const rp = reportDoc.properties ?? {};
+        if (rp.programRef && rp.programRef !== program.id) return false;
+        if (rp.conclusion !== 'meets_objectives') return false;
+      } else {
+        const linkedEvals = await objects.follow(program, 'evaluations');
+        const queriedEvals = await queryAll(objects, { type: 'EvaluationReport', where: { programRef: program.id } });
+        const allEvals = [...linkedEvals, ...queriedEvals];
+        reportDoc = allEvals.find((e) => e.properties?.conclusion === 'meets_objectives') ?? null;
+      }
+
+      if (reportDoc) {
+        const rp = reportDoc.properties ?? {};
+        const metrics = rp.metrics ?? {};
+        let lineageTrialCount = 1;
+        if (rp.studyRef) {
+          const [allStudies, allSplits, allStudyEvals] = await Promise.all([
+            queryAll(objects, { type: 'Study' }),
+            queryAll(objects, { type: 'ValidationSplit' }),
+            queryAll(objects, { type: 'EvaluationReport' }),
+          ]);
+          const studySnaps = new Map();
+          const addSnap = (sid, raw) => {
+            const s = typeof raw === 'string' ? raw.trim() : '';
+            if (!sid || !s) return;
+            let set = studySnaps.get(sid);
+            if (!set) { set = new Set(); studySnaps.set(sid, set); }
+            set.add(s);
+          };
+          for (const st of allStudies) {
+            const sid = st.ref?.id ?? st.properties?.studyId;
+            for (const snap of st.properties?.inputSnapshotResourceIds ?? []) addSnap(sid, snap);
+          }
+          for (const spl of allSplits) {
+            addSnap(spl.properties?.studyRef, spl.properties?.inputSnapshotResourceId);
+            addSnap(spl.properties?.studyRef, spl.properties?.evidenceDigest);
+          }
+          const targetSnaps = studySnaps.get(rp.studyRef) ?? new Set();
+          const lineageStudySet = new Set([rp.studyRef]);
+          if (targetSnaps.size > 0) {
+            for (const [sid, snaps] of studySnaps.entries()) {
+              if ([...snaps].some((s) => targetSnaps.has(s))) lineageStudySet.add(sid);
+            }
+          }
+          const matchedEvals = allStudyEvals.filter((ev) => lineageStudySet.has(ev.properties?.studyRef));
+          lineageTrialCount = Math.max(1, matchedEvals.length);
+        }
+        const reportedTrials = Number.isInteger(metrics.effectiveTrialCount) && metrics.effectiveTrialCount >= 1
+          ? metrics.effectiveTrialCount
+          : 1;
+        const effectiveTrials = Math.max(reportedTrials, lineageTrialCount);
+        const canonicalLuckBar = computeLuckBarTStatGuard(effectiveTrials);
+        if (typeof metrics.luckBarThreshold === 'number') {
+          if (!Number.isFinite(metrics.luckBarThreshold) || metrics.luckBarThreshold + 1e-6 < canonicalLuckBar) {
+            return false;
+          }
+        }
+        if (typeof metrics.tStat === 'number') {
+          const requiredFloor = Math.max(MIN_MULTIPLE_TESTING_TSTAT_GUARD, canonicalLuckBar, metrics.luckBarThreshold ?? 0);
+          if (!Number.isFinite(metrics.tStat) || metrics.tStat <= requiredFloor) {
+            return false;
+          }
+        }
+        if (typeof metrics.deflatedSharpe === 'number') {
+          if (!Number.isFinite(metrics.deflatedSharpe) || metrics.deflatedSharpe <= 0) {
+            return false;
+          }
+        }
+      }
+
+      // Champion/Challenger paired gate: if baselineProgramRef is declared, fail closed unless Challenger beats Champion
+      const baselineRefId = doc.properties?.baselineProgramRef;
+      if (baselineRefId) {
+        if (baselineRefId === program.id) return false;
+        const baselineDoc = await tryRead(objects, { type: 'PlaybookProgram', id: baselineRefId });
+        if (!baselineDoc) return false;
+        if (!reportDoc) return false;
+        const m = reportDoc.properties?.metrics ?? {};
+        if (typeof m.pairedExcessTStatVsBaseline !== 'number'
+          || !Number.isFinite(m.pairedExcessTStatVsBaseline)
+          || m.pairedExcessTStatVsBaseline <= MIN_PAIRED_CHALLENGER_TSTAT_GUARD) {
+          return false;
+        }
+        if (typeof m.maxDrawdownRatioVsBaseline !== 'number'
+          || !Number.isFinite(m.maxDrawdownRatioVsBaseline)
+          || m.maxDrawdownRatioVsBaseline <= 0
+          || m.maxDrawdownRatioVsBaseline > MAX_CHALLENGER_DD_RATIO_GUARD) {
+          return false;
+        }
+      }
+
+      return true;
+    },
+
+    async CanRegisterPlaybookProgram({ programId, studyRef, baselineProgramRef }, { objects }) {
+      if (studyRef) {
+        const studyDoc = await tryRead(objects, { type: 'Study', id: studyRef });
+        if (!studyDoc) return false;
+      }
+      if (baselineProgramRef) {
+        if (baselineProgramRef === programId) return false;
+        const baseDoc = await tryRead(objects, { type: 'PlaybookProgram', id: baselineProgramRef });
+        if (!baseDoc) return false;
+      }
       return true;
     },
 
@@ -503,7 +684,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     // Strict Machinery pre-state guard: closes Draft -> Activating four-eyes bypass!
     if (!isAllowedTransition('TradingMandate', 'ActivateMandate', mp.state, 'Activating')) return false;
     // Full TOCTOU gate re-verification under write lock!
-    return evaluateMandateGatesGuard(mandate, mp, objects);
+    return evaluateMandateGatesGuard(mandate, mp, objects, Date.now(), { excludeSelfPromotion: true });
   },
 
   async MandateTransitionIsValid({ mandate, action, toState, receipt }, { objects }) {

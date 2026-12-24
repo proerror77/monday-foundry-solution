@@ -1,11 +1,11 @@
 {
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
-  "version": "3.8.0",
-  "digest": "f27b2e7a37bbd48d3e6c8f08790a33ba40724d1bf47dfa41a0b258368f356311",
+  "version": "3.9.0",
+  "digest": "47be06eef3801c40c11e92e45637d8491fc26ac7d2c49ac89c91eec505fc1201",
   "document": {
     "id": "MondayV3",
-    "version": "3.8.0",
+    "version": "3.9.0",
     "sharedProperties": [
       {
         "description": "物理事件发生时间（交易所撮合或区块打包时间）",
@@ -1061,6 +1061,27 @@
           },
           "realizedHalfSpreadP90Bps": {
             "type": "number"
+          },
+          "tStat": {
+            "type": "number"
+          },
+          "effectiveTrialCount": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "luckBarThreshold": {
+            "type": "number",
+            "minimum": 0
+          },
+          "deflatedSharpe": {
+            "type": "number"
+          },
+          "pairedExcessTStatVsBaseline": {
+            "type": "number"
+          },
+          "maxDrawdownRatioVsBaseline": {
+            "type": "number",
+            "minimum": 0
           }
         },
         "required": [
@@ -1085,7 +1106,13 @@
           "label_winRate": "胜率",
           "label_meanNetBps": "单笔平均净收益 (bps)",
           "label_realizedHalfSpreadP50Bps": "实现半点差 P50 (bps)",
-          "label_realizedHalfSpreadP90Bps": "实现半点差 P90 (bps)"
+          "label_realizedHalfSpreadP90Bps": "实现半点差 P90 (bps)",
+          "label_tStat": "收益 t 统计量",
+          "label_effectiveTrialCount": "累计有效试错次数",
+          "label_luckBarThreshold": "多重检验幸运门槛 (t-bar)",
+          "label_deflatedSharpe": "缩水夏普比率 (DSR)",
+          "label_pairedExcessTStatVsBaseline": "相对基准配对超额 t 值",
+          "label_maxDrawdownRatioVsBaseline": "相对基准最大回撤比"
         }
       },
       {
@@ -1926,12 +1953,22 @@
           "QueryEvidenceLineage",
           "QueryProcessTransitions",
           "QueryActiveLearningDirectives",
-          "InspectPredictionResearchDirectives"
+          "InspectPredictionResearchDirectives",
+          "EvaluateMultipleTestingGate",
+          "RecommendNextResearchAxis"
         ],
         "instructions": [
           {
             "function": "QueryActiveLearningDirectives",
             "text": "发起新研究课题或调整假设前，先召回所有生效中的 LearningDirective，严禁重复已证伪的赛前 T-3min 静态吃单或纯比分中场 Stern 吃单。"
+          },
+          {
+            "function": "RecommendNextResearchAxis",
+            "text": "立项 CreateStudy 前调用外环研究方向调度器（Bandit），在六大外环维度间按无盲测泄漏后验分配预算并保留无引导对照臂（unguided_control）。"
+          },
+          {
+            "function": "EvaluateMultipleTestingGate",
+            "text": "评估候选改进前先核查同数据集血缘累计试错次数与 Bailey/DSR luck_bar 门槛，拒绝仅靠高频试错碰出的噪声。"
           },
           {
             "function": "InspectPredictionResearchDirectives",
@@ -1943,7 +1980,7 @@
           },
           {
             "action": "RegisterPlaybookProgram",
-            "text": "注册新可执行剧本时必须显式覆盖所有生效中的无标记 LearningDirective，并绑定 4 大 Rust 执行原语之一。"
+            "text": "注册新可执行剧本时必须显式覆盖所有生效中的无标记 LearningDirective，绑定 4 大 Rust 执行原语之一；若挑战现役剧本须填写 baselineProgramRef。"
           }
         ]
       },
@@ -2000,9 +2037,15 @@
           "EvaluateTradingDecisionOutcome",
           "QueryProcessTransitions",
           "QueryActiveLearningDirectives",
-          "InspectPredictionResearchDirectives"
+          "InspectPredictionResearchDirectives",
+          "EvaluateMultipleTestingGate",
+          "RecommendNextResearchAxis"
         ],
         "instructions": [
+          {
+            "function": "EvaluateMultipleTestingGate",
+            "text": "签发盲测放行凭证前必须先核验累计试错 luck_bar / DSR 门槛，以及 Challenger 相对现役 Champion 的同口径配对超额 (t>2) 与回撤比 (<=1.2x)。"
+          },
           {
             "function": "InspectPredictionResearchDirectives",
             "text": "审阅预测市场课题或签发盲测放行前，核验待评估剧本已覆盖所有生效中的预测市场证伪教训且未违规绕开成本/体制门禁。"
@@ -2086,12 +2129,22 @@
           "QueryOpenVenueApiChanges",
           "InspectVenueApiImpact",
           "InspectMandateReadiness",
-          "ValidatePredictionOpportunityTriage"
+          "ValidatePredictionOpportunityTriage",
+          "InspectPromotionVelocity",
+          "SimulateMandateCapacityImpact"
         ],
         "instructions": [
           {
             "function": "AggregatePortfolioRiskSurface",
             "text": "跨现货、永续、期权、CLMM 与预测市场统一聚合净 Greeks、保证金缓冲率与事件跳变风险。"
+          },
+          {
+            "function": "InspectPromotionVelocity",
+            "text": "批准新作战令前核查组合滚动冷静期晋升频率锁（Coach Lock），防止高频晋升引入过拟合噪声。"
+          },
+          {
+            "function": "SimulateMandateCapacityImpact",
+            "text": "将作战令从 live_small 扩仓至 live 前，必须在 Scenario 沙箱运行平方根冲击容量压测，确认未突破 maxSlippageBps。"
           },
           {
             "function": "QueryUnreconciledLedgerItems",
@@ -2163,7 +2216,9 @@
           "InspectVenueApiImpact",
           "QueryProcessTransitions",
           "InspectMandateReadiness",
-          "InspectProcessBottlenecks"
+          "InspectProcessBottlenecks",
+          "InspectPromotionVelocity",
+          "SimulateMandateCapacityImpact"
         ],
         "instructions": [
           {
@@ -5045,6 +5100,29 @@
               "cardinality": "one",
               "backingLink": "PlaybookProgramStudy",
               "label": "源头投研课题",
+              "group": "关联关系"
+            }
+          },
+          "baselineProgramRef": {
+            "description": "本剧本挑战的现役 Champion 基准剧本（设置后盲测放行须通过配对超额与回撤比门禁）",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "backing-key"
+              }
+            ],
+            "renderHints": {
+              "hidden": true,
+              "navName": "baselineProgram",
+              "targetType": "PlaybookProgram",
+              "cardinality": "one",
+              "backingLink": "PlaybookProgramBaseline",
+              "label": "挑战基准剧本 (Champion)",
               "group": "关联关系"
             }
           },
@@ -8009,6 +8087,30 @@
               "group": "多腿与范式专项限额"
             }
           },
+          "maxPromotionsPerWindow": {
+            "description": "晋升频率锁（Coach Lock）：滚动时间窗内允许同组合策略晋升授权的最大次数（超限冻结防过拟合噪声）",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "required": false,
+            "renderHints": {
+              "label": "窗口内最大晋升次数",
+              "group": "治理晋升冷静期"
+            }
+          },
+          "promotionWindowDays": {
+            "description": "晋升频率锁（Coach Lock）：滚动统计时间窗长度（天，如 7 天）",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "required": false,
+            "renderHints": {
+              "label": "晋升统计窗口 (天)",
+              "group": "治理晋升冷静期"
+            }
+          },
           "validFrom": {
             "description": "生效起始时间",
             "schema": {},
@@ -8188,6 +8290,7 @@
                 "transfer_corridor_paused",
                 "venue_api_change",
                 "venue_api_surface_drift",
+                "promotion_velocity_lock",
                 "manual"
               ]
             },
@@ -8659,6 +8762,60 @@
             "required": true,
             "renderHints": {
               "label": "课题负责人",
+              "group": "课题目标"
+            }
+          },
+          "paradigm": {
+            "description": "课题所属交易范式（用于按范式聚合试错预算与 OAG 外环方向调度）",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "trend_alpha",
+                "cross_arb_carry",
+                "hft_microstructure",
+                "onchain_mev",
+                "prediction_parity",
+                "risk_rebalance"
+              ]
+            },
+            "required": false,
+            "renderHints": {
+              "label": "所属交易范式",
+              "group": "课题目标"
+            }
+          },
+          "hypothesisAxis": {
+            "description": "本课题聚焦的外环假设维度（供 OAG Bandit 预算分配统计与对照评估）",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "data_readiness",
+                "representation",
+                "horizon",
+                "calibration",
+                "model_family",
+                "cost_decision_rule"
+              ]
+            },
+            "required": false,
+            "renderHints": {
+              "label": "外环假设维度",
+              "group": "课题目标"
+            }
+          },
+          "researchAllocationMode": {
+            "description": "研究方向分配模式（显式区分 OAG Bandit 引导臂与无引导对照臂）",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "bandit_guided",
+                "unguided_control",
+                "manual"
+              ]
+            },
+            "required": false,
+            "renderHints": {
+              "label": "预算调度模式",
               "group": "课题目标"
             }
           },
@@ -13780,6 +13937,20 @@
         }
       },
       {
+        "apiName": "PlaybookProgramBaseline",
+        "description": "本剧本挑战的现役 Champion 基准剧本（设置后盲测放行须通过配对超额与回撤比门禁）",
+        "from": {
+          "type": "PlaybookProgram",
+          "name": "baselineProgram",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "PlaybookProgram",
+          "name": "challengers",
+          "cardinality": "many"
+        }
+      },
+      {
         "apiName": "PlaybookProgramEvaluation",
         "description": "准入绑定的独立盲测评估报告",
         "from": {
@@ -15334,6 +15505,12 @@
             "blockingVenueApiNoticeCount": {
               "type": "integer"
             },
+            "promotionVelocityLocked": {
+              "type": "boolean"
+            },
+            "recentPromotionCount": {
+              "type": "integer"
+            },
             "hasSealedEvaluation": {
               "type": "boolean"
             },
@@ -15378,6 +15555,9 @@
             "EvaluationReport",
             "ExecutionReceipt",
             "OperationalReview"
+          ],
+          "interfaceTypes": [
+            "ProcessLog"
           ]
         }
       },
@@ -15792,6 +15972,343 @@
             "Instrument",
             "Market",
             "MarketRegime"
+          ]
+        }
+      },
+      {
+        "apiName": "EvaluateMultipleTestingGate",
+        "description": "OAG 多重检验与 Champion/Challenger 配对门禁算子：沿数据集血缘汇总同源历史试错总数，按 Bailey & Lopez de Prado (2014) 极值公式计算 luck_bar 门槛与预期零假设最大夏普，并在存在 baselineProgramRef 时强制校验相对 Champion 的配对超额 (t>2) 与回撤比 (<=1.2x)",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "study"
+          ],
+          "properties": {
+            "study": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "Study"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "evaluationReport": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "EvaluationReport"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "program": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "PlaybookProgram"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "observedTStat": {
+              "type": "number"
+            },
+            "observedSharpe": {
+              "type": "number"
+            },
+            "tradeCount": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "minTrades": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "minTStatFloor": {
+              "type": "number",
+              "minimum": 0
+            },
+            "windowYears": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 100
+            }
+          }
+        },
+        "returns": {
+          "type": "object"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "research-multiple-testing-gate"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Study",
+            "ValidationSplit",
+            "EvaluationReport",
+            "PlaybookProgram"
+          ]
+        }
+      },
+      {
+        "apiName": "RecommendNextResearchAxis",
+        "description": "OAG 外环研究方向调度器（Beta-UCB / 确定性种子 Thompson Bandit）：基于无盲测泄漏标记的 Study、EvaluationReport 与已核验 DecisionLog 派生六大外环维度后验胜率，并强制维护无引导对照臂（unguided_control）比例（绝不读取 SEALED_HOLDOUT / FOLD_VALIDATION 反馈）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "paradigm": {
+              "type": "string",
+              "enum": [
+                "trend_alpha",
+                "cross_arb_carry",
+                "hft_microstructure",
+                "onchain_mev",
+                "prediction_parity",
+                "risk_rebalance"
+              ]
+            },
+            "asOf": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "explorationWeight": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 10
+            },
+            "controlArmRatio": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            "seed": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 120
+            }
+          }
+        },
+        "returns": {
+          "type": "object"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "research-focus-bandit"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Study",
+            "EvaluationReport",
+            "DecisionLog"
+          ]
+        }
+      },
+      {
+        "apiName": "InspectPromotionVelocity",
+        "description": "OAG 晋升频率锁（Coach Lock）审计算子：沿 ProcessLog (TradingMandateStateLog) 统计指定组合在滚动冷却窗口内已晋升授权的策略次数与剩余额度，防止高频迭代退化为拟合噪声",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "portfolio"
+          ],
+          "properties": {
+            "portfolio": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "Portfolio"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "riskPolicy": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "RiskPolicy"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "asOf": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "windowDays": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 365
+            },
+            "maxPromotions": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          }
+        },
+        "returns": {
+          "type": "object"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "promotion-velocity-guard"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Portfolio",
+            "TradingMandate",
+            "RiskPolicy"
+          ],
+          "interfaceTypes": [
+            "ProcessLog"
+          ]
+        }
+      },
+      {
+        "apiName": "SimulateMandateCapacityImpact",
+        "description": "OAG 扩仓容量与平方根冲击成本反事实推演算子：沿 TradingMandate -> targetMarkets -> MarketRegime 读取 24h 真实成交额与点差，按平方根市场冲击律估算目标资金规模下的滑点冲击与参与率，并对照 RiskPolicy.maxSlippageBps 输出扩仓可行性裁定（支持 Scenario 推演）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mandate",
+            "targetCapitalUsd"
+          ],
+          "properties": {
+            "mandate": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "TradingMandate"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "targetCapitalUsd": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 1000000000
+            },
+            "dailyVolatilityBps": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 50000
+            },
+            "impactCoefficient": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 10
+            },
+            "participationCapPct": {
+              "type": "number",
+              "exclusiveMinimum": 0,
+              "maximum": 100
+            },
+            "asOf": {
+              "type": "string",
+              "format": "date-time"
+            }
+          }
+        },
+        "returns": {
+          "type": "object"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "counterfactual-capacity-impact"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "TradingMandate",
+            "Market",
+            "MarketRegime",
+            "RiskPolicy",
+            "PlaybookProgram"
           ]
         }
       },
@@ -16297,7 +16814,7 @@
       },
       {
         "apiName": "CanRecordProgramEvaluationAttestation",
-        "description": "校验独立评估官向 PlaybookProgram 签发无泄漏盲测放行凭证的合法性（meets_objectives 必带 64 位 SHA-256 摘要）",
+        "description": "校验独立评估官向 PlaybookProgram 签发无泄漏盲测放行凭证的合法性（meets_objectives 必带 64 位 SHA-256 摘要，并强制校验多重检验 luck_bar/DSR 与 Challenger 相对 Champion 配对门禁）",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -16318,6 +16835,27 @@
                   "type": "string",
                   "enum": [
                     "PlaybookProgram"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "evaluationReport": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "EvaluationReport"
                   ]
                 },
                 "id": {
@@ -16352,7 +16890,50 @@
         ],
         "dependencies": {
           "objectTypes": [
-            "PlaybookProgram"
+            "PlaybookProgram",
+            "EvaluationReport",
+            "Study",
+            "ValidationSplit"
+          ]
+        }
+      },
+      {
+        "apiName": "CanRegisterPlaybookProgram",
+        "description": "校验新登记 PlaybookProgram 若绑定 studyRef 或 baselineProgramRef，目标对象必须真实存在且 baselineProgramRef 不可指向自身",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "programId"
+          ],
+          "properties": {
+            "programId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "studyRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "baselineProgramRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "PlaybookProgram",
+            "Study"
           ]
         }
       },
@@ -16650,7 +17231,7 @@
       },
       {
         "apiName": "MandateApprovalIsEligible",
-        "description": "强制前置状态（AwaitingApproval）、四眼分离与全链路门禁校验（风控契约有效期、盲测放行、无漂移与心跳新鲜、保证金/余额/头寸账实一致、无未决复核单）",
+        "description": "强制前置状态（AwaitingApproval）、四眼分离、晋升频率锁（Coach Lock）与全链路门禁校验（风控契约有效期、盲测放行、无漂移与心跳新鲜、保证金/余额/头寸账实一致、无未决复核单）",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -16710,12 +17291,15 @@
             "VenueApiChangeNotice",
             "EvaluationReport",
             "OperationalReview"
+          ],
+          "interfaceTypes": [
+            "ProcessLog"
           ]
         }
       },
       {
         "apiName": "MandateCanActivate",
-        "description": "强制仅允许经四眼审批处于 Authorized 态、且审批后仍满足全部实时风控/对账/盲测/体制/API 兼容性/通道/无漂移门禁的作战令进入 Activating（彻底封堵 TOCTOU 绕过）",
+        "description": "强制仅允许经四眼审批处于 Authorized 态、且审批后仍满足全部实时风控/对账/盲测/体制/API 兼容性/通道/无漂移/晋升频率锁门禁的作战令进入 Activating（彻底封堵 TOCTOU 绕过）",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -16775,6 +17359,9 @@
             "VenueApiChangeNotice",
             "EvaluationReport",
             "OperationalReview"
+          ],
+          "interfaceTypes": [
+            "ProcessLog"
           ]
         }
       },
@@ -17330,6 +17917,36 @@
               "minLength": 1,
               "maxLength": 4000
             },
+            "paradigm": {
+              "type": "string",
+              "enum": [
+                "trend_alpha",
+                "cross_arb_carry",
+                "hft_microstructure",
+                "onchain_mev",
+                "prediction_parity",
+                "risk_rebalance"
+              ]
+            },
+            "hypothesisAxis": {
+              "type": "string",
+              "enum": [
+                "data_readiness",
+                "representation",
+                "horizon",
+                "calibration",
+                "model_family",
+                "cost_decision_rule"
+              ]
+            },
+            "researchAllocationMode": {
+              "type": "string",
+              "enum": [
+                "bandit_guided",
+                "unguided_control",
+                "manual"
+              ]
+            },
             "problem": {
               "type": "string",
               "minLength": 1,
@@ -17654,6 +18271,27 @@
                 }
               }
             },
+            "evaluationReport": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "EvaluationReport"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
             "conclusion": {
               "type": "string",
               "enum": [
@@ -17700,7 +18338,8 @@
         "edits": true,
         "dependencies": {
           "objectTypes": [
-            "PlaybookProgram"
+            "PlaybookProgram",
+            "EvaluationReport"
           ]
         }
       },
@@ -17781,6 +18420,14 @@
             },
             "allowCrossOracleBasis": {
               "type": "boolean"
+            },
+            "maxPromotionsPerWindow": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "promotionWindowDays": {
+              "type": "integer",
+              "minimum": 1
             },
             "dailyKillSwitchPct": {
               "type": "number",
@@ -18202,6 +18849,14 @@
             "maxLegUnhedgedMs": {
               "type": "integer",
               "minimum": 0
+            },
+            "studyRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "baselineProgramRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
             },
             "targetUnderlyingRefs": {
               "type": "array",
@@ -20314,6 +20969,8 @@
               "TradingMandate"
             ],
             "linkTypes": [
+              "PlaybookProgramStudy",
+              "PlaybookProgramBaseline",
               "PlaybookProgramUnderlyings",
               "PlaybookProgramDirectives",
               "TradingMandateProgram",
@@ -20530,6 +21187,36 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4000
+            },
+            "paradigm": {
+              "type": "string",
+              "enum": [
+                "trend_alpha",
+                "cross_arb_carry",
+                "hft_microstructure",
+                "onchain_mev",
+                "prediction_parity",
+                "risk_rebalance"
+              ]
+            },
+            "hypothesisAxis": {
+              "type": "string",
+              "enum": [
+                "data_readiness",
+                "representation",
+                "horizon",
+                "calibration",
+                "model_family",
+                "cost_decision_rule"
+              ]
+            },
+            "researchAllocationMode": {
+              "type": "string",
+              "enum": [
+                "bandit_guided",
+                "unguided_control",
+                "manual"
+              ]
             },
             "problem": {
               "type": "string",
@@ -20847,6 +21534,27 @@
                 }
               }
             },
+            "evaluationReport": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "EvaluationReport"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
             "conclusion": {
               "type": "string",
               "enum": [
@@ -20879,6 +21587,9 @@
               "program": {
                 "parameter": "program"
               },
+              "evaluationReport": {
+                "parameter": "evaluationReport"
+              },
               "conclusion": {
                 "parameter": "conclusion"
               },
@@ -20886,7 +21597,7 @@
                 "parameter": "sealedEvaluationHash"
               }
             },
-            "message": "签发 meets_objectives 盲测凭证时必须提供有效的 64 位 SHA-256 sealedEvaluationHash，且目标剧本必须存在"
+            "message": "签发 meets_objectives 盲测凭证时必须提供有效 64 位 SHA-256 sealedEvaluationHash、满足多重检验 luck_bar/DSR 门槛；若为 Challenger 剧本还须通过相对现役 Champion 的配对超额 (t>2) 与回撤比 (<=1.2x) 门禁"
           }
         ],
         "function": "RecordProgramEvaluationAttestation"
@@ -20974,6 +21685,14 @@
             },
             "allowCrossOracleBasis": {
               "type": "boolean"
+            },
+            "maxPromotionsPerWindow": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "promotionWindowDays": {
+              "type": "integer",
+              "minimum": 1
             },
             "dailyKillSwitchPct": {
               "type": "number",
@@ -21795,6 +22514,14 @@
               "type": "integer",
               "minimum": 0
             },
+            "studyRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "baselineProgramRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
             "targetUnderlyingRefs": {
               "type": "array",
               "items": {
@@ -21821,6 +22548,21 @@
               }
             },
             "message": "programId 必须属于治理可写命名空间（禁止使用只读源前缀）"
+          },
+          {
+            "function": "CanRegisterPlaybookProgram",
+            "arguments": {
+              "programId": {
+                "parameter": "programId"
+              },
+              "studyRef": {
+                "parameter": "studyRef"
+              },
+              "baselineProgramRef": {
+                "parameter": "baselineProgramRef"
+              }
+            },
+            "message": "若指定 studyRef 或 baselineProgramRef，所引用对象必须存在且 baselineProgramRef 不可指向自身"
           },
           {
             "function": "ProgramAddressesActiveDirectives",
@@ -23311,6 +24053,7 @@
           "programId": "key",
           "title": "properties.title",
           "studyRef": "properties.studyRef",
+          "baselineProgramRef": "properties.baselineProgramRef",
           "primaryEvaluationRef": "properties.primaryEvaluationRef",
           "targetUnderlyingRefs": "properties.targetUnderlyingRefs",
           "addressedDirectiveRefs": "properties.addressedDirectiveRefs",
@@ -23524,6 +24267,8 @@
           "maxInventorySkewRatio": "properties.maxInventorySkewRatio",
           "maxEventJumpLossUsd": "properties.maxEventJumpLossUsd",
           "allowCrossOracleBasis": "properties.allowCrossOracleBasis",
+          "maxPromotionsPerWindow": "properties.maxPromotionsPerWindow",
+          "promotionWindowDays": "properties.promotionWindowDays",
           "validFrom": "properties.validFrom",
           "validUntil": "properties.validUntil"
         }

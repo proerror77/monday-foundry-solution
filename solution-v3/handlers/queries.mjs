@@ -33,6 +33,131 @@ const BLOCKING_ACCOUNT_STATUSES_QUERY = new Set(['restricted', 'closed', 'margin
 const BLOCKING_REGIME_STATES_QUERY = new Set(['toxic_flow_spike', 'chain_congested', 'pre_resolution_jump']);
 const SHA256_RE_QUERY = /^[a-f0-9]{64}$/;
 const MAX_HEARTBEAT_AGE_SECONDS_QUERY = 120;
+const EULER_GAMMA_QUERY = 0.5772156649015329;
+
+function invNormApproxQuery(p) {
+  const q = Math.min(1 - 1e-12, Math.max(1e-12, p));
+  const a = [-3.969683028665376e1, 2.209460984245205e2, -2.759285104469687e2, 1.383577518672690e2, -3.066479806614716e1, 2.506628277459239];
+  const b = [-5.447609879822406e1, 1.615858368580409e2, -1.556989798598866e2, 6.680131188771972e1, -1.328068155288572e1];
+  const c = [-7.784894002430293e-3, -3.223964580411365e-1, -2.400758277161838, -2.549732539343734, 4.374664141464968, 2.938163982698783];
+  const d = [7.784695709041462e-3, 3.224671290700398e-1, 2.445134137142996, 3.754408661907416];
+  const pLow = 0.02425;
+  const pHigh = 1 - pLow;
+  if (q < pLow) {
+    const r = Math.sqrt(-2 * Math.log(q));
+    return (((((c[0] * r + c[1]) * r + c[2]) * r + c[3]) * r + c[4]) * r + c[5]) /
+      ((((d[0] * r + d[1]) * r + d[2]) * r + d[3]) * r + 1);
+  }
+  if (q <= pHigh) {
+    const u = q - 0.5;
+    const r = u * u;
+    return (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * u /
+      (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1);
+  }
+  const r = Math.sqrt(-2 * Math.log(1 - q));
+  return -(((((c[0] * r + c[1]) * r + c[2]) * r + c[3]) * r + c[4]) * r + c[5]) /
+    ((((d[0] * r + d[1]) * r + d[2]) * r + d[3]) * r + 1);
+}
+
+function computeLuckBarTStatQuery(trials) {
+  if (!Number.isFinite(trials) || trials < 2) return 0.0;
+  return (1 - EULER_GAMMA_QUERY) * invNormApproxQuery(1 - 1 / trials)
+    + EULER_GAMMA_QUERY * invNormApproxQuery(1 - 1 / (trials * Math.E));
+}
+
+function sampleBetaDeterministicQuery(alpha, beta, seedStr) {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < seedStr.length; i += 1) {
+    h ^= seedStr.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  let state = (h || 0x9e3779b9) >>> 0;
+  const nextUniform = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return (((t ^ (t >>> 14)) >>> 0) + 0.5) / 4294967296;
+  };
+  const nextNormal = () => {
+    const u1 = Math.max(1e-12, nextUniform());
+    const u2 = nextUniform();
+    return Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+  };
+  const sampleGamma = (shape) => {
+    const k = Math.max(1, shape);
+    const d = k - 1 / 3;
+    const c = 1 / Math.sqrt(9 * d);
+    for (let iter = 0; iter < 64; iter += 1) {
+      let x;
+      let v;
+      do {
+        x = nextNormal();
+        v = 1 + c * x;
+      } while (v <= 0);
+      v = v * v * v;
+      const u = nextUniform();
+      if (u < 1 - 0.0331 * (x * x) * (x * x)) return d * v;
+      if (Math.log(u) < 0.5 * x * x + d * (1 - v + Math.log(v))) return d * v;
+    }
+    return k;
+  };
+  const gx = sampleGamma(alpha);
+  const gy = sampleGamma(beta);
+  return gx / (gx + gy);
+}
+
+async function inspectPortfolioPromotionVelocityQuery(
+  objects,
+  portfolioRef,
+  windowDays,
+  maxPromotions,
+  nowMs,
+  excludeMandateId = null,
+) {
+  const [mandates, logs] = await Promise.all([
+    queryAll(objects, { type: 'TradingMandate', where: { portfolioRef } }),
+    queryAll(objects, { type: 'TradingMandateStateLog' }),
+  ]);
+  const portfolioMandateIds = new Set(mandates.map((m) => m.ref?.id ?? m.properties?.mandateId).filter(Boolean));
+  const windowMs = windowDays * 86_400_000;
+  const cutoffMs = nowMs - windowMs;
+  const recentPromotions = [];
+  for (const log of logs) {
+    const lp = log.properties ?? {};
+    if (!portfolioMandateIds.has(lp.processId)) continue;
+    if (excludeMandateId && lp.processId === excludeMandateId) continue;
+    if (lp.newState !== 'Authorized' && lp.action !== 'ApproveMandate') continue;
+    const tsMs = Date.parse(lp.timestamp ?? '');
+    if (!Number.isFinite(tsMs)) continue;
+    if (tsMs >= cutoffMs && tsMs <= nowMs + 60_000) {
+      recentPromotions.push({
+        mandateId: lp.processId,
+        action: lp.action ?? null,
+        oldState: lp.oldState ?? null,
+        newState: lp.newState ?? null,
+        actor: lp.actor ?? null,
+        timestamp: lp.timestamp,
+        tsMs,
+      });
+    }
+  }
+  recentPromotions.sort((a, b) => a.tsMs - b.tsMs);
+  const recentPromotionCount = recentPromotions.length;
+  const remainingBudget = Math.max(0, maxPromotions - recentPromotionCount);
+  const velocityLocked = recentPromotionCount >= maxPromotions;
+  let nextEligibleAt = null;
+  if (velocityLocked && recentPromotions.length > 0) {
+    const releaseIndex = recentPromotionCount - maxPromotions;
+    nextEligibleAt = new Date(recentPromotions[releaseIndex].tsMs + windowMs).toISOString();
+  }
+  return {
+    recentPromotionCount,
+    remainingBudget,
+    velocityLocked,
+    nextEligibleAt,
+    recentPromotions: recentPromotions.map(({ tsMs, ...rest }) => rest),
+  };
+}
 
 function finiteNumQuery(val) {
   if (val === null || val === undefined || val === '') return Number.NaN;
@@ -1105,6 +1230,24 @@ export const queries = {
     } = await collectVenueApiBlockersQuery(objects, readinessVenueIds, readinessScopesByVenue);
     const blockingVenueApiNoticeCount = readinessVenueApiNotices.length + readinessVenueApiSurfaces.length;
 
+    let recentPromotionCount = 0;
+    let promotionVelocityLocked = false;
+    const maxPromos = policy?.properties?.maxPromotionsPerWindow;
+    const promoWinDays = policy?.properties?.promotionWindowDays;
+    if (typeof maxPromos === 'number' && maxPromos >= 1 && typeof promoWinDays === 'number' && promoWinDays >= 1 && mp.portfolioRef) {
+      const excludeSelf = ['Authorized', 'Activating', 'LiveGuarded', 'PaperSimulating', 'ShadowProbing'].includes(mp.state);
+      const promoInfo = await inspectPortfolioPromotionVelocityQuery(
+        objects,
+        mp.portfolioRef,
+        promoWinDays,
+        maxPromos,
+        nowMs,
+        excludeSelf ? mandate.id : null,
+      );
+      recentPromotionCount = promoInfo.recentPromotionCount;
+      promotionVelocityLocked = promoInfo.velocityLocked;
+    }
+
     const corridorBlocked = pp?.paradigm === 'cross_arb_carry' && pausedCorridorCount > 0;
     const upstreamHealthy = Boolean(program)
       && missingMarketCount === 0
@@ -1124,6 +1267,7 @@ export const queries = {
       && Boolean(policy?.properties?.allowLiveExecution)
       && ledgerReconciled
       && blockingReviewCount === 0
+      && !promotionVelocityLocked
       && hasSealedEvaluation
       && upstreamHealthy
       && driftFree
@@ -1147,6 +1291,8 @@ export const queries = {
       ledgerReconciled,
       blockingReviewCount,
       blockingVenueApiNoticeCount,
+      promotionVelocityLocked,
+      recentPromotionCount,
       hasSealedEvaluation,
       hasExternalReceipt: Boolean(receipt),
       liveEligible,
@@ -2971,6 +3117,475 @@ export const queries = {
       recommendedDisposition,
       issues,
       executable: false,
+    };
+  }),
+
+  EvaluateMultipleTestingGate: scenarioSafe(async (input, { objects }) => {
+    const {
+      study,
+      evaluationReport = null,
+      program = null,
+      observedTStat = null,
+      observedSharpe = null,
+      tradeCount = null,
+      minTrades = 100,
+      minTStatFloor = 3.0,
+      windowYears = 1.0,
+    } = input;
+
+    const [studyDoc, allStudies, allSplits, allEvaluations, explicitReportDoc, explicitProgramDoc] = await Promise.all([
+      tryRead(objects, study),
+      queryAll(objects, { type: 'Study' }),
+      queryAll(objects, { type: 'ValidationSplit' }),
+      queryAll(objects, { type: 'EvaluationReport' }),
+      evaluationReport ? tryRead(objects, evaluationReport) : Promise.resolve(null),
+      program ? tryRead(objects, program) : Promise.resolve(null),
+    ]);
+
+    if (!studyDoc) {
+      return {
+        studyId: study.id,
+        pass: false,
+        verdict: 'REJECT',
+        reasons: ['study_not_found'],
+        governanceOnly: true,
+      };
+    }
+
+    const sp = studyDoc.properties ?? {};
+    const studySnapshotsById = new Map();
+    const recordSnap = (sid, rawSnap) => {
+      const snap = typeof rawSnap === 'string' ? rawSnap.trim() : '';
+      if (typeof sid !== 'string' || !sid || !snap) return;
+      let set = studySnapshotsById.get(sid);
+      if (!set) {
+        set = new Set();
+        studySnapshotsById.set(sid, set);
+      }
+      set.add(snap);
+    };
+    for (const st of allStudies) {
+      const sid = st.ref?.id ?? st.properties?.studyId;
+      for (const snap of st.properties?.inputSnapshotResourceIds ?? []) recordSnap(sid, snap);
+    }
+    for (const snap of sp.inputSnapshotResourceIds ?? []) recordSnap(study.id, snap);
+    for (const spl of allSplits) {
+      recordSnap(spl.properties?.studyRef, spl.properties?.inputSnapshotResourceId);
+      recordSnap(spl.properties?.studyRef, spl.properties?.evidenceDigest);
+    }
+    const targetSnapshots = studySnapshotsById.get(study.id) ?? new Set();
+    const sharesLineage = (candStudyId) => {
+      if (candStudyId === study.id) return true;
+      if (targetSnapshots.size === 0) return false;
+      const candSnaps = studySnapshotsById.get(candStudyId);
+      if (!candSnaps || candSnaps.size === 0) return false;
+      return [...candSnaps].some((s) => targetSnapshots.has(s));
+    };
+
+    const lineageStudies = allStudies
+      .map((s) => s.ref?.id ?? s.properties?.studyId)
+      .filter((id) => typeof id === 'string' && sharesLineage(id));
+    const lineageStudySet = new Set([study.id, ...lineageStudies]);
+    const lineageEvals = allEvaluations.filter((ev) => lineageStudySet.has(ev.properties?.studyRef));
+    const lineageSplits = allSplits.filter((spl) => lineageStudySet.has(spl.properties?.studyRef) && spl.properties?.role !== 'train');
+
+    const reportMetrics = explicitReportDoc?.properties?.metrics ?? {};
+    const computedTrials = Math.max(1, lineageEvals.length, lineageSplits.length + lineageEvals.length);
+    const effectiveTrialCount = Number.isInteger(reportMetrics.effectiveTrialCount) && reportMetrics.effectiveTrialCount >= 1
+      ? Math.max(reportMetrics.effectiveTrialCount, computedTrials)
+      : computedTrials;
+
+    const luckBarTStat = Number(computeLuckBarTStatQuery(effectiveTrialCount).toFixed(4));
+    const srStdAnnual = Number.isFinite(windowYears) && windowYears > 0 ? 1 / Math.sqrt(windowYears) : 1.0;
+    const expectedMaxSharpeNull = Number((srStdAnnual * luckBarTStat).toFixed(4));
+    const requiredTStatFloor = Number(Math.max(minTStatFloor, luckBarTStat).toFixed(4));
+
+    const effTStat = typeof observedTStat === 'number'
+      ? observedTStat
+      : (typeof reportMetrics.tStat === 'number' ? reportMetrics.tStat : null);
+    const effSharpe = typeof observedSharpe === 'number'
+      ? observedSharpe
+      : (typeof reportMetrics.sharpe === 'number' ? reportMetrics.sharpe : null);
+    const effTrades = typeof tradeCount === 'number'
+      ? tradeCount
+      : (typeof reportMetrics.tradeCount === 'number' ? reportMetrics.tradeCount : null);
+    const effDsr = typeof reportMetrics.deflatedSharpe === 'number' ? reportMetrics.deflatedSharpe : null;
+
+    const reasons = [];
+    if (effTStat === null || !Number.isFinite(effTStat)) {
+      reasons.push('missing_observed_t_stat');
+    } else if (effTStat <= requiredTStatFloor) {
+      reasons.push('t_stat_below_luck_bar');
+    }
+    if (effTrades === null || !Number.isFinite(effTrades) || effTrades < minTrades) {
+      reasons.push('insufficient_trade_count');
+    }
+    if (effDsr !== null && (!Number.isFinite(effDsr) || effDsr <= 0)) {
+      reasons.push('non_positive_deflated_sharpe');
+    }
+    if (typeof reportMetrics.luckBarThreshold === 'number' && reportMetrics.luckBarThreshold + 1e-6 < luckBarTStat) {
+      reasons.push('reported_luck_bar_understated');
+    }
+
+    let resolvedProgramDoc = explicitProgramDoc;
+    if (!resolvedProgramDoc && explicitReportDoc?.properties?.programRef) {
+      resolvedProgramDoc = await tryRead(objects, { type: 'PlaybookProgram', id: explicitReportDoc.properties.programRef });
+    }
+    const baselineProgramId = resolvedProgramDoc?.properties?.baselineProgramRef ?? null;
+    let pairedChallengerCheck = { required: false, pass: true, baselineProgramId: null };
+    if (baselineProgramId) {
+      const baselineDoc = await tryRead(objects, { type: 'PlaybookProgram', id: baselineProgramId });
+      const pairedT = reportMetrics.pairedExcessTStatVsBaseline;
+      const ddRatio = reportMetrics.maxDrawdownRatioVsBaseline;
+      const pairedReasons = [];
+      if (!baselineDoc) pairedReasons.push('baseline_program_not_found');
+      if (resolvedProgramDoc && baselineProgramId === (resolvedProgramDoc.ref?.id ?? resolvedProgramDoc.properties?.programId)) {
+        pairedReasons.push('self_referential_baseline');
+      }
+      if (typeof pairedT !== 'number' || !Number.isFinite(pairedT) || pairedT <= 2.0) {
+        pairedReasons.push('paired_excess_t_stat_below_2');
+      }
+      if (typeof ddRatio !== 'number' || !Number.isFinite(ddRatio) || ddRatio <= 0 || ddRatio > 1.2) {
+        pairedReasons.push('drawdown_ratio_exceeds_1_2x');
+      }
+      pairedChallengerCheck = {
+        required: true,
+        pass: pairedReasons.length === 0,
+        baselineProgramId,
+        pairedExcessTStatVsBaseline: pairedT ?? null,
+        maxDrawdownRatioVsBaseline: ddRatio ?? null,
+        reasons: pairedReasons,
+      };
+      reasons.push(...pairedReasons);
+    }
+
+    const pass = reasons.length === 0;
+    return {
+      studyId: study.id,
+      programId: resolvedProgramDoc?.ref?.id ?? program?.id ?? null,
+      evaluationReportId: explicitReportDoc?.ref?.id ?? evaluationReport?.id ?? null,
+      lineageStudyCount: lineageStudySet.size,
+      lineageEvaluationCount: lineageEvals.length,
+      effectiveTrialCount,
+      luckBarTStat,
+      expectedMaxSharpeNull,
+      requiredTStatFloor,
+      observedTStat: effTStat,
+      observedSharpe: effSharpe,
+      deflatedSharpe: effDsr,
+      tradeCount: effTrades,
+      minTrades,
+      pairedChallengerCheck,
+      pass,
+      verdict: pass ? 'PASS' : 'REJECT',
+      reasons,
+      governanceOnly: true,
+    };
+  }),
+
+  RecommendNextResearchAxis: scenarioSafe(async (input = {}, { objects }) => {
+    const {
+      paradigm = null,
+      asOf = new Date().toISOString(),
+      explorationWeight = 1.0,
+      controlArmRatio = 0.25,
+      seed = null,
+    } = input ?? {};
+
+    const CANONICAL_AXES = [
+      'data_readiness',
+      'representation',
+      'horizon',
+      'calibration',
+      'model_family',
+      'cost_decision_rule',
+    ];
+    const RESTRICTED_MARKS = new Set(['SEALED_HOLDOUT', 'FOLD_VALIDATION']);
+    const isRestrictedRecord = (props) => {
+      const marks = Array.isArray(props?.markings) ? props.markings : [];
+      const comps = Array.isArray(props?.dataClassification?.compartments) ? props.dataClassification.compartments : [];
+      return marks.some((m) => RESTRICTED_MARKS.has(m)) || comps.some((c) => RESTRICTED_MARKS.has(c));
+    };
+
+    const [allStudies, allEvals, allDecisions] = await Promise.all([
+      queryAll(objects, { type: 'Study' }),
+      queryAll(objects, { type: 'EvaluationReport' }),
+      queryAll(objects, { type: 'DecisionLog' }),
+    ]);
+
+    const filteredStudies = allStudies.filter((s) => !paradigm || s.properties?.paradigm === paradigm);
+    const studyById = new Map(filteredStudies.map((s) => [s.ref?.id ?? s.properties?.studyId, s]));
+
+    const stats = Object.fromEntries(
+      CANONICAL_AXES.map((axis) => [axis, { axis, studyCount: 0, guidedCount: 0, controlCount: 0, wins: 0, losses: 0 }]),
+    );
+
+    let totalGuided = 0;
+    let totalControl = 0;
+    for (const s of filteredStudies) {
+      const axis = s.properties?.hypothesisAxis;
+      if (!axis || !stats[axis]) continue;
+      stats[axis].studyCount += 1;
+      const mode = s.properties?.researchAllocationMode;
+      if (mode === 'unguided_control') {
+        stats[axis].controlCount += 1;
+        totalControl += 1;
+      } else if (mode === 'bandit_guided') {
+        stats[axis].guidedCount += 1;
+        totalGuided += 1;
+      }
+    }
+
+    let excludedMarkedReportCount = 0;
+    for (const ev of allEvals) {
+      const ep = ev.properties ?? {};
+      if (isRestrictedRecord(ep)) {
+        excludedMarkedReportCount += 1;
+        continue;
+      }
+      const st = studyById.get(ep.studyRef);
+      const axis = st?.properties?.hypothesisAxis;
+      if (!axis || !stats[axis]) continue;
+      if (ep.conclusion === 'meets_objectives') stats[axis].wins += 1;
+      else if (ep.conclusion === 'does_not_meet') stats[axis].losses += 1;
+    }
+
+    for (const dl of allDecisions) {
+      const dp = dl.properties ?? {};
+      if (dp.state !== 'verified') continue;
+      const st = studyById.get(dp.studyRef);
+      const axis = st?.properties?.hypothesisAxis;
+      if (!axis || !stats[axis]) continue;
+      const assessment = dp.outcome?.assessment;
+      if (assessment === 'supported') stats[axis].wins += 1;
+      else if (assessment === 'refuted') stats[axis].losses += 1;
+    }
+
+    const totalOutcomes = Object.values(stats).reduce((acc, s) => acc + s.wins + s.losses, 0);
+    const axes = CANONICAL_AXES.map((axis) => {
+      const st = stats[axis];
+      const alpha = 1 + st.wins;
+      const beta = 1 + st.losses;
+      const posteriorMean = alpha / (alpha + beta);
+      const ucbBonus = explorationWeight * Math.sqrt(Math.log(totalOutcomes + 2) / (alpha + beta));
+      const ucbScore = posteriorMean + ucbBonus;
+      const thompsonDraw = seed ? sampleBetaDeterministicQuery(alpha, beta, `${seed}:${axis}`) : null;
+      const selectionScore = seed ? thompsonDraw : ucbScore;
+      return {
+        ...st,
+        alpha,
+        beta,
+        posteriorMean: Number(posteriorMean.toFixed(4)),
+        ucbScore: Number(ucbScore.toFixed(4)),
+        ...(thompsonDraw !== null ? { thompsonDraw: Number(thompsonDraw.toFixed(4)) } : {}),
+        selectionScore: Number(selectionScore.toFixed(4)),
+      };
+    });
+
+    const totalScheduled = totalGuided + totalControl;
+    const actualControlRatio = totalScheduled > 0 ? Number((totalControl / totalScheduled).toFixed(4)) : 0;
+    const needsControlArm = controlArmRatio > 0 && totalScheduled >= 1 && actualControlRatio < controlArmRatio;
+
+    let recommendedAxis;
+    let recommendedAllocationMode;
+    if (needsControlArm) {
+      recommendedAllocationMode = 'unguided_control';
+      const sortedLeastExplored = [...axes].sort(
+        (a, b) => (a.studyCount - b.studyCount) || ((a.wins + a.losses) - (b.wins + b.losses)) || a.axis.localeCompare(b.axis, 'en'),
+      );
+      recommendedAxis = sortedLeastExplored[0].axis;
+    } else {
+      recommendedAllocationMode = 'bandit_guided';
+      const sortedBest = [...axes].sort(
+        (a, b) => (b.selectionScore - a.selectionScore) || a.axis.localeCompare(b.axis, 'en'),
+      );
+      recommendedAxis = sortedBest[0].axis;
+    }
+
+    return {
+      paradigm,
+      asOf,
+      policyMode: seed ? 'deterministic_thompson_beta' : 'deterministic_beta_ucb',
+      recommendedAxis,
+      recommendedAllocationMode,
+      controlArmRatioTarget: controlArmRatio,
+      actualControlRatio,
+      totalScheduledStudies: totalScheduled,
+      excludedMarkedReportCount,
+      axes,
+      governanceOnly: true,
+    };
+  }),
+
+  InspectPromotionVelocity: scenarioSafe(async (input, { objects }) => {
+    const {
+      portfolio,
+      riskPolicy = null,
+      asOf = new Date().toISOString(),
+      windowDays = null,
+      maxPromotions = null,
+    } = input;
+
+    const nowMs = Date.parse(asOf);
+    const effectiveNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+    const [portDoc, policyDoc] = await Promise.all([
+      tryRead(objects, portfolio),
+      riskPolicy ? tryRead(objects, riskPolicy) : Promise.resolve(null),
+    ]);
+    if (!portDoc) {
+      return {
+        portfolioId: portfolio.id,
+        asOf,
+        velocityLocked: true,
+        reasons: ['portfolio_not_found'],
+        governanceOnly: true,
+      };
+    }
+
+    const effWindowDays = windowDays ?? policyDoc?.properties?.promotionWindowDays ?? 7;
+    const effMaxPromotions = maxPromotions ?? policyDoc?.properties?.maxPromotionsPerWindow ?? 1;
+    const info = await inspectPortfolioPromotionVelocityQuery(
+      objects,
+      portfolio.id,
+      effWindowDays,
+      effMaxPromotions,
+      effectiveNowMs,
+      null,
+    );
+
+    return {
+      portfolioId: portfolio.id,
+      riskPolicyId: policyDoc?.ref?.id ?? riskPolicy?.id ?? null,
+      asOf,
+      windowDays: effWindowDays,
+      maxPromotions: effMaxPromotions,
+      ...info,
+      governanceOnly: true,
+    };
+  }),
+
+  SimulateMandateCapacityImpact: scenarioSafe(async (input, { objects }) => {
+    const {
+      mandate,
+      targetCapitalUsd,
+      dailyVolatilityBps = 300,
+      impactCoefficient = 1.0,
+      participationCapPct = 5.0,
+      asOf = new Date().toISOString(),
+    } = input;
+
+    const mandateDoc = await tryRead(objects, mandate);
+    if (!mandateDoc) {
+      return {
+        mandateId: mandate.id,
+        withinRiskPolicy: false,
+        scaleVerdict: 'reject_mandate_not_found',
+        governanceOnly: true,
+      };
+    }
+    const mp = mandateDoc.properties ?? {};
+    const policy = mp.riskPolicyRef
+      ? await tryRead(objects, { type: 'RiskPolicy', id: mp.riskPolicyRef })
+      : null;
+    const currentCapitalUsd = Number(mp.allocatedCapital?.amount ?? 0);
+    const maxSlippageBps = typeof policy?.properties?.maxSlippageBps === 'number'
+      ? policy.properties.maxSlippageBps
+      : null;
+
+    const mktIds = mp.targetMarketRefs ?? [];
+    const marketEntries = [];
+    let totalVolume24hUsd = 0;
+    for (const mktId of mktIds) {
+      const mktRef = { type: 'Market', id: mktId };
+      const mkt = await tryRead(objects, mktRef);
+      if (!mkt) continue;
+      const regimes = await objects.follow(mktRef, 'regimes');
+      const latestReg = latestRegimeByEventAtQuery(regimes);
+      const vol24h = Number(latestReg?.properties?.pricingSurface?.volume24hUsd ?? 0);
+      const spreadBps = Number(latestReg?.properties?.spreadBps ?? 0);
+      if (Number.isFinite(vol24h) && vol24h > 0) {
+        totalVolume24hUsd += vol24h;
+      }
+      marketEntries.push({
+        marketId: mktId,
+        volume24hUsd: Number.isFinite(vol24h) && vol24h > 0 ? vol24h : 0,
+        spreadBps: Number.isFinite(spreadBps) && spreadBps >= 0 ? spreadBps : 0,
+      });
+    }
+
+    if (marketEntries.length === 0 || totalVolume24hUsd <= 0) {
+      return {
+        mandateId: mp.mandateId ?? mandate.id,
+        environment: mp.environment ?? 'unknown',
+        asOf,
+        currentCapitalUsd,
+        targetCapitalUsd,
+        totalVolume24hUsd: 0,
+        participationPct: null,
+        dailyVolatilityBps,
+        impactCoefficient,
+        estimatedImpactBps: null,
+        estimatedTotalSlippageBps: null,
+        maxSlippageBps,
+        participationCapPct,
+        withinRiskPolicy: false,
+        scaleVerdict: 'reject_missing_liquidity_data',
+        marketBreakdown: marketEntries,
+        governanceOnly: true,
+      };
+    }
+
+    let weightedImpactBps = 0;
+    let weightedTotalSlippageBps = 0;
+    const marketBreakdown = marketEntries.map((entry) => {
+      const weight = entry.volume24hUsd > 0 ? entry.volume24hUsd / totalVolume24hUsd : 0;
+      const allocatedUsd = targetCapitalUsd * weight;
+      const participationRatio = entry.volume24hUsd > 0 ? allocatedUsd / entry.volume24hUsd : 1;
+      const impactBps = impactCoefficient * dailyVolatilityBps * Math.sqrt(participationRatio);
+      const totalSlipBps = impactBps + 0.5 * entry.spreadBps;
+      weightedImpactBps += weight * impactBps;
+      weightedTotalSlippageBps += weight * totalSlipBps;
+      return {
+        marketId: entry.marketId,
+        weight: Number(weight.toFixed(4)),
+        allocatedUsd: Number(allocatedUsd.toFixed(2)),
+        volume24hUsd: entry.volume24hUsd,
+        participationPct: Number((participationRatio * 100).toFixed(4)),
+        spreadBps: entry.spreadBps,
+        estimatedImpactBps: Number(impactBps.toFixed(2)),
+        estimatedTotalSlippageBps: Number(totalSlipBps.toFixed(2)),
+      };
+    });
+
+    const participationPct = Number(((targetCapitalUsd / totalVolume24hUsd) * 100).toFixed(4));
+    const estimatedImpactBps = Number(weightedImpactBps.toFixed(2));
+    const estimatedTotalSlippageBps = Number(weightedTotalSlippageBps.toFixed(2));
+
+    let scaleVerdict = 'approved_within_capacity';
+    if (participationPct > participationCapPct) {
+      scaleVerdict = 'reject_exceeds_participation_cap';
+    } else if (maxSlippageBps !== null && estimatedTotalSlippageBps > maxSlippageBps) {
+      scaleVerdict = 'reject_exceeds_slippage_limit';
+    }
+
+    return {
+      mandateId: mp.mandateId ?? mandate.id,
+      environment: mp.environment ?? 'unknown',
+      asOf,
+      currentCapitalUsd,
+      targetCapitalUsd,
+      totalVolume24hUsd,
+      participationPct,
+      dailyVolatilityBps,
+      impactCoefficient,
+      estimatedImpactBps,
+      estimatedTotalSlippageBps,
+      maxSlippageBps,
+      participationCapPct,
+      withinRiskPolicy: scaleVerdict === 'approved_within_capacity',
+      scaleVerdict,
+      marketBreakdown,
+      governanceOnly: true,
     };
   }),
 };

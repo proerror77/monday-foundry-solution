@@ -1,4 +1,4 @@
-// MondayV3 (v3.8.0) canonical ValueTypes, StructTypes, and SharedProperties.
+// MondayV3 (v3.9.0) canonical ValueTypes, StructTypes, and SharedProperties.
 // Strongly types exact decimals, basis points, digests, venue capabilities, market precision,
 // multi-paradigm risk vectors (Greeks + Legging/Revert + Markout + Inventory + EventJump + Margin),
 // pricing surfaces, decay windows, playbook execution specs, and 5-way PnL attribution,
@@ -345,6 +345,12 @@ export const STRUCT_TYPES = [
       meanNetBps: { type: 'number' },
       realizedHalfSpreadP50Bps: { type: 'number' },
       realizedHalfSpreadP90Bps: { type: 'number' },
+      tStat: { type: 'number' },
+      effectiveTrialCount: { type: 'integer', minimum: 1 },
+      luckBarThreshold: { type: 'number', minimum: 0 },
+      deflatedSharpe: { type: 'number' },
+      pairedExcessTStatVsBaseline: { type: 'number' },
+      maxDrawdownRatioVsBaseline: { type: 'number', minimum: 0 },
     },
     required: ['tradeCount'],
     mainField: 'netReturnBps',
@@ -362,6 +368,12 @@ export const STRUCT_TYPES = [
       label_meanNetBps: '单笔平均净收益 (bps)',
       label_realizedHalfSpreadP50Bps: '实现半点差 P50 (bps)',
       label_realizedHalfSpreadP90Bps: '实现半点差 P90 (bps)',
+      label_tStat: '收益 t 统计量',
+      label_effectiveTrialCount: '累计有效试错次数',
+      label_luckBarThreshold: '多重检验幸运门槛 (t-bar)',
+      label_deflatedSharpe: '缩水夏普比率 (DSR)',
+      label_pairedExcessTStatVsBaseline: '相对基准配对超额 t 值',
+      label_maxDrawdownRatioVsBaseline: '相对基准最大回撤比',
     },
   },
   {
