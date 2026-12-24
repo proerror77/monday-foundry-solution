@@ -37,6 +37,12 @@ export const marketDomain = domain(
         false,
         ui('预计揭晓时间', '预测事件条款', { visibleWhenField: 'kind', visibleWhenIn: 'world_event' }),
       ),
+      eventCheckpoint: structField(
+        '现实世界事件实时观测切片与静止安全窗状态（支持体育滚球节间死球、气象集合发报窗、分县计票批次与博弈议程节点）',
+        'EventCheckpointSpec',
+        false,
+        ui('事件观测与安全窗切片', '预测事件条款', { visibleWhenField: 'kind', visibleWhenIn: 'world_event' }),
+      ),
       mutuallyExclusiveRefs: refs('Underlying', 'exclusivePeers', '互斥事件约束边（概率之和受 <= 1 无套利约束）', 'UnderlyingMutuallyExclusive', ui('互斥事件', '关联关系')),
       impliesRefs: refs('Underlying', 'impliedByEvents', '条件蕴含事件边（子事件概率 <= 父事件概率）', 'UnderlyingImplies', ui('条件蕴含事件', '关联关系')),
     }),

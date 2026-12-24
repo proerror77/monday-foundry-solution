@@ -538,7 +538,7 @@ export function createEdits({ domainRelations }) {
       });
     },
 
-    RecordOpportunityTriage({ opportunity, riskState, rejectionReason, triageNotes }, context) {
+    RecordOpportunityTriage({ opportunity, riskState, rejectionReason, triageNotes, forecastAssessment }, context) {
       return context.edit(opportunity, async (graph) => {
         const current = await graph.read(opportunity);
         const before = current.properties?.costBreakdown ?? {};
@@ -547,6 +547,9 @@ export function createEdits({ domainRelations }) {
           rejectionReason,
           executable: false,
         };
+        if (forecastAssessment && typeof forecastAssessment === 'object') {
+          patch.forecastAssessment = forecastAssessment;
+        }
         if (typeof triageNotes === 'string' && triageNotes.trim()) {
           const trimmed = triageNotes.trim().slice(0, 990);
           patch.triageNotes = trimmed;

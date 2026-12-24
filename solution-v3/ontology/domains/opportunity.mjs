@@ -45,6 +45,12 @@ export const opportunityDomain = domain(
         ui('预期净边际 (bps)', '收益与摩擦核算', { prominent: true }),
       ),
       costCoverage: field('摩擦成本模型完整度（缺 Builder Tip / 再平衡摊销等必标 partial）', oneOf('complete', 'partial', 'unknown'), true, ui('成本核算完整度', '收益与摩擦核算')),
+      forecastAssessment: structField(
+        '跨品类领域推理引擎产出的标准预测评估契约（后验概率、不确定度、静止安全窗许可、突发冲击一票否决、模型产物摘要与因果推理摘要）',
+        'ForecastAssessmentSpec',
+        false,
+        ui('标准预测评估契约', '收益与摩擦核算', { visibleWhenField: 'paradigm', visibleWhenIn: 'prediction_parity' }),
+      ),
       costBreakdown: structField('手续费、链上 Gas/Tip、滑点、资金费与跨链再平衡摊销拆解', 'ExecutionCostBreakdown', true, ui('全口径摩擦成本拆解', '成本与风险明细')),
       decayWindow: structField('前线实测机会存活区块数、毫秒数与关闭原因', 'DecayWindowSpec', false, ui('机会存活衰减统计', '成本与风险明细')),
       riskProfile: structField('执行该机会引入或消除的多维风险向量（Greeks / 单腿 / 事件跳变）', 'RiskVectorSpec', false, ui('多维风险敞口向量', '成本与风险明细')),
