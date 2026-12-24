@@ -323,22 +323,30 @@ export async function seedNbaOagResearch(opts = {}, { fetchImpl = fetch } = {}) 
   const org = opts.org || 'monday';
   const ontology = opts.ontology || 'MondayV3';
 
-  const existingDirRes = await foundryPost(baseUrl, token, '/ontology/query', {
-    query: { type: 'LearningDirective', limit: 500 },
-    organization: org,
-    ontology,
-  }, fetchImpl);
+  async function queryAllByType(typeName) {
+    const items = [];
+    let cursor = undefined;
+    for (let page = 0; page < 20; page += 1) {
+      const res = await foundryPost(baseUrl, token, '/ontology/query', {
+        query: { type: typeName, limit: 100, ...(cursor ? { cursor } : {}) },
+        organization: org,
+        ontology,
+      }, fetchImpl);
+      if (Array.isArray(res.items)) items.push(...res.items);
+      if (!res.nextCursor) break;
+      cursor = res.nextCursor;
+    }
+    return items;
+  }
+
+  const existingDirItems = await queryAllByType('LearningDirective');
   const existingDirIds = new Set(
-    (existingDirRes.items || []).map((item) => item?.ref?.id ?? item?.properties?.directiveId).filter(Boolean),
+    existingDirItems.map((item) => item?.ref?.id ?? item?.properties?.directiveId).filter(Boolean),
   );
 
-  const existingStudyRes = await foundryPost(baseUrl, token, '/ontology/query', {
-    query: { type: 'Study', limit: 500 },
-    organization: org,
-    ontology,
-  }, fetchImpl);
+  const existingStudyItems = await queryAllByType('Study');
   const existingStudyStates = new Map();
-  for (const item of existingStudyRes.items || []) {
+  for (const item of existingStudyItems) {
     const id = item?.ref?.id ?? item?.properties?.studyId;
     if (id) existingStudyStates.set(id, item?.properties?.state ?? 'Proposed');
   }
