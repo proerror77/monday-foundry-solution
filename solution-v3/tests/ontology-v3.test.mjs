@@ -948,4 +948,31 @@ test('MondayV3 3.8.0 ForecastAssessmentSpec contract, EvaluateSportsInPlayRevers
   assert.equal(res3.actionableCount, 0);
   assert.equal(res3.assessments[0].forecastAssessment.invalidationShockVeto, true);
   assert.equal(res3.assessments[0].forecastAssessment.recommendedExecutionTier, 'blocked_by_gate');
+
+  // 4. Toxic flow regime blocks taker even with wide Kalshi anchor; non-object domainContextJson ("null") fails closed without throwing; rule_basis_exposed yields reject_rule_basis_mismatch
+  const g4 = makeGraph({ kalshiMid: '0.50' });
+  g4.store.get('MarketRegime:src:reg:poly:bos').properties.regimeState = 'toxic_flow_spike';
+  const res4 = await queryHandlers.EvaluateSportsInPlayReversal({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g4.objects });
+  assert.equal(res4.actionableCount, 0);
+  assert.equal(res4.assessments[0].forecastAssessment.recommendedExecutionTier, 'blocked_by_gate');
+
+  const g5 = makeGraph();
+  g5.store.get('Underlying:src:underlying:nba:2026-12-23:BOS-NYK').properties.eventCheckpoint.domainContextJson = 'null';
+  const res5 = await queryHandlers.EvaluateSportsInPlayReversal({ asOf }, { objects: g5.objects });
+  assert.equal(res5.evaluatedCount, 0);
+
+  const g6 = makeGraph();
+  g6.store.get('Instrument:src:inst:bos').properties.predictionSpec.ruleBasisRiskLevel = 'high';
+  const res6 = await queryHandlers.EvaluateSportsInPlayReversal({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' }, asOf }, { objects: g6.objects });
+  const a6 = res6.assessments[0];
+  assert.equal(a6.riskState, 'rule_basis_exposed');
+  await editHandlers.RecordOpportunityTriage({
+    opportunity: { type: 'Opportunity', id: 'src:opp:bos' },
+    riskState: a6.riskState,
+    rejectionReason: a6.rejectionReason,
+    forecastAssessment: a6.forecastAssessment,
+  }, { edit: (_ref, fn) => fn(g6.objects) });
+  const val6 = await queryHandlers.ValidatePredictionOpportunityTriage({ opportunity: { type: 'Opportunity', id: 'src:opp:bos' } }, { objects: g6.objects });
+  assert.equal(val6.valid, true);
+  assert.equal(val6.recommendedDisposition, 'reject_rule_basis_mismatch');
 });

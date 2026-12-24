@@ -2362,19 +2362,22 @@ export const queries = {
     const marketById = new Map(markets.map((m) => [m.ref?.id ?? m.properties?.marketId, m]));
 
     let targetUnderlyingIds = null;
-    let targetInstrumentId = null;
+    let targetInstrumentIds = null;
     if (input.opportunity) {
       const oppDoc = await objects.read(input.opportunity);
       const legs = await objects.follow(input.opportunity, 'legs');
       const uSet = new Set();
+      const iSet = new Set();
       for (const leg of legs) {
         const mkt = marketById.get(leg.properties?.marketRef);
         const inst = mkt ? instrumentById.get(mkt.properties?.instrumentRef) : null;
         if (inst) {
-          targetInstrumentId = inst.ref?.id ?? inst.properties?.instrumentId;
+          const iId = inst.ref?.id ?? inst.properties?.instrumentId;
+          if (iId) iSet.add(iId);
           if (inst.properties?.underlyingRef) uSet.add(inst.properties.underlyingRef);
         }
       }
+      targetInstrumentIds = iSet;
       if (!uSet.size && oppDoc?.properties?.opportunityId) {
         targetUnderlyingIds = new Set();
       } else {
@@ -2416,7 +2419,12 @@ export const queries = {
       let ctx = {};
       if (typeof cp.domainContextJson === 'string' && cp.domainContextJson.trim()) {
         try {
-          ctx = JSON.parse(cp.domainContextJson);
+          const parsed = JSON.parse(cp.domainContextJson);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            ctx = parsed;
+          } else {
+            ctx = { parseError: true };
+          }
         } catch {
           ctx = { parseError: true };
         }
@@ -2441,7 +2449,7 @@ export const queries = {
       const uInstruments = instruments.filter((i) => i.properties?.underlyingRef === uId);
       for (const inst of uInstruments) {
         const instId = inst.ref?.id ?? inst.properties?.instrumentId;
-        if (targetInstrumentId && instId !== targetInstrumentId) continue;
+        if (targetInstrumentIds !== null && !targetInstrumentIds.has(instId)) continue;
         const ip = inst.properties ?? {};
         const predSpec = ip.predictionSpec ?? {};
         const outcomeCode = String(predSpec.outcomeId ?? '').trim().toUpperCase();
@@ -2509,7 +2517,8 @@ export const queries = {
         const netMakerEdgeBps = roundFundingNum((posteriorProb - makerBidQuote) * 10_000, 2);
         const midAlphaBps = roundFundingNum((posteriorProb - execQuote.mid) * 10_000, 2);
         const anchorConfirmsTaker = kalshiAnchor ? kalshiAnchor.mid > (effTakerCost + 0.005) : false;
-        const hasNonScoreSignal = Math.abs(sideLogitShift) >= 0.015;
+        const hasPositiveNonScoreSignal = sideLogitShift >= 0.015 && posteriorProb > marketAnchorProb;
+        const blockedRegimes = new Set(['toxic_flow_spike', 'chain_congested', 'illiquid']);
 
         let recommendedExecutionTier = 'no_trade';
         let riskState = 'rejected';
@@ -2522,6 +2531,11 @@ export const queries = {
           riskState = 'rule_basis_exposed';
           rejectionReason = 'rule_basis_mismatch';
           reasons.push(`rule_basis_risk=${ruleRisk}`);
+        } else if (blockedRegimes.has(execQuote.regimeState)) {
+          recommendedExecutionTier = 'blocked_by_gate';
+          riskState = 'rejected';
+          rejectionReason = 'stale_quote';
+          reasons.push(`blocked_market_regime=${execQuote.regimeState}`);
         } else if (windowRegime !== 'quiescent_safe') {
           recommendedExecutionTier = 'blocked_by_gate';
           riskState = 'rejected';
@@ -2540,7 +2554,8 @@ export const queries = {
         } else if (
           anchorConfirmsTaker
           && netTakerEdgeBps >= minNetTakerEdgeBps
-          && (!scoreOnlyTakerBlocked || hasNonScoreSignal)
+          && (!scoreOnlyTakerBlocked || hasPositiveNonScoreSignal)
+          && posteriorProb > marketAnchorProb
         ) {
           recommendedExecutionTier = 'taker_shock_snipe';
           riskState = 'bounded';
@@ -2706,15 +2721,23 @@ export const queries = {
           issues.push('sports_inplay_bounded_requires_cancel_before_live_resume');
         }
       }
+    } else if (riskState === 'rule_basis_exposed') {
+      if (rejectionReason !== 'rule_basis_mismatch') {
+        issues.push('rule_basis_exposed_requires_rule_basis_mismatch_reason');
+      }
     } else if (riskState === 'rejected') {
       if (rejectionReason === 'none') issues.push('rejected_requires_explicit_rejection_reason');
     }
 
     let recommendedDisposition = 'shadow_candidate';
-    if (riskState === 'rejected' && rejectionReason !== 'none') {
-      recommendedDisposition = `reject_${rejectionReason}`;
-    } else if (issues.length > 0) {
+    if (issues.length > 0) {
       recommendedDisposition = 'reject_validation_gate';
+    } else if (riskState === 'rule_basis_exposed') {
+      recommendedDisposition = 'reject_rule_basis_mismatch';
+    } else if (riskState === 'partial_cost_unverified') {
+      recommendedDisposition = 'reject_partial_cost_unverified';
+    } else if (riskState === 'rejected' && rejectionReason !== 'none') {
+      recommendedDisposition = `reject_${rejectionReason}`;
     } else if (openReviewCount > 0) {
       recommendedDisposition = 'needs_human_review';
     }
