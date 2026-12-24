@@ -120,6 +120,7 @@ const HIGH_SEVERITY_CATEGORIES_EDIT = new Set([
   'upstream_invalidation',
   'transfer_corridor_paused',
   'negative_markout_toxicity',
+  'promotion_velocity_lock',
 ]);
 
 function isRiskPolicyActiveEdit(policyProps, nowMs = Date.now()) {
@@ -148,6 +149,7 @@ function inferTriggerCategory(reviewId, targetType) {
   if (s.includes('drift')) return 'state_or_digest_drift';
   if (s.includes('upstream')) return 'upstream_invalidation';
   if (s.includes('corridor')) return 'transfer_corridor_paused';
+  if (s.includes('promotion-velocity') || s.includes('coach-lock')) return 'promotion_velocity_lock';
   if (s.includes('activation')) return 'activation_failure';
   if (targetType === 'VenueApiSurface') return 'venue_api_surface_drift';
   if (targetType === 'VenueApiChangeNotice') return 'venue_api_change';
@@ -298,7 +300,8 @@ export function createEdits({ domainRelations }) {
 
   const editHandlers = {
     CreateStudy({
-      studyId, title, owner, problem, targetMetric, targetThreshold,
+      studyId, title, owner, paradigm, hypothesisAxis, researchAllocationMode,
+      problem, targetMetric, targetThreshold,
       addressedDirectiveRefs = [], periodFrom, periodTo,
       inputSnapshotResourceIds, trainingRunResourceIds,
     }, context) {
@@ -309,6 +312,9 @@ export function createEdits({ domainRelations }) {
           studyId,
           title,
           owner,
+          ...(paradigm ? { paradigm } : {}),
+          ...(hypothesisAxis ? { hypothesisAxis } : {}),
+          ...(researchAllocationMode ? { researchAllocationMode } : {}),
           problem,
           targetMetric,
           targetThreshold,
@@ -381,7 +387,7 @@ export function createEdits({ domainRelations }) {
     },
 
     RecordProgramEvaluationAttestation(
-      { program, conclusion, sealedEvaluationHash, evidenceDigest, attestedAt },
+      { program, evaluationReport, conclusion, sealedEvaluationHash, evidenceDigest, attestedAt },
       context,
     ) {
       const actor = context.principal?.actorOwner ?? context.principal?.owner ?? 'independent-evaluator';
@@ -394,12 +400,26 @@ export function createEdits({ domainRelations }) {
           sealedEvaluationAttestedAt: attestedAt ?? new Date().toISOString(),
         };
         if (sealedEvaluationHash) patch.sealedEvaluationHash = sealedEvaluationHash;
+        if (evaluationReport?.id) patch.primaryEvaluationRef = evaluationReport.id;
         if (conclusion === 'does_not_meet') {
           patch.upstreamHealth = 'evaluation_failed';
         } else if (conclusion === 'meets_objectives' && cur.properties?.upstreamHealth === 'evaluation_failed') {
           patch.upstreamHealth = 'healthy';
         }
         await graph.edit(program, cur.revision, patch);
+        if (evaluationReport?.id) {
+          const existing = await graph.follow(program, 'primaryEvaluation');
+          for (const item of existing) {
+            if (item.ref.id !== evaluationReport.id) {
+              await graph.unlink({ type: 'PlaybookProgramEvaluation', from: program, to: item.ref });
+            }
+          }
+          if (!existing.some((item) => item.ref.id === evaluationReport.id)) {
+            if (await tryRead(graph, evaluationReport)) {
+              await graph.link({ type: 'PlaybookProgramEvaluation', from: program, to: evaluationReport });
+            }
+          }
+        }
       });
     },
 
@@ -419,6 +439,8 @@ export function createEdits({ domainRelations }) {
           'maxInventorySkewRatio',
           'maxEventJumpLossUsd',
           'allowCrossOracleBasis',
+          'maxPromotionsPerWindow',
+          'promotionWindowDays',
           'dailyKillSwitchPct',
           'allowLiveExecution',
           'validFrom',
@@ -680,7 +702,8 @@ export function createEdits({ domainRelations }) {
     RegisterPlaybookProgram({
       programId, title, archetype, paradigm, objective, codeDigest, factorAstJson,
       modelArtifactResourceId, toxicityGuardMode = 'off', legFailurePolicy,
-      maxLegUnhedgedMs = 500, targetUnderlyingRefs = [], addressedDirectiveRefs = [],
+      maxLegUnhedgedMs = 500, studyRef, baselineProgramRef,
+      targetUnderlyingRefs = [], addressedDirectiveRefs = [],
     }, context) {
       assertGovernanceKey('PlaybookProgram', programId);
       const progRef = { type: 'PlaybookProgram', id: programId };
@@ -692,6 +715,8 @@ export function createEdits({ domainRelations }) {
           paradigm,
           objective,
           codeDigest,
+          ...(studyRef ? { studyRef } : {}),
+          ...(baselineProgramRef ? { baselineProgramRef } : {}),
           ...(factorAstJson ? { factorAstJson } : {}),
           ...(modelArtifactResourceId ? { modelArtifactResourceId } : {}),
           executionRules: {
@@ -703,6 +728,18 @@ export function createEdits({ domainRelations }) {
           ...(addressedDirectiveRefs.length ? { addressedDirectiveRefs } : {}),
           knownAt: new Date().toISOString(),
         });
+        if (studyRef) {
+          const sRef = { type: 'Study', id: studyRef };
+          if (await tryRead(graph, sRef)) {
+            await graph.link({ type: 'PlaybookProgramStudy', from: progRef, to: sRef });
+          }
+        }
+        if (baselineProgramRef) {
+          const bRef = { type: 'PlaybookProgram', id: baselineProgramRef };
+          if (await tryRead(graph, bRef)) {
+            await graph.link({ type: 'PlaybookProgramBaseline', from: progRef, to: bRef });
+          }
+        }
         for (const uId of targetUnderlyingRefs) {
           const uRef = { type: 'Underlying', id: uId };
           if (await tryRead(graph, uRef)) {

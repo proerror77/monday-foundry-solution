@@ -196,7 +196,7 @@ export function buildV3OperationsSpec() {
         'sealedEvaluationAttestedAt', 'knownAt',
       ],
       links: [
-        'study', 'primaryEvaluation', 'targetUnderlyings', 'addressedDirectives',
+        'study', 'baselineProgram', 'challengers', 'primaryEvaluation', 'targetUnderlyings', 'addressedDirectives',
         'mandates', 'evaluations', 'matchedOpportunities', 'reviews',
       ],
       actions: ['RecordProgramEvaluationAttestation', 'OpenOperationalReview'],
@@ -309,6 +309,7 @@ export function buildV3OperationsSpec() {
         'maxOrderNotionalUsd', 'maxSlippageBps', 'dailyKillSwitchPct', 'minMarginBufferRatio',
         'maxAbsDeltaUsd', 'maxAbsGammaUsd', 'maxSingleLegUnhedgedMs',
         'maxInventorySkewRatio', 'maxEventJumpLossUsd', 'allowCrossOracleBasis',
+        'maxPromotionsPerWindow', 'promotionWindowDays',
         'validFrom', 'validUntil',
       ],
       links: ['mandates'],
@@ -334,7 +335,8 @@ export function buildV3OperationsSpec() {
       type: 'Study',
       title: '投研课题与多云训练视图',
       properties: [
-        'state', 'owner', 'targetMetric', 'targetThreshold', 'problem',
+        'state', 'owner', 'paradigm', 'hypothesisAxis', 'researchAllocationMode',
+        'targetMetric', 'targetThreshold', 'problem',
         'periodFrom', 'periodTo', 'inputSnapshotResourceIds', 'trainingRunResourceIds',
       ],
       links: ['programs', 'splits', 'evaluations', 'addressedDirectives', 'decisionLogs', 'reviews'],
@@ -751,7 +753,7 @@ export function buildV3OperationsSpec() {
 
   return {
     ontology: 'MondayV3',
-    version: '3.8.0',
+    version: '3.9.0',
     multiCloudComputeEndpoints: V3_MULTI_CLOUD_ENDPOINTS,
     pipelineSyncSchedules,
     dataHealthChecks: V3_DATA_HEALTH_CHECKS,

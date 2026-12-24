@@ -37,9 +37,9 @@ const roles = JSON.parse(readFileSync(new URL('../policies/roles.json', import.m
 const builtPkg = JSON.parse(readFileSync(new URL('../package/mondayv3.package.json', import.meta.url), 'utf8'));
 const builtImplBytes = readFileSync(new URL('../package/implementation.mjs', import.meta.url), 'utf8');
 
-test('MondayV3 3.8.0 compiles cleanly with 28 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
+test('MondayV3 3.9.0 compiles cleanly with 28 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
   ontologySchema.parse(document);
-  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.8.0']);
+  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.9.0']);
   assert.notEqual(model.document.id, v2.id);
   assert.equal(builtPkg.digest, model.digest, 'Built mondayv3.package.json matches live model digest');
   assert.equal(DOMAINS.map((d) => d.apiName).join(','), 'Market,Opportunity,Strategy,Trading,Risk,Research,Operations');
@@ -1125,4 +1125,67 @@ test('MondayV3 3.8.0 ForecastAssessmentSpec contract, EvaluateSportsInPlayRevers
     minNetTakerEdgeBps: 100,
   }, { objects: g19.objects });
   assert.notEqual(res19.assessments[0].forecastAssessment.recommendedExecutionTier, 'taker_shock_snipe');
+});
+
+test('MondayV3 3.9.0 OAG Research Governance Loop schema, AgentProfile bindings, bounded Champion link, and guard contracts', () => {
+  // 1. Bounded Champion/Challenger self-relation on PlaybookProgram + Scenario & ObjectView wiring
+  assert.ok(model.links.has('PlaybookProgramBaseline'));
+  assert.equal(model.links.get('PlaybookProgramBaseline').from.cardinality, 'one');
+  assert.equal(model.links.get('PlaybookProgramBaseline').to.type, 'PlaybookProgram');
+  const applyMandateRule = model.action('ApplyMandateScenario').rules.find((r) => r.op === 'applyScenario');
+  assert.ok(applyMandateRule.linkTypes.includes('PlaybookProgramBaseline'));
+  const ops = buildV3OperationsSpec();
+  const progView = ops.objectViews.find((v) => v.type === 'PlaybookProgram');
+  assert.ok(progView.links.includes('baselineProgram'));
+  assert.ok(progView.links.includes('challengers'));
+
+  // 2. Study outer-loop scheduling properties + RiskPolicy Coach Lock properties + OperationalReview trigger category
+  const studyObj = model.object('Study');
+  for (const prop of ['paradigm', 'hypothesisAxis', 'researchAllocationMode']) {
+    assert.ok(studyObj.properties[prop], `Study must declare ${prop}`);
+  }
+  const riskObj = model.object('RiskPolicy');
+  for (const prop of ['maxPromotionsPerWindow', 'promotionWindowDays']) {
+    assert.ok(riskObj.properties[prop], `RiskPolicy must declare ${prop}`);
+  }
+  const opRevObj = model.object('OperationalReview');
+  assert.ok(opRevObj.properties.triggerCategory.schema.enum.includes('promotion_velocity_lock'));
+
+  // 3. PerformanceMetrics struct carries DSR/luck_bar & Champion/Challenger paired fields
+  const perfStruct = document.structTypes.find((s) => s.apiName === 'PerformanceMetrics');
+  for (const f of [
+    'tStat', 'effectiveTrialCount', 'luckBarThreshold', 'deflatedSharpe',
+    'pairedExcessTStatVsBaseline', 'maxDrawdownRatioVsBaseline',
+  ]) {
+    assert.ok(perfStruct?.fields?.[f], `PerformanceMetrics must declare ${f}`);
+  }
+
+  // 4. All 4 OAG functions exist and are wired to least-privilege AgentProfiles
+  for (const fnName of [
+    'EvaluateMultipleTestingGate',
+    'RecommendNextResearchAxis',
+    'InspectPromotionVelocity',
+    'SimulateMandateCapacityImpact',
+  ]) {
+    assert.ok(document.functionTypes.some((f) => f.apiName === fnName), `Missing OAG function ${fnName}`);
+  }
+  const researchProfile = document.agentProfiles.find((p) => p.apiName === 'ResearchAgent');
+  const evalProfile = document.agentProfiles.find((p) => p.apiName === 'IndependentEvaluatorAgent');
+  const riskProfile = document.agentProfiles.find((p) => p.apiName === 'PortfolioRiskAgent');
+  const deployProfile = document.agentProfiles.find((p) => p.apiName === 'StrategyDeploymentAgent');
+  assert.ok(researchProfile.functions.includes('RecommendNextResearchAxis'));
+  assert.ok(researchProfile.functions.includes('EvaluateMultipleTestingGate'));
+  assert.ok(evalProfile.functions.includes('EvaluateMultipleTestingGate'));
+  assert.ok(riskProfile.functions.includes('InspectPromotionVelocity'));
+  assert.ok(riskProfile.functions.includes('SimulateMandateCapacityImpact'));
+  assert.ok(deployProfile.functions.includes('InspectPromotionVelocity'));
+  assert.ok(deployProfile.functions.includes('SimulateMandateCapacityImpact'));
+
+  // 5. Guards & InspectMandateReadiness expose Coach Lock & RegisterPlaybookProgram lineage guards
+  const regAction = model.action('RegisterPlaybookProgram');
+  assert.ok(regAction.submissionCriteria.some((c) => c.function === 'CanRegisterPlaybookProgram'));
+  const readinessFn = document.functionTypes.find((f) => f.apiName === 'InspectMandateReadiness');
+  assert.ok(readinessFn?.returns?.properties?.promotionVelocityLocked);
+  assert.ok(readinessFn?.returns?.properties?.recentPromotionCount);
+  assert.ok(readinessFn?.dependencies?.interfaceTypes?.includes('ProcessLog'));
 });

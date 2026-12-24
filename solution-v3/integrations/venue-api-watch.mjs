@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { GOVERNANCE_RESERVED_KEY_RE } from '../resources/sources.mjs';
 import { sha256Canonical } from './seam-v3.mjs';
 
-const DEFAULT_USER_AGENT = 'monday-foundry-venue-api-watch/3.8.0';
+const DEFAULT_USER_AGENT = 'monday-foundry-venue-api-watch/3.9.0';
 const DEFAULT_TIMEOUT_MS = 15_000;
 const DEFAULT_LOOKBACK_DAYS = 45;
 const ENTITY_KEY_SAFE_RE = /[^A-Za-z0-9._:/-]+/g;

@@ -35,14 +35,16 @@ export const V3_AGENT_PROFILES = [
     functions: [
       'InspectHoldoutWindow', 'InspectEvidenceLineage', 'InspectProcessBottlenecks',
       'QueryEvidenceLineage', 'QueryProcessTransitions', 'QueryActiveLearningDirectives',
-      'InspectPredictionResearchDirectives',
+      'InspectPredictionResearchDirectives', 'EvaluateMultipleTestingGate', 'RecommendNextResearchAxis',
     ],
     actions: ['CreateStudy', 'AdvanceStudyState', 'RegisterPlaybookProgram', 'CreateLearningDirective', 'OpenOperationalReview', 'RelateV3DomainRecords'],
     instructions: [
       { function: 'QueryActiveLearningDirectives', text: '发起新研究课题或调整假设前，先召回所有生效中的 LearningDirective，严禁重复已证伪的赛前 T-3min 静态吃单或纯比分中场 Stern 吃单。' },
+      { function: 'RecommendNextResearchAxis', text: '立项 CreateStudy 前调用外环研究方向调度器（Bandit），在六大外环维度间按无盲测泄漏后验分配预算并保留无引导对照臂（unguided_control）。' },
+      { function: 'EvaluateMultipleTestingGate', text: '评估候选改进前先核查同数据集血缘累计试错次数与 Bailey/DSR luck_bar 门槛，拒绝仅靠高频试错碰出的噪声。' },
       { function: 'InspectPredictionResearchDirectives', text: '针对预测市场与 NBA 课题，先校验现有 Study 与 PlaybookProgram 是否逐条覆盖生效中的预测市场教训指令并核查 PIT 体制分布。' },
       { function: 'InspectHoldoutWindow', text: '调用 Colab GPU 或 ACK 训练前，必须核查 ValidationSplit 边界，严禁触碰 SEALED_HOLDOUT。' },
-      { action: 'RegisterPlaybookProgram', text: '注册新可执行剧本时必须显式覆盖所有生效中的无标记 LearningDirective，并绑定 4 大 Rust 执行原语之一。' },
+      { action: 'RegisterPlaybookProgram', text: '注册新可执行剧本时必须显式覆盖所有生效中的无标记 LearningDirective，绑定 4 大 Rust 执行原语之一；若挑战现役剧本须填写 baselineProgramRef。' },
     ],
   },
   {
@@ -54,6 +56,7 @@ export const V3_AGENT_PROFILES = [
       'InspectHoldoutWindow', 'InspectEvidenceLineage', 'MatchTradingDecision',
       'EvaluateTradingDecisionOutcome', 'QueryProcessTransitions',
       'QueryActiveLearningDirectives', 'InspectPredictionResearchDirectives',
+      'EvaluateMultipleTestingGate', 'RecommendNextResearchAxis',
     ],
     actions: [
       'AdvanceStudyState', 'RecordProgramEvaluationAttestation', 'ConfirmTradingDecisionOutcome',
@@ -61,6 +64,7 @@ export const V3_AGENT_PROFILES = [
       'ApproveScenarioReview', 'ApproveAndMergeScenarioReview', 'RejectScenarioReview', 'RelateV3DomainRecords',
     ],
     instructions: [
+      { function: 'EvaluateMultipleTestingGate', text: '签发盲测放行凭证前必须先核验累计试错 luck_bar / DSR 门槛，以及 Challenger 相对现役 Champion 的同口径配对超额 (t>2) 与回撤比 (<=1.2x)。' },
       { function: 'InspectPredictionResearchDirectives', text: '审阅预测市场课题或签发盲测放行前，核验待评估剧本已覆盖所有生效中的预测市场证伪教训且未违规绕开成本/体制门禁。' },
       { action: 'RecordProgramEvaluationAttestation', text: '在隔离环境完成 SEALED_HOLDOUT 评估后，向 PlaybookProgram 签发无泄漏放行结论与 sealedEvaluationHash，绝不暴露盲测明细给投研智能体。' },
       { action: 'ConfirmTradingDecisionOutcome', text: '用前线回传的独立 DecisionObservation（含真实 Markout 与净边际）闭环核验每一条四眼审批决策。' },
@@ -71,7 +75,11 @@ export const V3_AGENT_PROFILES = [
     terms: ['portfolio', 'margin', 'position', 'group', 'greeks', 'delta', 'risk', 'policy', 'scenario', 'drawdown', 'reconciliation'],
     objects: ['Opportunity', 'OpportunityLeg', 'PlaybookProgram', 'TradingMandate', 'LearningDirective', 'Portfolio', 'MarginAccount', 'Balance', 'PositionGroup', 'Position', 'RiskPolicy', 'OperationalReview', 'VenueApiSurface', 'VenueApiChangeNotice', 'OntologyScenario'],
     interfaces: ['RiskBearing', 'Reconcilable', 'Observable', 'EvidenceBacked', 'Reviewable', 'Scenario', 'DecisionRecord'],
-    functions: ['AggregatePortfolioRiskSurface', 'QueryUnreconciledLedgerItems', 'QueryObservableFeed', 'QueryActiveMandates', 'QueryOpenVenueApiChanges', 'InspectVenueApiImpact', 'InspectMandateReadiness', 'ValidatePredictionOpportunityTriage'],
+    functions: [
+      'AggregatePortfolioRiskSurface', 'QueryUnreconciledLedgerItems', 'QueryObservableFeed', 'QueryActiveMandates',
+      'QueryOpenVenueApiChanges', 'InspectVenueApiImpact', 'InspectMandateReadiness', 'ValidatePredictionOpportunityTriage',
+      'InspectPromotionVelocity', 'SimulateMandateCapacityImpact',
+    ],
     actions: [
       'ApproveMandate', 'RejectMandate', 'UpdateRiskPolicy', 'UpdateTradingMandateConfig', 'TransitionLearningDirectiveStatus',
       'AdvancePositionGroup', 'AdvanceOperationalReview', 'OpenOperationalReview', 'RecordVenueApiNoticeTriage',
@@ -80,6 +88,8 @@ export const V3_AGENT_PROFILES = [
     ],
     instructions: [
       { function: 'AggregatePortfolioRiskSurface', text: '跨现货、永续、期权、CLMM 与预测市场统一聚合净 Greeks、保证金缓冲率与事件跳变风险。' },
+      { function: 'InspectPromotionVelocity', text: '批准新作战令前核查组合滚动冷静期晋升频率锁（Coach Lock），防止高频晋升引入过拟合噪声。' },
+      { function: 'SimulateMandateCapacityImpact', text: '将作战令从 live_small 扩仓至 live 前，必须在 Scenario 沙箱运行平方根冲击容量压测，确认未突破 maxSlippageBps。' },
       { function: 'QueryUnreconciledLedgerItems', text: '任何 MarginAccount、Balance 或 Position 存在账实 mismatch 时，严禁放行实盘晋升。' },
     ],
   },
@@ -88,7 +98,11 @@ export const V3_AGENT_PROFILES = [
     terms: ['mandate', 'dispatch', 'compile', 'bundle', 'activate', 'suspend', 'retire', 'receipt', 'rust', 'ecs', 'api', 'notice'],
     objects: ['Market', 'Instrument', 'ExecutionVenue', 'PlaybookProgram', 'TradingMandate', 'Portfolio', 'MarginAccount', 'ExecutionReceipt', 'ExecutionTelemetry', 'RiskPolicy', 'OperationalReview', 'VenueApiSurface', 'VenueApiChangeNotice', 'OntologyScenario'],
     interfaces: ['RiskBearing', 'Reviewable', 'EvidenceBacked', 'ProcessLog', 'Scenario'],
-    functions: ['CompileMandateToRustBundle', 'QueryActiveMandates', 'QueryOpenVenueApiChanges', 'InspectVenueApiImpact', 'QueryProcessTransitions', 'InspectMandateReadiness', 'InspectProcessBottlenecks'],
+    functions: [
+      'CompileMandateToRustBundle', 'QueryActiveMandates', 'QueryOpenVenueApiChanges', 'InspectVenueApiImpact',
+      'QueryProcessTransitions', 'InspectMandateReadiness', 'InspectProcessBottlenecks',
+      'InspectPromotionVelocity', 'SimulateMandateCapacityImpact',
+    ],
     actions: [
       'CreateTradingMandate', 'UpdateTradingMandateConfig', 'TransitionTradingMandate', 'RejectMandate', 'ActivateMandate',
       'RecordExecutionReceipt', 'RecordMandateHeartbeat', 'RecordMandateActivated', 'RecordMandateActivationFailed',

@@ -2766,3 +2766,449 @@ test('3.5.7: RelateV3DomainRecords maintains bounded TradingMandateLastTelemetry
   assert.deepEqual((await g.objects.follow({ type: 'DecisionLog', id: 'dec:1' }, 'study')).map((x) => x.ref.id), ['gov:study:1']);
   assert.deepEqual((await g.objects.follow({ type: 'DecisionLog', id: 'dec:1' }, 'mandate')).map((x) => x.ref.id), ['src:m:1']);
 });
+
+test('3.9.0 OAG Multiple-Testing luck_bar/DSR gate & Champion/Challenger paired write-lock guard (CanRecordProgramEvaluationAttestation + EvaluateMultipleTestingGate)', async () => {
+  const { handlers } = register();
+  for (const fn of [
+    'EvaluateMultipleTestingGate', 'RecommendNextResearchAxis',
+    'InspectPromotionVelocity', 'SimulateMandateCapacityImpact',
+    'CanRegisterPlaybookProgram',
+  ]) {
+    assert.equal(handlers.get(fn)?.scenarioEvaluation, true, `${fn} must be registered and scenarioEvaluation=true`);
+  }
+
+  const g = mockGraph({
+    'Study:gov:study:cex-1': {
+      studyId: 'gov:study:cex-1',
+      title: 'CEX Funding Reversal Study',
+      owner: 'research-agent',
+      paradigm: 'trend_alpha',
+      hypothesisAxis: 'cost_decision_rule',
+      researchAllocationMode: 'bandit_guided',
+      problem: 'Test funding-extremes filter',
+      targetMetric: 'tStat',
+      targetThreshold: 3.0,
+      inputSnapshotResourceIds: ['snap:cex-2026'],
+      state: 'Reviewing',
+    },
+    'Study:gov:study:nba-other': {
+      studyId: 'gov:study:nba-other',
+      title: 'Unrelated NBA Study',
+      owner: 'research-agent',
+      paradigm: 'prediction_parity',
+      inputSnapshotResourceIds: ['snap:nba-2026'],
+      state: 'Concluded',
+    },
+    'PlaybookProgram:gov:prog:champ': {
+      programId: 'gov:prog:champ',
+      title: 'Incumbent Champion',
+      archetype: 'TargetExposure',
+      paradigm: 'trend_alpha',
+      objective: 'Baseline funding trend',
+      codeDigest: SHA_A,
+      executionRules: { legFailurePolicy: 'ioc_unwind_immediately' },
+    },
+    'EvaluationReport:gov:eval:nba-noise': {
+      reportId: 'gov:eval:nba-noise',
+      studyRef: 'gov:study:nba-other',
+      conclusion: 'does_not_meet',
+      evaluatorRole: 'independent-evaluator',
+      protocolVersion: 'v1',
+      metrics: { tradeCount: 200, tStat: 0.4 },
+      evidenceDigest: SHA_A,
+      dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
+      markings: ['SEALED_HOLDOUT'],
+    },
+  });
+
+  // 1. CanRegisterPlaybookProgram rejects self-referential baseline & missing baseline; accepts valid Champion + Study
+  assert.equal(await guards.CanRegisterPlaybookProgram({
+    programId: 'gov:prog:challenger',
+    baselineProgramRef: 'gov:prog:challenger',
+  }, g.context('research-agent')), false);
+  assert.equal(await guards.CanRegisterPlaybookProgram({
+    programId: 'gov:prog:challenger',
+    baselineProgramRef: 'gov:prog:missing',
+  }, g.context('research-agent')), false);
+  assert.equal(await guards.CanRegisterPlaybookProgram({
+    programId: 'gov:prog:challenger',
+    studyRef: 'gov:study:cex-1',
+    baselineProgramRef: 'gov:prog:champ',
+  }, g.context('research-agent')), true);
+
+  await edits.RegisterPlaybookProgram({
+    programId: 'gov:prog:challenger',
+    title: 'Funding-Filtered Challenger',
+    archetype: 'TargetExposure',
+    paradigm: 'trend_alpha',
+    objective: 'Step aside when funding is extreme',
+    codeDigest: SHA_B,
+    legFailurePolicy: 'ioc_unwind_immediately',
+    studyRef: 'gov:study:cex-1',
+    baselineProgramRef: 'gov:prog:champ',
+    addressedDirectiveRefs: [],
+  }, g.context('research-agent'));
+  assert.deepEqual(
+    (await g.objects.follow({ type: 'PlaybookProgram', id: 'gov:prog:challenger' }, 'baselineProgram')).map((x) => x.ref.id),
+    ['gov:prog:champ'],
+  );
+
+  // 2. Challenger WITHOUT EvaluationReport fails closed on CanRecordProgramEvaluationAttestation
+  assert.equal(await guards.CanRecordProgramEvaluationAttestation({
+    program: { type: 'PlaybookProgram', id: 'gov:prog:challenger' },
+    conclusion: 'meets_objectives',
+    sealedEvaluationHash: SHA_A,
+  }, g.context('independent-evaluator')), false);
+
+  // 3. Same tStat=3.50 PASSES under 10 trials, but FAILS under 10,000 trials (luck_bar ≈ 3.86 > 3.50)!
+  await g.objects.create({ type: 'EvaluationReport', id: 'gov:eval:10trials' }, {
+    reportId: 'gov:eval:10trials',
+    studyRef: 'gov:study:cex-1',
+    programRef: 'gov:prog:challenger',
+    conclusion: 'meets_objectives',
+    evaluatorRole: 'independent-evaluator',
+    protocolVersion: 'v1',
+    metrics: {
+      tradeCount: 180,
+      tStat: 3.5,
+      effectiveTrialCount: 10,
+      deflatedSharpe: 0.72,
+      pairedExcessTStatVsBaseline: 3.96,
+      maxDrawdownRatioVsBaseline: 0.875,
+    },
+    evidenceDigest: SHA_A,
+    dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
+    markings: ['SEALED_HOLDOUT'],
+  });
+  const gate10 = await queries.EvaluateMultipleTestingGate({
+    study: { type: 'Study', id: 'gov:study:cex-1' },
+    evaluationReport: { type: 'EvaluationReport', id: 'gov:eval:10trials' },
+    program: { type: 'PlaybookProgram', id: 'gov:prog:challenger' },
+  }, { objects: g.objects });
+  assert.equal(gate10.pass, true, JSON.stringify(gate10));
+  assert.equal(gate10.lineageStudyCount, 1, 'Unrelated NBA study must not inflate CEX trial lineage');
+  assert.equal(await guards.CanRecordProgramEvaluationAttestation({
+    program: { type: 'PlaybookProgram', id: 'gov:prog:challenger' },
+    evaluationReport: { type: 'EvaluationReport', id: 'gov:eval:10trials' },
+    conclusion: 'meets_objectives',
+    sealedEvaluationHash: SHA_A,
+  }, g.context('independent-evaluator')), true);
+
+  // 10,000 trials raises luck_bar to ~3.86 -> rejects tStat=3.50 in both query AND write-lock guard!
+  await g.objects.create({ type: 'EvaluationReport', id: 'gov:eval:10ktrials' }, {
+    reportId: 'gov:eval:10ktrials',
+    studyRef: 'gov:study:cex-1',
+    programRef: 'gov:prog:challenger',
+    conclusion: 'meets_objectives',
+    evaluatorRole: 'independent-evaluator',
+    protocolVersion: 'v1',
+    metrics: {
+      tradeCount: 180,
+      tStat: 3.5,
+      effectiveTrialCount: 10_000,
+      deflatedSharpe: 0.72,
+      pairedExcessTStatVsBaseline: 3.96,
+      maxDrawdownRatioVsBaseline: 0.875,
+    },
+    evidenceDigest: SHA_B,
+    dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
+    markings: ['SEALED_HOLDOUT'],
+  });
+  const gate10k = await queries.EvaluateMultipleTestingGate({
+    study: { type: 'Study', id: 'gov:study:cex-1' },
+    evaluationReport: { type: 'EvaluationReport', id: 'gov:eval:10ktrials' },
+    program: { type: 'PlaybookProgram', id: 'gov:prog:challenger' },
+  }, { objects: g.objects });
+  assert.equal(gate10k.pass, false);
+  assert.ok(gate10k.luckBarTStat > 3.8);
+  assert.ok(gate10k.reasons.includes('t_stat_below_luck_bar'));
+  assert.equal(await guards.CanRecordProgramEvaluationAttestation({
+    program: { type: 'PlaybookProgram', id: 'gov:prog:challenger' },
+    evaluationReport: { type: 'EvaluationReport', id: 'gov:eval:10ktrials' },
+    conclusion: 'meets_objectives',
+    sealedEvaluationHash: SHA_B,
+  }, g.context('independent-evaluator')), false);
+
+  // Spoofing an understated luckBarThreshold below canonical Bailey luck_bar is rejected fail-closed
+  await g.objects.create({ type: 'EvaluationReport', id: 'gov:eval:spoofed-bar' }, {
+    reportId: 'gov:eval:spoofed-bar',
+    studyRef: 'gov:study:cex-1',
+    programRef: 'gov:prog:challenger',
+    conclusion: 'meets_objectives',
+    evaluatorRole: 'independent-evaluator',
+    protocolVersion: 'v1',
+    metrics: {
+      tradeCount: 180,
+      tStat: 3.5,
+      effectiveTrialCount: 10_000,
+      luckBarThreshold: 1.5,
+      deflatedSharpe: 0.72,
+      pairedExcessTStatVsBaseline: 3.96,
+      maxDrawdownRatioVsBaseline: 0.875,
+    },
+    evidenceDigest: SHA_B,
+    dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
+    markings: ['SEALED_HOLDOUT'],
+  });
+  assert.equal(await guards.CanRecordProgramEvaluationAttestation({
+    program: { type: 'PlaybookProgram', id: 'gov:prog:challenger' },
+    evaluationReport: { type: 'EvaluationReport', id: 'gov:eval:spoofed-bar' },
+    conclusion: 'meets_objectives',
+    sealedEvaluationHash: SHA_B,
+  }, g.context('independent-evaluator')), false);
+
+  // Weak paired excess (t=1.2 <= 2.0) or excessive drawdown ratio (1.35 > 1.2) fails closed
+  await g.objects.create({ type: 'EvaluationReport', id: 'gov:eval:weak-paired' }, {
+    reportId: 'gov:eval:weak-paired',
+    studyRef: 'gov:study:cex-1',
+    programRef: 'gov:prog:challenger',
+    conclusion: 'meets_objectives',
+    evaluatorRole: 'independent-evaluator',
+    protocolVersion: 'v1',
+    metrics: {
+      tradeCount: 180,
+      tStat: 4.2,
+      effectiveTrialCount: 10,
+      deflatedSharpe: 1.1,
+      pairedExcessTStatVsBaseline: 1.2,
+      maxDrawdownRatioVsBaseline: 1.35,
+    },
+    evidenceDigest: SHA_A,
+    dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
+    markings: ['SEALED_HOLDOUT'],
+  });
+  assert.equal(await guards.CanRecordProgramEvaluationAttestation({
+    program: { type: 'PlaybookProgram', id: 'gov:prog:challenger' },
+    evaluationReport: { type: 'EvaluationReport', id: 'gov:eval:weak-paired' },
+    conclusion: 'meets_objectives',
+    sealedEvaluationHash: SHA_A,
+  }, g.context('independent-evaluator')), false);
+
+  // Attestation writes ONLY non-leaking verdict + hash + primaryEvaluationRef (never copies raw holdout metrics)
+  await edits.RecordProgramEvaluationAttestation({
+    program: { type: 'PlaybookProgram', id: 'gov:prog:challenger' },
+    evaluationReport: { type: 'EvaluationReport', id: 'gov:eval:10trials' },
+    conclusion: 'meets_objectives',
+    sealedEvaluationHash: SHA_A,
+    evidenceDigest: SHA_B,
+  }, g.context('independent-evaluator'));
+  const attested = g.records.get('PlaybookProgram:gov:prog:challenger').properties;
+  assert.equal(attested.sealedEvaluationConclusion, 'meets_objectives');
+  assert.equal(attested.primaryEvaluationRef, 'gov:eval:10trials');
+  assert.equal(attested.metrics, undefined, 'Raw sealed evaluation metrics must never leak onto PlaybookProgram');
+});
+
+test('3.9.0 OAG Coach Lock (Promotion Velocity Guard) blocks rapid promotions via ProcessLog & exposes readiness/velocity diagnostics', async () => {
+  const nowIso = new Date().toISOString();
+  const oneDayAgoIso = new Date(Date.now() - 86_400_000).toISOString();
+  const tenDaysAgoIso = new Date(Date.now() - 10 * 86_400_000).toISOString();
+
+  const buildBase = (logTimestamp) => mockGraph({
+    'Portfolio:gov:port:alpha': { portfolioId: 'gov:port:alpha', status: 'active' },
+    'RiskPolicy:gov:rp:coach': {
+      policyId: 'gov:rp:coach',
+      version: 'v3.9',
+      scope: 'portfolio',
+      authority: 'rust_hft::risk-control',
+      allowLiveExecution: true,
+      maxPromotionsPerWindow: 1,
+      promotionWindowDays: 7,
+      validFrom: '2026-01-01T00:00:00.000Z',
+      validUntil: '2028-01-01T00:00:00.000Z',
+    },
+    'PlaybookProgram:gov:prog:ok': {
+      programId: 'gov:prog:ok',
+      paradigm: 'trend_alpha',
+      upstreamHealth: 'healthy',
+      sealedEvaluationConclusion: 'meets_objectives',
+      sealedEvaluationHash: SHA_A,
+    },
+    'MarginAccount:src:acc:1': {
+      accountId: 'src:acc:1',
+      reconciliationStatus: 'reconciled',
+      status: 'active',
+      marginBufferRatio: 3.0,
+    },
+    'Market:src:mkt:btc': { marketId: 'src:mkt:btc' },
+    'TradingMandate:gov:m:first': {
+      mandateId: 'gov:m:first',
+      portfolioRef: 'gov:port:alpha',
+      programRef: 'gov:prog:ok',
+      riskPolicyRef: 'gov:rp:coach',
+      marginAccountRefs: ['src:acc:1'],
+      targetMarketRefs: ['src:mkt:btc'],
+      environment: 'live_small',
+      state: 'Authorized',
+      desiredState: 'active',
+      observedState: 'unknown',
+      syncDriftStatus: 'in_sync',
+      heartbeatAgeSeconds: 5,
+      observedAt: nowIso,
+      configDigest: SHA_A,
+      requestedBy: 'strategy-deployment-agent',
+    },
+    'TradingMandate:gov:m:second': {
+      mandateId: 'gov:m:second',
+      portfolioRef: 'gov:port:alpha',
+      programRef: 'gov:prog:ok',
+      riskPolicyRef: 'gov:rp:coach',
+      marginAccountRefs: ['src:acc:1'],
+      targetMarketRefs: ['src:mkt:btc'],
+      environment: 'live_small',
+      state: 'AwaitingApproval',
+      desiredState: 'suspended',
+      observedState: 'unknown',
+      syncDriftStatus: 'in_sync',
+      heartbeatAgeSeconds: 5,
+      observedAt: nowIso,
+      configDigest: SHA_B,
+      requestedBy: 'strategy-deployment-agent',
+    },
+    ...(logTimestamp ? {
+      'TradingMandateStateLog:log:1': {
+        processId: 'gov:m:first',
+        property: 'state',
+        oldState: 'AwaitingApproval',
+        newState: 'Authorized',
+        action: 'ApproveMandate',
+        actor: 'portfolio-risk-agent',
+        timestamp: logTimestamp,
+      },
+    } : {}),
+  });
+
+  // 1. Within 7-day cooldown: first mandate can still Activate (self-promotion excluded), but second mandate is BLOCKED!
+  const gLocked = buildBase(oneDayAgoIso);
+  assert.equal(await guards.MandateCanActivate({ mandate: { type: 'TradingMandate', id: 'gov:m:first' } }, gLocked.context('strategy-deployment-agent')), true);
+  assert.equal(await guards.MandateApprovalIsEligible({ mandate: { type: 'TradingMandate', id: 'gov:m:second' } }, gLocked.context('portfolio-risk-agent')), false);
+
+  const readinessLocked = await queries.InspectMandateReadiness({ mandate: { type: 'TradingMandate', id: 'gov:m:second' } }, { objects: gLocked.objects });
+  assert.equal(readinessLocked.promotionVelocityLocked, true);
+  assert.equal(readinessLocked.recentPromotionCount, 1);
+  assert.equal(readinessLocked.liveEligible, false);
+
+  const velLocked = await queries.InspectPromotionVelocity({
+    portfolio: { type: 'Portfolio', id: 'gov:port:alpha' },
+    riskPolicy: { type: 'RiskPolicy', id: 'gov:rp:coach' },
+    asOf: nowIso,
+  }, { objects: gLocked.objects });
+  assert.equal(velLocked.velocityLocked, true);
+  assert.equal(velLocked.remainingBudget, 0);
+  assert.ok(velLocked.nextEligibleAt);
+
+  // 2. After 7-day cooldown expires (10 days ago): second mandate unlocks cleanly
+  const gUnlocked = buildBase(tenDaysAgoIso);
+  assert.equal(await guards.MandateApprovalIsEligible({ mandate: { type: 'TradingMandate', id: 'gov:m:second' } }, gUnlocked.context('portfolio-risk-agent')), true);
+  const velUnlocked = await queries.InspectPromotionVelocity({
+    portfolio: { type: 'Portfolio', id: 'gov:port:alpha' },
+    riskPolicy: { type: 'RiskPolicy', id: 'gov:rp:coach' },
+    asOf: nowIso,
+  }, { objects: gUnlocked.objects });
+  assert.equal(velUnlocked.velocityLocked, false);
+  assert.equal(velUnlocked.remainingBudget, 1);
+});
+
+test('3.9.0 OAG Outer-Loop Research Focus Bandit (RecommendNextResearchAxis) enforces zero holdout/validation leakage and unguided control arm', async () => {
+  const g = mockGraph({
+    'Study:gov:s:1': { studyId: 'gov:s:1', paradigm: 'trend_alpha', hypothesisAxis: 'cost_decision_rule', researchAllocationMode: 'bandit_guided' },
+    'Study:gov:s:2': { studyId: 'gov:s:2', paradigm: 'trend_alpha', hypothesisAxis: 'cost_decision_rule', researchAllocationMode: 'bandit_guided' },
+    'Study:gov:s:3': { studyId: 'gov:s:3', paradigm: 'trend_alpha', hypothesisAxis: 'model_family', researchAllocationMode: 'unguided_control' },
+    'Study:gov:s:4': { studyId: 'gov:s:4', paradigm: 'trend_alpha', hypothesisAxis: 'horizon', researchAllocationMode: 'bandit_guided' },
+    // Unmarked inner-dev reports (allowed for search guidance)
+    'EvaluationReport:gov:ev:1': {
+      reportId: 'gov:ev:1', studyRef: 'gov:s:1', conclusion: 'meets_objectives',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [],
+    },
+    'EvaluationReport:gov:ev:2': {
+      reportId: 'gov:ev:2', studyRef: 'gov:s:2', conclusion: 'meets_objectives',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [],
+    },
+    'EvaluationReport:gov:ev:3': {
+      reportId: 'gov:ev:3', studyRef: 'gov:s:3', conclusion: 'does_not_meet',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [],
+    },
+    // SEALED_HOLDOUT and FOLD_VALIDATION reports MUST be strictly excluded from Bandit feedback!
+    'EvaluationReport:gov:ev:sealed': {
+      reportId: 'gov:ev:sealed', studyRef: 'gov:s:4', conclusion: 'meets_objectives',
+      dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] }, markings: ['SEALED_HOLDOUT'],
+    },
+    'EvaluationReport:gov:ev:fold': {
+      reportId: 'gov:ev:fold', studyRef: 'gov:s:4', conclusion: 'meets_objectives',
+      dataClassification: { sensitivity: 'CONFIDENTIAL', compartments: ['FOLD_VALIDATION'] }, markings: ['FOLD_VALIDATION'],
+    },
+  });
+
+  // 1. With controlArmRatio=0.25 and actual=1/4=0.25, recommends bandit_guided; excludes both restricted reports
+  const asOf = '2026-12-24T00:00:00.000Z';
+  const recA = await queries.RecommendNextResearchAxis({ paradigm: 'trend_alpha', asOf, controlArmRatio: 0.25, seed: 'week-2026-52' }, { objects: g.objects });
+  const recB = await queries.RecommendNextResearchAxis({ paradigm: 'trend_alpha', asOf, controlArmRatio: 0.25, seed: 'week-2026-52' }, { objects: g.objects });
+  assert.deepEqual(recA, recB, 'Seeded deterministic Thompson sampling must be 100% reproducible');
+  assert.equal(recA.excludedMarkedReportCount, 2);
+  assert.equal(recA.recommendedAllocationMode, 'bandit_guided');
+  const horizonStats = recA.axes.find((a) => a.axis === 'horizon');
+  assert.equal(horizonStats.wins, 0, 'SEALED_HOLDOUT & FOLD_VALIDATION reports must never feed Bandit wins');
+  const costStats = recA.axes.find((a) => a.axis === 'cost_decision_rule');
+  assert.equal(costStats.wins, 2);
+
+  // 2. When actual control ratio (0.25) falls below target (0.40), automatically enforces unguided_control on least-explored axis
+  const recCtrl = await queries.RecommendNextResearchAxis({ paradigm: 'trend_alpha', controlArmRatio: 0.4 }, { objects: g.objects });
+  assert.equal(recCtrl.recommendedAllocationMode, 'unguided_control');
+  assert.equal(recCtrl.recommendedAxis, 'calibration', 'Least-explored axis with 0 studies selected deterministically');
+});
+
+test('3.9.0 OAG Capacity & Square-Root Market Impact Counterfactual (SimulateMandateCapacityImpact)', async () => {
+  const g = mockGraph(
+    {
+      'RiskPolicy:gov:rp:cap': {
+        policyId: 'gov:rp:cap',
+        maxSlippageBps: 50,
+      },
+      'Market:src:mkt:eth': { marketId: 'src:mkt:eth' },
+      'MarketRegime:src:reg:eth:1': {
+        regimeId: 'src:reg:eth:1',
+        eventAt: '2026-12-24T01:00:00.000Z',
+        spreadBps: 4,
+        pricingSurface: { volume24hUsd: 10_000_000 },
+      },
+      'TradingMandate:gov:m:scale': {
+        mandateId: 'gov:m:scale',
+        environment: 'live_small',
+        riskPolicyRef: 'gov:rp:cap',
+        targetMarketRefs: ['src:mkt:eth'],
+        allocatedCapital: { assetId: 'USDT', amount: '10000' },
+      },
+    },
+    {
+      'Market:src:mkt:eth:regimes': [{ type: 'MarketRegime', id: 'src:reg:eth:1' }],
+    },
+  );
+
+  // 1. $100k on $10M 24h volume (1% participation) with 300bps daily vol -> impact = 30 bps + 2 bps half-spread = 32 bps <= 50 bps -> APPROVED
+  const ok = await queries.SimulateMandateCapacityImpact({
+    mandate: { type: 'TradingMandate', id: 'gov:m:scale' },
+    targetCapitalUsd: 100_000,
+    dailyVolatilityBps: 300,
+  }, { objects: g.objects });
+  assert.equal(ok.scaleVerdict, 'approved_within_capacity');
+  assert.equal(ok.withinRiskPolicy, true);
+  assert.equal(ok.estimatedImpactBps, 30);
+  assert.equal(ok.estimatedTotalSlippageBps, 32);
+
+  // 2. $400k (4% participation) -> impact = 60 bps + 2 bps = 62 bps > 50 bps -> REJECTED by slippage limit
+  const tooSlip = await queries.SimulateMandateCapacityImpact({
+    mandate: { type: 'TradingMandate', id: 'gov:m:scale' },
+    targetCapitalUsd: 400_000,
+    dailyVolatilityBps: 300,
+  }, { objects: g.objects });
+  assert.equal(tooSlip.scaleVerdict, 'reject_exceeds_slippage_limit');
+  assert.equal(tooSlip.withinRiskPolicy, false);
+
+  // 3. $600k (6% participation > 5% cap) -> REJECTED by participation cap
+  const tooBig = await queries.SimulateMandateCapacityImpact({
+    mandate: { type: 'TradingMandate', id: 'gov:m:scale' },
+    targetCapitalUsd: 600_000,
+    dailyVolatilityBps: 300,
+  }, { objects: g.objects });
+  assert.equal(tooBig.scaleVerdict, 'reject_exceeds_participation_cap');
+  assert.equal(tooBig.withinRiskPolicy, false);
+});

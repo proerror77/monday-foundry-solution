@@ -1,4 +1,4 @@
-// Canonical financial primitive normalizer & fail-closed Market domain invariant validator for MondayV3 (v3.8.0).
+// Canonical financial primitive normalizer & fail-closed Market domain invariant validator for MondayV3 (v3.9.0).
 //
 // Prevents five structural modeling defects at the ETL / stream-ingestion boundary:
 // 1. Multiplier-wrapped contract tickers (`1000PEPE`, `1000SHIB`, `1000BONK`, `10000SATS`, `1000000MOG`, `kPEPE`)

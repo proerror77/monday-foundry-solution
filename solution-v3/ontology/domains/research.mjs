@@ -80,6 +80,15 @@ export const researchDomain = domain(
         'AwaitingEvidence', 'Reviewing', 'Concluded', 'Stopped', 'Blocked',
       ], ui('课题阶段', '课题目标', { prominent: true })),
       owner: field('课题负责人或发起智能体', text, true, ui('课题负责人', '课题目标')),
+      paradigm: field('课题所属交易范式（用于按范式聚合试错预算与 OAG 外环方向调度）', oneOf(
+        'trend_alpha', 'cross_arb_carry', 'hft_microstructure', 'onchain_mev', 'prediction_parity', 'risk_rebalance',
+      ), false, ui('所属交易范式', '课题目标')),
+      hypothesisAxis: field('本课题聚焦的外环假设维度（供 OAG Bandit 预算分配统计与对照评估）', oneOf(
+        'data_readiness', 'representation', 'horizon', 'calibration', 'model_family', 'cost_decision_rule',
+      ), false, ui('外环假设维度', '课题目标')),
+      researchAllocationMode: field('研究方向分配模式（显式区分 OAG Bandit 引导臂与无引导对照臂）', oneOf(
+        'bandit_guided', 'unguided_control', 'manual',
+      ), false, ui('预算调度模式', '课题目标')),
       targetMetric: field('扣除全摩擦后的核心评估指标名称', text, true, ui('核心考核指标', '课题目标')),
       targetThreshold: field('晋升所需的最低量化达标阈值', number, true, ui('最低晋升阈值', '课题目标')),
       problem: field('研究目标市场、交易范式与核心量化假设', text, true, ui('研究问题与核心假设', '课题目标')),
