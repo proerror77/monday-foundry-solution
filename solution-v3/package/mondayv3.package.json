@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.10.0",
-  "digest": "e908e91daa5a364ef75f37f1a54bef494cff68ef4a3990ea8d732ce9284d0aec",
+  "digest": "42f706b4323d6e7123b2d4f789b54cdfe6198878d4f7e31b97892912e4bf5b7c",
   "document": {
     "id": "MondayV3",
     "version": "3.10.0",
@@ -16916,7 +16916,7 @@
       },
       {
         "apiName": "CanRegisterPlaybookProgram",
-        "description": "校验新登记 PlaybookProgram 若绑定 studyRef 或 baselineProgramRef，目标对象必须真实存在且 baselineProgramRef 不可指向自身",
+        "description": "校验新登记 PlaybookProgram 若绑定 studyRef、baselineProgramRef 或 primaryEvaluationRef，目标对象必须真实存在且 baselineProgramRef 不可指向自身",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -16935,6 +16935,10 @@
             "baselineProgramRef": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "primaryEvaluationRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
             }
           }
         },
@@ -16950,7 +16954,8 @@
         "dependencies": {
           "objectTypes": [
             "PlaybookProgram",
-            "Study"
+            "Study",
+            "EvaluationReport"
           ]
         }
       },
@@ -18872,6 +18877,10 @@
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
             },
             "baselineProgramRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "primaryEvaluationRef": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
             },
