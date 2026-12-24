@@ -4633,7 +4633,13 @@ const queries = {
         if (!Number.isFinite(cpMs) || cpMs > refMs || (refMs - cpMs) > maxCheckpointAgeMs) {
           issues.push('bounded_blocked_by_stale_or_future_event_checkpoint');
         }
-        if (typeof cp.domainContextJson === 'string' && cp.domainContextJson.trim()) {
+        const requiresSportsContext = cp.domainArchetype === 'sports_inplay' || fa?.domainArchetype === 'sports_inplay';
+        const hasRawContext = typeof cp.domainContextJson === 'string' && cp.domainContextJson.trim() !== '';
+        if (!hasRawContext) {
+          if (requiresSportsContext) {
+            issues.push('bounded_blocked_by_missing_sports_checkpoint_context');
+          }
+        } else {
           let cpCtx = null;
           try {
             const parsed = JSON.parse(cp.domainContextJson);
@@ -4649,16 +4655,19 @@ const queries = {
             const outcomeCode = String(inst?.properties?.predictionSpec?.outcomeId ?? '').trim().toUpperCase();
             const awayTeam = String(cpCtx.awayTeam ?? '').trim().toUpperCase();
             const homeTeam = String(cpCtx.homeTeam ?? '').trim().toUpperCase();
-            const sideStarShock = (awayTeam && outcomeCode === awayTeam)
+            const isAway = Boolean(awayTeam && outcomeCode === awayTeam);
+            const isHome = Boolean(homeTeam && outcomeCode === homeTeam);
+            if (requiresSportsContext && !isAway && !isHome) {
+              issues.push(`bounded_blocked_by_unmatched_sports_outcome:${outcomeCode || 'missing'}`);
+            }
+            const sideStarShock = isAway
               ? Number(cpCtx.awayStarShock ?? cpCtx.away_star_shock ?? 0)
-              : ((homeTeam && outcomeCode === homeTeam)
-                ? Number(cpCtx.homeStarShock ?? cpCtx.home_star_shock ?? 0)
-                : 0);
+              : (isHome ? Number(cpCtx.homeStarShock ?? cpCtx.home_star_shock ?? 0) : 0);
             if (sideStarShock > 0) {
               issues.push(`bounded_blocked_by_side_star_shock:${outcomeCode}`);
             }
             const q3ScoreDiff = Number(cpCtx.q3ScoreDiff ?? cpCtx.q3_score_diff ?? 0);
-            if (cp.domainArchetype === 'sports_inplay' && Number.isFinite(q3ScoreDiff) && Math.abs(q3ScoreDiff) > 14) {
+            if (requiresSportsContext && (!Number.isFinite(q3ScoreDiff) || Math.abs(q3ScoreDiff) > 14)) {
               issues.push(`bounded_blocked_by_non_competitive_margin:${q3ScoreDiff}`);
             }
           }
