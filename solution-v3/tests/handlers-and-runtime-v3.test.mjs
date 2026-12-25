@@ -7214,9 +7214,16 @@ test('P1 Research Knowledge Network: 3-stage containment, corpus-invariant seman
       rangeFrom: '2026-12-19T20:00:00.000Z', rangeTo: '2026-12-20T20:00:00.000Z', knownAt: futureIso,
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [],
     },
+    'Study:gov:study:p1-unit-bad-splits': {
+      studyId: 'gov:study:p1-unit-bad-splits', title: 'Funding Carry Study With Already-Existing Future RangeTo Split',
+      owner: 'research-agent', paradigm: 'cross_arb_carry', hypothesisAxis: 'calibration', researchAllocationMode: 'bandit_guided',
+      datasetFamily: FAM, problem: 'Funding carry maker study tainted by already-existing rangeTo > asOf split.',
+      targetMetric: 'meanNetBps', targetThreshold: 5.0,
+      periodFrom: '2026-12-17T17:09:39.050Z', periodTo: '2026-12-20T20:00:00.000Z', knownAt: '2026-12-21T21:30:00.000Z', state: 'Concluded',
+    },
     'ValidationSplit:src:split:p1-unit-future-rangeto': {
       splitId: 'src:split:p1-unit-future-rangeto', title: 'Future RangeTo Split',
-      studyRef: 'gov:study:p1-unit-r1', datasetFamily: FAM, role: 'inner_dev', frozen: true,
+      studyRef: 'gov:study:p1-unit-bad-splits', datasetFamily: FAM, role: 'inner_dev', frozen: true,
       rangeFrom: '2026-12-29T00:00:00.000Z', rangeTo: '2026-12-30T00:00:00.000Z', knownAt: '2026-12-21T21:30:00.000Z',
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [],
     },
@@ -8405,37 +8412,84 @@ test('P1 Research Knowledge Network: 3-stage containment, corpus-invariant seman
     );
   }
 
-  // Negative case for Thread 2:
-  // (a) A NON-FUTURE contaminated/overlapping split at `asOf` MUST still reject the Study fail-closed
-  //     in BOTH RecommendNextResearchAxis AND QueryResearchKnowledgeNetwork!
-  const gUnsplitContamSplit = mockGraph({
+  // Negative cases for Thread 2 & P1-R5-1 (ALL 4 probe cases MUST fail closed for BOTH research-agent AND operator
+  // across BOTH RecommendNextResearchAxis AND QueryResearchKnowledgeNetwork!):
+  const assertCodexT2StudyRejected = async (graph, studyId, expectedCount, label) => {
+    for (const [role, ctxFn] of [['research-agent', researchCtx], ['operator', operatorCtx]]) {
+      const rec = await queries.RecommendNextResearchAxis({ paradigm: 'cross_arb_carry', datasetFamily: FAM, asOf }, ctxFn(graph));
+      const kn = await queries.QueryResearchKnowledgeNetwork({ ...qParams, datasetFamily: FAM, asOf }, ctxFn(graph));
+      assert.equal(rec.totalScheduledStudies, expectedCount, `${label} (${role}): must reject Study from Bandit`);
+      assert.equal(
+        kn.similarHypotheses.some((h) => h.nodeId === studyId),
+        false,
+        `${label} (${role}): must reject Study from KnowledgeNetwork`,
+      );
+    }
+  };
+
+  // Case 1: Unsplit Study + already-existing inner_dev split (`knownAt <= asOf < rangeTo` overlapping holdout) -> REJECTED!
+  const gP1R5Case1 = mockGraph({
     ...unsplitBaseEntries,
-    'ValidationSplit:gov:split:codex-t2-contam': {
-      splitId: 'gov:split:codex-t2-contam',
-      title: 'Non-Future Overlapping Holdout Split',
+    'ValidationSplit:gov:split:p1-r5-case1-existing-rangeto': {
+      splitId: 'gov:split:p1-r5-case1-existing-rangeto',
+      title: 'Already-Existing Inner-Dev Split With rangeTo > asOf Overlapping Holdout',
+      studyRef: 'gov:study:codex-t2-unsplit',
+      datasetFamily: FAM,
+      role: 'inner_dev',
+      frozen: true,
+      rangeFrom: '2026-12-21T10:00:00.000Z',
+      rangeTo: '2026-12-22T06:00:00.000Z',
+      knownAt: '2026-12-21T21:30:00.000Z',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+  });
+  await assertCodexT2StudyRejected(gP1R5Case1, 'gov:study:codex-t2-unsplit', 2, 'P1-R5-1 Case 1 (already-existing inner_dev knownAt <= asOf < rangeTo)');
+
+  // Case 2: Unsplit Study + already-existing unmarked holdout split (`knownAt <= asOf < rangeTo`) -> REJECTED!
+  const gP1R5Case2 = mockGraph({
+    ...unsplitBaseEntries,
+    'ValidationSplit:gov:split:p1-r5-case2-unmarked-holdout': {
+      splitId: 'gov:split:p1-r5-case2-unmarked-holdout',
+      title: 'Already-Existing Unmarked Holdout Split With rangeTo > asOf',
+      studyRef: 'gov:study:codex-t2-unsplit',
+      datasetFamily: FAM,
+      role: 'holdout',
+      frozen: true,
+      rangeFrom: '2026-12-22T02:28:47.439Z',
+      rangeTo: '2026-12-23T06:28:47.439Z',
+      knownAt: '2026-12-21T21:30:00.000Z',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+  });
+  await assertCodexT2StudyRejected(gP1R5Case2, 'gov:study:codex-t2-unsplit', 2, 'P1-R5-1 Case 2 (already-existing unmarked holdout knownAt <= asOf < rangeTo)');
+
+  // Case 3a: Unsplit Study + unmarked contaminated split with malformed `knownAt: 'not-a-date'` -> REJECTED!
+  const gP1R5Case3a = mockGraph({
+    ...unsplitBaseEntries,
+    'ValidationSplit:gov:split:p1-r5-case3a-malformed': {
+      splitId: 'gov:split:p1-r5-case3a-malformed',
+      title: 'Contaminated Split With Malformed knownAt',
       studyRef: 'gov:study:codex-t2-unsplit',
       datasetFamily: FAM,
       role: 'inner_dev',
       frozen: true,
       rangeFrom: '2026-12-22T00:00:00.000Z',
       rangeTo: '2026-12-22T12:00:00.000Z',
-      knownAt: '2026-12-22T13:00:00.000Z',
+      knownAt: 'not-a-date',
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
       markings: [],
     },
   });
-  const contamRec = await queries.RecommendNextResearchAxis({ paradigm: 'cross_arb_carry', datasetFamily: FAM, asOf }, researchCtx(gUnsplitContamSplit));
-  const contamKn = await queries.QueryResearchKnowledgeNetwork({ ...qParams, datasetFamily: FAM, asOf }, researchCtx(gUnsplitContamSplit));
-  assert.equal(contamRec.totalScheduledStudies, 2, 'Codex Thread 2 negative: non-future contaminated split must reject Study from Bandit');
-  assert.equal(contamKn.similarHypotheses.some((h) => h.nodeId === 'gov:study:codex-t2-unsplit'), false, 'Codex Thread 2 negative: non-future contaminated split must reject Study from KnowledgeNetwork');
+  await assertCodexT2StudyRejected(gP1R5Case3a, 'gov:study:codex-t2-unsplit', 2, 'P1-R5-1 Case 3a (malformed knownAt)');
 
-  // (b) A missing-timestamp split + report referencing it is invisible at `asOf`: leaves the already-eligible
-  //     unsplit Study bit-for-bit invariant AND rejects the report referencing the null-timestamp split fail-closed!
-  const gUnsplitNullTsSplit = mockGraph({
+  // Case 3b: Unsplit Study + unmarked split missing `knownAt`/`createdAt` -> REJECTED!
+  const gP1R5Case3b = mockGraph({
     ...unsplitBaseEntries,
-    'ValidationSplit:gov:split:codex-t2-null-ts': {
-      splitId: 'gov:split:codex-t2-null-ts',
-      title: 'Split Missing Timestamp',
+    'ValidationSplit:gov:split:p1-r5-case3b-missing-ts': {
+      splitId: 'gov:split:p1-r5-case3b-missing-ts',
+      title: 'Unmarked Split Missing knownAt/createdAt',
       studyRef: 'gov:study:codex-t2-unsplit',
       datasetFamily: FAM,
       role: 'inner_dev',
@@ -8445,35 +8499,39 @@ test('P1 Research Knowledge Network: 3-stage containment, corpus-invariant seman
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
       markings: [],
     },
-    'EvaluationReport:gov:eval:codex-t2-null-ts-report': {
-      reportId: 'gov:eval:codex-t2-null-ts-report',
-      title: 'Report On Missing-Timestamp Split Must Fail Closed',
+  });
+  await assertCodexT2StudyRejected(gP1R5Case3b, 'gov:study:codex-t2-unsplit', 2, 'P1-R5-1 Case 3b (missing knownAt/createdAt)');
+
+  // Case 4: Split Study with clean `sp1` (`inner_dev`, 2026-12-17..20) AND already-existing contaminated `sp2`
+  // (`inner_dev`, `knownAt <= asOf < rangeTo`) -> REJECTED!
+  const gP1R5Case4 = mockGraph({
+    ...unsplitBaseEntries,
+    'ValidationSplit:gov:split:p1-r5-case4-sp1-clean': {
+      splitId: 'gov:split:p1-r5-case4-sp1-clean',
+      title: 'Clean Inner-Dev Split sp1',
       studyRef: 'gov:study:codex-t2-unsplit',
-      programRef: 'gov:prog:p1-unit-r1',
-      splitRef: 'gov:split:codex-t2-null-ts',
-      verdict: 'meets_objectives',
-      costBasis: 'pre_all_costs',
-      metrics: {
-        costModelBasis: 'pre_all_costs',
-        trades: 42,
-        meanGrossBps: 105.0,
-        meanFeeBps: 4.0,
-        meanSlippageBps: 2.0,
-        meanNetBps: 99.0,
-        sharpe: 8.8,
-        netPnlUsd: 999.0,
-        maxDrawdownUsd: 5.0,
-      },
-      evaluatedAt: '2026-12-21T21:45:00.000Z',
-      knownAt: '2026-12-21T21:45:00.000Z',
+      datasetFamily: FAM,
+      role: 'inner_dev',
+      frozen: true,
+      rangeFrom: '2026-12-17T17:09:39.050Z',
+      rangeTo: '2026-12-20T20:00:00.000Z',
+      knownAt: '2026-12-21T21:30:00.000Z',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+    'ValidationSplit:gov:split:p1-r5-case4-sp2-contam': {
+      splitId: 'gov:split:p1-r5-case4-sp2-contam',
+      title: 'Already-Existing Contaminated Inner-Dev Split sp2 (knownAt <= asOf < rangeTo)',
+      studyRef: 'gov:study:codex-t2-unsplit',
+      datasetFamily: FAM,
+      role: 'inner_dev',
+      frozen: true,
+      rangeFrom: '2026-12-21T10:00:00.000Z',
+      rangeTo: '2026-12-22T06:00:00.000Z',
+      knownAt: '2026-12-21T21:30:00.000Z',
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
       markings: [],
     },
   });
-  const nullTsResearch = await runFullPlannerForRole(gUnsplitNullTsSplit, 'research-agent', asOf);
-  const nullTsOperator = await runFullPlannerForRole(gUnsplitNullTsSplit, 'operator', asOf);
-  assert.equal(JSON.stringify(nullTsResearch.directRec), JSON.stringify(unsplitBaseResearch.directRec), 'Codex Thread 2: missing-timestamp split+report must leave Bandit bit-for-bit identical (research-agent)');
-  assert.equal(JSON.stringify(nullTsOperator.directRec), JSON.stringify(unsplitBaseOperator.directRec), 'Codex Thread 2: missing-timestamp split+report must leave Bandit bit-for-bit identical (operator)');
-  assert.equal(JSON.stringify(nullTsResearch.directKn), JSON.stringify(unsplitBaseResearch.directKn), 'Codex Thread 2: missing-timestamp split+report must leave KnowledgeNetwork bit-for-bit identical (research-agent)');
-  assert.equal(JSON.stringify(nullTsOperator.directKn), JSON.stringify(unsplitBaseOperator.directKn), 'Codex Thread 2: missing-timestamp split+report must leave KnowledgeNetwork bit-for-bit identical (operator)');
+  await assertCodexT2StudyRejected(gP1R5Case4, 'gov:study:codex-t2-unsplit', 2, 'P1-R5-1 Case 4 (split Study clean sp1 + already-existing contaminated sp2)');
 });

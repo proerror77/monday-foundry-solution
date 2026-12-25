@@ -4180,6 +4180,24 @@ function resolveOptionalStrictAsOfMsQuery(asOf, fnName) {
   return { hasAsOf: true, asOfMs: ms, asOfNormalized: new Date(ms).toISOString() };
 }
 
+function isStrictlyFutureSplitAtAsOfQuery(props, asOfMs) {
+  if (!props || typeof props !== 'object') return false;
+  for (const field of ['knownAt', 'createdAt', 'rangeFrom', 'rangeTo']) {
+    const raw = props[field];
+    if (raw === undefined || raw === null) continue;
+    const ms = parseStrictIsoMsKnowledgeQuery(raw);
+    if (!Number.isFinite(ms)) return false;
+  }
+  let maxCreationMs = Number.NEGATIVE_INFINITY;
+  for (const field of ['knownAt', 'createdAt']) {
+    const raw = props[field];
+    if (raw === undefined || raw === null) continue;
+    const ms = parseStrictIsoMsKnowledgeQuery(raw);
+    if (ms > maxCreationMs) maxCreationMs = ms;
+  }
+  return Number.isFinite(maxCreationMs) && maxCreationMs > asOfMs;
+}
+
 function evaluateDecisionPreOutcomePitQuery(dp, asOfMs, hasPitAsOf) {
   const preOutcomeFields = ['approvedAt', 'decidedAt', 'knownAt', 'createdAt'];
   let maxMs = Number.NEGATIVE_INFINITY;
@@ -4358,12 +4376,12 @@ async function collectPermittedResearchFeedbackQuery(
       continue;
     }
     const stSplits = splitsByStudyId.get(sid) ?? [];
-    // Only consider unmarked splits visible at `asOf` (preserving MAC parity between operator and research-agent
-    // and applying the unsplit dataset-window fallback whenever zero splits are visible at `asOf`, e.g., when
-    // a Study's first split is added strictly after `asOf`).
+    // Only exclude marked splits (preserving operator == research-agent MAC parity) and splits that are
+    // strictly nonexistent at `asOf` (valid timestamps AND max(knownAt, createdAt) > asOfMs). Already-existing
+    // splits whose rangeTo > asOfMs or whose timestamps are missing/malformed stay in relevantSplits and fail closed!
     const relevantSplits = stSplits.filter((sp) => {
       if (hasRestrictedMarkingQuery(sp.properties)) return false;
-      if (hasPitAsOf && !resolvePitTimestampKnowledgeQuery('ValidationSplit', sp.properties, asOfMs).ok) return false;
+      if (hasPitAsOf && isStrictlyFutureSplitAtAsOfQuery(sp.properties, asOfMs)) return false;
       return true;
     });
     if (relevantSplits.length > 0) {
@@ -5329,12 +5347,12 @@ async function collectPitPermittedKnowledgePoolQuery(
       continue;
     }
     const stSplits = splitsByStudyId.get(sid) ?? [];
-    // Only consider unmarked splits visible at `asOf` (preserving MAC parity and applying the unsplit
-    // dataset-window fallback whenever zero splits are visible at `asOf`, e.g., when a Study's first split
-    // is added strictly after `asOf`).
+    // Only exclude marked splits (preserving operator == research-agent MAC parity) and splits that are
+    // strictly nonexistent at `asOf` (valid timestamps AND max(knownAt, createdAt) > asOfMs). Already-existing
+    // splits whose rangeTo > asOfMs or whose timestamps are missing/malformed stay in knownAtAsOfSplits and fail closed!
     const knownAtAsOfSplits = stSplits.filter((sp) => (
       !hasRestrictedMarkingQuery(sp.properties)
-      && resolvePitTimestampKnowledgeQuery('ValidationSplit', sp.properties, asOfMs).ok
+      && !isStrictlyFutureSplitAtAsOfQuery(sp.properties, asOfMs)
     ));
     if (knownAtAsOfSplits.length > 0) {
       let hasPermittedSearchSplit = false;

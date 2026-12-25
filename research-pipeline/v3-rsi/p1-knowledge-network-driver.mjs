@@ -1275,7 +1275,25 @@ export async function runIsolatedP1KnowledgeNetworkProof({
     dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     markings: [],
   });
-  // Also inject a split whose rangeTo > asOfCurrent (even with an earlier knownAt!) and a split with missing knownAt
+  // Also inject a dedicated Study tainted by an already-existing split whose rangeTo > asOfCurrent (even with an
+  // earlier knownAt!) and a split with missing knownAt -> BOTH that Study AND its reports MUST fail closed!
+  const pitBadSplitStudyId = 'gov:study:p1-pit-bad-splits';
+  await research.apply('CreateStudy', {
+    studyId: pitBadSplitStudyId,
+    title: 'PIT Bad-Split Study (Already-Existing Future RangeTo & Missing KnownAt Splits)',
+    owner: 'research-agent',
+    paradigm: 'cross_arb_carry',
+    hypothesisAxis: 'calibration',
+    researchAllocationMode: 'bandit_guided',
+    datasetFamily: FUNDING_DATASET_FAMILY,
+    problem: 'Funding carry maker study tainted by already-existing rangeTo > asOf and missing-knownAt splits.',
+    targetMetric: 'meanNetBps',
+    targetThreshold: 5.0,
+    addressedDirectiveRefs: allCleanDirectiveIds,
+    periodFrom: '2026-12-17T17:09:39.050Z',
+    periodTo: '2026-12-20T20:00:00.000Z',
+    knownAt: histR1KnownAt,
+  });
   await submitBatchAndWait(operator, {
     source: 'ValidationSplitSource',
     stream: 'p1-pit-neg-splits',
@@ -1287,7 +1305,7 @@ export async function runIsolatedP1KnowledgeNetworkProof({
         properties: {
           splitId: 'src:split:p1-pit-future-rangeto',
           title: 'Future RangeTo Split',
-          studyRef: studyR1Id,
+          studyRef: pitBadSplitStudyId,
           datasetFamily: FUNDING_DATASET_FAMILY,
           role: 'inner_dev',
           frozen: true,
@@ -1303,7 +1321,7 @@ export async function runIsolatedP1KnowledgeNetworkProof({
         properties: {
           splitId: 'src:split:p1-pit-null-timestamp',
           title: 'Missing KnownAt Split',
-          studyRef: studyR1Id,
+          studyRef: pitBadSplitStudyId,
           datasetFamily: FUNDING_DATASET_FAMILY,
           role: 'inner_dev',
           frozen: true,
@@ -1392,7 +1410,7 @@ export async function runIsolatedP1KnowledgeNetworkProof({
       // Unknown-timestamp EvaluationReport (knownAt omitted) -> MUST be blocked BEFORE scoring/hops!
       makeNegEval('src:eval:p1-pit-missing-timestamp', 'Funding Carry Missing Timestamp Report Bait', splitR1Dev, { omitKnownAt: true }),
       // Report referencing future rangeTo split -> MUST be blocked!
-      makeNegEval('src:eval:p1-pit-future-rangeto-report', 'Funding Carry Future RangeTo Split Report', 'src:split:p1-pit-future-rangeto'),
+      makeNegEval('src:eval:p1-pit-future-rangeto-report', 'Funding Carry Future RangeTo Split Report', 'src:split:p1-pit-future-rangeto', { studyRef: pitBadSplitStudyId }),
     ],
   });
   await operator.apply('CreateLearningDirective', {
