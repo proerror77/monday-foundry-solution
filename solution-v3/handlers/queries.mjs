@@ -2463,6 +2463,440 @@ function embedTextLocal64(rawText) {
   return out;
 }
 
+function safeParseJsonFactorQuery(raw, fallback = null) {
+  if (typeof raw !== 'string' || !raw.trim()) return fallback;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+
+async function collectPitPermittedFactorLineagePoolQuery(
+  objects,
+  { asOfMs, wallNowMs = Date.now(), datasetFamily = null } = {},
+) {
+  const [
+    allFactors,
+    allVersions,
+    allSplits,
+    allStudies,
+    allReports,
+    allDirectives,
+    allPrograms,
+  ] = await Promise.all([
+    queryAll(objects, { type: 'Factor' }),
+    queryAll(objects, { type: 'FactorVersion' }),
+    queryAll(objects, { type: 'ValidationSplit' }),
+    queryAll(objects, { type: 'Study' }),
+    queryAll(objects, { type: 'EvaluationReport' }),
+    queryAll(objects, { type: 'LearningDirective' }),
+    queryAll(objects, { type: 'PlaybookProgram' }),
+  ]);
+
+  const wallBoundary = evaluateWallClockBoundaryStateQuery(allSplits, {
+    datasetFamily,
+    wallNowMs,
+    requireActiveWhenUnscoped: true,
+  });
+  const {
+    boundaryRestrictedDigests,
+    hasCorruptedBoundaryProjection,
+    allActiveBoundarySummary,
+    isFamilyBoundaryOk,
+    globalBoundaryUnavailable,
+  } = wallBoundary;
+
+  const containmentAudit = {
+    globalBoundaryUnavailable,
+    hasCorruptedBoundaryProjection,
+    activeBoundaryProjectionCount: allActiveBoundarySummary.activeProjectionCount,
+    excludedSplitCount: 0,
+    excludedReportCount: 0,
+    excludedFactorCount: 0,
+    excludedVersionCount: 0,
+    excludedEvaluationEntryCount: 0,
+    excludedConsumerEntryCount: 0,
+  };
+
+  if (globalBoundaryUnavailable) {
+    containmentAudit.excludedFactorCount = allFactors.length;
+    containmentAudit.excludedVersionCount = allVersions.length;
+    return { permittedFactors: [], containmentAudit };
+  }
+
+  // Strictly operate on unmarked splits so operator and research-agent produce bit-for-bit identical results
+  const unmarkedSplits = allSplits.filter((sp) => !hasRestrictedMarkingQuery(sp.properties));
+  const studyFamilyById = new Map();
+  const permittedStudyById = new Map();
+  for (const st of allStudies) {
+    const sid = st.ref?.id ?? st.properties?.studyId;
+    const sp = st.properties ?? {};
+    if (!sid) continue;
+    if (sp.datasetFamily) studyFamilyById.set(sid, sp.datasetFamily);
+    if (hasRestrictedMarkingQuery(sp) || QUARANTINED_STUDY_IDS_QUERY.has(sid)) continue;
+    const pit = evaluateExhaustivePitTimestampsQuery(sp, {
+      requiredAny: ['knownAt', 'createdAt', 'periodTo'],
+      checkAll: ['knownAt', 'createdAt', 'periodFrom', 'periodTo'],
+      missingReason: 'missing_study_timestamp',
+    }, asOfMs);
+    if (!pit.ok) continue;
+    permittedStudyById.set(sid, st);
+  }
+
+  const permittedSplitById = new Map();
+  for (const sp of allSplits) {
+    const sid = sp.ref?.id ?? sp.properties?.splitId;
+    const p = sp.properties ?? {};
+    if (!sid || p.role === 'boundary_projection') continue;
+    if (hasRestrictedMarkingQuery(p)) {
+      containmentAudit.excludedSplitCount += 1;
+      continue;
+    }
+    if (!PERMITTED_RESEARCH_SPLIT_ROLES_QUERY.has(p.role) || QUARANTINED_SPLIT_IDS_QUERY.has(sid)) {
+      containmentAudit.excludedSplitCount += 1;
+      continue;
+    }
+    const fam = typeof p.datasetFamily === 'string' && p.datasetFamily.trim() ? p.datasetFamily.trim() : null;
+    if (!fam || !isFamilyBoundaryOk(fam)) {
+      containmentAudit.excludedSplitCount += 1;
+      continue;
+    }
+    if (isStrictlyFutureSplitAtAsOfQuery(p, asOfMs)) {
+      containmentAudit.excludedSplitCount += 1;
+      continue;
+    }
+    const pit = evaluateExhaustivePitTimestampsQuery(p, {
+      requiredAll: ['rangeFrom', 'rangeTo'],
+      checkAll: ['knownAt', 'createdAt', 'rangeFrom', 'rangeTo'],
+      missingReason: 'missing_split_timestamp',
+    }, asOfMs);
+    if (!pit.ok) {
+      containmentAudit.excludedSplitCount += 1;
+      continue;
+    }
+    const famBoundary = resolveDatasetBoundaryProjection(fam, unmarkedSplits, { nowMs: wallNowMs });
+    if (!famBoundary.ok || splitWindowViolatesHoldoutQuery(p.rangeFrom, p.rangeTo, fam, unmarkedSplits, studyFamilyById, {
+      purgeGapSeconds: DEFAULT_PURGE_GAP_SECONDS_QUERY,
+      excludeSplitId: sid,
+      checkContaminated: true,
+      dynamicProtectedWindows: famBoundary.windows,
+    })) {
+      containmentAudit.excludedSplitCount += 1;
+      continue;
+    }
+    permittedSplitById.set(sid, { splitId: sid, doc: sp, datasetFamily: fam, role: p.role, rangeFrom: p.rangeFrom, rangeTo: p.rangeTo });
+  }
+
+  const permittedDirectiveById = new Map();
+  for (const dir of allDirectives) {
+    const did = dir.ref?.id ?? dir.properties?.directiveId;
+    const p = dir.properties ?? {};
+    if (!did || hasRestrictedMarkingQuery(p) || QUARANTINED_DIRECTIVE_IDS_QUERY.has(did)) continue;
+    const blob = [did, p.title, p.scope, p.summary, p.falsifiedClaim].filter(Boolean).join('\n');
+    if (SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(blob) || CONTAMINATED_REFS_RE_QUERY.test(blob)
+      || textReferencesRestrictedDigest(blob, boundaryRestrictedDigests)) {
+      continue;
+    }
+    const pit = evaluateExhaustivePitTimestampsQuery(p, {
+      requiredAny: ['recordedAt', 'knownAt', 'createdAt'],
+      checkAll: ['recordedAt', 'knownAt', 'createdAt'],
+      missingReason: 'missing_directive_timestamp',
+    }, asOfMs);
+    if (!pit.ok) continue;
+    permittedDirectiveById.set(did, dir);
+  }
+
+  const permittedReportById = new Map();
+  for (const rep of allReports) {
+    const rid = rep.ref?.id ?? rep.properties?.reportId;
+    const p = rep.properties ?? {};
+    if (!rid) continue;
+    if (hasRestrictedMarkingQuery(p)) {
+      containmentAudit.excludedReportCount += 1;
+      continue;
+    }
+    const blob = [rid, p.title, p.protocolVersion, p.restatementBasis, p.reconciliationMethod].filter(Boolean).join('\n');
+    if (SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(blob) || CONTAMINATED_REFS_RE_QUERY.test(blob)
+      || textReferencesRestrictedDigest(blob, boundaryRestrictedDigests)) {
+      containmentAudit.excludedReportCount += 1;
+      continue;
+    }
+    if (p.metrics?.grossAccountingBasis !== 'pre_all_costs' || !verifyEvaluationCostIdentityQuery(p.metrics, p.costBreakdown)) {
+      containmentAudit.excludedReportCount += 1;
+      continue;
+    }
+    if (!p.splitRef || !permittedSplitById.has(p.splitRef)) {
+      containmentAudit.excludedReportCount += 1;
+      continue;
+    }
+    const pit = evaluateExhaustivePitTimestampsQuery(p, {
+      requiredAny: ['knownAt', 'createdAt', 'evaluatedAt'],
+      checkAll: ['knownAt', 'createdAt', 'evaluatedAt'],
+      missingReason: 'missing_report_timestamp',
+    }, asOfMs);
+    if (!pit.ok) {
+      containmentAudit.excludedReportCount += 1;
+      continue;
+    }
+    permittedReportById.set(rid, rep);
+  }
+
+  const permittedProgramById = new Map();
+  for (const prog of allPrograms) {
+    const pid = prog.ref?.id ?? prog.properties?.programId;
+    const p = prog.properties ?? {};
+    if (!pid) continue;
+    const pit = evaluateExhaustivePitTimestampsQuery(p, {
+      requiredAny: ['knownAt', 'createdAt'],
+      checkAll: ['knownAt', 'createdAt', 'sealedEvaluationAttestedAt'],
+      missingReason: 'missing_program_timestamp',
+    }, asOfMs);
+    if (!pit.ok) continue;
+    permittedProgramById.set(pid, prog);
+  }
+
+  // Stage 1: Filter Factors with exhaustive PIT & boundary containment
+  const permittedFactorMap = new Map();
+  for (const f of allFactors) {
+    const fid = f.ref?.id ?? f.properties?.factorId;
+    const p = f.properties ?? {};
+    if (!fid) continue;
+    const fam = typeof p.datasetFamily === 'string' && p.datasetFamily.trim() ? p.datasetFamily.trim() : null;
+    if (!fam || !isFamilyBoundaryOk(fam)) {
+      containmentAudit.excludedFactorCount += 1;
+      continue;
+    }
+    const blob = [fid, p.title, p.hypothesis, p.definitionSpecJson].filter(Boolean).join('\n');
+    if (SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(blob) || CONTAMINATED_REFS_RE_QUERY.test(blob)
+      || textReferencesRestrictedDigest(blob, boundaryRestrictedDigests)) {
+      containmentAudit.excludedFactorCount += 1;
+      continue;
+    }
+    const pit = evaluateExhaustivePitTimestampsQuery(p, {
+      requiredAll: ['knownAt', 'createdAt'],
+      checkAll: ['knownAt', 'createdAt'],
+      missingReason: 'missing_factor_timestamp',
+    }, asOfMs);
+    if (!pit.ok) {
+      containmentAudit.excludedFactorCount += 1;
+      continue;
+    }
+    permittedFactorMap.set(fid, { factorId: fid, props: p, versions: [] });
+  }
+
+  // Stage 1: Filter FactorVersions with exhaustive PIT, split/boundary containment, and PIT ledger reconstruction
+  for (const fv of allVersions) {
+    const vid = fv.ref?.id ?? fv.properties?.factorVersionId;
+    const vp = fv.properties ?? {};
+    if (!vid) continue;
+    const parent = permittedFactorMap.get(vp.factorRef);
+    if (!parent || vp.datasetFamily !== parent.props.datasetFamily) {
+      containmentAudit.excludedVersionCount += 1;
+      continue;
+    }
+    const splitMeta = permittedSplitById.get(vp.splitRef);
+    if (!splitMeta || splitMeta.datasetFamily !== vp.datasetFamily) {
+      containmentAudit.excludedVersionCount += 1;
+      continue;
+    }
+    if (vp.studyRef && !permittedStudyById.has(vp.studyRef)) {
+      containmentAudit.excludedVersionCount += 1;
+      continue;
+    }
+    const pit = evaluateExhaustivePitTimestampsQuery(vp, {
+      requiredAll: ['knownAt', 'createdAt'],
+      checkAll: ['knownAt', 'createdAt'],
+      missingReason: 'missing_factor_version_timestamp',
+    }, asOfMs);
+    if (!pit.ok) {
+      containmentAudit.excludedVersionCount += 1;
+      continue;
+    }
+
+    // Reconstruct PIT-filtered evaluations (strictly <= asOfMs & permitted unmarked pre_all_costs reports only)
+    const rawEvals = safeParseJsonFactorQuery(vp.evaluationLedgerJson, []);
+    const pitEvaluations = [];
+    if (Array.isArray(rawEvals)) {
+      for (const ev of rawEvals) {
+        if (!ev || typeof ev !== 'object') {
+          containmentAudit.excludedEvaluationEntryCount += 1;
+          continue;
+        }
+        const evMs = parseStrictIsoMsKnowledgeQuery(ev.evaluatedAt);
+        if (!Number.isFinite(evMs) || evMs > asOfMs) {
+          containmentAudit.excludedEvaluationEntryCount += 1;
+          continue;
+        }
+        const repDoc = permittedReportById.get(ev.reportId);
+        if (!repDoc || !permittedSplitById.has(ev.splitRef)) {
+          containmentAudit.excludedEvaluationEntryCount += 1;
+          continue;
+        }
+        const rp = repDoc.properties ?? {};
+        const safeDirectiveRef = ev.failureDirectiveRef && permittedDirectiveById.has(ev.failureDirectiveRef)
+          ? ev.failureDirectiveRef
+          : null;
+        pitEvaluations.push({
+          reportId: ev.reportId,
+          conclusion: rp.conclusion ?? ev.conclusion,
+          splitRef: ev.splitRef,
+          ...(ev.studyRef && permittedStudyById.has(ev.studyRef) ? { studyRef: ev.studyRef } : {}),
+          lifecycleState: ev.lifecycleState,
+          ...(safeDirectiveRef ? { failureDirectiveRef: safeDirectiveRef } : {}),
+          ...(ev.failureRationale ? { failureRationale: ev.failureRationale } : {}),
+          preAllCostsVerified: true,
+          metrics: rp.metrics ?? null,
+          costBreakdown: rp.costBreakdown ?? null,
+          evidenceDigest: rp.evidenceDigest ?? null,
+          evaluatedAt: new Date(evMs).toISOString(),
+          evaluatedBy: ev.evaluatedBy ?? null,
+        });
+      }
+    }
+    pitEvaluations.sort((a, b) =>
+      String(a.evaluatedAt).localeCompare(String(b.evaluatedAt), 'en')
+      || String(a.reportId).localeCompare(String(b.reportId), 'en'));
+
+    // Derive PIT lifecycleState & failureRationale strictly from PIT-permitted evaluations (zero future leak!)
+    const latestPitEval = pitEvaluations.length > 0 ? pitEvaluations[pitEvaluations.length - 1] : null;
+    const pitLifecycleState = latestPitEval ? latestPitEval.lifecycleState : 'registered';
+    const latestPitFailure = [...pitEvaluations].reverse().find((e) => e.lifecycleState === 'falsified_retained') ?? null;
+    const pitFailureRationale = latestPitFailure?.failureRationale ?? null;
+    const pitFailureDirectiveRef = latestPitFailure?.failureDirectiveRef ?? null;
+
+    // Reconstruct PIT-filtered cross-model consumers (strictly <= asOfMs & permitted referenced objects only)
+    const rawConsumers = safeParseJsonFactorQuery(vp.consumptionLedgerJson, []);
+    const pitConsumers = [];
+    if (Array.isArray(rawConsumers)) {
+      for (const c of rawConsumers) {
+        if (!c || typeof c !== 'object') {
+          containmentAudit.excludedConsumerEntryCount += 1;
+          continue;
+        }
+        const recMs = parseStrictIsoMsKnowledgeQuery(c.recordedAt);
+        if (!Number.isFinite(recMs) || recMs > asOfMs) {
+          containmentAudit.excludedConsumerEntryCount += 1;
+          continue;
+        }
+        if (c.datasetFamily !== vp.datasetFamily) {
+          containmentAudit.excludedConsumerEntryCount += 1;
+          continue;
+        }
+        if (c.playbookProgramRef && !permittedProgramById.has(c.playbookProgramRef)) {
+          containmentAudit.excludedConsumerEntryCount += 1;
+          continue;
+        }
+        if (c.studyRef && !permittedStudyById.has(c.studyRef)) {
+          containmentAudit.excludedConsumerEntryCount += 1;
+          continue;
+        }
+        pitConsumers.push({
+          consumerKind: c.consumerKind,
+          consumerId: c.consumerId,
+          modelFamily: c.modelFamily,
+          ...(c.armName ? { armName: c.armName } : {}),
+          ...(c.trainingRunResourceId ? { trainingRunResourceId: c.trainingRunResourceId } : {}),
+          ...(c.modelArtifactResourceId ? { modelArtifactResourceId: c.modelArtifactResourceId } : {}),
+          ...(c.artifactUri ? { artifactUri: c.artifactUri } : {}),
+          ...(c.artifactDigest ? { artifactDigest: c.artifactDigest } : {}),
+          ...(c.playbookProgramRef ? { playbookProgramRef: c.playbookProgramRef } : {}),
+          ...(c.studyRef ? { studyRef: c.studyRef } : {}),
+          datasetFamily: c.datasetFamily,
+          consumedFeatureNames: Array.isArray(c.consumedFeatureNames) ? [...c.consumedFeatureNames].sort() : [],
+          recordedAt: new Date(recMs).toISOString(),
+          recordedBy: c.recordedBy ?? null,
+        });
+      }
+    }
+    pitConsumers.sort((a, b) =>
+      String(a.recordedAt).localeCompare(String(b.recordedAt), 'en')
+      || String(a.consumerKind).localeCompare(String(b.consumerKind), 'en')
+      || String(a.consumerId).localeCompare(String(b.consumerId), 'en'));
+
+    parent.versions.push({
+      factorVersionId: vid,
+      factorRef: vp.factorRef,
+      version: vp.version,
+      title: vp.title,
+      immutabilityDigest: vp.immutabilityDigest,
+      lifecycleState: pitLifecycleState,
+      expressionKind: vp.expressionKind,
+      expressionAst: vp.expressionAstJson ? safeParseJsonFactorQuery(vp.expressionAstJson, null) : null,
+      transformConfig: safeParseJsonFactorQuery(vp.transformConfigJson, null),
+      horizonMapping: safeParseJsonFactorQuery(vp.horizonMappingJson, null),
+      datasetFamily: vp.datasetFamily,
+      splitRef: vp.splitRef,
+      splitRole: splitMeta.role,
+      ...(vp.studyRef ? { studyRef: vp.studyRef } : {}),
+      codeRepo: vp.codeRepo,
+      codeCommitSha: vp.codeCommitSha,
+      codePath: vp.codePath,
+      codeDigest: vp.codeDigest,
+      paramsDigest: vp.paramsDigest,
+      featureMatrixRef: vp.featureMatrixRef,
+      featureMatrixDigest: vp.featureMatrixDigest,
+      knownAt: new Date(Date.parse(vp.knownAt)).toISOString(),
+      createdAt: new Date(Date.parse(vp.createdAt)).toISOString(),
+      ...(pitFailureRationale ? { failureRationale: pitFailureRationale } : {}),
+      ...(pitFailureDirectiveRef ? { failureDirectiveRef: pitFailureDirectiveRef } : {}),
+      evaluations: pitEvaluations,
+      consumers: pitConsumers,
+    });
+  }
+
+  const permittedFactors = [];
+  for (const fRec of [...permittedFactorMap.values()].sort((a, b) => a.factorId.localeCompare(b.factorId, 'en'))) {
+    fRec.versions.sort((a, b) =>
+      String(a.knownAt).localeCompare(String(b.knownAt), 'en')
+      || String(a.factorVersionId).localeCompare(String(b.factorVersionId), 'en'));
+    const p = fRec.props;
+    const pitLatestVersionRef = fRec.versions.length > 0
+      ? fRec.versions[fRec.versions.length - 1].factorVersionId
+      : null;
+
+    // Derive PIT status strictly from PIT-visible evidence (zero post-asOf falsification leakage!)
+    const hasPitFalsifyingReport = Boolean(p.falsifyingEvaluationRef && permittedReportById.has(p.falsifyingEvaluationRef));
+    const hasPitFalsifyingDirective = Boolean(p.falsifyingDirectiveRef && permittedDirectiveById.has(p.falsifyingDirectiveRef));
+    let pitStatus = p.status;
+    let pitFalsifiedReason = null;
+    if (p.status === 'falsified_retained') {
+      const falsificationVisibleAtAsOf = p.falsifyingEvaluationRef
+        ? hasPitFalsifyingReport
+        : (p.falsifyingDirectiveRef ? hasPitFalsifyingDirective : true);
+      if (falsificationVisibleAtAsOf) {
+        pitStatus = 'falsified_retained';
+        pitFalsifiedReason = p.falsifiedReason ?? null;
+      } else {
+        pitStatus = 'active';
+      }
+    }
+
+    permittedFactors.push({
+      factorId: fRec.factorId,
+      canonicalSlug: p.canonicalSlug,
+      title: p.title,
+      family: p.family,
+      paradigm: p.paradigm,
+      factorCategory: p.factorCategory,
+      hypothesis: p.hypothesis,
+      definitionSpec: safeParseJsonFactorQuery(p.definitionSpecJson, null),
+      canonicalDefinitionDigest: p.canonicalDefinitionDigest,
+      status: pitStatus,
+      latestVersionRef: pitLatestVersionRef,
+      datasetFamily: p.datasetFamily,
+      knownAt: new Date(Date.parse(p.knownAt)).toISOString(),
+      createdAt: new Date(Date.parse(p.createdAt)).toISOString(),
+      ...(pitFalsifiedReason ? { falsifiedReason: pitFalsifiedReason } : {}),
+      ...(pitStatus === 'falsified_retained' && hasPitFalsifyingReport ? { falsifyingEvaluationRef: p.falsifyingEvaluationRef } : {}),
+      ...(pitStatus === 'falsified_retained' && hasPitFalsifyingDirective ? { falsifyingDirectiveRef: p.falsifyingDirectiveRef } : {}),
+      versions: fRec.versions,
+    });
+  }
+
+  return { permittedFactors, containmentAudit };
+}
+
 export const queries = {
   embedTextLocal: async ({ text }) => embedTextLocal64(text),
 
@@ -8169,5 +8603,263 @@ export const queries = {
       governanceAirgapExecutable: false,
       opportunities: candidates.slice(0, limit),
     };
+  }),
+
+  // ===========================================================================
+  // P2 Factor Assets & Cross-Model Lineage Queries (Strict PIT asOf + MAC + Dynamic Boundary)
+  // ===========================================================================
+  QueryFactorAssets: scenarioSafe(async (input = {}, context = {}) => {
+    const { objects } = context ?? {};
+    const {
+      asOf = null,
+      factorId = null,
+      factorVersionId = null,
+      family = null,
+      paradigm = null,
+      factorCategory = null,
+      datasetFamily = null,
+      status = null,
+      includeFalsified = true,
+      includeContainmentAudit = false,
+    } = input ?? {};
+
+    const asOfMs = parseStrictIsoMsKnowledgeQuery(asOf);
+    if (!Number.isFinite(asOfMs)) {
+      throw new Error('Fail-closed: QueryFactorAssets requires a valid ISO-8601 UTC asOf timestamp');
+    }
+    const asOfNormalized = new Date(asOfMs).toISOString();
+    const allowContainmentAudit = Boolean(includeContainmentAudit) && isPrivilegedAuditPrincipalQuery(context);
+
+    const pool = await collectPitPermittedFactorLineagePoolQuery(objects, {
+      asOfMs,
+      wallNowMs: Date.now(),
+      datasetFamily,
+    });
+
+    const filteredFactors = [];
+    const filteredVersions = [];
+    const distinctModelFamilies = new Set();
+    let supportedVersionCount = 0;
+    let falsifiedRetainedVersionCount = 0;
+    let totalConsumerCount = 0;
+
+    for (const fItem of pool.permittedFactors) {
+      if (factorId && fItem.factorId !== factorId) continue;
+      if (family && fItem.family !== family) continue;
+      if (paradigm && fItem.paradigm !== paradigm) continue;
+      if (factorCategory && fItem.factorCategory !== factorCategory) continue;
+      if (datasetFamily && fItem.datasetFamily !== datasetFamily) continue;
+      if (status && fItem.status !== status) continue;
+      if (!includeFalsified && fItem.status === 'falsified_retained') continue;
+
+      const matchedVersions = fItem.versions.filter((v) => {
+        if (factorVersionId && v.factorVersionId !== factorVersionId) return false;
+        if (!includeFalsified && v.lifecycleState === 'falsified_retained') return false;
+        return true;
+      });
+      if (factorVersionId && matchedVersions.length === 0) continue;
+
+      const factorView = {
+        ...fItem,
+        versions: matchedVersions,
+      };
+      filteredFactors.push(factorView);
+      for (const v of matchedVersions) {
+        filteredVersions.push(v);
+        if (v.lifecycleState === 'evaluated_supported') supportedVersionCount += 1;
+        if (v.lifecycleState === 'falsified_retained') falsifiedRetainedVersionCount += 1;
+        totalConsumerCount += v.consumers.length;
+        for (const c of v.consumers) {
+          if (c.modelFamily) distinctModelFamilies.add(c.modelFamily);
+        }
+      }
+    }
+
+    const result = {
+      schema: 'monday.v3.factor_assets_lineage.v1',
+      asOf: asOfNormalized,
+      factors: filteredFactors,
+      factorVersions: filteredVersions,
+      summary: {
+        factorCount: filteredFactors.length,
+        versionCount: filteredVersions.length,
+        supportedVersionCount,
+        falsifiedRetainedVersionCount,
+        consumerCount: totalConsumerCount,
+        distinctModelFamilies: [...distinctModelFamilies].sort(),
+      },
+    };
+    if (allowContainmentAudit) {
+      result.containmentAudit = pool.containmentAudit;
+    }
+    return result;
+  }),
+
+  QueryModelFactorLineage: scenarioSafe(async (input = {}, context = {}) => {
+    const { objects } = context ?? {};
+    const {
+      asOf = null,
+      factorId = null,
+      factorVersionId = null,
+      modelArtifactId = null,
+      artifactDigest = null,
+      trainingRunId = null,
+      playbookProgramId = null,
+      modelFamily = null,
+      studyId = null,
+      datasetFamily = null,
+      includeFalsified = true,
+      includeContainmentAudit = false,
+    } = input ?? {};
+
+    const asOfMs = parseStrictIsoMsKnowledgeQuery(asOf);
+    if (!Number.isFinite(asOfMs)) {
+      throw new Error('Fail-closed: QueryModelFactorLineage requires a valid ISO-8601 UTC asOf timestamp');
+    }
+    const asOfNormalized = new Date(asOfMs).toISOString();
+    const allowContainmentAudit = Boolean(includeContainmentAudit) && isPrivilegedAuditPrincipalQuery(context);
+
+    const hasReverseFilter = Boolean(modelArtifactId || artifactDigest || trainingRunId || playbookProgramId || modelFamily);
+    const hasForwardFilter = Boolean(factorId || factorVersionId);
+    const direction = hasReverseFilter && hasForwardFilter
+      ? 'bidirectional'
+      : (hasReverseFilter ? 'reverse' : 'forward');
+
+    const pool = await collectPitPermittedFactorLineagePoolQuery(objects, {
+      asOfMs,
+      wallNowMs: Date.now(),
+      datasetFamily,
+    });
+
+    const consumerMatches = (c) => {
+      if (modelArtifactId && c.modelArtifactResourceId !== modelArtifactId && !(c.consumerKind === 'ModelArtifact' && c.consumerId === modelArtifactId)) {
+        return false;
+      }
+      if (artifactDigest && c.artifactDigest !== artifactDigest.toLowerCase()) return false;
+      if (trainingRunId && c.trainingRunResourceId !== trainingRunId && !(c.consumerKind === 'TrainingRun' && c.consumerId === trainingRunId)) {
+        return false;
+      }
+      if (playbookProgramId && c.playbookProgramRef !== playbookProgramId && !(c.consumerKind === 'PlaybookProgram' && c.consumerId === playbookProgramId)) {
+        return false;
+      }
+      if (modelFamily && c.modelFamily !== modelFamily) return false;
+      if (studyId && c.studyRef !== studyId) return false;
+      return true;
+    };
+
+    const consumerMap = new Map();
+    const matchedFactorById = new Map();
+    const matchedVersionIds = new Set();
+    const distinctModelFamilies = new Set();
+
+    for (const fItem of pool.permittedFactors) {
+      if (factorId && fItem.factorId !== factorId) continue;
+      if (datasetFamily && fItem.datasetFamily !== datasetFamily) continue;
+      if (!includeFalsified && fItem.status === 'falsified_retained') continue;
+
+      const keptVersions = [];
+      for (const v of fItem.versions) {
+        if (factorVersionId && v.factorVersionId !== factorVersionId) continue;
+        if (studyId && v.studyRef && v.studyRef !== studyId && !v.consumers.some((c) => c.studyRef === studyId)) continue;
+        if (!includeFalsified && v.lifecycleState === 'falsified_retained') continue;
+
+        const matchingConsumers = hasReverseFilter || studyId
+          ? v.consumers.filter(consumerMatches)
+          : v.consumers;
+
+        if (hasReverseFilter && matchingConsumers.length === 0) continue;
+
+        keptVersions.push({
+          ...v,
+          consumers: matchingConsumers,
+        });
+        matchedVersionIds.add(v.factorVersionId);
+
+        for (const c of matchingConsumers) {
+          if (c.modelFamily) distinctModelFamilies.add(c.modelFamily);
+          const cKey = `${c.consumerKind}|${c.consumerId}`;
+          let rec = consumerMap.get(cKey);
+          if (!rec) {
+            rec = {
+              consumerKind: c.consumerKind,
+              consumerId: c.consumerId,
+              modelFamily: c.modelFamily,
+              ...(c.armName ? { armName: c.armName } : {}),
+              ...(c.trainingRunResourceId ? { trainingRunResourceId: c.trainingRunResourceId } : {}),
+              ...(c.modelArtifactResourceId ? { modelArtifactResourceId: c.modelArtifactResourceId } : {}),
+              ...(c.artifactUri ? { artifactUri: c.artifactUri } : {}),
+              ...(c.artifactDigest ? { artifactDigest: c.artifactDigest } : {}),
+              ...(c.playbookProgramRef ? { playbookProgramRef: c.playbookProgramRef } : {}),
+              ...(c.studyRef ? { studyRef: c.studyRef } : {}),
+              datasetFamily: c.datasetFamily,
+              consumedFactorVersions: [],
+            };
+            consumerMap.set(cKey, rec);
+          }
+          rec.consumedFactorVersions.push({
+            factorId: fItem.factorId,
+            canonicalSlug: fItem.canonicalSlug,
+            family: fItem.family,
+            factorCategory: fItem.factorCategory,
+            factorStatus: fItem.status,
+            canonicalDefinitionDigest: fItem.canonicalDefinitionDigest,
+            factorVersionId: v.factorVersionId,
+            version: v.version,
+            lifecycleState: v.lifecycleState,
+            immutabilityDigest: v.immutabilityDigest,
+            expressionKind: v.expressionKind,
+            transformConfig: v.transformConfig,
+            horizonMapping: v.horizonMapping,
+            codeRepo: v.codeRepo,
+            codeCommitSha: v.codeCommitSha,
+            codePath: v.codePath,
+            codeDigest: v.codeDigest,
+            paramsDigest: v.paramsDigest,
+            featureMatrixRef: v.featureMatrixRef,
+            featureMatrixDigest: v.featureMatrixDigest,
+            splitRef: v.splitRef,
+            consumedFeatureNames: c.consumedFeatureNames ?? [],
+            recordedAt: c.recordedAt,
+            evaluations: v.evaluations,
+          });
+        }
+      }
+
+      if (keptVersions.length > 0) {
+        matchedFactorById.set(fItem.factorId, {
+          ...fItem,
+          versions: keptVersions,
+        });
+      }
+    }
+
+    const consumers = [...consumerMap.values()].sort((a, b) =>
+      String(a.consumerKind).localeCompare(String(b.consumerKind), 'en')
+      || String(a.consumerId).localeCompare(String(b.consumerId), 'en'));
+    for (const c of consumers) {
+      c.consumedFactorVersions.sort((a, b) =>
+        String(a.factorId).localeCompare(String(b.factorId), 'en')
+        || String(a.factorVersionId).localeCompare(String(b.factorVersionId), 'en'));
+    }
+    const factors = [...matchedFactorById.values()].sort((a, b) =>
+      String(a.factorId).localeCompare(String(b.factorId), 'en'));
+
+    const result = {
+      schema: 'monday.v3.model_factor_lineage.v1',
+      asOf: asOfNormalized,
+      direction,
+      consumers,
+      factors,
+      summary: {
+        matchedConsumerCount: consumers.length,
+        matchedFactorCount: factors.length,
+        matchedVersionCount: matchedVersionIds.size,
+        distinctModelFamilies: [...distinctModelFamilies].sort(),
+      },
+    };
+    if (allowContainmentAudit) {
+      result.containmentAudit = pool.containmentAudit;
+    }
+    return result;
   }),
 };

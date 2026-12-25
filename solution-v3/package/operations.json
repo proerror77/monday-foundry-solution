@@ -1076,6 +1076,72 @@
       ]
     },
     {
+      "type": "Factor",
+      "title": "因子逻辑资产与证伪留痕视图",
+      "properties": [
+        "canonicalSlug",
+        "family",
+        "paradigm",
+        "factorCategory",
+        "hypothesis",
+        "definitionSpecJson",
+        "canonicalDefinitionDigest",
+        "status",
+        "datasetFamily",
+        "falsifiedReason",
+        "knownAt",
+        "createdAt"
+      ],
+      "links": [
+        "latestVersion",
+        "versions",
+        "falsifyingEvaluation",
+        "falsifyingDirective"
+      ],
+      "actions": [
+        "UpdateFactorStatus"
+      ]
+    },
+    {
+      "type": "FactorVersion",
+      "title": "不可变因子版本与跨模型血缘视图",
+      "properties": [
+        "version",
+        "immutabilityDigest",
+        "lifecycleState",
+        "expressionKind",
+        "expressionAstJson",
+        "transformConfigJson",
+        "horizonMappingJson",
+        "datasetFamily",
+        "codeRepo",
+        "codeCommitSha",
+        "codePath",
+        "codeDigest",
+        "paramsDigest",
+        "featureMatrixRef",
+        "featureMatrixDigest",
+        "knownAt",
+        "createdAt",
+        "failureRationale",
+        "evaluationLedgerJson",
+        "consumptionLedgerJson"
+      ],
+      "links": [
+        "factor",
+        "split",
+        "study",
+        "evaluationReports",
+        "failureDirective",
+        "consumedByPrograms",
+        "latestForFactors"
+      ],
+      "actions": [
+        "RecordModelFactorConsumption",
+        "RecordFactorEvaluation"
+      ]
+    },
+    {
       "type": "VenueApiSurface",
       "title": "交易所接口能力面视图",
       "properties": [

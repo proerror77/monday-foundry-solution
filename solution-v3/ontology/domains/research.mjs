@@ -263,5 +263,85 @@ export const researchDomain = domain(
         },
       },
     }),
+
+    entity('Factor', '因子逻辑资产', '跨模型可复用的稳定因子逻辑定义身份（严格将经济假设、逻辑公式与变换/模型超参解耦，永不删除被证伪因子而是以 falsified_retained 留痕）', {
+      id: 'factorId',
+      latestVersionRef: ref('FactorVersion', 'latestForFactors', '最新登记的不可变因子版本指针（O(1) 有界指针）', 'FactorLatestVersion', ui('最新版本', '关联关系')),
+      falsifyingEvaluationRef: ref('EvaluationReport', 'falsifiedFactors', '证伪该因子资产的独立评估报告', 'FactorFalsifyingEvaluation', ui('证伪评估报告', '关联关系')),
+      falsifyingDirectiveRef: ref('LearningDirective', 'falsifiedFactors', '沉淀该因子证伪教训的历史指令', 'FactorFalsifyingDirective', ui('证伪教训指令', '关联关系')),
+      canonicalSlug: field('因子规范化唯一短名（如 r28_ret_4h）', shortText, true, ui('规范短名', '因子定义', { prominent: true })),
+      family: field('所属因子家族或研究线（如 r28_xs_perp）', shortText, true, ui('因子家族', '因子定义', { prominent: true })),
+      paradigm: field('适用交易范式', oneOf(
+        'trend_alpha', 'cross_arb_carry', 'hft_microstructure', 'onchain_mev', 'prediction_parity', 'risk_rebalance',
+      ), true, ui('适用交易范式', '因子定义')),
+      factorCategory: field('经济含义分类', oneOf(
+        'price_momentum', 'volatility', 'funding_carry', 'basis_premium',
+        'open_interest', 'liquidity_microstructure', 'cross_sectional_macro',
+      ), true, ui('因子分类', '因子定义', { prominent: true })),
+      hypothesis: field('经济学假设与预期收益来源说明（必填非空）', text, true, ui('经济假设与机理', '因子定义')),
+      definitionSpecJson: field('规范化逻辑定义 JSON（仅描述输入字段与逻辑公式，严禁混入变换或模型超参）', { type: 'string', minLength: 2, maxLength: 16384 }, true, ui('逻辑定义规格 JSON', '因子定义')),
+      canonicalDefinitionDigest: valueField('规范化 { family, factorCategory, definitionSpec } 的 SHA-256 摘要（用于去重与身份锚定）', 'Sha256Digest', true, ui('逻辑定义 SHA-256', '证据与状态')),
+      status: field('因子资产生命周期状态（被证伪后永久保留为 falsified_retained，永不物理删除）', oneOf(
+        'active', 'deprecated', 'falsified_retained',
+      ), true, ui('资产状态', '证据与状态', { prominent: true })),
+      datasetFamily: field('所属数据集家族标识（跨课题防泄漏与受保护边界投影匹配键）', shortText, true, ui('数据集家族', '证据与状态')),
+      falsifiedReason: field('被证伪或弃用的原因摘要（falsified_retained 时必填留痕）', text, false, ui('证伪/弃用原因', '证据与状态')),
+      knownAt: sharedField('knownAt', true, ui('系统获知时间', '证据与状态')),
+      createdAt: valueField('因子逻辑资产登记创建时间 (UTC)', 'UtcTimestamp', true, ui('创建时间', '证据与状态')),
+      interfaces: {
+        EvidenceBacked: {
+          properties: {
+            evidenceDigest: 'canonicalDefinitionDigest',
+            knownAt: 'knownAt',
+          },
+          links: {},
+          actions: {},
+        },
+      },
+    }),
+
+    entity('FactorVersion', '不可变因子版本', '绑定严格分离的可执行表达式/变换参数/周期映射、PIT 样本切分与源码/参数/特征矩阵引用摘要的不可变因子实现版本（矩阵与模型仅存引用与 SHA-256 摘要，支持跨模型共享消费与正反向血缘追溯）', {
+      id: 'factorVersionId',
+      factorRef: reqRef('Factor', 'versions', '归属的稳定因子逻辑资产', 'FactorVersionFactor', ui('所属因子资产', '关联关系')),
+      splitRef: reqRef('ValidationSplit', 'factorVersions', '登记验证绑定的非机密 train/inner_dev 样本切分', 'FactorVersionSplit', ui('绑定样本切分', '关联关系')),
+      studyRef: ref('Study', 'factorVersions', '孵化该因子版本的投研课题', 'FactorVersionStudy', ui('来源投研课题', '关联关系')),
+      evaluationReportRefs: refs('EvaluationReport', 'evaluatedFactorVersions', '关联的独立 pre_all_costs 评估报告列表', 'FactorVersionEvaluations', ui('独立评估报告', '关联关系')),
+      failureDirectiveRef: ref('LearningDirective', 'falsifiedFactorVersions', '证伪失败留痕关联的历史教训指令', 'FactorVersionFailureDirective', ui('证伪教训指令', '关联关系')),
+      consumedByProgramRefs: refs('PlaybookProgram', 'consumedFactorVersions', '消费该因子版本的策略剧本程序列表', 'FactorVersionPrograms', ui('消费策略剧本', '关联关系')),
+      version: field('不可变版本号或标签（如 1.0.0）', shortText, true, ui('版本标签', '版本与不可变摘要', { prominent: true })),
+      immutabilityDigest: valueField('规范化不可变内容载荷的确定性 SHA-256 摘要（防篡改与跨 ID 去重锚点）', 'Sha256Digest', true, ui('不可变内容 SHA-256', '版本与不可变摘要', { prominent: true })),
+      lifecycleState: field('因子版本评估与留痕状态（仅允许独立评估官推进，绝不篡改不可变内容）', oneOf(
+        'registered', 'evaluated_supported', 'falsified_retained', 'superseded',
+      ), true, ui('版本生命周期态', '版本与不可变摘要', { prominent: true })),
+      expressionKind: field('可执行表达式类别（rust_factor_ast 强制校验 Rust FactorAst 契约）', oneOf(
+        'rust_factor_ast', 'python_panel_transform',
+      ), true, ui('表达式类型', '表达式与配置分离')),
+      expressionAstJson: field('可执行因子表达式 AST JSON（严禁混入策略配置或模型超参）', { type: 'string', minLength: 2, maxLength: 16384 }, false, ui('可执行表达式 AST JSON', '表达式与配置分离')),
+      transformConfigJson: field('显式特征变换参数 JSON（横截面鲁棒 Z / 168h 时序 Z / 截断等，与逻辑定义和 AST 严格分离）', { type: 'string', minLength: 2, maxLength: 16384 }, true, ui('变换配置参数 JSON', '表达式与配置分离')),
+      horizonMappingJson: field('Bar 周期、回望窗口、目标前瞻周期与 Purge 间隔映射 JSON', { type: 'string', minLength: 2, maxLength: 8192 }, true, ui('周期与预测窗口映射 JSON', '表达式与配置分离')),
+      datasetFamily: field('所属数据集家族标识（须与 Factor 与 ValidationSplit 严格一致）', shortText, true, ui('数据集家族', 'PIT 与源码血缘')),
+      codeRepo: field('因子实现代码仓库（如 proerror77/monday-foundry-solution）', shortText, true, ui('代码仓库', 'PIT 与源码血缘')),
+      codeCommitSha: field('因子实现 Git Commit SHA（7-64 位小写十六进制）', { type: 'string', pattern: '^[a-f0-9]{7,64}$' }, true, ui('代码 Commit SHA', 'PIT 与源码血缘')),
+      codePath: field('因子实现源码路径（如 research-pipeline/pipeline_worker_r28_xs_dl_foundry.py）', shortText, true, ui('源码文件路径', 'PIT 与源码血缘')),
+      codeDigest: valueField('因子实现源码文件 SHA-256 摘要', 'Sha256Digest', true, ui('源码 SHA-256', 'PIT 与源码血缘')),
+      paramsDigest: valueField('变换与参数配置 SHA-256 摘要', 'Sha256Digest', true, ui('参数配置 SHA-256', 'PIT 与源码血缘')),
+      featureMatrixRef: field('特征矩阵外部引用 URI/路径（仅存引用，严禁内联原始矩阵数组）', { type: 'string', minLength: 1, maxLength: 512 }, true, ui('特征矩阵引用 URI', '引用摘要存储')),
+      featureMatrixDigest: valueField('特征矩阵产物 SHA-256 摘要（仅存引用与摘要）', 'Sha256Digest', true, ui('特征矩阵 SHA-256', '引用摘要存储')),
+      knownAt: sharedField('knownAt', true, ui('版本获知时间', 'PIT 与源码血缘')),
+      createdAt: valueField('因子版本登记创建时间 (UTC)', 'UtcTimestamp', true, ui('创建时间', 'PIT 与源码血缘')),
+      failureRationale: field('证伪失败留痕理由（仅 falsified_retained 时由独立评估官写入，不删除版本）', text, false, ui('证伪留痕说明', '评估与消费台账')),
+      evaluationLedgerJson: field('受治理独立评估记录台账 JSON（保留全部支持与证伪记录及时间戳）', { type: 'string', minLength: 2, maxLength: 32768 }, false, ui('独立评估台账 JSON', '评估与消费台账')),
+      consumptionLedgerJson: field('受治理跨模型消费台账 JSON（仅存 TrainingRun / ModelArtifact URI+SHA-256 / PlaybookProgram 引用摘要）', { type: 'string', minLength: 2, maxLength: 32768 }, false, ui('跨模型消费台账 JSON', '评估与消费台账')),
+      interfaces: {
+        EvidenceBacked: {
+          properties: {
+            evidenceDigest: 'immutabilityDigest',
+            knownAt: 'knownAt',
+          },
+          links: {},
+          actions: {},
+        },
+      },
+    }),
   ],
 );

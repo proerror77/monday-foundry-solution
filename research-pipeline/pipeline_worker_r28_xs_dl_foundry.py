@@ -771,6 +771,8 @@ def export_r28_policy_artifacts(
     min_val_net_sharpe_6bp: float = 0.25,
     min_val_net_ret_6bp_pct: float = 0.0,
     max_val_dd_pct: float = 15.0,
+    feats: dict | None = None,
+    code_commit_sha: str | None = None,
 ) -> dict:
     """Serialize ONLY the validation-selected winning arm's weights + `policy_bundle_v1.json` + manifest.
 
@@ -931,8 +933,36 @@ def export_r28_policy_artifacts(
     pb_path = bdir / "policy_bundle_v1.json"
     pb_path.write_text(json.dumps(policy_bundle, indent=2, sort_keys=True) + "\n")
 
+    factor_lineage_manifest = None
+    factor_lineage_path = None
+    if feats is not None and "tab_52" in feats:
+        v3_rsi_dir = HERE / "v3-rsi"
+        if str(v3_rsi_dir) not in sys.path:
+            sys.path.insert(0, str(v3_rsi_dir))
+        from r28_factor_lineage import emit_r28_factor_lineage_manifest_from_feats
+
+        arm_art_refs = {}
+        for arm_nm, files_map in materialized_by_arm.items():
+            for fname, fmeta in (files_map or {}).items():
+                if fname.endswith((".npz", ".json")) and isinstance(fmeta, dict) and fmeta.get("sha256"):
+                    arm_art_refs[arm_nm] = {
+                        "artifactUri": f"foundry://artifacts/r28/{study_id}/{fname}",
+                        "artifactDigest": fmeta["sha256"],
+                    }
+                    break
+        factor_lineage_path, factor_lineage_manifest = emit_r28_factor_lineage_manifest_from_feats(
+            bdir,
+            study_id=study_id,
+            dataset_snapshot_digest=verified_ds,
+            feats=feats,
+            feature_matrix_ref=f"gs://{PINNED_GCS_BUCKET}/{PINNED_XS_183D_OBJECT}#tab_52",
+            code_commit_sha=code_commit_sha or os.environ.get("MONDAY_CODE_COMMIT_SHA", "848598a996ccd7b863bbca06b51c13620575d12f"),
+            model_artifact_refs=arm_art_refs,
+        )
+
     all_files = {
         pb_path.name: {"sha256": sha256_file(pb_path), "bytes": pb_path.stat().st_size},
+        **({factor_lineage_path.name: {"sha256": sha256_file(factor_lineage_path), "bytes": factor_lineage_path.stat().st_size}} if factor_lineage_path else {}),
         **policy_bundle["winning_artifact_files"],
     }
     manifest = {
@@ -959,6 +989,8 @@ def export_r28_policy_artifacts(
         "manifest": manifest,
         "manifest_path": man_path,
         "policy_bundle_path": pb_path,
+        "factor_lineage_manifest": factor_lineage_manifest,
+        "factor_lineage_path": factor_lineage_path,
     }
 
 
@@ -1091,7 +1123,7 @@ def main():
         xstfm_states = {}
         for sd in seeds:
             mdl_xs, _ = train_xstfm_fold_seed(feats["cs_z_26"], feats["tab_52"], feats["y_cs"], tr_lo, tr_hi, va_lo, va_hi, sd, device, epochs=dl_epochs)
-            pr_va_3 += predict_xstfm_slice(mdl_xs, feats["cs_z_26"], va_lo, va_hi, device) / len(seeds)
+            pr_va_3 += predict_xstfm_slice(mdl_xs, feats["cs_z_26"], feats["tab_52"], va_lo, va_hi, device) / len(seeds)
             pr_oo_3 += predict_xstfm_slice(mdl_xs, feats["cs_z_26"], feats["tab_52"], oo_lo, oo_hi, device) / len(seeds)
             if is_last_fold:
                 xstfm_states[f"xstfm_s{sd}"] = {k: v.detach().cpu().numpy() for k, v in mdl_xs.state_dict().items()}
@@ -1340,6 +1372,7 @@ def main():
         seeds=seeds,
         candidate_evaluations=candidate_evaluations,
         raw_model_state_by_arm=last_fold_raw_models,
+        feats=feats,
     )
     man_path = exported["manifest_path"]
     policy_bundle = exported["policy_bundle"]

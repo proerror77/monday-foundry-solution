@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.10.0",
-  "digest": "a53ec6576a2fb5d7cf0f23183198bd2d1b4733bb9a67114c294e7257b34404ae",
+  "digest": "e13d25dca66c302bd09fc5ff3aea5d0ed52df423f7a7b49334973be903ea78b4",
   "document": {
     "id": "MondayV3",
     "version": "3.10.0",
@@ -1805,6 +1805,8 @@
           "LearningDirective",
           "DecisionObservation",
           "DecisionLog",
+          "Factor",
+          "FactorVersion",
           "StudyStateLog",
           "DecisionLogStateLog"
         ]
@@ -1937,12 +1939,16 @@
           "ast",
           "model",
           "prediction",
-          "nba"
+          "nba",
+          "factor",
+          "lineage"
         ],
         "objects": [
           "Study",
           "ValidationSplit",
           "PlaybookProgram",
+          "Factor",
+          "FactorVersion",
           "LearningDirective",
           "DecisionLog",
           "DecisionObservation",
@@ -1964,6 +1970,9 @@
           "AdvanceStudyState",
           "RegisterValidationSplit",
           "RegisterPlaybookProgram",
+          "RegisterFactor",
+          "RegisterFactorVersion",
+          "RecordModelFactorConsumption",
           "CreateLearningDirective",
           "OpenOperationalReview",
           "SubmitScenarioReview",
@@ -1983,7 +1992,9 @@
           "InspectPredictionResearchDirectives",
           "EvaluateMultipleTestingGate",
           "RecommendNextResearchAxis",
-          "QueryResearchKnowledgeNetwork"
+          "QueryResearchKnowledgeNetwork",
+          "QueryFactorAssets",
+          "QueryModelFactorLineage"
         ],
         "instructions": [
           {
@@ -1993,6 +2004,10 @@
           {
             "function": "QueryResearchKnowledgeNetwork",
             "text": "立项 CreateStudy 前以显式 PIT asOf 调用投研知识网络，在严格先权限/分区/as-of过滤 -> 再语义排序 -> 再逐跳图扩展下召回相似假设、历史失败、支持证据、反例、适用市场条件与不确定度，并写入下一轮假设约束。"
+          },
+          {
+            "function": "QueryFactorAssets",
+            "text": "登记或复用因子资产前先以显式 PIT asOf 检索既有 Factor / FactorVersion 及其证伪留痕，避免重复注册等价因子定义。"
           },
           {
             "function": "RecommendNextResearchAxis",
@@ -2027,11 +2042,15 @@
           "markout",
           "verdict",
           "prediction",
-          "nba"
+          "nba",
+          "factor",
+          "lineage"
         ],
         "objects": [
           "Study",
           "PlaybookProgram",
+          "Factor",
+          "FactorVersion",
           "TradingMandate",
           "EvaluationReport",
           "ValidationSplit",
@@ -2057,6 +2076,8 @@
           "RegisterProtectedWindowBoundary",
           "RecordProgramEvaluationAttestation",
           "ConfirmTradingDecisionOutcome",
+          "UpdateFactorStatus",
+          "RecordFactorEvaluation",
           "CreateLearningDirective",
           "TransitionLearningDirectiveStatus",
           "ApproveScenarioReview",
@@ -2079,7 +2100,9 @@
           "InspectPredictionResearchDirectives",
           "EvaluateMultipleTestingGate",
           "RecommendNextResearchAxis",
-          "QueryResearchKnowledgeNetwork"
+          "QueryResearchKnowledgeNetwork",
+          "QueryFactorAssets",
+          "QueryModelFactorLineage"
         ],
         "instructions": [
           {
@@ -10635,6 +10658,783 @@
         }
       },
       {
+        "apiName": "Factor",
+        "displayName": "因子逻辑资产",
+        "description": "跨模型可复用的稳定因子逻辑定义身份（严格将经济假设、逻辑公式与变换/模型超参解耦，永不删除被证伪因子而是以 falsified_retained 留痕）",
+        "primaryKey": "factorId",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "factorId": {
+            "description": "Stable entity identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "identity",
+                "name": "primary-key"
+              }
+            ],
+            "renderHints": {
+              "label": "唯一标识",
+              "group": "身份标识",
+              "isPrimaryKey": true
+            }
+          },
+          "title": {
+            "description": "Human-readable display name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "identity",
+                "name": "display-title"
+              }
+            ],
+            "renderHints": {
+              "label": "名称",
+              "group": "身份标识",
+              "isTitle": true
+            }
+          },
+          "latestVersionRef": {
+            "description": "最新登记的不可变因子版本指针（O(1) 有界指针）",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "backing-key"
+              }
+            ],
+            "renderHints": {
+              "hidden": true,
+              "navName": "latestVersion",
+              "targetType": "FactorVersion",
+              "cardinality": "one",
+              "backingLink": "FactorLatestVersion",
+              "label": "最新版本",
+              "group": "关联关系"
+            }
+          },
+          "falsifyingEvaluationRef": {
+            "description": "证伪该因子资产的独立评估报告",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "backing-key"
+              }
+            ],
+            "renderHints": {
+              "hidden": true,
+              "navName": "falsifyingEvaluation",
+              "targetType": "EvaluationReport",
+              "cardinality": "one",
+              "backingLink": "FactorFalsifyingEvaluation",
+              "label": "证伪评估报告",
+              "group": "关联关系"
+            }
+          },
+          "falsifyingDirectiveRef": {
+            "description": "沉淀该因子证伪教训的历史指令",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "backing-key"
+              }
+            ],
+            "renderHints": {
+              "hidden": true,
+              "navName": "falsifyingDirective",
+              "targetType": "LearningDirective",
+              "cardinality": "one",
+              "backingLink": "FactorFalsifyingDirective",
+              "label": "证伪教训指令",
+              "group": "关联关系"
+            }
+          },
+          "canonicalSlug": {
+            "description": "因子规范化唯一短名（如 r28_ret_4h）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "renderHints": {
+              "label": "规范短名",
+              "group": "因子定义",
+              "prominent": true
+            }
+          },
+          "family": {
+            "description": "所属因子家族或研究线（如 r28_xs_perp）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "renderHints": {
+              "label": "因子家族",
+              "group": "因子定义",
+              "prominent": true
+            }
+          },
+          "paradigm": {
+            "description": "适用交易范式",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "trend_alpha",
+                "cross_arb_carry",
+                "hft_microstructure",
+                "onchain_mev",
+                "prediction_parity",
+                "risk_rebalance"
+              ]
+            },
+            "required": true,
+            "renderHints": {
+              "label": "适用交易范式",
+              "group": "因子定义"
+            }
+          },
+          "factorCategory": {
+            "description": "经济含义分类",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "price_momentum",
+                "volatility",
+                "funding_carry",
+                "basis_premium",
+                "open_interest",
+                "liquidity_microstructure",
+                "cross_sectional_macro"
+              ]
+            },
+            "required": true,
+            "renderHints": {
+              "label": "因子分类",
+              "group": "因子定义",
+              "prominent": true
+            }
+          },
+          "hypothesis": {
+            "description": "经济学假设与预期收益来源说明（必填非空）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true,
+            "renderHints": {
+              "label": "经济假设与机理",
+              "group": "因子定义"
+            }
+          },
+          "definitionSpecJson": {
+            "description": "规范化逻辑定义 JSON（仅描述输入字段与逻辑公式，严禁混入变换或模型超参）",
+            "schema": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 16384
+            },
+            "required": true,
+            "renderHints": {
+              "label": "逻辑定义规格 JSON",
+              "group": "因子定义"
+            }
+          },
+          "canonicalDefinitionDigest": {
+            "description": "规范化 { family, factorCategory, definitionSpec } 的 SHA-256 摘要（用于去重与身份锚定）",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "逻辑定义 SHA-256",
+              "group": "证据与状态"
+            }
+          },
+          "status": {
+            "description": "因子资产生命周期状态（被证伪后永久保留为 falsified_retained，永不物理删除）",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "active",
+                "deprecated",
+                "falsified_retained"
+              ]
+            },
+            "required": true,
+            "renderHints": {
+              "label": "资产状态",
+              "group": "证据与状态",
+              "prominent": true
+            }
+          },
+          "datasetFamily": {
+            "description": "所属数据集家族标识（跨课题防泄漏与受保护边界投影匹配键）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "renderHints": {
+              "label": "数据集家族",
+              "group": "证据与状态"
+            }
+          },
+          "falsifiedReason": {
+            "description": "被证伪或弃用的原因摘要（falsified_retained 时必填留痕）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false,
+            "renderHints": {
+              "label": "证伪/弃用原因",
+              "group": "证据与状态"
+            }
+          },
+          "knownAt": {
+            "description": "Shared property",
+            "schema": {},
+            "required": true,
+            "sharedProperty": "knownAt",
+            "renderHints": {
+              "label": "系统获知时间",
+              "group": "证据与状态"
+            }
+          },
+          "createdAt": {
+            "description": "因子逻辑资产登记创建时间 (UTC)",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "UtcTimestamp",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "创建时间",
+              "group": "证据与状态"
+            }
+          }
+        },
+        "groups": [
+          "Research"
+        ],
+        "interfaces": {
+          "EvidenceBacked": {
+            "properties": {
+              "evidenceDigest": "canonicalDefinitionDigest",
+              "knownAt": "knownAt"
+            },
+            "links": {},
+            "actions": {}
+          }
+        }
+      },
+      {
+        "apiName": "FactorVersion",
+        "displayName": "不可变因子版本",
+        "description": "绑定严格分离的可执行表达式/变换参数/周期映射、PIT 样本切分与源码/参数/特征矩阵引用摘要的不可变因子实现版本（矩阵与模型仅存引用与 SHA-256 摘要，支持跨模型共享消费与正反向血缘追溯）",
+        "primaryKey": "factorVersionId",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "factorVersionId": {
+            "description": "Stable entity identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "identity",
+                "name": "primary-key"
+              }
+            ],
+            "renderHints": {
+              "label": "唯一标识",
+              "group": "身份标识",
+              "isPrimaryKey": true
+            }
+          },
+          "title": {
+            "description": "Human-readable display name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "identity",
+                "name": "display-title"
+              }
+            ],
+            "renderHints": {
+              "label": "名称",
+              "group": "身份标识",
+              "isTitle": true
+            }
+          },
+          "factorRef": {
+            "description": "归属的稳定因子逻辑资产",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "backing-key"
+              }
+            ],
+            "renderHints": {
+              "hidden": true,
+              "navName": "factor",
+              "targetType": "Factor",
+              "cardinality": "one",
+              "backingLink": "FactorVersionFactor",
+              "label": "所属因子资产",
+              "group": "关联关系"
+            }
+          },
+          "splitRef": {
+            "description": "登记验证绑定的非机密 train/inner_dev 样本切分",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "backing-key"
+              }
+            ],
+            "renderHints": {
+              "hidden": true,
+              "navName": "split",
+              "targetType": "ValidationSplit",
+              "cardinality": "one",
+              "backingLink": "FactorVersionSplit",
+              "label": "绑定样本切分",
+              "group": "关联关系"
+            }
+          },
+          "studyRef": {
+            "description": "孵化该因子版本的投研课题",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "backing-key"
+              }
+            ],
+            "renderHints": {
+              "hidden": true,
+              "navName": "study",
+              "targetType": "Study",
+              "cardinality": "one",
+              "backingLink": "FactorVersionStudy",
+              "label": "来源投研课题",
+              "group": "关联关系"
+            }
+          },
+          "evaluationReportRefs": {
+            "description": "关联的独立 pre_all_costs 评估报告列表",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+              },
+              "uniqueItems": true
+            },
+            "required": false,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "backing-key"
+              }
+            ],
+            "renderHints": {
+              "hidden": true,
+              "navName": "evaluationReports",
+              "targetType": "EvaluationReport",
+              "cardinality": "many",
+              "backingLink": "FactorVersionEvaluations",
+              "label": "独立评估报告",
+              "group": "关联关系"
+            }
+          },
+          "failureDirectiveRef": {
+            "description": "证伪失败留痕关联的历史教训指令",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "backing-key"
+              }
+            ],
+            "renderHints": {
+              "hidden": true,
+              "navName": "failureDirective",
+              "targetType": "LearningDirective",
+              "cardinality": "one",
+              "backingLink": "FactorVersionFailureDirective",
+              "label": "证伪教训指令",
+              "group": "关联关系"
+            }
+          },
+          "consumedByProgramRefs": {
+            "description": "消费该因子版本的策略剧本程序列表",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+              },
+              "uniqueItems": true
+            },
+            "required": false,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "backing-key"
+              }
+            ],
+            "renderHints": {
+              "hidden": true,
+              "navName": "consumedByPrograms",
+              "targetType": "PlaybookProgram",
+              "cardinality": "many",
+              "backingLink": "FactorVersionPrograms",
+              "label": "消费策略剧本",
+              "group": "关联关系"
+            }
+          },
+          "version": {
+            "description": "不可变版本号或标签（如 1.0.0）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "renderHints": {
+              "label": "版本标签",
+              "group": "版本与不可变摘要",
+              "prominent": true
+            }
+          },
+          "immutabilityDigest": {
+            "description": "规范化不可变内容载荷的确定性 SHA-256 摘要（防篡改与跨 ID 去重锚点）",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "不可变内容 SHA-256",
+              "group": "版本与不可变摘要",
+              "prominent": true
+            }
+          },
+          "lifecycleState": {
+            "description": "因子版本评估与留痕状态（仅允许独立评估官推进，绝不篡改不可变内容）",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "registered",
+                "evaluated_supported",
+                "falsified_retained",
+                "superseded"
+              ]
+            },
+            "required": true,
+            "renderHints": {
+              "label": "版本生命周期态",
+              "group": "版本与不可变摘要",
+              "prominent": true
+            }
+          },
+          "expressionKind": {
+            "description": "可执行表达式类别（rust_factor_ast 强制校验 Rust FactorAst 契约）",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "rust_factor_ast",
+                "python_panel_transform"
+              ]
+            },
+            "required": true,
+            "renderHints": {
+              "label": "表达式类型",
+              "group": "表达式与配置分离"
+            }
+          },
+          "expressionAstJson": {
+            "description": "可执行因子表达式 AST JSON（严禁混入策略配置或模型超参）",
+            "schema": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 16384
+            },
+            "required": false,
+            "renderHints": {
+              "label": "可执行表达式 AST JSON",
+              "group": "表达式与配置分离"
+            }
+          },
+          "transformConfigJson": {
+            "description": "显式特征变换参数 JSON（横截面鲁棒 Z / 168h 时序 Z / 截断等，与逻辑定义和 AST 严格分离）",
+            "schema": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 16384
+            },
+            "required": true,
+            "renderHints": {
+              "label": "变换配置参数 JSON",
+              "group": "表达式与配置分离"
+            }
+          },
+          "horizonMappingJson": {
+            "description": "Bar 周期、回望窗口、目标前瞻周期与 Purge 间隔映射 JSON",
+            "schema": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 8192
+            },
+            "required": true,
+            "renderHints": {
+              "label": "周期与预测窗口映射 JSON",
+              "group": "表达式与配置分离"
+            }
+          },
+          "datasetFamily": {
+            "description": "所属数据集家族标识（须与 Factor 与 ValidationSplit 严格一致）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "renderHints": {
+              "label": "数据集家族",
+              "group": "PIT 与源码血缘"
+            }
+          },
+          "codeRepo": {
+            "description": "因子实现代码仓库（如 proerror77/monday-foundry-solution）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "renderHints": {
+              "label": "代码仓库",
+              "group": "PIT 与源码血缘"
+            }
+          },
+          "codeCommitSha": {
+            "description": "因子实现 Git Commit SHA（7-64 位小写十六进制）",
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{7,64}$"
+            },
+            "required": true,
+            "renderHints": {
+              "label": "代码 Commit SHA",
+              "group": "PIT 与源码血缘"
+            }
+          },
+          "codePath": {
+            "description": "因子实现源码路径（如 research-pipeline/pipeline_worker_r28_xs_dl_foundry.py）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "renderHints": {
+              "label": "源码文件路径",
+              "group": "PIT 与源码血缘"
+            }
+          },
+          "codeDigest": {
+            "description": "因子实现源码文件 SHA-256 摘要",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "源码 SHA-256",
+              "group": "PIT 与源码血缘"
+            }
+          },
+          "paramsDigest": {
+            "description": "变换与参数配置 SHA-256 摘要",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "参数配置 SHA-256",
+              "group": "PIT 与源码血缘"
+            }
+          },
+          "featureMatrixRef": {
+            "description": "特征矩阵外部引用 URI/路径（仅存引用，严禁内联原始矩阵数组）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "required": true,
+            "renderHints": {
+              "label": "特征矩阵引用 URI",
+              "group": "引用摘要存储"
+            }
+          },
+          "featureMatrixDigest": {
+            "description": "特征矩阵产物 SHA-256 摘要（仅存引用与摘要）",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "特征矩阵 SHA-256",
+              "group": "引用摘要存储"
+            }
+          },
+          "knownAt": {
+            "description": "Shared property",
+            "schema": {},
+            "required": true,
+            "sharedProperty": "knownAt",
+            "renderHints": {
+              "label": "版本获知时间",
+              "group": "PIT 与源码血缘"
+            }
+          },
+          "createdAt": {
+            "description": "因子版本登记创建时间 (UTC)",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "UtcTimestamp",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "创建时间",
+              "group": "PIT 与源码血缘"
+            }
+          },
+          "failureRationale": {
+            "description": "证伪失败留痕理由（仅 falsified_retained 时由独立评估官写入，不删除版本）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false,
+            "renderHints": {
+              "label": "证伪留痕说明",
+              "group": "评估与消费台账"
+            }
+          },
+          "evaluationLedgerJson": {
+            "description": "受治理独立评估记录台账 JSON（保留全部支持与证伪记录及时间戳）",
+            "schema": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 32768
+            },
+            "required": false,
+            "renderHints": {
+              "label": "独立评估台账 JSON",
+              "group": "评估与消费台账"
+            }
+          },
+          "consumptionLedgerJson": {
+            "description": "受治理跨模型消费台账 JSON（仅存 TrainingRun / ModelArtifact URI+SHA-256 / PlaybookProgram 引用摘要）",
+            "schema": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 32768
+            },
+            "required": false,
+            "renderHints": {
+              "label": "跨模型消费台账 JSON",
+              "group": "评估与消费台账"
+            }
+          }
+        },
+        "groups": [
+          "Research"
+        ],
+        "interfaces": {
+          "EvidenceBacked": {
+            "properties": {
+              "evidenceDigest": "immutabilityDigest",
+              "knownAt": "knownAt"
+            },
+            "links": {},
+            "actions": {}
+          }
+        }
+      },
+      {
         "apiName": "VenueApiSurface",
         "displayName": "交易所接口能力面",
         "description": "交易场所暴露且被 Monday 真实消费的外部 REST/WS/官方公告/规范契约面（常驻运维实体，按 impactScope 绑定业务作用域与契约摘要）",
@@ -15084,6 +15884,132 @@
         }
       },
       {
+        "apiName": "FactorLatestVersion",
+        "description": "最新登记的不可变因子版本指针（O(1) 有界指针）",
+        "from": {
+          "type": "Factor",
+          "name": "latestVersion",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "FactorVersion",
+          "name": "latestForFactors",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "FactorFalsifyingEvaluation",
+        "description": "证伪该因子资产的独立评估报告",
+        "from": {
+          "type": "Factor",
+          "name": "falsifyingEvaluation",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "EvaluationReport",
+          "name": "falsifiedFactors",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "FactorFalsifyingDirective",
+        "description": "沉淀该因子证伪教训的历史指令",
+        "from": {
+          "type": "Factor",
+          "name": "falsifyingDirective",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "LearningDirective",
+          "name": "falsifiedFactors",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "FactorVersionFactor",
+        "description": "归属的稳定因子逻辑资产",
+        "from": {
+          "type": "FactorVersion",
+          "name": "factor",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "Factor",
+          "name": "versions",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "FactorVersionSplit",
+        "description": "登记验证绑定的非机密 train/inner_dev 样本切分",
+        "from": {
+          "type": "FactorVersion",
+          "name": "split",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "ValidationSplit",
+          "name": "factorVersions",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "FactorVersionStudy",
+        "description": "孵化该因子版本的投研课题",
+        "from": {
+          "type": "FactorVersion",
+          "name": "study",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "Study",
+          "name": "factorVersions",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "FactorVersionEvaluations",
+        "description": "关联的独立 pre_all_costs 评估报告列表",
+        "from": {
+          "type": "FactorVersion",
+          "name": "evaluationReports",
+          "cardinality": "many"
+        },
+        "to": {
+          "type": "EvaluationReport",
+          "name": "evaluatedFactorVersions",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "FactorVersionFailureDirective",
+        "description": "证伪失败留痕关联的历史教训指令",
+        "from": {
+          "type": "FactorVersion",
+          "name": "failureDirective",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "LearningDirective",
+          "name": "falsifiedFactorVersions",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "FactorVersionPrograms",
+        "description": "消费该因子版本的策略剧本程序列表",
+        "from": {
+          "type": "FactorVersion",
+          "name": "consumedByPrograms",
+          "cardinality": "many"
+        },
+        "to": {
+          "type": "PlaybookProgram",
+          "name": "consumedFactorVersions",
+          "cardinality": "many"
+        }
+      },
+      {
         "apiName": "VenueApiSurfaceVenue",
         "description": "所属交易场所",
         "from": {
@@ -16984,6 +17910,181 @@
         }
       },
       {
+        "apiName": "QueryFactorAssets",
+        "description": "MondayV3 P2 因子资产与正向血缘只读检索算子：强制显式 PIT asOf、墙钟动态受保护边界投影与零机密行泄漏，按因子/版本返回逻辑定义、表达式/变换/周期映射、支持与证伪留痕（falsified_retained）评估及跨模型消费者",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "asOf"
+          ],
+          "properties": {
+            "asOf": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "factorId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "factorVersionId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "family": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "paradigm": {
+              "type": "string",
+              "enum": [
+                "trend_alpha",
+                "cross_arb_carry",
+                "hft_microstructure",
+                "onchain_mev",
+                "prediction_parity",
+                "risk_rebalance"
+              ]
+            },
+            "factorCategory": {
+              "type": "string",
+              "enum": [
+                "price_momentum",
+                "volatility",
+                "funding_carry",
+                "basis_premium",
+                "open_interest",
+                "liquidity_microstructure",
+                "cross_sectional_macro"
+              ]
+            },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "active",
+                "deprecated",
+                "falsified_retained"
+              ]
+            },
+            "includeFalsified": {
+              "type": "boolean"
+            },
+            "includeContainmentAudit": {
+              "type": "boolean"
+            }
+          }
+        },
+        "returns": {
+          "type": "object"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "factor-lineage-query"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Factor",
+            "FactorVersion",
+            "ValidationSplit",
+            "Study",
+            "EvaluationReport",
+            "LearningDirective",
+            "PlaybookProgram"
+          ]
+        }
+      },
+      {
+        "apiName": "QueryModelFactorLineage",
+        "description": "MondayV3 P2 因子与模型正反向血缘只读检索算子：支持由 ModelArtifact/TrainingRun/PlaybookProgram 反向追溯消费的不可变 FactorVersion 与 Factor，或由 Factor/FactorVersion 正向追溯全部跨模型消费者与评估留痕（严格 PIT asOf 与 MAC 隔离）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "asOf"
+          ],
+          "properties": {
+            "asOf": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "factorId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "factorVersionId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "modelArtifactId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "artifactDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "trainingRunId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "playbookProgramId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "modelFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "studyId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "includeFalsified": {
+              "type": "boolean"
+            },
+            "includeContainmentAudit": {
+              "type": "boolean"
+            }
+          }
+        },
+        "returns": {
+          "type": "object"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "factor-lineage-query"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Factor",
+            "FactorVersion",
+            "ValidationSplit",
+            "Study",
+            "EvaluationReport",
+            "LearningDirective",
+            "PlaybookProgram"
+          ]
+        }
+      },
+      {
         "apiName": "InspectPromotionVelocity",
         "description": "OAG 晋升频率锁（Coach Lock）审计算子：沿 ProcessLog (TradingMandateStateLog) 统计指定组合在滚动冷却窗口内已晋升授权的策略次数与剩余额度，防止高频迭代退化为拟合噪声",
         "parameters": {
@@ -18143,6 +19244,515 @@
             "EvaluationReport",
             "Study",
             "ValidationSplit"
+          ]
+        }
+      },
+      {
+        "apiName": "CanRegisterFactor",
+        "description": "校验因子逻辑资产（Factor）登记：命名空间、经济假设、逻辑定义与变换/超参分离、动态边界投影、幂等复用与跨 ID 定义去重",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "factorId",
+            "canonicalSlug",
+            "title",
+            "family",
+            "paradigm",
+            "factorCategory",
+            "hypothesis",
+            "definitionSpecJson",
+            "datasetFamily",
+            "knownAt"
+          ],
+          "properties": {
+            "factorId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "canonicalSlug": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "family": {
+              "type": "string"
+            },
+            "paradigm": {
+              "type": "string"
+            },
+            "factorCategory": {
+              "type": "string"
+            },
+            "hypothesis": {
+              "type": "string"
+            },
+            "definitionSpecJson": {
+              "type": "string"
+            },
+            "canonicalDefinitionDigest": {
+              "type": "string"
+            },
+            "datasetFamily": {
+              "type": "string"
+            },
+            "knownAt": {
+              "type": "string"
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Factor",
+            "ValidationSplit"
+          ]
+        }
+      },
+      {
+        "apiName": "CanUpdateFactorStatus",
+        "description": "校验独立评估官/操作员对因子资产状态（active / deprecated / falsified_retained）的受控流转（永不删除因子）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "factor",
+            "toStatus"
+          ],
+          "properties": {
+            "factor": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "Factor"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "toStatus": {
+              "type": "string",
+              "enum": [
+                "active",
+                "deprecated",
+                "falsified_retained"
+              ]
+            },
+            "falsifiedReason": {
+              "type": "string"
+            },
+            "falsifyingEvaluation": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "EvaluationReport"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "falsifyingDirective": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "LearningDirective"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Factor",
+            "EvaluationReport",
+            "ValidationSplit",
+            "LearningDirective"
+          ]
+        }
+      },
+      {
+        "apiName": "CanRegisterFactorVersion",
+        "description": "校验不可变因子版本（FactorVersion）登记：父 Factor 存在、表达式与配置分离、合法 train/inner_dev 切分与动态边界、引用摘要存储、不可变性与跨 ID 去重",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "factorVersionId",
+            "factorRef",
+            "version",
+            "title",
+            "expressionKind",
+            "transformConfigJson",
+            "horizonMappingJson",
+            "datasetFamily",
+            "splitRef",
+            "codeRepo",
+            "codeCommitSha",
+            "codePath",
+            "codeDigest",
+            "paramsDigest",
+            "featureMatrixRef",
+            "featureMatrixDigest",
+            "knownAt"
+          ],
+          "properties": {
+            "factorVersionId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "factorRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "version": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "expressionKind": {
+              "type": "string"
+            },
+            "expressionAstJson": {
+              "type": "string"
+            },
+            "transformConfigJson": {
+              "type": "string"
+            },
+            "horizonMappingJson": {
+              "type": "string"
+            },
+            "datasetFamily": {
+              "type": "string"
+            },
+            "splitRef": {
+              "type": "string"
+            },
+            "studyRef": {
+              "type": "string"
+            },
+            "codeRepo": {
+              "type": "string"
+            },
+            "codeCommitSha": {
+              "type": "string"
+            },
+            "codePath": {
+              "type": "string"
+            },
+            "codeDigest": {
+              "type": "string"
+            },
+            "paramsDigest": {
+              "type": "string"
+            },
+            "featureMatrixRef": {
+              "type": "string"
+            },
+            "featureMatrixDigest": {
+              "type": "string"
+            },
+            "immutabilityDigest": {
+              "type": "string"
+            },
+            "knownAt": {
+              "type": "string"
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Factor",
+            "FactorVersion",
+            "ValidationSplit",
+            "Study"
+          ]
+        }
+      },
+      {
+        "apiName": "CanRecordModelFactorConsumption",
+        "description": "校验跨模型（TrainingRun / ModelArtifact URI+SHA-256 / PlaybookProgram）消费不可变 FactorVersion 的血缘完整性与仅存引用摘要约束",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "factorVersion",
+            "consumerKind",
+            "consumerId",
+            "modelFamily",
+            "datasetFamily",
+            "recordedAt"
+          ],
+          "properties": {
+            "factorVersion": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "FactorVersion"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "consumerKind": {
+              "type": "string"
+            },
+            "consumerId": {
+              "type": "string"
+            },
+            "modelFamily": {
+              "type": "string"
+            },
+            "trainingRunResourceId": {
+              "type": "string"
+            },
+            "modelArtifactResourceId": {
+              "type": "string"
+            },
+            "artifactUri": {
+              "type": "string"
+            },
+            "artifactDigest": {
+              "type": "string"
+            },
+            "playbookProgram": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "PlaybookProgram"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "studyRef": {
+              "type": "string"
+            },
+            "datasetFamily": {
+              "type": "string"
+            },
+            "consumedFeatureNames": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "recordedAt": {
+              "type": "string"
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "FactorVersion",
+            "ValidationSplit",
+            "Study",
+            "PlaybookProgram"
+          ]
+        }
+      },
+      {
+        "apiName": "CanRecordFactorEvaluation",
+        "description": "校验独立评估官向不可变 FactorVersion 挂载无标记 pre_all_costs 评估报告与证伪留痕（严禁投研越权、严禁篡改不可变字段）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "factorVersion",
+            "evaluationReport",
+            "lifecycleState",
+            "evaluatedAt"
+          ],
+          "properties": {
+            "factorVersion": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "FactorVersion"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "evaluationReport": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "EvaluationReport"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "lifecycleState": {
+              "type": "string",
+              "enum": [
+                "evaluated_supported",
+                "falsified_retained",
+                "superseded"
+              ]
+            },
+            "failureDirective": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "LearningDirective"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "failureRationale": {
+              "type": "string"
+            },
+            "evaluatedAt": {
+              "type": "string"
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Factor",
+            "FactorVersion",
+            "EvaluationReport",
+            "ValidationSplit",
+            "LearningDirective",
+            "Study"
           ]
         }
       },
@@ -22225,6 +23835,590 @@
             "DecisionOutcomeObservation"
           ]
         }
+      },
+      {
+        "apiName": "RegisterFactor",
+        "description": "原子创建或幂等复用稳定因子逻辑资产（Factor）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "factorId",
+            "canonicalSlug",
+            "title",
+            "family",
+            "paradigm",
+            "factorCategory",
+            "hypothesis",
+            "definitionSpecJson",
+            "datasetFamily",
+            "knownAt"
+          ],
+          "properties": {
+            "factorId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "canonicalSlug": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "family": {
+              "type": "string"
+            },
+            "paradigm": {
+              "type": "string"
+            },
+            "factorCategory": {
+              "type": "string"
+            },
+            "hypothesis": {
+              "type": "string"
+            },
+            "definitionSpecJson": {
+              "type": "string"
+            },
+            "canonicalDefinitionDigest": {
+              "type": "string"
+            },
+            "datasetFamily": {
+              "type": "string"
+            },
+            "knownAt": {
+              "type": "string"
+            },
+            "createdAt": {
+              "type": "string"
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "Factor"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true,
+        "dependencies": {
+          "objectTypes": [
+            "Factor"
+          ]
+        }
+      },
+      {
+        "apiName": "UpdateFactorStatus",
+        "description": "受控更新因子逻辑资产状态并挂载证伪留痕关联边（绝不删除因子）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "factor",
+            "toStatus"
+          ],
+          "properties": {
+            "factor": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "Factor"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "toStatus": {
+              "type": "string",
+              "enum": [
+                "active",
+                "deprecated",
+                "falsified_retained"
+              ]
+            },
+            "falsifiedReason": {
+              "type": "string"
+            },
+            "falsifyingEvaluation": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "EvaluationReport"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "falsifyingDirective": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "LearningDirective"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "Factor"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true,
+        "dependencies": {
+          "objectTypes": [
+            "Factor",
+            "EvaluationReport",
+            "LearningDirective"
+          ]
+        }
+      },
+      {
+        "apiName": "RegisterFactorVersion",
+        "description": "原子创建或幂等复用不可变因子版本（FactorVersion）并维护父 Factor 的 latestVersion 指针",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "factorVersionId",
+            "factorRef",
+            "version",
+            "title",
+            "expressionKind",
+            "transformConfigJson",
+            "horizonMappingJson",
+            "datasetFamily",
+            "splitRef",
+            "codeRepo",
+            "codeCommitSha",
+            "codePath",
+            "codeDigest",
+            "paramsDigest",
+            "featureMatrixRef",
+            "featureMatrixDigest",
+            "knownAt"
+          ],
+          "properties": {
+            "factorVersionId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "factorRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "version": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "expressionKind": {
+              "type": "string"
+            },
+            "expressionAstJson": {
+              "type": "string"
+            },
+            "transformConfigJson": {
+              "type": "string"
+            },
+            "horizonMappingJson": {
+              "type": "string"
+            },
+            "datasetFamily": {
+              "type": "string"
+            },
+            "splitRef": {
+              "type": "string"
+            },
+            "studyRef": {
+              "type": "string"
+            },
+            "codeRepo": {
+              "type": "string"
+            },
+            "codeCommitSha": {
+              "type": "string"
+            },
+            "codePath": {
+              "type": "string"
+            },
+            "codeDigest": {
+              "type": "string"
+            },
+            "paramsDigest": {
+              "type": "string"
+            },
+            "featureMatrixRef": {
+              "type": "string"
+            },
+            "featureMatrixDigest": {
+              "type": "string"
+            },
+            "immutabilityDigest": {
+              "type": "string"
+            },
+            "knownAt": {
+              "type": "string"
+            },
+            "createdAt": {
+              "type": "string"
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "FactorVersion"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true,
+        "dependencies": {
+          "objectTypes": [
+            "Factor",
+            "FactorVersion",
+            "ValidationSplit",
+            "Study"
+          ]
+        }
+      },
+      {
+        "apiName": "RecordModelFactorConsumption",
+        "description": "向不可变因子版本（FactorVersion）追加跨模型引用摘要消费台账与 PlaybookProgram 关联边（不修改任何不可变字段）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "factorVersion",
+            "consumerKind",
+            "consumerId",
+            "modelFamily",
+            "datasetFamily",
+            "recordedAt"
+          ],
+          "properties": {
+            "factorVersion": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "FactorVersion"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "consumerKind": {
+              "type": "string"
+            },
+            "consumerId": {
+              "type": "string"
+            },
+            "modelFamily": {
+              "type": "string"
+            },
+            "armName": {
+              "type": "string"
+            },
+            "trainingRunResourceId": {
+              "type": "string"
+            },
+            "modelArtifactResourceId": {
+              "type": "string"
+            },
+            "artifactUri": {
+              "type": "string"
+            },
+            "artifactDigest": {
+              "type": "string"
+            },
+            "playbookProgram": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "PlaybookProgram"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "studyRef": {
+              "type": "string"
+            },
+            "datasetFamily": {
+              "type": "string"
+            },
+            "consumedFeatureNames": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "recordedAt": {
+              "type": "string"
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "FactorVersion"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true,
+        "dependencies": {
+          "objectTypes": [
+            "FactorVersion",
+            "PlaybookProgram"
+          ]
+        }
+      },
+      {
+        "apiName": "RecordFactorEvaluation",
+        "description": "向不可变因子版本（FactorVersion）追加无标记 pre_all_costs 独立评估台账、推进 lifecycleState 并可选联动更新父 Factor 状态（不修改任何不可变字段）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "factorVersion",
+            "evaluationReport",
+            "lifecycleState",
+            "evaluatedAt"
+          ],
+          "properties": {
+            "factorVersion": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "FactorVersion"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "evaluationReport": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "EvaluationReport"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "lifecycleState": {
+              "type": "string",
+              "enum": [
+                "evaluated_supported",
+                "falsified_retained",
+                "superseded"
+              ]
+            },
+            "failureDirective": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "LearningDirective"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "failureRationale": {
+              "type": "string"
+            },
+            "updateFactorStatus": {
+              "type": "boolean"
+            },
+            "evaluatedAt": {
+              "type": "string"
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "FactorVersion"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true,
+        "dependencies": {
+          "objectTypes": [
+            "Factor",
+            "FactorVersion",
+            "EvaluationReport",
+            "LearningDirective"
+          ]
+        }
       }
     ],
     "actionTypes": [
@@ -25880,6 +28074,744 @@
           }
         ],
         "function": "AdvancePositionGroup"
+      },
+      {
+        "apiName": "RegisterFactor",
+        "description": "受治理登记稳定因子逻辑资产（Factor）：强校验经济假设、逻辑定义与变换/模型超参分离、有效动态受保护边界投影及跨 ID 去重（同 factorId 完全一致则幂等 no-op，冲突或跨 ID 重复定义一律 409 拒绝）",
+        "typeClasses": [
+          {
+            "kind": "domain",
+            "name": "research"
+          }
+        ],
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "factorId",
+            "canonicalSlug",
+            "title",
+            "family",
+            "paradigm",
+            "factorCategory",
+            "hypothesis",
+            "definitionSpecJson",
+            "datasetFamily",
+            "knownAt"
+          ],
+          "properties": {
+            "factorId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "canonicalSlug": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "family": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "paradigm": {
+              "type": "string"
+            },
+            "factorCategory": {
+              "type": "string"
+            },
+            "hypothesis": {
+              "type": "string",
+              "maxLength": 4000
+            },
+            "definitionSpecJson": {
+              "type": "string",
+              "maxLength": 262144
+            },
+            "canonicalDefinitionDigest": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "datasetFamily": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "knownAt": {
+              "type": "string",
+              "maxLength": 80
+            },
+            "createdAt": {
+              "type": "string",
+              "maxLength": 80
+            }
+          }
+        },
+        "objectParameters": {},
+        "submissionCriteria": [
+          {
+            "function": "CanRegisterFactor",
+            "arguments": {
+              "factorId": {
+                "parameter": "factorId"
+              },
+              "canonicalSlug": {
+                "parameter": "canonicalSlug"
+              },
+              "title": {
+                "parameter": "title"
+              },
+              "family": {
+                "parameter": "family"
+              },
+              "paradigm": {
+                "parameter": "paradigm"
+              },
+              "factorCategory": {
+                "parameter": "factorCategory"
+              },
+              "hypothesis": {
+                "parameter": "hypothesis"
+              },
+              "definitionSpecJson": {
+                "parameter": "definitionSpecJson"
+              },
+              "canonicalDefinitionDigest": {
+                "parameter": "canonicalDefinitionDigest"
+              },
+              "datasetFamily": {
+                "parameter": "datasetFamily"
+              },
+              "knownAt": {
+                "parameter": "knownAt"
+              }
+            },
+            "message": "因子逻辑资产登记未通过门禁：须属治理命名空间、经济假设非空、逻辑定义严禁混入变换/模型超参或原始矩阵、所属 datasetFamily 存在未过期受保护边界投影，且不可覆写或跨 ID 重复注册等价因子定义"
+          }
+        ],
+        "function": "RegisterFactor"
+      },
+      {
+        "apiName": "UpdateFactorStatus",
+        "description": "由独立评估官或主控操作员受控更新因子资产状态（active / deprecated / falsified_retained），永不物理删除已证伪因子并可挂载证伪评估报告与教训指令",
+        "typeClasses": [
+          {
+            "kind": "domain",
+            "name": "research"
+          }
+        ],
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "factor",
+            "toStatus"
+          ],
+          "properties": {
+            "factor": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "Factor"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "toStatus": {
+              "type": "string",
+              "enum": [
+                "active",
+                "deprecated",
+                "falsified_retained"
+              ]
+            },
+            "falsifiedReason": {
+              "type": "string",
+              "maxLength": 4000
+            },
+            "falsifyingEvaluation": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "EvaluationReport"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "falsifyingDirective": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "LearningDirective"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            }
+          }
+        },
+        "objectParameters": {
+          "factor": "Factor"
+        },
+        "submissionCriteria": [
+          {
+            "function": "CanUpdateFactorStatus",
+            "arguments": {
+              "factor": {
+                "parameter": "factor"
+              },
+              "toStatus": {
+                "parameter": "toStatus"
+              },
+              "falsifiedReason": {
+                "parameter": "falsifiedReason"
+              },
+              "falsifyingEvaluation": {
+                "parameter": "falsifyingEvaluation"
+              },
+              "falsifyingDirective": {
+                "parameter": "falsifyingDirective"
+              }
+            },
+            "message": "因子状态流转被门禁阻断：目标因子须存在、置为 falsified_retained 必须填写非空证伪原因且关联评估报告/教训指令必须为无标记许可对象"
+          }
+        ],
+        "function": "UpdateFactorStatus"
+      },
+      {
+        "apiName": "RegisterFactorVersion",
+        "description": "受治理登记不可变因子实现版本（FactorVersion）：强校验父 Factor、表达式与配置分离（rust_factor_ast 强校验 Rust FactorAst）、合法非机密 train/inner_dev 切分与动态边界投影、仅存引用与 SHA-256 摘要（拒收原始矩阵/模型权重）、严格不可变性及跨 ID 去重",
+        "typeClasses": [
+          {
+            "kind": "domain",
+            "name": "research"
+          }
+        ],
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "factorVersionId",
+            "factorRef",
+            "version",
+            "title",
+            "expressionKind",
+            "transformConfigJson",
+            "horizonMappingJson",
+            "datasetFamily",
+            "splitRef",
+            "codeRepo",
+            "codeCommitSha",
+            "codePath",
+            "codeDigest",
+            "paramsDigest",
+            "featureMatrixRef",
+            "featureMatrixDigest",
+            "knownAt"
+          ],
+          "properties": {
+            "factorVersionId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "factorRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "version": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "expressionKind": {
+              "type": "string"
+            },
+            "expressionAstJson": {
+              "type": "string",
+              "maxLength": 262144
+            },
+            "transformConfigJson": {
+              "type": "string",
+              "maxLength": 262144
+            },
+            "horizonMappingJson": {
+              "type": "string",
+              "maxLength": 262144
+            },
+            "datasetFamily": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "splitRef": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "studyRef": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "codeRepo": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "codeCommitSha": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "codePath": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "codeDigest": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "paramsDigest": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "featureMatrixRef": {
+              "type": "string",
+              "maxLength": 262144
+            },
+            "featureMatrixDigest": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "immutabilityDigest": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "knownAt": {
+              "type": "string",
+              "maxLength": 80
+            },
+            "createdAt": {
+              "type": "string",
+              "maxLength": 80
+            }
+          }
+        },
+        "objectParameters": {},
+        "submissionCriteria": [
+          {
+            "function": "CanRegisterFactorVersion",
+            "arguments": {
+              "factorVersionId": {
+                "parameter": "factorVersionId"
+              },
+              "factorRef": {
+                "parameter": "factorRef"
+              },
+              "version": {
+                "parameter": "version"
+              },
+              "title": {
+                "parameter": "title"
+              },
+              "expressionKind": {
+                "parameter": "expressionKind"
+              },
+              "expressionAstJson": {
+                "parameter": "expressionAstJson"
+              },
+              "transformConfigJson": {
+                "parameter": "transformConfigJson"
+              },
+              "horizonMappingJson": {
+                "parameter": "horizonMappingJson"
+              },
+              "datasetFamily": {
+                "parameter": "datasetFamily"
+              },
+              "splitRef": {
+                "parameter": "splitRef"
+              },
+              "studyRef": {
+                "parameter": "studyRef"
+              },
+              "codeRepo": {
+                "parameter": "codeRepo"
+              },
+              "codeCommitSha": {
+                "parameter": "codeCommitSha"
+              },
+              "codePath": {
+                "parameter": "codePath"
+              },
+              "codeDigest": {
+                "parameter": "codeDigest"
+              },
+              "paramsDigest": {
+                "parameter": "paramsDigest"
+              },
+              "featureMatrixRef": {
+                "parameter": "featureMatrixRef"
+              },
+              "featureMatrixDigest": {
+                "parameter": "featureMatrixDigest"
+              },
+              "immutabilityDigest": {
+                "parameter": "immutabilityDigest"
+              },
+              "knownAt": {
+                "parameter": "knownAt"
+              }
+            },
+            "message": "不可变因子版本登记被门禁阻断：须绑定真实父 Factor、无标记 train/inner_dev 切分与未过期受保护边界投影、通过表达式与配置分离及引用摘要校验，且严禁篡改既有不可变版本或跨 ID 重复注册等价版本"
+          }
+        ],
+        "function": "RegisterFactorVersion"
+      },
+      {
+        "apiName": "RecordModelFactorConsumption",
+        "description": "受治理登记跨模型对不可变因子版本（FactorVersion）的消费血缘（支持 TrainingRun / ModelArtifact URI+SHA-256 / PlaybookProgram，严禁内联模型权重，绝不篡改不可变因子字段）",
+        "typeClasses": [
+          {
+            "kind": "domain",
+            "name": "research"
+          }
+        ],
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "factorVersion",
+            "consumerKind",
+            "consumerId",
+            "modelFamily",
+            "datasetFamily",
+            "recordedAt"
+          ],
+          "properties": {
+            "factorVersion": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "FactorVersion"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "consumerKind": {
+              "type": "string"
+            },
+            "consumerId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "modelFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "armName": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "trainingRunResourceId": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "modelArtifactResourceId": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "artifactUri": {
+              "type": "string",
+              "maxLength": 262144
+            },
+            "artifactDigest": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "playbookProgram": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "PlaybookProgram"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "studyRef": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "datasetFamily": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "consumedFeatureNames": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "maxItems": 128
+            },
+            "recordedAt": {
+              "type": "string",
+              "maxLength": 80
+            }
+          }
+        },
+        "objectParameters": {
+          "factorVersion": "FactorVersion"
+        },
+        "submissionCriteria": [
+          {
+            "function": "CanRecordModelFactorConsumption",
+            "arguments": {
+              "factorVersion": {
+                "parameter": "factorVersion"
+              },
+              "consumerKind": {
+                "parameter": "consumerKind"
+              },
+              "consumerId": {
+                "parameter": "consumerId"
+              },
+              "modelFamily": {
+                "parameter": "modelFamily"
+              },
+              "trainingRunResourceId": {
+                "parameter": "trainingRunResourceId"
+              },
+              "modelArtifactResourceId": {
+                "parameter": "modelArtifactResourceId"
+              },
+              "artifactUri": {
+                "parameter": "artifactUri"
+              },
+              "artifactDigest": {
+                "parameter": "artifactDigest"
+              },
+              "playbookProgram": {
+                "parameter": "playbookProgram"
+              },
+              "studyRef": {
+                "parameter": "studyRef"
+              },
+              "datasetFamily": {
+                "parameter": "datasetFamily"
+              },
+              "consumedFeatureNames": {
+                "parameter": "consumedFeatureNames"
+              },
+              "recordedAt": {
+                "parameter": "recordedAt"
+              }
+            },
+            "message": "跨模型因子消费登记被门禁阻断：目标 FactorVersion 须存在且边界有效、datasetFamily 须严格一致、ModelArtifact 必须提供合法引用 URI 与 64 位 SHA-256 摘要（严禁内联权重）、且不可篡改已登记消费摘要"
+          }
+        ],
+        "function": "RecordModelFactorConsumption"
+      },
+      {
+        "apiName": "RecordFactorEvaluation",
+        "description": "由独立评估官或主控操作员向不可变因子版本（FactorVersion）挂载无标记 pre_all_costs 独立评估报告并推进评估/证伪留痕状态（严禁投研智能体越权写入，永不删除失败版本或篡改不可变内容）",
+        "typeClasses": [
+          {
+            "kind": "domain",
+            "name": "research"
+          }
+        ],
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "factorVersion",
+            "evaluationReport",
+            "lifecycleState",
+            "evaluatedAt"
+          ],
+          "properties": {
+            "factorVersion": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "FactorVersion"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "evaluationReport": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "EvaluationReport"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "lifecycleState": {
+              "type": "string",
+              "enum": [
+                "evaluated_supported",
+                "falsified_retained",
+                "superseded"
+              ]
+            },
+            "failureDirective": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "LearningDirective"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "failureRationale": {
+              "type": "string",
+              "maxLength": 4000
+            },
+            "updateFactorStatus": {
+              "type": "boolean"
+            },
+            "evaluatedAt": {
+              "type": "string",
+              "maxLength": 80
+            }
+          }
+        },
+        "objectParameters": {
+          "factorVersion": "FactorVersion",
+          "evaluationReport": "EvaluationReport"
+        },
+        "submissionCriteria": [
+          {
+            "function": "CanRecordFactorEvaluation",
+            "arguments": {
+              "factorVersion": {
+                "parameter": "factorVersion"
+              },
+              "evaluationReport": {
+                "parameter": "evaluationReport"
+              },
+              "lifecycleState": {
+                "parameter": "lifecycleState"
+              },
+              "failureDirective": {
+                "parameter": "failureDirective"
+              },
+              "failureRationale": {
+                "parameter": "failureRationale"
+              },
+              "evaluatedAt": {
+                "parameter": "evaluatedAt"
+              }
+            },
+            "message": "因子独立评估登记被门禁阻断：仅限独立评估官或操作员挂载无标记 pre_all_costs 评估报告（绑定合法 train/inner_dev 切分与未过期边界投影），且 falsified_retained 必须附带非空证伪原因"
+          }
+        ],
+        "function": "RecordFactorEvaluation"
       }
     ],
     "dataSources": [

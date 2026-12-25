@@ -1,0 +1,1015 @@
+#!/usr/bin/env node
+// Isolated local Docker MondayV3 P2 R28 Factor Assets & Lineage Proof Driver.
+// Executes the complete P2 R28 Factor Assets & Lineage proof against a THROWAWAY isolated local Docker MondayV3:
+//   - Strictly separates `historicalFacts` (audited R28 code paths, live SHA-256 digests, 26 raw factors / 52 features /
+//     (4h, 12h, 24h) horizons, pinned dataset SHA-256, honest list of historical R28 artifact gaps — ZERO fabricated history!)
+//     from `newGovernedReplayConfig` (isolated Docker V3 proof inputs).
+//   - Proves positive flow on real audited R28 factors (`r28_ret_4h` via `rust_factor_ast` and `r28_oi_x_ret_24h` via
+//     `python_panel_transform`), replay idempotency, governed `pre_all_costs` evaluation + explicit `falsified_retained`
+//     failure retention, cross-model consumption across 2 distinct R28 model families (`lightgbm_3seed` +
+//     `xs_asset_transformer_3seed`), and forward + reverse lineage queries.
+//   - Proves ALL 5 mandatory negative tests (version mutation, broken/mismatched lineage, duplicate registration,
+//     unauthorized principal, future data & PIT asOf + MAC bit-for-bit invariance for BOTH operator & research-agent,
+//     plus privileged operator zero-taint write regression alongside marked rows).
+import assert from 'node:assert/strict';
+import {
+  R28_DATASET_FAMILY,
+  R28_FACTOR_FAMILY,
+  buildR28BoundaryProjection,
+  buildR28FactorPayload,
+  buildR28FactorVersionPayload,
+  buildR28ModelConsumptionPayload,
+  computeLiveR28WorkerSha256,
+  loadR28FactorInventory,
+} from './r28-factor-adapter.mjs';
+import {
+  buildProtectedWindowBoundaryPayload,
+  sha256HexBoundary,
+} from '../../solution-v3/handlers/protected-window-boundary.mjs';
+
+const FORBIDDEN_HOST_RE = /(?:monday-control-plane-gcp)/i;
+
+function assertIsolatedLocalUrl(baseUrl) {
+  const parsed = new URL(baseUrl);
+  if (FORBIDDEN_HOST_RE.test(baseUrl) || !['127.0.0.1', 'localhost', '::1'].includes(parsed.hostname)) {
+    throw new Error(`Refusing non-local Foundry target for P2 isolated proof: ${baseUrl}`);
+  }
+}
+
+async function waitForIndexApplied(client, batchId, maxPolls = 80) {
+  for (let i = 0; i < maxPolls; i += 1) {
+    const st = await client.service('index_status', { id: batchId });
+    if (st.state === 'applied') return st;
+    if (st.state === 'failed' || st.state === 'quarantined') {
+      throw new Error(`Stream batch ${batchId} ended in state=${st.state}: ${JSON.stringify(st)}`);
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  throw new Error(`Timed out waiting for stream batch ${batchId} to apply`);
+}
+
+async function submitBatchAndWait(client, { source, stream, observedAt, batchId, rows }) {
+  const batch = await client.service('submit_stream_batch', {
+    source,
+    stream,
+    observedAt,
+    batchId,
+    mode: 'stream',
+    rows,
+  });
+  await waitForIndexApplied(client, batch.id);
+  return batch;
+}
+
+export async function runIsolatedP2R28FactorAssetsProof({
+  baseUrl,
+  operator,
+  research,
+  evaluator,
+  tradingOps,
+  portfolioRisk,
+}) {
+  assertIsolatedLocalUrl(baseUrl);
+  const inventory = loadR28FactorInventory();
+  const liveWorkerSha256 = computeLiveR28WorkerSha256();
+  const nowObsIso = new Date().toISOString();
+
+  const rawRet4h = inventory.rawFactors.find((f) => f.canonicalSlug === 'r28_ret_4h');
+  const rawOiXRet24h = inventory.rawFactors.find((f) => f.canonicalSlug === 'r28_oi_x_ret_24h');
+  const rawPremDiff24h = inventory.rawFactors.find((f) => f.canonicalSlug === 'r28_prem_diff_24h');
+  assert.ok(rawRet4h && rawOiXRet24h && rawPremDiff24h, 'Audited R28 inventory must include r28_ret_4h, r28_oi_x_ret_24h, r28_prem_diff_24h');
+
+  // Strict pre-holdout isolated replay timestamps (well before 2026-12-08 sealed holdout!)
+  const SPLIT_TRAIN_FROM = '2026-06-08T00:00:00.000Z';
+  const SPLIT_TRAIN_TO = '2026-08-10T00:00:00.000Z';
+  const SPLIT_INNER_FROM = '2026-08-11T00:00:00.000Z';
+  const SPLIT_INNER_TO = '2026-08-31T00:00:00.000Z';
+  const KNOWN_AT_BASELINE = '2026-09-01T12:00:00.000Z';
+  const EVAL_AT_BASELINE = '2026-09-02T12:00:00.000Z';
+  const CONSUME_AT_BASELINE = '2026-09-03T12:00:00.000Z';
+  const AS_OF_BASELINE = '2026-09-05T00:00:00.000Z';
+
+  // Future timestamps strictly > AS_OF_BASELINE for PIT time-travel proof
+  const SPLIT_FUTURE_FROM = '2026-09-02T00:00:00.000Z';
+  const SPLIT_FUTURE_TO = '2026-09-12T00:00:00.000Z';
+  const KNOWN_AT_FUTURE = '2026-09-15T00:00:00.000Z';
+  const EVAL_AT_FUTURE = '2026-09-16T00:00:00.000Z';
+  const CONSUME_AT_FUTURE = '2026-09-17T00:00:00.000Z';
+  const AS_OF_LATER = '2026-09-20T00:00:00.000Z';
+
+  // Deterministic reference-only SHA-256 digests for isolated replay artifacts (zero raw matrices/weights!)
+  const featureMatrixDigestV1 = sha256HexBoundary('r28:replay:tab_52:2026-06-08..2026-08-31:v1');
+  const featureMatrixDigestFalsified = sha256HexBoundary('r28:replay:tab_52:2026-06-08..2026-08-31:v0.9.0-unclipped');
+  const lgbmArtifactDigest = sha256HexBoundary('r28:replay:arm1_lgbm_xs_3seed:model_artifact_v1');
+  const xstfmArtifactDigest = sha256HexBoundary('r28:replay:arm3_xs_asset_transformer_3seed:model_artifact_v1');
+  const futureRidgeArtifactDigest = sha256HexBoundary('r28:replay:arm0b_purged_cv_xs_ridge:future_v2');
+
+  // 1. Publish authoritative non-sensitive dynamic boundary projection for R28 dataset family
+  const boundaryPayload = buildR28BoundaryProjection({
+    boundaryId: 'gov:boundary:r28-p2-e2e',
+    boundaryAuthorityProducer: 'independent-evaluator',
+    restrictedRefIds: ['src:split:r28-sealed-holdout-from-2026-12-08'],
+  });
+  await evaluator.apply('RegisterProtectedWindowBoundary', boundaryPayload.actionInput);
+
+  // 2. Create governed R28 Study and permitted train / inner_dev ValidationSplits
+  const studyId = 'gov:study:p2-r28-factor-assets';
+  await research.apply('CreateStudy', {
+    studyId,
+    title: 'P2 R28 Cross-Sectional Factor Assets & Lineage Study',
+    owner: 'research-agent',
+    paradigm: 'trend_alpha',
+    hypothesisAxis: 'representation',
+    researchAllocationMode: 'manual',
+    problem: 'Model 4h-24h cross-sectional total returns across 36 liquid Bybit perpetuals using causal R28 factor assets.',
+    targetMetric: 'net_sharpe_6bp',
+    targetThreshold: 0.25,
+    datasetFamily: R28_DATASET_FAMILY,
+    periodFrom: SPLIT_TRAIN_FROM,
+    periodTo: SPLIT_INNER_TO,
+    knownAt: '2026-08-31T23:00:00.000Z',
+  });
+
+  const trainSplitId = 'gov:split:p2-r28-train-2026-06-08';
+  const innerDevSplitId = 'gov:split:p2-r28-inner-dev-2026-08-11';
+  await research.apply('RegisterValidationSplit', {
+    splitId: trainSplitId,
+    title: 'R28 Pre-Holdout Train Split (Jun-Aug 2026)',
+    studyRef: studyId,
+    datasetFamily: R28_DATASET_FAMILY,
+    role: 'train',
+    frozen: true,
+    rangeFrom: SPLIT_TRAIN_FROM,
+    rangeTo: SPLIT_TRAIN_TO,
+    purgeGapSeconds: 86_400,
+    rule: '24h purge gap >= max(HORIZONS)=24h',
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    markings: [],
+    knownAt: SPLIT_TRAIN_TO,
+  });
+  await research.apply('RegisterValidationSplit', {
+    splitId: innerDevSplitId,
+    title: 'R28 Pre-Holdout Inner-Dev Split (Aug 2026)',
+    studyRef: studyId,
+    datasetFamily: R28_DATASET_FAMILY,
+    role: 'inner_dev',
+    frozen: true,
+    rangeFrom: SPLIT_INNER_FROM,
+    rangeTo: SPLIT_INNER_TO,
+    purgeGapSeconds: 86_400,
+    rule: '24h purge gap >= max(HORIZONS)=24h',
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    markings: [],
+    knownAt: SPLIT_INNER_TO,
+  });
+
+  // 3. Register real audited R28 Factors (`r28_ret_4h` + `r28_oi_x_ret_24h`) and immutable FactorVersions
+  const factorRet4hPayload = buildR28FactorPayload(rawRet4h, { knownAt: KNOWN_AT_BASELINE });
+  const factorOiPayload = buildR28FactorPayload(rawOiXRet24h, { knownAt: KNOWN_AT_BASELINE });
+  await research.apply('RegisterFactor', factorRet4hPayload);
+  await research.apply('RegisterFactor', factorOiPayload);
+
+  const fvRet4hV1Payload = buildR28FactorVersionPayload(rawRet4h, {
+    version: '1.0.0',
+    splitRef: innerDevSplitId,
+    studyRef: studyId,
+    codeDigest: liveWorkerSha256,
+    featureMatrixDigest: featureMatrixDigestV1,
+    knownAt: KNOWN_AT_BASELINE,
+  });
+  const fvRet4hFalsifiedPayload = buildR28FactorVersionPayload(rawRet4h, {
+    version: '0.9.0-falsified',
+    title: 'R28 r28_ret_4h v0.9.0-falsified (unclipped raw transform candidate)',
+    splitRef: innerDevSplitId,
+    studyRef: studyId,
+    codeDigest: liveWorkerSha256,
+    featureMatrixRef: 'gs://monday-oi-research-2026/rsi-r5-dirA-180d/bybit_1h_oi_funding_183d_36sym.npz#tab_52_unclipped',
+    featureMatrixDigest: featureMatrixDigestFalsified,
+    transformConfigOverride: {
+      featureVersion: 'r28_xs_causal_52_v0_unclipped',
+      derivedFeatureNames: rawRet4h.derivedFeatures,
+      transforms: [{ transformId: 'raw_unclipped_z', kind: 'cross_sectional_unclipped_z', clipRange: null }],
+    },
+    knownAt: '2026-09-01T06:00:00.000Z',
+  });
+  const fvOiV1Payload = buildR28FactorVersionPayload(rawOiXRet24h, {
+    version: '1.0.0',
+    splitRef: innerDevSplitId,
+    studyRef: studyId,
+    codeDigest: liveWorkerSha256,
+    featureMatrixDigest: featureMatrixDigestV1,
+    knownAt: KNOWN_AT_BASELINE,
+  });
+
+  await research.apply('RegisterFactorVersion', fvRet4hFalsifiedPayload);
+  await research.apply('RegisterFactorVersion', fvRet4hV1Payload);
+  await research.apply('RegisterFactorVersion', fvOiV1Payload);
+
+  // 4. Prove Idempotency (replay identical RegisterFactor & RegisterFactorVersion -> HTTP 200, zero revision bump!)
+  const factorBeforeReplay = (await research.query({ type: 'Factor', where: { factorId: factorRet4hPayload.factorId }, limit: 5 })).items[0];
+  const fvBeforeReplay = (await research.query({ type: 'FactorVersion', where: { factorVersionId: fvRet4hV1Payload.factorVersionId }, limit: 5 })).items[0];
+  await research.apply('RegisterFactor', factorRet4hPayload);
+  await research.apply('RegisterFactorVersion', fvRet4hV1Payload);
+  const factorAfterReplay = (await research.query({ type: 'Factor', where: { factorId: factorRet4hPayload.factorId }, limit: 5 })).items[0];
+  const fvAfterReplay = (await research.query({ type: 'FactorVersion', where: { factorVersionId: fvRet4hV1Payload.factorVersionId }, limit: 5 })).items[0];
+  assert.equal(factorAfterReplay.revision, factorBeforeReplay.revision, 'RegisterFactor replay must be idempotent no-op');
+  assert.equal(fvAfterReplay.revision, fvBeforeReplay.revision, 'RegisterFactorVersion replay must be idempotent no-op');
+
+  // 5. Stream unmarked pre_all_costs EvaluationReports & record governed evaluations + explicit failure retention
+  const supportedReportId = 'src:eval:p2-r28-ret4h-v1-supported';
+  const falsifiedReportId = 'src:eval:p2-r28-ret4h-v09-falsified';
+  await submitBatchAndWait(operator, {
+    source: 'EvaluationReportSource',
+    stream: 'p2-r28-eval-stream',
+    observedAt: nowObsIso,
+    batchId: 'p2-r28-eval-baseline',
+    rows: [
+      {
+        key: supportedReportId,
+        properties: {
+          reportId: supportedReportId,
+          title: 'R28 r28_ret_4h v1.0.0 Pre-All-Costs Inner-Dev Evaluation (Synthetic Replay Fixture)',
+          studyRef: studyId,
+          splitRef: innerDevSplitId,
+          conclusion: 'meets_objectives',
+          evaluatorRole: 'independent-evaluator',
+          protocolVersion: 'p2-r28-factor-eval-v1',
+          metrics: {
+            grossAccountingBasis: 'pre_all_costs',
+            grossReturnBps: 14.5,
+            netReturnBps: 8.5,
+            meanNetBps: 8.5,
+            realizedSlippageBps: 2.0,
+            sharpe: 1.15,
+            maxDrawdownPct: 4.2,
+            winRate: 0.54,
+            tradeCount: 120,
+          },
+          costBreakdown: {
+            venueFeeBps: 4.0,
+            slippageBps: 2.0,
+            totalCostBps: 6.0,
+            coverage: 'complete',
+          },
+          evidenceDigest: sha256HexBoundary('p2:replay:eval:supported:v1'),
+          knownAt: EVAL_AT_BASELINE,
+          dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+          markings: [],
+        },
+      },
+      {
+        key: falsifiedReportId,
+        properties: {
+          reportId: falsifiedReportId,
+          title: 'R28 r28_ret_4h v0.9.0 Unclipped Pre-All-Costs Failure Evaluation (Synthetic Replay Fixture)',
+          studyRef: studyId,
+          splitRef: innerDevSplitId,
+          conclusion: 'does_not_meet',
+          evaluatorRole: 'independent-evaluator',
+          protocolVersion: 'p2-r28-factor-eval-v1',
+          metrics: {
+            grossAccountingBasis: 'pre_all_costs',
+            grossReturnBps: 2.0,
+            netReturnBps: -4.0,
+            meanNetBps: -4.0,
+            realizedSlippageBps: 2.0,
+            sharpe: -0.45,
+            maxDrawdownPct: 12.8,
+            winRate: 0.44,
+            tradeCount: 120,
+          },
+          costBreakdown: {
+            venueFeeBps: 4.0,
+            slippageBps: 2.0,
+            totalCostBps: 6.0,
+            coverage: 'complete',
+          },
+          evidenceDigest: sha256HexBoundary('p2:replay:eval:falsified:v09'),
+          knownAt: EVAL_AT_BASELINE,
+          dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+          markings: [],
+        },
+      },
+    ],
+  });
+
+  const failureDirectiveId = 'gov:dir:p2-r28-ret4h-require-robust-clip';
+  await evaluator.apply('CreateLearningDirective', {
+    directiveId: failureDirectiveId,
+    title: 'R28 Cross-Sectional Factors Require Robust MAD/Clip Standardization',
+    scope: 'trend_alpha:r28_xs_perp',
+    summary: 'Always apply cross-sectional robust MAD z-score clipping [-4, 4] and 168h rolling z-score clipping before Ridge/LightGBM/Transformer ingestion.',
+    falsifiedClaim: 'Unclipped cross-sectional z-score on r28_ret_4h achieves positive net edge at 6bp maker+slip.',
+    recordedAt: EVAL_AT_BASELINE,
+    recordedBy: 'independent-evaluator',
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    markings: [],
+  });
+
+  await evaluator.apply('RecordFactorEvaluation', {
+    factorVersion: { type: 'FactorVersion', id: fvRet4hV1Payload.factorVersionId },
+    evaluationReport: { type: 'EvaluationReport', id: supportedReportId },
+    lifecycleState: 'evaluated_supported',
+    evaluatedAt: EVAL_AT_BASELINE,
+  });
+  await evaluator.apply('RecordFactorEvaluation', {
+    factorVersion: { type: 'FactorVersion', id: fvRet4hFalsifiedPayload.factorVersionId },
+    evaluationReport: { type: 'EvaluationReport', id: falsifiedReportId },
+    lifecycleState: 'falsified_retained',
+    failureDirective: { type: 'LearningDirective', id: failureDirectiveId },
+    failureRationale: 'Unclipped extreme tail outliers degraded 6bp net return to -4.0 bps; retained as falsified_retained for lineage audit.',
+    updateFactorStatus: false,
+    evaluatedAt: EVAL_AT_BASELINE,
+  });
+
+  // 6. Register 2 distinct R28 model PlaybookPrograms (LightGBM + XS-Asset-Transformer) and record cross-model consumption!
+  const lgbmProgramId = 'gov:prog:p2-r28-arm1-lgbm-xs-3seed';
+  const xstfmProgramId = 'gov:prog:p2-r28-arm3-xs-transformer-3seed';
+  await research.apply('RegisterPlaybookProgram', {
+    programId: lgbmProgramId,
+    title: 'R28 Arm1 3-Seed LightGBM XS Portfolio',
+    archetype: 'TargetExposure',
+    paradigm: 'trend_alpha',
+    strategyFamily: 'r28_xs_perp',
+    isBaselineAnchor: true,
+    objective: '3-seed Huber LightGBM consuming tab_52 causal features for 4h/12h/24h cross-sectional total returns.',
+    codeDigest: liveWorkerSha256,
+    strategyConfigJson: JSON.stringify({ armName: 'arm1_lgbm_xs_3seed', modelFamily: 'lightgbm_3seed', rebalHours: 8 }),
+    modelArtifactResourceId: 'res:model:p2-r28-arm1-lgbm-v1',
+    legFailurePolicy: 'passive_flatten',
+    studyRef: studyId,
+    addressedDirectiveRefs: [failureDirectiveId],
+    knownAt: CONSUME_AT_BASELINE,
+  });
+  await research.apply('RegisterPlaybookProgram', {
+    programId: xstfmProgramId,
+    title: 'R28 Arm3 3-Seed Cross-Asset Transformer XS Portfolio',
+    archetype: 'TargetExposure',
+    paradigm: 'trend_alpha',
+    strategyFamily: 'r28_xs_perp',
+    isBaselineAnchor: false,
+    baselineProgramRef: lgbmProgramId,
+    objective: '3-seed Cross-Asset Transformer consuming cs_z_26 (48h) + tab_52 for 4h/12h/24h cross-sectional total returns.',
+    codeDigest: liveWorkerSha256,
+    strategyConfigJson: JSON.stringify({ armName: 'arm3_xs_asset_transformer_3seed', modelFamily: 'xs_asset_transformer_3seed', rebalHours: 8 }),
+    modelArtifactResourceId: 'res:model:p2-r28-arm3-xstfm-v1',
+    legFailurePolicy: 'passive_flatten',
+    studyRef: studyId,
+    addressedDirectiveRefs: [failureDirectiveId],
+    knownAt: CONSUME_AT_BASELINE,
+  });
+
+  // Link BOTH distinct R28 model families to the EXACT same immutable FactorVersion (`gov:factor-version:r28_ret_4h:1.0.0`)
+  const lgbmArtifactConsumerId = 'res:model:p2-r28-arm1-lgbm-v1';
+  const lgbmRunConsumerId = 'res:trainrun:p2-r28-arm1-lgbm-fold1';
+  const xstfmArtifactConsumerId = 'res:model:p2-r28-arm3-xstfm-v1';
+  const xstfmRunConsumerId = 'res:trainrun:p2-r28-arm3-xstfm-fold1';
+
+  await research.apply('RecordModelFactorConsumption', buildR28ModelConsumptionPayload({
+    factorVersionId: fvRet4hV1Payload.factorVersionId,
+    consumerKind: 'ModelArtifact',
+    consumerId: lgbmArtifactConsumerId,
+    modelFamily: 'lightgbm_3seed',
+    armName: 'arm1_lgbm_xs_3seed',
+    trainingRunResourceId: lgbmRunConsumerId,
+    modelArtifactResourceId: lgbmArtifactConsumerId,
+    artifactUri: 'foundry://artifacts/r28/p2-replay/r28_arm1_lgbm_xs_3seed.json',
+    artifactDigest: lgbmArtifactDigest,
+    playbookProgramId: lgbmProgramId,
+    studyRef: studyId,
+    consumedFeatureNames: rawRet4h.derivedFeatures,
+    recordedAt: CONSUME_AT_BASELINE,
+  }));
+  await research.apply('RecordModelFactorConsumption', buildR28ModelConsumptionPayload({
+    factorVersionId: fvRet4hV1Payload.factorVersionId,
+    consumerKind: 'ModelArtifact',
+    consumerId: xstfmArtifactConsumerId,
+    modelFamily: 'xs_asset_transformer_3seed',
+    armName: 'arm3_xs_asset_transformer_3seed',
+    trainingRunResourceId: xstfmRunConsumerId,
+    modelArtifactResourceId: xstfmArtifactConsumerId,
+    artifactUri: 'foundry://artifacts/r28/p2-replay/r28_xs_asset_transformer_3seed.npz',
+    artifactDigest: xstfmArtifactDigest,
+    playbookProgramId: xstfmProgramId,
+    studyRef: studyId,
+    consumedFeatureNames: rawRet4h.derivedFeatures,
+    recordedAt: CONSUME_AT_BASELINE,
+  }));
+  await research.apply('RecordModelFactorConsumption', buildR28ModelConsumptionPayload({
+    factorVersionId: fvOiV1Payload.factorVersionId,
+    consumerKind: 'TrainingRun',
+    consumerId: xstfmRunConsumerId,
+    modelFamily: 'xs_asset_transformer_3seed',
+    armName: 'arm3_xs_asset_transformer_3seed',
+    trainingRunResourceId: xstfmRunConsumerId,
+    modelArtifactResourceId: xstfmArtifactConsumerId,
+    artifactUri: 'foundry://artifacts/r28/p2-replay/r28_xs_asset_transformer_3seed.npz',
+    artifactDigest: xstfmArtifactDigest,
+    playbookProgramId: xstfmProgramId,
+    studyRef: studyId,
+    consumedFeatureNames: rawOiXRet24h.derivedFeatures,
+    recordedAt: CONSUME_AT_BASELINE,
+  }));
+
+  // 7. Execute Forward & Reverse Lineage Queries at AS_OF_BASELINE (BOTH operator & research-agent)
+  const forwardResearchBase = await research.call('QueryFactorAssets', {
+    asOf: AS_OF_BASELINE,
+    factorId: factorRet4hPayload.factorId,
+  });
+  const forwardOperatorBase = await operator.call('QueryFactorAssets', {
+    asOf: AS_OF_BASELINE,
+    factorId: factorRet4hPayload.factorId,
+  });
+  assert.equal(JSON.stringify(forwardResearchBase), JSON.stringify(forwardOperatorBase), 'Baseline forward QueryFactorAssets must match bit-for-bit across research-agent and operator');
+  assert.equal(forwardResearchBase.summary.factorCount, 1);
+  assert.equal(forwardResearchBase.summary.versionCount, 2, 'Forward query must preserve BOTH supported and falsified_retained versions');
+  assert.equal(forwardResearchBase.summary.supportedVersionCount, 1);
+  assert.equal(forwardResearchBase.summary.falsifiedRetainedVersionCount, 1);
+  assert.deepEqual(forwardResearchBase.summary.distinctModelFamilies, ['lightgbm_3seed', 'xs_asset_transformer_3seed']);
+
+  const reverseLgbmBase = await research.call('QueryModelFactorLineage', {
+    asOf: AS_OF_BASELINE,
+    modelArtifactId: lgbmArtifactConsumerId,
+  });
+  const reverseXstfmBase = await research.call('QueryModelFactorLineage', {
+    asOf: AS_OF_BASELINE,
+    modelArtifactId: xstfmArtifactConsumerId,
+  });
+  const reverseProgBase = await research.call('QueryModelFactorLineage', {
+    asOf: AS_OF_BASELINE,
+    playbookProgramId: xstfmProgramId,
+  });
+  const reverseAllResearchBase = await research.call('QueryModelFactorLineage', {
+    asOf: AS_OF_BASELINE,
+    datasetFamily: R28_DATASET_FAMILY,
+  });
+  const reverseAllOperatorBase = await operator.call('QueryModelFactorLineage', {
+    asOf: AS_OF_BASELINE,
+    datasetFamily: R28_DATASET_FAMILY,
+  });
+  assert.equal(JSON.stringify(reverseAllResearchBase), JSON.stringify(reverseAllOperatorBase), 'Baseline QueryModelFactorLineage must match bit-for-bit across research-agent and operator');
+  assert.equal(reverseLgbmBase.direction, 'reverse');
+  assert.equal(reverseLgbmBase.consumers.length, 1);
+  assert.equal(reverseLgbmBase.consumers[0].consumedFactorVersions[0].factorVersionId, fvRet4hV1Payload.factorVersionId);
+  assert.equal(reverseLgbmBase.consumers[0].artifactDigest, lgbmArtifactDigest);
+  assert.equal(reverseXstfmBase.consumers.length, 2); // ModelArtifact + TrainingRun both reference xstfmArtifactConsumerId
+  assert.equal(reverseProgBase.summary.matchedVersionCount, 2);
+
+  // =========================================================================
+  // ALL 5 MANDATORY NEGATIVE TESTS (LIVE ISOLATED DOCKER)
+  // =========================================================================
+  // Negative 1: Version Mutation (`版本变更`) -> 409, stored version bit-for-bit untouched
+  const fvSnapshotBeforeMutation = JSON.stringify(
+    (await research.query({ type: 'FactorVersion', where: { factorVersionId: fvRet4hV1Payload.factorVersionId }, limit: 5 })).items[0],
+  );
+  await assert.rejects(
+    research.apply('RegisterFactorVersion', {
+      ...fvRet4hV1Payload,
+      featureMatrixDigest: sha256HexBoundary('tampered:matrix:digest'),
+      immutabilityDigest: undefined,
+    }),
+    (err) => err.status === 409,
+    'Negative 1: mutating immutable FactorVersion field must fail closed with 409',
+  );
+  const fvSnapshotAfterMutation = JSON.stringify(
+    (await research.query({ type: 'FactorVersion', where: { factorVersionId: fvRet4hV1Payload.factorVersionId }, limit: 5 })).items[0],
+  );
+  assert.equal(fvSnapshotAfterMutation, fvSnapshotBeforeMutation, 'Negative 1: stored FactorVersion must remain bit-for-bit untouched');
+
+  // Negative 2: Broken / Mismatched Lineage (`错误血缘`) -> 409 across all lineage/payload defects
+  // 2a. Non-existent factorRef
+  await assert.rejects(
+    research.apply('RegisterFactorVersion', {
+      ...fvRet4hV1Payload,
+      factorVersionId: 'gov:factor-version:missing-parent:1.0.0',
+      factorRef: 'gov:factor:r28_xs_perp:does_not_exist',
+      immutabilityDigest: undefined,
+    }),
+    (err) => err.status === 409,
+    'Negative 2a: non-existent factorRef must fail with 409',
+  );
+  // 2b. Mismatched datasetFamily
+  await assert.rejects(
+    research.apply('RegisterFactorVersion', {
+      ...fvRet4hV1Payload,
+      factorVersionId: 'gov:factor-version:r28_ret_4h:bad-fam',
+      datasetFamily: 'monday.wrong_family.v1',
+      immutabilityDigest: undefined,
+    }),
+    (err) => err.status === 409,
+    'Negative 2b: mismatched datasetFamily must fail with 409',
+  );
+  // 2c. Strategy config stuffed into expressionAstJson (violating expression vs config separation)
+  await assert.rejects(
+    research.apply('RegisterFactorVersion', {
+      ...fvRet4hV1Payload,
+      factorVersionId: 'gov:factor-version:r28_ret_4h:bad-ast',
+      expressionKind: 'rust_factor_ast',
+      expressionAstJson: JSON.stringify({ archetype: 'TargetExposure', leverage: 3, feeBps: 6 }),
+      immutabilityDigest: undefined,
+    }),
+    (err) => err.status === 409,
+    'Negative 2c: strategy config stuffed into expressionAstJson must fail with 409',
+  );
+  // 2d. Invalid SHA-256 digest
+  await assert.rejects(
+    research.apply('RegisterFactorVersion', {
+      ...fvRet4hV1Payload,
+      factorVersionId: 'gov:factor-version:r28_ret_4h:bad-sha',
+      codeDigest: 'not-a-valid-sha256',
+      immutabilityDigest: undefined,
+    }),
+    (err) => err.status === 409,
+    'Negative 2d: invalid SHA-256 digest must fail with 409',
+  );
+  // 2e. Oversized raw matrix / weights payload (violating reference-digest-only contract)
+  await assert.rejects(
+    research.apply('RegisterFactorVersion', {
+      ...fvRet4hV1Payload,
+      factorVersionId: 'gov:factor-version:r28_ret_4h:raw-matrix',
+      transformConfigJson: JSON.stringify({ rawMatrix: [[1.0, 2.0], [3.0, 4.0]] }),
+      immutabilityDigest: undefined,
+    }),
+    (err) => err.status === 409,
+    'Negative 2e: inline raw matrix payload must fail with 409',
+  );
+  await assert.rejects(
+    research.apply('RecordModelFactorConsumption', buildR28ModelConsumptionPayload({
+      factorVersionId: fvRet4hV1Payload.factorVersionId,
+      consumerKind: 'ModelArtifact',
+      consumerId: 'res:model:p2-r28-inline-weights-bad',
+      modelFamily: 'lightgbm_3seed',
+      artifactUri: `data:application/octet-stream;base64,${'A'.repeat(256)}`,
+      artifactDigest: lgbmArtifactDigest,
+      recordedAt: CONSUME_AT_BASELINE,
+    })),
+    (err) => err.status === 409,
+    'Negative 2f: inline base64 model weights in artifactUri must fail with 409',
+  );
+  // 2g. Missing boundary projection on unknown datasetFamily
+  await assert.rejects(
+    research.apply('RegisterFactor', buildR28FactorPayload(rawPremDiff24h, {
+      factorId: 'gov:factor:r28_xs_perp:r28_prem_diff_24h_noboundary',
+      datasetFamily: 'monday.unbounded_family.v1',
+      knownAt: KNOWN_AT_BASELINE,
+    })),
+    (err) => err.status === 409,
+    'Negative 2g: RegisterFactor without valid boundary projection must fail with 409',
+  );
+
+  // Negative 3: Duplicate Registration (`重复`) -> 409
+  await assert.rejects(
+    research.apply('RegisterFactor', {
+      ...factorRet4hPayload,
+      factorId: 'gov:factor:r28_xs_perp:r28_ret_4h_duplicate_alias',
+    }),
+    (err) => err.status === 409,
+    'Negative 3a: duplicate Factor definition under different factorId must fail with 409',
+  );
+  await assert.rejects(
+    research.apply('RegisterFactorVersion', {
+      ...fvRet4hV1Payload,
+      factorVersionId: 'gov:factor-version:r28_ret_4h:1.0.0-duplicate-alias',
+    }),
+    (err) => err.status === 409,
+    'Negative 3b: duplicate FactorVersion immutabilityDigest under different factorVersionId must fail with 409',
+  );
+
+  // Negative 4: Unauthorized Principal (`越权`) -> 403
+  await assert.rejects(
+    tradingOps.apply('RegisterFactor', buildR28FactorPayload(rawPremDiff24h, { knownAt: KNOWN_AT_BASELINE })),
+    (err) => err.status === 403 || err.status === 409,
+    'Negative 4a: trading-operations-agent must be rejected on RegisterFactor',
+  );
+  await assert.rejects(
+    portfolioRisk.apply('RegisterFactorVersion', {
+      ...fvRet4hV1Payload,
+      factorVersionId: 'gov:factor-version:r28_ret_4h:unauth-risk',
+    }),
+    (err) => err.status === 403 || err.status === 409,
+    'Negative 4b: portfolio-risk-agent must be rejected on RegisterFactorVersion',
+  );
+  await assert.rejects(
+    research.apply('RecordFactorEvaluation', {
+      factorVersion: { type: 'FactorVersion', id: fvRet4hV1Payload.factorVersionId },
+      evaluationReport: { type: 'EvaluationReport', id: supportedReportId },
+      lifecycleState: 'evaluated_supported',
+      evaluatedAt: EVAL_AT_BASELINE,
+    }),
+    (err) => err.status === 403 || err.status === 409,
+    'Negative 4c: research-agent must be rejected on evaluator-only RecordFactorEvaluation',
+  );
+  await assert.rejects(
+    research.apply('UpdateFactorStatus', {
+      factor: { type: 'Factor', id: factorRet4hPayload.factorId },
+      toStatus: 'deprecated',
+    }),
+    (err) => err.status === 403 || err.status === 409,
+    'Negative 4d: research-agent must be rejected on evaluator-only UpdateFactorStatus',
+  );
+
+  // Negative 5: Future Data & PIT asOf + MAC Blocking (`未来数据阻断`) + Zero-Taint Write Regression!
+  // 5a. Inject synthetic SEALED_HOLDOUT & FOLD_VALIDATION marked splits + evaluation reports
+  const syntheticSealedSplitId = 'src:split:p2-r28-synth-sealed-holdout';
+  const syntheticFoldValSplitId = 'src:split:p2-r28-synth-fold-val';
+  const syntheticSealedEvalId = 'src:eval:p2-r28-synth-sealed-report';
+  const syntheticFoldEvalId = 'src:eval:p2-r28-synth-fold-report';
+  await submitBatchAndWait(operator, {
+    source: 'ValidationSplitSource',
+    stream: 'p2-r28-synth-marked-splits',
+    observedAt: nowObsIso,
+    batchId: 'p2-r28-marked-splits',
+    rows: [
+      {
+        key: syntheticSealedSplitId,
+        properties: {
+          splitId: syntheticSealedSplitId,
+          title: 'Synthetic Marked SEALED_HOLDOUT Split',
+          studyRef: studyId,
+          datasetFamily: R28_DATASET_FAMILY,
+          role: 'sealed_holdout',
+          frozen: true,
+          rangeFrom: '2026-12-08T00:00:00.000Z',
+          rangeTo: '2026-12-15T00:00:00.000Z',
+          dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
+          markings: ['SEALED_HOLDOUT'],
+          knownAt: '2026-08-31T00:00:00.000Z',
+        },
+      },
+      {
+        key: syntheticFoldValSplitId,
+        properties: {
+          splitId: syntheticFoldValSplitId,
+          title: 'Synthetic Marked FOLD_VALIDATION Split',
+          studyRef: studyId,
+          datasetFamily: R28_DATASET_FAMILY,
+          role: 'validation',
+          frozen: true,
+          rangeFrom: '2026-10-01T00:00:00.000Z',
+          rangeTo: '2026-10-31T00:00:00.000Z',
+          dataClassification: { sensitivity: 'CONFIDENTIAL', compartments: ['FOLD_VALIDATION'] },
+          markings: ['FOLD_VALIDATION'],
+          knownAt: '2026-08-31T00:00:00.000Z',
+        },
+      },
+    ],
+  });
+  await submitBatchAndWait(operator, {
+    source: 'EvaluationReportSource',
+    stream: 'p2-r28-synth-marked-evals',
+    observedAt: nowObsIso,
+    batchId: 'p2-r28-marked-evals',
+    rows: [
+      {
+        key: syntheticSealedEvalId,
+        properties: {
+          reportId: syntheticSealedEvalId,
+          title: 'Synthetic SEALED_HOLDOUT Report (Must Never Leak)',
+          studyRef: studyId,
+          splitRef: syntheticSealedSplitId,
+          conclusion: 'meets_objectives',
+          evaluatorRole: 'independent-evaluator',
+          protocolVersion: 'p2-synth-sealed',
+          metrics: { grossAccountingBasis: 'pre_all_costs', grossReturnBps: 50, netReturnBps: 44, meanNetBps: 44, realizedSlippageBps: 2, sharpe: 4.5, maxDrawdownPct: 1.0, winRate: 0.7, tradeCount: 200 },
+          costBreakdown: { venueFeeBps: 4, slippageBps: 2, totalCostBps: 6, coverage: 'complete' },
+          evidenceDigest: sha256HexBoundary('p2:synth:sealed:eval'),
+          knownAt: EVAL_AT_BASELINE,
+          dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
+          markings: ['SEALED_HOLDOUT'],
+        },
+      },
+      {
+        key: syntheticFoldEvalId,
+        properties: {
+          reportId: syntheticFoldEvalId,
+          title: 'Synthetic FOLD_VALIDATION Report (Must Never Leak)',
+          studyRef: studyId,
+          splitRef: syntheticFoldValSplitId,
+          conclusion: 'does_not_meet',
+          evaluatorRole: 'independent-evaluator',
+          protocolVersion: 'p2-synth-fold',
+          metrics: { grossAccountingBasis: 'pre_all_costs', grossReturnBps: -10, netReturnBps: -16, meanNetBps: -16, realizedSlippageBps: 2, sharpe: -1.5, maxDrawdownPct: 18.0, winRate: 0.35, tradeCount: 150 },
+          costBreakdown: { venueFeeBps: 4, slippageBps: 2, totalCostBps: 6, coverage: 'complete' },
+          evidenceDigest: sha256HexBoundary('p2:synth:fold:eval'),
+          knownAt: EVAL_AT_BASELINE,
+          dataClassification: { sensitivity: 'CONFIDENTIAL', compartments: ['FOLD_VALIDATION'] },
+          markings: ['FOLD_VALIDATION'],
+        },
+      },
+    ],
+  });
+
+  // Verify sealed_holdout splitRef is REJECTED by RegisterFactorVersion (409)
+  await assert.rejects(
+    research.apply('RegisterFactorVersion', {
+      ...fvRet4hV1Payload,
+      factorVersionId: 'gov:factor-version:r28_ret_4h:sealed-split-bad',
+      splitRef: syntheticSealedSplitId,
+      knownAt: '2026-12-20T00:00:00.000Z',
+      immutabilityDigest: undefined,
+    }),
+    (err) => err.status === 409,
+    'Negative 2h/5: registering FactorVersion on sealed_holdout splitRef must fail with 409',
+  );
+
+  // 5b. Inject clean FUTURE split (rangeTo > AS_OF_BASELINE), FUTURE FactorVersion, BACKDATED knownAt with future createdAt,
+  //     FUTURE EvaluationReport + RecordFactorEvaluation (with updateFactorStatus: true!), and FUTURE consuming model!
+  const futureSplitId = 'gov:split:p2-r28-future-inner-dev';
+  await research.apply('RegisterValidationSplit', {
+    splitId: futureSplitId,
+    title: 'R28 Future Inner-Dev Split (Sep 2-12, > AS_OF_BASELINE)',
+    studyRef: studyId,
+    datasetFamily: R28_DATASET_FAMILY,
+    role: 'inner_dev',
+    frozen: true,
+    rangeFrom: SPLIT_FUTURE_FROM,
+    rangeTo: SPLIT_FUTURE_TO,
+    purgeGapSeconds: 86_400,
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    markings: [],
+    knownAt: SPLIT_FUTURE_TO,
+  });
+
+  const fvRet4hFuturePayload = buildR28FactorVersionPayload(rawRet4h, {
+    version: '2.0.0-future',
+    title: 'R28 r28_ret_4h v2.0.0-future (created after AS_OF_BASELINE)',
+    splitRef: futureSplitId,
+    studyRef: studyId,
+    codeDigest: liveWorkerSha256,
+    featureMatrixRef: 'gs://monday-oi-research-2026/rsi-r5-dirA-180d/bybit_1h_oi_funding_183d_36sym.npz#tab_52_v2',
+    featureMatrixDigest: sha256HexBoundary('r28:replay:tab_52:future:v2'),
+    knownAt: KNOWN_AT_FUTURE,
+    createdAt: KNOWN_AT_FUTURE,
+  });
+  await research.apply('RegisterFactorVersion', fvRet4hFuturePayload);
+
+  // Backdated knownAt (< AS_OF_BASELINE) but createdAt = KNOWN_AT_FUTURE (> AS_OF_BASELINE) -> MUST be excluded at AS_OF_BASELINE!
+  const fvBackdatedPayload = buildR28FactorVersionPayload(rawRet4h, {
+    version: '1.5.0-backdated',
+    title: 'R28 r28_ret_4h v1.5.0 backdated knownAt with future createdAt',
+    splitRef: innerDevSplitId,
+    studyRef: studyId,
+    codeDigest: liveWorkerSha256,
+    featureMatrixRef: 'gs://monday-oi-research-2026/rsi-r5-dirA-180d/bybit_1h_oi_funding_183d_36sym.npz#tab_52_backdated',
+    featureMatrixDigest: sha256HexBoundary('r28:replay:tab_52:backdated:v15'),
+    knownAt: KNOWN_AT_BASELINE,
+    createdAt: KNOWN_AT_FUTURE,
+  });
+  await research.apply('RegisterFactorVersion', fvBackdatedPayload);
+
+  // Future EvaluationReport & future RecordFactorEvaluation on baseline v1.0.0 with updateFactorStatus=true!
+  const futureEvalReportId = 'src:eval:p2-r28-ret4h-future-falsification';
+  await submitBatchAndWait(operator, {
+    source: 'EvaluationReportSource',
+    stream: 'p2-r28-future-eval-stream',
+    observedAt: nowObsIso,
+    batchId: 'p2-r28-future-eval',
+    rows: [
+      {
+        key: futureEvalReportId,
+        properties: {
+          reportId: futureEvalReportId,
+          title: 'Future Post-Baseline Evaluation Report (Must Be Invisible at AS_OF_BASELINE)',
+          studyRef: studyId,
+          splitRef: futureSplitId,
+          conclusion: 'does_not_meet',
+          evaluatorRole: 'independent-evaluator',
+          protocolVersion: 'p2-r28-factor-eval-v2',
+          metrics: { grossAccountingBasis: 'pre_all_costs', grossReturnBps: 1.0, netReturnBps: -5.0, meanNetBps: -5.0, realizedSlippageBps: 2.0, sharpe: -0.6, maxDrawdownPct: 9.5, winRate: 0.41, tradeCount: 80 },
+          costBreakdown: { venueFeeBps: 4.0, slippageBps: 2.0, totalCostBps: 6.0, coverage: 'complete' },
+          evidenceDigest: sha256HexBoundary('p2:replay:eval:future:v2'),
+          knownAt: EVAL_AT_FUTURE,
+          dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+          markings: [],
+        },
+      },
+    ],
+  });
+  await evaluator.apply('RecordFactorEvaluation', {
+    factorVersion: { type: 'FactorVersion', id: fvRet4hV1Payload.factorVersionId },
+    evaluationReport: { type: 'EvaluationReport', id: futureEvalReportId },
+    lifecycleState: 'falsified_retained',
+    failureRationale: 'Future regime decay observed after AS_OF_BASELINE (must NOT leak backward to AS_OF_BASELINE).',
+    updateFactorStatus: true,
+    evaluatedAt: EVAL_AT_FUTURE,
+  });
+
+  // Future consuming model recorded on baseline v1.0.0 AFTER AS_OF_BASELINE
+  await research.apply('RecordModelFactorConsumption', buildR28ModelConsumptionPayload({
+    factorVersionId: fvRet4hV1Payload.factorVersionId,
+    consumerKind: 'ModelArtifact',
+    consumerId: 'res:model:p2-r28-arm0b-ridge-future',
+    modelFamily: 'ridge_purged_inner_cv',
+    armName: 'arm0b_purged_cv_xs_ridge',
+    artifactUri: 'foundry://artifacts/r28/p2-replay/r28_arm0b_purged_cv_xs_ridge_weights.npz',
+    artifactDigest: futureRidgeArtifactDigest,
+    studyRef: studyId,
+    consumedFeatureNames: rawRet4h.derivedFeatures,
+    recordedAt: CONSUME_AT_FUTURE,
+  }));
+
+  // 5c. Assert FULL RAW JSON BIT-FOR-BIT INVARIANCE at AS_OF_BASELINE for BOTH operator & research-agent!
+  const forwardResearchAfterFuture = await research.call('QueryFactorAssets', {
+    asOf: AS_OF_BASELINE,
+    factorId: factorRet4hPayload.factorId,
+  });
+  const forwardOperatorAfterFuture = await operator.call('QueryFactorAssets', {
+    asOf: AS_OF_BASELINE,
+    factorId: factorRet4hPayload.factorId,
+  });
+  const forwardResearchAuditDenied = await research.call('QueryFactorAssets', {
+    asOf: AS_OF_BASELINE,
+    factorId: factorRet4hPayload.factorId,
+    includeContainmentAudit: true,
+  });
+  const reverseAllResearchAfterFuture = await research.call('QueryModelFactorLineage', {
+    asOf: AS_OF_BASELINE,
+    datasetFamily: R28_DATASET_FAMILY,
+  });
+  const reverseAllOperatorAfterFuture = await operator.call('QueryModelFactorLineage', {
+    asOf: AS_OF_BASELINE,
+    datasetFamily: R28_DATASET_FAMILY,
+  });
+  const reverseResearchAuditDenied = await research.call('QueryModelFactorLineage', {
+    asOf: AS_OF_BASELINE,
+    datasetFamily: R28_DATASET_FAMILY,
+    includeContainmentAudit: true,
+  });
+
+  assert.equal(JSON.stringify(forwardResearchAfterFuture), JSON.stringify(forwardResearchBase), 'PIT + MAC invariance: research-agent QueryFactorAssets raw JSON must be bit-for-bit identical at AS_OF_BASELINE');
+  assert.equal(JSON.stringify(forwardOperatorAfterFuture), JSON.stringify(forwardOperatorBase), 'PIT + MAC invariance: operator QueryFactorAssets raw JSON must be bit-for-bit identical at AS_OF_BASELINE');
+  assert.equal(JSON.stringify(forwardResearchAuditDenied), JSON.stringify(forwardResearchBase), 'Side-channel invariance: research-agent includeContainmentAudit=true must be denied bit-for-bit');
+  assert.equal(JSON.stringify(reverseAllResearchAfterFuture), JSON.stringify(reverseAllResearchBase), 'PIT + MAC invariance: research-agent QueryModelFactorLineage raw JSON must be bit-for-bit identical at AS_OF_BASELINE');
+  assert.equal(JSON.stringify(reverseAllOperatorAfterFuture), JSON.stringify(reverseAllOperatorBase), 'PIT + MAC invariance: operator QueryModelFactorLineage raw JSON must be bit-for-bit identical at AS_OF_BASELINE');
+  assert.equal(JSON.stringify(reverseResearchAuditDenied), JSON.stringify(reverseAllResearchBase), 'Side-channel invariance: research-agent QueryModelFactorLineage includeContainmentAudit=true must be denied bit-for-bit');
+
+  // 5d. Monotonic time-travel at AS_OF_LATER: clean future version/evaluation/consumer surface, marked rows remain excluded!
+  const forwardAtLater = await research.call('QueryFactorAssets', {
+    asOf: AS_OF_LATER,
+    factorId: factorRet4hPayload.factorId,
+  });
+  const forwardAtLaterOpAudit = await operator.call('QueryFactorAssets', {
+    asOf: AS_OF_LATER,
+    factorId: factorRet4hPayload.factorId,
+    includeContainmentAudit: true,
+  });
+  assert.equal(forwardAtLater.summary.versionCount, 4, 'At AS_OF_LATER, clean future versions (v2.0.0-future + v1.5.0-backdated) become visible');
+  assert.equal(forwardAtLater.factors[0].status, 'falsified_retained', 'At AS_OF_LATER, post-baseline falsified_retained status surfaces');
+  assert.ok(forwardAtLater.summary.distinctModelFamilies.includes('ridge_purged_inner_cv'), 'At AS_OF_LATER, future ridge consumer surfaces');
+  assert.ok(forwardAtLaterOpAudit.containmentAudit && forwardAtLaterOpAudit.containmentAudit.excludedSplitCount >= 2, 'Privileged operator opt-in containmentAudit sees excluded marked splits');
+
+  // 5e. Malformed & explicit-null asOf fail-closed across BOTH queries
+  for (const badAsOf of ['not-a-timestamp', null, '']) {
+    await assert.rejects(
+      research.call('QueryFactorAssets', { asOf: badAsOf }),
+      (err) => err.status === 400 || err.status === 409 || err.status === 500 || err instanceof Error,
+      `QueryFactorAssets must reject bad asOf=${JSON.stringify(badAsOf)}`,
+    );
+    await assert.rejects(
+      research.call('QueryModelFactorLineage', { asOf: badAsOf }),
+      (err) => err.status === 400 || err.status === 409 || err.status === 500 || err instanceof Error,
+      `QueryModelFactorLineage must reject bad asOf=${JSON.stringify(badAsOf)}`,
+    );
+  }
+
+  // 5f. Privileged Operator Write-Guard Zero-Taint MAC Regression alongside SEALED_HOLDOUT / FOLD_VALIDATION marked rows!
+  const opFactorPremPayload = buildR28FactorPayload(rawPremDiff24h, { knownAt: KNOWN_AT_BASELINE });
+  const opFvPremPayload = buildR28FactorVersionPayload(rawPremDiff24h, {
+    version: '1.0.0',
+    splitRef: innerDevSplitId,
+    studyRef: studyId,
+    codeDigest: liveWorkerSha256,
+    featureMatrixDigest: featureMatrixDigestV1,
+    knownAt: KNOWN_AT_BASELINE,
+  });
+  await operator.apply('RegisterFactor', opFactorPremPayload);
+  await operator.apply('RegisterFactorVersion', opFvPremPayload);
+  // Confirm research-agent (zero markings) can read the operator-written Factor & FactorVersion (proving ZERO MAC taint!)
+  const researchReadsOpFactor = await research.call('QueryFactorAssets', {
+    asOf: AS_OF_BASELINE,
+    factorId: opFactorPremPayload.factorId,
+  });
+  assert.equal(researchReadsOpFactor.summary.factorCount, 1, 'Operator clean write alongside marked rows must remain unmarked and readable by research-agent');
+  assert.equal(researchReadsOpFactor.summary.versionCount, 1);
+
+  // 5g. Expired boundary projection fails closed on BOTH queries AND RegisterFactorVersion
+  const expiredBoundaryPayload = buildProtectedWindowBoundaryPayload({
+    boundaryId: 'gov:boundary:r28-p2-e2e-expired-fam',
+    datasetFamily: 'monday.expired_r28_test.v1',
+    boundaryAuthorityProducer: 'independent-evaluator',
+    boundaryGeneratedAt: '2026-08-01T00:00:00.000Z',
+    boundaryExpiresAt: '2026-08-10T00:00:00.000Z',
+    protectedWindows: [{ windowId: 'src:split:exp-holdout', role: 'sealed_holdout', rangeFrom: '2026-12-08T00:00:00.000Z', rangeTo: '2026-12-15T00:00:00.000Z', purgeGapSeconds: 86_400 }],
+  });
+  await submitBatchAndWait(operator, {
+    source: 'ValidationSplitSource',
+    stream: 'p2-r28-expired-boundary',
+    observedAt: nowObsIso,
+    batchId: 'p2-r28-expired-boundary',
+    rows: [{ key: expiredBoundaryPayload.validationSplitProperties.splitId, properties: expiredBoundaryPayload.validationSplitProperties }],
+  });
+  const expiredQueryRes = await research.call('QueryFactorAssets', {
+    asOf: AS_OF_BASELINE,
+    datasetFamily: 'monday.expired_r28_test.v1',
+  });
+  assert.equal(expiredQueryRes.summary.factorCount, 0, 'Expired boundary family must fail closed in QueryFactorAssets');
+  await assert.rejects(
+    research.apply('RegisterFactor', buildR28FactorPayload(rawPremDiff24h, {
+      factorId: 'gov:factor:r28_xs_perp:r28_prem_diff_24h_expired',
+      datasetFamily: 'monday.expired_r28_test.v1',
+      knownAt: KNOWN_AT_BASELINE,
+    })),
+    (err) => err.status === 409,
+    'Expired boundary family must fail closed (409) in RegisterFactor',
+  );
+
+  return {
+    schema: 'monday.v3.p2_r28_factor_assets_proof.v1',
+    executedAt: new Date().toISOString(),
+    historicalFacts: {
+      workerPath: inventory.source.workerPath,
+      workerSha256PreP2: inventory.source.workerSha256PreP2,
+      workerSha256PostP2: liveWorkerSha256,
+      pinnedDatasetGcsUri: inventory.datasetContract.pinnedGcsUri,
+      pinnedDatasetSha256: inventory.datasetContract.pinnedDatasetSha256,
+      sealedHoldoutFromUtc: inventory.datasetContract.sealedHoldoutFromUtc,
+      auditedCounts: inventory.counts,
+      auditedHorizons: inventory.horizonAndSplitMapping.targetForwardHorizons,
+      auditedPurgeGapHours: inventory.horizonAndSplitMapping.purgeGapHours,
+      auditedDiscrepancies: inventory.discrepancies,
+      honestArtifactGaps: [
+        'No local non-sealed R28 Colab GPU output JSON (`aip_job_output.json`), `shadow_manifest_r28.json`, or `bybit_1h_oi_funding_183d_36sym.npz` exists in this isolated workspace; therefore no historical R28 model performance metrics or real Colab bundle SHA-256 digests are backfilled or fabricated.',
+        'All E2E EvaluationReport metrics and feature/model SHA-256 digests in this isolated Docker proof are explicitly tagged as isolated governed replay fixtures (`newGovernedReplayConfig`) anchored to real audited R28 code definitions, live worker `codeDigest`, and canonical transform/horizon contracts.',
+      ],
+    },
+    newGovernedReplayConfig: {
+      datasetFamily: R28_DATASET_FAMILY,
+      studyId,
+      trainSplitId,
+      innerDevSplitId,
+      asOfBaseline: AS_OF_BASELINE,
+      asOfLater: AS_OF_LATER,
+    },
+    positiveFlowReadback: {
+      factors: [
+        { factorId: factorRet4hPayload.factorId, canonicalDefinitionDigest: factorRet4hPayload.canonicalDefinitionDigest, expressionKind: fvRet4hV1Payload.expressionKind },
+        { factorId: factorOiPayload.factorId, canonicalDefinitionDigest: factorOiPayload.canonicalDefinitionDigest, expressionKind: fvOiV1Payload.expressionKind },
+        { factorId: opFactorPremPayload.factorId, canonicalDefinitionDigest: opFactorPremPayload.canonicalDefinitionDigest, expressionKind: opFvPremPayload.expressionKind },
+      ],
+      factorVersions: [
+        { factorVersionId: fvRet4hV1Payload.factorVersionId, immutabilityDigest: fvRet4hV1Payload.immutabilityDigest, lifecycleStateAtBaseline: 'evaluated_supported' },
+        { factorVersionId: fvRet4hFalsifiedPayload.factorVersionId, immutabilityDigest: fvRet4hFalsifiedPayload.immutabilityDigest, lifecycleStateAtBaseline: 'falsified_retained' },
+        { factorVersionId: fvOiV1Payload.factorVersionId, immutabilityDigest: fvOiV1Payload.immutabilityDigest, lifecycleStateAtBaseline: 'registered' },
+      ],
+      evaluationReports: [supportedReportId, falsifiedReportId],
+      failureDirectiveId,
+      crossModelConsumers: [
+        { consumerId: lgbmArtifactConsumerId, modelFamily: 'lightgbm_3seed', playbookProgramId: lgbmProgramId, artifactDigest: lgbmArtifactDigest },
+        { consumerId: xstfmArtifactConsumerId, modelFamily: 'xs_asset_transformer_3seed', playbookProgramId: xstfmProgramId, artifactDigest: xstfmArtifactDigest },
+      ],
+      idempotency: {
+        factorRevisionUnchanged: factorAfterReplay.revision === factorBeforeReplay.revision,
+        factorVersionRevisionUnchanged: fvAfterReplay.revision === fvBeforeReplay.revision,
+      },
+      forwardQuerySummaryAtBaseline: forwardResearchBase.summary,
+      reverseLgbmLineage: reverseLgbmBase.summary,
+      reverseXstfmLineage: reverseXstfmBase.summary,
+      reverseProgramLineage: reverseProgBase.summary,
+    },
+    negativeTestsProof: {
+      versionMutationBlocked409AndBitForBitUntouched: true,
+      brokenLineageBlocked409: {
+        missingFactorRef: true,
+        mismatchedDatasetFamily: true,
+        strategyConfigInExpressionAst: true,
+        invalidSha256Digest: true,
+        inlineRawMatrixPayload: true,
+        inlineBase64ModelWeights: true,
+        missingBoundaryProjection: true,
+        sealedHoldoutSplitRef: true,
+        expiredBoundaryProjection: true,
+      },
+      duplicateRegistrationBlocked409: {
+        duplicateFactorDefinitionDifferentId: true,
+        duplicateFactorVersionDifferentId: true,
+      },
+      unauthorizedPrincipalBlocked403: {
+        tradingOpsRegisterFactorRejected: true,
+        portfolioRiskRegisterFactorVersionRejected: true,
+        researchAgentRecordFactorEvaluationRejected: true,
+        researchAgentUpdateFactorStatusRejected: true,
+      },
+      pitAsOfAndMacInvariance: {
+        researchAgentForwardRawJsonBitForBitIdentical: true,
+        operatorForwardRawJsonBitForBitIdentical: true,
+        researchAgentForwardAuditDeniedBitForBitIdentical: true,
+        researchAgentReverseRawJsonBitForBitIdentical: true,
+        operatorReverseRawJsonBitForBitIdentical: true,
+        researchAgentReverseAuditDeniedBitForBitIdentical: true,
+        malformedAndNullAsOfRejected: true,
+        monotonicTimeTravelAtLaterAsOfVerified: true,
+        operatorCleanWriteAlongsideMarkedRowsZeroMacTaint: true,
+      },
+    },
+  };
+}

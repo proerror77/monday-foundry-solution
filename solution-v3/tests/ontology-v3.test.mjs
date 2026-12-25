@@ -61,8 +61,15 @@ test('MondayV3 3.10.0 compiles cleanly with 28 orthogonal business objects (+ Sc
   assert.equal(roles.principals['independent-evaluator'].reads.includes('Operations'), false, 'Independent evaluator stays isolated from Operations');
   assert.equal(roles.principals['trading-operations-agent'].reads.includes('Operations'), true);
 
-  // 28 core business objects (+ TransferCorridor + VenueApiSurface + VenueApiChangeNotice) + 1 OntologyScenario + 5 Machinery ProcessLogs = 34 total objectTypes
-  assert.equal(model.document.objectTypes.length, 34);
+  // 30 core business objects (+ TransferCorridor + VenueApiSurface + VenueApiChangeNotice + Factor + FactorVersion) + 1 OntologyScenario + 5 Machinery ProcessLogs = 36 total objectTypes
+  assert.equal(model.document.objectTypes.length, 36);
+  assert.ok(model.objects.has('Factor'));
+  assert.ok(model.objects.has('FactorVersion'));
+  assert.ok(model.links.has('FactorLatestVersion'));
+  assert.ok(model.links.has('FactorVersionFactor'));
+  assert.ok(model.links.has('FactorVersionSplit'));
+  assert.ok(model.links.has('FactorVersionEvaluations'));
+  assert.ok(model.links.has('FactorVersionPrograms'));
   assert.ok(model.objects.has('TransferCorridor'));
   assert.ok(model.objects.has('VenueApiSurface'));
   assert.ok(model.objects.has('VenueApiChangeNotice'));
@@ -267,8 +274,8 @@ test('Scenarios, DecisionPolicies, Machinery SLAs, Automate rules, and Algebraic
     assert.ok(opsUsed.has(expectedOp), `Algebraic Object Sets must exercise ${expectedOp}`);
   }
 
-  // Every ObjectView validates against objectViewSchema, covers all 28 core business objects, and excludes raw *Ref backing columns
-  assert.equal(ops.objectViews.length, 28);
+  // Every ObjectView validates against objectViewSchema, covers all 30 core business objects, and excludes raw *Ref backing columns
+  assert.equal(ops.objectViews.length, 30);
   const coreBusinessTypes = DOMAINS.flatMap((d) => d.types.map((t) => t.apiName));
   assert.deepEqual(ops.objectViews.map((v) => v.type).sort(), [...coreBusinessTypes].sort());
   for (const view of ops.objectViews) {
@@ -510,7 +517,7 @@ test('MondayV3 3.5.7 invariants: bounded TradingMandateLastTelemetry 1:1 link, e
 
 test('MondayV3 3.8.0 display contract & primitive hygiene: Chinese property/struct labels, hidden relation backing keys, MarketContractSpec, PlaybookProgram research lineage, and prediction/perp invariants', () => {
   const coreBusinessTypes = DOMAINS.flatMap((d) => d.types.map((t) => t.apiName));
-  assert.equal(coreBusinessTypes.length, 28);
+  assert.equal(coreBusinessTypes.length, 30);
 
   // 1. Every property on all 28 core business objects has a Chinese renderHints.label, and every non-history relation key is hidden with navName
   const keyRelationSet = new Set(KEYS.map((r) => `${r.type}.${r.key}`));
@@ -1263,8 +1270,8 @@ test('MondayV3 3.10.0 custody isolation, trailing multiplier, canonical series/p
 });
 
 test('MondayV3 P1 Research Knowledge Network schema & agent bindings reuse existing V3 entities with zero new objectTypes', () => {
-  // 0 new ObjectTypes: 28 core business objects + OntologyScenario + 5 Machinery ProcessLogs = 34
-  assert.equal(model.document.objectTypes.length, 34);
+  // 30 core business objects (28 + Factor + FactorVersion) + OntologyScenario + 5 Machinery ProcessLogs = 36
+  assert.equal(model.document.objectTypes.length, 36);
   assert.ok(model.object('Study').properties.knownAt, 'Study must expose optional PIT knownAt');
   assert.ok(model.object('EvaluationReport').properties.knownAt, 'EvaluationReport must expose optional PIT knownAt');
   assert.ok(model.action('CreateStudy').parameters.properties.knownAt, 'CreateStudy must accept optional knownAt');

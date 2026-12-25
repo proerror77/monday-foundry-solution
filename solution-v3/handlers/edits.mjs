@@ -1,6 +1,11 @@
 // MondayV3 (v3.1.0) atomic governance edit Functions.
 // Strictly §7.3 pure governance: zero live order placement, zero live risk limit mutation,
 // zero signing, zero external I/O, zero Node imports (self-contained RFC-4634 SHA-256).
+import {
+  canonicalizeJsonStringFactor,
+  computeCanonicalFactorDefinitionDigest,
+  computeFactorVersionImmutabilityDigest,
+} from './factor-assets-validator.mjs';
 import { validateProtectedWindowBoundaryRecord } from './protected-window-boundary.mjs';
 
 const SOURCE_MIRROR_KEY_RE = /^(?:src|sync|ledger|rollup|mirror):/i;
@@ -1320,6 +1325,317 @@ export function createEdits({ domainRelations }) {
         }
         if (op.splitRef) {
           await ensureLinked(graph, 'DecisionObservationSplit', observation, 'split', { type: 'ValidationSplit', id: op.splitRef }, { single: true });
+        }
+      });
+    },
+
+    RegisterFactor({
+      factorId, canonicalSlug, title, family, paradigm, factorCategory,
+      hypothesis, definitionSpecJson, datasetFamily, knownAt, createdAt,
+    }, context) {
+      assertGovernanceKey('Factor', factorId);
+      const normKnownAt = assertOptionalStrictIsoUtcEdit('Factor.knownAt', knownAt);
+      const normCreatedAt = assertOptionalStrictIsoUtcEdit('Factor.createdAt', createdAt) ?? normKnownAt;
+      const canonicalSpecJson = canonicalizeJsonStringFactor(definitionSpecJson);
+      const digest = computeCanonicalFactorDefinitionDigest({
+        family: family.trim(),
+        factorCategory: factorCategory.trim(),
+        definitionSpec: canonicalSpecJson,
+      });
+      const factorRef = { type: 'Factor', id: factorId };
+      return context.edit(factorRef, async (graph) => {
+        const existing = await tryRead(graph, factorRef);
+        if (existing) {
+          // Idempotent replay: guard already verified exact payload equality -> strict no-op (zero revision bump)
+          return;
+        }
+        await graph.create(factorRef, {
+          factorId,
+          canonicalSlug: canonicalSlug.trim(),
+          title: title.trim(),
+          family: family.trim(),
+          paradigm: paradigm.trim(),
+          factorCategory: factorCategory.trim(),
+          hypothesis: hypothesis.trim(),
+          definitionSpecJson: canonicalSpecJson,
+          canonicalDefinitionDigest: digest,
+          status: 'active',
+          datasetFamily: datasetFamily.trim(),
+          knownAt: normKnownAt,
+          createdAt: normCreatedAt,
+        });
+      });
+    },
+
+    UpdateFactorStatus({ factor, toStatus, falsifiedReason, falsifyingEvaluation, falsifyingDirective }, context) {
+      assertGovernanceKey('Factor', factor.id);
+      return context.edit(factor, async (graph) => {
+        const cur = await graph.read(factor);
+        const patch = { status: toStatus };
+        if (typeof falsifiedReason === 'string' && falsifiedReason.trim()) {
+          patch.falsifiedReason = falsifiedReason.trim();
+        }
+        if (falsifyingEvaluation?.id) {
+          patch.falsifyingEvaluationRef = falsifyingEvaluation.id;
+        }
+        if (falsifyingDirective?.id) {
+          patch.falsifyingDirectiveRef = falsifyingDirective.id;
+        }
+        await graph.edit(factor, cur.revision, patch);
+        if (falsifyingEvaluation?.id) {
+          const existing = await graph.follow(factor, 'falsifyingEvaluation');
+          for (const item of existing) {
+            if (item.ref.id !== falsifyingEvaluation.id) {
+              await graph.unlink({ type: 'FactorFalsifyingEvaluation', from: factor, to: item.ref });
+            }
+          }
+          if (!existing.some((item) => item.ref.id === falsifyingEvaluation.id) && await tryRead(graph, falsifyingEvaluation)) {
+            await graph.link({ type: 'FactorFalsifyingEvaluation', from: factor, to: falsifyingEvaluation });
+          }
+        }
+        if (falsifyingDirective?.id) {
+          const existing = await graph.follow(factor, 'falsifyingDirective');
+          for (const item of existing) {
+            if (item.ref.id !== falsifyingDirective.id) {
+              await graph.unlink({ type: 'FactorFalsifyingDirective', from: factor, to: item.ref });
+            }
+          }
+          if (!existing.some((item) => item.ref.id === falsifyingDirective.id) && await tryRead(graph, falsifyingDirective)) {
+            await graph.link({ type: 'FactorFalsifyingDirective', from: factor, to: falsifyingDirective });
+          }
+        }
+      });
+    },
+
+    RegisterFactorVersion({
+      factorVersionId, factorRef, version, title,
+      expressionKind, expressionAstJson, transformConfigJson, horizonMappingJson,
+      datasetFamily, splitRef, studyRef,
+      codeRepo, codeCommitSha, codePath, codeDigest, paramsDigest,
+      featureMatrixRef, featureMatrixDigest, knownAt, createdAt,
+    }, context) {
+      assertGovernanceKey('FactorVersion', factorVersionId);
+      const normKnownAt = assertOptionalStrictIsoUtcEdit('FactorVersion.knownAt', knownAt);
+      const normCreatedAt = assertOptionalStrictIsoUtcEdit('FactorVersion.createdAt', createdAt) ?? normKnownAt;
+      const canonicalExprJson = expressionAstJson !== undefined && expressionAstJson !== null
+        ? canonicalizeJsonStringFactor(expressionAstJson)
+        : null;
+      const canonicalTransformJson = canonicalizeJsonStringFactor(transformConfigJson);
+      const canonicalHorizonJson = canonicalizeJsonStringFactor(horizonMappingJson);
+      const immutabilityDigest = computeFactorVersionImmutabilityDigest({
+        factorRef: factorRef.trim(),
+        expressionKind: expressionKind.trim(),
+        expressionAstJson: canonicalExprJson,
+        transformConfigJson: canonicalTransformJson,
+        horizonMappingJson: canonicalHorizonJson,
+        datasetFamily: datasetFamily.trim(),
+        splitRef: splitRef.trim(),
+        codeRepo: codeRepo.trim(),
+        codeCommitSha: codeCommitSha.trim().toLowerCase(),
+        codePath: codePath.trim(),
+        codeDigest: codeDigest.trim().toLowerCase(),
+        paramsDigest: paramsDigest.trim().toLowerCase(),
+        featureMatrixRef: featureMatrixRef.trim(),
+        featureMatrixDigest: featureMatrixDigest.trim().toLowerCase(),
+      });
+      const fvObjRef = { type: 'FactorVersion', id: factorVersionId };
+      const parentFactorObjRef = { type: 'Factor', id: factorRef.trim() };
+      return context.edit(fvObjRef, async (graph) => {
+        const existing = await tryRead(graph, fvObjRef);
+        if (existing) {
+          // Strict immutability & idempotent replay: guard already verified exact immutable payload match -> zero-op!
+          return;
+        }
+        const parentFactor = await graph.read(parentFactorObjRef);
+        await graph.create(fvObjRef, {
+          factorVersionId,
+          factorRef: factorRef.trim(),
+          version: version.trim(),
+          title: title.trim(),
+          immutabilityDigest,
+          lifecycleState: 'registered',
+          expressionKind: expressionKind.trim(),
+          ...(canonicalExprJson !== null ? { expressionAstJson: canonicalExprJson } : {}),
+          transformConfigJson: canonicalTransformJson,
+          horizonMappingJson: canonicalHorizonJson,
+          datasetFamily: datasetFamily.trim(),
+          splitRef: splitRef.trim(),
+          ...(studyRef ? { studyRef: studyRef.trim() } : {}),
+          codeRepo: codeRepo.trim(),
+          codeCommitSha: codeCommitSha.trim().toLowerCase(),
+          codePath: codePath.trim(),
+          codeDigest: codeDigest.trim().toLowerCase(),
+          paramsDigest: paramsDigest.trim().toLowerCase(),
+          featureMatrixRef: featureMatrixRef.trim(),
+          featureMatrixDigest: featureMatrixDigest.trim().toLowerCase(),
+          knownAt: normKnownAt,
+          createdAt: normCreatedAt,
+          evaluationLedgerJson: '[]',
+          consumptionLedgerJson: '[]',
+        });
+        await graph.link({ type: 'FactorVersionFactor', from: fvObjRef, to: parentFactorObjRef });
+        const splitObjRef = { type: 'ValidationSplit', id: splitRef.trim() };
+        if (await tryRead(graph, splitObjRef)) {
+          await graph.link({ type: 'FactorVersionSplit', from: fvObjRef, to: splitObjRef });
+        }
+        if (studyRef) {
+          const studyObjRef = { type: 'Study', id: studyRef.trim() };
+          if (await tryRead(graph, studyObjRef)) {
+            await graph.link({ type: 'FactorVersionStudy', from: fvObjRef, to: studyObjRef });
+          }
+        }
+        // Maintain O(1) bounded Factor.latestVersion pointer without touching Factor's immutable definition
+        await graph.edit(parentFactorObjRef, parentFactor.revision, { latestVersionRef: factorVersionId });
+        const existingLatest = await graph.follow(parentFactorObjRef, 'latestVersion');
+        for (const item of existingLatest) {
+          if (item.ref.id !== factorVersionId) {
+            await graph.unlink({ type: 'FactorLatestVersion', from: parentFactorObjRef, to: item.ref });
+          }
+        }
+        if (!existingLatest.some((item) => item.ref.id === factorVersionId)) {
+          await graph.link({ type: 'FactorLatestVersion', from: parentFactorObjRef, to: fvObjRef });
+        }
+      });
+    },
+
+    RecordModelFactorConsumption({
+      factorVersion, consumerKind, consumerId, modelFamily, armName,
+      trainingRunResourceId, modelArtifactResourceId, artifactUri, artifactDigest,
+      playbookProgram, studyRef, datasetFamily, consumedFeatureNames, recordedAt,
+    }, context) {
+      assertGovernanceKey('FactorVersion', factorVersion.id);
+      const normRecordedAt = assertOptionalStrictIsoUtcEdit('FactorConsumption.recordedAt', recordedAt);
+      const actor = context.principal?.actorOwner ?? context.principal?.owner ?? 'research-agent';
+      return context.edit(factorVersion, async (graph) => {
+        const cur = await graph.read(factorVersion);
+        const vp = cur.properties ?? {};
+        let ledger = [];
+        if (typeof vp.consumptionLedgerJson === 'string' && vp.consumptionLedgerJson.trim()) {
+          ledger = JSON.parse(vp.consumptionLedgerJson);
+        }
+        const entry = {
+          consumerKind,
+          consumerId: consumerId.trim(),
+          modelFamily: modelFamily.trim(),
+          ...(armName ? { armName: armName.trim() } : {}),
+          ...(trainingRunResourceId ? { trainingRunResourceId: trainingRunResourceId.trim() } : {}),
+          ...(modelArtifactResourceId ? { modelArtifactResourceId: modelArtifactResourceId.trim() } : {}),
+          ...(artifactUri ? { artifactUri: artifactUri.trim() } : {}),
+          ...(artifactDigest ? { artifactDigest: artifactDigest.trim().toLowerCase() } : {}),
+          ...(playbookProgram?.id ? { playbookProgramRef: playbookProgram.id } : {}),
+          ...(studyRef ? { studyRef: studyRef.trim() } : {}),
+          datasetFamily: datasetFamily.trim(),
+          ...(Array.isArray(consumedFeatureNames) && consumedFeatureNames.length
+            ? { consumedFeatureNames: [...new Set(consumedFeatureNames.map((f) => f.trim()))].sort() }
+            : {}),
+          recordedAt: normRecordedAt,
+          recordedBy: actor,
+        };
+        const alreadyPresent = ledger.some((e) => e?.consumerKind === entry.consumerKind && e?.consumerId === entry.consumerId);
+        const nextLedger = alreadyPresent ? ledger : [...ledger, entry];
+        nextLedger.sort((a, b) =>
+          String(a.recordedAt ?? '').localeCompare(String(b.recordedAt ?? ''), 'en')
+          || String(a.consumerKind ?? '').localeCompare(String(b.consumerKind ?? ''), 'en')
+          || String(a.consumerId ?? '').localeCompare(String(b.consumerId ?? ''), 'en'));
+
+        const prevProgRefs = Array.isArray(vp.consumedByProgramRefs) ? vp.consumedByProgramRefs : [];
+        const nextProgRefs = playbookProgram?.id && !prevProgRefs.includes(playbookProgram.id)
+          ? [...prevProgRefs, playbookProgram.id]
+          : prevProgRefs;
+
+        // Strictly touch ONLY consumption metadata; NEVER touch any immutable FactorVersion property
+        if (!alreadyPresent || nextProgRefs.length !== prevProgRefs.length) {
+          const patch = {
+            consumptionLedgerJson: JSON.stringify(nextLedger),
+            ...(nextProgRefs.length ? { consumedByProgramRefs: nextProgRefs } : {}),
+          };
+          await graph.edit(factorVersion, cur.revision, patch);
+        }
+        if (playbookProgram?.id) {
+          await ensureLinked(graph, 'FactorVersionPrograms', factorVersion, 'consumedByPrograms', playbookProgram);
+        }
+      });
+    },
+
+    RecordFactorEvaluation({
+      factorVersion, evaluationReport, lifecycleState,
+      failureDirective, failureRationale, updateFactorStatus = false, evaluatedAt,
+    }, context) {
+      assertGovernanceKey('FactorVersion', factorVersion.id);
+      const normEvaluatedAt = assertOptionalStrictIsoUtcEdit('FactorEvaluation.evaluatedAt', evaluatedAt);
+      const actor = context.principal?.actorOwner ?? context.principal?.owner ?? 'independent-evaluator';
+      return context.edit(factorVersion, async (graph) => {
+        const cur = await graph.read(factorVersion);
+        const vp = cur.properties ?? {};
+        const evalDoc = await graph.read(evaluationReport);
+        const ep = evalDoc.properties ?? {};
+
+        let ledger = [];
+        if (typeof vp.evaluationLedgerJson === 'string' && vp.evaluationLedgerJson.trim()) {
+          ledger = JSON.parse(vp.evaluationLedgerJson);
+        }
+        const entry = {
+          reportId: evaluationReport.id,
+          conclusion: ep.conclusion,
+          splitRef: ep.splitRef,
+          ...(ep.studyRef ? { studyRef: ep.studyRef } : {}),
+          lifecycleState,
+          ...(failureDirective?.id ? { failureDirectiveRef: failureDirective.id } : {}),
+          ...(failureRationale && failureRationale.trim() ? { failureRationale: failureRationale.trim() } : {}),
+          preAllCostsVerified: ep.metrics?.grossAccountingBasis === 'pre_all_costs',
+          evaluatedAt: normEvaluatedAt,
+          evaluatedBy: actor,
+        };
+        const idx = ledger.findIndex((e) => e?.reportId === evaluationReport.id);
+        const nextLedger = idx >= 0
+          ? ledger.map((e, i) => (i === idx ? entry : e))
+          : [...ledger, entry];
+        nextLedger.sort((a, b) =>
+          String(a.evaluatedAt ?? '').localeCompare(String(b.evaluatedAt ?? ''), 'en')
+          || String(a.reportId ?? '').localeCompare(String(b.reportId ?? ''), 'en'));
+
+        const prevReportRefs = Array.isArray(vp.evaluationReportRefs) ? vp.evaluationReportRefs : [];
+        const nextReportRefs = prevReportRefs.includes(evaluationReport.id)
+          ? prevReportRefs
+          : [...prevReportRefs, evaluationReport.id];
+
+        // Strictly touch ONLY evaluation/retention status fields; NEVER touch immutable FactorVersion fields
+        const patch = {
+          lifecycleState,
+          evaluationReportRefs: nextReportRefs,
+          evaluationLedgerJson: JSON.stringify(nextLedger),
+          ...(failureRationale && failureRationale.trim() ? { failureRationale: failureRationale.trim() } : {}),
+          ...(failureDirective?.id ? { failureDirectiveRef: failureDirective.id } : {}),
+        };
+        await graph.edit(factorVersion, cur.revision, patch);
+        await ensureLinked(graph, 'FactorVersionEvaluations', factorVersion, 'evaluationReports', evaluationReport);
+        if (failureDirective?.id) {
+          const existingDir = await graph.follow(factorVersion, 'failureDirective');
+          for (const item of existingDir) {
+            if (item.ref.id !== failureDirective.id) {
+              await graph.unlink({ type: 'FactorVersionFailureDirective', from: factorVersion, to: item.ref });
+            }
+          }
+          if (!existingDir.some((item) => item.ref.id === failureDirective.id) && await tryRead(graph, failureDirective)) {
+            await graph.link({ type: 'FactorVersionFailureDirective', from: factorVersion, to: failureDirective });
+          }
+        }
+
+        if (updateFactorStatus && lifecycleState === 'falsified_retained' && vp.factorRef) {
+          const parentRef = { type: 'Factor', id: vp.factorRef };
+          const parentDoc = await tryRead(graph, parentRef);
+          if (parentDoc) {
+            await graph.edit(parentRef, parentDoc.revision, {
+              status: 'falsified_retained',
+              falsifiedReason: failureRationale?.trim() || `Falsified by ${evaluationReport.id}`,
+              falsifyingEvaluationRef: evaluationReport.id,
+              ...(failureDirective?.id ? { falsifyingDirectiveRef: failureDirective.id } : {}),
+            });
+            await ensureLinked(graph, 'FactorFalsifyingEvaluation', parentRef, 'falsifyingEvaluation', evaluationReport, { single: false });
+            if (failureDirective?.id) {
+              await ensureLinked(graph, 'FactorFalsifyingDirective', parentRef, 'falsifyingDirective', failureDirective, { single: false });
+            }
+          }
         }
       });
     },
