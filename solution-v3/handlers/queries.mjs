@@ -434,9 +434,11 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
     candidateEligibleReports.push({ report: ev, reportId: eid, splitRole: splitVerdict.role, study: eligibleStudyById.get(ep.studyRef) });
   }
 
-  // Pass 2: Validate restatement lineage BEFORE allowing it into eligibleReports OR suppressing its original report!
-  //   - A restatement targeting a missing/self/mismatched-lineage original is REJECTED itself and NEVER suppresses the original.
-  //   - ONLY an eligible, lineage-matching restatement supersedes its original report.
+  // Pass 2: Validate restatement lineage AND block restatement laundering of restricted originals!
+  //   - A restatement targeting a restricted (SEALED_HOLDOUT / FOLD_VALIDATION / contaminated / non-permitted split) original
+  //     is REJECTED fail-closed and NEVER enters recall/Bandit stats and NEVER suppresses the original.
+  //   - A restatement targeting a self/mismatched-lineage original is REJECTED itself and NEVER suppresses the original.
+  //   - ONLY an eligible, lineage-matching restatement targeting a permitted original supersedes its original report.
   const supersededReportIds = new Set();
   const rejectedRestatementIds = new Set();
   for (const cand of candidateEligibleReports) {
@@ -450,13 +452,41 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
       rejectedReports.push({ reportId: cand.reportId, reason: 'invalid_self_restatement' });
       continue;
     }
+    if (
+      restrictedReferenceIds.has(restates)
+      || SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(restates)
+      || CONTAMINATED_REFS_RE_QUERY.test(restates)
+    ) {
+      rejectedRestatementIds.add(cand.reportId);
+      restrictedReferenceIds.add(cand.reportId);
+      rejectedReports.push({ reportId: cand.reportId, reason: 'restatement_targets_restricted_original' });
+      continue;
+    }
     const origDoc = rawEvalById.get(restates);
     if (!origDoc) {
-      // Allow companion restatements when original was never ingested into this isolated store, ONLY if not self-ref;
-      // wait: if original IS absent, nothing to supersede, keep restatement only if it passed Pass 1.
+      // Fail closed: an original that is missing or hidden behind SEALED_HOLDOUT/FOLD_VALIDATION clearance MUST NEVER be laundered via restatement!
+      rejectedRestatementIds.add(cand.reportId);
+      restrictedReferenceIds.add(cand.reportId);
+      rejectedReports.push({ reportId: cand.reportId, reason: 'restatement_original_not_visible_or_missing' });
       continue;
     }
     const origProps = origDoc.properties ?? {};
+    const origTextBlob = [restates, origProps.title, origProps.protocolVersion, origProps.restatementBasis].filter(Boolean).join('\n');
+    const origSplitVerdict = origProps.splitRef
+      ? classifyResearchSplitEligibilityQuery(origProps.splitRef, origProps.studyRef, splitById, allSplits, studyFamilyById)
+      : { permitted: false };
+    if (
+      hasRestrictedMarkingQuery(origProps)
+      || restrictedReferenceIds.has(restates)
+      || SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(origTextBlob)
+      || CONTAMINATED_REFS_RE_QUERY.test(origTextBlob)
+      || !origSplitVerdict.permitted
+    ) {
+      rejectedRestatementIds.add(cand.reportId);
+      restrictedReferenceIds.add(cand.reportId);
+      rejectedReports.push({ reportId: cand.reportId, reason: 'restatement_targets_restricted_original' });
+      continue;
+    }
     // Require exact lineage match (studyRef, splitRef, and programRef when present on original) before admitting restatement or suppressing original!
     if (!origProps.studyRef || ep.studyRef !== origProps.studyRef
       || !origProps.splitRef || ep.splitRef !== origProps.splitRef

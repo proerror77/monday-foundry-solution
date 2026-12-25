@@ -1039,6 +1039,13 @@ export async function runIsolatedP0FeedbackLoopProof({
         studyRef: studyR2Id,
         restatesReportId: evalR1Id,
       }),
+      // Round-4 P1-2: Unmarked restatement with innocent title trying to launder a synthetic marked original on inner_dev!
+      makeNegEval('src:eval:p0-neg-restricted-orig-on-dev', 'Synthetic Marked Original on Inner-Dev', splitR1Dev, {
+        sealed: true,
+      }),
+      makeNegEval('src:eval:p0-neg-launder-restricted-orig', 'Unmarked Companion Restatement of Restricted Original', splitR1Dev, {
+        restatesReportId: 'src:eval:p0-neg-restricted-orig-on-dev',
+      }),
     ],
   });
 
@@ -1364,6 +1371,7 @@ export async function runIsolatedP0FeedbackLoopProof({
         'sealed_restatement_attempting_original_suppression',
         'broken_cost_restatement_attempting_original_suppression',
         'mismatched_lineage_restatement_attempting_original_suppression',
+        'unmarked_restatement_laundering_sealed_original',
         'derived_sealed_summary_directive',
         'unlinked_strategy_b_paper_trading_pnl_observation',
       ],

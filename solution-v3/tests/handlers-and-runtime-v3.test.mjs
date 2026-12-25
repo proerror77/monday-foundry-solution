@@ -5559,6 +5559,76 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
   assert.equal(t3AfterValid.axes.find((a) => a.axis === 'horizon').wins, 1, 'Thread 3: valid restatement supersedes original without double-counting');
   assert.deepEqual(t3AfterValid.recalledFeedbackIds, ['EvaluationReport:src:eval:t3-clean-orig:restated-v36']);
 
+  // Round-4 P1-2: Unmarked restatement laundering a SEALED_HOLDOUT-marked or FOLD_VALIDATION-marked original
+  // on an inner_dev split MUST be rejected (`restatement_targets_restricted_original`) with bit-for-bit ZERO Bandit change!
+  await gT3.objects.create({ type: 'EvaluationReport', id: 'src:eval:t3-orig-marked-sealed-on-dev' }, {
+    reportId: 'src:eval:t3-orig-marked-sealed-on-dev',
+    studyRef: 'gov:study:t3-other',
+    splitRef: 'gov:split:t3-other-dev',
+    conclusion: 'meets_objectives',
+    metrics: { tradeCount: 30, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 50, netReturnBps: 40, meanNetBps: 40, realizedSlippageBps: 2 },
+    costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
+    markings: ['SEALED_HOLDOUT'],
+    dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
+  });
+  await gT3.objects.create({ type: 'EvaluationReport', id: 'src:eval:t3-launder-sealed-restate' }, {
+    reportId: 'src:eval:t3-launder-sealed-restate',
+    restatesReportId: 'src:eval:t3-orig-marked-sealed-on-dev',
+    studyRef: 'gov:study:t3-other',
+    splitRef: 'gov:split:t3-other-dev',
+    conclusion: 'meets_objectives',
+    metrics: { tradeCount: 30, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 50, netReturnBps: 40, meanNetBps: 40, realizedSlippageBps: 2 },
+    costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
+    markings: [],
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+  });
+  await gT3.objects.create({ type: 'EvaluationReport', id: 'src:eval:t3-orig-marked-fold-on-dev' }, {
+    reportId: 'src:eval:t3-orig-marked-fold-on-dev',
+    studyRef: 'gov:study:t3-other',
+    splitRef: 'gov:split:t3-other-dev',
+    conclusion: 'meets_objectives',
+    metrics: { tradeCount: 30, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 50, netReturnBps: 40, meanNetBps: 40, realizedSlippageBps: 2 },
+    costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
+    markings: ['FOLD_VALIDATION'],
+    dataClassification: { sensitivity: 'CONFIDENTIAL', compartments: ['FOLD_VALIDATION'] },
+  });
+  await gT3.objects.create({ type: 'EvaluationReport', id: 'src:eval:t3-launder-fold-restate' }, {
+    reportId: 'src:eval:t3-launder-fold-restate',
+    restatesReportId: 'src:eval:t3-orig-marked-fold-on-dev',
+    studyRef: 'gov:study:t3-other',
+    splitRef: 'gov:split:t3-other-dev',
+    conclusion: 'meets_objectives',
+    metrics: { tradeCount: 30, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 50, netReturnBps: 40, meanNetBps: 40, realizedSlippageBps: 2 },
+    costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
+    markings: [],
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+  });
+  await gT3.objects.create({ type: 'EvaluationReport', id: 'src:eval:t3-launder-missing-orig' }, {
+    reportId: 'src:eval:t3-launder-missing-orig',
+    restatesReportId: 'src:eval:t3-hidden-or-missing-original',
+    studyRef: 'gov:study:t3-other',
+    splitRef: 'gov:split:t3-other-dev',
+    conclusion: 'meets_objectives',
+    metrics: { tradeCount: 30, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 50, netReturnBps: 40, meanNetBps: 40, realizedSlippageBps: 2 },
+    costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
+    markings: [],
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+  });
+  const t3AfterLaunder = await queries.RecommendNextResearchAxis({ paradigm: 'trend_alpha', asOf: '2026-12-25T12:00:00Z' }, { objects: gT3.objects });
+  const t3FbAfterLaunder = await queries.ListEligibleResearchFeedback({ paradigm: 'trend_alpha' }, { objects: gT3.objects });
+  assert.deepEqual(t3AfterLaunder.axes, t3AfterValid.axes, 'Round-4 P1-2: unmarked restatement laundering SEALED_HOLDOUT/FOLD_VALIDATION/hidden original must cause bit-for-bit ZERO Bandit change');
+  assert.equal(t3AfterLaunder.recommendedAxis, t3AfterValid.recommendedAxis);
+  assert.deepEqual(t3AfterLaunder.recalledFeedbackIds, t3AfterValid.recalledFeedbackIds);
+  assert.deepEqual(
+    t3FbAfterLaunder.recalledEvaluationReportIds,
+    ['src:eval:t3-clean-orig:restated-v36'],
+    'Round-4 P1-2: none of the laundering restatements may enter recalledEvaluationReportIds',
+  );
+  assert.ok(
+    t3FbAfterLaunder.containmentAudit.rejectedReportCount >= 10,
+    `Expected all restricted & laundering restatements counted in containmentAudit.rejectedReportCount, got ${t3FbAfterLaunder.containmentAudit.rejectedReportCount}`,
+  );
+
   // === Thread 4: MatchResearchDecision resolves parent Study for Program-only / Eval-only reviews & fails closed on ambiguity/missing ===
   const gT4 = mockGraph({
     'Study:gov:study:t4-a': { studyId: 'gov:study:t4-a', paradigm: 'cross_arb_carry', hypothesisAxis: 'cost_decision_rule', researchAllocationMode: 'bandit_guided', datasetFamily: 'monday.funding_lake.v1' },

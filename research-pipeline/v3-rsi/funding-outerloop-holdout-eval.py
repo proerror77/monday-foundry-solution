@@ -171,7 +171,12 @@ def verify_authoritative_monday_report(report: Dict[str, Any], *, eps_bps: float
         for arm_name, summary in arm_summaries.items():
             if not isinstance(summary, dict):
                 raise ValueError(f"armSummaries[{arm_name!r}] must be a dict")
-            verify_summary_accounting_identity(summary, eps_bps=eps_bps)
+            try:
+                verify_summary_accounting_identity(summary, tol_bps=eps_bps)
+            except (AssertionError, KeyError, TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"armSummaries[{arm_name!r}] failed pre_all_costs identity verification: {exc}"
+                ) from exc
 
     return {
         "ok": True,

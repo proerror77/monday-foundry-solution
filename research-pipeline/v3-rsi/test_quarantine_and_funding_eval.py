@@ -198,6 +198,45 @@ class TestQuarantineAndFixedHoldoutEval(unittest.TestCase):
         with self.assertRaises(ValueError):
             mod.consume_authoritative_monday_report(bad_cost)
 
+        # 7. Authoritative report WITH valid armSummaries MUST pass via tol_bps=eps_bps
+        with_arms = json.loads(json.dumps(valid_report))
+        with_arms["armSummaries"] = {
+            "Arm0_Unguided_Taker_8h": {
+                "tradeCount": 119,
+                "grossAccountingBasis": "pre_all_costs",
+                "grossReturnBps": 49.6024,
+                "realizedSlippageBps": 10.5779,
+                "meanFeeBps": 21.4790,
+                "meanFinancingBps": 0.0,
+                "totalCostBps": 32.0569,
+                "netReturnBps": 17.5455,
+            },
+            "H5_PyTorch_GatedMLP_CUDA_Maker_2h": {
+                "tradeCount": 15,
+                "grossAccountingBasis": "pre_all_costs",
+                "grossReturnBps": 48.1104,
+                "realizedSlippageBps": 2.0,
+                "meanFeeBps": 8.0,
+                "meanFinancingBps": 0.0,
+                "totalCostBps": 10.0,
+                "netReturnBps": 38.1104,
+            },
+        }
+        with_arms["evidenceDigest"] = mod.compute_authoritative_report_digest(with_arms)
+        verified_arms = mod.verify_authoritative_monday_report(with_arms)
+        self.assertTrue(verified_arms["ok"])
+        consumed_arms = mod.consume_authoritative_monday_report(with_arms)
+        self.assertEqual(consumed_arms["evidenceDigest"], with_arms["evidenceDigest"])
+
+        # 8. Corrupted armSummaries entry violating preCostGross - slip - fee == net MUST fail closed with ValueError
+        bad_arms = json.loads(json.dumps(with_arms))
+        bad_arms["armSummaries"]["H5_PyTorch_GatedMLP_CUDA_Maker_2h"]["grossReturnBps"] = 46.1104
+        bad_arms["evidenceDigest"] = mod.compute_authoritative_report_digest(bad_arms)
+        with self.assertRaises(ValueError):
+            mod.verify_authoritative_monday_report(bad_arms)
+        with self.assertRaises(ValueError):
+            mod.consume_authoritative_monday_report(bad_arms)
+
 
 if __name__ == "__main__":
     unittest.main()
