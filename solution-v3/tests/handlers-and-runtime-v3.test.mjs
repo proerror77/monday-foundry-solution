@@ -8558,6 +8558,7 @@ test('MondayV3 P2 R28 Factor Assets & Lineage: guards, edits, immutability, dedu
   const PROG_LGBM_ID = 'gov:prog:p2-unit-lgbm';
   const PROG_XSTFM_ID = 'gov:prog:p2-unit-xstfm';
   const AS_OF_BASE = '2026-09-05T00:00:00.000Z';
+  const FACTOR_KNOWN_BASE = '2026-09-01T00:00:00.000Z';
   const KNOWN_BASE = '2026-09-01T12:00:00.000Z';
   const EVAL_BASE = '2026-09-02T12:00:00.000Z';
   const CONSUME_BASE = '2026-09-03T12:00:00.000Z';
@@ -8689,7 +8690,7 @@ test('MondayV3 P2 R28 Factor Assets & Lineage: guards, edits, immutability, dedu
   const opCtx = { ...g.context('operator'), principal: { role: 'operator', owner: 'operator', markings: ['SEALED_HOLDOUT', 'FOLD_VALIDATION'] } };
   const opsUnauthCtx = { ...g.context('trading-operations-agent'), principal: { role: 'trading-operations-agent', owner: 'trading-operations-agent' } };
 
-  const fRet4h = buildR28FactorPayload(rawRet4h, { knownAt: KNOWN_BASE });
+  const fRet4h = buildR28FactorPayload(rawRet4h, { knownAt: FACTOR_KNOWN_BASE });
   const fvRet4hV1 = buildR28FactorVersionPayload(rawRet4h, {
     version: '1.0.0',
     splitRef: SPLIT_ID,
@@ -8834,4 +8835,299 @@ test('MondayV3 P2 R28 Factor Assets & Lineage: guards, edits, immutability, dedu
   // Malformed / null asOf fail closed
   await assert.rejects(() => queries.QueryFactorAssets({ asOf: null }, researchCtx), /Fail-closed/);
   await assert.rejects(() => queries.QueryModelFactorLineage({ asOf: 'bad-date' }, researchCtx), /Fail-closed/);
+});
+
+test('MondayV3 P2 Blind Review Round 1 Regressions: P0-1 statusLedger PIT (4 vectors), P0-2 sealed attestation side-channel, P0-3 containment/leak, P1-1 immutable eval/createdAt/replay, P1-2 recursive config/matrix, P2-2 15 Rust ASTs & principal hardening', async () => {
+  const {
+    R28_DATASET_FAMILY,
+    buildR28FactorPayload,
+    buildR28FactorVersionPayload,
+    buildR28ModelConsumptionPayload,
+    buildRustFactorAstForR28Slug,
+    loadR28FactorInventory,
+  } = await import('../../research-pipeline/v3-rsi/r28-factor-adapter.mjs');
+  const { validateFactorAst } = await import('../handlers/factor-ast-validator.mjs');
+
+  const inv = loadR28FactorInventory();
+
+  // P2-2a: ALL 15 rust_factor_ast-capable R28 raw factors build valid Rust FactorAsts passing validateFactorAst
+  const rustCapable = inv.rawFactors.filter((f) => f.expressionKindCapable === 'rust_factor_ast');
+  assert.equal(rustCapable.length, 15);
+  for (const rf of rustCapable) {
+    const astObj = buildRustFactorAstForR28Slug(rf.canonicalSlug);
+    assert.ok(astObj, `Missing Rust FactorAst builder for ${rf.canonicalSlug}`);
+    const v = validateFactorAst(JSON.stringify(astObj));
+    assert.equal(v.ok, true, `Rust FactorAst failed for ${rf.canonicalSlug}: ${v.error}`);
+  }
+
+  const rawRet4h = inv.rawFactors.find((f) => f.canonicalSlug === 'r28_ret_4h');
+  const rawOiXRet = inv.rawFactors.find((f) => f.canonicalSlug === 'r28_oi_x_ret_24h');
+  const rawPremDiff = inv.rawFactors.find((f) => f.canonicalSlug === 'r28_prem_diff_24h');
+  const STUDY_ID = 'gov:study:p2-r1-fix';
+  const SPLIT_ID = 'gov:split:p2-r1-fix-inner-dev';
+  const OVERLAP_SPLIT_ID = 'src:split:p2-r1-overlap-holdout';
+  const EVAL_FAIL_T1 = 'src:eval:p2-r1-fail-t1';
+  const EVAL_OVERLAP = 'src:eval:p2-r1-overlap';
+  const PROG_ID = 'gov:prog:p2-r1-lgbm';
+  const OPAQUE_SEALED_ID = 'src:eval:r28-sealed-opaque-999';
+
+  const T1 = '2026-09-01T12:00:00.000Z';
+  const T1_EVAL = '2026-09-02T12:00:00.000Z';
+  const T2 = '2026-09-05T00:00:00.000Z';
+  const T3 = '2026-09-15T00:00:00.000Z';
+  const T4 = '2026-09-20T00:00:00.000Z';
+
+  const g = mockGraph({
+    ...Object.fromEntries([
+      makeBoundaryEntry(
+        R28_DATASET_FAMILY,
+        [{ windowId: 'src:split:r28-sealed', role: 'sealed_holdout', rangeFrom: '2026-12-08T00:00:00.000Z', rangeTo: '2026-12-31T23:59:59.000Z', purgeGapSeconds: 86_400 }],
+        { restrictedRefIds: [OPAQUE_SEALED_ID] },
+      ),
+    ]),
+    [`Study:${STUDY_ID}`]: {
+      studyId: STUDY_ID,
+      title: 'R28 Round 1 Fix Study',
+      owner: 'research-agent',
+      paradigm: 'trend_alpha',
+      hypothesisAxis: 'representation',
+      researchAllocationMode: 'manual',
+      targetMetric: 'net_sharpe_6bp',
+      targetThreshold: 0.25,
+      problem: 'Round 1 adversarial regression tests',
+      datasetFamily: R28_DATASET_FAMILY,
+      periodFrom: '2026-06-08T00:00:00.000Z',
+      periodTo: '2026-08-31T00:00:00.000Z',
+      knownAt: '2026-08-31T23:00:00.000Z',
+      state: 'Executing',
+    },
+    [`ValidationSplit:${SPLIT_ID}`]: {
+      splitId: SPLIT_ID,
+      title: 'Clean Inner-Dev Split',
+      studyRef: STUDY_ID,
+      datasetFamily: R28_DATASET_FAMILY,
+      role: 'inner_dev',
+      frozen: true,
+      rangeFrom: '2026-08-11T00:00:00.000Z',
+      rangeTo: '2026-08-31T00:00:00.000Z',
+      knownAt: '2026-08-31T00:00:00.000Z',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+    [`ValidationSplit:${OVERLAP_SPLIT_ID}`]: {
+      splitId: OVERLAP_SPLIT_ID,
+      title: 'Unmarked Split Overlapping Sealed Holdout',
+      studyRef: STUDY_ID,
+      datasetFamily: R28_DATASET_FAMILY,
+      role: 'inner_dev',
+      frozen: true,
+      rangeFrom: '2026-12-10T00:00:00.000Z',
+      rangeTo: '2026-12-12T00:00:00.000Z',
+      knownAt: '2026-12-12T01:00:00.000Z',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+    [`EvaluationReport:${EVAL_FAIL_T1}`]: {
+      reportId: EVAL_FAIL_T1,
+      title: 'Clean Failing Pre-All-Costs Eval at T1',
+      studyRef: STUDY_ID,
+      splitRef: SPLIT_ID,
+      conclusion: 'does_not_meet',
+      evaluatorRole: 'independent-evaluator',
+      protocolVersion: 'p2-r1',
+      metrics: { grossAccountingBasis: 'pre_all_costs', grossReturnBps: 1, netReturnBps: -5, meanNetBps: -5, realizedSlippageBps: 2, sharpe: -0.4, maxDrawdownPct: 10, winRate: 0.4, tradeCount: 50 },
+      costBreakdown: { venueFeeBps: 4, slippageBps: 2, totalCostBps: 6, coverage: 'complete' },
+      evidenceDigest: SHA_A,
+      knownAt: T1_EVAL,
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+    [`EvaluationReport:${EVAL_OVERLAP}`]: {
+      reportId: EVAL_OVERLAP,
+      title: 'Holdout-Overlapping Eval Report',
+      studyRef: STUDY_ID,
+      splitRef: OVERLAP_SPLIT_ID,
+      conclusion: 'does_not_meet',
+      evaluatorRole: 'independent-evaluator',
+      protocolVersion: 'p2-r1',
+      metrics: { grossAccountingBasis: 'pre_all_costs', grossReturnBps: 1, netReturnBps: -5, meanNetBps: -5, realizedSlippageBps: 2, sharpe: -0.4, maxDrawdownPct: 10, winRate: 0.4, tradeCount: 50 },
+      costBreakdown: { venueFeeBps: 4, slippageBps: 2, totalCostBps: 6, coverage: 'complete' },
+      evidenceDigest: SHA_B,
+      knownAt: '2026-12-12T02:00:00.000Z',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+    [`PlaybookProgram:${PROG_ID}`]: {
+      programId: PROG_ID,
+      title: 'R28 LGBM Baseline Program',
+      studyRef: STUDY_ID,
+      paradigm: 'trend_alpha',
+      knownAt: T1,
+    },
+  });
+
+  const researchCtx = { ...g.context('research-agent'), principal: { role: 'research-agent', owner: 'research-agent' } };
+  const evalCtx = { ...g.context('independent-evaluator'), principal: { role: 'independent-evaluator', owner: 'independent-evaluator' } };
+  const spoofHexRoleCtx = { ...g.context('spoof'), principal: { role: 'a'.repeat(64), owner: 'a'.repeat(64) } };
+
+  // P2-2c: 64-hex in principal.role must be rejected
+  const f1 = buildR28FactorPayload(rawRet4h, { knownAt: T1, createdAt: T1 });
+  const f2 = buildR28FactorPayload(rawOiXRet, { knownAt: T1, createdAt: T1 });
+  const f3 = buildR28FactorPayload(rawPremDiff, { knownAt: T1, createdAt: T1 });
+  assert.equal(await guards.CanRegisterFactor(f1, spoofHexRoleCtx), false, 'P2-2c: arbitrary 64-hex principal.role rejected');
+
+  // P1-1: invalid createdAt fails guard (409) instead of throwing 500 in edit
+  assert.equal(await guards.CanRegisterFactor({ ...f1, createdAt: 'not-a-valid-date' }, researchCtx), false);
+  await edits.RegisterFactor(f1, researchCtx);
+  await edits.RegisterFactor(f2, researchCtx);
+  await edits.RegisterFactor(f3, researchCtx);
+  // Conflicting createdAt on replay rejected
+  assert.equal(await guards.CanRegisterFactor({ ...f1, createdAt: T2 }, researchCtx), false);
+
+  // P1-1: FactorVersion.knownAt < parentFactor.knownAt rejected
+  const fv1 = buildR28FactorVersionPayload(rawRet4h, {
+    version: '1.0.0', splitRef: SPLIT_ID, studyRef: STUDY_ID, codeDigest: SHA_A, featureMatrixDigest: SHA_B, knownAt: T1, createdAt: T1,
+  });
+  const fv2 = buildR28FactorVersionPayload(rawOiXRet, {
+    version: '1.0.0', splitRef: SPLIT_ID, studyRef: STUDY_ID, codeDigest: SHA_A, featureMatrixDigest: SHA_B, knownAt: T1, createdAt: T1,
+  });
+  assert.equal(await guards.CanRegisterFactorVersion({
+    ...fv1, factorVersionId: 'gov:factor-version:r28_ret_4h:before-parent', knownAt: '2026-09-01T00:00:00.000Z', createdAt: '2026-09-01T00:00:00.000Z', immutabilityDigest: undefined,
+  }, researchCtx), false);
+  assert.equal(await guards.CanRegisterFactorVersion({ ...fv1, createdAt: 'bad-created-at' }, researchCtx), false);
+  await edits.RegisterFactorVersion(fv1, researchCtx);
+  await edits.RegisterFactorVersion(fv2, researchCtx);
+  assert.equal(await guards.CanRegisterFactorVersion({ ...fv1, createdAt: T2 }, researchCtx), false);
+
+  // P1-2: recursive config separation & mixed-type matrix/vector detection
+  assert.equal(await guards.CanRegisterFactor({
+    ...buildR28FactorPayload(rawRet4h, { factorId: 'gov:factor:r28_xs_perp:nested_bad', knownAt: T1 }),
+    definitionSpecJson: JSON.stringify({ inputs: ['close'], formula: 'r4', extra: { hyperparameters: { lr: 0.01 }, leverage: 5 } }),
+    canonicalDefinitionDigest: undefined,
+  }, researchCtx), false);
+  assert.equal(await guards.CanRegisterFactorVersion({
+    ...fv2,
+    factorVersionId: 'gov:factor-version:r28_oi:nested-expr-bad',
+    expressionKind: 'python_panel_transform',
+    expressionAstJson: JSON.stringify({ kind: 'python_panel_transform', nested: { hyperparameters: { epochs: 18 }, arms: ['arm1'] } }),
+    immutabilityDigest: undefined,
+  }, researchCtx), false);
+  assert.equal(await guards.CanRegisterFactorVersion({
+    ...fv2,
+    factorVersionId: 'gov:factor-version:r28_oi:nested-matrix-bad',
+    transformConfigJson: JSON.stringify({ nestedModel: { leverage: 3 }, matrix: [[1.1, 2.2, 3.3], [4.4, 5.5, null]] }),
+    immutabilityDigest: undefined,
+  }, researchCtx), false);
+  assert.equal(await guards.CanRegisterFactorVersion({
+    ...fv2,
+    factorVersionId: 'gov:factor-version:r28_oi:mixed-vec-bad',
+    transformConfigJson: JSON.stringify({ vec: [...Array.from({ length: 40 }, (_, i) => i * 0.1), null] }),
+    immutabilityDigest: undefined,
+  }, researchCtx), false);
+
+  // P0-3: CanUpdateFactorStatus blocks holdout-overlapping split & SEALED_HOLDOUT / opaque restricted ref leaks
+  assert.equal(await guards.CanUpdateFactorStatus({
+    factor: { type: 'Factor', id: f1.factorId },
+    toStatus: 'falsified_retained',
+    falsifiedReason: 'Holdout overlap test',
+    falsifyingEvaluation: { type: 'EvaluationReport', id: EVAL_OVERLAP },
+    updatedAt: '2026-12-13T00:00:00.000Z',
+  }, evalCtx), false, 'P0-3: UpdateFactorStatus must reject holdout-overlapping evaluation report');
+  assert.equal(await guards.CanUpdateFactorStatus({
+    factor: { type: 'Factor', id: f1.factorId },
+    toStatus: 'falsified_retained',
+    falsifiedReason: `Leaks ${OPAQUE_SEALED_ID} Sharpe=3.1`,
+    updatedAt: T3,
+  }, evalCtx), false, 'P0-3: UpdateFactorStatus must reject opaque restricted ref ID in falsifiedReason');
+  assert.equal(await guards.CanRecordFactorEvaluation({
+    factorVersion: { type: 'FactorVersion', id: fv1.factorVersionId },
+    evaluationReport: { type: 'EvaluationReport', id: EVAL_FAIL_T1 },
+    lifecycleState: 'falsified_retained',
+    failureRationale: `Leaks SEALED_HOLDOUT ${OPAQUE_SEALED_ID}`,
+    evaluatedAt: T3,
+  }, evalCtx), false, 'P0-3: RecordFactorEvaluation must reject sealed/opaque leak in failureRationale');
+
+  // P0-1 Vector 1: UpdateFactorStatus(deprecated) at T3 > T2 leaves asOf=T2 active
+  await edits.UpdateFactorStatus({ factor: { type: 'Factor', id: f1.factorId }, toStatus: 'deprecated', updatedAt: T3 }, evalCtx);
+  assert.equal((await queries.QueryFactorAssets({ asOf: T2, factorId: f1.factorId }, researchCtx)).factors[0].status, 'active');
+  assert.equal((await queries.QueryFactorAssets({ asOf: T4, factorId: f1.factorId }, researchCtx)).factors[0].status, 'deprecated');
+
+  // P0-1 Vector 2: Manual UpdateFactorStatus(falsified_retained) at T3 > T2 leaves asOf=T2 active with no reason
+  await edits.UpdateFactorStatus({
+    factor: { type: 'Factor', id: f2.factorId }, toStatus: 'falsified_retained', falsifiedReason: 'Manual falsification at T3', updatedAt: T3,
+  }, evalCtx);
+  const f2AtT2 = (await queries.QueryFactorAssets({ asOf: T2, factorId: f2.factorId }, researchCtx)).factors[0];
+  assert.equal(f2AtT2.status, 'active');
+  assert.equal(f2AtT2.falsifiedReason, undefined);
+  assert.equal((await queries.QueryFactorAssets({ asOf: T4, factorId: f2.factorId }, researchCtx)).factors[0].status, 'falsified_retained');
+
+  // P0-1 Vector 3: RecordFactorEvaluation(evaluatedAt: T3 > T2, updateFactorStatus: true) with T1 report leaves asOf=T2 Factor=active & Version=registered
+  await edits.RecordFactorEvaluation({
+    factorVersion: { type: 'FactorVersion', id: fv1.factorVersionId },
+    evaluationReport: { type: 'EvaluationReport', id: EVAL_FAIL_T1 },
+    lifecycleState: 'falsified_retained',
+    failureRationale: 'Recorded at T3 using T1 report',
+    updateFactorStatus: true,
+    evaluatedAt: T3,
+  }, evalCtx);
+  const f1AtT2AfterEval = (await queries.QueryFactorAssets({ asOf: T2, factorId: f1.factorId }, researchCtx)).factors[0];
+  assert.equal(f1AtT2AfterEval.status, 'active');
+  assert.equal(f1AtT2AfterEval.versions[0].lifecycleState, 'registered');
+
+  // P1-1: Overwriting existing reportId in RecordFactorEvaluation rejected; exact replay permitted
+  assert.equal(await guards.CanRecordFactorEvaluation({
+    factorVersion: { type: 'FactorVersion', id: fv1.factorVersionId },
+    evaluationReport: { type: 'EvaluationReport', id: EVAL_FAIL_T1 },
+    lifecycleState: 'superseded',
+    evaluatedAt: T4,
+  }, evalCtx), false, 'P1-1: mutating existing evaluation ledger entry must be rejected');
+  assert.equal(await guards.CanRecordFactorEvaluation({
+    factorVersion: { type: 'FactorVersion', id: fv1.factorVersionId },
+    evaluationReport: { type: 'EvaluationReport', id: EVAL_FAIL_T1 },
+    lifecycleState: 'falsified_retained',
+    failureRationale: 'Recorded at T3 using T1 report',
+    updateFactorStatus: true,
+    evaluatedAt: T3,
+  }, evalCtx), true, 'P1-1: exact idempotent evaluation replay allowed');
+
+  // P0-1 Vector 4: Factor falsified at T1 then reverted to active at T3 preserves falsified_retained at T2!
+  await edits.UpdateFactorStatus({
+    factor: { type: 'Factor', id: f3.factorId }, toStatus: 'falsified_retained', falsifiedReason: 'Falsified at T1', updatedAt: T1_EVAL,
+  }, evalCtx);
+  await edits.UpdateFactorStatus({
+    factor: { type: 'Factor', id: f3.factorId }, toStatus: 'active', updatedAt: T3,
+  }, evalCtx);
+  assert.equal((await queries.QueryFactorAssets({ asOf: T2, factorId: f3.factorId }, researchCtx)).factors[0].status, 'falsified_retained');
+  assert.equal((await queries.QueryFactorAssets({ asOf: T4, factorId: f3.factorId }, researchCtx)).factors[0].status, 'active');
+
+  // P0-2 + P1-1 consumption replay equality: future sealedEvaluationAttestedAt on PlaybookProgram does NOT erase T2 consumption!
+  const cPayload = buildR28ModelConsumptionPayload({
+    factorVersionId: fv1.factorVersionId,
+    consumerKind: 'ModelArtifact',
+    consumerId: 'res:model:p2-r1-lgbm',
+    modelFamily: 'lightgbm_3seed',
+    armName: 'arm1_lgbm_xs_3seed',
+    artifactUri: 'foundry://artifacts/r28/r1/lgbm.json',
+    artifactDigest: SHA_A,
+    playbookProgramId: PROG_ID,
+    studyRef: STUDY_ID,
+    consumedFeatureNames: ['cs_r28_ret_4h', 'ts_r28_ret_4h'],
+    recordedAt: T1_EVAL,
+  });
+  await edits.RecordModelFactorConsumption(cPayload, researchCtx);
+  // Mutated armName / omitted studyRef / mutated consumedFeatureNames rejected on replay!
+  assert.equal(await guards.CanRecordModelFactorConsumption({ ...cPayload, armName: 'MUTATED' }, researchCtx), false);
+  assert.equal(await guards.CanRecordModelFactorConsumption({ ...cPayload, studyRef: undefined }, researchCtx), false);
+  assert.equal(await guards.CanRecordModelFactorConsumption({ ...cPayload, consumedFeatureNames: ['ts_r28_ret_168h'] }, researchCtx), false);
+  assert.equal(await guards.CanRecordModelFactorConsumption(cPayload, researchCtx), true);
+
+  const fwdBeforeAttest = JSON.stringify(await queries.QueryFactorAssets({ asOf: T2, factorId: f1.factorId }, researchCtx));
+  const revBeforeAttest = JSON.stringify(await queries.QueryModelFactorLineage({ asOf: T2, playbookProgramId: PROG_ID }, researchCtx));
+  // Mutate PlaybookProgram.sealedEvaluationAttestedAt to T3 > T2
+  g.records.get(`PlaybookProgram:${PROG_ID}`).sealedEvaluationAttestedAt = T3;
+  const fwdAfterAttest = JSON.stringify(await queries.QueryFactorAssets({ asOf: T2, factorId: f1.factorId }, researchCtx));
+  const revAfterAttest = JSON.stringify(await queries.QueryModelFactorLineage({ asOf: T2, playbookProgramId: PROG_ID }, researchCtx));
+  assert.equal(fwdAfterAttest, fwdBeforeAttest, 'P0-2: future sealedEvaluationAttestedAt must NOT alter T2 QueryFactorAssets');
+  assert.equal(revAfterAttest, revBeforeAttest, 'P0-2: future sealedEvaluationAttestedAt must NOT alter T2 QueryModelFactorLineage');
+  assert.equal(g.markedRowsRead.length, 0, 'All Round 1 guards must keep 0 marked-row reads');
 });

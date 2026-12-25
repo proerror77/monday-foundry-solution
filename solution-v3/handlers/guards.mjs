@@ -1493,16 +1493,32 @@ export function createGuards({ machineryTransitions = {} } = {}) {
   async CanRegisterFactor(
     {
       factorId, canonicalSlug, title, family, paradigm, factorCategory,
-      hypothesis, definitionSpecJson, canonicalDefinitionDigest, datasetFamily, knownAt,
+      hypothesis, definitionSpecJson, canonicalDefinitionDigest, datasetFamily, knownAt, createdAt,
     },
     { objects, principal } = {},
   ) {
-    if (principal && typeof principal === 'object') {
-      const allowed = new Set(['research-agent', 'operator']);
-      const actorId = String(principal.role ?? principal.subject ?? principal.actorOwner ?? principal.owner ?? '').trim();
-      if (!actorId || actorId.startsWith('org:')) return false;
-      if (!SHA256_RE.test(actorId) && !allowed.has(actorId.toLowerCase())) return false;
-    }
+    const isAllowedFactorPrincipal = (pObj, allowedSet) => {
+      if (!pObj || typeof pObj !== 'object') return true;
+      if (typeof pObj.role === 'string' && pObj.role.trim()) {
+        // Never allow arbitrary 64-hex in principal.role; role must explicitly match allowlist
+        return allowedSet.has(pObj.role.trim().toLowerCase());
+      }
+      const subject = typeof pObj.subject === 'string' ? pObj.subject.trim() : '';
+      if (subject) return allowedSet.has(subject.toLowerCase());
+      const ownerId = String(pObj.actorOwner ?? pObj.owner ?? '').trim();
+      if (!ownerId || ownerId.startsWith('org:')) return false;
+      // Live @mdn-foundry/engine RBAC (roles.json) authenticates role and passes 64-hex owner digest
+      return SHA256_RE.test(ownerId) || allowedSet.has(ownerId.toLowerCase());
+    };
+    const textHasLeakGuard = (parts, digests) => {
+      const blob = parts.filter((s) => typeof s === 'string' && s.trim().length > 0).join('\n');
+      if (!blob) return false;
+      return SEALED_LEAKAGE_TEXT_RE_GUARD.test(blob)
+        || CONTAMINATED_REFS_RE_GUARD.test(blob)
+        || textReferencesRestrictedDigest(blob, digests);
+    };
+
+    if (!isAllowedFactorPrincipal(principal, new Set(['research-agent', 'operator']))) return false;
     if (typeof factorId !== 'string' || !factorId.trim() || SOURCE_MIRROR_KEY_RE.test(factorId)) return false;
     if (typeof canonicalSlug !== 'string' || !canonicalSlug.trim() || canonicalSlug.length > 200) return false;
     if (typeof title !== 'string' || !title.trim() || title.length > 4000) return false;
@@ -1513,6 +1529,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     const effFamily = typeof datasetFamily === 'string' && datasetFamily.trim() ? datasetFamily.trim() : '';
     if (!effFamily || effFamily.length > 200) return false;
     if (!isValidStrictIsoUtcGuard(knownAt)) return false;
+    if (createdAt !== undefined && createdAt !== null && !isValidStrictIsoUtcGuard(createdAt)) return false;
 
     const specVerdict = validateFactorDefinitionSpecJson(definitionSpecJson);
     if (!specVerdict.ok) return false;
@@ -1531,10 +1548,18 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       queryAll(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
       queryAll(objects, { type: 'Factor' }),
     ]);
-    if (collectVerifiedBoundaryRestrictedDigests(allSplits).hasCorruptedProjection) return false;
+    const {
+      digests: boundaryRestrictedDigests,
+      hasCorruptedProjection: hasCorruptedBoundaryProjection,
+    } = collectVerifiedBoundaryRestrictedDigests(allSplits);
+    if (hasCorruptedBoundaryProjection) return false;
     if (!resolveDatasetBoundaryProjection(effFamily, allSplits).ok) return false;
+    if (textHasLeakGuard([factorId, title, hypothesis, definitionSpecJson], boundaryRestrictedDigests)) return false;
 
     const normKnownAt = new Date(Date.parse(knownAt.trim())).toISOString();
+    const normCreatedAt = createdAt !== undefined && createdAt !== null
+      ? new Date(Date.parse(createdAt.trim())).toISOString()
+      : normKnownAt;
     const normSpecJson = canonicalizeJsonStringFactor(specVerdict.value);
 
     for (const existing of allFactors) {
@@ -1547,6 +1572,9 @@ export function createGuards({ machineryTransitions = {} } = {}) {
         const existingNormKnownAt = isValidStrictIsoUtcGuard(ep.knownAt)
           ? new Date(Date.parse(ep.knownAt.trim())).toISOString()
           : ep.knownAt;
+        const existingNormCreatedAt = isValidStrictIsoUtcGuard(ep.createdAt)
+          ? new Date(Date.parse(ep.createdAt.trim())).toISOString()
+          : ep.createdAt;
         const identical = ep.canonicalSlug === canonicalSlug.trim()
           && ep.title === title.trim()
           && ep.family === family.trim()
@@ -1556,7 +1584,8 @@ export function createGuards({ machineryTransitions = {} } = {}) {
           && ep.canonicalDefinitionDigest === expectedDigest
           && existingNormSpec === normSpecJson
           && ep.datasetFamily === effFamily
-          && existingNormKnownAt === normKnownAt;
+          && existingNormKnownAt === normKnownAt
+          && existingNormCreatedAt === normCreatedAt;
         if (!identical) return false;
       } else if (ep.family === family.trim() && ep.canonicalDefinitionDigest === expectedDigest) {
         // Duplicate definition under a different factorId -> 409 duplicate_factor_definition
@@ -1567,44 +1596,130 @@ export function createGuards({ machineryTransitions = {} } = {}) {
   },
 
   async CanUpdateFactorStatus(
-    { factor, toStatus, falsifiedReason, falsifyingEvaluation, falsifyingDirective },
+    { factor, toStatus, falsifiedReason, falsifyingEvaluation, falsifyingDirective, updatedAt },
     { objects, principal } = {},
   ) {
     if (principal && typeof principal === 'object') {
       const allowed = new Set(['independent-evaluator', 'operator']);
-      const actorId = String(principal.role ?? principal.subject ?? principal.actorOwner ?? principal.owner ?? '').trim();
-      if (!actorId || actorId.startsWith('org:')) return false;
-      if (!SHA256_RE.test(actorId) && !allowed.has(actorId.toLowerCase())) return false;
+      if (typeof principal.role === 'string' && principal.role.trim()) {
+        if (!allowed.has(principal.role.trim().toLowerCase())) return false;
+      } else {
+        const subject = typeof principal.subject === 'string' ? principal.subject.trim() : '';
+        if (subject) {
+          if (!allowed.has(subject.toLowerCase())) return false;
+        } else {
+          const ownerId = String(principal.actorOwner ?? principal.owner ?? '').trim();
+          if (!ownerId || ownerId.startsWith('org:')) return false;
+          if (!SHA256_RE.test(ownerId) && !allowed.has(ownerId.toLowerCase())) return false;
+        }
+      }
     }
     if (!factor?.id || SOURCE_MIRROR_KEY_RE.test(factor.id)) return false;
     if (!FACTOR_STATUSES.has(toStatus)) return false;
+    if (!isValidStrictIsoUtcGuard(updatedAt)) return false;
     const doc = await tryRead(objects, factor);
     if (!doc) return false;
+    const fp = doc.properties ?? {};
     if (toStatus === 'falsified_retained') {
       if (typeof falsifiedReason !== 'string' || !falsifiedReason.trim()) return false;
     }
+
+    const updatedMs = Date.parse(updatedAt.trim());
+    const normUpdatedAt = new Date(updatedMs).toISOString();
+    const factorKnownMs = Date.parse(fp.knownAt ?? '');
+    const factorCreatedMs = Date.parse(fp.createdAt ?? '');
+    const minFactorMs = Math.max(
+      Number.isFinite(factorKnownMs) ? factorKnownMs : Number.NEGATIVE_INFINITY,
+      Number.isFinite(factorCreatedMs) ? factorCreatedMs : Number.NEGATIVE_INFINITY,
+    );
+    if (Number.isFinite(minFactorMs) && updatedMs < minFactorMs) return false;
+
+    // Validate statusLedgerJson monotonicity & exact idempotent replay
+    let statusLedger = [];
+    if (typeof fp.statusLedgerJson === 'string' && fp.statusLedgerJson.trim()) {
+      try { statusLedger = JSON.parse(fp.statusLedgerJson); } catch { return false; }
+      if (!Array.isArray(statusLedger)) return false;
+    }
+    const candReason = typeof falsifiedReason === 'string' && falsifiedReason.trim() ? falsifiedReason.trim() : null;
+    const candEvalRef = falsifyingEvaluation?.id ?? null;
+    const candDirRef = falsifyingDirective?.id ?? null;
+    if (statusLedger.length > 0) {
+      const latest = statusLedger[statusLedger.length - 1];
+      const latestMs = Date.parse(latest?.updatedAt ?? '');
+      if (!Number.isFinite(latestMs)) return false;
+      const isExactReplay = latest.status === toStatus
+        && (latest.reason ?? null) === candReason
+        && (latest.falsifyingEvaluationRef ?? null) === candEvalRef
+        && (latest.falsifyingDirectiveRef ?? null) === candDirRef
+        && new Date(latestMs).toISOString() === normUpdatedAt;
+      if (!isExactReplay && updatedMs <= latestMs) return false;
+    }
+
+    // ALWAYS validate dynamic protected-window boundary projection & restricted digests (ZERO marked-row scans!)
+    const unmarkedSplits = await queryAll(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD });
+    const {
+      digests: boundaryRestrictedDigests,
+      hasCorruptedProjection: hasCorruptedBoundaryProjection,
+    } = collectVerifiedBoundaryRestrictedDigests(unmarkedSplits);
+    if (hasCorruptedBoundaryProjection) return false;
+    const boundaryRes = resolveDatasetBoundaryProjection(fp.datasetFamily, unmarkedSplits);
+    if (!boundaryRes.ok) return false;
+
+    const hasLeakText = (parts) => {
+      const blob = parts.filter((s) => typeof s === 'string' && s.trim().length > 0).join('\n');
+      if (!blob) return false;
+      return SEALED_LEAKAGE_TEXT_RE_GUARD.test(blob)
+        || CONTAMINATED_REFS_RE_GUARD.test(blob)
+        || textReferencesRestrictedDigest(blob, boundaryRestrictedDigests);
+    };
+    if (hasLeakText([falsifiedReason])) return false;
+
     if (falsifyingEvaluation) {
-      const [unmarkedEvals, unmarkedSplits] = await Promise.all([
+      const [unmarkedEvals, allStudies] = await Promise.all([
         queryAll(objects, { type: 'EvaluationReport', filter: UNMARKED_SQL_FILTER_GUARD }),
-        queryAll(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
+        queryAll(objects, { type: 'Study' }),
       ]);
       const evDoc = unmarkedEvals.find((e) => (e.ref?.id ?? e.properties?.reportId) === falsifyingEvaluation.id);
       if (!evDoc) return false;
       const ep = evDoc.properties ?? {};
       if (hasRestrictedMarkingGuard(ep)) return false;
+      if (hasLeakText([falsifyingEvaluation.id, ep.title, ep.protocolVersion, ep.restatementBasis, ep.reconciliationMethod, ep.costBreakdown?.unverifiedNotes])) {
+        return false;
+      }
       if (ep.metrics?.grossAccountingBasis !== 'pre_all_costs' || !verifyEvaluationCostIdentityGuard(ep.metrics, ep.costBreakdown)) {
         return false;
       }
-      const spDoc = unmarkedSplits.find((s) => (s.ref?.id ?? s.properties?.splitId) === ep.splitRef);
-      if (!spDoc || !PERMITTED_RESEARCH_SPLIT_ROLES_GUARD.has(spDoc.properties?.role)) return false;
-      if (spDoc.properties?.datasetFamily !== doc.properties?.datasetFamily) return false;
-      if (collectVerifiedBoundaryRestrictedDigests(unmarkedSplits).hasCorruptedProjection) return false;
-      if (!resolveDatasetBoundaryProjection(doc.properties?.datasetFamily, unmarkedSplits).ok) return false;
+      if (typeof ep.splitRef !== 'string' || !ep.splitRef.trim()) return false;
+      const spDoc = unmarkedSplits.find((s) => (s.ref?.id ?? s.properties?.splitId) === ep.splitRef.trim());
+      if (!spDoc) return false;
+      const sp = spDoc.properties ?? {};
+      if (!PERMITTED_RESEARCH_SPLIT_ROLES_GUARD.has(sp.role)) return false;
+      if (hasRestrictedMarkingGuard(sp)) return false;
+      if (HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(ep.splitRef.trim())) return false;
+      if (sp.datasetFamily !== fp.datasetFamily) return false;
+      if (updatedMs < Date.parse(sp.rangeTo ?? '')) return false;
+
+      const studyFamilyById = new Map();
+      for (const st of allStudies) {
+        const sid = st.ref?.id ?? st.properties?.studyId;
+        if (sid && st.properties?.datasetFamily) studyFamilyById.set(sid, st.properties.datasetFamily);
+      }
+      if (splitWindowViolatesHoldoutGuard(sp.rangeFrom, sp.rangeTo, fp.datasetFamily, unmarkedSplits, studyFamilyById, {
+        purgeGapSeconds: DEFAULT_PURGE_GAP_SECONDS_GUARD,
+        excludeSplitId: ep.splitRef.trim(),
+        checkContaminated: true,
+        dynamicProtectedWindows: boundaryRes.windows,
+      })) {
+        return false;
+      }
     }
     if (falsifyingDirective) {
       const unmarkedDirs = await queryAll(objects, { type: 'LearningDirective', filter: UNMARKED_SQL_FILTER_GUARD });
       const dirDoc = unmarkedDirs.find((d) => (d.ref?.id ?? d.properties?.directiveId) === falsifyingDirective.id);
       if (!dirDoc || hasRestrictedMarkingGuard(dirDoc.properties)) return false;
+      if (QUARANTINED_DIRECTIVE_IDS_GUARD.has(falsifyingDirective.id)) return false;
+      const dp = dirDoc.properties ?? {};
+      if (hasLeakText([falsifyingDirective.id, dp.title, dp.scope, dp.summary, dp.falsifiedClaim])) return false;
     }
     return true;
   },
@@ -1615,15 +1730,24 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       expressionKind, expressionAstJson, transformConfigJson, horizonMappingJson,
       datasetFamily, splitRef, studyRef,
       codeRepo, codeCommitSha, codePath, codeDigest, paramsDigest,
-      featureMatrixRef, featureMatrixDigest, immutabilityDigest, knownAt,
+      featureMatrixRef, featureMatrixDigest, immutabilityDigest, knownAt, createdAt,
     },
     { objects, principal } = {},
   ) {
     if (principal && typeof principal === 'object') {
       const allowed = new Set(['research-agent', 'operator']);
-      const actorId = String(principal.role ?? principal.subject ?? principal.actorOwner ?? principal.owner ?? '').trim();
-      if (!actorId || actorId.startsWith('org:')) return false;
-      if (!SHA256_RE.test(actorId) && !allowed.has(actorId.toLowerCase())) return false;
+      if (typeof principal.role === 'string' && principal.role.trim()) {
+        if (!allowed.has(principal.role.trim().toLowerCase())) return false;
+      } else {
+        const subject = typeof principal.subject === 'string' ? principal.subject.trim() : '';
+        if (subject) {
+          if (!allowed.has(subject.toLowerCase())) return false;
+        } else {
+          const ownerId = String(principal.actorOwner ?? principal.owner ?? '').trim();
+          if (!ownerId || ownerId.startsWith('org:')) return false;
+          if (!SHA256_RE.test(ownerId) && !allowed.has(ownerId.toLowerCase())) return false;
+        }
+      }
     }
     if (typeof factorVersionId !== 'string' || !factorVersionId.trim() || SOURCE_MIRROR_KEY_RE.test(factorVersionId)) return false;
     if (typeof factorRef !== 'string' || !factorRef.trim()) return false;
@@ -1641,6 +1765,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     const uriVerdict = validateReferenceUriOnly(featureMatrixRef, 'featureMatrixRef');
     if (!uriVerdict.ok) return false;
     if (!isValidStrictIsoUtcGuard(knownAt)) return false;
+    if (createdAt !== undefined && createdAt !== null && !isValidStrictIsoUtcGuard(createdAt)) return false;
 
     const exprVerdict = validateFactorExpressionAstJson(expressionKind, expressionAstJson);
     if (!exprVerdict.ok) return false;
@@ -1680,6 +1805,19 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     if (!factorDoc) return false;
     if (factorDoc.properties?.datasetFamily !== effFamily) return false;
 
+    const knownMs = Date.parse(knownAt.trim());
+    const normKnownAt = new Date(knownMs).toISOString();
+    const normCreatedAt = createdAt !== undefined && createdAt !== null
+      ? new Date(Date.parse(createdAt.trim())).toISOString()
+      : normKnownAt;
+    const createdMs = Date.parse(normCreatedAt);
+
+    // Enforce FactorVersion timestamps >= parent Factor timestamps
+    const parentKnownMs = Date.parse(factorDoc.properties?.knownAt ?? '');
+    const parentCreatedMs = Date.parse(factorDoc.properties?.createdAt ?? '');
+    if (Number.isFinite(parentKnownMs) && knownMs < parentKnownMs) return false;
+    if (Number.isFinite(parentCreatedMs) && createdMs < parentCreatedMs) return false;
+
     // Resolve split strictly from UNMARKED splits (zero marked-row reads -> zero MAC taint!)
     const splitDoc = allSplits.find((sp) => (sp.ref?.id ?? sp.properties?.splitId) === splitRef.trim());
     if (!splitDoc) return false;
@@ -1689,7 +1827,6 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     if (HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(splitRef.trim())) return false;
     if (typeof spProps.datasetFamily !== 'string' || spProps.datasetFamily.trim() !== effFamily) return false;
 
-    const knownMs = Date.parse(knownAt.trim());
     const splitEndMs = Date.parse(spProps.rangeTo ?? '');
     if (!Number.isFinite(splitEndMs) || knownMs < splitEndMs) return false;
 
@@ -1709,9 +1846,21 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       if (spProps.studyRef && spProps.studyRef !== effStudyRef) return false;
     }
 
-    if (collectVerifiedBoundaryRestrictedDigests(allSplits).hasCorruptedProjection) return false;
+    const {
+      digests: boundaryRestrictedDigests,
+      hasCorruptedProjection: hasCorruptedBoundaryProjection,
+    } = collectVerifiedBoundaryRestrictedDigests(allSplits);
+    if (hasCorruptedBoundaryProjection) return false;
     const boundaryRes = resolveDatasetBoundaryProjection(effFamily, allSplits);
     if (!boundaryRes.ok) return false;
+    const fvLeakBlob = [factorVersionId, title, codePath, featureMatrixRef, transformConfigJson, horizonMappingJson]
+      .filter((s) => typeof s === 'string' && s.trim().length > 0)
+      .join('\n');
+    if (fvLeakBlob && (SEALED_LEAKAGE_TEXT_RE_GUARD.test(fvLeakBlob)
+      || CONTAMINATED_REFS_RE_GUARD.test(fvLeakBlob)
+      || textReferencesRestrictedDigest(fvLeakBlob, boundaryRestrictedDigests))) {
+      return false;
+    }
     if (splitWindowViolatesHoldoutGuard(spProps.rangeFrom, spProps.rangeTo, effFamily, allSplits, studyFamilyById, {
       purgeGapSeconds: DEFAULT_PURGE_GAP_SECONDS_GUARD,
       excludeSplitId: splitRef.trim(),
@@ -1721,7 +1870,6 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       return false;
     }
 
-    const normKnownAt = new Date(knownMs).toISOString();
     const normExprJson = exprVerdict.value === null ? null : canonicalizeJsonStringFactor(exprVerdict.value);
     const normTransformJson = canonicalizeJsonStringFactor(transformVerdict.value);
     const normHorizonJson = canonicalizeJsonStringFactor(horizonVerdict.value);
@@ -1743,6 +1891,9 @@ export function createGuards({ machineryTransitions = {} } = {}) {
         const exKnownAt = isValidStrictIsoUtcGuard(vp.knownAt)
           ? new Date(Date.parse(vp.knownAt.trim())).toISOString()
           : vp.knownAt;
+        const exCreatedAt = isValidStrictIsoUtcGuard(vp.createdAt)
+          ? new Date(Date.parse(vp.createdAt.trim())).toISOString()
+          : vp.createdAt;
         const identical = vp.factorRef === factorRef.trim()
           && vp.version === version.trim()
           && vp.title === title.trim()
@@ -1761,7 +1912,8 @@ export function createGuards({ machineryTransitions = {} } = {}) {
           && vp.featureMatrixRef === uriVerdict.value
           && vp.featureMatrixDigest === featureMatrixDigest.trim().toLowerCase()
           && vp.immutabilityDigest === expectedDigest
-          && exKnownAt === normKnownAt;
+          && exKnownAt === normKnownAt
+          && exCreatedAt === normCreatedAt;
         if (!identical) return false;
       } else if (vp.factorRef === factorRef.trim() && vp.immutabilityDigest === expectedDigest) {
         // Duplicate immutable version under a different factorVersionId -> 409 duplicate_factor_version
@@ -1773,7 +1925,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
 
   async CanRecordModelFactorConsumption(
     {
-      factorVersion, consumerKind, consumerId, modelFamily,
+      factorVersion, consumerKind, consumerId, modelFamily, armName,
       trainingRunResourceId, modelArtifactResourceId, artifactUri, artifactDigest,
       playbookProgram, studyRef, datasetFamily, consumedFeatureNames, recordedAt,
     },
@@ -1781,9 +1933,18 @@ export function createGuards({ machineryTransitions = {} } = {}) {
   ) {
     if (principal && typeof principal === 'object') {
       const allowed = new Set(['research-agent', 'operator']);
-      const actorId = String(principal.role ?? principal.subject ?? principal.actorOwner ?? principal.owner ?? '').trim();
-      if (!actorId || actorId.startsWith('org:')) return false;
-      if (!SHA256_RE.test(actorId) && !allowed.has(actorId.toLowerCase())) return false;
+      if (typeof principal.role === 'string' && principal.role.trim()) {
+        if (!allowed.has(principal.role.trim().toLowerCase())) return false;
+      } else {
+        const subject = typeof principal.subject === 'string' ? principal.subject.trim() : '';
+        if (subject) {
+          if (!allowed.has(subject.toLowerCase())) return false;
+        } else {
+          const ownerId = String(principal.actorOwner ?? principal.owner ?? '').trim();
+          if (!ownerId || ownerId.startsWith('org:')) return false;
+          if (!SHA256_RE.test(ownerId) && !allowed.has(ownerId.toLowerCase())) return false;
+        }
+      }
     }
     if (!factorVersion?.id || SOURCE_MIRROR_KEY_RE.test(factorVersion.id)) return false;
     if (!FACTOR_CONSUMER_KINDS.has(consumerKind)) return false;
@@ -1823,8 +1984,21 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     if (vp.datasetFamily !== effFamily) return false;
     if (Date.parse(recordedAt.trim()) < Date.parse(vp.knownAt ?? '')) return false;
 
-    if (collectVerifiedBoundaryRestrictedDigests(allSplits).hasCorruptedProjection) return false;
+    const {
+      digests: boundaryRestrictedDigests,
+      hasCorruptedProjection: hasCorruptedBoundaryProjection,
+    } = collectVerifiedBoundaryRestrictedDigests(allSplits);
+    if (hasCorruptedBoundaryProjection) return false;
     if (!resolveDatasetBoundaryProjection(effFamily, allSplits).ok) return false;
+
+    const consumeLeakBlob = [consumerId, modelFamily, armName, artifactUri]
+      .filter((s) => typeof s === 'string' && s.trim().length > 0)
+      .join('\n');
+    if (consumeLeakBlob && (SEALED_LEAKAGE_TEXT_RE_GUARD.test(consumeLeakBlob)
+      || CONTAMINATED_REFS_RE_GUARD.test(consumeLeakBlob)
+      || textReferencesRestrictedDigest(consumeLeakBlob, boundaryRestrictedDigests))) {
+      return false;
+    }
 
     if (studyRef) {
       const stDoc = await tryRead(objects, { type: 'Study', id: studyRef.trim() });
@@ -1841,7 +2015,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       }
     }
 
-    // Check consumption ledger for conflicting duplicate (consumerKind, consumerId)
+    // Check consumption ledger for conflicting duplicate (consumerKind, consumerId) with full metadata parity
     let ledger = [];
     if (typeof vp.consumptionLedgerJson === 'string' && vp.consumptionLedgerJson.trim()) {
       try { ledger = JSON.parse(vp.consumptionLedgerJson); } catch { return false; }
@@ -1850,28 +2024,48 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     const existingEntry = ledger.find((e) => e?.consumerKind === consumerKind && e?.consumerId === consumerId.trim());
     if (existingEntry) {
       const normRecorded = new Date(Date.parse(recordedAt.trim())).toISOString();
+      const normArm = typeof armName === 'string' && armName.trim() ? armName.trim() : null;
+      const normStudy = typeof studyRef === 'string' && studyRef.trim() ? studyRef.trim() : null;
+      const normFeatures = Array.isArray(consumedFeatureNames) && consumedFeatureNames.length
+        ? [...new Set(consumedFeatureNames.map((f) => f.trim()))].sort()
+        : [];
+      const existingFeatures = Array.isArray(existingEntry.consumedFeatureNames)
+        ? [...existingEntry.consumedFeatureNames].sort()
+        : [];
       const same = existingEntry.modelFamily === modelFamily.trim()
+        && (existingEntry.armName ?? null) === normArm
+        && (existingEntry.studyRef ?? null) === normStudy
         && existingEntry.datasetFamily === effFamily
         && (existingEntry.artifactUri ?? null) === (artifactUri ? artifactUri.trim() : null)
         && (existingEntry.artifactDigest ?? null) === (artifactDigest ? artifactDigest.trim().toLowerCase() : null)
         && (existingEntry.trainingRunResourceId ?? null) === (trainingRunResourceId ? trainingRunResourceId.trim() : null)
         && (existingEntry.modelArtifactResourceId ?? null) === (modelArtifactResourceId ? modelArtifactResourceId.trim() : null)
         && (existingEntry.playbookProgramRef ?? null) === (playbookProgram?.id ?? null)
-        && existingEntry.recordedAt === normRecorded;
+        && existingEntry.recordedAt === normRecorded
+        && JSON.stringify(existingFeatures) === JSON.stringify(normFeatures);
       if (!same) return false;
     }
     return true;
   },
 
   async CanRecordFactorEvaluation(
-    { factorVersion, evaluationReport, lifecycleState, failureDirective, failureRationale, evaluatedAt },
+    { factorVersion, evaluationReport, lifecycleState, failureDirective, failureRationale, updateFactorStatus = false, evaluatedAt },
     { objects, principal } = {},
   ) {
     if (principal && typeof principal === 'object') {
       const allowed = new Set(['independent-evaluator', 'operator']);
-      const actorId = String(principal.role ?? principal.subject ?? principal.actorOwner ?? principal.owner ?? '').trim();
-      if (!actorId || actorId.startsWith('org:')) return false;
-      if (!SHA256_RE.test(actorId) && !allowed.has(actorId.toLowerCase())) return false;
+      if (typeof principal.role === 'string' && principal.role.trim()) {
+        if (!allowed.has(principal.role.trim().toLowerCase())) return false;
+      } else {
+        const subject = typeof principal.subject === 'string' ? principal.subject.trim() : '';
+        if (subject) {
+          if (!allowed.has(subject.toLowerCase())) return false;
+        } else {
+          const ownerId = String(principal.actorOwner ?? principal.owner ?? '').trim();
+          if (!ownerId || ownerId.startsWith('org:')) return false;
+          if (!SHA256_RE.test(ownerId) && !allowed.has(ownerId.toLowerCase())) return false;
+        }
+      }
     }
     if (!factorVersion?.id || !evaluationReport?.id) return false;
     if (!FACTOR_VERSION_LIFECYCLE_STATES.has(lifecycleState) || lifecycleState === 'registered') return false;
@@ -1892,6 +2086,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     if (!parentFactor) return false;
 
     const evalMs = Date.parse(evaluatedAt.trim());
+    const normEvaluatedAt = new Date(evalMs).toISOString();
     if (evalMs < Date.parse(vp.knownAt ?? '')) return false;
 
     // EvaluationReport MUST be unmarked (zero SEALED_HOLDOUT / FOLD_VALIDATION reads -> zero MAC taint)
@@ -1916,9 +2111,25 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     if (sp.datasetFamily !== vp.datasetFamily) return false;
     if (evalMs < Date.parse(sp.rangeTo ?? '')) return false;
 
-    if (collectVerifiedBoundaryRestrictedDigests(allSplits).hasCorruptedProjection) return false;
+    const {
+      digests: boundaryRestrictedDigests,
+      hasCorruptedProjection: hasCorruptedBoundaryProjection,
+    } = collectVerifiedBoundaryRestrictedDigests(allSplits);
+    if (hasCorruptedBoundaryProjection) return false;
     const boundaryRes = resolveDatasetBoundaryProjection(vp.datasetFamily, allSplits);
     if (!boundaryRes.ok) return false;
+
+    const hasLeakText = (parts) => {
+      const blob = parts.filter((s) => typeof s === 'string' && s.trim().length > 0).join('\n');
+      if (!blob) return false;
+      return SEALED_LEAKAGE_TEXT_RE_GUARD.test(blob)
+        || CONTAMINATED_REFS_RE_GUARD.test(blob)
+        || textReferencesRestrictedDigest(blob, boundaryRestrictedDigests);
+    };
+    if (hasLeakText([failureRationale, evaluationReport.id, ep.title, ep.protocolVersion, ep.restatementBasis, ep.reconciliationMethod, ep.costBreakdown?.unverifiedNotes])) {
+      return false;
+    }
+
     const studyFamilyById = new Map();
     for (const st of allStudies) {
       const sid = st.ref?.id ?? st.properties?.studyId;
@@ -1937,6 +2148,52 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       const unmarkedDirs = await queryAll(objects, { type: 'LearningDirective', filter: UNMARKED_SQL_FILTER_GUARD });
       const dirDoc = unmarkedDirs.find((d) => (d.ref?.id ?? d.properties?.directiveId) === failureDirective.id);
       if (!dirDoc || hasRestrictedMarkingGuard(dirDoc.properties)) return false;
+      if (QUARANTINED_DIRECTIVE_IDS_GUARD.has(failureDirective.id)) return false;
+      const dp = dirDoc.properties ?? {};
+      if (hasLeakText([failureDirective.id, dp.title, dp.scope, dp.summary, dp.falsifiedClaim])) return false;
+    }
+
+    // Immutability of existing evaluationLedgerJson entries: allow ONLY exact idempotent replay
+    let evalLedger = [];
+    if (typeof vp.evaluationLedgerJson === 'string' && vp.evaluationLedgerJson.trim()) {
+      try { evalLedger = JSON.parse(vp.evaluationLedgerJson); } catch { return false; }
+      if (!Array.isArray(evalLedger)) return false;
+    }
+    const candRationale = typeof failureRationale === 'string' && failureRationale.trim() ? failureRationale.trim() : null;
+    const candDirRef = failureDirective?.id ?? null;
+    const existingEval = evalLedger.find((e) => e?.reportId === evaluationReport.id);
+    if (existingEval) {
+      const existingEvalMs = Date.parse(existingEval.evaluatedAt ?? '');
+      const existingNormEvalAt = Number.isFinite(existingEvalMs) ? new Date(existingEvalMs).toISOString() : existingEval.evaluatedAt;
+      const sameEval = existingEval.lifecycleState === lifecycleState
+        && (existingEval.failureDirectiveRef ?? null) === candDirRef
+        && (existingEval.failureRationale ?? null) === candRationale
+        && existingNormEvalAt === normEvaluatedAt;
+      if (!sameEval) return false;
+    }
+
+    // When updateFactorStatus=true, enforce monotonic Factor.statusLedgerJson (or exact replay)
+    if (updateFactorStatus && lifecycleState === 'falsified_retained') {
+      const pfp = parentFactor.properties ?? {};
+      let statusLedger = [];
+      if (typeof pfp.statusLedgerJson === 'string' && pfp.statusLedgerJson.trim()) {
+        try { statusLedger = JSON.parse(pfp.statusLedgerJson); } catch { return false; }
+        if (!Array.isArray(statusLedger)) return false;
+      }
+      if (statusLedger.length > 0) {
+        const latest = statusLedger[statusLedger.length - 1];
+        const latestMs = Date.parse(latest?.updatedAt ?? '');
+        if (!Number.isFinite(latestMs)) return false;
+        const candReason = candRationale || `Falsified by ${evaluationReport.id}`;
+        const exactStatusReplay = statusLedger.some((s) =>
+          s.status === 'falsified_retained'
+          && (s.reason ?? null) === candReason
+          && (s.falsifyingEvaluationRef ?? null) === evaluationReport.id
+          && (s.falsifyingDirectiveRef ?? null) === candDirRef
+          && Number.isFinite(Date.parse(s.updatedAt ?? ''))
+          && new Date(Date.parse(s.updatedAt)).toISOString() === normEvaluatedAt);
+        if (!exactStatusReplay && evalMs <= latestMs) return false;
+      }
     }
     return true;
   },

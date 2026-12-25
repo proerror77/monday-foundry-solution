@@ -2647,9 +2647,11 @@ async function collectPitPermittedFactorLineagePoolQuery(
     const pid = prog.ref?.id ?? prog.properties?.programId;
     const p = prog.properties ?? {};
     if (!pid) continue;
+    // P0-2: Factor lineage queries never expose sealedEvaluation* fields; check only creation/known timestamps
+    // so a future SEALED_HOLDOUT attestation cannot erase historical consumption or leak attestation timing.
     const pit = evaluateExhaustivePitTimestampsQuery(p, {
       requiredAny: ['knownAt', 'createdAt'],
-      checkAll: ['knownAt', 'createdAt', 'sealedEvaluationAttestedAt'],
+      checkAll: ['knownAt', 'createdAt'],
       missingReason: 'missing_program_timestamp',
     }, asOfMs);
     if (!pit.ok) continue;
@@ -2732,6 +2734,15 @@ async function collectPitPermittedFactorLineagePoolQuery(
         if (!repDoc || !permittedSplitById.has(ev.splitRef)) {
           containmentAudit.excludedEvaluationEntryCount += 1;
           continue;
+        }
+        // P0-3 read-side defense-in-depth: screen failureRationale for sealed/contaminated leaks
+        if (typeof ev.failureRationale === 'string' && ev.failureRationale.trim()) {
+          if (SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(ev.failureRationale)
+            || CONTAMINATED_REFS_RE_QUERY.test(ev.failureRationale)
+            || textReferencesRestrictedDigest(ev.failureRationale, boundaryRestrictedDigests)) {
+            containmentAudit.excludedEvaluationEntryCount += 1;
+            continue;
+          }
         }
         const rp = repDoc.properties ?? {};
         const safeDirectiveRef = ev.failureDirectiveRef && permittedDirectiveById.has(ev.failureDirectiveRef)
@@ -2855,22 +2866,41 @@ async function collectPitPermittedFactorLineagePoolQuery(
       ? fRec.versions[fRec.versions.length - 1].factorVersionId
       : null;
 
-    // Derive PIT status strictly from PIT-visible evidence (zero post-asOf falsification leakage!)
-    const hasPitFalsifyingReport = Boolean(p.falsifyingEvaluationRef && permittedReportById.has(p.falsifyingEvaluationRef));
-    const hasPitFalsifyingDirective = Boolean(p.falsifyingDirectiveRef && permittedDirectiveById.has(p.falsifyingDirectiveRef));
-    let pitStatus = p.status;
-    let pitFalsifiedReason = null;
-    if (p.status === 'falsified_retained') {
-      const falsificationVisibleAtAsOf = p.falsifyingEvaluationRef
-        ? hasPitFalsifyingReport
-        : (p.falsifyingDirectiveRef ? hasPitFalsifyingDirective : true);
-      if (falsificationVisibleAtAsOf) {
-        pitStatus = 'falsified_retained';
-        pitFalsifiedReason = p.falsifiedReason ?? null;
-      } else {
-        pitStatus = 'active';
+    // P0-1 + P0-3: Reconstruct Factor PIT status strictly from append-only statusLedgerJson entries <= asOfMs
+    // with verified PIT-permitted evaluation/directive refs and read-side leak screening (default: 'active').
+    const rawStatusLedger = safeParseJsonFactorQuery(p.statusLedgerJson, []);
+    const pitStatusEntries = [];
+    if (Array.isArray(rawStatusLedger)) {
+      for (const entry of rawStatusLedger) {
+        if (!entry || typeof entry !== 'object') continue;
+        const updMs = parseStrictIsoMsKnowledgeQuery(entry.updatedAt);
+        if (!Number.isFinite(updMs) || updMs > asOfMs) continue;
+        if (entry.falsifyingEvaluationRef && !permittedReportById.has(entry.falsifyingEvaluationRef)) continue;
+        if (entry.falsifyingDirectiveRef && !permittedDirectiveById.has(entry.falsifyingDirectiveRef)) continue;
+        if (typeof entry.reason === 'string' && entry.reason.trim()) {
+          if (SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(entry.reason)
+            || CONTAMINATED_REFS_RE_QUERY.test(entry.reason)
+            || textReferencesRestrictedDigest(entry.reason, boundaryRestrictedDigests)) {
+            continue;
+          }
+        }
+        pitStatusEntries.push({
+          status: entry.status,
+          reason: typeof entry.reason === 'string' && entry.reason.trim() ? entry.reason.trim() : null,
+          falsifyingEvaluationRef: entry.falsifyingEvaluationRef ?? null,
+          falsifyingDirectiveRef: entry.falsifyingDirectiveRef ?? null,
+          updatedAt: new Date(updMs).toISOString(),
+        });
       }
     }
+    pitStatusEntries.sort((a, b) =>
+      String(a.updatedAt).localeCompare(String(b.updatedAt), 'en')
+      || String(a.status).localeCompare(String(b.status), 'en'));
+    const latestPitStatus = pitStatusEntries.length > 0 ? pitStatusEntries[pitStatusEntries.length - 1] : null;
+    const pitStatus = latestPitStatus ? latestPitStatus.status : 'active';
+    const pitFalsifiedReason = latestPitStatus?.reason ?? null;
+    const pitFalsifyingEvalRef = latestPitStatus?.falsifyingEvaluationRef ?? null;
+    const pitFalsifyingDirRef = latestPitStatus?.falsifyingDirectiveRef ?? null;
 
     permittedFactors.push({
       factorId: fRec.factorId,
@@ -2888,8 +2918,8 @@ async function collectPitPermittedFactorLineagePoolQuery(
       knownAt: new Date(Date.parse(p.knownAt)).toISOString(),
       createdAt: new Date(Date.parse(p.createdAt)).toISOString(),
       ...(pitFalsifiedReason ? { falsifiedReason: pitFalsifiedReason } : {}),
-      ...(pitStatus === 'falsified_retained' && hasPitFalsifyingReport ? { falsifyingEvaluationRef: p.falsifyingEvaluationRef } : {}),
-      ...(pitStatus === 'falsified_retained' && hasPitFalsifyingDirective ? { falsifyingDirectiveRef: p.falsifyingDirectiveRef } : {}),
+      ...(pitFalsifyingEvalRef ? { falsifyingEvaluationRef: pitFalsifyingEvalRef } : {}),
+      ...(pitFalsifyingDirRef ? { falsifyingDirectiveRef: pitFalsifyingDirRef } : {}),
       versions: fRec.versions,
     });
   }

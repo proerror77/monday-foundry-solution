@@ -401,7 +401,7 @@ export function buildV3OperationsSpec() {
       properties: [
         'canonicalSlug', 'family', 'paradigm', 'factorCategory', 'hypothesis',
         'definitionSpecJson', 'canonicalDefinitionDigest', 'status',
-        'datasetFamily', 'falsifiedReason', 'knownAt', 'createdAt',
+        'datasetFamily', 'falsifiedReason', 'statusLedgerJson', 'knownAt', 'createdAt',
       ],
       links: ['latestVersion', 'versions', 'falsifyingEvaluation', 'falsifyingDirective'],
       actions: ['UpdateFactorStatus'],

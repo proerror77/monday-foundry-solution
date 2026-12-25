@@ -1,6 +1,6 @@
 {
   "schema": "monday.v3.p2_r28_factor_assets_proof.v1",
-  "executedAt": "2026-12-25T15:21:15.141Z",
+  "executedAt": "2026-12-25T15:48:17.284Z",
   "historicalFacts": {
     "workerPath": "research-pipeline/pipeline_worker_r28_xs_dl_foundry.py",
     "workerSha256PreP2": "a72b3c6711246b9b1455de00eb986dcafdbe6936534a4fee673de8df3b49f844",
@@ -25,7 +25,7 @@
       {
         "id": "r28-disc-1-arm-count",
         "severity": "medium",
-        "summary": "Module docstring claims '5 Controlled Non-Rigid Continuous Portfolio Arms' (lines 11-17), whereas main() (lines 955-971) actually defines and evaluates 6 arms by adding arm0b_purged_cv_xs_ridge (ridge_purged_inner_cv)."
+        "summary": "Module docstring claims '5 Controlled Non-Rigid Continuous Portfolio Arms' (lines 11-17), whereas main() (post-P2 lines 1021-1037, pre-P2 lines 955-971) actually defines and evaluates 6 arms by adding arm0b_purged_cv_xs_ridge (ridge_purged_inner_cv)."
       },
       {
         "id": "r28-disc-2-model-matrix-consumption",
@@ -40,7 +40,7 @@
       {
         "id": "r28-disc-4-xstfm-val-callsite-bug",
         "severity": "high",
-        "summary": "In pipeline_worker_r28_xs_dl_foundry.py:1057, predict_xstfm_slice(mdl_xs, feats['cs_z_26'], va_lo, va_hi, device) omits the required tab_52 argument (signature at line 754 is predict_xstfm_slice(model, cs_z_26, tab_52, lo, hi, device)), unlike line 1058 which passes feats['tab_52'] correctly."
+        "summary": "Pre-P2 pipeline_worker_r28_xs_dl_foundry.py:1057 omitted the required tab_52 argument in predict_xstfm_slice(mdl_xs, feats['cs_z_26'], va_lo, va_hi, device) (signature at post-P2 line 727 requires 6 args); fixed in P2 at post-P2 line 1126 to pass feats['tab_52'] cleanly."
       },
       {
         "id": "r28-disc-5-sibling-ablation-extras",
@@ -82,12 +82,12 @@
     "factorVersions": [
       {
         "factorVersionId": "gov:factor-version:r28_ret_4h:1.0.0",
-        "immutabilityDigest": "402c3845c95206109b63aaa64f9d0a667e20d6f926a5553759b8507efcf0290b",
+        "immutabilityDigest": "6b2a193c7c07efeb25cd2c168670d55c12d59b30ff45feec19f3a9b3aa899cd7",
         "lifecycleStateAtBaseline": "evaluated_supported"
       },
       {
         "factorVersionId": "gov:factor-version:r28_ret_4h:0.9.0-falsified",
-        "immutabilityDigest": "9a582a5d0b46788eec56cd8cba75837c80626f3c82ce976f8f14f5dd6f5822bf",
+        "immutabilityDigest": "a39e4d04f7a910c4e497482267da598ff4e89c0328c0eebc36b71d92348d28c1",
         "lifecycleStateAtBaseline": "falsified_retained"
       },
       {
@@ -188,6 +188,18 @@
       "malformedAndNullAsOfRejected": true,
       "monotonicTimeTravelAtLaterAsOfVerified": true,
       "operatorCleanWriteAlongsideMarkedRowsZeroMacTaint": true
+    },
+    "blindReviewRound1Regressions": {
+      "p0_1_factorStatusLedgerPitAll4VectorsVerified": true,
+      "p0_2_futureSealedAttestationNoTimingSideChannelVerified": true,
+      "p0_3_updateStatusHoldoutOverlapAndLeakScreeningVerified": true,
+      "p0_3_recordEvalLeakScreeningVerified": true,
+      "p0_3_operatorZeroTaintAll5WriteActionsVerified": true,
+      "p1_1_evalLedgerImmutabilityVerified": true,
+      "p1_1_invalidAndConflictingCreatedAtRejected409": true,
+      "p1_1_versionBeforeParentKnownAtRejected409": true,
+      "p1_1_consumptionReplayMetadataDriftRejected409": true,
+      "p1_2_recursiveConfigSeparationAndMixedMatrixVectorRejected409": true
     }
   }
 }

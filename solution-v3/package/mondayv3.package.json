@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.10.0",
-  "digest": "e13d25dca66c302bd09fc5ff3aea5d0ed52df423f7a7b49334973be903ea78b4",
+  "digest": "74abf3126acf06aa3348456b6e90d210fa7e7d6caf93ac88d3c2fa1417f56ff6",
   "document": {
     "id": "MondayV3",
     "version": "3.10.0",
@@ -10923,6 +10923,19 @@
               "group": "证据与状态"
             }
           },
+          "statusLedgerJson": {
+            "description": "受治理因子状态变迁只追加台账 JSON（支持严格 PIT asOf 历史状态重建，绝不抹除过往证伪状态）",
+            "schema": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 32768
+            },
+            "required": false,
+            "renderHints": {
+              "label": "状态变迁台账 JSON",
+              "group": "证据与状态"
+            }
+          },
           "knownAt": {
             "description": "Shared property",
             "schema": {},
@@ -19299,6 +19312,9 @@
             },
             "knownAt": {
               "type": "string"
+            },
+            "createdAt": {
+              "type": "string"
             }
           }
         },
@@ -19320,13 +19336,14 @@
       },
       {
         "apiName": "CanUpdateFactorStatus",
-        "description": "校验独立评估官/操作员对因子资产状态（active / deprecated / falsified_retained）的受控流转（永不删除因子）",
+        "description": "校验独立评估官/操作员对因子资产状态（active / deprecated / falsified_retained）的受控流转：强制单调 PIT updatedAt、受保护边界有效、无污染切分与防泄漏校验（永不删除因子）",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
           "required": [
             "factor",
-            "toStatus"
+            "toStatus",
+            "updatedAt"
           ],
           "properties": {
             "factor": {
@@ -19402,6 +19419,9 @@
                   "maxLength": 200
                 }
               }
+            },
+            "updatedAt": {
+              "type": "string"
             }
           }
         },
@@ -19419,6 +19439,7 @@
             "Factor",
             "EvaluationReport",
             "ValidationSplit",
+            "Study",
             "LearningDirective"
           ]
         }
@@ -19510,6 +19531,9 @@
             },
             "knownAt": {
               "type": "string"
+            },
+            "createdAt": {
+              "type": "string"
             }
           }
         },
@@ -19574,6 +19598,9 @@
               "type": "string"
             },
             "modelFamily": {
+              "type": "string"
+            },
+            "armName": {
               "type": "string"
             },
             "trainingRunResourceId": {
@@ -19730,6 +19757,9 @@
             },
             "failureRationale": {
               "type": "string"
+            },
+            "updateFactorStatus": {
+              "type": "boolean"
             },
             "evaluatedAt": {
               "type": "string"
@@ -23926,13 +23956,14 @@
       },
       {
         "apiName": "UpdateFactorStatus",
-        "description": "受控更新因子逻辑资产状态并挂载证伪留痕关联边（绝不删除因子）",
+        "description": "受控更新因子逻辑资产状态、追加 PIT statusLedgerJson 条目并挂载证伪留痕关联边（绝不删除因子）",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
           "required": [
             "factor",
-            "toStatus"
+            "toStatus",
+            "updatedAt"
           ],
           "properties": {
             "factor": {
@@ -24008,6 +24039,9 @@
                   "maxLength": 200
                 }
               }
+            },
+            "updatedAt": {
+              "type": "string"
             }
           }
         },
@@ -28188,6 +28222,9 @@
               },
               "knownAt": {
                 "parameter": "knownAt"
+              },
+              "createdAt": {
+                "parameter": "createdAt"
               }
             },
             "message": "因子逻辑资产登记未通过门禁：须属治理命名空间、经济假设非空、逻辑定义严禁混入变换/模型超参或原始矩阵、所属 datasetFamily 存在未过期受保护边界投影，且不可覆写或跨 ID 重复注册等价因子定义"
@@ -28197,7 +28234,7 @@
       },
       {
         "apiName": "UpdateFactorStatus",
-        "description": "由独立评估官或主控操作员受控更新因子资产状态（active / deprecated / falsified_retained），永不物理删除已证伪因子并可挂载证伪评估报告与教训指令",
+        "description": "由独立评估官或主控操作员受控更新因子资产状态（active / deprecated / falsified_retained），强制记录单调递增的 PIT updatedAt 状态台账条目，永不物理删除已证伪因子并可挂载证伪评估报告与教训指令",
         "typeClasses": [
           {
             "kind": "domain",
@@ -28209,7 +28246,8 @@
           "additionalProperties": false,
           "required": [
             "factor",
-            "toStatus"
+            "toStatus",
+            "updatedAt"
           ],
           "properties": {
             "factor": {
@@ -28286,6 +28324,10 @@
                   "maxLength": 200
                 }
               }
+            },
+            "updatedAt": {
+              "type": "string",
+              "maxLength": 80
             }
           }
         },
@@ -28310,9 +28352,12 @@
               },
               "falsifyingDirective": {
                 "parameter": "falsifyingDirective"
+              },
+              "updatedAt": {
+                "parameter": "updatedAt"
               }
             },
-            "message": "因子状态流转被门禁阻断：目标因子须存在、置为 falsified_retained 必须填写非空证伪原因且关联评估报告/教训指令必须为无标记许可对象"
+            "message": "因子状态流转被门禁阻断：目标因子须存在、updatedAt 必须为合法且单调的 ISO-8601 UTC 时间戳、受保护边界投影有效、置为 falsified_retained 必须填写无泄漏非空证伪原因且关联评估报告/教训指令必须通过防泄漏与无污染校验"
           }
         ],
         "function": "UpdateFactorStatus"
@@ -28500,6 +28545,9 @@
               },
               "knownAt": {
                 "parameter": "knownAt"
+              },
+              "createdAt": {
+                "parameter": "createdAt"
               }
             },
             "message": "不可变因子版本登记被门禁阻断：须绑定真实父 Factor、无标记 train/inner_dev 切分与未过期受保护边界投影、通过表达式与配置分离及引用摘要校验，且严禁篡改既有不可变版本或跨 ID 重复注册等价版本"
@@ -28644,6 +28692,9 @@
               },
               "modelFamily": {
                 "parameter": "modelFamily"
+              },
+              "armName": {
+                "parameter": "armName"
               },
               "trainingRunResourceId": {
                 "parameter": "trainingRunResourceId"
@@ -28803,6 +28854,9 @@
               },
               "failureRationale": {
                 "parameter": "failureRationale"
+              },
+              "updateFactorStatus": {
+                "parameter": "updateFactorStatus"
               },
               "evaluatedAt": {
                 "parameter": "evaluatedAt"

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -43,8 +44,23 @@ FORBIDDEN_RAW_KEYS = frozenset({
 })
 
 
+def _normalize_json_value(value: Any) -> Any:
+    """Recursively normalize integral floats (e.g. -4.0 -> -4) to match JS JSON.stringify bit-for-bit."""
+    if isinstance(value, bool) or value is None:
+        return value
+    if isinstance(value, float):
+        if math.isfinite(value) and value.is_integer():
+            return int(value)
+        return value
+    if isinstance(value, dict):
+        return {k: _normalize_json_value(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_normalize_json_value(v) for v in value]
+    return value
+
+
 def canonical_json(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return json.dumps(_normalize_json_value(value), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
 
 
 def sha256_hex_bytes(data: bytes) -> str:

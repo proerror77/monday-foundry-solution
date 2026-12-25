@@ -286,6 +286,7 @@ export const researchDomain = domain(
       ), true, ui('资产状态', '证据与状态', { prominent: true })),
       datasetFamily: field('所属数据集家族标识（跨课题防泄漏与受保护边界投影匹配键）', shortText, true, ui('数据集家族', '证据与状态')),
       falsifiedReason: field('被证伪或弃用的原因摘要（falsified_retained 时必填留痕）', text, false, ui('证伪/弃用原因', '证据与状态')),
+      statusLedgerJson: field('受治理因子状态变迁只追加台账 JSON（支持严格 PIT asOf 历史状态重建，绝不抹除过往证伪状态）', { type: 'string', minLength: 2, maxLength: 32768 }, false, ui('状态变迁台账 JSON', '证据与状态')),
       knownAt: sharedField('knownAt', true, ui('系统获知时间', '证据与状态')),
       createdAt: valueField('因子逻辑资产登记创建时间 (UTC)', 'UtcTimestamp', true, ui('创建时间', '证据与状态')),
       interfaces: {

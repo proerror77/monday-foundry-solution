@@ -2049,6 +2049,16 @@ test('MondayV3 P2 R28 Factor Assets & Lineage: Isolated Docker E2E proof, immuta
     assert.equal(proof.negativeTestsProof.pitAsOfAndMacInvariance.researchAgentReverseRawJsonBitForBitIdentical, true);
     assert.equal(proof.negativeTestsProof.pitAsOfAndMacInvariance.operatorReverseRawJsonBitForBitIdentical, true);
     assert.equal(proof.negativeTestsProof.pitAsOfAndMacInvariance.operatorCleanWriteAlongsideMarkedRowsZeroMacTaint, true);
+    assert.equal(proof.negativeTestsProof.blindReviewRound1Regressions.p0_1_factorStatusLedgerPitAll4VectorsVerified, true);
+    assert.equal(proof.negativeTestsProof.blindReviewRound1Regressions.p0_2_futureSealedAttestationNoTimingSideChannelVerified, true);
+    assert.equal(proof.negativeTestsProof.blindReviewRound1Regressions.p0_3_updateStatusHoldoutOverlapAndLeakScreeningVerified, true);
+    assert.equal(proof.negativeTestsProof.blindReviewRound1Regressions.p0_3_recordEvalLeakScreeningVerified, true);
+    assert.equal(proof.negativeTestsProof.blindReviewRound1Regressions.p0_3_operatorZeroTaintAll5WriteActionsVerified, true);
+    assert.equal(proof.negativeTestsProof.blindReviewRound1Regressions.p1_1_evalLedgerImmutabilityVerified, true);
+    assert.equal(proof.negativeTestsProof.blindReviewRound1Regressions.p1_1_invalidAndConflictingCreatedAtRejected409, true);
+    assert.equal(proof.negativeTestsProof.blindReviewRound1Regressions.p1_1_versionBeforeParentKnownAtRejected409, true);
+    assert.equal(proof.negativeTestsProof.blindReviewRound1Regressions.p1_1_consumptionReplayMetadataDriftRejected409, true);
+    assert.equal(proof.negativeTestsProof.blindReviewRound1Regressions.p1_2_recursiveConfigSeparationAndMixedMatrixVectorRejected409, true);
     if (process.env.P2_PROOF_OUT) {
       const { writeFileSync } = await import('node:fs');
       writeFileSync(process.env.P2_PROOF_OUT, JSON.stringify(proof, null, 2) + '\n', 'utf8');

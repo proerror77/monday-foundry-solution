@@ -172,23 +172,44 @@ function parseJsonObjectBounded(raw, maxLen, fieldName) {
   return { ok: true, code: 'ok', error: null, value: parsed };
 }
 
-export function detectInlineMatrixOrWeightBlob(value, depth = 0) {
-  if (depth > 16) return 'excessive_nesting_depth';
+function findForbiddenKeyRecursive(value, forbiddenSet, depth = 0) {
+  if (depth > 16 || value === null || value === undefined || typeof value !== 'object') return null;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const hit = findForbiddenKeyRecursive(item, forbiddenSet, depth + 1);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  for (const [k, v] of Object.entries(value)) {
+    if (forbiddenSet.has(k)) return k;
+    const hit = findForbiddenKeyRecursive(v, forbiddenSet, depth + 1);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+export function detectInlineMatrixOrWeightBlob(value, depth = 0, maxDepth = 24) {
+  if (depth > maxDepth) return 'excessive_nesting_depth';
   if (typeof value === 'string') {
     if (value.length > 4096) return 'oversized_inline_string';
     if (BASE64_BLOB_RE.test(value.trim())) return 'base64_blob_forbidden';
     return null;
   }
   if (Array.isArray(value)) {
-    if (value.length > MAX_INLINE_NUMERIC_ARRAY_LEN && value.every((x) => typeof x === 'number')) {
+    const numericCount = value.filter((x) => typeof x === 'number').length;
+    if (numericCount > MAX_INLINE_NUMERIC_ARRAY_LEN) {
       return 'inline_numeric_vector_forbidden';
     }
-    if (value.length > 0 && value.every((x) => Array.isArray(x) && x.length > 0 && x.every((n) => typeof n === 'number'))) {
+    const numericSubArrayCount = value.filter(
+      (x) => Array.isArray(x) && x.filter((n) => typeof n === 'number').length >= 2,
+    ).length;
+    if (numericSubArrayCount >= 2) {
       return 'inline_numeric_matrix_forbidden';
     }
     if (value.length > 128) return 'oversized_inline_array_forbidden';
     for (const item of value) {
-      const found = detectInlineMatrixOrWeightBlob(item, depth + 1);
+      const found = detectInlineMatrixOrWeightBlob(item, depth + 1, maxDepth);
       if (found) return found;
     }
     return null;
@@ -196,7 +217,7 @@ export function detectInlineMatrixOrWeightBlob(value, depth = 0) {
   if (isPlainObjectFactor(value)) {
     for (const [k, v] of Object.entries(value)) {
       if (FORBIDDEN_RAW_BLOB_KEYS.has(k)) return `forbidden_raw_payload_key:${k}`;
-      const found = detectInlineMatrixOrWeightBlob(v, depth + 1);
+      const found = detectInlineMatrixOrWeightBlob(v, depth + 1, maxDepth);
       if (found) return found;
     }
   }
@@ -225,15 +246,14 @@ export function validateFactorDefinitionSpecJson(raw) {
   if (!parsed.ok) return parsed;
   const blobErr = detectInlineMatrixOrWeightBlob(parsed.value);
   if (blobErr) return { ok: false, code: blobErr, error: `definitionSpecJson rejected: ${blobErr}`, value: null };
-  for (const k of Object.keys(parsed.value)) {
-    if (DEFINITION_FORBIDDEN_CONFIG_KEYS.has(k)) {
-      return {
-        ok: false,
-        code: 'transform_or_model_config_in_definition',
-        error: `Logical Factor definitionSpecJson must not contain transform/model config key "${k}"`,
-        value: null,
-      };
-    }
+  const forbiddenDefKey = findForbiddenKeyRecursive(parsed.value, DEFINITION_FORBIDDEN_CONFIG_KEYS);
+  if (forbiddenDefKey) {
+    return {
+      ok: false,
+      code: 'transform_or_model_config_in_definition',
+      error: `Logical Factor definitionSpecJson must not contain transform/model config key "${forbiddenDefKey}"`,
+      value: null,
+    };
   }
   if (Object.keys(parsed.value).length === 1 && (Object.hasOwn(parsed.value, 'Terminal') || Object.hasOwn(parsed.value, 'Call'))) {
     return {
@@ -279,7 +299,7 @@ export function validateFactorExpressionAstJson(expressionKind, expressionAstJso
       return { ok: false, code: astVerdict.code, error: astVerdict.error, value: null };
     }
     const parsed = JSON.parse(expressionAstJson);
-    const blobErr = detectInlineMatrixOrWeightBlob(parsed);
+    const blobErr = detectInlineMatrixOrWeightBlob(parsed, 0, 200);
     if (blobErr) return { ok: false, code: blobErr, error: `expressionAstJson rejected: ${blobErr}`, value: null };
     return { ok: true, code: 'ok', error: null, value: parsed };
   }
@@ -292,15 +312,14 @@ export function validateFactorExpressionAstJson(expressionKind, expressionAstJso
   if (!parsed.ok) return parsed;
   const blobErr = detectInlineMatrixOrWeightBlob(parsed.value);
   if (blobErr) return { ok: false, code: blobErr, error: `expressionAstJson rejected: ${blobErr}`, value: null };
-  for (const k of Object.keys(parsed.value)) {
-    if (PYTHON_EXPR_FORBIDDEN_STRATEGY_KEYS.has(k)) {
-      return {
-        ok: false,
-        code: 'strategy_config_in_expression_ast',
-        error: `Strategy/model config key "${k}" cannot be placed in expressionAstJson`,
-        value: null,
-      };
-    }
+  const forbiddenExprKey = findForbiddenKeyRecursive(parsed.value, PYTHON_EXPR_FORBIDDEN_STRATEGY_KEYS);
+  if (forbiddenExprKey) {
+    return {
+      ok: false,
+      code: 'strategy_config_in_expression_ast',
+      error: `Strategy/model config key "${forbiddenExprKey}" cannot be placed in expressionAstJson`,
+      value: null,
+    };
   }
   return { ok: true, code: 'ok', error: null, value: parsed.value };
 }
@@ -319,15 +338,14 @@ export function validateFactorTransformConfigJson(raw) {
       value: null,
     };
   }
-  for (const k of keys) {
-    if (TRANSFORM_FORBIDDEN_MODEL_KEYS.has(k)) {
-      return {
-        ok: false,
-        code: 'model_or_strategy_config_in_transform_config',
-        error: `transformConfigJson must not contain model/strategy config key "${k}"`,
-        value: null,
-      };
-    }
+  const forbiddenTransformKey = findForbiddenKeyRecursive(parsed.value, TRANSFORM_FORBIDDEN_MODEL_KEYS);
+  if (forbiddenTransformKey) {
+    return {
+      ok: false,
+      code: 'model_or_strategy_config_in_transform_config',
+      error: `transformConfigJson must not contain model/strategy config key "${forbiddenTransformKey}"`,
+      value: null,
+    };
   }
   return { ok: true, code: 'ok', error: null, value: parsed.value };
 }

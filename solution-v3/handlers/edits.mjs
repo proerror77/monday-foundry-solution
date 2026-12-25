@@ -1360,6 +1360,7 @@ export function createEdits({ domainRelations }) {
           definitionSpecJson: canonicalSpecJson,
           canonicalDefinitionDigest: digest,
           status: 'active',
+          statusLedgerJson: '[]',
           datasetFamily: datasetFamily.trim(),
           knownAt: normKnownAt,
           createdAt: normCreatedAt,
@@ -1367,20 +1368,51 @@ export function createEdits({ domainRelations }) {
       });
     },
 
-    UpdateFactorStatus({ factor, toStatus, falsifiedReason, falsifyingEvaluation, falsifyingDirective }, context) {
+    UpdateFactorStatus({ factor, toStatus, falsifiedReason, falsifyingEvaluation, falsifyingDirective, updatedAt }, context) {
       assertGovernanceKey('Factor', factor.id);
+      const normUpdatedAt = assertOptionalStrictIsoUtcEdit('Factor.updatedAt', updatedAt);
+      const actor = context.principal?.actorOwner ?? context.principal?.owner ?? 'independent-evaluator';
       return context.edit(factor, async (graph) => {
         const cur = await graph.read(factor);
-        const patch = { status: toStatus };
-        if (typeof falsifiedReason === 'string' && falsifiedReason.trim()) {
-          patch.falsifiedReason = falsifiedReason.trim();
+        const fp = cur.properties ?? {};
+        let statusLedger = [];
+        if (typeof fp.statusLedgerJson === 'string' && fp.statusLedgerJson.trim()) {
+          statusLedger = JSON.parse(fp.statusLedgerJson);
         }
-        if (falsifyingEvaluation?.id) {
-          patch.falsifyingEvaluationRef = falsifyingEvaluation.id;
+        const trimmedReason = typeof falsifiedReason === 'string' && falsifiedReason.trim()
+          ? falsifiedReason.trim()
+          : null;
+        const candEvalRef = falsifyingEvaluation?.id ?? null;
+        const candDirRef = falsifyingDirective?.id ?? null;
+        const latest = statusLedger.length > 0 ? statusLedger[statusLedger.length - 1] : null;
+        if (latest
+          && latest.status === toStatus
+          && (latest.reason ?? null) === trimmedReason
+          && (latest.falsifyingEvaluationRef ?? null) === candEvalRef
+          && (latest.falsifyingDirectiveRef ?? null) === candDirRef
+          && latest.updatedAt === normUpdatedAt) {
+          // Strict idempotent replay -> zero revision bump, no duplicate ledger entry
+          return;
         }
-        if (falsifyingDirective?.id) {
-          patch.falsifyingDirectiveRef = falsifyingDirective.id;
-        }
+        const entry = {
+          status: toStatus,
+          ...(trimmedReason ? { reason: trimmedReason } : {}),
+          ...(candEvalRef ? { falsifyingEvaluationRef: candEvalRef } : {}),
+          ...(candDirRef ? { falsifyingDirectiveRef: candDirRef } : {}),
+          updatedAt: normUpdatedAt,
+          updatedBy: actor,
+        };
+        const nextLedger = [...statusLedger, entry].sort((a, b) =>
+          String(a.updatedAt ?? '').localeCompare(String(b.updatedAt ?? ''), 'en')
+          || String(a.status ?? '').localeCompare(String(b.status ?? ''), 'en'));
+
+        const patch = {
+          status: toStatus,
+          statusLedgerJson: JSON.stringify(nextLedger),
+        };
+        if (trimmedReason) patch.falsifiedReason = trimmedReason;
+        if (candEvalRef) patch.falsifyingEvaluationRef = candEvalRef;
+        if (candDirRef) patch.falsifyingDirectiveRef = candDirRef;
         await graph.edit(factor, cur.revision, patch);
         if (falsifyingEvaluation?.id) {
           const existing = await graph.follow(factor, 'falsifyingEvaluation');
@@ -1587,37 +1619,38 @@ export function createEdits({ domainRelations }) {
           evaluatedBy: actor,
         };
         const idx = ledger.findIndex((e) => e?.reportId === evaluationReport.id);
-        const nextLedger = idx >= 0
-          ? ledger.map((e, i) => (i === idx ? entry : e))
-          : [...ledger, entry];
-        nextLedger.sort((a, b) =>
-          String(a.evaluatedAt ?? '').localeCompare(String(b.evaluatedAt ?? ''), 'en')
-          || String(a.reportId ?? '').localeCompare(String(b.reportId ?? ''), 'en'));
+        // Immutable evaluation ledger: if reportId already exists (exact idempotent replay verified by guard), skip FactorVersion edit!
+        if (idx < 0) {
+          const nextLedger = [...ledger, entry];
+          nextLedger.sort((a, b) =>
+            String(a.evaluatedAt ?? '').localeCompare(String(b.evaluatedAt ?? ''), 'en')
+            || String(a.reportId ?? '').localeCompare(String(b.reportId ?? ''), 'en'));
 
-        const prevReportRefs = Array.isArray(vp.evaluationReportRefs) ? vp.evaluationReportRefs : [];
-        const nextReportRefs = prevReportRefs.includes(evaluationReport.id)
-          ? prevReportRefs
-          : [...prevReportRefs, evaluationReport.id];
+          const prevReportRefs = Array.isArray(vp.evaluationReportRefs) ? vp.evaluationReportRefs : [];
+          const nextReportRefs = prevReportRefs.includes(evaluationReport.id)
+            ? prevReportRefs
+            : [...prevReportRefs, evaluationReport.id];
 
-        // Strictly touch ONLY evaluation/retention status fields; NEVER touch immutable FactorVersion fields
-        const patch = {
-          lifecycleState,
-          evaluationReportRefs: nextReportRefs,
-          evaluationLedgerJson: JSON.stringify(nextLedger),
-          ...(failureRationale && failureRationale.trim() ? { failureRationale: failureRationale.trim() } : {}),
-          ...(failureDirective?.id ? { failureDirectiveRef: failureDirective.id } : {}),
-        };
-        await graph.edit(factorVersion, cur.revision, patch);
-        await ensureLinked(graph, 'FactorVersionEvaluations', factorVersion, 'evaluationReports', evaluationReport);
-        if (failureDirective?.id) {
-          const existingDir = await graph.follow(factorVersion, 'failureDirective');
-          for (const item of existingDir) {
-            if (item.ref.id !== failureDirective.id) {
-              await graph.unlink({ type: 'FactorVersionFailureDirective', from: factorVersion, to: item.ref });
+          // Strictly touch ONLY evaluation/retention status fields; NEVER touch immutable FactorVersion fields
+          const patch = {
+            lifecycleState,
+            evaluationReportRefs: nextReportRefs,
+            evaluationLedgerJson: JSON.stringify(nextLedger),
+            ...(failureRationale && failureRationale.trim() ? { failureRationale: failureRationale.trim() } : {}),
+            ...(failureDirective?.id ? { failureDirectiveRef: failureDirective.id } : {}),
+          };
+          await graph.edit(factorVersion, cur.revision, patch);
+          await ensureLinked(graph, 'FactorVersionEvaluations', factorVersion, 'evaluationReports', evaluationReport);
+          if (failureDirective?.id) {
+            const existingDir = await graph.follow(factorVersion, 'failureDirective');
+            for (const item of existingDir) {
+              if (item.ref.id !== failureDirective.id) {
+                await graph.unlink({ type: 'FactorVersionFailureDirective', from: factorVersion, to: item.ref });
+              }
             }
-          }
-          if (!existingDir.some((item) => item.ref.id === failureDirective.id) && await tryRead(graph, failureDirective)) {
-            await graph.link({ type: 'FactorVersionFailureDirective', from: factorVersion, to: failureDirective });
+            if (!existingDir.some((item) => item.ref.id === failureDirective.id) && await tryRead(graph, failureDirective)) {
+              await graph.link({ type: 'FactorVersionFailureDirective', from: factorVersion, to: failureDirective });
+            }
           }
         }
 
@@ -1625,15 +1658,42 @@ export function createEdits({ domainRelations }) {
           const parentRef = { type: 'Factor', id: vp.factorRef };
           const parentDoc = await tryRead(graph, parentRef);
           if (parentDoc) {
-            await graph.edit(parentRef, parentDoc.revision, {
-              status: 'falsified_retained',
-              falsifiedReason: failureRationale?.trim() || `Falsified by ${evaluationReport.id}`,
-              falsifyingEvaluationRef: evaluationReport.id,
-              ...(failureDirective?.id ? { falsifyingDirectiveRef: failureDirective.id } : {}),
-            });
-            await ensureLinked(graph, 'FactorFalsifyingEvaluation', parentRef, 'falsifyingEvaluation', evaluationReport, { single: false });
-            if (failureDirective?.id) {
-              await ensureLinked(graph, 'FactorFalsifyingDirective', parentRef, 'falsifyingDirective', failureDirective, { single: false });
+            const pfp = parentDoc.properties ?? {};
+            let statusLedger = [];
+            if (typeof pfp.statusLedgerJson === 'string' && pfp.statusLedgerJson.trim()) {
+              statusLedger = JSON.parse(pfp.statusLedgerJson);
+            }
+            const reasonStr = failureRationale?.trim() || `Falsified by ${evaluationReport.id}`;
+            const candDirRef = failureDirective?.id ?? null;
+            const alreadyInStatusLedger = statusLedger.some((s) =>
+              s.status === 'falsified_retained'
+              && (s.reason ?? null) === reasonStr
+              && (s.falsifyingEvaluationRef ?? null) === evaluationReport.id
+              && (s.falsifyingDirectiveRef ?? null) === candDirRef
+              && s.updatedAt === normEvaluatedAt);
+            if (!alreadyInStatusLedger) {
+              const statusEntry = {
+                status: 'falsified_retained',
+                reason: reasonStr,
+                falsifyingEvaluationRef: evaluationReport.id,
+                ...(candDirRef ? { falsifyingDirectiveRef: candDirRef } : {}),
+                updatedAt: normEvaluatedAt,
+                updatedBy: actor,
+              };
+              const nextStatusLedger = [...statusLedger, statusEntry].sort((a, b) =>
+                String(a.updatedAt ?? '').localeCompare(String(b.updatedAt ?? ''), 'en')
+                || String(a.status ?? '').localeCompare(String(b.status ?? ''), 'en'));
+              await graph.edit(parentRef, parentDoc.revision, {
+                status: 'falsified_retained',
+                falsifiedReason: reasonStr,
+                falsifyingEvaluationRef: evaluationReport.id,
+                ...(candDirRef ? { falsifyingDirectiveRef: candDirRef } : {}),
+                statusLedgerJson: JSON.stringify(nextStatusLedger),
+              });
+              await ensureLinked(graph, 'FactorFalsifyingEvaluation', parentRef, 'falsifyingEvaluation', evaluationReport, { single: false });
+              if (failureDirective?.id) {
+                await ensureLinked(graph, 'FactorFalsifyingDirective', parentRef, 'falsifyingDirective', failureDirective, { single: false });
+              }
             }
           }
         }

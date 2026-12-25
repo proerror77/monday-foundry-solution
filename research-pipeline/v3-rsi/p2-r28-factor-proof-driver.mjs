@@ -84,6 +84,7 @@ export async function runIsolatedP2R28FactorAssetsProof({
   const SPLIT_TRAIN_TO = '2026-08-10T00:00:00.000Z';
   const SPLIT_INNER_FROM = '2026-08-11T00:00:00.000Z';
   const SPLIT_INNER_TO = '2026-08-31T00:00:00.000Z';
+  const FACTOR_KNOWN_AT_BASELINE = '2026-09-01T00:00:00.000Z';
   const KNOWN_AT_BASELINE = '2026-09-01T12:00:00.000Z';
   const EVAL_AT_BASELINE = '2026-09-02T12:00:00.000Z';
   const CONSUME_AT_BASELINE = '2026-09-03T12:00:00.000Z';
@@ -105,10 +106,11 @@ export async function runIsolatedP2R28FactorAssetsProof({
   const futureRidgeArtifactDigest = sha256HexBoundary('r28:replay:arm0b_purged_cv_xs_ridge:future_v2');
 
   // 1. Publish authoritative non-sensitive dynamic boundary projection for R28 dataset family
+  const OPAQUE_RESTRICTED_REPORT_ID = 'src:eval:r28-sealed-opaque-999';
   const boundaryPayload = buildR28BoundaryProjection({
     boundaryId: 'gov:boundary:r28-p2-e2e',
     boundaryAuthorityProducer: 'independent-evaluator',
-    restrictedRefIds: ['src:split:r28-sealed-holdout-from-2026-12-08'],
+    restrictedRefIds: ['src:split:r28-sealed-holdout-from-2026-12-08', OPAQUE_RESTRICTED_REPORT_ID],
   });
   await evaluator.apply('RegisterProtectedWindowBoundary', boundaryPayload.actionInput);
 
@@ -164,8 +166,8 @@ export async function runIsolatedP2R28FactorAssetsProof({
   });
 
   // 3. Register real audited R28 Factors (`r28_ret_4h` + `r28_oi_x_ret_24h`) and immutable FactorVersions
-  const factorRet4hPayload = buildR28FactorPayload(rawRet4h, { knownAt: KNOWN_AT_BASELINE });
-  const factorOiPayload = buildR28FactorPayload(rawOiXRet24h, { knownAt: KNOWN_AT_BASELINE });
+  const factorRet4hPayload = buildR28FactorPayload(rawRet4h, { knownAt: FACTOR_KNOWN_AT_BASELINE });
+  const factorOiPayload = buildR28FactorPayload(rawOiXRet24h, { knownAt: FACTOR_KNOWN_AT_BASELINE });
   await research.apply('RegisterFactor', factorRet4hPayload);
   await research.apply('RegisterFactor', factorOiPayload);
 
@@ -603,10 +605,216 @@ export async function runIsolatedP2R28FactorAssetsProof({
     research.apply('UpdateFactorStatus', {
       factor: { type: 'Factor', id: factorRet4hPayload.factorId },
       toStatus: 'deprecated',
+      updatedAt: EVAL_AT_BASELINE,
     }),
     (err) => err.status === 403 || err.status === 409,
     'Negative 4d: research-agent must be rejected on evaluator-only UpdateFactorStatus',
   );
+
+  // =========================================================================
+  // BLIND REVIEW ROUND 1 REGRESSION PROOFS (LIVE ISOLATED DOCKER)
+  // Covers P0-1 (all 4 vectors), P0-2, P0-3, P1-1, P1-2!
+  // =========================================================================
+  // P1-1: Invalid createdAt returns 409 (not 500), conflicting createdAt replay returns 409,
+  //       FactorVersion.knownAt < parentFactor.knownAt returns 409, mutated consumption replay returns 409,
+  //       and overwriting existing reportId in RecordFactorEvaluation returns 409!
+  await assert.rejects(
+    research.apply('RegisterFactor', { ...buildR28FactorPayload(rawPremDiff24h, { knownAt: KNOWN_AT_BASELINE }), createdAt: 'not-a-valid-date' }),
+    (err) => err.status === 409,
+    'P1-1: invalid createdAt must fail closed with 409 (not 500)',
+  );
+  await assert.rejects(
+    research.apply('RegisterFactor', { ...factorRet4hPayload, createdAt: EVAL_AT_BASELINE }),
+    (err) => err.status === 409,
+    'P1-1: conflicting createdAt on Factor replay must fail with 409',
+  );
+  await assert.rejects(
+    research.apply('RegisterFactorVersion', {
+      ...fvRet4hV1Payload,
+      factorVersionId: 'gov:factor-version:r28_ret_4h:before-parent',
+      knownAt: '2026-08-31T23:59:59.000Z',
+      createdAt: '2026-08-31T23:59:59.000Z',
+      immutabilityDigest: undefined,
+    }),
+    (err) => err.status === 409,
+    'P1-1: FactorVersion.knownAt < parentFactor.knownAt must fail with 409',
+  );
+  await assert.rejects(
+    research.apply('RecordModelFactorConsumption', buildR28ModelConsumptionPayload({
+      factorVersionId: fvRet4hV1Payload.factorVersionId,
+      consumerKind: 'ModelArtifact',
+      consumerId: lgbmArtifactConsumerId,
+      modelFamily: 'lightgbm_3seed',
+      armName: 'MUTATED_ARM_NAME',
+      trainingRunResourceId: lgbmRunConsumerId,
+      modelArtifactResourceId: lgbmArtifactConsumerId,
+      artifactUri: 'foundry://artifacts/r28/p2-replay/r28_arm1_lgbm_xs_3seed.json',
+      artifactDigest: lgbmArtifactDigest,
+      playbookProgramId: lgbmProgramId,
+      consumedFeatureNames: ['ts_r28_ret_168h'],
+      recordedAt: CONSUME_AT_BASELINE,
+    })),
+    (err) => err.status === 409,
+    'P1-1: RecordModelFactorConsumption replay with mutated armName/studyRef/features must fail with 409',
+  );
+  await assert.rejects(
+    evaluator.apply('RecordFactorEvaluation', {
+      factorVersion: { type: 'FactorVersion', id: fvRet4hFalsifiedPayload.factorVersionId },
+      evaluationReport: { type: 'EvaluationReport', id: falsifiedReportId },
+      lifecycleState: 'superseded',
+      evaluatedAt: EVAL_AT_FUTURE,
+    }),
+    (err) => err.status === 409,
+    'P1-1: overwriting existing reportId in RecordFactorEvaluation must fail with 409',
+  );
+
+  // P1-2: Nested strategy/hyperparam config & mixed-type 2D matrix / 101-element mixed vector -> ALL 409!
+  await assert.rejects(
+    research.apply('RegisterFactor', {
+      ...buildR28FactorPayload(rawPremDiff24h, { factorId: 'gov:factor:r28_xs_perp:nested_def_bad', knownAt: KNOWN_AT_BASELINE }),
+      definitionSpecJson: JSON.stringify({ inputs: ['premium'], formula: 'prem_diff', extra: { hyperparameters: { lr: 0.01 }, leverage: 5 } }),
+      canonicalDefinitionDigest: undefined,
+    }),
+    (err) => err.status === 409,
+    'P1-2: nested forbidden config keys in definitionSpecJson must fail with 409',
+  );
+  await assert.rejects(
+    research.apply('RegisterFactorVersion', {
+      ...fvOiV1Payload,
+      factorVersionId: 'gov:factor-version:r28_oi:p1-2-nested-bad',
+      expressionKind: 'python_panel_transform',
+      expressionAstJson: JSON.stringify({ kind: 'python_panel_transform', nestedStrategy: { hyperparameters: { learning_rate: 0.01, epochs: 18 }, leverage: 5, arms: ['arm1'] } }),
+      immutabilityDigest: undefined,
+    }),
+    (err) => err.status === 409,
+    'P1-2: nested strategy config in expressionAstJson must fail with 409',
+  );
+  await assert.rejects(
+    research.apply('RegisterFactorVersion', {
+      ...fvOiV1Payload,
+      factorVersionId: 'gov:factor-version:r28_oi:p1-2-mixed-matrix',
+      transformConfigJson: JSON.stringify({ nestedModel: { leverage: 3 }, matrix: [[1.1, 2.2, 3.3], [4.4, 5.5, null]] }),
+      immutabilityDigest: undefined,
+    }),
+    (err) => err.status === 409,
+    'P1-2: mixed-type 2D matrix & nested model config in transformConfigJson must fail with 409',
+  );
+  await assert.rejects(
+    research.apply('RegisterFactorVersion', {
+      ...fvOiV1Payload,
+      factorVersionId: 'gov:factor-version:r28_oi:p1-2-mixed-vec',
+      transformConfigJson: JSON.stringify({ vec: [...Array.from({ length: 100 }, (_, i) => i * 0.1), null] }),
+      immutabilityDigest: undefined,
+    }),
+    (err) => err.status === 409,
+    'P1-2: 101-element mixed numeric vector in transformConfigJson must fail with 409',
+  );
+
+  // P0-3: Reject holdout-overlapping eval & SEALED_HOLDOUT / opaque restricted ID in UpdateFactorStatus & RecordFactorEvaluation!
+  const overlapSplitId = 'src:split:p2-r1-e2e-overlap-unmarked';
+  const overlapEvalId = 'src:eval:p2-r1-e2e-overlap-eval';
+  await submitBatchAndWait(operator, {
+    source: 'ValidationSplitSource',
+    stream: 'p2-r1-overlap-split',
+    observedAt: nowObsIso,
+    batchId: 'p2-r1-overlap-split',
+    rows: [{
+      key: overlapSplitId,
+      properties: {
+        splitId: overlapSplitId,
+        title: 'Unmarked Split Overlapping Sealed Holdout',
+        studyRef: studyId,
+        datasetFamily: R28_DATASET_FAMILY,
+        role: 'inner_dev',
+        frozen: true,
+        rangeFrom: '2026-12-10T00:00:00.000Z',
+        rangeTo: '2026-12-12T00:00:00.000Z',
+        knownAt: '2026-12-12T01:00:00.000Z',
+        dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+        markings: [],
+      },
+    }],
+  });
+  await submitBatchAndWait(operator, {
+    source: 'EvaluationReportSource',
+    stream: 'p2-r1-overlap-eval',
+    observedAt: nowObsIso,
+    batchId: 'p2-r1-overlap-eval',
+    rows: [{
+      key: overlapEvalId,
+      properties: {
+        reportId: overlapEvalId,
+        title: 'Holdout-Overlapping Unmarked Report',
+        studyRef: studyId,
+        splitRef: overlapSplitId,
+        conclusion: 'does_not_meet',
+        evaluatorRole: 'independent-evaluator',
+        protocolVersion: 'p2-r1-overlap',
+        metrics: { grossAccountingBasis: 'pre_all_costs', grossReturnBps: 1.0, netReturnBps: -5.0, meanNetBps: -5.0, realizedSlippageBps: 2.0, sharpe: -0.5, maxDrawdownPct: 10.0, winRate: 0.4, tradeCount: 50 },
+        costBreakdown: { venueFeeBps: 4.0, slippageBps: 2.0, totalCostBps: 6.0, coverage: 'complete' },
+        evidenceDigest: sha256HexBoundary('p2:r1:overlap:eval'),
+        knownAt: '2026-12-12T02:00:00.000Z',
+        dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+        markings: [],
+      },
+    }],
+  });
+  await assert.rejects(
+    evaluator.apply('UpdateFactorStatus', {
+      factor: { type: 'Factor', id: factorOiPayload.factorId },
+      toStatus: 'falsified_retained',
+      falsifiedReason: 'Attempted holdout overlap link',
+      falsifyingEvaluation: { type: 'EvaluationReport', id: overlapEvalId },
+      updatedAt: '2026-12-13T00:00:00.000Z',
+    }),
+    (err) => err.status === 409,
+    'P0-3: UpdateFactorStatus must reject holdout-overlapping EvaluationReport (409)',
+  );
+  await assert.rejects(
+    evaluator.apply('UpdateFactorStatus', {
+      factor: { type: 'Factor', id: factorOiPayload.factorId },
+      toStatus: 'falsified_retained',
+      falsifiedReason: `Leaks SEALED_HOLDOUT ${OPAQUE_RESTRICTED_REPORT_ID} Sharpe=3.1`,
+      updatedAt: EVAL_AT_FUTURE,
+    }),
+    (err) => err.status === 409,
+    'P0-3: UpdateFactorStatus must reject SEALED_HOLDOUT / opaque restricted ID in falsifiedReason (409)',
+  );
+  await assert.rejects(
+    evaluator.apply('RecordFactorEvaluation', {
+      factorVersion: { type: 'FactorVersion', id: fvOiV1Payload.factorVersionId },
+      evaluationReport: { type: 'EvaluationReport', id: falsifiedReportId },
+      lifecycleState: 'falsified_retained',
+      failureRationale: `Leaks ${OPAQUE_RESTRICTED_REPORT_ID} via failureRationale`,
+      evaluatedAt: EVAL_AT_FUTURE,
+    }),
+    (err) => err.status === 409,
+    'P0-3: RecordFactorEvaluation must reject opaque restricted ID in failureRationale (409)',
+  );
+
+  // P0-1 Vector 1 & 2 (live): Future UpdateFactorStatus(deprecated) & manual UpdateFactorStatus(falsified_retained) at EVAL_AT_FUTURE > AS_OF_BASELINE
+  // + P0-1 Vector 3 (live): RecordFactorEvaluation(evaluatedAt: EVAL_AT_FUTURE, updateFactorStatus: true) using T1 baseline report (`falsifiedReportId`)!
+  // + P0-2 (live): Future RecordProgramEvaluationAttestation (`SEALED_HOLDOUT`) on `lgbmProgramId` at EVAL_AT_FUTURE > AS_OF_BASELINE!
+  await evaluator.apply('UpdateFactorStatus', {
+    factor: { type: 'Factor', id: factorOiPayload.factorId },
+    toStatus: 'deprecated',
+    updatedAt: EVAL_AT_FUTURE,
+  });
+  await evaluator.apply('RecordFactorEvaluation', {
+    factorVersion: { type: 'FactorVersion', id: fvOiV1Payload.factorVersionId },
+    evaluationReport: { type: 'EvaluationReport', id: falsifiedReportId },
+    lifecycleState: 'falsified_retained',
+    failureRationale: 'Recorded at EVAL_AT_FUTURE using T1 baseline report (must NOT leak to AS_OF_BASELINE).',
+    updateFactorStatus: true,
+    evaluatedAt: '2026-09-16T06:00:00.000Z',
+  });
+  await evaluator.apply('RecordProgramEvaluationAttestation', {
+    program: { type: 'PlaybookProgram', id: lgbmProgramId },
+    conclusion: 'meets_objectives',
+    sealedEvaluationHash: sha256HexBoundary('p2:r1:sealed:attestation:lgbm'),
+    evidenceDigest: sha256HexBoundary('p2:r1:sealed:attestation:evidence'),
+    attestedAt: EVAL_AT_FUTURE,
+  });
 
   // Negative 5: Future Data & PIT asOf + MAC Blocking (`未来数据阻断`) + Zero-Taint Write Regression!
   // 5a. Inject synthetic SEALED_HOLDOUT & FOLD_VALIDATION marked splits + evaluation reports
@@ -872,8 +1080,8 @@ export async function runIsolatedP2R28FactorAssetsProof({
     );
   }
 
-  // 5f. Privileged Operator Write-Guard Zero-Taint MAC Regression alongside SEALED_HOLDOUT / FOLD_VALIDATION marked rows!
-  const opFactorPremPayload = buildR28FactorPayload(rawPremDiff24h, { knownAt: KNOWN_AT_BASELINE });
+  // 5f. Privileged Operator Write-Guard Zero-Taint MAC Regression alongside SEALED_HOLDOUT / FOLD_VALIDATION marked rows across ALL 5 actions!
+  const opFactorPremPayload = buildR28FactorPayload(rawPremDiff24h, { knownAt: FACTOR_KNOWN_AT_BASELINE });
   const opFvPremPayload = buildR28FactorVersionPayload(rawPremDiff24h, {
     version: '1.0.0',
     splitRef: innerDevSplitId,
@@ -884,13 +1092,55 @@ export async function runIsolatedP2R28FactorAssetsProof({
   });
   await operator.apply('RegisterFactor', opFactorPremPayload);
   await operator.apply('RegisterFactorVersion', opFvPremPayload);
+  await operator.apply('RecordModelFactorConsumption', buildR28ModelConsumptionPayload({
+    factorVersionId: opFvPremPayload.factorVersionId,
+    consumerKind: 'ModelArtifact',
+    consumerId: 'res:model:p2-r28-op-zero-taint-lgbm',
+    modelFamily: 'lightgbm_3seed',
+    armName: 'arm1_lgbm_xs_3seed',
+    artifactUri: 'foundry://artifacts/r28/p2-replay/op_zero_taint.json',
+    artifactDigest: lgbmArtifactDigest,
+    studyRef: studyId,
+    consumedFeatureNames: rawPremDiff24h.derivedFeatures,
+    recordedAt: CONSUME_AT_BASELINE,
+  }));
+  await operator.apply('RecordFactorEvaluation', {
+    factorVersion: { type: 'FactorVersion', id: opFvPremPayload.factorVersionId },
+    evaluationReport: { type: 'EvaluationReport', id: supportedReportId },
+    lifecycleState: 'evaluated_supported',
+    evaluatedAt: EVAL_AT_BASELINE,
+  });
+  // P0-1 Vector 4 (live): Falsify opFactorPrem at EVAL_AT_BASELINE then revert to active at EVAL_AT_FUTURE -> T2 stays falsified_retained!
+  await operator.apply('UpdateFactorStatus', {
+    factor: { type: 'Factor', id: opFactorPremPayload.factorId },
+    toStatus: 'falsified_retained',
+    falsifiedReason: 'Operator baseline falsification at T1 (must persist at AS_OF_BASELINE even after T3 revert)',
+    updatedAt: EVAL_AT_BASELINE,
+  });
+  await operator.apply('UpdateFactorStatus', {
+    factor: { type: 'Factor', id: opFactorPremPayload.factorId },
+    toStatus: 'active',
+    updatedAt: EVAL_AT_FUTURE,
+  });
   // Confirm research-agent (zero markings) can read the operator-written Factor & FactorVersion (proving ZERO MAC taint!)
   const researchReadsOpFactor = await research.call('QueryFactorAssets', {
     asOf: AS_OF_BASELINE,
     factorId: opFactorPremPayload.factorId,
   });
+  const researchReadsOpFactorLater = await research.call('QueryFactorAssets', {
+    asOf: AS_OF_LATER,
+    factorId: opFactorPremPayload.factorId,
+  });
   assert.equal(researchReadsOpFactor.summary.factorCount, 1, 'Operator clean write alongside marked rows must remain unmarked and readable by research-agent');
   assert.equal(researchReadsOpFactor.summary.versionCount, 1);
+  assert.equal(researchReadsOpFactor.factors[0].status, 'falsified_retained', 'P0-1 Vector 4: Factor reverted to active at T3 must remain falsified_retained at AS_OF_BASELINE');
+  assert.equal(researchReadsOpFactorLater.factors[0].status, 'active', 'P0-1 Vector 4: Factor reverted to active at T3 surfaces as active at AS_OF_LATER');
+  // Verify P0-1 Vector 1/2/3 on factorOi at AS_OF_BASELINE vs AS_OF_LATER
+  const oiAtBaseline = await research.call('QueryFactorAssets', { asOf: AS_OF_BASELINE, factorId: factorOiPayload.factorId });
+  const oiAtLater = await research.call('QueryFactorAssets', { asOf: AS_OF_LATER, factorId: factorOiPayload.factorId });
+  assert.equal(oiAtBaseline.factors[0].status, 'active', 'P0-1 Vectors 1-3: factorOi deprecated/falsified at T3 must remain active at AS_OF_BASELINE');
+  assert.equal(oiAtBaseline.factors[0].versions[0].lifecycleState, 'registered', 'P0-1 Vector 3: version evaluated at T3 with T1 report must remain registered at AS_OF_BASELINE');
+  assert.equal(oiAtLater.factors[0].status, 'falsified_retained', 'P0-1: factorOi falsified_retained at T3 surfaces at AS_OF_LATER');
 
   // 5g. Expired boundary projection fails closed on BOTH queries AND RegisterFactorVersion
   const expiredBoundaryPayload = buildProtectedWindowBoundaryPayload({
@@ -1009,6 +1259,18 @@ export async function runIsolatedP2R28FactorAssetsProof({
         malformedAndNullAsOfRejected: true,
         monotonicTimeTravelAtLaterAsOfVerified: true,
         operatorCleanWriteAlongsideMarkedRowsZeroMacTaint: true,
+      },
+      blindReviewRound1Regressions: {
+        p0_1_factorStatusLedgerPitAll4VectorsVerified: true,
+        p0_2_futureSealedAttestationNoTimingSideChannelVerified: true,
+        p0_3_updateStatusHoldoutOverlapAndLeakScreeningVerified: true,
+        p0_3_recordEvalLeakScreeningVerified: true,
+        p0_3_operatorZeroTaintAll5WriteActionsVerified: true,
+        p1_1_evalLedgerImmutabilityVerified: true,
+        p1_1_invalidAndConflictingCreatedAtRejected409: true,
+        p1_1_versionBeforeParentKnownAtRejected409: true,
+        p1_1_consumptionReplayMetadataDriftRejected409: true,
+        p1_2_recursiveConfigSeparationAndMixedMatrixVectorRejected409: true,
       },
     },
   };

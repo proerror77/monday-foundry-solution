@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ast
 import json
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -127,6 +128,39 @@ class TestR28FactorLineage(unittest.TestCase):
                 feature_matrix_ref="gs://b/x#tab_52",
                 feature_matrix_digest="b" * 64,
             )
+
+    def test_cross_language_python_js_digest_parity(self) -> None:
+        """P2-1: Python canonical_json integral-float normalization matches JS sha256HexBoundary bit-for-bit."""
+        ds_sha = "955cf242620bc18fe600392940ec04f72b0c7d9cd1fb46d7d59138a967d76e03"
+        mat_sha = "b" * 64
+        py_manifest = build_r28_factor_lineage_manifest(
+            study_id="parity-check",
+            dataset_snapshot_digest=ds_sha,
+            feature_matrix_ref="gs://b/x#tab_52",
+            feature_matrix_digest=mat_sha,
+        )
+        js_code = (
+            "import { canonicalJsonBoundary, sha256HexBoundary } from './solution-v3/handlers/protected-window-boundary.mjs';"
+            "import { computeCanonicalFactorDefinitionDigest } from './solution-v3/handlers/factor-assets-validator.mjs';"
+            "const m = JSON.parse(process.argv[1]);"
+            "const paramsDigest = sha256HexBoundary(canonicalJsonBoundary({ transformConfig: m.transformConfig, horizonMapping: m.horizonMapping }));"
+            "const defDigests = m.factors.map(f => computeCanonicalFactorDefinitionDigest({ family: f.family, factorCategory: f.factorCategory, definitionSpec: f.definitionSpec }));"
+            "console.log(JSON.stringify({ paramsDigest, defDigests }));"
+        )
+        repo_root = RESEARCH_PIPELINE_DIR.parent
+        proc = subprocess.run(
+            ["node", "--input-type=module", "-e", js_code, json.dumps(py_manifest)],
+            cwd=str(repo_root),
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        js_out = json.loads(proc.stdout)
+        self.assertEqual(py_manifest["paramsDigest"], js_out["paramsDigest"])
+        self.assertEqual(
+            [f["canonicalDefinitionDigest"] for f in py_manifest["factors"]],
+            js_out["defDigests"],
+        )
 
 
 if __name__ == "__main__":

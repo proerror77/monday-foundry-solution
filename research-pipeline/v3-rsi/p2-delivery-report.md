@@ -3,7 +3,7 @@
 - **Repository:** `proerror77/monday-foundry-solution`
 - **Base Commit (`main`):** `848598a996ccd7b863bbca06b51c13620575d12f`
 - **Working Branch:** `feat/v3-p2-r28-factor-assets` (pushed ONLY to branch; NO PR created, NO merge, NO production mutation)
-- **Ontology Release:** `MondayV3` (`3.10.0`, definition digest `e13d25dca66c302bd09fc5ff3aea5d0ed52df423f7a7b49334973be903ea78b4`, implementation SHA-256 `485a191ad8237d16e589faae446fe8e5fa57c010a9d4ba60563a785184dca5a1`, **0 external imports / 0 external I/O**)
+- **Ontology Release:** `MondayV3` (`3.10.0`, definition digest `74abf3126acf06aa3348456b6e90d210fa7e7d6caf93ac88d3c2fa1417f56ff6`, implementation SHA-256 `3d8db709428b78c1927dee33d4c7862f1f5fcf15b8c778716fa15759a3dafae0`, **0 external imports / 0 external I/O**, 36 objectTypes)
 - **Machine-Verifiable Artifacts:**
   - Audited R28 Inventory: `research-pipeline/v3-rsi/r28-factor-inventory.json`
   - Isolated Docker E2E Proof: `research-pipeline/v3-rsi/p2-r28-factor-assets-proof.json`
@@ -95,10 +95,10 @@ Audited directly from `research-pipeline/pipeline_worker_r28_xs_dl_foundry.py` (
 | Check | Result |
 | --- | --- |
 | `npm run build && npm run build -- --check` | **PASS** (0 stale artifacts; 0 external imports / 0 external I/O in `solution-v3/package/implementation.mjs`) |
-| `PYTHONDONTWRITEBYTECODE=1 npm test` | **PASS** (**498 pass, 0 fail**, 3 pre-existing skipped; 501 total) |
-| `PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s research-pipeline/v3-rsi -p "test_*.py" -v` | **PASS** (**13/13 OK** in 0.029s, 0 `__pycache__`) |
+| `PYTHONDONTWRITEBYTECODE=1 npm test` | **PASS** (**499 pass, 0 fail**, 3 pre-existing skipped; 502 total) |
+| `PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s research-pipeline/v3-rsi -p "test_*.py" -v` | **PASS** (**14/14 OK** in 0.120s, including Python↔JS digest parity, 0 `__pycache__`) |
 | `node research-pipeline/v3-rsi/restate_funding_v35_reports.mjs --dry-run` | **PASS** (exit 0) |
-| `P2_PROOF_OUT=research-pipeline/v3-rsi/p2-r28-factor-assets-proof.json node --test solution-v3/tests/v3-runtime.e2e.mjs` | **PASS** (**8/8 live isolated Docker E2E tests pass, 0 fail**, 69.6s) |
+| `P2_PROOF_OUT=research-pipeline/v3-rsi/p2-r28-factor-assets-proof.json node --test solution-v3/tests/v3-runtime.e2e.mjs` | **PASS** (**8/8 live isolated Docker E2E tests pass, 0 fail**, 150.3s) |
 
 ### 3.2 Live Isolated Docker E2E Readback IDs (`p2-r28-factor-assets-proof.json`)
 
@@ -107,8 +107,8 @@ Audited directly from `research-pipeline/pipeline_worker_r28_xs_dl_foundry.py` (
   - `gov:factor:r28_xs_perp:r28_oi_x_ret_24h` (`canonicalDefinitionDigest = 297941ebc8bac0cd34cc74ebc4038f0be629c331084f85feab1a7a978bbae6d7`, `python_panel_transform`)
   - `gov:factor:r28_xs_perp:r28_prem_diff_24h` (`canonicalDefinitionDigest = 44dd388ee569f21c205ad131601faeb46e741a8a85b432408321e91e32364d6c`, `rust_factor_ast`, written by privileged `operator` alongside marked rows with zero MAC taint!)
 - **Registered Immutable FactorVersions:**
-  - `gov:factor-version:r28_ret_4h:1.0.0` (`immutabilityDigest = 402c3845c95206109b63aaa64f9d0a667e20d6f926a5553759b8507efcf0290b`, `evaluated_supported` at baseline)
-  - `gov:factor-version:r28_ret_4h:0.9.0-falsified` (`immutabilityDigest = 9a582a5d0b46788eec56cd8cba75837c80626f3c82ce976f8f14f5dd6f5822bf`, `falsified_retained` at baseline, linked to `gov:dir:p2-r28-ret4h-require-robust-clip`)
+  - `gov:factor-version:r28_ret_4h:1.0.0` (`immutabilityDigest = 6b2a193c7c07efeb25cd2c168670d55c12d59b30ff45feec19f3a9b3aa899cd7`, `evaluated_supported` at baseline)
+  - `gov:factor-version:r28_ret_4h:0.9.0-falsified` (`immutabilityDigest = a39e4d04f7a910c4e497482267da598ff4e89c0328c0eebc36b71d92348d28c1`, `falsified_retained` at baseline, linked to `gov:dir:p2-r28-ret4h-require-robust-clip`)
   - `gov:factor-version:r28_oi_x_ret_24h:1.0.0` (`immutabilityDigest = e434728a75e7b9a508c50e5bc2b3018b0cc6d754d99af59fbcdf35cbf0b5dd28`)
 - **Evaluations (`pre_all_costs` verified):** `src:eval:p2-r28-ret4h-v1-supported`, `src:eval:p2-r28-ret4h-v09-falsified`
 - **Cross-Model Consumers (2 distinct R28 model families linked to the exact same immutable `FactorVersion`):**
@@ -123,8 +123,19 @@ Audited directly from `research-pipeline/pipeline_worker_r28_xs_dl_foundry.py` (
 
 ---
 
-## 4. Honest Artifact/Data Gaps & Residual Risks
+## 4. Blind Review Round 1 Surgical Fixes (All 7 Findings Closed & Proven Live)
+
+1. **[P0-1] Append-Only `Factor.statusLedgerJson` & Mandatory `UpdateFactorStatus.updatedAt`:** Added `statusLedgerJson` on `Factor`, required strict monotonic ISO-8601 UTC `updatedAt` on `UpdateFactorStatus` (and `evaluatedAt` ledger append on `RecordFactorEvaluation(..., updateFactorStatus: true)`), and reconstructed `Factor`'s PIT `status` / `falsifiedReason` / `falsifyingEvaluationRef` / `falsifyingDirectiveRef` strictly from ledger entries `<= asOfMs`. All 4 reproduced vectors (`deprecated` at T3, manual `falsified_retained` at T3, T3 `RecordFactorEvaluation` using T1 report, and T3 revert-to-active preserving T2 `falsified_retained`) proven in unit + live Docker E2E.
+2. **[P0-2] Removed `sealedEvaluationAttestedAt` PIT Side-Channel:** Removed `'sealedEvaluationAttestedAt'` from `permittedProgramById` in `collectPitPermittedFactorLineagePoolQuery`. Proven live in Docker: recording a `SEALED_HOLDOUT` attestation at `T3 > T2` leaves both `QueryFactorAssets` and `QueryModelFactorLineage` at `T2` bit-for-bit identical for `operator` and `research-agent`.
+3. **[P0-3] Full Containment & Leak Screening (Zero Marked-Row Scans):** Enforced mandatory dynamic boundary validation, `HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD`, and `splitWindowViolatesHoldoutGuard` in `CanUpdateFactorStatus`, plus `SEALED_LEAKAGE_TEXT_RE_GUARD` / `CONTAMINATED_REFS_RE_GUARD` / `textReferencesRestrictedDigest` across all 5 P2 write guards and read-side `queries.mjs`. Proven live in Docker alongside privileged `operator` clean unmarked writes across all 5 actions with zero MAC taint.
+4. **[P1-1] Immutable Evaluation Ledger, Guarded `createdAt`, & Consumption Replay Parity:** Rejected overwrites of existing `reportId` in `RecordFactorEvaluation` (`409`), wired & validated `createdAt` in `CanRegisterFactor` / `CanRegisterFactorVersion` (rejecting invalid/conflicting `createdAt` with `409`, never `500`), enforced `FactorVersion.knownAt >= parentFactor.knownAt`, and wired `armName` + full metadata equality into `CanRecordModelFactorConsumption`.
+5. **[P1-2] Recursive Config Separation & Mixed-Type Matrix/Vector Rejection:** Recursively walked all nested objects/arrays for forbidden config keys and switched `detectInlineMatrixOrWeightBlob` to numeric-count thresholds so mixed-type 2D matrices and 101-element mixed vectors fail closed (`409`).
+6. **[P2-1] Cross-Language Python↔JS `paramsDigest` Parity:** Normalized integral floats in `r28_factor_lineage.py:canonical_json`; verified bit-for-bit parity across all 26 factors and `paramsDigest` in `test_cross_language_python_js_digest_parity`.
+7. **[P2-2] Complete 15 Rust FactorASTs, Post-P2 Line Refs, & Principal Role Hardening:** Completed clipped `IfElse`/`GreaterThan`/`LessThan` Rust `FactorAst` generation for all 15 `rust_factor_ast`-capable R28 factors (all verified via `validateFactorAst`), updated `r28-factor-inventory.json` to post-P2 line numbers (`1063-1136` / `1126`), and rejected arbitrary 64-hex values in `principal.role`.
+
+---
+
+## 5. Honest Artifact/Data Gaps & Residual Risks
 
 1. **No Historical R28 Colab Output Backfill:** No local non-sealed R28 Colab GPU output (`aip_job_output.json`), `shadow_manifest_r28.json`, or `bybit_1h_oi_funding_183d_36sym.npz` exists in this isolated workspace. Zero historical R28 performance metrics or Colab bundle SHA-256 hashes were fabricated; isolated Docker E2E evaluation/artifact fixtures are explicitly segregated under `newGovernedReplayConfig` while anchoring to real audited R28 code definitions and live `pipeline_worker_r28_xs_dl_foundry.py` SHA-256 `codeDigest`.
-2. **Manual `UpdateFactorStatus` Timestamp Precision:** If `UpdateFactorStatus` transitions a `Factor` to `falsified_retained` WITHOUT binding a `falsifyingEvaluation` or `falsifyingDirective`, PIT queries treat the manual status as active since `Factor.createdAt`; callers should always bind a verified `falsifyingEvaluation` or `falsifyingDirective` (as enforced by `RecordFactorEvaluation`) for exact historical replay fidelity.
-3. **R28 Worker Runtime Execution Untested on GPU:** `pipeline_worker_r28_xs_dl_foundry.py` requires CUDA GPU and GCS credentials (`MONDAY_GCS_BUCKET`); this delivery verified syntax, AST callsite integrity, and `r28_factor_lineage.py` manifest emission offline without provisioning paid cloud GPUs.
+2. **R28 Worker Runtime Execution Untested on GPU:** `pipeline_worker_r28_xs_dl_foundry.py` requires CUDA GPU and GCS credentials (`MONDAY_GCS_BUCKET`); this delivery verified syntax, AST callsite integrity, and `r28_factor_lineage.py` manifest emission offline without provisioning paid cloud GPUs.
