@@ -39,6 +39,7 @@ from polymarket_combinatorial_l2_scanner import (
     SCHEMA_VERSION as COMBINATORIAL_SCHEMA,
     parabolic_v2_fee_prob,
     sha256_canonical,
+    walk_l2_side_for_shares,
 )
 
 NBA_TAPE_SCHEMA = "monday.nba_l2_inplay_tape.v1"
@@ -555,9 +556,17 @@ def _resolve_forward_markouts(
     fill: MakerFillEvent,
     horizons_secs: tuple[int, ...],
     horizon_tol_secs: float,
+    clip_shares: float,
+    max_book_age_secs: float,
 ) -> dict[int, dict[str, Any] | None]:
-    """Lookup exact future L2 quotes within `[t_fill + H - tol, t_fill + H + tol]` (zero fabrication)."""
+    """Lookup exact future L2 book observations within `[t_fill + H - tol, t_fill + H + tol]`.
+
+    Applies horizon tolerance strictly to the book's own `book_timestamp_ms` (never accepting
+    repeated stale books) and walks real recorded exit depth for `clip_shares` when pricing
+    liquidation markout (leaving liquidation unresolved if recorded depth cannot cover the clip).
+    """
     tol_ms = int(round(horizon_tol_secs * 1000.0))
+    max_age_ms = int(round(max(0.0, float(max_book_age_secs)) * 1000.0))
     side_sign = 1.0 if fill.side == "buy" else -1.0
     out: dict[int, dict[str, Any] | None] = {}
 
@@ -565,10 +574,12 @@ def _resolve_forward_markouts(
         target_ms = fill.filled_ms + int(h_sec) * 1000
         lo_ms = max(fill.filled_ms + 1, target_ms - tol_ms)
         hi_ms = target_ms + tol_ms
+        # Frame captured_utc_ms is >= book_timestamp_ms and <= book_timestamp_ms + max_age_ms
         idx_lo = bisect.bisect_left(timestamps, lo_ms)
-        idx_hi = bisect.bisect_right(timestamps, hi_ms)
+        idx_hi = bisect.bisect_right(timestamps, hi_ms + max_age_ms)
 
         best_idx = None
+        best_bk_ts = None
         best_dist = None
         for idx in range(idx_lo, idx_hi):
             if idx <= fill.filled_frame_idx:
@@ -576,31 +587,53 @@ def _resolve_forward_markouts(
             bk_cand = norm_frames[idx]["books"].get(fill.market_id)
             if bk_cand is None:
                 continue
-            # Ensure the future book observation actually post-dates the fill time (no stale-book markout)
-            if int(bk_cand.get("book_timestamp_ms") or 0) <= fill.filled_ms:
+            bk_ts = int(bk_cand.get("book_timestamp_ms") or 0)
+            if bk_ts < lo_ms or bk_ts > hi_ms:
                 continue
-            dist = abs(timestamps[idx] - target_ms)
+            dist = abs(bk_ts - target_ms)
             if best_dist is None or dist < best_dist:
                 best_dist = dist
                 best_idx = idx
+                best_bk_ts = bk_ts
 
-        if best_idx is None:
+        if best_idx is None or best_bk_ts is None:
             out[int(h_sec)] = None
             continue
 
         bk = norm_frames[best_idx]["books"][fill.market_id]
         mid_bps = side_sign * (bk["mid"] - fill.fill_price) * 10_000.0
-        exit_px = bk["best_bid"] if fill.side == "buy" else bk["best_ask"]
-        exit_fee_bps = parabolic_v2_fee_prob(exit_px, fill.fee_rate, fill.fee_exponent) * 10_000.0
-        liq_bps = side_sign * (exit_px - fill.fill_price) * 10_000.0 - exit_fee_bps
+        raw_exit_levels = bk.get("top_bids") if fill.side == "buy" else bk.get("top_asks")
+        exit_levels = sorted(
+            [
+                (float(lvl[0]), float(lvl[1]))
+                for lvl in (raw_exit_levels or [])
+                if isinstance(lvl, (list, tuple)) and len(lvl) >= 2
+            ],
+            key=lambda x: x[0],
+            reverse=(fill.side == "buy"),
+        )
+        exit_walk = walk_l2_side_for_shares(exit_levels, float(clip_shares))
+        if exit_walk["fillable"] and exit_walk["vwap"] is not None:
+            exit_px = float(exit_walk["vwap"])
+            exit_fee_bps = parabolic_v2_fee_prob(exit_px, fill.fee_rate, fill.fee_exponent) * 10_000.0
+            liq_bps = round(side_sign * (exit_px - fill.fill_price) * 10_000.0 - exit_fee_bps, 2)
+            exit_fee_bps_out = round(exit_fee_bps, 2)
+        else:
+            exit_px = None
+            exit_fee_bps_out = None
+            liq_bps = None
+
         out[int(h_sec)] = {
             "future_utc_ms": timestamps[best_idx],
-            "actual_horizon_secs": round((timestamps[best_idx] - fill.filled_ms) / 1000.0, 2),
+            "future_book_timestamp_ms": best_bk_ts,
+            "actual_horizon_secs": round((best_bk_ts - fill.filled_ms) / 1000.0, 2),
             "future_mid": bk["mid"],
-            "future_exit_px": exit_px,
-            "exit_v2_fee_bps": round(exit_fee_bps, 2),
+            "future_exit_vwap": exit_px,
+            "exit_depth_fillable": bool(exit_walk["fillable"]),
+            "exit_levels_consumed": int(exit_walk["levels_consumed"]),
+            "exit_v2_fee_bps": exit_fee_bps_out,
             "markout_mid_bps": round(mid_bps, 2),
-            "markout_liq_bps": round(liq_bps, 2),
+            "markout_liq_bps": liq_bps,
             "adverse_selected": mid_bps < 0.0,
         }
     return out
@@ -625,6 +658,7 @@ def _summarize_tier(
         if n == 0:
             horizon_stats[f"{h_sec}s"] = {
                 "resolved_count": 0,
+                "resolved_liq_count": 0,
                 "mean_markout_mid_bps": None,
                 "median_markout_mid_bps": None,
                 "mean_markout_liq_bps": None,
@@ -633,15 +667,16 @@ def _summarize_tier(
             }
             continue
         mids = sorted(float(r["markout_mid_bps"]) for r in resolved)
-        liqs = [float(r["markout_liq_bps"]) for r in resolved]
+        liqs = [float(r["markout_liq_bps"]) for r in resolved if r.get("markout_liq_bps") is not None]
         median_mid = mids[n // 2] if n % 2 == 1 else 0.5 * (mids[n // 2 - 1] + mids[n // 2])
         adv_count = sum(1 for r in resolved if r["adverse_selected"])
         pos_count = sum(1 for m in mids if m > 0.0)
         horizon_stats[f"{h_sec}s"] = {
             "resolved_count": n,
+            "resolved_liq_count": len(liqs),
             "mean_markout_mid_bps": round(sum(mids) / n, 2),
             "median_markout_mid_bps": round(median_mid, 2),
-            "mean_markout_liq_bps": round(sum(liqs) / n, 2),
+            "mean_markout_liq_bps": round(sum(liqs) / len(liqs), 2) if liqs else None,
             "adverse_selection_rate": round(adv_count / n, 4),
             "positive_mid_rate": round(pos_count / n, 4),
         }
@@ -651,11 +686,13 @@ def _summarize_tier(
     for reg in regimes:
         sub = [f for f in fills if f.regime == reg]
         res_5m = [f.markouts.get(300) for f in sub if f.markouts.get(300) is not None]
+        liqs_5m = [float(r["markout_liq_bps"]) for r in res_5m if r.get("markout_liq_bps") is not None]
         by_regime[reg] = {
             "fill_count": len(sub),
             "resolved_5m_count": len(res_5m),
+            "resolved_5m_liq_count": len(liqs_5m),
             "mean_5m_mid_bps": round(sum(float(r["markout_mid_bps"]) for r in res_5m) / len(res_5m), 2) if res_5m else None,
-            "mean_5m_liq_bps": round(sum(float(r["markout_liq_bps"]) for r in res_5m) / len(res_5m), 2) if res_5m else None,
+            "mean_5m_liq_bps": round(sum(liqs_5m) / len(liqs_5m), 2) if liqs_5m else None,
         }
 
     return {
@@ -788,6 +825,8 @@ def _simulate_single_tier(
                     ev,
                     cfg.horizons_secs,
                     cfg.horizon_tol_secs,
+                    cfg.clip_shares,
+                    cfg.max_book_age_secs,
                 )
                 fills.append(ev)
                 to_remove.append(key)
@@ -866,6 +905,7 @@ def replay_normalized_frames(
 
     h5 = strict_summary["horizons"].get("300s") or {}
     n5 = int(h5.get("resolved_count") or 0)
+    n5_liq = int(h5.get("resolved_liq_count") or 0)
     mean_mid_5m = h5.get("mean_markout_mid_bps")
     mean_liq_5m = h5.get("mean_markout_liq_bps")
 
@@ -873,7 +913,9 @@ def replay_normalized_frames(
         verdict = "INSUFFICIENT_SAMPLES"
     elif mean_mid_5m <= 0.0:
         verdict = "NO_PROMOTION_NEGATIVE_MARKOUT"
-    elif mean_liq_5m is None or mean_liq_5m <= 0.0:
+    elif n5_liq < cfg.min_samples_for_verdict or mean_liq_5m is None:
+        verdict = "INSUFFICIENT_LIQUIDATION_DEPTH_SAMPLES"
+    elif mean_liq_5m <= 0.0:
         verdict = "NO_PROMOTION_LIQUIDATION_COST_EXCEEDS_EDGE"
     else:
         verdict = "SHADOW_CANDIDATE_POSITIVE_MARKOUT"

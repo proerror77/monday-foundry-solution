@@ -402,6 +402,57 @@ class ShockRecorderAndMarkoutTests(unittest.TestCase):
             self.assertIsNone(row["sample_strict_fills"][0]["markout_5m"])
             self.assertEqual(row["verdict"], "INSUFFICIENT_SAMPLES")
 
+    def test_markout_horizon_uses_book_timestamp_and_exit_depth_vwap(self) -> None:
+        t0 = 1_798_200_000_000
+        with tempfile.TemporaryDirectory() as tmp:
+            # Frame 0: dislocation -> passive BUY @ 0.24 for clip_shares=25
+            f0 = _make_comb_frame(t0, leg_a_bid=0.23, leg_a_ask=0.27, leg_b_bid=0.49, leg_b_ask=0.51, leg_c_bid=0.19, leg_c_ask=0.21)
+            # Frame 1 (t=+30s): fills at 0.24 (50 shares >= 25 clip)
+            f1 = _make_comb_frame(t0 + 30_000, leg_a_bid=0.22, leg_a_ask=0.24, leg_b_bid=0.49, leg_b_ask=0.51, leg_c_bid=0.19, leg_c_ask=0.21, leg_a_ask_sz=50.0)
+            # Frame 2 (t=+330s): captured at +300s, BUT book_timestamp_ms is fill + 1s (outside 300s +/- 90s tolerance!) -> MUST NOT resolve 5m markout!
+            f2 = _make_comb_frame(t0 + 330_000, leg_a_bid=0.35, leg_a_ask=0.37, leg_b_bid=0.49, leg_b_ask=0.51, leg_c_bid=0.19, leg_c_ask=0.21, leg_a_book_ts_ms=t0 + 31_000)
+
+            for f in (f0, f1, f2):
+                scanner.append_hash_chained_snapshot(tmp, f)
+
+            raw = replay.load_verified_combinatorial_tape(Path(tmp) / "snapshots.jsonl")
+            rep_stale_h = replay.evaluate_tape_grid(
+                tape_kind="combinatorial",
+                raw_frames=raw,
+                edge_grid_bps=(100.0,),
+                clip_shares=25.0,
+                min_samples_for_verdict=1,
+            )
+            self.assertIsNone(rep_stale_h["threshold_grid"][0]["sample_strict_fills"][0]["markout_5m"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # Thin top-bid exit depth test: 1 share @ 0.29 + 24 shares @ 0.20 (avg VWAP < 0.24 fill -> negative liq markout!)
+            f0 = _make_comb_frame(t0, leg_a_bid=0.23, leg_a_ask=0.27, leg_b_bid=0.49, leg_b_ask=0.51, leg_c_bid=0.19, leg_c_ask=0.21)
+            f1 = _make_comb_frame(t0 + 30_000, leg_a_bid=0.22, leg_a_ask=0.24, leg_b_bid=0.49, leg_b_ask=0.51, leg_c_bid=0.19, leg_c_ask=0.21, leg_a_ask_sz=50.0)
+            f2 = _make_comb_frame(t0 + 330_000, leg_a_bid=0.29, leg_a_ask=0.31, leg_b_bid=0.49, leg_b_ask=0.51, leg_c_bid=0.19, leg_c_ask=0.21, leg_a_bid_sz=1.0)
+            # Replace second bid level with 24 shares @ 0.20 (deep slippage)
+            f2["negrisk_baskets"][0]["legs"][0]["top_bids"] = [[0.29, 1.0], [0.20, 24.0]]
+
+            for f in (f0, f1, f2):
+                scanner.append_hash_chained_snapshot(tmp, f)
+
+            raw = replay.load_verified_combinatorial_tape(Path(tmp) / "snapshots.jsonl")
+            rep_thin = replay.evaluate_tape_grid(
+                tape_kind="combinatorial",
+                raw_frames=raw,
+                edge_grid_bps=(100.0,),
+                clip_shares=25.0,
+                min_samples_for_verdict=1,
+            )
+            row = rep_thin["threshold_grid"][0]
+            m5 = row["sample_strict_fills"][0]["markout_5m"]
+            self.assertIsNotNone(m5)
+            # Mid markout looks positive (+600bp), but VWAP exit = (1*0.29 + 24*0.20)/25 = 0.2036 -> deeply negative!
+            self.assertEqual(m5["markout_mid_bps"], 600.0)
+            self.assertAlmostEqual(m5["future_exit_vwap"], 0.2036, places=4)
+            self.assertLess(m5["markout_liq_bps"], -300.0)
+            self.assertEqual(row["verdict"], "NO_PROMOTION_LIQUIDATION_COST_EXCEEDS_EDGE")
+
 
 if __name__ == "__main__":
     unittest.main()

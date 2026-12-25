@@ -895,7 +895,6 @@ def scan_live_polymarket(
     priority_keywords: tuple[str, ...] = DEFAULT_PRIORITY_KEYWORDS,
 ) -> dict[str, Any]:
     """Perform one read-only live Gamma + CLOB L2 combinatorial scan."""
-    captured_utc_ms = int(time.time() * 1000)
     if cached_discovery is not None:
         scanned_event_count, candidate_events = cached_discovery
     else:
@@ -944,6 +943,10 @@ def scan_live_polymarket(
                 btc_context = btc_fut.result()
             except Exception:
                 pass
+
+    # Record completion timestamp AFTER all CLOB book requests return so books updated
+    # during the concurrent scan are never falsely classified as future data.
+    captured_utc_ms = int(time.time() * 1000)
 
     negrisk_reports = []
     implication_reports = []
