@@ -1,0 +1,401 @@
+{
+  "schema": "monday.funding_v35_restatement_map.v1",
+  "auditDateUtc": "2026-12-25",
+  "restatementProtocolVersion": "monday.eval.v3.6-restated",
+  "restatementBasis": "pre_all_costs_reconciliation_v36",
+  "immutabilityPolicy": "Never overwrite original monday.eval.v3.5 EvaluationReport rows or their evidenceDigests. Emit companion :restated-v36 records referencing restatesReportId.",
+  "nonSealedPerTradeAuditLogFound": false,
+  "nonSealedPerTradeAuditLogAuditNote": "Read-only inspection of all 4 GCS model.json artifacts (1.0.0-20261223T063011Z.json, 2.0.0-20261223T104617Z.json, 2.0.0-20261224T014550Z.json, 2.0.0-20261225T014602Z.json) confirmed zero persisted per-trade fill logs; only aggregated trainArmResults and innerDevArmResults exist. Sealed shards 2026-12-22..25 were strictly NOT read.",
+  "evidenceTiers": {
+    "tierA": {
+      "code": "bit_for_bit_unsealed_trade_replay",
+      "description": "Deterministic trade-by-trade replay on strictly unsealed funding_lake shards 2026-12-17..21 (ending >= 2h 31m prior to earliest sealed_holdout).",
+      "errorBoundBps": 1.14e-13,
+      "reportCount": 4
+    },
+    "tierB": {
+      "code": "unsealed_train_parity_plus_model_algebra_no_sealed_read",
+      "description": "R3 and R4 inner_dev windows overlap prior SEALED_HOLDOUT windows and raw 2026-12-22..23 shards were strictly NOT read. Code identity is bit-for-bit verified on unsealed train splits; inner_dev slippage is derived algebraically from model.json stress2x/fee summaries.",
+      "reportCount": 4,
+      "exactMakerCount": 1,
+      "approximateSpreadBoundCount": 3
+    }
+  },
+  "reports": [
+    {
+      "round": "R1",
+      "originalReportId": "src:eval:funding-outerloop-20261223t063011z:innerdev-arm0",
+      "restatedReportId": "src:eval:funding-outerloop-20261223t063011z:innerdev-arm0:restated-v36",
+      "studyRef": "gov:study:funding-carry-outerloop-20261223t063011z",
+      "splitRef": "src:split:funding-outerloop-20261223t063011z:inner-dev",
+      "armName": "Arm0_Unguided_Taker_8h",
+      "legMode": "taker",
+      "evidenceTier": "bit_for_bit_unsealed_trade_replay",
+      "reconciliationMethod": "bit_for_bit_unsealed_replay",
+      "errorBoundBps": 1.14e-13,
+      "isApproximateSpreadBound": false,
+      "exactMakerSlippageIdentity": false,
+      "provenanceGap": null,
+      "contaminatedInnerDevWindow": false,
+      "original": {
+        "protocolVersion": "monday.eval.v3.5",
+        "evidenceDigest": "6e889ab26c788fbb53cd850473dff20061cad665770c7044e75dcb68efe85710",
+        "title": "Inner-Dev Unguided Control Arm0 (20261223T063011Z): 17.5455 bps (n=119)",
+        "metrics": {
+          "tradeCount": 119,
+          "winRate": 0.4622,
+          "meanNetBps": 17.5455,
+          "netReturnBps": 17.5455,
+          "grossReturnBps": 39.0245,
+          "sharpe": 0.7382,
+          "maxDrawdownPct": 3.3414,
+          "quoteAsset": "USDT"
+        },
+        "costBreakdown": {
+          "venueFeeBps": 21.479,
+          "slippageBps": 4.0,
+          "totalCostBps": 25.479,
+          "coverage": "complete"
+        }
+      },
+      "restated": {
+        "grossAccountingBasis": "pre_all_costs",
+        "preCostGrossBps": 49.6084,
+        "realizedSlippageBps": 10.5839,
+        "venueFeeBps": 21.479,
+        "totalCostBps": 32.0629,
+        "netReturnBps": 17.5455,
+        "distinctSymbols": 12
+      }
+    },
+    {
+      "round": "R1",
+      "originalReportId": "src:eval:funding-outerloop-20261223t063011z:innerdev-winner",
+      "restatedReportId": "src:eval:funding-outerloop-20261223t063011z:innerdev-winner:restated-v36",
+      "studyRef": "gov:study:funding-carry-outerloop-20261223t063011z",
+      "splitRef": "src:split:funding-outerloop-20261223t063011z:inner-dev",
+      "armName": "H5_PyTorch_GatedMLP_CUDA_Maker_2h",
+      "legMode": "maker",
+      "evidenceTier": "bit_for_bit_unsealed_trade_replay",
+      "reconciliationMethod": "bit_for_bit_unsealed_replay",
+      "errorBoundBps": 1.14e-13,
+      "isApproximateSpreadBound": false,
+      "exactMakerSlippageIdentity": true,
+      "provenanceGap": null,
+      "contaminatedInnerDevWindow": false,
+      "original": {
+        "protocolVersion": "monday.eval.v3.5",
+        "evidenceDigest": "a1cc570dc24d0729f7adb1d4cf05c64846f7c2e3eae68d0e7a8785593dcc8cad",
+        "title": "Inner-Dev Selected Winner H5_PyTorch_GatedMLP_CUDA_Maker_2h (20261223T063011Z): 38.1104 bps (n=15)",
+        "metrics": {
+          "tradeCount": 15,
+          "winRate": 0.6,
+          "meanNetBps": 38.1104,
+          "netReturnBps": 38.1104,
+          "grossReturnBps": 46.1104,
+          "sharpe": 0.8862,
+          "maxDrawdownPct": 0.3464,
+          "quoteAsset": "USDT"
+        },
+        "costBreakdown": {
+          "venueFeeBps": 8.0,
+          "slippageBps": 2.0,
+          "totalCostBps": 10.0,
+          "coverage": "complete"
+        }
+      },
+      "restated": {
+        "grossAccountingBasis": "pre_all_costs",
+        "preCostGrossBps": 48.1104,
+        "realizedSlippageBps": 2.0,
+        "venueFeeBps": 8.0,
+        "totalCostBps": 10.0,
+        "netReturnBps": 38.1104,
+        "distinctSymbols": 3
+      }
+    },
+    {
+      "round": "R2",
+      "originalReportId": "src:eval:funding-outerloop-20261223t104617z:innerdev-arm0",
+      "restatedReportId": "src:eval:funding-outerloop-20261223t104617z:innerdev-arm0:restated-v36",
+      "studyRef": "gov:study:funding-carry-outerloop-20261223t104617z",
+      "splitRef": "src:split:funding-outerloop-20261223t104617z:inner-dev",
+      "armName": "Arm0_Unguided_Taker_8h",
+      "legMode": "taker",
+      "evidenceTier": "bit_for_bit_unsealed_trade_replay",
+      "reconciliationMethod": "bit_for_bit_unsealed_replay",
+      "errorBoundBps": 1.14e-13,
+      "isApproximateSpreadBound": false,
+      "exactMakerSlippageIdentity": false,
+      "provenanceGap": null,
+      "contaminatedInnerDevWindow": false,
+      "original": {
+        "protocolVersion": "monday.eval.v3.5",
+        "evidenceDigest": "6d9c512665ea332a2f501cc9c991d8bff5ad71e4bc5207e698f6873999a0771e",
+        "title": "Inner-Dev Unguided Control Arm0 (20261223T104617Z): -36.7515 bps (n=54)",
+        "metrics": {
+          "tradeCount": 54,
+          "winRate": 0.1481,
+          "meanNetBps": -36.7515,
+          "netReturnBps": -36.7515,
+          "grossReturnBps": -15.2885,
+          "sharpe": -2.6784,
+          "maxDrawdownPct": 2.166,
+          "quoteAsset": "USDT"
+        },
+        "costBreakdown": {
+          "venueFeeBps": 21.463,
+          "slippageBps": 4.0,
+          "totalCostBps": 25.463,
+          "coverage": "complete"
+        }
+      },
+      "restated": {
+        "grossAccountingBasis": "pre_all_costs",
+        "preCostGrossBps": -3.55,
+        "realizedSlippageBps": 11.7385,
+        "venueFeeBps": 21.463,
+        "totalCostBps": 33.2015,
+        "netReturnBps": -36.7515,
+        "distinctSymbols": 44
+      }
+    },
+    {
+      "round": "R2",
+      "originalReportId": "src:eval:funding-outerloop-20261223t104617z:innerdev-winner",
+      "restatedReportId": "src:eval:funding-outerloop-20261223t104617z:innerdev-winner:restated-v36",
+      "studyRef": "gov:study:funding-carry-outerloop-20261223t104617z",
+      "splitRef": "src:split:funding-outerloop-20261223t104617z:inner-dev",
+      "armName": "H5_PyTorch_GatedMLP_CUDA_Maker_2h",
+      "legMode": "maker",
+      "evidenceTier": "bit_for_bit_unsealed_trade_replay",
+      "reconciliationMethod": "bit_for_bit_unsealed_replay",
+      "errorBoundBps": 1.14e-13,
+      "isApproximateSpreadBound": false,
+      "exactMakerSlippageIdentity": true,
+      "provenanceGap": null,
+      "contaminatedInnerDevWindow": false,
+      "original": {
+        "protocolVersion": "monday.eval.v3.5",
+        "evidenceDigest": "4af97349353a4226a48a66356c754016727d2d23c3a735aeaa519d1c891504ab",
+        "title": "Inner-Dev Selected Winner H5_PyTorch_GatedMLP_CUDA_Maker_2h (20261223T104617Z): 45.2257 bps (n=22)",
+        "metrics": {
+          "tradeCount": 22,
+          "winRate": 0.6364,
+          "meanNetBps": 45.2257,
+          "netReturnBps": 45.2257,
+          "grossReturnBps": 53.2257,
+          "sharpe": 1.3822,
+          "maxDrawdownPct": 0.3359,
+          "quoteAsset": "USDT"
+        },
+        "costBreakdown": {
+          "venueFeeBps": 8.0,
+          "slippageBps": 2.0,
+          "totalCostBps": 10.0,
+          "coverage": "complete"
+        }
+      },
+      "restated": {
+        "grossAccountingBasis": "pre_all_costs",
+        "preCostGrossBps": 55.2257,
+        "realizedSlippageBps": 2.0,
+        "venueFeeBps": 8.0,
+        "totalCostBps": 10.0,
+        "netReturnBps": 45.2257,
+        "distinctSymbols": 7
+      }
+    },
+    {
+      "round": "R3",
+      "originalReportId": "src:eval:funding-outerloop-20261224t014550z:innerdev-arm0",
+      "restatedReportId": "src:eval:funding-outerloop-20261224t014550z:innerdev-arm0:restated-v36",
+      "studyRef": "gov:study:funding-carry-outerloop-20261224t014550z",
+      "splitRef": "src:split:funding-outerloop-20261224t014550z:inner-dev",
+      "armName": "Arm0_Unguided_Taker_8h",
+      "legMode": "taker",
+      "evidenceTier": "unsealed_train_parity_plus_model_algebra_no_sealed_read",
+      "reconciliationMethod": "v2_train_replay_plus_stress2x_algebra_no_sealed_read",
+      "errorBoundBps": null,
+      "isApproximateSpreadBound": true,
+      "estimatedVia": "2x_entry_half_spread_from_stress2x_algebra",
+      "exactMakerSlippageIdentity": false,
+      "uncertaintyNote": "Approximate entry+exit OB spread bound (~0.5-1.0 bps entry-vs-exit spread variance; NOT bit-for-bit trade replay because 2026-12-22 shard overlaps R1/R2 SEALED_HOLDOUT and was strictly NOT read).",
+      "provenanceGap": "per_trade_fill_log_unpersisted_and_inner_dev_overlaps_sealed_holdout",
+      "contaminatedInnerDevWindow": true,
+      "original": {
+        "protocolVersion": "monday.eval.v3.5",
+        "evidenceDigest": "f77ea8ceba723576ba4aed1113b5988c64b0d8cec319ed6809420a579cc3c3f1",
+        "title": "Inner-Dev Unguided Control Arm0 (20261224T014550Z): -53.6018 bps (n=66)",
+        "metrics": {
+          "tradeCount": 66,
+          "winRate": 0.1061,
+          "meanNetBps": -53.6018,
+          "netReturnBps": -53.6018,
+          "grossReturnBps": -32.1473,
+          "sharpe": -3.422,
+          "maxDrawdownPct": 3.6095,
+          "quoteAsset": "USDT"
+        },
+        "costBreakdown": {
+          "venueFeeBps": 21.4545,
+          "slippageBps": 4.0,
+          "totalCostBps": 25.4545,
+          "coverage": "complete"
+        }
+      },
+      "restated": {
+        "grossAccountingBasis": "pre_all_costs",
+        "preCostGrossBps": -17.4145,
+        "realizedSlippageBps": 14.7328,
+        "venueFeeBps": 21.4545,
+        "totalCostBps": 36.1873,
+        "netReturnBps": -53.6018,
+        "distinctSymbols": 47
+      }
+    },
+    {
+      "round": "R3",
+      "originalReportId": "src:eval:funding-outerloop-20261224t014550z:innerdev-winner",
+      "restatedReportId": "src:eval:funding-outerloop-20261224t014550z:innerdev-winner:restated-v36",
+      "studyRef": "gov:study:funding-carry-outerloop-20261224t014550z",
+      "splitRef": "src:split:funding-outerloop-20261224t014550z:inner-dev",
+      "armName": "H6_PyTorch_GatedMLP_Hybrid_1Maker1Taker_2h",
+      "legMode": "hybrid",
+      "evidenceTier": "unsealed_train_parity_plus_model_algebra_no_sealed_read",
+      "reconciliationMethod": "v2_train_replay_plus_stress2x_algebra_no_sealed_read",
+      "errorBoundBps": null,
+      "isApproximateSpreadBound": true,
+      "estimatedVia": "2x_entry_half_spread_from_stress2x_algebra",
+      "exactMakerSlippageIdentity": false,
+      "uncertaintyNote": "Approximate long-leg entry+exit spread + exact 1.0 bp short maker adverse selection (~0.5-1.0 bps entry-vs-exit spread variance; NOT bit-for-bit trade replay because 2026-12-22 shard overlaps R1/R2 SEALED_HOLDOUT and was strictly NOT read).",
+      "provenanceGap": "per_trade_fill_log_unpersisted_and_inner_dev_overlaps_sealed_holdout",
+      "contaminatedInnerDevWindow": true,
+      "original": {
+        "protocolVersion": "monday.eval.v3.5",
+        "evidenceDigest": "27f9cf3f3ac800b256c34adcdafcb393b975fba6c31c43e728e23fdee598925a",
+        "title": "Inner-Dev Selected Winner H6_PyTorch_GatedMLP_Hybrid_1Maker1Taker_2h (20261224T014550Z): 72.3606 bps (n=15)",
+        "metrics": {
+          "tradeCount": 15,
+          "winRate": 0.5333,
+          "meanNetBps": 72.3606,
+          "netReturnBps": 72.3606,
+          "grossReturnBps": 87.494,
+          "sharpe": 0.64,
+          "maxDrawdownPct": 1.0207,
+          "quoteAsset": "USDT"
+        },
+        "costBreakdown": {
+          "venueFeeBps": 15.1333,
+          "slippageBps": 2.0,
+          "totalCostBps": 17.1333,
+          "coverage": "complete"
+        }
+      },
+      "restated": {
+        "grossAccountingBasis": "pre_all_costs",
+        "preCostGrossBps": 92.4871,
+        "realizedSlippageBps": 4.9932,
+        "venueFeeBps": 15.1333,
+        "totalCostBps": 20.1265,
+        "netReturnBps": 72.3606,
+        "distinctSymbols": 3
+      }
+    },
+    {
+      "round": "R4",
+      "originalReportId": "src:eval:funding-outerloop-20261225t014602z:innerdev-arm0",
+      "restatedReportId": "src:eval:funding-outerloop-20261225t014602z:innerdev-arm0:restated-v36",
+      "studyRef": "gov:study:funding-carry-outerloop-20261225t014602z",
+      "splitRef": "src:split:funding-outerloop-20261225t014602z:inner-dev",
+      "armName": "Arm0_Unguided_Taker_8h",
+      "legMode": "taker",
+      "evidenceTier": "unsealed_train_parity_plus_model_algebra_no_sealed_read",
+      "reconciliationMethod": "v2_train_replay_plus_stress2x_algebra_no_sealed_read",
+      "errorBoundBps": null,
+      "isApproximateSpreadBound": true,
+      "estimatedVia": "2x_entry_half_spread_from_stress2x_algebra",
+      "exactMakerSlippageIdentity": false,
+      "uncertaintyNote": "Approximate entry+exit OB spread bound (~0.5-1.0 bps entry-vs-exit spread variance; NOT bit-for-bit trade replay because 2026-12-22..23 shards overlap R1/R2/R3 SEALED_HOLDOUT and were strictly NOT read).",
+      "provenanceGap": "per_trade_fill_log_unpersisted_and_inner_dev_overlaps_sealed_holdout",
+      "contaminatedInnerDevWindow": true,
+      "original": {
+        "protocolVersion": "monday.eval.v3.5",
+        "evidenceDigest": "fa23de5ab0553391ac31fdb9f9bddee9d0d0be5e53c06bbf5f7770d391a429f5",
+        "title": "Inner-Dev Unguided Control Arm0 (20261225T014602Z): -25.6604 bps (n=82)",
+        "metrics": {
+          "tradeCount": 82,
+          "winRate": 0.1098,
+          "meanNetBps": -25.6604,
+          "netReturnBps": -25.6604,
+          "grossReturnBps": -4.3921,
+          "sharpe": -1.3134,
+          "maxDrawdownPct": 3.2131,
+          "quoteAsset": "USDT"
+        },
+        "costBreakdown": {
+          "venueFeeBps": 21.2683,
+          "slippageBps": 4.0,
+          "totalCostBps": 25.2683,
+          "coverage": "complete"
+        }
+      },
+      "restated": {
+        "grossAccountingBasis": "pre_all_costs",
+        "preCostGrossBps": 12.7779,
+        "realizedSlippageBps": 17.17,
+        "venueFeeBps": 21.2683,
+        "totalCostBps": 38.4383,
+        "netReturnBps": -25.6604,
+        "distinctSymbols": 44
+      }
+    },
+    {
+      "round": "R4",
+      "originalReportId": "src:eval:funding-outerloop-20261225t014602z:innerdev-winner",
+      "restatedReportId": "src:eval:funding-outerloop-20261225t014602z:innerdev-winner:restated-v36",
+      "studyRef": "gov:study:funding-carry-outerloop-20261225t014602z",
+      "splitRef": "src:split:funding-outerloop-20261225t014602z:inner-dev",
+      "armName": "H2_PreSettle_PostOnly_Maker_2h",
+      "legMode": "maker",
+      "evidenceTier": "unsealed_train_parity_plus_model_algebra_no_sealed_read",
+      "reconciliationMethod": "v2_train_replay_plus_stress2x_algebra_no_sealed_read",
+      "errorBoundBps": 1e-4,
+      "isApproximateSpreadBound": false,
+      "exactMakerSlippageIdentity": true,
+      "uncertaintyNote": "Exact 2.0000 bps maker adverse-selection identity verified algebraically from stress2x (net - stress2x - fee == 4.0000); per-trade fill log unpersisted and raw 2026-12-22..23 shards strictly NOT read.",
+      "provenanceGap": "per_trade_fill_log_unpersisted_and_inner_dev_overlaps_sealed_holdout",
+      "contaminatedInnerDevWindow": true,
+      "original": {
+        "protocolVersion": "monday.eval.v3.5",
+        "evidenceDigest": "7e21f2c773628aa5dad65db6d84b7ce73f7f831c742584371c5cff8c2eb1c8c6",
+        "title": "Inner-Dev Selected Winner H2_PreSettle_PostOnly_Maker_2h (20261225T014602Z): 6.947 bps (n=8)",
+        "metrics": {
+          "tradeCount": 8,
+          "winRate": 0.5,
+          "meanNetBps": 6.947,
+          "netReturnBps": 6.947,
+          "grossReturnBps": 14.947,
+          "sharpe": 0.9085,
+          "maxDrawdownPct": 0.0254,
+          "quoteAsset": "USDT"
+        },
+        "costBreakdown": {
+          "venueFeeBps": 8.0,
+          "slippageBps": 2.0,
+          "totalCostBps": 10.0,
+          "coverage": "complete"
+        }
+      },
+      "restated": {
+        "grossAccountingBasis": "pre_all_costs",
+        "preCostGrossBps": 16.947,
+        "realizedSlippageBps": 2.0,
+        "venueFeeBps": 8.0,
+        "totalCostBps": 10.0,
+        "netReturnBps": 6.947,
+        "distinctSymbols": 5
+      }
+    }
+  ]
+}

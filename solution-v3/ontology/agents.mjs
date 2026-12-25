@@ -32,14 +32,16 @@ export const V3_AGENT_PROFILES = [
   {
     apiName: 'ResearchAgent',
     terms: ['study', 'research', 'playbook', 'split', 'holdout', 'directive', 'colab', 'ack', 'ast', 'model', 'prediction', 'nba'],
-    objects: ['Study', 'ValidationSplit', 'PlaybookProgram', 'LearningDirective', 'MarketRegime', 'Opportunity', 'RiskPolicy', 'OperationalReview'],
-    interfaces: ['EvidenceBacked', 'Reviewable', 'ProcessLog', 'DecisionRecord'],
+    objects: ['Study', 'ValidationSplit', 'PlaybookProgram', 'LearningDirective', 'DecisionLog', 'DecisionObservation', 'MarketRegime', 'Opportunity', 'RiskPolicy', 'OperationalReview', 'OntologyScenario'],
+    interfaces: ['EvidenceBacked', 'Reviewable', 'ProcessLog', 'DecisionRecord', 'Scenario'],
     functions: [
       'InspectHoldoutWindow', 'InspectEvidenceLineage', 'InspectProcessBottlenecks',
       'QueryEvidenceLineage', 'QueryProcessTransitions', 'QueryActiveLearningDirectives',
+      'ListEligibleResearchDirectives', 'ListEligibleResearchFeedback', 'ValidateFactorAstContract',
+      'MatchResearchDecision',
       'InspectPredictionResearchDirectives', 'EvaluateMultipleTestingGate', 'RecommendNextResearchAxis',
     ],
-    actions: ['CreateStudy', 'AdvanceStudyState', 'RegisterPlaybookProgram', 'CreateLearningDirective', 'OpenOperationalReview', 'RelateV3DomainRecords'],
+    actions: ['CreateStudy', 'AdvanceStudyState', 'RegisterValidationSplit', 'RegisterPlaybookProgram', 'CreateLearningDirective', 'OpenOperationalReview', 'SubmitScenarioReview', 'RelateV3DomainRecords'],
     instructions: [
       { function: 'QueryActiveLearningDirectives', text: '发起新研究课题或调整假设前，先召回所有生效中的 LearningDirective，严禁重复已证伪的赛前 T-3min 静态吃单或纯比分中场 Stern 吃单。' },
       { function: 'RecommendNextResearchAxis', text: '立项 CreateStudy 前调用外环研究方向调度器（Bandit），在六大外环维度间按无盲测泄漏后验分配预算并保留无引导对照臂（unguided_control）。' },
@@ -56,12 +58,14 @@ export const V3_AGENT_PROFILES = [
     interfaces: ['EvidenceBacked', 'PointInTimeObservation', 'DecisionRecord', 'DecisionOutcomeObservation', 'ProcessLog'],
     functions: [
       'InspectHoldoutWindow', 'InspectEvidenceLineage', 'MatchTradingDecision',
-      'EvaluateTradingDecisionOutcome', 'QueryProcessTransitions',
-      'QueryActiveLearningDirectives', 'InspectPredictionResearchDirectives',
+      'EvaluateTradingDecisionOutcome', 'MatchResearchDecision', 'EvaluateResearchDecisionOutcome',
+      'QueryProcessTransitions',
+      'QueryActiveLearningDirectives', 'ListEligibleResearchDirectives', 'ListEligibleResearchFeedback',
+      'ValidateFactorAstContract', 'InspectPredictionResearchDirectives',
       'EvaluateMultipleTestingGate', 'RecommendNextResearchAxis',
     ],
     actions: [
-      'AdvanceStudyState', 'RecordProgramEvaluationAttestation', 'ConfirmTradingDecisionOutcome',
+      'AdvanceStudyState', 'RegisterValidationSplit', 'RegisterProtectedWindowBoundary', 'RecordProgramEvaluationAttestation', 'ConfirmTradingDecisionOutcome',
       'CreateLearningDirective', 'TransitionLearningDirectiveStatus',
       'ApproveScenarioReview', 'ApproveAndMergeScenarioReview', 'RejectScenarioReview', 'RelateV3DomainRecords',
     ],

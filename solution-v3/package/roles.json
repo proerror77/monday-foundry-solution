@@ -25,8 +25,8 @@
       "submits": ["Strategy", "Research", "Risk"],
       "markings": [],
       "actions": [
-        "CreateStudy", "AdvanceStudyState", "RegisterPlaybookProgram",
-        "CreateLearningDirective", "OpenOperationalReview", "RelateV3DomainRecords"
+        "CreateStudy", "AdvanceStudyState", "RegisterValidationSplit", "RegisterPlaybookProgram",
+        "CreateLearningDirective", "OpenOperationalReview", "SubmitScenarioReview", "RelateV3DomainRecords"
       ]
     },
     "independent-evaluator": {
@@ -36,7 +36,7 @@
       "submits": ["Strategy", "Research"],
       "markings": ["FOLD_VALIDATION", "SEALED_HOLDOUT"],
       "actions": [
-        "AdvanceStudyState", "RecordProgramEvaluationAttestation", "ConfirmTradingDecisionOutcome",
+        "AdvanceStudyState", "RegisterValidationSplit", "RegisterProtectedWindowBoundary", "RecordProgramEvaluationAttestation", "ConfirmTradingDecisionOutcome",
         "CreateLearningDirective", "TransitionLearningDirectiveStatus",
         "ApproveScenarioReview", "ApproveAndMergeScenarioReview", "RejectScenarioReview", "RelateV3DomainRecords"
       ]

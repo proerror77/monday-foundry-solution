@@ -6,8 +6,8 @@ import {
   decisionRecordInterface,
 } from '@mdn-foundry/engine/packages/ontology/decision-definition.js';
 import {
-  domain, entity, field, flag, lifecycle, list, number, oneOf,
-  ref, refs, reqRef, sharedField, structField, text, ui, valueField,
+  count, domain, entity, field, flag, lifecycle, list, number, oneOf,
+  ref, refs, reqRef, sharedField, shortText, structField, text, ui, valueField,
 } from '../define.mjs';
 import { reviewableImpl } from '../interfaces.mjs';
 
@@ -94,6 +94,7 @@ export const researchDomain = domain(
       problem: field('研究目标市场、交易范式与核心量化假设', text, true, ui('研究问题与核心假设', '课题目标')),
       periodFrom: sharedField('windowFrom', false, ui('样本时间窗起点', '数据与多云训练')),
       periodTo: sharedField('windowTo', false, ui('样本时间窗终点', '数据与多云训练')),
+      datasetFamily: field('所属数据集家族标识（防止每日滚动快照哈希绕过跨课题防泄漏校验）', text, false, ui('数据集家族', '数据与多云训练')),
       inputSnapshotResourceIds: field('引用的 Foundry 原生 InputSnapshot 数据快照资源 ID 列表', list(text), false, ui('输入数据快照资源', '数据与多云训练')),
       trainingRunResourceIds: field('调度的 Google Colab GPU / 阿里云 ACK 原生 TrainingRun 资源 ID 列表', list(text), false, ui('云端训练任务资源', '数据与多云训练')),
       interfaces: {
@@ -101,16 +102,26 @@ export const researchDomain = domain(
       },
     }),
 
-    entity('ValidationSplit', '样本切分与盲测集', '冻结的训练集/验证集/封存盲测集时间窗切分，通过原生 classificationProperty 在引擎底层对投研智能体硬件级隐藏 SEALED_HOLDOUT', {
+    entity('ValidationSplit', '样本切分与盲测集', '冻结的训练集/验证集/封存盲测集时间窗切分及权威非敏感受保护边界投影（boundary_projection），通过原生 classificationProperty 在引擎底层对投研智能体硬件级隐藏 SEALED_HOLDOUT', {
       id: 'splitId',
       classificationProperty: 'dataClassification',
       studyRef: ref('Study', 'splits', '所属研究课题', 'ValidationSplitStudy', ui('所属投研课题', '关联关系')),
-      role: field('样本切分角色', oneOf('train', 'inner_dev', 'validation', 'holdout', 'sealed_holdout'), true, ui('切分样本角色', '切分边界', { prominent: true })),
+      role: field('样本切分角色', oneOf('train', 'inner_dev', 'validation', 'holdout', 'sealed_holdout', 'boundary_projection'), true, ui('切分样本角色', '切分边界', { prominent: true })),
       frozen: field('时间边界是否已永久冻结不可篡改', flag, true, ui('边界已永久冻结', '切分边界', { prominent: true })),
       rangeFrom: sharedField('windowFrom', true, ui('切分起始时间', '切分边界')),
       rangeTo: sharedField('windowTo', true, ui('切分截止时间', '切分边界')),
+      datasetFamily: field('所属数据集家族标识（跨课题防泄漏匹配键，缺失时按全局 fail-closed 校验）', text, false, ui('数据集家族', '切分边界')),
       rule: field('切分防泄漏规则与间隔（Purge/Embargo）说明', text, false, ui('Purge/Embargo 防泄漏规则', '切分边界')),
       inputSnapshotResourceId: field('绑定的 Foundry 原生 InputSnapshot 资源 ID', text, false, ui('绑定数据快照 ID', '证据与密级')),
+      boundaryProjectionVersion: field('受保护时间窗边界投影契约版本（仅 role=boundary_projection 使用）', shortText, false, ui('边界投影契约版本', '受保护边界投影')),
+      boundaryAuthorityProducer: field('边界投影权威签发方（仅允许 proerror77/monday、independent-evaluator、operator）', shortText, false, ui('边界投影签发方', '受保护边界投影')),
+      boundaryCompleteness: field('边界投影完整度（仅 complete 可通过门禁；partial/unknown 一律 fail-closed）', oneOf('complete', 'partial', 'unknown'), false, ui('边界投影完整度', '受保护边界投影')),
+      boundaryGeneratedAt: valueField('边界投影权威生成时间（UTC）', 'UtcTimestamp', false, ui('边界生成时间', '受保护边界投影')),
+      boundaryExpiresAt: valueField('边界投影有效截止时间（UTC，过期即 fail-closed 阻断）', 'UtcTimestamp', false, ui('边界失效时间', '受保护边界投影')),
+      protectedWindowCount: field('受保护时间窗区间条目精确计数（必须等于 protectedWindowsJson 长度）', count, false, ui('受保护窗口数', '受保护边界投影')),
+      protectedWindowsJson: field('非敏感受保护时间窗边界列表 JSON（仅含 windowId/role/rangeFrom/rangeTo/purgeGapSeconds，零盲测指标）', { type: 'string', minLength: 2, maxLength: 65536 }, false, ui('受保护时间窗边界 JSON', '受保护边界投影')),
+      restrictedRefDigestsJson: field('受限切分与评估报告 ID 的 SHA-256 摘要集合 JSON（零读取机密行阻断泄漏引用）', { type: 'string', minLength: 2, maxLength: 65536 }, false, ui('受限引用摘要集 JSON', '受保护边界投影')),
+      boundaryIntegrityDigest: valueField('边界投影规范化载荷的确定性 SHA-256 完整性摘要', 'Sha256Digest', false, ui('边界完整性 SHA-256', '受保护边界投影')),
       dataClassification: sharedField('dataClassification', false, ui('行级密级分类', '证据与密级')),
       markings: sharedField('markings', false, ui('盲测隔离标签', '证据与密级')),
       knownAt: sharedField('knownAt', false, ui('冻结登记时间', '证据与密级')),
@@ -127,6 +138,9 @@ export const researchDomain = domain(
       evaluatorRole: field('执行评估的独立角色身份', text, true, ui('独立评估角色', '评估结论')),
       protocolVersion: field('冻结评估协议版本', text, true, ui('评估协议版本', '评估结论')),
       modelArtifactResourceId: field('被评估的 Foundry 原生 ModelArtifact 资源 ID', text, false, ui('被评估模型产物 ID', '评估结论')),
+      restatesReportId: field('本报告所重述的原始不可变评估报告 ID（保留原报告不覆盖）', text, false, ui('重述原报告 ID', '评估结论')),
+      restatementBasis: field('重述会计口径说明（如 pre_all_costs_reconciliation_v36）', text, false, ui('重述口径说明', '评估结论')),
+      reconciliationMethod: field('重述对账证据等级与方法（显式区分逐笔未封存回放与模型代数边界）', text, false, ui('对账证据方法', '评估结论')),
       metrics: structField('扣除全摩擦后的实测收益、夏普、胜率与回撤指标', 'PerformanceMetrics', true, ui('实测绩效成绩单', '盲测指标与成本')),
       costBreakdown: structField('评估所采用的摩擦成本假设', 'ExecutionCostBreakdown', false, ui('压力测试摩擦假设', '盲测指标与成本')),
       sealedEvaluationHash: valueField('写入 monday.runtime_bundle.v1 的盲测放行哈希摘要', 'Sha256Digest', false, ui('盲测放行凭证哈希', '盲测签章与密级')),
@@ -156,10 +170,16 @@ export const researchDomain = domain(
       markings: sharedField('markings', true, ui('盲测隔离标签', '审计与密级')),
     }),
 
-    entity('DecisionObservation', '决策事后观测', '四眼审批决策生效后，从前线 Rust 驻场遥测或独立盲测回传的事后客观表现证据，用于闭环核验当初决策对错', {
+    entity('DecisionObservation', '决策事后观测', '四眼审批决策生效后，从前线 Rust 驻场遥测或受控内部研究评估回传的事后客观表现证据，严格按 observationDomain 隔离研究评估与交易盈亏', {
       id: 'id',
-      mandateRef: ref('TradingMandate', 'decisionObservations', '关联的前线驻场作战令', 'DecisionObservationMandate', ui('关联驻场作战令', '关联关系')),
-      telemetryRef: ref('ExecutionTelemetry', 'decisionObservations', '支撑该观测的执行质量遥测记录', 'DecisionObservationTelemetry', ui('支撑执行遥测', '关联关系')),
+      mandateRef: ref('TradingMandate', 'decisionObservations', '关联的前线驻场作战令（仅交易盈亏观测使用）', 'DecisionObservationMandate', ui('关联驻场作战令', '关联关系')),
+      telemetryRef: ref('ExecutionTelemetry', 'decisionObservations', '支撑该观测的执行质量遥测记录（仅交易盈亏观测使用）', 'DecisionObservationTelemetry', ui('支撑执行遥测', '关联关系')),
+      studyRef: ref('Study', 'decisionObservations', '关联的投研课题（仅研究决策观测使用）', 'DecisionObservationStudy', ui('关联投研课题', '关联关系')),
+      evaluationReportRef: ref('EvaluationReport', 'decisionObservations', '支撑研究决策核验的评估报告（仅研究决策观测使用）', 'DecisionObservationEvaluation', ui('关联评估报告', '关联关系')),
+      splitRef: ref('ValidationSplit', 'decisionObservations', '支撑研究决策核验的样本切分（仅限未污染 train/inner_dev）', 'DecisionObservationSplit', ui('关联样本切分', '关联关系')),
+      observationDomain: field('决策观测所属治理域（严格区分研究假设评估与交易盈亏观测，防止无关联 Paper 记录进入研究反馈）', oneOf(
+        'research_evaluation', 'trading_pnl',
+      ), false, ui('观测治理域', '事后观测指标', { prominent: true })),
       ...decisionObsProps,
       sourceSystem: sharedField('sourceSystem', false, ui('客观观测来源', '时间与证据')),
       interfaces: {
@@ -185,13 +205,18 @@ export const researchDomain = domain(
       },
     }),
 
-    entity('DecisionLog', '四眼审批决策档案', '每次 Scenario 沙箱推演获四眼审批通过时自动生成的决策闭环档案：挂载预期指标、追踪事后观测并将经验回灌制度记忆', {
+    entity('DecisionLog', '四眼审批决策档案', '每次 Scenario 沙箱推演获四眼审批通过时自动生成的决策闭环档案：严格按 decisionDomain 区分研究决策评估与交易盈亏执行决策', {
       id: 'id',
       title: 'name',
       studyRef: ref('Study', 'decisionLogs', '关联投研课题', 'DecisionLogStudy', ui('关联投研课题', '关联关系')),
       mandateRef: ref('TradingMandate', 'decisionLogs', '关联前线驻场作战令', 'DecisionLogMandate', ui('关联驻场作战令', '关联关系')),
+      evaluationReportRef: ref('EvaluationReport', 'decisionLogs', '关联的研究评估报告（仅研究决策使用）', 'DecisionLogEvaluation', ui('关联评估报告', '关联关系')),
+      splitRef: ref('ValidationSplit', 'decisionLogs', '关联的研究样本切分（仅研究决策使用）', 'DecisionLogSplit', ui('关联样本切分', '关联关系')),
       observationRef: ref('DecisionObservation', 'decisions', '关联事后独立实测观测', 'DecisionLogObservation', ui('事后实测观测', '关联关系')),
       adoptedFromRef: ref('DecisionLog', 'adoptedBy', '本次审批采纳的过往已核验决策经验', 'DecisionLogAdoptedFrom', ui('采纳过往决策', '关联关系')),
+      decisionDomain: field('决策档案所属治理域（严格区分研究假设评估与交易盈亏决策）', oneOf(
+        'research_evaluation', 'trading_pnl',
+      ), false, ui('决策治理域', '事前审批档案', { prominent: true })),
       state: lifecycle('决策闭环核验状态机', [
         'pending_observation', 'ready_for_review', 'verified', 'expired',
       ], ui('闭环核验状态', '事前审批档案', { prominent: true })),

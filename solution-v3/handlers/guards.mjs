@@ -1,7 +1,26 @@
 // MondayV3 (v3.1.0) pure submission-guard Functions (re-evaluated under write lock by @mdn-foundry/engine).
 // Zero external I/O, zero hot-path side effects.
+import { validateFactorAst, validateStrategyConfigJson } from './factor-ast-validator.mjs';
+import {
+  collectVerifiedBoundaryRestrictedDigests,
+  resolveDatasetBoundaryProjection,
+  textReferencesRestrictedDigest,
+  validateProtectedWindowBoundaryRecord,
+  windowViolatesDynamicBoundaries,
+} from './protected-window-boundary.mjs';
 
 const SOURCE_MIRROR_KEY_RE = /^(?:src|sync|ledger|rollup|mirror):/i;
+const VALID_STUDY_PARADIGMS_GUARD = new Set([
+  'trend_alpha', 'cross_arb_carry', 'hft_microstructure', 'onchain_mev', 'prediction_parity', 'risk_rebalance',
+]);
+const VALID_HYPOTHESIS_AXES_GUARD = new Set([
+  'data_readiness', 'representation', 'horizon', 'calibration', 'model_family', 'cost_decision_rule',
+]);
+const VALID_RESEARCH_ALLOCATION_MODES_GUARD = new Set([
+  'bandit_guided', 'unguided_control', 'manual',
+]);
+const PERMITTED_RESEARCH_SPLIT_ROLES_GUARD = new Set(['train', 'inner_dev']);
+const RESTRICTED_MARKINGS_GUARD = new Set(['SEALED_HOLDOUT', 'FOLD_VALIDATION']);
 const FORBIDDEN_RECEIPT_PREFIX_RE = /^(?:governance:|foundry:governance|colab:|gcp:|rcpt:gov:|rcpt:resume:|rcpt:request:)/i;
 const ALLOWED_RECEIPT_PREFIX_RE = /^(?:monday-executor:|monday:|ActivateStrategy|SuspendStrategy|RetireStrategy|ActivateMandate|SuspendMandate|RetireMandate)/;
 const SHA256_RE = /^[a-f0-9]{64}$/;
@@ -115,6 +134,217 @@ const EULER_GAMMA_GUARD = 0.5772156649015329;
 const MIN_MULTIPLE_TESTING_TSTAT_GUARD = 3.0;
 const MIN_PAIRED_CHALLENGER_TSTAT_GUARD = 2.0;
 const MAX_CHALLENGER_DD_RATIO_GUARD = 1.2;
+const COST_IDENTITY_EPSILON_BPS_GUARD = 0.01;
+const DEFAULT_PURGE_GAP_SECONDS_GUARD = 28800;
+// Push marking exclusion into SQL BEFORE rows enter an Action's read context so:
+//   (1) No Action write guard reads SEALED_HOLDOUT or FOLD_VALIDATION rows (AGENTS.md Authority rule), and
+//   (2) High-privilege principals holding SEALED_HOLDOUT/FOLD_VALIDATION clearance never MAC-taint unmarked writes.
+const UNMARKED_SQL_FILTER_GUARD = {
+  op: 'all',
+  predicates: [
+    { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'SEALED_HOLDOUT' } },
+    { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'FOLD_VALIDATION' } },
+  ],
+};
+const HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD = new Set([
+  'src:split:funding-outerloop-20261224t014550z:inner-dev',
+  'src:split:funding-outerloop-20261225t014602z:inner-dev',
+  'src:split:r31-oos-30d-nov',
+  'src:split:r31-val-30d-oct',
+  'src:split:r31-inner-dev-dec1-7',
+]);
+// Non-sensitive static registry of historical protected & contaminated temporal windows (parity with quarantine.mjs).
+// Enforces overlap and purge-gap protection WITHOUT reading any SEALED_HOLDOUT or FOLD_VALIDATION rows in Action guards.
+const HISTORICAL_CONTAMINATED_WINDOWS_GUARD = [
+  // Historical FOLD_VALIDATION / contaminated windows
+  { splitId: 'src:split:r31-val-30d-oct', datasetFamily: 'monday.bybit_1m_183d.v1', rangeFrom: '2026-09-30T00:00:00.000Z', rangeTo: '2026-10-31T00:00:00.000Z', enforcePurgeGap: false },
+  { splitId: 'src:split:r31-oos-30d-nov', datasetFamily: 'monday.bybit_1m_183d.v1', rangeFrom: '2026-11-01T00:00:00.000Z', rangeTo: '2026-11-30T22:55:00.000Z', enforcePurgeGap: false },
+  { splitId: 'src:split:r31-inner-dev-dec1-7', datasetFamily: 'monday.bybit_1m_dec1_7.v1', rangeFrom: '2026-12-01T00:00:00.000Z', rangeTo: '2026-12-07T14:00:00.000Z', enforcePurgeGap: false },
+  { splitId: 'src:split:funding-outerloop-20261224t014550z:inner-dev', datasetFamily: 'monday.funding_lake.v1', rangeFrom: '2026-12-20T21:43:56.103Z', rangeTo: '2026-12-22T07:43:56.103Z', enforcePurgeGap: false },
+  { splitId: 'src:split:funding-outerloop-20261225t014602z:inner-dev', datasetFamily: 'monday.funding_lake.v1', rangeFrom: '2026-12-21T09:43:49.109Z', rangeTo: '2026-12-23T01:43:49.109Z', enforcePurgeGap: false },
+  // Historical holdout & sealed_holdout windows (with purge gap enforcement)
+  { splitId: 'src:research:split:oi-vol:holdout', datasetFamily: 'monday.binance_5m_oi_vol.v1', rangeFrom: '2026-11-01T00:00:00.000Z', rangeTo: '2026-11-30T23:59:59.000Z', enforcePurgeGap: true },
+  { splitId: 'gov:split:dec-2026-sealed-holdout', datasetFamily: null, rangeFrom: '2026-12-08T00:00:00.000Z', rangeTo: '2026-12-15T23:59:59.000Z', enforcePurgeGap: true },
+  { splitId: 'src:research:split:r30-l2:holdout', datasetFamily: 'monday.bybit_l2_ofp.v1', rangeFrom: '2026-12-08T00:00:00.000Z', rangeTo: '2026-12-31T23:59:59.000Z', enforcePurgeGap: true },
+  { splitId: 'src:research:split:r30-ofp:holdout', datasetFamily: 'monday.bybit_l2_ofp.v1', rangeFrom: '2026-12-08T00:00:00.000Z', rangeTo: '2026-12-31T23:59:59.000Z', enforcePurgeGap: true },
+  { splitId: 'src:split:r31-sealed-holdout-dec08-15', datasetFamily: 'monday.bybit_1m_183d.v1', rangeFrom: '2026-12-08T00:00:00.000Z', rangeTo: '2026-12-15T04:00:00.000Z', enforcePurgeGap: true },
+  { splitId: 'src:split:funding-outerloop-20261223t063011z:sealed-holdout', datasetFamily: 'monday.funding_lake.v1', rangeFrom: '2026-12-22T02:28:47.439Z', rangeTo: '2026-12-23T06:28:47.439Z', enforcePurgeGap: true },
+  { splitId: 'src:split:funding-outerloop-20261223t104617z:sealed-holdout', datasetFamily: 'monday.funding_lake.v1', rangeFrom: '2026-12-22T04:44:48.708Z', rangeTo: '2026-12-23T10:44:48.708Z', enforcePurgeGap: true },
+  { splitId: 'src:split:funding-outerloop-20261224t014550z:sealed-holdout', datasetFamily: 'monday.funding_lake.v1', rangeFrom: '2026-12-22T15:43:56.103Z', rangeTo: '2026-12-24T01:43:56.103Z', enforcePurgeGap: true },
+  { splitId: 'src:split:funding-outerloop-20261225t014602z:sealed-holdout', datasetFamily: 'monday.funding_lake.v1', rangeFrom: '2026-12-23T09:43:49.109Z', rangeTo: '2026-12-25T01:43:49.109Z', enforcePurgeGap: true },
+];
+const QUARANTINED_DIRECTIVE_IDS_GUARD = new Set([
+  'gov:dir:funding-outerloop-20261223t063011z',
+  'gov:dir:funding-outerloop-20261225t014602z',
+]);
+const CONTAMINATED_REFS_RE_GUARD = /(?:funding-outerloop-20261224t014550z|funding-outerloop-20261225t014602z|funding-carry-outerloop-20261224t014550z|funding-carry-outerloop-20261225t014602z|r31-oos-30d-nov|r31-val-30d-oct|r31-inner-dev-dec1-7)/i;
+const SEALED_LEAKAGE_TEXT_RE_GUARD = /(?:independentHoldoutSummary|sealed-holdout|SEALED_HOLDOUT|FOLD_VALIDATION|deltaVsControlBps|independent_val|(?:src|gov):(?:eval|split):[^\s,;)'"]*(?:sealed|holdout|fold[-_]?val)|独立盲测[\s\S]{0,80}(?:差值=|bps)|较无引导对照组差值)/i;
+const PROTECTED_SPLIT_ROLES_GUARD = new Set(['holdout', 'sealed_holdout', 'validation']);
+
+function hasRestrictedMarkingGuard(props) {
+  const marks = Array.isArray(props?.markings) ? props.markings : [];
+  const comps = Array.isArray(props?.dataClassification?.compartments) ? props.dataClassification.compartments : [];
+  return marks.some((m) => RESTRICTED_MARKINGS_GUARD.has(m)) || comps.some((c) => RESTRICTED_MARKINGS_GUARD.has(c));
+}
+
+function splitWindowViolatesHoldoutGuard(
+  reqFromIso,
+  reqToIso,
+  reqFamily,
+  allSplits,
+  studyFamilyById,
+  {
+    purgeGapSeconds = DEFAULT_PURGE_GAP_SECONDS_GUARD,
+    excludeSplitId = null,
+    checkContaminated = true,
+    dynamicProtectedWindows = [],
+  } = {},
+) {
+  const reqStart = Date.parse(reqFromIso ?? '');
+  const reqEnd = Date.parse(reqToIso ?? '');
+  if (!Number.isFinite(reqStart) || !Number.isFinite(reqEnd) || reqStart >= reqEnd) {
+    return true;
+  }
+  const purgeGapMs = Math.max(0, Number(purgeGapSeconds ?? DEFAULT_PURGE_GAP_SECONDS_GUARD)) * 1000;
+  const effReqFamily = typeof reqFamily === 'string' && reqFamily.trim() ? reqFamily.trim() : null;
+
+  // Dynamic authoritative non-sensitive protected windows (enforces per-window & requested purgeGapSeconds)
+  if (Array.isArray(dynamicProtectedWindows) && dynamicProtectedWindows.length > 0) {
+    const dynCheck = windowViolatesDynamicBoundaries(reqStart, reqEnd, purgeGapSeconds, dynamicProtectedWindows);
+    if (dynCheck.violated) return true;
+  }
+
+  const checkWindow = (candFromIso, candToIso, candFamilyRaw, enforcePurgeGap) => {
+    const fMs = Date.parse(candFromIso ?? '');
+    const tMs = Date.parse(candToIso ?? '');
+    if (!Number.isFinite(fMs) || !Number.isFinite(tMs)) return false;
+    const candFamily = typeof candFamilyRaw === 'string' && candFamilyRaw.trim() ? candFamilyRaw.trim() : null;
+    // Fail-closed: if either side omits datasetFamily, treat as globally applicable!
+    if (effReqFamily && candFamily && effReqFamily !== candFamily) return false;
+    const directOverlap = fMs <= reqEnd && tMs >= reqStart;
+    if (directOverlap) return true;
+    if (enforcePurgeGap && purgeGapMs > 0) {
+      const gapMs = reqStart > tMs ? (reqStart - tMs) : (fMs - reqEnd);
+      if (gapMs < purgeGapMs) return true;
+    }
+    return false;
+  };
+
+  for (const sp of allSplits ?? []) {
+    const sid = sp.ref?.id ?? sp.properties?.splitId;
+    if (excludeSplitId && sid === excludeSplitId) continue;
+    const p = sp.properties ?? {};
+    if (p.role === 'boundary_projection') continue;
+    const candFamily = p.datasetFamily ?? studyFamilyById.get(p.studyRef) ?? null;
+    const isProtectedRole = PROTECTED_SPLIT_ROLES_GUARD.has(p.role) && p.frozen !== false;
+    const isMarkedRestricted = hasRestrictedMarkingGuard(p);
+    const isProtected = isProtectedRole || isMarkedRestricted;
+    const isContaminated = checkContaminated && HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(sid);
+    if (!isProtected && !isContaminated) continue;
+    if (checkWindow(p.rangeFrom, p.rangeTo, candFamily, isProtected)) {
+      return true;
+    }
+  }
+  if (checkContaminated) {
+    for (const cw of HISTORICAL_CONTAMINATED_WINDOWS_GUARD) {
+      if (excludeSplitId && cw.splitId === excludeSplitId) continue;
+      if (checkWindow(cw.rangeFrom, cw.rangeTo, cw.datasetFamily, Boolean(cw.enforcePurgeGap))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function verifyEvaluationCostIdentityGuard(metrics, costBreakdown) {
+  if (!metrics || typeof metrics !== 'object') return false;
+  if (metrics.grossAccountingBasis !== 'pre_all_costs') return true;
+  // Fail closed: pre_all_costs REQUIRES a complete costBreakdown!
+  if (!costBreakdown || typeof costBreakdown !== 'object' || costBreakdown.coverage !== 'complete') {
+    return false;
+  }
+  const gross = metrics.grossReturnBps;
+  const net = metrics.netReturnBps;
+  const total = costBreakdown.totalCostBps;
+  if (typeof gross !== 'number' || typeof net !== 'number' || typeof total !== 'number'
+    || !Number.isFinite(gross) || !Number.isFinite(net) || !Number.isFinite(total)) {
+    return false;
+  }
+  if (Math.abs(gross - total - net) > COST_IDENTITY_EPSILON_BPS_GUARD) {
+    return false;
+  }
+  // Enforce ExecutionCostBreakdown schema minimum: 0 on non-negative friction components
+  const nonNegativeFields = ['venueFeeBps', 'slippageBps', 'networkFeeBps', 'rebalanceAmortizedBps'];
+  let componentSum = 0;
+  for (const key of nonNegativeFields) {
+    const raw = costBreakdown[key];
+    if (raw === undefined) continue;
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return false;
+    componentSum += raw;
+  }
+  if (costBreakdown.financingBps !== undefined) {
+    if (typeof costBreakdown.financingBps !== 'number' || !Number.isFinite(costBreakdown.financingBps)) {
+      return false;
+    }
+    componentSum += costBreakdown.financingBps;
+  }
+  if (Math.abs(componentSum - total) > COST_IDENTITY_EPSILON_BPS_GUARD) {
+    return false;
+  }
+  if (metrics.realizedSlippageBps !== undefined && metrics.realizedSlippageBps !== null) {
+    const realizedSlip = metrics.realizedSlippageBps;
+    const cbSlip = costBreakdown.slippageBps ?? 0;
+    if (typeof realizedSlip !== 'number' || !Number.isFinite(realizedSlip) || realizedSlip < 0
+      || Math.abs(realizedSlip - cbSlip) > COST_IDENTITY_EPSILON_BPS_GUARD) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function observationMetricsMatchEvaluationReportGuard(evalProps, obsMetrics) {
+  const em = evalProps?.metrics ?? {};
+  const cb = evalProps?.costBreakdown ?? {};
+  const isFin = (v) => typeof v === 'number' && Number.isFinite(v);
+  const authNetBps = isFin(em.meanNetBps) ? em.meanNetBps : (isFin(em.netReturnBps) ? em.netReturnBps : null);
+  const authMaxDd = isFin(em.maxDrawdownPct) ? em.maxDrawdownPct : null;
+  if (authNetBps === null && authMaxDd === null) {
+    return { ok: false, reason: 'evaluation_report_missing_authoritative_metrics' };
+  }
+  if (obsMetrics === undefined || obsMetrics === null) {
+    return { ok: true, reason: null };
+  }
+  if (typeof obsMetrics !== 'object' || Array.isArray(obsMetrics)) {
+    return { ok: false, reason: 'observation_metrics_mismatch_evaluation_report' };
+  }
+  const authFloatMap = {
+    meanNetBps: authNetBps,
+    netReturnBps: isFin(em.netReturnBps) ? em.netReturnBps : authNetBps,
+    grossReturnBps: isFin(em.grossReturnBps) ? em.grossReturnBps : null,
+    realizedSlippageBps: isFin(em.realizedSlippageBps) ? em.realizedSlippageBps : (isFin(cb.slippageBps) ? cb.slippageBps : null),
+    totalCostBps: isFin(cb.totalCostBps) ? cb.totalCostBps : null,
+    maxDrawdownPct: authMaxDd,
+    winRate: isFin(em.winRate) ? em.winRate : null,
+    sharpe: isFin(em.sharpe) ? em.sharpe : null,
+  };
+  for (const [k, authVal] of Object.entries(authFloatMap)) {
+    if (obsMetrics[k] === undefined || obsMetrics[k] === null) continue;
+    if (!isFin(obsMetrics[k]) || authVal === null || Math.abs(obsMetrics[k] - authVal) > 1e-4) {
+      return { ok: false, reason: 'observation_metrics_mismatch_evaluation_report', field: k };
+    }
+  }
+  const authCount = isFin(em.tradeCount) ? em.tradeCount : (isFin(em.sampleSize) ? em.sampleSize : null);
+  for (const ck of ['tradeCount', 'sampleSize']) {
+    if (obsMetrics[ck] === undefined || obsMetrics[ck] === null) continue;
+    if (!isFin(obsMetrics[ck]) || authCount === null || obsMetrics[ck] !== authCount) {
+      return { ok: false, reason: 'observation_metrics_mismatch_evaluation_report', field: ck };
+    }
+  }
+  if (obsMetrics.conclusion !== undefined && obsMetrics.conclusion !== null && obsMetrics.conclusion !== evalProps?.conclusion) {
+    return { ok: false, reason: 'observation_metrics_mismatch_evaluation_report', field: 'conclusion' };
+  }
+  return { ok: true, reason: null };
+}
 
 function invNormApproxGuard(p) {
   const q = Math.min(1 - 1e-12, Math.max(1e-12, p));
@@ -330,7 +560,11 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     if (hasUnresolvedReview(progReviews)) return false;
 
     const linkedEvals = await objects.follow(programRef, 'evaluations');
-    const queriedEvals = await queryAll(objects, { type: 'EvaluationReport', where: { programRef: mp.programRef } });
+    const queriedEvals = await queryAll(objects, {
+      type: 'EvaluationReport',
+      where: { programRef: mp.programRef },
+      filter: UNMARKED_SQL_FILTER_GUARD,
+    });
     const allEvals = [...linkedEvals, ...queriedEvals];
     const hasFailedEval = pp.sealedEvaluationConclusion === 'does_not_meet'
       || allEvals.some((e) => e.properties?.conclusion === 'does_not_meet');
@@ -439,6 +673,16 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       return typeof id === 'string' && id.length > 0 && !SOURCE_MIRROR_KEY_RE.test(id);
     },
 
+    async CanCreateStudy({ studyId, paradigm, hypothesisAxis, researchAllocationMode }) {
+      if (typeof studyId !== 'string' || !studyId.trim() || SOURCE_MIRROR_KEY_RE.test(studyId)) return false;
+      if (typeof paradigm !== 'string' || !VALID_STUDY_PARADIGMS_GUARD.has(paradigm.trim())) return false;
+      if (typeof hypothesisAxis !== 'string' || !VALID_HYPOTHESIS_AXES_GUARD.has(hypothesisAxis.trim())) return false;
+      if (typeof researchAllocationMode !== 'string' || !VALID_RESEARCH_ALLOCATION_MODES_GUARD.has(researchAllocationMode.trim())) {
+        return false;
+      }
+      return true;
+    },
+
     async ScenarioIsApprovedForMerge({ scenario, expectedRevision }, { objects }) {
       if (!scenario) return false;
       const doc = await tryRead(objects, { type: 'OntologyScenario', id: scenario });
@@ -450,13 +694,147 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       return true;
     },
 
-    async CanCreateLearningDirective({ directiveId, dataClassification, markings, supersededByRef }) {
+    async CanCreateLearningDirective(
+      { directiveId, title, scope, summary, falsifiedClaim, dataClassification, markings, supersededByRef },
+      context = {},
+    ) {
       if (typeof directiveId !== 'string' || !directiveId || SOURCE_MIRROR_KEY_RE.test(directiveId)) return false;
       if (supersededByRef) return false;
       const m = sortedUniqueStringsGuard(markings);
       const c = sortedUniqueStringsGuard(dataClassification?.compartments);
       if (m.length !== c.length || m.some((v, idx) => v !== c[idx])) return false;
+
+      // Fail closed if an unmarked directive embeds sealed/restricted leakage payloads or cites restricted/contaminated splits or reports
+      if (m.length === 0) {
+        if (QUARANTINED_DIRECTIVE_IDS_GUARD.has(directiveId)) return false;
+        const combinedText = [directiveId, title, scope, summary, falsifiedClaim]
+          .filter((v) => typeof v === 'string' && v.length > 0)
+          .join('\n');
+        if (combinedText && (SEALED_LEAKAGE_TEXT_RE_GUARD.test(combinedText) || CONTAMINATED_REFS_RE_GUARD.test(combinedText))) {
+          return false;
+        }
+        if (combinedText && context?.objects) {
+          // Exclude SEALED_HOLDOUT / FOLD_VALIDATION rows in SQL BEFORE reading so privileged callers never MAC-taint unmarked directive writes
+          const [evals, splits, studies] = await Promise.all([
+            queryAll(context.objects, { type: 'EvaluationReport', filter: UNMARKED_SQL_FILTER_GUARD }),
+            queryAll(context.objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
+            queryAll(context.objects, { type: 'Study' }),
+          ]);
+          const splitById = new Map(splits.map((sp) => [sp.ref?.id ?? sp.properties?.splitId, sp]));
+          const studyById = new Map(studies.map((st) => [st.ref?.id ?? st.properties?.studyId, st]));
+          const {
+            digests: boundaryRestrictedDigests,
+            hasCorruptedProjection: hasCorruptedBoundaryProjection,
+          } = collectVerifiedBoundaryRestrictedDigests(splits);
+          if (hasCorruptedBoundaryProjection) return false;
+          if (textReferencesRestrictedDigest(combinedText, boundaryRestrictedDigests)) return false;
+          for (const st of studies) {
+            const sid = st.ref?.id ?? st.properties?.studyId;
+            if (sid && sid.length >= 6 && combinedText.includes(sid)) {
+              const fam = st.properties?.datasetFamily ?? null;
+              if (!resolveDatasetBoundaryProjection(fam, splits).ok) return false;
+            }
+          }
+          for (const sp of splits) {
+            const spp = sp.properties ?? {};
+            const sid = sp.ref?.id ?? spp.splitId;
+            if (spp.role === 'boundary_projection') continue;
+            const isRestrictedSplit = !PERMITTED_RESEARCH_SPLIT_ROLES_GUARD.has(spp.role)
+              || hasRestrictedMarkingGuard(spp)
+              || HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(sid);
+            if (isRestrictedSplit && sid && combinedText.includes(sid)) return false;
+          }
+          for (const ev of evals) {
+            const ep = ev.properties ?? {};
+            const eid = ev.ref?.id ?? ep.reportId;
+            const linkedSp = ep.splitRef ? splitById.get(ep.splitRef)?.properties : null;
+            const isRestrictedEval = hasRestrictedMarkingGuard(ep)
+              || (ep.splitRef && HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(ep.splitRef))
+              || (linkedSp && linkedSp.role !== 'boundary_projection'
+                && (!PERMITTED_RESEARCH_SPLIT_ROLES_GUARD.has(linkedSp.role) || hasRestrictedMarkingGuard(linkedSp)));
+            if (isRestrictedEval && eid && combinedText.includes(eid)) return false;
+            if (eid && eid.length >= 6 && combinedText.includes(eid) && ep.studyRef) {
+              const parentSt = studyById.get(ep.studyRef);
+              const fam = parentSt?.properties?.datasetFamily ?? linkedSp?.datasetFamily ?? null;
+              if (!resolveDatasetBoundaryProjection(fam, splits).ok) return false;
+            }
+          }
+        }
+      }
       return true;
+    },
+
+    async CanRegisterValidationSplit(
+      { splitId, studyRef, datasetFamily, role, rangeFrom, rangeTo, purgeGapSeconds, dataClassification, markings },
+      { objects },
+    ) {
+      if (typeof splitId !== 'string' || !splitId || SOURCE_MIRROR_KEY_RE.test(splitId)) return false;
+      if (role === 'boundary_projection') return false;
+      const startMs = Date.parse(rangeFrom ?? '');
+      const endMs = Date.parse(rangeTo ?? '');
+      if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs >= endMs) return false;
+      const m = sortedUniqueStringsGuard(markings);
+      const c = sortedUniqueStringsGuard(dataClassification?.compartments);
+      if (m.length !== c.length || m.some((v, idx) => v !== c[idx])) return false;
+      if (role === 'sealed_holdout' && !m.includes('SEALED_HOLDOUT')) return false;
+
+      if (typeof studyRef !== 'string' || !studyRef.trim()) return false;
+      const studyDoc = await tryRead(objects, { type: 'Study', id: studyRef });
+      if (!studyDoc) return false;
+      const reqFamily = typeof datasetFamily === 'string' && datasetFamily.trim() ? datasetFamily.trim() : null;
+      if (!reqFamily) return false;
+      const studyFamily = typeof studyDoc.properties?.datasetFamily === 'string' && studyDoc.properties.datasetFamily.trim()
+        ? studyDoc.properties.datasetFamily.trim()
+        : null;
+      if (studyFamily && studyFamily !== reqFamily) return false;
+
+      if (['train', 'inner_dev', 'validation'].includes(role)) {
+        // Exclude marked SEALED_HOLDOUT / FOLD_VALIDATION rows in SQL; enforce dynamic protected windows via
+        // authoritative non-sensitive unmarked boundary projections (fail-closed if missing/expired/incomplete/tampered).
+        const [allSplits, allStudies] = await Promise.all([
+          queryAll(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
+          queryAll(objects, { type: 'Study' }),
+        ]);
+        const studyFamilyById = new Map();
+        for (const st of allStudies) {
+          const id = st.ref?.id ?? st.properties?.studyId;
+          if (id && st.properties?.datasetFamily) studyFamilyById.set(id, st.properties.datasetFamily);
+        }
+        const effectiveFamily = reqFamily;
+        const boundaryRes = resolveDatasetBoundaryProjection(effectiveFamily, allSplits);
+        if (!boundaryRes.ok) return false;
+        if (splitWindowViolatesHoldoutGuard(rangeFrom, rangeTo, effectiveFamily, allSplits, studyFamilyById, {
+          purgeGapSeconds: purgeGapSeconds ?? DEFAULT_PURGE_GAP_SECONDS_GUARD,
+          excludeSplitId: splitId,
+          checkContaminated: true,
+          dynamicProtectedWindows: boundaryRes.windows,
+        })) {
+          return false;
+        }
+      }
+      return true;
+    },
+
+    async CanRegisterProtectedWindowBoundary(input, { principal } = {}) {
+      if (!input || typeof input.boundaryId !== 'string' || !input.boundaryId || SOURCE_MIRROR_KEY_RE.test(input.boundaryId)) {
+        return false;
+      }
+      if (principal && typeof principal === 'object') {
+        const authorizedPrincipals = new Set(['operator', 'independent-evaluator', 'proerror77/monday']);
+        const actorId = String(principal.role ?? principal.subject ?? principal.actorOwner ?? principal.owner ?? '').trim();
+        if (!actorId || actorId.startsWith('org:')) return false;
+        // Live @mdn-foundry/engine RBAC (roles.json) authenticates operator/independent-evaluator and passes a
+        // 64-hex SHA-256 actorOwner digest; for human-readable actor/role names, enforce strict allowlist!
+        if (!SHA256_RE.test(actorId) && !authorizedPrincipals.has(actorId.toLowerCase())) {
+          return false;
+        }
+      }
+      const verdict = validateProtectedWindowBoundaryRecord(input, {
+        nowMs: Date.now(),
+        allowExpired: false,
+        requireRole: false,
+      });
+      return verdict.ok;
     },
 
     async CanTransitionLearningDirectiveStatus({ directive, toStatus, supersededBy }, { objects }) {
@@ -471,6 +849,10 @@ export function createGuards({ machineryTransitions = {} } = {}) {
         if (!supDoc || supDoc.properties?.status === 'archived') return false;
       }
       return true;
+    },
+
+    async VerifyEvaluationCostIdentity({ metrics, costBreakdown }) {
+      return verifyEvaluationCostIdentityGuard(metrics, costBreakdown);
     },
 
     async CanRecordProgramEvaluationAttestation({ program, evaluationReport, conclusion, sealedEvaluationHash }, { objects }) {
@@ -489,7 +871,11 @@ export function createGuards({ machineryTransitions = {} } = {}) {
         if (rp.conclusion !== 'meets_objectives') return false;
       } else {
         const linkedEvals = await objects.follow(program, 'evaluations');
-        const queriedEvals = await queryAll(objects, { type: 'EvaluationReport', where: { programRef: program.id } });
+        const queriedEvals = await queryAll(objects, {
+          type: 'EvaluationReport',
+          where: { programRef: program.id },
+          filter: UNMARKED_SQL_FILTER_GUARD,
+        });
         const allEvals = [...linkedEvals, ...queriedEvals];
         reportDoc = allEvals.find((e) => e.properties?.conclusion === 'meets_objectives') ?? null;
       }
@@ -497,12 +883,15 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       if (reportDoc) {
         const rp = reportDoc.properties ?? {};
         const metrics = rp.metrics ?? {};
+        if (!verifyEvaluationCostIdentityGuard(metrics, rp.costBreakdown)) {
+          return false;
+        }
         let lineageTrialCount = 1;
         if (rp.studyRef) {
           const [allStudies, allSplits, allStudyEvals] = await Promise.all([
             queryAll(objects, { type: 'Study' }),
-            queryAll(objects, { type: 'ValidationSplit' }),
-            queryAll(objects, { type: 'EvaluationReport' }),
+            queryAll(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
+            queryAll(objects, { type: 'EvaluationReport', filter: UNMARKED_SQL_FILTER_GUARD }),
           ]);
           const studySnaps = new Map();
           const addSnap = (sid, raw) => {
@@ -577,19 +966,97 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       return true;
     },
 
-    async CanRegisterPlaybookProgram({ programId, studyRef, baselineProgramRef, primaryEvaluationRef }, { objects }) {
-      if (studyRef) {
-        const studyDoc = await tryRead(objects, { type: 'Study', id: studyRef });
-        if (!studyDoc) return false;
+    async CanRegisterPlaybookProgram(
+      {
+        programId,
+        paradigm,
+        strategyFamily,
+        isBaselineAnchor,
+        studyRef,
+        baselineProgramRef,
+        primaryEvaluationRef,
+        targetUnderlyingRefs,
+        factorAstJson,
+        strategyConfigJson,
+      },
+      { objects },
+    ) {
+      // 1. Validate executable FactorAst contract & separate strategy configuration (`策略配置单列`)
+      if (factorAstJson !== undefined && factorAstJson !== null) {
+        if (!validateFactorAst(factorAstJson).ok) return false;
       }
-      if (baselineProgramRef) {
-        if (baselineProgramRef === programId) return false;
-        const baseDoc = await tryRead(objects, { type: 'PlaybookProgram', id: baselineProgramRef });
-        if (!baseDoc) return false;
+      if (strategyConfigJson !== undefined && strategyConfigJson !== null) {
+        if (!validateStrategyConfigJson(strategyConfigJson).ok) return false;
+      }
+
+      // 2. Unconditional no-self-reference rule for BOTH baseline anchors and challengers
+      if (baselineProgramRef && baselineProgramRef === programId) return false;
+
+      // 3. Baseline anchors must NOT bind a conflicting baselineProgramRef AND cannot duplicate an existing comparable anchor
+      if (isBaselineAnchor === true) {
+        if (baselineProgramRef) return false;
+        const existingPrograms = await queryAll(objects, { type: 'PlaybookProgram' });
+        const reqFamily = typeof strategyFamily === 'string' && strategyFamily.trim() ? strategyFamily.trim() : null;
+        for (const existing of existingPrograms) {
+          const pid = existing.ref?.id ?? existing.properties?.programId;
+          if (!pid || pid === programId) continue;
+          const ep = existing.properties ?? {};
+          const isExistingAnchor = ep.isBaselineAnchor === true || !ep.baselineProgramRef;
+          if (!isExistingAnchor) continue;
+          const sameStudy = Boolean(studyRef && ep.studyRef && ep.studyRef === studyRef);
+          if (sameStudy) return false;
+          const sameParadigm = Boolean(paradigm && ep.paradigm && ep.paradigm === paradigm);
+          if (sameParadigm) {
+            const existFamily = typeof ep.strategyFamily === 'string' && ep.strategyFamily.trim() ? ep.strategyFamily.trim() : null;
+            // Fail closed if same (paradigm, strategyFamily) OR if either side omits strategyFamily within the same paradigm
+            if (!reqFamily || !existFamily || reqFamily === existFamily) return false;
+          }
+        }
+      }
+
+      let studyDoc = null;
+      if (studyRef) {
+        studyDoc = await tryRead(objects, { type: 'Study', id: studyRef });
+        if (!studyDoc) return false;
       }
       if (primaryEvaluationRef) {
         const evalDoc = await tryRead(objects, { type: 'EvaluationReport', id: primaryEvaluationRef });
         if (!evalDoc) return false;
+      }
+
+      // 4. Challengers (!isBaselineAnchor) MUST bind baselineProgramRef to a real comparable existing PlaybookProgram
+      if (isBaselineAnchor !== true) {
+        if (!baselineProgramRef || typeof baselineProgramRef !== 'string') return false;
+        const baseDoc = await tryRead(objects, { type: 'PlaybookProgram', id: baselineProgramRef });
+        if (!baseDoc) return false;
+        const bp = baseDoc.properties ?? {};
+
+        // Paradigm comparability (fail closed on missing or mismatched paradigm)
+        if (paradigm) {
+          if (!bp.paradigm || bp.paradigm !== paradigm) return false;
+        }
+
+        // Strategy family comparability when both declare strategyFamily
+        const reqFamily = typeof strategyFamily === 'string' && strategyFamily.trim() ? strategyFamily.trim() : null;
+        const baseFamily = typeof bp.strategyFamily === 'string' && bp.strategyFamily.trim() ? bp.strategyFamily.trim() : null;
+        if (reqFamily && baseFamily && reqFamily !== baseFamily) return false;
+
+        // Study datasetFamily comparability when both reference studies with declared datasetFamily
+        if (studyDoc && bp.studyRef && bp.studyRef !== studyRef) {
+          const baseStudyDoc = await tryRead(objects, { type: 'Study', id: bp.studyRef });
+          const reqDsFam = studyDoc.properties?.datasetFamily;
+          const baseDsFam = baseStudyDoc?.properties?.datasetFamily;
+          if (reqDsFam && baseDsFam && reqDsFam !== baseDsFam) return false;
+        }
+
+        // Universe comparability when both declare targetUnderlyingRefs and are not in the exact same Study
+        const reqUnderlyings = Array.isArray(targetUnderlyingRefs) ? targetUnderlyingRefs.filter(Boolean) : [];
+        const baseUnderlyings = Array.isArray(bp.targetUnderlyingRefs) ? bp.targetUnderlyingRefs.filter(Boolean) : [];
+        const sameStudy = Boolean(studyRef && bp.studyRef && studyRef === bp.studyRef);
+        if (!sameStudy && reqUnderlyings.length > 0 && baseUnderlyings.length > 0) {
+          const baseSet = new Set(baseUnderlyings);
+          if (!reqUnderlyings.some((u) => baseSet.has(u))) return false;
+        }
       }
       return true;
     },
@@ -645,24 +1112,46 @@ export function createGuards({ machineryTransitions = {} } = {}) {
   async ProgramAddressesActiveDirectives({ addressedDirectiveRefs }, { objects }) {
     const addressed = new Set(addressedDirectiveRefs ?? []);
     // Push array exclusion into SQL filter so principals holding SEALED_HOLDOUT do not taint unmarked programs.
-    const all = await queryAll(objects, {
-      type: 'LearningDirective',
-      where: { status: 'active' },
-      filter: {
-        op: 'all',
-        predicates: [
-          { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'SEALED_HOLDOUT' } },
-          { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'FOLD_VALIDATION' } },
-        ],
-      },
-    });
-    const unmarkedActive = all.filter((item) => {
+    const [allDirectives, unmarkedSplits] = await Promise.all([
+      queryAll(objects, {
+        type: 'LearningDirective',
+        where: { status: 'active' },
+        filter: UNMARKED_SQL_FILTER_GUARD,
+      }),
+      queryAll(objects, {
+        type: 'ValidationSplit',
+        filter: UNMARKED_SQL_FILTER_GUARD,
+      }),
+    ]);
+    const restrictedUnmarkedSplitIds = [];
+    const {
+      digests: boundaryRestrictedDigests,
+      hasCorruptedProjection: hasCorruptedBoundaryProjection,
+    } = collectVerifiedBoundaryRestrictedDigests(unmarkedSplits);
+    if (hasCorruptedBoundaryProjection) return false;
+    for (const sp of unmarkedSplits) {
+      const p = sp.properties ?? {};
+      const sid = sp.ref?.id ?? p.splitId;
+      if (!sid || p.role === 'boundary_projection') continue;
+      if (!PERMITTED_RESEARCH_SPLIT_ROLES_GUARD.has(p.role) || hasRestrictedMarkingGuard(p) || HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(sid)) {
+        restrictedUnmarkedSplitIds.push(sid);
+      }
+    }
+    const eligibleActive = allDirectives.filter((item) => {
       const p = item.properties ?? item;
+      const id = item.ref?.id ?? p.directiveId;
       const marks = p.markings ?? [];
       const comps = p.dataClassification?.compartments ?? [];
-      return marks.length === 0 && comps.length === 0;
+      if (marks.length > 0 || comps.length > 0) return false;
+      // Parity with ListEligibleResearchDirectives: never require addressing quarantined/leaked directives!
+      if (QUARANTINED_DIRECTIVE_IDS_GUARD.has(id)) return false;
+      const blob = [id, p.title, p.scope, p.summary, p.falsifiedClaim].filter(Boolean).join('\n');
+      if (CONTAMINATED_REFS_RE_GUARD.test(blob) || SEALED_LEAKAGE_TEXT_RE_GUARD.test(blob)) return false;
+      if (textReferencesRestrictedDigest(blob, boundaryRestrictedDigests)) return false;
+      if (restrictedUnmarkedSplitIds.some((sid) => sid.length >= 6 && blob.includes(sid))) return false;
+      return true;
     });
-    return unmarkedActive.every((item) => addressed.has(item.ref?.id ?? item.properties?.directiveId));
+    return eligibleActive.every((item) => addressed.has(item.ref?.id ?? item.properties?.directiveId));
   },
 
   async MandateApprovalIsEligible({ mandate }, { objects, principal }) {
@@ -749,6 +1238,59 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       if (!approver || approver.startsWith('org:')) return false;
       if (owner && approver === owner) return false;
     }
+    if (toState === 'Executing' || toState === 'RunningOnCloud') {
+      const [allSplits, allStudies] = await Promise.all([
+        queryAll(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
+        queryAll(objects, { type: 'Study' }),
+      ]);
+      const studyFamilyById = new Map();
+      for (const st of allStudies) {
+        const id = st.ref?.id ?? st.properties?.studyId;
+        if (id && st.properties?.datasetFamily) studyFamilyById.set(id, st.properties.datasetFamily);
+      }
+      const studySearchSplits = allSplits.filter(
+        (sp) => sp.properties?.studyRef === study.id && ['train', 'inner_dev', 'validation'].includes(sp.properties?.role),
+      );
+      if (studySearchSplits.length > 0) {
+        for (const sp of studySearchSplits) {
+          const sid = sp.ref?.id ?? sp.properties?.splitId;
+          const fam = sp.properties?.datasetFamily ?? doc.properties?.datasetFamily ?? null;
+          const boundaryRes = resolveDatasetBoundaryProjection(fam, allSplits);
+          if (!boundaryRes.ok) return false;
+          if (splitWindowViolatesHoldoutGuard(sp.properties?.rangeFrom, sp.properties?.rangeTo, fam, allSplits, studyFamilyById, {
+            purgeGapSeconds: DEFAULT_PURGE_GAP_SECONDS_GUARD,
+            excludeSplitId: sid,
+            checkContaminated: true,
+            dynamicProtectedWindows: boundaryRes.windows,
+          })) {
+            return false;
+          }
+        }
+      } else {
+        const studyFamily = typeof doc.properties?.datasetFamily === 'string' && doc.properties.datasetFamily.trim()
+          ? doc.properties.datasetFamily.trim()
+          : null;
+        const boundaryRes = resolveDatasetBoundaryProjection(studyFamily, allSplits);
+        if (!boundaryRes.ok) return false;
+        if (doc.properties?.periodFrom && doc.properties?.periodTo) {
+          const otherHoldoutSplits = allSplits.filter((sp) => sp.properties?.studyRef !== study.id);
+          if (splitWindowViolatesHoldoutGuard(
+            doc.properties.periodFrom,
+            doc.properties.periodTo,
+            studyFamily,
+            otherHoldoutSplits,
+            studyFamilyById,
+            {
+              purgeGapSeconds: DEFAULT_PURGE_GAP_SECONDS_GUARD,
+              checkContaminated: true,
+              dynamicProtectedWindows: boundaryRes.windows,
+            },
+          )) {
+            return false;
+          }
+        }
+      }
+    }
     return true;
   },
 
@@ -830,6 +1372,89 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     }
     const existingObs = await objects.follow(decision, 'observation');
     if (existingObs.some((item) => item.ref.id !== observation.id)) return false;
+
+    // Strict domain separation between research decision evaluation and trading PnL
+    const isResearchDecision = dp.decisionDomain === 'research_evaluation' || dp.decisionKind === 'ResearchDecisionLoop';
+    const isTradingDecision = dp.decisionDomain === 'trading_pnl'
+      || dp.decisionKind === 'MandatePromotionDecisionLoop'
+      || dp.decisionKind === 'PortfolioRiskDecisionLoop';
+    const hasResearchObsLinkage = Boolean(op.studyRef || op.evaluationReportRef || op.splitRef)
+      && !op.mandateRef && !op.telemetryRef;
+    const isResearchObs = op.observationDomain === 'research_evaluation';
+    const isTradingObs = op.observationDomain === 'trading_pnl'
+      || (!op.observationDomain && Boolean(op.mandateRef || op.telemetryRef) && !op.studyRef && !op.evaluationReportRef && !op.splitRef);
+
+    if (isTradingDecision && (isResearchObs || (!op.observationDomain && hasResearchObsLinkage))) return false;
+    if (!isResearchDecision && (isResearchObs || (!op.observationDomain && hasResearchObsLinkage))) return false;
+
+    if (isResearchDecision) {
+      // Reject trading PnL / unlinked Paper observations fail-closed
+      if (isTradingObs || !isResearchObs) return false;
+      if (op.mandateRef || op.telemetryRef) return false;
+      if (!dp.studyRef || !op.studyRef || op.studyRef !== dp.studyRef) return false;
+      if (!op.evaluationReportRef || !op.splitRef) return false;
+      if (dp.evaluationReportRef && dp.evaluationReportRef !== op.evaluationReportRef) return false;
+      if (dp.splitRef && dp.splitRef !== op.splitRef) return false;
+
+      const obsText = [op.evidence, JSON.stringify(op.metrics ?? {})].filter(Boolean).join('\n');
+      if (SEALED_LEAKAGE_TEXT_RE_GUARD.test(obsText)) return false;
+
+      const [studyDoc, evalDoc, splitDoc, allSplits, allStudies] = await Promise.all([
+        tryRead(objects, { type: 'Study', id: dp.studyRef }),
+        tryRead(objects, { type: 'EvaluationReport', id: op.evaluationReportRef }),
+        tryRead(objects, { type: 'ValidationSplit', id: op.splitRef }),
+        queryAll(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
+        queryAll(objects, { type: 'Study' }),
+      ]);
+      if (!studyDoc || !evalDoc || !splitDoc) return false;
+
+      const ep = evalDoc.properties ?? {};
+      const sp = splitDoc.properties ?? {};
+      if (!ep.studyRef || ep.studyRef !== dp.studyRef) return false;
+      // Strict non-borrowing lineage: EvaluationReport MUST declare its own splitRef matching op.splitRef
+      if (typeof ep.splitRef !== 'string' || !ep.splitRef.trim() || ep.splitRef !== op.splitRef) return false;
+
+      const evalMarks = [...(ep.markings ?? []), ...(ep.dataClassification?.compartments ?? [])];
+      if (evalMarks.some((m) => RESTRICTED_MARKINGS_GUARD.has(m))) return false;
+      const evalText = [op.evaluationReportRef, ep.title, ep.protocolVersion].filter(Boolean).join('\n');
+      if (SEALED_LEAKAGE_TEXT_RE_GUARD.test(evalText)) return false;
+
+      // Require verified pre_all_costs accounting identity on linked research EvaluationReport
+      if (ep.metrics?.grossAccountingBasis !== 'pre_all_costs') return false;
+      if (!verifyEvaluationCostIdentityGuard(ep.metrics, ep.costBreakdown)) return false;
+
+      // Anti-spoofing: DecisionObservation.metrics (when present) MUST match authoritative EvaluationReport.metrics
+      if (!observationMetricsMatchEvaluationReportGuard(ep, op.metrics).ok) return false;
+
+      // Permitted split allowlist: ONLY train / inner_dev with zero markings, explicit matching studyRef & datasetFamily, and zero holdout/contaminated overlap
+      if (!PERMITTED_RESEARCH_SPLIT_ROLES_GUARD.has(sp.role)) return false;
+      if (HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(op.splitRef)) return false;
+      const splitMarks = [...(sp.markings ?? []), ...(sp.dataClassification?.compartments ?? [])];
+      if (splitMarks.some((m) => RESTRICTED_MARKINGS_GUARD.has(m))) return false;
+      if (typeof sp.studyRef !== 'string' || !sp.studyRef.trim() || sp.studyRef !== dp.studyRef) return false;
+
+      const splitFamily = typeof sp.datasetFamily === 'string' && sp.datasetFamily.trim() ? sp.datasetFamily.trim() : null;
+      const studyFamily = typeof studyDoc.properties?.datasetFamily === 'string' && studyDoc.properties.datasetFamily.trim()
+        ? studyDoc.properties.datasetFamily.trim()
+        : null;
+      if (!splitFamily || !studyFamily || splitFamily !== studyFamily) return false;
+
+      const studyFamilyById = new Map();
+      for (const st of allStudies) {
+        const sid = st.ref?.id ?? st.properties?.studyId;
+        if (sid && st.properties?.datasetFamily) studyFamilyById.set(sid, st.properties.datasetFamily);
+      }
+      const boundaryRes = resolveDatasetBoundaryProjection(splitFamily, allSplits);
+      if (!boundaryRes.ok) return false;
+      if (splitWindowViolatesHoldoutGuard(sp.rangeFrom, sp.rangeTo, splitFamily, allSplits, studyFamilyById, {
+        purgeGapSeconds: DEFAULT_PURGE_GAP_SECONDS_GUARD,
+        excludeSplitId: op.splitRef,
+        checkContaminated: true,
+        dynamicProtectedWindows: boundaryRes.windows,
+      })) {
+        return false;
+      }
+    }
     return true;
   },
   };

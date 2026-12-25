@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.10.0",
-  "digest": "73da6055bd13730ab99880be10fbff2f94140346c249a71f41d2c3b62334a694",
+  "digest": "cd0a9a8a2c50aa40c485a35e9a87aa8d594a657d335574ed0bcb3de96a32a753",
   "document": {
     "id": "MondayV3",
     "version": "3.10.0",
@@ -1022,6 +1022,16 @@
           "grossReturnBps": {
             "type": "number"
           },
+          "grossAccountingBasis": {
+            "type": "string",
+            "enum": [
+              "pre_all_costs",
+              "post_slippage_legacy"
+            ]
+          },
+          "realizedSlippageBps": {
+            "type": "number"
+          },
           "netPnl": {
             "valueType": {
               "name": "SignedDecimalString",
@@ -1097,6 +1107,8 @@
         "renderHints": {
           "label_netReturnBps": "累计净收益 (bps)",
           "label_grossReturnBps": "累计毛收益 (bps)",
+          "label_grossAccountingBasis": "毛收益会计口径",
+          "label_realizedSlippageBps": "实测实现滑点与点差 (bps)",
           "label_netPnl": "净盈亏额",
           "label_quoteAsset": "计价币种",
           "label_sharpe": "夏普比率",
@@ -1932,23 +1944,29 @@
           "ValidationSplit",
           "PlaybookProgram",
           "LearningDirective",
+          "DecisionLog",
+          "DecisionObservation",
           "MarketRegime",
           "Opportunity",
           "RiskPolicy",
-          "OperationalReview"
+          "OperationalReview",
+          "OntologyScenario"
         ],
         "interfaces": [
           "EvidenceBacked",
           "Reviewable",
           "ProcessLog",
-          "DecisionRecord"
+          "DecisionRecord",
+          "Scenario"
         ],
         "actions": [
           "CreateStudy",
           "AdvanceStudyState",
+          "RegisterValidationSplit",
           "RegisterPlaybookProgram",
           "CreateLearningDirective",
           "OpenOperationalReview",
+          "SubmitScenarioReview",
           "RelateV3DomainRecords"
         ],
         "functions": [
@@ -1958,6 +1976,10 @@
           "QueryEvidenceLineage",
           "QueryProcessTransitions",
           "QueryActiveLearningDirectives",
+          "ListEligibleResearchDirectives",
+          "ListEligibleResearchFeedback",
+          "ValidateFactorAstContract",
+          "MatchResearchDecision",
           "InspectPredictionResearchDirectives",
           "EvaluateMultipleTestingGate",
           "RecommendNextResearchAxis"
@@ -2026,6 +2048,8 @@
         ],
         "actions": [
           "AdvanceStudyState",
+          "RegisterValidationSplit",
+          "RegisterProtectedWindowBoundary",
           "RecordProgramEvaluationAttestation",
           "ConfirmTradingDecisionOutcome",
           "CreateLearningDirective",
@@ -2040,8 +2064,13 @@
           "InspectEvidenceLineage",
           "MatchTradingDecision",
           "EvaluateTradingDecisionOutcome",
+          "MatchResearchDecision",
+          "EvaluateResearchDecisionOutcome",
           "QueryProcessTransitions",
           "QueryActiveLearningDirectives",
+          "ListEligibleResearchDirectives",
+          "ListEligibleResearchFeedback",
+          "ValidateFactorAstContract",
           "InspectPredictionResearchDirectives",
           "EvaluateMultipleTestingGate",
           "RecommendNextResearchAxis"
@@ -2352,14 +2381,14 @@
       },
       {
         "apiName": "ResearchDecisionLoop",
-        "description": "在审阅 Study / EvaluationReport 研究方案时自动召回过往被证伪假设，并用独立盲测与纸面实测结果完成核验闭环",
+        "description": "在审阅 Study / EvaluationReport 研究方案时仅召回经许可 train/inner_dev 核验过的研究决策教训，并与交易盈亏（trading_pnl / Paper）观测严格隔离",
         "decisionType": "DecisionLog",
         "observationType": "DecisionObservation",
         "observationSource": "DecisionObservationSource",
         "observationLink": "observation",
         "adoptedFromLink": "adoptedFrom",
-        "matchFunction": "MatchTradingDecision",
-        "evaluateOutcomeFunction": "EvaluateTradingDecisionOutcome",
+        "matchFunction": "MatchResearchDecision",
+        "evaluateOutcomeFunction": "EvaluateResearchDecisionOutcome",
         "maxPriorLessons": 5,
         "verifyWindowSeconds": 1209600,
         "autoObserve": {
@@ -5245,6 +5274,30 @@
               "group": "剧本内核"
             }
           },
+          "strategyFamily": {
+            "description": "策略家族标识（用于同家族基准锚点可比性校验，防止跨家族错误绑定 baselineProgramRef）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false,
+            "renderHints": {
+              "label": "策略家族",
+              "group": "剧本内核"
+            }
+          },
+          "isBaselineAnchor": {
+            "description": "是否显式声明为基准对照锚点剧本（非锚点挑战者在已有基准时必须绑定 baselineProgramRef）",
+            "schema": {
+              "type": "boolean"
+            },
+            "required": false,
+            "renderHints": {
+              "label": "基准对照锚点",
+              "group": "剧本内核"
+            }
+          },
           "upstreamHealth": {
             "description": "上游数据快照、训练模型与独立评估健康状态（失效时自动沿图传染并阻断下游晋升）",
             "schema": {
@@ -5346,7 +5399,7 @@
             }
           },
           "factorAstJson": {
-            "description": "可由 Rust factor-dsl 直接执行的公式/公允价语法树 JSON（适用时）",
+            "description": "可由 Rust factor-dsl 直接执行的 FactorAst (Terminal/Call) 公式语法树 JSON（严禁混放策略配置）",
             "schema": {
               "type": "string",
               "minLength": 1,
@@ -5355,6 +5408,19 @@
             "required": false,
             "renderHints": {
               "label": "因子 AST 表达式",
+              "group": "编译与产物摘要"
+            }
+          },
+          "strategyConfigJson": {
+            "description": "策略非公式参数配置 JSON（与可执行因子 AST 严格单列，如持有期、阈值、仓位倍数与模型超参）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false,
+            "renderHints": {
+              "label": "策略配置参数 JSON",
               "group": "编译与产物摘要"
             }
           },
@@ -8898,6 +8964,19 @@
               "group": "数据与多云训练"
             }
           },
+          "datasetFamily": {
+            "description": "所属数据集家族标识（防止每日滚动快照哈希绕过跨课题防泄漏校验）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false,
+            "renderHints": {
+              "label": "数据集家族",
+              "group": "数据与多云训练"
+            }
+          },
           "inputSnapshotResourceIds": {
             "description": "引用的 Foundry 原生 InputSnapshot 数据快照资源 ID 列表",
             "schema": {
@@ -8959,7 +9038,7 @@
       {
         "apiName": "ValidationSplit",
         "displayName": "样本切分与盲测集",
-        "description": "冻结的训练集/验证集/封存盲测集时间窗切分，通过原生 classificationProperty 在引擎底层对投研智能体硬件级隐藏 SEALED_HOLDOUT",
+        "description": "冻结的训练集/验证集/封存盲测集时间窗切分及权威非敏感受保护边界投影（boundary_projection），通过原生 classificationProperty 在引擎底层对投研智能体硬件级隐藏 SEALED_HOLDOUT",
         "primaryKey": "splitId",
         "titleProperty": "title",
         "scope": "organization",
@@ -9035,7 +9114,8 @@
                 "inner_dev",
                 "validation",
                 "holdout",
-                "sealed_holdout"
+                "sealed_holdout",
+                "boundary_projection"
               ]
             },
             "required": true,
@@ -9077,6 +9157,19 @@
               "group": "切分边界"
             }
           },
+          "datasetFamily": {
+            "description": "所属数据集家族标识（跨课题防泄漏匹配键，缺失时按全局 fail-closed 校验）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false,
+            "renderHints": {
+              "label": "数据集家族",
+              "group": "切分边界"
+            }
+          },
           "rule": {
             "description": "切分防泄漏规则与间隔（Purge/Embargo）说明",
             "schema": {
@@ -9101,6 +9194,125 @@
             "renderHints": {
               "label": "绑定数据快照 ID",
               "group": "证据与密级"
+            }
+          },
+          "boundaryProjectionVersion": {
+            "description": "受保护时间窗边界投影契约版本（仅 role=boundary_projection 使用）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": false,
+            "renderHints": {
+              "label": "边界投影契约版本",
+              "group": "受保护边界投影"
+            }
+          },
+          "boundaryAuthorityProducer": {
+            "description": "边界投影权威签发方（仅允许 proerror77/monday、independent-evaluator、operator）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": false,
+            "renderHints": {
+              "label": "边界投影签发方",
+              "group": "受保护边界投影"
+            }
+          },
+          "boundaryCompleteness": {
+            "description": "边界投影完整度（仅 complete 可通过门禁；partial/unknown 一律 fail-closed）",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "complete",
+                "partial",
+                "unknown"
+              ]
+            },
+            "required": false,
+            "renderHints": {
+              "label": "边界投影完整度",
+              "group": "受保护边界投影"
+            }
+          },
+          "boundaryGeneratedAt": {
+            "description": "边界投影权威生成时间（UTC）",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "UtcTimestamp",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "边界生成时间",
+              "group": "受保护边界投影"
+            }
+          },
+          "boundaryExpiresAt": {
+            "description": "边界投影有效截止时间（UTC，过期即 fail-closed 阻断）",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "UtcTimestamp",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "边界失效时间",
+              "group": "受保护边界投影"
+            }
+          },
+          "protectedWindowCount": {
+            "description": "受保护时间窗区间条目精确计数（必须等于 protectedWindowsJson 长度）",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": false,
+            "renderHints": {
+              "label": "受保护窗口数",
+              "group": "受保护边界投影"
+            }
+          },
+          "protectedWindowsJson": {
+            "description": "非敏感受保护时间窗边界列表 JSON（仅含 windowId/role/rangeFrom/rangeTo/purgeGapSeconds，零盲测指标）",
+            "schema": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 65536
+            },
+            "required": false,
+            "renderHints": {
+              "label": "受保护时间窗边界 JSON",
+              "group": "受保护边界投影"
+            }
+          },
+          "restrictedRefDigestsJson": {
+            "description": "受限切分与评估报告 ID 的 SHA-256 摘要集合 JSON（零读取机密行阻断泄漏引用）",
+            "schema": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 65536
+            },
+            "required": false,
+            "renderHints": {
+              "label": "受限引用摘要集 JSON",
+              "group": "受保护边界投影"
+            }
+          },
+          "boundaryIntegrityDigest": {
+            "description": "边界投影规范化载荷的确定性 SHA-256 完整性摘要",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "边界完整性 SHA-256",
+              "group": "受保护边界投影"
             }
           },
           "dataClassification": {
@@ -9319,6 +9531,45 @@
             "required": false,
             "renderHints": {
               "label": "被评估模型产物 ID",
+              "group": "评估结论"
+            }
+          },
+          "restatesReportId": {
+            "description": "本报告所重述的原始不可变评估报告 ID（保留原报告不覆盖）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false,
+            "renderHints": {
+              "label": "重述原报告 ID",
+              "group": "评估结论"
+            }
+          },
+          "restatementBasis": {
+            "description": "重述会计口径说明（如 pre_all_costs_reconciliation_v36）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false,
+            "renderHints": {
+              "label": "重述口径说明",
+              "group": "评估结论"
+            }
+          },
+          "reconciliationMethod": {
+            "description": "重述对账证据等级与方法（显式区分逐笔未封存回放与模型代数边界）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false,
+            "renderHints": {
+              "label": "对账证据方法",
               "group": "评估结论"
             }
           },
@@ -9583,7 +9834,7 @@
       {
         "apiName": "DecisionObservation",
         "displayName": "决策事后观测",
-        "description": "四眼审批决策生效后，从前线 Rust 驻场遥测或独立盲测回传的事后客观表现证据，用于闭环核验当初决策对错",
+        "description": "四眼审批决策生效后，从前线 Rust 驻场遥测或受控内部研究评估回传的事后客观表现证据，严格按 observationDomain 隔离研究评估与交易盈亏",
         "primaryKey": "id",
         "titleProperty": "title",
         "scope": "organization",
@@ -9628,7 +9879,7 @@
             }
           },
           "mandateRef": {
-            "description": "关联的前线驻场作战令",
+            "description": "关联的前线驻场作战令（仅交易盈亏观测使用）",
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
@@ -9651,7 +9902,7 @@
             }
           },
           "telemetryRef": {
-            "description": "支撑该观测的执行质量遥测记录",
+            "description": "支撑该观测的执行质量遥测记录（仅交易盈亏观测使用）",
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
@@ -9671,6 +9922,91 @@
               "backingLink": "DecisionObservationTelemetry",
               "label": "支撑执行遥测",
               "group": "关联关系"
+            }
+          },
+          "studyRef": {
+            "description": "关联的投研课题（仅研究决策观测使用）",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "backing-key"
+              }
+            ],
+            "renderHints": {
+              "hidden": true,
+              "navName": "study",
+              "targetType": "Study",
+              "cardinality": "one",
+              "backingLink": "DecisionObservationStudy",
+              "label": "关联投研课题",
+              "group": "关联关系"
+            }
+          },
+          "evaluationReportRef": {
+            "description": "支撑研究决策核验的评估报告（仅研究决策观测使用）",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "backing-key"
+              }
+            ],
+            "renderHints": {
+              "hidden": true,
+              "navName": "evaluationReport",
+              "targetType": "EvaluationReport",
+              "cardinality": "one",
+              "backingLink": "DecisionObservationEvaluation",
+              "label": "关联评估报告",
+              "group": "关联关系"
+            }
+          },
+          "splitRef": {
+            "description": "支撑研究决策核验的样本切分（仅限未污染 train/inner_dev）",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "backing-key"
+              }
+            ],
+            "renderHints": {
+              "hidden": true,
+              "navName": "split",
+              "targetType": "ValidationSplit",
+              "cardinality": "one",
+              "backingLink": "DecisionObservationSplit",
+              "label": "关联样本切分",
+              "group": "关联关系"
+            }
+          },
+          "observationDomain": {
+            "description": "决策观测所属治理域（严格区分研究假设评估与交易盈亏观测，防止无关联 Paper 记录进入研究反馈）",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "research_evaluation",
+                "trading_pnl"
+              ]
+            },
+            "required": false,
+            "renderHints": {
+              "label": "观测治理域",
+              "group": "事后观测指标",
+              "prominent": true
             }
           },
           "decisionId": {
@@ -9763,7 +10099,7 @@
       {
         "apiName": "DecisionLog",
         "displayName": "四眼审批决策档案",
-        "description": "每次 Scenario 沙箱推演获四眼审批通过时自动生成的决策闭环档案：挂载预期指标、追踪事后观测并将经验回灌制度记忆",
+        "description": "每次 Scenario 沙箱推演获四眼审批通过时自动生成的决策闭环档案：严格按 decisionDomain 区分研究决策评估与交易盈亏执行决策",
         "primaryKey": "id",
         "titleProperty": "name",
         "scope": "organization",
@@ -9853,6 +10189,52 @@
               "group": "关联关系"
             }
           },
+          "evaluationReportRef": {
+            "description": "关联的研究评估报告（仅研究决策使用）",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "backing-key"
+              }
+            ],
+            "renderHints": {
+              "hidden": true,
+              "navName": "evaluationReport",
+              "targetType": "EvaluationReport",
+              "cardinality": "one",
+              "backingLink": "DecisionLogEvaluation",
+              "label": "关联评估报告",
+              "group": "关联关系"
+            }
+          },
+          "splitRef": {
+            "description": "关联的研究样本切分（仅研究决策使用）",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "backing-key"
+              }
+            ],
+            "renderHints": {
+              "hidden": true,
+              "navName": "split",
+              "targetType": "ValidationSplit",
+              "cardinality": "one",
+              "backingLink": "DecisionLogSplit",
+              "label": "关联样本切分",
+              "group": "关联关系"
+            }
+          },
           "observationRef": {
             "description": "关联事后独立实测观测",
             "schema": {
@@ -9897,6 +10279,22 @@
               "backingLink": "DecisionLogAdoptedFrom",
               "label": "采纳过往决策",
               "group": "关联关系"
+            }
+          },
+          "decisionDomain": {
+            "description": "决策档案所属治理域（严格区分研究假设评估与交易盈亏决策）",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "research_evaluation",
+                "trading_pnl"
+              ]
+            },
+            "required": false,
+            "renderHints": {
+              "label": "决策治理域",
+              "group": "事前审批档案",
+              "prominent": true
             }
           },
           "state": {
@@ -14506,7 +14904,7 @@
       },
       {
         "apiName": "DecisionObservationMandate",
-        "description": "关联的前线驻场作战令",
+        "description": "关联的前线驻场作战令（仅交易盈亏观测使用）",
         "from": {
           "type": "DecisionObservation",
           "name": "mandate",
@@ -14520,7 +14918,7 @@
       },
       {
         "apiName": "DecisionObservationTelemetry",
-        "description": "支撑该观测的执行质量遥测记录",
+        "description": "支撑该观测的执行质量遥测记录（仅交易盈亏观测使用）",
         "from": {
           "type": "DecisionObservation",
           "name": "telemetry",
@@ -14528,6 +14926,48 @@
         },
         "to": {
           "type": "ExecutionTelemetry",
+          "name": "decisionObservations",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "DecisionObservationStudy",
+        "description": "关联的投研课题（仅研究决策观测使用）",
+        "from": {
+          "type": "DecisionObservation",
+          "name": "study",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "Study",
+          "name": "decisionObservations",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "DecisionObservationEvaluation",
+        "description": "支撑研究决策核验的评估报告（仅研究决策观测使用）",
+        "from": {
+          "type": "DecisionObservation",
+          "name": "evaluationReport",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "EvaluationReport",
+          "name": "decisionObservations",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "DecisionObservationSplit",
+        "description": "支撑研究决策核验的样本切分（仅限未污染 train/inner_dev）",
+        "from": {
+          "type": "DecisionObservation",
+          "name": "split",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "ValidationSplit",
           "name": "decisionObservations",
           "cardinality": "many"
         }
@@ -14556,6 +14996,34 @@
         },
         "to": {
           "type": "TradingMandate",
+          "name": "decisionLogs",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "DecisionLogEvaluation",
+        "description": "关联的研究评估报告（仅研究决策使用）",
+        "from": {
+          "type": "DecisionLog",
+          "name": "evaluationReport",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "EvaluationReport",
+          "name": "decisionLogs",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "DecisionLogSplit",
+        "description": "关联的研究样本切分（仅研究决策使用）",
+        "from": {
+          "type": "DecisionLog",
+          "name": "split",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "ValidationSplit",
           "name": "decisionLogs",
           "cardinality": "many"
         }
@@ -15676,7 +16144,7 @@
       },
       {
         "apiName": "InspectHoldoutWindow",
-        "description": "检查指定研究课题下目标时间区间是否与已冻结的盲测集（holdout / sealed_holdout）发生重叠",
+        "description": "跨全本体同 datasetFamily（或全局缺省 fail-closed）检查目标时间区间是否与已冻结的盲测集（holdout / sealed_holdout）或污染窗口发生重叠或破坏 Purge 间隔",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -15714,6 +16182,16 @@
             "rangeTo": {
               "type": "string",
               "format": "date-time"
+            },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "purgeGapSeconds": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2592000
             }
           }
         },
@@ -15729,9 +16207,122 @@
         "dependencies": {
           "objectTypes": [
             "Study",
-            "ValidationSplit"
+            "ValidationSplit",
+            "EvaluationReport"
           ]
         }
+      },
+      {
+        "apiName": "ListEligibleResearchDirectives",
+        "description": "列出可供投研智能体安全消费的无标记生效教训，前置白名单隔离 SEALED_HOLDOUT/FOLD_VALIDATION、历史泄漏指令、污染窗口与独立验证/盲测衍生摘要",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "scope": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          }
+        },
+        "returns": {
+          "type": "object"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "research-quarantine"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "LearningDirective",
+            "ValidationSplit",
+            "EvaluationReport",
+            "Study"
+          ]
+        }
+      },
+      {
+        "apiName": "ListEligibleResearchFeedback",
+        "description": "投研检索与外环统计前置白名单门禁：仅许可经核验、无标记、无重叠污染的 train/inner_dev 评估报告、研究决策闭环记录与洁净历史教训进入召回与 Bandit 统计（硬阻断未知来源、污染重叠、independent_val/holdout/sealed_holdout、衍生盲测摘要与无关联 Paper/交易盈亏记录）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "paradigm": {
+              "type": "string",
+              "enum": [
+                "trend_alpha",
+                "cross_arb_carry",
+                "hft_microstructure",
+                "onchain_mev",
+                "prediction_parity",
+                "risk_rebalance"
+              ]
+            },
+            "scope": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          }
+        },
+        "returns": {
+          "type": "object"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "research-containment-query"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Study",
+            "ValidationSplit",
+            "EvaluationReport",
+            "DecisionLog",
+            "DecisionObservation",
+            "LearningDirective"
+          ]
+        }
+      },
+      {
+        "apiName": "ValidateFactorAstContract",
+        "description": "按 proerror77/monday Rust factor-dsl FactorAst (Terminal/Call) 精确 serde 契约校验可执行因子 AST 与单列策略配置 JSON",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "factorAstJson"
+          ],
+          "properties": {
+            "factorAstJson": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "strategyConfigJson": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "requireLiveCapability": {
+              "type": "boolean"
+            }
+          }
+        },
+        "returns": {
+          "type": "object"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "factor-ast-validation"
+          }
+        ]
       },
       {
         "apiName": "SimulateOpportunitySensitivity",
@@ -16190,7 +16781,7 @@
       },
       {
         "apiName": "RecommendNextResearchAxis",
-        "description": "OAG 外环研究方向调度器（Beta-UCB / 确定性种子 Thompson Bandit）：基于无盲测泄漏标记的 Study、EvaluationReport 与已核验 DecisionLog 派生六大外环维度后验胜率，并强制维护无引导对照臂（unguided_control）比例（绝不读取 SEALED_HOLDOUT / FOLD_VALIDATION 反馈）",
+        "description": "OAG 外环研究方向调度器（Beta-UCB / 确定性种子 Thompson Bandit）：严格执行前置白名单门禁，仅许可无污染且已登记的 train/inner_dev 研究评估与已核验研究决策（research_evaluation）进入统计与召回，硬阻断未知来源、污染重叠、independent_val/holdout/sealed_holdout 及无关联 Paper/交易盈亏记录",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -16239,8 +16830,11 @@
         "dependencies": {
           "objectTypes": [
             "Study",
+            "ValidationSplit",
             "EvaluationReport",
-            "DecisionLog"
+            "DecisionLog",
+            "DecisionObservation",
+            "LearningDirective"
           ]
         }
       },
@@ -16634,7 +17228,7 @@
       },
       {
         "apiName": "MatchTradingDecision",
-        "description": "原生 DecisionPolicy 匹配函数：将审阅中的 Scenario 自动归类到派发晋升、组合风控或投研决策记忆桶",
+        "description": "原生交易盈亏 DecisionPolicy 匹配函数：仅将 MandatePromotionDecisionLoop / PortfolioRiskDecisionLoop 的交易/风控 Scenario 归类为 trading_pnl 决策记忆桶（与研究决策严格隔离）",
         "parameters": {
           "type": "object",
           "properties": {
@@ -16669,7 +17263,7 @@
       },
       {
         "apiName": "EvaluateTradingDecisionOutcome",
-        "description": "原生 DecisionPolicy 事后评估函数：比对四眼审批预期阈值与前线实测 DecisionObservation 指标",
+        "description": "原生交易盈亏 DecisionPolicy 事后评估函数：仅比对交易/风控四眼审批预期阈值与前线交易盈亏 DecisionObservation 指标（拒绝研究域记录串域）",
         "parameters": {
           "type": "object",
           "properties": {
@@ -16698,6 +17292,84 @@
         }
       },
       {
+        "apiName": "MatchResearchDecision",
+        "description": "原生研究决策 DecisionPolicy 匹配函数：仅匹配 ResearchDecisionLoop 下的 Study / EvaluationReport 研究方案，写入 decisionDomain=research_evaluation 并阻断 TradingMandate 交易盈亏串域",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "policy": {
+              "type": "string"
+            },
+            "owner": {
+              "type": "string"
+            },
+            "reviewer": {
+              "type": "string"
+            },
+            "review": {
+              "type": "object"
+            }
+          }
+        },
+        "returns": {
+          "type": "object"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "decision-policy-match"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Study",
+            "PlaybookProgram",
+            "EvaluationReport",
+            "ValidationSplit"
+          ],
+          "interfaceTypes": [
+            "DecisionRecord"
+          ]
+        }
+      },
+      {
+        "apiName": "EvaluateResearchDecisionOutcome",
+        "description": "原生研究决策事后评估函数：强校验 research_evaluation 域、关联 Study、通过 pre_all_costs 恒等式校验的 EvaluationReport 及洁净 train/inner_dev ValidationSplit，fail-closed 拒绝无关联 Paper / trading_pnl 记录",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "decision": {
+              "type": "object"
+            },
+            "observation": {
+              "type": "object"
+            }
+          }
+        },
+        "returns": {
+          "type": "object"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "decision-policy-eval"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Study",
+            "EvaluationReport",
+            "ValidationSplit",
+            "DecisionLog",
+            "DecisionObservation"
+          ],
+          "interfaceTypes": [
+            "DecisionRecord",
+            "DecisionOutcomeObservation"
+          ]
+        }
+      },
+      {
         "apiName": "CanCreateGovernanceRecord",
         "description": "校验新建治理对象主键归属治理可写命名空间（严禁使用 src:/sync:/ledger:/rollup:/mirror: 只读源管道前缀）",
         "parameters": {
@@ -16710,6 +17382,41 @@
             "id": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ]
+      },
+      {
+        "apiName": "CanCreateStudy",
+        "description": "校验新建 Study 主键属治理可写命名空间，且强制提供有效非空的 paradigm、hypothesisAxis 与 researchAllocationMode（兼容历史只读 legacy Study，绝不猜测回填）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "studyId"
+          ],
+          "properties": {
+            "studyId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "paradigm": {
+              "type": "string"
+            },
+            "hypothesisAxis": {
+              "type": "string"
+            },
+            "researchAllocationMode": {
+              "type": "string"
             }
           }
         },
@@ -16761,7 +17468,7 @@
       },
       {
         "apiName": "CanCreateLearningDirective",
-        "description": "校验新建历史教训指令主键属治理命名空间、markings 与 dataClassification.compartments 一致且不自带 supersededByRef",
+        "description": "校验新建历史教训指令主键属治理命名空间、markings 与 dataClassification.compartments 一致、不自带 supersededByRef，且无标记教训严禁引用 SEALED_HOLDOUT 报告/切分或嵌入盲测泄漏载荷",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -16775,9 +17482,277 @@
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
             },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "scope": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "summary": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "falsifiedClaim": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
             "supersededByRef": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "dataClassification": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "sensitivity",
+                "compartments"
+              ],
+              "properties": {
+                "sensitivity": {
+                  "type": "string",
+                  "enum": [
+                    "PUBLIC",
+                    "INTERNAL",
+                    "CONFIDENTIAL",
+                    "RESTRICTED"
+                  ]
+                },
+                "compartments": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "FOLD_VALIDATION",
+                      "SEALED_HOLDOUT"
+                    ]
+                  },
+                  "uniqueItems": true
+                }
+              }
+            },
+            "markings": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "FOLD_VALIDATION",
+                  "SEALED_HOLDOUT"
+                ]
+              },
+              "uniqueItems": true
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "EvaluationReport",
+            "ValidationSplit",
+            "Study"
+          ]
+        }
+      },
+      {
+        "apiName": "CanRegisterValidationSplit",
+        "description": "跨全本体校验新建样本切分是否存在跨课题 datasetFamily 盲测重叠、Purge 间隔破坏或污染窗口重叠",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "splitId",
+            "role",
+            "rangeFrom",
+            "rangeTo",
+            "dataClassification",
+            "markings"
+          ],
+          "properties": {
+            "splitId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "studyRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "role": {
+              "type": "string",
+              "enum": [
+                "train",
+                "inner_dev",
+                "validation",
+                "holdout",
+                "sealed_holdout"
+              ]
+            },
+            "rangeFrom": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "rangeTo": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "purgeGapSeconds": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2592000
+            },
+            "dataClassification": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "sensitivity",
+                "compartments"
+              ],
+              "properties": {
+                "sensitivity": {
+                  "type": "string",
+                  "enum": [
+                    "PUBLIC",
+                    "INTERNAL",
+                    "CONFIDENTIAL",
+                    "RESTRICTED"
+                  ]
+                },
+                "compartments": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "FOLD_VALIDATION",
+                      "SEALED_HOLDOUT"
+                    ]
+                  },
+                  "uniqueItems": true
+                }
+              }
+            },
+            "markings": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "FOLD_VALIDATION",
+                  "SEALED_HOLDOUT"
+                ]
+              },
+              "uniqueItems": true
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Study",
+            "ValidationSplit"
+          ]
+        }
+      },
+      {
+        "apiName": "CanRegisterProtectedWindowBoundary",
+        "description": "校验权威角色发布的非敏感受保护时间窗边界投影（零敏感载荷、无标记 INTERNAL/PUBLIC、完整未过期、通过规范化 SHA-256 摘要核验，严禁 research-agent 伪造）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "boundaryId",
+            "datasetFamily",
+            "boundaryProjectionVersion",
+            "boundaryAuthorityProducer",
+            "boundaryCompleteness",
+            "boundaryGeneratedAt",
+            "boundaryExpiresAt",
+            "protectedWindowCount",
+            "protectedWindowsJson",
+            "boundaryIntegrityDigest",
+            "dataClassification",
+            "markings"
+          ],
+          "properties": {
+            "boundaryId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "boundaryProjectionVersion": {
+              "type": "string",
+              "enum": [
+                "monday.protected_window_boundary.v1"
+              ]
+            },
+            "boundaryAuthorityProducer": {
+              "type": "string",
+              "enum": [
+                "proerror77/monday",
+                "independent-evaluator",
+                "operator"
+              ]
+            },
+            "boundaryCompleteness": {
+              "type": "string",
+              "enum": [
+                "complete",
+                "partial",
+                "unknown"
+              ]
+            },
+            "boundaryGeneratedAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "boundaryExpiresAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "protectedWindowCount": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "protectedWindowsJson": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 65536
+            },
+            "restrictedRefDigestsJson": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 65536
+            },
+            "boundaryIntegrityDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
             },
             "dataClassification": {
               "type": "object",
@@ -16910,6 +17885,34 @@
         }
       },
       {
+        "apiName": "VerifyEvaluationCostIdentity",
+        "description": "校验 pre_all_costs 口径评估报告的毛收益-总成本=净收益恒等式、分项摩擦加总恒等式及实测滑点一致性（向后兼容 legacy v3.5 post_slippage_legacy 报告）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "metrics"
+          ],
+          "properties": {
+            "metrics": {
+              "type": "object"
+            },
+            "costBreakdown": {
+              "type": "object"
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ]
+      },
+      {
         "apiName": "CanRecordProgramEvaluationAttestation",
         "description": "校验独立评估官向 PlaybookProgram 签发无泄漏盲测放行凭证的合法性（meets_objectives 必带 64 位 SHA-256 摘要，并强制校验多重检验 luck_bar/DSR 与 Challenger 相对 Champion 配对门禁）",
         "parameters": {
@@ -16996,7 +17999,7 @@
       },
       {
         "apiName": "CanRegisterPlaybookProgram",
-        "description": "校验新登记 PlaybookProgram 若绑定 studyRef、baselineProgramRef 或 primaryEvaluationRef，目标对象必须真实存在且 baselineProgramRef 不可指向自身",
+        "description": "校验新登记 PlaybookProgram：无条件禁止 baselineProgramRef 自引用、锚点不可带 baselineProgramRef、挑战者须绑定真实可比基准剧本、若含 factorAstJson 须通过 Rust FactorAst 契约校验且与 strategyConfigJson 单列",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -17007,6 +18010,25 @@
             "programId": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "paradigm": {
+              "type": "string",
+              "enum": [
+                "trend_alpha",
+                "cross_arb_carry",
+                "hft_microstructure",
+                "onchain_mev",
+                "prediction_parity",
+                "risk_rebalance"
+              ]
+            },
+            "strategyFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "isBaselineAnchor": {
+              "type": "boolean"
             },
             "studyRef": {
               "type": "string",
@@ -17019,6 +18041,23 @@
             "primaryEvaluationRef": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "targetUnderlyingRefs": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+              }
+            },
+            "factorAstJson": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "strategyConfigJson": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
             }
           }
         },
@@ -17327,7 +18366,8 @@
         ],
         "dependencies": {
           "objectTypes": [
-            "LearningDirective"
+            "LearningDirective",
+            "ValidationSplit"
           ]
         }
       },
@@ -17608,7 +18648,8 @@
         ],
         "dependencies": {
           "objectTypes": [
-            "Study"
+            "Study",
+            "ValidationSplit"
           ]
         }
       },
@@ -17984,6 +19025,13 @@
           }
         ],
         "dependencies": {
+          "objectTypes": [
+            "DecisionLog",
+            "DecisionObservation",
+            "Study",
+            "EvaluationReport",
+            "ValidationSplit"
+          ],
           "interfaceTypes": [
             "DecisionRecord",
             "DecisionOutcomeObservation"
@@ -17992,7 +19040,7 @@
       },
       {
         "apiName": "CreateStudy",
-        "description": "在治理可写命名空间创建多云研究与规则进化课题（初始状态 Proposed），并自动建立 StudyAddressedDirectives 教训关联边",
+        "description": "在治理可写命名空间创建多云研究与规则进化课题（初始状态 Proposed），强校验必填 paradigm/hypothesisAxis/researchAllocationMode 并自动建立 StudyAddressedDirectives 教训关联边",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -18020,34 +19068,13 @@
               "maxLength": 4000
             },
             "paradigm": {
-              "type": "string",
-              "enum": [
-                "trend_alpha",
-                "cross_arb_carry",
-                "hft_microstructure",
-                "onchain_mev",
-                "prediction_parity",
-                "risk_rebalance"
-              ]
+              "type": "string"
             },
             "hypothesisAxis": {
-              "type": "string",
-              "enum": [
-                "data_readiness",
-                "representation",
-                "horizon",
-                "calibration",
-                "model_family",
-                "cost_decision_rule"
-              ]
+              "type": "string"
             },
             "researchAllocationMode": {
-              "type": "string",
-              "enum": [
-                "bandit_guided",
-                "unguided_control",
-                "manual"
-              ]
+              "type": "string"
             },
             "problem": {
               "type": "string",
@@ -18076,6 +19103,11 @@
             "periodTo": {
               "type": "string",
               "format": "date-time"
+            },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
             },
             "inputSnapshotResourceIds": {
               "type": "array",
@@ -18247,6 +19279,316 @@
         "dependencies": {
           "objectTypes": [
             "LearningDirective"
+          ]
+        }
+      },
+      {
+        "apiName": "RegisterValidationSplit",
+        "description": "在治理可写命名空间登记冻结样本切分并建立 ValidationSplitStudy 关系边",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "splitId",
+            "title",
+            "role",
+            "rangeFrom",
+            "rangeTo",
+            "dataClassification",
+            "markings"
+          ],
+          "properties": {
+            "splitId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "studyRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "role": {
+              "type": "string",
+              "enum": [
+                "train",
+                "inner_dev",
+                "validation",
+                "holdout",
+                "sealed_holdout"
+              ]
+            },
+            "frozen": {
+              "type": "boolean"
+            },
+            "rangeFrom": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "rangeTo": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "purgeGapSeconds": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2592000
+            },
+            "rule": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "inputSnapshotResourceId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "dataClassification": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "sensitivity",
+                "compartments"
+              ],
+              "properties": {
+                "sensitivity": {
+                  "type": "string",
+                  "enum": [
+                    "PUBLIC",
+                    "INTERNAL",
+                    "CONFIDENTIAL",
+                    "RESTRICTED"
+                  ]
+                },
+                "compartments": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "FOLD_VALIDATION",
+                      "SEALED_HOLDOUT"
+                    ]
+                  },
+                  "uniqueItems": true
+                }
+              }
+            },
+            "markings": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "FOLD_VALIDATION",
+                  "SEALED_HOLDOUT"
+                ]
+              },
+              "uniqueItems": true
+            },
+            "knownAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "evidenceDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "ValidationSplit"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true,
+        "dependencies": {
+          "objectTypes": [
+            "ValidationSplit",
+            "Study"
+          ]
+        }
+      },
+      {
+        "apiName": "RegisterProtectedWindowBoundary",
+        "description": "写入或轮换权威非敏感受保护时间窗边界投影（ValidationSplit role=boundary_projection，严格无标记 INTERNAL/PUBLIC）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "boundaryId",
+            "title",
+            "datasetFamily",
+            "boundaryProjectionVersion",
+            "boundaryAuthorityProducer",
+            "boundaryCompleteness",
+            "boundaryGeneratedAt",
+            "boundaryExpiresAt",
+            "protectedWindowCount",
+            "protectedWindowsJson",
+            "boundaryIntegrityDigest",
+            "dataClassification",
+            "markings"
+          ],
+          "properties": {
+            "boundaryId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "boundaryProjectionVersion": {
+              "type": "string",
+              "enum": [
+                "monday.protected_window_boundary.v1"
+              ]
+            },
+            "boundaryAuthorityProducer": {
+              "type": "string",
+              "enum": [
+                "proerror77/monday",
+                "independent-evaluator",
+                "operator"
+              ]
+            },
+            "boundaryCompleteness": {
+              "type": "string",
+              "enum": [
+                "complete",
+                "partial",
+                "unknown"
+              ]
+            },
+            "boundaryGeneratedAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "boundaryExpiresAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "protectedWindowCount": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "protectedWindowsJson": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 65536
+            },
+            "restrictedRefDigestsJson": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 65536
+            },
+            "boundaryIntegrityDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "rule": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "dataClassification": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "sensitivity",
+                "compartments"
+              ],
+              "properties": {
+                "sensitivity": {
+                  "type": "string",
+                  "enum": [
+                    "PUBLIC",
+                    "INTERNAL",
+                    "CONFIDENTIAL",
+                    "RESTRICTED"
+                  ]
+                },
+                "compartments": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "FOLD_VALIDATION",
+                      "SEALED_HOLDOUT"
+                    ]
+                  },
+                  "uniqueItems": true
+                }
+              }
+            },
+            "markings": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "FOLD_VALIDATION",
+                  "SEALED_HOLDOUT"
+                ]
+              },
+              "uniqueItems": true
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "ValidationSplit"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true,
+        "dependencies": {
+          "objectTypes": [
+            "ValidationSplit"
           ]
         }
       },
@@ -18867,7 +20209,7 @@
       },
       {
         "apiName": "RegisterPlaybookProgram",
-        "description": "登记遵守全部生效教训的可执行剧本程序（绑定 Rust 4 大执行原语之一）",
+        "description": "登记遵守全部生效教训的可执行剧本程序（绑定 Rust 4 大执行原语之一，策略配置与 FactorAst 单列）",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -18911,6 +20253,11 @@
                 "risk_rebalance"
               ]
             },
+            "strategyFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
             "objective": {
               "type": "string",
               "minLength": 1,
@@ -18921,6 +20268,11 @@
               "pattern": "^[a-f0-9]{64}$"
             },
             "factorAstJson": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "strategyConfigJson": {
               "type": "string",
               "minLength": 1,
               "maxLength": 4000
@@ -18959,6 +20311,9 @@
             "baselineProgramRef": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "isBaselineAnchor": {
+              "type": "boolean"
             },
             "primaryEvaluationRef": {
               "type": "string",
@@ -20699,7 +22054,10 @@
         "dependencies": {
           "objectTypes": [
             "DecisionLog",
-            "DecisionObservation"
+            "DecisionObservation",
+            "Study",
+            "EvaluationReport",
+            "ValidationSplit"
           ],
           "interfaceTypes": [
             "DecisionRecord",
@@ -21262,7 +22620,7 @@
       },
       {
         "apiName": "CreateStudy",
-        "description": "创建新的多云研究与规则进化课题（初始状态为 Proposed），强校验治理命名空间并自动建立历史教训关联边",
+        "description": "创建新的多云研究与规则进化课题（初始状态为 Proposed），强校验治理命名空间、必填有效 paradigm / hypothesisAxis / researchAllocationMode 并自动建立历史教训关联边",
         "typeClasses": [
           {
             "kind": "action-kind",
@@ -21296,34 +22654,13 @@
               "maxLength": 4000
             },
             "paradigm": {
-              "type": "string",
-              "enum": [
-                "trend_alpha",
-                "cross_arb_carry",
-                "hft_microstructure",
-                "onchain_mev",
-                "prediction_parity",
-                "risk_rebalance"
-              ]
+              "type": "string"
             },
             "hypothesisAxis": {
-              "type": "string",
-              "enum": [
-                "data_readiness",
-                "representation",
-                "horizon",
-                "calibration",
-                "model_family",
-                "cost_decision_rule"
-              ]
+              "type": "string"
             },
             "researchAllocationMode": {
-              "type": "string",
-              "enum": [
-                "bandit_guided",
-                "unguided_control",
-                "manual"
-              ]
+              "type": "string"
             },
             "problem": {
               "type": "string",
@@ -21353,6 +22690,11 @@
               "type": "string",
               "format": "date-time"
             },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
             "inputSnapshotResourceIds": {
               "type": "array",
               "items": {
@@ -21374,13 +22716,22 @@
         "objectParameters": {},
         "submissionCriteria": [
           {
-            "function": "CanCreateGovernanceRecord",
+            "function": "CanCreateStudy",
             "arguments": {
-              "id": {
+              "studyId": {
                 "parameter": "studyId"
+              },
+              "paradigm": {
+                "parameter": "paradigm"
+              },
+              "hypothesisAxis": {
+                "parameter": "hypothesisAxis"
+              },
+              "researchAllocationMode": {
+                "parameter": "researchAllocationMode"
               }
             },
-            "message": "studyId 必须属于治理可写命名空间（禁止使用 src:/sync:/ledger:/rollup:/mirror: 只读源前缀）"
+            "message": "新建 Study 必须属于治理可写命名空间（禁止 src:/sync:/ledger:/rollup:/mirror: 前缀），且必须提供有效非空的 paradigm、hypothesisAxis 与 researchAllocationMode"
           }
         ],
         "function": "CreateStudy"
@@ -21497,6 +22848,18 @@
               "directiveId": {
                 "parameter": "directiveId"
               },
+              "title": {
+                "parameter": "title"
+              },
+              "scope": {
+                "parameter": "scope"
+              },
+              "summary": {
+                "parameter": "summary"
+              },
+              "falsifiedClaim": {
+                "parameter": "falsifiedClaim"
+              },
               "dataClassification": {
                 "parameter": "dataClassification"
               },
@@ -21507,10 +22870,363 @@
                 "parameter": "supersededByRef"
               }
             },
-            "message": "directiveId 必须属于治理可写命名空间、markings 与 dataClassification.compartments 必须严格一致，且新建 active 教训不可自带 supersededByRef"
+            "message": "directiveId 必须属于治理可写命名空间、markings 与 dataClassification.compartments 必须严格一致、新建 active 教训不可自带 supersededByRef，且无标记教训严禁引用 SEALED_HOLDOUT 报告/切分或泄漏盲测明细"
           }
         ],
         "function": "CreateLearningDirective"
+      },
+      {
+        "apiName": "RegisterValidationSplit",
+        "description": "受治理登记冻结的样本切分（ValidationSplit），强校验跨课题 datasetFamily 防泄漏重叠与 Purge/Embargo 间隔门禁（严禁 train/inner_dev/validation 重叠任何已冻结 holdout/sealed_holdout 或污染窗口）",
+        "typeClasses": [
+          {
+            "kind": "domain",
+            "name": "research"
+          }
+        ],
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "splitId",
+            "title",
+            "role",
+            "rangeFrom",
+            "rangeTo",
+            "dataClassification",
+            "markings"
+          ],
+          "properties": {
+            "splitId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "studyRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "role": {
+              "type": "string",
+              "enum": [
+                "train",
+                "inner_dev",
+                "validation",
+                "holdout",
+                "sealed_holdout"
+              ]
+            },
+            "frozen": {
+              "type": "boolean"
+            },
+            "rangeFrom": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "rangeTo": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "purgeGapSeconds": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2592000
+            },
+            "rule": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "inputSnapshotResourceId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "dataClassification": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "sensitivity",
+                "compartments"
+              ],
+              "properties": {
+                "sensitivity": {
+                  "type": "string",
+                  "enum": [
+                    "PUBLIC",
+                    "INTERNAL",
+                    "CONFIDENTIAL",
+                    "RESTRICTED"
+                  ]
+                },
+                "compartments": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "FOLD_VALIDATION",
+                      "SEALED_HOLDOUT"
+                    ]
+                  },
+                  "uniqueItems": true
+                }
+              }
+            },
+            "markings": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "FOLD_VALIDATION",
+                  "SEALED_HOLDOUT"
+                ]
+              },
+              "uniqueItems": true
+            },
+            "knownAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "evidenceDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        },
+        "objectParameters": {},
+        "submissionCriteria": [
+          {
+            "function": "CanRegisterValidationSplit",
+            "arguments": {
+              "splitId": {
+                "parameter": "splitId"
+              },
+              "studyRef": {
+                "parameter": "studyRef"
+              },
+              "datasetFamily": {
+                "parameter": "datasetFamily"
+              },
+              "role": {
+                "parameter": "role"
+              },
+              "rangeFrom": {
+                "parameter": "rangeFrom"
+              },
+              "rangeTo": {
+                "parameter": "rangeTo"
+              },
+              "purgeGapSeconds": {
+                "parameter": "purgeGapSeconds"
+              },
+              "dataClassification": {
+                "parameter": "dataClassification"
+              },
+              "markings": {
+                "parameter": "markings"
+              }
+            },
+            "message": "样本切分登记被防泄漏门禁阻断：splitId 须属治理命名空间、时间窗合法、markings 与密级一致，且 train/inner_dev/validation 严禁与同 datasetFamily（或全局缺省）任一已冻结 holdout/sealed_holdout 或污染窗口重叠或破坏 Purge 间隔"
+          }
+        ],
+        "function": "RegisterValidationSplit"
+      },
+      {
+        "apiName": "RegisterProtectedWindowBoundary",
+        "description": "由权威主控（operator / independent-evaluator）发布非敏感受保护时间窗边界投影（写入无标记 ValidationSplit role=boundary_projection），在零读取 SEALED_HOLDOUT/FOLD_VALIDATION 行前提下动态强制跨课题防泄漏与受限引用阻断",
+        "typeClasses": [
+          {
+            "kind": "domain",
+            "name": "research"
+          }
+        ],
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "boundaryId",
+            "title",
+            "datasetFamily",
+            "boundaryProjectionVersion",
+            "boundaryAuthorityProducer",
+            "boundaryCompleteness",
+            "boundaryGeneratedAt",
+            "boundaryExpiresAt",
+            "protectedWindowCount",
+            "protectedWindowsJson",
+            "boundaryIntegrityDigest",
+            "dataClassification",
+            "markings"
+          ],
+          "properties": {
+            "boundaryId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "boundaryProjectionVersion": {
+              "type": "string",
+              "enum": [
+                "monday.protected_window_boundary.v1"
+              ]
+            },
+            "boundaryAuthorityProducer": {
+              "type": "string",
+              "enum": [
+                "proerror77/monday",
+                "independent-evaluator",
+                "operator"
+              ]
+            },
+            "boundaryCompleteness": {
+              "type": "string",
+              "enum": [
+                "complete",
+                "partial",
+                "unknown"
+              ]
+            },
+            "boundaryGeneratedAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "boundaryExpiresAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "protectedWindowCount": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "protectedWindowsJson": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 65536
+            },
+            "restrictedRefDigestsJson": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 65536
+            },
+            "boundaryIntegrityDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "rule": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "dataClassification": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "sensitivity",
+                "compartments"
+              ],
+              "properties": {
+                "sensitivity": {
+                  "type": "string",
+                  "enum": [
+                    "PUBLIC",
+                    "INTERNAL",
+                    "CONFIDENTIAL",
+                    "RESTRICTED"
+                  ]
+                },
+                "compartments": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "FOLD_VALIDATION",
+                      "SEALED_HOLDOUT"
+                    ]
+                  },
+                  "uniqueItems": true
+                }
+              }
+            },
+            "markings": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "FOLD_VALIDATION",
+                  "SEALED_HOLDOUT"
+                ]
+              },
+              "uniqueItems": true
+            }
+          }
+        },
+        "objectParameters": {},
+        "submissionCriteria": [
+          {
+            "function": "CanRegisterProtectedWindowBoundary",
+            "arguments": {
+              "boundaryId": {
+                "parameter": "boundaryId"
+              },
+              "datasetFamily": {
+                "parameter": "datasetFamily"
+              },
+              "boundaryProjectionVersion": {
+                "parameter": "boundaryProjectionVersion"
+              },
+              "boundaryAuthorityProducer": {
+                "parameter": "boundaryAuthorityProducer"
+              },
+              "boundaryCompleteness": {
+                "parameter": "boundaryCompleteness"
+              },
+              "boundaryGeneratedAt": {
+                "parameter": "boundaryGeneratedAt"
+              },
+              "boundaryExpiresAt": {
+                "parameter": "boundaryExpiresAt"
+              },
+              "protectedWindowCount": {
+                "parameter": "protectedWindowCount"
+              },
+              "protectedWindowsJson": {
+                "parameter": "protectedWindowsJson"
+              },
+              "restrictedRefDigestsJson": {
+                "parameter": "restrictedRefDigestsJson"
+              },
+              "boundaryIntegrityDigest": {
+                "parameter": "boundaryIntegrityDigest"
+              },
+              "dataClassification": {
+                "parameter": "dataClassification"
+              },
+              "markings": {
+                "parameter": "markings"
+              }
+            },
+            "message": "受保护时间窗边界投影校验未通过：仅允许权威角色写入无标记非敏感投影，且必须完整、未过期并通过规范化 SHA-256 完整性校验"
+          }
+        ],
+        "function": "RegisterProtectedWindowBoundary"
       },
       {
         "apiName": "TransitionLearningDirectiveStatus",
@@ -22536,7 +24252,7 @@
       },
       {
         "apiName": "RegisterPlaybookProgram",
-        "description": "登记新的可执行剧本程序（受治理主键与 ProgramAddressesActiveDirectives 门禁保护，强制遵守所有生效中的无标记历史教训）",
+        "description": "登记新的可执行剧本程序（受治理主键、可比基准绑定、Rust FactorAst 契约校验与 ProgramAddressesActiveDirectives 门禁保护，策略配置与因子 AST 严格单列）",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -22580,6 +24296,11 @@
                 "risk_rebalance"
               ]
             },
+            "strategyFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
             "objective": {
               "type": "string",
               "minLength": 1,
@@ -22590,6 +24311,11 @@
               "pattern": "^[a-f0-9]{64}$"
             },
             "factorAstJson": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "strategyConfigJson": {
               "type": "string",
               "minLength": 1,
               "maxLength": 4000
@@ -22629,6 +24355,9 @@
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
             },
+            "isBaselineAnchor": {
+              "type": "boolean"
+            },
             "primaryEvaluationRef": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
@@ -22666,6 +24395,15 @@
               "programId": {
                 "parameter": "programId"
               },
+              "paradigm": {
+                "parameter": "paradigm"
+              },
+              "strategyFamily": {
+                "parameter": "strategyFamily"
+              },
+              "isBaselineAnchor": {
+                "parameter": "isBaselineAnchor"
+              },
               "studyRef": {
                 "parameter": "studyRef"
               },
@@ -22674,9 +24412,18 @@
               },
               "primaryEvaluationRef": {
                 "parameter": "primaryEvaluationRef"
+              },
+              "targetUnderlyingRefs": {
+                "parameter": "targetUnderlyingRefs"
+              },
+              "factorAstJson": {
+                "parameter": "factorAstJson"
+              },
+              "strategyConfigJson": {
+                "parameter": "strategyConfigJson"
               }
             },
-            "message": "若指定 studyRef、baselineProgramRef 或 primaryEvaluationRef，所引用对象必须存在且 baselineProgramRef 不可指向自身"
+            "message": "新登记 PlaybookProgram 须满足：baselineProgramRef 严禁自引用；基准锚点（isBaselineAnchor=true）不可携带 baselineProgramRef；挑战者必须绑定真实存在且同范式/可比家族与标的域的 baselineProgramRef；若提供 factorAstJson 则必须严格通过 Rust FactorAst (Terminal/Call) 契约校验且不可混放策略配置"
           },
           {
             "function": "ProgramAddressesActiveDirectives",
@@ -24173,12 +25920,15 @@
           "addressedDirectiveRefs": "properties.addressedDirectiveRefs",
           "archetype": "properties.archetype",
           "paradigm": "properties.paradigm",
+          "strategyFamily": "properties.strategyFamily",
+          "isBaselineAnchor": "properties.isBaselineAnchor",
           "upstreamHealth": "properties.upstreamHealth",
           "objective": "properties.objective",
           "applicableRegimes": "properties.applicableRegimes",
           "executionRules": "properties.executionRules",
           "modelArtifactResourceId": "properties.modelArtifactResourceId",
           "factorAstJson": "properties.factorAstJson",
+          "strategyConfigJson": "properties.strategyConfigJson",
           "codeDigest": "properties.codeDigest",
           "parameterDigest": "properties.parameterDigest",
           "bundleDigest": "properties.bundleDigest",
@@ -24400,8 +26150,18 @@
           "frozen": "properties.frozen",
           "rangeFrom": "properties.rangeFrom",
           "rangeTo": "properties.rangeTo",
+          "datasetFamily": "properties.datasetFamily",
           "rule": "properties.rule",
           "inputSnapshotResourceId": "properties.inputSnapshotResourceId",
+          "boundaryProjectionVersion": "properties.boundaryProjectionVersion",
+          "boundaryAuthorityProducer": "properties.boundaryAuthorityProducer",
+          "boundaryCompleteness": "properties.boundaryCompleteness",
+          "boundaryGeneratedAt": "properties.boundaryGeneratedAt",
+          "boundaryExpiresAt": "properties.boundaryExpiresAt",
+          "protectedWindowCount": "properties.protectedWindowCount",
+          "protectedWindowsJson": "properties.protectedWindowsJson",
+          "restrictedRefDigestsJson": "properties.restrictedRefDigestsJson",
+          "boundaryIntegrityDigest": "properties.boundaryIntegrityDigest",
           "dataClassification": "properties.dataClassification",
           "markings": "properties.markings",
           "knownAt": "properties.knownAt",
@@ -24422,6 +26182,9 @@
           "evaluatorRole": "properties.evaluatorRole",
           "protocolVersion": "properties.protocolVersion",
           "modelArtifactResourceId": "properties.modelArtifactResourceId",
+          "restatesReportId": "properties.restatesReportId",
+          "restatementBasis": "properties.restatementBasis",
+          "reconciliationMethod": "properties.reconciliationMethod",
           "metrics": "properties.metrics",
           "costBreakdown": "properties.costBreakdown",
           "sealedEvaluationHash": "properties.sealedEvaluationHash",
@@ -24439,6 +26202,10 @@
           "title": "properties.title",
           "mandateRef": "properties.mandateRef",
           "telemetryRef": "properties.telemetryRef",
+          "studyRef": "properties.studyRef",
+          "evaluationReportRef": "properties.evaluationReportRef",
+          "splitRef": "properties.splitRef",
+          "observationDomain": "properties.observationDomain",
           "decisionId": "properties.decisionId",
           "observedAt": "properties.observedAt",
           "evidence": "properties.evidence",

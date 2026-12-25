@@ -597,6 +597,8 @@
       "properties": [
         "archetype",
         "paradigm",
+        "strategyFamily",
+        "isBaselineAnchor",
         "upstreamHealth",
         "mandateCount",
         "objective",
@@ -604,6 +606,7 @@
         "executionRules",
         "modelArtifactResourceId",
         "factorAstJson",
+        "strategyConfigJson",
         "codeDigest",
         "parameterDigest",
         "bundleDigest",
@@ -923,6 +926,7 @@
         "problem",
         "periodFrom",
         "periodTo",
+        "datasetFamily",
         "inputSnapshotResourceIds",
         "trainingRunResourceIds"
       ],
@@ -932,6 +936,7 @@
         "evaluations",
         "addressedDirectives",
         "decisionLogs",
+        "decisionObservations",
         "reviews"
       ],
       "actions": [
@@ -947,6 +952,7 @@
         "frozen",
         "rangeFrom",
         "rangeTo",
+        "datasetFamily",
         "rule",
         "inputSnapshotResourceId",
         "dataClassification",
@@ -956,7 +962,9 @@
       ],
       "links": [
         "study",
-        "evaluations"
+        "evaluations",
+        "decisionLogs",
+        "decisionObservations"
       ],
       "actions": []
     },
@@ -968,6 +976,9 @@
         "evaluatorRole",
         "protocolVersion",
         "modelArtifactResourceId",
+        "restatesReportId",
+        "restatementBasis",
+        "reconciliationMethod",
         "metrics",
         "costBreakdown",
         "sealedEvaluationHash",
@@ -979,7 +990,9 @@
         "study",
         "program",
         "promotedPrograms",
-        "split"
+        "split",
+        "decisionLogs",
+        "decisionObservations"
       ],
       "actions": []
     },
@@ -1010,6 +1023,7 @@
       "type": "DecisionObservation",
       "title": "决策事后实测观测视图",
       "properties": [
+        "observationDomain",
         "decisionId",
         "observedAt",
         "metrics",
@@ -1019,7 +1033,10 @@
       "links": [
         "decisions",
         "mandate",
-        "telemetry"
+        "telemetry",
+        "study",
+        "evaluationReport",
+        "split"
       ],
       "actions": []
     },
@@ -1027,6 +1044,7 @@
       "type": "DecisionLog",
       "title": "四眼审批决策闭环档案视图",
       "properties": [
+        "decisionDomain",
         "state",
         "decisionKind",
         "matchKey",
@@ -1045,6 +1063,8 @@
       "links": [
         "study",
         "mandate",
+        "evaluationReport",
+        "split",
         "observation",
         "adoptedFrom",
         "adoptedBy"

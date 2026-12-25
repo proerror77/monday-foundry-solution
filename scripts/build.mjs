@@ -62,6 +62,8 @@ export function bundleV3Implementation() {
     .replace(/^export\s+(const|function)\s+/gm, '$1 ')
     .trim();
 
+  const factorAstSrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/factor-ast-validator.mjs', import.meta.url), 'utf8'));
+  const boundarySrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/protected-window-boundary.mjs', import.meta.url), 'utf8'));
   const guardsSrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/guards.mjs', import.meta.url), 'utf8'));
   const queriesSrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/queries.mjs', import.meta.url), 'utf8'));
   const editsSrc = stripModuleBoilerplate(readFileSync(new URL('../solution-v3/handlers/edits.mjs', import.meta.url), 'utf8'));
@@ -90,6 +92,12 @@ export function bundleV3Implementation() {
     `const V3_DOMAIN_RELATIONS = ${JSON.stringify(V3_DOMAIN_RELATIONS, null, 2)};`,
     `const V3_MACHINERY_TRANSITIONS = ${JSON.stringify(V3_MACHINERY_TRANSITIONS, null, 2)};`,
     `const EMBED_TEXT_LOCAL_DEFINITION = ${JSON.stringify(EMBED_TEXT_LOCAL_DEFINITION, null, 2)};`,
+    '',
+    '// --- factor-ast-validator.mjs ---',
+    factorAstSrc,
+    '',
+    '// --- protected-window-boundary.mjs ---',
+    boundarySrc,
     '',
     '// --- guards.mjs ---',
     guardsFixed,

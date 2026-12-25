@@ -6,12 +6,62 @@ import { V3_DOMAIN_RELATIONS } from '../ontology/index.mjs';
 import { V3_MACHINERY_TRANSITIONS } from '../ontology/machinery.mjs';
 import { V3_SOURCE_TYPES } from '../resources/sources.mjs';
 import { createEdits } from './edits.mjs';
+import {
+  FACTOR_OPERATOR_ARITY,
+  LIVE_BAR_FIELDS,
+  LIVE_ROLLING_OPERATORS,
+  LIVE_SNAPSHOT_FIELDS,
+  LIVE_STATELESS_OPERATORS,
+  RUST_FACTOR_AST_CONTRACT,
+  validateFactorAst,
+  validateStrategyConfigJson,
+} from './factor-ast-validator.mjs';
+import {
+  AUTHORITATIVE_BOUNDARY_PRODUCERS,
+  BOUNDARY_PROJECTION_VERSION,
+  DEFAULT_BOUNDARY_PURGE_GAP_SECONDS,
+  buildProtectedWindowBoundaryPayload,
+  canonicalJsonBoundary,
+  collectAllActiveDynamicBoundaryWindows,
+  collectVerifiedBoundaryRestrictedDigests,
+  computeProtectedWindowBoundaryDigest,
+  hashRestrictedRefId,
+  resolveDatasetBoundaryProjection,
+  sha256HexBoundary,
+  textReferencesRestrictedDigest,
+  validateProtectedWindowBoundaryRecord,
+  windowViolatesDynamicBoundaries,
+} from './protected-window-boundary.mjs';
 import { createGuards } from './guards.mjs';
 import { queries } from './queries.mjs';
 
 export const guards = createGuards({ machineryTransitions: V3_MACHINERY_TRANSITIONS });
 export const edits = createEdits({ domainRelations: V3_DOMAIN_RELATIONS });
-export { queries };
+export {
+  AUTHORITATIVE_BOUNDARY_PRODUCERS,
+  BOUNDARY_PROJECTION_VERSION,
+  DEFAULT_BOUNDARY_PURGE_GAP_SECONDS,
+  FACTOR_OPERATOR_ARITY,
+  LIVE_BAR_FIELDS,
+  LIVE_ROLLING_OPERATORS,
+  LIVE_SNAPSHOT_FIELDS,
+  LIVE_STATELESS_OPERATORS,
+  RUST_FACTOR_AST_CONTRACT,
+  buildProtectedWindowBoundaryPayload,
+  canonicalJsonBoundary,
+  collectAllActiveDynamicBoundaryWindows,
+  collectVerifiedBoundaryRestrictedDigests,
+  computeProtectedWindowBoundaryDigest,
+  hashRestrictedRefId,
+  queries,
+  resolveDatasetBoundaryProjection,
+  sha256HexBoundary,
+  textReferencesRestrictedDigest,
+  validateFactorAst,
+  validateProtectedWindowBoundaryRecord,
+  validateStrategyConfigJson,
+  windowViolatesDynamicBoundaries,
+};
 
 const readOnlySourceProjection = {
   async assertCurrent() {},

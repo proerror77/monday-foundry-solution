@@ -1,6 +1,7 @@
 // MondayV3 (v3.1.0) atomic governance edit Functions.
 // Strictly §7.3 pure governance: zero live order placement, zero live risk limit mutation,
 // zero signing, zero external I/O, zero Node imports (self-contained RFC-4634 SHA-256).
+import { validateProtectedWindowBoundaryRecord } from './protected-window-boundary.mjs';
 
 const SOURCE_MIRROR_KEY_RE = /^(?:src|sync|ledger|rollup|mirror):/i;
 const MAX_HEARTBEAT_AGE_SECONDS_EDIT = 120;
@@ -304,25 +305,38 @@ export function createEdits({ domainRelations }) {
     CreateStudy({
       studyId, title, owner, paradigm, hypothesisAxis, researchAllocationMode,
       problem, targetMetric, targetThreshold,
-      addressedDirectiveRefs = [], periodFrom, periodTo,
+      addressedDirectiveRefs = [], periodFrom, periodTo, datasetFamily,
       inputSnapshotResourceIds, trainingRunResourceIds,
     }, context) {
       assertGovernanceKey('Study', studyId);
+      const validParadigms = new Set(['trend_alpha', 'cross_arb_carry', 'hft_microstructure', 'onchain_mev', 'prediction_parity', 'risk_rebalance']);
+      const validAxes = new Set(['data_readiness', 'representation', 'horizon', 'calibration', 'model_family', 'cost_decision_rule']);
+      const validModes = new Set(['bandit_guided', 'unguided_control', 'manual']);
+      if (typeof paradigm !== 'string' || !validParadigms.has(paradigm.trim())) {
+        throw new Error(`Fail-closed: CreateStudy requires a valid paradigm, got ${JSON.stringify(paradigm)}`);
+      }
+      if (typeof hypothesisAxis !== 'string' || !validAxes.has(hypothesisAxis.trim())) {
+        throw new Error(`Fail-closed: CreateStudy requires a valid hypothesisAxis, got ${JSON.stringify(hypothesisAxis)}`);
+      }
+      if (typeof researchAllocationMode !== 'string' || !validModes.has(researchAllocationMode.trim())) {
+        throw new Error(`Fail-closed: CreateStudy requires a valid researchAllocationMode, got ${JSON.stringify(researchAllocationMode)}`);
+      }
       const studyRef = { type: 'Study', id: studyId };
       return context.edit(studyRef, async (graph) => {
         await graph.create(studyRef, {
           studyId,
           title,
           owner,
-          ...(paradigm ? { paradigm } : {}),
-          ...(hypothesisAxis ? { hypothesisAxis } : {}),
-          ...(researchAllocationMode ? { researchAllocationMode } : {}),
+          paradigm: paradigm.trim(),
+          hypothesisAxis: hypothesisAxis.trim(),
+          researchAllocationMode: researchAllocationMode.trim(),
           problem,
           targetMetric,
           targetThreshold,
           ...(addressedDirectiveRefs.length ? { addressedDirectiveRefs } : {}),
           ...(periodFrom ? { periodFrom } : {}),
           ...(periodTo ? { periodTo } : {}),
+          ...(datasetFamily ? { datasetFamily } : {}),
           ...(inputSnapshotResourceIds?.length ? { inputSnapshotResourceIds } : {}),
           ...(trainingRunResourceIds?.length ? { trainingRunResourceIds } : {}),
           state: 'Proposed',
@@ -361,6 +375,116 @@ export function createEdits({ domainRelations }) {
           if (await tryRead(graph, supRef)) {
             await graph.link({ type: 'LearningDirectiveSupersededBy', from: dirRef, to: supRef });
           }
+        }
+      });
+    },
+
+    RegisterValidationSplit({
+      splitId, title, studyRef, datasetFamily, role, frozen = true,
+      rangeFrom, rangeTo, rule, inputSnapshotResourceId,
+      dataClassification, markings, knownAt, evidenceDigest,
+    }, context) {
+      assertGovernanceKey('ValidationSplit', splitId);
+      const splitObjRef = { type: 'ValidationSplit', id: splitId };
+      return context.edit(splitObjRef, async (graph) => {
+        await graph.create(splitObjRef, {
+          splitId,
+          title,
+          ...(studyRef ? { studyRef } : {}),
+          ...(datasetFamily ? { datasetFamily } : {}),
+          role,
+          frozen: Boolean(frozen),
+          rangeFrom,
+          rangeTo,
+          ...(rule ? { rule } : {}),
+          ...(inputSnapshotResourceId ? { inputSnapshotResourceId } : {}),
+          dataClassification,
+          markings,
+          knownAt: knownAt ?? new Date().toISOString(),
+          ...(evidenceDigest ? { evidenceDigest } : {}),
+        });
+        if (studyRef) {
+          const sRef = { type: 'Study', id: studyRef };
+          if (await tryRead(graph, sRef)) {
+            await graph.link({ type: 'ValidationSplitStudy', from: splitObjRef, to: sRef });
+          }
+        }
+      });
+    },
+
+    RegisterProtectedWindowBoundary({
+      boundaryId, title, datasetFamily,
+      boundaryProjectionVersion, boundaryAuthorityProducer, boundaryCompleteness,
+      boundaryGeneratedAt, boundaryExpiresAt,
+      protectedWindowCount, protectedWindowsJson, restrictedRefDigestsJson,
+      boundaryIntegrityDigest, rule, dataClassification, markings,
+    }, context) {
+      assertGovernanceKey('ValidationSplit', boundaryId);
+      const verdict = validateProtectedWindowBoundaryRecord({
+        datasetFamily,
+        boundaryProjectionVersion,
+        boundaryAuthorityProducer,
+        boundaryCompleteness,
+        boundaryGeneratedAt,
+        boundaryExpiresAt,
+        protectedWindowCount,
+        protectedWindowsJson,
+        restrictedRefDigestsJson,
+        boundaryIntegrityDigest,
+        dataClassification,
+        markings,
+      }, { nowMs: Date.now(), allowExpired: false, requireRole: false });
+      if (!verdict.ok) {
+        throw new Error(`Fail-closed: invalid protected-window boundary projection (${verdict.reason})`);
+      }
+
+      let rangeFrom = boundaryGeneratedAt;
+      let rangeTo = boundaryExpiresAt;
+      if (verdict.windows.length > 0) {
+        let minMs = Number.POSITIVE_INFINITY;
+        let maxMs = Number.NEGATIVE_INFINITY;
+        for (const w of verdict.windows) {
+          const fMs = Date.parse(w.rangeFrom);
+          const tMs = Date.parse(w.rangeTo);
+          if (Number.isFinite(fMs) && fMs < minMs) { minMs = fMs; rangeFrom = w.rangeFrom; }
+          if (Number.isFinite(tMs) && tMs > maxMs) { maxMs = tMs; rangeTo = w.rangeTo; }
+        }
+      }
+
+      const boundaryRef = { type: 'ValidationSplit', id: boundaryId };
+      const props = {
+        splitId: boundaryId,
+        title,
+        role: 'boundary_projection',
+        frozen: true,
+        rangeFrom,
+        rangeTo,
+        datasetFamily: verdict.datasetFamily,
+        ...(rule ? { rule } : {}),
+        boundaryProjectionVersion,
+        boundaryAuthorityProducer: verdict.boundaryAuthorityProducer,
+        boundaryCompleteness,
+        boundaryGeneratedAt,
+        boundaryExpiresAt,
+        protectedWindowCount,
+        protectedWindowsJson,
+        restrictedRefDigestsJson: restrictedRefDigestsJson ?? '[]',
+        boundaryIntegrityDigest,
+        dataClassification: { sensitivity: dataClassification?.sensitivity ?? 'INTERNAL', compartments: [] },
+        markings: [],
+        knownAt: boundaryGeneratedAt,
+        evidenceDigest: boundaryIntegrityDigest,
+      };
+
+      return context.edit(boundaryRef, async (graph) => {
+        const existing = await tryRead(graph, boundaryRef);
+        if (existing) {
+          if (existing.properties?.role !== 'boundary_projection') {
+            throw new Error(`Fail-closed: cannot overwrite non-boundary ValidationSplit ${boundaryId} with boundary_projection`);
+          }
+          await graph.edit(boundaryRef, existing.revision, props);
+        } else {
+          await graph.create(boundaryRef, props);
         }
       });
     },
@@ -702,7 +826,8 @@ export function createEdits({ domainRelations }) {
     },
 
     RegisterPlaybookProgram({
-      programId, title, archetype, paradigm, objective, codeDigest, factorAstJson,
+      programId, title, archetype, paradigm, strategyFamily, isBaselineAnchor, objective, codeDigest,
+      factorAstJson, strategyConfigJson,
       modelArtifactResourceId, toxicityGuardMode = 'off', legFailurePolicy,
       maxLegUnhedgedMs = 500, studyRef, baselineProgramRef, primaryEvaluationRef,
       targetUnderlyingRefs = [], addressedDirectiveRefs = [],
@@ -715,12 +840,15 @@ export function createEdits({ domainRelations }) {
           title,
           archetype,
           paradigm,
+          ...(strategyFamily ? { strategyFamily } : {}),
+          ...(typeof isBaselineAnchor === 'boolean' ? { isBaselineAnchor } : {}),
           objective,
           codeDigest,
           ...(studyRef ? { studyRef } : {}),
           ...(baselineProgramRef ? { baselineProgramRef } : {}),
           ...(primaryEvaluationRef ? { primaryEvaluationRef } : {}),
           ...(factorAstJson ? { factorAstJson } : {}),
+          ...(strategyConfigJson ? { strategyConfigJson } : {}),
           ...(modelArtifactResourceId ? { modelArtifactResourceId } : {}),
           executionRules: {
             toxicityGuardMode,
@@ -1022,13 +1150,104 @@ export function createEdits({ domainRelations }) {
       return context.edit(decision, async (graph) => {
         const d = await graph.read(decision);
         const o = await graph.read(observation);
-        const expected = d.properties?.judgment?.expectedMetrics ?? {};
-        const actual = o.properties?.metrics ?? {};
+        const dp = d.properties ?? {};
+        const op = o.properties ?? {};
+        const isResearchDecision = dp.decisionDomain === 'research_evaluation' || dp.decisionKind === 'ResearchDecisionLoop';
+        const isResearchObs = op.observationDomain === 'research_evaluation';
+        let authoritativeEvalDoc = null;
+        if (isResearchDecision) {
+          if (!isResearchObs || op.mandateRef || op.telemetryRef) {
+            throw new Error('Fail-closed: research DecisionLog cannot be verified by a trading_pnl or unlinked Paper DecisionObservation');
+          }
+          if (!dp.studyRef || op.studyRef !== dp.studyRef || !op.evaluationReportRef || !op.splitRef) {
+            throw new Error('Fail-closed: research DecisionObservation must link matching studyRef, evaluationReportRef, and permitted train/inner_dev splitRef');
+          }
+          if (dp.evaluationReportRef && dp.evaluationReportRef !== op.evaluationReportRef) {
+            throw new Error(`Fail-closed: DecisionLog evaluationReportRef (${dp.evaluationReportRef}) mismatches observation (${op.evaluationReportRef})`);
+          }
+          if (dp.splitRef && dp.splitRef !== op.splitRef) {
+            throw new Error(`Fail-closed: DecisionLog splitRef (${dp.splitRef}) mismatches observation (${op.splitRef})`);
+          }
+          const studyDoc = await graph.read({ type: 'Study', id: dp.studyRef });
+          const evalDoc = await graph.read({ type: 'EvaluationReport', id: op.evaluationReportRef });
+          const splitDoc = await graph.read({ type: 'ValidationSplit', id: op.splitRef });
+          authoritativeEvalDoc = evalDoc;
+          const ep = evalDoc.properties ?? {};
+          const sp = splitDoc.properties ?? {};
+          if (!ep.studyRef || ep.studyRef !== dp.studyRef) {
+            throw new Error(`Fail-closed: EvaluationReport ${op.evaluationReportRef} studyRef (${ep.studyRef ?? 'missing'}) mismatches Study ${dp.studyRef}`);
+          }
+          if (typeof ep.splitRef !== 'string' || !ep.splitRef.trim() || ep.splitRef !== op.splitRef) {
+            throw new Error(`Fail-closed: EvaluationReport ${op.evaluationReportRef} splitRef (${ep.splitRef ?? 'missing'}) must be non-empty and match observation splitRef (${op.splitRef})`);
+          }
+          if (typeof sp.studyRef !== 'string' || !sp.studyRef.trim() || sp.studyRef !== dp.studyRef) {
+            throw new Error(`Fail-closed: ValidationSplit ${op.splitRef} studyRef (${sp.studyRef ?? 'missing'}) must be non-empty and match Study ${dp.studyRef}`);
+          }
+          const splitFamily = typeof sp.datasetFamily === 'string' && sp.datasetFamily.trim() ? sp.datasetFamily.trim() : null;
+          const studyFamily = typeof studyDoc.properties?.datasetFamily === 'string' && studyDoc.properties.datasetFamily.trim()
+            ? studyDoc.properties.datasetFamily.trim()
+            : null;
+          if (!splitFamily || !studyFamily || splitFamily !== studyFamily) {
+            throw new Error(`Fail-closed: ValidationSplit datasetFamily (${splitFamily ?? 'missing'}) must be non-empty and match Study datasetFamily (${studyFamily ?? 'missing'})`);
+          }
+          // Anti-spoofing: verify DecisionObservation.metrics matches authoritative EvaluationReport.metrics
+          const em = ep.metrics ?? {};
+          const cb = ep.costBreakdown ?? {};
+          const isFin = (v) => typeof v === 'number' && Number.isFinite(v);
+          const authNetBps = isFin(em.meanNetBps) ? em.meanNetBps : (isFin(em.netReturnBps) ? em.netReturnBps : null);
+          const authMaxDd = isFin(em.maxDrawdownPct) ? em.maxDrawdownPct : null;
+          if (authNetBps === null && authMaxDd === null) {
+            throw new Error(`Fail-closed: EvaluationReport ${op.evaluationReportRef} lacks authoritative meanNetBps/netReturnBps/maxDrawdownPct metrics`);
+          }
+          if (op.metrics !== undefined && op.metrics !== null) {
+            if (typeof op.metrics !== 'object' || Array.isArray(op.metrics)) {
+              throw new Error('Fail-closed: DecisionObservation.metrics must be an object matching EvaluationReport.metrics');
+            }
+            const authFloatMap = {
+              meanNetBps: authNetBps,
+              netReturnBps: isFin(em.netReturnBps) ? em.netReturnBps : authNetBps,
+              grossReturnBps: isFin(em.grossReturnBps) ? em.grossReturnBps : null,
+              realizedSlippageBps: isFin(em.realizedSlippageBps) ? em.realizedSlippageBps : (isFin(cb.slippageBps) ? cb.slippageBps : null),
+              totalCostBps: isFin(cb.totalCostBps) ? cb.totalCostBps : null,
+              maxDrawdownPct: authMaxDd,
+              winRate: isFin(em.winRate) ? em.winRate : null,
+              sharpe: isFin(em.sharpe) ? em.sharpe : null,
+            };
+            for (const [k, authVal] of Object.entries(authFloatMap)) {
+              if (op.metrics[k] === undefined || op.metrics[k] === null) continue;
+              if (!isFin(op.metrics[k]) || authVal === null || Math.abs(op.metrics[k] - authVal) > 1e-4) {
+                throw new Error(`Fail-closed: DecisionObservation.metrics.${k} (${op.metrics[k]}) contradicts authoritative EvaluationReport (${authVal})`);
+              }
+            }
+            const authCount = isFin(em.tradeCount) ? em.tradeCount : (isFin(em.sampleSize) ? em.sampleSize : null);
+            for (const ck of ['tradeCount', 'sampleSize']) {
+              if (op.metrics[ck] === undefined || op.metrics[ck] === null) continue;
+              if (!isFin(op.metrics[ck]) || authCount === null || op.metrics[ck] !== authCount) {
+                throw new Error(`Fail-closed: DecisionObservation.metrics.${ck} (${op.metrics[ck]}) contradicts authoritative EvaluationReport count (${authCount})`);
+              }
+            }
+            if (op.metrics.conclusion !== undefined && op.metrics.conclusion !== null && op.metrics.conclusion !== ep.conclusion) {
+              throw new Error(`Fail-closed: DecisionObservation.metrics.conclusion (${op.metrics.conclusion}) contradicts EvaluationReport.conclusion (${ep.conclusion})`);
+            }
+          }
+        } else if (isResearchObs) {
+          throw new Error('Fail-closed: trading DecisionLog cannot be verified by a research_evaluation DecisionObservation');
+        }
+        const expected = dp.judgment?.expectedMetrics ?? {};
+        // Authoritative metrics come from EvaluationReport.metrics on research decisions (never spoofable via op.metrics)
+        const actual = isResearchDecision ? (authoritativeEvalDoc?.properties?.metrics ?? {}) : (op.metrics ?? {});
         const minNetBps = typeof expected.minMeanNetBps === 'number' ? expected.minMeanNetBps : null;
-        const actualNetBps = typeof actual.meanNetBps === 'number' ? actual.meanNetBps : null;
+        const actualNetBps = typeof actual.meanNetBps === 'number'
+          ? actual.meanNetBps
+          : (typeof actual.netReturnBps === 'number' ? actual.netReturnBps : null);
         const maxDd = typeof expected.maxDrawdownPct === 'number' ? expected.maxDrawdownPct : null;
         const actualDd = typeof actual.maxDrawdownPct === 'number' ? actual.maxDrawdownPct : null;
         if (assessment === 'supported') {
+          if (isResearchDecision) {
+            if (authoritativeEvalDoc?.properties?.conclusion !== 'meets_objectives') {
+              throw new Error(`Fail-closed: cannot confirm research assessment=supported because EvaluationReport ${op.evaluationReportRef} conclusion is '${authoritativeEvalDoc?.properties?.conclusion ?? 'unknown'}' (expected 'meets_objectives')`);
+            }
+          }
           if (minNetBps !== null && (actualNetBps === null || actualNetBps < minNetBps)) {
             throw new Error(`Fail-closed: cannot confirm assessment=supported because observed meanNetBps (${actualNetBps}) < expected minMeanNetBps (${minNetBps})`);
           }
@@ -1037,11 +1256,14 @@ export function createEdits({ domainRelations }) {
           }
         }
         const obsRev = o.revision ?? 1;
-        const obsDigest = nativeDigest(o.properties);
+        const obsDigest = nativeDigest(op);
 
-        await graph.edit(decision, revision, {
+        const patch = {
           state: 'verified',
           observationRef: observation.id,
+          ...(isResearchDecision && !dp.decisionDomain ? { decisionDomain: 'research_evaluation' } : {}),
+          ...(isResearchDecision && op.evaluationReportRef && !dp.evaluationReportRef ? { evaluationReportRef: op.evaluationReportRef } : {}),
+          ...(isResearchDecision && op.splitRef && !dp.splitRef ? { splitRef: op.splitRef } : {}),
           outcome: {
             assessment,
             lesson,
@@ -1052,22 +1274,40 @@ export function createEdits({ domainRelations }) {
             reviewer,
             reviewedAt: new Date().toISOString(),
           },
-        });
+        };
+        await graph.edit(decision, revision, patch);
         await ensureLinked(graph, 'DecisionLogObservation', decision, 'observation', observation, { single: true });
-        if (d.properties?.studyRef) {
-          await ensureLinked(graph, 'DecisionLogStudy', decision, 'study', { type: 'Study', id: d.properties.studyRef }, { single: true });
+        if (dp.studyRef) {
+          await ensureLinked(graph, 'DecisionLogStudy', decision, 'study', { type: 'Study', id: dp.studyRef }, { single: true });
         }
-        if (d.properties?.mandateRef) {
-          await ensureLinked(graph, 'DecisionLogMandate', decision, 'mandate', { type: 'TradingMandate', id: d.properties.mandateRef }, { single: true });
+        if (dp.mandateRef) {
+          await ensureLinked(graph, 'DecisionLogMandate', decision, 'mandate', { type: 'TradingMandate', id: dp.mandateRef }, { single: true });
         }
-        if (d.properties?.adoptedFromRef) {
-          await ensureLinked(graph, 'DecisionLogAdoptedFrom', decision, 'adoptedFrom', { type: 'DecisionLog', id: d.properties.adoptedFromRef }, { single: true });
+        const effEvalRef = dp.evaluationReportRef ?? (isResearchDecision ? op.evaluationReportRef : null);
+        if (effEvalRef) {
+          await ensureLinked(graph, 'DecisionLogEvaluation', decision, 'evaluationReport', { type: 'EvaluationReport', id: effEvalRef }, { single: true });
         }
-        if (o.properties?.mandateRef) {
-          await ensureLinked(graph, 'DecisionObservationMandate', observation, 'mandate', { type: 'TradingMandate', id: o.properties.mandateRef }, { single: true });
+        const effSplitRef = dp.splitRef ?? (isResearchDecision ? op.splitRef : null);
+        if (effSplitRef) {
+          await ensureLinked(graph, 'DecisionLogSplit', decision, 'split', { type: 'ValidationSplit', id: effSplitRef }, { single: true });
         }
-        if (o.properties?.telemetryRef) {
-          await ensureLinked(graph, 'DecisionObservationTelemetry', observation, 'telemetry', { type: 'ExecutionTelemetry', id: o.properties.telemetryRef }, { single: true });
+        if (dp.adoptedFromRef) {
+          await ensureLinked(graph, 'DecisionLogAdoptedFrom', decision, 'adoptedFrom', { type: 'DecisionLog', id: dp.adoptedFromRef }, { single: true });
+        }
+        if (op.mandateRef) {
+          await ensureLinked(graph, 'DecisionObservationMandate', observation, 'mandate', { type: 'TradingMandate', id: op.mandateRef }, { single: true });
+        }
+        if (op.telemetryRef) {
+          await ensureLinked(graph, 'DecisionObservationTelemetry', observation, 'telemetry', { type: 'ExecutionTelemetry', id: op.telemetryRef }, { single: true });
+        }
+        if (op.studyRef) {
+          await ensureLinked(graph, 'DecisionObservationStudy', observation, 'study', { type: 'Study', id: op.studyRef }, { single: true });
+        }
+        if (op.evaluationReportRef) {
+          await ensureLinked(graph, 'DecisionObservationEvaluation', observation, 'evaluationReport', { type: 'EvaluationReport', id: op.evaluationReportRef }, { single: true });
+        }
+        if (op.splitRef) {
+          await ensureLinked(graph, 'DecisionObservationSplit', observation, 'split', { type: 'ValidationSplit', id: op.splitRef }, { single: true });
         }
       });
     },

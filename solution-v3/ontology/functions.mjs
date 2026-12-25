@@ -358,16 +358,67 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
   },
   {
     apiName: 'InspectHoldoutWindow',
-    description: '检查指定研究课题下目标时间区间是否与已冻结的盲测集（holdout / sealed_holdout）发生重叠',
+    description: '跨全本体同 datasetFamily（或全局缺省 fail-closed）检查目标时间区间是否与已冻结的盲测集（holdout / sealed_holdout）或污染窗口发生重叠或破坏 Purge 间隔',
     parameters: {
       type: 'object',
       additionalProperties: false,
       required: ['study', 'rangeFrom', 'rangeTo'],
-      properties: { study: objRef('Study'), rangeFrom: instant, rangeTo: instant },
+      properties: {
+        study: objRef('Study'),
+        rangeFrom: instant,
+        rangeTo: instant,
+        datasetFamily: text,
+        purgeGapSeconds: { type: 'integer', minimum: 0, maximum: 86_400 * 30 },
+      },
     },
     returns: { type: 'object' },
-    dependencies: { objectTypes: ['Study', 'ValidationSplit'] },
+    dependencies: { objectTypes: ['Study', 'ValidationSplit', 'EvaluationReport'] },
     typeClasses: [{ kind: 'function-kind', name: 'holdout-inspection' }],
+  },
+  {
+    apiName: 'ListEligibleResearchDirectives',
+    description: '列出可供投研智能体安全消费的无标记生效教训，前置白名单隔离 SEALED_HOLDOUT/FOLD_VALIDATION、历史泄漏指令、污染窗口与独立验证/盲测衍生摘要',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        scope: text,
+      },
+    },
+    returns: { type: 'object' },
+    dependencies: { objectTypes: ['LearningDirective', 'ValidationSplit', 'EvaluationReport', 'Study'] },
+    typeClasses: [{ kind: 'function-kind', name: 'research-quarantine' }],
+  },
+  {
+    apiName: 'ListEligibleResearchFeedback',
+    description: '投研检索与外环统计前置白名单门禁：仅许可经核验、无标记、无重叠污染的 train/inner_dev 评估报告、研究决策闭环记录与洁净历史教训进入召回与 Bandit 统计（硬阻断未知来源、污染重叠、independent_val/holdout/sealed_holdout、衍生盲测摘要与无关联 Paper/交易盈亏记录）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        paradigm: { type: 'string', enum: ['trend_alpha', 'cross_arb_carry', 'hft_microstructure', 'onchain_mev', 'prediction_parity', 'risk_rebalance'] },
+        scope: text,
+      },
+    },
+    returns: { type: 'object' },
+    dependencies: { objectTypes: ['Study', 'ValidationSplit', 'EvaluationReport', 'DecisionLog', 'DecisionObservation', 'LearningDirective'] },
+    typeClasses: [{ kind: 'function-kind', name: 'research-containment-query' }],
+  },
+  {
+    apiName: 'ValidateFactorAstContract',
+    description: '按 proerror77/monday Rust factor-dsl FactorAst (Terminal/Call) 精确 serde 契约校验可执行因子 AST 与单列策略配置 JSON',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['factorAstJson'],
+      properties: {
+        factorAstJson: text,
+        strategyConfigJson: text,
+        requireLiveCapability: { type: 'boolean' },
+      },
+    },
+    returns: { type: 'object' },
+    typeClasses: [{ kind: 'function-kind', name: 'factor-ast-validation' }],
   },
   {
     apiName: 'SimulateOpportunitySensitivity',
@@ -502,7 +553,7 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
   },
   {
     apiName: 'RecommendNextResearchAxis',
-    description: 'OAG 外环研究方向调度器（Beta-UCB / 确定性种子 Thompson Bandit）：基于无盲测泄漏标记的 Study、EvaluationReport 与已核验 DecisionLog 派生六大外环维度后验胜率，并强制维护无引导对照臂（unguided_control）比例（绝不读取 SEALED_HOLDOUT / FOLD_VALIDATION 反馈）',
+    description: 'OAG 外环研究方向调度器（Beta-UCB / 确定性种子 Thompson Bandit）：严格执行前置白名单门禁，仅许可无污染且已登记的 train/inner_dev 研究评估与已核验研究决策（research_evaluation）进入统计与召回，硬阻断未知来源、污染重叠、independent_val/holdout/sealed_holdout 及无关联 Paper/交易盈亏记录',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -516,7 +567,7 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
     },
     returns: { type: 'object' },
     dependencies: {
-      objectTypes: ['Study', 'EvaluationReport', 'DecisionLog'],
+      objectTypes: ['Study', 'ValidationSplit', 'EvaluationReport', 'DecisionLog', 'DecisionObservation', 'LearningDirective'],
     },
     typeClasses: [{ kind: 'function-kind', name: 'research-focus-bandit' }],
   },
@@ -625,7 +676,7 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
   },
   {
     apiName: 'MatchTradingDecision',
-    description: '原生 DecisionPolicy 匹配函数：将审阅中的 Scenario 自动归类到派发晋升、组合风控或投研决策记忆桶',
+    description: '原生交易盈亏 DecisionPolicy 匹配函数：仅将 MandatePromotionDecisionLoop / PortfolioRiskDecisionLoop 的交易/风控 Scenario 归类为 trading_pnl 决策记忆桶（与研究决策严格隔离）',
     parameters: {
       type: 'object',
       properties: {
@@ -641,7 +692,7 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
   },
   {
     apiName: 'EvaluateTradingDecisionOutcome',
-    description: '原生 DecisionPolicy 事后评估函数：比对四眼审批预期阈值与前线实测 DecisionObservation 指标',
+    description: '原生交易盈亏 DecisionPolicy 事后评估函数：仅比对交易/风控四眼审批预期阈值与前线交易盈亏 DecisionObservation 指标（拒绝研究域记录串域）',
     parameters: {
       type: 'object',
       properties: {
@@ -651,6 +702,39 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
     },
     returns: { type: 'object' },
     dependencies: { interfaceTypes: ['DecisionRecord', 'DecisionOutcomeObservation'] },
+    typeClasses: [{ kind: 'function-kind', name: 'decision-policy-eval' }],
+  },
+  {
+    apiName: 'MatchResearchDecision',
+    description: '原生研究决策 DecisionPolicy 匹配函数：仅匹配 ResearchDecisionLoop 下的 Study / EvaluationReport 研究方案，写入 decisionDomain=research_evaluation 并阻断 TradingMandate 交易盈亏串域',
+    parameters: {
+      type: 'object',
+      properties: {
+        policy: { type: 'string' },
+        owner: { type: 'string' },
+        reviewer: { type: 'string' },
+        review: { type: 'object' },
+      },
+    },
+    returns: { type: 'object' },
+    dependencies: { interfaceTypes: ['DecisionRecord'], objectTypes: ['Study', 'PlaybookProgram', 'EvaluationReport', 'ValidationSplit'] },
+    typeClasses: [{ kind: 'function-kind', name: 'decision-policy-match' }],
+  },
+  {
+    apiName: 'EvaluateResearchDecisionOutcome',
+    description: '原生研究决策事后评估函数：强校验 research_evaluation 域、关联 Study、通过 pre_all_costs 恒等式校验的 EvaluationReport 及洁净 train/inner_dev ValidationSplit，fail-closed 拒绝无关联 Paper / trading_pnl 记录',
+    parameters: {
+      type: 'object',
+      properties: {
+        decision: { type: 'object' },
+        observation: { type: 'object' },
+      },
+    },
+    returns: { type: 'object' },
+    dependencies: {
+      interfaceTypes: ['DecisionRecord', 'DecisionOutcomeObservation'],
+      objectTypes: ['Study', 'EvaluationReport', 'ValidationSplit', 'DecisionLog', 'DecisionObservation'],
+    },
     typeClasses: [{ kind: 'function-kind', name: 'decision-policy-eval' }],
   },
 ];
@@ -664,6 +748,23 @@ export const GUARD_FUNCTIONS = [
       additionalProperties: false,
       required: ['id'],
       properties: { id: key },
+    },
+    returns: { type: 'boolean' },
+    typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
+  },
+  {
+    apiName: 'CanCreateStudy',
+    description: '校验新建 Study 主键属治理可写命名空间，且强制提供有效非空的 paradigm、hypothesisAxis 与 researchAllocationMode（兼容历史只读 legacy Study，绝不猜测回填）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['studyId'],
+      properties: {
+        studyId: key,
+        paradigm: { type: 'string' },
+        hypothesisAxis: { type: 'string' },
+        researchAllocationMode: { type: 'string' },
+      },
     },
     returns: { type: 'boolean' },
     typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
@@ -686,14 +787,89 @@ export const GUARD_FUNCTIONS = [
   },
   {
     apiName: 'CanCreateLearningDirective',
-    description: '校验新建历史教训指令主键属治理命名空间、markings 与 dataClassification.compartments 一致且不自带 supersededByRef',
+    description: '校验新建历史教训指令主键属治理命名空间、markings 与 dataClassification.compartments 一致、不自带 supersededByRef，且无标记教训严禁引用 SEALED_HOLDOUT 报告/切分或嵌入盲测泄漏载荷',
     parameters: {
       type: 'object',
       additionalProperties: false,
       required: ['directiveId', 'dataClassification', 'markings'],
       properties: {
         directiveId: key,
+        title: text,
+        scope: text,
+        summary: text,
+        falsifiedClaim: text,
         supersededByRef: key,
+        dataClassification: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['sensitivity', 'compartments'],
+          properties: {
+            sensitivity: { type: 'string', enum: ['PUBLIC', 'INTERNAL', 'CONFIDENTIAL', 'RESTRICTED'] },
+            compartments: { type: 'array', items: { type: 'string', enum: ['FOLD_VALIDATION', 'SEALED_HOLDOUT'] }, uniqueItems: true },
+          },
+        },
+        markings: { type: 'array', items: { type: 'string', enum: ['FOLD_VALIDATION', 'SEALED_HOLDOUT'] }, uniqueItems: true },
+      },
+    },
+    returns: { type: 'boolean' },
+    dependencies: { objectTypes: ['EvaluationReport', 'ValidationSplit', 'Study'] },
+    typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
+  },
+  {
+    apiName: 'CanRegisterValidationSplit',
+    description: '跨全本体校验新建样本切分是否存在跨课题 datasetFamily 盲测重叠、Purge 间隔破坏或污染窗口重叠',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['splitId', 'role', 'rangeFrom', 'rangeTo', 'dataClassification', 'markings'],
+      properties: {
+        splitId: key,
+        studyRef: key,
+        datasetFamily: text,
+        role: { type: 'string', enum: ['train', 'inner_dev', 'validation', 'holdout', 'sealed_holdout'] },
+        rangeFrom: instant,
+        rangeTo: instant,
+        purgeGapSeconds: { type: 'integer', minimum: 0, maximum: 86_400 * 30 },
+        dataClassification: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['sensitivity', 'compartments'],
+          properties: {
+            sensitivity: { type: 'string', enum: ['PUBLIC', 'INTERNAL', 'CONFIDENTIAL', 'RESTRICTED'] },
+            compartments: { type: 'array', items: { type: 'string', enum: ['FOLD_VALIDATION', 'SEALED_HOLDOUT'] }, uniqueItems: true },
+          },
+        },
+        markings: { type: 'array', items: { type: 'string', enum: ['FOLD_VALIDATION', 'SEALED_HOLDOUT'] }, uniqueItems: true },
+      },
+    },
+    returns: { type: 'boolean' },
+    dependencies: { objectTypes: ['Study', 'ValidationSplit'] },
+    typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
+  },
+  {
+    apiName: 'CanRegisterProtectedWindowBoundary',
+    description: '校验权威角色发布的非敏感受保护时间窗边界投影（零敏感载荷、无标记 INTERNAL/PUBLIC、完整未过期、通过规范化 SHA-256 摘要核验，严禁 research-agent 伪造）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: [
+        'boundaryId', 'datasetFamily', 'boundaryProjectionVersion', 'boundaryAuthorityProducer',
+        'boundaryCompleteness', 'boundaryGeneratedAt', 'boundaryExpiresAt',
+        'protectedWindowCount', 'protectedWindowsJson', 'boundaryIntegrityDigest',
+        'dataClassification', 'markings',
+      ],
+      properties: {
+        boundaryId: key,
+        datasetFamily: { type: 'string', minLength: 1, maxLength: 200 },
+        boundaryProjectionVersion: { type: 'string', enum: ['monday.protected_window_boundary.v1'] },
+        boundaryAuthorityProducer: { type: 'string', enum: ['proerror77/monday', 'independent-evaluator', 'operator'] },
+        boundaryCompleteness: { type: 'string', enum: ['complete', 'partial', 'unknown'] },
+        boundaryGeneratedAt: instant,
+        boundaryExpiresAt: instant,
+        protectedWindowCount: { type: 'integer', minimum: 0 },
+        protectedWindowsJson: { type: 'string', minLength: 2, maxLength: 65536 },
+        restrictedRefDigestsJson: { type: 'string', minLength: 2, maxLength: 65536 },
+        boundaryIntegrityDigest: sha256,
         dataClassification: {
           type: 'object',
           additionalProperties: false,
@@ -727,6 +903,21 @@ export const GUARD_FUNCTIONS = [
     typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
   },
   {
+    apiName: 'VerifyEvaluationCostIdentity',
+    description: '校验 pre_all_costs 口径评估报告的毛收益-总成本=净收益恒等式、分项摩擦加总恒等式及实测滑点一致性（向后兼容 legacy v3.5 post_slippage_legacy 报告）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['metrics'],
+      properties: {
+        metrics: { type: 'object' },
+        costBreakdown: { type: 'object' },
+      },
+    },
+    returns: { type: 'boolean' },
+    typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
+  },
+  {
     apiName: 'CanRecordProgramEvaluationAttestation',
     description: '校验独立评估官向 PlaybookProgram 签发无泄漏盲测放行凭证的合法性（meets_objectives 必带 64 位 SHA-256 摘要，并强制校验多重检验 luck_bar/DSR 与 Challenger 相对 Champion 配对门禁）',
     parameters: {
@@ -746,16 +937,22 @@ export const GUARD_FUNCTIONS = [
   },
   {
     apiName: 'CanRegisterPlaybookProgram',
-    description: '校验新登记 PlaybookProgram 若绑定 studyRef、baselineProgramRef 或 primaryEvaluationRef，目标对象必须真实存在且 baselineProgramRef 不可指向自身',
+    description: '校验新登记 PlaybookProgram：无条件禁止 baselineProgramRef 自引用、锚点不可带 baselineProgramRef、挑战者须绑定真实可比基准剧本、若含 factorAstJson 须通过 Rust FactorAst 契约校验且与 strategyConfigJson 单列',
     parameters: {
       type: 'object',
       additionalProperties: false,
       required: ['programId'],
       properties: {
         programId: key,
+        paradigm: { type: 'string', enum: ['trend_alpha', 'cross_arb_carry', 'hft_microstructure', 'onchain_mev', 'prediction_parity', 'risk_rebalance'] },
+        strategyFamily: text,
+        isBaselineAnchor: { type: 'boolean' },
         studyRef: key,
         baselineProgramRef: key,
         primaryEvaluationRef: key,
+        targetUnderlyingRefs: { type: 'array', items: key },
+        factorAstJson: text,
+        strategyConfigJson: text,
       },
     },
     returns: { type: 'boolean' },
@@ -841,7 +1038,7 @@ export const GUARD_FUNCTIONS = [
       },
     },
     returns: { type: 'boolean' },
-    dependencies: { objectTypes: ['LearningDirective'] },
+    dependencies: { objectTypes: ['LearningDirective', 'ValidationSplit'] },
     typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
   },
   {
@@ -910,7 +1107,7 @@ export const GUARD_FUNCTIONS = [
       },
     },
     returns: { type: 'boolean' },
-    dependencies: { objectTypes: ['Study'] },
+    dependencies: { objectTypes: ['Study', 'ValidationSplit'] },
     typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
   },
   {
@@ -1016,7 +1213,10 @@ export const GUARD_FUNCTIONS = [
       },
     },
     returns: { type: 'boolean' },
-    dependencies: { interfaceTypes: ['DecisionRecord', 'DecisionOutcomeObservation'] },
+    dependencies: {
+      interfaceTypes: ['DecisionRecord', 'DecisionOutcomeObservation'],
+      objectTypes: ['DecisionLog', 'DecisionObservation', 'Study', 'EvaluationReport', 'ValidationSplit'],
+    },
     typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
   },
 ];
@@ -1024,7 +1224,7 @@ export const GUARD_FUNCTIONS = [
 export const EDIT_FUNCTIONS = [
   {
     apiName: 'CreateStudy',
-    description: '在治理可写命名空间创建多云研究与规则进化课题（初始状态 Proposed），并自动建立 StudyAddressedDirectives 教训关联边',
+    description: '在治理可写命名空间创建多云研究与规则进化课题（初始状态 Proposed），强校验必填 paradigm/hypothesisAxis/researchAllocationMode 并自动建立 StudyAddressedDirectives 教训关联边',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -1033,15 +1233,16 @@ export const EDIT_FUNCTIONS = [
         studyId: key,
         title: text,
         owner: text,
-        paradigm: { type: 'string', enum: ['trend_alpha', 'cross_arb_carry', 'hft_microstructure', 'onchain_mev', 'prediction_parity', 'risk_rebalance'] },
-        hypothesisAxis: { type: 'string', enum: ['data_readiness', 'representation', 'horizon', 'calibration', 'model_family', 'cost_decision_rule'] },
-        researchAllocationMode: { type: 'string', enum: ['bandit_guided', 'unguided_control', 'manual'] },
+        paradigm: { type: 'string' },
+        hypothesisAxis: { type: 'string' },
+        researchAllocationMode: { type: 'string' },
         problem: text,
         targetMetric: text,
         targetThreshold: { type: 'number' },
         addressedDirectiveRefs: { type: 'array', items: key },
         periodFrom: instant,
         periodTo: instant,
+        datasetFamily: text,
         inputSnapshotResourceIds: { type: 'array', items: text },
         trainingRunResourceIds: { type: 'array', items: text },
       },
@@ -1081,6 +1282,86 @@ export const EDIT_FUNCTIONS = [
     returns: objRef('LearningDirective'),
     edits: true,
     dependencies: { objectTypes: ['LearningDirective'] },
+  },
+  {
+    apiName: 'RegisterValidationSplit',
+    description: '在治理可写命名空间登记冻结样本切分并建立 ValidationSplitStudy 关系边',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['splitId', 'title', 'role', 'rangeFrom', 'rangeTo', 'dataClassification', 'markings'],
+      properties: {
+        splitId: key,
+        title: text,
+        studyRef: key,
+        datasetFamily: text,
+        role: { type: 'string', enum: ['train', 'inner_dev', 'validation', 'holdout', 'sealed_holdout'] },
+        frozen: { type: 'boolean' },
+        rangeFrom: instant,
+        rangeTo: instant,
+        purgeGapSeconds: { type: 'integer', minimum: 0, maximum: 86_400 * 30 },
+        rule: text,
+        inputSnapshotResourceId: text,
+        dataClassification: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['sensitivity', 'compartments'],
+          properties: {
+            sensitivity: { type: 'string', enum: ['PUBLIC', 'INTERNAL', 'CONFIDENTIAL', 'RESTRICTED'] },
+            compartments: { type: 'array', items: { type: 'string', enum: ['FOLD_VALIDATION', 'SEALED_HOLDOUT'] }, uniqueItems: true },
+          },
+        },
+        markings: { type: 'array', items: { type: 'string', enum: ['FOLD_VALIDATION', 'SEALED_HOLDOUT'] }, uniqueItems: true },
+        knownAt: instant,
+        evidenceDigest: sha256,
+      },
+    },
+    returns: objRef('ValidationSplit'),
+    edits: true,
+    dependencies: { objectTypes: ['ValidationSplit', 'Study'] },
+  },
+  {
+    apiName: 'RegisterProtectedWindowBoundary',
+    description: '写入或轮换权威非敏感受保护时间窗边界投影（ValidationSplit role=boundary_projection，严格无标记 INTERNAL/PUBLIC）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: [
+        'boundaryId', 'title', 'datasetFamily',
+        'boundaryProjectionVersion', 'boundaryAuthorityProducer', 'boundaryCompleteness',
+        'boundaryGeneratedAt', 'boundaryExpiresAt',
+        'protectedWindowCount', 'protectedWindowsJson', 'boundaryIntegrityDigest',
+        'dataClassification', 'markings',
+      ],
+      properties: {
+        boundaryId: key,
+        title: text,
+        datasetFamily: { type: 'string', minLength: 1, maxLength: 200 },
+        boundaryProjectionVersion: { type: 'string', enum: ['monday.protected_window_boundary.v1'] },
+        boundaryAuthorityProducer: { type: 'string', enum: ['proerror77/monday', 'independent-evaluator', 'operator'] },
+        boundaryCompleteness: { type: 'string', enum: ['complete', 'partial', 'unknown'] },
+        boundaryGeneratedAt: instant,
+        boundaryExpiresAt: instant,
+        protectedWindowCount: { type: 'integer', minimum: 0 },
+        protectedWindowsJson: { type: 'string', minLength: 2, maxLength: 65536 },
+        restrictedRefDigestsJson: { type: 'string', minLength: 2, maxLength: 65536 },
+        boundaryIntegrityDigest: sha256,
+        rule: text,
+        dataClassification: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['sensitivity', 'compartments'],
+          properties: {
+            sensitivity: { type: 'string', enum: ['PUBLIC', 'INTERNAL', 'CONFIDENTIAL', 'RESTRICTED'] },
+            compartments: { type: 'array', items: { type: 'string', enum: ['FOLD_VALIDATION', 'SEALED_HOLDOUT'] }, uniqueItems: true },
+          },
+        },
+        markings: { type: 'array', items: { type: 'string', enum: ['FOLD_VALIDATION', 'SEALED_HOLDOUT'] }, uniqueItems: true },
+      },
+    },
+    returns: objRef('ValidationSplit'),
+    edits: true,
+    dependencies: { objectTypes: ['ValidationSplit'] },
   },
   {
     apiName: 'TransitionLearningDirectiveStatus',
@@ -1224,7 +1505,7 @@ export const EDIT_FUNCTIONS = [
   },
   {
     apiName: 'RegisterPlaybookProgram',
-    description: '登记遵守全部生效教训的可执行剧本程序（绑定 Rust 4 大执行原语之一）',
+    description: '登记遵守全部生效教训的可执行剧本程序（绑定 Rust 4 大执行原语之一，策略配置与 FactorAst 单列）',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -1234,15 +1515,18 @@ export const EDIT_FUNCTIONS = [
         title: text,
         archetype: { type: 'string', enum: ['TargetExposure', 'ContinuousQuoting', 'SynchronizedMultiLeg', 'AtomicOnchain'] },
         paradigm: { type: 'string', enum: ['trend_alpha', 'cross_arb_carry', 'hft_microstructure', 'onchain_mev', 'prediction_parity', 'risk_rebalance'] },
+        strategyFamily: text,
         objective: text,
         codeDigest: sha256,
         factorAstJson: text,
+        strategyConfigJson: text,
         modelArtifactResourceId: text,
         toxicityGuardMode: { type: 'string', enum: ['off', 'pull_quotes', 'widen_spread', 'halt_mandate'] },
         legFailurePolicy: { type: 'string', enum: ['atomic_revert', 'ioc_unwind_immediately', 'passive_flatten', 'halt_and_alert'] },
         maxLegUnhedgedMs: { type: 'integer', minimum: 0 },
         studyRef: key,
         baselineProgramRef: key,
+        isBaselineAnchor: { type: 'boolean' },
         primaryEvaluationRef: key,
         targetUnderlyingRefs: { type: 'array', items: key },
         addressedDirectiveRefs: { type: 'array', items: key },
@@ -1519,7 +1803,10 @@ export const EDIT_FUNCTIONS = [
     },
     returns: objRef('DecisionLog'),
     edits: true,
-    dependencies: { interfaceTypes: ['DecisionRecord', 'DecisionOutcomeObservation'], objectTypes: ['DecisionLog', 'DecisionObservation'] },
+    dependencies: {
+      interfaceTypes: ['DecisionRecord', 'DecisionOutcomeObservation'],
+      objectTypes: ['DecisionLog', 'DecisionObservation', 'Study', 'EvaluationReport', 'ValidationSplit'],
+    },
   },
 ];
 
