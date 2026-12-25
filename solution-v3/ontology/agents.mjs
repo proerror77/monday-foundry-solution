@@ -37,9 +37,10 @@ export const V3_AGENT_PROFILES = [
     functions: [
       'InspectHoldoutWindow', 'InspectEvidenceLineage', 'InspectProcessBottlenecks',
       'QueryEvidenceLineage', 'QueryProcessTransitions', 'QueryActiveLearningDirectives',
+      'ListEligibleResearchDirectives',
       'InspectPredictionResearchDirectives', 'EvaluateMultipleTestingGate', 'RecommendNextResearchAxis',
     ],
-    actions: ['CreateStudy', 'AdvanceStudyState', 'RegisterPlaybookProgram', 'CreateLearningDirective', 'OpenOperationalReview', 'RelateV3DomainRecords'],
+    actions: ['CreateStudy', 'AdvanceStudyState', 'RegisterValidationSplit', 'RegisterPlaybookProgram', 'CreateLearningDirective', 'OpenOperationalReview', 'RelateV3DomainRecords'],
     instructions: [
       { function: 'QueryActiveLearningDirectives', text: '发起新研究课题或调整假设前，先召回所有生效中的 LearningDirective，严禁重复已证伪的赛前 T-3min 静态吃单或纯比分中场 Stern 吃单。' },
       { function: 'RecommendNextResearchAxis', text: '立项 CreateStudy 前调用外环研究方向调度器（Bandit），在六大外环维度间按无盲测泄漏后验分配预算并保留无引导对照臂（unguided_control）。' },
@@ -57,11 +58,11 @@ export const V3_AGENT_PROFILES = [
     functions: [
       'InspectHoldoutWindow', 'InspectEvidenceLineage', 'MatchTradingDecision',
       'EvaluateTradingDecisionOutcome', 'QueryProcessTransitions',
-      'QueryActiveLearningDirectives', 'InspectPredictionResearchDirectives',
+      'QueryActiveLearningDirectives', 'ListEligibleResearchDirectives', 'InspectPredictionResearchDirectives',
       'EvaluateMultipleTestingGate', 'RecommendNextResearchAxis',
     ],
     actions: [
-      'AdvanceStudyState', 'RecordProgramEvaluationAttestation', 'ConfirmTradingDecisionOutcome',
+      'AdvanceStudyState', 'RegisterValidationSplit', 'RecordProgramEvaluationAttestation', 'ConfirmTradingDecisionOutcome',
       'CreateLearningDirective', 'TransitionLearningDirectiveStatus',
       'ApproveScenarioReview', 'ApproveAndMergeScenarioReview', 'RejectScenarioReview', 'RelateV3DomainRecords',
     ],

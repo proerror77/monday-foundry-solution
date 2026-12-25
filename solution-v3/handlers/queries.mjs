@@ -1426,7 +1426,7 @@ export const queries = {
     };
   }),
 
-  InspectHoldoutWindow: scenarioSafe(async ({ study, rangeFrom, rangeTo }, { objects }) => {
+  InspectHoldoutWindow: scenarioSafe(async ({ study, rangeFrom, rangeTo, datasetFamily, purgeGapSeconds = 28800 }, { objects }) => {
     const [studyDoc, allStudies, splits, allSplits, allEvaluations] = await Promise.all([
       typeof objects?.read === 'function' ? tryRead(objects, { type: 'Study', id: study.id }) : Promise.resolve(null),
       queryAll(objects, { type: 'Study' }),
@@ -1436,15 +1436,69 @@ export const queries = {
     ]);
     const reqStart = Date.parse(rangeFrom);
     const reqEnd = Date.parse(rangeTo);
+    const purgeGapMs = Math.max(0, Number(purgeGapSeconds ?? 28800)) * 1000;
     const overlaps = (from, to) => {
       const fMs = Date.parse(from);
       const tMs = Date.parse(to);
       return Number.isFinite(fMs) && Number.isFinite(tMs) && fMs <= reqEnd && tMs >= reqStart;
     };
 
-    const overlappingHoldouts = splits
-      .filter((s) => ['holdout', 'sealed_holdout'].includes(s.properties?.role) && overlaps(s.properties.rangeFrom, s.properties.rangeTo))
-      .map((s) => ({ splitId: s.ref?.id, role: s.properties.role, rangeFrom: s.properties.rangeFrom, rangeTo: s.properties.rangeTo, frozen: s.properties.frozen }));
+    const studyFamilyById = new Map();
+    for (const st of allStudies) {
+      const sid = st.ref?.id ?? st.properties?.studyId;
+      if (sid && st.properties?.datasetFamily) {
+        studyFamilyById.set(sid, st.properties.datasetFamily);
+      }
+    }
+    if (studyDoc?.properties?.datasetFamily) {
+      studyFamilyById.set(study.id, studyDoc.properties.datasetFamily);
+    }
+    const effectiveFamily = (typeof datasetFamily === 'string' && datasetFamily.trim())
+      ? datasetFamily.trim()
+      : (studyFamilyById.get(study.id) ?? null);
+
+    const familyApplies = (candFamilyRaw) => {
+      const candFamily = typeof candFamilyRaw === 'string' && candFamilyRaw.trim() ? candFamilyRaw.trim() : null;
+      // Fail-closed: if either side omits datasetFamily, check globally across all holdouts
+      if (!effectiveFamily || !candFamily) return true;
+      return effectiveFamily === candFamily;
+    };
+
+    const overlappingHoldouts = [];
+    for (const s of allSplits) {
+      const sp = s.properties ?? {};
+      if (!['holdout', 'sealed_holdout'].includes(sp.role)) continue;
+      const candFamily = sp.datasetFamily ?? studyFamilyById.get(sp.studyRef) ?? null;
+      if (!familyApplies(candFamily)) continue;
+      const fMs = Date.parse(sp.rangeFrom);
+      const tMs = Date.parse(sp.rangeTo);
+      if (!Number.isFinite(fMs) || !Number.isFinite(tMs)) continue;
+      const directOverlap = fMs <= reqEnd && tMs >= reqStart;
+      const gapMs = directOverlap ? 0 : (reqStart > tMs ? (reqStart - tMs) : (fMs - reqEnd));
+      if (directOverlap || (purgeGapMs > 0 && gapMs < purgeGapMs)) {
+        overlappingHoldouts.push({
+          splitId: s.ref?.id ?? sp.splitId,
+          studyRef: sp.studyRef ?? null,
+          datasetFamily: candFamily,
+          role: sp.role,
+          rangeFrom: sp.rangeFrom,
+          rangeTo: sp.rangeTo,
+          frozen: sp.frozen,
+          violationKind: directOverlap ? 'temporal_overlap' : 'purge_gap_violation',
+          gapSeconds: Math.max(0, Math.floor(gapMs / 1000)),
+        });
+      }
+    }
+
+    // Also flag overlaps against historically contaminated non-holdout windows (R3/R4 inner_dev, r31-oos-30d-nov)
+    const contaminatedWindowsQuery = [
+      { splitId: 'src:split:funding-outerloop-20261224t014550z:inner-dev', datasetFamily: 'monday.funding_lake.v1', rangeFrom: '2026-12-20T21:43:56.103Z', rangeTo: '2026-12-22T07:43:56.103Z' },
+      { splitId: 'src:split:funding-outerloop-20261225t014602z:inner-dev', datasetFamily: 'monday.funding_lake.v1', rangeFrom: '2026-12-21T09:43:49.109Z', rangeTo: '2026-12-23T01:43:49.109Z' },
+      { splitId: 'src:split:r31-oos-30d-nov', datasetFamily: 'monday.bybit_1m_183d.v1', rangeFrom: '2026-11-01T00:00:00.000Z', rangeTo: '2026-11-30T22:55:00.000Z' },
+    ];
+    const contaminatedWindowOverlaps = contaminatedWindowsQuery.filter(
+      (cw) => familyApplies(cw.datasetFamily) && overlaps(cw.rangeFrom, cw.rangeTo),
+    );
 
     // Build dataset/snapshot lineage index per study so unrelated datasets (e.g. NBA vs CEX) never cross-contaminate exposure
     const studySnapshotsById = new Map();
@@ -1463,18 +1517,28 @@ export const queries = {
       for (const snap of st.properties?.inputSnapshotResourceIds ?? []) {
         recordSnap(sid, snap);
       }
+      if (st.properties?.datasetFamily) {
+        recordSnap(sid, `family:${st.properties.datasetFamily}`);
+      }
     }
     if (studyDoc) {
       for (const snap of studyDoc.properties?.inputSnapshotResourceIds ?? []) {
         recordSnap(study.id, snap);
       }
+      if (studyDoc.properties?.datasetFamily) {
+        recordSnap(study.id, `family:${studyDoc.properties.datasetFamily}`);
+      }
     }
     for (const sp of allSplits) {
       recordSnap(sp.properties?.studyRef, sp.properties?.inputSnapshotResourceId);
       recordSnap(sp.properties?.studyRef, sp.properties?.evidenceDigest);
+      if (sp.properties?.datasetFamily) {
+        recordSnap(sp.properties?.studyRef, `family:${sp.properties.datasetFamily}`);
+      }
     }
 
     const windowTargetSnapshots = new Set();
+    if (effectiveFamily) windowTargetSnapshots.add(`family:${effectiveFamily}`);
     for (const sp of splits) {
       if (overlaps(sp.properties?.rangeFrom, sp.properties?.rangeTo)) {
         const snap = String(sp.properties?.inputSnapshotResourceId ?? sp.properties?.evidenceDigest ?? '').trim();
@@ -1485,10 +1549,13 @@ export const queries = {
       ? windowTargetSnapshots
       : (studySnapshotsById.get(study.id) ?? new Set());
 
-    const sharesDatasetLineage = (candStudyId, candSplitSnapRaw) => {
+    const sharesDatasetLineage = (candStudyId, candSplitSnapRaw, candFamilyRaw) => {
       const candSnap = typeof candSplitSnapRaw === 'string' ? candSplitSnapRaw.trim() : '';
+      const candFamily = typeof candFamilyRaw === 'string' ? candFamilyRaw.trim() : '';
       const candStudySnaps = studySnapshotsById.get(candStudyId) ?? new Set();
+      if (effectiveFamily && candFamily && effectiveFamily === candFamily) return true;
       if (targetSnapshots.size > 0) {
+        if (candFamily && targetSnapshots.has(`family:${candFamily}`)) return true;
         if (candSnap) return targetSnapshots.has(candSnap);
         if (candStudyId === study.id) return true;
         if (candStudySnaps.size > 0) {
@@ -1506,7 +1573,7 @@ export const queries = {
       return (
         !['train'].includes(sp.role)
         && overlaps(sp.rangeFrom, sp.rangeTo)
-        && sharesDatasetLineage(sp.studyRef, sp.inputSnapshotResourceId ?? sp.evidenceDigest)
+        && sharesDatasetLineage(sp.studyRef, sp.inputSnapshotResourceId ?? sp.evidenceDigest, sp.datasetFamily ?? studyFamilyById.get(sp.studyRef))
       );
     });
     const exposedStudyIds = new Set(
@@ -1525,7 +1592,7 @@ export const queries = {
       if (splitRef.length > 0) {
         return exposedSplitIds.has(splitRef);
       }
-      if (!sharesDatasetLineage(ep.studyRef, '')) {
+      if (!sharesDatasetLineage(ep.studyRef, '', studyFamilyById.get(ep.studyRef))) {
         return false;
       }
       if (ep.windowStart && ep.windowEnd) {
@@ -1576,11 +1643,15 @@ export const queries = {
 
     return {
       studyId: study.id,
+      datasetFamily: effectiveFamily,
       rangeFrom,
       rangeTo,
+      purgeGapSeconds: Math.max(0, Number(purgeGapSeconds ?? 28800)),
       splitCount: splits.length,
-      holdoutBlocked: overlappingHoldouts.some((h) => h.frozen),
+      crossStudyCheckedSplitCount: allSplits.length,
+      holdoutBlocked: overlappingHoldouts.some((h) => h.frozen !== false) || contaminatedWindowOverlaps.length > 0,
       overlappingHoldouts,
+      contaminatedWindowOverlaps,
       sampleExposure: {
         crossStudyExposureCount: exposedSplits.length,
         distinctExposedStudyCount: exposedStudyIds.size,
@@ -1589,6 +1660,80 @@ export const queries = {
         effectiveTrialCount,
         expectedMaxSharpeNull,
       },
+    };
+  }),
+
+  ListEligibleResearchDirectives: scenarioSafe(async ({ scope } = {}, { objects }) => {
+    const QUARANTINED_DIRECTIVE_IDS_Q = new Set([
+      'gov:dir:funding-outerloop-20261223t063011z',
+      'gov:dir:funding-outerloop-20261225t014602z',
+    ]);
+    const CONTAMINATED_REFS_RE_Q = /(?:funding-outerloop-20261224t014550z|funding-outerloop-20261225t014602z|funding-carry-outerloop-20261224t014550z|funding-carry-outerloop-20261225t014602z|r31-oos-30d-nov)/i;
+    const SEALED_LEAK_RE_Q = /(?:independentHoldoutSummary|sealed-holdout|SEALED_HOLDOUT|deltaVsControlBps|独立盲测[\s\S]{0,80}(?:差值=|bps)|较无引导对照组差值)/i;
+
+    const all = await queryAll(objects, {
+      type: 'LearningDirective',
+      where: { status: 'active' },
+      filter: {
+        op: 'all',
+        predicates: [
+          { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'SEALED_HOLDOUT' } },
+          { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'FOLD_VALIDATION' } },
+        ],
+      },
+    });
+
+    const eligibleDirectives = [];
+    const quarantinedDirectiveIds = [];
+    const quarantinedReasons = {};
+
+    for (const item of all) {
+      const p = item.properties ?? item;
+      const id = item.ref?.id ?? p.directiveId;
+      const marks = p.markings ?? [];
+      const comps = p.dataClassification?.compartments ?? [];
+      const textBlob = [id, p.title, p.scope, p.summary, p.falsifiedClaim].filter(Boolean).join('\n');
+
+      if (marks.length > 0 || comps.length > 0) {
+        quarantinedDirectiveIds.push(id);
+        quarantinedReasons[id] = 'marked_compartment_directive';
+        continue;
+      }
+      if (QUARANTINED_DIRECTIVE_IDS_Q.has(id)) {
+        quarantinedDirectiveIds.push(id);
+        quarantinedReasons[id] = 'historical_unmarked_sealed_holdout_leak';
+        continue;
+      }
+      if (CONTAMINATED_REFS_RE_Q.test(textBlob)) {
+        quarantinedDirectiveIds.push(id);
+        quarantinedReasons[id] = 'references_contaminated_study_or_split';
+        continue;
+      }
+      if (SEALED_LEAK_RE_Q.test(textBlob)) {
+        quarantinedDirectiveIds.push(id);
+        quarantinedReasons[id] = 'contains_sealed_holdout_leakage_payload';
+        continue;
+      }
+      if (scope && typeof p.scope === 'string' && !p.scope.toLowerCase().includes(scope.toLowerCase())) {
+        continue;
+      }
+      eligibleDirectives.push({
+        directiveId: id,
+        title: p.title,
+        scope: p.scope,
+        summary: p.summary,
+        falsifiedClaim: p.falsifiedClaim,
+        recordedBy: p.recordedBy,
+        recordedAt: p.recordedAt,
+      });
+    }
+
+    return {
+      eligibleCount: eligibleDirectives.length,
+      quarantinedCount: quarantinedDirectiveIds.length,
+      eligibleDirectives,
+      quarantinedDirectiveIds: quarantinedDirectiveIds.sort(),
+      quarantinedReasons,
     };
   }),
 

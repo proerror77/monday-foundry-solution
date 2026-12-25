@@ -187,7 +187,7 @@ export function buildV3OperationsSpec() {
       type: 'PlaybookProgram',
       title: '策略剧本程序与编译血缘视图',
       properties: [
-        'archetype', 'paradigm', 'upstreamHealth', 'mandateCount',
+        'archetype', 'paradigm', 'isBaselineAnchor', 'upstreamHealth', 'mandateCount',
         'objective', 'applicableRegimes', 'executionRules',
         'modelArtifactResourceId', 'factorAstJson',
         'codeDigest', 'parameterDigest', 'bundleDigest',
@@ -337,7 +337,7 @@ export function buildV3OperationsSpec() {
       properties: [
         'state', 'owner', 'paradigm', 'hypothesisAxis', 'researchAllocationMode',
         'targetMetric', 'targetThreshold', 'problem',
-        'periodFrom', 'periodTo', 'inputSnapshotResourceIds', 'trainingRunResourceIds',
+        'periodFrom', 'periodTo', 'datasetFamily', 'inputSnapshotResourceIds', 'trainingRunResourceIds',
       ],
       links: ['programs', 'splits', 'evaluations', 'addressedDirectives', 'decisionLogs', 'reviews'],
       actions: ['AdvanceStudyState', 'OpenOperationalReview'],
@@ -346,7 +346,7 @@ export function buildV3OperationsSpec() {
       type: 'ValidationSplit',
       title: '样本切分与盲测隔离视图',
       properties: [
-        'role', 'frozen', 'rangeFrom', 'rangeTo', 'rule',
+        'role', 'frozen', 'rangeFrom', 'rangeTo', 'datasetFamily', 'rule',
         'inputSnapshotResourceId', 'dataClassification', 'markings',
         'knownAt', 'evidenceDigest',
       ],

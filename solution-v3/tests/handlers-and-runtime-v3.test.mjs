@@ -3588,3 +3588,326 @@ test('Fix #1: VerifyEvaluationCostIdentity guard, CanRecordProgramEvaluationAtte
   );
   assert.ok(approxEntries.every((r) => r.errorBoundBps === null && r.estimatedVia === '2x_entry_half_spread_from_stress2x_algebra'));
 });
+
+test('Fix #2: Cross-study datasetFamily split anti-leakage guard, unmarked sealed-leak block, baselineProgramRef enforcement, and quarantine', async () => {
+  const {
+    filterEligibleDirectives,
+    assertNoContaminatedSplitWindow,
+    assertNoContaminatedInputs,
+    stripSealedLeakageFromLog,
+  } = await import('../../research-pipeline/v3-rsi/quarantine.mjs');
+  const {
+    planNonSlidingFundingSplits,
+    buildCleanEvaluationProjection,
+    buildUnmarkedDirectivePayload,
+    sanitizeCycleReceipt,
+    V2_ACTIVE_ARMS,
+  } = await import('../../research-pipeline/v3-rsi/funding-outerloop-runner.mjs');
+
+  // 1. Reproduce exact R3/R4 inner_dev <-> R1 sealed_holdout cross-study overlap
+  const g = mockGraph({
+    'Study:gov:study:funding-r1': {
+      studyId: 'gov:study:funding-r1',
+      title: 'Funding R1',
+      owner: 'research-agent',
+      datasetFamily: 'monday.funding_lake.v1',
+      state: 'Concluded',
+    },
+    'Study:gov:study:funding-r3': {
+      studyId: 'gov:study:funding-r3',
+      title: 'Funding R3',
+      owner: 'research-agent',
+      datasetFamily: 'monday.funding_lake.v1',
+      state: 'AwaitingPlanApproval',
+    },
+    'Study:gov:study:funding-clean': {
+      studyId: 'gov:study:funding-clean',
+      title: 'Funding Clean Unsealed',
+      owner: 'research-agent',
+      datasetFamily: 'monday.funding_lake.v1',
+      state: 'AwaitingPlanApproval',
+    },
+    'ValidationSplit:src:split:funding-r1:sealed-holdout': {
+      splitId: 'src:split:funding-r1:sealed-holdout',
+      studyRef: 'gov:study:funding-r1',
+      datasetFamily: 'monday.funding_lake.v1',
+      role: 'sealed_holdout',
+      frozen: true,
+      rangeFrom: '2026-12-22T02:28:47.439Z',
+      rangeTo: '2026-12-23T06:28:47.439Z',
+      dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
+      markings: ['SEALED_HOLDOUT'],
+    },
+    'ValidationSplit:gov:split:r3-leaked-inner-dev': {
+      splitId: 'gov:split:r3-leaked-inner-dev',
+      studyRef: 'gov:study:funding-r3',
+      datasetFamily: 'monday.funding_lake.v1',
+      role: 'inner_dev',
+      frozen: true,
+      rangeFrom: '2026-12-20T21:43:56.103Z',
+      rangeTo: '2026-12-22T07:43:56.103Z',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+    'EvaluationReport:src:eval:r1-sealed-detail': {
+      reportId: 'src:eval:r1-sealed-detail',
+      studyRef: 'gov:study:funding-r1',
+      conclusion: 'does_not_meet',
+      dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
+      markings: ['SEALED_HOLDOUT'],
+    },
+  });
+
+  // InspectHoldoutWindow MUST catch R3 inner_dev overlapping R1 sealed_holdout across different studies!
+  const r3Inspect = await queries.InspectHoldoutWindow({
+    study: { type: 'Study', id: 'gov:study:funding-r3' },
+    rangeFrom: '2026-12-20T21:43:56.103Z',
+    rangeTo: '2026-12-22T07:43:56.103Z',
+    datasetFamily: 'monday.funding_lake.v1',
+    purgeGapSeconds: 28800,
+  }, { objects: g.objects });
+  assert.equal(r3Inspect.holdoutBlocked, true);
+  assert.ok(r3Inspect.overlappingHoldouts.some((h) => h.splitId === 'src:split:funding-r1:sealed-holdout' && h.violationKind === 'temporal_overlap'));
+
+  // Purge-gap violation (< 8h before R1 sealed_holdout) MUST ALSO be blocked!
+  const purgeInspect = await queries.InspectHoldoutWindow({
+    study: { type: 'Study', id: 'gov:study:funding-clean' },
+    rangeFrom: '2026-12-20T00:00:00.000Z',
+    rangeTo: '2026-12-21T22:00:00.000Z', // only ~4.5h before 2026-12-22T02:28:47Z
+    datasetFamily: 'monday.funding_lake.v1',
+    purgeGapSeconds: 28800,
+  }, { objects: g.objects });
+  assert.equal(purgeInspect.holdoutBlocked, true);
+  assert.ok(purgeInspect.overlappingHoldouts.some((h) => h.violationKind === 'purge_gap_violation'));
+
+  // CanRegisterValidationSplit rejects R3/R4 overlapping inner_dev & purge violations, accepts clean >=8h purged split
+  assert.equal(
+    await guards.CanRegisterValidationSplit({
+      splitId: 'gov:split:r4-attempt',
+      studyRef: 'gov:study:funding-clean',
+      datasetFamily: 'monday.funding_lake.v1',
+      role: 'inner_dev',
+      rangeFrom: '2026-12-21T09:43:49.109Z',
+      rangeTo: '2026-12-23T01:43:49.109Z',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    }, { objects: g.objects }),
+    false,
+  );
+  // Missing datasetFamily fails closed globally against holdouts!
+  assert.equal(
+    await guards.CanRegisterValidationSplit({
+      splitId: 'gov:split:nofam-attempt',
+      studyRef: 'gov:study:funding-clean',
+      role: 'inner_dev',
+      rangeFrom: '2026-12-22T03:00:00.000Z',
+      rangeTo: '2026-12-22T12:00:00.000Z',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    }, { objects: g.objects }),
+    false,
+  );
+  // Clean unsealed split ending >= 8h before R1 sealed_holdout and disjoint from R3/R4 contaminated windows passes!
+  assert.equal(
+    await guards.CanRegisterValidationSplit({
+      splitId: 'gov:split:clean-train',
+      studyRef: 'gov:study:funding-clean',
+      datasetFamily: 'monday.funding_lake.v1',
+      role: 'train',
+      rangeFrom: '2026-12-17T17:09:39.050Z',
+      rangeTo: '2026-12-19T16:00:00.000Z',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    }, { objects: g.objects }),
+    true,
+  );
+
+  // StudyTransitionIsValid blocks AwaitingPlanApproval -> Executing when linked inner_dev overlaps R1 sealed_holdout!
+  assert.equal(
+    await guards.StudyTransitionIsValid(
+      { study: { type: 'Study', id: 'gov:study:funding-r3' }, toState: 'Executing' },
+      { objects: g.objects, principal: { owner: 'org:monday', actorOwner: 'operator' } },
+    ),
+    false,
+  );
+  // Clean study without overlapping splits passes AwaitingPlanApproval -> Executing under four-eyes
+  assert.equal(
+    await guards.StudyTransitionIsValid(
+      { study: { type: 'Study', id: 'gov:study:funding-clean' }, toState: 'Executing' },
+      { objects: g.objects, principal: { owner: 'org:monday', actorOwner: 'operator' } },
+    ),
+    true,
+  );
+
+  // 2. Unmarked CreateLearningDirective citing SEALED_HOLDOUT report or leaking holdout delta MUST fail closed
+  assert.equal(
+    await guards.CanCreateLearningDirective({
+      directiveId: 'gov:dir:unmarked-cites-sealed',
+      title: 'Unmarked directive citing sealed report',
+      scope: 'cross_arb_carry',
+      summary: 'See report src:eval:r1-sealed-detail for failure details.',
+      falsifiedClaim: 'H5 works',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    }, { objects: g.objects }),
+    false,
+  );
+  assert.equal(
+    await guards.CanCreateLearningDirective({
+      directiveId: 'gov:dir:unmarked-leaks-delta',
+      title: 'Unmarked directive leaking holdout summary',
+      scope: 'cross_arb_carry',
+      summary: 'independentHoldoutSummary shows deltaVsControlBps=-12.4',
+      falsifiedClaim: 'H5 works',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    }, { objects: g.objects }),
+    false,
+  );
+  assert.equal(
+    await guards.CanCreateLearningDirective({
+      directiveId: 'gov:dir:clean-inner-dev',
+      title: 'VIP0 taker fee constraint',
+      scope: 'cross_arb_carry',
+      summary: 'Taker round-trip fee exceeds short-horizon carry spread on inner_dev.',
+      falsifiedClaim: '8h taker carry clears 22bps fee',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    }, { objects: g.objects }),
+    true,
+  );
+
+  // 3. Challenger PlaybookProgram omitting baselineProgramRef when a baseline exists MUST fail closed
+  await g.objects.create({ type: 'PlaybookProgram', id: 'gov:prog:anchor-carry' }, {
+    programId: 'gov:prog:anchor-carry',
+    title: 'Funding Carry Anchor',
+    archetype: 'SynchronizedMultiLeg',
+    paradigm: 'cross_arb_carry',
+    isBaselineAnchor: true,
+    studyRef: 'gov:study:funding-clean',
+  });
+  assert.equal(
+    await guards.CanRegisterPlaybookProgram({
+      programId: 'gov:prog:challenger-missing-base',
+      paradigm: 'cross_arb_carry',
+      studyRef: 'gov:study:funding-clean',
+    }, { objects: g.objects }),
+    false,
+  );
+  assert.equal(
+    await guards.CanRegisterPlaybookProgram({
+      programId: 'gov:prog:challenger-with-base',
+      paradigm: 'cross_arb_carry',
+      studyRef: 'gov:study:funding-clean',
+      baselineProgramRef: 'gov:prog:anchor-carry',
+    }, { objects: g.objects }),
+    true,
+  );
+  assert.equal(
+    await guards.CanRegisterPlaybookProgram({
+      programId: 'gov:prog:explicit-second-anchor',
+      paradigm: 'cross_arb_carry',
+      isBaselineAnchor: true,
+    }, { objects: g.objects }),
+    true,
+  );
+
+  // 4. ListEligibleResearchDirectives & quarantine.mjs exclude 100% of contaminated directives/logs/windows
+  await g.objects.create({ type: 'LearningDirective', id: 'gov:dir:vip0-maker-discipline' }, {
+    directiveId: 'gov:dir:vip0-maker-discipline',
+    status: 'active',
+    title: 'VIP0 maker discipline',
+    scope: 'crypto_perps',
+    summary: 'Prefer post-only maker or >=4h horizons to avoid fee dominance.',
+    falsifiedClaim: '1m taker clears fees',
+    markings: [],
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+  });
+  await g.objects.create({ type: 'LearningDirective', id: 'gov:dir:funding-outerloop-20261223t063011z' }, {
+    directiveId: 'gov:dir:funding-outerloop-20261223t063011z',
+    status: 'active',
+    title: 'Historical R1 leaked directive',
+    scope: 'cross_arb_carry',
+    summary: '较无引导对照组差值=-4.5bps',
+    falsifiedClaim: 'H5 beats control',
+    markings: [],
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+  });
+  await g.objects.create({ type: 'LearningDirective', id: 'gov:dir:funding-outerloop-20261225t014602z' }, {
+    directiveId: 'gov:dir:funding-outerloop-20261225t014602z',
+    status: 'active',
+    title: 'Historical R4 leaked directive',
+    scope: 'cross_arb_carry',
+    summary: '独立盲测差值=-2.1bps',
+    falsifiedClaim: 'H2 beats control',
+    markings: [],
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+  });
+  await g.objects.create({ type: 'LearningDirective', id: 'gov:dir:r3-derived' }, {
+    directiveId: 'gov:dir:r3-derived',
+    status: 'active',
+    title: 'Derived from contaminated R3 study',
+    scope: 'cross_arb_carry',
+    summary: 'Based on gov:study:funding-carry-outerloop-20261224t014550z',
+    falsifiedClaim: 'Clean',
+    markings: [],
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+  });
+  const eligibleRes = await queries.ListEligibleResearchDirectives({}, { objects: g.objects });
+  assert.deepEqual(eligibleRes.eligibleDirectives.map((d) => d.directiveId), ['gov:dir:vip0-maker-discipline']);
+  assert.equal(eligibleRes.quarantinedCount, 3);
+
+  const qLocal = filterEligibleDirectives([
+    g.records.get('LearningDirective:gov:dir:vip0-maker-discipline').properties,
+    g.records.get('LearningDirective:gov:dir:funding-outerloop-20261223t063011z').properties,
+    g.records.get('LearningDirective:gov:dir:funding-outerloop-20261225t014602z').properties,
+    g.records.get('LearningDirective:gov:dir:r3-derived').properties,
+  ]);
+  assert.deepEqual(qLocal.eligible.map((d) => d.directiveId), ['gov:dir:vip0-maker-discipline']);
+  assert.equal(qLocal.quarantined.length, 3);
+
+  assert.throws(() => assertNoContaminatedSplitWindow({ rangeFrom: '2026-12-20T21:43:56.103Z', rangeTo: '2026-12-22T07:43:56.103Z' }));
+  assert.throws(() => assertNoContaminatedSplitWindow({ rangeFrom: '2026-11-01T00:00:00.000Z', rangeTo: '2026-11-30T22:55:00.000Z' }));
+  assert.throws(() => assertNoContaminatedInputs({ logPayloads: [{ independentHoldoutSummary: { deltaVsControlBps: 5.0 } }] }));
+  assert.equal(stripSealedLeakageFromLog({ ok: true, independentHoldoutSummary: { secret: 1 } }).independentHoldoutSummary, undefined);
+
+  // 5. Versioned funding-outerloop-runner helpers enforce non-sliding splits, accurate v2 arms, and clean pre_all_costs projections
+  assert.equal(V2_ACTIVE_ARMS.includes('H3_PreSettle_PostOnly_Maker_4h'), false);
+  assert.equal(V2_ACTIVE_ARMS.includes('H6_PyTorch_GatedMLP_Hybrid_1Maker1Taker_2h'), true);
+  assert.throws(() => planNonSlidingFundingSplits({ innerDevTo: '2026-12-22T07:43:56.000Z' }));
+  const cleanSplits = planNonSlidingFundingSplits({
+    trainFrom: '2026-12-17T17:09:39.050Z',
+    trainTo: '2026-12-19T12:00:00.000Z',
+    innerDevFrom: '2026-12-19T20:00:00.000Z',
+    innerDevTo: '2026-12-20T20:00:00.000Z',
+  });
+  assert.equal(cleanSplits.datasetFamily, 'monday.funding_lake.v1');
+  const cleanEval = buildCleanEvaluationProjection({
+    reportId: 'src:eval:clean-test',
+    title: 'Clean pre_all_costs eval',
+    studyRef: 'gov:study:funding-clean',
+    splitRef: 'gov:split:clean-train',
+    summary: {
+      tradeCount: 25,
+      grossAccountingBasis: 'pre_all_costs',
+      grossReturnBps: 40.0,
+      realizedSlippageBps: 11.5,
+      meanFeeBps: 21.0,
+      totalCostBps: 32.5,
+      netReturnBps: 7.5,
+      winRate: 0.6,
+      sharpe: 1.2,
+      maxDrawdownPct: 0.5,
+    },
+  });
+  assert.equal(cleanEval.costBreakdown.slippageBps, 11.5);
+  assert.equal(await guards.VerifyEvaluationCostIdentity({ metrics: cleanEval.metrics, costBreakdown: cleanEval.costBreakdown }), true);
+  assert.throws(() => buildUnmarkedDirectivePayload({
+    directiveId: 'gov:dir:bad-leak',
+    selectedArm: 'H5',
+    cycleDate: '20261225',
+    innerDevDiagnosticSummary: 'independentHoldoutSummary deltaVsControlBps=-5',
+  }));
+  const sanitized = sanitizeCycleReceipt({ studyId: 's1', independentHoldoutSummary: { leaked: true } });
+  assert.equal(sanitized.independentHoldoutSummary, undefined);
+});

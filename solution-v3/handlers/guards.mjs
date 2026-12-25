@@ -116,6 +116,73 @@ const MIN_MULTIPLE_TESTING_TSTAT_GUARD = 3.0;
 const MIN_PAIRED_CHALLENGER_TSTAT_GUARD = 2.0;
 const MAX_CHALLENGER_DD_RATIO_GUARD = 1.2;
 const COST_IDENTITY_EPSILON_BPS_GUARD = 0.01;
+const DEFAULT_PURGE_GAP_SECONDS_GUARD = 28800;
+const HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD = new Set([
+  'src:split:funding-outerloop-20261224t014550z:inner-dev',
+  'src:split:funding-outerloop-20261225t014602z:inner-dev',
+  'src:split:r31-oos-30d-nov',
+]);
+const HISTORICAL_CONTAMINATED_WINDOWS_GUARD = [
+  { splitId: 'src:split:funding-outerloop-20261224t014550z:inner-dev', datasetFamily: 'monday.funding_lake.v1', rangeFrom: '2026-12-20T21:43:56.103Z', rangeTo: '2026-12-22T07:43:56.103Z' },
+  { splitId: 'src:split:funding-outerloop-20261225t014602z:inner-dev', datasetFamily: 'monday.funding_lake.v1', rangeFrom: '2026-12-21T09:43:49.109Z', rangeTo: '2026-12-23T01:43:49.109Z' },
+  { splitId: 'src:split:r31-oos-30d-nov', datasetFamily: 'monday.bybit_1m_183d.v1', rangeFrom: '2026-11-01T00:00:00.000Z', rangeTo: '2026-11-30T22:55:00.000Z' },
+];
+const SEALED_LEAKAGE_TEXT_RE_GUARD = /(?:independentHoldoutSummary|sealed-holdout|SEALED_HOLDOUT|deltaVsControlBps|独立盲测[\s\S]{0,80}(?:差值=|bps)|较无引导对照组差值)/i;
+
+function splitWindowViolatesHoldoutGuard(
+  reqFromIso,
+  reqToIso,
+  reqFamily,
+  allSplits,
+  studyFamilyById,
+  { purgeGapSeconds = DEFAULT_PURGE_GAP_SECONDS_GUARD, excludeSplitId = null, checkContaminated = true } = {},
+) {
+  const reqStart = Date.parse(reqFromIso ?? '');
+  const reqEnd = Date.parse(reqToIso ?? '');
+  if (!Number.isFinite(reqStart) || !Number.isFinite(reqEnd) || reqStart >= reqEnd) {
+    return true;
+  }
+  const purgeGapMs = Math.max(0, Number(purgeGapSeconds ?? DEFAULT_PURGE_GAP_SECONDS_GUARD)) * 1000;
+  const effReqFamily = typeof reqFamily === 'string' && reqFamily.trim() ? reqFamily.trim() : null;
+
+  const checkWindow = (candFromIso, candToIso, candFamilyRaw, enforcePurgeGap) => {
+    const fMs = Date.parse(candFromIso ?? '');
+    const tMs = Date.parse(candToIso ?? '');
+    if (!Number.isFinite(fMs) || !Number.isFinite(tMs)) return false;
+    const candFamily = typeof candFamilyRaw === 'string' && candFamilyRaw.trim() ? candFamilyRaw.trim() : null;
+    // Fail-closed: if either side omits datasetFamily, treat as globally applicable!
+    if (effReqFamily && candFamily && effReqFamily !== candFamily) return false;
+    const directOverlap = fMs <= reqEnd && tMs >= reqStart;
+    if (directOverlap) return true;
+    if (enforcePurgeGap && purgeGapMs > 0) {
+      const gapMs = reqStart > tMs ? (reqStart - tMs) : (fMs - reqEnd);
+      if (gapMs < purgeGapMs) return true;
+    }
+    return false;
+  };
+
+  for (const sp of allSplits ?? []) {
+    const sid = sp.ref?.id ?? sp.properties?.splitId;
+    if (excludeSplitId && sid === excludeSplitId) continue;
+    const p = sp.properties ?? {};
+    const candFamily = p.datasetFamily ?? studyFamilyById.get(p.studyRef) ?? null;
+    const isHoldout = ['holdout', 'sealed_holdout'].includes(p.role) && p.frozen !== false;
+    const isContaminated = checkContaminated && HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(sid);
+    if (!isHoldout && !isContaminated) continue;
+    if (checkWindow(p.rangeFrom, p.rangeTo, candFamily, isHoldout)) {
+      return true;
+    }
+  }
+  if (checkContaminated) {
+    for (const cw of HISTORICAL_CONTAMINATED_WINDOWS_GUARD) {
+      if (excludeSplitId && cw.splitId === excludeSplitId) continue;
+      if (checkWindow(cw.rangeFrom, cw.rangeTo, cw.datasetFamily, false)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 function verifyEvaluationCostIdentityGuard(metrics, costBreakdown) {
   if (!metrics || typeof metrics !== 'object') return false;
@@ -486,12 +553,87 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       return true;
     },
 
-    async CanCreateLearningDirective({ directiveId, dataClassification, markings, supersededByRef }) {
+    async CanCreateLearningDirective(
+      { directiveId, title, scope, summary, falsifiedClaim, dataClassification, markings, supersededByRef },
+      context = {},
+    ) {
       if (typeof directiveId !== 'string' || !directiveId || SOURCE_MIRROR_KEY_RE.test(directiveId)) return false;
       if (supersededByRef) return false;
       const m = sortedUniqueStringsGuard(markings);
       const c = sortedUniqueStringsGuard(dataClassification?.compartments);
       if (m.length !== c.length || m.some((v, idx) => v !== c[idx])) return false;
+
+      // Fail closed if an unmarked directive embeds sealed-holdout leakage payloads or cites a SEALED_HOLDOUT report/split
+      if (!m.includes('SEALED_HOLDOUT')) {
+        const combinedText = [title, scope, summary, falsifiedClaim]
+          .filter((v) => typeof v === 'string' && v.length > 0)
+          .join('\n');
+        if (combinedText && SEALED_LEAKAGE_TEXT_RE_GUARD.test(combinedText)) {
+          return false;
+        }
+        if (combinedText && context?.objects) {
+          const [evals, splits] = await Promise.all([
+            queryAll(context.objects, { type: 'EvaluationReport' }),
+            queryAll(context.objects, { type: 'ValidationSplit' }),
+          ]);
+          for (const ev of evals) {
+            const ep = ev.properties ?? {};
+            const eid = ev.ref?.id ?? ep.reportId;
+            const isSealed = (ep.markings ?? []).includes('SEALED_HOLDOUT')
+              || (ep.dataClassification?.compartments ?? []).includes('SEALED_HOLDOUT');
+            if (isSealed && eid && combinedText.includes(eid)) return false;
+          }
+          for (const sp of splits) {
+            const spp = sp.properties ?? {};
+            const sid = sp.ref?.id ?? spp.splitId;
+            const isSealed = spp.role === 'sealed_holdout'
+              || (spp.markings ?? []).includes('SEALED_HOLDOUT')
+              || (spp.dataClassification?.compartments ?? []).includes('SEALED_HOLDOUT');
+            if (isSealed && sid && combinedText.includes(sid)) return false;
+          }
+        }
+      }
+      return true;
+    },
+
+    async CanRegisterValidationSplit(
+      { splitId, studyRef, datasetFamily, role, rangeFrom, rangeTo, purgeGapSeconds, dataClassification, markings },
+      { objects },
+    ) {
+      if (typeof splitId !== 'string' || !splitId || SOURCE_MIRROR_KEY_RE.test(splitId)) return false;
+      const startMs = Date.parse(rangeFrom ?? '');
+      const endMs = Date.parse(rangeTo ?? '');
+      if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs >= endMs) return false;
+      const m = sortedUniqueStringsGuard(markings);
+      const c = sortedUniqueStringsGuard(dataClassification?.compartments);
+      if (m.length !== c.length || m.some((v, idx) => v !== c[idx])) return false;
+      if (role === 'sealed_holdout' && !m.includes('SEALED_HOLDOUT')) return false;
+
+      let studyDoc = null;
+      if (studyRef) {
+        studyDoc = await tryRead(objects, { type: 'Study', id: studyRef });
+        if (!studyDoc) return false;
+      }
+
+      if (['train', 'inner_dev', 'validation'].includes(role)) {
+        const [allSplits, allStudies] = await Promise.all([
+          queryAll(objects, { type: 'ValidationSplit' }),
+          queryAll(objects, { type: 'Study' }),
+        ]);
+        const studyFamilyById = new Map();
+        for (const st of allStudies) {
+          const id = st.ref?.id ?? st.properties?.studyId;
+          if (id && st.properties?.datasetFamily) studyFamilyById.set(id, st.properties.datasetFamily);
+        }
+        const effectiveFamily = datasetFamily ?? studyDoc?.properties?.datasetFamily ?? null;
+        if (splitWindowViolatesHoldoutGuard(rangeFrom, rangeTo, effectiveFamily, allSplits, studyFamilyById, {
+          purgeGapSeconds: purgeGapSeconds ?? DEFAULT_PURGE_GAP_SECONDS_GUARD,
+          excludeSplitId: splitId,
+          checkContaminated: true,
+        })) {
+          return false;
+        }
+      }
       return true;
     },
 
@@ -620,7 +762,10 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       return true;
     },
 
-    async CanRegisterPlaybookProgram({ programId, studyRef, baselineProgramRef, primaryEvaluationRef }, { objects }) {
+    async CanRegisterPlaybookProgram(
+      { programId, paradigm, isBaselineAnchor, studyRef, baselineProgramRef, primaryEvaluationRef },
+      { objects },
+    ) {
       if (studyRef) {
         const studyDoc = await tryRead(objects, { type: 'Study', id: studyRef });
         if (!studyDoc) return false;
@@ -633,6 +778,18 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       if (primaryEvaluationRef) {
         const evalDoc = await tryRead(objects, { type: 'EvaluationReport', id: primaryEvaluationRef });
         if (!evalDoc) return false;
+      }
+      if (!isBaselineAnchor && !baselineProgramRef && (studyRef || paradigm)) {
+        const existingPrograms = await queryAll(objects, { type: 'PlaybookProgram' });
+        const hasExistingBaseline = existingPrograms.some((p) => {
+          const pid = p.ref?.id ?? p.properties?.programId;
+          if (!pid || pid === programId) return false;
+          const pp = p.properties ?? {};
+          const sameStudy = Boolean(studyRef && pp.studyRef === studyRef);
+          const sameParadigm = Boolean(paradigm && pp.paradigm === paradigm);
+          return sameStudy || sameParadigm;
+        });
+        if (hasExistingBaseline) return false;
       }
       return true;
     },
@@ -791,6 +948,44 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       const owner = doc.properties?.owner;
       if (!approver || approver.startsWith('org:')) return false;
       if (owner && approver === owner) return false;
+    }
+    if (toState === 'Executing' || toState === 'RunningOnCloud') {
+      const [allSplits, allStudies] = await Promise.all([
+        queryAll(objects, { type: 'ValidationSplit' }),
+        queryAll(objects, { type: 'Study' }),
+      ]);
+      const studyFamilyById = new Map();
+      for (const st of allStudies) {
+        const id = st.ref?.id ?? st.properties?.studyId;
+        if (id && st.properties?.datasetFamily) studyFamilyById.set(id, st.properties.datasetFamily);
+      }
+      const studySearchSplits = allSplits.filter(
+        (sp) => sp.properties?.studyRef === study.id && ['train', 'inner_dev', 'validation'].includes(sp.properties?.role),
+      );
+      for (const sp of studySearchSplits) {
+        const sid = sp.ref?.id ?? sp.properties?.splitId;
+        const fam = sp.properties?.datasetFamily ?? doc.properties?.datasetFamily ?? null;
+        if (splitWindowViolatesHoldoutGuard(sp.properties?.rangeFrom, sp.properties?.rangeTo, fam, allSplits, studyFamilyById, {
+          purgeGapSeconds: DEFAULT_PURGE_GAP_SECONDS_GUARD,
+          excludeSplitId: sid,
+          checkContaminated: true,
+        })) {
+          return false;
+        }
+      }
+      if (studySearchSplits.length === 0 && doc.properties?.datasetFamily && doc.properties?.periodFrom && doc.properties?.periodTo) {
+        const otherHoldoutSplits = allSplits.filter((sp) => sp.properties?.studyRef !== study.id);
+        if (splitWindowViolatesHoldoutGuard(
+          doc.properties.periodFrom,
+          doc.properties.periodTo,
+          doc.properties.datasetFamily,
+          otherHoldoutSplits,
+          studyFamilyById,
+          { purgeGapSeconds: DEFAULT_PURGE_GAP_SECONDS_GUARD, checkContaminated: true },
+        )) {
+          return false;
+        }
+      }
     }
     return true;
   },

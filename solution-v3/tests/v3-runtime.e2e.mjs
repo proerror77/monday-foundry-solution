@@ -188,11 +188,27 @@ test('MondayV3 live declarative Actions, classificationProperty MAC isolation, s
     study: { type: 'Study', id: 'gov:study:v3-mac-check' },
     toState: 'Planning',
   });
+  // Challenger in existing paradigm (`hft_microstructure`) omitting baselineProgramRef MUST fail closed (409)
+  await assert.rejects(
+    operator.apply('RegisterPlaybookProgram', {
+      programId: 'gov:prog:v3-missing-baseline',
+      title: 'Missing Baseline Ref Challenger',
+      archetype: 'ContinuousQuoting',
+      paradigm: 'hft_microstructure',
+      objective: 'Should fail closed because gov:prog:v3-ok-1 already exists in hft_microstructure.',
+      codeDigest: SHA_CODE,
+      legFailurePolicy: 'passive_flatten',
+      addressedDirectiveRefs: ['gov:dir:v3-maker-only'],
+    }),
+    (err) => err.status === 409,
+    'RegisterPlaybookProgram must reject challenger omitting baselineProgramRef when paradigm baseline exists',
+  );
   await operator.apply('RegisterPlaybookProgram', {
     programId: 'gov:prog:v3-mac-ok',
     title: 'MAC Clean Passive Quoting Program',
     archetype: 'ContinuousQuoting',
     paradigm: 'hft_microstructure',
+    baselineProgramRef: 'gov:prog:v3-ok-1',
     objective: 'Addresses visible unmarked directives without reading SEALED_HOLDOUT rows.',
     codeDigest: SHA_CODE,
     legFailurePolicy: 'passive_flatten',

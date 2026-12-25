@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.10.0",
-  "digest": "0f26f3a02b911052f3ab413bd50dff4646d526964fe2200a48900ec27b6a5e71",
+  "digest": "f95a1c2172dbe9de522d3e40474b351ba8ded50b91a068fc41d6d1a66e61fce5",
   "document": {
     "id": "MondayV3",
     "version": "3.10.0",
@@ -1958,6 +1958,7 @@
         "actions": [
           "CreateStudy",
           "AdvanceStudyState",
+          "RegisterValidationSplit",
           "RegisterPlaybookProgram",
           "CreateLearningDirective",
           "OpenOperationalReview",
@@ -1970,6 +1971,7 @@
           "QueryEvidenceLineage",
           "QueryProcessTransitions",
           "QueryActiveLearningDirectives",
+          "ListEligibleResearchDirectives",
           "InspectPredictionResearchDirectives",
           "EvaluateMultipleTestingGate",
           "RecommendNextResearchAxis"
@@ -2038,6 +2040,7 @@
         ],
         "actions": [
           "AdvanceStudyState",
+          "RegisterValidationSplit",
           "RecordProgramEvaluationAttestation",
           "ConfirmTradingDecisionOutcome",
           "CreateLearningDirective",
@@ -2054,6 +2057,7 @@
           "EvaluateTradingDecisionOutcome",
           "QueryProcessTransitions",
           "QueryActiveLearningDirectives",
+          "ListEligibleResearchDirectives",
           "InspectPredictionResearchDirectives",
           "EvaluateMultipleTestingGate",
           "RecommendNextResearchAxis"
@@ -5254,6 +5258,17 @@
             "required": true,
             "renderHints": {
               "label": "交易范式",
+              "group": "剧本内核"
+            }
+          },
+          "isBaselineAnchor": {
+            "description": "是否显式声明为基准对照锚点剧本（非锚点挑战者在已有基准时必须绑定 baselineProgramRef）",
+            "schema": {
+              "type": "boolean"
+            },
+            "required": false,
+            "renderHints": {
+              "label": "基准对照锚点",
               "group": "剧本内核"
             }
           },
@@ -8910,6 +8925,19 @@
               "group": "数据与多云训练"
             }
           },
+          "datasetFamily": {
+            "description": "所属数据集家族标识（防止每日滚动快照哈希绕过跨课题防泄漏校验）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false,
+            "renderHints": {
+              "label": "数据集家族",
+              "group": "数据与多云训练"
+            }
+          },
           "inputSnapshotResourceIds": {
             "description": "引用的 Foundry 原生 InputSnapshot 数据快照资源 ID 列表",
             "schema": {
@@ -9086,6 +9114,19 @@
             "sharedProperty": "windowTo",
             "renderHints": {
               "label": "切分截止时间",
+              "group": "切分边界"
+            }
+          },
+          "datasetFamily": {
+            "description": "所属数据集家族标识（跨课题防泄漏匹配键，缺失时按全局 fail-closed 校验）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false,
+            "renderHints": {
+              "label": "数据集家族",
               "group": "切分边界"
             }
           },
@@ -15727,7 +15768,7 @@
       },
       {
         "apiName": "InspectHoldoutWindow",
-        "description": "检查指定研究课题下目标时间区间是否与已冻结的盲测集（holdout / sealed_holdout）发生重叠",
+        "description": "跨全本体同 datasetFamily（或全局缺省 fail-closed）检查目标时间区间是否与已冻结的盲测集（holdout / sealed_holdout）或污染窗口发生重叠或破坏 Purge 间隔",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -15765,6 +15806,16 @@
             "rangeTo": {
               "type": "string",
               "format": "date-time"
+            },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "purgeGapSeconds": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2592000
             }
           }
         },
@@ -15780,7 +15831,39 @@
         "dependencies": {
           "objectTypes": [
             "Study",
-            "ValidationSplit"
+            "ValidationSplit",
+            "EvaluationReport"
+          ]
+        }
+      },
+      {
+        "apiName": "ListEligibleResearchDirectives",
+        "description": "列出可供投研智能体安全消费的无标记生效教训，自动隔离 SEALED_HOLDOUT、历史泄漏指令与引用污染窗口/盲测明细的教训",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "scope": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          }
+        },
+        "returns": {
+          "type": "object"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "research-quarantine"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "LearningDirective",
+            "ValidationSplit",
+            "EvaluationReport"
           ]
         }
       },
@@ -16812,7 +16895,7 @@
       },
       {
         "apiName": "CanCreateLearningDirective",
-        "description": "校验新建历史教训指令主键属治理命名空间、markings 与 dataClassification.compartments 一致且不自带 supersededByRef",
+        "description": "校验新建历史教训指令主键属治理命名空间、markings 与 dataClassification.compartments 一致、不自带 supersededByRef，且无标记教训严禁引用 SEALED_HOLDOUT 报告/切分或嵌入盲测泄漏载荷",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -16825,6 +16908,26 @@
             "directiveId": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "scope": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "summary": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "falsifiedClaim": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
             },
             "supersededByRef": {
               "type": "string",
@@ -16881,7 +16984,123 @@
             "kind": "function-kind",
             "name": "submission-guard"
           }
-        ]
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "EvaluationReport",
+            "ValidationSplit"
+          ]
+        }
+      },
+      {
+        "apiName": "CanRegisterValidationSplit",
+        "description": "跨全本体校验新建样本切分是否存在跨课题 datasetFamily 盲测重叠、Purge 间隔破坏或污染窗口重叠",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "splitId",
+            "role",
+            "rangeFrom",
+            "rangeTo",
+            "dataClassification",
+            "markings"
+          ],
+          "properties": {
+            "splitId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "studyRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "role": {
+              "type": "string",
+              "enum": [
+                "train",
+                "inner_dev",
+                "validation",
+                "holdout",
+                "sealed_holdout"
+              ]
+            },
+            "rangeFrom": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "rangeTo": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "purgeGapSeconds": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2592000
+            },
+            "dataClassification": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "sensitivity",
+                "compartments"
+              ],
+              "properties": {
+                "sensitivity": {
+                  "type": "string",
+                  "enum": [
+                    "PUBLIC",
+                    "INTERNAL",
+                    "CONFIDENTIAL",
+                    "RESTRICTED"
+                  ]
+                },
+                "compartments": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "FOLD_VALIDATION",
+                      "SEALED_HOLDOUT"
+                    ]
+                  },
+                  "uniqueItems": true
+                }
+              }
+            },
+            "markings": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "FOLD_VALIDATION",
+                  "SEALED_HOLDOUT"
+                ]
+              },
+              "uniqueItems": true
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Study",
+            "ValidationSplit"
+          ]
+        }
       },
       {
         "apiName": "CanTransitionLearningDirectiveStatus",
@@ -17075,7 +17294,7 @@
       },
       {
         "apiName": "CanRegisterPlaybookProgram",
-        "description": "校验新登记 PlaybookProgram 若绑定 studyRef、baselineProgramRef 或 primaryEvaluationRef，目标对象必须真实存在且 baselineProgramRef 不可指向自身",
+        "description": "校验新登记 PlaybookProgram 引用的 studyRef/baselineProgramRef/primaryEvaluationRef 存在、baselineProgramRef 不指向自身，且当同课题/同范式已有基准剧本且未声明 isBaselineAnchor 时必须提供 baselineProgramRef",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -17086,6 +17305,20 @@
             "programId": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "paradigm": {
+              "type": "string",
+              "enum": [
+                "trend_alpha",
+                "cross_arb_carry",
+                "hft_microstructure",
+                "onchain_mev",
+                "prediction_parity",
+                "risk_rebalance"
+              ]
+            },
+            "isBaselineAnchor": {
+              "type": "boolean"
             },
             "studyRef": {
               "type": "string",
@@ -17687,7 +17920,8 @@
         ],
         "dependencies": {
           "objectTypes": [
-            "Study"
+            "Study",
+            "ValidationSplit"
           ]
         }
       },
@@ -18156,6 +18390,11 @@
               "type": "string",
               "format": "date-time"
             },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
             "inputSnapshotResourceIds": {
               "type": "array",
               "items": {
@@ -18326,6 +18565,156 @@
         "dependencies": {
           "objectTypes": [
             "LearningDirective"
+          ]
+        }
+      },
+      {
+        "apiName": "RegisterValidationSplit",
+        "description": "在治理可写命名空间登记冻结样本切分并建立 ValidationSplitStudy 关系边",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "splitId",
+            "title",
+            "role",
+            "rangeFrom",
+            "rangeTo",
+            "dataClassification",
+            "markings"
+          ],
+          "properties": {
+            "splitId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "studyRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "role": {
+              "type": "string",
+              "enum": [
+                "train",
+                "inner_dev",
+                "validation",
+                "holdout",
+                "sealed_holdout"
+              ]
+            },
+            "frozen": {
+              "type": "boolean"
+            },
+            "rangeFrom": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "rangeTo": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "purgeGapSeconds": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2592000
+            },
+            "rule": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "inputSnapshotResourceId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "dataClassification": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "sensitivity",
+                "compartments"
+              ],
+              "properties": {
+                "sensitivity": {
+                  "type": "string",
+                  "enum": [
+                    "PUBLIC",
+                    "INTERNAL",
+                    "CONFIDENTIAL",
+                    "RESTRICTED"
+                  ]
+                },
+                "compartments": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "FOLD_VALIDATION",
+                      "SEALED_HOLDOUT"
+                    ]
+                  },
+                  "uniqueItems": true
+                }
+              }
+            },
+            "markings": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "FOLD_VALIDATION",
+                  "SEALED_HOLDOUT"
+                ]
+              },
+              "uniqueItems": true
+            },
+            "knownAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "evidenceDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "ValidationSplit"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true,
+        "dependencies": {
+          "objectTypes": [
+            "ValidationSplit",
+            "Study"
           ]
         }
       },
@@ -19038,6 +19427,9 @@
             "baselineProgramRef": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "isBaselineAnchor": {
+              "type": "boolean"
             },
             "primaryEvaluationRef": {
               "type": "string",
@@ -21432,6 +21824,11 @@
               "type": "string",
               "format": "date-time"
             },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
             "inputSnapshotResourceIds": {
               "type": "array",
               "items": {
@@ -21576,6 +21973,18 @@
               "directiveId": {
                 "parameter": "directiveId"
               },
+              "title": {
+                "parameter": "title"
+              },
+              "scope": {
+                "parameter": "scope"
+              },
+              "summary": {
+                "parameter": "summary"
+              },
+              "falsifiedClaim": {
+                "parameter": "falsifiedClaim"
+              },
               "dataClassification": {
                 "parameter": "dataClassification"
               },
@@ -21586,10 +21995,175 @@
                 "parameter": "supersededByRef"
               }
             },
-            "message": "directiveId 必须属于治理可写命名空间、markings 与 dataClassification.compartments 必须严格一致，且新建 active 教训不可自带 supersededByRef"
+            "message": "directiveId 必须属于治理可写命名空间、markings 与 dataClassification.compartments 必须严格一致、新建 active 教训不可自带 supersededByRef，且无标记教训严禁引用 SEALED_HOLDOUT 报告/切分或泄漏盲测明细"
           }
         ],
         "function": "CreateLearningDirective"
+      },
+      {
+        "apiName": "RegisterValidationSplit",
+        "description": "受治理登记冻结的样本切分（ValidationSplit），强校验跨课题 datasetFamily 防泄漏重叠与 Purge/Embargo 间隔门禁（严禁 train/inner_dev/validation 重叠任何已冻结 holdout/sealed_holdout 或污染窗口）",
+        "typeClasses": [
+          {
+            "kind": "domain",
+            "name": "research"
+          }
+        ],
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "splitId",
+            "title",
+            "role",
+            "rangeFrom",
+            "rangeTo",
+            "dataClassification",
+            "markings"
+          ],
+          "properties": {
+            "splitId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "studyRef": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "role": {
+              "type": "string",
+              "enum": [
+                "train",
+                "inner_dev",
+                "validation",
+                "holdout",
+                "sealed_holdout"
+              ]
+            },
+            "frozen": {
+              "type": "boolean"
+            },
+            "rangeFrom": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "rangeTo": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "purgeGapSeconds": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 2592000
+            },
+            "rule": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "inputSnapshotResourceId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "dataClassification": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "sensitivity",
+                "compartments"
+              ],
+              "properties": {
+                "sensitivity": {
+                  "type": "string",
+                  "enum": [
+                    "PUBLIC",
+                    "INTERNAL",
+                    "CONFIDENTIAL",
+                    "RESTRICTED"
+                  ]
+                },
+                "compartments": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "FOLD_VALIDATION",
+                      "SEALED_HOLDOUT"
+                    ]
+                  },
+                  "uniqueItems": true
+                }
+              }
+            },
+            "markings": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "FOLD_VALIDATION",
+                  "SEALED_HOLDOUT"
+                ]
+              },
+              "uniqueItems": true
+            },
+            "knownAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "evidenceDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            }
+          }
+        },
+        "objectParameters": {},
+        "submissionCriteria": [
+          {
+            "function": "CanRegisterValidationSplit",
+            "arguments": {
+              "splitId": {
+                "parameter": "splitId"
+              },
+              "studyRef": {
+                "parameter": "studyRef"
+              },
+              "datasetFamily": {
+                "parameter": "datasetFamily"
+              },
+              "role": {
+                "parameter": "role"
+              },
+              "rangeFrom": {
+                "parameter": "rangeFrom"
+              },
+              "rangeTo": {
+                "parameter": "rangeTo"
+              },
+              "purgeGapSeconds": {
+                "parameter": "purgeGapSeconds"
+              },
+              "dataClassification": {
+                "parameter": "dataClassification"
+              },
+              "markings": {
+                "parameter": "markings"
+              }
+            },
+            "message": "样本切分登记被防泄漏门禁阻断：splitId 须属治理命名空间、时间窗合法、markings 与密级一致，且 train/inner_dev/validation 严禁与同 datasetFamily（或全局缺省）任一已冻结 holdout/sealed_holdout 或污染窗口重叠或破坏 Purge 间隔"
+          }
+        ],
+        "function": "RegisterValidationSplit"
       },
       {
         "apiName": "TransitionLearningDirectiveStatus",
@@ -22708,6 +23282,9 @@
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
             },
+            "isBaselineAnchor": {
+              "type": "boolean"
+            },
             "primaryEvaluationRef": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
@@ -22745,6 +23322,12 @@
               "programId": {
                 "parameter": "programId"
               },
+              "paradigm": {
+                "parameter": "paradigm"
+              },
+              "isBaselineAnchor": {
+                "parameter": "isBaselineAnchor"
+              },
               "studyRef": {
                 "parameter": "studyRef"
               },
@@ -22755,7 +23338,7 @@
                 "parameter": "primaryEvaluationRef"
               }
             },
-            "message": "若指定 studyRef、baselineProgramRef 或 primaryEvaluationRef，所引用对象必须存在且 baselineProgramRef 不可指向自身"
+            "message": "若指定 studyRef、baselineProgramRef 或 primaryEvaluationRef，所引用对象必须存在且 baselineProgramRef 不可指向自身；当同课题或同范式已存在基准剧本且未声明 isBaselineAnchor=true 时，必须显式绑定 baselineProgramRef"
           },
           {
             "function": "ProgramAddressesActiveDirectives",
@@ -24252,6 +24835,7 @@
           "addressedDirectiveRefs": "properties.addressedDirectiveRefs",
           "archetype": "properties.archetype",
           "paradigm": "properties.paradigm",
+          "isBaselineAnchor": "properties.isBaselineAnchor",
           "upstreamHealth": "properties.upstreamHealth",
           "objective": "properties.objective",
           "applicableRegimes": "properties.applicableRegimes",
@@ -24479,6 +25063,7 @@
           "frozen": "properties.frozen",
           "rangeFrom": "properties.rangeFrom",
           "rangeTo": "properties.rangeTo",
+          "datasetFamily": "properties.datasetFamily",
           "rule": "properties.rule",
           "inputSnapshotResourceId": "properties.inputSnapshotResourceId",
           "dataClassification": "properties.dataClassification",

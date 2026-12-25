@@ -304,7 +304,7 @@ export function createEdits({ domainRelations }) {
     CreateStudy({
       studyId, title, owner, paradigm, hypothesisAxis, researchAllocationMode,
       problem, targetMetric, targetThreshold,
-      addressedDirectiveRefs = [], periodFrom, periodTo,
+      addressedDirectiveRefs = [], periodFrom, periodTo, datasetFamily,
       inputSnapshotResourceIds, trainingRunResourceIds,
     }, context) {
       assertGovernanceKey('Study', studyId);
@@ -323,6 +323,7 @@ export function createEdits({ domainRelations }) {
           ...(addressedDirectiveRefs.length ? { addressedDirectiveRefs } : {}),
           ...(periodFrom ? { periodFrom } : {}),
           ...(periodTo ? { periodTo } : {}),
+          ...(datasetFamily ? { datasetFamily } : {}),
           ...(inputSnapshotResourceIds?.length ? { inputSnapshotResourceIds } : {}),
           ...(trainingRunResourceIds?.length ? { trainingRunResourceIds } : {}),
           state: 'Proposed',
@@ -360,6 +361,39 @@ export function createEdits({ domainRelations }) {
           const supRef = { type: 'LearningDirective', id: supersededByRef };
           if (await tryRead(graph, supRef)) {
             await graph.link({ type: 'LearningDirectiveSupersededBy', from: dirRef, to: supRef });
+          }
+        }
+      });
+    },
+
+    RegisterValidationSplit({
+      splitId, title, studyRef, datasetFamily, role, frozen = true,
+      rangeFrom, rangeTo, rule, inputSnapshotResourceId,
+      dataClassification, markings, knownAt, evidenceDigest,
+    }, context) {
+      assertGovernanceKey('ValidationSplit', splitId);
+      const splitObjRef = { type: 'ValidationSplit', id: splitId };
+      return context.edit(splitObjRef, async (graph) => {
+        await graph.create(splitObjRef, {
+          splitId,
+          title,
+          ...(studyRef ? { studyRef } : {}),
+          ...(datasetFamily ? { datasetFamily } : {}),
+          role,
+          frozen: Boolean(frozen),
+          rangeFrom,
+          rangeTo,
+          ...(rule ? { rule } : {}),
+          ...(inputSnapshotResourceId ? { inputSnapshotResourceId } : {}),
+          dataClassification,
+          markings,
+          knownAt: knownAt ?? new Date().toISOString(),
+          ...(evidenceDigest ? { evidenceDigest } : {}),
+        });
+        if (studyRef) {
+          const sRef = { type: 'Study', id: studyRef };
+          if (await tryRead(graph, sRef)) {
+            await graph.link({ type: 'ValidationSplitStudy', from: splitObjRef, to: sRef });
           }
         }
       });
@@ -702,7 +736,7 @@ export function createEdits({ domainRelations }) {
     },
 
     RegisterPlaybookProgram({
-      programId, title, archetype, paradigm, objective, codeDigest, factorAstJson,
+      programId, title, archetype, paradigm, isBaselineAnchor, objective, codeDigest, factorAstJson,
       modelArtifactResourceId, toxicityGuardMode = 'off', legFailurePolicy,
       maxLegUnhedgedMs = 500, studyRef, baselineProgramRef, primaryEvaluationRef,
       targetUnderlyingRefs = [], addressedDirectiveRefs = [],
@@ -715,6 +749,7 @@ export function createEdits({ domainRelations }) {
           title,
           archetype,
           paradigm,
+          ...(typeof isBaselineAnchor === 'boolean' ? { isBaselineAnchor } : {}),
           objective,
           codeDigest,
           ...(studyRef ? { studyRef } : {}),

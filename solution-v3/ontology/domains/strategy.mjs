@@ -2,7 +2,7 @@
 // PlaybookProgram（绑定 Rust 4 大通用执行原语，彻底告别按币对写死的死脚本） -> TradingMandate（期望态驻场令） <-> ExecutionReceipt（宿主机验签观测回执）
 import { timeSeriesJsonSchema } from '@mdn-foundry/engine/packages/ontology/time-series.js';
 import {
-  count, derivedField, domain, entity, field, history, inlineTimeSeries, lifecycle, list,
+  count, derivedField, domain, entity, field, flag, history, inlineTimeSeries, lifecycle, list,
   oneOf, ref, refs, reqRef, sharedField, structField, text, timeSeriesRef, ui, valueField,
 } from '../define.mjs';
 import { reviewableImpl } from '../interfaces.mjs';
@@ -29,6 +29,7 @@ export const strategyDomain = domain(
       paradigm: field('适用交易范式', oneOf(
         'trend_alpha', 'cross_arb_carry', 'hft_microstructure', 'onchain_mev', 'prediction_parity', 'risk_rebalance',
       ), true, ui('交易范式', '剧本内核')),
+      isBaselineAnchor: field('是否显式声明为基准对照锚点剧本（非锚点挑战者在已有基准时必须绑定 baselineProgramRef）', flag, false, ui('基准对照锚点', '剧本内核')),
       upstreamHealth: field('上游数据快照、训练模型与独立评估健康状态（失效时自动沿图传染并阻断下游晋升）', oneOf(
         'healthy', 'model_invalidated', 'data_stale', 'evaluation_failed',
       ), false, ui('上游血缘健康态', '剧本内核', { prominent: true })),

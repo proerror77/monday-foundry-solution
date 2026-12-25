@@ -25,7 +25,7 @@
       "submits": ["Strategy", "Research", "Risk"],
       "markings": [],
       "actions": [
-        "CreateStudy", "AdvanceStudyState", "RegisterPlaybookProgram",
+        "CreateStudy", "AdvanceStudyState", "RegisterValidationSplit", "RegisterPlaybookProgram",
         "CreateLearningDirective", "OpenOperationalReview", "RelateV3DomainRecords"
       ]
     },
@@ -36,7 +36,7 @@
       "submits": ["Strategy", "Research"],
       "markings": ["FOLD_VALIDATION", "SEALED_HOLDOUT"],
       "actions": [
-        "AdvanceStudyState", "RecordProgramEvaluationAttestation", "ConfirmTradingDecisionOutcome",
+        "AdvanceStudyState", "RegisterValidationSplit", "RecordProgramEvaluationAttestation", "ConfirmTradingDecisionOutcome",
         "CreateLearningDirective", "TransitionLearningDirectiveStatus",
         "ApproveScenarioReview", "ApproveAndMergeScenarioReview", "RejectScenarioReview", "RelateV3DomainRecords"
       ]

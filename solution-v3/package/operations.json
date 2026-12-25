@@ -597,6 +597,7 @@
       "properties": [
         "archetype",
         "paradigm",
+        "isBaselineAnchor",
         "upstreamHealth",
         "mandateCount",
         "objective",
@@ -923,6 +924,7 @@
         "problem",
         "periodFrom",
         "periodTo",
+        "datasetFamily",
         "inputSnapshotResourceIds",
         "trainingRunResourceIds"
       ],
@@ -947,6 +949,7 @@
         "frozen",
         "rangeFrom",
         "rangeTo",
+        "datasetFamily",
         "rule",
         "inputSnapshotResourceId",
         "dataClassification",

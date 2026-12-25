@@ -94,6 +94,7 @@ export const researchDomain = domain(
       problem: field('研究目标市场、交易范式与核心量化假设', text, true, ui('研究问题与核心假设', '课题目标')),
       periodFrom: sharedField('windowFrom', false, ui('样本时间窗起点', '数据与多云训练')),
       periodTo: sharedField('windowTo', false, ui('样本时间窗终点', '数据与多云训练')),
+      datasetFamily: field('所属数据集家族标识（防止每日滚动快照哈希绕过跨课题防泄漏校验）', text, false, ui('数据集家族', '数据与多云训练')),
       inputSnapshotResourceIds: field('引用的 Foundry 原生 InputSnapshot 数据快照资源 ID 列表', list(text), false, ui('输入数据快照资源', '数据与多云训练')),
       trainingRunResourceIds: field('调度的 Google Colab GPU / 阿里云 ACK 原生 TrainingRun 资源 ID 列表', list(text), false, ui('云端训练任务资源', '数据与多云训练')),
       interfaces: {
@@ -109,6 +110,7 @@ export const researchDomain = domain(
       frozen: field('时间边界是否已永久冻结不可篡改', flag, true, ui('边界已永久冻结', '切分边界', { prominent: true })),
       rangeFrom: sharedField('windowFrom', true, ui('切分起始时间', '切分边界')),
       rangeTo: sharedField('windowTo', true, ui('切分截止时间', '切分边界')),
+      datasetFamily: field('所属数据集家族标识（跨课题防泄漏匹配键，缺失时按全局 fail-closed 校验）', text, false, ui('数据集家族', '切分边界')),
       rule: field('切分防泄漏规则与间隔（Purge/Embargo）说明', text, false, ui('Purge/Embargo 防泄漏规则', '切分边界')),
       inputSnapshotResourceId: field('绑定的 Foundry 原生 InputSnapshot 资源 ID', text, false, ui('绑定数据快照 ID', '证据与密级')),
       dataClassification: sharedField('dataClassification', false, ui('行级密级分类', '证据与密级')),
