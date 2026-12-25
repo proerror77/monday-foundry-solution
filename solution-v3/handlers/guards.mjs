@@ -9,6 +9,7 @@ import {
   FACTOR_STATUSES,
   FACTOR_VERSION_LIFECYCLE_STATES,
   canonicalizeJsonStringFactor,
+  compareFactorStatusLedgerEntries,
   computeCanonicalFactorDefinitionDigest,
   computeFactorVersionImmutabilityDigest,
   validateFactorDefinitionSpecJson,
@@ -1644,7 +1645,8 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     const candEvalRef = falsifyingEvaluation?.id ?? null;
     const candDirRef = falsifyingDirective?.id ?? null;
     if (statusLedger.length > 0) {
-      const latest = statusLedger[statusLedger.length - 1];
+      const sortedStatusLedger = [...statusLedger].sort(compareFactorStatusLedgerEntries);
+      const latest = sortedStatusLedger[sortedStatusLedger.length - 1];
       const latestMs = Date.parse(latest?.updatedAt ?? '');
       if (!Number.isFinite(latestMs)) return false;
       const isExactReplay = latest.status === toStatus
@@ -2172,27 +2174,33 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       if (!sameEval) return false;
     }
 
-    // When updateFactorStatus=true, enforce monotonic Factor.statusLedgerJson (or exact replay)
+    // When updateFactorStatus=true, allow historical out-of-order and same-timestamp distinct reports
+    // (edits.mjs sorts statusLedgerJson deterministically and derives current Factor state strictly from the latest entry),
+    // while enforcing parent Factor timeline bounds and immutability of any existing entry for this reportId!
     if (updateFactorStatus && lifecycleState === 'falsified_retained') {
       const pfp = parentFactor.properties ?? {};
+      const factorKnownMs = Date.parse(pfp.knownAt ?? '');
+      const factorCreatedMs = Date.parse(pfp.createdAt ?? '');
+      const minFactorMs = Math.max(
+        Number.isFinite(factorKnownMs) ? factorKnownMs : Number.NEGATIVE_INFINITY,
+        Number.isFinite(factorCreatedMs) ? factorCreatedMs : Number.NEGATIVE_INFINITY,
+      );
+      if (Number.isFinite(minFactorMs) && evalMs < minFactorMs) return false;
       let statusLedger = [];
       if (typeof pfp.statusLedgerJson === 'string' && pfp.statusLedgerJson.trim()) {
         try { statusLedger = JSON.parse(pfp.statusLedgerJson); } catch { return false; }
         if (!Array.isArray(statusLedger)) return false;
       }
-      if (statusLedger.length > 0) {
-        const latest = statusLedger[statusLedger.length - 1];
-        const latestMs = Date.parse(latest?.updatedAt ?? '');
-        if (!Number.isFinite(latestMs)) return false;
-        const candReason = candRationale || `Falsified by ${evaluationReport.id}`;
-        const exactStatusReplay = statusLedger.some((s) =>
-          s.status === 'falsified_retained'
-          && (s.reason ?? null) === candReason
-          && (s.falsifyingEvaluationRef ?? null) === evaluationReport.id
-          && (s.falsifyingDirectiveRef ?? null) === candDirRef
-          && Number.isFinite(Date.parse(s.updatedAt ?? ''))
-          && new Date(Date.parse(s.updatedAt)).toISOString() === normEvaluatedAt);
-        if (!exactStatusReplay && evalMs <= latestMs) return false;
+      const candReason = candRationale || `Falsified by ${evaluationReport.id}`;
+      const existingStatusForReport = statusLedger.find((s) => s?.falsifyingEvaluationRef === evaluationReport.id);
+      if (existingStatusForReport) {
+        const exMs = Date.parse(existingStatusForReport.updatedAt ?? '');
+        const exactStatusReplay = existingStatusForReport.status === 'falsified_retained'
+          && (existingStatusForReport.reason ?? null) === candReason
+          && (existingStatusForReport.falsifyingDirectiveRef ?? null) === candDirRef
+          && Number.isFinite(exMs)
+          && new Date(exMs).toISOString() === normEvaluatedAt;
+        if (!exactStatusReplay) return false;
       }
     }
     return true;

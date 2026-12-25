@@ -32,7 +32,10 @@ import time
 import urllib.parse
 from pathlib import Path
 
-import lightgbm as lgb
+try:
+    import lightgbm as lgb
+except ModuleNotFoundError:
+    lgb = None
 import numpy as np
 import requests
 import torch
@@ -1097,6 +1100,8 @@ def main():
             }
 
         # Arm 1: 3-Seed LightGBM
+        if lgb is None:
+            raise RuntimeError("lightgbm is required to train arm1_lgbm_xs_3seed")
         pr_va_1 = np.zeros((ns, va_hi - va_lo, 3), dtype=np.float32)
         pr_oo_1 = np.zeros((ns, oo_hi - oo_lo, 3), dtype=np.float32)
         lgbm_strs = {}

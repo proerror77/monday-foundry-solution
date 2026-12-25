@@ -1095,7 +1095,6 @@
       ],
       "links": [
         "latestVersion",
-        "versions",
         "falsifyingEvaluation",
         "falsifyingDirective"
       ],
@@ -1107,6 +1106,7 @@
       "type": "FactorVersion",
       "title": "不可变因子版本与跨模型血缘视图",
       "properties": [
+        "factorRef",
         "version",
         "immutabilityDigest",
         "lifecycleState",
@@ -1129,7 +1129,6 @@
         "consumptionLedgerJson"
       ],
       "links": [
-        "factor",
         "split",
         "study",
         "evaluationReports",

@@ -892,6 +892,121 @@ class TestR28FactorLineage(unittest.TestCase):
             self.assertIn("invalid_code_provenance_status", py6["errors"])
             self.assertIn("invalid_code_provenance_status", js6["errors"])
 
+    def test_colab_bundle_unpacked_offline_non_repo_e2e(self) -> None:
+        """PR #151 Thread 1 (P1): Real colab_gpu_aip_adapter bundle unpacked outside git runs R28 lineage export cleanly."""
+        import tarfile
+
+        import colab_gpu_aip_adapter
+
+        with tempfile.TemporaryDirectory(prefix="r28_colab_bundle_pkg_") as pkg_tmp, \
+                tempfile.TemporaryDirectory(prefix="r28_colab_unpacked_nonrepo_") as unpack_tmp, \
+                tempfile.TemporaryDirectory(prefix="r28_colab_export_out_") as out_tmp:
+            bundle_tar = Path(pkg_tmp) / "rsi_pipe_bundle.tar.gz"
+            spec = colab_gpu_aip_adapter.build_worker_bundle_tar(
+                RESEARCH_PIPELINE_DIR,
+                bundle_tar,
+                role="train",
+                worker_mode="monday_xs_dl_4h_v1",
+            )
+            self.assertEqual(spec["worker_script"], "pipeline_worker_r28_xs_dl_foundry.py")
+            with tarfile.open(bundle_tar, "r:gz") as tf:
+                members = set(tf.getnames())
+                self.assertIn("pipeline_worker_r28_xs_dl_foundry.py", members)
+                self.assertIn("v3-rsi/r28_factor_lineage.py", members)
+                self.assertIn("v3-rsi/r28-factor-inventory.json", members)
+                self.assertIn("lib/weak_signal_optimizer.py", members)
+                tf.extractall(unpack_tmp)
+
+            unpacked_dir = Path(unpack_tmp).resolve()
+            self.assertFalse((unpacked_dir / ".git").exists())
+
+            # Run clean isolated Python subprocess (`-I`) whose sys.path contains ONLY the unpacked bundle dir (NOT repo!)
+            runner = r"""
+import json, sys
+from pathlib import Path
+import numpy as np
+
+unpacked_dir = Path(sys.argv[1]).resolve()
+out_dir = Path(sys.argv[2]).resolve()
+ds_sha = sys.argv[3]
+sys.path.insert(0, str(unpacked_dir))
+
+import pipeline_worker_r28_xs_dl_foundry as worker
+sys.path.insert(0, str(unpacked_dir / "v3-rsi"))
+from r28_factor_lineage import verify_r28_execution_manifest
+
+rng = np.random.default_rng(11)
+cs_z_26 = rng.standard_normal((4, 16, 26)).astype(np.float32)
+ts_z_26 = rng.standard_normal((4, 16, 26)).astype(np.float32)
+tab_52 = np.concatenate([cs_z_26, ts_z_26], axis=-1)
+feats = {"cs_z_26": cs_z_26, "ts_z_26": ts_z_26, "tab_52": tab_52}
+
+cand_evals = {
+    "arm0_zerofit_xs_ridge": {
+        "model_family": "ridge_fixed_l2",
+        "val_net_metrics_6bp": {"sharpe": 1.85, "ret_pct": 6.2, "max_dd_pct": 3.1, "turnover": 0.12},
+        "oos_net_metrics_6bp": {"sharpe": 0.42, "ret_pct": 2.1, "max_dd_pct": 4.0, "turnover": 0.11},
+    },
+    "arm2_temporal_tcn_3seed": {
+        "model_family": "temporal_tcn_3seed",
+        "val_net_metrics_6bp": {"sharpe": 0.15, "ret_pct": -0.5, "max_dd_pct": 8.0, "turnover": 0.25},
+        "oos_net_metrics_6bp": {"sharpe": -0.1, "ret_pct": -1.2, "max_dd_pct": 9.0, "turnover": 0.24},
+    },
+}
+raw_models = {
+    "arm0_zerofit_xs_ridge": {
+        "weights": rng.standard_normal((52, 3)).astype(np.float32),
+        "lambdas": [10.0, 10.0, 10.0],
+    }
+}
+res = worker.export_r28_policy_artifacts(
+    out_dir / "shadow_bundle_r28",
+    study_id="gov:study:colab-unpacked-offline-test",
+    verified_ds=ds_sha,
+    seeds=[42, 43, 44],
+    candidate_evaluations=cand_evals,
+    raw_model_state_by_arm=raw_models,
+    feats=feats,
+)
+man = res["factor_lineage_manifest"]
+ver = verify_r28_execution_manifest(man, require_verified_code_commit=False)
+print(json.dumps({
+    "workerFile": str(Path(worker.__file__).resolve()),
+    "rawFactorCount": len(man["declaredSpec"]["factors"]),
+    "derivedFeatureCount": len(man["declaredSpec"]["derivedFeatureNames"]),
+    "codeProvenanceStatus": man["codeProvenance"]["codeProvenanceStatus"],
+    "codeCommitSha": man["codeProvenance"]["codeCommitSha"],
+    "executedArms": [a["armName"] for a in man["executionEvidence"]["executedArms"]],
+    "exportedArtifactArms": [a["armName"] for a in man["executionEvidence"]["exportedArtifactArms"]],
+    "verifyOk": ver["ok"],
+    "verificationStatus": ver["verificationStatus"],
+    "verifyErrors": ver["errors"],
+    "manifest": man,
+}))
+"""
+            proc = subprocess.run(
+                [sys.executable, "-I", "-B", "-c", runner, str(unpacked_dir), out_tmp, DS_SHA],
+                cwd=str(unpacked_dir),
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, f"Isolated unpacked subprocess failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+            payload = json.loads(proc.stdout)
+            self.assertTrue(payload["workerFile"].startswith(str(unpacked_dir)))
+            self.assertEqual(payload["rawFactorCount"], 26)
+            self.assertEqual(payload["derivedFeatureCount"], 52)
+            self.assertEqual(payload["codeProvenanceStatus"], "unverified")
+            self.assertIsNone(payload["codeCommitSha"])
+            self.assertEqual(payload["executedArms"], ["arm0_zerofit_xs_ridge", "arm2_temporal_tcn_3seed"])
+            self.assertEqual(payload["exportedArtifactArms"], ["arm0_zerofit_xs_ridge"])
+            self.assertTrue(payload["verifyOk"], payload["verifyErrors"])
+            self.assertEqual(payload["verificationStatus"], "verified_files_unverified_commit")
+            # Cross-verify the unpacked bundle's emitted manifest in JS as well!
+            js_ver = _run_js_verify(payload["manifest"], req_commit=False)
+            self.assertTrue(js_ver["ok"], js_ver["errors"])
+            self.assertEqual(js_ver["verificationStatus"], "verified_files_unverified_commit")
+
 
 if __name__ == "__main__":
     unittest.main()

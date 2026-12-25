@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.10.0",
-  "digest": "74abf3126acf06aa3348456b6e90d210fa7e7d6caf93ac88d3c2fa1417f56ff6",
+  "digest": "1238c866c278abe4e8649dc47ce521851b2eda843966d010ab64200213d7b73e",
   "document": {
     "id": "MondayV3",
     "version": "3.10.0",
@@ -11022,7 +11022,7 @@
             }
           },
           "factorRef": {
-            "description": "归属的稳定因子逻辑资产",
+            "description": "归属的稳定因子逻辑资产主键（仅保留 history 标量主键，不建随时间无限扇出的反向 versions 关系边；最新版本指针由 FactorLatestVersion 有界维护）",
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
@@ -11031,17 +11031,13 @@
             "typeClasses": [
               {
                 "kind": "relation",
-                "name": "backing-key"
+                "name": "history-ref"
               }
             ],
             "renderHints": {
-              "hidden": true,
-              "navName": "factor",
-              "targetType": "Factor",
-              "cardinality": "one",
-              "backingLink": "FactorVersionFactor",
-              "label": "所属因子资产",
-              "group": "关联关系"
+              "refTargetType": "Factor",
+              "group": "关联锚点",
+              "label": "所属因子资产"
             }
           },
           "splitRef": {
@@ -15935,20 +15931,6 @@
         "to": {
           "type": "LearningDirective",
           "name": "falsifiedFactors",
-          "cardinality": "many"
-        }
-      },
-      {
-        "apiName": "FactorVersionFactor",
-        "description": "归属的稳定因子逻辑资产",
-        "from": {
-          "type": "FactorVersion",
-          "name": "factor",
-          "cardinality": "one"
-        },
-        "to": {
-          "type": "Factor",
-          "name": "versions",
           "cardinality": "many"
         }
       },

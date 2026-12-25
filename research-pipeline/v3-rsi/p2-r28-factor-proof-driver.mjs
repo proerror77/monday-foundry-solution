@@ -1248,6 +1248,302 @@ export async function runIsolatedP2R28FactorAssetsProof({
     'Expired boundary family must fail closed (409) in RegisterFactor',
   );
 
+  // 5h. PR #151 Codex Thread 2-5 Live Docker E2E Regressions:
+  //   - Thread 3: Repeated falsification via RecordFactorEvaluation(updateFactorStatus: true) atomically replaces single links
+  //     (zero Link cardinality exceeded, full history in statusLedgerJson, PIT asOf preserves Report #1, operator zero MAC taint!)
+  //   - Thread 4: Out-of-order evaluation (Sep 4 falsified first, then Sep 2 supported) never regresses stored state + same-timestamp [A,B] vs [B,A] determinism + replay idempotency
+  //   - Thread 5: Unscoped FactorVersion (studyRef omitted) excluded from unrelated studyId QueryModelFactorLineage and included only for matching consumer studyId
+  const rawFundDiff24h = inventory.rawFactors.find((f) => f.canonicalSlug === 'r28_fund_cum_24h');
+  const rawVolRatio = inventory.rawFactors.find((f) => f.canonicalSlug === 'r28_vol_ratio');
+  const rawBasisZ = inventory.rawFactors.find((f) => f.canonicalSlug === 'r28_prem_bps');
+  const rawRet12h = inventory.rawFactors.find((f) => f.canonicalSlug === 'r28_ret_12h');
+  const T_PR151_SEP2 = '2026-09-02T00:00:00.000Z';
+  const T_PR151_SEP3 = '2026-09-03T00:00:00.000Z';
+  const T_PR151_SEP4 = '2026-09-04T00:00:00.000Z';
+  const T_PR151_SEP5 = '2026-09-05T00:00:00.000Z';
+  const pr151FailRep2Id = 'src:eval:p2-r28-pr151-fail-rep2';
+  const pr151FailDir2Id = 'gov:dir:p2-r28-pr151-fail-dir2';
+  const pr151OtherStudyId = 'gov:study:p2-r28-pr151-other-study';
+  await research.apply('CreateStudy', {
+    studyId: pr151OtherStudyId,
+    title: 'PR151 Secondary Study',
+    owner: 'research-agent',
+    paradigm: 'trend_alpha',
+    hypothesisAxis: 'representation',
+    researchAllocationMode: 'manual',
+    problem: 'Secondary study for Thread 5 studyId filtering proof.',
+    targetMetric: 'net_sharpe_6bp',
+    targetThreshold: 0.25,
+    datasetFamily: R28_DATASET_FAMILY,
+    periodFrom: SPLIT_TRAIN_FROM,
+    periodTo: SPLIT_INNER_TO,
+    knownAt: FACTOR_KNOWN_AT_BASELINE,
+  });
+  await submitBatchAndWait(operator, {
+    source: 'EvaluationReportSource',
+    stream: 'p2-r28-pr151-evals',
+    observedAt: nowObsIso,
+    batchId: 'p2-r28-pr151-evals',
+    rows: [
+      {
+        key: pr151FailRep2Id,
+        properties: {
+          reportId: pr151FailRep2Id,
+          title: 'PR151 Secondary Falsification Report (pre_all_costs)',
+          studyRef: studyId,
+          splitRef: innerDevSplitId,
+          conclusion: 'does_not_meet',
+          evaluatorRole: 'independent-evaluator',
+          protocolVersion: 'r28-p2-pr151-v1',
+          metrics: {
+            grossAccountingBasis: 'pre_all_costs',
+            grossReturnBps: 4.0,
+            netReturnBps: -2.0,
+            meanNetBps: -2.0,
+            realizedSlippageBps: 2.0,
+            sharpe: -0.25,
+            maxDrawdownPct: 7.5,
+            winRate: 0.45,
+            tradeCount: 95,
+          },
+          costBreakdown: {
+            venueFeeBps: 4.0,
+            slippageBps: 2.0,
+            totalCostBps: 6.0,
+            coverage: 'complete',
+          },
+          evidenceDigest: sha256HexBoundary('p2:r28:pr151:fail-rep2'),
+          knownAt: EVAL_AT_BASELINE,
+          dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+          markings: [],
+        },
+      },
+    ],
+  });
+  await evaluator.apply('CreateLearningDirective', {
+    directiveId: pr151FailDir2Id,
+    title: 'PR151 Secondary Failure Directive',
+    scope: 'trend_alpha:r28_xs_perp',
+    summary: 'Secondary failure directive confirming atomic single-link replacement without cardinality failure.',
+    falsifiedClaim: 'Secondary falsified claim retained in statusLedgerJson',
+    recordedAt: EVAL_AT_BASELINE,
+    recordedBy: 'independent-evaluator',
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    markings: [],
+  });
+
+  // Thread 3 live Docker E2E: Repeated falsification on same Factor via RecordFactorEvaluation(updateFactorStatus: true)
+  // including privileged operator write alongside synthetic marked rows (zero Link cardinality exceeded, zero MAC taint!)
+  const t3FactorPayload = buildR28FactorPayload(rawFundDiff24h, {
+    factorId: 'gov:factor:r28_xs_perp:pr151_t3_repeat_falsify',
+    knownAt: FACTOR_KNOWN_AT_BASELINE,
+  });
+  const t3FvPayload = buildR28FactorVersionPayload(rawFundDiff24h, {
+    factorId: t3FactorPayload.factorId,
+    factorVersionId: 'gov:factor-version:pr151_t3_repeat_falsify:1.0.0',
+    version: '1.0.0',
+    splitRef: innerDevSplitId,
+    studyRef: studyId,
+    codeDigest: liveWorkerSha256,
+    featureMatrixRef: 'foundry://artifacts/r28/pr151/t3_tab_52.npz',
+    featureMatrixDigest: featureMatrixDigestV1,
+    knownAt: KNOWN_AT_BASELINE,
+  });
+  await research.apply('RegisterFactor', t3FactorPayload);
+  await research.apply('RegisterFactorVersion', t3FvPayload);
+  await evaluator.apply('RecordFactorEvaluation', {
+    factorVersion: { type: 'FactorVersion', id: t3FvPayload.factorVersionId },
+    evaluationReport: { type: 'EvaluationReport', id: falsifiedReportId },
+    lifecycleState: 'falsified_retained',
+    failureDirective: { type: 'LearningDirective', id: failureDirectiveId },
+    failureRationale: 'PR151 Thread 3 falsification #1 at Sep 2',
+    updateFactorStatus: true,
+    evaluatedAt: T_PR151_SEP2,
+  });
+  // Second falsification as privileged operator alongside synthetic marked rows -> must succeed 200 without Link cardinality exceeded or MAC taint!
+  await operator.apply('RecordFactorEvaluation', {
+    factorVersion: { type: 'FactorVersion', id: t3FvPayload.factorVersionId },
+    evaluationReport: { type: 'EvaluationReport', id: pr151FailRep2Id },
+    lifecycleState: 'falsified_retained',
+    failureDirective: { type: 'LearningDirective', id: pr151FailDir2Id },
+    failureRationale: 'PR151 Thread 3 falsification #2 at Sep 4 (operator zero-taint)',
+    updateFactorStatus: true,
+    evaluatedAt: T_PR151_SEP4,
+  });
+  const t3FactorStored = (await research.query({ type: 'Factor', where: { factorId: t3FactorPayload.factorId }, limit: 5 })).items[0];
+  assert.equal(t3FactorStored.properties.falsifyingEvaluationRef, pr151FailRep2Id, 'Thread 3 live: Factor must point to latest Report #2');
+  assert.equal(t3FactorStored.properties.falsifyingDirectiveRef, pr151FailDir2Id, 'Thread 3 live: Factor must point to latest Directive #2');
+  assert.equal(JSON.parse(t3FactorStored.properties.statusLedgerJson).length, 2, 'Thread 3 live: statusLedgerJson retains both historical falsifications');
+  const t3PitSep3 = await research.call('QueryFactorAssets', { asOf: T_PR151_SEP3, factorId: t3FactorPayload.factorId });
+  const t3PitSep5 = await research.call('QueryFactorAssets', { asOf: T_PR151_SEP5, factorId: t3FactorPayload.factorId });
+  assert.equal(t3PitSep3.factors[0].falsifyingEvaluationRef, falsifiedReportId, 'Thread 3 live: PIT asOf=Sep 3 preserves Report #1');
+  assert.equal(t3PitSep3.factors[0].falsifyingDirectiveRef, failureDirectiveId, 'Thread 3 live: PIT asOf=Sep 3 preserves Directive #1');
+  assert.equal(t3PitSep5.factors[0].falsifyingEvaluationRef, pr151FailRep2Id, 'Thread 3 live: PIT asOf=Sep 5 surfaces Report #2');
+
+  // Thread 4 live Docker E2E: Out-of-order evaluation + replay idempotency + same-timestamp [A,B] vs [B,A] determinism
+  const t4FactorPayload = buildR28FactorPayload(rawVolRatio, {
+    factorId: 'gov:factor:r28_xs_perp:pr151_t4_out_of_order',
+    knownAt: FACTOR_KNOWN_AT_BASELINE,
+  });
+  const t4FvPayload = buildR28FactorVersionPayload(rawVolRatio, {
+    factorId: t4FactorPayload.factorId,
+    factorVersionId: 'gov:factor-version:pr151_t4_out_of_order:1.0.0',
+    version: '1.0.0',
+    splitRef: innerDevSplitId,
+    studyRef: studyId,
+    codeDigest: liveWorkerSha256,
+    featureMatrixRef: 'foundry://artifacts/r28/pr151/t4_tab_52.npz',
+    featureMatrixDigest: featureMatrixDigestV1,
+    knownAt: KNOWN_AT_BASELINE,
+  });
+  await research.apply('RegisterFactor', t4FactorPayload);
+  await research.apply('RegisterFactorVersion', t4FvPayload);
+  await evaluator.apply('RecordFactorEvaluation', {
+    factorVersion: { type: 'FactorVersion', id: t4FvPayload.factorVersionId },
+    evaluationReport: { type: 'EvaluationReport', id: pr151FailRep2Id },
+    lifecycleState: 'falsified_retained',
+    failureDirective: { type: 'LearningDirective', id: pr151FailDir2Id },
+    failureRationale: 'PR151 Thread 4 Sep 4 falsification recorded first',
+    updateFactorStatus: true,
+    evaluatedAt: T_PR151_SEP4,
+  });
+  const t4OlderEval = {
+    factorVersion: { type: 'FactorVersion', id: t4FvPayload.factorVersionId },
+    evaluationReport: { type: 'EvaluationReport', id: supportedReportId },
+    lifecycleState: 'evaluated_supported',
+    evaluatedAt: T_PR151_SEP2,
+  };
+  await evaluator.apply('RecordFactorEvaluation', t4OlderEval);
+  const t4FvStored = (await research.query({ type: 'FactorVersion', where: { factorVersionId: t4FvPayload.factorVersionId }, limit: 5 })).items[0];
+  const t4FactorStored = (await research.query({ type: 'Factor', where: { factorId: t4FactorPayload.factorId }, limit: 5 })).items[0];
+  assert.equal(t4FvStored.properties.lifecycleState, 'falsified_retained', 'Thread 4 live: out-of-order Sep 2 eval must NOT regress stored FactorVersion.lifecycleState');
+  assert.equal(t4FactorStored.properties.status, 'falsified_retained', 'Thread 4 live: out-of-order Sep 2 eval must NOT regress stored Factor.status');
+  const t4PitSep3 = await research.call('QueryFactorAssets', { asOf: T_PR151_SEP3, factorId: t4FactorPayload.factorId });
+  const t4PitSep5 = await research.call('QueryFactorAssets', { asOf: T_PR151_SEP5, factorId: t4FactorPayload.factorId });
+  assert.equal(t4PitSep3.factors[0].versions[0].lifecycleState, 'evaluated_supported', 'Thread 4 live: PIT asOf=Sep 3 returns Sep 2 evaluated_supported');
+  assert.equal(t4PitSep5.factors[0].versions[0].lifecycleState, 'falsified_retained', 'Thread 4 live: PIT asOf=Sep 5 returns Sep 4 falsified_retained');
+  // Out-of-order replay idempotency: zero revision bump, zero duplicate ledger entries
+  await evaluator.apply('RecordFactorEvaluation', t4OlderEval);
+  const t4FvAfterReplay = (await research.query({ type: 'FactorVersion', where: { factorVersionId: t4FvPayload.factorVersionId }, limit: 5 })).items[0];
+  assert.equal(t4FvAfterReplay.revision, t4FvStored.revision, 'Thread 4 live: replay of out-of-order eval must not bump revision');
+  assert.equal(JSON.parse(t4FvAfterReplay.properties.evaluationLedgerJson).length, 2);
+
+  // Thread 4 same-timestamp [A,B] vs [B,A] determinism live in Docker
+  const t4AbFactor = buildR28FactorPayload(rawBasisZ, { factorId: 'gov:factor:r28_xs_perp:pr151_t4_samets_ab', knownAt: FACTOR_KNOWN_AT_BASELINE });
+  const t4AbFv = buildR28FactorVersionPayload(rawBasisZ, {
+    factorId: t4AbFactor.factorId, factorVersionId: 'gov:factor-version:pr151_t4_samets_ab:1.0.0', version: '1.0.0',
+    splitRef: innerDevSplitId, studyRef: studyId, codeDigest: liveWorkerSha256,
+    featureMatrixRef: 'foundry://artifacts/r28/pr151/t4_ab.npz', featureMatrixDigest: featureMatrixDigestV1, knownAt: KNOWN_AT_BASELINE,
+  });
+  const t4BaFactor = buildR28FactorPayload(rawRet12h, { factorId: 'gov:factor:r28_xs_perp:pr151_t4_samets_ba', knownAt: FACTOR_KNOWN_AT_BASELINE });
+  const t4BaFv = buildR28FactorVersionPayload(rawRet12h, {
+    factorId: t4BaFactor.factorId, factorVersionId: 'gov:factor-version:pr151_t4_samets_ba:1.0.0', version: '1.0.0',
+    splitRef: innerDevSplitId, studyRef: studyId, codeDigest: liveWorkerSha256,
+    featureMatrixRef: 'foundry://artifacts/r28/pr151/t4_ba.npz', featureMatrixDigest: featureMatrixDigestV1, knownAt: KNOWN_AT_BASELINE,
+  });
+  await research.apply('RegisterFactor', t4AbFactor);
+  await research.apply('RegisterFactorVersion', t4AbFv);
+  await research.apply('RegisterFactor', t4BaFactor);
+  await research.apply('RegisterFactorVersion', t4BaFv);
+  const mkPair = (fvId) => [
+    {
+      factorVersion: { type: 'FactorVersion', id: fvId },
+      evaluationReport: { type: 'EvaluationReport', id: falsifiedReportId },
+      lifecycleState: 'falsified_retained',
+      failureDirective: { type: 'LearningDirective', id: failureDirectiveId },
+      failureRationale: 'Same-ts report A',
+      updateFactorStatus: true,
+      evaluatedAt: T_PR151_SEP4,
+    },
+    {
+      factorVersion: { type: 'FactorVersion', id: fvId },
+      evaluationReport: { type: 'EvaluationReport', id: pr151FailRep2Id },
+      lifecycleState: 'falsified_retained',
+      failureDirective: { type: 'LearningDirective', id: pr151FailDir2Id },
+      failureRationale: 'Same-ts report B',
+      updateFactorStatus: true,
+      evaluatedAt: T_PR151_SEP4,
+    },
+  ];
+  const [abA, abB] = mkPair(t4AbFv.factorVersionId);
+  const [baA, baB] = mkPair(t4BaFv.factorVersionId);
+  await evaluator.apply('RecordFactorEvaluation', abA);
+  await evaluator.apply('RecordFactorEvaluation', abB);
+  await evaluator.apply('RecordFactorEvaluation', baB);
+  await evaluator.apply('RecordFactorEvaluation', baA);
+  const [abFvDoc, baFvDoc, abFDoc, baFDoc] = await Promise.all([
+    research.query({ type: 'FactorVersion', where: { factorVersionId: t4AbFv.factorVersionId }, limit: 5 }).then((r) => r.items[0]),
+    research.query({ type: 'FactorVersion', where: { factorVersionId: t4BaFv.factorVersionId }, limit: 5 }).then((r) => r.items[0]),
+    research.query({ type: 'Factor', where: { factorId: t4AbFactor.factorId }, limit: 5 }).then((r) => r.items[0]),
+    research.query({ type: 'Factor', where: { factorId: t4BaFactor.factorId }, limit: 5 }).then((r) => r.items[0]),
+  ]);
+  assert.equal(abFvDoc.properties.lifecycleState, baFvDoc.properties.lifecycleState);
+  assert.equal(abFvDoc.properties.failureDirectiveRef, baFvDoc.properties.failureDirectiveRef);
+  assert.equal(abFvDoc.properties.failureRationale, baFvDoc.properties.failureRationale);
+  assert.deepEqual(abFvDoc.properties.evaluationReportRefs, baFvDoc.properties.evaluationReportRefs);
+  assert.equal(abFvDoc.properties.evaluationLedgerJson, baFvDoc.properties.evaluationLedgerJson);
+  assert.equal(abFDoc.properties.status, baFDoc.properties.status);
+  assert.equal(abFDoc.properties.falsifyingEvaluationRef, baFDoc.properties.falsifyingEvaluationRef);
+  assert.equal(abFDoc.properties.falsifyingDirectiveRef, baFDoc.properties.falsifyingDirectiveRef);
+  assert.equal(abFDoc.properties.statusLedgerJson, baFDoc.properties.statusLedgerJson);
+
+  // Thread 5 live Docker E2E: Unscoped FactorVersion (studyRef omitted) must be excluded from unrelated studyId queries!
+  const rawOiZ = inventory.rawFactors.find((f) => f.canonicalSlug === 'r28_oi_ret_24h');
+  const t5FactorPayload = buildR28FactorPayload(rawOiZ, {
+    factorId: 'gov:factor:r28_xs_perp:pr151_t5_unscoped',
+    knownAt: FACTOR_KNOWN_AT_BASELINE,
+  });
+  const t5FvPayload = buildR28FactorVersionPayload(rawOiZ, {
+    factorId: t5FactorPayload.factorId,
+    factorVersionId: 'gov:factor-version:pr151_t5_unscoped:1.0.0',
+    version: '1.0.0',
+    splitRef: innerDevSplitId,
+    // studyRef intentionally omitted -> unscoped version
+    codeDigest: liveWorkerSha256,
+    featureMatrixRef: 'foundry://artifacts/r28/pr151/t5_unscoped.npz',
+    featureMatrixDigest: featureMatrixDigestV1,
+    knownAt: KNOWN_AT_BASELINE,
+  });
+  await research.apply('RegisterFactor', t5FactorPayload);
+  await research.apply('RegisterFactorVersion', t5FvPayload);
+  const t5NegEmpty = await research.call('QueryModelFactorLineage', {
+    asOf: T_PR151_SEP5,
+    factorId: t5FactorPayload.factorId,
+    studyId: 'gov:study:pr151-unrelated-empty',
+  });
+  assert.equal(t5NegEmpty.summary.matchedFactorCount, 0, 'Thread 5 live Neg 1: unscoped version with 0 consumers must not match unrelated studyId');
+  assert.equal(t5NegEmpty.summary.matchedVersionCount, 0);
+  assert.equal(t5NegEmpty.summary.matchedConsumerCount, 0);
+  await research.apply('RecordModelFactorConsumption', buildR28ModelConsumptionPayload({
+    factorVersionId: t5FvPayload.factorVersionId,
+    consumerKind: 'ModelArtifact',
+    consumerId: 'res:model:pr151-t5-study-match',
+    modelFamily: 'lightgbm_3seed',
+    armName: 'arm1_lgbm_xs_3seed',
+    artifactUri: 'foundry://artifacts/r28/pr151/t5_study_a.json',
+    artifactDigest: lgbmArtifactDigest,
+    studyRef: studyId,
+    consumedFeatureNames: rawOiZ.derivedFeatures,
+    recordedAt: T_PR151_SEP2,
+  }));
+  const t5NegWrongStudy = await research.call('QueryModelFactorLineage', {
+    asOf: T_PR151_SEP5,
+    factorId: t5FactorPayload.factorId,
+    studyId: pr151OtherStudyId,
+  });
+  assert.equal(t5NegWrongStudy.summary.matchedFactorCount, 0, 'Thread 5 live Neg 2: unscoped version consumed only by studyA must return 0 for studyB');
+  assert.equal(t5NegWrongStudy.summary.matchedVersionCount, 0);
+  assert.equal(t5NegWrongStudy.summary.matchedConsumerCount, 0);
+  const t5PosRightStudy = await research.call('QueryModelFactorLineage', {
+    asOf: T_PR151_SEP5,
+    factorId: t5FactorPayload.factorId,
+    studyId,
+  });
+  assert.equal(t5PosRightStudy.summary.matchedFactorCount, 1, 'Thread 5 live Pos: unscoped version consumed by studyA must match exact 1 factor/version/consumer');
+  assert.equal(t5PosRightStudy.summary.matchedVersionCount, 1);
+  assert.equal(t5PosRightStudy.summary.matchedConsumerCount, 1);
+  assert.equal(t5PosRightStudy.consumers[0].studyRef, studyId);
+
   return {
     schema: 'monday.v3.p2_r28_factor_assets_proof.v1',
     executedAt: new Date().toISOString(),
@@ -1452,6 +1748,13 @@ export async function runIsolatedP2R28FactorAssetsProof({
         blocker2ComplianceBlockerAuditComplete: true,
         blocker3NestedForbiddenKeys17to24Rejected409: true,
         blocker3BenignDepth25OverflowFailClosed409: true,
+      },
+      pr151CodexThreadRegressions: {
+        thread2NoUnboundedFactorVersionFactorRelationVerified: true,
+        thread3RepeatedFalsificationAtomicSingleLinkReplacementAndOperatorZeroTaintVerified: true,
+        thread4OutOfOrderEvaluationNoRegressionAndReplayIdempotentVerified: true,
+        thread4SameTimestampOrderIndependenceDeterminismVerified: true,
+        thread5UnscopedVersionStudyIdLineageFilteringVerified: true,
       },
     },
   };

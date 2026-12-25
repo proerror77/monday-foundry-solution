@@ -63,10 +63,20 @@ test('MondayV3 3.10.0 compiles cleanly with 28 orthogonal business objects (+ Sc
 
   // 30 core business objects (+ TransferCorridor + VenueApiSurface + VenueApiChangeNotice + Factor + FactorVersion) + 1 OntologyScenario + 5 Machinery ProcessLogs = 36 total objectTypes
   assert.equal(model.document.objectTypes.length, 36);
+  assert.equal(model.document.linkTypes.length, 86, 'MondayV3 must have exactly 86 bounded linkTypes (no unbounded FactorVersionFactor)');
   assert.ok(model.objects.has('Factor'));
   assert.ok(model.objects.has('FactorVersion'));
   assert.ok(model.links.has('FactorLatestVersion'));
-  assert.ok(model.links.has('FactorVersionFactor'));
+  assert.equal(model.links.get('FactorLatestVersion')?.from.cardinality, 'one', 'FactorLatestVersion must stay O(1) one-cardinality');
+  assert.equal(model.links.has('FactorVersionFactor'), false, 'FactorVersion must use scalar key factorRef and never add unbounded reverse versions relation on Factor');
+  assert.equal(model.object('FactorVersion').properties.factorRef?.required, true, 'FactorVersion.factorRef must remain a required scalar key');
+  for (const link of model.links.values()) {
+    assert.equal(
+      link.to.type === 'Factor' && link.to.name === 'versions',
+      false,
+      `Unbounded Factor.versions reverse navigation must not exist (found ${link.apiName})`,
+    );
+  }
   assert.ok(model.links.has('FactorVersionSplit'));
   assert.ok(model.links.has('FactorVersionEvaluations'));
   assert.ok(model.links.has('FactorVersionPrograms'));
@@ -493,8 +503,9 @@ test('MondayV3 3.5.7 invariants: bounded TradingMandateLastTelemetry 1:1 link, e
     'ExecutionTelemetry.mandateRef',
     'ExecutionTelemetry.marketRef',
     'ExecutionTelemetry.portfolioRef',
+    'FactorVersion.factorRef',
   ]);
-  for (const fanOutLink of ['ExecutionReceiptMandate', 'ExecutionTelemetryMandate', 'ExecutionTelemetryPortfolio', 'ExecutionTelemetryMarket']) {
+  for (const fanOutLink of ['ExecutionReceiptMandate', 'ExecutionTelemetryMandate', 'ExecutionTelemetryPortfolio', 'ExecutionTelemetryMarket', 'FactorVersionFactor']) {
     assert.equal(model.links.has(fanOutLink), false, `${fanOutLink} must remain excluded from LinkTypes`);
   }
 

@@ -3,6 +3,10 @@
 // All functions declare `scenarioEvaluation = true` for native Scenario counterfactual evaluation.
 import { validateFactorAst, validateStrategyConfigJson } from './factor-ast-validator.mjs';
 import {
+  compareFactorEvaluationLedgerEntries,
+  compareFactorStatusLedgerEntries,
+} from './factor-assets-validator.mjs';
+import {
   collectAllActiveDynamicBoundaryWindows,
   collectVerifiedBoundaryRestrictedDigests,
   hashRestrictedRefId,
@@ -2765,9 +2769,7 @@ async function collectPitPermittedFactorLineagePoolQuery(
         });
       }
     }
-    pitEvaluations.sort((a, b) =>
-      String(a.evaluatedAt).localeCompare(String(b.evaluatedAt), 'en')
-      || String(a.reportId).localeCompare(String(b.reportId), 'en'));
+    pitEvaluations.sort(compareFactorEvaluationLedgerEntries);
 
     // Derive PIT lifecycleState & failureRationale strictly from PIT-permitted evaluations (zero future leak!)
     const latestPitEval = pitEvaluations.length > 0 ? pitEvaluations[pitEvaluations.length - 1] : null;
@@ -2893,9 +2895,7 @@ async function collectPitPermittedFactorLineagePoolQuery(
         });
       }
     }
-    pitStatusEntries.sort((a, b) =>
-      String(a.updatedAt).localeCompare(String(b.updatedAt), 'en')
-      || String(a.status).localeCompare(String(b.status), 'en'));
+    pitStatusEntries.sort(compareFactorStatusLedgerEntries);
     const latestPitStatus = pitStatusEntries.length > 0 ? pitStatusEntries[pitStatusEntries.length - 1] : null;
     const pitStatus = latestPitStatus ? latestPitStatus.status : 'active';
     const pitFalsifiedReason = latestPitStatus?.reason ?? null;
@@ -8790,13 +8790,13 @@ export const queries = {
       const keptVersions = [];
       for (const v of fItem.versions) {
         if (factorVersionId && v.factorVersionId !== factorVersionId) continue;
-        if (studyId && v.studyRef && v.studyRef !== studyId && !v.consumers.some((c) => c.studyRef === studyId)) continue;
         if (!includeFalsified && v.lifecycleState === 'falsified_retained') continue;
 
         const matchingConsumers = hasReverseFilter || studyId
           ? v.consumers.filter(consumerMatches)
           : v.consumers;
 
+        if (studyId && v.studyRef !== studyId && matchingConsumers.length === 0) continue;
         if (hasReverseFilter && matchingConsumers.length === 0) continue;
 
         keptVersions.push({

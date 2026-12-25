@@ -2,8 +2,8 @@
 
 - **Repository:** `proerror77/monday-foundry-solution`
 - **Base Commit (`main`):** `848598a996ccd7b863bbca06b51c13620575d12f`
-- **Working Branch:** `feat/v3-p2-r28-factor-assets` (pushed ONLY to branch; NO PR created, NO merge, NO production mutation)
-- **Ontology Release:** `MondayV3` (`3.10.0`, definition digest `74abf3126acf06aa3348456b6e90d210fa7e7d6caf93ac88d3c2fa1417f56ff6`, implementation SHA-256 `c648d79e0195c6fff6a1e1e9831616258a42c2f27d5c370b9f587377eb3fba08`, **0 external imports / 0 external I/O**, 36 objectTypes)
+- **Working Branch:** `feat/v3-p2-r28-factor-assets` (pushed ONLY to branch; NO PR thread resolution, NO PR comment, NO merge, NO production mutation)
+- **Ontology Release:** `MondayV3` (`3.10.0`, definition digest `1238c866c278abe4e8649dc47ce521851b2eda843966d010ab64200213d7b73e`, implementation SHA-256 `f2dc90035ee92acbc688f9ae8c5fb001ef850f5d0b5ef5e5c5f0292486ee9448`, **0 external imports / 0 external I/O**, 36 objectTypes, 86 bounded linkTypes)
 - **Machine-Verifiable Artifacts:**
   - Audited R28 Inventory: `research-pipeline/v3-rsi/r28-factor-inventory.json`
   - Isolated Docker E2E Proof & Live `MondayV3` Compliance Blocker Report: `research-pipeline/v3-rsi/p2-r28-factor-assets-proof.json`
@@ -12,7 +12,7 @@
 
 ## 1. Empirically Audited R28 Inventory (Code-Verified)
 
-Audited directly from `research-pipeline/pipeline_worker_r28_xs_dl_foundry.py` (pre-P2 SHA-256 `a72b3c6711246b9b1455de00eb986dcafdbe6936534a4fee673de8df3b49f844`, post-Round-3 SHA-256 `6869609321a3a05052be81074e64370dd3ae72459741b23b066a88fcb7676dbd`), `research-pipeline/lib/weak_signal_optimizer.py` (`R28_CANONICAL_FEATURE_NAMES_52`), and `research-pipeline/ablation_r28_af_runner.py`.
+Audited directly from `research-pipeline/pipeline_worker_r28_xs_dl_foundry.py` (pre-P2 SHA-256 `a72b3c6711246b9b1455de00eb986dcafdbe6936534a4fee673de8df3b49f844`, post-PR#151-fixes SHA-256 `82dc6cc51631d159d6f12bcfebb45f2406d4835623bd814f345806dd51514a00`), `research-pipeline/lib/weak_signal_optimizer.py` (`R28_CANONICAL_FEATURE_NAMES_52`), and `research-pipeline/ablation_r28_af_runner.py`.
 
 ### 1.1 Exact Counts & Horizon Mapping
 
@@ -109,12 +109,24 @@ Audited directly from `research-pipeline/pipeline_worker_r28_xs_dl_foundry.py` (
 
 ---
 
-## 4. Verification Matrix (All Exit Code 0)
+## 4. PR #151 Codex Review Threads (All 5 Closed with Unit + Live Docker + Offline E2E Proofs)
+
+| Thread | Severity | Root Fix | Verification Proof |
+| --- | --- | --- | --- |
+| Thread 1 (`PRRT_kwDOWE_xWM7I8e8y`) | **P1** | Extracted `resolve_worker_bundle_spec` & `build_worker_bundle_tar` in `research-pipeline/colab_gpu_aip_adapter.py` packaging `v3-rsi/r28_factor_lineage.py` + `v3-rsi/r28-factor-inventory.json` for `monday_xs_dl_4h_v1` (fail-closed on missing file); guarded optional `lightgbm` import in `pipeline_worker_r28_xs_dl_foundry.py`. | `test_colab_bundle_unpacked_offline_non_repo_e2e` builds real `.tar.gz`, unpacks into fresh non-git temp dir, runs isolated `python3 -I` subprocess calling `export_r28_policy_artifacts`, emits 26 factors / 52 features, `codeProvenanceStatus: "unverified"`, verified `ok: true` (`verified_files_unverified_commit`) in both Python & JS. |
+| Thread 2 (`PRRT_kwDOWE_xWM7I8e83`) | **P1** | Removed unbounded `FactorVersionFactor` linkType (`AGENTS.md L33`): converted `FactorVersion.factorRef` to required scalar `history('Factor', ...)` key in `solution-v3/ontology/domains/research.mjs`, removed `FactorVersionFactor` link creation in `edits.mjs`, updated `operations-config.mjs` ObjectViews, and retained O(1) bounded `FactorLatestVersion` (`one`-cardinality). | `ontology-v3.test.mjs` asserts `36` objectTypes, `86` linkTypes, `FactorVersionFactor` absent, `FactorLatestVersion` cardinality `one`, zero `Factor.versions` navigation; unit & live Docker E2E confirm zero `FactorVersionFactor` edges created. |
+| Thread 3 (`PRRT_kwDOWE_xWM7I8e81`) | **P2** | Added atomic `replaceSingleLinkEdit` in `solution-v3/handlers/edits.mjs` so `RecordFactorEvaluation(..., updateFactorStatus: true)` and `UpdateFactorStatus` unlink prior single-value `FactorFalsifyingEvaluation` / `FactorFalsifyingDirective` edges before linking the latest one while preserving full history in `Factor.statusLedgerJson`. | Unit + live isolated Docker E2E falsify the same `Factor` twice (including privileged `operator` alongside marked rows): HTTP `200`, zero `Link cardinality exceeded`, latest single-value links updated, `statusLedgerJson` retains both entries, PIT `asOf = T1` returns Report #1, and `research-agent` reads the `operator`-written `Factor` cleanly (zero MAC taint). |
+| Thread 4 (`PRRT_kwDOWE_xWM7I8e85`) | **P2** | Exported shared deterministic comparators `compareFactorEvaluationLedgerEntries` and `compareFactorStatusLedgerEntries` in `factor-assets-validator.mjs` used identically in `guards.mjs`, `edits.mjs`, and `queries.mjs`; derived stored `FactorVersion` & `Factor` state strictly from the chronologically latest ledger entry and allowed out-of-order / same-timestamp distinct reports in `CanRecordFactorEvaluation`. | Unit + live isolated Docker E2E prove: Sep 4 `falsified_retained` followed by Sep 2 `evaluated_supported` never regresses stored state while PIT `asOf = Sep 3` returns `evaluated_supported`; same-timestamp `[A, B]` vs `[B, A]` produce identical stored state & query output; out-of-order replay is a strict `200` no-op with 0 revision bump. |
+| Thread 5 (`PRRT_kwDOWE_xWM7I8e84`) | **P2** | Fixed `QueryModelFactorLineage` in `solution-v3/handlers/queries.mjs` (`if (studyId && v.studyRef !== studyId && matchingConsumers.length === 0) continue;`) so unscoped versions (`studyRef: null`) never bypass `studyId` filtering when no reverse filter is passed. | Unit + live isolated Docker E2E prove unscoped version with 0 consumers returns `0` matches for `studyId`, unscoped version consumed only by `studyA` returns `0` for `studyB`, and returns exact `1` factor / `1` version / `1` consumer for `studyA`. |
+
+---
+
+## 5. Verification Matrix (All Exit Code 0)
 
 | Check | Result |
 | --- | --- |
-| `npm run build && npm run build -- --check` | **PASS** (0 stale artifacts; `MondayV3 3.10.0`, 36 objectTypes, **0 external imports / 0 external I/O** in `solution-v3/package/implementation.mjs`) |
-| `PYTHONDONTWRITEBYTECODE=1 npm test` | **PASS** (**500 pass, 0 fail**, 3 pre-existing skipped; 503 total) |
-| `PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s research-pipeline/v3-rsi -p "test_*.py" -v` | **PASS** (**20/20 OK** in 2.77s, 0 `__pycache__`) |
+| `npm run build && npm run build -- --check` | **PASS** (0 stale artifacts; `MondayV3 3.10.0`, 36 objectTypes, 86 linkTypes, **0 external imports / 0 external I/O** in `solution-v3/package/implementation.mjs`) |
+| `PYTHONDONTWRITEBYTECODE=1 npm test` | **PASS** (**501 pass, 0 fail**, 3 pre-existing skipped; 504 total) |
+| `PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s research-pipeline/v3-rsi -p "test_*.py" -v` | **PASS** (**22/22 OK**, 0 failures, 0 `__pycache__`, including offline unpacked Colab bundle non-repo E2E) |
 | `node research-pipeline/v3-rsi/restate_funding_v35_reports.mjs --dry-run` | **PASS** (exit 0) |
-| `P2_PROOF_OUT=research-pipeline/v3-rsi/p2-r28-factor-assets-proof.json node --test solution-v3/tests/v3-runtime.e2e.mjs` | **PASS** (**8/8 live isolated Docker E2E tests pass, 0 fail**, 72.9s) |
+| `P2_PROOF_OUT=research-pipeline/v3-rsi/p2-r28-factor-assets-proof.json node --test solution-v3/tests/v3-runtime.e2e.mjs` | **PASS** (**8/8 live isolated Docker E2E tests pass, 0 fail**, 109.4s) |

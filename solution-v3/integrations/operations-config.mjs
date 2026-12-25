@@ -403,20 +403,20 @@ export function buildV3OperationsSpec() {
         'definitionSpecJson', 'canonicalDefinitionDigest', 'status',
         'datasetFamily', 'falsifiedReason', 'statusLedgerJson', 'knownAt', 'createdAt',
       ],
-      links: ['latestVersion', 'versions', 'falsifyingEvaluation', 'falsifyingDirective'],
+      links: ['latestVersion', 'falsifyingEvaluation', 'falsifyingDirective'],
       actions: ['UpdateFactorStatus'],
     },
     {
       type: 'FactorVersion',
       title: '不可变因子版本与跨模型血缘视图',
       properties: [
-        'version', 'immutabilityDigest', 'lifecycleState', 'expressionKind',
+        'factorRef', 'version', 'immutabilityDigest', 'lifecycleState', 'expressionKind',
         'expressionAstJson', 'transformConfigJson', 'horizonMappingJson',
         'datasetFamily', 'codeRepo', 'codeCommitSha', 'codePath',
         'codeDigest', 'paramsDigest', 'featureMatrixRef', 'featureMatrixDigest',
         'knownAt', 'createdAt', 'failureRationale', 'evaluationLedgerJson', 'consumptionLedgerJson',
       ],
-      links: ['factor', 'split', 'study', 'evaluationReports', 'failureDirective', 'consumedByPrograms', 'latestForFactors'],
+      links: ['split', 'study', 'evaluationReports', 'failureDirective', 'consumedByPrograms', 'latestForFactors'],
       actions: ['RecordModelFactorConsumption', 'RecordFactorEvaluation'],
     },
 

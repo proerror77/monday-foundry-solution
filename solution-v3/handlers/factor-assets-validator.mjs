@@ -524,3 +524,37 @@ export function canonicalizeJsonStringFactor(raw) {
   const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
   return canonicalJsonBoundary(parsed);
 }
+
+export function cmpCodepointFactor(a, b) {
+  const sa = String(a ?? '');
+  const sb = String(b ?? '');
+  return sa < sb ? -1 : (sa > sb ? 1 : 0);
+}
+
+export function compareFactorEvaluationLedgerEntries(a, b) {
+  const aMs = Date.parse(a?.evaluatedAt ?? '');
+  const bMs = Date.parse(b?.evaluatedAt ?? '');
+  if (Number.isFinite(aMs) && Number.isFinite(bMs)) {
+    if (aMs !== bMs) return aMs - bMs;
+  } else {
+    const rawCmp = cmpCodepointFactor(a?.evaluatedAt, b?.evaluatedAt);
+    if (rawCmp !== 0) return rawCmp;
+  }
+  return cmpCodepointFactor(a?.reportId, b?.reportId)
+    || cmpCodepointFactor(a?.lifecycleState, b?.lifecycleState);
+}
+
+export function compareFactorStatusLedgerEntries(a, b) {
+  const aMs = Date.parse(a?.updatedAt ?? '');
+  const bMs = Date.parse(b?.updatedAt ?? '');
+  if (Number.isFinite(aMs) && Number.isFinite(bMs)) {
+    if (aMs !== bMs) return aMs - bMs;
+  } else {
+    const rawCmp = cmpCodepointFactor(a?.updatedAt, b?.updatedAt);
+    if (rawCmp !== 0) return rawCmp;
+  }
+  return cmpCodepointFactor(a?.falsifyingEvaluationRef, b?.falsifyingEvaluationRef)
+    || cmpCodepointFactor(a?.falsifyingDirectiveRef, b?.falsifyingDirectiveRef)
+    || cmpCodepointFactor(a?.status, b?.status)
+    || cmpCodepointFactor(a?.reason, b?.reason);
+}
