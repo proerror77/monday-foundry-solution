@@ -102,6 +102,13 @@ class MakerFillEvent:
     markouts: dict[int, dict[str, Any] | None]
 
 
+def _opt_float(raw: Any, default: float) -> float:
+    if raw is None or raw == "":
+        return float(default)
+    val = float(raw)
+    return val if math.isfinite(val) else float(default)
+
+
 def _normalize_book_timestamp_ms(raw_ts: Any, captured_utc_ms: int, max_book_age_ms: int) -> int | None:
     """Validate and normalize per-book observation timestamp (seconds or ms) fail-closed."""
     if raw_ts is None or raw_ts == "":
@@ -294,9 +301,9 @@ def _normalize_combinatorial_frames(
                     "best_bid": float(leg["best_bid"]),
                     "best_ask": float(leg["best_ask"]),
                     "mid": float(leg["mid"]),
-                    "tick_size": float(leg.get("tick_size") or 0.01),
-                    "fee_rate": float(leg.get("fee_rate") or 0.05),
-                    "fee_exponent": float(leg.get("fee_exponent") or 1.0),
+                    "tick_size": _opt_float(leg.get("tick_size"), 0.01),
+                    "fee_rate": _opt_float(leg.get("fee_rate"), 0.05),
+                    "fee_exponent": _opt_float(leg.get("fee_exponent"), 1.0),
                     "book_timestamp_ms": book_ts,
                     "top_bids": leg.get("top_bids") or [],
                     "top_asks": leg.get("top_asks") or [],
@@ -351,9 +358,9 @@ def _normalize_combinatorial_frames(
                     "best_bid": float(m["best_bid"]),
                     "best_ask": float(m["best_ask"]),
                     "mid": float(m["mid"]),
-                    "tick_size": float(m.get("tick_size") or 0.01),
-                    "fee_rate": float(m.get("fee_rate") or 0.05),
-                    "fee_exponent": float(m.get("fee_exponent") or 1.0),
+                    "tick_size": _opt_float(m.get("tick_size"), 0.01),
+                    "fee_rate": _opt_float(m.get("fee_rate"), 0.05),
+                    "fee_exponent": _opt_float(m.get("fee_exponent"), 1.0),
                     "book_timestamp_ms": book_ts,
                     "top_bids": m.get("top_bids") or [],
                     "top_asks": m.get("top_asks") or [],
@@ -737,9 +744,9 @@ def _simulate_single_tier(
             bk = books.get(q.market_id)
             if bk is None:
                 continue
-            # Require a newer book observation than the one active when the quote was posted
+            # Require book observation to be strictly newer than posted book AND past posting latency deadline
             bk_ts = int(bk.get("book_timestamp_ms") or 0)
-            if bk_ts <= q.posted_book_ts_ms or bk_ts < q.posted_ms:
+            if bk_ts <= q.posted_book_ts_ms or bk_ts < q.posted_ms + cfg.min_post_latency_ms:
                 continue
 
             filled = False
@@ -993,6 +1000,7 @@ def evaluate_tape_grid(
             horizons_secs=horizons_secs,
             horizon_tol_secs=horizon_tol_secs,
             min_samples_for_verdict=min_samples_for_verdict,
+            max_book_age_secs=max_book_age_secs,
             shock_only=shock_only,
         )
         grid_results.append(replay_normalized_frames(norm_frames, cfg))

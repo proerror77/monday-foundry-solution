@@ -453,6 +453,43 @@ class ShockRecorderAndMarkoutTests(unittest.TestCase):
             self.assertLess(m5["markout_liq_bps"], -300.0)
             self.assertEqual(row["verdict"], "NO_PROMOTION_LIQUIDATION_COST_EXCEEDS_EDGE")
 
+    def test_zero_fee_rate_preserved_book_latency_and_custom_max_book_age(self) -> None:
+        t0 = 1_798_200_000_000
+        with tempfile.TemporaryDirectory() as tmp:
+            # Frame 0: dislocation -> passive BUY @ 0.24, explicitly zero fee_rate=0.0
+            f0 = _make_comb_frame(t0, leg_a_bid=0.23, leg_a_ask=0.27, leg_b_bid=0.49, leg_b_ask=0.51, leg_c_bid=0.19, leg_c_ask=0.21)
+            # Frame 1 (captured at t0+10s, BUT book_timestamp_ms=t0+500ms < min_post_latency_ms=1000ms) -> MUST NOT fill!
+            f1 = _make_comb_frame(t0 + 10_000, leg_a_bid=0.22, leg_a_ask=0.24, leg_b_bid=0.49, leg_b_ask=0.51, leg_c_bid=0.19, leg_c_ask=0.21, leg_a_book_ts_ms=t0 + 500)
+            # Frame 2 (t0+30s): valid fill with book_timestamp_ms=t0+29.5s
+            f2 = _make_comb_frame(t0 + 30_000, leg_a_bid=0.22, leg_a_ask=0.24, leg_b_bid=0.49, leg_b_ask=0.51, leg_c_bid=0.19, leg_c_ask=0.21)
+            # Frame 3: captured 2h later (t0+30s+7200s), book_timestamp_ms at exact +300s markout (t0+330s) -> resolves only when max_book_age_secs=10000 is forwarded!
+            f3 = _make_comb_frame(t0 + 30_000 + 7_200_000, leg_a_bid=0.29, leg_a_ask=0.31, leg_b_bid=0.49, leg_b_ask=0.51, leg_c_bid=0.19, leg_c_ask=0.21, leg_a_book_ts_ms=t0 + 330_000)
+            for f in (f0, f1, f2, f3):
+                for leg in f["negrisk_baskets"][0]["legs"]:
+                    leg["fee_rate"] = 0.0
+                scanner.append_hash_chained_snapshot(tmp, f)
+
+            raw = replay.load_verified_combinatorial_tape(Path(tmp) / "snapshots.jsonl")
+            rep = replay.evaluate_tape_grid(
+                tape_kind="combinatorial",
+                raw_frames=raw,
+                edge_grid_bps=(100.0,),
+                clip_shares=25.0,
+                min_post_latency_ms=1000,
+                max_book_age_secs=10_000.0,
+                min_samples_for_verdict=1,
+            )
+            row = rep["threshold_grid"][0]
+            self.assertEqual(row["strict_through"]["fill_count"], 1)
+            sample = row["sample_strict_fills"][0]
+            # Filled at Frame 2 (t=+30s), NOT Frame 1 (book_ts < t0+1000ms)
+            self.assertEqual(sample["time_to_fill_secs"], 30.0)
+            # Markout resolved using forwarded max_book_age_secs=10000 and fee_rate=0.0 -> exit_v2_fee_bps == 0.0
+            self.assertIsNotNone(sample["markout_5m"])
+            self.assertEqual(sample["markout_5m"]["exit_v2_fee_bps"], 0.0)
+            self.assertEqual(sample["markout_5m"]["markout_liq_bps"], 500.0)
+            self.assertEqual(row["verdict"], "SHADOW_CANDIDATE_POSITIVE_MARKOUT")
+
 
 if __name__ == "__main__":
     unittest.main()
