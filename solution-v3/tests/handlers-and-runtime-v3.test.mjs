@@ -5727,3 +5727,258 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
     'Thread 5: Dynamic NBA study from buildOagPayloadsFromBacktestReport must pass CanCreateStudy',
   );
 });
+
+test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement walk & cycle detection', async () => {
+  const mkMetrics = (gross = 30, net = 20) => ({
+    tradeCount: 25,
+    grossAccountingBasis: 'pre_all_costs',
+    grossReturnBps: gross,
+    netReturnBps: net,
+    meanNetBps: net,
+    realizedSlippageBps: 2,
+  });
+  const mkCost = () => ({ venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' });
+  const baseRecords = () => ({
+    'Study:gov:study:r5-hor': {
+      studyId: 'gov:study:r5-hor',
+      paradigm: 'trend_alpha',
+      hypothesisAxis: 'horizon',
+      researchAllocationMode: 'unguided_control',
+      datasetFamily: 'monday.trend_alpha_clean.v1',
+    },
+    'ValidationSplit:gov:split:r5-hor-dev': {
+      splitId: 'gov:split:r5-hor-dev',
+      studyRef: 'gov:study:r5-hor',
+      datasetFamily: 'monday.trend_alpha_clean.v1',
+      role: 'inner_dev',
+      frozen: true,
+      rangeFrom: '2026-06-01T00:00:00Z',
+      rangeTo: '2026-06-15T00:00:00Z',
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    },
+    'Study:gov:study:r5-cal': {
+      studyId: 'gov:study:r5-cal',
+      paradigm: 'trend_alpha',
+      hypothesisAxis: 'calibration',
+      researchAllocationMode: 'bandit_guided',
+      datasetFamily: 'monday.trend_alpha_clean.v1',
+    },
+    'ValidationSplit:gov:split:r5-cal-dev': {
+      splitId: 'gov:split:r5-cal-dev',
+      studyRef: 'gov:study:r5-cal',
+      datasetFamily: 'monday.trend_alpha_clean.v1',
+      role: 'inner_dev',
+      frozen: true,
+      rangeFrom: '2026-06-20T00:00:00Z',
+      rangeTo: '2026-07-05T00:00:00Z',
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    },
+    'EvaluationReport:src:eval:r5-clean-anchor': {
+      reportId: 'src:eval:r5-clean-anchor',
+      studyRef: 'gov:study:r5-hor',
+      splitRef: 'gov:split:r5-hor-dev',
+      conclusion: 'meets_objectives',
+      metrics: mkMetrics(30, 20),
+      costBreakdown: mkCost(),
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    },
+  });
+
+  const gClean = mockGraph(baseRecords());
+  const baseline = await queries.RecommendNextResearchAxis({ paradigm: 'trend_alpha', asOf: '2026-12-25T12:00:00Z' }, { objects: gClean.objects });
+  assert.equal(baseline.axes.find((a) => a.axis === 'horizon').wins, 1);
+  assert.equal(baseline.axes.find((a) => a.axis === 'calibration').wins, 0);
+
+  // Case 1: 2-hop laundering (`a-hop2 -> z-hop1 -> sealed-orig`) with `a-hop2` ordered BEFORE `z-hop1` (operator view: sealed-orig visible)
+  const gCase1 = mockGraph({
+    ...baseRecords(),
+    'EvaluationReport:src:eval:a-hop2': {
+      reportId: 'src:eval:a-hop2',
+      restatesReportId: 'src:eval:z-hop1',
+      studyRef: 'gov:study:r5-cal',
+      splitRef: 'gov:split:r5-cal-dev',
+      conclusion: 'meets_objectives',
+      metrics: mkMetrics(50, 40),
+      costBreakdown: mkCost(),
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    },
+    'EvaluationReport:src:eval:z-hop1': {
+      reportId: 'src:eval:z-hop1',
+      restatesReportId: 'src:eval:zz-restricted-orig',
+      studyRef: 'gov:study:r5-cal',
+      splitRef: 'gov:split:r5-cal-dev',
+      conclusion: 'meets_objectives',
+      metrics: mkMetrics(50, 40),
+      costBreakdown: mkCost(),
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    },
+    'EvaluationReport:src:eval:zz-restricted-orig': {
+      reportId: 'src:eval:zz-restricted-orig',
+      studyRef: 'gov:study:r5-cal',
+      splitRef: 'gov:split:r5-cal-dev',
+      conclusion: 'meets_objectives',
+      metrics: mkMetrics(50, 40),
+      costBreakdown: mkCost(),
+      markings: ['SEALED_HOLDOUT'],
+      dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
+    },
+  });
+  const res1 = await queries.RecommendNextResearchAxis({ paradigm: 'trend_alpha', asOf: '2026-12-25T12:00:00Z' }, { objects: gCase1.objects });
+  assert.deepEqual(res1.axes, baseline.axes, 'Case 1 (operator view, a-hop2 before z-hop1): 2-hop laundering MUST produce bit-for-bit ZERO Bandit change');
+  assert.equal(res1.recommendedAxis, baseline.recommendedAxis);
+  assert.deepEqual(res1.recalledFeedbackIds, baseline.recalledFeedbackIds);
+
+  // Case 2: 2-hop laundering (`a-hop2 -> z-hop1 -> sealed-orig`) with `a-hop2` ordered BEFORE `z-hop1` (research-agent view: sealed-orig hidden/missing)
+  const gCase2 = mockGraph({
+    ...baseRecords(),
+    'EvaluationReport:src:eval:a-hop2': {
+      reportId: 'src:eval:a-hop2',
+      restatesReportId: 'src:eval:z-hop1',
+      studyRef: 'gov:study:r5-cal',
+      splitRef: 'gov:split:r5-cal-dev',
+      conclusion: 'meets_objectives',
+      metrics: mkMetrics(50, 40),
+      costBreakdown: mkCost(),
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    },
+    'EvaluationReport:src:eval:z-hop1': {
+      reportId: 'src:eval:z-hop1',
+      restatesReportId: 'src:eval:zz-hidden-orig',
+      studyRef: 'gov:study:r5-cal',
+      splitRef: 'gov:split:r5-cal-dev',
+      conclusion: 'meets_objectives',
+      metrics: mkMetrics(50, 40),
+      costBreakdown: mkCost(),
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    },
+  });
+  const res2 = await queries.RecommendNextResearchAxis({ paradigm: 'trend_alpha', asOf: '2026-12-25T12:00:00Z' }, { objects: gCase2.objects });
+  assert.deepEqual(res2.axes, baseline.axes, 'Case 2 (research-agent view, hidden root): 2-hop laundering MUST produce bit-for-bit ZERO Bandit change');
+  assert.equal(res2.recommendedAxis, baseline.recommendedAxis);
+  assert.deepEqual(res2.recalledFeedbackIds, baseline.recalledFeedbackIds);
+
+  // Case 3: 2-hop laundering (`z-hop1` ordered BEFORE `a-hop2`)
+  const gCase3 = mockGraph({
+    ...baseRecords(),
+    'EvaluationReport:src:eval:z-hop1': {
+      reportId: 'src:eval:z-hop1',
+      restatesReportId: 'src:eval:zz-restricted-orig',
+      studyRef: 'gov:study:r5-cal',
+      splitRef: 'gov:split:r5-cal-dev',
+      conclusion: 'meets_objectives',
+      metrics: mkMetrics(50, 40),
+      costBreakdown: mkCost(),
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    },
+    'EvaluationReport:src:eval:a-hop2': {
+      reportId: 'src:eval:a-hop2',
+      restatesReportId: 'src:eval:z-hop1',
+      studyRef: 'gov:study:r5-cal',
+      splitRef: 'gov:split:r5-cal-dev',
+      conclusion: 'meets_objectives',
+      metrics: mkMetrics(50, 40),
+      costBreakdown: mkCost(),
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    },
+    'EvaluationReport:src:eval:zz-restricted-orig': {
+      reportId: 'src:eval:zz-restricted-orig',
+      studyRef: 'gov:study:r5-cal',
+      splitRef: 'gov:split:r5-cal-dev',
+      conclusion: 'meets_objectives',
+      metrics: mkMetrics(50, 40),
+      costBreakdown: mkCost(),
+      markings: ['FOLD_VALIDATION'],
+      dataClassification: { sensitivity: 'CONFIDENTIAL', compartments: ['FOLD_VALIDATION'] },
+    },
+  });
+  const res3 = await queries.RecommendNextResearchAxis({ paradigm: 'trend_alpha', asOf: '2026-12-25T12:00:00Z' }, { objects: gCase3.objects });
+  assert.deepEqual(res3.axes, baseline.axes, 'Case 3 (z-hop1 before a-hop2): 2-hop laundering MUST produce bit-for-bit ZERO Bandit change');
+
+  // Case 4: 2-node restatement cycle (`A -> B -> A`) MUST fail closed without infinite loop and leave Bandit unchanged
+  const gCase4 = mockGraph({
+    ...baseRecords(),
+    'EvaluationReport:src:eval:cycle-a': {
+      reportId: 'src:eval:cycle-a',
+      restatesReportId: 'src:eval:cycle-b',
+      studyRef: 'gov:study:r5-cal',
+      splitRef: 'gov:split:r5-cal-dev',
+      conclusion: 'meets_objectives',
+      metrics: mkMetrics(50, 40),
+      costBreakdown: mkCost(),
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    },
+    'EvaluationReport:src:eval:cycle-b': {
+      reportId: 'src:eval:cycle-b',
+      restatesReportId: 'src:eval:cycle-a',
+      studyRef: 'gov:study:r5-cal',
+      splitRef: 'gov:split:r5-cal-dev',
+      conclusion: 'meets_objectives',
+      metrics: mkMetrics(50, 40),
+      costBreakdown: mkCost(),
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    },
+  });
+  const res4 = await queries.RecommendNextResearchAxis({ paradigm: 'trend_alpha', asOf: '2026-12-25T12:00:00Z' }, { objects: gCase4.objects });
+  assert.deepEqual(res4.axes, baseline.axes, 'Case 4 (A -> B -> A cycle): MUST fail closed with bit-for-bit ZERO Bandit change');
+  assert.deepEqual(res4.recalledFeedbackIds, baseline.recalledFeedbackIds);
+
+  // Case 5: Valid clean 2-hop chain (`R2 -> R1 -> R0_clean_legacy`, with R2 ordered BEFORE R1 and R0_clean_legacy being post_slippage_legacy v3.5)
+  //         -> ONLY R2 is recalled (both R1 and R0_clean_legacy superseded, zero double-counting!)
+  const gCase5 = mockGraph({
+    ...baseRecords(),
+    'EvaluationReport:src:eval:a-r2-latest': {
+      reportId: 'src:eval:a-r2-latest',
+      restatesReportId: 'src:eval:m-r1-mid',
+      studyRef: 'gov:study:r5-cal',
+      splitRef: 'gov:split:r5-cal-dev',
+      programRef: 'gov:prog:r5-cal',
+      conclusion: 'meets_objectives',
+      metrics: mkMetrics(35, 25),
+      costBreakdown: mkCost(),
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    },
+    'EvaluationReport:src:eval:m-r1-mid': {
+      reportId: 'src:eval:m-r1-mid',
+      restatesReportId: 'src:eval:z-r0-legacy',
+      studyRef: 'gov:study:r5-cal',
+      splitRef: 'gov:split:r5-cal-dev',
+      programRef: 'gov:prog:r5-cal',
+      conclusion: 'meets_objectives',
+      metrics: mkMetrics(34, 24),
+      costBreakdown: mkCost(),
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    },
+    'EvaluationReport:src:eval:z-r0-legacy': {
+      reportId: 'src:eval:z-r0-legacy',
+      studyRef: 'gov:study:r5-cal',
+      splitRef: 'gov:split:r5-cal-dev',
+      programRef: 'gov:prog:r5-cal',
+      conclusion: 'meets_objectives',
+      metrics: { tradeCount: 25, grossAccountingBasis: 'post_slippage_legacy', grossReturnBps: 32, netReturnBps: 24, meanNetBps: 24, realizedSlippageBps: 2 },
+      costBreakdown: mkCost(),
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    },
+  });
+  const res5 = await queries.RecommendNextResearchAxis({ paradigm: 'trend_alpha', asOf: '2026-12-25T12:00:00Z' }, { objects: gCase5.objects });
+  const fb5 = await queries.ListEligibleResearchFeedback({ paradigm: 'trend_alpha' }, { objects: gCase5.objects });
+  assert.equal(res5.axes.find((a) => a.axis === 'calibration').wins, 1, 'Case 5: valid clean 2-hop chain must count exactly 1 win (no double-counting)');
+  assert.deepEqual(
+    fb5.recalledEvaluationReportIds,
+    ['src:eval:a-r2-latest', 'src:eval:r5-clean-anchor'],
+    'Case 5: ONLY R2 (plus unrelated anchor) may be recalled; R1 and R0_legacy must both be superseded',
+  );
+});

@@ -3479,68 +3479,99 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
     candidateEligibleReports.push({ report: ev, reportId: eid, splitRole: splitVerdict.role, study: eligibleStudyById.get(ep.studyRef) });
   }
 
-  // Pass 2: Validate restatement lineage AND block restatement laundering of restricted originals!
-  //   - A restatement targeting a restricted (SEALED_HOLDOUT / FOLD_VALIDATION / contaminated / non-permitted split) original
-  //     is REJECTED fail-closed and NEVER enters recall/Bandit stats and NEVER suppresses the original.
-  //   - A restatement targeting a self/mismatched-lineage original is REJECTED itself and NEVER suppresses the original.
-  //   - ONLY an eligible, lineage-matching restatement targeting a permitted original supersedes its original report.
+  // Pass 2: Order-independent full ancestor-chain walk with cycle detection & depth cap!
+  //   For each candidate restatement, walk EVERY `restatesReportId` hop to the root original
+  //   (`restatesReportId == null`), checking each hop's OWN markings, leakage, split containment, and lineage directly.
+  //   - Any cycle, depth overflow, missing/invisible hop, restricted/contaminated hop, non-permitted split hop,
+  //     or lineage mismatch rejects `cand` fail-closed and NEVER supersedes any ancestor.
+  //   - ONLY when the entire ancestor chain terminates cleanly at a visible, unmarked, non-contaminated,
+  //     permitted-split, lineage-matching root original do we admit `cand` and supersede all strict ancestors.
+  const MAX_RESTATEMENT_CHAIN_DEPTH_QUERY = 32;
   const supersededReportIds = new Set();
   const rejectedRestatementIds = new Set();
   for (const cand of candidateEligibleReports) {
     const ep = cand.report.properties ?? {};
-    const restates = typeof ep.restatesReportId === 'string' && ep.restatesReportId.trim()
+    const firstRestates = typeof ep.restatesReportId === 'string' && ep.restatesReportId.trim()
       ? ep.restatesReportId.trim()
       : null;
-    if (!restates) continue;
-    if (restates === cand.reportId) {
+    if (!firstRestates) continue;
+
+    const visited = new Set([cand.reportId]);
+    const ancestors = [];
+    let cursor = firstRestates;
+    let rejectionReason = null;
+    let taintRestricted = false;
+
+    while (cursor !== null) {
+      if (visited.has(cursor)) {
+        rejectionReason = cursor === cand.reportId && ancestors.length === 0
+          ? 'invalid_self_restatement'
+          : 'restatement_cycle_detected';
+        taintRestricted = true;
+        break;
+      }
+      if (ancestors.length >= MAX_RESTATEMENT_CHAIN_DEPTH_QUERY) {
+        rejectionReason = 'restatement_chain_depth_exceeded';
+        taintRestricted = true;
+        break;
+      }
+      if (
+        restrictedReferenceIds.has(cursor)
+        || SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(cursor)
+        || CONTAMINATED_REFS_RE_QUERY.test(cursor)
+      ) {
+        rejectionReason = 'restatement_targets_restricted_original';
+        taintRestricted = true;
+        break;
+      }
+      const ancDoc = rawEvalById.get(cursor);
+      if (!ancDoc) {
+        // Fail closed: an ancestor that is missing or hidden behind SEALED_HOLDOUT/FOLD_VALIDATION clearance MUST NEVER be laundered!
+        rejectionReason = 'restatement_original_not_visible_or_missing';
+        taintRestricted = true;
+        break;
+      }
+      const ancProps = ancDoc.properties ?? {};
+      const ancTextBlob = [cursor, ancProps.title, ancProps.protocolVersion, ancProps.restatementBasis].filter(Boolean).join('\n');
+      const ancSplitVerdict = ancProps.splitRef
+        ? classifyResearchSplitEligibilityQuery(ancProps.splitRef, ancProps.studyRef, splitById, allSplits, studyFamilyById)
+        : { permitted: false };
+      if (
+        hasRestrictedMarkingQuery(ancProps)
+        || SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(ancTextBlob)
+        || CONTAMINATED_REFS_RE_QUERY.test(ancTextBlob)
+        || !ancSplitVerdict.permitted
+      ) {
+        rejectionReason = 'restatement_targets_restricted_original';
+        taintRestricted = true;
+        break;
+      }
+      // Require exact lineage match (studyRef, splitRef, and programRef when present on ancestor) on EVERY hop!
+      if (
+        !ancProps.studyRef || ep.studyRef !== ancProps.studyRef
+        || !ancProps.splitRef || ep.splitRef !== ancProps.splitRef
+        || (ancProps.programRef && ep.programRef !== ancProps.programRef)
+      ) {
+        rejectionReason = 'restatement_lineage_mismatch_with_original';
+        break;
+      }
+
+      visited.add(cursor);
+      ancestors.push(cursor);
+      cursor = typeof ancProps.restatesReportId === 'string' && ancProps.restatesReportId.trim()
+        ? ancProps.restatesReportId.trim()
+        : null;
+    }
+
+    if (rejectionReason) {
       rejectedRestatementIds.add(cand.reportId);
-      rejectedReports.push({ reportId: cand.reportId, reason: 'invalid_self_restatement' });
+      if (taintRestricted) restrictedReferenceIds.add(cand.reportId);
+      rejectedReports.push({ reportId: cand.reportId, reason: rejectionReason });
       continue;
     }
-    if (
-      restrictedReferenceIds.has(restates)
-      || SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(restates)
-      || CONTAMINATED_REFS_RE_QUERY.test(restates)
-    ) {
-      rejectedRestatementIds.add(cand.reportId);
-      restrictedReferenceIds.add(cand.reportId);
-      rejectedReports.push({ reportId: cand.reportId, reason: 'restatement_targets_restricted_original' });
-      continue;
+    for (const ancId of ancestors) {
+      supersededReportIds.add(ancId);
     }
-    const origDoc = rawEvalById.get(restates);
-    if (!origDoc) {
-      // Fail closed: an original that is missing or hidden behind SEALED_HOLDOUT/FOLD_VALIDATION clearance MUST NEVER be laundered via restatement!
-      rejectedRestatementIds.add(cand.reportId);
-      restrictedReferenceIds.add(cand.reportId);
-      rejectedReports.push({ reportId: cand.reportId, reason: 'restatement_original_not_visible_or_missing' });
-      continue;
-    }
-    const origProps = origDoc.properties ?? {};
-    const origTextBlob = [restates, origProps.title, origProps.protocolVersion, origProps.restatementBasis].filter(Boolean).join('\n');
-    const origSplitVerdict = origProps.splitRef
-      ? classifyResearchSplitEligibilityQuery(origProps.splitRef, origProps.studyRef, splitById, allSplits, studyFamilyById)
-      : { permitted: false };
-    if (
-      hasRestrictedMarkingQuery(origProps)
-      || restrictedReferenceIds.has(restates)
-      || SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(origTextBlob)
-      || CONTAMINATED_REFS_RE_QUERY.test(origTextBlob)
-      || !origSplitVerdict.permitted
-    ) {
-      rejectedRestatementIds.add(cand.reportId);
-      restrictedReferenceIds.add(cand.reportId);
-      rejectedReports.push({ reportId: cand.reportId, reason: 'restatement_targets_restricted_original' });
-      continue;
-    }
-    // Require exact lineage match (studyRef, splitRef, and programRef when present on original) before admitting restatement or suppressing original!
-    if (!origProps.studyRef || ep.studyRef !== origProps.studyRef
-      || !origProps.splitRef || ep.splitRef !== origProps.splitRef
-      || (origProps.programRef && ep.programRef !== origProps.programRef)) {
-      rejectedRestatementIds.add(cand.reportId);
-      rejectedReports.push({ reportId: cand.reportId, reason: 'restatement_lineage_mismatch_with_original' });
-      continue;
-    }
-    supersededReportIds.add(restates);
   }
 
   const eligibleReports = [];
