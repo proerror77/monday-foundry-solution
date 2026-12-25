@@ -94,13 +94,16 @@ test('MondayV3 live declarative Actions, classificationProperty MAC isolation, s
   const evalDirectives = (await evaluator.query({ type: 'LearningDirective', limit: 50 })).items;
   assert.equal(evalDirectives.length, 2);
 
-  // 2. Governance CreateStudy (single-writer prefix guard + Machinery FSM guard) -> generates real StudyStateLog (ProcessLog)!
+  // 2. Governance CreateStudy (single-writer prefix guard + mandatory paradigm/axis/mode + Machinery FSM guard) -> generates real StudyStateLog (ProcessLog)!
   await assert.rejects(
     research.apply('CreateStudy', {
       studyId: 'src:study:forbidden-prefix',
       title: 'Forbidden Mirror Prefix Study',
       owner: 'research-agent',
-      problem: 'Must be rejected by CanCreateGovernanceRecord.',
+      paradigm: 'hft_microstructure',
+      hypothesisAxis: 'cost_decision_rule',
+      researchAllocationMode: 'manual',
+      problem: 'Must be rejected by CanCreateStudy.',
       targetMetric: 'net_sharpe_after_cost',
       targetThreshold: 1.2,
     }),
@@ -111,6 +114,9 @@ test('MondayV3 live declarative Actions, classificationProperty MAC isolation, s
     studyId: 'gov:study:v3-maker-1',
     title: '15m Passive Maker Spread Study',
     owner: 'research-agent',
+    paradigm: 'hft_microstructure',
+    hypothesisAxis: 'cost_decision_rule',
+    researchAllocationMode: 'manual',
     problem: 'Verify positive net markouts after VIP0 maker rebates on BTC/ETH perps.',
     targetMetric: 'net_sharpe_after_cost',
     targetThreshold: 1.2,
@@ -136,6 +142,7 @@ test('MondayV3 live declarative Actions, classificationProperty MAC isolation, s
       title: '15m Passive Maker Quoting Program (Missing Directive)',
       archetype: 'ContinuousQuoting',
       paradigm: 'hft_microstructure',
+      isBaselineAnchor: true,
       objective: 'Passive quoting without directive acknowledgment',
       codeDigest: SHA_CODE,
       legFailurePolicy: 'passive_flatten',
@@ -149,6 +156,7 @@ test('MondayV3 live declarative Actions, classificationProperty MAC isolation, s
     title: '15m Passive Maker Quoting Program',
     archetype: 'ContinuousQuoting',
     paradigm: 'hft_microstructure',
+    isBaselineAnchor: true,
     objective: 'Uses passive post-only limit orders on 15m horizon with explicit maker/taker sensitivity.',
     codeDigest: SHA_CODE,
     legFailurePolicy: 'passive_flatten',
@@ -180,6 +188,9 @@ test('MondayV3 live declarative Actions, classificationProperty MAC isolation, s
     studyId: 'gov:study:v3-mac-check',
     title: 'MAC Clean Study',
     owner: 'operator',
+    paradigm: 'hft_microstructure',
+    hypothesisAxis: 'calibration',
+    researchAllocationMode: 'manual',
     problem: 'Confirm privileged operator does not taint unmarked program writes.',
     targetMetric: 'net_bps',
     targetThreshold: 2.0,
@@ -852,4 +863,25 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
   } finally {
     rmSync(packDir, { recursive: true, force: true });
   }
+});
+
+test('MondayV3 P0 real-record research feedback closed loop (Funding Carry Tier-A R1/R2 + Strategy B + unlinked Paper rejection + restricted-input invariance + replay idempotency)', { timeout: 240_000 }, async () => {
+  const { runIsolatedP0FeedbackLoopProof } = await import('../../research-pipeline/v3-rsi/p0-feedback-loop-driver.mjs');
+  const researchToken = await env.token('research-agent');
+  const evaluatorOwner = digest([ISSUER, TENANT, 'independent-evaluator']);
+  const proof = await runIsolatedP0FeedbackLoopProof({
+    baseUrl: env.base,
+    operator,
+    research,
+    evaluator,
+    researchToken,
+    evaluatorOwner,
+  });
+  assert.equal(proof.ontology, 'MondayV3 3.10.0');
+  assert.equal(proof.replayIdempotencyProof.axesBitForBitIdentical, true);
+  assert.equal(proof.replayIdempotencyProof.recommendationBitForBitIdentical, true);
+  assert.equal(proof.restrictedInputNegativeInvariance.researchAgentBitForBitZeroChange, true);
+  assert.equal(proof.restrictedInputNegativeInvariance.privilegedOperatorBitForBitZeroChange, true);
+  assert.equal(proof.guardRejections.unlinkedStrategyBPaperRecord.confirmActionStatus, 'rejected_409');
+  assert.equal(proof.nextRoundExecutionInput.consumedFunction, 'RecommendNextResearchAxis');
 });

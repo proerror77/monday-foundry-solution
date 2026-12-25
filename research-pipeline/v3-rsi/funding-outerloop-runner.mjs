@@ -11,7 +11,7 @@
 //      and quarantines contaminated directives/splits via quarantine.mjs.
 //
 // Safe by default: exports pure planning/projection builders for unit testing; CLI requires explicit isolated
-// `--foundry-url` and refuses live production host `34.146.166.45` unless operator explicitly deploys via Apollo.
+// `--foundry-url` targeting localhost/loopback only and refuses remote production hosts unless deployed via Apollo.
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import {
@@ -46,9 +46,9 @@ function sha256Hex(value) {
  */
 export function planNonSlidingFundingSplits({
   trainFrom = '2026-12-17T17:09:39.050Z',
-  trainTo = '2026-12-19T22:00:00.000Z',
-  innerDevFrom = '2026-12-20T06:00:00.000Z',
-  innerDevTo = '2026-12-21T18:28:47.000Z',
+  trainTo = '2026-12-19T12:00:00.000Z',
+  innerDevFrom = '2026-12-19T20:00:00.000Z',
+  innerDevTo = '2026-12-20T20:00:00.000Z',
   holdoutFrom = FUTURE_HOLDOUT_FLOOR_ISO,
   holdoutTo = '2026-12-26T21:45:00.000Z',
   purgeGapSeconds = FUNDING_PURGE_GAP_SECONDS,
@@ -209,21 +209,27 @@ export function buildStudyCreatePayload({
   splits,
   snapshotRefId,
   rawDirectives = [],
+  paradigm = 'cross_arb_carry',
   hypothesisAxis = 'cost_decision_rule',
   researchAllocationMode = 'bandit_guided',
   targetThreshold = 5.0,
+  rationale = null,
 }) {
+  if (!hypothesisAxis || !researchAllocationMode) {
+    throw new Error('buildStudyCreatePayload requires non-empty hypothesisAxis and researchAllocationMode');
+  }
   const { eligible, quarantined } = filterEligibleDirectives(rawDirectives);
+  const problemBase = '在严格非滑动无泄漏切分与 pre_all_costs 全摩擦口径下评估被动挂单与混合腿资金费率策略。';
   return {
     payload: {
       studyId,
-      title: `五所资金费率非滑动防泄漏课题 (${cycleStamp})`,
+      title: `五所资金费率非滑动防泄漏课题 (${cycleStamp}, ${hypothesisAxis})`,
       owner: 'research-agent',
-      paradigm: 'cross_arb_carry',
+      paradigm,
       hypothesisAxis,
       researchAllocationMode,
       datasetFamily: splits.datasetFamily,
-      problem: '在严格非滑动无泄漏切分与 pre_all_costs 全摩擦口径下评估被动挂单与混合腿资金费率策略。',
+      problem: rationale ? `${problemBase} [OAG Bandit: ${rationale}]` : problemBase,
       targetMetric: 'meanNetBps',
       targetThreshold,
       addressedDirectiveRefs: eligible.map((d) => d.directiveId).sort(),
@@ -233,6 +239,132 @@ export function buildStudyCreatePayload({
     },
     eligibleDirectiveIds: eligible.map((d) => d.directiveId).sort(),
     quarantinedDirectives: quarantined,
+  };
+}
+
+/**
+ * Pure Research-Agent consumer of `RecommendNextResearchAxis` + `ListEligibleResearchDirectives`.
+ * Produces the concrete next-round execution input (`CreateStudy` payload, `baselineProgramRef`,
+ * clean directive refs, decision rationale) AND an explicit unguided baseline comparison (`无引导对照`).
+ */
+export function buildNextStudyExecutionInputFromRecommendation({
+  recommendation,
+  eligibleDirectives = [],
+  studyId,
+  cycleStamp,
+  splits,
+  snapshotRefId,
+  baselineProgramRef,
+  paradigm = 'cross_arb_carry',
+  targetThreshold = 5.0,
+  unguidedBaselineAxis = 'cost_decision_rule',
+}) {
+  if (!recommendation || typeof recommendation.recommendedAxis !== 'string' || typeof recommendation.recommendedAllocationMode !== 'string') {
+    throw new Error('RecommendNextResearchAxis response must provide recommendedAxis and recommendedAllocationMode');
+  }
+  if (!baselineProgramRef || typeof baselineProgramRef !== 'string') {
+    throw new Error('Next-round execution input must bind a real baselineProgramRef');
+  }
+  const built = buildStudyCreatePayload({
+    studyId,
+    cycleStamp,
+    splits,
+    snapshotRefId,
+    rawDirectives: eligibleDirectives,
+    paradigm,
+    hypothesisAxis: recommendation.recommendedAxis,
+    researchAllocationMode: recommendation.recommendedAllocationMode,
+    targetThreshold,
+    rationale: recommendation.rationale ?? null,
+  });
+
+  const unguidedBaseline = {
+    source: 'static_unguided_default_without_bandit',
+    paradigm,
+    hypothesisAxis: unguidedBaselineAxis,
+    researchAllocationMode: 'unguided_control',
+    baselineProgramRef,
+    usesRecommendNextResearchAxis: false,
+  };
+
+  return {
+    consumedFunction: 'RecommendNextResearchAxis',
+    policyMode: recommendation.policyMode ?? 'deterministic_beta_ucb',
+    studyPayload: built.payload,
+    baselineProgramRef,
+    datasetFamily: splits.datasetFamily,
+    eligibleDirectiveIds: built.eligibleDirectiveIds,
+    quarantinedDirectives: built.quarantinedDirectives,
+    recalledFeedbackIds: [...(recommendation.recalledFeedbackIds ?? [])],
+    rationale: recommendation.rationale ?? '',
+    ranking: [...(recommendation.ranking ?? [])],
+    recommendedAxis: recommendation.recommendedAxis,
+    recommendedAllocationMode: recommendation.recommendedAllocationMode,
+    unguidedComparison: {
+      unguided: unguidedBaseline,
+      guided: {
+        source: 'RecommendNextResearchAxis',
+        paradigm,
+        hypothesisAxis: recommendation.recommendedAxis,
+        researchAllocationMode: recommendation.recommendedAllocationMode,
+        baselineProgramRef,
+        usesRecommendNextResearchAxis: true,
+      },
+      axisDiffersFromUnguided: recommendation.recommendedAxis !== unguidedBaseline.hypothesisAxis,
+      allocationModeDiffersFromUnguided: recommendation.recommendedAllocationMode !== unguidedBaseline.researchAllocationMode,
+    },
+  };
+}
+
+/**
+ * Live Research-Agent outer-loop planner: actually invokes `RecommendNextResearchAxis` and
+ * `ListEligibleResearchDirectives` against an isolated/governed MondayV3 client to construct the
+ * next `Study` execution input.
+ */
+export async function selectNextFundingStudyInput({
+  foundryClient,
+  paradigm = 'cross_arb_carry',
+  asOf = new Date().toISOString(),
+  explorationWeight = 1.0,
+  controlArmRatio = 0.25,
+  seed = null,
+  studyId,
+  cycleStamp,
+  splits,
+  snapshotRefId,
+  baselineProgramRef,
+  targetThreshold = 5.0,
+  unguidedBaselineAxis = 'cost_decision_rule',
+}) {
+  if (!foundryClient || typeof foundryClient.call !== 'function') {
+    throw new Error('selectNextFundingStudyInput requires a Foundry client with .call()');
+  }
+  const [recommendation, directivesRes] = await Promise.all([
+    foundryClient.call('RecommendNextResearchAxis', {
+      paradigm,
+      asOf,
+      explorationWeight,
+      controlArmRatio,
+      ...(seed ? { seed } : {}),
+    }),
+    foundryClient.call('ListEligibleResearchDirectives', {}),
+  ]);
+  const nextInput = buildNextStudyExecutionInputFromRecommendation({
+    recommendation,
+    eligibleDirectives: directivesRes?.eligibleDirectives ?? [],
+    studyId,
+    cycleStamp,
+    splits,
+    snapshotRefId,
+    baselineProgramRef,
+    paradigm,
+    targetThreshold,
+    unguidedBaselineAxis,
+  });
+  return {
+    recommendation,
+    directivesRes,
+    nextInput,
   };
 }
 
@@ -247,7 +379,16 @@ export function buildProgramRegisterPayload({
   primaryEvaluationRef,
   rawDirectives = [],
   isBaselineAnchor = false,
+  strategyFamily = 'funding_carry_outerloop',
+  factorAstJson = null,
+  strategyConfigJson = null,
 }) {
+  if (baselineProgramRef && baselineProgramRef === programId) {
+    throw new Error(`PlaybookProgram ${programId} cannot self-reference baselineProgramRef`);
+  }
+  if (isBaselineAnchor && baselineProgramRef) {
+    throw new Error(`Baseline anchor PlaybookProgram ${programId} must leave baselineProgramRef unset`);
+  }
   if (!isBaselineAnchor && !baselineProgramRef) {
     throw new Error('Challenger PlaybookProgram must bind baselineProgramRef (or explicitly declare isBaselineAnchor=true)');
   }
@@ -257,9 +398,12 @@ export function buildProgramRegisterPayload({
     title: `Funding Carry Outer-Loop Candidate (${selectedArm}, ${modelVersion})`,
     archetype: 'SynchronizedMultiLeg',
     paradigm: 'cross_arb_carry',
+    strategyFamily,
     isBaselineAnchor,
     objective: `基于非封存 train/inner_dev 全摩擦搜索产出的候选资金费率剧本（${selectedArm}；仅治理候选，未绑定实盘作战令）。`,
     codeDigest,
+    ...(factorAstJson ? { factorAstJson } : {}),
+    ...(strategyConfigJson ? { strategyConfigJson } : {}),
     modelArtifactResourceId: String(modelArtifactResourceId),
     toxicityGuardMode: 'widen_spread',
     legFailurePolicy: 'ioc_unwind_immediately',

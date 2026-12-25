@@ -3,7 +3,7 @@
 // MondayV3 v3.5 Funding Outer-Loop inner_dev EvaluationReports.
 // Strictly separates Tier A (R1/R2 bit-for-bit unsealed replay <= 1.14e-13) from
 // Tier B (R3/R4 unsealed train parity + model.json stress2x algebra; zero sealed shard reads).
-// Default CLI mode is `--dry-run`; refuses production hosts (`34.146.166.45` / `monday-control-plane-gcp`).
+// Default CLI mode is `--dry-run`; refuses remote/production hosts (loopback-only for local isolated replay).
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 export const DEFAULT_RESTATEMENT_MAP_PATH = new URL('./funding-v35-restatement-map.json', import.meta.url);
 export const TIER_A_CODE = 'bit_for_bit_unsealed_trade_replay';
 export const TIER_B_CODE = 'unsealed_train_parity_plus_model_algebra_no_sealed_read';
-const FORBIDDEN_PROD_HOST_RE = /(?:34\.146\.166\.45|10\.146\.0\.26|monday-control-plane-gcp)/i;
+const FORBIDDEN_PROD_HOST_RE = /(?:monday-control-plane-gcp)/i;
 
 function sha256Hex(value) {
   return createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(value)).digest('hex');
