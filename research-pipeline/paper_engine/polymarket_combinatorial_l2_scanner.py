@@ -19,20 +19,47 @@ import json
 import math
 import os
 import re
+import signal
+import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 SCHEMA_VERSION = "monday.polymarket_combinatorial_l2.v1"
 MODE_STAMP = "SHADOW_ONLY_ZERO_REAL_MONEY"
 GAMMA_API_BASE = "https://gamma-api.polymarket.com"
 CLOB_API_BASE = "https://clob.polymarket.com"
+BYBIT_SPOT_KLINE_URL = "https://api.bybit.com/v5/market/kline?category=spot&symbol=BTCUSDT&interval=1&limit=61"
+BINANCE_SPOT_KLINE_URL = "https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=1m&limit=61"
 DEFAULT_CLIP_SIZES_USD = (25.0, 100.0, 250.0, 500.0)
+DEFAULT_TOP_DEPTH_LEVELS = 5
+DEFAULT_PRIORITY_KEYWORDS = (
+    "bitcoin",
+    "btc",
+    "fed",
+    "fomc",
+    "interest-rate",
+    "ethereum",
+    "eth",
+    "nba",
+)
+
+
+@dataclass(frozen=True)
+class ShockThresholds:
+    btc_ret_5m_bps: float = 50.0
+    btc_ret_60m_bps: float = 150.0
+    btc_range_5m_bps: float = 80.0
+    leg_mid_jump_bps: float = 80.0
+    negrisk_dislocation_bps: float = 50.0
+    implication_violation_bps: float = 30.0
+    shock_hold_secs: float = 300.0
 
 # Fee schedules (conservative upper bounds when CLOB /fee-rate does not override)
 FEE_TYPE_PARABOLIC_RATES: dict[str, tuple[float, float]] = {
@@ -403,6 +430,8 @@ def evaluate_negrisk_basket(
                 "book_timestamp_ms": leg.get("book_timestamp_ms"),
                 "top3_bid_usd": leg["top3_bid_usd"],
                 "top3_ask_usd": leg["top3_ask_usd"],
+                "top_bids": leg.get("top_bids", []),
+                "top_asks": leg.get("top_asks", []),
             }
             for leg in quoted_legs
         ],
@@ -511,6 +540,10 @@ def evaluate_implication_ladders(
                     "fee_rate": child["fee_rate"],
                     "fee_exponent": child["fee_exponent"],
                     "book_timestamp_ms": child.get("book_timestamp_ms"),
+                    "top3_bid_usd": child.get("top3_bid_usd"),
+                    "top3_ask_usd": child.get("top3_ask_usd"),
+                    "top_bids": child.get("top_bids", []),
+                    "top_asks": child.get("top_asks", []),
                 },
                 "parent_market": {
                     "market_id": parent["market_id"],
@@ -526,6 +559,10 @@ def evaluate_implication_ladders(
                     "fee_rate": parent["fee_rate"],
                     "fee_exponent": parent["fee_exponent"],
                     "book_timestamp_ms": parent.get("book_timestamp_ms"),
+                    "top3_bid_usd": parent.get("top3_bid_usd"),
+                    "top3_ask_usd": parent.get("top3_ask_usd"),
+                    "top_bids": parent.get("top_bids", []),
+                    "top_asks": parent.get("top_asks", []),
                 },
                 "mid_violation_bps": round(mid_violation_bps, 2),
                 "maker_edge_bps": round(maker_edge_bps, 2),
@@ -547,7 +584,11 @@ def http_get_json(url: str, timeout: float = 10.0) -> Any:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def fetch_clob_l2_book(token_id: str, clob_base: str = CLOB_API_BASE) -> dict[str, Any] | None:
+def fetch_clob_l2_book(
+    token_id: str,
+    clob_base: str = CLOB_API_BASE,
+    top_depth_levels: int = DEFAULT_TOP_DEPTH_LEVELS,
+) -> dict[str, Any] | None:
     try:
         bk = http_get_json(f"{clob_base}/book?token_id={urllib.parse.quote(str(token_id))}", timeout=8.0)
     except (urllib.error.URLError, TimeoutError, ValueError):
@@ -571,6 +612,7 @@ def fetch_clob_l2_book(token_id: str, clob_base: str = CLOB_API_BASE) -> dict[st
         book_ts_ms = int(ts_raw) if ts_raw is not None else None
     except (TypeError, ValueError):
         book_ts_ms = None
+    depth_k = max(1, int(top_depth_levels))
     return {
         "bids": bids,
         "asks": asks,
@@ -583,20 +625,205 @@ def fetch_clob_l2_book(token_id: str, clob_base: str = CLOB_API_BASE) -> dict[st
         "book_timestamp_ms": book_ts_ms,
         "top3_bid_usd": round(sum(px * sz for px, sz in bids[:3]), 2),
         "top3_ask_usd": round(sum(px * sz for px, sz in asks[:3]), 2),
+        "top_bids": [[round(px, 6), round(sz, 4)] for px, sz in bids[:depth_k]],
+        "top_asks": [[round(px, 6), round(sz, 4)] for px, sz in asks[:depth_k]],
     }
 
 
-def scan_live_polymarket(
+def _compute_btc_impulse_from_candles(candles_asc: list[tuple[float, float, float]]) -> dict[str, Any]:
+    """Compute BTC 5m/60m return & 5m range in bps from chronological [(high, low, close), ...]."""
+    clean = [
+        (float(h), float(l), float(c))
+        for h, l, c in candles_asc
+        if math.isfinite(h) and math.isfinite(l) and math.isfinite(c) and c > 0 and l > 0 and h >= l
+    ]
+    if len(clean) < 6:
+        return {
+            "available": False,
+            "btc_spot_usd": None,
+            "btc_ret_5m_bps": None,
+            "btc_ret_60m_bps": None,
+            "btc_range_5m_bps": None,
+        }
+    spot = clean[-1][2]
+    ref_5m = clean[-6][2]
+    ref_60m = clean[0][2]
+    window_5m = clean[-5:]
+    hi_5m = max(x[0] for x in window_5m)
+    lo_5m = min(x[1] for x in window_5m)
+    return {
+        "available": True,
+        "btc_spot_usd": round(spot, 2),
+        "btc_ret_5m_bps": round(((spot / ref_5m) - 1.0) * 10_000.0, 2),
+        "btc_ret_60m_bps": round(((spot / ref_60m) - 1.0) * 10_000.0, 2),
+        "btc_range_5m_bps": round(((hi_5m - lo_5m) / ref_5m) * 10_000.0, 2),
+    }
+
+
+def fetch_btc_shock_context(
+    *,
+    bybit_url: str = BYBIT_SPOT_KLINE_URL,
+    binance_url: str = BINANCE_SPOT_KLINE_URL,
+    timeout: float = 4.0,
+) -> dict[str, Any]:
+    """Best-effort read-only public BTCUSDT 1m kline probe for volatility shock detection."""
+    try:
+        payload = http_get_json(bybit_url, timeout=timeout)
+        rows = (((payload or {}).get("result") or {}).get("list")) or []
+        if isinstance(rows, list) and len(rows) >= 6:
+            # Bybit v5 returns newest first: [startTime, open, high, low, close, ...]
+            rows_asc = list(reversed(rows))
+            candles = [(float(r[2]), float(r[3]), float(r[4])) for r in rows_asc if len(r) >= 5]
+            res = _compute_btc_impulse_from_candles(candles)
+            if res["available"]:
+                return {"source": "bybit_spot_1m", **res}
+    except Exception:
+        pass
+    try:
+        rows = http_get_json(binance_url, timeout=timeout)
+        if isinstance(rows, list) and len(rows) >= 6:
+            # Binance returns oldest first: [openTime, open, high, low, close, ...]
+            candles = [(float(r[2]), float(r[3]), float(r[4])) for r in rows if len(r) >= 5]
+            res = _compute_btc_impulse_from_candles(candles)
+            if res["available"]:
+                return {"source": "binance_spot_1m", **res}
+    except Exception:
+        pass
+    return {
+        "source": "unavailable",
+        "available": False,
+        "btc_spot_usd": None,
+        "btc_ret_5m_bps": None,
+        "btc_ret_60m_bps": None,
+        "btc_range_5m_bps": None,
+    }
+
+
+def extract_frame_market_mids(frame_body: dict[str, Any]) -> dict[str, tuple[float, str]]:
+    """Extract {market_id: (mid, question)} across all NegRisk legs and implication pair markets."""
+    mids: dict[str, tuple[float, str]] = {}
+    for b in frame_body.get("negrisk_baskets") or []:
+        for leg in b.get("legs") or []:
+            mid = leg.get("mid")
+            mid_id = str(leg.get("market_id") or "")
+            if mid_id and isinstance(mid, (int, float)) and math.isfinite(mid):
+                mids[mid_id] = (float(mid), str(leg.get("question") or mid_id))
+    for p in frame_body.get("implication_pairs") or []:
+        for side_key in ("child_market", "parent_market"):
+            m = p.get(side_key) or {}
+            mid = m.get("mid")
+            mid_id = str(m.get("market_id") or "")
+            if mid_id and isinstance(mid, (int, float)) and math.isfinite(mid):
+                mids[mid_id] = (float(mid), str(m.get("question") or mid_id))
+    return mids
+
+
+def classify_shock_state(
+    frame_body: dict[str, Any],
+    *,
+    prev_mids: dict[str, tuple[float, str]] | None = None,
+    btc_context: dict[str, Any] | None = None,
+    prev_shock_hold_until_ms: int = 0,
+    thresholds: ShockThresholds = ShockThresholds(),
+) -> dict[str, Any]:
+    """Deterministically classify whether the current L2 frame is in a shock window or 5m markout tail."""
+    captured_ms = int(frame_body.get("captured_utc_ms") or 0)
+    curr_mids = extract_frame_market_mids(frame_body)
+
+    max_jump_bps = 0.0
+    max_jump_market_id = None
+    max_jump_question = None
+    if prev_mids:
+        for mid_id, (mid_now, q_now) in curr_mids.items():
+            prev_entry = prev_mids.get(mid_id)
+            if prev_entry is None:
+                continue
+            jump_bps = abs(mid_now - prev_entry[0]) * 10_000.0
+            if jump_bps > max_jump_bps:
+                max_jump_bps = jump_bps
+                max_jump_market_id = mid_id
+                max_jump_question = q_now
+
+    max_negrisk_dislocation_bps = 0.0
+    for b in frame_body.get("negrisk_baskets") or []:
+        if b.get("complete_exhaustive"):
+            val = float(b.get("structural_dislocation_bps") or 0.0)
+            if val > max_negrisk_dislocation_bps:
+                max_negrisk_dislocation_bps = val
+
+    max_implication_violation_bps = 0.0
+    for p in frame_body.get("implication_pairs") or []:
+        val = float(p.get("mid_violation_bps") or 0.0)
+        if val > max_implication_violation_bps:
+            max_implication_violation_bps = val
+
+    btc = btc_context or {"source": "disabled", "available": False, "btc_spot_usd": None, "btc_ret_5m_bps": None, "btc_ret_60m_bps": None, "btc_range_5m_bps": None}
+    btc_5m = abs(float(btc["btc_ret_5m_bps"])) if btc.get("btc_ret_5m_bps") is not None else 0.0
+    btc_60m = abs(float(btc["btc_ret_60m_bps"])) if btc.get("btc_ret_60m_bps") is not None else 0.0
+    btc_rng = float(btc["btc_range_5m_bps"]) if btc.get("btc_range_5m_bps") is not None else 0.0
+
+    triggers: list[str] = []
+    if max_negrisk_dislocation_bps >= thresholds.negrisk_dislocation_bps:
+        triggers.append("negrisk_dislocation")
+    if max_implication_violation_bps >= thresholds.implication_violation_bps:
+        triggers.append("implication_violation")
+    if max_jump_bps >= thresholds.leg_mid_jump_bps:
+        triggers.append("polymarket_mid_jump")
+    if btc.get("available") and (
+        btc_5m >= thresholds.btc_ret_5m_bps
+        or btc_60m >= thresholds.btc_ret_60m_bps
+        or btc_rng >= thresholds.btc_range_5m_bps
+    ):
+        triggers.append("btc_volatility")
+
+    fresh_trigger = len(triggers) > 0
+    if fresh_trigger:
+        shock_hold_until_ms = captured_ms + int(round(thresholds.shock_hold_secs * 1000.0))
+    else:
+        shock_hold_until_ms = max(0, int(prev_shock_hold_until_ms))
+    hold_tail_active = (not fresh_trigger) and (captured_ms < shock_hold_until_ms)
+    shock_active = fresh_trigger or hold_tail_active
+
+    if "negrisk_dislocation" in triggers or "implication_violation" in triggers:
+        regime = "combinatorial_dislocation_shock"
+    elif "polymarket_mid_jump" in triggers:
+        regime = "polymarket_book_shock"
+    elif "btc_volatility" in triggers:
+        regime = "btc_volatility_shock"
+    elif hold_tail_active:
+        regime = "post_shock_markout_tail"
+    else:
+        regime = "calm"
+
+    return {
+        "regime": regime,
+        "shock_active": shock_active,
+        "fresh_trigger": fresh_trigger,
+        "hold_tail_active": hold_tail_active,
+        "shock_hold_until_ms": shock_hold_until_ms,
+        "triggers": triggers,
+        "max_leg_mid_jump_bps": round(max_jump_bps, 2),
+        "max_jump_market_id": max_jump_market_id,
+        "max_jump_question": max_jump_question,
+        "max_negrisk_dislocation_bps": round(max_negrisk_dislocation_bps, 2),
+        "max_implication_violation_bps": round(max_implication_violation_bps, 2),
+        "btc_context": btc,
+    }
+
+
+def discover_candidate_events(
     *,
     event_limit: int = 50,
     max_events_to_walk: int = 12,
     max_legs_per_event: int = 32,
-    workers: int = 8,
     gamma_base: str = GAMMA_API_BASE,
-    clob_base: str = CLOB_API_BASE,
-) -> dict[str, Any]:
-    """Perform one read-only live Gamma + CLOB L2 combinatorial scan."""
-    captured_utc_ms = int(time.time() * 1000)
+    priority_keywords: tuple[str, ...] = DEFAULT_PRIORITY_KEYWORDS,
+) -> tuple[list[dict[str, Any]], list[tuple[str, dict[str, Any], list[dict[str, Any]]]]]:
+    """Fetch active Gamma events and select NegRisk partitions + monotonic threshold ladders.
+
+    Prioritizes events matching `priority_keywords` (e.g. BTC/ETH/Fed/FOMC/NBA) while
+    preserving volume24hr ranking within priority and non-priority groups.
+    """
     events: list[dict[str, Any]] = []
     seen_slugs: set[str] = set()
     page_size = 25
@@ -618,9 +845,13 @@ def scan_live_polymarket(
             break
         offset += batch_limit
 
-    candidate_events: list[tuple[str, dict[str, Any], list[dict[str, Any]]]] = []
+    priority_candidates: list[tuple[str, dict[str, Any], list[dict[str, Any]]]] = []
+    regular_candidates: list[tuple[str, dict[str, Any], list[dict[str, Any]]]] = []
+    kw_lower = tuple(k.strip().lower() for k in priority_keywords if k and k.strip())
+
     for ev in events:
-        slug = str(ev.get("slug") or "")
+        slug = str(ev.get("slug") or "").lower()
+        title = str(ev.get("title") or "").lower()
         all_mkts = ev.get("markets") or []
         active_mkts = [
             m for m in all_mkts
@@ -632,11 +863,50 @@ def scan_live_polymarket(
         thresh_count = sum(1 for m in active_mkts if parse_threshold_question(m.get("question", "")) is not None)
         is_ladder = (not bool(ev.get("negRisk"))) and thresh_count >= 2
         if is_negrisk:
-            candidate_events.append(("negrisk", ev, active_mkts))
+            item = ("negrisk", ev, active_mkts)
         elif is_ladder:
-            candidate_events.append(("ladder", ev, active_mkts))
-        if len(candidate_events) >= max_events_to_walk:
-            break
+            item = ("ladder", ev, active_mkts)
+        else:
+            continue
+        is_prio = any((kw in slug or kw in title) for kw in kw_lower)
+        if is_prio:
+            priority_candidates.append(item)
+        else:
+            regular_candidates.append(item)
+
+    selected = (priority_candidates + regular_candidates)[: int(max_events_to_walk)]
+    return events, selected
+
+
+def scan_live_polymarket(
+    *,
+    event_limit: int = 50,
+    max_events_to_walk: int = 12,
+    max_legs_per_event: int = 32,
+    workers: int = 8,
+    gamma_base: str = GAMMA_API_BASE,
+    clob_base: str = CLOB_API_BASE,
+    top_depth_levels: int = DEFAULT_TOP_DEPTH_LEVELS,
+    cached_discovery: tuple[int, list[tuple[str, dict[str, Any], list[dict[str, Any]]]]] | None = None,
+    include_btc_probe: bool = True,
+    prev_mids: dict[str, tuple[float, str]] | None = None,
+    prev_shock_hold_until_ms: int = 0,
+    shock_thresholds: ShockThresholds = ShockThresholds(),
+    priority_keywords: tuple[str, ...] = DEFAULT_PRIORITY_KEYWORDS,
+) -> dict[str, Any]:
+    """Perform one read-only live Gamma + CLOB L2 combinatorial scan."""
+    captured_utc_ms = int(time.time() * 1000)
+    if cached_discovery is not None:
+        scanned_event_count, candidate_events = cached_discovery
+    else:
+        events, candidate_events = discover_candidate_events(
+            event_limit=event_limit,
+            max_events_to_walk=max_events_to_walk,
+            max_legs_per_event=max_legs_per_event,
+            gamma_base=gamma_base,
+            priority_keywords=priority_keywords,
+        )
+        scanned_event_count = len(events)
 
     # Fetch CLOB L2 orderbooks concurrently (read-only)
     token_jobs: dict[str, dict[str, Any]] = {}
@@ -650,13 +920,30 @@ def scan_live_polymarket(
                 token_jobs[str(tids[0])] = m
 
     books_by_token: dict[str, dict[str, Any]] = {}
+    btc_context: dict[str, Any] = {
+        "source": "disabled",
+        "available": False,
+        "btc_spot_usd": None,
+        "btc_ret_5m_bps": None,
+        "btc_ret_60m_bps": None,
+        "btc_range_5m_bps": None,
+    }
     with ThreadPoolExecutor(max_workers=max(1, int(workers))) as pool:
-        fut_map = {pool.submit(fetch_clob_l2_book, tid, clob_base): tid for tid in token_jobs}
+        btc_fut = pool.submit(fetch_btc_shock_context) if include_btc_probe else None
+        fut_map = {
+            pool.submit(fetch_clob_l2_book, tid, clob_base, top_depth_levels): tid
+            for tid in token_jobs
+        }
         for fut in as_completed(fut_map):
             tid = fut_map[fut]
             bk = fut.result()
             if bk is not None:
                 books_by_token[tid] = bk
+        if btc_fut is not None:
+            try:
+                btc_context = btc_fut.result()
+            except Exception:
+                pass
 
     negrisk_reports = []
     implication_reports = []
@@ -709,12 +996,12 @@ def scan_live_polymarket(
         elif kind == "ladder" and len(quoted_legs) >= 2:
             implication_reports.extend(evaluate_implication_ladders(ev_meta, quoted_legs))
 
-    return {
+    frame_body = {
         "schema_version": SCHEMA_VERSION,
         "mode": MODE_STAMP,
         "captured_utc_ms": captured_utc_ms,
         "captured_iso": datetime.fromtimestamp(captured_utc_ms / 1000.0, tz=timezone.utc).isoformat().replace("+00:00", "Z"),
-        "scanned_gamma_events": len(events),
+        "scanned_gamma_events": scanned_event_count,
         "walked_candidate_events": len(candidate_events),
         "fetched_l2_books": len(books_by_token),
         "negrisk_baskets": negrisk_reports,
@@ -729,24 +1016,245 @@ def scan_live_polymarket(
             "implication_maker_coherence": sum(1 for r in implication_reports if r["verdict"] == "maker_zero_fee_coherence"),
         },
     }
+    frame_body["shock_state"] = classify_shock_state(
+        frame_body,
+        prev_mids=prev_mids,
+        btc_context=btc_context,
+        prev_shock_hold_until_ms=prev_shock_hold_until_ms,
+        thresholds=shock_thresholds,
+    )
+    return frame_body
 
 
-def append_hash_chained_snapshot(state_dir: str | Path, frame_body: dict[str, Any]) -> dict[str, Any]:
+def _read_last_frame_sha256(snap_path: Path) -> str:
+    """Read the last `frame_sha256` in O(1) from the tail of `snapshots.jsonl`."""
+    default_hash = "0" * 64
+    if not snap_path.exists():
+        return default_hash
+    size = snap_path.stat().st_size
+    if size <= 0:
+        return default_hash
+    chunk_size = min(size, 65536)
+    with snap_path.open("rb") as fh:
+        while True:
+            fh.seek(max(0, size - chunk_size))
+            data = fh.read(chunk_size)
+            lines = [ln.strip() for ln in data.splitlines() if ln.strip()]
+            if len(lines) >= 2 or chunk_size >= size:
+                if not lines:
+                    return default_hash
+                last = json.loads(lines[-1].decode("utf-8"))
+                return str(last.get("frame_sha256") or default_hash)
+            chunk_size = min(size, chunk_size * 2)
+
+
+def append_hash_chained_snapshot(
+    state_dir: str | Path,
+    frame_body: dict[str, Any],
+    *,
+    prev_hash_override: str | None = None,
+) -> dict[str, Any]:
     out_dir = Path(state_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     snap_path = out_dir / "snapshots.jsonl"
-    prev_hash = "0" * 64
-    if snap_path.exists():
-        lines = [ln.strip() for ln in snap_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
-        if lines:
-            last = json.loads(lines[-1])
-            prev_hash = str(last.get("frame_sha256") or prev_hash)
+    prev_hash = prev_hash_override if prev_hash_override is not None else _read_last_frame_sha256(snap_path)
     body = {**frame_body, "prev_frame_sha256": prev_hash}
     frame_sha256 = sha256_canonical(body)
     record = {**body, "frame_sha256": frame_sha256}
     with snap_path.open("a", encoding="utf-8") as fh:
         fh.write(canonical_json(record) + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
     return record
+
+
+def write_json_atomic(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_suffix(path.suffix + f".tmp.{os.getpid()}")
+    with tmp_path.open("w", encoding="utf-8") as fh:
+        json.dump(payload, fh, indent=2, ensure_ascii=False, sort_keys=True)
+        fh.write("\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp_path, path)
+
+
+def run_continuous_recorder(
+    *,
+    state_dir: str | Path,
+    event_limit: int = 60,
+    max_events_to_walk: int = 12,
+    max_legs_per_event: int = 32,
+    workers: int = 8,
+    interval_secs: float = 60.0,
+    shock_interval_secs: float = 10.0,
+    shock_hold_secs: float = 300.0,
+    gamma_refresh_secs: float = 600.0,
+    max_cycles: int = 0,
+    status_json: str | Path | None = None,
+    top_depth_levels: int = DEFAULT_TOP_DEPTH_LEVELS,
+    include_btc_probe: bool = True,
+    gamma_base: str = GAMMA_API_BASE,
+    clob_base: str = CLOB_API_BASE,
+    scan_fn: Callable[..., dict[str, Any]] | None = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> dict[str, Any]:
+    """Run continuous adaptive-cadence shock-window L2 recording until SIGINT/SIGTERM or max_cycles."""
+    out_dir = Path(state_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    snap_path = out_dir / "snapshots.jsonl"
+    status_path = Path(status_json) if status_json else (out_dir / "status.json")
+
+    stop_requested = False
+
+    def _handle_signal(_signum: int, _frame: Any) -> None:
+        nonlocal stop_requested
+        stop_requested = True
+
+    prev_sigint = signal.getsignal(signal.SIGINT)
+    prev_sigterm = signal.getsignal(signal.SIGTERM)
+    try:
+        signal.signal(signal.SIGINT, _handle_signal)
+        signal.signal(signal.SIGTERM, _handle_signal)
+    except ValueError:
+        # Non-main thread (e.g. unit test harness)
+        prev_sigint = None
+        prev_sigterm = None
+
+    thresholds = ShockThresholds(shock_hold_secs=float(shock_hold_secs))
+    prev_hash = _read_last_frame_sha256(snap_path)
+    prev_mids: dict[str, tuple[float, str]] = {}
+    prev_shock_hold_until_ms = 0
+    cached_discovery: tuple[int, list[tuple[str, dict[str, Any], list[dict[str, Any]]]]] | None = None
+    last_gamma_refresh_mono = -1e18
+
+    started_iso = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    cycle_count = 0
+    shock_frame_count = 0
+    error_count = 0
+    last_error: str | None = None
+    last_record: dict[str, Any] | None = None
+
+    try:
+        while not stop_requested:
+            cycle_start = time.monotonic()
+            try:
+                if scan_fn is not None:
+                    frame_body = scan_fn(
+                        prev_mids=prev_mids,
+                        prev_shock_hold_until_ms=prev_shock_hold_until_ms,
+                        shock_thresholds=thresholds,
+                    )
+                else:
+                    now_mono = time.monotonic()
+                    if cached_discovery is None or (now_mono - last_gamma_refresh_mono) >= float(gamma_refresh_secs):
+                        events, candidate_events = discover_candidate_events(
+                            event_limit=event_limit,
+                            max_events_to_walk=max_events_to_walk,
+                            max_legs_per_event=max_legs_per_event,
+                            gamma_base=gamma_base,
+                        )
+                        cached_discovery = (len(events), candidate_events)
+                        last_gamma_refresh_mono = now_mono
+
+                    frame_body = scan_live_polymarket(
+                        event_limit=event_limit,
+                        max_events_to_walk=max_events_to_walk,
+                        max_legs_per_event=max_legs_per_event,
+                        workers=workers,
+                        gamma_base=gamma_base,
+                        clob_base=clob_base,
+                        top_depth_levels=top_depth_levels,
+                        cached_discovery=cached_discovery,
+                        include_btc_probe=include_btc_probe,
+                        prev_mids=prev_mids,
+                        prev_shock_hold_until_ms=prev_shock_hold_until_ms,
+                        shock_thresholds=thresholds,
+                    )
+
+                record = append_hash_chained_snapshot(
+                    out_dir,
+                    frame_body,
+                    prev_hash_override=prev_hash,
+                )
+                prev_hash = record["frame_sha256"]
+                prev_mids = extract_frame_market_mids(record)
+                shock_state = record.get("shock_state") or {}
+                prev_shock_hold_until_ms = int(shock_state.get("shock_hold_until_ms") or 0)
+                if shock_state.get("shock_active"):
+                    shock_frame_count += 1
+                cycle_count += 1
+                last_record = record
+                last_error = None
+
+                next_cadence = float(shock_interval_secs) if shock_state.get("shock_active") else float(interval_secs)
+                status_payload = {
+                    "ok": True,
+                    "mode": MODE_STAMP,
+                    "schema_version": SCHEMA_VERSION,
+                    "started_iso": started_iso,
+                    "updated_iso": record["captured_iso"],
+                    "cycle_count": cycle_count,
+                    "shock_frame_count": shock_frame_count,
+                    "error_count": error_count,
+                    "last_error": last_error,
+                    "latest_frame_sha256": record["frame_sha256"],
+                    "fetched_l2_books": record["fetched_l2_books"],
+                    "walked_candidate_events": record["walked_candidate_events"],
+                    "summary": record["summary"],
+                    "shock_state": shock_state,
+                    "next_interval_secs": next_cadence,
+                    "snapshots_path": str(snap_path),
+                }
+                write_json_atomic(status_path, status_payload)
+            except Exception as exc:
+                error_count += 1
+                last_error = f"{type(exc).__name__}: {exc}"
+                print(f"[combinatorial-l2-recorder] cycle error: {last_error}", file=sys.stderr, flush=True)
+                next_cadence = float(interval_secs)
+                write_json_atomic(status_path, {
+                    "ok": False,
+                    "mode": MODE_STAMP,
+                    "schema_version": SCHEMA_VERSION,
+                    "started_iso": started_iso,
+                    "updated_iso": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                    "cycle_count": cycle_count,
+                    "shock_frame_count": shock_frame_count,
+                    "error_count": error_count,
+                    "last_error": last_error,
+                    "latest_frame_sha256": prev_hash,
+                    "next_interval_secs": next_cadence,
+                    "snapshots_path": str(snap_path),
+                })
+
+            if max_cycles > 0 and (cycle_count + error_count) >= max_cycles:
+                break
+            if stop_requested:
+                break
+            elapsed = time.monotonic() - cycle_start
+            remaining = max(0.0, next_cadence - elapsed)
+            while remaining > 0.0 and not stop_requested:
+                step = min(1.0, remaining)
+                sleep_fn(step)
+                remaining -= step
+    finally:
+        if prev_sigint is not None:
+            signal.signal(signal.SIGINT, prev_sigint)
+        if prev_sigterm is not None:
+            signal.signal(signal.SIGTERM, prev_sigterm)
+
+    return {
+        "ok": error_count == 0 or cycle_count > 0,
+        "mode": MODE_STAMP,
+        "schema_version": SCHEMA_VERSION,
+        "cycle_count": cycle_count,
+        "shock_frame_count": shock_frame_count,
+        "error_count": error_count,
+        "last_error": last_error,
+        "latest_frame_sha256": last_record["frame_sha256"] if last_record else prev_hash,
+        "snapshots_path": str(snap_path),
+        "status_path": str(status_path),
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -756,15 +1264,56 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-events", type=int, default=12)
     p.add_argument("--max-legs", type=int, default=32)
     p.add_argument("--workers", type=int, default=8)
+    p.add_argument("--top-depth-levels", type=int, default=DEFAULT_TOP_DEPTH_LEVELS)
+    p.add_argument("--no-btc-probe", action="store_true", help="Disable public BTC spot 1m shock probe")
+    p.add_argument("--daemon", action="store_true", help="Run continuous adaptive shock-window L2 recording daemon")
+    p.add_argument("--interval-secs", type=float, default=60.0, help="Calm-regime recording cadence (seconds)")
+    p.add_argument("--shock-interval-secs", type=float, default=10.0, help="Shock-window burst cadence (seconds)")
+    p.add_argument("--shock-hold-secs", type=float, default=300.0, help="Post-shock 5m markout hold duration (seconds)")
+    p.add_argument("--gamma-refresh-secs", type=float, default=600.0, help="Gamma discovery cache refresh interval (seconds)")
+    p.add_argument("--max-cycles", type=int, default=0, help="Bounded daemon cycles (0 = run until SIGINT/SIGTERM)")
+    p.add_argument("--status-json", default=None, help="Path for atomic live status JSON heartbeat")
     args = p.parse_args(argv)
+
+    if args.daemon:
+        summary = run_continuous_recorder(
+            state_dir=args.state_dir,
+            event_limit=args.event_limit,
+            max_events_to_walk=args.max_events,
+            max_legs_per_event=args.max_legs,
+            workers=args.workers,
+            interval_secs=args.interval_secs,
+            shock_interval_secs=args.shock_interval_secs,
+            shock_hold_secs=args.shock_hold_secs,
+            gamma_refresh_secs=args.gamma_refresh_secs,
+            max_cycles=args.max_cycles,
+            status_json=args.status_json,
+            top_depth_levels=args.top_depth_levels,
+            include_btc_probe=not args.no_btc_probe,
+        )
+        print(json.dumps(summary, indent=2, ensure_ascii=False))
+        return 0 if summary["ok"] else 1
 
     frame_body = scan_live_polymarket(
         event_limit=args.event_limit,
         max_events_to_walk=args.max_events,
         max_legs_per_event=args.max_legs,
         workers=args.workers,
+        top_depth_levels=args.top_depth_levels,
+        include_btc_probe=not args.no_btc_probe,
     )
     record = append_hash_chained_snapshot(args.state_dir, frame_body)
+    if args.status_json:
+        write_json_atomic(Path(args.status_json), {
+            "ok": True,
+            "mode": MODE_STAMP,
+            "schema_version": SCHEMA_VERSION,
+            "updated_iso": record["captured_iso"],
+            "latest_frame_sha256": record["frame_sha256"],
+            "summary": record["summary"],
+            "shock_state": record["shock_state"],
+            "snapshots_path": str(Path(args.state_dir) / "snapshots.jsonl"),
+        })
     print(json.dumps({
         "ok": True,
         "mode": MODE_STAMP,
@@ -772,6 +1321,7 @@ def main(argv: list[str] | None = None) -> int:
         "frame_sha256": record["frame_sha256"],
         "captured_iso": record["captured_iso"],
         "summary": record["summary"],
+        "shock_state": record["shock_state"],
         "snapshots_path": str(Path(args.state_dir) / "snapshots.jsonl"),
     }, indent=2, ensure_ascii=False))
     return 0
