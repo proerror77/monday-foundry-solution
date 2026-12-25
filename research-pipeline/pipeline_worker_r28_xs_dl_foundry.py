@@ -935,29 +935,38 @@ def export_r28_policy_artifacts(
 
     factor_lineage_manifest = None
     factor_lineage_path = None
-    if feats is not None and "tab_52" in feats:
+    if feats is not None and ("tab_52" in feats or "cs_z_26" in feats):
         v3_rsi_dir = HERE / "v3-rsi"
         if str(v3_rsi_dir) not in sys.path:
             sys.path.insert(0, str(v3_rsi_dir))
-        from r28_factor_lineage import emit_r28_factor_lineage_manifest_from_feats
+        from r28_factor_lineage import emit_r28_factor_lineage_manifest_from_materialized
 
-        arm_art_refs = {}
+        # Capture ALL materialized files for every executed/materialized arm (never just the first file!)
+        executed_arm_files = {}
         for arm_nm, files_map in materialized_by_arm.items():
-            for fname, fmeta in (files_map or {}).items():
-                if fname.endswith((".npz", ".json")) and isinstance(fmeta, dict) and fmeta.get("sha256"):
-                    arm_art_refs[arm_nm] = {
-                        "artifactUri": f"foundry://artifacts/r28/{study_id}/{fname}",
-                        "artifactDigest": fmeta["sha256"],
-                    }
-                    break
-        factor_lineage_path, factor_lineage_manifest = emit_r28_factor_lineage_manifest_from_feats(
+            arm_entries = []
+            for fname, fmeta in sorted((files_map or {}).items()):
+                fpath = bdir / fname
+                if isinstance(fmeta, dict) and fpath.is_file():
+                    role = (
+                        "policy_artifact"
+                        if "policy" in fname.lower()
+                        else ("predictions" if "pred" in fname.lower() else "model_weights")
+                    )
+                    arm_entries.append((fpath, role))
+            if arm_entries:
+                executed_arm_files[arm_nm] = arm_entries
+
+        # Never fall back to a stale hardcoded SHA; resolve live git HEAD or leave codeCommitSha=None (unverified)
+        env_commit = (os.environ.get("MONDAY_CODE_COMMIT_SHA") or "").strip() or None
+        factor_lineage_path, factor_lineage_manifest = emit_r28_factor_lineage_manifest_from_materialized(
             bdir,
             study_id=study_id,
             dataset_snapshot_digest=verified_ds,
             feats=feats,
-            feature_matrix_ref=f"gs://{PINNED_GCS_BUCKET}/{PINNED_XS_183D_OBJECT}#tab_52",
-            code_commit_sha=code_commit_sha or os.environ.get("MONDAY_CODE_COMMIT_SHA", "848598a996ccd7b863bbca06b51c13620575d12f"),
-            model_artifact_refs=arm_art_refs,
+            executed_arm_files=executed_arm_files,
+            executed_arm_names=sorted(executed_arm_files.keys()),
+            code_commit_sha=code_commit_sha or env_commit,
         )
 
     all_files = {

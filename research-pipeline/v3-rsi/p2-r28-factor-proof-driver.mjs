@@ -176,6 +176,7 @@ export async function runIsolatedP2R28FactorAssetsProof({
     splitRef: innerDevSplitId,
     studyRef: studyId,
     codeDigest: liveWorkerSha256,
+    featureMatrixRef: 'foundry://artifacts/r28/synthetic-isolated-contract/r28_matrix_tab_52_v1.npz',
     featureMatrixDigest: featureMatrixDigestV1,
     knownAt: KNOWN_AT_BASELINE,
   });
@@ -185,7 +186,7 @@ export async function runIsolatedP2R28FactorAssetsProof({
     splitRef: innerDevSplitId,
     studyRef: studyId,
     codeDigest: liveWorkerSha256,
-    featureMatrixRef: 'gs://monday-oi-research-2026/rsi-r5-dirA-180d/bybit_1h_oi_funding_183d_36sym.npz#tab_52_unclipped',
+    featureMatrixRef: 'foundry://artifacts/r28/synthetic-isolated-contract/r28_matrix_tab_52_unclipped.npz',
     featureMatrixDigest: featureMatrixDigestFalsified,
     transformConfigOverride: {
       featureVersion: 'r28_xs_causal_52_v0_unclipped',
@@ -199,6 +200,7 @@ export async function runIsolatedP2R28FactorAssetsProof({
     splitRef: innerDevSplitId,
     studyRef: studyId,
     codeDigest: liveWorkerSha256,
+    featureMatrixRef: 'foundry://artifacts/r28/synthetic-isolated-contract/r28_matrix_tab_52_v1.npz',
     featureMatrixDigest: featureMatrixDigestV1,
     knownAt: KNOWN_AT_BASELINE,
   });
@@ -710,6 +712,78 @@ export async function runIsolatedP2R28FactorAssetsProof({
     'P1-2: 101-element mixed numeric vector in transformConfigJson must fail with 409',
   );
 
+  // Blocker 3 (Coordinator Review Round 2): 17/18/20/24-level nested forbidden keys AND 25-level benign depth overflow -> ALL 409!
+  const nestAtDepth = (levels, leafObj) => {
+    let cur = leafObj;
+    for (let i = levels; i >= 1; i -= 1) {
+      cur = { [`lvl_${i}`]: cur };
+    }
+    return cur;
+  };
+  for (const depth of [17, 18, 20, 24]) {
+    await assert.rejects(
+      research.apply('RegisterFactor', {
+        ...buildR28FactorPayload(rawPremDiff24h, { factorId: `gov:factor:r28_xs_perp:b3_def_d${depth}`, knownAt: KNOWN_AT_BASELINE }),
+        definitionSpecJson: JSON.stringify({ inputs: ['premium'], formula: 'prem_diff', ...nestAtDepth(depth, { hyperparameters: { lr: 0.01 } }) }),
+        canonicalDefinitionDigest: undefined,
+      }),
+      (err) => err.status === 409,
+      `Blocker 3: definitionSpecJson with forbidden key at depth ${depth} must fail with 409`,
+    );
+    await assert.rejects(
+      research.apply('RegisterFactorVersion', {
+        ...fvOiV1Payload,
+        factorVersionId: `gov:factor-version:r28_oi:b3-expr-d${depth}`,
+        expressionKind: 'python_panel_transform',
+        expressionAstJson: JSON.stringify({ kind: 'python_panel_transform', ...nestAtDepth(depth, { leverage: 5 }) }),
+        immutabilityDigest: undefined,
+      }),
+      (err) => err.status === 409,
+      `Blocker 3: expressionAstJson with forbidden key at depth ${depth} must fail with 409`,
+    );
+    await assert.rejects(
+      research.apply('RegisterFactorVersion', {
+        ...fvOiV1Payload,
+        factorVersionId: `gov:factor-version:r28_oi:b3-transform-d${depth}`,
+        transformConfigJson: JSON.stringify({ featureVersion: 'v1', ...nestAtDepth(depth, { arms: ['arm1'] }) }),
+        immutabilityDigest: undefined,
+      }),
+      (err) => err.status === 409,
+      `Blocker 3: transformConfigJson with forbidden key at depth ${depth} must fail with 409`,
+    );
+  }
+  // 25-level benign nesting overflow (> 24, ZERO forbidden keys) MUST still fail closed with 409!
+  await assert.rejects(
+    research.apply('RegisterFactor', {
+      ...buildR28FactorPayload(rawPremDiff24h, { factorId: 'gov:factor:r28_xs_perp:b3_def_d25_benign', knownAt: KNOWN_AT_BASELINE }),
+      definitionSpecJson: JSON.stringify({ inputs: ['premium'], formula: 'prem_diff', ...nestAtDepth(25, { benignNote: 'overflow' }) }),
+      canonicalDefinitionDigest: undefined,
+    }),
+    (err) => err.status === 409,
+    'Blocker 3: 25-level benign nesting overflow in definitionSpecJson must fail closed with 409',
+  );
+  await assert.rejects(
+    research.apply('RegisterFactorVersion', {
+      ...fvOiV1Payload,
+      factorVersionId: 'gov:factor-version:r28_oi:b3-expr-d25-benign',
+      expressionKind: 'python_panel_transform',
+      expressionAstJson: JSON.stringify({ kind: 'python_panel_transform', ...nestAtDepth(25, { benignNote: 'overflow' }) }),
+      immutabilityDigest: undefined,
+    }),
+    (err) => err.status === 409,
+    'Blocker 3: 25-level benign nesting overflow in expressionAstJson must fail closed with 409',
+  );
+  await assert.rejects(
+    research.apply('RegisterFactorVersion', {
+      ...fvOiV1Payload,
+      factorVersionId: 'gov:factor-version:r28_oi:b3-transform-d25-benign',
+      transformConfigJson: JSON.stringify({ featureVersion: 'v1', ...nestAtDepth(25, { benignNote: 'overflow' }) }),
+      immutabilityDigest: undefined,
+    }),
+    (err) => err.status === 409,
+    'Blocker 3: 25-level benign nesting overflow in transformConfigJson must fail closed with 409',
+  );
+
   // P0-3: Reject holdout-overlapping eval & SEALED_HOLDOUT / opaque restricted ID in UpdateFactorStatus & RecordFactorEvaluation!
   const overlapSplitId = 'src:split:p2-r1-e2e-overlap-unmarked';
   const overlapEvalId = 'src:eval:p2-r1-e2e-overlap-eval';
@@ -944,7 +1018,7 @@ export async function runIsolatedP2R28FactorAssetsProof({
     splitRef: futureSplitId,
     studyRef: studyId,
     codeDigest: liveWorkerSha256,
-    featureMatrixRef: 'gs://monday-oi-research-2026/rsi-r5-dirA-180d/bybit_1h_oi_funding_183d_36sym.npz#tab_52_v2',
+    featureMatrixRef: 'foundry://artifacts/r28/synthetic-isolated-contract/r28_matrix_tab_52_future_v2.npz',
     featureMatrixDigest: sha256HexBoundary('r28:replay:tab_52:future:v2'),
     knownAt: KNOWN_AT_FUTURE,
     createdAt: KNOWN_AT_FUTURE,
@@ -958,7 +1032,7 @@ export async function runIsolatedP2R28FactorAssetsProof({
     splitRef: innerDevSplitId,
     studyRef: studyId,
     codeDigest: liveWorkerSha256,
-    featureMatrixRef: 'gs://monday-oi-research-2026/rsi-r5-dirA-180d/bybit_1h_oi_funding_183d_36sym.npz#tab_52_backdated',
+    featureMatrixRef: 'foundry://artifacts/r28/synthetic-isolated-contract/r28_matrix_tab_52_backdated.npz',
     featureMatrixDigest: sha256HexBoundary('r28:replay:tab_52:backdated:v15'),
     knownAt: KNOWN_AT_BASELINE,
     createdAt: KNOWN_AT_FUTURE,
@@ -1087,6 +1161,7 @@ export async function runIsolatedP2R28FactorAssetsProof({
     splitRef: innerDevSplitId,
     studyRef: studyId,
     codeDigest: liveWorkerSha256,
+    featureMatrixRef: 'foundry://artifacts/r28/synthetic-isolated-contract/r28_matrix_tab_52_v1.npz',
     featureMatrixDigest: featureMatrixDigestV1,
     knownAt: KNOWN_AT_BASELINE,
   });
@@ -1188,11 +1263,59 @@ export async function runIsolatedP2R28FactorAssetsProof({
       auditedPurgeGapHours: inventory.horizonAndSplitMapping.purgeGapHours,
       auditedDiscrepancies: inventory.discrepancies,
       honestArtifactGaps: [
-        'No local non-sealed R28 Colab GPU output JSON (`aip_job_output.json`), `shadow_manifest_r28.json`, or `bybit_1h_oi_funding_183d_36sym.npz` exists in this isolated workspace; therefore no historical R28 model performance metrics or real Colab bundle SHA-256 digests are backfilled or fabricated.',
-        'All E2E EvaluationReport metrics and feature/model SHA-256 digests in this isolated Docker proof are explicitly tagged as isolated governed replay fixtures (`newGovernedReplayConfig`) anchored to real audited R28 code definitions, live worker `codeDigest`, and canonical transform/horizon contracts.',
+        'Stage 2A metadata-only audit confirmed NO pre-sliced strictly non-sealed R28 Bybit 1h dataset shard exists on GCS or locally; the only R28 dataset (`gs://monday-oi-research-2026/rsi-r5-dirA-180d/bybit_1h_oi_funding_183d_36sym.npz`, 3,430,825 bytes) is a monolithic 2026-06-01..2026-12-01 archive overlapping protected October/November windows and R28 walk-forward OOS months (2026-09, 2026-10, 2026-11).',
+        'Under compliance redlines, ZERO restricted/monolithic files were downloaded, ZERO fake market data or real performance metrics were fabricated, and ZERO paid cloud GPUs were provisioned.',
+        'All isolated Docker E2E EvaluationReport metrics and matrix/model digests below are explicitly labeled `syntheticIsolatedContractFixtures` proving V3 schema/guard/MAC/PIT/immutability/lineage contracts against real audited R28 code definitions and live worker `codeDigest`.',
       ],
     },
-    newGovernedReplayConfig: {
+    complianceBlockerReport: {
+      case: 'Case B',
+      status: 'blocked_no_compliant_pre_sliced_r28_shard',
+      auditedAtUtc: '2026-12-25T16:02:00.000Z',
+      zeroRestrictedDataBytesDownloaded: true,
+      protectedWindowsAudit: [
+        { splitId: 'oi-vol-sequence-wf', source: 'evidence/2026-12-studies.json', role: 'walk_forward_oos', marking: 'FOLD_VALIDATION', datasetFamily: 'monday.binance_5m_oi_vol.v1', rangeFrom: '2026-09-01T00:00:00.000Z', rangeTo: '2026-10-31T23:59:59.000Z' },
+        { splitId: 'r28-wf-fold1-oos-2026-09', source: 'research-pipeline/pipeline_worker_r28_xs_dl_foundry.py:78', role: 'walk_forward_oos', marking: null, datasetFamily: R28_DATASET_FAMILY, rangeFrom: '2026-09-01T00:00:00.000Z', rangeTo: '2026-10-01T00:00:00.000Z' },
+        { splitId: 'src:split:r31-val-30d-oct', source: 'solution-v3/handlers/guards.mjs & quarantine.mjs', role: 'validation', marking: 'FOLD_VALIDATION', datasetFamily: 'monday.bybit_1m_183d.v1', rangeFrom: '2026-09-30T00:00:00.000Z', rangeTo: '2026-10-31T00:00:00.000Z' },
+        { splitId: 'r28-wf-fold2-oos-2026-10', source: 'research-pipeline/pipeline_worker_r28_xs_dl_foundry.py:79', role: 'walk_forward_oos', marking: null, datasetFamily: R28_DATASET_FAMILY, rangeFrom: '2026-10-01T00:00:00.000Z', rangeTo: '2026-11-01T00:00:00.000Z' },
+        { splitId: 'oi-vol-sequence-nov-untouched', source: 'live-local-foundry MondayV2 (127.0.0.1:4780)', role: 'holdout', marking: 'SEALED_HOLDOUT', datasetFamily: 'monday.binance_5m_oi_vol.v1', rangeFrom: '2026-11-01T00:00:00.000Z', rangeTo: '2026-11-30T23:59:59.999Z' },
+        { splitId: 'src:research:split:oi-vol:holdout', source: 'solution-v3/handlers/guards.mjs & quarantine.mjs', role: 'holdout', marking: null, datasetFamily: 'monday.binance_5m_oi_vol.v1', rangeFrom: '2026-11-01T00:00:00.000Z', rangeTo: '2026-11-30T23:59:59.000Z' },
+        { splitId: 'src:split:r31-oos-30d-nov', source: 'solution-v3/handlers/guards.mjs & quarantine.mjs', role: 'contaminated_inner_dev', marking: 'FOLD_VALIDATION', datasetFamily: 'monday.bybit_1m_183d.v1', rangeFrom: '2026-11-01T00:00:00.000Z', rangeTo: '2026-11-30T22:55:00.000Z' },
+        { splitId: 'r28-wf-fold3-oos-2026-11', source: 'research-pipeline/pipeline_worker_r28_xs_dl_foundry.py:80', role: 'walk_forward_oos', marking: null, datasetFamily: R28_DATASET_FAMILY, rangeFrom: '2026-11-01T00:00:00.000Z', rangeTo: '2026-12-01T00:00:00.000Z' },
+        { splitId: 'src:split-rsi-r7-sealed-holdout-1207-20261207', source: 'live-local-foundry MondayV2 (127.0.0.1:4780)', role: 'holdout', marking: 'SEALED_HOLDOUT', datasetFamily: null, rangeFrom: '2026-12-01T00:00:00.000Z', rangeTo: '2026-12-07T14:00:00.000Z' },
+        { splitId: 'src:split:r31-inner-dev-dec1-7', source: 'solution-v3/handlers/guards.mjs & quarantine.mjs', role: 'inner_dev', marking: 'FOLD_VALIDATION', datasetFamily: 'monday.bybit_1m_dec1_7.v1', rangeFrom: '2026-12-01T00:00:00.000Z', rangeTo: '2026-12-07T14:00:00.000Z' },
+        { splitId: 'claim:rsi-r23-sealed-20261208-20261215', source: 'live-local-foundry MondayV2 (127.0.0.1:4780)', role: 'holdout', marking: 'SEALED_HOLDOUT', datasetFamily: null, rangeFrom: '2026-12-08T00:00:00.000Z', rangeTo: '2026-12-15T04:00:00.000Z' },
+        { splitId: 'gov:split:dec-2026-sealed-holdout', source: 'solution-v3/handlers/guards.mjs & quarantine.mjs', role: 'holdout', marking: 'SEALED_HOLDOUT', datasetFamily: null, rangeFrom: '2026-12-08T00:00:00.000Z', rangeTo: '2026-12-15T23:59:59.000Z' },
+        { splitId: 'src:split:r31-sealed-holdout-dec08-15', source: 'solution-v3/handlers/guards.mjs & quarantine.mjs', role: 'holdout', marking: 'SEALED_HOLDOUT', datasetFamily: 'monday.bybit_1m_183d.v1', rangeFrom: '2026-12-08T00:00:00.000Z', rangeTo: '2026-12-15T04:00:00.000Z' },
+        { splitId: 'src:research:split:r30-l2:holdout', source: 'solution-v3/handlers/guards.mjs & quarantine.mjs', role: 'holdout', marking: null, datasetFamily: 'monday.bybit_l2_ofp.v1', rangeFrom: '2026-12-08T00:00:00.000Z', rangeTo: '2026-12-31T23:59:59.000Z' },
+        { splitId: 'src:split:r28-sealed-holdout-from-2026-12-08', source: 'research-pipeline/pipeline_worker_r28_xs_dl_foundry.py:59', role: 'sealed_holdout', marking: 'SEALED_HOLDOUT', datasetFamily: R28_DATASET_FAMILY, rangeFrom: '2026-12-08T00:00:00.000Z', rangeTo: '2026-12-31T23:59:59.000Z' },
+        { splitId: 'src:split:funding-outerloop-20261223..20261225:*', source: 'solution-v3/handlers/guards.mjs & quarantine.mjs', role: 'sealed_holdout_and_contaminated_inner_dev', marking: 'SEALED_HOLDOUT', datasetFamily: 'monday.funding_lake.v1', rangeFrom: '2026-12-20T21:43:56.103Z', rangeTo: '2026-12-25T01:43:49.109Z' },
+      ],
+      checkedGcsObjects: [
+        { uri: 'gs://monday-oi-research-2026/rsi-r5-dirA-180d/bybit_1h_oi_funding_183d_36sym.npz', sizeBytes: 3430825, sha256FromMeta: '955cf242620bc18fe600392940ec04f72b0c7d9cd1fb46d7d59138a967d76e03', dateSpanUtc: ['2026-06-01T00:00:00Z', '2026-12-01T00:00:00Z'], downloaded: false, exclusionReason: 'excluded_monolithic_overlaps_protected_window: single monolithic .npz spans 2026-06-01..2026-12-01, directly containing protected Oct/Nov windows (src:split:r31-val-30d-oct, src:split:r31-oos-30d-nov, oi-vol-sequence-nov-untouched) and R28 walk-forward OOS months 2026-09/2026-10/2026-11' },
+        { uri: 'gs://monday-oi-research-2026/foundry-models/monday-xs-dl-4h/04e5b567fadfc37eed88f9d7c5c71b33a68ae5d46ac5486c735d15e30bd5cdfb.tar.gz', sizeBytes: 1321295, createdUtc: '2026-12-16T03:25:44Z', downloaded: false, exclusionReason: 'excluded_historical_bundle_trained_on_monolithic_nov_window_unverified_provenance: frozen model tarball trained/validated across 2026-06-01..2026-12-01 (including Nov OOS), not a pre-sliced non-sealed feature shard, and 0 verified R28 Experiment/Evidence records exist in local MondayV2' },
+        { uri: 'gs://monday-oi-research-2026/rsi-r3-wick-180d/bybit_1m_183d_48sym.npz', sizeBytes: 118616157, dateSpanUtc: ['2026-06-01T00:00:00Z', '2026-12-01T00:00:00Z'], downloaded: false, exclusionReason: 'excluded_monolithic_overlaps_protected_window: 1m monolithic dataset spanning Oct/Nov protected windows' },
+        { uri: 'gs://monday-oi-research-2026/cross-cycle-24m/xs_macro_panel_24m.npz', sizeBytes: 127261538, dateSpanUtc: ['2024-12..2026-12'], downloaded: false, exclusionReason: 'excluded_monolithic_overlaps_protected_window: monolithic 24m archive overlapping Nov/Dec protected windows' },
+        { uri: 'gs://monday-oi-research-2026/cross-cycle-24m/squeeze_monster_24m.npz', sizeBytes: 69966808, dateSpanUtc: ['2024-12..2026-12'], downloaded: false, exclusionReason: 'excluded_monolithic_overlaps_protected_window: monolithic 24m archive overlapping Nov/Dec protected windows' },
+        { uri: 'gs://monday-oi-research-2026/oi-vol-study-pit-v2/panel/aligned_5m_panel.parquet', sizeBytes: 148086737, dateSpanUtc: ['2026-07-23', '2026-11-30'], downloaded: false, exclusionReason: 'excluded_monolithic_overlaps_protected_window: includes Nov 2026 holdout (2026-11-01..2026-11-30) and is Binance 5m schema, not R28 Bybit 1h schema' },
+        { uri: 'gs://monday-oi-research-2026/oi-vol-study-pit-v2/dev/dev_pre_holdout.seqbin.gz', sizeBytes: 141146907, dateSpanUtc: ['2026-08-01', '2026-10-31'], downloaded: false, exclusionReason: 'excluded_wrong_schema_and_overlaps_fold_validation: Binance 5m 22-channel seqbin incompatible with R28 36-symbol 1h OHLCV+OI+funding+premium inputs and overlaps oi-vol-sequence-wf / r31-val-30d-oct FOLD_VALIDATION' },
+        { uri: 'gs://monday-oi-research-2026/market_raw/2026-12-01..2026-12-25/', sizeBytes: 739423364068, dateSpanUtc: ['2026-12-01T16:00:00Z', '2026-12-25T23:59:59Z'], downloaded: false, exclusionReason: 'excluded_overlaps_dec_protected_windows_and_wrong_schema: all Dec 1-7 overlap r7/r31 Dec1-7 holdout/FOLD_VALIDATION and >=Dec 8 overlap global SEALED_HOLDOUT' },
+        { uri: 'gs://monday-oi-research-2026/funding_lake/2026-12-17..2026-12-25.ndjson.gz', sizeBytes: 388727085, dateSpanUtc: ['2026-12-17T17:09:39Z', '2026-12-25T15:11:33Z'], downloaded: false, exclusionReason: 'excluded_wrong_schema_and_overlaps_funding_protected_windows: funding-only lake lacking R28 OHLCV/OI/premium 1h bars and overlapping funding_lake sealed_holdout windows' },
+        { uri: 'gs://monday-oi-research-2026/microstructure-dl-v1/bybit_bn_micro_*_5s_5d_36sym*.npz', sizeBytes: 304973527, dateSpanUtc: ['2026-12 (5d 5s window)'], downloaded: false, exclusionReason: 'excluded_wrong_schema_and_dec_window: 5-second microstructure arrays in Dec window, incompatible with R28 1h 168h-lookback factors' },
+        { uri: 'gs://monday-oi-research-2026/rsi-r7-sealed-1207/, rsi-r23-sealed-1208-1215/, rsi-r37-sealed-holdout-final/', sizeBytes: null, dateSpanUtc: ['2026-12-01..'], downloaded: false, exclusionReason: 'excluded_sealed_holdout_readonly_tier: never listed or accessed' },
+      ],
+      checkedLocalPaths: [
+        { path: 'http://127.0.0.1:4780 (MondayV2 read-only)', result: '17 ValidationSplits audited (including oi-vol-sequence-nov-untouched Nov holdout, r7 Dec1-7 holdout, r23 Dec8-15 holdout); 0 R28 Experiment/Evidence records found; MondayV3 denied on local host.' },
+        { path: '/tmp/mon-90864c4b/', result: 'Contains only Dec 20-25 funding_lake outerloop JSON/splits; zero R28 Bybit 1h data.' },
+        { path: '~/.config/monday/market-snapshots/', result: 'Contains only 2026-12-15 live Foundry market ontology metadata snapshots; zero R28 OHLCV/OI panel data.' },
+        { path: '~/.cache/ and /tmp/', result: 'Zero cached Bybit 1h / R28 .npz files present locally.' },
+        { path: 'research-pipeline/', result: 'Contains R28 worker source & factor lineage scripts only; zero local R28 market data shards.' },
+      ],
+      exactComplianceBlocker: 'No pre-sliced strictly non-sealed Bybit 1h 36-symbol train/inner_dev shard exists without downloading monolithic `bybit_1h_oi_funding_183d_36sym.npz` (2026-06-01..2026-12-01), which embeds protected October/November holdout and FOLD_VALIDATION windows.',
+      requiredRemediation: 'Have an authorized offline/evaluator pipeline produce and publish a pre-cut non-sealed shard (e.g. `bybit_1h_oi_funding_pre202609_train_innerdev_36sym.npz` covering strictly 2026-06-01T00:00:00Z..2026-08-31T23:59:59Z with 24h purge margin before 2026-09-01 / 2026-09-30 protected windows) with verified SHA-256 manifest before running a real local-CPU R28 execution.',
+    },
+    syntheticIsolatedContractFixtures: {
+      note: 'STRICTLY SYNTHETIC ISOLATED DOCKER CONTRACT FIXTURES — NOT REAL R28 MARKET PERFORMANCE METRICS. Anchored to real audited R28 code definitions and live worker codeDigest.',
       datasetFamily: R28_DATASET_FAMILY,
       studyId,
       trainSplitId,
@@ -1271,6 +1394,12 @@ export async function runIsolatedP2R28FactorAssetsProof({
         p1_1_versionBeforeParentKnownAtRejected409: true,
         p1_1_consumptionReplayMetadataDriftRejected409: true,
         p1_2_recursiveConfigSeparationAndMixedMatrixVectorRejected409: true,
+      },
+      coordinatorRound2Regressions: {
+        blocker1NoFabricatedFragmentOrStaleSha: true,
+        blocker2ComplianceBlockerAuditComplete: true,
+        blocker3NestedForbiddenKeys17to24Rejected409: true,
+        blocker3BenignDepth25OverflowFailClosed409: true,
       },
     },
   };

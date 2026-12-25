@@ -8696,6 +8696,7 @@ test('MondayV3 P2 R28 Factor Assets & Lineage: guards, edits, immutability, dedu
     splitRef: SPLIT_ID,
     studyRef: STUDY_ID,
     codeDigest: SHA_A,
+    featureMatrixRef: 'foundry://artifacts/r28/unit/r28_matrix_tab_52_v1.npz',
     featureMatrixDigest: SHA_B,
     knownAt: KNOWN_BASE,
   });
@@ -8704,7 +8705,7 @@ test('MondayV3 P2 R28 Factor Assets & Lineage: guards, edits, immutability, dedu
     splitRef: SPLIT_ID,
     studyRef: STUDY_ID,
     codeDigest: SHA_A,
-    featureMatrixRef: 'gs://monday-oi-research-2026/r28/tab_52_unclipped',
+    featureMatrixRef: 'foundry://artifacts/r28/unit/r28_matrix_tab_52_unclipped.npz',
     featureMatrixDigest: 'c'.repeat(64),
     transformConfigOverride: { featureVersion: 'v0', transforms: [{ kind: 'unclipped' }] },
     knownAt: '2026-09-01T06:00:00.000Z',
@@ -8986,10 +8987,10 @@ test('MondayV3 P2 Blind Review Round 1 Regressions: P0-1 statusLedger PIT (4 vec
 
   // P1-1: FactorVersion.knownAt < parentFactor.knownAt rejected
   const fv1 = buildR28FactorVersionPayload(rawRet4h, {
-    version: '1.0.0', splitRef: SPLIT_ID, studyRef: STUDY_ID, codeDigest: SHA_A, featureMatrixDigest: SHA_B, knownAt: T1, createdAt: T1,
+    version: '1.0.0', splitRef: SPLIT_ID, studyRef: STUDY_ID, codeDigest: SHA_A, featureMatrixRef: 'foundry://artifacts/r28/unit/r28_matrix_tab_52_r1.npz', featureMatrixDigest: SHA_B, knownAt: T1, createdAt: T1,
   });
   const fv2 = buildR28FactorVersionPayload(rawOiXRet, {
-    version: '1.0.0', splitRef: SPLIT_ID, studyRef: STUDY_ID, codeDigest: SHA_A, featureMatrixDigest: SHA_B, knownAt: T1, createdAt: T1,
+    version: '1.0.0', splitRef: SPLIT_ID, studyRef: STUDY_ID, codeDigest: SHA_A, featureMatrixRef: 'foundry://artifacts/r28/unit/r28_matrix_tab_52_r1.npz', featureMatrixDigest: SHA_B, knownAt: T1, createdAt: T1,
   });
   assert.equal(await guards.CanRegisterFactorVersion({
     ...fv1, factorVersionId: 'gov:factor-version:r28_ret_4h:before-parent', knownAt: '2026-09-01T00:00:00.000Z', createdAt: '2026-09-01T00:00:00.000Z', immutabilityDigest: undefined,
@@ -9130,4 +9131,182 @@ test('MondayV3 P2 Blind Review Round 1 Regressions: P0-1 statusLedger PIT (4 vec
   assert.equal(fwdAfterAttest, fwdBeforeAttest, 'P0-2: future sealedEvaluationAttestedAt must NOT alter T2 QueryFactorAssets');
   assert.equal(revAfterAttest, revBeforeAttest, 'P0-2: future sealedEvaluationAttestedAt must NOT alter T2 QueryModelFactorLineage');
   assert.equal(g.markedRowsRead.length, 0, 'All Round 1 guards must keep 0 marked-row reads');
+});
+
+test('MondayV3 P2 Coordinator Round 2 Regressions: Blocker 3 recursion depth 17..24 + 25 fail-closed & Blocker 1 adapter/verifier guards', async () => {
+  const {
+    MAX_FACTOR_JSON_NESTING_DEPTH,
+    validateFactorDefinitionSpecJson,
+    validateFactorExpressionAstJson,
+    validateFactorTransformConfigJson,
+    validateFactorHorizonMappingJson,
+  } = await import('../handlers/factor-assets-validator.mjs');
+  const {
+    R28_DATASET_FAMILY,
+    buildR28FactorPayload,
+    buildR28FactorVersionPayload,
+    loadR28FactorInventory,
+    verifyR28ExecutionManifest,
+  } = await import('../../research-pipeline/v3-rsi/r28-factor-adapter.mjs');
+
+  assert.equal(MAX_FACTOR_JSON_NESTING_DEPTH, 24);
+
+  const nestAtDepth = (levels, leafObj) => {
+    let cur = leafObj;
+    for (let i = levels; i >= 1; i -= 1) {
+      cur = { [`lvl_${i}`]: cur };
+    }
+    return cur;
+  };
+
+  // Blocker 3: 17, 18, 20, and 24 levels of nesting MUST catch forbidden keys across all 3 config JSON fields!
+  for (const depth of [17, 18, 20, 24]) {
+    const defBad = validateFactorDefinitionSpecJson(JSON.stringify({
+      inputs: ['close'],
+      formula: 'ret_4h',
+      ...nestAtDepth(depth, { hyperparameters: { lr: 0.01 } }),
+    }));
+    assert.equal(defBad.ok, false, `definitionSpecJson must reject forbidden key at depth ${depth}`);
+    assert.equal(defBad.code, 'transform_or_model_config_in_definition');
+
+    const exprBad = validateFactorExpressionAstJson(
+      'python_panel_transform',
+      JSON.stringify({
+        kind: 'python_panel_transform',
+        ...nestAtDepth(depth, { leverage: 5 }),
+      }),
+    );
+    assert.equal(exprBad.ok, false, `expressionAstJson must reject forbidden key at depth ${depth}`);
+    assert.equal(exprBad.code, 'strategy_config_in_expression_ast');
+
+    const transformBad = validateFactorTransformConfigJson(JSON.stringify({
+      featureVersion: 'v1',
+      ...nestAtDepth(depth, { arms: ['arm1'] }),
+    }));
+    assert.equal(transformBad.ok, false, `transformConfigJson must reject forbidden key at depth ${depth}`);
+    assert.equal(transformBad.code, 'model_or_strategy_config_in_transform_config');
+  }
+
+  // Depth 24 benign object without forbidden keys is permitted
+  const benign24Def = validateFactorDefinitionSpecJson(JSON.stringify({
+    inputs: ['close'],
+    formula: 'ret_4h',
+    ...nestAtDepth(24, { benignNote: 'ok' }),
+  }));
+  assert.equal(benign24Def.ok, true, 'Benign object at exact depth 24 must pass');
+
+  // Depth 25 benign object (overflow > 24, ZERO forbidden keys) MUST fail closed with `nesting_depth_exceeded`!
+  const benign25Def = validateFactorDefinitionSpecJson(JSON.stringify({
+    inputs: ['close'],
+    formula: 'ret_4h',
+    ...nestAtDepth(25, { benignNote: 'overflow' }),
+  }));
+  assert.equal(benign25Def.ok, false);
+  assert.equal(benign25Def.code, 'nesting_depth_exceeded');
+
+  const benign25Expr = validateFactorExpressionAstJson(
+    'python_panel_transform',
+    JSON.stringify({
+      kind: 'python_panel_transform',
+      ...nestAtDepth(25, { benignNote: 'overflow' }),
+    }),
+  );
+  assert.equal(benign25Expr.ok, false);
+  assert.equal(benign25Expr.code, 'nesting_depth_exceeded');
+
+  const benign25Transform = validateFactorTransformConfigJson(JSON.stringify({
+    featureVersion: 'v1',
+    ...nestAtDepth(25, { benignNote: 'overflow' }),
+  }));
+  assert.equal(benign25Transform.ok, false);
+  assert.equal(benign25Transform.code, 'nesting_depth_exceeded');
+
+  const benign25Horizon = validateFactorHorizonMappingJson(JSON.stringify({
+    barInterval: '1h',
+    targetHorizons: ['4h'],
+    ...nestAtDepth(25, { benignNote: 'overflow' }),
+  }));
+  assert.equal(benign25Horizon.ok, false);
+  assert.equal(benign25Horizon.code, 'nesting_depth_exceeded');
+
+  // Also verify CanRegisterFactor & CanRegisterFactorVersion guards reject depth 20 forbidden & depth 25 benign overflow!
+  const inv = loadR28FactorInventory();
+  const rawRet4h = inv.rawFactors.find((f) => f.canonicalSlug === 'r28_ret_4h');
+  const rawOiXRet = inv.rawFactors.find((f) => f.canonicalSlug === 'r28_oi_x_ret_24h');
+  const STUDY_ID = 'gov:study:p2-r2-depth';
+  const SPLIT_ID = 'gov:split:p2-r2-depth-inner';
+  const T1 = '2026-09-01T12:00:00.000Z';
+  const g = mockGraph({
+    ...Object.fromEntries([
+      makeBoundaryEntry(R28_DATASET_FAMILY, [
+        { windowId: 'src:split:r28-sealed', role: 'sealed_holdout', rangeFrom: '2026-12-08T00:00:00.000Z', rangeTo: '2026-12-31T23:59:59.000Z', purgeGapSeconds: 86_400 },
+      ]),
+    ]),
+    [`Study:${STUDY_ID}`]: {
+      studyId: STUDY_ID, title: 'Depth Study', owner: 'research-agent', paradigm: 'trend_alpha',
+      hypothesisAxis: 'representation', researchAllocationMode: 'manual', targetMetric: 'net_sharpe_6bp',
+      targetThreshold: 0.25, problem: 'Depth guard test', datasetFamily: R28_DATASET_FAMILY,
+      periodFrom: '2026-06-08T00:00:00.000Z', periodTo: '2026-08-31T00:00:00.000Z', knownAt: '2026-08-31T23:00:00.000Z', state: 'Executing',
+    },
+    [`ValidationSplit:${SPLIT_ID}`]: {
+      splitId: SPLIT_ID, title: 'Depth Split', studyRef: STUDY_ID, datasetFamily: R28_DATASET_FAMILY,
+      role: 'inner_dev', frozen: true, rangeFrom: '2026-08-11T00:00:00.000Z', rangeTo: '2026-08-31T00:00:00.000Z',
+      knownAt: '2026-08-31T00:00:00.000Z', dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [],
+    },
+  });
+  const researchCtx = { ...g.context('research-agent'), principal: { role: 'research-agent', owner: 'research-agent' } };
+  const fParent = buildR28FactorPayload(rawOiXRet, { knownAt: T1, createdAt: T1 });
+  await edits.RegisterFactor(fParent, researchCtx);
+
+  assert.equal(await guards.CanRegisterFactor({
+    ...buildR28FactorPayload(rawRet4h, { factorId: 'gov:factor:r28_xs_perp:depth20_bad', knownAt: T1 }),
+    definitionSpecJson: JSON.stringify({ inputs: ['close'], formula: 'r4', ...nestAtDepth(20, { hyperparameters: { lr: 0.05 } }) }),
+    canonicalDefinitionDigest: undefined,
+  }, researchCtx), false);
+  assert.equal(await guards.CanRegisterFactor({
+    ...buildR28FactorPayload(rawRet4h, { factorId: 'gov:factor:r28_xs_perp:depth25_overflow', knownAt: T1 }),
+    definitionSpecJson: JSON.stringify({ inputs: ['close'], formula: 'r4', ...nestAtDepth(25, { benign: true }) }),
+    canonicalDefinitionDigest: undefined,
+  }, researchCtx), false);
+
+  const fvBase = buildR28FactorVersionPayload(rawOiXRet, {
+    version: '1.0.0', splitRef: SPLIT_ID, studyRef: STUDY_ID, codeDigest: SHA_A,
+    featureMatrixRef: 'foundry://artifacts/r28/unit/r28_matrix_tab_52_depth.npz', featureMatrixDigest: SHA_B, knownAt: T1, createdAt: T1,
+  });
+  assert.equal(await guards.CanRegisterFactorVersion({
+    ...fvBase,
+    factorVersionId: 'gov:factor-version:r28_oi:depth24-bad',
+    expressionKind: 'python_panel_transform',
+    expressionAstJson: JSON.stringify({ kind: 'python_panel_transform', ...nestAtDepth(24, { arms: ['arm1'] }) }),
+    immutabilityDigest: undefined,
+  }, researchCtx), false);
+  assert.equal(await guards.CanRegisterFactorVersion({
+    ...fvBase,
+    factorVersionId: 'gov:factor-version:r28_oi:depth25-overflow',
+    transformConfigJson: JSON.stringify({ featureVersion: 'v1', ...nestAtDepth(25, { benign: true }) }),
+    immutabilityDigest: undefined,
+  }, researchCtx), false);
+
+  // Blocker 1 JS adapter guards: reject omitted featureMatrixRef and fabricated #tab_52 fragment
+  assert.throws(() => buildR28FactorVersionPayload(rawRet4h, {
+    version: '1.0.0', splitRef: SPLIT_ID, studyRef: STUDY_ID, codeDigest: SHA_A, featureMatrixDigest: SHA_B, knownAt: T1,
+  }), /featureMatrixRef is required/);
+  assert.throws(() => buildR28FactorVersionPayload(rawRet4h, {
+    version: '1.0.0', splitRef: SPLIT_ID, studyRef: STUDY_ID, codeDigest: SHA_A,
+    featureMatrixRef: 'gs://monday-oi-research-2026/rsi-r5-dirA-180d/bybit_1h_oi_funding_183d_36sym.npz#tab_52',
+    featureMatrixDigest: SHA_B, knownAt: T1,
+  }), /Fabricated raw-dataset fragment URI is forbidden/);
+
+  // Blocker 1 JS manifest verifier fails closed on unverified/fabricated manifest
+  const badVerdict = verifyR28ExecutionManifest({
+    schema: 'monday.r28_factor_lineage_manifest.v2',
+    codeProvenance: { codePath: 'nonexistent.py', codeDigest: SHA_A },
+    executionEvidence: {
+      materializedMatrices: { tab_52: { uri: 'gs://bucket/raw.npz#tab_52', sha256: SHA_B, byteSize: 100 } },
+      executedArms: [{ armName: 'arm2_temporal_tcn_3seed', executed: true, consumedMatrixKeys: ['tab_52'], consumedFeatureNames: ['ts_x'], consumedMatrixRefs: [{ matrixKey: 'tab_52' }], artifacts: [] }],
+    },
+  });
+  assert.equal(badVerdict.ok, false);
+  assert.ok(badVerdict.errors.some((e) => e.includes('matrix_fabricated_fragment_uri')));
+  assert.ok(badVerdict.errors.some((e) => e.includes('tcn_arm_must_bind_cs_z_26_only')));
 });

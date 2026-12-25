@@ -2059,6 +2059,14 @@ test('MondayV3 P2 R28 Factor Assets & Lineage: Isolated Docker E2E proof, immuta
     assert.equal(proof.negativeTestsProof.blindReviewRound1Regressions.p1_1_versionBeforeParentKnownAtRejected409, true);
     assert.equal(proof.negativeTestsProof.blindReviewRound1Regressions.p1_1_consumptionReplayMetadataDriftRejected409, true);
     assert.equal(proof.negativeTestsProof.blindReviewRound1Regressions.p1_2_recursiveConfigSeparationAndMixedMatrixVectorRejected409, true);
+    assert.equal(proof.complianceBlockerReport.case, 'Case B');
+    assert.equal(proof.complianceBlockerReport.zeroRestrictedDataBytesDownloaded, true);
+    assert.ok(proof.complianceBlockerReport.protectedWindowsAudit.length >= 15);
+    assert.ok(proof.complianceBlockerReport.checkedGcsObjects.length >= 10);
+    assert.equal(proof.negativeTestsProof.coordinatorRound2Regressions.blocker1NoFabricatedFragmentOrStaleSha, true);
+    assert.equal(proof.negativeTestsProof.coordinatorRound2Regressions.blocker2ComplianceBlockerAuditComplete, true);
+    assert.equal(proof.negativeTestsProof.coordinatorRound2Regressions.blocker3NestedForbiddenKeys17to24Rejected409, true);
+    assert.equal(proof.negativeTestsProof.coordinatorRound2Regressions.blocker3BenignDepth25OverflowFailClosed409, true);
     if (process.env.P2_PROOF_OUT) {
       const { writeFileSync } = await import('node:fs');
       writeFileSync(process.env.P2_PROOF_OUT, JSON.stringify(proof, null, 2) + '\n', 'utf8');

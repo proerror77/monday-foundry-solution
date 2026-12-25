@@ -2,8 +2,11 @@
 // Reads the empirically audited `r28-factor-inventory.json` and real R28 worker bytes
 // to build governed `RegisterFactor`, `RegisterFactorVersion`, and `RecordModelFactorConsumption`
 // payloads strictly separating logical definitions, executable ASTs, transforms, and reference digests.
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { basename, dirname, isAbsolute, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   canonicalJsonBoundary,
   sha256HexBoundary,
@@ -12,12 +15,26 @@ import {
 import {
   computeCanonicalFactorDefinitionDigest,
   computeFactorVersionImmutabilityDigest,
+  detectInlineMatrixOrWeightBlob,
+  FACTOR_COMMIT_SHA_RE,
+  FACTOR_SHA256_RE,
 } from '../../solution-v3/handlers/factor-assets-validator.mjs';
 
 export const R28_INVENTORY_URL = new URL('./r28-factor-inventory.json', import.meta.url);
 export const R28_WORKER_URL = new URL('../pipeline_worker_r28_xs_dl_foundry.py', import.meta.url);
+export const R28_REPO_ROOT = resolve(dirname(fileURLToPath(R28_INVENTORY_URL)), '../..');
 export const R28_DATASET_FAMILY = 'monday.bybit_1h_oi_funding_183d.v1';
 export const R28_FACTOR_FAMILY = 'r28_xs_perp';
+const FABRICATED_FRAGMENT_RE = /#(?:tab_52|cs_z_26|ts_z_26)\b/i;
+
+export const ARM_CONSUMED_MATRIX_KEYS = Object.freeze({
+  arm0_zerofit_xs_ridge: ['tab_52'],
+  arm0b_purged_cv_xs_ridge: ['tab_52'],
+  arm1_lgbm_xs_3seed: ['tab_52'],
+  arm2_temporal_tcn_3seed: ['cs_z_26'],
+  arm3_xs_asset_transformer_3seed: ['cs_z_26', 'tab_52'],
+  arm4_hetero_xs_dl_lgbm_ensemble: ['cs_z_26', 'tab_52'],
+});
 
 export function loadR28FactorInventory() {
   return JSON.parse(readFileSync(R28_INVENTORY_URL, 'utf8'));
@@ -26,6 +43,224 @@ export function loadR28FactorInventory() {
 export function computeLiveR28WorkerSha256() {
   const bytes = readFileSync(R28_WORKER_URL);
   return createHash('sha256').update(bytes).digest('hex');
+}
+
+export function resolveLiveRepoCommitSha({ cwd = R28_REPO_ROOT } = {}) {
+  try {
+    const out = execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim().toLowerCase();
+    return FACTOR_COMMIT_SHA_RE.test(out) ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+function resolveLocalUriToPath(uri, baseDir = R28_REPO_ROOT) {
+  if (typeof uri !== 'string' || !uri.trim()) return null;
+  const trimmed = uri.trim();
+  if (FABRICATED_FRAGMENT_RE.test(trimmed)) return null;
+  if (trimmed.startsWith('file://')) {
+    if (trimmed.includes('#')) return null;
+    try {
+      return fileURLToPath(trimmed);
+    } catch {
+      return null;
+    }
+  }
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed) || trimmed.includes('#')) return null;
+  return isAbsolute(trimmed) ? trimmed : resolve(baseDir, trimmed);
+}
+
+function sha256FileHexJs(filePath) {
+  return createHash('sha256').update(readFileSync(filePath)).digest('hex');
+}
+
+/**
+ * JS mirror of `verify_r28_execution_manifest` — fails closed before V3 ingestion
+ * if any URI is unresolvable, any file SHA-256/byteSize mismatches, any unexecuted arm
+ * is listed as executed, or `arm2_temporal_tcn_3seed` binds `tab_52`.
+ */
+export function verifyR28ExecutionManifest(manifest, { baseDir = R28_REPO_ROOT, requireVerifiedCodeCommit = false } = {}) {
+  const errors = [];
+  const checkedMatrices = [];
+  const checkedArms = [];
+
+  const blobErr = detectInlineMatrixOrWeightBlob(manifest, 0, 24);
+  if (blobErr) {
+    return { ok: false, verificationStatus: 'failed', errors: [`reference_digest_only_violation:${blobErr}`], checkedMatrices, checkedArms };
+  }
+  if (manifest?.schema !== 'monday.r28_factor_lineage_manifest.v2') {
+    errors.push(`unsupported_schema:${manifest?.schema}`);
+  }
+  const recManifestDigest = manifest?.manifestDigest;
+  if (typeof recManifestDigest === 'string' && FACTOR_SHA256_RE.test(recManifestDigest)) {
+    const { manifestDigest: _omit, ...rest } = manifest;
+    const expected = sha256HexBoundary(canonicalJsonBoundary(rest));
+    if (expected !== recManifestDigest) {
+      errors.push(`manifest_digest_mismatch:expected=${expected}:got=${recManifestDigest}`);
+    }
+  } else {
+    errors.push('missing_or_invalid_manifest_digest');
+  }
+
+  // Verify code provenance
+  const cp = manifest?.codeProvenance ?? {};
+  const codePathCand = cp.resolvedCodePath || cp.codePath || '';
+  let codeFile = resolveLocalUriToPath(codePathCand, baseDir);
+  if ((!codeFile || !existsSync(codeFile)) && cp.codePath) {
+    const alt = resolve(R28_REPO_ROOT, cp.codePath);
+    if (existsSync(alt)) codeFile = alt;
+  }
+  if (!codeFile || !existsSync(codeFile)) {
+    errors.push(`code_path_unresolvable:${codePathCand}`);
+  } else if (!FACTOR_SHA256_RE.test(String(cp.codeDigest ?? ''))) {
+    errors.push('code_digest_missing_or_invalid');
+  } else {
+    const liveCodeSha = sha256FileHexJs(codeFile);
+    if (liveCodeSha !== String(cp.codeDigest).toLowerCase()) {
+      errors.push(`code_digest_mismatch:expected=${cp.codeDigest}:actual=${liveCodeSha}`);
+    }
+  }
+  if (requireVerifiedCodeCommit && (cp.codeProvenanceStatus !== 'verified' || !cp.codeCommitSha)) {
+    errors.push(`code_commit_unverified:${JSON.stringify(cp.unverifiedReasons ?? [])}`);
+  }
+
+  // Verify materialized matrices
+  const ev = manifest?.executionEvidence ?? {};
+  const mats = ev.materializedMatrices ?? {};
+  const matEntries = Object.entries(mats);
+  if (matEntries.length === 0) errors.push('no_materialized_matrices');
+  const verifiedMats = new Map();
+  for (const [mkey, mval] of matEntries) {
+    const uri = String(mval?.uri ?? '').trim();
+    const sha = String(mval?.sha256 ?? '').trim().toLowerCase();
+    if (FABRICATED_FRAGMENT_RE.test(uri)) {
+      errors.push(`matrix_fabricated_fragment_uri:${mkey}:${uri}`);
+      continue;
+    }
+    const mpath = resolveLocalUriToPath(uri, baseDir);
+    if (!mpath || !existsSync(mpath)) {
+      errors.push(`matrix_uri_unresolvable:${mkey}:${uri}`);
+      continue;
+    }
+    if (!FACTOR_SHA256_RE.test(sha)) {
+      errors.push(`matrix_invalid_sha256:${mkey}:${sha}`);
+      continue;
+    }
+    const liveSha = sha256FileHexJs(mpath);
+    const liveSize = statSync(mpath).size;
+    if (liveSize <= 0) {
+      errors.push(`matrix_empty_file:${mkey}`);
+      continue;
+    }
+    if (liveSha !== sha) {
+      errors.push(`matrix_digest_mismatch:${mkey}:expected=${sha}:actual=${liveSha}`);
+      continue;
+    }
+    if (mval.byteSize !== undefined && Number(mval.byteSize) !== liveSize) {
+      errors.push(`matrix_bytesize_mismatch:${mkey}:expected=${mval.byteSize}:actual=${liveSize}`);
+      continue;
+    }
+    verifiedMats.set(mkey, mval);
+    checkedMatrices.push(mkey);
+  }
+
+  // Verify executed arms & complete artifact lists
+  const execArms = Array.isArray(ev.executedArms) ? ev.executedArms : [];
+  if (execArms.length === 0) errors.push('no_executed_arms_in_execution_evidence');
+  for (const arm of execArms) {
+    const armName = String(arm?.armName ?? '<unknown>');
+    if (arm?.executed !== true) {
+      errors.push(`unexecuted_arm_in_executed_list:${armName}`);
+      continue;
+    }
+    const expectedKeys = ARM_CONSUMED_MATRIX_KEYS[armName];
+    const actualKeys = Array.isArray(arm.consumedMatrixKeys) ? arm.consumedMatrixKeys : [];
+    if (expectedKeys && JSON.stringify(actualKeys) !== JSON.stringify(expectedKeys)) {
+      errors.push(`arm_matrix_key_mismatch:${armName}`);
+    }
+    if (armName === 'arm2_temporal_tcn_3seed') {
+      if (JSON.stringify(actualKeys) !== JSON.stringify(['cs_z_26'])) {
+        errors.push(`tcn_arm_must_bind_cs_z_26_only:${JSON.stringify(actualKeys)}`);
+      }
+      const cfeats = Array.isArray(arm.consumedFeatureNames) ? arm.consumedFeatureNames : [];
+      if (cfeats.length !== 26 || !cfeats.every((f) => String(f).startsWith('cs_'))) {
+        errors.push(`tcn_arm_must_consume_26_cs_features:count=${cfeats.length}`);
+      }
+      if ((arm.consumedMatrixRefs ?? []).some((r) => r?.matrixKey === 'tab_52')) {
+        errors.push('tcn_arm_forbidden_tab_52_binding');
+      }
+    }
+    const refByKey = new Map((arm.consumedMatrixRefs ?? []).map((r) => [r.matrixKey, r]));
+    for (const mk of actualKeys) {
+      if (!verifiedMats.has(mk)) errors.push(`arm_missing_verified_matrix:${armName}:${mk}`);
+      else if (!refByKey.has(mk)) errors.push(`arm_missing_consumed_matrix_ref:${armName}:${mk}`);
+      else if (refByKey.get(mk).sha256 !== verifiedMats.get(mk).sha256 || refByKey.get(mk).uri !== verifiedMats.get(mk).uri) {
+        errors.push(`arm_matrix_ref_mismatch:${armName}:${mk}`);
+      }
+    }
+    const arts = Array.isArray(arm.artifacts) ? arm.artifacts : [];
+    if (arts.length === 0) {
+      errors.push(`arm_missing_artifacts:${armName}`);
+      continue;
+    }
+    let armOk = true;
+    for (const art of arts) {
+      const auri = String(art?.uri ?? '').trim();
+      const asha = String(art?.sha256 ?? '').trim().toLowerCase();
+      const apath = resolveLocalUriToPath(auri, baseDir);
+      if (!apath || !existsSync(apath)) {
+        errors.push(`artifact_uri_unresolvable:${armName}:${auri}`);
+        armOk = false;
+        continue;
+      }
+      if (!FACTOR_SHA256_RE.test(asha)) {
+        errors.push(`artifact_invalid_sha256:${armName}:${auri}`);
+        armOk = false;
+        continue;
+      }
+      const liveSha = sha256FileHexJs(apath);
+      const liveSize = statSync(apath).size;
+      if (liveSha !== asha) {
+        errors.push(`artifact_digest_mismatch:${armName}:${basename(apath)}`);
+        armOk = false;
+        continue;
+      }
+      if (art.byteSize !== undefined && Number(art.byteSize) !== liveSize) {
+        errors.push(`artifact_bytesize_mismatch:${armName}:${basename(apath)}`);
+        armOk = false;
+        continue;
+      }
+    }
+    if (armOk) {
+      const canonicalItems = arts
+        .map((a) => ({
+          uri: String(a.uri),
+          filename: String(a.filename || basename(String(a.uri))),
+          role: String(a.role || 'artifact'),
+          sha256: String(a.sha256).toLowerCase(),
+          byteSize: Number(a.byteSize),
+        }))
+        .sort((x, y) => (
+          x.filename.localeCompare(y.filename)
+          || x.uri.localeCompare(y.uri)
+          || x.role.localeCompare(y.role)
+        ));
+      const expectedBundle = sha256HexBoundary(canonicalJsonBoundary(canonicalItems));
+      if (arm.artifactBundleDigest !== expectedBundle) {
+        errors.push(`artifact_bundle_digest_mismatch:${armName}`);
+      } else {
+        checkedArms.push(armName);
+      }
+    }
+  }
+
+  return {
+    ok: errors.length === 0,
+    verificationStatus: errors.length === 0 ? 'verified' : 'failed',
+    errors,
+    checkedMatrices: checkedMatrices.sort(),
+    checkedArms: checkedArms.sort(),
+  };
 }
 
 /**
@@ -287,10 +522,10 @@ export function buildR28FactorVersionPayload(
     studyRef = undefined,
     datasetFamily = R28_DATASET_FAMILY,
     codeRepo = 'proerror77/monday-foundry-solution',
-    codeCommitSha = '848598a996ccd7b863bbca06b51c13620575d12f',
+    codeCommitSha = resolveLiveRepoCommitSha(),
     codePath = 'research-pipeline/pipeline_worker_r28_xs_dl_foundry.py',
     codeDigest = computeLiveR28WorkerSha256(),
-    featureMatrixRef = 'gs://monday-oi-research-2026/rsi-r5-dirA-180d/bybit_1h_oi_funding_183d_36sym.npz#tab_52',
+    featureMatrixRef,
     featureMatrixDigest,
     expressionKind = null,
     expressionAstOverride = undefined,
@@ -300,6 +535,15 @@ export function buildR28FactorVersionPayload(
     createdAt = knownAt,
   },
 ) {
+  if (!codeCommitSha) {
+    throw new Error('codeCommitSha is required when live git HEAD cannot be resolved (never use a stale hardcoded SHA default)');
+  }
+  if (typeof featureMatrixRef !== 'string' || !featureMatrixRef.trim()) {
+    throw new Error('featureMatrixRef is required (never synthesize a fabricated <raw.npz>#tab_52 URI)');
+  }
+  if (FABRICATED_FRAGMENT_RE.test(featureMatrixRef)) {
+    throw new Error(`Fabricated raw-dataset fragment URI is forbidden in featureMatrixRef: ${featureMatrixRef}`);
+  }
   const rustAst = buildRustFactorAstForR28Slug(rawFactor.canonicalSlug);
   const effExpressionKind = expressionKind ?? (rustAst ? 'rust_factor_ast' : 'python_panel_transform');
   const exprObj = expressionAstOverride !== undefined

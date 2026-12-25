@@ -54,6 +54,7 @@ const MAX_TRANSFORM_CONFIG_BYTES = 16_384;
 const MAX_HORIZON_MAPPING_BYTES = 8_192;
 const MAX_REF_URI_LEN = 512;
 const MAX_INLINE_NUMERIC_ARRAY_LEN = 32;
+export const MAX_FACTOR_JSON_NESTING_DEPTH = 24;
 const BASE64_BLOB_RE = /(?:data:[^;]+;base64,[A-Za-z0-9+/=]{32,}|^[A-Za-z0-9+/]{256,}={0,2}$)/;
 
 const FORBIDDEN_RAW_BLOB_KEYS = new Set([
@@ -172,30 +173,34 @@ function parseJsonObjectBounded(raw, maxLen, fieldName) {
   return { ok: true, code: 'ok', error: null, value: parsed };
 }
 
-function findForbiddenKeyRecursive(value, forbiddenSet, depth = 0) {
-  if (depth > 16 || value === null || value === undefined || typeof value !== 'object') return null;
+export function findForbiddenKeyRecursive(value, forbiddenSet, depth = 0, maxDepth = MAX_FACTOR_JSON_NESTING_DEPTH) {
+  if (value === null || value === undefined || typeof value !== 'object') return null;
+  if (depth > maxDepth) {
+    return { kind: 'nesting_depth_exceeded', depth, maxDepth };
+  }
   if (Array.isArray(value)) {
     for (const item of value) {
-      const hit = findForbiddenKeyRecursive(item, forbiddenSet, depth + 1);
+      const hit = findForbiddenKeyRecursive(item, forbiddenSet, depth + 1, maxDepth);
       if (hit) return hit;
     }
     return null;
   }
   for (const [k, v] of Object.entries(value)) {
-    if (forbiddenSet.has(k)) return k;
-    const hit = findForbiddenKeyRecursive(v, forbiddenSet, depth + 1);
+    if (forbiddenSet.has(k)) return { kind: 'forbidden_key', key: k, depth };
+    const hit = findForbiddenKeyRecursive(v, forbiddenSet, depth + 1, maxDepth);
     if (hit) return hit;
   }
   return null;
 }
 
-export function detectInlineMatrixOrWeightBlob(value, depth = 0, maxDepth = 24) {
-  if (depth > maxDepth) return 'excessive_nesting_depth';
+export function detectInlineMatrixOrWeightBlob(value, depth = 0, maxDepth = MAX_FACTOR_JSON_NESTING_DEPTH) {
   if (typeof value === 'string') {
     if (value.length > 4096) return 'oversized_inline_string';
     if (BASE64_BLOB_RE.test(value.trim())) return 'base64_blob_forbidden';
     return null;
   }
+  if (value === null || value === undefined || typeof value !== 'object') return null;
+  if (depth > maxDepth) return 'nesting_depth_exceeded';
   if (Array.isArray(value)) {
     const numericCount = value.filter((x) => typeof x === 'number').length;
     if (numericCount > MAX_INLINE_NUMERIC_ARRAY_LEN) {
@@ -244,17 +249,30 @@ export function validateReferenceUriOnly(raw, fieldName = 'ref') {
 export function validateFactorDefinitionSpecJson(raw) {
   const parsed = parseJsonObjectBounded(raw, MAX_DEFINITION_SPEC_BYTES, 'definitionSpecJson');
   if (!parsed.ok) return parsed;
-  const blobErr = detectInlineMatrixOrWeightBlob(parsed.value);
-  if (blobErr) return { ok: false, code: blobErr, error: `definitionSpecJson rejected: ${blobErr}`, value: null };
-  const forbiddenDefKey = findForbiddenKeyRecursive(parsed.value, DEFINITION_FORBIDDEN_CONFIG_KEYS);
-  if (forbiddenDefKey) {
+  const forbiddenDefHit = findForbiddenKeyRecursive(
+    parsed.value,
+    DEFINITION_FORBIDDEN_CONFIG_KEYS,
+    0,
+    MAX_FACTOR_JSON_NESTING_DEPTH,
+  );
+  if (forbiddenDefHit) {
+    if (forbiddenDefHit.kind === 'nesting_depth_exceeded') {
+      return {
+        ok: false,
+        code: 'nesting_depth_exceeded',
+        error: `definitionSpecJson exceeds max nesting depth ${forbiddenDefHit.maxDepth} (depth=${forbiddenDefHit.depth})`,
+        value: null,
+      };
+    }
     return {
       ok: false,
       code: 'transform_or_model_config_in_definition',
-      error: `Logical Factor definitionSpecJson must not contain transform/model config key "${forbiddenDefKey}"`,
+      error: `Logical Factor definitionSpecJson must not contain transform/model config key "${forbiddenDefHit.key}"`,
       value: null,
     };
   }
+  const blobErr = detectInlineMatrixOrWeightBlob(parsed.value, 0, MAX_FACTOR_JSON_NESTING_DEPTH);
+  if (blobErr) return { ok: false, code: blobErr, error: `definitionSpecJson rejected: ${blobErr}`, value: null };
   if (Object.keys(parsed.value).length === 1 && (Object.hasOwn(parsed.value, 'Terminal') || Object.hasOwn(parsed.value, 'Call'))) {
     return {
       ok: false,
@@ -310,25 +328,36 @@ export function validateFactorExpressionAstJson(expressionKind, expressionAstJso
   }
   const parsed = parseJsonObjectBounded(expressionAstJson, MAX_EXPRESSION_AST_BYTES, 'expressionAstJson');
   if (!parsed.ok) return parsed;
-  const blobErr = detectInlineMatrixOrWeightBlob(parsed.value);
-  if (blobErr) return { ok: false, code: blobErr, error: `expressionAstJson rejected: ${blobErr}`, value: null };
-  const forbiddenExprKey = findForbiddenKeyRecursive(parsed.value, PYTHON_EXPR_FORBIDDEN_STRATEGY_KEYS);
-  if (forbiddenExprKey) {
+  const forbiddenExprHit = findForbiddenKeyRecursive(
+    parsed.value,
+    PYTHON_EXPR_FORBIDDEN_STRATEGY_KEYS,
+    0,
+    MAX_FACTOR_JSON_NESTING_DEPTH,
+  );
+  if (forbiddenExprHit) {
+    if (forbiddenExprHit.kind === 'nesting_depth_exceeded') {
+      return {
+        ok: false,
+        code: 'nesting_depth_exceeded',
+        error: `expressionAstJson exceeds max nesting depth ${forbiddenExprHit.maxDepth} (depth=${forbiddenExprHit.depth})`,
+        value: null,
+      };
+    }
     return {
       ok: false,
       code: 'strategy_config_in_expression_ast',
-      error: `Strategy/model config key "${forbiddenExprKey}" cannot be placed in expressionAstJson`,
+      error: `Strategy/model config key "${forbiddenExprHit.key}" cannot be placed in expressionAstJson`,
       value: null,
     };
   }
+  const blobErr = detectInlineMatrixOrWeightBlob(parsed.value, 0, MAX_FACTOR_JSON_NESTING_DEPTH);
+  if (blobErr) return { ok: false, code: blobErr, error: `expressionAstJson rejected: ${blobErr}`, value: null };
   return { ok: true, code: 'ok', error: null, value: parsed.value };
 }
 
 export function validateFactorTransformConfigJson(raw) {
   const parsed = parseJsonObjectBounded(raw, MAX_TRANSFORM_CONFIG_BYTES, 'transformConfigJson');
   if (!parsed.ok) return parsed;
-  const blobErr = detectInlineMatrixOrWeightBlob(parsed.value);
-  if (blobErr) return { ok: false, code: blobErr, error: `transformConfigJson rejected: ${blobErr}`, value: null };
   const keys = Object.keys(parsed.value);
   if (keys.length === 1 && (keys[0] === 'Terminal' || keys[0] === 'Call')) {
     return {
@@ -338,15 +367,30 @@ export function validateFactorTransformConfigJson(raw) {
       value: null,
     };
   }
-  const forbiddenTransformKey = findForbiddenKeyRecursive(parsed.value, TRANSFORM_FORBIDDEN_MODEL_KEYS);
-  if (forbiddenTransformKey) {
+  const forbiddenTransformHit = findForbiddenKeyRecursive(
+    parsed.value,
+    TRANSFORM_FORBIDDEN_MODEL_KEYS,
+    0,
+    MAX_FACTOR_JSON_NESTING_DEPTH,
+  );
+  if (forbiddenTransformHit) {
+    if (forbiddenTransformHit.kind === 'nesting_depth_exceeded') {
+      return {
+        ok: false,
+        code: 'nesting_depth_exceeded',
+        error: `transformConfigJson exceeds max nesting depth ${forbiddenTransformHit.maxDepth} (depth=${forbiddenTransformHit.depth})`,
+        value: null,
+      };
+    }
     return {
       ok: false,
       code: 'model_or_strategy_config_in_transform_config',
-      error: `transformConfigJson must not contain model/strategy config key "${forbiddenTransformKey}"`,
+      error: `transformConfigJson must not contain model/strategy config key "${forbiddenTransformHit.key}"`,
       value: null,
     };
   }
+  const blobErr = detectInlineMatrixOrWeightBlob(parsed.value, 0, MAX_FACTOR_JSON_NESTING_DEPTH);
+  if (blobErr) return { ok: false, code: blobErr, error: `transformConfigJson rejected: ${blobErr}`, value: null };
   return { ok: true, code: 'ok', error: null, value: parsed.value };
 }
 
@@ -365,7 +409,29 @@ function parseHorizonHoursToken(token) {
 export function validateFactorHorizonMappingJson(raw) {
   const parsed = parseJsonObjectBounded(raw, MAX_HORIZON_MAPPING_BYTES, 'horizonMappingJson');
   if (!parsed.ok) return parsed;
-  const blobErr = detectInlineMatrixOrWeightBlob(parsed.value);
+  const forbiddenHorizonHit = findForbiddenKeyRecursive(
+    parsed.value,
+    TRANSFORM_FORBIDDEN_MODEL_KEYS,
+    0,
+    MAX_FACTOR_JSON_NESTING_DEPTH,
+  );
+  if (forbiddenHorizonHit) {
+    if (forbiddenHorizonHit.kind === 'nesting_depth_exceeded') {
+      return {
+        ok: false,
+        code: 'nesting_depth_exceeded',
+        error: `horizonMappingJson exceeds max nesting depth ${forbiddenHorizonHit.maxDepth} (depth=${forbiddenHorizonHit.depth})`,
+        value: null,
+      };
+    }
+    return {
+      ok: false,
+      code: 'model_or_strategy_config_in_horizon_mapping',
+      error: `horizonMappingJson must not contain model/strategy config key "${forbiddenHorizonHit.key}"`,
+      value: null,
+    };
+  }
+  const blobErr = detectInlineMatrixOrWeightBlob(parsed.value, 0, MAX_FACTOR_JSON_NESTING_DEPTH);
   if (blobErr) return { ok: false, code: blobErr, error: `horizonMappingJson rejected: ${blobErr}`, value: null };
   const obj = parsed.value;
   if (typeof obj.barInterval !== 'string' || !Number.isFinite(parseHorizonHoursToken(obj.barInterval))) {

@@ -1,10 +1,10 @@
 {
   "schema": "monday.v3.p2_r28_factor_assets_proof.v1",
-  "executedAt": "2026-12-25T15:48:17.284Z",
+  "executedAt": "2026-12-25T16:13:04.490Z",
   "historicalFacts": {
     "workerPath": "research-pipeline/pipeline_worker_r28_xs_dl_foundry.py",
     "workerSha256PreP2": "a72b3c6711246b9b1455de00eb986dcafdbe6936534a4fee673de8df3b49f844",
-    "workerSha256PostP2": "46981bb5ce94b4007dff7994b8960ef3d5830c9360ea1b51d54b67561ffcf281",
+    "workerSha256PostP2": "21433a843ff1f6a1e20957678982ec7a139c1fd5b846c29776b61985a643d80a",
     "pinnedDatasetGcsUri": "gs://monday-oi-research-2026/rsi-r5-dirA-180d/bybit_1h_oi_funding_183d_36sym.npz",
     "pinnedDatasetSha256": "955cf242620bc18fe600392940ec04f72b0c7d9cd1fb46d7d59138a967d76e03",
     "sealedHoldoutFromUtc": "2026-12-08T00:00:00Z",
@@ -25,7 +25,7 @@
       {
         "id": "r28-disc-1-arm-count",
         "severity": "medium",
-        "summary": "Module docstring claims '5 Controlled Non-Rigid Continuous Portfolio Arms' (lines 11-17), whereas main() (post-P2 lines 1021-1037, pre-P2 lines 955-971) actually defines and evaluates 6 arms by adding arm0b_purged_cv_xs_ridge (ridge_purged_inner_cv)."
+        "summary": "Module docstring claims '5 Controlled Non-Rigid Continuous Portfolio Arms' (lines 11-17), whereas main() (post-P2 lines 1030-1046, pre-P2 lines 955-971) actually defines and evaluates 6 arms by adding arm0b_purged_cv_xs_ridge (ridge_purged_inner_cv)."
       },
       {
         "id": "r28-disc-2-model-matrix-consumption",
@@ -40,7 +40,7 @@
       {
         "id": "r28-disc-4-xstfm-val-callsite-bug",
         "severity": "high",
-        "summary": "Pre-P2 pipeline_worker_r28_xs_dl_foundry.py:1057 omitted the required tab_52 argument in predict_xstfm_slice(mdl_xs, feats['cs_z_26'], va_lo, va_hi, device) (signature at post-P2 line 727 requires 6 args); fixed in P2 at post-P2 line 1126 to pass feats['tab_52'] cleanly."
+        "summary": "Pre-P2 pipeline_worker_r28_xs_dl_foundry.py:1057 omitted the required tab_52 argument in predict_xstfm_slice(mdl_xs, feats['cs_z_26'], va_lo, va_hi, device) (signature at post-P2 line 727 requires 6 args); fixed in P2 at post-P2 line 1135 to pass feats['tab_52'] cleanly."
       },
       {
         "id": "r28-disc-5-sibling-ablation-extras",
@@ -49,11 +49,295 @@
       }
     ],
     "honestArtifactGaps": [
-      "No local non-sealed R28 Colab GPU output JSON (`aip_job_output.json`), `shadow_manifest_r28.json`, or `bybit_1h_oi_funding_183d_36sym.npz` exists in this isolated workspace; therefore no historical R28 model performance metrics or real Colab bundle SHA-256 digests are backfilled or fabricated.",
-      "All E2E EvaluationReport metrics and feature/model SHA-256 digests in this isolated Docker proof are explicitly tagged as isolated governed replay fixtures (`newGovernedReplayConfig`) anchored to real audited R28 code definitions, live worker `codeDigest`, and canonical transform/horizon contracts."
+      "Stage 2A metadata-only audit confirmed NO pre-sliced strictly non-sealed R28 Bybit 1h dataset shard exists on GCS or locally; the only R28 dataset (`gs://monday-oi-research-2026/rsi-r5-dirA-180d/bybit_1h_oi_funding_183d_36sym.npz`, 3,430,825 bytes) is a monolithic 2026-06-01..2026-12-01 archive overlapping protected October/November windows and R28 walk-forward OOS months (2026-09, 2026-10, 2026-11).",
+      "Under compliance redlines, ZERO restricted/monolithic files were downloaded, ZERO fake market data or real performance metrics were fabricated, and ZERO paid cloud GPUs were provisioned.",
+      "All isolated Docker E2E EvaluationReport metrics and matrix/model digests below are explicitly labeled `syntheticIsolatedContractFixtures` proving V3 schema/guard/MAC/PIT/immutability/lineage contracts against real audited R28 code definitions and live worker `codeDigest`."
     ]
   },
-  "newGovernedReplayConfig": {
+  "complianceBlockerReport": {
+    "case": "Case B",
+    "status": "blocked_no_compliant_pre_sliced_r28_shard",
+    "auditedAtUtc": "2026-12-25T16:02:00.000Z",
+    "zeroRestrictedDataBytesDownloaded": true,
+    "protectedWindowsAudit": [
+      {
+        "splitId": "oi-vol-sequence-wf",
+        "source": "evidence/2026-12-studies.json",
+        "role": "walk_forward_oos",
+        "marking": "FOLD_VALIDATION",
+        "datasetFamily": "monday.binance_5m_oi_vol.v1",
+        "rangeFrom": "2026-09-01T00:00:00.000Z",
+        "rangeTo": "2026-10-31T23:59:59.000Z"
+      },
+      {
+        "splitId": "r28-wf-fold1-oos-2026-09",
+        "source": "research-pipeline/pipeline_worker_r28_xs_dl_foundry.py:78",
+        "role": "walk_forward_oos",
+        "marking": null,
+        "datasetFamily": "monday.bybit_1h_oi_funding_183d.v1",
+        "rangeFrom": "2026-09-01T00:00:00.000Z",
+        "rangeTo": "2026-10-01T00:00:00.000Z"
+      },
+      {
+        "splitId": "src:split:r31-val-30d-oct",
+        "source": "solution-v3/handlers/guards.mjs & quarantine.mjs",
+        "role": "validation",
+        "marking": "FOLD_VALIDATION",
+        "datasetFamily": "monday.bybit_1m_183d.v1",
+        "rangeFrom": "2026-09-30T00:00:00.000Z",
+        "rangeTo": "2026-10-31T00:00:00.000Z"
+      },
+      {
+        "splitId": "r28-wf-fold2-oos-2026-10",
+        "source": "research-pipeline/pipeline_worker_r28_xs_dl_foundry.py:79",
+        "role": "walk_forward_oos",
+        "marking": null,
+        "datasetFamily": "monday.bybit_1h_oi_funding_183d.v1",
+        "rangeFrom": "2026-10-01T00:00:00.000Z",
+        "rangeTo": "2026-11-01T00:00:00.000Z"
+      },
+      {
+        "splitId": "oi-vol-sequence-nov-untouched",
+        "source": "live-local-foundry MondayV2 (127.0.0.1:4780)",
+        "role": "holdout",
+        "marking": "SEALED_HOLDOUT",
+        "datasetFamily": "monday.binance_5m_oi_vol.v1",
+        "rangeFrom": "2026-11-01T00:00:00.000Z",
+        "rangeTo": "2026-11-30T23:59:59.999Z"
+      },
+      {
+        "splitId": "src:research:split:oi-vol:holdout",
+        "source": "solution-v3/handlers/guards.mjs & quarantine.mjs",
+        "role": "holdout",
+        "marking": null,
+        "datasetFamily": "monday.binance_5m_oi_vol.v1",
+        "rangeFrom": "2026-11-01T00:00:00.000Z",
+        "rangeTo": "2026-11-30T23:59:59.000Z"
+      },
+      {
+        "splitId": "src:split:r31-oos-30d-nov",
+        "source": "solution-v3/handlers/guards.mjs & quarantine.mjs",
+        "role": "contaminated_inner_dev",
+        "marking": "FOLD_VALIDATION",
+        "datasetFamily": "monday.bybit_1m_183d.v1",
+        "rangeFrom": "2026-11-01T00:00:00.000Z",
+        "rangeTo": "2026-11-30T22:55:00.000Z"
+      },
+      {
+        "splitId": "r28-wf-fold3-oos-2026-11",
+        "source": "research-pipeline/pipeline_worker_r28_xs_dl_foundry.py:80",
+        "role": "walk_forward_oos",
+        "marking": null,
+        "datasetFamily": "monday.bybit_1h_oi_funding_183d.v1",
+        "rangeFrom": "2026-11-01T00:00:00.000Z",
+        "rangeTo": "2026-12-01T00:00:00.000Z"
+      },
+      {
+        "splitId": "src:split-rsi-r7-sealed-holdout-1207-20261207",
+        "source": "live-local-foundry MondayV2 (127.0.0.1:4780)",
+        "role": "holdout",
+        "marking": "SEALED_HOLDOUT",
+        "datasetFamily": null,
+        "rangeFrom": "2026-12-01T00:00:00.000Z",
+        "rangeTo": "2026-12-07T14:00:00.000Z"
+      },
+      {
+        "splitId": "src:split:r31-inner-dev-dec1-7",
+        "source": "solution-v3/handlers/guards.mjs & quarantine.mjs",
+        "role": "inner_dev",
+        "marking": "FOLD_VALIDATION",
+        "datasetFamily": "monday.bybit_1m_dec1_7.v1",
+        "rangeFrom": "2026-12-01T00:00:00.000Z",
+        "rangeTo": "2026-12-07T14:00:00.000Z"
+      },
+      {
+        "splitId": "claim:rsi-r23-sealed-20261208-20261215",
+        "source": "live-local-foundry MondayV2 (127.0.0.1:4780)",
+        "role": "holdout",
+        "marking": "SEALED_HOLDOUT",
+        "datasetFamily": null,
+        "rangeFrom": "2026-12-08T00:00:00.000Z",
+        "rangeTo": "2026-12-15T04:00:00.000Z"
+      },
+      {
+        "splitId": "gov:split:dec-2026-sealed-holdout",
+        "source": "solution-v3/handlers/guards.mjs & quarantine.mjs",
+        "role": "holdout",
+        "marking": "SEALED_HOLDOUT",
+        "datasetFamily": null,
+        "rangeFrom": "2026-12-08T00:00:00.000Z",
+        "rangeTo": "2026-12-15T23:59:59.000Z"
+      },
+      {
+        "splitId": "src:split:r31-sealed-holdout-dec08-15",
+        "source": "solution-v3/handlers/guards.mjs & quarantine.mjs",
+        "role": "holdout",
+        "marking": "SEALED_HOLDOUT",
+        "datasetFamily": "monday.bybit_1m_183d.v1",
+        "rangeFrom": "2026-12-08T00:00:00.000Z",
+        "rangeTo": "2026-12-15T04:00:00.000Z"
+      },
+      {
+        "splitId": "src:research:split:r30-l2:holdout",
+        "source": "solution-v3/handlers/guards.mjs & quarantine.mjs",
+        "role": "holdout",
+        "marking": null,
+        "datasetFamily": "monday.bybit_l2_ofp.v1",
+        "rangeFrom": "2026-12-08T00:00:00.000Z",
+        "rangeTo": "2026-12-31T23:59:59.000Z"
+      },
+      {
+        "splitId": "src:split:r28-sealed-holdout-from-2026-12-08",
+        "source": "research-pipeline/pipeline_worker_r28_xs_dl_foundry.py:59",
+        "role": "sealed_holdout",
+        "marking": "SEALED_HOLDOUT",
+        "datasetFamily": "monday.bybit_1h_oi_funding_183d.v1",
+        "rangeFrom": "2026-12-08T00:00:00.000Z",
+        "rangeTo": "2026-12-31T23:59:59.000Z"
+      },
+      {
+        "splitId": "src:split:funding-outerloop-20261223..20261225:*",
+        "source": "solution-v3/handlers/guards.mjs & quarantine.mjs",
+        "role": "sealed_holdout_and_contaminated_inner_dev",
+        "marking": "SEALED_HOLDOUT",
+        "datasetFamily": "monday.funding_lake.v1",
+        "rangeFrom": "2026-12-20T21:43:56.103Z",
+        "rangeTo": "2026-12-25T01:43:49.109Z"
+      }
+    ],
+    "checkedGcsObjects": [
+      {
+        "uri": "gs://monday-oi-research-2026/rsi-r5-dirA-180d/bybit_1h_oi_funding_183d_36sym.npz",
+        "sizeBytes": 3430825,
+        "sha256FromMeta": "955cf242620bc18fe600392940ec04f72b0c7d9cd1fb46d7d59138a967d76e03",
+        "dateSpanUtc": [
+          "2026-06-01T00:00:00Z",
+          "2026-12-01T00:00:00Z"
+        ],
+        "downloaded": false,
+        "exclusionReason": "excluded_monolithic_overlaps_protected_window: single monolithic .npz spans 2026-06-01..2026-12-01, directly containing protected Oct/Nov windows (src:split:r31-val-30d-oct, src:split:r31-oos-30d-nov, oi-vol-sequence-nov-untouched) and R28 walk-forward OOS months 2026-09/2026-10/2026-11"
+      },
+      {
+        "uri": "gs://monday-oi-research-2026/foundry-models/monday-xs-dl-4h/04e5b567fadfc37eed88f9d7c5c71b33a68ae5d46ac5486c735d15e30bd5cdfb.tar.gz",
+        "sizeBytes": 1321295,
+        "createdUtc": "2026-12-16T03:25:44Z",
+        "downloaded": false,
+        "exclusionReason": "excluded_historical_bundle_trained_on_monolithic_nov_window_unverified_provenance: frozen model tarball trained/validated across 2026-06-01..2026-12-01 (including Nov OOS), not a pre-sliced non-sealed feature shard, and 0 verified R28 Experiment/Evidence records exist in local MondayV2"
+      },
+      {
+        "uri": "gs://monday-oi-research-2026/rsi-r3-wick-180d/bybit_1m_183d_48sym.npz",
+        "sizeBytes": 118616157,
+        "dateSpanUtc": [
+          "2026-06-01T00:00:00Z",
+          "2026-12-01T00:00:00Z"
+        ],
+        "downloaded": false,
+        "exclusionReason": "excluded_monolithic_overlaps_protected_window: 1m monolithic dataset spanning Oct/Nov protected windows"
+      },
+      {
+        "uri": "gs://monday-oi-research-2026/cross-cycle-24m/xs_macro_panel_24m.npz",
+        "sizeBytes": 127261538,
+        "dateSpanUtc": [
+          "2024-12..2026-12"
+        ],
+        "downloaded": false,
+        "exclusionReason": "excluded_monolithic_overlaps_protected_window: monolithic 24m archive overlapping Nov/Dec protected windows"
+      },
+      {
+        "uri": "gs://monday-oi-research-2026/cross-cycle-24m/squeeze_monster_24m.npz",
+        "sizeBytes": 69966808,
+        "dateSpanUtc": [
+          "2024-12..2026-12"
+        ],
+        "downloaded": false,
+        "exclusionReason": "excluded_monolithic_overlaps_protected_window: monolithic 24m archive overlapping Nov/Dec protected windows"
+      },
+      {
+        "uri": "gs://monday-oi-research-2026/oi-vol-study-pit-v2/panel/aligned_5m_panel.parquet",
+        "sizeBytes": 148086737,
+        "dateSpanUtc": [
+          "2026-07-23",
+          "2026-11-30"
+        ],
+        "downloaded": false,
+        "exclusionReason": "excluded_monolithic_overlaps_protected_window: includes Nov 2026 holdout (2026-11-01..2026-11-30) and is Binance 5m schema, not R28 Bybit 1h schema"
+      },
+      {
+        "uri": "gs://monday-oi-research-2026/oi-vol-study-pit-v2/dev/dev_pre_holdout.seqbin.gz",
+        "sizeBytes": 141146907,
+        "dateSpanUtc": [
+          "2026-08-01",
+          "2026-10-31"
+        ],
+        "downloaded": false,
+        "exclusionReason": "excluded_wrong_schema_and_overlaps_fold_validation: Binance 5m 22-channel seqbin incompatible with R28 36-symbol 1h OHLCV+OI+funding+premium inputs and overlaps oi-vol-sequence-wf / r31-val-30d-oct FOLD_VALIDATION"
+      },
+      {
+        "uri": "gs://monday-oi-research-2026/market_raw/2026-12-01..2026-12-25/",
+        "sizeBytes": 739423364068,
+        "dateSpanUtc": [
+          "2026-12-01T16:00:00Z",
+          "2026-12-25T23:59:59Z"
+        ],
+        "downloaded": false,
+        "exclusionReason": "excluded_overlaps_dec_protected_windows_and_wrong_schema: all Dec 1-7 overlap r7/r31 Dec1-7 holdout/FOLD_VALIDATION and >=Dec 8 overlap global SEALED_HOLDOUT"
+      },
+      {
+        "uri": "gs://monday-oi-research-2026/funding_lake/2026-12-17..2026-12-25.ndjson.gz",
+        "sizeBytes": 388727085,
+        "dateSpanUtc": [
+          "2026-12-17T17:09:39Z",
+          "2026-12-25T15:11:33Z"
+        ],
+        "downloaded": false,
+        "exclusionReason": "excluded_wrong_schema_and_overlaps_funding_protected_windows: funding-only lake lacking R28 OHLCV/OI/premium 1h bars and overlapping funding_lake sealed_holdout windows"
+      },
+      {
+        "uri": "gs://monday-oi-research-2026/microstructure-dl-v1/bybit_bn_micro_*_5s_5d_36sym*.npz",
+        "sizeBytes": 304973527,
+        "dateSpanUtc": [
+          "2026-12 (5d 5s window)"
+        ],
+        "downloaded": false,
+        "exclusionReason": "excluded_wrong_schema_and_dec_window: 5-second microstructure arrays in Dec window, incompatible with R28 1h 168h-lookback factors"
+      },
+      {
+        "uri": "gs://monday-oi-research-2026/rsi-r7-sealed-1207/, rsi-r23-sealed-1208-1215/, rsi-r37-sealed-holdout-final/",
+        "sizeBytes": null,
+        "dateSpanUtc": [
+          "2026-12-01.."
+        ],
+        "downloaded": false,
+        "exclusionReason": "excluded_sealed_holdout_readonly_tier: never listed or accessed"
+      }
+    ],
+    "checkedLocalPaths": [
+      {
+        "path": "http://127.0.0.1:4780 (MondayV2 read-only)",
+        "result": "17 ValidationSplits audited (including oi-vol-sequence-nov-untouched Nov holdout, r7 Dec1-7 holdout, r23 Dec8-15 holdout); 0 R28 Experiment/Evidence records found; MondayV3 denied on local host."
+      },
+      {
+        "path": "/tmp/mon-90864c4b/",
+        "result": "Contains only Dec 20-25 funding_lake outerloop JSON/splits; zero R28 Bybit 1h data."
+      },
+      {
+        "path": "~/.config/monday/market-snapshots/",
+        "result": "Contains only 2026-12-15 live Foundry market ontology metadata snapshots; zero R28 OHLCV/OI panel data."
+      },
+      {
+        "path": "~/.cache/ and /tmp/",
+        "result": "Zero cached Bybit 1h / R28 .npz files present locally."
+      },
+      {
+        "path": "research-pipeline/",
+        "result": "Contains R28 worker source & factor lineage scripts only; zero local R28 market data shards."
+      }
+    ],
+    "exactComplianceBlocker": "No pre-sliced strictly non-sealed Bybit 1h 36-symbol train/inner_dev shard exists without downloading monolithic `bybit_1h_oi_funding_183d_36sym.npz` (2026-06-01..2026-12-01), which embeds protected October/November holdout and FOLD_VALIDATION windows.",
+    "requiredRemediation": "Have an authorized offline/evaluator pipeline produce and publish a pre-cut non-sealed shard (e.g. `bybit_1h_oi_funding_pre202609_train_innerdev_36sym.npz` covering strictly 2026-06-01T00:00:00Z..2026-08-31T23:59:59Z with 24h purge margin before 2026-09-01 / 2026-09-30 protected windows) with verified SHA-256 manifest before running a real local-CPU R28 execution."
+  },
+  "syntheticIsolatedContractFixtures": {
+    "note": "STRICTLY SYNTHETIC ISOLATED DOCKER CONTRACT FIXTURES — NOT REAL R28 MARKET PERFORMANCE METRICS. Anchored to real audited R28 code definitions and live worker codeDigest.",
     "datasetFamily": "monday.bybit_1h_oi_funding_183d.v1",
     "studyId": "gov:study:p2-r28-factor-assets",
     "trainSplitId": "gov:split:p2-r28-train-2026-06-08",
@@ -82,17 +366,17 @@
     "factorVersions": [
       {
         "factorVersionId": "gov:factor-version:r28_ret_4h:1.0.0",
-        "immutabilityDigest": "6b2a193c7c07efeb25cd2c168670d55c12d59b30ff45feec19f3a9b3aa899cd7",
+        "immutabilityDigest": "77c8447fe14586ac146c36c1d23a8b12c82186a61b6ee33711e61fff5f47a8b9",
         "lifecycleStateAtBaseline": "evaluated_supported"
       },
       {
         "factorVersionId": "gov:factor-version:r28_ret_4h:0.9.0-falsified",
-        "immutabilityDigest": "a39e4d04f7a910c4e497482267da598ff4e89c0328c0eebc36b71d92348d28c1",
+        "immutabilityDigest": "b99842e941fc106e383ef5802667cea40caec462a733574db8a13a41906868d9",
         "lifecycleStateAtBaseline": "falsified_retained"
       },
       {
         "factorVersionId": "gov:factor-version:r28_oi_x_ret_24h:1.0.0",
-        "immutabilityDigest": "e434728a75e7b9a508c50e5bc2b3018b0cc6d754d99af59fbcdf35cbf0b5dd28",
+        "immutabilityDigest": "47ef7280ca66e802158b3f0455d0b1f5072266282ea12856540872beda7e9862",
         "lifecycleStateAtBaseline": "registered"
       }
     ],
@@ -200,6 +484,12 @@
       "p1_1_versionBeforeParentKnownAtRejected409": true,
       "p1_1_consumptionReplayMetadataDriftRejected409": true,
       "p1_2_recursiveConfigSeparationAndMixedMatrixVectorRejected409": true
+    },
+    "coordinatorRound2Regressions": {
+      "blocker1NoFabricatedFragmentOrStaleSha": true,
+      "blocker2ComplianceBlockerAuditComplete": true,
+      "blocker3NestedForbiddenKeys17to24Rejected409": true,
+      "blocker3BenignDepth25OverflowFailClosed409": true
     }
   }
 }
