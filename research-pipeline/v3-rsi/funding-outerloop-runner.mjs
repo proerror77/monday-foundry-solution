@@ -243,9 +243,58 @@ export function buildStudyCreatePayload({
 }
 
 /**
+ * Canonical pre-fixed unguided default configuration for Funding Carry outer-loop runs
+ * (used when `RecommendNextResearchAxis` is bypassed / disabled as the unguided baseline).
+ */
+export const PRE_FIXED_UNGUIDED_FUNDING_CONFIG = Object.freeze({
+  source: 'pre_fixed_unguided_funding_default',
+  paradigm: 'cross_arb_carry',
+  hypothesisAxis: 'cost_decision_rule',
+  researchAllocationMode: 'unguided_control',
+  usesRecommendNextResearchAxis: false,
+});
+
+/**
+ * Pure builder for the pre-fixed unguided baseline execution input (no Bandit call).
+ */
+export function buildPreFixedUnguidedFundingStudyInput({
+  studyId,
+  cycleStamp,
+  splits,
+  snapshotRefId,
+  baselineProgramRef,
+  rawDirectives = [],
+  paradigm = PRE_FIXED_UNGUIDED_FUNDING_CONFIG.paradigm,
+  targetThreshold = 5.0,
+}) {
+  const built = buildStudyCreatePayload({
+    studyId,
+    cycleStamp,
+    splits,
+    snapshotRefId,
+    rawDirectives,
+    paradigm,
+    hypothesisAxis: PRE_FIXED_UNGUIDED_FUNDING_CONFIG.hypothesisAxis,
+    researchAllocationMode: PRE_FIXED_UNGUIDED_FUNDING_CONFIG.researchAllocationMode,
+    targetThreshold,
+    rationale: 'Pre-fixed unguided control baseline (RecommendNextResearchAxis bypassed).',
+  });
+  return {
+    source: PRE_FIXED_UNGUIDED_FUNDING_CONFIG.source,
+    paradigm,
+    hypothesisAxis: PRE_FIXED_UNGUIDED_FUNDING_CONFIG.hypothesisAxis,
+    researchAllocationMode: PRE_FIXED_UNGUIDED_FUNDING_CONFIG.researchAllocationMode,
+    baselineProgramRef,
+    usesRecommendNextResearchAxis: false,
+    studyPayload: built.payload,
+    eligibleDirectiveIds: built.eligibleDirectiveIds,
+  };
+}
+
+/**
  * Pure Research-Agent consumer of `RecommendNextResearchAxis` + `ListEligibleResearchDirectives`.
  * Produces the concrete next-round execution input (`CreateStudy` payload, `baselineProgramRef`,
- * clean directive refs, decision rationale) AND an explicit unguided baseline comparison (`无引导对照`).
+ * clean directive refs, decision rationale) AND an honest comparison against `PRE_FIXED_UNGUIDED_FUNDING_CONFIG`.
  */
 export function buildNextStudyExecutionInputFromRecommendation({
   recommendation,
@@ -255,9 +304,9 @@ export function buildNextStudyExecutionInputFromRecommendation({
   splits,
   snapshotRefId,
   baselineProgramRef,
-  paradigm = 'cross_arb_carry',
+  paradigm = PRE_FIXED_UNGUIDED_FUNDING_CONFIG.paradigm,
   targetThreshold = 5.0,
-  unguidedBaselineAxis = 'cost_decision_rule',
+  unguidedBaselineAxis = PRE_FIXED_UNGUIDED_FUNDING_CONFIG.hypothesisAxis,
 }) {
   if (!recommendation || typeof recommendation.recommendedAxis !== 'string' || typeof recommendation.recommendedAllocationMode !== 'string') {
     throw new Error('RecommendNextResearchAxis response must provide recommendedAxis and recommendedAllocationMode');
@@ -278,14 +327,33 @@ export function buildNextStudyExecutionInputFromRecommendation({
     rationale: recommendation.rationale ?? null,
   });
 
+  const unguidedStudy = buildPreFixedUnguidedFundingStudyInput({
+    studyId: `${studyId}:unguided-control`,
+    cycleStamp,
+    splits,
+    snapshotRefId,
+    baselineProgramRef,
+    rawDirectives: eligibleDirectives,
+    paradigm,
+    targetThreshold,
+  });
   const unguidedBaseline = {
-    source: 'static_unguided_default_without_bandit',
+    source: PRE_FIXED_UNGUIDED_FUNDING_CONFIG.source,
     paradigm,
     hypothesisAxis: unguidedBaselineAxis,
-    researchAllocationMode: 'unguided_control',
+    researchAllocationMode: PRE_FIXED_UNGUIDED_FUNDING_CONFIG.researchAllocationMode,
     baselineProgramRef,
     usesRecommendNextResearchAxis: false,
+    studyPayloadSummary: {
+      hypothesisAxis: unguidedBaselineAxis,
+      researchAllocationMode: unguidedStudy.researchAllocationMode,
+      datasetFamily: unguidedStudy.studyPayload.datasetFamily,
+      addressedDirectiveRefs: unguidedStudy.eligibleDirectiveIds,
+    },
   };
+  const selectedAxisStats = Array.isArray(recommendation.axes)
+    ? (recommendation.axes.find((a) => a.axis === recommendation.recommendedAxis) ?? null)
+    : null;
 
   return {
     consumedFunction: 'RecommendNextResearchAxis',
@@ -309,9 +377,14 @@ export function buildNextStudyExecutionInputFromRecommendation({
         researchAllocationMode: recommendation.recommendedAllocationMode,
         baselineProgramRef,
         usesRecommendNextResearchAxis: true,
+        selectedAxisStats,
+        recalledFeedbackCount: (recommendation.recalledFeedbackIds ?? []).length,
+        eligibleDirectiveIds: built.eligibleDirectiveIds,
+        rationale: recommendation.rationale ?? '',
       },
       axisDiffersFromUnguided: recommendation.recommendedAxis !== unguidedBaseline.hypothesisAxis,
       allocationModeDiffersFromUnguided: recommendation.recommendedAllocationMode !== unguidedBaseline.researchAllocationMode,
+      banditEvidenceBacked: true,
     },
   };
 }
@@ -323,7 +396,7 @@ export function buildNextStudyExecutionInputFromRecommendation({
  */
 export async function selectNextFundingStudyInput({
   foundryClient,
-  paradigm = 'cross_arb_carry',
+  paradigm = PRE_FIXED_UNGUIDED_FUNDING_CONFIG.paradigm,
   asOf = new Date().toISOString(),
   explorationWeight = 1.0,
   controlArmRatio = 0.25,
@@ -334,7 +407,7 @@ export async function selectNextFundingStudyInput({
   snapshotRefId,
   baselineProgramRef,
   targetThreshold = 5.0,
-  unguidedBaselineAxis = 'cost_decision_rule',
+  unguidedBaselineAxis = PRE_FIXED_UNGUIDED_FUNDING_CONFIG.hypothesisAxis,
 }) {
   if (!foundryClient || typeof foundryClient.call !== 'function') {
     throw new Error('selectNextFundingStudyInput requires a Foundry client with .call()');

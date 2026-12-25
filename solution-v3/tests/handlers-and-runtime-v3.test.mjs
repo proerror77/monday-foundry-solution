@@ -4375,7 +4375,6 @@ test('P0 Research Feedback Closed Loop: mandatory Study axes, research vs tradin
     splits: planNonSlidingFundingSplits(),
     snapshotRefId: 'funding-lake-f499cc17caa77b53',
     baselineProgramRef: 'gov:prog:fund-anchor',
-    unguidedBaselineAxis: 'horizon',
   });
   assert.ok(calledFns.includes('RecommendNextResearchAxis'));
   assert.ok(calledFns.includes('ListEligibleResearchDirectives'));
@@ -4832,7 +4831,7 @@ test('MondayV3 P0 Fix Round 1: All 2 P0 + 4 P1 + 3 P2 blind review negative regr
     studyRef: 'gov:study:p23',
     splitRef: 'src:split:p23-dev',
     conclusion: 'does_not_meet',
-    metrics: { grossAccountingBasis: 'pre_all_costs', grossReturnBps: 12, netReturnBps: 2, realizedSlippageBps: 2 },
+    metrics: { grossAccountingBasis: 'pre_all_costs', grossReturnBps: 12, netReturnBps: 2, meanNetBps: 2, realizedSlippageBps: 2, maxDrawdownPct: 1 },
     costBreakdown: { coverage: 'complete', venueFeeBps: 8, slippageBps: 2, totalCostBps: 10 },
     markings: [],
     dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
@@ -4865,4 +4864,426 @@ test('MondayV3 P0 Fix Round 1: All 2 P0 + 4 P1 + 3 P2 blind review negative regr
     /meets_objectives/i,
     'P2-3: ConfirmTradingDecisionOutcome must reject assessment=supported when EvaluationReport conclusion !== meets_objectives',
   );
+});
+
+test('MondayV3 P0 Fix Round 2 (Mike P1-1 & P1-3): Strict uniform lineage binding, anti-observation-metric-spoofing, and honest pre-fixed unguided comparison', async () => {
+  const {
+    PRE_FIXED_UNGUIDED_FUNDING_CONFIG,
+    buildPreFixedUnguidedFundingStudyInput,
+    planNonSlidingFundingSplits,
+    selectNextFundingStudyInput,
+  } = await import('../../research-pipeline/v3-rsi/funding-outerloop-runner.mjs');
+
+  const g = mockGraph({
+    'Study:gov:study:m1': {
+      studyId: 'gov:study:m1',
+      paradigm: 'cross_arb_carry',
+      hypothesisAxis: 'cost_decision_rule',
+      researchAllocationMode: 'bandit_guided',
+      datasetFamily: 'monday.funding_lake.v1',
+      state: 'active',
+    },
+    'Study:gov:study:m1-other': {
+      studyId: 'gov:study:m1-other',
+      paradigm: 'cross_arb_carry',
+      hypothesisAxis: 'model_family',
+      researchAllocationMode: 'unguided_control',
+      datasetFamily: 'monday.funding_lake.v1',
+      state: 'active',
+    },
+    'Study:gov:study:m1-no-family': {
+      studyId: 'gov:study:m1-no-family',
+      paradigm: 'cross_arb_carry',
+      hypothesisAxis: 'horizon',
+      researchAllocationMode: 'bandit_guided',
+      state: 'active',
+    },
+    'ValidationSplit:gov:split:m1-clean': {
+      splitId: 'gov:split:m1-clean',
+      studyRef: 'gov:study:m1',
+      datasetFamily: 'monday.funding_lake.v1',
+      role: 'inner_dev',
+      frozen: true,
+      rangeFrom: '2026-12-19T20:00:00.000Z',
+      rangeTo: '2026-12-20T20:00:00.000Z',
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    },
+    'ValidationSplit:gov:split:m1-missing-study': {
+      splitId: 'gov:split:m1-missing-study',
+      datasetFamily: 'monday.funding_lake.v1',
+      role: 'inner_dev',
+      frozen: true,
+      rangeFrom: '2026-12-19T20:00:00.000Z',
+      rangeTo: '2026-12-20T20:00:00.000Z',
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    },
+    'ValidationSplit:gov:split:m1-wrong-study': {
+      splitId: 'gov:split:m1-wrong-study',
+      studyRef: 'gov:study:m1-other',
+      datasetFamily: 'monday.funding_lake.v1',
+      role: 'inner_dev',
+      frozen: true,
+      rangeFrom: '2026-12-19T20:00:00.000Z',
+      rangeTo: '2026-12-20T20:00:00.000Z',
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    },
+    'ValidationSplit:gov:split:m1-missing-family': {
+      splitId: 'gov:split:m1-missing-family',
+      studyRef: 'gov:study:m1',
+      role: 'inner_dev',
+      frozen: true,
+      rangeFrom: '2026-12-19T20:00:00.000Z',
+      rangeTo: '2026-12-20T20:00:00.000Z',
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    },
+    'ValidationSplit:gov:split:m1-wrong-family': {
+      splitId: 'gov:split:m1-wrong-family',
+      studyRef: 'gov:study:m1',
+      datasetFamily: 'monday.bybit_1m_183d.v1',
+      role: 'inner_dev',
+      frozen: true,
+      rangeFrom: '2026-06-01T00:00:00.000Z',
+      rangeTo: '2026-06-15T00:00:00.000Z',
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    },
+    'ValidationSplit:gov:split:m1-study-no-family': {
+      splitId: 'gov:split:m1-study-no-family',
+      studyRef: 'gov:study:m1-no-family',
+      datasetFamily: 'monday.funding_lake.v1',
+      role: 'inner_dev',
+      frozen: true,
+      rangeFrom: '2026-12-19T20:00:00.000Z',
+      rangeTo: '2026-12-20T20:00:00.000Z',
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    },
+    'EvaluationReport:src:eval:m1-clean': {
+      reportId: 'src:eval:m1-clean',
+      studyRef: 'gov:study:m1',
+      splitRef: 'gov:split:m1-clean',
+      conclusion: 'meets_objectives',
+      metrics: { tradeCount: 15, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 48.1104, netReturnBps: 38.1104, meanNetBps: 38.1104, realizedSlippageBps: 2.0, maxDrawdownPct: 0.3464 },
+      costBreakdown: { venueFeeBps: 8.0, slippageBps: 2.0, totalCostBps: 10.0, coverage: 'complete' },
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    },
+    'DecisionLog:dec:m1-clean': {
+      id: 'dec:m1-clean',
+      decisionKind: 'ResearchDecisionLoop',
+      decisionDomain: 'research_evaluation',
+      studyRef: 'gov:study:m1',
+      state: 'verified',
+      observationRef: 'obs:m1-clean',
+      evaluationReportRef: 'src:eval:m1-clean',
+      splitRef: 'gov:split:m1-clean',
+      outcome: { assessment: 'supported' },
+    },
+    'DecisionObservation:obs:m1-clean': {
+      id: 'obs:m1-clean',
+      decisionId: 'dec:m1-clean',
+      observationDomain: 'research_evaluation',
+      studyRef: 'gov:study:m1',
+      evaluationReportRef: 'src:eval:m1-clean',
+      splitRef: 'gov:split:m1-clean',
+      metrics: { meanNetBps: 38.1104, maxDrawdownPct: 0.3464, tradeCount: 15 },
+    },
+  });
+
+  // Positive control: CanRegisterValidationSplit accepts matching studyRef + datasetFamily
+  assert.equal(
+    await guards.CanRegisterValidationSplit({
+      splitId: 'gov:split:m1-reg-ok',
+      studyRef: 'gov:study:m1',
+      datasetFamily: 'monday.funding_lake.v1',
+      role: 'train',
+      rangeFrom: '2026-12-17T17:09:39.050Z',
+      rangeTo: '2026-12-19T12:00:00.000Z',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    }, { objects: g.objects }),
+    true,
+  );
+  // Negative write-time checks on CanRegisterValidationSplit: missing studyRef, missing datasetFamily, contradictory datasetFamily
+  assert.equal(
+    await guards.CanRegisterValidationSplit({
+      splitId: 'gov:split:m1-reg-no-study',
+      datasetFamily: 'monday.funding_lake.v1',
+      role: 'train',
+      rangeFrom: '2026-12-17T17:09:39.050Z',
+      rangeTo: '2026-12-19T12:00:00.000Z',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    }, { objects: g.objects }),
+    false,
+    'Mike P1-1: CanRegisterValidationSplit must reject missing studyRef',
+  );
+  assert.equal(
+    await guards.CanRegisterValidationSplit({
+      splitId: 'gov:split:m1-reg-no-family',
+      studyRef: 'gov:study:m1',
+      role: 'train',
+      rangeFrom: '2026-12-17T17:09:39.050Z',
+      rangeTo: '2026-12-19T12:00:00.000Z',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    }, { objects: g.objects }),
+    false,
+    'Mike P1-1: CanRegisterValidationSplit must reject missing datasetFamily',
+  );
+  assert.equal(
+    await guards.CanRegisterValidationSplit({
+      splitId: 'gov:split:m1-reg-wrong-family',
+      studyRef: 'gov:study:m1',
+      datasetFamily: 'monday.bybit_1m_183d.v1',
+      role: 'train',
+      rangeFrom: '2026-06-01T00:00:00.000Z',
+      rangeTo: '2026-06-15T00:00:00.000Z',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    }, { objects: g.objects }),
+    false,
+    'Mike P1-1: CanRegisterValidationSplit must reject contradictory datasetFamily vs Study',
+  );
+
+  // Capture clean Bandit baseline BEFORE injecting all Mike P1-1 lineage & spoofing attacks
+  const cleanBefore = await queries.RecommendNextResearchAxis({ paradigm: 'cross_arb_carry', asOf: '2026-12-25T12:00:00Z' }, { objects: g.objects });
+  const cleanFbBefore = await queries.ListEligibleResearchFeedback({ paradigm: 'cross_arb_carry' }, { objects: g.objects });
+
+  // Attack 1: EvaluationReport missing splitRef trying to borrow clean DecisionObservation.splitRef
+  await g.objects.create({ type: 'EvaluationReport', id: 'src:eval:m1-no-split' }, {
+    reportId: 'src:eval:m1-no-split',
+    studyRef: 'gov:study:m1',
+    conclusion: 'meets_objectives',
+    metrics: { tradeCount: 15, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 48.1104, netReturnBps: 38.1104, meanNetBps: 38.1104, realizedSlippageBps: 2.0, maxDrawdownPct: 0.3464 },
+    costBreakdown: { venueFeeBps: 8.0, slippageBps: 2.0, totalCostBps: 10.0, coverage: 'complete' },
+    markings: [],
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+  });
+  await g.objects.create({ type: 'DecisionLog', id: 'dec:m1-borrow' }, {
+    id: 'dec:m1-borrow',
+    decisionKind: 'ResearchDecisionLoop',
+    decisionDomain: 'research_evaluation',
+    studyRef: 'gov:study:m1',
+    state: 'pending_observation',
+    judgment: { expectedMetrics: { minMeanNetBps: 5.0, maxDrawdownPct: 5.0 } },
+  });
+  await g.objects.create({ type: 'DecisionObservation', id: 'obs:m1-borrow' }, {
+    id: 'obs:m1-borrow',
+    decisionId: 'dec:m1-borrow',
+    observationDomain: 'research_evaluation',
+    studyRef: 'gov:study:m1',
+    evaluationReportRef: 'src:eval:m1-no-split',
+    splitRef: 'gov:split:m1-clean',
+    metrics: { meanNetBps: 38.1104, maxDrawdownPct: 0.3464, tradeCount: 15 },
+  });
+  assert.equal(
+    await guards.DecisionOutcomeIsVerifiable({ decision: { type: 'DecisionLog', id: 'dec:m1-borrow' }, observation: { type: 'DecisionObservation', id: 'obs:m1-borrow' } }, { objects: g.objects }),
+    false,
+    'Mike P1-1: splitless EvaluationReport must NOT borrow clean observation.splitRef in guard',
+  );
+  const borrowEval = await queries.EvaluateResearchDecisionOutcome({
+    decision: (await g.objects.read({ type: 'DecisionLog', id: 'dec:m1-borrow' })).properties,
+    observation: (await g.objects.read({ type: 'DecisionObservation', id: 'obs:m1-borrow' })).properties,
+  }, { objects: g.objects });
+  assert.equal(borrowEval.verified, false);
+  assert.equal(borrowEval.code, 'evaluation_split_missing_or_mismatch');
+  await assert.rejects(
+    edits.ConfirmTradingDecisionOutcome({
+      decision: { type: 'DecisionLog', id: 'dec:m1-borrow' },
+      revision: 1,
+      observation: { type: 'DecisionObservation', id: 'obs:m1-borrow' },
+      assessment: 'supported',
+      lesson: 'Must fail',
+    }, g.context('independent-evaluator')),
+    /splitRef/i,
+  );
+
+  // Attack 2, 3, 4, 5: ValidationSplit missing studyRef, wrong studyRef, missing datasetFamily, wrong datasetFamily, Study missing datasetFamily
+  const lineageCases = [
+    ['missing-split-study', 'gov:study:m1', 'gov:split:m1-missing-study'],
+    ['wrong-split-study', 'gov:study:m1', 'gov:split:m1-wrong-study'],
+    ['missing-split-family', 'gov:study:m1', 'gov:split:m1-missing-family'],
+    ['wrong-split-family', 'gov:study:m1', 'gov:split:m1-wrong-family'],
+    ['missing-study-family', 'gov:study:m1-no-family', 'gov:split:m1-study-no-family'],
+  ];
+  for (const [label, studyRef, splitRef] of lineageCases) {
+    const evalId = `src:eval:m1-${label}`;
+    const decId = `dec:m1-${label}`;
+    const obsId = `obs:m1-${label}`;
+    await g.objects.create({ type: 'EvaluationReport', id: evalId }, {
+      reportId: evalId,
+      studyRef,
+      splitRef,
+      conclusion: 'meets_objectives',
+      metrics: { tradeCount: 15, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 48.1104, netReturnBps: 38.1104, meanNetBps: 38.1104, realizedSlippageBps: 2.0, maxDrawdownPct: 0.3464 },
+      costBreakdown: { venueFeeBps: 8.0, slippageBps: 2.0, totalCostBps: 10.0, coverage: 'complete' },
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    });
+    await g.objects.create({ type: 'DecisionLog', id: decId }, {
+      id: decId,
+      decisionKind: 'ResearchDecisionLoop',
+      decisionDomain: 'research_evaluation',
+      studyRef,
+      state: 'pending_observation',
+      judgment: { expectedMetrics: { minMeanNetBps: 5.0, maxDrawdownPct: 5.0 } },
+    });
+    await g.objects.create({ type: 'DecisionObservation', id: obsId }, {
+      id: obsId,
+      decisionId: decId,
+      observationDomain: 'research_evaluation',
+      studyRef,
+      evaluationReportRef: evalId,
+      splitRef,
+      metrics: { meanNetBps: 38.1104, maxDrawdownPct: 0.3464, tradeCount: 15 },
+    });
+    assert.equal(
+      await guards.DecisionOutcomeIsVerifiable({ decision: { type: 'DecisionLog', id: decId }, observation: { type: 'DecisionObservation', id: obsId } }, { objects: g.objects }),
+      false,
+      `Mike P1-1 (${label}): DecisionOutcomeIsVerifiable must fail closed`,
+    );
+    const evRes = await queries.EvaluateResearchDecisionOutcome({
+      decision: (await g.objects.read({ type: 'DecisionLog', id: decId })).properties,
+      observation: (await g.objects.read({ type: 'DecisionObservation', id: obsId })).properties,
+    }, { objects: g.objects });
+    assert.equal(evRes.verified, false, `Mike P1-1 (${label}): EvaluateResearchDecisionOutcome must reject`);
+    assert.equal(evRes.rejected, true);
+    await assert.rejects(
+      edits.ConfirmTradingDecisionOutcome({
+        decision: { type: 'DecisionLog', id: decId },
+        revision: 1,
+        observation: { type: 'DecisionObservation', id: obsId },
+        assessment: 'supported',
+        lesson: 'Must fail',
+      }, g.context('independent-evaluator')),
+      /Fail-closed/i,
+      `Mike P1-1 (${label}): ConfirmTradingDecisionOutcome must throw fail-closed`,
+    );
+  }
+
+  // Attack 6: Observation metric spoofing (-12 bps does_not_meet report spoofed as +45 bps supported by observation!)
+  await g.objects.create({ type: 'EvaluationReport', id: 'src:eval:m1-losing' }, {
+    reportId: 'src:eval:m1-losing',
+    studyRef: 'gov:study:m1',
+    splitRef: 'gov:split:m1-clean',
+    conclusion: 'does_not_meet',
+    metrics: { tradeCount: 20, grossAccountingBasis: 'pre_all_costs', grossReturnBps: -2.0, netReturnBps: -12.0, meanNetBps: -12.0, realizedSlippageBps: 2.0, maxDrawdownPct: 8.5 },
+    costBreakdown: { venueFeeBps: 8.0, slippageBps: 2.0, totalCostBps: 10.0, coverage: 'complete' },
+    markings: [],
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+  });
+  await g.objects.create({ type: 'DecisionLog', id: 'dec:m1-spoof' }, {
+    id: 'dec:m1-spoof',
+    decisionKind: 'ResearchDecisionLoop',
+    decisionDomain: 'research_evaluation',
+    studyRef: 'gov:study:m1',
+    state: 'pending_observation',
+    judgment: { expectedMetrics: { minMeanNetBps: 5.0, maxDrawdownPct: 5.0 } },
+  });
+  await g.objects.create({ type: 'DecisionObservation', id: 'obs:m1-spoof' }, {
+    id: 'obs:m1-spoof',
+    decisionId: 'dec:m1-spoof',
+    observationDomain: 'research_evaluation',
+    studyRef: 'gov:study:m1',
+    evaluationReportRef: 'src:eval:m1-losing',
+    splitRef: 'gov:split:m1-clean',
+    metrics: { meanNetBps: 45.0, maxDrawdownPct: 0.2, tradeCount: 20 },
+  });
+  assert.equal(
+    await guards.DecisionOutcomeIsVerifiable({ decision: { type: 'DecisionLog', id: 'dec:m1-spoof' }, observation: { type: 'DecisionObservation', id: 'obs:m1-spoof' } }, { objects: g.objects }),
+    false,
+    'Mike P1-1: spoofed observation metrics must fail DecisionOutcomeIsVerifiable',
+  );
+  const spoofEval = await queries.EvaluateResearchDecisionOutcome({
+    decision: (await g.objects.read({ type: 'DecisionLog', id: 'dec:m1-spoof' })).properties,
+    observation: (await g.objects.read({ type: 'DecisionObservation', id: 'obs:m1-spoof' })).properties,
+  }, { objects: g.objects });
+  assert.equal(spoofEval.verified, false);
+  assert.equal(spoofEval.code, 'observation_metrics_mismatch_evaluation_report');
+  await assert.rejects(
+    edits.ConfirmTradingDecisionOutcome({
+      decision: { type: 'DecisionLog', id: 'dec:m1-spoof' },
+      revision: 1,
+      observation: { type: 'DecisionObservation', id: 'obs:m1-spoof' },
+      assessment: 'supported',
+      lesson: 'Spoofed metrics must never verify',
+    }, g.context('independent-evaluator')),
+    /contradicts authoritative EvaluationReport/i,
+  );
+
+  // Even if a tampered verified DecisionLog with spoofed observation or splitless report existed in storage,
+  // Bandit & recall MUST exclude it with bit-for-bit ZERO change!
+  await g.objects.create({ type: 'DecisionLog', id: 'dec:m1-tampered-verified-spoof' }, {
+    id: 'dec:m1-tampered-verified-spoof',
+    decisionKind: 'ResearchDecisionLoop',
+    decisionDomain: 'research_evaluation',
+    studyRef: 'gov:study:m1',
+    state: 'verified',
+    observationRef: 'obs:m1-spoof',
+    evaluationReportRef: 'src:eval:m1-losing',
+    splitRef: 'gov:split:m1-clean',
+    outcome: { assessment: 'supported' },
+  });
+  await g.objects.create({ type: 'DecisionLog', id: 'dec:m1-tampered-verified-borrow' }, {
+    id: 'dec:m1-tampered-verified-borrow',
+    decisionKind: 'ResearchDecisionLoop',
+    decisionDomain: 'research_evaluation',
+    studyRef: 'gov:study:m1',
+    state: 'verified',
+    observationRef: 'obs:m1-borrow',
+    evaluationReportRef: 'src:eval:m1-no-split',
+    splitRef: 'gov:split:m1-clean',
+    outcome: { assessment: 'supported' },
+  });
+  const cleanAfter = await queries.RecommendNextResearchAxis({ paradigm: 'cross_arb_carry', asOf: '2026-12-25T12:00:00Z' }, { objects: g.objects });
+  const cleanFbAfter = await queries.ListEligibleResearchFeedback({ paradigm: 'cross_arb_carry' }, { objects: g.objects });
+  assert.deepEqual(cleanAfter.axes, cleanBefore.axes, 'Mike P1-1: broken lineage & spoofed observations MUST leave Bandit axes bit-for-bit unchanged');
+  assert.equal(cleanAfter.recommendedAxis, cleanBefore.recommendedAxis);
+  assert.deepEqual(cleanFbAfter.recalledDecisionLogIds, cleanFbBefore.recalledDecisionLogIds);
+
+  // === Mike P1-3: Honest pre-fixed unguided comparison + separate synthetic_isolated_test sensitivity ===
+  assert.equal(PRE_FIXED_UNGUIDED_FUNDING_CONFIG.hypothesisAxis, 'cost_decision_rule');
+  assert.equal(PRE_FIXED_UNGUIDED_FUNDING_CONFIG.researchAllocationMode, 'unguided_control');
+  const unguidedBaselineObj = buildPreFixedUnguidedFundingStudyInput({
+    studyId: 'gov:study:unguided-check',
+    cycleStamp: '20261225T120000Z',
+    splits: planNonSlidingFundingSplits(),
+    snapshotRefId: 'funding-lake-f499cc17caa77b53',
+    baselineProgramRef: 'gov:prog:anchor',
+  });
+  assert.equal(unguidedBaselineObj.hypothesisAxis, 'cost_decision_rule');
+  assert.equal(unguidedBaselineObj.usesRecommendNextResearchAxis, false);
+
+  // Separate explicitly labeled synthetic_isolated_test: when losses accumulate on default axis (cost_decision_rule),
+  // RecommendNextResearchAxis genuinely switches away to a higher-UCB axis!
+  const gSynth = mockGraph({
+    'Study:synthetic_isolated_test:s1': { studyId: 'synthetic_isolated_test:s1', paradigm: 'cross_arb_carry', hypothesisAxis: 'cost_decision_rule', researchAllocationMode: 'bandit_guided', datasetFamily: 'monday.synthetic_test.v1' },
+    'Study:synthetic_isolated_test:s2': { studyId: 'synthetic_isolated_test:s2', paradigm: 'cross_arb_carry', hypothesisAxis: 'cost_decision_rule', researchAllocationMode: 'bandit_guided', datasetFamily: 'monday.synthetic_test.v1' },
+    'Study:synthetic_isolated_test:s3': { studyId: 'synthetic_isolated_test:s3', paradigm: 'cross_arb_carry', hypothesisAxis: 'model_family', researchAllocationMode: 'unguided_control', datasetFamily: 'monday.synthetic_test.v1' },
+    'ValidationSplit:synthetic_isolated_test:sp1': { splitId: 'synthetic_isolated_test:sp1', studyRef: 'synthetic_isolated_test:s1', datasetFamily: 'monday.synthetic_test.v1', role: 'inner_dev', frozen: true, rangeFrom: '2026-06-01T00:00:00Z', rangeTo: '2026-06-15T00:00:00Z', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
+    'ValidationSplit:synthetic_isolated_test:sp2': { splitId: 'synthetic_isolated_test:sp2', studyRef: 'synthetic_isolated_test:s2', datasetFamily: 'monday.synthetic_test.v1', role: 'inner_dev', frozen: true, rangeFrom: '2026-06-20T00:00:00Z', rangeTo: '2026-07-05T00:00:00Z', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
+    'ValidationSplit:synthetic_isolated_test:sp3': { splitId: 'synthetic_isolated_test:sp3', studyRef: 'synthetic_isolated_test:s3', datasetFamily: 'monday.synthetic_test.v1', role: 'inner_dev', frozen: true, rangeFrom: '2026-07-10T00:00:00Z', rangeTo: '2026-07-25T00:00:00Z', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
+    'EvaluationReport:synthetic_isolated_test:ev1': { reportId: 'synthetic_isolated_test:ev1', studyRef: 'synthetic_isolated_test:s1', splitRef: 'synthetic_isolated_test:sp1', conclusion: 'does_not_meet', metrics: { tradeCount: 20, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 2, netReturnBps: -8, meanNetBps: -8, realizedSlippageBps: 2, maxDrawdownPct: 4.0 }, costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' }, markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
+    'EvaluationReport:synthetic_isolated_test:ev2': { reportId: 'synthetic_isolated_test:ev2', studyRef: 'synthetic_isolated_test:s2', splitRef: 'synthetic_isolated_test:sp2', conclusion: 'does_not_meet', metrics: { tradeCount: 20, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 1, netReturnBps: -9, meanNetBps: -9, realizedSlippageBps: 2, maxDrawdownPct: 4.5 }, costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' }, markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
+    'EvaluationReport:synthetic_isolated_test:ev3': { reportId: 'synthetic_isolated_test:ev3', studyRef: 'synthetic_isolated_test:s3', splitRef: 'synthetic_isolated_test:sp3', conclusion: 'meets_objectives', metrics: { tradeCount: 20, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 40, netReturnBps: 30, meanNetBps: 30, realizedSlippageBps: 2, maxDrawdownPct: 0.5 }, costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' }, markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
+  });
+  const synthClient = { async call(fnName, args) { return queries[fnName](args, { objects: gSynth.objects }); } };
+  const synthPlanned = await selectNextFundingStudyInput({
+    foundryClient: synthClient,
+    paradigm: 'cross_arb_carry',
+    asOf: '2026-12-25T12:00:00Z',
+    studyId: 'synthetic_isolated_test:next',
+    cycleStamp: '20261225T120000Z',
+    splits: planNonSlidingFundingSplits(),
+    snapshotRefId: 'synthetic-snap',
+    baselineProgramRef: 'gov:prog:synth-anchor',
+  });
+  assert.notEqual(synthPlanned.recommendation.recommendedAxis, 'cost_decision_rule', 'Synthetic sensitivity: losses on default axis must shift Bandit away from cost_decision_rule');
+  assert.equal(synthPlanned.nextInput.unguidedComparison.unguided.hypothesisAxis, 'cost_decision_rule');
+  assert.equal(synthPlanned.nextInput.unguidedComparison.axisDiffersFromUnguided, true);
 });

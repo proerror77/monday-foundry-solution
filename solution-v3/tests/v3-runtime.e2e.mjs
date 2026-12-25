@@ -882,11 +882,19 @@ test('MondayV3 P0 real-record research feedback closed loop (Funding Carry Tier-
     evaluatorOwner,
   });
   assert.equal(proof.ontology, 'MondayV3 3.10.0');
+  assert.equal(proof.schema, 'monday.v3.p0_feedback_loop_proof.v2');
+  assert.equal(proof.historicalFacts.strategyBStatus.admittedRealResearchWins, 0);
+  assert.equal(proof.newGovernedReplayConfig.preFixedUnguidedConfig.hypothesisAxis, 'cost_decision_rule');
+  assert.equal(proof.unguidedBaselineComparison.unguided.hypothesisAxis, 'cost_decision_rule');
   assert.equal(proof.replayIdempotencyProof.axesBitForBitIdentical, true);
   assert.equal(proof.replayIdempotencyProof.recommendationBitForBitIdentical, true);
   assert.equal(proof.restrictedInputNegativeInvariance.researchAgentBitForBitZeroChange, true);
   assert.equal(proof.restrictedInputNegativeInvariance.privilegedOperatorBitForBitZeroChange, true);
   assert.equal(proof.guardRejections.unlinkedStrategyBPaperRecord.confirmActionStatus, 'rejected_409');
+  assert.equal(proof.guardRejections.registerSplitMissingDatasetFamily, 'rejected_409');
+  assert.equal(proof.guardRejections.registerSplitContradictoryDatasetFamily, 'rejected_409');
+  assert.equal(proof.guardRejections.reportMissingSplitRefBorrow.confirmActionStatus, 'rejected_409');
+  assert.equal(proof.guardRejections.observationMetricSpoofing.confirmActionStatus, 'rejected_409');
   assert.equal(proof.nextRoundExecutionInput.consumedFunction, 'RecommendNextResearchAxis');
 
   // P1-4 Live Docker E2E: run `restate_funding_v35_reports.mjs --apply` against throwaway Docker MondayV3,

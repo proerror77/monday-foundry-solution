@@ -1076,6 +1076,7 @@ export function createEdits({ domainRelations }) {
         const op = o.properties ?? {};
         const isResearchDecision = dp.decisionDomain === 'research_evaluation' || dp.decisionKind === 'ResearchDecisionLoop';
         const isResearchObs = op.observationDomain === 'research_evaluation';
+        let authoritativeEvalDoc = null;
         if (isResearchDecision) {
           if (!isResearchObs || op.mandateRef || op.telemetryRef) {
             throw new Error('Fail-closed: research DecisionLog cannot be verified by a trading_pnl or unlinked Paper DecisionObservation');
@@ -1083,20 +1084,90 @@ export function createEdits({ domainRelations }) {
           if (!dp.studyRef || op.studyRef !== dp.studyRef || !op.evaluationReportRef || !op.splitRef) {
             throw new Error('Fail-closed: research DecisionObservation must link matching studyRef, evaluationReportRef, and permitted train/inner_dev splitRef');
           }
+          if (dp.evaluationReportRef && dp.evaluationReportRef !== op.evaluationReportRef) {
+            throw new Error(`Fail-closed: DecisionLog evaluationReportRef (${dp.evaluationReportRef}) mismatches observation (${op.evaluationReportRef})`);
+          }
+          if (dp.splitRef && dp.splitRef !== op.splitRef) {
+            throw new Error(`Fail-closed: DecisionLog splitRef (${dp.splitRef}) mismatches observation (${op.splitRef})`);
+          }
+          const studyDoc = await graph.read({ type: 'Study', id: dp.studyRef });
+          const evalDoc = await graph.read({ type: 'EvaluationReport', id: op.evaluationReportRef });
+          const splitDoc = await graph.read({ type: 'ValidationSplit', id: op.splitRef });
+          authoritativeEvalDoc = evalDoc;
+          const ep = evalDoc.properties ?? {};
+          const sp = splitDoc.properties ?? {};
+          if (!ep.studyRef || ep.studyRef !== dp.studyRef) {
+            throw new Error(`Fail-closed: EvaluationReport ${op.evaluationReportRef} studyRef (${ep.studyRef ?? 'missing'}) mismatches Study ${dp.studyRef}`);
+          }
+          if (typeof ep.splitRef !== 'string' || !ep.splitRef.trim() || ep.splitRef !== op.splitRef) {
+            throw new Error(`Fail-closed: EvaluationReport ${op.evaluationReportRef} splitRef (${ep.splitRef ?? 'missing'}) must be non-empty and match observation splitRef (${op.splitRef})`);
+          }
+          if (typeof sp.studyRef !== 'string' || !sp.studyRef.trim() || sp.studyRef !== dp.studyRef) {
+            throw new Error(`Fail-closed: ValidationSplit ${op.splitRef} studyRef (${sp.studyRef ?? 'missing'}) must be non-empty and match Study ${dp.studyRef}`);
+          }
+          const splitFamily = typeof sp.datasetFamily === 'string' && sp.datasetFamily.trim() ? sp.datasetFamily.trim() : null;
+          const studyFamily = typeof studyDoc.properties?.datasetFamily === 'string' && studyDoc.properties.datasetFamily.trim()
+            ? studyDoc.properties.datasetFamily.trim()
+            : null;
+          if (!splitFamily || !studyFamily || splitFamily !== studyFamily) {
+            throw new Error(`Fail-closed: ValidationSplit datasetFamily (${splitFamily ?? 'missing'}) must be non-empty and match Study datasetFamily (${studyFamily ?? 'missing'})`);
+          }
+          // Anti-spoofing: verify DecisionObservation.metrics matches authoritative EvaluationReport.metrics
+          const em = ep.metrics ?? {};
+          const cb = ep.costBreakdown ?? {};
+          const isFin = (v) => typeof v === 'number' && Number.isFinite(v);
+          const authNetBps = isFin(em.meanNetBps) ? em.meanNetBps : (isFin(em.netReturnBps) ? em.netReturnBps : null);
+          const authMaxDd = isFin(em.maxDrawdownPct) ? em.maxDrawdownPct : null;
+          if (authNetBps === null && authMaxDd === null) {
+            throw new Error(`Fail-closed: EvaluationReport ${op.evaluationReportRef} lacks authoritative meanNetBps/netReturnBps/maxDrawdownPct metrics`);
+          }
+          if (op.metrics !== undefined && op.metrics !== null) {
+            if (typeof op.metrics !== 'object' || Array.isArray(op.metrics)) {
+              throw new Error('Fail-closed: DecisionObservation.metrics must be an object matching EvaluationReport.metrics');
+            }
+            const authFloatMap = {
+              meanNetBps: authNetBps,
+              netReturnBps: isFin(em.netReturnBps) ? em.netReturnBps : authNetBps,
+              grossReturnBps: isFin(em.grossReturnBps) ? em.grossReturnBps : null,
+              realizedSlippageBps: isFin(em.realizedSlippageBps) ? em.realizedSlippageBps : (isFin(cb.slippageBps) ? cb.slippageBps : null),
+              totalCostBps: isFin(cb.totalCostBps) ? cb.totalCostBps : null,
+              maxDrawdownPct: authMaxDd,
+              winRate: isFin(em.winRate) ? em.winRate : null,
+              sharpe: isFin(em.sharpe) ? em.sharpe : null,
+            };
+            for (const [k, authVal] of Object.entries(authFloatMap)) {
+              if (op.metrics[k] === undefined || op.metrics[k] === null) continue;
+              if (!isFin(op.metrics[k]) || authVal === null || Math.abs(op.metrics[k] - authVal) > 1e-4) {
+                throw new Error(`Fail-closed: DecisionObservation.metrics.${k} (${op.metrics[k]}) contradicts authoritative EvaluationReport (${authVal})`);
+              }
+            }
+            const authCount = isFin(em.tradeCount) ? em.tradeCount : (isFin(em.sampleSize) ? em.sampleSize : null);
+            for (const ck of ['tradeCount', 'sampleSize']) {
+              if (op.metrics[ck] === undefined || op.metrics[ck] === null) continue;
+              if (!isFin(op.metrics[ck]) || authCount === null || op.metrics[ck] !== authCount) {
+                throw new Error(`Fail-closed: DecisionObservation.metrics.${ck} (${op.metrics[ck]}) contradicts authoritative EvaluationReport count (${authCount})`);
+              }
+            }
+            if (op.metrics.conclusion !== undefined && op.metrics.conclusion !== null && op.metrics.conclusion !== ep.conclusion) {
+              throw new Error(`Fail-closed: DecisionObservation.metrics.conclusion (${op.metrics.conclusion}) contradicts EvaluationReport.conclusion (${ep.conclusion})`);
+            }
+          }
         } else if (isResearchObs) {
           throw new Error('Fail-closed: trading DecisionLog cannot be verified by a research_evaluation DecisionObservation');
         }
         const expected = dp.judgment?.expectedMetrics ?? {};
-        const actual = op.metrics ?? {};
+        // Authoritative metrics come from EvaluationReport.metrics on research decisions (never spoofable via op.metrics)
+        const actual = isResearchDecision ? (authoritativeEvalDoc?.properties?.metrics ?? {}) : (op.metrics ?? {});
         const minNetBps = typeof expected.minMeanNetBps === 'number' ? expected.minMeanNetBps : null;
-        const actualNetBps = typeof actual.meanNetBps === 'number' ? actual.meanNetBps : null;
+        const actualNetBps = typeof actual.meanNetBps === 'number'
+          ? actual.meanNetBps
+          : (typeof actual.netReturnBps === 'number' ? actual.netReturnBps : null);
         const maxDd = typeof expected.maxDrawdownPct === 'number' ? expected.maxDrawdownPct : null;
         const actualDd = typeof actual.maxDrawdownPct === 'number' ? actual.maxDrawdownPct : null;
         if (assessment === 'supported') {
           if (isResearchDecision) {
-            const evalDoc = await graph.read({ type: 'EvaluationReport', id: op.evaluationReportRef });
-            if (evalDoc.properties?.conclusion !== 'meets_objectives') {
-              throw new Error(`Fail-closed: cannot confirm research assessment=supported because EvaluationReport ${op.evaluationReportRef} conclusion is '${evalDoc.properties?.conclusion ?? 'unknown'}' (expected 'meets_objectives')`);
+            if (authoritativeEvalDoc?.properties?.conclusion !== 'meets_objectives') {
+              throw new Error(`Fail-closed: cannot confirm research assessment=supported because EvaluationReport ${op.evaluationReportRef} conclusion is '${authoritativeEvalDoc?.properties?.conclusion ?? 'unknown'}' (expected 'meets_objectives')`);
             }
           }
           if (minNetBps !== null && (actualNetBps === null || actualNetBps < minNetBps)) {

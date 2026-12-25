@@ -1931,6 +1931,50 @@ function verifyEvaluationCostIdentityGuard(metrics, costBreakdown) {
   return true;
 }
 
+function observationMetricsMatchEvaluationReportGuard(evalProps, obsMetrics) {
+  const em = evalProps?.metrics ?? {};
+  const cb = evalProps?.costBreakdown ?? {};
+  const isFin = (v) => typeof v === 'number' && Number.isFinite(v);
+  const authNetBps = isFin(em.meanNetBps) ? em.meanNetBps : (isFin(em.netReturnBps) ? em.netReturnBps : null);
+  const authMaxDd = isFin(em.maxDrawdownPct) ? em.maxDrawdownPct : null;
+  if (authNetBps === null && authMaxDd === null) {
+    return { ok: false, reason: 'evaluation_report_missing_authoritative_metrics' };
+  }
+  if (obsMetrics === undefined || obsMetrics === null) {
+    return { ok: true, reason: null };
+  }
+  if (typeof obsMetrics !== 'object' || Array.isArray(obsMetrics)) {
+    return { ok: false, reason: 'observation_metrics_mismatch_evaluation_report' };
+  }
+  const authFloatMap = {
+    meanNetBps: authNetBps,
+    netReturnBps: isFin(em.netReturnBps) ? em.netReturnBps : authNetBps,
+    grossReturnBps: isFin(em.grossReturnBps) ? em.grossReturnBps : null,
+    realizedSlippageBps: isFin(em.realizedSlippageBps) ? em.realizedSlippageBps : (isFin(cb.slippageBps) ? cb.slippageBps : null),
+    totalCostBps: isFin(cb.totalCostBps) ? cb.totalCostBps : null,
+    maxDrawdownPct: authMaxDd,
+    winRate: isFin(em.winRate) ? em.winRate : null,
+    sharpe: isFin(em.sharpe) ? em.sharpe : null,
+  };
+  for (const [k, authVal] of Object.entries(authFloatMap)) {
+    if (obsMetrics[k] === undefined || obsMetrics[k] === null) continue;
+    if (!isFin(obsMetrics[k]) || authVal === null || Math.abs(obsMetrics[k] - authVal) > 1e-4) {
+      return { ok: false, reason: 'observation_metrics_mismatch_evaluation_report', field: k };
+    }
+  }
+  const authCount = isFin(em.tradeCount) ? em.tradeCount : (isFin(em.sampleSize) ? em.sampleSize : null);
+  for (const ck of ['tradeCount', 'sampleSize']) {
+    if (obsMetrics[ck] === undefined || obsMetrics[ck] === null) continue;
+    if (!isFin(obsMetrics[ck]) || authCount === null || obsMetrics[ck] !== authCount) {
+      return { ok: false, reason: 'observation_metrics_mismatch_evaluation_report', field: ck };
+    }
+  }
+  if (obsMetrics.conclusion !== undefined && obsMetrics.conclusion !== null && obsMetrics.conclusion !== evalProps?.conclusion) {
+    return { ok: false, reason: 'observation_metrics_mismatch_evaluation_report', field: 'conclusion' };
+  }
+  return { ok: true, reason: null };
+}
+
 function invNormApproxGuard(p) {
   const q = Math.min(1 - 1e-12, Math.max(1e-12, p));
   const a = [-3.969683028665376e1, 2.209460984245205e2, -2.759285104469687e2, 1.383577518672690e2, -3.066479806614716e1, 2.506628277459239];
@@ -2335,11 +2379,15 @@ function createGuards({ machineryTransitions = {} } = {}) {
       if (m.length !== c.length || m.some((v, idx) => v !== c[idx])) return false;
       if (role === 'sealed_holdout' && !m.includes('SEALED_HOLDOUT')) return false;
 
-      let studyDoc = null;
-      if (studyRef) {
-        studyDoc = await tryReadGuard(objects, { type: 'Study', id: studyRef });
-        if (!studyDoc) return false;
-      }
+      if (typeof studyRef !== 'string' || !studyRef.trim()) return false;
+      const studyDoc = await tryReadGuard(objects, { type: 'Study', id: studyRef });
+      if (!studyDoc) return false;
+      const reqFamily = typeof datasetFamily === 'string' && datasetFamily.trim() ? datasetFamily.trim() : null;
+      if (!reqFamily) return false;
+      const studyFamily = typeof studyDoc.properties?.datasetFamily === 'string' && studyDoc.properties.datasetFamily.trim()
+        ? studyDoc.properties.datasetFamily.trim()
+        : null;
+      if (studyFamily && studyFamily !== reqFamily) return false;
 
       if (['train', 'inner_dev', 'validation'].includes(role)) {
         const [allSplits, allStudies] = await Promise.all([
@@ -2351,7 +2399,7 @@ function createGuards({ machineryTransitions = {} } = {}) {
           const id = st.ref?.id ?? st.properties?.studyId;
           if (id && st.properties?.datasetFamily) studyFamilyById.set(id, st.properties.datasetFamily);
         }
-        const effectiveFamily = datasetFamily ?? studyDoc?.properties?.datasetFamily ?? null;
+        const effectiveFamily = reqFamily;
         if (splitWindowViolatesHoldoutGuard(rangeFrom, rangeTo, effectiveFamily, allSplits, studyFamilyById, {
           purgeGapSeconds: purgeGapSeconds ?? DEFAULT_PURGE_GAP_SECONDS_GUARD,
           excludeSplitId: splitId,
@@ -2918,8 +2966,9 @@ function createGuards({ machineryTransitions = {} } = {}) {
 
       const ep = evalDoc.properties ?? {};
       const sp = splitDoc.properties ?? {};
-      if (ep.studyRef !== dp.studyRef) return false;
-      if (ep.splitRef && ep.splitRef !== op.splitRef) return false;
+      if (!ep.studyRef || ep.studyRef !== dp.studyRef) return false;
+      // Strict non-borrowing lineage: EvaluationReport MUST declare its own splitRef matching op.splitRef
+      if (typeof ep.splitRef !== 'string' || !ep.splitRef.trim() || ep.splitRef !== op.splitRef) return false;
 
       const evalMarks = [...(ep.markings ?? []), ...(ep.dataClassification?.compartments ?? [])];
       if (evalMarks.some((m) => RESTRICTED_MARKINGS_GUARD.has(m))) return false;
@@ -2930,20 +2979,28 @@ function createGuards({ machineryTransitions = {} } = {}) {
       if (ep.metrics?.grossAccountingBasis !== 'pre_all_costs') return false;
       if (!verifyEvaluationCostIdentityGuard(ep.metrics, ep.costBreakdown)) return false;
 
-      // Permitted split allowlist: ONLY train / inner_dev with zero markings & zero holdout/contaminated overlap
+      // Anti-spoofing: DecisionObservation.metrics (when present) MUST match authoritative EvaluationReport.metrics
+      if (!observationMetricsMatchEvaluationReportGuard(ep, op.metrics).ok) return false;
+
+      // Permitted split allowlist: ONLY train / inner_dev with zero markings, explicit matching studyRef & datasetFamily, and zero holdout/contaminated overlap
       if (!PERMITTED_RESEARCH_SPLIT_ROLES_GUARD.has(sp.role)) return false;
       if (HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(op.splitRef)) return false;
       const splitMarks = [...(sp.markings ?? []), ...(sp.dataClassification?.compartments ?? [])];
       if (splitMarks.some((m) => RESTRICTED_MARKINGS_GUARD.has(m))) return false;
-      if (sp.studyRef && sp.studyRef !== dp.studyRef) return false;
+      if (typeof sp.studyRef !== 'string' || !sp.studyRef.trim() || sp.studyRef !== dp.studyRef) return false;
+
+      const splitFamily = typeof sp.datasetFamily === 'string' && sp.datasetFamily.trim() ? sp.datasetFamily.trim() : null;
+      const studyFamily = typeof studyDoc.properties?.datasetFamily === 'string' && studyDoc.properties.datasetFamily.trim()
+        ? studyDoc.properties.datasetFamily.trim()
+        : null;
+      if (!splitFamily || !studyFamily || splitFamily !== studyFamily) return false;
 
       const studyFamilyById = new Map();
       for (const st of allStudies) {
         const sid = st.ref?.id ?? st.properties?.studyId;
         if (sid && st.properties?.datasetFamily) studyFamilyById.set(sid, st.properties.datasetFamily);
       }
-      const effFamily = sp.datasetFamily ?? studyDoc.properties?.datasetFamily ?? null;
-      if (splitWindowViolatesHoldoutGuard(sp.rangeFrom, sp.rangeTo, effFamily, allSplits, studyFamilyById, {
+      if (splitWindowViolatesHoldoutGuard(sp.rangeFrom, sp.rangeTo, splitFamily, allSplits, studyFamilyById, {
         purgeGapSeconds: DEFAULT_PURGE_GAP_SECONDS_GUARD,
         excludeSplitId: op.splitRef,
         checkContaminated: true,
@@ -3077,6 +3134,70 @@ function verifyEvaluationCostIdentityQuery(metrics, costBreakdown) {
   return true;
 }
 
+function observationMetricsMatchEvaluationReportQuery(evalProps, obsMetrics) {
+  const em = evalProps?.metrics ?? {};
+  const cb = evalProps?.costBreakdown ?? {};
+  const isFin = (v) => typeof v === 'number' && Number.isFinite(v);
+  const authNetBps = isFin(em.meanNetBps) ? em.meanNetBps : (isFin(em.netReturnBps) ? em.netReturnBps : null);
+  const authMaxDd = isFin(em.maxDrawdownPct) ? em.maxDrawdownPct : null;
+  if (authNetBps === null && authMaxDd === null) {
+    return {
+      ok: false,
+      reason: 'evaluation_report_missing_authoritative_metrics',
+      details: 'Linked EvaluationReport lacks authoritative finite meanNetBps/netReturnBps/maxDrawdownPct metrics',
+    };
+  }
+  if (obsMetrics === undefined || obsMetrics === null) {
+    return { ok: true, reason: null, details: null };
+  }
+  if (typeof obsMetrics !== 'object' || Array.isArray(obsMetrics)) {
+    return {
+      ok: false,
+      reason: 'observation_metrics_mismatch_evaluation_report',
+      details: 'DecisionObservation.metrics must be an object matching EvaluationReport.metrics',
+    };
+  }
+  const authFloatMap = {
+    meanNetBps: authNetBps,
+    netReturnBps: isFin(em.netReturnBps) ? em.netReturnBps : authNetBps,
+    grossReturnBps: isFin(em.grossReturnBps) ? em.grossReturnBps : null,
+    realizedSlippageBps: isFin(em.realizedSlippageBps) ? em.realizedSlippageBps : (isFin(cb.slippageBps) ? cb.slippageBps : null),
+    totalCostBps: isFin(cb.totalCostBps) ? cb.totalCostBps : null,
+    maxDrawdownPct: authMaxDd,
+    winRate: isFin(em.winRate) ? em.winRate : null,
+    sharpe: isFin(em.sharpe) ? em.sharpe : null,
+  };
+  for (const [k, authVal] of Object.entries(authFloatMap)) {
+    if (obsMetrics[k] === undefined || obsMetrics[k] === null) continue;
+    if (!isFin(obsMetrics[k]) || authVal === null || Math.abs(obsMetrics[k] - authVal) > 1e-4) {
+      return {
+        ok: false,
+        reason: 'observation_metrics_mismatch_evaluation_report',
+        details: `DecisionObservation.metrics.${k} (${obsMetrics[k]}) contradicts authoritative EvaluationReport (${authVal})`,
+      };
+    }
+  }
+  const authCount = isFin(em.tradeCount) ? em.tradeCount : (isFin(em.sampleSize) ? em.sampleSize : null);
+  for (const ck of ['tradeCount', 'sampleSize']) {
+    if (obsMetrics[ck] === undefined || obsMetrics[ck] === null) continue;
+    if (!isFin(obsMetrics[ck]) || authCount === null || obsMetrics[ck] !== authCount) {
+      return {
+        ok: false,
+        reason: 'observation_metrics_mismatch_evaluation_report',
+        details: `DecisionObservation.metrics.${ck} (${obsMetrics[ck]}) contradicts authoritative EvaluationReport count (${authCount})`,
+      };
+    }
+  }
+  if (obsMetrics.conclusion !== undefined && obsMetrics.conclusion !== null && obsMetrics.conclusion !== evalProps?.conclusion) {
+    return {
+      ok: false,
+      reason: 'observation_metrics_mismatch_evaluation_report',
+      details: `DecisionObservation.metrics.conclusion (${obsMetrics.conclusion}) contradicts EvaluationReport.conclusion (${evalProps?.conclusion})`,
+    };
+  }
+  return { ok: true, reason: null, details: null };
+}
+
 function splitWindowViolatesHoldoutQuery(
   reqFromIso,
   reqToIso,
@@ -3145,16 +3266,27 @@ function classifyResearchSplitEligibilityQuery(splitId, expectedStudyRef, splitB
   if (!PERMITTED_RESEARCH_SPLIT_ROLES_QUERY.has(sp.role)) {
     return { permitted: false, reason: `disallowed_split_role:${sp.role ?? 'null'}`, role: sp.role ?? null };
   }
-  if (expectedStudyRef && sp.studyRef && sp.studyRef !== expectedStudyRef) {
+  // Strict uniform lineage: ValidationSplit MUST declare non-empty studyRef matching expectedStudyRef
+  if (typeof sp.studyRef !== 'string' || !sp.studyRef.trim()) {
+    return { permitted: false, reason: 'missing_split_study_ref', role: sp.role };
+  }
+  if (expectedStudyRef && sp.studyRef !== expectedStudyRef) {
     return { permitted: false, reason: 'split_study_mismatch', role: sp.role };
   }
-  const rawFamily = sp.datasetFamily ?? studyFamilyById.get(sp.studyRef ?? expectedStudyRef) ?? null;
-  const effFamily = typeof rawFamily === 'string' && rawFamily.trim() ? rawFamily.trim() : null;
-  // Fail closed on unknown-source splits missing datasetFamily!
-  if (!effFamily) {
-    return { permitted: false, reason: 'missing_dataset_family', role: sp.role };
+  // Strict uniform lineage: ValidationSplit AND its parent Study MUST both declare matching non-empty datasetFamily
+  const splitFamily = typeof sp.datasetFamily === 'string' && sp.datasetFamily.trim() ? sp.datasetFamily.trim() : null;
+  if (!splitFamily) {
+    return { permitted: false, reason: 'missing_split_dataset_family', role: sp.role };
   }
-  if (splitWindowViolatesHoldoutQuery(sp.rangeFrom, sp.rangeTo, effFamily, allSplits, studyFamilyById, {
+  const rawStudyFamily = studyFamilyById.get(sp.studyRef) ?? null;
+  const studyFamily = typeof rawStudyFamily === 'string' && rawStudyFamily.trim() ? rawStudyFamily.trim() : null;
+  if (!studyFamily) {
+    return { permitted: false, reason: 'missing_study_dataset_family', role: sp.role };
+  }
+  if (splitFamily !== studyFamily) {
+    return { permitted: false, reason: 'dataset_family_mismatch', role: sp.role };
+  }
+  if (splitWindowViolatesHoldoutQuery(sp.rangeFrom, sp.rangeTo, splitFamily, allSplits, studyFamilyById, {
     purgeGapSeconds: DEFAULT_PURGE_GAP_SECONDS_QUERY,
     excludeSplitId: splitId,
     checkContaminated: true,
@@ -3220,6 +3352,11 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
     }
     if (!p.researchAllocationMode || !VALID_ALLOCATION_MODES_QUERY.has(p.researchAllocationMode)) {
       rejectedStudies.push({ studyId: sid, reason: 'missing_or_invalid_allocation_mode' });
+      continue;
+    }
+    const studyDsFam = typeof p.datasetFamily === 'string' && p.datasetFamily.trim() ? p.datasetFamily.trim() : null;
+    if (!studyDsFam) {
+      rejectedStudies.push({ studyId: sid, reason: 'missing_study_dataset_family' });
       continue;
     }
     const stSplits = splitsByStudyId.get(sid) ?? [];
@@ -3386,9 +3523,22 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
       rejectedDecisions.push({ decisionId: did, reason: 'sealed_or_contaminated_observation_text' });
       continue;
     }
+    if (dp.evaluationReportRef && dp.evaluationReportRef !== op.evaluationReportRef) {
+      rejectedDecisions.push({ decisionId: did, reason: 'decision_observation_eval_mismatch' });
+      continue;
+    }
+    if (dp.splitRef && dp.splitRef !== op.splitRef) {
+      rejectedDecisions.push({ decisionId: did, reason: 'decision_observation_split_mismatch' });
+      continue;
+    }
     const evalEntry = op.evaluationReportRef ? eligibleReportById.get(op.evaluationReportRef) : null;
     if (!evalEntry || evalEntry.report.properties?.studyRef !== dp.studyRef) {
       rejectedDecisions.push({ decisionId: did, reason: 'missing_or_ineligible_evaluation_report' });
+      continue;
+    }
+    const evalSplitRef = evalEntry.report.properties?.splitRef;
+    if (typeof evalSplitRef !== 'string' || !evalSplitRef.trim() || !op.splitRef || evalSplitRef !== op.splitRef) {
+      rejectedDecisions.push({ decisionId: did, reason: 'observation_eval_split_missing_or_mismatch' });
       continue;
     }
     const splitVerdict = classifyResearchSplitEligibilityQuery(op.splitRef, dp.studyRef, splitById, allSplits, studyFamilyById);
@@ -3396,8 +3546,9 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
       rejectedDecisions.push({ decisionId: did, reason: splitVerdict.reason });
       continue;
     }
-    if (evalEntry.report.properties?.splitRef && evalEntry.report.properties.splitRef !== op.splitRef) {
-      rejectedDecisions.push({ decisionId: did, reason: 'observation_eval_split_mismatch' });
+    const metricCheck = observationMetricsMatchEvaluationReportQuery(evalEntry.report.properties, op.metrics);
+    if (!metricCheck.ok) {
+      rejectedDecisions.push({ decisionId: did, reason: metricCheck.reason });
       continue;
     }
     const entry = {
@@ -5741,6 +5892,12 @@ const queries = {
     if (!op.evaluationReportRef || !op.splitRef) {
       return reject('evaluation_or_split_linkage_missing', 'Research DecisionObservation must explicitly link evaluationReportRef and permitted train/inner_dev splitRef');
     }
+    if (dp.evaluationReportRef && dp.evaluationReportRef !== op.evaluationReportRef) {
+      return reject('decision_evaluation_mismatch', `DecisionLog evaluationReportRef (${dp.evaluationReportRef}) mismatches observation (${op.evaluationReportRef})`);
+    }
+    if (dp.splitRef && dp.splitRef !== op.splitRef) {
+      return reject('decision_split_mismatch', `DecisionLog splitRef (${dp.splitRef}) mismatches observation (${op.splitRef})`);
+    }
     const obsText = [op.evidence, JSON.stringify(op.metrics ?? {})].filter(Boolean).join('\n');
     if (SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(obsText) || CONTAMINATED_REFS_RE_QUERY.test(obsText)) {
       return reject('sealed_or_contaminated_observation', 'Observation contains sealed-holdout or contaminated-window references');
@@ -5762,11 +5919,12 @@ const queries = {
       evalDoc = ev;
       splitDoc = sp;
       const ep = ev.properties ?? {};
-      if (ep.studyRef !== dp.studyRef) {
+      if (!ep.studyRef || ep.studyRef !== dp.studyRef) {
         return reject('evaluation_study_mismatch', `EvaluationReport ${op.evaluationReportRef} does not belong to Study ${dp.studyRef}`);
       }
-      if (ep.splitRef && ep.splitRef !== op.splitRef) {
-        return reject('evaluation_split_mismatch', `EvaluationReport splitRef (${ep.splitRef}) mismatches observation splitRef (${op.splitRef})`);
+      // Strict non-borrowing lineage: EvaluationReport MUST declare its own non-empty splitRef matching op.splitRef
+      if (typeof ep.splitRef !== 'string' || !ep.splitRef.trim() || ep.splitRef !== op.splitRef) {
+        return reject('evaluation_split_missing_or_mismatch', `EvaluationReport splitRef (${ep.splitRef ?? 'missing'}) must be non-empty and match observation splitRef (${op.splitRef})`);
       }
       if (hasRestrictedMarkingQuery(ep)) {
         return reject('restricted_evaluation_report', 'EvaluationReport carries SEALED_HOLDOUT or FOLD_VALIDATION markings');
@@ -5784,12 +5942,20 @@ const queries = {
       if (!splitVerdict.permitted) {
         return reject(splitVerdict.reason, `Linked ValidationSplit ${op.splitRef} failed containment gate (${splitVerdict.reason})`);
       }
+      // Anti-spoofing: verify observation metrics match authoritative EvaluationReport.metrics
+      const metricCheck = observationMetricsMatchEvaluationReportQuery(ep, op.metrics);
+      if (!metricCheck.ok) {
+        return reject(metricCheck.reason, metricCheck.details);
+      }
     }
 
     const expected = dp.judgment?.expectedMetrics ?? {};
-    const actual = op.metrics ?? evalDoc?.properties?.metrics ?? {};
+    // Authoritative metrics MUST come from EvaluationReport.metrics (never overridden by DecisionObservation.metrics!)
+    const actual = evalDoc ? (evalDoc.properties?.metrics ?? {}) : (op.metrics ?? {});
     const minNetBps = typeof expected.minMeanNetBps === 'number' ? expected.minMeanNetBps : null;
-    const actualNetBps = typeof actual.meanNetBps === 'number' ? actual.meanNetBps : null;
+    const actualNetBps = typeof actual.meanNetBps === 'number'
+      ? actual.meanNetBps
+      : (typeof actual.netReturnBps === 'number' ? actual.netReturnBps : null);
     const maxDd = typeof expected.maxDrawdownPct === 'number' ? expected.maxDrawdownPct : null;
     const actualDd = typeof actual.maxDrawdownPct === 'number' ? actual.maxDrawdownPct : null;
     if (actualNetBps === null && actualDd === null) {
@@ -9105,6 +9271,7 @@ function createEdits({ domainRelations }) {
         const op = o.properties ?? {};
         const isResearchDecision = dp.decisionDomain === 'research_evaluation' || dp.decisionKind === 'ResearchDecisionLoop';
         const isResearchObs = op.observationDomain === 'research_evaluation';
+        let authoritativeEvalDoc = null;
         if (isResearchDecision) {
           if (!isResearchObs || op.mandateRef || op.telemetryRef) {
             throw new Error('Fail-closed: research DecisionLog cannot be verified by a trading_pnl or unlinked Paper DecisionObservation');
@@ -9112,20 +9279,90 @@ function createEdits({ domainRelations }) {
           if (!dp.studyRef || op.studyRef !== dp.studyRef || !op.evaluationReportRef || !op.splitRef) {
             throw new Error('Fail-closed: research DecisionObservation must link matching studyRef, evaluationReportRef, and permitted train/inner_dev splitRef');
           }
+          if (dp.evaluationReportRef && dp.evaluationReportRef !== op.evaluationReportRef) {
+            throw new Error(`Fail-closed: DecisionLog evaluationReportRef (${dp.evaluationReportRef}) mismatches observation (${op.evaluationReportRef})`);
+          }
+          if (dp.splitRef && dp.splitRef !== op.splitRef) {
+            throw new Error(`Fail-closed: DecisionLog splitRef (${dp.splitRef}) mismatches observation (${op.splitRef})`);
+          }
+          const studyDoc = await graph.read({ type: 'Study', id: dp.studyRef });
+          const evalDoc = await graph.read({ type: 'EvaluationReport', id: op.evaluationReportRef });
+          const splitDoc = await graph.read({ type: 'ValidationSplit', id: op.splitRef });
+          authoritativeEvalDoc = evalDoc;
+          const ep = evalDoc.properties ?? {};
+          const sp = splitDoc.properties ?? {};
+          if (!ep.studyRef || ep.studyRef !== dp.studyRef) {
+            throw new Error(`Fail-closed: EvaluationReport ${op.evaluationReportRef} studyRef (${ep.studyRef ?? 'missing'}) mismatches Study ${dp.studyRef}`);
+          }
+          if (typeof ep.splitRef !== 'string' || !ep.splitRef.trim() || ep.splitRef !== op.splitRef) {
+            throw new Error(`Fail-closed: EvaluationReport ${op.evaluationReportRef} splitRef (${ep.splitRef ?? 'missing'}) must be non-empty and match observation splitRef (${op.splitRef})`);
+          }
+          if (typeof sp.studyRef !== 'string' || !sp.studyRef.trim() || sp.studyRef !== dp.studyRef) {
+            throw new Error(`Fail-closed: ValidationSplit ${op.splitRef} studyRef (${sp.studyRef ?? 'missing'}) must be non-empty and match Study ${dp.studyRef}`);
+          }
+          const splitFamily = typeof sp.datasetFamily === 'string' && sp.datasetFamily.trim() ? sp.datasetFamily.trim() : null;
+          const studyFamily = typeof studyDoc.properties?.datasetFamily === 'string' && studyDoc.properties.datasetFamily.trim()
+            ? studyDoc.properties.datasetFamily.trim()
+            : null;
+          if (!splitFamily || !studyFamily || splitFamily !== studyFamily) {
+            throw new Error(`Fail-closed: ValidationSplit datasetFamily (${splitFamily ?? 'missing'}) must be non-empty and match Study datasetFamily (${studyFamily ?? 'missing'})`);
+          }
+          // Anti-spoofing: verify DecisionObservation.metrics matches authoritative EvaluationReport.metrics
+          const em = ep.metrics ?? {};
+          const cb = ep.costBreakdown ?? {};
+          const isFin = (v) => typeof v === 'number' && Number.isFinite(v);
+          const authNetBps = isFin(em.meanNetBps) ? em.meanNetBps : (isFin(em.netReturnBps) ? em.netReturnBps : null);
+          const authMaxDd = isFin(em.maxDrawdownPct) ? em.maxDrawdownPct : null;
+          if (authNetBps === null && authMaxDd === null) {
+            throw new Error(`Fail-closed: EvaluationReport ${op.evaluationReportRef} lacks authoritative meanNetBps/netReturnBps/maxDrawdownPct metrics`);
+          }
+          if (op.metrics !== undefined && op.metrics !== null) {
+            if (typeof op.metrics !== 'object' || Array.isArray(op.metrics)) {
+              throw new Error('Fail-closed: DecisionObservation.metrics must be an object matching EvaluationReport.metrics');
+            }
+            const authFloatMap = {
+              meanNetBps: authNetBps,
+              netReturnBps: isFin(em.netReturnBps) ? em.netReturnBps : authNetBps,
+              grossReturnBps: isFin(em.grossReturnBps) ? em.grossReturnBps : null,
+              realizedSlippageBps: isFin(em.realizedSlippageBps) ? em.realizedSlippageBps : (isFin(cb.slippageBps) ? cb.slippageBps : null),
+              totalCostBps: isFin(cb.totalCostBps) ? cb.totalCostBps : null,
+              maxDrawdownPct: authMaxDd,
+              winRate: isFin(em.winRate) ? em.winRate : null,
+              sharpe: isFin(em.sharpe) ? em.sharpe : null,
+            };
+            for (const [k, authVal] of Object.entries(authFloatMap)) {
+              if (op.metrics[k] === undefined || op.metrics[k] === null) continue;
+              if (!isFin(op.metrics[k]) || authVal === null || Math.abs(op.metrics[k] - authVal) > 1e-4) {
+                throw new Error(`Fail-closed: DecisionObservation.metrics.${k} (${op.metrics[k]}) contradicts authoritative EvaluationReport (${authVal})`);
+              }
+            }
+            const authCount = isFin(em.tradeCount) ? em.tradeCount : (isFin(em.sampleSize) ? em.sampleSize : null);
+            for (const ck of ['tradeCount', 'sampleSize']) {
+              if (op.metrics[ck] === undefined || op.metrics[ck] === null) continue;
+              if (!isFin(op.metrics[ck]) || authCount === null || op.metrics[ck] !== authCount) {
+                throw new Error(`Fail-closed: DecisionObservation.metrics.${ck} (${op.metrics[ck]}) contradicts authoritative EvaluationReport count (${authCount})`);
+              }
+            }
+            if (op.metrics.conclusion !== undefined && op.metrics.conclusion !== null && op.metrics.conclusion !== ep.conclusion) {
+              throw new Error(`Fail-closed: DecisionObservation.metrics.conclusion (${op.metrics.conclusion}) contradicts EvaluationReport.conclusion (${ep.conclusion})`);
+            }
+          }
         } else if (isResearchObs) {
           throw new Error('Fail-closed: trading DecisionLog cannot be verified by a research_evaluation DecisionObservation');
         }
         const expected = dp.judgment?.expectedMetrics ?? {};
-        const actual = op.metrics ?? {};
+        // Authoritative metrics come from EvaluationReport.metrics on research decisions (never spoofable via op.metrics)
+        const actual = isResearchDecision ? (authoritativeEvalDoc?.properties?.metrics ?? {}) : (op.metrics ?? {});
         const minNetBps = typeof expected.minMeanNetBps === 'number' ? expected.minMeanNetBps : null;
-        const actualNetBps = typeof actual.meanNetBps === 'number' ? actual.meanNetBps : null;
+        const actualNetBps = typeof actual.meanNetBps === 'number'
+          ? actual.meanNetBps
+          : (typeof actual.netReturnBps === 'number' ? actual.netReturnBps : null);
         const maxDd = typeof expected.maxDrawdownPct === 'number' ? expected.maxDrawdownPct : null;
         const actualDd = typeof actual.maxDrawdownPct === 'number' ? actual.maxDrawdownPct : null;
         if (assessment === 'supported') {
           if (isResearchDecision) {
-            const evalDoc = await graph.read({ type: 'EvaluationReport', id: op.evaluationReportRef });
-            if (evalDoc.properties?.conclusion !== 'meets_objectives') {
-              throw new Error(`Fail-closed: cannot confirm research assessment=supported because EvaluationReport ${op.evaluationReportRef} conclusion is '${evalDoc.properties?.conclusion ?? 'unknown'}' (expected 'meets_objectives')`);
+            if (authoritativeEvalDoc?.properties?.conclusion !== 'meets_objectives') {
+              throw new Error(`Fail-closed: cannot confirm research assessment=supported because EvaluationReport ${op.evaluationReportRef} conclusion is '${authoritativeEvalDoc?.properties?.conclusion ?? 'unknown'}' (expected 'meets_objectives')`);
             }
           }
           if (minNetBps !== null && (actualNetBps === null || actualNetBps < minNetBps)) {

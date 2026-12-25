@@ -26,6 +26,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
   FUNDING_DATASET_FAMILY,
+  PRE_FIXED_UNGUIDED_FUNDING_CONFIG,
   buildCleanEvaluationProjection,
   buildProgramRegisterPayload,
   planNonSlidingFundingSplits,
@@ -253,9 +254,9 @@ export async function runIsolatedP0FeedbackLoopProof({
   const allCleanDirectiveIds = activeDirRes.eligibleDirectives.map((d) => d.directiveId).sort();
 
   // 2. Register real unsealed Funding Carry R1 & R2 Studies + clean non-overlapping train/inner_dev ValidationSplits
+  //    (Explicitly configured inside this isolated P0 replay harness; ZERO unverified hardcoded Strategy B wins!)
   const studyR1Id = 'gov:study:p0-funding-r1-unsealed';
   const studyR2Id = 'gov:study:p0-funding-r2-unsealed';
-  const studyStratBId = 'gov:study:p0-strategy-b-wick-r31';
 
   await research.apply('CreateStudy', {
     studyId: studyR1Id,
@@ -291,30 +292,11 @@ export async function runIsolatedP0FeedbackLoopProof({
     inputSnapshotResourceIds: ['funding-lake-4e424bce10c2e4e4'],
   });
 
-  await research.apply('CreateStudy', {
-    studyId: studyStratBId,
-    title: 'Strategy B v2 Deep-Wick Regime Sizing Pre-Oct Unsealed Study',
-    owner: 'research-agent',
-    paradigm: 'hft_microstructure',
-    hypothesisAxis: 'representation',
-    researchAllocationMode: 'unguided_control',
-    datasetFamily: 'monday.bybit_1m_183d.v1',
-    problem: 'Verify Strategy B v2 regime-conditioned deep-wick representation on strictly pre-October 2026 Bybit 1m train/inner_dev.',
-    targetMetric: 'meanNetBps',
-    targetThreshold: 10.0,
-    addressedDirectiveRefs: allCleanDirectiveIds,
-    periodFrom: '2026-06-02T00:00:00.000Z',
-    periodTo: '2026-09-27T23:59:59.000Z',
-    inputSnapshotResourceIds: ['bybit-1m-183d-c8cabbfe884d'],
-  });
-
   // Register clean train & inner_dev ValidationSplits via governed RegisterValidationSplit
   const splitR1Train = 'gov:split:p0-funding-r1:train';
   const splitR1Dev = 'gov:split:p0-funding-r1:inner-dev';
   const splitR2Train = 'gov:split:p0-funding-r2:train';
   const splitR2Dev = 'gov:split:p0-funding-r2:inner-dev';
-  const splitSbTrain = 'gov:split:p0-strategy-b:train';
-  const splitSbDev = 'gov:split:p0-strategy-b:inner-dev';
 
   for (const sp of [
     {
@@ -337,16 +319,6 @@ export async function runIsolatedP0FeedbackLoopProof({
       role: 'inner_dev', rangeFrom: '2026-12-19T20:00:00.000Z', rangeTo: '2026-12-20T20:00:00.000Z',
       inputSnapshotResourceId: 'funding-lake-4e424bce10c2e4e4',
     },
-    {
-      splitId: splitSbTrain, title: 'Strategy B Pre-Oct Unsealed Train', studyRef: studyStratBId, datasetFamily: 'monday.bybit_1m_183d.v1',
-      role: 'train', rangeFrom: '2026-06-02T00:00:00.000Z', rangeTo: '2026-08-31T23:59:59.000Z',
-      inputSnapshotResourceId: 'bybit-1m-183d-c8cabbfe884d',
-    },
-    {
-      splitId: splitSbDev, title: 'Strategy B Pre-Oct Unsealed Inner-Dev', studyRef: studyStratBId, datasetFamily: 'monday.bybit_1m_183d.v1',
-      role: 'inner_dev', rangeFrom: '2026-09-04T00:00:00.000Z', rangeTo: '2026-09-27T23:59:59.000Z',
-      inputSnapshotResourceId: 'bybit-1m-183d-c8cabbfe884d',
-    },
   ]) {
     await research.apply('RegisterValidationSplit', {
       ...sp,
@@ -357,11 +329,44 @@ export async function runIsolatedP0FeedbackLoopProof({
     });
   }
 
+  // Mike P1-1 write-time lineage check: RegisterValidationSplit rejects missing studyRef or contradictory datasetFamily
+  await assert.rejects(
+    research.apply('RegisterValidationSplit', {
+      splitId: 'gov:split:p0-bad-missing-family',
+      title: 'Split Missing datasetFamily Must Fail',
+      studyRef: studyR1Id,
+      role: 'inner_dev',
+      rangeFrom: '2026-05-01T00:00:00.000Z',
+      rangeTo: '2026-05-05T00:00:00.000Z',
+      frozen: true,
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    }),
+    (err) => err.status === 409,
+  );
+  guardRejections.registerSplitMissingDatasetFamily = 'rejected_409';
+
+  await assert.rejects(
+    research.apply('RegisterValidationSplit', {
+      splitId: 'gov:split:p0-bad-contradictory-family',
+      title: 'Split Contradictory datasetFamily Must Fail',
+      studyRef: studyR1Id,
+      datasetFamily: 'monday.bybit_1m_183d.v1',
+      role: 'inner_dev',
+      rangeFrom: '2026-05-01T00:00:00.000Z',
+      rangeTo: '2026-05-05T00:00:00.000Z',
+      frozen: true,
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    }),
+    (err) => err.status === 409,
+  );
+  guardRejections.registerSplitContradictoryDatasetFamily = 'rejected_409';
+
   // 3. Comparable PlaybookProgram registration + Rust FactorAst (Terminal/Call) + separate strategyConfigJson
   const fundingAnchorId = 'gov:prog:p0-funding-arm0-anchor';
   const fundingR1ProgId = 'gov:prog:p0-funding-r1-h5';
   const stratBAnchorId = 'gov:prog:p0-strategy-b-ctrl-anchor';
-  const stratBChallengerId = 'gov:prog:p0-strategy-b-r31-p6';
 
   const validFundingFactorAst = JSON.stringify({
     Call: {
@@ -369,23 +374,6 @@ export async function runIsolatedP0FeedbackLoopProof({
       args: [
         { Terminal: { Field: 'best_ask' } },
         { Terminal: { Field: 'best_bid' } },
-      ],
-    },
-  });
-  const validStratBFactorAst = JSON.stringify({
-    Call: {
-      operator: 'ZScore',
-      args: [
-        {
-          Call: {
-            operator: 'Delta',
-            args: [
-              { Terminal: { Field: 'book_imbalance' } },
-              { Terminal: { Constant: '5' } },
-            ],
-          },
-        },
-        { Terminal: { Constant: '20' } },
       ],
     },
   });
@@ -419,42 +407,22 @@ export async function runIsolatedP0FeedbackLoopProof({
     strategyConfigJson: JSON.stringify({ arm: 'H5_PyTorch_GatedMLP_CUDA_Maker_2h', horizonHours: 2, legMode: 'maker', predThreshold: 4.0, maxStd: 12.0, topK: 2 }),
   }));
 
+  // Register frozen Strategy B v2 model anchor (verified SHA-256 only; ZERO unverified research reports/wins!)
+  // Used solely to prove cross-paradigm baseline rejection (Funding Carry cannot bind an hft_microstructure anchor).
   await research.apply('RegisterPlaybookProgram', {
     programId: stratBAnchorId,
-    title: 'Strategy B v2 Uniform 1.0x Control Anchor (Book 0)',
+    title: 'Strategy B v2 Frozen Model Anchor (Book 0, Cross-Paradigm Guard Target Only)',
     archetype: 'ContinuousQuoting',
     paradigm: 'hft_microstructure',
     strategyFamily: 'strategy_b_deep_wick',
     isBaselineAnchor: true,
-    objective: 'Frozen Strategy B v2 uniform 1.0x deep-wick control baseline anchor.',
+    objective: 'Frozen Strategy B v2 uniform 1.0x control anchor (no fabricated research evaluation report).',
     codeDigest: PINNED_STRATEGY_B_V2_SHA256,
     strategyConfigJson: JSON.stringify({ book: 'book0_ctrl_sb_200bp_1x', depths_bps: [200], slot_mult: { broad_sync: 1.0, partial: 1.0, isolated: 1.0 } }),
     modelArtifactResourceId: `res:model:strategy-b-gbdt-v2-${PINNED_STRATEGY_B_V2_SHA256.slice(0, 12)}`,
     toxicityGuardMode: 'pull_quotes',
     legFailurePolicy: 'passive_flatten',
     maxLegUnhedgedMs: 500,
-    studyRef: studyStratBId,
-    targetUnderlyingRefs: ['src:underlying:BTC', 'src:underlying:ETH'],
-    addressedDirectiveRefs: allCleanDirectiveIds,
-  });
-
-  await research.apply('RegisterPlaybookProgram', {
-    programId: stratBChallengerId,
-    title: 'Strategy B v2 R31 Depth-Routed Challenger (Book 5 P6)',
-    archetype: 'ContinuousQuoting',
-    paradigm: 'hft_microstructure',
-    strategyFamily: 'strategy_b_deep_wick',
-    isBaselineAnchor: false,
-    baselineProgramRef: stratBAnchorId,
-    objective: 'R31 regime-conditioned depth-routing challenger bound to Strategy B control anchor.',
-    codeDigest: PINNED_STRATEGY_B_V2_SHA256,
-    factorAstJson: validStratBFactorAst,
-    strategyConfigJson: JSON.stringify({ book: 'book5_r31_comb_p6_depth_route', depths_bps: [120, 200], slot_mult: { broad_sync: 1.0, partial: 0.5, isolated: 0.25 } }),
-    modelArtifactResourceId: `res:model:strategy-b-gbdt-v2-${PINNED_STRATEGY_B_V2_SHA256.slice(0, 12)}`,
-    toxicityGuardMode: 'pull_quotes',
-    legFailurePolicy: 'passive_flatten',
-    maxLegUnhedgedMs: 500,
-    studyRef: studyStratBId,
     targetUnderlyingRefs: ['src:underlying:BTC', 'src:underlying:ETH'],
     addressedDirectiveRefs: allCleanDirectiveIds,
   });
@@ -547,38 +515,18 @@ export async function runIsolatedP0FeedbackLoopProof({
       expectedMetrics: { minMeanNetBps: 5.0, maxDrawdownPct: 5.0 },
     },
   });
-  const sbDecCap = await createResearchDecisionViaScenario({
-    baseUrl,
-    researchToken,
-    researchClient: research,
-    evaluatorClient: evaluator,
-    evaluatorOwner,
-    organization,
-    ontology,
-    studyId: studyStratBId,
-    scenarioName: 'P0 Research Decision: Strategy B R31 representation (pre-Nov unsealed)',
-    judgment: {
-      reason: 'Verify regime-conditioned deep-wick representation on pre-Nov Bybit 1m inner_dev.',
-      alternative: 'Keep uniform 1.0x sizing across isolated knives.',
-      rejectedBecause: 'Isolated knives degrade net markout vs broad-sync flushes.',
-      expectedMetrics: { minMeanNetBps: 10.0, maxDrawdownPct: 5.0 },
-    },
-  });
 
   const r1DecisionId = r1DecCap.decisionLog.ref.id;
   const r2DecisionId = r2DecCap.decisionLog.ref.id;
-  const sbDecisionId = sbDecCap.decisionLog.ref.id;
 
   // Verify MatchResearchDecision tagged decisionDomain='research_evaluation'
   assert.equal(r1DecCap.decisionLog.properties.decisionDomain, 'research_evaluation');
   assert.equal(r1DecCap.decisionLog.properties.decisionKind, 'ResearchDecisionLoop');
   assert.equal(r2DecCap.decisionLog.properties.decisionDomain, 'research_evaluation');
-  assert.equal(sbDecCap.decisionLog.properties.decisionDomain, 'research_evaluation');
 
-  // 5. Ingest fixed pre_all_costs EvaluationReports (Tier A R1/R2 restated + Strategy B pre-Nov unsealed)
+  // 5. Ingest fixed pre_all_costs EvaluationReports strictly from verifiable Tier A R1/R2 unsealed replays
   const evalR1Id = 'src:eval:p0-funding-r1:innerdev-winner';
   const evalR2Id = 'src:eval:p0-funding-r2:innerdev-winner';
-  const evalSbId = 'src:eval:p0-strategy-b-r31:innerdev';
 
   const evalR1Row = buildCleanEvaluationProjection({
     reportId: evalR1Id,
@@ -620,26 +568,6 @@ export async function runIsolatedP0FeedbackLoopProof({
       maxDrawdownPct: r2Winner.original.metrics.maxDrawdownPct,
     },
   });
-  const evalSbRow = buildCleanEvaluationProjection({
-    reportId: evalSbId,
-    title: 'Strategy B v2 R31 Pre-Nov Inner-Dev Pre-All-Costs Report (22.0 bps, n=36)',
-    studyRef: studyStratBId,
-    splitRef: splitSbDev,
-    programRef: stratBChallengerId,
-    evaluatorRole: 'independent-evaluator',
-    summary: {
-      tradeCount: 36,
-      winRate: 0.6111,
-      grossAccountingBasis: 'pre_all_costs',
-      grossReturnBps: 28.4,
-      realizedSlippageBps: 2.4,
-      meanFeeBps: 4.0,
-      totalCostBps: 6.4,
-      netReturnBps: 22.0,
-      sharpe: 1.42,
-      maxDrawdownPct: 1.85,
-    },
-  });
 
   await submitBatchAndWait(operator, {
     source: 'EvaluationReportSource',
@@ -649,7 +577,6 @@ export async function runIsolatedP0FeedbackLoopProof({
     rows: [
       { key: evalR1Row.key, properties: evalR1Row },
       { key: evalR2Row.key, properties: evalR2Row },
-      { key: evalSbRow.key, properties: evalSbRow },
     ],
   });
   await operator.apply('RelateV3DomainRecords', { domain: 'Research', objectTypes: ['EvaluationReport'] });
@@ -657,12 +584,6 @@ export async function runIsolatedP0FeedbackLoopProof({
   // 6. Snapshot Axis Statistics BEFORE verified permitted feedback (`轴统计前`)
   const axisStatsBeforeVerification = await research.call('RecommendNextResearchAxis', {
     paradigm: 'cross_arb_carry',
-    asOf,
-    explorationWeight: 1.0,
-    controlArmRatio: 0.25,
-  });
-  const stratBStatsBeforeVerification = await research.call('RecommendNextResearchAxis', {
-    paradigm: 'hft_microstructure',
     asOf,
     explorationWeight: 1.0,
     controlArmRatio: 0.25,
@@ -717,10 +638,118 @@ export async function runIsolatedP0FeedbackLoopProof({
     confirmActionStatus: 'rejected_409',
   };
 
-  // 8. Ingest valid research_evaluation DecisionObservations (linked to Study + pre_all_costs EvaluationReport + inner_dev ValidationSplit)
+  // 7b. Mike P1-1 Live Docker Negative Checks:
+  //     (i) EvaluationReport missing splitRef attempting to borrow clean observation.splitRef -> rejected (409)
+  //     (ii) DecisionObservation spoofing metrics (+99.0 bps vs authoritative R1 EvaluationReport +38.1104 bps) -> rejected (409)
+  const evalMissingSplitId = 'src:eval:p0-neg-missing-split-borrow';
+  await submitBatchAndWait(operator, {
+    source: 'EvaluationReportSource',
+    stream: 'p0-neg-p11-evals',
+    observedAt: nowObsIso,
+    batchId: `p0-neg-p11-evals-${randomUUID().slice(0, 8)}`,
+    rows: [
+      {
+        key: evalMissingSplitId,
+        properties: {
+          reportId: evalMissingSplitId,
+          title: 'Negative Test: Report Missing splitRef Attempting Borrow',
+          studyRef: studyR1Id,
+          conclusion: 'meets_objectives',
+          evaluatorRole: 'independent-evaluator',
+          protocolVersion: 'monday.eval.v3.6',
+          metrics: { tradeCount: 15, winRate: 0.6, meanNetBps: 38.1104, netReturnBps: 38.1104, grossReturnBps: 48.1104, grossAccountingBasis: 'pre_all_costs', realizedSlippageBps: 2.0, maxDrawdownPct: 0.3464 },
+          costBreakdown: { venueFeeBps: 8.0, slippageBps: 2.0, totalCostBps: 10.0, coverage: 'complete' },
+          evidenceDigest: 'c'.repeat(64),
+          dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+          markings: [],
+        },
+      },
+    ],
+  });
+  const obsBorrowSplitId = 'src:obs:p0-neg-borrow-split';
+  const obsSpoofMetricsId = 'src:obs:p0-neg-spoof-metrics';
+  const negObsAt = new Date(Date.now() + 3000).toISOString();
+  await submitBatchAndWait(operator, {
+    source: 'DecisionObservationSource',
+    stream: 'p0-observations',
+    observedAt: nowObsIso,
+    batchId: `p0-obs-p11-neg-${randomUUID().slice(0, 8)}`,
+    rows: [
+      {
+        key: obsBorrowSplitId,
+        properties: {
+          id: obsBorrowSplitId,
+          title: 'Negative Test: Observation Supplying splitRef for Splitless Report',
+          decisionId: r1DecisionId,
+          observationDomain: 'research_evaluation',
+          studyRef: studyR1Id,
+          evaluationReportRef: evalMissingSplitId,
+          splitRef: splitR1Dev,
+          observedAt: negObsAt,
+          evidence: 'live_readonly',
+          metrics: { meanNetBps: 38.1104, maxDrawdownPct: 0.3464 },
+        },
+      },
+      {
+        key: obsSpoofMetricsId,
+        properties: {
+          id: obsSpoofMetricsId,
+          title: 'Negative Test: Spoofed Observation Overriding Authoritative R1 Report (+38.1104 bps) with +99.0 bps',
+          decisionId: r1DecisionId,
+          observationDomain: 'research_evaluation',
+          studyRef: studyR1Id,
+          evaluationReportRef: evalR1Id,
+          splitRef: splitR1Dev,
+          observedAt: negObsAt,
+          evidence: 'live_readonly',
+          metrics: { meanNetBps: 99.0, maxDrawdownPct: 0.01 },
+        },
+      },
+    ],
+  });
+  const borrowObsDoc = (await evaluator.query({ type: 'DecisionObservation', where: { id: obsBorrowSplitId }, limit: 5 })).items[0];
+  const borrowVerdict = await evaluator.call('EvaluateResearchDecisionOutcome', {
+    decision: r1DecCap.decisionLog.properties,
+    observation: borrowObsDoc.properties,
+  });
+  assert.equal(borrowVerdict.rejected, true);
+  assert.equal(borrowVerdict.code, 'evaluation_split_missing_or_mismatch');
+  await assert.rejects(
+    evaluator.apply('ConfirmTradingDecisionOutcome', {
+      decision: { type: 'DecisionLog', id: r1DecisionId },
+      revision: r1DecCap.decisionLog.revision,
+      observation: { type: 'DecisionObservation', id: obsBorrowSplitId },
+      assessment: 'supported',
+      lesson: 'Splitless report must never borrow observation splitRef.',
+      appliesWhen: 'Never',
+    }),
+    (err) => err.status === 409,
+  );
+  guardRejections.reportMissingSplitRefBorrow = { code: borrowVerdict.code, confirmActionStatus: 'rejected_409' };
+
+  const spoofObsDoc = (await evaluator.query({ type: 'DecisionObservation', where: { id: obsSpoofMetricsId }, limit: 5 })).items[0];
+  const spoofVerdict = await evaluator.call('EvaluateResearchDecisionOutcome', {
+    decision: r1DecCap.decisionLog.properties,
+    observation: spoofObsDoc.properties,
+  });
+  assert.equal(spoofVerdict.rejected, true);
+  assert.equal(spoofVerdict.code, 'observation_metrics_mismatch_evaluation_report');
+  await assert.rejects(
+    evaluator.apply('ConfirmTradingDecisionOutcome', {
+      decision: { type: 'DecisionLog', id: r1DecisionId },
+      revision: r1DecCap.decisionLog.revision,
+      observation: { type: 'DecisionObservation', id: obsSpoofMetricsId },
+      assessment: 'supported',
+      lesson: 'Spoofed observation metrics must never override EvaluationReport.',
+      appliesWhen: 'Never',
+    }),
+    (err) => err.status === 409,
+  );
+  guardRejections.observationMetricSpoofing = { code: spoofVerdict.code, confirmActionStatus: 'rejected_409' };
+
+  // 8. Ingest valid research_evaluation DecisionObservations strictly for verifiable Tier A R1/R2 Funding Carry
   const obsR1Id = 'src:obs:p0-funding-r1-innerdev';
   const obsR2Id = 'src:obs:p0-funding-r2-innerdev';
-  const obsSbId = 'src:obs:p0-strategy-b-innerdev';
   const obsAt = new Date(Date.now() + 5000).toISOString();
 
   const researchObsRows = [
@@ -767,29 +796,6 @@ export async function runIsolatedP0FeedbackLoopProof({
           totalCostBps: r2Winner.restated.totalCostBps,
           maxDrawdownPct: r2Winner.original.metrics.maxDrawdownPct,
           tradeCount: r2Winner.original.metrics.tradeCount,
-        },
-      },
-    },
-    {
-      key: obsSbId,
-      properties: {
-        id: obsSbId,
-        title: 'Strategy B v2 R31 Pre-Oct Inner-Dev Research Observation (+22.0 bps)',
-        decisionId: sbDecisionId,
-        observationDomain: 'research_evaluation',
-        studyRef: studyStratBId,
-        evaluationReportRef: evalSbId,
-        splitRef: splitSbDev,
-        observedAt: obsAt,
-        evidence: 'live_readonly',
-        sourceSystem: 'monday-v3:p0-research-evaluator',
-        metrics: {
-          meanNetBps: 22.0,
-          grossReturnBps: 28.4,
-          realizedSlippageBps: 2.4,
-          totalCostBps: 6.4,
-          maxDrawdownPct: 1.85,
-          tradeCount: 36,
         },
       },
     },
@@ -852,22 +858,10 @@ export async function runIsolatedP0FeedbackLoopProof({
     lesson: 'Unsealed Tier-A R2 H5 GatedMLP Maker achieved +45.2257 bps net after exact 2.0 bps slip + 8.0 bps fee.',
     appliesWhen: 'cross_arb_carry funding_lake unsealed train/inner_dev',
   });
-  await verifyDecisionIdempotent({
-    decisionId: sbDecisionId,
-    observationId: obsSbId,
-    lesson: 'Strategy B v2 R31 pre-Nov inner_dev achieved +22.0 bps net under pre_all_costs accounting.',
-    appliesWhen: 'hft_microstructure bybit_1m pre-Nov train/inner_dev',
-  });
 
   // 9. Snapshot Axis Statistics AFTER verified permitted feedback (`轴统计后`) + read back graph links
   const axisStatsAfterVerification = await research.call('RecommendNextResearchAxis', {
     paradigm: 'cross_arb_carry',
-    asOf,
-    explorationWeight: 1.0,
-    controlArmRatio: 0.25,
-  });
-  const stratBStatsAfterVerification = await research.call('RecommendNextResearchAxis', {
-    paradigm: 'hft_microstructure',
     asOf,
     explorationWeight: 1.0,
     controlArmRatio: 0.25,
@@ -880,8 +874,6 @@ export async function runIsolatedP0FeedbackLoopProof({
   assert.equal(axisStatsBeforeVerification.axes.find((a) => a.axis === 'model_family').wins, 0);
   assert.equal(axisStatsAfterVerification.axes.find((a) => a.axis === 'cost_decision_rule').wins, 1);
   assert.equal(axisStatsAfterVerification.axes.find((a) => a.axis === 'model_family').wins, 1);
-  assert.equal(stratBStatsBeforeVerification.axes.find((a) => a.axis === 'representation').wins, 0);
-  assert.equal(stratBStatsAfterVerification.axes.find((a) => a.axis === 'representation').wins, 1);
 
   // 10. Negative Invariance Proof (`负测证明受限输入不改变推荐`): inject ALL restricted input classes!
   const baselineInvariantSlice = extractInvariantSlice(
@@ -1152,6 +1144,7 @@ export async function runIsolatedP0FeedbackLoopProof({
   assert.equal(axisStatsAfterReplay.rationale, axisStatsAfterVerification.rationale);
 
   // 12. Research Agent ACTUALLY calls & consumes RecommendNextResearchAxis -> constructs & creates next Study!
+  //     Uses the canonical PRE_FIXED_UNGUIDED_FUNDING_CONFIG (NO artificially forced axis difference!)
   const nextSplits = planNonSlidingFundingSplits();
   const nextStudyId = 'gov:study:p0-funding-next-round-guided';
   const planned = await selectNextFundingStudyInput({
@@ -1166,8 +1159,12 @@ export async function runIsolatedP0FeedbackLoopProof({
     snapshotRefId: 'funding-lake-f499cc17caa77b53',
     baselineProgramRef: fundingR1ProgId,
     targetThreshold: 5.0,
-    unguidedBaselineAxis: 'horizon',
   });
+  assert.equal(
+    planned.nextInput.unguidedComparison.unguided.hypothesisAxis,
+    PRE_FIXED_UNGUIDED_FUNDING_CONFIG.hypothesisAxis,
+    'Unguided baseline MUST use canonical PRE_FIXED_UNGUIDED_FUNDING_CONFIG without artificial override',
+  );
 
   await research.apply('CreateStudy', planned.nextInput.studyPayload);
   const createdNextStudy = (await research.query({ type: 'Study', where: { studyId: nextStudyId }, limit: 5 })).items[0];
@@ -1209,15 +1206,76 @@ export async function runIsolatedP0FeedbackLoopProof({
   assert.ok(relationLinksReadback.nextStudy.addressedDirectives.includes(cleanDirId));
 
   return {
-    schema: 'monday.v3.p0_feedback_loop_proof.v1',
+    schema: 'monday.v3.p0_feedback_loop_proof.v2',
     executedAt: nowObsIso,
     asOf,
     ontology: `${ontology} 3.10.0`,
+    historicalFacts: {
+      fundingCarryTierAUnsealed: {
+        provenanceTier: r1Winner.evidenceTier,
+        maxReplayErrorBps: r1Winner.errorBoundBps,
+        r1Winner: {
+          liveStudyId: r1Winner.studyRef,
+          liveReportId: r1Winner.originalReportId,
+          liveEvidenceDigest: r1Winner.original.evidenceDigest,
+          tradeCount: r1Winner.original.metrics.tradeCount,
+          preCostGrossBps: r1Winner.restated.preCostGrossBps,
+          realizedSlippageBps: r1Winner.restated.realizedSlippageBps,
+          venueFeeBps: r1Winner.restated.venueFeeBps,
+          netReturnBps: r1Winner.restated.netReturnBps,
+        },
+        r2Winner: {
+          liveStudyId: r2Winner.studyRef,
+          liveReportId: r2Winner.originalReportId,
+          liveEvidenceDigest: r2Winner.original.evidenceDigest,
+          tradeCount: r2Winner.original.metrics.tradeCount,
+          preCostGrossBps: r2Winner.restated.preCostGrossBps,
+          realizedSlippageBps: r2Winner.restated.realizedSlippageBps,
+          venueFeeBps: r2Winner.restated.venueFeeBps,
+          netReturnBps: r2Winner.restated.netReturnBps,
+        },
+        verbatimLiveLegacyGaps: {
+          studiesMissingParadigmAxisMode: '17/17 live MondayV3 Study records have paradigm=null, hypothesisAxis=null, researchAllocationMode=null (NOT backfilled)',
+          programsMissingBaselineRef: '24/24 live MondayV3 PlaybookProgram records have baselineProgramRef=null (NOT backfilled)',
+        },
+      },
+      strategyBStatus: {
+        pinnedModelSha256: PINNED_STRATEGY_B_V2_SHA256,
+        admittedRealResearchWins: 0,
+        roleInP0Proof: 'unlinked_paper_rejection_example_and_cross_paradigm_anchor_only',
+        reasonNoRealResearchWinAdmitted: 'No verifiable unsealed pre_all_costs Strategy B train/inner_dev EvaluationReport exists (historical r31 splits carry FOLD_VALIDATION and live Tokyo/GCP shadow telemetry is trading_pnl Paper data). Zero hardcoded or synthetic Strategy B metrics are admitted into Bandit wins.',
+      },
+    },
+    newGovernedReplayConfig: {
+      isolationBoundary: 'throwaway_local_docker_monday_v3_only',
+      preFixedUnguidedConfig: PRE_FIXED_UNGUIDED_FUNDING_CONFIG,
+      governedFundingStudies: [
+        {
+          studyId: studyR1Id,
+          paradigm: 'cross_arb_carry',
+          hypothesisAxis: 'cost_decision_rule',
+          researchAllocationMode: 'bandit_guided',
+          datasetFamily: FUNDING_DATASET_FAMILY,
+          trainWindow: ['2026-12-17T17:09:39.050Z', '2026-12-19T12:00:00.000Z'],
+          innerDevWindow: ['2026-12-19T20:00:00.000Z', '2026-12-20T20:00:00.000Z'],
+          baselineProgramRef: fundingAnchorId,
+        },
+        {
+          studyId: studyR2Id,
+          paradigm: 'cross_arb_carry',
+          hypothesisAxis: 'model_family',
+          researchAllocationMode: 'unguided_control',
+          datasetFamily: FUNDING_DATASET_FAMILY,
+          trainWindow: ['2026-12-17T17:09:39.050Z', '2026-12-19T12:00:00.000Z'],
+          innerDevWindow: ['2026-12-19T20:00:00.000Z', '2026-12-20T20:00:00.000Z'],
+          baselineProgramRef: fundingAnchorId,
+        },
+      ],
+    },
     objectIds: {
       studies: {
         fundingR1: studyR1Id,
         fundingR2: studyR2Id,
-        strategyB: studyStratBId,
         nextRoundGuided: nextStudyId,
       },
       validationSplits: {
@@ -1225,30 +1283,26 @@ export async function runIsolatedP0FeedbackLoopProof({
         fundingR1InnerDev: splitR1Dev,
         fundingR2Train: splitR2Train,
         fundingR2InnerDev: splitR2Dev,
-        strategyBTrain: splitSbTrain,
-        strategyBInnerDev: splitSbDev,
       },
       playbookPrograms: {
         fundingAnchor: fundingAnchorId,
         fundingR1Challenger: fundingR1ProgId,
-        strategyBAnchor: stratBAnchorId,
-        strategyBChallenger: stratBChallengerId,
+        strategyBCrossParadigmAnchor: stratBAnchorId,
       },
       evaluationReports: {
         fundingR1InnerDevWinner: evalR1Id,
         fundingR2InnerDevWinner: evalR2Id,
-        strategyBInnerDev: evalSbId,
       },
       decisionLogs: {
         fundingR1: r1DecisionId,
         fundingR2: r2DecisionId,
-        strategyB: sbDecisionId,
       },
       decisionObservations: {
         fundingR1: obsR1Id,
         fundingR2: obsR2Id,
-        strategyB: obsSbId,
         rejectedUnlinkedStrategyBPaper: unlinkedPaperObsId,
+        rejectedReportMissingSplitBorrow: obsBorrowSplitId,
+        rejectedSpoofedObservationMetrics: obsSpoofMetricsId,
       },
       learningDirectives: {
         clean: cleanDirId,
@@ -1259,8 +1313,6 @@ export async function runIsolatedP0FeedbackLoopProof({
     axisStatsBeforeVsAfter: {
       crossArbCarryBeforeVerification: axisStatsBeforeVerification.axes,
       crossArbCarryAfterVerification: axisStatsAfterVerification.axes,
-      hftMicrostructureBeforeVerification: stratBStatsBeforeVerification.axes,
-      hftMicrostructureAfterVerification: stratBStatsAfterVerification.axes,
     },
     decisionRationale: {
       recommendedAxis: planned.recommendation.recommendedAxis,
@@ -1284,6 +1336,8 @@ export async function runIsolatedP0FeedbackLoopProof({
     restrictedInputNegativeInvariance: {
       injectedClasses: [
         'unknown_source_missing_splitRef',
+        'report_missing_splitRef_attempting_observation_borrow',
+        'spoofed_observation_metrics_contradicting_evaluation_report',
         'unregistered_splitRef',
         'missing_dataset_family_split',
         'unsplit_unknown_source_study',
@@ -1304,7 +1358,7 @@ export async function runIsolatedP0FeedbackLoopProof({
       'Live MondayV3 (monday-control-plane-gcp) 17/17 legacy Study objects currently have paradigm=null, hypothesisAxis=null, researchAllocationMode=null; per P0 non-fabrication rules these legacy records are NOT guessed or silently backfilled and are excluded from Bandit scheduling until new governed P0 Studies are created.',
       'Live MondayV3 24/24 legacy PlaybookProgram objects currently have baselineProgramRef=null; legacy records remain readable without fabricated backfills while new challengers must bind a comparable real baselineProgramRef.',
       'Funding Carry R3/R4 inner_dev windows overlap prior R1/R2/R3 SEALED_HOLDOUT windows and GCS model.json artifacts contain zero persisted per-trade fill logs (Tier B: exact maker identity for R4 H2; approximate spread bounds for R3 Arm0, R3 H6, R4 Arm0 without reading sealed 2026-12-22..25 shards). Only Tier A strictly unsealed R1/R2 records (<= 1.14e-13 replay parity on 2026-12-17..21) are admitted into the P0 closed-loop proof.',
-      'Verbatim Strategy B shadow/paper telemetry records on Tokyo/GCP are trading_pnl observations lacking research Study/EvaluationReport/ValidationSplit linkage; they are explicitly rejected fail-closed as unlinked Paper rejection examples and never enter RecommendNextResearchAxis.',
+      'Verbatim Strategy B shadow/paper telemetry records on Tokyo/GCP are trading_pnl observations lacking research Study/EvaluationReport/ValidationSplit linkage, and historical r31 splits carry FOLD_VALIDATION without unsealed pre_all_costs EvaluationReports. Therefore Strategy B contributes ZERO real permitted Bandit wins and is used strictly as the unlinked Paper rejection example and cross-paradigm anchor guard.',
     ],
   };
 }
