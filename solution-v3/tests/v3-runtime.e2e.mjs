@@ -2072,6 +2072,10 @@ test('MondayV3 P2 R28 Factor Assets & Lineage: Isolated Docker E2E proof, immuta
     assert.equal(proof.negativeTestsProof.pr151CodexThreadRegressions.thread4OutOfOrderEvaluationNoRegressionAndReplayIdempotentVerified, true);
     assert.equal(proof.negativeTestsProof.pr151CodexThreadRegressions.thread4SameTimestampOrderIndependenceDeterminismVerified, true);
     assert.equal(proof.negativeTestsProof.pr151CodexThreadRegressions.thread5UnscopedVersionStudyIdLineageFilteringVerified, true);
+    assert.equal(proof.negativeTestsProof.pr151FinalPolishRegressions.latestVersionChronologyNewerFirstThenOlderPreservedVerified, true);
+    assert.equal(proof.negativeTestsProof.pr151FinalPolishRegressions.latestVersionChronologySameTimestampOrderIndependenceVerified, true);
+    assert.equal(proof.negativeTestsProof.pr151FinalPolishRegressions.latestVersionChronologyIdempotentReplayZeroRevisionBumpVerified, true);
+    assert.equal(proof.negativeTestsProof.pr151FinalPolishRegressions.latestVersionChronologyOperatorZeroMacTaintVerified, true);
     if (process.env.P2_PROOF_OUT) {
       const { writeFileSync } = await import('node:fs');
       writeFileSync(process.env.P2_PROOF_OUT, JSON.stringify(proof, null, 2) + '\n', 'utf8');

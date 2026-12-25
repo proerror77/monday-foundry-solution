@@ -6,6 +6,7 @@ import {
   cmpCodepointFactor,
   compareFactorEvaluationLedgerEntries,
   compareFactorStatusLedgerEntries,
+  compareFactorVersionChronology,
   computeCanonicalFactorDefinitionDigest,
   computeFactorVersionImmutabilityDigest,
 } from './factor-assets-validator.mjs';
@@ -1528,16 +1529,27 @@ export function createEdits({ domainRelations }) {
             await graph.link({ type: 'FactorVersionStudy', from: fvObjRef, to: studyObjRef });
           }
         }
-        // Maintain O(1) bounded Factor.latestVersion pointer without touching Factor's immutable definition
-        await graph.edit(parentFactorObjRef, parentFactor.revision, { latestVersionRef: factorVersionId });
-        const existingLatest = await graph.follow(parentFactorObjRef, 'latestVersion');
-        for (const item of existingLatest) {
-          if (item.ref.id !== factorVersionId) {
-            await graph.unlink({ type: 'FactorLatestVersion', from: parentFactorObjRef, to: item.ref });
+        // Maintain O(1) bounded Factor.latestVersion pointer deterministically by chronology
+        // (knownAt -> createdAt -> factorVersionId): out-of-order older versions persist in history without regressing latestVersion!
+        const curLatestId = typeof parentFactor.properties?.latestVersionRef === 'string' && parentFactor.properties.latestVersionRef.trim()
+          ? parentFactor.properties.latestVersionRef.trim()
+          : null;
+        const existingLatestDoc = curLatestId ? await tryRead(graph, { type: 'FactorVersion', id: curLatestId }) : null;
+        const existingLatestMeta = existingLatestDoc?.properties
+          ? {
+            factorVersionId: existingLatestDoc.properties.factorVersionId ?? curLatestId,
+            knownAt: existingLatestDoc.properties.knownAt,
+            createdAt: existingLatestDoc.properties.createdAt ?? existingLatestDoc.properties.knownAt,
           }
-        }
-        if (!existingLatest.some((item) => item.ref.id === factorVersionId)) {
-          await graph.link({ type: 'FactorLatestVersion', from: parentFactorObjRef, to: fvObjRef });
+          : null;
+        const incomingMeta = {
+          factorVersionId,
+          knownAt: normKnownAt,
+          createdAt: normCreatedAt,
+        };
+        if (!existingLatestMeta || compareFactorVersionChronology(existingLatestMeta, incomingMeta) < 0) {
+          await graph.edit(parentFactorObjRef, parentFactor.revision, { latestVersionRef: factorVersionId });
+          await replaceSingleLinkEdit(graph, 'FactorLatestVersion', parentFactorObjRef, 'latestVersion', fvObjRef);
         }
       });
     },

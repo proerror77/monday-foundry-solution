@@ -558,3 +558,29 @@ export function compareFactorStatusLedgerEntries(a, b) {
     || cmpCodepointFactor(a?.status, b?.status)
     || cmpCodepointFactor(a?.reason, b?.reason);
 }
+
+export function compareFactorVersionChronology(a, b) {
+  const aKnownMs = Date.parse(a?.knownAt ?? '');
+  const bKnownMs = Date.parse(b?.knownAt ?? '');
+  if (Number.isFinite(aKnownMs) && Number.isFinite(bKnownMs)) {
+    if (aKnownMs !== bKnownMs) return aKnownMs - bKnownMs;
+  } else if (Number.isFinite(aKnownMs) !== Number.isFinite(bKnownMs)) {
+    return Number.isFinite(aKnownMs) ? 1 : -1;
+  } else {
+    const knownCmp = cmpCodepointFactor(a?.knownAt, b?.knownAt);
+    if (knownCmp !== 0) return knownCmp;
+  }
+  const aCreatedRaw = a?.createdAt ?? a?.knownAt ?? '';
+  const bCreatedRaw = b?.createdAt ?? b?.knownAt ?? '';
+  const aCreatedMs = Date.parse(aCreatedRaw);
+  const bCreatedMs = Date.parse(bCreatedRaw);
+  if (Number.isFinite(aCreatedMs) && Number.isFinite(bCreatedMs)) {
+    if (aCreatedMs !== bCreatedMs) return aCreatedMs - bCreatedMs;
+  } else if (Number.isFinite(aCreatedMs) !== Number.isFinite(bCreatedMs)) {
+    return Number.isFinite(aCreatedMs) ? 1 : -1;
+  } else {
+    const createdCmp = cmpCodepointFactor(aCreatedRaw, bCreatedRaw);
+    if (createdCmp !== 0) return createdCmp;
+  }
+  return cmpCodepointFactor(a?.factorVersionId, b?.factorVersionId);
+}

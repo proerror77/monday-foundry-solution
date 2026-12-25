@@ -9837,4 +9837,89 @@ test('PR #151 Codex Threads 2-5 unit regressions: bounded FactorLatestVersion, a
   assert.equal(rightStudy.summary.matchedVersionCount, 1);
   assert.equal(rightStudy.summary.matchedConsumerCount, 1);
   assert.equal(rightStudy.consumers[0].studyRef, STUDY_A);
+
+  // PR #151 Final Polish: Deterministic FactorLatestVersion & Factor.latestVersionRef chronology
+  // (a) Newer-first then older: register v2 @ T_SEP4 first, then v1 @ T_SEP2 -> Factor.latestVersionRef & FactorLatestVersion stay v2!
+  const fChron = buildR28FactorPayload(rawRet4h, { factorId: 'gov:factor:r28_xs_perp:pr151_latest_chron', knownAt: T_KNOWN });
+  const fvChronV2 = buildR28FactorVersionPayload(rawRet4h, {
+    factorId: fChron.factorId,
+    factorVersionId: 'gov:factor-version:pr151_latest_chron:2.0.0',
+    version: '2.0.0',
+    splitRef: SPLIT_ID,
+    codeDigest: SHA_A,
+    featureMatrixRef: 'foundry://artifacts/r28/pr151/chron_v2.npz',
+    featureMatrixDigest: SHA_B,
+    knownAt: T_SEP4,
+    createdAt: T_SEP4,
+  });
+  const fvChronV1 = buildR28FactorVersionPayload(rawRet4h, {
+    factorId: fChron.factorId,
+    factorVersionId: 'gov:factor-version:pr151_latest_chron:1.0.0',
+    version: '1.0.0',
+    splitRef: SPLIT_ID,
+    codeDigest: SHA_A,
+    featureMatrixRef: 'foundry://artifacts/r28/pr151/chron_v1.npz',
+    featureMatrixDigest: SHA_C,
+    knownAt: T_SEP2,
+    createdAt: T_SEP2,
+  });
+  const stChron = mockGraph(makeSeedRecords());
+  const rChron = { ...stChron.context('research-agent'), principal: { role: 'research-agent', subject: 'research-agent' } };
+  await edits.RegisterFactor(fChron, rChron);
+  await edits.RegisterFactorVersion(fvChronV2, rChron);
+  const fRevAfterV2 = stChron.records.get(`Factor:${fChron.factorId}`).revision;
+  await edits.RegisterFactorVersion(fvChronV1, rChron);
+  assert.equal(stChron.records.get(`Factor:${fChron.factorId}`).properties.latestVersionRef, fvChronV2.factorVersionId, 'Out-of-order older v1 must NOT regress Factor.latestVersionRef');
+  assert.equal(stChron.records.get(`Factor:${fChron.factorId}`).revision, fRevAfterV2, 'Out-of-order older v1 must NOT bump Factor revision');
+  const latestEdgeChron = stChron.links.get(`Factor:${fChron.factorId}:latestVersion`) ?? [];
+  assert.deepEqual(latestEdgeChron.map((x) => x.ref.id), [fvChronV2.factorVersionId], 'FactorLatestVersion edge must link ONLY [v2]');
+  const qChronT3 = await queries.QueryFactorAssets({ asOf: T_SEP3, factorId: fChron.factorId }, rChron);
+  const qChronT5 = await queries.QueryFactorAssets({ asOf: T_SEP5, factorId: fChron.factorId }, rChron);
+  assert.equal(qChronT3.factors[0].latestVersionRef, fvChronV1.factorVersionId, 'PIT asOf=T_SEP3 returns v1 as latestVersionRef');
+  assert.equal(qChronT3.factors[0].versions.length, 1);
+  assert.equal(qChronT5.factors[0].latestVersionRef, fvChronV2.factorVersionId, 'PIT asOf=T_SEP5 returns v2 as latestVersionRef matching direct read');
+  assert.equal(qChronT5.factors[0].versions.length, 2);
+
+  // (b) Idempotent replay of BOTH v2 (latest) and v1 (older): 0 revision bump on BOTH FactorVersion & Factor!
+  const v2RevBefore = stChron.records.get(`FactorVersion:${fvChronV2.factorVersionId}`).revision;
+  const v1RevBefore = stChron.records.get(`FactorVersion:${fvChronV1.factorVersionId}`).revision;
+  const fRevBeforeReplay = stChron.records.get(`Factor:${fChron.factorId}`).revision;
+  await edits.RegisterFactorVersion(fvChronV2, rChron);
+  await edits.RegisterFactorVersion(fvChronV1, rChron);
+  assert.equal(stChron.records.get(`FactorVersion:${fvChronV2.factorVersionId}`).revision, v2RevBefore);
+  assert.equal(stChron.records.get(`FactorVersion:${fvChronV1.factorVersionId}`).revision, v1RevBefore);
+  assert.equal(stChron.records.get(`Factor:${fChron.factorId}`).revision, fRevBeforeReplay);
+
+  // (c) Same-timestamp both orders ([vA, vB] vs [vB, vA]): identical latestVersionRef, FactorLatestVersion edge, and QueryFactorAssets!
+  const runLatestSameTsOrder = async (order) => {
+    const st = mockGraph(makeSeedRecords());
+    const rc = { ...st.context('research-agent'), principal: { role: 'research-agent', subject: 'research-agent' } };
+    const fBase = buildR28FactorPayload(rawRet4h, { factorId: 'gov:factor:r28_xs_perp:pr151_latest_samets', knownAt: T_KNOWN });
+    const vA = buildR28FactorVersionPayload(rawRet4h, {
+      factorId: fBase.factorId, factorVersionId: 'gov:factor-version:pr151_latest_samets:1.0.0-a', version: '1.0.0-a',
+      splitRef: SPLIT_ID, codeDigest: SHA_A, featureMatrixRef: 'foundry://artifacts/r28/pr151/st_a.npz', featureMatrixDigest: SHA_B,
+      knownAt: T_SEP4, createdAt: T_SEP4,
+    });
+    const vB = buildR28FactorVersionPayload(rawRet4h, {
+      factorId: fBase.factorId, factorVersionId: 'gov:factor-version:pr151_latest_samets:1.0.0-b', version: '1.0.0-b',
+      splitRef: SPLIT_ID, codeDigest: SHA_A, featureMatrixRef: 'foundry://artifacts/r28/pr151/st_b.npz', featureMatrixDigest: SHA_C,
+      knownAt: T_SEP4, createdAt: T_SEP4,
+    });
+    await edits.RegisterFactor(fBase, rc);
+    for (const item of order === 'AB' ? [vA, vB] : [vB, vA]) {
+      await edits.RegisterFactorVersion(item, rc);
+    }
+    return {
+      latestVersionRef: st.records.get(`Factor:${fBase.factorId}`).properties.latestVersionRef,
+      latestEdgeIds: (st.links.get(`Factor:${fBase.factorId}:latestVersion`) ?? []).map((x) => x.ref.id),
+      queryJson: JSON.stringify(await queries.QueryFactorAssets({ asOf: T_SEP5, factorId: fBase.factorId }, rc)),
+    };
+  };
+  const latestAB = await runLatestSameTsOrder('AB');
+  const latestBA = await runLatestSameTsOrder('BA');
+  assert.equal(latestAB.latestVersionRef, 'gov:factor-version:pr151_latest_samets:1.0.0-b');
+  assert.equal(latestAB.latestVersionRef, latestBA.latestVersionRef, 'Same-timestamp [vA,vB] vs [vB,vA] must converge to identical latestVersionRef');
+  assert.deepEqual(latestAB.latestEdgeIds, ['gov:factor-version:pr151_latest_samets:1.0.0-b']);
+  assert.deepEqual(latestAB.latestEdgeIds, latestBA.latestEdgeIds, 'Same-timestamp [vA,vB] vs [vB,vA] must converge to identical FactorLatestVersion edge');
+  assert.equal(latestAB.queryJson, latestBA.queryJson, 'Same-timestamp [vA,vB] vs [vB,vA] QueryFactorAssets JSON must be bit-for-bit identical');
 });

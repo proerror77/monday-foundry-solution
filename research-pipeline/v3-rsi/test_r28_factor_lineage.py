@@ -1007,6 +1007,49 @@ print(json.dumps({
             self.assertTrue(js_ver["ok"], js_ver["errors"])
             self.assertEqual(js_ver["verificationStatus"], "verified_files_unverified_commit")
 
+    def test_inventory_source_lines_match_live_worker_exact(self) -> None:
+        """PR #151 Final Polish: Every sourceLines reference in r28-factor-inventory.json matches live worker lines exactly."""
+        inv = load_r28_factor_inventory()
+        worker_lines = DEFAULT_WORKER_PATH.read_text(encoding="utf-8").splitlines()
+
+        def _slice_lines(spec: str) -> str:
+            part = spec.split(":", 1)[-1]
+            if "-" in part:
+                lo_s, hi_s = part.split("-", 1)
+                lo, hi = int(lo_s), int(hi_s)
+            else:
+                lo = hi = int(part)
+            self.assertGreaterEqual(lo, 1)
+            self.assertLessEqual(hi, len(worker_lines))
+            return "\n".join(worker_lines[lo - 1:hi])
+
+        # Transforms
+        cs_block = _slice_lines(inv["transforms"][0]["sourceLines"])
+        self.assertIn("def cross_sectional_robust_z", cs_block)
+        self.assertIn("1.4826 * mad", cs_block)
+        ts_block = _slice_lines(inv["transforms"][1]["sourceLines"])
+        self.assertIn("ts_z_26", ts_block)
+        self.assertIn("168", ts_block)
+
+        # All 26 raw factors
+        for rf in inv["rawFactors"]:
+            block = _slice_lines(rf["sourceLines"])
+            self.assertIn(f"{rf['variable']} =", block, f"Mismatch on {rf['canonicalSlug']} at lines {rf['sourceLines']}")
+
+        # All 6 model arms
+        for mf in inv["modelFamilies"]:
+            block = _slice_lines(mf["sourceLines"])
+            if mf["armName"] == "arm4_hetero_xs_dl_lgbm_ensemble":
+                self.assertIn("pr_va_4 = 0.25 * pr_va_2 + 0.25 * pr_va_3 + 0.50 * pr_va_1", block)
+            else:
+                self.assertIn(mf["armName"], block, f"Mismatch on {mf['armName']} at lines {mf['sourceLines']}")
+
+        # Discrepancy line anchors
+        self.assertIn("def predict_xstfm_slice(", worker_lines[730 - 1])
+        self.assertIn("predict_xstfm_slice(mdl_xs, feats[\"cs_z_26\"], feats[\"tab_52\"]", worker_lines[1144 - 1])
+        self.assertIn("arm_names = (", worker_lines[1038 - 1])
+        self.assertIn("}", worker_lines[1053 - 1])
+
 
 if __name__ == "__main__":
     unittest.main()

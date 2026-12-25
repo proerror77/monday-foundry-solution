@@ -2977,6 +2977,32 @@ function compareFactorStatusLedgerEntries(a, b) {
     || cmpCodepointFactor(a?.reason, b?.reason);
 }
 
+function compareFactorVersionChronology(a, b) {
+  const aKnownMs = Date.parse(a?.knownAt ?? '');
+  const bKnownMs = Date.parse(b?.knownAt ?? '');
+  if (Number.isFinite(aKnownMs) && Number.isFinite(bKnownMs)) {
+    if (aKnownMs !== bKnownMs) return aKnownMs - bKnownMs;
+  } else if (Number.isFinite(aKnownMs) !== Number.isFinite(bKnownMs)) {
+    return Number.isFinite(aKnownMs) ? 1 : -1;
+  } else {
+    const knownCmp = cmpCodepointFactor(a?.knownAt, b?.knownAt);
+    if (knownCmp !== 0) return knownCmp;
+  }
+  const aCreatedRaw = a?.createdAt ?? a?.knownAt ?? '';
+  const bCreatedRaw = b?.createdAt ?? b?.knownAt ?? '';
+  const aCreatedMs = Date.parse(aCreatedRaw);
+  const bCreatedMs = Date.parse(bCreatedRaw);
+  if (Number.isFinite(aCreatedMs) && Number.isFinite(bCreatedMs)) {
+    if (aCreatedMs !== bCreatedMs) return aCreatedMs - bCreatedMs;
+  } else if (Number.isFinite(aCreatedMs) !== Number.isFinite(bCreatedMs)) {
+    return Number.isFinite(aCreatedMs) ? 1 : -1;
+  } else {
+    const createdCmp = cmpCodepointFactor(aCreatedRaw, bCreatedRaw);
+    if (createdCmp !== 0) return createdCmp;
+  }
+  return cmpCodepointFactor(a?.factorVersionId, b?.factorVersionId);
+}
+
 // --- guards.mjs ---
 // MondayV3 (v3.1.0) pure submission-guard Functions (re-evaluated under write lock by @mdn-foundry/engine).
 // Zero external I/O, zero hot-path side effects.
@@ -8021,9 +8047,7 @@ async function collectPitPermittedFactorLineagePoolQuery(
 
   const permittedFactors = [];
   for (const fRec of [...permittedFactorMap.values()].sort((a, b) => a.factorId.localeCompare(b.factorId, 'en'))) {
-    fRec.versions.sort((a, b) =>
-      String(a.knownAt).localeCompare(String(b.knownAt), 'en')
-      || String(a.factorVersionId).localeCompare(String(b.factorVersionId), 'en'));
+    fRec.versions.sort(compareFactorVersionChronology);
     const p = fRec.props;
     const pitLatestVersionRef = fRec.versions.length > 0
       ? fRec.versions[fRec.versions.length - 1].factorVersionId
@@ -15578,16 +15602,27 @@ function createEdits({ domainRelations }) {
             await graph.link({ type: 'FactorVersionStudy', from: fvObjRef, to: studyObjRef });
           }
         }
-        // Maintain O(1) bounded Factor.latestVersion pointer without touching Factor's immutable definition
-        await graph.edit(parentFactorObjRef, parentFactor.revision, { latestVersionRef: factorVersionId });
-        const existingLatest = await graph.follow(parentFactorObjRef, 'latestVersion');
-        for (const item of existingLatest) {
-          if (item.ref.id !== factorVersionId) {
-            await graph.unlink({ type: 'FactorLatestVersion', from: parentFactorObjRef, to: item.ref });
+        // Maintain O(1) bounded Factor.latestVersion pointer deterministically by chronology
+        // (knownAt -> createdAt -> factorVersionId): out-of-order older versions persist in history without regressing latestVersion!
+        const curLatestId = typeof parentFactor.properties?.latestVersionRef === 'string' && parentFactor.properties.latestVersionRef.trim()
+          ? parentFactor.properties.latestVersionRef.trim()
+          : null;
+        const existingLatestDoc = curLatestId ? await tryReadEdit(graph, { type: 'FactorVersion', id: curLatestId }) : null;
+        const existingLatestMeta = existingLatestDoc?.properties
+          ? {
+            factorVersionId: existingLatestDoc.properties.factorVersionId ?? curLatestId,
+            knownAt: existingLatestDoc.properties.knownAt,
+            createdAt: existingLatestDoc.properties.createdAt ?? existingLatestDoc.properties.knownAt,
           }
-        }
-        if (!existingLatest.some((item) => item.ref.id === factorVersionId)) {
-          await graph.link({ type: 'FactorLatestVersion', from: parentFactorObjRef, to: fvObjRef });
+          : null;
+        const incomingMeta = {
+          factorVersionId,
+          knownAt: normKnownAt,
+          createdAt: normCreatedAt,
+        };
+        if (!existingLatestMeta || compareFactorVersionChronology(existingLatestMeta, incomingMeta) < 0) {
+          await graph.edit(parentFactorObjRef, parentFactor.revision, { latestVersionRef: factorVersionId });
+          await replaceSingleLinkEdit(graph, 'FactorLatestVersion', parentFactorObjRef, 'latestVersion', fvObjRef);
         }
       });
     },

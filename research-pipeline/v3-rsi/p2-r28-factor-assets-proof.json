@@ -1,6 +1,6 @@
 {
   "schema": "monday.v3.p2_r28_factor_assets_proof.v1",
-  "executedAt": "2026-12-25T17:44:26.675Z",
+  "executedAt": "2026-12-25T18:06:10.935Z",
   "historicalFacts": {
     "workerPath": "research-pipeline/pipeline_worker_r28_xs_dl_foundry.py",
     "workerSha256PreP2": "a72b3c6711246b9b1455de00eb986dcafdbe6936534a4fee673de8df3b49f844",
@@ -25,7 +25,7 @@
       {
         "id": "r28-disc-1-arm-count",
         "severity": "medium",
-        "summary": "Module docstring claims '5 Controlled Non-Rigid Continuous Portfolio Arms' (lines 11-17), whereas main() (post-P2 lines 1034-1050, pre-P2 lines 955-971) actually defines and evaluates 6 arms by adding arm0b_purged_cv_xs_ridge (ridge_purged_inner_cv)."
+        "summary": "Module docstring claims '5 Controlled Non-Rigid Continuous Portfolio Arms' (lines 12-17), whereas main() (current lines 1038-1053, pre-P2 lines 955-971) actually defines and evaluates 6 arms by adding arm0b_purged_cv_xs_ridge (ridge_purged_inner_cv)."
       },
       {
         "id": "r28-disc-2-model-matrix-consumption",
@@ -40,7 +40,7 @@
       {
         "id": "r28-disc-4-xstfm-val-callsite-bug",
         "severity": "high",
-        "summary": "Pre-P2 pipeline_worker_r28_xs_dl_foundry.py:1057 omitted the required tab_52 argument in predict_xstfm_slice(mdl_xs, feats['cs_z_26'], va_lo, va_hi, device) (signature at post-P2 line 727 requires 6 args); fixed in P2 at post-P2 line 1139 to pass feats['tab_52'] cleanly."
+        "summary": "Pre-P2 pipeline_worker_r28_xs_dl_foundry.py:1057 omitted the required tab_52 argument in predict_xstfm_slice(mdl_xs, feats['cs_z_26'], va_lo, va_hi, device) (signature at current line 730 requires 6 args); fixed in P2 at current line 1144 to pass feats['tab_52'] cleanly."
       },
       {
         "id": "r28-disc-5-sibling-ablation-extras",
@@ -457,17 +457,17 @@
     "factorVersions": [
       {
         "factorVersionId": "gov:factor-version:r28_ret_4h:1.0.0",
-        "immutabilityDigest": "57f8862da71395bc0cd2abd0a6ee92c5aed9bb1fd929e560774902847f5eabe5",
+        "immutabilityDigest": "cb9ca936d55c937be738a51e2d83199c4242cd8ad94a2776bab383a0a63e276d",
         "lifecycleStateAtBaseline": "evaluated_supported"
       },
       {
         "factorVersionId": "gov:factor-version:r28_ret_4h:0.9.0-falsified",
-        "immutabilityDigest": "2112ff4c992edfd635fc749d992c29ed2ab40edbba4eb7bda32876a617093121",
+        "immutabilityDigest": "c1444d219b792467574399b78b65e16948cc6ff3f62e79163a632008d785f38c",
         "lifecycleStateAtBaseline": "falsified_retained"
       },
       {
         "factorVersionId": "gov:factor-version:r28_oi_x_ret_24h:1.0.0",
-        "immutabilityDigest": "b2e08f79b7ac90b09afaa02a51b9ff47436773890f14e889a02178e4776f1aa5",
+        "immutabilityDigest": "f5bff38f223b99c60fc92fa0300ce1045e6874520aaa6056929258a34150fc19",
         "lifecycleStateAtBaseline": "registered"
       }
     ],
@@ -588,6 +588,12 @@
       "thread4OutOfOrderEvaluationNoRegressionAndReplayIdempotentVerified": true,
       "thread4SameTimestampOrderIndependenceDeterminismVerified": true,
       "thread5UnscopedVersionStudyIdLineageFilteringVerified": true
+    },
+    "pr151FinalPolishRegressions": {
+      "latestVersionChronologyNewerFirstThenOlderPreservedVerified": true,
+      "latestVersionChronologySameTimestampOrderIndependenceVerified": true,
+      "latestVersionChronologyIdempotentReplayZeroRevisionBumpVerified": true,
+      "latestVersionChronologyOperatorZeroMacTaintVerified": true
     }
   }
 }

@@ -1544,6 +1544,118 @@ export async function runIsolatedP2R28FactorAssetsProof({
   assert.equal(t5PosRightStudy.summary.matchedConsumerCount, 1);
   assert.equal(t5PosRightStudy.consumers[0].studyRef, studyId);
 
+  // 5i. PR #151 Final Polish Live Docker E2E: Deterministic FactorLatestVersion & Factor.latestVersionRef chronology
+  //     (newer-first then older, same-timestamp [vA,vB] vs [vB,vA], idempotent replay of both v2 & v1, and privileged operator zero MAC taint!)
+  const rawRet24h = inventory.rawFactors.find((f) => f.canonicalSlug === 'r28_ret_24h');
+  const rawRet72h = inventory.rawFactors.find((f) => f.canonicalSlug === 'r28_ret_72h');
+  const rawRet168h = inventory.rawFactors.find((f) => f.canonicalSlug === 'r28_ret_168h');
+  const polishMatrixDigestV2 = sha256HexBoundary('p2:pr151:final-polish:latest-v2');
+  const polishMatrixDigestV1 = sha256HexBoundary('p2:pr151:final-polish:latest-v1');
+  const polishMatrixDigestA = sha256HexBoundary('p2:pr151:final-polish:samets-a');
+  const polishMatrixDigestB = sha256HexBoundary('p2:pr151:final-polish:samets-b');
+
+  // (1) Newer-first then older via privileged operator alongside synthetic marked rows (zero MAC taint!)
+  const latChronFactor = buildR28FactorPayload(rawRet24h, {
+    factorId: 'gov:factor:r28_xs_perp:pr151_polish_latest_chron',
+    knownAt: FACTOR_KNOWN_AT_BASELINE,
+  });
+  const latChronV2 = buildR28FactorVersionPayload(rawRet24h, {
+    factorId: latChronFactor.factorId,
+    factorVersionId: 'gov:factor-version:pr151_polish_latest_chron:2.0.0',
+    version: '2.0.0',
+    splitRef: innerDevSplitId,
+    studyRef: studyId,
+    codeDigest: liveWorkerSha256,
+    featureMatrixRef: 'foundry://artifacts/r28/pr151/polish_chron_v2.npz',
+    featureMatrixDigest: polishMatrixDigestV2,
+    knownAt: T_PR151_SEP4,
+    createdAt: T_PR151_SEP4,
+  });
+  const latChronV1 = buildR28FactorVersionPayload(rawRet24h, {
+    factorId: latChronFactor.factorId,
+    factorVersionId: 'gov:factor-version:pr151_polish_latest_chron:1.0.0',
+    version: '1.0.0',
+    splitRef: innerDevSplitId,
+    studyRef: studyId,
+    codeDigest: liveWorkerSha256,
+    featureMatrixRef: 'foundry://artifacts/r28/pr151/polish_chron_v1.npz',
+    featureMatrixDigest: polishMatrixDigestV1,
+    knownAt: T_PR151_SEP2,
+    createdAt: T_PR151_SEP2,
+  });
+  await operator.apply('RegisterFactor', latChronFactor);
+  await operator.apply('RegisterFactorVersion', latChronV2);
+  const fChronDocAfterV2 = (await research.query({ type: 'Factor', where: { factorId: latChronFactor.factorId }, limit: 5 })).items[0];
+  await operator.apply('RegisterFactorVersion', latChronV1);
+  // research-agent reads operator-written Factor & direct FactorLatestVersion edge cleanly (proving ZERO MAC taint!)
+  const fChronDocAfterV1 = (await research.query({ type: 'Factor', where: { factorId: latChronFactor.factorId }, limit: 5 })).items[0];
+  const fChronLatestLinks = await research.linked({ type: 'Factor', id: latChronFactor.factorId }, 'latestVersion', 'FactorVersion');
+  assert.equal(fChronDocAfterV1.properties.latestVersionRef, latChronV2.factorVersionId, 'Final polish live: out-of-order older v1 must NOT regress Factor.latestVersionRef');
+  assert.equal(fChronDocAfterV1.revision, fChronDocAfterV2.revision, 'Final polish live: out-of-order older v1 must NOT bump Factor revision');
+  assert.deepEqual(fChronLatestLinks.map((x) => x.ref.id), [latChronV2.factorVersionId], 'Final polish live: direct FactorLatestVersion edge must link ONLY [v2]');
+  const qPolishT3 = await research.call('QueryFactorAssets', { asOf: T_PR151_SEP3, factorId: latChronFactor.factorId });
+  const qPolishT5 = await research.call('QueryFactorAssets', { asOf: T_PR151_SEP5, factorId: latChronFactor.factorId });
+  assert.equal(qPolishT3.factors[0].latestVersionRef, latChronV1.factorVersionId, 'Final polish live: PIT asOf=Sep 3 returns v1 as latestVersionRef');
+  assert.equal(qPolishT3.factors[0].versions.length, 1);
+  assert.equal(qPolishT5.factors[0].latestVersionRef, latChronV2.factorVersionId, 'Final polish live: PIT asOf=Sep 5 returns v2 matching direct read');
+  assert.equal(qPolishT5.factors[0].versions.length, 2);
+
+  // (2) Idempotent replay of BOTH v2 (latest) and v1 (out-of-order older): 0 revision bump on BOTH FactorVersion and Factor!
+  const v2DocPre = (await research.query({ type: 'FactorVersion', where: { factorVersionId: latChronV2.factorVersionId }, limit: 5 })).items[0];
+  const v1DocPre = (await research.query({ type: 'FactorVersion', where: { factorVersionId: latChronV1.factorVersionId }, limit: 5 })).items[0];
+  await operator.apply('RegisterFactorVersion', latChronV2);
+  await operator.apply('RegisterFactorVersion', latChronV1);
+  const v2DocPost = (await research.query({ type: 'FactorVersion', where: { factorVersionId: latChronV2.factorVersionId }, limit: 5 })).items[0];
+  const v1DocPost = (await research.query({ type: 'FactorVersion', where: { factorVersionId: latChronV1.factorVersionId }, limit: 5 })).items[0];
+  const fChronDocPost = (await research.query({ type: 'Factor', where: { factorId: latChronFactor.factorId }, limit: 5 })).items[0];
+  const fChronLinksPost = await research.linked({ type: 'Factor', id: latChronFactor.factorId }, 'latestVersion', 'FactorVersion');
+  assert.equal(v2DocPost.revision, v2DocPre.revision, 'Final polish live: v2 replay must not bump FactorVersion revision');
+  assert.equal(v1DocPost.revision, v1DocPre.revision, 'Final polish live: v1 replay must not bump FactorVersion revision');
+  assert.equal(fChronDocPost.revision, fChronDocAfterV1.revision, 'Final polish live: replays must not bump Factor revision');
+  assert.deepEqual(fChronLinksPost.map((x) => x.ref.id), [latChronV2.factorVersionId]);
+
+  // (3) Same-timestamp both orders ([vA,vB] vs [vB,vA]) on two isolated factors -> identical latestVersionRef, direct edge, and QueryFactorAssets!
+  const latAbFactor = buildR28FactorPayload(rawRet72h, { factorId: 'gov:factor:r28_xs_perp:pr151_polish_st_ab', knownAt: FACTOR_KNOWN_AT_BASELINE });
+  const latBaFactor = buildR28FactorPayload(rawRet168h, { factorId: 'gov:factor:r28_xs_perp:pr151_polish_st_ba', knownAt: FACTOR_KNOWN_AT_BASELINE });
+  const mkSameTsVersions = (rawF, factorId, slugPrefix) => [
+    buildR28FactorVersionPayload(rawF, {
+      factorId, factorVersionId: `gov:factor-version:${slugPrefix}:1.0.0-a`, version: '1.0.0-a',
+      splitRef: innerDevSplitId, studyRef: studyId, codeDigest: liveWorkerSha256,
+      featureMatrixRef: `foundry://artifacts/r28/pr151/${slugPrefix}_a.npz`, featureMatrixDigest: polishMatrixDigestA,
+      knownAt: T_PR151_SEP4, createdAt: T_PR151_SEP4,
+    }),
+    buildR28FactorVersionPayload(rawF, {
+      factorId, factorVersionId: `gov:factor-version:${slugPrefix}:1.0.0-b`, version: '1.0.0-b',
+      splitRef: innerDevSplitId, studyRef: studyId, codeDigest: liveWorkerSha256,
+      featureMatrixRef: `foundry://artifacts/r28/pr151/${slugPrefix}_b.npz`, featureMatrixDigest: polishMatrixDigestB,
+      knownAt: T_PR151_SEP4, createdAt: T_PR151_SEP4,
+    }),
+  ];
+  const [latAbA, latAbB] = mkSameTsVersions(rawRet72h, latAbFactor.factorId, 'pr151_polish_st_ab');
+  const [latBaA, latBaB] = mkSameTsVersions(rawRet168h, latBaFactor.factorId, 'pr151_polish_st_ba');
+  await research.apply('RegisterFactor', latAbFactor);
+  await research.apply('RegisterFactor', latBaFactor);
+  await research.apply('RegisterFactorVersion', latAbA);
+  await research.apply('RegisterFactorVersion', latAbB);
+  await research.apply('RegisterFactorVersion', latBaB);
+  await research.apply('RegisterFactorVersion', latBaA);
+  const [latAbDoc, latBaDoc, latAbEdge, latBaEdge, latAbQuery, latBaQuery] = await Promise.all([
+    research.query({ type: 'Factor', where: { factorId: latAbFactor.factorId }, limit: 5 }).then((r) => r.items[0]),
+    research.query({ type: 'Factor', where: { factorId: latBaFactor.factorId }, limit: 5 }).then((r) => r.items[0]),
+    research.linked({ type: 'Factor', id: latAbFactor.factorId }, 'latestVersion', 'FactorVersion'),
+    research.linked({ type: 'Factor', id: latBaFactor.factorId }, 'latestVersion', 'FactorVersion'),
+    research.call('QueryFactorAssets', { asOf: T_PR151_SEP5, factorId: latAbFactor.factorId }),
+    research.call('QueryFactorAssets', { asOf: T_PR151_SEP5, factorId: latBaFactor.factorId }),
+  ]);
+  assert.equal(latAbDoc.properties.latestVersionRef, latAbB.factorVersionId);
+  assert.equal(latBaDoc.properties.latestVersionRef, latBaB.factorVersionId);
+  assert.deepEqual(latAbEdge.map((x) => x.ref.id), [latAbB.factorVersionId]);
+  assert.deepEqual(latBaEdge.map((x) => x.ref.id), [latBaB.factorVersionId]);
+  assert.equal(latAbQuery.factors[0].latestVersionRef, latAbB.factorVersionId);
+  assert.equal(latBaQuery.factors[0].latestVersionRef, latBaB.factorVersionId);
+  assert.deepEqual(latAbQuery.factors[0].versions.map((v) => v.version), ['1.0.0-a', '1.0.0-b']);
+  assert.deepEqual(latBaQuery.factors[0].versions.map((v) => v.version), ['1.0.0-a', '1.0.0-b']);
+
   return {
     schema: 'monday.v3.p2_r28_factor_assets_proof.v1',
     executedAt: new Date().toISOString(),
@@ -1755,6 +1867,12 @@ export async function runIsolatedP2R28FactorAssetsProof({
         thread4OutOfOrderEvaluationNoRegressionAndReplayIdempotentVerified: true,
         thread4SameTimestampOrderIndependenceDeterminismVerified: true,
         thread5UnscopedVersionStudyIdLineageFilteringVerified: true,
+      },
+      pr151FinalPolishRegressions: {
+        latestVersionChronologyNewerFirstThenOlderPreservedVerified: true,
+        latestVersionChronologySameTimestampOrderIndependenceVerified: true,
+        latestVersionChronologyIdempotentReplayZeroRevisionBumpVerified: true,
+        latestVersionChronologyOperatorZeroMacTaintVerified: true,
       },
     },
   };

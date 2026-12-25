@@ -5,6 +5,7 @@ import { validateFactorAst, validateStrategyConfigJson } from './factor-ast-vali
 import {
   compareFactorEvaluationLedgerEntries,
   compareFactorStatusLedgerEntries,
+  compareFactorVersionChronology,
 } from './factor-assets-validator.mjs';
 import {
   collectAllActiveDynamicBoundaryWindows,
@@ -2860,9 +2861,7 @@ async function collectPitPermittedFactorLineagePoolQuery(
 
   const permittedFactors = [];
   for (const fRec of [...permittedFactorMap.values()].sort((a, b) => a.factorId.localeCompare(b.factorId, 'en'))) {
-    fRec.versions.sort((a, b) =>
-      String(a.knownAt).localeCompare(String(b.knownAt), 'en')
-      || String(a.factorVersionId).localeCompare(String(b.factorVersionId), 'en'));
+    fRec.versions.sort(compareFactorVersionChronology);
     const p = fRec.props;
     const pitLatestVersionRef = fRec.versions.length > 0
       ? fRec.versions[fRec.versions.length - 1].factorVersionId

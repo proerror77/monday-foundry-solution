@@ -80,7 +80,7 @@
       "clipRange": [-4.0, 4.0],
       "axis": "symbols_36_at_t",
       "causalZeroLookahead": true,
-      "sourceLines": "pipeline_worker_r28_xs_dl_foundry.py:173-180"
+      "sourceLines": "pipeline_worker_r28_xs_dl_foundry.py:190-196"
     },
     {
       "transformId": "ts_rolling_z_168h",
@@ -94,36 +94,36 @@
       "clipRange": [-4.0, 4.0],
       "axis": "per_symbol_causal_time",
       "causalZeroLookahead": true,
-      "sourceLines": "pipeline_worker_r28_xs_dl_foundry.py:249-256"
+      "sourceLines": "pipeline_worker_r28_xs_dl_foundry.py:266-271"
     }
   ],
   "rawFactors": [
-    { "index": 0, "variable": "r1", "canonicalSlug": "r28_ret_1h", "category": "price_momentum", "inputs": ["close"], "lookbackHours": 1, "clipBps": [-1000, 1000], "formula": "clip(1e4 * log(close[t] / close[t-1]), -1000, 1000)", "expressionKindCapable": "rust_factor_ast", "derivedFeatures": ["cs_r28_ret_1h", "ts_r28_ret_1h"], "sourceLines": "195" },
-    { "index": 1, "variable": "r4", "canonicalSlug": "r28_ret_4h", "category": "price_momentum", "inputs": ["close"], "lookbackHours": 4, "clipBps": [-1500, 1500], "formula": "clip(1e4 * log(close[t] / close[t-4]), -1500, 1500)", "expressionKindCapable": "rust_factor_ast", "derivedFeatures": ["cs_r28_ret_4h", "ts_r28_ret_4h"], "sourceLines": "196" },
-    { "index": 2, "variable": "r12", "canonicalSlug": "r28_ret_12h", "category": "price_momentum", "inputs": ["close"], "lookbackHours": 12, "clipBps": [-2000, 2000], "formula": "clip(1e4 * log(close[t] / close[t-12]), -2000, 2000)", "expressionKindCapable": "rust_factor_ast", "derivedFeatures": ["cs_r28_ret_12h", "ts_r28_ret_12h"], "sourceLines": "197" },
-    { "index": 3, "variable": "r24", "canonicalSlug": "r28_ret_24h", "category": "price_momentum", "inputs": ["close"], "lookbackHours": 24, "clipBps": [-2500, 2500], "formula": "clip(1e4 * log(close[t] / close[t-24]), -2500, 2500)", "expressionKindCapable": "rust_factor_ast", "derivedFeatures": ["cs_r28_ret_24h", "ts_r28_ret_24h"], "sourceLines": "198" },
-    { "index": 4, "variable": "r72", "canonicalSlug": "r28_ret_72h", "category": "price_momentum", "inputs": ["close"], "lookbackHours": 72, "clipBps": [-3500, 3500], "formula": "clip(1e4 * log(close[t] / close[t-72]), -3500, 3500)", "expressionKindCapable": "rust_factor_ast", "derivedFeatures": ["cs_r28_ret_72h", "ts_r28_ret_72h"], "sourceLines": "199" },
-    { "index": 5, "variable": "r168", "canonicalSlug": "r28_ret_168h", "category": "price_momentum", "inputs": ["close"], "lookbackHours": 168, "clipBps": [-5000, 5000], "formula": "clip(1e4 * log(close[t] / close[t-168]), -5000, 5000)", "expressionKindCapable": "rust_factor_ast", "derivedFeatures": ["cs_r28_ret_168h", "ts_r28_ret_168h"], "sourceLines": "200" },
-    { "index": 6, "variable": "rel_btc_4", "canonicalSlug": "r28_rel_btc_4h", "category": "cross_sectional_macro", "inputs": ["close", "close[BTCUSDT]"], "lookbackHours": 4, "clipBps": null, "formula": "r4 - r4[BTCUSDT]", "expressionKindCapable": "python_panel_transform", "derivedFeatures": ["cs_r28_rel_btc_4h", "ts_r28_rel_btc_4h"], "sourceLines": "202" },
-    { "index": 7, "variable": "rel_btc_24", "canonicalSlug": "r28_rel_btc_24h", "category": "cross_sectional_macro", "inputs": ["close", "close[BTCUSDT]"], "lookbackHours": 24, "clipBps": null, "formula": "r24 - r24[BTCUSDT]", "expressionKindCapable": "python_panel_transform", "derivedFeatures": ["cs_r28_rel_btc_24h", "ts_r28_rel_btc_24h"], "sourceLines": "203" },
-    { "index": 8, "variable": "rel_btc_72", "canonicalSlug": "r28_rel_btc_72h", "category": "cross_sectional_macro", "inputs": ["close", "close[BTCUSDT]"], "lookbackHours": 72, "clipBps": null, "formula": "r72 - r72[BTCUSDT]", "expressionKindCapable": "python_panel_transform", "derivedFeatures": ["cs_r28_rel_btc_72h", "ts_r28_rel_btc_72h"], "sourceLines": "204" },
-    { "index": 9, "variable": "rv12", "canonicalSlug": "r28_rv_12h", "category": "volatility", "inputs": ["close"], "lookbackHours": 12, "clipBps": null, "formula": "sqrt(rolling_mean(r1^2, 12) + 1e-6)", "expressionKindCapable": "python_panel_transform", "derivedFeatures": ["cs_r28_rv_12h", "ts_r28_rv_12h"], "sourceLines": "206" },
-    { "index": 10, "variable": "rv72", "canonicalSlug": "r28_rv_72h", "category": "volatility", "inputs": ["close"], "lookbackHours": 72, "clipBps": null, "formula": "sqrt(rolling_mean(r1^2, 72) + 1e-6)", "expressionKindCapable": "python_panel_transform", "derivedFeatures": ["cs_r28_rv_72h", "ts_r28_rv_72h"], "sourceLines": "207" },
-    { "index": 11, "variable": "vol_ratio", "canonicalSlug": "r28_vol_ratio", "category": "volatility", "inputs": ["close"], "lookbackHours": 72, "clipRange": [0.1, 5.0], "formula": "clip(rv12 / max(rv72, 1.0), 0.1, 5.0)", "expressionKindCapable": "python_panel_transform", "derivedFeatures": ["cs_r28_vol_ratio", "ts_r28_vol_ratio"], "sourceLines": "208" },
-    { "index": 12, "variable": "hl_range_4", "canonicalSlug": "r28_hl_range_4h", "category": "volatility", "inputs": ["high", "low", "close"], "lookbackHours": 4, "clipBps": [0, 2000], "formula": "clip(1e4 * (rolling_max(high, 4) - rolling_min(low, 4)) / max(close, 1e-12), 0.0, 2000.0)", "expressionKindCapable": "python_panel_transform", "derivedFeatures": ["cs_r28_hl_range_4h", "ts_r28_hl_range_4h"], "sourceLines": "210-212" },
-    { "index": 13, "variable": "close_pos_24", "canonicalSlug": "r28_close_pos_24h", "category": "volatility", "inputs": ["high", "low", "close"], "lookbackHours": 24, "clipRange": [-1.0, 1.0], "formula": "where(hi24 - lo24 > 1e-12, 2.0 * (close - lo24) / max(hi24 - lo24, 1e-12) - 1.0, 0.0)", "expressionKindCapable": "python_panel_transform", "derivedFeatures": ["cs_r28_close_pos_24h", "ts_r28_close_pos_24h"], "sourceLines": "213-215" },
-    { "index": 14, "variable": "fund_last_bps", "canonicalSlug": "r28_fund_last_bps", "category": "funding_carry", "inputs": ["funding_last"], "lookbackHours": 1, "clipBps": [-50, 50], "formula": "clip(funding_last * 1e4, -50.0, 50.0)", "expressionKindCapable": "rust_factor_ast", "derivedFeatures": ["cs_r28_fund_last_bps", "ts_r28_fund_last_bps"], "sourceLines": "217" },
-    { "index": 15, "variable": "fund_cum_24", "canonicalSlug": "r28_fund_cum_24h", "category": "funding_carry", "inputs": ["funding_bar"], "lookbackHours": 24, "clipBps": [-150, 150], "formula": "clip(rolling_sum(funding_bar * 1e4, 24), -150.0, 150.0)", "expressionKindCapable": "rust_factor_ast", "derivedFeatures": ["cs_r28_fund_cum_24h", "ts_r28_fund_cum_24h"], "sourceLines": "218" },
-    { "index": 16, "variable": "fund_cum_72", "canonicalSlug": "r28_fund_cum_72h", "category": "funding_carry", "inputs": ["funding_bar"], "lookbackHours": 72, "clipBps": [-400, 400], "formula": "clip(rolling_sum(funding_bar * 1e4, 72), -400.0, 400.0)", "expressionKindCapable": "rust_factor_ast", "derivedFeatures": ["cs_r28_fund_cum_72h", "ts_r28_fund_cum_72h"], "sourceLines": "219" },
-    { "index": 17, "variable": "prem_bps", "canonicalSlug": "r28_prem_bps", "category": "basis_premium", "inputs": ["premium"], "lookbackHours": 1, "clipBps": [-150, 150], "formula": "clip(premium * 1e4, -150.0, 150.0)", "expressionKindCapable": "rust_factor_ast", "derivedFeatures": ["cs_r28_prem_bps", "ts_r28_prem_bps"], "sourceLines": "221" },
-    { "index": 18, "variable": "prem_ma24", "canonicalSlug": "r28_prem_ma_24h", "category": "basis_premium", "inputs": ["premium"], "lookbackHours": 24, "clipBps": null, "formula": "rolling_mean(prem_bps, 24)", "expressionKindCapable": "rust_factor_ast", "derivedFeatures": ["cs_r28_prem_ma_24h", "ts_r28_prem_ma_24h"], "sourceLines": "222" },
-    { "index": 19, "variable": "prem_diff24", "canonicalSlug": "r28_prem_diff_24h", "category": "basis_premium", "inputs": ["premium"], "lookbackHours": 24, "clipBps": null, "formula": "prem_bps - rolling_mean(prem_bps, 24)", "expressionKindCapable": "rust_factor_ast", "derivedFeatures": ["cs_r28_prem_diff_24h", "ts_r28_prem_diff_24h"], "sourceLines": "223" },
-    { "index": 20, "variable": "oi_r4", "canonicalSlug": "r28_oi_ret_4h", "category": "open_interest", "inputs": ["open_interest"], "lookbackHours": 4, "clipBps": [-1500, 1500], "formula": "clip(1e4 * log(open_interest[t] / open_interest[t-4]), -1500, 1500)", "expressionKindCapable": "rust_factor_ast", "derivedFeatures": ["cs_r28_oi_ret_4h", "ts_r28_oi_ret_4h"], "sourceLines": "225" },
-    { "index": 21, "variable": "oi_r24", "canonicalSlug": "r28_oi_ret_24h", "category": "open_interest", "inputs": ["open_interest"], "lookbackHours": 24, "clipBps": [-2500, 2500], "formula": "clip(1e4 * log(open_interest[t] / open_interest[t-24]), -2500, 2500)", "expressionKindCapable": "rust_factor_ast", "derivedFeatures": ["cs_r28_oi_ret_24h", "ts_r28_oi_ret_24h"], "sourceLines": "226" },
-    { "index": 22, "variable": "oi_r72", "canonicalSlug": "r28_oi_ret_72h", "category": "open_interest", "inputs": ["open_interest"], "lookbackHours": 72, "clipBps": [-3500, 3500], "formula": "clip(1e4 * log(open_interest[t] / open_interest[t-72]), -3500, 3500)", "expressionKindCapable": "rust_factor_ast", "derivedFeatures": ["cs_r28_oi_ret_72h", "ts_r28_oi_ret_72h"], "sourceLines": "227" },
-    { "index": 23, "variable": "oi_x_ret24", "canonicalSlug": "r28_oi_x_ret_24h", "category": "open_interest", "inputs": ["open_interest", "close"], "lookbackHours": 24, "clipBps": null, "formula": "sign(oi_r24) * log1p(|oi_r24|) * sign(r24) * log1p(|r24|)", "expressionKindCapable": "python_panel_transform", "derivedFeatures": ["cs_r28_oi_x_ret_24h", "ts_r28_oi_x_ret_24h"], "sourceLines": "228" },
-    { "index": 24, "variable": "log_tv24", "canonicalSlug": "r28_log_tv24", "category": "liquidity_microstructure", "inputs": ["turnover"], "lookbackHours": 24, "clipRange": null, "formula": "log1p(rolling_sum(turnover, 24))", "expressionKindCapable": "python_panel_transform", "derivedFeatures": ["cs_r28_log_tv24", "ts_r28_log_tv24"], "sourceLines": "230-231" },
-    { "index": 25, "variable": "tv_surge", "canonicalSlug": "r28_tv_surge", "category": "liquidity_microstructure", "inputs": ["turnover"], "lookbackHours": 72, "clipRange": [-4.0, 4.0], "formula": "clip(log((rolling_mean(turnover, 4) + 1.0) / (rolling_mean(turnover, 72) + 1.0)), -4.0, 4.0)", "expressionKindCapable": "python_panel_transform", "derivedFeatures": ["cs_r28_tv_surge", "ts_r28_tv_surge"], "sourceLines": "232-234" }
+    { "index": 0, "variable": "r1", "canonicalSlug": "r28_ret_1h", "category": "price_momentum", "inputs": ["close"], "lookbackHours": 1, "clipBps": [-1000, 1000], "formula": "clip(1e4 * log(close[t] / close[t-1]), -1000, 1000)", "expressionKindCapable": "rust_factor_ast", "derivedFeatures": ["cs_r28_ret_1h", "ts_r28_ret_1h"], "sourceLines": "211" },
+    { "index": 1, "variable": "r4", "canonicalSlug": "r28_ret_4h", "category": "price_momentum", "inputs": ["close"], "lookbackHours": 4, "clipBps": [-1500, 1500], "formula": "clip(1e4 * log(close[t] / close[t-4]), -1500, 1500)", "expressionKindCapable": "rust_factor_ast", "derivedFeatures": ["cs_r28_ret_4h", "ts_r28_ret_4h"], "sourceLines": "212" },
+    { "index": 2, "variable": "r12", "canonicalSlug": "r28_ret_12h", "category": "price_momentum", "inputs": ["close"], "lookbackHours": 12, "clipBps": [-2000, 2000], "formula": "clip(1e4 * log(close[t] / close[t-12]), -2000, 2000)", "expressionKindCapable": "rust_factor_ast", "derivedFeatures": ["cs_r28_ret_12h", "ts_r28_ret_12h"], "sourceLines": "213" },
+    { "index": 3, "variable": "r24", "canonicalSlug": "r28_ret_24h", "category": "price_momentum", "inputs": ["close"], "lookbackHours": 24, "clipBps": [-2500, 2500], "formula": "clip(1e4 * log(close[t] / close[t-24]), -2500, 2500)", "expressionKindCapable": "rust_factor_ast", "derivedFeatures": ["cs_r28_ret_24h", "ts_r28_ret_24h"], "sourceLines": "214" },
+    { "index": 4, "variable": "r72", "canonicalSlug": "r28_ret_72h", "category": "price_momentum", "inputs": ["close"], "lookbackHours": 72, "clipBps": [-3500, 3500], "formula": "clip(1e4 * log(close[t] / close[t-72]), -3500, 3500)", "expressionKindCapable": "rust_factor_ast", "derivedFeatures": ["cs_r28_ret_72h", "ts_r28_ret_72h"], "sourceLines": "215" },
+    { "index": 5, "variable": "r168", "canonicalSlug": "r28_ret_168h", "category": "price_momentum", "inputs": ["close"], "lookbackHours": 168, "clipBps": [-5000, 5000], "formula": "clip(1e4 * log(close[t] / close[t-168]), -5000, 5000)", "expressionKindCapable": "rust_factor_ast", "derivedFeatures": ["cs_r28_ret_168h", "ts_r28_ret_168h"], "sourceLines": "216" },
+    { "index": 6, "variable": "rel_btc_4", "canonicalSlug": "r28_rel_btc_4h", "category": "cross_sectional_macro", "inputs": ["close", "close[BTCUSDT]"], "lookbackHours": 4, "clipBps": null, "formula": "r4 - r4[BTCUSDT]", "expressionKindCapable": "python_panel_transform", "derivedFeatures": ["cs_r28_rel_btc_4h", "ts_r28_rel_btc_4h"], "sourceLines": "218" },
+    { "index": 7, "variable": "rel_btc_24", "canonicalSlug": "r28_rel_btc_24h", "category": "cross_sectional_macro", "inputs": ["close", "close[BTCUSDT]"], "lookbackHours": 24, "clipBps": null, "formula": "r24 - r24[BTCUSDT]", "expressionKindCapable": "python_panel_transform", "derivedFeatures": ["cs_r28_rel_btc_24h", "ts_r28_rel_btc_24h"], "sourceLines": "219" },
+    { "index": 8, "variable": "rel_btc_72", "canonicalSlug": "r28_rel_btc_72h", "category": "cross_sectional_macro", "inputs": ["close", "close[BTCUSDT]"], "lookbackHours": 72, "clipBps": null, "formula": "r72 - r72[BTCUSDT]", "expressionKindCapable": "python_panel_transform", "derivedFeatures": ["cs_r28_rel_btc_72h", "ts_r28_rel_btc_72h"], "sourceLines": "220" },
+    { "index": 9, "variable": "rv12", "canonicalSlug": "r28_rv_12h", "category": "volatility", "inputs": ["close"], "lookbackHours": 12, "clipBps": null, "formula": "sqrt(rolling_mean(r1^2, 12) + 1e-6)", "expressionKindCapable": "python_panel_transform", "derivedFeatures": ["cs_r28_rv_12h", "ts_r28_rv_12h"], "sourceLines": "222" },
+    { "index": 10, "variable": "rv72", "canonicalSlug": "r28_rv_72h", "category": "volatility", "inputs": ["close"], "lookbackHours": 72, "clipBps": null, "formula": "sqrt(rolling_mean(r1^2, 72) + 1e-6)", "expressionKindCapable": "python_panel_transform", "derivedFeatures": ["cs_r28_rv_72h", "ts_r28_rv_72h"], "sourceLines": "223" },
+    { "index": 11, "variable": "vol_ratio", "canonicalSlug": "r28_vol_ratio", "category": "volatility", "inputs": ["close"], "lookbackHours": 72, "clipRange": [0.1, 5.0], "formula": "clip(rv12 / max(rv72, 1.0), 0.1, 5.0)", "expressionKindCapable": "python_panel_transform", "derivedFeatures": ["cs_r28_vol_ratio", "ts_r28_vol_ratio"], "sourceLines": "224" },
+    { "index": 12, "variable": "hl_range_4", "canonicalSlug": "r28_hl_range_4h", "category": "volatility", "inputs": ["high", "low", "close"], "lookbackHours": 4, "clipBps": [0, 2000], "formula": "clip(1e4 * (rolling_max(high, 4) - rolling_min(low, 4)) / max(close, 1e-12), 0.0, 2000.0)", "expressionKindCapable": "python_panel_transform", "derivedFeatures": ["cs_r28_hl_range_4h", "ts_r28_hl_range_4h"], "sourceLines": "226-228" },
+    { "index": 13, "variable": "close_pos_24", "canonicalSlug": "r28_close_pos_24h", "category": "volatility", "inputs": ["high", "low", "close"], "lookbackHours": 24, "clipRange": [-1.0, 1.0], "formula": "where(hi24 - lo24 > 1e-12, 2.0 * (close - lo24) / max(hi24 - lo24, 1e-12) - 1.0, 0.0)", "expressionKindCapable": "python_panel_transform", "derivedFeatures": ["cs_r28_close_pos_24h", "ts_r28_close_pos_24h"], "sourceLines": "229-231" },
+    { "index": 14, "variable": "fund_last_bps", "canonicalSlug": "r28_fund_last_bps", "category": "funding_carry", "inputs": ["funding_last"], "lookbackHours": 1, "clipBps": [-50, 50], "formula": "clip(funding_last * 1e4, -50.0, 50.0)", "expressionKindCapable": "rust_factor_ast", "derivedFeatures": ["cs_r28_fund_last_bps", "ts_r28_fund_last_bps"], "sourceLines": "233" },
+    { "index": 15, "variable": "fund_cum_24", "canonicalSlug": "r28_fund_cum_24h", "category": "funding_carry", "inputs": ["funding_bar"], "lookbackHours": 24, "clipBps": [-150, 150], "formula": "clip(rolling_sum(funding_bar * 1e4, 24), -150.0, 150.0)", "expressionKindCapable": "rust_factor_ast", "derivedFeatures": ["cs_r28_fund_cum_24h", "ts_r28_fund_cum_24h"], "sourceLines": "234" },
+    { "index": 16, "variable": "fund_cum_72", "canonicalSlug": "r28_fund_cum_72h", "category": "funding_carry", "inputs": ["funding_bar"], "lookbackHours": 72, "clipBps": [-400, 400], "formula": "clip(rolling_sum(funding_bar * 1e4, 72), -400.0, 400.0)", "expressionKindCapable": "rust_factor_ast", "derivedFeatures": ["cs_r28_fund_cum_72h", "ts_r28_fund_cum_72h"], "sourceLines": "235" },
+    { "index": 17, "variable": "prem_bps", "canonicalSlug": "r28_prem_bps", "category": "basis_premium", "inputs": ["premium"], "lookbackHours": 1, "clipBps": [-150, 150], "formula": "clip(premium * 1e4, -150.0, 150.0)", "expressionKindCapable": "rust_factor_ast", "derivedFeatures": ["cs_r28_prem_bps", "ts_r28_prem_bps"], "sourceLines": "237" },
+    { "index": 18, "variable": "prem_ma24", "canonicalSlug": "r28_prem_ma_24h", "category": "basis_premium", "inputs": ["premium"], "lookbackHours": 24, "clipBps": null, "formula": "rolling_mean(prem_bps, 24)", "expressionKindCapable": "rust_factor_ast", "derivedFeatures": ["cs_r28_prem_ma_24h", "ts_r28_prem_ma_24h"], "sourceLines": "238" },
+    { "index": 19, "variable": "prem_diff24", "canonicalSlug": "r28_prem_diff_24h", "category": "basis_premium", "inputs": ["premium"], "lookbackHours": 24, "clipBps": null, "formula": "prem_bps - rolling_mean(prem_bps, 24)", "expressionKindCapable": "rust_factor_ast", "derivedFeatures": ["cs_r28_prem_diff_24h", "ts_r28_prem_diff_24h"], "sourceLines": "239" },
+    { "index": 20, "variable": "oi_r4", "canonicalSlug": "r28_oi_ret_4h", "category": "open_interest", "inputs": ["open_interest"], "lookbackHours": 4, "clipBps": [-1500, 1500], "formula": "clip(1e4 * log(open_interest[t] / open_interest[t-4]), -1500, 1500)", "expressionKindCapable": "rust_factor_ast", "derivedFeatures": ["cs_r28_oi_ret_4h", "ts_r28_oi_ret_4h"], "sourceLines": "241" },
+    { "index": 21, "variable": "oi_r24", "canonicalSlug": "r28_oi_ret_24h", "category": "open_interest", "inputs": ["open_interest"], "lookbackHours": 24, "clipBps": [-2500, 2500], "formula": "clip(1e4 * log(open_interest[t] / open_interest[t-24]), -2500, 2500)", "expressionKindCapable": "rust_factor_ast", "derivedFeatures": ["cs_r28_oi_ret_24h", "ts_r28_oi_ret_24h"], "sourceLines": "242" },
+    { "index": 22, "variable": "oi_r72", "canonicalSlug": "r28_oi_ret_72h", "category": "open_interest", "inputs": ["open_interest"], "lookbackHours": 72, "clipBps": [-3500, 3500], "formula": "clip(1e4 * log(open_interest[t] / open_interest[t-72]), -3500, 3500)", "expressionKindCapable": "rust_factor_ast", "derivedFeatures": ["cs_r28_oi_ret_72h", "ts_r28_oi_ret_72h"], "sourceLines": "243" },
+    { "index": 23, "variable": "oi_x_ret24", "canonicalSlug": "r28_oi_x_ret_24h", "category": "open_interest", "inputs": ["open_interest", "close"], "lookbackHours": 24, "clipBps": null, "formula": "sign(oi_r24) * log1p(|oi_r24|) * sign(r24) * log1p(|r24|)", "expressionKindCapable": "python_panel_transform", "derivedFeatures": ["cs_r28_oi_x_ret_24h", "ts_r28_oi_x_ret_24h"], "sourceLines": "244" },
+    { "index": 24, "variable": "log_tv24", "canonicalSlug": "r28_log_tv24", "category": "liquidity_microstructure", "inputs": ["turnover"], "lookbackHours": 24, "clipRange": null, "formula": "log1p(rolling_sum(turnover, 24))", "expressionKindCapable": "python_panel_transform", "derivedFeatures": ["cs_r28_log_tv24", "ts_r28_log_tv24"], "sourceLines": "246-247" },
+    { "index": 25, "variable": "tv_surge", "canonicalSlug": "r28_tv_surge", "category": "liquidity_microstructure", "inputs": ["turnover"], "lookbackHours": 72, "clipRange": [-4.0, 4.0], "formula": "clip(log((rolling_mean(turnover, 4) + 1.0) / (rolling_mean(turnover, 72) + 1.0)), -4.0, 4.0)", "expressionKindCapable": "python_panel_transform", "derivedFeatures": ["cs_r28_tv_surge", "ts_r28_tv_surge"], "sourceLines": "248-250" }
   ],
   "modelFamilies": [
     {
@@ -133,7 +133,7 @@
       "consumedTransformIds": ["cs_robust_z", "ts_rolling_z_168h"],
       "consumedFeatureCount": 52,
       "usesSequence48h": false,
-      "sourceLines": "1076-1084"
+      "sourceLines": "1079-1087"
     },
     {
       "armName": "arm0b_purged_cv_xs_ridge",
@@ -142,7 +142,7 @@
       "consumedTransformIds": ["cs_robust_z", "ts_rolling_z_168h"],
       "consumedFeatureCount": 52,
       "usesSequence48h": false,
-      "sourceLines": "1086-1098"
+      "sourceLines": "1089-1100"
     },
     {
       "armName": "arm1_lgbm_xs_3seed",
@@ -151,7 +151,7 @@
       "consumedTransformIds": ["cs_robust_z", "ts_rolling_z_168h"],
       "consumedFeatureCount": 52,
       "usesSequence48h": false,
-      "sourceLines": "1100-1118"
+      "sourceLines": "1102-1123"
     },
     {
       "armName": "arm2_temporal_tcn_3seed",
@@ -160,7 +160,7 @@
       "consumedTransformIds": ["cs_robust_z"],
       "consumedFeatureCount": 26,
       "usesSequence48h": true,
-      "sourceLines": "1120-1131"
+      "sourceLines": "1125-1136"
     },
     {
       "armName": "arm3_xs_asset_transformer_3seed",
@@ -169,7 +169,7 @@
       "consumedTransformIds": ["cs_robust_z", "ts_rolling_z_168h"],
       "consumedFeatureCount": 52,
       "usesSequence48h": true,
-      "sourceLines": "1133-1145"
+      "sourceLines": "1138-1149"
     },
     {
       "armName": "arm4_hetero_xs_dl_lgbm_ensemble",
@@ -179,14 +179,14 @@
       "consumedFeatureCount": 52,
       "usesSequence48h": true,
       "blendWeights": { "arm1_lgbm_xs_3seed": 0.5, "arm2_temporal_tcn_3seed": 0.25, "arm3_xs_asset_transformer_3seed": 0.25 },
-      "sourceLines": "1147-1149"
+      "sourceLines": "1152-1154"
     }
   ],
   "discrepancies": [
     {
       "id": "r28-disc-1-arm-count",
       "severity": "medium",
-      "summary": "Module docstring claims '5 Controlled Non-Rigid Continuous Portfolio Arms' (lines 11-17), whereas main() (post-P2 lines 1034-1050, pre-P2 lines 955-971) actually defines and evaluates 6 arms by adding arm0b_purged_cv_xs_ridge (ridge_purged_inner_cv)."
+      "summary": "Module docstring claims '5 Controlled Non-Rigid Continuous Portfolio Arms' (lines 12-17), whereas main() (current lines 1038-1053, pre-P2 lines 955-971) actually defines and evaluates 6 arms by adding arm0b_purged_cv_xs_ridge (ridge_purged_inner_cv)."
     },
     {
       "id": "r28-disc-2-model-matrix-consumption",
@@ -201,7 +201,7 @@
     {
       "id": "r28-disc-4-xstfm-val-callsite-bug",
       "severity": "high",
-      "summary": "Pre-P2 pipeline_worker_r28_xs_dl_foundry.py:1057 omitted the required tab_52 argument in predict_xstfm_slice(mdl_xs, feats['cs_z_26'], va_lo, va_hi, device) (signature at post-P2 line 727 requires 6 args); fixed in P2 at post-P2 line 1139 to pass feats['tab_52'] cleanly."
+      "summary": "Pre-P2 pipeline_worker_r28_xs_dl_foundry.py:1057 omitted the required tab_52 argument in predict_xstfm_slice(mdl_xs, feats['cs_z_26'], va_lo, va_hi, device) (signature at current line 730 requires 6 args); fixed in P2 at current line 1144 to pass feats['tab_52'] cleanly."
     },
     {
       "id": "r28-disc-5-sibling-ablation-extras",
