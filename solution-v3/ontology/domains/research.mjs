@@ -6,8 +6,8 @@ import {
   decisionRecordInterface,
 } from '@mdn-foundry/engine/packages/ontology/decision-definition.js';
 import {
-  domain, entity, field, flag, lifecycle, list, number, oneOf,
-  ref, refs, reqRef, sharedField, structField, text, ui, valueField,
+  count, domain, entity, field, flag, lifecycle, list, number, oneOf,
+  ref, refs, reqRef, sharedField, shortText, structField, text, ui, valueField,
 } from '../define.mjs';
 import { reviewableImpl } from '../interfaces.mjs';
 
@@ -102,17 +102,26 @@ export const researchDomain = domain(
       },
     }),
 
-    entity('ValidationSplit', '样本切分与盲测集', '冻结的训练集/验证集/封存盲测集时间窗切分，通过原生 classificationProperty 在引擎底层对投研智能体硬件级隐藏 SEALED_HOLDOUT', {
+    entity('ValidationSplit', '样本切分与盲测集', '冻结的训练集/验证集/封存盲测集时间窗切分及权威非敏感受保护边界投影（boundary_projection），通过原生 classificationProperty 在引擎底层对投研智能体硬件级隐藏 SEALED_HOLDOUT', {
       id: 'splitId',
       classificationProperty: 'dataClassification',
       studyRef: ref('Study', 'splits', '所属研究课题', 'ValidationSplitStudy', ui('所属投研课题', '关联关系')),
-      role: field('样本切分角色', oneOf('train', 'inner_dev', 'validation', 'holdout', 'sealed_holdout'), true, ui('切分样本角色', '切分边界', { prominent: true })),
+      role: field('样本切分角色', oneOf('train', 'inner_dev', 'validation', 'holdout', 'sealed_holdout', 'boundary_projection'), true, ui('切分样本角色', '切分边界', { prominent: true })),
       frozen: field('时间边界是否已永久冻结不可篡改', flag, true, ui('边界已永久冻结', '切分边界', { prominent: true })),
       rangeFrom: sharedField('windowFrom', true, ui('切分起始时间', '切分边界')),
       rangeTo: sharedField('windowTo', true, ui('切分截止时间', '切分边界')),
       datasetFamily: field('所属数据集家族标识（跨课题防泄漏匹配键，缺失时按全局 fail-closed 校验）', text, false, ui('数据集家族', '切分边界')),
       rule: field('切分防泄漏规则与间隔（Purge/Embargo）说明', text, false, ui('Purge/Embargo 防泄漏规则', '切分边界')),
       inputSnapshotResourceId: field('绑定的 Foundry 原生 InputSnapshot 资源 ID', text, false, ui('绑定数据快照 ID', '证据与密级')),
+      boundaryProjectionVersion: field('受保护时间窗边界投影契约版本（仅 role=boundary_projection 使用）', shortText, false, ui('边界投影契约版本', '受保护边界投影')),
+      boundaryAuthorityProducer: field('边界投影权威签发方（仅允许 proerror77/monday、independent-evaluator、operator）', shortText, false, ui('边界投影签发方', '受保护边界投影')),
+      boundaryCompleteness: field('边界投影完整度（仅 complete 可通过门禁；partial/unknown 一律 fail-closed）', oneOf('complete', 'partial', 'unknown'), false, ui('边界投影完整度', '受保护边界投影')),
+      boundaryGeneratedAt: valueField('边界投影权威生成时间（UTC）', 'UtcTimestamp', false, ui('边界生成时间', '受保护边界投影')),
+      boundaryExpiresAt: valueField('边界投影有效截止时间（UTC，过期即 fail-closed 阻断）', 'UtcTimestamp', false, ui('边界失效时间', '受保护边界投影')),
+      protectedWindowCount: field('受保护时间窗区间条目精确计数（必须等于 protectedWindowsJson 长度）', count, false, ui('受保护窗口数', '受保护边界投影')),
+      protectedWindowsJson: field('非敏感受保护时间窗边界列表 JSON（仅含 windowId/role/rangeFrom/rangeTo/purgeGapSeconds，零盲测指标）', { type: 'string', minLength: 2, maxLength: 65536 }, false, ui('受保护时间窗边界 JSON', '受保护边界投影')),
+      restrictedRefDigestsJson: field('受限切分与评估报告 ID 的 SHA-256 摘要集合 JSON（零读取机密行阻断泄漏引用）', { type: 'string', minLength: 2, maxLength: 65536 }, false, ui('受限引用摘要集 JSON', '受保护边界投影')),
+      boundaryIntegrityDigest: valueField('边界投影规范化载荷的确定性 SHA-256 完整性摘要', 'Sha256Digest', false, ui('边界完整性 SHA-256', '受保护边界投影')),
       dataClassification: sharedField('dataClassification', false, ui('行级密级分类', '证据与密级')),
       markings: sharedField('markings', false, ui('盲测隔离标签', '证据与密级')),
       knownAt: sharedField('knownAt', false, ui('冻结登记时间', '证据与密级')),

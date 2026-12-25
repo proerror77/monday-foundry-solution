@@ -973,8 +973,26 @@ test('MondayV3 P0 real-record research feedback closed loop (Funding Carry Tier-
 
 test('MondayV3 PR #148 Codex E2E: High-privilege unmarked writes with synthetic marked rows (T1) & fresh NBA static/dynamic CreateStudy (T5)', { timeout: 180_000 }, async () => {
   const { NBA_V3_STUDIES, buildOagPayloadsFromBacktestReport } = await import('../../research-pipeline/paper_engine/nba_oag_research_sync.mjs');
+  const { buildProtectedWindowBoundaryPayload } = await import('../../research-pipeline/v3-rsi/protected-window-boundary.mjs');
 
   const nowIso = new Date().toISOString();
+  // Publish authoritative non-sensitive dynamic boundary projection for monday.synthetic_mac_t1.v1
+  const t1Boundary = buildProtectedWindowBoundaryPayload({
+    boundaryId: 'gov:boundary:e2e-t1-mac',
+    datasetFamily: 'monday.synthetic_mac_t1.v1',
+    boundaryAuthorityProducer: 'independent-evaluator',
+    protectedWindows: [
+      { windowId: 'src:split:e2e-t1-synthetic-sealed', role: 'sealed_holdout', rangeFrom: '2026-12-22T02:28:47.439Z', rangeTo: '2026-12-23T06:28:47.439Z', purgeGapSeconds: 28800 },
+      { windowId: 'src:split:e2e-t1-synthetic-fold', role: 'validation', rangeFrom: '2026-09-30T00:00:00.000Z', rangeTo: '2026-10-31T00:00:00.000Z', purgeGapSeconds: 28800 },
+    ],
+    restrictedRefIds: [
+      'src:split:e2e-t1-synthetic-sealed',
+      'src:split:e2e-t1-synthetic-fold',
+      'src:eval:e2e-t1-synthetic-sealed',
+      'src:eval:e2e-t1-synthetic-fold',
+    ],
+  });
+  await evaluator.apply('RegisterProtectedWindowBoundary', t1Boundary.actionInput);
   const waitApplied = async (batchId) => {
     for (let i = 0; i < 60; i += 1) {
       const st = await operator.service('index_status', { id: batchId });
@@ -1320,4 +1338,534 @@ test('MondayV3 PR #148 Codex E2E: High-privilege unmarked writes with synthetic 
   assert.equal(dynReadback.properties.paradigm, 'prediction_parity');
   assert.equal(dynReadback.properties.hypothesisAxis, 'calibration');
   assert.equal(dynReadback.properties.researchAllocationMode, 'manual');
+});
+
+test('MondayV3 PR #148 Final Blocker Live Docker E2E: Dynamic Protected-Window Boundary Projection 6-Dimension Matrix (operator & research-agent)', { timeout: 240_000 }, async () => {
+  const { buildProtectedWindowBoundaryPayload } = await import('../../research-pipeline/v3-rsi/protected-window-boundary.mjs');
+
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const genIso = new Date(nowMs - 60_000).toISOString();
+  const expIso = new Date(nowMs + 30 * 86_400_000).toISOString();
+  const waitApplied = async (batchId) => {
+    for (let i = 0; i < 60; i += 1) {
+      const st = await operator.service('index_status', { id: batchId });
+      if (st.state === 'applied') return;
+      assert.notEqual(st.state, 'failed', `Stream batch failed: ${JSON.stringify(st)}`);
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    throw new Error(`Timed out waiting for batch ${batchId}`);
+  };
+
+  // Future synthetic window completely OUTSIDE the 14-entry static historical list
+  const FUTURE_FAMILY = 'monday.synthetic_future_corpus.v1';
+  const FUTURE_SEALED_ID = 'src:split:e2e-future-20261228-sealed';
+  const FUTURE_FOLD_ID = 'src:split:e2e-future-20261226-fold';
+  const FUTURE_OPAQUE_EVAL_ID = 'src:eval:e2e-future-corpus-opaque-99';
+
+  // Seed synthetic future SEALED_HOLDOUT + FOLD_VALIDATION splits & opaque sealed EvaluationReport
+  const futureStudyId = 'gov:study:e2e-future-clean';
+  await research.apply('CreateStudy', {
+    studyId: futureStudyId,
+    title: 'E2E Future Dynamic Boundary Study',
+    owner: 'research-agent',
+    paradigm: 'onchain_mev',
+    hypothesisAxis: 'horizon',
+    researchAllocationMode: 'bandit_guided',
+    datasetFamily: FUTURE_FAMILY,
+    problem: 'Verify dynamic boundary projection across all 6 dimensions in live Docker MondayV3.',
+    targetMetric: 'meanNetBps',
+    targetThreshold: 5.0,
+    periodFrom: '2026-12-23T00:00:00.000Z',
+    periodTo: '2026-12-25T12:00:00.000Z',
+  });
+
+  const seedFutureMarkedSplits = await operator.service('submit_stream_batch', {
+    source: 'ValidationSplitSource',
+    stream: 'e2e-future-marked-splits',
+    observedAt: nowIso,
+    batchId: `e2e-future-marked-splits-${randomUUID().slice(0, 8)}`,
+    mode: 'stream',
+    rows: [
+      {
+        key: FUTURE_SEALED_ID,
+        properties: {
+          splitId: FUTURE_SEALED_ID,
+          title: 'Future Synthetic SEALED_HOLDOUT Window (2026-12-28..30)',
+          studyRef: futureStudyId,
+          datasetFamily: FUTURE_FAMILY,
+          role: 'sealed_holdout',
+          frozen: true,
+          rangeFrom: '2026-12-28T00:00:00.000Z',
+          rangeTo: '2026-12-30T00:00:00.000Z',
+          dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
+          markings: ['SEALED_HOLDOUT'],
+        },
+      },
+      {
+        key: FUTURE_FOLD_ID,
+        properties: {
+          splitId: FUTURE_FOLD_ID,
+          title: 'Future Synthetic FOLD_VALIDATION Window (2026-12-26..27)',
+          studyRef: futureStudyId,
+          datasetFamily: FUTURE_FAMILY,
+          role: 'validation',
+          frozen: true,
+          rangeFrom: '2026-12-26T00:00:00.000Z',
+          rangeTo: '2026-12-27T00:00:00.000Z',
+          dataClassification: { sensitivity: 'CONFIDENTIAL', compartments: ['FOLD_VALIDATION'] },
+          markings: ['FOLD_VALIDATION'],
+        },
+      },
+    ],
+  });
+  await waitApplied(seedFutureMarkedSplits.id);
+
+  const seedFutureMarkedEval = await operator.service('submit_stream_batch', {
+    source: 'EvaluationReportSource',
+    stream: 'e2e-future-marked-eval',
+    observedAt: nowIso,
+    batchId: `e2e-future-marked-eval-${randomUUID().slice(0, 8)}`,
+    mode: 'stream',
+    rows: [{
+      key: FUTURE_OPAQUE_EVAL_ID,
+      properties: {
+        reportId: FUTURE_OPAQUE_EVAL_ID,
+        title: 'Future Synthetic Sealed Report (Opaque ID)',
+        studyRef: futureStudyId,
+        splitRef: FUTURE_SEALED_ID,
+        protocolVersion: 'monday.eval.v3.6',
+        evaluatorRole: 'independent-evaluator',
+        conclusion: 'meets_objectives',
+        metrics: { tradeCount: 30, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 75, netReturnBps: 65, meanNetBps: 65, realizedSlippageBps: 2, maxDrawdownPct: 0.4 },
+        costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
+        evidenceDigest: 'c'.repeat(64),
+        dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
+        markings: ['SEALED_HOLDOUT'],
+      },
+    }],
+  });
+  await waitApplied(seedFutureMarkedEval.id);
+
+  // Dimension 4a (BEFORE publishing boundary projection): MISSING projection MUST FAIL CLOSED (409) for BOTH operator AND research-agent!
+  for (const [label, client] of [['operator', operator], ['research-agent', research]]) {
+    await assert.rejects(
+      client.apply('RegisterValidationSplit', {
+        splitId: `gov:split:e2e-missing-proj-${label}`,
+        title: 'Must Fail Without Boundary Projection',
+        studyRef: futureStudyId,
+        datasetFamily: FUTURE_FAMILY,
+        role: 'train',
+        frozen: true,
+        rangeFrom: '2026-12-20T00:00:00.000Z',
+        rangeTo: '2026-12-22T00:00:00.000Z',
+        dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+        markings: [],
+      }),
+      (err) => err.status === 409,
+      `Dim 4a (${label}): RegisterValidationSplit must fail closed (409) when boundary projection is missing`,
+    );
+  }
+  await research.apply('AdvanceStudyState', { study: { type: 'Study', id: futureStudyId }, toState: 'Planning' });
+  await research.apply('AdvanceStudyState', { study: { type: 'Study', id: futureStudyId }, toState: 'AwaitingPlanApproval' });
+  await assert.rejects(
+    operator.apply('AdvanceStudyState', { study: { type: 'Study', id: futureStudyId }, toState: 'Executing' }),
+    (err) => err.status === 409,
+    'Dim 4a: Study -> Executing must fail closed (409) when boundary projection is missing',
+  );
+
+  // RBAC + Write-Time Integrity: research-agent MUST be rejected (403) from calling RegisterProtectedWindowBoundary;
+  // tampered/partial/expired projections MUST be rejected (409) even for operator/evaluator!
+  const validFutureBoundary = buildProtectedWindowBoundaryPayload({
+    boundaryId: 'gov:boundary:e2e-future-corpus-v1',
+    datasetFamily: FUTURE_FAMILY,
+    boundaryAuthorityProducer: 'independent-evaluator',
+    boundaryGeneratedAt: genIso,
+    boundaryExpiresAt: expIso,
+    protectedWindows: [
+      { windowId: FUTURE_SEALED_ID, role: 'sealed_holdout', rangeFrom: '2026-12-28T00:00:00.000Z', rangeTo: '2026-12-30T00:00:00.000Z', purgeGapSeconds: 28800 },
+      { windowId: FUTURE_FOLD_ID, role: 'validation', rangeFrom: '2026-12-26T00:00:00.000Z', rangeTo: '2026-12-27T00:00:00.000Z', purgeGapSeconds: 28800 },
+    ],
+    restrictedRefIds: [FUTURE_SEALED_ID, FUTURE_FOLD_ID, FUTURE_OPAQUE_EVAL_ID],
+  });
+  await assert.rejects(
+    research.apply('RegisterProtectedWindowBoundary', validFutureBoundary.actionInput),
+    (err) => err.status === 403 || err.status === 409,
+    'Dim 4b: research-agent must be forbidden from calling RegisterProtectedWindowBoundary',
+  );
+  await assert.rejects(
+    evaluator.apply('RegisterProtectedWindowBoundary', { ...validFutureBoundary.actionInput, boundaryIntegrityDigest: '0'.repeat(64) }),
+    (err) => err.status === 409,
+    'Dim 4b: tampered boundaryIntegrityDigest must fail closed (409)',
+  );
+  await assert.rejects(
+    evaluator.apply('RegisterProtectedWindowBoundary', { ...validFutureBoundary.actionInput, boundaryCompleteness: 'partial' }),
+    (err) => err.status === 409,
+    'Dim 4b: incomplete boundaryCompleteness=partial must fail closed (409)',
+  );
+
+  // Publish valid authoritative non-sensitive dynamic boundary projection as independent-evaluator -> HTTP 200, ZERO MAC taint!
+  await evaluator.apply('RegisterProtectedWindowBoundary', validFutureBoundary.actionInput);
+
+  // Dimensions 1, 2, 3, and 6 for BOTH `operator` AND `research-agent`!
+  for (const [label, client] of [['operator', operator], ['research-agent', research]]) {
+    // Dimension 1: Same-family overlap against dynamic future SEALED_HOLDOUT (2026-12-28..30) -> 409!
+    await assert.rejects(
+      client.apply('RegisterValidationSplit', {
+        splitId: `gov:split:e2e-future-overlap-${label}`,
+        title: 'Overlaps Future Sealed Window',
+        studyRef: futureStudyId,
+        datasetFamily: FUTURE_FAMILY,
+        role: 'inner_dev',
+        frozen: true,
+        rangeFrom: '2026-12-28T12:00:00.000Z',
+        rangeTo: '2026-12-29T12:00:00.000Z',
+        dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+        markings: [],
+      }),
+      (err) => err.status === 409,
+      `Dim 1 (${label}): same-family overlap against dynamic future sealed window must fail 409`,
+    );
+
+    // Dimension 2: Purge-gap violation (2h before 2026-12-28T00:00Z, inside 8h purgeGapSeconds) -> 409!
+    await assert.rejects(
+      client.apply('RegisterValidationSplit', {
+        splitId: `gov:split:e2e-future-purge-${label}`,
+        title: 'Violates 8h Purge Gap',
+        studyRef: futureStudyId,
+        datasetFamily: FUTURE_FAMILY,
+        role: 'inner_dev',
+        frozen: true,
+        rangeFrom: '2026-12-27T10:00:00.000Z',
+        rangeTo: '2026-12-27T22:00:00.000Z',
+        dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+        markings: [],
+      }),
+      (err) => err.status === 409,
+      `Dim 2 (${label}): purge-gap violation must fail 409`,
+    );
+
+    // Dimension 3: Disjoint non-overlapping window (>= 8h before protected windows) -> HTTP 200!
+    await client.apply('RegisterValidationSplit', {
+      splitId: `gov:split:e2e-future-disjoint-${label}`,
+      title: `Disjoint Clean Split (${label})`,
+      studyRef: futureStudyId,
+      datasetFamily: FUTURE_FAMILY,
+      role: label === 'operator' ? 'train' : 'inner_dev',
+      frozen: true,
+      rangeFrom: label === 'operator' ? '2026-12-20T00:00:00.000Z' : '2026-12-23T00:00:00.000Z',
+      rangeTo: label === 'operator' ? '2026-12-22T00:00:00.000Z' : '2026-12-25T12:00:00.000Z',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    });
+
+    // Dimension 6: Clean unmarked CreateLearningDirective SUCCEEDS (200) with ZERO MAC taint,
+    // while citing opaque FUTURE_OPAQUE_EVAL_ID FAILS (409) via restrictedRefDigestsJson!
+    await client.apply('CreateLearningDirective', {
+      directiveId: `gov:dir:e2e-future-clean-${label}`,
+      title: `Future Clean Directive (${label})`,
+      scope: 'onchain_mev',
+      summary: `Clean unmarked rule registered by ${label} alongside future synthetic marked rows.`,
+      falsifiedClaim: 'Unpurged future window is valid.',
+      recordedAt: nowIso,
+      recordedBy: label,
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    });
+    await assert.rejects(
+      client.apply('CreateLearningDirective', {
+        directiveId: `gov:dir:e2e-future-opaque-leak-${label}`,
+        title: 'Opaque Restricted Ref Leak',
+        scope: 'onchain_mev',
+        summary: `Cites ${FUTURE_OPAQUE_EVAL_ID} without markings.`,
+        falsifiedClaim: 'Baseline failed.',
+        recordedAt: nowIso,
+        recordedBy: label,
+        dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+        markings: [],
+      }),
+      (err) => err.status === 409,
+      `Dim 6 (${label}): unmarked directive citing opaque restricted ID must fail 409 via restrictedRefDigestsJson`,
+    );
+  }
+
+  // Dimension 6 continued: Study -> Executing, RegisterPlaybookProgram, and ConfirmTradingDecisionOutcome succeed (200) with ZERO MAC taint!
+  await operator.apply('AdvanceStudyState', { study: { type: 'Study', id: futureStudyId }, toState: 'Executing' });
+  const futureEligDirs = (await research.call('ListEligibleResearchDirectives', {})).eligibleDirectives.map((d) => d.directiveId).sort();
+  await research.apply('RegisterPlaybookProgram', {
+    programId: 'gov:prog:e2e-future-anchor',
+    title: 'E2E Future MEV Anchor Program',
+    archetype: 'AtomicOnchain',
+    paradigm: 'onchain_mev',
+    strategyFamily: 'synthetic_future_mev_v1',
+    isBaselineAnchor: true,
+    objective: 'Clean unmarked program registered alongside synthetic future marked rows.',
+    codeDigest: SHA_CODE,
+    legFailurePolicy: 'atomic_revert',
+    studyRef: futureStudyId,
+    addressedDirectiveRefs: futureEligDirs,
+  });
+
+  // Seed clean pre_all_costs EvaluationReport on disjoint inner_dev split + verify DecisionLog via Scenario!
+  const cleanFutureEvalBatch = await operator.service('submit_stream_batch', {
+    source: 'EvaluationReportSource',
+    stream: 'e2e-future-clean-eval',
+    observedAt: nowIso,
+    batchId: `e2e-future-clean-eval-${randomUUID().slice(0, 8)}`,
+    mode: 'stream',
+    rows: [{
+      key: 'src:eval:e2e-future-clean-dev',
+      properties: {
+        reportId: 'src:eval:e2e-future-clean-dev',
+        title: 'Clean Future Disjoint Inner-Dev Evaluation',
+        studyRef: futureStudyId,
+        splitRef: 'gov:split:e2e-future-disjoint-research-agent',
+        programRef: 'gov:prog:e2e-future-anchor',
+        protocolVersion: 'monday.eval.v3.6',
+        evaluatorRole: 'independent-evaluator',
+        conclusion: 'meets_objectives',
+        metrics: { tradeCount: 24, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 32, netReturnBps: 22, meanNetBps: 22, realizedSlippageBps: 2, maxDrawdownPct: 0.8 },
+        costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
+        evidenceDigest: 'a'.repeat(64),
+        dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+        markings: [],
+      },
+    }],
+  });
+  await waitApplied(cleanFutureEvalBatch.id);
+
+  const researchToken = await env.token('research-agent');
+  const evaluatorOwner = digest([ISSUER, TENANT, 'independent-evaluator']);
+  const futScenResp = await fetch(`${env.base}/ontology/scenarios`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${researchToken}`, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      requestId: randomUUID(),
+      name: 'E2E Future Dynamic Boundary Research Decision',
+      description: 'Verify ConfirmTradingDecisionOutcome succeeds with ZERO MAC taint using dynamic boundary projection.',
+      organizationId: 'monday',
+      ontology: 'MondayV3',
+    }),
+  });
+  assert.equal(futScenResp.ok, true);
+  const futScen = await futScenResp.json();
+  const futStageRes = await fetch(`${env.base}/ontology/actions`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${researchToken}`, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      action: 'RegisterPlaybookProgram',
+      input: {
+        programId: 'gov:prog:e2e-future-challenger',
+        title: 'E2E Future MEV Challenger Program',
+        archetype: 'AtomicOnchain',
+        paradigm: 'onchain_mev',
+        strategyFamily: 'synthetic_future_mev_v1',
+        baselineProgramRef: 'gov:prog:e2e-future-anchor',
+        objective: 'Scenario challenger resolving parent future study.',
+        codeDigest: SHA_CODE,
+        legFailurePolicy: 'atomic_revert',
+        studyRef: futureStudyId,
+        addressedDirectiveRefs: futureEligDirs,
+      },
+      requestId: randomUUID(),
+      organization: 'monday',
+      ontology: 'MondayV3',
+      scenarioId: futScen.id,
+    }),
+  });
+  assert.equal(futStageRes.ok, true);
+  const futScenRow = (await research.query({ type: 'OntologyScenario', where: { id: futScen.id }, limit: 5 })).items[0];
+  await research.apply('SubmitScenarioReview', { id: futScen.id, revision: futScenRow.properties.revision, reviewers: [evaluatorOwner] });
+  const futReview = await evaluator.service('inspect_scenario_review', { id: futScen.id });
+  await evaluator.apply('ApproveScenarioReview', {
+    id: futScen.id,
+    revision: futReview.revision,
+    snapshot: futReview.snapshot,
+    decision: {
+      reason: 'Confirm future dynamic boundary verification.',
+      alternative: 'Skip.',
+      rejectedBecause: 'Required for P0.',
+      expectedMetrics: { minMeanNetBps: 5, maxDrawdownPct: 5 },
+    },
+  });
+  const futDec = (await evaluator.query({ type: 'DecisionLog', where: { studyRef: futureStudyId }, limit: 10 })).items
+    .find((d) => d.properties?.scenarioId === futScen.id);
+  assert.ok(futDec);
+
+  const futObsBatch = await operator.service('submit_stream_batch', {
+    source: 'DecisionObservationSource',
+    stream: 'e2e-future-clean-obs',
+    observedAt: nowIso,
+    batchId: `e2e-future-clean-obs-${randomUUID().slice(0, 8)}`,
+    mode: 'stream',
+    rows: [{
+      key: 'src:obs:e2e-future-clean',
+      properties: {
+        id: 'src:obs:e2e-future-clean',
+        title: 'Clean Future Research Observation',
+        decisionId: futDec.ref.id,
+        observationDomain: 'research_evaluation',
+        studyRef: futureStudyId,
+        evaluationReportRef: 'src:eval:e2e-future-clean-dev',
+        splitRef: 'gov:split:e2e-future-disjoint-research-agent',
+        observedAt: new Date(Date.now() + 2000).toISOString(),
+        evidence: 'synthetic',
+        metrics: { meanNetBps: 22, maxDrawdownPct: 0.8, tradeCount: 24 },
+      },
+    }],
+  });
+  await waitApplied(futObsBatch.id);
+
+  await evaluator.apply('ConfirmTradingDecisionOutcome', {
+    decision: { type: 'DecisionLog', id: futDec.ref.id },
+    revision: futDec.revision,
+    observation: { type: 'DecisionObservation', id: 'src:obs:e2e-future-clean' },
+    assessment: 'supported',
+    lesson: 'Future disjoint inner_dev verified with dynamic boundary projection and ZERO MAC taint.',
+    appliesWhen: 'onchain_mev synthetic_future_corpus',
+  });
+
+  // Dimension 4c + Dimension 5: Expired / incomplete / missing-projection / overlapping-future reports injected into live Docker
+  // MUST leave RecommendNextResearchAxis(paradigm='onchain_mev') bit-for-bit IDENTICAL for BOTH operator AND research-agent!
+  const sliceRec = (r) => ({
+    recommendedAxis: r.recommendedAxis,
+    recommendedAllocationMode: r.recommendedAllocationMode,
+    ranking: r.ranking,
+    rationale: r.rationale,
+    actualControlRatio: r.actualControlRatio,
+    totalScheduledStudies: r.totalScheduledStudies,
+    recalledFeedbackIds: r.recalledFeedbackIds,
+    recalledDirectiveIds: r.recalledDirectiveIds,
+    axes: r.axes,
+  });
+  const recBaseResearch = await research.call('RecommendNextResearchAxis', { paradigm: 'onchain_mev', asOf: nowIso });
+  const recBaseOp = await operator.call('RecommendNextResearchAxis', { paradigm: 'onchain_mev', asOf: nowIso });
+  assert.deepEqual(sliceRec(recBaseOp), sliceRec(recBaseResearch), 'Dim 5: operator & research-agent must match bit-for-bit before injection');
+  assert.equal(recBaseResearch.axes.find((a) => a.axis === 'horizon').wins, 1);
+
+  // Inject: (1) expired-projection family, (2) missing-projection family, (3) incomplete-projection family, (4) overlapping future split via stream
+  const expiredFam = 'monday.synthetic_e2e_expired.v1';
+  const incompleteFam = 'monday.synthetic_e2e_incomplete.v1';
+  const missingFam = 'monday.synthetic_e2e_missing.v1';
+  const expPayload = buildProtectedWindowBoundaryPayload({
+    boundaryId: 'src:boundary:e2e-expired',
+    datasetFamily: expiredFam,
+    boundaryAuthorityProducer: 'proerror77/monday',
+    boundaryGeneratedAt: new Date(nowMs - 7200_000).toISOString(),
+    boundaryExpiresAt: new Date(nowMs - 3600_000).toISOString(),
+    protectedWindows: [],
+  }).validationSplitProperties;
+  const incPayload = {
+    ...buildProtectedWindowBoundaryPayload({
+      boundaryId: 'src:boundary:e2e-incomplete',
+      datasetFamily: incompleteFam,
+      boundaryAuthorityProducer: 'proerror77/monday',
+      boundaryGeneratedAt: genIso,
+      boundaryExpiresAt: expIso,
+      protectedWindows: [],
+    }).validationSplitProperties,
+    boundaryCompleteness: 'partial',
+  };
+  for (const [sid, fam, axis] of [
+    ['gov:study:e2e-expired-inj', expiredFam, 'model_family'],
+    ['gov:study:e2e-incomplete-inj', incompleteFam, 'calibration'],
+    ['gov:study:e2e-missing-inj', missingFam, 'data_readiness'],
+    ['gov:study:e2e-overlap-inj', FUTURE_FAMILY, 'representation'],
+  ]) {
+    await research.apply('CreateStudy', {
+      studyId: sid,
+      title: `Injected Bad Study ${sid}`,
+      owner: 'research-agent',
+      paradigm: 'onchain_mev',
+      hypothesisAxis: axis,
+      researchAllocationMode: 'bandit_guided',
+      datasetFamily: fam,
+      problem: 'Negative invariance injection.',
+      targetMetric: 'meanNetBps',
+      targetThreshold: 5.0,
+    });
+  }
+  const injSplitsBatch = await operator.service('submit_stream_batch', {
+    source: 'ValidationSplitSource',
+    stream: 'e2e-future-neg-splits',
+    observedAt: nowIso,
+    batchId: `e2e-future-neg-splits-${randomUUID().slice(0, 8)}`,
+    mode: 'stream',
+    rows: [
+      { key: expPayload.splitId, properties: expPayload },
+      { key: incPayload.splitId, properties: incPayload },
+      {
+        key: 'src:split:e2e-expired-inj',
+        properties: { splitId: 'src:split:e2e-expired-inj', title: 'Expired Fam Split', studyRef: 'gov:study:e2e-expired-inj', datasetFamily: expiredFam, role: 'inner_dev', frozen: true, rangeFrom: '2026-06-01T00:00:00.000Z', rangeTo: '2026-06-10T00:00:00.000Z', dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [] },
+      },
+      {
+        key: 'src:split:e2e-incomplete-inj',
+        properties: { splitId: 'src:split:e2e-incomplete-inj', title: 'Incomplete Fam Split', studyRef: 'gov:study:e2e-incomplete-inj', datasetFamily: incompleteFam, role: 'inner_dev', frozen: true, rangeFrom: '2026-06-01T00:00:00.000Z', rangeTo: '2026-06-10T00:00:00.000Z', dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [] },
+      },
+      {
+        key: 'src:split:e2e-missing-inj',
+        properties: { splitId: 'src:split:e2e-missing-inj', title: 'Missing Fam Split', studyRef: 'gov:study:e2e-missing-inj', datasetFamily: missingFam, role: 'inner_dev', frozen: true, rangeFrom: '2026-06-01T00:00:00.000Z', rangeTo: '2026-06-10T00:00:00.000Z', dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [] },
+      },
+      {
+        key: 'src:split:e2e-overlap-inj',
+        properties: { splitId: 'src:split:e2e-overlap-inj', title: 'Overlapping Future Split', studyRef: 'gov:study:e2e-overlap-inj', datasetFamily: FUTURE_FAMILY, role: 'inner_dev', frozen: true, rangeFrom: '2026-12-28T06:00:00.000Z', rangeTo: '2026-12-29T06:00:00.000Z', dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [] },
+      },
+    ],
+  });
+  await waitApplied(injSplitsBatch.id);
+
+  // Also prove RegisterValidationSplit rejects expired & incomplete families in live Docker (409)!
+  for (const [badSid, badFam] of [['gov:study:e2e-expired-inj', expiredFam], ['gov:study:e2e-incomplete-inj', incompleteFam]]) {
+    await assert.rejects(
+      research.apply('RegisterValidationSplit', {
+        splitId: `gov:split:e2e-reject-${badFam.slice(-8)}`,
+        title: 'Must Reject Expired/Incomplete Boundary Family',
+        studyRef: badSid,
+        datasetFamily: badFam,
+        role: 'train',
+        frozen: true,
+        rangeFrom: '2026-05-01T00:00:00.000Z',
+        rangeTo: '2026-05-10T00:00:00.000Z',
+        dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+        markings: [],
+      }),
+      (err) => err.status === 409,
+    );
+  }
+
+  const injEvalsBatch = await operator.service('submit_stream_batch', {
+    source: 'EvaluationReportSource',
+    stream: 'e2e-future-neg-evals',
+    observedAt: nowIso,
+    batchId: `e2e-future-neg-evals-${randomUUID().slice(0, 8)}`,
+    mode: 'stream',
+    rows: [
+      ['src:eval:e2e-expired-inj', 'gov:study:e2e-expired-inj', 'src:split:e2e-expired-inj'],
+      ['src:eval:e2e-incomplete-inj', 'gov:study:e2e-incomplete-inj', 'src:split:e2e-incomplete-inj'],
+      ['src:eval:e2e-missing-inj', 'gov:study:e2e-missing-inj', 'src:split:e2e-missing-inj'],
+      ['src:eval:e2e-overlap-inj', 'gov:study:e2e-overlap-inj', 'src:split:e2e-overlap-inj'],
+    ].map(([rid, sid, spid]) => ({
+      key: rid,
+      properties: {
+        reportId: rid,
+        title: `Injected Bad Report ${rid}`,
+        studyRef: sid,
+        splitRef: spid,
+        protocolVersion: 'monday.eval.v3.6',
+        evaluatorRole: 'independent-evaluator',
+        conclusion: 'meets_objectives',
+        metrics: { tradeCount: 50, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 90, netReturnBps: 80, meanNetBps: 80, realizedSlippageBps: 2, maxDrawdownPct: 0.2 },
+        costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
+        evidenceDigest: 'd'.repeat(64),
+        dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+        markings: [],
+      },
+    })),
+  });
+  await waitApplied(injEvalsBatch.id);
+
+  const recAfterResearch = await research.call('RecommendNextResearchAxis', { paradigm: 'onchain_mev', asOf: nowIso });
+  const recAfterOp = await operator.call('RecommendNextResearchAxis', { paradigm: 'onchain_mev', asOf: nowIso });
+  assert.deepEqual(sliceRec(recAfterResearch), sliceRec(recBaseResearch), 'Dim 5 Live E2E (research-agent): restricted/expired/incomplete/missing/overlapping injections must cause bit-for-bit ZERO change');
+  assert.deepEqual(sliceRec(recAfterOp), sliceRec(recBaseOp), 'Dim 5 Live E2E (operator): restricted/expired/incomplete/missing/overlapping injections must cause bit-for-bit ZERO change');
 });

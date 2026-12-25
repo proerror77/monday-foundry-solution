@@ -1434,9 +1434,19 @@ print(json.dumps({'ok': True, 'mode': 'full_numpy', 'selected_lambdas': fit_hi['
 
 test('Factor covariance, per-symbol spread/impact cost, DSR sample-exposure gate, LearningDirective backflow, and FrozenXsAllocatorPolicyV1 export', async () => {
   const { queries: v3Queries } = await import('../solution-v3/handlers/queries.mjs');
+  const { buildProtectedWindowBoundaryPayload } = await import('../solution-v3/handlers/protected-window-boundary.mjs');
 
   // 1. MondayV3 InspectHoldoutWindow computes cumulative cross-study sample exposure and expected max null Sharpe
+  const r28Boundary = buildProtectedWindowBoundaryPayload({
+    boundaryId: 'gov:boundary:r28-xs-synthetic',
+    datasetFamily: 'monday.r28_xs_synthetic.v1',
+    boundaryAuthorityProducer: 'proerror77/monday',
+    protectedWindows: [
+      { windowId: 'sp:r28:hold', role: 'sealed_holdout', rangeFrom: '2026-12-08T00:00:00Z', rangeTo: '2026-12-15T00:00:00Z', purgeGapSeconds: 28800 },
+    ],
+  }).validationSplitProperties;
   const splitRows = [
+    { ref: { id: 'gov:boundary:r28-xs-synthetic' }, properties: r28Boundary },
     { ref: { id: 'sp:r28:hold' }, properties: { studyRef: 'gov:study:r28', datasetFamily: 'monday.r28_xs_synthetic.v1', role: 'sealed_holdout', rangeFrom: '2026-12-08T00:00:00Z', rangeTo: '2026-12-15T00:00:00Z', frozen: true } },
     { ref: { id: 'sp:r10:val' }, properties: { studyRef: 'gov:study:r10', datasetFamily: 'monday.r28_xs_synthetic.v1', role: 'validation', rangeFrom: '2026-09-01T00:00:00Z', rangeTo: '2026-11-30T00:00:00Z', frozen: false } },
     { ref: { id: 'sp:r28:val' }, properties: { studyRef: 'gov:study:r28', datasetFamily: 'monday.r28_xs_synthetic.v1', role: 'validation', rangeFrom: '2026-09-01T00:00:00Z', rangeTo: '2026-11-30T00:00:00Z', frozen: false } },

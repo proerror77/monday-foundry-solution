@@ -2,6 +2,14 @@
 // Interface queries, Counterfactual Sensitivity, and DecisionPolicy match/evaluate Functions.
 // All functions declare `scenarioEvaluation = true` for native Scenario counterfactual evaluation.
 import { validateFactorAst, validateStrategyConfigJson } from './factor-ast-validator.mjs';
+import {
+  collectAllActiveDynamicBoundaryWindows,
+  collectVerifiedBoundaryRestrictedDigests,
+  hashRestrictedRefId,
+  resolveDatasetBoundaryProjection,
+  textReferencesRestrictedDigest,
+  windowViolatesDynamicBoundaries,
+} from './protected-window-boundary.mjs';
 
 async function tryRead(objects, ref) {
   try {
@@ -185,13 +193,23 @@ function splitWindowViolatesHoldoutQuery(
   reqFamily,
   allSplits,
   studyFamilyById,
-  { purgeGapSeconds = DEFAULT_PURGE_GAP_SECONDS_QUERY, excludeSplitId = null, checkContaminated = true } = {},
+  {
+    purgeGapSeconds = DEFAULT_PURGE_GAP_SECONDS_QUERY,
+    excludeSplitId = null,
+    checkContaminated = true,
+    dynamicProtectedWindows = [],
+  } = {},
 ) {
   const reqStart = Date.parse(reqFromIso ?? '');
   const reqEnd = Date.parse(reqToIso ?? '');
   if (!Number.isFinite(reqStart) || !Number.isFinite(reqEnd) || reqStart >= reqEnd) return true;
   const purgeGapMs = Math.max(0, Number(purgeGapSeconds ?? DEFAULT_PURGE_GAP_SECONDS_QUERY)) * 1000;
   const effReqFamily = typeof reqFamily === 'string' && reqFamily.trim() ? reqFamily.trim() : null;
+
+  if (Array.isArray(dynamicProtectedWindows) && dynamicProtectedWindows.length > 0) {
+    const dynCheck = windowViolatesDynamicBoundaries(reqStart, reqEnd, purgeGapSeconds, dynamicProtectedWindows);
+    if (dynCheck.violated) return true;
+  }
 
   const checkWindow = (candFromIso, candToIso, candFamilyRaw, enforcePurgeGap) => {
     const fMs = Date.parse(candFromIso ?? '');
@@ -212,6 +230,7 @@ function splitWindowViolatesHoldoutQuery(
     const sid = sp.ref?.id ?? sp.properties?.splitId;
     if (excludeSplitId && sid === excludeSplitId) continue;
     const p = sp.properties ?? {};
+    if (p.role === 'boundary_projection') continue;
     const candFamily = p.datasetFamily ?? studyFamilyById.get(p.studyRef) ?? null;
     const isProtectedRole = PROTECTED_SPLIT_ROLES_QUERY.has(p.role) && p.frozen !== false;
     const isMarkedRestricted = hasRestrictedMarkingQuery(p);
@@ -229,7 +248,14 @@ function splitWindowViolatesHoldoutQuery(
   return false;
 }
 
-function classifyResearchSplitEligibilityQuery(splitId, expectedStudyRef, splitById, allSplits, studyFamilyById) {
+function classifyResearchSplitEligibilityQuery(
+  splitId,
+  expectedStudyRef,
+  splitById,
+  allSplits,
+  studyFamilyById,
+  { nowMs = Date.now() } = {},
+) {
   if (typeof splitId !== 'string' || !splitId.trim()) {
     return { permitted: false, reason: 'unknown_or_missing_split_ref', role: null };
   }
@@ -267,17 +293,22 @@ function classifyResearchSplitEligibilityQuery(splitId, expectedStudyRef, splitB
   if (splitFamily !== studyFamily) {
     return { permitted: false, reason: 'dataset_family_mismatch', role: sp.role };
   }
+  const boundaryRes = resolveDatasetBoundaryProjection(splitFamily, allSplits, { nowMs });
+  if (!boundaryRes.ok) {
+    return { permitted: false, reason: boundaryRes.reason, role: sp.role };
+  }
   if (splitWindowViolatesHoldoutQuery(sp.rangeFrom, sp.rangeTo, splitFamily, allSplits, studyFamilyById, {
     purgeGapSeconds: DEFAULT_PURGE_GAP_SECONDS_QUERY,
     excludeSplitId: splitId,
     checkContaminated: true,
+    dynamicProtectedWindows: boundaryRes.windows,
   })) {
     return { permitted: false, reason: 'split_overlaps_holdout_or_contaminated_window', role: sp.role };
   }
   return { permitted: true, reason: null, role: sp.role };
 }
 
-async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null, scope = null } = {}) {
+async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null, scope = null, nowMs = Date.now() } = {}) {
   const [allStudies, allSplits, allEvals, allDecisions, allObservations, allDirectives] = await Promise.all([
     queryAll(objects, { type: 'Study' }),
     queryAll(objects, { type: 'ValidationSplit' }),
@@ -298,18 +329,20 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
 
   const splitById = new Map();
   const splitsByStudyId = new Map();
+  const boundaryRestrictedDigests = collectVerifiedBoundaryRestrictedDigests(allSplits, { nowMs });
   const restrictedReferenceIds = new Set([...QUARANTINED_STUDY_IDS_QUERY, ...QUARANTINED_SPLIT_IDS_QUERY]);
   for (const sp of allSplits) {
     const sid = sp.ref?.id ?? sp.properties?.splitId;
     if (!sid) continue;
     splitById.set(sid, sp);
-    const stRef = sp.properties?.studyRef;
+    const p = sp.properties ?? {};
+    if (p.role === 'boundary_projection') continue;
+    const stRef = p.studyRef;
     if (stRef) {
       let arr = splitsByStudyId.get(stRef);
       if (!arr) { arr = []; splitsByStudyId.set(stRef, arr); }
       arr.push(sp);
     }
-    const p = sp.properties ?? {};
     if (!PERMITTED_RESEARCH_SPLIT_ROLES_QUERY.has(p.role) || hasRestrictedMarkingQuery(p) || QUARANTINED_SPLIT_IDS_QUERY.has(sid)) {
       restrictedReferenceIds.add(sid);
     }
@@ -347,7 +380,7 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
       for (const sp of stSplits) {
         const spId = sp.ref?.id ?? sp.properties?.splitId;
         const role = sp.properties?.role;
-        const verdict = classifyResearchSplitEligibilityQuery(spId, sid, splitById, allSplits, studyFamilyById);
+        const verdict = classifyResearchSplitEligibilityQuery(spId, sid, splitById, allSplits, studyFamilyById, { nowMs });
         if (verdict.permitted) {
           hasPermittedSearchSplit = true;
         } else if (PERMITTED_RESEARCH_SPLIT_ROLES_QUERY.has(role)) {
@@ -363,15 +396,22 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
         continue;
       }
     } else {
-      // Unsplit Study MUST declare a valid non-overlapping (datasetFamily, periodFrom, periodTo) to enter Bandit scheduling!
+      // Unsplit Study MUST declare a valid non-overlapping (datasetFamily, periodFrom, periodTo)
+      // backed by an authoritative unexpired dynamic boundary projection to enter Bandit scheduling!
       const dsFam = typeof p.datasetFamily === 'string' && p.datasetFamily.trim() ? p.datasetFamily.trim() : null;
       if (!dsFam || !p.periodFrom || !p.periodTo) {
         rejectedStudies.push({ studyId: sid, reason: 'missing_splits_and_valid_dataset_window' });
         continue;
       }
+      const studyBoundaryRes = resolveDatasetBoundaryProjection(dsFam, allSplits, { nowMs });
+      if (!studyBoundaryRes.ok) {
+        rejectedStudies.push({ studyId: sid, reason: studyBoundaryRes.reason });
+        continue;
+      }
       if (splitWindowViolatesHoldoutQuery(p.periodFrom, p.periodTo, dsFam, allSplits, studyFamilyById, {
         purgeGapSeconds: DEFAULT_PURGE_GAP_SECONDS_QUERY,
         checkContaminated: true,
+        dynamicProtectedWindows: studyBoundaryRes.windows,
       })) {
         rejectedStudies.push({ studyId: sid, reason: 'study_period_overlaps_holdout_or_contaminated_window' });
         continue;
@@ -404,6 +444,14 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
       rejectedReports.push({ reportId: eid, reason: 'restricted_marking' });
       continue;
     }
+    if (
+      (eid && boundaryRestrictedDigests.has(hashRestrictedRefId(eid)))
+      || (ep.splitRef && boundaryRestrictedDigests.has(hashRestrictedRefId(ep.splitRef)))
+    ) {
+      restrictedReferenceIds.add(eid);
+      rejectedReports.push({ reportId: eid, reason: 'boundary_restricted_ref_digest' });
+      continue;
+    }
     const textBlob = [eid, ep.title, ep.protocolVersion, ep.restatementBasis].filter(Boolean).join('\n');
     if (SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(textBlob) || CONTAMINATED_REFS_RE_QUERY.test(textBlob)) {
       restrictedReferenceIds.add(eid);
@@ -420,7 +468,7 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
       rejectedReports.push({ reportId: eid, reason: 'study_not_eligible_or_missing_metadata' });
       continue;
     }
-    const splitVerdict = classifyResearchSplitEligibilityQuery(ep.splitRef, ep.studyRef, splitById, allSplits, studyFamilyById);
+    const splitVerdict = classifyResearchSplitEligibilityQuery(ep.splitRef, ep.studyRef, splitById, allSplits, studyFamilyById, { nowMs });
     if (!splitVerdict.permitted) {
       restrictedReferenceIds.add(eid);
       rejectedReports.push({ reportId: eid, reason: splitVerdict.reason });
@@ -489,10 +537,12 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
       const ancProps = ancDoc.properties ?? {};
       const ancTextBlob = [cursor, ancProps.title, ancProps.protocolVersion, ancProps.restatementBasis].filter(Boolean).join('\n');
       const ancSplitVerdict = ancProps.splitRef
-        ? classifyResearchSplitEligibilityQuery(ancProps.splitRef, ancProps.studyRef, splitById, allSplits, studyFamilyById)
+        ? classifyResearchSplitEligibilityQuery(ancProps.splitRef, ancProps.studyRef, splitById, allSplits, studyFamilyById, { nowMs })
         : { permitted: false };
       if (
         hasRestrictedMarkingQuery(ancProps)
+        || boundaryRestrictedDigests.has(hashRestrictedRefId(cursor))
+        || (ancProps.splitRef && boundaryRestrictedDigests.has(hashRestrictedRefId(ancProps.splitRef)))
         || SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(ancTextBlob)
         || CONTAMINATED_REFS_RE_QUERY.test(ancTextBlob)
         || !ancSplitVerdict.permitted
@@ -625,7 +675,7 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
       rejectedDecisions.push({ decisionId: did, reason: 'observation_eval_split_missing_or_mismatch' });
       continue;
     }
-    const splitVerdict = classifyResearchSplitEligibilityQuery(op.splitRef, dp.studyRef, splitById, allSplits, studyFamilyById);
+    const splitVerdict = classifyResearchSplitEligibilityQuery(op.splitRef, dp.studyRef, splitById, allSplits, studyFamilyById, { nowMs });
     if (!splitVerdict.permitted) {
       rejectedDecisions.push({ decisionId: did, reason: splitVerdict.reason });
       continue;
@@ -700,6 +750,11 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
     if (SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(textBlob)) {
       quarantinedDirectiveIds.push(id);
       quarantinedDirectiveReasons[id] = 'contains_sealed_or_restricted_leakage_payload';
+      continue;
+    }
+    if (textReferencesRestrictedDigest(textBlob, boundaryRestrictedDigests)) {
+      quarantinedDirectiveIds.push(id);
+      quarantinedDirectiveReasons[id] = 'references_boundary_restricted_ref_digest';
       continue;
     }
     const citedRestrictedId = restrictedIdList.find((rid) => textBlob.includes(rid));
@@ -2171,9 +2226,11 @@ export const queries = {
       return effectiveFamily === candFamily;
     };
 
+    const nowMs = Date.now();
     const overlappingHoldouts = [];
     for (const s of allSplits) {
       const sp = s.properties ?? {};
+      if (sp.role === 'boundary_projection') continue;
       const isProtectedRole = PROTECTED_SPLIT_ROLES_QUERY.has(sp.role);
       const isMarkedRestricted = hasRestrictedMarkingQuery(sp);
       if (!isProtectedRole && !isMarkedRestricted) continue;
@@ -2196,6 +2253,82 @@ export const queries = {
           violationKind: directOverlap ? 'temporal_overlap' : 'purge_gap_violation',
           gapSeconds: Math.max(0, Math.floor(gapMs / 1000)),
         });
+      }
+    }
+
+    // Dynamic authoritative non-sensitive protected-window boundary projection check (fail-closed!)
+    let boundaryProjection = null;
+    let boundaryProjectionBlocked = false;
+    if (effectiveFamily) {
+      const boundaryRes = resolveDatasetBoundaryProjection(effectiveFamily, allSplits, { nowMs });
+      boundaryProjection = {
+        ok: boundaryRes.ok,
+        reason: boundaryRes.reason,
+        datasetFamily: effectiveFamily,
+        projectionCount: boundaryRes.projectionCount,
+        dynamicProtectedWindowCount: boundaryRes.windows.length,
+      };
+      if (!boundaryRes.ok) {
+        boundaryProjectionBlocked = true;
+      } else {
+        for (const w of boundaryRes.windows) {
+          const fMs = Date.parse(w.rangeFrom);
+          const tMs = Date.parse(w.rangeTo);
+          if (!Number.isFinite(fMs) || !Number.isFinite(tMs)) continue;
+          const directOverlap = fMs <= reqEnd && tMs >= reqStart;
+          const effGapMs = Math.max(purgeGapMs, Math.max(0, Number(w.purgeGapSeconds ?? 28800)) * 1000);
+          const gapMs = directOverlap ? 0 : (reqStart > tMs ? (reqStart - tMs) : (fMs - reqEnd));
+          if (directOverlap || (effGapMs > 0 && gapMs < effGapMs)) {
+            if (!overlappingHoldouts.some((h) => h.splitId === w.windowId)) {
+              overlappingHoldouts.push({
+                splitId: w.windowId,
+                studyRef: null,
+                datasetFamily: effectiveFamily,
+                role: w.role,
+                rangeFrom: w.rangeFrom,
+                rangeTo: w.rangeTo,
+                frozen: true,
+                violationKind: directOverlap ? 'temporal_overlap' : 'purge_gap_violation',
+                gapSeconds: Math.max(0, Math.floor(gapMs / 1000)),
+                source: 'dynamic_boundary_projection',
+              });
+            }
+          }
+        }
+      }
+    } else {
+      const allDyn = collectAllActiveDynamicBoundaryWindows(allSplits, { nowMs });
+      boundaryProjection = {
+        ok: allDyn.brokenFamilies.length === 0,
+        reason: allDyn.brokenFamilies.length > 0 ? allDyn.brokenFamilies[0].reason : null,
+        datasetFamily: null,
+        projectionCount: allDyn.windows.length,
+        dynamicProtectedWindowCount: allDyn.windows.length,
+      };
+      if (allDyn.brokenFamilies.length > 0) boundaryProjectionBlocked = true;
+      for (const w of allDyn.windows) {
+        const fMs = Date.parse(w.rangeFrom);
+        const tMs = Date.parse(w.rangeTo);
+        if (!Number.isFinite(fMs) || !Number.isFinite(tMs)) continue;
+        const directOverlap = fMs <= reqEnd && tMs >= reqStart;
+        const effGapMs = Math.max(purgeGapMs, Math.max(0, Number(w.purgeGapSeconds ?? 28800)) * 1000);
+        const gapMs = directOverlap ? 0 : (reqStart > tMs ? (reqStart - tMs) : (fMs - reqEnd));
+        if (directOverlap || (effGapMs > 0 && gapMs < effGapMs)) {
+          if (!overlappingHoldouts.some((h) => h.splitId === w.windowId)) {
+            overlappingHoldouts.push({
+              splitId: w.windowId,
+              studyRef: null,
+              datasetFamily: w.datasetFamily ?? null,
+              role: w.role,
+              rangeFrom: w.rangeFrom,
+              rangeTo: w.rangeTo,
+              frozen: true,
+              violationKind: directOverlap ? 'temporal_overlap' : 'purge_gap_violation',
+              gapSeconds: Math.max(0, Math.floor(gapMs / 1000)),
+              source: 'dynamic_boundary_projection',
+            });
+          }
+        }
       }
     }
 
@@ -2275,7 +2408,8 @@ export const queries = {
     const exposedSplits = allSplits.filter((s) => {
       const sp = s.properties ?? {};
       return (
-        !['train'].includes(sp.role)
+        sp.role !== 'boundary_projection'
+        && !['train'].includes(sp.role)
         && overlaps(sp.rangeFrom, sp.rangeTo)
         && sharesDatasetLineage(sp.studyRef, sp.inputSnapshotResourceId ?? sp.evidenceDigest, sp.datasetFamily ?? studyFamilyById.get(sp.studyRef))
       );
@@ -2353,7 +2487,8 @@ export const queries = {
       purgeGapSeconds: Math.max(0, Number(purgeGapSeconds ?? 28800)),
       splitCount: splits.length,
       crossStudyCheckedSplitCount: allSplits.length,
-      holdoutBlocked: overlappingHoldouts.some((h) => h.frozen !== false) || contaminatedWindowOverlaps.length > 0,
+      holdoutBlocked: boundaryProjectionBlocked || overlappingHoldouts.some((h) => h.frozen !== false) || contaminatedWindowOverlaps.length > 0,
+      boundaryProjection,
       overlappingHoldouts,
       contaminatedWindowOverlaps,
       sampleExposure: {
@@ -3111,7 +3246,7 @@ export const queries = {
         if (sid && st.properties?.datasetFamily) studyFamilyById.set(sid, st.properties.datasetFamily);
       }
       const splitById = new Map(allSplits.map((x) => [x.ref?.id ?? x.properties?.splitId, x]));
-      const splitVerdict = classifyResearchSplitEligibilityQuery(op.splitRef, dp.studyRef, splitById, allSplits, studyFamilyById);
+      const splitVerdict = classifyResearchSplitEligibilityQuery(op.splitRef, dp.studyRef, splitById, allSplits, studyFamilyById, { nowMs: Date.now() });
       if (!splitVerdict.permitted) {
         return reject(splitVerdict.reason, `Linked ValidationSplit ${op.splitRef} failed containment gate (${splitVerdict.reason})`);
       }
@@ -4444,7 +4579,9 @@ export const queries = {
     } = input ?? {};
 
     // Strict pre-recall & pre-statistics containment allowlist: ONLY permitted, verified, uncontaminated train/inner_dev records enter Bandit!
-    const collected = await collectPermittedResearchFeedbackQuery(objects, { paradigm });
+    const parsedAsOfMs = Date.parse(asOf);
+    const effectiveNowMs = Number.isFinite(parsedAsOfMs) ? parsedAsOfMs : Date.now();
+    const collected = await collectPermittedResearchFeedbackQuery(objects, { paradigm, nowMs: effectiveNowMs });
 
     const stats = Object.fromEntries(
       CANONICAL_HYPOTHESIS_AXES_QUERY.map((axis) => [axis, { axis, studyCount: 0, guidedCount: 0, controlCount: 0, wins: 0, losses: 0 }]),

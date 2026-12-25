@@ -65,7 +65,7 @@ export const V3_AGENT_PROFILES = [
       'EvaluateMultipleTestingGate', 'RecommendNextResearchAxis',
     ],
     actions: [
-      'AdvanceStudyState', 'RegisterValidationSplit', 'RecordProgramEvaluationAttestation', 'ConfirmTradingDecisionOutcome',
+      'AdvanceStudyState', 'RegisterValidationSplit', 'RegisterProtectedWindowBoundary', 'RecordProgramEvaluationAttestation', 'ConfirmTradingDecisionOutcome',
       'CreateLearningDirective', 'TransitionLearningDirectiveStatus',
       'ApproveScenarioReview', 'ApproveAndMergeScenarioReview', 'RejectScenarioReview', 'RelateV3DomainRecords',
     ],

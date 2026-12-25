@@ -36,7 +36,7 @@
       "submits": ["Strategy", "Research"],
       "markings": ["FOLD_VALIDATION", "SEALED_HOLDOUT"],
       "actions": [
-        "AdvanceStudyState", "RegisterValidationSplit", "RecordProgramEvaluationAttestation", "ConfirmTradingDecisionOutcome",
+        "AdvanceStudyState", "RegisterValidationSplit", "RegisterProtectedWindowBoundary", "RecordProgramEvaluationAttestation", "ConfirmTradingDecisionOutcome",
         "CreateLearningDirective", "TransitionLearningDirectiveStatus",
         "ApproveScenarioReview", "ApproveAndMergeScenarioReview", "RejectScenarioReview", "RelateV3DomainRecords"
       ]

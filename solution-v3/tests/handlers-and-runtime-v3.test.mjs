@@ -7,8 +7,23 @@ import { digest as engineDigest } from '@mdn-foundry/engine/packages/core/identi
 import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
 import { timeSeriesWindows } from '@mdn-foundry/engine/packages/ontology/time-series.js';
 import { projectAccountLedgerProjection, projectExecutionQualityRollup, sha256Canonical } from '../integrations/seam-v3.mjs';
+import { buildProtectedWindowBoundaryPayload } from '../handlers/protected-window-boundary.mjs';
 import { document } from '../ontology/index.mjs';
 import { edits, guards, queries, register } from '../package/implementation.mjs';
+
+function makeBoundaryEntry(datasetFamily, protectedWindows = [], opts = {}) {
+  const defaultGeneratedAt = new Date(Math.min(Date.now(), Date.parse('2026-12-20T00:00:00.000Z')) - 60_000).toISOString();
+  const defaultExpiresAt = new Date(Math.max(Date.now(), Date.parse('2026-12-31T23:59:59.000Z')) + 30 * 86_400_000).toISOString();
+  const built = buildProtectedWindowBoundaryPayload({
+    datasetFamily,
+    boundaryAuthorityProducer: 'independent-evaluator',
+    boundaryGeneratedAt: defaultGeneratedAt,
+    boundaryExpiresAt: defaultExpiresAt,
+    protectedWindows,
+    ...opts,
+  });
+  return [`ValidationSplit:${built.validationSplitProperties.splitId}`, built.validationSplitProperties];
+}
 
 const model = new Ontology(document);
 const SHA_A = 'a'.repeat(64);
@@ -2570,11 +2585,12 @@ test('3.5.5: RejectMandate & AwaitingApproval unblock, Study four-eyes approval,
   assert.equal(gMandate.records.get('TradingMandate:gov:m:stuck').properties.requestedBy, 'strategy-deployment-agent');
 
   // 2. Study four-eyes separation on AwaitingPlanApproval -> Executing/RunningOnCloud + no Planning -> RunningOnCloud bypass + direct -> Stopped
-  const gStudy = mockGraph({
-    'Study:gov:study:plan': { studyId: 'gov:study:plan', owner: 'research-agent', state: 'Planning' },
-    'Study:gov:study:await': { studyId: 'gov:study:await', owner: 'research-agent', state: 'AwaitingPlanApproval' },
-    'Study:gov:study:run': { studyId: 'gov:study:run', owner: 'research-agent', state: 'RunningOnCloud' },
-  });
+  const gStudy = mockGraph(Object.fromEntries([
+    ['Study:gov:study:plan', { studyId: 'gov:study:plan', owner: 'research-agent', datasetFamily: 'monday.study_fsm_test.v1', state: 'Planning' }],
+    ['Study:gov:study:await', { studyId: 'gov:study:await', owner: 'research-agent', datasetFamily: 'monday.study_fsm_test.v1', state: 'AwaitingPlanApproval' }],
+    ['Study:gov:study:run', { studyId: 'gov:study:run', owner: 'research-agent', datasetFamily: 'monday.study_fsm_test.v1', state: 'RunningOnCloud' }],
+    makeBoundaryEntry('monday.study_fsm_test.v1', []),
+  ]));
   assert.equal(
     await guards.StudyTransitionIsValid(
       { study: { type: 'Study', id: 'gov:study:plan' }, toState: 'RunningOnCloud' },
@@ -3129,6 +3145,10 @@ test('3.9.0 OAG Coach Lock (Promotion Velocity Guard) blocks rapid promotions vi
 
 test('3.9.0 OAG Outer-Loop Research Focus Bandit (RecommendNextResearchAxis) enforces zero holdout/validation leakage and unguided control arm', async () => {
   const g = mockGraph({
+    ...Object.fromEntries([makeBoundaryEntry('monday.trend_alpha_clean.v1', [], {
+      boundaryGeneratedAt: '2026-12-20T00:00:00.000Z',
+      boundaryExpiresAt: '2027-01-20T00:00:00.000Z',
+    })]),
     'Study:gov:s:1': { studyId: 'gov:s:1', paradigm: 'trend_alpha', hypothesisAxis: 'cost_decision_rule', researchAllocationMode: 'bandit_guided', datasetFamily: 'monday.trend_alpha_clean.v1' },
     'Study:gov:s:2': { studyId: 'gov:s:2', paradigm: 'trend_alpha', hypothesisAxis: 'cost_decision_rule', researchAllocationMode: 'bandit_guided', datasetFamily: 'monday.trend_alpha_clean.v1' },
     'Study:gov:s:3': { studyId: 'gov:s:3', paradigm: 'trend_alpha', hypothesisAxis: 'model_family', researchAllocationMode: 'unguided_control', datasetFamily: 'monday.trend_alpha_clean.v1' },
@@ -3637,6 +3657,9 @@ test('Fix #2: Cross-study datasetFamily split anti-leakage guard, unmarked seale
 
   // 1. Reproduce exact R3/R4 inner_dev <-> R1 sealed_holdout cross-study overlap
   const g = mockGraph({
+    ...Object.fromEntries([makeBoundaryEntry('monday.funding_lake.v1', [
+      { windowId: 'src:split:funding-r1:sealed-holdout', role: 'sealed_holdout', rangeFrom: '2026-12-22T02:28:47.439Z', rangeTo: '2026-12-23T06:28:47.439Z', purgeGapSeconds: 28800 },
+    ], { restrictedRefIds: ['src:split:funding-r1:sealed-holdout', 'src:eval:r1-sealed-detail'] })]),
     'Study:gov:study:funding-r1': {
       studyId: 'gov:study:funding-r1',
       title: 'Funding R1',
@@ -4167,6 +4190,9 @@ test('P0 Research Feedback Closed Loop: mandatory Study axes, research vs tradin
   assert.equal((await queries.MatchResearchDecision({ policy: 'ResearchDecisionLoop', review: { id: 'sc-m', objects: [{ type: 'Study', id: 'gov:s:1' }, { type: 'TradingMandate', id: 'gov:m:1' }] } })).matched, false);
 
   const gLoop = mockGraph({
+    ...Object.fromEntries([makeBoundaryEntry('monday.funding_lake.v1', [
+      { windowId: 'src:split:funding-r1:sealed-holdout', role: 'sealed_holdout', rangeFrom: '2026-12-22T02:28:47.439Z', rangeTo: '2026-12-23T06:28:47.439Z', purgeGapSeconds: 28800 },
+    ])]),
     'Study:gov:study:clean-r1': {
       studyId: 'gov:study:clean-r1',
       paradigm: 'cross_arb_carry',
@@ -4466,7 +4492,9 @@ test('MondayV3 P0 Fix Round 1: All 2 P0 + 4 P1 + 3 P2 blind review negative regr
   );
 
   // Bandit cost gate: post_slippage_legacy & partial costBreakdown reports must NOT move RecommendNextResearchAxis
-  const gP01 = mockGraph({});
+  const gP01 = mockGraph(Object.fromEntries([makeBoundaryEntry('monday.funding_lake.v1', [
+    { windowId: 'src:split:funding-r1:sealed-holdout', role: 'sealed_holdout', rangeFrom: '2026-12-22T02:28:47.439Z', rangeTo: '2026-12-23T06:28:47.439Z', purgeGapSeconds: 28800 },
+  ])]));
   await gP01.objects.create({ type: 'Study', id: 'gov:study:p01-clean' }, {
     studyId: 'gov:study:p01-clean',
     paradigm: 'cross_arb_carry',
@@ -4514,7 +4542,15 @@ test('MondayV3 P0 Fix Round 1: All 2 P0 + 4 P1 + 3 P2 blind review negative regr
   assert.deepEqual(p01After.recalledFeedbackIds, p01Before.recalledFeedbackIds);
 
   // === P0-2: Pre-recall & pre-stats containment (zero fail-open loopholes) ===
-  const gP02 = mockGraph({});
+  const gP02 = mockGraph(Object.fromEntries([
+    makeBoundaryEntry('monday.funding_lake.v1', [
+      { windowId: 'src:split:funding-r1:sealed-holdout', role: 'sealed_holdout', rangeFrom: '2026-12-22T02:28:47.439Z', rangeTo: '2026-12-23T06:28:47.439Z', purgeGapSeconds: 28800 },
+    ]),
+    makeBoundaryEntry('monday.bybit_1m_183d.v1', [
+      { windowId: 'src:split:r31-val-30d-oct', role: 'validation', rangeFrom: '2026-09-30T00:00:00.000Z', rangeTo: '2026-10-31T00:00:00.000Z', purgeGapSeconds: 28800 },
+      { windowId: 'src:split:r31-sealed-holdout-dec08-15', role: 'sealed_holdout', rangeFrom: '2026-12-08T00:00:00.000Z', rangeTo: '2026-12-15T04:00:00.000Z', purgeGapSeconds: 28800 },
+    ]),
+  ]));
   await gP02.objects.create({ type: 'Study', id: 'gov:study:p02-clean' }, {
     studyId: 'gov:study:p02-clean',
     paradigm: 'cross_arb_carry',
@@ -4891,6 +4927,9 @@ test('MondayV3 P0 Fix Round 2 (Mike P1-1 & P1-3): Strict uniform lineage binding
   } = await import('../../research-pipeline/v3-rsi/funding-outerloop-runner.mjs');
 
   const g = mockGraph({
+    ...Object.fromEntries([makeBoundaryEntry('monday.funding_lake.v1', [
+      { windowId: 'src:split:funding-r1:sealed-holdout', role: 'sealed_holdout', rangeFrom: '2026-12-22T02:28:47.439Z', rangeTo: '2026-12-23T06:28:47.439Z', purgeGapSeconds: 28800 },
+    ])]),
     'Study:gov:study:m1': {
       studyId: 'gov:study:m1',
       paradigm: 'cross_arb_carry',
@@ -5278,6 +5317,7 @@ test('MondayV3 P0 Fix Round 2 (Mike P1-1 & P1-3): Strict uniform lineage binding
   // Separate explicitly labeled synthetic_isolated_test: when losses accumulate on default axis (cost_decision_rule),
   // RecommendNextResearchAxis genuinely switches away to a higher-UCB axis!
   const gSynth = mockGraph({
+    ...Object.fromEntries([makeBoundaryEntry('monday.synthetic_test.v1', [])]),
     'Study:synthetic_isolated_test:s1': { studyId: 'synthetic_isolated_test:s1', paradigm: 'cross_arb_carry', hypothesisAxis: 'cost_decision_rule', researchAllocationMode: 'bandit_guided', datasetFamily: 'monday.synthetic_test.v1' },
     'Study:synthetic_isolated_test:s2': { studyId: 'synthetic_isolated_test:s2', paradigm: 'cross_arb_carry', hypothesisAxis: 'cost_decision_rule', researchAllocationMode: 'bandit_guided', datasetFamily: 'monday.synthetic_test.v1' },
     'Study:synthetic_isolated_test:s3': { studyId: 'synthetic_isolated_test:s3', paradigm: 'cross_arb_carry', hypothesisAxis: 'model_family', researchAllocationMode: 'unguided_control', datasetFamily: 'monday.synthetic_test.v1' },
@@ -5309,6 +5349,9 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
 
   // === Thread 1: Write guards MUST NOT read SEALED_HOLDOUT / FOLD_VALIDATION rows (zero MAC taint) ===
   const gT1 = mockGraph({
+    ...Object.fromEntries([makeBoundaryEntry('monday.funding_lake.v1', [
+      { windowId: 'src:split:t1-synthetic-sealed', role: 'sealed_holdout', rangeFrom: '2026-12-22T02:28:47.439Z', rangeTo: '2026-12-23T06:28:47.439Z', purgeGapSeconds: 28800 },
+    ], { restrictedRefIds: ['src:split:t1-synthetic-sealed', 'src:eval:t1-synthetic-sealed'] })]),
     'Study:gov:study:t1-clean': {
       studyId: 'gov:study:t1-clean',
       owner: 'research-agent',
@@ -5434,6 +5477,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
 
   // === Thread 3: Excluded/marked/broken/mismatched restatements MUST NOT suppress clean original reports ===
   const gT3 = mockGraph({
+    ...Object.fromEntries([makeBoundaryEntry('monday.trend_alpha_clean.v1', [])]),
     'Study:gov:study:t3-horizon': {
       studyId: 'gov:study:t3-horizon',
       paradigm: 'trend_alpha',
@@ -5631,6 +5675,9 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
 
   // === Thread 4: MatchResearchDecision resolves parent Study for Program-only / Eval-only reviews & fails closed on ambiguity/missing ===
   const gT4 = mockGraph({
+    ...Object.fromEntries([makeBoundaryEntry('monday.funding_lake.v1', [
+      { windowId: 'src:split:funding-r1:sealed-holdout', role: 'sealed_holdout', rangeFrom: '2026-12-22T02:28:47.439Z', rangeTo: '2026-12-23T06:28:47.439Z', purgeGapSeconds: 28800 },
+    ])]),
     'Study:gov:study:t4-a': { studyId: 'gov:study:t4-a', paradigm: 'cross_arb_carry', hypothesisAxis: 'cost_decision_rule', researchAllocationMode: 'bandit_guided', datasetFamily: 'monday.funding_lake.v1' },
     'Study:gov:study:t4-b': { studyId: 'gov:study:t4-b', paradigm: 'cross_arb_carry', hypothesisAxis: 'model_family', researchAllocationMode: 'unguided_control', datasetFamily: 'monday.funding_lake.v1' },
     'ValidationSplit:gov:split:t4-a-dev': { splitId: 'gov:split:t4-a-dev', studyRef: 'gov:study:t4-a', datasetFamily: 'monday.funding_lake.v1', role: 'inner_dev', frozen: true, rangeFrom: '2026-12-19T20:00:00Z', rangeTo: '2026-12-20T20:00:00Z', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
@@ -5739,6 +5786,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
   });
   const mkCost = () => ({ venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' });
   const baseRecords = () => ({
+    ...Object.fromEntries([makeBoundaryEntry('monday.trend_alpha_clean.v1', [])]),
     'Study:gov:study:r5-hor': {
       studyId: 'gov:study:r5-hor',
       paradigm: 'trend_alpha',
@@ -5981,4 +6029,549 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
     ['src:eval:a-r2-latest', 'src:eval:r5-clean-anchor'],
     'Case 5: ONLY R2 (plus unrelated anchor) may be recalled; R1 and R0_legacy must both be superseded',
   );
+});
+
+test('PR #148 Final Blocker: Verifiable Non-Sensitive Dynamic Protected-Window Boundary Projection (6-Dimension Matrix for operator & research-agent)', async () => {
+  const { createHash } = await import('node:crypto');
+  const { readFileSync } = await import('node:fs');
+  const {
+    BOUNDARY_PROJECTION_VERSION,
+    canonicalJsonBoundary,
+    computeProtectedWindowBoundaryDigest,
+    hashRestrictedRefId,
+    sha256HexBoundary,
+    validateProtectedWindowBoundaryRecord,
+  } = await import('../handlers/protected-window-boundary.mjs');
+
+  // 0. Pure-JS RFC-4634 SHA-256 bit-for-bit parity with Node crypto.createHash('sha256') + schema file presence
+  for (const sample of ['', 'src:eval:future-corpus-opaque-99', '中文边界测试-2026-12-28', 'a'.repeat(1024)]) {
+    const expected = createHash('sha256').update(sample, 'utf8').digest('hex');
+    assert.equal(sha256HexBoundary(sample), expected, 'Pure-JS sha256HexBoundary must match Node crypto sha256 bit-for-bit');
+  }
+  const contractSchema = JSON.parse(readFileSync(new URL('../../contracts/monday-protected-window-boundary.v1.schema.json', import.meta.url), 'utf8'));
+  assert.equal(contractSchema.properties.boundaryProjectionVersion.const, BOUNDARY_PROJECTION_VERSION);
+
+  const FUTURE_FAMILY = 'monday.synthetic_future_corpus.v1';
+  const FUTURE_SEALED_WINDOW = {
+    windowId: 'src:split:future-20261228-sealed',
+    role: 'sealed_holdout',
+    rangeFrom: '2026-12-28T00:00:00.000Z',
+    rangeTo: '2026-12-30T00:00:00.000Z',
+    purgeGapSeconds: 28800,
+  };
+  const FUTURE_FOLD_WINDOW = {
+    windowId: 'src:split:future-20261226-fold',
+    role: 'validation',
+    rangeFrom: '2026-12-26T00:00:00.000Z',
+    rangeTo: '2026-12-27T00:00:00.000Z',
+    purgeGapSeconds: 28800,
+  };
+  const OPAQUE_RESTRICTED_REPORT_ID = 'src:eval:future-corpus-opaque-99';
+
+  const nowMs = Date.now();
+  const genIso = new Date(Math.min(nowMs, Date.parse('2026-12-20T00:00:00.000Z')) - 60_000).toISOString();
+  const expIso = new Date(Math.max(nowMs, Date.parse('2026-12-31T23:59:59.000Z')) + 30 * 86_400_000).toISOString();
+
+  const validBoundary = buildProtectedWindowBoundaryPayload({
+    boundaryId: 'gov:boundary:future-corpus-v1',
+    datasetFamily: FUTURE_FAMILY,
+    boundaryAuthorityProducer: 'proerror77/monday',
+    boundaryGeneratedAt: genIso,
+    boundaryExpiresAt: expIso,
+    protectedWindows: [FUTURE_SEALED_WINDOW, FUTURE_FOLD_WINDOW],
+    restrictedRefIds: [FUTURE_SEALED_WINDOW.windowId, FUTURE_FOLD_WINDOW.windowId, OPAQUE_RESTRICTED_REPORT_ID],
+  });
+
+  // Verify CanRegisterProtectedWindowBoundary rejects research-agent, tampered digest, incomplete, expired, sensitive field, & marked
+  assert.equal(
+    await guards.CanRegisterProtectedWindowBoundary(validBoundary.actionInput, { principal: { actorOwner: 'independent-evaluator' } }),
+    true,
+  );
+  assert.equal(
+    await guards.CanRegisterProtectedWindowBoundary(validBoundary.actionInput, { principal: { actorOwner: 'research-agent' } }),
+    false,
+    'research-agent must NEVER be allowed to publish a boundary projection',
+  );
+  assert.equal(
+    await guards.CanRegisterProtectedWindowBoundary(
+      { ...validBoundary.actionInput, boundaryAuthorityProducer: 'research-agent' },
+      { principal: { actorOwner: 'operator' } },
+    ),
+    false,
+    'boundaryAuthorityProducer=research-agent must be rejected',
+  );
+  assert.equal(
+    await guards.CanRegisterProtectedWindowBoundary(
+      { ...validBoundary.actionInput, boundaryIntegrityDigest: '0'.repeat(64) },
+      { principal: { actorOwner: 'operator' } },
+    ),
+    false,
+    'Tampered boundaryIntegrityDigest must be rejected',
+  );
+  assert.equal(
+    await guards.CanRegisterProtectedWindowBoundary(
+      { ...validBoundary.actionInput, boundaryCompleteness: 'partial' },
+      { principal: { actorOwner: 'operator' } },
+    ),
+    false,
+    'Incomplete boundaryCompleteness=partial must be rejected',
+  );
+  assert.equal(
+    await guards.CanRegisterProtectedWindowBoundary(
+      { ...validBoundary.actionInput, markings: ['SEALED_HOLDOUT'], dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] } },
+      { principal: { actorOwner: 'operator' } },
+    ),
+    false,
+    'Boundary projection carrying restricted markings must be rejected',
+  );
+  const sensitiveWindows = [{ ...FUTURE_SEALED_WINDOW, netReturnBps: 42.5 }];
+  const sensitiveDigest = computeProtectedWindowBoundaryDigest({
+    boundaryProjectionVersion: BOUNDARY_PROJECTION_VERSION,
+    datasetFamily: FUTURE_FAMILY,
+    boundaryAuthorityProducer: 'proerror77/monday',
+    boundaryCompleteness: 'complete',
+    boundaryGeneratedAt: genIso,
+    boundaryExpiresAt: expIso,
+    protectedWindowCount: 1,
+    protectedWindows: sensitiveWindows,
+    restrictedRefDigests: [],
+  });
+  assert.equal(
+    validateProtectedWindowBoundaryRecord({
+      ...validBoundary.validationSplitProperties,
+      protectedWindowCount: 1,
+      protectedWindowsJson: JSON.stringify(sensitiveWindows),
+      restrictedRefDigestsJson: '[]',
+      boundaryIntegrityDigest: sensitiveDigest,
+    }).ok,
+    false,
+    'Sensitive extra fields (e.g. netReturnBps) inside protectedWindowsJson must fail closed',
+  );
+
+  // Build BOTH privileged `operator` graph (sees synthetic future marked rows) AND `research-agent` graph (MAC hides marked rows)
+  const makeFutureGraph = ({ includeMarkedRows = true, boundaryOverride = validBoundary.validationSplitProperties, extraBoundaries = [] } = {}) => {
+    const base = {
+      'Study:gov:study:future-clean': {
+        studyId: 'gov:study:future-clean',
+        owner: 'research-agent',
+        paradigm: 'trend_alpha',
+        hypothesisAxis: 'horizon',
+        researchAllocationMode: 'bandit_guided',
+        datasetFamily: FUTURE_FAMILY,
+        periodFrom: '2026-12-24T00:00:00.000Z',
+        periodTo: '2026-12-25T12:00:00.000Z',
+        state: 'AwaitingPlanApproval',
+      },
+      'Study:gov:study:future-ctrl': {
+        studyId: 'gov:study:future-ctrl',
+        owner: 'research-agent',
+        paradigm: 'trend_alpha',
+        hypothesisAxis: 'calibration',
+        researchAllocationMode: 'unguided_control',
+        datasetFamily: FUTURE_FAMILY,
+        periodFrom: '2026-12-23T00:00:00.000Z',
+        periodTo: '2026-12-24T00:00:00.000Z',
+        state: 'Concluded',
+      },
+      'ValidationSplit:gov:split:future-clean-dev': {
+        splitId: 'gov:split:future-clean-dev',
+        studyRef: 'gov:study:future-clean',
+        datasetFamily: FUTURE_FAMILY,
+        role: 'inner_dev',
+        frozen: true,
+        rangeFrom: '2026-12-24T00:00:00.000Z',
+        rangeTo: '2026-12-25T12:00:00.000Z',
+        markings: [],
+        dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      },
+      'ValidationSplit:gov:split:future-ctrl-train': {
+        splitId: 'gov:split:future-ctrl-train',
+        studyRef: 'gov:study:future-ctrl',
+        datasetFamily: FUTURE_FAMILY,
+        role: 'train',
+        frozen: true,
+        rangeFrom: '2026-12-23T00:00:00.000Z',
+        rangeTo: '2026-12-24T00:00:00.000Z',
+        markings: [],
+        dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      },
+      'EvaluationReport:src:eval:future-clean-dev': {
+        reportId: 'src:eval:future-clean-dev',
+        studyRef: 'gov:study:future-clean',
+        splitRef: 'gov:split:future-clean-dev',
+        conclusion: 'meets_objectives',
+        metrics: { tradeCount: 25, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 30, netReturnBps: 20, meanNetBps: 20, realizedSlippageBps: 2, maxDrawdownPct: 1.0 },
+        costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
+        markings: [],
+        dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      },
+      'DecisionLog:dec:future-clean': {
+        id: 'dec:future-clean',
+        decisionKind: 'ResearchDecisionLoop',
+        decisionDomain: 'research_evaluation',
+        studyRef: 'gov:study:future-clean',
+        state: 'pending_observation',
+        judgment: { expectedMetrics: { minMeanNetBps: 5, maxDrawdownPct: 5 } },
+      },
+      'DecisionObservation:obs:future-clean': {
+        id: 'obs:future-clean',
+        decisionId: 'dec:future-clean',
+        observationDomain: 'research_evaluation',
+        studyRef: 'gov:study:future-clean',
+        evaluationReportRef: 'src:eval:future-clean-dev',
+        splitRef: 'gov:split:future-clean-dev',
+        metrics: { meanNetBps: 20, maxDrawdownPct: 1.0, tradeCount: 25 },
+      },
+    };
+    if (boundaryOverride) {
+      base[`ValidationSplit:${boundaryOverride.splitId}`] = boundaryOverride;
+    }
+    for (const eb of extraBoundaries) {
+      base[`ValidationSplit:${eb.splitId}`] = eb;
+    }
+    if (includeMarkedRows) {
+      base[`ValidationSplit:${FUTURE_SEALED_WINDOW.windowId}`] = {
+        splitId: FUTURE_SEALED_WINDOW.windowId,
+        studyRef: 'gov:study:future-clean',
+        datasetFamily: FUTURE_FAMILY,
+        role: 'sealed_holdout',
+        frozen: true,
+        rangeFrom: FUTURE_SEALED_WINDOW.rangeFrom,
+        rangeTo: FUTURE_SEALED_WINDOW.rangeTo,
+        markings: ['SEALED_HOLDOUT'],
+        dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
+      };
+      base[`ValidationSplit:${FUTURE_FOLD_WINDOW.windowId}`] = {
+        splitId: FUTURE_FOLD_WINDOW.windowId,
+        studyRef: 'gov:study:future-clean',
+        datasetFamily: FUTURE_FAMILY,
+        role: 'validation',
+        frozen: true,
+        rangeFrom: FUTURE_FOLD_WINDOW.rangeFrom,
+        rangeTo: FUTURE_FOLD_WINDOW.rangeTo,
+        markings: ['FOLD_VALIDATION'],
+        dataClassification: { sensitivity: 'CONFIDENTIAL', compartments: ['FOLD_VALIDATION'] },
+      };
+      base[`EvaluationReport:${OPAQUE_RESTRICTED_REPORT_ID}`] = {
+        reportId: OPAQUE_RESTRICTED_REPORT_ID,
+        studyRef: 'gov:study:future-clean',
+        splitRef: FUTURE_SEALED_WINDOW.windowId,
+        conclusion: 'meets_objectives',
+        metrics: { tradeCount: 40, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 90, netReturnBps: 80, meanNetBps: 80, realizedSlippageBps: 2, maxDrawdownPct: 0.2 },
+        costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
+        markings: ['SEALED_HOLDOUT'],
+        dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
+      };
+    }
+    return mockGraph(base);
+  };
+
+  // Run Dimensions 1, 2, 3, and 6 for BOTH `operator` (sees marked rows) AND `research-agent` (MAC hides marked rows)
+  for (const [actorLabel, includeMarkedRows] of [['operator', true], ['research-agent', false]]) {
+    const gActor = makeFutureGraph({ includeMarkedRows });
+
+    // Dimension 1: Same-family overlap against dynamic future SEALED_HOLDOUT (2026-12-28..30) -> REJECTED!
+    assert.equal(
+      await guards.CanRegisterValidationSplit({
+        splitId: `gov:split:future-overlap-${actorLabel}`,
+        studyRef: 'gov:study:future-clean',
+        datasetFamily: FUTURE_FAMILY,
+        role: 'inner_dev',
+        rangeFrom: '2026-12-28T12:00:00.000Z',
+        rangeTo: '2026-12-29T12:00:00.000Z',
+        dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+        markings: [],
+      }, { objects: gActor.objects }),
+      false,
+      `Dim 1 (${actorLabel}): same-family overlap against dynamic future sealed window must be rejected`,
+    );
+
+    // Dimension 2: Purge-gap violation (2h before 2026-12-28T00:00Z, inside 8h purgeGapSeconds) -> REJECTED!
+    assert.equal(
+      await guards.CanRegisterValidationSplit({
+        splitId: `gov:split:future-purge-${actorLabel}`,
+        studyRef: 'gov:study:future-clean',
+        datasetFamily: FUTURE_FAMILY,
+        role: 'inner_dev',
+        rangeFrom: '2026-12-27T10:00:00.000Z',
+        rangeTo: '2026-12-27T22:00:00.000Z',
+        dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+        markings: [],
+      }, { objects: gActor.objects }),
+      false,
+      `Dim 2 (${actorLabel}): purge-gap violation (< 8h before dynamic future sealed window) must be rejected`,
+    );
+
+    // Dimension 3: Disjoint non-overlapping window (>= 8h before future protected windows) -> ALLOWED!
+    assert.equal(
+      await guards.CanRegisterValidationSplit({
+        splitId: `gov:split:future-disjoint-${actorLabel}`,
+        studyRef: 'gov:study:future-clean',
+        datasetFamily: FUTURE_FAMILY,
+        role: 'train',
+        rangeFrom: '2026-12-20T00:00:00.000Z',
+        rangeTo: '2026-12-22T00:00:00.000Z',
+        dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+        markings: [],
+      }, { objects: gActor.objects }),
+      true,
+      `Dim 3 (${actorLabel}): disjoint non-overlapping window with >= 8h purge gap must pass`,
+    );
+
+    // Dimension 6: Normal unmarked writes (Study -> Executing, DecisionOutcomeIsVerifiable, clean Directive) PASS with ZERO marked-row reads!
+    assert.equal(
+      await guards.StudyTransitionIsValid(
+        { study: { type: 'Study', id: 'gov:study:future-clean' }, toState: 'Executing' },
+        { objects: gActor.objects, principal: { actorOwner: 'operator', owner: 'org:monday' } },
+      ),
+      true,
+      `Dim 6 (${actorLabel}): clean Study -> Executing must pass`,
+    );
+    assert.equal(
+      await guards.DecisionOutcomeIsVerifiable(
+        { decision: { type: 'DecisionLog', id: 'dec:future-clean' }, observation: { type: 'DecisionObservation', id: 'obs:future-clean' } },
+        { objects: gActor.objects },
+      ),
+      true,
+      `Dim 6 (${actorLabel}): clean DecisionOutcomeIsVerifiable must pass`,
+    );
+    assert.equal(
+      await guards.CanCreateLearningDirective({
+        directiveId: `gov:dir:future-clean-${actorLabel}`,
+        title: 'Clean Future Directive',
+        scope: 'trend_alpha',
+        summary: 'Use purged inner_dev window strictly before 2026-12-25T16:00Z.',
+        falsifiedClaim: 'Unpurged split works.',
+        markings: [],
+        dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      }, { objects: gActor.objects }),
+      true,
+      `Dim 6 (${actorLabel}): clean unmarked CreateLearningDirective must pass`,
+    );
+    // Opaque restricted report ID cited in unmarked directive MUST be blocked via restrictedRefDigestsJson WITHOUT reading marked rows!
+    assert.equal(
+      await guards.CanCreateLearningDirective({
+        directiveId: `gov:dir:future-leaks-opaque-${actorLabel}`,
+        title: 'Leaks Opaque Restricted ID',
+        scope: 'trend_alpha',
+        summary: `Observed improvement in ${OPAQUE_RESTRICTED_REPORT_ID} on future window.`,
+        falsifiedClaim: 'Baseline failed.',
+        markings: [],
+        dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      }, { objects: gActor.objects }),
+      false,
+      `Dim 6 (${actorLabel}): unmarked directive citing opaque restricted ID must be blocked via boundary restrictedRefDigestsJson`,
+    );
+    assert.deepEqual(
+      gActor.markedRowsRead,
+      [],
+      `Dim 6 (${actorLabel}): ZERO SEALED_HOLDOUT or FOLD_VALIDATION rows may be read by ANY unmarked write guard`,
+    );
+  }
+
+  // Dimension 4: Missing / Expired / Incomplete / Tampered / Unauthorized / Newer-Expired-Shadowing projections ALL FAIL CLOSED!
+  const expiredBoundary = buildProtectedWindowBoundaryPayload({
+    boundaryId: 'gov:boundary:future-expired',
+    datasetFamily: FUTURE_FAMILY,
+    boundaryAuthorityProducer: 'proerror77/monday',
+    boundaryGeneratedAt: new Date(nowMs - 7200_000).toISOString(),
+    boundaryExpiresAt: new Date(nowMs - 3600_000).toISOString(),
+    protectedWindows: [FUTURE_SEALED_WINDOW],
+  }).validationSplitProperties;
+  const incompleteBoundary = {
+    ...validBoundary.validationSplitProperties,
+    splitId: 'gov:boundary:future-incomplete',
+    boundaryCompleteness: 'partial',
+  };
+  const countMismatchBoundary = {
+    ...validBoundary.validationSplitProperties,
+    splitId: 'gov:boundary:future-count-mismatch',
+    protectedWindowCount: 99,
+  };
+  const tamperedDigestBoundary = {
+    ...validBoundary.validationSplitProperties,
+    splitId: 'gov:boundary:future-tampered',
+    boundaryIntegrityDigest: '9'.repeat(64),
+  };
+  const unauthorizedProducerBoundary = {
+    ...validBoundary.validationSplitProperties,
+    splitId: 'gov:boundary:future-unauth',
+    boundaryAuthorityProducer: 'research-agent',
+  };
+
+  for (const [label, opts] of [
+    ['missing', { boundaryOverride: null }],
+    ['expired', { boundaryOverride: expiredBoundary }],
+    ['newer-expired-shadowing-older-valid', { boundaryOverride: validBoundary.validationSplitProperties, extraBoundaries: [expiredBoundary] }],
+    ['incomplete-partial', { boundaryOverride: incompleteBoundary }],
+    ['count-mismatch', { boundaryOverride: countMismatchBoundary }],
+    ['tampered-digest', { boundaryOverride: tamperedDigestBoundary }],
+    ['unauthorized-producer', { boundaryOverride: unauthorizedProducerBoundary }],
+  ]) {
+    const gBad = makeFutureGraph({ includeMarkedRows: false, ...opts });
+    assert.equal(
+      await guards.CanRegisterValidationSplit({
+        splitId: `gov:split:bad-${label}`,
+        studyRef: 'gov:study:future-clean',
+        datasetFamily: FUTURE_FAMILY,
+        role: 'train',
+        rangeFrom: '2026-12-20T00:00:00.000Z',
+        rangeTo: '2026-12-22T00:00:00.000Z',
+        dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+        markings: [],
+      }, { objects: gBad.objects }),
+      false,
+      `Dim 4 (${label}): CanRegisterValidationSplit must fail closed`,
+    );
+    assert.equal(
+      await guards.StudyTransitionIsValid(
+        { study: { type: 'Study', id: 'gov:study:future-clean' }, toState: 'Executing' },
+        { objects: gBad.objects, principal: { actorOwner: 'operator', owner: 'org:monday' } },
+      ),
+      false,
+      `Dim 4 (${label}): Study -> Executing must fail closed`,
+    );
+    assert.equal(
+      await guards.DecisionOutcomeIsVerifiable(
+        { decision: { type: 'DecisionLog', id: 'dec:future-clean' }, observation: { type: 'DecisionObservation', id: 'obs:future-clean' } },
+        { objects: gBad.objects },
+      ),
+      false,
+      `Dim 4 (${label}): DecisionOutcomeIsVerifiable must fail closed`,
+    );
+    const badInspect = await queries.InspectHoldoutWindow({
+      study: { id: 'gov:study:future-clean' },
+      datasetFamily: FUTURE_FAMILY,
+      rangeFrom: '2026-12-20T00:00:00.000Z',
+      rangeTo: '2026-12-22T00:00:00.000Z',
+    }, { objects: gBad.objects });
+    assert.equal(badInspect.holdoutBlocked, true, `Dim 4 (${label}): InspectHoldoutWindow must fail closed`);
+    const badRec = await queries.RecommendNextResearchAxis({ paradigm: 'trend_alpha', asOf: new Date(nowMs).toISOString() }, { objects: gBad.objects });
+    assert.equal(badRec.totalScheduledStudies, 0, `Dim 4 (${label}): broken boundary family must be excluded from Bandit`);
+    assert.equal(badRec.axes.find((a) => a.axis === 'horizon').wins, 0);
+  }
+
+  // Dimension 5: Recommendation invariance across BOTH operator (sees marked rows) AND research-agent (MAC hides marked rows)
+  const asOfNow = new Date(nowMs).toISOString();
+  const gInvBaseResearch = makeFutureGraph({ includeMarkedRows: false });
+  const gInvBaseOp = makeFutureGraph({ includeMarkedRows: true });
+  // Verify clean baseline before injecting restricted/overlapping/missing-proj/expired-proj records
+  const baseResearch = await queries.RecommendNextResearchAxis({ paradigm: 'trend_alpha', asOf: asOfNow }, { objects: gInvBaseResearch.objects });
+  const baseOp = await queries.RecommendNextResearchAxis({ paradigm: 'trend_alpha', asOf: asOfNow }, { objects: gInvBaseOp.objects });
+  const sliceRec = (r) => ({
+    recommendedAxis: r.recommendedAxis,
+    recommendedAllocationMode: r.recommendedAllocationMode,
+    ranking: r.ranking,
+    rationale: r.rationale,
+    actualControlRatio: r.actualControlRatio,
+    totalScheduledStudies: r.totalScheduledStudies,
+    recalledFeedbackIds: r.recalledFeedbackIds,
+    recalledDirectiveIds: r.recalledDirectiveIds,
+    axes: r.axes,
+  });
+  assert.deepEqual(sliceRec(baseOp), sliceRec(baseResearch), 'Dim 5: operator and research-agent must match bit-for-bit on baseline');
+
+  // Inject overlapping future inner_dev report, missing-projection family report, and expired-projection family report into BOTH graphs!
+  for (const gInv of [gInvBaseResearch, gInvBaseOp]) {
+    await gInv.objects.create({ type: 'Study', id: 'gov:study:future-overlap-inj' }, {
+      studyId: 'gov:study:future-overlap-inj',
+      paradigm: 'trend_alpha',
+      hypothesisAxis: 'model_family',
+      researchAllocationMode: 'bandit_guided',
+      datasetFamily: FUTURE_FAMILY,
+    });
+    await gInv.objects.create({ type: 'ValidationSplit', id: 'gov:split:future-overlap-inj' }, {
+      splitId: 'gov:split:future-overlap-inj',
+      studyRef: 'gov:study:future-overlap-inj',
+      datasetFamily: FUTURE_FAMILY,
+      role: 'inner_dev',
+      frozen: true,
+      rangeFrom: '2026-12-28T06:00:00.000Z',
+      rangeTo: '2026-12-29T06:00:00.000Z',
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    });
+    await gInv.objects.create({ type: 'EvaluationReport', id: 'src:eval:future-overlap-inj' }, {
+      reportId: 'src:eval:future-overlap-inj',
+      studyRef: 'gov:study:future-overlap-inj',
+      splitRef: 'gov:split:future-overlap-inj',
+      conclusion: 'meets_objectives',
+      metrics: { tradeCount: 50, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 90, netReturnBps: 80, meanNetBps: 80, realizedSlippageBps: 2 },
+      costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    });
+    // Missing boundary family report
+    await gInv.objects.create({ type: 'Study', id: 'gov:study:missing-proj-inj' }, {
+      studyId: 'gov:study:missing-proj-inj',
+      paradigm: 'trend_alpha',
+      hypothesisAxis: 'data_readiness',
+      researchAllocationMode: 'bandit_guided',
+      datasetFamily: 'monday.synthetic_missing_proj.v1',
+    });
+    await gInv.objects.create({ type: 'ValidationSplit', id: 'gov:split:missing-proj-inj' }, {
+      splitId: 'gov:split:missing-proj-inj',
+      studyRef: 'gov:study:missing-proj-inj',
+      datasetFamily: 'monday.synthetic_missing_proj.v1',
+      role: 'inner_dev',
+      frozen: true,
+      rangeFrom: '2026-06-01T00:00:00.000Z',
+      rangeTo: '2026-06-15T00:00:00.000Z',
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    });
+    await gInv.objects.create({ type: 'EvaluationReport', id: 'src:eval:missing-proj-inj' }, {
+      reportId: 'src:eval:missing-proj-inj',
+      studyRef: 'gov:study:missing-proj-inj',
+      splitRef: 'gov:split:missing-proj-inj',
+      conclusion: 'meets_objectives',
+      metrics: { tradeCount: 50, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 90, netReturnBps: 80, meanNetBps: 80, realizedSlippageBps: 2 },
+      costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    });
+    // Expired boundary family report
+    const expOtherFam = buildProtectedWindowBoundaryPayload({
+      boundaryId: 'gov:boundary:expired-other-fam',
+      datasetFamily: 'monday.synthetic_expired_proj.v1',
+      boundaryAuthorityProducer: 'proerror77/monday',
+      boundaryGeneratedAt: new Date(nowMs - 7200_000).toISOString(),
+      boundaryExpiresAt: new Date(nowMs - 3600_000).toISOString(),
+      protectedWindows: [],
+    }).validationSplitProperties;
+    await gInv.objects.create({ type: 'ValidationSplit', id: expOtherFam.splitId }, expOtherFam);
+    await gInv.objects.create({ type: 'Study', id: 'gov:study:expired-proj-inj' }, {
+      studyId: 'gov:study:expired-proj-inj',
+      paradigm: 'trend_alpha',
+      hypothesisAxis: 'representation',
+      researchAllocationMode: 'bandit_guided',
+      datasetFamily: 'monday.synthetic_expired_proj.v1',
+    });
+    await gInv.objects.create({ type: 'ValidationSplit', id: 'gov:split:expired-proj-inj' }, {
+      splitId: 'gov:split:expired-proj-inj',
+      studyRef: 'gov:study:expired-proj-inj',
+      datasetFamily: 'monday.synthetic_expired_proj.v1',
+      role: 'inner_dev',
+      frozen: true,
+      rangeFrom: '2026-06-01T00:00:00.000Z',
+      rangeTo: '2026-06-15T00:00:00.000Z',
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    });
+    await gInv.objects.create({ type: 'EvaluationReport', id: 'src:eval:expired-proj-inj' }, {
+      reportId: 'src:eval:expired-proj-inj',
+      studyRef: 'gov:study:expired-proj-inj',
+      splitRef: 'gov:split:expired-proj-inj',
+      conclusion: 'meets_objectives',
+      metrics: { tradeCount: 50, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 90, netReturnBps: 80, meanNetBps: 80, realizedSlippageBps: 2 },
+      costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    });
+  }
+
+  const afterResearch = await queries.RecommendNextResearchAxis({ paradigm: 'trend_alpha', asOf: asOfNow }, { objects: gInvBaseResearch.objects });
+  const afterOp = await queries.RecommendNextResearchAxis({ paradigm: 'trend_alpha', asOf: asOfNow }, { objects: gInvBaseOp.objects });
+  assert.deepEqual(sliceRec(afterResearch), sliceRec(baseResearch), 'Dim 5 (research-agent): restricted/overlapping/missing/expired injections must cause bit-for-bit ZERO change');
+  assert.deepEqual(sliceRec(afterOp), sliceRec(baseOp), 'Dim 5 (operator): restricted/overlapping/missing/expired injections must cause bit-for-bit ZERO change');
 });

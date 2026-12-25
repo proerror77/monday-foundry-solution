@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://monday.local/contracts/monday-protected-window-boundary.v1.schema.json",
+  "title": "Monday Protected-Window Boundary Projection (v1)",
+  "description": "Authoritative non-sensitive dynamic temporal boundary projection published by proerror77/monday, independent-evaluator, or operator into MondayV3 ValidationSplit (role=boundary_projection, unmarked INTERNAL). Enables write-time cross-Study holdout/fold-validation overlap & purge-gap enforcement and restricted-ref leakage blocking with ZERO reads of SEALED_HOLDOUT or FOLD_VALIDATION rows.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "boundaryProjectionVersion",
+    "datasetFamily",
+    "boundaryAuthorityProducer",
+    "boundaryCompleteness",
+    "boundaryGeneratedAt",
+    "boundaryExpiresAt",
+    "protectedWindowCount",
+    "protectedWindows",
+    "restrictedRefDigests",
+    "boundaryIntegrityDigest"
+  ],
+  "properties": {
+    "boundaryProjectionVersion": {
+      "type": "string",
+      "const": "monday.protected_window_boundary.v1"
+    },
+    "datasetFamily": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "boundaryAuthorityProducer": {
+      "type": "string",
+      "enum": ["proerror77/monday", "independent-evaluator", "operator"]
+    },
+    "boundaryCompleteness": {
+      "type": "string",
+      "const": "complete"
+    },
+    "boundaryGeneratedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "boundaryExpiresAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "protectedWindowCount": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "protectedWindows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["windowId", "role", "rangeFrom", "rangeTo", "purgeGapSeconds"],
+        "properties": {
+          "windowId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "role": {
+            "type": "string",
+            "enum": ["holdout", "sealed_holdout", "validation", "contaminated_overlap"]
+          },
+          "rangeFrom": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "rangeTo": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "purgeGapSeconds": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 31536000
+          }
+        }
+      }
+    },
+    "restrictedRefDigests": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-f0-9]{64}$"
+      }
+    },
+    "boundaryIntegrityDigest": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$",
+      "description": "Lowercase SHA-256 hex digest over canonical JSON of { boundaryAuthorityProducer, boundaryCompleteness, boundaryExpiresAt, boundaryGeneratedAt, boundaryProjectionVersion, datasetFamily, protectedWindowCount, protectedWindows, restrictedRefDigests }."
+    }
+  }
+}

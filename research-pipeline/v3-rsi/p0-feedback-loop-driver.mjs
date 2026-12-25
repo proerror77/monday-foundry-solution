@@ -32,6 +32,7 @@ import {
   planNonSlidingFundingSplits,
   selectNextFundingStudyInput,
 } from './funding-outerloop-runner.mjs';
+import { buildFundingLakeBoundaryProjection } from './protected-window-boundary.mjs';
 import { PINNED_STRATEGY_B_V2_SHA256 } from '../paper_engine/tokyo_r31_shadow_to_v3.mjs';
 
 const RESTATEMENT_MAP = JSON.parse(
@@ -291,6 +292,21 @@ export async function runIsolatedP0FeedbackLoopProof({
     periodTo: '2026-12-20T20:00:00.000Z',
     inputSnapshotResourceIds: ['funding-lake-4e424bce10c2e4e4'],
   });
+
+  // Publish authoritative non-sensitive dynamic protected-window boundary projection for FUNDING_DATASET_FAMILY
+  const asOfMs = Number.isFinite(Date.parse(asOf)) ? Date.parse(asOf) : Date.now();
+  const fundingBoundary = buildFundingLakeBoundaryProjection({
+    boundaryId: 'gov:boundary:p0-funding-lake',
+    boundaryAuthorityProducer: 'independent-evaluator',
+    boundaryGeneratedAt: new Date(Math.min(Date.now(), asOfMs) - 60_000).toISOString(),
+    boundaryExpiresAt: new Date(Math.max(Date.now(), asOfMs) + 30 * 86_400_000).toISOString(),
+    restrictedRefIds: [
+      'src:split:p0-neg-sealed-holdout',
+      'src:eval:p0-neg-sealed-holdout',
+      'src:split:p0-neg-independent-val',
+    ],
+  });
+  await evaluator.apply('RegisterProtectedWindowBoundary', fundingBoundary.actionInput);
 
   // Register clean train & inner_dev ValidationSplits via governed RegisterValidationSplit
   const splitR1Train = 'gov:split:p0-funding-r1:train';

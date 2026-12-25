@@ -1,6 +1,7 @@
 // MondayV3 (v3.1.0) atomic governance edit Functions.
 // Strictly §7.3 pure governance: zero live order placement, zero live risk limit mutation,
 // zero signing, zero external I/O, zero Node imports (self-contained RFC-4634 SHA-256).
+import { validateProtectedWindowBoundaryRecord } from './protected-window-boundary.mjs';
 
 const SOURCE_MIRROR_KEY_RE = /^(?:src|sync|ledger|rollup|mirror):/i;
 const MAX_HEARTBEAT_AGE_SECONDS_EDIT = 120;
@@ -407,6 +408,83 @@ export function createEdits({ domainRelations }) {
           if (await tryRead(graph, sRef)) {
             await graph.link({ type: 'ValidationSplitStudy', from: splitObjRef, to: sRef });
           }
+        }
+      });
+    },
+
+    RegisterProtectedWindowBoundary({
+      boundaryId, title, datasetFamily,
+      boundaryProjectionVersion, boundaryAuthorityProducer, boundaryCompleteness,
+      boundaryGeneratedAt, boundaryExpiresAt,
+      protectedWindowCount, protectedWindowsJson, restrictedRefDigestsJson,
+      boundaryIntegrityDigest, rule, dataClassification, markings,
+    }, context) {
+      assertGovernanceKey('ValidationSplit', boundaryId);
+      const verdict = validateProtectedWindowBoundaryRecord({
+        datasetFamily,
+        boundaryProjectionVersion,
+        boundaryAuthorityProducer,
+        boundaryCompleteness,
+        boundaryGeneratedAt,
+        boundaryExpiresAt,
+        protectedWindowCount,
+        protectedWindowsJson,
+        restrictedRefDigestsJson,
+        boundaryIntegrityDigest,
+        dataClassification,
+        markings,
+      }, { nowMs: Date.now(), allowExpired: false, requireRole: false });
+      if (!verdict.ok) {
+        throw new Error(`Fail-closed: invalid protected-window boundary projection (${verdict.reason})`);
+      }
+
+      let rangeFrom = boundaryGeneratedAt;
+      let rangeTo = boundaryExpiresAt;
+      if (verdict.windows.length > 0) {
+        let minMs = Number.POSITIVE_INFINITY;
+        let maxMs = Number.NEGATIVE_INFINITY;
+        for (const w of verdict.windows) {
+          const fMs = Date.parse(w.rangeFrom);
+          const tMs = Date.parse(w.rangeTo);
+          if (Number.isFinite(fMs) && fMs < minMs) { minMs = fMs; rangeFrom = w.rangeFrom; }
+          if (Number.isFinite(tMs) && tMs > maxMs) { maxMs = tMs; rangeTo = w.rangeTo; }
+        }
+      }
+
+      const boundaryRef = { type: 'ValidationSplit', id: boundaryId };
+      const props = {
+        splitId: boundaryId,
+        title,
+        role: 'boundary_projection',
+        frozen: true,
+        rangeFrom,
+        rangeTo,
+        datasetFamily: verdict.datasetFamily,
+        ...(rule ? { rule } : {}),
+        boundaryProjectionVersion,
+        boundaryAuthorityProducer: verdict.boundaryAuthorityProducer,
+        boundaryCompleteness,
+        boundaryGeneratedAt,
+        boundaryExpiresAt,
+        protectedWindowCount,
+        protectedWindowsJson,
+        ...(restrictedRefDigestsJson !== undefined ? { restrictedRefDigestsJson } : {}),
+        boundaryIntegrityDigest,
+        dataClassification: { sensitivity: dataClassification?.sensitivity ?? 'INTERNAL', compartments: [] },
+        markings: [],
+        knownAt: boundaryGeneratedAt,
+        evidenceDigest: boundaryIntegrityDigest,
+      };
+
+      return context.edit(boundaryRef, async (graph) => {
+        const existing = await tryRead(graph, boundaryRef);
+        if (existing) {
+          if (existing.properties?.role !== 'boundary_projection') {
+            throw new Error(`Fail-closed: cannot overwrite non-boundary ValidationSplit ${boundaryId} with boundary_projection`);
+          }
+          await graph.edit(boundaryRef, existing.revision, props);
+        } else {
+          await graph.create(boundaryRef, props);
         }
       });
     },

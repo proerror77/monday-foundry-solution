@@ -1,6 +1,13 @@
 // MondayV3 (v3.1.0) pure submission-guard Functions (re-evaluated under write lock by @mdn-foundry/engine).
 // Zero external I/O, zero hot-path side effects.
 import { validateFactorAst, validateStrategyConfigJson } from './factor-ast-validator.mjs';
+import {
+  collectVerifiedBoundaryRestrictedDigests,
+  resolveDatasetBoundaryProjection,
+  textReferencesRestrictedDigest,
+  validateProtectedWindowBoundaryRecord,
+  windowViolatesDynamicBoundaries,
+} from './protected-window-boundary.mjs';
 
 const SOURCE_MIRROR_KEY_RE = /^(?:src|sync|ledger|rollup|mirror):/i;
 const VALID_STUDY_PARADIGMS_GUARD = new Set([
@@ -186,7 +193,12 @@ function splitWindowViolatesHoldoutGuard(
   reqFamily,
   allSplits,
   studyFamilyById,
-  { purgeGapSeconds = DEFAULT_PURGE_GAP_SECONDS_GUARD, excludeSplitId = null, checkContaminated = true } = {},
+  {
+    purgeGapSeconds = DEFAULT_PURGE_GAP_SECONDS_GUARD,
+    excludeSplitId = null,
+    checkContaminated = true,
+    dynamicProtectedWindows = [],
+  } = {},
 ) {
   const reqStart = Date.parse(reqFromIso ?? '');
   const reqEnd = Date.parse(reqToIso ?? '');
@@ -195,6 +207,12 @@ function splitWindowViolatesHoldoutGuard(
   }
   const purgeGapMs = Math.max(0, Number(purgeGapSeconds ?? DEFAULT_PURGE_GAP_SECONDS_GUARD)) * 1000;
   const effReqFamily = typeof reqFamily === 'string' && reqFamily.trim() ? reqFamily.trim() : null;
+
+  // Dynamic authoritative non-sensitive protected windows (enforces per-window & requested purgeGapSeconds)
+  if (Array.isArray(dynamicProtectedWindows) && dynamicProtectedWindows.length > 0) {
+    const dynCheck = windowViolatesDynamicBoundaries(reqStart, reqEnd, purgeGapSeconds, dynamicProtectedWindows);
+    if (dynCheck.violated) return true;
+  }
 
   const checkWindow = (candFromIso, candToIso, candFamilyRaw, enforcePurgeGap) => {
     const fMs = Date.parse(candFromIso ?? '');
@@ -216,6 +234,7 @@ function splitWindowViolatesHoldoutGuard(
     const sid = sp.ref?.id ?? sp.properties?.splitId;
     if (excludeSplitId && sid === excludeSplitId) continue;
     const p = sp.properties ?? {};
+    if (p.role === 'boundary_projection') continue;
     const candFamily = p.datasetFamily ?? studyFamilyById.get(p.studyRef) ?? null;
     const isProtectedRole = PROTECTED_SPLIT_ROLES_GUARD.has(p.role) && p.frozen !== false;
     const isMarkedRestricted = hasRestrictedMarkingGuard(p);
@@ -701,9 +720,12 @@ export function createGuards({ machineryTransitions = {} } = {}) {
             queryAll(context.objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
           ]);
           const splitById = new Map(splits.map((sp) => [sp.ref?.id ?? sp.properties?.splitId, sp]));
+          const boundaryRestrictedDigests = collectVerifiedBoundaryRestrictedDigests(splits);
+          if (textReferencesRestrictedDigest(combinedText, boundaryRestrictedDigests)) return false;
           for (const sp of splits) {
             const spp = sp.properties ?? {};
             const sid = sp.ref?.id ?? spp.splitId;
+            if (spp.role === 'boundary_projection') continue;
             const isRestrictedSplit = !PERMITTED_RESEARCH_SPLIT_ROLES_GUARD.has(spp.role)
               || hasRestrictedMarkingGuard(spp)
               || HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(sid);
@@ -715,7 +737,8 @@ export function createGuards({ machineryTransitions = {} } = {}) {
             const linkedSp = ep.splitRef ? splitById.get(ep.splitRef)?.properties : null;
             const isRestrictedEval = hasRestrictedMarkingGuard(ep)
               || (ep.splitRef && HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(ep.splitRef))
-              || (linkedSp && (!PERMITTED_RESEARCH_SPLIT_ROLES_GUARD.has(linkedSp.role) || hasRestrictedMarkingGuard(linkedSp)));
+              || (linkedSp && linkedSp.role !== 'boundary_projection'
+                && (!PERMITTED_RESEARCH_SPLIT_ROLES_GUARD.has(linkedSp.role) || hasRestrictedMarkingGuard(linkedSp)));
             if (isRestrictedEval && eid && combinedText.includes(eid)) return false;
           }
         }
@@ -747,7 +770,8 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       if (studyFamily && studyFamily !== reqFamily) return false;
 
       if (['train', 'inner_dev', 'validation'].includes(role)) {
-        // Exclude marked SEALED_HOLDOUT / FOLD_VALIDATION rows in SQL; historical sealed/fold windows are enforced via non-sensitive static registry
+        // Exclude marked SEALED_HOLDOUT / FOLD_VALIDATION rows in SQL; enforce dynamic protected windows via
+        // authoritative non-sensitive unmarked boundary projections (fail-closed if missing/expired/incomplete/tampered).
         const [allSplits, allStudies] = await Promise.all([
           queryAll(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
           queryAll(objects, { type: 'Study' }),
@@ -758,15 +782,34 @@ export function createGuards({ machineryTransitions = {} } = {}) {
           if (id && st.properties?.datasetFamily) studyFamilyById.set(id, st.properties.datasetFamily);
         }
         const effectiveFamily = reqFamily;
+        const boundaryRes = resolveDatasetBoundaryProjection(effectiveFamily, allSplits);
+        if (!boundaryRes.ok) return false;
         if (splitWindowViolatesHoldoutGuard(rangeFrom, rangeTo, effectiveFamily, allSplits, studyFamilyById, {
           purgeGapSeconds: purgeGapSeconds ?? DEFAULT_PURGE_GAP_SECONDS_GUARD,
           excludeSplitId: splitId,
           checkContaminated: true,
+          dynamicProtectedWindows: boundaryRes.windows,
         })) {
           return false;
         }
       }
       return true;
+    },
+
+    async CanRegisterProtectedWindowBoundary(input, { principal } = {}) {
+      if (!input || typeof input.boundaryId !== 'string' || !input.boundaryId || SOURCE_MIRROR_KEY_RE.test(input.boundaryId)) {
+        return false;
+      }
+      const actorStr = String(principal?.role ?? principal?.actorOwner ?? principal?.owner ?? '').toLowerCase();
+      if (actorStr === 'research-agent' || actorStr.includes('research-agent')) {
+        return false;
+      }
+      const verdict = validateProtectedWindowBoundaryRecord(input, {
+        nowMs: Date.now(),
+        allowExpired: false,
+        requireRole: false,
+      });
+      return verdict.ok;
     },
 
     async CanTransitionLearningDirectiveStatus({ directive, toStatus, supersededBy }, { objects }) {
@@ -1056,10 +1099,11 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       }),
     ]);
     const restrictedUnmarkedSplitIds = [];
+    const boundaryRestrictedDigests = collectVerifiedBoundaryRestrictedDigests(unmarkedSplits);
     for (const sp of unmarkedSplits) {
       const p = sp.properties ?? {};
       const sid = sp.ref?.id ?? p.splitId;
-      if (!sid) continue;
+      if (!sid || p.role === 'boundary_projection') continue;
       if (!PERMITTED_RESEARCH_SPLIT_ROLES_GUARD.has(p.role) || hasRestrictedMarkingGuard(p) || HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(sid)) {
         restrictedUnmarkedSplitIds.push(sid);
       }
@@ -1074,6 +1118,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       if (QUARANTINED_DIRECTIVE_IDS_GUARD.has(id)) return false;
       const blob = [id, p.title, p.scope, p.summary, p.falsifiedClaim].filter(Boolean).join('\n');
       if (CONTAMINATED_REFS_RE_GUARD.test(blob) || SEALED_LEAKAGE_TEXT_RE_GUARD.test(blob)) return false;
+      if (textReferencesRestrictedDigest(blob, boundaryRestrictedDigests)) return false;
       if (restrictedUnmarkedSplitIds.some((sid) => sid.length >= 6 && blob.includes(sid))) return false;
       return true;
     });
@@ -1177,28 +1222,43 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       const studySearchSplits = allSplits.filter(
         (sp) => sp.properties?.studyRef === study.id && ['train', 'inner_dev', 'validation'].includes(sp.properties?.role),
       );
-      for (const sp of studySearchSplits) {
-        const sid = sp.ref?.id ?? sp.properties?.splitId;
-        const fam = sp.properties?.datasetFamily ?? doc.properties?.datasetFamily ?? null;
-        if (splitWindowViolatesHoldoutGuard(sp.properties?.rangeFrom, sp.properties?.rangeTo, fam, allSplits, studyFamilyById, {
-          purgeGapSeconds: DEFAULT_PURGE_GAP_SECONDS_GUARD,
-          excludeSplitId: sid,
-          checkContaminated: true,
-        })) {
-          return false;
+      if (studySearchSplits.length > 0) {
+        for (const sp of studySearchSplits) {
+          const sid = sp.ref?.id ?? sp.properties?.splitId;
+          const fam = sp.properties?.datasetFamily ?? doc.properties?.datasetFamily ?? null;
+          const boundaryRes = resolveDatasetBoundaryProjection(fam, allSplits);
+          if (!boundaryRes.ok) return false;
+          if (splitWindowViolatesHoldoutGuard(sp.properties?.rangeFrom, sp.properties?.rangeTo, fam, allSplits, studyFamilyById, {
+            purgeGapSeconds: DEFAULT_PURGE_GAP_SECONDS_GUARD,
+            excludeSplitId: sid,
+            checkContaminated: true,
+            dynamicProtectedWindows: boundaryRes.windows,
+          })) {
+            return false;
+          }
         }
-      }
-      if (studySearchSplits.length === 0 && doc.properties?.datasetFamily && doc.properties?.periodFrom && doc.properties?.periodTo) {
-        const otherHoldoutSplits = allSplits.filter((sp) => sp.properties?.studyRef !== study.id);
-        if (splitWindowViolatesHoldoutGuard(
-          doc.properties.periodFrom,
-          doc.properties.periodTo,
-          doc.properties.datasetFamily,
-          otherHoldoutSplits,
-          studyFamilyById,
-          { purgeGapSeconds: DEFAULT_PURGE_GAP_SECONDS_GUARD, checkContaminated: true },
-        )) {
-          return false;
+      } else {
+        const studyFamily = typeof doc.properties?.datasetFamily === 'string' && doc.properties.datasetFamily.trim()
+          ? doc.properties.datasetFamily.trim()
+          : null;
+        const boundaryRes = resolveDatasetBoundaryProjection(studyFamily, allSplits);
+        if (!boundaryRes.ok) return false;
+        if (doc.properties?.periodFrom && doc.properties?.periodTo) {
+          const otherHoldoutSplits = allSplits.filter((sp) => sp.properties?.studyRef !== study.id);
+          if (splitWindowViolatesHoldoutGuard(
+            doc.properties.periodFrom,
+            doc.properties.periodTo,
+            studyFamily,
+            otherHoldoutSplits,
+            studyFamilyById,
+            {
+              purgeGapSeconds: DEFAULT_PURGE_GAP_SECONDS_GUARD,
+              checkContaminated: true,
+              dynamicProtectedWindows: boundaryRes.windows,
+            },
+          )) {
+            return false;
+          }
         }
       }
     }
@@ -1355,10 +1415,13 @@ export function createGuards({ machineryTransitions = {} } = {}) {
         const sid = st.ref?.id ?? st.properties?.studyId;
         if (sid && st.properties?.datasetFamily) studyFamilyById.set(sid, st.properties.datasetFamily);
       }
+      const boundaryRes = resolveDatasetBoundaryProjection(splitFamily, allSplits);
+      if (!boundaryRes.ok) return false;
       if (splitWindowViolatesHoldoutGuard(sp.rangeFrom, sp.rangeTo, splitFamily, allSplits, studyFamilyById, {
         purgeGapSeconds: DEFAULT_PURGE_GAP_SECONDS_GUARD,
         excludeSplitId: op.splitRef,
         checkContaminated: true,
+        dynamicProtectedWindows: boundaryRes.windows,
       })) {
         return false;
       }

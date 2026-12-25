@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.10.0",
-  "digest": "48355e1d6a1cf02175c6121ed364d0543ee31259c43eca7eb598c9b32be29a27",
+  "digest": "157be188127f2651673e3d9459da5f4bd43a09242fb395b7694a0e1f54d6d225",
   "document": {
     "id": "MondayV3",
     "version": "3.10.0",
@@ -2049,6 +2049,7 @@
         "actions": [
           "AdvanceStudyState",
           "RegisterValidationSplit",
+          "RegisterProtectedWindowBoundary",
           "RecordProgramEvaluationAttestation",
           "ConfirmTradingDecisionOutcome",
           "CreateLearningDirective",
@@ -9037,7 +9038,7 @@
       {
         "apiName": "ValidationSplit",
         "displayName": "样本切分与盲测集",
-        "description": "冻结的训练集/验证集/封存盲测集时间窗切分，通过原生 classificationProperty 在引擎底层对投研智能体硬件级隐藏 SEALED_HOLDOUT",
+        "description": "冻结的训练集/验证集/封存盲测集时间窗切分及权威非敏感受保护边界投影（boundary_projection），通过原生 classificationProperty 在引擎底层对投研智能体硬件级隐藏 SEALED_HOLDOUT",
         "primaryKey": "splitId",
         "titleProperty": "title",
         "scope": "organization",
@@ -9113,7 +9114,8 @@
                 "inner_dev",
                 "validation",
                 "holdout",
-                "sealed_holdout"
+                "sealed_holdout",
+                "boundary_projection"
               ]
             },
             "required": true,
@@ -9192,6 +9194,125 @@
             "renderHints": {
               "label": "绑定数据快照 ID",
               "group": "证据与密级"
+            }
+          },
+          "boundaryProjectionVersion": {
+            "description": "受保护时间窗边界投影契约版本（仅 role=boundary_projection 使用）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": false,
+            "renderHints": {
+              "label": "边界投影契约版本",
+              "group": "受保护边界投影"
+            }
+          },
+          "boundaryAuthorityProducer": {
+            "description": "边界投影权威签发方（仅允许 proerror77/monday、independent-evaluator、operator）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": false,
+            "renderHints": {
+              "label": "边界投影签发方",
+              "group": "受保护边界投影"
+            }
+          },
+          "boundaryCompleteness": {
+            "description": "边界投影完整度（仅 complete 可通过门禁；partial/unknown 一律 fail-closed）",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "complete",
+                "partial",
+                "unknown"
+              ]
+            },
+            "required": false,
+            "renderHints": {
+              "label": "边界投影完整度",
+              "group": "受保护边界投影"
+            }
+          },
+          "boundaryGeneratedAt": {
+            "description": "边界投影权威生成时间（UTC）",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "UtcTimestamp",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "边界生成时间",
+              "group": "受保护边界投影"
+            }
+          },
+          "boundaryExpiresAt": {
+            "description": "边界投影有效截止时间（UTC，过期即 fail-closed 阻断）",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "UtcTimestamp",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "边界失效时间",
+              "group": "受保护边界投影"
+            }
+          },
+          "protectedWindowCount": {
+            "description": "受保护时间窗区间条目精确计数（必须等于 protectedWindowsJson 长度）",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": false,
+            "renderHints": {
+              "label": "受保护窗口数",
+              "group": "受保护边界投影"
+            }
+          },
+          "protectedWindowsJson": {
+            "description": "非敏感受保护时间窗边界列表 JSON（仅含 windowId/role/rangeFrom/rangeTo/purgeGapSeconds，零盲测指标）",
+            "schema": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 65536
+            },
+            "required": false,
+            "renderHints": {
+              "label": "受保护时间窗边界 JSON",
+              "group": "受保护边界投影"
+            }
+          },
+          "restrictedRefDigestsJson": {
+            "description": "受限切分与评估报告 ID 的 SHA-256 摘要集合 JSON（零读取机密行阻断泄漏引用）",
+            "schema": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 65536
+            },
+            "required": false,
+            "renderHints": {
+              "label": "受限引用摘要集 JSON",
+              "group": "受保护边界投影"
+            }
+          },
+          "boundaryIntegrityDigest": {
+            "description": "边界投影规范化载荷的确定性 SHA-256 完整性摘要",
+            "schema": {},
+            "required": false,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "边界完整性 SHA-256",
+              "group": "受保护边界投影"
             }
           },
           "dataClassification": {
@@ -17555,6 +17676,137 @@
         }
       },
       {
+        "apiName": "CanRegisterProtectedWindowBoundary",
+        "description": "校验权威角色发布的非敏感受保护时间窗边界投影（零敏感载荷、无标记 INTERNAL/PUBLIC、完整未过期、通过规范化 SHA-256 摘要核验，严禁 research-agent 伪造）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "boundaryId",
+            "datasetFamily",
+            "boundaryProjectionVersion",
+            "boundaryAuthorityProducer",
+            "boundaryCompleteness",
+            "boundaryGeneratedAt",
+            "boundaryExpiresAt",
+            "protectedWindowCount",
+            "protectedWindowsJson",
+            "boundaryIntegrityDigest",
+            "dataClassification",
+            "markings"
+          ],
+          "properties": {
+            "boundaryId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "boundaryProjectionVersion": {
+              "type": "string",
+              "enum": [
+                "monday.protected_window_boundary.v1"
+              ]
+            },
+            "boundaryAuthorityProducer": {
+              "type": "string",
+              "enum": [
+                "proerror77/monday",
+                "independent-evaluator",
+                "operator"
+              ]
+            },
+            "boundaryCompleteness": {
+              "type": "string",
+              "enum": [
+                "complete",
+                "partial",
+                "unknown"
+              ]
+            },
+            "boundaryGeneratedAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "boundaryExpiresAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "protectedWindowCount": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "protectedWindowsJson": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 65536
+            },
+            "restrictedRefDigestsJson": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 65536
+            },
+            "boundaryIntegrityDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "dataClassification": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "sensitivity",
+                "compartments"
+              ],
+              "properties": {
+                "sensitivity": {
+                  "type": "string",
+                  "enum": [
+                    "PUBLIC",
+                    "INTERNAL",
+                    "CONFIDENTIAL",
+                    "RESTRICTED"
+                  ]
+                },
+                "compartments": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "FOLD_VALIDATION",
+                      "SEALED_HOLDOUT"
+                    ]
+                  },
+                  "uniqueItems": true
+                }
+              }
+            },
+            "markings": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "FOLD_VALIDATION",
+                  "SEALED_HOLDOUT"
+                ]
+              },
+              "uniqueItems": true
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ]
+      },
+      {
         "apiName": "CanTransitionLearningDirectiveStatus",
         "description": "校验历史教训指令状态流转合法（不可从 archived 回退，superseded 必须指向存在且不同于自身的替代指令）",
         "parameters": {
@@ -19175,6 +19427,166 @@
           "objectTypes": [
             "ValidationSplit",
             "Study"
+          ]
+        }
+      },
+      {
+        "apiName": "RegisterProtectedWindowBoundary",
+        "description": "写入或轮换权威非敏感受保护时间窗边界投影（ValidationSplit role=boundary_projection，严格无标记 INTERNAL/PUBLIC）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "boundaryId",
+            "title",
+            "datasetFamily",
+            "boundaryProjectionVersion",
+            "boundaryAuthorityProducer",
+            "boundaryCompleteness",
+            "boundaryGeneratedAt",
+            "boundaryExpiresAt",
+            "protectedWindowCount",
+            "protectedWindowsJson",
+            "boundaryIntegrityDigest",
+            "dataClassification",
+            "markings"
+          ],
+          "properties": {
+            "boundaryId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "boundaryProjectionVersion": {
+              "type": "string",
+              "enum": [
+                "monday.protected_window_boundary.v1"
+              ]
+            },
+            "boundaryAuthorityProducer": {
+              "type": "string",
+              "enum": [
+                "proerror77/monday",
+                "independent-evaluator",
+                "operator"
+              ]
+            },
+            "boundaryCompleteness": {
+              "type": "string",
+              "enum": [
+                "complete",
+                "partial",
+                "unknown"
+              ]
+            },
+            "boundaryGeneratedAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "boundaryExpiresAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "protectedWindowCount": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "protectedWindowsJson": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 65536
+            },
+            "restrictedRefDigestsJson": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 65536
+            },
+            "boundaryIntegrityDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "rule": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "dataClassification": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "sensitivity",
+                "compartments"
+              ],
+              "properties": {
+                "sensitivity": {
+                  "type": "string",
+                  "enum": [
+                    "PUBLIC",
+                    "INTERNAL",
+                    "CONFIDENTIAL",
+                    "RESTRICTED"
+                  ]
+                },
+                "compartments": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "FOLD_VALIDATION",
+                      "SEALED_HOLDOUT"
+                    ]
+                  },
+                  "uniqueItems": true
+                }
+              }
+            },
+            "markings": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "FOLD_VALIDATION",
+                  "SEALED_HOLDOUT"
+                ]
+              },
+              "uniqueItems": true
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "ValidationSplit"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true,
+        "dependencies": {
+          "objectTypes": [
+            "ValidationSplit"
           ]
         }
       },
@@ -22627,6 +23039,194 @@
         "function": "RegisterValidationSplit"
       },
       {
+        "apiName": "RegisterProtectedWindowBoundary",
+        "description": "由权威主控（operator / independent-evaluator）发布非敏感受保护时间窗边界投影（写入无标记 ValidationSplit role=boundary_projection），在零读取 SEALED_HOLDOUT/FOLD_VALIDATION 行前提下动态强制跨课题防泄漏与受限引用阻断",
+        "typeClasses": [
+          {
+            "kind": "domain",
+            "name": "research"
+          }
+        ],
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "boundaryId",
+            "title",
+            "datasetFamily",
+            "boundaryProjectionVersion",
+            "boundaryAuthorityProducer",
+            "boundaryCompleteness",
+            "boundaryGeneratedAt",
+            "boundaryExpiresAt",
+            "protectedWindowCount",
+            "protectedWindowsJson",
+            "boundaryIntegrityDigest",
+            "dataClassification",
+            "markings"
+          ],
+          "properties": {
+            "boundaryId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "boundaryProjectionVersion": {
+              "type": "string",
+              "enum": [
+                "monday.protected_window_boundary.v1"
+              ]
+            },
+            "boundaryAuthorityProducer": {
+              "type": "string",
+              "enum": [
+                "proerror77/monday",
+                "independent-evaluator",
+                "operator"
+              ]
+            },
+            "boundaryCompleteness": {
+              "type": "string",
+              "enum": [
+                "complete",
+                "partial",
+                "unknown"
+              ]
+            },
+            "boundaryGeneratedAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "boundaryExpiresAt": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "protectedWindowCount": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "protectedWindowsJson": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 65536
+            },
+            "restrictedRefDigestsJson": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 65536
+            },
+            "boundaryIntegrityDigest": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "rule": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "dataClassification": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "sensitivity",
+                "compartments"
+              ],
+              "properties": {
+                "sensitivity": {
+                  "type": "string",
+                  "enum": [
+                    "PUBLIC",
+                    "INTERNAL",
+                    "CONFIDENTIAL",
+                    "RESTRICTED"
+                  ]
+                },
+                "compartments": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "FOLD_VALIDATION",
+                      "SEALED_HOLDOUT"
+                    ]
+                  },
+                  "uniqueItems": true
+                }
+              }
+            },
+            "markings": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "FOLD_VALIDATION",
+                  "SEALED_HOLDOUT"
+                ]
+              },
+              "uniqueItems": true
+            }
+          }
+        },
+        "objectParameters": {},
+        "submissionCriteria": [
+          {
+            "function": "CanRegisterProtectedWindowBoundary",
+            "arguments": {
+              "boundaryId": {
+                "parameter": "boundaryId"
+              },
+              "datasetFamily": {
+                "parameter": "datasetFamily"
+              },
+              "boundaryProjectionVersion": {
+                "parameter": "boundaryProjectionVersion"
+              },
+              "boundaryAuthorityProducer": {
+                "parameter": "boundaryAuthorityProducer"
+              },
+              "boundaryCompleteness": {
+                "parameter": "boundaryCompleteness"
+              },
+              "boundaryGeneratedAt": {
+                "parameter": "boundaryGeneratedAt"
+              },
+              "boundaryExpiresAt": {
+                "parameter": "boundaryExpiresAt"
+              },
+              "protectedWindowCount": {
+                "parameter": "protectedWindowCount"
+              },
+              "protectedWindowsJson": {
+                "parameter": "protectedWindowsJson"
+              },
+              "restrictedRefDigestsJson": {
+                "parameter": "restrictedRefDigestsJson"
+              },
+              "boundaryIntegrityDigest": {
+                "parameter": "boundaryIntegrityDigest"
+              },
+              "dataClassification": {
+                "parameter": "dataClassification"
+              },
+              "markings": {
+                "parameter": "markings"
+              }
+            },
+            "message": "受保护时间窗边界投影校验未通过：仅允许权威角色写入无标记非敏感投影，且必须完整、未过期并通过规范化 SHA-256 完整性校验"
+          }
+        ],
+        "function": "RegisterProtectedWindowBoundary"
+      },
+      {
         "apiName": "TransitionLearningDirectiveStatus",
         "description": "受控将历史教训指令置为 superseded 或 archived，并在替代时自动建立 LearningDirectiveSupersededBy 关系边（不再永久阻塞后续剧本登记）",
         "typeClasses": [
@@ -25551,6 +26151,15 @@
           "datasetFamily": "properties.datasetFamily",
           "rule": "properties.rule",
           "inputSnapshotResourceId": "properties.inputSnapshotResourceId",
+          "boundaryProjectionVersion": "properties.boundaryProjectionVersion",
+          "boundaryAuthorityProducer": "properties.boundaryAuthorityProducer",
+          "boundaryCompleteness": "properties.boundaryCompleteness",
+          "boundaryGeneratedAt": "properties.boundaryGeneratedAt",
+          "boundaryExpiresAt": "properties.boundaryExpiresAt",
+          "protectedWindowCount": "properties.protectedWindowCount",
+          "protectedWindowsJson": "properties.protectedWindowsJson",
+          "restrictedRefDigestsJson": "properties.restrictedRefDigestsJson",
+          "boundaryIntegrityDigest": "properties.boundaryIntegrityDigest",
           "dataClassification": "properties.dataClassification",
           "markings": "properties.markings",
           "knownAt": "properties.knownAt",
