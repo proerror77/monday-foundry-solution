@@ -493,7 +493,9 @@ export function buildNextStudyExecutionInputWithKnowledgeRecall({
   const marketConditions = knowledgeNetwork.applicableMarketConditions ?? {};
   const hypothesisConstraints = [...(guidance.recommendedHypothesisConstraints ?? [])];
   const excludedFailureArms = [...(guidance.excludedFailureArms ?? [])];
+  const syntheticExcludedArms = [...(guidance.syntheticExcludedArms ?? [])];
   const counterExampleWarnings = [...(guidance.counterExampleWarnings ?? [])];
+  const syntheticCounterExampleWarnings = [...(guidance.syntheticCounterExampleWarnings ?? [])];
   const uncertaintyFlags = [...(guidance.uncertaintyFlags ?? [])];
   const knowledgeEvidenceRefs = [...(guidance.knowledgeEvidenceRefs ?? [])];
 
@@ -509,12 +511,22 @@ export function buildNextStudyExecutionInputWithKnowledgeRecall({
     ...(guidance.requiredDirectives ?? []),
   ])].sort((a, b) => a.localeCompare(b, 'en'));
 
+  const historicalCounterExamples = (knowledgeNetwork.counterExamples ?? []).filter(
+    (e) => e.provenanceTag === 'historical_verified',
+  );
+  const syntheticCounterExamples = (knowledgeNetwork.counterExamples ?? []).filter(
+    (e) => e.provenanceTag !== 'historical_verified',
+  );
+
   const p1ProblemSuffix = [
     `[P1 KnowledgeRecall asOf=${knowledgeNetwork.asOf}]`,
     `supporting=${(knowledgeNetwork.supportingEvidence ?? []).length}`,
-    `counterExamples=${(knowledgeNetwork.counterExamples ?? []).length}`,
+    `historicalCounterExamples=${historicalCounterExamples.length}`,
+    `syntheticCounterExamples=${syntheticCounterExamples.length}`,
+    `historicalVerifiedTrades=${uncertainty.historicalVerifiedTrades ?? uncertainty.totalTrades ?? 0}`,
     `confidenceBand=${uncertainty.confidenceBand ?? 'unknown'}`,
     excludedFailureArms.length > 0 ? `excludedFailureArms=${excludedFailureArms.join(',')}` : 'excludedFailureArms=none',
+    syntheticExcludedArms.length > 0 ? `syntheticExcludedArms=${syntheticExcludedArms.join(',')}` : null,
     uncertaintyFlags.length > 0 ? `uncertaintyFlags=${uncertaintyFlags.join(',')}` : 'uncertaintyFlags=none',
     hypothesisConstraints.length > 0 ? `constraints=${hypothesisConstraints.join(' | ')}` : null,
   ].filter(Boolean).join('; ');
@@ -542,13 +554,19 @@ export function buildNextStudyExecutionInputWithKnowledgeRecall({
     quarantinedDirectives,
     hypothesisConstraints,
     excludedFailureArms,
+    syntheticExcludedArms,
     counterExampleWarnings,
+    syntheticCounterExampleWarnings,
     applicableMarketConditions: marketConditions,
     uncertaintySummary: {
       sampleCount: uncertainty.sampleCount ?? 0,
       historicalVerifiedSampleCount: uncertainty.historicalVerifiedSampleCount ?? 0,
       syntheticCounterExampleCount: uncertainty.syntheticCounterExampleCount ?? 0,
-      totalTrades: uncertainty.totalTrades ?? 0,
+      historicalVerifiedTrades: uncertainty.historicalVerifiedTrades ?? uncertainty.totalTrades ?? 0,
+      syntheticTrades: uncertainty.syntheticTrades ?? 0,
+      totalTrades: uncertainty.historicalVerifiedTrades ?? uncertainty.totalTrades ?? 0,
+      historicalSupportingCount: uncertainty.historicalSupportingCount ?? 0,
+      historicalCounterExampleCount: uncertainty.historicalCounterExampleCount ?? 0,
       epistemicUncertainty: uncertainty.epistemicUncertainty ?? null,
       confidenceBand: uncertainty.confidenceBand ?? 'unknown',
       insufficientEvidenceWarning: Boolean(uncertainty.insufficientEvidenceWarning),
@@ -557,6 +575,8 @@ export function buildNextStudyExecutionInputWithKnowledgeRecall({
     knowledgeEvidenceRefs,
     recalledSupportingIds: (knowledgeNetwork.supportingEvidence ?? []).map((e) => e.evidenceId),
     recalledCounterExampleIds: (knowledgeNetwork.counterExamples ?? []).map((e) => e.evidenceId),
+    recalledHistoricalCounterExampleIds: historicalCounterExamples.map((e) => e.evidenceId),
+    recalledSyntheticCounterExampleIds: syntheticCounterExamples.map((e) => e.evidenceId),
     recalledEvidencePathCount: (knowledgeNetwork.evidencePaths ?? []).length,
     decisionRationale: `${withoutKnowledgeRecall.rationale} | ${guidance.decisionRationale ?? ''}`.trim(),
   };
@@ -568,7 +588,9 @@ export function buildNextStudyExecutionInputWithKnowledgeRecall({
     addressedDirectiveRefs: withoutKnowledgeRecall.eligibleDirectiveIds,
     hypothesisConstraints: [],
     excludedFailureArms: [],
+    syntheticExcludedArms: [],
     counterExampleWarnings: [],
+    syntheticCounterExampleWarnings: [],
     uncertaintyFlags: [],
     knowledgeEvidenceRefs: [],
     problem: withoutKnowledgeRecall.studyPayload.problem,
@@ -580,7 +602,9 @@ export function buildNextStudyExecutionInputWithKnowledgeRecall({
     addressedDirectiveRefs: withKnowledgeRecall.addressedDirectiveRefs,
     hypothesisConstraints: withKnowledgeRecall.hypothesisConstraints,
     excludedFailureArms: withKnowledgeRecall.excludedFailureArms,
+    syntheticExcludedArms: withKnowledgeRecall.syntheticExcludedArms,
     counterExampleWarnings: withKnowledgeRecall.counterExampleWarnings,
+    syntheticCounterExampleWarnings: withKnowledgeRecall.syntheticCounterExampleWarnings,
     uncertaintyFlags: withKnowledgeRecall.uncertaintyFlags,
     knowledgeEvidenceRefs: withKnowledgeRecall.knowledgeEvidenceRefs,
     problem: withKnowledgeRecall.studyPayload.problem,
@@ -593,7 +617,9 @@ export function buildNextStudyExecutionInputWithKnowledgeRecall({
   }
   if (withSummary.hypothesisConstraints.length > 0) changedFields.push('hypothesisConstraints');
   if (withSummary.excludedFailureArms.length > 0) changedFields.push('excludedFailureArms');
+  if (withSummary.syntheticExcludedArms.length > 0) changedFields.push('syntheticExcludedArms');
   if (withSummary.counterExampleWarnings.length > 0) changedFields.push('counterExampleWarnings');
+  if (withSummary.syntheticCounterExampleWarnings.length > 0) changedFields.push('syntheticCounterExampleWarnings');
   if (withSummary.uncertaintyFlags.length > 0) changedFields.push('uncertaintyFlags');
   if (withSummary.knowledgeEvidenceRefs.length > 0) changedFields.push('knowledgeEvidenceRefs');
 
@@ -604,10 +630,12 @@ export function buildNextStudyExecutionInputWithKnowledgeRecall({
     axisChanged: withoutSummary.hypothesisAxis !== withSummary.hypothesisAxis,
     addedHypothesisConstraints: withSummary.hypothesisConstraints,
     addedExcludedFailureArms: withSummary.excludedFailureArms,
+    addedSyntheticExcludedArms: withSummary.syntheticExcludedArms,
     addedCounterExampleWarnings: withSummary.counterExampleWarnings,
+    addedSyntheticCounterExampleWarnings: withSummary.syntheticCounterExampleWarnings,
     addedUncertaintyFlags: withSummary.uncertaintyFlags,
     addedKnowledgeEvidenceRefs: withSummary.knowledgeEvidenceRefs,
-    concreteDecisionImpact: `P0 Bandit selected axis '${recommendation.recommendedAxis}' (${recommendation.recommendedAllocationMode}); consuming P1 QueryResearchKnowledgeNetwork at asOf=${knowledgeNetwork.asOf} changed ${changedFields.length} execution-input field(s) [${changedFields.join(', ')}], adding ${withSummary.excludedFailureArms.length} excluded failure arm(s) (${withSummary.excludedFailureArms.join(', ') || 'none'}), ${withSummary.hypothesisConstraints.length} hypothesis constraint(s), ${withSummary.counterExampleWarnings.length} counter-example warning(s), and ${withSummary.uncertaintyFlags.length} uncertainty flag(s) grounded in ${withSummary.knowledgeEvidenceRefs.length} verified Stage-1 evidence ref(s).`,
+    concreteDecisionImpact: `P0 Bandit selected axis '${recommendation.recommendedAxis}' (${recommendation.recommendedAllocationMode}); consuming P1 QueryResearchKnowledgeNetwork at asOf=${knowledgeNetwork.asOf} changed ${changedFields.length} execution-input field(s) [${changedFields.join(', ')}], adding ${withSummary.excludedFailureArms.length} historical_verified excluded failure arm(s) (${withSummary.excludedFailureArms.join(', ') || 'none'}), ${withSummary.syntheticExcludedArms.length} segregated synthetic excluded arm(s) (${withSummary.syntheticExcludedArms.join(', ') || 'none'}), ${withSummary.hypothesisConstraints.length} historical hypothesis constraint(s), ${withSummary.counterExampleWarnings.length} historical counter-example warning(s), and ${withSummary.uncertaintyFlags.length} uncertainty flag(s) grounded in ${withSummary.knowledgeEvidenceRefs.length} verified Stage-1 evidence ref(s).`,
   };
 
   return {
@@ -665,7 +693,7 @@ export async function selectNextFundingStudyInputWithKnowledgeRecall({
     datasetFamily,
     topK,
     maxHops,
-    includeContainmentAudit: true,
+    includeContainmentAudit: false,
   });
   const planned = buildNextStudyExecutionInputWithKnowledgeRecall({
     recommendation,

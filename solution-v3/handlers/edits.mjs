@@ -5,6 +5,15 @@ import { validateProtectedWindowBoundaryRecord } from './protected-window-bounda
 
 const SOURCE_MIRROR_KEY_RE = /^(?:src|sync|ledger|rollup|mirror):/i;
 const MAX_HEARTBEAT_AGE_SECONDS_EDIT = 120;
+const STRICT_ISO_UTC_RE_EDIT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function assertOptionalStrictIsoUtcEdit(fieldName, raw) {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'string' || !STRICT_ISO_UTC_RE_EDIT.test(raw.trim()) || !Number.isFinite(Date.parse(raw.trim()))) {
+    throw new Error(`Fail-closed: ${fieldName} must be a valid ISO-8601 UTC timestamp, got ${JSON.stringify(raw)}`);
+  }
+  return new Date(Date.parse(raw.trim())).toISOString();
+}
 
 const REVIEWABLE_TARGET_LINK = {
   VenueApiSurface: { prop: 'apiSurfaceRef', link: 'OperationalReviewVenueApiSurface', label: '场所接口依赖面漂移复核' },
@@ -321,6 +330,7 @@ export function createEdits({ domainRelations }) {
       if (typeof researchAllocationMode !== 'string' || !validModes.has(researchAllocationMode.trim())) {
         throw new Error(`Fail-closed: CreateStudy requires a valid researchAllocationMode, got ${JSON.stringify(researchAllocationMode)}`);
       }
+      const normalizedKnownAt = assertOptionalStrictIsoUtcEdit('Study.knownAt', knownAt) ?? new Date().toISOString();
       const studyRef = { type: 'Study', id: studyId };
       return context.edit(studyRef, async (graph) => {
         await graph.create(studyRef, {
@@ -339,7 +349,7 @@ export function createEdits({ domainRelations }) {
           ...(datasetFamily ? { datasetFamily } : {}),
           ...(inputSnapshotResourceIds?.length ? { inputSnapshotResourceIds } : {}),
           ...(trainingRunResourceIds?.length ? { trainingRunResourceIds } : {}),
-          knownAt: knownAt ?? new Date().toISOString(),
+          knownAt: normalizedKnownAt,
           state: 'Proposed',
         });
         for (const dId of addressedDirectiveRefs) {
@@ -834,6 +844,7 @@ export function createEdits({ domainRelations }) {
       targetUnderlyingRefs = [], addressedDirectiveRefs = [], knownAt,
     }, context) {
       assertGovernanceKey('PlaybookProgram', programId);
+      const normalizedKnownAt = assertOptionalStrictIsoUtcEdit('PlaybookProgram.knownAt', knownAt) ?? new Date().toISOString();
       const progRef = { type: 'PlaybookProgram', id: programId };
       return context.edit(progRef, async (graph) => {
         await graph.create(progRef, {
@@ -858,7 +869,7 @@ export function createEdits({ domainRelations }) {
           },
           ...(targetUnderlyingRefs.length ? { targetUnderlyingRefs } : {}),
           ...(addressedDirectiveRefs.length ? { addressedDirectiveRefs } : {}),
-          knownAt: knownAt ?? new Date().toISOString(),
+          knownAt: normalizedKnownAt,
         });
         if (studyRef) {
           const sRef = { type: 'Study', id: studyRef };

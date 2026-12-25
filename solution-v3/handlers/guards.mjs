@@ -24,6 +24,14 @@ const RESTRICTED_MARKINGS_GUARD = new Set(['SEALED_HOLDOUT', 'FOLD_VALIDATION'])
 const FORBIDDEN_RECEIPT_PREFIX_RE = /^(?:governance:|foundry:governance|colab:|gcp:|rcpt:gov:|rcpt:resume:|rcpt:request:)/i;
 const ALLOWED_RECEIPT_PREFIX_RE = /^(?:monday-executor:|monday:|ActivateStrategy|SuspendStrategy|RetireStrategy|ActivateMandate|SuspendMandate|RetireMandate)/;
 const SHA256_RE = /^[a-f0-9]{64}$/;
+const STRICT_ISO_UTC_RE_GUARD = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function isValidStrictIsoUtcGuard(raw) {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!STRICT_ISO_UTC_RE_GUARD.test(trimmed)) return false;
+  return Number.isFinite(Date.parse(trimmed));
+}
 
 const REVIEWABLE_TYPES = new Set([
   'VenueApiSurface', 'VenueApiChangeNotice',
@@ -673,11 +681,14 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       return typeof id === 'string' && id.length > 0 && !SOURCE_MIRROR_KEY_RE.test(id);
     },
 
-    async CanCreateStudy({ studyId, paradigm, hypothesisAxis, researchAllocationMode }) {
+    async CanCreateStudy({ studyId, paradigm, hypothesisAxis, researchAllocationMode, knownAt }) {
       if (typeof studyId !== 'string' || !studyId.trim() || SOURCE_MIRROR_KEY_RE.test(studyId)) return false;
       if (typeof paradigm !== 'string' || !VALID_STUDY_PARADIGMS_GUARD.has(paradigm.trim())) return false;
       if (typeof hypothesisAxis !== 'string' || !VALID_HYPOTHESIS_AXES_GUARD.has(hypothesisAxis.trim())) return false;
       if (typeof researchAllocationMode !== 'string' || !VALID_RESEARCH_ALLOCATION_MODES_GUARD.has(researchAllocationMode.trim())) {
+        return false;
+      }
+      if (knownAt !== undefined && knownAt !== null && !isValidStrictIsoUtcGuard(knownAt)) {
         return false;
       }
       return true;
@@ -978,9 +989,14 @@ export function createGuards({ machineryTransitions = {} } = {}) {
         targetUnderlyingRefs,
         factorAstJson,
         strategyConfigJson,
+        knownAt,
       },
       { objects },
     ) {
+      // 0. Validate optional PIT knownAt timestamp (defense-in-depth ISO-8601 UTC check)
+      if (knownAt !== undefined && knownAt !== null && !isValidStrictIsoUtcGuard(knownAt)) {
+        return false;
+      }
       // 1. Validate executable FactorAst contract & separate strategy configuration (`策略配置单列`)
       if (factorAstJson !== undefined && factorAstJson !== null) {
         if (!validateFactorAst(factorAstJson).ok) return false;

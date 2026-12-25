@@ -1960,14 +1960,22 @@ test('MondayV3 P1 Research Knowledge Network: Isolated Docker E2E proof, with/wi
     });
     assert.equal(proof.schema, 'monday.v3.p1_knowledge_network_proof.v1');
     assert.equal(proof.nextStudyExecutionInput.createdStudyId, 'gov:study:p1-funding-next-round-knowledge-guided');
-    assert.ok(proof.knowledgeNetworkReadback.evidencePaths.length >= 4);
+    assert.ok(proof.knowledgeNetworkReadback.evidencePaths.length >= 4 && proof.knowledgeNetworkReadback.evidencePaths.length <= 128);
+    assert.deepEqual(proof.pureHistoricalOnlyProof.excludedFailureArms, ['Arm0_Unguided_Taker_8h']);
+    assert.equal(proof.pureHistoricalOnlyProof.uncertainty.historicalVerifiedTrades, 91);
     assert.ok(proof.knowledgeRecallDecisionDiff.changedFields.includes('excludedFailureArms'));
-    assert.equal(proof.negativeAndInvarianceProofs.idempotency.repeatedQueryBitForBitIdentical, true);
-    assert.equal(proof.negativeAndInvarianceProofs.permissionsAndContainmentInvariance.researchAgentBitForBitZeroChange, true);
-    assert.equal(proof.negativeAndInvarianceProofs.permissionsAndContainmentInvariance.privilegedOperatorBitForBitZeroChange, true);
-    assert.equal(proof.negativeAndInvarianceProofs.pitAsOfTimeTravel.researchAgentBitForBitZeroChangeAtAsOfCurrent, true);
-    assert.equal(proof.negativeAndInvarianceProofs.pitAsOfTimeTravel.privilegedOperatorBitForBitZeroChangeAtAsOfCurrent, true);
+    assert.deepEqual(proof.knowledgeRecallDecisionDiff.addedExcludedFailureArms, ['Arm0_Unguided_Taker_8h']);
+    assert.deepEqual(proof.knowledgeRecallDecisionDiff.addedSyntheticExcludedArms, ['H9_Synthetic_TakerSweep_8h']);
+    assert.equal(proof.negativeAndInvarianceProofs.idempotency.repeatedQueryRawJsonBitForBitIdentical, true);
+    assert.equal(proof.negativeAndInvarianceProofs.permissionsAndContainmentInvariance.researchAgentRawJsonBitForBitZeroChange, true);
+    assert.equal(proof.negativeAndInvarianceProofs.permissionsAndContainmentInvariance.researchAgentIncludeContainmentAuditDeniedRawJsonIdentical, true);
+    assert.equal(proof.negativeAndInvarianceProofs.permissionsAndContainmentInvariance.privilegedOperatorDefaultRawJsonBitForBitZeroChange, true);
+    assert.equal(proof.negativeAndInvarianceProofs.pitAsOfTimeTravel.researchAgentRawJsonBitForBitZeroChangeAtAsOfCurrent, true);
+    assert.equal(proof.negativeAndInvarianceProofs.pitAsOfTimeTravel.privilegedOperatorRawJsonBitForBitZeroChangeAtAsOfCurrent, true);
     assert.equal(proof.negativeAndInvarianceProofs.pitAsOfTimeTravel.monotonicTimeTravelCleanFutureAdmittedAtLaterAsOf, true);
+    assert.equal(proof.negativeAndInvarianceProofs.syntheticIsolationProof.historicalVerifiedTradesUnchangedAt91, true);
+    assert.equal(proof.negativeAndInvarianceProofs.syntheticIsolationProof.epistemicUncertaintyUnchangedAfterSyntheticInjection, true);
+    assert.equal(proof.negativeAndInvarianceProofs.syntheticIsolationProof.lowAggregateTradeCountFlagRetained, true);
     assert.equal(proof.negativeAndInvarianceProofs.writeGuardMacZeroTaintRegression.operatorUnmarkedWriteSucceededAlongsideMarkedRows, true);
   } finally {
     p1Env.reset({ quiet: true });

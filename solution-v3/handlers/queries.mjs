@@ -855,9 +855,27 @@ const STOPWORDS_KN = new Set([
   'not', 'but', 'into', 'onto', 'per', 'all', 'has', 'have', 'had', 'its',
   'can', 'may', 'must', 'only', 'via', 'under', 'over', 'non', 'pre',
 ]);
-const SYNTHETIC_MARKER_RE_KN = /(?:synthetic[_-]?counterexample|\bsynthetic\b)/i;
+const SYNTHETIC_STRUCTURED_MARKER_RE_KN = /(?:synthetic[_-]counterexample|synthetic[_-]fixture|\[synthetic\b|(?::|-)p1-synth-)/i;
 const ARM_NAME_TOKEN_RE_KN = /\b((?:Arm|H)\d+_[A-Za-z0-9_]+)\b/g;
 const TIER_B_APPROX_RE_KN = /(?:approx_spread_bound|v2_train_replay_plus_stress2x_algebra_no_sealed_read)/i;
+
+function isPrivilegedAuditPrincipalQuery(context = {}) {
+  const access = context?.objects?.access;
+  const accessMarkings = Array.isArray(access?.security?.markings)
+    ? access.security.markings
+    : (Array.isArray(access?.markings) ? access.markings : null);
+  if (accessMarkings) {
+    // Live @mdn-foundry/engine runtime: ONLY principals holding SEALED_HOLDOUT or FOLD_VALIDATION clearance
+    // (operator & independent-evaluator in roles.json) may receive containmentAudit counts.
+    return accessMarkings.some((m) => RESTRICTED_MARKINGS_QUERY.has(m));
+  }
+  const p = context?.principal;
+  if (!p || typeof p !== 'object') return false;
+  const pMarkings = Array.isArray(p.markings) ? p.markings : [];
+  if (pMarkings.some((m) => RESTRICTED_MARKINGS_QUERY.has(m))) return true;
+  const actor = String(p.role ?? p.subject ?? p.actorOwner ?? p.owner ?? '').trim().toLowerCase();
+  return actor === 'operator' || actor === 'independent-evaluator';
+}
 
 function parseStrictIsoMsKnowledgeQuery(raw) {
   if (typeof raw !== 'string') return Number.NaN;
@@ -873,107 +891,123 @@ function roundKnowledgeNum(val, decimals = 6) {
   return Math.round(val * factor) / factor;
 }
 
+function readTimestampFieldKnowledgeQuery(props, fieldPath) {
+  if (!props || typeof props !== 'object') return undefined;
+  if (!fieldPath.includes('.')) return props[fieldPath];
+  let cur = props;
+  for (const seg of fieldPath.split('.')) {
+    if (!cur || typeof cur !== 'object') return undefined;
+    cur = cur[seg];
+  }
+  return cur;
+}
+
+function evaluateExhaustivePitTimestampsQuery(props, { requiredAny = [], requiredAll = [], checkAll = [], missingReason = 'missing_timestamp' }, asOfMs) {
+  let maxMs = Number.NEGATIVE_INFINITY;
+  const presentSet = new Set();
+
+  for (const field of checkAll) {
+    const raw = readTimestampFieldKnowledgeQuery(props, field);
+    if (raw === undefined || raw === null) continue;
+    const ms = parseStrictIsoMsKnowledgeQuery(raw);
+    if (!Number.isFinite(ms)) {
+      return { ok: false, reason: `unparseable_${field.replace(/\./g, '_')}_timestamp`, knownAtMs: Number.NaN, knownAtIso: null };
+    }
+    if (ms > asOfMs) {
+      return { ok: false, reason: `future_${field.replace(/\./g, '_')}_after_as_of`, knownAtMs: ms, knownAtIso: raw };
+    }
+    presentSet.add(field);
+    if (ms > maxMs) maxMs = ms;
+  }
+
+  for (const reqField of requiredAll) {
+    if (!presentSet.has(reqField)) {
+      return { ok: false, reason: `missing_${reqField.replace(/\./g, '_')}`, knownAtMs: Number.NaN, knownAtIso: null };
+    }
+  }
+  if (requiredAny.length > 0 && !requiredAny.some((f) => presentSet.has(f))) {
+    return { ok: false, reason: missingReason, knownAtMs: Number.NaN, knownAtIso: null };
+  }
+  if (!Number.isFinite(maxMs)) {
+    return { ok: false, reason: missingReason, knownAtMs: Number.NaN, knownAtIso: null };
+  }
+  return { ok: true, reason: null, knownAtMs: maxMs, knownAtIso: new Date(maxMs).toISOString() };
+}
+
 function resolvePitTimestampKnowledgeQuery(nodeType, props, asOfMs) {
   if (!props || typeof props !== 'object') {
     return { ok: false, reason: 'missing_properties', knownAtMs: Number.NaN, knownAtIso: null };
   }
-  const checkPresent = (val, label) => {
-    if (val === undefined || val === null) return { present: false, ok: true, ms: Number.NaN, iso: null };
-    const ms = parseStrictIsoMsKnowledgeQuery(val);
-    if (!Number.isFinite(ms)) {
-      return { present: true, ok: false, reason: `unparseable_${label}_timestamp`, ms: Number.NaN, iso: null };
-    }
-    if (ms > asOfMs) {
-      return { present: true, ok: false, reason: `future_${label}_after_as_of`, ms, iso: val };
-    }
-    return { present: true, ok: true, ms, iso: new Date(ms).toISOString() };
-  };
 
   if (nodeType === 'ValidationSplit') {
-    const k = checkPresent(props.knownAt ?? props.createdAt, 'knownAt');
-    if (!k.present) return { ok: false, reason: 'missing_timestamp', knownAtMs: Number.NaN, knownAtIso: null };
-    if (!k.ok) return { ok: false, reason: k.reason, knownAtMs: k.ms, knownAtIso: k.iso };
-    const rt = checkPresent(props.rangeTo, 'rangeTo');
-    if (!rt.present) return { ok: false, reason: 'missing_split_range_to', knownAtMs: Number.NaN, knownAtIso: null };
-    if (!rt.ok) return { ok: false, reason: rt.reason, knownAtMs: rt.ms, knownAtIso: rt.iso };
-    const effMs = Math.max(k.ms, rt.ms);
-    return { ok: true, reason: null, knownAtMs: effMs, knownAtIso: new Date(effMs).toISOString() };
+    return evaluateExhaustivePitTimestampsQuery(props, {
+      requiredAny: ['knownAt', 'createdAt'],
+      requiredAll: ['rangeTo'],
+      checkAll: ['knownAt', 'createdAt', 'rangeFrom', 'rangeTo'],
+      missingReason: 'missing_timestamp',
+    }, asOfMs);
   }
 
   if (nodeType === 'Study') {
-    const k = checkPresent(props.knownAt ?? props.createdAt, 'knownAt');
-    if (!k.present) return { ok: false, reason: 'missing_timestamp', knownAtMs: Number.NaN, knownAtIso: null };
-    if (!k.ok) return { ok: false, reason: k.reason, knownAtMs: k.ms, knownAtIso: k.iso };
-    const pt = checkPresent(props.periodTo, 'periodTo');
-    if (pt.present && !pt.ok) return { ok: false, reason: pt.reason, knownAtMs: pt.ms, knownAtIso: pt.iso };
-    const effMs = pt.present ? Math.max(k.ms, pt.ms) : k.ms;
-    return { ok: true, reason: null, knownAtMs: effMs, knownAtIso: new Date(effMs).toISOString() };
+    return evaluateExhaustivePitTimestampsQuery(props, {
+      requiredAny: ['knownAt', 'createdAt'],
+      checkAll: ['knownAt', 'createdAt', 'periodFrom', 'periodTo'],
+      missingReason: 'missing_timestamp',
+    }, asOfMs);
   }
 
   if (nodeType === 'EvaluationReport') {
-    const k = checkPresent(props.knownAt, 'knownAt');
-    const ev = checkPresent(props.evaluatedAt, 'evaluatedAt');
-    if (!k.present && !ev.present) {
-      return { ok: false, reason: 'missing_timestamp', knownAtMs: Number.NaN, knownAtIso: null };
-    }
-    if (k.present && !k.ok) return { ok: false, reason: k.reason, knownAtMs: k.ms, knownAtIso: k.iso };
-    if (ev.present && !ev.ok) return { ok: false, reason: ev.reason, knownAtMs: ev.ms, knownAtIso: ev.iso };
-    const effMs = Math.max(k.present ? k.ms : Number.NEGATIVE_INFINITY, ev.present ? ev.ms : Number.NEGATIVE_INFINITY);
-    return { ok: true, reason: null, knownAtMs: effMs, knownAtIso: new Date(effMs).toISOString() };
+    return evaluateExhaustivePitTimestampsQuery(props, {
+      requiredAny: ['knownAt', 'evaluatedAt', 'createdAt'],
+      checkAll: ['knownAt', 'evaluatedAt', 'createdAt'],
+      missingReason: 'missing_timestamp',
+    }, asOfMs);
   }
 
   if (nodeType === 'PlaybookProgram') {
-    const k = checkPresent(props.knownAt ?? props.createdAt, 'knownAt');
-    if (!k.present) return { ok: false, reason: 'missing_timestamp', knownAtMs: Number.NaN, knownAtIso: null };
-    if (!k.ok) return { ok: false, reason: k.reason, knownAtMs: k.ms, knownAtIso: k.iso };
-    return { ok: true, reason: null, knownAtMs: k.ms, knownAtIso: k.iso };
+    return evaluateExhaustivePitTimestampsQuery(props, {
+      requiredAny: ['knownAt', 'createdAt'],
+      checkAll: ['knownAt', 'createdAt'],
+      missingReason: 'missing_timestamp',
+    }, asOfMs);
   }
 
   if (nodeType === 'DecisionObservation') {
-    const obs = checkPresent(props.observedAt, 'observedAt');
-    if (!obs.present) return { ok: false, reason: 'missing_timestamp', knownAtMs: Number.NaN, knownAtIso: null };
-    if (!obs.ok) return { ok: false, reason: obs.reason, knownAtMs: obs.ms, knownAtIso: obs.iso };
-    const k = checkPresent(props.knownAt, 'knownAt');
-    if (k.present && !k.ok) return { ok: false, reason: k.reason, knownAtMs: k.ms, knownAtIso: k.iso };
-    const effMs = k.present ? Math.max(obs.ms, k.ms) : obs.ms;
-    return { ok: true, reason: null, knownAtMs: effMs, knownAtIso: new Date(effMs).toISOString() };
+    return evaluateExhaustivePitTimestampsQuery(props, {
+      requiredAll: ['observedAt'],
+      checkAll: ['observedAt', 'knownAt', 'createdAt'],
+      missingReason: 'missing_timestamp',
+    }, asOfMs);
   }
 
   if (nodeType === 'DecisionLog') {
-    const ver = checkPresent(props.outcome?.reviewedAt ?? props.verifiedAt, 'verifiedAt');
-    if (!ver.present) return { ok: false, reason: 'missing_verification_timestamp', knownAtMs: Number.NaN, knownAtIso: null };
-    if (!ver.ok) return { ok: false, reason: ver.reason, knownAtMs: ver.ms, knownAtIso: ver.iso };
-    const appr = checkPresent(props.approvedAt, 'approvedAt');
-    if (appr.present && !appr.ok) return { ok: false, reason: appr.reason, knownAtMs: appr.ms, knownAtIso: appr.iso };
-    const dec = checkPresent(props.decidedAt, 'decidedAt');
-    if (dec.present && !dec.ok) return { ok: false, reason: dec.reason, knownAtMs: dec.ms, knownAtIso: dec.iso };
-    const effMs = Math.max(
-      ver.ms,
-      appr.present ? appr.ms : Number.NEGATIVE_INFINITY,
-      dec.present ? dec.ms : Number.NEGATIVE_INFINITY,
-    );
-    return { ok: true, reason: null, knownAtMs: effMs, knownAtIso: new Date(effMs).toISOString() };
+    return evaluateExhaustivePitTimestampsQuery(props, {
+      requiredAny: ['outcome.reviewedAt', 'verifiedAt'],
+      checkAll: ['outcome.reviewedAt', 'verifiedAt', 'knownAt', 'approvedAt', 'decidedAt'],
+      missingReason: 'missing_verification_timestamp',
+    }, asOfMs);
   }
 
   if (nodeType === 'LearningDirective') {
-    const rec = checkPresent(props.recordedAt ?? props.createdAt, 'recordedAt');
-    if (!rec.present) return { ok: false, reason: 'missing_timestamp', knownAtMs: Number.NaN, knownAtIso: null };
-    if (!rec.ok) return { ok: false, reason: rec.reason, knownAtMs: rec.ms, knownAtIso: rec.iso };
-    const k = checkPresent(props.knownAt, 'knownAt');
-    if (k.present && !k.ok) return { ok: false, reason: k.reason, knownAtMs: k.ms, knownAtIso: k.iso };
-    const effMs = k.present ? Math.max(rec.ms, k.ms) : rec.ms;
-    return { ok: true, reason: null, knownAtMs: effMs, knownAtIso: new Date(effMs).toISOString() };
+    return evaluateExhaustivePitTimestampsQuery(props, {
+      requiredAny: ['recordedAt', 'createdAt'],
+      checkAll: ['recordedAt', 'knownAt', 'createdAt'],
+      missingReason: 'missing_timestamp',
+    }, asOfMs);
   }
 
   return { ok: false, reason: `unsupported_node_type:${nodeType}`, knownAtMs: Number.NaN, knownAtIso: null };
 }
 
-function classifyProvenanceTagKnowledgeQuery({ ids = [], texts = [], evidence = null, isFailure = false } = {}) {
+function classifyProvenanceTagKnowledgeQuery({ ids = [], texts = [], evidence = null, explicitProvenanceTag = null, isFailure = false } = {}) {
+  if (explicitProvenanceTag === 'synthetic_counterexample' || explicitProvenanceTag === 'synthetic_fixture') {
+    return explicitProvenanceTag;
+  }
   if (evidence === 'synthetic') {
     return isFailure ? 'synthetic_counterexample' : 'synthetic_fixture';
   }
   const blob = [...ids, ...texts].filter((v) => typeof v === 'string' && v.length > 0).join(' ');
-  if (SYNTHETIC_MARKER_RE_KN.test(blob)) {
+  if (SYNTHETIC_STRUCTURED_MARKER_RE_KN.test(blob)) {
     return isFailure ? 'synthetic_counterexample' : 'synthetic_fixture';
   }
   return 'historical_verified';
@@ -1039,7 +1073,7 @@ function extractArmTokensKnowledgeQuery(texts = [], strategyConfigJson = null) {
 
 async function collectPitPermittedKnowledgePoolQuery(
   objects,
-  { asOfMs, paradigm = null, datasetFamily = null, scope = null } = {},
+  { asOfMs, wallNowMs = Date.now(), paradigm = null, datasetFamily = null, scope = null } = {},
 ) {
   const [allStudies, allSplits, allPrograms, allEvals, allDecisions, allObservations, allDirectives] = await Promise.all([
     queryAll(objects, { type: 'Study' }),
@@ -1062,10 +1096,28 @@ async function collectPitPermittedKnowledgePoolQuery(
 
   const splitById = new Map();
   const splitsByStudyId = new Map();
+  // Decouple boundary structural integrity & wall-clock freshness (`wallNowMs`) from historical PIT `asOfMs`!
+  // Routine refreshed boundary projections generated after a historical `asOf` remain valid for historical PIT queries,
+  // while expired/missing/corrupted boundary projections ALWAYS fail closed even when querying a past `asOf`!
   const {
     digests: boundaryRestrictedDigests,
     hasCorruptedProjection: hasCorruptedBoundaryProjection,
-  } = collectVerifiedBoundaryRestrictedDigests(allSplits, { nowMs: asOfMs });
+  } = collectVerifiedBoundaryRestrictedDigests(allSplits, { nowMs: wallNowMs });
+  const allActiveBoundarySummary = collectAllActiveDynamicBoundaryWindows(allSplits, { nowMs: wallNowMs });
+  const boundaryStatusByFamily = new Map();
+  const isFamilyBoundaryOk = (famRaw) => {
+    const fam = typeof famRaw === 'string' && famRaw.trim() ? famRaw.trim() : '';
+    if (!fam) return false;
+    if (!boundaryStatusByFamily.has(fam)) {
+      boundaryStatusByFamily.set(fam, resolveDatasetBoundaryProjection(fam, allSplits, { nowMs: wallNowMs }).ok);
+    }
+    return boundaryStatusByFamily.get(fam);
+  };
+  const queriedFamilyBoundaryBroken = Boolean(datasetFamily && !isFamilyBoundaryOk(datasetFamily));
+  const globalBoundaryUnavailable = hasCorruptedBoundaryProjection
+    || queriedFamilyBoundaryBroken
+    || (!datasetFamily && allActiveBoundarySummary.activeProjectionCount === 0);
+
   const restrictedReferenceIds = new Set([...QUARANTINED_STUDY_IDS_QUERY, ...QUARANTINED_SPLIT_IDS_QUERY]);
 
   const permittedSplitById = new Map();
@@ -1088,18 +1140,27 @@ async function collectPitPermittedKnowledgePoolQuery(
     }
   }
 
-  // Stage 1A: Filter ValidationSplits (containment + dynamic boundary projection + PIT knownAt & rangeTo <= asOf)
+  // Stage 1A: Filter ValidationSplits (containment + wall-clock dynamic boundary projection + PIT <= asOf)
   for (const sp of allSplits) {
     const sid = sp.ref?.id ?? sp.properties?.splitId;
     if (!sid) continue;
     const p = sp.properties ?? {};
     if (p.role === 'boundary_projection') continue;
+    if (globalBoundaryUnavailable) {
+      rejectedSplits.push({
+        splitId: sid,
+        reason: hasCorruptedBoundaryProjection
+          ? 'corrupted_boundary_projection'
+          : 'queried_dataset_family_boundary_unavailable',
+      });
+      continue;
+    }
     const pit = resolvePitTimestampKnowledgeQuery('ValidationSplit', p, asOfMs);
     if (!pit.ok) {
       rejectedSplits.push({ splitId: sid, reason: `pit:${pit.reason}` });
       continue;
     }
-    const verdict = classifyResearchSplitEligibilityQuery(sid, p.studyRef, splitById, allSplits, studyFamilyById, { nowMs: asOfMs });
+    const verdict = classifyResearchSplitEligibilityQuery(sid, p.studyRef, splitById, allSplits, studyFamilyById, { nowMs: wallNowMs });
     if (!verdict.permitted) {
       rejectedSplits.push({ splitId: sid, reason: verdict.reason });
       continue;
@@ -1128,6 +1189,15 @@ async function collectPitPermittedKnowledgePoolQuery(
     if (!sid) continue;
     if (paradigm && p.paradigm !== paradigm) continue;
     if (datasetFamily && p.datasetFamily !== datasetFamily) continue;
+    if (globalBoundaryUnavailable) {
+      rejectedStudies.push({
+        studyId: sid,
+        reason: hasCorruptedBoundaryProjection
+          ? 'corrupted_boundary_projection'
+          : 'queried_dataset_family_boundary_unavailable',
+      });
+      continue;
+    }
     if (hasRestrictedMarkingQuery(p)) {
       restrictedReferenceIds.add(sid);
       rejectedStudies.push({ studyId: sid, reason: 'restricted_marking' });
@@ -1193,7 +1263,7 @@ async function collectPitPermittedKnowledgePoolQuery(
         rejectedStudies.push({ studyId: sid, reason: 'missing_splits_and_valid_dataset_window' });
         continue;
       }
-      const studyBoundaryRes = resolveDatasetBoundaryProjection(studyDsFam, allSplits, { nowMs: asOfMs });
+      const studyBoundaryRes = resolveDatasetBoundaryProjection(studyDsFam, allSplits, { nowMs: wallNowMs });
       if (!studyBoundaryRes.ok) {
         rejectedStudies.push({ studyId: sid, reason: studyBoundaryRes.reason });
         continue;
@@ -1274,7 +1344,7 @@ async function collectPitPermittedKnowledgePoolQuery(
     }
     const splitEntry = ep.splitRef ? permittedSplitById.get(ep.splitRef) : null;
     if (!splitEntry || splitEntry.studyRef !== ep.studyRef) {
-      const spVerdict = classifyResearchSplitEligibilityQuery(ep.splitRef, ep.studyRef, splitById, allSplits, studyFamilyById, { nowMs: asOfMs });
+      const spVerdict = classifyResearchSplitEligibilityQuery(ep.splitRef, ep.studyRef, splitById, allSplits, studyFamilyById, { nowMs: wallNowMs });
       if (!spVerdict.permitted) restrictedReferenceIds.add(eid);
       rejectedReports.push({ reportId: eid, reason: spVerdict.permitted ? 'split_not_known_at_as_of_or_study_mismatch' : spVerdict.reason });
       continue;
@@ -1579,19 +1649,10 @@ async function collectPitPermittedKnowledgePoolQuery(
     rejectedObservations.push({ observationId: oid, reason });
   }
 
-  // Stage 1F: Filter LearningDirectives (zero markings + zero leak + zero restricted digest + valid boundary + PIT <= asOf)
+  // Stage 1F: Filter LearningDirectives (zero markings + zero leak + zero restricted digest + valid wall-clock boundary + PIT <= asOf)
   const permittedDirectiveById = new Map();
   const rejectedDirectives = [];
   const restrictedIdList = [...restrictedReferenceIds].filter((id) => typeof id === 'string' && id.length >= 6);
-  const boundaryStatusByFamily = new Map();
-  const isFamilyBoundaryOk = (famRaw) => {
-    const fam = typeof famRaw === 'string' && famRaw.trim() ? famRaw.trim() : '';
-    if (!fam) return false;
-    if (!boundaryStatusByFamily.has(fam)) {
-      boundaryStatusByFamily.set(fam, resolveDatasetBoundaryProjection(fam, allSplits, { nowMs: asOfMs }).ok);
-    }
-    return boundaryStatusByFamily.get(fam);
-  };
   const studyIdList = [...studyById.keys()].filter((sid) => typeof sid === 'string' && sid.length >= 6);
   const evalStudyEntries = [];
   for (const ev of allEvals) {
@@ -1614,8 +1675,13 @@ async function collectPitPermittedKnowledgePoolQuery(
       rejectedDirectives.push({ directiveId: id, reason: 'marked_compartment_directive' });
       continue;
     }
-    if (hasCorruptedBoundaryProjection) {
-      rejectedDirectives.push({ directiveId: id, reason: 'corrupted_boundary_projection_fail_closed' });
+    if (globalBoundaryUnavailable) {
+      rejectedDirectives.push({
+        directiveId: id,
+        reason: hasCorruptedBoundaryProjection
+          ? 'corrupted_boundary_projection_fail_closed'
+          : 'missing_or_expired_boundary_projection_fail_closed',
+      });
       continue;
     }
     const pit = resolvePitTimestampKnowledgeQuery('LearningDirective', p, asOfMs);
@@ -5637,7 +5703,8 @@ export const queries = {
     };
   }),
 
-  QueryResearchKnowledgeNetwork: scenarioSafe(async (input = {}, { objects }) => {
+  QueryResearchKnowledgeNetwork: scenarioSafe(async (input = {}, context = {}) => {
+    const { objects } = context ?? {};
     const {
       asOf = null,
       queryText = '',
@@ -5647,7 +5714,7 @@ export const queries = {
       scope = null,
       topK: rawTopK = 10,
       maxHops: rawMaxHops = 3,
-      includeContainmentAudit = true,
+      includeContainmentAudit = false,
     } = input ?? {};
 
     // Fail-closed PIT requirement: asOf MUST be an explicit valid ISO-8601 UTC/offset timestamp!
@@ -5659,13 +5726,15 @@ export const queries = {
     const topK = Math.max(1, Math.min(50, Number.isFinite(Number(rawTopK)) ? Math.floor(Number(rawTopK)) : 10));
     const maxHops = Math.max(1, Math.min(4, Number.isFinite(Number(rawMaxHops)) ? Math.floor(Number(rawMaxHops)) : 3));
     const effQueryText = typeof queryText === 'string' ? queryText.trim() : '';
+    const allowContainmentAudit = Boolean(includeContainmentAudit) && isPrivilegedAuditPrincipalQuery(context);
 
     // =========================================================================
-    // STAGE 1: STRICT PRE-FILTER (Permissions + MAC + Split/Dynamic Boundary
-    //          + pre_all_costs Lineage + Strict PIT asOf) BEFORE ANY SCORING OR HOPS!
+    // STAGE 1: STRICT PRE-FILTER (Permissions + MAC + Wall-Clock Dynamic Boundary
+    //          + pre_all_costs Lineage + Strict Exhaustive PIT asOf) BEFORE ANY SCORING OR HOPS!
     // =========================================================================
     const pool = await collectPitPermittedKnowledgePoolQuery(objects, {
       asOfMs,
+      wallNowMs: Date.now(),
       paradigm,
       datasetFamily,
       scope,
@@ -6070,20 +6139,142 @@ export const queries = {
       return out;
     };
 
-    const expandEvidencePathsFromSeed = (seedType, seedId) => {
-      if (!isNodePermitted(seedType, seedId)) return [];
-      const seedMeta = getPermittedNodeMeta(seedType, seedId);
-      const seedKey = `${seedType}:${seedId}`;
-      const paths = [];
-      const MAX_PATHS_PER_SEED = 16;
+    const allPathsById = new Map();
+    const expandedPathIdsBySeed = new Map();
+    const MAX_PATHS_PER_SEED = 12;
+    const MAX_GLOBAL_PATHS = 128;
 
-      const dfs = (curType, curId, depth, visitedKeys, hops) => {
-        if (paths.length >= MAX_PATHS_PER_SEED) return;
-        const neighbors = getCandidateNeighbors(curType, curId);
+    const interleaveNeighborsByEdge = (neighbors) => {
+      const buckets = new Map();
+      const order = [];
+      for (const nb of neighbors) {
+        let arr = buckets.get(nb.edge);
+        if (!arr) {
+          arr = [];
+          buckets.set(nb.edge, arr);
+          order.push(nb.edge);
+        }
+        arr.push(nb);
+      }
+      const interleaved = [];
+      let round = 0;
+      let added = true;
+      while (added) {
+        added = false;
+        for (const edge of order) {
+          const arr = buckets.get(edge);
+          if (round < arr.length) {
+            interleaved.push(arr[round]);
+            added = true;
+          }
+        }
+        round += 1;
+      }
+      return interleaved;
+    };
+
+    const expandEvidencePathsFromSeed = (seedType, seedId) => {
+      const seedKey = `${seedType}:${seedId}`;
+      if (expandedPathIdsBySeed.has(seedKey)) {
+        return expandedPathIdsBySeed.get(seedKey);
+      }
+      if (!isNodePermitted(seedType, seedId)) {
+        expandedPathIdsBySeed.set(seedKey, []);
+        return [];
+      }
+      const seedMeta = getPermittedNodeMeta(seedType, seedId);
+      const seedPathIds = [];
+      // Bounded BFS with per-edge-type round-robin interleaving and per-first-hop-edge quota
+      // so dense relations (`decisionLogs`/`evaluations`) can NEVER starve `programs`, `splits`, or `addressedDirectives`.
+      const depth0Raw = getCandidateNeighbors(seedType, seedId);
+      const depth0PermittedByEdge = new Map();
+      for (const nb of depth0Raw) {
+        const nbKey = `${nb.toType}:${nb.toId}`;
+        if (nbKey === seedKey) continue;
+        if (!isNodePermitted(nb.toType, nb.toId)) {
+          blockedHopCount += 1;
+          continue;
+        }
+        const nbMeta = getPermittedNodeMeta(nb.toType, nb.toId);
+        if (!nbMeta || nbMeta.knownAtMs > asOfMs) {
+          blockedHopCount += 1;
+          continue;
+        }
+        let bucket = depth0PermittedByEdge.get(nb.edge);
+        if (!bucket) { bucket = []; depth0PermittedByEdge.set(nb.edge, bucket); }
+        bucket.push({ nb, nbKey, nbMeta });
+      }
+      const distinctFirstEdges = [...depth0PermittedByEdge.keys()].sort((a, b) => a.localeCompare(b, 'en'));
+      const perFirstEdgeQuota = distinctFirstEdges.length > 1
+        ? Math.max(2, Math.floor(MAX_PATHS_PER_SEED / distinctFirstEdges.length))
+        : MAX_PATHS_PER_SEED;
+      const pathsRecordedByFirstEdge = new Map();
+
+      const recordCompletedPath = (hops) => {
+        if (hops.length === 0 || seedPathIds.length >= MAX_PATHS_PER_SEED || allPathsById.size >= MAX_GLOBAL_PATHS) {
+          return false;
+        }
+        const firstEdge = hops[0].edge;
+        const used = pathsRecordedByFirstEdge.get(firstEdge) ?? 0;
+        if (used >= perFirstEdgeQuota) return false;
+        const terminal = hops[hops.length - 1];
+        const pathId = `${seedKey}->${hops.map((h) => `${h.edge}:${h.to.type}:${h.to.id}`).join('->')}`;
+        if (!allPathsById.has(pathId)) {
+          allPathsById.set(pathId, {
+            pathId,
+            seed: { type: seedType, id: seedId, knownAt: seedMeta.knownAtIso },
+            hopCount: hops.length,
+            terminal: { type: terminal.to.type, id: terminal.to.id, knownAt: terminal.knownAt },
+            hops,
+            allHopsPitVerified: true,
+            allHopsContainmentVerified: true,
+          });
+        }
+        if (!seedPathIds.includes(pathId)) {
+          seedPathIds.push(pathId);
+          pathsRecordedByFirstEdge.set(firstEdge, used + 1);
+          return true;
+        }
+        return false;
+      };
+
+      const queue = [];
+      // Round-robin enqueue depth-1 states across distinct edge types (bounded per edge)
+      for (let round = 0; round < perFirstEdgeQuota; round += 1) {
+        for (const edge of distinctFirstEdges) {
+          const bucket = depth0PermittedByEdge.get(edge);
+          if (!bucket || round >= bucket.length) continue;
+          const { nb, nbKey, nbMeta } = bucket[round];
+          const firstHop = {
+            hop: 1,
+            from: { type: seedType, id: seedId },
+            edge: nb.edge,
+            linkType: nb.linkType,
+            to: { type: nb.toType, id: nb.toId },
+            knownAt: nbMeta.knownAtIso,
+            pitVerified: true,
+            containmentVerified: true,
+            evidenceDigest: nbMeta.evidenceDigest ?? null,
+          };
+          const nextVisited = new Set([seedKey, nbKey]);
+          if (maxHops === 1) {
+            recordCompletedPath([firstHop]);
+          } else {
+            queue.push({ curType: nb.toType, curId: nb.toId, depth: 1, visitedKeys: nextVisited, hops: [firstHop] });
+          }
+        }
+      }
+
+      while (queue.length > 0 && seedPathIds.length < MAX_PATHS_PER_SEED && allPathsById.size < MAX_GLOBAL_PATHS) {
+        const { curType, curId, depth, visitedKeys, hops } = queue.shift();
+        const firstEdge = hops[0].edge;
+        if ((pathsRecordedByFirstEdge.get(firstEdge) ?? 0) >= perFirstEdgeQuota) continue;
+        const neighbors = interleaveNeighborsByEdge(getCandidateNeighbors(curType, curId));
         let extended = false;
         if (depth < maxHops) {
           for (const nb of neighbors) {
-            if (paths.length >= MAX_PATHS_PER_SEED) break;
+            if (seedPathIds.length >= MAX_PATHS_PER_SEED || allPathsById.size >= MAX_GLOBAL_PATHS) break;
+            if ((pathsRecordedByFirstEdge.get(firstEdge) ?? 0) >= perFirstEdgeQuota) break;
             const nbKey = `${nb.toType}:${nb.toId}`;
             if (visitedKeys.has(nbKey)) continue;
             // MANDATORY PER-HOP STAGE-1 GATE: NEVER traverse through restricted, contaminated, or future nodes!
@@ -6108,42 +6299,31 @@ export const queries = {
               containmentVerified: true,
               evidenceDigest: nbMeta.evidenceDigest ?? null,
             };
+            const nextHops = [...hops, nextHop];
             const nextVisited = new Set(visitedKeys);
             nextVisited.add(nbKey);
-            dfs(nb.toType, nb.toId, depth + 1, nextVisited, [...hops, nextHop]);
+            if (depth + 1 === maxHops) {
+              recordCompletedPath(nextHops);
+            } else {
+              queue.push({ curType: nb.toType, curId: nb.toId, depth: depth + 1, visitedKeys: nextVisited, hops: nextHops });
+            }
           }
         }
-        if ((!extended || depth === maxHops) && hops.length > 0) {
-          const terminal = hops[hops.length - 1];
-          paths.push({
-            pathId: `${seedKey}->${hops.map((h) => `${h.edge}:${h.to.type}:${h.to.id}`).join('->')}`,
-            seed: { type: seedType, id: seedId, knownAt: seedMeta.knownAtIso },
-            hopCount: hops.length,
-            terminal: { type: terminal.to.type, id: terminal.to.id, knownAt: terminal.knownAt },
-            hops,
-            allHopsPitVerified: true,
-            allHopsContainmentVerified: true,
-          });
+        if (!extended) {
+          recordCompletedPath(hops);
         }
-      };
-
-      dfs(seedType, seedId, 0, new Set([seedKey]), []);
-      return paths;
-    };
-
-    const allPathsById = new Map();
-    const registerPaths = (paths) => {
-      for (const p of paths) {
-        if (!allPathsById.has(p.pathId)) allPathsById.set(p.pathId, p);
       }
-      return paths;
+
+      seedPathIds.sort((a, b) => a.localeCompare(b, 'en'));
+      expandedPathIdsBySeed.set(seedKey, seedPathIds);
+      return seedPathIds;
     };
 
     // =========================================================================
     // DIMENSION 1: Similar Hypotheses & Historical Failures
     // =========================================================================
     const similarHypotheses = topKRanked.map((item) => {
-      const paths = registerPaths(expandEvidencePathsFromSeed(item.nodeType, item.nodeId));
+      const evidencePathIds = expandEvidencePathsFromSeed(item.nodeType, item.nodeId);
       return {
         nodeType: item.nodeType,
         nodeId: item.nodeId,
@@ -6160,7 +6340,7 @@ export const queries = {
         structuralAlignment: item.structuralAlignment,
         matchedTerms: item.matchedTerms,
         matchedAxes: item.matchedAxes,
-        evidencePaths: paths,
+        evidencePathIds,
       };
     });
 
@@ -6191,7 +6371,7 @@ export const queries = {
       seenEvalOrDecCanonical.add(dec.evaluationReportRef);
 
       const scored = scoreByDocKey.get(`DecisionLog:${dec.decisionId}`);
-      const paths = registerPaths(expandEvidencePathsFromSeed('DecisionLog', dec.decisionId));
+      const evidencePathIds = expandEvidencePathsFromSeed('DecisionLog', dec.decisionId);
       const isFailure = dec.assessment === 'refuted' || ep.conclusion === 'does_not_meet';
       const provenanceTag = classifyProvenanceTagKnowledgeQuery({
         ids: [dec.decisionId, dec.studyRef, dec.evaluationReportRef],
@@ -6232,7 +6412,7 @@ export const queries = {
         appliesWhen: dp.outcome?.appliesWhen ?? null,
         evidenceDigest: dec.evidenceDigest,
         similarityScore: scored?.similarityScore ?? 0,
-        evidencePaths: paths,
+        evidencePathIds,
       };
 
       if (dec.assessment === 'supported' && ep.conclusion === 'meets_objectives') {
@@ -6260,7 +6440,7 @@ export const queries = {
           netReturnBps: baseRecord.metrics.meanNetBps,
           totalCostBps: baseRecord.metrics.totalCostBps,
           similarityScore: scored?.similarityScore ?? 0,
-          evidencePaths: paths,
+          evidencePathIds,
         });
       }
     }
@@ -6283,7 +6463,7 @@ export const queries = {
       const em = ep.metrics ?? {};
       const cb = ep.costBreakdown ?? {};
       const scored = scoreByDocKey.get(`EvaluationReport:${rep.reportId}`);
-      const paths = registerPaths(expandEvidencePathsFromSeed('EvaluationReport', rep.reportId));
+      const evidencePathIds = expandEvidencePathsFromSeed('EvaluationReport', rep.reportId);
       const isFailure = ep.conclusion === 'does_not_meet';
       const provenanceTag = classifyProvenanceTagKnowledgeQuery({
         ids: [rep.reportId, rep.studyRef],
@@ -6323,7 +6503,7 @@ export const queries = {
         appliesWhen: sp.datasetFamily ? `${sp.paradigm ?? 'unknown'} ${sp.datasetFamily} ${rep.splitRole}` : null,
         evidenceDigest: rep.evidenceDigest,
         similarityScore: scored?.similarityScore ?? 0,
-        evidencePaths: paths,
+        evidencePathIds,
       };
 
       if (ep.conclusion === 'meets_objectives') {
@@ -6351,7 +6531,7 @@ export const queries = {
           netReturnBps: baseRecord.metrics.meanNetBps,
           totalCostBps: baseRecord.metrics.totalCostBps,
           similarityScore: scored?.similarityScore ?? 0,
-          evidencePaths: paths,
+          evidencePathIds,
         });
       }
     }
@@ -6366,7 +6546,7 @@ export const queries = {
     for (const dir of sortedDirectives) {
       const p = dir.doc.properties ?? {};
       const scored = scoreByDocKey.get(`LearningDirective:${dir.directiveId}`);
-      const paths = registerPaths(expandEvidencePathsFromSeed('LearningDirective', dir.directiveId));
+      const evidencePathIds = expandEvidencePathsFromSeed('LearningDirective', dir.directiveId);
       const provenanceTag = classifyProvenanceTagKnowledgeQuery({
         ids: [dir.directiveId],
         texts: [p.title, p.summary, p.falsifiedClaim],
@@ -6394,7 +6574,7 @@ export const queries = {
         appliesWhen: p.scope ?? null,
         evidenceDigest: null,
         similarityScore: scored?.similarityScore ?? 0,
-        evidencePaths: paths,
+        evidencePathIds,
       });
       historicalFailures.push({
         failureId: `LearningDirective:${dir.directiveId}`,
@@ -6411,12 +6591,13 @@ export const queries = {
         netReturnBps: null,
         totalCostBps: null,
         similarityScore: scored?.similarityScore ?? 0,
-        evidencePaths: paths,
+        evidencePathIds,
       });
     }
 
     // =========================================================================
-    // DIMENSION 3: Applicable Market Conditions & Epistemic Uncertainty (ZERO fabrication!)
+    // DIMENSION 3: Applicable Market Conditions & Epistemic Uncertainty (ZERO fabrication,
+    //              strictly isolated from synthetic counter-example inflation!)
     // =========================================================================
     const condParadigms = new Set();
     const condFamilies = new Set();
@@ -6428,6 +6609,10 @@ export const queries = {
     let missingApplicableRegimesCount = 0;
     let missingTargetUnderlyingsCount = 0;
     let missingAppliesWhenCount = 0;
+    let historicalMissingApplicableRegimesCount = 0;
+    let historicalMissingTargetUnderlyingsCount = 0;
+    let historicalMissingAppliesWhenCount = 0;
+    let historicalProgramCount = 0;
 
     for (const st of pool.permittedStudyById.values()) {
       const p = st.doc.properties ?? {};
@@ -6446,18 +6631,35 @@ export const queries = {
     }
     for (const prog of pool.permittedProgramById.values()) {
       const pp = prog.doc.properties ?? {};
+      const progProv = scoreByDocKey.get(`PlaybookProgram:${prog.programId}`)?.provenanceTag ?? 'historical_verified';
+      const isHistProg = progProv === 'historical_verified';
+      if (isHistProg) historicalProgramCount += 1;
       if (pp.paradigm) condParadigms.add(pp.paradigm);
       const regs = Array.isArray(pp.applicableRegimes) ? pp.applicableRegimes.filter(Boolean) : [];
-      if (regs.length === 0) missingApplicableRegimesCount += 1;
-      else for (const r of regs) condRegimes.add(r);
+      if (regs.length === 0) {
+        missingApplicableRegimesCount += 1;
+        if (isHistProg) historicalMissingApplicableRegimesCount += 1;
+      } else {
+        for (const r of regs) condRegimes.add(r);
+      }
       const unds = Array.isArray(pp.targetUnderlyingRefs) ? pp.targetUnderlyingRefs.filter(Boolean) : [];
-      if (unds.length === 0) missingTargetUnderlyingsCount += 1;
-      else for (const u of unds) condUnderlyings.add(u);
+      if (unds.length === 0) {
+        missingTargetUnderlyingsCount += 1;
+        if (isHistProg) historicalMissingTargetUnderlyingsCount += 1;
+      } else {
+        for (const u of unds) condUnderlyings.add(u);
+      }
     }
     for (const dec of pool.permittedDecisionById.values()) {
+      const decProv = scoreByDocKey.get(`DecisionLog:${dec.decisionId}`)?.provenanceTag ?? 'historical_verified';
+      const isHistDec = decProv === 'historical_verified';
       const aw = dec.doc.properties?.outcome?.appliesWhen;
-      if (typeof aw === 'string' && aw.trim()) condAppliesWhen.add(aw.trim());
-      else missingAppliesWhenCount += 1;
+      if (typeof aw === 'string' && aw.trim()) {
+        condAppliesWhen.add(aw.trim());
+      } else {
+        missingAppliesWhenCount += 1;
+        if (isHistDec) historicalMissingAppliesWhenCount += 1;
+      }
     }
     for (const dir of pool.permittedDirectiveById.values()) {
       const sc = dir.doc.properties?.scope;
@@ -6485,56 +6687,76 @@ export const queries = {
     let historicalVerifiedSampleCount = 0;
     let syntheticCounterExampleCount = 0;
     let syntheticFixtureCount = 0;
-    let totalTrades = 0;
-    const countedTradeReportIds = new Set();
+    let historicalVerifiedTrades = 0;
+    let syntheticTrades = 0;
+    const countedHistTradeReportIds = new Set();
+    const countedSynthTradeReportIds = new Set();
 
     for (const item of quantitativeItems) {
-      if (item.provenanceTag === 'historical_verified') historicalVerifiedSampleCount += 1;
+      const isHist = item.provenanceTag === 'historical_verified';
+      if (isHist) historicalVerifiedSampleCount += 1;
       else if (item.provenanceTag === 'synthetic_counterexample') syntheticCounterExampleCount += 1;
       else syntheticFixtureCount += 1;
-      if (item.evaluationReportId && !countedTradeReportIds.has(item.evaluationReportId)) {
-        countedTradeReportIds.add(item.evaluationReportId);
-        if (typeof item.metrics?.tradeCount === 'number' && Number.isFinite(item.metrics.tradeCount)) {
-          totalTrades += item.metrics.tradeCount;
+
+      if (item.evaluationReportId && typeof item.metrics?.tradeCount === 'number' && Number.isFinite(item.metrics.tradeCount)) {
+        if (isHist) {
+          if (!countedHistTradeReportIds.has(item.evaluationReportId)) {
+            countedHistTradeReportIds.add(item.evaluationReportId);
+            historicalVerifiedTrades += item.metrics.tradeCount;
+          }
+        } else if (!countedSynthTradeReportIds.has(item.evaluationReportId)) {
+          countedSynthTradeReportIds.add(item.evaluationReportId);
+          syntheticTrades += item.metrics.tradeCount;
         }
       }
     }
 
+    const historicalSupporting = supportingEvidence.filter((s) => s.provenanceTag === 'historical_verified');
+    const historicalCounterExamples = counterExamples.filter((c) => c.provenanceTag === 'historical_verified');
+    const syntheticCounterExamplesList = counterExamples.filter((c) => c.provenanceTag !== 'historical_verified');
+    const historicalMissingMarketConditionCount = historicalMissingApplicableRegimesCount
+      + historicalMissingTargetUnderlyingsCount
+      + historicalMissingAppliesWhenCount;
     const missingMarketConditionCount = missingApplicableRegimesCount + missingTargetUnderlyingsCount + missingAppliesWhenCount;
+
     const metadataGaps = [];
     if (historicalVerifiedSampleCount === 0) metadataGaps.push('zero_historical_verified_quantitative_samples');
     else if (historicalVerifiedSampleCount < 5) metadataGaps.push('low_historical_verified_sample_count_lt_5');
-    if (totalTrades < 100) metadataGaps.push('low_aggregate_trade_count_lt_100');
-    if (pool.permittedProgramById.size === 0 || missingApplicableRegimesCount > 0) {
+    if (historicalVerifiedTrades < 100) metadataGaps.push('low_aggregate_trade_count_lt_100');
+    if (historicalProgramCount === 0 || historicalMissingApplicableRegimesCount > 0) {
       metadataGaps.push('missing_explicit_applicable_regimes_metadata');
     }
-    if (missingTargetUnderlyingsCount > 0) metadataGaps.push('missing_explicit_target_underlyings_metadata');
+    if (historicalMissingTargetUnderlyingsCount > 0) metadataGaps.push('missing_explicit_target_underlyings_metadata');
     if (syntheticCounterExampleCount > 0) metadataGaps.push('synthetic_counterexamples_separated_from_real_history');
 
-    // Deterministic epistemic uncertainty score in [0, 1]
+    // Deterministic epistemic uncertainty score in [0, 1] driven EXCLUSIVELY by historical_verified items!
     const sampleSparsity = 1 / (1 + historicalVerifiedSampleCount);
-    const tradeSparsity = 1 / (1 + totalTrades / 50);
-    const metadataPenalty = missingMarketConditionCount > 0 ? 0.15 : 0;
-    const conflictPenalty = (supportingEvidence.length > 0 && counterExamples.length > 0) ? 0.10 : 0;
+    const tradeSparsity = 1 / (1 + historicalVerifiedTrades / 50);
+    const metadataPenalty = historicalMissingMarketConditionCount > 0 ? 0.15 : 0;
+    const conflictPenalty = (historicalSupporting.length > 0 && historicalCounterExamples.length > 0) ? 0.10 : 0;
     const epistemicUncertainty = roundKnowledgeNum(
       Math.min(1, 0.50 * sampleSparsity + 0.25 * tradeSparsity + metadataPenalty + conflictPenalty),
       4,
     );
     let confidenceBand = 'high';
     if (historicalVerifiedSampleCount === 0) confidenceBand = 'insufficient';
-    else if (historicalVerifiedSampleCount < 3 || totalTrades < 50 || epistemicUncertainty >= 0.55) confidenceBand = 'low';
-    else if (historicalVerifiedSampleCount < 10 || totalTrades < 150 || missingMarketConditionCount > 0) confidenceBand = 'moderate';
+    else if (historicalVerifiedSampleCount < 3 || historicalVerifiedTrades < 50 || epistemicUncertainty >= 0.55) confidenceBand = 'low';
+    else if (historicalVerifiedSampleCount < 10 || historicalVerifiedTrades < 150 || historicalMissingMarketConditionCount > 0) confidenceBand = 'moderate';
 
     const uncertainty = {
       sampleCount: quantitativeItems.length,
       historicalVerifiedSampleCount,
       syntheticCounterExampleCount,
       syntheticFixtureCount,
-      totalTrades,
+      historicalVerifiedTrades,
+      syntheticTrades,
+      totalTrades: historicalVerifiedTrades,
       supportingCount: supportingEvidence.length,
       counterExampleCount: counterExamples.length,
+      historicalSupportingCount: historicalSupporting.length,
+      historicalCounterExampleCount: historicalCounterExamples.length,
       missingMarketConditionCount,
-      tierBApproxExcludedCount: pool.tierBApproxExcludedCount,
+      historicalMissingMarketConditionCount,
       epistemicUncertainty,
       confidenceBand,
       metadataGaps,
@@ -6578,7 +6800,7 @@ export const queries = {
       allowedSplitRoles: ['train', 'inner_dev'],
       verifiedItemCount: lineageItems.length,
       items: lineageItems,
-      ...(includeContainmentAudit ? {
+      ...(allowContainmentAudit ? {
         containmentAudit: {
           stage1PermittedCounts: {
             studies: pool.permittedStudyById.size,
@@ -6600,6 +6822,9 @@ export const queries = {
 
     // =========================================================================
     // DIMENSION 5: Knowledge-Guided Actionable Constraints (`researchGuidance`)
+    //   Real historical constraints & friction ceilings derived STRICTLY from `historical_verified`!
+    //   Synthetic counter-example arms/warnings segregated explicitly into `syntheticExcludedArms`
+    //   & `syntheticCounterExampleWarnings`.
     // =========================================================================
     const requiredDirectives = [...pool.permittedDirectiveById.keys()].sort((a, b) => a.localeCompare(b, 'en'));
     const avoidedFailureModes = historicalFailures.map((f) => ({
@@ -6612,16 +6837,21 @@ export const queries = {
       ...(f.totalCostBps !== null ? { totalCostBps: f.totalCostBps } : {}),
     }));
 
-    const excludedArmSet = new Set();
-    for (const ce of counterExamples) {
-      const progEntry = ce.programId ? pool.permittedProgramById.get(ce.programId) : null;
-      const arms = extractArmTokensKnowledgeQuery(
-        [ce.failureSummary, ce.falsifiedClaim, ce.lesson, progEntry?.doc?.properties?.title],
-        progEntry?.doc?.properties?.strategyConfigJson ?? null,
-      );
-      for (const arm of arms) excludedArmSet.add(arm);
-    }
-    const excludedFailureArms = [...excludedArmSet].sort((a, b) => a.localeCompare(b, 'en'));
+    const collectArmsFromCounterExamples = (list) => {
+      const armSet = new Set();
+      for (const ce of list) {
+        const progEntry = ce.programId ? pool.permittedProgramById.get(ce.programId) : null;
+        const arms = extractArmTokensKnowledgeQuery(
+          [ce.failureSummary, ce.falsifiedClaim, ce.lesson, progEntry?.doc?.properties?.title],
+          progEntry?.doc?.properties?.strategyConfigJson ?? null,
+        );
+        for (const arm of arms) armSet.add(arm);
+      }
+      return [...armSet].sort((a, b) => a.localeCompare(b, 'en'));
+    };
+
+    const excludedFailureArms = collectArmsFromCounterExamples(historicalCounterExamples);
+    const syntheticExcludedArms = collectArmsFromCounterExamples(syntheticCounterExamplesList);
 
     const recommendedHypothesisConstraints = [];
     if (requiredDirectives.length > 0) {
@@ -6631,20 +6861,20 @@ export const queries = {
     }
     if (excludedFailureArms.length > 0) {
       recommendedHypothesisConstraints.push(
-        `Exclude or gate previously refuted/failing arm configuration(s) unless friction/cost assumptions are structurally improved: ${excludedFailureArms.join(', ')}.`,
+        `Exclude or gate historically refuted/failing arm configuration(s) unless friction/cost assumptions are structurally improved: ${excludedFailureArms.join(', ')}.`,
       );
     }
-    const negativeCostCounterExamples = counterExamples.filter(
+    const negativeCostHistoricalCounterExamples = historicalCounterExamples.filter(
       (c) => typeof c.metrics?.meanNetBps === 'number' && c.metrics.meanNetBps < 0 && typeof c.metrics?.totalCostBps === 'number',
     );
-    if (negativeCostCounterExamples.length > 0) {
-      const maxFriction = Math.max(...negativeCostCounterExamples.map((c) => c.metrics.totalCostBps));
+    if (negativeCostHistoricalCounterExamples.length > 0) {
+      const maxHistFriction = Math.max(...negativeCostHistoricalCounterExamples.map((c) => c.metrics.totalCostBps));
       recommendedHypothesisConstraints.push(
-        `Enforce pre_all_costs friction ceiling: recalled counter-example(s) suffered negative net bps when totalCostBps reached ${roundKnowledgeNum(maxFriction, 4)} bps.`,
+        `Enforce pre_all_costs friction ceiling: historical_verified counter-example(s) suffered negative net bps when totalCostBps reached ${roundKnowledgeNum(maxHistFriction, 4)} bps.`,
       );
     }
-    if (supportingEvidence.length > 0) {
-      const bestSupport = [...supportingEvidence].sort(
+    if (historicalSupporting.length > 0) {
+      const bestSupport = [...historicalSupporting].sort(
         (a, b) => ((b.metrics?.meanNetBps ?? -Infinity) - (a.metrics?.meanNetBps ?? -Infinity))
           || a.evidenceId.localeCompare(b.evidenceId, 'en'),
       )[0];
@@ -6654,24 +6884,26 @@ export const queries = {
         );
       }
     }
-    if (missingApplicableRegimesCount > 0) {
+    if (historicalMissingApplicableRegimesCount > 0) {
       recommendedHypothesisConstraints.push(
         'Populate explicit PlaybookProgram.applicableRegimes metadata on next candidate to close market-condition metadata gap.',
       );
     }
     if (uncertainty.insufficientEvidenceWarning) {
       recommendedHypothesisConstraints.push(
-        `High epistemic uncertainty (${uncertainty.confidenceBand}, historicalVerifiedSampleCount=${historicalVerifiedSampleCount}, totalTrades=${totalTrades}): preserve exploration discipline and avoid over-committing to a single narrow arm.`,
+        `High epistemic uncertainty (${uncertainty.confidenceBand}, historicalVerifiedSampleCount=${historicalVerifiedSampleCount}, historicalVerifiedTrades=${historicalVerifiedTrades}): preserve exploration discipline and avoid over-committing to a single narrow arm.`,
       );
     }
 
-    const counterExampleWarnings = counterExamples.map((c) => ({
+    const formatCounterExampleWarning = (c) => ({
       evidenceId: c.evidenceId,
       counterExampleKind: c.counterExampleKind,
       provenanceTag: c.provenanceTag,
       warning: c.failureSummary ?? c.falsifiedClaim ?? c.evidenceId,
       ...(typeof c.metrics?.meanNetBps === 'number' ? { meanNetBps: c.metrics.meanNetBps } : {}),
-    }));
+    });
+    const counterExampleWarnings = historicalCounterExamples.map(formatCounterExampleWarning);
+    const syntheticCounterExampleWarnings = syntheticCounterExamplesList.map(formatCounterExampleWarning);
 
     const uncertaintyFlags = [...metadataGaps];
     if (uncertainty.insufficientEvidenceWarning && !uncertaintyFlags.includes('insufficient_evidence_warning')) {
@@ -6686,27 +6918,29 @@ export const queries = {
     ])].sort((a, b) => a.localeCompare(b, 'en'));
 
     const axisSupportingCount = hypothesisAxis
-      ? supportingEvidence.filter((s) => s.hypothesisAxis === hypothesisAxis).length
-      : supportingEvidence.length;
+      ? historicalSupporting.filter((s) => s.hypothesisAxis === hypothesisAxis).length
+      : historicalSupporting.length;
     const axisCounterCount = hypothesisAxis
-      ? counterExamples.filter((c) => c.hypothesisAxis === hypothesisAxis).length
-      : counterExamples.length;
+      ? historicalCounterExamples.filter((c) => c.hypothesisAxis === hypothesisAxis).length
+      : historicalCounterExamples.length;
     const recommendedAxisOverlay = {
       targetAxis: hypothesisAxis ?? null,
       compatibleWithP0Bandit: true,
       axisSupportingCount,
       axisCounterExampleCount: axisCounterCount,
-      guidanceMode: counterExamples.length > 0 ? 'bandit_axis_with_p1_failure_constraints' : 'bandit_axis_with_p1_context',
+      guidanceMode: historicalCounterExamples.length > 0 ? 'bandit_axis_with_p1_failure_constraints' : 'bandit_axis_with_p1_context',
     };
 
-    const decisionRationale = `Recalled ${similarHypotheses.length} Stage-1 permitted node(s) at PIT asOf=${asOfNormalized} (${supportingEvidence.length} supporting, ${counterExamples.length} counter-example(s) [historical_verified=${historicalVerifiedSampleCount}, synthetic_counterexample=${syntheticCounterExampleCount}], ${allPathsById.size} verified hop-by-hop evidence path(s), ${requiredDirectives.length} clean active directive(s), confidenceBand=${confidenceBand}, epistemicUncertainty=${epistemicUncertainty}).`;
+    const decisionRationale = `Recalled ${similarHypotheses.length} Stage-1 permitted node(s) at PIT asOf=${asOfNormalized} (${historicalSupporting.length} historical_verified supporting, ${historicalCounterExamples.length} historical_verified counter-example(s), ${syntheticCounterExamplesList.length} separated synthetic counter-example(s), historicalVerifiedTrades=${historicalVerifiedTrades}, ${allPathsById.size} verified hop-by-hop evidence path(s), ${requiredDirectives.length} clean active directive(s), confidenceBand=${confidenceBand}, epistemicUncertainty=${epistemicUncertainty}).`;
 
     const researchGuidance = {
       avoidedFailureModes,
       requiredDirectives,
       recommendedHypothesisConstraints,
       excludedFailureArms,
+      syntheticExcludedArms,
       counterExampleWarnings,
+      syntheticCounterExampleWarnings,
       uncertaintyFlags,
       recommendedAxisOverlay,
       knowledgeEvidenceRefs,

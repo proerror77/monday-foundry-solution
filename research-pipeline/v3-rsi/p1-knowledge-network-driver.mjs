@@ -242,9 +242,8 @@ export async function runIsolatedP1KnowledgeNetworkProof({
   const activeDirRes = await research.call('ListEligibleResearchDirectives', {});
   const allCleanDirectiveIds = activeDirRes.eligibleDirectives.map((d) => d.directiveId).sort();
 
-  // 2. Register governed Studies for:
-  //    (a) Real unsealed Tier-A Funding R1 & R2 (`newGovernedReplayConfig`)
-  //    (b) Explicitly separated `syntheticCounterExamples` fixture (disjoint unsealed window, tagged `synthetic_counterexample`)
+  // 2. Register governed Studies, Splits, Programs, EvaluationReports, Decisions & Observations
+  //    for REAL UNSEALED TIER-A FUNDING R1 & R2 FIRST (`pureHistoricalOnly` stage — ZERO synthetic fixtures!)
   const studyR1Id = 'gov:study:p1-funding-r1-tier-a';
   const studyR2Id = 'gov:study:p1-funding-r2-tier-a';
   const studySynthCeId = 'gov:study:p1-synthetic-counterexample-taker-spread';
@@ -285,25 +284,7 @@ export async function runIsolatedP1KnowledgeNetworkProof({
     knownAt: histR2KnownAt,
   });
 
-  await research.apply('CreateStudy', {
-    studyId: studySynthCeId,
-    title: '[SYNTHETIC COUNTER-EXAMPLE] High-Spread Taker Sweep Failure Arm on Disjoint Train/Inner-Dev',
-    owner: 'research-agent',
-    paradigm: 'cross_arb_carry',
-    hypothesisAxis: 'cost_decision_rule',
-    researchAllocationMode: 'bandit_guided',
-    datasetFamily: FUNDING_DATASET_FAMILY,
-    problem: 'Explicitly labeled synthetic_counterexample: test aggressive 8h taker sweep H9_Synthetic_TakerSweep_8h under wide bid-ask spread and VIP0 fees on disjoint unsealed window.',
-    targetMetric: 'meanNetBps',
-    targetThreshold: 5.0,
-    addressedDirectiveRefs: allCleanDirectiveIds,
-    periodFrom: '2026-12-16T10:00:00.000Z',
-    periodTo: '2026-12-17T16:30:00.000Z',
-    inputSnapshotResourceIds: ['synthetic-funding-counterexample-window-v1'],
-    knownAt: synthCeKnownAt,
-  });
-
-  // 3. Register clean non-overlapping train & inner_dev ValidationSplits with explicit PIT knownAt
+  // 3. Register clean non-overlapping train & inner_dev ValidationSplits for R1/R2
   const splitR1Train = 'gov:split:p1-funding-r1:train';
   const splitR1Dev = 'gov:split:p1-funding-r1:inner-dev';
   const splitR2Train = 'gov:split:p1-funding-r2:train';
@@ -328,14 +309,6 @@ export async function runIsolatedP1KnowledgeNetworkProof({
       splitId: splitR2Dev, title: 'Funding R2 Unsealed Inner-Dev', studyRef: studyR2Id, datasetFamily: FUNDING_DATASET_FAMILY,
       role: 'inner_dev', rangeFrom: '2026-12-19T20:00:00.000Z', rangeTo: '2026-12-20T20:00:00.000Z', knownAt: histR2KnownAt,
     },
-    {
-      splitId: splitSynthTrain, title: '[SYNTHETIC] Counter-Example Disjoint Train', studyRef: studySynthCeId, datasetFamily: FUNDING_DATASET_FAMILY,
-      role: 'train', rangeFrom: '2026-12-16T10:00:00.000Z', rangeTo: '2026-12-16T22:00:00.000Z', knownAt: synthCeKnownAt,
-    },
-    {
-      splitId: splitSynthDev, title: '[SYNTHETIC] Counter-Example Disjoint Inner-Dev', studyRef: studySynthCeId, datasetFamily: FUNDING_DATASET_FAMILY,
-      role: 'inner_dev', rangeFrom: '2026-12-17T06:30:00.000Z', rangeTo: '2026-12-17T16:30:00.000Z', knownAt: synthCeKnownAt,
-    },
   ]) {
     await research.apply('RegisterValidationSplit', {
       ...sp,
@@ -346,7 +319,7 @@ export async function runIsolatedP1KnowledgeNetworkProof({
     });
   }
 
-  // 4. Register PlaybookPrograms (Anchor + R1 H5 Challenger + Synthetic Counter-Example Challenger)
+  // 4. Register PlaybookPrograms for R1/R2 (Anchor + R1 H5 Challenger)
   const progAnchorId = 'gov:prog:p1-funding-arm0-anchor';
   const progR1H5Id = 'gov:prog:p1-funding-r1-h5-maker';
   const progSynthFailId = 'gov:prog:p1-synth-ce-taker-sweep';
@@ -381,32 +354,16 @@ export async function runIsolatedP1KnowledgeNetworkProof({
     knownAt: histR1KnownAt,
   }));
 
-  await research.apply('RegisterPlaybookProgram', buildProgramRegisterPayload({
-    programId: progSynthFailId,
-    selectedArm: 'H9_Synthetic_TakerSweep_8h',
-    modelVersion: 'synthetic-counterexample-v1',
-    codeDigest: '1'.repeat(64),
-    modelArtifactResourceId: 'synthetic-counterexample-model-v1',
-    studyRef: studySynthCeId,
-    baselineProgramRef: progAnchorId,
-    isBaselineAnchor: false,
-    rawDirectives: activeDirRes.eligibleDirectives,
-    strategyFamily: 'funding_carry_outerloop',
-    strategyConfigJson: JSON.stringify({ arm: 'H9_Synthetic_TakerSweep_8h', horizonHours: 8, legMode: 'taker', synthetic: true }),
-    knownAt: synthCeKnownAt,
-  }));
-
-  // 5. Ingest verified pre_all_costs EvaluationReports:
-  //    - Real R1 H5 winner (+38.1104 bps, meets_objectives)
-  //    - Real R2 H5 winner (+45.2257 bps, meets_objectives)
-  //    - Real R2 Arm0 failure (-36.7515 bps, does_not_meet — real historical counter-example!)
-  //    - Synthetic counter-example H9_Synthetic_TakerSweep_8h (-28.50 bps, does_not_meet — explicitly tagged!)
+  // 5. Ingest verified pre_all_costs EvaluationReports for REAL R1/R2 ONLY:
+  //    - Real R1 H5 winner (+38.1104 bps, n=15, meets_objectives)
+  //    - Real R2 H5 winner (+45.2257 bps, n=22, meets_objectives)
+  //    - Real R2 Arm0 failure (-36.7515 bps, n=54, does_not_meet — real historical counter-example!)
   const evalR1WinId = 'src:eval:p1-funding-r1:innerdev-winner';
   const evalR2WinId = 'src:eval:p1-funding-r2:innerdev-winner';
   const evalR2Arm0FailId = 'src:eval:p1-funding-r2:innerdev-arm0-failure';
   const evalSynthFailId = 'src:eval:p1-synth-counterexample:innerdev-taker-fail';
 
-  const evalRows = [
+  const histEvalRows = [
     buildCleanEvaluationProjection({
       reportId: evalR1WinId,
       title: 'Funding R1 Tier-A Unsealed H5_PyTorch_GatedMLP_CUDA_Maker_2h Pre-All-Costs Report (+38.1104 bps, n=15)',
@@ -470,43 +427,18 @@ export async function runIsolatedP1KnowledgeNetworkProof({
         maxDrawdownPct: r2Arm0.original.metrics.maxDrawdownPct,
       },
     }),
-    buildCleanEvaluationProjection({
-      reportId: evalSynthFailId,
-      title: '[SYNTHETIC COUNTER-EXAMPLE] H9_Synthetic_TakerSweep_8h Fee-Dominated Failure (-28.50 bps, n=30)',
-      studyRef: studySynthCeId,
-      splitRef: splitSynthDev,
-      programRef: progSynthFailId,
-      evaluatorRole: 'independent-evaluator',
-      knownAt: synthCeKnownAt,
-      summary: {
-        tradeCount: 30,
-        winRate: 0.2,
-        grossAccountingBasis: 'pre_all_costs',
-        grossReturnBps: 6.5,
-        realizedSlippageBps: 13.5,
-        meanFeeBps: 21.5,
-        totalCostBps: 35.0,
-        netReturnBps: -28.5,
-        sharpe: -1.85,
-        maxDrawdownPct: 2.4,
-      },
-    }),
   ];
 
   await submitBatchAndWait(operator, {
     source: 'EvaluationReportSource',
     stream: 'p1-eval-reports',
     observedAt: nowObsIso,
-    batchId: `p1-eval-clean-${randomUUID().slice(0, 8)}`,
-    rows: evalRows.map((r) => ({ key: r.key, properties: r })),
+    batchId: `p1-eval-hist-${randomUUID().slice(0, 8)}`,
+    rows: histEvalRows.map((r) => ({ key: r.key, properties: r })),
   });
   await operator.apply('RelateV3DomainRecords', { domain: 'Research', objectTypes: ['EvaluationReport'] });
 
-  // 6. Create native ResearchDecisionLoop DecisionLogs via four-eyes Scenario approval
-  //    AND verify them via DecisionObservation + ConfirmTradingDecisionOutcome:
-  //    - R1 supported (real historical Tier-A)
-  //    - R2 supported (real historical Tier-A)
-  //    - Synthetic counter-example refuted (explicitly tagged `evidence: 'synthetic'`)
+  // 6. Create native ResearchDecisionLoop DecisionLogs & verify R1/R2 FIRST
   const beforeConfirmMs = Date.now();
   const r1DecCap = await createResearchDecisionViaScenario({
     baseUrl,
@@ -542,34 +474,15 @@ export async function runIsolatedP1KnowledgeNetworkProof({
       expectedMetrics: { minMeanNetBps: 5.0, maxDrawdownPct: 5.0 },
     },
   });
-  const synthDecCap = await createResearchDecisionViaScenario({
-    baseUrl,
-    researchToken,
-    researchClient: research,
-    evaluatorClient: evaluator,
-    evaluatorOwner,
-    organization,
-    ontology,
-    studyId: studySynthCeId,
-    scenarioName: '[SYNTHETIC COUNTER-EXAMPLE] P1 Decision: H9_Synthetic_TakerSweep_8h',
-    judgment: {
-      reason: 'Synthetic counter-example hypothesis: aggressive 8h taker sweep captures funding carry.',
-      alternative: 'Use 2h PostOnly Maker execution.',
-      rejectedBecause: 'Testing whether taker sweep survives 35 bps full friction.',
-      expectedMetrics: { minMeanNetBps: 5.0, maxDrawdownPct: 5.0 },
-    },
-  });
 
   const r1DecId = r1DecCap.decisionLog.ref.id;
   const r2DecId = r2DecCap.decisionLog.ref.id;
-  const synthDecId = synthDecCap.decisionLog.ref.id;
-
   const obsR1Id = 'src:obs:p1-funding-r1-innerdev';
   const obsR2Id = 'src:obs:p1-funding-r2-innerdev';
   const obsSynthId = 'src:obs:p1-synth-ce-innerdev';
   const obsAtIso = new Date().toISOString();
 
-  const obsRows = [
+  const histObsRows = [
     {
       key: obsR1Id,
       properties: {
@@ -616,39 +529,15 @@ export async function runIsolatedP1KnowledgeNetworkProof({
         },
       },
     },
-    {
-      key: obsSynthId,
-      properties: {
-        id: obsSynthId,
-        title: '[SYNTHETIC COUNTER-EXAMPLE] H9_Synthetic_TakerSweep_8h Refuted Observation (-28.50 bps)',
-        decisionId: synthDecId,
-        observationDomain: 'research_evaluation',
-        studyRef: studySynthCeId,
-        evaluationReportRef: evalSynthFailId,
-        splitRef: splitSynthDev,
-        observedAt: obsAtIso,
-        evidence: 'synthetic',
-        sourceSystem: 'monday-v3:p1-synthetic-fixture',
-        metrics: {
-          meanNetBps: -28.5,
-          grossReturnBps: 6.5,
-          realizedSlippageBps: 13.5,
-          totalCostBps: 35.0,
-          maxDrawdownPct: 2.4,
-          tradeCount: 30,
-        },
-      },
-    },
   ];
   await submitBatchAndWait(operator, {
     source: 'DecisionObservationSource',
     stream: 'p1-observations',
     observedAt: nowObsIso,
-    batchId: `p1-obs-clean-${randomUUID().slice(0, 8)}`,
-    rows: obsRows,
+    batchId: `p1-obs-hist-${randomUUID().slice(0, 8)}`,
+    rows: histObsRows,
   });
 
-  // Confirm all 3 decisions (R1 supported, R2 supported, Synthetic Counter-Example refuted)
   for (const [decCap, obsId, assessment, lesson, appliesWhen] of [
     [
       r1DecCap, obsR1Id, 'supported',
@@ -660,11 +549,6 @@ export async function runIsolatedP1KnowledgeNetworkProof({
       'Unsealed Tier-A R2 H5_PyTorch_GatedMLP_CUDA_Maker_2h achieved +45.2257 bps net after exact 2.0 bps slip + 8.0 bps fee.',
       'cross_arb_carry funding_lake unsealed train/inner_dev',
     ],
-    [
-      synthDecCap, obsSynthId, 'refuted',
-      'Synthetic counter-example H9_Synthetic_TakerSweep_8h failed at -28.50 bps net under 35.0 bps full taker fee + spread friction.',
-      'cross_arb_carry synthetic_counterexample high_spread_taker',
-    ],
   ]) {
     await evaluator.apply('ConfirmTradingDecisionOutcome', {
       decision: { type: 'DecisionLog', id: decCap.decisionLog.ref.id },
@@ -675,6 +559,205 @@ export async function runIsolatedP1KnowledgeNetworkProof({
       appliesWhen,
     });
   }
+
+  // 6B. PURE HISTORICAL-ONLY PROOF (BEFORE ANY SYNTHETIC COUNTER-EXAMPLE IS STAGED!)
+  //     Proves real historical R1/R2 facts ALONE produce concrete decision diffs:
+  //       - excludes `Arm0_Unguided_Taker_8h`
+  //       - enforces real `33.2015 bps` friction ceiling
+  //       - honestly retains `historicalVerifiedTrades = 91` and `low_aggregate_trade_count_lt_100`!
+  const asOfPureHist = new Date(Date.now() + 30_000).toISOString();
+  const baseQueryFields = {
+    queryText: 'funding carry maker vs taker spread slippage pre_all_costs cost_decision_rule',
+    paradigm: 'cross_arb_carry',
+    hypothesisAxis: 'cost_decision_rule',
+    datasetFamily: FUNDING_DATASET_FAMILY,
+    topK: 10,
+    maxHops: 3,
+  };
+  const nextSplits = planNonSlidingFundingSplits();
+  const nextStudyId = 'gov:study:p1-funding-next-round-knowledge-guided';
+
+  const knPureHistorical = await research.call('QueryResearchKnowledgeNetwork', {
+    ...baseQueryFields,
+    asOf: asOfPureHist,
+  });
+  assert.equal(knPureHistorical.lineageVerification.containmentAudit, undefined, 'Default call must omit containmentAudit');
+  assert.equal(knPureHistorical.uncertainty.tierBApproxExcludedCount, undefined, 'uncertainty must NEVER expose tierBApproxExcludedCount');
+  assert.equal(knPureHistorical.uncertainty.historicalVerifiedTrades, 91, 'Pure historical R1/R2 trades must equal 15+22+54=91');
+  assert.equal(knPureHistorical.uncertainty.syntheticTrades, 0);
+  assert.equal(knPureHistorical.uncertainty.totalTrades, 91);
+  assert.ok(
+    knPureHistorical.uncertainty.metadataGaps.includes('low_aggregate_trade_count_lt_100'),
+    'Pure historical 91 trades MUST honestly retain low_aggregate_trade_count_lt_100',
+  );
+  assert.deepEqual(
+    knPureHistorical.researchGuidance.excludedFailureArms,
+    ['Arm0_Unguided_Taker_8h'],
+    'Pure historical recall ALONE must exclude Arm0_Unguided_Taker_8h',
+  );
+  assert.deepEqual(knPureHistorical.researchGuidance.syntheticExcludedArms, []);
+  assert.ok(
+    knPureHistorical.researchGuidance.recommendedHypothesisConstraints.some((c) => c.includes('33.2015 bps')),
+    'Pure historical recall ALONE must derive 33.2015 bps friction ceiling from real R2 Arm0',
+  );
+
+  const planPureHistorical = await selectNextFundingStudyInputWithKnowledgeRecall({
+    foundryClient: research,
+    paradigm: 'cross_arb_carry',
+    asOf: asOfPureHist,
+    queryText: baseQueryFields.queryText,
+    datasetFamily: FUNDING_DATASET_FAMILY,
+    explorationWeight: 1.0,
+    controlArmRatio: 0.25,
+    studyId: `${nextStudyId}:pure-historical`,
+    cycleStamp: '20261225T120000Z',
+    splits: nextSplits,
+    snapshotRefId: 'funding-lake-f499cc17caa77b53',
+    baselineProgramRef: progR1H5Id,
+    targetThreshold: 5.0,
+    knownAt: asOfPureHist,
+  });
+  assert.ok(planPureHistorical.knowledgeRecallDecisionDiff.changedFields.includes('excludedFailureArms'));
+  assert.ok(planPureHistorical.knowledgeRecallDecisionDiff.changedFields.includes('hypothesisConstraints'));
+  assert.deepEqual(planPureHistorical.knowledgeRecallDecisionDiff.addedExcludedFailureArms, ['Arm0_Unguided_Taker_8h']);
+
+  // 6C. NOW stage the explicitly separated `syntheticCounterExamples` fixture (disjoint unsealed window, tagged `synthetic_counterexample`)
+  await research.apply('CreateStudy', {
+    studyId: studySynthCeId,
+    title: '[SYNTHETIC COUNTER-EXAMPLE] High-Spread Taker Sweep Failure Arm on Disjoint Train/Inner-Dev',
+    owner: 'research-agent',
+    paradigm: 'cross_arb_carry',
+    hypothesisAxis: 'cost_decision_rule',
+    researchAllocationMode: 'bandit_guided',
+    datasetFamily: FUNDING_DATASET_FAMILY,
+    problem: 'Explicitly labeled synthetic_counterexample: test aggressive 8h taker sweep H9_Synthetic_TakerSweep_8h under wide bid-ask spread and VIP0 fees on disjoint unsealed window.',
+    targetMetric: 'meanNetBps',
+    targetThreshold: 5.0,
+    addressedDirectiveRefs: allCleanDirectiveIds,
+    periodFrom: '2026-12-16T10:00:00.000Z',
+    periodTo: '2026-12-17T16:30:00.000Z',
+    inputSnapshotResourceIds: ['synthetic-funding-counterexample-window-v1'],
+    knownAt: synthCeKnownAt,
+  });
+  for (const sp of [
+    {
+      splitId: splitSynthTrain, title: '[SYNTHETIC] Counter-Example Disjoint Train', studyRef: studySynthCeId, datasetFamily: FUNDING_DATASET_FAMILY,
+      role: 'train', rangeFrom: '2026-12-16T10:00:00.000Z', rangeTo: '2026-12-16T22:00:00.000Z', knownAt: synthCeKnownAt,
+    },
+    {
+      splitId: splitSynthDev, title: '[SYNTHETIC] Counter-Example Disjoint Inner-Dev', studyRef: studySynthCeId, datasetFamily: FUNDING_DATASET_FAMILY,
+      role: 'inner_dev', rangeFrom: '2026-12-17T06:30:00.000Z', rangeTo: '2026-12-17T16:30:00.000Z', knownAt: synthCeKnownAt,
+    },
+  ]) {
+    await research.apply('RegisterValidationSplit', {
+      ...sp,
+      frozen: true,
+      rule: 'non-sliding >=8h purge embargo strictly before any sealed_holdout',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    });
+  }
+  await research.apply('RegisterPlaybookProgram', buildProgramRegisterPayload({
+    programId: progSynthFailId,
+    selectedArm: 'H9_Synthetic_TakerSweep_8h',
+    modelVersion: 'synthetic-counterexample-v1',
+    codeDigest: '1'.repeat(64),
+    modelArtifactResourceId: 'synthetic-counterexample-model-v1',
+    studyRef: studySynthCeId,
+    baselineProgramRef: progAnchorId,
+    isBaselineAnchor: false,
+    rawDirectives: activeDirRes.eligibleDirectives,
+    strategyFamily: 'funding_carry_outerloop',
+    strategyConfigJson: JSON.stringify({ arm: 'H9_Synthetic_TakerSweep_8h', horizonHours: 8, legMode: 'taker', synthetic: true }),
+    knownAt: synthCeKnownAt,
+  }));
+  const synthEvalRow = buildCleanEvaluationProjection({
+    reportId: evalSynthFailId,
+    title: '[SYNTHETIC COUNTER-EXAMPLE] H9_Synthetic_TakerSweep_8h Fee-Dominated Failure (-28.50 bps, n=30)',
+    studyRef: studySynthCeId,
+    splitRef: splitSynthDev,
+    programRef: progSynthFailId,
+    evaluatorRole: 'independent-evaluator',
+    knownAt: synthCeKnownAt,
+    summary: {
+      tradeCount: 30,
+      winRate: 0.2,
+      grossAccountingBasis: 'pre_all_costs',
+      grossReturnBps: 6.5,
+      realizedSlippageBps: 13.5,
+      meanFeeBps: 21.5,
+      totalCostBps: 35.0,
+      netReturnBps: -28.5,
+      sharpe: -1.85,
+      maxDrawdownPct: 2.4,
+    },
+  });
+  await submitBatchAndWait(operator, {
+    source: 'EvaluationReportSource',
+    stream: 'p1-eval-reports',
+    observedAt: nowObsIso,
+    batchId: `p1-eval-synth-${randomUUID().slice(0, 8)}`,
+    rows: [{ key: synthEvalRow.key, properties: synthEvalRow }],
+  });
+  await operator.apply('RelateV3DomainRecords', { domain: 'Research', objectTypes: ['EvaluationReport'] });
+
+  const synthDecCap = await createResearchDecisionViaScenario({
+    baseUrl,
+    researchToken,
+    researchClient: research,
+    evaluatorClient: evaluator,
+    evaluatorOwner,
+    organization,
+    ontology,
+    studyId: studySynthCeId,
+    scenarioName: '[SYNTHETIC COUNTER-EXAMPLE] P1 Decision: H9_Synthetic_TakerSweep_8h',
+    judgment: {
+      reason: 'Synthetic counter-example hypothesis: aggressive 8h taker sweep captures funding carry.',
+      alternative: 'Use 2h PostOnly Maker execution.',
+      rejectedBecause: 'Testing whether taker sweep survives 35 bps full friction.',
+      expectedMetrics: { minMeanNetBps: 5.0, maxDrawdownPct: 5.0 },
+    },
+  });
+  const synthDecId = synthDecCap.decisionLog.ref.id;
+  const synthObsRow = {
+    key: obsSynthId,
+    properties: {
+      id: obsSynthId,
+      title: '[SYNTHETIC COUNTER-EXAMPLE] H9_Synthetic_TakerSweep_8h Refuted Observation (-28.50 bps)',
+      decisionId: synthDecId,
+      observationDomain: 'research_evaluation',
+      studyRef: studySynthCeId,
+      evaluationReportRef: evalSynthFailId,
+      splitRef: splitSynthDev,
+      observedAt: new Date().toISOString(),
+      evidence: 'synthetic',
+      sourceSystem: 'monday-v3:p1-synthetic-fixture',
+      metrics: {
+        meanNetBps: -28.5,
+        grossReturnBps: 6.5,
+        realizedSlippageBps: 13.5,
+        totalCostBps: 35.0,
+        maxDrawdownPct: 2.4,
+        tradeCount: 30,
+      },
+    },
+  };
+  await submitBatchAndWait(operator, {
+    source: 'DecisionObservationSource',
+    stream: 'p1-observations',
+    observedAt: nowObsIso,
+    batchId: `p1-obs-synth-${randomUUID().slice(0, 8)}`,
+    rows: [synthObsRow],
+  });
+  await evaluator.apply('ConfirmTradingDecisionOutcome', {
+    decision: { type: 'DecisionLog', id: synthDecId },
+    revision: synthDecCap.decisionLog.revision,
+    observation: { type: 'DecisionObservation', id: obsSynthId },
+    assessment: 'refuted',
+    lesson: 'Synthetic counter-example H9_Synthetic_TakerSweep_8h failed at -28.50 bps net under 35.0 bps full taker fee + spread friction.',
+    appliesWhen: 'cross_arb_carry synthetic_counterexample high_spread_taker',
+  });
+  const obsRows = [...histObsRows, synthObsRow];
 
   // Establish PIT anchors:
   //   - `asOfBeforeVerification`: BEFORE ConfirmTradingDecisionOutcome ran (decisions MUST NOT appear as verified!)
@@ -713,30 +796,55 @@ export async function runIsolatedP1KnowledgeNetworkProof({
     'Refuted decisions verified AFTER asOfBeforeVerification must NOT appear at asOfBeforeVerification',
   );
 
-  // 7. Baseline clean P1 Query + Research Agent planning at `asOfCurrent` (BOTH research-agent & operator!)
+  // 7. Baseline clean P1 Query at `asOfCurrent` with default `includeContainmentAudit` omitted (false!)
+  //    AND raw bit-for-bit JSON parity between operator and research-agent!
   const queryParams = {
+    ...baseQueryFields,
     asOf: asOfCurrent,
-    queryText: 'funding carry maker vs taker spread slippage pre_all_costs cost_decision_rule',
-    paradigm: 'cross_arb_carry',
-    hypothesisAxis: 'cost_decision_rule',
-    datasetFamily: FUNDING_DATASET_FAMILY,
-    topK: 10,
-    maxHops: 3,
-    includeContainmentAudit: true,
   };
   const knBaseResearch = await research.call('QueryResearchKnowledgeNetwork', queryParams);
   const knBaseOperator = await operator.call('QueryResearchKnowledgeNetwork', queryParams);
-  const baseSliceResearch = extractKnowledgeNetworkInvariantSlice(knBaseResearch);
-  const baseSliceOperator = extractKnowledgeNetworkInvariantSlice(knBaseOperator);
-  assert.deepEqual(baseSliceOperator, baseSliceResearch, 'Clean baseline must match bit-for-bit between operator and research-agent');
+  const knBaseResearchRaw = JSON.stringify(knBaseResearch);
+  const knBaseOperatorRaw = JSON.stringify(knBaseOperator);
+  assert.equal(knBaseOperatorRaw, knBaseResearchRaw, 'Clean baseline RAW JSON must match bit-for-bit between operator and research-agent');
+  assert.equal(knBaseResearch.lineageVerification.containmentAudit, undefined, 'Default call must NOT emit containmentAudit');
+  assert.equal(knBaseOperator.lineageVerification.containmentAudit, undefined, 'Default operator call must NOT emit containmentAudit unless requested');
+  assert.equal(knBaseResearch.uncertainty.tierBApproxExcludedCount, undefined, 'uncertainty must NEVER expose tierBApproxExcludedCount');
 
-  // Verify all 5 dimensions populated cleanly
+  // Verify research-agent requesting includeContainmentAudit: true is STILL denied containmentAudit (raw JSON identical!)
+  const knBaseResearchReqAudit = await research.call('QueryResearchKnowledgeNetwork', { ...queryParams, includeContainmentAudit: true });
+  assert.equal(knBaseResearchReqAudit.lineageVerification.containmentAudit, undefined, 'research-agent must NEVER receive containmentAudit even when includeContainmentAudit=true');
+  assert.equal(JSON.stringify(knBaseResearchReqAudit), knBaseResearchRaw, 'research-agent with includeContainmentAudit=true must return identical RAW JSON');
+
+  // Verify P1-1 strict synthetic isolation: adding synthetic H9 (n=30, 35 bps) MUST NOT alter real uncertainty or real constraints!
+  assert.equal(knBaseResearch.uncertainty.historicalVerifiedTrades, knPureHistorical.uncertainty.historicalVerifiedTrades);
+  assert.equal(knBaseResearch.uncertainty.totalTrades, 91, 'totalTrades must stay strictly historicalVerifiedTrades (91)');
+  assert.equal(knBaseResearch.uncertainty.syntheticTrades, 30);
+  assert.equal(knBaseResearch.uncertainty.epistemicUncertainty, knPureHistorical.uncertainty.epistemicUncertainty);
+  assert.equal(knBaseResearch.uncertainty.confidenceBand, knPureHistorical.uncertainty.confidenceBand);
+  assert.equal(knBaseResearch.uncertainty.insufficientEvidenceWarning, knPureHistorical.uncertainty.insufficientEvidenceWarning);
+  assert.ok(knBaseResearch.uncertainty.metadataGaps.includes('low_aggregate_trade_count_lt_100'));
+  assert.deepEqual(knBaseResearch.researchGuidance.excludedFailureArms, ['Arm0_Unguided_Taker_8h'], 'Real excludedFailureArms must NOT blend synthetic arm');
+  assert.deepEqual(knBaseResearch.researchGuidance.syntheticExcludedArms, ['H9_Synthetic_TakerSweep_8h'], 'Synthetic excluded arm must be explicitly segregated');
+  assert.ok(
+    knBaseResearch.researchGuidance.recommendedHypothesisConstraints.some((c) => c.includes('33.2015 bps')),
+    'Friction ceiling must remain real historical 33.2015 bps (NOT synthetic 35 bps)',
+  );
+  assert.equal(
+    knBaseResearch.researchGuidance.recommendedHypothesisConstraints.some((c) => c.includes('35 bps')),
+    false,
+    'Synthetic 35 bps must NEVER overwrite real historical friction ceiling',
+  );
+
+  // Verify all 5 dimensions + P2-1 deduplicated evidencePathIds
   assert.ok(knBaseResearch.similarHypotheses.length >= 4);
   assert.ok(knBaseResearch.supportingEvidence.length >= 2);
   assert.ok(knBaseResearch.counterExamples.length >= 3, 'Should include real R2 Arm0 failure + synthetic H9 failure + active directive');
-  assert.ok(knBaseResearch.evidencePaths.length >= 4);
-  assert.ok(knBaseResearch.researchGuidance.excludedFailureArms.includes('Arm0_Unguided_Taker_8h'));
-  assert.ok(knBaseResearch.researchGuidance.excludedFailureArms.includes('H9_Synthetic_TakerSweep_8h'));
+  assert.ok(knBaseResearch.evidencePaths.length >= 4 && knBaseResearch.evidencePaths.length <= 128);
+  for (const item of [...knBaseResearch.similarHypotheses, ...knBaseResearch.supportingEvidence, ...knBaseResearch.counterExamples, ...knBaseResearch.historicalFailures]) {
+    assert.ok(Array.isArray(item.evidencePathIds), 'Each recalled item must reference top-level evidencePaths via evidencePathIds');
+    assert.equal(item.evidencePaths, undefined, 'Items must NOT duplicate full evidencePaths arrays');
+  }
   assert.equal(
     knBaseResearch.counterExamples.find((c) => c.evaluationReportId === evalR2Arm0FailId)?.provenanceTag,
     'historical_verified',
@@ -748,12 +856,12 @@ export async function runIsolatedP1KnowledgeNetworkProof({
     'Synthetic counter-example must be explicitly tagged synthetic_counterexample',
   );
 
-  // 8. Idempotency Proof (`幂等`): repeat QueryResearchKnowledgeNetwork + replay observations + repeat planner
+  // 8. Idempotency Proof (`幂等`): repeat QueryResearchKnowledgeNetwork + replay observations + repeat planner (RAW JSON!)
   const knRepeatResearch = await research.call('QueryResearchKnowledgeNetwork', queryParams);
-  assert.deepEqual(
-    extractKnowledgeNetworkInvariantSlice(knRepeatResearch),
-    baseSliceResearch,
-    'Repeated QueryResearchKnowledgeNetwork call must be bit-for-bit identical',
+  assert.equal(
+    JSON.stringify(knRepeatResearch),
+    knBaseResearchRaw,
+    'Repeated QueryResearchKnowledgeNetwork call must produce bit-for-bit identical RAW JSON',
   );
   await submitBatchAndWait(operator, {
     source: 'DecisionObservationSource',
@@ -763,14 +871,12 @@ export async function runIsolatedP1KnowledgeNetworkProof({
     rows: obsRows,
   });
   const knAfterReplayResearch = await research.call('QueryResearchKnowledgeNetwork', queryParams);
-  assert.deepEqual(
-    extractKnowledgeNetworkInvariantSlice(knAfterReplayResearch),
-    baseSliceResearch,
-    'Observation replay must produce bit-for-bit identical P1 knowledge recall',
+  assert.equal(
+    JSON.stringify(knAfterReplayResearch),
+    knBaseResearchRaw,
+    'Observation replay must produce bit-for-bit identical RAW JSON P1 knowledge recall',
   );
 
-  const nextSplits = planNonSlidingFundingSplits();
-  const nextStudyId = 'gov:study:p1-funding-next-round-knowledge-guided';
   const planFirst = await selectNextFundingStudyInputWithKnowledgeRecall({
     foundryClient: research,
     paradigm: 'cross_arb_carry',
@@ -803,14 +909,14 @@ export async function runIsolatedP1KnowledgeNetworkProof({
     targetThreshold: 5.0,
     knownAt: asOfCurrent,
   });
-  assert.deepEqual(
-    planSecond.withKnowledgeRecall,
-    planFirst.withKnowledgeRecall,
+  assert.equal(
+    JSON.stringify(planSecond.withKnowledgeRecall),
+    JSON.stringify(planFirst.withKnowledgeRecall),
     'Research Agent P1+P0 planner must be bit-for-bit idempotent across repeated invocations',
   );
   assert.ok(planFirst.knowledgeRecallDecisionDiff.changedFields.length >= 4);
-  assert.ok(planFirst.knowledgeRecallDecisionDiff.addedExcludedFailureArms.includes('Arm0_Unguided_Taker_8h'));
-  assert.ok(planFirst.knowledgeRecallDecisionDiff.addedExcludedFailureArms.includes('H9_Synthetic_TakerSweep_8h'));
+  assert.deepEqual(planFirst.knowledgeRecallDecisionDiff.addedExcludedFailureArms, ['Arm0_Unguided_Taker_8h']);
+  assert.deepEqual(planFirst.knowledgeRecallDecisionDiff.addedSyntheticExcludedArms, ['H9_Synthetic_TakerSweep_8h']);
 
   // 9. Permissions / MAC & Containment Invariance Proof (`权限`, BOTH operator AND research-agent!)
   //    Inject ALL forbidden restricted classes:
@@ -960,9 +1066,16 @@ export async function runIsolatedP1KnowledgeNetworkProof({
       // Restatement cycle: cycA -> cycB -> cycA
       makeNegEval('src:eval:p1-neg-cycle-a', 'Funding Carry Cycle Restatement A', splitR1Dev, { restatesReportId: 'src:eval:p1-neg-cycle-b' }),
       makeNegEval('src:eval:p1-neg-cycle-b', 'Funding Carry Cycle Restatement B', splitR1Dev, { restatesReportId: 'src:eval:p1-neg-cycle-a' }),
-      // Unknown-source records (missing splitRef, missing datasetFamily split)
+      // Unknown-source records (missing splitRef, missing datasetFamily split) + Tier-B approx report
       makeNegEval('src:eval:p1-neg-missing-split', 'Funding Carry Missing SplitRef Bait', null),
       makeNegEval('src:eval:p1-neg-missing-family', 'Funding Carry Missing DatasetFamily Bait', 'src:split:p1-neg-missing-family'),
+      {
+        key: 'src:eval:p1-neg-tier-b-approx',
+        properties: {
+          ...makeNegEval('src:eval:p1-neg-tier-b-approx', 'Funding Carry Tier-B Approx Spread Bound Bait', splitR1Dev).properties,
+          reconciliationMethod: 'unsealed_train_parity_plus_model_algebra_no_sealed_read:approx_spread_bound',
+        },
+      },
     ],
   });
 
@@ -1016,18 +1129,36 @@ export async function runIsolatedP1KnowledgeNetworkProof({
     }],
   });
 
-  // Check BIT-FOR-BIT ZERO CHANGE for BOTH `research-agent` AND privileged `operator`!
+  // Check FULL RAW JSON BIT-FOR-BIT ZERO CHANGE for BOTH `research-agent` AND privileged `operator`!
+  // ZERO stripping of containmentAudit or tierBApproxExcludedCount!
   const knAfterPermResearch = await research.call('QueryResearchKnowledgeNetwork', queryParams);
+  const knAfterPermResearchReqAudit = await research.call('QueryResearchKnowledgeNetwork', { ...queryParams, includeContainmentAudit: true });
   const knAfterPermOperator = await operator.call('QueryResearchKnowledgeNetwork', queryParams);
-  assert.deepEqual(
-    extractKnowledgeNetworkInvariantSlice(knAfterPermResearch),
-    baseSliceResearch,
-    'Permissions/MAC/containment negative injection must cause bit-for-bit ZERO change for research-agent',
+  const knAfterPermOperatorAudit = await operator.call('QueryResearchKnowledgeNetwork', { ...queryParams, includeContainmentAudit: true });
+
+  assert.equal(
+    JSON.stringify(knAfterPermResearch),
+    knBaseResearchRaw,
+    'Permissions/MAC/containment negative injection must cause bit-for-bit ZERO RAW JSON change for research-agent',
   );
-  assert.deepEqual(
-    extractKnowledgeNetworkInvariantSlice(knAfterPermOperator),
-    baseSliceOperator,
-    'Permissions/MAC/containment negative injection must cause bit-for-bit ZERO change even for privileged operator',
+  assert.equal(
+    JSON.stringify(knAfterPermResearchReqAudit),
+    knBaseResearchRaw,
+    'Permissions/MAC/containment negative injection must cause bit-for-bit ZERO RAW JSON change for research-agent even when includeContainmentAudit=true',
+  );
+  assert.equal(
+    JSON.stringify(knAfterPermOperator),
+    knBaseOperatorRaw,
+    'Permissions/MAC/containment negative injection must cause bit-for-bit ZERO RAW JSON change for operator (default includeContainmentAudit=false)',
+  );
+  assert.ok(
+    knAfterPermOperatorAudit.lineageVerification.containmentAudit,
+    'Privileged operator requesting includeContainmentAudit=true MUST receive containmentAudit',
+  );
+  assert.equal(
+    knAfterPermOperatorAudit.lineageVerification.containmentAudit.tierBApproxExcludedCount,
+    1,
+    'Privileged containmentAudit must track excluded Tier-B approx reports without leaking them into uncertainty',
   );
 
   // 10. PIT `as-of` Time-Travel Negative Tests (`时点`, BOTH operator AND research-agent!) + Monotonic Time-Travel!
@@ -1173,18 +1304,18 @@ export async function runIsolatedP1KnowledgeNetworkProof({
     markings: [],
   });
 
-  // Verify BIT-FOR-BIT ZERO CHANGE at `asOfCurrent` for BOTH `research-agent` AND `operator`!
+  // Verify FULL RAW JSON BIT-FOR-BIT ZERO CHANGE at `asOfCurrent` for BOTH `research-agent` AND `operator`!
   const knAfterPitResearch = await research.call('QueryResearchKnowledgeNetwork', queryParams);
   const knAfterPitOperator = await operator.call('QueryResearchKnowledgeNetwork', queryParams);
-  assert.deepEqual(
-    extractKnowledgeNetworkInvariantSlice(knAfterPitResearch),
-    baseSliceResearch,
-    'PIT future & unknown-timestamp injection must cause bit-for-bit ZERO change at asOfCurrent (research-agent)',
+  assert.equal(
+    JSON.stringify(knAfterPitResearch),
+    knBaseResearchRaw,
+    'PIT future & unknown-timestamp injection must cause bit-for-bit ZERO RAW JSON change at asOfCurrent (research-agent)',
   );
-  assert.deepEqual(
-    extractKnowledgeNetworkInvariantSlice(knAfterPitOperator),
-    baseSliceOperator,
-    'PIT future & unknown-timestamp injection must cause bit-for-bit ZERO change at asOfCurrent (operator)',
+  assert.equal(
+    JSON.stringify(knAfterPitOperator),
+    knBaseOperatorRaw,
+    'PIT future & unknown-timestamp injection must cause bit-for-bit ZERO RAW JSON change at asOfCurrent (operator)',
   );
 
   // Verify MONOTONIC TIME-TRAVEL: advancing `asOf` to `asOfAfterFutureClean` admits ONLY the clean future records (NEVER restricted/null-timestamp)!
@@ -1196,10 +1327,10 @@ export async function runIsolatedP1KnowledgeNetworkProof({
     ...queryParams,
     asOf: asOfAfterFutureClean,
   });
-  assert.deepEqual(
-    extractKnowledgeNetworkInvariantSlice(knLaterOperator),
-    extractKnowledgeNetworkInvariantSlice(knLaterResearch),
-    'Monotonic time-travel at later asOf must remain bit-for-bit identical between operator and research-agent',
+  assert.equal(
+    JSON.stringify(knLaterOperator),
+    JSON.stringify(knLaterResearch),
+    'Monotonic time-travel at later asOf must remain bit-for-bit identical RAW JSON between operator and research-agent',
   );
   assert.ok(
     knLaterResearch.supportingEvidence.some((e) => e.evaluationReportId === futureEvalId),
@@ -1329,6 +1460,14 @@ export async function runIsolatedP1KnowledgeNetworkProof({
       decisionObservations: { r1: obsR1Id, r2: obsR2Id, syntheticCounterExample: obsSynthId },
       learningDirectives: { clean: cleanDirId, zeroTaintRegression: zeroTaintDirId },
     },
+    pureHistoricalOnlyProof: {
+      asOf: asOfPureHist,
+      note: 'Captured strictly BEFORE staging any synthetic counter-example fixture; proves real Tier-A R1/R2 historical facts ALONE drive concrete failure-avoidance constraints and retain honest 91-trade low_aggregate_trade_count_lt_100 warning.',
+      uncertainty: knPureHistorical.uncertainty,
+      excludedFailureArms: knPureHistorical.researchGuidance.excludedFailureArms,
+      recommendedHypothesisConstraints: knPureHistorical.researchGuidance.recommendedHypothesisConstraints,
+      knowledgeRecallDecisionDiff: planPureHistorical.knowledgeRecallDecisionDiff,
+    },
     knowledgeNetworkReadback: {
       containmentOrdering: knBaseResearch.containmentOrdering,
       similarHypotheses: knBaseResearch.similarHypotheses,
@@ -1350,8 +1489,8 @@ export async function runIsolatedP1KnowledgeNetworkProof({
     knowledgeRecallDecisionDiff: planFirst.knowledgeRecallDecisionDiff,
     negativeAndInvarianceProofs: {
       idempotency: {
-        repeatedQueryBitForBitIdentical: true,
-        observationReplayBitForBitIdentical: true,
+        repeatedQueryRawJsonBitForBitIdentical: true,
+        observationReplayRawJsonBitForBitIdentical: true,
         repeatedPlannerBitForBitIdentical: true,
       },
       permissionsAndContainmentInvariance: {
@@ -1366,11 +1505,13 @@ export async function runIsolatedP1KnowledgeNetworkProof({
           'restatement_cycle_a_b_a',
           'unknown_source_missing_splitRef',
           'unknown_source_missing_datasetFamily',
+          'tier_b_approx_spread_bound_report',
           'unlinked_paper_trading_pnl_observation',
         ],
-        researchAgentBitForBitZeroChange: true,
-        privilegedOperatorBitForBitZeroChange: true,
-        operatorContainmentAudit: knAfterPermOperator.lineageVerification.containmentAudit,
+        researchAgentRawJsonBitForBitZeroChange: true,
+        researchAgentIncludeContainmentAuditDeniedRawJsonIdentical: true,
+        privilegedOperatorDefaultRawJsonBitForBitZeroChange: true,
+        privilegedOperatorContainmentAudit: knAfterPermOperatorAudit.lineageVerification.containmentAudit,
       },
       pitAsOfTimeTravel: {
         missingAndMalformedAsOfRejectedFailClosed: true,
@@ -1385,10 +1526,22 @@ export async function runIsolatedP1KnowledgeNetworkProof({
           'null_timestamp_evaluation_report',
           'future_directive_recordedAt_gt_asOf',
         ],
-        researchAgentBitForBitZeroChangeAtAsOfCurrent: true,
-        privilegedOperatorBitForBitZeroChangeAtAsOfCurrent: true,
+        researchAgentRawJsonBitForBitZeroChangeAtAsOfCurrent: true,
+        privilegedOperatorRawJsonBitForBitZeroChangeAtAsOfCurrent: true,
         monotonicTimeTravelCleanFutureAdmittedAtLaterAsOf: true,
         restrictedAndNullTimestampStillBlockedAtLaterAsOf: true,
+      },
+      syntheticIsolationProof: {
+        historicalVerifiedTradesUnchangedAt91: knBaseResearch.uncertainty.historicalVerifiedTrades === 91,
+        epistemicUncertaintyUnchangedAfterSyntheticInjection:
+          knBaseResearch.uncertainty.epistemicUncertainty === knPureHistorical.uncertainty.epistemicUncertainty,
+        confidenceBandUnchangedAfterSyntheticInjection:
+          knBaseResearch.uncertainty.confidenceBand === knPureHistorical.uncertainty.confidenceBand,
+        lowAggregateTradeCountFlagRetained: knBaseResearch.uncertainty.metadataGaps.includes('low_aggregate_trade_count_lt_100'),
+        realExcludedFailureArmsUncontaminated:
+          JSON.stringify(knBaseResearch.researchGuidance.excludedFailureArms) === JSON.stringify(['Arm0_Unguided_Taker_8h']),
+        syntheticExcludedArmsSegregated:
+          JSON.stringify(knBaseResearch.researchGuidance.syntheticExcludedArms) === JSON.stringify(['H9_Synthetic_TakerSweep_8h']),
       },
       writeGuardMacZeroTaintRegression: {
         operatorUnmarkedWriteSucceededAlongsideMarkedRows: true,

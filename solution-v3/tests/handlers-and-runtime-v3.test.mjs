@@ -6792,7 +6792,6 @@ test('P1 Research Knowledge Network: 3-stage containment, corpus-invariant seman
     planNonSlidingFundingSplits,
     selectNextFundingStudyInputWithKnowledgeRecall,
   } = await import('../../research-pipeline/v3-rsi/funding-outerloop-runner.mjs');
-  const { extractKnowledgeNetworkInvariantSlice } = await import('../../research-pipeline/v3-rsi/p1-knowledge-network-driver.mjs');
 
   const FAM = 'monday.funding_lake.v1';
   const asOf = '2026-12-25T12:00:00.000Z';
@@ -7073,7 +7072,7 @@ test('P1 Research Knowledge Network: 3-stage containment, corpus-invariant seman
   await assert.rejects(() => queries.QueryResearchKnowledgeNetwork({ queryText: 'funding' }, { objects: gBase.objects }));
   await assert.rejects(() => queries.QueryResearchKnowledgeNetwork({ asOf: 'invalid', queryText: 'funding' }, { objects: gBase.objects }));
 
-  // 2. Clean baseline recall & all 5 dimensions
+  // 2. Clean baseline recall & all 5 dimensions (default includeContainmentAudit=false!)
   const qParams = {
     asOf,
     queryText: 'funding carry maker vs taker spread slippage pre_all_costs cost_decision_rule',
@@ -7083,8 +7082,13 @@ test('P1 Research Knowledge Network: 3-stage containment, corpus-invariant seman
     topK: 10,
     maxHops: 3,
   };
-  const baseRes = await queries.QueryResearchKnowledgeNetwork(qParams, { objects: gBase.objects });
-  const baseSlice = extractKnowledgeNetworkInvariantSlice(baseRes);
+  const researchCtx = (g) => ({ objects: g.objects, principal: { role: 'research-agent', actorOwner: 'research-agent' } });
+  const operatorCtx = (g) => ({ objects: g.objects, principal: { role: 'operator', actorOwner: 'operator' } });
+
+  const baseRes = await queries.QueryResearchKnowledgeNetwork(qParams, researchCtx(gBase));
+  const baseRaw = JSON.stringify(baseRes);
+  assert.equal(baseRes.lineageVerification.containmentAudit, undefined, 'P0-1: default query must omit containmentAudit');
+  assert.equal(baseRes.uncertainty.tierBApproxExcludedCount, undefined, 'P0-1: uncertainty must NEVER expose tierBApproxExcludedCount');
   assert.deepEqual(baseRes.containmentOrdering, [
     'stage1_permissions_mac_boundary_pit_filter',
     'stage2_permitted_pool_semantic_ranking',
@@ -7094,11 +7098,20 @@ test('P1 Research Knowledge Network: 3-stage containment, corpus-invariant seman
   assert.equal(baseRes.counterExamples.length, 3);
   assert.equal(baseRes.uncertainty.historicalVerifiedSampleCount, 2);
   assert.equal(baseRes.uncertainty.syntheticCounterExampleCount, 1);
-  assert.equal(baseRes.uncertainty.totalTrades, 99);
+  assert.equal(baseRes.uncertainty.historicalVerifiedTrades, 69, 'P1-1: historicalVerifiedTrades must sum only historical_verified reports (15+54=69)');
+  assert.equal(baseRes.uncertainty.syntheticTrades, 30, 'P1-1: syntheticTrades must be tracked separately (30)');
+  assert.equal(baseRes.uncertainty.totalTrades, 69, 'P1-1: totalTrades must equal historicalVerifiedTrades (69)');
+  assert.ok(baseRes.uncertainty.metadataGaps.includes('low_aggregate_trade_count_lt_100'));
   assert.ok(baseRes.uncertainty.metadataGaps.includes('missing_explicit_applicable_regimes_metadata'));
-  assert.ok(baseRes.researchGuidance.excludedFailureArms.includes('Arm0_Unguided_Taker_8h'));
-  assert.ok(baseRes.researchGuidance.excludedFailureArms.includes('H9_Synthetic_TakerSweep_8h'));
+  assert.deepEqual(baseRes.researchGuidance.excludedFailureArms, ['Arm0_Unguided_Taker_8h'], 'P1-1: real excludedFailureArms must exclude synthetic arm');
+  assert.deepEqual(baseRes.researchGuidance.syntheticExcludedArms, ['H9_Synthetic_TakerSweep_8h'], 'P1-1: synthetic excluded arm must be segregated');
+  assert.ok(baseRes.researchGuidance.recommendedHypothesisConstraints.some((c) => c.includes('33.2015 bps')));
+  assert.equal(baseRes.researchGuidance.recommendedHypothesisConstraints.some((c) => c.includes('35 bps')), false);
   assert.ok(baseRes.evidencePaths.some((p) => p.hopCount >= 2 && p.allHopsPitVerified && p.allHopsContainmentVerified));
+  for (const item of [...baseRes.similarHypotheses, ...baseRes.supportingEvidence, ...baseRes.counterExamples, ...baseRes.historicalFailures]) {
+    assert.ok(Array.isArray(item.evidencePathIds), 'P2-1: items must reference top-level evidencePaths via evidencePathIds');
+    assert.equal(item.evidencePaths, undefined, 'P2-1: items must NOT duplicate full evidencePaths');
+  }
 
   // 3. Inject EVERY restricted, contaminated, opaque-ID, multi-hop laundered, cycle, Tier-B approx,
   //    unknown-source, unlinked Paper, future (> asOf), and null-timestamp record -> BIT-FOR-BIT ZERO CHANGE!
@@ -7210,21 +7223,39 @@ test('P1 Research Knowledge Network: 3-stage containment, corpus-invariant seman
     },
   };
   const gPoison = mockGraph(poisonedEntries);
-  const poisonRes = await queries.QueryResearchKnowledgeNetwork(qParams, { objects: gPoison.objects });
-  assert.deepEqual(
-    extractKnowledgeNetworkInvariantSlice(poisonRes),
-    baseSlice,
-    'Stage-1 pre-filter must make Stage-2 semantic scores, Stage-3 hops, uncertainty, and guidance BIT-FOR-BIT invariant to restricted/contaminated/future/null-ts records',
+  const poisonRes = await queries.QueryResearchKnowledgeNetwork(qParams, researchCtx(gPoison));
+  assert.equal(
+    JSON.stringify(poisonRes),
+    baseRaw,
+    'P0-1: Stage-1 pre-filter must make the FULL RAW JSON response BIT-FOR-BIT invariant (ZERO stripping!)',
   );
-  assert.ok(poisonRes.lineageVerification.containmentAudit.stage1RejectedCounts.blockedHops >= 1, 'Stage-3 must block hop to SEALED_HOLDOUT primaryEvaluationRef');
-  assert.equal(poisonRes.uncertainty.tierBApproxExcludedCount, 1);
+  // research-agent requesting includeContainmentAudit: true MUST still be denied and remain bit-for-bit identical!
+  const poisonResAuditAttempt = await queries.QueryResearchKnowledgeNetwork(
+    { ...qParams, includeContainmentAudit: true },
+    researchCtx(gPoison),
+  );
+  assert.equal(poisonResAuditAttempt.lineageVerification.containmentAudit, undefined, 'P0-1: research-agent must NEVER receive containmentAudit');
+  assert.equal(JSON.stringify(poisonResAuditAttempt), baseRaw, 'P0-1: research-agent with includeContainmentAudit=true must remain RAW JSON bit-for-bit invariant');
+
+  // Privileged operator default call is ALSO RAW JSON bit-for-bit invariant!
+  const poisonOpDefault = await queries.QueryResearchKnowledgeNetwork(qParams, operatorCtx(gPoison));
+  assert.equal(JSON.stringify(poisonOpDefault), baseRaw, 'P0-1: operator default call must also be RAW JSON bit-for-bit invariant');
+
+  // Privileged operator explicitly opting into includeContainmentAudit: true DOES receive containmentAudit (with blockedHops & tierBApproxExcludedCount)!
+  const poisonOpAudit = await queries.QueryResearchKnowledgeNetwork(
+    { ...qParams, includeContainmentAudit: true },
+    operatorCtx(gPoison),
+  );
+  assert.ok(poisonOpAudit.lineageVerification.containmentAudit.stage1RejectedCounts.blockedHops >= 1, 'Stage-3 must block hop to SEALED_HOLDOUT primaryEvaluationRef');
+  assert.equal(poisonOpAudit.lineageVerification.containmentAudit.tierBApproxExcludedCount, 1);
+  assert.equal(poisonOpAudit.uncertainty.tierBApproxExcludedCount, undefined, 'P0-1: uncertainty must NEVER expose tierBApproxExcludedCount even for operator');
 
   // 4. PIT time-travel: earlier asOf blocks decision verified at 22:05Z; later asOf admits ONLY clean future records!
-  const earlierRes = await queries.QueryResearchKnowledgeNetwork({ ...qParams, asOf: asOfEarlier }, { objects: gPoison.objects });
+  const earlierRes = await queries.QueryResearchKnowledgeNetwork({ ...qParams, asOf: asOfEarlier }, researchCtx(gPoison));
   assert.equal(earlierRes.supportingEvidence.some((e) => e.decisionLogId === 'gov:dec:p1-unit-r1'), false, 'Decision verified after asOfEarlier must NOT appear as verified');
   assert.equal(earlierRes.counterExamples.some((e) => e.decisionLogId === 'gov:dec:p1-unit-synth'), false, 'Synthetic decision verified after asOfEarlier must NOT appear');
 
-  const laterRes = await queries.QueryResearchKnowledgeNetwork({ ...qParams, asOf: asOfLater }, { objects: gPoison.objects });
+  const laterRes = await queries.QueryResearchKnowledgeNetwork({ ...qParams, asOf: asOfLater }, researchCtx(gPoison));
   assert.ok(laterRes.supportingEvidence.some((e) => e.evaluationReportId === 'src:eval:p1-unit-future-clean'), 'Clean future report must appear once asOf >= knownAt');
   assert.ok(laterRes.researchGuidance.requiredDirectives.includes('gov:dir:p1-unit-future'), 'Clean future directive must appear once asOf >= recordedAt');
   assert.equal(laterRes.supportingEvidence.some((e) => e.evaluationReportId === 'src:eval:p1-unit-null-ts'), false, 'Null-timestamp report must remain blocked at later asOf');
@@ -7233,7 +7264,7 @@ test('P1 Research Knowledge Network: 3-stage containment, corpus-invariant seman
   // 5. Research Agent live planner consumer (P0 + P1) produces deterministic diff vs P0-only withoutKnowledgeRecall
   const mockClient = {
     async call(fnName, args) {
-      return queries[fnName](args, { objects: gPoison.objects });
+      return queries[fnName](args, researchCtx(gPoison));
     },
   };
   const planned = await selectNextFundingStudyInputWithKnowledgeRecall({
@@ -7250,8 +7281,8 @@ test('P1 Research Knowledge Network: 3-stage containment, corpus-invariant seman
   });
   assert.ok(planned.knowledgeRecallDecisionDiff.changedFields.includes('excludedFailureArms'));
   assert.ok(planned.knowledgeRecallDecisionDiff.changedFields.includes('hypothesisConstraints'));
-  assert.ok(planned.knowledgeRecallDecisionDiff.addedExcludedFailureArms.includes('Arm0_Unguided_Taker_8h'));
-  assert.ok(planned.knowledgeRecallDecisionDiff.addedExcludedFailureArms.includes('H9_Synthetic_TakerSweep_8h'));
+  assert.deepEqual(planned.knowledgeRecallDecisionDiff.addedExcludedFailureArms, ['Arm0_Unguided_Taker_8h']);
+  assert.deepEqual(planned.knowledgeRecallDecisionDiff.addedSyntheticExcludedArms, ['H9_Synthetic_TakerSweep_8h']);
   assert.ok(planned.withKnowledgeRecall.studyPayload.problem.includes('[P1 KnowledgeRecall'));
 
   // Direct pure builder parity check
@@ -7266,4 +7297,394 @@ test('P1 Research Knowledge Network: 3-stage containment, corpus-invariant seman
     baselineProgramRef: 'gov:prog:p1-unit-h5',
   });
   assert.deepEqual(direct.withKnowledgeRecall, planned.withKnowledgeRecall);
+
+  // =========================================================================
+  // ROUND-1 BLIND ADVERSARIAL REVIEW REGRESSION SUITE (P0-2, P1-1, P1-2, P2-1, P2-2, P2-4)
+  // =========================================================================
+
+  // --- P0-2 Case 1: Routine refreshed boundary projection (boundaryGeneratedAt > historical asOf)
+  //     MUST NOT break historical PIT queries!
+  const wallNowIso = new Date(Date.now() - 60_000).toISOString();
+  const wallExpIso = new Date(Date.now() + 30 * 86_400_000).toISOString();
+  const refreshedBoundaryV2 = buildProtectedWindowBoundaryPayload({
+    boundaryId: 'gov:boundary:p1-unit-funding-v2',
+    datasetFamily: FAM,
+    boundaryAuthorityProducer: 'independent-evaluator',
+    boundaryGeneratedAt: wallNowIso,
+    boundaryExpiresAt: wallExpIso,
+    protectedWindows: [
+      {
+        windowId: 'w-r1-sealed',
+        role: 'sealed_holdout',
+        rangeFrom: '2026-12-22T02:28:47.439Z',
+        rangeTo: '2026-12-23T06:28:47.439Z',
+        purgeGapSeconds: 28800,
+      },
+    ],
+    restrictedRefIds: ['src:split:p1-unit-sealed', 'src:eval:p1-unit-sealed', opaqueRestrictedId],
+  }).validationSplitProperties;
+  const gRefreshed = mockGraph({
+    ...baseEntries,
+    'ValidationSplit:gov:boundary:p1-unit-funding-v2': refreshedBoundaryV2,
+  });
+  const histAsOf = '2026-12-22T00:00:00.000Z';
+  const histWithV2 = await queries.QueryResearchKnowledgeNetwork(
+    { ...qParams, asOf: histAsOf },
+    researchCtx(gRefreshed),
+  );
+  assert.ok(
+    histWithV2.supportingEvidence.length >= 1 && histWithV2.similarHypotheses.length >= 3,
+    'P0-2a: Routine refreshed boundary projection generated AFTER historical asOf must NOT break historical PIT query',
+  );
+
+  // --- P0-2 Case 2: Expired boundary projection (boundaryExpiresAt < Date.now()) MUST fail closed
+  //     for BOTH past asOf AND current asOf — admitting 0 studies, 0 reports, AND 0 directives!
+  const expiredBoundary = buildProtectedWindowBoundaryPayload({
+    boundaryId: 'gov:boundary:p1-unit-funding-expired',
+    datasetFamily: FAM,
+    boundaryAuthorityProducer: 'independent-evaluator',
+    boundaryGeneratedAt: '2026-12-21T20:00:00.000Z',
+    boundaryExpiresAt: '2026-12-23T00:00:00.000Z',
+    protectedWindows: [
+      {
+        windowId: 'w-r1-sealed',
+        role: 'sealed_holdout',
+        rangeFrom: '2026-12-22T02:28:47.439Z',
+        rangeTo: '2026-12-23T06:28:47.439Z',
+        purgeGapSeconds: 28800,
+      },
+    ],
+    restrictedRefIds: ['src:split:p1-unit-sealed'],
+  }).validationSplitProperties;
+  const expiredEntries = { ...baseEntries };
+  delete expiredEntries['ValidationSplit:gov:boundary:p1-unit-funding'];
+  expiredEntries['ValidationSplit:gov:boundary:p1-unit-funding-expired'] = expiredBoundary;
+  const gExpiredBoundary = mockGraph(expiredEntries);
+
+  for (const testAsOf of ['2026-12-22T00:00:00.000Z', asOf]) {
+    const expRes = await queries.QueryResearchKnowledgeNetwork(
+      { ...qParams, asOf: testAsOf },
+      researchCtx(gExpiredBoundary),
+    );
+    assert.equal(expRes.similarHypotheses.length, 0, `P0-2b: expired boundary must admit 0 nodes at asOf=${testAsOf}`);
+    assert.equal(expRes.supportingEvidence.length, 0, `P0-2b: expired boundary must admit 0 supporting evidence at asOf=${testAsOf}`);
+    assert.equal(expRes.counterExamples.length, 0, `P0-2b: expired boundary must admit 0 counter-examples/directives at asOf=${testAsOf}`);
+    assert.deepEqual(expRes.researchGuidance.requiredDirectives, [], `P0-2b: expired boundary must admit 0 LearningDirectives at asOf=${testAsOf}`);
+  }
+
+  // --- P1-1 Probe D: Injecting synthetic counter-example with n=300 & 40 bps cost MUST NOT reduce
+  //     epistemicUncertainty, MUST NOT suppress low_aggregate_trade_count_lt_100, and MUST NOT alter real constraints!
+  const gProbeD = mockGraph({
+    ...baseEntries,
+    'Study:gov:study:p1-synth-probe-d': {
+      studyId: 'gov:study:p1-synth-probe-d',
+      title: '[SYNTHETIC COUNTER-EXAMPLE] Probe D Large-N Taker Blowup',
+      owner: 'research-agent',
+      paradigm: 'cross_arb_carry',
+      hypothesisAxis: 'cost_decision_rule',
+      researchAllocationMode: 'bandit_guided',
+      datasetFamily: FAM,
+      problem: 'synthetic_counterexample probe D: H10_Synthetic_ProbeD_8h with n=300 trades.',
+      targetMetric: 'meanNetBps',
+      targetThreshold: 5.0,
+      addressedDirectiveRefs: ['gov:dir:p1-unit-clean'],
+      periodFrom: '2026-12-16T10:00:00.000Z',
+      periodTo: '2026-12-17T16:30:00.000Z',
+      knownAt: '2026-12-21T22:20:00.000Z',
+      state: 'Concluded',
+    },
+    'ValidationSplit:gov:split:p1-synth-probe-d:dev': {
+      splitId: 'gov:split:p1-synth-probe-d:dev',
+      title: 'Probe D Synthetic Inner-Dev',
+      studyRef: 'gov:study:p1-synth-probe-d',
+      datasetFamily: FAM,
+      role: 'inner_dev',
+      frozen: true,
+      rangeFrom: '2026-12-17T06:30:00.000Z',
+      rangeTo: '2026-12-17T16:30:00.000Z',
+      knownAt: '2026-12-21T22:20:00.000Z',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+    'EvaluationReport:src:eval:p1-synth-probe-d-fail': {
+      reportId: 'src:eval:p1-synth-probe-d-fail',
+      title: '[SYNTHETIC COUNTER-EXAMPLE] H10_Synthetic_ProbeD_8h Failure (-35.0 bps, n=300)',
+      studyRef: 'gov:study:p1-synth-probe-d',
+      splitRef: 'gov:split:p1-synth-probe-d:dev',
+      conclusion: 'does_not_meet',
+      evaluatorRole: 'independent-evaluator',
+      protocolVersion: 'monday.eval.v3.6',
+      knownAt: '2026-12-21T22:22:00.000Z',
+      metrics: {
+        tradeCount: 300, winRate: 0.15, meanNetBps: -35.0, netReturnBps: -35.0,
+        grossReturnBps: 5.0, grossAccountingBasis: 'pre_all_costs', realizedSlippageBps: 18.0, maxDrawdownPct: 4.0,
+      },
+      costBreakdown: { venueFeeBps: 22.0, slippageBps: 18.0, totalCostBps: 40.0, coverage: 'complete' },
+      evidenceDigest: 'd'.repeat(64),
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+  });
+  const probeDRes = await queries.QueryResearchKnowledgeNetwork(qParams, researchCtx(gProbeD));
+  assert.equal(probeDRes.uncertainty.historicalVerifiedTrades, baseRes.uncertainty.historicalVerifiedTrades, 'P1-1 Probe D: historicalVerifiedTrades must be unchanged');
+  assert.equal(probeDRes.uncertainty.totalTrades, baseRes.uncertainty.totalTrades, 'P1-1 Probe D: totalTrades must remain strictly historical');
+  assert.equal(probeDRes.uncertainty.syntheticTrades, 330, 'P1-1 Probe D: syntheticTrades tracks 30+300=330 separately');
+  assert.equal(probeDRes.uncertainty.epistemicUncertainty, baseRes.uncertainty.epistemicUncertainty, 'P1-1 Probe D: synthetic n=300 must NEVER reduce epistemicUncertainty');
+  assert.equal(probeDRes.uncertainty.confidenceBand, baseRes.uncertainty.confidenceBand, 'P1-1 Probe D: confidenceBand must be unchanged');
+  assert.equal(probeDRes.uncertainty.insufficientEvidenceWarning, baseRes.uncertainty.insufficientEvidenceWarning);
+  assert.ok(probeDRes.uncertainty.metadataGaps.includes('low_aggregate_trade_count_lt_100'), 'P1-1 Probe D: low_aggregate_trade_count_lt_100 must NOT be suppressed by synthetic n=300');
+  assert.deepEqual(probeDRes.researchGuidance.excludedFailureArms, ['Arm0_Unguided_Taker_8h'], 'P1-1 Probe D: real excludedFailureArms must be unchanged');
+  assert.ok(probeDRes.researchGuidance.syntheticExcludedArms.includes('H10_Synthetic_ProbeD_8h'));
+  assert.ok(probeDRes.researchGuidance.recommendedHypothesisConstraints.some((c) => c.includes('33.2015 bps')));
+  assert.equal(probeDRes.researchGuidance.recommendedHypothesisConstraints.some((c) => c.includes('40 bps')), false);
+
+  // --- P1-2 Probe B2: Backdated primary timestamp with future sibling timestamp MUST be rejected on ALL 4 exploits!
+  const gProbeB2 = mockGraph({
+    ...baseEntries,
+    // B2-1a: Study with backdated knownAt <= asOf, but createdAt > asOf
+    'Study:gov:study:b2-created-future': {
+      ...baseEntries['Study:gov:study:p1-unit-r1'],
+      studyId: 'gov:study:b2-created-future',
+      title: 'Backdated KnownAt Future CreatedAt Study',
+      knownAt: '2026-12-21T21:30:00.000Z',
+      createdAt: futureIso,
+    },
+    // B2-1b: Study with backdated knownAt <= asOf, but periodFrom > asOf
+    'Study:gov:study:b2-period-future': {
+      ...baseEntries['Study:gov:study:p1-unit-r1'],
+      studyId: 'gov:study:b2-period-future',
+      title: 'Backdated KnownAt Future PeriodFrom Study',
+      knownAt: '2026-12-21T21:30:00.000Z',
+      periodFrom: futureIso,
+      periodTo: '2026-12-25T16:00:00.000Z',
+    },
+    // B2-2: PlaybookProgram with knownAt <= asOf < createdAt
+    'PlaybookProgram:gov:prog:b2-created-future': {
+      ...baseEntries['PlaybookProgram:gov:prog:p1-unit-h5'],
+      programId: 'gov:prog:b2-created-future',
+      title: 'Backdated Program Future CreatedAt',
+      knownAt: '2026-12-21T21:30:00.000Z',
+      createdAt: futureIso,
+    },
+    // B2-3: LearningDirective with recordedAt <= asOf < createdAt
+    'LearningDirective:gov:dir:b2-created-future': {
+      ...baseEntries['LearningDirective:gov:dir:p1-unit-clean'],
+      directiveId: 'gov:dir:b2-created-future',
+      title: 'Backdated Directive Future CreatedAt',
+      recordedAt: '2026-12-21T21:00:00.000Z',
+      createdAt: futureIso,
+    },
+    // B2-4a: DecisionLog with outcome.reviewedAt <= asOf, but verifiedAt > asOf
+    'DecisionLog:gov:dec:b2-verified-future': {
+      ...baseEntries['DecisionLog:gov:dec:p1-unit-r1'],
+      id: 'gov:dec:b2-verified-future',
+      name: 'Backdated ReviewedAt Future VerifiedAt Decision',
+      verifiedAt: futureIso,
+    },
+    // B2-4b: DecisionLog with outcome.reviewedAt <= asOf, but knownAt > asOf
+    'DecisionLog:gov:dec:b2-known-future': {
+      ...baseEntries['DecisionLog:gov:dec:p1-unit-r1'],
+      id: 'gov:dec:b2-known-future',
+      name: 'Backdated ReviewedAt Future KnownAt Decision',
+      knownAt: futureIso,
+    },
+  });
+  const probeB2Res = await queries.QueryResearchKnowledgeNetwork(qParams, researchCtx(gProbeB2));
+  assert.equal(
+    JSON.stringify(probeB2Res),
+    baseRaw,
+    'P1-2 Probe B2: ALL 4 backdated-knownAt + future-sibling exploits must be rejected with bit-for-bit ZERO change!',
+  );
+
+  // --- P2-1: Bounded BFS with per-edge-type round-robin fairness (dense reports/decisions NEVER starve programs/splits/directives!)
+  const denseEntries = { ...baseEntries };
+  for (let i = 1; i <= 20; i += 1) {
+    const rid = `src:eval:p1-dense-${String(i).padStart(2, '0')}`;
+    const oid = `src:obs:p1-dense-${String(i).padStart(2, '0')}`;
+    const did = `gov:dec:p1-dense-${String(i).padStart(2, '0')}`;
+    denseEntries[`EvaluationReport:${rid}`] = {
+      ...baseEntries['EvaluationReport:src:eval:p1-unit-r1-win'],
+      reportId: rid,
+      title: `Dense Report ${i}`,
+      knownAt: '2026-12-21T21:36:00.000Z',
+    };
+    denseEntries[`DecisionObservation:${oid}`] = {
+      ...baseEntries['DecisionObservation:src:obs:p1-unit-r1'],
+      id: oid,
+      decisionId: did,
+      evaluationReportRef: rid,
+    };
+    denseEntries[`DecisionLog:${did}`] = {
+      ...baseEntries['DecisionLog:gov:dec:p1-unit-r1'],
+      id: did,
+      name: `Dense Decision ${i}`,
+      evaluationReportRef: rid,
+      observationRef: oid,
+    };
+  }
+  const gDense = mockGraph(denseEntries);
+  const denseRes = await queries.QueryResearchKnowledgeNetwork(
+    { ...qParams, queryText: 'Funding R1 Unsealed Tier-A Maker H5 Study pre_all_costs', topK: 50 },
+    researchCtx(gDense),
+  );
+  assert.ok(denseRes.evidencePaths.length <= 128, `P2-1: global evidencePaths must be capped <= 128 (got ${denseRes.evidencePaths.length})`);
+  const r1StudySeed = denseRes.similarHypotheses.find((h) => h.nodeId === 'gov:study:p1-unit-r1');
+  assert.ok(r1StudySeed, 'Study r1 must be recalled');
+  const r1Paths = denseRes.evidencePaths.filter((p) => r1StudySeed.evidencePathIds.includes(p.pathId));
+  const firstHopEdges = new Set(r1Paths.map((p) => p.hops[0]?.edge));
+  assert.ok(firstHopEdges.has('programs'), `P2-1: dense decisions/evaluations must NOT starve programs edge (edges=${[...firstHopEdges].join(',')})`);
+  assert.ok(firstHopEdges.has('splits'), `P2-1: dense decisions/evaluations must NOT starve splits edge (edges=${[...firstHopEdges].join(',')})`);
+  assert.ok(firstHopEdges.has('addressedDirectives'), `P2-1: dense decisions/evaluations must NOT starve addressedDirectives edge (edges=${[...firstHopEdges].join(',')})`);
+
+  // --- P2-2: Defense-in-depth strict ISO-8601 UTC `knownAt` validation in CanCreateStudy, CanRegisterPlaybookProgram, CreateStudy, RegisterPlaybookProgram
+  const gGuard = mockGraph({
+    'ValidationSplit:gov:boundary:p1-unit-funding': boundary,
+    'Study:gov:study:p1-unit-r1': baseEntries['Study:gov:study:p1-unit-r1'],
+    'PlaybookProgram:gov:prog:p1-unit-anchor': baseEntries['PlaybookProgram:gov:prog:p1-unit-anchor'],
+  });
+  for (const badTs of ['not-a-date', '2026-12-25', '2026-12-25T12:00:00']) {
+    assert.equal(
+      await guards.CanCreateStudy({
+        studyId: 'gov:study:bad-knownat',
+        paradigm: 'cross_arb_carry',
+        hypothesisAxis: 'cost_decision_rule',
+        researchAllocationMode: 'bandit_guided',
+        datasetFamily: FAM,
+        periodFrom: '2026-12-17T17:09:39.050Z',
+        periodTo: '2026-12-20T20:00:00.000Z',
+        knownAt: badTs,
+      }, { objects: gGuard.objects }),
+      false,
+      `P2-2: CanCreateStudy must reject malformed knownAt=${badTs}`,
+    );
+    await assert.rejects(
+      async () => edits.CreateStudy({
+        studyId: 'gov:study:bad-knownat',
+        title: 'Bad KnownAt Study',
+        owner: 'research-agent',
+        paradigm: 'cross_arb_carry',
+        hypothesisAxis: 'cost_decision_rule',
+        researchAllocationMode: 'bandit_guided',
+        datasetFamily: FAM,
+        problem: 'Test bad knownAt',
+        targetMetric: 'meanNetBps',
+        targetThreshold: 5,
+        periodFrom: '2026-12-17T17:09:39.050Z',
+        periodTo: '2026-12-20T20:00:00.000Z',
+        knownAt: badTs,
+      }, gGuard.context('research-agent')),
+      /knownAt must be a valid ISO-8601 UTC timestamp/i,
+    );
+    assert.equal(
+      await guards.CanRegisterPlaybookProgram({
+        programId: 'gov:prog:bad-knownat',
+        studyRef: 'gov:study:p1-unit-r1',
+        baselineProgramRef: 'gov:prog:p1-unit-anchor',
+        knownAt: badTs,
+      }, { objects: gGuard.objects }),
+      false,
+      `P2-2: CanRegisterPlaybookProgram must reject malformed knownAt=${badTs}`,
+    );
+    await assert.rejects(
+      async () => edits.RegisterPlaybookProgram({
+        programId: 'gov:prog:bad-knownat',
+        title: 'Bad KnownAt Program',
+        archetype: 'SynchronizedMultiLeg',
+        paradigm: 'cross_arb_carry',
+        objective: 'Test bad knownAt',
+        codeDigest: 'a'.repeat(64),
+        legFailurePolicy: 'ioc_unwind_immediately',
+        studyRef: 'gov:study:p1-unit-r1',
+        baselineProgramRef: 'gov:prog:p1-unit-anchor',
+        knownAt: badTs,
+      }, gGuard.context('research-agent')),
+      /knownAt must be a valid ISO-8601 UTC timestamp/i,
+    );
+  }
+  assert.equal(
+    await guards.CanCreateStudy({
+      studyId: 'gov:study:good-knownat',
+      paradigm: 'cross_arb_carry',
+      hypothesisAxis: 'cost_decision_rule',
+      researchAllocationMode: 'bandit_guided',
+      datasetFamily: FAM,
+      periodFrom: '2026-12-17T17:09:39.050Z',
+      periodTo: '2026-12-20T20:00:00.000Z',
+      knownAt: '2026-12-25T12:00:00.000Z',
+    }, { objects: gGuard.objects }),
+    true,
+    'P2-2: CanCreateStudy must accept valid strict ISO-8601 UTC knownAt',
+  );
+  assert.equal(
+    await guards.CanRegisterPlaybookProgram({
+      programId: 'gov:prog:good-knownat',
+      studyRef: 'gov:study:p1-unit-r1',
+      baselineProgramRef: 'gov:prog:p1-unit-anchor',
+      knownAt: '2026-12-25T12:00:00.000Z',
+    }, { objects: gGuard.objects }),
+    true,
+    'P2-2: CanRegisterPlaybookProgram must accept valid strict ISO-8601 UTC knownAt',
+  );
+
+  // --- P2-4: Financial domain term "Synthetic Options Parity" MUST NOT be misclassified as synthetic fixture!
+  const gSynthWord = mockGraph({
+    ...baseEntries,
+    'Study:gov:study:p1-real-synthetic-options': {
+      studyId: 'gov:study:p1-real-synthetic-options',
+      title: 'Real Historical Synthetic Options Parity Study',
+      owner: 'research-agent',
+      paradigm: 'cross_arb_carry',
+      hypothesisAxis: 'cost_decision_rule',
+      researchAllocationMode: 'bandit_guided',
+      datasetFamily: FAM,
+      problem: 'Measure put-call parity replication via synthetic forward options on funding carry.',
+      targetMetric: 'meanNetBps',
+      targetThreshold: 5.0,
+      addressedDirectiveRefs: ['gov:dir:p1-unit-clean'],
+      periodFrom: '2026-12-17T17:09:39.050Z',
+      periodTo: '2026-12-20T20:00:00.000Z',
+      knownAt: '2026-12-21T21:35:00.000Z',
+      state: 'Concluded',
+    },
+    'ValidationSplit:gov:split:p1-real-synth-opt:dev': {
+      splitId: 'gov:split:p1-real-synth-opt:dev',
+      title: 'Real Synthetic Options Parity Inner-Dev',
+      studyRef: 'gov:study:p1-real-synthetic-options',
+      datasetFamily: FAM,
+      role: 'inner_dev',
+      frozen: true,
+      rangeFrom: '2026-12-19T20:00:00.000Z',
+      rangeTo: '2026-12-20T20:00:00.000Z',
+      knownAt: '2026-12-21T21:35:00.000Z',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+    'EvaluationReport:src:eval:p1-real-synth-opt': {
+      reportId: 'src:eval:p1-real-synth-opt',
+      title: 'Real Historical Synthetic Options Parity Pre-All-Costs Report (+18.0 bps)',
+      studyRef: 'gov:study:p1-real-synthetic-options',
+      splitRef: 'gov:split:p1-real-synth-opt:dev',
+      conclusion: 'meets_objectives',
+      evaluatorRole: 'independent-evaluator',
+      protocolVersion: 'monday.eval.v3.6',
+      knownAt: '2026-12-21T21:38:00.000Z',
+      metrics: {
+        tradeCount: 25, winRate: 0.64, meanNetBps: 18.0, netReturnBps: 18.0,
+        grossReturnBps: 28.0, grossAccountingBasis: 'pre_all_costs', realizedSlippageBps: 2.0, maxDrawdownPct: 0.4,
+      },
+      costBreakdown: { venueFeeBps: 8.0, slippageBps: 2.0, totalCostBps: 10.0, coverage: 'complete' },
+      evidenceDigest: '5'.repeat(64),
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+  });
+  const synthWordRes = await queries.QueryResearchKnowledgeNetwork(
+    { ...qParams, queryText: 'synthetic options parity put call replication funding carry' },
+    researchCtx(gSynthWord),
+  );
+  const realSynthOptStudy = synthWordRes.similarHypotheses.find((h) => h.nodeId === 'gov:study:p1-real-synthetic-options');
+  const realSynthOptSupport = synthWordRes.supportingEvidence.find((e) => e.evaluationReportId === 'src:eval:p1-real-synth-opt');
+  assert.ok(realSynthOptStudy && realSynthOptSupport, 'Real Synthetic Options Parity study & report must be recalled');
+  assert.equal(realSynthOptStudy.provenanceTag, 'historical_verified', 'P2-4: financial term "Synthetic Options Parity" must remain historical_verified');
+  assert.equal(realSynthOptSupport.provenanceTag, 'historical_verified', 'P2-4: real report with "Synthetic Options" in title must remain historical_verified');
 });

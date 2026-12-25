@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.10.0",
-  "digest": "b787bd9b10a7d58650b0ec4885f0bf7160661cc8924b9352d2786dc00326a768",
+  "digest": "9788eccd00bf0b40ee940bb5882aaeac8188d1b515bfdc1eb75bdc723800a6ae",
   "document": {
     "id": "MondayV3",
     "version": "3.10.0",
@@ -17530,6 +17530,10 @@
             },
             "researchAllocationMode": {
               "type": "string"
+            },
+            "knownAt": {
+              "type": "string",
+              "format": "date-time"
             }
           }
         },
@@ -18171,6 +18175,10 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4000
+            },
+            "knownAt": {
+              "type": "string",
+              "format": "date-time"
             }
           }
         },
@@ -22854,6 +22862,9 @@
               },
               "researchAllocationMode": {
                 "parameter": "researchAllocationMode"
+              },
+              "knownAt": {
+                "parameter": "knownAt"
               }
             },
             "message": "新建 Study 必须属于治理可写命名空间（禁止 src:/sync:/ledger:/rollup:/mirror: 前缀），且必须提供有效非空的 paradigm、hypothesisAxis 与 researchAllocationMode"
@@ -24550,6 +24561,9 @@
               },
               "strategyConfigJson": {
                 "parameter": "strategyConfigJson"
+              },
+              "knownAt": {
+                "parameter": "knownAt"
               }
             },
             "message": "新登记 PlaybookProgram 须满足：baselineProgramRef 严禁自引用；基准锚点（isBaselineAnchor=true）不可携带 baselineProgramRef；挑战者必须绑定真实存在且同范式/可比家族与标的域的 baselineProgramRef；若提供 factorAstJson 则必须严格通过 Rust FactorAst (Terminal/Call) 契约校验且不可混放策略配置"
