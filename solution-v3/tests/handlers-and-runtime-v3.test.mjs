@@ -3149,49 +3149,50 @@ test('3.9.0 OAG Outer-Loop Research Focus Bandit (RecommendNextResearchAxis) enf
       boundaryGeneratedAt: '2026-12-20T00:00:00.000Z',
       boundaryExpiresAt: '2027-01-20T00:00:00.000Z',
     })]),
-    'Study:gov:s:1': { studyId: 'gov:s:1', paradigm: 'trend_alpha', hypothesisAxis: 'cost_decision_rule', researchAllocationMode: 'bandit_guided', datasetFamily: 'monday.trend_alpha_clean.v1' },
-    'Study:gov:s:2': { studyId: 'gov:s:2', paradigm: 'trend_alpha', hypothesisAxis: 'cost_decision_rule', researchAllocationMode: 'bandit_guided', datasetFamily: 'monday.trend_alpha_clean.v1' },
-    'Study:gov:s:3': { studyId: 'gov:s:3', paradigm: 'trend_alpha', hypothesisAxis: 'model_family', researchAllocationMode: 'unguided_control', datasetFamily: 'monday.trend_alpha_clean.v1' },
-    'Study:gov:s:4': { studyId: 'gov:s:4', paradigm: 'trend_alpha', hypothesisAxis: 'horizon', researchAllocationMode: 'bandit_guided', datasetFamily: 'monday.trend_alpha_clean.v1' },
+    'Study:gov:s:1': { studyId: 'gov:s:1', paradigm: 'trend_alpha', hypothesisAxis: 'cost_decision_rule', researchAllocationMode: 'bandit_guided', datasetFamily: 'monday.trend_alpha_clean.v1', knownAt: '2026-07-02T00:00:00.000Z' },
+    'Study:gov:s:2': { studyId: 'gov:s:2', paradigm: 'trend_alpha', hypothesisAxis: 'cost_decision_rule', researchAllocationMode: 'bandit_guided', datasetFamily: 'monday.trend_alpha_clean.v1', knownAt: '2026-08-02T00:00:00.000Z' },
+    'Study:gov:s:3': { studyId: 'gov:s:3', paradigm: 'trend_alpha', hypothesisAxis: 'model_family', researchAllocationMode: 'unguided_control', datasetFamily: 'monday.trend_alpha_clean.v1', knownAt: '2026-07-16T00:00:00.000Z' },
+    'Study:gov:s:4': { studyId: 'gov:s:4', paradigm: 'trend_alpha', hypothesisAxis: 'horizon', researchAllocationMode: 'bandit_guided', datasetFamily: 'monday.trend_alpha_clean.v1', knownAt: '2026-09-02T00:00:00.000Z' },
     // Clean permitted train/inner_dev ValidationSplits (pre-November 2026)
-    'ValidationSplit:gov:sp:1': { splitId: 'gov:sp:1', studyRef: 'gov:s:1', datasetFamily: 'monday.trend_alpha_clean.v1', role: 'inner_dev', frozen: true, rangeFrom: '2026-06-01T00:00:00Z', rangeTo: '2026-07-01T00:00:00Z', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
-    'ValidationSplit:gov:sp:2': { splitId: 'gov:sp:2', studyRef: 'gov:s:2', datasetFamily: 'monday.trend_alpha_clean.v1', role: 'inner_dev', frozen: true, rangeFrom: '2026-07-05T00:00:00Z', rangeTo: '2026-08-01T00:00:00Z', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
-    'ValidationSplit:gov:sp:3': { splitId: 'gov:sp:3', studyRef: 'gov:s:3', datasetFamily: 'monday.trend_alpha_clean.v1', role: 'train', frozen: true, rangeFrom: '2026-06-01T00:00:00Z', rangeTo: '2026-07-15T00:00:00Z', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
-    'ValidationSplit:gov:sp:4': { splitId: 'gov:sp:4', studyRef: 'gov:s:4', datasetFamily: 'monday.trend_alpha_clean.v1', role: 'inner_dev', frozen: true, rangeFrom: '2026-08-05T00:00:00Z', rangeTo: '2026-09-01T00:00:00Z', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
+    'ValidationSplit:gov:sp:1': { splitId: 'gov:sp:1', studyRef: 'gov:s:1', datasetFamily: 'monday.trend_alpha_clean.v1', role: 'inner_dev', frozen: true, rangeFrom: '2026-06-01T00:00:00Z', rangeTo: '2026-07-01T00:00:00Z', knownAt: '2026-07-02T00:00:00.000Z', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
+    'ValidationSplit:gov:sp:2': { splitId: 'gov:sp:2', studyRef: 'gov:s:2', datasetFamily: 'monday.trend_alpha_clean.v1', role: 'inner_dev', frozen: true, rangeFrom: '2026-07-05T00:00:00Z', rangeTo: '2026-08-01T00:00:00Z', knownAt: '2026-08-02T00:00:00.000Z', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
+    'ValidationSplit:gov:sp:3': { splitId: 'gov:sp:3', studyRef: 'gov:s:3', datasetFamily: 'monday.trend_alpha_clean.v1', role: 'train', frozen: true, rangeFrom: '2026-06-01T00:00:00Z', rangeTo: '2026-07-15T00:00:00Z', knownAt: '2026-07-16T00:00:00.000Z', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
+    'ValidationSplit:gov:sp:4': { splitId: 'gov:sp:4', studyRef: 'gov:s:4', datasetFamily: 'monday.trend_alpha_clean.v1', role: 'inner_dev', frozen: true, rangeFrom: '2026-08-05T00:00:00Z', rangeTo: '2026-09-01T00:00:00Z', knownAt: '2026-09-02T00:00:00.000Z', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
     // Unmarked inner-dev reports with permitted splits (allowed for search guidance)
     'EvaluationReport:gov:ev:1': {
-      reportId: 'gov:ev:1', studyRef: 'gov:s:1', splitRef: 'gov:sp:1', conclusion: 'meets_objectives',
+      reportId: 'gov:ev:1', studyRef: 'gov:s:1', splitRef: 'gov:sp:1', conclusion: 'meets_objectives', knownAt: '2026-07-03T00:00:00.000Z',
       metrics: { tradeCount: 20, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 20, netReturnBps: 12, realizedSlippageBps: 2 },
       costBreakdown: { venueFeeBps: 6, slippageBps: 2, totalCostBps: 8, coverage: 'complete' },
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [],
     },
     'EvaluationReport:gov:ev:2': {
-      reportId: 'gov:ev:2', studyRef: 'gov:s:2', splitRef: 'gov:sp:2', conclusion: 'meets_objectives',
+      reportId: 'gov:ev:2', studyRef: 'gov:s:2', splitRef: 'gov:sp:2', conclusion: 'meets_objectives', knownAt: '2026-08-03T00:00:00.000Z',
       metrics: { tradeCount: 20, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 22, netReturnBps: 14, realizedSlippageBps: 2 },
       costBreakdown: { venueFeeBps: 6, slippageBps: 2, totalCostBps: 8, coverage: 'complete' },
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [],
     },
     'EvaluationReport:gov:ev:3': {
-      reportId: 'gov:ev:3', studyRef: 'gov:s:3', splitRef: 'gov:sp:3', conclusion: 'does_not_meet',
+      reportId: 'gov:ev:3', studyRef: 'gov:s:3', splitRef: 'gov:sp:3', conclusion: 'does_not_meet', knownAt: '2026-07-17T00:00:00.000Z',
       metrics: { tradeCount: 20, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 4, netReturnBps: -4, realizedSlippageBps: 2 },
       costBreakdown: { venueFeeBps: 6, slippageBps: 2, totalCostBps: 8, coverage: 'complete' },
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [],
     },
     // SEALED_HOLDOUT and FOLD_VALIDATION reports MUST be strictly excluded from Bandit feedback!
     'EvaluationReport:gov:ev:sealed': {
-      reportId: 'gov:ev:sealed', studyRef: 'gov:s:4', splitRef: 'gov:sp:4', conclusion: 'meets_objectives',
+      reportId: 'gov:ev:sealed', studyRef: 'gov:s:4', splitRef: 'gov:sp:4', conclusion: 'meets_objectives', knownAt: '2026-09-03T00:00:00.000Z',
       dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] }, markings: ['SEALED_HOLDOUT'],
     },
     'EvaluationReport:gov:ev:fold': {
-      reportId: 'gov:ev:fold', studyRef: 'gov:s:4', splitRef: 'gov:sp:4', conclusion: 'meets_objectives',
+      reportId: 'gov:ev:fold', studyRef: 'gov:s:4', splitRef: 'gov:sp:4', conclusion: 'meets_objectives', knownAt: '2026-09-03T00:00:00.000Z',
       dataClassification: { sensitivity: 'CONFIDENTIAL', compartments: ['FOLD_VALIDATION'] }, markings: ['FOLD_VALIDATION'],
     },
   });
 
   // 1. With controlArmRatio=0.25 and actual=1/4=0.25, recommends bandit_guided; excludes both restricted reports
   const asOf = '2026-12-24T00:00:00.000Z';
-  const recA = await queries.RecommendNextResearchAxis({ paradigm: 'trend_alpha', asOf, controlArmRatio: 0.25, seed: 'week-2026-52' }, { objects: g.objects });
-  const recB = await queries.RecommendNextResearchAxis({ paradigm: 'trend_alpha', asOf, controlArmRatio: 0.25, seed: 'week-2026-52' }, { objects: g.objects });
+  const opCtx = { objects: g.objects, principal: { role: 'operator' } };
+  const recA = await queries.RecommendNextResearchAxis({ paradigm: 'trend_alpha', asOf, controlArmRatio: 0.25, seed: 'week-2026-52', includeContainmentAudit: true }, opCtx);
+  const recB = await queries.RecommendNextResearchAxis({ paradigm: 'trend_alpha', asOf, controlArmRatio: 0.25, seed: 'week-2026-52', includeContainmentAudit: true }, opCtx);
   assert.deepEqual(recA, recB, 'Seeded deterministic Thompson sampling must be 100% reproducible');
   assert.equal(recA.excludedMarkedReportCount, 2);
   assert.equal(recA.recommendedAllocationMode, 'bandit_guided');
@@ -3919,7 +3920,7 @@ test('Fix #2: Cross-study datasetFamily split anti-leakage guard, unmarked seale
     markings: [],
     dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
   });
-  const eligibleRes = await queries.ListEligibleResearchDirectives({}, { objects: g.objects });
+  const eligibleRes = await queries.ListEligibleResearchDirectives({ includeContainmentAudit: true }, { objects: g.objects, principal: { role: 'operator' } });
   assert.deepEqual(eligibleRes.eligibleDirectives.map((d) => d.directiveId), ['gov:dir:vip0-maker-discipline']);
   assert.equal(eligibleRes.quarantinedCount, 3);
 
@@ -4199,6 +4200,7 @@ test('P0 Research Feedback Closed Loop: mandatory Study axes, research vs tradin
       hypothesisAxis: 'cost_decision_rule',
       researchAllocationMode: 'bandit_guided',
       datasetFamily: 'monday.funding_lake.v1',
+      knownAt: '2026-12-20T20:00:00.000Z',
     },
     'ValidationSplit:gov:split:clean-r1:inner-dev': {
       splitId: 'gov:split:clean-r1:inner-dev',
@@ -4208,6 +4210,7 @@ test('P0 Research Feedback Closed Loop: mandatory Study axes, research vs tradin
       frozen: true,
       rangeFrom: '2026-12-19T20:00:00.000Z',
       rangeTo: '2026-12-20T20:00:00.000Z',
+      knownAt: '2026-12-20T20:00:00.000Z',
       markings: [],
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     },
@@ -4216,6 +4219,7 @@ test('P0 Research Feedback Closed Loop: mandatory Study axes, research vs tradin
       studyRef: 'gov:study:clean-r1',
       splitRef: 'gov:split:clean-r1:inner-dev',
       conclusion: 'meets_objectives',
+      knownAt: '2026-12-20T20:05:00.000Z',
       metrics: { tradeCount: 15, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 48.1104, netReturnBps: 38.1104, meanNetBps: 38.1104, realizedSlippageBps: 2.0, maxDrawdownPct: 0.3464 },
       costBreakdown: { venueFeeBps: 8.0, slippageBps: 2.0, totalCostBps: 10.0, coverage: 'complete' },
       markings: [],
@@ -4259,6 +4263,7 @@ test('P0 Research Feedback Closed Loop: mandatory Study axes, research vs tradin
       scope: 'cross_arb_carry',
       summary: 'Prefer post-only maker quoting on inner_dev.',
       falsifiedClaim: 'Taker beats maker on 2h carry',
+      recordedAt: '2026-12-20T20:00:00.000Z',
       markings: [],
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     },
@@ -4280,7 +4285,8 @@ test('P0 Research Feedback Closed Loop: mandatory Study axes, research vs tradin
   );
 
   // Before verification: pending research DecisionLog holds back unverified report from Bandit wins!
-  const recBeforeVerify = await queries.RecommendNextResearchAxis({ paradigm: 'cross_arb_carry', asOf: '2026-12-25T12:00:00Z' }, { objects: gLoop.objects });
+  const gLoopAsOf = new Date(Date.now() + 60_000).toISOString();
+  const recBeforeVerify = await queries.RecommendNextResearchAxis({ paradigm: 'cross_arb_carry', asOf: gLoopAsOf }, { objects: gLoop.objects });
   assert.equal(recBeforeVerify.axes.find((a) => a.axis === 'cost_decision_rule').wins, 0);
 
   // Valid research observation passes guard & verifies cleanly
@@ -4301,9 +4307,9 @@ test('P0 Research Feedback Closed Loop: mandatory Study axes, research vs tradin
   }, gLoop.context('independent-evaluator'));
 
   // === 5. Pre-Recall & Pre-Statistics Containment Gate + Mandatory Negative Invariance Proof ===
-  const recBaseline = await queries.RecommendNextResearchAxis({ paradigm: 'cross_arb_carry', asOf: '2026-12-25T12:00:00Z' }, { objects: gLoop.objects });
+  const recBaseline = await queries.RecommendNextResearchAxis({ paradigm: 'cross_arb_carry', asOf: gLoopAsOf }, { objects: gLoop.objects });
   const fbBaseline = await queries.ListEligibleResearchFeedback({ paradigm: 'cross_arb_carry' }, { objects: gLoop.objects });
-  const dirBaseline = await queries.ListEligibleResearchDirectives({}, { objects: gLoop.objects });
+  const dirBaseline = await queries.ListEligibleResearchDirectives({ asOf: gLoopAsOf }, { objects: gLoop.objects });
   assert.equal(recBaseline.axes.find((a) => a.axis === 'cost_decision_rule').wins, 1);
 
   const snapshotClean = {
@@ -4378,9 +4384,9 @@ test('P0 Research Feedback Closed Loop: mandatory Study axes, research vs tradin
     id: 'dec:trading-paper-verified', decisionKind: 'MandatePromotionDecisionLoop', decisionDomain: 'trading_pnl', studyRef: 'gov:study:clean-r1', mandateRef: 'src:mandate:r31-shadow:book0', state: 'verified', outcome: { assessment: 'refuted' },
   });
 
-  const recAfterInject = await queries.RecommendNextResearchAxis({ paradigm: 'cross_arb_carry', asOf: '2026-12-25T12:00:00Z' }, { objects: gLoop.objects });
+  const recAfterInject = await queries.RecommendNextResearchAxis({ paradigm: 'cross_arb_carry', asOf: gLoopAsOf }, { objects: gLoop.objects });
   const fbAfterInject = await queries.ListEligibleResearchFeedback({ paradigm: 'cross_arb_carry' }, { objects: gLoop.objects });
-  const dirAfterInject = await queries.ListEligibleResearchDirectives({}, { objects: gLoop.objects });
+  const dirAfterInject = await queries.ListEligibleResearchDirectives({ asOf: gLoopAsOf }, { objects: gLoop.objects });
 
   const snapshotAfterInject = {
     recommendedAxis: recAfterInject.recommendedAxis,
@@ -4411,7 +4417,7 @@ test('P0 Research Feedback Closed Loop: mandatory Study axes, research vs tradin
   const { recommendation, nextInput } = await selectNextFundingStudyInput({
     foundryClient: mockFoundryClient,
     paradigm: 'cross_arb_carry',
-    asOf: '2026-12-25T12:00:00Z',
+    asOf: gLoopAsOf,
     studyId: 'gov:study:next-from-bandit',
     cycleStamp: '20261225T120000Z',
     splits: planNonSlidingFundingSplits(),
@@ -5484,6 +5490,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
       hypothesisAxis: 'horizon',
       researchAllocationMode: 'unguided_control',
       datasetFamily: 'monday.trend_alpha_clean.v1',
+      knownAt: '2026-06-16T00:00:00.000Z',
     },
     'ValidationSplit:gov:split:t3-dev': {
       splitId: 'gov:split:t3-dev',
@@ -5493,6 +5500,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
       frozen: true,
       rangeFrom: '2026-06-01T00:00:00Z',
       rangeTo: '2026-06-15T00:00:00Z',
+      knownAt: '2026-06-16T00:00:00.000Z',
       markings: [],
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     },
@@ -5502,6 +5510,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
       hypothesisAxis: 'calibration',
       researchAllocationMode: 'bandit_guided',
       datasetFamily: 'monday.trend_alpha_clean.v1',
+      knownAt: '2026-07-06T00:00:00.000Z',
     },
     'ValidationSplit:gov:split:t3-other-dev': {
       splitId: 'gov:split:t3-other-dev',
@@ -5511,6 +5520,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
       frozen: true,
       rangeFrom: '2026-06-20T00:00:00Z',
       rangeTo: '2026-07-05T00:00:00Z',
+      knownAt: '2026-07-06T00:00:00.000Z',
       markings: [],
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     },
@@ -5520,6 +5530,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
       splitRef: 'gov:split:t3-dev',
       programRef: 'gov:prog:t3-a',
       conclusion: 'meets_objectives',
+      knownAt: '2026-06-17T00:00:00.000Z',
       metrics: { tradeCount: 25, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 30, netReturnBps: 20, meanNetBps: 20, realizedSlippageBps: 2 },
       costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
       markings: [],
@@ -5594,6 +5605,7 @@ test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), valid
     splitRef: 'gov:split:t3-dev',
     programRef: 'gov:prog:t3-a',
     conclusion: 'meets_objectives',
+    knownAt: '2026-06-18T00:00:00.000Z',
     metrics: { tradeCount: 25, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 31, netReturnBps: 21, meanNetBps: 21, realizedSlippageBps: 2 },
     costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
     markings: [],
@@ -5793,6 +5805,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
       hypothesisAxis: 'horizon',
       researchAllocationMode: 'unguided_control',
       datasetFamily: 'monday.trend_alpha_clean.v1',
+      knownAt: '2026-06-16T00:00:00.000Z',
     },
     'ValidationSplit:gov:split:r5-hor-dev': {
       splitId: 'gov:split:r5-hor-dev',
@@ -5802,6 +5815,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
       frozen: true,
       rangeFrom: '2026-06-01T00:00:00Z',
       rangeTo: '2026-06-15T00:00:00Z',
+      knownAt: '2026-06-16T00:00:00.000Z',
       markings: [],
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     },
@@ -5811,6 +5825,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
       hypothesisAxis: 'calibration',
       researchAllocationMode: 'bandit_guided',
       datasetFamily: 'monday.trend_alpha_clean.v1',
+      knownAt: '2026-07-06T00:00:00.000Z',
     },
     'ValidationSplit:gov:split:r5-cal-dev': {
       splitId: 'gov:split:r5-cal-dev',
@@ -5820,6 +5835,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
       frozen: true,
       rangeFrom: '2026-06-20T00:00:00Z',
       rangeTo: '2026-07-05T00:00:00Z',
+      knownAt: '2026-07-06T00:00:00.000Z',
       markings: [],
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
     },
@@ -5828,6 +5844,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
       studyRef: 'gov:study:r5-hor',
       splitRef: 'gov:split:r5-hor-dev',
       conclusion: 'meets_objectives',
+      knownAt: '2026-06-17T00:00:00.000Z',
       metrics: mkMetrics(30, 20),
       costBreakdown: mkCost(),
       markings: [],
@@ -5992,6 +6009,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
       splitRef: 'gov:split:r5-cal-dev',
       programRef: 'gov:prog:r5-cal',
       conclusion: 'meets_objectives',
+      knownAt: '2026-07-09T00:00:00.000Z',
       metrics: mkMetrics(35, 25),
       costBreakdown: mkCost(),
       markings: [],
@@ -6004,6 +6022,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
       splitRef: 'gov:split:r5-cal-dev',
       programRef: 'gov:prog:r5-cal',
       conclusion: 'meets_objectives',
+      knownAt: '2026-07-08T00:00:00.000Z',
       metrics: mkMetrics(34, 24),
       costBreakdown: mkCost(),
       markings: [],
@@ -6015,6 +6034,7 @@ test('Round-5 Blind Review P1: Order-independent full ancestor-chain restatement
       splitRef: 'gov:split:r5-cal-dev',
       programRef: 'gov:prog:r5-cal',
       conclusion: 'meets_objectives',
+      knownAt: '2026-07-07T00:00:00.000Z',
       metrics: { tradeCount: 25, grossAccountingBasis: 'post_slippage_legacy', grossReturnBps: 32, netReturnBps: 24, meanNetBps: 24, realizedSlippageBps: 2 },
       costBreakdown: mkCost(),
       markings: [],
@@ -6790,6 +6810,7 @@ test('P1 Research Knowledge Network: 3-stage containment, corpus-invariant seman
   const {
     buildNextStudyExecutionInputWithKnowledgeRecall,
     planNonSlidingFundingSplits,
+    selectNextFundingStudyInput,
     selectNextFundingStudyInputWithKnowledgeRecall,
   } = await import('../../research-pipeline/v3-rsi/funding-outerloop-runner.mjs');
 
@@ -7687,4 +7708,254 @@ test('P1 Research Knowledge Network: 3-stage containment, corpus-invariant seman
   assert.ok(realSynthOptStudy && realSynthOptSupport, 'Real Synthetic Options Parity study & report must be recalled');
   assert.equal(realSynthOptStudy.provenanceTag, 'historical_verified', 'P2-4: financial term "Synthetic Options Parity" must remain historical_verified');
   assert.equal(realSynthOptSupport.provenanceTag, 'historical_verified', 'P2-4: real report with "Synthetic Options" in title must remain historical_verified');
+
+  // =========================================================================
+  // ROUND-2 UNIFIED PIT `asOf` & WALL-CLOCK BOUNDARY ACROSS ALL 3 ENTRYPOINTS
+  //   (QueryResearchKnowledgeNetwork + RecommendNextResearchAxis + ListEligibleResearchDirectives)
+  // =========================================================================
+  const runFullPlannerForRole = async (graph, role, targetAsOf) => {
+    const ctx = { objects: graph.objects, principal: { role, actorOwner: role } };
+    const client = { async call(fnName, args) { return queries[fnName](args, ctx); } };
+    const plannedRes = await selectNextFundingStudyInputWithKnowledgeRecall({
+      foundryClient: client,
+      paradigm: 'cross_arb_carry',
+      asOf: targetAsOf,
+      queryText: qParams.queryText,
+      datasetFamily: FAM,
+      explorationWeight: 1.0,
+      controlArmRatio: 0.25,
+      studyId: 'gov:study:r2-unified-pit-next',
+      cycleStamp: '20261225T120000Z',
+      splits: planNonSlidingFundingSplits(),
+      snapshotRefId: 'funding-lake-f499cc17caa77b53',
+      baselineProgramRef: 'gov:prog:p1-unit-h5',
+      knownAt: targetAsOf,
+    });
+    return {
+      plannedRes,
+      directRec: await queries.RecommendNextResearchAxis({ paradigm: 'cross_arb_carry', datasetFamily: FAM, asOf: targetAsOf }, ctx),
+      directDirs: await queries.ListEligibleResearchDirectives({ datasetFamily: FAM, asOf: targetAsOf }, ctx),
+      directKn: await queries.QueryResearchKnowledgeNetwork({ ...qParams, asOf: targetAsOf }, ctx),
+    };
+  };
+
+  // 1. Baseline unified-asOf planner outputs for BOTH research-agent AND operator at `asOf`
+  const r2BaseResearch = await runFullPlannerForRole(gBase, 'research-agent', asOf);
+  const r2BaseOperator = await runFullPlannerForRole(gBase, 'operator', asOf);
+  assert.equal(JSON.stringify(r2BaseOperator.plannedRes), JSON.stringify(r2BaseResearch.plannedRes), 'R2: clean baseline planner must match bit-for-bit between operator and research-agent');
+  assert.equal(JSON.stringify(r2BaseOperator.directRec), JSON.stringify(r2BaseResearch.directRec), 'R2: default RecommendNextResearchAxis raw JSON must match between operator and research-agent');
+  assert.equal(JSON.stringify(r2BaseOperator.directDirs), JSON.stringify(r2BaseResearch.directDirs), 'R2: default ListEligibleResearchDirectives raw JSON must match between operator and research-agent');
+
+  // Side-channel check: research-agent passing includeContainmentAudit: true receives ZERO audit counts on ALL 3 entrypoints!
+  const resAuditRec = await queries.RecommendNextResearchAxis(
+    { paradigm: 'cross_arb_carry', datasetFamily: FAM, asOf, includeContainmentAudit: true },
+    researchCtx(gBase),
+  );
+  const resAuditDirs = await queries.ListEligibleResearchDirectives(
+    { datasetFamily: FAM, asOf, includeContainmentAudit: true },
+    researchCtx(gBase),
+  );
+  assert.equal(resAuditRec.containmentAudit, undefined, 'R2: research-agent must NEVER receive containmentAudit from RecommendNextResearchAxis');
+  assert.equal(resAuditRec.excludedMarkedReportCount, undefined, 'R2: research-agent must NEVER receive excludedMarkedReportCount from RecommendNextResearchAxis');
+  assert.equal(resAuditDirs.quarantinedCount, undefined, 'R2: research-agent must NEVER receive quarantinedCount from ListEligibleResearchDirectives');
+  assert.equal(resAuditDirs.quarantinedDirectiveIds, undefined, 'R2: research-agent must NEVER receive quarantinedDirectiveIds from ListEligibleResearchDirectives');
+
+  // 2. Inject ALL 6 future-dated (> asOf) 100% VALID, CLEAN, UNMARKED, PERMITTED-SPLIT records!
+  const futureAfterAsOf = '2026-12-25T14:00:00.000Z';
+  const futureAfterAsOf2 = '2026-12-25T14:15:00.000Z';
+  const gAll6Future = mockGraph({
+    ...baseEntries,
+    // (1) Future clean LearningDirective (createdAt > asOf)
+    'LearningDirective:gov:dir:r2-future-clean': {
+      directiveId: 'gov:dir:r2-future-clean',
+      title: 'Future Clean Maker Rule Recorded After asOf',
+      status: 'active',
+      scope: 'cross_arb_carry, funding_lake_outerloop',
+      summary: 'Future valid discipline created strictly after asOf.',
+      falsifiedClaim: 'Future falsified claim.',
+      recordedBy: 'operator',
+      recordedAt: futureAfterAsOf,
+      createdAt: futureAfterAsOf,
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+    // (2) Future clean Study (knownAt/createdAt > asOf) + permitted split
+    'Study:gov:study:r2-future-clean-horizon': {
+      studyId: 'gov:study:r2-future-clean-horizon',
+      title: 'Future Clean Horizon Study Known After asOf',
+      owner: 'research-agent',
+      paradigm: 'cross_arb_carry',
+      hypothesisAxis: 'horizon',
+      researchAllocationMode: 'unguided_control',
+      datasetFamily: FAM,
+      problem: 'Future clean funding carry maker horizon calibration study.',
+      targetMetric: 'meanNetBps',
+      targetThreshold: 5.0,
+      addressedDirectiveRefs: ['gov:dir:p1-unit-clean'],
+      periodFrom: '2026-12-17T17:09:39.050Z',
+      periodTo: '2026-12-20T20:00:00.000Z',
+      knownAt: futureAfterAsOf,
+      createdAt: futureAfterAsOf,
+      state: 'Concluded',
+    },
+    'ValidationSplit:gov:split:r2-future-clean:dev': {
+      splitId: 'gov:split:r2-future-clean:dev',
+      title: 'Future Clean Horizon Inner-Dev',
+      studyRef: 'gov:study:r2-future-clean-horizon',
+      datasetFamily: FAM,
+      role: 'inner_dev',
+      frozen: true,
+      rangeFrom: '2026-12-19T20:00:00.000Z',
+      rangeTo: '2026-12-20T20:00:00.000Z',
+      knownAt: futureAfterAsOf,
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+    // (3) Future clean EvaluationReport (evaluatedAt/knownAt > asOf, valid pre_all_costs, meets_objectives)
+    'EvaluationReport:src:eval:r2-future-clean-horizon': {
+      reportId: 'src:eval:r2-future-clean-horizon',
+      title: 'Future Clean Horizon Winner (+65 bps)',
+      studyRef: 'gov:study:r2-future-clean-horizon',
+      splitRef: 'gov:split:r2-future-clean:dev',
+      conclusion: 'meets_objectives',
+      evaluatorRole: 'independent-evaluator',
+      protocolVersion: 'monday.eval.v3.6',
+      knownAt: futureAfterAsOf,
+      evaluatedAt: futureAfterAsOf,
+      metrics: {
+        tradeCount: 40, winRate: 0.75, meanNetBps: 65.0, netReturnBps: 65.0,
+        grossReturnBps: 75.0, grossAccountingBasis: 'pre_all_costs', realizedSlippageBps: 2.0, maxDrawdownPct: 0.2,
+      },
+      costBreakdown: { venueFeeBps: 8.0, slippageBps: 2.0, totalCostBps: 10.0, coverage: 'complete' },
+      evidenceDigest: '6'.repeat(64),
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+    // (4) Future clean eligible restatement targeting EXISTING past valid report `src:eval:p1-unit-r1-arm0-fail`
+    //     flipping conclusion to `meets_objectives` with knownAt/evaluatedAt > asOf -> MUST NOT supersede past report at `asOf`!
+    'EvaluationReport:src:eval:p1-unit-r1-arm0-fail:future-restate': {
+      reportId: 'src:eval:p1-unit-r1-arm0-fail:future-restate',
+      restatesReportId: 'src:eval:p1-unit-r1-arm0-fail',
+      title: 'Future Clean Restatement of Past R2 Arm0 Report',
+      studyRef: 'gov:study:p1-unit-r1',
+      programRef: 'gov:prog:p1-unit-anchor',
+      splitRef: 'gov:split:p1-unit-r1:dev',
+      conclusion: 'meets_objectives',
+      evaluatorRole: 'independent-evaluator',
+      protocolVersion: 'monday.eval.v3.6-restated',
+      knownAt: futureAfterAsOf,
+      evaluatedAt: futureAfterAsOf,
+      metrics: {
+        tradeCount: 54, winRate: 0.8, meanNetBps: 30.0, netReturnBps: 30.0,
+        grossReturnBps: 40.0, grossAccountingBasis: 'pre_all_costs', realizedSlippageBps: 2.0, maxDrawdownPct: 0.3,
+      },
+      costBreakdown: { venueFeeBps: 8.0, slippageBps: 2.0, totalCostBps: 10.0, coverage: 'complete' },
+      evidenceDigest: '7'.repeat(64),
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+    // (5) & (6) Future clean DecisionObservation (`observedAt > asOf`) & DecisionLog (`decidedAt`/`verifiedAt` > asOf, `supported`)
+    'DecisionObservation:src:obs:r2-future-clean-horizon': {
+      id: 'src:obs:r2-future-clean-horizon',
+      decisionId: 'gov:dec:r2-future-clean-horizon',
+      observationDomain: 'research_evaluation',
+      studyRef: 'gov:study:r2-future-clean-horizon',
+      evaluationReportRef: 'src:eval:r2-future-clean-horizon',
+      splitRef: 'gov:split:r2-future-clean:dev',
+      observedAt: futureAfterAsOf,
+      evidence: 'live_readonly',
+      metrics: { meanNetBps: 65.0, maxDrawdownPct: 0.2, tradeCount: 40 },
+    },
+    'DecisionLog:gov:dec:r2-future-clean-horizon': {
+      id: 'gov:dec:r2-future-clean-horizon',
+      name: 'Future Clean Horizon Supported Decision',
+      decisionDomain: 'research_evaluation',
+      decisionKind: 'ResearchDecisionLoop',
+      studyRef: 'gov:study:r2-future-clean-horizon',
+      evaluationReportRef: 'src:eval:r2-future-clean-horizon',
+      splitRef: 'gov:split:r2-future-clean:dev',
+      observationRef: 'src:obs:r2-future-clean-horizon',
+      state: 'verified',
+      approvedAt: futureAfterAsOf,
+      decidedAt: futureAfterAsOf,
+      verifiedAt: futureAfterAsOf2,
+      judgment: { reason: 'Future clean horizon win', expectedMetrics: { minMeanNetBps: 5.0 } },
+      outcome: {
+        assessment: 'supported',
+        lesson: 'Future horizon arm delivered +65 bps net.',
+        appliesWhen: 'cross_arb_carry funding_lake unsealed inner_dev',
+        observationRevision: 1,
+        observationDigest: '8'.repeat(64),
+        reviewer: 'independent-evaluator',
+        reviewedAt: futureAfterAsOf2,
+      },
+    },
+  });
+
+  // Verify BIT-FOR-BIT EQUALITY across ALL planner outputs & ALL 3 endpoints for BOTH research-agent AND operator!
+  const r2FutureResearch = await runFullPlannerForRole(gAll6Future, 'research-agent', asOf);
+  const r2FutureOperator = await runFullPlannerForRole(gAll6Future, 'operator', asOf);
+  for (const [label, after, before] of [
+    ['research-agent', r2FutureResearch, r2BaseResearch],
+    ['operator', r2FutureOperator, r2BaseOperator],
+  ]) {
+    assert.equal(JSON.stringify(after.directRec), JSON.stringify(before.directRec), `R2 (${label}): all 6 future clean records must cause ZERO raw JSON change in RecommendNextResearchAxis`);
+    assert.equal(JSON.stringify(after.directDirs), JSON.stringify(before.directDirs), `R2 (${label}): all 6 future clean records must cause ZERO raw JSON change in ListEligibleResearchDirectives`);
+    assert.equal(JSON.stringify(after.directKn), JSON.stringify(before.directKn), `R2 (${label}): all 6 future clean records must cause ZERO raw JSON change in QueryResearchKnowledgeNetwork`);
+    assert.equal(
+      JSON.stringify(after.plannedRes.withKnowledgeRecall.studyPayload),
+      JSON.stringify(before.plannedRes.withKnowledgeRecall.studyPayload),
+      `R2 (${label}): entire next CreateStudy payload must be bit-for-bit identical after injecting all 6 future clean records`,
+    );
+    assert.equal(
+      JSON.stringify(after.plannedRes),
+      JSON.stringify(before.plannedRes),
+      `R2 (${label}): entire end-to-end planner result must be bit-for-bit identical at fixed asOf`,
+    );
+  }
+
+  // Verify monotonic time-travel at `asOfLater`: future clean directive, horizon win, AND future restatement ALL activate once asOf >= futureAfterAsOf2!
+  const r2LaterResearch = await runFullPlannerForRole(gAll6Future, 'research-agent', asOfLater);
+  assert.ok(r2LaterResearch.directDirs.eligibleDirectives.some((d) => d.directiveId === 'gov:dir:r2-future-clean'), 'R2 monotonic: future directive admitted after asOf advances');
+  assert.equal(r2LaterResearch.directRec.axes.find((a) => a.axis === 'horizon').wins, 1, 'R2 monotonic: future horizon win admitted after asOf advances');
+  assert.ok(r2LaterResearch.directRec.recalledFeedbackIds.includes('EvaluationReport:src:eval:p1-unit-r1-arm0-fail:future-restate'), 'R2 monotonic: future valid restatement supersedes original once asOf advances');
+
+  // 3. Cross-3-Entrypoint Boundary Refresh Consistency (boundaryGeneratedAt > histAsOf, valid at wall clock)
+  const r2HistClean = await runFullPlannerForRole(gBase, 'research-agent', histAsOf);
+  const r2HistWithRefreshedV2 = await runFullPlannerForRole(gRefreshed, 'research-agent', histAsOf);
+  assert.equal(JSON.stringify(r2HistWithRefreshedV2.directKn), JSON.stringify(r2HistClean.directKn), 'R2 refresh: QueryResearchKnowledgeNetwork must be identical with refreshed v2 boundary');
+  assert.equal(JSON.stringify(r2HistWithRefreshedV2.directRec), JSON.stringify(r2HistClean.directRec), 'R2 refresh: RecommendNextResearchAxis must be identical with refreshed v2 boundary');
+  assert.equal(JSON.stringify(r2HistWithRefreshedV2.directDirs), JSON.stringify(r2HistClean.directDirs), 'R2 refresh: ListEligibleResearchDirectives must be identical with refreshed v2 boundary');
+  assert.ok(r2HistWithRefreshedV2.directRec.totalScheduledStudies >= 1 && r2HistWithRefreshedV2.directDirs.eligibleCount >= 1);
+
+  // 4. Cross-3-Entrypoint Boundary Expiry Consistency (boundaryExpiresAt < wallNow fails closed at BOTH past & current asOf!)
+  for (const expTestAsOf of [histAsOf, asOf]) {
+    const expKn = await queries.QueryResearchKnowledgeNetwork({ ...qParams, asOf: expTestAsOf }, researchCtx(gExpiredBoundary));
+    const expRec = await queries.RecommendNextResearchAxis({ paradigm: 'cross_arb_carry', datasetFamily: FAM, asOf: expTestAsOf }, researchCtx(gExpiredBoundary));
+    const expDirs = await queries.ListEligibleResearchDirectives({ datasetFamily: FAM, asOf: expTestAsOf }, researchCtx(gExpiredBoundary));
+    assert.equal(expKn.similarHypotheses.length, 0, `R2 expiry: QueryResearchKnowledgeNetwork must fail closed at asOf=${expTestAsOf}`);
+    assert.deepEqual(expKn.researchGuidance.requiredDirectives, []);
+    assert.equal(expRec.totalScheduledStudies, 0, `R2 expiry: RecommendNextResearchAxis must fail closed at asOf=${expTestAsOf}`);
+    assert.deepEqual(expRec.recalledFeedbackIds, []);
+    assert.deepEqual(expRec.recalledDirectiveIds, []);
+    assert.equal(expDirs.eligibleCount, 0, `R2 expiry: ListEligibleResearchDirectives must fail closed at asOf=${expTestAsOf}`);
+    assert.deepEqual(expDirs.eligibleDirectives, []);
+  }
+
+  // 5. Malformed `asOf` Rejection Across ALL 3 Entrypoints + BOTH funding-outerloop-runner Planners!
+  for (const badAsOf of ['', 'not-a-date', '2026-12-25', '2026-12-25T12:00:00']) {
+    await assert.rejects(() => queries.QueryResearchKnowledgeNetwork({ asOf: badAsOf, queryText: 'funding' }, researchCtx(gBase)));
+    await assert.rejects(() => queries.RecommendNextResearchAxis({ paradigm: 'cross_arb_carry', asOf: badAsOf }, researchCtx(gBase)));
+    await assert.rejects(() => queries.ListEligibleResearchDirectives({ asOf: badAsOf }, researchCtx(gBase)));
+    await assert.rejects(() => selectNextFundingStudyInput({
+      foundryClient: mockClient, paradigm: 'cross_arb_carry', asOf: badAsOf,
+      studyId: 'gov:study:bad-asof', cycleStamp: '20261225T120000Z', splits: planNonSlidingFundingSplits(),
+      snapshotRefId: 'snap', baselineProgramRef: 'gov:prog:p1-unit-h5',
+    }));
+    await assert.rejects(() => selectNextFundingStudyInputWithKnowledgeRecall({
+      foundryClient: mockClient, paradigm: 'cross_arb_carry', asOf: badAsOf,
+      studyId: 'gov:study:bad-asof', cycleStamp: '20261225T120000Z', splits: planNonSlidingFundingSplits(),
+      snapshotRefId: 'snap', baselineProgramRef: 'gov:prog:p1-unit-h5',
+    }));
+  }
 });

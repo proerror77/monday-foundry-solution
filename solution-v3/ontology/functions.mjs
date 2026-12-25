@@ -377,12 +377,15 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
   },
   {
     apiName: 'ListEligibleResearchDirectives',
-    description: '列出可供投研智能体安全消费的无标记生效教训，前置白名单隔离 SEALED_HOLDOUT/FOLD_VALIDATION、历史泄漏指令、污染窗口与独立验证/盲测衍生摘要',
+    description: '列出可供投研智能体安全消费的无标记生效教训，前置白名单隔离 SEALED_HOLDOUT/FOLD_VALIDATION、历史泄漏指令、污染窗口与独立验证/盲测衍生摘要，支持统一 PIT asOf 与 datasetFamily 墙钟边界一致性过滤',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         scope: text,
+        asOf: instant,
+        datasetFamily: text,
+        includeContainmentAudit: { type: 'boolean' },
       },
     },
     returns: { type: 'object' },
@@ -398,6 +401,9 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
       properties: {
         paradigm: { type: 'string', enum: ['trend_alpha', 'cross_arb_carry', 'hft_microstructure', 'onchain_mev', 'prediction_parity', 'risk_rebalance'] },
         scope: text,
+        asOf: instant,
+        datasetFamily: text,
+        includeContainmentAudit: { type: 'boolean' },
       },
     },
     returns: { type: 'object' },
@@ -553,16 +559,18 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
   },
   {
     apiName: 'RecommendNextResearchAxis',
-    description: 'OAG 外环研究方向调度器（Beta-UCB / 确定性种子 Thompson Bandit）：严格执行前置白名单门禁，仅许可无污染且已登记的 train/inner_dev 研究评估与已核验研究决策（research_evaluation）进入统计与召回，硬阻断未知来源、污染重叠、independent_val/holdout/sealed_holdout 及无关联 Paper/交易盈亏记录',
+    description: 'OAG 外环研究方向调度器（Beta-UCB / 确定性种子 Thompson Bandit）：严格执行前置白名单门禁与统一 PIT asOf 过滤，仅许可无污染且已登记的 train/inner_dev 研究评估与已核验研究决策（research_evaluation）进入统计与召回，硬阻断未知来源、污染重叠、independent_val/holdout/sealed_holdout 及无关联 Paper/交易盈亏记录',
     parameters: {
       type: 'object',
       additionalProperties: false,
       properties: {
         paradigm: { type: 'string', enum: ['trend_alpha', 'cross_arb_carry', 'hft_microstructure', 'onchain_mev', 'prediction_parity', 'risk_rebalance'] },
+        datasetFamily: text,
         asOf: instant,
         explorationWeight: { type: 'number', minimum: 0, maximum: 10 },
         controlArmRatio: { type: 'number', minimum: 0, maximum: 1 },
         seed: { type: 'string', minLength: 1, maxLength: 120 },
+        includeContainmentAudit: { type: 'boolean' },
       },
     },
     returns: { type: 'object' },

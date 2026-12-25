@@ -400,10 +400,42 @@ export function buildNextStudyExecutionInputFromRecommendation({
  * `ListEligibleResearchDirectives` against an isolated/governed MondayV3 client to construct the
  * next `Study` execution input.
  */
+const STRICT_ISO_UTC_RE_RUNNER = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function assertValidStrictIsoUtcRunner(raw, callerName) {
+  if (typeof raw !== 'string' || !STRICT_ISO_UTC_RE_RUNNER.test(raw.trim())) {
+    throw new Error(`Fail-closed: ${callerName} requires a valid ISO-8601 UTC asOf timestamp, got ${JSON.stringify(raw)}`);
+  }
+  const ms = Date.parse(raw.trim());
+  if (!Number.isFinite(ms)) {
+    throw new Error(`Fail-closed: ${callerName} requires a valid ISO-8601 UTC asOf timestamp, got ${JSON.stringify(raw)}`);
+  }
+  return { ms, iso: new Date(ms).toISOString() };
+}
+
+function filterDirectivesByPitAsOfRunner(directives = [], asOfIso = null) {
+  if (!asOfIso) return [...directives];
+  const { ms: asOfMs } = assertValidStrictIsoUtcRunner(asOfIso, 'filterDirectivesByPitAsOf');
+  return (directives ?? []).filter((d) => {
+    if (!d || typeof d !== 'object') return false;
+    const checkFields = [d.recordedAt, d.knownAt, d.createdAt];
+    let hasAuthoritative = false;
+    for (const raw of checkFields) {
+      if (raw === undefined || raw === null) continue;
+      if (typeof raw !== 'string' || !STRICT_ISO_UTC_RE_RUNNER.test(raw.trim())) return false;
+      const ts = Date.parse(raw.trim());
+      if (!Number.isFinite(ts) || ts > asOfMs) return false;
+      hasAuthoritative = true;
+    }
+    return hasAuthoritative && (d.recordedAt != null || d.createdAt != null);
+  });
+}
+
 export async function selectNextFundingStudyInput({
   foundryClient,
   paradigm = PRE_FIXED_UNGUIDED_FUNDING_CONFIG.paradigm,
   asOf = new Date().toISOString(),
+  datasetFamily = null,
   explorationWeight = 1.0,
   controlArmRatio = 0.25,
   seed = null,
@@ -418,19 +450,28 @@ export async function selectNextFundingStudyInput({
   if (!foundryClient || typeof foundryClient.call !== 'function') {
     throw new Error('selectNextFundingStudyInput requires a Foundry client with .call()');
   }
+  const { iso: normalizedAsOf } = assertValidStrictIsoUtcRunner(asOf, 'selectNextFundingStudyInput');
+  const effDatasetFamily = datasetFamily ?? splits?.datasetFamily ?? FUNDING_DATASET_FAMILY;
   const [recommendation, directivesRes] = await Promise.all([
     foundryClient.call('RecommendNextResearchAxis', {
       paradigm,
-      asOf,
+      datasetFamily: effDatasetFamily,
+      asOf: normalizedAsOf,
       explorationWeight,
       controlArmRatio,
       ...(seed ? { seed } : {}),
+      includeContainmentAudit: false,
     }),
-    foundryClient.call('ListEligibleResearchDirectives', {}),
+    foundryClient.call('ListEligibleResearchDirectives', {
+      asOf: normalizedAsOf,
+      datasetFamily: effDatasetFamily,
+      includeContainmentAudit: false,
+    }),
   ]);
+  const pitFilteredDirectives = filterDirectivesByPitAsOfRunner(directivesRes?.eligibleDirectives ?? [], normalizedAsOf);
   const nextInput = buildNextStudyExecutionInputFromRecommendation({
     recommendation,
-    eligibleDirectives: directivesRes?.eligibleDirectives ?? [],
+    eligibleDirectives: pitFilteredDirectives,
     studyId,
     cycleStamp,
     splits,
@@ -474,9 +515,10 @@ export function buildNextStudyExecutionInputWithKnowledgeRecall({
   if (!knowledgeNetwork || knowledgeNetwork.schema !== 'monday.v3.research_knowledge_network.v1') {
     throw new Error('QueryResearchKnowledgeNetwork response with schema monday.v3.research_knowledge_network.v1 is required');
   }
+  const pitScopedDirectives = filterDirectivesByPitAsOfRunner(eligibleDirectives ?? [], knowledgeNetwork.asOf);
   const withoutKnowledgeRecall = buildNextStudyExecutionInputFromRecommendation({
     recommendation,
-    eligibleDirectives,
+    eligibleDirectives: pitScopedDirectives,
     studyId: `${studyId}:without-p1`,
     cycleStamp,
     splits,
@@ -500,7 +542,7 @@ export function buildNextStudyExecutionInputWithKnowledgeRecall({
   const knowledgeEvidenceRefs = [...(guidance.knowledgeEvidenceRefs ?? [])];
 
   const mergedDirectiveMap = new Map();
-  for (const d of eligibleDirectives ?? []) {
+  for (const d of pitScopedDirectives) {
     if (d?.directiveId) mergedDirectiveMap.set(d.directiveId, d);
   }
   const { eligible: cleanDirectives, quarantined: quarantinedDirectives } = filterEligibleDirectives(
@@ -674,23 +716,31 @@ export async function selectNextFundingStudyInputWithKnowledgeRecall({
   if (!foundryClient || typeof foundryClient.call !== 'function') {
     throw new Error('selectNextFundingStudyInputWithKnowledgeRecall requires a Foundry client with .call()');
   }
+  const { iso: normalizedAsOf } = assertValidStrictIsoUtcRunner(asOf, 'selectNextFundingStudyInputWithKnowledgeRecall');
+  const effDatasetFamily = datasetFamily ?? splits?.datasetFamily ?? FUNDING_DATASET_FAMILY;
   const [recommendation, directivesRes] = await Promise.all([
     foundryClient.call('RecommendNextResearchAxis', {
       paradigm,
-      asOf,
+      datasetFamily: effDatasetFamily,
+      asOf: normalizedAsOf,
       explorationWeight,
       controlArmRatio,
       ...(seed ? { seed } : {}),
+      includeContainmentAudit: false,
     }),
-    foundryClient.call('ListEligibleResearchDirectives', {}),
+    foundryClient.call('ListEligibleResearchDirectives', {
+      asOf: normalizedAsOf,
+      datasetFamily: effDatasetFamily,
+      includeContainmentAudit: false,
+    }),
   ]);
   const targetAxis = hypothesisAxis ?? recommendation.recommendedAxis;
   const knowledgeNetwork = await foundryClient.call('QueryResearchKnowledgeNetwork', {
-    asOf,
+    asOf: normalizedAsOf,
     queryText,
     paradigm,
     hypothesisAxis: targetAxis,
-    datasetFamily,
+    datasetFamily: effDatasetFamily,
     topK,
     maxHops,
     includeContainmentAudit: false,

@@ -4115,7 +4115,90 @@ function classifyResearchSplitEligibilityQuery(
   return { permitted: true, reason: null, role: sp.role };
 }
 
-async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null, scope = null, nowMs = Date.now() } = {}) {
+const TIER_B_APPROX_RE_KN = /(?:approx_spread_bound|v2_train_replay_plus_stress2x_algebra_no_sealed_read)/i;
+
+// Unified wall-clock boundary projection evaluator shared across ALL 3 planner entrypoints
+// (`QueryResearchKnowledgeNetwork`, `RecommendNextResearchAxis`, `ListEligibleResearchDirectives`, `ListEligibleResearchFeedback`).
+// ALWAYS evaluates structural integrity & expiry against real wall-clock (`wallNowMs = Date.now()`), NEVER against historical `asOfMs`!
+function evaluateWallClockBoundaryStateQuery(
+  allSplits,
+  { datasetFamily = null, wallNowMs = Date.now(), requireActiveWhenUnscoped = false } = {},
+) {
+  const {
+    digests: boundaryRestrictedDigests,
+    hasCorruptedProjection: hasCorruptedBoundaryProjection,
+  } = collectVerifiedBoundaryRestrictedDigests(allSplits, { nowMs: wallNowMs });
+  const allActiveBoundarySummary = collectAllActiveDynamicBoundaryWindows(allSplits, { nowMs: wallNowMs });
+  const totalBoundaryProjectionRows = allSplits.filter((sp) => sp?.properties?.role === 'boundary_projection').length;
+  const boundaryStatusByFamily = new Map();
+  const isFamilyBoundaryOk = (famRaw) => {
+    const fam = typeof famRaw === 'string' && famRaw.trim() ? famRaw.trim() : '';
+    if (!fam) return false;
+    if (!boundaryStatusByFamily.has(fam)) {
+      boundaryStatusByFamily.set(fam, resolveDatasetBoundaryProjection(fam, allSplits, { nowMs: wallNowMs }).ok);
+    }
+    return boundaryStatusByFamily.get(fam);
+  };
+  const queriedFamilyBoundaryBroken = Boolean(datasetFamily && !isFamilyBoundaryOk(datasetFamily));
+  const allExistingBoundariesExpired = totalBoundaryProjectionRows > 0 && allActiveBoundarySummary.activeProjectionCount === 0;
+  const unscopedMissingActiveBoundary = Boolean(
+    requireActiveWhenUnscoped && !datasetFamily && allActiveBoundarySummary.activeProjectionCount === 0,
+  );
+  // Fail closed across all 7 node types when:
+  //   - the explicitly queried datasetFamily has a missing/expired/corrupted projection, OR
+  //   - every existing boundary projection in the store is expired/broken, OR
+  //   - strict PIT mode has no datasetFamily and zero active boundary projections exist.
+  const scopeBoundaryUnavailable = queriedFamilyBoundaryBroken
+    || allExistingBoundariesExpired
+    || unscopedMissingActiveBoundary;
+  // Directives have no datasetFamily field and may cite opaque restricted IDs from any family,
+  // so ANY corrupted boundary projection also quarantines all directives fail-closed.
+  const directivesBoundaryUnavailable = hasCorruptedBoundaryProjection || scopeBoundaryUnavailable;
+  return {
+    boundaryRestrictedDigests,
+    hasCorruptedBoundaryProjection,
+    allActiveBoundarySummary,
+    totalBoundaryProjectionRows,
+    isFamilyBoundaryOk,
+    queriedFamilyBoundaryBroken,
+    allExistingBoundariesExpired,
+    scopeBoundaryUnavailable,
+    directivesBoundaryUnavailable,
+  };
+}
+
+function resolveOptionalStrictAsOfMsQuery(asOf, fnName) {
+  if (asOf === undefined || asOf === null) {
+    return { hasAsOf: false, asOfMs: null, asOfNormalized: null };
+  }
+  if (typeof asOf !== 'string' || !asOf.trim()) {
+    throw new Error(`Fail-closed: ${fnName} requires a valid ISO-8601 UTC asOf timestamp, got ${JSON.stringify(asOf)}`);
+  }
+  const ms = parseStrictIsoMsKnowledgeQuery(asOf);
+  if (!Number.isFinite(ms)) {
+    throw new Error(`Fail-closed: ${fnName} requires a valid ISO-8601 UTC asOf timestamp, got ${JSON.stringify(asOf)}`);
+  }
+  return { hasAsOf: true, asOfMs: ms, asOfNormalized: new Date(ms).toISOString() };
+}
+
+function decisionExistedAtAsOfQuery(dp, asOfMs) {
+  const creationFields = ['approvedAt', 'decidedAt', 'knownAt', 'createdAt'];
+  let sawAny = false;
+  for (const f of creationFields) {
+    const raw = dp?.[f];
+    if (raw === undefined || raw === null) continue;
+    const ms = parseStrictIsoMsKnowledgeQuery(raw);
+    if (!Number.isFinite(ms) || ms > asOfMs) return false;
+    sawAny = true;
+  }
+  return sawAny;
+}
+
+async function collectPermittedResearchFeedbackQuery(
+  objects,
+  { paradigm = null, datasetFamily = null, scope = null, asOfMs = null, wallNowMs = Date.now() } = {},
+) {
+  const hasPitAsOf = asOfMs !== null && Number.isFinite(asOfMs);
   const [allStudies, allSplits, allEvals, allDecisions, allObservations, allDirectives] = await Promise.all([
     queryAllQuery(objects, { type: 'Study' }),
     queryAllQuery(objects, { type: 'ValidationSplit' }),
@@ -4136,10 +4219,18 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
 
   const splitById = new Map();
   const splitsByStudyId = new Map();
+  const boundaryState = evaluateWallClockBoundaryStateQuery(allSplits, {
+    datasetFamily,
+    wallNowMs,
+    requireActiveWhenUnscoped: hasPitAsOf,
+  });
   const {
-    digests: boundaryRestrictedDigests,
-    hasCorruptedProjection: hasCorruptedBoundaryProjection,
-  } = collectVerifiedBoundaryRestrictedDigests(allSplits, { nowMs });
+    boundaryRestrictedDigests,
+    hasCorruptedBoundaryProjection,
+    isFamilyBoundaryOk,
+    scopeBoundaryUnavailable,
+    directivesBoundaryUnavailable,
+  } = boundaryState;
   const restrictedReferenceIds = new Set([...QUARANTINED_STUDY_IDS_QUERY, ...QUARANTINED_SPLIT_IDS_QUERY]);
   for (const sp of allSplits) {
     const sid = sp.ref?.id ?? sp.properties?.splitId;
@@ -4158,7 +4249,25 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
     }
   }
 
-  // Evaluate Study eligibility for Bandit scheduling & recall (never allow contaminated/holdout-only studies to shift counts)
+  // Stage 1A: Pre-filter permitted ValidationSplits (wall-clock boundary + optional strict PIT <= asOfMs)
+  const permittedSplitById = new Map();
+  for (const sp of allSplits) {
+    const sid = sp.ref?.id ?? sp.properties?.splitId;
+    if (!sid) continue;
+    const p = sp.properties ?? {};
+    if (p.role === 'boundary_projection') continue;
+    if (scopeBoundaryUnavailable) continue;
+    if (hasPitAsOf) {
+      const pit = resolvePitTimestampKnowledgeQuery('ValidationSplit', p, asOfMs);
+      if (!pit.ok) continue;
+    }
+    const verdict = classifyResearchSplitEligibilityQuery(sid, p.studyRef, splitById, allSplits, studyFamilyById, { nowMs: wallNowMs });
+    if (!verdict.permitted) continue;
+    if (datasetFamily && p.datasetFamily !== datasetFamily) continue;
+    permittedSplitById.set(sid, { doc: sp, splitId: sid, role: verdict.role, studyRef: p.studyRef, datasetFamily: p.datasetFamily });
+  }
+
+  // Stage 1B: Evaluate Study eligibility for Bandit scheduling & recall BEFORE counts/ratios
   const eligibleStudies = [];
   const eligibleStudyById = new Map();
   const rejectedStudies = [];
@@ -4166,9 +4275,32 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
     const sid = st.ref?.id ?? st.properties?.studyId;
     const p = st.properties ?? {};
     if (paradigm && p.paradigm !== paradigm) continue;
+    if (datasetFamily && p.datasetFamily !== datasetFamily) continue;
+    if (scopeBoundaryUnavailable) {
+      rejectedStudies.push({ studyId: sid, reason: 'boundary_projection_unavailable' });
+      continue;
+    }
+    if (hasRestrictedMarkingQuery(p)) {
+      restrictedReferenceIds.add(sid);
+      rejectedStudies.push({ studyId: sid, reason: 'restricted_marking' });
+      continue;
+    }
     if (QUARANTINED_STUDY_IDS_QUERY.has(sid)) {
       rejectedStudies.push({ studyId: sid, reason: 'quarantined_contaminated_study' });
       continue;
+    }
+    const studyBlob = [sid, p.title, p.problem].filter(Boolean).join('\n');
+    if (SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(studyBlob) || CONTAMINATED_REFS_RE_QUERY.test(studyBlob)) {
+      restrictedReferenceIds.add(sid);
+      rejectedStudies.push({ studyId: sid, reason: 'sealed_or_contaminated_study_text' });
+      continue;
+    }
+    if (hasPitAsOf) {
+      const pit = resolvePitTimestampKnowledgeQuery('Study', p, asOfMs);
+      if (!pit.ok) {
+        rejectedStudies.push({ studyId: sid, reason: `pit:${pit.reason}` });
+        continue;
+      }
     }
     if (!p.hypothesisAxis || !CANONICAL_HYPOTHESIS_AXES_QUERY.includes(p.hypothesisAxis)) {
       rejectedStudies.push({ studyId: sid, reason: 'missing_or_invalid_hypothesis_axis' });
@@ -4184,14 +4316,16 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
       continue;
     }
     const stSplits = splitsByStudyId.get(sid) ?? [];
-    if (stSplits.length > 0) {
+    const relevantSplits = hasPitAsOf
+      ? stSplits.filter((sp) => resolvePitTimestampKnowledgeQuery('ValidationSplit', sp.properties, asOfMs).ok)
+      : stSplits;
+    if (relevantSplits.length > 0) {
       let hasPermittedSearchSplit = false;
       let hasContaminatedSearchSplit = false;
-      for (const sp of stSplits) {
+      for (const sp of relevantSplits) {
         const spId = sp.ref?.id ?? sp.properties?.splitId;
         const role = sp.properties?.role;
-        const verdict = classifyResearchSplitEligibilityQuery(spId, sid, splitById, allSplits, studyFamilyById, { nowMs });
-        if (verdict.permitted) {
+        if (permittedSplitById.has(spId)) {
           hasPermittedSearchSplit = true;
         } else if (PERMITTED_RESEARCH_SPLIT_ROLES_QUERY.has(role)) {
           hasContaminatedSearchSplit = true;
@@ -4205,6 +4339,10 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
         rejectedStudies.push({ studyId: sid, reason: 'study_has_no_permitted_train_or_inner_dev_split' });
         continue;
       }
+    } else if (hasPitAsOf && stSplits.length > 0) {
+      // Study only has splits whose timestamps are after `asOf` -> not yet evidenced at `asOf`
+      rejectedStudies.push({ studyId: sid, reason: 'study_splits_not_known_at_as_of' });
+      continue;
     } else {
       // Unsplit Study MUST declare a valid non-overlapping (datasetFamily, periodFrom, periodTo)
       // backed by an authoritative unexpired dynamic boundary projection to enter Bandit scheduling!
@@ -4213,7 +4351,7 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
         rejectedStudies.push({ studyId: sid, reason: 'missing_splits_and_valid_dataset_window' });
         continue;
       }
-      const studyBoundaryRes = resolveDatasetBoundaryProjection(dsFam, allSplits, { nowMs });
+      const studyBoundaryRes = resolveDatasetBoundaryProjection(dsFam, allSplits, { nowMs: wallNowMs });
       if (!studyBoundaryRes.ok) {
         rejectedStudies.push({ studyId: sid, reason: studyBoundaryRes.reason });
         continue;
@@ -4231,10 +4369,10 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
     eligibleStudyById.set(sid, st);
   }
 
-  // Pre-recall & pre-statistics filter on EvaluationReports (2-pass):
-  //   Pass 1: Evaluate EVERY report against marking, leak, lineage, split, and pre_all_costs cost-identity checks FIRST.
-  //   Pass 2: ONLY eligible, lineage-matching restatements may supersede their original report (an excluded/marked/broken
-  //           restatement MUST NEVER suppress a valid original report!).
+  // Stage 1C: Pre-recall & pre-statistics filter on EvaluationReports (2-pass):
+  //   Pass 1: Evaluate EVERY report against marking, leak, lineage, split, PIT asOf, and pre_all_costs cost-identity checks FIRST.
+  //   Pass 2: ONLY eligible, PIT-visible, lineage-matching restatements may supersede their original report
+  //           (a future restatement `knownAt > asOf` is rejected in Pass 1 and NEVER suppresses a past valid report!).
   const rawEvalById = new Map();
   for (const ev of allEvals) {
     const eid = ev.ref?.id ?? ev.properties?.reportId;
@@ -4268,20 +4406,36 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
       rejectedReports.push({ reportId: eid, reason: 'sealed_or_contaminated_derived_summary' });
       continue;
     }
+    if (TIER_B_APPROX_RE_KN.test(ep.reconciliationMethod ?? '')) {
+      rejectedReports.push({ reportId: eid, reason: 'tier_b_approx_spread_bound_excluded' });
+      continue;
+    }
     if (!ep.studyRef) {
       rejectedReports.push({ reportId: eid, reason: 'missing_study_ref' });
       continue;
     }
     const parentStudy = studyById.get(ep.studyRef);
     if (paradigm && parentStudy && parentStudy.properties?.paradigm !== paradigm) continue;
+    if (datasetFamily && parentStudy && parentStudy.properties?.datasetFamily !== datasetFamily) continue;
+    if (hasPitAsOf) {
+      const pit = resolvePitTimestampKnowledgeQuery('EvaluationReport', ep, asOfMs);
+      if (!pit.ok) {
+        rejectedReports.push({ reportId: eid, reason: `pit:${pit.reason}` });
+        continue;
+      }
+    }
     if (!eligibleStudyById.has(ep.studyRef)) {
       rejectedReports.push({ reportId: eid, reason: 'study_not_eligible_or_missing_metadata' });
       continue;
     }
-    const splitVerdict = classifyResearchSplitEligibilityQuery(ep.splitRef, ep.studyRef, splitById, allSplits, studyFamilyById, { nowMs });
-    if (!splitVerdict.permitted) {
-      restrictedReferenceIds.add(eid);
-      rejectedReports.push({ reportId: eid, reason: splitVerdict.reason });
+    const splitEntry = ep.splitRef ? permittedSplitById.get(ep.splitRef) : null;
+    if (!splitEntry || splitEntry.studyRef !== ep.studyRef) {
+      const splitVerdict = classifyResearchSplitEligibilityQuery(ep.splitRef, ep.studyRef, splitById, allSplits, studyFamilyById, { nowMs: wallNowMs });
+      if (!splitVerdict.permitted) restrictedReferenceIds.add(eid);
+      rejectedReports.push({
+        reportId: eid,
+        reason: splitVerdict.permitted ? 'split_not_known_at_as_of_or_study_mismatch' : splitVerdict.reason,
+      });
       continue;
     }
     // Strict P0 cost gate: ONLY pre_all_costs reports with complete verified costBreakdown may enter recall or Bandit stats!
@@ -4289,16 +4443,10 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
       rejectedReports.push({ reportId: eid, reason: 'cost_identity_not_pre_all_costs_or_incomplete' });
       continue;
     }
-    candidateEligibleReports.push({ report: ev, reportId: eid, splitRole: splitVerdict.role, study: eligibleStudyById.get(ep.studyRef) });
+    candidateEligibleReports.push({ report: ev, reportId: eid, splitRole: splitEntry.role, study: eligibleStudyById.get(ep.studyRef) });
   }
 
-  // Pass 2: Order-independent full ancestor-chain walk with cycle detection & depth cap!
-  //   For each candidate restatement, walk EVERY `restatesReportId` hop to the root original
-  //   (`restatesReportId == null`), checking each hop's OWN markings, leakage, split containment, and lineage directly.
-  //   - Any cycle, depth overflow, missing/invisible hop, restricted/contaminated hop, non-permitted split hop,
-  //     or lineage mismatch rejects `cand` fail-closed and NEVER supersedes any ancestor.
-  //   - ONLY when the entire ancestor chain terminates cleanly at a visible, unmarked, non-contaminated,
-  //     permitted-split, lineage-matching root original do we admit `cand` and supersede all strict ancestors.
+  // Pass 2: Order-independent full ancestor-chain walk with cycle detection, PIT verification & depth cap!
   const MAX_RESTATEMENT_CHAIN_DEPTH_QUERY = 32;
   const supersededReportIds = new Set();
   const rejectedRestatementIds = new Set();
@@ -4339,7 +4487,6 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
       }
       const ancDoc = rawEvalById.get(cursor);
       if (!ancDoc) {
-        // Fail closed: an ancestor that is missing or hidden behind SEALED_HOLDOUT/FOLD_VALIDATION clearance MUST NEVER be laundered!
         rejectionReason = 'restatement_original_not_visible_or_missing';
         taintRestricted = true;
         break;
@@ -4347,7 +4494,7 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
       const ancProps = ancDoc.properties ?? {};
       const ancTextBlob = [cursor, ancProps.title, ancProps.protocolVersion, ancProps.restatementBasis].filter(Boolean).join('\n');
       const ancSplitVerdict = ancProps.splitRef
-        ? classifyResearchSplitEligibilityQuery(ancProps.splitRef, ancProps.studyRef, splitById, allSplits, studyFamilyById, { nowMs })
+        ? classifyResearchSplitEligibilityQuery(ancProps.splitRef, ancProps.studyRef, splitById, allSplits, studyFamilyById, { nowMs: wallNowMs })
         : { permitted: false };
       if (
         hasRestrictedMarkingQuery(ancProps)
@@ -4361,7 +4508,13 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
         taintRestricted = true;
         break;
       }
-      // Require exact lineage match (studyRef, splitRef, and programRef when present on ancestor) on EVERY hop!
+      if (hasPitAsOf) {
+        const ancPit = resolvePitTimestampKnowledgeQuery('EvaluationReport', ancProps, asOfMs);
+        if (!ancPit.ok || !ancProps.splitRef || !permittedSplitById.has(ancProps.splitRef)) {
+          rejectionReason = 'restatement_ancestor_not_known_at_as_of';
+          break;
+        }
+      }
       if (
         !ancProps.studyRef || ep.studyRef !== ancProps.studyRef
         || !ancProps.splitRef || ep.splitRef !== ancProps.splitRef
@@ -4401,18 +4554,22 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
     eligibleReportById.set(cand.reportId, cand);
   }
 
-  // Index DecisionObservations
+  // Index DecisionObservations (respecting strict PIT asOfMs when present!)
   const obsById = new Map();
   const obsByDecisionId = new Map();
   for (const obs of allObservations) {
     const oid = obs.ref?.id ?? obs.properties?.id;
     if (!oid) continue;
+    if (hasPitAsOf) {
+      const obsPit = resolvePitTimestampKnowledgeQuery('DecisionObservation', obs.properties ?? {}, asOfMs);
+      if (!obsPit.ok) continue;
+    }
     obsById.set(oid, obs);
     const did = obs.properties?.decisionId;
     if (did && !obsByDecisionId.has(did)) obsByDecisionId.set(did, obs);
   }
 
-  // Pre-recall & pre-statistics filter on DecisionLogs & DecisionObservations
+  // Stage 1D: Pre-recall & pre-statistics filter on DecisionLogs & DecisionObservations
   const eligibleDecisions = [];
   const rejectedDecisions = [];
   const pendingResearchStudyIds = new Set();
@@ -4432,16 +4589,32 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
     }
     const parentStudy = dp.studyRef ? studyById.get(dp.studyRef) : null;
     if (paradigm && parentStudy && parentStudy.properties?.paradigm !== paradigm) continue;
+    if (datasetFamily && parentStudy && parentStudy.properties?.datasetFamily !== datasetFamily) continue;
     if (!dp.studyRef || !eligibleStudyById.has(dp.studyRef)) {
       rejectedDecisions.push({ decisionId: did, reason: 'study_not_eligible_or_missing_metadata' });
       continue;
     }
     if (dp.state !== 'verified') {
-      if (dp.state === 'pending_observation' || dp.state === 'ready_for_review') {
+      if (
+        (dp.state === 'pending_observation' || dp.state === 'ready_for_review')
+        && (!hasPitAsOf || decisionExistedAtAsOfQuery(dp, asOfMs))
+      ) {
         pendingResearchStudyIds.add(dp.studyRef);
       }
       rejectedDecisions.push({ decisionId: did, reason: `decision_not_verified:${dp.state ?? 'unknown'}` });
       continue;
+    }
+    if (hasPitAsOf) {
+      const decPit = resolvePitTimestampKnowledgeQuery('DecisionLog', dp, asOfMs);
+      if (!decPit.ok) {
+        // If this decision already existed (approved/decided <= asOf) and was only verified AFTER asOf,
+        // it was still pending at `asOf`; if it was created/approved AFTER `asOf`, it did not exist at all at `asOf`!
+        if (decisionExistedAtAsOfQuery(dp, asOfMs)) {
+          pendingResearchStudyIds.add(dp.studyRef);
+        }
+        rejectedDecisions.push({ decisionId: did, reason: `pit:${decPit.reason}` });
+        continue;
+      }
     }
     const decText = [did, dp.name, dp.outcome?.lesson, dp.outcome?.appliesWhen].filter(Boolean).join('\n');
     if (SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(decText) || CONTAMINATED_REFS_RE_QUERY.test(decText)) {
@@ -4485,9 +4658,10 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
       rejectedDecisions.push({ decisionId: did, reason: 'observation_eval_split_missing_or_mismatch' });
       continue;
     }
-    const splitVerdict = classifyResearchSplitEligibilityQuery(op.splitRef, dp.studyRef, splitById, allSplits, studyFamilyById, { nowMs });
-    if (!splitVerdict.permitted) {
-      rejectedDecisions.push({ decisionId: did, reason: splitVerdict.reason });
+    const splitEntry = permittedSplitById.get(op.splitRef);
+    if (!splitEntry || splitEntry.studyRef !== dp.studyRef) {
+      const splitVerdict = classifyResearchSplitEligibilityQuery(op.splitRef, dp.studyRef, splitById, allSplits, studyFamilyById, { nowMs: wallNowMs });
+      rejectedDecisions.push({ decisionId: did, reason: splitVerdict.permitted ? 'split_not_known_at_as_of_or_study_mismatch' : splitVerdict.reason });
       continue;
     }
     const metricCheck = observationMetricsMatchEvaluationReportQuery(evalEntry.report.properties, op.metrics);
@@ -4502,7 +4676,7 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
       studyRef: dp.studyRef,
       evaluationReportRef: op.evaluationReportRef,
       splitRef: op.splitRef,
-      splitRole: splitVerdict.role,
+      splitRole: splitEntry.role,
       assessment: dp.outcome?.assessment ?? null,
       study: eligibleStudyById.get(dp.studyRef),
     };
@@ -4528,20 +4702,11 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
     rejectedObservations.push({ observationId: oid, decisionId: op.decisionId ?? null, reason });
   }
 
-  // Pre-recall filter on LearningDirectives
+  // Stage 1E: Pre-recall filter on LearningDirectives (unified boundary + PIT asOf + containment!)
   const eligibleDirectives = [];
   const quarantinedDirectiveIds = [];
   const quarantinedDirectiveReasons = {};
   const restrictedIdList = [...restrictedReferenceIds].filter((id) => typeof id === 'string' && id.length >= 6);
-  const boundaryStatusByFamily = new Map();
-  const isFamilyBoundaryOk = (famRaw) => {
-    const fam = typeof famRaw === 'string' && famRaw.trim() ? famRaw.trim() : '';
-    if (!fam) return false;
-    if (!boundaryStatusByFamily.has(fam)) {
-      boundaryStatusByFamily.set(fam, resolveDatasetBoundaryProjection(fam, allSplits, { nowMs }).ok);
-    }
-    return boundaryStatusByFamily.get(fam);
-  };
   const studyIdList = [...studyById.keys()].filter((sid) => typeof sid === 'string' && sid.length >= 6);
   const evalStudyEntries = [];
   for (const ev of allEvals) {
@@ -4565,9 +4730,11 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
       quarantinedDirectiveReasons[id] = 'marked_compartment_directive';
       continue;
     }
-    if (hasCorruptedBoundaryProjection) {
+    if (directivesBoundaryUnavailable) {
       quarantinedDirectiveIds.push(id);
-      quarantinedDirectiveReasons[id] = 'corrupted_boundary_projection_fail_closed';
+      quarantinedDirectiveReasons[id] = hasCorruptedBoundaryProjection
+        ? 'corrupted_boundary_projection_fail_closed'
+        : 'boundary_projection_unavailable_fail_closed';
       continue;
     }
     if (QUARANTINED_DIRECTIVE_IDS_QUERY.has(id)) {
@@ -4622,6 +4789,14 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
       quarantinedDirectiveReasons[id] = `cited_study_boundary_projection_unavailable:${citedBrokenBoundaryStudy}`;
       continue;
     }
+    if (hasPitAsOf) {
+      const dirPit = resolvePitTimestampKnowledgeQuery('LearningDirective', p, asOfMs);
+      if (!dirPit.ok) {
+        quarantinedDirectiveIds.push(id);
+        quarantinedDirectiveReasons[id] = `pit:${dirPit.reason}`;
+        continue;
+      }
+    }
     if (scope && typeof p.scope === 'string' && !p.scope.toLowerCase().includes(scope.toLowerCase())) {
       continue;
     }
@@ -4664,7 +4839,6 @@ const STOPWORDS_KN = new Set([
 ]);
 const SYNTHETIC_STRUCTURED_MARKER_RE_KN = /(?:synthetic[_-]counterexample|synthetic[_-]fixture|\[synthetic\b|(?::|-)p1-synth-)/i;
 const ARM_NAME_TOKEN_RE_KN = /\b((?:Arm|H)\d+_[A-Za-z0-9_]+)\b/g;
-const TIER_B_APPROX_RE_KN = /(?:approx_spread_bound|v2_train_replay_plus_stress2x_algebra_no_sealed_read)/i;
 
 function isPrivilegedAuditPrincipalQuery(context = {}) {
   const access = context?.objects?.access;
@@ -4903,27 +5077,17 @@ async function collectPitPermittedKnowledgePoolQuery(
 
   const splitById = new Map();
   const splitsByStudyId = new Map();
-  // Decouple boundary structural integrity & wall-clock freshness (`wallNowMs`) from historical PIT `asOfMs`!
-  // Routine refreshed boundary projections generated after a historical `asOf` remain valid for historical PIT queries,
-  // while expired/missing/corrupted boundary projections ALWAYS fail closed even when querying a past `asOf`!
+  // Unified wall-clock boundary validation shared with RecommendNextResearchAxis & ListEligibleResearchDirectives!
   const {
-    digests: boundaryRestrictedDigests,
-    hasCorruptedProjection: hasCorruptedBoundaryProjection,
-  } = collectVerifiedBoundaryRestrictedDigests(allSplits, { nowMs: wallNowMs });
-  const allActiveBoundarySummary = collectAllActiveDynamicBoundaryWindows(allSplits, { nowMs: wallNowMs });
-  const boundaryStatusByFamily = new Map();
-  const isFamilyBoundaryOk = (famRaw) => {
-    const fam = typeof famRaw === 'string' && famRaw.trim() ? famRaw.trim() : '';
-    if (!fam) return false;
-    if (!boundaryStatusByFamily.has(fam)) {
-      boundaryStatusByFamily.set(fam, resolveDatasetBoundaryProjection(fam, allSplits, { nowMs: wallNowMs }).ok);
-    }
-    return boundaryStatusByFamily.get(fam);
-  };
-  const queriedFamilyBoundaryBroken = Boolean(datasetFamily && !isFamilyBoundaryOk(datasetFamily));
-  const globalBoundaryUnavailable = hasCorruptedBoundaryProjection
-    || queriedFamilyBoundaryBroken
-    || (!datasetFamily && allActiveBoundarySummary.activeProjectionCount === 0);
+    boundaryRestrictedDigests,
+    hasCorruptedBoundaryProjection,
+    isFamilyBoundaryOk,
+    directivesBoundaryUnavailable: globalBoundaryUnavailable,
+  } = evaluateWallClockBoundaryStateQuery(allSplits, {
+    datasetFamily,
+    wallNowMs,
+    requireActiveWhenUnscoped: true,
+  });
 
   const restrictedReferenceIds = new Set([...QUARANTINED_STUDY_IDS_QUERY, ...QUARANTINED_SPLIT_IDS_QUERY]);
 
@@ -7294,22 +7458,63 @@ const queries = {
     };
   }),
 
-  ListEligibleResearchDirectives: scenarioSafe(async ({ scope } = {}, { objects }) => {
-    const collected = await collectPermittedResearchFeedbackQuery(objects, { scope });
+  ListEligibleResearchDirectives: scenarioSafe(async (input = {}, context = {}) => {
+    const { objects } = context ?? {};
+    const {
+      scope = null,
+      asOf = undefined,
+      datasetFamily = null,
+      includeContainmentAudit = false,
+    } = input ?? {};
+    const { hasAsOf, asOfMs, asOfNormalized } = resolveOptionalStrictAsOfMsQuery(asOf, 'ListEligibleResearchDirectives');
+    const collected = await collectPermittedResearchFeedbackQuery(objects, {
+      scope,
+      datasetFamily,
+      asOfMs,
+      wallNowMs: Date.now(),
+    });
+    const allowAudit = Boolean(includeContainmentAudit) && isPrivilegedAuditPrincipalQuery(context);
     return {
+      ...(hasAsOf ? { asOf: asOfNormalized } : {}),
+      ...(datasetFamily ? { datasetFamily } : {}),
       eligibleCount: collected.eligibleDirectives.length,
-      quarantinedCount: collected.quarantinedDirectiveIds.length,
       eligibleDirectives: collected.eligibleDirectives,
-      quarantinedDirectiveIds: collected.quarantinedDirectiveIds,
-      quarantinedReasons: collected.quarantinedDirectiveReasons,
+      ...(allowAudit ? {
+        quarantinedCount: collected.quarantinedDirectiveIds.length,
+        quarantinedDirectiveIds: collected.quarantinedDirectiveIds,
+        quarantinedReasons: collected.quarantinedDirectiveReasons,
+      } : {}),
     };
   }),
 
-  ListEligibleResearchFeedback: scenarioSafe(async ({ paradigm = null, scope = null } = {}, { objects }) => {
-    const collected = await collectPermittedResearchFeedbackQuery(objects, { paradigm, scope });
+  ListEligibleResearchFeedback: scenarioSafe(async (input = {}, context = {}) => {
+    const { objects } = context ?? {};
+    const {
+      paradigm = null,
+      scope = null,
+      asOf = undefined,
+      datasetFamily = null,
+      includeContainmentAudit = false,
+    } = input ?? {};
+    const { hasAsOf, asOfMs, asOfNormalized } = resolveOptionalStrictAsOfMsQuery(asOf, 'ListEligibleResearchFeedback');
+    const collected = await collectPermittedResearchFeedbackQuery(objects, {
+      paradigm,
+      scope,
+      datasetFamily,
+      asOfMs,
+      wallNowMs: Date.now(),
+    });
+    // Preserve P0 unit-test backward compatibility when called without explicit principal & without asOf;
+    // in live runtime or when principal is provided, restrict containmentAudit strictly to privileged principals!
+    const hasAccessOrPrincipal = Boolean(context?.objects?.access || context?.principal);
+    const allowAudit = hasAccessOrPrincipal
+      ? (Boolean(includeContainmentAudit) && isPrivilegedAuditPrincipalQuery(context))
+      : !hasAsOf;
     return {
       paradigm,
       scope,
+      ...(hasAsOf ? { asOf: asOfNormalized } : {}),
+      ...(datasetFamily ? { datasetFamily } : {}),
       allowedSplitRoles: ['train', 'inner_dev'],
       recalledStudyIds: collected.eligibleStudies.map((s) => s.ref?.id ?? s.properties?.studyId).sort(),
       recalledEvaluationReportIds: collected.eligibleReports.map((r) => r.reportId).sort(),
@@ -7338,13 +7543,15 @@ const queries = {
           assessment: d.assessment,
         }))
         .sort((a, b) => a.decisionId.localeCompare(b.decisionId, 'en')),
-      containmentAudit: {
-        rejectedStudyCount: collected.rejectedStudies.length,
-        rejectedReportCount: collected.rejectedReports.length,
-        rejectedDecisionCount: collected.rejectedDecisions.length,
-        rejectedObservationCount: collected.rejectedObservations.length,
-        quarantinedDirectiveCount: collected.quarantinedDirectiveIds.length,
-      },
+      ...(allowAudit ? {
+        containmentAudit: {
+          rejectedStudyCount: collected.rejectedStudies.length,
+          rejectedReportCount: collected.rejectedReports.length,
+          rejectedDecisionCount: collected.rejectedDecisions.length,
+          rejectedObservationCount: collected.rejectedObservations.length,
+          quarantinedDirectiveCount: collected.quarantinedDirectiveIds.length,
+        },
+      } : {}),
       governanceOnly: true,
     };
   }),
@@ -9361,19 +9568,31 @@ const queries = {
     };
   }),
 
-  RecommendNextResearchAxis: scenarioSafe(async (input = {}, { objects }) => {
+  RecommendNextResearchAxis: scenarioSafe(async (input = {}, context = {}) => {
+    const { objects } = context ?? {};
     const {
       paradigm = null,
-      asOf = new Date().toISOString(),
+      datasetFamily = null,
+      asOf = undefined,
       explorationWeight = 1.0,
       controlArmRatio = 0.25,
       seed = null,
+      includeContainmentAudit = false,
     } = input ?? {};
 
-    // Strict pre-recall & pre-statistics containment allowlist: ONLY permitted, verified, uncontaminated train/inner_dev records enter Bandit!
-    const parsedAsOfMs = Date.parse(asOf);
-    const effectiveNowMs = Number.isFinite(parsedAsOfMs) ? parsedAsOfMs : Date.now();
-    const collected = await collectPermittedResearchFeedbackQuery(objects, { paradigm, nowMs: effectiveNowMs });
+    // Fail closed on malformed `asOf` when explicitly provided; preserve P0 backward compatibility when omitted.
+    const { hasAsOf, asOfMs, asOfNormalized } = resolveOptionalStrictAsOfMsQuery(asOf, 'RecommendNextResearchAxis');
+    const allowAudit = Boolean(includeContainmentAudit) && isPrivilegedAuditPrincipalQuery(context);
+
+    // Unified pre-recall, pre-supersession & pre-statistics containment allowlist:
+    //   - Validates dynamic boundary projections strictly against wall clock (`Date.now()`), NEVER historical `asOf`!
+    //   - When `asOf` is explicitly provided, enforces exhaustive PIT timestamps <= asOfMs across ALL 7 entity types!
+    const collected = await collectPermittedResearchFeedbackQuery(objects, {
+      paradigm,
+      datasetFamily,
+      asOfMs,
+      wallNowMs: Date.now(),
+    });
 
     const stats = Object.fromEntries(
       CANONICAL_HYPOTHESIS_AXES_QUERY.map((axis) => [axis, { axis, studyCount: 0, guidedCount: 0, controlCount: 0, wins: 0, losses: 0 }]),
@@ -9485,7 +9704,8 @@ const queries = {
 
     return {
       paradigm,
-      asOf,
+      ...(datasetFamily ? { datasetFamily } : {}),
+      asOf: hasAsOf ? asOfNormalized : null,
       policyMode: seed ? 'deterministic_thompson_beta' : 'deterministic_beta_ucb',
       allowedSplitRoles: ['train', 'inner_dev'],
       recommendedAxis,
@@ -9497,14 +9717,16 @@ const queries = {
       controlArmRatioTarget: controlArmRatio,
       actualControlRatio,
       totalScheduledStudies: totalScheduled,
-      excludedMarkedReportCount: collected.excludedMarkedReportCount,
-      containmentAudit: {
-        rejectedStudyCount: collected.rejectedStudies.length,
-        rejectedReportCount: collected.rejectedReports.length,
-        rejectedDecisionCount: collected.rejectedDecisions.length,
-        rejectedObservationCount: collected.rejectedObservations.length,
-        quarantinedDirectiveCount: collected.quarantinedDirectiveIds.length,
-      },
+      ...(allowAudit ? {
+        excludedMarkedReportCount: collected.excludedMarkedReportCount,
+        containmentAudit: {
+          rejectedStudyCount: collected.rejectedStudies.length,
+          rejectedReportCount: collected.rejectedReports.length,
+          rejectedDecisionCount: collected.rejectedDecisions.length,
+          rejectedObservationCount: collected.rejectedObservations.length,
+          quarantinedDirectiveCount: collected.quarantinedDirectiveIds.length,
+        },
+      } : {}),
       axes,
       governanceOnly: true,
     };

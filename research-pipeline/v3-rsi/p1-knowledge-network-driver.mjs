@@ -20,9 +20,13 @@ import {
   buildCleanEvaluationProjection,
   buildProgramRegisterPayload,
   planNonSlidingFundingSplits,
+  selectNextFundingStudyInput,
   selectNextFundingStudyInputWithKnowledgeRecall,
 } from './funding-outerloop-runner.mjs';
-import { buildFundingLakeBoundaryProjection } from './protected-window-boundary.mjs';
+import {
+  buildFundingLakeBoundaryProjection,
+  buildProtectedWindowBoundaryPayload,
+} from './protected-window-boundary.mjs';
 
 const RESTATEMENT_MAP = JSON.parse(
   readFileSync(new URL('./funding-v35-restatement-map.json', import.meta.url), 'utf8'),
@@ -760,23 +764,51 @@ export async function runIsolatedP1KnowledgeNetworkProof({
   const obsRows = [...histObsRows, synthObsRow];
 
   // Establish PIT anchors:
+  //   - `histAsOf`: 2026-12-21T23:00:00.000Z (after R1/R2/Synth studies/reports/splits, before wall-clock confirmations)
   //   - `asOfBeforeVerification`: BEFORE ConfirmTradingDecisionOutcome ran (decisions MUST NOT appear as verified!)
-  //   - `asOfCurrent`: 60s AFTER confirmations (all clean records <= asOfCurrent; future injections are > asOfCurrent)
+  //   - `asOfCurrent`: 2s AFTER confirmations (all clean records <= asOfCurrent; all 6 future injections are strictly > asOfCurrent)
+  const histAsOf = '2026-12-21T23:00:00.000Z';
   const asOfBeforeVerification = new Date(beforeConfirmMs - 60_000).toISOString();
-  const asOfCurrentMs = Date.now() + 60_000;
+  const asOfCurrentMs = Date.now() + 2_000;
   const asOfCurrent = new Date(asOfCurrentMs).toISOString();
   const futureOffsetIso = new Date(asOfCurrentMs + 3600_000).toISOString();
   const asOfAfterFutureClean = new Date(asOfCurrentMs + 7200_000).toISOString();
 
-  // Fail-closed check: missing/malformed `asOf` MUST be rejected
+  // Fail-closed check: missing/malformed `asOf` MUST be rejected across ALL 3 live endpoints + BOTH runner planners!
   await assert.rejects(
     research.call('QueryResearchKnowledgeNetwork', { queryText: 'funding carry' }),
     'QueryResearchKnowledgeNetwork must reject missing asOf',
   );
-  await assert.rejects(
-    research.call('QueryResearchKnowledgeNetwork', { asOf: 'not-a-timestamp', queryText: 'funding carry' }),
-    'QueryResearchKnowledgeNetwork must reject malformed asOf',
-  );
+  for (const badAsOf of ['', 'not-a-timestamp', '2026-12-25', '2026-12-25T12:00:00']) {
+    await assert.rejects(
+      research.call('QueryResearchKnowledgeNetwork', { asOf: badAsOf, queryText: 'funding carry' }),
+      `QueryResearchKnowledgeNetwork must reject malformed asOf=${JSON.stringify(badAsOf)}`,
+    );
+    await assert.rejects(
+      research.call('RecommendNextResearchAxis', { paradigm: 'cross_arb_carry', asOf: badAsOf }),
+      `RecommendNextResearchAxis must reject malformed asOf=${JSON.stringify(badAsOf)}`,
+    );
+    await assert.rejects(
+      research.call('ListEligibleResearchDirectives', { asOf: badAsOf }),
+      `ListEligibleResearchDirectives must reject malformed asOf=${JSON.stringify(badAsOf)}`,
+    );
+    await assert.rejects(
+      selectNextFundingStudyInput({
+        foundryClient: research, paradigm: 'cross_arb_carry', asOf: badAsOf,
+        studyId: 'gov:study:p1-bad-asof', cycleStamp: '20261225T120000Z', splits: nextSplits,
+        snapshotRefId: 'funding-lake-f499cc17caa77b53', baselineProgramRef: progR1H5Id,
+      }),
+      `selectNextFundingStudyInput must reject malformed asOf=${JSON.stringify(badAsOf)}`,
+    );
+    await assert.rejects(
+      selectNextFundingStudyInputWithKnowledgeRecall({
+        foundryClient: research, paradigm: 'cross_arb_carry', asOf: badAsOf,
+        studyId: 'gov:study:p1-bad-asof', cycleStamp: '20261225T120000Z', splits: nextSplits,
+        snapshotRefId: 'funding-lake-f499cc17caa77b53', baselineProgramRef: progR1H5Id,
+      }),
+      `selectNextFundingStudyInputWithKnowledgeRecall must reject malformed asOf=${JSON.stringify(badAsOf)}`,
+    );
+  }
 
   // PIT Check A (before verification): at `asOfBeforeVerification`, decisions verified at wall-clock now MUST NOT be recalled!
   const knBeforeVerify = await research.call('QueryResearchKnowledgeNetwork', {
@@ -811,10 +843,28 @@ export async function runIsolatedP1KnowledgeNetworkProof({
   assert.equal(knBaseOperator.lineageVerification.containmentAudit, undefined, 'Default operator call must NOT emit containmentAudit unless requested');
   assert.equal(knBaseResearch.uncertainty.tierBApproxExcludedCount, undefined, 'uncertainty must NEVER expose tierBApproxExcludedCount');
 
-  // Verify research-agent requesting includeContainmentAudit: true is STILL denied containmentAudit (raw JSON identical!)
+  // Verify research-agent requesting includeContainmentAudit: true is STILL denied containmentAudit across ALL 3 entrypoints!
   const knBaseResearchReqAudit = await research.call('QueryResearchKnowledgeNetwork', { ...queryParams, includeContainmentAudit: true });
   assert.equal(knBaseResearchReqAudit.lineageVerification.containmentAudit, undefined, 'research-agent must NEVER receive containmentAudit even when includeContainmentAudit=true');
   assert.equal(JSON.stringify(knBaseResearchReqAudit), knBaseResearchRaw, 'research-agent with includeContainmentAudit=true must return identical RAW JSON');
+
+  const recBaseParams = { paradigm: 'cross_arb_carry', datasetFamily: FUNDING_DATASET_FAMILY, asOf: asOfCurrent, explorationWeight: 1.0, controlArmRatio: 0.25 };
+  const dirBaseParams = { datasetFamily: FUNDING_DATASET_FAMILY, asOf: asOfCurrent };
+  const recBaseResearch = await research.call('RecommendNextResearchAxis', recBaseParams);
+  const recBaseOperator = await operator.call('RecommendNextResearchAxis', recBaseParams);
+  const dirBaseResearch = await research.call('ListEligibleResearchDirectives', dirBaseParams);
+  const dirBaseOperator = await operator.call('ListEligibleResearchDirectives', dirBaseParams);
+  const recBaseResearchRaw = JSON.stringify(recBaseResearch);
+  const dirBaseResearchRaw = JSON.stringify(dirBaseResearch);
+  assert.equal(JSON.stringify(recBaseOperator), recBaseResearchRaw, 'RecommendNextResearchAxis RAW JSON must match between operator and research-agent');
+  assert.equal(JSON.stringify(dirBaseOperator), dirBaseResearchRaw, 'ListEligibleResearchDirectives RAW JSON must match between operator and research-agent');
+  const recResAuditAttempt = await research.call('RecommendNextResearchAxis', { ...recBaseParams, includeContainmentAudit: true });
+  const dirResAuditAttempt = await research.call('ListEligibleResearchDirectives', { ...dirBaseParams, includeContainmentAudit: true });
+  assert.equal(recResAuditAttempt.containmentAudit, undefined, 'research-agent must NEVER receive containmentAudit from RecommendNextResearchAxis');
+  assert.equal(recResAuditAttempt.excludedMarkedReportCount, undefined, 'research-agent must NEVER receive excludedMarkedReportCount from RecommendNextResearchAxis');
+  assert.equal(dirResAuditAttempt.quarantinedCount, undefined, 'research-agent must NEVER receive quarantinedCount from ListEligibleResearchDirectives');
+  assert.equal(JSON.stringify(recResAuditAttempt), recBaseResearchRaw);
+  assert.equal(JSON.stringify(dirResAuditAttempt), dirBaseResearchRaw);
 
   // Verify P1-1 strict synthetic isolation: adding synthetic H9 (n=30, 35 bps) MUST NOT alter real uncertainty or real constraints!
   assert.equal(knBaseResearch.uncertainty.historicalVerifiedTrades, knPureHistorical.uncertainty.historicalVerifiedTrades);
@@ -914,6 +964,29 @@ export async function runIsolatedP1KnowledgeNetworkProof({
     JSON.stringify(planFirst.withKnowledgeRecall),
     'Research Agent P1+P0 planner must be bit-for-bit idempotent across repeated invocations',
   );
+  const planOperatorBase = await selectNextFundingStudyInputWithKnowledgeRecall({
+    foundryClient: operator,
+    paradigm: 'cross_arb_carry',
+    asOf: asOfCurrent,
+    queryText: queryParams.queryText,
+    datasetFamily: FUNDING_DATASET_FAMILY,
+    explorationWeight: 1.0,
+    controlArmRatio: 0.25,
+    studyId: nextStudyId,
+    cycleStamp: '20261225T120000Z',
+    splits: nextSplits,
+    snapshotRefId: 'funding-lake-f499cc17caa77b53',
+    baselineProgramRef: progR1H5Id,
+    targetThreshold: 5.0,
+    knownAt: asOfCurrent,
+  });
+  assert.equal(
+    JSON.stringify(planOperatorBase),
+    JSON.stringify(planFirst),
+    'Clean baseline end-to-end planner result must match bit-for-bit between operator and research-agent',
+  );
+  const planFirstRaw = JSON.stringify(planFirst);
+  const planFirstStudyPayloadRaw = JSON.stringify(planFirst.withKnowledgeRecall.studyPayload);
   assert.ok(planFirst.knowledgeRecallDecisionDiff.changedFields.length >= 4);
   assert.deepEqual(planFirst.knowledgeRecallDecisionDiff.addedExcludedFailureArms, ['Arm0_Unguided_Taker_8h']);
   assert.deepEqual(planFirst.knowledgeRecallDecisionDiff.addedSyntheticExcludedArms, ['H9_Synthetic_TakerSweep_8h']);
@@ -1286,6 +1359,36 @@ export async function runIsolatedP1KnowledgeNetworkProof({
           },
         }),
       },
+      // (4) Future clean eligible restatement targeting EXISTING past valid report `evalR2Arm0FailId`
+      //     with knownAt > asOfCurrent -> MUST NOT supersede past report or flip Bandit at `asOfCurrent`!
+      {
+        key: 'src:eval:p1-funding-r2:innerdev-arm0-failure:future-restate',
+        properties: {
+          ...buildCleanEvaluationProjection({
+            reportId: 'src:eval:p1-funding-r2:innerdev-arm0-failure:future-restate',
+            title: 'Future Clean Restatement of Past R2 Arm0 Report (+25.0 bps)',
+            studyRef: studyR2Id,
+            splitRef: splitR2Dev,
+            programRef: progAnchorId,
+            evaluatorRole: 'independent-evaluator',
+            knownAt: futureOffsetIso,
+            summary: {
+              tradeCount: 54,
+              winRate: 0.75,
+              grossAccountingBasis: 'pre_all_costs',
+              grossReturnBps: 35.0,
+              realizedSlippageBps: 2.0,
+              meanFeeBps: 8.0,
+              totalCostBps: 10.0,
+              netReturnBps: 25.0,
+              sharpe: 1.9,
+              maxDrawdownPct: 0.3,
+            },
+          }),
+          restatesReportId: evalR2Arm0FailId,
+          restatementBasis: 'future_clean_restatement_pit_test',
+        },
+      },
       // Unknown-timestamp EvaluationReport (knownAt omitted) -> MUST be blocked BEFORE scoring/hops!
       makeNegEval('src:eval:p1-pit-missing-timestamp', 'Funding Carry Missing Timestamp Report Bait', splitR1Dev, { omitKnownAt: true }),
       // Report referencing future rangeTo split -> MUST be blocked!
@@ -1304,19 +1407,207 @@ export async function runIsolatedP1KnowledgeNetworkProof({
     markings: [],
   });
 
-  // Verify FULL RAW JSON BIT-FOR-BIT ZERO CHANGE at `asOfCurrent` for BOTH `research-agent` AND `operator`!
+  // (5) & (6) Future clean DecisionLog + DecisionObservation created & verified strictly AFTER `asOfCurrent`!
+  if (Date.now() <= asOfCurrentMs) {
+    await new Promise((r) => setTimeout(r, asOfCurrentMs - Date.now() + 250));
+  }
+  const futureDecCap = await createResearchDecisionViaScenario({
+    baseUrl,
+    researchToken,
+    researchClient: research,
+    evaluatorClient: evaluator,
+    evaluatorOwner,
+    organization,
+    ontology,
+    studyId: futureStudyId,
+    scenarioName: 'P1 Future Clean Decision: H7 Maker 1h (After asOfCurrent)',
+    judgment: {
+      reason: 'Future clean calibration hypothesis known strictly after asOfCurrent.',
+      alternative: 'Keep 2h maker.',
+      rejectedBecause: 'Testing 1h settle.',
+      expectedMetrics: { minMeanNetBps: 5.0, maxDrawdownPct: 5.0 },
+    },
+  });
+  const futureDecId = futureDecCap.decisionLog.ref.id;
+  const futureObsId = 'src:obs:p1-pit-future-clean';
+  const futureObsAtIso = new Date(Math.max(Date.now() + 100, asOfCurrentMs + 500)).toISOString();
+  await submitBatchAndWait(operator, {
+    source: 'DecisionObservationSource',
+    stream: 'p1-pit-future-obs',
+    observedAt: nowObsIso,
+    batchId: `p1-pit-future-obs-${randomUUID().slice(0, 8)}`,
+    rows: [{
+      key: futureObsId,
+      properties: {
+        id: futureObsId,
+        title: 'Future Clean Observation Strictly After asOfCurrent (+52.0 bps)',
+        decisionId: futureDecId,
+        observationDomain: 'research_evaluation',
+        studyRef: futureStudyId,
+        evaluationReportRef: futureEvalId,
+        splitRef: futureSplitId,
+        observedAt: futureObsAtIso,
+        evidence: 'live_readonly',
+        sourceSystem: 'monday-v3:p1-research-evaluator',
+        metrics: {
+          meanNetBps: 52.0,
+          grossReturnBps: 62.0,
+          realizedSlippageBps: 2.0,
+          totalCostBps: 10.0,
+          maxDrawdownPct: 0.25,
+          tradeCount: 40,
+        },
+      },
+    }],
+  });
+  await evaluator.apply('ConfirmTradingDecisionOutcome', {
+    decision: { type: 'DecisionLog', id: futureDecId },
+    revision: futureDecCap.decisionLog.revision,
+    observation: { type: 'DecisionObservation', id: futureObsId },
+    assessment: 'supported',
+    lesson: 'Future clean H7 Maker 1h achieved +52.0 bps strictly after asOfCurrent.',
+    appliesWhen: 'cross_arb_carry funding_lake unsealed inner_dev',
+  });
+  const verifiedFutureDec = (await evaluator.query({ type: 'DecisionLog', where: { id: futureDecId }, limit: 5 })).items[0];
+  assert.ok(
+    Date.parse(verifiedFutureDec.properties.outcome.reviewedAt) > asOfCurrentMs,
+    'Future clean DecisionLog verification timestamp must be strictly > asOfCurrent',
+  );
+
+  // Verify FULL RAW JSON BIT-FOR-BIT ZERO CHANGE across ALL 3 endpoints AND the ENTIRE end-to-end planner at `asOfCurrent`
+  // for BOTH `research-agent` AND `operator`!
   const knAfterPitResearch = await research.call('QueryResearchKnowledgeNetwork', queryParams);
   const knAfterPitOperator = await operator.call('QueryResearchKnowledgeNetwork', queryParams);
-  assert.equal(
-    JSON.stringify(knAfterPitResearch),
-    knBaseResearchRaw,
-    'PIT future & unknown-timestamp injection must cause bit-for-bit ZERO RAW JSON change at asOfCurrent (research-agent)',
-  );
-  assert.equal(
-    JSON.stringify(knAfterPitOperator),
-    knBaseOperatorRaw,
-    'PIT future & unknown-timestamp injection must cause bit-for-bit ZERO RAW JSON change at asOfCurrent (operator)',
-  );
+  const recAfterPitResearch = await research.call('RecommendNextResearchAxis', recBaseParams);
+  const recAfterPitOperator = await operator.call('RecommendNextResearchAxis', recBaseParams);
+  const dirAfterPitResearch = await research.call('ListEligibleResearchDirectives', dirBaseParams);
+  const dirAfterPitOperator = await operator.call('ListEligibleResearchDirectives', dirBaseParams);
+  assert.equal(JSON.stringify(knAfterPitResearch), knBaseResearchRaw, 'PIT future injection must cause bit-for-bit ZERO RAW JSON change in QueryResearchKnowledgeNetwork (research-agent)');
+  assert.equal(JSON.stringify(knAfterPitOperator), knBaseOperatorRaw, 'PIT future injection must cause bit-for-bit ZERO RAW JSON change in QueryResearchKnowledgeNetwork (operator)');
+  assert.equal(JSON.stringify(recAfterPitResearch), recBaseResearchRaw, 'PIT future injection must cause bit-for-bit ZERO RAW JSON change in RecommendNextResearchAxis (research-agent)');
+  assert.equal(JSON.stringify(recAfterPitOperator), recBaseResearchRaw, 'PIT future injection must cause bit-for-bit ZERO RAW JSON change in RecommendNextResearchAxis (operator)');
+  assert.equal(JSON.stringify(dirAfterPitResearch), dirBaseResearchRaw, 'PIT future injection must cause bit-for-bit ZERO RAW JSON change in ListEligibleResearchDirectives (research-agent)');
+  assert.equal(JSON.stringify(dirAfterPitOperator), dirBaseResearchRaw, 'PIT future injection must cause bit-for-bit ZERO RAW JSON change in ListEligibleResearchDirectives (operator)');
+
+  const planAfterPitResearch = await selectNextFundingStudyInputWithKnowledgeRecall({
+    foundryClient: research,
+    paradigm: 'cross_arb_carry',
+    asOf: asOfCurrent,
+    queryText: queryParams.queryText,
+    datasetFamily: FUNDING_DATASET_FAMILY,
+    explorationWeight: 1.0,
+    controlArmRatio: 0.25,
+    studyId: nextStudyId,
+    cycleStamp: '20261225T120000Z',
+    splits: nextSplits,
+    snapshotRefId: 'funding-lake-f499cc17caa77b53',
+    baselineProgramRef: progR1H5Id,
+    targetThreshold: 5.0,
+    knownAt: asOfCurrent,
+  });
+  const planAfterPitOperator = await selectNextFundingStudyInputWithKnowledgeRecall({
+    foundryClient: operator,
+    paradigm: 'cross_arb_carry',
+    asOf: asOfCurrent,
+    queryText: queryParams.queryText,
+    datasetFamily: FUNDING_DATASET_FAMILY,
+    explorationWeight: 1.0,
+    controlArmRatio: 0.25,
+    studyId: nextStudyId,
+    cycleStamp: '20261225T120000Z',
+    splits: nextSplits,
+    snapshotRefId: 'funding-lake-f499cc17caa77b53',
+    baselineProgramRef: progR1H5Id,
+    targetThreshold: 5.0,
+    knownAt: asOfCurrent,
+  });
+  assert.equal(JSON.stringify(planAfterPitResearch.withKnowledgeRecall.studyPayload), planFirstStudyPayloadRaw, 'End-to-end CreateStudy payload must be bit-for-bit identical after all 6 future clean injections (research-agent)');
+  assert.equal(JSON.stringify(planAfterPitOperator.withKnowledgeRecall.studyPayload), planFirstStudyPayloadRaw, 'End-to-end CreateStudy payload must be bit-for-bit identical after all 6 future clean injections (operator)');
+  assert.equal(JSON.stringify(planAfterPitResearch), planFirstRaw, 'End-to-end planner output must be bit-for-bit identical across all 6 future clean injections (research-agent)');
+  assert.equal(JSON.stringify(planAfterPitOperator), planFirstRaw, 'End-to-end planner output must be bit-for-bit identical across all 6 future clean injections (operator)');
+
+  // 10B. LIVE CROSS-3-ENTRYPOINT BOUNDARY REFRESH CONSISTENCY:
+  //      Registering routine refreshed wall-clock valid `gov:boundary:p1-funding-lake-v2` (boundaryGeneratedAt > histAsOf)
+  //      MUST produce bit-for-bit IDENTICAL clean results across ALL 3 endpoints at `histAsOf`!
+  const histKnBeforeV2 = await research.call('QueryResearchKnowledgeNetwork', { ...queryParams, asOf: histAsOf });
+  const histRecBeforeV2 = await research.call('RecommendNextResearchAxis', { ...recBaseParams, asOf: histAsOf });
+  const histDirBeforeV2 = await research.call('ListEligibleResearchDirectives', { ...dirBaseParams, asOf: histAsOf });
+  assert.ok(histRecBeforeV2.totalScheduledStudies >= 1 && histDirBeforeV2.eligibleCount >= 1);
+
+  const refreshedFundingBoundaryV2 = buildFundingLakeBoundaryProjection({
+    boundaryId: 'gov:boundary:p1-funding-lake-v2',
+    boundaryAuthorityProducer: 'independent-evaluator',
+    boundaryGeneratedAt: new Date(Date.now() - 30_000).toISOString(),
+    boundaryExpiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+    restrictedRefIds: [
+      'src:split:p1-neg-sealed-holdout',
+      'src:eval:p1-neg-sealed-holdout',
+      'src:split:p1-neg-fold-val',
+      'src:eval:p1-neg-fold-val',
+      'src:split:p1-neg-independent-val',
+      opaqueRestrictedEvalId,
+      opaqueRestrictedSplitId,
+    ],
+  });
+  await evaluator.apply('RegisterProtectedWindowBoundary', refreshedFundingBoundaryV2.actionInput);
+
+  const histKnAfterV2 = await research.call('QueryResearchKnowledgeNetwork', { ...queryParams, asOf: histAsOf });
+  const histRecAfterV2 = await research.call('RecommendNextResearchAxis', { ...recBaseParams, asOf: histAsOf });
+  const histDirAfterV2 = await research.call('ListEligibleResearchDirectives', { ...dirBaseParams, asOf: histAsOf });
+  assert.equal(JSON.stringify(histKnAfterV2), JSON.stringify(histKnBeforeV2), 'Cross-3 refresh: QueryResearchKnowledgeNetwork must be identical with refreshed v2 boundary at histAsOf');
+  assert.equal(JSON.stringify(histRecAfterV2), JSON.stringify(histRecBeforeV2), 'Cross-3 refresh: RecommendNextResearchAxis must be identical with refreshed v2 boundary at histAsOf');
+  assert.equal(JSON.stringify(histDirAfterV2), JSON.stringify(histDirBeforeV2), 'Cross-3 refresh: ListEligibleResearchDirectives must be identical with refreshed v2 boundary at histAsOf');
+
+  // 10C. LIVE CROSS-3-ENTRYPOINT BOUNDARY EXPIRY CONSISTENCY:
+  //      An expired boundary projection on an isolated family MUST fail closed consistently across ALL 3 endpoints
+  //      at BOTH past `histAsOf` AND `asOfCurrent`!
+  const expiredFam = 'monday.p1_e2e_expired_family.v1';
+  const expiredBoundaryProps = buildProtectedWindowBoundaryPayload({
+    boundaryId: 'src:boundary:p1-e2e-expired-fam',
+    datasetFamily: expiredFam,
+    boundaryAuthorityProducer: 'independent-evaluator',
+    boundaryGeneratedAt: '2026-12-21T20:00:00.000Z',
+    boundaryExpiresAt: '2026-12-23T00:00:00.000Z',
+    protectedWindows: [],
+    restrictedRefIds: [],
+  }).validationSplitProperties;
+  await submitBatchAndWait(operator, {
+    source: 'ValidationSplitSource',
+    stream: 'p1-expired-fam-splits',
+    observedAt: nowObsIso,
+    batchId: `p1-expired-fam-${randomUUID().slice(0, 8)}`,
+    rows: [
+      { key: expiredBoundaryProps.splitId, properties: expiredBoundaryProps },
+      {
+        key: 'src:split:p1-expired-fam-dev',
+        properties: {
+          splitId: 'src:split:p1-expired-fam-dev',
+          title: 'Expired Family Dev Split',
+          studyRef: 'gov:study:p1-expired-fam-study',
+          datasetFamily: expiredFam,
+          role: 'inner_dev',
+          frozen: true,
+          rangeFrom: '2026-12-18T00:00:00.000Z',
+          rangeTo: '2026-12-19T00:00:00.000Z',
+          knownAt: histR1KnownAt,
+          dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+          markings: [],
+        },
+      },
+    ],
+  });
+  for (const expCheckAsOf of [histAsOf, asOfCurrent]) {
+    const expKn = await research.call('QueryResearchKnowledgeNetwork', { ...queryParams, datasetFamily: expiredFam, asOf: expCheckAsOf });
+    const expRec = await research.call('RecommendNextResearchAxis', { ...recBaseParams, datasetFamily: expiredFam, asOf: expCheckAsOf });
+    const expDir = await research.call('ListEligibleResearchDirectives', { datasetFamily: expiredFam, asOf: expCheckAsOf });
+    assert.equal(expKn.similarHypotheses.length, 0, `Cross-3 expiry: QueryResearchKnowledgeNetwork must fail closed at asOf=${expCheckAsOf}`);
+    assert.deepEqual(expKn.researchGuidance.requiredDirectives, []);
+    assert.equal(expRec.totalScheduledStudies, 0, `Cross-3 expiry: RecommendNextResearchAxis must fail closed at asOf=${expCheckAsOf}`);
+    assert.deepEqual(expRec.recalledFeedbackIds, []);
+    assert.deepEqual(expRec.recalledDirectiveIds, []);
+    assert.equal(expDir.eligibleCount, 0, `Cross-3 expiry: ListEligibleResearchDirectives must fail closed at asOf=${expCheckAsOf}`);
+    assert.deepEqual(expDir.eligibleDirectives, []);
+  }
 
   // Verify MONOTONIC TIME-TRAVEL: advancing `asOf` to `asOfAfterFutureClean` admits ONLY the clean future records (NEVER restricted/null-timestamp)!
   const knLaterResearch = await research.call('QueryResearchKnowledgeNetwork', {
@@ -1523,11 +1814,19 @@ export async function runIsolatedP1KnowledgeNetworkProof({
           'null_timestamp_split',
           'future_program_knownAt_gt_asOf',
           'future_evaluation_knownAt_gt_asOf',
+          'future_clean_restatement_targeting_past_report',
+          'future_clean_decision_log_verified_after_asOf',
+          'future_clean_decision_observation_after_asOf',
           'null_timestamp_evaluation_report',
           'future_directive_recordedAt_gt_asOf',
         ],
         researchAgentRawJsonBitForBitZeroChangeAtAsOfCurrent: true,
         privilegedOperatorRawJsonBitForBitZeroChangeAtAsOfCurrent: true,
+        endToEndPlannerResearchAgentBitForBitZeroChangeAcrossAll6FutureClasses: true,
+        endToEndPlannerOperatorBitForBitZeroChangeAcrossAll6FutureClasses: true,
+        cross3EntrypointBoundaryRefreshConsistentAtHistoricalAsOf: true,
+        cross3EntrypointBoundaryExpiryFailClosedAtPastAndCurrentAsOf: true,
+        malformedAsOfRejectedAcrossAll3EntrypointsAndRunners: true,
         monotonicTimeTravelCleanFutureAdmittedAtLaterAsOf: true,
         restrictedAndNullTimestampStillBlockedAtLaterAsOf: true,
       },
