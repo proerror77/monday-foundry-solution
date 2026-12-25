@@ -1026,14 +1026,13 @@ def scan_live_polymarket(
     return frame_body
 
 
-def _read_last_frame_sha256(snap_path: Path) -> str:
-    """Read the last `frame_sha256` in O(1) from the tail of `snapshots.jsonl`."""
-    default_hash = "0" * 64
+def _read_last_frame_record(snap_path: Path) -> dict[str, Any] | None:
+    """Read the last persisted JSON record in O(1) from the tail of `snapshots.jsonl`."""
     if not snap_path.exists():
-        return default_hash
+        return None
     size = snap_path.stat().st_size
     if size <= 0:
-        return default_hash
+        return None
     chunk_size = min(size, 65536)
     with snap_path.open("rb") as fh:
         while True:
@@ -1042,10 +1041,18 @@ def _read_last_frame_sha256(snap_path: Path) -> str:
             lines = [ln.strip() for ln in data.splitlines() if ln.strip()]
             if len(lines) >= 2 or chunk_size >= size:
                 if not lines:
-                    return default_hash
-                last = json.loads(lines[-1].decode("utf-8"))
-                return str(last.get("frame_sha256") or default_hash)
+                    return None
+                return json.loads(lines[-1].decode("utf-8"))
             chunk_size = min(size, chunk_size * 2)
+
+
+def _read_last_frame_sha256(snap_path: Path) -> str:
+    """Read the last `frame_sha256` in O(1) from the tail of `snapshots.jsonl`."""
+    default_hash = "0" * 64
+    last = _read_last_frame_record(snap_path)
+    if not last:
+        return default_hash
+    return str(last.get("frame_sha256") or default_hash)
 
 
 def append_hash_chained_snapshot(
@@ -1122,9 +1129,15 @@ def run_continuous_recorder(
         prev_sigterm = None
 
     thresholds = ShockThresholds(shock_hold_secs=float(shock_hold_secs))
-    prev_hash = _read_last_frame_sha256(snap_path)
-    prev_mids: dict[str, tuple[float, str]] = {}
-    prev_shock_hold_until_ms = 0
+    last_persisted = _read_last_frame_record(snap_path)
+    if last_persisted:
+        prev_hash = str(last_persisted.get("frame_sha256") or ("0" * 64))
+        prev_mids = extract_frame_market_mids(last_persisted)
+        prev_shock_hold_until_ms = int(((last_persisted.get("shock_state") or {}).get("shock_hold_until_ms")) or 0)
+    else:
+        prev_hash = "0" * 64
+        prev_mids = {}
+        prev_shock_hold_until_ms = 0
     cached_discovery: tuple[int, list[tuple[str, dict[str, Any], list[dict[str, Any]]]]] | None = None
     last_gamma_refresh_mono = -1e18
 

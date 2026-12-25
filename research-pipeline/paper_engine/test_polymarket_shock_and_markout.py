@@ -26,11 +26,21 @@ def _make_comb_frame(
     leg_c_bid: float,
     leg_c_ask: float,
     leg_a_bid_sz: float = 100.0,
+    leg_a_ask_sz: float = 100.0,
+    leg_a_book_ts_ms: int | None = None,
     btc_ret_5m_bps: float | None = 5.0,
     prev_mids: dict | None = None,
     prev_hold_until_ms: int = 0,
 ) -> dict:
-    def _mk_leg(mid_id: str, q: str, bb: float, ba: float, b_sz: float = 100.0) -> dict:
+    def _mk_leg(
+        mid_id: str,
+        q: str,
+        bb: float,
+        ba: float,
+        b_sz: float = 100.0,
+        a_sz: float = 100.0,
+        book_ts: int | None = None,
+    ) -> dict:
         return {
             "market_id": mid_id,
             "condition_id": f"cond-{mid_id}",
@@ -45,13 +55,13 @@ def _make_comb_frame(
             "fee_type": "economics_fees",
             "fee_rate": 0.044,
             "fee_exponent": 1.0,
-            "book_timestamp_ms": ts_ms - 500,
+            "book_timestamp_ms": (ts_ms - 500) if book_ts is None else book_ts,
             "top3_bid_usd": round(bb * b_sz, 2),
-            "top3_ask_usd": round(ba * 100.0, 2),
+            "top3_ask_usd": round(ba * a_sz, 2),
             "top_bids": [[bb, b_sz], [round(bb - 0.01, 4), 200.0]],
-            "top_asks": [[ba, 100.0], [round(ba + 0.01, 4), 200.0]],
+            "top_asks": [[ba, a_sz], [round(ba + 0.01, 4), 200.0]],
             "bids": [(bb, b_sz), (round(bb - 0.01, 4), 200.0)],
-            "asks": [(ba, 100.0), (round(ba + 0.01, 4), 200.0)],
+            "asks": [(ba, a_sz), (round(ba + 0.01, 4), 200.0)],
         }
 
     ev_meta = {
@@ -63,7 +73,7 @@ def _make_comb_frame(
         "neg_risk_augmented": False,
     }
     legs = [
-        _mk_leg("m-cut", "Cut 25bps", leg_a_bid, leg_a_ask, b_sz=leg_a_bid_sz),
+        _mk_leg("m-cut", "Cut 25bps", leg_a_bid, leg_a_ask, b_sz=leg_a_bid_sz, a_sz=leg_a_ask_sz, book_ts=leg_a_book_ts_ms),
         _mk_leg("m-hold", "Hold", leg_b_bid, leg_b_ask),
         _mk_leg("m-hike", "Hike 25bps", leg_c_bid, leg_c_ask),
     ]
@@ -248,14 +258,13 @@ class ShockRecorderAndMarkoutTests(unittest.TestCase):
 
     def test_nba_tape_replay_and_fail_closed_insufficient_samples(self) -> None:
         t0 = 1_798_200_000_000
-        def _mk_nba(ts: int, prev_h: str, h: str, bb: float, ba: float, k_mid: float) -> dict:
-            return {
+        def _mk_nba(ts: int, prev_h: str, bb: float, ba: float, k_mid: float) -> dict:
+            body = {
                 "schema_version": replay.NBA_TAPE_SCHEMA,
                 "execution_mode": scanner.MODE_STAMP,
                 "date_iso": "2026-12-25",
                 "captured_utc_ms": ts,
                 "prev_frame_sha256": prev_h,
-                "frame_sha256": h,
                 "games": [{
                     "poly_slug": "nba-okc-min-2026-12-25",
                     "away_team": "OKC",
@@ -281,18 +290,17 @@ class ShockRecorderAndMarkoutTests(unittest.TestCase):
                     },
                 }],
             }
+            return {**body, "frame_sha256": scanner.sha256_canonical(body)}
 
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "l2_tape.jsonl"
-            h0, h1, h2 = "a" * 64, "b" * 64, "c" * 64
-            rows = [
-                # t=0: Poly away 0.50/0.51 (mid 0.505), Kalshi 0.54 -> +350bp lag -> passive BUY @ 0.50
-                _mk_nba(t0, "0" * 64, h0, 0.50, 0.51, 0.54),
-                # t=+60s: Poly away drops to 0.49/0.50 -> fills passive BUY @ 0.50 (strict_through)
-                _mk_nba(t0 + 60_000, h0, h1, 0.49, 0.50, 0.50),
-                # t=+360s (fill + 300s): Poly away falls further to 0.46/0.47 (mid 0.465) -> adverse selection!
-                _mk_nba(t0 + 360_000, h1, h2, 0.46, 0.47, 0.47),
-            ]
+            # t=0: Poly away 0.50/0.51 (mid 0.505), Kalshi 0.54 -> +350bp lag -> passive BUY @ 0.50
+            r0 = _mk_nba(t0, "0" * 64, 0.50, 0.51, 0.54)
+            # t=+60s: Poly away drops to 0.49/0.50 -> fills passive BUY @ 0.50 (strict_through, 100 shares >= 25 clip)
+            r1 = _mk_nba(t0 + 60_000, r0["frame_sha256"], 0.49, 0.50, 0.50)
+            # t=+360s (fill + 300s): Poly away falls further to 0.46/0.47 (mid 0.465) -> adverse selection!
+            r2 = _mk_nba(t0 + 360_000, r1["frame_sha256"], 0.46, 0.47, 0.47)
+            rows = [r0, r1, r2]
             p.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
 
             raw = replay.load_verified_nba_tape(p)
@@ -307,6 +315,92 @@ class ShockRecorderAndMarkoutTests(unittest.TestCase):
             self.assertEqual(row["strict_through"]["fill_count"], 1)
             self.assertEqual(row["strict_through"]["horizons"]["300s"]["mean_markout_mid_bps"], -350.0)
             self.assertEqual(row["strict_through"]["horizons"]["300s"]["adverse_selection_rate"], 1.0)
+
+            # Tampering with kalshi_away_mid while keeping frame_sha256 MUST fail closed
+            tampered = json.loads(json.dumps(rows))
+            tampered[0]["games"][0]["kalshi_away_mid"] = 0.77
+            p_bad = Path(tmp) / "l2_tape_tampered.jsonl"
+            p_bad.write_text("\n".join(json.dumps(r) for r in tampered) + "\n", encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "canonical SHA-256 mismatch"):
+                replay.load_verified_nba_tape(p_bad)
+
+    def test_daemon_restart_restores_shock_hold_window_and_prev_mids(self) -> None:
+        t0 = 1_798_200_000_000
+        with tempfile.TemporaryDirectory() as tmp:
+            # First run: BTC shock triggers 300s hold deadline at t0 + 300_000
+            scanner.run_continuous_recorder(
+                state_dir=tmp,
+                interval_secs=60.0,
+                shock_interval_secs=10.0,
+                shock_hold_secs=300.0,
+                max_cycles=1,
+                scan_fn=lambda **kw: _make_comb_frame(
+                    t0,
+                    leg_a_bid=0.29, leg_a_ask=0.31,
+                    leg_b_bid=0.49, leg_b_ask=0.51,
+                    leg_c_bid=0.19, leg_c_ask=0.21,
+                    btc_ret_5m_bps=80.0,
+                    prev_mids=kw["prev_mids"],
+                    prev_hold_until_ms=kw["prev_shock_hold_until_ms"],
+                ),
+                sleep_fn=lambda _: None,
+            )
+            # Restart 10s later with calm inputs -> MUST restore hold deadline and stay in post_shock_markout_tail
+            res2 = scanner.run_continuous_recorder(
+                state_dir=tmp,
+                interval_secs=60.0,
+                shock_interval_secs=10.0,
+                shock_hold_secs=300.0,
+                max_cycles=1,
+                scan_fn=lambda **kw: _make_comb_frame(
+                    t0 + 10_000,
+                    leg_a_bid=0.29, leg_a_ask=0.31,
+                    leg_b_bid=0.49, leg_b_ask=0.51,
+                    leg_c_bid=0.19, leg_c_ask=0.21,
+                    btc_ret_5m_bps=2.0,
+                    prev_mids=kw["prev_mids"],
+                    prev_hold_until_ms=kw["prev_shock_hold_until_ms"],
+                ),
+                sleep_fn=lambda _: None,
+            )
+            self.assertEqual(res2["shock_frame_count"], 1)
+            status = json.loads((Path(tmp) / "status.json").read_text(encoding="utf-8"))
+            self.assertEqual(status["shock_state"]["regime"], "post_shock_markout_tail")
+            self.assertEqual(status["next_interval_secs"], 10.0)
+
+    def test_strict_fill_requires_clip_depth_and_excludes_stale_books(self) -> None:
+        t0 = 1_798_200_000_000
+        with tempfile.TemporaryDirectory() as tmp:
+            # Frame 0: fresh dislocation -> passive BUY @ 0.24 for clip_shares=25
+            f0 = _make_comb_frame(t0, leg_a_bid=0.23, leg_a_ask=0.27, leg_b_bid=0.49, leg_b_ask=0.51, leg_c_bid=0.19, leg_c_ask=0.21)
+            # Frame 1: opposing ask crosses to 0.24 but ONLY 5 shares (< 25 clip) -> MUST NOT fill!
+            f1 = _make_comb_frame(t0 + 10_000, leg_a_bid=0.22, leg_a_ask=0.24, leg_b_bid=0.49, leg_b_ask=0.51, leg_c_bid=0.19, leg_c_ask=0.21, leg_a_ask_sz=5.0)
+            # Frame 2: stale book timestamp (8000s old) crosses with 500 shares -> MUST be excluded!
+            f2 = _make_comb_frame(t0 + 20_000, leg_a_bid=0.22, leg_a_ask=0.24, leg_b_bid=0.49, leg_b_ask=0.51, leg_c_bid=0.19, leg_c_ask=0.21, leg_a_ask_sz=500.0, leg_a_book_ts_ms=t0 - 8_000_000)
+            # Frame 3: fresh book crosses with 50 shares (>= 25 clip) -> FILLS!
+            f3 = _make_comb_frame(t0 + 30_000, leg_a_bid=0.22, leg_a_ask=0.24, leg_b_bid=0.49, leg_b_ask=0.51, leg_c_bid=0.19, leg_c_ask=0.21, leg_a_ask_sz=50.0)
+            # Frame 4 (t=+330s): stale book timestamp predating fill -> MUST NOT resolve 5m markout!
+            f4 = _make_comb_frame(t0 + 330_000, leg_a_bid=0.35, leg_a_ask=0.37, leg_b_bid=0.49, leg_b_ask=0.51, leg_c_bid=0.19, leg_c_ask=0.21, leg_a_book_ts_ms=t0 + 5_000)
+
+            for f in (f0, f1, f2, f3, f4):
+                scanner.append_hash_chained_snapshot(tmp, f)
+
+            raw = replay.load_verified_combinatorial_tape(Path(tmp) / "snapshots.jsonl")
+            rep = replay.evaluate_tape_grid(
+                tape_kind="combinatorial",
+                raw_frames=raw,
+                edge_grid_bps=(100.0,),
+                clip_shares=25.0,
+                min_samples_for_verdict=1,
+            )
+            self.assertEqual(rep["stale_books_excluded"], 1)
+            row = rep["threshold_grid"][0]
+            self.assertEqual(row["strict_through"]["insufficient_depth_cross_count"], 1)
+            self.assertEqual(row["strict_through"]["fill_count"], 1)
+            self.assertEqual(row["sample_strict_fills"][0]["time_to_fill_secs"], 30.0)
+            # Stale Frame 4 (book_timestamp_ms < fill_ms) must NOT resolve 5m markout
+            self.assertIsNone(row["sample_strict_fills"][0]["markout_5m"])
+            self.assertEqual(row["verdict"], "INSUFFICIENT_SAMPLES")
 
 
 if __name__ == "__main__":

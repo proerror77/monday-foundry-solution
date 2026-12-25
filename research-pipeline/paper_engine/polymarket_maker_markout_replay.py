@@ -56,6 +56,7 @@ class ReplayConfig:
     horizons_secs: tuple[int, ...] = DEFAULT_HORIZONS_SECS
     horizon_tol_secs: float = 90.0
     min_samples_for_verdict: int = 20
+    max_book_age_secs: float = 3600.0
     shock_only: bool = False
 
 
@@ -67,6 +68,7 @@ class ActiveMakerQuote:
     side: str  # "buy" | "sell"
     quote_price: float
     posted_ms: int
+    posted_book_ts_ms: int
     posted_frame_idx: int
     edge_bps: float
     fair_price: float
@@ -97,6 +99,46 @@ class MakerFillEvent:
     signal_kind: str
     regime: str
     markouts: dict[int, dict[str, Any] | None]
+
+
+def _normalize_book_timestamp_ms(raw_ts: Any, captured_utc_ms: int, max_book_age_ms: int) -> int | None:
+    """Validate and normalize per-book observation timestamp (seconds or ms) fail-closed."""
+    if raw_ts is None or raw_ts == "":
+        return None
+    try:
+        ms = int(float(raw_ts))
+    except (TypeError, ValueError):
+        return None
+    if ms <= 0:
+        return None
+    if ms < 100_000_000_000:
+        ms *= 1000
+    if ms > captured_utc_ms:
+        return None
+    if (captured_utc_ms - ms) > max_book_age_ms:
+        return None
+    return ms
+
+
+def _opposing_depth_at_or_better(levels: list[Any] | None, side: str, quote_price: float) -> float:
+    """Sum available opposing L2 shares at or crossing `quote_price`."""
+    if not levels:
+        return 0.0
+    total = 0.0
+    for lvl in levels:
+        if isinstance(lvl, (list, tuple)) and len(lvl) >= 2:
+            px, sz = float(lvl[0]), float(lvl[1])
+        elif isinstance(lvl, dict) and "price" in lvl and "size_shares" in lvl:
+            px, sz = float(lvl["price"]), float(lvl["size_shares"])
+        else:
+            continue
+        if not (math.isfinite(px) and math.isfinite(sz) and sz > 0.0):
+            continue
+        if side == "buy" and px <= quote_price + 1e-9:
+            total += sz
+        elif side == "sell" and px >= quote_price - 1e-9:
+            total += sz
+    return total
 
 
 def _extract_top_level_size(levels: list[Any] | None, target_price: float) -> float | None:
@@ -170,7 +212,7 @@ def load_verified_combinatorial_tape(path: str | Path) -> list[dict[str, Any]]:
 
 
 def load_verified_nba_tape(path: str | Path) -> list[dict[str, Any]]:
-    """Load and verify chain linkage & shadow mode of Rust `monday.nba_l2_inplay_tape.v1`."""
+    """Load and fail-closed verify RFC-8785 JCS SHA-256 hash chain & shadow mode of Rust NBA L2 tape."""
     tape_path = Path(path)
     if not tape_path.exists():
         raise FileNotFoundError(f"NBA L2 tape not found: {tape_path}")
@@ -194,6 +236,12 @@ def load_verified_nba_tape(path: str | Path) -> list[dict[str, Any]]:
                 raise ValueError(
                     f"Line {line_no}: NBA tape prev_frame_sha256 break (expected {expected_prev[:12]}, got {str(rec.get('prev_frame_sha256'))[:12]})"
                 )
+            body = {k: v for k, v in rec.items() if k != "frame_sha256"}
+            recomputed = sha256_canonical(body)
+            if recomputed != recorded_hash:
+                raise ValueError(
+                    f"Line {line_no}: NBA tape canonical SHA-256 mismatch (expected {recomputed[:12]}, got {recorded_hash[:12]})"
+                )
             ts = int(rec.get("captured_utc_ms") or 0)
             if ts < prev_ts:
                 raise ValueError(f"Line {line_no}: non-monotonic captured_utc_ms ({ts} < {prev_ts})")
@@ -203,9 +251,20 @@ def load_verified_nba_tape(path: str | Path) -> list[dict[str, Any]]:
     return frames
 
 
-def _normalize_combinatorial_frames(frames: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Convert combinatorial snapshots into normalized PIT replay frames (`books` + `signals`)."""
+def _normalize_combinatorial_frames(
+    frames: list[dict[str, Any]],
+    *,
+    max_book_age_secs: float = 3600.0,
+) -> tuple[list[dict[str, Any]], int]:
+    """Convert combinatorial snapshots into normalized PIT replay frames (`books` + `signals`).
+
+    Enforces per-book timestamp presence and freshness (`<= max_book_age_secs` and `<= captured_utc_ms`)
+    so stale books can never generate signals, fills, or forward markouts.
+    """
+    max_age_ms = int(round(max(0.0, float(max_book_age_secs)) * 1000.0))
     norm_frames: list[dict[str, Any]] = []
+    stale_excluded = 0
+
     for rec in frames:
         ts_ms = int(rec["captured_utc_ms"])
         shock_state = rec.get("shock_state") or {}
@@ -217,9 +276,16 @@ def _normalize_combinatorial_frames(frames: list[dict[str, Any]]) -> list[dict[s
 
         for b in rec.get("negrisk_baskets") or []:
             legs = b.get("legs") or []
+            basket_all_fresh = True
             for leg in legs:
                 mid_id = str(leg.get("market_id") or "")
                 if not mid_id:
+                    basket_all_fresh = False
+                    continue
+                book_ts = _normalize_book_timestamp_ms(leg.get("book_timestamp_ms"), ts_ms, max_age_ms)
+                if book_ts is None:
+                    stale_excluded += 1
+                    basket_all_fresh = False
                     continue
                 books[mid_id] = {
                     "market_id": mid_id,
@@ -230,11 +296,12 @@ def _normalize_combinatorial_frames(frames: list[dict[str, Any]]) -> list[dict[s
                     "tick_size": float(leg.get("tick_size") or 0.01),
                     "fee_rate": float(leg.get("fee_rate") or 0.05),
                     "fee_exponent": float(leg.get("fee_exponent") or 1.0),
+                    "book_timestamp_ms": book_ts,
                     "top_bids": leg.get("top_bids") or [],
                     "top_asks": leg.get("top_asks") or [],
                 }
-            # Only complete-exhaustive NegRisk partitions are eligible for Maker coherence quotes
-            if not b.get("complete_exhaustive"):
+            # Only complete-exhaustive NegRisk partitions with ALL fresh legs are eligible for Maker coherence quotes
+            if not b.get("complete_exhaustive") or not basket_all_fresh:
                 continue
             disloc_bps = float(b.get("structural_dislocation_bps") or 0.0)
             best_leg = b.get("best_maker_leg")
@@ -265,10 +332,17 @@ def _normalize_combinatorial_frames(frames: list[dict[str, Any]]) -> list[dict[s
                         })
 
         for pair in rec.get("implication_pairs") or []:
+            pair_fresh = True
             for role in ("child_market", "parent_market"):
                 m = pair.get(role) or {}
                 mid_id = str(m.get("market_id") or "")
                 if not mid_id:
+                    pair_fresh = False
+                    continue
+                book_ts = _normalize_book_timestamp_ms(m.get("book_timestamp_ms"), ts_ms, max_age_ms)
+                if book_ts is None:
+                    stale_excluded += 1
+                    pair_fresh = False
                     continue
                 books[mid_id] = {
                     "market_id": mid_id,
@@ -279,9 +353,12 @@ def _normalize_combinatorial_frames(frames: list[dict[str, Any]]) -> list[dict[s
                     "tick_size": float(m.get("tick_size") or 0.01),
                     "fee_rate": float(m.get("fee_rate") or 0.05),
                     "fee_exponent": float(m.get("fee_exponent") or 1.0),
+                    "book_timestamp_ms": book_ts,
                     "top_bids": m.get("top_bids") or [],
                     "top_asks": m.get("top_asks") or [],
                 }
+            if not pair_fresh:
+                continue
             viol_bps = float(pair.get("mid_violation_bps") or 0.0)
             if viol_bps <= 0.0:
                 continue
@@ -289,7 +366,7 @@ def _normalize_combinatorial_frames(frames: list[dict[str, Any]]) -> list[dict[s
             parent = pair.get("parent_market") or {}
             c_id = str(child.get("market_id") or "")
             p_id = str(parent.get("market_id") or "")
-            if p_id in books:
+            if p_id in books and c_id in books:
                 pbk = books[p_id]
                 q_buy = _passive_quote_price("buy", pbk["best_bid"], pbk["best_ask"], pbk["tick_size"])
                 if q_buy is not None:
@@ -309,7 +386,6 @@ def _normalize_combinatorial_frames(frames: list[dict[str, Any]]) -> list[dict[s
                             "shock_active": shock_active,
                             "dislocation_bps": viol_bps,
                         })
-            if c_id in books:
                 cbk = books[c_id]
                 q_sell = _passive_quote_price("sell", cbk["best_bid"], cbk["best_ask"], cbk["tick_size"])
                 if q_sell is not None:
@@ -337,12 +413,18 @@ def _normalize_combinatorial_frames(frames: list[dict[str, Any]]) -> list[dict[s
             "books": books,
             "signals": signals,
         })
-    return norm_frames
+    return norm_frames, stale_excluded
 
 
-def _normalize_nba_frames(frames: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _normalize_nba_frames(
+    frames: list[dict[str, Any]],
+    *,
+    max_book_age_secs: float = 3600.0,
+) -> tuple[list[dict[str, Any]], int]:
     """Convert Rust `monday.nba_l2_inplay_tape.v1` frames into normalized PIT replay frames."""
+    max_age_ms = int(round(max(0.0, float(max_book_age_secs)) * 1000.0))
     norm_frames: list[dict[str, Any]] = []
+    stale_excluded = 0
     # Polymarket sports_fees_v2 = 0.030 parabolic upper bound
     sports_fee_rate = 0.030
     sports_fee_exp = 1.0
@@ -366,6 +448,14 @@ def _normalize_nba_frames(frames: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 l2 = g.get(l2_key)
                 if not isinstance(l2, dict) or l2.get("crossed"):
                     continue
+                # If per-book timestamp is present on NBA L2 snapshot, validate freshness; else Rust captured live at ts_ms
+                if "book_timestamp_ms" in l2:
+                    book_ts = _normalize_book_timestamp_ms(l2.get("book_timestamp_ms"), ts_ms, max_age_ms)
+                    if book_ts is None:
+                        stale_excluded += 1
+                        continue
+                else:
+                    book_ts = ts_ms
                 bb = l2.get("best_bid")
                 ba = l2.get("best_ask")
                 mid = l2.get("mid_price")
@@ -397,6 +487,7 @@ def _normalize_nba_frames(frames: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     "tick_size": 0.01,
                     "fee_rate": sports_fee_rate,
                     "fee_exponent": sports_fee_exp,
+                    "book_timestamp_ms": book_ts,
                     "top_bids": top_bids,
                     "top_asks": top_asks,
                 }
@@ -455,7 +546,7 @@ def _normalize_nba_frames(frames: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "books": books,
             "signals": signals,
         })
-    return norm_frames
+    return norm_frames, stale_excluded
 
 
 def _resolve_forward_markouts(
@@ -482,7 +573,11 @@ def _resolve_forward_markouts(
         for idx in range(idx_lo, idx_hi):
             if idx <= fill.filled_frame_idx:
                 continue
-            if fill.market_id not in norm_frames[idx]["books"]:
+            bk_cand = norm_frames[idx]["books"].get(fill.market_id)
+            if bk_cand is None:
+                continue
+            # Ensure the future book observation actually post-dates the fill time (no stale-book markout)
+            if int(bk_cand.get("book_timestamp_ms") or 0) <= fill.filled_ms:
                 continue
             dist = abs(timestamps[idx] - target_ms)
             if best_dist is None or dist < best_dist:
@@ -517,6 +612,7 @@ def _summarize_tier(
     quotes_posted: int,
     fills: list[MakerFillEvent],
     horizons_secs: tuple[int, ...],
+    insufficient_depth_cross_count: int = 0,
 ) -> dict[str, Any]:
     fill_count = len(fills)
     fill_rate = round(fill_count / quotes_posted, 4) if quotes_posted > 0 else 0.0
@@ -567,6 +663,7 @@ def _summarize_tier(
         "quotes_posted": quotes_posted,
         "fill_count": fill_count,
         "fill_rate": fill_rate,
+        "insufficient_depth_cross_count": insufficient_depth_cross_count,
         "mean_time_to_fill_secs": mean_ttf,
         "horizons": horizon_stats,
         "by_regime": by_regime,
@@ -579,11 +676,12 @@ def _simulate_single_tier(
     cfg: ReplayConfig,
     *,
     tier: str,
-) -> tuple[int, list[MakerFillEvent]]:
+) -> tuple[int, list[MakerFillEvent], int]:
     """Strictly causal frame-by-frame simulation for one fill tier (`strict_through` or `touch_or_through`)."""
     ttl_ms = int(round(cfg.quote_ttl_secs * 1000.0))
     active: dict[tuple[str, str], ActiveMakerQuote] = {}
     quotes_posted = 0
+    insufficient_depth_crosses = 0
     fills: list[MakerFillEvent] = []
     seq = 0
 
@@ -602,17 +700,34 @@ def _simulate_single_tier(
             bk = books.get(q.market_id)
             if bk is None:
                 continue
+            # Require a newer book observation than the one active when the quote was posted
+            bk_ts = int(bk.get("book_timestamp_ms") or 0)
+            if bk_ts <= q.posted_book_ts_ms or bk_ts < q.posted_ms:
+                continue
 
             filled = False
             if tier == "strict_through":
                 if q.side == "buy":
-                    filled = bk["best_ask"] <= q.quote_price + 1e-9
+                    price_crossed = bk["best_ask"] <= q.quote_price + 1e-9
+                    if price_crossed:
+                        opp_depth = _opposing_depth_at_or_better(bk.get("top_asks"), "buy", q.quote_price)
+                        if opp_depth >= cfg.clip_shares - 1e-9:
+                            filled = True
+                        else:
+                            insufficient_depth_crosses += 1
                 else:
-                    filled = bk["best_bid"] >= q.quote_price - 1e-9
+                    price_crossed = bk["best_bid"] >= q.quote_price - 1e-9
+                    if price_crossed:
+                        opp_depth = _opposing_depth_at_or_better(bk.get("top_bids"), "sell", q.quote_price)
+                        if opp_depth >= cfg.clip_shares - 1e-9:
+                            filled = True
+                        else:
+                            insufficient_depth_crosses += 1
             elif tier == "touch_or_through":
                 if q.side == "buy":
                     curr_sz = _extract_top_level_size(bk.get("top_bids"), q.quote_price)
-                    crossed = bk["best_ask"] <= q.quote_price + 1e-9
+                    opp_depth = _opposing_depth_at_or_better(bk.get("top_asks"), "buy", q.quote_price)
+                    crossed = (bk["best_ask"] <= q.quote_price + 1e-9) and (opp_depth >= cfg.clip_shares - 1e-9)
                     wiped = q.touch_armed and (bk["best_bid"] < q.quote_price - 1e-9)
                     depleted = (
                         abs(bk["best_bid"] - q.quote_price) <= 1e-9
@@ -629,7 +744,8 @@ def _simulate_single_tier(
                         q.last_touch_size = None
                 else:
                     curr_sz = _extract_top_level_size(bk.get("top_asks"), q.quote_price)
-                    crossed = bk["best_bid"] >= q.quote_price - 1e-9
+                    opp_depth = _opposing_depth_at_or_better(bk.get("top_bids"), "sell", q.quote_price)
+                    crossed = (bk["best_bid"] >= q.quote_price - 1e-9) and (opp_depth >= cfg.clip_shares - 1e-9)
                     wiped = q.touch_armed and (bk["best_ask"] > q.quote_price + 1e-9)
                     depleted = (
                         abs(bk["best_ask"] - q.quote_price) <= 1e-9
@@ -707,6 +823,7 @@ def _simulate_single_tier(
                 side=str(sig["side"]),
                 quote_price=q_px,
                 posted_ms=ts_ms,
+                posted_book_ts_ms=int(bk.get("book_timestamp_ms") or ts_ms),
                 posted_frame_idx=idx,
                 edge_bps=float(sig["edge_bps"]),
                 fair_price=float(sig["fair_price"]),
@@ -720,7 +837,7 @@ def _simulate_single_tier(
             )
             quotes_posted += 1
 
-    return quotes_posted, fills
+    return quotes_posted, fills, insufficient_depth_crosses
 
 
 def replay_normalized_frames(
@@ -729,20 +846,22 @@ def replay_normalized_frames(
 ) -> dict[str, Any]:
     """Run strict-PIT Maker fill & multi-horizon markout replay on normalized frames."""
     timestamps = [int(f["captured_utc_ms"]) for f in norm_frames]
-    strict_posted, strict_fills = _simulate_single_tier(norm_frames, timestamps, cfg, tier="strict_through")
-    touch_posted, touch_fills = _simulate_single_tier(norm_frames, timestamps, cfg, tier="touch_or_through")
+    strict_posted, strict_fills, strict_shallow = _simulate_single_tier(norm_frames, timestamps, cfg, tier="strict_through")
+    touch_posted, touch_fills, touch_shallow = _simulate_single_tier(norm_frames, timestamps, cfg, tier="touch_or_through")
 
     strict_summary = _summarize_tier(
         tier_name="strict_through",
         quotes_posted=strict_posted,
         fills=strict_fills,
         horizons_secs=cfg.horizons_secs,
+        insufficient_depth_cross_count=strict_shallow,
     )
     touch_summary = _summarize_tier(
         tier_name="touch_or_through_diagnostic_upper_bound",
         quotes_posted=touch_posted,
         fills=touch_fills,
         horizons_secs=cfg.horizons_secs,
+        insufficient_depth_cross_count=touch_shallow,
     )
 
     h5 = strict_summary["horizons"].get("300s") or {}
@@ -793,12 +912,17 @@ def evaluate_tape_grid(
     horizons_secs: tuple[int, ...] = DEFAULT_HORIZONS_SECS,
     horizon_tol_secs: float = 90.0,
     min_samples_for_verdict: int = 20,
+    max_book_age_secs: float = 3600.0,
     shock_only: bool = False,
 ) -> dict[str, Any]:
     if tape_kind == "combinatorial":
-        norm_frames = _normalize_combinatorial_frames(raw_frames)
+        norm_frames, stale_books_excluded = _normalize_combinatorial_frames(
+            raw_frames, max_book_age_secs=max_book_age_secs
+        )
     elif tape_kind == "nba":
-        norm_frames = _normalize_nba_frames(raw_frames)
+        norm_frames, stale_books_excluded = _normalize_nba_frames(
+            raw_frames, max_book_age_secs=max_book_age_secs
+        )
     else:
         raise ValueError(f"Unsupported tape_kind: {tape_kind}")
 
@@ -840,6 +964,7 @@ def evaluate_tape_grid(
         "tape_span_secs": span_secs,
         "first_utc_ms": norm_frames[0]["captured_utc_ms"] if norm_frames else None,
         "last_utc_ms": norm_frames[-1]["captured_utc_ms"] if norm_frames else None,
+        "stale_books_excluded": stale_books_excluded,
         "regime_frame_counts": regime_counts,
         "total_raw_dislocation_signals": total_raw_signals,
         "max_observed_dislocation_bps": round(max_dislocation_bps, 2),
@@ -850,6 +975,7 @@ def evaluate_tape_grid(
             "horizons_secs": list(horizons_secs),
             "horizon_tol_secs": horizon_tol_secs,
             "min_samples_for_verdict": min_samples_for_verdict,
+            "max_book_age_secs": max_book_age_secs,
             "shock_only": shock_only,
         },
         "threshold_grid": grid_results,
