@@ -308,15 +308,27 @@ export function createEdits({ domainRelations }) {
       inputSnapshotResourceIds, trainingRunResourceIds,
     }, context) {
       assertGovernanceKey('Study', studyId);
+      const validParadigms = new Set(['trend_alpha', 'cross_arb_carry', 'hft_microstructure', 'onchain_mev', 'prediction_parity', 'risk_rebalance']);
+      const validAxes = new Set(['data_readiness', 'representation', 'horizon', 'calibration', 'model_family', 'cost_decision_rule']);
+      const validModes = new Set(['bandit_guided', 'unguided_control', 'manual']);
+      if (typeof paradigm !== 'string' || !validParadigms.has(paradigm.trim())) {
+        throw new Error(`Fail-closed: CreateStudy requires a valid paradigm, got ${JSON.stringify(paradigm)}`);
+      }
+      if (typeof hypothesisAxis !== 'string' || !validAxes.has(hypothesisAxis.trim())) {
+        throw new Error(`Fail-closed: CreateStudy requires a valid hypothesisAxis, got ${JSON.stringify(hypothesisAxis)}`);
+      }
+      if (typeof researchAllocationMode !== 'string' || !validModes.has(researchAllocationMode.trim())) {
+        throw new Error(`Fail-closed: CreateStudy requires a valid researchAllocationMode, got ${JSON.stringify(researchAllocationMode)}`);
+      }
       const studyRef = { type: 'Study', id: studyId };
       return context.edit(studyRef, async (graph) => {
         await graph.create(studyRef, {
           studyId,
           title,
           owner,
-          ...(paradigm ? { paradigm } : {}),
-          ...(hypothesisAxis ? { hypothesisAxis } : {}),
-          ...(researchAllocationMode ? { researchAllocationMode } : {}),
+          paradigm: paradigm.trim(),
+          hypothesisAxis: hypothesisAxis.trim(),
+          researchAllocationMode: researchAllocationMode.trim(),
           problem,
           targetMetric,
           targetThreshold,
@@ -736,7 +748,8 @@ export function createEdits({ domainRelations }) {
     },
 
     RegisterPlaybookProgram({
-      programId, title, archetype, paradigm, isBaselineAnchor, objective, codeDigest, factorAstJson,
+      programId, title, archetype, paradigm, strategyFamily, isBaselineAnchor, objective, codeDigest,
+      factorAstJson, strategyConfigJson,
       modelArtifactResourceId, toxicityGuardMode = 'off', legFailurePolicy,
       maxLegUnhedgedMs = 500, studyRef, baselineProgramRef, primaryEvaluationRef,
       targetUnderlyingRefs = [], addressedDirectiveRefs = [],
@@ -749,6 +762,7 @@ export function createEdits({ domainRelations }) {
           title,
           archetype,
           paradigm,
+          ...(strategyFamily ? { strategyFamily } : {}),
           ...(typeof isBaselineAnchor === 'boolean' ? { isBaselineAnchor } : {}),
           objective,
           codeDigest,
@@ -756,6 +770,7 @@ export function createEdits({ domainRelations }) {
           ...(baselineProgramRef ? { baselineProgramRef } : {}),
           ...(primaryEvaluationRef ? { primaryEvaluationRef } : {}),
           ...(factorAstJson ? { factorAstJson } : {}),
+          ...(strategyConfigJson ? { strategyConfigJson } : {}),
           ...(modelArtifactResourceId ? { modelArtifactResourceId } : {}),
           executionRules: {
             toxicityGuardMode,
@@ -1057,8 +1072,22 @@ export function createEdits({ domainRelations }) {
       return context.edit(decision, async (graph) => {
         const d = await graph.read(decision);
         const o = await graph.read(observation);
-        const expected = d.properties?.judgment?.expectedMetrics ?? {};
-        const actual = o.properties?.metrics ?? {};
+        const dp = d.properties ?? {};
+        const op = o.properties ?? {};
+        const isResearchDecision = dp.decisionDomain === 'research_evaluation' || dp.decisionKind === 'ResearchDecisionLoop';
+        const isResearchObs = op.observationDomain === 'research_evaluation';
+        if (isResearchDecision) {
+          if (!isResearchObs || op.mandateRef || op.telemetryRef) {
+            throw new Error('Fail-closed: research DecisionLog cannot be verified by a trading_pnl or unlinked Paper DecisionObservation');
+          }
+          if (!dp.studyRef || op.studyRef !== dp.studyRef || !op.evaluationReportRef || !op.splitRef) {
+            throw new Error('Fail-closed: research DecisionObservation must link matching studyRef, evaluationReportRef, and permitted train/inner_dev splitRef');
+          }
+        } else if (isResearchObs) {
+          throw new Error('Fail-closed: trading DecisionLog cannot be verified by a research_evaluation DecisionObservation');
+        }
+        const expected = dp.judgment?.expectedMetrics ?? {};
+        const actual = op.metrics ?? {};
         const minNetBps = typeof expected.minMeanNetBps === 'number' ? expected.minMeanNetBps : null;
         const actualNetBps = typeof actual.meanNetBps === 'number' ? actual.meanNetBps : null;
         const maxDd = typeof expected.maxDrawdownPct === 'number' ? expected.maxDrawdownPct : null;
@@ -1072,11 +1101,14 @@ export function createEdits({ domainRelations }) {
           }
         }
         const obsRev = o.revision ?? 1;
-        const obsDigest = nativeDigest(o.properties);
+        const obsDigest = nativeDigest(op);
 
-        await graph.edit(decision, revision, {
+        const patch = {
           state: 'verified',
           observationRef: observation.id,
+          ...(isResearchDecision && !dp.decisionDomain ? { decisionDomain: 'research_evaluation' } : {}),
+          ...(isResearchDecision && op.evaluationReportRef && !dp.evaluationReportRef ? { evaluationReportRef: op.evaluationReportRef } : {}),
+          ...(isResearchDecision && op.splitRef && !dp.splitRef ? { splitRef: op.splitRef } : {}),
           outcome: {
             assessment,
             lesson,
@@ -1087,22 +1119,40 @@ export function createEdits({ domainRelations }) {
             reviewer,
             reviewedAt: new Date().toISOString(),
           },
-        });
+        };
+        await graph.edit(decision, revision, patch);
         await ensureLinked(graph, 'DecisionLogObservation', decision, 'observation', observation, { single: true });
-        if (d.properties?.studyRef) {
-          await ensureLinked(graph, 'DecisionLogStudy', decision, 'study', { type: 'Study', id: d.properties.studyRef }, { single: true });
+        if (dp.studyRef) {
+          await ensureLinked(graph, 'DecisionLogStudy', decision, 'study', { type: 'Study', id: dp.studyRef }, { single: true });
         }
-        if (d.properties?.mandateRef) {
-          await ensureLinked(graph, 'DecisionLogMandate', decision, 'mandate', { type: 'TradingMandate', id: d.properties.mandateRef }, { single: true });
+        if (dp.mandateRef) {
+          await ensureLinked(graph, 'DecisionLogMandate', decision, 'mandate', { type: 'TradingMandate', id: dp.mandateRef }, { single: true });
         }
-        if (d.properties?.adoptedFromRef) {
-          await ensureLinked(graph, 'DecisionLogAdoptedFrom', decision, 'adoptedFrom', { type: 'DecisionLog', id: d.properties.adoptedFromRef }, { single: true });
+        const effEvalRef = dp.evaluationReportRef ?? (isResearchDecision ? op.evaluationReportRef : null);
+        if (effEvalRef) {
+          await ensureLinked(graph, 'DecisionLogEvaluation', decision, 'evaluationReport', { type: 'EvaluationReport', id: effEvalRef }, { single: true });
         }
-        if (o.properties?.mandateRef) {
-          await ensureLinked(graph, 'DecisionObservationMandate', observation, 'mandate', { type: 'TradingMandate', id: o.properties.mandateRef }, { single: true });
+        const effSplitRef = dp.splitRef ?? (isResearchDecision ? op.splitRef : null);
+        if (effSplitRef) {
+          await ensureLinked(graph, 'DecisionLogSplit', decision, 'split', { type: 'ValidationSplit', id: effSplitRef }, { single: true });
         }
-        if (o.properties?.telemetryRef) {
-          await ensureLinked(graph, 'DecisionObservationTelemetry', observation, 'telemetry', { type: 'ExecutionTelemetry', id: o.properties.telemetryRef }, { single: true });
+        if (dp.adoptedFromRef) {
+          await ensureLinked(graph, 'DecisionLogAdoptedFrom', decision, 'adoptedFrom', { type: 'DecisionLog', id: dp.adoptedFromRef }, { single: true });
+        }
+        if (op.mandateRef) {
+          await ensureLinked(graph, 'DecisionObservationMandate', observation, 'mandate', { type: 'TradingMandate', id: op.mandateRef }, { single: true });
+        }
+        if (op.telemetryRef) {
+          await ensureLinked(graph, 'DecisionObservationTelemetry', observation, 'telemetry', { type: 'ExecutionTelemetry', id: op.telemetryRef }, { single: true });
+        }
+        if (op.studyRef) {
+          await ensureLinked(graph, 'DecisionObservationStudy', observation, 'study', { type: 'Study', id: op.studyRef }, { single: true });
+        }
+        if (op.evaluationReportRef) {
+          await ensureLinked(graph, 'DecisionObservationEvaluation', observation, 'evaluationReport', { type: 'EvaluationReport', id: op.evaluationReportRef }, { single: true });
+        }
+        if (op.splitRef) {
+          await ensureLinked(graph, 'DecisionObservationSplit', observation, 'split', { type: 'ValidationSplit', id: op.splitRef }, { single: true });
         }
       });
     },

@@ -1,7 +1,19 @@
 // MondayV3 (v3.1.0) pure submission-guard Functions (re-evaluated under write lock by @mdn-foundry/engine).
 // Zero external I/O, zero hot-path side effects.
+import { validateFactorAst, validateStrategyConfigJson } from './factor-ast-validator.mjs';
 
 const SOURCE_MIRROR_KEY_RE = /^(?:src|sync|ledger|rollup|mirror):/i;
+const VALID_STUDY_PARADIGMS_GUARD = new Set([
+  'trend_alpha', 'cross_arb_carry', 'hft_microstructure', 'onchain_mev', 'prediction_parity', 'risk_rebalance',
+]);
+const VALID_HYPOTHESIS_AXES_GUARD = new Set([
+  'data_readiness', 'representation', 'horizon', 'calibration', 'model_family', 'cost_decision_rule',
+]);
+const VALID_RESEARCH_ALLOCATION_MODES_GUARD = new Set([
+  'bandit_guided', 'unguided_control', 'manual',
+]);
+const PERMITTED_RESEARCH_SPLIT_ROLES_GUARD = new Set(['train', 'inner_dev']);
+const RESTRICTED_MARKINGS_GUARD = new Set(['SEALED_HOLDOUT', 'FOLD_VALIDATION']);
 const FORBIDDEN_RECEIPT_PREFIX_RE = /^(?:governance:|foundry:governance|colab:|gcp:|rcpt:gov:|rcpt:resume:|rcpt:request:)/i;
 const ALLOWED_RECEIPT_PREFIX_RE = /^(?:monday-executor:|monday:|ActivateStrategy|SuspendStrategy|RetireStrategy|ActivateMandate|SuspendMandate|RetireMandate)/;
 const SHA256_RE = /^[a-f0-9]{64}$/;
@@ -542,6 +554,16 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       return typeof id === 'string' && id.length > 0 && !SOURCE_MIRROR_KEY_RE.test(id);
     },
 
+    async CanCreateStudy({ studyId, paradigm, hypothesisAxis, researchAllocationMode }) {
+      if (typeof studyId !== 'string' || !studyId.trim() || SOURCE_MIRROR_KEY_RE.test(studyId)) return false;
+      if (typeof paradigm !== 'string' || !VALID_STUDY_PARADIGMS_GUARD.has(paradigm.trim())) return false;
+      if (typeof hypothesisAxis !== 'string' || !VALID_HYPOTHESIS_AXES_GUARD.has(hypothesisAxis.trim())) return false;
+      if (typeof researchAllocationMode !== 'string' || !VALID_RESEARCH_ALLOCATION_MODES_GUARD.has(researchAllocationMode.trim())) {
+        return false;
+      }
+      return true;
+    },
+
     async ScenarioIsApprovedForMerge({ scenario, expectedRevision }, { objects }) {
       if (!scenario) return false;
       const doc = await tryRead(objects, { type: 'OntologyScenario', id: scenario });
@@ -763,33 +785,77 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     },
 
     async CanRegisterPlaybookProgram(
-      { programId, paradigm, isBaselineAnchor, studyRef, baselineProgramRef, primaryEvaluationRef },
+      {
+        programId,
+        paradigm,
+        strategyFamily,
+        isBaselineAnchor,
+        studyRef,
+        baselineProgramRef,
+        primaryEvaluationRef,
+        targetUnderlyingRefs,
+        factorAstJson,
+        strategyConfigJson,
+      },
       { objects },
     ) {
-      if (studyRef) {
-        const studyDoc = await tryRead(objects, { type: 'Study', id: studyRef });
-        if (!studyDoc) return false;
+      // 1. Validate executable FactorAst contract & separate strategy configuration (`策略配置单列`)
+      if (factorAstJson !== undefined && factorAstJson !== null) {
+        if (!validateFactorAst(factorAstJson).ok) return false;
       }
-      if (baselineProgramRef) {
-        if (baselineProgramRef === programId) return false;
-        const baseDoc = await tryRead(objects, { type: 'PlaybookProgram', id: baselineProgramRef });
-        if (!baseDoc) return false;
+      if (strategyConfigJson !== undefined && strategyConfigJson !== null) {
+        if (!validateStrategyConfigJson(strategyConfigJson).ok) return false;
+      }
+
+      // 2. Unconditional no-self-reference rule for BOTH baseline anchors and challengers
+      if (baselineProgramRef && baselineProgramRef === programId) return false;
+
+      // 3. Baseline anchors must NOT bind a conflicting baselineProgramRef
+      if (isBaselineAnchor === true && baselineProgramRef) return false;
+
+      let studyDoc = null;
+      if (studyRef) {
+        studyDoc = await tryRead(objects, { type: 'Study', id: studyRef });
+        if (!studyDoc) return false;
       }
       if (primaryEvaluationRef) {
         const evalDoc = await tryRead(objects, { type: 'EvaluationReport', id: primaryEvaluationRef });
         if (!evalDoc) return false;
       }
-      if (!isBaselineAnchor && !baselineProgramRef && (studyRef || paradigm)) {
-        const existingPrograms = await queryAll(objects, { type: 'PlaybookProgram' });
-        const hasExistingBaseline = existingPrograms.some((p) => {
-          const pid = p.ref?.id ?? p.properties?.programId;
-          if (!pid || pid === programId) return false;
-          const pp = p.properties ?? {};
-          const sameStudy = Boolean(studyRef && pp.studyRef === studyRef);
-          const sameParadigm = Boolean(paradigm && pp.paradigm === paradigm);
-          return sameStudy || sameParadigm;
-        });
-        if (hasExistingBaseline) return false;
+
+      // 4. Challengers (!isBaselineAnchor) MUST bind baselineProgramRef to a real comparable existing PlaybookProgram
+      if (isBaselineAnchor !== true) {
+        if (!baselineProgramRef || typeof baselineProgramRef !== 'string') return false;
+        const baseDoc = await tryRead(objects, { type: 'PlaybookProgram', id: baselineProgramRef });
+        if (!baseDoc) return false;
+        const bp = baseDoc.properties ?? {};
+
+        // Paradigm comparability (fail closed on missing or mismatched paradigm)
+        if (paradigm) {
+          if (!bp.paradigm || bp.paradigm !== paradigm) return false;
+        }
+
+        // Strategy family comparability when both declare strategyFamily
+        const reqFamily = typeof strategyFamily === 'string' && strategyFamily.trim() ? strategyFamily.trim() : null;
+        const baseFamily = typeof bp.strategyFamily === 'string' && bp.strategyFamily.trim() ? bp.strategyFamily.trim() : null;
+        if (reqFamily && baseFamily && reqFamily !== baseFamily) return false;
+
+        // Study datasetFamily comparability when both reference studies with declared datasetFamily
+        if (studyDoc && bp.studyRef && bp.studyRef !== studyRef) {
+          const baseStudyDoc = await tryRead(objects, { type: 'Study', id: bp.studyRef });
+          const reqDsFam = studyDoc.properties?.datasetFamily;
+          const baseDsFam = baseStudyDoc?.properties?.datasetFamily;
+          if (reqDsFam && baseDsFam && reqDsFam !== baseDsFam) return false;
+        }
+
+        // Universe comparability when both declare targetUnderlyingRefs and are not in the exact same Study
+        const reqUnderlyings = Array.isArray(targetUnderlyingRefs) ? targetUnderlyingRefs.filter(Boolean) : [];
+        const baseUnderlyings = Array.isArray(bp.targetUnderlyingRefs) ? bp.targetUnderlyingRefs.filter(Boolean) : [];
+        const sameStudy = Boolean(studyRef && bp.studyRef && studyRef === bp.studyRef);
+        if (!sameStudy && reqUnderlyings.length > 0 && baseUnderlyings.length > 0) {
+          const baseSet = new Set(baseUnderlyings);
+          if (!reqUnderlyings.some((u) => baseSet.has(u))) return false;
+        }
       }
       return true;
     },
@@ -1068,6 +1134,75 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     }
     const existingObs = await objects.follow(decision, 'observation');
     if (existingObs.some((item) => item.ref.id !== observation.id)) return false;
+
+    // Strict domain separation between research decision evaluation and trading PnL
+    const isResearchDecision = dp.decisionDomain === 'research_evaluation' || dp.decisionKind === 'ResearchDecisionLoop';
+    const isTradingDecision = dp.decisionDomain === 'trading_pnl'
+      || dp.decisionKind === 'MandatePromotionDecisionLoop'
+      || dp.decisionKind === 'PortfolioRiskDecisionLoop';
+    const isResearchObs = op.observationDomain === 'research_evaluation';
+    const isTradingObs = op.observationDomain === 'trading_pnl'
+      || (!op.observationDomain && Boolean(op.mandateRef || op.telemetryRef) && !op.studyRef && !op.evaluationReportRef && !op.splitRef);
+
+    if (isTradingDecision && isResearchObs) return false;
+    if (!isResearchDecision && isResearchObs) return false;
+
+    if (isResearchDecision) {
+      // Reject trading PnL / unlinked Paper observations fail-closed
+      if (isTradingObs || !isResearchObs) return false;
+      if (op.mandateRef || op.telemetryRef) return false;
+      if (!dp.studyRef || !op.studyRef || op.studyRef !== dp.studyRef) return false;
+      if (!op.evaluationReportRef || !op.splitRef) return false;
+      if (dp.evaluationReportRef && dp.evaluationReportRef !== op.evaluationReportRef) return false;
+      if (dp.splitRef && dp.splitRef !== op.splitRef) return false;
+
+      const obsText = [op.evidence, JSON.stringify(op.metrics ?? {})].filter(Boolean).join('\n');
+      if (SEALED_LEAKAGE_TEXT_RE_GUARD.test(obsText)) return false;
+
+      const [studyDoc, evalDoc, splitDoc, allSplits, allStudies] = await Promise.all([
+        tryRead(objects, { type: 'Study', id: dp.studyRef }),
+        tryRead(objects, { type: 'EvaluationReport', id: op.evaluationReportRef }),
+        tryRead(objects, { type: 'ValidationSplit', id: op.splitRef }),
+        queryAll(objects, { type: 'ValidationSplit' }),
+        queryAll(objects, { type: 'Study' }),
+      ]);
+      if (!studyDoc || !evalDoc || !splitDoc) return false;
+
+      const ep = evalDoc.properties ?? {};
+      const sp = splitDoc.properties ?? {};
+      if (ep.studyRef !== dp.studyRef) return false;
+      if (ep.splitRef && ep.splitRef !== op.splitRef) return false;
+
+      const evalMarks = [...(ep.markings ?? []), ...(ep.dataClassification?.compartments ?? [])];
+      if (evalMarks.some((m) => RESTRICTED_MARKINGS_GUARD.has(m))) return false;
+      const evalText = [op.evaluationReportRef, ep.title, ep.protocolVersion].filter(Boolean).join('\n');
+      if (SEALED_LEAKAGE_TEXT_RE_GUARD.test(evalText)) return false;
+
+      // Require verified pre_all_costs accounting identity on linked research EvaluationReport
+      if (ep.metrics?.grossAccountingBasis !== 'pre_all_costs') return false;
+      if (!verifyEvaluationCostIdentityGuard(ep.metrics, ep.costBreakdown)) return false;
+
+      // Permitted split allowlist: ONLY train / inner_dev with zero markings & zero holdout/contaminated overlap
+      if (!PERMITTED_RESEARCH_SPLIT_ROLES_GUARD.has(sp.role)) return false;
+      if (HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(op.splitRef)) return false;
+      const splitMarks = [...(sp.markings ?? []), ...(sp.dataClassification?.compartments ?? [])];
+      if (splitMarks.some((m) => RESTRICTED_MARKINGS_GUARD.has(m))) return false;
+      if (sp.studyRef && sp.studyRef !== dp.studyRef) return false;
+
+      const studyFamilyById = new Map();
+      for (const st of allStudies) {
+        const sid = st.ref?.id ?? st.properties?.studyId;
+        if (sid && st.properties?.datasetFamily) studyFamilyById.set(sid, st.properties.datasetFamily);
+      }
+      const effFamily = sp.datasetFamily ?? studyDoc.properties?.datasetFamily ?? null;
+      if (splitWindowViolatesHoldoutGuard(sp.rangeFrom, sp.rangeTo, effFamily, allSplits, studyFamilyById, {
+        purgeGapSeconds: DEFAULT_PURGE_GAP_SECONDS_GUARD,
+        excludeSplitId: op.splitRef,
+        checkContaminated: true,
+      })) {
+        return false;
+      }
+    }
     return true;
   },
   };

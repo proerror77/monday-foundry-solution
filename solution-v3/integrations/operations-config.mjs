@@ -187,9 +187,9 @@ export function buildV3OperationsSpec() {
       type: 'PlaybookProgram',
       title: '策略剧本程序与编译血缘视图',
       properties: [
-        'archetype', 'paradigm', 'isBaselineAnchor', 'upstreamHealth', 'mandateCount',
+        'archetype', 'paradigm', 'strategyFamily', 'isBaselineAnchor', 'upstreamHealth', 'mandateCount',
         'objective', 'applicableRegimes', 'executionRules',
-        'modelArtifactResourceId', 'factorAstJson',
+        'modelArtifactResourceId', 'factorAstJson', 'strategyConfigJson',
         'codeDigest', 'parameterDigest', 'bundleDigest',
         'sealedEvaluationConclusion', 'sealedEvaluationHash',
         'sealedEvaluationEvidenceDigest', 'sealedEvaluationAttestedBy',
@@ -339,7 +339,7 @@ export function buildV3OperationsSpec() {
         'targetMetric', 'targetThreshold', 'problem',
         'periodFrom', 'periodTo', 'datasetFamily', 'inputSnapshotResourceIds', 'trainingRunResourceIds',
       ],
-      links: ['programs', 'splits', 'evaluations', 'addressedDirectives', 'decisionLogs', 'reviews'],
+      links: ['programs', 'splits', 'evaluations', 'addressedDirectives', 'decisionLogs', 'decisionObservations', 'reviews'],
       actions: ['AdvanceStudyState', 'OpenOperationalReview'],
     },
     {
@@ -350,7 +350,7 @@ export function buildV3OperationsSpec() {
         'inputSnapshotResourceId', 'dataClassification', 'markings',
         'knownAt', 'evidenceDigest',
       ],
-      links: ['study', 'evaluations'],
+      links: ['study', 'evaluations', 'decisionLogs', 'decisionObservations'],
       actions: [],
     },
     {
@@ -362,7 +362,7 @@ export function buildV3OperationsSpec() {
         'metrics', 'costBreakdown', 'sealedEvaluationHash', 'evidenceDigest',
         'dataClassification', 'markings',
       ],
-      links: ['study', 'program', 'promotedPrograms', 'split'],
+      links: ['study', 'program', 'promotedPrograms', 'split', 'decisionLogs', 'decisionObservations'],
       actions: [],
     },
     {
@@ -379,20 +379,20 @@ export function buildV3OperationsSpec() {
       type: 'DecisionObservation',
       title: '决策事后实测观测视图',
       properties: [
-        'decisionId', 'observedAt', 'metrics', 'evidence', 'sourceSystem',
+        'observationDomain', 'decisionId', 'observedAt', 'metrics', 'evidence', 'sourceSystem',
       ],
-      links: ['decisions', 'mandate', 'telemetry'],
+      links: ['decisions', 'mandate', 'telemetry', 'study', 'evaluationReport', 'split'],
       actions: [],
     },
     {
       type: 'DecisionLog',
       title: '四眼审批决策闭环档案视图',
       properties: [
-        'state', 'decisionKind', 'matchKey', 'date', 'release',
+        'decisionDomain', 'state', 'decisionKind', 'matchKey', 'date', 'release',
         'reviewer', 'approvedAt', 'verifyBy', 'judgment', 'adoptedLesson',
         'outcome', 'scenarioId', 'scenarioRevision', 'snapshot',
       ],
-      links: ['study', 'mandate', 'observation', 'adoptedFrom', 'adoptedBy'],
+      links: ['study', 'mandate', 'evaluationReport', 'split', 'observation', 'adoptedFrom', 'adoptedBy'],
       actions: ['ConfirmTradingDecisionOutcome'],
     },
 

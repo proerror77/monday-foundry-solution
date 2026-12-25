@@ -155,7 +155,7 @@ export const V3_ACTIONS = [
   // 3. Governance creation Actions (single-writer key guard + automatic Link emission)
   {
     apiName: 'CreateStudy',
-    description: '创建新的多云研究与规则进化课题（初始状态为 Proposed），强校验治理命名空间并自动建立历史教训关联边',
+    description: '创建新的多云研究与规则进化课题（初始状态为 Proposed），强校验治理命名空间、必填有效 paradigm / hypothesisAxis / researchAllocationMode 并自动建立历史教训关联边',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -164,9 +164,9 @@ export const V3_ACTIONS = [
         studyId: key,
         title: text,
         owner: text,
-        paradigm: { type: 'string', enum: ['trend_alpha', 'cross_arb_carry', 'hft_microstructure', 'onchain_mev', 'prediction_parity', 'risk_rebalance'] },
-        hypothesisAxis: { type: 'string', enum: ['data_readiness', 'representation', 'horizon', 'calibration', 'model_family', 'cost_decision_rule'] },
-        researchAllocationMode: { type: 'string', enum: ['bandit_guided', 'unguided_control', 'manual'] },
+        paradigm: { type: 'string' },
+        hypothesisAxis: { type: 'string' },
+        researchAllocationMode: { type: 'string' },
         problem: text,
         targetMetric: text,
         targetThreshold: { type: 'number' },
@@ -180,9 +180,14 @@ export const V3_ACTIONS = [
     },
     objectParameters: {},
     submissionCriteria: [{
-      function: 'CanCreateGovernanceRecord',
-      arguments: { id: p('studyId') },
-      message: 'studyId 必须属于治理可写命名空间（禁止使用 src:/sync:/ledger:/rollup:/mirror: 只读源前缀）',
+      function: 'CanCreateStudy',
+      arguments: {
+        studyId: p('studyId'),
+        paradigm: p('paradigm'),
+        hypothesisAxis: p('hypothesisAxis'),
+        researchAllocationMode: p('researchAllocationMode'),
+      },
+      message: '新建 Study 必须属于治理可写命名空间（禁止 src:/sync:/ledger:/rollup:/mirror: 前缀），且必须提供有效非空的 paradigm、hypothesisAxis 与 researchAllocationMode',
     }],
     function: 'CreateStudy',
     typeClasses: [{ kind: 'action-kind', name: 'governance-create' }],
@@ -587,7 +592,7 @@ export const V3_ACTIONS = [
   },
   {
     apiName: 'RegisterPlaybookProgram',
-    description: '登记新的可执行剧本程序（受治理主键与 ProgramAddressesActiveDirectives 门禁保护，强制遵守所有生效中的无标记历史教训）',
+    description: '登记新的可执行剧本程序（受治理主键、可比基准绑定、Rust FactorAst 契约校验与 ProgramAddressesActiveDirectives 门禁保护，策略配置与因子 AST 严格单列）',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -597,9 +602,11 @@ export const V3_ACTIONS = [
         title: text,
         archetype: { type: 'string', enum: ['TargetExposure', 'ContinuousQuoting', 'SynchronizedMultiLeg', 'AtomicOnchain'] },
         paradigm: { type: 'string', enum: ['trend_alpha', 'cross_arb_carry', 'hft_microstructure', 'onchain_mev', 'prediction_parity', 'risk_rebalance'] },
+        strategyFamily: text,
         objective: text,
         codeDigest: sha256,
         factorAstJson: text,
+        strategyConfigJson: text,
         modelArtifactResourceId: text,
         toxicityGuardMode: { type: 'string', enum: ['off', 'pull_quotes', 'widen_spread', 'halt_mandate'] },
         legFailurePolicy: { type: 'string', enum: ['atomic_revert', 'ioc_unwind_immediately', 'passive_flatten', 'halt_and_alert'] },
@@ -624,12 +631,16 @@ export const V3_ACTIONS = [
         arguments: {
           programId: p('programId'),
           paradigm: p('paradigm'),
+          strategyFamily: p('strategyFamily'),
           isBaselineAnchor: p('isBaselineAnchor'),
           studyRef: p('studyRef'),
           baselineProgramRef: p('baselineProgramRef'),
           primaryEvaluationRef: p('primaryEvaluationRef'),
+          targetUnderlyingRefs: p('targetUnderlyingRefs'),
+          factorAstJson: p('factorAstJson'),
+          strategyConfigJson: p('strategyConfigJson'),
         },
-        message: '若指定 studyRef、baselineProgramRef 或 primaryEvaluationRef，所引用对象必须存在且 baselineProgramRef 不可指向自身；当同课题或同范式已存在基准剧本且未声明 isBaselineAnchor=true 时，必须显式绑定 baselineProgramRef',
+        message: '新登记 PlaybookProgram 须满足：baselineProgramRef 严禁自引用；基准锚点（isBaselineAnchor=true）不可携带 baselineProgramRef；挑战者必须绑定真实存在且同范式/可比家族与标的域的 baselineProgramRef；若提供 factorAstJson 则必须严格通过 Rust FactorAst (Terminal/Call) 契约校验且不可混放策略配置',
       },
       {
         function: 'ProgramAddressesActiveDirectives',

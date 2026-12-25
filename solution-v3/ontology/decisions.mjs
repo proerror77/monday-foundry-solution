@@ -44,14 +44,14 @@ export const DECISION_POLICIES = [
   },
   {
     apiName: 'ResearchDecisionLoop',
-    description: '在审阅 Study / EvaluationReport 研究方案时自动召回过往被证伪假设，并用独立盲测与纸面实测结果完成核验闭环',
+    description: '在审阅 Study / EvaluationReport 研究方案时仅召回经许可 train/inner_dev 核验过的研究决策教训，并与交易盈亏（trading_pnl / Paper）观测严格隔离',
     decisionType: 'DecisionLog',
     observationType: 'DecisionObservation',
     observationSource: 'DecisionObservationSource',
     observationLink: 'observation',
     adoptedFromLink: 'adoptedFrom',
-    matchFunction: 'MatchTradingDecision',
-    evaluateOutcomeFunction: 'EvaluateTradingDecisionOutcome',
+    matchFunction: 'MatchResearchDecision',
+    evaluateOutcomeFunction: 'EvaluateResearchDecisionOutcome',
     maxPriorLessons: 5,
     verifyWindowSeconds: 14 * 86_400,
     autoObserve: {

@@ -161,10 +161,16 @@ export const researchDomain = domain(
       markings: sharedField('markings', true, ui('盲测隔离标签', '审计与密级')),
     }),
 
-    entity('DecisionObservation', '决策事后观测', '四眼审批决策生效后，从前线 Rust 驻场遥测或独立盲测回传的事后客观表现证据，用于闭环核验当初决策对错', {
+    entity('DecisionObservation', '决策事后观测', '四眼审批决策生效后，从前线 Rust 驻场遥测或受控内部研究评估回传的事后客观表现证据，严格按 observationDomain 隔离研究评估与交易盈亏', {
       id: 'id',
-      mandateRef: ref('TradingMandate', 'decisionObservations', '关联的前线驻场作战令', 'DecisionObservationMandate', ui('关联驻场作战令', '关联关系')),
-      telemetryRef: ref('ExecutionTelemetry', 'decisionObservations', '支撑该观测的执行质量遥测记录', 'DecisionObservationTelemetry', ui('支撑执行遥测', '关联关系')),
+      mandateRef: ref('TradingMandate', 'decisionObservations', '关联的前线驻场作战令（仅交易盈亏观测使用）', 'DecisionObservationMandate', ui('关联驻场作战令', '关联关系')),
+      telemetryRef: ref('ExecutionTelemetry', 'decisionObservations', '支撑该观测的执行质量遥测记录（仅交易盈亏观测使用）', 'DecisionObservationTelemetry', ui('支撑执行遥测', '关联关系')),
+      studyRef: ref('Study', 'decisionObservations', '关联的投研课题（仅研究决策观测使用）', 'DecisionObservationStudy', ui('关联投研课题', '关联关系')),
+      evaluationReportRef: ref('EvaluationReport', 'decisionObservations', '支撑研究决策核验的评估报告（仅研究决策观测使用）', 'DecisionObservationEvaluation', ui('关联评估报告', '关联关系')),
+      splitRef: ref('ValidationSplit', 'decisionObservations', '支撑研究决策核验的样本切分（仅限未污染 train/inner_dev）', 'DecisionObservationSplit', ui('关联样本切分', '关联关系')),
+      observationDomain: field('决策观测所属治理域（严格区分研究假设评估与交易盈亏观测，防止无关联 Paper 记录进入研究反馈）', oneOf(
+        'research_evaluation', 'trading_pnl',
+      ), false, ui('观测治理域', '事后观测指标', { prominent: true })),
       ...decisionObsProps,
       sourceSystem: sharedField('sourceSystem', false, ui('客观观测来源', '时间与证据')),
       interfaces: {
@@ -190,13 +196,18 @@ export const researchDomain = domain(
       },
     }),
 
-    entity('DecisionLog', '四眼审批决策档案', '每次 Scenario 沙箱推演获四眼审批通过时自动生成的决策闭环档案：挂载预期指标、追踪事后观测并将经验回灌制度记忆', {
+    entity('DecisionLog', '四眼审批决策档案', '每次 Scenario 沙箱推演获四眼审批通过时自动生成的决策闭环档案：严格按 decisionDomain 区分研究决策评估与交易盈亏执行决策', {
       id: 'id',
       title: 'name',
       studyRef: ref('Study', 'decisionLogs', '关联投研课题', 'DecisionLogStudy', ui('关联投研课题', '关联关系')),
       mandateRef: ref('TradingMandate', 'decisionLogs', '关联前线驻场作战令', 'DecisionLogMandate', ui('关联驻场作战令', '关联关系')),
+      evaluationReportRef: ref('EvaluationReport', 'decisionLogs', '关联的研究评估报告（仅研究决策使用）', 'DecisionLogEvaluation', ui('关联评估报告', '关联关系')),
+      splitRef: ref('ValidationSplit', 'decisionLogs', '关联的研究样本切分（仅研究决策使用）', 'DecisionLogSplit', ui('关联样本切分', '关联关系')),
       observationRef: ref('DecisionObservation', 'decisions', '关联事后独立实测观测', 'DecisionLogObservation', ui('事后实测观测', '关联关系')),
       adoptedFromRef: ref('DecisionLog', 'adoptedBy', '本次审批采纳的过往已核验决策经验', 'DecisionLogAdoptedFrom', ui('采纳过往决策', '关联关系')),
+      decisionDomain: field('决策档案所属治理域（严格区分研究假设评估与交易盈亏决策）', oneOf(
+        'research_evaluation', 'trading_pnl',
+      ), false, ui('决策治理域', '事前审批档案', { prominent: true })),
       state: lifecycle('决策闭环核验状态机', [
         'pending_observation', 'ready_for_review', 'verified', 'expired',
       ], ui('闭环核验状态', '事前审批档案', { prominent: true })),

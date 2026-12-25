@@ -29,6 +29,7 @@ export const strategyDomain = domain(
       paradigm: field('适用交易范式', oneOf(
         'trend_alpha', 'cross_arb_carry', 'hft_microstructure', 'onchain_mev', 'prediction_parity', 'risk_rebalance',
       ), true, ui('交易范式', '剧本内核')),
+      strategyFamily: field('策略家族标识（用于同家族基准锚点可比性校验，防止跨家族错误绑定 baselineProgramRef）', text, false, ui('策略家族', '剧本内核')),
       isBaselineAnchor: field('是否显式声明为基准对照锚点剧本（非锚点挑战者在已有基准时必须绑定 baselineProgramRef）', flag, false, ui('基准对照锚点', '剧本内核')),
       upstreamHealth: field('上游数据快照、训练模型与独立评估健康状态（失效时自动沿图传染并阻断下游晋升）', oneOf(
         'healthy', 'model_invalidated', 'data_stale', 'evaluation_failed',
@@ -45,7 +46,8 @@ export const strategyDomain = domain(
       )), false, ui('适用市场体制白名单', '策略规格')),
       executionRules: structField('高频毒流护栏、库存偏斜惩罚、多腿失败毫秒自救与链上竞价规则', 'PlaybookExecutionSpec', true, ui('执行护栏与应急规则', '策略规格')),
       modelArtifactResourceId: field('绑定的 Foundry 原生 ModelArtifact 资源 ID（Colab GPU / ACK 训练产出）', text, false, ui('绑定模型产物 ID', '编译与产物摘要')),
-      factorAstJson: field('可由 Rust factor-dsl 直接执行的公式/公允价语法树 JSON（适用时）', text, false, ui('因子 AST 表达式', '编译与产物摘要')),
+      factorAstJson: field('可由 Rust factor-dsl 直接执行的 FactorAst (Terminal/Call) 公式语法树 JSON（严禁混放策略配置）', text, false, ui('因子 AST 表达式', '编译与产物摘要')),
+      strategyConfigJson: field('策略非公式参数配置 JSON（与可执行因子 AST 严格单列，如持有期、阈值、仓位倍数与模型超参）', text, false, ui('策略配置参数 JSON', '编译与产物摘要')),
       codeDigest: valueField('Rust 执行内核二进制或规则版本 SHA-256', 'Sha256Digest', true, ui('代码版本 SHA-256', '编译与产物摘要')),
       parameterDigest: valueField('参数与成本契约 SHA-256', 'Sha256Digest', false, ui('参数契约 SHA-256', '编译与产物摘要')),
       bundleDigest: valueField('签发 monday.runtime_bundle.v1 摘要', 'Sha256Digest', false, ui('运行包 SHA-256', '编译与产物摘要')),

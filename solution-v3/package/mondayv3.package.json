@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.10.0",
-  "digest": "f95a1c2172dbe9de522d3e40474b351ba8ded50b91a068fc41d6d1a66e61fce5",
+  "digest": "b139b8e67df0728b9d84b0bc6dc3667f136231c882f6895450cb2badbd7d8c75",
   "document": {
     "id": "MondayV3",
     "version": "3.10.0",
@@ -1944,16 +1944,20 @@
           "ValidationSplit",
           "PlaybookProgram",
           "LearningDirective",
+          "DecisionLog",
+          "DecisionObservation",
           "MarketRegime",
           "Opportunity",
           "RiskPolicy",
-          "OperationalReview"
+          "OperationalReview",
+          "OntologyScenario"
         ],
         "interfaces": [
           "EvidenceBacked",
           "Reviewable",
           "ProcessLog",
-          "DecisionRecord"
+          "DecisionRecord",
+          "Scenario"
         ],
         "actions": [
           "CreateStudy",
@@ -1962,6 +1966,7 @@
           "RegisterPlaybookProgram",
           "CreateLearningDirective",
           "OpenOperationalReview",
+          "SubmitScenarioReview",
           "RelateV3DomainRecords"
         ],
         "functions": [
@@ -1972,6 +1977,9 @@
           "QueryProcessTransitions",
           "QueryActiveLearningDirectives",
           "ListEligibleResearchDirectives",
+          "ListEligibleResearchFeedback",
+          "ValidateFactorAstContract",
+          "MatchResearchDecision",
           "InspectPredictionResearchDirectives",
           "EvaluateMultipleTestingGate",
           "RecommendNextResearchAxis"
@@ -2055,9 +2063,13 @@
           "InspectEvidenceLineage",
           "MatchTradingDecision",
           "EvaluateTradingDecisionOutcome",
+          "MatchResearchDecision",
+          "EvaluateResearchDecisionOutcome",
           "QueryProcessTransitions",
           "QueryActiveLearningDirectives",
           "ListEligibleResearchDirectives",
+          "ListEligibleResearchFeedback",
+          "ValidateFactorAstContract",
           "InspectPredictionResearchDirectives",
           "EvaluateMultipleTestingGate",
           "RecommendNextResearchAxis"
@@ -2368,14 +2380,14 @@
       },
       {
         "apiName": "ResearchDecisionLoop",
-        "description": "在审阅 Study / EvaluationReport 研究方案时自动召回过往被证伪假设，并用独立盲测与纸面实测结果完成核验闭环",
+        "description": "在审阅 Study / EvaluationReport 研究方案时仅召回经许可 train/inner_dev 核验过的研究决策教训，并与交易盈亏（trading_pnl / Paper）观测严格隔离",
         "decisionType": "DecisionLog",
         "observationType": "DecisionObservation",
         "observationSource": "DecisionObservationSource",
         "observationLink": "observation",
         "adoptedFromLink": "adoptedFrom",
-        "matchFunction": "MatchTradingDecision",
-        "evaluateOutcomeFunction": "EvaluateTradingDecisionOutcome",
+        "matchFunction": "MatchResearchDecision",
+        "evaluateOutcomeFunction": "EvaluateResearchDecisionOutcome",
         "maxPriorLessons": 5,
         "verifyWindowSeconds": 1209600,
         "autoObserve": {
@@ -5261,6 +5273,19 @@
               "group": "剧本内核"
             }
           },
+          "strategyFamily": {
+            "description": "策略家族标识（用于同家族基准锚点可比性校验，防止跨家族错误绑定 baselineProgramRef）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false,
+            "renderHints": {
+              "label": "策略家族",
+              "group": "剧本内核"
+            }
+          },
           "isBaselineAnchor": {
             "description": "是否显式声明为基准对照锚点剧本（非锚点挑战者在已有基准时必须绑定 baselineProgramRef）",
             "schema": {
@@ -5373,7 +5398,7 @@
             }
           },
           "factorAstJson": {
-            "description": "可由 Rust factor-dsl 直接执行的公式/公允价语法树 JSON（适用时）",
+            "description": "可由 Rust factor-dsl 直接执行的 FactorAst (Terminal/Call) 公式语法树 JSON（严禁混放策略配置）",
             "schema": {
               "type": "string",
               "minLength": 1,
@@ -5382,6 +5407,19 @@
             "required": false,
             "renderHints": {
               "label": "因子 AST 表达式",
+              "group": "编译与产物摘要"
+            }
+          },
+          "strategyConfigJson": {
+            "description": "策略非公式参数配置 JSON（与可执行因子 AST 严格单列，如持有期、阈值、仓位倍数与模型超参）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false,
+            "renderHints": {
+              "label": "策略配置参数 JSON",
               "group": "编译与产物摘要"
             }
           },
@@ -9675,7 +9713,7 @@
       {
         "apiName": "DecisionObservation",
         "displayName": "决策事后观测",
-        "description": "四眼审批决策生效后，从前线 Rust 驻场遥测或独立盲测回传的事后客观表现证据，用于闭环核验当初决策对错",
+        "description": "四眼审批决策生效后，从前线 Rust 驻场遥测或受控内部研究评估回传的事后客观表现证据，严格按 observationDomain 隔离研究评估与交易盈亏",
         "primaryKey": "id",
         "titleProperty": "title",
         "scope": "organization",
@@ -9720,7 +9758,7 @@
             }
           },
           "mandateRef": {
-            "description": "关联的前线驻场作战令",
+            "description": "关联的前线驻场作战令（仅交易盈亏观测使用）",
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
@@ -9743,7 +9781,7 @@
             }
           },
           "telemetryRef": {
-            "description": "支撑该观测的执行质量遥测记录",
+            "description": "支撑该观测的执行质量遥测记录（仅交易盈亏观测使用）",
             "schema": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
@@ -9763,6 +9801,91 @@
               "backingLink": "DecisionObservationTelemetry",
               "label": "支撑执行遥测",
               "group": "关联关系"
+            }
+          },
+          "studyRef": {
+            "description": "关联的投研课题（仅研究决策观测使用）",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "backing-key"
+              }
+            ],
+            "renderHints": {
+              "hidden": true,
+              "navName": "study",
+              "targetType": "Study",
+              "cardinality": "one",
+              "backingLink": "DecisionObservationStudy",
+              "label": "关联投研课题",
+              "group": "关联关系"
+            }
+          },
+          "evaluationReportRef": {
+            "description": "支撑研究决策核验的评估报告（仅研究决策观测使用）",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "backing-key"
+              }
+            ],
+            "renderHints": {
+              "hidden": true,
+              "navName": "evaluationReport",
+              "targetType": "EvaluationReport",
+              "cardinality": "one",
+              "backingLink": "DecisionObservationEvaluation",
+              "label": "关联评估报告",
+              "group": "关联关系"
+            }
+          },
+          "splitRef": {
+            "description": "支撑研究决策核验的样本切分（仅限未污染 train/inner_dev）",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "backing-key"
+              }
+            ],
+            "renderHints": {
+              "hidden": true,
+              "navName": "split",
+              "targetType": "ValidationSplit",
+              "cardinality": "one",
+              "backingLink": "DecisionObservationSplit",
+              "label": "关联样本切分",
+              "group": "关联关系"
+            }
+          },
+          "observationDomain": {
+            "description": "决策观测所属治理域（严格区分研究假设评估与交易盈亏观测，防止无关联 Paper 记录进入研究反馈）",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "research_evaluation",
+                "trading_pnl"
+              ]
+            },
+            "required": false,
+            "renderHints": {
+              "label": "观测治理域",
+              "group": "事后观测指标",
+              "prominent": true
             }
           },
           "decisionId": {
@@ -9855,7 +9978,7 @@
       {
         "apiName": "DecisionLog",
         "displayName": "四眼审批决策档案",
-        "description": "每次 Scenario 沙箱推演获四眼审批通过时自动生成的决策闭环档案：挂载预期指标、追踪事后观测并将经验回灌制度记忆",
+        "description": "每次 Scenario 沙箱推演获四眼审批通过时自动生成的决策闭环档案：严格按 decisionDomain 区分研究决策评估与交易盈亏执行决策",
         "primaryKey": "id",
         "titleProperty": "name",
         "scope": "organization",
@@ -9945,6 +10068,52 @@
               "group": "关联关系"
             }
           },
+          "evaluationReportRef": {
+            "description": "关联的研究评估报告（仅研究决策使用）",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "backing-key"
+              }
+            ],
+            "renderHints": {
+              "hidden": true,
+              "navName": "evaluationReport",
+              "targetType": "EvaluationReport",
+              "cardinality": "one",
+              "backingLink": "DecisionLogEvaluation",
+              "label": "关联评估报告",
+              "group": "关联关系"
+            }
+          },
+          "splitRef": {
+            "description": "关联的研究样本切分（仅研究决策使用）",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": false,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "backing-key"
+              }
+            ],
+            "renderHints": {
+              "hidden": true,
+              "navName": "split",
+              "targetType": "ValidationSplit",
+              "cardinality": "one",
+              "backingLink": "DecisionLogSplit",
+              "label": "关联样本切分",
+              "group": "关联关系"
+            }
+          },
           "observationRef": {
             "description": "关联事后独立实测观测",
             "schema": {
@@ -9989,6 +10158,22 @@
               "backingLink": "DecisionLogAdoptedFrom",
               "label": "采纳过往决策",
               "group": "关联关系"
+            }
+          },
+          "decisionDomain": {
+            "description": "决策档案所属治理域（严格区分研究假设评估与交易盈亏决策）",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "research_evaluation",
+                "trading_pnl"
+              ]
+            },
+            "required": false,
+            "renderHints": {
+              "label": "决策治理域",
+              "group": "事前审批档案",
+              "prominent": true
             }
           },
           "state": {
@@ -14598,7 +14783,7 @@
       },
       {
         "apiName": "DecisionObservationMandate",
-        "description": "关联的前线驻场作战令",
+        "description": "关联的前线驻场作战令（仅交易盈亏观测使用）",
         "from": {
           "type": "DecisionObservation",
           "name": "mandate",
@@ -14612,7 +14797,7 @@
       },
       {
         "apiName": "DecisionObservationTelemetry",
-        "description": "支撑该观测的执行质量遥测记录",
+        "description": "支撑该观测的执行质量遥测记录（仅交易盈亏观测使用）",
         "from": {
           "type": "DecisionObservation",
           "name": "telemetry",
@@ -14620,6 +14805,48 @@
         },
         "to": {
           "type": "ExecutionTelemetry",
+          "name": "decisionObservations",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "DecisionObservationStudy",
+        "description": "关联的投研课题（仅研究决策观测使用）",
+        "from": {
+          "type": "DecisionObservation",
+          "name": "study",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "Study",
+          "name": "decisionObservations",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "DecisionObservationEvaluation",
+        "description": "支撑研究决策核验的评估报告（仅研究决策观测使用）",
+        "from": {
+          "type": "DecisionObservation",
+          "name": "evaluationReport",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "EvaluationReport",
+          "name": "decisionObservations",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "DecisionObservationSplit",
+        "description": "支撑研究决策核验的样本切分（仅限未污染 train/inner_dev）",
+        "from": {
+          "type": "DecisionObservation",
+          "name": "split",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "ValidationSplit",
           "name": "decisionObservations",
           "cardinality": "many"
         }
@@ -14648,6 +14875,34 @@
         },
         "to": {
           "type": "TradingMandate",
+          "name": "decisionLogs",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "DecisionLogEvaluation",
+        "description": "关联的研究评估报告（仅研究决策使用）",
+        "from": {
+          "type": "DecisionLog",
+          "name": "evaluationReport",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "EvaluationReport",
+          "name": "decisionLogs",
+          "cardinality": "many"
+        }
+      },
+      {
+        "apiName": "DecisionLogSplit",
+        "description": "关联的研究样本切分（仅研究决策使用）",
+        "from": {
+          "type": "DecisionLog",
+          "name": "split",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "ValidationSplit",
           "name": "decisionLogs",
           "cardinality": "many"
         }
@@ -15838,7 +16093,7 @@
       },
       {
         "apiName": "ListEligibleResearchDirectives",
-        "description": "列出可供投研智能体安全消费的无标记生效教训，自动隔离 SEALED_HOLDOUT、历史泄漏指令与引用污染窗口/盲测明细的教训",
+        "description": "列出可供投研智能体安全消费的无标记生效教训，前置白名单隔离 SEALED_HOLDOUT/FOLD_VALIDATION、历史泄漏指令、污染窗口与独立验证/盲测衍生摘要",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -15863,9 +16118,90 @@
           "objectTypes": [
             "LearningDirective",
             "ValidationSplit",
-            "EvaluationReport"
+            "EvaluationReport",
+            "Study"
           ]
         }
+      },
+      {
+        "apiName": "ListEligibleResearchFeedback",
+        "description": "投研检索与外环统计前置白名单门禁：仅许可经核验、无标记、无重叠污染的 train/inner_dev 评估报告、研究决策闭环记录与洁净历史教训进入召回与 Bandit 统计（硬阻断未知来源、污染重叠、independent_val/holdout/sealed_holdout、衍生盲测摘要与无关联 Paper/交易盈亏记录）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "paradigm": {
+              "type": "string",
+              "enum": [
+                "trend_alpha",
+                "cross_arb_carry",
+                "hft_microstructure",
+                "onchain_mev",
+                "prediction_parity",
+                "risk_rebalance"
+              ]
+            },
+            "scope": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            }
+          }
+        },
+        "returns": {
+          "type": "object"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "research-containment-query"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Study",
+            "ValidationSplit",
+            "EvaluationReport",
+            "DecisionLog",
+            "DecisionObservation",
+            "LearningDirective"
+          ]
+        }
+      },
+      {
+        "apiName": "ValidateFactorAstContract",
+        "description": "按 proerror77/monday Rust factor-dsl FactorAst (Terminal/Call) 精确 serde 契约校验可执行因子 AST 与单列策略配置 JSON",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "factorAstJson"
+          ],
+          "properties": {
+            "factorAstJson": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "strategyConfigJson": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "requireLiveCapability": {
+              "type": "boolean"
+            }
+          }
+        },
+        "returns": {
+          "type": "object"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "factor-ast-validation"
+          }
+        ]
       },
       {
         "apiName": "SimulateOpportunitySensitivity",
@@ -16324,7 +16660,7 @@
       },
       {
         "apiName": "RecommendNextResearchAxis",
-        "description": "OAG 外环研究方向调度器（Beta-UCB / 确定性种子 Thompson Bandit）：基于无盲测泄漏标记的 Study、EvaluationReport 与已核验 DecisionLog 派生六大外环维度后验胜率，并强制维护无引导对照臂（unguided_control）比例（绝不读取 SEALED_HOLDOUT / FOLD_VALIDATION 反馈）",
+        "description": "OAG 外环研究方向调度器（Beta-UCB / 确定性种子 Thompson Bandit）：严格执行前置白名单门禁，仅许可无污染且已登记的 train/inner_dev 研究评估与已核验研究决策（research_evaluation）进入统计与召回，硬阻断未知来源、污染重叠、independent_val/holdout/sealed_holdout 及无关联 Paper/交易盈亏记录",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -16373,8 +16709,11 @@
         "dependencies": {
           "objectTypes": [
             "Study",
+            "ValidationSplit",
             "EvaluationReport",
-            "DecisionLog"
+            "DecisionLog",
+            "DecisionObservation",
+            "LearningDirective"
           ]
         }
       },
@@ -16768,7 +17107,7 @@
       },
       {
         "apiName": "MatchTradingDecision",
-        "description": "原生 DecisionPolicy 匹配函数：将审阅中的 Scenario 自动归类到派发晋升、组合风控或投研决策记忆桶",
+        "description": "原生交易盈亏 DecisionPolicy 匹配函数：仅将 MandatePromotionDecisionLoop / PortfolioRiskDecisionLoop 的交易/风控 Scenario 归类为 trading_pnl 决策记忆桶（与研究决策严格隔离）",
         "parameters": {
           "type": "object",
           "properties": {
@@ -16803,7 +17142,7 @@
       },
       {
         "apiName": "EvaluateTradingDecisionOutcome",
-        "description": "原生 DecisionPolicy 事后评估函数：比对四眼审批预期阈值与前线实测 DecisionObservation 指标",
+        "description": "原生交易盈亏 DecisionPolicy 事后评估函数：仅比对交易/风控四眼审批预期阈值与前线交易盈亏 DecisionObservation 指标（拒绝研究域记录串域）",
         "parameters": {
           "type": "object",
           "properties": {
@@ -16832,6 +17171,83 @@
         }
       },
       {
+        "apiName": "MatchResearchDecision",
+        "description": "原生研究决策 DecisionPolicy 匹配函数：仅匹配 ResearchDecisionLoop 下的 Study / EvaluationReport 研究方案，写入 decisionDomain=research_evaluation 并阻断 TradingMandate 交易盈亏串域",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "policy": {
+              "type": "string"
+            },
+            "owner": {
+              "type": "string"
+            },
+            "reviewer": {
+              "type": "string"
+            },
+            "review": {
+              "type": "object"
+            }
+          }
+        },
+        "returns": {
+          "type": "object"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "decision-policy-match"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Study",
+            "EvaluationReport",
+            "ValidationSplit"
+          ],
+          "interfaceTypes": [
+            "DecisionRecord"
+          ]
+        }
+      },
+      {
+        "apiName": "EvaluateResearchDecisionOutcome",
+        "description": "原生研究决策事后评估函数：强校验 research_evaluation 域、关联 Study、通过 pre_all_costs 恒等式校验的 EvaluationReport 及洁净 train/inner_dev ValidationSplit，fail-closed 拒绝无关联 Paper / trading_pnl 记录",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "decision": {
+              "type": "object"
+            },
+            "observation": {
+              "type": "object"
+            }
+          }
+        },
+        "returns": {
+          "type": "object"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "decision-policy-eval"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Study",
+            "EvaluationReport",
+            "ValidationSplit",
+            "DecisionLog",
+            "DecisionObservation"
+          ],
+          "interfaceTypes": [
+            "DecisionRecord",
+            "DecisionOutcomeObservation"
+          ]
+        }
+      },
+      {
         "apiName": "CanCreateGovernanceRecord",
         "description": "校验新建治理对象主键归属治理可写命名空间（严禁使用 src:/sync:/ledger:/rollup:/mirror: 只读源管道前缀）",
         "parameters": {
@@ -16844,6 +17260,41 @@
             "id": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ]
+      },
+      {
+        "apiName": "CanCreateStudy",
+        "description": "校验新建 Study 主键属治理可写命名空间，且强制提供有效非空的 paradigm、hypothesisAxis 与 researchAllocationMode（兼容历史只读 legacy Study，绝不猜测回填）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "studyId"
+          ],
+          "properties": {
+            "studyId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "paradigm": {
+              "type": "string"
+            },
+            "hypothesisAxis": {
+              "type": "string"
+            },
+            "researchAllocationMode": {
+              "type": "string"
             }
           }
         },
@@ -17294,7 +17745,7 @@
       },
       {
         "apiName": "CanRegisterPlaybookProgram",
-        "description": "校验新登记 PlaybookProgram 引用的 studyRef/baselineProgramRef/primaryEvaluationRef 存在、baselineProgramRef 不指向自身，且当同课题/同范式已有基准剧本且未声明 isBaselineAnchor 时必须提供 baselineProgramRef",
+        "description": "校验新登记 PlaybookProgram：无条件禁止 baselineProgramRef 自引用、锚点不可带 baselineProgramRef、挑战者须绑定真实可比基准剧本、若含 factorAstJson 须通过 Rust FactorAst 契约校验且与 strategyConfigJson 单列",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -17317,6 +17768,11 @@
                 "risk_rebalance"
               ]
             },
+            "strategyFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
             "isBaselineAnchor": {
               "type": "boolean"
             },
@@ -17331,6 +17787,23 @@
             "primaryEvaluationRef": {
               "type": "string",
               "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "targetUnderlyingRefs": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+              }
+            },
+            "factorAstJson": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "strategyConfigJson": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
             }
           }
         },
@@ -18297,6 +18770,13 @@
           }
         ],
         "dependencies": {
+          "objectTypes": [
+            "DecisionLog",
+            "DecisionObservation",
+            "Study",
+            "EvaluationReport",
+            "ValidationSplit"
+          ],
           "interfaceTypes": [
             "DecisionRecord",
             "DecisionOutcomeObservation"
@@ -18305,7 +18785,7 @@
       },
       {
         "apiName": "CreateStudy",
-        "description": "在治理可写命名空间创建多云研究与规则进化课题（初始状态 Proposed），并自动建立 StudyAddressedDirectives 教训关联边",
+        "description": "在治理可写命名空间创建多云研究与规则进化课题（初始状态 Proposed），强校验必填 paradigm/hypothesisAxis/researchAllocationMode 并自动建立 StudyAddressedDirectives 教训关联边",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -18333,34 +18813,13 @@
               "maxLength": 4000
             },
             "paradigm": {
-              "type": "string",
-              "enum": [
-                "trend_alpha",
-                "cross_arb_carry",
-                "hft_microstructure",
-                "onchain_mev",
-                "prediction_parity",
-                "risk_rebalance"
-              ]
+              "type": "string"
             },
             "hypothesisAxis": {
-              "type": "string",
-              "enum": [
-                "data_readiness",
-                "representation",
-                "horizon",
-                "calibration",
-                "model_family",
-                "cost_decision_rule"
-              ]
+              "type": "string"
             },
             "researchAllocationMode": {
-              "type": "string",
-              "enum": [
-                "bandit_guided",
-                "unguided_control",
-                "manual"
-              ]
+              "type": "string"
             },
             "problem": {
               "type": "string",
@@ -19335,7 +19794,7 @@
       },
       {
         "apiName": "RegisterPlaybookProgram",
-        "description": "登记遵守全部生效教训的可执行剧本程序（绑定 Rust 4 大执行原语之一）",
+        "description": "登记遵守全部生效教训的可执行剧本程序（绑定 Rust 4 大执行原语之一，策略配置与 FactorAst 单列）",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -19379,6 +19838,11 @@
                 "risk_rebalance"
               ]
             },
+            "strategyFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
             "objective": {
               "type": "string",
               "minLength": 1,
@@ -19389,6 +19853,11 @@
               "pattern": "^[a-f0-9]{64}$"
             },
             "factorAstJson": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "strategyConfigJson": {
               "type": "string",
               "minLength": 1,
               "maxLength": 4000
@@ -21170,7 +21639,10 @@
         "dependencies": {
           "objectTypes": [
             "DecisionLog",
-            "DecisionObservation"
+            "DecisionObservation",
+            "Study",
+            "EvaluationReport",
+            "ValidationSplit"
           ],
           "interfaceTypes": [
             "DecisionRecord",
@@ -21733,7 +22205,7 @@
       },
       {
         "apiName": "CreateStudy",
-        "description": "创建新的多云研究与规则进化课题（初始状态为 Proposed），强校验治理命名空间并自动建立历史教训关联边",
+        "description": "创建新的多云研究与规则进化课题（初始状态为 Proposed），强校验治理命名空间、必填有效 paradigm / hypothesisAxis / researchAllocationMode 并自动建立历史教训关联边",
         "typeClasses": [
           {
             "kind": "action-kind",
@@ -21767,34 +22239,13 @@
               "maxLength": 4000
             },
             "paradigm": {
-              "type": "string",
-              "enum": [
-                "trend_alpha",
-                "cross_arb_carry",
-                "hft_microstructure",
-                "onchain_mev",
-                "prediction_parity",
-                "risk_rebalance"
-              ]
+              "type": "string"
             },
             "hypothesisAxis": {
-              "type": "string",
-              "enum": [
-                "data_readiness",
-                "representation",
-                "horizon",
-                "calibration",
-                "model_family",
-                "cost_decision_rule"
-              ]
+              "type": "string"
             },
             "researchAllocationMode": {
-              "type": "string",
-              "enum": [
-                "bandit_guided",
-                "unguided_control",
-                "manual"
-              ]
+              "type": "string"
             },
             "problem": {
               "type": "string",
@@ -21850,13 +22301,22 @@
         "objectParameters": {},
         "submissionCriteria": [
           {
-            "function": "CanCreateGovernanceRecord",
+            "function": "CanCreateStudy",
             "arguments": {
-              "id": {
+              "studyId": {
                 "parameter": "studyId"
+              },
+              "paradigm": {
+                "parameter": "paradigm"
+              },
+              "hypothesisAxis": {
+                "parameter": "hypothesisAxis"
+              },
+              "researchAllocationMode": {
+                "parameter": "researchAllocationMode"
               }
             },
-            "message": "studyId 必须属于治理可写命名空间（禁止使用 src:/sync:/ledger:/rollup:/mirror: 只读源前缀）"
+            "message": "新建 Study 必须属于治理可写命名空间（禁止 src:/sync:/ledger:/rollup:/mirror: 前缀），且必须提供有效非空的 paradigm、hypothesisAxis 与 researchAllocationMode"
           }
         ],
         "function": "CreateStudy"
@@ -23189,7 +23649,7 @@
       },
       {
         "apiName": "RegisterPlaybookProgram",
-        "description": "登记新的可执行剧本程序（受治理主键与 ProgramAddressesActiveDirectives 门禁保护，强制遵守所有生效中的无标记历史教训）",
+        "description": "登记新的可执行剧本程序（受治理主键、可比基准绑定、Rust FactorAst 契约校验与 ProgramAddressesActiveDirectives 门禁保护，策略配置与因子 AST 严格单列）",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -23233,6 +23693,11 @@
                 "risk_rebalance"
               ]
             },
+            "strategyFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
             "objective": {
               "type": "string",
               "minLength": 1,
@@ -23243,6 +23708,11 @@
               "pattern": "^[a-f0-9]{64}$"
             },
             "factorAstJson": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "strategyConfigJson": {
               "type": "string",
               "minLength": 1,
               "maxLength": 4000
@@ -23325,6 +23795,9 @@
               "paradigm": {
                 "parameter": "paradigm"
               },
+              "strategyFamily": {
+                "parameter": "strategyFamily"
+              },
               "isBaselineAnchor": {
                 "parameter": "isBaselineAnchor"
               },
@@ -23336,9 +23809,18 @@
               },
               "primaryEvaluationRef": {
                 "parameter": "primaryEvaluationRef"
+              },
+              "targetUnderlyingRefs": {
+                "parameter": "targetUnderlyingRefs"
+              },
+              "factorAstJson": {
+                "parameter": "factorAstJson"
+              },
+              "strategyConfigJson": {
+                "parameter": "strategyConfigJson"
               }
             },
-            "message": "若指定 studyRef、baselineProgramRef 或 primaryEvaluationRef，所引用对象必须存在且 baselineProgramRef 不可指向自身；当同课题或同范式已存在基准剧本且未声明 isBaselineAnchor=true 时，必须显式绑定 baselineProgramRef"
+            "message": "新登记 PlaybookProgram 须满足：baselineProgramRef 严禁自引用；基准锚点（isBaselineAnchor=true）不可携带 baselineProgramRef；挑战者必须绑定真实存在且同范式/可比家族与标的域的 baselineProgramRef；若提供 factorAstJson 则必须严格通过 Rust FactorAst (Terminal/Call) 契约校验且不可混放策略配置"
           },
           {
             "function": "ProgramAddressesActiveDirectives",
@@ -24835,6 +25317,7 @@
           "addressedDirectiveRefs": "properties.addressedDirectiveRefs",
           "archetype": "properties.archetype",
           "paradigm": "properties.paradigm",
+          "strategyFamily": "properties.strategyFamily",
           "isBaselineAnchor": "properties.isBaselineAnchor",
           "upstreamHealth": "properties.upstreamHealth",
           "objective": "properties.objective",
@@ -24842,6 +25325,7 @@
           "executionRules": "properties.executionRules",
           "modelArtifactResourceId": "properties.modelArtifactResourceId",
           "factorAstJson": "properties.factorAstJson",
+          "strategyConfigJson": "properties.strategyConfigJson",
           "codeDigest": "properties.codeDigest",
           "parameterDigest": "properties.parameterDigest",
           "bundleDigest": "properties.bundleDigest",
@@ -25106,6 +25590,10 @@
           "title": "properties.title",
           "mandateRef": "properties.mandateRef",
           "telemetryRef": "properties.telemetryRef",
+          "studyRef": "properties.studyRef",
+          "evaluationReportRef": "properties.evaluationReportRef",
+          "splitRef": "properties.splitRef",
+          "observationDomain": "properties.observationDomain",
           "decisionId": "properties.decisionId",
           "observedAt": "properties.observedAt",
           "evidence": "properties.evidence",
