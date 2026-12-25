@@ -335,6 +335,8 @@ export const STRUCT_TYPES = [
     fields: {
       netReturnBps: { type: 'number' },
       grossReturnBps: { type: 'number' },
+      grossAccountingBasis: { type: 'string', enum: ['pre_all_costs', 'post_slippage_legacy'] },
+      realizedSlippageBps: { type: 'number' },
       netPnl: { valueType: { name: 'SignedDecimalString', version: VT_VER } },
       quoteAsset: { valueType: { name: 'AssetCode', version: VT_VER } },
       sharpe: { type: 'number' },
@@ -358,6 +360,8 @@ export const STRUCT_TYPES = [
     renderHints: {
       label_netReturnBps: '累计净收益 (bps)',
       label_grossReturnBps: '累计毛收益 (bps)',
+      label_grossAccountingBasis: '毛收益会计口径',
+      label_realizedSlippageBps: '实测实现滑点与点差 (bps)',
       label_netPnl: '净盈亏额',
       label_quoteAsset: '计价币种',
       label_sharpe: '夏普比率',

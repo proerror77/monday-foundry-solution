@@ -358,6 +358,7 @@ export function buildV3OperationsSpec() {
       title: '独立盲测评估报告视图',
       properties: [
         'conclusion', 'evaluatorRole', 'protocolVersion', 'modelArtifactResourceId',
+        'restatesReportId', 'restatementBasis', 'reconciliationMethod',
         'metrics', 'costBreakdown', 'sealedEvaluationHash', 'evidenceDigest',
         'dataClassification', 'markings',
       ],

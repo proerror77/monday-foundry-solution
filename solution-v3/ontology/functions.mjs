@@ -727,6 +727,21 @@ export const GUARD_FUNCTIONS = [
     typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
   },
   {
+    apiName: 'VerifyEvaluationCostIdentity',
+    description: '校验 pre_all_costs 口径评估报告的毛收益-总成本=净收益恒等式、分项摩擦加总恒等式及实测滑点一致性（向后兼容 legacy v3.5 post_slippage_legacy 报告）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['metrics'],
+      properties: {
+        metrics: { type: 'object' },
+        costBreakdown: { type: 'object' },
+      },
+    },
+    returns: { type: 'boolean' },
+    typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
+  },
+  {
     apiName: 'CanRecordProgramEvaluationAttestation',
     description: '校验独立评估官向 PlaybookProgram 签发无泄漏盲测放行凭证的合法性（meets_objectives 必带 64 位 SHA-256 摘要，并强制校验多重检验 luck_bar/DSR 与 Challenger 相对 Champion 配对门禁）',
     parameters: {

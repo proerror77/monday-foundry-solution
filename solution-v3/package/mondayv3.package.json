@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.10.0",
-  "digest": "73da6055bd13730ab99880be10fbff2f94140346c249a71f41d2c3b62334a694",
+  "digest": "0f26f3a02b911052f3ab413bd50dff4646d526964fe2200a48900ec27b6a5e71",
   "document": {
     "id": "MondayV3",
     "version": "3.10.0",
@@ -1022,6 +1022,16 @@
           "grossReturnBps": {
             "type": "number"
           },
+          "grossAccountingBasis": {
+            "type": "string",
+            "enum": [
+              "pre_all_costs",
+              "post_slippage_legacy"
+            ]
+          },
+          "realizedSlippageBps": {
+            "type": "number"
+          },
           "netPnl": {
             "valueType": {
               "name": "SignedDecimalString",
@@ -1097,6 +1107,8 @@
         "renderHints": {
           "label_netReturnBps": "累计净收益 (bps)",
           "label_grossReturnBps": "累计毛收益 (bps)",
+          "label_grossAccountingBasis": "毛收益会计口径",
+          "label_realizedSlippageBps": "实测实现滑点与点差 (bps)",
           "label_netPnl": "净盈亏额",
           "label_quoteAsset": "计价币种",
           "label_sharpe": "夏普比率",
@@ -9322,6 +9334,45 @@
               "group": "评估结论"
             }
           },
+          "restatesReportId": {
+            "description": "本报告所重述的原始不可变评估报告 ID（保留原报告不覆盖）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false,
+            "renderHints": {
+              "label": "重述原报告 ID",
+              "group": "评估结论"
+            }
+          },
+          "restatementBasis": {
+            "description": "重述会计口径说明（如 pre_all_costs_reconciliation_v36）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false,
+            "renderHints": {
+              "label": "重述口径说明",
+              "group": "评估结论"
+            }
+          },
+          "reconciliationMethod": {
+            "description": "重述对账证据等级与方法（显式区分逐笔未封存回放与模型代数边界）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": false,
+            "renderHints": {
+              "label": "对账证据方法",
+              "group": "评估结论"
+            }
+          },
           "metrics": {
             "description": "扣除全摩擦后的实测收益、夏普、胜率与回撤指标",
             "schema": {},
@@ -16910,6 +16961,34 @@
         }
       },
       {
+        "apiName": "VerifyEvaluationCostIdentity",
+        "description": "校验 pre_all_costs 口径评估报告的毛收益-总成本=净收益恒等式、分项摩擦加总恒等式及实测滑点一致性（向后兼容 legacy v3.5 post_slippage_legacy 报告）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "metrics"
+          ],
+          "properties": {
+            "metrics": {
+              "type": "object"
+            },
+            "costBreakdown": {
+              "type": "object"
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ]
+      },
+      {
         "apiName": "CanRecordProgramEvaluationAttestation",
         "description": "校验独立评估官向 PlaybookProgram 签发无泄漏盲测放行凭证的合法性（meets_objectives 必带 64 位 SHA-256 摘要，并强制校验多重检验 luck_bar/DSR 与 Challenger 相对 Champion 配对门禁）",
         "parameters": {
@@ -24422,6 +24501,9 @@
           "evaluatorRole": "properties.evaluatorRole",
           "protocolVersion": "properties.protocolVersion",
           "modelArtifactResourceId": "properties.modelArtifactResourceId",
+          "restatesReportId": "properties.restatesReportId",
+          "restatementBasis": "properties.restatementBasis",
+          "reconciliationMethod": "properties.reconciliationMethod",
           "metrics": "properties.metrics",
           "costBreakdown": "properties.costBreakdown",
           "sealedEvaluationHash": "properties.sealedEvaluationHash",

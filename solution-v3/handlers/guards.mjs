@@ -115,6 +115,42 @@ const EULER_GAMMA_GUARD = 0.5772156649015329;
 const MIN_MULTIPLE_TESTING_TSTAT_GUARD = 3.0;
 const MIN_PAIRED_CHALLENGER_TSTAT_GUARD = 2.0;
 const MAX_CHALLENGER_DD_RATIO_GUARD = 1.2;
+const COST_IDENTITY_EPSILON_BPS_GUARD = 0.01;
+
+function verifyEvaluationCostIdentityGuard(metrics, costBreakdown) {
+  if (!metrics || typeof metrics !== 'object') return false;
+  if (metrics.grossAccountingBasis !== 'pre_all_costs') return true;
+  if (costBreakdown?.coverage !== 'complete') return true;
+  const gross = metrics.grossReturnBps;
+  const net = metrics.netReturnBps;
+  const total = costBreakdown.totalCostBps;
+  if (!Number.isFinite(gross) || !Number.isFinite(net) || !Number.isFinite(total)) {
+    return false;
+  }
+  if (Math.abs(gross - total - net) > COST_IDENTITY_EPSILON_BPS_GUARD) {
+    return false;
+  }
+  const components = [
+    costBreakdown.venueFeeBps ?? 0,
+    costBreakdown.slippageBps ?? 0,
+    costBreakdown.networkFeeBps ?? 0,
+    costBreakdown.rebalanceAmortizedBps ?? 0,
+    costBreakdown.financingBps ?? 0,
+  ];
+  if (components.some((v) => !Number.isFinite(v))) return false;
+  const componentSum = components.reduce((acc, v) => acc + v, 0);
+  if (Math.abs(componentSum - total) > COST_IDENTITY_EPSILON_BPS_GUARD) {
+    return false;
+  }
+  if (metrics.realizedSlippageBps !== undefined && metrics.realizedSlippageBps !== null) {
+    const realizedSlip = metrics.realizedSlippageBps;
+    const cbSlip = costBreakdown.slippageBps ?? 0;
+    if (!Number.isFinite(realizedSlip) || Math.abs(realizedSlip - cbSlip) > COST_IDENTITY_EPSILON_BPS_GUARD) {
+      return false;
+    }
+  }
+  return true;
+}
 
 function invNormApproxGuard(p) {
   const q = Math.min(1 - 1e-12, Math.max(1e-12, p));
@@ -473,6 +509,10 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       return true;
     },
 
+    async VerifyEvaluationCostIdentity({ metrics, costBreakdown }) {
+      return verifyEvaluationCostIdentityGuard(metrics, costBreakdown);
+    },
+
     async CanRecordProgramEvaluationAttestation({ program, evaluationReport, conclusion, sealedEvaluationHash }, { objects }) {
       const doc = await tryRead(objects, program);
       if (!doc) return false;
@@ -497,6 +537,9 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       if (reportDoc) {
         const rp = reportDoc.properties ?? {};
         const metrics = rp.metrics ?? {};
+        if (!verifyEvaluationCostIdentityGuard(metrics, rp.costBreakdown)) {
+          return false;
+        }
         let lineageTrialCount = 1;
         if (rp.studyRef) {
           const [allStudies, allSplits, allStudyEvals] = await Promise.all([

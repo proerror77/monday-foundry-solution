@@ -3376,3 +3376,215 @@ test('3.10.0 CompileMandateToRustBundle consumes Market.contractSpec and enforce
     '2026-12-24T03:00:00.000Z',
   );
 });
+
+test('Fix #1: VerifyEvaluationCostIdentity guard, CanRecordProgramEvaluationAttestation anti-double-deduction, and strict Tier A/B restatement map', async () => {
+  const { loadRestatementMap, validateRestatementMap, buildRestatedEvaluationRows, TIER_A_CODE, TIER_B_CODE } =
+    await import('../../research-pipeline/v3-rsi/restate_funding_v35_reports.mjs');
+
+  // 1. Direct VerifyEvaluationCostIdentity checks
+  assert.equal(
+    await guards.VerifyEvaluationCostIdentity({
+      metrics: {
+        tradeCount: 22,
+        grossAccountingBasis: 'pre_all_costs',
+        grossReturnBps: 55.2257,
+        realizedSlippageBps: 2.0,
+        netReturnBps: 45.2257,
+      },
+      costBreakdown: {
+        venueFeeBps: 8.0,
+        slippageBps: 2.0,
+        totalCostBps: 10.0,
+        coverage: 'complete',
+      },
+    }),
+    true,
+  );
+
+  // Double-deducted or v3.5-style post-slippage gross mislabelled as pre_all_costs MUST fail closed
+  assert.equal(
+    await guards.VerifyEvaluationCostIdentity({
+      metrics: {
+        tradeCount: 119,
+        grossAccountingBasis: 'pre_all_costs',
+        grossReturnBps: 39.0245,
+        realizedSlippageBps: 10.5839,
+        netReturnBps: 17.5455,
+      },
+      costBreakdown: {
+        venueFeeBps: 21.479,
+        slippageBps: 10.5839,
+        totalCostBps: 32.0629,
+        coverage: 'complete',
+      },
+    }),
+    false,
+  );
+
+  // Component sum mismatch (venueFee + slippage != totalCostBps) MUST fail closed
+  assert.equal(
+    await guards.VerifyEvaluationCostIdentity({
+      metrics: {
+        tradeCount: 15,
+        grossAccountingBasis: 'pre_all_costs',
+        grossReturnBps: 48.1104,
+        realizedSlippageBps: 2.0,
+        netReturnBps: 38.1104,
+      },
+      costBreakdown: {
+        venueFeeBps: 8.0,
+        slippageBps: 4.0,
+        totalCostBps: 10.0,
+        coverage: 'complete',
+      },
+    }),
+    false,
+  );
+
+  // realizedSlippageBps != costBreakdown.slippageBps MUST fail closed
+  assert.equal(
+    await guards.VerifyEvaluationCostIdentity({
+      metrics: {
+        tradeCount: 15,
+        grossAccountingBasis: 'pre_all_costs',
+        grossReturnBps: 48.1104,
+        realizedSlippageBps: 4.99,
+        netReturnBps: 38.1104,
+      },
+      costBreakdown: {
+        venueFeeBps: 8.0,
+        slippageBps: 2.0,
+        totalCostBps: 10.0,
+        coverage: 'complete',
+      },
+    }),
+    false,
+  );
+
+  // Backward compatibility: legacy v3.5 reports omitting grossAccountingBasis or using post_slippage_legacy remain accepted
+  assert.equal(
+    await guards.VerifyEvaluationCostIdentity({
+      metrics: { tradeCount: 119, grossReturnBps: 39.0245, netReturnBps: 17.5455 },
+      costBreakdown: { venueFeeBps: 21.479, slippageBps: 4.0, totalCostBps: 25.479, coverage: 'complete' },
+    }),
+    true,
+  );
+  assert.equal(
+    await guards.VerifyEvaluationCostIdentity({
+      metrics: { tradeCount: 119, grossAccountingBasis: 'post_slippage_legacy', grossReturnBps: 39.0245, netReturnBps: 17.5455 },
+      costBreakdown: { venueFeeBps: 21.479, slippageBps: 4.0, totalCostBps: 25.479, coverage: 'complete' },
+    }),
+    true,
+  );
+
+  // 2. CanRecordProgramEvaluationAttestation enforces VerifyEvaluationCostIdentity under write lock
+  const g = mockGraph({
+    'PlaybookProgram:gov:prog:cost-test': {
+      programId: 'gov:prog:cost-test',
+      title: 'Cost Guard Test Program',
+      archetype: 'SynchronizedMultiLeg',
+      paradigm: 'cross_arb_carry',
+    },
+    'EvaluationReport:gov:eval:cost-valid': {
+      reportId: 'gov:eval:cost-valid',
+      programRef: 'gov:prog:cost-test',
+      conclusion: 'meets_objectives',
+      metrics: {
+        tradeCount: 30,
+        grossAccountingBasis: 'pre_all_costs',
+        grossReturnBps: 48.0,
+        realizedSlippageBps: 2.0,
+        netReturnBps: 38.0,
+      },
+      costBreakdown: { venueFeeBps: 8.0, slippageBps: 2.0, totalCostBps: 10.0, coverage: 'complete' },
+    },
+    'EvaluationReport:gov:eval:cost-double-deduct': {
+      reportId: 'gov:eval:cost-double-deduct',
+      programRef: 'gov:prog:cost-test',
+      conclusion: 'meets_objectives',
+      metrics: {
+        tradeCount: 30,
+        grossAccountingBasis: 'pre_all_costs',
+        grossReturnBps: 48.0,
+        realizedSlippageBps: 2.0,
+        netReturnBps: 36.0, // corrupted: subtracted 2 bps slippage twice!
+      },
+      costBreakdown: { venueFeeBps: 8.0, slippageBps: 2.0, totalCostBps: 10.0, coverage: 'complete' },
+    },
+    'EvaluationReport:gov:eval:cost-legacy-v35': {
+      reportId: 'gov:eval:cost-legacy-v35',
+      programRef: 'gov:prog:cost-test',
+      conclusion: 'meets_objectives',
+      metrics: { tradeCount: 30, grossReturnBps: 46.0, netReturnBps: 38.0 },
+      costBreakdown: { venueFeeBps: 8.0, slippageBps: 2.0, totalCostBps: 10.0, coverage: 'complete' },
+    },
+  });
+
+  assert.equal(
+    await guards.CanRecordProgramEvaluationAttestation({
+      program: { type: 'PlaybookProgram', id: 'gov:prog:cost-test' },
+      evaluationReport: { type: 'EvaluationReport', id: 'gov:eval:cost-valid' },
+      conclusion: 'meets_objectives',
+      sealedEvaluationHash: SHA_A,
+    }, { objects: g.objects }),
+    true,
+  );
+  assert.equal(
+    await guards.CanRecordProgramEvaluationAttestation({
+      program: { type: 'PlaybookProgram', id: 'gov:prog:cost-test' },
+      evaluationReport: { type: 'EvaluationReport', id: 'gov:eval:cost-double-deduct' },
+      conclusion: 'meets_objectives',
+      sealedEvaluationHash: SHA_A,
+    }, { objects: g.objects }),
+    false,
+  );
+  assert.equal(
+    await guards.CanRecordProgramEvaluationAttestation({
+      program: { type: 'PlaybookProgram', id: 'gov:prog:cost-test' },
+      evaluationReport: { type: 'EvaluationReport', id: 'gov:eval:cost-legacy-v35' },
+      conclusion: 'meets_objectives',
+      sealedEvaluationHash: SHA_A,
+    }, { objects: g.objects }),
+    true,
+  );
+
+  // 3. Audited Funding v3.5 Restatement Map enforces strict Tier A (R1/R2) vs Tier B (R3/R4) evidence separation
+  const restatementMap = loadRestatementMap();
+  const summary = validateRestatementMap(restatementMap);
+  assert.deepEqual(summary, {
+    ok: true,
+    totalReports: 8,
+    tierACount: 4,
+    tierBCount: 4,
+    tierBExactMakerCount: 1,
+    tierBApproxCount: 3,
+  });
+  assert.equal(restatementMap.nonSealedPerTradeAuditLogFound, false);
+
+  const rows = buildRestatedEvaluationRows(restatementMap);
+  assert.equal(rows.length, 8);
+  for (const row of rows) {
+    assert.ok(row.reportId.endsWith(':restated-v36'));
+    assert.notEqual(row.reportId, row.restatesReportId);
+    assert.equal(row.metrics.grossAccountingBasis, 'pre_all_costs');
+    assert.equal(
+      await guards.VerifyEvaluationCostIdentity({ metrics: row.metrics, costBreakdown: row.costBreakdown }),
+      true,
+      `Restated row ${row.reportId} must pass VerifyEvaluationCostIdentity`,
+    );
+  }
+  const r1r2Entries = restatementMap.reports.filter((r) => r.round === 'R1' || r.round === 'R2');
+  const r3r4Entries = restatementMap.reports.filter((r) => r.round === 'R3' || r.round === 'R4');
+  assert.ok(r1r2Entries.every((r) => r.evidenceTier === TIER_A_CODE && r.errorBoundBps <= 1.14e-13 && r.isApproximateSpreadBound === false));
+  assert.ok(r3r4Entries.every((r) => r.evidenceTier === TIER_B_CODE && r.provenanceGap === 'per_trade_fill_log_unpersisted_and_inner_dev_overlaps_sealed_holdout'));
+  const approxEntries = r3r4Entries.filter((r) => r.isApproximateSpreadBound);
+  assert.deepEqual(
+    approxEntries.map((r) => `${r.round}:${r.armName}`).sort(),
+    [
+      'R3:Arm0_Unguided_Taker_8h',
+      'R3:H6_PyTorch_GatedMLP_Hybrid_1Maker1Taker_2h',
+      'R4:Arm0_Unguided_Taker_8h',
+    ],
+  );
+  assert.ok(approxEntries.every((r) => r.errorBoundBps === null && r.estimatedVia === '2x_entry_half_spread_from_stress2x_algebra'));
+});
