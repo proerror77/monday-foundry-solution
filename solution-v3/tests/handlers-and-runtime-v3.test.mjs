@@ -9309,4 +9309,107 @@ test('MondayV3 P2 Coordinator Round 2 Regressions: Blocker 3 recursion depth 17.
   assert.equal(badVerdict.ok, false);
   assert.ok(badVerdict.errors.some((e) => e.includes('matrix_fabricated_fragment_uri')));
   assert.ok(badVerdict.errors.some((e) => e.includes('tcn_arm_must_bind_cs_z_26_only')));
+
+  // Round-3 JS verifier unit regressions: P1-R3-1 (mixed-case codepoint sort + arms/executedArms consistency),
+  // P2-R3-1 (verified_files_unverified_commit), P2-R3-2 (directory file:// URI -> no EISDIR throw)
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { pathToFileURL } = await import('node:url');
+  const { createHash } = await import('node:crypto');
+  const { canonicalJsonBoundary, sha256HexBoundary } = await import('../handlers/protected-window-boundary.mjs');
+
+  const tmpDir = mkdtempSync(join(tmpdir(), 'p2-r3-js-verifier-'));
+  try {
+    const shaFile = (p) => createHash('sha256').update(Buffer.from(p)).digest('hex');
+    const workerBuf = '# isolated worker\n';
+    const workerPath = join(tmpDir, 'worker.py');
+    const matBuf = 'tab52-bytes';
+    const matPath = join(tmpDir, 'r28_matrix_tab_52.npz');
+    const upperBuf = '{"model":"lgbm"}\n';
+    const upperPath = join(tmpDir, 'Model_LGBM.json');
+    const lowerBuf = '{"ic":0.05}\n';
+    const lowerPath = join(tmpDir, 'eval_metrics.json');
+    writeFileSync(workerPath, workerBuf);
+    writeFileSync(matPath, matBuf);
+    writeFileSync(upperPath, upperBuf);
+    writeFileSync(lowerPath, lowerBuf);
+
+    const upperArt = { uri: pathToFileURL(upperPath).href, filename: 'Model_LGBM.json', role: 'model_weights', sha256: shaFile(upperBuf), byteSize: Buffer.byteLength(upperBuf), verified: true };
+    const lowerArt = { uri: pathToFileURL(lowerPath).href, filename: 'eval_metrics.json', role: 'metadata', sha256: shaFile(lowerBuf), byteSize: Buffer.byteLength(lowerBuf), verified: true };
+    // ASCII codepoint order puts 'Model_LGBM.json' BEFORE 'eval_metrics.json' (matching Python's sort)
+    const bundleDigest = sha256HexBoundary(canonicalJsonBoundary([
+      { byteSize: upperArt.byteSize, filename: upperArt.filename, role: upperArt.role, sha256: upperArt.sha256, uri: upperArt.uri },
+      { byteSize: lowerArt.byteSize, filename: lowerArt.filename, role: lowerArt.role, sha256: lowerArt.sha256, uri: lowerArt.uri },
+    ]));
+    const matUri = pathToFileURL(matPath).href;
+    const matSha = shaFile(matBuf);
+    const baseManifest = {
+      schema: 'monday.r28_factor_lineage_manifest.v2',
+      codeProvenance: {
+        codePath: workerPath,
+        resolvedCodePath: workerPath,
+        codeDigest: shaFile(workerBuf),
+        codeCommitSha: null,
+        codeProvenanceStatus: 'unverified',
+        unverifiedReasons: ['git_commit_unavailable_or_not_a_repo'],
+      },
+      executionEvidence: {
+        materializedMatrices: {
+          tab_52: { matrixKey: 'tab_52', uri: matUri, sha256: matSha, byteSize: Buffer.byteLength(matBuf), verified: true },
+        },
+        executedArms: [{
+          armName: 'arm1_lgbm_xs_3seed',
+          executed: true,
+          consumedMatrixKeys: ['tab_52'],
+          consumedMatrixRefs: [{ matrixKey: 'tab_52', uri: matUri, sha256: matSha }],
+          consumedFeatureNames: Array.from({ length: 52 }, (_, i) => `f_${i}`),
+          artifacts: [lowerArt, upperArt],
+          artifactBundleDigest: bundleDigest,
+        }],
+        arms: [
+          { armName: 'arm1_lgbm_xs_3seed', executed: true, artifacts: [lowerArt, upperArt], artifactBundleDigest: bundleDigest },
+          { armName: 'arm0_zerofit_xs_ridge', executed: false, artifacts: [], artifactBundleDigest: null },
+        ],
+      },
+    };
+    const signed = { ...baseManifest, manifestDigest: sha256HexBoundary(canonicalJsonBoundary(baseManifest)) };
+
+    // P1-R3-1 + P2-R3-1: mixed-case bundle passes AND reports honest verified_files_unverified_commit
+    const okUnv = verifyR28ExecutionManifest(signed, { requireVerifiedCodeCommit: false });
+    assert.equal(okUnv.ok, true, JSON.stringify(okUnv.errors));
+    assert.equal(okUnv.verificationStatus, 'verified_files_unverified_commit');
+    const failReq = verifyR28ExecutionManifest(signed, { requireVerifiedCodeCommit: true });
+    assert.equal(failReq.ok, false);
+    assert.equal(failReq.verificationStatus, 'failed');
+
+    // P1-R3-1: smuggled unexecuted arm with artifacts/bundleDigest & inconsistent executed arm rejected
+    const smuggled = structuredClone(signed);
+    smuggled.executionEvidence.arms[1].artifacts = [upperArt];
+    smuggled.executionEvidence.arms[1].artifactBundleDigest = bundleDigest;
+    const smugRes = verifyR28ExecutionManifest(smuggled);
+    assert.equal(smugRes.ok, false);
+    assert.ok(smugRes.errors.includes('unexecuted_arm_has_artifacts:arm0_zerofit_xs_ridge'));
+
+    const inconsistent = structuredClone(signed);
+    inconsistent.executionEvidence.arms[1].executed = true;
+    const incRes = verifyR28ExecutionManifest(inconsistent);
+    assert.equal(incRes.ok, false);
+    assert.ok(incRes.errors.includes('inconsistent_executed_arm_missing_from_executedArms:arm0_zerofit_xs_ridge'));
+
+    // P2-R3-2: directory file:// URI rejected cleanly without throwing EISDIR
+    const dirUri = pathToFileURL(tmpDir).href;
+    const dirBad = structuredClone(signed);
+    dirBad.codeProvenance.resolvedCodePath = dirUri;
+    dirBad.codeProvenance.codePath = dirUri;
+    dirBad.executionEvidence.materializedMatrices.tab_52.uri = dirUri;
+    dirBad.executionEvidence.executedArms[0].artifacts[0].uri = dirUri;
+    const dirRes = verifyR28ExecutionManifest(dirBad);
+    assert.equal(dirRes.ok, false);
+    assert.ok(dirRes.errors.some((e) => e.includes('code_path_unresolvable')));
+    assert.ok(dirRes.errors.some((e) => e.includes('matrix_uri_unresolvable:tab_52')));
+    assert.ok(dirRes.errors.some((e) => e.includes('artifact_uri_unresolvable:arm1_lgbm_xs_3seed')));
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

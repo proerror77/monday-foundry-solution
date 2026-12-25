@@ -860,10 +860,19 @@ def verify_r28_execution_manifest(
         if a.get("executed") is False and (a.get("artifacts") or a.get("artifactBundleDigest")):
             errors.append(f"unexecuted_arm_has_artifacts:{a.get('armName')}")
 
+    commit_verified = (
+        code_prov.get("codeProvenanceStatus") == "verified"
+        and bool(code_prov.get("codeCommitSha"))
+    )
     ok = len(errors) == 0
+    verification_status = (
+        "failed"
+        if not ok
+        else ("verified" if commit_verified else "verified_files_unverified_commit")
+    )
     return {
         "ok": ok,
-        "verificationStatus": "verified" if ok else "failed",
+        "verificationStatus": verification_status,
         "errors": errors,
         "checkedMatrices": sorted(checked_matrices),
         "checkedArms": sorted(checked_arms),

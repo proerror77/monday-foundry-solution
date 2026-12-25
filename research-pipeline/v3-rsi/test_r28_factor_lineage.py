@@ -392,6 +392,121 @@ class TestR28FactorLineage(unittest.TestCase):
             js_out["defDigests"],
         )
 
+    def test_round3_bidirectional_parity_mixed_case_arms_smuggle_dir_uri_and_unverified_commit(self) -> None:
+        """Round-3 P1-R3-1 + P2-R3-1 + P2-R3-2: Python<->JS verifier parity across all 5 adversarial cases."""
+        feats = _make_synthetic_feats(seed=99)
+        js_verify_script = (
+            "import { verifyR28ExecutionManifest } from './research-pipeline/v3-rsi/r28-factor-adapter.mjs';"
+            "const m = JSON.parse(process.argv[1]);"
+            "const reqCommit = process.argv[2] === 'true';"
+            "console.log(JSON.stringify(verifyR28ExecutionManifest(m, { requireVerifiedCodeCommit: reqCommit })));"
+        )
+
+        def run_js_verify(manifest_obj: dict, req_commit: bool = False) -> dict:
+            proc = subprocess.run(
+                ["node", "--input-type=module", "-e", js_verify_script, json.dumps(manifest_obj), "true" if req_commit else "false"],
+                cwd=str(REPO_ROOT),
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            return json.loads(proc.stdout)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 1. Mixed-case filenames (`Model_LGBM.json` < `eval_metrics.json` in ASCII codepoint order, opposite of localeCompare!)
+            f_upper = root / "Model_LGBM.json"
+            f_lower = root / "eval_metrics.json"
+            f_upper.write_text('{"model":"lgbm"}\n', encoding="utf-8")
+            f_lower.write_text('{"ic":0.04}\n', encoding="utf-8")
+
+            _, manifest = emit_r28_factor_lineage_manifest_from_materialized(
+                root / "bundle",
+                study_id="r3-mixed-case-parity",
+                dataset_snapshot_digest=DS_SHA,
+                feats=feats,
+                executed_arm_files={
+                    "arm1_lgbm_xs_3seed": [
+                        (f_upper, "model_weights"),
+                        (f_lower, "metadata"),
+                    ]
+                },
+                code_commit_sha="e" * 40,
+            )
+            py_v = verify_r28_execution_manifest(manifest, require_verified_code_commit=True)
+            js_v = run_js_verify(manifest, req_commit=True)
+            self.assertTrue(py_v["ok"], py_v["errors"])
+            self.assertTrue(js_v["ok"], js_v["errors"])
+            self.assertEqual(py_v["verificationStatus"], "verified")
+            self.assertEqual(js_v["verificationStatus"], "verified")
+
+            # 2. Smuggled `executed: False` arm carrying `artifacts` / `artifactBundleDigest` -> rejected by BOTH Python & JS!
+            smuggled = copy.deepcopy(manifest)
+            for arm in smuggled["executionEvidence"]["arms"]:
+                if arm["armName"] == "arm0_zerofit_xs_ridge":
+                    arm["artifacts"] = [{"uri": f_upper.as_uri(), "filename": f_upper.name, "role": "model_weights", "sha256": sha256_file_hex(f_upper), "byteSize": f_upper.stat().st_size, "verified": True}]
+                    arm["artifactBundleDigest"] = "f" * 64
+            py_smug = verify_r28_execution_manifest(smuggled)
+            js_smug = run_js_verify(smuggled)
+            self.assertFalse(py_smug["ok"])
+            self.assertFalse(js_smug["ok"])
+            self.assertTrue(any("unexecuted_arm_has_artifacts:arm0_zerofit_xs_ridge" in e for e in py_smug["errors"]))
+            self.assertTrue(any("unexecuted_arm_has_artifacts:arm0_zerofit_xs_ridge" in e for e in js_smug["errors"]))
+
+            # 3. Inconsistent `executed: True` arm in `arms` missing from `executedArms` -> rejected by BOTH Python & JS!
+            inconsistent = copy.deepcopy(manifest)
+            for arm in inconsistent["executionEvidence"]["arms"]:
+                if arm["armName"] == "arm0_zerofit_xs_ridge":
+                    arm["executed"] = True
+            py_inc = verify_r28_execution_manifest(inconsistent)
+            js_inc = run_js_verify(inconsistent)
+            self.assertFalse(py_inc["ok"])
+            self.assertFalse(js_inc["ok"])
+            self.assertTrue(any("inconsistent_executed_arm_missing_from_executedArms:arm0_zerofit_xs_ridge" in e for e in py_inc["errors"]))
+            self.assertTrue(any("inconsistent_executed_arm_missing_from_executedArms:arm0_zerofit_xs_ridge" in e for e in js_inc["errors"]))
+
+            # 4. Directory `file://` URI -> rejected cleanly as unresolvable in BOTH Python & JS (ZERO EISDIR throws!)
+            dir_uri = root.resolve().as_uri()
+            dir_manifest = copy.deepcopy(manifest)
+            dir_manifest["codeProvenance"]["resolvedCodePath"] = dir_uri
+            dir_manifest["codeProvenance"]["codePath"] = dir_uri
+            dir_manifest["executionEvidence"]["materializedMatrices"]["tab_52"]["uri"] = dir_uri
+            dir_manifest["executionEvidence"]["executedArms"][0]["artifacts"][0]["uri"] = dir_uri
+            py_dir = verify_r28_execution_manifest(dir_manifest)
+            js_dir = run_js_verify(dir_manifest)
+            self.assertFalse(py_dir["ok"])
+            self.assertFalse(js_dir["ok"])
+            self.assertTrue(any("matrix_uri_unresolvable:tab_52" in e for e in js_dir["errors"]))
+            self.assertTrue(any("artifact_uri_unresolvable:arm1_lgbm_xs_3seed" in e for e in js_dir["errors"]))
+            self.assertTrue(any("code_path_unresolvable" in e for e in js_dir["errors"]))
+
+            # 5. Unverified commit (`repo_root` outside git repo, no pinned commit) -> `verified_files_unverified_commit` when require=False, `failed` when require=True!
+            tmp_worker = root / "isolated_worker.py"
+            tmp_worker.write_text("# isolated worker outside git\n", encoding="utf-8")
+            _, unv_manifest = emit_r28_factor_lineage_manifest_from_materialized(
+                root / "bundle_unv",
+                study_id="r3-unverified-commit",
+                dataset_snapshot_digest=DS_SHA,
+                feats=feats,
+                executed_arm_files={"arm1_lgbm_xs_3seed": [(f_upper, "model_weights"), (f_lower, "metadata")]},
+                worker_path=tmp_worker,
+                repo_root=root,
+            )
+            self.assertIsNone(unv_manifest["codeProvenance"]["codeCommitSha"])
+            py_unv_opt = verify_r28_execution_manifest(unv_manifest, require_verified_code_commit=False)
+            js_unv_opt = run_js_verify(unv_manifest, req_commit=False)
+            self.assertTrue(py_unv_opt["ok"], py_unv_opt["errors"])
+            self.assertTrue(js_unv_opt["ok"], js_unv_opt["errors"])
+            self.assertEqual(py_unv_opt["verificationStatus"], "verified_files_unverified_commit")
+            self.assertEqual(js_unv_opt["verificationStatus"], "verified_files_unverified_commit")
+
+            py_unv_req = verify_r28_execution_manifest(unv_manifest, require_verified_code_commit=True)
+            js_unv_req = run_js_verify(unv_manifest, req_commit=True)
+            self.assertFalse(py_unv_req["ok"])
+            self.assertFalse(js_unv_req["ok"])
+            self.assertEqual(py_unv_req["verificationStatus"], "failed")
+            self.assertEqual(js_unv_req["verificationStatus"], "failed")
+
 
 if __name__ == "__main__":
     unittest.main()

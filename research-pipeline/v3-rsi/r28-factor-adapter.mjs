@@ -70,9 +70,20 @@ function resolveLocalUriToPath(uri, baseDir = R28_REPO_ROOT) {
   return isAbsolute(trimmed) ? trimmed : resolve(baseDir, trimmed);
 }
 
+function isExistingFileJs(filePath) {
+  if (!filePath || !existsSync(filePath)) return false;
+  try {
+    return statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
 function sha256FileHexJs(filePath) {
   return createHash('sha256').update(readFileSync(filePath)).digest('hex');
 }
+
+const cmpCodepoint = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 /**
  * JS mirror of `verify_r28_execution_manifest` — fails closed before V3 ingestion
@@ -106,11 +117,11 @@ export function verifyR28ExecutionManifest(manifest, { baseDir = R28_REPO_ROOT, 
   const cp = manifest?.codeProvenance ?? {};
   const codePathCand = cp.resolvedCodePath || cp.codePath || '';
   let codeFile = resolveLocalUriToPath(codePathCand, baseDir);
-  if ((!codeFile || !existsSync(codeFile)) && cp.codePath) {
+  if (!isExistingFileJs(codeFile) && cp.codePath) {
     const alt = resolve(R28_REPO_ROOT, cp.codePath);
-    if (existsSync(alt)) codeFile = alt;
+    if (isExistingFileJs(alt)) codeFile = alt;
   }
-  if (!codeFile || !existsSync(codeFile)) {
+  if (!isExistingFileJs(codeFile)) {
     errors.push(`code_path_unresolvable:${codePathCand}`);
   } else if (!FACTOR_SHA256_RE.test(String(cp.codeDigest ?? ''))) {
     errors.push('code_digest_missing_or_invalid');
@@ -138,7 +149,7 @@ export function verifyR28ExecutionManifest(manifest, { baseDir = R28_REPO_ROOT, 
       continue;
     }
     const mpath = resolveLocalUriToPath(uri, baseDir);
-    if (!mpath || !existsSync(mpath)) {
+    if (!isExistingFileJs(mpath)) {
       errors.push(`matrix_uri_unresolvable:${mkey}:${uri}`);
       continue;
     }
@@ -208,7 +219,7 @@ export function verifyR28ExecutionManifest(manifest, { baseDir = R28_REPO_ROOT, 
       const auri = String(art?.uri ?? '').trim();
       const asha = String(art?.sha256 ?? '').trim().toLowerCase();
       const apath = resolveLocalUriToPath(auri, baseDir);
-      if (!apath || !existsSync(apath)) {
+      if (!isExistingFileJs(apath)) {
         errors.push(`artifact_uri_unresolvable:${armName}:${auri}`);
         armOk = false;
         continue;
@@ -241,9 +252,9 @@ export function verifyR28ExecutionManifest(manifest, { baseDir = R28_REPO_ROOT, 
           byteSize: Number(a.byteSize),
         }))
         .sort((x, y) => (
-          x.filename.localeCompare(y.filename)
-          || x.uri.localeCompare(y.uri)
-          || x.role.localeCompare(y.role)
+          cmpCodepoint(x.filename, y.filename)
+          || cmpCodepoint(x.uri, y.uri)
+          || cmpCodepoint(x.role, y.role)
         ));
       const expectedBundle = sha256HexBoundary(canonicalJsonBoundary(canonicalItems));
       if (arm.artifactBundleDigest !== expectedBundle) {
@@ -254,9 +265,23 @@ export function verifyR28ExecutionManifest(manifest, { baseDir = R28_REPO_ROOT, 
     }
   }
 
+  // Mirror Python verifier: reject inconsistent `arms` vs `executedArms` and smuggled artifacts on unexecuted arms
+  const allArms = Array.isArray(ev.arms) ? ev.arms : [];
+  const executedNamesSet = new Set(execArms.map((a) => a?.armName));
+  for (const a of allArms) {
+    if (a?.executed === true && !executedNamesSet.has(a?.armName)) {
+      errors.push(`inconsistent_executed_arm_missing_from_executedArms:${a?.armName}`);
+    }
+    if (a?.executed === false && ((Array.isArray(a?.artifacts) && a.artifacts.length > 0) || Boolean(a?.artifactBundleDigest))) {
+      errors.push(`unexecuted_arm_has_artifacts:${a?.armName}`);
+    }
+  }
+
+  const commitVerified = cp.codeProvenanceStatus === 'verified' && Boolean(cp.codeCommitSha);
+  const ok = errors.length === 0;
   return {
-    ok: errors.length === 0,
-    verificationStatus: errors.length === 0 ? 'verified' : 'failed',
+    ok,
+    verificationStatus: !ok ? 'failed' : (commitVerified ? 'verified' : 'verified_files_unverified_commit'),
     errors,
     checkedMatrices: checkedMatrices.sort(),
     checkedArms: checkedArms.sort(),
