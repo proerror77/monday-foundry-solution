@@ -1785,7 +1785,9 @@ test('MondayV3 PR #148 Final Blocker Live Docker E2E: Dynamic Protected-Window B
       targetThreshold: 5.0,
     });
   }
-  const injSplitsBatch = await operator.service('submit_stream_batch', {
+  // Step 5a: Inject expired-projection, missing-projection, and overlapping-future splits/reports FIRST
+  // and prove 100% bit-for-bit invariance on ALL fields (including recalledDirectiveIds & rationale) for BOTH operator & research-agent!
+  const injNonCorruptSplitsBatch = await operator.service('submit_stream_batch', {
     source: 'ValidationSplitSource',
     stream: 'e2e-future-neg-splits',
     observedAt: nowIso,
@@ -1793,14 +1795,9 @@ test('MondayV3 PR #148 Final Blocker Live Docker E2E: Dynamic Protected-Window B
     mode: 'stream',
     rows: [
       { key: expPayload.splitId, properties: expPayload },
-      { key: incPayload.splitId, properties: incPayload },
       {
         key: 'src:split:e2e-expired-inj',
         properties: { splitId: 'src:split:e2e-expired-inj', title: 'Expired Fam Split', studyRef: 'gov:study:e2e-expired-inj', datasetFamily: expiredFam, role: 'inner_dev', frozen: true, rangeFrom: '2026-06-01T00:00:00.000Z', rangeTo: '2026-06-10T00:00:00.000Z', dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [] },
-      },
-      {
-        key: 'src:split:e2e-incomplete-inj',
-        properties: { splitId: 'src:split:e2e-incomplete-inj', title: 'Incomplete Fam Split', studyRef: 'gov:study:e2e-incomplete-inj', datasetFamily: incompleteFam, role: 'inner_dev', frozen: true, rangeFrom: '2026-06-01T00:00:00.000Z', rangeTo: '2026-06-10T00:00:00.000Z', dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [] },
       },
       {
         key: 'src:split:e2e-missing-inj',
@@ -1812,28 +1809,9 @@ test('MondayV3 PR #148 Final Blocker Live Docker E2E: Dynamic Protected-Window B
       },
     ],
   });
-  await waitApplied(injSplitsBatch.id);
+  await waitApplied(injNonCorruptSplitsBatch.id);
 
-  // Also prove RegisterValidationSplit rejects expired & incomplete families in live Docker (409)!
-  for (const [badSid, badFam] of [['gov:study:e2e-expired-inj', expiredFam], ['gov:study:e2e-incomplete-inj', incompleteFam]]) {
-    await assert.rejects(
-      research.apply('RegisterValidationSplit', {
-        splitId: `gov:split:e2e-reject-${badFam.slice(-8)}`,
-        title: 'Must Reject Expired/Incomplete Boundary Family',
-        studyRef: badSid,
-        datasetFamily: badFam,
-        role: 'train',
-        frozen: true,
-        rangeFrom: '2026-05-01T00:00:00.000Z',
-        rangeTo: '2026-05-10T00:00:00.000Z',
-        dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
-        markings: [],
-      }),
-      (err) => err.status === 409,
-    );
-  }
-
-  const injEvalsBatch = await operator.service('submit_stream_batch', {
+  const injNonCorruptEvalsBatch = await operator.service('submit_stream_batch', {
     source: 'EvaluationReportSource',
     stream: 'e2e-future-neg-evals',
     observedAt: nowIso,
@@ -1841,7 +1819,6 @@ test('MondayV3 PR #148 Final Blocker Live Docker E2E: Dynamic Protected-Window B
     mode: 'stream',
     rows: [
       ['src:eval:e2e-expired-inj', 'gov:study:e2e-expired-inj', 'src:split:e2e-expired-inj'],
-      ['src:eval:e2e-incomplete-inj', 'gov:study:e2e-incomplete-inj', 'src:split:e2e-incomplete-inj'],
       ['src:eval:e2e-missing-inj', 'gov:study:e2e-missing-inj', 'src:split:e2e-missing-inj'],
       ['src:eval:e2e-overlap-inj', 'gov:study:e2e-overlap-inj', 'src:split:e2e-overlap-inj'],
     ].map(([rid, sid, spid]) => ({
@@ -1862,10 +1839,95 @@ test('MondayV3 PR #148 Final Blocker Live Docker E2E: Dynamic Protected-Window B
       },
     })),
   });
-  await waitApplied(injEvalsBatch.id);
+  await waitApplied(injNonCorruptEvalsBatch.id);
 
   const recAfterResearch = await research.call('RecommendNextResearchAxis', { paradigm: 'onchain_mev', asOf: nowIso });
   const recAfterOp = await operator.call('RecommendNextResearchAxis', { paradigm: 'onchain_mev', asOf: nowIso });
-  assert.deepEqual(sliceRec(recAfterResearch), sliceRec(recBaseResearch), 'Dim 5 Live E2E (research-agent): restricted/expired/incomplete/missing/overlapping injections must cause bit-for-bit ZERO change');
-  assert.deepEqual(sliceRec(recAfterOp), sliceRec(recBaseOp), 'Dim 5 Live E2E (operator): restricted/expired/incomplete/missing/overlapping injections must cause bit-for-bit ZERO change');
+  assert.deepEqual(sliceRec(recAfterResearch), sliceRec(recBaseResearch), 'Dim 5 Live E2E (research-agent): restricted/expired/missing/overlapping injections must cause bit-for-bit ZERO change');
+  assert.deepEqual(sliceRec(recAfterOp), sliceRec(recBaseOp), 'Dim 5 Live E2E (operator): restricted/expired/missing/overlapping injections must cause bit-for-bit ZERO change');
+
+  // Step 5b: Inject structurally incomplete/corrupted boundary projection (`incPayload`) and prove:
+  //   - RegisterValidationSplit rejects both expired & incomplete families (409),
+  //   - Bandit axes/wins/ranking remain unchanged, AND
+  //   - Round-7 P1-2 fail-closed directive interlock rejects CreateLearningDirective (409) & quarantines directives!
+  const injCorruptBatch = await operator.service('submit_stream_batch', {
+    source: 'ValidationSplitSource',
+    stream: 'e2e-future-neg-corrupt-splits',
+    observedAt: nowIso,
+    batchId: `e2e-future-neg-corrupt-${randomUUID().slice(0, 8)}`,
+    mode: 'stream',
+    rows: [
+      { key: incPayload.splitId, properties: incPayload },
+      {
+        key: 'src:split:e2e-incomplete-inj',
+        properties: { splitId: 'src:split:e2e-incomplete-inj', title: 'Incomplete Fam Split', studyRef: 'gov:study:e2e-incomplete-inj', datasetFamily: incompleteFam, role: 'inner_dev', frozen: true, rangeFrom: '2026-06-01T00:00:00.000Z', rangeTo: '2026-06-10T00:00:00.000Z', dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [] },
+      },
+    ],
+  });
+  await waitApplied(injCorruptBatch.id);
+  const injCorruptEvalBatch = await operator.service('submit_stream_batch', {
+    source: 'EvaluationReportSource',
+    stream: 'e2e-future-neg-corrupt-evals',
+    observedAt: nowIso,
+    batchId: `e2e-future-neg-corrupt-eval-${randomUUID().slice(0, 8)}`,
+    mode: 'stream',
+    rows: [{
+      key: 'src:eval:e2e-incomplete-inj',
+      properties: {
+        reportId: 'src:eval:e2e-incomplete-inj',
+        title: 'Injected Incomplete Projection Report',
+        studyRef: 'gov:study:e2e-incomplete-inj',
+        splitRef: 'src:split:e2e-incomplete-inj',
+        protocolVersion: 'monday.eval.v3.6',
+        evaluatorRole: 'independent-evaluator',
+        conclusion: 'meets_objectives',
+        metrics: { tradeCount: 50, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 90, netReturnBps: 80, meanNetBps: 80, realizedSlippageBps: 2, maxDrawdownPct: 0.2 },
+        costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
+        evidenceDigest: 'd'.repeat(64),
+        dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+        markings: [],
+      },
+    }],
+  });
+  await waitApplied(injCorruptEvalBatch.id);
+
+  for (const [badSid, badFam] of [['gov:study:e2e-expired-inj', expiredFam], ['gov:study:e2e-incomplete-inj', incompleteFam]]) {
+    await assert.rejects(
+      research.apply('RegisterValidationSplit', {
+        splitId: `gov:split:e2e-reject-${badFam.slice(-8)}`,
+        title: 'Must Reject Expired/Incomplete Boundary Family',
+        studyRef: badSid,
+        datasetFamily: badFam,
+        role: 'train',
+        frozen: true,
+        rangeFrom: '2026-05-01T00:00:00.000Z',
+        rangeTo: '2026-05-10T00:00:00.000Z',
+        dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+        markings: [],
+      }),
+      (err) => err.status === 409,
+    );
+  }
+  await assert.rejects(
+    operator.apply('CreateLearningDirective', {
+      directiveId: 'gov:dir:e2e-blocked-by-corrupt-proj',
+      title: 'Blocked Under Corrupted Projection',
+      scope: 'onchain_mev',
+      summary: 'Should fail closed while structurally incomplete projection exists.',
+      falsifiedClaim: 'None',
+      recordedAt: nowIso,
+      recordedBy: 'operator',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    }),
+    (err) => err.status === 409,
+    'Round-7 P1-2 Live E2E: CreateLearningDirective must fail closed (409) when a corrupted/incomplete projection exists',
+  );
+  const recAfterCorruptResearch = await research.call('RecommendNextResearchAxis', { paradigm: 'onchain_mev', asOf: nowIso });
+  const recAfterCorruptOp = await operator.call('RecommendNextResearchAxis', { paradigm: 'onchain_mev', asOf: nowIso });
+  assert.deepEqual(recAfterCorruptResearch.axes, recBaseResearch.axes, 'Corrupted projection must add zero Bandit wins');
+  assert.deepEqual(recAfterCorruptOp.axes, recBaseOp.axes, 'Corrupted projection must add zero Bandit wins (operator)');
+  assert.equal(recAfterCorruptResearch.recommendedAxis, recBaseResearch.recommendedAxis);
+  assert.deepEqual(recAfterCorruptResearch.recalledDirectiveIds, [], 'Round-7 P1-2 Live E2E: corrupted projection must quarantine directives fail-closed');
+  assert.deepEqual(recAfterCorruptOp.recalledDirectiveIds, [], 'Round-7 P1-2 Live E2E (operator): corrupted projection must quarantine directives fail-closed');
 });

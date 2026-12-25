@@ -812,7 +812,7 @@ export const GUARD_FUNCTIONS = [
       },
     },
     returns: { type: 'boolean' },
-    dependencies: { objectTypes: ['EvaluationReport', 'ValidationSplit'] },
+    dependencies: { objectTypes: ['EvaluationReport', 'ValidationSplit', 'Study'] },
     typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
   },
   {
@@ -1038,7 +1038,7 @@ export const GUARD_FUNCTIONS = [
       },
     },
     returns: { type: 'boolean' },
-    dependencies: { objectTypes: ['LearningDirective'] },
+    dependencies: { objectTypes: ['LearningDirective', 'ValidationSplit'] },
     typeClasses: [{ kind: 'function-kind', name: 'submission-guard' }],
   },
   {

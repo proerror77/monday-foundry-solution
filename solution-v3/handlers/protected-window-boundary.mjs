@@ -565,36 +565,49 @@ export function resolveDatasetBoundaryProjection(
 
 export function collectAllActiveDynamicBoundaryWindows(allSplitsOrBoundaryRows, { nowMs = Date.now() } = {}) {
   const families = new Set();
+  const brokenFamilies = [];
   for (const row of allSplitsOrBoundaryRows ?? []) {
     const p = row?.properties ?? row;
-    if (p?.role === 'boundary_projection' && typeof p.datasetFamily === 'string' && p.datasetFamily.trim()) {
+    if (p?.role !== 'boundary_projection') continue;
+    if (typeof p.datasetFamily === 'string' && p.datasetFamily.trim()) {
       families.add(p.datasetFamily.trim());
+    } else {
+      brokenFamilies.push({ datasetFamily: null, reason: 'missing_boundary_dataset_family' });
     }
   }
   const windows = [];
-  const brokenFamilies = [];
+  let activeProjectionCount = 0;
   for (const fam of families) {
     const res = resolveDatasetBoundaryProjection(fam, allSplitsOrBoundaryRows, { nowMs });
     if (res.ok) {
+      activeProjectionCount += res.projectionCount;
       windows.push(...res.windows);
     } else {
       brokenFamilies.push({ datasetFamily: fam, reason: res.reason });
     }
   }
-  return { windows, brokenFamilies };
+  return { windows, brokenFamilies, activeProjectionCount };
 }
 
 export function collectVerifiedBoundaryRestrictedDigests(allSplitsOrBoundaryRows, { nowMs = Date.now() } = {}) {
   const digests = new Set();
+  const corruptedProjectionIds = [];
   for (const row of allSplitsOrBoundaryRows ?? []) {
     const p = row?.properties ?? row;
     if (!p || p.role !== 'boundary_projection') continue;
+    const sid = row?.ref?.id ?? p.splitId ?? 'unknown';
     const verdict = validateProtectedWindowBoundaryRecord(p, { nowMs, allowExpired: true, requireRole: true });
-    if (!verdict.structuralError) {
+    if (verdict.structuralError) {
+      corruptedProjectionIds.push(sid);
+    } else {
       for (const d of verdict.restrictedRefDigests) digests.add(d);
     }
   }
-  return digests;
+  return {
+    digests,
+    corruptedProjectionIds,
+    hasCorruptedProjection: corruptedProjectionIds.length > 0,
+  };
 }
 
 export function textReferencesRestrictedDigest(textBlob, restrictedRefDigests) {

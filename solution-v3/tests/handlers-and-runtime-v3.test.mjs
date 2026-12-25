@@ -6575,3 +6575,213 @@ test('PR #148 Final Blocker: Verifiable Non-Sensitive Dynamic Protected-Window B
   assert.deepEqual(sliceRec(afterResearch), sliceRec(baseResearch), 'Dim 5 (research-agent): restricted/overlapping/missing/expired injections must cause bit-for-bit ZERO change');
   assert.deepEqual(sliceRec(afterOp), sliceRec(baseOp), 'Dim 5 (operator): restricted/overlapping/missing/expired injections must cause bit-for-bit ZERO change');
 });
+
+test('Round-7 Blind Review Surgical Fixes: P1-1 rotation digest preservation, P1-2 fail-closed directive guard/recall, P1-3 InspectHoldoutWindow omitted family, P2-1 guard defense-in-depth', async () => {
+  const { validateProtectedWindowBoundaryRecord } = await import('../handlers/protected-window-boundary.mjs');
+  const nowMs = Date.now();
+  const genIso = new Date(nowMs - 60_000).toISOString();
+  const expIso = new Date(nowMs + 7 * 86_400_000).toISOString();
+  const FAM = 'monday.round7_test.v1';
+
+  // === P1-1: Rotating existing boundary projection omitting optional restrictedRefDigestsJson must preserve valid digest ===
+  const gRot = mockGraph({});
+  const p1 = buildProtectedWindowBoundaryPayload({
+    boundaryId: 'gov:boundary:rotate-test',
+    datasetFamily: FAM,
+    boundaryAuthorityProducer: 'independent-evaluator',
+    boundaryGeneratedAt: genIso,
+    boundaryExpiresAt: expIso,
+    protectedWindows: [
+      { windowId: 'src:split:r7-sealed-1', role: 'sealed_holdout', rangeFrom: '2026-12-28T00:00:00.000Z', rangeTo: '2026-12-30T00:00:00.000Z', purgeGapSeconds: 28800 },
+    ],
+    restrictedRefIds: ['src:eval:opaque-xyz-999'],
+  });
+  await edits.RegisterProtectedWindowBoundary(p1.actionInput, gRot.context('independent-evaluator'));
+  const stored1 = (await gRot.objects.read({ type: 'ValidationSplit', id: 'gov:boundary:rotate-test' })).properties;
+  assert.equal(validateProtectedWindowBoundaryRecord(stored1, { nowMs }).ok, true);
+
+  const p2 = buildProtectedWindowBoundaryPayload({
+    boundaryId: 'gov:boundary:rotate-test',
+    datasetFamily: FAM,
+    boundaryAuthorityProducer: 'independent-evaluator',
+    boundaryGeneratedAt: new Date(nowMs - 30_000).toISOString(),
+    boundaryExpiresAt: expIso,
+    protectedWindows: [
+      { windowId: 'src:split:r7-sealed-1', role: 'sealed_holdout', rangeFrom: '2026-12-28T00:00:00.000Z', rangeTo: '2026-12-30T00:00:00.000Z', purgeGapSeconds: 28800 },
+    ],
+    restrictedRefIds: [],
+  });
+  const p2OmitDigests = { ...p2.actionInput };
+  delete p2OmitDigests.restrictedRefDigestsJson;
+  await edits.RegisterProtectedWindowBoundary(p2OmitDigests, gRot.context('independent-evaluator'));
+  const stored2 = (await gRot.objects.read({ type: 'ValidationSplit', id: 'gov:boundary:rotate-test' })).properties;
+  assert.equal(stored2.restrictedRefDigestsJson, '[]', 'P1-1: omitting restrictedRefDigestsJson on rotation must overwrite stale digests with []');
+  assert.equal(
+    validateProtectedWindowBoundaryRecord(stored2, { nowMs }).ok,
+    true,
+    'P1-1: rotated projection omitting optional restrictedRefDigestsJson must remain digest-valid',
+  );
+
+  // === P1-2: CanCreateLearningDirective & ListEligibleResearchFeedback fail closed on corrupted/missing/expired boundary ===
+  const mkDirectiveGraph = (boundaryProps) => mockGraph({
+    'Study:gov:study:r7-f1': {
+      studyId: 'gov:study:r7-f1',
+      paradigm: 'trend_alpha',
+      hypothesisAxis: 'horizon',
+      researchAllocationMode: 'bandit_guided',
+      datasetFamily: FAM,
+    },
+    'LearningDirective:gov:dir:r7-leaks-opaque': {
+      directiveId: 'gov:dir:r7-leaks-opaque',
+      status: 'active',
+      title: 'Directive citing opaque report & study',
+      scope: 'trend_alpha',
+      summary: 'Observed in gov:study:r7-f1 report src:eval:opaque-xyz-999.',
+      falsifiedClaim: 'Old rule failed.',
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    },
+    'LearningDirective:gov:dir:r7-opaque-only': {
+      directiveId: 'gov:dir:r7-opaque-only',
+      status: 'active',
+      title: 'Directive citing opaque report only',
+      scope: 'trend_alpha',
+      summary: 'Observed in report src:eval:opaque-xyz-999.',
+      falsifiedClaim: 'Old rule failed.',
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    },
+    ...(boundaryProps ? { [`ValidationSplit:${boundaryProps.splitId}`]: boundaryProps } : {}),
+  });
+
+  // (a) Corrupted projection -> CanCreateLearningDirective returns false AND ListEligibleResearchFeedback quarantines BOTH directives!
+  const corruptedBoundary = {
+    ...p1.validationSplitProperties,
+    boundaryIntegrityDigest: 'f'.repeat(64),
+  };
+  const gCorrupt = mkDirectiveGraph(corruptedBoundary);
+  assert.equal(
+    await guards.CanCreateLearningDirective({
+      directiveId: 'gov:dir:r7-write-corrupt',
+      title: 'Write under corrupted projection',
+      scope: 'trend_alpha',
+      summary: 'Cites src:eval:opaque-xyz-999 and gov:study:r7-f1.',
+      falsifiedClaim: 'Claim',
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    }, { objects: gCorrupt.objects }),
+    false,
+    'P1-2: CanCreateLearningDirective must fail closed when any boundary projection is corrupted',
+  );
+  const fbCorrupt = await queries.ListEligibleResearchFeedback({ paradigm: 'trend_alpha' }, { objects: gCorrupt.objects });
+  assert.deepEqual(fbCorrupt.recalledDirectiveIds, [], 'P1-2: corrupted boundary projection must quarantine active directives in research-agent view');
+  assert.equal(fbCorrupt.containmentAudit.quarantinedDirectiveCount, 2);
+
+  // (b) Missing projection -> CanCreateLearningDirective citing gov:study:r7-f1 returns false AND ListEligibleResearchFeedback quarantines gov:dir:r7-leaks-opaque!
+  const gMissing = mkDirectiveGraph(null);
+  assert.equal(
+    await guards.CanCreateLearningDirective({
+      directiveId: 'gov:dir:r7-write-missing',
+      title: 'Write under missing projection',
+      scope: 'trend_alpha',
+      summary: 'Based on gov:study:r7-f1 findings.',
+      falsifiedClaim: 'Claim',
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    }, { objects: gMissing.objects }),
+    false,
+    'P1-2: CanCreateLearningDirective citing Study with missing boundary projection must fail closed',
+  );
+  const fbMissing = await queries.ListEligibleResearchFeedback({ paradigm: 'trend_alpha' }, { objects: gMissing.objects });
+  assert.equal(
+    fbMissing.recalledDirectiveIds.includes('gov:dir:r7-leaks-opaque'),
+    false,
+    'P1-2: directive citing Study with missing boundary projection must be quarantined from recall',
+  );
+
+  // (c) Expired projection -> CanCreateLearningDirective citing gov:study:r7-f1 returns false AND ListEligibleResearchFeedback quarantines gov:dir:r7-leaks-opaque!
+  const expiredBoundary = buildProtectedWindowBoundaryPayload({
+    boundaryId: 'gov:boundary:r7-expired',
+    datasetFamily: FAM,
+    boundaryAuthorityProducer: 'independent-evaluator',
+    boundaryGeneratedAt: new Date(nowMs - 7200_000).toISOString(),
+    boundaryExpiresAt: new Date(nowMs - 3600_000).toISOString(),
+    protectedWindows: [],
+    restrictedRefIds: [],
+  }).validationSplitProperties;
+  const gExpired = mkDirectiveGraph(expiredBoundary);
+  assert.equal(
+    await guards.CanCreateLearningDirective({
+      directiveId: 'gov:dir:r7-write-expired',
+      title: 'Write under expired projection',
+      scope: 'trend_alpha',
+      summary: 'Based on gov:study:r7-f1 and src:eval:opaque-brand-new-after-expiry.',
+      falsifiedClaim: 'Claim',
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    }, { objects: gExpired.objects }),
+    false,
+    'P1-2: CanCreateLearningDirective citing Study with expired boundary projection must fail closed',
+  );
+  const fbExpired = await queries.ListEligibleResearchFeedback({ paradigm: 'trend_alpha' }, { objects: gExpired.objects });
+  assert.equal(
+    fbExpired.recalledDirectiveIds.includes('gov:dir:r7-leaks-opaque'),
+    false,
+    'P1-2: directive citing Study with expired boundary projection must be quarantined from recall',
+  );
+
+  // === P1-3: InspectHoldoutWindow omitting datasetFamily with zero boundary projections must FAIL CLOSED ===
+  const gNoProj = mockGraph({
+    'Study:gov:study:r7-nofam': { studyId: 'gov:study:r7-nofam', paradigm: 'trend_alpha', state: 'Planning' },
+  });
+  const noFamInspect = await queries.InspectHoldoutWindow({
+    study: { id: 'gov:study:r7-nofam' },
+    rangeFrom: '2026-12-28T00:00:00.000Z',
+    rangeTo: '2026-12-29T00:00:00.000Z',
+  }, { objects: gNoProj.objects });
+  assert.equal(noFamInspect.holdoutBlocked, true, 'P1-3: InspectHoldoutWindow omitting datasetFamily with zero projections must fail closed');
+  assert.equal(noFamInspect.boundaryProjection.ok, false);
+  assert.equal(noFamInspect.boundaryProjection.reason, 'missing_boundary_projection');
+  assert.equal(noFamInspect.boundaryProjection.projectionCount, 0);
+
+  // === P2-1: Defense-in-depth principal allowlist & explicit boundary_projection rejection in CanRegisterValidationSplit ===
+  assert.equal(
+    await guards.CanRegisterProtectedWindowBoundary(p1.actionInput, { principal: { actorOwner: 'portfolio-risk-agent' } }),
+    false,
+    'P2-1: CanRegisterProtectedWindowBoundary must reject non-allowlisted principal portfolio-risk-agent',
+  );
+  assert.equal(
+    await guards.CanRegisterProtectedWindowBoundary(p1.actionInput, { principal: { actorOwner: 'research-agent' } }),
+    false,
+    'P2-1: CanRegisterProtectedWindowBoundary must reject research-agent',
+  );
+  assert.equal(
+    await guards.CanRegisterProtectedWindowBoundary(p1.actionInput, { principal: { owner: 'org:monday' } }),
+    false,
+    'P2-1: CanRegisterProtectedWindowBoundary must reject shared org: principal',
+  );
+  assert.equal(
+    await guards.CanRegisterProtectedWindowBoundary(p1.actionInput, { principal: { actorOwner: 'operator' } }),
+    true,
+    'P2-1: CanRegisterProtectedWindowBoundary must allow operator',
+  );
+  assert.equal(
+    await guards.CanRegisterProtectedWindowBoundary(p1.actionInput, { principal: { actorOwner: 'independent-evaluator' } }),
+    true,
+    'P2-1: CanRegisterProtectedWindowBoundary must allow independent-evaluator',
+  );
+  assert.equal(
+    await guards.CanRegisterValidationSplit({
+      splitId: 'gov:split:r7-forged-boundary',
+      studyRef: 'gov:study:r7-f1',
+      datasetFamily: FAM,
+      role: 'boundary_projection',
+      rangeFrom: '2026-12-20T00:00:00.000Z',
+      rangeTo: '2026-12-22T00:00:00.000Z',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    }, { objects: gMissing.objects }),
+    false,
+    'P2-1: CanRegisterValidationSplit must explicitly reject role=boundary_projection',
+  );
+});

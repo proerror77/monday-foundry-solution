@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.10.0",
-  "digest": "157be188127f2651673e3d9459da5f4bd43a09242fb395b7694a0e1f54d6d225",
+  "digest": "cd0a9a8a2c50aa40c485a35e9a87aa8d594a657d335574ed0bcb3de96a32a753",
   "document": {
     "id": "MondayV3",
     "version": "3.10.0",
@@ -17561,7 +17561,8 @@
         "dependencies": {
           "objectTypes": [
             "EvaluationReport",
-            "ValidationSplit"
+            "ValidationSplit",
+            "Study"
           ]
         }
       },
@@ -18365,7 +18366,8 @@
         ],
         "dependencies": {
           "objectTypes": [
-            "LearningDirective"
+            "LearningDirective",
+            "ValidationSplit"
           ]
         }
       },

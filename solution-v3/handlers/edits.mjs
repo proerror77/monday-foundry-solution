@@ -468,7 +468,7 @@ export function createEdits({ domainRelations }) {
         boundaryExpiresAt,
         protectedWindowCount,
         protectedWindowsJson,
-        ...(restrictedRefDigestsJson !== undefined ? { restrictedRefDigestsJson } : {}),
+        restrictedRefDigestsJson: restrictedRefDigestsJson ?? '[]',
         boundaryIntegrityDigest,
         dataClassification: { sensitivity: dataClassification?.sensitivity ?? 'INTERNAL', compartments: [] },
         markings: [],
