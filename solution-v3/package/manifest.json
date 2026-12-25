@@ -1,9 +1,9 @@
 {
   "format": "ontology-installation-v1",
   "definition": "mondayv3.package.json",
-  "definitionDigest": "cd0a9a8a2c50aa40c485a35e9a87aa8d594a657d335574ed0bcb3de96a32a753",
+  "definitionDigest": "a53ec6576a2fb5d7cf0f23183198bd2d1b4733bb9a67114c294e7257b34404ae",
   "implementation": {
     "file": "implementation.mjs",
-    "sha256": "d61e369e728c515e93577679e9cd0fa92da2ec4eefa635d6a5024b693fd8c659"
+    "sha256": "f58bd2bb61a96707517e3da1f9f280daffc8ca6a399a219fa72442dcf99133d9"
   }
 }

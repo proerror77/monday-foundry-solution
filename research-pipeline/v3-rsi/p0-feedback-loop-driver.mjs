@@ -190,12 +190,14 @@ export async function runIsolatedP0FeedbackLoopProof({
   evaluator,
   researchToken,
   evaluatorOwner,
-  asOf = '2026-12-25T12:00:00.000Z',
+  asOf: rawAsOf = null,
 }) {
   assertIsolatedLocalUrl(baseUrl);
   const organization = operator.organization ?? 'monday';
   const ontology = operator.ontology ?? 'MondayV3';
   const nowObsIso = new Date().toISOString();
+  const asOf = rawAsOf ?? new Date(Date.now() + 300_000).toISOString();
+  const histKnownAt = '2026-12-20T20:05:00.000Z';
 
   // Pull real Tier A unsealed Funding Carry R1 & R2 figures (bit-for-bit replay on 2026-12-17..21; ZERO sealed reads)
   const r1Arm0 = RESTATEMENT_MAP.reports.find((r) => r.originalReportId === 'src:eval:funding-outerloop-20261223t063011z:innerdev-arm0');
@@ -274,6 +276,7 @@ export async function runIsolatedP0FeedbackLoopProof({
     periodFrom: '2026-12-17T17:09:39.050Z',
     periodTo: '2026-12-20T20:00:00.000Z',
     inputSnapshotResourceIds: ['funding-lake-f499cc17caa77b53'],
+    knownAt: histKnownAt,
   });
 
   await research.apply('CreateStudy', {
@@ -291,6 +294,7 @@ export async function runIsolatedP0FeedbackLoopProof({
     periodFrom: '2026-12-17T17:09:39.050Z',
     periodTo: '2026-12-20T20:00:00.000Z',
     inputSnapshotResourceIds: ['funding-lake-4e424bce10c2e4e4'],
+    knownAt: histKnownAt,
   });
 
   // Publish authoritative non-sensitive dynamic protected-window boundary projection for FUNDING_DATASET_FAMILY
@@ -338,6 +342,7 @@ export async function runIsolatedP0FeedbackLoopProof({
   ]) {
     await research.apply('RegisterValidationSplit', {
       ...sp,
+      knownAt: histKnownAt,
       frozen: true,
       rule: 'non-sliding >=8h purge embargo strictly before any sealed_holdout',
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
@@ -551,6 +556,7 @@ export async function runIsolatedP0FeedbackLoopProof({
     splitRef: splitR1Dev,
     programRef: fundingR1ProgId,
     evaluatorRole: 'independent-evaluator',
+    knownAt: histKnownAt,
     summary: {
       tradeCount: r1Winner.original.metrics.tradeCount,
       winRate: r1Winner.original.metrics.winRate,
@@ -571,6 +577,7 @@ export async function runIsolatedP0FeedbackLoopProof({
     splitRef: splitR2Dev,
     programRef: fundingR1ProgId,
     evaluatorRole: 'independent-evaluator',
+    knownAt: histKnownAt,
     summary: {
       tradeCount: r2Winner.original.metrics.tradeCount,
       winRate: r2Winner.original.metrics.winRate,
@@ -1119,6 +1126,7 @@ export async function runIsolatedP0FeedbackLoopProof({
     asOf,
     explorationWeight: 1.0,
     controlArmRatio: 0.25,
+    includeContainmentAudit: true,
   });
   const feedbackAfterRestricted = await research.call('ListEligibleResearchFeedback', { paradigm: 'cross_arb_carry' });
   const directivesAfterRestricted = await research.call('ListEligibleResearchDirectives', {});

@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.10.0",
-  "digest": "cd0a9a8a2c50aa40c485a35e9a87aa8d594a657d335574ed0bcb3de96a32a753",
+  "digest": "a53ec6576a2fb5d7cf0f23183198bd2d1b4733bb9a67114c294e7257b34404ae",
   "document": {
     "id": "MondayV3",
     "version": "3.10.0",
@@ -1982,12 +1982,17 @@
           "MatchResearchDecision",
           "InspectPredictionResearchDirectives",
           "EvaluateMultipleTestingGate",
-          "RecommendNextResearchAxis"
+          "RecommendNextResearchAxis",
+          "QueryResearchKnowledgeNetwork"
         ],
         "instructions": [
           {
             "function": "QueryActiveLearningDirectives",
             "text": "发起新研究课题或调整假设前，先召回所有生效中的 LearningDirective，严禁重复已证伪的赛前 T-3min 静态吃单或纯比分中场 Stern 吃单。"
+          },
+          {
+            "function": "QueryResearchKnowledgeNetwork",
+            "text": "立项 CreateStudy 前以显式 PIT asOf 调用投研知识网络，在严格先权限/分区/as-of过滤 -> 再语义排序 -> 再逐跳图扩展下召回相似假设、历史失败、支持证据、反例、适用市场条件与不确定度，并写入下一轮假设约束。"
           },
           {
             "function": "RecommendNextResearchAxis",
@@ -2073,7 +2078,8 @@
           "ValidateFactorAstContract",
           "InspectPredictionResearchDirectives",
           "EvaluateMultipleTestingGate",
-          "RecommendNextResearchAxis"
+          "RecommendNextResearchAxis",
+          "QueryResearchKnowledgeNetwork"
         ],
         "instructions": [
           {
@@ -9010,6 +9016,16 @@
               "label": "云端训练任务资源",
               "group": "数据与多云训练"
             }
+          },
+          "knownAt": {
+            "description": "Shared property",
+            "schema": {},
+            "required": false,
+            "sharedProperty": "knownAt",
+            "renderHints": {
+              "label": "立项获知时间",
+              "group": "数据与多云训练"
+            }
           }
         },
         "groups": [
@@ -9620,6 +9636,16 @@
               "group": "盲测签章与密级"
             }
           },
+          "knownAt": {
+            "description": "Shared property",
+            "schema": {},
+            "required": false,
+            "sharedProperty": "knownAt",
+            "renderHints": {
+              "label": "评估报告获知时间",
+              "group": "盲测签章与密级"
+            }
+          },
           "dataClassification": {
             "description": "Shared property",
             "schema": {},
@@ -9648,7 +9674,8 @@
         "interfaces": {
           "EvidenceBacked": {
             "properties": {
-              "evidenceDigest": "evidenceDigest"
+              "evidenceDigest": "evidenceDigest",
+              "knownAt": "knownAt"
             },
             "links": {},
             "actions": {}
@@ -16214,7 +16241,7 @@
       },
       {
         "apiName": "ListEligibleResearchDirectives",
-        "description": "列出可供投研智能体安全消费的无标记生效教训，前置白名单隔离 SEALED_HOLDOUT/FOLD_VALIDATION、历史泄漏指令、污染窗口与独立验证/盲测衍生摘要",
+        "description": "列出可供投研智能体安全消费的无标记生效教训，前置白名单隔离 SEALED_HOLDOUT/FOLD_VALIDATION、历史泄漏指令、污染窗口与独立验证/盲测衍生摘要，支持统一 PIT asOf 与 datasetFamily 墙钟边界一致性过滤",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -16223,6 +16250,18 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4000
+            },
+            "asOf": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "includeContainmentAudit": {
+              "type": "boolean"
             }
           }
         },
@@ -16266,6 +16305,18 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4000
+            },
+            "asOf": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "includeContainmentAudit": {
+              "type": "boolean"
             }
           }
         },
@@ -16781,7 +16832,7 @@
       },
       {
         "apiName": "RecommendNextResearchAxis",
-        "description": "OAG 外环研究方向调度器（Beta-UCB / 确定性种子 Thompson Bandit）：严格执行前置白名单门禁，仅许可无污染且已登记的 train/inner_dev 研究评估与已核验研究决策（research_evaluation）进入统计与召回，硬阻断未知来源、污染重叠、independent_val/holdout/sealed_holdout 及无关联 Paper/交易盈亏记录",
+        "description": "OAG 外环研究方向调度器（Beta-UCB / 确定性种子 Thompson Bandit）：严格执行前置白名单门禁与统一 PIT asOf 过滤，仅许可无污染且已登记的 train/inner_dev 研究评估与已核验研究决策（research_evaluation）进入统计与召回，硬阻断未知来源、污染重叠、independent_val/holdout/sealed_holdout 及无关联 Paper/交易盈亏记录",
         "parameters": {
           "type": "object",
           "additionalProperties": false,
@@ -16796,6 +16847,11 @@
                 "prediction_parity",
                 "risk_rebalance"
               ]
+            },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
             },
             "asOf": {
               "type": "string",
@@ -16815,6 +16871,9 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 120
+            },
+            "includeContainmentAudit": {
+              "type": "boolean"
             }
           }
         },
@@ -16831,6 +16890,92 @@
           "objectTypes": [
             "Study",
             "ValidationSplit",
+            "EvaluationReport",
+            "DecisionLog",
+            "DecisionObservation",
+            "LearningDirective"
+          ]
+        }
+      },
+      {
+        "apiName": "QueryResearchKnowledgeNetwork",
+        "description": "MondayV3 P1 投研知识网络只读检索算子：严格执行三阶段隔离序（Stage 1 权限/MAC/动态边界/pre_all_costs血缘/PIT as-of 过滤 -> Stage 2 仅在许可池内确定性语义与BM25排序 -> Stage 3 逐跳门禁图扩展），输出相似假设与历史失败、支持证据与反例、适用市场条件与不确定度、血缘核验证据链及可执行投研约束建议",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "asOf"
+          ],
+          "properties": {
+            "asOf": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "queryText": {
+              "type": "string",
+              "maxLength": 4000
+            },
+            "paradigm": {
+              "type": "string",
+              "enum": [
+                "trend_alpha",
+                "cross_arb_carry",
+                "hft_microstructure",
+                "onchain_mev",
+                "prediction_parity",
+                "risk_rebalance"
+              ]
+            },
+            "hypothesisAxis": {
+              "type": "string",
+              "enum": [
+                "data_readiness",
+                "representation",
+                "horizon",
+                "calibration",
+                "model_family",
+                "cost_decision_rule"
+              ]
+            },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "scope": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "topK": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50
+            },
+            "maxHops": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4
+            },
+            "includeContainmentAudit": {
+              "type": "boolean"
+            }
+          }
+        },
+        "returns": {
+          "type": "object"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "research-knowledge-network"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Study",
+            "ValidationSplit",
+            "PlaybookProgram",
             "EvaluationReport",
             "DecisionLog",
             "DecisionObservation",
@@ -17417,6 +17562,10 @@
             },
             "researchAllocationMode": {
               "type": "string"
+            },
+            "knownAt": {
+              "type": "string",
+              "format": "date-time"
             }
           }
         },
@@ -18058,6 +18207,10 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4000
+            },
+            "knownAt": {
+              "type": "string",
+              "format": "date-time"
             }
           }
         },
@@ -19124,6 +19277,10 @@
                 "minLength": 1,
                 "maxLength": 4000
               }
+            },
+            "knownAt": {
+              "type": "string",
+              "format": "date-time"
             }
           }
         },
@@ -20332,6 +20489,10 @@
                 "type": "string",
                 "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
               }
+            },
+            "knownAt": {
+              "type": "string",
+              "format": "date-time"
             }
           }
         },
@@ -22710,6 +22871,10 @@
                 "minLength": 1,
                 "maxLength": 4000
               }
+            },
+            "knownAt": {
+              "type": "string",
+              "format": "date-time"
             }
           }
         },
@@ -22729,6 +22894,9 @@
               },
               "researchAllocationMode": {
                 "parameter": "researchAllocationMode"
+              },
+              "knownAt": {
+                "parameter": "knownAt"
               }
             },
             "message": "新建 Study 必须属于治理可写命名空间（禁止 src:/sync:/ledger:/rollup:/mirror: 前缀），且必须提供有效非空的 paradigm、hypothesisAxis 与 researchAllocationMode"
@@ -24375,6 +24543,10 @@
                 "type": "string",
                 "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
               }
+            },
+            "knownAt": {
+              "type": "string",
+              "format": "date-time"
             }
           }
         },
@@ -24421,6 +24593,9 @@
               },
               "strategyConfigJson": {
                 "parameter": "strategyConfigJson"
+              },
+              "knownAt": {
+                "parameter": "knownAt"
               }
             },
             "message": "新登记 PlaybookProgram 须满足：baselineProgramRef 严禁自引用；基准锚点（isBaselineAnchor=true）不可携带 baselineProgramRef；挑战者必须绑定真实存在且同范式/可比家族与标的域的 baselineProgramRef；若提供 factorAstJson 则必须严格通过 Rust FactorAst (Terminal/Call) 契约校验且不可混放策略配置"
@@ -26189,6 +26364,7 @@
           "costBreakdown": "properties.costBreakdown",
           "sealedEvaluationHash": "properties.sealedEvaluationHash",
           "evidenceDigest": "properties.evidenceDigest",
+          "knownAt": "properties.knownAt",
           "dataClassification": "properties.dataClassification",
           "markings": "properties.markings"
         }

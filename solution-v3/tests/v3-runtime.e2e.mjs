@@ -1378,6 +1378,7 @@ test('MondayV3 PR #148 Final Blocker Live Docker E2E: Dynamic Protected-Window B
     targetThreshold: 5.0,
     periodFrom: '2026-12-23T00:00:00.000Z',
     periodTo: '2026-12-25T12:00:00.000Z',
+    knownAt: nowIso,
   });
 
   const seedFutureMarkedSplits = await operator.service('submit_stream_batch', {
@@ -1555,6 +1556,7 @@ test('MondayV3 PR #148 Final Blocker Live Docker E2E: Dynamic Protected-Window B
       frozen: true,
       rangeFrom: label === 'operator' ? '2026-12-20T00:00:00.000Z' : '2026-12-23T00:00:00.000Z',
       rangeTo: label === 'operator' ? '2026-12-22T00:00:00.000Z' : '2026-12-25T12:00:00.000Z',
+      knownAt: nowIso,
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
       markings: [],
     });
@@ -1624,6 +1626,7 @@ test('MondayV3 PR #148 Final Blocker Live Docker E2E: Dynamic Protected-Window B
         protocolVersion: 'monday.eval.v3.6',
         evaluatorRole: 'independent-evaluator',
         conclusion: 'meets_objectives',
+        knownAt: nowIso,
         metrics: { tradeCount: 24, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 32, netReturnBps: 22, meanNetBps: 22, realizedSlippageBps: 2, maxDrawdownPct: 0.8 },
         costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
         evidenceDigest: 'a'.repeat(64),
@@ -1738,8 +1741,9 @@ test('MondayV3 PR #148 Final Blocker Live Docker E2E: Dynamic Protected-Window B
     recalledDirectiveIds: r.recalledDirectiveIds,
     axes: r.axes,
   });
-  const recBaseResearch = await research.call('RecommendNextResearchAxis', { paradigm: 'onchain_mev', asOf: nowIso });
-  const recBaseOp = await operator.call('RecommendNextResearchAxis', { paradigm: 'onchain_mev', asOf: nowIso });
+  const recAsOf = new Date(Date.now() + 60_000).toISOString();
+  const recBaseResearch = await research.call('RecommendNextResearchAxis', { paradigm: 'onchain_mev', asOf: recAsOf });
+  const recBaseOp = await operator.call('RecommendNextResearchAxis', { paradigm: 'onchain_mev', asOf: recAsOf });
   assert.deepEqual(sliceRec(recBaseOp), sliceRec(recBaseResearch), 'Dim 5: operator & research-agent must match bit-for-bit before injection');
   assert.equal(recBaseResearch.axes.find((a) => a.axis === 'horizon').wins, 1);
 
@@ -1841,8 +1845,8 @@ test('MondayV3 PR #148 Final Blocker Live Docker E2E: Dynamic Protected-Window B
   });
   await waitApplied(injNonCorruptEvalsBatch.id);
 
-  const recAfterResearch = await research.call('RecommendNextResearchAxis', { paradigm: 'onchain_mev', asOf: nowIso });
-  const recAfterOp = await operator.call('RecommendNextResearchAxis', { paradigm: 'onchain_mev', asOf: nowIso });
+  const recAfterResearch = await research.call('RecommendNextResearchAxis', { paradigm: 'onchain_mev', asOf: recAsOf });
+  const recAfterOp = await operator.call('RecommendNextResearchAxis', { paradigm: 'onchain_mev', asOf: recAsOf });
   assert.deepEqual(sliceRec(recAfterResearch), sliceRec(recBaseResearch), 'Dim 5 Live E2E (research-agent): restricted/expired/missing/overlapping injections must cause bit-for-bit ZERO change');
   assert.deepEqual(sliceRec(recAfterOp), sliceRec(recBaseOp), 'Dim 5 Live E2E (operator): restricted/expired/missing/overlapping injections must cause bit-for-bit ZERO change');
 
@@ -1923,11 +1927,76 @@ test('MondayV3 PR #148 Final Blocker Live Docker E2E: Dynamic Protected-Window B
     (err) => err.status === 409,
     'Round-7 P1-2 Live E2E: CreateLearningDirective must fail closed (409) when a corrupted/incomplete projection exists',
   );
-  const recAfterCorruptResearch = await research.call('RecommendNextResearchAxis', { paradigm: 'onchain_mev', asOf: nowIso });
-  const recAfterCorruptOp = await operator.call('RecommendNextResearchAxis', { paradigm: 'onchain_mev', asOf: nowIso });
-  assert.deepEqual(recAfterCorruptResearch.axes, recBaseResearch.axes, 'Corrupted projection must add zero Bandit wins');
-  assert.deepEqual(recAfterCorruptOp.axes, recBaseOp.axes, 'Corrupted projection must add zero Bandit wins (operator)');
-  assert.equal(recAfterCorruptResearch.recommendedAxis, recBaseResearch.recommendedAxis);
+  const recAfterCorruptResearch = await research.call('RecommendNextResearchAxis', { paradigm: 'onchain_mev', asOf: recAsOf });
+  const recAfterCorruptOp = await operator.call('RecommendNextResearchAxis', { paradigm: 'onchain_mev', asOf: recAsOf });
+  const dirAfterCorruptResearch = await research.call('ListEligibleResearchDirectives', { asOf: recAsOf });
+  const knAfterCorruptResearch = await research.call('QueryResearchKnowledgeNetwork', { asOf: recAsOf, paradigm: 'onchain_mev', queryText: 'mev' });
+  // P2-R3-3 uniform cross-family corrupted boundary fail-closed across ALL 3 entrypoints (matching CanCreateLearningDirective):
+  assert.equal(recAfterCorruptResearch.totalScheduledStudies, 0, 'P2-R3-3 Live E2E: corrupted projection must fail closed uniformly in RecommendNextResearchAxis (research-agent)');
+  assert.equal(recAfterCorruptOp.totalScheduledStudies, 0, 'P2-R3-3 Live E2E: corrupted projection must fail closed uniformly in RecommendNextResearchAxis (operator)');
+  assert.deepEqual(recAfterCorruptResearch.recalledFeedbackIds, []);
+  assert.deepEqual(recAfterCorruptOp.recalledFeedbackIds, []);
   assert.deepEqual(recAfterCorruptResearch.recalledDirectiveIds, [], 'Round-7 P1-2 Live E2E: corrupted projection must quarantine directives fail-closed');
   assert.deepEqual(recAfterCorruptOp.recalledDirectiveIds, [], 'Round-7 P1-2 Live E2E (operator): corrupted projection must quarantine directives fail-closed');
+  assert.equal(dirAfterCorruptResearch.eligibleCount, 0, 'P2-R3-3 Live E2E: corrupted projection must fail closed uniformly in ListEligibleResearchDirectives');
+  assert.equal(knAfterCorruptResearch.similarHypotheses.length, 0, 'P2-R3-3 Live E2E: corrupted projection must fail closed uniformly in QueryResearchKnowledgeNetwork');
+  assert.deepEqual(knAfterCorruptResearch.researchGuidance.requiredDirectives, []);
+});
+
+test('MondayV3 P1 Research Knowledge Network: Isolated Docker E2E proof, with/without recall diff, idempotency, MAC/containment invariance, PIT time-travel, and zero-taint write regression', { timeout: 420_000 }, async () => {
+  const { runIsolatedP1KnowledgeNetworkProof } = await import('../../research-pipeline/v3-rsi/p1-knowledge-network-driver.mjs');
+  const p1Backups = mkdtempSync(join(tmpdir(), 'monday-v3-p1-e2e-backups-'));
+  const p1Env = environment('monday-foundry-v3-p1-e2e', 3397, { backups: p1Backups });
+  try {
+    p1Env.reset({ quiet: true });
+    await p1Env.up({ quiet: true, solution: 'solution-v3/package' });
+    const [opTok, resTok, evalTok] = await Promise.all([
+      p1Env.token('operator'),
+      p1Env.token('research-agent'),
+      p1Env.token('independent-evaluator'),
+    ]);
+    const mk = (token) => unifiedClient({
+      baseUrl: p1Env.base,
+      token,
+      organization: 'monday',
+      ontology: 'MondayV3',
+    });
+    const proof = await runIsolatedP1KnowledgeNetworkProof({
+      baseUrl: p1Env.base,
+      operator: mk(opTok),
+      research: mk(resTok),
+      evaluator: mk(evalTok),
+      researchToken: resTok,
+      evaluatorOwner: digest([ISSUER, TENANT, 'independent-evaluator']),
+    });
+    assert.equal(proof.schema, 'monday.v3.p1_knowledge_network_proof.v1');
+    assert.equal(proof.nextStudyExecutionInput.createdStudyId, 'gov:study:p1-funding-next-round-knowledge-guided');
+    assert.ok(proof.knowledgeNetworkReadback.evidencePaths.length >= 4 && proof.knowledgeNetworkReadback.evidencePaths.length <= 128);
+    assert.deepEqual(proof.pureHistoricalOnlyProof.excludedFailureArms, ['Arm0_Unguided_Taker_8h']);
+    assert.equal(proof.pureHistoricalOnlyProof.uncertainty.historicalVerifiedTrades, 91);
+    assert.ok(proof.knowledgeRecallDecisionDiff.changedFields.includes('excludedFailureArms'));
+    assert.deepEqual(proof.knowledgeRecallDecisionDiff.addedExcludedFailureArms, ['Arm0_Unguided_Taker_8h']);
+    assert.deepEqual(proof.knowledgeRecallDecisionDiff.addedSyntheticExcludedArms, ['H9_Synthetic_TakerSweep_8h']);
+    assert.equal(proof.negativeAndInvarianceProofs.idempotency.repeatedQueryRawJsonBitForBitIdentical, true);
+    assert.equal(proof.negativeAndInvarianceProofs.permissionsAndContainmentInvariance.researchAgentRawJsonBitForBitZeroChange, true);
+    assert.equal(proof.negativeAndInvarianceProofs.permissionsAndContainmentInvariance.researchAgentIncludeContainmentAuditDeniedRawJsonIdentical, true);
+    assert.equal(proof.negativeAndInvarianceProofs.permissionsAndContainmentInvariance.privilegedOperatorDefaultRawJsonBitForBitZeroChange, true);
+    assert.equal(proof.negativeAndInvarianceProofs.pitAsOfTimeTravel.researchAgentRawJsonBitForBitZeroChangeAtAsOfCurrent, true);
+    assert.equal(proof.negativeAndInvarianceProofs.pitAsOfTimeTravel.privilegedOperatorRawJsonBitForBitZeroChangeAtAsOfCurrent, true);
+    assert.equal(proof.negativeAndInvarianceProofs.pitAsOfTimeTravel.endToEndPlannerResearchAgentBitForBitZeroChangeAcrossAll6FutureClasses, true);
+    assert.equal(proof.negativeAndInvarianceProofs.pitAsOfTimeTravel.endToEndPlannerOperatorBitForBitZeroChangeAcrossAll6FutureClasses, true);
+    assert.equal(proof.negativeAndInvarianceProofs.pitAsOfTimeTravel.cross3EntrypointBoundaryRefreshConsistentAtHistoricalAsOf, true);
+    assert.equal(proof.negativeAndInvarianceProofs.pitAsOfTimeTravel.cross3EntrypointBoundaryExpiryFailClosedAtPastAndCurrentAsOf, true);
+    assert.equal(proof.negativeAndInvarianceProofs.pitAsOfTimeTravel.malformedAsOfRejectedAcrossAll3EntrypointsAndRunners, true);
+    assert.equal(proof.negativeAndInvarianceProofs.pitAsOfTimeTravel.explicitNullAsOfRejectedAcrossAll3EntrypointsAndRunners, true);
+    assert.equal(proof.negativeAndInvarianceProofs.pitAsOfTimeTravel.standaloneReportPendingDecisionInvarianceAndPositiveCaseVerified, true);
+    assert.equal(proof.negativeAndInvarianceProofs.pitAsOfTimeTravel.monotonicTimeTravelCleanFutureAdmittedAtLaterAsOf, true);
+    assert.equal(proof.negativeAndInvarianceProofs.syntheticIsolationProof.historicalVerifiedTradesUnchangedAt91, true);
+    assert.equal(proof.negativeAndInvarianceProofs.syntheticIsolationProof.epistemicUncertaintyUnchangedAfterSyntheticInjection, true);
+    assert.equal(proof.negativeAndInvarianceProofs.syntheticIsolationProof.lowAggregateTradeCountFlagRetained, true);
+    assert.equal(proof.negativeAndInvarianceProofs.writeGuardMacZeroTaintRegression.operatorUnmarkedWriteSucceededAlongsideMarkedRows, true);
+  } finally {
+    p1Env.reset({ quiet: true });
+    rmSync(p1Backups, { recursive: true, force: true });
+  }
 });

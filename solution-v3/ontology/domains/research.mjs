@@ -97,6 +97,7 @@ export const researchDomain = domain(
       datasetFamily: field('所属数据集家族标识（防止每日滚动快照哈希绕过跨课题防泄漏校验）', text, false, ui('数据集家族', '数据与多云训练')),
       inputSnapshotResourceIds: field('引用的 Foundry 原生 InputSnapshot 数据快照资源 ID 列表', list(text), false, ui('输入数据快照资源', '数据与多云训练')),
       trainingRunResourceIds: field('调度的 Google Colab GPU / 阿里云 ACK 原生 TrainingRun 资源 ID 列表', list(text), false, ui('云端训练任务资源', '数据与多云训练')),
+      knownAt: sharedField('knownAt', false, ui('立项获知时间', '数据与多云训练')),
       interfaces: {
         Reviewable: reviewableImpl('reviews'),
       },
@@ -145,11 +146,12 @@ export const researchDomain = domain(
       costBreakdown: structField('评估所采用的摩擦成本假设', 'ExecutionCostBreakdown', false, ui('压力测试摩擦假设', '盲测指标与成本')),
       sealedEvaluationHash: valueField('写入 monday.runtime_bundle.v1 的盲测放行哈希摘要', 'Sha256Digest', false, ui('盲测放行凭证哈希', '盲测签章与密级')),
       evidenceDigest: sharedField('evidenceDigest', true, ui('评估证据 SHA-256', '盲测签章与密级')),
+      knownAt: sharedField('knownAt', false, ui('评估报告获知时间', '盲测签章与密级')),
       dataClassification: sharedField('dataClassification', true, ui('行级密级分类', '盲测签章与密级')),
       markings: sharedField('markings', true, ui('盲测隔离标签', '盲测签章与密级')),
       interfaces: {
         EvidenceBacked: {
-          properties: { evidenceDigest: 'evidenceDigest' },
+          properties: { evidenceDigest: 'evidenceDigest', knownAt: 'knownAt' },
           links: {},
           actions: {},
         },

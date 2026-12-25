@@ -928,7 +928,8 @@
         "periodTo",
         "datasetFamily",
         "inputSnapshotResourceIds",
-        "trainingRunResourceIds"
+        "trainingRunResourceIds",
+        "knownAt"
       ],
       "links": [
         "programs",
@@ -983,6 +984,7 @@
         "costBreakdown",
         "sealedEvaluationHash",
         "evidenceDigest",
+        "knownAt",
         "dataClassification",
         "markings"
       ],

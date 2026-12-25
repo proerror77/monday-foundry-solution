@@ -122,6 +122,7 @@ export function buildCleanEvaluationProjection({
   minTrades = 10,
   sealedEvaluationHash = null,
   markings = [],
+  knownAt = null,
 }) {
   if (!summary || summary.grossAccountingBasis !== 'pre_all_costs') {
     throw new Error(`Evaluation summary for ${reportId} must declare grossAccountingBasis='pre_all_costs'`);
@@ -165,6 +166,7 @@ export function buildCleanEvaluationProjection({
     },
     conclusion: net >= targetThresholdBps && Number(summary.tradeCount || 0) >= minTrades ? 'meets_objectives' : 'does_not_meet',
     ...(sealedEvaluationHash ? { sealedEvaluationHash } : {}),
+    ...(knownAt ? { knownAt } : {}),
     evidenceDigest: sealedEvaluationHash || sha256Hex(summary),
     dataClassification: isSealed
       ? { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] }
@@ -214,6 +216,7 @@ export function buildStudyCreatePayload({
   researchAllocationMode = 'bandit_guided',
   targetThreshold = 5.0,
   rationale = null,
+  knownAt = null,
 }) {
   if (!hypothesisAxis || !researchAllocationMode) {
     throw new Error('buildStudyCreatePayload requires non-empty hypothesisAxis and researchAllocationMode');
@@ -236,6 +239,7 @@ export function buildStudyCreatePayload({
       periodFrom: splits.train.from,
       periodTo: splits.innerDev.to,
       inputSnapshotResourceIds: [snapshotRefId],
+      ...(knownAt ? { knownAt } : {}),
     },
     eligibleDirectiveIds: eligible.map((d) => d.directiveId).sort(),
     quarantinedDirectives: quarantined,
@@ -307,6 +311,7 @@ export function buildNextStudyExecutionInputFromRecommendation({
   paradigm = PRE_FIXED_UNGUIDED_FUNDING_CONFIG.paradigm,
   targetThreshold = 5.0,
   unguidedBaselineAxis = PRE_FIXED_UNGUIDED_FUNDING_CONFIG.hypothesisAxis,
+  knownAt = null,
 }) {
   if (!recommendation || typeof recommendation.recommendedAxis !== 'string' || typeof recommendation.recommendedAllocationMode !== 'string') {
     throw new Error('RecommendNextResearchAxis response must provide recommendedAxis and recommendedAllocationMode');
@@ -325,6 +330,7 @@ export function buildNextStudyExecutionInputFromRecommendation({
     researchAllocationMode: recommendation.recommendedAllocationMode,
     targetThreshold,
     rationale: recommendation.rationale ?? null,
+    knownAt,
   });
 
   const unguidedStudy = buildPreFixedUnguidedFundingStudyInput({
@@ -394,10 +400,42 @@ export function buildNextStudyExecutionInputFromRecommendation({
  * `ListEligibleResearchDirectives` against an isolated/governed MondayV3 client to construct the
  * next `Study` execution input.
  */
+const STRICT_ISO_UTC_RE_RUNNER = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function assertValidStrictIsoUtcRunner(raw, callerName) {
+  if (typeof raw !== 'string' || !STRICT_ISO_UTC_RE_RUNNER.test(raw.trim())) {
+    throw new Error(`Fail-closed: ${callerName} requires a valid ISO-8601 UTC asOf timestamp, got ${JSON.stringify(raw)}`);
+  }
+  const ms = Date.parse(raw.trim());
+  if (!Number.isFinite(ms)) {
+    throw new Error(`Fail-closed: ${callerName} requires a valid ISO-8601 UTC asOf timestamp, got ${JSON.stringify(raw)}`);
+  }
+  return { ms, iso: new Date(ms).toISOString() };
+}
+
+function filterDirectivesByPitAsOfRunner(directives = [], asOfIso = null) {
+  if (!asOfIso) return [...directives];
+  const { ms: asOfMs } = assertValidStrictIsoUtcRunner(asOfIso, 'filterDirectivesByPitAsOf');
+  return (directives ?? []).filter((d) => {
+    if (!d || typeof d !== 'object') return false;
+    const checkFields = [d.recordedAt, d.knownAt, d.createdAt];
+    let hasAuthoritative = false;
+    for (const raw of checkFields) {
+      if (raw === undefined || raw === null) continue;
+      if (typeof raw !== 'string' || !STRICT_ISO_UTC_RE_RUNNER.test(raw.trim())) return false;
+      const ts = Date.parse(raw.trim());
+      if (!Number.isFinite(ts) || ts > asOfMs) return false;
+      hasAuthoritative = true;
+    }
+    return hasAuthoritative && (d.recordedAt != null || d.createdAt != null);
+  });
+}
+
 export async function selectNextFundingStudyInput({
   foundryClient,
   paradigm = PRE_FIXED_UNGUIDED_FUNDING_CONFIG.paradigm,
   asOf = new Date().toISOString(),
+  datasetFamily = null,
   explorationWeight = 1.0,
   controlArmRatio = 0.25,
   seed = null,
@@ -412,19 +450,28 @@ export async function selectNextFundingStudyInput({
   if (!foundryClient || typeof foundryClient.call !== 'function') {
     throw new Error('selectNextFundingStudyInput requires a Foundry client with .call()');
   }
+  const { iso: normalizedAsOf } = assertValidStrictIsoUtcRunner(asOf, 'selectNextFundingStudyInput');
+  const effDatasetFamily = datasetFamily ?? splits?.datasetFamily ?? FUNDING_DATASET_FAMILY;
   const [recommendation, directivesRes] = await Promise.all([
     foundryClient.call('RecommendNextResearchAxis', {
       paradigm,
-      asOf,
+      datasetFamily: effDatasetFamily,
+      asOf: normalizedAsOf,
       explorationWeight,
       controlArmRatio,
       ...(seed ? { seed } : {}),
+      includeContainmentAudit: false,
     }),
-    foundryClient.call('ListEligibleResearchDirectives', {}),
+    foundryClient.call('ListEligibleResearchDirectives', {
+      asOf: normalizedAsOf,
+      datasetFamily: effDatasetFamily,
+      includeContainmentAudit: false,
+    }),
   ]);
+  const pitFilteredDirectives = filterDirectivesByPitAsOfRunner(directivesRes?.eligibleDirectives ?? [], normalizedAsOf);
   const nextInput = buildNextStudyExecutionInputFromRecommendation({
     recommendation,
-    eligibleDirectives: directivesRes?.eligibleDirectives ?? [],
+    eligibleDirectives: pitFilteredDirectives,
     studyId,
     cycleStamp,
     splits,
@@ -438,6 +485,285 @@ export async function selectNextFundingStudyInput({
     recommendation,
     directivesRes,
     nextInput,
+  };
+}
+
+/**
+ * Pure P1 + P0 Research-Agent planner: combines `RecommendNextResearchAxis` (P0) with
+ * `QueryResearchKnowledgeNetwork` (P1) to build BOTH:
+ *   - `withoutKnowledgeRecall`: P0-only baseline input (no P1 similar-hypothesis / counter-example /
+ *     market-condition / uncertainty recall)
+ *   - `withKnowledgeRecall`: P0 + P1 knowledge-guided next-`Study` input with explicit
+ *     `hypothesisConstraints`, `excludedFailureArms`, `counterExampleWarnings`, `uncertaintyFlags`,
+ *     `applicableMarketConditions`, `knowledgeEvidenceRefs`, and enriched `CreateStudy` payload
+ * plus an honest, deterministic `knowledgeRecallDecisionDiff`.
+ */
+export function buildNextStudyExecutionInputWithKnowledgeRecall({
+  recommendation,
+  knowledgeNetwork,
+  eligibleDirectives = [],
+  studyId,
+  cycleStamp,
+  splits,
+  snapshotRefId,
+  baselineProgramRef,
+  paradigm = PRE_FIXED_UNGUIDED_FUNDING_CONFIG.paradigm,
+  targetThreshold = 5.0,
+  unguidedBaselineAxis = PRE_FIXED_UNGUIDED_FUNDING_CONFIG.hypothesisAxis,
+  knownAt = null,
+}) {
+  if (!knowledgeNetwork || knowledgeNetwork.schema !== 'monday.v3.research_knowledge_network.v1') {
+    throw new Error('QueryResearchKnowledgeNetwork response with schema monday.v3.research_knowledge_network.v1 is required');
+  }
+  const pitScopedDirectives = filterDirectivesByPitAsOfRunner(eligibleDirectives ?? [], knowledgeNetwork.asOf);
+  const withoutKnowledgeRecall = buildNextStudyExecutionInputFromRecommendation({
+    recommendation,
+    eligibleDirectives: pitScopedDirectives,
+    studyId: `${studyId}:without-p1`,
+    cycleStamp,
+    splits,
+    snapshotRefId,
+    baselineProgramRef,
+    paradigm,
+    targetThreshold,
+    unguidedBaselineAxis,
+    knownAt,
+  });
+
+  const guidance = knowledgeNetwork.researchGuidance ?? {};
+  const uncertainty = knowledgeNetwork.uncertainty ?? {};
+  const marketConditions = knowledgeNetwork.applicableMarketConditions ?? {};
+  const hypothesisConstraints = [...(guidance.recommendedHypothesisConstraints ?? [])];
+  const excludedFailureArms = [...(guidance.excludedFailureArms ?? [])];
+  const syntheticExcludedArms = [...(guidance.syntheticExcludedArms ?? [])];
+  const counterExampleWarnings = [...(guidance.counterExampleWarnings ?? [])];
+  const syntheticCounterExampleWarnings = [...(guidance.syntheticCounterExampleWarnings ?? [])];
+  const uncertaintyFlags = [...(guidance.uncertaintyFlags ?? [])];
+  const knowledgeEvidenceRefs = [...(guidance.knowledgeEvidenceRefs ?? [])];
+
+  const mergedDirectiveMap = new Map();
+  for (const d of pitScopedDirectives) {
+    if (d?.directiveId) mergedDirectiveMap.set(d.directiveId, d);
+  }
+  const { eligible: cleanDirectives, quarantined: quarantinedDirectives } = filterEligibleDirectives(
+    [...mergedDirectiveMap.values()],
+  );
+  const addressedDirectiveRefs = [...new Set([
+    ...cleanDirectives.map((d) => d.directiveId),
+    ...(guidance.requiredDirectives ?? []),
+  ])].sort((a, b) => a.localeCompare(b, 'en'));
+
+  const historicalCounterExamples = (knowledgeNetwork.counterExamples ?? []).filter(
+    (e) => e.provenanceTag === 'historical_verified',
+  );
+  const syntheticCounterExamples = (knowledgeNetwork.counterExamples ?? []).filter(
+    (e) => e.provenanceTag !== 'historical_verified',
+  );
+
+  const p1ProblemSuffix = [
+    `[P1 KnowledgeRecall asOf=${knowledgeNetwork.asOf}]`,
+    `supporting=${(knowledgeNetwork.supportingEvidence ?? []).length}`,
+    `historicalCounterExamples=${historicalCounterExamples.length}`,
+    `syntheticCounterExamples=${syntheticCounterExamples.length}`,
+    `historicalVerifiedTrades=${uncertainty.historicalVerifiedTrades ?? uncertainty.totalTrades ?? 0}`,
+    `confidenceBand=${uncertainty.confidenceBand ?? 'unknown'}`,
+    excludedFailureArms.length > 0 ? `excludedFailureArms=${excludedFailureArms.join(',')}` : 'excludedFailureArms=none',
+    syntheticExcludedArms.length > 0 ? `syntheticExcludedArms=${syntheticExcludedArms.join(',')}` : null,
+    uncertaintyFlags.length > 0 ? `uncertaintyFlags=${uncertaintyFlags.join(',')}` : 'uncertaintyFlags=none',
+    hypothesisConstraints.length > 0 ? `constraints=${hypothesisConstraints.join(' | ')}` : null,
+  ].filter(Boolean).join('; ');
+
+  const fullProblem = `${withoutKnowledgeRecall.studyPayload.problem} ${p1ProblemSuffix}`.slice(0, 3950);
+
+  const studyPayload = {
+    ...withoutKnowledgeRecall.studyPayload,
+    studyId,
+    title: `五所资金费率知识网络约束课题 (${cycleStamp}, ${recommendation.recommendedAxis})`,
+    problem: fullProblem,
+    addressedDirectiveRefs,
+  };
+
+  const withKnowledgeRecall = {
+    consumedFunctions: ['RecommendNextResearchAxis', 'QueryResearchKnowledgeNetwork', 'ListEligibleResearchDirectives'],
+    policyMode: withoutKnowledgeRecall.policyMode,
+    asOf: knowledgeNetwork.asOf,
+    studyPayload,
+    baselineProgramRef,
+    datasetFamily: splits.datasetFamily,
+    recommendedAxis: recommendation.recommendedAxis,
+    recommendedAllocationMode: recommendation.recommendedAllocationMode,
+    addressedDirectiveRefs,
+    quarantinedDirectives,
+    hypothesisConstraints,
+    excludedFailureArms,
+    syntheticExcludedArms,
+    counterExampleWarnings,
+    syntheticCounterExampleWarnings,
+    applicableMarketConditions: marketConditions,
+    uncertaintySummary: {
+      sampleCount: uncertainty.sampleCount ?? 0,
+      historicalVerifiedSampleCount: uncertainty.historicalVerifiedSampleCount ?? 0,
+      syntheticCounterExampleCount: uncertainty.syntheticCounterExampleCount ?? 0,
+      historicalVerifiedTrades: uncertainty.historicalVerifiedTrades ?? uncertainty.totalTrades ?? 0,
+      syntheticTrades: uncertainty.syntheticTrades ?? 0,
+      totalTrades: uncertainty.historicalVerifiedTrades ?? uncertainty.totalTrades ?? 0,
+      historicalSupportingCount: uncertainty.historicalSupportingCount ?? 0,
+      historicalCounterExampleCount: uncertainty.historicalCounterExampleCount ?? 0,
+      epistemicUncertainty: uncertainty.epistemicUncertainty ?? null,
+      confidenceBand: uncertainty.confidenceBand ?? 'unknown',
+      insufficientEvidenceWarning: Boolean(uncertainty.insufficientEvidenceWarning),
+    },
+    uncertaintyFlags,
+    knowledgeEvidenceRefs,
+    recalledSupportingIds: (knowledgeNetwork.supportingEvidence ?? []).map((e) => e.evidenceId),
+    recalledCounterExampleIds: (knowledgeNetwork.counterExamples ?? []).map((e) => e.evidenceId),
+    recalledHistoricalCounterExampleIds: historicalCounterExamples.map((e) => e.evidenceId),
+    recalledSyntheticCounterExampleIds: syntheticCounterExamples.map((e) => e.evidenceId),
+    recalledEvidencePathCount: (knowledgeNetwork.evidencePaths ?? []).length,
+    decisionRationale: `${withoutKnowledgeRecall.rationale} | ${guidance.decisionRationale ?? ''}`.trim(),
+  };
+
+  const withoutSummary = {
+    consumedFunctions: ['RecommendNextResearchAxis', 'ListEligibleResearchDirectives'],
+    hypothesisAxis: withoutKnowledgeRecall.recommendedAxis,
+    researchAllocationMode: withoutKnowledgeRecall.recommendedAllocationMode,
+    addressedDirectiveRefs: withoutKnowledgeRecall.eligibleDirectiveIds,
+    hypothesisConstraints: [],
+    excludedFailureArms: [],
+    syntheticExcludedArms: [],
+    counterExampleWarnings: [],
+    syntheticCounterExampleWarnings: [],
+    uncertaintyFlags: [],
+    knowledgeEvidenceRefs: [],
+    problem: withoutKnowledgeRecall.studyPayload.problem,
+  };
+  const withSummary = {
+    consumedFunctions: withKnowledgeRecall.consumedFunctions,
+    hypothesisAxis: withKnowledgeRecall.recommendedAxis,
+    researchAllocationMode: withKnowledgeRecall.recommendedAllocationMode,
+    addressedDirectiveRefs: withKnowledgeRecall.addressedDirectiveRefs,
+    hypothesisConstraints: withKnowledgeRecall.hypothesisConstraints,
+    excludedFailureArms: withKnowledgeRecall.excludedFailureArms,
+    syntheticExcludedArms: withKnowledgeRecall.syntheticExcludedArms,
+    counterExampleWarnings: withKnowledgeRecall.counterExampleWarnings,
+    syntheticCounterExampleWarnings: withKnowledgeRecall.syntheticCounterExampleWarnings,
+    uncertaintyFlags: withKnowledgeRecall.uncertaintyFlags,
+    knowledgeEvidenceRefs: withKnowledgeRecall.knowledgeEvidenceRefs,
+    problem: withKnowledgeRecall.studyPayload.problem,
+  };
+
+  const changedFields = [];
+  if (withoutSummary.problem !== withSummary.problem) changedFields.push('problem');
+  if (JSON.stringify(withoutSummary.addressedDirectiveRefs) !== JSON.stringify(withSummary.addressedDirectiveRefs)) {
+    changedFields.push('addressedDirectiveRefs');
+  }
+  if (withSummary.hypothesisConstraints.length > 0) changedFields.push('hypothesisConstraints');
+  if (withSummary.excludedFailureArms.length > 0) changedFields.push('excludedFailureArms');
+  if (withSummary.syntheticExcludedArms.length > 0) changedFields.push('syntheticExcludedArms');
+  if (withSummary.counterExampleWarnings.length > 0) changedFields.push('counterExampleWarnings');
+  if (withSummary.syntheticCounterExampleWarnings.length > 0) changedFields.push('syntheticCounterExampleWarnings');
+  if (withSummary.uncertaintyFlags.length > 0) changedFields.push('uncertaintyFlags');
+  if (withSummary.knowledgeEvidenceRefs.length > 0) changedFields.push('knowledgeEvidenceRefs');
+
+  const knowledgeRecallDecisionDiff = {
+    withoutKnowledgeRecall: withoutSummary,
+    withKnowledgeRecall: withSummary,
+    changedFields,
+    axisChanged: withoutSummary.hypothesisAxis !== withSummary.hypothesisAxis,
+    addedHypothesisConstraints: withSummary.hypothesisConstraints,
+    addedExcludedFailureArms: withSummary.excludedFailureArms,
+    addedSyntheticExcludedArms: withSummary.syntheticExcludedArms,
+    addedCounterExampleWarnings: withSummary.counterExampleWarnings,
+    addedSyntheticCounterExampleWarnings: withSummary.syntheticCounterExampleWarnings,
+    addedUncertaintyFlags: withSummary.uncertaintyFlags,
+    addedKnowledgeEvidenceRefs: withSummary.knowledgeEvidenceRefs,
+    concreteDecisionImpact: `P0 Bandit selected axis '${recommendation.recommendedAxis}' (${recommendation.recommendedAllocationMode}); consuming P1 QueryResearchKnowledgeNetwork at asOf=${knowledgeNetwork.asOf} changed ${changedFields.length} execution-input field(s) [${changedFields.join(', ')}], adding ${withSummary.excludedFailureArms.length} historical_verified excluded failure arm(s) (${withSummary.excludedFailureArms.join(', ') || 'none'}), ${withSummary.syntheticExcludedArms.length} segregated synthetic excluded arm(s) (${withSummary.syntheticExcludedArms.join(', ') || 'none'}), ${withSummary.hypothesisConstraints.length} historical hypothesis constraint(s), ${withSummary.counterExampleWarnings.length} historical counter-example warning(s), and ${withSummary.uncertaintyFlags.length} uncertainty flag(s) grounded in ${withSummary.knowledgeEvidenceRefs.length} verified Stage-1 evidence ref(s).`,
+  };
+
+  return {
+    withoutKnowledgeRecall,
+    withKnowledgeRecall,
+    knowledgeRecallDecisionDiff,
+    unguidedComparison: withoutKnowledgeRecall.unguidedComparison,
+  };
+}
+
+/**
+ * Live Research-Agent outer-loop planner consuming BOTH P0 (`RecommendNextResearchAxis`)
+ * AND P1 (`QueryResearchKnowledgeNetwork`) + `ListEligibleResearchDirectives` against MondayV3.
+ */
+export async function selectNextFundingStudyInputWithKnowledgeRecall({
+  foundryClient,
+  paradigm = PRE_FIXED_UNGUIDED_FUNDING_CONFIG.paradigm,
+  asOf = new Date().toISOString(),
+  queryText = 'funding carry maker vs taker spread slippage pre_all_costs cost_decision_rule',
+  hypothesisAxis = null,
+  datasetFamily = FUNDING_DATASET_FAMILY,
+  explorationWeight = 1.0,
+  controlArmRatio = 0.25,
+  seed = null,
+  topK = 10,
+  maxHops = 3,
+  studyId,
+  cycleStamp,
+  splits,
+  snapshotRefId,
+  baselineProgramRef,
+  targetThreshold = 5.0,
+  unguidedBaselineAxis = PRE_FIXED_UNGUIDED_FUNDING_CONFIG.hypothesisAxis,
+  knownAt = null,
+}) {
+  if (!foundryClient || typeof foundryClient.call !== 'function') {
+    throw new Error('selectNextFundingStudyInputWithKnowledgeRecall requires a Foundry client with .call()');
+  }
+  const { iso: normalizedAsOf } = assertValidStrictIsoUtcRunner(asOf, 'selectNextFundingStudyInputWithKnowledgeRecall');
+  const effDatasetFamily = datasetFamily ?? splits?.datasetFamily ?? FUNDING_DATASET_FAMILY;
+  const [recommendation, directivesRes] = await Promise.all([
+    foundryClient.call('RecommendNextResearchAxis', {
+      paradigm,
+      datasetFamily: effDatasetFamily,
+      asOf: normalizedAsOf,
+      explorationWeight,
+      controlArmRatio,
+      ...(seed ? { seed } : {}),
+      includeContainmentAudit: false,
+    }),
+    foundryClient.call('ListEligibleResearchDirectives', {
+      asOf: normalizedAsOf,
+      datasetFamily: effDatasetFamily,
+      includeContainmentAudit: false,
+    }),
+  ]);
+  const targetAxis = hypothesisAxis ?? recommendation.recommendedAxis;
+  const knowledgeNetwork = await foundryClient.call('QueryResearchKnowledgeNetwork', {
+    asOf: normalizedAsOf,
+    queryText,
+    paradigm,
+    hypothesisAxis: targetAxis,
+    datasetFamily: effDatasetFamily,
+    topK,
+    maxHops,
+    includeContainmentAudit: false,
+  });
+  const planned = buildNextStudyExecutionInputWithKnowledgeRecall({
+    recommendation,
+    knowledgeNetwork,
+    eligibleDirectives: directivesRes?.eligibleDirectives ?? [],
+    studyId,
+    cycleStamp,
+    splits,
+    snapshotRefId,
+    baselineProgramRef,
+    paradigm,
+    targetThreshold,
+    unguidedBaselineAxis,
+    knownAt,
+  });
+  return {
+    recommendation,
+    knowledgeNetwork,
+    directivesRes,
+    ...planned,
   };
 }
 
@@ -455,6 +781,7 @@ export function buildProgramRegisterPayload({
   strategyFamily = 'funding_carry_outerloop',
   factorAstJson = null,
   strategyConfigJson = null,
+  knownAt = null,
 }) {
   if (baselineProgramRef && baselineProgramRef === programId) {
     throw new Error(`PlaybookProgram ${programId} cannot self-reference baselineProgramRef`);
@@ -486,6 +813,7 @@ export function buildProgramRegisterPayload({
     ...(primaryEvaluationRef ? { primaryEvaluationRef } : {}),
     targetUnderlyingRefs: ['src:underlying:BTC', 'src:underlying:ETH', 'src:underlying:SOL'],
     addressedDirectiveRefs: eligible.map((d) => d.directiveId).sort(),
+    ...(knownAt ? { knownAt } : {}),
   };
 }
 
