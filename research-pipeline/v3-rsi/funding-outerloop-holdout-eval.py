@@ -1,389 +1,262 @@
 #!/usr/bin/env python3
-"""Versioned, fixed Funding Outer-Loop IndependentEvaluator scorer (v3.6 pre_all_costs).
+"""Authoritative Monday EvaluationReport consumer & pre_all_costs verifier (v3.6).
 
-Replaces unversioned host `/opt/monday-foundry/compute/funding-outerloop-holdout-eval.py`:
-  - Uses shared `funding_cost_accounting.py` as single source of truth (zero double-deduction,
-    exact mid-price baseline `pre_cost_gross_bps`, exact realized OB spread / adverse selection
-    `realizedSlippageBps`, never hardcoded 4.0 / 2.0).
-  - Enforces runtime accounting identity assertions on every trade and every arm summary.
+Authority boundary (`AGENTS.md`):
+  - `proerror77/monday` owns holdout enforcement, raw shard reading, trade reconstruction,
+    and holdout verdict computation.
+  - This repository NEVER opens raw holdout shards (`*.ndjson.gz`), NEVER reconstructs
+    holdout trades locally, and NEVER computes local holdout release verdicts.
+  - Instead, this module strictly consumes and verifies authoritative evaluation reports
+    emitted by the `proerror77/monday` service:
+      1. Rejects any raw shard / lake-dir / local model evaluation request fail-closed.
+      2. Requires authoritative `producer == "proerror77/monday"` provenance.
+      3. Verifies canonical SHA-256 `evidenceDigest` integrity.
+      4. Verifies `grossAccountingBasis == "pre_all_costs"` & complete cost accounting
+         identity via shared `funding_cost_accounting.py`.
+      5. Emits normalized Ontology-ready `EvaluationReport` projection payloads with
+         forbidden sealed-leakage keys stripped via `quarantine.py`.
 """
 from __future__ import annotations
 
-import bisect
-import glob
-import gzip
+import argparse
 import hashlib
 import json
 import math
-import os
-import statistics
+import re
 import sys
-from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
-from funding_cost_accounting import (
-    compute_leg_trade_accounting,
-    summarize_trades_accounting,
-    verify_summary_accounting_identity,
-)
+from funding_cost_accounting import verify_summary_accounting_identity
+from quarantine import strip_sealed_leakage_from_log
 
-TAKER_BPS = {"binance": 5.0, "bybit": 5.5, "okx": 5.0, "bitget": 6.0, "hyperliquid": 4.5}
-MAKER_BPS = {"binance": 2.0, "bybit": 2.0, "okx": 2.0, "bitget": 2.0, "hyperliquid": 1.5}
-SYNTHETIC_EQUITY_DENY = {
-    "SQQQ", "TQQQ", "NVDA", "TSLA", "AAPL", "COIN", "MSTR", "SPY", "QQQ",
-    "SOXL", "ARK", "AMZN", "GOOGL", "META", "MSFT", "HOOD", "PLTR", "AMD", "INTC",
-}
-
-
-def parse_ts(s: Optional[str]) -> Optional[float]:
-    if not s:
-        return None
-    if s.endswith("Z"):
-        s = s[:-1] + "+00:00"
-    return datetime.fromisoformat(s).timestamp()
+AUTHORITATIVE_PRODUCER = "proerror77/monday"
+VALID_CONCLUSIONS = frozenset({"meets_objectives", "does_not_meet", "inconclusive"})
+SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
+FORBIDDEN_RAW_EVAL_KEYS = frozenset({
+    "lakeDir",
+    "lake_dir",
+    "holdoutShards",
+    "holdout_shards",
+    "rawHoldoutRows",
+    "raw_holdout_rows",
+    "modelJsonPath",
+    "model_json_path",
+})
 
 
-def silu(x: float) -> float:
-    return x / (1.0 + math.exp(-max(-40.0, min(40.0, x))))
+def compute_authoritative_report_digest(report: Dict[str, Any]) -> str:
+    """Compute canonical SHA-256 over the authoritative Monday report payload (excluding evidenceDigest)."""
+    if not isinstance(report, dict):
+        raise ValueError("Authoritative report must be a JSON object")
+    body = {k: v for k, v in report.items() if k != "evidenceDigest"}
+    canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def layer_norm(vec: List[float], weight: List[float], bias: List[float], eps: float = 1e-5) -> List[float]:
-    m = sum(vec) / len(vec)
-    var = sum((v - m) ** 2 for v in vec) / len(vec)
-    inv = 1.0 / math.sqrt(var + eps)
-    return [(vec[i] - m) * inv * weight[i] + bias[i] for i in range(len(vec))]
+def _is_finite_number(val: Any) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(val)
 
 
-def linear(vec: List[float], weight: List[List[float]], bias: List[float]) -> List[float]:
-    return [bias[r] + sum(weight[r][c] * vec[c] for c in range(len(vec))) for r in range(len(weight))]
+def verify_authoritative_monday_report(report: Dict[str, Any], *, eps_bps: float = 0.01) -> Dict[str, Any]:
+    """Fail-closed verifier for an authoritative evaluation report emitted by `proerror77/monday`."""
+    if not isinstance(report, dict):
+        raise ValueError("Authoritative report must be a JSON object")
 
+    forbidden_present = sorted(k for k in FORBIDDEN_RAW_EVAL_KEYS if k in report)
+    if forbidden_present:
+        raise ValueError(
+            "Raw holdout shard/lake evaluation is forbidden in monday-foundry-solution "
+            f"(AGENTS.md Authority rule); rejected keys: {', '.join(forbidden_present)}"
+        )
 
-def mlp_predict_one(x_norm: List[float], state_dict: Dict[str, Any]) -> float:
-    h1 = [silu(v) for v in layer_norm(linear(x_norm, state_dict["fc1.weight"], state_dict["fc1.bias"]), state_dict["ln1.weight"], state_dict["ln1.bias"])]
-    h2 = [silu(v) for v in layer_norm(linear(h1, state_dict["fc2.weight"], state_dict["fc2.bias"]), state_dict["ln2.weight"], state_dict["ln2.bias"])]
-    sk = linear(x_norm, state_dict["skip.weight"], state_dict["skip.bias"])
-    return float(linear([h2[i] + sk[i] for i in range(len(h2))], state_dict["out.weight"], state_dict["out.bias"])[0])
+    producer = report.get("producer")
+    if producer != AUTHORITATIVE_PRODUCER:
+        raise ValueError(
+            f"Refusing non-authoritative evaluation report: expected producer='{AUTHORITATIVE_PRODUCER}', "
+            f"got {producer!r}"
+        )
 
+    for req_str in ("reportId", "studyRef", "splitRef", "protocolVersion"):
+        val = report.get(req_str)
+        if not isinstance(val, str) or not val.strip():
+            raise ValueError(f"Authoritative report missing required non-empty field '{req_str}'")
 
-def load_holdout_buckets(lake_dir: str, start_ts: float, end_ts: float) -> Tuple[int, Dict[int, Dict[str, Dict[str, tuple]]]]:
-    bucket_by_u: Dict[int, Dict[str, Dict[str, tuple]]] = {}
-    rows = 0
-    start_day = datetime.fromtimestamp(start_ts - 3600, tz=timezone.utc).strftime("%Y-%m-%d")
-    end_day = datetime.fromtimestamp(end_ts + 3600, tz=timezone.utc).strftime("%Y-%m-%d")
-    for fn in sorted(glob.glob(os.path.join(lake_dir, "*.ndjson.gz"))):
-        base = os.path.basename(fn).replace(".ndjson.gz", "")
-        if len(base) == 10 and (base < start_day or base > end_day):
-            continue
-        with gzip.open(fn, "rt", encoding="utf-8") as gz:
-            for line in gz:
-                s = line.strip()
-                if not s:
-                    continue
-                r = json.loads(s)
-                t = parse_ts(r.get("ts"))
-                if t is None or t < start_ts or t > end_ts:
-                    continue
-                bid = float(r.get("bid") or 0)
-                ask = float(r.get("ask") or 0)
-                mid = float(r.get("mid") or 0)
-                if mid <= 0 or bid <= 0 or ask <= 0 or ask < bid:
-                    continue
-                rows += 1
-                b = int(t // 300) * 300
-                u = str(r.get("u") or "")
-                v = str(r.get("v") or "")
-                mark = float(r.get("mark") or mid)
-                idx_px = float(r.get("idx") or mid)
-                frH = float(r.get("frH") or 0)
-                frBps = float(r.get("frBps") or 0)
-                intH = float(r.get("intH") or 8)
-                vol24 = float(r.get("vol24") or 0)
-                nxt = parse_ts(r.get("nxt"))
-                bucket_by_u.setdefault(b, {}).setdefault(u, {})[v] = (
-                    bid, ask, mid, mark, idx_px, frH, frBps, intH, vol24, nxt, t
-                )
-    return rows, bucket_by_u
+    conclusion = report.get("conclusion")
+    if conclusion not in VALID_CONCLUSIONS:
+        raise ValueError(
+            f"Authoritative report has invalid conclusion={conclusion!r}; "
+            f"expected one of {sorted(VALID_CONCLUSIONS)}"
+        )
 
+    evidence_digest = report.get("evidenceDigest")
+    if not isinstance(evidence_digest, str) or not SHA256_RE.match(evidence_digest):
+        raise ValueError("Authoritative report missing valid 64-hex SHA-256 'evidenceDigest'")
 
-def extract_candidates(
-    bucket_by_u: Dict[int, Dict[str, Dict[str, tuple]]],
-    sorted_buckets: List[int],
-    bucket_index: Dict[int, int],
-    start_ts: float,
-    end_ts: float,
-) -> List[Dict[str, Any]]:
-    entry_buckets = [b for b in sorted_buckets[::3] if start_ts <= b <= end_ts]
-    cands: List[Dict[str, Any]] = []
-    for b0 in entry_buckets:
-        idx0 = bucket_index[b0]
-        by_u = bucket_by_u[b0]
-        b_next5 = sorted_buckets[idx0 + 1] if (idx0 + 1) < len(sorted_buckets) and (sorted_buckets[idx0 + 1] - b0) <= 600 else None
-        horizon_idx: Dict[int, Tuple[int, int]] = {}
-        for h in (1, 2, 4, 8):
-            target = b0 + h * 3600
-            if target > end_ts:
-                continue
-            pos = bisect.bisect_left(sorted_buckets, target)
-            if pos < len(sorted_buckets) and sorted_buckets[pos] <= end_ts + 900 and (sorted_buckets[pos] - target) <= 900:
-                horizon_idx[h] = (pos, sorted_buckets[pos])
-        if not horizon_idx:
-            continue
+    expected_digest = compute_authoritative_report_digest(report)
+    if evidence_digest != expected_digest:
+        raise ValueError(
+            f"Authoritative report evidenceDigest mismatch: expected {expected_digest}, got {evidence_digest}"
+        )
 
-        for u, vmap in by_u.items():
-            if len(vmap) < 2:
-                continue
-            valid = []
-            all_frH = []
-            for v, rec in vmap.items():
-                bid, ask, mid, mark, idx_px, frH, frBps, intH, vol24, nxt, t0 = rec
-                all_frH.append(frH)
-                if vol24 < 1_000_000.0:
-                    continue
-                half_sp = ((ask - bid) / mid) * 10000.0 * 0.5
-                if half_sp > 40.0:
-                    continue
-                valid.append((v, rec, half_sp))
-            if len(valid) < 2:
-                continue
-            valid.sort(key=lambda x: x[1][5])
-            v_l, r_l, sp_l = valid[0]
-            v_s, r_s, sp_s = valid[-1]
-            if v_l == v_s:
-                continue
+    metrics = report.get("metrics")
+    cost_breakdown = report.get("costBreakdown")
+    if not isinstance(metrics, dict):
+        raise ValueError("Authoritative report missing 'metrics' object")
+    if not isinstance(cost_breakdown, dict):
+        raise ValueError("Authoritative report missing 'costBreakdown' object")
+    if metrics.get("grossAccountingBasis") != "pre_all_costs":
+        raise ValueError(
+            f"Authoritative report must declare grossAccountingBasis='pre_all_costs', "
+            f"got {metrics.get('grossAccountingBasis')!r}"
+        )
+    if cost_breakdown.get("coverage") != "complete":
+        raise ValueError(
+            f"Authoritative report costBreakdown.coverage must be 'complete', "
+            f"got {cost_breakdown.get('coverage')!r}"
+        )
 
-            gross_frH = r_s[5] - r_l[5]
-            gross24 = gross_frH * 24.0
-            if gross24 < 15.0:
-                continue
-            fee_taker_rt = 2.0 * (TAKER_BPS.get(v_l, 5.5) + TAKER_BPS.get(v_s, 5.5))
-            fee_maker_rt = 2.0 * (MAKER_BPS.get(v_l, 2.0) + MAKER_BPS.get(v_s, 2.0))
-            fee_hybrid_rt = 2.0 * (TAKER_BPS.get(v_l, 5.5) + MAKER_BPS.get(v_s, 2.0))
-            sum_half_sp = sp_l + sp_s
-            est_net24_taker = gross24 - (fee_taker_rt + 2.0 * sum_half_sp)
+    gross = metrics.get("grossReturnBps", metrics.get("preCostGrossBps"))
+    net = metrics.get("netReturnBps", metrics.get("meanNetBps"))
+    slip = metrics.get("realizedSlippageBps", cost_breakdown.get("slippageBps"))
+    fee = cost_breakdown.get("venueFeeBps")
+    total_cost = cost_breakdown.get("totalCostBps")
 
-            avg_mid = 0.5 * (r_s[2] + r_l[2])
-            mid_basis_bps = ((r_s[2] - r_l[2]) / avg_mid) * 10000.0
-            taker_entry_basis_bps = ((r_s[0] - r_l[1]) / (0.5 * (r_s[0] + r_l[1]))) * 10000.0
-            hrs_s = max(0.0, min(12.0, ((r_s[9] - b0) / 3600.0))) if r_s[9] and r_s[9] > b0 else 8.0
-            hrs_l = max(0.0, min(12.0, ((r_l[9] - b0) / 3600.0))) if r_l[9] and r_l[9] > b0 else 8.0
-            disp = statistics.pstdev(all_frH) if len(all_frH) >= 2 else 0.0
-            asym_settle = 1.0 if (0.05 < hrs_s <= 2.0 and (hrs_l > hrs_s + 0.25 or r_l[6] <= 1.0)) else 0.0
-            log_vol = math.log10(max(1.0, min(r_l[8], r_s[8])))
+    for name, val in (
+        ("grossReturnBps", gross),
+        ("netReturnBps", net),
+        ("realizedSlippageBps", slip),
+        ("venueFeeBps", fee),
+        ("totalCostBps", total_cost),
+    ):
+        if not _is_finite_number(val):
+            raise ValueError(f"Authoritative report missing finite numeric field '{name}'")
 
-            maker_fillable = False
-            short_maker_fillable = False
-            if b_next5 is not None:
-                nu = bucket_by_u[b_next5].get(u)
-                if nu and v_l in nu and v_s in nu:
-                    nl, ns = nu[v_l], nu[v_s]
-                    s_runaway = ((r_s[2] - ns[2]) / r_s[2]) * 10000.0 > 15.0
-                    l_runaway = ((nl[2] - r_l[2]) / r_l[2]) * 10000.0 > 15.0
-                    short_maker_fillable = not s_runaway
-                    maker_fillable = (not s_runaway) and (not l_runaway)
+    for non_neg_name in ("venueFeeBps", "slippageBps", "networkFeeBps", "rebalanceAmortizedBps"):
+        if non_neg_name in cost_breakdown and cost_breakdown[non_neg_name] is not None:
+            v = cost_breakdown[non_neg_name]
+            if not _is_finite_number(v) or float(v) < 0.0:
+                raise ValueError(f"costBreakdown.{non_neg_name} must be finite and >= 0, got {v!r}")
+    if float(slip) < 0.0:
+        raise ValueError(f"realizedSlippageBps must be >= 0, got {slip!r}")
 
-            feats = [
-                gross_frH, r_s[6], r_l[6], r_s[7] - r_l[7],
-                hrs_s, hrs_l, mid_basis_bps, taker_entry_basis_bps,
-                sum_half_sp, log_vol, disp, asym_settle,
-            ]
+    # Reconcile component sum and pre_all_costs identity using shared funding_cost_accounting
+    cb_slip = cost_breakdown.get("slippageBps", slip)
+    if not _is_finite_number(cb_slip) or abs(float(cb_slip) - float(slip)) > eps_bps:
+        raise ValueError(
+            f"realizedSlippageBps ({slip}) != costBreakdown.slippageBps ({cb_slip})"
+        )
 
-            outcomes: Dict[int, Dict[str, Any]] = {}
-            for h, (idx_end, b_end) in horizon_idx.items():
-                eu = bucket_by_u[b_end].get(u)
-                if not eu or v_l not in eu or v_s not in eu:
-                    continue
-                rl_e, rs_e = eu[v_l], eu[v_s]
-                acc_disc = 0.0
-                seen_l, seen_s = set(), set()
-                for ip in range(idx0, idx_end):
-                    ba, bb = sorted_buckets[ip], sorted_buckets[ip + 1]
-                    ua = bucket_by_u[ba].get(u)
-                    if ua and v_l in ua and v_s in ua:
-                        rla, rsa = ua[v_l], ua[v_s]
-                        if rla[9] and ba < rla[9] <= bb and int(rla[9]) not in seen_l:
-                            seen_l.add(int(rla[9]))
-                            acc_disc -= rla[6]
-                        if rsa[9] and ba < rsa[9] <= bb and int(rsa[9]) not in seen_s:
-                            seen_s.add(int(rsa[9]))
-                            acc_disc += rsa[6]
+    component_sum = 0.0
+    for key in ("venueFeeBps", "slippageBps", "networkFeeBps", "rebalanceAmortizedBps", "financingBps"):
+        if key in cost_breakdown and cost_breakdown[key] is not None:
+            val = cost_breakdown[key]
+            if not _is_finite_number(val):
+                raise ValueError(f"costBreakdown.{key} must be finite, got {val!r}")
+            component_sum += float(val)
+    if abs(component_sum - float(total_cost)) > eps_bps:
+        raise ValueError(
+            f"costBreakdown component sum ({component_sum:.4f}) != totalCostBps ({float(total_cost):.4f})"
+        )
+    if abs((float(gross) - float(total_cost)) - float(net)) > eps_bps:
+        raise ValueError(
+            f"pre_all_costs identity violation: gross({float(gross):.4f}) - totalCost({float(total_cost):.4f}) "
+            f"!= net({float(net):.4f})"
+        )
 
-                taker_acc = compute_leg_trade_accounting(
-                    mode="taker",
-                    acc_disc_bps=acc_disc,
-                    mid_l_0=r_l[2], mid_l_end=rl_e[2],
-                    mid_s_0=r_s[2], mid_s_end=rs_e[2],
-                    ask_l_0=r_l[1], bid_l_end=rl_e[0],
-                    bid_s_0=r_s[0], ask_s_end=rs_e[1],
-                    venue_fee_rt_bps=fee_taker_rt,
-                    sum_half_sp_bps=sum_half_sp,
-                )
-                maker_acc = compute_leg_trade_accounting(
-                    mode="maker",
-                    acc_disc_bps=acc_disc,
-                    mid_l_0=r_l[2], mid_l_end=rl_e[2],
-                    mid_s_0=r_s[2], mid_s_end=rs_e[2],
-                    venue_fee_rt_bps=fee_maker_rt,
-                )
-                hybrid_acc = compute_leg_trade_accounting(
-                    mode="hybrid",
-                    acc_disc_bps=acc_disc,
-                    mid_l_0=r_l[2], mid_l_end=rl_e[2],
-                    mid_s_0=r_s[2], mid_s_end=rs_e[2],
-                    ask_l_0=r_l[1], bid_l_end=rl_e[0],
-                    venue_fee_rt_bps=fee_hybrid_rt,
-                    sp_l_bps=sp_l,
-                )
-                outcomes[h] = {
-                    "b_end": b_end,
-                    "acc_disc": acc_disc,
-                    "taker": taker_acc,
-                    "maker": maker_acc,
-                    "hybrid": hybrid_acc,
-                }
+    # Also verify optional armSummaries if provided by the authoritative Monday service
+    arm_summaries = report.get("armSummaries")
+    if arm_summaries is not None:
+        if not isinstance(arm_summaries, dict):
+            raise ValueError("armSummaries must be a mapping when provided")
+        for arm_name, summary in arm_summaries.items():
+            if not isinstance(summary, dict):
+                raise ValueError(f"armSummaries[{arm_name!r}] must be a dict")
+            verify_summary_accounting_identity(summary, eps_bps=eps_bps)
 
-            if outcomes:
-                cands.append({
-                    "b0": b0, "u": u, "is_synth": u.upper() in SYNTHETIC_EQUITY_DENY,
-                    "v_l": v_l, "v_s": v_s, "est_net24_taker": est_net24_taker,
-                    "short_frBps": r_s[6], "hrs_s": hrs_s, "mid_basis_bps": mid_basis_bps,
-                    "taker_entry_basis_bps": taker_entry_basis_bps, "sum_half_sp": sum_half_sp,
-                    "maker_fillable": maker_fillable, "short_maker_fillable": short_maker_fillable,
-                    "feats": feats, "outcomes": outcomes,
-                })
-    return cands
-
-
-def evaluate_arm(cands: List[Dict[str, Any]], arm_name: str, model_bundle: Dict[str, Any]) -> Dict[str, Any]:
-    by_b0: Dict[int, List[Dict[str, Any]]] = {}
-    for c in cands:
-        by_b0.setdefault(c["b0"], []).append(c)
-
-    mean = model_bundle["scalerMean"]
-    std = model_bundle["scalerStd"]
-    ridge_w = model_bundle["ridge"]["weights"]
-    ridge_b = model_bundle["ridge"]["bias"]
-    mlp_m2 = model_bundle["mlpEnsemble"]
-    mlp_hyb = model_bundle.get("mlpHybridEnsemble", mlp_m2)
-    mlp_m1 = model_bundle.get("mlpFast1hEnsemble", mlp_m2)
-    arm_cfg = model_bundle.get("armConfigs", {}).get(arm_name, {})
-
-    trade_records: List[Dict[str, Any]] = []
-    locked_until: Dict[str, int] = {}
-    mode = "taker"
-    h = 8
-
-    for b0 in sorted(by_b0.keys()):
-        cohort = by_b0[b0]
-        scored = []
-        for c in cohort:
-            u = c["u"]
-            if locked_until.get(u, 0) > b0:
-                continue
-            if arm_name == "Arm0_Unguided_Taker_8h":
-                h, mode = 8, "taker"
-                if 8 in c["outcomes"] and c["est_net24_taker"] >= 30.0:
-                    scored.append((c["est_net24_taker"], c))
-            elif arm_name == "H1_PreSettle_BasisGated_Taker_2h":
-                h, mode = 2, "taker"
-                if not c["is_synth"] and 2 in c["outcomes"] and 0.15 <= c["hrs_s"] <= 1.75 and c["short_frBps"] >= 18.0 and c["taker_entry_basis_bps"] >= -12.0:
-                    scored.append((c["short_frBps"] + 0.5 * c["taker_entry_basis_bps"], c))
-            elif arm_name == "H2_PreSettle_PostOnly_Maker_2h":
-                h, mode = 2, "maker"
-                if not c["is_synth"] and 2 in c["outcomes"] and c["maker_fillable"] and 0.15 <= c["hrs_s"] <= 2.0 and c["short_frBps"] >= 12.0 and c["mid_basis_bps"] >= -8.0 and c["sum_half_sp"] <= 20.0:
-                    scored.append((c["short_frBps"] + 0.3 * c["mid_basis_bps"] - c["sum_half_sp"], c))
-            elif arm_name == "H4_Ridge_Calibrated_Maker_2h":
-                h, mode = 2, "maker"
-                if not c["is_synth"] and 2 in c["outcomes"] and c["maker_fillable"] and c["sum_half_sp"] <= 22.0:
-                    xn = [(c["feats"][i] - mean[i]) / std[i] for i in range(len(mean))]
-                    pred = sum(xn[i] * ridge_w[i] for i in range(len(xn))) + ridge_b
-                    if pred >= float(arm_cfg.get("predThresholdBps", 3.0)):
-                        scored.append((pred, c))
-            elif arm_name == "H5_PyTorch_GatedMLP_CUDA_Maker_2h":
-                h, mode = 2, "maker"
-                if not c["is_synth"] and 2 in c["outcomes"] and c["maker_fillable"] and c["sum_half_sp"] <= 24.0:
-                    xn = [(c["feats"][i] - mean[i]) / std[i] for i in range(len(mean))]
-                    preds = [mlp_predict_one(xn, sd) for sd in mlp_m2]
-                    pm = sum(preds) / len(preds)
-                    ps = statistics.pstdev(preds) if len(preds) > 1 else 0.0
-                    if pm >= float(arm_cfg.get("predThresholdBps", 3.0)) and ps <= float(arm_cfg.get("maxEnsembleStdBps", 14.0)):
-                        scored.append((pm - 0.25 * ps, c))
-            elif arm_name == "H6_PyTorch_GatedMLP_Hybrid_1Maker1Taker_2h":
-                h, mode = 2, "hybrid"
-                if not c["is_synth"] and 2 in c["outcomes"] and c["short_maker_fillable"] and c["sum_half_sp"] <= 24.0:
-                    xn = [(c["feats"][i] - mean[i]) / std[i] for i in range(len(mean))]
-                    preds = [mlp_predict_one(xn, sd) for sd in mlp_hyb]
-                    pm = sum(preds) / len(preds)
-                    ps = statistics.pstdev(preds) if len(preds) > 1 else 0.0
-                    if pm >= float(arm_cfg.get("predThresholdBps", 3.0)) and ps <= float(arm_cfg.get("maxEnsembleStdBps", 14.0)):
-                        scored.append((pm - 0.25 * ps, c))
-            elif arm_name == "H7_PyTorch_GatedMLP_FastSettle_Maker_1h":
-                h, mode = 1, "maker"
-                if not c["is_synth"] and 1 in c["outcomes"] and c["maker_fillable"] and 0.10 <= c["hrs_s"] <= 0.95 and c["sum_half_sp"] <= 24.0:
-                    xn = [(c["feats"][i] - mean[i]) / std[i] for i in range(len(mean))]
-                    preds = [mlp_predict_one(xn, sd) for sd in mlp_m1]
-                    pm = sum(preds) / len(preds)
-                    ps = statistics.pstdev(preds) if len(preds) > 1 else 0.0
-                    if pm >= float(arm_cfg.get("predThresholdBps", 2.0)) and ps <= float(arm_cfg.get("maxEnsembleStdBps", 14.0)):
-                        scored.append((pm - 0.25 * ps, c))
-
-        scored.sort(key=lambda x: x[0], reverse=True)
-        top_k = int(arm_cfg.get("topKPerCohort", 3))
-        for _, c in scored[:top_k]:
-            out = c["outcomes"][h]
-            acc = dict(out[mode])
-            acc["symbol"] = c["u"]
-            trade_records.append(acc)
-            locked_until[c["u"]] = int(out["b_end"])
-
-    summary = summarize_trades_accounting(trade_records, symbol_key="symbol")
-    verify_summary_accounting_identity(summary)
-    return summary
-
-
-def main() -> None:
-    req = json.loads(sys.stdin.read())
-    start_ts = parse_ts(req["holdoutStart"])
-    end_ts = parse_ts(req["holdoutEnd"])
-    if start_ts is None or end_ts is None or start_ts >= end_ts:
-        raise ValueError("Invalid holdoutStart / holdoutEnd")
-
-    with open(req["modelJsonPath"], "r", encoding="utf-8") as f:
-        model_bundle = json.load(f)
-
-    rows, bucket_by_u = load_holdout_buckets(req["lakeDir"], start_ts, end_ts)
-    sorted_buckets = sorted(bucket_by_u.keys())
-    bucket_index = {b: i for i, b in enumerate(sorted_buckets)}
-    cands = extract_candidates(bucket_by_u, sorted_buckets, bucket_index, start_ts, end_ts)
-
-    selected_arm = model_bundle["selectedWinnerArm"]
-    ctrl = evaluate_arm(cands, "Arm0_Unguided_Taker_8h", model_bundle)
-    win = evaluate_arm(cands, selected_arm, model_bundle)
-
-    target_thr = float(req.get("targetThresholdBps", 5.0))
-    min_trades = int(req.get("minHoldoutTrades", 10))
-    beats_ctrl = win["meanNetBps"] > ctrl["meanNetBps"]
-    passes = win["tradeCount"] >= min_trades and win["meanNetBps"] >= target_thr and beats_ctrl
-    conclusion = "meets_objectives" if passes else ("inconclusive" if win["tradeCount"] < min_trades else "does_not_meet")
-
-    verdict_core = {
-        "protocolVersion": "monday.eval.v3.6",
-        "grossAccountingBasis": "pre_all_costs",
-        "selectedArm": selected_arm,
-        "holdoutStart": req["holdoutStart"],
-        "holdoutEnd": req["holdoutEnd"],
-        "rowsRead": rows,
-        "candidates": len(cands),
-        "controlArm0": ctrl,
-        "winnerArm": win,
-        "beatsUnguidedControl": beats_ctrl,
-        "deltaVsControlBps": round(win["meanNetBps"] - ctrl["meanNetBps"], 4),
+    return {
+        "ok": True,
+        "producer": producer,
+        "reportId": report["reportId"],
+        "studyRef": report["studyRef"],
+        "splitRef": report["splitRef"],
+        "protocolVersion": report["protocolVersion"],
         "conclusion": conclusion,
+        "evidenceDigest": evidence_digest,
+        "grossAccountingBasis": "pre_all_costs",
     }
-    verdict_core["sealedEvaluationHash"] = hashlib.sha256(
-        json.dumps(verdict_core, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    ).hexdigest()
-    print(json.dumps(verdict_core))
+
+
+def consume_authoritative_monday_report(report: Dict[str, Any]) -> Dict[str, Any]:
+    """Verify an authoritative Monday report and return a sanitized Ontology projection payload."""
+    verified = verify_authoritative_monday_report(report)
+    sanitized_metrics = strip_sealed_leakage_from_log(dict(report["metrics"]))
+    sanitized_cost = strip_sealed_leakage_from_log(dict(report["costBreakdown"]))
+    markings = list(report.get("markings") or [])
+    data_classification = report.get("dataClassification") or {
+        "sensitivity": "RESTRICTED" if markings else "INTERNAL",
+        "compartments": list(markings),
+    }
+
+    projection = {
+        "key": verified["reportId"],
+        "reportId": verified["reportId"],
+        "title": str(report.get("title") or f"Authoritative Monday Report ({verified['reportId']})"),
+        "producer": verified["producer"],
+        "studyRef": verified["studyRef"],
+        "splitRef": verified["splitRef"],
+        "protocolVersion": verified["protocolVersion"],
+        "evaluatorRole": str(report.get("evaluatorRole") or "independent-evaluator"),
+        "metrics": sanitized_metrics,
+        "costBreakdown": sanitized_cost,
+        "conclusion": verified["conclusion"],
+        "evidenceDigest": verified["evidenceDigest"],
+        "dataClassification": data_classification,
+        "markings": markings,
+    }
+    if report.get("programRef"):
+        projection["programRef"] = str(report["programRef"])
+    if report.get("restatesReportId"):
+        projection["restatesReportId"] = str(report["restatesReportId"])
+    return strip_sealed_leakage_from_log(projection)
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    raw_args = list(sys.argv[1:] if argv is None else argv)
+    for forbidden_flag in ("--lake-dir", "--model-json", "--holdout-shards"):
+        if any(a == forbidden_flag or a.startswith(f"{forbidden_flag}=") for a in raw_args):
+            print(
+                f"ERROR: {forbidden_flag} is forbidden; raw holdout evaluation belongs exclusively in proerror77/monday (AGENTS.md Authority).",
+                file=sys.stderr,
+            )
+            return 2
+
+    parser = argparse.ArgumentParser(
+        description="Consume and verify an authoritative proerror77/monday EvaluationReport JSON (zero raw holdout shard reads).",
+    )
+    parser.add_argument(
+        "--authoritative-report",
+        default="-",
+        help="Path to authoritative proerror77/monday report JSON, or '-' to read from stdin.",
+    )
+    args = parser.parse_args(raw_args)
+
+    try:
+        if args.authoritative_report == "-":
+            raw_text = sys.stdin.read()
+        else:
+            with open(args.authoritative_report, "r", encoding="utf-8") as fh:
+                raw_text = fh.read()
+        if not raw_text.strip():
+            raise ValueError("Missing authoritative Monday report JSON input")
+        report = json.loads(raw_text)
+        projection = consume_authoritative_monday_report(report)
+    except Exception as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+
+    print(json.dumps(projection, sort_keys=True, ensure_ascii=False))
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

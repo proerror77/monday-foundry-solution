@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for quarantine.py and versioned funding-outerloop-holdout-eval.py."""
 import importlib.util
+import json
 import os
 import unittest
 
@@ -123,50 +124,79 @@ class TestQuarantineAndFixedHoldoutEval(unittest.TestCase):
         # Clean pre-Sep-30 unsealed window -> MUST pass!
         assert_no_contaminated_split_window("2026-06-01T00:00:00.000Z", "2026-09-29T23:00:00.000Z", purge_gap_seconds=259200)
 
-    def test_fixed_holdout_eval_emits_pre_all_costs_summary(self):
+    def test_authoritative_monday_report_consumer_rejects_raw_shards_and_verifies_valid_report(self):
         mod = _load_holdout_eval()
-        # Synthetic 2-venue 10h bucket sequence -> verify Arm0 taker & H2 maker emit exact pre_all_costs summary
-        bucket_by_u = {}
-        t0 = 1766000000  # arbitrary epoch
-        for step in range(0, 120):  # 10 hours in 5-min buckets
-            b = t0 + step * 300
-            nxt_s = b + 1800 if step % 12 < 6 else b + 5400
-            nxt_l = b + 21600
-            bucket_by_u[b] = {
-                "TESTUSDT": {
-                    # long leg: low funding, 5 bps half-spread
-                    "binance": (99.95, 100.05, 100.0, 100.0, 100.0, 0.2, 1.6, 8.0, 5_000_000.0, nxt_l, float(b)),
-                    # short leg: high funding, 6 bps half-spread
-                    "bybit": (99.94, 100.06, 100.0, 100.0, 100.0, 4.0, 32.0, 8.0, 5_000_000.0, nxt_s, float(b)),
-                }
-            }
-        sorted_buckets = sorted(bucket_by_u.keys())
-        bucket_index = {b: i for i, b in enumerate(sorted_buckets)}
-        cands = mod.extract_candidates(bucket_by_u, sorted_buckets, bucket_index, t0, t0 + 110 * 300)
-        self.assertGreater(len(cands), 0)
 
-        dummy_model = {
-            "scalerMean": [0.0] * 12,
-            "scalerStd": [1.0] * 12,
-            "ridge": {"weights": [0.0] * 12, "bias": 0.0},
-            "mlpEnsemble": [],
-            "armConfigs": {"Arm0_Unguided_Taker_8h": {"topKPerCohort": 3}, "H2_PreSettle_PostOnly_Maker_2h": {"topKPerCohort": 3}},
+        # 1. Raw holdout shard evaluator functions MUST NOT exist in this repository (AGENTS.md Authority)
+        self.assertFalse(hasattr(mod, "load_holdout_buckets"))
+        self.assertFalse(hasattr(mod, "evaluate_arm"))
+
+        # 2. Raw lakeDir / shard evaluation payloads MUST fail closed
+        with self.assertRaises(ValueError):
+            mod.consume_authoritative_monday_report({
+                "lakeDir": "/tmp/fake-holdout-lake",
+                "holdoutStart": "2026-12-22T00:00:00Z",
+                "holdoutEnd": "2026-12-23T00:00:00Z",
+            })
+        self.assertEqual(mod.main(["--lake-dir", "/tmp/fake-holdout-lake"]), 2)
+
+        # 3. Valid authoritative proerror77/monday report passes digest & pre_all_costs verification and strips leakage keys
+        valid_report = {
+            "producer": "proerror77/monday",
+            "reportId": "src:eval:monday-authoritative-r1-h5",
+            "title": "Authoritative Monday Funding R1 H5 Inner-Dev Report",
+            "studyRef": "gov:study:funding-carry-outerloop-20261223t063011z",
+            "splitRef": "src:split:funding-outerloop-20261223t063011z:inner-dev",
+            "protocolVersion": "monday.eval.v3.6",
+            "evaluatorRole": "independent-evaluator",
+            "conclusion": "meets_objectives",
+            "metrics": {
+                "tradeCount": 15,
+                "winRate": 0.6,
+                "grossAccountingBasis": "pre_all_costs",
+                "grossReturnBps": 48.1104,
+                "realizedSlippageBps": 2.0,
+                "netReturnBps": 38.1104,
+                "meanNetBps": 38.1104,
+                "maxDrawdownPct": 0.3464,
+                "independentHoldoutSummary": {"mustBeStripped": True},
+            },
+            "costBreakdown": {
+                "venueFeeBps": 8.0,
+                "slippageBps": 2.0,
+                "totalCostBps": 10.0,
+                "coverage": "complete",
+            },
+            "dataClassification": {"sensitivity": "INTERNAL", "compartments": []},
+            "markings": [],
         }
-        arm0 = mod.evaluate_arm(cands, "Arm0_Unguided_Taker_8h", dummy_model)
-        self.assertEqual(arm0["grossAccountingBasis"], "pre_all_costs")
-        self.assertGreater(arm0["tradeCount"], 0)
-        # Realized OB spread crossing is ~22 bps (NOT hardcoded 4.0!)
-        self.assertGreater(arm0["realizedSlippageBps"], 20.0)
-        self.assertAlmostEqual(
-            arm0["grossReturnBps"] - arm0["totalCostBps"],
-            arm0["netReturnBps"],
-            places=3,
-        )
-        h2 = mod.evaluate_arm(cands, "H2_PreSettle_PostOnly_Maker_2h", dummy_model)
-        self.assertEqual(h2["grossAccountingBasis"], "pre_all_costs")
-        self.assertGreater(h2["tradeCount"], 0)
-        self.assertAlmostEqual(h2["realizedSlippageBps"], 2.0, places=4)
-        self.assertAlmostEqual(h2["grossReturnBps"] - h2["totalCostBps"], h2["netReturnBps"], places=3)
+        valid_report["evidenceDigest"] = mod.compute_authoritative_report_digest(valid_report)
+        proj = mod.consume_authoritative_monday_report(valid_report)
+        self.assertEqual(proj["producer"], "proerror77/monday")
+        self.assertEqual(proj["metrics"]["grossAccountingBasis"], "pre_all_costs")
+        self.assertEqual(proj["evidenceDigest"], valid_report["evidenceDigest"])
+        self.assertNotIn("independentHoldoutSummary", proj["metrics"])
+
+        # 4. Non-Monday producer MUST fail closed
+        bad_producer = dict(valid_report, producer="local-script")
+        bad_producer["evidenceDigest"] = mod.compute_authoritative_report_digest(bad_producer)
+        with self.assertRaises(ValueError):
+            mod.consume_authoritative_monday_report(bad_producer)
+
+        # 5. Missing or tampered evidenceDigest MUST fail closed
+        tampered = dict(valid_report, evidenceDigest="0" * 64)
+        with self.assertRaises(ValueError):
+            mod.consume_authoritative_monday_report(tampered)
+        missing_digest = {k: v for k, v in valid_report.items() if k != "evidenceDigest"}
+        with self.assertRaises(ValueError):
+            mod.consume_authoritative_monday_report(missing_digest)
+
+        # 6. Broken pre_all_costs identity MUST fail closed
+        bad_cost = json.loads(json.dumps(valid_report))
+        bad_cost["metrics"]["grossReturnBps"] = 46.1104  # post_slippage double-deducted gross!
+        bad_cost["evidenceDigest"] = mod.compute_authoritative_report_digest(bad_cost)
+        with self.assertRaises(ValueError):
+            mod.consume_authoritative_monday_report(bad_cost)
 
 
 if __name__ == "__main__":

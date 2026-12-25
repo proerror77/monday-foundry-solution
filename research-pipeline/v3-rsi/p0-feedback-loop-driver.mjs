@@ -686,7 +686,7 @@ export async function runIsolatedP0FeedbackLoopProof({
           evaluationReportRef: evalMissingSplitId,
           splitRef: splitR1Dev,
           observedAt: negObsAt,
-          evidence: 'live_readonly',
+          evidence: 'synthetic',
           metrics: { meanNetBps: 38.1104, maxDrawdownPct: 0.3464 },
         },
       },
@@ -701,7 +701,7 @@ export async function runIsolatedP0FeedbackLoopProof({
           evaluationReportRef: evalR1Id,
           splitRef: splitR1Dev,
           observedAt: negObsAt,
-          evidence: 'live_readonly',
+          evidence: 'synthetic',
           metrics: { meanNetBps: 99.0, maxDrawdownPct: 0.01 },
         },
       },
@@ -975,6 +975,7 @@ export async function runIsolatedP0FeedbackLoopProof({
       title,
       studyRef: extra.studyRef ?? studyR1Id,
       ...(splitRef ? { splitRef } : {}),
+      ...(extra.restatesReportId ? { restatesReportId: extra.restatesReportId } : {}),
       conclusion: 'meets_objectives',
       evaluatorRole: 'independent-evaluator',
       protocolVersion: 'monday.eval.v3.6',
@@ -1024,6 +1025,19 @@ export async function runIsolatedP0FeedbackLoopProof({
       }),
       makeNegEval('src:eval:p0-neg-partial-cost', 'Partial costBreakdown Report Must Not Move Bandit', splitR1Dev, {
         costBreakdown: { venueFeeBps: 8.0, slippageBps: 2.0, totalCostBps: 10.0, coverage: 'partial' },
+      }),
+      // Thread 3: Excluded restatements pointing restatesReportId at clean evalR1Id MUST NOT suppress evalR1Id!
+      makeNegEval('src:eval:p0-neg-sealed-restatement', 'Sealed Restatement Must Not Suppress Clean Original', splitR1Dev, {
+        sealed: true,
+        restatesReportId: evalR1Id,
+      }),
+      makeNegEval('src:eval:p0-neg-partial-restatement', 'Broken-Cost Restatement Must Not Suppress Clean Original', splitR1Dev, {
+        restatesReportId: evalR1Id,
+        costBreakdown: { venueFeeBps: 8.0, slippageBps: 2.0, totalCostBps: 10.0, coverage: 'partial' },
+      }),
+      makeNegEval('src:eval:p0-neg-wrong-lineage-restatement', 'Mismatched-Lineage Restatement Must Not Suppress Clean Original', splitR2Dev, {
+        studyRef: studyR2Id,
+        restatesReportId: evalR1Id,
       }),
     ],
   });
@@ -1347,6 +1361,9 @@ export async function runIsolatedP0FeedbackLoopProof({
         'sealed_holdout_split_and_report',
         'legacy_post_slippage_report',
         'partial_cost_breakdown_report',
+        'sealed_restatement_attempting_original_suppression',
+        'broken_cost_restatement_attempting_original_suppression',
+        'mismatched_lineage_restatement_attempting_original_suppression',
         'derived_sealed_summary_directive',
         'unlinked_strategy_b_paper_trading_pnl_observation',
       ],

@@ -129,6 +129,16 @@ const MIN_PAIRED_CHALLENGER_TSTAT_GUARD = 2.0;
 const MAX_CHALLENGER_DD_RATIO_GUARD = 1.2;
 const COST_IDENTITY_EPSILON_BPS_GUARD = 0.01;
 const DEFAULT_PURGE_GAP_SECONDS_GUARD = 28800;
+// Push marking exclusion into SQL BEFORE rows enter an Action's read context so:
+//   (1) No Action write guard reads SEALED_HOLDOUT or FOLD_VALIDATION rows (AGENTS.md Authority rule), and
+//   (2) High-privilege principals holding SEALED_HOLDOUT/FOLD_VALIDATION clearance never MAC-taint unmarked writes.
+const UNMARKED_SQL_FILTER_GUARD = {
+  op: 'all',
+  predicates: [
+    { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'SEALED_HOLDOUT' } },
+    { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'FOLD_VALIDATION' } },
+  ],
+};
 const HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD = new Set([
   'src:split:funding-outerloop-20261224t014550z:inner-dev',
   'src:split:funding-outerloop-20261225t014602z:inner-dev',
@@ -136,19 +146,32 @@ const HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD = new Set([
   'src:split:r31-val-30d-oct',
   'src:split:r31-inner-dev-dec1-7',
 ]);
+// Non-sensitive static registry of historical protected & contaminated temporal windows (parity with quarantine.mjs).
+// Enforces overlap and purge-gap protection WITHOUT reading any SEALED_HOLDOUT or FOLD_VALIDATION rows in Action guards.
 const HISTORICAL_CONTAMINATED_WINDOWS_GUARD = [
-  { splitId: 'src:split:funding-outerloop-20261224t014550z:inner-dev', datasetFamily: 'monday.funding_lake.v1', rangeFrom: '2026-12-20T21:43:56.103Z', rangeTo: '2026-12-22T07:43:56.103Z' },
-  { splitId: 'src:split:funding-outerloop-20261225t014602z:inner-dev', datasetFamily: 'monday.funding_lake.v1', rangeFrom: '2026-12-21T09:43:49.109Z', rangeTo: '2026-12-23T01:43:49.109Z' },
-  { splitId: 'src:split:r31-oos-30d-nov', datasetFamily: 'monday.bybit_1m_183d.v1', rangeFrom: '2026-11-01T00:00:00.000Z', rangeTo: '2026-11-30T22:55:00.000Z' },
-  { splitId: 'src:split:r31-val-30d-oct', datasetFamily: 'monday.bybit_1m_183d.v1', rangeFrom: '2026-09-30T00:00:00.000Z', rangeTo: '2026-10-31T00:00:00.000Z' },
-  { splitId: 'src:split:r31-inner-dev-dec1-7', datasetFamily: 'monday.bybit_1m_dec1_7.v1', rangeFrom: '2026-12-01T00:00:00.000Z', rangeTo: '2026-12-07T14:00:00.000Z' },
+  // Historical FOLD_VALIDATION / contaminated windows
+  { splitId: 'src:split:r31-val-30d-oct', datasetFamily: 'monday.bybit_1m_183d.v1', rangeFrom: '2026-09-30T00:00:00.000Z', rangeTo: '2026-10-31T00:00:00.000Z', enforcePurgeGap: false },
+  { splitId: 'src:split:r31-oos-30d-nov', datasetFamily: 'monday.bybit_1m_183d.v1', rangeFrom: '2026-11-01T00:00:00.000Z', rangeTo: '2026-11-30T22:55:00.000Z', enforcePurgeGap: false },
+  { splitId: 'src:split:r31-inner-dev-dec1-7', datasetFamily: 'monday.bybit_1m_dec1_7.v1', rangeFrom: '2026-12-01T00:00:00.000Z', rangeTo: '2026-12-07T14:00:00.000Z', enforcePurgeGap: false },
+  { splitId: 'src:split:funding-outerloop-20261224t014550z:inner-dev', datasetFamily: 'monday.funding_lake.v1', rangeFrom: '2026-12-20T21:43:56.103Z', rangeTo: '2026-12-22T07:43:56.103Z', enforcePurgeGap: false },
+  { splitId: 'src:split:funding-outerloop-20261225t014602z:inner-dev', datasetFamily: 'monday.funding_lake.v1', rangeFrom: '2026-12-21T09:43:49.109Z', rangeTo: '2026-12-23T01:43:49.109Z', enforcePurgeGap: false },
+  // Historical holdout & sealed_holdout windows (with purge gap enforcement)
+  { splitId: 'src:research:split:oi-vol:holdout', datasetFamily: 'monday.binance_5m_oi_vol.v1', rangeFrom: '2026-11-01T00:00:00.000Z', rangeTo: '2026-11-30T23:59:59.000Z', enforcePurgeGap: true },
+  { splitId: 'gov:split:dec-2026-sealed-holdout', datasetFamily: null, rangeFrom: '2026-12-08T00:00:00.000Z', rangeTo: '2026-12-15T23:59:59.000Z', enforcePurgeGap: true },
+  { splitId: 'src:research:split:r30-l2:holdout', datasetFamily: 'monday.bybit_l2_ofp.v1', rangeFrom: '2026-12-08T00:00:00.000Z', rangeTo: '2026-12-31T23:59:59.000Z', enforcePurgeGap: true },
+  { splitId: 'src:research:split:r30-ofp:holdout', datasetFamily: 'monday.bybit_l2_ofp.v1', rangeFrom: '2026-12-08T00:00:00.000Z', rangeTo: '2026-12-31T23:59:59.000Z', enforcePurgeGap: true },
+  { splitId: 'src:split:r31-sealed-holdout-dec08-15', datasetFamily: 'monday.bybit_1m_183d.v1', rangeFrom: '2026-12-08T00:00:00.000Z', rangeTo: '2026-12-15T04:00:00.000Z', enforcePurgeGap: true },
+  { splitId: 'src:split:funding-outerloop-20261223t063011z:sealed-holdout', datasetFamily: 'monday.funding_lake.v1', rangeFrom: '2026-12-22T02:28:47.439Z', rangeTo: '2026-12-23T06:28:47.439Z', enforcePurgeGap: true },
+  { splitId: 'src:split:funding-outerloop-20261223t104617z:sealed-holdout', datasetFamily: 'monday.funding_lake.v1', rangeFrom: '2026-12-22T04:44:48.708Z', rangeTo: '2026-12-23T10:44:48.708Z', enforcePurgeGap: true },
+  { splitId: 'src:split:funding-outerloop-20261224t014550z:sealed-holdout', datasetFamily: 'monday.funding_lake.v1', rangeFrom: '2026-12-22T15:43:56.103Z', rangeTo: '2026-12-24T01:43:56.103Z', enforcePurgeGap: true },
+  { splitId: 'src:split:funding-outerloop-20261225t014602z:sealed-holdout', datasetFamily: 'monday.funding_lake.v1', rangeFrom: '2026-12-23T09:43:49.109Z', rangeTo: '2026-12-25T01:43:49.109Z', enforcePurgeGap: true },
 ];
 const QUARANTINED_DIRECTIVE_IDS_GUARD = new Set([
   'gov:dir:funding-outerloop-20261223t063011z',
   'gov:dir:funding-outerloop-20261225t014602z',
 ]);
 const CONTAMINATED_REFS_RE_GUARD = /(?:funding-outerloop-20261224t014550z|funding-outerloop-20261225t014602z|funding-carry-outerloop-20261224t014550z|funding-carry-outerloop-20261225t014602z|r31-oos-30d-nov|r31-val-30d-oct|r31-inner-dev-dec1-7)/i;
-const SEALED_LEAKAGE_TEXT_RE_GUARD = /(?:independentHoldoutSummary|sealed-holdout|SEALED_HOLDOUT|FOLD_VALIDATION|deltaVsControlBps|independent_val|独立盲测[\s\S]{0,80}(?:差值=|bps)|较无引导对照组差值)/i;
+const SEALED_LEAKAGE_TEXT_RE_GUARD = /(?:independentHoldoutSummary|sealed-holdout|SEALED_HOLDOUT|FOLD_VALIDATION|deltaVsControlBps|independent_val|(?:src|gov):(?:eval|split):[^\s,;)'"]*(?:sealed|holdout|fold[-_]?val)|独立盲测[\s\S]{0,80}(?:差值=|bps)|较无引导对照组差值)/i;
 const PROTECTED_SPLIT_ROLES_GUARD = new Set(['holdout', 'sealed_holdout', 'validation']);
 
 function hasRestrictedMarkingGuard(props) {
@@ -206,7 +229,7 @@ function splitWindowViolatesHoldoutGuard(
   if (checkContaminated) {
     for (const cw of HISTORICAL_CONTAMINATED_WINDOWS_GUARD) {
       if (excludeSplitId && cw.splitId === excludeSplitId) continue;
-      if (checkWindow(cw.rangeFrom, cw.rangeTo, cw.datasetFamily, false)) {
+      if (checkWindow(cw.rangeFrom, cw.rangeTo, cw.datasetFamily, Boolean(cw.enforcePurgeGap))) {
         return true;
       }
     }
@@ -518,7 +541,11 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     if (hasUnresolvedReview(progReviews)) return false;
 
     const linkedEvals = await objects.follow(programRef, 'evaluations');
-    const queriedEvals = await queryAll(objects, { type: 'EvaluationReport', where: { programRef: mp.programRef } });
+    const queriedEvals = await queryAll(objects, {
+      type: 'EvaluationReport',
+      where: { programRef: mp.programRef },
+      filter: UNMARKED_SQL_FILTER_GUARD,
+    });
     const allEvals = [...linkedEvals, ...queriedEvals];
     const hasFailedEval = pp.sealedEvaluationConclusion === 'does_not_meet'
       || allEvals.some((e) => e.properties?.conclusion === 'does_not_meet');
@@ -668,9 +695,10 @@ export function createGuards({ machineryTransitions = {} } = {}) {
           return false;
         }
         if (combinedText && context?.objects) {
+          // Exclude SEALED_HOLDOUT / FOLD_VALIDATION rows in SQL BEFORE reading so privileged callers never MAC-taint unmarked directive writes
           const [evals, splits] = await Promise.all([
-            queryAll(context.objects, { type: 'EvaluationReport' }),
-            queryAll(context.objects, { type: 'ValidationSplit' }),
+            queryAll(context.objects, { type: 'EvaluationReport', filter: UNMARKED_SQL_FILTER_GUARD }),
+            queryAll(context.objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
           ]);
           const splitById = new Map(splits.map((sp) => [sp.ref?.id ?? sp.properties?.splitId, sp]));
           for (const sp of splits) {
@@ -719,8 +747,9 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       if (studyFamily && studyFamily !== reqFamily) return false;
 
       if (['train', 'inner_dev', 'validation'].includes(role)) {
+        // Exclude marked SEALED_HOLDOUT / FOLD_VALIDATION rows in SQL; historical sealed/fold windows are enforced via non-sensitive static registry
         const [allSplits, allStudies] = await Promise.all([
-          queryAll(objects, { type: 'ValidationSplit' }),
+          queryAll(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
           queryAll(objects, { type: 'Study' }),
         ]);
         const studyFamilyById = new Map();
@@ -774,7 +803,11 @@ export function createGuards({ machineryTransitions = {} } = {}) {
         if (rp.conclusion !== 'meets_objectives') return false;
       } else {
         const linkedEvals = await objects.follow(program, 'evaluations');
-        const queriedEvals = await queryAll(objects, { type: 'EvaluationReport', where: { programRef: program.id } });
+        const queriedEvals = await queryAll(objects, {
+          type: 'EvaluationReport',
+          where: { programRef: program.id },
+          filter: UNMARKED_SQL_FILTER_GUARD,
+        });
         const allEvals = [...linkedEvals, ...queriedEvals];
         reportDoc = allEvals.find((e) => e.properties?.conclusion === 'meets_objectives') ?? null;
       }
@@ -789,8 +822,8 @@ export function createGuards({ machineryTransitions = {} } = {}) {
         if (rp.studyRef) {
           const [allStudies, allSplits, allStudyEvals] = await Promise.all([
             queryAll(objects, { type: 'Study' }),
-            queryAll(objects, { type: 'ValidationSplit' }),
-            queryAll(objects, { type: 'EvaluationReport' }),
+            queryAll(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
+            queryAll(objects, { type: 'EvaluationReport', filter: UNMARKED_SQL_FILTER_GUARD }),
           ]);
           const studySnaps = new Map();
           const addSnap = (sid, raw) => {
@@ -1011,22 +1044,15 @@ export function createGuards({ machineryTransitions = {} } = {}) {
   async ProgramAddressesActiveDirectives({ addressedDirectiveRefs }, { objects }) {
     const addressed = new Set(addressedDirectiveRefs ?? []);
     // Push array exclusion into SQL filter so principals holding SEALED_HOLDOUT do not taint unmarked programs.
-    const unmarkedFilter = {
-      op: 'all',
-      predicates: [
-        { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'SEALED_HOLDOUT' } },
-        { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'FOLD_VALIDATION' } },
-      ],
-    };
     const [allDirectives, unmarkedSplits] = await Promise.all([
       queryAll(objects, {
         type: 'LearningDirective',
         where: { status: 'active' },
-        filter: unmarkedFilter,
+        filter: UNMARKED_SQL_FILTER_GUARD,
       }),
       queryAll(objects, {
         type: 'ValidationSplit',
-        filter: unmarkedFilter,
+        filter: UNMARKED_SQL_FILTER_GUARD,
       }),
     ]);
     const restrictedUnmarkedSplitIds = [];
@@ -1140,7 +1166,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     }
     if (toState === 'Executing' || toState === 'RunningOnCloud') {
       const [allSplits, allStudies] = await Promise.all([
-        queryAll(objects, { type: 'ValidationSplit' }),
+        queryAll(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
         queryAll(objects, { type: 'Study' }),
       ]);
       const studyFamilyById = new Map();
@@ -1288,7 +1314,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
         tryRead(objects, { type: 'Study', id: dp.studyRef }),
         tryRead(objects, { type: 'EvaluationReport', id: op.evaluationReportRef }),
         tryRead(objects, { type: 'ValidationSplit', id: op.splitRef }),
-        queryAll(objects, { type: 'ValidationSplit' }),
+        queryAll(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
         queryAll(objects, { type: 'Study' }),
       ]);
       if (!studyDoc || !evalDoc || !splitDoc) return false;

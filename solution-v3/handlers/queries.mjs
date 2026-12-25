@@ -381,16 +381,17 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
     eligibleStudyById.set(sid, st);
   }
 
-  // Track superseded v3.5 reports when a companion restated v3.6 report is present
-  const supersededReportIds = new Set();
+  // Pre-recall & pre-statistics filter on EvaluationReports (2-pass):
+  //   Pass 1: Evaluate EVERY report against marking, leak, lineage, split, and pre_all_costs cost-identity checks FIRST.
+  //   Pass 2: ONLY eligible, lineage-matching restatements may supersede their original report (an excluded/marked/broken
+  //           restatement MUST NEVER suppress a valid original report!).
+  const rawEvalById = new Map();
   for (const ev of allEvals) {
-    const restates = ev.properties?.restatesReportId;
-    if (typeof restates === 'string' && restates.trim()) supersededReportIds.add(restates.trim());
+    const eid = ev.ref?.id ?? ev.properties?.reportId;
+    if (eid) rawEvalById.set(eid, ev);
   }
 
-  // Pre-recall & pre-statistics filter on EvaluationReports
-  const eligibleReports = [];
-  const eligibleReportById = new Map();
+  const candidateEligibleReports = [];
   const rejectedReports = [];
   let excludedMarkedReportCount = 0;
 
@@ -401,10 +402,6 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
       excludedMarkedReportCount += 1;
       restrictedReferenceIds.add(eid);
       rejectedReports.push({ reportId: eid, reason: 'restricted_marking' });
-      continue;
-    }
-    if (supersededReportIds.has(eid)) {
-      rejectedReports.push({ reportId: eid, reason: 'superseded_by_restated_report' });
       continue;
     }
     const textBlob = [eid, ep.title, ep.protocolVersion, ep.restatementBasis].filter(Boolean).join('\n');
@@ -434,8 +431,53 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
       rejectedReports.push({ reportId: eid, reason: 'cost_identity_not_pre_all_costs_or_incomplete' });
       continue;
     }
-    eligibleReports.push({ report: ev, reportId: eid, splitRole: splitVerdict.role, study: eligibleStudyById.get(ep.studyRef) });
-    eligibleReportById.set(eid, { report: ev, reportId: eid, splitRole: splitVerdict.role, study: eligibleStudyById.get(ep.studyRef) });
+    candidateEligibleReports.push({ report: ev, reportId: eid, splitRole: splitVerdict.role, study: eligibleStudyById.get(ep.studyRef) });
+  }
+
+  // Pass 2: Validate restatement lineage BEFORE allowing it into eligibleReports OR suppressing its original report!
+  //   - A restatement targeting a missing/self/mismatched-lineage original is REJECTED itself and NEVER suppresses the original.
+  //   - ONLY an eligible, lineage-matching restatement supersedes its original report.
+  const supersededReportIds = new Set();
+  const rejectedRestatementIds = new Set();
+  for (const cand of candidateEligibleReports) {
+    const ep = cand.report.properties ?? {};
+    const restates = typeof ep.restatesReportId === 'string' && ep.restatesReportId.trim()
+      ? ep.restatesReportId.trim()
+      : null;
+    if (!restates) continue;
+    if (restates === cand.reportId) {
+      rejectedRestatementIds.add(cand.reportId);
+      rejectedReports.push({ reportId: cand.reportId, reason: 'invalid_self_restatement' });
+      continue;
+    }
+    const origDoc = rawEvalById.get(restates);
+    if (!origDoc) {
+      // Allow companion restatements when original was never ingested into this isolated store, ONLY if not self-ref;
+      // wait: if original IS absent, nothing to supersede, keep restatement only if it passed Pass 1.
+      continue;
+    }
+    const origProps = origDoc.properties ?? {};
+    // Require exact lineage match (studyRef, splitRef, and programRef when present on original) before admitting restatement or suppressing original!
+    if (!origProps.studyRef || ep.studyRef !== origProps.studyRef
+      || !origProps.splitRef || ep.splitRef !== origProps.splitRef
+      || (origProps.programRef && ep.programRef !== origProps.programRef)) {
+      rejectedRestatementIds.add(cand.reportId);
+      rejectedReports.push({ reportId: cand.reportId, reason: 'restatement_lineage_mismatch_with_original' });
+      continue;
+    }
+    supersededReportIds.add(restates);
+  }
+
+  const eligibleReports = [];
+  const eligibleReportById = new Map();
+  for (const cand of candidateEligibleReports) {
+    if (rejectedRestatementIds.has(cand.reportId)) continue;
+    if (supersededReportIds.has(cand.reportId)) {
+      rejectedReports.push({ reportId: cand.reportId, reason: 'superseded_by_eligible_restated_report' });
+      continue;
+    }
+    eligibleReports.push(cand);
+    eligibleReportById.set(cand.reportId, cand);
   }
 
   // Index DecisionObservations
@@ -2793,7 +2835,7 @@ export const queries = {
     };
   }),
 
-  MatchResearchDecision: scenarioSafe(async ({ policy, review }) => {
+  MatchResearchDecision: scenarioSafe(async ({ policy, review }, { objects } = {}) => {
     if (policy !== 'ResearchDecisionLoop') {
       return { matched: false };
     }
@@ -2810,33 +2852,122 @@ export const queries = {
     if (!matchedType) {
       return { matched: false };
     }
+
+    // Resolve unambiguous parent Study lineage across all changed research objects (Study, PlaybookProgram, EvaluationReport, ValidationSplit)
+    // using live Scenario `o.after` / `o.before` / `review.links` as well as authoritative base-graph read/follow.
+    // Fail closed (using strict decisionMatchResultSchema `{ matched: false, context: { reason } }`) on missing, ambiguous, or non-existent Study.
+    const resolvedStudyIds = new Set();
+    const directStudyIds = new Set();
+    const resolvedEvalIds = new Set();
+    const resolvedSplitIds = new Set();
+    const stagedLinks = Array.isArray(review?.links) ? review.links : [];
+    let missingParentOnResearchObj = false;
+
+    for (const o of objs) {
+      const oType = o.type ?? o.ref?.type;
+      const oId = o.id ?? o.ref?.id;
+      if (!oType || !oId) continue;
+
+      if (oType === 'Study') {
+        resolvedStudyIds.add(oId);
+        directStudyIds.add(oId);
+        continue;
+      }
+
+      if (oType === 'PlaybookProgram' || oType === 'EvaluationReport' || oType === 'ValidationSplit') {
+        if (oType === 'EvaluationReport') resolvedEvalIds.add(oId);
+        if (oType === 'ValidationSplit') resolvedSplitIds.add(oId);
+
+        let props = {
+          ...(o.before && typeof o.before === 'object' ? o.before : {}),
+          ...(o.properties && typeof o.properties === 'object' ? o.properties : {}),
+          ...(o.after && typeof o.after === 'object' ? o.after : {}),
+        };
+        if (!props.studyRef && objects) {
+          const doc = await tryRead(objects, { type: oType, id: oId });
+          if (doc?.properties) {
+            props = { ...(doc.properties), ...props };
+          }
+        }
+        const inlineStudyRef = typeof (props.studyRef ?? o.studyRef) === 'string' && (props.studyRef ?? o.studyRef).trim()
+          ? (props.studyRef ?? o.studyRef).trim()
+          : null;
+        if (inlineStudyRef) {
+          resolvedStudyIds.add(inlineStudyRef);
+        } else {
+          // Check staged Scenario links (e.g. PlaybookProgramStudy) and persisted graph links
+          const linkStudyIds = [];
+          for (const lk of stagedLinks) {
+            if (lk?.removed) continue;
+            if (lk?.from?.type === oType && lk?.from?.id === oId && lk?.to?.type === 'Study' && lk?.to?.id) {
+              linkStudyIds.push(lk.to.id);
+            }
+          }
+          if (linkStudyIds.length === 0 && objects && typeof objects.follow === 'function') {
+            const linkedStudies = await objects.follow({ type: oType, id: oId }, 'study').catch(() => []);
+            for (const s of linkedStudies) {
+              const sid = s?.ref?.id ?? s?.id;
+              if (typeof sid === 'string' && sid.trim()) linkStudyIds.push(sid.trim());
+            }
+          }
+          if (linkStudyIds.length === 0) {
+            missingParentOnResearchObj = true;
+          } else {
+            for (const sid of linkStudyIds) resolvedStudyIds.add(sid);
+          }
+        }
+
+        if (oType === 'EvaluationReport') {
+          const spRef = typeof props.splitRef === 'string' && props.splitRef.trim() ? props.splitRef.trim() : null;
+          if (spRef) resolvedSplitIds.add(spRef);
+        }
+      }
+    }
+
+    // Fail closed on missing or ambiguous/conflicting Study lineage (strict decisionMatchResultSchema!)
+    if (resolvedStudyIds.size === 0) {
+      return { matched: false, context: { reason: 'missing_study_lineage' } };
+    }
+    if (resolvedStudyIds.size > 1) {
+      return {
+        matched: false,
+        context: {
+          reason: 'ambiguous_multiple_study_refs',
+          studyRefs: [...resolvedStudyIds].sort(),
+        },
+      };
+    }
+    if (missingParentOnResearchObj && directStudyIds.size === 0) {
+      return { matched: false, context: { reason: 'missing_study_lineage' } };
+    }
+
+    const [resolvedStudyId] = [...resolvedStudyIds];
+    // When Study itself is not among the changed review objects, verify the resolved parent Study actually exists!
+    if (!directStudyIds.has(resolvedStudyId) && objects) {
+      const studyDoc = await tryRead(objects, { type: 'Study', id: resolvedStudyId });
+      if (!studyDoc) {
+        return { matched: false, context: { reason: 'resolved_study_not_found', studyRef: resolvedStudyId } };
+      }
+    }
+
     const primary = objs.find((o) => (o.type ?? o.ref?.type) === matchedType);
     const targetId = primary?.id ?? primary?.ref?.id ?? review?.id ?? 'unknown';
-    const extraProperties = { decisionDomain: 'research_evaluation' };
-    const extraLinks = [];
-    const studyObj = objs.find((o) => (o.type ?? o.ref?.type) === 'Study');
-    const evalObj = objs.find((o) => (o.type ?? o.ref?.type) === 'EvaluationReport');
-    const splitObj = objs.find((o) => (o.type ?? o.ref?.type) === 'ValidationSplit');
-    if (studyObj) {
-      const sId = studyObj.id ?? studyObj.ref?.id;
-      if (sId) {
-        extraProperties.studyRef = sId;
-        extraLinks.push({ type: 'DecisionLogStudy', to: { type: 'Study', id: sId } });
-      }
+    const extraProperties = {
+      decisionDomain: 'research_evaluation',
+      studyRef: resolvedStudyId,
+    };
+    const extraLinks = [
+      { type: 'DecisionLogStudy', to: { type: 'Study', id: resolvedStudyId } },
+    ];
+    if (resolvedEvalIds.size === 1) {
+      const [eId] = [...resolvedEvalIds];
+      extraProperties.evaluationReportRef = eId;
+      extraLinks.push({ type: 'DecisionLogEvaluation', to: { type: 'EvaluationReport', id: eId } });
     }
-    if (evalObj) {
-      const eId = evalObj.id ?? evalObj.ref?.id;
-      if (eId) {
-        extraProperties.evaluationReportRef = eId;
-        extraLinks.push({ type: 'DecisionLogEvaluation', to: { type: 'EvaluationReport', id: eId } });
-      }
-    }
-    if (splitObj) {
-      const spId = splitObj.id ?? splitObj.ref?.id;
-      if (spId) {
-        extraProperties.splitRef = spId;
-        extraLinks.push({ type: 'DecisionLogSplit', to: { type: 'ValidationSplit', id: spId } });
-      }
+    if (resolvedSplitIds.size === 1) {
+      const [spId] = [...resolvedSplitIds];
+      extraProperties.splitRef = spId;
+      extraLinks.push({ type: 'DecisionLogSplit', to: { type: 'ValidationSplit', id: spId } });
     }
     return {
       matched: true,
@@ -2844,7 +2975,7 @@ export const queries = {
       name: `${policy} 研究决策档案 (${matchedType}:${targetId})`,
       evidence: 'live_readonly',
       extraProperties,
-      ...(extraLinks.length ? { extraLinks } : {}),
+      extraLinks,
     };
   }),
 

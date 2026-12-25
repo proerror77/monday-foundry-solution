@@ -970,3 +970,354 @@ test('MondayV3 P0 real-record research feedback closed loop (Funding Carry Tier-
     assert.equal(restatedDoc.properties.costBreakdown.coverage, 'complete');
   }
 });
+
+test('MondayV3 PR #148 Codex E2E: High-privilege unmarked writes with synthetic marked rows (T1) & fresh NBA static/dynamic CreateStudy (T5)', { timeout: 180_000 }, async () => {
+  const { NBA_V3_STUDIES, buildOagPayloadsFromBacktestReport } = await import('../../research-pipeline/paper_engine/nba_oag_research_sync.mjs');
+
+  const nowIso = new Date().toISOString();
+  const waitApplied = async (batchId) => {
+    for (let i = 0; i < 60; i += 1) {
+      const st = await operator.service('index_status', { id: batchId });
+      if (st.state === 'applied') return;
+      assert.notEqual(st.state, 'failed', `Stream batch failed: ${JSON.stringify(st)}`);
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    throw new Error(`Timed out waiting for batch ${batchId}`);
+  };
+
+  // 1. Thread 1 Live Docker Proof: seed synthetic SEALED_HOLDOUT + FOLD_VALIDATION EvaluationReport & ValidationSplit rows!
+  const markSplitsBatch = await operator.service('submit_stream_batch', {
+    source: 'ValidationSplitSource',
+    stream: 'e2e-codex-t1-marked-splits',
+    observedAt: nowIso,
+    batchId: `e2e-t1-splits-${randomUUID().slice(0, 8)}`,
+    mode: 'stream',
+    rows: [
+      {
+        key: 'src:split:e2e-t1-synthetic-sealed',
+        properties: {
+          splitId: 'src:split:e2e-t1-synthetic-sealed',
+          title: 'Synthetic SEALED_HOLDOUT Split for MAC Taint Proof',
+          studyRef: 'gov:study:p0-funding-r1-unsealed',
+          datasetFamily: 'monday.synthetic_mac_t1.v1',
+          role: 'sealed_holdout',
+          frozen: true,
+          rangeFrom: '2026-12-22T02:28:47.439Z',
+          rangeTo: '2026-12-23T06:28:47.439Z',
+          dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
+          markings: ['SEALED_HOLDOUT'],
+        },
+      },
+      {
+        key: 'src:split:e2e-t1-synthetic-fold',
+        properties: {
+          splitId: 'src:split:e2e-t1-synthetic-fold',
+          title: 'Synthetic FOLD_VALIDATION Split for MAC Taint Proof',
+          studyRef: 'gov:study:p0-funding-r1-unsealed',
+          datasetFamily: 'monday.synthetic_mac_t1.v1',
+          role: 'validation',
+          frozen: true,
+          rangeFrom: '2026-09-30T00:00:00.000Z',
+          rangeTo: '2026-10-31T00:00:00.000Z',
+          dataClassification: { sensitivity: 'CONFIDENTIAL', compartments: ['FOLD_VALIDATION'] },
+          markings: ['FOLD_VALIDATION'],
+        },
+      },
+    ],
+  });
+  await waitApplied(markSplitsBatch.id);
+
+  const markEvalsBatch = await operator.service('submit_stream_batch', {
+    source: 'EvaluationReportSource',
+    stream: 'e2e-codex-t1-marked-evals',
+    observedAt: nowIso,
+    batchId: `e2e-t1-evals-${randomUUID().slice(0, 8)}`,
+    mode: 'stream',
+    rows: [
+      {
+        key: 'src:eval:e2e-t1-synthetic-sealed',
+        properties: {
+          reportId: 'src:eval:e2e-t1-synthetic-sealed',
+          title: 'Synthetic SEALED_HOLDOUT Report for MAC Taint Proof',
+          studyRef: 'gov:study:p0-funding-r1-unsealed',
+          splitRef: 'src:split:e2e-t1-synthetic-sealed',
+          protocolVersion: 'monday.eval.v3.6',
+          evaluatorRole: 'independent-evaluator',
+          conclusion: 'meets_objectives',
+          metrics: { tradeCount: 10, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 20, netReturnBps: 10, meanNetBps: 10, realizedSlippageBps: 2, maxDrawdownPct: 1.0 },
+          costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
+          evidenceDigest: 'f'.repeat(64),
+          dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
+          markings: ['SEALED_HOLDOUT'],
+        },
+      },
+      {
+        key: 'src:eval:e2e-t1-synthetic-fold',
+        properties: {
+          reportId: 'src:eval:e2e-t1-synthetic-fold',
+          title: 'Synthetic FOLD_VALIDATION Report for MAC Taint Proof',
+          studyRef: 'gov:study:p0-funding-r1-unsealed',
+          splitRef: 'src:split:e2e-t1-synthetic-fold',
+          protocolVersion: 'monday.eval.v3.6',
+          evaluatorRole: 'independent-evaluator',
+          conclusion: 'meets_objectives',
+          metrics: { tradeCount: 10, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 20, netReturnBps: 10, meanNetBps: 10, realizedSlippageBps: 2, maxDrawdownPct: 1.0 },
+          costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
+          evidenceDigest: 'e'.repeat(64),
+          dataClassification: { sensitivity: 'CONFIDENTIAL', compartments: ['FOLD_VALIDATION'] },
+          markings: ['FOLD_VALIDATION'],
+        },
+      },
+    ],
+  });
+  await waitApplied(markEvalsBatch.id);
+
+  // Confirm privileged operator CAN actually read those synthetic marked rows (proving the MAC precondition!)
+  const opVisibleSealed = (await operator.query({ type: 'EvaluationReport', where: { reportId: 'src:eval:e2e-t1-synthetic-sealed' }, limit: 5 })).items;
+  assert.equal(opVisibleSealed.length, 1, 'Operator must be cleared to see synthetic SEALED_HOLDOUT row');
+
+  // Now run clean unmarked writes as BOTH privileged `operator` AND `independent-evaluator` -> ALL MUST SUCCEED with ZERO MAC taint!
+  await operator.apply('CreateLearningDirective', {
+    directiveId: 'gov:dir:e2e-t1-op-clean',
+    title: 'Operator Clean Unmarked Directive',
+    scope: 'cross_arb_carry',
+    summary: 'Clean directive created by privileged operator on unsealed inner_dev while marked rows exist in store.',
+    falsifiedClaim: 'Unrelated restricted rows block clean directives.',
+    recordedAt: nowIso,
+    recordedBy: 'operator',
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    markings: [],
+  });
+  await evaluator.apply('CreateLearningDirective', {
+    directiveId: 'gov:dir:e2e-t1-eval-clean',
+    title: 'Evaluator Clean Unmarked Directive',
+    scope: 'cross_arb_carry',
+    summary: 'Clean directive created by independent-evaluator on unsealed inner_dev while marked rows exist in store.',
+    falsifiedClaim: 'Unrelated restricted rows block clean directives.',
+    recordedAt: nowIso,
+    recordedBy: 'independent-evaluator',
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    markings: [],
+  });
+
+  // Privileged `operator` creates Study + registers clean split + advances Study to Executing -> ZERO MAC taint!
+  await research.apply('CreateStudy', {
+    studyId: 'gov:study:e2e-t1-mac-clean',
+    title: 'MAC-Clean Unmarked Study Alongside Synthetic Marked Rows',
+    owner: 'research-agent',
+    paradigm: 'cross_arb_carry',
+    hypothesisAxis: 'horizon',
+    researchAllocationMode: 'manual',
+    datasetFamily: 'monday.synthetic_mac_t1.v1',
+    problem: 'Prove unmarked RegisterValidationSplit and AdvanceStudyState succeed for privileged actors without MAC taint.',
+    targetMetric: 'meanNetBps',
+    targetThreshold: 5.0,
+    periodFrom: '2026-06-01T00:00:00.000Z',
+    periodTo: '2026-06-20T00:00:00.000Z',
+  });
+  await evaluator.apply('RegisterValidationSplit', {
+    splitId: 'gov:split:e2e-t1-mac-clean-dev',
+    title: 'Evaluator Registered Clean Inner-Dev Split',
+    studyRef: 'gov:study:e2e-t1-mac-clean',
+    datasetFamily: 'monday.synthetic_mac_t1.v1',
+    role: 'inner_dev',
+    frozen: true,
+    rangeFrom: '2026-06-01T00:00:00.000Z',
+    rangeTo: '2026-06-15T00:00:00.000Z',
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    markings: [],
+  });
+  await operator.apply('AdvanceStudyState', { study: { type: 'Study', id: 'gov:study:e2e-t1-mac-clean' }, toState: 'Planning' });
+  await operator.apply('AdvanceStudyState', { study: { type: 'Study', id: 'gov:study:e2e-t1-mac-clean' }, toState: 'AwaitingPlanApproval' });
+  await operator.apply('AdvanceStudyState', { study: { type: 'Study', id: 'gov:study:e2e-t1-mac-clean' }, toState: 'Executing' });
+  const t1StudyAfter = (await operator.query({ type: 'Study', where: { studyId: 'gov:study:e2e-t1-mac-clean' }, limit: 5 })).items[0];
+  assert.equal(t1StudyAfter.properties.state, 'Executing');
+
+  // Overlapping split against historical FOLD_VALIDATION/sealed window STILL rejects 409 without reading marked rows!
+  await assert.rejects(
+    evaluator.apply('RegisterValidationSplit', {
+      splitId: 'gov:split:e2e-t1-overlap-bad',
+      title: 'Overlapping Split Must Still Fail 409',
+      studyRef: 'gov:study:e2e-t1-mac-clean',
+      datasetFamily: 'monday.synthetic_mac_t1.v1',
+      role: 'inner_dev',
+      frozen: true,
+      rangeFrom: '2026-12-09T00:00:00.000Z',
+      rangeTo: '2026-12-12T00:00:00.000Z',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    }),
+    (err) => err.status === 409,
+  );
+
+  // Privileged `operator` registers an unmarked PlaybookProgram while marked rows exist -> HTTP 200, ZERO MAC taint!
+  const allEligDirs = (await operator.call('ListEligibleResearchDirectives', {})).eligibleDirectives.map((d) => d.directiveId).sort();
+  await operator.apply('RegisterPlaybookProgram', {
+    programId: 'gov:prog:e2e-t1-op-clean',
+    title: 'Operator Clean Unmarked Program Alongside Synthetic Sealed Rows',
+    archetype: 'SynchronizedMultiLeg',
+    paradigm: 'cross_arb_carry',
+    strategyFamily: 'synthetic_mac_t1_family',
+    isBaselineAnchor: true,
+    objective: 'Prove unmarked RegisterPlaybookProgram succeeds for privileged operator alongside marked rows.',
+    codeDigest: SHA_CODE,
+    legFailurePolicy: 'passive_flatten',
+    studyRef: 'gov:study:e2e-t1-mac-clean',
+    addressedDirectiveRefs: allEligDirs,
+  });
+
+  // Privileged `independent-evaluator` verifies a clean research DecisionLog via ConfirmTradingDecisionOutcome while marked rows exist -> HTTP 200, ZERO MAC taint!
+  const t1EvalBatch = await operator.service('submit_stream_batch', {
+    source: 'EvaluationReportSource',
+    stream: 'e2e-codex-t1-clean-eval',
+    observedAt: nowIso,
+    batchId: `e2e-t1-clean-eval-${randomUUID().slice(0, 8)}`,
+    mode: 'stream',
+    rows: [{
+      key: 'src:eval:e2e-t1-mac-clean',
+      properties: {
+        reportId: 'src:eval:e2e-t1-mac-clean',
+        title: 'Clean Inner-Dev Report for MAC Taint Proof',
+        studyRef: 'gov:study:e2e-t1-mac-clean',
+        splitRef: 'gov:split:e2e-t1-mac-clean-dev',
+        programRef: 'gov:prog:e2e-t1-op-clean',
+        protocolVersion: 'monday.eval.v3.6',
+        evaluatorRole: 'independent-evaluator',
+        conclusion: 'meets_objectives',
+        metrics: { tradeCount: 20, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 30, netReturnBps: 20, meanNetBps: 20, realizedSlippageBps: 2, maxDrawdownPct: 1.0 },
+        costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
+        evidenceDigest: 'b'.repeat(64),
+        dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+        markings: [],
+      },
+    }],
+  });
+  await waitApplied(t1EvalBatch.id);
+
+  const researchToken = await env.token('research-agent');
+  const evaluatorOwner = digest([ISSUER, TENANT, 'independent-evaluator']);
+  const createScenResp = await fetch(`${env.base}/ontology/scenarios`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${researchToken}`, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      requestId: randomUUID(),
+      name: 'E2E T1/T4 Program-Only Research Decision Alongside Marked Rows',
+      description: 'Verify MatchResearchDecision resolves parent Study from PlaybookProgram-only Scenario and ConfirmTradingDecisionOutcome succeeds with ZERO MAC taint.',
+      organizationId: 'monday',
+      ontology: 'MondayV3',
+    }),
+  });
+  if (!createScenResp.ok) throw new Error(`POST /ontology/scenarios failed: ${await createScenResp.text()}`);
+  const t1Scenario = await createScenResp.json();
+  // Stage ONLY a PlaybookProgram challenger inside the Scenario (Study is NOT modified in Scenario -> live Thread 4 proof!)
+  const scenProgRes = await fetch(`${env.base}/ontology/actions`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${researchToken}`, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      action: 'RegisterPlaybookProgram',
+      input: {
+        programId: 'gov:prog:e2e-t1-scen-challenger',
+        title: 'Program-Only Scenario Challenger (Resolves Parent Study)',
+        archetype: 'SynchronizedMultiLeg',
+        paradigm: 'cross_arb_carry',
+        strategyFamily: 'synthetic_mac_t1_family',
+        baselineProgramRef: 'gov:prog:e2e-t1-op-clean',
+        objective: 'Live Thread 4 proof: MatchResearchDecision resolves studyRef from PlaybookProgram-only Scenario.',
+        codeDigest: SHA_CODE,
+        legFailurePolicy: 'passive_flatten',
+        studyRef: 'gov:study:e2e-t1-mac-clean',
+        addressedDirectiveRefs: allEligDirs,
+      },
+      requestId: randomUUID(),
+      organization: 'monday',
+      ontology: 'MondayV3',
+      scenarioId: t1Scenario.id,
+    }),
+  });
+  if (!scenProgRes.ok) throw new Error(`Scenario RegisterPlaybookProgram failed: ${await scenProgRes.text()}`);
+  const scenRows = (await research.query({ type: 'OntologyScenario', where: { id: t1Scenario.id }, limit: 5 })).items;
+  const scenRev = scenRows[0]?.properties?.revision ?? (t1Scenario.revision + 1);
+  await research.apply('SubmitScenarioReview', {
+    id: t1Scenario.id,
+    revision: scenRev,
+    reviewers: [evaluatorOwner],
+  });
+  const t1Review = await evaluator.service('inspect_scenario_review', { id: t1Scenario.id });
+  await evaluator.apply('ApproveScenarioReview', {
+    id: t1Scenario.id,
+    revision: t1Review.revision,
+    snapshot: t1Review.snapshot,
+    decision: {
+      reason: 'Confirm Program-only Scenario resolves studyRef and ConfirmTradingDecisionOutcome succeeds with ZERO MAC taint.',
+      alternative: 'Skip verification.',
+      rejectedBecause: 'Required for P0 closed loop.',
+      expectedMetrics: { minMeanNetBps: 5.0, maxDrawdownPct: 5.0 },
+    },
+  });
+  const t1Decs = (await evaluator.query({
+    type: 'DecisionLog',
+    where: { studyRef: 'gov:study:e2e-t1-mac-clean' },
+    limit: 10,
+  })).items;
+  const t1Dec = t1Decs.find((d) => d.properties?.scenarioId === t1Scenario.id);
+  assert.ok(t1Dec, 'Expected ResearchDecisionLoop to capture DecisionLog with resolved studyRef from Program-only Scenario');
+  assert.equal(t1Dec.properties.studyRef, 'gov:study:e2e-t1-mac-clean');
+
+  const t1ObsBatch = await operator.service('submit_stream_batch', {
+    source: 'DecisionObservationSource',
+    stream: 'e2e-codex-t1-clean-obs',
+    observedAt: nowIso,
+    batchId: `e2e-t1-clean-obs-${randomUUID().slice(0, 8)}`,
+    mode: 'stream',
+    rows: [{
+      key: 'src:obs:e2e-t1-mac-clean',
+      properties: {
+        id: 'src:obs:e2e-t1-mac-clean',
+        title: 'Clean Research Observation for MAC Taint Proof',
+        decisionId: t1Dec.ref.id,
+        observationDomain: 'research_evaluation',
+        studyRef: 'gov:study:e2e-t1-mac-clean',
+        evaluationReportRef: 'src:eval:e2e-t1-mac-clean',
+        splitRef: 'gov:split:e2e-t1-mac-clean-dev',
+        observedAt: new Date(Date.now() + 2000).toISOString(),
+        evidence: 'synthetic',
+        metrics: { meanNetBps: 20, maxDrawdownPct: 1.0, tradeCount: 20 },
+      },
+    }],
+  });
+  await waitApplied(t1ObsBatch.id);
+
+  await evaluator.apply('ConfirmTradingDecisionOutcome', {
+    decision: { type: 'DecisionLog', id: t1Dec.ref.id },
+    revision: t1Dec.revision,
+    observation: { type: 'DecisionObservation', id: 'src:obs:e2e-t1-mac-clean' },
+    assessment: 'supported',
+    lesson: 'Clean inner_dev observation verified by privileged evaluator with ZERO MAC taint alongside synthetic marked rows.',
+    appliesWhen: 'cross_arb_carry synthetic_mac_t1',
+  });
+  const t1DecVerified = (await evaluator.query({ type: 'DecisionLog', where: { id: t1Dec.ref.id }, limit: 5 })).items[0];
+  assert.equal(t1DecVerified.properties.state, 'verified');
+
+  // 2. Thread 5 Live Docker Proof: Fresh static NBA_V3_STUDIES + dynamic buildOagPayloadsFromBacktestReport CreateStudy -> HTTP 200!
+  const freshStaticNba = NBA_V3_STUDIES[0];
+  await research.apply('CreateStudy', freshStaticNba);
+  const staticReadback = (await research.query({ type: 'Study', where: { studyId: freshStaticNba.studyId }, limit: 5 })).items[0];
+  assert.ok(staticReadback, 'Static NBA_V3_STUDIES[0] must be created via CreateStudy');
+  assert.equal(staticReadback.properties.paradigm, 'prediction_parity');
+  assert.equal(staticReadback.properties.hypothesisAxis, 'cost_decision_rule');
+  assert.equal(staticReadback.properties.researchAllocationMode, 'manual');
+
+  const dynNbaBuilt = buildOagPayloadsFromBacktestReport({
+    schema_version: 'monday.nba_e2e_halftime_stern.v1',
+    total_games: 88,
+    date_range: ['2026-11-01', '2026-12-20'],
+    falsified: true,
+    falsified_claim: 'Halftime pure-score Stern beats real top-of-book ask cost.',
+  });
+  await research.apply('CreateStudy', dynNbaBuilt.studyPayload);
+  const dynReadback = (await research.query({ type: 'Study', where: { studyId: dynNbaBuilt.studyPayload.studyId }, limit: 5 })).items[0];
+  assert.ok(dynReadback, 'Dynamic buildOagPayloadsFromBacktestReport study must be created via CreateStudy');
+  assert.equal(dynReadback.properties.paradigm, 'prediction_parity');
+  assert.equal(dynReadback.properties.hypothesisAxis, 'calibration');
+  assert.equal(dynReadback.properties.researchAllocationMode, 'manual');
+});

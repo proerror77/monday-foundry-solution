@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.10.0",
-  "digest": "b139b8e67df0728b9d84b0bc6dc3667f136231c882f6895450cb2badbd7d8c75",
+  "digest": "48355e1d6a1cf02175c6121ed364d0543ee31259c43eca7eb598c9b32be29a27",
   "document": {
     "id": "MondayV3",
     "version": "3.10.0",
@@ -17202,6 +17202,7 @@
         "dependencies": {
           "objectTypes": [
             "Study",
+            "PlaybookProgram",
             "EvaluationReport",
             "ValidationSplit"
           ],

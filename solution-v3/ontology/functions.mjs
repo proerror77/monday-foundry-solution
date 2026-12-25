@@ -717,7 +717,7 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
       },
     },
     returns: { type: 'object' },
-    dependencies: { interfaceTypes: ['DecisionRecord'], objectTypes: ['Study', 'EvaluationReport', 'ValidationSplit'] },
+    dependencies: { interfaceTypes: ['DecisionRecord'], objectTypes: ['Study', 'PlaybookProgram', 'EvaluationReport', 'ValidationSplit'] },
     typeClasses: [{ kind: 'function-kind', name: 'decision-policy-match' }],
   },
   {

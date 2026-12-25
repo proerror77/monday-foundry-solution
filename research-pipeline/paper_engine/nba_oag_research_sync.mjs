@@ -78,6 +78,10 @@ export const NBA_V3_STUDIES = Object.freeze([
     studyId: 'gov:study:nba-pregame-t3m-parity-2026q4',
     title: 'NBA 赛前 T-3min 跨所预测定价（Polymarket V2 × Kalshi × DraftKings）实盘证伪课题',
     owner: 'research-agent',
+    paradigm: 'prediction_parity',
+    hypothesisAxis: 'cost_decision_rule',
+    researchAllocationMode: 'manual',
+    datasetFamily: 'monday.nba_prediction_parity.v1',
     problem: '检验赛前 T-3min 窗口内 Kalshi 与 DraftKings 去水锚通过 Logit-Offset L2 收缩定价是否能在扣除 Polymarket V2 抛物线费与滑点后产生稳定净边际（55 场实盘结果：已证伪，0 笔 Taker 触发，Polymarket 原始价格 Brier 0.213247 最优）。',
     targetMetric: 'post_v2_fee_net_return_bps',
     targetThreshold: 50,
@@ -93,6 +97,10 @@ export const NBA_V3_STUDIES = Object.freeze([
     studyId: 'gov:study:nba-inplay-intermission-stern-2026q4',
     title: 'NBA 滚球死球/中场/节间纯比分 Stern 模型多月大样本证伪课题（Kalshi 1m Real Top-of-Book）',
     owner: 'research-agent',
+    paradigm: 'prediction_parity',
+    hypothesisAxis: 'calibration',
+    researchAllocationMode: 'manual',
+    datasetFamily: 'monday.nba_kalshi_inplay_1m.v1',
     problem: '在 2026-11-01 至 2026-12-22 共 347 场真实 NBA 比赛（337 次中场、555 次节间）上严格按 PIT 检验 Stern (1994) + Gabel-Redner (2012) 纯比分模型在中场/节间的校准与真实 ask 吃单收益（实盘结果：已证伪，市场全分桶 |z|<=0.909，纯比分吃单 +5m markout -41.67 bps、最大回撤 28.47%）。',
     targetMetric: 'intermission_real_ask_net_return_bps',
     targetThreshold: 100,
@@ -209,10 +217,21 @@ export function buildOagPayloadsFromBacktestReport(report, opts = {}) {
     summaryParts.push(`falsified=${report.falsified}`);
   }
 
+  const inferredHypothesisAxis = opts.hypothesisAxis
+    || report.hypothesisAxis
+    || (/(?:stern|calib|brier|halftime|intermission)/i.test(mode)
+      ? 'calibration'
+      : (/(?:model|mlp|ridge|gbdt)/i.test(mode)
+        ? 'model_family'
+        : (/(?:horizon|window|t3m|pregame)/i.test(mode) ? 'horizon' : 'cost_decision_rule')));
   const studyPayload = {
     studyId,
     title: opts.title || `NBA Backtest OAG Study (${slug}, n=${gamesMatched}, ${shortHash})`,
     owner: opts.owner || 'research-agent',
+    paradigm: opts.paradigm || report.paradigm || 'prediction_parity',
+    hypothesisAxis: inferredHypothesisAxis,
+    researchAllocationMode: opts.researchAllocationMode || report.researchAllocationMode || 'manual',
+    datasetFamily: opts.datasetFamily || report.datasetFamily || 'monday.nba_prediction_parity.v1',
     problem: opts.problem || `Empirical NBA prediction-market study ingested from python/nba_backtest (${summaryParts.join(', ')}).`,
     targetMetric: opts.targetMetric || 'oos_real_ask_net_return_bps',
     targetThreshold: Number.isFinite(opts.targetThreshold) ? opts.targetThreshold : 75,

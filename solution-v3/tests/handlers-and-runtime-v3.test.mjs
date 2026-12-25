@@ -19,6 +19,7 @@ function mockGraph(initialRecords = {}, initialLinks = {}) {
   const links = new Map(Object.entries(initialLinks).map(([k, v]) => [k, structuredClone(v)]));
   const createdLinks = [];
   const removedLinks = [];
+  const markedRowsRead = [];
 
   const api = {
     async read(ref) {
@@ -36,7 +37,18 @@ function mockGraph(initialRecords = {}, initialLinks = {}) {
         };
       });
     },
-    async query({ type, where = {}, limit = 50, cursor }) {
+    async query({ type, where = {}, filter, limit = 50, cursor }) {
+      const evalFilter = (props, f) => {
+        if (!f) return true;
+        if (f.op === 'all') return (f.predicates ?? []).every((p) => evalFilter(props, p));
+        if (f.op === 'any') return (f.predicates ?? []).some((p) => evalFilter(props, p));
+        if (f.op === 'not') return !evalFilter(props, f.predicate);
+        if (f.op === 'contains') {
+          const v = props?.[f.property];
+          return Array.isArray(v) ? v.includes(f.value) : (typeof v === 'string' ? v.includes(f.value) : false);
+        }
+        return true;
+      };
       const targetTypes = new Set(model.concreteTypes(type));
       const allItems = [];
       for (const [key, val] of records.entries()) {
@@ -55,8 +67,11 @@ function mockGraph(initialRecords = {}, initialLinks = {}) {
           Array.isArray(expected)
             ? JSON.stringify(viewProps[k]) === JSON.stringify(expected)
             : viewProps[k] === expected
-        ));
+        )) && evalFilter(viewProps, filter);
         if (ok) {
+          if (Array.isArray(rawProps?.markings) && rawProps.markings.some((m) => m === 'SEALED_HOLDOUT' || m === 'FOLD_VALIDATION')) {
+            markedRowsRead.push(`${objType}:${objId}`);
+          }
           allItems.push({ ref: { type: objType, id: objId }, revision: val.revision ?? 1, properties: viewProps });
         }
       }
@@ -110,6 +125,7 @@ function mockGraph(initialRecords = {}, initialLinks = {}) {
     links,
     createdLinks,
     removedLinks,
+    markedRowsRead,
   };
 }
 
@@ -5286,4 +5302,358 @@ test('MondayV3 P0 Fix Round 2 (Mike P1-1 & P1-3): Strict uniform lineage binding
   assert.notEqual(synthPlanned.recommendation.recommendedAxis, 'cost_decision_rule', 'Synthetic sensitivity: losses on default axis must shift Bandit away from cost_decision_rule');
   assert.equal(synthPlanned.nextInput.unguidedComparison.unguided.hypothesisAxis, 'cost_decision_rule');
   assert.equal(synthPlanned.nextInput.unguidedComparison.axisDiffersFromUnguided, true);
+});
+
+test('PR #148 Codex 5-Thread Regression Suite: MAC-safe write guards (T1), validated restatement supersession (T3), MatchResearchDecision study lineage (T4), NBA study producers (T5)', async () => {
+  const { NBA_V3_STUDIES, buildOagPayloadsFromBacktestReport } = await import('../../research-pipeline/paper_engine/nba_oag_research_sync.mjs');
+
+  // === Thread 1: Write guards MUST NOT read SEALED_HOLDOUT / FOLD_VALIDATION rows (zero MAC taint) ===
+  const gT1 = mockGraph({
+    'Study:gov:study:t1-clean': {
+      studyId: 'gov:study:t1-clean',
+      owner: 'research-agent',
+      paradigm: 'cross_arb_carry',
+      hypothesisAxis: 'cost_decision_rule',
+      researchAllocationMode: 'bandit_guided',
+      datasetFamily: 'monday.funding_lake.v1',
+      state: 'AwaitingPlanApproval',
+    },
+    'ValidationSplit:gov:split:t1-clean-dev': {
+      splitId: 'gov:split:t1-clean-dev',
+      studyRef: 'gov:study:t1-clean',
+      datasetFamily: 'monday.funding_lake.v1',
+      role: 'inner_dev',
+      frozen: true,
+      rangeFrom: '2026-12-19T20:00:00.000Z',
+      rangeTo: '2026-12-20T20:00:00.000Z',
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    },
+    'EvaluationReport:src:eval:t1-clean': {
+      reportId: 'src:eval:t1-clean',
+      studyRef: 'gov:study:t1-clean',
+      splitRef: 'gov:split:t1-clean-dev',
+      conclusion: 'meets_objectives',
+      metrics: { tradeCount: 15, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 48.1104, netReturnBps: 38.1104, meanNetBps: 38.1104, realizedSlippageBps: 2.0, maxDrawdownPct: 0.3464 },
+      costBreakdown: { venueFeeBps: 8.0, slippageBps: 2.0, totalCostBps: 10.0, coverage: 'complete' },
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    },
+    'DecisionLog:dec:t1-clean': {
+      id: 'dec:t1-clean',
+      decisionKind: 'ResearchDecisionLoop',
+      decisionDomain: 'research_evaluation',
+      studyRef: 'gov:study:t1-clean',
+      state: 'pending_observation',
+      judgment: { expectedMetrics: { minMeanNetBps: 5.0, maxDrawdownPct: 5.0 } },
+    },
+    'DecisionObservation:obs:t1-clean': {
+      id: 'obs:t1-clean',
+      decisionId: 'dec:t1-clean',
+      observationDomain: 'research_evaluation',
+      studyRef: 'gov:study:t1-clean',
+      evaluationReportRef: 'src:eval:t1-clean',
+      splitRef: 'gov:split:t1-clean-dev',
+      metrics: { meanNetBps: 38.1104, maxDrawdownPct: 0.3464, tradeCount: 15 },
+    },
+    // Synthetic marked rows present in DB that a privileged operator/evaluator CAN see!
+    'ValidationSplit:src:split:t1-synthetic-sealed': {
+      splitId: 'src:split:t1-synthetic-sealed',
+      studyRef: 'gov:study:t1-clean',
+      datasetFamily: 'monday.funding_lake.v1',
+      role: 'sealed_holdout',
+      frozen: true,
+      rangeFrom: '2026-12-22T02:28:47.439Z',
+      rangeTo: '2026-12-23T06:28:47.439Z',
+      markings: ['SEALED_HOLDOUT'],
+      dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
+    },
+    'ValidationSplit:src:split:t1-synthetic-fold': {
+      splitId: 'src:split:t1-synthetic-fold',
+      studyRef: 'gov:study:t1-clean',
+      datasetFamily: 'monday.bybit_1m_183d.v1',
+      role: 'validation',
+      frozen: true,
+      rangeFrom: '2026-09-30T00:00:00.000Z',
+      rangeTo: '2026-10-31T00:00:00.000Z',
+      markings: ['FOLD_VALIDATION'],
+      dataClassification: { sensitivity: 'CONFIDENTIAL', compartments: ['FOLD_VALIDATION'] },
+    },
+    'EvaluationReport:src:eval:t1-synthetic-sealed': {
+      reportId: 'src:eval:t1-synthetic-sealed',
+      studyRef: 'gov:study:t1-clean',
+      splitRef: 'src:split:t1-synthetic-sealed',
+      conclusion: 'meets_objectives',
+      markings: ['SEALED_HOLDOUT'],
+      dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
+    },
+    'LearningDirective:gov:dir:t1-synthetic-sealed': {
+      directiveId: 'gov:dir:t1-synthetic-sealed',
+      status: 'active',
+      title: 'Synthetic sealed directive',
+      markings: ['SEALED_HOLDOUT'],
+      dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
+    },
+  });
+  assert.equal(await guards.CanCreateLearningDirective({
+    directiveId: 'gov:dir:t1-clean',
+    title: 'Clean maker rule',
+    scope: 'cross_arb_carry',
+    summary: 'Prefer post-only maker quoting on unsealed inner_dev.',
+    falsifiedClaim: 'Taker beats maker.',
+    markings: [],
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+  }, { objects: gT1.objects }), true);
+  assert.equal(await guards.CanRegisterValidationSplit({
+    splitId: 'gov:split:t1-clean-train',
+    studyRef: 'gov:study:t1-clean',
+    datasetFamily: 'monday.funding_lake.v1',
+    role: 'train',
+    rangeFrom: '2026-12-17T17:09:39.050Z',
+    rangeTo: '2026-12-19T12:00:00.000Z',
+    markings: [],
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+  }, { objects: gT1.objects }), true);
+  assert.equal(await guards.StudyTransitionIsValid(
+    { study: { type: 'Study', id: 'gov:study:t1-clean' }, toState: 'Executing' },
+    { objects: gT1.objects, principal: { owner: 'org:monday', actorOwner: 'operator' } },
+  ), true);
+  assert.equal(await guards.DecisionOutcomeIsVerifiable(
+    { decision: { type: 'DecisionLog', id: 'dec:t1-clean' }, observation: { type: 'DecisionObservation', id: 'obs:t1-clean' } },
+    { objects: gT1.objects },
+  ), true);
+  assert.equal(await guards.ProgramAddressesActiveDirectives(
+    { addressedDirectiveRefs: [] },
+    { objects: gT1.objects },
+  ), true);
+  assert.deepEqual(
+    gT1.markedRowsRead,
+    [],
+    'Thread 1: ZERO SEALED_HOLDOUT or FOLD_VALIDATION rows may be read by ANY unmarked Action write guard',
+  );
+
+  // === Thread 3: Excluded/marked/broken/mismatched restatements MUST NOT suppress clean original reports ===
+  const gT3 = mockGraph({
+    'Study:gov:study:t3-horizon': {
+      studyId: 'gov:study:t3-horizon',
+      paradigm: 'trend_alpha',
+      hypothesisAxis: 'horizon',
+      researchAllocationMode: 'unguided_control',
+      datasetFamily: 'monday.trend_alpha_clean.v1',
+    },
+    'ValidationSplit:gov:split:t3-dev': {
+      splitId: 'gov:split:t3-dev',
+      studyRef: 'gov:study:t3-horizon',
+      datasetFamily: 'monday.trend_alpha_clean.v1',
+      role: 'inner_dev',
+      frozen: true,
+      rangeFrom: '2026-06-01T00:00:00Z',
+      rangeTo: '2026-06-15T00:00:00Z',
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    },
+    'Study:gov:study:t3-other': {
+      studyId: 'gov:study:t3-other',
+      paradigm: 'trend_alpha',
+      hypothesisAxis: 'calibration',
+      researchAllocationMode: 'bandit_guided',
+      datasetFamily: 'monday.trend_alpha_clean.v1',
+    },
+    'ValidationSplit:gov:split:t3-other-dev': {
+      splitId: 'gov:split:t3-other-dev',
+      studyRef: 'gov:study:t3-other',
+      datasetFamily: 'monday.trend_alpha_clean.v1',
+      role: 'inner_dev',
+      frozen: true,
+      rangeFrom: '2026-06-20T00:00:00Z',
+      rangeTo: '2026-07-05T00:00:00Z',
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    },
+    'EvaluationReport:src:eval:t3-clean-orig': {
+      reportId: 'src:eval:t3-clean-orig',
+      studyRef: 'gov:study:t3-horizon',
+      splitRef: 'gov:split:t3-dev',
+      programRef: 'gov:prog:t3-a',
+      conclusion: 'meets_objectives',
+      metrics: { tradeCount: 25, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 30, netReturnBps: 20, meanNetBps: 20, realizedSlippageBps: 2 },
+      costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
+      markings: [],
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    },
+  });
+  const t3Before = await queries.RecommendNextResearchAxis({ paradigm: 'trend_alpha', asOf: '2026-12-25T12:00:00Z' }, { objects: gT3.objects });
+  assert.equal(t3Before.axes.find((a) => a.axis === 'horizon').wins, 1);
+  assert.equal(t3Before.recommendedAxis, 'horizon');
+
+  // Inject 4 excluded/invalid restatements targeting src:eval:t3-clean-orig
+  await gT3.objects.create({ type: 'EvaluationReport', id: 'src:eval:t3-sealed-restate' }, {
+    reportId: 'src:eval:t3-sealed-restate',
+    restatesReportId: 'src:eval:t3-clean-orig',
+    studyRef: 'gov:study:t3-horizon',
+    splitRef: 'gov:split:t3-dev',
+    programRef: 'gov:prog:t3-a',
+    conclusion: 'does_not_meet',
+    metrics: { tradeCount: 25, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 5, netReturnBps: -5, meanNetBps: -5, realizedSlippageBps: 2 },
+    costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
+    markings: ['SEALED_HOLDOUT'],
+    dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
+  });
+  await gT3.objects.create({ type: 'EvaluationReport', id: 'src:eval:t3-fold-restate' }, {
+    reportId: 'src:eval:t3-fold-restate',
+    restatesReportId: 'src:eval:t3-clean-orig',
+    studyRef: 'gov:study:t3-horizon',
+    splitRef: 'gov:split:t3-dev',
+    programRef: 'gov:prog:t3-a',
+    conclusion: 'does_not_meet',
+    metrics: { tradeCount: 25, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 5, netReturnBps: -5, meanNetBps: -5, realizedSlippageBps: 2 },
+    costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
+    markings: ['FOLD_VALIDATION'],
+    dataClassification: { sensitivity: 'CONFIDENTIAL', compartments: ['FOLD_VALIDATION'] },
+  });
+  await gT3.objects.create({ type: 'EvaluationReport', id: 'src:eval:t3-partial-restate' }, {
+    reportId: 'src:eval:t3-partial-restate',
+    restatesReportId: 'src:eval:t3-clean-orig',
+    studyRef: 'gov:study:t3-horizon',
+    splitRef: 'gov:split:t3-dev',
+    programRef: 'gov:prog:t3-a',
+    conclusion: 'does_not_meet',
+    metrics: { tradeCount: 25, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 5, netReturnBps: -5, meanNetBps: -5, realizedSlippageBps: 2 },
+    costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'partial' },
+    markings: [],
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+  });
+  await gT3.objects.create({ type: 'EvaluationReport', id: 'src:eval:t3-wrong-lineage-restate' }, {
+    reportId: 'src:eval:t3-wrong-lineage-restate',
+    restatesReportId: 'src:eval:t3-clean-orig',
+    studyRef: 'gov:study:t3-horizon',
+    splitRef: 'gov:split:t3-dev',
+    programRef: 'gov:prog:t3-WRONG',
+    conclusion: 'does_not_meet',
+    metrics: { tradeCount: 25, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 5, netReturnBps: -5, meanNetBps: -5, realizedSlippageBps: 2 },
+    costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
+    markings: [],
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+  });
+  // Verify Codex's exact reproduction: excluded restatements DO NOT suppress original report or change recommendation!
+  const t3AfterExcluded = await queries.RecommendNextResearchAxis({ paradigm: 'trend_alpha', asOf: '2026-12-25T12:00:00Z' }, { objects: gT3.objects });
+  assert.equal(t3AfterExcluded.axes.find((a) => a.axis === 'horizon').wins, 1, 'Thread 3: excluded restatements must NOT suppress original win');
+  assert.equal(t3AfterExcluded.recommendedAxis, 'horizon', 'Thread 3: excluded restatements must NOT flip recommendation');
+  assert.deepEqual(t3AfterExcluded.axes, t3Before.axes);
+  assert.deepEqual(t3AfterExcluded.recalledFeedbackIds, t3Before.recalledFeedbackIds);
+
+  // Now inject a VALID, eligible, lineage-matching restatement -> cleanly supersedes original without double-counting!
+  await gT3.objects.create({ type: 'EvaluationReport', id: 'src:eval:t3-clean-orig:restated-v36' }, {
+    reportId: 'src:eval:t3-clean-orig:restated-v36',
+    restatesReportId: 'src:eval:t3-clean-orig',
+    studyRef: 'gov:study:t3-horizon',
+    splitRef: 'gov:split:t3-dev',
+    programRef: 'gov:prog:t3-a',
+    conclusion: 'meets_objectives',
+    metrics: { tradeCount: 25, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 31, netReturnBps: 21, meanNetBps: 21, realizedSlippageBps: 2 },
+    costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
+    markings: [],
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+  });
+  const t3AfterValid = await queries.RecommendNextResearchAxis({ paradigm: 'trend_alpha', asOf: '2026-12-25T12:00:00Z' }, { objects: gT3.objects });
+  assert.equal(t3AfterValid.axes.find((a) => a.axis === 'horizon').wins, 1, 'Thread 3: valid restatement supersedes original without double-counting');
+  assert.deepEqual(t3AfterValid.recalledFeedbackIds, ['EvaluationReport:src:eval:t3-clean-orig:restated-v36']);
+
+  // === Thread 4: MatchResearchDecision resolves parent Study for Program-only / Eval-only reviews & fails closed on ambiguity/missing ===
+  const gT4 = mockGraph({
+    'Study:gov:study:t4-a': { studyId: 'gov:study:t4-a', paradigm: 'cross_arb_carry', hypothesisAxis: 'cost_decision_rule', researchAllocationMode: 'bandit_guided', datasetFamily: 'monday.funding_lake.v1' },
+    'Study:gov:study:t4-b': { studyId: 'gov:study:t4-b', paradigm: 'cross_arb_carry', hypothesisAxis: 'model_family', researchAllocationMode: 'unguided_control', datasetFamily: 'monday.funding_lake.v1' },
+    'ValidationSplit:gov:split:t4-a-dev': { splitId: 'gov:split:t4-a-dev', studyRef: 'gov:study:t4-a', datasetFamily: 'monday.funding_lake.v1', role: 'inner_dev', frozen: true, rangeFrom: '2026-12-19T20:00:00Z', rangeTo: '2026-12-20T20:00:00Z', markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] } },
+    'PlaybookProgram:gov:prog:t4-a': { programId: 'gov:prog:t4-a', studyRef: 'gov:study:t4-a', paradigm: 'cross_arb_carry' },
+    'PlaybookProgram:gov:prog:t4-b': { programId: 'gov:prog:t4-b', studyRef: 'gov:study:t4-b', paradigm: 'cross_arb_carry' },
+    'PlaybookProgram:gov:prog:t4-orphan': { programId: 'gov:prog:t4-orphan', paradigm: 'cross_arb_carry' },
+    'PlaybookProgram:gov:prog:t4-ghost-study': { programId: 'gov:prog:t4-ghost-study', studyRef: 'gov:study:does-not-exist', paradigm: 'cross_arb_carry' },
+    'EvaluationReport:src:eval:t4-a': {
+      reportId: 'src:eval:t4-a', studyRef: 'gov:study:t4-a', splitRef: 'gov:split:t4-a-dev', conclusion: 'meets_objectives',
+      metrics: { tradeCount: 15, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 48.1104, netReturnBps: 38.1104, meanNetBps: 38.1104, realizedSlippageBps: 2.0, maxDrawdownPct: 0.3464 },
+      costBreakdown: { venueFeeBps: 8.0, slippageBps: 2.0, totalCostBps: 10.0, coverage: 'complete' },
+      markings: [], dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    },
+  });
+  // (a) Program-only Scenario resolves studyRef & emits DecisionLogStudy link -> downstream verification succeeds!
+  const progOnlyMatch = await queries.MatchResearchDecision(
+    { policy: 'ResearchDecisionLoop', review: { id: 'sc-prog-only', objects: [{ type: 'PlaybookProgram', id: 'gov:prog:t4-a' }] } },
+    { objects: gT4.objects },
+  );
+  assert.equal(progOnlyMatch.matched, true, 'Thread 4: Program-only review must match and resolve parent Study');
+  assert.equal(progOnlyMatch.extraProperties.studyRef, 'gov:study:t4-a');
+  assert.ok(progOnlyMatch.extraLinks.some((l) => l.type === 'DecisionLogStudy' && l.to.id === 'gov:study:t4-a'));
+  const downstreamVerdict = await queries.EvaluateResearchDecisionOutcome({
+    decision: { id: 'dec:t4-prog', decisionKind: 'ResearchDecisionLoop', ...progOnlyMatch.extraProperties, judgment: { expectedMetrics: { minMeanNetBps: 5, maxDrawdownPct: 5 } } },
+    observation: { decisionId: 'dec:t4-prog', observationDomain: 'research_evaluation', studyRef: 'gov:study:t4-a', evaluationReportRef: 'src:eval:t4-a', splitRef: 'gov:split:t4-a-dev', metrics: { meanNetBps: 38.1104, maxDrawdownPct: 0.3464, tradeCount: 15 } },
+  }, { objects: gT4.objects });
+  assert.equal(downstreamVerdict.verified, true, 'Thread 4: Decision captured from Program-only review must be verifiable downstream');
+
+  // (b) EvaluationReport-only Scenario resolves studyRef + splitRef + evaluationReportRef
+  const evalOnlyMatch = await queries.MatchResearchDecision(
+    { policy: 'ResearchDecisionLoop', review: { id: 'sc-eval-only', objects: [{ type: 'EvaluationReport', id: 'src:eval:t4-a' }] } },
+    { objects: gT4.objects },
+  );
+  assert.equal(evalOnlyMatch.matched, true);
+  assert.equal(evalOnlyMatch.extraProperties.studyRef, 'gov:study:t4-a');
+  assert.equal(evalOnlyMatch.extraProperties.evaluationReportRef, 'src:eval:t4-a');
+  assert.equal(evalOnlyMatch.extraProperties.splitRef, 'gov:split:t4-a-dev');
+
+  // (c) Ambiguous Scenario referencing 2 distinct Studies MUST fail closed!
+  const ambigMatch = await queries.MatchResearchDecision(
+    { policy: 'ResearchDecisionLoop', review: { id: 'sc-ambig', objects: [{ type: 'PlaybookProgram', id: 'gov:prog:t4-a' }, { type: 'PlaybookProgram', id: 'gov:prog:t4-b' }] } },
+    { objects: gT4.objects },
+  );
+  assert.equal(ambigMatch.matched, false, 'Thread 4: conflicting multi-study Scenario MUST fail closed');
+  assert.equal(ambigMatch.context.reason, 'ambiguous_multiple_study_refs');
+
+  // (d) Program-only Scenario with missing studyRef OR non-existent Study MUST fail closed!
+  const orphanMatch = await queries.MatchResearchDecision(
+    { policy: 'ResearchDecisionLoop', review: { id: 'sc-orphan', objects: [{ type: 'PlaybookProgram', id: 'gov:prog:t4-orphan' }] } },
+    { objects: gT4.objects },
+  );
+  assert.equal(orphanMatch.matched, false);
+  assert.equal(orphanMatch.context.reason, 'missing_study_lineage');
+  const ghostMatch = await queries.MatchResearchDecision(
+    { policy: 'ResearchDecisionLoop', review: { id: 'sc-ghost', objects: [{ type: 'PlaybookProgram', id: 'gov:prog:t4-ghost-study' }] } },
+    { objects: gT4.objects },
+  );
+  assert.equal(ghostMatch.matched, false);
+  assert.equal(ghostMatch.context.reason, 'resolved_study_not_found');
+
+  // (e) Real Foundry Scenario diff shape (`ref`, `after`, `links`) resolves studyRef for newly staged PlaybookProgram!
+  const stagedProgMatch = await queries.MatchResearchDecision(
+    {
+      policy: 'ResearchDecisionLoop',
+      review: {
+        id: 'sc-staged',
+        objects: [{ ref: { type: 'PlaybookProgram', id: 'gov:prog:t4-brand-new' }, before: null, after: { studyRef: 'gov:study:t4-a' } }],
+        links: [{ type: 'PlaybookProgramStudy', from: { type: 'PlaybookProgram', id: 'gov:prog:t4-brand-new' }, to: { type: 'Study', id: 'gov:study:t4-a' }, removed: false }],
+      },
+    },
+    { objects: gT4.objects },
+  );
+  assert.equal(stagedProgMatch.matched, true);
+  assert.equal(stagedProgMatch.extraProperties.studyRef, 'gov:study:t4-a');
+
+  // === Thread 5: All NBA static & dynamic study producers pass CanCreateStudy ===
+  for (const st of NBA_V3_STUDIES) {
+    assert.equal(
+      await guards.CanCreateStudy(st),
+      true,
+      `Thread 5: Static NBA study ${st.studyId} must pass CanCreateStudy`,
+    );
+  }
+  const dynNba = buildOagPayloadsFromBacktestReport({
+    schema_version: 'monday.nba_halftime_stern.v1',
+    total_games: 120,
+    date_range: ['2026-11-01', '2026-12-20'],
+    falsified: true,
+    falsified_claim: 'Halftime Stern beats ask cost.',
+  });
+  assert.equal(
+    await guards.CanCreateStudy(dynNba.studyPayload),
+    true,
+    'Thread 5: Dynamic NBA study from buildOagPayloadsFromBacktestReport must pass CanCreateStudy',
+  );
 });
