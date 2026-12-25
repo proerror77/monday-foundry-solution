@@ -806,3 +806,71 @@ append_hash_chained_snapshot(${JSON.stringify(dir)}, {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Shock-window adaptive L2 recorder and strict-PIT Maker markout replay unit suite + JS hash-chain parity', () => {
+  execFileSync(
+    'python3',
+    ['-m', 'unittest', '-v', join(REPO_ROOT, 'research-pipeline/paper_engine/test_polymarket_shock_and_markout.py')],
+    { encoding: 'utf8', stdio: 'pipe' },
+  );
+
+  // Verify JS hash-chain loader + MondayV3 schema validator accept daemon frames with shock_state & top_bids/top_asks
+  const dir = mkdtempSync(join(tmpdir(), 'poly-shock-daemon-'));
+  try {
+    const pyScript = `
+import sys
+sys.path.insert(0, ${JSON.stringify(join(REPO_ROOT, 'research-pipeline/paper_engine'))})
+import polymarket_combinatorial_l2_scanner as s
+import test_polymarket_shock_and_markout as t
+
+t0 = 1798200000000
+idx = {"n": 0}
+def fake_scan(*, prev_mids, prev_shock_hold_until_ms, shock_thresholds):
+    k = idx["n"]
+    idx["n"] += 1
+    return t._make_comb_frame(
+        t0 + k * 10000,
+        leg_a_bid=0.25 if k == 1 else 0.29,
+        leg_a_ask=0.27 if k == 1 else 0.31,
+        leg_b_bid=0.49, leg_b_ask=0.51,
+        leg_c_bid=0.19, leg_c_ask=0.21,
+        btc_ret_5m_bps=65.0 if k == 1 else 4.0,
+        prev_mids=prev_mids,
+        prev_hold_until_ms=prev_shock_hold_until_ms,
+    )
+
+s.run_continuous_recorder(
+    state_dir=${JSON.stringify(dir)},
+    max_cycles=2,
+    scan_fn=fake_scan,
+    sleep_fn=lambda _: None,
+)
+`;
+    execFileSync('python3', ['-c', pyScript], { encoding: 'utf8' });
+    const verified = loadVerifiedCombinatorialSnapshots(dir);
+    assert.equal(verified.frameCount, 2);
+    assert.equal(verified.latestFrame.shock_state.shock_active, true);
+    assert.ok(Array.isArray(verified.latestFrame.negrisk_baskets[0].legs[0].top_bids));
+
+    const built = buildCombinatorialV3Batches(verified.latestFrame, 1798200015000);
+    const TYPE_BY_SOURCE = {
+      ExecutionVenueSource: ['ExecutionVenue', 'venueId'],
+      SettlementUnitSource: ['SettlementUnit', 'unitId'],
+      UnderlyingSource: ['Underlying', 'underlyingId'],
+      InstrumentSource: ['Instrument', 'instrumentId'],
+      MarketSource: ['Market', 'marketId'],
+      MarketRegimeSource: ['MarketRegime', 'regimeId'],
+      PlaybookProgramSource: ['PlaybookProgram', 'programId'],
+    };
+    for (const [source, rows] of built.orderedBatches) {
+      const mapping = TYPE_BY_SOURCE[source];
+      if (!mapping) continue;
+      const [typeName, idField] = mapping;
+      for (const row of rows) {
+        v3Model.parseObject({ type: typeName, id: row.key }, { ...row.properties, [idField]: row.key });
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
