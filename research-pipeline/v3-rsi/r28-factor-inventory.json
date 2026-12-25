@@ -133,7 +133,7 @@
       "consumedTransformIds": ["cs_robust_z", "ts_rolling_z_168h"],
       "consumedFeatureCount": 52,
       "usesSequence48h": false,
-      "sourceLines": "1072-1080"
+      "sourceLines": "1076-1084"
     },
     {
       "armName": "arm0b_purged_cv_xs_ridge",
@@ -142,7 +142,7 @@
       "consumedTransformIds": ["cs_robust_z", "ts_rolling_z_168h"],
       "consumedFeatureCount": 52,
       "usesSequence48h": false,
-      "sourceLines": "1082-1094"
+      "sourceLines": "1086-1098"
     },
     {
       "armName": "arm1_lgbm_xs_3seed",
@@ -151,7 +151,7 @@
       "consumedTransformIds": ["cs_robust_z", "ts_rolling_z_168h"],
       "consumedFeatureCount": 52,
       "usesSequence48h": false,
-      "sourceLines": "1096-1114"
+      "sourceLines": "1100-1118"
     },
     {
       "armName": "arm2_temporal_tcn_3seed",
@@ -160,7 +160,7 @@
       "consumedTransformIds": ["cs_robust_z"],
       "consumedFeatureCount": 26,
       "usesSequence48h": true,
-      "sourceLines": "1116-1127"
+      "sourceLines": "1120-1131"
     },
     {
       "armName": "arm3_xs_asset_transformer_3seed",
@@ -169,7 +169,7 @@
       "consumedTransformIds": ["cs_robust_z", "ts_rolling_z_168h"],
       "consumedFeatureCount": 52,
       "usesSequence48h": true,
-      "sourceLines": "1129-1141"
+      "sourceLines": "1133-1145"
     },
     {
       "armName": "arm4_hetero_xs_dl_lgbm_ensemble",
@@ -179,14 +179,14 @@
       "consumedFeatureCount": 52,
       "usesSequence48h": true,
       "blendWeights": { "arm1_lgbm_xs_3seed": 0.5, "arm2_temporal_tcn_3seed": 0.25, "arm3_xs_asset_transformer_3seed": 0.25 },
-      "sourceLines": "1143-1145"
+      "sourceLines": "1147-1149"
     }
   ],
   "discrepancies": [
     {
       "id": "r28-disc-1-arm-count",
       "severity": "medium",
-      "summary": "Module docstring claims '5 Controlled Non-Rigid Continuous Portfolio Arms' (lines 11-17), whereas main() (post-P2 lines 1030-1046, pre-P2 lines 955-971) actually defines and evaluates 6 arms by adding arm0b_purged_cv_xs_ridge (ridge_purged_inner_cv)."
+      "summary": "Module docstring claims '5 Controlled Non-Rigid Continuous Portfolio Arms' (lines 11-17), whereas main() (post-P2 lines 1034-1050, pre-P2 lines 955-971) actually defines and evaluates 6 arms by adding arm0b_purged_cv_xs_ridge (ridge_purged_inner_cv)."
     },
     {
       "id": "r28-disc-2-model-matrix-consumption",
@@ -201,7 +201,7 @@
     {
       "id": "r28-disc-4-xstfm-val-callsite-bug",
       "severity": "high",
-      "summary": "Pre-P2 pipeline_worker_r28_xs_dl_foundry.py:1057 omitted the required tab_52 argument in predict_xstfm_slice(mdl_xs, feats['cs_z_26'], va_lo, va_hi, device) (signature at post-P2 line 727 requires 6 args); fixed in P2 at post-P2 line 1135 to pass feats['tab_52'] cleanly."
+      "summary": "Pre-P2 pipeline_worker_r28_xs_dl_foundry.py:1057 omitted the required tab_52 argument in predict_xstfm_slice(mdl_xs, feats['cs_z_26'], va_lo, va_hi, device) (signature at post-P2 line 727 requires 6 args); fixed in P2 at post-P2 line 1139 to pass feats['tab_52'] cleanly."
     },
     {
       "id": "r28-disc-5-sibling-ablation-extras",

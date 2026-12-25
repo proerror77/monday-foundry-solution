@@ -6,13 +6,13 @@
 - **Ontology Release:** `MondayV3` (`3.10.0`, definition digest `74abf3126acf06aa3348456b6e90d210fa7e7d6caf93ac88d3c2fa1417f56ff6`, implementation SHA-256 `c648d79e0195c6fff6a1e1e9831616258a42c2f27d5c370b9f587377eb3fba08`, **0 external imports / 0 external I/O**, 36 objectTypes)
 - **Machine-Verifiable Artifacts:**
   - Audited R28 Inventory: `research-pipeline/v3-rsi/r28-factor-inventory.json`
-  - Isolated Docker E2E Proof & Compliance Blocker Report: `research-pipeline/v3-rsi/p2-r28-factor-assets-proof.json`
+  - Isolated Docker E2E Proof & Live `MondayV3` Compliance Blocker Report: `research-pipeline/v3-rsi/p2-r28-factor-assets-proof.json`
 
 ---
 
 ## 1. Empirically Audited R28 Inventory (Code-Verified)
 
-Audited directly from `research-pipeline/pipeline_worker_r28_xs_dl_foundry.py` (pre-P2 SHA-256 `a72b3c6711246b9b1455de00eb986dcafdbe6936534a4fee673de8df3b49f844`, post-Round-2 SHA-256 `21433a843ff1f6a1e20957678982ec7a139c1fd5b846c29776b61985a643d80a`), `research-pipeline/lib/weak_signal_optimizer.py` (`R28_CANONICAL_FEATURE_NAMES_52`), and `research-pipeline/ablation_r28_af_runner.py`.
+Audited directly from `research-pipeline/pipeline_worker_r28_xs_dl_foundry.py` (pre-P2 SHA-256 `a72b3c6711246b9b1455de00eb986dcafdbe6936534a4fee673de8df3b49f844`, post-Round-3 SHA-256 `6869609321a3a05052be81074e64370dd3ae72459741b23b066a88fcb7676dbd`), `research-pipeline/lib/weak_signal_optimizer.py` (`R28_CANONICAL_FEATURE_NAMES_52`), and `research-pipeline/ablation_r28_af_runner.py`.
 
 ### 1.1 Exact Counts & Horizon Mapping
 
@@ -61,22 +61,6 @@ Audited directly from `research-pipeline/pipeline_worker_r28_xs_dl_foundry.py` (
 | 24 | `log_tv24` | `r28_log_tv24` | `liquidity_microstructure` | `turnover` | 24h | `log1p(rolling_sum(turnover, 24))` | `python_panel_transform` | `cs_r28_log_tv24`, `ts_r28_log_tv24` |
 | 25 | `tv_surge` | `r28_tv_surge` | `liquidity_microstructure` | `turnover` | 72h | `clip(log((mean4(tv)+1)/(mean72(tv)+1)), -4, 4)` | `python_panel_transform` | `cs_r28_tv_surge`, `ts_r28_tv_surge` |
 
-### 1.3 R28 Model Consumption Matrix & Audited Code-vs-Doc Discrepancies
-
-- **Actual Model Arms in `main()` (6 arms, not 5):**
-  1. `arm0_zerofit_xs_ridge` (`ridge_fixed_l2`) → consumes `tab_52` (52 features)
-  2. `arm0b_purged_cv_xs_ridge` (`ridge_purged_inner_cv`) → consumes `tab_52` (52 features)
-  3. `arm1_lgbm_xs_3seed` (`lightgbm_3seed`) → consumes `tab_52` (52 features)
-  4. `arm2_temporal_tcn_3seed` (`temporal_tcn_3seed`) → consumes **ONLY `cs_z_26` `(26 × 48h)`** (omits `ts_z_26`!)
-  5. `arm3_xs_asset_transformer_3seed` (`xs_asset_transformer_3seed`) → consumes **BOTH** `cs_z_26` `(26 × 48h)` AND `tab_52` (52 features)
-  6. `arm4_hetero_xs_dl_lgbm_ensemble` (`hetero_dl_lgbm_ensemble`) → blends `0.50*arm1 + 0.25*arm2 + 0.25*arm3`
-- **Audited Discrepancies Reported Honestly:**
-  1. **Arm count mismatch (`r28-disc-1-arm-count`):** Module docstring claims 5 arms, while `main()` actually defines and evaluates 6 arms (adding `arm0b_purged_cv_xs_ridge`).
-  2. **Non-uniform feature consumption (`r28-disc-2-model-matrix-consumption`):** `arm2_temporal_tcn_3seed` consumes only 26 CS-standardized channels over 48h, not all 52 tabular features.
-  3. **Actual forward horizons (`r28-disc-3-horizon-mapping`):** Exact R28 targets are `["4h", "12h", "24h"]` with `24h` purge gap, not `["1h", "4h", "8h", "24h"]`.
-  4. **Fixed real callsite bug (`r28-disc-4-xstfm-val-callsite-bug`):** Pre-P2 `pipeline_worker_r28_xs_dl_foundry.py:1057` omitted `feats["tab_52"]` in `predict_xstfm_slice(...)`; fixed at post-Round-2 line `1135` and covered by `test_r28_factor_lineage.py`.
-  5. **Sibling ablation extensions (`r28-disc-5-sibling-ablation-extras`):** `ablation_r28_af_runner.py` shares the exact 26→52 base features in Arms A–D, adding weak-factor pool (Arm E) and 12 PIT relational features (Arm F).
-
 ---
 
 ## 2. Explicit Ownership Matrix (`MondayV3` Research Domain)
@@ -88,64 +72,49 @@ Audited directly from `research-pipeline/pipeline_worker_r28_xs_dl_foundry.py` (
 
 ---
 
-## 3. Coordinator Review Fix Round 2 (All 3 Blockers Resolved)
+## 3. Coordinator Review Fix Round 3 — Workstream A & Workstream B
 
-### 3.1 Blocker 1 — Real Materialized Artifact Binding & Zero Stale SHA Default (`r28_factor_lineage.py`, `pipeline_worker_r28_xs_dl_foundry.py`, `r28-factor-adapter.mjs`)
-- **Deleted hardcoded stale commit SHA (`848598a996ccd7b863bbca06b51c13620575d12f`):** `resolve_code_provenance()` computes live worker SHA-256 on disk and dynamically inspects `git rev-parse HEAD` + `git status --porcelain`; when unavailable or dirty without a pinned commit, it sets `codeCommitSha: null` and `codeProvenanceStatus: "unverified"` with explicit `unverifiedReasons`.
-- **Eliminated fabricated `<raw.npz>#tab_52` & "first `.npz`/`.json`" shortcuts:** `pipeline_worker_r28_xs_dl_foundry.py` now materializes transformed matrices (`r28_matrix_cs_z_26.npz`, `r28_matrix_ts_z_26.npz`, `r28_matrix_tab_52.npz`) to disk with resolvable `file://` URIs and real file SHA-256 digests, and captures **every** materialized file produced by each executed arm (sorted with explicit `role`, `sha256`, `byteSize`, `verified`, and deterministic `artifactBundleDigest`).
-- **Strict `declaredSpec` vs `executionEvidence` Separation + Strict Dual-Language Verifier:** Implemented `verify_r28_execution_manifest` (Python) and `verifyR28ExecutionManifest` (JS mirror), verified in `test_r28_factor_lineage.py` and `handlers-and-runtime-v3.test.mjs` across all 5 mandatory cases:
-  - **(a) Missing / unresolvable URI & `#tab_52` fragment:** Rejected fail-closed (`matrix_fabricated_fragment_uri` / `artifact_uri_unresolvable`).
-  - **(b) Content digest mismatch:** Tampering same-length bytes in either model artifact or materialized `tab_52` matrix fails verification (`artifact_digest_mismatch` / `matrix_digest_mismatch`).
-  - **(c) Multi-file 4-file arm list:** 3-seed checkpoints + 1 predictions file all captured, verified, and hashed; mutating the 3rd file (`lgbm_seed2026.json`) fails verification.
-  - **(d) Unexecuted arm exclusion:** When 2 of 6 arms run, the 4 unexecuted arms are marked `executed: false` with empty artifacts and excluded from `executionEvidence.executedArms`.
-  - **(e) `cs_z_26`-only binding for `arm2_temporal_tcn_3seed`:** Binds ONLY materialized `cs_z_26` URI/SHA-256 + 26 `cs_*` features (never `tab_52`), and forging `tab_52` onto `arm2_temporal_tcn_3seed` fails both Python and JS verifiers.
+### 3.1 Workstream A1 — Cryptographic Git-to-Disk Code Provenance (Zero Self-Attestation)
+- Eliminated self-attesting `code_commit_sha` / `pinned_sha` / env vars in `research-pipeline/v3-rsi/r28_factor_lineage.py` and `research-pipeline/v3-rsi/r28-factor-adapter.mjs`. Caller/env commits are recorded strictly as untrusted `declaredCodeCommitSha`.
+- `codeProvenanceStatus: "verified"` + non-null `codeCommitSha` is emitted **only** when live git cryptographically proves: `git rev-parse --show-toplevel`, regular file strictly inside repo root, exact `trackedRepoRelativePath` match, `git rev-parse --verify <sha>^{commit}` & `HEAD` match, binary `sha256(git cat-file -p <sha>:<relpath>) === codeDigest`, and clean tracked source file + clean git worktree.
+- Both Python `verify_r28_execution_manifest` and JS `verifyR28ExecutionManifest` independently re-verify disk + live git whenever a manifest claims `verified` (or `requireVerifiedCodeCommit: true`), rejecting forged claims and never upgrading an `"unverified"` manifest (`verified_files_unverified_commit` when `requireVerifiedCodeCommit: false`).
 
-### 3.2 Blocker 2 — Stage 2A Metadata-Only Protected-Window Audit & Stage 2B Case B Compliance Blocker Report
-- **ZERO restricted or monolithic data bytes downloaded!** Strictly metadata-only inspection across live local Foundry (`http://127.0.0.1:4780`, `MondayV2`), `solution-v3/handlers/guards.mjs`, `research-pipeline/v3-rsi/quarantine.mjs`, `evidence/2026-12-studies.json`, `pipeline_worker_r28_xs_dl_foundry.py`, local filesystem, and GCS (`gs://monday-oi-research-2026/`).
-- **Complete Protected Windows Audited Across ALL Months (Sep, Oct, Nov, Dec):**
-  - **Sep–Oct 2026:** `oi-vol-sequence-wf` (`FOLD_VALIDATION`, `2026-09-01..2026-10-31`), `src:split:r31-val-30d-oct` (`FOLD_VALIDATION`, `2026-09-30..2026-10-31`), R28 WF OOS folds `2026-09` & `2026-10`.
-  - **November 2026:** `oi-vol-sequence-nov-untouched` (live local Foundry `MondayV2`, `role: holdout`, `2026-11-01..2026-11-30`), `src:research:split:oi-vol:holdout` (`holdout`, `2026-11-01..2026-11-30`), `oi-vol-sequence-nov` (`SEALED_HOLDOUT`), `src:split:r31-oos-30d-nov` (`FOLD_VALIDATION` contaminated, `2026-11-01..2026-11-30`), R28 WF OOS fold `2026-11`.
-  - **December 2026:** `src:split-rsi-r7-sealed-holdout-1207-20261207` (live local Foundry `MondayV2`, `holdout`, `2026-12-01..2026-12-07`), `src:split:r31-inner-dev-dec1-7` (`FOLD_VALIDATION`, `2026-12-01..2026-12-07`), `claim:rsi-r23-sealed-20261208-20261215` (live local Foundry `MondayV2`, `holdout`, `2026-12-08..2026-12-15`), `gov:split:dec-2026-sealed-holdout` (global `SEALED_HOLDOUT`), `src:split:r31-sealed-holdout-dec08-15`, `src:research:split:r30-l2:holdout` / `r30-ofp:holdout` (`2026-12-08..2026-12-31`), `src:split:r28-sealed-holdout-from-2026-12-08`, and `funding_lake` R1–R4 sealed/contaminated windows (`2026-12-20..2026-12-25`).
-- **Stage 2B Classification: `Case B` (`blocked_no_compliant_pre_sliced_r28_shard`):**
-  - `gs://monday-oi-research-2026/rsi-r5-dirA-180d/bybit_1h_oi_funding_183d_36sym.npz` (3,430,825 bytes, SHA-256 `955cf242620bc18fe600392940ec04f72b0c7d9cd1fb46d7d59138a967d76e03`) is a **monolithic** archive spanning `2026-06-01T00:00:00Z..2026-12-01T00:00:00Z`, directly overlapping protected October/November windows and R28 walk-forward OOS months (`2026-09`, `2026-10`, `2026-11`) -> **`excluded_monolithic_overlaps_protected_window` (NOT downloaded)**.
-  - `gs://monday-oi-research-2026/foundry-models/monday-xs-dl-4h/04e5b567fadfc37eed88f9d7c5c71b33a68ae5d46ac5486c735d15e30bd5cdfb.tar.gz` (1,321,295 bytes, created `2026-12-16T03:25:44Z`) is a frozen historical model tarball trained/validated over the monolithic 183d window (including November OOS) with 0 verified R28 `Experiment`/`Evidence` records in local `MondayV2` -> **`excluded_historical_bundle_trained_on_monolithic_nov_window_unverified_provenance` (NOT downloaded)**.
-  - Every other GCS dataset (`bybit_1m_183d_48sym.npz`, `xs_macro_panel_24m.npz`, `squeeze_monster_24m.npz`, `aligned_5m_panel.parquet`, `dev_pre_holdout.seqbin.gz`, `market_raw/2026-12-*`, `funding_lake/2026-12-*`, `microstructure-dl-v1/*`, `rsi-r7/r23/r37-sealed*`) and local directory (`/tmp/mon-90864c4b/`, `~/.config/monday/market-snapshots/`, `~/.cache/`, `research-pipeline/`) was audited and documented in `p2-r28-factor-assets-proof.json:complianceBlockerReport`.
-  - **Remediation to unblock real local-CPU R28 execution:** Publish an authorized offline/evaluator pre-cut shard covering strictly `2026-06-01T00:00:00Z..2026-08-31T23:59:59Z` (with 24h purge margin before all Sep/Oct/Nov/Dec protected windows).
-  - All isolated Docker E2E fixtures are explicitly segregated under `syntheticIsolatedContractFixtures` (never claimed as real R28 market performance metrics).
+### 3.2 Workstream A2 — Executed-in-Memory vs Exported-Artifact Arm Separation
+- `pipeline_worker_r28_xs_dl_foundry.py`, `r28_factor_lineage.py`, and `r28-factor-adapter.mjs` now explicitly distinguish:
+  - `executed` (`true|false`), `artifactsExported` (`true|false`), `exportScope` (`not_executed | executed_in_memory_only | exported_winner_only | exported_arm`), and `eligibleForModelArtifactConsumption` (`true` only for verified exported arms).
+  - `executionEvidence.executedArms` (all 6 arms trained/evaluated in memory) vs `executionEvidence.exportedArtifactArms` (only the winning/exported arm(s) with verified materialized files on disk).
+- Both Python and JS verifiers reject any `executed_in_memory_only` arm that smuggles artifacts, claims `eligibleForModelArtifactConsumption: true`, or appears in `exportedArtifactArms`.
 
-### 3.3 Blocker 3 — Fail-Closed Nesting Depth Overflow (`MAX_FACTOR_JSON_NESTING_DEPTH = 24`)
-- Exported single shared constant `MAX_FACTOR_JSON_NESTING_DEPTH = 24` in `solution-v3/handlers/factor-assets-validator.mjs`.
-- Updated `findForbiddenKeyRecursive` to inspect ALL depths `0..24` and **fail closed** when `depth > 24` by returning `{ kind: 'nesting_depth_exceeded', depth, maxDepth: 24 }` (never returning `null`!).
-- Aligned `detectInlineMatrixOrWeightBlob` and all 4 callers (`validateFactorDefinitionSpecJson`, `validateFactorExpressionAstJson`, `validateFactorTransformConfigJson`, `validateFactorHorizonMappingJson`) to reject `depth > 24` with `code: 'nesting_depth_exceeded'` (HTTP `409`).
-- Verified in BOTH unit tests (`handlers-and-runtime-v3.test.mjs`) and live isolated Docker E2E (`p2-r28-factor-proof-driver.mjs`): 17-, 18-, 20-, and 24-level nested forbidden keys (`hyperparameters`, `leverage`, `arms`) AND 25-level benign nesting overflow (zero forbidden keys) all fail closed (`409`).
+### 3.3 Workstream A3 — All 6 Mandatory Parity Regression Tests Proven in BOTH Python & JS
+1. Valid-format 40-hex nonexistent SHA & real earlier commit SHA with different blob -> `unverified` at emit, rejected when forged as `verified`.
+2. Dirty source file (even with `declaredCodeCommitSha = HEAD`) -> `unverified` (`dirty_source_file`, `commit_blob_digest_mismatch`), rejected when forged as `verified`.
+3. No git repo (even with 40-hex declared SHA) -> `unverified` (`git_unavailable_or_not_a_repo`), `verified_files_unverified_commit` when optional, rejected when forged as `verified`.
+4. Path mismatch (`trackedRepoRelativePath` mismatch) -> `unverified`, rejected when forged as `verified`.
+5. Genuine positive (`真实正例`: clean committed tracked file in isolated temp git repo at `HEAD` with exact blob match) -> `codeProvenanceStatus: "verified"`, passes both Python & JS with `requireVerifiedCodeCommit: true`.
+6. Executed-in-memory (5 arms) vs exported-winner-only (1 arm, 4 verified files) -> `checkedExecutedArms.length === 6`, `checkedExportedArtifactArms === ["arm1_lgbm_xs_3seed"]`, smuggling rejected by both Python & JS.
+
+### 3.4 Workstream B — Direct Live `MondayV3` Protected Boundaries & Authoritative Evaluator / Raw Collector Read-Only Audit
+- **Direct Live `MondayV3` Audit (NOT local `MondayV2`!):** Queried `monday-control-plane-gcp` (`asia-northeast1-b`, loopback `127.0.0.1:4780`, `GET /health` + read-only `POST /ontology/query` on `MondayV3` `ValidationSplit` & `Study`, zero writes, zero `SEALED_HOLDOUT` content rows read):
+  - Live `MondayV3` release: `ontologyRelease = ee88fbf7c12fcd3e2aa2ce73ee61c3b63efcd673cfc58c10b8484b25731c28f9`, `definitionDigest = 42f706b4323d6e7123b2d4f789b54cdfe6198878d4f7e31b97892912e4bf5b7c`, `implementationDigest = f0921250e26b69bc33a40a84b0bcb858a958448ffa01731eabcf2f5dc46210e2`.
+  - Audited **all 29 live `MondayV3` `ValidationSplit`s** (`20` unmarked visible to `research-agent` + `9` marked `SEALED_HOLDOUT`/`FOLD_VALIDATION` window-metadata-only, `0` published `ProtectedWindowBoundary` projections, `17` `Study` objects with `0` R28 studies).
+  - Every live `MondayV3` split currently carries `datasetFamily: null` (globally applicable under fail-closed containment), with protected windows starting at **`2026-09-01T00:00:00.000Z`** (`src:research:split:oi-vol:validation` Sep–Oct, `src:split:r31-val-30d-oct` Oct `FOLD_VALIDATION`, `src:research:split:oi-vol:holdout` Nov holdout, `src:split:r31-oos-30d-nov` Nov `FOLD_VALIDATION`, `src:split:r31-inner-dev-dec1-7` Dec 1–7, `gov:split:dec-2026-sealed-holdout` / `r31` / `r30` Dec 8–31, `funding-outerloop` Dec 22–25).
+- **Authoritative Evaluator & Raw Collector Read-Only Catalog Audit:**
+  - **Result: `exposesDateSlicedNonSealedR28Bybit1hExport = false`.**
+  - Checked `proerror77/monday:rust_hft/research-core/` (legacy offline materializer/DuckDB retired under ADR-0006), `proerror77/monday:rust_hft/tools/collector/src/bin/` (Binance fee/USD-M, Bybit options, Polymarket/NBA only), `proerror77/monday:rust_hft/tools/foundry-seam/src/bin/` (bundle sign/executor/manifest export only), `proerror77/monday:python/xs_multi_alpha/market_data.py` (live public REST client for closed UTC days only), `monday-market-collector-gcp` (`multi_stream_collector` starts `2026-12-01T16:00:00Z`, 100% inside live Dec protected windows), `monday-control-plane-gcp` systemd services (Dec 17+ `funding_lake` backtest worker only; `/var/lib/monday-foundry/` is `0700` Permission denied), and `gs://monday-oi-research-2026/` (only monolithic `bybit_1h_oi_funding_183d_36sym.npz` spanning `2026-06-01..2026-12-01` — **NOT downloaded**).
+- **Case B Minimum Required Permissions & Input Specification (Reserving 24h Purge + 24h Max Label Horizon = 48h):**
+  - Earliest live `MondayV3` protected window start: `2026-09-01T00:00:00.000Z` (`src:research:split:oi-vol:validation`).
+  - Required shard cutoff: **`max_shard_data_ts <= 2026-08-31T00:00:00.000Z`** (`+ 24h purge <= 2026-09-01T00:00:00.000Z`) and **`max_decision_bar_ts <= 2026-08-30T00:00:00.000Z`** (`+ 24h label + 24h purge <= 2026-09-01T00:00:00.000Z`).
+  - Required schema: 36 Bybit perpetuals (`BTCUSDT` at index 0), `1h` bars from `2026-06-01T00:00:00.000Z` to `<= 2026-08-31T00:00:00.000Z`, arrays `open, high, low, close, volume, turnover, open_interest, funding_last, funding_bar, premium`, with verified SHA-256 manifest + `independent-evaluator` publishing a live `ProtectedWindowBoundary` projection for `monday.bybit_1h_oi_funding_183d.v1`.
+  - All isolated Docker E2E contract fixtures remain explicitly labeled `syntheticIsolatedContractFixtures` (zero fabricated real market metrics).
 
 ---
 
-## 4. Verification Matrix & Live Isolated Docker E2E Readback
-
-### 4.1 Automated Checks (All Exit Code 0)
+## 4. Verification Matrix (All Exit Code 0)
 
 | Check | Result |
 | --- | --- |
 | `npm run build && npm run build -- --check` | **PASS** (0 stale artifacts; `MondayV3 3.10.0`, 36 objectTypes, **0 external imports / 0 external I/O** in `solution-v3/package/implementation.mjs`) |
 | `PYTHONDONTWRITEBYTECODE=1 npm test` | **PASS** (**500 pass, 0 fail**, 3 pre-existing skipped; 503 total) |
-| `PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s research-pipeline/v3-rsi -p "test_*.py" -v` | **PASS** (**18/18 OK** in 0.322s, 0 `__pycache__`) |
+| `PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s research-pipeline/v3-rsi -p "test_*.py" -v` | **PASS** (**20/20 OK** in 2.77s, 0 `__pycache__`) |
 | `node research-pipeline/v3-rsi/restate_funding_v35_reports.mjs --dry-run` | **PASS** (exit 0) |
-| `P2_PROOF_OUT=research-pipeline/v3-rsi/p2-r28-factor-assets-proof.json node --test solution-v3/tests/v3-runtime.e2e.mjs` | **PASS** (**8/8 live isolated Docker E2E tests pass, 0 fail**, 104.6s) |
-
-### 4.2 Live Isolated Docker E2E Readback IDs (`syntheticIsolatedContractFixtures` in `p2-r28-factor-assets-proof.json`)
-
-- **Registered Real Audited R28 Factors:**
-  - `gov:factor:r28_xs_perp:r28_ret_4h` (`canonicalDefinitionDigest = 31e9d06d4ec643de77b0e557e05325285ec3e2c473ccab402b6859081fbef251`, `rust_factor_ast`)
-  - `gov:factor:r28_xs_perp:r28_oi_x_ret_24h` (`canonicalDefinitionDigest = 297941ebc8bac0cd34cc74ebc4038f0be629c331084f85feab1a7a978bbae6d7`, `python_panel_transform`)
-  - `gov:factor:r28_xs_perp:r28_prem_diff_24h` (`canonicalDefinitionDigest = 44dd388ee569f21c205ad131601faeb46e741a8a85b432408321e91e32364d6c`, `rust_factor_ast`, written by privileged `operator` alongside marked rows with zero MAC taint)
-- **Registered Immutable FactorVersions:**
-  - `gov:factor-version:r28_ret_4h:1.0.0` (`immutabilityDigest = 77c8447fe14586ac146c36c1d23a8b12c82186a61b6ee33711e61fff5f47a8b9`, `evaluated_supported` at baseline)
-  - `gov:factor-version:r28_ret_4h:0.9.0-falsified` (`immutabilityDigest = b99842e941fc106e383ef5802667cea40caec462a733574db8a13a41906868d9`, `falsified_retained` at baseline, linked to `gov:dir:p2-r28-ret4h-require-robust-clip`)
-  - `gov:factor-version:r28_oi_x_ret_24h:1.0.0` (`immutabilityDigest = 47ef7280ca66e802158b3f0455d0b1f5072266282ea12856540872beda7e9862`, `registered` at baseline)
-- **Evaluations (`pre_all_costs` synthetic contract fixtures):** `src:eval:p2-r28-ret4h-v1-supported`, `src:eval:p2-r28-ret4h-v09-falsified`
-- **Cross-Model Consumers (2 distinct R28 model families linked to the exact same immutable `FactorVersion`):**
-  - `res:model:p2-r28-arm1-lgbm-v1` (`lightgbm_3seed`, `gov:prog:p2-r28-arm1-lgbm-xs-3seed`, `artifactDigest = a2758156a075d96079c63bac56ec38bc82a79ebf915fe5f08f69867776875061`)
-  - `res:model:p2-r28-arm3-xstfm-v1` (`xs_asset_transformer_3seed`, `gov:prog:p2-r28-arm3-xs-transformer-3seed`, `artifactDigest = 9de1dd678a08ed4947d9d9aec2b9dc010225af61d140c9cadb731a1a20c85948`)
-- **All 5 Mandatory Negative Tests + Blind Review Round 1 (7 findings) + Coordinator Round 2 (3 blockers) Verified Live in Docker:**
-  - Version mutation (`409` + bit-for-bit untouched), broken/mismatched lineage (`409`), duplicate registration (`409`), unauthorized principal (`403`), PIT `asOf` + MAC raw JSON bit-for-bit invariance for both `operator` and `research-agent`, zero-taint operator writes across all 5 actions alongside marked rows, `statusLedgerJson` PIT (all 4 vectors), no `sealedEvaluationAttestedAt` side-channel, full leak/containment screening, immutable evaluation ledger + `createdAt` guard + consumption replay parity, recursive 17–24 forbidden key detection, and 25-level benign nesting overflow fail-closed (`409`).
+| `P2_PROOF_OUT=research-pipeline/v3-rsi/p2-r28-factor-assets-proof.json node --test solution-v3/tests/v3-runtime.e2e.mjs` | **PASS** (**8/8 live isolated Docker E2E tests pass, 0 fail**, 72.9s) |

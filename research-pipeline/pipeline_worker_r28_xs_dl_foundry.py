@@ -941,7 +941,8 @@ def export_r28_policy_artifacts(
             sys.path.insert(0, str(v3_rsi_dir))
         from r28_factor_lineage import emit_r28_factor_lineage_manifest_from_materialized
 
-        # Capture ALL materialized files for every executed/materialized arm (never just the first file!)
+        # Distinguish ALL executed arms (in-memory trained/evaluated) vs ONLY the winning arm whose files exported to disk
+        executed_arm_names_all = sorted((candidate_evaluations or {}).keys())
         executed_arm_files = {}
         for arm_nm, files_map in materialized_by_arm.items():
             arm_entries = []
@@ -957,7 +958,7 @@ def export_r28_policy_artifacts(
             if arm_entries:
                 executed_arm_files[arm_nm] = arm_entries
 
-        # Never fall back to a stale hardcoded SHA; resolve live git HEAD or leave codeCommitSha=None (unverified)
+        # Never self-attest via env/arg commit SHA; pass strictly as declared_code_commit_sha verified against live git+disk
         env_commit = (os.environ.get("MONDAY_CODE_COMMIT_SHA") or "").strip() or None
         factor_lineage_path, factor_lineage_manifest = emit_r28_factor_lineage_manifest_from_materialized(
             bdir,
@@ -965,8 +966,11 @@ def export_r28_policy_artifacts(
             dataset_snapshot_digest=verified_ds,
             feats=feats,
             executed_arm_files=executed_arm_files,
-            executed_arm_names=sorted(executed_arm_files.keys()),
-            code_commit_sha=code_commit_sha or env_commit,
+            executed_arm_names=executed_arm_names_all,
+            winning_arm=policy_bundle.get("winning_arm"),
+            winner_only_export=bool(policy_bundle.get("promotable") and policy_bundle.get("winning_arm")),
+            declared_code_commit_sha=code_commit_sha or env_commit,
+            expected_tracked_rel_path="research-pipeline/pipeline_worker_r28_xs_dl_foundry.py",
         )
 
     all_files = {

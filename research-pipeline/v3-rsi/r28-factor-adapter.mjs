@@ -4,8 +4,8 @@
 // payloads strictly separating logical definitions, executable ASTs, transforms, and reference digests.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { basename, dirname, isAbsolute, resolve } from 'node:path';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { basename, dirname, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   canonicalJsonBoundary,
@@ -84,20 +84,130 @@ function sha256FileHexJs(filePath) {
 }
 
 const cmpCodepoint = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const COMMIT_SHA40_RE_JS = /^[a-f0-9]{40}$/;
+const VALID_EXPORTED_SCOPES_JS = new Set(['exported_arm', 'exported_winner_only']);
+
+function runGitJs(args, cwd, { binary = false } = {}) {
+  try {
+    const out = execFileSync('git', args, {
+      cwd,
+      encoding: binary ? 'buffer' : 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 5000,
+    });
+    return { ok: true, out };
+  } catch {
+    return { ok: false, out: binary ? Buffer.alloc(0) : '' };
+  }
+}
+
+function verifyCodeProvenanceAgainstGitAndDiskJs(codeFile, {
+  diskSha256,
+  targetCommitSha = null,
+  declaredCommitSha = null,
+  expectedTrackedRelPath = null,
+}) {
+  const reasons = [];
+  const realFile = realpathSync(codeFile);
+  const topRes = runGitJs(['rev-parse', '--show-toplevel'], dirname(realFile));
+  if (!topRes.ok || !topRes.out.trim()) {
+    return { ok: false, reasons: ['git_unavailable_or_not_a_repo'], verifiedCommitBlobSha256: null, trackedRepoRelativePath: null };
+  }
+  const realTop = realpathSync(topRes.out.trim());
+  const relPosix = relative(realTop, realFile).split('\\').join('/');
+  if (!relPosix || relPosix.startsWith('..') || isAbsolute(relPosix)) {
+    reasons.push('path_outside_git_repo');
+  }
+  if (expectedTrackedRelPath) {
+    const expNorm = String(expectedTrackedRelPath).replace(/\\/g, '/').replace(/^\.\//, '');
+    if (relPosix !== expNorm) {
+      reasons.push(`tracked_path_mismatch:expected=${expNorm}:actual=${relPosix}`);
+    }
+  }
+
+  const headRes = runGitJs(['rev-parse', 'HEAD'], realTop);
+  const gitHeadSha = headRes.ok && COMMIT_SHA40_RE_JS.test(headRes.out.trim().toLowerCase())
+    ? headRes.out.trim().toLowerCase()
+    : null;
+  if (!gitHeadSha) reasons.push('git_head_unavailable');
+
+  for (const [label, cand] of [['declared', declaredCommitSha], ['claimed', targetCommitSha]]) {
+    if (cand === null || cand === undefined) continue;
+    const cNorm = String(cand).trim().toLowerCase();
+    if (!COMMIT_SHA40_RE_JS.test(cNorm)) {
+      reasons.push(`${label}_commit_invalid_format`);
+      continue;
+    }
+    const verRes = runGitJs(['rev-parse', '--verify', `${cNorm}^{commit}`], realTop);
+    if (!verRes.ok || verRes.out.trim().toLowerCase() !== cNorm) {
+      reasons.push(`${label}_commit_not_found`);
+      continue;
+    }
+    if (gitHeadSha && cNorm !== gitHeadSha) {
+      reasons.push(`${label}_commit_mismatch_head`);
+    }
+  }
+
+  if (relPosix && !relPosix.startsWith('..')) {
+    const sfRes = runGitJs(['status', '--porcelain', '--', relPosix], realTop);
+    if (!sfRes.ok) reasons.push('git_source_status_unverifiable');
+    else if (sfRes.out.trim()) reasons.push('dirty_source_file');
+  }
+
+  const stRes = runGitJs(['status', '--porcelain'], realTop);
+  if (!stRes.ok) reasons.push('git_status_unverifiable');
+  else if (stRes.out.trim()) reasons.push('dirty_git_worktree');
+
+  let commitBlobSha256 = null;
+  const blobCommit = (targetCommitSha && COMMIT_SHA40_RE_JS.test(String(targetCommitSha).trim().toLowerCase()))
+    ? String(targetCommitSha).trim().toLowerCase()
+    : gitHeadSha;
+  if (blobCommit && relPosix && !relPosix.startsWith('..')) {
+    const catRes = runGitJs(['cat-file', '-p', `${blobCommit}:${relPosix}`], realTop, { binary: true });
+    if (!catRes.ok) {
+      reasons.push('file_not_tracked_at_commit');
+    } else {
+      commitBlobSha256 = createHash('sha256').update(catRes.out).digest('hex');
+      if (commitBlobSha256 !== diskSha256.toLowerCase()) {
+        reasons.push('commit_blob_digest_mismatch');
+      }
+    }
+  }
+
+  const uniqReasons = [...new Set(reasons)].sort();
+  return {
+    ok: uniqReasons.length === 0 && Boolean(gitHeadSha) && commitBlobSha256 === diskSha256.toLowerCase(),
+    reasons: uniqReasons,
+    verifiedCommitBlobSha256: commitBlobSha256,
+    trackedRepoRelativePath: relPosix,
+  };
+}
 
 /**
- * JS mirror of `verify_r28_execution_manifest` — fails closed before V3 ingestion
- * if any URI is unresolvable, any file SHA-256/byteSize mismatches, any unexecuted arm
- * is listed as executed, or `arm2_temporal_tcn_3seed` binds `tab_52`.
+ * JS mirror of `verify_r28_execution_manifest` — independently verifies disk + git code provenance,
+ * materialized matrices, and strict separation between `executedArms` and `exportedArtifactArms`.
  */
-export function verifyR28ExecutionManifest(manifest, { baseDir = R28_REPO_ROOT, requireVerifiedCodeCommit = false } = {}) {
+export function verifyR28ExecutionManifest(manifest, {
+  baseDir = R28_REPO_ROOT,
+  requireVerifiedCodeCommit = false,
+  expectedTrackedRelPath = null,
+} = {}) {
   const errors = [];
   const checkedMatrices = [];
-  const checkedArms = [];
+  const checkedExecutedArms = [];
+  const checkedExportedArms = [];
 
   const blobErr = detectInlineMatrixOrWeightBlob(manifest, 0, 24);
   if (blobErr) {
-    return { ok: false, verificationStatus: 'failed', errors: [`reference_digest_only_violation:${blobErr}`], checkedMatrices, checkedArms };
+    return {
+      ok: false,
+      verificationStatus: 'failed',
+      errors: [`reference_digest_only_violation:${blobErr}`],
+      checkedMatrices,
+      checkedExecutedArms,
+      checkedExportedArtifactArms: checkedExportedArms,
+      checkedArms: checkedExportedArms,
+    };
   }
   if (manifest?.schema !== 'monday.r28_factor_lineage_manifest.v2') {
     errors.push(`unsupported_schema:${manifest?.schema}`);
@@ -113,7 +223,7 @@ export function verifyR28ExecutionManifest(manifest, { baseDir = R28_REPO_ROOT, 
     errors.push('missing_or_invalid_manifest_digest');
   }
 
-  // Verify code provenance
+  // Independently verify code provenance against disk AND live git (NEVER blindly trust claimed status!)
   const cp = manifest?.codeProvenance ?? {};
   const codePathCand = cp.resolvedCodePath || cp.codePath || '';
   let codeFile = resolveLocalUriToPath(codePathCand, baseDir);
@@ -121,18 +231,53 @@ export function verifyR28ExecutionManifest(manifest, { baseDir = R28_REPO_ROOT, 
     const alt = resolve(R28_REPO_ROOT, cp.codePath);
     if (isExistingFileJs(alt)) codeFile = alt;
   }
+  let liveCodeSha = null;
   if (!isExistingFileJs(codeFile)) {
     errors.push(`code_path_unresolvable:${codePathCand}`);
   } else if (!FACTOR_SHA256_RE.test(String(cp.codeDigest ?? ''))) {
     errors.push('code_digest_missing_or_invalid');
   } else {
-    const liveCodeSha = sha256FileHexJs(codeFile);
+    liveCodeSha = sha256FileHexJs(codeFile);
     if (liveCodeSha !== String(cp.codeDigest).toLowerCase()) {
       errors.push(`code_digest_mismatch:expected=${cp.codeDigest}:actual=${liveCodeSha}`);
     }
   }
-  if (requireVerifiedCodeCommit && (cp.codeProvenanceStatus !== 'verified' || !cp.codeCommitSha)) {
-    errors.push(`code_commit_unverified:${JSON.stringify(cp.unverifiedReasons ?? [])}`);
+
+  const claimedStatus = cp.codeProvenanceStatus;
+  const claimedCommit = cp.codeCommitSha ?? null;
+  if (claimedStatus === 'unverified' && claimedCommit !== null) {
+    errors.push('unverified_status_with_non_null_code_commit_sha');
+  }
+  const claimedVerified = claimedStatus === 'verified' || claimedCommit !== null;
+  let gitCommitCryptographicallyVerified = false;
+
+  if (claimedVerified || requireVerifiedCodeCommit) {
+    if (typeof claimedCommit !== 'string' || !COMMIT_SHA40_RE_JS.test(claimedCommit.trim().toLowerCase())) {
+      errors.push('code_provenance_claim_invalid:missing_or_invalid_code_commit_sha');
+    } else if (isExistingFileJs(codeFile) && liveCodeSha) {
+      let expRel = expectedTrackedRelPath ?? cp.trackedRepoRelativePath ?? null;
+      if (!expRel && typeof cp.codePath === 'string' && cp.codePath && !isAbsolute(cp.codePath) && !cp.codePath.startsWith('file://')) {
+        expRel = cp.codePath;
+      }
+      const gcheck = verifyCodeProvenanceAgainstGitAndDiskJs(codeFile, {
+        diskSha256: liveCodeSha,
+        targetCommitSha: claimedCommit.trim().toLowerCase(),
+        declaredCommitSha: cp.declaredCodeCommitSha ?? null,
+        expectedTrackedRelPath: expRel,
+      });
+      if (cp.verifiedCommitBlobSha256 && gcheck.verifiedCommitBlobSha256 !== String(cp.verifiedCommitBlobSha256).trim().toLowerCase()) {
+        gcheck.reasons.push('recorded_verified_blob_sha_mismatch');
+        gcheck.ok = false;
+      }
+      if (gcheck.ok) {
+        gitCommitCryptographicallyVerified = true;
+      } else {
+        const prefix = claimedVerified ? 'code_provenance_claim_invalid' : 'code_commit_unverified';
+        for (const r of [...new Set(gcheck.reasons)].sort()) {
+          errors.push(`${prefix}:${r}`);
+        }
+      }
+    }
   }
 
   // Verify materialized matrices
@@ -175,15 +320,17 @@ export function verifyR28ExecutionManifest(manifest, { baseDir = R28_REPO_ROOT, 
     checkedMatrices.push(mkey);
   }
 
-  // Verify executed arms & complete artifact lists
+  // Verify executedArms vs exportedArtifactArms separation & complete artifact lists
   const execArms = Array.isArray(ev.executedArms) ? ev.executedArms : [];
   if (execArms.length === 0) errors.push('no_executed_arms_in_execution_evidence');
-  for (const arm of execArms) {
-    const armName = String(arm?.armName ?? '<unknown>');
-    if (arm?.executed !== true) {
-      errors.push(`unexecuted_arm_in_executed_list:${armName}`);
-      continue;
-    }
+  const exportedArms = Array.isArray(ev.exportedArtifactArms)
+    ? ev.exportedArtifactArms
+    : (ev.exportedArtifactArms === undefined ? execArms.filter((a) => a?.artifactsExported !== false) : []);
+  if (ev.exportedArtifactArms !== undefined && !Array.isArray(ev.exportedArtifactArms)) {
+    errors.push('invalid_exportedArtifactArms_type');
+  }
+
+  const checkArmMatrixBindings = (arm, armName) => {
     const expectedKeys = ARM_CONSUMED_MATRIX_KEYS[armName];
     const actualKeys = Array.isArray(arm.consumedMatrixKeys) ? arm.consumedMatrixKeys : [];
     if (expectedKeys && JSON.stringify(actualKeys) !== JSON.stringify(expectedKeys)) {
@@ -209,10 +356,13 @@ export function verifyR28ExecutionManifest(manifest, { baseDir = R28_REPO_ROOT, 
         errors.push(`arm_matrix_ref_mismatch:${armName}:${mk}`);
       }
     }
+  };
+
+  const verifyExportedArtifacts = (arm, armName) => {
     const arts = Array.isArray(arm.artifacts) ? arm.artifacts : [];
     if (arts.length === 0) {
       errors.push(`arm_missing_artifacts:${armName}`);
-      continue;
+      return false;
     }
     let armOk = true;
     for (const art of arts) {
@@ -259,32 +409,105 @@ export function verifyR28ExecutionManifest(manifest, { baseDir = R28_REPO_ROOT, 
       const expectedBundle = sha256HexBoundary(canonicalJsonBoundary(canonicalItems));
       if (arm.artifactBundleDigest !== expectedBundle) {
         errors.push(`artifact_bundle_digest_mismatch:${armName}`);
-      } else {
-        checkedArms.push(armName);
+        return false;
+      }
+    }
+    return armOk;
+  };
+
+  const executedNamesSet = new Set();
+  const exportedNamesSet = new Set();
+
+  for (const arm of execArms) {
+    const armName = String(arm?.armName ?? '<unknown>');
+    if (arm?.executed !== true) {
+      errors.push(`unexecuted_arm_in_executed_list:${armName}`);
+      continue;
+    }
+    executedNamesSet.add(armName);
+    checkArmMatrixBindings(arm, armName);
+    if (arm?.artifactsExported === true) {
+      if (!VALID_EXPORTED_SCOPES_JS.has(arm?.exportScope)) {
+        errors.push(`exported_arm_invalid_scope:${armName}:${arm?.exportScope}`);
+      }
+      if (verifyExportedArtifacts(arm, armName)) {
+        checkedExecutedArms.push(armName);
+      }
+    } else {
+      if (arm?.exportScope !== 'executed_in_memory_only') {
+        errors.push(`in_memory_arm_invalid_scope:${armName}:${arm?.exportScope}`);
+      }
+      if ((Array.isArray(arm?.artifacts) && arm.artifacts.length > 0) || Boolean(arm?.artifactBundleDigest)) {
+        errors.push(`in_memory_arm_has_artifacts:${armName}`);
+      }
+      if (arm?.eligibleForModelArtifactConsumption === true) {
+        errors.push(`in_memory_arm_marked_eligible_for_model_artifact:${armName}`);
+      }
+      checkedExecutedArms.push(armName);
+    }
+  }
+
+  for (const arm of exportedArms) {
+    const armName = String(arm?.armName ?? '<unknown>');
+    if (arm?.executed !== true) {
+      errors.push(`unexecuted_arm_in_exported_list:${armName}`);
+      continue;
+    }
+    if (arm?.artifactsExported !== true) {
+      errors.push(`in_memory_arm_in_exported_list:${armName}`);
+      continue;
+    }
+    if (!executedNamesSet.has(armName)) {
+      errors.push(`exported_arm_missing_from_executedArms:${armName}`);
+    }
+    if (!VALID_EXPORTED_SCOPES_JS.has(arm?.exportScope)) {
+      errors.push(`exported_arm_invalid_scope:${armName}:${arm?.exportScope}`);
+    }
+    exportedNamesSet.add(armName);
+    if (verifyExportedArtifacts(arm, armName)) {
+      checkedExportedArms.push(armName);
+    }
+  }
+
+  // Mirror Python verifier: cross-check `arms` table against `executedArms` and `exportedArtifactArms`
+  const allArms = Array.isArray(ev.arms) ? ev.arms : [];
+  for (const a of allArms) {
+    const aname = a?.armName;
+    if (a?.executed === true && !executedNamesSet.has(aname)) {
+      errors.push(`inconsistent_executed_arm_missing_from_executedArms:${aname}`);
+    }
+    if (a?.artifactsExported === true && !exportedNamesSet.has(aname)) {
+      errors.push(`inconsistent_exported_arm_missing_from_exportedArtifactArms:${aname}`);
+    }
+    if (a?.executed === false) {
+      if (a?.artifactsExported === true || (Array.isArray(a?.artifacts) && a.artifacts.length > 0) || Boolean(a?.artifactBundleDigest)) {
+        errors.push(`unexecuted_arm_has_artifacts:${aname}`);
+      }
+      if (a?.eligibleForModelArtifactConsumption === true) {
+        errors.push(`unexecuted_arm_marked_eligible_for_model_artifact:${aname}`);
+      }
+    }
+    if (a?.executed === true && a?.artifactsExported === false) {
+      if ((Array.isArray(a?.artifacts) && a.artifacts.length > 0) || Boolean(a?.artifactBundleDigest)) {
+        errors.push(`in_memory_arm_has_artifacts:${aname}`);
+      }
+      if (a?.eligibleForModelArtifactConsumption === true) {
+        errors.push(`in_memory_arm_marked_eligible_for_model_artifact:${aname}`);
       }
     }
   }
 
-  // Mirror Python verifier: reject inconsistent `arms` vs `executedArms` and smuggled artifacts on unexecuted arms
-  const allArms = Array.isArray(ev.arms) ? ev.arms : [];
-  const executedNamesSet = new Set(execArms.map((a) => a?.armName));
-  for (const a of allArms) {
-    if (a?.executed === true && !executedNamesSet.has(a?.armName)) {
-      errors.push(`inconsistent_executed_arm_missing_from_executedArms:${a?.armName}`);
-    }
-    if (a?.executed === false && ((Array.isArray(a?.artifacts) && a.artifacts.length > 0) || Boolean(a?.artifactBundleDigest))) {
-      errors.push(`unexecuted_arm_has_artifacts:${a?.armName}`);
-    }
-  }
-
-  const commitVerified = cp.codeProvenanceStatus === 'verified' && Boolean(cp.codeCommitSha);
-  const ok = errors.length === 0;
+  const uniqErrors = [...new Set(errors)].sort();
+  const ok = uniqErrors.length === 0;
+  const checkedExportedSorted = [...new Set(checkedExportedArms)].sort();
   return {
     ok,
-    verificationStatus: !ok ? 'failed' : (commitVerified ? 'verified' : 'verified_files_unverified_commit'),
-    errors,
-    checkedMatrices: checkedMatrices.sort(),
-    checkedArms: checkedArms.sort(),
+    verificationStatus: !ok ? 'failed' : (gitCommitCryptographicallyVerified ? 'verified' : 'verified_files_unverified_commit'),
+    errors: uniqErrors,
+    checkedMatrices: [...new Set(checkedMatrices)].sort(),
+    checkedExecutedArms: [...new Set(checkedExecutedArms)].sort(),
+    checkedExportedArtifactArms: checkedExportedSorted,
+    checkedArms: checkedExportedSorted,
   };
 }
 

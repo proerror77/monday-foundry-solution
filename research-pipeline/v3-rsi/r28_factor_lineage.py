@@ -1,23 +1,26 @@
-"""Canonical R28 Factor Assets & Verified Materialized-Artifact Lineage Manifest Emitter.
+"""Canonical R28 Factor Assets & Cryptographically Verified Execution Lineage Manifest.
 
 Zero PyTorch/LightGBM dependency (stdlib + numpy only) so unit tests and offline
 auditors can verify R28's 26 raw factors -> 52 derived features, horizon mapping,
-materialized matrix files, complete multi-file per-arm artifact lists, and
-reference-digest-only provenance without GPU or sealed holdout access.
+materialized matrix files, executed vs exported model arms, complete multi-file
+per-arm artifact lists, and cryptographic git-to-disk code provenance without GPU
+or sealed holdout access.
 
 Key invariants:
-  - NEVER falls back to a hardcoded/stale commit SHA; resolves live git HEAD &
-    working-tree dirty state dynamically or marks code provenance `unverified`.
-  - NEVER synthesizes fabricated `<raw_dataset.npz>#tab_52` URIs or takes only
-    the "first .npz/.json" file for an arm.
-  - Strictly separates `declaredSpec` (static R28 inventory) from
-    `executionEvidence` (materialized transformed matrices + actually executed
-    arms + complete per-arm file lists with resolvable URIs and SHA-256 digests).
-  - Provides `verify_r28_execution_manifest(...)` which resolves every URI/path
-    on disk, recomputes live SHA-256 & byteSize for every file and `codePath`,
-    validates per-arm matrix bindings (`arm2_temporal_tcn_3seed` -> `cs_z_26`
-    ONLY, never `tab_52`), and fails closed on any missing/tampered/unexecuted
-    artifact.
+  - ZERO self-attesting commit SHAs: neither caller-supplied `code_commit_sha` /
+    `declared_code_commit_sha` nor environment variables (`MONDAY_CODE_COMMIT_SHA`,
+    `GITHUB_SHA`, etc.) may self-attest `codeProvenanceStatus == "verified"`.
+  - `codeProvenanceStatus == "verified"` requires live cryptographic git-to-disk
+    proof: `git rev-parse --show-toplevel`, file strictly inside repo root,
+    tracked POSIX relative path match, `git rev-parse --verify <commit>^{commit}`,
+    `HEAD` match, `sha256(git cat-file -p <commit>:<relpath>) == codeDigest`,
+    and clean tracked source file & git worktree.
+  - Strictly distinguishes `executed` (trained/evaluated in memory) from
+    `artifactsExported` (serialized verified files on disk) via `executedArms` vs
+    `exportedArtifactArms` and explicit `exportScope`.
+  - Downstream `verify_r28_execution_manifest(...)` independently re-verifies
+    code provenance against disk + git, never blindly trusting a manifest's
+    `codeProvenanceStatus` claim and never upgrading an `"unverified"` manifest.
 """
 from __future__ import annotations
 
@@ -39,8 +42,10 @@ DEFAULT_INVENTORY_PATH = HERE / "r28-factor-inventory.json"
 DEFAULT_WORKER_PATH = RESEARCH_PIPELINE_DIR / "pipeline_worker_r28_xs_dl_foundry.py"
 
 SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
-COMMIT_SHA_RE = re.compile(r"^[a-f0-9]{7,64}$")
+COMMIT_SHA40_RE = re.compile(r"^[a-f0-9]{40}$")
 FABRICATED_FRAGMENT_RE = re.compile(r"#(?:tab_52|cs_z_26|ts_z_26)\b", re.IGNORECASE)
+
+VALID_EXPORTED_SCOPES = frozenset({"exported_arm", "exported_winner_only"})
 
 FORBIDDEN_RAW_KEYS = frozenset({
     "weights",
@@ -168,29 +173,167 @@ def _resolve_local_uri_to_path(uri: str, base_dir: Optional[Path] = None) -> Opt
         if parsed.fragment:
             return None
         return Path(unquote(parsed.path))
-    if parsed.scheme in ("",):
+    if parsed.scheme == "":
         if "#" in trimmed:
             return None
         p = Path(trimmed)
         if p.is_absolute():
             return p
         return (base_dir / p).resolve() if base_dir is not None else p.resolve()
-    # Remote schemes (gs://, s3://, foundry://, etc.) cannot be locally verified on disk
     return None
+
+
+def _run_git(args: Sequence[str], cwd: Path, *, binary: bool = False) -> Tuple[int, Any]:
+    try:
+        proc = subprocess.run(
+            ["git", *args],
+            cwd=str(cwd),
+            capture_output=True,
+            text=not binary,
+            check=False,
+            timeout=5,
+        )
+        return proc.returncode, proc.stdout
+    except Exception:
+        return -1, (b"" if binary else "")
+
+
+def _verify_file_against_git(
+    resolved_file: Path,
+    *,
+    disk_sha256: str,
+    target_commit_sha: Optional[str] = None,
+    declared_commit_sha: Optional[str] = None,
+    expected_tracked_rel_path: Optional[str] = None,
+    expected_repo_root: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Cryptographically prove `resolved_file` matches the tracked git blob at `HEAD` in a clean repo."""
+    reasons: List[str] = []
+    git_toplevel: Optional[Path] = None
+    tracked_rel_path: Optional[str] = None
+    git_head_sha: Optional[str] = None
+    git_dirty: Optional[bool] = None
+    source_dirty: Optional[bool] = None
+    commit_blob_sha256: Optional[str] = None
+
+    rc_top, out_top = _run_git(["rev-parse", "--show-toplevel"], resolved_file.parent)
+    if rc_top != 0 or not out_top.strip():
+        reasons.append("git_unavailable_or_not_a_repo")
+        return {
+            "ok": False,
+            "reasons": reasons,
+            "gitToplevel": None,
+            "trackedRepoRelativePath": None,
+            "gitHeadSha": None,
+            "gitDirty": None,
+            "sourceDirty": None,
+            "verifiedCommitBlobSha256": None,
+        }
+
+    git_toplevel = Path(out_top.strip()).resolve()
+    if expected_repo_root is not None and git_toplevel != Path(expected_repo_root).resolve():
+        reasons.append("repo_root_mismatch")
+
+    try:
+        tracked_rel_path = resolved_file.relative_to(git_toplevel).as_posix()
+    except ValueError:
+        reasons.append("path_outside_git_repo")
+
+    if expected_tracked_rel_path is not None and tracked_rel_path is not None:
+        exp_norm = str(expected_tracked_rel_path).replace("\\", "/").lstrip("./")
+        if tracked_rel_path != exp_norm:
+            reasons.append(f"tracked_path_mismatch:expected={exp_norm}:actual={tracked_rel_path}")
+
+    rc_head, out_head = _run_git(["rev-parse", "HEAD"], git_toplevel)
+    head_cand = out_head.strip().lower() if rc_head == 0 else ""
+    if COMMIT_SHA40_RE.match(head_cand):
+        git_head_sha = head_cand
+    else:
+        reasons.append("git_head_unavailable")
+
+    # Validate any declared or claimed commit SHA against real git commits AND live HEAD
+    for label, cand in (
+        ("declared", declared_commit_sha),
+        ("claimed", target_commit_sha),
+    ):
+        if cand is None:
+            continue
+        c_norm = str(cand).strip().lower()
+        if not COMMIT_SHA40_RE.match(c_norm):
+            reasons.append(f"{label}_commit_invalid_format")
+            continue
+        rc_ver, out_ver = _run_git(["rev-parse", "--verify", f"{c_norm}^{{commit}}"], git_toplevel)
+        if rc_ver != 0 or out_ver.strip().lower() != c_norm:
+            reasons.append(f"{label}_commit_not_found")
+            continue
+        if git_head_sha is not None and c_norm != git_head_sha:
+            reasons.append(f"{label}_commit_mismatch_head")
+
+    # Check source file cleanliness & whole-worktree cleanliness
+    if tracked_rel_path is not None:
+        rc_sf, out_sf = _run_git(["status", "--porcelain", "--", tracked_rel_path], git_toplevel)
+        if rc_sf == 0:
+            source_dirty = bool(out_sf.strip())
+            if source_dirty:
+                reasons.append("dirty_source_file")
+        else:
+            reasons.append("git_source_status_unverifiable")
+
+    rc_st, out_st = _run_git(["status", "--porcelain"], git_toplevel)
+    if rc_st == 0:
+        git_dirty = bool(out_st.strip())
+        if git_dirty:
+            reasons.append("dirty_git_worktree")
+    else:
+        reasons.append("git_status_unverifiable")
+
+    # Cryptographic blob check: read exact binary bytes from git object store at commit
+    blob_commit = target_commit_sha.strip().lower() if (target_commit_sha and COMMIT_SHA40_RE.match(target_commit_sha.strip().lower())) else git_head_sha
+    if blob_commit and tracked_rel_path is not None:
+        rc_cat, raw_blob = _run_git(["cat-file", "-p", f"{blob_commit}:{tracked_rel_path}"], git_toplevel, binary=True)
+        if rc_cat != 0:
+            reasons.append("file_not_tracked_at_commit")
+        else:
+            commit_blob_sha256 = sha256_hex_bytes(raw_blob)
+            if commit_blob_sha256 != disk_sha256.lower():
+                reasons.append("commit_blob_digest_mismatch")
+
+    reasons = sorted(set(reasons))
+    return {
+        "ok": len(reasons) == 0 and bool(git_head_sha) and commit_blob_sha256 == disk_sha256.lower(),
+        "reasons": reasons,
+        "gitToplevel": str(git_toplevel),
+        "trackedRepoRelativePath": tracked_rel_path,
+        "gitHeadSha": git_head_sha,
+        "gitDirty": git_dirty,
+        "sourceDirty": source_dirty,
+        "verifiedCommitBlobSha256": commit_blob_sha256,
+    }
 
 
 def resolve_code_provenance(
     worker_path: Path = DEFAULT_WORKER_PATH,
     *,
     code_commit_sha: Optional[str] = None,
+    declared_code_commit_sha: Optional[str] = None,
+    expected_tracked_rel_path: Optional[str] = None,
     repo_root: Optional[Path] = None,
     code_repo: str = "proerror77/monday-foundry-solution",
     declared_code_path: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Resolve live code file SHA-256 and git HEAD commit without ANY hardcoded fallback SHA."""
+    """Cryptographically resolve live code SHA-256 and git HEAD commit.
+
+    NEVER trusts `code_commit_sha` / `declared_code_commit_sha` or env vars to self-attest
+    `codeProvenanceStatus == "verified"`. Records any caller-supplied commit separately under
+    `declaredCodeCommitSha`, and sets `codeProvenanceStatus = "verified"` + `codeCommitSha = HEAD`
+    ONLY when git proves the exact file bytes on disk match the tracked blob at `HEAD` in a clean
+    worktree at the expected repository-relative path.
+    """
     resolved_worker = Path(worker_path).resolve()
-    root = Path(repo_root).resolve() if repo_root is not None else resolved_worker.parent
     unverified_reasons: List[str] = []
+
+    raw_decl = declared_code_commit_sha if declared_code_commit_sha is not None else code_commit_sha
+    declared_sha: Optional[str] = str(raw_decl).strip().lower() if (raw_decl is not None and str(raw_decl).strip()) else None
 
     if resolved_worker.is_file():
         code_digest: Optional[str] = sha256_file_hex(resolved_worker)
@@ -198,72 +341,50 @@ def resolve_code_provenance(
         code_digest = None
         unverified_reasons.append(f"worker_file_missing:{resolved_worker}")
 
-    # Determine git HEAD and dirty status dynamically (never synthesize a stale SHA!)
-    git_head_sha: Optional[str] = None
-    git_dirty: Optional[bool] = None
-    try:
-        head_proc = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
-            cwd=str(root),
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=5,
+    exp_rel = expected_tracked_rel_path or declared_code_path
+    git_check: Dict[str, Any] = {
+        "ok": False,
+        "reasons": [],
+        "trackedRepoRelativePath": None,
+        "gitHeadSha": None,
+        "gitDirty": None,
+        "sourceDirty": None,
+        "verifiedCommitBlobSha256": None,
+    }
+    if code_digest is not None:
+        git_check = _verify_file_against_git(
+            resolved_worker,
+            disk_sha256=code_digest,
+            declared_commit_sha=declared_sha,
+            expected_tracked_rel_path=exp_rel,
+            expected_repo_root=repo_root,
         )
-        if head_proc.returncode == 0 and COMMIT_SHA_RE.match(head_proc.stdout.strip().lower()):
-            git_head_sha = head_proc.stdout.strip().lower()
-            status_proc = subprocess.run(
-                ["git", "status", "--porcelain"],
-                cwd=str(root),
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=5,
-            )
-            if status_proc.returncode == 0:
-                git_dirty = bool(status_proc.stdout.strip())
-    except Exception:
-        git_head_sha = None
-        git_dirty = None
+        unverified_reasons.extend(git_check["reasons"])
 
-    pinned_sha: Optional[str] = None
-    if code_commit_sha is not None and str(code_commit_sha).strip():
-        cand = str(code_commit_sha).strip().lower()
-        if not COMMIT_SHA_RE.match(cand):
-            raise ValueError(f"Invalid explicit code_commit_sha: {code_commit_sha!r}")
-        pinned_sha = cand
+    unverified_reasons = sorted(set(unverified_reasons))
+    verified = bool(code_digest) and git_check["ok"] and len(unverified_reasons) == 0
+    effective_commit_sha: Optional[str] = git_check["gitHeadSha"] if verified else None
 
-    effective_commit_sha: Optional[str] = None
-    if pinned_sha is not None:
-        effective_commit_sha = pinned_sha
-    elif git_head_sha is not None and git_dirty is False:
-        effective_commit_sha = git_head_sha
-    else:
-        effective_commit_sha = None
-        if git_head_sha is None:
-            unverified_reasons.append("git_commit_unavailable_or_not_a_repo")
-        elif git_dirty is True:
-            unverified_reasons.append("git_worktree_dirty_without_pinned_commit")
-        else:
-            unverified_reasons.append("git_status_unverifiable")
-
-    rel_code_path = declared_code_path
+    rel_code_path = declared_code_path or git_check["trackedRepoRelativePath"]
     if not rel_code_path:
         try:
-            rel_code_path = str(resolved_worker.relative_to(REPO_ROOT))
+            rel_code_path = resolved_worker.relative_to(REPO_ROOT).as_posix()
         except ValueError:
             rel_code_path = str(resolved_worker)
 
-    status = "verified" if (not unverified_reasons and effective_commit_sha and code_digest) else "unverified"
     return {
         "codeRepo": code_repo,
         "codePath": rel_code_path,
         "resolvedCodePath": str(resolved_worker),
+        "trackedRepoRelativePath": git_check["trackedRepoRelativePath"],
         "codeDigest": code_digest,
+        "verifiedCommitBlobSha256": git_check["verifiedCommitBlobSha256"],
         "codeCommitSha": effective_commit_sha,
-        "gitHeadSha": git_head_sha,
-        "gitDirty": git_dirty,
-        "codeProvenanceStatus": status,
+        "declaredCodeCommitSha": declared_sha,
+        "gitHeadSha": git_check["gitHeadSha"],
+        "gitDirty": git_check["gitDirty"],
+        "sourceDirty": git_check["sourceDirty"],
+        "codeProvenanceStatus": "verified" if verified else "unverified",
         "unverifiedReasons": unverified_reasons,
     }
 
@@ -393,27 +514,35 @@ def build_r28_factor_lineage_manifest(
     materialized_matrices: Optional[Mapping[str, Mapping[str, Any]]] = None,
     executed_arm_artifacts: Optional[Mapping[str, Sequence[Mapping[str, Any]]]] = None,
     executed_arm_names: Optional[Sequence[str]] = None,
+    winning_arm: Optional[str] = None,
+    winner_only_export: bool = False,
     code_commit_sha: Optional[str] = None,
+    declared_code_commit_sha: Optional[str] = None,
+    expected_tracked_rel_path: Optional[str] = None,
     worker_path: Path = DEFAULT_WORKER_PATH,
     inventory_path: Path = DEFAULT_INVENTORY_PATH,
     repo_root: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Emit a canonical, reference-digest-only R28 factor & verified execution-evidence manifest.
 
-    Strictly separates `declaredSpec` (static 26-factor / 52-feature / 6-arm R28 architecture)
-    from `executionEvidence` (only actually materialized matrices and actually executed arms
-    with complete per-arm artifact lists). Never invents `#tab_52` URIs or stale commit SHAs.
+    Strictly separates:
+      - `declaredSpec` (static 26-factor / 52-feature / 6-arm R28 architecture)
+      - `executionEvidence.executedArms` (all arms that actually trained/evaluated in memory)
+      - `executionEvidence.exportedArtifactArms` (ONLY arms with serialized verified files on disk)
     """
     if not SHA256_RE.match(dataset_snapshot_digest):
         raise ValueError(f"Invalid dataset_snapshot_digest: {dataset_snapshot_digest!r}")
 
     inv = load_r28_factor_inventory(inventory_path)
+    default_decl_path = inv["source"]["workerPath"] if Path(worker_path).resolve() == DEFAULT_WORKER_PATH.resolve() else None
     code_prov = resolve_code_provenance(
         worker_path=worker_path,
         code_commit_sha=code_commit_sha,
+        declared_code_commit_sha=declared_code_commit_sha,
+        expected_tracked_rel_path=expected_tracked_rel_path or default_decl_path,
         repo_root=repo_root,
         code_repo=inv["source"]["repo"],
-        declared_code_path=inv["source"]["workerPath"],
+        declared_code_path=expected_tracked_rel_path or default_decl_path,
     )
 
     transform_config = {
@@ -488,7 +617,6 @@ def build_r28_factor_lineage_manifest(
             "usesSequence48h": mf["usesSequence48h"],
         })
 
-    # Build executionEvidence strictly from real materialized matrices & actually executed arms
     unverified_reasons: List[str] = []
     missing_artifacts: List[str] = []
 
@@ -534,6 +662,9 @@ def build_r28_factor_lineage_manifest(
 
     arm_status_all: List[Dict[str, Any]] = []
     executed_arms_out: List[Dict[str, Any]] = []
+    exported_arms_out: List[Dict[str, Any]] = []
+    in_memory_only_names: List[str] = []
+
     for decl in declared_arms:
         arm_name = decl["armName"]
         is_executed = arm_name in executed_set
@@ -544,6 +675,9 @@ def build_r28_factor_lineage_manifest(
                 "armName": arm_name,
                 "modelFamily": decl["modelFamily"],
                 "executed": False,
+                "artifactsExported": False,
+                "exportScope": "not_executed",
+                "eligibleForModelArtifactConsumption": False,
                 "consumedMatrixKeys": mat_keys,
                 "consumedMatrixRefs": [],
                 "consumedFeatureCount": len(consumed_features),
@@ -555,7 +689,6 @@ def build_r28_factor_lineage_manifest(
             })
             continue
 
-        # Bind ONLY the exact materialized matrices required by this arm (e.g. cs_z_26 ONLY for arm2 TCN!)
         consumed_matrix_refs: List[Dict[str, Any]] = []
         for mk in mat_keys:
             if mk in mat_out:
@@ -570,7 +703,32 @@ def build_r28_factor_lineage_manifest(
                 missing_artifacts.append(f"arm:{arm_name}:missing_matrix:{mk}")
                 unverified_reasons.append(f"arm_missing_materialized_matrix:{arm_name}:{mk}")
 
+        has_artifact_entry = arm_name in (executed_arm_artifacts or {})
         raw_art_list = list((executed_arm_artifacts or {}).get(arm_name) or [])
+
+        if not has_artifact_entry:
+            # Arm ran in memory (trained/evaluated), but intentionally did NOT export serialized model files on disk
+            arm_rec = {
+                "armName": arm_name,
+                "modelFamily": decl["modelFamily"],
+                "executed": True,
+                "artifactsExported": False,
+                "exportScope": "executed_in_memory_only",
+                "eligibleForModelArtifactConsumption": False,
+                "consumedMatrixKeys": mat_keys,
+                "consumedMatrixRefs": consumed_matrix_refs,
+                "consumedFeatureCount": len(consumed_features),
+                "consumedFeatureNames": consumed_features,
+                "usesSequence48h": decl["usesSequence48h"],
+                "artifacts": [],
+                "artifactCount": 0,
+                "artifactBundleDigest": None,
+            }
+            arm_status_all.append(arm_rec)
+            executed_arms_out.append(arm_rec)
+            in_memory_only_names.append(arm_name)
+            continue
+
         norm_artifacts: List[Dict[str, Any]] = []
         for art in raw_art_list:
             auri = str(art.get("uri") or "").strip()
@@ -598,17 +756,26 @@ def build_r28_factor_lineage_manifest(
 
         if not norm_artifacts:
             missing_artifacts.append(f"arm:{arm_name}:no_artifacts")
-            unverified_reasons.append(f"executed_arm_missing_artifacts:{arm_name}")
+            unverified_reasons.append(f"exported_arm_missing_artifacts:{arm_name}")
             bundle_digest: Optional[str] = None
         elif all(a["uri"] and a["sha256"] for a in norm_artifacts):
             bundle_digest = compute_artifact_bundle_digest(norm_artifacts)
         else:
             bundle_digest = None
 
+        export_scope = (
+            "exported_winner_only"
+            if (winner_only_export or (winning_arm is not None and winning_arm == arm_name))
+            else "exported_arm"
+        )
+        all_arts_verified = bool(norm_artifacts) and all(a["verified"] for a in norm_artifacts) and bool(bundle_digest)
         arm_rec = {
             "armName": arm_name,
             "modelFamily": decl["modelFamily"],
             "executed": True,
+            "artifactsExported": True,
+            "exportScope": export_scope,
+            "eligibleForModelArtifactConsumption": all_arts_verified,
             "consumedMatrixKeys": mat_keys,
             "consumedMatrixRefs": consumed_matrix_refs,
             "consumedFeatureCount": len(consumed_features),
@@ -620,6 +787,7 @@ def build_r28_factor_lineage_manifest(
         }
         arm_status_all.append(arm_rec)
         executed_arms_out.append(arm_rec)
+        exported_arms_out.append(arm_rec)
 
     if not executed_arms_out:
         unverified_reasons.append("no_executed_model_arms")
@@ -655,9 +823,13 @@ def build_r28_factor_lineage_manifest(
             "verificationStatus": verification_status,
             "unverifiedReasons": sorted(set(unverified_reasons)),
             "missingArtifacts": sorted(set(missing_artifacts)),
+            "winningArm": winning_arm,
             "materializedMatrices": mat_out,
             "executedArmCount": len(executed_arms_out),
             "executedArms": executed_arms_out,
+            "exportedArtifactArmCount": len(exported_arms_out),
+            "exportedArtifactArms": exported_arms_out,
+            "inMemoryOnlyArmNames": sorted(in_memory_only_names),
             "arms": arm_status_all,
         },
     }
@@ -671,25 +843,19 @@ def verify_r28_execution_manifest(
     *,
     base_dir: Optional[Path] = None,
     require_verified_code_commit: bool = False,
+    expected_tracked_rel_path: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Strictly verify an R28 execution manifest against actual files on disk.
+    """Strictly verify an R28 execution manifest against actual files on disk AND live git.
 
-    Checks:
-      1. Reference-digest-only invariant (zero raw matrices/weights/blobs).
-      2. Code provenance: `codePath` resolves on disk & live SHA-256 == `codeDigest`
-         (and if `require_verified_code_commit=True`, `codeCommitSha` is verified).
-      3. Materialized matrices: EVERY URI resolves on disk (rejecting `#tab_52`
-         fragments or remote/missing paths), live SHA-256 == recorded `sha256`,
-         and live file byte size == `byteSize`.
-      4. Executed arms: ONLY arms with `executed: True` appear in `executedArms`;
-         every consumed matrix key exists & verified; `arm2_temporal_tcn_3seed`
-         binds ONLY `cs_z_26` (26 `cs_*` features) and NEVER `tab_52`; EVERY
-         artifact in `artifacts` resolves on disk with exact SHA-256 & byteSize
-         match, and recomputed `artifactBundleDigest` matches recorded digest.
+    Independently re-verifies cryptographic git-to-disk code provenance whenever the manifest
+    claims `codeProvenanceStatus == "verified"` OR `require_verified_code_commit=True`, and
+    enforces strict separation between `executedArms` (including in-memory-only arms) and
+    `exportedArtifactArms` (serialized verified files on disk).
     """
     errors: List[str] = []
     checked_matrices: List[str] = []
-    checked_arms: List[str] = []
+    checked_executed_arms: List[str] = []
+    checked_exported_arms: List[str] = []
 
     try:
         assert_reference_digest_only(manifest)
@@ -699,6 +865,8 @@ def verify_r28_execution_manifest(
             "verificationStatus": "failed",
             "errors": [f"reference_digest_only_violation:{exc}"],
             "checkedMatrices": [],
+            "checkedExecutedArms": [],
+            "checkedExportedArtifactArms": [],
             "checkedArms": [],
         }
 
@@ -715,16 +883,17 @@ def verify_r28_execution_manifest(
     else:
         errors.append("missing_or_invalid_manifest_digest")
 
-    # 2. Verify code provenance on disk
+    # 2. Independently verify code provenance against disk AND live git (NEVER trust claimed status!)
     code_prov = manifest.get("codeProvenance") or {}
     code_digest = code_prov.get("codeDigest")
     resolved_code_str = code_prov.get("resolvedCodePath") or code_prov.get("codePath") or ""
     code_file = _resolve_local_uri_to_path(str(resolved_code_str), base_dir=base_dir or REPO_ROOT)
     if code_file is None or not code_file.is_file():
-        # Fall back to repo-relative codePath
         rel_cp = code_prov.get("codePath") or ""
         alt = (REPO_ROOT / str(rel_cp)).resolve() if rel_cp else None
         code_file = alt if (alt is not None and alt.is_file()) else None
+
+    live_code_sha: Optional[str] = None
     if code_file is None or not code_file.is_file():
         errors.append(f"code_path_unresolvable:{resolved_code_str}")
     elif not isinstance(code_digest, str) or not SHA256_RE.match(code_digest):
@@ -733,9 +902,41 @@ def verify_r28_execution_manifest(
         live_code_sha = sha256_file_hex(code_file)
         if live_code_sha != code_digest.lower():
             errors.append(f"code_digest_mismatch:expected={code_digest}:actual={live_code_sha}")
-    if require_verified_code_commit:
-        if code_prov.get("codeProvenanceStatus") != "verified" or not code_prov.get("codeCommitSha"):
-            errors.append(f"code_commit_unverified:{code_prov.get('unverifiedReasons')}")
+
+    claimed_status = code_prov.get("codeProvenanceStatus")
+    claimed_commit = code_prov.get("codeCommitSha")
+    if claimed_status == "unverified" and claimed_commit is not None:
+        errors.append("unverified_status_with_non_null_code_commit_sha")
+
+    claimed_verified = (claimed_status == "verified") or (claimed_commit is not None)
+    git_commit_cryptographically_verified = False
+
+    if claimed_verified or require_verified_code_commit:
+        if not isinstance(claimed_commit, str) or not COMMIT_SHA40_RE.match(claimed_commit.strip().lower()):
+            errors.append("code_provenance_claim_invalid:missing_or_invalid_code_commit_sha")
+        elif code_file is not None and code_file.is_file() and live_code_sha is not None:
+            exp_rel = expected_tracked_rel_path or code_prov.get("trackedRepoRelativePath")
+            if exp_rel is None:
+                raw_cp = str(code_prov.get("codePath") or "")
+                if raw_cp and not Path(raw_cp).is_absolute() and not raw_cp.startswith("file://"):
+                    exp_rel = raw_cp
+            gcheck = _verify_file_against_git(
+                code_file.resolve(),
+                disk_sha256=live_code_sha,
+                target_commit_sha=claimed_commit.strip().lower(),
+                declared_commit_sha=code_prov.get("declaredCodeCommitSha"),
+                expected_tracked_rel_path=exp_rel,
+            )
+            rec_blob = code_prov.get("verifiedCommitBlobSha256")
+            if rec_blob is not None and gcheck["verifiedCommitBlobSha256"] != str(rec_blob).strip().lower():
+                gcheck["reasons"].append("recorded_verified_blob_sha_mismatch")
+                gcheck["ok"] = False
+            if gcheck["ok"]:
+                git_commit_cryptographically_verified = True
+            else:
+                prefix = "code_provenance_claim_invalid" if claimed_verified else "code_commit_unverified"
+                for r in sorted(set(gcheck["reasons"])):
+                    errors.append(f"{prefix}:{r}")
 
     # 3. Verify materialized matrices on disk
     ev = manifest.get("executionEvidence") or {}
@@ -771,23 +972,25 @@ def verify_r28_execution_manifest(
         verified_matrix_map[mkey] = mval
         checked_matrices.append(mkey)
 
-    # 4. Verify executed arms & complete per-arm artifact lists
+    # 4. Verify executedArms & exportedArtifactArms separation + complete per-arm artifact lists
     executed_arms = ev.get("executedArms")
     if not isinstance(executed_arms, list) or len(executed_arms) == 0:
         errors.append("no_executed_arms_in_execution_evidence")
         executed_arms = []
 
-    for arm in executed_arms:
-        arm_name = str(arm.get("armName") or "<unknown>")
-        if arm.get("executed") is not True:
-            errors.append(f"unexecuted_arm_in_executed_list:{arm_name}")
-            continue
+    exported_arms = ev.get("exportedArtifactArms")
+    if exported_arms is None:
+        exported_arms = [a for a in executed_arms if a.get("artifactsExported", True)]
+    if not isinstance(exported_arms, list):
+        errors.append("invalid_exportedArtifactArms_type")
+        exported_arms = []
+
+    def _check_arm_matrix_bindings(arm: Mapping[str, Any], arm_name: str) -> None:
         expected_mat_keys = list(ARM_CONSUMED_MATRIX_KEYS.get(arm_name, ()))
         actual_mat_keys = list(arm.get("consumedMatrixKeys") or [])
         if expected_mat_keys and actual_mat_keys != expected_mat_keys:
             errors.append(f"arm_matrix_key_mismatch:{arm_name}:expected={expected_mat_keys}:got={actual_mat_keys}")
 
-        # Strict arm2_temporal_tcn_3seed invariant: cs_z_26 ONLY, 26 cs_* features, NEVER tab_52
         if arm_name == "arm2_temporal_tcn_3seed":
             if actual_mat_keys != ["cs_z_26"]:
                 errors.append(f"tcn_arm_must_bind_cs_z_26_only:{actual_mat_keys}")
@@ -798,7 +1001,6 @@ def verify_r28_execution_manifest(
             if any(r.get("matrixKey") == "tab_52" for r in crefs):
                 errors.append("tcn_arm_forbidden_tab_52_binding")
 
-        # Verify every consumedMatrixRef matches verified materializedMatrices
         crefs = list(arm.get("consumedMatrixRefs") or [])
         ref_by_key = {r.get("matrixKey"): r for r in crefs if isinstance(r, dict)}
         for mk in actual_mat_keys:
@@ -812,11 +1014,11 @@ def verify_r28_execution_manifest(
                 if ref_by_key[mk].get("uri") != verified_matrix_map[mk].get("uri"):
                     errors.append(f"arm_matrix_ref_uri_mismatch:{arm_name}:{mk}")
 
-        # Verify ALL artifacts for this arm
+    def _verify_exported_arm_artifacts(arm: Mapping[str, Any], arm_name: str) -> bool:
         arts = arm.get("artifacts")
         if not isinstance(arts, list) or len(arts) == 0:
             errors.append(f"arm_missing_artifacts:{arm_name}")
-            continue
+            return False
         arm_ok = True
         for art in arts:
             auri = str(art.get("uri") or "").strip()
@@ -841,41 +1043,91 @@ def verify_r28_execution_manifest(
                 errors.append(f"artifact_bytesize_mismatch:{arm_name}:{apath.name}:expected={asize}:actual={live_size}")
                 arm_ok = False
                 continue
-
         if arm_ok:
             expected_bundle = compute_artifact_bundle_digest(arts)
             if arm.get("artifactBundleDigest") != expected_bundle:
                 errors.append(
                     f"artifact_bundle_digest_mismatch:{arm_name}:expected={expected_bundle}:got={arm.get('artifactBundleDigest')}"
                 )
-            else:
-                checked_arms.append(arm_name)
+                return False
+        return arm_ok
 
-    # Also verify no unexecuted arm in `arms` claims `executed: True` outside `executedArms`
+    executed_names_set = set()
+    exported_names_set = set()
+
+    for arm in executed_arms:
+        arm_name = str(arm.get("armName") or "<unknown>")
+        if arm.get("executed") is not True:
+            errors.append(f"unexecuted_arm_in_executed_list:{arm_name}")
+            continue
+        executed_names_set.add(arm_name)
+        _check_arm_matrix_bindings(arm, arm_name)
+        is_exported = arm.get("artifactsExported") is True
+        scope = arm.get("exportScope")
+        if is_exported:
+            if scope not in VALID_EXPORTED_SCOPES:
+                errors.append(f"exported_arm_invalid_scope:{arm_name}:{scope}")
+            if _verify_exported_arm_artifacts(arm, arm_name):
+                checked_executed_arms.append(arm_name)
+        else:
+            if scope != "executed_in_memory_only":
+                errors.append(f"in_memory_arm_invalid_scope:{arm_name}:{scope}")
+            if arm.get("artifacts") or arm.get("artifactBundleDigest"):
+                errors.append(f"in_memory_arm_has_artifacts:{arm_name}")
+            if arm.get("eligibleForModelArtifactConsumption") is True:
+                errors.append(f"in_memory_arm_marked_eligible_for_model_artifact:{arm_name}")
+            checked_executed_arms.append(arm_name)
+
+    for arm in exported_arms:
+        arm_name = str(arm.get("armName") or "<unknown>")
+        if arm.get("executed") is not True:
+            errors.append(f"unexecuted_arm_in_exported_list:{arm_name}")
+            continue
+        if arm.get("artifactsExported") is not True:
+            errors.append(f"in_memory_arm_in_exported_list:{arm_name}")
+            continue
+        if arm_name not in executed_names_set:
+            errors.append(f"exported_arm_missing_from_executedArms:{arm_name}")
+        if arm.get("exportScope") not in VALID_EXPORTED_SCOPES:
+            errors.append(f"exported_arm_invalid_scope:{arm_name}:{arm.get('exportScope')}")
+        exported_names_set.add(arm_name)
+        if _verify_exported_arm_artifacts(arm, arm_name):
+            checked_exported_arms.append(arm_name)
+
+    # Cross-check full `arms` table against `executedArms` and `exportedArtifactArms`
     all_arms = ev.get("arms") or []
-    executed_names_set = {a.get("armName") for a in executed_arms}
     for a in all_arms:
-        if a.get("executed") is True and a.get("armName") not in executed_names_set:
-            errors.append(f"inconsistent_executed_arm_missing_from_executedArms:{a.get('armName')}")
-        if a.get("executed") is False and (a.get("artifacts") or a.get("artifactBundleDigest")):
-            errors.append(f"unexecuted_arm_has_artifacts:{a.get('armName')}")
+        aname = a.get("armName")
+        if a.get("executed") is True and aname not in executed_names_set:
+            errors.append(f"inconsistent_executed_arm_missing_from_executedArms:{aname}")
+        if a.get("artifactsExported") is True and aname not in exported_names_set:
+            errors.append(f"inconsistent_exported_arm_missing_from_exportedArtifactArms:{aname}")
+        if a.get("executed") is False:
+            if a.get("artifactsExported") is True or a.get("artifacts") or a.get("artifactBundleDigest"):
+                errors.append(f"unexecuted_arm_has_artifacts:{aname}")
+            if a.get("eligibleForModelArtifactConsumption") is True:
+                errors.append(f"unexecuted_arm_marked_eligible_for_model_artifact:{aname}")
+        if a.get("executed") is True and a.get("artifactsExported") is False:
+            if a.get("artifacts") or a.get("artifactBundleDigest"):
+                errors.append(f"in_memory_arm_has_artifacts:{aname}")
+            if a.get("eligibleForModelArtifactConsumption") is True:
+                errors.append(f"in_memory_arm_marked_eligible_for_model_artifact:{aname}")
 
-    commit_verified = (
-        code_prov.get("codeProvenanceStatus") == "verified"
-        and bool(code_prov.get("codeCommitSha"))
-    )
     ok = len(errors) == 0
     verification_status = (
         "failed"
         if not ok
-        else ("verified" if commit_verified else "verified_files_unverified_commit")
+        else ("verified" if git_commit_cryptographically_verified else "verified_files_unverified_commit")
     )
+    checked_exported_sorted = sorted(set(checked_exported_arms))
     return {
         "ok": ok,
         "verificationStatus": verification_status,
-        "errors": errors,
-        "checkedMatrices": sorted(checked_matrices),
-        "checkedArms": sorted(checked_arms),
+        "errors": sorted(set(errors)),
+        "checkedMatrices": sorted(set(checked_matrices)),
+        "checkedExecutedArms": sorted(set(checked_executed_arms)),
+        "checkedExportedArtifactArms": checked_exported_sorted,
+        "checkedArms": checked_exported_sorted,
     }
 
 
@@ -884,11 +1136,13 @@ def assert_verified_r28_execution_manifest(
     *,
     base_dir: Optional[Path] = None,
     require_verified_code_commit: bool = False,
+    expected_tracked_rel_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     verdict = verify_r28_execution_manifest(
         manifest,
         base_dir=base_dir,
         require_verified_code_commit=require_verified_code_commit,
+        expected_tracked_rel_path=expected_tracked_rel_path,
     )
     if not verdict["ok"]:
         raise ValueError(
@@ -907,17 +1161,16 @@ def emit_r28_factor_lineage_manifest_from_materialized(
     executed_arm_files: Optional[Mapping[str, Sequence[Tuple[Path, str]]]] = None,
     executed_arm_artifacts: Optional[Mapping[str, Sequence[Mapping[str, Any]]]] = None,
     executed_arm_names: Optional[Sequence[str]] = None,
+    winning_arm: Optional[str] = None,
+    winner_only_export: bool = False,
     code_commit_sha: Optional[str] = None,
+    declared_code_commit_sha: Optional[str] = None,
+    expected_tracked_rel_path: Optional[str] = None,
     worker_path: Path = DEFAULT_WORKER_PATH,
     inventory_path: Path = DEFAULT_INVENTORY_PATH,
     repo_root: Optional[Path] = None,
 ) -> Tuple[Path, Dict[str, Any]]:
-    """Materialize transformed R28 matrices (when `feats` provided) and write verified JSON manifest.
-
-    Every materialized matrix file and EVERY per-arm artifact file is hashed from its
-    actual bytes on disk with resolvable `file://` URIs. Never synthesizes `#tab_52`
-    or drops multi-file arm artifacts.
-    """
+    """Materialize transformed R28 matrices (when `feats` provided) and write verified JSON manifest."""
     out_dir = Path(out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -949,7 +1202,11 @@ def emit_r28_factor_lineage_manifest_from_materialized(
         materialized_matrices=mats,
         executed_arm_artifacts=arm_arts,
         executed_arm_names=executed_arm_names,
+        winning_arm=winning_arm,
+        winner_only_export=winner_only_export,
         code_commit_sha=code_commit_sha,
+        declared_code_commit_sha=declared_code_commit_sha,
+        expected_tracked_rel_path=expected_tracked_rel_path,
         worker_path=worker_path,
         inventory_path=inventory_path,
         repo_root=repo_root,

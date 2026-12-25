@@ -9361,6 +9361,21 @@ test('MondayV3 P2 Coordinator Round 2 Regressions: Blocker 3 recursion depth 17.
         executedArms: [{
           armName: 'arm1_lgbm_xs_3seed',
           executed: true,
+          artifactsExported: true,
+          exportScope: 'exported_arm',
+          eligibleForModelArtifactConsumption: true,
+          consumedMatrixKeys: ['tab_52'],
+          consumedMatrixRefs: [{ matrixKey: 'tab_52', uri: matUri, sha256: matSha }],
+          consumedFeatureNames: Array.from({ length: 52 }, (_, i) => `f_${i}`),
+          artifacts: [lowerArt, upperArt],
+          artifactBundleDigest: bundleDigest,
+        }],
+        exportedArtifactArms: [{
+          armName: 'arm1_lgbm_xs_3seed',
+          executed: true,
+          artifactsExported: true,
+          exportScope: 'exported_arm',
+          eligibleForModelArtifactConsumption: true,
           consumedMatrixKeys: ['tab_52'],
           consumedMatrixRefs: [{ matrixKey: 'tab_52', uri: matUri, sha256: matSha }],
           consumedFeatureNames: Array.from({ length: 52 }, (_, i) => `f_${i}`),
@@ -9368,8 +9383,8 @@ test('MondayV3 P2 Coordinator Round 2 Regressions: Blocker 3 recursion depth 17.
           artifactBundleDigest: bundleDigest,
         }],
         arms: [
-          { armName: 'arm1_lgbm_xs_3seed', executed: true, artifacts: [lowerArt, upperArt], artifactBundleDigest: bundleDigest },
-          { armName: 'arm0_zerofit_xs_ridge', executed: false, artifacts: [], artifactBundleDigest: null },
+          { armName: 'arm1_lgbm_xs_3seed', executed: true, artifactsExported: true, exportScope: 'exported_arm', eligibleForModelArtifactConsumption: true, artifacts: [lowerArt, upperArt], artifactBundleDigest: bundleDigest },
+          { armName: 'arm0_zerofit_xs_ridge', executed: false, artifactsExported: false, exportScope: 'not_executed', eligibleForModelArtifactConsumption: false, artifacts: [], artifactBundleDigest: null },
         ],
       },
     };
@@ -9382,6 +9397,105 @@ test('MondayV3 P2 Coordinator Round 2 Regressions: Blocker 3 recursion depth 17.
     const failReq = verifyR28ExecutionManifest(signed, { requireVerifiedCodeCommit: true });
     assert.equal(failReq.ok, false);
     assert.equal(failReq.verificationStatus, 'failed');
+
+    // Workstream A1: forged `verified` claim outside git repo is REJECTED by JS verifier!
+    const forgedNoGit = structuredClone(baseManifest);
+    forgedNoGit.codeProvenance.codeProvenanceStatus = 'verified';
+    forgedNoGit.codeProvenance.codeCommitSha = 'a'.repeat(40);
+    const signedForgedNoGit = { ...forgedNoGit, manifestDigest: sha256HexBoundary(canonicalJsonBoundary(forgedNoGit)) };
+    const forgedNoGitRes = verifyR28ExecutionManifest(signedForgedNoGit);
+    assert.equal(forgedNoGitRes.ok, false);
+    assert.ok(forgedNoGitRes.errors.some((e) => e.includes('code_provenance_claim_invalid:git_unavailable_or_not_a_repo')));
+
+    // Workstream A1+A3 in JS: isolated clean temp git repo genuine positive + dirty source file + wrong SHA + path mismatch
+    const { execFileSync } = await import('node:child_process');
+    const { mkdirSync } = await import('node:fs');
+    const gitRepoDir = join(tmpDir, 'clean_git_repo');
+    const relWorker = 'research-pipeline/pipeline_worker_r28_xs_dl_foundry.py';
+    mkdirSync(join(gitRepoDir, 'research-pipeline'), { recursive: true });
+    const gitRun = (args) => execFileSync('git', args, { cwd: gitRepoDir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    gitRun(['init', '-q']);
+    gitRun(['config', 'user.email', 'test@monday.local']);
+    gitRun(['config', 'user.name', 'Monday Test']);
+    const trackedWorker = join(gitRepoDir, relWorker);
+    writeFileSync(trackedWorker, '# v1\n');
+    gitRun(['add', relWorker]);
+    gitRun(['commit', '-q', '-m', 'v1']);
+    const v1Sha = gitRun(['rev-parse', 'HEAD']);
+    const v2Content = '# v2 clean\n';
+    writeFileSync(trackedWorker, v2Content);
+    gitRun(['add', relWorker]);
+    gitRun(['commit', '-q', '-m', 'v2']);
+    const v2Sha = gitRun(['rev-parse', 'HEAD']);
+    const v2Digest = shaFile(v2Content);
+
+    const mkSignedGitManifest = (cpOverride) => {
+      const m = structuredClone(baseManifest);
+      m.codeProvenance = {
+        codePath: relWorker,
+        resolvedCodePath: trackedWorker,
+        trackedRepoRelativePath: relWorker,
+        codeDigest: v2Digest,
+        verifiedCommitBlobSha256: v2Digest,
+        codeCommitSha: v2Sha,
+        declaredCodeCommitSha: v2Sha,
+        codeProvenanceStatus: 'verified',
+        unverifiedReasons: [],
+        ...cpOverride,
+      };
+      return { ...m, manifestDigest: sha256HexBoundary(canonicalJsonBoundary(m)) };
+    };
+
+    // Genuine clean positive passes requireVerifiedCodeCommit=true with verificationStatus='verified'
+    const cleanPos = verifyR28ExecutionManifest(mkSignedGitManifest({}), { requireVerifiedCodeCommit: true });
+    assert.equal(cleanPos.ok, true, JSON.stringify(cleanPos.errors));
+    assert.equal(cleanPos.verificationStatus, 'verified');
+
+    // Wrong older commit (v1Sha) whose blob differs -> rejected
+    const wrongOld = verifyR28ExecutionManifest(mkSignedGitManifest({ codeCommitSha: v1Sha, declaredCodeCommitSha: v1Sha }));
+    assert.equal(wrongOld.ok, false);
+    assert.ok(wrongOld.errors.some((e) => e.includes('commit_blob_digest_mismatch')));
+
+    // Path mismatch -> rejected
+    const wrongPath = verifyR28ExecutionManifest(mkSignedGitManifest({ trackedRepoRelativePath: 'research-pipeline/WRONG.py' }));
+    assert.equal(wrongPath.ok, false);
+    assert.ok(wrongPath.errors.some((e) => e.includes('tracked_path_mismatch')));
+
+    // Dirty source file on disk -> rejected even when claiming HEAD!
+    const dirtyContent = '# v2 DIRTY\n';
+    writeFileSync(trackedWorker, dirtyContent);
+    const dirtyRes = verifyR28ExecutionManifest(mkSignedGitManifest({ codeDigest: shaFile(dirtyContent), verifiedCommitBlobSha256: shaFile(dirtyContent) }));
+    assert.equal(dirtyRes.ok, false);
+    assert.ok(dirtyRes.errors.some((e) => e.includes('dirty_source_file')));
+    writeFileSync(trackedWorker, v2Content);
+
+    // Workstream A2: executed_in_memory_only arm allowed in executedArms, rejected if smuggled into exportedArtifactArms or marked eligible!
+    const inMemManifest = structuredClone(baseManifest);
+    inMemManifest.executionEvidence.arms[1] = {
+      armName: 'arm0_zerofit_xs_ridge',
+      executed: true,
+      artifactsExported: false,
+      exportScope: 'executed_in_memory_only',
+      eligibleForModelArtifactConsumption: false,
+      consumedMatrixKeys: ['tab_52'],
+      consumedMatrixRefs: [{ matrixKey: 'tab_52', uri: matUri, sha256: matSha }],
+      consumedFeatureNames: Array.from({ length: 52 }, (_, i) => `f_${i}`),
+      artifacts: [],
+      artifactBundleDigest: null,
+    };
+    inMemManifest.executionEvidence.executedArms.push(inMemManifest.executionEvidence.arms[1]);
+    const signedInMem = { ...inMemManifest, manifestDigest: sha256HexBoundary(canonicalJsonBoundary(inMemManifest)) };
+    const inMemOk = verifyR28ExecutionManifest(signedInMem, { requireVerifiedCodeCommit: false });
+    assert.equal(inMemOk.ok, true, JSON.stringify(inMemOk.errors));
+    assert.equal(inMemOk.checkedExecutedArms.length, 2);
+    assert.deepEqual(inMemOk.checkedExportedArtifactArms, ['arm1_lgbm_xs_3seed']);
+
+    const badInMemExported = structuredClone(inMemManifest);
+    badInMemExported.executionEvidence.exportedArtifactArms.push(badInMemExported.executionEvidence.arms[1]);
+    const signedBadInMem = { ...badInMemExported, manifestDigest: sha256HexBoundary(canonicalJsonBoundary(badInMemExported)) };
+    const badInMemRes = verifyR28ExecutionManifest(signedBadInMem);
+    assert.equal(badInMemRes.ok, false);
+    assert.ok(badInMemRes.errors.includes('in_memory_arm_in_exported_list:arm0_zerofit_xs_ridge'));
 
     // P1-R3-1: smuggled unexecuted arm with artifacts/bundleDigest & inconsistent executed arm rejected
     const smuggled = structuredClone(signed);
