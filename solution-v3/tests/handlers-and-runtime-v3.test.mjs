@@ -8277,4 +8277,203 @@ test('P1 Research Knowledge Network: 3-stage containment, corpus-invariant seman
   assert.equal(cfExpFamBKn.similarHypotheses.length, 0);
   assert.equal(cfExpFamBRec.totalScheduledStudies, 0);
   assert.equal(cfExpFamBDir.eligibleCount, 0);
+
+  // =========================================================================
+  // PR #150 CODEX 2-THREAD REGRESSION SUITE
+  //   Thread 1 (PRRT_kwDOWE_xWM7I6Zmm): Deduplicate verified decisions referencing the same EvaluationReport
+  //   Thread 2 (PRRT_kwDOWE_xWM7I6Zmr): Preserve unsplit-Study eligibility when future splits (`knownAt > asOf`) are added
+  // =========================================================================
+
+  // --- Thread 1: Repeated verified DecisionLogs + distinct matching observations on SAME EvaluationReport
+  //     MUST NOT inflate historicalVerifiedSampleCount, supportingCount, or clear insufficientEvidenceWarning!
+  const gDupDecision = mockGraph({
+    ...baseEntries,
+    'DecisionObservation:src:obs:p1-unit-r1-dup': {
+      id: 'src:obs:p1-unit-r1-dup',
+      decisionId: 'gov:dec:p1-unit-r1-dup',
+      observationDomain: 'research_evaluation',
+      studyRef: 'gov:study:p1-unit-r1',
+      evaluationReportRef: 'src:eval:p1-unit-r1-win',
+      splitRef: 'gov:split:p1-unit-r1:dev',
+      observedAt: '2026-12-21T21:45:00.000Z',
+      evidence: 'live_readonly',
+      metrics: { meanNetBps: 38.1104, maxDrawdownPct: 0.3464, tradeCount: 15 },
+    },
+    'DecisionLog:gov:dec:p1-unit-r1-dup': {
+      id: 'gov:dec:p1-unit-r1-dup',
+      name: 'Funding R1 H5 Maker Duplicate Approval Decision',
+      decisionDomain: 'research_evaluation',
+      decisionKind: 'ResearchDecisionLoop',
+      studyRef: 'gov:study:p1-unit-r1',
+      evaluationReportRef: 'src:eval:p1-unit-r1-win',
+      splitRef: 'gov:split:p1-unit-r1:dev',
+      observationRef: 'src:obs:p1-unit-r1-dup',
+      state: 'verified',
+      approvedAt: '2026-12-21T21:33:00.000Z',
+      judgment: { reason: 'Repeated approval referencing same R1 evaluation report', expectedMetrics: { minMeanNetBps: 5.0 } },
+      outcome: {
+        assessment: 'supported',
+        lesson: 'Duplicate approval of same R1 H5 evaluation report.',
+        appliesWhen: 'cross_arb_carry funding_lake unsealed inner_dev',
+        observationRevision: 1,
+        observationDigest: '9'.repeat(64),
+        reviewer: 'independent-evaluator',
+        reviewedAt: '2026-12-21T22:08:00.000Z',
+      },
+    },
+  });
+  const dupDecRes = await queries.QueryResearchKnowledgeNetwork(qParams, researchCtx(gDupDecision));
+  assert.equal(dupDecRes.supportingEvidence.length, baseRes.supportingEvidence.length, 'Codex Thread 1: duplicate decision on same EvaluationReport must NOT emit duplicate supportingEvidence');
+  assert.equal(dupDecRes.uncertainty.historicalVerifiedSampleCount, baseRes.uncertainty.historicalVerifiedSampleCount, 'Codex Thread 1: historicalVerifiedSampleCount must NOT inflate from duplicate decisions');
+  assert.equal(dupDecRes.uncertainty.supportingCount, baseRes.uncertainty.supportingCount);
+  assert.equal(dupDecRes.uncertainty.counterExampleCount, baseRes.uncertainty.counterExampleCount);
+  assert.equal(dupDecRes.uncertainty.historicalVerifiedTrades, baseRes.uncertainty.historicalVerifiedTrades);
+  assert.equal(dupDecRes.uncertainty.epistemicUncertainty, baseRes.uncertainty.epistemicUncertainty, 'Codex Thread 1: epistemicUncertainty must be bit-for-bit identical');
+  assert.equal(dupDecRes.uncertainty.confidenceBand, baseRes.uncertainty.confidenceBand, 'Codex Thread 1: confidenceBand must NOT upgrade from low to moderate');
+  assert.equal(dupDecRes.uncertainty.insufficientEvidenceWarning, baseRes.uncertainty.insufficientEvidenceWarning, 'Codex Thread 1: insufficientEvidenceWarning must NOT clear');
+  assert.equal(dupDecRes.supportingEvidence[0].decisionLogId, 'gov:dec:p1-unit-r1', 'Codex Thread 1: canonical representative must deterministically stay the earliest verified decision');
+
+  // --- Thread 2: Unsplit eligible Study at `asOf` MUST remain eligible (bit-for-bit identical across ALL 3 entrypoints
+  //     and planner for BOTH operator & research-agent) when its first split is added with `knownAt > asOf`!
+  const unsplitBaseEntries = {
+    ...baseEntries,
+    'Study:gov:study:codex-t2-unsplit': {
+      studyId: 'gov:study:codex-t2-unsplit',
+      title: 'Unsplit Clean Funding Carry Study Known At asOf',
+      owner: 'research-agent',
+      paradigm: 'cross_arb_carry',
+      hypothesisAxis: 'horizon',
+      researchAllocationMode: 'unguided_control',
+      datasetFamily: FAM,
+      problem: 'Clean unsplit funding carry maker vs taker spread slippage pre_all_costs study before any split is registered.',
+      targetMetric: 'meanNetBps',
+      targetThreshold: 5.0,
+      addressedDirectiveRefs: ['gov:dir:p1-unit-clean'],
+      periodFrom: '2026-12-17T17:09:39.050Z',
+      periodTo: '2026-12-20T20:00:00.000Z',
+      knownAt: '2026-12-21T21:30:00.000Z',
+      state: 'Planning',
+    },
+  };
+  const gUnsplitBase = mockGraph(unsplitBaseEntries);
+  const unsplitBaseResearch = await runFullPlannerForRole(gUnsplitBase, 'research-agent', asOf);
+  const unsplitBaseOperator = await runFullPlannerForRole(gUnsplitBase, 'operator', asOf);
+  assert.equal(unsplitBaseResearch.directRec.totalScheduledStudies, 3, 'Codex Thread 2 baseline: unsplit Study must be counted in totalScheduledStudies');
+  assert.ok(
+    unsplitBaseResearch.directKn.similarHypotheses.some((h) => h.nodeId === 'gov:study:codex-t2-unsplit'),
+    'Codex Thread 2 baseline: unsplit Study must be recalled in QueryResearchKnowledgeNetwork',
+  );
+
+  // Inject first split on that Study with `knownAt > asOf`!
+  const gUnsplitWithFutureSplit = mockGraph({
+    ...unsplitBaseEntries,
+    'ValidationSplit:gov:split:codex-t2-future-first': {
+      splitId: 'gov:split:codex-t2-future-first',
+      title: 'Future First Split Added Strictly After asOf',
+      studyRef: 'gov:study:codex-t2-unsplit',
+      datasetFamily: FAM,
+      role: 'inner_dev',
+      frozen: true,
+      rangeFrom: '2026-12-19T20:00:00.000Z',
+      rangeTo: '2026-12-20T20:00:00.000Z',
+      knownAt: futureAfterAsOf,
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+  });
+  for (const [role, expected] of [['research-agent', unsplitBaseResearch], ['operator', unsplitBaseOperator]]) {
+    const afterFutureSplit = await runFullPlannerForRole(gUnsplitWithFutureSplit, role, asOf);
+    assert.equal(
+      JSON.stringify(afterFutureSplit.directRec),
+      JSON.stringify(expected.directRec),
+      `Codex Thread 2 (${role}): adding future split (knownAt > asOf) must leave RecommendNextResearchAxis bit-for-bit identical`,
+    );
+    assert.equal(
+      JSON.stringify(afterFutureSplit.directKn),
+      JSON.stringify(expected.directKn),
+      `Codex Thread 2 (${role}): adding future split (knownAt > asOf) must leave QueryResearchKnowledgeNetwork bit-for-bit identical`,
+    );
+    assert.equal(
+      JSON.stringify(afterFutureSplit.directDirs),
+      JSON.stringify(expected.directDirs),
+      `Codex Thread 2 (${role}): adding future split (knownAt > asOf) must leave ListEligibleResearchDirectives bit-for-bit identical`,
+    );
+    assert.equal(
+      JSON.stringify(afterFutureSplit.plannedRes),
+      JSON.stringify(expected.plannedRes),
+      `Codex Thread 2 (${role}): adding future split (knownAt > asOf) must leave end-to-end planner bit-for-bit identical`,
+    );
+  }
+
+  // Negative case for Thread 2:
+  // (a) A NON-FUTURE contaminated/overlapping split at `asOf` MUST still reject the Study fail-closed
+  //     in BOTH RecommendNextResearchAxis AND QueryResearchKnowledgeNetwork!
+  const gUnsplitContamSplit = mockGraph({
+    ...unsplitBaseEntries,
+    'ValidationSplit:gov:split:codex-t2-contam': {
+      splitId: 'gov:split:codex-t2-contam',
+      title: 'Non-Future Overlapping Holdout Split',
+      studyRef: 'gov:study:codex-t2-unsplit',
+      datasetFamily: FAM,
+      role: 'inner_dev',
+      frozen: true,
+      rangeFrom: '2026-12-22T00:00:00.000Z',
+      rangeTo: '2026-12-22T12:00:00.000Z',
+      knownAt: '2026-12-22T13:00:00.000Z',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+  });
+  const contamRec = await queries.RecommendNextResearchAxis({ paradigm: 'cross_arb_carry', datasetFamily: FAM, asOf }, researchCtx(gUnsplitContamSplit));
+  const contamKn = await queries.QueryResearchKnowledgeNetwork({ ...qParams, datasetFamily: FAM, asOf }, researchCtx(gUnsplitContamSplit));
+  assert.equal(contamRec.totalScheduledStudies, 2, 'Codex Thread 2 negative: non-future contaminated split must reject Study from Bandit');
+  assert.equal(contamKn.similarHypotheses.some((h) => h.nodeId === 'gov:study:codex-t2-unsplit'), false, 'Codex Thread 2 negative: non-future contaminated split must reject Study from KnowledgeNetwork');
+
+  // (b) A missing-timestamp split + report referencing it is invisible at `asOf`: leaves the already-eligible
+  //     unsplit Study bit-for-bit invariant AND rejects the report referencing the null-timestamp split fail-closed!
+  const gUnsplitNullTsSplit = mockGraph({
+    ...unsplitBaseEntries,
+    'ValidationSplit:gov:split:codex-t2-null-ts': {
+      splitId: 'gov:split:codex-t2-null-ts',
+      title: 'Split Missing Timestamp',
+      studyRef: 'gov:study:codex-t2-unsplit',
+      datasetFamily: FAM,
+      role: 'inner_dev',
+      frozen: true,
+      rangeFrom: '2026-12-19T20:00:00.000Z',
+      rangeTo: '2026-12-20T20:00:00.000Z',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+    'EvaluationReport:gov:eval:codex-t2-null-ts-report': {
+      reportId: 'gov:eval:codex-t2-null-ts-report',
+      title: 'Report On Missing-Timestamp Split Must Fail Closed',
+      studyRef: 'gov:study:codex-t2-unsplit',
+      programRef: 'gov:prog:p1-unit-r1',
+      splitRef: 'gov:split:codex-t2-null-ts',
+      verdict: 'meets_objectives',
+      costBasis: 'pre_all_costs',
+      metrics: {
+        costModelBasis: 'pre_all_costs',
+        trades: 42,
+        meanGrossBps: 105.0,
+        meanFeeBps: 4.0,
+        meanSlippageBps: 2.0,
+        meanNetBps: 99.0,
+        sharpe: 8.8,
+        netPnlUsd: 999.0,
+        maxDrawdownUsd: 5.0,
+      },
+      evaluatedAt: '2026-12-21T21:45:00.000Z',
+      knownAt: '2026-12-21T21:45:00.000Z',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+  });
+  const nullTsResearch = await runFullPlannerForRole(gUnsplitNullTsSplit, 'research-agent', asOf);
+  const nullTsOperator = await runFullPlannerForRole(gUnsplitNullTsSplit, 'operator', asOf);
+  assert.equal(JSON.stringify(nullTsResearch.directRec), JSON.stringify(unsplitBaseResearch.directRec), 'Codex Thread 2: missing-timestamp split+report must leave Bandit bit-for-bit identical (research-agent)');
+  assert.equal(JSON.stringify(nullTsOperator.directRec), JSON.stringify(unsplitBaseOperator.directRec), 'Codex Thread 2: missing-timestamp split+report must leave Bandit bit-for-bit identical (operator)');
+  assert.equal(JSON.stringify(nullTsResearch.directKn), JSON.stringify(unsplitBaseResearch.directKn), 'Codex Thread 2: missing-timestamp split+report must leave KnowledgeNetwork bit-for-bit identical (research-agent)');
+  assert.equal(JSON.stringify(nullTsOperator.directKn), JSON.stringify(unsplitBaseOperator.directKn), 'Codex Thread 2: missing-timestamp split+report must leave KnowledgeNetwork bit-for-bit identical (operator)');
 });

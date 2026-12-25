@@ -4358,9 +4358,14 @@ async function collectPermittedResearchFeedbackQuery(
       continue;
     }
     const stSplits = splitsByStudyId.get(sid) ?? [];
-    const relevantSplits = hasPitAsOf
-      ? stSplits.filter((sp) => resolvePitTimestampKnowledgeQuery('ValidationSplit', sp.properties, asOfMs).ok)
-      : stSplits;
+    // Only consider unmarked splits visible at `asOf` (preserving MAC parity between operator and research-agent
+    // and applying the unsplit dataset-window fallback whenever zero splits are visible at `asOf`, e.g., when
+    // a Study's first split is added strictly after `asOf`).
+    const relevantSplits = stSplits.filter((sp) => {
+      if (hasRestrictedMarkingQuery(sp.properties)) return false;
+      if (hasPitAsOf && !resolvePitTimestampKnowledgeQuery('ValidationSplit', sp.properties, asOfMs).ok) return false;
+      return true;
+    });
     if (relevantSplits.length > 0) {
       let hasPermittedSearchSplit = false;
       let hasContaminatedSearchSplit = false;
@@ -4381,13 +4386,9 @@ async function collectPermittedResearchFeedbackQuery(
         rejectedStudies.push({ studyId: sid, reason: 'study_has_no_permitted_train_or_inner_dev_split' });
         continue;
       }
-    } else if (hasPitAsOf && stSplits.length > 0) {
-      // Study only has splits whose timestamps are after `asOf` -> not yet evidenced at `asOf`
-      rejectedStudies.push({ studyId: sid, reason: 'study_splits_not_known_at_as_of' });
-      continue;
     } else {
-      // Unsplit Study MUST declare a valid non-overlapping (datasetFamily, periodFrom, periodTo)
-      // backed by an authoritative unexpired dynamic boundary projection to enter Bandit scheduling!
+      // Unsplit Study (or Study with zero splits visible at `asOf`) MUST declare a valid non-overlapping
+      // (datasetFamily, periodFrom, periodTo) backed by an authoritative unexpired boundary projection!
       const dsFam = typeof p.datasetFamily === 'string' && p.datasetFamily.trim() ? p.datasetFamily.trim() : null;
       if (!dsFam || !p.periodFrom || !p.periodTo) {
         rejectedStudies.push({ studyId: sid, reason: 'missing_splits_and_valid_dataset_window' });
@@ -5328,8 +5329,13 @@ async function collectPitPermittedKnowledgePoolQuery(
       continue;
     }
     const stSplits = splitsByStudyId.get(sid) ?? [];
-    // Only evaluate splits known at `asOf` when determining Study split contamination (future splits are unseen at `asOf`)
-    const knownAtAsOfSplits = stSplits.filter((sp) => resolvePitTimestampKnowledgeQuery('ValidationSplit', sp.properties, asOfMs).ok);
+    // Only consider unmarked splits visible at `asOf` (preserving MAC parity and applying the unsplit
+    // dataset-window fallback whenever zero splits are visible at `asOf`, e.g., when a Study's first split
+    // is added strictly after `asOf`).
+    const knownAtAsOfSplits = stSplits.filter((sp) => (
+      !hasRestrictedMarkingQuery(sp.properties)
+      && resolvePitTimestampKnowledgeQuery('ValidationSplit', sp.properties, asOfMs).ok
+    ));
     if (knownAtAsOfSplits.length > 0) {
       let hasPermittedSearchSplit = false;
       let hasContaminatedSearchSplit = false;
@@ -5350,10 +5356,6 @@ async function collectPitPermittedKnowledgePoolQuery(
         rejectedStudies.push({ studyId: sid, reason: 'study_has_no_permitted_pit_train_or_inner_dev_split' });
         continue;
       }
-    } else if (stSplits.length > 0) {
-      // Study only has future/unparseable splits at `asOf` -> not yet evidenced at `asOf`
-      rejectedStudies.push({ studyId: sid, reason: 'study_splits_not_known_at_as_of' });
-      continue;
     } else {
       if (!p.periodFrom || !p.periodTo) {
         rejectedStudies.push({ studyId: sid, reason: 'missing_splits_and_valid_dataset_window' });
@@ -10533,8 +10535,28 @@ const queries = {
     const historicalFailures = [];
     const seenEvalOrDecCanonical = new Set();
 
-    // 2a. Verified DecisionLogs (authoritative precedence over raw EvaluationReport)
-    const sortedDecisions = [...pool.permittedDecisionById.values()].sort((a, b) => {
+    // 2a. Verified DecisionLogs (authoritative precedence over raw EvaluationReport,
+    //     deduplicated by canonical evaluation report key BEFORE emitting quantitative evidence so repeated
+    //     approvals of the same EvaluationReport NEVER inflate historicalVerifiedSampleCount or reduce uncertainty!)
+    const canonicalDecisionCandidates = [...pool.permittedDecisionById.values()].sort(
+      (a, b) => (a.knownAtMs - b.knownAtMs) || a.decisionId.localeCompare(b.decisionId, 'en'),
+    );
+    const dedupedDecisions = [];
+    for (const dec of canonicalDecisionCandidates) {
+      const ep = dec.evalEntry?.doc?.properties ?? {};
+      const isSupported = dec.assessment === 'supported' && ep.conclusion === 'meets_objectives';
+      const isFailure = dec.assessment === 'refuted' || ep.conclusion === 'does_not_meet';
+      if (!isSupported && !isFailure) continue;
+      const canonicalEvalKey = ep.restatesReportId ?? dec.evaluationReportRef;
+      if (seenEvalOrDecCanonical.has(canonicalEvalKey) || seenEvalOrDecCanonical.has(dec.evaluationReportRef)) {
+        continue;
+      }
+      seenEvalOrDecCanonical.add(canonicalEvalKey);
+      seenEvalOrDecCanonical.add(dec.evaluationReportRef);
+      dedupedDecisions.push(dec);
+    }
+
+    const sortedDecisions = dedupedDecisions.sort((a, b) => {
       const sa = scoreByDocKey.get(`DecisionLog:${a.decisionId}`)?.similarityScore ?? 0;
       const sb = scoreByDocKey.get(`DecisionLog:${b.decisionId}`)?.similarityScore ?? 0;
       return (sb - sa) || (b.knownAtMs - a.knownAtMs) || a.decisionId.localeCompare(b.decisionId, 'en');
@@ -10547,9 +10569,6 @@ const queries = {
       const op = dec.obsEntry?.doc?.properties ?? {};
       const em = ep.metrics ?? {};
       const cb = ep.costBreakdown ?? {};
-      const canonicalEvalKey = ep.restatesReportId ?? dec.evaluationReportRef;
-      seenEvalOrDecCanonical.add(canonicalEvalKey);
-      seenEvalOrDecCanonical.add(dec.evaluationReportRef);
 
       const scored = scoreByDocKey.get(`DecisionLog:${dec.decisionId}`);
       const evidencePathIds = expandEvidencePathsFromSeed('DecisionLog', dec.decisionId);
