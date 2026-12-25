@@ -4639,6 +4639,854 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
   };
 }
 
+// --- P1 Research Knowledge Network (Strict 3-Stage Containment: Filter -> Semantic Rank -> Guarded Hop-by-Hop Expansion) ---
+const STRICT_ISO_UTC_RE_KN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+const STOPWORDS_KN = new Set([
+  'the', 'and', 'for', 'with', 'from', 'that', 'this', 'are', 'was', 'were',
+  'not', 'but', 'into', 'onto', 'per', 'all', 'has', 'have', 'had', 'its',
+  'can', 'may', 'must', 'only', 'via', 'under', 'over', 'non', 'pre',
+]);
+const SYNTHETIC_MARKER_RE_KN = /(?:synthetic[_-]?counterexample|\bsynthetic\b)/i;
+const ARM_NAME_TOKEN_RE_KN = /\b((?:Arm|H)\d+_[A-Za-z0-9_]+)\b/g;
+const TIER_B_APPROX_RE_KN = /(?:approx_spread_bound|v2_train_replay_plus_stress2x_algebra_no_sealed_read)/i;
+
+function parseStrictIsoMsKnowledgeQuery(raw) {
+  if (typeof raw !== 'string') return Number.NaN;
+  const trimmed = raw.trim();
+  if (!STRICT_ISO_UTC_RE_KN.test(trimmed)) return Number.NaN;
+  const ms = Date.parse(trimmed);
+  return Number.isFinite(ms) ? ms : Number.NaN;
+}
+
+function roundKnowledgeNum(val, decimals = 6) {
+  if (!Number.isFinite(val)) return 0;
+  const factor = 10 ** decimals;
+  return Math.round(val * factor) / factor;
+}
+
+function resolvePitTimestampKnowledgeQuery(nodeType, props, asOfMs) {
+  if (!props || typeof props !== 'object') {
+    return { ok: false, reason: 'missing_properties', knownAtMs: Number.NaN, knownAtIso: null };
+  }
+  const checkPresent = (val, label) => {
+    if (val === undefined || val === null) return { present: false, ok: true, ms: Number.NaN, iso: null };
+    const ms = parseStrictIsoMsKnowledgeQuery(val);
+    if (!Number.isFinite(ms)) {
+      return { present: true, ok: false, reason: `unparseable_${label}_timestamp`, ms: Number.NaN, iso: null };
+    }
+    if (ms > asOfMs) {
+      return { present: true, ok: false, reason: `future_${label}_after_as_of`, ms, iso: val };
+    }
+    return { present: true, ok: true, ms, iso: new Date(ms).toISOString() };
+  };
+
+  if (nodeType === 'ValidationSplit') {
+    const k = checkPresent(props.knownAt ?? props.createdAt, 'knownAt');
+    if (!k.present) return { ok: false, reason: 'missing_timestamp', knownAtMs: Number.NaN, knownAtIso: null };
+    if (!k.ok) return { ok: false, reason: k.reason, knownAtMs: k.ms, knownAtIso: k.iso };
+    const rt = checkPresent(props.rangeTo, 'rangeTo');
+    if (!rt.present) return { ok: false, reason: 'missing_split_range_to', knownAtMs: Number.NaN, knownAtIso: null };
+    if (!rt.ok) return { ok: false, reason: rt.reason, knownAtMs: rt.ms, knownAtIso: rt.iso };
+    const effMs = Math.max(k.ms, rt.ms);
+    return { ok: true, reason: null, knownAtMs: effMs, knownAtIso: new Date(effMs).toISOString() };
+  }
+
+  if (nodeType === 'Study') {
+    const k = checkPresent(props.knownAt ?? props.createdAt, 'knownAt');
+    if (!k.present) return { ok: false, reason: 'missing_timestamp', knownAtMs: Number.NaN, knownAtIso: null };
+    if (!k.ok) return { ok: false, reason: k.reason, knownAtMs: k.ms, knownAtIso: k.iso };
+    const pt = checkPresent(props.periodTo, 'periodTo');
+    if (pt.present && !pt.ok) return { ok: false, reason: pt.reason, knownAtMs: pt.ms, knownAtIso: pt.iso };
+    const effMs = pt.present ? Math.max(k.ms, pt.ms) : k.ms;
+    return { ok: true, reason: null, knownAtMs: effMs, knownAtIso: new Date(effMs).toISOString() };
+  }
+
+  if (nodeType === 'EvaluationReport') {
+    const k = checkPresent(props.knownAt, 'knownAt');
+    const ev = checkPresent(props.evaluatedAt, 'evaluatedAt');
+    if (!k.present && !ev.present) {
+      return { ok: false, reason: 'missing_timestamp', knownAtMs: Number.NaN, knownAtIso: null };
+    }
+    if (k.present && !k.ok) return { ok: false, reason: k.reason, knownAtMs: k.ms, knownAtIso: k.iso };
+    if (ev.present && !ev.ok) return { ok: false, reason: ev.reason, knownAtMs: ev.ms, knownAtIso: ev.iso };
+    const effMs = Math.max(k.present ? k.ms : Number.NEGATIVE_INFINITY, ev.present ? ev.ms : Number.NEGATIVE_INFINITY);
+    return { ok: true, reason: null, knownAtMs: effMs, knownAtIso: new Date(effMs).toISOString() };
+  }
+
+  if (nodeType === 'PlaybookProgram') {
+    const k = checkPresent(props.knownAt ?? props.createdAt, 'knownAt');
+    if (!k.present) return { ok: false, reason: 'missing_timestamp', knownAtMs: Number.NaN, knownAtIso: null };
+    if (!k.ok) return { ok: false, reason: k.reason, knownAtMs: k.ms, knownAtIso: k.iso };
+    return { ok: true, reason: null, knownAtMs: k.ms, knownAtIso: k.iso };
+  }
+
+  if (nodeType === 'DecisionObservation') {
+    const obs = checkPresent(props.observedAt, 'observedAt');
+    if (!obs.present) return { ok: false, reason: 'missing_timestamp', knownAtMs: Number.NaN, knownAtIso: null };
+    if (!obs.ok) return { ok: false, reason: obs.reason, knownAtMs: obs.ms, knownAtIso: obs.iso };
+    const k = checkPresent(props.knownAt, 'knownAt');
+    if (k.present && !k.ok) return { ok: false, reason: k.reason, knownAtMs: k.ms, knownAtIso: k.iso };
+    const effMs = k.present ? Math.max(obs.ms, k.ms) : obs.ms;
+    return { ok: true, reason: null, knownAtMs: effMs, knownAtIso: new Date(effMs).toISOString() };
+  }
+
+  if (nodeType === 'DecisionLog') {
+    const ver = checkPresent(props.outcome?.reviewedAt ?? props.verifiedAt, 'verifiedAt');
+    if (!ver.present) return { ok: false, reason: 'missing_verification_timestamp', knownAtMs: Number.NaN, knownAtIso: null };
+    if (!ver.ok) return { ok: false, reason: ver.reason, knownAtMs: ver.ms, knownAtIso: ver.iso };
+    const appr = checkPresent(props.approvedAt, 'approvedAt');
+    if (appr.present && !appr.ok) return { ok: false, reason: appr.reason, knownAtMs: appr.ms, knownAtIso: appr.iso };
+    const dec = checkPresent(props.decidedAt, 'decidedAt');
+    if (dec.present && !dec.ok) return { ok: false, reason: dec.reason, knownAtMs: dec.ms, knownAtIso: dec.iso };
+    const effMs = Math.max(
+      ver.ms,
+      appr.present ? appr.ms : Number.NEGATIVE_INFINITY,
+      dec.present ? dec.ms : Number.NEGATIVE_INFINITY,
+    );
+    return { ok: true, reason: null, knownAtMs: effMs, knownAtIso: new Date(effMs).toISOString() };
+  }
+
+  if (nodeType === 'LearningDirective') {
+    const rec = checkPresent(props.recordedAt ?? props.createdAt, 'recordedAt');
+    if (!rec.present) return { ok: false, reason: 'missing_timestamp', knownAtMs: Number.NaN, knownAtIso: null };
+    if (!rec.ok) return { ok: false, reason: rec.reason, knownAtMs: rec.ms, knownAtIso: rec.iso };
+    const k = checkPresent(props.knownAt, 'knownAt');
+    if (k.present && !k.ok) return { ok: false, reason: k.reason, knownAtMs: k.ms, knownAtIso: k.iso };
+    const effMs = k.present ? Math.max(rec.ms, k.ms) : rec.ms;
+    return { ok: true, reason: null, knownAtMs: effMs, knownAtIso: new Date(effMs).toISOString() };
+  }
+
+  return { ok: false, reason: `unsupported_node_type:${nodeType}`, knownAtMs: Number.NaN, knownAtIso: null };
+}
+
+function classifyProvenanceTagKnowledgeQuery({ ids = [], texts = [], evidence = null, isFailure = false } = {}) {
+  if (evidence === 'synthetic') {
+    return isFailure ? 'synthetic_counterexample' : 'synthetic_fixture';
+  }
+  const blob = [...ids, ...texts].filter((v) => typeof v === 'string' && v.length > 0).join(' ');
+  if (SYNTHETIC_MARKER_RE_KN.test(blob)) {
+    return isFailure ? 'synthetic_counterexample' : 'synthetic_fixture';
+  }
+  return 'historical_verified';
+}
+
+function tokenizeKnowledgeTextQuery(rawText) {
+  const norm = String(rawText ?? '').normalize('NFKC').toLowerCase().trim();
+  if (!norm) return [];
+  const tokens = [];
+  const asciiMatches = norm.match(/[a-z0-9][a-z0-9_.:/-]{1,}/g) ?? [];
+  for (const tok of asciiMatches) {
+    if (!STOPWORDS_KN.has(tok) && tok.length >= 2) {
+      tokens.push(tok);
+    }
+    const parts = tok.split(/[_.:/-]+/).filter((p) => p.length >= 2 && !STOPWORDS_KN.has(p));
+    if (parts.length > 1) {
+      for (const part of parts) tokens.push(part);
+    }
+  }
+  const cjkRuns = norm.match(/[\u4e00-\u9fff]+/g) ?? [];
+  for (const run of cjkRuns) {
+    const chars = [...run];
+    if (chars.length === 1) {
+      tokens.push(`c:${chars[0]}`);
+    } else {
+      for (let i = 0; i < chars.length; i += 1) {
+        if (i + 1 < chars.length) tokens.push(`cb:${chars[i]}${chars[i + 1]}`);
+      }
+    }
+  }
+  return tokens;
+}
+
+function computeCosineDenseKnowledgeQuery(vecA, vecB) {
+  if (!Array.isArray(vecA) || !Array.isArray(vecB) || vecA.length !== vecB.length) return 0;
+  let dot = 0;
+  for (let i = 0; i < vecA.length; i += 1) dot += vecA[i] * vecB[i];
+  return Math.max(0, Math.min(1, dot));
+}
+
+function extractArmTokensKnowledgeQuery(texts = [], strategyConfigJson = null) {
+  const found = new Set();
+  if (typeof strategyConfigJson === 'string' && strategyConfigJson.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(strategyConfigJson);
+      if (typeof parsed?.arm === 'string' && parsed.arm.trim()) {
+        found.add(parsed.arm.trim());
+      }
+    } catch {
+      // Ignore non-JSON strings safely
+    }
+  }
+  for (const t of texts) {
+    if (typeof t !== 'string' || !t) continue;
+    ARM_NAME_TOKEN_RE_KN.lastIndex = 0;
+    let m;
+    while ((m = ARM_NAME_TOKEN_RE_KN.exec(t)) !== null) {
+      if (m[1]) found.add(m[1]);
+    }
+  }
+  return [...found].sort((a, b) => a.localeCompare(b, 'en'));
+}
+
+async function collectPitPermittedKnowledgePoolQuery(
+  objects,
+  { asOfMs, paradigm = null, datasetFamily = null, scope = null } = {},
+) {
+  const [allStudies, allSplits, allPrograms, allEvals, allDecisions, allObservations, allDirectives] = await Promise.all([
+    queryAllQuery(objects, { type: 'Study' }),
+    queryAllQuery(objects, { type: 'ValidationSplit' }),
+    queryAllQuery(objects, { type: 'PlaybookProgram' }),
+    queryAllQuery(objects, { type: 'EvaluationReport' }),
+    queryAllQuery(objects, { type: 'DecisionLog' }),
+    queryAllQuery(objects, { type: 'DecisionObservation' }),
+    queryAllQuery(objects, { type: 'LearningDirective' }),
+  ]);
+
+  const studyFamilyById = new Map();
+  const studyById = new Map();
+  for (const st of allStudies) {
+    const sid = st.ref?.id ?? st.properties?.studyId;
+    if (!sid) continue;
+    studyById.set(sid, st);
+    if (st.properties?.datasetFamily) studyFamilyById.set(sid, st.properties.datasetFamily);
+  }
+
+  const splitById = new Map();
+  const splitsByStudyId = new Map();
+  const {
+    digests: boundaryRestrictedDigests,
+    hasCorruptedProjection: hasCorruptedBoundaryProjection,
+  } = collectVerifiedBoundaryRestrictedDigests(allSplits, { nowMs: asOfMs });
+  const restrictedReferenceIds = new Set([...QUARANTINED_STUDY_IDS_QUERY, ...QUARANTINED_SPLIT_IDS_QUERY]);
+
+  const permittedSplitById = new Map();
+  const rejectedSplits = [];
+
+  for (const sp of allSplits) {
+    const sid = sp.ref?.id ?? sp.properties?.splitId;
+    if (!sid) continue;
+    splitById.set(sid, sp);
+    const p = sp.properties ?? {};
+    if (p.role === 'boundary_projection') continue;
+    const stRef = p.studyRef;
+    if (stRef) {
+      let arr = splitsByStudyId.get(stRef);
+      if (!arr) { arr = []; splitsByStudyId.set(stRef, arr); }
+      arr.push(sp);
+    }
+    if (!PERMITTED_RESEARCH_SPLIT_ROLES_QUERY.has(p.role) || hasRestrictedMarkingQuery(p) || QUARANTINED_SPLIT_IDS_QUERY.has(sid)) {
+      restrictedReferenceIds.add(sid);
+    }
+  }
+
+  // Stage 1A: Filter ValidationSplits (containment + dynamic boundary projection + PIT knownAt & rangeTo <= asOf)
+  for (const sp of allSplits) {
+    const sid = sp.ref?.id ?? sp.properties?.splitId;
+    if (!sid) continue;
+    const p = sp.properties ?? {};
+    if (p.role === 'boundary_projection') continue;
+    const pit = resolvePitTimestampKnowledgeQuery('ValidationSplit', p, asOfMs);
+    if (!pit.ok) {
+      rejectedSplits.push({ splitId: sid, reason: `pit:${pit.reason}` });
+      continue;
+    }
+    const verdict = classifyResearchSplitEligibilityQuery(sid, p.studyRef, splitById, allSplits, studyFamilyById, { nowMs: asOfMs });
+    if (!verdict.permitted) {
+      rejectedSplits.push({ splitId: sid, reason: verdict.reason });
+      continue;
+    }
+    if (datasetFamily && p.datasetFamily !== datasetFamily) continue;
+    permittedSplitById.set(sid, {
+      doc: sp,
+      splitId: sid,
+      role: verdict.role,
+      studyRef: p.studyRef,
+      datasetFamily: p.datasetFamily,
+      rangeFrom: p.rangeFrom,
+      rangeTo: p.rangeTo,
+      knownAtMs: pit.knownAtMs,
+      knownAtIso: pit.knownAtIso,
+      evidenceDigest: p.evidenceDigest ?? null,
+    });
+  }
+
+  // Stage 1B: Filter Studies (permissions + lineage + non-contaminated splits + PIT <= asOf)
+  const permittedStudyById = new Map();
+  const rejectedStudies = [];
+  for (const st of allStudies) {
+    const sid = st.ref?.id ?? st.properties?.studyId;
+    const p = st.properties ?? {};
+    if (!sid) continue;
+    if (paradigm && p.paradigm !== paradigm) continue;
+    if (datasetFamily && p.datasetFamily !== datasetFamily) continue;
+    if (hasRestrictedMarkingQuery(p)) {
+      restrictedReferenceIds.add(sid);
+      rejectedStudies.push({ studyId: sid, reason: 'restricted_marking' });
+      continue;
+    }
+    if (QUARANTINED_STUDY_IDS_QUERY.has(sid)) {
+      rejectedStudies.push({ studyId: sid, reason: 'quarantined_contaminated_study' });
+      continue;
+    }
+    const studyBlob = [sid, p.title, p.problem].filter(Boolean).join('\n');
+    if (SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(studyBlob) || CONTAMINATED_REFS_RE_QUERY.test(studyBlob)) {
+      restrictedReferenceIds.add(sid);
+      rejectedStudies.push({ studyId: sid, reason: 'sealed_or_contaminated_study_text' });
+      continue;
+    }
+    const pit = resolvePitTimestampKnowledgeQuery('Study', p, asOfMs);
+    if (!pit.ok) {
+      rejectedStudies.push({ studyId: sid, reason: `pit:${pit.reason}` });
+      continue;
+    }
+    if (!p.hypothesisAxis || !CANONICAL_HYPOTHESIS_AXES_QUERY.includes(p.hypothesisAxis)) {
+      rejectedStudies.push({ studyId: sid, reason: 'missing_or_invalid_hypothesis_axis' });
+      continue;
+    }
+    if (!p.researchAllocationMode || !VALID_ALLOCATION_MODES_QUERY.has(p.researchAllocationMode)) {
+      rejectedStudies.push({ studyId: sid, reason: 'missing_or_invalid_allocation_mode' });
+      continue;
+    }
+    const studyDsFam = typeof p.datasetFamily === 'string' && p.datasetFamily.trim() ? p.datasetFamily.trim() : null;
+    if (!studyDsFam) {
+      rejectedStudies.push({ studyId: sid, reason: 'missing_study_dataset_family' });
+      continue;
+    }
+    const stSplits = splitsByStudyId.get(sid) ?? [];
+    // Only evaluate splits known at `asOf` when determining Study split contamination (future splits are unseen at `asOf`)
+    const knownAtAsOfSplits = stSplits.filter((sp) => resolvePitTimestampKnowledgeQuery('ValidationSplit', sp.properties, asOfMs).ok);
+    if (knownAtAsOfSplits.length > 0) {
+      let hasPermittedSearchSplit = false;
+      let hasContaminatedSearchSplit = false;
+      for (const sp of knownAtAsOfSplits) {
+        const spId = sp.ref?.id ?? sp.properties?.splitId;
+        const role = sp.properties?.role;
+        if (permittedSplitById.has(spId)) {
+          hasPermittedSearchSplit = true;
+        } else if (PERMITTED_RESEARCH_SPLIT_ROLES_QUERY.has(role)) {
+          hasContaminatedSearchSplit = true;
+        }
+      }
+      if (hasContaminatedSearchSplit) {
+        rejectedStudies.push({ studyId: sid, reason: 'study_contains_contaminated_search_split' });
+        continue;
+      }
+      if (!hasPermittedSearchSplit) {
+        rejectedStudies.push({ studyId: sid, reason: 'study_has_no_permitted_pit_train_or_inner_dev_split' });
+        continue;
+      }
+    } else if (stSplits.length > 0) {
+      // Study only has future/unparseable splits at `asOf` -> not yet evidenced at `asOf`
+      rejectedStudies.push({ studyId: sid, reason: 'study_splits_not_known_at_as_of' });
+      continue;
+    } else {
+      if (!p.periodFrom || !p.periodTo) {
+        rejectedStudies.push({ studyId: sid, reason: 'missing_splits_and_valid_dataset_window' });
+        continue;
+      }
+      const studyBoundaryRes = resolveDatasetBoundaryProjection(studyDsFam, allSplits, { nowMs: asOfMs });
+      if (!studyBoundaryRes.ok) {
+        rejectedStudies.push({ studyId: sid, reason: studyBoundaryRes.reason });
+        continue;
+      }
+      if (splitWindowViolatesHoldoutQuery(p.periodFrom, p.periodTo, studyDsFam, allSplits, studyFamilyById, {
+        purgeGapSeconds: DEFAULT_PURGE_GAP_SECONDS_QUERY,
+        checkContaminated: true,
+        dynamicProtectedWindows: studyBoundaryRes.windows,
+      })) {
+        rejectedStudies.push({ studyId: sid, reason: 'study_period_overlaps_holdout_or_contaminated_window' });
+        continue;
+      }
+    }
+    permittedStudyById.set(sid, {
+      doc: st,
+      studyId: sid,
+      knownAtMs: pit.knownAtMs,
+      knownAtIso: pit.knownAtIso,
+      datasetFamily: studyDsFam,
+    });
+  }
+
+  // Stage 1C: Filter EvaluationReports (Pass 1 strict filter + PIT + Tier-B approx gate, Pass 2 full ancestor-chain restatement walk)
+  const rawEvalById = new Map();
+  for (const ev of allEvals) {
+    const eid = ev.ref?.id ?? ev.properties?.reportId;
+    if (eid) rawEvalById.set(eid, ev);
+  }
+  const candidateReports = [];
+  const rejectedReports = [];
+  let tierBApproxExcludedCount = 0;
+
+  for (const ev of allEvals) {
+    const eid = ev.ref?.id ?? ev.properties?.reportId;
+    const ep = ev.properties ?? {};
+    if (!eid) continue;
+    if (hasRestrictedMarkingQuery(ep)) {
+      restrictedReferenceIds.add(eid);
+      rejectedReports.push({ reportId: eid, reason: 'restricted_marking' });
+      continue;
+    }
+    if (
+      boundaryRestrictedDigests.has(hashRestrictedRefId(eid))
+      || (ep.splitRef && boundaryRestrictedDigests.has(hashRestrictedRefId(ep.splitRef)))
+    ) {
+      restrictedReferenceIds.add(eid);
+      rejectedReports.push({ reportId: eid, reason: 'boundary_restricted_ref_digest' });
+      continue;
+    }
+    const textBlob = [eid, ep.title, ep.protocolVersion, ep.restatementBasis].filter(Boolean).join('\n');
+    if (SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(textBlob) || CONTAMINATED_REFS_RE_QUERY.test(textBlob)) {
+      restrictedReferenceIds.add(eid);
+      if (TIER_B_APPROX_RE_KN.test(ep.reconciliationMethod ?? '')) tierBApproxExcludedCount += 1;
+      rejectedReports.push({ reportId: eid, reason: 'sealed_or_contaminated_derived_summary' });
+      continue;
+    }
+    if (TIER_B_APPROX_RE_KN.test(ep.reconciliationMethod ?? '')) {
+      tierBApproxExcludedCount += 1;
+      rejectedReports.push({ reportId: eid, reason: 'tier_b_approx_spread_bound_excluded' });
+      continue;
+    }
+    if (!ep.studyRef) {
+      rejectedReports.push({ reportId: eid, reason: 'missing_study_ref' });
+      continue;
+    }
+    const parentStudyRaw = studyById.get(ep.studyRef);
+    if (paradigm && parentStudyRaw && parentStudyRaw.properties?.paradigm !== paradigm) continue;
+    if (datasetFamily && parentStudyRaw && parentStudyRaw.properties?.datasetFamily !== datasetFamily) continue;
+
+    const pit = resolvePitTimestampKnowledgeQuery('EvaluationReport', ep, asOfMs);
+    if (!pit.ok) {
+      rejectedReports.push({ reportId: eid, reason: `pit:${pit.reason}` });
+      continue;
+    }
+    if (!permittedStudyById.has(ep.studyRef)) {
+      rejectedReports.push({ reportId: eid, reason: 'study_not_eligible_or_missing_metadata' });
+      continue;
+    }
+    const splitEntry = ep.splitRef ? permittedSplitById.get(ep.splitRef) : null;
+    if (!splitEntry || splitEntry.studyRef !== ep.studyRef) {
+      const spVerdict = classifyResearchSplitEligibilityQuery(ep.splitRef, ep.studyRef, splitById, allSplits, studyFamilyById, { nowMs: asOfMs });
+      if (!spVerdict.permitted) restrictedReferenceIds.add(eid);
+      rejectedReports.push({ reportId: eid, reason: spVerdict.permitted ? 'split_not_known_at_as_of_or_study_mismatch' : spVerdict.reason });
+      continue;
+    }
+    if (ep.metrics?.grossAccountingBasis !== 'pre_all_costs' || !verifyEvaluationCostIdentityQuery(ep.metrics, ep.costBreakdown)) {
+      rejectedReports.push({ reportId: eid, reason: 'cost_identity_not_pre_all_costs_or_incomplete' });
+      continue;
+    }
+    candidateReports.push({
+      doc: ev,
+      reportId: eid,
+      studyRef: ep.studyRef,
+      splitRef: ep.splitRef,
+      splitRole: splitEntry.role,
+      programRef: ep.programRef ?? null,
+      studyEntry: permittedStudyById.get(ep.studyRef),
+      splitEntry,
+      knownAtMs: Math.max(pit.knownAtMs, splitEntry.knownAtMs),
+      knownAtIso: new Date(Math.max(pit.knownAtMs, splitEntry.knownAtMs)).toISOString(),
+      evidenceDigest: ep.evidenceDigest ?? null,
+    });
+  }
+
+  // Pass 2: Full order-independent, cycle-safe, PIT-enforced ancestor-chain restatement validation
+  const MAX_DEPTH_KN = 32;
+  const supersededReportIds = new Set();
+  const rejectedRestatementIds = new Set();
+  for (const cand of candidateReports) {
+    const ep = cand.doc.properties ?? {};
+    const firstRestates = typeof ep.restatesReportId === 'string' && ep.restatesReportId.trim()
+      ? ep.restatesReportId.trim()
+      : null;
+    if (!firstRestates) continue;
+
+    const visited = new Set([cand.reportId]);
+    const ancestors = [];
+    let cursor = firstRestates;
+    let rejectionReason = null;
+    let taintRestricted = false;
+
+    while (cursor !== null) {
+      if (visited.has(cursor)) {
+        rejectionReason = cursor === cand.reportId && ancestors.length === 0
+          ? 'invalid_self_restatement'
+          : 'restatement_cycle_detected';
+        taintRestricted = true;
+        break;
+      }
+      if (ancestors.length >= MAX_DEPTH_KN) {
+        rejectionReason = 'restatement_chain_depth_exceeded';
+        taintRestricted = true;
+        break;
+      }
+      if (
+        restrictedReferenceIds.has(cursor)
+        || SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(cursor)
+        || CONTAMINATED_REFS_RE_QUERY.test(cursor)
+      ) {
+        rejectionReason = 'restatement_targets_restricted_original';
+        taintRestricted = true;
+        break;
+      }
+      const ancDoc = rawEvalById.get(cursor);
+      if (!ancDoc) {
+        rejectionReason = 'restatement_original_not_visible_or_missing';
+        taintRestricted = true;
+        break;
+      }
+      const ancProps = ancDoc.properties ?? {};
+      const ancTextBlob = [cursor, ancProps.title, ancProps.protocolVersion, ancProps.restatementBasis].filter(Boolean).join('\n');
+      const ancSplitPermitted = ancProps.splitRef && permittedSplitById.has(ancProps.splitRef);
+      if (
+        hasRestrictedMarkingQuery(ancProps)
+        || boundaryRestrictedDigests.has(hashRestrictedRefId(cursor))
+        || (ancProps.splitRef && boundaryRestrictedDigests.has(hashRestrictedRefId(ancProps.splitRef)))
+        || SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(ancTextBlob)
+        || CONTAMINATED_REFS_RE_QUERY.test(ancTextBlob)
+        || !ancSplitPermitted
+      ) {
+        rejectionReason = 'restatement_targets_restricted_original';
+        taintRestricted = true;
+        break;
+      }
+      const ancPit = resolvePitTimestampKnowledgeQuery('EvaluationReport', ancProps, asOfMs);
+      if (!ancPit.ok) {
+        rejectionReason = `restatement_ancestor_pit_violation:${ancPit.reason}`;
+        break;
+      }
+      if (
+        !ancProps.studyRef || ep.studyRef !== ancProps.studyRef
+        || !ancProps.splitRef || ep.splitRef !== ancProps.splitRef
+        || (ancProps.programRef && ep.programRef !== ancProps.programRef)
+      ) {
+        rejectionReason = 'restatement_lineage_mismatch_with_original';
+        break;
+      }
+      visited.add(cursor);
+      ancestors.push(cursor);
+      cursor = typeof ancProps.restatesReportId === 'string' && ancProps.restatesReportId.trim()
+        ? ancProps.restatesReportId.trim()
+        : null;
+    }
+
+    if (rejectionReason) {
+      rejectedRestatementIds.add(cand.reportId);
+      if (taintRestricted) restrictedReferenceIds.add(cand.reportId);
+      rejectedReports.push({ reportId: cand.reportId, reason: rejectionReason });
+      continue;
+    }
+    for (const ancId of ancestors) supersededReportIds.add(ancId);
+  }
+
+  const permittedReportById = new Map();
+  for (const cand of candidateReports) {
+    if (rejectedRestatementIds.has(cand.reportId)) continue;
+    if (supersededReportIds.has(cand.reportId)) {
+      rejectedReports.push({ reportId: cand.reportId, reason: 'superseded_by_eligible_restated_report' });
+      continue;
+    }
+    permittedReportById.set(cand.reportId, cand);
+  }
+
+  // Stage 1D: Filter PlaybookPrograms (permissions + Study lineage + PIT <= asOf; strip sealed attestation fields!)
+  const permittedProgramById = new Map();
+  const rejectedPrograms = [];
+  for (const prog of allPrograms) {
+    const pid = prog.ref?.id ?? prog.properties?.programId;
+    const pp = prog.properties ?? {};
+    if (!pid) continue;
+    if (paradigm && pp.paradigm !== paradigm) continue;
+    if (hasRestrictedMarkingQuery(pp)) {
+      restrictedReferenceIds.add(pid);
+      rejectedPrograms.push({ programId: pid, reason: 'restricted_marking' });
+      continue;
+    }
+    const progBlob = [pid, pp.title, pp.objective, pp.strategyConfigJson].filter(Boolean).join('\n');
+    if (SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(progBlob) || CONTAMINATED_REFS_RE_QUERY.test(progBlob)) {
+      restrictedReferenceIds.add(pid);
+      rejectedPrograms.push({ programId: pid, reason: 'sealed_or_contaminated_program_text' });
+      continue;
+    }
+    const pit = resolvePitTimestampKnowledgeQuery('PlaybookProgram', pp, asOfMs);
+    if (!pit.ok) {
+      rejectedPrograms.push({ programId: pid, reason: `pit:${pit.reason}` });
+      continue;
+    }
+    if (!pp.studyRef || !permittedStudyById.has(pp.studyRef)) {
+      rejectedPrograms.push({ programId: pid, reason: 'missing_or_ineligible_study_ref' });
+      continue;
+    }
+    permittedProgramById.set(pid, {
+      doc: prog,
+      programId: pid,
+      studyRef: pp.studyRef,
+      baselineProgramRef: pp.baselineProgramRef ?? null,
+      primaryEvaluationRef: pp.primaryEvaluationRef ?? null,
+      knownAtMs: pit.knownAtMs,
+      knownAtIso: pit.knownAtIso,
+      evidenceDigest: pp.codeDigest ?? null,
+    });
+  }
+
+  // Stage 1E: Index & filter DecisionObservations + DecisionLogs (strict research_evaluation + PIT verifiedAt/observedAt <= asOf)
+  const rawObsById = new Map();
+  const rawObsByDecisionId = new Map();
+  for (const obs of allObservations) {
+    const oid = obs.ref?.id ?? obs.properties?.id;
+    if (!oid) continue;
+    rawObsById.set(oid, obs);
+    const did = obs.properties?.decisionId;
+    if (did && !rawObsByDecisionId.has(did)) rawObsByDecisionId.set(did, obs);
+  }
+
+  const permittedDecisionById = new Map();
+  const permittedObservationById = new Map();
+  const rejectedDecisions = [];
+
+  for (const dl of allDecisions) {
+    const did = dl.ref?.id ?? dl.properties?.id;
+    const dp = dl.properties ?? {};
+    if (!did) continue;
+    const isResearchDec = dp.decisionDomain === 'research_evaluation' || dp.decisionKind === 'ResearchDecisionLoop';
+    if (!isResearchDec) {
+      rejectedDecisions.push({ decisionId: did, reason: 'non_research_or_trading_pnl_decision' });
+      continue;
+    }
+    if (dp.mandateRef) {
+      rejectedDecisions.push({ decisionId: did, reason: 'trading_mandate_linked_decision' });
+      continue;
+    }
+    const parentStudyRaw = dp.studyRef ? studyById.get(dp.studyRef) : null;
+    if (paradigm && parentStudyRaw && parentStudyRaw.properties?.paradigm !== paradigm) continue;
+    if (datasetFamily && parentStudyRaw && parentStudyRaw.properties?.datasetFamily !== datasetFamily) continue;
+    if (!dp.studyRef || !permittedStudyById.has(dp.studyRef)) {
+      rejectedDecisions.push({ decisionId: did, reason: 'study_not_eligible_or_missing_metadata' });
+      continue;
+    }
+    if (dp.state !== 'verified') {
+      rejectedDecisions.push({ decisionId: did, reason: `decision_not_verified:${dp.state ?? 'unknown'}` });
+      continue;
+    }
+    const decPit = resolvePitTimestampKnowledgeQuery('DecisionLog', dp, asOfMs);
+    if (!decPit.ok) {
+      rejectedDecisions.push({ decisionId: did, reason: `pit:${decPit.reason}` });
+      continue;
+    }
+    const decText = [did, dp.name, dp.outcome?.lesson, dp.outcome?.appliesWhen].filter(Boolean).join('\n');
+    if (SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(decText) || CONTAMINATED_REFS_RE_QUERY.test(decText)) {
+      rejectedDecisions.push({ decisionId: did, reason: 'sealed_or_contaminated_decision_text' });
+      continue;
+    }
+    const obsDoc = (dp.observationRef ? rawObsById.get(dp.observationRef) : null) ?? rawObsByDecisionId.get(did) ?? null;
+    if (!obsDoc) {
+      rejectedDecisions.push({ decisionId: did, reason: 'missing_linked_decision_observation' });
+      continue;
+    }
+    const op = obsDoc.properties ?? {};
+    const oid = obsDoc.ref?.id ?? op.id;
+    if (op.observationDomain !== 'research_evaluation' || op.mandateRef || op.telemetryRef) {
+      rejectedDecisions.push({ decisionId: did, reason: 'unlinked_paper_or_trading_pnl_observation' });
+      continue;
+    }
+    const obsPit = resolvePitTimestampKnowledgeQuery('DecisionObservation', op, asOfMs);
+    if (!obsPit.ok) {
+      rejectedDecisions.push({ decisionId: did, reason: `pit_observation:${obsPit.reason}` });
+      continue;
+    }
+    if (op.studyRef !== dp.studyRef) {
+      rejectedDecisions.push({ decisionId: did, reason: 'observation_study_mismatch' });
+      continue;
+    }
+    const obsText = [oid, op.evidence, JSON.stringify(op.metrics ?? {})].filter(Boolean).join('\n');
+    if (SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(obsText) || CONTAMINATED_REFS_RE_QUERY.test(obsText)) {
+      rejectedDecisions.push({ decisionId: did, reason: 'sealed_or_contaminated_observation_text' });
+      continue;
+    }
+    if (dp.evaluationReportRef && dp.evaluationReportRef !== op.evaluationReportRef) {
+      rejectedDecisions.push({ decisionId: did, reason: 'decision_observation_eval_mismatch' });
+      continue;
+    }
+    if (dp.splitRef && dp.splitRef !== op.splitRef) {
+      rejectedDecisions.push({ decisionId: did, reason: 'decision_observation_split_mismatch' });
+      continue;
+    }
+    const evalEntry = op.evaluationReportRef ? permittedReportById.get(op.evaluationReportRef) : null;
+    if (!evalEntry || evalEntry.studyRef !== dp.studyRef) {
+      rejectedDecisions.push({ decisionId: did, reason: 'missing_or_ineligible_evaluation_report' });
+      continue;
+    }
+    if (!op.splitRef || evalEntry.splitRef !== op.splitRef || !permittedSplitById.has(op.splitRef)) {
+      rejectedDecisions.push({ decisionId: did, reason: 'observation_eval_split_missing_or_mismatch' });
+      continue;
+    }
+    const metricCheck = observationMetricsMatchEvaluationReportQuery(evalEntry.doc.properties, op.metrics);
+    if (!metricCheck.ok) {
+      rejectedDecisions.push({ decisionId: did, reason: metricCheck.reason });
+      continue;
+    }
+    const effDecKnownMs = Math.max(decPit.knownAtMs, obsPit.knownAtMs, evalEntry.knownAtMs);
+    permittedObservationById.set(oid, {
+      doc: obsDoc,
+      observationId: oid,
+      decisionId: did,
+      studyRef: op.studyRef,
+      evaluationReportRef: op.evaluationReportRef,
+      splitRef: op.splitRef,
+      knownAtMs: obsPit.knownAtMs,
+      knownAtIso: obsPit.knownAtIso,
+      evidenceDigest: dp.outcome?.observationDigest ?? null,
+    });
+    permittedDecisionById.set(did, {
+      doc: dl,
+      decisionId: did,
+      observationId: oid,
+      studyRef: dp.studyRef,
+      evaluationReportRef: op.evaluationReportRef,
+      splitRef: op.splitRef,
+      splitRole: evalEntry.splitRole,
+      assessment: dp.outcome?.assessment ?? null,
+      studyEntry: permittedStudyById.get(dp.studyRef),
+      evalEntry,
+      obsEntry: permittedObservationById.get(oid),
+      knownAtMs: effDecKnownMs,
+      knownAtIso: new Date(effDecKnownMs).toISOString(),
+      evidenceDigest: dp.outcome?.observationDigest ?? evalEntry.evidenceDigest ?? null,
+    });
+  }
+
+  const rejectedObservations = [];
+  for (const obs of allObservations) {
+    const oid = obs.ref?.id ?? obs.properties?.id;
+    if (!oid || permittedObservationById.has(oid)) continue;
+    const op = obs.properties ?? {};
+    let reason = 'unlinked_or_ineligible_observation';
+    if (op.observationDomain === 'trading_pnl' || op.mandateRef || op.telemetryRef) {
+      reason = 'unlinked_paper_or_trading_pnl_observation';
+    } else if (!resolvePitTimestampKnowledgeQuery('DecisionObservation', op, asOfMs).ok) {
+      reason = 'pit_observation_future_or_missing_timestamp';
+    } else if (!op.decisionId || !permittedDecisionById.has(op.decisionId)) {
+      reason = 'missing_verified_research_decision_link';
+    }
+    rejectedObservations.push({ observationId: oid, reason });
+  }
+
+  // Stage 1F: Filter LearningDirectives (zero markings + zero leak + zero restricted digest + valid boundary + PIT <= asOf)
+  const permittedDirectiveById = new Map();
+  const rejectedDirectives = [];
+  const restrictedIdList = [...restrictedReferenceIds].filter((id) => typeof id === 'string' && id.length >= 6);
+  const boundaryStatusByFamily = new Map();
+  const isFamilyBoundaryOk = (famRaw) => {
+    const fam = typeof famRaw === 'string' && famRaw.trim() ? famRaw.trim() : '';
+    if (!fam) return false;
+    if (!boundaryStatusByFamily.has(fam)) {
+      boundaryStatusByFamily.set(fam, resolveDatasetBoundaryProjection(fam, allSplits, { nowMs: asOfMs }).ok);
+    }
+    return boundaryStatusByFamily.get(fam);
+  };
+  const studyIdList = [...studyById.keys()].filter((sid) => typeof sid === 'string' && sid.length >= 6);
+  const evalStudyEntries = [];
+  for (const ev of allEvals) {
+    const eid = ev.ref?.id ?? ev.properties?.reportId;
+    const ep = ev.properties ?? {};
+    if (eid && eid.length >= 6 && ep.studyRef && !hasRestrictedMarkingQuery(ep)) {
+      evalStudyEntries.push([eid, ep.studyRef]);
+    }
+  }
+
+  for (const item of allDirectives) {
+    const p = item.properties ?? item;
+    const id = item.ref?.id ?? p.directiveId;
+    if (!id || p.status !== 'active') continue;
+    const marks = p.markings ?? [];
+    const comps = p.dataClassification?.compartments ?? [];
+    const textBlob = [id, p.title, p.scope, p.summary, p.falsifiedClaim].filter(Boolean).join('\n');
+
+    if (marks.length > 0 || comps.length > 0) {
+      rejectedDirectives.push({ directiveId: id, reason: 'marked_compartment_directive' });
+      continue;
+    }
+    if (hasCorruptedBoundaryProjection) {
+      rejectedDirectives.push({ directiveId: id, reason: 'corrupted_boundary_projection_fail_closed' });
+      continue;
+    }
+    const pit = resolvePitTimestampKnowledgeQuery('LearningDirective', p, asOfMs);
+    if (!pit.ok) {
+      rejectedDirectives.push({ directiveId: id, reason: `pit:${pit.reason}` });
+      continue;
+    }
+    if (QUARANTINED_DIRECTIVE_IDS_QUERY.has(id)) {
+      rejectedDirectives.push({ directiveId: id, reason: 'historical_unmarked_sealed_holdout_leak' });
+      continue;
+    }
+    if (CONTAMINATED_REFS_RE_QUERY.test(textBlob)) {
+      rejectedDirectives.push({ directiveId: id, reason: 'references_contaminated_study_or_split' });
+      continue;
+    }
+    if (SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(textBlob)) {
+      rejectedDirectives.push({ directiveId: id, reason: 'contains_sealed_or_restricted_leakage_payload' });
+      continue;
+    }
+    if (textReferencesRestrictedDigest(textBlob, boundaryRestrictedDigests)) {
+      rejectedDirectives.push({ directiveId: id, reason: 'references_boundary_restricted_ref_digest' });
+      continue;
+    }
+    const citedRestrictedId = restrictedIdList.find((rid) => textBlob.includes(rid));
+    if (citedRestrictedId) {
+      rejectedDirectives.push({ directiveId: id, reason: 'references_restricted_artifact' });
+      continue;
+    }
+    let citedBrokenBoundary = false;
+    for (const sid of studyIdList) {
+      if (textBlob.includes(sid)) {
+        const fam = studyById.get(sid)?.properties?.datasetFamily ?? null;
+        if (!isFamilyBoundaryOk(fam)) { citedBrokenBoundary = true; break; }
+      }
+    }
+    if (!citedBrokenBoundary) {
+      for (const [eid, stRef] of evalStudyEntries) {
+        if (textBlob.includes(eid)) {
+          const fam = studyById.get(stRef)?.properties?.datasetFamily ?? null;
+          if (!isFamilyBoundaryOk(fam)) { citedBrokenBoundary = true; break; }
+        }
+      }
+    }
+    if (citedBrokenBoundary) {
+      rejectedDirectives.push({ directiveId: id, reason: 'cited_study_boundary_projection_unavailable' });
+      continue;
+    }
+    if (scope && typeof p.scope === 'string' && !p.scope.toLowerCase().includes(scope.toLowerCase())) {
+      continue;
+    }
+    permittedDirectiveById.set(id, {
+      doc: item,
+      directiveId: id,
+      knownAtMs: pit.knownAtMs,
+      knownAtIso: pit.knownAtIso,
+      evidenceDigest: null,
+    });
+  }
+
+  return {
+    permittedSplitById,
+    permittedStudyById,
+    permittedReportById,
+    permittedProgramById,
+    permittedDecisionById,
+    permittedObservationById,
+    permittedDirectiveById,
+    rejectedCounts: {
+      studies: rejectedStudies.length,
+      splits: rejectedSplits.length,
+      programs: rejectedPrograms.length,
+      evaluationReports: rejectedReports.length,
+      decisions: rejectedDecisions.length,
+      observations: rejectedObservations.length,
+      directives: rejectedDirectives.length,
+    },
+    tierBApproxExcludedCount,
+  };
+}
+
 function invNormApproxQuery(p) {
   const q = Math.min(1 - 1e-12, Math.max(1e-12, p));
   const a = [-3.969683028665376e1, 2.209460984245205e2, -2.759285104469687e2, 1.383577518672690e2, -3.066479806614716e1, 2.506628277459239];
@@ -8580,6 +9428,1112 @@ const queries = {
     };
   }),
 
+  QueryResearchKnowledgeNetwork: scenarioSafe(async (input = {}, { objects }) => {
+    const {
+      asOf = null,
+      queryText = '',
+      paradigm = null,
+      hypothesisAxis = null,
+      datasetFamily = null,
+      scope = null,
+      topK: rawTopK = 10,
+      maxHops: rawMaxHops = 3,
+      includeContainmentAudit = true,
+    } = input ?? {};
+
+    // Fail-closed PIT requirement: asOf MUST be an explicit valid ISO-8601 UTC/offset timestamp!
+    const asOfMs = parseStrictIsoMsKnowledgeQuery(asOf);
+    if (!Number.isFinite(asOfMs)) {
+      throw new Error('Fail-closed: QueryResearchKnowledgeNetwork requires a valid ISO-8601 UTC asOf timestamp');
+    }
+    const asOfNormalized = new Date(asOfMs).toISOString();
+    const topK = Math.max(1, Math.min(50, Number.isFinite(Number(rawTopK)) ? Math.floor(Number(rawTopK)) : 10));
+    const maxHops = Math.max(1, Math.min(4, Number.isFinite(Number(rawMaxHops)) ? Math.floor(Number(rawMaxHops)) : 3));
+    const effQueryText = typeof queryText === 'string' ? queryText.trim() : '';
+
+    // =========================================================================
+    // STAGE 1: STRICT PRE-FILTER (Permissions + MAC + Split/Dynamic Boundary
+    //          + pre_all_costs Lineage + Strict PIT asOf) BEFORE ANY SCORING OR HOPS!
+    // =========================================================================
+    const pool = await collectPitPermittedKnowledgePoolQuery(objects, {
+      asOfMs,
+      paradigm,
+      datasetFamily,
+      scope,
+    });
+
+    const isNodePermitted = (type, id) => {
+      if (!id) return false;
+      if (type === 'Study') return pool.permittedStudyById.has(id);
+      if (type === 'ValidationSplit') return pool.permittedSplitById.has(id);
+      if (type === 'PlaybookProgram') return pool.permittedProgramById.has(id);
+      if (type === 'EvaluationReport') return pool.permittedReportById.has(id);
+      if (type === 'DecisionLog') return pool.permittedDecisionById.has(id);
+      if (type === 'DecisionObservation') return pool.permittedObservationById.has(id);
+      if (type === 'LearningDirective') return pool.permittedDirectiveById.has(id);
+      return false;
+    };
+
+    const getPermittedNodeMeta = (type, id) => {
+      if (type === 'Study') return pool.permittedStudyById.get(id) ?? null;
+      if (type === 'ValidationSplit') return pool.permittedSplitById.get(id) ?? null;
+      if (type === 'PlaybookProgram') return pool.permittedProgramById.get(id) ?? null;
+      if (type === 'EvaluationReport') return pool.permittedReportById.get(id) ?? null;
+      if (type === 'DecisionLog') return pool.permittedDecisionById.get(id) ?? null;
+      if (type === 'DecisionObservation') return pool.permittedObservationById.get(id) ?? null;
+      if (type === 'LearningDirective') return pool.permittedDirectiveById.get(id) ?? null;
+      return null;
+    };
+
+    // Build reverse indices STRICTLY over Stage-1 permitted nodes ONLY!
+    const splitsByPermittedStudy = new Map();
+    for (const sp of pool.permittedSplitById.values()) {
+      let arr = splitsByPermittedStudy.get(sp.studyRef);
+      if (!arr) { arr = []; splitsByPermittedStudy.set(sp.studyRef, arr); }
+      arr.push(sp.splitId);
+    }
+    const reportsByPermittedStudy = new Map();
+    for (const rep of pool.permittedReportById.values()) {
+      let arr = reportsByPermittedStudy.get(rep.studyRef);
+      if (!arr) { arr = []; reportsByPermittedStudy.set(rep.studyRef, arr); }
+      arr.push(rep.reportId);
+    }
+    const programsByPermittedStudy = new Map();
+    for (const prog of pool.permittedProgramById.values()) {
+      let arr = programsByPermittedStudy.get(prog.studyRef);
+      if (!arr) { arr = []; programsByPermittedStudy.set(prog.studyRef, arr); }
+      arr.push(prog.programId);
+    }
+    const decisionsByPermittedStudy = new Map();
+    const decisionsByPermittedReport = new Map();
+    for (const dec of pool.permittedDecisionById.values()) {
+      let arr = decisionsByPermittedStudy.get(dec.studyRef);
+      if (!arr) { arr = []; decisionsByPermittedStudy.set(dec.studyRef, arr); }
+      arr.push(dec.decisionId);
+      if (dec.evaluationReportRef) {
+        let rArr = decisionsByPermittedReport.get(dec.evaluationReportRef);
+        if (!rArr) { rArr = []; decisionsByPermittedReport.set(dec.evaluationReportRef, rArr); }
+        rArr.push(dec.decisionId);
+      }
+    }
+    const studiesByPermittedDirective = new Map();
+    for (const st of pool.permittedStudyById.values()) {
+      for (const dId of st.doc.properties?.addressedDirectiveRefs ?? []) {
+        if (!pool.permittedDirectiveById.has(dId)) continue;
+        let arr = studiesByPermittedDirective.get(dId);
+        if (!arr) { arr = []; studiesByPermittedDirective.set(dId, arr); }
+        arr.push(st.studyId);
+      }
+    }
+    const programsByPermittedDirective = new Map();
+    for (const prog of pool.permittedProgramById.values()) {
+      for (const dId of prog.doc.properties?.addressedDirectiveRefs ?? []) {
+        if (!pool.permittedDirectiveById.has(dId)) continue;
+        let arr = programsByPermittedDirective.get(dId);
+        if (!arr) { arr = []; programsByPermittedDirective.set(dId, arr); }
+        arr.push(prog.programId);
+      }
+    }
+
+    // =========================================================================
+    // STAGE 2: DETERMINISTIC SEMANTIC RANKING (STRICTLY OVER STAGE-1 POOL ONLY!)
+    // =========================================================================
+    const corpusDocs = [];
+
+    for (const st of [...pool.permittedStudyById.values()].sort((a, b) => a.studyId.localeCompare(b.studyId, 'en'))) {
+      const p = st.doc.properties ?? {};
+      const stReports = (reportsByPermittedStudy.get(st.studyId) ?? []).map((id) => pool.permittedReportById.get(id)).filter(Boolean);
+      const stDecisions = (decisionsByPermittedStudy.get(st.studyId) ?? []).map((id) => pool.permittedDecisionById.get(id)).filter(Boolean);
+      const hasRefuted = stDecisions.some((d) => d.assessment === 'refuted')
+        || stReports.some((r) => r.doc.properties?.conclusion === 'does_not_meet');
+      const hasSupported = stDecisions.some((d) => d.assessment === 'supported')
+        || stReports.some((r) => r.doc.properties?.conclusion === 'meets_objectives');
+      const polarity = hasRefuted && !hasSupported ? 'failure' : (hasSupported ? 'supporting' : 'neutral');
+      const text = [p.title, p.problem, p.paradigm, p.hypothesisAxis, p.datasetFamily, p.targetMetric].filter(Boolean).join(' ');
+      const obsEvidences = stDecisions.map((d) => d.obsEntry?.doc?.properties?.evidence).filter(Boolean);
+      const provenanceTag = classifyProvenanceTagKnowledgeQuery({
+        ids: [st.studyId],
+        texts: [p.title, p.problem],
+        evidence: obsEvidences.includes('synthetic') ? 'synthetic' : (obsEvidences[0] ?? null),
+        isFailure: polarity === 'failure',
+      });
+      corpusDocs.push({
+        docKey: `Study:${st.studyId}`,
+        nodeType: 'Study',
+        nodeId: st.studyId,
+        title: p.title ?? st.studyId,
+        paradigm: p.paradigm ?? null,
+        hypothesisAxis: p.hypothesisAxis ?? null,
+        datasetFamily: p.datasetFamily ?? null,
+        knownAtMs: st.knownAtMs,
+        knownAtIso: st.knownAtIso,
+        outcomePolarity: polarity,
+        provenanceTag,
+        text,
+      });
+    }
+
+    for (const prog of [...pool.permittedProgramById.values()].sort((a, b) => a.programId.localeCompare(b.programId, 'en'))) {
+      const pp = prog.doc.properties ?? {};
+      const parentStudy = pool.permittedStudyById.get(prog.studyRef);
+      const sp = parentStudy?.doc?.properties ?? {};
+      const progReports = (reportsByPermittedStudy.get(prog.studyRef) ?? [])
+        .map((id) => pool.permittedReportById.get(id))
+        .filter((r) => r && r.programRef === prog.programId);
+      const hasFail = progReports.some((r) => r.doc.properties?.conclusion === 'does_not_meet');
+      const hasWin = progReports.some((r) => r.doc.properties?.conclusion === 'meets_objectives');
+      const polarity = hasFail && !hasWin ? 'failure' : (hasWin ? 'supporting' : 'neutral');
+      const text = [
+        pp.title, pp.objective, pp.paradigm, pp.archetype, pp.strategyFamily,
+        sp.hypothesisAxis, sp.datasetFamily, pp.strategyConfigJson,
+      ].filter(Boolean).join(' ');
+      const provenanceTag = classifyProvenanceTagKnowledgeQuery({
+        ids: [prog.programId, prog.studyRef],
+        texts: [pp.title, pp.objective, sp.title],
+        isFailure: polarity === 'failure',
+      });
+      corpusDocs.push({
+        docKey: `PlaybookProgram:${prog.programId}`,
+        nodeType: 'PlaybookProgram',
+        nodeId: prog.programId,
+        title: pp.title ?? prog.programId,
+        paradigm: pp.paradigm ?? sp.paradigm ?? null,
+        hypothesisAxis: sp.hypothesisAxis ?? null,
+        datasetFamily: sp.datasetFamily ?? null,
+        knownAtMs: prog.knownAtMs,
+        knownAtIso: prog.knownAtIso,
+        outcomePolarity: polarity,
+        provenanceTag,
+        text,
+      });
+    }
+
+    for (const dec of [...pool.permittedDecisionById.values()].sort((a, b) => a.decisionId.localeCompare(b.decisionId, 'en'))) {
+      const dp = dec.doc.properties ?? {};
+      const sp = dec.studyEntry?.doc?.properties ?? {};
+      const ep = dec.evalEntry?.doc?.properties ?? {};
+      const op = dec.obsEntry?.doc?.properties ?? {};
+      const polarity = dec.assessment === 'refuted'
+        ? 'failure'
+        : (dec.assessment === 'supported' ? 'supporting' : 'neutral');
+      const text = [
+        dp.name, dp.judgment?.reason, dp.judgment?.rejectedBecause,
+        dp.outcome?.lesson, dp.outcome?.appliesWhen,
+        sp.paradigm, sp.hypothesisAxis, sp.datasetFamily, ep.title,
+      ].filter(Boolean).join(' ');
+      const provenanceTag = classifyProvenanceTagKnowledgeQuery({
+        ids: [dec.decisionId, dec.studyRef, dec.evaluationReportRef],
+        texts: [dp.name, dp.outcome?.lesson, ep.title, sp.title],
+        evidence: op.evidence ?? null,
+        isFailure: polarity === 'failure',
+      });
+      corpusDocs.push({
+        docKey: `DecisionLog:${dec.decisionId}`,
+        nodeType: 'DecisionLog',
+        nodeId: dec.decisionId,
+        title: dp.name ?? dec.decisionId,
+        paradigm: sp.paradigm ?? null,
+        hypothesisAxis: sp.hypothesisAxis ?? null,
+        datasetFamily: sp.datasetFamily ?? null,
+        knownAtMs: dec.knownAtMs,
+        knownAtIso: dec.knownAtIso,
+        outcomePolarity: polarity,
+        provenanceTag,
+        text,
+      });
+    }
+
+    for (const rep of [...pool.permittedReportById.values()].sort((a, b) => a.reportId.localeCompare(b.reportId, 'en'))) {
+      const ep = rep.doc.properties ?? {};
+      const sp = rep.studyEntry?.doc?.properties ?? {};
+      const polarity = ep.conclusion === 'does_not_meet'
+        ? 'failure'
+        : (ep.conclusion === 'meets_objectives' ? 'supporting' : 'neutral');
+      const text = [
+        ep.title, ep.protocolVersion, ep.restatementBasis,
+        sp.title, sp.problem, sp.paradigm, sp.hypothesisAxis, sp.datasetFamily,
+      ].filter(Boolean).join(' ');
+      const linkedDec = (decisionsByPermittedReport.get(rep.reportId) ?? []).map((id) => pool.permittedDecisionById.get(id)).find(Boolean);
+      const provenanceTag = classifyProvenanceTagKnowledgeQuery({
+        ids: [rep.reportId, rep.studyRef],
+        texts: [ep.title, sp.title, sp.problem],
+        evidence: linkedDec?.obsEntry?.doc?.properties?.evidence ?? null,
+        isFailure: polarity === 'failure',
+      });
+      corpusDocs.push({
+        docKey: `EvaluationReport:${rep.reportId}`,
+        nodeType: 'EvaluationReport',
+        nodeId: rep.reportId,
+        title: ep.title ?? rep.reportId,
+        paradigm: sp.paradigm ?? null,
+        hypothesisAxis: sp.hypothesisAxis ?? null,
+        datasetFamily: sp.datasetFamily ?? null,
+        knownAtMs: rep.knownAtMs,
+        knownAtIso: rep.knownAtIso,
+        outcomePolarity: polarity,
+        provenanceTag,
+        text,
+      });
+    }
+
+    for (const dir of [...pool.permittedDirectiveById.values()].sort((a, b) => a.directiveId.localeCompare(b.directiveId, 'en'))) {
+      const p = dir.doc.properties ?? {};
+      const text = [p.title, p.scope, p.summary, p.falsifiedClaim].filter(Boolean).join(' ');
+      const provenanceTag = classifyProvenanceTagKnowledgeQuery({
+        ids: [dir.directiveId],
+        texts: [p.title, p.summary, p.falsifiedClaim],
+        isFailure: true,
+      });
+      corpusDocs.push({
+        docKey: `LearningDirective:${dir.directiveId}`,
+        nodeType: 'LearningDirective',
+        nodeId: dir.directiveId,
+        title: p.title ?? dir.directiveId,
+        paradigm: paradigm && typeof p.scope === 'string' && p.scope.toLowerCase().includes(paradigm.toLowerCase()) ? paradigm : null,
+        hypothesisAxis: null,
+        datasetFamily: null,
+        knownAtMs: dir.knownAtMs,
+        knownAtIso: dir.knownAtIso,
+        outcomePolarity: 'failure',
+        provenanceTag,
+        text,
+      });
+    }
+
+    // Build TF-IDF table STRICTLY over Stage-1 `corpusDocs` ONLY (ZERO global unfiltered corpus stats!)
+    const docTokensByKey = new Map();
+    const docFreq = new Map();
+    for (const doc of corpusDocs) {
+      const toks = tokenizeKnowledgeTextQuery(doc.text);
+      const tf = new Map();
+      for (const t of toks) tf.set(t, (tf.get(t) ?? 0) + 1);
+      docTokensByKey.set(doc.docKey, tf);
+      for (const t of tf.keys()) docFreq.set(t, (docFreq.get(t) ?? 0) + 1);
+    }
+    const corpusN = corpusDocs.length;
+    const idfOf = (term) => {
+      const df = docFreq.get(term) ?? 0;
+      return Math.log(1 + (corpusN - df + 0.5) / (df + 0.5));
+    };
+
+    const queryTokens = tokenizeKnowledgeTextQuery(
+      [effQueryText, paradigm, hypothesisAxis, datasetFamily].filter(Boolean).join(' '),
+    );
+    const queryTf = new Map();
+    for (const t of queryTokens) queryTf.set(t, (queryTf.get(t) ?? 0) + 1);
+    const queryVec64 = effQueryText
+      ? embedTextLocal64([effQueryText, paradigm, hypothesisAxis, datasetFamily].filter(Boolean).join(' '))
+      : null;
+
+    const scoreDoc = (doc) => {
+      const dTf = docTokensByKey.get(doc.docKey) ?? new Map();
+      let dot = 0;
+      let qNormSq = 0;
+      let dNormSq = 0;
+      const matched = [];
+      for (const [t, qCount] of queryTf.entries()) {
+        const w = (1 + Math.log(qCount)) * idfOf(t);
+        qNormSq += w * w;
+        const dCount = dTf.get(t) ?? 0;
+        if (dCount > 0) {
+          const dw = (1 + Math.log(dCount)) * idfOf(t);
+          dot += w * dw;
+          matched.push({ term: t, weight: w * dw });
+        }
+      }
+      for (const [t, dCount] of dTf.entries()) {
+        const dw = (1 + Math.log(dCount)) * idfOf(t);
+        dNormSq += dw * dw;
+      }
+      const lexicalIdfSimilarity = (qNormSq > 0 && dNormSq > 0)
+        ? Math.max(0, Math.min(1, dot / (Math.sqrt(qNormSq) * Math.sqrt(dNormSq))))
+        : 0;
+      const embeddingSimilarity = queryVec64
+        ? computeCosineDenseKnowledgeQuery(queryVec64, embedTextLocal64(doc.text))
+        : 0;
+
+      let structNum = 0;
+      let structDen = 0;
+      const matchedAxes = [];
+      if (paradigm) {
+        structDen += 1;
+        if (doc.paradigm === paradigm) structNum += 1;
+      }
+      if (hypothesisAxis) {
+        structDen += 1;
+        if (doc.hypothesisAxis === hypothesisAxis) {
+          structNum += 1;
+          matchedAxes.push(hypothesisAxis);
+        }
+      }
+      if (datasetFamily) {
+        structDen += 1;
+        if (doc.datasetFamily === datasetFamily) structNum += 1;
+      }
+      const structuralAlignment = structDen > 0 ? (structNum / structDen) : 0;
+      const similarityScore = effQueryText
+        ? (0.45 * lexicalIdfSimilarity + 0.35 * embeddingSimilarity + 0.20 * structuralAlignment)
+        : (structDen > 0 ? (0.65 * structuralAlignment + 0.35 * lexicalIdfSimilarity) : lexicalIdfSimilarity);
+
+      matched.sort((a, b) => (b.weight - a.weight) || a.term.localeCompare(b.term, 'en'));
+      return {
+        ...doc,
+        similarityScore: roundKnowledgeNum(similarityScore, 6),
+        lexicalIdfSimilarity: roundKnowledgeNum(lexicalIdfSimilarity, 6),
+        embeddingSimilarity: roundKnowledgeNum(embeddingSimilarity, 6),
+        structuralAlignment: roundKnowledgeNum(structuralAlignment, 6),
+        matchedTerms: matched.slice(0, 12).map((m) => m.term),
+        matchedAxes,
+      };
+    };
+
+    const scoredAll = corpusDocs
+      .map(scoreDoc)
+      .sort((a, b) => (b.similarityScore - a.similarityScore)
+        || (b.knownAtMs - a.knownAtMs)
+        || a.docKey.localeCompare(b.docKey, 'en'));
+    const scoreByDocKey = new Map(scoredAll.map((s) => [s.docKey, s]));
+    const topKRanked = scoredAll.slice(0, topK);
+
+    // =========================================================================
+    // STAGE 3: GUARDED HOP-BY-HOP GRAPH EXPANSION (Re-checks Stage 1 at EVERY hop!)
+    // =========================================================================
+    let blockedHopCount = 0;
+
+    const getCandidateNeighbors = (nodeType, nodeId) => {
+      const out = [];
+      if (nodeType === 'Study') {
+        const entry = pool.permittedStudyById.get(nodeId);
+        if (!entry) return out;
+        for (const decId of (decisionsByPermittedStudy.get(nodeId) ?? []).sort()) {
+          out.push({ edge: 'decisionLogs', linkType: 'DecisionLogStudy', toType: 'DecisionLog', toId: decId });
+        }
+        for (const repId of (reportsByPermittedStudy.get(nodeId) ?? []).sort()) {
+          out.push({ edge: 'evaluations', linkType: 'EvaluationReportStudy', toType: 'EvaluationReport', toId: repId });
+        }
+        for (const progId of (programsByPermittedStudy.get(nodeId) ?? []).sort()) {
+          out.push({ edge: 'programs', linkType: 'PlaybookProgramStudy', toType: 'PlaybookProgram', toId: progId });
+        }
+        for (const spId of (splitsByPermittedStudy.get(nodeId) ?? []).sort()) {
+          out.push({ edge: 'splits', linkType: 'ValidationSplitStudy', toType: 'ValidationSplit', toId: spId });
+        }
+        for (const dirId of [...(entry.doc.properties?.addressedDirectiveRefs ?? [])].sort()) {
+          out.push({ edge: 'addressedDirectives', linkType: 'StudyAddressedDirectives', toType: 'LearningDirective', toId: dirId });
+        }
+      } else if (nodeType === 'DecisionLog') {
+        const entry = pool.permittedDecisionById.get(nodeId);
+        if (!entry) return out;
+        const dp = entry.doc.properties ?? {};
+        if (entry.observationId) out.push({ edge: 'observation', linkType: 'DecisionLogObservation', toType: 'DecisionObservation', toId: entry.observationId });
+        if (entry.evaluationReportRef) out.push({ edge: 'evaluationReport', linkType: 'DecisionLogEvaluation', toType: 'EvaluationReport', toId: entry.evaluationReportRef });
+        if (entry.splitRef) out.push({ edge: 'split', linkType: 'DecisionLogSplit', toType: 'ValidationSplit', toId: entry.splitRef });
+        if (entry.studyRef) out.push({ edge: 'study', linkType: 'DecisionLogStudy', toType: 'Study', toId: entry.studyRef });
+        if (dp.adoptedFromRef) out.push({ edge: 'adoptedFrom', linkType: 'DecisionLogAdoptedFrom', toType: 'DecisionLog', toId: dp.adoptedFromRef });
+      } else if (nodeType === 'DecisionObservation') {
+        const entry = pool.permittedObservationById.get(nodeId);
+        if (!entry) return out;
+        if (entry.evaluationReportRef) out.push({ edge: 'evaluationReport', linkType: 'DecisionObservationEvaluation', toType: 'EvaluationReport', toId: entry.evaluationReportRef });
+        if (entry.splitRef) out.push({ edge: 'split', linkType: 'DecisionObservationSplit', toType: 'ValidationSplit', toId: entry.splitRef });
+        if (entry.studyRef) out.push({ edge: 'study', linkType: 'DecisionObservationStudy', toType: 'Study', toId: entry.studyRef });
+      } else if (nodeType === 'EvaluationReport') {
+        const entry = pool.permittedReportById.get(nodeId);
+        if (!entry) return out;
+        if (entry.splitRef) out.push({ edge: 'split', linkType: 'EvaluationReportSplit', toType: 'ValidationSplit', toId: entry.splitRef });
+        if (entry.programRef) out.push({ edge: 'program', linkType: 'EvaluationReportProgram', toType: 'PlaybookProgram', toId: entry.programRef });
+        if (entry.studyRef) out.push({ edge: 'study', linkType: 'EvaluationReportStudy', toType: 'Study', toId: entry.studyRef });
+      } else if (nodeType === 'PlaybookProgram') {
+        const entry = pool.permittedProgramById.get(nodeId);
+        if (!entry) return out;
+        if (entry.studyRef) out.push({ edge: 'study', linkType: 'PlaybookProgramStudy', toType: 'Study', toId: entry.studyRef });
+        if (entry.baselineProgramRef) out.push({ edge: 'baselineProgram', linkType: 'PlaybookProgramBaseline', toType: 'PlaybookProgram', toId: entry.baselineProgramRef });
+        if (entry.primaryEvaluationRef) out.push({ edge: 'primaryEvaluation', linkType: 'PlaybookProgramEvaluation', toType: 'EvaluationReport', toId: entry.primaryEvaluationRef });
+        for (const dirId of [...(entry.doc.properties?.addressedDirectiveRefs ?? [])].sort()) {
+          out.push({ edge: 'addressedDirectives', linkType: 'PlaybookProgramDirectives', toType: 'LearningDirective', toId: dirId });
+        }
+      } else if (nodeType === 'LearningDirective') {
+        for (const stId of (studiesByPermittedDirective.get(nodeId) ?? []).sort()) {
+          out.push({ edge: 'addressingStudies', linkType: 'StudyAddressedDirectives', toType: 'Study', toId: stId });
+        }
+        for (const progId of (programsByPermittedDirective.get(nodeId) ?? []).sort()) {
+          out.push({ edge: 'addressingPrograms', linkType: 'PlaybookProgramDirectives', toType: 'PlaybookProgram', toId: progId });
+        }
+      }
+      return out;
+    };
+
+    const expandEvidencePathsFromSeed = (seedType, seedId) => {
+      if (!isNodePermitted(seedType, seedId)) return [];
+      const seedMeta = getPermittedNodeMeta(seedType, seedId);
+      const seedKey = `${seedType}:${seedId}`;
+      const paths = [];
+      const MAX_PATHS_PER_SEED = 16;
+
+      const dfs = (curType, curId, depth, visitedKeys, hops) => {
+        if (paths.length >= MAX_PATHS_PER_SEED) return;
+        const neighbors = getCandidateNeighbors(curType, curId);
+        let extended = false;
+        if (depth < maxHops) {
+          for (const nb of neighbors) {
+            if (paths.length >= MAX_PATHS_PER_SEED) break;
+            const nbKey = `${nb.toType}:${nb.toId}`;
+            if (visitedKeys.has(nbKey)) continue;
+            // MANDATORY PER-HOP STAGE-1 GATE: NEVER traverse through restricted, contaminated, or future nodes!
+            if (!isNodePermitted(nb.toType, nb.toId)) {
+              blockedHopCount += 1;
+              continue;
+            }
+            const nbMeta = getPermittedNodeMeta(nb.toType, nb.toId);
+            if (!nbMeta || nbMeta.knownAtMs > asOfMs) {
+              blockedHopCount += 1;
+              continue;
+            }
+            extended = true;
+            const nextHop = {
+              hop: depth + 1,
+              from: { type: curType, id: curId },
+              edge: nb.edge,
+              linkType: nb.linkType,
+              to: { type: nb.toType, id: nb.toId },
+              knownAt: nbMeta.knownAtIso,
+              pitVerified: true,
+              containmentVerified: true,
+              evidenceDigest: nbMeta.evidenceDigest ?? null,
+            };
+            const nextVisited = new Set(visitedKeys);
+            nextVisited.add(nbKey);
+            dfs(nb.toType, nb.toId, depth + 1, nextVisited, [...hops, nextHop]);
+          }
+        }
+        if ((!extended || depth === maxHops) && hops.length > 0) {
+          const terminal = hops[hops.length - 1];
+          paths.push({
+            pathId: `${seedKey}->${hops.map((h) => `${h.edge}:${h.to.type}:${h.to.id}`).join('->')}`,
+            seed: { type: seedType, id: seedId, knownAt: seedMeta.knownAtIso },
+            hopCount: hops.length,
+            terminal: { type: terminal.to.type, id: terminal.to.id, knownAt: terminal.knownAt },
+            hops,
+            allHopsPitVerified: true,
+            allHopsContainmentVerified: true,
+          });
+        }
+      };
+
+      dfs(seedType, seedId, 0, new Set([seedKey]), []);
+      return paths;
+    };
+
+    const allPathsById = new Map();
+    const registerPaths = (paths) => {
+      for (const p of paths) {
+        if (!allPathsById.has(p.pathId)) allPathsById.set(p.pathId, p);
+      }
+      return paths;
+    };
+
+    // =========================================================================
+    // DIMENSION 1: Similar Hypotheses & Historical Failures
+    // =========================================================================
+    const similarHypotheses = topKRanked.map((item) => {
+      const paths = registerPaths(expandEvidencePathsFromSeed(item.nodeType, item.nodeId));
+      return {
+        nodeType: item.nodeType,
+        nodeId: item.nodeId,
+        title: item.title,
+        paradigm: item.paradigm,
+        hypothesisAxis: item.hypothesisAxis,
+        datasetFamily: item.datasetFamily,
+        knownAt: item.knownAtIso,
+        outcomePolarity: item.outcomePolarity,
+        provenanceTag: item.provenanceTag,
+        similarityScore: item.similarityScore,
+        lexicalIdfSimilarity: item.lexicalIdfSimilarity,
+        embeddingSimilarity: item.embeddingSimilarity,
+        structuralAlignment: item.structuralAlignment,
+        matchedTerms: item.matchedTerms,
+        matchedAxes: item.matchedAxes,
+        evidencePaths: paths,
+      };
+    });
+
+    // =========================================================================
+    // DIMENSION 2: Supporting Evidence vs Counter-Examples + Historical Failures
+    // =========================================================================
+    const supportingEvidence = [];
+    const counterExamples = [];
+    const historicalFailures = [];
+    const seenEvalOrDecCanonical = new Set();
+
+    // 2a. Verified DecisionLogs (authoritative precedence over raw EvaluationReport)
+    const sortedDecisions = [...pool.permittedDecisionById.values()].sort((a, b) => {
+      const sa = scoreByDocKey.get(`DecisionLog:${a.decisionId}`)?.similarityScore ?? 0;
+      const sb = scoreByDocKey.get(`DecisionLog:${b.decisionId}`)?.similarityScore ?? 0;
+      return (sb - sa) || (b.knownAtMs - a.knownAtMs) || a.decisionId.localeCompare(b.decisionId, 'en');
+    });
+
+    for (const dec of sortedDecisions) {
+      const dp = dec.doc.properties ?? {};
+      const sp = dec.studyEntry?.doc?.properties ?? {};
+      const ep = dec.evalEntry?.doc?.properties ?? {};
+      const op = dec.obsEntry?.doc?.properties ?? {};
+      const em = ep.metrics ?? {};
+      const cb = ep.costBreakdown ?? {};
+      const canonicalEvalKey = ep.restatesReportId ?? dec.evaluationReportRef;
+      seenEvalOrDecCanonical.add(canonicalEvalKey);
+      seenEvalOrDecCanonical.add(dec.evaluationReportRef);
+
+      const scored = scoreByDocKey.get(`DecisionLog:${dec.decisionId}`);
+      const paths = registerPaths(expandEvidencePathsFromSeed('DecisionLog', dec.decisionId));
+      const isFailure = dec.assessment === 'refuted' || ep.conclusion === 'does_not_meet';
+      const provenanceTag = classifyProvenanceTagKnowledgeQuery({
+        ids: [dec.decisionId, dec.studyRef, dec.evaluationReportRef],
+        texts: [dp.name, dp.outcome?.lesson, ep.title, sp.title],
+        evidence: op.evidence ?? null,
+        isFailure,
+      });
+
+      const baseRecord = {
+        evidenceId: `DecisionLog:${dec.decisionId}`,
+        sourceType: 'DecisionLog',
+        studyId: dec.studyRef,
+        programId: ep.programRef ?? null,
+        evaluationReportId: dec.evaluationReportRef,
+        decisionLogId: dec.decisionId,
+        observationId: dec.observationId,
+        splitId: dec.splitRef,
+        splitRole: dec.splitRole,
+        paradigm: sp.paradigm ?? null,
+        hypothesisAxis: sp.hypothesisAxis ?? null,
+        datasetFamily: sp.datasetFamily ?? null,
+        knownAt: dec.knownAtIso,
+        provenanceTag,
+        assessment: dec.assessment,
+        conclusion: ep.conclusion ?? null,
+        metrics: {
+          meanNetBps: em.meanNetBps ?? em.netReturnBps ?? null,
+          grossReturnBps: em.grossReturnBps ?? null,
+          realizedSlippageBps: em.realizedSlippageBps ?? cb.slippageBps ?? null,
+          venueFeeBps: cb.venueFeeBps ?? null,
+          totalCostBps: cb.totalCostBps ?? null,
+          tradeCount: em.tradeCount ?? null,
+          winRate: em.winRate ?? null,
+          sharpe: em.sharpe ?? null,
+          maxDrawdownPct: em.maxDrawdownPct ?? null,
+        },
+        lesson: dp.outcome?.lesson ?? null,
+        appliesWhen: dp.outcome?.appliesWhen ?? null,
+        evidenceDigest: dec.evidenceDigest,
+        similarityScore: scored?.similarityScore ?? 0,
+        evidencePaths: paths,
+      };
+
+      if (dec.assessment === 'supported' && ep.conclusion === 'meets_objectives') {
+        supportingEvidence.push(baseRecord);
+      } else if (isFailure) {
+        const counterRec = {
+          ...baseRecord,
+          counterExampleKind: 'refuted_decision',
+          failureSummary: dp.outcome?.lesson ?? ep.title ?? dp.name,
+          falsifiedClaim: dp.judgment?.reason ?? null,
+        };
+        counterExamples.push(counterRec);
+        historicalFailures.push({
+          failureId: `DecisionLog:${dec.decisionId}`,
+          nodeType: 'DecisionLog',
+          nodeId: dec.decisionId,
+          studyId: dec.studyRef,
+          evaluationReportId: dec.evaluationReportRef,
+          paradigm: sp.paradigm ?? null,
+          hypothesisAxis: sp.hypothesisAxis ?? null,
+          knownAt: dec.knownAtIso,
+          provenanceTag,
+          failureMode: dp.outcome?.lesson ?? ep.title ?? dp.name,
+          falsifiedClaim: dp.judgment?.reason ?? null,
+          netReturnBps: baseRecord.metrics.meanNetBps,
+          totalCostBps: baseRecord.metrics.totalCostBps,
+          similarityScore: scored?.similarityScore ?? 0,
+          evidencePaths: paths,
+        });
+      }
+    }
+
+    // 2b. Standalone permitted pre_all_costs EvaluationReports not already represented by a verified DecisionLog
+    const sortedReports = [...pool.permittedReportById.values()].sort((a, b) => {
+      const sa = scoreByDocKey.get(`EvaluationReport:${a.reportId}`)?.similarityScore ?? 0;
+      const sb = scoreByDocKey.get(`EvaluationReport:${b.reportId}`)?.similarityScore ?? 0;
+      return (sb - sa) || (b.knownAtMs - a.knownAtMs) || a.reportId.localeCompare(b.reportId, 'en');
+    });
+
+    for (const rep of sortedReports) {
+      const ep = rep.doc.properties ?? {};
+      const canonicalEvalKey = ep.restatesReportId ?? rep.reportId;
+      if (seenEvalOrDecCanonical.has(canonicalEvalKey) || seenEvalOrDecCanonical.has(rep.reportId)) continue;
+      seenEvalOrDecCanonical.add(canonicalEvalKey);
+      seenEvalOrDecCanonical.add(rep.reportId);
+
+      const sp = rep.studyEntry?.doc?.properties ?? {};
+      const em = ep.metrics ?? {};
+      const cb = ep.costBreakdown ?? {};
+      const scored = scoreByDocKey.get(`EvaluationReport:${rep.reportId}`);
+      const paths = registerPaths(expandEvidencePathsFromSeed('EvaluationReport', rep.reportId));
+      const isFailure = ep.conclusion === 'does_not_meet';
+      const provenanceTag = classifyProvenanceTagKnowledgeQuery({
+        ids: [rep.reportId, rep.studyRef],
+        texts: [ep.title, sp.title, sp.problem],
+        isFailure,
+      });
+
+      const baseRecord = {
+        evidenceId: `EvaluationReport:${rep.reportId}`,
+        sourceType: 'EvaluationReport',
+        studyId: rep.studyRef,
+        programId: rep.programRef ?? null,
+        evaluationReportId: rep.reportId,
+        decisionLogId: null,
+        observationId: null,
+        splitId: rep.splitRef,
+        splitRole: rep.splitRole,
+        paradigm: sp.paradigm ?? null,
+        hypothesisAxis: sp.hypothesisAxis ?? null,
+        datasetFamily: sp.datasetFamily ?? null,
+        knownAt: rep.knownAtIso,
+        provenanceTag,
+        assessment: null,
+        conclusion: ep.conclusion ?? null,
+        metrics: {
+          meanNetBps: em.meanNetBps ?? em.netReturnBps ?? null,
+          grossReturnBps: em.grossReturnBps ?? null,
+          realizedSlippageBps: em.realizedSlippageBps ?? cb.slippageBps ?? null,
+          venueFeeBps: cb.venueFeeBps ?? null,
+          totalCostBps: cb.totalCostBps ?? null,
+          tradeCount: em.tradeCount ?? null,
+          winRate: em.winRate ?? null,
+          sharpe: em.sharpe ?? null,
+          maxDrawdownPct: em.maxDrawdownPct ?? null,
+        },
+        lesson: ep.title ?? null,
+        appliesWhen: sp.datasetFamily ? `${sp.paradigm ?? 'unknown'} ${sp.datasetFamily} ${rep.splitRole}` : null,
+        evidenceDigest: rep.evidenceDigest,
+        similarityScore: scored?.similarityScore ?? 0,
+        evidencePaths: paths,
+      };
+
+      if (ep.conclusion === 'meets_objectives') {
+        supportingEvidence.push(baseRecord);
+      } else if (isFailure) {
+        const counterRec = {
+          ...baseRecord,
+          counterExampleKind: 'failed_evaluation',
+          failureSummary: ep.title ?? rep.reportId,
+          falsifiedClaim: sp.problem ?? null,
+        };
+        counterExamples.push(counterRec);
+        historicalFailures.push({
+          failureId: `EvaluationReport:${rep.reportId}`,
+          nodeType: 'EvaluationReport',
+          nodeId: rep.reportId,
+          studyId: rep.studyRef,
+          evaluationReportId: rep.reportId,
+          paradigm: sp.paradigm ?? null,
+          hypothesisAxis: sp.hypothesisAxis ?? null,
+          knownAt: rep.knownAtIso,
+          provenanceTag,
+          failureMode: ep.title ?? rep.reportId,
+          falsifiedClaim: sp.problem ?? null,
+          netReturnBps: baseRecord.metrics.meanNetBps,
+          totalCostBps: baseRecord.metrics.totalCostBps,
+          similarityScore: scored?.similarityScore ?? 0,
+          evidencePaths: paths,
+        });
+      }
+    }
+
+    // 2c. Clean active LearningDirectives -> counterExamples (falsified_directive) & historicalFailures
+    const sortedDirectives = [...pool.permittedDirectiveById.values()].sort((a, b) => {
+      const sa = scoreByDocKey.get(`LearningDirective:${a.directiveId}`)?.similarityScore ?? 0;
+      const sb = scoreByDocKey.get(`LearningDirective:${b.directiveId}`)?.similarityScore ?? 0;
+      return (sb - sa) || (b.knownAtMs - a.knownAtMs) || a.directiveId.localeCompare(b.directiveId, 'en');
+    });
+
+    for (const dir of sortedDirectives) {
+      const p = dir.doc.properties ?? {};
+      const scored = scoreByDocKey.get(`LearningDirective:${dir.directiveId}`);
+      const paths = registerPaths(expandEvidencePathsFromSeed('LearningDirective', dir.directiveId));
+      const provenanceTag = classifyProvenanceTagKnowledgeQuery({
+        ids: [dir.directiveId],
+        texts: [p.title, p.summary, p.falsifiedClaim],
+        isFailure: true,
+      });
+      counterExamples.push({
+        evidenceId: `LearningDirective:${dir.directiveId}`,
+        sourceType: 'LearningDirective',
+        counterExampleKind: 'falsified_directive',
+        directiveId: dir.directiveId,
+        studyId: null,
+        programId: null,
+        evaluationReportId: null,
+        decisionLogId: null,
+        observationId: null,
+        splitId: null,
+        splitRole: null,
+        paradigm: scored?.paradigm ?? null,
+        hypothesisAxis: null,
+        datasetFamily: null,
+        knownAt: dir.knownAtIso,
+        provenanceTag,
+        failureSummary: p.summary,
+        falsifiedClaim: p.falsifiedClaim,
+        appliesWhen: p.scope ?? null,
+        evidenceDigest: null,
+        similarityScore: scored?.similarityScore ?? 0,
+        evidencePaths: paths,
+      });
+      historicalFailures.push({
+        failureId: `LearningDirective:${dir.directiveId}`,
+        nodeType: 'LearningDirective',
+        nodeId: dir.directiveId,
+        studyId: null,
+        evaluationReportId: null,
+        paradigm: scored?.paradigm ?? null,
+        hypothesisAxis: null,
+        knownAt: dir.knownAtIso,
+        provenanceTag,
+        failureMode: p.summary,
+        falsifiedClaim: p.falsifiedClaim,
+        netReturnBps: null,
+        totalCostBps: null,
+        similarityScore: scored?.similarityScore ?? 0,
+        evidencePaths: paths,
+      });
+    }
+
+    // =========================================================================
+    // DIMENSION 3: Applicable Market Conditions & Epistemic Uncertainty (ZERO fabrication!)
+    // =========================================================================
+    const condParadigms = new Set();
+    const condFamilies = new Set();
+    const condUnderlyings = new Set();
+    const condRegimes = new Set();
+    const condAppliesWhen = new Set();
+    const splitWindowsById = new Map();
+
+    let missingApplicableRegimesCount = 0;
+    let missingTargetUnderlyingsCount = 0;
+    let missingAppliesWhenCount = 0;
+
+    for (const st of pool.permittedStudyById.values()) {
+      const p = st.doc.properties ?? {};
+      if (p.paradigm) condParadigms.add(p.paradigm);
+      if (p.datasetFamily) condFamilies.add(p.datasetFamily);
+    }
+    for (const sp of pool.permittedSplitById.values()) {
+      if (sp.datasetFamily) condFamilies.add(sp.datasetFamily);
+      splitWindowsById.set(sp.splitId, {
+        splitId: sp.splitId,
+        role: sp.role,
+        datasetFamily: sp.datasetFamily,
+        rangeFrom: sp.rangeFrom,
+        rangeTo: sp.rangeTo,
+      });
+    }
+    for (const prog of pool.permittedProgramById.values()) {
+      const pp = prog.doc.properties ?? {};
+      if (pp.paradigm) condParadigms.add(pp.paradigm);
+      const regs = Array.isArray(pp.applicableRegimes) ? pp.applicableRegimes.filter(Boolean) : [];
+      if (regs.length === 0) missingApplicableRegimesCount += 1;
+      else for (const r of regs) condRegimes.add(r);
+      const unds = Array.isArray(pp.targetUnderlyingRefs) ? pp.targetUnderlyingRefs.filter(Boolean) : [];
+      if (unds.length === 0) missingTargetUnderlyingsCount += 1;
+      else for (const u of unds) condUnderlyings.add(u);
+    }
+    for (const dec of pool.permittedDecisionById.values()) {
+      const aw = dec.doc.properties?.outcome?.appliesWhen;
+      if (typeof aw === 'string' && aw.trim()) condAppliesWhen.add(aw.trim());
+      else missingAppliesWhenCount += 1;
+    }
+    for (const dir of pool.permittedDirectiveById.values()) {
+      const sc = dir.doc.properties?.scope;
+      if (typeof sc === 'string' && sc.trim()) condAppliesWhen.add(sc.trim());
+    }
+
+    const applicableMarketConditions = {
+      paradigms: [...condParadigms].sort(),
+      datasetFamilies: [...condFamilies].sort(),
+      splitWindows: [...splitWindowsById.values()].sort((a, b) => a.splitId.localeCompare(b.splitId, 'en')),
+      targetUnderlyings: [...condUnderlyings].sort(),
+      applicableRegimes: [...condRegimes].sort(),
+      appliesWhenClauses: [...condAppliesWhen].sort(),
+      missingConditionFields: {
+        programsMissingApplicableRegimes: missingApplicableRegimesCount,
+        programsMissingTargetUnderlyings: missingTargetUnderlyingsCount,
+        decisionsMissingAppliesWhen: missingAppliesWhenCount,
+      },
+    };
+
+    const quantitativeItems = [
+      ...supportingEvidence,
+      ...counterExamples.filter((c) => c.sourceType !== 'LearningDirective'),
+    ];
+    let historicalVerifiedSampleCount = 0;
+    let syntheticCounterExampleCount = 0;
+    let syntheticFixtureCount = 0;
+    let totalTrades = 0;
+    const countedTradeReportIds = new Set();
+
+    for (const item of quantitativeItems) {
+      if (item.provenanceTag === 'historical_verified') historicalVerifiedSampleCount += 1;
+      else if (item.provenanceTag === 'synthetic_counterexample') syntheticCounterExampleCount += 1;
+      else syntheticFixtureCount += 1;
+      if (item.evaluationReportId && !countedTradeReportIds.has(item.evaluationReportId)) {
+        countedTradeReportIds.add(item.evaluationReportId);
+        if (typeof item.metrics?.tradeCount === 'number' && Number.isFinite(item.metrics.tradeCount)) {
+          totalTrades += item.metrics.tradeCount;
+        }
+      }
+    }
+
+    const missingMarketConditionCount = missingApplicableRegimesCount + missingTargetUnderlyingsCount + missingAppliesWhenCount;
+    const metadataGaps = [];
+    if (historicalVerifiedSampleCount === 0) metadataGaps.push('zero_historical_verified_quantitative_samples');
+    else if (historicalVerifiedSampleCount < 5) metadataGaps.push('low_historical_verified_sample_count_lt_5');
+    if (totalTrades < 100) metadataGaps.push('low_aggregate_trade_count_lt_100');
+    if (pool.permittedProgramById.size === 0 || missingApplicableRegimesCount > 0) {
+      metadataGaps.push('missing_explicit_applicable_regimes_metadata');
+    }
+    if (missingTargetUnderlyingsCount > 0) metadataGaps.push('missing_explicit_target_underlyings_metadata');
+    if (syntheticCounterExampleCount > 0) metadataGaps.push('synthetic_counterexamples_separated_from_real_history');
+
+    // Deterministic epistemic uncertainty score in [0, 1]
+    const sampleSparsity = 1 / (1 + historicalVerifiedSampleCount);
+    const tradeSparsity = 1 / (1 + totalTrades / 50);
+    const metadataPenalty = missingMarketConditionCount > 0 ? 0.15 : 0;
+    const conflictPenalty = (supportingEvidence.length > 0 && counterExamples.length > 0) ? 0.10 : 0;
+    const epistemicUncertainty = roundKnowledgeNum(
+      Math.min(1, 0.50 * sampleSparsity + 0.25 * tradeSparsity + metadataPenalty + conflictPenalty),
+      4,
+    );
+    let confidenceBand = 'high';
+    if (historicalVerifiedSampleCount === 0) confidenceBand = 'insufficient';
+    else if (historicalVerifiedSampleCount < 3 || totalTrades < 50 || epistemicUncertainty >= 0.55) confidenceBand = 'low';
+    else if (historicalVerifiedSampleCount < 10 || totalTrades < 150 || missingMarketConditionCount > 0) confidenceBand = 'moderate';
+
+    const uncertainty = {
+      sampleCount: quantitativeItems.length,
+      historicalVerifiedSampleCount,
+      syntheticCounterExampleCount,
+      syntheticFixtureCount,
+      totalTrades,
+      supportingCount: supportingEvidence.length,
+      counterExampleCount: counterExamples.length,
+      missingMarketConditionCount,
+      tierBApproxExcludedCount: pool.tierBApproxExcludedCount,
+      epistemicUncertainty,
+      confidenceBand,
+      metadataGaps,
+      insufficientEvidenceWarning: confidenceBand === 'insufficient' || confidenceBand === 'low',
+      provenanceBreakdown: {
+        historicalVerifiedCount: historicalVerifiedSampleCount,
+        syntheticCounterExampleCount,
+        syntheticFixtureCount,
+      },
+    };
+
+    // =========================================================================
+    // DIMENSION 4: Evidence Lineage Verification Summary
+    // =========================================================================
+    const lineageItems = [];
+    for (const item of [...supportingEvidence, ...counterExamples]) {
+      const hasEval = Boolean(item.evaluationReportId);
+      lineageItems.push({
+        itemType: item.sourceType,
+        itemId: item.sourceType === 'LearningDirective'
+          ? item.directiveId
+          : (item.decisionLogId ?? item.evaluationReportId),
+        lineageValid: true,
+        costIdentityVerified: hasEval,
+        boundaryProjectionVerified: true,
+        pitAsOfVerified: true,
+        knownAt: item.knownAt,
+        splitId: item.splitId ?? null,
+        evaluationReportId: item.evaluationReportId ?? null,
+        decisionLogId: item.decisionLogId ?? null,
+        observationId: item.observationId ?? null,
+        evidenceDigest: item.evidenceDigest ?? null,
+        provenanceTag: item.provenanceTag,
+      });
+    }
+    lineageItems.sort((a, b) => a.itemType.localeCompare(b.itemType, 'en') || a.itemId.localeCompare(b.itemId, 'en'));
+
+    const lineageVerification = {
+      allVerified: true,
+      asOf: asOfNormalized,
+      allowedSplitRoles: ['train', 'inner_dev'],
+      verifiedItemCount: lineageItems.length,
+      items: lineageItems,
+      ...(includeContainmentAudit ? {
+        containmentAudit: {
+          stage1PermittedCounts: {
+            studies: pool.permittedStudyById.size,
+            splits: pool.permittedSplitById.size,
+            programs: pool.permittedProgramById.size,
+            evaluationReports: pool.permittedReportById.size,
+            decisions: pool.permittedDecisionById.size,
+            observations: pool.permittedObservationById.size,
+            directives: pool.permittedDirectiveById.size,
+          },
+          stage1RejectedCounts: {
+            ...pool.rejectedCounts,
+            blockedHops: blockedHopCount,
+          },
+          tierBApproxExcludedCount: pool.tierBApproxExcludedCount,
+        },
+      } : {}),
+    };
+
+    // =========================================================================
+    // DIMENSION 5: Knowledge-Guided Actionable Constraints (`researchGuidance`)
+    // =========================================================================
+    const requiredDirectives = [...pool.permittedDirectiveById.keys()].sort((a, b) => a.localeCompare(b, 'en'));
+    const avoidedFailureModes = historicalFailures.map((f) => ({
+      failureId: f.failureId,
+      sourceType: f.nodeType,
+      summary: f.failureMode,
+      falsifiedClaim: f.falsifiedClaim,
+      provenanceTag: f.provenanceTag,
+      ...(f.netReturnBps !== null ? { netReturnBps: f.netReturnBps } : {}),
+      ...(f.totalCostBps !== null ? { totalCostBps: f.totalCostBps } : {}),
+    }));
+
+    const excludedArmSet = new Set();
+    for (const ce of counterExamples) {
+      const progEntry = ce.programId ? pool.permittedProgramById.get(ce.programId) : null;
+      const arms = extractArmTokensKnowledgeQuery(
+        [ce.failureSummary, ce.falsifiedClaim, ce.lesson, progEntry?.doc?.properties?.title],
+        progEntry?.doc?.properties?.strategyConfigJson ?? null,
+      );
+      for (const arm of arms) excludedArmSet.add(arm);
+    }
+    const excludedFailureArms = [...excludedArmSet].sort((a, b) => a.localeCompare(b, 'en'));
+
+    const recommendedHypothesisConstraints = [];
+    if (requiredDirectives.length > 0) {
+      recommendedHypothesisConstraints.push(
+        `Must explicitly address ${requiredDirectives.length} active clean LearningDirective(s): ${requiredDirectives.join(', ')}.`,
+      );
+    }
+    if (excludedFailureArms.length > 0) {
+      recommendedHypothesisConstraints.push(
+        `Exclude or gate previously refuted/failing arm configuration(s) unless friction/cost assumptions are structurally improved: ${excludedFailureArms.join(', ')}.`,
+      );
+    }
+    const negativeCostCounterExamples = counterExamples.filter(
+      (c) => typeof c.metrics?.meanNetBps === 'number' && c.metrics.meanNetBps < 0 && typeof c.metrics?.totalCostBps === 'number',
+    );
+    if (negativeCostCounterExamples.length > 0) {
+      const maxFriction = Math.max(...negativeCostCounterExamples.map((c) => c.metrics.totalCostBps));
+      recommendedHypothesisConstraints.push(
+        `Enforce pre_all_costs friction ceiling: recalled counter-example(s) suffered negative net bps when totalCostBps reached ${roundKnowledgeNum(maxFriction, 4)} bps.`,
+      );
+    }
+    if (supportingEvidence.length > 0) {
+      const bestSupport = [...supportingEvidence].sort(
+        (a, b) => ((b.metrics?.meanNetBps ?? -Infinity) - (a.metrics?.meanNetBps ?? -Infinity))
+          || a.evidenceId.localeCompare(b.evidenceId, 'en'),
+      )[0];
+      if (bestSupport && typeof bestSupport.metrics?.meanNetBps === 'number') {
+        recommendedHypothesisConstraints.push(
+          `Benchmark candidate hypotheses against verified supporting baseline ${bestSupport.evidenceId} (meanNetBps=${bestSupport.metrics.meanNetBps}, totalCostBps=${bestSupport.metrics.totalCostBps ?? 'n/a'}, splitRole=${bestSupport.splitRole}).`,
+        );
+      }
+    }
+    if (missingApplicableRegimesCount > 0) {
+      recommendedHypothesisConstraints.push(
+        'Populate explicit PlaybookProgram.applicableRegimes metadata on next candidate to close market-condition metadata gap.',
+      );
+    }
+    if (uncertainty.insufficientEvidenceWarning) {
+      recommendedHypothesisConstraints.push(
+        `High epistemic uncertainty (${uncertainty.confidenceBand}, historicalVerifiedSampleCount=${historicalVerifiedSampleCount}, totalTrades=${totalTrades}): preserve exploration discipline and avoid over-committing to a single narrow arm.`,
+      );
+    }
+
+    const counterExampleWarnings = counterExamples.map((c) => ({
+      evidenceId: c.evidenceId,
+      counterExampleKind: c.counterExampleKind,
+      provenanceTag: c.provenanceTag,
+      warning: c.failureSummary ?? c.falsifiedClaim ?? c.evidenceId,
+      ...(typeof c.metrics?.meanNetBps === 'number' ? { meanNetBps: c.metrics.meanNetBps } : {}),
+    }));
+
+    const uncertaintyFlags = [...metadataGaps];
+    if (uncertainty.insufficientEvidenceWarning && !uncertaintyFlags.includes('insufficient_evidence_warning')) {
+      uncertaintyFlags.push('insufficient_evidence_warning');
+    }
+    uncertaintyFlags.sort();
+
+    const knowledgeEvidenceRefs = [...new Set([
+      ...similarHypotheses.map((h) => `${h.nodeType}:${h.nodeId}`),
+      ...supportingEvidence.map((s) => s.evidenceId),
+      ...counterExamples.map((c) => c.evidenceId),
+    ])].sort((a, b) => a.localeCompare(b, 'en'));
+
+    const axisSupportingCount = hypothesisAxis
+      ? supportingEvidence.filter((s) => s.hypothesisAxis === hypothesisAxis).length
+      : supportingEvidence.length;
+    const axisCounterCount = hypothesisAxis
+      ? counterExamples.filter((c) => c.hypothesisAxis === hypothesisAxis).length
+      : counterExamples.length;
+    const recommendedAxisOverlay = {
+      targetAxis: hypothesisAxis ?? null,
+      compatibleWithP0Bandit: true,
+      axisSupportingCount,
+      axisCounterExampleCount: axisCounterCount,
+      guidanceMode: counterExamples.length > 0 ? 'bandit_axis_with_p1_failure_constraints' : 'bandit_axis_with_p1_context',
+    };
+
+    const decisionRationale = `Recalled ${similarHypotheses.length} Stage-1 permitted node(s) at PIT asOf=${asOfNormalized} (${supportingEvidence.length} supporting, ${counterExamples.length} counter-example(s) [historical_verified=${historicalVerifiedSampleCount}, synthetic_counterexample=${syntheticCounterExampleCount}], ${allPathsById.size} verified hop-by-hop evidence path(s), ${requiredDirectives.length} clean active directive(s), confidenceBand=${confidenceBand}, epistemicUncertainty=${epistemicUncertainty}).`;
+
+    const researchGuidance = {
+      avoidedFailureModes,
+      requiredDirectives,
+      recommendedHypothesisConstraints,
+      excludedFailureArms,
+      counterExampleWarnings,
+      uncertaintyFlags,
+      recommendedAxisOverlay,
+      knowledgeEvidenceRefs,
+      decisionRationale,
+    };
+
+    const consolidatedEvidencePaths = [...allPathsById.values()].sort((a, b) => a.pathId.localeCompare(b.pathId, 'en'));
+
+    return {
+      schema: 'monday.v3.research_knowledge_network.v1',
+      asOf: asOfNormalized,
+      queryText: effQueryText,
+      paradigm,
+      hypothesisAxis,
+      datasetFamily,
+      scope,
+      topK,
+      maxHops,
+      containmentOrdering: [
+        'stage1_permissions_mac_boundary_pit_filter',
+        'stage2_permitted_pool_semantic_ranking',
+        'stage3_guarded_hop_by_hop_expansion',
+      ],
+      similarHypotheses,
+      historicalFailures,
+      supportingEvidence,
+      counterExamples,
+      evidencePaths: consolidatedEvidencePaths,
+      applicableMarketConditions,
+      uncertainty,
+      lineageVerification,
+      researchGuidance,
+      governanceOnly: true,
+    };
+  }),
+
   InspectPromotionVelocity: scenarioSafe(async (input, { objects }) => {
     const {
       portfolio,
@@ -9672,7 +11626,7 @@ function createEdits({ domainRelations }) {
       studyId, title, owner, paradigm, hypothesisAxis, researchAllocationMode,
       problem, targetMetric, targetThreshold,
       addressedDirectiveRefs = [], periodFrom, periodTo, datasetFamily,
-      inputSnapshotResourceIds, trainingRunResourceIds,
+      inputSnapshotResourceIds, trainingRunResourceIds, knownAt,
     }, context) {
       assertGovernanceKey('Study', studyId);
       const validParadigms = new Set(['trend_alpha', 'cross_arb_carry', 'hft_microstructure', 'onchain_mev', 'prediction_parity', 'risk_rebalance']);
@@ -9705,6 +11659,7 @@ function createEdits({ domainRelations }) {
           ...(datasetFamily ? { datasetFamily } : {}),
           ...(inputSnapshotResourceIds?.length ? { inputSnapshotResourceIds } : {}),
           ...(trainingRunResourceIds?.length ? { trainingRunResourceIds } : {}),
+          knownAt: knownAt ?? new Date().toISOString(),
           state: 'Proposed',
         });
         for (const dId of addressedDirectiveRefs) {
@@ -10196,7 +12151,7 @@ function createEdits({ domainRelations }) {
       factorAstJson, strategyConfigJson,
       modelArtifactResourceId, toxicityGuardMode = 'off', legFailurePolicy,
       maxLegUnhedgedMs = 500, studyRef, baselineProgramRef, primaryEvaluationRef,
-      targetUnderlyingRefs = [], addressedDirectiveRefs = [],
+      targetUnderlyingRefs = [], addressedDirectiveRefs = [], knownAt,
     }, context) {
       assertGovernanceKey('PlaybookProgram', programId);
       const progRef = { type: 'PlaybookProgram', id: programId };
@@ -10223,7 +12178,7 @@ function createEdits({ domainRelations }) {
           },
           ...(targetUnderlyingRefs.length ? { targetUnderlyingRefs } : {}),
           ...(addressedDirectiveRefs.length ? { addressedDirectiveRefs } : {}),
-          knownAt: new Date().toISOString(),
+          knownAt: knownAt ?? new Date().toISOString(),
         });
         if (studyRef) {
           const sRef = { type: 'Study', id: studyRef };

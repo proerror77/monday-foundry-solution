@@ -306,7 +306,7 @@ export function createEdits({ domainRelations }) {
       studyId, title, owner, paradigm, hypothesisAxis, researchAllocationMode,
       problem, targetMetric, targetThreshold,
       addressedDirectiveRefs = [], periodFrom, periodTo, datasetFamily,
-      inputSnapshotResourceIds, trainingRunResourceIds,
+      inputSnapshotResourceIds, trainingRunResourceIds, knownAt,
     }, context) {
       assertGovernanceKey('Study', studyId);
       const validParadigms = new Set(['trend_alpha', 'cross_arb_carry', 'hft_microstructure', 'onchain_mev', 'prediction_parity', 'risk_rebalance']);
@@ -339,6 +339,7 @@ export function createEdits({ domainRelations }) {
           ...(datasetFamily ? { datasetFamily } : {}),
           ...(inputSnapshotResourceIds?.length ? { inputSnapshotResourceIds } : {}),
           ...(trainingRunResourceIds?.length ? { trainingRunResourceIds } : {}),
+          knownAt: knownAt ?? new Date().toISOString(),
           state: 'Proposed',
         });
         for (const dId of addressedDirectiveRefs) {
@@ -830,7 +831,7 @@ export function createEdits({ domainRelations }) {
       factorAstJson, strategyConfigJson,
       modelArtifactResourceId, toxicityGuardMode = 'off', legFailurePolicy,
       maxLegUnhedgedMs = 500, studyRef, baselineProgramRef, primaryEvaluationRef,
-      targetUnderlyingRefs = [], addressedDirectiveRefs = [],
+      targetUnderlyingRefs = [], addressedDirectiveRefs = [], knownAt,
     }, context) {
       assertGovernanceKey('PlaybookProgram', programId);
       const progRef = { type: 'PlaybookProgram', id: programId };
@@ -857,7 +858,7 @@ export function createEdits({ domainRelations }) {
           },
           ...(targetUnderlyingRefs.length ? { targetUnderlyingRefs } : {}),
           ...(addressedDirectiveRefs.length ? { addressedDirectiveRefs } : {}),
-          knownAt: new Date().toISOString(),
+          knownAt: knownAt ?? new Date().toISOString(),
         });
         if (studyRef) {
           const sRef = { type: 'Study', id: studyRef };

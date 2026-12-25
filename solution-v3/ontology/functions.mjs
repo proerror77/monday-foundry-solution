@@ -572,6 +572,31 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
     typeClasses: [{ kind: 'function-kind', name: 'research-focus-bandit' }],
   },
   {
+    apiName: 'QueryResearchKnowledgeNetwork',
+    description: 'MondayV3 P1 投研知识网络只读检索算子：严格执行三阶段隔离序（Stage 1 权限/MAC/动态边界/pre_all_costs血缘/PIT as-of 过滤 -> Stage 2 仅在许可池内确定性语义与BM25排序 -> Stage 3 逐跳门禁图扩展），输出相似假设与历史失败、支持证据与反例、适用市场条件与不确定度、血缘核验证据链及可执行投研约束建议',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['asOf'],
+      properties: {
+        asOf: instant,
+        queryText: { type: 'string', maxLength: 4000 },
+        paradigm: { type: 'string', enum: ['trend_alpha', 'cross_arb_carry', 'hft_microstructure', 'onchain_mev', 'prediction_parity', 'risk_rebalance'] },
+        hypothesisAxis: { type: 'string', enum: ['data_readiness', 'representation', 'horizon', 'calibration', 'model_family', 'cost_decision_rule'] },
+        datasetFamily: text,
+        scope: text,
+        topK: { type: 'integer', minimum: 1, maximum: 50 },
+        maxHops: { type: 'integer', minimum: 1, maximum: 4 },
+        includeContainmentAudit: { type: 'boolean' },
+      },
+    },
+    returns: { type: 'object' },
+    dependencies: {
+      objectTypes: ['Study', 'ValidationSplit', 'PlaybookProgram', 'EvaluationReport', 'DecisionLog', 'DecisionObservation', 'LearningDirective'],
+    },
+    typeClasses: [{ kind: 'function-kind', name: 'research-knowledge-network' }],
+  },
+  {
     apiName: 'InspectPromotionVelocity',
     description: 'OAG 晋升频率锁（Coach Lock）审计算子：沿 ProcessLog (TradingMandateStateLog) 统计指定组合在滚动冷却窗口内已晋升授权的策略次数与剩余额度，防止高频迭代退化为拟合噪声',
     parameters: {
@@ -1245,6 +1270,7 @@ export const EDIT_FUNCTIONS = [
         datasetFamily: text,
         inputSnapshotResourceIds: { type: 'array', items: text },
         trainingRunResourceIds: { type: 'array', items: text },
+        knownAt: instant,
       },
     },
     returns: objRef('Study'),
@@ -1530,6 +1556,7 @@ export const EDIT_FUNCTIONS = [
         primaryEvaluationRef: key,
         targetUnderlyingRefs: { type: 'array', items: key },
         addressedDirectiveRefs: { type: 'array', items: key },
+        knownAt: instant,
       },
     },
     returns: objRef('PlaybookProgram'),

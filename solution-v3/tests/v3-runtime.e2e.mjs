@@ -1931,3 +1931,46 @@ test('MondayV3 PR #148 Final Blocker Live Docker E2E: Dynamic Protected-Window B
   assert.deepEqual(recAfterCorruptResearch.recalledDirectiveIds, [], 'Round-7 P1-2 Live E2E: corrupted projection must quarantine directives fail-closed');
   assert.deepEqual(recAfterCorruptOp.recalledDirectiveIds, [], 'Round-7 P1-2 Live E2E (operator): corrupted projection must quarantine directives fail-closed');
 });
+
+test('MondayV3 P1 Research Knowledge Network: Isolated Docker E2E proof, with/without recall diff, idempotency, MAC/containment invariance, PIT time-travel, and zero-taint write regression', { timeout: 420_000 }, async () => {
+  const { runIsolatedP1KnowledgeNetworkProof } = await import('../../research-pipeline/v3-rsi/p1-knowledge-network-driver.mjs');
+  const p1Backups = mkdtempSync(join(tmpdir(), 'monday-v3-p1-e2e-backups-'));
+  const p1Env = environment('monday-foundry-v3-p1-e2e', 3397, { backups: p1Backups });
+  try {
+    p1Env.reset({ quiet: true });
+    await p1Env.up({ quiet: true, solution: 'solution-v3/package' });
+    const [opTok, resTok, evalTok] = await Promise.all([
+      p1Env.token('operator'),
+      p1Env.token('research-agent'),
+      p1Env.token('independent-evaluator'),
+    ]);
+    const mk = (token) => unifiedClient({
+      baseUrl: p1Env.base,
+      token,
+      organization: 'monday',
+      ontology: 'MondayV3',
+    });
+    const proof = await runIsolatedP1KnowledgeNetworkProof({
+      baseUrl: p1Env.base,
+      operator: mk(opTok),
+      research: mk(resTok),
+      evaluator: mk(evalTok),
+      researchToken: resTok,
+      evaluatorOwner: digest([ISSUER, TENANT, 'independent-evaluator']),
+    });
+    assert.equal(proof.schema, 'monday.v3.p1_knowledge_network_proof.v1');
+    assert.equal(proof.nextStudyExecutionInput.createdStudyId, 'gov:study:p1-funding-next-round-knowledge-guided');
+    assert.ok(proof.knowledgeNetworkReadback.evidencePaths.length >= 4);
+    assert.ok(proof.knowledgeRecallDecisionDiff.changedFields.includes('excludedFailureArms'));
+    assert.equal(proof.negativeAndInvarianceProofs.idempotency.repeatedQueryBitForBitIdentical, true);
+    assert.equal(proof.negativeAndInvarianceProofs.permissionsAndContainmentInvariance.researchAgentBitForBitZeroChange, true);
+    assert.equal(proof.negativeAndInvarianceProofs.permissionsAndContainmentInvariance.privilegedOperatorBitForBitZeroChange, true);
+    assert.equal(proof.negativeAndInvarianceProofs.pitAsOfTimeTravel.researchAgentBitForBitZeroChangeAtAsOfCurrent, true);
+    assert.equal(proof.negativeAndInvarianceProofs.pitAsOfTimeTravel.privilegedOperatorBitForBitZeroChangeAtAsOfCurrent, true);
+    assert.equal(proof.negativeAndInvarianceProofs.pitAsOfTimeTravel.monotonicTimeTravelCleanFutureAdmittedAtLaterAsOf, true);
+    assert.equal(proof.negativeAndInvarianceProofs.writeGuardMacZeroTaintRegression.operatorUnmarkedWriteSucceededAlongsideMarkedRows, true);
+  } finally {
+    p1Env.reset({ quiet: true });
+    rmSync(p1Backups, { recursive: true, force: true });
+  }
+});

@@ -39,11 +39,12 @@ export const V3_AGENT_PROFILES = [
       'QueryEvidenceLineage', 'QueryProcessTransitions', 'QueryActiveLearningDirectives',
       'ListEligibleResearchDirectives', 'ListEligibleResearchFeedback', 'ValidateFactorAstContract',
       'MatchResearchDecision',
-      'InspectPredictionResearchDirectives', 'EvaluateMultipleTestingGate', 'RecommendNextResearchAxis',
+      'InspectPredictionResearchDirectives', 'EvaluateMultipleTestingGate', 'RecommendNextResearchAxis', 'QueryResearchKnowledgeNetwork',
     ],
     actions: ['CreateStudy', 'AdvanceStudyState', 'RegisterValidationSplit', 'RegisterPlaybookProgram', 'CreateLearningDirective', 'OpenOperationalReview', 'SubmitScenarioReview', 'RelateV3DomainRecords'],
     instructions: [
       { function: 'QueryActiveLearningDirectives', text: '发起新研究课题或调整假设前，先召回所有生效中的 LearningDirective，严禁重复已证伪的赛前 T-3min 静态吃单或纯比分中场 Stern 吃单。' },
+      { function: 'QueryResearchKnowledgeNetwork', text: '立项 CreateStudy 前以显式 PIT asOf 调用投研知识网络，在严格先权限/分区/as-of过滤 -> 再语义排序 -> 再逐跳图扩展下召回相似假设、历史失败、支持证据、反例、适用市场条件与不确定度，并写入下一轮假设约束。' },
       { function: 'RecommendNextResearchAxis', text: '立项 CreateStudy 前调用外环研究方向调度器（Bandit），在六大外环维度间按无盲测泄漏后验分配预算并保留无引导对照臂（unguided_control）。' },
       { function: 'EvaluateMultipleTestingGate', text: '评估候选改进前先核查同数据集血缘累计试错次数与 Bailey/DSR luck_bar 门槛，拒绝仅靠高频试错碰出的噪声。' },
       { function: 'InspectPredictionResearchDirectives', text: '针对预测市场与 NBA 课题，先校验现有 Study 与 PlaybookProgram 是否逐条覆盖生效中的预测市场教训指令并核查 PIT 体制分布。' },
@@ -62,7 +63,7 @@ export const V3_AGENT_PROFILES = [
       'QueryProcessTransitions',
       'QueryActiveLearningDirectives', 'ListEligibleResearchDirectives', 'ListEligibleResearchFeedback',
       'ValidateFactorAstContract', 'InspectPredictionResearchDirectives',
-      'EvaluateMultipleTestingGate', 'RecommendNextResearchAxis',
+      'EvaluateMultipleTestingGate', 'RecommendNextResearchAxis', 'QueryResearchKnowledgeNetwork',
     ],
     actions: [
       'AdvanceStudyState', 'RegisterValidationSplit', 'RegisterProtectedWindowBoundary', 'RecordProgramEvaluationAttestation', 'ConfirmTradingDecisionOutcome',

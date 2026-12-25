@@ -337,7 +337,7 @@ export function buildV3OperationsSpec() {
       properties: [
         'state', 'owner', 'paradigm', 'hypothesisAxis', 'researchAllocationMode',
         'targetMetric', 'targetThreshold', 'problem',
-        'periodFrom', 'periodTo', 'datasetFamily', 'inputSnapshotResourceIds', 'trainingRunResourceIds',
+        'periodFrom', 'periodTo', 'datasetFamily', 'inputSnapshotResourceIds', 'trainingRunResourceIds', 'knownAt',
       ],
       links: ['programs', 'splits', 'evaluations', 'addressedDirectives', 'decisionLogs', 'decisionObservations', 'reviews'],
       actions: ['AdvanceStudyState', 'OpenOperationalReview'],
@@ -359,7 +359,7 @@ export function buildV3OperationsSpec() {
       properties: [
         'conclusion', 'evaluatorRole', 'protocolVersion', 'modelArtifactResourceId',
         'restatesReportId', 'restatementBasis', 'reconciliationMethod',
-        'metrics', 'costBreakdown', 'sealedEvaluationHash', 'evidenceDigest',
+        'metrics', 'costBreakdown', 'sealedEvaluationHash', 'evidenceDigest', 'knownAt',
         'dataClassification', 'markings',
       ],
       links: ['study', 'program', 'promotedPrograms', 'split', 'decisionLogs', 'decisionObservations'],

@@ -1261,3 +1261,23 @@ test('MondayV3 3.10.0 custody isolation, trailing multiplier, canonical series/p
   const ops = buildV3OperationsSpec();
   assert.ok(ops.savedObjectSets.some((s) => s.name.includes('在役前线驻场作战令总览动态集')));
 });
+
+test('MondayV3 P1 Research Knowledge Network schema & agent bindings reuse existing V3 entities with zero new objectTypes', () => {
+  // 0 new ObjectTypes: 28 core business objects + OntologyScenario + 5 Machinery ProcessLogs = 34
+  assert.equal(model.document.objectTypes.length, 34);
+  assert.ok(model.object('Study').properties.knownAt, 'Study must expose optional PIT knownAt');
+  assert.ok(model.object('EvaluationReport').properties.knownAt, 'EvaluationReport must expose optional PIT knownAt');
+  assert.ok(model.action('CreateStudy').parameters.properties.knownAt, 'CreateStudy must accept optional knownAt');
+  assert.ok(model.action('RegisterPlaybookProgram').parameters.properties.knownAt, 'RegisterPlaybookProgram must accept optional knownAt');
+
+  const knFn = document.functionTypes.find((f) => f.apiName === 'QueryResearchKnowledgeNetwork');
+  assert.ok(knFn, 'QueryResearchKnowledgeNetwork FunctionType must be declared');
+  assert.deepEqual(knFn.parameters.required, ['asOf'], 'QueryResearchKnowledgeNetwork must require explicit PIT asOf');
+  for (const dep of ['Study', 'ValidationSplit', 'PlaybookProgram', 'EvaluationReport', 'DecisionLog', 'DecisionObservation', 'LearningDirective']) {
+    assert.ok(knFn.dependencies.objectTypes.includes(dep), `QueryResearchKnowledgeNetwork must declare dependency on ${dep}`);
+  }
+  const researchProfile = document.agentProfiles.find((p) => p.apiName === 'ResearchAgent');
+  const evalProfile = document.agentProfiles.find((p) => p.apiName === 'IndependentEvaluatorAgent');
+  assert.ok(researchProfile.functions.includes('QueryResearchKnowledgeNetwork'));
+  assert.ok(evalProfile.functions.includes('QueryResearchKnowledgeNetwork'));
+});

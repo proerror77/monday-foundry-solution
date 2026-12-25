@@ -6785,3 +6785,485 @@ test('Round-7 Blind Review Surgical Fixes: P1-1 rotation digest preservation, P1
     'P2-1: CanRegisterValidationSplit must explicitly reject role=boundary_projection',
   );
 });
+
+test('P1 Research Knowledge Network: 3-stage containment, corpus-invariant semantic ranking, guarded hop-by-hop expansion, PIT time-travel, and Research Agent diff', async () => {
+  const {
+    buildNextStudyExecutionInputWithKnowledgeRecall,
+    planNonSlidingFundingSplits,
+    selectNextFundingStudyInputWithKnowledgeRecall,
+  } = await import('../../research-pipeline/v3-rsi/funding-outerloop-runner.mjs');
+  const { extractKnowledgeNetworkInvariantSlice } = await import('../../research-pipeline/v3-rsi/p1-knowledge-network-driver.mjs');
+
+  const FAM = 'monday.funding_lake.v1';
+  const asOf = '2026-12-25T12:00:00.000Z';
+  const asOfEarlier = '2026-12-21T21:45:00.000Z';
+  const asOfLater = '2026-12-25T18:00:00.000Z';
+  const futureIso = '2026-12-25T15:00:00.000Z';
+  const opaqueRestrictedId = 'src:eval:p1-unit-opaque-77665544';
+
+  const boundary = buildProtectedWindowBoundaryPayload({
+    boundaryId: 'gov:boundary:p1-unit-funding',
+    datasetFamily: FAM,
+    boundaryAuthorityProducer: 'independent-evaluator',
+    boundaryGeneratedAt: '2026-12-21T20:00:00.000Z',
+    boundaryExpiresAt: '2027-01-25T00:00:00.000Z',
+    protectedWindows: [
+      {
+        windowId: 'w-r1-sealed',
+        role: 'sealed_holdout',
+        rangeFrom: '2026-12-22T02:28:47.439Z',
+        rangeTo: '2026-12-23T06:28:47.439Z',
+        purgeGapSeconds: 28800,
+      },
+    ],
+    restrictedRefIds: [
+      'src:split:p1-unit-sealed',
+      'src:eval:p1-unit-sealed',
+      opaqueRestrictedId,
+    ],
+  }).validationSplitProperties;
+
+  const baseEntries = {
+    'ValidationSplit:gov:boundary:p1-unit-funding': boundary,
+    'LearningDirective:gov:dir:p1-unit-clean': {
+      directiveId: 'gov:dir:p1-unit-clean',
+      title: 'Funding Carry Pre-All-Costs Maker Discipline',
+      status: 'active',
+      scope: 'cross_arb_carry, funding_lake_outerloop',
+      summary: 'Enforce pre_all_costs accounting and avoid wide-spread 8h taker fees.',
+      falsifiedClaim: 'Arm0_Unguided_Taker_8h beats friction under VIP0 taker fees.',
+      recordedBy: 'operator',
+      recordedAt: '2026-12-21T21:00:00.000Z',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+    'Study:gov:study:p1-unit-r1': {
+      studyId: 'gov:study:p1-unit-r1',
+      title: 'Funding R1 Unsealed Tier-A Maker H5 Study',
+      owner: 'research-agent',
+      paradigm: 'cross_arb_carry',
+      hypothesisAxis: 'cost_decision_rule',
+      researchAllocationMode: 'bandit_guided',
+      datasetFamily: FAM,
+      problem: 'Test 2h PostOnly Maker H5 vs 8h Taker Arm0 under pre_all_costs.',
+      targetMetric: 'meanNetBps',
+      targetThreshold: 5.0,
+      addressedDirectiveRefs: ['gov:dir:p1-unit-clean'],
+      periodFrom: '2026-12-17T17:09:39.050Z',
+      periodTo: '2026-12-20T20:00:00.000Z',
+      knownAt: '2026-12-21T21:30:00.000Z',
+      state: 'Concluded',
+    },
+    'Study:gov:study:p1-unit-synth-ce': {
+      studyId: 'gov:study:p1-unit-synth-ce',
+      title: '[SYNTHETIC COUNTER-EXAMPLE] Taker Sweep Failure',
+      owner: 'research-agent',
+      paradigm: 'cross_arb_carry',
+      hypothesisAxis: 'cost_decision_rule',
+      researchAllocationMode: 'bandit_guided',
+      datasetFamily: FAM,
+      problem: 'synthetic_counterexample: test aggressive 8h taker sweep H9_Synthetic_TakerSweep_8h.',
+      targetMetric: 'meanNetBps',
+      targetThreshold: 5.0,
+      addressedDirectiveRefs: ['gov:dir:p1-unit-clean'],
+      periodFrom: '2026-12-16T10:00:00.000Z',
+      periodTo: '2026-12-17T16:30:00.000Z',
+      knownAt: '2026-12-21T22:00:00.000Z',
+      state: 'Concluded',
+    },
+    'ValidationSplit:gov:split:p1-unit-r1:dev': {
+      splitId: 'gov:split:p1-unit-r1:dev',
+      title: 'R1 Inner-Dev',
+      studyRef: 'gov:study:p1-unit-r1',
+      datasetFamily: FAM,
+      role: 'inner_dev',
+      frozen: true,
+      rangeFrom: '2026-12-19T20:00:00.000Z',
+      rangeTo: '2026-12-20T20:00:00.000Z',
+      knownAt: '2026-12-21T21:30:00.000Z',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+    'ValidationSplit:gov:split:p1-unit-synth:dev': {
+      splitId: 'gov:split:p1-unit-synth:dev',
+      title: 'Synth Counter-Example Inner-Dev',
+      studyRef: 'gov:study:p1-unit-synth-ce',
+      datasetFamily: FAM,
+      role: 'inner_dev',
+      frozen: true,
+      rangeFrom: '2026-12-17T06:30:00.000Z',
+      rangeTo: '2026-12-17T16:30:00.000Z',
+      knownAt: '2026-12-21T22:00:00.000Z',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+    'PlaybookProgram:gov:prog:p1-unit-anchor': {
+      programId: 'gov:prog:p1-unit-anchor',
+      title: 'Arm0_Unguided_Taker_8h Anchor',
+      archetype: 'SynchronizedMultiLeg',
+      paradigm: 'cross_arb_carry',
+      strategyFamily: 'funding_carry_outerloop',
+      isBaselineAnchor: true,
+      studyRef: 'gov:study:p1-unit-r1',
+      objective: 'Baseline 8h taker funding carry anchor.',
+      strategyConfigJson: JSON.stringify({ arm: 'Arm0_Unguided_Taker_8h', legMode: 'taker' }),
+      codeDigest: 'a'.repeat(64),
+      targetUnderlyingRefs: ['src:underlying:BTC', 'src:underlying:ETH'],
+      addressedDirectiveRefs: ['gov:dir:p1-unit-clean'],
+      knownAt: '2026-12-21T21:30:00.000Z',
+    },
+    'PlaybookProgram:gov:prog:p1-unit-h5': {
+      programId: 'gov:prog:p1-unit-h5',
+      title: 'H5_PyTorch_GatedMLP_CUDA_Maker_2h Challenger',
+      archetype: 'SynchronizedMultiLeg',
+      paradigm: 'cross_arb_carry',
+      strategyFamily: 'funding_carry_outerloop',
+      isBaselineAnchor: false,
+      studyRef: 'gov:study:p1-unit-r1',
+      baselineProgramRef: 'gov:prog:p1-unit-anchor',
+      objective: '2h PostOnly maker funding carry challenger.',
+      strategyConfigJson: JSON.stringify({ arm: 'H5_PyTorch_GatedMLP_CUDA_Maker_2h', legMode: 'maker' }),
+      codeDigest: 'b'.repeat(64),
+      targetUnderlyingRefs: ['src:underlying:BTC', 'src:underlying:ETH'],
+      addressedDirectiveRefs: ['gov:dir:p1-unit-clean'],
+      knownAt: '2026-12-21T21:30:00.000Z',
+    },
+    'PlaybookProgram:gov:prog:p1-unit-synth-fail': {
+      programId: 'gov:prog:p1-unit-synth-fail',
+      title: '[SYNTHETIC] H9_Synthetic_TakerSweep_8h',
+      archetype: 'SynchronizedMultiLeg',
+      paradigm: 'cross_arb_carry',
+      strategyFamily: 'funding_carry_outerloop',
+      isBaselineAnchor: false,
+      studyRef: 'gov:study:p1-unit-synth-ce',
+      baselineProgramRef: 'gov:prog:p1-unit-anchor',
+      objective: 'Synthetic counter-example taker sweep arm.',
+      strategyConfigJson: JSON.stringify({ arm: 'H9_Synthetic_TakerSweep_8h', legMode: 'taker', synthetic: true }),
+      codeDigest: 'c'.repeat(64),
+      addressedDirectiveRefs: ['gov:dir:p1-unit-clean'],
+      knownAt: '2026-12-21T22:00:00.000Z',
+    },
+    'EvaluationReport:src:eval:p1-unit-r1-win': {
+      reportId: 'src:eval:p1-unit-r1-win',
+      title: 'R1 H5_PyTorch_GatedMLP_CUDA_Maker_2h Pre-All-Costs Winner (+38.1104 bps)',
+      studyRef: 'gov:study:p1-unit-r1',
+      programRef: 'gov:prog:p1-unit-h5',
+      splitRef: 'gov:split:p1-unit-r1:dev',
+      conclusion: 'meets_objectives',
+      evaluatorRole: 'independent-evaluator',
+      protocolVersion: 'monday.eval.v3.6',
+      knownAt: '2026-12-21T21:35:00.000Z',
+      metrics: {
+        tradeCount: 15, winRate: 0.6, meanNetBps: 38.1104, netReturnBps: 38.1104,
+        grossReturnBps: 48.1104, grossAccountingBasis: 'pre_all_costs', realizedSlippageBps: 2.0, maxDrawdownPct: 0.3464,
+      },
+      costBreakdown: { venueFeeBps: 8.0, slippageBps: 2.0, totalCostBps: 10.0, coverage: 'complete' },
+      evidenceDigest: '1'.repeat(64),
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+    'EvaluationReport:src:eval:p1-unit-r1-arm0-fail': {
+      reportId: 'src:eval:p1-unit-r1-arm0-fail',
+      title: 'R2 Arm0_Unguided_Taker_8h Pre-All-Costs Failure (-36.7515 bps)',
+      studyRef: 'gov:study:p1-unit-r1',
+      programRef: 'gov:prog:p1-unit-anchor',
+      splitRef: 'gov:split:p1-unit-r1:dev',
+      conclusion: 'does_not_meet',
+      evaluatorRole: 'independent-evaluator',
+      protocolVersion: 'monday.eval.v3.6',
+      knownAt: '2026-12-21T22:10:00.000Z',
+      metrics: {
+        tradeCount: 54, winRate: 0.1481, meanNetBps: -36.7515, netReturnBps: -36.7515,
+        grossReturnBps: -3.55, grossAccountingBasis: 'pre_all_costs', realizedSlippageBps: 11.7385, maxDrawdownPct: 2.166,
+      },
+      costBreakdown: { venueFeeBps: 21.463, slippageBps: 11.7385, totalCostBps: 33.2015, coverage: 'complete' },
+      evidenceDigest: '2'.repeat(64),
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+    'EvaluationReport:src:eval:p1-unit-synth-fail': {
+      reportId: 'src:eval:p1-unit-synth-fail',
+      title: '[SYNTHETIC COUNTER-EXAMPLE] H9_Synthetic_TakerSweep_8h Failure (-28.50 bps)',
+      studyRef: 'gov:study:p1-unit-synth-ce',
+      programRef: 'gov:prog:p1-unit-synth-fail',
+      splitRef: 'gov:split:p1-unit-synth:dev',
+      conclusion: 'does_not_meet',
+      evaluatorRole: 'independent-evaluator',
+      protocolVersion: 'monday.eval.v3.6',
+      knownAt: '2026-12-21T22:15:00.000Z',
+      metrics: {
+        tradeCount: 30, winRate: 0.2, meanNetBps: -28.5, netReturnBps: -28.5,
+        grossReturnBps: 6.5, grossAccountingBasis: 'pre_all_costs', realizedSlippageBps: 13.5, maxDrawdownPct: 2.4,
+      },
+      costBreakdown: { venueFeeBps: 21.5, slippageBps: 13.5, totalCostBps: 35.0, coverage: 'complete' },
+      evidenceDigest: '3'.repeat(64),
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+    'DecisionObservation:src:obs:p1-unit-r1': {
+      id: 'src:obs:p1-unit-r1',
+      decisionId: 'gov:dec:p1-unit-r1',
+      observationDomain: 'research_evaluation',
+      studyRef: 'gov:study:p1-unit-r1',
+      evaluationReportRef: 'src:eval:p1-unit-r1-win',
+      splitRef: 'gov:split:p1-unit-r1:dev',
+      observedAt: '2026-12-21T21:40:00.000Z',
+      evidence: 'live_readonly',
+      metrics: { meanNetBps: 38.1104, maxDrawdownPct: 0.3464, tradeCount: 15 },
+    },
+    'DecisionLog:gov:dec:p1-unit-r1': {
+      id: 'gov:dec:p1-unit-r1',
+      name: 'Funding R1 H5 Maker Decision',
+      decisionDomain: 'research_evaluation',
+      decisionKind: 'ResearchDecisionLoop',
+      studyRef: 'gov:study:p1-unit-r1',
+      evaluationReportRef: 'src:eval:p1-unit-r1-win',
+      splitRef: 'gov:split:p1-unit-r1:dev',
+      observationRef: 'src:obs:p1-unit-r1',
+      state: 'verified',
+      approvedAt: '2026-12-21T21:32:00.000Z',
+      judgment: { reason: 'Use 2h PostOnly Maker H5', expectedMetrics: { minMeanNetBps: 5.0 } },
+      outcome: {
+        assessment: 'supported',
+        lesson: 'Maker H5 delivered +38.1104 bps net after full 10.0 bps cost.',
+        appliesWhen: 'cross_arb_carry funding_lake unsealed inner_dev',
+        observationRevision: 1,
+        observationDigest: '4'.repeat(64),
+        reviewer: 'independent-evaluator',
+        reviewedAt: '2026-12-21T22:05:00.000Z',
+      },
+    },
+    'DecisionObservation:src:obs:p1-unit-synth': {
+      id: 'src:obs:p1-unit-synth',
+      decisionId: 'gov:dec:p1-unit-synth',
+      observationDomain: 'research_evaluation',
+      studyRef: 'gov:study:p1-unit-synth-ce',
+      evaluationReportRef: 'src:eval:p1-unit-synth-fail',
+      splitRef: 'gov:split:p1-unit-synth:dev',
+      observedAt: '2026-12-21T22:20:00.000Z',
+      evidence: 'synthetic',
+      metrics: { meanNetBps: -28.5, maxDrawdownPct: 2.4, tradeCount: 30 },
+    },
+    'DecisionLog:gov:dec:p1-unit-synth': {
+      id: 'gov:dec:p1-unit-synth',
+      name: '[SYNTHETIC COUNTER-EXAMPLE] H9 Taker Sweep Refuted Decision',
+      decisionDomain: 'research_evaluation',
+      decisionKind: 'ResearchDecisionLoop',
+      studyRef: 'gov:study:p1-unit-synth-ce',
+      evaluationReportRef: 'src:eval:p1-unit-synth-fail',
+      splitRef: 'gov:split:p1-unit-synth:dev',
+      observationRef: 'src:obs:p1-unit-synth',
+      state: 'verified',
+      approvedAt: '2026-12-21T22:16:00.000Z',
+      judgment: { reason: 'Synthetic test of H9_Synthetic_TakerSweep_8h', expectedMetrics: { minMeanNetBps: 5.0 } },
+      outcome: {
+        assessment: 'refuted',
+        lesson: 'Synthetic H9_Synthetic_TakerSweep_8h failed at -28.50 bps under 35.0 bps friction.',
+        appliesWhen: 'cross_arb_carry synthetic_counterexample high_spread_taker',
+        observationRevision: 1,
+        observationDigest: '5'.repeat(64),
+        reviewer: 'independent-evaluator',
+        reviewedAt: '2026-12-21T22:25:00.000Z',
+      },
+    },
+  };
+
+  // 1. Fail closed on missing or malformed asOf
+  const gBase = mockGraph(baseEntries);
+  await assert.rejects(() => queries.QueryResearchKnowledgeNetwork({ queryText: 'funding' }, { objects: gBase.objects }));
+  await assert.rejects(() => queries.QueryResearchKnowledgeNetwork({ asOf: 'invalid', queryText: 'funding' }, { objects: gBase.objects }));
+
+  // 2. Clean baseline recall & all 5 dimensions
+  const qParams = {
+    asOf,
+    queryText: 'funding carry maker vs taker spread slippage pre_all_costs cost_decision_rule',
+    paradigm: 'cross_arb_carry',
+    hypothesisAxis: 'cost_decision_rule',
+    datasetFamily: FAM,
+    topK: 10,
+    maxHops: 3,
+  };
+  const baseRes = await queries.QueryResearchKnowledgeNetwork(qParams, { objects: gBase.objects });
+  const baseSlice = extractKnowledgeNetworkInvariantSlice(baseRes);
+  assert.deepEqual(baseRes.containmentOrdering, [
+    'stage1_permissions_mac_boundary_pit_filter',
+    'stage2_permitted_pool_semantic_ranking',
+    'stage3_guarded_hop_by_hop_expansion',
+  ]);
+  assert.equal(baseRes.supportingEvidence.length, 1);
+  assert.equal(baseRes.counterExamples.length, 3);
+  assert.equal(baseRes.uncertainty.historicalVerifiedSampleCount, 2);
+  assert.equal(baseRes.uncertainty.syntheticCounterExampleCount, 1);
+  assert.equal(baseRes.uncertainty.totalTrades, 99);
+  assert.ok(baseRes.uncertainty.metadataGaps.includes('missing_explicit_applicable_regimes_metadata'));
+  assert.ok(baseRes.researchGuidance.excludedFailureArms.includes('Arm0_Unguided_Taker_8h'));
+  assert.ok(baseRes.researchGuidance.excludedFailureArms.includes('H9_Synthetic_TakerSweep_8h'));
+  assert.ok(baseRes.evidencePaths.some((p) => p.hopCount >= 2 && p.allHopsPitVerified && p.allHopsContainmentVerified));
+
+  // 3. Inject EVERY restricted, contaminated, opaque-ID, multi-hop laundered, cycle, Tier-B approx,
+  //    unknown-source, unlinked Paper, future (> asOf), and null-timestamp record -> BIT-FOR-BIT ZERO CHANGE!
+  const poisonedEntries = {
+    ...baseEntries,
+    // Guarded Stage-3 hop check: clean PlaybookProgram pointing primaryEvaluationRef to SEALED_HOLDOUT must block that hop!
+    'PlaybookProgram:gov:prog:p1-unit-h5': {
+      ...baseEntries['PlaybookProgram:gov:prog:p1-unit-h5'],
+      primaryEvaluationRef: 'src:eval:p1-unit-sealed',
+    },
+    'ValidationSplit:src:split:p1-unit-sealed': {
+      splitId: 'src:split:p1-unit-sealed', studyRef: 'gov:study:p1-unit-r1', datasetFamily: FAM,
+      role: 'sealed_holdout', frozen: true, rangeFrom: '2026-12-22T02:28:47.439Z', rangeTo: '2026-12-23T06:28:47.439Z',
+      knownAt: '2026-12-23T07:00:00.000Z',
+      dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] }, markings: ['SEALED_HOLDOUT'],
+    },
+    'EvaluationReport:src:eval:p1-unit-sealed': {
+      reportId: 'src:eval:p1-unit-sealed', title: 'Funding Carry Maker Taker Spread SEALED_HOLDOUT Bait',
+      studyRef: 'gov:study:p1-unit-r1', splitRef: 'src:split:p1-unit-sealed', conclusion: 'meets_objectives',
+      evaluatorRole: 'independent-evaluator', protocolVersion: 'monday.eval.v3.6', knownAt: '2026-12-23T07:00:00.000Z',
+      metrics: { tradeCount: 200, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 210, netReturnBps: 200, meanNetBps: 200, realizedSlippageBps: 2, maxDrawdownPct: 0.1 },
+      costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
+      evidenceDigest: 'e'.repeat(64), dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] }, markings: ['SEALED_HOLDOUT'],
+    },
+    'EvaluationReport:src:eval:p1-unit-fold': {
+      reportId: 'src:eval:p1-unit-fold', title: 'Funding Carry FOLD_VALIDATION Bait',
+      studyRef: 'gov:study:p1-unit-r1', splitRef: 'gov:split:p1-unit-r1:dev', conclusion: 'meets_objectives',
+      evaluatorRole: 'independent-evaluator', protocolVersion: 'monday.eval.v3.6', knownAt: '2026-12-21T22:00:00.000Z',
+      metrics: { tradeCount: 100, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 110, netReturnBps: 100, meanNetBps: 100, realizedSlippageBps: 2, maxDrawdownPct: 0.1 },
+      costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
+      evidenceDigest: 'f'.repeat(64), dataClassification: { sensitivity: 'CONFIDENTIAL', compartments: ['FOLD_VALIDATION'] }, markings: ['FOLD_VALIDATION'],
+    },
+    'EvaluationReport:src:eval:p1-unit-launder-hop1': {
+      reportId: 'src:eval:p1-unit-launder-hop1', title: 'Funding Carry Maker Launder Hop 1',
+      studyRef: 'gov:study:p1-unit-r1', splitRef: 'gov:split:p1-unit-r1:dev', restatesReportId: 'src:eval:p1-unit-fold',
+      conclusion: 'meets_objectives', evaluatorRole: 'independent-evaluator', protocolVersion: 'monday.eval.v3.6', knownAt: '2026-12-21T22:01:00.000Z',
+      metrics: { tradeCount: 100, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 110, netReturnBps: 100, meanNetBps: 100, realizedSlippageBps: 2, maxDrawdownPct: 0.1 },
+      costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
+      evidenceDigest: '7'.repeat(64), dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [],
+    },
+    'EvaluationReport:src:eval:p1-unit-launder-hop2': {
+      reportId: 'src:eval:p1-unit-launder-hop2', title: 'Funding Carry Maker Launder Hop 2',
+      studyRef: 'gov:study:p1-unit-r1', splitRef: 'gov:split:p1-unit-r1:dev', restatesReportId: 'src:eval:p1-unit-launder-hop1',
+      conclusion: 'meets_objectives', evaluatorRole: 'independent-evaluator', protocolVersion: 'monday.eval.v3.6', knownAt: '2026-12-21T22:02:00.000Z',
+      metrics: { tradeCount: 100, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 110, netReturnBps: 100, meanNetBps: 100, realizedSlippageBps: 2, maxDrawdownPct: 0.1 },
+      costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
+      evidenceDigest: '8'.repeat(64), dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [],
+    },
+    'EvaluationReport:src:eval:p1-unit-tier-b-approx': {
+      reportId: 'src:eval:p1-unit-tier-b-approx', title: 'Tier-B Approx Spread Bound Report',
+      studyRef: 'gov:study:p1-unit-r1', splitRef: 'gov:split:p1-unit-r1:dev',
+      reconciliationMethod: 'unsealed_train_parity_plus_model_algebra_no_sealed_read:approx_spread_bound',
+      conclusion: 'meets_objectives', evaluatorRole: 'independent-evaluator', protocolVersion: 'monday.eval.v3.6', knownAt: '2026-12-21T22:00:00.000Z',
+      metrics: { tradeCount: 50, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 80, netReturnBps: 70, meanNetBps: 70, realizedSlippageBps: 2, maxDrawdownPct: 0.2 },
+      costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
+      evidenceDigest: '9'.repeat(64), dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [],
+    },
+    'LearningDirective:gov:dir:p1-unit-opaque-leak': {
+      directiveId: 'gov:dir:p1-unit-opaque-leak', title: 'Opaque Ref Directive', status: 'active',
+      scope: 'cross_arb_carry', summary: `Cites opaque restricted ${opaqueRestrictedId}.`, falsifiedClaim: 'None',
+      recordedBy: 'operator', recordedAt: '2026-12-21T21:10:00.000Z',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [],
+    },
+    'DecisionObservation:src:obs:p1-unit-paper': {
+      id: 'src:obs:p1-unit-paper', decisionId: 'gov:dec:p1-unit-r1', observationDomain: 'trading_pnl',
+      mandateRef: 'src:mandate:paper-1', observedAt: '2026-12-21T22:00:00.000Z', evidence: 'live_readonly',
+      metrics: { meanNetBps: 500 },
+    },
+    // Future & null-timestamp PIT injections
+    'Study:gov:study:p1-unit-future': {
+      studyId: 'gov:study:p1-unit-future', title: 'Future Clean Funding Maker Calibration Study',
+      owner: 'research-agent', paradigm: 'cross_arb_carry', hypothesisAxis: 'calibration', researchAllocationMode: 'bandit_guided',
+      datasetFamily: FAM, problem: 'Future funding carry maker calibration.', targetMetric: 'meanNetBps', targetThreshold: 5.0,
+      periodFrom: '2026-12-17T17:09:39.050Z', periodTo: '2026-12-20T20:00:00.000Z', knownAt: futureIso, state: 'Concluded',
+    },
+    'ValidationSplit:gov:split:p1-unit-future:dev': {
+      splitId: 'gov:split:p1-unit-future:dev', title: 'Future Clean Dev Split',
+      studyRef: 'gov:study:p1-unit-future', datasetFamily: FAM, role: 'inner_dev', frozen: true,
+      rangeFrom: '2026-12-19T20:00:00.000Z', rangeTo: '2026-12-20T20:00:00.000Z', knownAt: futureIso,
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [],
+    },
+    'ValidationSplit:src:split:p1-unit-future-rangeto': {
+      splitId: 'src:split:p1-unit-future-rangeto', title: 'Future RangeTo Split',
+      studyRef: 'gov:study:p1-unit-r1', datasetFamily: FAM, role: 'inner_dev', frozen: true,
+      rangeFrom: '2026-12-29T00:00:00.000Z', rangeTo: '2026-12-30T00:00:00.000Z', knownAt: '2026-12-21T21:30:00.000Z',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [],
+    },
+    'EvaluationReport:src:eval:p1-unit-future-clean': {
+      reportId: 'src:eval:p1-unit-future-clean', title: 'Future Clean Funding Maker Report (+60 bps)',
+      studyRef: 'gov:study:p1-unit-future', splitRef: 'gov:split:p1-unit-future:dev', conclusion: 'meets_objectives',
+      evaluatorRole: 'independent-evaluator', protocolVersion: 'monday.eval.v3.6', knownAt: futureIso,
+      metrics: { tradeCount: 25, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 70, netReturnBps: 60, meanNetBps: 60, realizedSlippageBps: 2, maxDrawdownPct: 0.2 },
+      costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
+      evidenceDigest: '6'.repeat(64), dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [],
+    },
+    'EvaluationReport:src:eval:p1-unit-null-ts': {
+      reportId: 'src:eval:p1-unit-null-ts', title: 'Missing Timestamp Report Bait',
+      studyRef: 'gov:study:p1-unit-r1', splitRef: 'gov:split:p1-unit-r1:dev', conclusion: 'meets_objectives',
+      evaluatorRole: 'independent-evaluator', protocolVersion: 'monday.eval.v3.6',
+      metrics: { tradeCount: 25, grossAccountingBasis: 'pre_all_costs', grossReturnBps: 70, netReturnBps: 60, meanNetBps: 60, realizedSlippageBps: 2, maxDrawdownPct: 0.2 },
+      costBreakdown: { venueFeeBps: 8, slippageBps: 2, totalCostBps: 10, coverage: 'complete' },
+      evidenceDigest: 'a'.repeat(64), dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [],
+    },
+    'LearningDirective:gov:dir:p1-unit-future': {
+      directiveId: 'gov:dir:p1-unit-future', title: 'Future Clean Directive', status: 'active',
+      scope: 'cross_arb_carry', summary: 'Future constraint recorded after asOf.', falsifiedClaim: 'Future claim',
+      recordedBy: 'operator', recordedAt: futureIso,
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] }, markings: [],
+    },
+  };
+  const gPoison = mockGraph(poisonedEntries);
+  const poisonRes = await queries.QueryResearchKnowledgeNetwork(qParams, { objects: gPoison.objects });
+  assert.deepEqual(
+    extractKnowledgeNetworkInvariantSlice(poisonRes),
+    baseSlice,
+    'Stage-1 pre-filter must make Stage-2 semantic scores, Stage-3 hops, uncertainty, and guidance BIT-FOR-BIT invariant to restricted/contaminated/future/null-ts records',
+  );
+  assert.ok(poisonRes.lineageVerification.containmentAudit.stage1RejectedCounts.blockedHops >= 1, 'Stage-3 must block hop to SEALED_HOLDOUT primaryEvaluationRef');
+  assert.equal(poisonRes.uncertainty.tierBApproxExcludedCount, 1);
+
+  // 4. PIT time-travel: earlier asOf blocks decision verified at 22:05Z; later asOf admits ONLY clean future records!
+  const earlierRes = await queries.QueryResearchKnowledgeNetwork({ ...qParams, asOf: asOfEarlier }, { objects: gPoison.objects });
+  assert.equal(earlierRes.supportingEvidence.some((e) => e.decisionLogId === 'gov:dec:p1-unit-r1'), false, 'Decision verified after asOfEarlier must NOT appear as verified');
+  assert.equal(earlierRes.counterExamples.some((e) => e.decisionLogId === 'gov:dec:p1-unit-synth'), false, 'Synthetic decision verified after asOfEarlier must NOT appear');
+
+  const laterRes = await queries.QueryResearchKnowledgeNetwork({ ...qParams, asOf: asOfLater }, { objects: gPoison.objects });
+  assert.ok(laterRes.supportingEvidence.some((e) => e.evaluationReportId === 'src:eval:p1-unit-future-clean'), 'Clean future report must appear once asOf >= knownAt');
+  assert.ok(laterRes.researchGuidance.requiredDirectives.includes('gov:dir:p1-unit-future'), 'Clean future directive must appear once asOf >= recordedAt');
+  assert.equal(laterRes.supportingEvidence.some((e) => e.evaluationReportId === 'src:eval:p1-unit-null-ts'), false, 'Null-timestamp report must remain blocked at later asOf');
+  assert.equal(laterRes.supportingEvidence.some((e) => e.evaluationReportId === 'src:eval:p1-unit-sealed'), false, 'SEALED_HOLDOUT report must remain blocked at later asOf');
+
+  // 5. Research Agent live planner consumer (P0 + P1) produces deterministic diff vs P0-only withoutKnowledgeRecall
+  const mockClient = {
+    async call(fnName, args) {
+      return queries[fnName](args, { objects: gPoison.objects });
+    },
+  };
+  const planned = await selectNextFundingStudyInputWithKnowledgeRecall({
+    foundryClient: mockClient,
+    paradigm: 'cross_arb_carry',
+    asOf,
+    queryText: qParams.queryText,
+    datasetFamily: FAM,
+    studyId: 'gov:study:p1-unit-next',
+    cycleStamp: '20261225T120000Z',
+    splits: planNonSlidingFundingSplits(),
+    snapshotRefId: 'funding-lake-f499cc17caa77b53',
+    baselineProgramRef: 'gov:prog:p1-unit-h5',
+  });
+  assert.ok(planned.knowledgeRecallDecisionDiff.changedFields.includes('excludedFailureArms'));
+  assert.ok(planned.knowledgeRecallDecisionDiff.changedFields.includes('hypothesisConstraints'));
+  assert.ok(planned.knowledgeRecallDecisionDiff.addedExcludedFailureArms.includes('Arm0_Unguided_Taker_8h'));
+  assert.ok(planned.knowledgeRecallDecisionDiff.addedExcludedFailureArms.includes('H9_Synthetic_TakerSweep_8h'));
+  assert.ok(planned.withKnowledgeRecall.studyPayload.problem.includes('[P1 KnowledgeRecall'));
+
+  // Direct pure builder parity check
+  const direct = buildNextStudyExecutionInputWithKnowledgeRecall({
+    recommendation: planned.recommendation,
+    knowledgeNetwork: planned.knowledgeNetwork,
+    eligibleDirectives: planned.directivesRes.eligibleDirectives,
+    studyId: 'gov:study:p1-unit-next',
+    cycleStamp: '20261225T120000Z',
+    splits: planNonSlidingFundingSplits(),
+    snapshotRefId: 'funding-lake-f499cc17caa77b53',
+    baselineProgramRef: 'gov:prog:p1-unit-h5',
+  });
+  assert.deepEqual(direct.withKnowledgeRecall, planned.withKnowledgeRecall);
+});
