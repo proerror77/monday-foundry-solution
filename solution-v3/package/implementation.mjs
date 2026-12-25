@@ -4144,16 +4144,16 @@ function evaluateWallClockBoundaryStateQuery(
   const unscopedMissingActiveBoundary = Boolean(
     requireActiveWhenUnscoped && !datasetFamily && allActiveBoundarySummary.activeProjectionCount === 0,
   );
-  // Fail closed across all 7 node types when:
+  // Uniform fail-closed boundary rule across ALL 3 entrypoints (`QueryResearchKnowledgeNetwork`,
+  // `RecommendNextResearchAxis`, `ListEligibleResearchDirectives`, `ListEligibleResearchFeedback`) matching `CanCreateLearningDirective`:
+  //   - ANY structurally corrupted/incomplete/tampered boundary projection in the store (`hasCorruptedBoundaryProjection`), OR
   //   - the explicitly queried datasetFamily has a missing/expired/corrupted projection, OR
   //   - every existing boundary projection in the store is expired/broken, OR
   //   - strict PIT mode has no datasetFamily and zero active boundary projections exist.
-  const scopeBoundaryUnavailable = queriedFamilyBoundaryBroken
+  const globalBoundaryUnavailable = hasCorruptedBoundaryProjection
+    || queriedFamilyBoundaryBroken
     || allExistingBoundariesExpired
     || unscopedMissingActiveBoundary;
-  // Directives have no datasetFamily field and may cite opaque restricted IDs from any family,
-  // so ANY corrupted boundary projection also quarantines all directives fail-closed.
-  const directivesBoundaryUnavailable = hasCorruptedBoundaryProjection || scopeBoundaryUnavailable;
   return {
     boundaryRestrictedDigests,
     hasCorruptedBoundaryProjection,
@@ -4162,13 +4162,12 @@ function evaluateWallClockBoundaryStateQuery(
     isFamilyBoundaryOk,
     queriedFamilyBoundaryBroken,
     allExistingBoundariesExpired,
-    scopeBoundaryUnavailable,
-    directivesBoundaryUnavailable,
+    globalBoundaryUnavailable,
   };
 }
 
 function resolveOptionalStrictAsOfMsQuery(asOf, fnName) {
-  if (asOf === undefined || asOf === null) {
+  if (asOf === undefined) {
     return { hasAsOf: false, asOfMs: null, asOfNormalized: null };
   }
   if (typeof asOf !== 'string' || !asOf.trim()) {
@@ -4181,17 +4180,56 @@ function resolveOptionalStrictAsOfMsQuery(asOf, fnName) {
   return { hasAsOf: true, asOfMs: ms, asOfNormalized: new Date(ms).toISOString() };
 }
 
-function decisionExistedAtAsOfQuery(dp, asOfMs) {
-  const creationFields = ['approvedAt', 'decidedAt', 'knownAt', 'createdAt'];
+function evaluateDecisionPreOutcomePitQuery(dp, asOfMs, hasPitAsOf) {
+  const preOutcomeFields = ['approvedAt', 'decidedAt', 'knownAt', 'createdAt'];
+  let maxMs = Number.NEGATIVE_INFINITY;
   let sawAny = false;
-  for (const f of creationFields) {
-    const raw = dp?.[f];
+  for (const field of preOutcomeFields) {
+    const raw = dp?.[field];
     if (raw === undefined || raw === null) continue;
     const ms = parseStrictIsoMsKnowledgeQuery(raw);
-    if (!Number.isFinite(ms) || ms > asOfMs) return false;
+    if (!Number.isFinite(ms)) {
+      return { ok: false, reason: `unparseable_${field}_timestamp`, existedAtAsOf: false };
+    }
     sawAny = true;
+    if (ms > maxMs) maxMs = ms;
   }
-  return sawAny;
+  if (!hasPitAsOf) {
+    return { ok: true, reason: null, existedAtAsOf: true, preOutcomeMaxMs: maxMs };
+  }
+  if (!sawAny) {
+    return { ok: false, reason: 'missing_pre_outcome_timestamp', existedAtAsOf: false };
+  }
+  if (maxMs > asOfMs) {
+    return { ok: false, reason: 'future_decision_after_as_of', existedAtAsOf: false };
+  }
+  return { ok: true, reason: null, existedAtAsOf: true, preOutcomeMaxMs: maxMs };
+}
+
+function evaluateDecisionVerificationTimestampQuery(dp, asOfMs, hasPitAsOf) {
+  const verifyFields = ['outcome.reviewedAt', 'verifiedAt'];
+  let maxMs = Number.NEGATIVE_INFINITY;
+  let sawAny = false;
+  for (const field of verifyFields) {
+    const raw = readTimestampFieldKnowledgeQuery(dp, field);
+    if (raw === undefined || raw === null) continue;
+    const ms = parseStrictIsoMsKnowledgeQuery(raw);
+    if (!Number.isFinite(ms)) {
+      return { status: 'invalid', reason: `unparseable_${field.replace(/\./g, '_')}_timestamp` };
+    }
+    sawAny = true;
+    if (ms > maxMs) maxMs = ms;
+  }
+  if (!hasPitAsOf) {
+    return { status: 'verified_at_as_of', reason: null, verifyMaxMs: maxMs };
+  }
+  if (!sawAny) {
+    return { status: 'invalid', reason: 'missing_verification_timestamp' };
+  }
+  if (maxMs > asOfMs) {
+    return { status: 'future_verified', reason: 'future_verification_after_as_of', verifyMaxMs: maxMs };
+  }
+  return { status: 'verified_at_as_of', reason: null, verifyMaxMs: maxMs };
 }
 
 async function collectPermittedResearchFeedbackQuery(
@@ -4228,8 +4266,7 @@ async function collectPermittedResearchFeedbackQuery(
     boundaryRestrictedDigests,
     hasCorruptedBoundaryProjection,
     isFamilyBoundaryOk,
-    scopeBoundaryUnavailable,
-    directivesBoundaryUnavailable,
+    globalBoundaryUnavailable,
   } = boundaryState;
   const restrictedReferenceIds = new Set([...QUARANTINED_STUDY_IDS_QUERY, ...QUARANTINED_SPLIT_IDS_QUERY]);
   for (const sp of allSplits) {
@@ -4256,7 +4293,7 @@ async function collectPermittedResearchFeedbackQuery(
     if (!sid) continue;
     const p = sp.properties ?? {};
     if (p.role === 'boundary_projection') continue;
-    if (scopeBoundaryUnavailable) continue;
+    if (globalBoundaryUnavailable) continue;
     if (hasPitAsOf) {
       const pit = resolvePitTimestampKnowledgeQuery('ValidationSplit', p, asOfMs);
       if (!pit.ok) continue;
@@ -4276,8 +4313,13 @@ async function collectPermittedResearchFeedbackQuery(
     const p = st.properties ?? {};
     if (paradigm && p.paradigm !== paradigm) continue;
     if (datasetFamily && p.datasetFamily !== datasetFamily) continue;
-    if (scopeBoundaryUnavailable) {
-      rejectedStudies.push({ studyId: sid, reason: 'boundary_projection_unavailable' });
+    if (globalBoundaryUnavailable) {
+      rejectedStudies.push({
+        studyId: sid,
+        reason: hasCorruptedBoundaryProjection
+          ? 'corrupted_boundary_projection'
+          : 'boundary_projection_unavailable',
+      });
       continue;
     }
     if (hasRestrictedMarkingQuery(p)) {
@@ -4570,10 +4612,17 @@ async function collectPermittedResearchFeedbackQuery(
   }
 
   // Stage 1D: Pre-recall & pre-statistics filter on DecisionLogs & DecisionObservations
+  //   CRITICAL INVARIANT (P2-R3-1):
+  //   1. ALL containment, marking, leakage, restricted-digest, domain, lineage, and pre-outcome PIT checks
+  //      run BEFORE touching `pendingResearchStudyIds` (restricted/leaking/invalid-ts/future-created decisions
+  //      can NEVER suppress standalone clean EvaluationReports!).
+  //   2. NEVER read or depend on future `outcome` fields (`assessment`, `metrics`, `lesson`, `appliesWhen`)
+  //      when `verifiedAt` / `outcome.reviewedAt > asOfMs`.
   const eligibleDecisions = [];
   const rejectedDecisions = [];
   const pendingResearchStudyIds = new Set();
   const verifiedDecisionById = new Map();
+  const restrictedIdListForDecisions = [...restrictedReferenceIds].filter((id) => typeof id === 'string' && id.length >= 6);
 
   for (const dl of allDecisions) {
     const did = dl.ref?.id ?? dl.properties?.id;
@@ -4587,6 +4636,20 @@ async function collectPermittedResearchFeedbackQuery(
       rejectedDecisions.push({ decisionId: did, reason: 'trading_mandate_linked_decision' });
       continue;
     }
+    if (hasRestrictedMarkingQuery(dp)) {
+      if (did) restrictedReferenceIds.add(did);
+      rejectedDecisions.push({ decisionId: did, reason: 'restricted_marking' });
+      continue;
+    }
+    if (
+      (did && boundaryRestrictedDigests.has(hashRestrictedRefId(did)))
+      || (dp.splitRef && boundaryRestrictedDigests.has(hashRestrictedRefId(dp.splitRef)))
+      || (dp.evaluationReportRef && boundaryRestrictedDigests.has(hashRestrictedRefId(dp.evaluationReportRef)))
+    ) {
+      if (did) restrictedReferenceIds.add(did);
+      rejectedDecisions.push({ decisionId: did, reason: 'boundary_restricted_ref_digest' });
+      continue;
+    }
     const parentStudy = dp.studyRef ? studyById.get(dp.studyRef) : null;
     if (paradigm && parentStudy && parentStudy.properties?.paradigm !== paradigm) continue;
     if (datasetFamily && parentStudy && parentStudy.properties?.datasetFamily !== datasetFamily) continue;
@@ -4594,30 +4657,92 @@ async function collectPermittedResearchFeedbackQuery(
       rejectedDecisions.push({ decisionId: did, reason: 'study_not_eligible_or_missing_metadata' });
       continue;
     }
-    if (dp.state !== 'verified') {
-      if (
-        (dp.state === 'pending_observation' || dp.state === 'ready_for_review')
-        && (!hasPitAsOf || decisionExistedAtAsOfQuery(dp, asOfMs))
-      ) {
-        pendingResearchStudyIds.add(dp.studyRef);
-      }
-      rejectedDecisions.push({ decisionId: did, reason: `decision_not_verified:${dp.state ?? 'unknown'}` });
+    // Pre-outcome containment & leakage checks (strictly pre-outcome fields ONLY — never reads future `outcome`!)
+    const preOutcomeText = [
+      did,
+      dp.name,
+      dp.judgment?.reason,
+      dp.judgment?.alternative,
+      dp.judgment?.rejectedBecause,
+      dp.adoptedLesson,
+    ].filter(Boolean).join('\n');
+    if (
+      SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(preOutcomeText)
+      || CONTAMINATED_REFS_RE_QUERY.test(preOutcomeText)
+      || textReferencesRestrictedDigest(preOutcomeText, boundaryRestrictedDigests)
+      || restrictedIdListForDecisions.some((rid) => preOutcomeText.includes(rid))
+    ) {
+      if (did) restrictedReferenceIds.add(did);
+      rejectedDecisions.push({ decisionId: did, reason: 'sealed_or_contaminated_decision_text' });
       continue;
     }
-    if (hasPitAsOf) {
-      const decPit = resolvePitTimestampKnowledgeQuery('DecisionLog', dp, asOfMs);
-      if (!decPit.ok) {
-        // If this decision already existed (approved/decided <= asOf) and was only verified AFTER asOf,
-        // it was still pending at `asOf`; if it was created/approved AFTER `asOf`, it did not exist at all at `asOf`!
-        if (decisionExistedAtAsOfQuery(dp, asOfMs)) {
-          pendingResearchStudyIds.add(dp.studyRef);
-        }
-        rejectedDecisions.push({ decisionId: did, reason: `pit:${decPit.reason}` });
+    // Pre-outcome lineage checks on explicit `splitRef` / `evaluationReportRef` when declared on the DecisionLog
+    if (dp.splitRef) {
+      const decSplitEntry = permittedSplitById.get(dp.splitRef);
+      if (!decSplitEntry || decSplitEntry.studyRef !== dp.studyRef) {
+        rejectedDecisions.push({ decisionId: did, reason: 'decision_split_ineligible_or_study_mismatch' });
         continue;
       }
     }
-    const decText = [did, dp.name, dp.outcome?.lesson, dp.outcome?.appliesWhen].filter(Boolean).join('\n');
-    if (SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(decText) || CONTAMINATED_REFS_RE_QUERY.test(decText)) {
+    if (dp.evaluationReportRef) {
+      if (
+        restrictedReferenceIds.has(dp.evaluationReportRef)
+        || SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(dp.evaluationReportRef)
+        || CONTAMINATED_REFS_RE_QUERY.test(dp.evaluationReportRef)
+      ) {
+        rejectedDecisions.push({ decisionId: did, reason: 'decision_evaluation_report_restricted' });
+        continue;
+      }
+      const linkedEvalRaw = rawEvalById.get(dp.evaluationReportRef);
+      if (linkedEvalRaw) {
+        const lep = linkedEvalRaw.properties ?? {};
+        if (hasRestrictedMarkingQuery(lep) || (lep.studyRef && lep.studyRef !== dp.studyRef)) {
+          rejectedDecisions.push({ decisionId: did, reason: 'decision_evaluation_report_ineligible_or_study_mismatch' });
+          continue;
+        }
+      }
+    }
+    // Pre-outcome PIT existence check (`approvedAt`, `decidedAt`, `knownAt`, `createdAt`):
+    // Invalid/missing/future-created decisions are rejected BEFORE touching `pendingResearchStudyIds`!
+    const prePit = evaluateDecisionPreOutcomePitQuery(dp, asOfMs, hasPitAsOf);
+    if (!prePit.ok) {
+      rejectedDecisions.push({ decisionId: did, reason: `pit:${prePit.reason}` });
+      continue;
+    }
+
+    if (dp.state === 'pending_observation' || dp.state === 'ready_for_review') {
+      // Legitimate, clean, unmarked, permitted-lineage decision known at `asOf`: holds back unverified standalone reports.
+      pendingResearchStudyIds.add(dp.studyRef);
+      rejectedDecisions.push({ decisionId: did, reason: `decision_not_verified:${dp.state}` });
+      continue;
+    }
+    if (dp.state !== 'verified') {
+      rejectedDecisions.push({ decisionId: did, reason: `decision_not_verified:${dp.state ?? 'unknown'}` });
+      continue;
+    }
+
+    // `dp.state === 'verified'`: validate verification timestamps strictly BEFORE touching `pendingResearchStudyIds` or `outcome`!
+    const verTs = evaluateDecisionVerificationTimestampQuery(dp, asOfMs, hasPitAsOf);
+    if (verTs.status === 'invalid') {
+      // Missing or unparseable verification timestamp -> fail closed completely (NEVER suppress standalone reports!)
+      rejectedDecisions.push({ decisionId: did, reason: `pit:${verTs.reason}` });
+      continue;
+    }
+    if (verTs.status === 'future_verified') {
+      // Verification occurred strictly AFTER `asOf`: do NOT read or branch on future `outcome` fields!
+      // Because this clean decision already existed at `asOf` (prePit.ok), its past state at `asOf` was pending.
+      pendingResearchStudyIds.add(dp.studyRef);
+      rejectedDecisions.push({ decisionId: did, reason: `pit:${verTs.reason}` });
+      continue;
+    }
+
+    // Verified at or before `asOf`: now validate outcome text, observation linkage, split, and metric consistency.
+    const outcomeText = [dp.outcome?.lesson, dp.outcome?.appliesWhen].filter(Boolean).join('\n');
+    if (
+      SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(outcomeText)
+      || CONTAMINATED_REFS_RE_QUERY.test(outcomeText)
+      || textReferencesRestrictedDigest(outcomeText, boundaryRestrictedDigests)
+    ) {
       rejectedDecisions.push({ decisionId: did, reason: 'sealed_or_contaminated_decision_text' });
       continue;
     }
@@ -4730,7 +4855,7 @@ async function collectPermittedResearchFeedbackQuery(
       quarantinedDirectiveReasons[id] = 'marked_compartment_directive';
       continue;
     }
-    if (directivesBoundaryUnavailable) {
+    if (globalBoundaryUnavailable) {
       quarantinedDirectiveIds.push(id);
       quarantinedDirectiveReasons[id] = hasCorruptedBoundaryProjection
         ? 'corrupted_boundary_projection_fail_closed'
@@ -5082,7 +5207,7 @@ async function collectPitPermittedKnowledgePoolQuery(
     boundaryRestrictedDigests,
     hasCorruptedBoundaryProjection,
     isFamilyBoundaryOk,
-    directivesBoundaryUnavailable: globalBoundaryUnavailable,
+    globalBoundaryUnavailable,
   } = evaluateWallClockBoundaryStateQuery(allSplits, {
     datasetFamily,
     wallNowMs,
@@ -5506,6 +5631,20 @@ async function collectPitPermittedKnowledgePoolQuery(
       rejectedDecisions.push({ decisionId: did, reason: 'trading_mandate_linked_decision' });
       continue;
     }
+    if (hasRestrictedMarkingQuery(dp)) {
+      restrictedReferenceIds.add(did);
+      rejectedDecisions.push({ decisionId: did, reason: 'restricted_marking' });
+      continue;
+    }
+    if (
+      boundaryRestrictedDigests.has(hashRestrictedRefId(did))
+      || (dp.splitRef && boundaryRestrictedDigests.has(hashRestrictedRefId(dp.splitRef)))
+      || (dp.evaluationReportRef && boundaryRestrictedDigests.has(hashRestrictedRefId(dp.evaluationReportRef)))
+    ) {
+      restrictedReferenceIds.add(did);
+      rejectedDecisions.push({ decisionId: did, reason: 'boundary_restricted_ref_digest' });
+      continue;
+    }
     const parentStudyRaw = dp.studyRef ? studyById.get(dp.studyRef) : null;
     if (paradigm && parentStudyRaw && parentStudyRaw.properties?.paradigm !== paradigm) continue;
     if (datasetFamily && parentStudyRaw && parentStudyRaw.properties?.datasetFamily !== datasetFamily) continue;
@@ -5522,8 +5661,21 @@ async function collectPitPermittedKnowledgePoolQuery(
       rejectedDecisions.push({ decisionId: did, reason: `pit:${decPit.reason}` });
       continue;
     }
-    const decText = [did, dp.name, dp.outcome?.lesson, dp.outcome?.appliesWhen].filter(Boolean).join('\n');
-    if (SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(decText) || CONTAMINATED_REFS_RE_QUERY.test(decText)) {
+    const decText = [
+      did,
+      dp.name,
+      dp.judgment?.reason,
+      dp.judgment?.alternative,
+      dp.judgment?.rejectedBecause,
+      dp.adoptedLesson,
+      dp.outcome?.lesson,
+      dp.outcome?.appliesWhen,
+    ].filter(Boolean).join('\n');
+    if (
+      SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(decText)
+      || CONTAMINATED_REFS_RE_QUERY.test(decText)
+      || textReferencesRestrictedDigest(decText, boundaryRestrictedDigests)
+    ) {
       rejectedDecisions.push({ decisionId: did, reason: 'sealed_or_contaminated_decision_text' });
       continue;
     }

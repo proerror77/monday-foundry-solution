@@ -7942,11 +7942,12 @@ test('P1 Research Knowledge Network: 3-stage containment, corpus-invariant seman
     assert.deepEqual(expDirs.eligibleDirectives, []);
   }
 
-  // 5. Malformed `asOf` Rejection Across ALL 3 Entrypoints + BOTH funding-outerloop-runner Planners!
-  for (const badAsOf of ['', 'not-a-date', '2026-12-25', '2026-12-25T12:00:00']) {
+  // 5. Malformed `asOf` Rejection Across ALL 3 Entrypoints + BOTH funding-outerloop-runner Planners (including explicit `asOf: null` for P2-R3-2)!
+  for (const badAsOf of [null, '', 'not-a-date', '2026-12-25', '2026-12-25T12:00:00']) {
     await assert.rejects(() => queries.QueryResearchKnowledgeNetwork({ asOf: badAsOf, queryText: 'funding' }, researchCtx(gBase)));
     await assert.rejects(() => queries.RecommendNextResearchAxis({ paradigm: 'cross_arb_carry', asOf: badAsOf }, researchCtx(gBase)));
     await assert.rejects(() => queries.ListEligibleResearchDirectives({ asOf: badAsOf }, researchCtx(gBase)));
+    await assert.rejects(() => queries.ListEligibleResearchFeedback({ paradigm: 'cross_arb_carry', asOf: badAsOf }, researchCtx(gBase)));
     await assert.rejects(() => selectNextFundingStudyInput({
       foundryClient: mockClient, paradigm: 'cross_arb_carry', asOf: badAsOf,
       studyId: 'gov:study:bad-asof', cycleStamp: '20261225T120000Z', splits: planNonSlidingFundingSplits(),
@@ -7958,4 +7959,322 @@ test('P1 Research Knowledge Network: 3-stage containment, corpus-invariant seman
       snapshotRefId: 'snap', baselineProgramRef: 'gov:prog:p1-unit-h5',
     }));
   }
+  // P2-R3-2 backward compatibility: omitted `asOf` (`undefined`) STILL succeeds on RecommendNextResearchAxis & ListEligibleResearchDirectives!
+  const compatRec = await queries.RecommendNextResearchAxis({ paradigm: 'cross_arb_carry' }, researchCtx(gBase));
+  const compatDir = await queries.ListEligibleResearchDirectives({}, researchCtx(gBase));
+  assert.ok(compatRec.totalScheduledStudies >= 1, 'P2-R3-2: omitted asOf (undefined) must preserve P0 backward compatibility');
+  assert.ok(compatDir.eligibleCount >= 1, 'P2-R3-2: omitted asOf (undefined) must preserve P0 backward compatibility');
+
+  // =========================================================================
+  // PR #150 PRE-MERGE HARDENING: P2-R3-1 (Pending Decision Isolation & Zero Future-Outcome Leakage)
+  //                             + P2-R3-3 (Uniform Cross-Family Corrupted vs Expired Boundary Handling)
+  // =========================================================================
+
+  // --- P2-R3-1: Standalone Clean Report Study Invariance + Future-Outcome Mutation Invariance + Legitimate Pending Positive Case ---
+  const standaloneEntries = {
+    ...baseEntries,
+    'Study:gov:study:r3-standalone-hor': {
+      studyId: 'gov:study:r3-standalone-hor',
+      title: 'Standalone Clean Horizon Study (No DecisionLog Yet)',
+      owner: 'research-agent',
+      paradigm: 'cross_arb_carry',
+      hypothesisAxis: 'horizon',
+      researchAllocationMode: 'unguided_control',
+      datasetFamily: FAM,
+      problem: 'Standalone clean funding carry horizon evaluation report <= asOf.',
+      targetMetric: 'meanNetBps',
+      targetThreshold: 5.0,
+      addressedDirectiveRefs: ['gov:dir:p1-unit-clean'],
+      periodFrom: '2026-12-17T17:09:39.050Z',
+      periodTo: '2026-12-20T20:00:00.000Z',
+      knownAt: '2026-12-21T21:30:00.000Z',
+      state: 'Concluded',
+    },
+    'ValidationSplit:gov:split:r3-standalone-hor:dev': {
+      splitId: 'gov:split:r3-standalone-hor:dev',
+      title: 'Standalone Horizon Inner-Dev',
+      studyRef: 'gov:study:r3-standalone-hor',
+      datasetFamily: FAM,
+      role: 'inner_dev',
+      frozen: true,
+      rangeFrom: '2026-12-19T20:00:00.000Z',
+      rangeTo: '2026-12-20T20:00:00.000Z',
+      knownAt: '2026-12-21T21:30:00.000Z',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+    'EvaluationReport:src:eval:r3-standalone-hor': {
+      reportId: 'src:eval:r3-standalone-hor',
+      title: 'Standalone Clean Horizon Pre-All-Costs Winner (+26.0 bps)',
+      studyRef: 'gov:study:r3-standalone-hor',
+      splitRef: 'gov:split:r3-standalone-hor:dev',
+      conclusion: 'meets_objectives',
+      evaluatorRole: 'independent-evaluator',
+      protocolVersion: 'monday.eval.v3.6',
+      knownAt: '2026-12-21T21:35:00.000Z',
+      metrics: {
+        tradeCount: 25, winRate: 0.68, meanNetBps: 26.0, netReturnBps: 26.0,
+        grossReturnBps: 36.0, grossAccountingBasis: 'pre_all_costs', realizedSlippageBps: 2.0, maxDrawdownPct: 0.3,
+      },
+      costBreakdown: { venueFeeBps: 8.0, slippageBps: 2.0, totalCostBps: 10.0, coverage: 'complete' },
+      evidenceDigest: '7'.repeat(64),
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    },
+  };
+  const gStandaloneBase = mockGraph(standaloneEntries);
+  const stBaseRes = await runFullPlannerForRole(gStandaloneBase, 'research-agent', asOf);
+  const stBaseOp = await runFullPlannerForRole(gStandaloneBase, 'operator', asOf);
+  assert.equal(stBaseRes.directRec.axes.find((a) => a.axis === 'horizon').wins, 1, 'Standalone clean report must contribute 1 horizon win');
+  assert.equal(JSON.stringify(stBaseOp), JSON.stringify(stBaseRes));
+
+  // Inject ALL invalid/restricted/leaking/opaque-digest/bad-timestamp/future-created DecisionLogs targeting the standalone Study!
+  const gStandalonePoisonedDecs = mockGraph({
+    ...standaloneEntries,
+    // 1a. Restricted marking pending_observation DecisionLog
+    'DecisionLog:gov:dec:r3-bad-marked-pending': {
+      id: 'gov:dec:r3-bad-marked-pending',
+      name: 'Marked Pending Decision',
+      decisionDomain: 'research_evaluation',
+      decisionKind: 'ResearchDecisionLoop',
+      studyRef: 'gov:study:r3-standalone-hor',
+      state: 'pending_observation',
+      approvedAt: '2026-12-21T21:31:00.000Z',
+      markings: ['SEALED_HOLDOUT'],
+      dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
+    },
+    // 1b. Sealed leakage text pending_observation DecisionLog
+    'DecisionLog:gov:dec:r3-bad-leak-pending': {
+      id: 'gov:dec:r3-bad-leak-pending',
+      name: 'Pending Decision Leaking SEALED_HOLDOUT deltaVsControlBps',
+      decisionDomain: 'research_evaluation',
+      decisionKind: 'ResearchDecisionLoop',
+      studyRef: 'gov:study:r3-standalone-hor',
+      state: 'pending_observation',
+      approvedAt: '2026-12-21T21:31:00.000Z',
+    },
+    // 1c. Opaque restricted digest reference in judgment of pending_observation DecisionLog
+    'DecisionLog:gov:dec:r3-bad-opaque-pending': {
+      id: 'gov:dec:r3-bad-opaque-pending',
+      name: 'Pending Decision Citing Opaque Restricted Ref',
+      decisionDomain: 'research_evaluation',
+      decisionKind: 'ResearchDecisionLoop',
+      studyRef: 'gov:study:r3-standalone-hor',
+      state: 'pending_observation',
+      approvedAt: '2026-12-21T21:31:00.000Z',
+      judgment: { reason: `Derived from ${opaqueRestrictedId}` },
+    },
+    // 1d. Unpermitted splitRef on pending_observation DecisionLog
+    'DecisionLog:gov:dec:r3-bad-split-pending': {
+      id: 'gov:dec:r3-bad-split-pending',
+      name: 'Pending Decision on Unknown Split',
+      decisionDomain: 'research_evaluation',
+      decisionKind: 'ResearchDecisionLoop',
+      studyRef: 'gov:study:r3-standalone-hor',
+      splitRef: 'src:split:p1-unit-sealed',
+      state: 'pending_observation',
+      approvedAt: '2026-12-21T21:31:00.000Z',
+    },
+    // 2a. Unparseable approvedAt timestamp on pending_observation DecisionLog
+    'DecisionLog:gov:dec:r3-bad-ts-pending': {
+      id: 'gov:dec:r3-bad-ts-pending',
+      name: 'Pending Decision Invalid Timestamp',
+      decisionDomain: 'research_evaluation',
+      decisionKind: 'ResearchDecisionLoop',
+      studyRef: 'gov:study:r3-standalone-hor',
+      state: 'pending_observation',
+      approvedAt: 'not-a-date',
+    },
+    // 2b. Missing pre-outcome timestamp on pending_observation DecisionLog
+    'DecisionLog:gov:dec:r3-missing-ts-pending': {
+      id: 'gov:dec:r3-missing-ts-pending',
+      name: 'Pending Decision Missing Timestamp',
+      decisionDomain: 'research_evaluation',
+      decisionKind: 'ResearchDecisionLoop',
+      studyRef: 'gov:study:r3-standalone-hor',
+      state: 'pending_observation',
+    },
+    // 2c. Verified DecisionLog with valid approvedAt <= asOf but UNPARSEABLE verifiedAt -> must NEVER suppress standalone report!
+    'DecisionLog:gov:dec:r3-bad-verify-ts': {
+      id: 'gov:dec:r3-bad-verify-ts',
+      name: 'Verified Decision Invalid Verify Timestamp',
+      decisionDomain: 'research_evaluation',
+      decisionKind: 'ResearchDecisionLoop',
+      studyRef: 'gov:study:r3-standalone-hor',
+      state: 'verified',
+      approvedAt: '2026-12-21T21:31:00.000Z',
+      verifiedAt: 'not-a-date',
+      outcome: { assessment: 'supported', reviewedAt: futureAfterAsOf },
+    },
+    // 3a. Future-created pending_observation DecisionLog (approvedAt > asOf)
+    'DecisionLog:gov:dec:r3-future-pending': {
+      id: 'gov:dec:r3-future-pending',
+      name: 'Future Created Pending Decision',
+      decisionDomain: 'research_evaluation',
+      decisionKind: 'ResearchDecisionLoop',
+      studyRef: 'gov:study:r3-standalone-hor',
+      state: 'pending_observation',
+      approvedAt: futureAfterAsOf,
+      decidedAt: futureAfterAsOf,
+    },
+    // 3b. Future-created verified DecisionLog (approvedAt > asOf, reviewedAt > asOf)
+    'DecisionLog:gov:dec:r3-future-verified': {
+      id: 'gov:dec:r3-future-verified',
+      name: 'Future Created Verified Decision',
+      decisionDomain: 'research_evaluation',
+      decisionKind: 'ResearchDecisionLoop',
+      studyRef: 'gov:study:r3-standalone-hor',
+      state: 'verified',
+      approvedAt: futureAfterAsOf,
+      outcome: { assessment: 'refuted', reviewedAt: futureAfterAsOf2 },
+    },
+  });
+
+  for (const [role, baselineSnap] of [['research-agent', stBaseRes], ['operator', stBaseOp]]) {
+    const afterPoison = await runFullPlannerForRole(gStandalonePoisonedDecs, role, asOf);
+    assert.equal(
+      JSON.stringify(afterPoison.directRec),
+      JSON.stringify(baselineSnap.directRec),
+      `P2-R3-1 (${role}): restricted/invalid-ts/future-created DecisionLogs must cause ZERO change in RecommendNextResearchAxis`,
+    );
+    assert.equal(
+      JSON.stringify(afterPoison.directDirs),
+      JSON.stringify(baselineSnap.directDirs),
+      `P2-R3-1 (${role}): restricted/invalid-ts/future-created DecisionLogs must cause ZERO change in ListEligibleResearchDirectives`,
+    );
+    assert.equal(
+      JSON.stringify(afterPoison.directKn),
+      JSON.stringify(baselineSnap.directKn),
+      `P2-R3-1 (${role}): restricted/invalid-ts/future-created DecisionLogs must cause ZERO change in QueryResearchKnowledgeNetwork`,
+    );
+    assert.equal(
+      JSON.stringify(afterPoison.plannedRes),
+      JSON.stringify(baselineSnap.plannedRes),
+      `P2-R3-1 (${role}): restricted/invalid-ts/future-created DecisionLogs must cause ZERO change in end-to-end planner`,
+    );
+  }
+
+  // Legitimate Pending Positive Case (`保留合法 pending 正例`) + Future-Outcome Mutation Invariance!
+  const legitPendingDec = {
+    id: 'gov:dec:r3-legit-pending',
+    name: 'Legitimate Clean Pending Decision Known At asOf',
+    decisionDomain: 'research_evaluation',
+    decisionKind: 'ResearchDecisionLoop',
+    studyRef: 'gov:study:r3-standalone-hor',
+    splitRef: 'gov:split:r3-standalone-hor:dev',
+    state: 'pending_observation',
+    approvedAt: '2026-12-21T21:31:00.000Z',
+    judgment: { reason: 'Clean unsealed horizon review pending observation.' },
+  };
+  const gLegitPending = mockGraph({ ...standaloneEntries, 'DecisionLog:gov:dec:r3-legit-pending': legitPendingDec });
+  const pendingRes = await runFullPlannerForRole(gLegitPending, 'research-agent', asOf);
+  const pendingOp = await runFullPlannerForRole(gLegitPending, 'operator', asOf);
+  assert.equal(
+    pendingRes.directRec.axes.find((a) => a.axis === 'horizon').wins,
+    0,
+    'P2-R3-1 positive case: clean known pending_observation DecisionLog MUST hold back unverified standalone report',
+  );
+  assert.equal(JSON.stringify(pendingOp), JSON.stringify(pendingRes));
+
+  // Mutating future `outcome` fields on that SAME clean decision (verified strictly AFTER asOf) MUST produce BIT-FOR-BIT IDENTICAL output at `asOf`!
+  const gFutureOutcomeSupported = mockGraph({
+    ...standaloneEntries,
+    'DecisionLog:gov:dec:r3-legit-pending': {
+      ...legitPendingDec,
+      state: 'verified',
+      verifiedAt: futureAfterAsOf,
+      outcome: {
+        assessment: 'supported',
+        lesson: 'Future clean lesson A',
+        metrics: { meanNetBps: 500 },
+        reviewedAt: futureAfterAsOf,
+      },
+    },
+  });
+  const gFutureOutcomeRefutedMutated = mockGraph({
+    ...standaloneEntries,
+    'DecisionLog:gov:dec:r3-legit-pending': {
+      ...legitPendingDec,
+      state: 'verified',
+      verifiedAt: futureAfterAsOf2,
+      outcome: {
+        assessment: 'refuted',
+        lesson: 'Future clean lesson B with completely different assessment & metrics',
+        metrics: { meanNetBps: -999 },
+        reviewedAt: futureAfterAsOf2,
+      },
+    },
+  });
+  for (const [role, expectedPending] of [['research-agent', pendingRes], ['operator', pendingOp]]) {
+    const snapSup = await runFullPlannerForRole(gFutureOutcomeSupported, role, asOf);
+    const snapRef = await runFullPlannerForRole(gFutureOutcomeRefutedMutated, role, asOf);
+    assert.equal(
+      JSON.stringify(snapSup),
+      JSON.stringify(expectedPending),
+      `P2-R3-1 (${role}): future verification (supported) must be bit-for-bit identical to pre-verification pending state at past asOf`,
+    );
+    assert.equal(
+      JSON.stringify(snapRef),
+      JSON.stringify(expectedPending),
+      `P2-R3-1 (${role}): mutating future outcome (assessment/metrics/lesson/reviewedAt > asOf) must produce bit-for-bit ZERO change at past asOf`,
+    );
+  }
+
+  // --- P2-R3-3: Uniform Cross-Family Corrupted vs Expired Boundary Handling Across ALL 3 Entrypoints ---
+  const UNRELATED_FAM = 'monday.unrelated_family_b.v1';
+  const unrelatedCorruptBoundary = {
+    ...buildProtectedWindowBoundaryPayload({
+      boundaryId: 'gov:boundary:unrelated-b-corrupt',
+      datasetFamily: UNRELATED_FAM,
+      boundaryAuthorityProducer: 'independent-evaluator',
+      boundaryGeneratedAt: '2026-12-21T20:00:00.000Z',
+      boundaryExpiresAt: '2027-01-25T00:00:00.000Z',
+      protectedWindows: [],
+      restrictedRefIds: [],
+    }).validationSplitProperties,
+    boundaryCompleteness: 'partial',
+  };
+  const gCrossFamilyCorrupt = mockGraph({
+    ...baseEntries,
+    'ValidationSplit:gov:boundary:unrelated-b-corrupt': unrelatedCorruptBoundary,
+  });
+  // (a) Unrelated Family B structurally corrupted -> ALL 3 entrypoints fail closed uniformly (0 studies, 0 reports, 0 feedback, 0 directives)!
+  const cfCorruptKn = await queries.QueryResearchKnowledgeNetwork({ ...qParams, datasetFamily: FAM, asOf }, researchCtx(gCrossFamilyCorrupt));
+  const cfCorruptRec = await queries.RecommendNextResearchAxis({ paradigm: 'cross_arb_carry', datasetFamily: FAM, asOf }, researchCtx(gCrossFamilyCorrupt));
+  const cfCorruptDir = await queries.ListEligibleResearchDirectives({ datasetFamily: FAM, asOf }, researchCtx(gCrossFamilyCorrupt));
+  assert.equal(cfCorruptKn.similarHypotheses.length, 0, 'P2-R3-3a: cross-family corrupted boundary must fail closed in QueryResearchKnowledgeNetwork');
+  assert.deepEqual(cfCorruptKn.researchGuidance.requiredDirectives, []);
+  assert.equal(cfCorruptRec.totalScheduledStudies, 0, 'P2-R3-3a: cross-family corrupted boundary must fail closed uniformly in RecommendNextResearchAxis');
+  assert.deepEqual(cfCorruptRec.recalledFeedbackIds, []);
+  assert.deepEqual(cfCorruptRec.recalledDirectiveIds, []);
+  assert.equal(cfCorruptDir.eligibleCount, 0, 'P2-R3-3a: cross-family corrupted boundary must fail closed uniformly in ListEligibleResearchDirectives');
+
+  // (b) Unrelated Family B validly structured EXPIRED boundary (NO structuralError) ->
+  //     Querying valid Family A succeeds bit-for-bit identically across ALL 3 entrypoints; querying Family B fails closed identically across ALL 3!
+  const unrelatedExpiredBoundary = buildProtectedWindowBoundaryPayload({
+    boundaryId: 'gov:boundary:unrelated-b-expired',
+    datasetFamily: UNRELATED_FAM,
+    boundaryAuthorityProducer: 'independent-evaluator',
+    boundaryGeneratedAt: '2026-12-21T20:00:00.000Z',
+    boundaryExpiresAt: '2026-12-23T00:00:00.000Z',
+    protectedWindows: [],
+    restrictedRefIds: [],
+  }).validationSplitProperties;
+  const gCrossFamilyExpired = mockGraph({
+    ...baseEntries,
+    'ValidationSplit:gov:boundary:unrelated-b-expired': unrelatedExpiredBoundary,
+  });
+  const cfExpFamAKn = await queries.QueryResearchKnowledgeNetwork({ ...qParams, datasetFamily: FAM, asOf }, researchCtx(gCrossFamilyExpired));
+  const cfExpFamARec = await queries.RecommendNextResearchAxis({ paradigm: 'cross_arb_carry', datasetFamily: FAM, asOf }, researchCtx(gCrossFamilyExpired));
+  const cfExpFamADir = await queries.ListEligibleResearchDirectives({ datasetFamily: FAM, asOf }, researchCtx(gCrossFamilyExpired));
+  assert.equal(JSON.stringify(cfExpFamAKn), JSON.stringify(r2BaseResearch.directKn), 'P2-R3-3b: unrelated expired Family B must NOT break valid Family A in QueryResearchKnowledgeNetwork');
+  assert.equal(JSON.stringify(cfExpFamARec), JSON.stringify(r2BaseResearch.directRec), 'P2-R3-3b: unrelated expired Family B must NOT break valid Family A in RecommendNextResearchAxis');
+  assert.equal(JSON.stringify(cfExpFamADir), JSON.stringify(r2BaseResearch.directDirs), 'P2-R3-3b: unrelated expired Family B must NOT break valid Family A in ListEligibleResearchDirectives');
+
+  const cfExpFamBKn = await queries.QueryResearchKnowledgeNetwork({ ...qParams, datasetFamily: UNRELATED_FAM, asOf }, researchCtx(gCrossFamilyExpired));
+  const cfExpFamBRec = await queries.RecommendNextResearchAxis({ paradigm: 'cross_arb_carry', datasetFamily: UNRELATED_FAM, asOf }, researchCtx(gCrossFamilyExpired));
+  const cfExpFamBDir = await queries.ListEligibleResearchDirectives({ datasetFamily: UNRELATED_FAM, asOf }, researchCtx(gCrossFamilyExpired));
+  assert.equal(cfExpFamBKn.similarHypotheses.length, 0);
+  assert.equal(cfExpFamBRec.totalScheduledStudies, 0);
+  assert.equal(cfExpFamBDir.eligibleCount, 0);
 });

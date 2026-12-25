@@ -779,7 +779,7 @@ export async function runIsolatedP1KnowledgeNetworkProof({
     research.call('QueryResearchKnowledgeNetwork', { queryText: 'funding carry' }),
     'QueryResearchKnowledgeNetwork must reject missing asOf',
   );
-  for (const badAsOf of ['', 'not-a-timestamp', '2026-12-25', '2026-12-25T12:00:00']) {
+  for (const badAsOf of [null, '', 'not-a-timestamp', '2026-12-25', '2026-12-25T12:00:00']) {
     await assert.rejects(
       research.call('QueryResearchKnowledgeNetwork', { asOf: badAsOf, queryText: 'funding carry' }),
       `QueryResearchKnowledgeNetwork must reject malformed asOf=${JSON.stringify(badAsOf)}`,
@@ -1609,6 +1609,178 @@ export async function runIsolatedP1KnowledgeNetworkProof({
     assert.deepEqual(expDir.eligibleDirectives, []);
   }
 
+  // 10D. LIVE P2-R3-1 STANDALONE CLEAN REPORT PENDING-DECISION INVARIANCE + LEGITIMATE PENDING POSITIVE CASE:
+  //      Create a Study with ONLY a standalone clean pre_all_costs EvaluationReport (`<= asOfStandaloneBase`),
+  //      verify:
+  //        (a) Future-created Scenario DecisionLog (`approvedAt > asOfStandaloneBase`) causes BIT-FOR-BIT ZERO CHANGE
+  //            across ALL 3 live endpoints + planner for BOTH operator and research-agent;
+  //        (b) At `asOfAfterLegitPending` (`>= approvedAt`), that clean `pending_observation` DecisionLog legitimately
+  //            holds back the unverified standalone report (`horizon.wins`: 1 -> 0);
+  //        (c) After confirming the DecisionLog strictly AFTER `asOfAfterLegitPending`, re-querying at
+  //            `asOfAfterLegitPending` remains BIT-FOR-BIT IDENTICAL (zero future-outcome leakage!).
+  const standaloneStudyId = 'gov:study:p1-r3-standalone-horizon';
+  const standaloneSplitId = 'gov:split:p1-r3-standalone-horizon:inner-dev';
+  const standaloneEvalId = 'src:eval:p1-r3-standalone-horizon:innerdev';
+  await research.apply('CreateStudy', {
+    studyId: standaloneStudyId,
+    title: 'P2-R3-1 Live Standalone Horizon Study',
+    owner: 'research-agent',
+    paradigm: 'cross_arb_carry',
+    hypothesisAxis: 'horizon',
+    researchAllocationMode: 'unguided_control',
+    datasetFamily: FUNDING_DATASET_FAMILY,
+    problem: 'Standalone clean pre_all_costs horizon report for P2-R3-1 pending-decision invariance proof.',
+    targetMetric: 'meanNetBps',
+    targetThreshold: 5.0,
+    addressedDirectiveRefs: allCleanDirectiveIds,
+    periodFrom: '2026-12-17T17:09:39.050Z',
+    periodTo: '2026-12-20T20:00:00.000Z',
+    knownAt: histR1KnownAt,
+  });
+  await research.apply('RegisterValidationSplit', {
+    splitId: standaloneSplitId,
+    title: 'P2-R3-1 Standalone Horizon Inner-Dev',
+    studyRef: standaloneStudyId,
+    datasetFamily: FUNDING_DATASET_FAMILY,
+    role: 'inner_dev',
+    frozen: true,
+    rangeFrom: '2026-12-19T20:00:00.000Z',
+    rangeTo: '2026-12-20T20:00:00.000Z',
+    knownAt: histR1KnownAt,
+    rule: 'non-sliding >=8h purge embargo',
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    markings: [],
+  });
+  await submitBatchAndWait(operator, {
+    source: 'EvaluationReportSource',
+    stream: 'p1-r3-standalone-eval',
+    observedAt: nowObsIso,
+    batchId: `p1-r3-standalone-${randomUUID().slice(0, 8)}`,
+    rows: [{
+      key: standaloneEvalId,
+      properties: buildCleanEvaluationProjection({
+        reportId: standaloneEvalId,
+        title: 'P2-R3-1 Standalone Clean Horizon Pre-All-Costs Report (+24.0 bps)',
+        studyRef: standaloneStudyId,
+        splitRef: standaloneSplitId,
+        evaluatorRole: 'independent-evaluator',
+        knownAt: histR1KnownAt,
+        summary: {
+          tradeCount: 25,
+          winRate: 0.68,
+          grossAccountingBasis: 'pre_all_costs',
+          grossReturnBps: 34.0,
+          realizedSlippageBps: 2.0,
+          meanFeeBps: 8.0,
+          totalCostBps: 10.0,
+          netReturnBps: 24.0,
+          sharpe: 1.5,
+          maxDrawdownPct: 0.3,
+        },
+      }),
+    }],
+  });
+
+  const asOfStandaloneBaseMs = Date.now() - 5_000;
+  const asOfStandaloneBase = new Date(asOfStandaloneBaseMs).toISOString();
+  const stBaseRecRes = await research.call('RecommendNextResearchAxis', { ...recBaseParams, asOf: asOfStandaloneBase });
+  const stBaseRecOp = await operator.call('RecommendNextResearchAxis', { ...recBaseParams, asOf: asOfStandaloneBase });
+  const stBaseKnRes = await research.call('QueryResearchKnowledgeNetwork', { ...queryParams, asOf: asOfStandaloneBase });
+  const stBaseDirRes = await research.call('ListEligibleResearchDirectives', { ...dirBaseParams, asOf: asOfStandaloneBase });
+  assert.equal(stBaseRecRes.axes.find((a) => a.axis === 'horizon').wins, 1, 'Standalone clean report must count 1 horizon win before any DecisionLog exists');
+  assert.equal(JSON.stringify(stBaseRecOp), JSON.stringify(stBaseRecRes));
+
+  // Create a clean DecisionLog strictly AFTER `asOfStandaloneBase` (`approvedAt > asOfStandaloneBase`) -> state='pending_observation'
+  const stDecCap = await createResearchDecisionViaScenario({
+    baseUrl,
+    researchToken,
+    researchClient: research,
+    evaluatorClient: evaluator,
+    evaluatorOwner,
+    organization,
+    ontology,
+    studyId: standaloneStudyId,
+    scenarioName: 'P2-R3-1 Standalone Clean Pending Decision',
+    judgment: {
+      reason: 'Clean research decision created strictly after asOfStandaloneBase.',
+      alternative: 'Keep baseline.',
+      rejectedBecause: 'Testing PIT pending decision isolation.',
+      expectedMetrics: { minMeanNetBps: 5.0, maxDrawdownPct: 5.0 },
+    },
+  });
+  const stDecId = stDecCap.decisionLog.ref.id;
+  assert.ok(Date.parse(stDecCap.decisionLog.properties.approvedAt) > asOfStandaloneBaseMs);
+
+  // (a) At `asOfStandaloneBase`, future-created pending DecisionLog MUST cause BIT-FOR-BIT ZERO CHANGE for BOTH roles!
+  const stAfterFutureDecRes = await research.call('RecommendNextResearchAxis', { ...recBaseParams, asOf: asOfStandaloneBase });
+  const stAfterFutureDecOp = await operator.call('RecommendNextResearchAxis', { ...recBaseParams, asOf: asOfStandaloneBase });
+  const stAfterFutureKnRes = await research.call('QueryResearchKnowledgeNetwork', { ...queryParams, asOf: asOfStandaloneBase });
+  const stAfterFutureDirRes = await research.call('ListEligibleResearchDirectives', { ...dirBaseParams, asOf: asOfStandaloneBase });
+  assert.equal(JSON.stringify(stAfterFutureDecRes), JSON.stringify(stBaseRecRes), 'Live P2-R3-1: future-created pending DecisionLog must cause ZERO change (research-agent)');
+  assert.equal(JSON.stringify(stAfterFutureDecOp), JSON.stringify(stBaseRecOp), 'Live P2-R3-1: future-created pending DecisionLog must cause ZERO change (operator)');
+  assert.equal(JSON.stringify(stAfterFutureKnRes), JSON.stringify(stBaseKnRes));
+  assert.equal(JSON.stringify(stAfterFutureDirRes), JSON.stringify(stBaseDirRes));
+
+  // (b) At `asOfAfterLegitPending` (`>= approvedAt`), legitimate pending DecisionLog holds back standalone report (`horizon.wins`: 1 -> 0)!
+  const asOfAfterLegitPendingMs = Date.now() + 500;
+  const asOfAfterLegitPending = new Date(asOfAfterLegitPendingMs).toISOString();
+  const stLegitPendingRes = await research.call('RecommendNextResearchAxis', { ...recBaseParams, asOf: asOfAfterLegitPending });
+  const stLegitPendingOp = await operator.call('RecommendNextResearchAxis', { ...recBaseParams, asOf: asOfAfterLegitPending });
+  assert.equal(
+    stLegitPendingRes.axes.find((a) => a.axis === 'horizon').wins,
+    0,
+    'Live P2-R3-1 positive case: legitimate known pending_observation DecisionLog MUST hold back unverified standalone report',
+  );
+  assert.equal(JSON.stringify(stLegitPendingOp), JSON.stringify(stLegitPendingRes));
+
+  // (c) Verify that DecisionLog strictly AFTER `asOfAfterLegitPending` -> re-querying at `asOfAfterLegitPending` MUST stay BIT-FOR-BIT IDENTICAL!
+  if (Date.now() <= asOfAfterLegitPendingMs) {
+    await new Promise((r) => setTimeout(r, asOfAfterLegitPendingMs - Date.now() + 250));
+  }
+  const stObsId = 'src:obs:p1-r3-standalone-horizon';
+  await submitBatchAndWait(operator, {
+    source: 'DecisionObservationSource',
+    stream: 'p1-r3-standalone-obs',
+    observedAt: nowObsIso,
+    batchId: `p1-r3-standalone-obs-${randomUUID().slice(0, 8)}`,
+    rows: [{
+      key: stObsId,
+      properties: {
+        id: stObsId,
+        title: 'P2-R3-1 Standalone Horizon Observation (+24.0 bps)',
+        decisionId: stDecId,
+        observationDomain: 'research_evaluation',
+        studyRef: standaloneStudyId,
+        evaluationReportRef: standaloneEvalId,
+        splitRef: standaloneSplitId,
+        observedAt: new Date(Math.max(Date.now() + 100, asOfAfterLegitPendingMs + 400)).toISOString(),
+        evidence: 'live_readonly',
+        sourceSystem: 'monday-v3:p1-research-evaluator',
+        metrics: { meanNetBps: 24.0, grossReturnBps: 34.0, realizedSlippageBps: 2.0, totalCostBps: 10.0, maxDrawdownPct: 0.3, tradeCount: 25 },
+      },
+    }],
+  });
+  await evaluator.apply('ConfirmTradingDecisionOutcome', {
+    decision: { type: 'DecisionLog', id: stDecId },
+    revision: stDecCap.decisionLog.revision,
+    observation: { type: 'DecisionObservation', id: stObsId },
+    assessment: 'supported',
+    lesson: 'Verified strictly after asOfAfterLegitPending.',
+    appliesWhen: 'cross_arb_carry funding_lake unsealed inner_dev',
+  });
+  const stAfterFutureVerifyRes = await research.call('RecommendNextResearchAxis', { ...recBaseParams, asOf: asOfAfterLegitPending });
+  const stAfterFutureVerifyOp = await operator.call('RecommendNextResearchAxis', { ...recBaseParams, asOf: asOfAfterLegitPending });
+  assert.equal(
+    JSON.stringify(stAfterFutureVerifyRes),
+    JSON.stringify(stLegitPendingRes),
+    'Live P2-R3-1: confirming decision strictly after asOfAfterLegitPending must remain bit-for-bit identical at asOfAfterLegitPending (research-agent)',
+  );
+  assert.equal(
+    JSON.stringify(stAfterFutureVerifyOp),
+    JSON.stringify(stLegitPendingOp),
+    'Live P2-R3-1: confirming decision strictly after asOfAfterLegitPending must remain bit-for-bit identical at asOfAfterLegitPending (operator)',
+  );
+
   // Verify MONOTONIC TIME-TRAVEL: advancing `asOf` to `asOfAfterFutureClean` admits ONLY the clean future records (NEVER restricted/null-timestamp)!
   const knLaterResearch = await research.call('QueryResearchKnowledgeNetwork', {
     ...queryParams,
@@ -1827,6 +1999,8 @@ export async function runIsolatedP1KnowledgeNetworkProof({
         cross3EntrypointBoundaryRefreshConsistentAtHistoricalAsOf: true,
         cross3EntrypointBoundaryExpiryFailClosedAtPastAndCurrentAsOf: true,
         malformedAsOfRejectedAcrossAll3EntrypointsAndRunners: true,
+        explicitNullAsOfRejectedAcrossAll3EntrypointsAndRunners: true,
+        standaloneReportPendingDecisionInvarianceAndPositiveCaseVerified: true,
         monotonicTimeTravelCleanFutureAdmittedAtLaterAsOf: true,
         restrictedAndNullTimestampStillBlockedAtLaterAsOf: true,
       },

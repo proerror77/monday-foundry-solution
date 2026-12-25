@@ -1929,11 +1929,18 @@ test('MondayV3 PR #148 Final Blocker Live Docker E2E: Dynamic Protected-Window B
   );
   const recAfterCorruptResearch = await research.call('RecommendNextResearchAxis', { paradigm: 'onchain_mev', asOf: recAsOf });
   const recAfterCorruptOp = await operator.call('RecommendNextResearchAxis', { paradigm: 'onchain_mev', asOf: recAsOf });
-  assert.deepEqual(recAfterCorruptResearch.axes, recBaseResearch.axes, 'Corrupted projection must add zero Bandit wins');
-  assert.deepEqual(recAfterCorruptOp.axes, recBaseOp.axes, 'Corrupted projection must add zero Bandit wins (operator)');
-  assert.equal(recAfterCorruptResearch.recommendedAxis, recBaseResearch.recommendedAxis);
+  const dirAfterCorruptResearch = await research.call('ListEligibleResearchDirectives', { asOf: recAsOf });
+  const knAfterCorruptResearch = await research.call('QueryResearchKnowledgeNetwork', { asOf: recAsOf, paradigm: 'onchain_mev', queryText: 'mev' });
+  // P2-R3-3 uniform cross-family corrupted boundary fail-closed across ALL 3 entrypoints (matching CanCreateLearningDirective):
+  assert.equal(recAfterCorruptResearch.totalScheduledStudies, 0, 'P2-R3-3 Live E2E: corrupted projection must fail closed uniformly in RecommendNextResearchAxis (research-agent)');
+  assert.equal(recAfterCorruptOp.totalScheduledStudies, 0, 'P2-R3-3 Live E2E: corrupted projection must fail closed uniformly in RecommendNextResearchAxis (operator)');
+  assert.deepEqual(recAfterCorruptResearch.recalledFeedbackIds, []);
+  assert.deepEqual(recAfterCorruptOp.recalledFeedbackIds, []);
   assert.deepEqual(recAfterCorruptResearch.recalledDirectiveIds, [], 'Round-7 P1-2 Live E2E: corrupted projection must quarantine directives fail-closed');
   assert.deepEqual(recAfterCorruptOp.recalledDirectiveIds, [], 'Round-7 P1-2 Live E2E (operator): corrupted projection must quarantine directives fail-closed');
+  assert.equal(dirAfterCorruptResearch.eligibleCount, 0, 'P2-R3-3 Live E2E: corrupted projection must fail closed uniformly in ListEligibleResearchDirectives');
+  assert.equal(knAfterCorruptResearch.similarHypotheses.length, 0, 'P2-R3-3 Live E2E: corrupted projection must fail closed uniformly in QueryResearchKnowledgeNetwork');
+  assert.deepEqual(knAfterCorruptResearch.researchGuidance.requiredDirectives, []);
 });
 
 test('MondayV3 P1 Research Knowledge Network: Isolated Docker E2E proof, with/without recall diff, idempotency, MAC/containment invariance, PIT time-travel, and zero-taint write regression', { timeout: 420_000 }, async () => {
@@ -1981,6 +1988,8 @@ test('MondayV3 P1 Research Knowledge Network: Isolated Docker E2E proof, with/wi
     assert.equal(proof.negativeAndInvarianceProofs.pitAsOfTimeTravel.cross3EntrypointBoundaryRefreshConsistentAtHistoricalAsOf, true);
     assert.equal(proof.negativeAndInvarianceProofs.pitAsOfTimeTravel.cross3EntrypointBoundaryExpiryFailClosedAtPastAndCurrentAsOf, true);
     assert.equal(proof.negativeAndInvarianceProofs.pitAsOfTimeTravel.malformedAsOfRejectedAcrossAll3EntrypointsAndRunners, true);
+    assert.equal(proof.negativeAndInvarianceProofs.pitAsOfTimeTravel.explicitNullAsOfRejectedAcrossAll3EntrypointsAndRunners, true);
+    assert.equal(proof.negativeAndInvarianceProofs.pitAsOfTimeTravel.standaloneReportPendingDecisionInvarianceAndPositiveCaseVerified, true);
     assert.equal(proof.negativeAndInvarianceProofs.pitAsOfTimeTravel.monotonicTimeTravelCleanFutureAdmittedAtLaterAsOf, true);
     assert.equal(proof.negativeAndInvarianceProofs.syntheticIsolationProof.historicalVerifiedTradesUnchangedAt91, true);
     assert.equal(proof.negativeAndInvarianceProofs.syntheticIsolationProof.epistemicUncertaintyUnchangedAfterSyntheticInjection, true);
