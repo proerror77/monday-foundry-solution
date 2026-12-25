@@ -1437,10 +1437,10 @@ test('Factor covariance, per-symbol spread/impact cost, DSR sample-exposure gate
 
   // 1. MondayV3 InspectHoldoutWindow computes cumulative cross-study sample exposure and expected max null Sharpe
   const splitRows = [
-    { ref: { id: 'sp:r28:hold' }, properties: { studyRef: 'gov:study:r28', role: 'sealed_holdout', rangeFrom: '2026-12-08T00:00:00Z', rangeTo: '2026-12-15T00:00:00Z', frozen: true } },
-    { ref: { id: 'sp:r10:val' }, properties: { studyRef: 'gov:study:r10', role: 'validation', rangeFrom: '2026-09-01T00:00:00Z', rangeTo: '2026-11-30T00:00:00Z', frozen: false } },
-    { ref: { id: 'sp:r28:val' }, properties: { studyRef: 'gov:study:r28', role: 'validation', rangeFrom: '2026-09-01T00:00:00Z', rangeTo: '2026-11-30T00:00:00Z', frozen: false } },
-    { ref: { id: 'sp:r36:val' }, properties: { studyRef: 'gov:study:r36', role: 'validation', rangeFrom: '2026-10-01T00:00:00Z', rangeTo: '2026-11-30T00:00:00Z', frozen: false } },
+    { ref: { id: 'sp:r28:hold' }, properties: { studyRef: 'gov:study:r28', datasetFamily: 'monday.r28_xs_synthetic.v1', role: 'sealed_holdout', rangeFrom: '2026-12-08T00:00:00Z', rangeTo: '2026-12-15T00:00:00Z', frozen: true } },
+    { ref: { id: 'sp:r10:val' }, properties: { studyRef: 'gov:study:r10', datasetFamily: 'monday.r28_xs_synthetic.v1', role: 'validation', rangeFrom: '2026-09-01T00:00:00Z', rangeTo: '2026-11-30T00:00:00Z', frozen: false } },
+    { ref: { id: 'sp:r28:val' }, properties: { studyRef: 'gov:study:r28', datasetFamily: 'monday.r28_xs_synthetic.v1', role: 'validation', rangeFrom: '2026-09-01T00:00:00Z', rangeTo: '2026-11-30T00:00:00Z', frozen: false } },
+    { ref: { id: 'sp:r36:val' }, properties: { studyRef: 'gov:study:r36', datasetFamily: 'monday.r28_xs_synthetic.v1', role: 'validation', rangeFrom: '2026-10-01T00:00:00Z', rangeTo: '2026-11-30T00:00:00Z', frozen: false } },
   ];
   const evalRows = [
     { ref: { id: 'ev:1' }, properties: { studyRef: 'gov:study:r10', splitRef: 'sp:r10:val' } },
@@ -1459,7 +1459,7 @@ test('Factor covariance, per-symbol spread/impact cost, DSR sample-exposure gate
     },
   };
   const winInfo = await v3Queries.InspectHoldoutWindow(
-    { study: { id: 'gov:study:r28' }, rangeFrom: '2026-09-15T00:00:00Z', rangeTo: '2026-11-15T00:00:00Z' },
+    { study: { id: 'gov:study:r28' }, datasetFamily: 'monday.r28_xs_synthetic.v1', rangeFrom: '2026-09-15T00:00:00Z', rangeTo: '2026-11-15T00:00:00Z' },
     { objects },
   );
   assert.equal(winInfo.holdoutBlocked, false);

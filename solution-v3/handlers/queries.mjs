@@ -60,14 +60,19 @@ const QUARANTINED_SPLIT_IDS_QUERY = new Set([
   'src:split:funding-outerloop-20261224t014550z:inner-dev',
   'src:split:funding-outerloop-20261225t014602z:inner-dev',
   'src:split:r31-oos-30d-nov',
+  'src:split:r31-val-30d-oct',
+  'src:split:r31-inner-dev-dec1-7',
 ]);
 const HISTORICAL_CONTAMINATED_WINDOWS_QUERY = [
   { splitId: 'src:split:funding-outerloop-20261224t014550z:inner-dev', datasetFamily: 'monday.funding_lake.v1', rangeFrom: '2026-12-20T21:43:56.103Z', rangeTo: '2026-12-22T07:43:56.103Z' },
   { splitId: 'src:split:funding-outerloop-20261225t014602z:inner-dev', datasetFamily: 'monday.funding_lake.v1', rangeFrom: '2026-12-21T09:43:49.109Z', rangeTo: '2026-12-23T01:43:49.109Z' },
   { splitId: 'src:split:r31-oos-30d-nov', datasetFamily: 'monday.bybit_1m_183d.v1', rangeFrom: '2026-11-01T00:00:00.000Z', rangeTo: '2026-11-30T22:55:00.000Z' },
+  { splitId: 'src:split:r31-val-30d-oct', datasetFamily: 'monday.bybit_1m_183d.v1', rangeFrom: '2026-09-30T00:00:00.000Z', rangeTo: '2026-10-31T00:00:00.000Z' },
+  { splitId: 'src:split:r31-inner-dev-dec1-7', datasetFamily: 'monday.bybit_1m_dec1_7.v1', rangeFrom: '2026-12-01T00:00:00.000Z', rangeTo: '2026-12-07T14:00:00.000Z' },
 ];
-const CONTAMINATED_REFS_RE_QUERY = /(?:funding-outerloop-20261224t014550z|funding-outerloop-20261225t014602z|funding-carry-outerloop-20261224t014550z|funding-carry-outerloop-20261225t014602z|r31-oos-30d-nov)/i;
+const CONTAMINATED_REFS_RE_QUERY = /(?:funding-outerloop-20261224t014550z|funding-outerloop-20261225t014602z|funding-carry-outerloop-20261224t014550z|funding-carry-outerloop-20261225t014602z|r31-oos-30d-nov|r31-val-30d-oct|r31-inner-dev-dec1-7)/i;
 const SEALED_OR_RESTRICTED_LEAK_RE_QUERY = /(?:independentHoldoutSummary|sealed-holdout|SEALED_HOLDOUT|FOLD_VALIDATION|deltaVsControlBps|independent_val|独立盲测[\s\S]{0,80}(?:差值=|bps)|较无引导对照组差值)/i;
+const PROTECTED_SPLIT_ROLES_QUERY = new Set(['holdout', 'sealed_holdout', 'validation']);
 
 function hasRestrictedMarkingQuery(props) {
   const marks = Array.isArray(props?.markings) ? props.markings : [];
@@ -78,26 +83,32 @@ function hasRestrictedMarkingQuery(props) {
 function verifyEvaluationCostIdentityQuery(metrics, costBreakdown) {
   if (!metrics || typeof metrics !== 'object') return false;
   if (metrics.grossAccountingBasis !== 'pre_all_costs') return true;
-  if (costBreakdown?.coverage !== 'complete') return true;
+  // Fail closed: pre_all_costs REQUIRES a complete costBreakdown!
+  if (!costBreakdown || typeof costBreakdown !== 'object' || costBreakdown.coverage !== 'complete') return false;
   const gross = metrics.grossReturnBps;
   const net = metrics.netReturnBps;
   const total = costBreakdown.totalCostBps;
-  if (!Number.isFinite(gross) || !Number.isFinite(net) || !Number.isFinite(total)) return false;
+  if (typeof gross !== 'number' || typeof net !== 'number' || typeof total !== 'number'
+    || !Number.isFinite(gross) || !Number.isFinite(net) || !Number.isFinite(total)) return false;
   if (Math.abs(gross - total - net) > COST_IDENTITY_EPSILON_BPS_QUERY) return false;
-  const components = [
-    costBreakdown.venueFeeBps ?? 0,
-    costBreakdown.slippageBps ?? 0,
-    costBreakdown.networkFeeBps ?? 0,
-    costBreakdown.rebalanceAmortizedBps ?? 0,
-    costBreakdown.financingBps ?? 0,
-  ];
-  if (components.some((v) => !Number.isFinite(v))) return false;
-  const componentSum = components.reduce((acc, v) => acc + v, 0);
+  const nonNegativeFields = ['venueFeeBps', 'slippageBps', 'networkFeeBps', 'rebalanceAmortizedBps'];
+  let componentSum = 0;
+  for (const key of nonNegativeFields) {
+    const raw = costBreakdown[key];
+    if (raw === undefined) continue;
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return false;
+    componentSum += raw;
+  }
+  if (costBreakdown.financingBps !== undefined) {
+    if (typeof costBreakdown.financingBps !== 'number' || !Number.isFinite(costBreakdown.financingBps)) return false;
+    componentSum += costBreakdown.financingBps;
+  }
   if (Math.abs(componentSum - total) > COST_IDENTITY_EPSILON_BPS_QUERY) return false;
   if (metrics.realizedSlippageBps !== undefined && metrics.realizedSlippageBps !== null) {
     const realizedSlip = metrics.realizedSlippageBps;
     const cbSlip = costBreakdown.slippageBps ?? 0;
-    if (!Number.isFinite(realizedSlip) || Math.abs(realizedSlip - cbSlip) > COST_IDENTITY_EPSILON_BPS_QUERY) {
+    if (typeof realizedSlip !== 'number' || !Number.isFinite(realizedSlip) || realizedSlip < 0
+      || Math.abs(realizedSlip - cbSlip) > COST_IDENTITY_EPSILON_BPS_QUERY) {
       return false;
     }
   }
@@ -138,10 +149,12 @@ function splitWindowViolatesHoldoutQuery(
     if (excludeSplitId && sid === excludeSplitId) continue;
     const p = sp.properties ?? {};
     const candFamily = p.datasetFamily ?? studyFamilyById.get(p.studyRef) ?? null;
-    const isHoldout = ['holdout', 'sealed_holdout'].includes(p.role) && p.frozen !== false;
+    const isProtectedRole = PROTECTED_SPLIT_ROLES_QUERY.has(p.role) && p.frozen !== false;
+    const isMarkedRestricted = hasRestrictedMarkingQuery(p);
+    const isProtected = isProtectedRole || isMarkedRestricted;
     const isContaminated = checkContaminated && QUARANTINED_SPLIT_IDS_QUERY.has(sid);
-    if (!isHoldout && !isContaminated) continue;
-    if (checkWindow(p.rangeFrom, p.rangeTo, candFamily, isHoldout)) return true;
+    if (!isProtected && !isContaminated) continue;
+    if (checkWindow(p.rangeFrom, p.rangeTo, candFamily, isProtected)) return true;
   }
   if (checkContaminated) {
     for (const cw of HISTORICAL_CONTAMINATED_WINDOWS_QUERY) {
@@ -173,7 +186,12 @@ function classifyResearchSplitEligibilityQuery(splitId, expectedStudyRef, splitB
   if (expectedStudyRef && sp.studyRef && sp.studyRef !== expectedStudyRef) {
     return { permitted: false, reason: 'split_study_mismatch', role: sp.role };
   }
-  const effFamily = sp.datasetFamily ?? studyFamilyById.get(sp.studyRef ?? expectedStudyRef) ?? null;
+  const rawFamily = sp.datasetFamily ?? studyFamilyById.get(sp.studyRef ?? expectedStudyRef) ?? null;
+  const effFamily = typeof rawFamily === 'string' && rawFamily.trim() ? rawFamily.trim() : null;
+  // Fail closed on unknown-source splits missing datasetFamily!
+  if (!effFamily) {
+    return { permitted: false, reason: 'missing_dataset_family', role: sp.role };
+  }
   if (splitWindowViolatesHoldoutQuery(sp.rangeFrom, sp.rangeTo, effFamily, allSplits, studyFamilyById, {
     purgeGapSeconds: DEFAULT_PURGE_GAP_SECONDS_QUERY,
     excludeSplitId: splitId,
@@ -264,8 +282,14 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
         rejectedStudies.push({ studyId: sid, reason: 'study_has_no_permitted_train_or_inner_dev_split' });
         continue;
       }
-    } else if (p.periodFrom && p.periodTo) {
-      if (splitWindowViolatesHoldoutQuery(p.periodFrom, p.periodTo, p.datasetFamily ?? null, allSplits, studyFamilyById, {
+    } else {
+      // Unsplit Study MUST declare a valid non-overlapping (datasetFamily, periodFrom, periodTo) to enter Bandit scheduling!
+      const dsFam = typeof p.datasetFamily === 'string' && p.datasetFamily.trim() ? p.datasetFamily.trim() : null;
+      if (!dsFam || !p.periodFrom || !p.periodTo) {
+        rejectedStudies.push({ studyId: sid, reason: 'missing_splits_and_valid_dataset_window' });
+        continue;
+      }
+      if (splitWindowViolatesHoldoutQuery(p.periodFrom, p.periodTo, dsFam, allSplits, studyFamilyById, {
         purgeGapSeconds: DEFAULT_PURGE_GAP_SECONDS_QUERY,
         checkContaminated: true,
       })) {
@@ -325,8 +349,9 @@ async function collectPermittedResearchFeedbackQuery(objects, { paradigm = null,
       rejectedReports.push({ reportId: eid, reason: splitVerdict.reason });
       continue;
     }
-    if (!verifyEvaluationCostIdentityQuery(ep.metrics, ep.costBreakdown)) {
-      rejectedReports.push({ reportId: eid, reason: 'cost_identity_mismatch' });
+    // Strict P0 cost gate: ONLY pre_all_costs reports with complete verified costBreakdown may enter recall or Bandit stats!
+    if (ep.metrics?.grossAccountingBasis !== 'pre_all_costs' || !verifyEvaluationCostIdentityQuery(ep.metrics, ep.costBreakdown)) {
+      rejectedReports.push({ reportId: eid, reason: 'cost_identity_not_pre_all_costs_or_incomplete' });
       continue;
     }
     eligibleReports.push({ report: ev, reportId: eid, splitRole: splitVerdict.role, study: eligibleStudyById.get(ep.studyRef) });
@@ -1911,10 +1936,11 @@ export const queries = {
   }),
 
   InspectHoldoutWindow: scenarioSafe(async ({ study, rangeFrom, rangeTo, datasetFamily, purgeGapSeconds = 28800 }, { objects }) => {
+    const studyId = study?.id ?? null;
     const [studyDoc, allStudies, splits, allSplits, allEvaluations] = await Promise.all([
-      typeof objects?.read === 'function' ? tryRead(objects, { type: 'Study', id: study.id }) : Promise.resolve(null),
+      (studyId && typeof objects?.read === 'function') ? tryRead(objects, { type: 'Study', id: studyId }) : Promise.resolve(null),
       queryAll(objects, { type: 'Study' }),
-      queryAll(objects, { type: 'ValidationSplit', where: { studyRef: study.id } }),
+      studyId ? queryAll(objects, { type: 'ValidationSplit', where: { studyRef: studyId } }) : Promise.resolve([]),
       queryAll(objects, { type: 'ValidationSplit' }),
       queryAll(objects, { type: 'EvaluationReport' }),
     ]);
@@ -1951,7 +1977,9 @@ export const queries = {
     const overlappingHoldouts = [];
     for (const s of allSplits) {
       const sp = s.properties ?? {};
-      if (!['holdout', 'sealed_holdout'].includes(sp.role)) continue;
+      const isProtectedRole = PROTECTED_SPLIT_ROLES_QUERY.has(sp.role);
+      const isMarkedRestricted = hasRestrictedMarkingQuery(sp);
+      if (!isProtectedRole && !isMarkedRestricted) continue;
       const candFamily = sp.datasetFamily ?? studyFamilyById.get(sp.studyRef) ?? null;
       if (!familyApplies(candFamily)) continue;
       const fMs = Date.parse(sp.rangeFrom);
@@ -1967,21 +1995,16 @@ export const queries = {
           role: sp.role,
           rangeFrom: sp.rangeFrom,
           rangeTo: sp.rangeTo,
-          frozen: sp.frozen,
+          frozen: isMarkedRestricted ? true : sp.frozen,
           violationKind: directOverlap ? 'temporal_overlap' : 'purge_gap_violation',
           gapSeconds: Math.max(0, Math.floor(gapMs / 1000)),
         });
       }
     }
 
-    // Also flag overlaps against historically contaminated non-holdout windows (R3/R4 inner_dev, r31-oos-30d-nov)
-    const contaminatedWindowsQuery = [
-      { splitId: 'src:split:funding-outerloop-20261224t014550z:inner-dev', datasetFamily: 'monday.funding_lake.v1', rangeFrom: '2026-12-20T21:43:56.103Z', rangeTo: '2026-12-22T07:43:56.103Z' },
-      { splitId: 'src:split:funding-outerloop-20261225t014602z:inner-dev', datasetFamily: 'monday.funding_lake.v1', rangeFrom: '2026-12-21T09:43:49.109Z', rangeTo: '2026-12-23T01:43:49.109Z' },
-      { splitId: 'src:split:r31-oos-30d-nov', datasetFamily: 'monday.bybit_1m_183d.v1', rangeFrom: '2026-11-01T00:00:00.000Z', rangeTo: '2026-11-30T22:55:00.000Z' },
-    ];
-    const contaminatedWindowOverlaps = contaminatedWindowsQuery.filter(
-      (cw) => (effectiveFamily && effectiveFamily === cw.datasetFamily) && overlaps(cw.rangeFrom, cw.rangeTo),
+    // Also flag overlaps against historically contaminated & FOLD_VALIDATION windows (fail-closed via familyApplies!)
+    const contaminatedWindowOverlaps = HISTORICAL_CONTAMINATED_WINDOWS_QUERY.filter(
+      (cw) => familyApplies(cw.datasetFamily) && overlaps(cw.rangeFrom, cw.rangeTo),
     );
 
     // Build dataset/snapshot lineage index per study so unrelated datasets (e.g. NBA vs CEX) never cross-contaminate exposure
@@ -2643,12 +2666,14 @@ export const queries = {
         reason: 'Domain mismatch: research_evaluation decision must be evaluated by EvaluateResearchDecisionOutcome, not EvaluateTradingDecisionOutcome',
       };
     }
-    if (op.observationDomain === 'research_evaluation') {
+    const hasResearchObsLinkage = Boolean(op.studyRef || op.evaluationReportRef || op.splitRef)
+      && !op.mandateRef && !op.telemetryRef;
+    if (op.observationDomain === 'research_evaluation' || (!op.observationDomain && hasResearchObsLinkage)) {
       return {
         assessment: 'insufficient',
         rejected: true,
         domain: 'trading_pnl',
-        reason: 'Domain mismatch: trading_pnl decision cannot be verified by a research_evaluation observation',
+        reason: 'Domain mismatch: trading_pnl decision cannot be verified by a research_evaluation or research-linked observation',
       };
     }
     const expected = dp.judgment?.expectedMetrics ?? {};

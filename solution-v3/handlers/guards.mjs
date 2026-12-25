@@ -133,13 +133,29 @@ const HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD = new Set([
   'src:split:funding-outerloop-20261224t014550z:inner-dev',
   'src:split:funding-outerloop-20261225t014602z:inner-dev',
   'src:split:r31-oos-30d-nov',
+  'src:split:r31-val-30d-oct',
+  'src:split:r31-inner-dev-dec1-7',
 ]);
 const HISTORICAL_CONTAMINATED_WINDOWS_GUARD = [
   { splitId: 'src:split:funding-outerloop-20261224t014550z:inner-dev', datasetFamily: 'monday.funding_lake.v1', rangeFrom: '2026-12-20T21:43:56.103Z', rangeTo: '2026-12-22T07:43:56.103Z' },
   { splitId: 'src:split:funding-outerloop-20261225t014602z:inner-dev', datasetFamily: 'monday.funding_lake.v1', rangeFrom: '2026-12-21T09:43:49.109Z', rangeTo: '2026-12-23T01:43:49.109Z' },
   { splitId: 'src:split:r31-oos-30d-nov', datasetFamily: 'monday.bybit_1m_183d.v1', rangeFrom: '2026-11-01T00:00:00.000Z', rangeTo: '2026-11-30T22:55:00.000Z' },
+  { splitId: 'src:split:r31-val-30d-oct', datasetFamily: 'monday.bybit_1m_183d.v1', rangeFrom: '2026-09-30T00:00:00.000Z', rangeTo: '2026-10-31T00:00:00.000Z' },
+  { splitId: 'src:split:r31-inner-dev-dec1-7', datasetFamily: 'monday.bybit_1m_dec1_7.v1', rangeFrom: '2026-12-01T00:00:00.000Z', rangeTo: '2026-12-07T14:00:00.000Z' },
 ];
-const SEALED_LEAKAGE_TEXT_RE_GUARD = /(?:independentHoldoutSummary|sealed-holdout|SEALED_HOLDOUT|deltaVsControlBps|独立盲测[\s\S]{0,80}(?:差值=|bps)|较无引导对照组差值)/i;
+const QUARANTINED_DIRECTIVE_IDS_GUARD = new Set([
+  'gov:dir:funding-outerloop-20261223t063011z',
+  'gov:dir:funding-outerloop-20261225t014602z',
+]);
+const CONTAMINATED_REFS_RE_GUARD = /(?:funding-outerloop-20261224t014550z|funding-outerloop-20261225t014602z|funding-carry-outerloop-20261224t014550z|funding-carry-outerloop-20261225t014602z|r31-oos-30d-nov|r31-val-30d-oct|r31-inner-dev-dec1-7)/i;
+const SEALED_LEAKAGE_TEXT_RE_GUARD = /(?:independentHoldoutSummary|sealed-holdout|SEALED_HOLDOUT|FOLD_VALIDATION|deltaVsControlBps|independent_val|独立盲测[\s\S]{0,80}(?:差值=|bps)|较无引导对照组差值)/i;
+const PROTECTED_SPLIT_ROLES_GUARD = new Set(['holdout', 'sealed_holdout', 'validation']);
+
+function hasRestrictedMarkingGuard(props) {
+  const marks = Array.isArray(props?.markings) ? props.markings : [];
+  const comps = Array.isArray(props?.dataClassification?.compartments) ? props.dataClassification.compartments : [];
+  return marks.some((m) => RESTRICTED_MARKINGS_GUARD.has(m)) || comps.some((c) => RESTRICTED_MARKINGS_GUARD.has(c));
+}
 
 function splitWindowViolatesHoldoutGuard(
   reqFromIso,
@@ -178,10 +194,12 @@ function splitWindowViolatesHoldoutGuard(
     if (excludeSplitId && sid === excludeSplitId) continue;
     const p = sp.properties ?? {};
     const candFamily = p.datasetFamily ?? studyFamilyById.get(p.studyRef) ?? null;
-    const isHoldout = ['holdout', 'sealed_holdout'].includes(p.role) && p.frozen !== false;
+    const isProtectedRole = PROTECTED_SPLIT_ROLES_GUARD.has(p.role) && p.frozen !== false;
+    const isMarkedRestricted = hasRestrictedMarkingGuard(p);
+    const isProtected = isProtectedRole || isMarkedRestricted;
     const isContaminated = checkContaminated && HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(sid);
-    if (!isHoldout && !isContaminated) continue;
-    if (checkWindow(p.rangeFrom, p.rangeTo, candFamily, isHoldout)) {
+    if (!isProtected && !isContaminated) continue;
+    if (checkWindow(p.rangeFrom, p.rangeTo, candFamily, isProtected)) {
       return true;
     }
   }
@@ -199,32 +217,43 @@ function splitWindowViolatesHoldoutGuard(
 function verifyEvaluationCostIdentityGuard(metrics, costBreakdown) {
   if (!metrics || typeof metrics !== 'object') return false;
   if (metrics.grossAccountingBasis !== 'pre_all_costs') return true;
-  if (costBreakdown?.coverage !== 'complete') return true;
+  // Fail closed: pre_all_costs REQUIRES a complete costBreakdown!
+  if (!costBreakdown || typeof costBreakdown !== 'object' || costBreakdown.coverage !== 'complete') {
+    return false;
+  }
   const gross = metrics.grossReturnBps;
   const net = metrics.netReturnBps;
   const total = costBreakdown.totalCostBps;
-  if (!Number.isFinite(gross) || !Number.isFinite(net) || !Number.isFinite(total)) {
+  if (typeof gross !== 'number' || typeof net !== 'number' || typeof total !== 'number'
+    || !Number.isFinite(gross) || !Number.isFinite(net) || !Number.isFinite(total)) {
     return false;
   }
   if (Math.abs(gross - total - net) > COST_IDENTITY_EPSILON_BPS_GUARD) {
     return false;
   }
-  const components = [
-    costBreakdown.venueFeeBps ?? 0,
-    costBreakdown.slippageBps ?? 0,
-    costBreakdown.networkFeeBps ?? 0,
-    costBreakdown.rebalanceAmortizedBps ?? 0,
-    costBreakdown.financingBps ?? 0,
-  ];
-  if (components.some((v) => !Number.isFinite(v))) return false;
-  const componentSum = components.reduce((acc, v) => acc + v, 0);
+  // Enforce ExecutionCostBreakdown schema minimum: 0 on non-negative friction components
+  const nonNegativeFields = ['venueFeeBps', 'slippageBps', 'networkFeeBps', 'rebalanceAmortizedBps'];
+  let componentSum = 0;
+  for (const key of nonNegativeFields) {
+    const raw = costBreakdown[key];
+    if (raw === undefined) continue;
+    if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return false;
+    componentSum += raw;
+  }
+  if (costBreakdown.financingBps !== undefined) {
+    if (typeof costBreakdown.financingBps !== 'number' || !Number.isFinite(costBreakdown.financingBps)) {
+      return false;
+    }
+    componentSum += costBreakdown.financingBps;
+  }
   if (Math.abs(componentSum - total) > COST_IDENTITY_EPSILON_BPS_GUARD) {
     return false;
   }
   if (metrics.realizedSlippageBps !== undefined && metrics.realizedSlippageBps !== null) {
     const realizedSlip = metrics.realizedSlippageBps;
     const cbSlip = costBreakdown.slippageBps ?? 0;
-    if (!Number.isFinite(realizedSlip) || Math.abs(realizedSlip - cbSlip) > COST_IDENTITY_EPSILON_BPS_GUARD) {
+    if (typeof realizedSlip !== 'number' || !Number.isFinite(realizedSlip) || realizedSlip < 0
+      || Math.abs(realizedSlip - cbSlip) > COST_IDENTITY_EPSILON_BPS_GUARD) {
       return false;
     }
   }
@@ -585,12 +614,13 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       const c = sortedUniqueStringsGuard(dataClassification?.compartments);
       if (m.length !== c.length || m.some((v, idx) => v !== c[idx])) return false;
 
-      // Fail closed if an unmarked directive embeds sealed-holdout leakage payloads or cites a SEALED_HOLDOUT report/split
-      if (!m.includes('SEALED_HOLDOUT')) {
-        const combinedText = [title, scope, summary, falsifiedClaim]
+      // Fail closed if an unmarked directive embeds sealed/restricted leakage payloads or cites restricted/contaminated splits or reports
+      if (m.length === 0) {
+        if (QUARANTINED_DIRECTIVE_IDS_GUARD.has(directiveId)) return false;
+        const combinedText = [directiveId, title, scope, summary, falsifiedClaim]
           .filter((v) => typeof v === 'string' && v.length > 0)
           .join('\n');
-        if (combinedText && SEALED_LEAKAGE_TEXT_RE_GUARD.test(combinedText)) {
+        if (combinedText && (SEALED_LEAKAGE_TEXT_RE_GUARD.test(combinedText) || CONTAMINATED_REFS_RE_GUARD.test(combinedText))) {
           return false;
         }
         if (combinedText && context?.objects) {
@@ -598,20 +628,23 @@ export function createGuards({ machineryTransitions = {} } = {}) {
             queryAll(context.objects, { type: 'EvaluationReport' }),
             queryAll(context.objects, { type: 'ValidationSplit' }),
           ]);
-          for (const ev of evals) {
-            const ep = ev.properties ?? {};
-            const eid = ev.ref?.id ?? ep.reportId;
-            const isSealed = (ep.markings ?? []).includes('SEALED_HOLDOUT')
-              || (ep.dataClassification?.compartments ?? []).includes('SEALED_HOLDOUT');
-            if (isSealed && eid && combinedText.includes(eid)) return false;
-          }
+          const splitById = new Map(splits.map((sp) => [sp.ref?.id ?? sp.properties?.splitId, sp]));
           for (const sp of splits) {
             const spp = sp.properties ?? {};
             const sid = sp.ref?.id ?? spp.splitId;
-            const isSealed = spp.role === 'sealed_holdout'
-              || (spp.markings ?? []).includes('SEALED_HOLDOUT')
-              || (spp.dataClassification?.compartments ?? []).includes('SEALED_HOLDOUT');
-            if (isSealed && sid && combinedText.includes(sid)) return false;
+            const isRestrictedSplit = !PERMITTED_RESEARCH_SPLIT_ROLES_GUARD.has(spp.role)
+              || hasRestrictedMarkingGuard(spp)
+              || HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(sid);
+            if (isRestrictedSplit && sid && combinedText.includes(sid)) return false;
+          }
+          for (const ev of evals) {
+            const ep = ev.properties ?? {};
+            const eid = ev.ref?.id ?? ep.reportId;
+            const linkedSp = ep.splitRef ? splitById.get(ep.splitRef)?.properties : null;
+            const isRestrictedEval = hasRestrictedMarkingGuard(ep)
+              || (ep.splitRef && HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(ep.splitRef))
+              || (linkedSp && (!PERMITTED_RESEARCH_SPLIT_ROLES_GUARD.has(linkedSp.role) || hasRestrictedMarkingGuard(linkedSp)));
+            if (isRestrictedEval && eid && combinedText.includes(eid)) return false;
           }
         }
       }
@@ -810,8 +843,27 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       // 2. Unconditional no-self-reference rule for BOTH baseline anchors and challengers
       if (baselineProgramRef && baselineProgramRef === programId) return false;
 
-      // 3. Baseline anchors must NOT bind a conflicting baselineProgramRef
-      if (isBaselineAnchor === true && baselineProgramRef) return false;
+      // 3. Baseline anchors must NOT bind a conflicting baselineProgramRef AND cannot duplicate an existing comparable anchor
+      if (isBaselineAnchor === true) {
+        if (baselineProgramRef) return false;
+        const existingPrograms = await queryAll(objects, { type: 'PlaybookProgram' });
+        const reqFamily = typeof strategyFamily === 'string' && strategyFamily.trim() ? strategyFamily.trim() : null;
+        for (const existing of existingPrograms) {
+          const pid = existing.ref?.id ?? existing.properties?.programId;
+          if (!pid || pid === programId) continue;
+          const ep = existing.properties ?? {};
+          const isExistingAnchor = ep.isBaselineAnchor === true || !ep.baselineProgramRef;
+          if (!isExistingAnchor) continue;
+          const sameStudy = Boolean(studyRef && ep.studyRef && ep.studyRef === studyRef);
+          if (sameStudy) return false;
+          const sameParadigm = Boolean(paradigm && ep.paradigm && ep.paradigm === paradigm);
+          if (sameParadigm) {
+            const existFamily = typeof ep.strategyFamily === 'string' && ep.strategyFamily.trim() ? ep.strategyFamily.trim() : null;
+            // Fail closed if same (paradigm, strategyFamily) OR if either side omits strategyFamily within the same paradigm
+            if (!reqFamily || !existFamily || reqFamily === existFamily) return false;
+          }
+        }
+      }
 
       let studyDoc = null;
       if (studyRef) {
@@ -911,24 +963,47 @@ export function createGuards({ machineryTransitions = {} } = {}) {
   async ProgramAddressesActiveDirectives({ addressedDirectiveRefs }, { objects }) {
     const addressed = new Set(addressedDirectiveRefs ?? []);
     // Push array exclusion into SQL filter so principals holding SEALED_HOLDOUT do not taint unmarked programs.
-    const all = await queryAll(objects, {
-      type: 'LearningDirective',
-      where: { status: 'active' },
-      filter: {
-        op: 'all',
-        predicates: [
-          { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'SEALED_HOLDOUT' } },
-          { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'FOLD_VALIDATION' } },
-        ],
-      },
-    });
-    const unmarkedActive = all.filter((item) => {
+    const unmarkedFilter = {
+      op: 'all',
+      predicates: [
+        { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'SEALED_HOLDOUT' } },
+        { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'FOLD_VALIDATION' } },
+      ],
+    };
+    const [allDirectives, unmarkedSplits] = await Promise.all([
+      queryAll(objects, {
+        type: 'LearningDirective',
+        where: { status: 'active' },
+        filter: unmarkedFilter,
+      }),
+      queryAll(objects, {
+        type: 'ValidationSplit',
+        filter: unmarkedFilter,
+      }),
+    ]);
+    const restrictedUnmarkedSplitIds = [];
+    for (const sp of unmarkedSplits) {
+      const p = sp.properties ?? {};
+      const sid = sp.ref?.id ?? p.splitId;
+      if (!sid) continue;
+      if (!PERMITTED_RESEARCH_SPLIT_ROLES_GUARD.has(p.role) || hasRestrictedMarkingGuard(p) || HISTORICAL_CONTAMINATED_SPLIT_IDS_GUARD.has(sid)) {
+        restrictedUnmarkedSplitIds.push(sid);
+      }
+    }
+    const eligibleActive = allDirectives.filter((item) => {
       const p = item.properties ?? item;
+      const id = item.ref?.id ?? p.directiveId;
       const marks = p.markings ?? [];
       const comps = p.dataClassification?.compartments ?? [];
-      return marks.length === 0 && comps.length === 0;
+      if (marks.length > 0 || comps.length > 0) return false;
+      // Parity with ListEligibleResearchDirectives: never require addressing quarantined/leaked directives!
+      if (QUARANTINED_DIRECTIVE_IDS_GUARD.has(id)) return false;
+      const blob = [id, p.title, p.scope, p.summary, p.falsifiedClaim].filter(Boolean).join('\n');
+      if (CONTAMINATED_REFS_RE_GUARD.test(blob) || SEALED_LEAKAGE_TEXT_RE_GUARD.test(blob)) return false;
+      if (restrictedUnmarkedSplitIds.some((sid) => sid.length >= 6 && blob.includes(sid))) return false;
+      return true;
     });
-    return unmarkedActive.every((item) => addressed.has(item.ref?.id ?? item.properties?.directiveId));
+    return eligibleActive.every((item) => addressed.has(item.ref?.id ?? item.properties?.directiveId));
   },
 
   async MandateApprovalIsEligible({ mandate }, { objects, principal }) {
@@ -1140,12 +1215,14 @@ export function createGuards({ machineryTransitions = {} } = {}) {
     const isTradingDecision = dp.decisionDomain === 'trading_pnl'
       || dp.decisionKind === 'MandatePromotionDecisionLoop'
       || dp.decisionKind === 'PortfolioRiskDecisionLoop';
+    const hasResearchObsLinkage = Boolean(op.studyRef || op.evaluationReportRef || op.splitRef)
+      && !op.mandateRef && !op.telemetryRef;
     const isResearchObs = op.observationDomain === 'research_evaluation';
     const isTradingObs = op.observationDomain === 'trading_pnl'
       || (!op.observationDomain && Boolean(op.mandateRef || op.telemetryRef) && !op.studyRef && !op.evaluationReportRef && !op.splitRef);
 
-    if (isTradingDecision && isResearchObs) return false;
-    if (!isResearchDecision && isResearchObs) return false;
+    if (isTradingDecision && (isResearchObs || (!op.observationDomain && hasResearchObsLinkage))) return false;
+    if (!isResearchDecision && (isResearchObs || (!op.observationDomain && hasResearchObsLinkage))) return false;
 
     if (isResearchDecision) {
       // Reject trading PnL / unlinked Paper observations fail-closed

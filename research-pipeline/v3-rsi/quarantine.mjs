@@ -191,12 +191,34 @@ export function assertNoContaminatedInputs({
   return { ok: true, eligibleDirectives: eligible, quarantinedDirectives: quarantined };
 }
 
-export function stripSealedLeakageFromLog(obj) {
-  if (!obj || typeof obj !== 'object') return obj;
-  const clone = structuredClone(obj);
-  delete clone.independentHoldoutSummary;
-  delete clone.deltaVsControlBps;
-  delete clone.sealedHoldoutDetail;
-  delete clone.holdoutWinnerMetrics;
-  return clone;
+const FORBIDDEN_LEAKAGE_LOG_KEYS = new Set([
+  'independentHoldoutSummary',
+  'deltaVsControlBps',
+  'sealedHoldoutDetail',
+  'holdoutWinnerMetrics',
+]);
+
+export function stripSealedLeakageFromLog(obj, { maxDepth = 64 } = {}) {
+  const seen = new WeakMap();
+  const walk = (value, depth) => {
+    if (value === null || typeof value !== 'object') return value;
+    if (seen.has(value)) return seen.get(value);
+    if (depth > maxDepth) return '[max_depth_exceeded]';
+    if (Array.isArray(value)) {
+      const out = [];
+      seen.set(value, out);
+      for (const item of value) {
+        out.push(walk(item, depth + 1));
+      }
+      return out;
+    }
+    const out = {};
+    seen.set(value, out);
+    for (const [key, val] of Object.entries(value)) {
+      if (FORBIDDEN_LEAKAGE_LOG_KEYS.has(key)) continue;
+      out[key] = walk(val, depth + 1);
+    }
+    return out;
+  };
+  return walk(obj, 0);
 }

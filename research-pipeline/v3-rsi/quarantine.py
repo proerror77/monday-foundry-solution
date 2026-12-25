@@ -133,6 +133,52 @@ def assert_no_contaminated_split_window(
         raise ValueError(f"Split window [{range_from} .. {range_to}] violates protected/contaminated window(s): {', '.join(violations)}")
 
 
+FORBIDDEN_LEAKAGE_LOG_KEYS = frozenset({
+    "independentHoldoutSummary",
+    "deltaVsControlBps",
+    "sealedHoldoutDetail",
+    "holdoutWinnerMetrics",
+})
+
+
+def strip_sealed_leakage_from_log(obj: Any, *, max_depth: int = 64) -> Any:
+    """Recursively strip forbidden sealed/holdout leakage keys across nested dicts/lists/tuples."""
+    seen: Dict[int, Any] = {}
+
+    def _walk(value: Any, depth: int) -> Any:
+        if not isinstance(value, (dict, list, tuple)):
+            return value
+        obj_id = id(value)
+        if obj_id in seen:
+            return seen[obj_id]
+        if depth > max_depth:
+            return "[max_depth_exceeded]"
+        if isinstance(value, list):
+            out_list: List[Any] = []
+            seen[obj_id] = out_list
+            for item in value:
+                out_list.append(_walk(item, depth + 1))
+            return out_list
+        if isinstance(value, tuple):
+            # Tuples are immutable; guard recursion via placeholder then replace.
+            placeholder: List[Any] = []
+            seen[obj_id] = placeholder
+            for item in value:
+                placeholder.append(_walk(item, depth + 1))
+            out_tuple = tuple(placeholder)
+            seen[obj_id] = out_tuple
+            return out_tuple
+        out_dict: Dict[Any, Any] = {}
+        seen[obj_id] = out_dict
+        for k, v in value.items():
+            if k in FORBIDDEN_LEAKAGE_LOG_KEYS:
+                continue
+            out_dict[k] = _walk(v, depth + 1)
+        return out_dict
+
+    return _walk(obj, 0)
+
+
 def assert_no_contaminated_log_payload(payload: Any) -> None:
     serialized = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
     if SEALED_LEAKAGE_RE.search(serialized) or CONTAMINATED_REF_RE.search(serialized):

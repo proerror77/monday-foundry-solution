@@ -1093,6 +1093,12 @@ export function createEdits({ domainRelations }) {
         const maxDd = typeof expected.maxDrawdownPct === 'number' ? expected.maxDrawdownPct : null;
         const actualDd = typeof actual.maxDrawdownPct === 'number' ? actual.maxDrawdownPct : null;
         if (assessment === 'supported') {
+          if (isResearchDecision) {
+            const evalDoc = await graph.read({ type: 'EvaluationReport', id: op.evaluationReportRef });
+            if (evalDoc.properties?.conclusion !== 'meets_objectives') {
+              throw new Error(`Fail-closed: cannot confirm research assessment=supported because EvaluationReport ${op.evaluationReportRef} conclusion is '${evalDoc.properties?.conclusion ?? 'unknown'}' (expected 'meets_objectives')`);
+            }
+          }
           if (minNetBps !== null && (actualNetBps === null || actualNetBps < minNetBps)) {
             throw new Error(`Fail-closed: cannot confirm assessment=supported because observed meanNetBps (${actualNetBps}) < expected minMeanNetBps (${minNetBps})`);
           }

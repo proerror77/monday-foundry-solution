@@ -8,6 +8,7 @@ from quarantine import (
     assert_no_contaminated_log_payload,
     assert_no_contaminated_split_window,
     filter_eligible_directives,
+    strip_sealed_leakage_from_log,
 )
 
 
@@ -83,6 +84,31 @@ class TestQuarantineAndFixedHoldoutEval(unittest.TestCase):
         with self.assertRaises(ValueError):
             assert_no_contaminated_log_payload("cycle log deltaVsControlBps=+15.0")
         assert_no_contaminated_log_payload({"studyId": "gov:study:clean", "innerDevNetBps": 4.2})
+
+    def test_strip_sealed_leakage_recursively_strips_nested_keys_and_cycles(self):
+        nested = {
+            "studyId": "gov:study:clean",
+            "independentHoldoutSummary": {"winner": "H5"},
+            "nested": {
+                "deltaVsControlBps": -4.5,
+                "arms": [
+                    {"name": "H5", "sealedHoldoutDetail": {"pnl": 10}, "innerDevBps": 38.1},
+                    {"name": "Arm0", "holdoutWinnerMetrics": {"sharpe": 2.1}, "innerDevBps": 12.0},
+                ],
+                "metaTuple": ({"deltaVsControlBps": 9.9, "ok": True},),
+            },
+        }
+        nested["selfRef"] = nested
+        cleaned = strip_sealed_leakage_from_log(nested)
+        self.assertNotIn("independentHoldoutSummary", cleaned)
+        self.assertNotIn("deltaVsControlBps", cleaned["nested"])
+        self.assertNotIn("sealedHoldoutDetail", cleaned["nested"]["arms"][0])
+        self.assertNotIn("holdoutWinnerMetrics", cleaned["nested"]["arms"][1])
+        self.assertEqual(cleaned["nested"]["arms"][0]["innerDevBps"], 38.1)
+        self.assertEqual(cleaned["nested"]["metaTuple"][0], {"ok": True})
+        self.assertIs(cleaned["selfRef"], cleaned)
+        # Original input must not be mutated
+        self.assertIn("deltaVsControlBps", nested["nested"])
 
     def test_contaminated_and_holdout_split_windows_rejected(self):
         # R3 inner_dev overlaps R1 sealed_holdout -> MUST raise

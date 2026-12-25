@@ -890,19 +890,33 @@ export async function runIsolatedP0FeedbackLoopProof({
     directivesAfterVerification,
   );
 
-  // Inject restricted splits (`validation`/`independent_val`, `holdout`, `sealed_holdout`, contaminated R3 `inner_dev`)
+  // Inject restricted splits (`validation`/`independent_val`, `holdout`, `sealed_holdout`, contaminated R3 `inner_dev`, missing-datasetFamily `inner_dev`)
   const restrictedSplits = [
     {
       key: 'src:split:p0-neg-independent-val',
       properties: {
         splitId: 'src:split:p0-neg-independent-val',
-        title: 'Negative Test independent_val Split',
+        title: 'Negative Test independent_val Split (Non-Overlapping Future Window)',
         studyRef: studyR1Id,
         datasetFamily: FUNDING_DATASET_FAMILY,
         role: 'validation',
         frozen: true,
-        rangeFrom: '2026-12-19T00:00:00.000Z',
-        rangeTo: '2026-12-19T12:00:00.000Z',
+        rangeFrom: '2026-12-27T12:00:00.000Z',
+        rangeTo: '2026-12-28T12:00:00.000Z',
+        dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+        markings: [],
+      },
+    },
+    {
+      key: 'src:split:p0-neg-missing-family',
+      properties: {
+        splitId: 'src:split:p0-neg-missing-family',
+        title: 'Negative Test Missing-DatasetFamily Split (Unknown Source)',
+        studyRef: 'gov:study:p0-neg-unsplit-unknown',
+        role: 'inner_dev',
+        frozen: true,
+        rangeFrom: '2026-05-01T00:00:00.000Z',
+        rangeTo: '2026-05-10T00:00:00.000Z',
         dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
         markings: [],
       },
@@ -961,18 +975,18 @@ export async function runIsolatedP0FeedbackLoopProof({
     rows: restrictedSplits,
   });
 
-  // Inject restricted EvaluationReports across ALL forbidden categories (unknown-source, unregistered split, R3 contaminated, validation/independent_val, holdout, sealed_holdout)
+  // Inject restricted EvaluationReports across ALL forbidden categories (unknown-source, unregistered split, missing-datasetFamily split, R3 contaminated, validation/independent_val, holdout, sealed_holdout, post_slippage_legacy, partial costBreakdown)
   const makeNegEval = (reportId, title, splitRef, extra = {}) => ({
     key: reportId,
     properties: {
       reportId,
       title,
-      studyRef: studyR1Id,
+      studyRef: extra.studyRef ?? studyR1Id,
       ...(splitRef ? { splitRef } : {}),
       conclusion: 'meets_objectives',
       evaluatorRole: 'independent-evaluator',
       protocolVersion: 'monday.eval.v3.6',
-      metrics: {
+      metrics: extra.metrics ?? {
         tradeCount: 20,
         winRate: 0.9,
         meanNetBps: 99.0,
@@ -982,7 +996,7 @@ export async function runIsolatedP0FeedbackLoopProof({
         realizedSlippageBps: 2.0,
         maxDrawdownPct: 0.1,
       },
-      costBreakdown: { venueFeeBps: 8.0, slippageBps: 2.0, totalCostBps: 10.0, coverage: 'complete' },
+      costBreakdown: extra.costBreakdown ?? { venueFeeBps: 8.0, slippageBps: 2.0, totalCostBps: 10.0, coverage: 'complete' },
       evidenceDigest: 'e'.repeat(64),
       dataClassification: extra.sealed
         ? { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] }
@@ -998,11 +1012,42 @@ export async function runIsolatedP0FeedbackLoopProof({
     rows: [
       makeNegEval('src:eval:p0-neg-unknown-source', 'Unknown-Source Missing SplitRef Report', null),
       makeNegEval('src:eval:p0-neg-unregistered-split', 'Unregistered SplitRef Report', 'src:split:does-not-exist'),
+      makeNegEval('src:eval:p0-neg-missing-family', 'Missing-DatasetFamily Split Report', 'src:split:p0-neg-missing-family', { studyRef: 'gov:study:p0-neg-unsplit-unknown' }),
       makeNegEval('src:eval:p0-neg-r3-contaminated', 'Contaminated R3 Inner-Dev Report', 'src:split:funding-outerloop-20261224t014550z:inner-dev'),
       makeNegEval('src:eval:p0-neg-independent-val', 'Independent Val Split Report', 'src:split:p0-neg-independent-val'),
       makeNegEval('src:eval:p0-neg-holdout', 'Holdout Split Report', 'src:split:p0-neg-holdout'),
       makeNegEval('src:eval:p0-neg-sealed-holdout', 'Sealed Holdout Split Report', 'src:split:p0-neg-sealed-holdout', { sealed: true }),
+      makeNegEval('src:eval:p0-neg-legacy-basis', 'Legacy post_slippage_legacy Report Must Not Move Bandit', splitR1Dev, {
+        metrics: {
+          tradeCount: 25,
+          winRate: 0.95,
+          meanNetBps: 120.0,
+          netReturnBps: 120.0,
+          grossReturnBps: 128.0,
+          grossAccountingBasis: 'post_slippage_legacy',
+          realizedSlippageBps: 4.0,
+          maxDrawdownPct: 0.1,
+        },
+        costBreakdown: { venueFeeBps: 8.0, slippageBps: 4.0, totalCostBps: 12.0, coverage: 'complete' },
+      }),
+      makeNegEval('src:eval:p0-neg-partial-cost', 'Partial costBreakdown Report Must Not Move Bandit', splitR1Dev, {
+        costBreakdown: { venueFeeBps: 8.0, slippageBps: 2.0, totalCostBps: 10.0, coverage: 'partial' },
+      }),
     ],
+  });
+
+  // Also inject an unsplit unknown-source Study (lacking datasetFamily + ValidationSplits) to verify Bandit ignores it
+  await research.apply('CreateStudy', {
+    studyId: 'gov:study:p0-neg-unsplit-unknown',
+    title: 'Unsplit Unknown-Source Study (Must Not Shift Bandit Control Ratio)',
+    owner: 'research-agent',
+    paradigm: 'cross_arb_carry',
+    hypothesisAxis: 'horizon',
+    researchAllocationMode: 'bandit_guided',
+    problem: 'Negative invariance test: unsplit study lacking datasetFamily and ValidationSplits must not enter Bandit.',
+    targetMetric: 'meanNetBps',
+    targetThreshold: 5.0,
+    addressedDirectiveRefs: allCleanDirectiveIds,
   });
 
   // Inject sealed-marked LearningDirective + confirm unmarked leaked directive is blocked at write time (409)!
@@ -1240,10 +1285,14 @@ export async function runIsolatedP0FeedbackLoopProof({
       injectedClasses: [
         'unknown_source_missing_splitRef',
         'unregistered_splitRef',
+        'missing_dataset_family_split',
+        'unsplit_unknown_source_study',
         'contaminated_r3_inner_dev_overlap',
         'independent_val_or_validation_split',
         'holdout_split',
         'sealed_holdout_split_and_report',
+        'legacy_post_slippage_report',
+        'partial_cost_breakdown_report',
         'derived_sealed_summary_directive',
         'unlinked_strategy_b_paper_trading_pnl_observation',
       ],
@@ -1281,14 +1330,77 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       env.token('independent-evaluator'),
     ]);
     const mk = (token) => unifiedClient({ baseUrl: env.base, token, organization: 'monday', ontology: 'MondayV3' });
+    const opClient = mk(opTok);
     const proof = await runIsolatedP0FeedbackLoopProof({
       baseUrl: env.base,
-      operator: mk(opTok),
+      operator: opClient,
       research: mk(resTok),
       evaluator: mk(evalTok),
       researchToken: resTok,
       evaluatorOwner: digest([ISSUER, TENANT, 'independent-evaluator']),
     });
+    // Live isolated `--apply` restatement readback proof (preserving immutable original v3.5 report)
+    const { applyRestatedEvaluationRows, loadRestatementMap } = await import('./restate_funding_v35_reports.mjs');
+    const restateMap = loadRestatementMap();
+    const sampleOrig = restateMap.reports[0];
+    await submitBatchAndWait(opClient, {
+      source: 'EvaluationReportSource',
+      stream: 'p0-proof-v35-orig-seed',
+      observedAt: new Date().toISOString(),
+      batchId: `p0-proof-v35-orig-${randomUUID().slice(0, 8)}`,
+      rows: [{
+        key: sampleOrig.originalReportId,
+        properties: {
+          reportId: sampleOrig.originalReportId,
+          title: sampleOrig.original.title,
+          studyRef: sampleOrig.studyRef,
+          splitRef: sampleOrig.splitRef,
+          protocolVersion: 'monday.eval.v3.5',
+          evaluatorRole: 'independent-evaluator',
+          metrics: sampleOrig.original.metrics,
+          conclusion: 'meets_objectives',
+          evidenceDigest: sampleOrig.original.evidenceDigest,
+          dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+          markings: [],
+        },
+      }],
+    });
+    const appliedRestatement = await applyRestatedEvaluationRows({
+      foundryUrl: env.base,
+      token: opTok,
+    });
+    const origAfter = (await opClient.query({
+      type: 'EvaluationReport',
+      where: { reportId: sampleOrig.originalReportId },
+      limit: 5,
+    })).items[0];
+    const readbackRestated = [];
+    for (const entry of restateMap.reports) {
+      const doc = (await opClient.query({
+        type: 'EvaluationReport',
+        where: { reportId: entry.restatedReportId },
+        limit: 5,
+      })).items[0];
+      assert.ok(doc, `Missing restated companion ${entry.restatedReportId}`);
+      readbackRestated.push({
+        reportId: doc.properties.reportId,
+        restatesReportId: doc.properties.restatesReportId,
+        grossAccountingBasis: doc.properties.metrics?.grossAccountingBasis,
+        coverage: doc.properties.costBreakdown?.coverage,
+        netReturnBps: doc.properties.metrics?.netReturnBps,
+      });
+    }
+    proof.restatementApplyProof = {
+      mode: appliedRestatement.mode,
+      count: appliedRestatement.count,
+      indexStatusState: appliedRestatement.indexStatus?.state,
+      originalUntouched: {
+        reportId: origAfter?.properties?.reportId,
+        evidenceDigestMatches: origAfter?.properties?.evidenceDigest === sampleOrig.original.evidenceDigest,
+        grossReturnBpsMatches: origAfter?.properties?.metrics?.grossReturnBps === sampleOrig.original.metrics.grossReturnBps,
+      },
+      readbackRestated,
+    };
     const json = JSON.stringify(proof, null, 2);
     if (outPath) {
       writeFileSync(outPath, `${json}\n`, 'utf8');

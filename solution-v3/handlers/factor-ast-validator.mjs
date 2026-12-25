@@ -103,21 +103,23 @@ function isPlainObjectAst(val) {
   return val !== null && typeof val === 'object' && !Array.isArray(val);
 }
 
+// Exact Rust `f64::from_str` finite decimal syntax (no leading/trailing whitespace,
+// no hex/binary/octal prefixes like 0x/0b/0o, no underscores, no NaN/inf).
+const RUST_FINITE_FLOAT_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+// Exact Rust `usize::from_str` syntax (optional leading '+', ASCII digits only, no whitespace).
+const RUST_USIZE_RE = /^\+?[0-9]+$/;
+
 function parseFiniteRustFloat(raw) {
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (!trimmed || /^(?:inf|infinity|\+inf|\+infinity|-inf|-infinity|nan|\+nan|-nan)$/i.test(trimmed)) {
-    return null;
-  }
-  const n = Number(trimmed);
+  if (typeof raw !== 'string' || !RUST_FINITE_FLOAT_RE.test(raw)) return null;
+  const n = Number(raw);
   return Number.isFinite(n) ? n : null;
 }
 
 function parseRustRollingWindow(astNode) {
   if (!isPlainObjectAst(astNode) || !isPlainObjectAst(astNode.Terminal)) return null;
   const raw = astNode.Terminal.Constant;
-  if (typeof raw !== 'string' || !/^[0-9]+$/.test(raw)) return null;
-  const w = Number.parseInt(raw, 10);
+  if (typeof raw !== 'string' || !RUST_USIZE_RE.test(raw)) return null;
+  const w = Number(raw);
   if (!Number.isSafeInteger(w) || w < 1 || w > RUST_FACTOR_AST_CONTRACT.maxRollingWindow) return null;
   return w;
 }

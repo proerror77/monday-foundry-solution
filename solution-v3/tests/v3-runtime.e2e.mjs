@@ -142,6 +142,7 @@ test('MondayV3 live declarative Actions, classificationProperty MAC isolation, s
       title: '15m Passive Maker Quoting Program (Missing Directive)',
       archetype: 'ContinuousQuoting',
       paradigm: 'hft_microstructure',
+      strategyFamily: 'v3_15m_passive_maker',
       isBaselineAnchor: true,
       objective: 'Passive quoting without directive acknowledgment',
       codeDigest: SHA_CODE,
@@ -156,6 +157,7 @@ test('MondayV3 live declarative Actions, classificationProperty MAC isolation, s
     title: '15m Passive Maker Quoting Program',
     archetype: 'ContinuousQuoting',
     paradigm: 'hft_microstructure',
+    strategyFamily: 'v3_15m_passive_maker',
     isBaselineAnchor: true,
     objective: 'Uses passive post-only limit orders on 15m horizon with explicit maker/taker sensitivity.',
     codeDigest: SHA_CODE,
@@ -206,6 +208,7 @@ test('MondayV3 live declarative Actions, classificationProperty MAC isolation, s
       title: 'Missing Baseline Ref Challenger',
       archetype: 'ContinuousQuoting',
       paradigm: 'hft_microstructure',
+      strategyFamily: 'v3_15m_passive_maker',
       objective: 'Should fail closed because gov:prog:v3-ok-1 already exists in hft_microstructure.',
       codeDigest: SHA_CODE,
       legFailurePolicy: 'passive_flatten',
@@ -219,6 +222,7 @@ test('MondayV3 live declarative Actions, classificationProperty MAC isolation, s
     title: 'MAC Clean Passive Quoting Program',
     archetype: 'ContinuousQuoting',
     paradigm: 'hft_microstructure',
+    strategyFamily: 'v3_15m_passive_maker',
     baselineProgramRef: 'gov:prog:v3-ok-1',
     objective: 'Addresses visible unmarked directives without reading SEALED_HOLDOUT rows.',
     codeDigest: SHA_CODE,
@@ -884,4 +888,77 @@ test('MondayV3 P0 real-record research feedback closed loop (Funding Carry Tier-
   assert.equal(proof.restrictedInputNegativeInvariance.privilegedOperatorBitForBitZeroChange, true);
   assert.equal(proof.guardRejections.unlinkedStrategyBPaperRecord.confirmActionStatus, 'rejected_409');
   assert.equal(proof.nextRoundExecutionInput.consumedFunction, 'RecommendNextResearchAxis');
+
+  // P1-4 Live Docker E2E: run `restate_funding_v35_reports.mjs --apply` against throwaway Docker MondayV3,
+  // preserving an immutable original v3.5 report verbatim while reading back all 8 `:restated-v36` companions!
+  const { loadRestatementMap } = await import('../../research-pipeline/v3-rsi/restate_funding_v35_reports.mjs');
+  const restateMap = loadRestatementMap();
+  const sampleOrig = restateMap.reports[0];
+  const seedOrigBatch = await operator.service('submit_stream_batch', {
+    source: 'EvaluationReportSource',
+    stream: 'e2e-v35-original-immutability-seed',
+    observedAt: new Date().toISOString(),
+    batchId: `e2e-v35-orig-${randomUUID().slice(0, 8)}`,
+    mode: 'stream',
+    rows: [{
+      key: sampleOrig.originalReportId,
+      properties: {
+        reportId: sampleOrig.originalReportId,
+        title: sampleOrig.original.title,
+        studyRef: sampleOrig.studyRef,
+        splitRef: sampleOrig.splitRef,
+        protocolVersion: 'monday.eval.v3.5',
+        evaluatorRole: 'independent-evaluator',
+        metrics: sampleOrig.original.metrics,
+        conclusion: 'meets_objectives',
+        evidenceDigest: sampleOrig.original.evidenceDigest,
+        dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+        markings: [],
+      },
+    }],
+  });
+  for (let i = 0; i < 60; i += 1) {
+    const st = await operator.service('index_status', { id: seedOrigBatch.id });
+    if (st.state === 'applied') break;
+    assert.notEqual(st.state, 'failed');
+    await new Promise((r) => setTimeout(r, 150));
+  }
+
+  const opToken = await env.token('operator');
+  const applyStdout = execFileSync(
+    process.execPath,
+    [
+      'research-pipeline/v3-rsi/restate_funding_v35_reports.mjs',
+      '--apply',
+      '--foundry-url', env.base,
+      '--token', opToken,
+    ],
+    { encoding: 'utf8' },
+  );
+  const applyParsed = JSON.parse(applyStdout);
+  assert.equal(applyParsed.mode, 'applied-isolated');
+  assert.equal(applyParsed.count, 8);
+  assert.equal(applyParsed.indexStatus?.state, 'applied');
+
+  // Verify original immutable v3.5 record is 100% untouched AND all 8 `:restated-v36` companions exist!
+  const origAfter = (await operator.query({
+    type: 'EvaluationReport',
+    where: { reportId: sampleOrig.originalReportId },
+    limit: 5,
+  })).items[0];
+  assert.ok(origAfter, 'Original v3.5 report must still exist');
+  assert.equal(origAfter.properties.evidenceDigest, sampleOrig.original.evidenceDigest);
+  assert.equal(origAfter.properties.metrics.grossReturnBps, sampleOrig.original.metrics.grossReturnBps);
+
+  for (const entry of restateMap.reports) {
+    const restatedDoc = (await operator.query({
+      type: 'EvaluationReport',
+      where: { reportId: entry.restatedReportId },
+      limit: 5,
+    })).items[0];
+    assert.ok(restatedDoc, `Expected restated companion ${entry.restatedReportId} in isolated MondayV3`);
+    assert.equal(restatedDoc.properties.restatesReportId, entry.originalReportId);
+    assert.equal(restatedDoc.properties.metrics.grossAccountingBasis, 'pre_all_costs');
+    assert.equal(restatedDoc.properties.costBreakdown.coverage, 'complete');
+  }
 });

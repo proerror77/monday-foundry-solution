@@ -12,6 +12,7 @@ export const DEFAULT_RESTATEMENT_MAP_PATH = new URL('./funding-v35-restatement-m
 export const TIER_A_CODE = 'bit_for_bit_unsealed_trade_replay';
 export const TIER_B_CODE = 'unsealed_train_parity_plus_model_algebra_no_sealed_read';
 const FORBIDDEN_PROD_HOST_RE = /(?:monday-control-plane-gcp)/i;
+const LOOPBACK_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
 function sha256Hex(value) {
   return createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(value)).digest('hex');
@@ -177,10 +178,108 @@ export function buildRestatedEvaluationRows(map = loadRestatementMap()) {
   });
 }
 
-function assertNonProductionUrl(url) {
-  if (!url || FORBIDDEN_PROD_HOST_RE.test(url)) {
-    throw new Error(`Refusing to target production host: ${url}. Apply is permitted on isolated/local MondayV3 instances only.`);
+export function assertNonProductionUrl(url) {
+  if (typeof url !== 'string' || !url.trim()) {
+    throw new Error(`Refusing missing Foundry URL: ${url}. Apply is permitted on isolated loopback MondayV3 instances only.`);
   }
+  if (FORBIDDEN_PROD_HOST_RE.test(url)) {
+    throw new Error(`Refusing to target production host: ${url}. Apply is permitted on isolated loopback MondayV3 instances only.`);
+  }
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error(`Invalid Foundry URL: ${url}. Apply requires a valid loopback http(s) URL.`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`Refusing non-HTTP(S) Foundry URL: ${url}.`);
+  }
+  if (!LOOPBACK_HOSTNAMES.has(parsed.hostname.toLowerCase())) {
+    throw new Error(
+      `Refusing non-loopback Foundry host (${parsed.hostname}) in ${url}. Apply is permitted on isolated loopback MondayV3 instances (127.0.0.1, localhost, ::1) only.`,
+    );
+  }
+  return parsed.origin;
+}
+
+export async function applyRestatedEvaluationRows({
+  foundryUrl,
+  token,
+  organization = 'monday',
+  ontology = 'MondayV3',
+  stream = 'monday-funding-v35-restatement-v36',
+  observedAt = new Date().toISOString(),
+  batchId,
+  rows = buildRestatedEvaluationRows(),
+  waitForApplied = true,
+  maxPolls = 80,
+  pollIntervalMs = 150,
+  fetchImpl = fetch,
+}) {
+  assertNonProductionUrl(foundryUrl);
+  if (!token) {
+    throw new Error('--apply requires --token or MONDAY_V3_TOKEN');
+  }
+  const base = foundryUrl.replace(/\/$/, '');
+  const resolvedBatchId = batchId
+    ?? `monday-funding-v35-restatement-v36-${sha256Hex(rows.map((r) => r.evidenceDigest)).slice(0, 12)}`;
+  const resp = await fetchImpl(`${base}/ontology/services/submit_stream_batch`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({
+      _organization: organization,
+      _ontology: ontology,
+      source: 'EvaluationReportSource',
+      stream,
+      observedAt,
+      batchId: resolvedBatchId,
+      mode: 'stream',
+      rows: rows.map((r) => ({ key: r.key, properties: r })),
+    }),
+  });
+  if (!resp.ok) {
+    throw new Error(`submit_stream_batch failed (${resp.status}): ${await resp.text()}`);
+  }
+  const result = await resp.json();
+  let indexStatus = null;
+  if (waitForApplied && result?.id) {
+    for (let i = 0; i < maxPolls; i += 1) {
+      const stResp = await fetchImpl(`${base}/ontology/services/index_status`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          _organization: organization,
+          _ontology: ontology,
+          id: result.id,
+        }),
+      });
+      if (!stResp.ok) {
+        throw new Error(`index_status failed (${stResp.status}): ${await stResp.text()}`);
+      }
+      const st = await stResp.json();
+      if (st.state === 'applied') {
+        indexStatus = st;
+        break;
+      }
+      if (st.state === 'failed' || st.state === 'quarantined') {
+        throw new Error(`submit_stream_batch ${result.id} ended in state=${st.state}: ${JSON.stringify(st)}`);
+      }
+      await new Promise((r) => setTimeout(r, pollIntervalMs));
+    }
+    if (!indexStatus) {
+      throw new Error(`Timed out waiting for restatement batch ${result.id} to apply`);
+    }
+  }
+  return {
+    mode: 'applied-isolated',
+    foundryUrl: base,
+    organization,
+    ontology,
+    batchId: resolvedBatchId,
+    count: rows.length,
+    result,
+    indexStatus,
+  };
 }
 
 async function main() {
@@ -190,6 +289,10 @@ async function main() {
   const foundryUrl = urlIdx >= 0 ? args[urlIdx + 1] : null;
   const tokenIdx = args.indexOf('--token');
   const token = tokenIdx >= 0 ? args[tokenIdx + 1] : process.env.MONDAY_V3_TOKEN;
+  const orgIdx = args.indexOf('--organization');
+  const organization = orgIdx >= 0 ? args[orgIdx + 1] : 'monday';
+  const ontIdx = args.indexOf('--ontology');
+  const ontology = ontIdx >= 0 ? args[ontIdx + 1] : 'MondayV3';
 
   const map = loadRestatementMap();
   const validation = validateRestatementMap(map);
@@ -214,25 +317,15 @@ async function main() {
     return;
   }
 
-  assertNonProductionUrl(foundryUrl);
-  if (!token) {
-    throw new Error('--apply requires --token or MONDAY_V3_TOKEN');
-  }
-  const resp = await fetch(`${foundryUrl.replace(/\/$/, '')}/api/v2/ontologies/MondayV3/services/submit_stream_batch`, {
-    method: 'POST',
-    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-    body: JSON.stringify({
-      organization: 'monday',
-      ontology: 'MondayV3',
-      source: 'EvaluationReportSource',
-      stream: 'monday-funding-v35-restatement-v36',
-      records: rows,
-    }),
+  const applied = await applyRestatedEvaluationRows({
+    foundryUrl,
+    token,
+    organization,
+    ontology,
+    rows,
+    waitForApplied: !args.includes('--no-wait'),
   });
-  if (!resp.ok) {
-    throw new Error(`submit_stream_batch failed (${resp.status}): ${await resp.text()}`);
-  }
-  console.log(JSON.stringify({ mode: 'applied-isolated', foundryUrl, count: rows.length, result: await resp.json() }, null, 2));
+  console.log(JSON.stringify(applied, null, 2));
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
