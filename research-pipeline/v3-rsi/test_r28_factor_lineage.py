@@ -781,6 +781,117 @@ class TestR28FactorLineage(unittest.TestCase):
             self.assertTrue(any("artifact_uri_unresolvable:arm1_lgbm_xs_3seed" in e for e in js_dir["errors"]))
             self.assertTrue(any("code_path_unresolvable" in e for e in js_dir["errors"]))
 
+    def test_round5_split_brain_null_exported_tcn_eligibility_duplicates_and_bogus_status_parity(self) -> None:
+        """Round-5 P1-R5-1 + P1-R5-2 + P2-R5-1: all 6 adversarial verifier regressions in BOTH Python & JS."""
+        feats = _make_synthetic_feats(seed=303)
+        rel_worker = "research-pipeline/pipeline_worker_r28_xs_dl_foundry.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            worker_path, _, head_sha = _init_temp_git_repo(root / "repo", rel_worker)
+            art_dir = root / "arts"
+            art_dir.mkdir()
+            f_lgbm = art_dir / "lgbm.json"
+            f_tcn = art_dir / "tcn.npz"
+            f_lgbm.write_text('{"seed":42}\n', encoding="utf-8")
+            f_tcn.write_bytes(b"tcn-weights-v1")
+
+            _, manifest = emit_r28_factor_lineage_manifest_from_materialized(
+                root / "bundle",
+                study_id="r5-parity-regressions",
+                dataset_snapshot_digest=DS_SHA,
+                feats=feats,
+                executed_arm_names=["arm1_lgbm_xs_3seed", "arm2_temporal_tcn_3seed"],
+                executed_arm_files={
+                    "arm1_lgbm_xs_3seed": [(f_lgbm, "model_weights")],
+                    "arm2_temporal_tcn_3seed": [(f_tcn, "model_weights")],
+                },
+                declared_code_commit_sha=head_sha,
+                expected_tracked_rel_path=rel_worker,
+                worker_path=worker_path,
+                repo_root=root / "repo",
+            )
+            self.assertTrue(verify_r28_execution_manifest(manifest, require_verified_code_commit=True)["ok"])
+            self.assertTrue(_run_js_verify(manifest, req_commit=True)["ok"])
+
+            # 1. Explicit `"exportedArtifactArms": null` -> rejected identically (`invalid_exportedArtifactArms_type`)
+            m_null = copy.deepcopy(manifest)
+            m_null["executionEvidence"]["exportedArtifactArms"] = None
+            m_null = _resign_manifest(m_null)
+            py1, js1 = verify_r28_execution_manifest(m_null), _run_js_verify(m_null)
+            self.assertFalse(py1["ok"])
+            self.assertFalse(js1["ok"])
+            self.assertIn("invalid_exportedArtifactArms_type", py1["errors"])
+            self.assertIn("invalid_exportedArtifactArms_type", js1["errors"])
+
+            # 2. Split-brain `executed_in_memory_only` in executedArms vs `exported_winner_only` in exportedArtifactArms
+            m_split = json.loads(json.dumps(manifest))
+            for a in m_split["executionEvidence"]["executedArms"]:
+                if a["armName"] == "arm1_lgbm_xs_3seed":
+                    a["artifactsExported"] = False
+                    a["exportScope"] = "executed_in_memory_only"
+                    a["eligibleForModelArtifactConsumption"] = False
+                    a["artifacts"] = []
+                    a["artifactBundleDigest"] = None
+            for a in m_split["executionEvidence"]["exportedArtifactArms"]:
+                if a["armName"] == "arm1_lgbm_xs_3seed":
+                    a["exportScope"] = "exported_winner_only"
+            m_split = _resign_manifest(m_split)
+            py2, js2 = verify_r28_execution_manifest(m_split), _run_js_verify(m_split)
+            self.assertFalse(py2["ok"])
+            self.assertFalse(js2["ok"])
+            self.assertIn("exported_arm_contradicts_executed_arm:arm1_lgbm_xs_3seed", py2["errors"])
+            self.assertIn("exported_arm_contradicts_executed_arm:arm1_lgbm_xs_3seed", js2["errors"])
+
+            # 3. Empty `ev.arms = []` + `exportedArtifactArms = []` while `executedArms` has `artifactsExported: true`
+            m_empty_exp = json.loads(json.dumps(manifest))
+            m_empty_exp["executionEvidence"]["arms"] = []
+            m_empty_exp["executionEvidence"]["exportedArtifactArms"] = []
+            m_empty_exp = _resign_manifest(m_empty_exp)
+            py3, js3 = verify_r28_execution_manifest(m_empty_exp), _run_js_verify(m_empty_exp)
+            self.assertFalse(py3["ok"])
+            self.assertFalse(js3["ok"])
+            self.assertIn("inconsistent_exported_arm_missing_from_exportedArtifactArms:arm1_lgbm_xs_3seed", py3["errors"])
+            self.assertIn("inconsistent_exported_arm_missing_from_exportedArtifactArms:arm1_lgbm_xs_3seed", js3["errors"])
+
+            # 4. `arm2_temporal_tcn_3seed` smuggling forbidden `tab_52` in `exportedArtifactArms`
+            m_tcn_smug = json.loads(json.dumps(manifest))
+            for a in m_tcn_smug["executionEvidence"]["exportedArtifactArms"]:
+                if a["armName"] == "arm2_temporal_tcn_3seed":
+                    a["consumedMatrixKeys"] = ["tab_52"]
+            m_tcn_smug = _resign_manifest(m_tcn_smug)
+            py4, js4 = verify_r28_execution_manifest(m_tcn_smug), _run_js_verify(m_tcn_smug)
+            self.assertFalse(py4["ok"])
+            self.assertFalse(js4["ok"])
+            self.assertTrue(any("tcn_arm_must_bind_cs_z_26_only" in e for e in py4["errors"]))
+            self.assertTrue(any("tcn_arm_must_bind_cs_z_26_only" in e for e in js4["errors"]))
+            self.assertIn("exported_arm_contradicts_executed_arm:arm2_temporal_tcn_3seed", py4["errors"])
+            self.assertIn("exported_arm_contradicts_executed_arm:arm2_temporal_tcn_3seed", js4["errors"])
+
+            # 5. Exported arm with `eligibleForModelArtifactConsumption: False` + duplicate armName check
+            m_inelig = json.loads(json.dumps(manifest))
+            m_inelig["executionEvidence"]["executedArms"][0]["eligibleForModelArtifactConsumption"] = False
+            m_inelig["executionEvidence"]["exportedArtifactArms"][0]["eligibleForModelArtifactConsumption"] = False
+            m_inelig["executionEvidence"]["exportedArtifactArms"].append(copy.deepcopy(m_inelig["executionEvidence"]["exportedArtifactArms"][0]))
+            m_inelig = _resign_manifest(m_inelig)
+            py5, js5 = verify_r28_execution_manifest(m_inelig), _run_js_verify(m_inelig)
+            self.assertFalse(py5["ok"])
+            self.assertFalse(js5["ok"])
+            self.assertIn("exported_arm_marked_ineligible:arm1_lgbm_xs_3seed", py5["errors"])
+            self.assertIn("exported_arm_marked_ineligible:arm1_lgbm_xs_3seed", js5["errors"])
+            self.assertIn("duplicate_arm_name:exportedArtifactArms:arm1_lgbm_xs_3seed", py5["errors"])
+            self.assertIn("duplicate_arm_name:exportedArtifactArms:arm1_lgbm_xs_3seed", js5["errors"])
+
+            # 6. Bogus `codeProvenanceStatus: "bogus_status"` -> rejected identically (`invalid_code_provenance_status`)
+            m_bogus = copy.deepcopy(manifest)
+            m_bogus["codeProvenance"]["codeProvenanceStatus"] = "bogus_status"
+            m_bogus["codeProvenance"]["codeCommitSha"] = None
+            m_bogus = _resign_manifest(m_bogus)
+            py6, js6 = verify_r28_execution_manifest(m_bogus), _run_js_verify(m_bogus)
+            self.assertFalse(py6["ok"])
+            self.assertFalse(js6["ok"])
+            self.assertIn("invalid_code_provenance_status", py6["errors"])
+            self.assertIn("invalid_code_provenance_status", js6["errors"])
+
 
 if __name__ == "__main__":
     unittest.main()

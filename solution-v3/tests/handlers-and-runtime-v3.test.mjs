@@ -9497,6 +9497,66 @@ test('MondayV3 P2 Coordinator Round 2 Regressions: Blocker 3 recursion depth 17.
     assert.equal(badInMemRes.ok, false);
     assert.ok(badInMemRes.errors.includes('in_memory_arm_in_exported_list:arm0_zerofit_xs_ridge'));
 
+    // Round-5 JS regressions: P1-R5-1, P1-R5-2, P2-R5-1
+    // 1. Explicit exportedArtifactArms: null
+    const r5Null = structuredClone(baseManifest);
+    r5Null.executionEvidence.exportedArtifactArms = null;
+    const r5NullRes = verifyR28ExecutionManifest({ ...r5Null, manifestDigest: sha256HexBoundary(canonicalJsonBoundary(r5Null)) });
+    assert.equal(r5NullRes.ok, false);
+    assert.ok(r5NullRes.errors.includes('invalid_exportedArtifactArms_type'));
+
+    // 2. Split-brain executed_in_memory_only in executedArms vs exported_winner_only in exportedArtifactArms
+    const r5Split = structuredClone(baseManifest);
+    r5Split.executionEvidence.executedArms[0] = {
+      ...r5Split.executionEvidence.executedArms[0],
+      artifactsExported: false,
+      exportScope: 'executed_in_memory_only',
+      eligibleForModelArtifactConsumption: false,
+      artifacts: [],
+      artifactBundleDigest: null,
+    };
+    r5Split.executionEvidence.exportedArtifactArms[0].exportScope = 'exported_winner_only';
+    const r5SplitRes = verifyR28ExecutionManifest({ ...r5Split, manifestDigest: sha256HexBoundary(canonicalJsonBoundary(r5Split)) });
+    assert.equal(r5SplitRes.ok, false);
+    assert.ok(r5SplitRes.errors.includes('exported_arm_contradicts_executed_arm:arm1_lgbm_xs_3seed'));
+
+    // 3. Empty ev.arms=[] + exportedArtifactArms=[] while executedArms has artifactsExported: true
+    const r5Empty = structuredClone(baseManifest);
+    r5Empty.executionEvidence.arms = [];
+    r5Empty.executionEvidence.exportedArtifactArms = [];
+    const r5EmptyRes = verifyR28ExecutionManifest({ ...r5Empty, manifestDigest: sha256HexBoundary(canonicalJsonBoundary(r5Empty)) });
+    assert.equal(r5EmptyRes.ok, false);
+    assert.ok(r5EmptyRes.errors.includes('inconsistent_exported_arm_missing_from_exportedArtifactArms:arm1_lgbm_xs_3seed'));
+
+    // 4. Exported arm marked eligibleForModelArtifactConsumption: false + duplicate armName
+    const r5Inelig = structuredClone(baseManifest);
+    r5Inelig.executionEvidence.executedArms[0].eligibleForModelArtifactConsumption = false;
+    r5Inelig.executionEvidence.exportedArtifactArms[0].eligibleForModelArtifactConsumption = false;
+    r5Inelig.executionEvidence.exportedArtifactArms.push(structuredClone(r5Inelig.executionEvidence.exportedArtifactArms[0]));
+    const r5IneligRes = verifyR28ExecutionManifest({ ...r5Inelig, manifestDigest: sha256HexBoundary(canonicalJsonBoundary(r5Inelig)) });
+    assert.equal(r5IneligRes.ok, false);
+    assert.ok(r5IneligRes.errors.includes('exported_arm_marked_ineligible:arm1_lgbm_xs_3seed'));
+    assert.ok(r5IneligRes.errors.includes('duplicate_arm_name:exportedArtifactArms:arm1_lgbm_xs_3seed'));
+
+    // 5. Bogus codeProvenanceStatus rejected
+    const r5Bogus = structuredClone(baseManifest);
+    r5Bogus.codeProvenance.codeProvenanceStatus = 'bogus_status';
+    const r5BogusRes = verifyR28ExecutionManifest({ ...r5Bogus, manifestDigest: sha256HexBoundary(canonicalJsonBoundary(r5Bogus)) });
+    assert.equal(r5BogusRes.ok, false);
+    assert.ok(r5BogusRes.errors.includes('invalid_code_provenance_status'));
+
+    // 6. P2-R5-1: buildR28ModelConsumptionPayload refuses executed_in_memory_only armRecord!
+    const { buildR28ModelConsumptionPayload } = await import('../../research-pipeline/v3-rsi/r28-factor-adapter.mjs');
+    assert.throws(() => buildR28ModelConsumptionPayload({
+      factorVersionId: 'gov:factor-version:r28_ret_4h:1.0.0',
+      consumerKind: 'ModelArtifact',
+      consumerId: 'res:model:inmem-bad',
+      modelFamily: 'ridge_fixed_l2',
+      armName: 'arm0_zerofit_xs_ridge',
+      armRecord: inMemManifest.executionEvidence.arms[1],
+      recordedAt: T1,
+    }), /Refusing RecordModelFactorConsumption for ineligible arm/);
+
     // P1-R3-1: smuggled unexecuted arm with artifacts/bundleDigest & inconsistent executed arm rejected
     const smuggled = structuredClone(signed);
     smuggled.executionEvidence.arms[1].artifacts = [upperArt];

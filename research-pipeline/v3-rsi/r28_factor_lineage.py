@@ -905,6 +905,8 @@ def verify_r28_execution_manifest(
 
     claimed_status = code_prov.get("codeProvenanceStatus")
     claimed_commit = code_prov.get("codeCommitSha")
+    if claimed_status not in ("verified", "unverified"):
+        errors.append("invalid_code_provenance_status")
     if claimed_status == "unverified" and claimed_commit is not None:
         errors.append("unverified_status_with_non_null_code_commit_sha")
 
@@ -978,12 +980,15 @@ def verify_r28_execution_manifest(
         errors.append("no_executed_arms_in_execution_evidence")
         executed_arms = []
 
-    exported_arms = ev.get("exportedArtifactArms")
-    if exported_arms is None:
+    if "exportedArtifactArms" not in ev:
         exported_arms = [a for a in executed_arms if a.get("artifactsExported", True)]
-    if not isinstance(exported_arms, list):
-        errors.append("invalid_exportedArtifactArms_type")
-        exported_arms = []
+    else:
+        raw_exp = ev.get("exportedArtifactArms")
+        if not isinstance(raw_exp, list):
+            errors.append("invalid_exportedArtifactArms_type")
+            exported_arms = []
+        else:
+            exported_arms = raw_exp
 
     def _check_arm_matrix_bindings(arm: Mapping[str, Any], arm_name: str) -> None:
         expected_mat_keys = list(ARM_CONSUMED_MATRIX_KEYS.get(arm_name, ()))
@@ -1052,21 +1057,26 @@ def verify_r28_execution_manifest(
                 return False
         return arm_ok
 
-    executed_names_set = set()
+    executed_by_name: Dict[str, Mapping[str, Any]] = {}
     exported_names_set = set()
 
     for arm in executed_arms:
         arm_name = str(arm.get("armName") or "<unknown>")
+        if arm_name in executed_by_name:
+            errors.append(f"duplicate_arm_name:executedArms:{arm_name}")
+            continue
         if arm.get("executed") is not True:
             errors.append(f"unexecuted_arm_in_executed_list:{arm_name}")
             continue
-        executed_names_set.add(arm_name)
+        executed_by_name[arm_name] = arm
         _check_arm_matrix_bindings(arm, arm_name)
         is_exported = arm.get("artifactsExported") is True
         scope = arm.get("exportScope")
         if is_exported:
             if scope not in VALID_EXPORTED_SCOPES:
                 errors.append(f"exported_arm_invalid_scope:{arm_name}:{scope}")
+            if arm.get("eligibleForModelArtifactConsumption") is not True:
+                errors.append(f"exported_arm_marked_ineligible:{arm_name}")
             if _verify_exported_arm_artifacts(arm, arm_name):
                 checked_executed_arms.append(arm_name)
         else:
@@ -1080,25 +1090,51 @@ def verify_r28_execution_manifest(
 
     for arm in exported_arms:
         arm_name = str(arm.get("armName") or "<unknown>")
+        if arm_name in exported_names_set:
+            errors.append(f"duplicate_arm_name:exportedArtifactArms:{arm_name}")
+            continue
         if arm.get("executed") is not True:
             errors.append(f"unexecuted_arm_in_exported_list:{arm_name}")
             continue
         if arm.get("artifactsExported") is not True:
             errors.append(f"in_memory_arm_in_exported_list:{arm_name}")
             continue
-        if arm_name not in executed_names_set:
-            errors.append(f"exported_arm_missing_from_executedArms:{arm_name}")
+        _check_arm_matrix_bindings(arm, arm_name)
         if arm.get("exportScope") not in VALID_EXPORTED_SCOPES:
             errors.append(f"exported_arm_invalid_scope:{arm_name}:{arm.get('exportScope')}")
+        if arm.get("eligibleForModelArtifactConsumption") is not True:
+            errors.append(f"exported_arm_marked_ineligible:{arm_name}")
+        exec_arm = executed_by_name.get(arm_name)
+        if exec_arm is None:
+            errors.append(f"exported_arm_missing_from_executedArms:{arm_name}")
+        else:
+            if (
+                exec_arm.get("artifactsExported") is not True
+                or exec_arm.get("exportScope") != arm.get("exportScope")
+                or exec_arm.get("artifactBundleDigest") != arm.get("artifactBundleDigest")
+                or list(exec_arm.get("consumedMatrixKeys") or []) != list(arm.get("consumedMatrixKeys") or [])
+                or list(exec_arm.get("consumedFeatureNames") or []) != list(arm.get("consumedFeatureNames") or [])
+            ):
+                errors.append(f"exported_arm_contradicts_executed_arm:{arm_name}")
         exported_names_set.add(arm_name)
         if _verify_exported_arm_artifacts(arm, arm_name):
             checked_exported_arms.append(arm_name)
 
+    # Every executed arm marked `artifactsExported: True` MUST appear in `exportedArtifactArms` (independent of `ev.arms`)
+    for aname, exec_arm in executed_by_name.items():
+        if exec_arm.get("artifactsExported") is True and aname not in exported_names_set:
+            errors.append(f"inconsistent_exported_arm_missing_from_exportedArtifactArms:{aname}")
+
     # Cross-check full `arms` table against `executedArms` and `exportedArtifactArms`
     all_arms = ev.get("arms") or []
+    seen_all_arms = set()
     for a in all_arms:
         aname = a.get("armName")
-        if a.get("executed") is True and aname not in executed_names_set:
+        if aname in seen_all_arms:
+            errors.append(f"duplicate_arm_name:arms:{aname}")
+            continue
+        seen_all_arms.add(aname)
+        if a.get("executed") is True and aname not in executed_by_name:
             errors.append(f"inconsistent_executed_arm_missing_from_executedArms:{aname}")
         if a.get("artifactsExported") is True and aname not in exported_names_set:
             errors.append(f"inconsistent_exported_arm_missing_from_exportedArtifactArms:{aname}")

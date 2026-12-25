@@ -245,6 +245,9 @@ export function verifyR28ExecutionManifest(manifest, {
 
   const claimedStatus = cp.codeProvenanceStatus;
   const claimedCommit = cp.codeCommitSha ?? null;
+  if (claimedStatus !== 'verified' && claimedStatus !== 'unverified') {
+    errors.push('invalid_code_provenance_status');
+  }
   if (claimedStatus === 'unverified' && claimedCommit !== null) {
     errors.push('unverified_status_with_non_null_code_commit_sha');
   }
@@ -415,20 +418,27 @@ export function verifyR28ExecutionManifest(manifest, {
     return armOk;
   };
 
-  const executedNamesSet = new Set();
+  const executedByName = new Map();
   const exportedNamesSet = new Set();
 
   for (const arm of execArms) {
     const armName = String(arm?.armName ?? '<unknown>');
+    if (executedByName.has(armName)) {
+      errors.push(`duplicate_arm_name:executedArms:${armName}`);
+      continue;
+    }
     if (arm?.executed !== true) {
       errors.push(`unexecuted_arm_in_executed_list:${armName}`);
       continue;
     }
-    executedNamesSet.add(armName);
+    executedByName.set(armName, arm);
     checkArmMatrixBindings(arm, armName);
     if (arm?.artifactsExported === true) {
       if (!VALID_EXPORTED_SCOPES_JS.has(arm?.exportScope)) {
         errors.push(`exported_arm_invalid_scope:${armName}:${arm?.exportScope}`);
+      }
+      if (arm?.eligibleForModelArtifactConsumption !== true) {
+        errors.push(`exported_arm_marked_ineligible:${armName}`);
       }
       if (verifyExportedArtifacts(arm, armName)) {
         checkedExecutedArms.push(armName);
@@ -449,6 +459,10 @@ export function verifyR28ExecutionManifest(manifest, {
 
   for (const arm of exportedArms) {
     const armName = String(arm?.armName ?? '<unknown>');
+    if (exportedNamesSet.has(armName)) {
+      errors.push(`duplicate_arm_name:exportedArtifactArms:${armName}`);
+      continue;
+    }
     if (arm?.executed !== true) {
       errors.push(`unexecuted_arm_in_exported_list:${armName}`);
       continue;
@@ -457,11 +471,30 @@ export function verifyR28ExecutionManifest(manifest, {
       errors.push(`in_memory_arm_in_exported_list:${armName}`);
       continue;
     }
-    if (!executedNamesSet.has(armName)) {
-      errors.push(`exported_arm_missing_from_executedArms:${armName}`);
-    }
+    checkArmMatrixBindings(arm, armName);
     if (!VALID_EXPORTED_SCOPES_JS.has(arm?.exportScope)) {
       errors.push(`exported_arm_invalid_scope:${armName}:${arm?.exportScope}`);
+    }
+    if (arm?.eligibleForModelArtifactConsumption !== true) {
+      errors.push(`exported_arm_marked_ineligible:${armName}`);
+    }
+    const execArm = executedByName.get(armName);
+    if (!execArm) {
+      errors.push(`exported_arm_missing_from_executedArms:${armName}`);
+    } else {
+      const sameKeys = JSON.stringify(Array.isArray(execArm.consumedMatrixKeys) ? execArm.consumedMatrixKeys : [])
+        === JSON.stringify(Array.isArray(arm.consumedMatrixKeys) ? arm.consumedMatrixKeys : []);
+      const sameFeats = JSON.stringify(Array.isArray(execArm.consumedFeatureNames) ? execArm.consumedFeatureNames : [])
+        === JSON.stringify(Array.isArray(arm.consumedFeatureNames) ? arm.consumedFeatureNames : []);
+      if (
+        execArm.artifactsExported !== true
+        || execArm.exportScope !== arm.exportScope
+        || execArm.artifactBundleDigest !== arm.artifactBundleDigest
+        || !sameKeys
+        || !sameFeats
+      ) {
+        errors.push(`exported_arm_contradicts_executed_arm:${armName}`);
+      }
     }
     exportedNamesSet.add(armName);
     if (verifyExportedArtifacts(arm, armName)) {
@@ -469,11 +502,24 @@ export function verifyR28ExecutionManifest(manifest, {
     }
   }
 
+  // Every executed arm marked `artifactsExported: true` MUST appear in `exportedArtifactArms` (independent of `ev.arms`)
+  for (const [aname, execArm] of executedByName.entries()) {
+    if (execArm?.artifactsExported === true && !exportedNamesSet.has(aname)) {
+      errors.push(`inconsistent_exported_arm_missing_from_exportedArtifactArms:${aname}`);
+    }
+  }
+
   // Mirror Python verifier: cross-check `arms` table against `executedArms` and `exportedArtifactArms`
   const allArms = Array.isArray(ev.arms) ? ev.arms : [];
+  const seenAllArms = new Set();
   for (const a of allArms) {
     const aname = a?.armName;
-    if (a?.executed === true && !executedNamesSet.has(aname)) {
+    if (seenAllArms.has(aname)) {
+      errors.push(`duplicate_arm_name:arms:${aname}`);
+      continue;
+    }
+    seenAllArms.add(aname);
+    if (a?.executed === true && !executedByName.has(aname)) {
       errors.push(`inconsistent_executed_arm_missing_from_executedArms:${aname}`);
     }
     if (a?.artifactsExported === true && !exportedNamesSet.has(aname)) {
@@ -876,6 +922,7 @@ export function buildR28ModelConsumptionPayload({
   consumerId,
   modelFamily,
   armName,
+  armRecord = null,
   trainingRunResourceId,
   modelArtifactResourceId,
   artifactUri,
@@ -886,6 +933,17 @@ export function buildR28ModelConsumptionPayload({
   consumedFeatureNames,
   recordedAt,
 }) {
+  if (armRecord !== null && armRecord !== undefined) {
+    if (
+      armRecord.executed !== true
+      || armRecord.artifactsExported !== true
+      || armRecord.eligibleForModelArtifactConsumption !== true
+    ) {
+      throw new Error(
+        `Refusing RecordModelFactorConsumption for ineligible arm "${armRecord.armName ?? armName ?? '<unknown>'}" (executed=${armRecord.executed}, artifactsExported=${armRecord.artifactsExported}, eligible=${armRecord.eligibleForModelArtifactConsumption}, exportScope=${armRecord.exportScope})`,
+      );
+    }
+  }
   return {
     factorVersion: { type: 'FactorVersion', id: factorVersionId },
     consumerKind,
