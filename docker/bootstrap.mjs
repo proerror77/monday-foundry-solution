@@ -120,6 +120,15 @@ for (const [name, role] of Object.entries(roles.principals)) {
   for (const marking of role.markings)
     await db.query(`INSERT INTO ${s}.security_memberships(subject,kind,name) VALUES($1,'marking',$2) ON CONFLICT DO NOTHING`, [ownerOf(name), marking]);
 }
+// Sweep and revoke any stale or group-level execute_function grants on restrictedFunctions across all subjects.
+for (const [fnName, allowedSet] of restrictedFunctions.entries()) {
+  const fnResource = resource(model.document.id, 'function', fnName);
+  const allowedSubjects = [...allowedSet].map(pName => ownerOf(pName));
+  await db.query(
+    `DELETE FROM ${s}.resource_grants WHERE resource=$1 AND permission='execute_function' AND NOT (subject=ANY($2::text[]))`,
+    [fnResource, allowedSubjects],
+  );
+}
 
 const operator = await Access.load(db, { owner: ownerOf('operator'), scopes: ['ontology:read', 'ontology:write'] });
 const organizations = new Organizations(db);

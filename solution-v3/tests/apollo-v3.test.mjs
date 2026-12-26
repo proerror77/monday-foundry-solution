@@ -7,13 +7,18 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { digest } from '@mdn-foundry/engine/packages/core/identity.js';
 import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
 import { registerComputeEndpointSchema } from '@mdn-foundry/engine/packages/runtime/compute-registry.js';
 import { resolveSolutionForCustomer } from '@mdn-foundry/engine/packages/runtime/solution-packages.js';
+import { ISSUER, TENANT } from '../../scripts/environment.mjs';
 import {
   buildApolloV3ContractManifest,
   buildMondayV3Overlay,
+  buildMondayV3RoleReconciliationSql,
   buildMondayV3SolutionPackage,
+  computeMondayV3RoleGrants,
+  computeRestrictedFunctionsDigest,
   DEFAULT_V3_ONTOLOGY,
   DEFAULT_V3_SOLUTION_ID,
   installMondayV3,
@@ -39,6 +44,8 @@ function createMockFoundryClient({ loaded, strictLegacyEditPolicy = false }) {
   const computeEndpoints = new Map();
   const healthChecks = new Map();
   const editPolicies = new Map();
+  const preparedUpgrades = new Map();
+  const bundleEvaluations = new Map();
   let lastRuleOrgScope = null;
   let idSeq = 1;
   let activeOntologyDoc = loaded.ontologyPackage.document;
@@ -88,15 +95,63 @@ function createMockFoundryClient({ loaded, strictLegacyEditPolicy = false }) {
         case 'prepare_solution_upgrade': {
           const resolved = resolveSolutionForCustomer(input.package, input.overlay);
           const id = `upg-${idSeq++}`;
-          return {
+          const prepared = {
             installation: {
               id,
+              customerId: input.overlay.customerId,
+              solutionId: input.package.solutionId,
+              owner: input.overlay.organizationId ? `org:${input.overlay.organizationId}` : 'personal',
               state: 'upgrade_prepared',
               ontology: resolved.resolvedDocument.id,
+              packageDigest: input.package.packageDigest,
               solutionConfigDigest: resolved.solutionConfigDigest,
+              ontologyRelease: `rel-${id}`,
+              bundleDigest: `bnd-${id}`,
             },
             preparedRelease: `rel-${id}`,
             bundleDigest: `bnd-${id}`,
+            resolvedDocument: resolved.resolvedDocument,
+          };
+          preparedUpgrades.set(id, prepared);
+          return {
+            installation: prepared.installation,
+            preparedRelease: prepared.preparedRelease,
+            bundleDigest: prepared.bundleDigest,
+          };
+        }
+        case 'record_bundle_evaluation': {
+          const list = bundleEvaluations.get(input.bundleDigest) ?? [];
+          list.push(input);
+          bundleEvaluations.set(input.bundleDigest, list);
+          return { bundleDigest: input.bundleDigest, policy: input.policy, passed: Boolean(input.passed) };
+        }
+        case 'evaluate_bundle_gate': {
+          const evals = bundleEvaluations.get(input.bundleDigest) ?? [];
+          return { bundleDigest: input.bundleDigest, passed: evals.length > 0 && evals.every((e) => e.passed) };
+        }
+        case 'activate_solution_upgrade': {
+          const prepared = preparedUpgrades.get(input.installationId);
+          if (!prepared) throw new Error(`Prepared upgrade ${input.installationId} not found`);
+          let baseInstallationId = null;
+          for (const rec of installations.values()) {
+            if (rec.ontology === prepared.installation.ontology && rec.state === 'installed') {
+              rec.state = 'superseded';
+              baseInstallationId = rec.id;
+            }
+          }
+          const activated = {
+            ...prepared.installation,
+            state: 'installed',
+            details: {
+              ...(prepared.installation.details ?? {}),
+              ...(baseInstallationId ? { baseInstallationId } : {}),
+            },
+          };
+          installations.set(activated.id, activated);
+          activeOntologyDoc = prepared.resolvedDocument;
+          return {
+            installation: activated,
+            ontologyRelease: activated.ontologyRelease,
           };
         }
         case 'list_solution_install_jobs':
@@ -216,12 +271,12 @@ test('MondayV3 SolutionPackage & Overlay seal deterministically and dry-run succ
   const loaded = loadBuiltMondayV3Package();
   assert.deepEqual(Object.keys(loaded.files).sort(), [...REQUIRED_V3_PACKAGE_FILES].sort());
   assert.equal(loaded.ontologyPackage.document.id, 'MondayV3');
-  assert.equal(loaded.ontologyPackage.version, '3.10.0');
+  assert.equal(loaded.ontologyPackage.version, '3.11.0');
 
   const pkg = buildMondayV3SolutionPackage({ loaded });
   assert.equal(pkg.format, 'mdn-solution-package-v1');
   assert.equal(pkg.solutionId, DEFAULT_V3_SOLUTION_ID);
-  assert.equal(pkg.version, '3.10.0');
+  assert.equal(pkg.version, '3.11.0');
   assert.equal(pkg.views.length, 11);
   assert.deepEqual(
     pkg.views.map((v) => v.id).sort(),
@@ -255,7 +310,7 @@ test('packApolloV3Release produces content-addressed MDN-Apollo v0.7.0 archive c
     const receipt = packApolloV3Release({ outDir, sourceSha: SHA_SOURCE, channel: 'rc' });
     assert.equal(receipt.format, 'mdn-apollo-pack-receipt-v1');
     assert.equal(receipt.solutionId, 'monday-v3');
-    assert.equal(receipt.solutionVersion, '3.10.0');
+    assert.equal(receipt.solutionVersion, '3.11.0');
     assert.equal(receipt.kind, 'solution');
     assert.equal(receipt.channel, 'rc');
     assert.match(receipt.archiveSha256, /^[a-f0-9]{64}$/);
@@ -268,13 +323,13 @@ test('packApolloV3Release produces content-addressed MDN-Apollo v0.7.0 archive c
     const release = JSON.parse(readFileSync(join(extractDir, 'release.json'), 'utf8'));
     assert.equal(release.format, 'monday-apollo-solution-v1');
     assert.equal(release.solutionId, 'monday-v3');
-    assert.equal(release.solutionVersion, '3.10.0');
+    assert.equal(release.solutionVersion, '3.11.0');
     assert.equal(release.kind, 'solution');
     assert.equal(release.channel, 'rc');
     assert.equal(release.source, SHA_SOURCE);
     assert.match(release.foundry.version, /^\d+\.\d+\.\d+/);
     assert.equal(release.ontology.id, 'MondayV3');
-    assert.equal(release.ontology.version, '3.10.0');
+    assert.equal(release.ontology.version, '3.11.0');
     assert.deepEqual(release.migration, { mode: 'online', reversible: true, minFromVersion: '2.5.0' });
     assert.deepEqual(release.namespace.coexistsWith, ['Monday', 'MondayV2']);
     assert.equal(release.dependencies['mdn-foundry'], '>=0.20.2 <1.0.0');
@@ -335,7 +390,7 @@ test('installMondayV3 & runApolloAdapter execute full install -> noop -> verify 
     assert.equal(applied.target, 'monday-prod-site');
     assert.equal(applied.digest, packed.archiveSha256);
     assert.equal(applied.installation.projection, 'MondayV3');
-    assert.equal(applied.installation.components['monday-v3'], '3.10.0');
+    assert.equal(applied.installation.components['monday-v3'], '3.11.0');
     assert.equal(applied.manifest.action, 'install');
     assert.equal(applied.manifest.automate.workflowsSaved, V3_AUTOMATE_RULES.length);
     assert.equal(applied.manifest.automate.rulesSaved, V3_AUTOMATE_RULES.length);
@@ -395,6 +450,199 @@ test('installMondayV3 & runApolloAdapter execute full install -> noop -> verify 
       installMondayV3(parseV3InstallArgs([]), { getClient: async () => legacyMock.client }),
       (err) => err?.status === 400,
     );
+  } finally {
+    rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test('official installMondayV3 & runApolloAdapter enforce roles.restrictedFunctions, revoke stale pre-upgrade execute_function grants, preserve coexisting MondayV2 grants, and fail closed on RBAC violation', async () => {
+  const loaded = loadBuiltMondayV3Package();
+  const ownerOf = (name) => digest([ISSUER, TENANT, name]);
+
+  // 1. Package, Overlay, and Release Manifests cryptographically pin restrictedFunctionsSha256;
+  //    mutating restrictedFunctions changes packageDigest, overlayDigest, and solutionConfigDigest.
+  const rfDigest = computeRestrictedFunctionsDigest(loaded.roles, loaded.model);
+  assert.match(rfDigest, /^[a-f0-9]{64}$/);
+  const basePkg = buildMondayV3SolutionPackage({ loaded });
+  const baseOverlay = buildMondayV3Overlay({ loaded });
+  assert.equal(baseOverlay.parameters.restrictedFunctionsSha256, rfDigest);
+  const baseResolved = resolveSolutionForCustomer(basePkg, baseOverlay);
+
+  const widenedLoaded = {
+    ...loaded,
+    roles: {
+      ...structuredClone(loaded.roles),
+      restrictedFunctions: {
+        ...structuredClone(loaded.roles.restrictedFunctions),
+        QueryFactorFactoryStatus: ['operator', 'research-agent', 'independent-evaluator', 'trading-operations-agent'],
+      },
+    },
+  };
+  const widenedPkg = buildMondayV3SolutionPackage({ loaded: widenedLoaded });
+  const widenedOverlay = buildMondayV3Overlay({ loaded: widenedLoaded });
+  const widenedResolved = resolveSolutionForCustomer(widenedPkg, widenedOverlay);
+  assert.notEqual(widenedOverlay.parameters.restrictedFunctionsSha256, rfDigest);
+  assert.notEqual(widenedPkg.packageDigest, basePkg.packageDigest);
+  assert.notEqual(widenedResolved.overlayDigest, baseResolved.overlayDigest);
+  assert.notEqual(widenedResolved.solutionConfigDigest, baseResolved.solutionConfigDigest);
+
+  // 2. computeMondayV3RoleGrants enforces exact least-privilege grants across all 7 principals + NBA shock & P0-P2 parity.
+  const plan = computeMondayV3RoleGrants({
+    model: loaded.model,
+    roles: loaded.roles,
+    ontologyId: 'MondayV3',
+    organizationId: 'monday',
+  });
+  const hasFnGrant = (principal, fnName) =>
+    plan.principals[principal].grants.some(
+      (g) => g.permission === 'execute_function' && g.resource === `MondayV3/function/${fnName}`,
+    );
+
+  // P3 QueryFactorFactoryStatus: allowed ONLY for operator, research-agent, independent-evaluator
+  for (const allowed of ['operator', 'research-agent', 'independent-evaluator']) {
+    assert.equal(hasFnGrant(allowed, 'QueryFactorFactoryStatus'), true, `${allowed} must hold QueryFactorFactoryStatus`);
+  }
+  for (const denied of ['trading-operations-agent', 'market-intelligence-agent', 'portfolio-risk-agent', 'strategy-deployment-agent']) {
+    assert.equal(hasFnGrant(denied, 'QueryFactorFactoryStatus'), false, `${denied} must NOT hold QueryFactorFactoryStatus`);
+  }
+  // P3 CanRecordFactorFactoryRun: allowed ONLY for operator, research-agent
+  assert.equal(hasFnGrant('operator', 'CanRecordFactorFactoryRun'), true);
+  assert.equal(hasFnGrant('research-agent', 'CanRecordFactorFactoryRun'), true);
+  for (const denied of ['independent-evaluator', 'trading-operations-agent', 'market-intelligence-agent', 'portfolio-risk-agent', 'strategy-deployment-agent']) {
+    assert.equal(hasFnGrant(denied, 'CanRecordFactorFactoryRun'), false);
+  }
+  // P3 CanReviewFactorCandidateAdmission: allowed ONLY for operator, independent-evaluator
+  assert.equal(hasFnGrant('operator', 'CanReviewFactorCandidateAdmission'), true);
+  assert.equal(hasFnGrant('independent-evaluator', 'CanReviewFactorCandidateAdmission'), true);
+  for (const denied of ['research-agent', 'trading-operations-agent', 'market-intelligence-agent', 'portfolio-risk-agent', 'strategy-deployment-agent']) {
+    assert.equal(hasFnGrant(denied, 'CanReviewFactorCandidateAdmission'), false);
+  }
+  // Existing NBA shock & P0-P2 read-only functions retain zero-regression permissions
+  for (const p of ['market-intelligence-agent', 'research-agent', 'independent-evaluator', 'operator']) {
+    assert.equal(hasFnGrant(p, 'InspectPreGameShockOpportunities'), true);
+  }
+  for (const fn of ['QueryResearchKnowledgeNetwork', 'QueryFactorAssets', 'QueryModelFactorLineage']) {
+    assert.equal(hasFnGrant('research-agent', fn), true);
+    assert.equal(hasFnGrant('independent-evaluator', fn), true);
+    assert.equal(hasFnGrant('operator', fn), true);
+  }
+
+  // SQL generation rejects unsafe schema identifiers and scopes managed deletes strictly to target Ontology
+  assert.throws(
+    () => buildMondayV3RoleReconciliationSql(plan, { pgSchema: 'bad-schema; DROP TABLE x' }),
+    /Invalid PostgreSQL schema identifier/,
+  );
+  const sql = buildMondayV3RoleReconciliationSql(plan, { pgSchema: 'eigos_monday' });
+  assert.match(sql, /DELETE FROM "eigos_monday"\.resource_grants g\s+USING rules r/);
+  assert.match(sql, /resource = 'MondayV3' OR resource LIKE 'MondayV3\/%'/);
+  assert.match(sql, /pg_notify\('eigos_security_epoch'/);
+
+  // 3. Official upgrade path (--activate-upgrade --apply-roles --verify-rbac):
+  //    Simulates upgrading an existing pre-P3 installation holding stale over-broad execute_function grants
+  //    (across all 7 principals + group:eigos-members) plus coexisting MondayV2 grants.
+  const mock = createMockFoundryClient({ loaded });
+  const getClient = async () => mock.client;
+  const adminStore = {
+    securityEpoch: 10,
+    resourceGrants: [
+      // Coexisting MondayV2 grant that MUST survive untouched
+      { subject: ownerOf('research-agent'), resource: 'MondayV2/function/ListStudies', permission: 'execute_function' },
+      { subject: ownerOf('trading-operations-agent'), resource: 'MondayV2/object/Order', permission: 'view_objects' },
+      // Stale pre-upgrade broad execute_function grants across all 7 principals + group:eigos-members
+      ...['QueryFactorFactoryStatus', 'CanRecordFactorFactoryRun', 'CanReviewFactorCandidateAdmission'].flatMap((fn) => [
+        ...Object.keys(loaded.roles.principals).map((p) => ({
+          subject: ownerOf(p),
+          resource: `MondayV3/function/${fn}`,
+          permission: 'execute_function',
+        })),
+        {
+          subject: 'group:eigos-members',
+          resource: `MondayV3/function/${fn}`,
+          permission: 'execute_function',
+        },
+      ]),
+    ],
+  };
+  const getPrincipalClient = async (principalName) => ({
+    async call(fnName) {
+      const subject = ownerOf(principalName);
+      const hasGrant = adminStore.resourceGrants.some(
+        (g) => (g.subject === subject || g.subject === 'group:eigos-members')
+          && g.permission === 'execute_function'
+          && g.resource === `MondayV3/function/${fnName}`,
+      );
+      if (!hasGrant) {
+        const err = new Error(`403 PermissionDenied: ${principalName} lacks execute_function on ${fnName}`);
+        err.status = 403;
+        throw err;
+      }
+      return { ok: true };
+    },
+  });
+
+  const outDir = mkdtempSync(join(tmpdir(), 'monday-v3-upgrade-rbac-test-'));
+  try {
+    const packed = packApolloV3Release({ outDir, sourceSha: SHA_SOURCE });
+    // Install baseline receipt, then simulate pre-P3 config digest drift
+    await installMondayV3(parseV3InstallArgs([]), { getClient });
+    mock.setInstalledConfigDigest('9'.repeat(64));
+
+    const upgraded = await runApolloAdapter(
+      parseV3InstallArgs([
+        '--activate-upgrade',
+        '--apply-roles',
+        '--verify-rbac',
+        '--apollo-adapter', 'apply', 'monday-prod-site', packed.archiveSha256, packed.archivePath,
+      ]),
+      { getClient, getPrincipalClient, adminStore },
+    );
+    assert.equal(upgraded.manifest.action, 'upgrade-activated');
+    assert.equal(upgraded.manifest.verification.ok, true);
+    // 4 denied on QueryFactorFactoryStatus + 5 denied on CanRecordFactorFactoryRun + 5 denied on CanReviewFactorCandidateAdmission + 3 group:eigos-members = 17 revoked!
+    assert.equal(upgraded.manifest.roleGrants.revokedStaleGrantsCount, 17);
+    assert.equal(upgraded.manifest.roleGrants.securityEpoch, '11');
+    const rbacCheck = upgraded.manifest.verification.checks.find((c) => c.name === 'restricted_functions_rbac');
+    assert.ok(rbacCheck?.ok);
+    assert.equal(rbacCheck.probesExecuted, 14);
+    assert.equal(rbacCheck.denied403Verified, 14);
+
+    // Coexisting MondayV2 grants MUST remain intact!
+    assert.equal(
+      adminStore.resourceGrants.some(
+        (g) => g.subject === ownerOf('research-agent') && g.resource === 'MondayV2/function/ListStudies',
+      ),
+      true,
+    );
+    assert.equal(
+      adminStore.resourceGrants.some(
+        (g) => g.subject === ownerOf('trading-operations-agent') && g.resource === 'MondayV2/object/Order',
+      ),
+      true,
+    );
+
+    // Re-running apply-roles is idempotent (0 stale grants left to revoke)
+    const idempotent = await installMondayV3(
+      parseV3InstallArgs(['--apply-roles', '--verify-rbac']),
+      { getClient, getPrincipalClient, adminStore },
+    );
+    assert.equal(idempotent.action, 'noop-already-installed');
+    assert.equal(idempotent.roleGrants.revokedStaleGrantsCount, 0);
+    assert.equal(idempotent.verification.ok, true);
+
+    // 4. Negative proof: if an unauthorized execute_function grant leaks back in, --verify-only --verify-rbac fails closed!
+    adminStore.resourceGrants.push({
+      subject: ownerOf('trading-operations-agent'),
+      resource: 'MondayV3/function/QueryFactorFactoryStatus',
+      permission: 'execute_function',
+    });
+    const badVerify = await installMondayV3(
+      parseV3InstallArgs(['--verify-only', '--verify-rbac']),
+      { getClient, getPrincipalClient },
+    );
+    assert.equal(badVerify.verification.ok, false);
+    const failedRbac = badVerify.verification.checks.find((c) => c.name === 'restricted_functions_rbac');
+    assert.equal(failedRbac.ok, false);
+    assert.deepEqual(failedRbac.failures, ['trading-operations-agent->QueryFactorFactoryStatus:expected_403_got_200']);
   } finally {
     rmSync(outDir, { recursive: true, force: true });
   }

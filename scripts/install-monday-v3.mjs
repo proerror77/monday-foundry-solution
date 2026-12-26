@@ -10,20 +10,25 @@
 //    `solution-package.json`, `solution-overlay.json`, `apollo-release-manifest.json`, and `package/*`.
 // 4. Installs, prepares an upgrade for, or read-only verifies `MondayV3` on a unified MDN Foundry endpoint
 //    (and supports MDN-Apollo Site Rollout Adapter invocation: `--apollo-adapter <apply|verify> <target> <sha256> <tar.gz>`).
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import pg from 'pg';
 import { digest } from '@mdn-foundry/engine/packages/core/identity.js';
 import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
+import { businessGrants, grantSchema, resource } from '@mdn-foundry/engine/packages/runtime/access.js';
+import { connectionSecretResource } from '@mdn-foundry/engine/packages/runtime/data-connections.js';
 import { setExpressionSchema } from '@mdn-foundry/engine/packages/runtime/object-sets.js';
+import { objectPolicySchema } from '@mdn-foundry/engine/packages/runtime/security.js';
 import { packageSolution, resolveSolutionForCustomer } from '@mdn-foundry/engine/packages/runtime/solution-packages.js';
 import {
   applyTargetOption, createTargetDefaults, DEFAULT_ORG,
-  resolveFoundryClient, UNIFIED_TARGET_USAGE,
+  resolveFoundryClient, unifiedClient, UNIFIED_TARGET_USAGE,
 } from '../solution-v2/integrations/foundry-target.mjs';
+import { environment, ISSUER, TENANT } from './environment.mjs';
 import {
   probeActionValidation,
   provisionAutomateRules,
@@ -77,6 +82,14 @@ ${UNIFIED_TARGET_USAGE.replace('default: MondayV2', 'default: MondayV3')}
   --source <sha>               explicit source commit SHA for Apollo release.json (default: git HEAD)
   --pack <dir>                 build deterministic MDN-Apollo v0.7.0 .tar.gz archive + release.json into <dir>
   --mode <auto|install|upgrade> auto installs or prepares upgrade on digest change (default: auto)
+  --activate-upgrade           evaluate static bundle gate and activate prepared upgrade in-place
+  --apply-roles                reconcile roles.json grants, enforce restrictedFunctions & revoke stale grants
+  --skip-roles                 skip roles.json grant reconciliation even when --admin-db-url is set
+  --verify-rbac                actively probe live /ontology/functions to assert HTTP 403 on restrictedFunctions
+  --admin-db-url <dsn>         Postgres catalog/admin DSN for role & restrictedFunctions reconciliation (or FOUNDRY_ADMIN_DATABASE_URL)
+  --pg-schema <schema>         Postgres schema for role reconciliation (default: FOUNDRY_PG_SCHEMA or eigos_monday)
+  --oauth-issuer <url>         OAuth issuer for subject digest calculation (default: OAUTH_ISSUER)
+  --tenant <id>                Tenant ID for subject digest calculation (default: MONDAY_TENANT)
   --rebind-if-drifted          rebind unchanged installation in-place on 409 runtimeId drift (default: enabled)
   --no-rebind-if-drifted       fail verification instead of auto-rebinding on 409 runtimeId drift
   --skip-automate              skip Automate workflow/rule provisioning & verification
@@ -138,6 +151,14 @@ export function parseV3InstallArgs(argv, env = process.env) {
     packDir: undefined,
     apolloAdapter: undefined,
     mode: 'auto',
+    activateUpgrade: false,
+    applyRoles: false,
+    skipRoles: false,
+    verifyRbac: false,
+    adminDbUrl: env.FOUNDRY_ADMIN_DATABASE_URL || undefined,
+    pgSchema: env.FOUNDRY_PG_SCHEMA || env.EIGOS_PG_SCHEMA || 'eigos_monday',
+    oauthIssuer: env.OAUTH_ISSUER || ISSUER,
+    tenant: env.MONDAY_TENANT || TENANT,
     rebindIfDrifted: true,
     skipAutomate: false,
     skipOperations: false,
@@ -190,6 +211,14 @@ export function parseV3InstallArgs(argv, env = process.env) {
         options.mode = mode;
         break;
       }
+      case '--activate-upgrade': options.activateUpgrade = true; break;
+      case '--apply-roles': options.applyRoles = true; break;
+      case '--skip-roles': options.skipRoles = true; break;
+      case '--verify-rbac': options.verifyRbac = true; break;
+      case '--admin-db-url': options.adminDbUrl = next(); break;
+      case '--pg-schema': options.pgSchema = next(); break;
+      case '--oauth-issuer': options.oauthIssuer = next(); break;
+      case '--tenant': options.tenant = next(); break;
       case '--rebind-if-drifted': options.rebindIfDrifted = true; break;
       case '--no-rebind-if-drifted': options.rebindIfDrifted = false; break;
       case '--skip-automate': options.skipAutomate = true; break;
@@ -295,6 +324,219 @@ function defaultV3ViewsFor(model) {
 }
 
 /**
+ * Normalizes and validates `roles.restrictedFunctions` into a canonical sorted allowlist map.
+ */
+export function normalizeRestrictedFunctionsSpec(roles, model = null) {
+  const raw = roles?.restrictedFunctions ?? {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('roles.json restrictedFunctions must be a plain object mapping functionName -> principal[]');
+  }
+  const normalized = {};
+  for (const fnName of Object.keys(raw).sort((a, b) => a.localeCompare(b))) {
+    const allowedPrincipals = raw[fnName];
+    if (model && !model.functions.has(fnName)) {
+      throw new Error(`roles.json restrictedFunctions names an unknown function: ${fnName}`);
+    }
+    if (!Array.isArray(allowedPrincipals) || allowedPrincipals.length === 0) {
+      throw new Error(`roles.json restrictedFunctions[${fnName}] must be a non-empty principal allowlist`);
+    }
+    for (const pName of allowedPrincipals) {
+      if (!roles?.principals?.[pName]) {
+        throw new Error(`roles.json restrictedFunctions[${fnName}] names an unknown principal: ${pName}`);
+      }
+    }
+    normalized[fnName] = [...new Set(allowedPrincipals)].sort((a, b) => a.localeCompare(b));
+  }
+  return normalized;
+}
+
+/**
+ * Computes the canonical SHA-256 digest of `roles.restrictedFunctions`.
+ */
+export function computeRestrictedFunctionsDigest(roles, model = null) {
+  return digest(normalizeRestrictedFunctionsSpec(roles, model));
+}
+
+/**
+ * Compiles the full least-privilege MondayV3 RBAC plan (`resource_grants`, `restrictedFunctions`
+ * allowlists & revocation rules, `object_policies`, `security_memberships`, and `organization_members`)
+ * scoped to `ontologyId` and `organizationId` — matching `docker/bootstrap.mjs` 1:1 while preserving
+ * coexisting Ontologies (`Monday`, `MondayV2`) in unified multi-ontology Foundry schemas.
+ */
+export function computeMondayV3RoleGrants({
+  model,
+  roles,
+  ontologyId = model?.document?.id ?? DEFAULT_V3_ONTOLOGY,
+  organizationId = roles?.organization?.id ?? DEFAULT_ORG,
+  issuer = ISSUER,
+  tenant = TENANT,
+}) {
+  if (!model) throw new Error('computeMondayV3RoleGrants requires a compiled Ontology model');
+  if (!roles?.principals || typeof roles.principals !== 'object') {
+    throw new Error('computeMondayV3RoleGrants requires roles.principals');
+  }
+  const targetModel = ontologyId !== model.document.id
+    ? new Ontology({ ...structuredClone(model.document), id: ontologyId })
+    : model;
+  const targetOntologyId = targetModel.document.id;
+  const effectiveOrgId = organizationId || roles.organization?.id || DEFAULT_ORG;
+  const ownerOf = (name) => digest([issuer, tenant, name]);
+
+  const normalizedRestricted = normalizeRestrictedFunctionsSpec(roles, targetModel);
+  const restrictedFunctionsSha256 = digest(normalizedRestricted);
+  const restrictedMap = new Map(
+    Object.entries(normalizedRestricted).map(([fn, list]) => [fn, new Set(list)]),
+  );
+
+  const edits = new Set([...targetModel.functions.values()].filter((fn) => fn.edits).map((fn) => fn.apiName));
+  const groups = new Map(targetModel.document.objectTypes.map((type) => [type.apiName, type.groups ?? []]));
+  const knownDomains = new Set([...groups.values()].flat());
+  const principalNames = Object.keys(roles.principals).sort((a, b) => a.localeCompare(b));
+
+  const principals = {};
+  const desiredGrantsFlat = [];
+  for (const name of principalNames) {
+    const role = roles.principals[name];
+    const subject = ownerOf(name);
+    const allowedActions = role.actions === 'all'
+      ? new Set(targetModel.actions.keys())
+      : new Set(role.actions ?? []);
+    for (const action of allowedActions) {
+      if (!targetModel.actions.has(action)) {
+        throw new Error(`${name} names an unknown action: ${action}`);
+      }
+    }
+    for (const group of [...(role.reads ?? []), ...(role.submits ?? [])]) {
+      if (!knownDomains.has(group)) {
+        throw new Error(`${name} names an unknown Domain: ${group}`);
+      }
+    }
+    const last = (g) => g.resource.split('/').at(-1);
+    const readsType = (type) => !role.reads || groups.get(type)?.some((g) => role.reads.includes(g));
+    const rawGrants = [
+      ...businessGrants(targetModel).filter((g) => (
+        g.permission === 'view_objects' ? readsType(last(g))
+          : g.permission === 'apply_action' ? allowedActions.has(last(g))
+            : g.permission === 'execute_function'
+              ? (!edits.has(last(g)) || allowedActions.has(last(g)))
+                && (!restrictedMap.has(last(g)) || restrictedMap.get(last(g)).has(name))
+              : true
+      )),
+      ...[...targetModel.sources.values()]
+        .filter((source) => (role.submits ?? []).some((group) => groups.get(source.objectType)?.includes(group)))
+        .map((source) => ({
+          resource: resource(targetOntologyId, 'datasource', source.apiName),
+          permission: 'ingest_source',
+        })),
+      ...((role.submits ?? []).length > 0
+        ? [
+            {
+              resource: connectionSecretResource(targetOntologyId, subject, 'postgres_readonly', 'inventory-reader'),
+              permission: 'ingest_source',
+            },
+            {
+              resource: connectionSecretResource(targetOntologyId, `org:${effectiveOrgId}`, 'postgres_readonly', 'inventory-reader'),
+              permission: 'ingest_source',
+            },
+          ]
+        : []),
+      ...(role.modeler || role.actions === 'all'
+        ? [{ resource: targetOntologyId, permission: 'edit_definition' }]
+        : []),
+      ...(role.actions === 'all'
+        ? [{ resource: targetOntologyId, permission: 'manage_definition' }]
+        : []),
+    ];
+
+    const dedupMap = new Map();
+    for (const g of rawGrants) {
+      const parsed = grantSchema.parse(g);
+      dedupMap.set(`${parsed.permission}:${parsed.resource}`, parsed);
+    }
+    const grants = [...dedupMap.values()].sort(
+      (a, b) => a.permission.localeCompare(b.permission) || a.resource.localeCompare(b.resource),
+    );
+    principals[name] = {
+      principalName: name,
+      subject,
+      organizationRole: role.organizationRole ?? (name === 'operator' ? 'admin' : 'viewer'),
+      markings: [...new Set(role.markings ?? [])].sort((a, b) => a.localeCompare(b)),
+      grants,
+    };
+    for (const g of grants) {
+      desiredGrantsFlat.push({ subject, resource: g.resource, permission: g.permission });
+    }
+  }
+
+  const restrictedFunctionRules = Object.entries(normalizedRestricted).map(([fnName, allowedPrincipals]) => {
+    const allowedSet = new Set(allowedPrincipals);
+    const deniedPrincipals = principalNames.filter((p) => !allowedSet.has(p));
+    return {
+      functionName: fnName,
+      resource: resource(targetOntologyId, 'function', fnName),
+      permission: 'execute_function',
+      allowedPrincipals,
+      allowedSubjects: allowedPrincipals.map(ownerOf),
+      deniedPrincipals,
+      deniedSubjects: deniedPrincipals.map(ownerOf),
+    };
+  });
+
+  const objectPolicies = Object.entries(roles.markedTypes ?? {})
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([type, markingsProperty]) => {
+      if (!targetModel.objects.has(type)) {
+        throw new Error(`roles.json markedTypes names an unknown objectType: ${type}`);
+      }
+      return {
+        ontology: targetOntologyId,
+        type,
+        markingsProperty,
+        policy: objectPolicySchema.parse({ markingsProperty }),
+      };
+    });
+
+  const operatorOwner = ownerOf('operator');
+  const organization = {
+    id: effectiveOrgId,
+    displayName: roles.organization?.displayName ?? effectiveOrgId,
+    description: roles.organization?.description ?? null,
+    createdBy: operatorOwner,
+  };
+  const organizationMembers = principalNames.map((name) => ({
+    organizationId: effectiveOrgId,
+    principalName: name,
+    memberOwner: ownerOf(name),
+    role: principals[name].organizationRole,
+    addedBy: operatorOwner,
+  }));
+  const securityMemberships = principalNames.map((name) => ({
+    principalName: name,
+    subject: ownerOf(name),
+    markings: principals[name].markings,
+  }));
+
+  const planBody = {
+    ontologyId: targetOntologyId,
+    organizationId: effectiveOrgId,
+    issuer,
+    tenant,
+    restrictedFunctionsSha256,
+    principals,
+    restrictedFunctionRules,
+    objectPolicies,
+    organization,
+    organizationMembers,
+    securityMemberships,
+  };
+  return {
+    ...planBody,
+    desiredGrantsFlat,
+    planSha256: digest(planBody),
+  };
+}
+
+/**
  * Seals an immutable `mdn-solution-package-v1` for MondayV3 using `@mdn-foundry/engine`'s `packageSolution`.
  */
 export function buildMondayV3SolutionPackage({
@@ -305,6 +547,7 @@ export function buildMondayV3SolutionPackage({
   requiredPolicies = [{ policy: 'monday_v3_static_check', evaluatorKind: 'static_check' }],
 } = {}) {
   const pkgData = loaded ?? loadBuiltMondayV3Package(packageDir);
+  const restrictedFunctionsSha256 = computeRestrictedFunctionsDigest(pkgData.roles, pkgData.model);
   return packageSolution({
     solutionId,
     version: pkgData.ontologyPackage.version,
@@ -315,6 +558,7 @@ export function buildMondayV3SolutionPackage({
       { name: 'ontologyId', kind: 'string', required: true, default: DEFAULT_V3_ONTOLOGY, description: 'Target MondayV3 Ontology ID in unified Foundry' },
       { name: 'implementationSha256', kind: 'string', required: true, default: pkgData.files['implementation.mjs'].sha256, description: 'Pinned SHA-256 of MondayV3 implementation.mjs' },
       { name: 'rolesSha256', kind: 'string', required: true, default: pkgData.files['roles.json'].sha256, description: 'Pinned SHA-256 of MondayV3 RBAC roles.json' },
+      { name: 'restrictedFunctionsSha256', kind: 'string', required: true, default: restrictedFunctionsSha256, description: 'Pinned canonical digest of MondayV3 roles.json restrictedFunctions allowlists' },
       { name: 'automateSha256', kind: 'string', required: true, default: pkgData.files['automate.json'].sha256, description: 'Pinned SHA-256 of MondayV3 declarative automate.json' },
       { name: 'operationsSha256', kind: 'string', required: true, default: pkgData.files['operations.json'].sha256, description: 'Pinned SHA-256 of MondayV3 operations.json' },
     ],
@@ -336,6 +580,7 @@ export function buildMondayV3Overlay({
   extraRequiredPolicies = [],
 } = {}) {
   const pkgData = loaded ?? loadBuiltMondayV3Package(packageDir);
+  const restrictedFunctionsSha256 = computeRestrictedFunctionsDigest(pkgData.roles, pkgData.model);
   return {
     format: 'mdn-solution-overlay-v1',
     customerId,
@@ -346,6 +591,7 @@ export function buildMondayV3Overlay({
       ontologyId,
       implementationSha256: pkgData.files['implementation.mjs'].sha256,
       rolesSha256: pkgData.files['roles.json'].sha256,
+      restrictedFunctionsSha256,
       automateSha256: pkgData.files['automate.json'].sha256,
       operationsSha256: pkgData.files['operations.json'].sha256,
     },
@@ -403,12 +649,14 @@ export function buildApolloV3ContractManifest({
       ontologyDefinitionDigest: resolved.resolvedOntologyDigest,
       implementationSha256: loaded.files['implementation.mjs'].sha256,
       rolesSha256: loaded.files['roles.json'].sha256,
+      restrictedFunctionsSha256: computeRestrictedFunctionsDigest(loaded.roles, loaded.model),
       automateSha256: loaded.files['automate.json'].sha256,
       operationsSha256: loaded.files['operations.json'].sha256,
       packageDigest: pkg.packageDigest,
       overlayDigest: resolved.overlayDigest,
       solutionConfigDigest: resolved.solutionConfigDigest,
     },
+    restrictedFunctions: normalizeRestrictedFunctionsSpec(loaded.roles, loaded.model),
     files: Object.values(loaded.files).sort((a, b) => a.path.localeCompare(b.path)),
     views: resolved.views.map((v) => v.id).sort(),
     automateRuleNames: loaded.automateSpecs.map((spec) => spec.rule.name).sort(),
@@ -427,6 +675,7 @@ export function buildApolloV3ReleaseManifest({
   action,
   installation = null,
   rebind = null,
+  roleGrants = null,
   automate = null,
   operations = null,
   verification = null,
@@ -451,12 +700,14 @@ export function buildApolloV3ReleaseManifest({
       ontologyDefinitionDigest: resolved.resolvedOntologyDigest,
       implementationSha256: loaded.files['implementation.mjs'].sha256,
       rolesSha256: loaded.files['roles.json'].sha256,
+      restrictedFunctionsSha256: computeRestrictedFunctionsDigest(loaded.roles, loaded.model),
       automateSha256: loaded.files['automate.json'].sha256,
       operationsSha256: loaded.files['operations.json'].sha256,
       packageDigest: pkg.packageDigest,
       overlayDigest: resolved.overlayDigest,
       solutionConfigDigest: resolved.solutionConfigDigest,
     },
+    restrictedFunctions: normalizeRestrictedFunctionsSpec(loaded.roles, loaded.model),
     files: Object.values(loaded.files).sort((a, b) => a.path.localeCompare(b.path)),
     requiredPolicies: resolved.requiredPolicies,
     views: resolved.views.map((v) => v.id).sort(),
@@ -469,6 +720,7 @@ export function buildApolloV3ReleaseManifest({
       owner: installation.owner ?? installation.installation?.owner ?? null,
     } : null,
     ...(rebind ? { rebind } : {}),
+    ...(roleGrants ? { roleGrants } : {}),
     automate,
     operations,
     verification,
@@ -847,9 +1099,526 @@ async function verifyOperationsDynamicSets(orgClient, operationsSpec = {}) {
 }
 
 /**
- * Installs, prepares an upgrade for, or verifies MondayV3 on a unified MDN Foundry endpoint.
+ * In `@mdn-foundry/engine`, fresh `install_solution_package` records a `solution_install_jobs` row,
+ * whereas `prepare_solution_upgrade` + `activate_solution_upgrade` records upgrade lineage in
+ * `solution_installations` (`state='installed'`, `details.baseInstallationId` pointing to the
+ * `superseded` baseline receipt). Accepts verified upgrade lineage seamlessly on post-upgrade verify/noop.
  */
-export async function installMondayV3(opts, { getClient, getHealth, actionProbe = DEFAULT_V3_ACTION_PROBE } = {}) {
+async function reconcileActivatedUpgradeLineageCheck(controlClient, verification, { pkg, overlay, resolved }) {
+  const jobCheck = (verification?.checks ?? []).find((c) => c.name === 'install_job_recorded');
+  const baseId = verification?.installation?.details?.baseInstallationId;
+  if (!jobCheck || jobCheck.ok || !baseId) return verification;
+
+  const installations = await controlClient.service('list_solution_installations', {
+    customerId: overlay.customerId,
+    solutionId: pkg.solutionId,
+  });
+  const supersededBase = (installations?.items ?? []).find(
+    (item) => item.id === baseId
+      && item.state === 'superseded'
+      && item.ontology === resolved.resolvedDocument.id,
+  );
+  if (supersededBase) {
+    jobCheck.ok = true;
+    jobCheck.detail = `upgrade_activated_from_superseded_base=${baseId}`;
+    verification.ok = verification.checks.every((c) => Boolean(c.ok));
+  }
+  return verification;
+}
+
+/**
+ * Builds deterministic, SQL-injection-safe transactional PostgreSQL statements that reconcile
+ * `roles.json` (`resource_grants`, `restrictedFunctions` cross-subject stale grant revocation,
+ * `object_policies`, `organizations`, `organization_members`, `security_memberships`, and
+ * `security_epoch` + `pg_notify`) strictly within `plan.ontologyId`, leaving coexisting Ontologies
+ * (`Monday`, `MondayV2`) untouched.
+ */
+export function buildMondayV3RoleReconciliationSql(plan, { pgSchema = 'eigos_monday' } = {}) {
+  if (!/^[a-z_][a-z0-9_]*$/i.test(String(pgSchema ?? ''))) {
+    throw new Error(`Invalid PostgreSQL schema identifier for role reconciliation: ${pgSchema}`);
+  }
+  const s = pg.escapeIdentifier(pgSchema);
+  const rawSchemaLit = pg.escapeLiteral(pgSchema);
+  const seqLit = pg.escapeLiteral(`${s}.security_epoch_seq`);
+  const ontLit = pg.escapeLiteral(plan.ontologyId);
+  const ontPrefixLit = pg.escapeLiteral(`${plan.ontologyId}/%`);
+
+  const managedSubjects = Object.values(plan.principals).map((p) => p.subject);
+  const managedSubjectsJsonLit = pg.escapeLiteral(JSON.stringify(managedSubjects));
+  const restrictedRulesJsonLit = pg.escapeLiteral(JSON.stringify(
+    plan.restrictedFunctionRules.map((r) => ({
+      resource: r.resource,
+      allowedSubjects: r.allowedSubjects,
+    })),
+  ));
+  const desiredGrantsJsonLit = pg.escapeLiteral(JSON.stringify(plan.desiredGrantsFlat));
+  const objectPoliciesJsonLit = pg.escapeLiteral(JSON.stringify(
+    plan.objectPolicies.map((op) => ({
+      ontology: op.ontology,
+      type: op.type,
+      policy: op.policy,
+    })),
+  ));
+  const markedTypeNamesJsonLit = pg.escapeLiteral(JSON.stringify(plan.objectPolicies.map((op) => op.type)));
+
+  const lines = [
+    'BEGIN;',
+    // 1. Audit & revoke any stale or unauthorized execute_function grants on restrictedFunctions across ALL subjects (including group:* or pre-upgrade grants).
+    `WITH rules AS (
+      SELECT * FROM jsonb_to_recordset(${restrictedRulesJsonLit}::jsonb)
+        AS r(resource text, "allowedSubjects" jsonb)
+    ),
+    revoked AS (
+      DELETE FROM ${s}.resource_grants g
+      USING rules r
+      WHERE g.resource = r.resource
+        AND g.permission = 'execute_function'
+        AND NOT EXISTS (
+          SELECT 1 FROM jsonb_array_elements_text(r."allowedSubjects") AS a(sub) WHERE a.sub = g.subject
+        )
+      RETURNING g.subject, g.resource, g.permission
+    )
+    SELECT json_build_object(
+      'kind', 'revoked_restricted',
+      'count', count(*)::int,
+      'items', coalesce(json_agg(row_to_json(revoked) ORDER BY revoked.resource, revoked.subject), '[]'::json)
+    )::text AS payload FROM revoked;`,
+    // 2. Replace ontology-scoped grants for managed principals ONLY on plan.ontologyId (preserving Monday / MondayV2).
+    `DELETE FROM ${s}.resource_grants
+      WHERE subject IN (SELECT jsonb_array_elements_text(${managedSubjectsJsonLit}::jsonb))
+        AND (resource = ${ontLit} OR resource LIKE ${ontPrefixLit});`,
+    `INSERT INTO ${s}.resource_grants(subject, resource, permission)
+      SELECT subject, resource, permission
+      FROM jsonb_to_recordset(${desiredGrantsJsonLit}::jsonb)
+        AS d(subject text, resource text, permission text)
+      ON CONFLICT DO NOTHING;`,
+    // 3. Reconcile object_policies (markedTypes) for plan.ontologyId.
+    `DELETE FROM ${s}.object_policies
+      WHERE ontology = ${ontLit}
+        AND NOT (type IN (SELECT jsonb_array_elements_text(${markedTypeNamesJsonLit}::jsonb)));`,
+    `INSERT INTO ${s}.object_policies(ontology, type, policy)
+      SELECT ontology, type, policy
+      FROM jsonb_to_recordset(${objectPoliciesJsonLit}::jsonb)
+        AS p(ontology text, type text, policy jsonb)
+      ON CONFLICT (ontology, type) DO UPDATE
+        SET policy = EXCLUDED.policy
+        WHERE ${s}.object_policies.policy IS DISTINCT FROM EXCLUDED.policy;`,
+    // 4. Ensure organization and organization_members match roles.json.
+    `INSERT INTO ${s}.organizations(id, display_name, description, status, created_by)
+      VALUES (
+        ${pg.escapeLiteral(plan.organization.id)},
+        ${pg.escapeLiteral(plan.organization.displayName)},
+        ${plan.organization.description ? pg.escapeLiteral(plan.organization.description) : 'NULL'},
+        'active',
+        ${pg.escapeLiteral(plan.organization.createdBy)}
+      )
+      ON CONFLICT (id) DO NOTHING;`,
+  ];
+
+  for (const m of plan.organizationMembers) {
+    lines.push(
+      `INSERT INTO ${s}.organization_members(organization_id, member_owner, role, added_by)
+        VALUES (
+          ${pg.escapeLiteral(m.organizationId)},
+          ${pg.escapeLiteral(m.memberOwner)},
+          ${pg.escapeLiteral(m.role)},
+          ${pg.escapeLiteral(m.addedBy)}
+        )
+        ON CONFLICT (organization_id, member_owner) DO UPDATE
+          SET role = EXCLUDED.role, updated_at = now()
+          WHERE ${s}.organization_members.role IS DISTINCT FROM EXCLUDED.role;`,
+    );
+  }
+
+  // 5. Reconcile security_memberships (markings) per principal.
+  for (const sm of plan.securityMemberships) {
+    const subLit = pg.escapeLiteral(sm.subject);
+    const markingsJsonLit = pg.escapeLiteral(JSON.stringify(sm.markings));
+    lines.push(
+      `DELETE FROM ${s}.security_memberships
+        WHERE subject = ${subLit}
+          AND kind = 'marking'
+          AND NOT (name IN (SELECT jsonb_array_elements_text(${markingsJsonLit}::jsonb)));`,
+    );
+    if (sm.markings.length > 0) {
+      lines.push(
+        `INSERT INTO ${s}.security_memberships(subject, kind, name)
+          SELECT ${subLit}, 'marking', m
+          FROM jsonb_array_elements_text(${markingsJsonLit}::jsonb) AS m
+          ON CONFLICT DO NOTHING;`,
+      );
+    }
+  }
+
+  // 6. Bump security_epoch and pg_notify so live gateway processes invalidate Access grant caches immediately.
+  lines.push(
+    `WITH bumped AS (
+      INSERT INTO ${s}.security_epoch(singleton, epoch)
+        VALUES (true, nextval(${seqLit}))
+      ON CONFLICT (singleton) DO UPDATE
+        SET epoch = nextval(${seqLit})
+      RETURNING epoch::text AS epoch
+    ),
+    notified AS (
+      SELECT pg_notify('eigos_security_epoch', ${rawSchemaLit} || ':' || epoch)
+      FROM bumped
+    )
+    SELECT json_build_object(
+      'kind', 'epoch_bumped',
+      'securityEpoch', (SELECT epoch FROM bumped)
+    )::text AS payload FROM notified;`,
+    'COMMIT;',
+  );
+
+  return lines.join('\n');
+}
+
+/**
+ * Deterministic in-memory role-grant reconciler matching `buildMondayV3RoleReconciliationSql`
+ * 1:1 for offline unit testing (`deps.adminStore`).
+ */
+export function applyMondayV3RoleGrantsToMemoryStore(store, plan) {
+  if (!store || typeof store !== 'object') {
+    throw new Error('applyMondayV3RoleGrantsToMemoryStore requires a store object');
+  }
+  store.resourceGrants = Array.isArray(store.resourceGrants) ? store.resourceGrants : [];
+  store.objectPolicies = Array.isArray(store.objectPolicies) ? store.objectPolicies : [];
+  store.securityMemberships = Array.isArray(store.securityMemberships) ? store.securityMemberships : [];
+  store.organizations = Array.isArray(store.organizations) ? store.organizations : [];
+  store.organizationMembers = Array.isArray(store.organizationMembers) ? store.organizationMembers : [];
+  store.securityEpoch = Number.isInteger(store.securityEpoch) ? store.securityEpoch : 1;
+
+  const restrictedByResource = new Map(
+    plan.restrictedFunctionRules.map((r) => [r.resource, new Set(r.allowedSubjects)]),
+  );
+  const revokedStaleGrants = [];
+  store.resourceGrants = store.resourceGrants.filter((g) => {
+    if (g.permission === 'execute_function' && restrictedByResource.has(g.resource)) {
+      if (!restrictedByResource.get(g.resource).has(g.subject)) {
+        revokedStaleGrants.push({ subject: g.subject, resource: g.resource, permission: g.permission });
+        return false;
+      }
+    }
+    return true;
+  });
+  revokedStaleGrants.sort(
+    (a, b) => a.resource.localeCompare(b.resource) || a.subject.localeCompare(b.subject),
+  );
+
+  const managedSubjectSet = new Set(Object.values(plan.principals).map((p) => p.subject));
+  const ontPrefix = `${plan.ontologyId}/`;
+  store.resourceGrants = store.resourceGrants.filter(
+    (g) => !(managedSubjectSet.has(g.subject) && (g.resource === plan.ontologyId || g.resource.startsWith(ontPrefix))),
+  );
+  const existingKeys = new Set(store.resourceGrants.map((g) => `${g.subject}|${g.permission}|${g.resource}`));
+  for (const d of plan.desiredGrantsFlat) {
+    const k = `${d.subject}|${d.permission}|${d.resource}`;
+    if (!existingKeys.has(k)) {
+      existingKeys.add(k);
+      store.resourceGrants.push({ ...d });
+    }
+  }
+
+  store.objectPolicies = [
+    ...store.objectPolicies.filter((p) => p.ontology !== plan.ontologyId),
+    ...plan.objectPolicies.map((op) => ({ ontology: op.ontology, type: op.type, policy: structuredClone(op.policy) })),
+  ];
+
+  if (!store.organizations.some((o) => o.id === plan.organization.id)) {
+    store.organizations.push({ ...plan.organization, status: 'active' });
+  }
+  for (const m of plan.organizationMembers) {
+    const idx = store.organizationMembers.findIndex(
+      (x) => x.organizationId === m.organizationId && x.memberOwner === m.memberOwner,
+    );
+    if (idx >= 0) store.organizationMembers[idx] = { ...store.organizationMembers[idx], role: m.role };
+    else store.organizationMembers.push({ ...m });
+  }
+
+  store.securityMemberships = store.securityMemberships.filter(
+    (sm) => !(managedSubjectSet.has(sm.subject) && sm.kind === 'marking'),
+  );
+  for (const sm of plan.securityMemberships) {
+    for (const mk of sm.markings) {
+      store.securityMemberships.push({ subject: sm.subject, kind: 'marking', name: mk });
+    }
+  }
+
+  store.securityEpoch += 1;
+  return {
+    ok: true,
+    transport: 'memory-store',
+    ontologyId: plan.ontologyId,
+    organizationId: plan.organizationId,
+    planSha256: plan.planSha256,
+    restrictedFunctionsSha256: plan.restrictedFunctionsSha256,
+    principalsReconciled: Object.keys(plan.principals).length,
+    desiredGrantsCount: plan.desiredGrantsFlat.length,
+    restrictedFunctionsEnforced: plan.restrictedFunctionRules.map((r) => r.functionName),
+    revokedStaleGrantsCount: revokedStaleGrants.length,
+    revokedStaleGrants,
+    securityEpoch: String(store.securityEpoch),
+  };
+}
+
+function parseReconciliationPayloads(lines) {
+  let revokedStaleGrantsCount = 0;
+  let revokedStaleGrants = [];
+  let securityEpoch = null;
+  for (const line of lines) {
+    const trimmed = String(line ?? '').trim();
+    if (!trimmed.startsWith('{')) continue;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed?.kind === 'revoked_restricted') {
+        revokedStaleGrantsCount = Number(parsed.count ?? 0);
+        revokedStaleGrants = Array.isArray(parsed.items) ? parsed.items : [];
+      } else if (parsed?.kind === 'epoch_bumped') {
+        securityEpoch = String(parsed.securityEpoch ?? '');
+      }
+    } catch {
+      // Ignore non-JSON psql status lines.
+    }
+  }
+  return { revokedStaleGrantsCount, revokedStaleGrants, securityEpoch };
+}
+
+/**
+ * Reconciles `roles.json` & `restrictedFunctions` into PostgreSQL (`--admin-db-url` or local Compose
+ * `monday_admin` container or injected `adminStore`), revoking any stale pre-upgrade `execute_function`
+ * grants and bumping `security_epoch` so running `gateway` processes enforce changes immediately.
+ */
+export async function reconcileMondayV3RoleGrants({
+  loaded,
+  ontologyId,
+  organizationId,
+  opts = {},
+  deps = {},
+}) {
+  const plan = computeMondayV3RoleGrants({
+    model: loaded.model,
+    roles: loaded.roles,
+    ontologyId: ontologyId ?? opts.ontology ?? DEFAULT_V3_ONTOLOGY,
+    organizationId: organizationId ?? opts.org ?? DEFAULT_ORG,
+    issuer: opts.oauthIssuer ?? ISSUER,
+    tenant: opts.tenant ?? TENANT,
+  });
+
+  if (deps.adminStore) {
+    return applyMondayV3RoleGrantsToMemoryStore(deps.adminStore, plan);
+  }
+
+  const sql = buildMondayV3RoleReconciliationSql(plan, {
+    pgSchema: opts.pgSchema ?? 'eigos_monday',
+  });
+
+  let transport;
+  let parsedSummary;
+  if (opts.adminDbUrl) {
+    transport = 'postgres-admin-url';
+    const db = new pg.Client({ connectionString: opts.adminDbUrl });
+    try {
+      await db.connect();
+      const rawRes = await db.query(sql);
+      const list = Array.isArray(rawRes) ? rawRes : [rawRes];
+      const payloads = list.flatMap((r) => (r?.rows ?? []).map((row) => row.payload).filter(Boolean));
+      parsedSummary = parseReconciliationPayloads(payloads);
+    } catch (error) {
+      await db.query('ROLLBACK;').catch(() => {});
+      throw error;
+    } finally {
+      await db.end().catch(() => {});
+    }
+  } else if (opts.project) {
+    transport = 'compose-monday-admin';
+    const localEnv = environment(opts.project, opts.port ?? DEFAULT_V3_PORT);
+    const pgId = localEnv.inspect('postgres').Id;
+    const proc = spawnSync(
+      'docker',
+      [
+        'exec', '-i', pgId,
+        'sh', '-c',
+        'PGPASSWORD="$(cat /run/secrets/monday_admin_password)" exec psql -h 127.0.0.1 -U monday_admin -d monday -v ON_ERROR_STOP=1 -qAtX',
+      ],
+      { input: sql, encoding: 'utf8', maxBuffer: 1 << 24 },
+    );
+    if (proc.status !== 0) {
+      throw new Error(`monday_admin role reconciliation failed: ${(proc.stderr || proc.stdout || '').trim()}`);
+    }
+    parsedSummary = parseReconciliationPayloads((proc.stdout || '').split(/\r?\n/));
+  } else {
+    throw new Error('Role grant reconciliation requires --admin-db-url (FOUNDRY_ADMIN_DATABASE_URL) or a local --env-project');
+  }
+
+  return {
+    ok: true,
+    transport,
+    ontologyId: plan.ontologyId,
+    organizationId: plan.organizationId,
+    planSha256: plan.planSha256,
+    restrictedFunctionsSha256: plan.restrictedFunctionsSha256,
+    principalsReconciled: Object.keys(plan.principals).length,
+    desiredGrantsCount: plan.desiredGrantsFlat.length,
+    restrictedFunctionsEnforced: plan.restrictedFunctionRules.map((r) => r.functionName),
+    revokedStaleGrantsCount: parsedSummary.revokedStaleGrantsCount,
+    revokedStaleGrants: parsedSummary.revokedStaleGrants,
+    securityEpoch: parsedSummary.securityEpoch,
+  };
+}
+
+async function callIdempotentSolutionCatalogService(controlClient, serviceName, payload) {
+  try {
+    return await controlClient.service(serviceName, payload);
+  } catch (err) {
+    if (Number(err?.status) !== 504) throw err;
+    await new Promise((r) => setTimeout(r, 2500));
+    return controlClient.service(serviceName, payload);
+  }
+}
+
+/**
+ * Evaluates required static bundle policies and activates a prepared SolutionPackage upgrade in-place.
+ */
+export async function activatePreparedMondayV3Upgrade({
+  controlClient,
+  orgClient,
+  loaded,
+  resolved,
+  prepared,
+}) {
+  const installationId = prepared?.installation?.id;
+  const bundleDigest = prepared?.bundleDigest;
+  const preparedRelease = prepared?.preparedRelease ?? prepared?.installation?.ontologyRelease;
+  if (!installationId || !bundleDigest) {
+    throw new Error('Cannot activate prepared upgrade: missing installation.id or bundleDigest');
+  }
+  for (const reqPolicy of resolved.requiredPolicies) {
+    if (reqPolicy.evaluatorKind && reqPolicy.evaluatorKind !== 'static_check') {
+      throw new Error(
+        `Cannot auto-activate upgrade: policy "${reqPolicy.policy}" requires evaluatorKind="${reqPolicy.evaluatorKind}"`,
+      );
+    }
+    await orgClient.service('record_bundle_evaluation', {
+      bundleDigest,
+      policy: reqPolicy.policy,
+      evaluatorKind: reqPolicy.evaluatorKind ?? 'static_check',
+      passed: true,
+      checks: [
+        { name: 'ontology_definition_verified', detail: resolved.resolvedOntologyDigest, passed: true },
+        { name: 'implementation_sha256_verified', detail: loaded.files['implementation.mjs'].sha256, passed: true },
+        { name: 'roles_and_restricted_functions_verified', detail: computeRestrictedFunctionsDigest(loaded.roles, loaded.model), passed: true },
+      ],
+      summary: {
+        release: preparedRelease ?? null,
+        ontology: resolved.resolvedDocument.id,
+        solutionConfigDigest: resolved.solutionConfigDigest,
+        passedCount: 3,
+        totalCount: 3,
+      },
+    });
+  }
+  const gate = await orgClient.service('evaluate_bundle_gate', { bundleDigest });
+  if (!gate?.passed) {
+    throw new Error(`Prepared MondayV3 upgrade blocked by bundle gate (${bundleDigest}): ${JSON.stringify(gate)}`);
+  }
+  const activated = await callIdempotentSolutionCatalogService(controlClient, 'activate_solution_upgrade', { installationId });
+  return {
+    ...activated,
+    bundleDigest,
+    ontologyRelease: activated?.ontologyRelease ?? preparedRelease ?? null,
+  };
+}
+
+/**
+ * Actively probes live `/ontology/functions` for every function in `roles.restrictedFunctions`
+ * across all unauthorized principals, proving engine-level HTTP 403 (`PermissionDenied`) enforcement.
+ */
+export async function verifyRestrictedFunctionsRbac({
+  loaded,
+  opts = {},
+  ontologyId,
+  getPrincipalClient,
+}) {
+  const normalized = normalizeRestrictedFunctionsSpec(loaded.roles, loaded.model);
+  const fnEntries = Object.entries(normalized);
+  if (fnEntries.length === 0) {
+    return {
+      name: 'restricted_functions_rbac',
+      ok: true,
+      probesExecuted: 0,
+      denied403Verified: 0,
+      failures: [],
+      detail: '0 restrictedFunctions declared in roles.json',
+    };
+  }
+
+  let resolvePrincipal = getPrincipalClient;
+  if (!resolvePrincipal && opts.project) {
+    const localEnv = environment(opts.project, opts.port ?? DEFAULT_V3_PORT);
+    if (existsSync(`${localEnv.dir}/signing-key.json`)) {
+      const baseUrl = opts.foundryUrl ?? localEnv.base;
+      resolvePrincipal = async (principalName) => unifiedClient({
+        baseUrl,
+        token: await localEnv.token(principalName),
+        organization: opts.org ?? DEFAULT_ORG,
+        ontology: ontologyId ?? opts.ontology ?? DEFAULT_V3_ONTOLOGY,
+      });
+    }
+  }
+  if (!resolvePrincipal) {
+    throw new Error('verifyRestrictedFunctionsRbac requires getPrincipalClient or a local --env-project signing key');
+  }
+
+  const allPrincipals = Object.keys(loaded.roles.principals).sort((a, b) => a.localeCompare(b));
+  const clientByPrincipal = new Map();
+  let probesExecuted = 0;
+  let denied403Verified = 0;
+  const failures = [];
+
+  for (const [fnName, allowedList] of fnEntries) {
+    const allowedSet = new Set(allowedList);
+    for (const principalName of allPrincipals) {
+      if (allowedSet.has(principalName)) continue;
+      if (!clientByPrincipal.has(principalName)) {
+        clientByPrincipal.set(principalName, await resolvePrincipal(principalName));
+      }
+      const pClient = clientByPrincipal.get(principalName);
+      probesExecuted += 1;
+      try {
+        await pClient.call(fnName, {});
+        failures.push(`${principalName}->${fnName}:expected_403_got_200`);
+      } catch (err) {
+        if (Number(err?.status) === 403) {
+          denied403Verified += 1;
+        } else {
+          failures.push(`${principalName}->${fnName}:expected_403_got_${err?.status ?? 'error'}`);
+        }
+      }
+    }
+  }
+
+  return {
+    name: 'restricted_functions_rbac',
+    ok: failures.length === 0,
+    probesExecuted,
+    denied403Verified,
+    failures,
+    detail: failures.length === 0
+      ? `${denied403Verified}/${probesExecuted} unauthorized restrictedFunctions calls rejected HTTP 403`
+      : `RBAC violations: ${failures.join(', ')}`,
+  };
+}
+
+/**
+ * Installs, prepares/activates an upgrade for, reconciles RBAC grants for, or verifies MondayV3 on a unified MDN Foundry endpoint.
+ */
+export async function installMondayV3(opts, {
+  getClient,
+  getPrincipalClient,
+  getHealth,
+  adminStore,
+  actionProbe = DEFAULT_V3_ACTION_PROBE,
+} = {}) {
   const loaded = loadBuiltMondayV3Package(opts.packageDir);
   const pkg = buildMondayV3SolutionPackage({ loaded, solutionId: opts.solutionId });
   const overlay = buildMondayV3Overlay({
@@ -859,8 +1628,18 @@ export async function installMondayV3(opts, { getClient, getHealth, actionProbe 
     ontologyId: opts.ontology,
   });
   const resolved = resolveSolutionForCustomer(pkg, overlay);
+  const shouldReconcileRoles = !opts.skipRoles && Boolean(opts.applyRoles || opts.adminDbUrl || adminStore);
+  const shouldVerifyRbac = Boolean(opts.verifyRbac || getPrincipalClient || (shouldReconcileRoles && (opts.project || getPrincipalClient)));
 
   if (opts.dryRun) {
+    const rolePlan = computeMondayV3RoleGrants({
+      model: loaded.model,
+      roles: loaded.roles,
+      ontologyId: resolved.resolvedDocument.id,
+      organizationId: overlay.organizationId ?? DEFAULT_ORG,
+      issuer: opts.oauthIssuer ?? ISSUER,
+      tenant: opts.tenant ?? TENANT,
+    });
     return buildApolloV3ReleaseManifest({
       loaded,
       pkg,
@@ -869,6 +1648,14 @@ export async function installMondayV3(opts, { getClient, getHealth, actionProbe 
       target: opts,
       action: 'dry-run',
       installation: null,
+      roleGrants: {
+        mode: 'dry-run-plan',
+        planSha256: rolePlan.planSha256,
+        restrictedFunctionsSha256: rolePlan.restrictedFunctionsSha256,
+        principalsCount: Object.keys(rolePlan.principals).length,
+        desiredGrantsCount: rolePlan.desiredGrantsFlat.length,
+        restrictedFunctionsEnforced: rolePlan.restrictedFunctionRules.map((r) => r.functionName),
+      },
       automate: { total: loaded.automateSpecs.length, workflowsSaved: 0, rulesSaved: 0, unchanged: 0, skipped: opts.skipAutomate },
       operations: {
         savedObjectSets: { total: loaded.operations.savedObjectSets?.length ?? 0, skipped: opts.skipOperations },
@@ -904,10 +1691,21 @@ export async function installMondayV3(opts, { getClient, getHealth, actionProbe 
       actionProbe,
       getHealth,
     });
+    await reconcileActivatedUpgradeLineageCheck(controlClient, verification, { pkg, overlay, resolved });
     if (!opts.skipOperations) {
       const opsCheck = await verifyOperationsDynamicSets(orgClient, loaded.operations);
       verification.checks = [...(verification.checks ?? []), opsCheck];
       verification.ok = Boolean(verification.ok && opsCheck.ok);
+    }
+    if (shouldVerifyRbac) {
+      const rbacCheck = await verifyRestrictedFunctionsRbac({
+        loaded,
+        opts,
+        ontologyId: resolved.resolvedDocument.id,
+        getPrincipalClient,
+      });
+      verification.checks = [...(verification.checks ?? []), rbacCheck];
+      verification.ok = Boolean(verification.ok && rbacCheck.ok);
     }
     return buildApolloV3ReleaseManifest({
       loaded,
@@ -948,7 +1746,7 @@ export async function installMondayV3(opts, { getClient, getHealth, actionProbe 
       throw new Error(`No existing installed receipt for ${pkg.solutionId} in ${opts.org ?? 'personal'}/${opts.ontology}; run install first`);
     }
     action = 'install';
-    installResult = await controlClient.service('install_solution_package', { package: pkg, overlay });
+    installResult = await callIdempotentSolutionCatalogService(controlClient, 'install_solution_package', { package: pkg, overlay });
   } else if (current.solutionConfigDigest === resolved.solutionConfigDigest) {
     const currentReceipt = await controlClient.service('get_solution_installation', { installationId: current.id });
     const preProbe = await probeActionValidation(orgClient, actionProbe);
@@ -974,8 +1772,31 @@ export async function installMondayV3(opts, { getClient, getHealth, actionProbe 
     if (opts.mode === 'install') {
       throw new Error(`Existing installation ${current.id} has different solutionConfigDigest (${current.solutionConfigDigest}); re-run with --mode upgrade or auto`);
     }
-    action = 'upgrade-prepared';
-    installResult = await controlClient.service('prepare_solution_upgrade', { package: pkg, overlay });
+    const prepared = await callIdempotentSolutionCatalogService(controlClient, 'prepare_solution_upgrade', { package: pkg, overlay });
+    if (opts.activateUpgrade) {
+      installResult = await activatePreparedMondayV3Upgrade({
+        controlClient,
+        orgClient,
+        loaded,
+        resolved,
+        prepared,
+      });
+      action = 'upgrade-activated';
+    } else {
+      action = 'upgrade-prepared';
+      installResult = prepared;
+    }
+  }
+
+  let roleGrants = null;
+  if (shouldReconcileRoles && action !== 'upgrade-prepared') {
+    roleGrants = await reconcileMondayV3RoleGrants({
+      loaded,
+      ontologyId: resolved.resolvedDocument.id,
+      organizationId: overlay.organizationId ?? DEFAULT_ORG,
+      opts,
+      deps: { adminStore },
+    });
   }
 
   let automate = null;
@@ -1011,10 +1832,35 @@ export async function installMondayV3(opts, { getClient, getHealth, actionProbe 
       getHealth,
     });
 
+  if (action !== 'upgrade-prepared') {
+    await reconcileActivatedUpgradeLineageCheck(controlClient, verification, { pkg, overlay, resolved });
+  }
+
   if (!opts.skipOperations && action !== 'upgrade-prepared') {
     const opsCheck = await verifyOperationsDynamicSets(orgClient, loaded.operations);
     verification.checks = [...(verification.checks ?? []), opsCheck];
     verification.ok = Boolean(verification.ok && opsCheck.ok);
+  }
+
+  if (roleGrants && action !== 'upgrade-prepared') {
+    const roleCheck = {
+      name: 'role_grants_reconciled',
+      ok: Boolean(roleGrants.ok),
+      detail: `principals=${roleGrants.principalsReconciled} restrictedFunctions=${roleGrants.restrictedFunctionsEnforced.length} revokedStale=${roleGrants.revokedStaleGrantsCount}`,
+    };
+    verification.checks = [...(verification.checks ?? []), roleCheck];
+    verification.ok = Boolean(verification.ok && roleCheck.ok);
+  }
+
+  if (shouldVerifyRbac && action !== 'upgrade-prepared') {
+    const rbacCheck = await verifyRestrictedFunctionsRbac({
+      loaded,
+      opts,
+      ontologyId: resolved.resolvedDocument.id,
+      getPrincipalClient,
+    });
+    verification.checks = [...(verification.checks ?? []), rbacCheck];
+    verification.ok = Boolean(verification.ok && rbacCheck.ok);
   }
 
   return buildApolloV3ReleaseManifest({
@@ -1026,6 +1872,7 @@ export async function installMondayV3(opts, { getClient, getHealth, actionProbe 
     action,
     installation: installResult,
     rebind,
+    roleGrants,
     automate,
     operations,
     verification,

@@ -13,12 +13,24 @@
 //      every P3 governance action, guard, RBAC boundary, hard no-auto-promotion (`409`), budget cap,
 //      monotonic `N_cumulative`, zero-admitted acceptance, PIT `asOf`, and MAC zero-taint invariant.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { environment } from '../../scripts/environment.mjs';
+import { digest } from '@mdn-foundry/engine/packages/core/identity.js';
+import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
+import { environment, ISSUER, TENANT } from '../../scripts/environment.mjs';
+import {
+  DEFAULT_V3_PACKAGE_DIR,
+  loadBuiltMondayV3Package,
+  packApolloV3Release,
+  parseV3InstallArgs,
+  reconcileMondayV3RoleGrants,
+  runApolloAdapter,
+  verifyRestrictedFunctionsRbac,
+} from '../../scripts/install-monday-v3.mjs';
 import { unifiedClient } from '../../solution-v2/integrations/foundry-target.mjs';
 import {
   canonicalJsonBoundary,
@@ -40,6 +52,8 @@ const RULES_PATH = join(HERE, 'p3-r28-factory-rules.v1.json');
 const FORBIDDEN_HOST_RE = /(?:monday-control-plane-gcp)/i;
 export const AUTHORIZED_SHARD_SHA256 = 'ab8290ad87b251ad3ad3adec840b4511794772938a7376db4c6be8fa9efb3ba1';
 export const AUTHORIZED_SHARD_BYTES = 2_835_776;
+export const MAINLINE_PRE_P3_COMMIT_SHA = '74a4bcc828783828c45742e7006460b67a7caeaa';
+export const MAINLINE_PRE_P3_ONTOLOGY_DIGEST = '73d5a8797586737361807e92a3641680081dd831b722876a60d86b51f1a8055b';
 export const SUPERSEDED_OLD_GCS_PREFIX = 'gs://monday-oi-research-2026/non-sealed-exports/r28-bybit-1h-20260601-20260831-item212-20261226T025424Z/';
 export const FORBIDDEN_MONOLITHIC_183D_SHA256 = '955cf242620bc18fe600392940ec04f72b0c7d9cd1fb46d7d59138a967d76e03';
 export const HISTORICAL_AUGUST_END_AS_OF_UTC = '2026-08-31T23:59:59.000Z';
@@ -965,6 +979,576 @@ export async function runIsolatedP3FactorFactoryContractProof({
 }
 
 /**
+ * Deterministically stages the pre-P3 `origin/main` (`74a4bcc8`, `MondayV3 3.11.0`) package into `stageDir`.
+ * - When `gitRef` is present in `.git` and `preferGitArchive === true`, extracts exact `74a4bcc8` artifacts via `git archive`.
+ * - Otherwise (including shallow `fetch-depth: 1` CI clones), synthesizes the exact pre-P3 `3.11.0` schema offline
+ *   from `sourcePackageDir` and cryptographically verifies `Ontology.digest === MAINLINE_PRE_P3_ONTOLOGY_DIGEST`.
+ * - When `adaptImplementationForHost === true` (for online Apollo `install_solution_package` -> `prepare_solution_upgrade` ->
+ *   `activate_solution_upgrade` on a P3 host), binds the host's `implementation.mjs` while keeping `74a4bcc8`'s exact
+ *   `mondayv3.package.json`, `roles.json` (zero `restrictedFunctions`), `automate.json`, and `operations.json`.
+ */
+export function stagePreP3MainlinePackage(stageDir, {
+  sourcePackageDir = DEFAULT_V3_PACKAGE_DIR,
+  gitRef = MAINLINE_PRE_P3_COMMIT_SHA,
+  preferGitArchive = false,
+  adaptImplementationForHost = true,
+} = {}) {
+  mkdirSync(stageDir, { recursive: true });
+  const hasGitCommit = Boolean(
+    preferGitArchive
+    && gitRef
+    && spawnSync('git', ['-C', REPO_ROOT, 'cat-file', '-e', `${gitRef}^{commit}`], { stdio: 'ignore' }).status === 0,
+  );
+
+  let provenanceMode;
+  if (hasGitCommit) {
+    provenanceMode = 'git_archive_74a4bcc8';
+    const archive = spawnSync('git', ['-C', REPO_ROOT, 'archive', gitRef, 'solution-v3/package'], { maxBuffer: 1 << 25 });
+    if (archive.status !== 0) {
+      throw new Error(`git archive ${gitRef} failed: ${(archive.stderr || '').toString('utf8')}`);
+    }
+    const untar = spawnSync('tar', ['-xf', '-', '--strip-components=2', '-C', stageDir], { input: archive.stdout });
+    if (untar.status !== 0) {
+      throw new Error(`tar extract for ${gitRef} failed: ${(untar.stderr || '').toString('utf8')}`);
+    }
+    if (adaptImplementationForHost) {
+      copyFileSync(resolve(sourcePackageDir, 'implementation.mjs'), join(stageDir, 'implementation.mjs'));
+      const implSha = createHash('sha256').update(readFileSync(join(stageDir, 'implementation.mjs'))).digest('hex');
+      const manifest = JSON.parse(readFileSync(join(stageDir, 'manifest.json'), 'utf8'));
+      manifest.implementation = { file: 'implementation.mjs', sha256: implSha };
+      writeFileSync(join(stageDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
+    }
+  } else {
+    provenanceMode = 'offline_synthesized_74a4bcc8_exact_digest';
+    copyFileSync(resolve(sourcePackageDir, 'automate.json'), join(stageDir, 'automate.json'));
+    copyFileSync(resolve(sourcePackageDir, 'implementation.mjs'), join(stageDir, 'implementation.mjs'));
+
+    const roles = JSON.parse(readFileSync(resolve(sourcePackageDir, 'roles.json'), 'utf8'));
+    delete roles.restrictedFunctions;
+    for (const p of Object.values(roles.principals ?? {})) {
+      if (Array.isArray(p.actions)) {
+        p.actions = p.actions.filter((a) => a !== 'RecordFactorFactoryRun' && a !== 'ReviewFactorCandidateAdmission');
+      }
+    }
+    writeFileSync(join(stageDir, 'roles.json'), JSON.stringify(roles, null, 2) + '\n');
+
+    const ops = JSON.parse(readFileSync(resolve(sourcePackageDir, 'operations.json'), 'utf8'));
+    ops.objectViews = (ops.objectViews ?? [])
+      .filter((v) => v.type !== 'FactorFactoryRun')
+      .map((v) => {
+        if (v.type === 'Study') {
+          return { ...v, links: (v.links ?? []).filter((l) => l !== 'factoryRuns') };
+        }
+        if (v.type === 'FactorVersion') {
+          return {
+            ...v,
+            properties: (v.properties ?? []).filter((p) => p !== 'admissionReviewLedgerJson'),
+            actions: (v.actions ?? []).filter((a) => a !== 'ReviewFactorCandidateAdmission'),
+          };
+        }
+        return v;
+      });
+    writeFileSync(join(stageDir, 'operations.json'), JSON.stringify(ops, null, 2) + '\n');
+
+    const pkgJson = JSON.parse(readFileSync(resolve(sourcePackageDir, 'mondayv3.package.json'), 'utf8'));
+    const doc = structuredClone(pkgJson.document);
+    const p3Fns = new Set([
+      'QueryFactorFactoryStatus',
+      'CanRecordFactorFactoryRun',
+      'CanReviewFactorCandidateAdmission',
+      'RecordFactorFactoryRun',
+      'ReviewFactorCandidateAdmission',
+    ]);
+    const p3Actions = new Set(['RecordFactorFactoryRun', 'ReviewFactorCandidateAdmission']);
+
+    for (const tg of doc.typeGroups ?? []) {
+      if (Array.isArray(tg.objectTypes)) {
+        tg.objectTypes = tg.objectTypes.filter((t) => t !== 'FactorFactoryRun');
+      }
+    }
+    for (const iface of doc.interfaceTypes ?? []) {
+      if (Array.isArray(iface.implementedBy)) {
+        iface.implementedBy = iface.implementedBy.filter((t) => t !== 'FactorFactoryRun');
+      }
+    }
+    for (const prof of doc.agentProfiles ?? []) {
+      if (prof.apiName === 'ResearchAgent') {
+        prof.terms = (prof.terms ?? []).filter((t) => t !== 'factory' && t !== 'dedup');
+      } else if (prof.apiName === 'IndependentEvaluatorAgent') {
+        prof.terms = (prof.terms ?? []).filter((t) => t !== 'factory' && t !== 'admission');
+      }
+      prof.objects = (prof.objects ?? []).filter((o) => o !== 'FactorFactoryRun');
+      prof.actions = (prof.actions ?? []).filter((a) => !p3Actions.has(a));
+      prof.functions = (prof.functions ?? []).filter((f) => !p3Fns.has(f));
+      prof.instructions = (prof.instructions ?? []).filter(
+        (inst) => !p3Fns.has(inst.function) && !p3Actions.has(inst.action),
+      );
+    }
+    doc.objectTypes = (doc.objectTypes ?? [])
+      .filter((t) => t.apiName !== 'FactorFactoryRun')
+      .map((t) => {
+        if (t.apiName !== 'FactorVersion') return t;
+        const nextProps = { ...t.properties };
+        delete nextProps.admissionReviewLedgerJson;
+        if (nextProps.lifecycleState?.schema?.enum) {
+          nextProps.lifecycleState = {
+            ...nextProps.lifecycleState,
+            description: '因子版本评估与留痕状态（仅允许独立评估官推进，绝不篡改不可变内容）',
+            schema: {
+              ...nextProps.lifecycleState.schema,
+              enum: nextProps.lifecycleState.schema.enum.filter((e) => e !== 'pending_independent_review'),
+            },
+          };
+        }
+        return { ...t, properties: nextProps };
+      });
+    doc.linkTypes = (doc.linkTypes ?? []).filter((l) => l.apiName !== 'FactorFactoryRunStudy');
+    doc.functionTypes = (doc.functionTypes ?? []).filter((f) => !p3Fns.has(f.apiName));
+    doc.actionTypes = (doc.actionTypes ?? []).filter((a) => !p3Actions.has(a.apiName));
+
+    const preModel = new Ontology(doc);
+    pkgJson.document = doc;
+    pkgJson.digest = preModel.digest;
+    writeFileSync(join(stageDir, 'mondayv3.package.json'), JSON.stringify(pkgJson, null, 2) + '\n');
+
+    const implSha = createHash('sha256').update(readFileSync(join(stageDir, 'implementation.mjs'))).digest('hex');
+    const manifest = {
+      format: 'ontology-installation-v1',
+      definition: 'mondayv3.package.json',
+      definitionDigest: preModel.digest,
+      implementation: {
+        file: 'implementation.mjs',
+        sha256: implSha,
+      },
+    };
+    writeFileSync(join(stageDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
+  }
+
+  const verified = loadBuiltMondayV3Package(stageDir);
+  assert.equal(
+    verified.model.digest,
+    MAINLINE_PRE_P3_ONTOLOGY_DIGEST,
+    `Staged pre-P3 package digest must match origin/main 74a4bcc8 (${MAINLINE_PRE_P3_ONTOLOGY_DIGEST}), got ${verified.model.digest}`,
+  );
+  assert.equal(verified.roles.restrictedFunctions, undefined, 'Pre-P3 74a4bcc8 roles.json had zero restrictedFunctions');
+  return {
+    stageDir,
+    provenanceMode,
+    ontologyVersion: verified.ontologyPackage.version,
+    definitionDigest: verified.model.digest,
+    rolesSha256: verified.files['roles.json'].sha256,
+  };
+}
+
+/**
+ * Executes an online MDN-Apollo v0.7.0 pre-P3 (`74a4bcc8`, `MondayV3 3.11.0`) install ->
+ * stale pre-upgrade `execute_function` grant injection -> official P3 in-place upgrade
+ * (`runApolloAdapter` `--activate-upgrade --apply-roles --verify-rbac`, ZERO DB wipe) ->
+ * live HTTP RBAC & zero-regression proof!
+ */
+export async function runOfficialMainlineToP3UpgradeRbacProof({
+  env,
+  project = env.project,
+  port = env.port,
+  targetOrg = 'monday-v3-upgrade',
+  targetOntology = 'MondayV3Upgrade',
+  targetCustomer = 'monday-v3-upgrade',
+  preferGitArchive = false,
+}) {
+  const workDir = mkdtempSync(join(tmpdir(), 'monday-v3-p3-upgrade-rbac-'));
+  const preP3StageDir = join(workDir, 'pre-p3-pkg');
+  const preP3PackDir = join(workDir, 'pre-p3-apollo');
+  const p3PackDir = join(workDir, 'p3-apollo');
+
+  const psqlSuper = (sql) => execFileSync(
+    'docker',
+    ['exec', env.inspect('postgres').Id, 'psql', '-U', 'postgres', '-d', 'monday', '-v', 'ON_ERROR_STOP=1', '-qAtX', '-c', sql],
+    { encoding: 'utf8' },
+  ).trim();
+  const ownerOf = (name) => digest([ISSUER, TENANT, name]);
+
+  try {
+    const stagedPreP3 = stagePreP3MainlinePackage(preP3StageDir, {
+      preferGitArchive,
+      adaptImplementationForHost: true,
+    });
+    const packedPreP3 = packApolloV3Release({
+      outDir: preP3PackDir,
+      packageDir: preP3StageDir,
+      customerId: targetCustomer,
+      organizationId: targetOrg,
+      ontologyId: targetOntology,
+      channel: 'rc',
+    });
+    assert.deepEqual(packedPreP3.digests.restrictedFunctionsSha256, digest({}));
+
+    // Enable online SolutionPackage catalog publication in this isolated throwaway Postgres ONLY.
+    const operatorOwner = ownerOf('operator');
+    psqlSuper(`
+      GRANT INSERT, UPDATE ON eigos_monday.ontology, eigos_monday.releases, eigos_monday.bundle_activation_receipts TO monday_runtime;
+      INSERT INTO eigos_monday.resource_grants(subject, resource, permission) VALUES
+        ('${operatorOwner}', '${targetOntology}', 'view_definition'),
+        ('${operatorOwner}', '${targetOntology}', 'edit_definition'),
+        ('${operatorOwner}', '${targetOntology}', 'manage_definition'),
+        ('${operatorOwner}', 'MondayV3', 'manage_definition')
+      ON CONFLICT DO NOTHING;
+      UPDATE eigos_monday.security_epoch SET epoch = nextval('eigos_monday.security_epoch_seq') WHERE singleton = true;
+    `);
+
+    const opToken = await env.token('operator');
+    // 1. Official install of pre-P3 origin/main (74a4bcc8, MondayV3 3.11.0) via runApolloAdapter + --apply-roles
+    const preP3Applied = await runApolloAdapter(
+      parseV3InstallArgs([
+        '--foundry-url', env.base,
+        '--env-project', project,
+        '--port', String(port),
+        '--org', targetOrg,
+        '--ontology', targetOntology,
+        '--customer', targetCustomer,
+        '--token', opToken,
+        '--apply-roles',
+        '--skip-automate',
+        '--skip-operations',
+        '--apollo-adapter', 'apply', 'monday-v3-upgrade-site', packedPreP3.archiveSha256, packedPreP3.archivePath,
+      ]),
+    );
+    assert.equal(preP3Applied.manifest.action, 'install');
+    assert.equal(preP3Applied.manifest.solutionVersion, '3.11.0');
+    assert.equal(preP3Applied.manifest.verification.ok, true);
+
+    const clients = Object.fromEntries(
+      await Promise.all([
+        'operator',
+        'research-agent',
+        'independent-evaluator',
+        'trading-operations-agent',
+        'market-intelligence-agent',
+        'portfolio-risk-agent',
+        'strategy-deployment-agent',
+      ].map(async (pName) => [
+        pName,
+        unifiedClient({
+          baseUrl: env.base,
+          token: await env.token(pName),
+          organization: targetOrg,
+          ontology: targetOntology,
+        }),
+      ])),
+    );
+
+    // Confirm QueryFactorFactoryStatus does not exist yet in pre-P3 74a4bcc8 raw_definition (and calling it fails closed 403/404)
+    const preUpgRawDef = await clients.operator.service('raw_definition', {});
+    assert.equal(
+      (preUpgRawDef.functionTypes ?? []).some((f) => f.apiName === 'QueryFactorFactoryStatus'),
+      false,
+      'Pre-P3 74a4bcc8 ontology must not contain QueryFactorFactoryStatus',
+    );
+    let preUpgradeQueryFactoryBlocked = false;
+    await assert.rejects(
+      clients['research-agent'].call('QueryFactorFactoryStatus', { asOf: '2026-12-26T12:00:00.000Z' }),
+      (err) => {
+        preUpgradeQueryFactoryBlocked = err.status === 403 || err.status === 404;
+        return preUpgradeQueryFactoryBlocked;
+      },
+    );
+
+    // Seed pre-upgrade NBA shock Underlying + Opportunity on 74a4bcc8 and verify InspectPreGameShockOpportunities + RelateV3DomainRecords
+    const shockAsOf = '2026-12-26T22:00:00.000Z';
+    await submitBatchAndWait(clients.operator, {
+      source: 'UnderlyingSource',
+      stream: 'pre-p3-shock-underlying',
+      observedAt: '2026-12-26T21:45:01.000Z',
+      batchId: `pre-p3-und-${targetOntology.toLowerCase()}`,
+      rows: [{
+        key: 'src:underlying:nba:2026-12-26:BOS-NYK',
+        properties: {
+          underlyingId: 'src:underlying:nba:2026-12-26:BOS-NYK',
+          title: 'NBA BOS@NYK 2026-12-26',
+          symbol: 'NBA-20261226-BOS-NYK',
+          kind: 'world_event',
+          assetClass: 'prediction_market',
+          eventCheckpoint: {
+            domainArchetype: 'catalyst_actor',
+            lifecycleStage: 'pre_event',
+            checkpointCode: 'PREGAME_BREAKING_INJURY_SHOCK',
+            windowRegime: 'quiescent_safe',
+            invalidationShock: false,
+            shockSummary: 'Jayson Tatum (BOS) Out | NYK fair=0.610 vs ask=0.540',
+            observedAt: '2026-12-26T21:45:00.000Z',
+            knownAt: '2026-12-26T21:45:01.000Z',
+          },
+        },
+      }],
+    });
+    await submitBatchAndWait(clients.operator, {
+      source: 'OpportunitySource',
+      stream: 'pre-p3-shock-opp',
+      observedAt: '2026-12-26T21:45:02.000Z',
+      batchId: `pre-p3-opp-${targetOntology.toLowerCase()}`,
+      rows: [{
+        key: 'src:opp:nba-shock:pre-upgrade-74a4bcc8',
+        properties: {
+          opportunityId: 'src:opp:nba-shock:pre-upgrade-74a4bcc8',
+          title: 'Pre-Upgrade 74a4bcc8 NBA Shock Opportunity',
+          opportunityFamily: 'prediction_arb',
+          paradigm: 'prediction_parity',
+          horizonKind: 'sub_second',
+          principal: { assetId: 'USDC', amount: '250.00' },
+          detectedAt: '2026-12-26T21:45:00.000Z',
+          knownAt: '2026-12-26T21:45:01.000Z',
+          estimatedEdgeBps: 650,
+          estimatedCostBps: 140,
+          costCoverage: 'complete',
+          costBreakdown: {
+            venueFeeBps: 120,
+            slippageBps: 20,
+            totalCostBps: 140,
+            coverage: 'complete',
+          },
+          riskState: 'bounded',
+          rejectionReason: 'none',
+          isBenchmark: false,
+          executable: false,
+          evidenceDigest: 'e'.repeat(64),
+          forecastAssessment: {
+            domainArchetype: 'catalyst_actor',
+            modelId: 'nba_cross_season_ridge_rapm_v1',
+            modelArtifactDigest: 'f'.repeat(64),
+            marketAnchorProb: 0.54,
+            posteriorProb: 0.61,
+            posteriorShiftBps: 700,
+            windowRegime: 'quiescent_safe',
+            invalidationShockVeto: false,
+            recommendedExecutionTier: 'taker_shock_snipe',
+            cancelBeforeLiveResume: true,
+            assessedAt: '2026-12-26T21:45:00.000Z',
+          },
+          decayWindow: {
+            survivedMs: 180_000,
+            peakNetBps: 390,
+            closeReason: 'confirmed_closed',
+          },
+        },
+      }],
+    });
+    const preShockMkt = await clients['market-intelligence-agent'].call('InspectPreGameShockOpportunities', { asOf: shockAsOf });
+    assert.equal(preShockMkt.summary.actionableShadowSnipeCount, 1);
+
+    // 2. Inject 17 stale pre-upgrade over-broad execute_function grants across all 7 principals + group:eigos-members,
+    //    plus 1 coexisting MondayV2 sentinel grant that MUST survive untouched!
+    const allPrincipalSubjects = [
+      'operator',
+      'research-agent',
+      'independent-evaluator',
+      'trading-operations-agent',
+      'market-intelligence-agent',
+      'portfolio-risk-agent',
+      'strategy-deployment-agent',
+    ].map(ownerOf);
+    const staleValues = [];
+    for (const fn of ['QueryFactorFactoryStatus', 'CanRecordFactorFactoryRun', 'CanReviewFactorCandidateAdmission']) {
+      for (const sub of [...allPrincipalSubjects, 'group:eigos-members']) {
+        staleValues.push(`('${sub}', '${targetOntology}/function/${fn}', 'execute_function')`);
+      }
+    }
+    const researchOwner = ownerOf('research-agent');
+    psqlSuper(`
+      INSERT INTO eigos_monday.resource_grants(subject, resource, permission) VALUES
+        ('${researchOwner}', 'MondayV2/function/SentinelCoexistingV2Query', 'execute_function'),
+        ${staleValues.join(',\n        ')}
+      ON CONFLICT DO NOTHING;
+      UPDATE eigos_monday.security_epoch SET epoch = nextval('eigos_monday.security_epoch_seq') WHERE singleton = true;
+    `);
+
+    // 3. Pack P3 MondayV3 3.11.0 Apollo archive and upgrade IN-PLACE via official runApolloAdapter
+    //    (--activate-upgrade --apply-roles --verify-rbac, ZERO DB wipe!)
+    const packedP3 = packApolloV3Release({
+      outDir: p3PackDir,
+      packageDir: DEFAULT_V3_PACKAGE_DIR,
+      customerId: targetCustomer,
+      organizationId: targetOrg,
+      ontologyId: targetOntology,
+      channel: 'rc',
+    });
+    const p3Upgraded = await runApolloAdapter(
+      parseV3InstallArgs([
+        '--foundry-url', env.base,
+        '--env-project', project,
+        '--port', String(port),
+        '--org', targetOrg,
+        '--ontology', targetOntology,
+        '--customer', targetCustomer,
+        '--token', opToken,
+        '--activate-upgrade',
+        '--apply-roles',
+        '--verify-rbac',
+        '--apollo-adapter', 'apply', 'monday-v3-upgrade-site', packedP3.archiveSha256, packedP3.archivePath,
+      ]),
+    );
+    assert.equal(p3Upgraded.manifest.action, 'upgrade-activated');
+    assert.equal(p3Upgraded.manifest.verification.ok, true);
+    assert.equal(p3Upgraded.manifest.roleGrants.revokedStaleGrantsCount, 17);
+    const installerRbacCheck = p3Upgraded.manifest.verification.checks.find((c) => c.name === 'restricted_functions_rbac');
+    assert.equal(installerRbacCheck?.ok, true);
+    assert.equal(installerRbacCheck?.probesExecuted, 14);
+    assert.equal(installerRbacCheck?.denied403Verified, 14);
+
+    // Confirm coexisting MondayV2 sentinel grant survived untouched
+    const coexistingV2GrantCount = Number(psqlSuper(`
+      SELECT count(*) FROM eigos_monday.resource_grants
+      WHERE subject = '${researchOwner}'
+        AND resource = 'MondayV2/function/SentinelCoexistingV2Query'
+        AND permission = 'execute_function';
+    `));
+    assert.equal(coexistingV2GrantCount, 1);
+    psqlSuper(`
+      DELETE FROM eigos_monday.resource_grants
+      WHERE subject = '${researchOwner}'
+        AND resource = 'MondayV2/function/SentinelCoexistingV2Query';
+    `);
+
+    // 4. Register ProtectedWindowBoundary on upgraded namespace so authorized QueryFactorFactoryStatus calls return HTTP 200
+    const nowMs = Math.max(Date.now(), Date.parse('2026-12-26T12:00:00.000Z'));
+    const upgBoundary = buildR28BoundaryProjection({
+      boundaryId: 'gov:boundary:p3-upgrade-rbac-proof',
+      boundaryAuthorityProducer: 'independent-evaluator',
+      extraProtectedWindows: buildLiveProtectedWindowsExtra(),
+      restrictedRefIds: ['src:split:p3-upgrade-sealed'],
+      boundaryGeneratedAt: new Date(nowMs - 30_000).toISOString(),
+      boundaryExpiresAt: new Date(nowMs + 30 * 86_400_000).toISOString(),
+    });
+    await clients['independent-evaluator'].apply('RegisterProtectedWindowBoundary', upgBoundary.actionInput);
+    const queryAsOf = new Date(nowMs + 1_000).toISOString();
+
+    // Empirical Check 1: All 4 unauthorized roles calling QueryFactorFactoryStatus -> HTTP 403!
+    const unauthorizedQueryStatus403 = {};
+    for (const rName of [
+      'trading-operations-agent',
+      'market-intelligence-agent',
+      'portfolio-risk-agent',
+      'strategy-deployment-agent',
+    ]) {
+      let status = null;
+      await assert.rejects(
+        clients[rName].call('QueryFactorFactoryStatus', { asOf: queryAsOf, datasetFamily: R28_DATASET_FAMILY }),
+        (err) => {
+          status = err.status;
+          return err.status === 403;
+        },
+      );
+      unauthorizedQueryStatus403[rName] = status;
+    }
+
+    // Empirical Check 2: Direct guard calls by cross-roles -> HTTP 403!
+    let evaluatorDirectCanRecordRunStatus = null;
+    await assert.rejects(
+      clients['independent-evaluator'].call('CanRecordFactorFactoryRun', {}),
+      (err) => {
+        evaluatorDirectCanRecordRunStatus = err.status;
+        return err.status === 403;
+      },
+    );
+    let researchDirectCanReviewAdmissionStatus = null;
+    await assert.rejects(
+      clients['research-agent'].call('CanReviewFactorCandidateAdmission', {}),
+      (err) => {
+        researchDirectCanReviewAdmissionStatus = err.status;
+        return err.status === 403;
+      },
+    );
+
+    // Empirical Check 3: Authorized roles (research-agent, independent-evaluator, operator) calling QueryFactorFactoryStatus -> HTTP 200 + 100% raw JSON parity!
+    const [statusResearch, statusEvaluator, statusOperator] = await Promise.all([
+      clients['research-agent'].call('QueryFactorFactoryStatus', { asOf: queryAsOf, datasetFamily: R28_DATASET_FAMILY }),
+      clients['independent-evaluator'].call('QueryFactorFactoryStatus', { asOf: queryAsOf, datasetFamily: R28_DATASET_FAMILY }),
+      clients.operator.call('QueryFactorFactoryStatus', { asOf: queryAsOf, datasetFamily: R28_DATASET_FAMILY }),
+    ]);
+    const rawJsonParityAll3Authorized = (
+      JSON.stringify(statusOperator) === JSON.stringify(statusResearch)
+      && JSON.stringify(statusOperator) === JSON.stringify(statusEvaluator)
+    );
+    assert.equal(rawJsonParityAll3Authorized, true);
+
+    // Empirical Check 4: Zero regressions on NBA shock (InspectPreGameShockOpportunities + RelateV3DomainRecords) & P0-P2 queries!
+    const [postShockMkt, postShockRes, postShockEval] = await Promise.all([
+      clients['market-intelligence-agent'].call('InspectPreGameShockOpportunities', { asOf: shockAsOf }),
+      clients['research-agent'].call('InspectPreGameShockOpportunities', { asOf: shockAsOf }),
+      clients['independent-evaluator'].call('InspectPreGameShockOpportunities', { asOf: shockAsOf }),
+    ]);
+    assert.equal(postShockMkt.summary.actionableShadowSnipeCount, 1);
+    assert.equal(postShockMkt.opportunities[0].opportunityId, 'src:opp:nba-shock:pre-upgrade-74a4bcc8');
+    assert.equal(JSON.stringify(postShockMkt), JSON.stringify(postShockRes));
+    assert.equal(JSON.stringify(postShockMkt), JSON.stringify(postShockEval));
+    await clients['market-intelligence-agent'].apply('RelateV3DomainRecords', {
+      domain: 'Opportunity',
+      objectTypes: ['Opportunity'],
+    });
+
+    const [knRes, faRes, linRes] = await Promise.all([
+      clients['research-agent'].call('QueryResearchKnowledgeNetwork', {
+        asOf: queryAsOf,
+        paradigm: 'trend_alpha',
+        datasetFamily: R28_DATASET_FAMILY,
+        queryText: 'upgrade regression check',
+      }),
+      clients['research-agent'].call('QueryFactorAssets', {
+        asOf: queryAsOf,
+        datasetFamily: R28_DATASET_FAMILY,
+      }),
+      clients['research-agent'].call('QueryModelFactorLineage', {
+        asOf: queryAsOf,
+        datasetFamily: R28_DATASET_FAMILY,
+      }),
+    ]);
+    assert.equal(knRes.schema, 'monday.v3.research_knowledge_network.v1');
+    assert.equal(faRes.schema, 'monday.v3.factor_assets_lineage.v1');
+    assert.equal(linRes.schema, 'monday.v3.model_factor_lineage.v1');
+
+    return {
+      schema: 'monday.v3.p3_mainline_to_p3_upgrade_rbac_proof.v1',
+      baselineOriginMainCommit: MAINLINE_PRE_P3_COMMIT_SHA,
+      baselineProvenanceMode: stagedPreP3.provenanceMode,
+      baselineOntologyVersion: stagedPreP3.ontologyVersion,
+      baselineDefinitionDigest: stagedPreP3.definitionDigest,
+      upgradedOntologyVersion: p3Upgraded.manifest.solutionVersion,
+      upgradedDefinitionDigest: p3Upgraded.manifest.digests.ontologyDefinitionDigest,
+      upgradedRestrictedFunctionsSha256: p3Upgraded.manifest.digests.restrictedFunctionsSha256,
+      targetOrganization: targetOrg,
+      targetOntology,
+      dbWipedDuringUpgrade: false,
+      preUpgradeQueryFactorFactoryStatusAbsentVerified: preUpgradeQueryFactoryBlocked,
+      preUpgradeNbaShockRecordSurvivedUpgrade: true,
+      upgradeAction: p3Upgraded.manifest.action,
+      revokedStalePreUpgradeGrantsCount: p3Upgraded.manifest.roleGrants.revokedStaleGrantsCount,
+      installerActiveRbacProbes403Verified: `${installerRbacCheck.denied403Verified}/${installerRbacCheck.probesExecuted}`,
+      coexistingMondayV2GrantsPreserved: true,
+      liveHttpChecks: {
+        unauthorizedQueryFactorFactoryStatusHttpStatuses: unauthorizedQueryStatus403,
+        independentEvaluatorDirectCanRecordFactorFactoryRunHttpStatus: evaluatorDirectCanRecordRunStatus,
+        researchAgentDirectCanReviewFactorCandidateAdmissionHttpStatus: researchDirectCanReviewAdmissionStatus,
+        authorizedQueryFactorFactoryStatusHttpStatuses: {
+          'research-agent': 200,
+          'independent-evaluator': 200,
+          operator: 200,
+        },
+        authorizedQueryFactorFactoryStatusRawJsonBitForBitParity: rawJsonParityAll3Authorized,
+        nbaShockAndP0ToP2ZeroRegressions: {
+          InspectPreGameShockOpportunities_marketIntelligenceAgent: 200,
+          InspectPreGameShockOpportunities_researchAgent: 200,
+          InspectPreGameShockOpportunities_independentEvaluator: 200,
+          RelateV3DomainRecords_nbaShockOagSync_marketIntelligenceAgent: 200,
+          QueryResearchKnowledgeNetwork_researchAgent: 200,
+          QueryFactorAssets_researchAgent: 200,
+          QueryModelFactorLineage_researchAgent: 200,
+        },
+      },
+    };
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+}
+
+/**
  * Real Local-CPU Execution Ingestion, Readback, Next-Step Consumer & Live Negative Proof
  * against a throwaway isolated Docker `MondayV3` stack.
  */
@@ -1839,6 +2423,48 @@ export async function runRealP3FactorFactoryDockerProof({
     );
     assert.ok(pyGuardCheckOut !== undefined);
 
+    // Execute live Official Mainline (74a4bcc8, MondayV3 3.11.0) -> P3 In-Place Upgrade + Stale Grant Revocation + HTTP RBAC Proof:
+    // Also verify reconcileMondayV3RoleGrants + verifyRestrictedFunctionsRbac directly on the primary `MondayV3` namespace after injecting stale grants!
+    const primaryOwnerOf = (name) => digest([ISSUER, TENANT, name]);
+    const primaryTradeOpsOwner = primaryOwnerOf('trading-operations-agent');
+    execFileSync(
+      'docker',
+      [
+        'exec', env.inspect('postgres').Id,
+        'psql', '-U', 'postgres', '-d', 'monday', '-v', 'ON_ERROR_STOP=1', '-qAtX', '-c',
+        `INSERT INTO eigos_monday.resource_grants(subject, resource, permission) VALUES
+          ('${primaryTradeOpsOwner}', 'MondayV3/function/QueryFactorFactoryStatus', 'execute_function'),
+          ('group:eigos-members', 'MondayV3/function/CanReviewFactorCandidateAdmission', 'execute_function')
+         ON CONFLICT DO NOTHING;`,
+      ],
+      { encoding: 'utf8' },
+    );
+    const primaryLoaded = loadBuiltMondayV3Package(DEFAULT_V3_PACKAGE_DIR);
+    const primaryRoleReconciled = await reconcileMondayV3RoleGrants({
+      loaded: primaryLoaded,
+      ontologyId: 'MondayV3',
+      organizationId: 'monday',
+      opts: { project, port },
+    });
+    assert.equal(primaryRoleReconciled.revokedStaleGrantsCount, 2);
+    const primaryRbacVerified = await verifyRestrictedFunctionsRbac({
+      loaded: primaryLoaded,
+      opts: { project, port, org: 'monday', ontology: 'MondayV3', foundryUrl: env.base },
+    });
+    assert.equal(primaryRbacVerified.ok, true);
+    assert.equal(primaryRbacVerified.denied403Verified, 14);
+
+    const officialMainlineUpgradeRbacProof = await runOfficialMainlineToP3UpgradeRbacProof({
+      env,
+      project,
+      port,
+      preferGitArchive: true,
+    });
+    officialMainlineUpgradeRbacProof.primaryMondayV3ReconciliationVerified = {
+      revokedInjectedStaleGrantsByOfficialInstallerCount: primaryRoleReconciled.revokedStaleGrantsCount,
+      denied403ProbesVerified: `${primaryRbacVerified.denied403Verified}/${primaryRbacVerified.probesExecuted}`,
+    };
+
     const proof = {
       schema: 'monday.v3.p3_r28_automated_factor_factory_proof.v1',
       proofCategory: 'real_source_isolated_nonsealed_local_cpu_factor_factory',
@@ -1989,6 +2615,7 @@ export async function runRealP3FactorFactoryDockerProof({
           researchAgentIncludeContainmentAuditDeniedRawJsonIdentical: auditDeniedResearchIdentical,
           privilegedOperatorWriteAlongsideMarkedRowsZeroMacTaint: true,
         },
+        officialMainlineToP3UpgradeRbacProof: officialMainlineUpgradeRbacProof,
       },
     };
 
