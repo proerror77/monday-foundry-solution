@@ -27,14 +27,13 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/monday-pyvenv"
           "$RUNNER_TEMP/monday-pyvenv/bin/pip" install --no-cache-dir --disable-pip-version-check -r research-pipeline/v3-rsi/requirements.txt
-          echo "$RUNNER_TEMP/monday-pyvenv/bin" >> "$GITHUB_PATH"
           echo "ALPHAPILOT_PYTHON_BIN=$RUNNER_TEMP/monday-pyvenv/bin/python3" >> "$GITHUB_ENV"
       - run: npm ci
       - run: npm run -s build -- --check
       # Digests and figures must match reports that anyone can read.
       - run: git clone --quiet --filter=tree:0 --no-checkout https://github.com/proerror77/monday.git ../monday
       - run: npm test
-      - run: PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s research-pipeline/v3-rsi -p "test_*.py" -v
+      - run: PYTHONDONTWRITEBYTECODE=1 "$ALPHAPILOT_PYTHON_BIN" -B -m unittest discover -s research-pipeline/v3-rsi -p "test_*.py" -v
 
   e2e:
     runs-on: ubuntu-24.04
@@ -50,7 +49,6 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/monday-pyvenv"
           "$RUNNER_TEMP/monday-pyvenv/bin/pip" install --no-cache-dir --disable-pip-version-check -r research-pipeline/v3-rsi/requirements.txt
-          echo "$RUNNER_TEMP/monday-pyvenv/bin" >> "$GITHUB_PATH"
           echo "ALPHAPILOT_PYTHON_BIN=$RUNNER_TEMP/monday-pyvenv/bin/python3" >> "$GITHUB_ENV"
       - run: npm ci
       - run: npm run test:e2e
