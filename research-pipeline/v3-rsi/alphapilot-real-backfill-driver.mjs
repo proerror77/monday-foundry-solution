@@ -23,7 +23,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -101,8 +101,9 @@ for r in tbl.to_pylist():
 out.sort(key=lambda x: x["timestampUtc"])
 print(json.dumps(out))
 `;
+  const pythonBin = process.env.ALPHAPILOT_PYTHON_BIN || process.env.PYTHON_BIN || 'python3';
   const stdout = execFileSync(
-    'python3',
+    pythonBin,
     ['-B', '-c', pyCode, parquetPath, coin, startIso, endIso],
     { env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' }, encoding: 'utf8' },
   );
@@ -439,9 +440,25 @@ export async function runRealAlphaPilotBackfillProof() {
     assert.equal(expiredBoundaryWriteBlocked409, true);
 
     // Assemble final structured proof artifact (ZERO raw market series blobs, ZERO secrets!)
+    const pkgDir = resolve(THIS_DIR, '../../solution-v3/package');
+    const pkgManifest = JSON.parse(readFileSync(join(pkgDir, 'manifest.json'), 'utf8'));
+    const pkgBundle = JSON.parse(readFileSync(join(pkgDir, 'mondayv3.package.json'), 'utf8'));
+    const pkgOps = JSON.parse(readFileSync(join(pkgDir, 'operations.json'), 'utf8'));
+    const pkgDoc = pkgBundle.document ?? pkgBundle;
     const proof = {
       schema: 'monday.v3.alphapilot_historical_backfill_proof.v1',
       generatedAt: new Date().toISOString(),
+      syncedMondayV3Package: {
+        ontologyId: pkgDoc.id,
+        ontologyVersion: pkgDoc.version,
+        definitionDigest: pkgManifest.definitionDigest,
+        implementationSha256: pkgManifest.implementation?.sha256 ?? null,
+        objectTypeCount: pkgDoc.objectTypes?.length ?? 0,
+        linkTypeCount: pkgDoc.linkTypes?.length ?? 0,
+        functionTypeCount: pkgDoc.functionTypes?.length ?? 0,
+        actionTypeCount: pkgDoc.actionTypes?.length ?? 0,
+        objectViewCount: pkgOps.objectViews?.length ?? 0,
+      },
       primarySourceAudit: {
         officialIndexUrl: ALPHAPILOT_OFFICIAL_INDEX_URL,
         officialDocsUrl: ALPHAPILOT_OFFICIAL_DOCS_URL,

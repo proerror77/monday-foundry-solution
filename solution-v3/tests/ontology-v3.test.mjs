@@ -1329,3 +1329,201 @@ test('MondayV3 P1 Research Knowledge Network & HistoricalDataSource catalog sche
   assert.ok(evalProfile.functions.includes('QueryHistoricalDataSources'));
   assert.equal(evalProfile.actions.includes('RecordHistoricalBackfillReceipt'), false);
 });
+
+test('MondayV3 InspectPreGameShockOpportunities: PIT enforcement, actionable vs overshoot classification, DecayWindow markout aggregation, and AgentProfile bindings', async () => {
+  const { queries: queryHandlers } = await import('../handlers/index.mjs');
+
+  const fnDef = document.functionTypes.find((f) => f.apiName === 'InspectPreGameShockOpportunities');
+  assert.ok(fnDef, 'InspectPreGameShockOpportunities FunctionType must be declared');
+  assert.deepEqual(fnDef.dependencies.objectTypes, ['Underlying', 'Market', 'Opportunity', 'OpportunityLeg']);
+  for (const agentName of ['MarketIntelligenceAgent', 'ResearchAgent', 'IndependentEvaluatorAgent']) {
+    const prof = document.agentProfiles.find((p) => p.apiName === agentName);
+    assert.ok(prof?.functions.includes('InspectPreGameShockOpportunities'), `${agentName} must bind InspectPreGameShockOpportunities`);
+  }
+
+  const asOf = '2026-12-26T22:00:00.000Z';
+  const store = new Map([
+    ['Underlying:src:underlying:nba:2026-12-26:DAL-LAL', {
+      ref: { type: 'Underlying', id: 'src:underlying:nba:2026-12-26:DAL-LAL' },
+      properties: {
+        underlyingId: 'src:underlying:nba:2026-12-26:DAL-LAL',
+        symbol: 'NBA-20261226-DAL-LAL',
+        eventCheckpoint: {
+          domainArchetype: 'catalyst_actor',
+          checkpointCode: 'PREGAME_BREAKING_INJURY_SHOCK',
+          windowRegime: 'quiescent_safe',
+          invalidationShock: false,
+          shockSummary: 'Luka Doncic (DAL) Out | LAL fair=0.620 vs ask=0.550',
+          observedAt: '2026-12-26T21:45:00.000Z',
+          knownAt: '2026-12-26T21:45:01.000Z',
+        },
+      },
+    }],
+    ['Underlying:src:underlying:nba:2026-12-26:FUTURE-GAME', {
+      ref: { type: 'Underlying', id: 'src:underlying:nba:2026-12-26:FUTURE-GAME' },
+      properties: {
+        underlyingId: 'src:underlying:nba:2026-12-26:FUTURE-GAME',
+        symbol: 'NBA-20261226-FUT-GME',
+        eventCheckpoint: {
+          domainArchetype: 'catalyst_actor',
+          checkpointCode: 'PREGAME_BREAKING_INJURY_SHOCK',
+          windowRegime: 'quiescent_safe',
+          invalidationShock: false,
+          observedAt: '2026-12-26T22:05:00.000Z',
+          knownAt: '2026-12-26T22:05:01.000Z',
+        },
+      },
+    }],
+    ['Market:src:market:polymarket:2026-12-26:DAL-LAL:LAL', {
+      ref: { type: 'Market', id: 'src:market:polymarket:2026-12-26:DAL-LAL:LAL' },
+      properties: { marketId: 'src:market:polymarket:2026-12-26:DAL-LAL:LAL', status: 'trading' },
+    }],
+    ['Opportunity:src:opp:nba-shock:act', {
+      ref: { type: 'Opportunity', id: 'src:opp:nba-shock:act' },
+      properties: {
+        opportunityId: 'src:opp:nba-shock:act',
+        title: 'NBA Shock DAL@LAL [LAL] Luka Out',
+        programRef: 'src:program:nba-pregame-shock-rapm-v1:2026-12',
+        paradigm: 'prediction_parity',
+        horizonKind: 'sub_second',
+        detectedAt: '2026-12-26T21:45:00.000Z',
+        knownAt: '2026-12-26T21:45:01.000Z',
+        estimatedEdgeBps: 700,
+        estimatedCostBps: 148,
+        riskState: 'bounded',
+        rejectionReason: 'none',
+        executable: false,
+        evidenceDigest: 'a'.repeat(64),
+        forecastAssessment: {
+          domainArchetype: 'catalyst_actor',
+          modelId: 'nba_cross_season_ridge_rapm_v1',
+          modelArtifactDigest: 'b'.repeat(64),
+          marketAnchorProb: 0.54,
+          posteriorProb: 0.62,
+          posteriorShiftBps: 800,
+          windowRegime: 'quiescent_safe',
+          invalidationShockVeto: false,
+          recommendedExecutionTier: 'taker_shock_snipe',
+          cancelBeforeLiveResume: true,
+        },
+        decayWindow: {
+          openedAt: '2026-12-26T21:45:00.000Z',
+          closedAt: '2026-12-26T21:48:00.000Z',
+          durationMs: 180_000,
+          peakNetBps: 420,
+          closeReason: 'confirmed_closed',
+        },
+      },
+    }],
+    ['Opportunity:src:opp:nba-shock:ovr', {
+      ref: { type: 'Opportunity', id: 'src:opp:nba-shock:ovr' },
+      properties: {
+        opportunityId: 'src:opp:nba-shock:ovr',
+        title: 'NBA Shock BOS@NYK [NYK] Overshoot',
+        programRef: 'src:program:nba-pregame-shock-rapm-v1:2026-12',
+        paradigm: 'prediction_parity',
+        horizonKind: 'sub_second',
+        detectedAt: '2026-12-26T21:50:00.000Z',
+        knownAt: '2026-12-26T21:50:01.000Z',
+        estimatedEdgeBps: -120,
+        estimatedCostBps: 145,
+        riskState: 'rejected',
+        rejectionReason: 'cost_exceeds_edge',
+        executable: false,
+        forecastAssessment: {
+          domainArchetype: 'catalyst_actor',
+          modelId: 'nba_cross_season_ridge_rapm_v1',
+          modelArtifactDigest: 'b'.repeat(64),
+          invalidationShockVeto: true,
+          recommendedExecutionTier: 'blocked_by_gate',
+        },
+        decayWindow: {
+          openedAt: '2026-12-26T21:50:00.000Z',
+          peakNetBps: -80,
+          closeReason: 'active',
+        },
+      },
+    }],
+    ['Opportunity:src:opp:nba-shock:future-leak', {
+      ref: { type: 'Opportunity', id: 'src:opp:nba-shock:future-leak' },
+      properties: {
+        opportunityId: 'src:opp:nba-shock:future-leak',
+        paradigm: 'prediction_parity',
+        horizonKind: 'sub_second',
+        detectedAt: '2026-12-26T21:55:00.000Z',
+        knownAt: '2026-12-26T22:05:00.000Z',
+        riskState: 'bounded',
+        executable: false,
+      },
+    }],
+    ['Opportunity:src:opp:non-shock', {
+      ref: { type: 'Opportunity', id: 'src:opp:non-shock' },
+      properties: {
+        opportunityId: 'src:opp:non-shock',
+        paradigm: 'prediction_parity',
+        horizonKind: 'intraday',
+        detectedAt: '2026-12-26T21:40:00.000Z',
+        knownAt: '2026-12-26T21:40:00.000Z',
+        riskState: 'bounded',
+        executable: false,
+      },
+    }],
+    ['OpportunityLeg:src:opp:nba-shock:act:0', {
+      ref: { type: 'OpportunityLeg', id: 'src:opp:nba-shock:act:0' },
+      properties: {
+        legId: 'src:opp:nba-shock:act:0',
+        opportunityRef: 'src:opp:nba-shock:act',
+        marketRef: 'src:market:polymarket:2026-12-26:DAL-LAL:LAL',
+        side: 'buy',
+        role: 'aggressive',
+        entryPrice: '0.5500',
+        size: '250.00',
+        entryAt: '2026-12-26T21:45:01.000Z',
+      },
+    }],
+    ['OpportunityLeg:src:opp:nba-shock:act:future', {
+      ref: { type: 'OpportunityLeg', id: 'src:opp:nba-shock:act:future' },
+      properties: {
+        legId: 'src:opp:nba-shock:act:future',
+        opportunityRef: 'src:opp:nba-shock:act',
+        marketRef: 'src:market:polymarket:2026-12-26:DAL-LAL:LAL',
+        side: 'buy',
+        role: 'aggressive',
+        entryPrice: '0.7000',
+        size: '999.00',
+        entryAt: '2026-12-26T23:00:00.000Z',
+      },
+    }],
+  ]);
+
+  const objects = {
+    async query({ type }) {
+      return { items: [...store.entries()].filter(([k]) => k.startsWith(`${type}:`)).map(([, v]) => v) };
+    },
+  };
+
+  const full = await queryHandlers.InspectPreGameShockOpportunities({ asOf, includeRejected: true }, { objects });
+  assert.equal(full.schema, 'monday.v3.pregame_shock_discovery.v1');
+  assert.equal(full.governanceAirgapExecutable, false);
+  assert.equal(full.summary.totalShockOpportunities, 2);
+  assert.equal(full.summary.actionableShadowSnipeCount, 1);
+  assert.equal(full.summary.overshootBlockedCount, 1);
+  assert.equal(full.summary.confirmedClosedCount, 1);
+  assert.equal(full.summary.activeCount, 1);
+  assert.equal(full.summary.closedPeakSamplesCount, 1);
+  assert.equal(full.summary.avgClosedPeakNetBps, 420);
+  assert.equal(full.summary.positiveClosedPeakRate, 1);
+  assert.deepEqual(full.summary.rapmArtifactDigests, ['b'.repeat(64)]);
+  assert.equal(full.summary.recentCheckpointCount, 1);
+  assert.equal(full.opportunities.length, 2);
+  assert.equal(full.opportunities.every((o) => o.executable === false), true);
+  const actOpp = full.opportunities.find((o) => o.opportunityId === 'src:opp:nba-shock:act');
+  assert.equal(actOpp.netEdgeBps, 552);
+  assert.equal(actOpp.legs.length, 1, 'future leg sampled after asOf must be excluded');
+  assert.equal(actOpp.legs[0].legId, 'src:opp:nba-shock:act:0');
+  assert.equal(actOpp.legs[0].marketPresentInGraph, true);
+
+  const onlyActionable = await queryHandlers.InspectPreGameShockOpportunities({ asOf, includeRejected: false }, { objects });
+  assert.equal(onlyActionable.opportunities.length, 1);
+  assert.equal(onlyActionable.opportunities[0].opportunityId, 'src:opp:nba-shock:act');
+});

@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.10.0",
-  "digest": "11af44a474221d45ba19a71042b3edc6da7601185537358d3646ca181e57cc11",
+  "digest": "6b45c8771013473c65b9719bd2474caa5f7145ee9853fc91ae0247a608052782",
   "document": {
     "id": "MondayV3",
     "version": "3.10.0",
@@ -1888,6 +1888,7 @@
           "ScanCrossVenuePredictionOpportunities",
           "ScanCombinatorialPredictionOpportunities",
           "EvaluateSportsInPlayReversal",
+          "InspectPreGameShockOpportunities",
           "ValidateFundingArbTriage",
           "ValidatePredictionOpportunityTriage"
         ],
@@ -1915,6 +1916,10 @@
           {
             "function": "EvaluateSportsInPlayReversal",
             "text": "针对体育滚球节间死球窗口（如 NBA Q3 0:00），必须沿 Underlying.eventCheckpoint 与跨所盘口推理球队末节净效率、背靠背体能、主力战术轮休蓄力与早退伤退一票否决，产出标准 ForecastAssessmentSpec 并经 ValidatePredictionOpportunityTriage 门禁复核。"
+          },
+          {
+            "function": "InspectPreGameShockOpportunities",
+            "text": "巡检赛前秒级伤病与跨所先发跳变（horizonKind=sub_second）信号时，按显式 PIT asOf 核对 ForecastAssessmentSpec、RAPM 构件摘要、Overshoot 阻断与 DecayWindow +5s/+15s/+30s/+60s/+180s 实测 Markout，保持 executable=false 的治理隔离。"
           },
           {
             "function": "SimulateOpportunitySensitivity",
@@ -1996,6 +2001,7 @@
           "ValidateFactorAstContract",
           "MatchResearchDecision",
           "InspectPredictionResearchDirectives",
+          "InspectPreGameShockOpportunities",
           "EvaluateMultipleTestingGate",
           "RecommendNextResearchAxis",
           "QueryResearchKnowledgeNetwork",
@@ -2031,6 +2037,10 @@
           {
             "function": "InspectPredictionResearchDirectives",
             "text": "针对预测市场与 NBA 课题，先校验现有 Study 与 PlaybookProgram 是否逐条覆盖生效中的预测市场教训指令并核查 PIT 体制分布。"
+          },
+          {
+            "function": "InspectPreGameShockOpportunities",
+            "text": "评估赛前秒级伤病/跨所跳变策略发现进度时，先按 PIT asOf 调取真实 Shadow Shock 机会与 DecayWindow Markout，拒绝用未闭合或零样本信号宣称正期望。"
           },
           {
             "function": "InspectHoldoutWindow",
@@ -2116,6 +2126,7 @@
           "ListEligibleResearchFeedback",
           "ValidateFactorAstContract",
           "InspectPredictionResearchDirectives",
+          "InspectPreGameShockOpportunities",
           "EvaluateMultipleTestingGate",
           "RecommendNextResearchAxis",
           "QueryResearchKnowledgeNetwork",
@@ -2131,6 +2142,10 @@
           {
             "function": "InspectPredictionResearchDirectives",
             "text": "审阅预测市场课题或签发盲测放行前，核验待评估剧本已覆盖所有生效中的预测市场证伪教训且未违规绕开成本/体制门禁。"
+          },
+          {
+            "function": "InspectPreGameShockOpportunities",
+            "text": "核验赛前秒级跳变研究是否真实满足正 Markout 统计显著性或已触达证伪门槛，严禁混淆 Shadow 观察与实盘放行凭证。"
           },
           {
             "action": "RecordProgramEvaluationAttestation",
@@ -18910,6 +18925,50 @@
             "ExecutionVenue",
             "Market",
             "MarketRegime",
+            "Opportunity",
+            "OpportunityLeg"
+          ]
+        }
+      },
+      {
+        "apiName": "InspectPreGameShockOpportunities",
+        "description": "赛前亚秒级突发伤病（Bluesky/X × Cross-Season Ridge RAPM）与跨场所（Kalshi->Polymarket WS L2）冲击机会只读巡检与发现算子：严格按 PIT asOf 过滤，汇总可执行的 Shadow 狙击、被 RAPM/Kalshi 硬上限拦截的 OvershootBlocked 样本、Underlying 突发事件切片及 +5s..+180s 实盘 decayWindow 衰减统计（严格 executable=false）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "asOf": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "maxAgeSeconds": {
+              "type": "integer",
+              "minimum": 60,
+              "maximum": 1209600
+            },
+            "includeRejected": {
+              "type": "boolean"
+            },
+            "limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200
+            }
+          }
+        },
+        "returns": {
+          "type": "object"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "pregame-shock-discovery"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Underlying",
+            "Market",
             "Opportunity",
             "OpportunityLeg"
           ]

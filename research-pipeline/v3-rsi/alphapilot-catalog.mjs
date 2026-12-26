@@ -28,7 +28,7 @@ export const ALPHAPILOT_DATASET_FAMILY = 'monday.alphapilot_historical.v1';
 export const ALPHAPILOT_OFFICIAL_INDEX_URL = 'https://data.alphapilot.tech/index.json';
 export const ALPHAPILOT_OFFICIAL_DOCS_URL = 'https://www.alphapilot.tech/data';
 export const ALPHAPILOT_OFFICIAL_REPO_URL = 'https://github.com/AlphaPilotHQ/apilot';
-export const ALPHAPILOT_AUDITED_INDEX_SHA256 = 'af898aae9d1caf3ef4e492fdd552761a72de4389adf9935d116e5499c05205c1';
+export const ALPHAPILOT_AUDITED_INDEX_SHA256 = 'a5e92f5d7423cb80fa00a22d2ab5dda2491a916f36c3bca55183e03d918fc6f2';
 export const ALPHAPILOT_AUDITED_CHANGELOG_REVISION = '2026-12-26';
 export const ALPHAPILOT_DEFAULT_PURGE_GAP_SECONDS = 86_400; // >= 24h strict purge margin before 2026-09-01T00:00:00Z
 

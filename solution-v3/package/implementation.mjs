@@ -15157,6 +15157,178 @@ const queries = {
       governanceOnly: true,
     };
   }),
+
+  InspectPreGameShockOpportunities: scenarioSafe(async (input = {}, { objects }) => {
+    const hasExplicitAsOf = input.asOf !== undefined && input.asOf !== null && String(input.asOf).trim() !== '';
+    const refMs = hasExplicitAsOf ? Date.parse(input.asOf) : Date.now();
+    if (!Number.isFinite(refMs)) {
+      throw new Error(`Invalid asOf timestamp: ${input.asOf}`);
+    }
+    const asOfIso = new Date(refMs).toISOString();
+    const maxAgeSeconds = Number.isFinite(input.maxAgeSeconds) ? input.maxAgeSeconds : 86_400;
+    const maxAgeMs = maxAgeSeconds * 1000;
+    const includeRejected = input.includeRejected !== false;
+    const limit = Number.isFinite(input.limit) ? Math.min(Math.max(1, Math.floor(input.limit)), 200) : 50;
+
+    const [opportunities, legs, underlyings, markets] = await Promise.all([
+      queryAllQuery(objects, { type: 'Opportunity' }),
+      queryAllQuery(objects, { type: 'OpportunityLeg' }),
+      queryAllQuery(objects, { type: 'Underlying' }),
+      queryAllQuery(objects, { type: 'Market' }),
+    ]);
+
+    const legsByOppId = new Map();
+    for (const leg of legs) {
+      const lp = leg.properties ?? {};
+      const oppRef = lp.opportunityRef;
+      if (!oppRef) continue;
+      // Strict PIT filter on OpportunityLeg timestamps so future leg observations never leak
+      if (lp.entryAt !== undefined && lp.entryAt !== null) {
+        const entryMs = Date.parse(lp.entryAt);
+        if (!Number.isFinite(entryMs) || entryMs > refMs) continue;
+      }
+      if (lp.knownAt !== undefined && lp.knownAt !== null) {
+        const legKnownMs = Date.parse(lp.knownAt);
+        if (!Number.isFinite(legKnownMs) || legKnownMs > refMs) continue;
+      }
+      if (!legsByOppId.has(oppRef)) legsByOppId.set(oppRef, []);
+      legsByOppId.get(oppRef).push({
+        legId: lp.legId ?? leg.ref?.id,
+        marketRef: lp.marketRef ?? null,
+        side: lp.side ?? null,
+        role: lp.role ?? null,
+        entryPrice: lp.entryPrice ?? null,
+        size: lp.size ?? null,
+        verificationMethod: lp.verificationMethod ?? null,
+        entryAt: lp.entryAt ?? null,
+      });
+    }
+
+    const marketIds = new Set(markets.map((m) => m.ref?.id ?? m.properties?.marketId).filter(Boolean));
+
+    const matchedOpps = [];
+    let actionableShadowSnipeCount = 0;
+    let overshootBlockedCount = 0;
+    let noTradeCount = 0;
+    let confirmedClosedCount = 0;
+    let activeCount = 0;
+    const closedPeakNetSamples = [];
+    let positiveClosedPeakCount = 0;
+    const rapmDigests = new Set();
+
+    for (const opp of opportunities) {
+      const op = opp.properties ?? {};
+      if (op.paradigm !== 'prediction_parity' || op.horizonKind !== 'sub_second') continue;
+      const detectedMs = Date.parse(op.detectedAt);
+      if (!Number.isFinite(detectedMs) || detectedMs > refMs || (refMs - detectedMs) > maxAgeMs) continue;
+      const rawKnown = op.knownAt ?? op.detectedAt;
+      const knownMs = Date.parse(rawKnown);
+      if (!Number.isFinite(knownMs) || knownMs > refMs) continue;
+
+      const fa = op.forecastAssessment ?? null;
+      const dw = op.decayWindow ?? null;
+      const tier = fa?.recommendedExecutionTier ?? (op.riskState === 'bounded' ? 'taker_shock_snipe' : 'no_trade');
+      const isOvershoot = Boolean(fa?.invalidationShockVeto) || tier === 'blocked_by_gate';
+      const isActionable = tier === 'taker_shock_snipe' && op.riskState === 'bounded' && !isOvershoot;
+
+      if (isActionable) actionableShadowSnipeCount += 1;
+      else if (isOvershoot) overshootBlockedCount += 1;
+      else noTradeCount += 1;
+
+      if (dw?.closeReason === 'confirmed_closed') {
+        confirmedClosedCount += 1;
+        if (Number.isFinite(dw?.peakNetBps)) {
+          closedPeakNetSamples.push(Number(dw.peakNetBps));
+          if (Number(dw.peakNetBps) > 0) positiveClosedPeakCount += 1;
+        }
+      } else if (dw?.closeReason === 'active') {
+        activeCount += 1;
+      }
+      if (typeof fa?.modelArtifactDigest === 'string' && fa.modelArtifactDigest) {
+        rapmDigests.add(fa.modelArtifactDigest);
+      }
+
+      if (!includeRejected && !isActionable) continue;
+      const oppId = op.opportunityId ?? opp.ref?.id;
+      const oppLegs = (legsByOppId.get(oppId) ?? []).map((lg) => ({
+        ...lg,
+        marketPresentInGraph: Boolean(lg.marketRef && marketIds.has(lg.marketRef)),
+      }));
+      matchedOpps.push({
+        opportunityId: oppId,
+        title: op.title ?? oppId,
+        programRef: op.programRef ?? null,
+        detectedAt: op.detectedAt,
+        knownAt: op.knownAt ?? op.detectedAt,
+        estimatedEdgeBps: op.estimatedEdgeBps ?? null,
+        estimatedCostBps: op.estimatedCostBps ?? null,
+        netEdgeBps: Number.isFinite(op.estimatedEdgeBps) && Number.isFinite(op.estimatedCostBps)
+          ? Number((op.estimatedEdgeBps - op.estimatedCostBps).toFixed(2))
+          : null,
+        riskState: op.riskState ?? null,
+        rejectionReason: op.rejectionReason ?? null,
+        executable: false,
+        evidenceDigest: op.evidenceDigest ?? null,
+        forecastAssessment: fa,
+        decayWindow: dw,
+        legs: oppLegs,
+      });
+    }
+
+    matchedOpps.sort((a, b) => String(b.detectedAt ?? '').localeCompare(String(a.detectedAt ?? '')) || String(a.opportunityId).localeCompare(String(b.opportunityId)));
+
+    const recentEventCheckpoints = [];
+    for (const u of underlyings) {
+      const up = u.properties ?? {};
+      const cp = up.eventCheckpoint;
+      if (!cp || !['catalyst_actor', 'pre_event_parity'].includes(cp.domainArchetype)) continue;
+      const obsMs = Date.parse(cp.observedAt);
+      if (!Number.isFinite(obsMs) || obsMs > refMs || (refMs - obsMs) > maxAgeMs) continue;
+      const rawCpKnown = cp.knownAt ?? cp.observedAt;
+      const cpKnownMs = Date.parse(rawCpKnown);
+      if (!Number.isFinite(cpKnownMs) || cpKnownMs > refMs) continue;
+      recentEventCheckpoints.push({
+        underlyingId: up.underlyingId ?? u.ref?.id,
+        symbol: up.symbol ?? null,
+        domainArchetype: cp.domainArchetype,
+        checkpointCode: cp.checkpointCode,
+        windowRegime: cp.windowRegime,
+        invalidationShock: Boolean(cp.invalidationShock),
+        shockSummary: cp.shockSummary ?? null,
+        observedAt: cp.observedAt,
+      });
+    }
+    recentEventCheckpoints.sort((a, b) => String(b.observedAt ?? '').localeCompare(String(a.observedAt ?? '')));
+
+    const avgClosedPeakNetBps = closedPeakNetSamples.length > 0
+      ? Number((closedPeakNetSamples.reduce((acc, v) => acc + v, 0) / closedPeakNetSamples.length).toFixed(2))
+      : null;
+    const positiveClosedPeakRate = closedPeakNetSamples.length > 0
+      ? Number((positiveClosedPeakCount / closedPeakNetSamples.length).toFixed(4))
+      : null;
+
+    return {
+      schema: 'monday.v3.pregame_shock_discovery.v1',
+      asOf: asOfIso,
+      maxAgeSeconds,
+      governanceAirgapExecutable: false,
+      summary: {
+        totalShockOpportunities: actionableShadowSnipeCount + overshootBlockedCount + noTradeCount,
+        actionableShadowSnipeCount,
+        overshootBlockedCount,
+        noTradeCount,
+        confirmedClosedCount,
+        activeCount,
+        closedPeakSamplesCount: closedPeakNetSamples.length,
+        avgClosedPeakNetBps,
+        positiveClosedPeakRate,
+        rapmArtifactDigests: [...rapmDigests].sort(),
+        recentCheckpointCount: recentEventCheckpoints.length,
+      },
+      opportunities: matchedOpps.slice(0, limit),
+      recentEventCheckpoints: recentEventCheckpoints.slice(0, limit),
+    };
+  }),
 };
 
 // --- edits.mjs ---

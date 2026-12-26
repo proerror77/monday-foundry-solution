@@ -754,6 +754,25 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
     typeClasses: [{ kind: 'function-kind', name: 'domain-forecast-engine' }],
   },
   {
+    apiName: 'InspectPreGameShockOpportunities',
+    description: '赛前亚秒级突发伤病（Bluesky/X × Cross-Season Ridge RAPM）与跨场所（Kalshi->Polymarket WS L2）冲击机会只读巡检与发现算子：严格按 PIT asOf 过滤，汇总可执行的 Shadow 狙击、被 RAPM/Kalshi 硬上限拦截的 OvershootBlocked 样本、Underlying 突发事件切片及 +5s..+180s 实盘 decayWindow 衰减统计（严格 executable=false）',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        asOf: instant,
+        maxAgeSeconds: { type: 'integer', minimum: 60, maximum: 86_400 * 14 },
+        includeRejected: { type: 'boolean' },
+        limit: { type: 'integer', minimum: 1, maximum: 200 },
+      },
+    },
+    returns: { type: 'object' },
+    dependencies: {
+      objectTypes: ['Underlying', 'Market', 'Opportunity', 'OpportunityLeg'],
+    },
+    typeClasses: [{ kind: 'function-kind', name: 'pregame-shock-discovery' }],
+  },
+  {
     apiName: 'ValidatePredictionOpportunityTriage',
     description: '跨品类预测市场机会与 ForecastAssessmentSpec 契约的确定性门禁校验函数：核验 executable=false 气隙、成本完整度、静止安全窗（quiescent_safe）、突发冲击一票否决（invalidationShockVeto=false）及已证伪吃单模式拦截（供 Cognitive/Graph 工作流与 Scenario 四眼合并校验）',
     parameters: {
