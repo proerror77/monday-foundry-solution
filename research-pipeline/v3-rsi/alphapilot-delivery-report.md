@@ -1,12 +1,12 @@
 # AlphaPilot Historical Data Source Integration, `MondayV3` Registration & Governed On-Demand Backfill — Delivery Report
 
-## 1. Branch, Mainline Sync (`origin/main @ aca117c3`) & Conflict Resolution Summary
+## 1. Branch, Mainline Sync (`origin/main @ 74a4bcc8`) & Conflict Resolution Summary
 - **Repository:** `proerror77/monday-foundry-solution`
 - **Branch:** `feat/v3-alphapilot-historical-source-backfill` (pushed ONLY to `origin`; **NO PR created, NO merge, NO live deploy, NO live `MondayV3` mutations**)
-- **Exact Synced Base (`origin/main` & `git merge-base origin/main HEAD`):** `aca117c301fe3a3783a05e1a1cc86a6728ee970b` (incorporating PR #151 P2 factor assets `7bc21e0b` + NBA shock PRs #153 `f0f9e92`, #154 `6430ad1`, and #155 `aca117c`)
-- **Merge & Isolation Proof:** Cleanly merged `origin/main @ aca117c301fe3a3783a05e1a1cc86a6728ee970b` preserving 100% of NBA shock (`InspectPreGameShockOpportunities`, `research-pipeline/paper_engine/nba_shock_oag_sync.mjs` per-type `RelateV3DomainRecords`, `scripts/sync-nba-shock-oag.mjs`, `tests/nba-shock-oag-sync.test.mjs`), 100% of `MondayV3` P0–P2 (`Factor`, `FactorVersion`, all P0/P1/P2 handlers/guards/queries/tests), and 100% of AlphaPilot (`HistoricalDataSource`, all Round-1 & Round-2 fixes) with `0` remaining conflicts (`git merge-tree --write-tree origin/main HEAD` exits `0`). Zero raw downloaded market files (`.parquet`, `.csv`, `.zip`, `.npz`, `.gz`, `.pt`) or `__pycache__` committed to git.
-- **Rebuilt `MondayV3` Package Digests & Counts (`solution-v3/package/manifest.json`):**
-  - `definitionDigest`: `6b45c8771013473c65b9719bd2474caa5f7145ee9853fc91ae0247a608052782`
+- **Exact Synced Base (`origin/main` & `git merge-base origin/main HEAD`):** `74a4bcc828783828c45742e7006460b67a7caeaa` (incorporating PR #151 P2 factor assets `7bc21e0b`, NBA shock PRs #153 `f0f9e92` / #154 `6430ad1` / #155 `aca117c`, and PR #156 `MondayV3 3.11.0` version bump `74a4bcc`)
+- **Merge & Isolation Proof:** Cleanly merged `origin/main @ 74a4bcc828783828c45742e7006460b67a7caeaa` preserving 100% of NBA shock (`InspectPreGameShockOpportunities`, `research-pipeline/paper_engine/nba_shock_oag_sync.mjs` per-type `RelateV3DomainRecords`, `scripts/sync-nba-shock-oag.mjs`, `tests/nba-shock-oag-sync.test.mjs`), 100% of `MondayV3 3.11.0` P0–P2 (`Factor`, `FactorVersion`, all P0/P1/P2 handlers/guards/queries/tests), and 100% of AlphaPilot (`HistoricalDataSource`, all Round-1 & Round-2 fixes) with `0` remaining conflicts (`git merge-tree --write-tree origin/main HEAD` exits `0`). Zero raw downloaded market files (`.parquet`, `.csv`, `.zip`, `.npz`, `.gz`, `.pt`) or `__pycache__` committed to git.
+- **Rebuilt `MondayV3 3.11.0` Package Digests & Counts (`solution-v3/package/manifest.json`):**
+  - `definitionDigest`: `10c20b193942d68c6bb24a612d17a4b90d41de8fcb5c4539ad3b47ffd77b2241`
   - `implementation.mjs` SHA-256: `b24d3e153ce4f3605562ad925b907d6219960659f79ae1207ada81964405381f` (`0` external imports, `0` external network/file I/O, `0` unbounded relations)
   - Counts: `37` `objectTypes`, `87` bounded `linkTypes`, `115` `functionTypes` (including both `InspectPreGameShockOpportunities` and `QueryHistoricalDataSources`), `46` `actionTypes`, `31` `objectViews`
 
@@ -18,7 +18,7 @@ All primary sources were fetched and audited read-only into `/tmp` (outside git)
 
 | Primary Source | Exact URL | Audited Fact |
 | --- | --- | --- |
-| Official Index | `https://data.alphapilot.tech/index.json` | Fetched `2026-12-26T13:22:17.445Z`; `3,988,291` bytes; SHA-256 `a5e92f5d7423cb80fa00a22d2ab5dda2491a916f36c3bca55183e03d918fc6f2` |
+| Official Index | `https://data.alphapilot.tech/index.json` | Fetched `2026-12-26T14:22:24.278Z`; `3,988,291` bytes; SHA-256 `5991489c048134c8f8a2f8299f2fdbc3f0d3cdfba23bf085e009e59deaa59367` |
 | Official Data Page | `https://www.alphapilot.tech/data` | Documents CDN static Parquet distribution (`https://data.alphapilot.tech/{series_or_table}/{period}.parquet`) |
 | Official Repository | `https://github.com/AlphaPilotHQ/apilot` | License: **`Apache-2.0`** (`LICENSE`); audited `DATA_KNOWN_ISSUES.zh-CN.md`, `DATA_CHANGELOG.md` (latest revision `2026-12-26`), `SOURCE_ERRORS.zh-CN.md`, and `docs/reference.md` |
 
@@ -84,7 +84,7 @@ Full machine-readable proof artifact: `research-pipeline/v3-rsi/alphapilot-real-
 - **Selected Real Partition:** `kline/1h/binance` period **`2026-07`** (`[2026-07-01T00:00:00.000Z, 2026-08-01T00:00:00.000Z)` — full **31-day margin** prior to earliest Monday protected window `2026-09-01T00:00:00.000Z`).
 - **`sourceUri`:** `https://data.alphapilot.tech/kline/1h/binance/2026-07.parquet` (`13,731,013` bytes)
 - **`partitionSha256`:** `3c082ee435e89fc293d5f4a48759f9877cb87162c2b0b857363adaa4674b864b`
-- **`indexSha256` / `changelogRevision`:** `a5e92f5d7423cb80fa00a22d2ab5dda2491a916f36c3bca55183e03d918fc6f2` / `2026-12-26`
+- **`indexSha256` / `changelogRevision`:** `5991489c048134c8f8a2f8299f2fdbc3f0d3cdfba23bf085e009e59deaa59367` / `2026-12-26`
 - **Simulated Gap & Authoritative Conflict Setup (`simulatedGap: true`):**
   - Slice `[2026-07-10T00:00:00.000Z, 2026-07-11T00:00:00.000Z)` (`BTCUSDT`, `1h`, 24 expected slots) seeded from real July 2026 bars with **8 bars removed** (`[2026-07-10T06:00:00.000Z .. 2026-07-10T14:00:00.000Z)`) and **1 authoritative anchor bar** at `2026-07-10T02:00:00.000Z` shifted by `+0.50 USDT` (`63935.5` vs upstream `63935.0`).
 - **Before Backfill:** `presentAuthoritativeSlots = 16`, `missingSlotCount = 8`, `detectedGaps = [{ startUtc: "2026-07-10T06:00:00.000Z", endUtc: "2026-07-10T14:00:00.000Z", missingSlots: 8 }]`.
@@ -92,7 +92,7 @@ Full machine-readable proof artifact: `research-pipeline/v3-rsi/alphapilot-real-
   - `httpRequestsSent = 1`, `filledSlotCount = 8`, `mergedSeriesLength = 24`, `remainingGaps = []`, `quarantinedAnomalyCount = 0`.
   - **Authoritative Conflict Preserved Untouched:** `conflictCount = 1`, `preservedAuthoritativeCount = 1`; bar `2026-07-10T02:00:00.000Z` kept `close = 63935.5` (upstream `63935.0` logged as conflict and never overwritten).
   - **`stagedOutputSha256`:** `9766bf716632df72ccbaf03901034c5eb1d93f3b52c412a38f70d44f3e0be715`
-  - **`MondayV3` Provenance Receipt ID:** `gov:bf-rcpt:alphapilot:binance:btc:1h:2026-07:4d46afbe2961` (`receiptDigest: cf33e1d5eb161d5fc80f7241607a690ef6add4fd55a4b7ef415169880f8918ca`, ontology revision = `2`).
+  - **`MondayV3` Provenance Receipt ID:** `gov:bf-rcpt:alphapilot:binance:btc:1h:2026-07:4d46afbe2961` (`receiptDigest: c7066e475dcfec97528e9a36341831442f9bf5c4ccb403b70bd998c933be9b11`, ontology revision = `2`).
 - **Idempotent Re-Run (Run #2 & Already-Filled No-Op Run #3):**
   - Run #2 with identical simulated gap + warm `/tmp` staging cache: `httpRequestsSent = 0`, identical `stagedOutputSha256`, zero duplicate rows, **zero ontology revision drift (`revision: 2 -> 2`)**.
   - Run #3 against the already-filled 24-bar series: `detectedGaps = []`, `httpRequestsSent = 0`, `noop = true`.
@@ -117,7 +117,7 @@ All automated checks run 100% offline-deterministically without live external in
 
 | Suite | Command | Exact Verified Output |
 | --- | --- | --- |
-| Package Build & Stale Check | `npm run build && npm run build -- --check` | Exit `0` (`0` stale artifacts; `definitionDigest: 6b45c8771013473c65b9719bd2474caa5f7145ee9853fc91ae0247a608052782`, `implementation.mjs` SHA-256 `b24d3e153ce4f3605562ad925b907d6219960659f79ae1207ada81964405381f`, `37` `objectTypes`, `87` `linkTypes`, `115` `functionTypes`, `46` `actionTypes`, `31` `objectViews`, `0` external imports / `0` external I/O) |
+| Package Build & Stale Check | `npm run build && npm run build -- --check` | Exit `0` (`0` stale artifacts; `definitionDigest: 10c20b193942d68c6bb24a612d17a4b90d41de8fcb5c4539ad3b47ffd77b2241`, `implementation.mjs` SHA-256 `b24d3e153ce4f3605562ad925b907d6219960659f79ae1207ada81964405381f`, `37` `objectTypes`, `87` `linkTypes`, `115` `functionTypes`, `46` `actionTypes`, `31` `objectViews`, `0` external imports / `0` external I/O) |
 | Full Node Unit Suite | `PYTHONDONTWRITEBYTECODE=1 npm test` | Exit `0` (`tests 508, pass 505, skipped 3, fail 0`) |
 | NBA Shock OAG Non-Regression | `PYTHONDONTWRITEBYTECODE=1 node --test tests/nba-shock-oag-sync.test.mjs` | Exit `0` (`tests 2, pass 2, fail 0`) |
 | Offline Python Unit Suite | `PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s research-pipeline/v3-rsi -p 'test_*.py' -v` | Exit `0` (`Ran 40 tests in 26.669s — OK`, `0` `__pycache__`) |
@@ -178,13 +178,14 @@ PYTHONDONTWRITEBYTECODE=1 node research-pipeline/v3-rsi/alphapilot-real-backfill
 
 ---
 
-## 10. Mainline Sync (`origin/main @ aca117c3`) Conflict Resolution Details
+## 10. Mainline Sync (`origin/main @ 74a4bcc8`) Conflict Resolution Details
 
-Merged `origin/main @ aca117c301fe3a3783a05e1a1cc86a6728ee970b` (PRs #153 `f0f9e92`, #154 `6430ad1`, #155 `aca117c`) into `feat/v3-alphapilot-historical-source-backfill @ 84ba0c00b70b054f527b51e3ab7f713127eb31eb`:
+Merged `origin/main @ 74a4bcc828783828c45742e7006460b67a7caeaa` (PRs #153 `f0f9e92`, #154 `6430ad1`, #155 `aca117c`, and #156 `74a4bcc` `MondayV3 3.11.0` version bump) into `feat/v3-alphapilot-historical-source-backfill @ 84ba0c00b70b054f527b51e3ab7f713127eb31eb`:
 
 | File | Merge Status | Manual Resolution & Verification |
 | --- | --- | --- |
 | `solution-v3/handlers/queries.mjs` | Conflict (`UU`) | Additive tail merge: retained full `QueryHistoricalDataSources` handler (including Round-1 & Round-2 RBAC, PIT `catalogHistoryJson` reconstruction, and receipt symbol canonicalization) followed by full `InspectPreGameShockOpportunities` handler from `origin/main`. |
 | `solution-v3/ontology/agents.mjs` | Conflict (`UU`) | Additive `ResearchAgent.functions` merge: retained both `'InspectPreGameShockOpportunities'` (plus its instruction and `MarketIntelligenceAgent` / `IndependentEvaluatorAgent` bindings) and `'QueryHistoricalDataSources'`. |
-| `solution-v3/package/implementation.mjs`, `manifest.json`, `mondayv3.package.json` | Generated (`UU`) | Regenerated deterministically from merged `solution-v3/` sources via `npm run build && npm run build -- --check` (`definitionDigest: 6b45c8771013473c65b9719bd2474caa5f7145ee9853fc91ae0247a608052782`, `implementation.mjs` SHA-256 `b24d3e153ce4f3605562ad925b907d6219960659f79ae1207ada81964405381f`, `115` `functionTypes`). |
+| `solution-v3/package/implementation.mjs`, `manifest.json`, `mondayv3.package.json` | Generated (`UU`) | Regenerated deterministically from merged `solution-v3/` (`3.11.0`) sources via `npm run build && npm run build -- --check` (`definitionDigest: 10c20b193942d68c6bb24a612d17a4b90d41de8fcb5c4539ad3b47ffd77b2241`, `implementation.mjs` SHA-256 `b24d3e153ce4f3605562ad925b907d6219960659f79ae1207ada81964405381f`, `115` `functionTypes`). |
+| `solution-v3/ontology/index.mjs`, `solution-v3/integrations/operations-config.mjs`, `solution-v3/integrations/venue-api-watch.mjs`, `solution-v3/tests/apollo-v3.test.mjs`, `solution-v3/tests/v3-runtime.e2e.mjs` | Auto-merged (`M`, PR #156) | Verified `3.10.0` -> `3.11.0` version bump merged cleanly with zero source conflicts. |
 | `solution-v3/ontology/functions.mjs`, `solution-v3/tests/ontology-v3.test.mjs`, `package.json` | Auto-merged (`M`) | Manually inspected line-by-line: confirmed both `QueryHistoricalDataSources` and `InspectPreGameShockOpportunities` schemas, tests, and `sync:nba-shock-oag` script are preserved intact alongside `research-pipeline/paper_engine/nba_shock_oag_sync.mjs` (#155 per-type `RelateV3DomainRecords`), `scripts/sync-nba-shock-oag.mjs`, and `tests/nba-shock-oag-sync.test.mjs`. |
