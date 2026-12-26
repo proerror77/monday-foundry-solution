@@ -1,28 +1,17 @@
 #!/usr/bin/env python3
 """Local-CPU Real R28 Factor Computation, Evaluation, and 2-Model-Family Proof Runner (Item #212).
 
-Consumes ONLY the verified GCS-readback non-sealed R28 Bybit 1h shard
-(`2026-06-01T00:00:00Z .. 2026-08-31T00:00:00Z`, `max_decision_bar_ts <= 2026-08-30T00:00:00Z`,
-reserving 24h max forward horizon + 24h purge = 48h total margin before live `MondayV3`
-earliest protected window `2026-09-01T00:00:00Z`).
+Consumes ONLY the verified GCS-readback non-sealed R28 Bybit 1h shard with strict close-time
+`availableAt = open_ts + 1h` isolation (`NHOUR = 2184`, indices `0..2183`:
+  - `open_ts`: `2026-06-01T00:00:00Z .. 2026-08-30T23:00:00Z`,
+  - `availableAt`: `2026-06-01T01:00:00Z .. 2026-08-31T00:00:00Z`,
+  - `max_decision_bar_open`: `2026-08-29T23:00:00Z` (`decision_availableAt = 2026-08-30T00:00:00Z`),
+  - `max_label_bar_open`: `2026-08-30T23:00:00Z` (`label_availableAt = 2026-08-31T00:00:00Z`),
+  - exact `24.0h` post-label-close purge before live `MondayV3` earliest protected window `2026-09-01T00:00:00Z`).
 
-Executes strictly on local CPU (ZERO GPU, ZERO paid cloud resources, ZERO sealed/mixed reads):
-  1. Verifies the readback `.npz` SHA-256, schema, symbol order (`BTCUSDT` idx 0), and strict UTC bounds.
-  2. Calls ACTUAL `build_causal_xs_features_and_targets` from `pipeline_worker_r28_xs_dl_foundry.py`
-     to compute all 26 raw factors -> `cs_z_26`, `ts_z_26`, `tab_52` (52 features), and forward
-     net-of-funding total returns for `HORIZONS = (4, 12, 24)`.
-  3. Materializes transformed matrices (`r28_matrix_cs_z_26.npz`, `r28_matrix_ts_z_26.npz`,
-     `r28_matrix_tab_52.npz`) to disk with exact SHA-256 digests and `file://` URIs.
-  4. Evaluates real R28 factors (`r28_ret_4h`, `r28_prem_diff_24h`, `r28_oi_x_ret_24h`) on BOTH
-     `train` (`2026-06-08..2026-07-31`) and `inner_dev` (`2026-08-01..2026-08-31`, decision bars
-     `<= 2026-08-30T00:00:00Z`) using `pre_all_costs` accounting (`gross - fee - slippage == net`).
-  5. Trains & evaluates >= 2 genuinely distinct R28 model families on local CPU consuming the
-     EXACT SAME materialized `FactorVersion` matrices:
-       - Exported Family 1: `arm0_zerofit_xs_ridge` (`ridge_fixed_l2`, consuming `tab_52`)
-       - Exported Family 2: `arm2_temporal_tcn_3seed` (`temporal_tcn_3seed`, PyTorch CPU 1D Dilated TCN
-         consuming ONLY `cs_z_26` `26x48h`, early-stopped strictly inside `train`)
-       - In-memory-only control: `arm0b_purged_cv_xs_ridge` (`ridge_purged_inner_cv`, not exported)
-  6. Emits `r28_factor_lineage_manifest.json` and verifies it with `verify_r28_execution_manifest`.
+Every outer and inner split (`train -> inner_dev`, `tcn_inner_tr -> tcn_inner_es`, AND every
+internal CV fold of `arm0b_purged_cv_xs_ridge`) enforces a REAL 24.0h purge AFTER `label_availableAt`:
+  `next_split_first_open_ms - prev_split_max_label_available_at_ms >= 24 * 3_600_000`.
 """
 from __future__ import annotations
 
@@ -44,16 +33,20 @@ if str(RESEARCH_PIPELINE_DIR) not in sys.path:
     sys.path.insert(0, str(RESEARCH_PIPELINE_DIR))
 
 from export_r28_nonsealed_shard import (
+    BAR_DURATION_MS,
+    DEFAULT_EARLIEST_PROTECTED_UTC,
     DEFAULT_END_UTC,
     DEFAULT_START_UTC,
     HOUR_MS,
+    MAX_BAR_AVAILABLE_AT_UTC,
     REQUIRED_PANEL_ARRAYS,
     SYMBOLS_36,
+    build_available_at_grid,
     ms_to_utc_iso,
     parse_utc_iso_to_ms,
-    sha256_file,
     validate_readback_npz,
 )
+from lib.weak_signal_optimizer import build_purged_inner_splits
 from r28_factor_lineage import (
     DEFAULT_WORKER_PATH,
     emit_r28_factor_lineage_manifest_from_materialized,
@@ -61,28 +54,42 @@ from r28_factor_lineage import (
     verify_r28_execution_manifest,
 )
 
-# Canonical split boundaries inside [2026-06-01T00:00:00Z, 2026-08-31T00:00:00Z] (NHOUR = 2185)
-# idx 0    = 2026-06-01T00:00:00Z
-# idx 168  = 2026-06-08T00:00:00Z (168h causal warmup)
-# idx 1416 = 2026-07-30T00:00:00Z (train max decision bar; +24h label end = idx 1440 = 2026-07-31T00:00:00Z)
-# idx 1464 = 2026-08-01T00:00:00Z (24h purge gap after train label end 1440)
-# idx 2160 = 2026-08-30T00:00:00Z (inner_dev max decision bar; +24h label end = idx 2184 = 2026-08-31T00:00:00Z)
-# idx 2184 = 2026-08-31T00:00:00Z (24h purge gap before live MondayV3 earliest protected window 2026-09-01T00:00:00Z)
-DEFAULT_SPLIT_SPEC = {
+# Canonical close-time `availableAt` split boundaries (`NHOUR = 2184`, indices `0..2183`):
+#   - Warmup: idx 0..167 (open 2026-06-01T00:00Z..2026-06-07T23:00Z, availableAt 2026-06-01T01:00Z..2026-06-08T00:00Z)
+#   - train outer decision bars (1,248): idx 168..1415 (open 2026-06-08T00:00Z..2026-07-29T23:00Z,
+#     decision_availableAt 2026-06-08T01:00Z..2026-07-30T00:00Z); max +24h label bar = 1439
+#     (open 2026-07-30T23:00Z, label_availableAt = 2026-07-31T00:00:00Z)
+#   - TCN internal early-stop split inside train:
+#       * tcn_inner_tr decisions (984): idx 168..1151 (open 2026-06-08T00:00Z..2026-07-18T23:00Z,
+#         decision_availableAt 2026-06-08T01:00Z..2026-07-19T00:00Z); max +24h label bar = 1175
+#         (open 2026-07-19T23:00Z, label_availableAt = 2026-07-20T00:00:00Z)
+#       * REAL 24h internal purge gap: idx 1176..1199 (2026-07-20T00:00Z..2026-07-21T00:00Z, exact 24.0h)
+#       * tcn_inner_es decisions (216): idx 1200..1415 (open 2026-07-21T00:00Z..2026-07-29T23:00Z,
+#         decision_availableAt 2026-07-21T01:00Z..2026-07-30T00:00Z); max +24h label bar = 1439
+#         (label_availableAt = 2026-07-31T00:00:00Z)
+#   - train -> inner_dev REAL 24h purge gap: idx 1440..1463 (2026-07-31T00:00Z..2026-08-01T00:00Z, exact 24.0h)
+#   - inner_dev outer decision bars (696): idx 1464..2159 (open 2026-08-01T00:00Z..2026-08-29T23:00Z,
+#     decision_availableAt 2026-08-01T01:00Z..2026-08-30T00:00Z); max +24h label bar = 2183
+#     (open 2026-08-30T23:00Z, label_availableAt = 2026-08-31T00:00:00Z)
+#   - inner_dev -> protected window REAL 24h purge gap: 2026-08-31T00:00Z..2026-09-01T00:00Z (exact 24.0h)
+DEFAULT_SPLIT_SPEC: Dict[str, int] = {
     "warmup_lo": 0,
     "warmup_hi": 168,
     "train_decision_lo": 168,
-    "train_decision_hi": 1417,  # exclusive -> last decision bar is 1416 (2026-07-30T00:00:00Z)
-    "train_label_end_idx": 1440,  # 2026-07-31T00:00:00Z
+    "train_decision_hi": 1416,  # exclusive -> last decision bar is 1415 (open 2026-07-29T23:00Z, avail 2026-07-30T00:00Z)
+    "train_label_end_idx": 1439,  # 1415 + 24 = 1439 (open 2026-07-30T23:00Z, label_avail 2026-07-31T00:00Z)
     "tcn_inner_tr_lo": 168,
-    "tcn_inner_tr_hi": 1176,  # exclusive -> last bar 1175; +24h label end = 1199 < 1200
-    "tcn_inner_es_lo": 1200,  # 24h purge gap inside train (zero leakage from inner_dev!)
-    "tcn_inner_es_hi": 1417,
-    "inner_dev_decision_lo": 1464,  # 2026-08-01T00:00:00Z (24h purge after 1440)
-    "inner_dev_decision_hi": 2161,  # exclusive -> last decision bar is 2160 (2026-08-30T00:00:00Z)
-    "inner_dev_label_end_idx": 2184,  # 2026-08-31T00:00:00Z
+    "tcn_inner_tr_hi": 1152,  # exclusive -> last decision bar is 1151 (open 2026-07-18T23:00Z, avail 2026-07-19T00:00Z)
+    "tcn_inner_tr_label_end_idx": 1175,  # 1151 + 24 = 1175 (open 2026-07-19T23:00Z, label_avail 2026-07-20T00:00Z)
+    "tcn_inner_es_lo": 1200,  # open 2026-07-21T00:00Z (exact 24.0h purge after 2026-07-20T00:00Z!)
+    "tcn_inner_es_hi": 1416,  # exclusive -> last decision bar is 1415; +24h label bar 1439 (label_avail 2026-07-31T00:00Z)
+    "inner_dev_decision_lo": 1464,  # open 2026-08-01T00:00Z (exact 24.0h purge after train label_avail 2026-07-31T00:00Z!)
+    "inner_dev_decision_hi": 2160,  # exclusive -> last decision bar is 2159 (open 2026-08-29T23:00Z, avail 2026-08-30T00:00Z)
+    "inner_dev_label_end_idx": 2183,  # 2159 + 24 = 2183 (open 2026-08-30T23:00Z, label_avail 2026-08-31T00:00Z)
     "purge_gap_hours": 24,
     "max_forward_horizon_hours": 24,
+    "arm0b_inner_cv_index_gap_hours": 48,  # 24h forward label horizon + 24h post-label_availableAt purge!
+    "arm0b_inner_cv_splits": 3,
 }
 
 EVALUATED_FACTOR_SLUGS: Tuple[str, ...] = (
@@ -92,12 +99,44 @@ EVALUATED_FACTOR_SLUGS: Tuple[str, ...] = (
 )
 
 
-def verify_split_isolation(timestamps_ms: np.ndarray, split_spec: Mapping[str, int] = DEFAULT_SPLIT_SPEC) -> Dict[str, Any]:
-    """Fail closed if any train/inner_dev index violates purge gap, label horizon, or 2026-08-31 cutoff."""
-    nhour = int(len(timestamps_ms))
+def validate_available_at_split_isolation(
+    timestamps_ms: np.ndarray,
+    split_spec: Mapping[str, int] = DEFAULT_SPLIT_SPEC,
+    *,
+    available_at_ms: Optional[np.ndarray] = None,
+    earliest_protected_ms: int = parse_utc_iso_to_ms(DEFAULT_EARLIEST_PROTECTED_UTC),
+    bar_duration_ms: int = BAR_DURATION_MS,
+) -> Dict[str, Any]:
+    """Fail closed if any shard bar, outer split, TCN internal split, or Ridge CV fold violates `availableAt` 24h purge."""
+    ts = np.asarray(timestamps_ms, dtype=np.int64)
+    if ts.ndim != 1 or len(ts) < 200 or not bool(np.all(np.diff(ts) == HOUR_MS)):
+        raise ValueError("timestamps_ms must be a strictly contiguous 1h UTC grid")
+    avail = (
+        np.asarray(available_at_ms, dtype=np.int64)
+        if available_at_ms is not None
+        else build_available_at_grid(ts, bar_duration_ms)
+    )
+    if avail.shape != ts.shape or not bool(np.array_equal(avail, ts + np.int64(bar_duration_ms))):
+        raise ValueError("available_at_ms must equal timestamps_ms + BAR_DURATION_MS (3_600_000) identically")
+
+    nhour = int(len(ts))
     max_h = int(split_spec["max_forward_horizon_hours"])
     purge_h = int(split_spec["purge_gap_hours"])
+    purge_ms = purge_h * HOUR_MS
+    max_allowed_avail_ms = earliest_protected_ms - purge_ms
 
+    # 1. Global shard bar close-time `availableAt` check (rejects bar open=2026-08-31T00:00Z -> avail=2026-08-31T01:00Z!)
+    shard_max_open_ms = int(ts[-1])
+    shard_max_avail_ms = int(avail[-1])
+    if shard_max_avail_ms > max_allowed_avail_ms:
+        raise ValueError(
+            f"Shard bar availableAt violation: last bar open={ms_to_utc_iso(shard_max_open_ms)}, "
+            f"availableAt={ms_to_utc_iso(shard_max_avail_ms)} exceeds max_allowed_availableAt="
+            f"{ms_to_utc_iso(max_allowed_avail_ms)} (< {purge_h}h before {ms_to_utc_iso(earliest_protected_ms)})"
+        )
+
+    w_lo = int(split_spec.get("warmup_lo", 0))
+    w_hi = int(split_spec.get("warmup_hi", 168))
     tr_lo = int(split_spec["train_decision_lo"])
     tr_hi = int(split_spec["train_decision_hi"])
     tr_lbl_end = int(split_spec["train_label_end_idx"])
@@ -105,52 +144,239 @@ def verify_split_isolation(timestamps_ms: np.ndarray, split_spec: Mapping[str, i
     dev_hi = int(split_spec["inner_dev_decision_hi"])
     dev_lbl_end = int(split_spec["inner_dev_label_end_idx"])
 
-    if tr_lo < 168:
-        raise ValueError(f"train_decision_lo={tr_lo} < 168h warmup")
-    if (tr_hi - 1) + max_h > tr_lbl_end:
-        raise ValueError("train decision max + forward horizon exceeds train_label_end_idx")
-    if dev_lo - tr_lbl_end < purge_h:
-        raise ValueError(f"train->inner_dev purge gap {dev_lo - tr_lbl_end}h < {purge_h}h")
-    if (dev_hi - 1) + max_h > dev_lbl_end:
-        raise ValueError("inner_dev decision max + forward horizon exceeds inner_dev_label_end_idx")
-    if dev_lbl_end >= nhour:
-        raise ValueError(f"inner_dev_label_end_idx={dev_lbl_end} >= nhour={nhour}")
+    if w_lo != 0 or w_hi < 168 or tr_lo < w_hi:
+        raise ValueError(f"Warmup/train boundary violation: warmup=[{w_lo},{w_hi}), train_decision_lo={tr_lo}")
+    if tr_hi <= tr_lo or dev_hi <= dev_lo:
+        raise ValueError("Empty train or inner_dev decision slice")
 
+    # 2. Outer `train` label `availableAt` & `train -> inner_dev` REAL 24h post-label-close purge
+    tr_last = tr_hi - 1
+    tr_actual_lbl_idx = tr_last + max_h
+    if tr_actual_lbl_idx > tr_lbl_end or tr_lbl_end >= nhour:
+        raise ValueError(
+            f"train label end index violation: tr_last({tr_last}) + {max_h} = {tr_actual_lbl_idx} vs "
+            f"train_label_end_idx={tr_lbl_end}, nhour={nhour}"
+        )
+    tr_max_label_avail_ms = int(avail[max(tr_actual_lbl_idx, tr_lbl_end)])
+    dev_first_open_ms = int(ts[dev_lo])
+    train_to_dev_purge_ms = dev_first_open_ms - tr_max_label_avail_ms
+    if train_to_dev_purge_ms < purge_ms:
+        raise ValueError(
+            f"train->inner_dev close-time purge violation: inner_dev_first_open={ms_to_utc_iso(dev_first_open_ms)} - "
+            f"train_max_label_availableAt={ms_to_utc_iso(tr_max_label_avail_ms)} = "
+            f"{train_to_dev_purge_ms / HOUR_MS:.2f}h < {purge_h}h"
+        )
+
+    # 3. Internal TCN `tcn_inner_tr -> tcn_inner_es` REAL 24h post-label-close purge
+    tcn_tr_lo = int(split_spec["tcn_inner_tr_lo"])
     tcn_tr_hi = int(split_spec["tcn_inner_tr_hi"])
     tcn_es_lo = int(split_spec["tcn_inner_es_lo"])
     tcn_es_hi = int(split_spec["tcn_inner_es_hi"])
-    if tcn_es_lo - tcn_tr_hi < max_h:
-        raise ValueError(f"TCN internal early-stop purge gap {tcn_es_lo - tcn_tr_hi}h < {max_h}h")
-    if tcn_es_hi > tr_hi:
-        raise ValueError(f"TCN internal early-stop end {tcn_es_hi} exceeds train end {tr_hi}")
-
-    max_allowed_data_ms = parse_utc_iso_to_ms(DEFAULT_END_UTC)
-    max_allowed_decision_ms = max_allowed_data_ms - max_h * HOUR_MS
-    actual_max_decision_ms = int(timestamps_ms[dev_hi - 1])
-    actual_max_label_ms = int(timestamps_ms[dev_lbl_end])
-    if actual_max_decision_ms > max_allowed_decision_ms:
+    if tcn_tr_lo < tr_lo or tcn_tr_hi <= tcn_tr_lo or tcn_es_hi <= tcn_es_lo or tcn_es_hi > tr_hi:
+        raise ValueError("Invalid TCN internal early-stop bounds relative to outer train")
+    tcn_tr_last = tcn_tr_hi - 1
+    tcn_tr_lbl_idx = tcn_tr_last + max_h
+    if "tcn_inner_tr_label_end_idx" in split_spec and int(split_spec["tcn_inner_tr_label_end_idx"]) != tcn_tr_lbl_idx:
         raise ValueError(
-            f"inner_dev max decision bar {ms_to_utc_iso(actual_max_decision_ms)} exceeds {ms_to_utc_iso(max_allowed_decision_ms)}"
+            f"tcn_inner_tr_label_end_idx={split_spec['tcn_inner_tr_label_end_idx']} != tcn_tr_last+max_h={tcn_tr_lbl_idx}"
         )
-    if actual_max_label_ms > max_allowed_data_ms:
+    if tcn_tr_lbl_idx >= nhour:
+        raise ValueError("TCN inner train label index exceeds shard bounds")
+    tcn_tr_max_label_avail_ms = int(avail[tcn_tr_lbl_idx])
+    tcn_es_first_open_ms = int(ts[tcn_es_lo])
+    tcn_internal_purge_ms = tcn_es_first_open_ms - tcn_tr_max_label_avail_ms
+    if tcn_internal_purge_ms < purge_ms:
         raise ValueError(
-            f"inner_dev max label end {ms_to_utc_iso(actual_max_label_ms)} exceeds {ms_to_utc_iso(max_allowed_data_ms)}"
+            f"TCN internal early-stop close-time purge violation: es_first_open={ms_to_utc_iso(tcn_es_first_open_ms)} - "
+            f"tr_max_label_availableAt={ms_to_utc_iso(tcn_tr_max_label_avail_ms)} = "
+            f"{tcn_internal_purge_ms / HOUR_MS:.2f}h < {purge_h}h"
+        )
+    tcn_es_last = tcn_es_hi - 1
+    tcn_es_lbl_idx = tcn_es_last + max_h
+    if int(avail[tcn_es_lbl_idx]) > tr_max_label_avail_ms:
+        raise ValueError("TCN inner early-stop label availableAt exceeds outer train label availableAt")
+
+    # 4. Internal `arm0b_purged_cv_xs_ridge` CV folds REAL 24h post-label-close purge
+    arm0b_gap_h = int(split_spec.get("arm0b_inner_cv_index_gap_hours", max_h + purge_h))
+    arm0b_n_splits = int(split_spec.get("arm0b_inner_cv_splits", 3))
+    cv_splits = build_purged_inner_splits(
+        tr_lo=tr_lo,
+        tr_hi=tr_hi,
+        purge_hours=arm0b_gap_h,
+        n_splits=arm0b_n_splits,
+    )
+    arm0b_fold_audit: List[Dict[str, Any]] = []
+    for fold_idx, (itr_lo, itr_hi, iv_lo, iv_hi) in enumerate(cv_splits):
+        itr_last = itr_hi - 1
+        itr_lbl_idx = itr_last + max_h
+        itr_lbl_avail_ms = int(avail[itr_lbl_idx])
+        iv_first_open_ms = int(ts[iv_lo])
+        fold_purge_ms = iv_first_open_ms - itr_lbl_avail_ms
+        if fold_purge_ms < purge_ms:
+            raise ValueError(
+                f"arm0b CV fold {fold_idx} close-time purge violation: val_first_open={ms_to_utc_iso(iv_first_open_ms)} - "
+                f"itr_max_label_availableAt={ms_to_utc_iso(itr_lbl_avail_ms)} = "
+                f"{fold_purge_ms / HOUR_MS:.2f}h < {purge_h}h"
+            )
+        iv_last = iv_hi - 1
+        iv_lbl_idx = iv_last + max_h
+        if int(avail[iv_lbl_idx]) > tr_max_label_avail_ms:
+            raise ValueError(f"arm0b CV fold {fold_idx} val label availableAt exceeds outer train label availableAt")
+        arm0b_fold_audit.append({
+            "foldIndex": fold_idx,
+            "innerTrainDecisionIdxRange": [itr_lo, itr_last],
+            "innerTrainOpenUtc": [ms_to_utc_iso(int(ts[itr_lo])), ms_to_utc_iso(int(ts[itr_last]))],
+            "innerTrainDecisionAvailableAtUtc": [ms_to_utc_iso(int(avail[itr_lo])), ms_to_utc_iso(int(avail[itr_last]))],
+            "innerTrainMaxLabelIdx": itr_lbl_idx,
+            "innerTrainMaxLabelAvailableAtUtc": ms_to_utc_iso(itr_lbl_avail_ms),
+            "internalPurgeHoursFromLabelAvailableAtToValOpen": round(fold_purge_ms / float(HOUR_MS), 6),
+            "innerValDecisionIdxRange": [iv_lo, iv_last],
+            "innerValOpenUtc": [ms_to_utc_iso(int(ts[iv_lo])), ms_to_utc_iso(int(ts[iv_last]))],
+            "innerValDecisionAvailableAtUtc": [ms_to_utc_iso(int(avail[iv_lo])), ms_to_utc_iso(int(avail[iv_last]))],
+            "innerValMaxLabelAvailableAtUtc": ms_to_utc_iso(int(avail[iv_lbl_idx])),
+        })
+
+    # 5. Outer `inner_dev` label `availableAt` & `inner_dev -> protected window` REAL 24h post-label-close purge
+    dev_last = dev_hi - 1
+    dev_actual_lbl_idx = dev_last + max_h
+    if dev_actual_lbl_idx > dev_lbl_end or dev_lbl_end >= nhour:
+        raise ValueError(
+            f"inner_dev label end index violation: dev_last({dev_last}) + {max_h} = {dev_actual_lbl_idx} vs "
+            f"inner_dev_label_end_idx={dev_lbl_end}, nhour={nhour}"
+        )
+    dev_max_decision_open_ms = int(ts[dev_last])
+    dev_max_decision_avail_ms = int(avail[dev_last])
+    dev_max_label_idx = max(dev_actual_lbl_idx, dev_lbl_end)
+    dev_max_label_open_ms = int(ts[dev_max_label_idx])
+    dev_max_label_avail_ms = int(avail[dev_max_label_idx])
+
+    dev_to_protected_purge_ms = earliest_protected_ms - dev_max_label_avail_ms
+    if dev_to_protected_purge_ms < purge_ms:
+        raise ValueError(
+            f"inner_dev->protected close-time purge violation: earliest_protected={ms_to_utc_iso(earliest_protected_ms)} - "
+            f"inner_dev_max_label_availableAt={ms_to_utc_iso(dev_max_label_avail_ms)} = "
+            f"{dev_to_protected_purge_ms / HOUR_MS:.2f}h < {purge_h}h"
         )
 
     return {
-        "warmupUtc": [ms_to_utc_iso(int(timestamps_ms[0])), ms_to_utc_iso(int(timestamps_ms[tr_lo]))],
-        "trainDecisionWindowUtc": [ms_to_utc_iso(int(timestamps_ms[tr_lo])), ms_to_utc_iso(int(timestamps_ms[tr_hi - 1]))],
-        "trainSplitRangeUtc": [ms_to_utc_iso(int(timestamps_ms[tr_lo])), ms_to_utc_iso(int(timestamps_ms[tr_lbl_end]))],
+        "nhour": nhour,
+        "barDurationMs": bar_duration_ms,
+        "shardGrid": {
+            "idxRange": [0, nhour - 1],
+            "barCount": nhour,
+            "openUtc": [ms_to_utc_iso(int(ts[0])), ms_to_utc_iso(shard_max_open_ms)],
+            "availableAtUtc": [ms_to_utc_iso(int(avail[0])), ms_to_utc_iso(shard_max_avail_ms)],
+        },
+        "warmup": {
+            "idxRange": [w_lo, w_hi - 1],
+            "barCount": w_hi - w_lo,
+            "openUtc": [ms_to_utc_iso(int(ts[w_lo])), ms_to_utc_iso(int(ts[w_hi - 1]))],
+            "availableAtUtc": [ms_to_utc_iso(int(avail[w_lo])), ms_to_utc_iso(int(avail[w_hi - 1]))],
+        },
+        "trainOuter": {
+            "decisionIdxRange": [tr_lo, tr_last],
+            "decisionBarCount": tr_hi - tr_lo,
+            "decisionOpenUtc": [ms_to_utc_iso(int(ts[tr_lo])), ms_to_utc_iso(int(ts[tr_last]))],
+            "decisionAvailableAtUtc": [ms_to_utc_iso(int(avail[tr_lo])), ms_to_utc_iso(int(avail[tr_last]))],
+            "maxLabelIdx": tr_lbl_end,
+            "maxLabelOpenUtc": ms_to_utc_iso(int(ts[tr_lbl_end])),
+            "maxLabelAvailableAtUtc": ms_to_utc_iso(tr_max_label_avail_ms),
+            "validationSplitRangeUtc": [ms_to_utc_iso(int(ts[tr_lo])), ms_to_utc_iso(tr_max_label_avail_ms)],
+        },
+        "tcnInternalEarlyStop": {
+            "innerTrainDecisionIdxRange": [tcn_tr_lo, tcn_tr_last],
+            "innerTrainDecisionBarCount": tcn_tr_hi - tcn_tr_lo,
+            "innerTrainOpenUtc": [ms_to_utc_iso(int(ts[tcn_tr_lo])), ms_to_utc_iso(int(ts[tcn_tr_last]))],
+            "innerTrainDecisionAvailableAtUtc": [
+                ms_to_utc_iso(int(avail[tcn_tr_lo])),
+                ms_to_utc_iso(int(avail[tcn_tr_last])),
+            ],
+            "innerTrainMaxLabelIdx": tcn_tr_lbl_idx,
+            "innerTrainMaxLabelOpenUtc": ms_to_utc_iso(int(ts[tcn_tr_lbl_idx])),
+            "innerTrainMaxLabelAvailableAtUtc": ms_to_utc_iso(tcn_tr_max_label_avail_ms),
+            "internalPurgeIdxRange": [tcn_tr_lbl_idx + 1, tcn_es_lo - 1],
+            "internalPurgeBarCount": tcn_es_lo - (tcn_tr_lbl_idx + 1),
+            "internalPurgeWindowUtc": [
+                ms_to_utc_iso(tcn_tr_max_label_avail_ms),
+                ms_to_utc_iso(tcn_es_first_open_ms),
+            ],
+            "internalPurgeHoursFromLabelAvailableAtToEsOpen": round(tcn_internal_purge_ms / float(HOUR_MS), 6),
+            "internalPurgeHoursFromLabelAvailableAtToEsAvailableAt": round(
+                (int(avail[tcn_es_lo]) - tcn_tr_max_label_avail_ms) / float(HOUR_MS), 6
+            ),
+            "innerEsDecisionIdxRange": [tcn_es_lo, tcn_es_last],
+            "innerEsDecisionBarCount": tcn_es_hi - tcn_es_lo,
+            "innerEsOpenUtc": [ms_to_utc_iso(int(ts[tcn_es_lo])), ms_to_utc_iso(int(ts[tcn_es_last]))],
+            "innerEsDecisionAvailableAtUtc": [
+                ms_to_utc_iso(int(avail[tcn_es_lo])),
+                ms_to_utc_iso(int(avail[tcn_es_last])),
+            ],
+            "innerEsMaxLabelIdx": tcn_es_lbl_idx,
+            "innerEsMaxLabelOpenUtc": ms_to_utc_iso(int(ts[tcn_es_lbl_idx])),
+            "innerEsMaxLabelAvailableAtUtc": ms_to_utc_iso(int(avail[tcn_es_lbl_idx])),
+        },
+        "arm0bInternalPurgedCv": {
+            "indexGapHours": arm0b_gap_h,
+            "foldCount": len(arm0b_fold_audit),
+            "folds": arm0b_fold_audit,
+        },
+        "trainToInnerDevPurge": {
+            "idxRange": [tr_lbl_end + 1, dev_lo - 1],
+            "barCount": dev_lo - (tr_lbl_end + 1),
+            "windowUtc": [ms_to_utc_iso(tr_max_label_avail_ms), ms_to_utc_iso(dev_first_open_ms)],
+            "purgeHoursFromLabelAvailableAtToInnerDevOpen": round(train_to_dev_purge_ms / float(HOUR_MS), 6),
+        },
+        "innerDevOuter": {
+            "decisionIdxRange": [dev_lo, dev_last],
+            "decisionBarCount": dev_hi - dev_lo,
+            "decisionOpenUtc": [ms_to_utc_iso(int(ts[dev_lo])), ms_to_utc_iso(dev_max_decision_open_ms)],
+            "decisionAvailableAtUtc": [ms_to_utc_iso(int(avail[dev_lo])), ms_to_utc_iso(dev_max_decision_avail_ms)],
+            "maxLabelIdx": dev_max_label_idx,
+            "maxLabelOpenUtc": ms_to_utc_iso(dev_max_label_open_ms),
+            "maxLabelAvailableAtUtc": ms_to_utc_iso(dev_max_label_avail_ms),
+            "validationSplitRangeUtc": [ms_to_utc_iso(int(ts[dev_lo])), ms_to_utc_iso(dev_max_label_avail_ms)],
+        },
+        "innerDevToProtectedPurge": {
+            "windowUtc": [ms_to_utc_iso(dev_max_label_avail_ms), ms_to_utc_iso(earliest_protected_ms)],
+            "purgeHoursFromLabelAvailableAtToProtectedStart": round(dev_to_protected_purge_ms / float(HOUR_MS), 6),
+            "marginHoursFromMaxDecisionAvailableAtToProtectedStart": round(
+                (earliest_protected_ms - dev_max_decision_avail_ms) / float(HOUR_MS), 6
+            ),
+            "earliestProtectedWindowStartUtc": ms_to_utc_iso(earliest_protected_ms),
+        },
+        # Flat summary fields retained for direct key compatibility
+        "warmupUtc": [ms_to_utc_iso(int(ts[w_lo])), ms_to_utc_iso(int(avail[w_hi - 1]))],
+        "trainDecisionOpenWindowUtc": [ms_to_utc_iso(int(ts[tr_lo])), ms_to_utc_iso(int(ts[tr_last]))],
+        "trainDecisionAvailableAtWindowUtc": [ms_to_utc_iso(int(avail[tr_lo])), ms_to_utc_iso(int(avail[tr_last]))],
+        "trainSplitRangeUtc": [ms_to_utc_iso(int(ts[tr_lo])), ms_to_utc_iso(tr_max_label_avail_ms)],
         "trainDecisionBarCount": tr_hi - tr_lo,
-        "purgeGapWindowUtc": [ms_to_utc_iso(int(timestamps_ms[tr_lbl_end])), ms_to_utc_iso(int(timestamps_ms[dev_lo]))],
-        "innerDevDecisionWindowUtc": [ms_to_utc_iso(int(timestamps_ms[dev_lo])), ms_to_utc_iso(int(timestamps_ms[dev_hi - 1]))],
-        "innerDevSplitRangeUtc": [ms_to_utc_iso(int(timestamps_ms[dev_lo])), ms_to_utc_iso(int(timestamps_ms[dev_lbl_end]))],
+        "purgeGapWindowUtc": [ms_to_utc_iso(tr_max_label_avail_ms), ms_to_utc_iso(dev_first_open_ms)],
+        "innerDevDecisionOpenWindowUtc": [ms_to_utc_iso(int(ts[dev_lo])), ms_to_utc_iso(dev_max_decision_open_ms)],
+        "innerDevDecisionAvailableAtWindowUtc": [ms_to_utc_iso(int(avail[dev_lo])), ms_to_utc_iso(dev_max_decision_avail_ms)],
+        "innerDevSplitRangeUtc": [ms_to_utc_iso(int(ts[dev_lo])), ms_to_utc_iso(dev_max_label_avail_ms)],
         "innerDevDecisionBarCount": dev_hi - dev_lo,
-        "maxDecisionBarTsUtc": ms_to_utc_iso(actual_max_decision_ms),
-        "maxLabelEndTsUtc": ms_to_utc_iso(actual_max_label_ms),
+        "maxDecisionBarOpenUtc": ms_to_utc_iso(dev_max_decision_open_ms),
+        "maxDecisionBarAvailableAtUtc": ms_to_utc_iso(dev_max_decision_avail_ms),
+        "maxLabelBarOpenUtc": ms_to_utc_iso(dev_max_label_open_ms),
+        "maxLabelAvailableAtUtc": ms_to_utc_iso(dev_max_label_avail_ms),
         "purgeGapHours": purge_h,
         "maxForwardHorizonHours": max_h,
     }
+
+
+def verify_split_isolation(
+    timestamps_ms: np.ndarray,
+    split_spec: Mapping[str, int] = DEFAULT_SPLIT_SPEC,
+    *,
+    available_at_ms: Optional[np.ndarray] = None,
+    earliest_protected_ms: int = parse_utc_iso_to_ms(DEFAULT_EARLIEST_PROTECTED_UTC),
+) -> Dict[str, Any]:
+    return validate_available_at_split_isolation(
+        timestamps_ms,
+        split_spec,
+        available_at_ms=available_at_ms,
+        earliest_protected_ms=earliest_protected_ms,
+    )
 
 
 def compute_pre_all_costs_backtest_accounting(
@@ -179,9 +405,7 @@ def compute_pre_all_costs_backtest_accounting(
     net_bps = round(float(sim_6["ret_pct"]) * 100.0, 4)
 
     raw_fee_bps = max(0.0, gross_bps - after_fee_bps)
-    raw_slip_bps = max(0.0, after_fee_bps - net_bps)
     venue_fee_bps = round(raw_fee_bps, 4)
-    # Reconcile 4th-decimal rounding strictly onto slippage so gross - (venueFee + slippage) == net identically
     slippage_bps = round(max(0.0, gross_bps - net_bps - venue_fee_bps), 4)
     total_cost_bps = round(venue_fee_bps + slippage_bps, 4)
     reconciled_net_bps = round(gross_bps - total_cost_bps, 4)
@@ -268,7 +492,6 @@ def evaluate_single_factor(
         feats["funding_bar"][:, dev_lo:dev_hi],
     )
 
-    # Honest objective gate on inner_dev: requires positive 6bp net return, positive 6bp Sharpe, AND positive 24h RankIC
     supported = (
         dev_bt["netReturnBps"] > 0.0
         and dev_bt["sharpeNet6bp"] > 0.0
@@ -277,14 +500,15 @@ def evaluate_single_factor(
     lifecycle_state = "evaluated_supported" if supported else "falsified_retained"
     conclusion = "meets_objectives" if supported else "does_not_meet"
     rationale = (
-        f"Real non-sealed inner_dev (2026-08-01..2026-08-30) passed positive 6bp net edge "
-        f"(net={dev_bt['netReturnBps']:.2f}bps, sharpe6bp={dev_bt['sharpeNet6bp']:.3f}, rankIC24h={dev_ic_oriented['24h']['mean_rank_ic']:.5f})."
+        f"Real non-sealed inner_dev (open 2026-08-01T00:00Z..2026-08-29T23:00Z, label_availableAt<=2026-08-31T00:00Z) "
+        f"passed positive 6bp net edge (net={dev_bt['netReturnBps']:.2f}bps, sharpe6bp={dev_bt['sharpeNet6bp']:.3f}, "
+        f"rankIC24h={dev_ic_oriented['24h']['mean_rank_ic']:.5f})."
         if supported
         else (
-            f"Real non-sealed inner_dev (2026-08-01..2026-08-30) failed standalone positive 6bp net gate "
-            f"(gross={dev_bt['grossReturnBps']:.2f}bps, fee={dev_bt['venueFeeBps']:.2f}bps, slip={dev_bt['slippageBps']:.2f}bps, "
-            f"net={dev_bt['netReturnBps']:.2f}bps, sharpe6bp={dev_bt['sharpeNet6bp']:.3f}, rankIC24h={dev_ic_oriented['24h']['mean_rank_ic']:.5f}); "
-            f"honestly retained as falsified_retained."
+            f"Real non-sealed inner_dev (open 2026-08-01T00:00Z..2026-08-29T23:00Z, label_availableAt<=2026-08-31T00:00Z) "
+            f"failed standalone positive 6bp net gate (gross={dev_bt['grossReturnBps']:.2f}bps, fee={dev_bt['venueFeeBps']:.2f}bps, "
+            f"slip={dev_bt['slippageBps']:.2f}bps, net={dev_bt['netReturnBps']:.2f}bps, sharpe6bp={dev_bt['sharpeNet6bp']:.3f}, "
+            f"rankIC24h={dev_ic_oriented['24h']['mean_rank_ic']:.5f}); honestly retained as falsified_retained."
         )
     )
 
@@ -322,7 +546,6 @@ def run_local_cpu_real_proof(
     from lib.weak_signal_optimizer import fit_purged_cv_xs_ridge
     from pipeline_worker_r28_xs_dl_foundry import (
         HORIZONS,
-        PURGE_HOURS,
         build_causal_xs_features_and_targets,
         compute_xs_ic_metrics,
         predict_tcn_slice,
@@ -335,19 +558,31 @@ def run_local_cpu_real_proof(
     expected_npz_sha = str(export_manifest["artifact"]["sha256"])
     start_ms = int(export_manifest["window"]["startMs"])
     end_ms = int(export_manifest["window"]["endMs"])
+    end_avail_ms = int(export_manifest["window"]["endAvailableAtMs"])
+    if end_avail_ms > parse_utc_iso_to_ms(MAX_BAR_AVAILABLE_AT_UTC):
+        raise ValueError(
+            f"Refusing export manifest whose endAvailableAtMs={ms_to_utc_iso(end_avail_ms)} exceeds {MAX_BAR_AVAILABLE_AT_UTC}"
+        )
+
     readback_check = validate_readback_npz(
         readback_npz_path,
         expected_sha256=expected_npz_sha,
         expected_start_ms=start_ms,
         expected_max_end_ms=end_ms,
+        expected_max_available_at_ms=end_avail_ms,
         expected_symbols=SYMBOLS_36,
     )
 
     with np.load(readback_npz_path, allow_pickle=False) as z:
         timestamps_ms = z["timestamps_ms"].astype(np.int64)
+        available_at_ms = z["available_at_ms"].astype(np.int64)
         panel = {k: z[k].astype(np.float64) for k in REQUIRED_PANEL_ARRAYS}
 
-    split_meta = verify_split_isolation(timestamps_ms, DEFAULT_SPLIT_SPEC)
+    split_meta = validate_available_at_split_isolation(
+        timestamps_ms,
+        DEFAULT_SPLIT_SPEC,
+        available_at_ms=available_at_ms,
+    )
     tr_lo = DEFAULT_SPLIT_SPEC["train_decision_lo"]
     tr_hi = DEFAULT_SPLIT_SPEC["train_decision_hi"]
     dev_lo = DEFAULT_SPLIT_SPEC["inner_dev_decision_lo"]
@@ -356,6 +591,7 @@ def run_local_cpu_real_proof(
     tcn_tr_hi = DEFAULT_SPLIT_SPEC["tcn_inner_tr_hi"]
     tcn_es_lo = DEFAULT_SPLIT_SPEC["tcn_inner_es_lo"]
     tcn_es_hi = DEFAULT_SPLIT_SPEC["tcn_inner_es_hi"]
+    arm0b_gap_h = DEFAULT_SPLIT_SPEC["arm0b_inner_cv_index_gap_hours"]
 
     # 1. Real R28 factor & target computation using ACTUAL pipeline_worker_r28_xs_dl_foundry.py
     feats = build_causal_xs_features_and_targets(panel)
@@ -366,7 +602,6 @@ def run_local_cpu_real_proof(
         "tab_52": feats["tab_52"],
     }
 
-    # Verify zero NaNs in train/inner_dev target slices
     if not bool(np.all(np.isfinite(feats["y_cs"][:, tr_lo:tr_hi, :]))):
         raise ValueError("Non-finite target values in train slice")
     if not bool(np.all(np.isfinite(feats["y_cs"][:, dev_lo:dev_hi, :]))):
@@ -387,7 +622,7 @@ def run_local_cpu_real_proof(
     artifacts_dir = output_dir / "artifacts"
     artifacts_dir.mkdir(parents=True, exist_ok=True)
     ns = len(SYMBOLS_36)
-    blend_w = (0.0, 0.4, 0.6)  # R28 canonical default horizon blend h12_24
+    blend_w = (0.0, 0.4, 0.6)
 
     def _eval_model_preds(pred_dev: np.ndarray) -> Dict[str, Any]:
         ic_by_h = {
@@ -427,17 +662,32 @@ def run_local_cpu_real_proof(
     arm0_preds_path = arm0_dir / "r28_arm0_zerofit_xs_ridge_inner_dev_preds.npz"
     arm0_metrics_path = arm0_dir / "r28_arm0_zerofit_xs_ridge_metrics.json"
     np.savez_compressed(arm0_weights_path, weights=W_ridge, lambdas=np.array([500.0, 500.0, 500.0], dtype=np.float64))
-    np.savez_compressed(arm0_preds_path, inner_dev_preds=pred_dev_arm0.astype(np.float32), timestamps_ms=timestamps_ms[dev_lo:dev_hi])
+    np.savez_compressed(
+        arm0_preds_path,
+        inner_dev_preds=pred_dev_arm0.astype(np.float32),
+        timestamps_ms=timestamps_ms[dev_lo:dev_hi],
+        available_at_ms=available_at_ms[dev_lo:dev_hi],
+    )
     arm0_metrics_path.write_text(json.dumps(arm0_metrics, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
     # 4. In-Memory-Only Control: `arm0b_purged_cv_xs_ridge` (`ridge_purged_inner_cv`, NOT exported)
+    # Uses `purge_hours = 48` (24h max label horizon + 24h post-label_availableAt purge) so EVERY CV fold enforces exact 24.0h post-label purge!
     t_arm0b = time.time()
-    cv_ridge = fit_purged_cv_xs_ridge(feats["tab_52"], feats["y_cs"], tr_lo, tr_hi, purge_hours=PURGE_HOURS)
+    cv_ridge = fit_purged_cv_xs_ridge(
+        feats["tab_52"],
+        feats["y_cs"],
+        tr_lo,
+        tr_hi,
+        purge_hours=arm0b_gap_h,
+        n_inner_splits=DEFAULT_SPLIT_SPEC["arm0b_inner_cv_splits"],
+    )
     pred_dev_arm0b = feats["tab_52"][:, dev_lo:dev_hi, :] @ cv_ridge["weights"]
     pred_dev_arm0b -= pred_dev_arm0b.mean(axis=0, keepdims=True)
     arm0b_metrics = _eval_model_preds(pred_dev_arm0b)
     arm0b_metrics["trainElapsedSeconds"] = round(time.time() - t_arm0b, 3)
     arm0b_metrics["selectedLambdas"] = [float(x) for x in cv_ridge["selected_lambdas"]]
+    arm0b_metrics["innerCvIndexGapHours"] = arm0b_gap_h
+    arm0b_metrics["innerCvPostLabelAvailableAtPurgeHours"] = 24.0
     arm0b_metrics["device"] = "cpu"
     arm0b_metrics["consumedMatrixKeys"] = ["tab_52"]
     arm0b_metrics["exportScope"] = "executed_in_memory_only"
@@ -488,13 +738,23 @@ def run_local_cpu_real_proof(
     arm2_metrics["epochs"] = int(tcn_epochs)
     arm2_metrics["torchVersion"] = torch.__version__
     arm2_metrics["device"] = "cpu"
-    arm2_metrics["innerTrainEarlyStopSplit"] = {"tr": [tcn_tr_lo, tcn_tr_hi], "es": [tcn_es_lo, tcn_es_hi]}
+    arm2_metrics["innerTrainEarlyStopSplit"] = {
+        "tr": [tcn_tr_lo, tcn_tr_hi],
+        "trMaxLabelAvailableAtUtc": split_meta["tcnInternalEarlyStop"]["innerTrainMaxLabelAvailableAtUtc"],
+        "postLabelAvailableAtPurgeHours": split_meta["tcnInternalEarlyStop"]["internalPurgeHoursFromLabelAvailableAtToEsOpen"],
+        "es": [tcn_es_lo, tcn_es_hi],
+    }
     arm2_metrics["seedBestInnerEsLoss"] = seed_val_losses
     arm2_metrics["consumedMatrixKeys"] = ["cs_z_26"]
 
     arm2_preds_path = arm2_dir / "r28_arm2_temporal_tcn_3seed_inner_dev_preds.npz"
     arm2_metrics_path = arm2_dir / "r28_arm2_temporal_tcn_3seed_metrics.json"
-    np.savez_compressed(arm2_preds_path, inner_dev_preds=pred_dev_arm2.astype(np.float32), timestamps_ms=timestamps_ms[dev_lo:dev_hi])
+    np.savez_compressed(
+        arm2_preds_path,
+        inner_dev_preds=pred_dev_arm2.astype(np.float32),
+        timestamps_ms=timestamps_ms[dev_lo:dev_hi],
+        available_at_ms=available_at_ms[dev_lo:dev_hi],
+    )
     arm2_metrics_path.write_text(json.dumps(arm2_metrics, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
     # 6. Emit canonical R28 execution manifest (materializing cs_z_26, ts_z_26, tab_52 + verifying ALL exported arm files!)
@@ -516,7 +776,6 @@ def run_local_cpu_real_proof(
         "arm2_temporal_tcn_3seed",
     ]
 
-    # Pick winning exported arm purely by inner_dev 6bp Sharpe for reporting (both exported arms remain `exported_arm`!)
     arm0_sh = arm0_metrics["innerDevBacktestPreAllCosts"]["sharpeNet6bp"]
     arm2_sh = arm2_metrics["innerDevBacktestPreAllCosts"]["sharpeNet6bp"]
     best_exported_arm = "arm0_zerofit_xs_ridge" if arm0_sh >= arm2_sh else "arm2_temporal_tcn_3seed"
@@ -528,7 +787,7 @@ def run_local_cpu_real_proof(
         feats=feats_for_manifest,
         executed_arm_files=executed_arm_files,
         executed_arm_names=executed_arm_names,
-        winning_arm=None,  # Keep both exported arms labeled `exported_arm` (multi-family export)
+        winning_arm=None,
         winner_only_export=False,
         worker_path=DEFAULT_WORKER_PATH,
         expected_tracked_rel_path="research-pipeline/pipeline_worker_r28_xs_dl_foundry.py",
@@ -543,9 +802,11 @@ def run_local_cpu_real_proof(
     if not py_verification["ok"]:
         raise RuntimeError(f"Python manifest verification failed: {py_verification['errors']}")
 
+    generated_at_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
     run_summary: Dict[str, Any] = {
-        "schema": "monday.v3.p2_r28_local_cpu_real_run_summary.v1",
-        "executedAtUtc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "schema": "monday.v3.p2_r28_local_cpu_real_run_summary.v2",
+        "generatedAtUtc": generated_at_utc,
+        "executedAtUtc": generated_at_utc,
         "totalElapsedSeconds": round(time.time() - t0, 2),
         "computeEnvironment": {
             "device": "cpu",
@@ -565,6 +826,7 @@ def run_local_cpu_real_proof(
             "npzByteSize": readback_check["byteSize"],
             "sourceKind": export_manifest["sourceProvenance"]["sourceKind"],
             "isByteCutOfHistorical183dArchive": export_manifest["sourceProvenance"]["isByteCutOfHistorical183dArchive"],
+            "supersededPriorExport": export_manifest.get("supersededPriorExport"),
             "window": export_manifest["window"],
             "qualitySummary": export_manifest["qualitySummary"],
             "readbackVerified": readback_check["verified"],
@@ -628,6 +890,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         require_verified_code_commit=args.require_verified_code_commit,
     )
     compact = {
+        "generatedAtUtc": summary["generatedAtUtc"],
         "totalElapsedSeconds": summary["totalElapsedSeconds"],
         "codeProvenanceStatus": summary["codeProvenance"]["codeProvenanceStatus"],
         "codeCommitSha": summary["codeProvenance"]["codeCommitSha"],

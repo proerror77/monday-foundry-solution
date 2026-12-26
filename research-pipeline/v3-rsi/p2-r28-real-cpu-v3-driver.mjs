@@ -6,15 +6,18 @@
 //
 // HARD COMPLIANCE INVARIANTS:
 //   - NEVER targets live `monday-control-plane-gcp` or any non-loopback host.
-//   - Independently verifies the Stage 2 `r28_factor_lineage_manifest.json` in JS using
-//     `verifyR28ExecutionManifest` (including cryptographic git-to-disk `codeProvenanceStatus === "verified"`
-//     when `--require-verified-code-commit` is enabled).
-//   - Registers ALL live `MondayV3` protected windows (`2026-09-01..2026-12-31`) in an unexpired
-//     `ProtectedWindowBoundary` projection before admitting `train` (`2026-06-08..2026-07-31`)
-//     and `inner_dev` (`2026-08-01..2026-08-31`) splits.
-//   - Records REAL computed `inner_dev` metrics (ZERO synthetic numbers) and verifies BOTH forward
-//     (`QueryFactorAssets`) and reverse (`QueryModelFactorLineage`) readback for BOTH `operator`
-//     and `research-agent` with bit-for-bit parity.
+//   - Strictly separates Historical Market Windows (`ValidationSplit.rangeFrom`/`rangeTo`:
+//     `train = 2026-06-08T00:00:00.000Z..2026-07-31T00:00:00.000Z`,
+//     `inner_dev = 2026-08-01T00:00:00.000Z..2026-08-31T00:00:00.000Z`) from honest real
+//     December 2026 generation/registration timestamps (`knownAt`/`createdAt`/`evaluatedAt`/`recordedAt`),
+//     with ZERO backdating to August 2026!
+//   - Proves Two-Stage PIT `asOf` Isolation live in isolated Docker `MondayV3` for BOTH `operator`
+//     AND `research-agent` with 100% raw JSON bit-for-bit parity:
+//       * Check A (`asOf = 2026-08-31T23:59:59.000Z`): 0 factors, 0 versions, 0 evaluations, 0 consumers
+//         (`decemberArtifactsInvisibleAtAugustEnd: true`).
+//       * Check B (`asOf = postRegistrationAsOfUtc` = real December registration completion + 1s):
+//         all 3 factors, 3 immutable versions, 3 real `pre_all_costs` evaluations, and both real model
+//         families (`ridge_fixed_l2` + `temporal_tcn_3seed`) across forward & reverse queries.
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -34,12 +37,75 @@ import {
 } from './r28-factor-adapter.mjs';
 
 const FORBIDDEN_HOST_RE = /(?:monday-control-plane-gcp)/i;
+export const SUPERSEDED_OLD_GCS_PREFIX = 'gs://monday-oi-research-2026/non-sealed-exports/r28-bybit-1h-20260601-20260831-item212-20261226T025424Z/';
+export const HISTORICAL_AUGUST_END_AS_OF_UTC = '2026-08-31T23:59:59.000Z';
+export const MIN_HONEST_GENERATION_UTC = '2026-12-26T00:00:00.000Z';
 
 function assertIsolatedLocalUrl(baseUrl) {
   const parsed = new URL(baseUrl);
   if (FORBIDDEN_HOST_RE.test(baseUrl) || !['127.0.0.1', 'localhost', '::1'].includes(parsed.hostname)) {
     throw new Error(`Refusing non-local Foundry target for Item #212 isolated Docker proof: ${baseUrl}`);
   }
+}
+
+export function assertHonestDecemberTimestamp(isoStr, label = 'timestamp') {
+  if (typeof isoStr !== 'string' || !isoStr.trim()) {
+    throw new Error(`Missing required honest registration timestamp for ${label}`);
+  }
+  const ms = Date.parse(isoStr);
+  const minMs = Date.parse(MIN_HONEST_GENERATION_UTC);
+  if (!Number.isFinite(ms)) {
+    throw new Error(`Malformed ISO-8601 UTC timestamp for ${label}: ${isoStr}`);
+  }
+  if (ms < minMs) {
+    throw new Error(
+      `Backdating forbidden for ${label}: ${isoStr} is earlier than ${MIN_HONEST_GENERATION_UTC} (never backdate December artifacts to August 2026!)`,
+    );
+  }
+  return new Date(ms).toISOString();
+}
+
+export function deriveHonestRegistrationTimestamps({
+  runGeneratedAtUtc,
+  registrationStartedAtUtc = new Date().toISOString(),
+}) {
+  const normGeneratedIso = assertHonestDecemberTimestamp(runGeneratedAtUtc, 'runGeneratedAtUtc');
+  const normRegStartIso = assertHonestDecemberTimestamp(registrationStartedAtUtc, 'registrationStartedAtUtc');
+  const genMs = Date.parse(normGeneratedIso);
+  const baseMs = Math.max(genMs, Date.parse(normRegStartIso));
+
+  const studyKnownAt = new Date(baseMs + 100).toISOString();
+  const trainSplitKnownAt = new Date(baseMs + 200).toISOString();
+  const innerDevSplitKnownAt = new Date(baseMs + 300).toISOString();
+  const factorKnownAt = new Date(baseMs + 400).toISOString();
+  const factorVersionKnownAt = new Date(baseMs + 500).toISOString();
+  const evaluationKnownAt = new Date(baseMs + 600).toISOString();
+  const directiveRecordedAt = new Date(baseMs + 700).toISOString();
+  const factorEvaluatedAt = new Date(baseMs + 800).toISOString();
+  const playbookKnownAt = new Date(baseMs + 900).toISOString();
+  const consumptionRecordedAt = new Date(baseMs + 1000).toISOString();
+
+  return {
+    historicalMarketWindows: {
+      trainRangeFromUtc: '2026-06-08T00:00:00.000Z',
+      trainRangeToUtc: '2026-07-31T00:00:00.000Z',
+      innerDevRangeFromUtc: '2026-08-01T00:00:00.000Z',
+      innerDevRangeToUtc: '2026-08-31T00:00:00.000Z',
+    },
+    runGeneratedAtUtc: normGeneratedIso,
+    registrationStartedAtUtc: normRegStartIso,
+    studyKnownAt,
+    trainSplitKnownAt,
+    innerDevSplitKnownAt,
+    factorKnownAt,
+    factorVersionKnownAt,
+    evaluationKnownAt,
+    directiveRecordedAt,
+    factorEvaluatedAt,
+    playbookKnownAt,
+    consumptionRecordedAt,
+    historicalAugustEndAsOfUtc: HISTORICAL_AUGUST_END_AS_OF_UTC,
+  };
 }
 
 async function waitForIndexApplied(client, batchId, maxPolls = 80) {
@@ -94,7 +160,6 @@ function parseCliArgs(argv) {
 }
 
 function buildLiveProtectedWindowsExtra() {
-  // All live MondayV3 protected windows audited read-only on monday-control-plane-gcp (2026-09-01..2026-12-31)
   return [
     {
       windowId: 'src:research:split:oi-vol:validation',
@@ -169,6 +234,75 @@ function buildLiveProtectedWindowsExtra() {
   ];
 }
 
+async function runFullQuerySuiteForBothRoles({
+  research,
+  operator,
+  asOf,
+  primaryFactorId,
+  ridgeArtifactId,
+  tcnArtifactId,
+  ridgeProgramId,
+  tcnProgramId,
+}) {
+  const [
+    forwardResearchAll,
+    forwardOperatorAll,
+    forwardResearchPrimary,
+    forwardOperatorPrimary,
+    reverseRidgeResearch,
+    reverseRidgeOperator,
+    reverseTcnResearch,
+    reverseTcnOperator,
+    reverseRidgeProgResearch,
+    reverseRidgeProgOperator,
+    reverseTcnProgResearch,
+    reverseTcnProgOperator,
+    reverseAllResearch,
+    reverseAllOperator,
+  ] = await Promise.all([
+    research.call('QueryFactorAssets', { asOf, datasetFamily: R28_DATASET_FAMILY }),
+    operator.call('QueryFactorAssets', { asOf, datasetFamily: R28_DATASET_FAMILY }),
+    research.call('QueryFactorAssets', { asOf, factorId: primaryFactorId }),
+    operator.call('QueryFactorAssets', { asOf, factorId: primaryFactorId }),
+    research.call('QueryModelFactorLineage', { asOf, modelArtifactId: ridgeArtifactId }),
+    operator.call('QueryModelFactorLineage', { asOf, modelArtifactId: ridgeArtifactId }),
+    research.call('QueryModelFactorLineage', { asOf, modelArtifactId: tcnArtifactId }),
+    operator.call('QueryModelFactorLineage', { asOf, modelArtifactId: tcnArtifactId }),
+    research.call('QueryModelFactorLineage', { asOf, playbookProgramId: ridgeProgramId }),
+    operator.call('QueryModelFactorLineage', { asOf, playbookProgramId: ridgeProgramId }),
+    research.call('QueryModelFactorLineage', { asOf, playbookProgramId: tcnProgramId }),
+    operator.call('QueryModelFactorLineage', { asOf, playbookProgramId: tcnProgramId }),
+    research.call('QueryModelFactorLineage', { asOf, datasetFamily: R28_DATASET_FAMILY }),
+    operator.call('QueryModelFactorLineage', { asOf, datasetFamily: R28_DATASET_FAMILY }),
+  ]);
+
+  const parity = {
+    queryFactorAssetsAll: JSON.stringify(forwardResearchAll) === JSON.stringify(forwardOperatorAll),
+    queryFactorAssetsPrimary: JSON.stringify(forwardResearchPrimary) === JSON.stringify(forwardOperatorPrimary),
+    queryModelFactorLineageRidgeArtifact: JSON.stringify(reverseRidgeResearch) === JSON.stringify(reverseRidgeOperator),
+    queryModelFactorLineageTcnArtifact: JSON.stringify(reverseTcnResearch) === JSON.stringify(reverseTcnOperator),
+    queryModelFactorLineageRidgeProgram: JSON.stringify(reverseRidgeProgResearch) === JSON.stringify(reverseRidgeProgOperator),
+    queryModelFactorLineageTcnProgram: JSON.stringify(reverseTcnProgResearch) === JSON.stringify(reverseTcnProgOperator),
+    queryModelFactorLineageDatasetFamily: JSON.stringify(reverseAllResearch) === JSON.stringify(reverseAllOperator),
+  };
+  for (const [k, ok] of Object.entries(parity)) {
+    assert.equal(ok, true, `Operator vs research-agent raw JSON parity failed at asOf=${asOf} for ${k}`);
+  }
+
+  return {
+    asOf,
+    allParityPassed: Object.values(parity).every(Boolean),
+    parity,
+    forwardResearchAll,
+    forwardResearchPrimary,
+    reverseRidgeResearch,
+    reverseTcnResearch,
+    reverseRidgeProgResearch,
+    reverseTcnProgResearch,
+    reverseAllResearch,
+  };
+}
+
 export async function runRealCpuIsolatedDockerProof({
   runSummaryPath,
   exportSummaryPath = null,
@@ -184,6 +318,26 @@ export async function runRealCpuIsolatedDockerProof({
   const manifestPath = resolve(runSummary.factorLineageManifestPath);
   const lineageManifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
   const artifactsDir = dirname(manifestPath);
+
+  // Verify shard close-time availableAt invariant (`<= 2026-08-31T00:00:00Z`) before touching Docker
+  assert.equal(
+    runSummary.inputShard?.window?.endUtc,
+    '2026-08-30T23:00:00Z',
+    `Expected shard max open_ts=2026-08-30T23:00:00Z, got ${runSummary.inputShard?.window?.endUtc}`,
+  );
+  assert.equal(
+    runSummary.inputShard?.window?.endAvailableAtUtc,
+    '2026-08-31T00:00:00Z',
+    `Expected shard max availableAt=2026-08-31T00:00:00Z, got ${runSummary.inputShard?.window?.endAvailableAtUtc}`,
+  );
+  assert.equal(runSummary.inputShard?.window?.availableAtExceedingCutoffCount, 0);
+  if (runSummary.inputShard?.gcsNpzUri) {
+    assert.equal(
+      runSummary.inputShard.gcsNpzUri.startsWith(SUPERSEDED_OLD_GCS_PREFIX),
+      false,
+      'Active proof must use a brand-new clean GCS prefix, never the superseded 20261226T025424Z prefix',
+    );
+  }
 
   // 1. Independently verify Stage 2 execution manifest in JS (including cryptographic git-to-disk provenance!)
   const jsVerification = verifyR28ExecutionManifest(lineageManifest, {
@@ -232,22 +386,21 @@ export async function runRealCpuIsolatedDockerProof({
       ontology: 'MondayV3',
     })));
 
-    const nowObsIso = new Date().toISOString();
+    // Derive honest real December 2026 registration timestamps (ZERO backdating to August 2026!)
+    const tsSchedule = deriveHonestRegistrationTimestamps({
+      runGeneratedAtUtc: runSummary.generatedAtUtc ?? runSummary.executedAtUtc,
+      registrationStartedAtUtc: new Date().toISOString(),
+    });
+
     const STUDY_ID = runSummary.studyId;
     const TRAIN_SPLIT_ID = 'gov:split:p2-r28-item212-train-2026-06-08';
     const INNER_DEV_SPLIT_ID = 'gov:split:p2-r28-item212-inner-dev-2026-08-01';
     const BOUNDARY_ID = 'gov:boundary:p2-r28-item212-live-v3-windows';
 
-    const SPLIT_TRAIN_FROM = '2026-06-08T00:00:00.000Z';
-    const SPLIT_TRAIN_TO = '2026-07-31T00:00:00.000Z';
-    const SPLIT_INNER_FROM = '2026-08-01T00:00:00.000Z';
-    const SPLIT_INNER_TO = '2026-08-31T00:00:00.000Z';
-
-    const FACTOR_KNOWN_AT = '2026-08-31T06:00:00.000Z';
-    const VERSION_KNOWN_AT = '2026-08-31T12:00:00.000Z';
-    const EVAL_AT = '2026-08-31T18:00:00.000Z';
-    const CONSUME_AT = '2026-08-31T21:00:00.000Z';
-    const AS_OF_QUERY = '2026-08-31T23:59:59.000Z';
+    const SPLIT_TRAIN_FROM = tsSchedule.historicalMarketWindows.trainRangeFromUtc;
+    const SPLIT_TRAIN_TO = tsSchedule.historicalMarketWindows.trainRangeToUtc;
+    const SPLIT_INNER_FROM = tsSchedule.historicalMarketWindows.innerDevRangeFromUtc;
+    const SPLIT_INNER_TO = tsSchedule.historicalMarketWindows.innerDevRangeToUtc;
 
     // 2. Register unexpired ProtectedWindowBoundary projection encoding ALL live MondayV3 protected windows (2026-09-01..2026-12-31)
     const boundaryPayload = buildR28BoundaryProjection({
@@ -265,9 +418,10 @@ export async function runRealCpuIsolatedDockerProof({
         'src:split:r28-sealed-holdout-from-2026-12-08',
       ],
     });
+    assertHonestDecemberTimestamp(boundaryPayload.actionInput.boundaryGeneratedAt, 'ProtectedWindowBoundary.boundaryGeneratedAt');
     await evaluator.apply('RegisterProtectedWindowBoundary', boundaryPayload.actionInput);
 
-    // 3. Register Study + train & inner_dev ValidationSplits (passing boundary guard with 24h purge before 2026-09-01!)
+    // 3. Register Study + train & inner_dev ValidationSplits with historical market rangeFrom/rangeTo and REAL December knownAt!
     await research.apply('CreateStudy', {
       studyId: STUDY_ID,
       title: 'Item #212 Source-Isolated Non-Sealed R28 Local-CPU Real Proof Study',
@@ -275,18 +429,18 @@ export async function runRealCpuIsolatedDockerProof({
       paradigm: 'trend_alpha',
       hypothesisAxis: 'representation',
       researchAllocationMode: 'manual',
-      problem: 'Compute real R28 factors, pre_all_costs inner_dev evaluations, and 2-model-family lineage strictly on non-sealed 2026-06-01..2026-08-31 Bybit 1h data.',
+      problem: 'Compute real R28 factors, pre_all_costs inner_dev evaluations, and 2-model-family lineage strictly on non-sealed Bybit 1h data with bar availableAt <= 2026-08-31T00:00:00Z.',
       targetMetric: 'net_sharpe_6bp',
       targetThreshold: 0.25,
       datasetFamily: R28_DATASET_FAMILY,
       periodFrom: SPLIT_TRAIN_FROM,
       periodTo: SPLIT_INNER_TO,
-      knownAt: '2026-08-31T01:00:00.000Z',
+      knownAt: tsSchedule.studyKnownAt,
     });
 
     await research.apply('RegisterValidationSplit', {
       splitId: TRAIN_SPLIT_ID,
-      title: 'R28 Item #212 Non-Sealed Train Split (2026-06-08..2026-07-31)',
+      title: 'R28 Item #212 Non-Sealed Train Split (open 2026-06-08T00:00Z..label_avail 2026-07-31T00:00Z)',
       studyRef: STUDY_ID,
       datasetFamily: R28_DATASET_FAMILY,
       role: 'train',
@@ -294,15 +448,15 @@ export async function runRealCpuIsolatedDockerProof({
       rangeFrom: SPLIT_TRAIN_FROM,
       rangeTo: SPLIT_TRAIN_TO,
       purgeGapSeconds: 86_400,
-      rule: '168h warmup + train decision bars <= 2026-07-30T00:00:00Z + 24h label end <= 2026-07-31T00:00:00Z + 24h purge gap',
+      rule: '168h warmup + train decision open <= 2026-07-29T23:00:00Z (avail <= 2026-07-30T00:00:00Z) + 24h label_availableAt <= 2026-07-31T00:00:00Z + 24h purge gap',
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
       markings: [],
-      knownAt: SPLIT_TRAIN_TO,
+      knownAt: tsSchedule.trainSplitKnownAt,
     });
 
     await research.apply('RegisterValidationSplit', {
       splitId: INNER_DEV_SPLIT_ID,
-      title: 'R28 Item #212 Non-Sealed Inner-Dev Split (2026-08-01..2026-08-31)',
+      title: 'R28 Item #212 Non-Sealed Inner-Dev Split (open 2026-08-01T00:00Z..label_avail 2026-08-31T00:00Z)',
       studyRef: STUDY_ID,
       datasetFamily: R28_DATASET_FAMILY,
       role: 'inner_dev',
@@ -310,13 +464,13 @@ export async function runRealCpuIsolatedDockerProof({
       rangeFrom: SPLIT_INNER_FROM,
       rangeTo: SPLIT_INNER_TO,
       purgeGapSeconds: 86_400,
-      rule: 'inner_dev decision bars <= 2026-08-30T00:00:00Z + 24h label end <= 2026-08-31T00:00:00Z + 24h purge before 2026-09-01 protected window',
+      rule: 'inner_dev decision open <= 2026-08-29T23:00:00Z (avail <= 2026-08-30T00:00:00Z) + 24h label_availableAt <= 2026-08-31T00:00:00Z + 24h purge before 2026-09-01T00:00:00Z protected window',
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
       markings: [],
-      knownAt: SPLIT_INNER_TO,
+      knownAt: tsSchedule.innerDevSplitKnownAt,
     });
 
-    // 4. Register real audited R28 Factors + immutable FactorVersions anchored to real verified commit, codeDigest, materialized matrices, and GCS shard SHA-256!
+    // 4. Register real audited R28 Factors + immutable FactorVersions with REAL December knownAt & createdAt
     const evalSlugs = Object.keys(runSummary.factorEvaluations);
     const registeredFactors = [];
     const registeredVersions = [];
@@ -325,44 +479,53 @@ export async function runRealCpuIsolatedDockerProof({
     for (const slug of evalSlugs) {
       const rawFactor = rawBySlug.get(slug);
       assert.ok(rawFactor, `Missing audited R28 inventory entry for ${slug}`);
-      const fPayload = buildR28FactorPayload(rawFactor, { knownAt: FACTOR_KNOWN_AT });
+      const fPayload = {
+        ...buildR28FactorPayload(rawFactor, { knownAt: tsSchedule.factorKnownAt }),
+        createdAt: tsSchedule.factorKnownAt,
+      };
       await research.apply('RegisterFactor', fPayload);
       registeredFactors.push({
         factorId: fPayload.factorId,
         canonicalSlug: slug,
         canonicalDefinitionDigest: fPayload.canonicalDefinitionDigest,
         knownAt: fPayload.knownAt,
+        createdAt: fPayload.createdAt,
       });
 
-      const fvPayload = buildR28FactorVersionPayload(rawFactor, {
-        version: '1.0.0-real-item212',
-        factorVersionId: `gov:factor-version:${slug}:1.0.0-real-item212`,
-        title: `R28 ${slug} v1.0.0-real-item212 (Real Non-Sealed 2026-06..08 Shard)`,
-        splitRef: INNER_DEV_SPLIT_ID,
-        studyRef: STUDY_ID,
-        codeCommitSha: lineageManifest.codeProvenance.codeCommitSha,
-        codeDigest: lineageManifest.codeProvenance.codeDigest,
-        featureMatrixRef: mats.tab_52.uri,
-        featureMatrixDigest: mats.tab_52.sha256,
-        transformConfigOverride: {
-          featureVersion: 'r28_xs_causal_52_v1',
-          derivedFeatureNames: rawFactor.derivedFeatures,
-          sourceShardGcsUri: runSummary.inputShard.gcsNpzUri,
-          sourceShardSha256: runSummary.inputShard.npzSha256,
-          sourceShardKind: runSummary.inputShard.sourceKind,
-          materializedMatrixDigests: {
-            cs_z_26: mats.cs_z_26.sha256,
-            ts_z_26: mats.ts_z_26.sha256,
-            tab_52: mats.tab_52.sha256,
+      const fvPayload = {
+        ...buildR28FactorVersionPayload(rawFactor, {
+          version: '1.0.0-real-item212',
+          factorVersionId: `gov:factor-version:${slug}:1.0.0-real-item212`,
+          title: `R28 ${slug} v1.0.0-real-item212 (Real Non-Sealed 2026-06..0830T23 Shard, avail<=0831T00)`,
+          splitRef: INNER_DEV_SPLIT_ID,
+          studyRef: STUDY_ID,
+          codeCommitSha: lineageManifest.codeProvenance.codeCommitSha,
+          codeDigest: lineageManifest.codeProvenance.codeDigest,
+          featureMatrixRef: mats.tab_52.uri,
+          featureMatrixDigest: mats.tab_52.sha256,
+          transformConfigOverride: {
+            featureVersion: 'r28_xs_causal_52_v1',
+            derivedFeatureNames: rawFactor.derivedFeatures,
+            sourceShardGcsUri: runSummary.inputShard.gcsNpzUri,
+            sourceShardSha256: runSummary.inputShard.npzSha256,
+            sourceShardKind: runSummary.inputShard.sourceKind,
+            sourceShardMaxOpenUtc: runSummary.inputShard.window.endUtc,
+            sourceShardMaxAvailableAtUtc: runSummary.inputShard.window.endAvailableAtUtc,
+            materializedMatrixDigests: {
+              cs_z_26: mats.cs_z_26.sha256,
+              ts_z_26: mats.ts_z_26.sha256,
+              tab_52: mats.tab_52.sha256,
+            },
+            transforms: [
+              { transformId: 'cs_robust_z', kind: 'cross_sectional_robust_z', clipRange: [-4, 4], scaleFactorMad: 1.4826 },
+              { transformId: 'ts_rolling_z_168h', kind: 'time_series_rolling_z', lookbackHours: 168, stdFloor: 1e-4, clipRange: [-4, 4] },
+            ],
+            ...(rawFactor.clipBps ? { rawClipBps: rawFactor.clipBps } : {}),
           },
-          transforms: [
-            { transformId: 'cs_robust_z', kind: 'cross_sectional_robust_z', clipRange: [-4, 4], scaleFactorMad: 1.4826 },
-            { transformId: 'ts_rolling_z_168h', kind: 'time_series_rolling_z', lookbackHours: 168, stdFloor: 1e-4, clipRange: [-4, 4] },
-          ],
-          ...(rawFactor.clipBps ? { rawClipBps: rawFactor.clipBps } : {}),
-        },
-        knownAt: VERSION_KNOWN_AT,
-      });
+          knownAt: tsSchedule.factorVersionKnownAt,
+        }),
+        createdAt: tsSchedule.factorVersionKnownAt,
+      };
       await research.apply('RegisterFactorVersion', fvPayload);
       versionBySlug.set(slug, fvPayload);
       registeredVersions.push({
@@ -376,10 +539,11 @@ export async function runRealCpuIsolatedDockerProof({
         featureMatrixDigest: fvPayload.featureMatrixDigest,
         immutabilityDigest: fvPayload.immutabilityDigest,
         knownAt: fvPayload.knownAt,
+        createdAt: fvPayload.createdAt,
       });
     }
 
-    // 5. Stream real pre_all_costs EvaluationReports & record governed FactorEvaluations (honest supported vs falsified_retained)
+    // 5. Stream real pre_all_costs EvaluationReports & record governed FactorEvaluations with REAL December timestamps
     const evalRows = [];
     const evalPlan = [];
     for (const slug of evalSlugs) {
@@ -409,7 +573,7 @@ export async function runRealCpuIsolatedDockerProof({
           splitRef: INNER_DEV_SPLIT_ID,
           conclusion: ev.honestConclusion,
           evaluatorRole: 'independent-evaluator',
-          protocolVersion: 'p2-r28-item212-real-cpu-v1',
+          protocolVersion: 'p2-r28-item212-real-cpu-v2-avail-fix',
           metrics: {
             grossAccountingBasis: 'pre_all_costs',
             grossReturnBps: bt.grossReturnBps,
@@ -427,7 +591,7 @@ export async function runRealCpuIsolatedDockerProof({
             coverage: 'complete',
           },
           evidenceDigest,
-          knownAt: EVAL_AT,
+          knownAt: tsSchedule.evaluationKnownAt,
           dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
           markings: [],
         },
@@ -438,12 +602,11 @@ export async function runRealCpuIsolatedDockerProof({
     await submitBatchAndWait(operator, {
       source: 'EvaluationReportSource',
       stream: 'p2-r28-item212-real-eval-stream',
-      observedAt: nowObsIso,
+      observedAt: tsSchedule.evaluationKnownAt,
       batchId: 'p2-r28-item212-real-evals',
       rows: evalRows,
     });
 
-    // Create one real governed LearningDirective covering standalone-factor non-passing findings (and/or pre-cost discipline)
     const governanceDirectiveId = 'gov:dir:p2-r28-item212-nonsealed-cost-discipline';
     const falsifiedSlugs = evalPlan.filter((x) => x.ev.honestLifecycleState === 'falsified_retained').map((x) => x.slug);
     await evaluator.apply('CreateLearningDirective', {
@@ -456,7 +619,7 @@ export async function runRealCpuIsolatedDockerProof({
       falsifiedClaim: falsifiedSlugs.length > 0
         ? `Standalone R28 single factor (${falsifiedSlugs[0]}) achieves positive 6bp net return on 2026-08 inner_dev without multi-factor combination.`
         : 'Zero-cost gross evaluation suffices for R28 factor screening.',
-      recordedAt: EVAL_AT,
+      recordedAt: tsSchedule.directiveRecordedAt,
       recordedBy: 'independent-evaluator',
       dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
       markings: [],
@@ -475,7 +638,7 @@ export async function runRealCpuIsolatedDockerProof({
           failureRationale: item.ev.honestRationale,
           updateFactorStatus: false,
         } : {}),
-        evaluatedAt: EVAL_AT,
+        evaluatedAt: tsSchedule.factorEvaluatedAt,
       });
       recordedEvaluations.push({
         slug: item.slug,
@@ -484,7 +647,8 @@ export async function runRealCpuIsolatedDockerProof({
         lifecycleState: item.ev.honestLifecycleState,
         conclusion: item.ev.honestConclusion,
         evidenceDigest: item.evidenceDigest,
-        evaluatedAt: EVAL_AT,
+        reportKnownAt: tsSchedule.evaluationKnownAt,
+        evaluatedAt: tsSchedule.factorEvaluatedAt,
         innerDevMetrics: {
           grossReturnBps: item.ev.innerDevBacktestPreAllCosts.grossReturnBps,
           venueFeeBps: item.ev.innerDevBacktestPreAllCosts.venueFeeBps,
@@ -500,7 +664,7 @@ export async function runRealCpuIsolatedDockerProof({
       });
     }
 
-    // 6. Register 2 genuinely distinct real local-CPU model PlaybookPrograms & record cross-model consumption of the EXACT SAME FactorVersion!
+    // 6. Register 2 genuinely distinct real local-CPU model PlaybookPrograms & record cross-model consumption with REAL December timestamps
     const ridgeProgramId = 'gov:prog:p2-r28-item212-arm0-ridge';
     const tcnProgramId = 'gov:prog:p2-r28-item212-arm2-tcn';
     const ridgeArtifactId = 'res:model:p2-r28-item212-arm0-ridge-v1';
@@ -516,7 +680,7 @@ export async function runRealCpuIsolatedDockerProof({
       paradigm: 'trend_alpha',
       strategyFamily: 'r28_xs_perp',
       isBaselineAnchor: true,
-      objective: 'Closed-form L2 Ridge (lambda=500) trained on non-sealed 2026-06-08..2026-07-30 tab_52 features and evaluated on 2026-08-01..2026-08-30 inner_dev.',
+      objective: 'Closed-form L2 Ridge (lambda=500) trained on non-sealed 2026-06-08..2026-07-29T23 tab_52 features and evaluated on 2026-08-01..2026-08-29T23 inner_dev (label_availableAt<=2026-08-31T00:00Z).',
       codeDigest: lineageManifest.codeProvenance.codeDigest,
       strategyConfigJson: JSON.stringify({
         armName: 'arm0_zerofit_xs_ridge',
@@ -528,7 +692,7 @@ export async function runRealCpuIsolatedDockerProof({
       legFailurePolicy: 'passive_flatten',
       studyRef: STUDY_ID,
       addressedDirectiveRefs: [governanceDirectiveId],
-      knownAt: CONSUME_AT,
+      knownAt: tsSchedule.playbookKnownAt,
     });
 
     await research.apply('RegisterPlaybookProgram', {
@@ -539,7 +703,7 @@ export async function runRealCpuIsolatedDockerProof({
       strategyFamily: 'r28_xs_perp',
       isBaselineAnchor: false,
       baselineProgramRef: ridgeProgramId,
-      objective: '3-seed PyTorch 1D Dilated TemporalXSTCNNet trained on non-sealed 2026-06-08..2026-07-30 cs_z_26 (26x48h) sequences ONLY and evaluated blind on 2026-08-01..2026-08-30 inner_dev.',
+      objective: '3-seed PyTorch 1D Dilated TemporalXSTCNNet trained on non-sealed cs_z_26 (26x48h) sequences ONLY with real 24h internal label-end purge and evaluated blind on 2026-08-01..2026-08-29T23 inner_dev.',
       codeDigest: lineageManifest.codeProvenance.codeDigest,
       strategyConfigJson: JSON.stringify({
         armName: 'arm2_temporal_tcn_3seed',
@@ -551,7 +715,7 @@ export async function runRealCpuIsolatedDockerProof({
       legFailurePolicy: 'passive_flatten',
       studyRef: STUDY_ID,
       addressedDirectiveRefs: [governanceDirectiveId],
-      knownAt: CONSUME_AT,
+      knownAt: tsSchedule.playbookKnownAt,
     });
 
     const recordedConsumptions = [];
@@ -560,7 +724,6 @@ export async function runRealCpuIsolatedDockerProof({
       const fv = versionBySlug.get(slug);
       const csOnlyFeature = rawFactor.derivedFeatures.filter((f) => f.startsWith('cs_'));
 
-      // Family 1: ridge_fixed_l2 (`tab_52`: both cs_* and ts_*)
       const ridgePayload = buildR28ModelConsumptionPayload({
         factorVersionId: fv.factorVersionId,
         consumerKind: 'ModelArtifact',
@@ -575,11 +738,10 @@ export async function runRealCpuIsolatedDockerProof({
         playbookProgramId: ridgeProgramId,
         studyRef: STUDY_ID,
         consumedFeatureNames: rawFactor.derivedFeatures,
-        recordedAt: CONSUME_AT,
+        recordedAt: tsSchedule.consumptionRecordedAt,
       });
       await research.apply('RecordModelFactorConsumption', ridgePayload);
 
-      // Family 2: temporal_tcn_3seed (`cs_z_26` ONLY: cs_* feature only!)
       const tcnPayload = buildR28ModelConsumptionPayload({
         factorVersionId: fv.factorVersionId,
         consumerKind: 'ModelArtifact',
@@ -594,7 +756,7 @@ export async function runRealCpuIsolatedDockerProof({
         playbookProgramId: tcnProgramId,
         studyRef: STUDY_ID,
         consumedFeatureNames: csOnlyFeature,
-        recordedAt: CONSUME_AT,
+        recordedAt: tsSchedule.consumptionRecordedAt,
       });
       await research.apply('RecordModelFactorConsumption', tcnPayload);
 
@@ -608,7 +770,7 @@ export async function runRealCpuIsolatedDockerProof({
           artifactUri: lineageManifestUri,
           artifactDigest: arm0Rec.artifactBundleDigest,
           consumedFeatureNames: rawFactor.derivedFeatures,
-          recordedAt: CONSUME_AT,
+          recordedAt: tsSchedule.consumptionRecordedAt,
         },
         {
           factorVersionId: fv.factorVersionId,
@@ -619,83 +781,302 @@ export async function runRealCpuIsolatedDockerProof({
           artifactUri: lineageManifestUri,
           artifactDigest: arm2Rec.artifactBundleDigest,
           consumedFeatureNames: csOnlyFeature,
-          recordedAt: CONSUME_AT,
+          recordedAt: tsSchedule.consumptionRecordedAt,
         },
       );
     }
 
-    // 7. Forward (`QueryFactorAssets`) & Reverse (`QueryModelFactorLineage`) readback for BOTH `operator` and `research-agent`!
+    const registrationCompletedMs = Math.max(Date.now(), Date.parse(tsSchedule.consumptionRecordedAt));
+    const registrationCompletedAtUtc = new Date(registrationCompletedMs).toISOString();
+    const postRegistrationAsOfUtc = new Date(registrationCompletedMs + 1000).toISOString();
+
+    // Assert every single object timestamp is strictly honest December 2026 (ZERO backdating to August 2026!)
+    const allRecordedTimestamps = [
+      boundaryPayload.actionInput.boundaryGeneratedAt,
+      tsSchedule.runGeneratedAtUtc,
+      tsSchedule.studyKnownAt,
+      tsSchedule.trainSplitKnownAt,
+      tsSchedule.innerDevSplitKnownAt,
+      tsSchedule.factorKnownAt,
+      tsSchedule.factorVersionKnownAt,
+      tsSchedule.evaluationKnownAt,
+      tsSchedule.directiveRecordedAt,
+      tsSchedule.factorEvaluatedAt,
+      tsSchedule.playbookKnownAt,
+      tsSchedule.consumptionRecordedAt,
+      registrationCompletedAtUtc,
+      postRegistrationAsOfUtc,
+    ];
+    for (const t of allRecordedTimestamps) {
+      assertHonestDecemberTimestamp(t, 'V3RegistrationObjectTimestamp');
+    }
+
+    // 7. Two-Stage PIT `asOf` Isolation Verification for BOTH `operator` AND `research-agent`!
     const primaryFactorId = registeredFactors[0].factorId;
     const primaryVersionId = registeredVersions[0].factorVersionId;
 
-    const [
-      forwardResearchAll,
-      forwardOperatorAll,
-      forwardResearchPrimary,
-      forwardOperatorPrimary,
-      reverseRidgeResearch,
-      reverseRidgeOperator,
-      reverseTcnResearch,
-      reverseTcnOperator,
-      reverseRidgeProgResearch,
-      reverseTcnProgResearch,
-      reverseAllResearch,
-      reverseAllOperator,
-    ] = await Promise.all([
-      research.call('QueryFactorAssets', { asOf: AS_OF_QUERY, datasetFamily: R28_DATASET_FAMILY }),
-      operator.call('QueryFactorAssets', { asOf: AS_OF_QUERY, datasetFamily: R28_DATASET_FAMILY }),
-      research.call('QueryFactorAssets', { asOf: AS_OF_QUERY, factorId: primaryFactorId }),
-      operator.call('QueryFactorAssets', { asOf: AS_OF_QUERY, factorId: primaryFactorId }),
-      research.call('QueryModelFactorLineage', { asOf: AS_OF_QUERY, modelArtifactId: ridgeArtifactId }),
-      operator.call('QueryModelFactorLineage', { asOf: AS_OF_QUERY, modelArtifactId: ridgeArtifactId }),
-      research.call('QueryModelFactorLineage', { asOf: AS_OF_QUERY, modelArtifactId: tcnArtifactId }),
-      operator.call('QueryModelFactorLineage', { asOf: AS_OF_QUERY, modelArtifactId: tcnArtifactId }),
-      research.call('QueryModelFactorLineage', { asOf: AS_OF_QUERY, playbookProgramId: ridgeProgramId }),
-      research.call('QueryModelFactorLineage', { asOf: AS_OF_QUERY, playbookProgramId: tcnProgramId }),
-      research.call('QueryModelFactorLineage', { asOf: AS_OF_QUERY, datasetFamily: R28_DATASET_FAMILY }),
-      operator.call('QueryModelFactorLineage', { asOf: AS_OF_QUERY, datasetFamily: R28_DATASET_FAMILY }),
-    ]);
+    // Check A: Historical End-of-August (`asOf = 2026-08-31T23:59:59.000Z`) -> MUST return 0/0/0/0 for BOTH roles!
+    const checkAugustEnd = await runFullQuerySuiteForBothRoles({
+      research,
+      operator,
+      asOf: tsSchedule.historicalAugustEndAsOfUtc,
+      primaryFactorId,
+      ridgeArtifactId,
+      tcnArtifactId,
+      ridgeProgramId,
+      tcnProgramId,
+    });
+    assert.equal(checkAugustEnd.forwardResearchAll.summary.factorCount, 0);
+    assert.equal(checkAugustEnd.forwardResearchAll.summary.versionCount, 0);
+    assert.equal(checkAugustEnd.forwardResearchAll.summary.supportedVersionCount, 0);
+    assert.equal(checkAugustEnd.forwardResearchAll.summary.falsifiedRetainedVersionCount, 0);
+    assert.equal(checkAugustEnd.forwardResearchAll.summary.consumerCount, 0);
+    assert.equal(checkAugustEnd.forwardResearchPrimary.summary.factorCount, 0);
+    assert.equal(checkAugustEnd.forwardResearchPrimary.summary.versionCount, 0);
+    assert.equal(checkAugustEnd.reverseAllResearch.summary.matchedFactorCount, 0);
+    assert.equal(checkAugustEnd.reverseAllResearch.summary.matchedVersionCount, 0);
+    assert.equal(checkAugustEnd.reverseAllResearch.summary.matchedConsumerCount, 0);
+    assert.equal(checkAugustEnd.reverseRidgeResearch.consumers.length, 0);
+    assert.equal(checkAugustEnd.reverseTcnResearch.consumers.length, 0);
+    assert.equal(checkAugustEnd.reverseRidgeProgResearch.summary.matchedVersionCount, 0);
+    assert.equal(checkAugustEnd.reverseTcnProgResearch.summary.matchedVersionCount, 0);
 
-    // Assert bit-for-bit parity between `operator` and `research-agent` (zero MAC taint!)
-    assert.equal(JSON.stringify(forwardResearchAll), JSON.stringify(forwardOperatorAll), 'QueryFactorAssets(all) operator/research parity failed');
-    assert.equal(JSON.stringify(forwardResearchPrimary), JSON.stringify(forwardOperatorPrimary), 'QueryFactorAssets(primary) operator/research parity failed');
-    assert.equal(JSON.stringify(reverseRidgeResearch), JSON.stringify(reverseRidgeOperator), 'QueryModelFactorLineage(ridge) operator/research parity failed');
-    assert.equal(JSON.stringify(reverseTcnResearch), JSON.stringify(reverseTcnOperator), 'QueryModelFactorLineage(tcn) operator/research parity failed');
-    assert.equal(JSON.stringify(reverseAllResearch), JSON.stringify(reverseAllOperator), 'QueryModelFactorLineage(all) operator/research parity failed');
-
-    // Assert exact cross-model consumption on the EXACT SAME FactorVersion!
-    assert.equal(forwardResearchAll.summary.factorCount, evalSlugs.length);
-    assert.equal(forwardResearchAll.summary.versionCount, evalSlugs.length);
+    // Check B: Post-Registration Real December `asOf = postRegistrationAsOfUtc` -> MUST return full 3/3/3/2 lineage for BOTH roles!
+    const checkPostRegistration = await runFullQuerySuiteForBothRoles({
+      research,
+      operator,
+      asOf: postRegistrationAsOfUtc,
+      primaryFactorId,
+      ridgeArtifactId,
+      tcnArtifactId,
+      ridgeProgramId,
+      tcnProgramId,
+    });
+    assert.equal(checkPostRegistration.forwardResearchAll.summary.factorCount, evalSlugs.length);
+    assert.equal(checkPostRegistration.forwardResearchAll.summary.versionCount, evalSlugs.length);
+    assert.equal(
+      checkPostRegistration.forwardResearchAll.summary.supportedVersionCount
+        + checkPostRegistration.forwardResearchAll.summary.falsifiedRetainedVersionCount,
+      evalSlugs.length,
+    );
+    assert.equal(checkPostRegistration.forwardResearchAll.summary.consumerCount, evalSlugs.length * 2);
     assert.deepEqual(
-      forwardResearchPrimary.summary.distinctModelFamilies,
+      checkPostRegistration.forwardResearchPrimary.summary.distinctModelFamilies,
       ['ridge_fixed_l2', 'temporal_tcn_3seed'],
       'Primary FactorVersion must be consumed by BOTH ridge_fixed_l2 and temporal_tcn_3seed',
     );
-    assert.equal(reverseRidgeResearch.consumers.length, 1);
-    assert.equal(reverseRidgeResearch.consumers[0].artifactDigest, arm0Rec.artifactBundleDigest);
-    assert.equal(reverseRidgeResearch.consumers[0].consumedFactorVersions.length, evalSlugs.length);
-    assert.equal(reverseTcnResearch.consumers.length, 1);
-    assert.equal(reverseTcnResearch.consumers[0].artifactDigest, arm2Rec.artifactBundleDigest);
-    assert.equal(reverseTcnResearch.consumers[0].consumedFactorVersions.length, evalSlugs.length);
-    assert.equal(reverseRidgeProgResearch.summary.matchedVersionCount, evalSlugs.length);
-    assert.equal(reverseTcnProgResearch.summary.matchedVersionCount, evalSlugs.length);
+    assert.equal(checkPostRegistration.reverseRidgeResearch.consumers.length, 1);
+    assert.equal(checkPostRegistration.reverseRidgeResearch.consumers[0].artifactDigest, arm0Rec.artifactBundleDigest);
+    assert.equal(checkPostRegistration.reverseRidgeResearch.consumers[0].consumedFactorVersions.length, evalSlugs.length);
+    assert.equal(checkPostRegistration.reverseTcnResearch.consumers.length, 1);
+    assert.equal(checkPostRegistration.reverseTcnResearch.consumers[0].artifactDigest, arm2Rec.artifactBundleDigest);
+    assert.equal(checkPostRegistration.reverseTcnResearch.consumers[0].consumedFactorVersions.length, evalSlugs.length);
+    assert.equal(checkPostRegistration.reverseRidgeProgResearch.summary.matchedVersionCount, evalSlugs.length);
+    assert.equal(checkPostRegistration.reverseTcnProgResearch.summary.matchedVersionCount, evalSlugs.length);
+    assert.equal(checkPostRegistration.reverseAllResearch.summary.matchedFactorCount, evalSlugs.length);
+    assert.equal(checkPostRegistration.reverseAllResearch.summary.matchedVersionCount, evalSlugs.length);
+    assert.equal(checkPostRegistration.reverseAllResearch.summary.matchedConsumerCount, 2);
+
+    const tsMeta = runSummary.timeSplit;
+    const activeGcsPrefix = exportSummary?.gcs?.gcsPrefix ?? null;
+
+    // 8. Machine-readable `timeVerificationTable` (`时间核对表`)
+    const timeVerificationTable = {
+      supersededOldGcsExport: {
+        gcsPrefix: SUPERSEDED_OLD_GCS_PREFIX,
+        preservedUntouched: true,
+        nonAcceptanceSupersededByAvailableAtFix: true,
+        supersessionReason: (
+          'Superseded prior export included bar open_ts=2026-08-31T00:00:00Z whose close-time availableAt=2026-08-31T01:00:00Z '
+          + 'left only 23.0h before 2026-09-01T00:00:00Z; preserved untouched on GCS and excluded from acceptance.'
+        ),
+      },
+      activeCleanGcsExport: {
+        gcsPrefix: activeGcsPrefix,
+        npzGcsUri: runSummary.inputShard.gcsNpzUri,
+        npzSha256: runSummary.inputShard.npzSha256,
+        npzByteSize: runSummary.inputShard.npzByteSize,
+        manifestGcsUri: runSummary.inputShard.gcsManifestUri,
+        manifestSha256: exportSummary?.gcs?.manifestSha256 ?? null,
+        manifestByteSize: exportSummary?.gcs?.manifestByteSize ?? null,
+        bucketPublicMembersCount: exportSummary?.gcs?.bucketPrivacyCheck?.publicMembersCount ?? 0,
+        readbackVerified: runSummary.inputShard.readbackVerified,
+        maxOpenUtc: runSummary.inputShard.window.endUtc,
+        maxAvailableAtUtc: runSummary.inputShard.window.endAvailableAtUtc,
+        availableAtExceedingCutoffCount: runSummary.inputShard.window.availableAtExceedingCutoffCount,
+      },
+      marketBarAndSplitTimeline: [
+        {
+          segment: 'shard_grid',
+          idxRange: tsMeta.shardGrid.idxRange,
+          barCount: tsMeta.shardGrid.barCount,
+          openRangeUtc: tsMeta.shardGrid.openUtc,
+          availableAtRangeUtc: tsMeta.shardGrid.availableAtUtc,
+          note: 'All 36 symbols x 2,184 1h bars; max availableAt = 2026-08-31T00:00:00Z (exact 24.0h before 2026-09-01T00:00:00Z)',
+        },
+        {
+          segment: 'warmup',
+          idxRange: tsMeta.warmup.idxRange,
+          barCount: tsMeta.warmup.barCount,
+          openRangeUtc: tsMeta.warmup.openUtc,
+          availableAtRangeUtc: tsMeta.warmup.availableAtUtc,
+          note: '168h causal feature lookback warmup',
+        },
+        {
+          segment: 'train_outer',
+          idxRange: tsMeta.trainOuter.decisionIdxRange,
+          barCount: tsMeta.trainOuter.decisionBarCount,
+          openRangeUtc: tsMeta.trainOuter.decisionOpenUtc,
+          availableAtRangeUtc: tsMeta.trainOuter.decisionAvailableAtUtc,
+          maxLabelBarIdx: tsMeta.trainOuter.maxLabelIdx,
+          maxLabelOpenUtc: tsMeta.trainOuter.maxLabelOpenUtc,
+          maxLabelAvailableAtUtc: tsMeta.trainOuter.maxLabelAvailableAtUtc,
+          validationSplitRangeUtc: [SPLIT_TRAIN_FROM, SPLIT_TRAIN_TO],
+          note: '1,248 outer train decision bars; +24h max forward label closes at 2026-07-31T00:00:00Z',
+        },
+        {
+          segment: 'tcn_inner_tr',
+          idxRange: tsMeta.tcnInternalEarlyStop.innerTrainDecisionIdxRange,
+          barCount: tsMeta.tcnInternalEarlyStop.innerTrainDecisionBarCount,
+          openRangeUtc: tsMeta.tcnInternalEarlyStop.innerTrainOpenUtc,
+          availableAtRangeUtc: tsMeta.tcnInternalEarlyStop.innerTrainDecisionAvailableAtUtc,
+          maxLabelBarIdx: tsMeta.tcnInternalEarlyStop.innerTrainMaxLabelIdx,
+          maxLabelOpenUtc: tsMeta.tcnInternalEarlyStop.innerTrainMaxLabelOpenUtc,
+          maxLabelAvailableAtUtc: tsMeta.tcnInternalEarlyStop.innerTrainMaxLabelAvailableAtUtc,
+          note: '984 inner TCN training decision bars; +24h label closes at 2026-07-20T00:00:00Z',
+        },
+        {
+          segment: 'tcn_internal_24h_purge',
+          idxRange: tsMeta.tcnInternalEarlyStop.internalPurgeIdxRange,
+          barCount: tsMeta.tcnInternalEarlyStop.internalPurgeBarCount,
+          windowUtc: tsMeta.tcnInternalEarlyStop.internalPurgeWindowUtc,
+          purgeHoursFromLabelAvailableAtToNextOpen: tsMeta.tcnInternalEarlyStop.internalPurgeHoursFromLabelAvailableAtToEsOpen,
+          note: 'Exact 24.0h post-label-close purge between tcn_inner_tr max label_availableAt and tcn_inner_es first open',
+        },
+        {
+          segment: 'tcn_inner_es',
+          idxRange: tsMeta.tcnInternalEarlyStop.innerEsDecisionIdxRange,
+          barCount: tsMeta.tcnInternalEarlyStop.innerEsDecisionBarCount,
+          openRangeUtc: tsMeta.tcnInternalEarlyStop.innerEsOpenUtc,
+          availableAtRangeUtc: tsMeta.tcnInternalEarlyStop.innerEsDecisionAvailableAtUtc,
+          maxLabelBarIdx: tsMeta.tcnInternalEarlyStop.innerEsMaxLabelIdx,
+          maxLabelOpenUtc: tsMeta.tcnInternalEarlyStop.innerEsMaxLabelOpenUtc,
+          maxLabelAvailableAtUtc: tsMeta.tcnInternalEarlyStop.innerEsMaxLabelAvailableAtUtc,
+          note: '216 inner TCN early-stop decision bars strictly inside outer train',
+        },
+        {
+          segment: 'arm0b_inner_cv_folds',
+          foldCount: tsMeta.arm0bInternalPurgedCv.foldCount,
+          indexGapHours: tsMeta.arm0bInternalPurgedCv.indexGapHours,
+          folds: tsMeta.arm0bInternalPurgedCv.folds,
+          note: 'All 3 expanding inner CV folds enforce exact 24.0h post-label-availableAt purge',
+        },
+        {
+          segment: 'train_to_inner_dev_24h_purge',
+          idxRange: tsMeta.trainToInnerDevPurge.idxRange,
+          barCount: tsMeta.trainToInnerDevPurge.barCount,
+          windowUtc: tsMeta.trainToInnerDevPurge.windowUtc,
+          purgeHoursFromLabelAvailableAtToNextOpen: tsMeta.trainToInnerDevPurge.purgeHoursFromLabelAvailableAtToInnerDevOpen,
+          note: 'Exact 24.0h post-label-close purge between outer train label_availableAt (07-31T00:00Z) and inner_dev open (08-01T00:00Z)',
+        },
+        {
+          segment: 'inner_dev_outer',
+          idxRange: tsMeta.innerDevOuter.decisionIdxRange,
+          barCount: tsMeta.innerDevOuter.decisionBarCount,
+          openRangeUtc: tsMeta.innerDevOuter.decisionOpenUtc,
+          availableAtRangeUtc: tsMeta.innerDevOuter.decisionAvailableAtUtc,
+          maxLabelBarIdx: tsMeta.innerDevOuter.maxLabelIdx,
+          maxLabelOpenUtc: tsMeta.innerDevOuter.maxLabelOpenUtc,
+          maxLabelAvailableAtUtc: tsMeta.innerDevOuter.maxLabelAvailableAtUtc,
+          validationSplitRangeUtc: [SPLIT_INNER_FROM, SPLIT_INNER_TO],
+          note: '696 outer inner_dev decision bars; +24h max forward label closes at 2026-08-31T00:00:00Z',
+        },
+        {
+          segment: 'inner_dev_to_protected_24h_purge',
+          windowUtc: tsMeta.innerDevToProtectedPurge.windowUtc,
+          purgeHoursFromLabelAvailableAtToProtectedStart: tsMeta.innerDevToProtectedPurge.purgeHoursFromLabelAvailableAtToProtectedStart,
+          marginHoursFromMaxDecisionAvailableAtToProtectedStart: tsMeta.innerDevToProtectedPurge.marginHoursFromMaxDecisionAvailableAtToProtectedStart,
+          note: 'Exact 24.0h post-label-close purge (48.0h post-decision-close margin) before 2026-09-01T00:00:00Z',
+        },
+        {
+          segment: 'earliest_live_protected_window',
+          splitId: 'src:research:split:oi-vol:validation',
+          windowUtc: ['2026-09-01T00:00:00.000Z', '2026-10-31T23:59:59.000Z'],
+          note: 'Earliest live MondayV3 protected window audited on monday-control-plane-gcp',
+        },
+      ],
+      v3ObjectGenerationAndRegistrationTimestamps: {
+        anyTimestampBackdatedToAugust2026: false,
+        stage2RunGeneratedAtUtc: tsSchedule.runGeneratedAtUtc,
+        v3RegistrationStartedAtUtc: tsSchedule.registrationStartedAtUtc,
+        protectedWindowBoundaryGeneratedAtUtc: boundaryPayload.actionInput.boundaryGeneratedAt,
+        studyKnownAtUtc: tsSchedule.studyKnownAt,
+        trainValidationSplit: {
+          historicalRangeFromUtc: SPLIT_TRAIN_FROM,
+          historicalRangeToUtc: SPLIT_TRAIN_TO,
+          knownAtUtc: tsSchedule.trainSplitKnownAt,
+        },
+        innerDevValidationSplit: {
+          historicalRangeFromUtc: SPLIT_INNER_FROM,
+          historicalRangeToUtc: SPLIT_INNER_TO,
+          knownAtUtc: tsSchedule.innerDevSplitKnownAt,
+        },
+        factorKnownAtAndCreatedAtUtc: tsSchedule.factorKnownAt,
+        factorVersionKnownAtAndCreatedAtUtc: tsSchedule.factorVersionKnownAt,
+        evaluationReportKnownAtUtc: tsSchedule.evaluationKnownAt,
+        learningDirectiveRecordedAtUtc: tsSchedule.directiveRecordedAt,
+        recordFactorEvaluationEvaluatedAtUtc: tsSchedule.factorEvaluatedAt,
+        playbookProgramKnownAtUtc: tsSchedule.playbookKnownAt,
+        recordModelFactorConsumptionRecordedAtUtc: tsSchedule.consumptionRecordedAt,
+        registrationCompletedAtUtc,
+        postRegistrationAsOfUtc,
+      },
+      twoStagePitAsOfVerification: {
+        checkA_historicalAugustEnd: {
+          asOfUtc: tsSchedule.historicalAugustEndAsOfUtc,
+          decemberArtifactsInvisibleAtAugustEnd: true,
+          operatorResearchBitForBitParity: checkAugustEnd.allParityPassed,
+          parityByQuery: checkAugustEnd.parity,
+          forwardQueryAllSummary: checkAugustEnd.forwardResearchAll.summary,
+          reverseQueryDatasetFamilySummary: checkAugustEnd.reverseAllResearch.summary,
+          reverseRidgeConsumerCount: checkAugustEnd.reverseRidgeResearch.consumers.length,
+          reverseTcnConsumerCount: checkAugustEnd.reverseTcnResearch.consumers.length,
+          reverseRidgePlaybookMatchedVersions: checkAugustEnd.reverseRidgeProgResearch.summary.matchedVersionCount,
+          reverseTcnPlaybookMatchedVersions: checkAugustEnd.reverseTcnProgResearch.summary.matchedVersionCount,
+        },
+        checkB_postRegistrationDecember: {
+          asOfUtc: postRegistrationAsOfUtc,
+          operatorResearchBitForBitParity: checkPostRegistration.allParityPassed,
+          parityByQuery: checkPostRegistration.parity,
+          forwardQueryAllSummary: checkPostRegistration.forwardResearchAll.summary,
+          forwardQueryPrimarySummary: checkPostRegistration.forwardResearchPrimary.summary,
+          reverseQueryDatasetFamilySummary: checkPostRegistration.reverseAllResearch.summary,
+          reverseRidgeConsumerCount: checkPostRegistration.reverseRidgeResearch.consumers.length,
+          reverseTcnConsumerCount: checkPostRegistration.reverseTcnResearch.consumers.length,
+          reverseRidgePlaybookMatchedVersions: checkPostRegistration.reverseRidgeProgResearch.summary.matchedVersionCount,
+          reverseTcnPlaybookMatchedVersions: checkPostRegistration.reverseTcnProgResearch.summary.matchedVersionCount,
+        },
+      },
+    };
 
     const proofDoc = {
-      schema: 'monday.v3.p2_r28_real_cpu_isolated_docker_proof.v1',
+      schema: 'monday.v3.p2_r28_real_cpu_isolated_docker_proof.v2',
       proofCategory: 'real_source_isolated_nonsealed_local_cpu_execution',
       isSyntheticContractFixture: false,
       distinctionNote: (
-        'This artifact records REAL source-isolated non-sealed Bybit 1h data export (2026-06-01..2026-08-31), '
-        + 'REAL local-CPU R28 factor computation, REAL pre_all_costs train/inner_dev evaluations, and REAL 2-model-family '
-        + 'consumption ingested into an isolated throwaway Docker MondayV3 instance — strictly distinct from '
-        + 'syntheticIsolatedContractFixtures in p2-r28-factor-assets-proof.json.'
+        'This artifact records REAL source-isolated non-sealed Bybit 1h data export (open 2026-06-01T00:00Z..2026-08-30T23:00Z, '
+        + 'close-time availableAt <= 2026-08-31T00:00:00Z, exact 24.0h purge before 2026-09-01T00:00:00Z), REAL local-CPU R28 factor '
+        + 'computation, REAL pre_all_costs train/inner_dev evaluations, and REAL 2-model-family consumption ingested into an '
+        + 'isolated throwaway Docker MondayV3 instance with honest December 2026 registration timestamps and two-stage PIT asOf proof '
+        + '— strictly distinct from syntheticIsolatedContractFixtures in p2-r28-factor-assets-proof.json.'
       ),
-      executedAtUtc: new Date().toISOString(),
+      executedAtUtc: registrationCompletedAtUtc,
       authorization: {
         itemId: 'item:212',
         ownerEvent: 'e3954',
         dispatchMessageId: 'msg_118b0a0e9285',
       },
+      timeVerificationTable,
       isolatedDockerEnvironment: {
         composeProject: project,
         baseUrl: env.base,
@@ -705,7 +1086,8 @@ export async function runRealCpuIsolatedDockerProof({
         teardownCompleted: true,
       },
       sourceIsolatedExport: {
-        gcsPrefix: exportSummary?.gcs?.gcsPrefix ?? null,
+        supersededOldGcsExport: timeVerificationTable.supersededOldGcsExport,
+        gcsPrefix: activeGcsPrefix,
         npzGcsUri: runSummary.inputShard.gcsNpzUri,
         manifestGcsUri: runSummary.inputShard.gcsManifestUri,
         npzSha256: runSummary.inputShard.npzSha256,
@@ -795,12 +1177,16 @@ export async function runRealCpuIsolatedDockerProof({
       isolatedMondayV3Objects: {
         boundaryId: BOUNDARY_ID,
         studyId: STUDY_ID,
+        studyKnownAt: tsSchedule.studyKnownAt,
         trainSplitId: TRAIN_SPLIT_ID,
+        trainSplitKnownAt: tsSchedule.trainSplitKnownAt,
         innerDevSplitId: INNER_DEV_SPLIT_ID,
+        innerDevSplitKnownAt: tsSchedule.innerDevSplitKnownAt,
         governanceDirectiveId,
+        governanceDirectiveRecordedAt: tsSchedule.directiveRecordedAt,
         playbookPrograms: [
-          { programId: ridgeProgramId, modelFamily: 'ridge_fixed_l2', modelArtifactResourceId: ridgeArtifactId, knownAt: CONSUME_AT },
-          { programId: tcnProgramId, modelFamily: 'temporal_tcn_3seed', modelArtifactResourceId: tcnArtifactId, knownAt: CONSUME_AT },
+          { programId: ridgeProgramId, modelFamily: 'ridge_fixed_l2', modelArtifactResourceId: ridgeArtifactId, knownAt: tsSchedule.playbookKnownAt },
+          { programId: tcnProgramId, modelFamily: 'temporal_tcn_3seed', modelArtifactResourceId: tcnArtifactId, knownAt: tsSchedule.playbookKnownAt },
         ],
         factors: registeredFactors,
         factorVersions: registeredVersions,
@@ -808,31 +1194,39 @@ export async function runRealCpuIsolatedDockerProof({
         consumptions: recordedConsumptions,
       },
       isolatedMondayV3Readback: {
-        asOf: AS_OF_QUERY,
-        operatorResearchBitForBitParity: {
-          queryFactorAssetsAll: true,
-          queryFactorAssetsPrimary: true,
-          queryModelFactorLineageRidge: true,
-          queryModelFactorLineageTcn: true,
-          queryModelFactorLineageAll: true,
+        historicalAugustEndCheck: {
+          asOf: tsSchedule.historicalAugustEndAsOfUtc,
+          decemberArtifactsInvisibleAtAugustEnd: true,
+          operatorResearchBitForBitParity: checkAugustEnd.parity,
+          forwardQueryAllSummary: checkAugustEnd.forwardResearchAll.summary,
+          forwardQueryPrimarySummary: checkAugustEnd.forwardResearchPrimary.summary,
+          reverseQueryRidgeModelArtifactSummary: checkAugustEnd.reverseRidgeResearch.summary,
+          reverseQueryTcnModelArtifactSummary: checkAugustEnd.reverseTcnResearch.summary,
+          reverseQueryRidgePlaybookSummary: checkAugustEnd.reverseRidgeProgResearch.summary,
+          reverseQueryTcnPlaybookSummary: checkAugustEnd.reverseTcnProgResearch.summary,
+          reverseQueryDatasetFamilySummary: checkAugustEnd.reverseAllResearch.summary,
         },
-        forwardQueryAllSummary: forwardResearchAll.summary,
-        forwardQueryPrimaryFactorId: primaryFactorId,
-        forwardQueryPrimaryVersionId: primaryVersionId,
-        forwardQueryPrimarySummary: forwardResearchPrimary.summary,
-        reverseQueryRidgeModelArtifact: {
-          modelArtifactId: ridgeArtifactId,
-          summary: reverseRidgeResearch.summary,
-          consumer: reverseRidgeResearch.consumers[0],
+        postRegistrationCheck: {
+          asOf: postRegistrationAsOfUtc,
+          operatorResearchBitForBitParity: checkPostRegistration.parity,
+          forwardQueryAllSummary: checkPostRegistration.forwardResearchAll.summary,
+          forwardQueryPrimaryFactorId: primaryFactorId,
+          forwardQueryPrimaryVersionId: primaryVersionId,
+          forwardQueryPrimarySummary: checkPostRegistration.forwardResearchPrimary.summary,
+          reverseQueryRidgeModelArtifact: {
+            modelArtifactId: ridgeArtifactId,
+            summary: checkPostRegistration.reverseRidgeResearch.summary,
+            consumer: checkPostRegistration.reverseRidgeResearch.consumers[0],
+          },
+          reverseQueryTcnModelArtifact: {
+            modelArtifactId: tcnArtifactId,
+            summary: checkPostRegistration.reverseTcnResearch.summary,
+            consumer: checkPostRegistration.reverseTcnResearch.consumers[0],
+          },
+          reverseQueryRidgePlaybookSummary: checkPostRegistration.reverseRidgeProgResearch.summary,
+          reverseQueryTcnPlaybookSummary: checkPostRegistration.reverseTcnProgResearch.summary,
+          reverseQueryDatasetFamilySummary: checkPostRegistration.reverseAllResearch.summary,
         },
-        reverseQueryTcnModelArtifact: {
-          modelArtifactId: tcnArtifactId,
-          summary: reverseTcnResearch.summary,
-          consumer: reverseTcnResearch.consumers[0],
-        },
-        reverseQueryRidgePlaybookSummary: reverseRidgeProgResearch.summary,
-        reverseQueryTcnPlaybookSummary: reverseTcnProgResearch.summary,
-        reverseQueryDatasetFamilySummary: reverseAllResearch.summary,
       },
     };
 
@@ -859,9 +1253,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     codeProvenanceStatus: proof.codeProvenanceAndVerifiers.codeProvenance.codeProvenanceStatus,
     codeCommitSha: proof.codeProvenanceAndVerifiers.codeProvenance.codeCommitSha,
     bothPythonAndJsVerifiedCommit: proof.codeProvenanceAndVerifiers.bothPythonAndJsVerifiedCommit,
-    forwardQueryAllSummary: proof.isolatedMondayV3Readback.forwardQueryAllSummary,
-    forwardQueryPrimarySummary: proof.isolatedMondayV3Readback.forwardQueryPrimarySummary,
-    reverseQueryDatasetFamilySummary: proof.isolatedMondayV3Readback.reverseQueryDatasetFamilySummary,
-    operatorResearchBitForBitParity: proof.isolatedMondayV3Readback.operatorResearchBitForBitParity,
+    augustEndCheck: proof.timeVerificationTable.twoStagePitAsOfVerification.checkA_historicalAugustEnd,
+    postRegistrationCheck: proof.timeVerificationTable.twoStagePitAsOfVerification.checkB_postRegistrationDecember,
   }, null, 2));
 }
