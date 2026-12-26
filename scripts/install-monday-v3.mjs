@@ -238,6 +238,19 @@ export function loadBuiltMondayV3Package(packageDir = DEFAULT_V3_PACKAGE_DIR) {
   if (ontologyPackage.digest !== model.digest || manifest.definitionDigest !== model.digest) {
     throw new Error(`Ontology definition digest mismatch: manifest=${manifest.definitionDigest} package=${ontologyPackage.digest} compiled=${model.digest}`);
   }
+  for (const [fnName, allowedPrincipals] of Object.entries(roles.restrictedFunctions ?? {})) {
+    if (!model.functions.has(fnName)) {
+      throw new Error(`roles.json restrictedFunctions names an unknown function: ${fnName}`);
+    }
+    if (!Array.isArray(allowedPrincipals) || allowedPrincipals.length === 0) {
+      throw new Error(`roles.json restrictedFunctions[${fnName}] must be a non-empty principal allowlist`);
+    }
+    for (const pName of allowedPrincipals) {
+      if (!roles.principals?.[pName]) {
+        throw new Error(`roles.json restrictedFunctions[${fnName}] names an unknown principal: ${pName}`);
+      }
+    }
+  }
 
   return {
     packageDir: dir,

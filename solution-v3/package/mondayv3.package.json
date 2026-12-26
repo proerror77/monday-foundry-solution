@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.10.0",
-  "digest": "8338d6f107537c347fee9a81ff955bd4ca056524c3ccdab0ae0373c41ce6f915",
+  "digest": "09302fb64b1bde3767ba36589ca074f39059ef531a2a107c661fa963d2726fe0",
   "document": {
     "id": "MondayV3",
     "version": "3.10.0",
@@ -18687,7 +18687,8 @@
             "ValidationSplit",
             "Study",
             "EvaluationReport",
-            "LearningDirective"
+            "LearningDirective",
+            "PlaybookProgram"
           ]
         }
       },
@@ -25736,7 +25737,8 @@
             "FactorVersion",
             "FactorFactoryRun",
             "EvaluationReport",
-            "LearningDirective"
+            "LearningDirective",
+            "PlaybookProgram"
           ]
         }
       }

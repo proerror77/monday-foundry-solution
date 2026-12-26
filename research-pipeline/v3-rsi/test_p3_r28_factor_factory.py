@@ -225,7 +225,7 @@ class TestP3R28FactorFactory(unittest.TestCase):
         self.assertLessEqual(qs[0], 0.01)
         self.assertGreater(qs[1], 0.10)
 
-        # Planted causal signal shard -> candidate clears all gates and lands in pending_independent_review (NEVER auto-promoted!)
+            # Planted causal signal shard -> candidate clears all gates and lands in pending_independent_review (NEVER auto-promoted!)
         with tempfile.TemporaryDirectory() as td:
             td_path = Path(td)
             planted_npz = _write_synthetic_shard_npz(td_path / "planted.npz", nhour=640, plant_strong_premium_edge=True)
@@ -238,6 +238,44 @@ class TestP3R28FactorFactory(unittest.TestCase):
             for c in res["compactCandidateLedger"]:
                 self.assertFalse(c["autoPromoted"])
                 self.assertNotIn(c["outcome"], ("approved_for_production", "promoted"))
+
+    def test_round1_remediations_prior_floor_and_declared_code_commit_sha(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            npz_path = _write_synthetic_shard_npz(td_path / "synth_r1.npz", nhour=600)
+
+            # [P1-2] prior_cumulative_trials_override < 32 floor MUST raise ValueError (never silently clamp)
+            with self.assertRaisesRegex(ValueError, "below pre-registered historical floor 32"):
+                run_p3_r28_factor_factory(
+                    readback_npz_path=npz_path,
+                    output_dir=td_path / "out_bad_floor",
+                    prior_cumulative_trials_override=0,
+                    allow_synthetic_test_shard=True,
+                )
+            with self.assertRaisesRegex(ValueError, "below pre-registered historical floor 32"):
+                run_p3_r28_factor_factory(
+                    readback_npz_path=npz_path,
+                    output_dir=td_path / "out_bad_floor_31",
+                    prior_cumulative_trials_override=31,
+                    allow_synthetic_test_shard=True,
+                )
+
+            # [P2-1] Invalid or non-existent --declared-code-commit-sha MUST fail closed with ValueError
+            with self.assertRaisesRegex(ValueError, "Declared code commit SHA failed cryptographic verification"):
+                run_p3_r28_factor_factory(
+                    readback_npz_path=npz_path,
+                    output_dir=td_path / "out_bad_sha",
+                    declared_code_commit_sha="f" * 40,
+                    allow_synthetic_test_shard=True,
+                )
+            # Ancestor commit (origin/main base) where run_p3_r28_factor_factory.py did NOT match current bytes MUST also fail closed!
+            with self.assertRaisesRegex(ValueError, "Declared code commit SHA failed cryptographic verification"):
+                run_p3_r28_factor_factory(
+                    readback_npz_path=npz_path,
+                    output_dir=td_path / "out_old_ancestor_sha",
+                    declared_code_commit_sha="7bc21e0b3766dfabad87dff95f0656f561433ba7",
+                    allow_synthetic_test_shard=True,
+                )
 
 
 if __name__ == "__main__":

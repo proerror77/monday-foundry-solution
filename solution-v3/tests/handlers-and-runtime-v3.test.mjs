@@ -9945,7 +9945,7 @@ test('P3 Automated Factor Factory: CanRecordFactorFactoryRun, CanReviewFactorCan
   const EVAL_FAIL_ID = 'src:eval:p3-unit-cand-fail';
   const DIR_FAIL_ID = 'gov:dir:p3-unit-factory-discipline';
 
-  const RULES_DIGEST = 'e'.repeat(64);
+  const RULES_DIGEST = 'e22037f158cd6fde1741b22c7b72088dd342d18d70988cb991d3b9481181c892';
   const SHARD_DIGEST = 'ab8290ad87b251ad3ad3adec840b4511794772938a7376db4c6be8fa9efb3ba1';
   const MONOLITHIC_FORBIDDEN_DIGEST = '955cf242620bc18fe600392940ec04f72b0c7d9cd1fb46d7d59138a967d76e03';
   const SHA_CODE = '1'.repeat(64);
@@ -10085,10 +10085,13 @@ test('P3 Automated Factor Factory: CanRecordFactorFactoryRun, CanReviewFactorCan
   const opsUnauthCtx = { ...g.context('trading-operations-agent'), principal: { role: 'trading-operations-agent', owner: 'trading-operations-agent' } };
 
   // Register 2 candidate Factors & FactorVersions
-  const fCandPass = buildR28FactorPayload(rawPremDiff, {
-    factorId: 'gov:factor:r28_xs_perp:p3_cand_pass',
-    knownAt: T_FACTOR,
-  });
+  const fCandPass = {
+    ...buildR28FactorPayload(rawPremDiff, {
+      factorId: 'gov:factor:r28_xs_perp:p3_cand_pass',
+      knownAt: T_FACTOR,
+    }),
+    canonicalSlug: 'p3_cand_pass',
+  };
   const fvCandPass = buildR28FactorVersionPayload(rawPremDiff, {
     factorId: fCandPass.factorId,
     factorVersionId: 'gov:factor-version:p3_cand_pass:1.0.0',
@@ -10100,10 +10103,13 @@ test('P3 Automated Factor Factory: CanRecordFactorFactoryRun, CanReviewFactorCan
     featureMatrixDigest: SHA_MAT_A,
     knownAt: T_VERSION,
   });
-  const fCandFail = buildR28FactorPayload(rawRet4h, {
-    factorId: 'gov:factor:r28_xs_perp:p3_cand_fail',
-    knownAt: T_FACTOR,
-  });
+  const fCandFail = {
+    ...buildR28FactorPayload(rawRet4h, {
+      factorId: 'gov:factor:r28_xs_perp:p3_cand_fail',
+      knownAt: T_FACTOR,
+    }),
+    canonicalSlug: 'p3_cand_fail',
+  };
   const fvCandFail = buildR28FactorVersionPayload(rawRet4h, {
     factorId: fCandFail.factorId,
     factorVersionId: 'gov:factor-version:p3_cand_fail:1.0.0',
@@ -10318,4 +10324,316 @@ test('P3 Automated Factor Factory: CanRecordFactorFactoryRun, CanReviewFactorCan
   assert.equal(qPostRes.retainedFalsifiedVersions.length, 1);
   assert.equal(qPostRes.retainedFalsifiedVersions[0].factorVersionId, fvCandFail.factorVersionId);
   assert.equal(qPostRes.preservedNegativeModelBaselines.length, 2);
+  assert.equal(qPostRes.boundaryProtectionVerified, true);
+
+  // =========================================================================
+  // 5. Round-1 Blind Review Regressions: P0-1, P0-2, P0-3, P0-4, P1-1, P1-2, P1-3
+  // =========================================================================
+
+  // [P1-1] Omitted principal, arbitrary 64-hex principal without live access, and unauthorized QueryFactorFactoryStatus roles fail closed
+  assert.equal(await guards.CanRecordFactorFactoryRun(run1Input, { objects: g.objects }), false, 'P1-1: omitted principal on CanRecordFactorFactoryRun must fail closed');
+  assert.equal(await guards.CanReviewFactorCandidateAdmission(reviewPassInput, { objects: g.objects }), false, 'P1-1: omitted principal on CanReviewFactorCandidateAdmission must fail closed');
+  assert.equal(await guards.CanRecordFactorFactoryRun(run1Input, { objects: g.objects, principal: { owner: 'a'.repeat(64) } }), false, 'P1-1: arbitrary 64-hex owner without live access must fail closed');
+  assert.equal(await guards.CanReviewFactorCandidateAdmission(reviewPassInput, { objects: g.objects, principal: { owner: 'b'.repeat(64) } }), false, 'P1-1: arbitrary 64-hex owner on review guard must fail closed');
+  for (const unauthRole of ['trading-operations-agent', 'market-intelligence-agent', 'portfolio-risk-agent', 'strategy-deployment-agent']) {
+    await assert.rejects(
+      () => queries.QueryFactorFactoryStatus(
+        { asOf: T_POST, datasetFamily: R28_DATASET_FAMILY },
+        { objects: g.objects, principal: { role: unauthRole, owner: unauthRole } },
+      ),
+      (err) => err.status === 403 && err.code === 'FORBIDDEN',
+      `P1-1: ${unauthRole} must be denied 403 on QueryFactorFactoryStatus`,
+    );
+  }
+  await assert.rejects(
+    () => queries.QueryFactorFactoryStatus({ asOf: T_POST, datasetFamily: R28_DATASET_FAMILY }, { objects: g.objects }),
+    (err) => err.status === 403,
+    'P1-1: omitted principal on QueryFactorFactoryStatus must fail closed 403',
+  );
+
+  // [P1-2] Unauthorized shard digest, arbitrary frozenRulesDigest, and priorCumulativeTrials < 32 floor reset on R28 fail closed
+  assert.equal(await guards.CanRecordFactorFactoryRun({ ...run2Input, factoryRunId: 'gov:factor-factory-run:p12-bad-shard', sourceShardDigest: '8'.repeat(64) }, researchCtx), false, 'P1-2: unauthorized R28 shard digest rejected');
+  assert.equal(await guards.CanRecordFactorFactoryRun({ ...run2Input, factoryRunId: 'gov:factor-factory-run:p12-bad-rules', frozenRulesDigest: 'e'.repeat(64) }, researchCtx), false, 'P1-2: arbitrary frozenRulesDigest on R28 rejected');
+  assert.equal(await guards.CanRecordFactorFactoryRun({
+    ...run1Input,
+    factoryRunId: 'gov:factor-factory-run:p12-floor-reset',
+    priorCumulativeTrials: 0,
+    cumulativeTrialsDenominator: 2,
+  }, researchCtx), false, 'P1-2: priorCumulativeTrials < 32 floor reset on R28 rejected');
+
+  // [P0-1] Direct promotion bypass via P2 RecordFactorEvaluation(..., { lifecycleState: 'evaluated_supported' }) on factory candidate fails closed!
+  assert.equal(
+    await guards.CanRecordFactorEvaluation({
+      factorVersion: { type: 'FactorVersion', id: fvCandPass.factorVersionId },
+      evaluationReport: { type: 'EvaluationReport', id: EVAL_PASS_ID },
+      lifecycleState: 'evaluated_supported',
+      evaluatedAt: '2026-12-26T05:00:09.000Z',
+    }, evalCtx),
+    false,
+    'P0-1: evaluator cannot promote pending_independent_review factory candidate via RecordFactorEvaluation',
+  );
+  assert.equal(
+    await guards.CanRecordFactorEvaluation({
+      factorVersion: { type: 'FactorVersion', id: fvCandPass.factorVersionId },
+      evaluationReport: { type: 'EvaluationReport', id: EVAL_PASS_ID },
+      lifecycleState: 'evaluated_supported',
+      evaluatedAt: '2026-12-26T05:00:09.000Z',
+    }, opCtx),
+    false,
+    'P0-1: operator cannot promote factory candidate via RecordFactorEvaluation',
+  );
+
+  // [P0-2] Holdout-attestation forgery probes (unrelated study, marked SEALED_HOLDOUT program, future knownAt, retroactive consumption > attestedAt) ALL fail closed,
+  // while a genuine unmarked same-study pre-attestation-consumed PlaybookProgram passes!
+  const STUDY_OTHER = 'gov:study:p3-unit-unrelated-study-b';
+  await g.objects.create({ type: 'Study', id: STUDY_OTHER }, {
+    studyId: STUDY_OTHER,
+    title: 'Unrelated Study B',
+    owner: 'research-agent',
+    paradigm: 'trend_alpha',
+    hypothesisAxis: 'representation',
+    datasetFamily: R28_DATASET_FAMILY,
+    knownAt: T_STUDY,
+  });
+  await g.objects.create({ type: 'PlaybookProgram', id: 'gov:prog:p02-unrelated-study' }, {
+    programId: 'gov:prog:p02-unrelated-study',
+    title: 'Unrelated Study Attested Program',
+    studyRef: STUDY_OTHER,
+    archetype: 'TargetExposure',
+    paradigm: 'trend_alpha',
+    objective: 'Clean objective',
+    codeDigest: SHA_CODE,
+    sealedEvaluationConclusion: 'meets_objectives',
+    sealedEvaluationHash: 'a'.repeat(64),
+    sealedEvaluationAttestedAt: '2026-12-26T05:00:07.500Z',
+    knownAt: '2026-12-26T05:00:04.000Z',
+  });
+  await g.objects.create({ type: 'PlaybookProgram', id: 'gov:prog:p02-marked-sealed' }, {
+    programId: 'gov:prog:p02-marked-sealed',
+    title: 'Marked Forged Program',
+    studyRef: STUDY_ID,
+    archetype: 'TargetExposure',
+    paradigm: 'trend_alpha',
+    objective: 'Clean objective',
+    codeDigest: SHA_CODE,
+    sealedEvaluationConclusion: 'meets_objectives',
+    sealedEvaluationHash: 'a'.repeat(64),
+    sealedEvaluationAttestedAt: '2026-12-26T05:00:07.500Z',
+    knownAt: '2026-12-26T05:00:04.000Z',
+    markings: ['SEALED_HOLDOUT'],
+    dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
+  });
+  await g.objects.create({ type: 'PlaybookProgram', id: 'gov:prog:p02-future-known' }, {
+    programId: 'gov:prog:p02-future-known',
+    title: 'Future Known Program',
+    studyRef: STUDY_ID,
+    archetype: 'TargetExposure',
+    paradigm: 'trend_alpha',
+    objective: 'Clean objective',
+    codeDigest: SHA_CODE,
+    sealedEvaluationConclusion: 'meets_objectives',
+    sealedEvaluationHash: 'a'.repeat(64),
+    sealedEvaluationAttestedAt: '2026-12-26T05:00:07.500Z',
+    knownAt: '2026-12-26T05:05:00.000Z', // > attestedAt!
+  });
+  await g.objects.create({ type: 'PlaybookProgram', id: 'gov:prog:p02-retro-consumed' }, {
+    programId: 'gov:prog:p02-retro-consumed',
+    title: 'Retroactively Consumed Program',
+    studyRef: STUDY_ID,
+    archetype: 'TargetExposure',
+    paradigm: 'trend_alpha',
+    objective: 'Clean objective',
+    codeDigest: SHA_CODE,
+    sealedEvaluationConclusion: 'meets_objectives',
+    sealedEvaluationHash: 'a'.repeat(64),
+    sealedEvaluationAttestedAt: '2026-12-26T05:00:07.500Z',
+    knownAt: '2026-12-26T05:00:04.000Z',
+  });
+  await g.objects.create({ type: 'PlaybookProgram', id: 'gov:prog:p02-valid-same-study' }, {
+    programId: 'gov:prog:p02-valid-same-study',
+    title: 'Valid Same-Study Pre-Attestation Consumed Program',
+    studyRef: STUDY_ID,
+    archetype: 'TargetExposure',
+    paradigm: 'trend_alpha',
+    objective: 'Valid R28 factor holdout verification program',
+    codeDigest: SHA_CODE,
+    sealedEvaluationConclusion: 'meets_objectives',
+    sealedEvaluationHash: 'f'.repeat(64),
+    sealedEvaluationAttestedAt: '2026-12-26T05:00:09.000Z',
+    knownAt: '2026-12-26T05:00:04.000Z',
+  });
+
+  // Seed consumption ledger entries for fvCandPass to test all 4 forgery vectors + 1 valid promotion on a second run
+  const fvPassStored = g.records.get(`FactorVersion:${fvCandPass.factorVersionId}`).properties;
+  fvPassStored.consumptionLedgerJson = JSON.stringify([
+    { consumerKind: 'PlaybookProgram', consumerId: 'c-unrel', playbookProgramRef: 'gov:prog:p02-unrelated-study', modelFamily: 'ridge', datasetFamily: R28_DATASET_FAMILY, recordedAt: '2026-12-26T05:00:04.500Z' },
+    { consumerKind: 'PlaybookProgram', consumerId: 'c-marked', playbookProgramRef: 'gov:prog:p02-marked-sealed', modelFamily: 'ridge', datasetFamily: R28_DATASET_FAMILY, recordedAt: '2026-12-26T05:00:04.500Z' },
+    { consumerKind: 'PlaybookProgram', consumerId: 'c-fut', playbookProgramRef: 'gov:prog:p02-future-known', modelFamily: 'ridge', datasetFamily: R28_DATASET_FAMILY, recordedAt: '2026-12-26T05:00:04.500Z' },
+    { consumerKind: 'PlaybookProgram', consumerId: 'c-retro', playbookProgramRef: 'gov:prog:p02-retro-consumed', modelFamily: 'ridge', datasetFamily: R28_DATASET_FAMILY, recordedAt: '2026-12-26T05:00:08.500Z' }, // > attestedAt(07.500Z)!
+    { consumerKind: 'PlaybookProgram', consumerId: 'c-valid', playbookProgramRef: 'gov:prog:p02-valid-same-study', studyRef: STUDY_ID, modelFamily: 'ridge', datasetFamily: R28_DATASET_FAMILY, recordedAt: '2026-12-26T05:00:04.500Z' },
+  ]);
+
+  const run3Input = {
+    ...run1Input,
+    factoryRunId: 'gov:factor-factory-run:p3-unit-run-3-promo-check',
+    priorCumulativeTrials: 35,
+    newEvaluatedTrials: 2,
+    cumulativeTrialsDenominator: 37,
+    startedAt: '2026-12-26T05:00:07.100Z',
+    completedAt: '2026-12-26T05:00:07.300Z',
+    knownAt: '2026-12-26T05:00:07.400Z',
+  };
+  await edits.RecordFactorFactoryRun(run3Input, researchCtx);
+
+  const basePromoReview = {
+    ...reviewPassInput,
+    factoryRun: { type: 'FactorFactoryRun', id: run3Input.factoryRunId },
+    outcome: 'approved_for_production',
+    cumulativeTrialsDenominator: 37,
+    reviewedAt: '2026-12-26T05:00:09.500Z',
+  };
+  assert.equal(await guards.CanReviewFactorCandidateAdmission({
+    ...basePromoReview,
+    independentAttestedProgram: { type: 'PlaybookProgram', id: 'gov:prog:p02-unrelated-study' },
+  }, evalCtx), false, 'P0-2(b): unrelated-study PlaybookProgram rejected');
+  g.markedRowsRead.length = 0;
+  assert.equal(await guards.CanReviewFactorCandidateAdmission({
+    ...basePromoReview,
+    independentAttestedProgram: { type: 'PlaybookProgram', id: 'gov:prog:p02-marked-sealed' },
+  }, opCtx), false, 'P0-2(c): marked SEALED_HOLDOUT PlaybookProgram rejected with zero MAC taint');
+  assert.deepEqual(g.markedRowsRead, [], 'P0-2(c): marked PlaybookProgram excluded in SQL before read');
+  assert.equal(await guards.CanReviewFactorCandidateAdmission({
+    ...basePromoReview,
+    independentAttestedProgram: { type: 'PlaybookProgram', id: 'gov:prog:p02-future-known' },
+  }, evalCtx), false, 'P0-2(d): future-known PlaybookProgram rejected');
+  assert.equal(await guards.CanReviewFactorCandidateAdmission({
+    ...basePromoReview,
+    independentAttestedProgram: { type: 'PlaybookProgram', id: 'gov:prog:p02-retro-consumed' },
+  }, evalCtx), false, 'P0-2(d): retroactively linked consumption (recordedAt > attestedAt) rejected');
+  assert.equal(await guards.CanReviewFactorCandidateAdmission({
+    ...basePromoReview,
+    independentAttestedProgram: { type: 'PlaybookProgram', id: 'gov:prog:p02-valid-same-study' },
+  }, evalCtx), true, 'P0-2 positive: unmarked same-study pre-attestation-consumed PlaybookProgram passes');
+
+  // [P1-3] Cross-study candidate, unlisted candidate, wrong splitRef, wrong denominator, and sub-threshold metrics ALL fail closed!
+  const fUnlisted = {
+    ...buildR28FactorPayload(rawRet4h, {
+      factorId: 'gov:factor:r28_xs_perp:p3_unlisted_cand',
+      knownAt: T_FACTOR,
+    }),
+    canonicalSlug: 'p3_unlisted_cand',
+  };
+  const fvUnlisted = buildR28FactorVersionPayload(rawRet4h, {
+    factorId: fUnlisted.factorId,
+    factorVersionId: 'gov:factor-version:p3_unlisted_cand:1.0.0',
+    version: '1.0.0',
+    splitRef: INNER_DEV_SPLIT_ID,
+    studyRef: STUDY_ID,
+    codeDigest: SHA_CODE,
+    featureMatrixRef: 'foundry://artifacts/r28/p3/unlisted.npz',
+    featureMatrixDigest: '4'.repeat(64),
+    knownAt: T_VERSION,
+  });
+  await edits.RegisterFactor(fUnlisted, researchCtx);
+  await edits.RegisterFactorVersion(fvUnlisted, researchCtx);
+
+  assert.equal(await guards.CanReviewFactorCandidateAdmission({
+    ...reviewPassInput,
+    factoryRun: { type: 'FactorFactoryRun', id: run3Input.factoryRunId },
+    factorVersion: { type: 'FactorVersion', id: fvUnlisted.factorVersionId },
+    cumulativeTrialsDenominator: 37,
+  }, evalCtx), false, 'P1-3: unlisted candidate not in factoryRun.candidateLedgerJson rejected');
+  assert.equal(await guards.CanReviewFactorCandidateAdmission({
+    ...reviewPassInput,
+    factoryRun: { type: 'FactorFactoryRun', id: run3Input.factoryRunId },
+    cumulativeTrialsDenominator: 38,
+  }, evalCtx), false, 'P1-3: denominator !== factoryRun.cumulativeTrialsDenominator rejected');
+  assert.equal(await guards.CanReviewFactorCandidateAdmission({
+    ...reviewPassInput,
+    factoryRun: { type: 'FactorFactoryRun', id: run3Input.factoryRunId },
+    cumulativeTrialsDenominator: 37,
+    deflatedSharpeRatio: 0.94,
+  }, evalCtx), false, 'P1-3: DSR < 0.95 rejected');
+  assert.equal(await guards.CanReviewFactorCandidateAdmission({
+    ...reviewPassInput,
+    factoryRun: { type: 'FactorFactoryRun', id: run3Input.factoryRunId },
+    cumulativeTrialsDenominator: 37,
+    bhFdrQValue: 0.11,
+  }, evalCtx), false, 'P1-3: BH q-value > 0.10 rejected');
+  assert.equal(await guards.CanReviewFactorCandidateAdmission({
+    ...reviewPassInput,
+    factoryRun: { type: 'FactorFactoryRun', id: run3Input.factoryRunId },
+    cumulativeTrialsDenominator: 37,
+    incrementalValueJson: JSON.stringify({ fitSplit: 'train', evaluateSplit: 'inner_dev', baselineFactorCount: 26, incrementalRankIc24h: 0.005, incrementalNetReturnBps6bp: 90 }),
+  }, evalCtx), false, 'P1-3: incrementalRankIc24h <= 0.005 rejected');
+  assert.equal(await guards.CanReviewFactorCandidateAdmission({
+    ...reviewPassInput,
+    factoryRun: { type: 'FactorFactoryRun', id: run3Input.factoryRunId },
+    cumulativeTrialsDenominator: 37,
+    incrementalValueJson: JSON.stringify({ fitSplit: 'train', evaluateSplit: 'inner_dev', baselineFactorCount: 26, incrementalRankIc24h: 0.02, incrementalNetReturnBps6bp: 0 }),
+  }, evalCtx), false, 'P1-3: incrementalNetReturnBps6bp <= 0 rejected');
+
+  const passEvalProps = (await g.objects.read({ type: 'EvaluationReport', id: EVAL_PASS_ID })).properties;
+  await g.objects.create({ type: 'EvaluationReport', id: 'src:eval:p13-low-sharpe' }, {
+    ...passEvalProps,
+    reportId: 'src:eval:p13-low-sharpe',
+    metrics: { ...passEvalProps.metrics, sharpe: 1.49 },
+  });
+  assert.equal(await guards.CanReviewFactorCandidateAdmission({
+    ...reviewPassInput,
+    factoryRun: { type: 'FactorFactoryRun', id: run3Input.factoryRunId },
+    evaluationReport: { type: 'EvaluationReport', id: 'src:eval:p13-low-sharpe' },
+    cumulativeTrialsDenominator: 37,
+  }, evalCtx), false, 'P1-3: sharpe < 1.5 rejected');
+
+  // [P0-3] Write-side & Read-side PIT time-travel prevention:
+  // (a) Write-side rejects reviewedAt < factoryRun.knownAt, < report.knownAt, and < directive.recordedAt
+  assert.equal(await guards.CanReviewFactorCandidateAdmission({
+    ...reviewFailInput,
+    factoryRun: { type: 'FactorFactoryRun', id: run3Input.factoryRunId },
+    cumulativeTrialsDenominator: 37,
+    reviewedAt: '2026-12-26T05:00:07.350Z', // > completedAt(07.300Z) but < knownAt(07.400Z)!
+  }, evalCtx), false, 'P0-3 write-side: reviewedAt < factoryRun.knownAt rejected');
+  // (b) Read-side defense-in-depth: even if storage held a statusLedgerJson entry referencing a future-known factoryRunRef,
+  //     QueryFactorAssets at t0 < futureRun.knownAt MUST NOT leak falsified_retained!
+  const fPitCheck = {
+    ...buildR28FactorPayload(rawRet4h, {
+      factorId: 'gov:factor:r28_xs_perp:p03_pit_read_guard',
+      knownAt: T_FACTOR,
+    }),
+    canonicalSlug: 'p03_pit_read_guard',
+  };
+  await edits.RegisterFactor(fPitCheck, researchCtx);
+  g.records.get(`Factor:${fPitCheck.factorId}`).properties.statusLedgerJson = JSON.stringify([
+    {
+      status: 'falsified_retained',
+      reason: 'Future factory run must not leak before its knownAt',
+      factoryRunRef: 'gov:factor-factory-run:future-unknown-at-t0',
+      updatedAt: '2026-12-26T05:00:04.000Z',
+    },
+  ]);
+  const pitAssetsAtT0 = await queries.QueryFactorAssets({
+    asOf: '2026-12-26T05:00:04.500Z',
+    factorId: fPitCheck.factorId,
+  }, researchCtx);
+  assert.equal(pitAssetsAtT0.factors[0].status, 'active', 'P0-3 read-side: statusLedgerJson entry with non-PIT-permitted factoryRunRef excluded');
+  assert.equal(pitAssetsAtT0.factors[0].falsifiedReason, undefined);
+
+  // [P0-4] Expired or missing ProtectedWindowBoundary in QueryFactorFactoryStatus MUST fail closed with 409 Conflict (never 200 zeroed floor!)
+  await assert.rejects(
+    () => queries.QueryFactorFactoryStatus({ asOf: T_POST, datasetFamily: 'monday.missing_boundary_family.v1' }, researchCtx),
+    (err) => err.status === 409 && err.code === 'CONFLICT',
+    'P0-4: missing ProtectedWindowBoundary family throws 409 Conflict',
+  );
+  // Expire the R28 boundary against wall clock and verify 409 Conflict!
+  const boundaryStored = g.records.get(`ValidationSplit:${boundary.validationSplitProperties.splitId}`);
+  const boundaryProps = boundaryStored.properties ?? boundaryStored;
+  const origExpires = boundaryProps.boundaryExpiresAt;
+  boundaryProps.boundaryExpiresAt = '2026-01-01T00:00:00.000Z';
+  await assert.rejects(
+    () => queries.QueryFactorFactoryStatus({ asOf: T_POST, datasetFamily: R28_DATASET_FAMILY }, researchCtx),
+    (err) => err.status === 409 && err.code === 'CONFLICT',
+    'P0-4: expired ProtectedWindowBoundary throws 409 Conflict instead of returning 200 with zeroed N_cumulative',
+  );
+  boundaryProps.boundaryExpiresAt = origExpires;
 });

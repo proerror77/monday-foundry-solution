@@ -2498,6 +2498,20 @@ const FORBIDDEN_MONOLITHIC_SHARD_DIGESTS = new Set([
   '955cf242620bc18fe600392940ec04f72b0c7d9cd1fb46d7d59138a967d76e03',
 ]);
 
+const R28_DATASET_FAMILY_CONTRACT = 'monday.bybit_1h_oi_funding_183d.v1';
+const R28_FACTOR_FAMILY_CONTRACT = 'r28_xs_perp';
+const R28_AUTHORIZED_SHARD_SHA256 = 'ab8290ad87b251ad3ad3adec840b4511794772938a7376db4c6be8fa9efb3ba1';
+const R28_FROZEN_FACTORY_RULES_SHA256 = 'e22037f158cd6fde1741b22c7b72088dd342d18d70988cb991d3b9481181c892';
+const R28_PRIOR_CUMULATIVE_TRIALS_FLOOR = 32;
+const R28_FACTORY_PASSING_GATES = Object.freeze({
+  minNetReturnBps6bp: 0,
+  minSharpeNet6bp: 1.5,
+  minDeflatedSharpeRatioProb: 0.95,
+  maxBhFdrQValue: 0.10,
+  minIncrementalRankIc24h: 0.005,
+  minIncrementalNetReturnBps6bp: 0,
+});
+
 const FACTOR_CONSUMER_KINDS = new Set([
   'TrainingRun',
   'ModelArtifact',
@@ -3347,6 +3361,34 @@ function isValidStrictIsoUtcGuard(raw) {
   return Number.isFinite(Date.parse(trimmed));
 }
 
+function hasMarkingsPropertyGuard(objects, typeName) {
+  if (!objects?.model?.object) return true;
+  return Boolean(objects.model.object(typeName)?.properties?.markings);
+}
+
+function isAuthorizedP3ActionGuardPrincipal(principal, objects, allowedRoles, requiredLiveAction) {
+  if (!principal || typeof principal !== 'object' || Array.isArray(principal)) return false;
+  const access = objects?.access;
+  const modelId = objects?.model?.document?.id;
+  const hasLiveAccess = typeof access?.allows === 'function' && typeof modelId === 'string' && modelId.length > 0;
+  if (hasLiveAccess) {
+    const actionResource = `${modelId}/action/${requiredLiveAction}`;
+    if (!access.allows({ ontology: modelId, permission: 'apply_action', resource: actionResource })) {
+      return false;
+    }
+  }
+  if (typeof principal.role === 'string' && principal.role.trim()) {
+    return allowedRoles.has(principal.role.trim().toLowerCase());
+  }
+  if (typeof principal.subject === 'string' && principal.subject.trim()) {
+    return allowedRoles.has(principal.subject.trim().toLowerCase());
+  }
+  const ownerId = String(principal.actorOwner ?? principal.owner ?? '').trim();
+  if (!ownerId || ownerId.startsWith('org:')) return false;
+  if (hasLiveAccess) return true;
+  return allowedRoles.has(ownerId.toLowerCase());
+}
+
 const REVIEWABLE_TYPES = new Set([
   'VenueApiSurface', 'VenueApiChangeNotice',
   'MarketRegime', 'TransferCorridor', 'Opportunity', 'PlaybookProgram', 'TradingMandate', 'Portfolio', 'MarginAccount',
@@ -3498,6 +3540,10 @@ const HISTORICAL_CONTAMINATED_WINDOWS_GUARD = [
 const QUARANTINED_DIRECTIVE_IDS_GUARD = new Set([
   'gov:dir:funding-outerloop-20261223t063011z',
   'gov:dir:funding-outerloop-20261225t014602z',
+]);
+const QUARANTINED_STUDY_IDS_GUARD = new Set([
+  'gov:study:funding-carry-outerloop-20261224t014550z',
+  'gov:study:funding-carry-outerloop-20261225t014602z',
 ]);
 const CONTAMINATED_REFS_RE_GUARD = /(?:funding-outerloop-20261224t014550z|funding-outerloop-20261225t014602z|funding-carry-outerloop-20261224t014550z|funding-carry-outerloop-20261225t014602z|r31-oos-30d-nov|r31-val-30d-oct|r31-inner-dev-dec1-7)/i;
 const SEALED_LEAKAGE_TEXT_RE_GUARD = /(?:independentHoldoutSummary|sealed-holdout|SEALED_HOLDOUT|FOLD_VALIDATION|deltaVsControlBps|independent_val|(?:src|gov):(?:eval|split):[^\s,;)'"]*(?:sealed|holdout|fold[-_]?val)|独立盲测[\s\S]{0,80}(?:差值=|bps)|较无引导对照组差值)/i;
@@ -5367,22 +5413,55 @@ function createGuards({ machineryTransitions = {} } = {}) {
       }
     }
     if (!factorVersion?.id || !evaluationReport?.id) return false;
-    if (!FACTOR_VERSION_LIFECYCLE_STATES.has(lifecycleState) || lifecycleState === 'registered') return false;
+    if (!FACTOR_VERSION_LIFECYCLE_STATES.has(lifecycleState)
+      || lifecycleState === 'registered'
+      || lifecycleState === 'pending_independent_review') {
+      return false;
+    }
     if (!isValidStrictIsoUtcGuard(evaluatedAt)) return false;
     if (lifecycleState === 'falsified_retained' && (typeof failureRationale !== 'string' || !failureRationale.trim())) {
       return false;
     }
 
-    const [fvDoc, unmarkedEvals, allSplits, allStudies] = await Promise.all([
+    const factoryRunQueryArgs = hasMarkingsPropertyGuard(objects, 'FactorFactoryRun')
+      ? { type: 'FactorFactoryRun', filter: UNMARKED_SQL_FILTER_GUARD }
+      : { type: 'FactorFactoryRun' };
+    const [fvDoc, unmarkedEvals, allSplits, allStudies, unmarkedFactoryRuns] = await Promise.all([
       tryReadGuard(objects, factorVersion),
       queryAllGuard(objects, { type: 'EvaluationReport', filter: UNMARKED_SQL_FILTER_GUARD }),
       queryAllGuard(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
       queryAllGuard(objects, { type: 'Study' }),
+      queryAllGuard(objects, factoryRunQueryArgs),
     ]);
     if (!fvDoc) return false;
     const vp = fvDoc.properties ?? {};
     const parentFactor = await tryReadGuard(objects, { type: 'Factor', id: vp.factorRef });
     if (!parentFactor) return false;
+    const pfp = parentFactor.properties ?? {};
+
+    // P0-1: Factory-originated candidates MUST NEVER advance to `evaluated_supported` via P2 RecordFactorEvaluation
+    // (they may advance beyond `pending_independent_review` exclusively through ReviewFactorCandidateAdmission with
+    // verified independent holdout PlaybookProgram attestation).
+    if (lifecycleState === 'evaluated_supported') {
+      if (vp.lifecycleState === 'pending_independent_review') return false;
+      if (typeof vp.admissionReviewLedgerJson === 'string' && vp.admissionReviewLedgerJson.trim()) {
+        let parsedAdm = null;
+        try { parsedAdm = JSON.parse(vp.admissionReviewLedgerJson); } catch { return false; }
+        if (!Array.isArray(parsedAdm) || parsedAdm.length > 0) return false;
+      }
+      for (const runDoc of unmarkedFactoryRuns) {
+        const rp = runDoc.properties ?? {};
+        if (hasRestrictedMarkingGuard(rp)) continue;
+        if (typeof rp.candidateLedgerJson !== 'string' || !rp.candidateLedgerJson.trim()) continue;
+        let cands = null;
+        try { cands = JSON.parse(rp.candidateLedgerJson); } catch { return false; }
+        if (!Array.isArray(cands)) continue;
+        const matchesFactoryCandidate = cands.some((c) =>
+          (c?.factorVersionId && c.factorVersionId === factorVersion.id)
+          || (pfp.canonicalSlug && c?.canonicalSlug === pfp.canonicalSlug));
+        if (matchesFactoryCandidate) return false;
+      }
+    }
 
     const evalMs = Date.parse(evaluatedAt.trim());
     const normEvaluatedAt = new Date(evalMs).toISOString();
@@ -5517,20 +5596,13 @@ function createGuards({ machineryTransitions = {} } = {}) {
     },
     { objects, principal } = {},
   ) {
-    if (principal && typeof principal === 'object') {
-      const allowed = new Set(['research-agent', 'operator']);
-      if (typeof principal.role === 'string' && principal.role.trim()) {
-        if (!allowed.has(principal.role.trim().toLowerCase())) return false;
-      } else {
-        const subject = typeof principal.subject === 'string' ? principal.subject.trim() : '';
-        if (subject) {
-          if (!allowed.has(subject.toLowerCase())) return false;
-        } else {
-          const ownerId = String(principal.actorOwner ?? principal.owner ?? '').trim();
-          if (!ownerId || ownerId.startsWith('org:')) return false;
-          if (!SHA256_RE.test(ownerId) && !allowed.has(ownerId.toLowerCase())) return false;
-        }
-      }
+    if (!isAuthorizedP3ActionGuardPrincipal(
+      principal,
+      objects,
+      new Set(['research-agent', 'operator']),
+      'RecordFactorFactoryRun',
+    )) {
+      return false;
     }
     if (typeof factoryRunId !== 'string' || !factoryRunId.trim() || SOURCE_MIRROR_KEY_RE.test(factoryRunId)) return false;
     if (typeof title !== 'string' || !title.trim() || title.length > 4000) return false;
@@ -5542,9 +5614,22 @@ function createGuards({ machineryTransitions = {} } = {}) {
     if (trainSplitRef.trim() === innerDevSplitRef.trim()) return false;
     if (typeof frozenRulesDigest !== 'string' || !FACTOR_SHA256_RE.test(frozenRulesDigest.trim().toLowerCase())) return false;
     if (typeof sourceShardDigest !== 'string' || !FACTOR_SHA256_RE.test(sourceShardDigest.trim().toLowerCase())) return false;
+    const normFrozenRulesDigest = frozenRulesDigest.trim().toLowerCase();
     const normShardDigest = sourceShardDigest.trim().toLowerCase();
     if (FORBIDDEN_MONOLITHIC_SHARD_DIGESTS.has(normShardDigest)) return false;
     if (!FACTORY_RUN_STOP_REASONS.has(stopReason)) return false;
+
+    // P1-2: Fail-closed R28 governed shard allowlist, frozenRulesDigest pin, and historical prior-trial floor (>= 32)
+    if (effDatasetFamily === R28_DATASET_FAMILY_CONTRACT || effFactorFamily === R28_FACTOR_FAMILY_CONTRACT) {
+      if (effDatasetFamily !== R28_DATASET_FAMILY_CONTRACT || effFactorFamily !== R28_FACTOR_FAMILY_CONTRACT) {
+        return false;
+      }
+      if (normShardDigest !== R28_AUTHORIZED_SHARD_SHA256) return false;
+      if (normFrozenRulesDigest !== R28_FROZEN_FACTORY_RULES_SHA256) return false;
+      if (!Number.isInteger(priorCumulativeTrials) || priorCumulativeTrials < R28_PRIOR_CUMULATIVE_TRIALS_FLOOR) {
+        return false;
+      }
+    }
 
     // Hard budget caps & actual consumption checks (fail closed if consumed > cap!)
     if (!Number.isInteger(maxCandidatesGenerated) || maxCandidatesGenerated < 1) return false;
@@ -5700,8 +5785,18 @@ function createGuards({ machineryTransitions = {} } = {}) {
     const devEndMs = Date.parse(devSp.rangeTo ?? '');
     if (!Number.isFinite(trEndMs) || !Number.isFinite(devStartMs) || !Number.isFinite(devEndMs)) return false;
     if (devStartMs < trEndMs) return false;
-    // Honest timestamp separation: factory run cannot be backdated before historical market split completion!
+    // Honest timestamp separation: factory run cannot be backdated before historical market split completion
+    // or before the referenced splits/study were known in PIT!
     if (startedMs < Math.max(trEndMs, devEndMs)) return false;
+    if (!isValidStrictIsoUtcGuard(trSp.knownAt) || !isValidStrictIsoUtcGuard(devSp.knownAt)) return false;
+    const maxSplitKnownMs = Math.max(
+      Date.parse(trSp.knownAt.trim()),
+      Date.parse(devSp.knownAt.trim()),
+      isValidStrictIsoUtcGuard(trSp.createdAt) ? Date.parse(trSp.createdAt.trim()) : Number.NEGATIVE_INFINITY,
+      isValidStrictIsoUtcGuard(devSp.createdAt) ? Date.parse(devSp.createdAt.trim()) : Number.NEGATIVE_INFINITY,
+    );
+    if (knownMs < maxSplitKnownMs) return false;
+    if (Number.isFinite(studyKnownMs) && knownMs < studyKnownMs) return false;
 
     const studyFamilyById = new Map();
     for (const st of allStudies) {
@@ -5755,20 +5850,13 @@ function createGuards({ machineryTransitions = {} } = {}) {
     },
     { objects, principal } = {},
   ) {
-    if (principal && typeof principal === 'object') {
-      const allowed = new Set(['independent-evaluator', 'operator']);
-      if (typeof principal.role === 'string' && principal.role.trim()) {
-        if (!allowed.has(principal.role.trim().toLowerCase())) return false;
-      } else {
-        const subject = typeof principal.subject === 'string' ? principal.subject.trim() : '';
-        if (subject) {
-          if (!allowed.has(subject.toLowerCase())) return false;
-        } else {
-          const ownerId = String(principal.actorOwner ?? principal.owner ?? '').trim();
-          if (!ownerId || ownerId.startsWith('org:')) return false;
-          if (!SHA256_RE.test(ownerId) && !allowed.has(ownerId.toLowerCase())) return false;
-        }
-      }
+    if (!isAuthorizedP3ActionGuardPrincipal(
+      principal,
+      objects,
+      new Set(['independent-evaluator', 'operator']),
+      'ReviewFactorCandidateAdmission',
+    )) {
+      return false;
     }
     if (!factorVersion?.id || SOURCE_MIRROR_KEY_RE.test(factorVersion.id)) return false;
     if (!factoryRun?.id || SOURCE_MIRROR_KEY_RE.test(factoryRun.id)) return false;
@@ -5786,44 +5874,119 @@ function createGuards({ machineryTransitions = {} } = {}) {
     if (!fvDoc || !runDoc) return false;
     const vp = fvDoc.properties ?? {};
     const rp = runDoc.properties ?? {};
+    if (hasRestrictedMarkingGuard(vp) || hasRestrictedMarkingGuard(rp)) return false;
     const parentFactor = await tryReadGuard(objects, { type: 'Factor', id: vp.factorRef });
     if (!parentFactor) return false;
     const pfp = parentFactor.properties ?? {};
     if (!vp.datasetFamily || vp.datasetFamily !== rp.datasetFamily || vp.datasetFamily !== pfp.datasetFamily) {
       return false;
     }
+    if (!rp.studyRef || QUARANTINED_STUDY_IDS_GUARD.has(rp.studyRef)) return false;
+    if (vp.studyRef && vp.studyRef !== rp.studyRef) return false;
 
+    // P0-3: Strict PIT timestamp ordering across FactorVersion, parent Factor, and FactorFactoryRun
+    if (!isValidStrictIsoUtcGuard(vp.knownAt) || !isValidStrictIsoUtcGuard(rp.completedAt) || !isValidStrictIsoUtcGuard(rp.knownAt)) {
+      return false;
+    }
+    if (vp.createdAt !== undefined && vp.createdAt !== null && !isValidStrictIsoUtcGuard(vp.createdAt)) {
+      return false;
+    }
     const reviewedMs = Date.parse(reviewedAt.trim());
     const normReviewedAt = new Date(reviewedMs).toISOString();
-    if (reviewedMs < Date.parse(vp.knownAt ?? '')) return false;
-    if (reviewedMs < Date.parse(rp.completedAt ?? '')) return false;
+    const minReviewBaseMs = Math.max(
+      Date.parse(vp.knownAt.trim()),
+      vp.createdAt ? Date.parse(vp.createdAt.trim()) : Number.NEGATIVE_INFINITY,
+      Date.parse(rp.completedAt.trim()),
+      Date.parse(rp.knownAt.trim()),
+    );
+    if (reviewedMs < minReviewBaseMs) return false;
+    if (updateFactorStatus) {
+      if (!isValidStrictIsoUtcGuard(pfp.knownAt)) return false;
+      const minFactorMs = Math.max(
+        Date.parse(pfp.knownAt.trim()),
+        isValidStrictIsoUtcGuard(pfp.createdAt) ? Date.parse(pfp.createdAt.trim()) : Number.NEGATIVE_INFINITY,
+      );
+      if (reviewedMs < minFactorMs) return false;
+    }
 
+    // P1-3: Exact denominator match with FactorFactoryRun & verified innerDevEvaluated membership in candidateLedgerJson
     if (!Number.isInteger(cumulativeTrialsDenominator) || cumulativeTrialsDenominator < 1) return false;
-    if (cumulativeTrialsDenominator < Number(rp.cumulativeTrialsDenominator ?? 1)) return false;
+    if (cumulativeTrialsDenominator !== Number(rp.cumulativeTrialsDenominator)) return false;
+    let runCandidates = null;
+    if (typeof rp.candidateLedgerJson !== 'string' || !rp.candidateLedgerJson.trim()) return false;
+    try { runCandidates = JSON.parse(rp.candidateLedgerJson); } catch { return false; }
+    if (!Array.isArray(runCandidates)) return false;
+    const matchedRunCandidate = runCandidates.find((c) =>
+      c?.innerDevEvaluated === true
+      && ((c?.factorVersionId && c.factorVersionId === factorVersion.id)
+        || (pfp.canonicalSlug && c?.canonicalSlug === pfp.canonicalSlug)));
+    if (!matchedRunCandidate) return false;
 
-    // HARD NO-AUTO-PROMOTION INVARIANT:
-    // Attempting `approved_for_production` or `promoted` without a verified independent holdout attestation
-    // on a PlaybookProgram consuming this FactorVersion MUST fail closed (409 independent_validation_required_for_promotion)!
+    const {
+      digests: boundaryRestrictedDigests,
+      hasCorruptedProjection: hasCorruptedBoundaryProjection,
+    } = collectVerifiedBoundaryRestrictedDigests(unmarkedSplits);
+    if (hasCorruptedBoundaryProjection) return false;
+    const boundaryRes = resolveDatasetBoundaryProjection(vp.datasetFamily, unmarkedSplits);
+    if (!boundaryRes.ok) return false;
+
+    const hasLeakText = (parts) => {
+      const blob = parts.filter((s) => typeof s === 'string' && s.trim().length > 0).join('\n');
+      if (!blob) return false;
+      return SEALED_LEAKAGE_TEXT_RE_GUARD.test(blob)
+        || CONTAMINATED_REFS_RE_GUARD.test(blob)
+        || textReferencesRestrictedDigest(blob, boundaryRestrictedDigests);
+    };
+
+    // P0-2: HARD NO-AUTO-PROMOTION INVARIANT + HOLDOUT-ATTESTATION FORGERY CONTAINMENT:
+    // Attempting `approved_for_production` or `promoted` without an unmarked, same-study, non-quarantined,
+    // pre-attestation-consumed, PIT-valid PlaybookProgram carrying verified sealed holdout attestation
+    // MUST fail closed (409 independent_validation_required_for_promotion)!
     const isPromotionAttempt = outcome === 'approved_for_production' || outcome === 'promoted';
     if (isPromotionAttempt) {
       if (!independentAttestedProgram?.id) return false;
-      const progDoc = await tryReadGuard(objects, independentAttestedProgram);
+      const progQueryArgs = hasMarkingsPropertyGuard(objects, 'PlaybookProgram')
+        ? { type: 'PlaybookProgram', where: { programId: independentAttestedProgram.id }, filter: UNMARKED_SQL_FILTER_GUARD }
+        : { type: 'PlaybookProgram', where: { programId: independentAttestedProgram.id } };
+      const progMatches = await queryAllGuard(objects, progQueryArgs);
+      const progDoc = progMatches.find((d) => (d.ref?.id ?? d.properties?.programId) === independentAttestedProgram.id);
       if (!progDoc) return false;
       const pp = progDoc.properties ?? {};
+      if (hasRestrictedMarkingGuard(pp)) return false;
+      if (!pp.studyRef || pp.studyRef !== rp.studyRef || (vp.studyRef && pp.studyRef !== vp.studyRef)) return false;
+      if (QUARANTINED_STUDY_IDS_GUARD.has(pp.studyRef)) return false;
+      if (hasLeakText([independentAttestedProgram.id, pp.title, pp.hypothesis, pp.objective])) return false;
       if (pp.sealedEvaluationConclusion !== 'meets_objectives') return false;
       if (typeof pp.sealedEvaluationHash !== 'string' || !FACTOR_SHA256_RE.test(pp.sealedEvaluationHash.trim().toLowerCase())) {
         return false;
       }
-      if (!isValidStrictIsoUtcGuard(pp.sealedEvaluationAttestedAt)) return false;
+      if (!isValidStrictIsoUtcGuard(pp.sealedEvaluationAttestedAt) || !isValidStrictIsoUtcGuard(pp.knownAt)) {
+        return false;
+      }
+      if (pp.createdAt !== undefined && pp.createdAt !== null && !isValidStrictIsoUtcGuard(pp.createdAt)) {
+        return false;
+      }
       const attestedMs = Date.parse(pp.sealedEvaluationAttestedAt.trim());
-      if (attestedMs < Date.parse(vp.knownAt ?? '') || attestedMs > reviewedMs) return false;
+      const progKnownMs = Date.parse(pp.knownAt.trim());
+      const progCreatedMs = pp.createdAt ? Date.parse(pp.createdAt.trim()) : progKnownMs;
+      if (progKnownMs > attestedMs || progCreatedMs > attestedMs) return false;
+      if (attestedMs < Date.parse(vp.knownAt.trim()) || attestedMs > reviewedMs) return false;
+
       let consLedger = [];
       if (typeof vp.consumptionLedgerJson === 'string' && vp.consumptionLedgerJson.trim()) {
         try { consLedger = JSON.parse(vp.consumptionLedgerJson); } catch { return false; }
       }
-      if (!Array.isArray(consLedger) || !consLedger.some((c) => c?.playbookProgramRef === independentAttestedProgram.id)) {
-        return false;
-      }
+      if (!Array.isArray(consLedger)) return false;
+      const validPreAttestationConsumption = consLedger.some((c) => {
+        if (!c || typeof c !== 'object') return false;
+        if (c.consumerKind !== 'PlaybookProgram' || c.playbookProgramRef !== independentAttestedProgram.id) return false;
+        if (c.datasetFamily !== vp.datasetFamily) return false;
+        if (c.studyRef && c.studyRef !== rp.studyRef) return false;
+        if (!isValidStrictIsoUtcGuard(c.recordedAt)) return false;
+        const consMs = Date.parse(c.recordedAt.trim());
+        return consMs <= attestedMs && consMs <= reviewedMs;
+      });
+      if (!validPreAttestationConsumption) return false;
     } else if (independentAttestedProgram?.id) {
       return false;
     }
@@ -5840,6 +6003,11 @@ function createGuards({ machineryTransitions = {} } = {}) {
       }
       const incVerdict = validateFactorIncrementalValueJson(incrementalValueJson, { requireComplete: true });
       if (!incVerdict.ok) return false;
+      // P1-3: Enforce all pre-registered passing statistical & incremental gates
+      if (deflatedSharpeRatio < R28_FACTORY_PASSING_GATES.minDeflatedSharpeRatioProb) return false;
+      if (bhFdrQValue > R28_FACTORY_PASSING_GATES.maxBhFdrQValue) return false;
+      if (incVerdict.value.incrementalRankIc24h <= R28_FACTORY_PASSING_GATES.minIncrementalRankIc24h) return false;
+      if (incVerdict.value.incrementalNetReturnBps6bp <= R28_FACTORY_PASSING_GATES.minIncrementalNetReturnBps6bp) return false;
     } else {
       // falsified_retained or rejected_retained
       if (eliminationStage === 'none') return false;
@@ -5858,21 +6026,6 @@ function createGuards({ machineryTransitions = {} } = {}) {
       if (!incVerdict.ok) return false;
     }
 
-    const {
-      digests: boundaryRestrictedDigests,
-      hasCorruptedProjection: hasCorruptedBoundaryProjection,
-    } = collectVerifiedBoundaryRestrictedDigests(unmarkedSplits);
-    if (hasCorruptedBoundaryProjection) return false;
-    const boundaryRes = resolveDatasetBoundaryProjection(vp.datasetFamily, unmarkedSplits);
-    if (!boundaryRes.ok) return false;
-
-    const hasLeakText = (parts) => {
-      const blob = parts.filter((s) => typeof s === 'string' && s.trim().length > 0).join('\n');
-      if (!blob) return false;
-      return SEALED_LEAKAGE_TEXT_RE_GUARD.test(blob)
-        || CONTAMINATED_REFS_RE_GUARD.test(blob)
-        || textReferencesRestrictedDigest(blob, boundaryRestrictedDigests);
-    };
     if (hasLeakText([eliminationReason, incrementalValueJson])) return false;
 
     if (evaluationReport?.id) {
@@ -5882,14 +6035,32 @@ function createGuards({ machineryTransitions = {} } = {}) {
       if (hasRestrictedMarkingGuard(ep)) return false;
       if (ep.metrics?.grossAccountingBasis !== 'pre_all_costs') return false;
       if (!verifyEvaluationCostIdentityGuard(ep.metrics, ep.costBreakdown)) return false;
+      if (!isValidStrictIsoUtcGuard(ep.knownAt)) return false;
+      if (ep.evaluatedAt !== undefined && ep.evaluatedAt !== null && !isValidStrictIsoUtcGuard(ep.evaluatedAt)) return false;
+      if (ep.createdAt !== undefined && ep.createdAt !== null && !isValidStrictIsoUtcGuard(ep.createdAt)) return false;
+      const maxEvalTimestampMs = Math.max(
+        Date.parse(ep.knownAt.trim()),
+        ep.evaluatedAt ? Date.parse(ep.evaluatedAt.trim()) : Number.NEGATIVE_INFINITY,
+        ep.createdAt ? Date.parse(ep.createdAt.trim()) : Number.NEGATIVE_INFINITY,
+      );
+      if (reviewedMs < maxEvalTimestampMs) return false;
       if (isPassing) {
         if (ep.conclusion !== 'meets_objectives') return false;
-        if (typeof ep.metrics?.netReturnBps !== 'number' || ep.metrics.netReturnBps <= 0) return false;
+        if (typeof ep.metrics?.netReturnBps !== 'number' || !Number.isFinite(ep.metrics.netReturnBps)
+          || ep.metrics.netReturnBps <= R28_FACTORY_PASSING_GATES.minNetReturnBps6bp) {
+          return false;
+        }
+        if (typeof ep.metrics?.sharpe !== 'number' || !Number.isFinite(ep.metrics.sharpe)
+          || ep.metrics.sharpe < R28_FACTORY_PASSING_GATES.minSharpeNet6bp) {
+          return false;
+        }
       } else if (!['does_not_meet', 'inconclusive'].includes(ep.conclusion)) {
         return false;
       }
+      if (ep.studyRef && ep.studyRef !== rp.studyRef) return false;
       if (vp.studyRef && ep.studyRef && ep.studyRef !== vp.studyRef) return false;
       if (typeof ep.splitRef !== 'string' || !ep.splitRef.trim()) return false;
+      if (ep.splitRef.trim() !== rp.innerDevSplitRef) return false;
       const splitDoc = unmarkedSplits.find((sp) => (sp.ref?.id ?? sp.properties?.splitId) === ep.splitRef.trim());
       if (!splitDoc) return false;
       const sp = splitDoc.properties ?? {};
@@ -5921,6 +6092,17 @@ function createGuards({ machineryTransitions = {} } = {}) {
       if (!dirDoc || hasRestrictedMarkingGuard(dirDoc.properties)) return false;
       if (QUARANTINED_DIRECTIVE_IDS_GUARD.has(failureDirective.id)) return false;
       const dp = dirDoc.properties ?? {};
+      const hasValidDirTime = isValidStrictIsoUtcGuard(dp.recordedAt) || isValidStrictIsoUtcGuard(dp.knownAt);
+      if (!hasValidDirTime) return false;
+      if (dp.recordedAt !== undefined && dp.recordedAt !== null && !isValidStrictIsoUtcGuard(dp.recordedAt)) return false;
+      if (dp.knownAt !== undefined && dp.knownAt !== null && !isValidStrictIsoUtcGuard(dp.knownAt)) return false;
+      if (dp.createdAt !== undefined && dp.createdAt !== null && !isValidStrictIsoUtcGuard(dp.createdAt)) return false;
+      const maxDirTimestampMs = Math.max(
+        dp.recordedAt ? Date.parse(dp.recordedAt.trim()) : Number.NEGATIVE_INFINITY,
+        dp.knownAt ? Date.parse(dp.knownAt.trim()) : Number.NEGATIVE_INFINITY,
+        dp.createdAt ? Date.parse(dp.createdAt.trim()) : Number.NEGATIVE_INFINITY,
+      );
+      if (reviewedMs < maxDirTimestampMs) return false;
       if (hasLeakText([failureDirective.id, dp.title, dp.scope, dp.summary, dp.falsifiedClaim])) return false;
     }
 
@@ -8465,6 +8647,105 @@ function safeParseJsonFactorQuery(raw, fallback = null) {
   }
 }
 
+function throwConflictQuery(objects, message) {
+  if (typeof objects?.writeType === 'function') {
+    try {
+      objects.writeType('OntologyScenario');
+    } catch (engineConflict) {
+      if (engineConflict && typeof engineConflict === 'object') {
+        engineConflict.message = message;
+        throw engineConflict;
+      }
+    }
+  }
+  const err = new Error(message);
+  err.status = 409;
+  err.code = 'CONFLICT';
+  throw err;
+}
+
+function throwPermissionDeniedQuery(objects, message) {
+  const access = objects?.access;
+  const modelId = objects?.model?.document?.id;
+  if (typeof access?.require === 'function' && typeof modelId === 'string' && modelId) {
+    try {
+      access.require(modelId, 'execute_function', `${modelId}/function/__denied__`);
+    } catch (engineDenied) {
+      if (engineDenied && typeof engineDenied === 'object') {
+        engineDenied.message = message;
+        throw engineDenied;
+      }
+    }
+  }
+  const err = new Error(message);
+  err.status = 403;
+  err.code = 'FORBIDDEN';
+  throw err;
+}
+
+function assertAuthorizedFactorFactoryQueryPrincipal(context = {}) {
+  const objects = context?.objects;
+  const allowed = new Set(['operator', 'research-agent', 'independent-evaluator']);
+  const access = objects?.access;
+  const modelId = objects?.model?.document?.id;
+  const hasLiveAccess = typeof access?.allows === 'function' && typeof modelId === 'string' && modelId.length > 0;
+  if (hasLiveAccess) {
+    const canRecordRun = access.allows({
+      ontology: modelId,
+      permission: 'apply_action',
+      resource: `${modelId}/action/RecordFactorFactoryRun`,
+    });
+    const canReviewAdmission = access.allows({
+      ontology: modelId,
+      permission: 'apply_action',
+      resource: `${modelId}/action/ReviewFactorCandidateAdmission`,
+    });
+    if (!canRecordRun && !canReviewAdmission) {
+      throwPermissionDeniedQuery(
+        objects,
+        'Permission denied (403): QueryFactorFactoryStatus is restricted to operator, research-agent, and independent-evaluator',
+      );
+    }
+  }
+  const p = context?.principal;
+  if (!p || typeof p !== 'object' || Array.isArray(p)) {
+    if (!hasLiveAccess) {
+      throwPermissionDeniedQuery(
+        objects,
+        'Permission denied (403): QueryFactorFactoryStatus requires an authenticated principal',
+      );
+    }
+    return;
+  }
+  if (typeof p.role === 'string' && p.role.trim()) {
+    if (!allowed.has(p.role.trim().toLowerCase())) {
+      throwPermissionDeniedQuery(
+        objects,
+        `Permission denied (403): principal role "${p.role}" is not permitted to execute QueryFactorFactoryStatus`,
+      );
+    }
+    return;
+  }
+  if (typeof p.subject === 'string' && p.subject.trim()) {
+    if (!allowed.has(p.subject.trim().toLowerCase())) {
+      throwPermissionDeniedQuery(
+        objects,
+        `Permission denied (403): principal subject "${p.subject}" is not permitted to execute QueryFactorFactoryStatus`,
+      );
+    }
+    return;
+  }
+  if (!hasLiveAccess) {
+    const ownerId = String(p.actorOwner ?? p.owner ?? '').trim().toLowerCase();
+    if (!allowed.has(ownerId)) {
+      throwPermissionDeniedQuery(
+        objects,
+        'Permission denied (403): principal is not permitted to execute QueryFactorFactoryStatus',
+      );
+    }
+  }
+}
+
 async function collectPitPermittedFactorLineagePoolQuery(
   objects,
   { asOfMs, wallNowMs = Date.now(), datasetFamily = null } = {},
@@ -8803,6 +9084,24 @@ async function collectPitPermittedFactorLineagePoolQuery(
           repDoc = permittedReportById.get(adm.reportId);
           if (!repDoc) continue;
         }
+        const isPromotedAdm = adm.outcome === 'approved_for_production'
+          || adm.outcome === 'promoted'
+          || adm.lifecycleState === 'evaluated_supported';
+        if (isPromotedAdm && !adm.independentAttestedProgramRef) continue;
+        if (adm.independentAttestedProgramRef) {
+          const attProg = permittedProgramById.get(adm.independentAttestedProgramRef);
+          if (!attProg) continue;
+          const attPp = attProg.properties ?? {};
+          if (hasRestrictedMarkingQuery(attPp)) continue;
+          const attRunDoc = permittedFactoryRunById.get(adm.factoryRunId);
+          if (!attPp.studyRef || (attRunDoc?.properties?.studyRef && attPp.studyRef !== attRunDoc.properties.studyRef)) {
+            continue;
+          }
+          if (QUARANTINED_STUDY_IDS_QUERY.has(attPp.studyRef)) continue;
+          if (attPp.sealedEvaluationConclusion !== 'meets_objectives') continue;
+          const attMs = parseStrictIsoMsKnowledgeQuery(attPp.sealedEvaluationAttestedAt);
+          if (!Number.isFinite(attMs) || attMs > asOfMs || attMs > revMs) continue;
+        }
         if (typeof adm.eliminationReason === 'string' && adm.eliminationReason.trim()) {
           if (SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(adm.eliminationReason)
             || CONTAMINATED_REFS_RE_QUERY.test(adm.eliminationReason)
@@ -8959,6 +9258,7 @@ async function collectPitPermittedFactorLineagePoolQuery(
         if (!entry || typeof entry !== 'object') continue;
         const updMs = parseStrictIsoMsKnowledgeQuery(entry.updatedAt);
         if (!Number.isFinite(updMs) || updMs > asOfMs) continue;
+        if (entry.factoryRunRef && !permittedFactoryRunById.has(entry.factoryRunRef)) continue;
         if (entry.falsifyingEvaluationRef && !permittedReportById.has(entry.falsifyingEvaluationRef)) continue;
         if (entry.falsifyingDirectiveRef && !permittedDirectiveById.has(entry.falsifyingDirectiveRef)) continue;
         if (typeof entry.reason === 'string' && entry.reason.trim()) {
@@ -14980,6 +15280,7 @@ const queries = {
   // ===========================================================================
   QueryFactorFactoryStatus: scenarioSafe(async (input = {}, context = {}) => {
     const { objects } = context ?? {};
+    assertAuthorizedFactorFactoryQueryPrincipal(context);
     const {
       asOf = null,
       factoryRunId = null,
@@ -15003,6 +15304,15 @@ const queries = {
       wallNowMs: Date.now(),
       datasetFamily,
     });
+    if (pool.containmentAudit?.globalBoundaryUnavailable || pool.containmentAudit?.hasCorruptedBoundaryProjection) {
+      const reason = pool.containmentAudit?.hasCorruptedBoundaryProjection
+        ? 'corrupted_protected_window_boundary_projection'
+        : 'protected_window_boundary_missing_or_expired';
+      throwConflictQuery(
+        objects,
+        `Fail-closed (409): QueryFactorFactoryStatus blocked (${reason}); refusing to return zeroed cumulative multiple-testing denominator`,
+      );
+    }
 
     const rawRuns = [...(pool.permittedFactoryRunById?.values() ?? [])];
     const filteredRuns = [];
@@ -15222,6 +15532,7 @@ const queries = {
     const result = {
       schema: 'monday.v3.factor_factory_status.v1',
       asOf: asOfNormalized,
+      boundaryProtectionVerified: true,
       autoPromotionEnabled: false,
       factoryRuns: filteredRuns,
       cumulativeMultipleTestingSummary: {
@@ -17142,7 +17453,22 @@ function createEdits({ domainRelations }) {
       return context.edit(factorVersion, async (graph) => {
         const cur = await graph.read(factorVersion);
         const vp = cur.properties ?? {};
-        const evalDoc = evaluationReport?.id ? await tryReadEdit(graph, evaluationReport) : null;
+        let evalDoc = null;
+        if (evaluationReport?.id) {
+          const evalMatches = await graph.query({
+            type: 'EvaluationReport',
+            where: { reportId: evaluationReport.id },
+            filter: {
+              op: 'all',
+              predicates: [
+                { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'SEALED_HOLDOUT' } },
+                { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'FOLD_VALIDATION' } },
+              ],
+            },
+            limit: 5,
+          });
+          evalDoc = evalMatches?.items?.find((e) => (e.ref?.id ?? e.properties?.reportId) === evaluationReport.id) ?? null;
+        }
         const ep = evalDoc?.properties ?? {};
 
         let admLedger = [];

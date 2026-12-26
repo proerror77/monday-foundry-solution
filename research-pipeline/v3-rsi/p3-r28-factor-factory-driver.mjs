@@ -214,6 +214,22 @@ export async function buildNextStepResearchQueueFromV3({
     }),
     client.call('RecommendNextResearchAxis', { asOf, paradigm, datasetFamily }),
   ]);
+  if (!factoryStatus || factoryStatus.schema !== 'monday.v3.factor_factory_status.v1'
+    || factoryStatus.boundaryProtectionVerified !== true) {
+    throw new Error('Fail-closed: QueryFactorFactoryStatus response lacks verified ProtectedWindowBoundary attestation');
+  }
+  const mtSummary = factoryStatus.cumulativeMultipleTestingSummary;
+  if (!mtSummary || mtSummary.denominatorMonotonicityVerified !== true
+    || !Number.isInteger(mtSummary.latestCumulativeTrialsDenominator)) {
+    throw new Error('Fail-closed: QueryFactorFactoryStatus returned unverified or non-integer cumulativeTrialsDenominator');
+  }
+  const minDomainFloor = (datasetFamily === R28_DATASET_FAMILY || factorFamily === R28_FACTOR_FAMILY) ? 32 : 0;
+  if (mtSummary.factoryRunCount > 0 && mtSummary.latestCumulativeTrialsDenominator < minDomainFloor) {
+    throw new Error(
+      `Fail-closed: latestCumulativeTrialsDenominator=${mtSummary.latestCumulativeTrialsDenominator} below floor=${minDomainFloor}`,
+    );
+  }
+  const verifiedNextPriorFloor = Math.max(minDomainFloor, mtSummary.latestCumulativeTrialsDenominator);
 
   const independentEvaluatorReviewQueue = factoryStatus.pendingIndependentReviewQueue.map((item) => ({
     factorId: item.factorId,
@@ -304,7 +320,7 @@ export async function buildNextStepResearchQueueFromV3({
     researchAgentNextPlanningInput: {
       recommendedHypothesisAxis: axisRecommendation.recommendedAxis,
       recommendedAllocationMode: axisRecommendation.recommendedAllocationMode,
-      nextRunPriorCumulativeTrialsFloor: factoryStatus.cumulativeMultipleTestingSummary.latestCumulativeTrialsDenominator,
+      nextRunPriorCumulativeTrialsFloor: verifiedNextPriorFloor,
       denominatorMonotonicityVerified: factoryStatus.cumulativeMultipleTestingSummary.denominatorMonotonicityVerified,
       blockedCanonicalDefinitionDigestCount: blockedDefinitionDigests.size,
       blockedCanonicalDefinitionDigests: [...blockedDefinitionDigests].sort(),
@@ -330,6 +346,9 @@ export async function runIsolatedP3FactorFactoryContractProof({
   research,
   evaluator,
   tradingOps,
+  marketIntel = null,
+  portfolioRisk = null,
+  strategyDeploy = null,
 }) {
   const rules = loadAndVerifyFrozenP3Rules();
   const inv = loadR28FactorInventory();
@@ -587,11 +606,30 @@ export async function runIsolatedP3FactorFactoryContractProof({
     'independent-evaluator must be denied 403 on RecordFactorFactoryRun',
   );
 
-  // Monolithic 183d mixed shard & over-budget & August-backdated negative tests (409)
+  // Monolithic 183d mixed shard, unauthorized shard, arbitrary frozenRulesDigest, priorCumulativeTrials < 32, over-budget & August-backdated negative tests (409)
   await assert.rejects(
     research.apply('RecordFactorFactoryRun', { ...run1Payload, sourceShardDigest: FORBIDDEN_MONOLITHIC_183D_SHA256 }),
     (err) => err.status === 409,
     'Monolithic 183d mixed bundle SHA-256 must fail closed 409',
+  );
+  await assert.rejects(
+    research.apply('RecordFactorFactoryRun', { ...run1Payload, sourceShardDigest: '8'.repeat(64) }),
+    (err) => err.status === 409,
+    'P1-2: Unauthorized/superseded R28 sourceShardDigest must fail closed 409',
+  );
+  await assert.rejects(
+    research.apply('RecordFactorFactoryRun', { ...run1Payload, frozenRulesDigest: '7'.repeat(64) }),
+    (err) => err.status === 409,
+    'P1-2: Arbitrary frozenRulesDigest on R28 must fail closed 409',
+  );
+  await assert.rejects(
+    research.apply('RecordFactorFactoryRun', {
+      ...run1Payload,
+      priorCumulativeTrials: 0,
+      cumulativeTrialsDenominator: 2,
+    }),
+    (err) => err.status === 409,
+    'P1-2: priorCumulativeTrials < 32 floor reset on R28 must fail closed 409',
   );
   await assert.rejects(
     research.apply('RecordFactorFactoryRun', { ...run1Payload, consumedCpuSeconds: 121 }),
@@ -647,7 +685,83 @@ export async function runIsolatedP3FactorFactoryContractProof({
     'Operator direct promotion without independent holdout attestation must fail closed 409',
   );
 
+  // P1-1: Direct /ontology/functions guard calls by unauthorized roles MUST return HTTP 403!
+  await assert.rejects(
+    evaluator.call('CanRecordFactorFactoryRun', run1Payload),
+    (err) => err.status === 403,
+    'P1-1: Direct CanRecordFactorFactoryRun call by independent-evaluator must be denied 403',
+  );
+  await assert.rejects(
+    research.call('CanReviewFactorCandidateAdmission', passReviewBase),
+    (err) => err.status === 403,
+    'P1-1: Direct CanReviewFactorCandidateAdmission call by research-agent must be denied 403',
+  );
+
+  // P1-3: Sub-threshold DSR / BH q-value / incremental metrics MUST be rejected 409 even if report meets_objectives!
+  await assert.rejects(
+    evaluator.apply('ReviewFactorCandidateAdmission', { ...passReviewBase, deflatedSharpeRatio: 0.50 }),
+    (err) => err.status === 409,
+    'P1-3: DSR < 0.95 must fail closed 409 for pending_independent_review',
+  );
+  await assert.rejects(
+    evaluator.apply('ReviewFactorCandidateAdmission', { ...passReviewBase, bhFdrQValue: 0.25 }),
+    (err) => err.status === 409,
+    'P1-3: BH q-value > 0.10 must fail closed 409 for pending_independent_review',
+  );
+  await assert.rejects(
+    evaluator.apply('ReviewFactorCandidateAdmission', {
+      ...passReviewBase,
+      incrementalValueJson: JSON.stringify({
+        fitSplit: 'train',
+        evaluateSplit: 'inner_dev',
+        baselineFactorCount: 26,
+        incrementalRankIc24h: 0.002,
+        incrementalNetReturnBps6bp: 96.5,
+      }),
+    }),
+    (err) => err.status === 409,
+    'P1-3: incrementalRankIc24h <= 0.005 must fail closed 409',
+  );
+  await assert.rejects(
+    evaluator.apply('ReviewFactorCandidateAdmission', { ...passReviewBase, cumulativeTrialsDenominator: 99 }),
+    (err) => err.status === 409,
+    'P1-3: Mismatched cumulativeTrialsDenominator vs factoryRun must fail closed 409',
+  );
+
+  // P0-3: Backdated reviewedAt < factoryRun.knownAt MUST fail closed 409 (preventing PIT Factor.status time-travel leak!)
+  await assert.rejects(
+    evaluator.apply('ReviewFactorCandidateAdmission', {
+      ...passReviewBase,
+      reviewedAt: tIso(820), // > completedAt(800) but < knownAt(850)!
+    }),
+    (err) => err.status === 409,
+    'P0-3: reviewedAt < factoryRun.knownAt must fail closed 409',
+  );
+
   await evaluator.apply('ReviewFactorCandidateAdmission', passReviewBase);
+
+  // P0-1: Direct promotion bypass via P2 RecordFactorEvaluation(..., { lifecycleState: 'evaluated_supported' })
+  // on a factory candidate MUST fail closed 409 for BOTH evaluator and operator!
+  await assert.rejects(
+    evaluator.apply('RecordFactorEvaluation', {
+      factorVersion: { type: 'FactorVersion', id: fvPass.factorVersionId },
+      evaluationReport: { type: 'EvaluationReport', id: REP_PASS },
+      lifecycleState: 'evaluated_supported',
+      evaluatedAt: tIso(955),
+    }),
+    (err) => err.status === 409,
+    'P0-1: evaluator RecordFactorEvaluation(evaluated_supported) bypass on factory candidate must fail closed 409',
+  );
+  await assert.rejects(
+    operator.apply('RecordFactorEvaluation', {
+      factorVersion: { type: 'FactorVersion', id: fvPass.factorVersionId },
+      evaluationReport: { type: 'EvaluationReport', id: REP_PASS },
+      lifecycleState: 'evaluated_supported',
+      evaluatedAt: tIso(955),
+    }),
+    (err) => err.status === 409,
+    'P0-1: operator RecordFactorEvaluation(evaluated_supported) bypass on factory candidate must fail closed 409',
+  );
 
   const failReviewPayload = {
     factorVersion: { type: 'FactorVersion', id: fvFail.factorVersionId },
@@ -801,6 +915,44 @@ export async function runIsolatedP3FactorFactoryContractProof({
   assert.equal(nextStep.productionExecutionGate.zeroUnvalidatedFactorsAdmittedToProduction, true);
   assert.equal(nextStep.productionExecutionGate.refusedFromProductionExecution.length, 2);
 
+  // P1-1 Live Docker RBAC: ALL unauthorized reader roles MUST receive HTTP 403 on QueryFactorFactoryStatus,
+  // while independent-evaluator receives HTTP 200!
+  const evalStatusOk = await evaluator.call('QueryFactorFactoryStatus', { asOf: finalAsOf, datasetFamily: R28_DATASET_FAMILY });
+  assert.equal(evalStatusOk.cumulativeMultipleTestingSummary.latestCumulativeTrialsDenominator, 35);
+  for (const [roleLabel, unauthClient] of [
+    ['trading-operations-agent', tradingOps],
+    ['market-intelligence-agent', marketIntel],
+    ['portfolio-risk-agent', portfolioRisk],
+    ['strategy-deployment-agent', strategyDeploy],
+  ]) {
+    if (!unauthClient) continue;
+    await assert.rejects(
+      unauthClient.call('QueryFactorFactoryStatus', { asOf: finalAsOf, datasetFamily: R28_DATASET_FAMILY }),
+      (err) => err.status === 403,
+      `P1-1: ${roleLabel} must receive HTTP 403 on QueryFactorFactoryStatus`,
+    );
+  }
+
+  // P0-4 Live Docker Boundary Fail-Closed: Missing or expired ProtectedWindowBoundary MUST return HTTP 409
+  // (NEVER HTTP 200 with zeroed denominator and NEVER HTTP 500!)
+  await assert.rejects(
+    research.call('QueryFactorFactoryStatus', {
+      asOf: finalAsOf,
+      datasetFamily: 'monday.unregistered_missing_boundary_family.v1',
+    }),
+    (err) => err.status === 409,
+    'P0-4: Missing ProtectedWindowBoundary family must fail closed HTTP 409 in QueryFactorFactoryStatus',
+  );
+  await assert.rejects(
+    buildNextStepResearchQueueFromV3({
+      client: research,
+      asOf: finalAsOf,
+      datasetFamily: 'monday.unregistered_missing_boundary_family.v1',
+    }),
+    (err) => err.status === 409,
+    'P0-4: buildNextStepResearchQueueFromV3 must fail closed 409 (never resetting floor to 0) when boundary is missing',
+  );
+
   return {
     schema: 'monday.v3.p3_factor_factory_e2e_contract_proof.v1',
     isSyntheticContractFixture: true,
@@ -859,8 +1011,12 @@ export async function runRealP3FactorFactoryDockerProof({
     await env.up({ quiet: true, solution: 'solution-v3/package' });
     assertIsolatedLocalUrl(env.base);
 
-    const [operator, research, evaluator, tradingOps] = await Promise.all([
+    const [
+      operator, research, evaluator, tradingOps,
+      marketIntel, portfolioRisk, strategyDeploy,
+    ] = await Promise.all([
       'operator', 'research-agent', 'independent-evaluator', 'trading-operations-agent',
+      'market-intelligence-agent', 'portfolio-risk-agent', 'strategy-deployment-agent',
     ].map(async (name) => unifiedClient({
       baseUrl: env.base,
       token: await env.token(name),
@@ -1565,6 +1721,116 @@ export async function runRealP3FactorFactoryDockerProof({
       requestedProductionVersionIds: registeredCandidateObjects.map((x) => x.factorVersionId),
     });
 
+    // Round-1 Adversarial Review Live Docker Regression Proofs (P0-1, P0-2, P0-3, P0-4, P1-1, P1-2, P1-3):
+    // 1. P0-1: RecordFactorEvaluation(evaluated_supported) bypass on factory candidate fails closed 409
+    let p01DirectEvalPromotionBlocked409 = false;
+    await assert.rejects(
+      operator.apply('RecordFactorEvaluation', {
+        factorVersion: { type: 'FactorVersion', id: targetItem.factorVersionId },
+        evaluationReport: { type: 'EvaluationReport', id: targetItem.reportId },
+        lifecycleState: 'evaluated_supported',
+        evaluatedAt: tReg(2600),
+      }),
+      (err) => {
+        p01DirectEvalPromotionBlocked409 = err.status === 409;
+        return p01DirectEvalPromotionBlocked409;
+      },
+    );
+
+    // 2. P0-3: Backdated reviewedAt < factoryRun.knownAt fails closed 409
+    let p03BackdatedReviewBeforeRunKnownBlocked409 = false;
+    await assert.rejects(
+      evaluator.apply('ReviewFactorCandidateAdmission', {
+        factorVersion: { type: 'FactorVersion', id: targetItem.factorVersionId },
+        factoryRun: { type: 'FactorFactoryRun', id: tightRunId },
+        evaluationReport: { type: 'EvaluationReport', id: targetItem.reportId },
+        outcome: 'falsified_retained',
+        cumulativeTrialsDenominator: tightCumDenom,
+        eliminationStage: 'inner_dev_full_cost_gate',
+        eliminationReason: 'Backdated review before run.knownAt must fail closed',
+        reviewedAt: new Date(Date.parse(tightRunKnown) - 10).toISOString(),
+      }),
+      (err) => {
+        p03BackdatedReviewBeforeRunKnownBlocked409 = err.status === 409;
+        return p03BackdatedReviewBeforeRunKnownBlocked409;
+      },
+    );
+
+    // 3. P0-4: QueryFactorFactoryStatus on missing/expired boundary fails closed HTTP 409 (never 200 / 0 floor, never 500)
+    let p04MissingBoundaryQueryStatus409 = false;
+    await assert.rejects(
+      research.call('QueryFactorFactoryStatus', {
+        asOf: finalAsOf,
+        datasetFamily: missingFam,
+      }),
+      (err) => {
+        p04MissingBoundaryQueryStatus409 = err.status === 409;
+        return p04MissingBoundaryQueryStatus409;
+      },
+    );
+
+    // 4. P1-1: All 4 unauthorized reader roles get HTTP 403 on QueryFactorFactoryStatus, plus direct Can* guard calls get 403
+    const p11UnauthorizedQueryRbac403 = {};
+    for (const [rName, rClient] of [
+      ['trading-operations-agent', tradingOps],
+      ['market-intelligence-agent', marketIntel],
+      ['portfolio-risk-agent', portfolioRisk],
+      ['strategy-deployment-agent', strategyDeploy],
+    ]) {
+      let blocked403 = false;
+      await assert.rejects(
+        rClient.call('QueryFactorFactoryStatus', { asOf: finalAsOf, datasetFamily: R28_DATASET_FAMILY }),
+        (err) => {
+          blocked403 = err.status === 403;
+          return blocked403;
+        },
+      );
+      p11UnauthorizedQueryRbac403[rName] = blocked403;
+    }
+    let p11DirectGuardEvaluatorBlocked403 = false;
+    let p11DirectGuardResearchBlocked403 = false;
+    await assert.rejects(
+      evaluator.call('CanRecordFactorFactoryRun', runActionInput),
+      (err) => {
+        p11DirectGuardEvaluatorBlocked403 = err.status === 403;
+        return p11DirectGuardEvaluatorBlocked403;
+      },
+    );
+    await assert.rejects(
+      research.call('CanReviewFactorCandidateAdmission', {
+        factorVersion: { type: 'FactorVersion', id: targetItem.factorVersionId },
+        factoryRun: { type: 'FactorFactoryRun', id: tightRunId },
+        outcome: 'falsified_retained',
+        cumulativeTrialsDenominator: tightCumDenom,
+        eliminationStage: 'inner_dev_full_cost_gate',
+        eliminationReason: 'Direct guard call test',
+        reviewedAt: tReg(2600),
+      }),
+      (err) => {
+        p11DirectGuardResearchBlocked403 = err.status === 403;
+        return p11DirectGuardResearchBlocked403;
+      },
+    );
+
+    // 5. P1-2: Unauthorized R28 shard digest & zero-floor reset rejected 409
+    let p12UnauthorizedR28ShardBlocked409 = false;
+    await assert.rejects(
+      research.apply('RecordFactorFactoryRun', {
+        ...runActionInput,
+        factoryRunId: 'gov:factor-factory-run:p3-unauth-shard-neg',
+        sourceShardDigest: '8'.repeat(64),
+        priorCumulativeTrials: tightCumDenom,
+        cumulativeTrialsDenominator: tightCumDenom + fc.innerDevEvaluatedCount,
+        startedAt: tReg(2610),
+        completedAt: tReg(2620),
+        knownAt: tReg(2630),
+      }),
+      (err) => {
+        p12UnauthorizedR28ShardBlocked409 = err.status === 409;
+        return p12UnauthorizedR28ShardBlocked409;
+      },
+    );
+
     // Verify all offline Python negative tests (+1h availableAt shard & non-causal lookahead probe) directly via python3 -B check
     const pyGuardCheckOut = execFileSync(
       'python3',
@@ -1696,6 +1962,13 @@ export async function runRealP3FactorFactoryDockerProof({
         autoPromotionAndRbacBlocks: {
           directApprovedForProductionRejected409: autoPromotionApprovedBlocked409,
           directPromotedRejected409: autoPromotionPromotedBlocked409,
+          p01DirectRecordFactorEvaluationPromotionBypassRejected409: p01DirectEvalPromotionBlocked409,
+          p03BackdatedReviewBeforeFactoryRunKnownRejected409: p03BackdatedReviewBeforeRunKnownBlocked409,
+          p04MissingOrExpiredBoundaryQueryStatusRejected409: p04MissingBoundaryQueryStatus409,
+          p11UnauthorizedQueryFactorFactoryStatusRolesRejected403: p11UnauthorizedQueryRbac403,
+          p11DirectCanRecordFactorFactoryRunEvaluatorRejected403: p11DirectGuardEvaluatorBlocked403,
+          p11DirectCanReviewFactorCandidateAdmissionResearchRejected403: p11DirectGuardResearchBlocked403,
+          p12UnauthorizedR28ShardDigestRejected409: p12UnauthorizedR28ShardBlocked409,
           researchAgentAdmissionReviewRejected403: researchAgentReviewBlocked403,
           independentEvaluatorRecordFactoryRunRejected403: evaluatorRecordRunBlocked403,
           tradingOpsAgentRecordFactoryRunRejected403: tradingOpsRecordRunBlocked403,

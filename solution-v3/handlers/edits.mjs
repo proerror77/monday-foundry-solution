@@ -1894,7 +1894,22 @@ export function createEdits({ domainRelations }) {
       return context.edit(factorVersion, async (graph) => {
         const cur = await graph.read(factorVersion);
         const vp = cur.properties ?? {};
-        const evalDoc = evaluationReport?.id ? await tryRead(graph, evaluationReport) : null;
+        let evalDoc = null;
+        if (evaluationReport?.id) {
+          const evalMatches = await graph.query({
+            type: 'EvaluationReport',
+            where: { reportId: evaluationReport.id },
+            filter: {
+              op: 'all',
+              predicates: [
+                { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'SEALED_HOLDOUT' } },
+                { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'FOLD_VALIDATION' } },
+              ],
+            },
+            limit: 5,
+          });
+          evalDoc = evalMatches?.items?.find((e) => (e.ref?.id ?? e.properties?.reportId) === evaluationReport.id) ?? null;
+        }
         const ep = evalDoc?.properties ?? {};
 
         let admLedger = [];

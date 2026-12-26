@@ -69,6 +69,18 @@ for (const [type, markingsProperty] of Object.entries(roles.markedTypes)) {
 }
 
 const edits = new Set([...model.functions.values()].filter(fn => fn.edits).map(fn => fn.apiName));
+const restrictedFunctions = new Map(
+  Object.entries(roles.restrictedFunctions ?? {}).map(([fn, allowedPrincipals]) => {
+    if (!model.functions.has(fn)) throw new Error(`restrictedFunctions names an unknown function: ${fn}`);
+    if (!Array.isArray(allowedPrincipals) || allowedPrincipals.length === 0) {
+      throw new Error(`restrictedFunctions[${fn}] must be a non-empty array of principal names`);
+    }
+    for (const pName of allowedPrincipals) {
+      if (!roles.principals[pName]) throw new Error(`restrictedFunctions[${fn}] names an unknown principal: ${pName}`);
+    }
+    return [fn, new Set(allowedPrincipals)];
+  }),
+);
 // A principal that names the Domains it reads sees the objects of those Domains only.
 const groups = new Map(model.document.objectTypes.map(type => [type.apiName, type.groups ?? []]));
 const known = new Set([...groups.values()].flat());
@@ -81,7 +93,10 @@ for (const [name, role] of Object.entries(roles.principals)) {
   await setGrants(db, ownerOf(name), [...businessGrants(model).filter(grant =>
     grant.permission === 'view_objects' ? reads(last(grant))
       : grant.permission === 'apply_action' ? allowed.has(last(grant))
-      : grant.permission === 'execute_function' ? !edits.has(last(grant)) || allowed.has(last(grant)) : true),
+      : grant.permission === 'execute_function'
+        ? (!edits.has(last(grant)) || allowed.has(last(grant)))
+          && (!restrictedFunctions.has(last(grant)) || restrictedFunctions.get(last(grant)).has(name))
+        : true),
     // A principal that submits to Domains may feed their data sources (including the sealed inventory-reader connection secret), and nothing else.
     ...[...model.sources.values()].filter(source => (role.submits ?? []).some(group => groups.get(source.objectType)?.includes(group)))
       .map(source => ({ resource: resource(model.document.id, 'datasource', source.apiName), permission: 'ingest_source' })),

@@ -2097,11 +2097,14 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
   try {
     p3Env.reset({ quiet: true });
     await p3Env.up({ quiet: true, solution: 'solution-v3/package' });
-    const [opTok, resTok, evalTok, opsTok] = await Promise.all([
+    const [opTok, resTok, evalTok, opsTok, mktTok, riskTok, depTok] = await Promise.all([
       p3Env.token('operator'),
       p3Env.token('research-agent'),
       p3Env.token('independent-evaluator'),
       p3Env.token('trading-operations-agent'),
+      p3Env.token('market-intelligence-agent'),
+      p3Env.token('portfolio-risk-agent'),
+      p3Env.token('strategy-deployment-agent'),
     ]);
     const mk = (token) => unifiedClient({
       baseUrl: p3Env.base,
@@ -2114,6 +2117,9 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
       research: mk(resTok),
       evaluator: mk(evalTok),
       tradingOps: mk(opsTok),
+      marketIntel: mk(mktTok),
+      portfolioRisk: mk(riskTok),
+      strategyDeploy: mk(depTok),
     });
     assert.equal(proof.schema, 'monday.v3.p3_factor_factory_e2e_contract_proof.v1');
     assert.equal(proof.isSyntheticContractFixture, true);

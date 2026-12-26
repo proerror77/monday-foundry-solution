@@ -82,6 +82,11 @@
       ]
     }
   },
+  "restrictedFunctions": {
+    "QueryFactorFactoryStatus": ["operator", "research-agent", "independent-evaluator"],
+    "CanRecordFactorFactoryRun": ["operator", "research-agent"],
+    "CanReviewFactorCandidateAdmission": ["operator", "independent-evaluator"]
+  },
   "markedTypes": {
     "ValidationSplit": "markings",
     "EvaluationReport": "markings",

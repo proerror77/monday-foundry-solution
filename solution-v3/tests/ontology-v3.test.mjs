@@ -487,6 +487,13 @@ test('MondayV3 3.5.5 invariants: RejectMandate/Study four-eyes FSM, Automate cov
   assert.equal(roles.principals['strategy-deployment-agent'].actions.includes('RecordMandateHeartbeat'), true);
   assert.equal(roles.principals['trading-operations-agent'].actions.includes('RecordMandateHeartbeat'), true);
   assert.equal(roles.principals['research-agent'].actions.includes('RecordMandateHeartbeat'), false);
+
+  // 8. P3 least-privilege function execution grants (roles.restrictedFunctions)
+  assert.deepEqual(roles.restrictedFunctions, {
+    QueryFactorFactoryStatus: ['operator', 'research-agent', 'independent-evaluator'],
+    CanRecordFactorFactoryRun: ['operator', 'research-agent'],
+    CanReviewFactorCandidateAdmission: ['operator', 'independent-evaluator'],
+  });
 });
 
 test('MondayV3 3.5.7 invariants: bounded TradingMandateLastTelemetry 1:1 link, explicit history:true refs, and governed V3_DOMAIN_RELATIONS', () => {

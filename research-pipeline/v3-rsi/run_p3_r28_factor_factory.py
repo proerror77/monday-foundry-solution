@@ -22,9 +22,12 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import hashlib
 import json
 import math
+import re
 import statistics
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -83,6 +86,72 @@ from run_r28_local_cpu_real_proof import (
 DEFAULT_RULES_PATH = HERE / "p3-r28-factory-rules.v1.json"
 EULER_GAMMA = 0.5772156649015329
 _STD_NORM = statistics.NormalDist(0.0, 1.0)
+_COMMIT_SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
+
+
+def _resolve_runner_code_provenance(
+    runner_file: Path,
+    *,
+    declared_code_commit_sha: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Resolve and cryptographically verify runner code provenance.
+
+    Supports `--declared-code-commit-sha <40-hex>`:
+      - When omitted or equal to clean `HEAD`, delegates directly to `resolve_code_provenance`.
+      - When a clean proof-only commit sits above `<declared_code_commit_sha>`, verifies that:
+          (a) the working tree and runner file are 100% clean at `HEAD`,
+          (b) `<declared_code_commit_sha>` is a real git commit and an ancestor of `HEAD`, and
+          (c) `git cat-file -p <declared_code_commit_sha>:research-pipeline/v3-rsi/run_p3_r28_factor_factory.py`
+              has the exact same SHA-256 as the on-disk runner file.
+        Fails closed (`codeProvenanceStatus = "unverified"`) on any mismatch!
+    """
+    expected_rel = "research-pipeline/v3-rsi/run_p3_r28_factor_factory.py"
+    decl_norm = (
+        str(declared_code_commit_sha).strip().lower()
+        if (declared_code_commit_sha is not None and str(declared_code_commit_sha).strip())
+        else None
+    )
+    prov = resolve_code_provenance(
+        runner_file,
+        declared_code_commit_sha=decl_norm,
+        expected_tracked_rel_path=expected_rel,
+    )
+    prov.pop("resolvedCodePath", None)
+    if decl_norm is None or prov.get("codeProvenanceStatus") == "verified":
+        return prov
+
+    # Allow verified clean ancestor execution commit ONLY if the ONLY mismatch reason was
+    # `declared_commit_mismatch_head` and `<decl_norm>` is a verified ancestor with byte-identical blob.
+    if (
+        _COMMIT_SHA40_RE.match(decl_norm)
+        and prov.get("unverifiedReasons") == ["declared_commit_mismatch_head"]
+        and prov.get("gitDirty") is False
+        and prov.get("sourceDirty") is False
+        and prov.get("codeDigest")
+        and prov.get("gitHeadSha")
+    ):
+        repo_root = RESEARCH_PIPELINE_DIR.parent.resolve()
+        anc = subprocess.run(
+            ["git", "merge-base", "--is-ancestor", decl_norm, str(prov["gitHeadSha"])],
+            cwd=str(repo_root),
+            capture_output=True,
+            check=False,
+        )
+        cat = subprocess.run(
+            ["git", "cat-file", "-p", f"{decl_norm}:{expected_rel}"],
+            cwd=str(repo_root),
+            capture_output=True,
+            check=False,
+        )
+        if anc.returncode == 0 and cat.returncode == 0:
+            decl_blob_sha = hashlib.sha256(cat.stdout).hexdigest()
+            if decl_blob_sha == str(prov["codeDigest"]).lower():
+                prov["codeCommitSha"] = decl_norm
+                prov["declaredCodeCommitSha"] = decl_norm
+                prov["verifiedCommitBlobSha256"] = decl_blob_sha
+                prov["codeProvenanceStatus"] = "verified"
+                prov["unverifiedReasons"] = []
+    return prov
 
 
 def load_and_verify_frozen_rules(rules_path: Path = DEFAULT_RULES_PATH) -> Dict[str, Any]:
@@ -829,6 +898,7 @@ def run_p3_r28_factor_factory(
     candidate_queue_override: Optional[Sequence[Mapping[str, Any]]] = None,
     allow_synthetic_test_shard: bool = False,
     require_verified_code_commit: bool = False,
+    declared_code_commit_sha: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Execute the pre-registered 7-stage P3 R28 Automated Factor Factory on local CPU."""
     wall_t0 = time.perf_counter()
@@ -945,11 +1015,14 @@ def run_p3_r28_factor_factory(
     cs_z_26 = feats["cs_z_26"]  # (36, NHOUR, 26)
 
     # Code provenance for runner & baseline worker (strip local /Users/ resolvedCodePath from public output!)
-    runner_prov = resolve_code_provenance(
+    runner_prov = _resolve_runner_code_provenance(
         Path(__file__).resolve(),
-        expected_tracked_rel_path="research-pipeline/v3-rsi/run_p3_r28_factor_factory.py",
+        declared_code_commit_sha=declared_code_commit_sha,
     )
-    runner_prov.pop("resolvedCodePath", None)
+    if declared_code_commit_sha is not None and runner_prov.get("codeProvenanceStatus") != "verified":
+        raise ValueError(
+            f"Declared code commit SHA failed cryptographic verification: {runner_prov}"
+        )
     if require_verified_code_commit and runner_prov.get("codeProvenanceStatus") != "verified":
         raise ValueError(f"Runner code provenance is not verified clean git HEAD: {runner_prov}")
 
@@ -1017,7 +1090,15 @@ def run_p3_r28_factor_factory(
 
     mt_cfg = rules["cumulativeMultipleTestingGates"]
     prior_floor = int(mt_cfg["priorHistoricalTrialsFloor"])
-    prior_trials = max(prior_floor, int(prior_cumulative_trials_override)) if prior_cumulative_trials_override is not None else prior_floor
+    if prior_cumulative_trials_override is not None:
+        override_trials = int(prior_cumulative_trials_override)
+        if override_trials < prior_floor:
+            raise ValueError(
+                f"Refusing prior_cumulative_trials_override={override_trials} below pre-registered historical floor {prior_floor}"
+            )
+        prior_trials = override_trials
+    else:
+        prior_trials = prior_floor
     min_dsr = float(mt_cfg["minDeflatedSharpeRatioProb"])
     max_bh_q = float(mt_cfg["maxBhFdrQValue"])
     periods_per_yr = float(mt_cfg["annualizationRebalancePeriodsPerYear"])
@@ -1584,6 +1665,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--prior-cumulative-trials", default=None, type=int)
     ap.add_argument("--max-candidates-generated", default=None, type=int)
     ap.add_argument("--max-inner-dev-evaluations", default=None, type=int)
+    ap.add_argument("--declared-code-commit-sha", default=None, type=str)
     ap.add_argument("--require-verified-code-commit", action="store_true")
     args = ap.parse_args(argv)
 
@@ -1604,6 +1686,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         prior_cumulative_trials_override=args.prior_cumulative_trials,
         budget_overrides=budget_overrides if budget_overrides else None,
         require_verified_code_commit=args.require_verified_code_commit,
+        declared_code_commit_sha=args.declared_code_commit_sha,
     )
     fc = res["funnelCounts"]
     mt = res["multipleTestingLedger"]

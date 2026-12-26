@@ -679,7 +679,7 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
     },
     returns: { type: 'object' },
     dependencies: {
-      objectTypes: ['FactorFactoryRun', 'Factor', 'FactorVersion', 'ValidationSplit', 'Study', 'EvaluationReport', 'LearningDirective'],
+      objectTypes: ['FactorFactoryRun', 'Factor', 'FactorVersion', 'ValidationSplit', 'Study', 'EvaluationReport', 'LearningDirective', 'PlaybookProgram'],
     },
     typeClasses: [{ kind: 'function-kind', name: 'factor-factory-query' }],
   },
@@ -2382,7 +2382,7 @@ export const EDIT_FUNCTIONS = [
     },
     returns: objRef('FactorVersion'),
     edits: true,
-    dependencies: { objectTypes: ['Factor', 'FactorVersion', 'FactorFactoryRun', 'EvaluationReport', 'LearningDirective'] },
+    dependencies: { objectTypes: ['Factor', 'FactorVersion', 'FactorFactoryRun', 'EvaluationReport', 'LearningDirective', 'PlaybookProgram'] },
   },
 ];
 

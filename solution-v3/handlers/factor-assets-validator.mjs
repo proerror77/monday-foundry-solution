@@ -70,6 +70,20 @@ export const FORBIDDEN_MONOLITHIC_SHARD_DIGESTS = new Set([
   '955cf242620bc18fe600392940ec04f72b0c7d9cd1fb46d7d59138a967d76e03',
 ]);
 
+export const R28_DATASET_FAMILY_CONTRACT = 'monday.bybit_1h_oi_funding_183d.v1';
+export const R28_FACTOR_FAMILY_CONTRACT = 'r28_xs_perp';
+export const R28_AUTHORIZED_SHARD_SHA256 = 'ab8290ad87b251ad3ad3adec840b4511794772938a7376db4c6be8fa9efb3ba1';
+export const R28_FROZEN_FACTORY_RULES_SHA256 = 'e22037f158cd6fde1741b22c7b72088dd342d18d70988cb991d3b9481181c892';
+export const R28_PRIOR_CUMULATIVE_TRIALS_FLOOR = 32;
+export const R28_FACTORY_PASSING_GATES = Object.freeze({
+  minNetReturnBps6bp: 0,
+  minSharpeNet6bp: 1.5,
+  minDeflatedSharpeRatioProb: 0.95,
+  maxBhFdrQValue: 0.10,
+  minIncrementalRankIc24h: 0.005,
+  minIncrementalNetReturnBps6bp: 0,
+});
+
 export const FACTOR_CONSUMER_KINDS = new Set([
   'TrainingRun',
   'ModelArtifact',

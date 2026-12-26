@@ -2480,6 +2480,105 @@ function safeParseJsonFactorQuery(raw, fallback = null) {
   }
 }
 
+function throwConflictQuery(objects, message) {
+  if (typeof objects?.writeType === 'function') {
+    try {
+      objects.writeType('OntologyScenario');
+    } catch (engineConflict) {
+      if (engineConflict && typeof engineConflict === 'object') {
+        engineConflict.message = message;
+        throw engineConflict;
+      }
+    }
+  }
+  const err = new Error(message);
+  err.status = 409;
+  err.code = 'CONFLICT';
+  throw err;
+}
+
+function throwPermissionDeniedQuery(objects, message) {
+  const access = objects?.access;
+  const modelId = objects?.model?.document?.id;
+  if (typeof access?.require === 'function' && typeof modelId === 'string' && modelId) {
+    try {
+      access.require(modelId, 'execute_function', `${modelId}/function/__denied__`);
+    } catch (engineDenied) {
+      if (engineDenied && typeof engineDenied === 'object') {
+        engineDenied.message = message;
+        throw engineDenied;
+      }
+    }
+  }
+  const err = new Error(message);
+  err.status = 403;
+  err.code = 'FORBIDDEN';
+  throw err;
+}
+
+function assertAuthorizedFactorFactoryQueryPrincipal(context = {}) {
+  const objects = context?.objects;
+  const allowed = new Set(['operator', 'research-agent', 'independent-evaluator']);
+  const access = objects?.access;
+  const modelId = objects?.model?.document?.id;
+  const hasLiveAccess = typeof access?.allows === 'function' && typeof modelId === 'string' && modelId.length > 0;
+  if (hasLiveAccess) {
+    const canRecordRun = access.allows({
+      ontology: modelId,
+      permission: 'apply_action',
+      resource: `${modelId}/action/RecordFactorFactoryRun`,
+    });
+    const canReviewAdmission = access.allows({
+      ontology: modelId,
+      permission: 'apply_action',
+      resource: `${modelId}/action/ReviewFactorCandidateAdmission`,
+    });
+    if (!canRecordRun && !canReviewAdmission) {
+      throwPermissionDeniedQuery(
+        objects,
+        'Permission denied (403): QueryFactorFactoryStatus is restricted to operator, research-agent, and independent-evaluator',
+      );
+    }
+  }
+  const p = context?.principal;
+  if (!p || typeof p !== 'object' || Array.isArray(p)) {
+    if (!hasLiveAccess) {
+      throwPermissionDeniedQuery(
+        objects,
+        'Permission denied (403): QueryFactorFactoryStatus requires an authenticated principal',
+      );
+    }
+    return;
+  }
+  if (typeof p.role === 'string' && p.role.trim()) {
+    if (!allowed.has(p.role.trim().toLowerCase())) {
+      throwPermissionDeniedQuery(
+        objects,
+        `Permission denied (403): principal role "${p.role}" is not permitted to execute QueryFactorFactoryStatus`,
+      );
+    }
+    return;
+  }
+  if (typeof p.subject === 'string' && p.subject.trim()) {
+    if (!allowed.has(p.subject.trim().toLowerCase())) {
+      throwPermissionDeniedQuery(
+        objects,
+        `Permission denied (403): principal subject "${p.subject}" is not permitted to execute QueryFactorFactoryStatus`,
+      );
+    }
+    return;
+  }
+  if (!hasLiveAccess) {
+    const ownerId = String(p.actorOwner ?? p.owner ?? '').trim().toLowerCase();
+    if (!allowed.has(ownerId)) {
+      throwPermissionDeniedQuery(
+        objects,
+        'Permission denied (403): principal is not permitted to execute QueryFactorFactoryStatus',
+      );
+    }
+  }
+}
+
 async function collectPitPermittedFactorLineagePoolQuery(
   objects,
   { asOfMs, wallNowMs = Date.now(), datasetFamily = null } = {},
@@ -2818,6 +2917,24 @@ async function collectPitPermittedFactorLineagePoolQuery(
           repDoc = permittedReportById.get(adm.reportId);
           if (!repDoc) continue;
         }
+        const isPromotedAdm = adm.outcome === 'approved_for_production'
+          || adm.outcome === 'promoted'
+          || adm.lifecycleState === 'evaluated_supported';
+        if (isPromotedAdm && !adm.independentAttestedProgramRef) continue;
+        if (adm.independentAttestedProgramRef) {
+          const attProg = permittedProgramById.get(adm.independentAttestedProgramRef);
+          if (!attProg) continue;
+          const attPp = attProg.properties ?? {};
+          if (hasRestrictedMarkingQuery(attPp)) continue;
+          const attRunDoc = permittedFactoryRunById.get(adm.factoryRunId);
+          if (!attPp.studyRef || (attRunDoc?.properties?.studyRef && attPp.studyRef !== attRunDoc.properties.studyRef)) {
+            continue;
+          }
+          if (QUARANTINED_STUDY_IDS_QUERY.has(attPp.studyRef)) continue;
+          if (attPp.sealedEvaluationConclusion !== 'meets_objectives') continue;
+          const attMs = parseStrictIsoMsKnowledgeQuery(attPp.sealedEvaluationAttestedAt);
+          if (!Number.isFinite(attMs) || attMs > asOfMs || attMs > revMs) continue;
+        }
         if (typeof adm.eliminationReason === 'string' && adm.eliminationReason.trim()) {
           if (SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(adm.eliminationReason)
             || CONTAMINATED_REFS_RE_QUERY.test(adm.eliminationReason)
@@ -2974,6 +3091,7 @@ async function collectPitPermittedFactorLineagePoolQuery(
         if (!entry || typeof entry !== 'object') continue;
         const updMs = parseStrictIsoMsKnowledgeQuery(entry.updatedAt);
         if (!Number.isFinite(updMs) || updMs > asOfMs) continue;
+        if (entry.factoryRunRef && !permittedFactoryRunById.has(entry.factoryRunRef)) continue;
         if (entry.falsifyingEvaluationRef && !permittedReportById.has(entry.falsifyingEvaluationRef)) continue;
         if (entry.falsifyingDirectiveRef && !permittedDirectiveById.has(entry.falsifyingDirectiveRef)) continue;
         if (typeof entry.reason === 'string' && entry.reason.trim()) {
@@ -8995,6 +9113,7 @@ export const queries = {
   // ===========================================================================
   QueryFactorFactoryStatus: scenarioSafe(async (input = {}, context = {}) => {
     const { objects } = context ?? {};
+    assertAuthorizedFactorFactoryQueryPrincipal(context);
     const {
       asOf = null,
       factoryRunId = null,
@@ -9018,6 +9137,15 @@ export const queries = {
       wallNowMs: Date.now(),
       datasetFamily,
     });
+    if (pool.containmentAudit?.globalBoundaryUnavailable || pool.containmentAudit?.hasCorruptedBoundaryProjection) {
+      const reason = pool.containmentAudit?.hasCorruptedBoundaryProjection
+        ? 'corrupted_protected_window_boundary_projection'
+        : 'protected_window_boundary_missing_or_expired';
+      throwConflictQuery(
+        objects,
+        `Fail-closed (409): QueryFactorFactoryStatus blocked (${reason}); refusing to return zeroed cumulative multiple-testing denominator`,
+      );
+    }
 
     const rawRuns = [...(pool.permittedFactoryRunById?.values() ?? [])];
     const filteredRuns = [];
@@ -9237,6 +9365,7 @@ export const queries = {
     const result = {
       schema: 'monday.v3.factor_factory_status.v1',
       asOf: asOfNormalized,
+      boundaryProtectionVerified: true,
       autoPromotionEnabled: false,
       factoryRuns: filteredRuns,
       cumulativeMultipleTestingSummary: {
