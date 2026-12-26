@@ -32,7 +32,10 @@ import time
 import urllib.parse
 from pathlib import Path
 
-import lightgbm as lgb
+try:
+    import lightgbm as lgb
+except ModuleNotFoundError:
+    lgb = None
 import numpy as np
 import requests
 import torch
@@ -771,6 +774,8 @@ def export_r28_policy_artifacts(
     min_val_net_sharpe_6bp: float = 0.25,
     min_val_net_ret_6bp_pct: float = 0.0,
     max_val_dd_pct: float = 15.0,
+    feats: dict | None = None,
+    code_commit_sha: str | None = None,
 ) -> dict:
     """Serialize ONLY the validation-selected winning arm's weights + `policy_bundle_v1.json` + manifest.
 
@@ -931,8 +936,49 @@ def export_r28_policy_artifacts(
     pb_path = bdir / "policy_bundle_v1.json"
     pb_path.write_text(json.dumps(policy_bundle, indent=2, sort_keys=True) + "\n")
 
+    factor_lineage_manifest = None
+    factor_lineage_path = None
+    if feats is not None and ("tab_52" in feats or "cs_z_26" in feats):
+        v3_rsi_dir = HERE / "v3-rsi"
+        if str(v3_rsi_dir) not in sys.path:
+            sys.path.insert(0, str(v3_rsi_dir))
+        from r28_factor_lineage import emit_r28_factor_lineage_manifest_from_materialized
+
+        # Distinguish ALL executed arms (in-memory trained/evaluated) vs ONLY the winning arm whose files exported to disk
+        executed_arm_names_all = sorted((candidate_evaluations or {}).keys())
+        executed_arm_files = {}
+        for arm_nm, files_map in materialized_by_arm.items():
+            arm_entries = []
+            for fname, fmeta in sorted((files_map or {}).items()):
+                fpath = bdir / fname
+                if isinstance(fmeta, dict) and fpath.is_file():
+                    role = (
+                        "policy_artifact"
+                        if "policy" in fname.lower()
+                        else ("predictions" if "pred" in fname.lower() else "model_weights")
+                    )
+                    arm_entries.append((fpath, role))
+            if arm_entries:
+                executed_arm_files[arm_nm] = arm_entries
+
+        # Never self-attest via env/arg commit SHA; pass strictly as declared_code_commit_sha verified against live git+disk
+        env_commit = (os.environ.get("MONDAY_CODE_COMMIT_SHA") or "").strip() or None
+        factor_lineage_path, factor_lineage_manifest = emit_r28_factor_lineage_manifest_from_materialized(
+            bdir,
+            study_id=study_id,
+            dataset_snapshot_digest=verified_ds,
+            feats=feats,
+            executed_arm_files=executed_arm_files,
+            executed_arm_names=executed_arm_names_all,
+            winning_arm=policy_bundle.get("winning_arm"),
+            winner_only_export=bool(policy_bundle.get("promotable") and policy_bundle.get("winning_arm")),
+            declared_code_commit_sha=code_commit_sha or env_commit,
+            expected_tracked_rel_path="research-pipeline/pipeline_worker_r28_xs_dl_foundry.py",
+        )
+
     all_files = {
         pb_path.name: {"sha256": sha256_file(pb_path), "bytes": pb_path.stat().st_size},
+        **({factor_lineage_path.name: {"sha256": sha256_file(factor_lineage_path), "bytes": factor_lineage_path.stat().st_size}} if factor_lineage_path else {}),
         **policy_bundle["winning_artifact_files"],
     }
     manifest = {
@@ -959,6 +1005,8 @@ def export_r28_policy_artifacts(
         "manifest": manifest,
         "manifest_path": man_path,
         "policy_bundle_path": pb_path,
+        "factor_lineage_manifest": factor_lineage_manifest,
+        "factor_lineage_path": factor_lineage_path,
     }
 
 
@@ -1052,6 +1100,8 @@ def main():
             }
 
         # Arm 1: 3-Seed LightGBM
+        if lgb is None:
+            raise RuntimeError("lightgbm is required to train arm1_lgbm_xs_3seed")
         pr_va_1 = np.zeros((ns, va_hi - va_lo, 3), dtype=np.float32)
         pr_oo_1 = np.zeros((ns, oo_hi - oo_lo, 3), dtype=np.float32)
         lgbm_strs = {}
@@ -1091,7 +1141,7 @@ def main():
         xstfm_states = {}
         for sd in seeds:
             mdl_xs, _ = train_xstfm_fold_seed(feats["cs_z_26"], feats["tab_52"], feats["y_cs"], tr_lo, tr_hi, va_lo, va_hi, sd, device, epochs=dl_epochs)
-            pr_va_3 += predict_xstfm_slice(mdl_xs, feats["cs_z_26"], va_lo, va_hi, device) / len(seeds)
+            pr_va_3 += predict_xstfm_slice(mdl_xs, feats["cs_z_26"], feats["tab_52"], va_lo, va_hi, device) / len(seeds)
             pr_oo_3 += predict_xstfm_slice(mdl_xs, feats["cs_z_26"], feats["tab_52"], oo_lo, oo_hi, device) / len(seeds)
             if is_last_fold:
                 xstfm_states[f"xstfm_s{sd}"] = {k: v.detach().cpu().numpy() for k, v in mdl_xs.state_dict().items()}
@@ -1340,6 +1390,7 @@ def main():
         seeds=seeds,
         candidate_evaluations=candidate_evaluations,
         raw_model_state_by_arm=last_fold_raw_models,
+        feats=feats,
     )
     man_path = exported["manifest_path"]
     policy_bundle = exported["policy_bundle"]

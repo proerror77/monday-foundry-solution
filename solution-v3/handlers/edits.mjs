@@ -1,6 +1,15 @@
 // MondayV3 (v3.1.0) atomic governance edit Functions.
 // Strictly §7.3 pure governance: zero live order placement, zero live risk limit mutation,
 // zero signing, zero external I/O, zero Node imports (self-contained RFC-4634 SHA-256).
+import {
+  canonicalizeJsonStringFactor,
+  cmpCodepointFactor,
+  compareFactorEvaluationLedgerEntries,
+  compareFactorStatusLedgerEntries,
+  compareFactorVersionChronology,
+  computeCanonicalFactorDefinitionDigest,
+  computeFactorVersionImmutabilityDigest,
+} from './factor-assets-validator.mjs';
 import { validateProtectedWindowBoundaryRecord } from './protected-window-boundary.mjs';
 
 const SOURCE_MIRROR_KEY_RE = /^(?:src|sync|ledger|rollup|mirror):/i;
@@ -13,6 +22,19 @@ function assertOptionalStrictIsoUtcEdit(fieldName, raw) {
     throw new Error(`Fail-closed: ${fieldName} must be a valid ISO-8601 UTC timestamp, got ${JSON.stringify(raw)}`);
   }
   return new Date(Date.parse(raw.trim())).toISOString();
+}
+
+async function replaceSingleLinkEdit(graph, linkType, fromRef, navName, targetRef) {
+  const existing = await graph.follow(fromRef, navName);
+  const targetId = targetRef?.id ?? null;
+  for (const item of existing) {
+    if (item.ref.id !== targetId) {
+      await graph.unlink({ type: linkType, from: fromRef, to: item.ref });
+    }
+  }
+  if (targetId && !existing.some((item) => item.ref.id === targetId) && await tryRead(graph, targetRef)) {
+    await graph.link({ type: linkType, from: fromRef, to: targetRef });
+  }
 }
 
 const REVIEWABLE_TARGET_LINK = {
@@ -1320,6 +1342,389 @@ export function createEdits({ domainRelations }) {
         }
         if (op.splitRef) {
           await ensureLinked(graph, 'DecisionObservationSplit', observation, 'split', { type: 'ValidationSplit', id: op.splitRef }, { single: true });
+        }
+      });
+    },
+
+    RegisterFactor({
+      factorId, canonicalSlug, title, family, paradigm, factorCategory,
+      hypothesis, definitionSpecJson, datasetFamily, knownAt, createdAt,
+    }, context) {
+      assertGovernanceKey('Factor', factorId);
+      const normKnownAt = assertOptionalStrictIsoUtcEdit('Factor.knownAt', knownAt);
+      const normCreatedAt = assertOptionalStrictIsoUtcEdit('Factor.createdAt', createdAt) ?? normKnownAt;
+      const canonicalSpecJson = canonicalizeJsonStringFactor(definitionSpecJson);
+      const digest = computeCanonicalFactorDefinitionDigest({
+        family: family.trim(),
+        factorCategory: factorCategory.trim(),
+        definitionSpec: canonicalSpecJson,
+      });
+      const factorRef = { type: 'Factor', id: factorId };
+      return context.edit(factorRef, async (graph) => {
+        const existing = await tryRead(graph, factorRef);
+        if (existing) {
+          // Idempotent replay: guard already verified exact payload equality -> strict no-op (zero revision bump)
+          return;
+        }
+        await graph.create(factorRef, {
+          factorId,
+          canonicalSlug: canonicalSlug.trim(),
+          title: title.trim(),
+          family: family.trim(),
+          paradigm: paradigm.trim(),
+          factorCategory: factorCategory.trim(),
+          hypothesis: hypothesis.trim(),
+          definitionSpecJson: canonicalSpecJson,
+          canonicalDefinitionDigest: digest,
+          status: 'active',
+          statusLedgerJson: '[]',
+          datasetFamily: datasetFamily.trim(),
+          knownAt: normKnownAt,
+          createdAt: normCreatedAt,
+        });
+      });
+    },
+
+    UpdateFactorStatus({ factor, toStatus, falsifiedReason, falsifyingEvaluation, falsifyingDirective, updatedAt }, context) {
+      assertGovernanceKey('Factor', factor.id);
+      const normUpdatedAt = assertOptionalStrictIsoUtcEdit('Factor.updatedAt', updatedAt);
+      const actor = context.principal?.actorOwner ?? context.principal?.owner ?? 'independent-evaluator';
+      return context.edit(factor, async (graph) => {
+        const cur = await graph.read(factor);
+        const fp = cur.properties ?? {};
+        let statusLedger = [];
+        if (typeof fp.statusLedgerJson === 'string' && fp.statusLedgerJson.trim()) {
+          statusLedger = JSON.parse(fp.statusLedgerJson);
+        }
+        const trimmedReason = typeof falsifiedReason === 'string' && falsifiedReason.trim()
+          ? falsifiedReason.trim()
+          : null;
+        const candEvalRef = falsifyingEvaluation?.id ?? null;
+        const candDirRef = falsifyingDirective?.id ?? null;
+        const sortedExistingLedger = [...statusLedger].sort(compareFactorStatusLedgerEntries);
+        const latest = sortedExistingLedger.length > 0 ? sortedExistingLedger[sortedExistingLedger.length - 1] : null;
+        const latestNormUpdatedAt = latest && Number.isFinite(Date.parse(latest.updatedAt ?? ''))
+          ? new Date(Date.parse(latest.updatedAt)).toISOString()
+          : latest?.updatedAt;
+        if (latest
+          && latest.status === toStatus
+          && (latest.reason ?? null) === trimmedReason
+          && (latest.falsifyingEvaluationRef ?? null) === candEvalRef
+          && (latest.falsifyingDirectiveRef ?? null) === candDirRef
+          && latestNormUpdatedAt === normUpdatedAt) {
+          // Strict idempotent replay -> zero revision bump, no duplicate ledger entry
+          return;
+        }
+        const entry = {
+          status: toStatus,
+          ...(trimmedReason ? { reason: trimmedReason } : {}),
+          ...(candEvalRef ? { falsifyingEvaluationRef: candEvalRef } : {}),
+          ...(candDirRef ? { falsifyingDirectiveRef: candDirRef } : {}),
+          updatedAt: normUpdatedAt,
+          updatedBy: actor,
+        };
+        const nextLedger = [...statusLedger, entry].sort(compareFactorStatusLedgerEntries);
+        const latestStatus = nextLedger[nextLedger.length - 1];
+
+        const patch = {
+          status: latestStatus.status,
+          statusLedgerJson: JSON.stringify(nextLedger),
+          falsifiedReason: latestStatus.reason ?? undefined,
+          falsifyingEvaluationRef: latestStatus.falsifyingEvaluationRef ?? undefined,
+          falsifyingDirectiveRef: latestStatus.falsifyingDirectiveRef ?? undefined,
+        };
+        await graph.edit(factor, cur.revision, patch);
+        await replaceSingleLinkEdit(
+          graph,
+          'FactorFalsifyingEvaluation',
+          factor,
+          'falsifyingEvaluation',
+          latestStatus.falsifyingEvaluationRef ? { type: 'EvaluationReport', id: latestStatus.falsifyingEvaluationRef } : null,
+        );
+        await replaceSingleLinkEdit(
+          graph,
+          'FactorFalsifyingDirective',
+          factor,
+          'falsifyingDirective',
+          latestStatus.falsifyingDirectiveRef ? { type: 'LearningDirective', id: latestStatus.falsifyingDirectiveRef } : null,
+        );
+      });
+    },
+
+    RegisterFactorVersion({
+      factorVersionId, factorRef, version, title,
+      expressionKind, expressionAstJson, transformConfigJson, horizonMappingJson,
+      datasetFamily, splitRef, studyRef,
+      codeRepo, codeCommitSha, codePath, codeDigest, paramsDigest,
+      featureMatrixRef, featureMatrixDigest, knownAt, createdAt,
+    }, context) {
+      assertGovernanceKey('FactorVersion', factorVersionId);
+      const normKnownAt = assertOptionalStrictIsoUtcEdit('FactorVersion.knownAt', knownAt);
+      const normCreatedAt = assertOptionalStrictIsoUtcEdit('FactorVersion.createdAt', createdAt) ?? normKnownAt;
+      const canonicalExprJson = expressionAstJson !== undefined && expressionAstJson !== null
+        ? canonicalizeJsonStringFactor(expressionAstJson)
+        : null;
+      const canonicalTransformJson = canonicalizeJsonStringFactor(transformConfigJson);
+      const canonicalHorizonJson = canonicalizeJsonStringFactor(horizonMappingJson);
+      const immutabilityDigest = computeFactorVersionImmutabilityDigest({
+        factorRef: factorRef.trim(),
+        expressionKind: expressionKind.trim(),
+        expressionAstJson: canonicalExprJson,
+        transformConfigJson: canonicalTransformJson,
+        horizonMappingJson: canonicalHorizonJson,
+        datasetFamily: datasetFamily.trim(),
+        splitRef: splitRef.trim(),
+        codeRepo: codeRepo.trim(),
+        codeCommitSha: codeCommitSha.trim().toLowerCase(),
+        codePath: codePath.trim(),
+        codeDigest: codeDigest.trim().toLowerCase(),
+        paramsDigest: paramsDigest.trim().toLowerCase(),
+        featureMatrixRef: featureMatrixRef.trim(),
+        featureMatrixDigest: featureMatrixDigest.trim().toLowerCase(),
+      });
+      const fvObjRef = { type: 'FactorVersion', id: factorVersionId };
+      const parentFactorObjRef = { type: 'Factor', id: factorRef.trim() };
+      return context.edit(fvObjRef, async (graph) => {
+        const existing = await tryRead(graph, fvObjRef);
+        if (existing) {
+          // Strict immutability & idempotent replay: guard already verified exact immutable payload match -> zero-op!
+          return;
+        }
+        const parentFactor = await graph.read(parentFactorObjRef);
+        await graph.create(fvObjRef, {
+          factorVersionId,
+          factorRef: factorRef.trim(),
+          version: version.trim(),
+          title: title.trim(),
+          immutabilityDigest,
+          lifecycleState: 'registered',
+          expressionKind: expressionKind.trim(),
+          ...(canonicalExprJson !== null ? { expressionAstJson: canonicalExprJson } : {}),
+          transformConfigJson: canonicalTransformJson,
+          horizonMappingJson: canonicalHorizonJson,
+          datasetFamily: datasetFamily.trim(),
+          splitRef: splitRef.trim(),
+          ...(studyRef ? { studyRef: studyRef.trim() } : {}),
+          codeRepo: codeRepo.trim(),
+          codeCommitSha: codeCommitSha.trim().toLowerCase(),
+          codePath: codePath.trim(),
+          codeDigest: codeDigest.trim().toLowerCase(),
+          paramsDigest: paramsDigest.trim().toLowerCase(),
+          featureMatrixRef: featureMatrixRef.trim(),
+          featureMatrixDigest: featureMatrixDigest.trim().toLowerCase(),
+          knownAt: normKnownAt,
+          createdAt: normCreatedAt,
+          evaluationLedgerJson: '[]',
+          consumptionLedgerJson: '[]',
+        });
+        // Keep factor version history off an unbounded relation (AGENTS.md L33):
+        // FactorVersion stores parent factor strictly as scalar key `factorRef`; only the O(1) bounded FactorLatestVersion link is maintained.
+        const splitObjRef = { type: 'ValidationSplit', id: splitRef.trim() };
+        if (await tryRead(graph, splitObjRef)) {
+          await graph.link({ type: 'FactorVersionSplit', from: fvObjRef, to: splitObjRef });
+        }
+        if (studyRef) {
+          const studyObjRef = { type: 'Study', id: studyRef.trim() };
+          if (await tryRead(graph, studyObjRef)) {
+            await graph.link({ type: 'FactorVersionStudy', from: fvObjRef, to: studyObjRef });
+          }
+        }
+        // Maintain O(1) bounded Factor.latestVersion pointer deterministically by chronology
+        // (knownAt -> createdAt -> factorVersionId): out-of-order older versions persist in history without regressing latestVersion!
+        const curLatestId = typeof parentFactor.properties?.latestVersionRef === 'string' && parentFactor.properties.latestVersionRef.trim()
+          ? parentFactor.properties.latestVersionRef.trim()
+          : null;
+        const existingLatestDoc = curLatestId ? await tryRead(graph, { type: 'FactorVersion', id: curLatestId }) : null;
+        const existingLatestMeta = existingLatestDoc?.properties
+          ? {
+            factorVersionId: existingLatestDoc.properties.factorVersionId ?? curLatestId,
+            knownAt: existingLatestDoc.properties.knownAt,
+            createdAt: existingLatestDoc.properties.createdAt ?? existingLatestDoc.properties.knownAt,
+          }
+          : null;
+        const incomingMeta = {
+          factorVersionId,
+          knownAt: normKnownAt,
+          createdAt: normCreatedAt,
+        };
+        if (!existingLatestMeta || compareFactorVersionChronology(existingLatestMeta, incomingMeta) < 0) {
+          await graph.edit(parentFactorObjRef, parentFactor.revision, { latestVersionRef: factorVersionId });
+          await replaceSingleLinkEdit(graph, 'FactorLatestVersion', parentFactorObjRef, 'latestVersion', fvObjRef);
+        }
+      });
+    },
+
+    RecordModelFactorConsumption({
+      factorVersion, consumerKind, consumerId, modelFamily, armName,
+      trainingRunResourceId, modelArtifactResourceId, artifactUri, artifactDigest,
+      playbookProgram, studyRef, datasetFamily, consumedFeatureNames, recordedAt,
+    }, context) {
+      assertGovernanceKey('FactorVersion', factorVersion.id);
+      const normRecordedAt = assertOptionalStrictIsoUtcEdit('FactorConsumption.recordedAt', recordedAt);
+      const actor = context.principal?.actorOwner ?? context.principal?.owner ?? 'research-agent';
+      return context.edit(factorVersion, async (graph) => {
+        const cur = await graph.read(factorVersion);
+        const vp = cur.properties ?? {};
+        let ledger = [];
+        if (typeof vp.consumptionLedgerJson === 'string' && vp.consumptionLedgerJson.trim()) {
+          ledger = JSON.parse(vp.consumptionLedgerJson);
+        }
+        const entry = {
+          consumerKind,
+          consumerId: consumerId.trim(),
+          modelFamily: modelFamily.trim(),
+          ...(armName ? { armName: armName.trim() } : {}),
+          ...(trainingRunResourceId ? { trainingRunResourceId: trainingRunResourceId.trim() } : {}),
+          ...(modelArtifactResourceId ? { modelArtifactResourceId: modelArtifactResourceId.trim() } : {}),
+          ...(artifactUri ? { artifactUri: artifactUri.trim() } : {}),
+          ...(artifactDigest ? { artifactDigest: artifactDigest.trim().toLowerCase() } : {}),
+          ...(playbookProgram?.id ? { playbookProgramRef: playbookProgram.id } : {}),
+          ...(studyRef ? { studyRef: studyRef.trim() } : {}),
+          datasetFamily: datasetFamily.trim(),
+          ...(Array.isArray(consumedFeatureNames) && consumedFeatureNames.length
+            ? { consumedFeatureNames: [...new Set(consumedFeatureNames.map((f) => f.trim()))].sort() }
+            : {}),
+          recordedAt: normRecordedAt,
+          recordedBy: actor,
+        };
+        const alreadyPresent = ledger.some((e) => e?.consumerKind === entry.consumerKind && e?.consumerId === entry.consumerId);
+        const nextLedger = alreadyPresent ? ledger : [...ledger, entry];
+        nextLedger.sort((a, b) =>
+          String(a.recordedAt ?? '').localeCompare(String(b.recordedAt ?? ''), 'en')
+          || String(a.consumerKind ?? '').localeCompare(String(b.consumerKind ?? ''), 'en')
+          || String(a.consumerId ?? '').localeCompare(String(b.consumerId ?? ''), 'en'));
+
+        const prevProgRefs = Array.isArray(vp.consumedByProgramRefs) ? vp.consumedByProgramRefs : [];
+        const nextProgRefs = playbookProgram?.id && !prevProgRefs.includes(playbookProgram.id)
+          ? [...prevProgRefs, playbookProgram.id]
+          : prevProgRefs;
+
+        // Strictly touch ONLY consumption metadata; NEVER touch any immutable FactorVersion property
+        if (!alreadyPresent || nextProgRefs.length !== prevProgRefs.length) {
+          const patch = {
+            consumptionLedgerJson: JSON.stringify(nextLedger),
+            ...(nextProgRefs.length ? { consumedByProgramRefs: nextProgRefs } : {}),
+          };
+          await graph.edit(factorVersion, cur.revision, patch);
+        }
+        if (playbookProgram?.id) {
+          await ensureLinked(graph, 'FactorVersionPrograms', factorVersion, 'consumedByPrograms', playbookProgram);
+        }
+      });
+    },
+
+    RecordFactorEvaluation({
+      factorVersion, evaluationReport, lifecycleState,
+      failureDirective, failureRationale, updateFactorStatus = false, evaluatedAt,
+    }, context) {
+      assertGovernanceKey('FactorVersion', factorVersion.id);
+      const normEvaluatedAt = assertOptionalStrictIsoUtcEdit('FactorEvaluation.evaluatedAt', evaluatedAt);
+      const actor = context.principal?.actorOwner ?? context.principal?.owner ?? 'independent-evaluator';
+      return context.edit(factorVersion, async (graph) => {
+        const cur = await graph.read(factorVersion);
+        const vp = cur.properties ?? {};
+        const evalDoc = await graph.read(evaluationReport);
+        const ep = evalDoc.properties ?? {};
+
+        let ledger = [];
+        if (typeof vp.evaluationLedgerJson === 'string' && vp.evaluationLedgerJson.trim()) {
+          ledger = JSON.parse(vp.evaluationLedgerJson);
+        }
+        const entry = {
+          reportId: evaluationReport.id,
+          conclusion: ep.conclusion,
+          splitRef: ep.splitRef,
+          ...(ep.studyRef ? { studyRef: ep.studyRef } : {}),
+          lifecycleState,
+          ...(failureDirective?.id ? { failureDirectiveRef: failureDirective.id } : {}),
+          ...(failureRationale && failureRationale.trim() ? { failureRationale: failureRationale.trim() } : {}),
+          preAllCostsVerified: ep.metrics?.grossAccountingBasis === 'pre_all_costs',
+          evaluatedAt: normEvaluatedAt,
+          evaluatedBy: actor,
+        };
+        const idx = ledger.findIndex((e) => e?.reportId === evaluationReport.id);
+        // Immutable evaluation ledger: if reportId already exists (exact idempotent replay verified by guard), skip FactorVersion edit!
+        if (idx < 0) {
+          const nextLedger = [...ledger, entry].sort(compareFactorEvaluationLedgerEntries);
+          const latestEval = nextLedger[nextLedger.length - 1];
+          const latestFailure = [...nextLedger].reverse().find((e) => e?.lifecycleState === 'falsified_retained') ?? null;
+
+          const prevReportRefs = Array.isArray(vp.evaluationReportRefs) ? vp.evaluationReportRefs : [];
+          const nextReportRefs = [...new Set([...prevReportRefs, evaluationReport.id])].sort(cmpCodepointFactor);
+
+          // Strictly derive stored lifecycleState & failure pointers from chronologically latest ledger entries;
+          // out-of-order historical evaluations never regress stored state and never touch immutable FactorVersion fields.
+          const patch = {
+            lifecycleState: latestEval.lifecycleState,
+            evaluationReportRefs: nextReportRefs,
+            evaluationLedgerJson: JSON.stringify(nextLedger),
+            failureRationale: latestFailure?.failureRationale ?? undefined,
+            failureDirectiveRef: latestFailure?.failureDirectiveRef ?? undefined,
+          };
+          await graph.edit(factorVersion, cur.revision, patch);
+          await ensureLinked(graph, 'FactorVersionEvaluations', factorVersion, 'evaluationReports', evaluationReport);
+          await replaceSingleLinkEdit(
+            graph,
+            'FactorVersionFailureDirective',
+            factorVersion,
+            'failureDirective',
+            latestFailure?.failureDirectiveRef ? { type: 'LearningDirective', id: latestFailure.failureDirectiveRef } : null,
+          );
+        }
+
+        if (updateFactorStatus && lifecycleState === 'falsified_retained' && vp.factorRef) {
+          const parentRef = { type: 'Factor', id: vp.factorRef };
+          const parentDoc = await tryRead(graph, parentRef);
+          if (parentDoc) {
+            const pfp = parentDoc.properties ?? {};
+            let statusLedger = [];
+            if (typeof pfp.statusLedgerJson === 'string' && pfp.statusLedgerJson.trim()) {
+              statusLedger = JSON.parse(pfp.statusLedgerJson);
+            }
+            const reasonStr = failureRationale?.trim() || `Falsified by ${evaluationReport.id}`;
+            const candDirRef = failureDirective?.id ?? null;
+            const alreadyInStatusLedger = statusLedger.some((s) =>
+              s.status === 'falsified_retained'
+              && (s.reason ?? null) === reasonStr
+              && (s.falsifyingEvaluationRef ?? null) === evaluationReport.id
+              && (s.falsifyingDirectiveRef ?? null) === candDirRef
+              && Number.isFinite(Date.parse(s.updatedAt ?? ''))
+              && new Date(Date.parse(s.updatedAt)).toISOString() === normEvaluatedAt);
+            if (!alreadyInStatusLedger) {
+              const statusEntry = {
+                status: 'falsified_retained',
+                reason: reasonStr,
+                falsifyingEvaluationRef: evaluationReport.id,
+                ...(candDirRef ? { falsifyingDirectiveRef: candDirRef } : {}),
+                updatedAt: normEvaluatedAt,
+                updatedBy: actor,
+              };
+              const nextStatusLedger = [...statusLedger, statusEntry].sort(compareFactorStatusLedgerEntries);
+              const latestStatus = nextStatusLedger[nextStatusLedger.length - 1];
+              await graph.edit(parentRef, parentDoc.revision, {
+                status: latestStatus.status,
+                statusLedgerJson: JSON.stringify(nextStatusLedger),
+                falsifiedReason: latestStatus.reason ?? undefined,
+                falsifyingEvaluationRef: latestStatus.falsifyingEvaluationRef ?? undefined,
+                falsifyingDirectiveRef: latestStatus.falsifyingDirectiveRef ?? undefined,
+              });
+              // Atomically replace single-value Factor falsification links (zero Link cardinality exceeded, zero MAC taint!)
+              await replaceSingleLinkEdit(
+                graph,
+                'FactorFalsifyingEvaluation',
+                parentRef,
+                'falsifyingEvaluation',
+                latestStatus.falsifyingEvaluationRef ? { type: 'EvaluationReport', id: latestStatus.falsifyingEvaluationRef } : null,
+              );
+              await replaceSingleLinkEdit(
+                graph,
+                'FactorFalsifyingDirective',
+                parentRef,
+                'falsifyingDirective',
+                latestStatus.falsifyingDirectiveRef ? { type: 'LearningDirective', id: latestStatus.falsifyingDirectiveRef } : null,
+              );
+            }
+          }
         }
       });
     },

@@ -30,6 +30,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -61,6 +62,108 @@ def canonical_json_bytes(obj) -> bytes:
 
 def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def resolve_worker_bundle_spec(role: str, worker_mode: str) -> dict:
+    """Resolve worker script, extra workers, and extra relative files packaged into Colab bundle tarball."""
+    if role == "train":
+        if worker_mode == "monday_deep_wick_v1":
+            return {
+                "worker_script": "pipeline_worker_r25_foundry.py",
+                "extra_workers": [],
+                "extra_files": [],
+                "remote_tar_name": "shadow_bundle_r25.tar.gz",
+                "expected_manifest": "shadow_bundle_r25/shadow_manifest_r25.json",
+                "model_gcs_family": "monday-deep-wick-hetero",
+                "exec_timeout": 900,
+            }
+        if worker_mode == "monday_deep_wick_r26_cql_v1":
+            return {
+                "worker_script": "pipeline_worker_r26_foundry.py",
+                "extra_workers": ["pipeline_worker_r25_foundry.py"],
+                "extra_files": [],
+                "remote_tar_name": "shadow_bundle_r26.tar.gz",
+                "expected_manifest": "shadow_bundle_r26/shadow_manifest_r26.json",
+                "model_gcs_family": "monday-deep-wick-r26-cql",
+                "exec_timeout": 900,
+            }
+        if worker_mode == "monday_micro_dl_v1":
+            return {
+                "worker_script": "pipeline_worker_r27_micro_dl_foundry.py",
+                "extra_workers": [],
+                "extra_files": [],
+                "remote_tar_name": "shadow_bundle_r27.tar.gz",
+                "expected_manifest": "shadow_bundle_r27/shadow_manifest_r27.json",
+                "model_gcs_family": "monday-micro-dl-5s",
+                "exec_timeout": 1800,
+            }
+        if worker_mode == "monday_xs_dl_4h_v1":
+            return {
+                "worker_script": "pipeline_worker_r28_xs_dl_foundry.py",
+                "extra_workers": [],
+                "extra_files": [
+                    "v3-rsi/r28_factor_lineage.py",
+                    "v3-rsi/r28-factor-inventory.json",
+                ],
+                "remote_tar_name": "shadow_bundle_r28.tar.gz",
+                "expected_manifest": "shadow_bundle_r28/shadow_manifest_r28.json",
+                "model_gcs_family": "monday-xs-dl-4h",
+                "exec_timeout": 1800,
+            }
+        if worker_mode == "monday_micro_mm_v1":
+            return {
+                "worker_script": "pipeline_worker_r29_micro_mm_foundry.py",
+                "extra_workers": ["pipeline_worker_r27_micro_dl_foundry.py"],
+                "extra_files": [],
+                "remote_tar_name": "shadow_bundle_r29.tar.gz",
+                "expected_manifest": "shadow_bundle_r29/shadow_manifest_r29.json",
+                "model_gcs_family": "monday-micro-mm-5s",
+                "exec_timeout": 1200,
+            }
+        if worker_mode == "monday_ofp_l2_cascade_v1":
+            return {
+                "worker_script": "pipeline_worker_r30_ofp_cascade_foundry.py",
+                "extra_workers": [],
+                "extra_files": [],
+                "remote_tar_name": "shadow_bundle_r30.tar.gz",
+                "expected_manifest": "shadow_bundle_r30/shadow_manifest_r30.json",
+                "model_gcs_family": "monday-ofp-l2-cascade-5s",
+                "exec_timeout": 1200,
+            }
+        raise RuntimeError(f"Fail-closed: unsupported train workerMode {worker_mode!r}")
+
+    if worker_mode != "monday_deep_wick_eval_v1":
+        raise RuntimeError(f"Fail-closed: unsupported eval workerMode {worker_mode!r}")
+    return {
+        "worker_script": "eval_worker_r25_foundry.py",
+        "extra_workers": [],
+        "extra_files": [],
+        "remote_tar_name": None,
+        "expected_manifest": None,
+        "model_gcs_family": None,
+        "exec_timeout": 900,
+    }
+
+
+def build_worker_bundle_tar(pipe_root: Path, bundle_tar: Path, role: str, worker_mode: str) -> dict:
+    """Package worker script, sibling workers, lib/*.py, and worker-specific extra files into bundle_tar."""
+    spec = resolve_worker_bundle_spec(role, worker_mode)
+    worker_script = spec["worker_script"]
+    extra_workers = spec["extra_workers"]
+    extra_files = spec["extra_files"]
+
+    required_rel_paths = [worker_script, *extra_workers, *extra_files]
+    for rel_path in required_rel_paths:
+        src = pipe_root / rel_path
+        if not src.is_file():
+            raise FileNotFoundError(f"Missing required Colab bundle dependency: {src}")
+
+    with tarfile.open(bundle_tar, "w:gz") as tf:
+        for rel_path in required_rel_paths:
+            tf.add(pipe_root / rel_path, arcname=rel_path)
+        for lib_py in sorted((pipe_root / "lib").glob("*.py")):
+            tf.add(lib_py, arcname=f"lib/{lib_py.name}")
+    return spec
 
 
 def check_colab_adc_ready(colab_bin: str) -> dict:
@@ -401,67 +504,13 @@ class ColabAipService:
             subprocess.run(cli + ["upload", "-s", session, str(job_json), "/content/aip_job_input.json"], check=True, timeout=120)
 
             pipe_root = Path(__file__).resolve().parent
-            import tarfile
             bundle_tar = workdir / "rsi_pipe_bundle.tar.gz"
-            if self.role == "train":
-                wmode = data.get("workerMode")
-                if wmode == "monday_deep_wick_v1":
-                    worker_script = "pipeline_worker_r25_foundry.py"
-                    extra_workers = []
-                    remote_tar_name = "shadow_bundle_r25.tar.gz"
-                    expected_manifest = "shadow_bundle_r25/shadow_manifest_r25.json"
-                    model_gcs_family = "monday-deep-wick-hetero"
-                    exec_timeout = 900
-                elif wmode == "monday_deep_wick_r26_cql_v1":
-                    worker_script = "pipeline_worker_r26_foundry.py"
-                    extra_workers = ["pipeline_worker_r25_foundry.py"]
-                    remote_tar_name = "shadow_bundle_r26.tar.gz"
-                    expected_manifest = "shadow_bundle_r26/shadow_manifest_r26.json"
-                    model_gcs_family = "monday-deep-wick-r26-cql"
-                    exec_timeout = 900
-                elif wmode == "monday_micro_dl_v1":
-                    worker_script = "pipeline_worker_r27_micro_dl_foundry.py"
-                    extra_workers = []
-                    remote_tar_name = "shadow_bundle_r27.tar.gz"
-                    expected_manifest = "shadow_bundle_r27/shadow_manifest_r27.json"
-                    model_gcs_family = "monday-micro-dl-5s"
-                    exec_timeout = 1800
-                elif wmode == "monday_xs_dl_4h_v1":
-                    worker_script = "pipeline_worker_r28_xs_dl_foundry.py"
-                    extra_workers = []
-                    remote_tar_name = "shadow_bundle_r28.tar.gz"
-                    expected_manifest = "shadow_bundle_r28/shadow_manifest_r28.json"
-                    model_gcs_family = "monday-xs-dl-4h"
-                    exec_timeout = 1800
-                elif wmode == "monday_micro_mm_v1":
-                    worker_script = "pipeline_worker_r29_micro_mm_foundry.py"
-                    extra_workers = ["pipeline_worker_r27_micro_dl_foundry.py"]
-                    remote_tar_name = "shadow_bundle_r29.tar.gz"
-                    expected_manifest = "shadow_bundle_r29/shadow_manifest_r29.json"
-                    model_gcs_family = "monday-micro-mm-5s"
-                    exec_timeout = 1200
-                elif wmode == "monday_ofp_l2_cascade_v1":
-                    worker_script = "pipeline_worker_r30_ofp_cascade_foundry.py"
-                    extra_workers = []
-                    remote_tar_name = "shadow_bundle_r30.tar.gz"
-                    expected_manifest = "shadow_bundle_r30/shadow_manifest_r30.json"
-                    model_gcs_family = "monday-ofp-l2-cascade-5s"
-                    exec_timeout = 1200
-                else:
-                    raise RuntimeError(f"Fail-closed: unsupported train workerMode {wmode!r}")
-            else:
-                if data.get("workerMode") != "monday_deep_wick_eval_v1":
-                    raise RuntimeError(f"Fail-closed: unsupported eval workerMode {data.get('workerMode')!r}")
-                worker_script = "eval_worker_r25_foundry.py"
-                extra_workers = []
-                exec_timeout = 900
-
-            with tarfile.open(bundle_tar, "w:gz") as tf:
-                tf.add(pipe_root / worker_script, arcname=worker_script)
-                for extra_w in extra_workers:
-                    tf.add(pipe_root / extra_w, arcname=extra_w)
-                for lib_py in sorted((pipe_root / "lib").glob("*.py")):
-                    tf.add(lib_py, arcname=f"lib/{lib_py.name}")
+            bundle_spec = build_worker_bundle_tar(pipe_root, bundle_tar, self.role, str(data.get("workerMode") or ""))
+            worker_script = bundle_spec["worker_script"]
+            remote_tar_name = bundle_spec["remote_tar_name"]
+            expected_manifest = bundle_spec["expected_manifest"]
+            model_gcs_family = bundle_spec["model_gcs_family"]
+            exec_timeout = bundle_spec["exec_timeout"]
             subprocess.run(cli + ["upload", "-s", session, str(bundle_tar), "/content/rsi_pipe_bundle.tar.gz"], check=True, timeout=120)
 
             gcs_tok = subprocess.check_output(["gcloud", "auth", "application-default", "print-access-token"], text=True, timeout=30).strip()

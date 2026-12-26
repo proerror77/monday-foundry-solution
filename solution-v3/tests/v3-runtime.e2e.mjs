@@ -396,7 +396,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(applied.manifest.automate.workflowsSaved, V3_AUTOMATE_RULES.length);
     assert.equal(applied.manifest.automate.rulesSaved, V3_AUTOMATE_RULES.length);
     assert.equal(applied.manifest.operations.savedObjectSets.created, 15);
-    assert.equal(applied.manifest.operations.objectViews.saved, 28);
+    assert.equal(applied.manifest.operations.objectViews.saved, 30);
     assert.equal(applied.manifest.operations.semanticSearchIndexes.configured, 5);
     assert.equal(applied.manifest.operations.editPolicies.configured, 1);
     assert.equal(applied.manifest.operations.editPolicies.propertyPoliciesSupported, true);
@@ -429,7 +429,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(rerun.operations.savedObjectSets.created, 0);
     assert.equal(rerun.operations.savedObjectSets.unchanged, 15);
     assert.equal(rerun.operations.objectViews.saved, 0);
-    assert.equal(rerun.operations.objectViews.unchanged, 28);
+    assert.equal(rerun.operations.objectViews.unchanged, 30);
     assert.equal(rerun.operations.semanticSearchIndexes.configured, 0);
     assert.equal(rerun.operations.semanticSearchIndexes.unchanged, 5);
     assert.equal(rerun.verification.ok, true);
@@ -1998,5 +1998,90 @@ test('MondayV3 P1 Research Knowledge Network: Isolated Docker E2E proof, with/wi
   } finally {
     p1Env.reset({ quiet: true });
     rmSync(p1Backups, { recursive: true, force: true });
+  }
+});
+
+test('MondayV3 P2 R28 Factor Assets & Lineage: Isolated Docker E2E proof, immutability, failure retention, cross-model lineage, and all 5 negative tests', { timeout: 420_000 }, async () => {
+  const { runIsolatedP2R28FactorAssetsProof } = await import('../../research-pipeline/v3-rsi/p2-r28-factor-proof-driver.mjs');
+  const p2Backups = mkdtempSync(join(tmpdir(), 'monday-v3-p2-e2e-backups-'));
+  const p2Env = environment('monday-foundry-v3-p2-e2e', 3398, { backups: p2Backups });
+  try {
+    p2Env.reset({ quiet: true });
+    await p2Env.up({ quiet: true, solution: 'solution-v3/package' });
+    const [opTok, resTok, evalTok, opsTok, riskTok] = await Promise.all([
+      p2Env.token('operator'),
+      p2Env.token('research-agent'),
+      p2Env.token('independent-evaluator'),
+      p2Env.token('trading-operations-agent'),
+      p2Env.token('portfolio-risk-agent'),
+    ]);
+    const mk = (token) => unifiedClient({
+      baseUrl: p2Env.base,
+      token,
+      organization: 'monday',
+      ontology: 'MondayV3',
+    });
+    const proof = await runIsolatedP2R28FactorAssetsProof({
+      baseUrl: p2Env.base,
+      operator: mk(opTok),
+      research: mk(resTok),
+      evaluator: mk(evalTok),
+      tradingOps: mk(opsTok),
+      portfolioRisk: mk(riskTok),
+    });
+    assert.equal(proof.schema, 'monday.v3.p2_r28_factor_assets_proof.v1');
+    assert.equal(proof.historicalFacts.auditedCounts.rawFactorCount, 26);
+    assert.equal(proof.historicalFacts.auditedCounts.derivedFeatureCount, 52);
+    assert.equal(proof.positiveFlowReadback.idempotency.factorRevisionUnchanged, true);
+    assert.equal(proof.positiveFlowReadback.idempotency.factorVersionRevisionUnchanged, true);
+    assert.equal(proof.positiveFlowReadback.forwardQuerySummaryAtBaseline.versionCount, 2);
+    assert.equal(proof.positiveFlowReadback.forwardQuerySummaryAtBaseline.supportedVersionCount, 1);
+    assert.equal(proof.positiveFlowReadback.forwardQuerySummaryAtBaseline.falsifiedRetainedVersionCount, 1);
+    assert.deepEqual(proof.positiveFlowReadback.forwardQuerySummaryAtBaseline.distinctModelFamilies, ['lightgbm_3seed', 'xs_asset_transformer_3seed']);
+    assert.equal(proof.negativeTestsProof.versionMutationBlocked409AndBitForBitUntouched, true);
+    assert.equal(proof.negativeTestsProof.duplicateRegistrationBlocked409.duplicateFactorDefinitionDifferentId, true);
+    assert.equal(proof.negativeTestsProof.duplicateRegistrationBlocked409.duplicateFactorVersionDifferentId, true);
+    assert.equal(proof.negativeTestsProof.unauthorizedPrincipalBlocked403.tradingOpsRegisterFactorRejected, true);
+    assert.equal(proof.negativeTestsProof.unauthorizedPrincipalBlocked403.portfolioRiskRegisterFactorVersionRejected, true);
+    assert.equal(proof.negativeTestsProof.unauthorizedPrincipalBlocked403.researchAgentRecordFactorEvaluationRejected, true);
+    assert.equal(proof.negativeTestsProof.pitAsOfAndMacInvariance.researchAgentForwardRawJsonBitForBitIdentical, true);
+    assert.equal(proof.negativeTestsProof.pitAsOfAndMacInvariance.operatorForwardRawJsonBitForBitIdentical, true);
+    assert.equal(proof.negativeTestsProof.pitAsOfAndMacInvariance.researchAgentReverseRawJsonBitForBitIdentical, true);
+    assert.equal(proof.negativeTestsProof.pitAsOfAndMacInvariance.operatorReverseRawJsonBitForBitIdentical, true);
+    assert.equal(proof.negativeTestsProof.pitAsOfAndMacInvariance.operatorCleanWriteAlongsideMarkedRowsZeroMacTaint, true);
+    assert.equal(proof.negativeTestsProof.blindReviewRound1Regressions.p0_1_factorStatusLedgerPitAll4VectorsVerified, true);
+    assert.equal(proof.negativeTestsProof.blindReviewRound1Regressions.p0_2_futureSealedAttestationNoTimingSideChannelVerified, true);
+    assert.equal(proof.negativeTestsProof.blindReviewRound1Regressions.p0_3_updateStatusHoldoutOverlapAndLeakScreeningVerified, true);
+    assert.equal(proof.negativeTestsProof.blindReviewRound1Regressions.p0_3_recordEvalLeakScreeningVerified, true);
+    assert.equal(proof.negativeTestsProof.blindReviewRound1Regressions.p0_3_operatorZeroTaintAll5WriteActionsVerified, true);
+    assert.equal(proof.negativeTestsProof.blindReviewRound1Regressions.p1_1_evalLedgerImmutabilityVerified, true);
+    assert.equal(proof.negativeTestsProof.blindReviewRound1Regressions.p1_1_invalidAndConflictingCreatedAtRejected409, true);
+    assert.equal(proof.negativeTestsProof.blindReviewRound1Regressions.p1_1_versionBeforeParentKnownAtRejected409, true);
+    assert.equal(proof.negativeTestsProof.blindReviewRound1Regressions.p1_1_consumptionReplayMetadataDriftRejected409, true);
+    assert.equal(proof.negativeTestsProof.blindReviewRound1Regressions.p1_2_recursiveConfigSeparationAndMixedMatrixVectorRejected409, true);
+    assert.equal(proof.complianceBlockerReport.case, 'Case B');
+    assert.equal(proof.complianceBlockerReport.zeroRestrictedDataBytesDownloaded, true);
+    assert.ok(proof.complianceBlockerReport.protectedWindowsAudit.length >= 15);
+    assert.ok(proof.complianceBlockerReport.checkedGcsObjects.length >= 10);
+    assert.equal(proof.negativeTestsProof.coordinatorRound2Regressions.blocker1NoFabricatedFragmentOrStaleSha, true);
+    assert.equal(proof.negativeTestsProof.coordinatorRound2Regressions.blocker2ComplianceBlockerAuditComplete, true);
+    assert.equal(proof.negativeTestsProof.coordinatorRound2Regressions.blocker3NestedForbiddenKeys17to24Rejected409, true);
+    assert.equal(proof.negativeTestsProof.coordinatorRound2Regressions.blocker3BenignDepth25OverflowFailClosed409, true);
+    assert.equal(proof.negativeTestsProof.pr151CodexThreadRegressions.thread2NoUnboundedFactorVersionFactorRelationVerified, true);
+    assert.equal(proof.negativeTestsProof.pr151CodexThreadRegressions.thread3RepeatedFalsificationAtomicSingleLinkReplacementAndOperatorZeroTaintVerified, true);
+    assert.equal(proof.negativeTestsProof.pr151CodexThreadRegressions.thread4OutOfOrderEvaluationNoRegressionAndReplayIdempotentVerified, true);
+    assert.equal(proof.negativeTestsProof.pr151CodexThreadRegressions.thread4SameTimestampOrderIndependenceDeterminismVerified, true);
+    assert.equal(proof.negativeTestsProof.pr151CodexThreadRegressions.thread5UnscopedVersionStudyIdLineageFilteringVerified, true);
+    assert.equal(proof.negativeTestsProof.pr151FinalPolishRegressions.latestVersionChronologyNewerFirstThenOlderPreservedVerified, true);
+    assert.equal(proof.negativeTestsProof.pr151FinalPolishRegressions.latestVersionChronologySameTimestampOrderIndependenceVerified, true);
+    assert.equal(proof.negativeTestsProof.pr151FinalPolishRegressions.latestVersionChronologyIdempotentReplayZeroRevisionBumpVerified, true);
+    assert.equal(proof.negativeTestsProof.pr151FinalPolishRegressions.latestVersionChronologyOperatorZeroMacTaintVerified, true);
+    if (process.env.P2_PROOF_OUT) {
+      const { writeFileSync } = await import('node:fs');
+      writeFileSync(process.env.P2_PROOF_OUT, JSON.stringify(proof, null, 2) + '\n', 'utf8');
+    }
+  } finally {
+    p2Env.reset({ quiet: true });
+    rmSync(p2Backups, { recursive: true, force: true });
   }
 });

@@ -26,6 +26,7 @@
       "markings": [],
       "actions": [
         "CreateStudy", "AdvanceStudyState", "RegisterValidationSplit", "RegisterPlaybookProgram",
+        "RegisterFactor", "RegisterFactorVersion", "RecordModelFactorConsumption",
         "CreateLearningDirective", "OpenOperationalReview", "SubmitScenarioReview", "RelateV3DomainRecords"
       ]
     },
@@ -37,6 +38,7 @@
       "markings": ["FOLD_VALIDATION", "SEALED_HOLDOUT"],
       "actions": [
         "AdvanceStudyState", "RegisterValidationSplit", "RegisterProtectedWindowBoundary", "RecordProgramEvaluationAttestation", "ConfirmTradingDecisionOutcome",
+        "UpdateFactorStatus", "RecordFactorEvaluation",
         "CreateLearningDirective", "TransitionLearningDirectiveStatus",
         "ApproveScenarioReview", "ApproveAndMergeScenarioReview", "RejectScenarioReview", "RelateV3DomainRecords"
       ]

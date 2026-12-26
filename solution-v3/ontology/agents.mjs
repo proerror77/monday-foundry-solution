@@ -31,8 +31,8 @@ export const V3_AGENT_PROFILES = [
   },
   {
     apiName: 'ResearchAgent',
-    terms: ['study', 'research', 'playbook', 'split', 'holdout', 'directive', 'colab', 'ack', 'ast', 'model', 'prediction', 'nba'],
-    objects: ['Study', 'ValidationSplit', 'PlaybookProgram', 'LearningDirective', 'DecisionLog', 'DecisionObservation', 'MarketRegime', 'Opportunity', 'RiskPolicy', 'OperationalReview', 'OntologyScenario'],
+    terms: ['study', 'research', 'playbook', 'split', 'holdout', 'directive', 'colab', 'ack', 'ast', 'model', 'prediction', 'nba', 'factor', 'lineage'],
+    objects: ['Study', 'ValidationSplit', 'PlaybookProgram', 'Factor', 'FactorVersion', 'LearningDirective', 'DecisionLog', 'DecisionObservation', 'MarketRegime', 'Opportunity', 'RiskPolicy', 'OperationalReview', 'OntologyScenario'],
     interfaces: ['EvidenceBacked', 'Reviewable', 'ProcessLog', 'DecisionRecord', 'Scenario'],
     functions: [
       'InspectHoldoutWindow', 'InspectEvidenceLineage', 'InspectProcessBottlenecks',
@@ -40,11 +40,17 @@ export const V3_AGENT_PROFILES = [
       'ListEligibleResearchDirectives', 'ListEligibleResearchFeedback', 'ValidateFactorAstContract',
       'MatchResearchDecision',
       'InspectPredictionResearchDirectives', 'EvaluateMultipleTestingGate', 'RecommendNextResearchAxis', 'QueryResearchKnowledgeNetwork',
+      'QueryFactorAssets', 'QueryModelFactorLineage',
     ],
-    actions: ['CreateStudy', 'AdvanceStudyState', 'RegisterValidationSplit', 'RegisterPlaybookProgram', 'CreateLearningDirective', 'OpenOperationalReview', 'SubmitScenarioReview', 'RelateV3DomainRecords'],
+    actions: [
+      'CreateStudy', 'AdvanceStudyState', 'RegisterValidationSplit', 'RegisterPlaybookProgram',
+      'RegisterFactor', 'RegisterFactorVersion', 'RecordModelFactorConsumption',
+      'CreateLearningDirective', 'OpenOperationalReview', 'SubmitScenarioReview', 'RelateV3DomainRecords',
+    ],
     instructions: [
       { function: 'QueryActiveLearningDirectives', text: '发起新研究课题或调整假设前，先召回所有生效中的 LearningDirective，严禁重复已证伪的赛前 T-3min 静态吃单或纯比分中场 Stern 吃单。' },
       { function: 'QueryResearchKnowledgeNetwork', text: '立项 CreateStudy 前以显式 PIT asOf 调用投研知识网络，在严格先权限/分区/as-of过滤 -> 再语义排序 -> 再逐跳图扩展下召回相似假设、历史失败、支持证据、反例、适用市场条件与不确定度，并写入下一轮假设约束。' },
+      { function: 'QueryFactorAssets', text: '登记或复用因子资产前先以显式 PIT asOf 检索既有 Factor / FactorVersion 及其证伪留痕，避免重复注册等价因子定义。' },
       { function: 'RecommendNextResearchAxis', text: '立项 CreateStudy 前调用外环研究方向调度器（Bandit），在六大外环维度间按无盲测泄漏后验分配预算并保留无引导对照臂（unguided_control）。' },
       { function: 'EvaluateMultipleTestingGate', text: '评估候选改进前先核查同数据集血缘累计试错次数与 Bailey/DSR luck_bar 门槛，拒绝仅靠高频试错碰出的噪声。' },
       { function: 'InspectPredictionResearchDirectives', text: '针对预测市场与 NBA 课题，先校验现有 Study 与 PlaybookProgram 是否逐条覆盖生效中的预测市场教训指令并核查 PIT 体制分布。' },
@@ -54,8 +60,8 @@ export const V3_AGENT_PROFILES = [
   },
   {
     apiName: 'IndependentEvaluatorAgent',
-    terms: ['evaluation', 'holdout', 'sealed', 'decision', 'lesson', 'markout', 'verdict', 'prediction', 'nba'],
-    objects: ['Study', 'PlaybookProgram', 'TradingMandate', 'EvaluationReport', 'ValidationSplit', 'ExecutionTelemetry', 'DecisionLog', 'DecisionObservation', 'LearningDirective', 'RiskPolicy', 'Opportunity', 'OperationalReview', 'OntologyScenario'],
+    terms: ['evaluation', 'holdout', 'sealed', 'decision', 'lesson', 'markout', 'verdict', 'prediction', 'nba', 'factor', 'lineage'],
+    objects: ['Study', 'PlaybookProgram', 'Factor', 'FactorVersion', 'TradingMandate', 'EvaluationReport', 'ValidationSplit', 'ExecutionTelemetry', 'DecisionLog', 'DecisionObservation', 'LearningDirective', 'RiskPolicy', 'Opportunity', 'OperationalReview', 'OntologyScenario'],
     interfaces: ['EvidenceBacked', 'PointInTimeObservation', 'DecisionRecord', 'DecisionOutcomeObservation', 'ProcessLog'],
     functions: [
       'InspectHoldoutWindow', 'InspectEvidenceLineage', 'MatchTradingDecision',
@@ -64,9 +70,11 @@ export const V3_AGENT_PROFILES = [
       'QueryActiveLearningDirectives', 'ListEligibleResearchDirectives', 'ListEligibleResearchFeedback',
       'ValidateFactorAstContract', 'InspectPredictionResearchDirectives',
       'EvaluateMultipleTestingGate', 'RecommendNextResearchAxis', 'QueryResearchKnowledgeNetwork',
+      'QueryFactorAssets', 'QueryModelFactorLineage',
     ],
     actions: [
       'AdvanceStudyState', 'RegisterValidationSplit', 'RegisterProtectedWindowBoundary', 'RecordProgramEvaluationAttestation', 'ConfirmTradingDecisionOutcome',
+      'UpdateFactorStatus', 'RecordFactorEvaluation',
       'CreateLearningDirective', 'TransitionLearningDirectiveStatus',
       'ApproveScenarioReview', 'ApproveAndMergeScenarioReview', 'RejectScenarioReview', 'RelateV3DomainRecords',
     ],

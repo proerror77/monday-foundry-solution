@@ -395,6 +395,30 @@ export function buildV3OperationsSpec() {
       links: ['study', 'mandate', 'evaluationReport', 'split', 'observation', 'adoptedFrom', 'adoptedBy'],
       actions: ['ConfirmTradingDecisionOutcome'],
     },
+    {
+      type: 'Factor',
+      title: '因子逻辑资产与证伪留痕视图',
+      properties: [
+        'canonicalSlug', 'family', 'paradigm', 'factorCategory', 'hypothesis',
+        'definitionSpecJson', 'canonicalDefinitionDigest', 'status',
+        'datasetFamily', 'falsifiedReason', 'statusLedgerJson', 'knownAt', 'createdAt',
+      ],
+      links: ['latestVersion', 'falsifyingEvaluation', 'falsifyingDirective'],
+      actions: ['UpdateFactorStatus'],
+    },
+    {
+      type: 'FactorVersion',
+      title: '不可变因子版本与跨模型血缘视图',
+      properties: [
+        'factorRef', 'version', 'immutabilityDigest', 'lifecycleState', 'expressionKind',
+        'expressionAstJson', 'transformConfigJson', 'horizonMappingJson',
+        'datasetFamily', 'codeRepo', 'codeCommitSha', 'codePath',
+        'codeDigest', 'paramsDigest', 'featureMatrixRef', 'featureMatrixDigest',
+        'knownAt', 'createdAt', 'failureRationale', 'evaluationLedgerJson', 'consumptionLedgerJson',
+      ],
+      links: ['split', 'study', 'evaluationReports', 'failureDirective', 'consumedByPrograms', 'latestForFactors'],
+      actions: ['RecordModelFactorConsumption', 'RecordFactorEvaluation'],
+    },
 
     // Domain 7: Operations (2)
     {

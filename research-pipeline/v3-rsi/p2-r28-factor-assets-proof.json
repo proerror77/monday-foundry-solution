@@ -1,0 +1,599 @@
+{
+  "schema": "monday.v3.p2_r28_factor_assets_proof.v1",
+  "executedAt": "2026-12-25T18:06:10.935Z",
+  "historicalFacts": {
+    "workerPath": "research-pipeline/pipeline_worker_r28_xs_dl_foundry.py",
+    "workerSha256PreP2": "a72b3c6711246b9b1455de00eb986dcafdbe6936534a4fee673de8df3b49f844",
+    "workerSha256PostP2": "82dc6cc51631d159d6f12bcfebb45f2406d4835623bd814f345806dd51514a00",
+    "pinnedDatasetGcsUri": "gs://monday-oi-research-2026/rsi-r5-dirA-180d/bybit_1h_oi_funding_183d_36sym.npz",
+    "pinnedDatasetSha256": "955cf242620bc18fe600392940ec04f72b0c7d9cd1fb46d7d59138a967d76e03",
+    "sealedHoldoutFromUtc": "2026-12-08T00:00:00Z",
+    "auditedCounts": {
+      "rawFactorCount": 26,
+      "derivedTransformFamilies": 2,
+      "derivedFeatureCount": 52,
+      "modelArmCountActualInMain": 6,
+      "modelArmCountClaimedInDocstring": 5
+    },
+    "auditedHorizons": [
+      "4h",
+      "12h",
+      "24h"
+    ],
+    "auditedPurgeGapHours": 24,
+    "auditedDiscrepancies": [
+      {
+        "id": "r28-disc-1-arm-count",
+        "severity": "medium",
+        "summary": "Module docstring claims '5 Controlled Non-Rigid Continuous Portfolio Arms' (lines 12-17), whereas main() (current lines 1038-1053, pre-P2 lines 955-971) actually defines and evaluates 6 arms by adding arm0b_purged_cv_xs_ridge (ridge_purged_inner_cv)."
+      },
+      {
+        "id": "r28-disc-2-model-matrix-consumption",
+        "severity": "medium",
+        "summary": "Not all R28 models consume all 52 tabular features: arm2_temporal_tcn_3seed consumes ONLY cs_z_26 over 48h sequences (26 channels x 48h, omitting ts_z_26), while arm0/arm0b/arm1 consume tab_52 (cs_z_26 + ts_z_26) and arm3/arm4 consume both cs_z_26 (48h) and tab_52."
+      },
+      {
+        "id": "r28-disc-3-horizon-mapping",
+        "severity": "info",
+        "summary": "Actual R28 forward prediction horizons are HORIZONS = (4, 12, 24) hours (['4h', '12h', '24h']) on 1h bars with 24h purge gap and 4h/8h/12h rebalance cadence candidates — NOT ['1h','4h','8h','24h']."
+      },
+      {
+        "id": "r28-disc-4-xstfm-val-callsite-bug",
+        "severity": "high",
+        "summary": "Pre-P2 pipeline_worker_r28_xs_dl_foundry.py:1057 omitted the required tab_52 argument in predict_xstfm_slice(mdl_xs, feats['cs_z_26'], va_lo, va_hi, device) (signature at current line 730 requires 6 args); fixed in P2 at current line 1144 to pass feats['tab_52'] cleanly."
+      },
+      {
+        "id": "r28-disc-5-sibling-ablation-extras",
+        "severity": "info",
+        "summary": "Sibling ablation_r28_af_runner.py shares the exact 26 raw -> 52 base tabular features (Arms A-D), then extends with historical weak-factor pool (Arm E, adding r8/r48 etc.) and 12 PIT relational features (Arm F, RELATIONAL_CANONICAL_FEATURE_NAMES_12)."
+      }
+    ],
+    "honestArtifactGaps": [
+      "Stage 2A metadata-only audit confirmed NO pre-sliced strictly non-sealed R28 Bybit 1h dataset shard exists on GCS or locally; the only R28 dataset (`gs://monday-oi-research-2026/rsi-r5-dirA-180d/bybit_1h_oi_funding_183d_36sym.npz`, 3,430,825 bytes) is a monolithic 2026-06-01..2026-12-01 archive overlapping protected October/November windows and R28 walk-forward OOS months (2026-09, 2026-10, 2026-11).",
+      "Under compliance redlines, ZERO restricted/monolithic files were downloaded, ZERO fake market data or real performance metrics were fabricated, and ZERO paid cloud GPUs were provisioned.",
+      "All isolated Docker E2E EvaluationReport metrics and matrix/model digests below are explicitly labeled `syntheticIsolatedContractFixtures` proving V3 schema/guard/MAC/PIT/immutability/lineage contracts against real audited R28 code definitions and live worker `codeDigest`."
+    ]
+  },
+  "complianceBlockerReport": {
+    "case": "Case B",
+    "status": "blocked_no_compliant_pre_sliced_r28_shard",
+    "auditedAtUtc": "2026-12-25T16:40:00.000Z",
+    "zeroRestrictedDataBytesDownloaded": true,
+    "liveMondayV3Audit": {
+      "host": "monday-control-plane-gcp (asia-northeast1-b, loopback 127.0.0.1:4780)",
+      "ontology": "MondayV3",
+      "readOnlyVerified": true,
+      "zeroSealedContentRowsRead": true,
+      "health": {
+        "status": "ok",
+        "backend": "postgres",
+        "sourceCommit": "4fa6baee453764a87130efa9c8b9ed0a980c8993",
+        "ontologyRelease": "ee88fbf7c12fcd3e2aa2ce73ee61c3b63efcd673cfc58c10b8484b25731c28f9",
+        "definitionDigest": "42f706b4323d6e7123b2d4f789b54cdfe6198878d4f7e31b97892912e4bf5b7c",
+        "implementationDigest": "f0921250e26b69bc33a40a84b0bcb858a958448ffa01731eabcf2f5dc46210e2"
+      },
+      "liveValidationSplitCounts": {
+        "totalOnLiveMondayV3": 29,
+        "unmarkedResearchVisible": 20,
+        "markedWindowMetadataOnly": 9,
+        "publishedProtectedWindowBoundaryProjections": 0,
+        "r28StudiesOnLiveMondayV3": 0,
+        "totalStudiesOnLiveMondayV3": 17
+      },
+      "note": "All 29 live MondayV3 ValidationSplits currently have datasetFamily=null, so every protected window applies globally across all dataset families under V3 fail-closed containment."
+    },
+    "protectedWindowsAudit": [
+      {
+        "splitId": "src:research:split:oi-vol:validation",
+        "source": "live-monday-v3 (monday-control-plane-gcp)",
+        "role": "validation",
+        "marking": null,
+        "datasetFamily": null,
+        "rangeFrom": "2026-09-01T00:00:00.000Z",
+        "rangeTo": "2026-10-31T23:59:59.000Z"
+      },
+      {
+        "splitId": "r28-wf-fold1-oos-2026-09",
+        "source": "research-pipeline/pipeline_worker_r28_xs_dl_foundry.py:78",
+        "role": "walk_forward_oos",
+        "marking": null,
+        "datasetFamily": "monday.bybit_1h_oi_funding_183d.v1",
+        "rangeFrom": "2026-09-01T00:00:00.000Z",
+        "rangeTo": "2026-10-01T00:00:00.000Z"
+      },
+      {
+        "splitId": "src:split:r31-val-30d-oct",
+        "source": "live-monday-v3 (monday-control-plane-gcp)",
+        "role": "validation",
+        "marking": "FOLD_VALIDATION",
+        "datasetFamily": null,
+        "rangeFrom": "2026-09-30T00:00:00.000Z",
+        "rangeTo": "2026-10-31T00:00:00.000Z"
+      },
+      {
+        "splitId": "r28-wf-fold2-oos-2026-10",
+        "source": "research-pipeline/pipeline_worker_r28_xs_dl_foundry.py:79",
+        "role": "walk_forward_oos",
+        "marking": null,
+        "datasetFamily": "monday.bybit_1h_oi_funding_183d.v1",
+        "rangeFrom": "2026-10-01T00:00:00.000Z",
+        "rangeTo": "2026-11-01T00:00:00.000Z"
+      },
+      {
+        "splitId": "src:research:split:oi-vol:holdout",
+        "source": "live-monday-v3 (monday-control-plane-gcp)",
+        "role": "holdout",
+        "marking": null,
+        "datasetFamily": null,
+        "rangeFrom": "2026-11-01T00:00:00.000Z",
+        "rangeTo": "2026-11-30T23:59:59.000Z"
+      },
+      {
+        "splitId": "src:split:r31-oos-30d-nov",
+        "source": "live-monday-v3 (monday-control-plane-gcp)",
+        "role": "inner_dev",
+        "marking": "FOLD_VALIDATION",
+        "datasetFamily": null,
+        "rangeFrom": "2026-11-01T00:00:00.000Z",
+        "rangeTo": "2026-11-30T22:55:00.000Z"
+      },
+      {
+        "splitId": "r28-wf-fold3-oos-2026-11",
+        "source": "research-pipeline/pipeline_worker_r28_xs_dl_foundry.py:80",
+        "role": "walk_forward_oos",
+        "marking": null,
+        "datasetFamily": "monday.bybit_1h_oi_funding_183d.v1",
+        "rangeFrom": "2026-11-01T00:00:00.000Z",
+        "rangeTo": "2026-12-01T00:00:00.000Z"
+      },
+      {
+        "splitId": "src:split:r31-inner-dev-dec1-7",
+        "source": "live-monday-v3 (monday-control-plane-gcp)",
+        "role": "inner_dev",
+        "marking": "FOLD_VALIDATION",
+        "datasetFamily": null,
+        "rangeFrom": "2026-12-01T00:00:00.000Z",
+        "rangeTo": "2026-12-07T14:00:00.000Z"
+      },
+      {
+        "splitId": "src:research:split:r30-l2:val",
+        "source": "live-monday-v3 (monday-control-plane-gcp)",
+        "role": "validation",
+        "marking": null,
+        "datasetFamily": null,
+        "rangeFrom": "2026-12-06T01:00:00.000Z",
+        "rangeTo": "2026-12-06T23:59:59.000Z"
+      },
+      {
+        "splitId": "src:research:split:r30-l2:inner-dev",
+        "source": "live-monday-v3 (monday-control-plane-gcp)",
+        "role": "validation",
+        "marking": null,
+        "datasetFamily": null,
+        "rangeFrom": "2026-12-07T01:00:00.000Z",
+        "rangeTo": "2026-12-07T23:59:59.000Z"
+      },
+      {
+        "splitId": "gov:split:dec-2026-sealed-holdout",
+        "source": "live-monday-v3 (monday-control-plane-gcp)",
+        "role": "holdout",
+        "marking": "SEALED_HOLDOUT",
+        "datasetFamily": null,
+        "rangeFrom": "2026-12-08T00:00:00.000Z",
+        "rangeTo": "2026-12-15T23:59:59.000Z"
+      },
+      {
+        "splitId": "src:split:r31-sealed-holdout-dec08-15",
+        "source": "live-monday-v3 (monday-control-plane-gcp)",
+        "role": "holdout",
+        "marking": "SEALED_HOLDOUT",
+        "datasetFamily": null,
+        "rangeFrom": "2026-12-08T00:00:00.000Z",
+        "rangeTo": "2026-12-15T04:00:00.000Z"
+      },
+      {
+        "splitId": "src:research:split:r30-l2:holdout",
+        "source": "live-monday-v3 (monday-control-plane-gcp)",
+        "role": "holdout",
+        "marking": null,
+        "datasetFamily": null,
+        "rangeFrom": "2026-12-08T00:00:00.000Z",
+        "rangeTo": "2026-12-31T23:59:59.000Z"
+      },
+      {
+        "splitId": "src:research:split:r30-ofp:holdout",
+        "source": "live-monday-v3 (monday-control-plane-gcp)",
+        "role": "holdout",
+        "marking": null,
+        "datasetFamily": null,
+        "rangeFrom": "2026-12-08T00:00:00.000Z",
+        "rangeTo": "2026-12-31T23:59:59.000Z"
+      },
+      {
+        "splitId": "src:split:r28-sealed-holdout-from-2026-12-08",
+        "source": "research-pipeline/pipeline_worker_r28_xs_dl_foundry.py:59",
+        "role": "sealed_holdout",
+        "marking": "SEALED_HOLDOUT",
+        "datasetFamily": "monday.bybit_1h_oi_funding_183d.v1",
+        "rangeFrom": "2026-12-08T00:00:00.000Z",
+        "rangeTo": "2026-12-31T23:59:59.000Z"
+      },
+      {
+        "splitId": "src:split:funding-outerloop-20261223t063011z..20261225t014602z:sealed-holdout",
+        "source": "live-monday-v3 (monday-control-plane-gcp)",
+        "role": "sealed_holdout",
+        "marking": "SEALED_HOLDOUT",
+        "datasetFamily": null,
+        "rangeFrom": "2026-12-22T02:28:47.439Z",
+        "rangeTo": "2026-12-25T01:43:49.109Z"
+      }
+    ],
+    "authoritativeEvaluatorAndCollectorAudit": {
+      "exposesDateSlicedNonSealedR28Bybit1hExport": false,
+      "checkedComponents": [
+        {
+          "component": "proerror77/monday:rust_hft/research-core/",
+          "finding": "Legacy CEX offline research/materializer/DuckDB crates retired under ADR-0006; retains only deterministic schemas (manifest, factor-dsl, cex-input). No date-sliced R28 exporter."
+        },
+        {
+          "component": "proerror77/monday:rust_hft/tools/collector/src/bin/",
+          "finding": "Contains only Binance fee/USD-M reference collectors, Bybit options archiver, and Polymarket/NBA tools. Zero Bybit linear perpetual 1h OHLCV+OI+funding+premium date-sliced exporter."
+        },
+        {
+          "component": "proerror77/monday:rust_hft/tools/foundry-seam/src/bin/",
+          "finding": "Contains only monday-bundle-sign, monday-executor, monday-export-manifests. Zero market-data slicer."
+        },
+        {
+          "component": "proerror77/monday:python/xs_multi_alpha/market_data.py",
+          "finding": "Live Bybit V5 / Binance public REST client for live closed UTC days only; not an authoritative pre-2026-09 R28 1h archive slicer."
+        },
+        {
+          "component": "monday-market-collector-gcp (monday-market-collector.service)",
+          "finding": "Live Rust multi_stream_collector writing gs://monday-oi-research-2026/market_raw/YYYY-MM-DD/*.ndjson.gz starting ONLY 2026-12-01T16:00:00Z (100% inside live MondayV3 Dec protected windows; tick streams, not pre-2026-09 1h bars)."
+        },
+        {
+          "component": "monday-control-plane-gcp systemd services",
+          "finding": "Runs monday-async-backtest-worker (Dec 17+ funding_lake only), monday-compute-scorer, monday-colab-worker, monday-executor. Zero Bybit 1h date-sliced read-only export service; /var/lib/monday-foundry/ is 0700 Permission denied."
+        }
+      ]
+    },
+    "checkedGcsObjects": [
+      {
+        "uri": "gs://monday-oi-research-2026/rsi-r5-dirA-180d/bybit_1h_oi_funding_183d_36sym.npz",
+        "sizeBytes": 3430825,
+        "sha256FromMeta": "955cf242620bc18fe600392940ec04f72b0c7d9cd1fb46d7d59138a967d76e03",
+        "dateSpanUtc": [
+          "2026-06-01T00:00:00Z",
+          "2026-12-01T00:00:00Z"
+        ],
+        "downloaded": false,
+        "exclusionReason": "excluded_monolithic_overlaps_protected_window: single monolithic .npz spans 2026-06-01..2026-12-01, directly containing live MondayV3 protected windows src:research:split:oi-vol:validation (Sep-Oct), src:split:r31-val-30d-oct (Oct FOLD_VALIDATION), src:research:split:oi-vol:holdout (Nov holdout), src:split:r31-oos-30d-nov (Nov FOLD_VALIDATION), and R28 OOS folds 2026-09/2026-10/2026-11"
+      },
+      {
+        "uri": "gs://monday-oi-research-2026/foundry-models/monday-xs-dl-4h/04e5b567fadfc37eed88f9d7c5c71b33a68ae5d46ac5486c735d15e30bd5cdfb.tar.gz",
+        "sizeBytes": 1321295,
+        "createdUtc": "2026-12-16T03:25:44Z",
+        "downloaded": false,
+        "exclusionReason": "excluded_historical_bundle_trained_on_monolithic_nov_window_unverified_provenance: frozen model tarball trained/validated across 2026-06-01..2026-12-01 (including Nov OOS), not a pre-sliced non-sealed feature shard, and 0 R28 Studies exist on live MondayV3"
+      },
+      {
+        "uri": "gs://monday-oi-research-2026/rsi-r3-wick-180d/bybit_1m_183d_48sym.npz",
+        "sizeBytes": 118616157,
+        "dateSpanUtc": [
+          "2026-06-01T00:00:00Z",
+          "2026-12-01T00:00:00Z"
+        ],
+        "downloaded": false,
+        "exclusionReason": "excluded_monolithic_overlaps_protected_window: 1m monolithic dataset spanning Sep/Oct/Nov protected windows"
+      },
+      {
+        "uri": "gs://monday-oi-research-2026/cross-cycle-24m/xs_macro_panel_24m.npz",
+        "sizeBytes": 127261538,
+        "dateSpanUtc": [
+          "2024-12..2026-12"
+        ],
+        "downloaded": false,
+        "exclusionReason": "excluded_monolithic_overlaps_protected_window: monolithic 24m archive overlapping Sep/Oct/Nov/Dec protected windows"
+      },
+      {
+        "uri": "gs://monday-oi-research-2026/cross-cycle-24m/squeeze_monster_24m.npz",
+        "sizeBytes": 69966808,
+        "dateSpanUtc": [
+          "2024-12..2026-12"
+        ],
+        "downloaded": false,
+        "exclusionReason": "excluded_monolithic_overlaps_protected_window: monolithic 24m archive overlapping Sep/Oct/Nov/Dec protected windows"
+      },
+      {
+        "uri": "gs://monday-oi-research-2026/oi-vol-study-pit-v2/panel/aligned_5m_panel.parquet",
+        "sizeBytes": 148086737,
+        "dateSpanUtc": [
+          "2026-07-23",
+          "2026-11-30"
+        ],
+        "downloaded": false,
+        "exclusionReason": "excluded_monolithic_overlaps_protected_window: includes Nov 2026 holdout (2026-11-01..2026-11-30) and is Binance 5m schema, not R28 Bybit 1h schema"
+      },
+      {
+        "uri": "gs://monday-oi-research-2026/oi-vol-study-pit-v2/dev/dev_pre_holdout.seqbin.gz",
+        "sizeBytes": 141146907,
+        "dateSpanUtc": [
+          "2026-08-01",
+          "2026-10-31"
+        ],
+        "downloaded": false,
+        "exclusionReason": "excluded_wrong_schema_and_overlaps_fold_validation: Binance 5m 22-channel seqbin incompatible with R28 36-symbol 1h inputs and overlaps live MondayV3 src:research:split:oi-vol:validation & src:split:r31-val-30d-oct"
+      },
+      {
+        "uri": "gs://monday-oi-research-2026/market_raw/2026-12-01..2026-12-25/",
+        "sizeBytes": 739423364068,
+        "dateSpanUtc": [
+          "2026-12-01T16:00:00Z",
+          "2026-12-25T23:59:59Z"
+        ],
+        "downloaded": false,
+        "exclusionReason": "excluded_overlaps_dec_protected_windows_and_wrong_schema: 100% inside live MondayV3 Dec protected/FOLD_VALIDATION/SEALED_HOLDOUT windows"
+      },
+      {
+        "uri": "gs://monday-oi-research-2026/funding_lake/2026-12-17..2026-12-25.ndjson.gz",
+        "sizeBytes": 388727085,
+        "dateSpanUtc": [
+          "2026-12-17T17:09:39Z",
+          "2026-12-25T15:11:33Z"
+        ],
+        "downloaded": false,
+        "exclusionReason": "excluded_wrong_schema_and_overlaps_funding_protected_windows: funding-only lake lacking R28 OHLCV/OI/premium 1h bars and overlapping live MondayV3 funding sealed_holdout windows"
+      },
+      {
+        "uri": "gs://monday-oi-research-2026/microstructure-dl-v1/bybit_bn_micro_*_5s_5d_36sym*.npz",
+        "sizeBytes": 304973527,
+        "dateSpanUtc": [
+          "2026-12 (5d 5s window)"
+        ],
+        "downloaded": false,
+        "exclusionReason": "excluded_wrong_schema_and_dec_window: 5-second microstructure arrays in Dec window, incompatible with R28 1h 168h-lookback factors"
+      },
+      {
+        "uri": "gs://monday-oi-research-2026/rsi-r7-sealed-1207/, rsi-r23-sealed-1208-1215/, rsi-r37-sealed-holdout-final/",
+        "sizeBytes": null,
+        "dateSpanUtc": [
+          "2026-12-01.."
+        ],
+        "downloaded": false,
+        "exclusionReason": "excluded_sealed_holdout_readonly_tier: never listed or accessed"
+      }
+    ],
+    "checkedLocalPaths": [
+      {
+        "path": "monday-control-plane-gcp MondayV3 (live GCP 127.0.0.1:4780, read-only)",
+        "result": "Direct live MondayV3 audit: 29 ValidationSplits (20 unmarked + 9 marked window-metadata-only, all datasetFamily=null), 17 Studies (0 R28 Studies), 0 published ProtectedWindowBoundary projections."
+      },
+      {
+        "path": "/tmp/mon-90864c4b/",
+        "result": "Contains only Dec 20-25 funding_lake outerloop JSON/splits; zero R28 Bybit 1h data."
+      },
+      {
+        "path": "~/.config/monday/market-snapshots/",
+        "result": "Contains only 2026-12-15 live Foundry market ontology metadata snapshots; zero R28 OHLCV/OI panel data."
+      },
+      {
+        "path": "~/.cache/ and /tmp/",
+        "result": "Zero cached Bybit 1h / R28 .npz files present locally."
+      },
+      {
+        "path": "research-pipeline/",
+        "result": "Contains R28 worker source & factor lineage scripts only; zero local R28 market data shards."
+      }
+    ],
+    "exactComplianceBlocker": "No authorized pre-sliced non-sealed Bybit 1h 36-symbol shard exists in GCS, on local disk, or via Monday existing authoritative evaluator/collector services without downloading monolithic `bybit_1h_oi_funding_183d_36sym.npz` (2026-06-01..2026-12-01), which embeds live MondayV3 protected windows starting 2026-09-01T00:00:00.000Z.",
+    "minimumRequiredPermissions": [
+      "Authorized offline/evaluator data-slicing job with read access to raw historical archive and write access to a dedicated non-sealed GCS prefix (research worker requires only read-only `storage.objects.get` on that pre-sliced prefix).",
+      "`independent-evaluator` permission on live `MondayV3` to publish an unexpired `ProtectedWindowBoundary` projection for `monday.bybit_1h_oi_funding_183d.v1` enumerating all live Sep/Oct/Nov/Dec protected windows."
+    ],
+    "minimumRequiredInputSpecification": {
+      "earliestLiveMondayV3ProtectedWindowStartUtc": "2026-09-01T00:00:00.000Z",
+      "earliestProtectedWindowSplitId": "src:research:split:oi-vol:validation",
+      "reservedPurgeGapHours": 24,
+      "reservedMaxForwardLabelHorizonHours": 24,
+      "totalReservedMarginBeforeProtectedWindowHours": 48,
+      "shardDataStartUtc": "2026-06-01T00:00:00.000Z",
+      "maxShardDataTsUtc": "2026-08-31T00:00:00.000Z",
+      "maxDecisionBarTsUtc": "2026-08-30T00:00:00.000Z",
+      "barInterval": "1h",
+      "requiredSymbolsCount": 36,
+      "anchorSymbolIndex0": "BTCUSDT",
+      "requiredArrays": [
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume",
+        "turnover",
+        "open_interest",
+        "funding_last",
+        "funding_bar",
+        "premium"
+      ],
+      "requiredManifestFields": [
+        "datasetFamily",
+        "shardUri",
+        "sha256",
+        "tMinUtc",
+        "tMaxUtc",
+        "maxDecisionBarUtc",
+        "purgeGapHours",
+        "maxForwardHorizonHours",
+        "symbols"
+      ]
+    }
+  },
+  "syntheticIsolatedContractFixtures": {
+    "note": "STRICTLY SYNTHETIC ISOLATED DOCKER CONTRACT FIXTURES — NOT REAL R28 MARKET PERFORMANCE METRICS. Anchored to real audited R28 code definitions and live worker codeDigest.",
+    "datasetFamily": "monday.bybit_1h_oi_funding_183d.v1",
+    "studyId": "gov:study:p2-r28-factor-assets",
+    "trainSplitId": "gov:split:p2-r28-train-2026-06-08",
+    "innerDevSplitId": "gov:split:p2-r28-inner-dev-2026-08-11",
+    "asOfBaseline": "2026-09-05T00:00:00.000Z",
+    "asOfLater": "2026-09-20T00:00:00.000Z"
+  },
+  "positiveFlowReadback": {
+    "factors": [
+      {
+        "factorId": "gov:factor:r28_xs_perp:r28_ret_4h",
+        "canonicalDefinitionDigest": "31e9d06d4ec643de77b0e557e05325285ec3e2c473ccab402b6859081fbef251",
+        "expressionKind": "rust_factor_ast"
+      },
+      {
+        "factorId": "gov:factor:r28_xs_perp:r28_oi_x_ret_24h",
+        "canonicalDefinitionDigest": "297941ebc8bac0cd34cc74ebc4038f0be629c331084f85feab1a7a978bbae6d7",
+        "expressionKind": "python_panel_transform"
+      },
+      {
+        "factorId": "gov:factor:r28_xs_perp:r28_prem_diff_24h",
+        "canonicalDefinitionDigest": "44dd388ee569f21c205ad131601faeb46e741a8a85b432408321e91e32364d6c",
+        "expressionKind": "rust_factor_ast"
+      }
+    ],
+    "factorVersions": [
+      {
+        "factorVersionId": "gov:factor-version:r28_ret_4h:1.0.0",
+        "immutabilityDigest": "cb9ca936d55c937be738a51e2d83199c4242cd8ad94a2776bab383a0a63e276d",
+        "lifecycleStateAtBaseline": "evaluated_supported"
+      },
+      {
+        "factorVersionId": "gov:factor-version:r28_ret_4h:0.9.0-falsified",
+        "immutabilityDigest": "c1444d219b792467574399b78b65e16948cc6ff3f62e79163a632008d785f38c",
+        "lifecycleStateAtBaseline": "falsified_retained"
+      },
+      {
+        "factorVersionId": "gov:factor-version:r28_oi_x_ret_24h:1.0.0",
+        "immutabilityDigest": "f5bff38f223b99c60fc92fa0300ce1045e6874520aaa6056929258a34150fc19",
+        "lifecycleStateAtBaseline": "registered"
+      }
+    ],
+    "evaluationReports": [
+      "src:eval:p2-r28-ret4h-v1-supported",
+      "src:eval:p2-r28-ret4h-v09-falsified"
+    ],
+    "failureDirectiveId": "gov:dir:p2-r28-ret4h-require-robust-clip",
+    "crossModelConsumers": [
+      {
+        "consumerId": "res:model:p2-r28-arm1-lgbm-v1",
+        "modelFamily": "lightgbm_3seed",
+        "playbookProgramId": "gov:prog:p2-r28-arm1-lgbm-xs-3seed",
+        "artifactDigest": "a2758156a075d96079c63bac56ec38bc82a79ebf915fe5f08f69867776875061"
+      },
+      {
+        "consumerId": "res:model:p2-r28-arm3-xstfm-v1",
+        "modelFamily": "xs_asset_transformer_3seed",
+        "playbookProgramId": "gov:prog:p2-r28-arm3-xs-transformer-3seed",
+        "artifactDigest": "9de1dd678a08ed4947d9d9aec2b9dc010225af61d140c9cadb731a1a20c85948"
+      }
+    ],
+    "idempotency": {
+      "factorRevisionUnchanged": true,
+      "factorVersionRevisionUnchanged": true
+    },
+    "forwardQuerySummaryAtBaseline": {
+      "factorCount": 1,
+      "versionCount": 2,
+      "supportedVersionCount": 1,
+      "falsifiedRetainedVersionCount": 1,
+      "consumerCount": 2,
+      "distinctModelFamilies": [
+        "lightgbm_3seed",
+        "xs_asset_transformer_3seed"
+      ]
+    },
+    "reverseLgbmLineage": {
+      "matchedConsumerCount": 1,
+      "matchedFactorCount": 1,
+      "matchedVersionCount": 1,
+      "distinctModelFamilies": [
+        "lightgbm_3seed"
+      ]
+    },
+    "reverseXstfmLineage": {
+      "matchedConsumerCount": 2,
+      "matchedFactorCount": 2,
+      "matchedVersionCount": 2,
+      "distinctModelFamilies": [
+        "xs_asset_transformer_3seed"
+      ]
+    },
+    "reverseProgramLineage": {
+      "matchedConsumerCount": 2,
+      "matchedFactorCount": 2,
+      "matchedVersionCount": 2,
+      "distinctModelFamilies": [
+        "xs_asset_transformer_3seed"
+      ]
+    }
+  },
+  "negativeTestsProof": {
+    "versionMutationBlocked409AndBitForBitUntouched": true,
+    "brokenLineageBlocked409": {
+      "missingFactorRef": true,
+      "mismatchedDatasetFamily": true,
+      "strategyConfigInExpressionAst": true,
+      "invalidSha256Digest": true,
+      "inlineRawMatrixPayload": true,
+      "inlineBase64ModelWeights": true,
+      "missingBoundaryProjection": true,
+      "sealedHoldoutSplitRef": true,
+      "expiredBoundaryProjection": true
+    },
+    "duplicateRegistrationBlocked409": {
+      "duplicateFactorDefinitionDifferentId": true,
+      "duplicateFactorVersionDifferentId": true
+    },
+    "unauthorizedPrincipalBlocked403": {
+      "tradingOpsRegisterFactorRejected": true,
+      "portfolioRiskRegisterFactorVersionRejected": true,
+      "researchAgentRecordFactorEvaluationRejected": true,
+      "researchAgentUpdateFactorStatusRejected": true
+    },
+    "pitAsOfAndMacInvariance": {
+      "researchAgentForwardRawJsonBitForBitIdentical": true,
+      "operatorForwardRawJsonBitForBitIdentical": true,
+      "researchAgentForwardAuditDeniedBitForBitIdentical": true,
+      "researchAgentReverseRawJsonBitForBitIdentical": true,
+      "operatorReverseRawJsonBitForBitIdentical": true,
+      "researchAgentReverseAuditDeniedBitForBitIdentical": true,
+      "malformedAndNullAsOfRejected": true,
+      "monotonicTimeTravelAtLaterAsOfVerified": true,
+      "operatorCleanWriteAlongsideMarkedRowsZeroMacTaint": true
+    },
+    "blindReviewRound1Regressions": {
+      "p0_1_factorStatusLedgerPitAll4VectorsVerified": true,
+      "p0_2_futureSealedAttestationNoTimingSideChannelVerified": true,
+      "p0_3_updateStatusHoldoutOverlapAndLeakScreeningVerified": true,
+      "p0_3_recordEvalLeakScreeningVerified": true,
+      "p0_3_operatorZeroTaintAll5WriteActionsVerified": true,
+      "p1_1_evalLedgerImmutabilityVerified": true,
+      "p1_1_invalidAndConflictingCreatedAtRejected409": true,
+      "p1_1_versionBeforeParentKnownAtRejected409": true,
+      "p1_1_consumptionReplayMetadataDriftRejected409": true,
+      "p1_2_recursiveConfigSeparationAndMixedMatrixVectorRejected409": true
+    },
+    "coordinatorRound2Regressions": {
+      "blocker1NoFabricatedFragmentOrStaleSha": true,
+      "blocker2ComplianceBlockerAuditComplete": true,
+      "blocker3NestedForbiddenKeys17to24Rejected409": true,
+      "blocker3BenignDepth25OverflowFailClosed409": true
+    },
+    "pr151CodexThreadRegressions": {
+      "thread2NoUnboundedFactorVersionFactorRelationVerified": true,
+      "thread3RepeatedFalsificationAtomicSingleLinkReplacementAndOperatorZeroTaintVerified": true,
+      "thread4OutOfOrderEvaluationNoRegressionAndReplayIdempotentVerified": true,
+      "thread4SameTimestampOrderIndependenceDeterminismVerified": true,
+      "thread5UnscopedVersionStudyIdLineageFilteringVerified": true
+    },
+    "pr151FinalPolishRegressions": {
+      "latestVersionChronologyNewerFirstThenOlderPreservedVerified": true,
+      "latestVersionChronologySameTimestampOrderIndependenceVerified": true,
+      "latestVersionChronologyIdempotentReplayZeroRevisionBumpVerified": true,
+      "latestVersionChronologyOperatorZeroMacTaintVerified": true
+    }
+  }
+}
