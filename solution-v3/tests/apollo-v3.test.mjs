@@ -26,6 +26,7 @@ import {
   packApolloV3Release,
   parseV3InstallArgs,
   REQUIRED_V3_PACKAGE_FILES,
+  RestrictedFunctionsGovernanceError,
   runApolloAdapter,
 } from '../../scripts/install-monday-v3.mjs';
 import { V3_AUTOMATE_RULES } from '../automate/rules.mjs';
@@ -46,6 +47,7 @@ function createMockFoundryClient({ loaded, strictLegacyEditPolicy = false }) {
   const editPolicies = new Map();
   const preparedUpgrades = new Map();
   const bundleEvaluations = new Map();
+  const docByRelease = new Map();
   let lastRuleOrgScope = null;
   let idSeq = 1;
   let activeOntologyDoc = loaded.ontologyPackage.document;
@@ -90,6 +92,7 @@ function createMockFoundryClient({ loaded, strictLegacyEditPolicy = false }) {
           installations.set(id, rec);
           jobs.push({ id: `job-${id}`, targetOntology: rec.ontology, customerId: rec.customerId, solutionId: rec.solutionId, solutionConfigDigest: rec.solutionConfigDigest, state: 'installed' });
           activeOntologyDoc = resolved.resolvedDocument;
+          docByRelease.set(rec.ontologyRelease, structuredClone(resolved.resolvedDocument));
           return rec;
         }
         case 'prepare_solution_upgrade': {
@@ -113,6 +116,7 @@ function createMockFoundryClient({ loaded, strictLegacyEditPolicy = false }) {
             resolvedDocument: resolved.resolvedDocument,
           };
           preparedUpgrades.set(id, prepared);
+          docByRelease.set(prepared.preparedRelease, structuredClone(resolved.resolvedDocument));
           return {
             installation: prepared.installation,
             preparedRelease: prepared.preparedRelease,
@@ -149,10 +153,33 @@ function createMockFoundryClient({ loaded, strictLegacyEditPolicy = false }) {
           };
           installations.set(activated.id, activated);
           activeOntologyDoc = prepared.resolvedDocument;
+          docByRelease.set(activated.ontologyRelease, structuredClone(prepared.resolvedDocument));
           return {
             installation: activated,
             ontologyRelease: activated.ontologyRelease,
           };
+        }
+        case 'rollback_solution_upgrade_to_baseline': {
+          const failedRec = installations.get(input.activatedInstallationId);
+          if (failedRec) {
+            failedRec.state = 'upgrade_prepared';
+            failedRec.details = structuredClone(input.preparedOriginalDetails ?? {});
+          }
+          const baseRec = installations.get(input.baselineInstallationId);
+          if (!baseRec) throw new Error(`Baseline installation ${input.baselineInstallationId} not found`);
+          baseRec.state = 'installed';
+          const baseDoc = docByRelease.get(input.baselineRelease);
+          if (baseDoc) activeOntologyDoc = structuredClone(baseDoc);
+          return { installation: baseRec, ontologyRelease: baseRec.ontologyRelease };
+        }
+        case 'quarantine_failed_fresh_install': {
+          const failedRec = installations.get(input.installationId);
+          if (failedRec) failedRec.state = 'superseded';
+          for (const j of jobs) {
+            if (j.targetOntology === input.ontology) j.state = 'failed';
+          }
+          activeOntologyDoc = null;
+          return { quarantined: true };
         }
         case 'list_solution_install_jobs':
           return {
@@ -163,6 +190,11 @@ function createMockFoundryClient({ loaded, strictLegacyEditPolicy = false }) {
             ),
           };
         case 'raw_definition':
+          if (!activeOntologyDoc) {
+            const err = new Error('404 Published Ontology is unavailable');
+            err.status = 404;
+            throw err;
+          }
           return activeOntologyDoc;
         case 'validate_action':
           return { valid: true, release: 'rel-inst-1' };
@@ -261,8 +293,14 @@ function createMockFoundryClient({ loaded, strictLegacyEditPolicy = false }) {
     getLastRuleOrgScope: () => lastRuleOrgScope,
     getRule: (name) => rules.get(name),
     getEditPolicy: (type) => editPolicies.get(type),
-    setInstalledConfigDigest(newDigest) {
-      for (const rec of installations.values()) rec.solutionConfigDigest = newDigest;
+    setInstalledConfigDigest(newDigest, baselineDoc = null) {
+      for (const rec of installations.values()) {
+        rec.solutionConfigDigest = newDigest;
+        if (baselineDoc) {
+          activeOntologyDoc = structuredClone(baselineDoc);
+          docByRelease.set(rec.ontologyRelease, structuredClone(baselineDoc));
+        }
+      }
     },
   };
 }
@@ -366,8 +404,26 @@ test('packApolloV3Release produces content-addressed MDN-Apollo v0.7.0 archive c
 
 test('installMondayV3 & runApolloAdapter execute full install -> noop -> verify -> upgrade-prepared lifecycle and fail closed on bad digest', async () => {
   const loaded = loadBuiltMondayV3Package();
+  const ownerOf = (name) => digest([ISSUER, TENANT, name]);
   const mock = createMockFoundryClient({ loaded });
   const getClient = async () => mock.client;
+  const adminStore = { securityEpoch: 1, resourceGrants: [] };
+  const getPrincipalClient = async (principalName) => ({
+    async call(fnName) {
+      const subject = ownerOf(principalName);
+      const hasGrant = (adminStore.resourceGrants ?? []).some(
+        (g) => g.subject === subject
+          && g.permission === 'execute_function'
+          && g.resource === `MondayV3/function/${fnName}`,
+      );
+      if (!hasGrant) {
+        const err = new Error(`403 PermissionDenied: ${principalName} lacks execute_function on ${fnName}`);
+        err.status = 403;
+        throw err;
+      }
+      return { ok: true };
+    },
+  });
 
   const outDir = mkdtempSync(join(tmpdir(), 'monday-v3-adapter-test-'));
   try {
@@ -377,15 +433,15 @@ test('installMondayV3 & runApolloAdapter execute full install -> noop -> verify 
     await assert.rejects(
       runApolloAdapter(
         parseV3InstallArgs(['--apollo-adapter', 'apply', 'monday-prod-site', '0'.repeat(64), packed.archivePath]),
-        { getClient },
+        { getClient, adminStore, getPrincipalClient },
       ),
       /archive SHA-256 mismatch/i,
     );
 
-    // 2. Apollo Site Rollout Adapter apply -> installs MondayV3 + provisions Automate + verifies readback.
+    // 2. Apollo Site Rollout Adapter apply -> installs MondayV3 + reconciles V3 roles + verifies 14/14 restrictedFunctions 403 + provisions Automate + verifies readback.
     const applied = await runApolloAdapter(
       parseV3InstallArgs(['--apollo-adapter', 'apply', 'monday-prod-site', packed.archiveSha256, packed.archivePath]),
-      { getClient },
+      { getClient, adminStore, getPrincipalClient },
     );
     assert.equal(applied.target, 'monday-prod-site');
     assert.equal(applied.digest, packed.archiveSha256);
@@ -414,18 +470,20 @@ test('installMondayV3 & runApolloAdapter execute full install -> noop -> verify 
     });
     assert.equal(applied.manifest.verification.ok, true);
 
-    // 3. Apollo Site Rollout Adapter verify -> pure readback verification (including dynamic Object Sets).
+    // 3. Apollo Site Rollout Adapter verify -> pure readback verification (including dynamic Object Sets & restrictedFunctions RBAC).
     const verified = await runApolloAdapter(
       parseV3InstallArgs(['--apollo-adapter', 'verify', 'monday-prod-site', packed.archiveSha256, packed.archivePath]),
-      { getClient },
+      { getClient, getPrincipalClient },
     );
     assert.equal(verified.manifest.action, 'verify-only');
     assert.equal(verified.manifest.verification.ok, true);
     assert.ok(verified.manifest.verification.checks.some((c) => c.name === 'operations_dynamic_sets' && c.ok));
 
-    // 4. Direct second install -> idempotent noop with zero Automate & Dynamic Set revisions bumped.
+    // 4. Direct second install -> idempotent noop with zero Automate, Dynamic Set, or role epoch mutations when --apply-roles is omitted.
+    const epochBeforeNoop = adminStore.securityEpoch;
     const second = await installMondayV3(parseV3InstallArgs([]), { getClient });
     assert.equal(second.action, 'noop-already-installed');
+    assert.equal(adminStore.securityEpoch, epochBeforeNoop, 'noop without --apply-roles must not mutate roles');
     assert.equal(second.automate.workflowsSaved, 0);
     assert.equal(second.automate.rulesSaved, 0);
     assert.equal(second.automate.unchanged, V3_AUTOMATE_RULES.length);
@@ -438,7 +496,7 @@ test('installMondayV3 & runApolloAdapter execute full install -> noop -> verify 
     assert.equal(second.operations.semanticSearchIndexes.unchanged, loaded.operations.semanticSearchIndexes.length);
     assert.equal(second.verification.ok, true);
 
-    // 5. Digest drift triggers native prepare_solution_upgrade.
+    // 5. Digest drift triggers native prepare_solution_upgrade (prepare-only does NOT activate or rewrite roles).
     mock.setInstalledConfigDigest('f'.repeat(64));
     const upgraded = await installMondayV3(parseV3InstallArgs([]), { getClient });
     assert.equal(upgraded.action, 'upgrade-prepared');
@@ -447,8 +505,12 @@ test('installMondayV3 & runApolloAdapter execute full install -> noop -> verify 
     // 6. Fail-closed: if a target Foundry engine rejects per-property propertyPolicies, installer rejects rather than silently freezing fields under blanket user_wins.
     const legacyMock = createMockFoundryClient({ loaded, strictLegacyEditPolicy: true });
     await assert.rejects(
-      installMondayV3(parseV3InstallArgs([]), { getClient: async () => legacyMock.client }),
-      (err) => err?.status === 400,
+      installMondayV3(parseV3InstallArgs([]), {
+        getClient: async () => legacyMock.client,
+        adminStore: { securityEpoch: 1, resourceGrants: [] },
+        getPrincipalClient,
+      }),
+      (err) => Number(err?.cause?.status ?? err?.status) === 400,
     );
   } finally {
     rmSync(outDir, { recursive: true, force: true });
@@ -527,27 +589,56 @@ test('official installMondayV3 & runApolloAdapter enforce roles.restrictedFuncti
     assert.equal(hasFnGrant('operator', fn), true);
   }
 
-  // SQL generation rejects unsafe schema identifiers and scopes managed deletes strictly to target Ontology
+  // SQL generation rejects unsafe schema identifiers, scopes managed deletes strictly to target Ontology,
+  // never deletes security_memberships markings/groups on shared subjects, and never overwrites existing organization_members roles!
   assert.throws(
     () => buildMondayV3RoleReconciliationSql(plan, { pgSchema: 'bad-schema; DROP TABLE x' }),
     /Invalid PostgreSQL schema identifier/,
   );
   const sql = buildMondayV3RoleReconciliationSql(plan, { pgSchema: 'eigos_monday' });
   assert.match(sql, /DELETE FROM "eigos_monday"\.resource_grants g\s+USING rules r/);
-  assert.match(sql, /resource = 'MondayV3' OR resource LIKE 'MondayV3\/%'/);
+  assert.match(sql, /starts_with\(g\.resource, 'MondayV3\/function\/'\)/);
+  assert.match(sql, /g\.resource = 'MondayV3' OR starts_with\(g\.resource, 'MondayV3\/'\)/);
+  assert.doesNotMatch(sql, /DELETE FROM "eigos_monday"\.security_memberships/);
+  assert.match(sql, /INSERT INTO "eigos_monday"\.organization_members[\s\S]*?ON CONFLICT \(organization_id, member_owner\) DO NOTHING/);
+  assert.doesNotMatch(sql, /ON CONFLICT \(organization_id, member_owner\) DO UPDATE/);
+  assert.match(sql, /DELETE FROM "eigos_monday"\.object_policies\s+WHERE ontology = 'MondayV3'/);
   assert.match(sql, /pg_notify\('eigos_security_epoch'/);
 
   // 3. Official upgrade path (--activate-upgrade --apply-roles --verify-rbac):
   //    Simulates upgrading an existing pre-P3 installation holding stale over-broad execute_function grants
-  //    (across all 7 principals + group:eigos-members) plus coexisting MondayV2 grants.
+  //    (across all 7 principals + group:eigos-members) plus ALL FOUR same-subject cross-ontology sentinels.
   const mock = createMockFoundryClient({ loaded });
   const getClient = async () => mock.client;
+  const sharedSentinelSubjects = [
+    'operator',
+    'research-agent',
+    'market-intelligence-agent',
+    'trading-operations-agent',
+  ];
+  const expectedV2ResourceGrants = sharedSentinelSubjects.map((p) => ({
+    subject: ownerOf(p),
+    resource: `MondayV2/function/SentinelV2_${p}`,
+    permission: 'execute_function',
+  }));
+  const expectedV2Memberships = sharedSentinelSubjects.flatMap((p) => [
+    { subject: ownerOf(p), kind: 'marking', name: 'v2-confidential-sentinel' },
+    { subject: ownerOf(p), kind: 'group', name: 'v2-ops-sentinel' },
+  ]);
+  const expectedPreExistingOrgRoles = [
+    { organizationId: 'monday', principalName: 'operator', memberOwner: ownerOf('operator'), role: 'admin', addedBy: 'v2-bootstrap' },
+    { organizationId: 'monday', principalName: 'research-agent', memberOwner: ownerOf('research-agent'), role: 'admin', addedBy: 'v2-bootstrap' },
+    { organizationId: 'monday', principalName: 'market-intelligence-agent', memberOwner: ownerOf('market-intelligence-agent'), role: 'editor', addedBy: 'v2-bootstrap' },
+    { organizationId: 'monday', principalName: 'trading-operations-agent', memberOwner: ownerOf('trading-operations-agent'), role: 'editor', addedBy: 'v2-bootstrap' },
+  ];
+  const expectedV2ObjectPolicies = [
+    { ontology: 'MondayV2', type: 'EvaluationReport', policy: { markingsProperty: 'v2Markings', properties: {} } },
+    { ontology: 'Monday', type: 'LegacySecret', policy: { markingsProperty: 'legacyMarkings', properties: {} } },
+  ];
   const adminStore = {
     securityEpoch: 10,
     resourceGrants: [
-      // Coexisting MondayV2 grant that MUST survive untouched
-      { subject: ownerOf('research-agent'), resource: 'MondayV2/function/ListStudies', permission: 'execute_function' },
-      { subject: ownerOf('trading-operations-agent'), resource: 'MondayV2/object/Order', permission: 'view_objects' },
+      ...structuredClone(expectedV2ResourceGrants),
       // Stale pre-upgrade broad execute_function grants across all 7 principals + group:eigos-members
       ...['QueryFactorFactoryStatus', 'CanRecordFactorFactoryRun', 'CanReviewFactorCandidateAdmission'].flatMap((fn) => [
         ...Object.keys(loaded.roles.principals).map((p) => ({
@@ -562,7 +653,26 @@ test('official installMondayV3 & runApolloAdapter enforce roles.restrictedFuncti
         },
       ]),
     ],
+    securityMemberships: structuredClone(expectedV2Memberships),
+    organizationMembers: structuredClone(expectedPreExistingOrgRoles),
+    objectPolicies: structuredClone(expectedV2ObjectPolicies),
   };
+  const extractCrossOntologySentinels = () => ({
+    v2Grants: adminStore.resourceGrants
+      .filter((g) => g.resource.startsWith('MondayV2/'))
+      .sort((a, b) => a.subject.localeCompare(b.subject) || a.resource.localeCompare(b.resource)),
+    nonV3Memberships: adminStore.securityMemberships
+      .filter((m) => m.name === 'v2-confidential-sentinel' || m.name === 'v2-ops-sentinel')
+      .sort((a, b) => a.subject.localeCompare(b.subject) || a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name)),
+    sharedOrgRoles: adminStore.organizationMembers
+      .filter((m) => sharedSentinelSubjects.some((p) => ownerOf(p) === m.memberOwner))
+      .sort((a, b) => a.memberOwner.localeCompare(b.memberOwner)),
+    nonV3Policies: adminStore.objectPolicies
+      .filter((p) => p.ontology !== 'MondayV3')
+      .sort((a, b) => a.ontology.localeCompare(b.ontology) || a.type.localeCompare(b.type)),
+  });
+  const sentinelsBeforeUpgrade = structuredClone(extractCrossOntologySentinels());
+
   const getPrincipalClient = async (principalName) => ({
     async call(fnName) {
       const subject = ownerOf(principalName);
@@ -580,12 +690,42 @@ test('official installMondayV3 & runApolloAdapter enforce roles.restrictedFuncti
     },
   });
 
+  const makeBaselinePreP3Doc = () => {
+    const doc = structuredClone(loaded.ontologyPackage.document);
+    doc.functionTypes = doc.functionTypes.filter((f) => f.apiName !== 'QueryFactorFactoryStatus');
+    for (const prof of doc.agentProfiles ?? []) {
+      prof.functions = (prof.functions ?? []).filter((fn) => fn !== 'QueryFactorFactoryStatus');
+      prof.instructions = (prof.instructions ?? []).filter((inst) => inst.function !== 'QueryFactorFactoryStatus');
+    }
+    return doc;
+  };
+
   const outDir = mkdtempSync(join(tmpdir(), 'monday-v3-upgrade-rbac-test-'));
   try {
     const packed = packApolloV3Release({ outDir, sourceSha: SHA_SOURCE });
-    // Install baseline receipt, then simulate pre-P3 config digest drift
-    await installMondayV3(parseV3InstallArgs([]), { getClient });
-    mock.setInstalledConfigDigest('9'.repeat(64));
+    const baselineStore = { securityEpoch: 1, resourceGrants: [] };
+    const baselinePrincipalClient = async (principalName) => ({
+      async call(fnName) {
+        const subject = ownerOf(principalName);
+        const hasGrant = baselineStore.resourceGrants.some(
+          (g) => g.subject === subject
+            && g.permission === 'execute_function'
+            && g.resource === `MondayV3/function/${fnName}`,
+        );
+        if (!hasGrant) {
+          const err = new Error('403 PermissionDenied');
+          err.status = 403;
+          throw err;
+        }
+        return { ok: true };
+      },
+    });
+    await installMondayV3(parseV3InstallArgs([]), {
+      getClient,
+      getPrincipalClient: baselinePrincipalClient,
+      adminStore: baselineStore,
+    });
+    mock.setInstalledConfigDigest('9'.repeat(64), makeBaselinePreP3Doc());
 
     const upgraded = await runApolloAdapter(
       parseV3InstallArgs([
@@ -606,21 +746,11 @@ test('official installMondayV3 & runApolloAdapter enforce roles.restrictedFuncti
     assert.equal(rbacCheck.probesExecuted, 14);
     assert.equal(rbacCheck.denied403Verified, 14);
 
-    // Coexisting MondayV2 grants MUST remain intact!
-    assert.equal(
-      adminStore.resourceGrants.some(
-        (g) => g.subject === ownerOf('research-agent') && g.resource === 'MondayV2/function/ListStudies',
-      ),
-      true,
-    );
-    assert.equal(
-      adminStore.resourceGrants.some(
-        (g) => g.subject === ownerOf('trading-operations-agent') && g.resource === 'MondayV2/object/Order',
-      ),
-      true,
-    );
+    // ALL FOUR cross-ontology sentinels on the EXACT SAME shared subjects MUST remain 100% byte-for-byte intact after upgrade!
+    const sentinelsAfterUpgrade = structuredClone(extractCrossOntologySentinels());
+    assert.deepEqual(sentinelsAfterUpgrade, sentinelsBeforeUpgrade);
 
-    // Re-running apply-roles is idempotent (0 stale grants left to revoke)
+    // Re-running apply-roles is idempotent (0 stale grants left to revoke) AND preserves all 4 sentinels byte-for-byte!
     const idempotent = await installMondayV3(
       parseV3InstallArgs(['--apply-roles', '--verify-rbac']),
       { getClient, getPrincipalClient, adminStore },
@@ -628,6 +758,8 @@ test('official installMondayV3 & runApolloAdapter enforce roles.restrictedFuncti
     assert.equal(idempotent.action, 'noop-already-installed');
     assert.equal(idempotent.roleGrants.revokedStaleGrantsCount, 0);
     assert.equal(idempotent.verification.ok, true);
+    const sentinelsAfterRerun = structuredClone(extractCrossOntologySentinels());
+    assert.deepEqual(sentinelsAfterRerun, sentinelsBeforeUpgrade);
 
     // 4. Negative proof: if an unauthorized execute_function grant leaks back in, --verify-only --verify-rbac fails closed!
     adminStore.resourceGrants.push({
@@ -643,6 +775,240 @@ test('official installMondayV3 & runApolloAdapter enforce roles.restrictedFuncti
     const failedRbac = badVerify.verification.checks.find((c) => c.name === 'restricted_functions_rbac');
     assert.equal(failedRbac.ok, false);
     assert.deepEqual(failedRbac.failures, ['trading-operations-agent->QueryFactorFactoryStatus:expected_403_got_200']);
+  } finally {
+    rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test('Blocker 1 & Blocker 2 Governance Gate: pre-activation preflight rejects missing capabilities/skip flags, automatic rollback recovers from role-reconciliation & RBAC verification failures, and FOUNDRY_ADMIN_DATABASE_URL env var never triggers implicit role rewrites', async () => {
+  const loaded = loadBuiltMondayV3Package();
+  const ownerOf = (name) => digest([ISSUER, TENANT, name]);
+  const baselineDoc = structuredClone(loaded.ontologyPackage.document);
+  baselineDoc.functionTypes = baselineDoc.functionTypes.filter((f) => f.apiName !== 'QueryFactorFactoryStatus');
+  for (const prof of baselineDoc.agentProfiles ?? []) {
+    prof.functions = (prof.functions ?? []).filter((fn) => fn !== 'QueryFactorFactoryStatus');
+    prof.instructions = (prof.instructions ?? []).filter((inst) => inst.function !== 'QueryFactorFactoryStatus');
+  }
+  const baselineDigest = new Ontology(baselineDoc).digest;
+
+  const outDir = mkdtempSync(join(tmpdir(), 'monday-v3-preflight-rollback-test-'));
+  try {
+    const packed = packApolloV3Release({ outDir, sourceSha: SHA_SOURCE });
+
+    // Pos 4: --dry-run, --verify-only, prepare-only (no --activate-upgrade), and noop-already-installed
+    //        WITH FOUNDRY_ADMIN_DATABASE_URL set in env perform ZERO role/grant/marking/org mutations and ZERO activations!
+    const envWithAdminDb = {
+      ...process.env,
+      FOUNDRY_ADMIN_DATABASE_URL: 'postgres://unreachable-admin-host.invalid:5432/monday',
+    };
+    const dryWithEnv = await installMondayV3(parseV3InstallArgs(['--dry-run'], envWithAdminDb));
+    assert.equal(dryWithEnv.action, 'dry-run');
+    assert.equal(dryWithEnv.verification.ok, true);
+
+    const mock = createMockFoundryClient({ loaded });
+    const getClient = async () => mock.client;
+    const adminStore = {
+      securityEpoch: 20,
+      resourceGrants: [
+        { subject: ownerOf('research-agent'), resource: 'MondayV2/function/ListStudies', permission: 'execute_function' },
+      ],
+      securityMemberships: [
+        { subject: ownerOf('research-agent'), kind: 'marking', name: 'v2-confidential-sentinel' },
+        { subject: ownerOf('research-agent'), kind: 'group', name: 'v2-ops-sentinel' },
+      ],
+      organizationMembers: [
+        { organizationId: 'monday', memberOwner: ownerOf('research-agent'), role: 'admin', addedBy: 'v2-init' },
+      ],
+      objectPolicies: [
+        { ontology: 'MondayV2', type: 'Study', policy: { markingsProperty: 'v2Markings', properties: {} } },
+      ],
+    };
+    const getPrincipalClient = async (principalName) => ({
+      async call(fnName) {
+        const subject = ownerOf(principalName);
+        const hasGrant = adminStore.resourceGrants.some(
+          (g) => g.subject === subject
+            && g.permission === 'execute_function'
+            && g.resource === `MondayV3/function/${fnName}`,
+        );
+        if (!hasGrant) {
+          const err = new Error(`403 PermissionDenied`);
+          err.status = 403;
+          throw err;
+        }
+        return { ok: true };
+      },
+    });
+
+    // Neg 1A (Fresh install preflight rejects BEFORE activation):
+    //   - missing admin DB, missing verifier, and conflicting skip flags (--skip-roles, --skip-verify-rbac)
+    const freshMock = createMockFoundryClient({ loaded });
+    for (const [args, deps, expectedReason] of [
+      [['--foundry-url', 'http://127.0.0.1:3313', '--token', 'tok'], { getClient: async () => freshMock.client, getPrincipalClient }, 'missing_role_reconciliation_capability'],
+      [['--foundry-url', 'http://127.0.0.1:3313', '--token', 'tok'], { getClient: async () => freshMock.client, adminStore }, 'missing_rbac_verifier_capability'],
+      [['--skip-roles'], { getClient: async () => freshMock.client, adminStore, getPrincipalClient }, 'conflicting_skip_roles_flag'],
+      [['--no-apply-roles'], { getClient: async () => freshMock.client, adminStore, getPrincipalClient }, 'conflicting_skip_roles_flag'],
+      [['--skip-verify-rbac'], { getClient: async () => freshMock.client, adminStore, getPrincipalClient }, 'conflicting_skip_verify_rbac_flag'],
+      [['--no-verify-rbac'], { getClient: async () => freshMock.client, adminStore, getPrincipalClient }, 'conflicting_skip_verify_rbac_flag'],
+    ]) {
+      let caught = null;
+      await assert.rejects(
+        installMondayV3(parseV3InstallArgs(args), deps),
+        (err) => {
+          caught = err;
+          return err instanceof RestrictedFunctionsGovernanceError;
+        },
+      );
+      assert.equal(caught.code, 'RESTRICTED_FUNCTIONS_PREFLIGHT_FAILED');
+      assert.equal(caught.reason, expectedReason);
+      assert.equal(caught.recovery.rollbackAttempted, false);
+      const installs = await freshMock.client.service('list_solution_installations', {});
+      assert.equal(installs.items.length, 0, 'Fresh install preflight reject must install 0 receipts');
+    }
+
+    // Seed clean baseline installation on `mock`, then switch mock to pre-P3 74a4bcc8 baseline state
+    const baseStore = { securityEpoch: 1, resourceGrants: [] };
+    const initialInstall = await installMondayV3(parseV3InstallArgs([]), {
+      getClient,
+      getPrincipalClient: async () => ({
+        async call() {
+          const err = new Error('403 PermissionDenied');
+          err.status = 403;
+          throw err;
+        },
+      }),
+      adminStore: baseStore,
+    });
+    const baselineRelease = initialInstall.installation.ontologyRelease;
+    mock.setInstalledConfigDigest('7'.repeat(64), baselineDoc);
+
+    // Pos 4 continued: noop & prepare-only with FOUNDRY_ADMIN_DATABASE_URL set in env do NOT touch unreachable admin DB or adminStore!
+    const snapshotAdminBeforePrepare = structuredClone(adminStore);
+    const preparedOnlyWithEnv = await installMondayV3(
+      parseV3InstallArgs(['--foundry-url', 'http://127.0.0.1:3313', '--token', 'tok'], envWithAdminDb),
+      { getClient },
+    );
+    assert.equal(preparedOnlyWithEnv.action, 'upgrade-prepared');
+    assert.deepEqual(adminStore, snapshotAdminBeforePrepare);
+    assert.equal(new Ontology(await mock.client.service('raw_definition', {})).digest, baselineDigest);
+
+    // Neg 1B (--activate-upgrade & runApolloAdapter preflight rejects BEFORE activation; live active release stays 74a4bcc8 baseline):
+    for (const [fnCall, expectedReason] of [
+      [
+        () => installMondayV3(
+          parseV3InstallArgs(['--foundry-url', 'http://127.0.0.1:3313', '--token', 'tok', '--activate-upgrade']),
+          { getClient, getPrincipalClient },
+        ),
+        'missing_role_reconciliation_capability',
+      ],
+      [
+        () => runApolloAdapter(
+          parseV3InstallArgs(['--foundry-url', 'http://127.0.0.1:3313', '--token', 'tok', '--activate-upgrade', '--apollo-adapter', 'apply', 'site-a', packed.archiveSha256, packed.archivePath]),
+          { getClient, adminStore },
+        ),
+        'missing_rbac_verifier_capability',
+      ],
+      [
+        () => runApolloAdapter(
+          parseV3InstallArgs(['--activate-upgrade', '--skip-roles', '--apollo-adapter', 'apply', 'site-a', packed.archiveSha256, packed.archivePath]),
+          { getClient, adminStore, getPrincipalClient },
+        ),
+        'conflicting_skip_roles_flag',
+      ],
+      [
+        () => runApolloAdapter(
+          parseV3InstallArgs(['--activate-upgrade', '--skip-verify-rbac', '--apollo-adapter', 'apply', 'site-a', packed.archiveSha256, packed.archivePath]),
+          { getClient, adminStore, getPrincipalClient },
+        ),
+        'conflicting_skip_verify_rbac_flag',
+      ],
+    ]) {
+      let caught = null;
+      await assert.rejects(fnCall(), (err) => {
+        caught = err;
+        return err instanceof RestrictedFunctionsGovernanceError;
+      });
+      assert.equal(caught.code, 'RESTRICTED_FUNCTIONS_PREFLIGHT_FAILED');
+      assert.equal(caught.reason, expectedReason);
+      assert.equal(caught.recovery.rollbackAttempted, false);
+      assert.equal(caught.recovery.activeReleaseAfterRecovery, baselineRelease);
+      assert.equal(new Ontology(await mock.client.service('raw_definition', {})).digest, baselineDigest);
+    }
+
+    // Neg 2 (Injected role reconciliation failure AFTER activation -> automatic rollback restores baselineRelease & sentinels!):
+    let neg2Err = null;
+    await assert.rejects(
+      runApolloAdapter(
+        parseV3InstallArgs(['--activate-upgrade', '--apply-roles', '--verify-rbac', '--apollo-adapter', 'apply', 'site-a', packed.archiveSha256, packed.archivePath]),
+        {
+          getClient,
+          adminStore,
+          getPrincipalClient,
+          injectRoleReconciliationFailure: 'Simulated PostgreSQL deadlock/rollback during role reconciliation',
+        },
+      ),
+      (err) => {
+        neg2Err = err;
+        return err instanceof RestrictedFunctionsGovernanceError;
+      },
+    );
+    assert.equal(neg2Err.code, 'RESTRICTED_FUNCTIONS_RECONCILIATION_FAILED');
+    assert.equal(neg2Err.recovery.rollbackAttempted, true);
+    assert.equal(neg2Err.recovery.rollbackSucceeded, true);
+    assert.equal(neg2Err.recovery.activeReleaseAfterRecovery, baselineRelease);
+    assert.equal(neg2Err.recovery.activeDefinitionDigestAfterRecovery, baselineDigest);
+    assert.equal(new Ontology(await mock.client.service('raw_definition', {})).digest, baselineDigest);
+    assert.deepEqual(
+      adminStore.securityMemberships.filter((m) => m.subject === ownerOf('research-agent')),
+      snapshotAdminBeforePrepare.securityMemberships,
+    );
+    assert.deepEqual(adminStore.organizationMembers, snapshotAdminBeforePrepare.organizationMembers);
+
+    // Neg 3 (Injected post-activation RBAC verification failure -> automatic rollback restores baselineRelease & strips rogue grant!):
+    let neg3Err = null;
+    await assert.rejects(
+      runApolloAdapter(
+        parseV3InstallArgs(['--activate-upgrade', '--apply-roles', '--verify-rbac', '--apollo-adapter', 'apply', 'site-a', packed.archiveSha256, packed.archivePath]),
+        {
+          getClient,
+          adminStore,
+          getPrincipalClient,
+          afterRoleReconciliation: async () => {
+            adminStore.resourceGrants.push({
+              subject: ownerOf('trading-operations-agent'),
+              resource: 'MondayV3/function/QueryFactorFactoryStatus',
+              permission: 'execute_function',
+            });
+          },
+        },
+      ),
+      (err) => {
+        neg3Err = err;
+        return err instanceof RestrictedFunctionsGovernanceError;
+      },
+    );
+    assert.equal(neg3Err.code, 'RESTRICTED_FUNCTIONS_VERIFICATION_FAILED');
+    assert.equal(neg3Err.reason, 'post_activation_rbac_verification_failed');
+    assert.equal(neg3Err.recovery.rollbackAttempted, true);
+    assert.equal(neg3Err.recovery.rollbackSucceeded, true);
+    assert.equal(neg3Err.recovery.activeReleaseAfterRecovery, baselineRelease);
+    assert.equal(neg3Err.recovery.activeDefinitionDigestAfterRecovery, baselineDigest);
+    assert.equal(new Ontology(await mock.client.service('raw_definition', {})).digest, baselineDigest);
+    assert.equal(
+      adminStore.resourceGrants.some(
+        (g) => g.subject === ownerOf('trading-operations-agent') && g.resource === 'MondayV3/function/QueryFactorFactoryStatus',
+      ),
+      false,
+      'Rogue restrictedFunction grant must be stripped during automatic rollback',
+    );
+    assert.deepEqual(
+      adminStore.securityMemberships.filter((m) => m.subject === ownerOf('research-agent')),
+      snapshotAdminBeforePrepare.securityMemberships,
+    );
+    assert.deepEqual(
+      adminStore.organizationMembers.filter((m) => m.memberOwner === ownerOf('research-agent')),
+      snapshotAdminBeforePrepare.organizationMembers,
+    );
   } finally {
     rmSync(outDir, { recursive: true, force: true });
   }

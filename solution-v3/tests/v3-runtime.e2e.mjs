@@ -345,6 +345,7 @@ test('MondayV3 live native Scenario review workflow (create -> SubmitScenarioRev
 
 test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> isolated namespace MondayV3Apollo', { timeout: 240_000 }, async () => {
   const packDir = mkdtempSync(join(tmpdir(), 'monday-v3-apollo-e2e-'));
+  const operatorOwner = digest([ISSUER, TENANT, 'operator']);
   try {
     // 1. Pack a real content-addressed MDN-Apollo v0.7.0 archive targeting the isolated namespace `MondayV3Apollo`.
     const packed = packApolloV3Release({
@@ -356,7 +357,6 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     });
 
     // Grant control-plane installation rights on fresh `MondayV3Apollo` inside this throwaway Postgres ONLY.
-    const operatorOwner = digest([ISSUER, TENANT, 'operator']);
     psqlSuper('monday', `
       GRANT INSERT, UPDATE ON eigos_monday.ontology, eigos_monday.releases, eigos_monday.bundle_activation_receipts TO monday_runtime;
       INSERT INTO eigos_monday.resource_grants(subject, resource, permission) VALUES
@@ -384,6 +384,8 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     // 2. Execute MDN-Apollo Site Rollout Adapter `apply` with verified archive SHA-256.
     const applyOpts = parseV3InstallArgs([
       '--foundry-url', env.base,
+      '--env-project', env.project,
+      '--port', String(env.port),
       '--org', 'monday-v3-apollo',
       '--ontology', 'MondayV3Apollo',
       '--customer', 'monday-v3-apollo',
@@ -408,6 +410,8 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     // 3. Execute MDN-Apollo Site Rollout Adapter `verify` (read-only readback).
     const verifyOpts = parseV3InstallArgs([
       '--foundry-url', env.base,
+      '--env-project', env.project,
+      '--port', String(env.port),
       '--org', 'monday-v3-apollo',
       '--ontology', 'MondayV3Apollo',
       '--customer', 'monday-v3-apollo',
@@ -869,6 +873,21 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(refreshedOpp.properties.rejectionReason, 'none', 'rejectionReason must refresh via latest_value');
     assert.equal(refreshedOpp.properties.costBreakdown.totalCostBps, 142.5, 'costBreakdown must refresh via latest_value');
   } finally {
+    try {
+      psqlSuper('monday', `
+        DELETE FROM eigos_monday.organization_members
+        WHERE organization_id = 'monday-v3-apollo' AND member_owner <> '${operatorOwner}';
+        WITH bumped AS (
+          UPDATE eigos_monday.security_epoch
+          SET epoch = nextval('eigos_monday.security_epoch_seq')
+          WHERE singleton = true
+          RETURNING epoch::text AS epoch
+        )
+        SELECT pg_notify('eigos_security_epoch', 'eigos_monday:' || epoch) FROM bumped;
+      `);
+    } catch {
+      // Ignore cleanup errors if container already stopped.
+    }
     rmSync(packDir, { recursive: true, force: true });
   }
 });
@@ -2121,6 +2140,12 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
   assert.equal(upgradeProof.liveHttpChecks.researchAgentDirectCanReviewFactorCandidateAdmissionHttpStatus, 403);
   assert.equal(upgradeProof.liveHttpChecks.authorizedQueryFactorFactoryStatusRawJsonBitForBitParity, true);
   assert.equal(upgradeProof.preUpgradeNbaShockRecordSurvivedUpgrade, true);
+  assert.equal(upgradeProof.sameSubjectCrossOntologySentinels.beforeEqualsAfterUpgradeByteForByte, true);
+  assert.equal(upgradeProof.sameSubjectCrossOntologySentinels.beforeEqualsAfterIdempotentRerunByteForByte, true);
+  assert.equal(upgradeProof.preflightAndFailureRecoveryProofs.pos4DryRunAndPrepareOnlyWithAdminEnvVarZeroMutationsVerified, true);
+  assert.equal(upgradeProof.preflightAndFailureRecoveryProofs.neg1FreshInstallAndUpgradePreflightRejectsBeforeActivationVerified, true);
+  assert.equal(upgradeProof.preflightAndFailureRecoveryProofs.neg2InjectedRoleReconciliationFailureSafeRollbackToBaselineVerified, true);
+  assert.equal(upgradeProof.preflightAndFailureRecoveryProofs.neg3InjectedRbacVerificationFailureAutomaticRollbackToBaselineVerified, true);
 
   // 2. Execute isolated P3 R28 Automated Factor Factory contract proof on dedicated throwaway stack (quiescing primary writers during p3Env run to save RAM)
   const p3Backups = mkdtempSync(join(tmpdir(), 'monday-v3-p3-e2e-backups-'));

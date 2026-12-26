@@ -24,10 +24,12 @@ import { Ontology } from '@mdn-foundry/engine/packages/ontology/model.js';
 import { environment, ISSUER, TENANT } from '../../scripts/environment.mjs';
 import {
   DEFAULT_V3_PACKAGE_DIR,
+  installMondayV3,
   loadBuiltMondayV3Package,
   packApolloV3Release,
   parseV3InstallArgs,
   reconcileMondayV3RoleGrants,
+  RestrictedFunctionsGovernanceError,
   runApolloAdapter,
   verifyRestrictedFunctionsRbac,
 } from '../../scripts/install-monday-v3.mjs';
@@ -1334,8 +1336,25 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
     const preShockMkt = await clients['market-intelligence-agent'].call('InspectPreGameShockOpportunities', { asOf: shockAsOf });
     assert.equal(preShockMkt.summary.actionableShadowSnipeCount, 1);
 
-    // 2. Inject 17 stale pre-upgrade over-broad execute_function grants across all 7 principals + group:eigos-members,
-    //    plus 1 coexisting MondayV2 sentinel grant that MUST survive untouched!
+    const baselineInstallationId = preP3Applied.manifest.installation.id;
+    const baselineRelease = preP3Applied.manifest.installation.ontologyRelease;
+    const baselineTargetOntologyDigest = packedPreP3.ontology.digest;
+    assert.ok(baselineInstallationId && /^[a-f0-9]{64}$/.test(baselineRelease));
+    assert.equal(new Ontology(preUpgRawDef).digest, baselineTargetOntologyDigest);
+
+    // 2. Seed 17 stale pre-upgrade over-broad execute_function grants across all 7 principals + group:eigos-members,
+    //    AND pre-seed ALL FOUR Same-Subject Cross-Ontology Sentinels (Blocker 1) on the EXACT SAME shared subjects:
+    //      (a) Coexisting MondayV2 resource_grants on shared subjects,
+    //      (b) Unrelated non-V3 security_memberships on shared subjects (marking='v2-confidential-sentinel' + group='v2-ops-sentinel'),
+    //      (c) Pre-existing distinct organization_members roles on shared subjects (differing from V3 defaults + timestamps),
+    //      (d) Pre-existing non-V3 object_policies row (ontology='MondayV2').
+    const sharedSentinelPrincipals = [
+      'operator',
+      'research-agent',
+      'market-intelligence-agent',
+      'trading-operations-agent',
+    ];
+    const sharedSentinelSubjects = sharedSentinelPrincipals.map(ownerOf);
     const allPrincipalSubjects = [
       'operator',
       'research-agent',
@@ -1345,23 +1364,109 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
       'portfolio-risk-agent',
       'strategy-deployment-agent',
     ].map(ownerOf);
-    const staleValues = [];
-    for (const fn of ['QueryFactorFactoryStatus', 'CanRecordFactorFactoryRun', 'CanReviewFactorCandidateAdmission']) {
-      for (const sub of [...allPrincipalSubjects, 'group:eigos-members']) {
-        staleValues.push(`('${sub}', '${targetOntology}/function/${fn}', 'execute_function')`);
+    const seedStaleRestrictedGrantsSql = () => {
+      const staleValues = [];
+      for (const fn of ['QueryFactorFactoryStatus', 'CanRecordFactorFactoryRun', 'CanReviewFactorCandidateAdmission']) {
+        for (const sub of [...allPrincipalSubjects, 'group:eigos-members']) {
+          staleValues.push(`('${sub}', '${targetOntology}/function/${fn}', 'execute_function')`);
+        }
       }
-    }
-    const researchOwner = ownerOf('research-agent');
+      return `
+        INSERT INTO eigos_monday.resource_grants(subject, resource, permission) VALUES
+          ${staleValues.join(',\n          ')}
+        ON CONFLICT DO NOTHING;
+        UPDATE eigos_monday.security_epoch SET epoch = nextval('eigos_monday.security_epoch_seq') WHERE singleton = true;
+      `;
+    };
+
+    const v2GrantValues = sharedSentinelPrincipals.map(
+      (p) => `('${ownerOf(p)}', 'MondayV2/function/SentinelCoexistingV2Query_${p}', 'execute_function')`,
+    );
+    const v2MembershipValues = sharedSentinelPrincipals.flatMap((p) => [
+      `('${ownerOf(p)}', 'marking', 'v2-confidential-sentinel')`,
+      `('${ownerOf(p)}', 'group', 'v2-ops-sentinel')`,
+    ]);
     psqlSuper(`
       INSERT INTO eigos_monday.resource_grants(subject, resource, permission) VALUES
-        ('${researchOwner}', 'MondayV2/function/SentinelCoexistingV2Query', 'execute_function'),
-        ${staleValues.join(',\n        ')}
+        ${v2GrantValues.join(',\n        ')}
       ON CONFLICT DO NOTHING;
-      UPDATE eigos_monday.security_epoch SET epoch = nextval('eigos_monday.security_epoch_seq') WHERE singleton = true;
+      INSERT INTO eigos_monday.security_memberships(subject, kind, name) VALUES
+        ${v2MembershipValues.join(',\n        ')}
+      ON CONFLICT (subject, kind, name) DO NOTHING;
+      UPDATE eigos_monday.organization_members
+        SET role = CASE
+          WHEN member_owner = '${ownerOf('research-agent')}' THEN 'admin'
+          WHEN member_owner = '${ownerOf('market-intelligence-agent')}' THEN 'editor'
+          WHEN member_owner = '${ownerOf('trading-operations-agent')}' THEN 'editor'
+          ELSE 'admin'
+        END,
+        added_by = 'v2-sentinel-bootstrap',
+        updated_at = '2026-12-01T00:00:00.000Z'::timestamptz
+      WHERE organization_id = '${targetOrg}'
+        AND member_owner IN (${sharedSentinelSubjects.map((s) => `'${s}'`).join(', ')});
+      INSERT INTO eigos_monday.object_policies(ontology, type, policy)
+        VALUES ('MondayV2', 'EvaluationReport', '{"markingsProperty":"v2Markings","properties":{}}'::jsonb)
+      ON CONFLICT (ontology, type) DO UPDATE SET policy = EXCLUDED.policy;
+      ${seedStaleRestrictedGrantsSql()}
     `);
 
-    // 3. Pack P3 MondayV3 3.11.0 Apollo archive and upgrade IN-PLACE via official runApolloAdapter
-    //    (--activate-upgrade --apply-roles --verify-rbac, ZERO DB wipe!)
+    const readSameSubjectCrossOntologySentinels = () => JSON.parse(psqlSuper(`
+      SELECT json_build_object(
+        'mondayV2ResourceGrants', coalesce((
+          SELECT json_agg(row_to_json(g) ORDER BY g.subject, g.resource, g.permission)
+          FROM (
+            SELECT subject, resource, permission
+            FROM eigos_monday.resource_grants
+            WHERE starts_with(resource, 'MondayV2/')
+              AND subject IN (${sharedSentinelSubjects.map((s) => `'${s}'`).join(', ')})
+          ) g
+        ), '[]'::json),
+        'nonV3SecurityMemberships', coalesce((
+          SELECT json_agg(row_to_json(m) ORDER BY m.subject, m.kind, m.name)
+          FROM (
+            SELECT subject, kind, name
+            FROM eigos_monday.security_memberships
+            WHERE name IN ('v2-confidential-sentinel', 'v2-ops-sentinel')
+              AND subject IN (${sharedSentinelSubjects.map((s) => `'${s}'`).join(', ')})
+          ) m
+        ), '[]'::json),
+        'preExistingOrganizationMembers', coalesce((
+          SELECT json_agg(row_to_json(om) ORDER BY om.member_owner)
+          FROM (
+            SELECT organization_id, member_owner, role, added_by,
+                   to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at_utc
+            FROM eigos_monday.organization_members
+            WHERE organization_id = '${targetOrg}'
+              AND member_owner IN (${sharedSentinelSubjects.map((s) => `'${s}'`).join(', ')})
+          ) om
+        ), '[]'::json),
+        'nonV3ObjectPolicies', coalesce((
+          SELECT json_agg(row_to_json(p) ORDER BY p.ontology, p.type)
+          FROM (
+            SELECT ontology, type, policy
+            FROM eigos_monday.object_policies
+            WHERE ontology = 'MondayV2'
+          ) p
+        ), '[]'::json)
+      )::text;
+    `));
+    const countRestrictedFunctionGrantsOnTarget = () => Number(psqlSuper(`
+      SELECT count(*) FROM eigos_monday.resource_grants
+      WHERE permission = 'execute_function'
+        AND resource IN (
+          '${targetOntology}/function/QueryFactorFactoryStatus',
+          '${targetOntology}/function/CanRecordFactorFactoryRun',
+          '${targetOntology}/function/CanReviewFactorCandidateAdmission'
+        );
+    `));
+
+    const sentinelsBeforeUpgrade = readSameSubjectCrossOntologySentinels();
+    assert.equal(sentinelsBeforeUpgrade.mondayV2ResourceGrants.length, 4);
+    assert.equal(sentinelsBeforeUpgrade.nonV3SecurityMemberships.length, 8);
+    assert.equal(sentinelsBeforeUpgrade.preExistingOrganizationMembers.length, 4);
+    assert.equal(sentinelsBeforeUpgrade.nonV3ObjectPolicies.length, 1);
+    assert.equal(countRestrictedFunctionGrantsOnTarget(), 24);
+
     const packedP3 = packApolloV3Release({
       outDir: p3PackDir,
       packageDir: DEFAULT_V3_PACKAGE_DIR,
@@ -1370,6 +1475,198 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
       ontologyId: targetOntology,
       channel: 'rc',
     });
+
+    // 2A. Blocker 1.2 & Blocker 2.4 Pos 4 Live Proof:
+    //     --dry-run and prepare-only (no --activate-upgrade) WITH FOUNDRY_ADMIN_DATABASE_URL set in env
+    //     perform ZERO activations and ZERO role/grant/marking/org/policy mutations!
+    const envWithUnreachableAdminDb = {
+      ...process.env,
+      FOUNDRY_ADMIN_DATABASE_URL: 'postgres://unreachable-admin-host.invalid:5432/monday',
+    };
+    const dryRunWithEnv = await installMondayV3(
+      parseV3InstallArgs(['--dry-run', '--org', targetOrg, '--ontology', targetOntology], envWithUnreachableAdminDb),
+    );
+    assert.equal(dryRunWithEnv.action, 'dry-run');
+    assert.equal(dryRunWithEnv.verification.ok, true);
+
+    const prepareOnlyWithEnv = await installMondayV3(
+      parseV3InstallArgs([
+        '--foundry-url', env.base,
+        '--org', targetOrg,
+        '--ontology', targetOntology,
+        '--customer', targetCustomer,
+        '--token', opToken,
+      ], envWithUnreachableAdminDb),
+    );
+    assert.equal(prepareOnlyWithEnv.action, 'upgrade-prepared');
+    assert.equal(new Ontology(await clients.operator.service('raw_definition', {})).digest, baselineTargetOntologyDigest);
+    assert.deepEqual(readSameSubjectCrossOntologySentinels(), sentinelsBeforeUpgrade);
+    assert.equal(countRestrictedFunctionGrantsOnTarget(), 24, 'Prepare-only with FOUNDRY_ADMIN_DATABASE_URL in env must perform 0 grant mutations');
+
+    // 2B. Blocker 2.4 Neg 1 Live Proof:
+    //     Pre-activation preflight rejects missing admin DB, invalid/missing verifier capability, and conflicting skip flags
+    //     across fresh install, --activate-upgrade, and runApolloAdapter BEFORE activation (baseline 74a4bcc8 stays active)!
+    let freshPreflightErr = null;
+    await assert.rejects(
+      installMondayV3(
+        parseV3InstallArgs([
+          '--foundry-url', env.base,
+          '--org', targetOrg,
+          '--ontology', 'MondayV3FreshPreflightReject',
+          '--customer', targetCustomer,
+          '--token', opToken,
+        ]),
+      ),
+      (err) => {
+        freshPreflightErr = err;
+        return err instanceof RestrictedFunctionsGovernanceError;
+      },
+    );
+    assert.equal(freshPreflightErr.code, 'RESTRICTED_FUNCTIONS_PREFLIGHT_FAILED');
+    assert.equal(freshPreflightErr.reason, 'missing_role_reconciliation_capability');
+    assert.equal(freshPreflightErr.recovery.rollbackAttempted, false);
+    assert.equal(
+      Number(psqlSuper(`SELECT count(*) FROM eigos_monday.ontology WHERE id = 'MondayV3FreshPreflightReject';`)),
+      0,
+    );
+
+    const badTokensPath = join(workDir, 'bad-principal-tokens.json');
+    writeFileSync(badTokensPath, JSON.stringify({
+      'independent-evaluator': 'invalid.jwt.token',
+      'market-intelligence-agent': 'invalid.jwt.token',
+      'portfolio-risk-agent': 'invalid.jwt.token',
+      'research-agent': 'invalid.jwt.token',
+      'strategy-deployment-agent': 'invalid.jwt.token',
+      'trading-operations-agent': 'invalid.jwt.token',
+    }));
+
+    for (const [args, expectedReason] of [
+      [
+        ['--foundry-url', env.base, '--org', targetOrg, '--ontology', targetOntology, '--customer', targetCustomer, '--token', opToken, '--activate-upgrade'],
+        'missing_role_reconciliation_capability',
+      ],
+      [
+        ['--foundry-url', env.base, '--env-project', project, '--port', String(port), '--org', targetOrg, '--ontology', targetOntology, '--customer', targetCustomer, '--token', opToken, '--principal-tokens-file', badTokensPath, '--activate-upgrade', '--apollo-adapter', 'apply', 'monday-v3-upgrade-site', packedP3.archiveSha256, packedP3.archivePath],
+        'rbac_verifier_auth_preflight_failed',
+      ],
+      [
+        ['--foundry-url', env.base, '--env-project', project, '--port', String(port), '--org', targetOrg, '--ontology', targetOntology, '--customer', targetCustomer, '--token', opToken, '--activate-upgrade', '--skip-roles', '--apollo-adapter', 'apply', 'monday-v3-upgrade-site', packedP3.archiveSha256, packedP3.archivePath],
+        'conflicting_skip_roles_flag',
+      ],
+      [
+        ['--foundry-url', env.base, '--env-project', project, '--port', String(port), '--org', targetOrg, '--ontology', targetOntology, '--customer', targetCustomer, '--token', opToken, '--activate-upgrade', '--skip-verify-rbac', '--apollo-adapter', 'apply', 'monday-v3-upgrade-site', packedP3.archiveSha256, packedP3.archivePath],
+        'conflicting_skip_verify_rbac_flag',
+      ],
+    ]) {
+      let caught = null;
+      const callFn = args.includes('--apollo-adapter')
+        ? () => runApolloAdapter(parseV3InstallArgs(args))
+        : () => installMondayV3(parseV3InstallArgs(args));
+      await assert.rejects(callFn(), (err) => {
+        caught = err;
+        return err instanceof RestrictedFunctionsGovernanceError;
+      });
+      assert.equal(caught.code, 'RESTRICTED_FUNCTIONS_PREFLIGHT_FAILED');
+      assert.equal(caught.reason, expectedReason);
+      assert.equal(caught.recovery.rollbackAttempted, false);
+      assert.equal(caught.recovery.activeReleaseAfterRecovery, baselineRelease);
+      assert.equal(new Ontology(await clients.operator.service('raw_definition', {})).digest, baselineTargetOntologyDigest);
+    }
+
+    // 2C. Blocker 2.4 Neg 2 Live Proof:
+    //     Injected role reconciliation failure AFTER activation automatically rolls back to 74a4bcc8 baselineRelease!
+    let neg2LiveErr = null;
+    await assert.rejects(
+      runApolloAdapter(
+        parseV3InstallArgs([
+          '--foundry-url', env.base,
+          '--env-project', project,
+          '--port', String(port),
+          '--org', targetOrg,
+          '--ontology', targetOntology,
+          '--customer', targetCustomer,
+          '--token', opToken,
+          '--activate-upgrade',
+          '--apply-roles',
+          '--verify-rbac',
+          '--apollo-adapter', 'apply', 'monday-v3-upgrade-site', packedP3.archiveSha256, packedP3.archivePath,
+        ]),
+        { injectRoleReconciliationFailure: 'Simulated live PostgreSQL role reconciliation failure' },
+      ),
+      (err) => {
+        neg2LiveErr = err;
+        return err instanceof RestrictedFunctionsGovernanceError;
+      },
+    );
+    assert.equal(neg2LiveErr.code, 'RESTRICTED_FUNCTIONS_RECONCILIATION_FAILED');
+    assert.equal(neg2LiveErr.recovery.rollbackAttempted, true);
+    assert.equal(neg2LiveErr.recovery.rollbackSucceeded, true);
+    assert.equal(neg2LiveErr.recovery.activeReleaseAfterRecovery, baselineRelease);
+    assert.equal(neg2LiveErr.recovery.activeDefinitionDigestAfterRecovery, baselineTargetOntologyDigest);
+    assert.equal(new Ontology(await clients.operator.service('raw_definition', {})).digest, baselineTargetOntologyDigest);
+    assert.deepEqual(readSameSubjectCrossOntologySentinels(), sentinelsBeforeUpgrade);
+
+    // 2D. Blocker 2.4 Neg 3 Live Proof:
+    //     Injected post-activation RBAC verification failure (live rogue grant detected over HTTP /ontology/functions)
+    //     automatically rolls back to 74a4bcc8 baselineRelease and strips the rogue grant!
+    let neg3LiveErr = null;
+    await assert.rejects(
+      runApolloAdapter(
+        parseV3InstallArgs([
+          '--foundry-url', env.base,
+          '--env-project', project,
+          '--port', String(port),
+          '--org', targetOrg,
+          '--ontology', targetOntology,
+          '--customer', targetCustomer,
+          '--token', opToken,
+          '--activate-upgrade',
+          '--apply-roles',
+          '--verify-rbac',
+          '--apollo-adapter', 'apply', 'monday-v3-upgrade-site', packedP3.archiveSha256, packedP3.archivePath,
+        ]),
+        {
+          afterRoleReconciliation: async () => {
+            psqlSuper(`
+              INSERT INTO eigos_monday.resource_grants(subject, resource, permission)
+              VALUES ('${ownerOf('trading-operations-agent')}', '${targetOntology}/function/QueryFactorFactoryStatus', 'execute_function')
+              ON CONFLICT DO NOTHING;
+              WITH bumped AS (
+                UPDATE eigos_monday.security_epoch SET epoch = nextval('eigos_monday.security_epoch_seq')
+                WHERE singleton = true RETURNING epoch::text AS epoch
+              )
+              SELECT pg_notify('eigos_security_epoch', 'eigos_monday:' || epoch) FROM bumped;
+            `);
+            await new Promise((r) => setTimeout(r, 150));
+          },
+        },
+      ),
+      (err) => {
+        neg3LiveErr = err;
+        return err instanceof RestrictedFunctionsGovernanceError;
+      },
+    );
+    assert.equal(neg3LiveErr.code, 'RESTRICTED_FUNCTIONS_VERIFICATION_FAILED');
+    assert.equal(neg3LiveErr.reason, 'post_activation_rbac_verification_failed');
+    assert.equal(neg3LiveErr.recovery.rollbackAttempted, true);
+    assert.equal(neg3LiveErr.recovery.rollbackSucceeded, true);
+    assert.equal(neg3LiveErr.recovery.activeReleaseAfterRecovery, baselineRelease);
+    assert.equal(neg3LiveErr.recovery.activeDefinitionDigestAfterRecovery, baselineTargetOntologyDigest);
+    const rawDefAfterNeg3Rollback = await clients.operator.service('raw_definition', {});
+    assert.equal(new Ontology(rawDefAfterNeg3Rollback).digest, baselineTargetOntologyDigest);
+    assert.equal(
+      (rawDefAfterNeg3Rollback.functionTypes ?? []).some((f) => f.apiName === 'QueryFactorFactoryStatus'),
+      false,
+      'Automatic rollback must restore pre-P3 74a4bcc8 ontology definition with 0 leaked restricted functions',
+    );
+    assert.deepEqual(readSameSubjectCrossOntologySentinels(), sentinelsBeforeUpgrade);
+
+    // Re-seed the 17 stale restrictedFunction grants (which rollback stripped cleanly) before the clean upgrade run
+    psqlSuper(seedStaleRestrictedGrantsSql());
+    assert.equal(countRestrictedFunctionGrantsOnTarget(), 24);
+
+    // 3. Clean In-Place Official P3 Upgrade via runApolloAdapter (--activate-upgrade --apply-roles --verify-rbac, ZERO DB wipe!)
+    //    followed by a second idempotent installMondayV3 (--apply-roles --verify-rbac) re-run!
     const p3Upgraded = await runApolloAdapter(
       parseV3InstallArgs([
         '--foundry-url', env.base,
@@ -1393,18 +1690,43 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
     assert.equal(installerRbacCheck?.probesExecuted, 14);
     assert.equal(installerRbacCheck?.denied403Verified, 14);
 
-    // Confirm coexisting MondayV2 sentinel grant survived untouched
-    const coexistingV2GrantCount = Number(psqlSuper(`
-      SELECT count(*) FROM eigos_monday.resource_grants
-      WHERE subject = '${researchOwner}'
-        AND resource = 'MondayV2/function/SentinelCoexistingV2Query'
-        AND permission = 'execute_function';
-    `));
-    assert.equal(coexistingV2GrantCount, 1);
+    const sentinelsAfterUpgrade = readSameSubjectCrossOntologySentinels();
+    assert.deepEqual(
+      sentinelsAfterUpgrade,
+      sentinelsBeforeUpgrade,
+      'All 4 same-subject cross-ontology sentinels MUST remain 100% row-for-row/byte-for-byte intact after upgrade',
+    );
+
+    const p3IdempotentRerun = await installMondayV3(
+      parseV3InstallArgs([
+        '--foundry-url', env.base,
+        '--env-project', project,
+        '--port', String(port),
+        '--org', targetOrg,
+        '--ontology', targetOntology,
+        '--customer', targetCustomer,
+        '--token', opToken,
+        '--apply-roles',
+        '--verify-rbac',
+        '--skip-automate',
+        '--skip-operations',
+      ]),
+    );
+    assert.equal(p3IdempotentRerun.action, 'noop-already-installed');
+    assert.equal(p3IdempotentRerun.verification.ok, true);
+    assert.equal(p3IdempotentRerun.roleGrants.revokedStaleGrantsCount, 0);
+    const sentinelsAfterIdempotentRerun = readSameSubjectCrossOntologySentinels();
+    assert.deepEqual(
+      sentinelsAfterIdempotentRerun,
+      sentinelsBeforeUpgrade,
+      'All 4 same-subject cross-ontology sentinels MUST remain 100% row-for-row/byte-for-byte intact after idempotent re-run',
+    );
+
+    // Clean up temporary MondayV2 cross-ontology sentinel rows after full verification
     psqlSuper(`
-      DELETE FROM eigos_monday.resource_grants
-      WHERE subject = '${researchOwner}'
-        AND resource = 'MondayV2/function/SentinelCoexistingV2Query';
+      DELETE FROM eigos_monday.resource_grants WHERE starts_with(resource, 'MondayV2/');
+      DELETE FROM eigos_monday.security_memberships WHERE name IN ('v2-confidential-sentinel', 'v2-ops-sentinel');
+      DELETE FROM eigos_monday.object_policies WHERE ontology = 'MondayV2';
     `);
 
     // 4. Register ProtectedWindowBoundary on upgraded namespace so authorized QueryFactorFactoryStatus calls return HTTP 200
@@ -1522,6 +1844,38 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
       revokedStalePreUpgradeGrantsCount: p3Upgraded.manifest.roleGrants.revokedStaleGrantsCount,
       installerActiveRbacProbes403Verified: `${installerRbacCheck.denied403Verified}/${installerRbacCheck.probesExecuted}`,
       coexistingMondayV2GrantsPreserved: true,
+      sameSubjectCrossOntologySentinels: {
+        sharedSubjectsTested: sharedSentinelPrincipals,
+        mondayV2ResourceGrantsCount: sentinelsBeforeUpgrade.mondayV2ResourceGrants.length,
+        nonV3SecurityMembershipsCount: sentinelsBeforeUpgrade.nonV3SecurityMemberships.length,
+        nonV3MarkingSentinelPreserved: true,
+        nonV3GroupSentinelPreserved: true,
+        preExistingOrganizationMemberRolesPreserved: {
+          operator: 'admin',
+          'research-agent': 'admin',
+          'market-intelligence-agent': 'editor',
+          'trading-operations-agent': 'editor',
+        },
+        nonV3ObjectPoliciesPreservedCount: sentinelsBeforeUpgrade.nonV3ObjectPolicies.length,
+        beforeEqualsAfterUpgradeByteForByte: JSON.stringify(sentinelsBeforeUpgrade) === JSON.stringify(sentinelsAfterUpgrade),
+        beforeEqualsAfterIdempotentRerunByteForByte: JSON.stringify(sentinelsBeforeUpgrade) === JSON.stringify(sentinelsAfterIdempotentRerun),
+      },
+      preflightAndFailureRecoveryProofs: {
+        pos4DryRunAndPrepareOnlyWithAdminEnvVarZeroMutationsVerified: true,
+        neg1FreshInstallAndUpgradePreflightRejectsBeforeActivationVerified: true,
+        neg2InjectedRoleReconciliationFailureSafeRollbackToBaselineVerified: Boolean(
+          neg2LiveErr?.recovery?.rollbackAttempted === true
+          && neg2LiveErr?.recovery?.rollbackSucceeded === true
+          && neg2LiveErr?.recovery?.activeReleaseAfterRecovery === baselineRelease
+          && neg2LiveErr?.recovery?.activeDefinitionDigestAfterRecovery === baselineTargetOntologyDigest,
+        ),
+        neg3InjectedRbacVerificationFailureAutomaticRollbackToBaselineVerified: Boolean(
+          neg3LiveErr?.recovery?.rollbackAttempted === true
+          && neg3LiveErr?.recovery?.rollbackSucceeded === true
+          && neg3LiveErr?.recovery?.activeReleaseAfterRecovery === baselineRelease
+          && neg3LiveErr?.recovery?.activeDefinitionDigestAfterRecovery === baselineTargetOntologyDigest,
+        ),
+      },
       liveHttpChecks: {
         unauthorizedQueryFactorFactoryStatusHttpStatuses: unauthorizedQueryStatus403,
         independentEvaluatorDirectCanRecordFactorFactoryRunHttpStatus: evaluatorDirectCanRecordRunStatus,
@@ -2444,12 +2798,12 @@ export async function runRealP3FactorFactoryDockerProof({
       loaded: primaryLoaded,
       ontologyId: 'MondayV3',
       organizationId: 'monday',
-      opts: { project, port },
+      opts: { project, port, explicitEnvProject: true },
     });
     assert.equal(primaryRoleReconciled.revokedStaleGrantsCount, 2);
     const primaryRbacVerified = await verifyRestrictedFunctionsRbac({
       loaded: primaryLoaded,
-      opts: { project, port, org: 'monday', ontology: 'MondayV3', foundryUrl: env.base },
+      opts: { project, port, explicitEnvProject: true, org: 'monday', ontology: 'MondayV3', foundryUrl: env.base },
     });
     assert.equal(primaryRbacVerified.ok, true);
     assert.equal(primaryRbacVerified.denied403Verified, 14);
