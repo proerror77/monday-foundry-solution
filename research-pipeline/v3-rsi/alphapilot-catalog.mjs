@@ -2,9 +2,9 @@
 // MondayV3 HistoricalDataSource metadata builder & real research consumer adapter.
 //
 // Enforces:
-//   1. Exact official venue allowlist (`binance`, `hyperliquid`, `hyperliquid-spot`, `crypto`, `us`, `cn`)
+//   1. Exact registered crypto venue allowlist (`binance`, `crypto`, `hyperliquid`, `hyperliquid-spot`)
 //      and explicit `excludedVenues: ['bybit']` — ZERO cross-market substitution!
-//   2. Whole-partition ProtectedWindowBoundary verification BEFORE any HTTP request!
+//   2. Paginated multi-projection ProtectedWindowBoundary union verification BEFORE any HTTP request!
 //   3. Non-overwriting conflict preservation (`preservedAuthoritativeCount === conflictCount`)!
 //   4. Strictly temp-dir (`/tmp`) staging & download — ZERO raw data inside git repository!
 import { execFileSync } from 'node:child_process';
@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import {
   HISTORICAL_FUNDING_LAKE_PROTECTED_WINDOWS,
   buildProtectedWindowBoundaryPayload,
+  resolveDatasetBoundaryProjection,
 } from './protected-window-boundary.mjs';
 import { HISTORICAL_PROTECTED_WINDOWS } from './quarantine.mjs';
 
@@ -27,7 +28,7 @@ export const ALPHAPILOT_DATASET_FAMILY = 'monday.alphapilot_historical.v1';
 export const ALPHAPILOT_OFFICIAL_INDEX_URL = 'https://data.alphapilot.tech/index.json';
 export const ALPHAPILOT_OFFICIAL_DOCS_URL = 'https://www.alphapilot.tech/data';
 export const ALPHAPILOT_OFFICIAL_REPO_URL = 'https://github.com/AlphaPilotHQ/apilot';
-export const ALPHAPILOT_AUDITED_INDEX_SHA256 = '6e723643a831265905ed0dc9e3b839babbf0d213a097fe92d5dbd1039668ff3e';
+export const ALPHAPILOT_AUDITED_INDEX_SHA256 = 'af898aae9d1caf3ef4e492fdd552761a72de4389adf9935d116e5499c05205c1';
 export const ALPHAPILOT_AUDITED_CHANGELOG_REVISION = '2026-12-26';
 export const ALPHAPILOT_DEFAULT_PURGE_GAP_SECONDS = 86_400; // >= 24h strict purge margin before 2026-09-01T00:00:00Z
 
@@ -168,13 +169,25 @@ export function buildAlphaPilotHistoricalSourceRegistration({
     }
   }
 
+  const knownMsCap = Number.isFinite(Date.parse(knownAt)) ? Date.parse(knownAt) : Number.POSITIVE_INFINITY;
+  const clampToKnownAt = (iso) => {
+    const ms = Date.parse(iso);
+    if (!Number.isFinite(ms)) return iso;
+    return ms > knownMsCap ? new Date(knownMsCap).toISOString() : new Date(ms).toISOString();
+  };
+
   const pickSeriesMeta = (seriesPath, fallback) => {
+    const clampedFallback = {
+      ...fallback,
+      coverageEndUtc: clampToKnownAt(fallback.coverageEndUtc),
+      syncedUntilUtc: clampToKnownAt(fallback.syncedUntilUtc),
+    };
     const live = rawIndexObject?.series?.[seriesPath];
-    if (!live) return fallback;
+    if (!live) return clampedFallback;
     const coinsObj = live.coins ?? {};
     const allCoins = Object.keys(coinsObj).sort();
-    let minStart = fallback.coverageStartUtc;
-    let maxEnd = fallback.coverageEndUtc;
+    let minStart = clampedFallback.coverageStartUtc;
+    let maxEnd = clampedFallback.coverageEndUtc;
     if (allCoins.length > 0) {
       const starts = Object.values(coinsObj)
         .filter((v) => Array.isArray(v) && v[0])
@@ -189,17 +202,17 @@ export function buildAlphaPilotHistoricalSourceRegistration({
     }
     const synced = live.synced_until
       ? new Date(Date.parse(`${live.synced_until}Z`.replace(/ZZ$/, 'Z'))).toISOString()
-      : fallback.syncedUntilUtc;
+      : clampedFallback.syncedUntilUtc;
     return {
-      ...fallback,
-      periods: Array.isArray(live.periods) ? live.periods : fallback.periods,
-      symbolCount: allCoins.length || fallback.symbolCount,
-      delistedCount: Array.isArray(live.delisted) ? live.delisted.length : fallback.delistedCount,
+      ...clampedFallback,
+      periods: Array.isArray(live.periods) ? live.periods : clampedFallback.periods,
+      symbolCount: allCoins.length || clampedFallback.symbolCount,
+      delistedCount: Array.isArray(live.delisted) ? live.delisted.length : clampedFallback.delistedCount,
       symbols: allCoins.length <= 900 ? allCoins : undefined,
-      sampleSymbols: allCoins.length > 0 ? allCoins.filter((c) => ['BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'DOGE', '1000PEPE', 'AAPL', 'NVDA'].includes(c)).concat(allCoins.slice(0, 8)).filter((v, i, a) => a.indexOf(v) === i).slice(0, 16) : fallback.sampleSymbols,
+      sampleSymbols: allCoins.length > 0 ? allCoins.filter((c) => ['BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'DOGE', '1000PEPE', 'AAPL', 'NVDA'].includes(c)).concat(allCoins.slice(0, 8)).filter((v, i, a) => a.indexOf(v) === i).slice(0, 16) : clampedFallback.sampleSymbols,
       coverageStartUtc: minStart,
-      coverageEndUtc: maxEnd,
-      syncedUntilUtc: synced,
+      coverageEndUtc: clampToKnownAt(maxEnd),
+      syncedUntilUtc: clampToKnownAt(synced),
     };
   };
 
@@ -241,6 +254,7 @@ export function buildAlphaPilotHistoricalSourceRegistration({
       marketKind: 'PERP',
       quote: 'USDT',
       granularity: '1h',
+      settlementIntervalHours: 8,
       partitionUnit: 'month',
       periods: defaultMonths2020To2026,
       urlTemplate: 'https://data.alphapilot.tech/funding/1h/binance/{period}.parquet',
@@ -323,6 +337,7 @@ export function buildAlphaPilotHistoricalSourceRegistration({
       marketKind: 'PERP',
       quote: 'USDC',
       granularity: '1h',
+      settlementIntervalHours: 1,
       partitionUnit: 'month',
       periods: defaultHlFundingMonths,
       urlTemplate: 'https://data.alphapilot.tech/funding/1h/hyperliquid/{period}.parquet',
@@ -406,6 +421,17 @@ export function buildAlphaPilotHistoricalSourceRegistration({
     minimumProtectedPurgeGapSeconds: ALPHAPILOT_DEFAULT_PURGE_GAP_SECONDS,
   };
 
+  const maxSeriesCovEnd = seriesDefinitions
+    .map((s) => s.coverageEndUtc)
+    .filter(Boolean)
+    .sort()
+    .at(-1) ?? '2026-12-26T03:00:00.000Z';
+  const maxSeriesSynced = seriesDefinitions
+    .map((s) => s.syncedUntilUtc)
+    .filter(Boolean)
+    .sort()
+    .at(-1) ?? maxSeriesCovEnd;
+
   return {
     sourceId,
     title: 'AlphaPilot 官方历史市场数据源目录 (Apache-2.0, 无 Bybit)',
@@ -424,8 +450,8 @@ export function buildAlphaPilotHistoricalSourceRegistration({
     supportedSeriesJson: JSON.stringify(seriesDefinitions),
     partitioningSpecJson: JSON.stringify(partitioningSpec),
     coverageStartUtc: '2020-01-01T00:00:00.000Z',
-    coverageEndUtc: '2026-12-26T03:00:00.000Z',
-    upstreamUpdatedAt: '2026-12-26T03:00:00.000Z',
+    coverageEndUtc: clampToKnownAt(maxSeriesCovEnd),
+    upstreamUpdatedAt: clampToKnownAt(maxSeriesSynced),
     licenseSpdx: 'Apache-2.0',
     attributionTerms: 'Licensed under Apache License 2.0 (AlphaPilotHQ/apilot). Preserve attribution notices; stage raw Parquet partitions strictly in /tmp and never commit raw downloaded data to git.',
     knownIssuesJson: JSON.stringify(ALPHAPILOT_OFFICIAL_KNOWN_ISSUES),
@@ -457,13 +483,15 @@ export async function consumeHistoricalSeriesWithBackfill({
   authoritativeRows = [],
   stagingDir,
   purgeGapSeconds = ALPHAPILOT_DEFAULT_PURGE_GAP_SECONDS,
+  expectedStepHours = null,
+  settlementIntervalHours = null,
   simulatedGap = false,
   localFixtureUriMap = null,
   offlineOnly = false,
   useDiskPartitionCache = false,
   recordedAt = null,
 }) {
-  // 1. Discover registered AlphaPilot capabilities & caveats via MondayV3 QueryHistoricalDataSources
+  // 1. Discover registered ACTIVE AlphaPilot capabilities & caveats via MondayV3 QueryHistoricalDataSources
   const catalogResp = await researchClient.call('QueryHistoricalDataSources', {
     asOf,
     sourceSlug: ALPHAPILOT_SOURCE_SLUG,
@@ -471,6 +499,7 @@ export async function consumeHistoricalSeriesWithBackfill({
     symbol,
     granularity,
     seriesKind,
+    status: 'active',
   });
 
   if (!catalogResp?.boundaryGate?.ok) {
@@ -497,8 +526,18 @@ export async function consumeHistoricalSeriesWithBackfill({
   }
 
   const catalogSource = catalogResp.sources[0];
+  if (catalogSource.status !== 'active') {
+    return {
+      ok: false,
+      errorCode: 'inactive_historical_data_source',
+      httpRequestsSent: 0,
+      requestedUrls: [],
+      catalogQuery: catalogResp,
+    };
+  }
 
-  // 2. Read active unmarked ProtectedWindowBoundary row for this source's datasetFamily from MondayV3
+  // 2. Paginate ALL unmarked ProtectedWindowBoundary rows for this source's datasetFamily from MondayV3
+  //    and validate their complete union & rotation integrity BEFORE invoking Python or sending any HTTP request!
   const unmarkedFilter = {
     op: 'all',
     predicates: [
@@ -506,14 +545,21 @@ export async function consumeHistoricalSeriesWithBackfill({
       { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'FOLD_VALIDATION' } },
     ],
   };
-  const splitQuery = await researchClient.query({
-    type: 'ValidationSplit',
-    where: { role: 'boundary_projection', datasetFamily: catalogSource.datasetFamily },
-    filter: unmarkedFilter,
-    limit: 20,
-  });
-  const boundaryRow = (splitQuery.items ?? [])[0] ?? null;
-  if (!boundaryRow) {
+  const allBoundaryRows = [];
+  let splitCursor;
+  for (let page = 0; page < 1000; page += 1) {
+    const splitPage = await researchClient.query({
+      type: 'ValidationSplit',
+      where: { role: 'boundary_projection', datasetFamily: catalogSource.datasetFamily },
+      filter: unmarkedFilter,
+      limit: 100,
+      ...(splitCursor ? { cursor: splitCursor } : {}),
+    });
+    if (Array.isArray(splitPage?.items)) allBoundaryRows.push(...splitPage.items);
+    splitCursor = splitPage?.cursor;
+    if (!splitCursor) break;
+  }
+  if (allBoundaryRows.length === 0) {
     return {
       ok: false,
       errorCode: 'missing_boundary_projection',
@@ -522,16 +568,29 @@ export async function consumeHistoricalSeriesWithBackfill({
       catalogQuery: catalogResp,
     };
   }
+  const jsBoundaryVerdict = resolveDatasetBoundaryProjection(catalogSource.datasetFamily, allBoundaryRows);
+  if (!jsBoundaryVerdict.ok) {
+    return {
+      ok: false,
+      errorCode: jsBoundaryVerdict.reason ?? 'invalid_boundary_projection',
+      httpRequestsSent: 0,
+      requestedUrls: [],
+      catalogQuery: catalogResp,
+    };
+  }
 
-  // 3. Execute Python governed backfill engine in /tmp
+  // 3. Execute Python governed backfill engine in /tmp passing ALL boundary projections for independent SHA-256 + union verification
   const ioTmpDir = mkdtempSync(join(tmpdir(), 'monday-v3-apilot-ipc-'));
   try {
     const reqPath = join(ioTmpDir, 'req.json');
+    const boundaryProjectionsPath = join(ioTmpDir, 'boundaries.json');
     const outPath = join(ioTmpDir, 'out.json');
+    const effStepHours = expectedStepHours ?? settlementIntervalHours ?? null;
+    writeFileSync(boundaryProjectionsPath, JSON.stringify(allBoundaryRows));
     writeFileSync(reqPath, JSON.stringify({
       authoritativeRows,
       catalogSource,
-      boundaryProjection: boundaryRow,
+      boundaryProjections: allBoundaryRows,
       venue,
       symbol,
       granularity,
@@ -540,6 +599,7 @@ export async function consumeHistoricalSeriesWithBackfill({
       rangeEndUtc,
       stagingDir,
       purgeGapSeconds,
+      ...(effStepHours !== null ? { expectedStepHours: effStepHours } : {}),
       simulatedGap,
       ...(localFixtureUriMap ? { localFixtureUriMap } : {}),
       offlineOnly,
@@ -547,7 +607,12 @@ export async function consumeHistoricalSeriesWithBackfill({
     }));
 
     try {
-      execFileSync('python3', ['-B', BACKFILL_PY_PATH, '--request-json', reqPath, '--output-json', outPath], {
+      execFileSync('python3', [
+        '-B', BACKFILL_PY_PATH,
+        '--request-json', reqPath,
+        '--boundary-projections-json', boundaryProjectionsPath,
+        '--output-json', outPath,
+      ], {
         env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
         stdio: ['ignore', 'pipe', 'pipe'],
       });

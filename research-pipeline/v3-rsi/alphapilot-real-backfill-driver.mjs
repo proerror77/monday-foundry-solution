@@ -166,8 +166,14 @@ export async function runRealAlphaPilotBackfillProof() {
     proofEnv.reset({ quiet: true });
     await proofEnv.up({ quiet: true, solution: 'solution-v3/package' });
 
-    const [opClient, resClient, evalClient, riskClient, mktClient] = await Promise.all([
-      'operator', 'research-agent', 'independent-evaluator', 'portfolio-risk-agent', 'market-intelligence-agent',
+    const [opClient, resClient, evalClient, riskClient, mktClient, deployClient, opsClient] = await Promise.all([
+      'operator',
+      'research-agent',
+      'independent-evaluator',
+      'portfolio-risk-agent',
+      'market-intelligence-agent',
+      'strategy-deployment-agent',
+      'trading-operations-agent',
     ].map(async (role) => unifiedClient({
       baseUrl: proofEnv.base,
       token: await proofEnv.token(role),
@@ -175,9 +181,10 @@ export async function runRealAlphaPilotBackfillProof() {
       ontology: 'MondayV3',
     })));
 
-    const T_REG = '2026-12-26T03:22:38.000Z';
-    const T_RCPT = '2026-12-26T03:30:00.000Z';
-    const T_QUERY = '2026-12-26T03:35:00.000Z';
+    const regBaseMs = Date.parse(indexAudit.fetchedAt);
+    const T_REG = new Date(regBaseMs).toISOString();
+    const T_RCPT = new Date(regBaseMs + 30_000).toISOString();
+    const T_QUERY = new Date(regBaseMs + 60_000).toISOString();
 
     // 3. Publish authoritative ProtectedWindowBoundary covering all live MondayV3 Sep/Oct/Nov/Dec windows (>= 2026-09-01T00:00:00Z + 24h purge)
     const boundaryBuilt = buildAlphaPilotBoundaryProjection({
@@ -243,6 +250,34 @@ export async function runRealAlphaPilotBackfillProof() {
       symbol: 'BTCUSDT',
       granularity: '1h',
     });
+    assert.ok(registrationInput.supportedSeriesJson.length <= 65536, 'supportedSeriesJson with complete official symbols must fit <= 65536 chars');
+
+    // Verify ALL 4 unauthorized reader roles get 403 on QueryHistoricalDataSources (`P1-4`)
+    for (const [deniedLabel, deniedClient] of [
+      ['market-intelligence-agent', mktClient],
+      ['trading-operations-agent', opsClient],
+      ['portfolio-risk-agent', riskClient],
+      ['strategy-deployment-agent', deployClient],
+    ]) {
+      let denied403 = false;
+      try {
+        await deniedClient.call('QueryHistoricalDataSources', { asOf: T_REG, venue: 'binance' });
+      } catch (err) {
+        denied403 = err.status === 403;
+      }
+      assert.equal(denied403, true, `${deniedLabel} must receive 403 on QueryHistoricalDataSources`);
+    }
+
+    // Verify non-sample official symbols (`LINKUSDT`, `ADAUSDT`, `FEUSD` on hyperliquid-spot) match complete official allowlist (`P1-3`)
+    for (const [qVenue, qSym] of [['binance', 'LINKUSDT'], ['binance', 'ADAUSDT'], ['hyperliquid-spot', 'FEUSD']]) {
+      const symCheck = await resClient.call('QueryHistoricalDataSources', {
+        asOf: T_REG,
+        venue: qVenue,
+        symbol: qSym,
+        granularity: '1h',
+      });
+      assert.equal(symCheck.matchingCount, 1, `Official symbol ${qSym} on ${qVenue} must match complete symbol allowlist`);
+    }
     const pitSnapshotAtRegRaw = JSON.stringify(pitSnapshotAtReg);
 
     // 5. Execute REAL HTTPS monthly partition (`kline/1h/binance/2026-07.parquet`) backfill via research consumer!
@@ -448,6 +483,7 @@ export async function runRealAlphaPilotBackfillProof() {
             changelogRevision: ALPHAPILOT_AUDITED_CHANGELOG_REVISION,
             createdAt: T_REG,
             knownAt: T_REG,
+            rawIndexObject: indexAudit.parsed,
           }),
         },
       },
@@ -461,7 +497,12 @@ export async function runRealAlphaPilotBackfillProof() {
         catalogRegistrationSingleWriter: 'operator (RegisterHistoricalDataSource; research-agent/evaluator/others rejected 403)',
         backfillProvenanceWriters: ['research-agent', 'operator'],
         authorizedReaders: ['research-agent', 'independent-evaluator', 'operator'],
-        deniedReaders403: ['market-intelligence-agent', 'trading-operations-agent'],
+        deniedReaders403: [
+          'market-intelligence-agent',
+          'trading-operations-agent',
+          'portfolio-risk-agent',
+          'strategy-deployment-agent',
+        ],
       },
       realMonthlyPartitionBackfillProof: {
         simulatedGap: true,

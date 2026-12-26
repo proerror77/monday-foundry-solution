@@ -556,7 +556,7 @@ export function createEdits({ domainRelations }) {
       const canonicalIssuesJson = canonicalJson(JSON.parse(knownIssuesJson));
 
       const sourceRef = { type: 'HistoricalDataSource', id: sourceId };
-      const buildComparable = (p, effCreatedAt) => ({
+      const buildSnapshot = (p, effCreatedAt) => ({
         sourceId,
         title: String(p.title ?? '').trim(),
         sourceSlug: String(p.sourceSlug ?? '').trim().toLowerCase(),
@@ -568,34 +568,33 @@ export function createEdits({ domainRelations }) {
         indexSha256: p.indexSha256,
         changelogRevision: String(p.changelogRevision ?? '').trim(),
         datasetFamily: String(p.datasetFamily ?? '').trim(),
-        supportedVenues: [...(p.supportedVenues ?? [])],
-        excludedVenues: [...(p.excludedVenues ?? [])],
-        supportedGranularities: [...(p.supportedGranularities ?? [])],
-        supportedSeriesJson: p.supportedSeriesJson,
-        partitioningSpecJson: p.partitioningSpecJson,
-        coverageStartUtc: p.coverageStartUtc,
-        coverageEndUtc: p.coverageEndUtc,
-        upstreamUpdatedAt: p.upstreamUpdatedAt,
+        supportedVenues: [...new Set((p.supportedVenues ?? []).map((v) => String(v).trim().toLowerCase()).filter(Boolean))].sort(),
+        excludedVenues: [...new Set((p.excludedVenues ?? []).map((v) => String(v).trim().toLowerCase()).filter(Boolean))].sort(),
+        supportedGranularities: [...new Set((p.supportedGranularities ?? []).map((g) => String(g).trim().toLowerCase()).filter(Boolean))],
+        supportedSeriesJson: canonicalJson(JSON.parse(p.supportedSeriesJson ?? '[]')),
+        partitioningSpecJson: canonicalJson(JSON.parse(p.partitioningSpecJson ?? '{}')),
+        coverageStartUtc: assertOptionalStrictIsoUtcEdit('snapshot.coverageStartUtc', p.coverageStartUtc),
+        coverageEndUtc: assertOptionalStrictIsoUtcEdit('snapshot.coverageEndUtc', p.coverageEndUtc),
+        upstreamUpdatedAt: assertOptionalStrictIsoUtcEdit('snapshot.upstreamUpdatedAt', p.upstreamUpdatedAt),
         licenseSpdx: String(p.licenseSpdx ?? '').trim(),
         attributionTerms: String(p.attributionTerms ?? '').trim(),
-        knownIssuesJson: p.knownIssuesJson,
+        knownIssuesJson: canonicalJson(JSON.parse(p.knownIssuesJson ?? '[]')),
         createdAt: effCreatedAt,
-        knownAt: p.knownAt,
+        knownAt: assertOptionalStrictIsoUtcEdit('snapshot.knownAt', p.knownAt),
         sourceSystem: String(p.sourceSystem ?? '').trim(),
       });
 
       return context.edit(sourceRef, async (graph) => {
         const existing = await tryRead(graph, sourceRef);
         const effCreatedAt = existing?.properties?.createdAt ?? normCreatedAt ?? normKnownAt;
-        const desiredProps = {
-          sourceId,
+        const nextSnapshot = buildSnapshot({
           title: title.trim(),
           sourceSlug: slugNorm,
           providerName: providerName.trim(),
           status,
           indexUrl: indexUrl.trim(),
-          ...(docsUrl ? { docsUrl: docsUrl.trim() } : {}),
-          ...(repositoryUrl ? { repositoryUrl: repositoryUrl.trim() } : {}),
+          docsUrl: docsUrl ? docsUrl.trim() : null,
+          repositoryUrl: repositoryUrl ? repositoryUrl.trim() : null,
           indexSha256,
           changelogRevision: changelogRevision.trim(),
           datasetFamily: datasetFamily.trim(),
@@ -610,20 +609,93 @@ export function createEdits({ domainRelations }) {
           licenseSpdx: licenseSpdx.trim(),
           attributionTerms: attributionTerms.trim(),
           knownIssuesJson: canonicalIssuesJson,
-          backfillReceiptCount: existing?.properties?.backfillReceiptCount ?? 0,
-          backfillReceiptsJson: existing?.properties?.backfillReceiptsJson ?? '[]',
-          createdAt: effCreatedAt,
           knownAt: normKnownAt,
           sourceSystem: sourceSystem.trim(),
-        };
+        }, effCreatedAt);
+
         if (existing) {
-          const prevComparable = buildComparable(existing.properties ?? {}, effCreatedAt);
-          const nextComparable = buildComparable(desiredProps, effCreatedAt);
-          if (nativeDigest(prevComparable) === nativeDigest(nextComparable)) {
+          const ep = existing.properties ?? {};
+          const prevSnapshot = buildSnapshot(ep, effCreatedAt);
+          if (nativeDigest(prevSnapshot) === nativeDigest(nextSnapshot)) {
             return;
           }
+          const prevKnownMs = Date.parse(ep.knownAt ?? '');
+          const nextKnownMs = Date.parse(normKnownAt);
+          if (!Number.isFinite(prevKnownMs) || nextKnownMs <= prevKnownMs) {
+            throw new Error(`Fail-closed: RegisterHistoricalDataSource update requires strictly advancing knownAt (${normKnownAt} <= ${ep.knownAt})`);
+          }
+          let prevHistory;
+          if (typeof ep.catalogHistoryJson === 'string' && ep.catalogHistoryJson.trim().length >= 2) {
+            const parsed = JSON.parse(ep.catalogHistoryJson);
+            prevHistory = Array.isArray(parsed) && parsed.length > 0 ? parsed : [prevSnapshot];
+          } else {
+            prevHistory = [prevSnapshot];
+          }
+          const nextHistory = [...prevHistory, nextSnapshot].sort(
+            (a, b) => (Date.parse(a.knownAt) - Date.parse(b.knownAt)) || String(a.indexSha256).localeCompare(String(b.indexSha256), 'en'),
+          );
+          const desiredProps = {
+            sourceId,
+            title: title.trim(),
+            sourceSlug: slugNorm,
+            providerName: providerName.trim(),
+            status,
+            indexUrl: indexUrl.trim(),
+            ...(docsUrl ? { docsUrl: docsUrl.trim() } : {}),
+            ...(repositoryUrl ? { repositoryUrl: repositoryUrl.trim() } : {}),
+            indexSha256,
+            changelogRevision: changelogRevision.trim(),
+            datasetFamily: datasetFamily.trim(),
+            supportedVenues: normVenues,
+            excludedVenues: normExcluded,
+            supportedGranularities: normGranularities,
+            supportedSeriesJson: canonicalSeriesJson,
+            partitioningSpecJson: canonicalPartitionJson,
+            coverageStartUtc: normCovStart,
+            coverageEndUtc: normCovEnd,
+            upstreamUpdatedAt: normUpdated,
+            licenseSpdx: licenseSpdx.trim(),
+            attributionTerms: attributionTerms.trim(),
+            knownIssuesJson: canonicalIssuesJson,
+            backfillReceiptCount: ep.backfillReceiptCount ?? 0,
+            backfillReceiptsJson: ep.backfillReceiptsJson ?? '[]',
+            catalogHistoryJson: canonicalJson(nextHistory),
+            createdAt: effCreatedAt,
+            knownAt: normKnownAt,
+            sourceSystem: sourceSystem.trim(),
+          };
           await graph.edit(sourceRef, existing.revision, desiredProps);
         } else {
+          const desiredProps = {
+            sourceId,
+            title: title.trim(),
+            sourceSlug: slugNorm,
+            providerName: providerName.trim(),
+            status,
+            indexUrl: indexUrl.trim(),
+            ...(docsUrl ? { docsUrl: docsUrl.trim() } : {}),
+            ...(repositoryUrl ? { repositoryUrl: repositoryUrl.trim() } : {}),
+            indexSha256,
+            changelogRevision: changelogRevision.trim(),
+            datasetFamily: datasetFamily.trim(),
+            supportedVenues: normVenues,
+            excludedVenues: normExcluded,
+            supportedGranularities: normGranularities,
+            supportedSeriesJson: canonicalSeriesJson,
+            partitioningSpecJson: canonicalPartitionJson,
+            coverageStartUtc: normCovStart,
+            coverageEndUtc: normCovEnd,
+            upstreamUpdatedAt: normUpdated,
+            licenseSpdx: licenseSpdx.trim(),
+            attributionTerms: attributionTerms.trim(),
+            knownIssuesJson: canonicalIssuesJson,
+            backfillReceiptCount: 0,
+            backfillReceiptsJson: '[]',
+            catalogHistoryJson: canonicalJson([nextSnapshot]),
+            createdAt: effCreatedAt,
+            knownAt: normKnownAt,
+            sourceSystem: sourceSystem.trim(),
+          };
           await graph.create(sourceRef, desiredProps);
         }
       });
@@ -684,11 +756,11 @@ export function createEdits({ domainRelations }) {
         remainingGaps: parsedRemaining,
         stagedOutputSha256,
         simulatedGap: Boolean(simulatedGap),
+        recordedAt: normRecordedAt,
       };
       const receiptDigest = nativeDigest(receiptCore);
       const receiptEntry = {
         ...receiptCore,
-        recordedAt: normRecordedAt,
         receiptDigest,
       };
 
@@ -705,16 +777,18 @@ export function createEdits({ domainRelations }) {
           : [];
         const prevSameId = existingReceipts.find((r) => r?.receiptId === receiptCore.receiptId);
         if (prevSameId) {
-          if (prevSameId.receiptDigest === receiptDigest) {
+          if (prevSameId.receiptDigest === receiptDigest && prevSameId.recordedAt === normRecordedAt) {
             // 100% idempotent re-run: zero duplicate rows, zero ontology revision drift!
             return;
           }
           throw new Error(`Fail-closed: conflicting backfill receipt '${receiptCore.receiptId}' already exists with digest ${prevSameId.receiptDigest}`);
         }
         const MAX_BACKFILL_RECEIPTS_EDIT = 64;
+        if (existingReceipts.length >= MAX_BACKFILL_RECEIPTS_EDIT) {
+          throw new Error(`Fail-closed: backfillReceiptsJson capacity (${MAX_BACKFILL_RECEIPTS_EDIT}) reached without silent eviction`);
+        }
         const nextReceipts = [...existingReceipts, receiptEntry]
-          .sort((a, b) => String(a.recordedAt).localeCompare(String(b.recordedAt), 'en') || String(a.receiptId).localeCompare(String(b.receiptId), 'en'))
-          .slice(-MAX_BACKFILL_RECEIPTS_EDIT);
+          .sort((a, b) => String(a.recordedAt).localeCompare(String(b.recordedAt), 'en') || String(a.receiptId).localeCompare(String(b.receiptId), 'en'));
         const nextTotalCount = Math.max(Number(sp.backfillReceiptCount ?? 0) + 1, nextReceipts.length);
         await graph.edit(source, cur.revision, {
           backfillReceiptCount: nextTotalCount,

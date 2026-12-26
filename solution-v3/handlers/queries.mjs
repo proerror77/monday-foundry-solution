@@ -8894,9 +8894,27 @@ export const queries = {
 
   QueryHistoricalDataSources: scenarioSafe(async (input = {}, context = {}) => {
     const { objects } = context ?? {};
-    // 0. Enforce Research-domain read RBAC fail-closed (403 PermissionDenied for principals lacking view_objects on HistoricalDataSource)
+    // 0. Enforce documented least-privilege reader RBAC (`operator`, `research-agent`, `independent-evaluator` ONLY -> 403 PermissionDenied for others!)
     if (objects?.access?.read && objects?.model) {
       objects.access.read(objects.model, 'HistoricalDataSource');
+      if (typeof objects.access.allows === 'function' && typeof objects.access.require === 'function') {
+        const ontId = objects.model.document?.id ?? 'MondayV3';
+        const isAuthorizedReader =
+          (typeof objects.access.organizationRole === 'function' && objects.access.organizationRole('monday') === 'admin')
+          || objects.access.allows({ ontology: ontId, permission: 'apply_action', resource: `${ontId}/action/RegisterHistoricalDataSource` })
+          || objects.access.allows({ ontology: ontId, permission: 'apply_action', resource: `${ontId}/action/RecordHistoricalBackfillReceipt` })
+          || objects.access.allows({ ontology: ontId, permission: 'apply_action', resource: `${ontId}/action/RecordProgramEvaluationAttestation` });
+        if (!isAuthorizedReader) {
+          objects.access.require(ontId, 'apply_action', `${ontId}/action/RecordHistoricalBackfillReceipt`, false);
+        }
+      }
+    } else if (context?.principal && typeof context.principal === 'object') {
+      const pRole = String(context.principal.role ?? context.principal.subject ?? '').trim().toLowerCase();
+      if (pRole && !['operator', 'research-agent', 'independent-evaluator'].includes(pRole)) {
+        const err = new Error(`PermissionDenied: principal '${pRole}' is not authorized to read QueryHistoricalDataSources`);
+        err.status = 403;
+        throw err;
+      }
     }
     const {
       asOf = null,
@@ -8907,6 +8925,7 @@ export const queries = {
       granularity = null,
       seriesKind = null,
       datasetFamily = null,
+      status = null,
       includeBackfillReceipts = true,
     } = input ?? {};
 
@@ -8934,23 +8953,46 @@ export const queries = {
     const reqGranularity = typeof granularity === 'string' && granularity.trim() ? granularity.trim().toLowerCase() : null;
     const reqSeriesKind = typeof seriesKind === 'string' && seriesKind.trim() ? seriesKind.trim().toLowerCase() : null;
     const reqFamily = typeof datasetFamily === 'string' && datasetFamily.trim() ? datasetFamily.trim() : null;
+    const reqStatus = typeof status === 'string' && status.trim() ? status.trim().toLowerCase() : null;
     const reqSymbolRaw = typeof symbol === 'string' && symbol.trim() ? symbol.trim().toUpperCase() : null;
 
-    // Normalize queried symbol (e.g., BTCUSDT / BTC-USDT-PERP / BTC -> candidate coins ['BTC', 'BTCUSDT'])
-    // without EVER substituting across venues!
-    const buildSymbolCandidatesHistQuery = (rawSym, quoteAsset) => {
-      if (!rawSym) return [];
-      const cands = new Set([rawSym]);
-      const dashParts = rawSym.split('-');
-      if (dashParts.length >= 2 && dashParts[0]) cands.add(dashParts[0]);
-      const quotes = [quoteAsset ? String(quoteAsset).toUpperCase() : null, 'USDT', 'USDC', 'USD'].filter(Boolean);
-      for (const q of quotes) {
-        if (rawSym.endsWith(q) && rawSym.length > q.length) {
-          cands.add(rawSym.slice(0, -q.length));
+    // Normalize queried symbol (e.g., FEUSD / FDUSD / BTCUSDT-PERP / BTC_USDT / 1000PEPEUSDT -> canonical coin)
+    // checking exact declared_symbols match FIRST and stripping ONLY the series' actual quote suffix!
+    const resolveCanonicalCoinHistQuery = (rawSym, quoteAsset, declaredSymbols = null) => {
+      if (!rawSym) return '';
+      const raw = String(rawSym).trim().toUpperCase();
+      const declaredSet = Array.isArray(declaredSymbols) && declaredSymbols.length > 0
+        ? new Set(declaredSymbols.map((x) => String(x).trim().toUpperCase()).filter(Boolean))
+        : null;
+      if (declaredSet && declaredSet.has(raw)) return raw;
+      const cleaned = raw.replace(/[-_/](?:PERP|PERPETUAL|SWAP)$/, '');
+      if (declaredSet && declaredSet.has(cleaned)) return cleaned;
+      const sepParts = cleaned.split(/[-_/]+/).filter(Boolean);
+      const effQuotes = (typeof quoteAsset === 'string' && quoteAsset.trim())
+        ? [quoteAsset.trim().toUpperCase()]
+        : ['USDT', 'USDC', 'USD'];
+      if (sepParts.length >= 2) {
+        if (declaredSet && declaredSet.has(sepParts[0])) return sepParts[0];
+        if (effQuotes.includes(sepParts.at(-1)) || !quoteAsset) return sepParts[0];
+      }
+      for (const q of effQuotes) {
+        if (q && cleaned.endsWith(q) && cleaned.length > q.length) {
+          return cleaned.slice(0, -q.length);
         }
       }
-      return [...cands];
+      return cleaned;
     };
+
+    const buildFilterObjHistQuery = () => ({
+      sourceId: reqSourceId,
+      sourceSlug: reqSlug,
+      venue: reqVenue,
+      symbol: reqSymbolRaw,
+      granularity: reqGranularity,
+      seriesKind: reqSeriesKind,
+      datasetFamily: reqFamily,
+      ...(reqStatus ? { status: reqStatus } : {}),
+    });
 
     // 2. Wall-clock dynamic boundary validation on unmarked ValidationSplit rows ONLY (ZERO MAC taint!)
     const [rawSources, unmarkedSplits] = await Promise.all([
@@ -8972,15 +9014,7 @@ export const queries = {
           : 'no_active_boundary_projection');
       return {
         asOf: asOfNormalized,
-        filters: {
-          sourceId: reqSourceId,
-          sourceSlug: reqSlug,
-          venue: reqVenue,
-          symbol: reqSymbolRaw,
-          granularity: reqGranularity,
-          seriesKind: reqSeriesKind,
-          datasetFamily: reqFamily,
-        },
+        filters: buildFilterObjHistQuery(),
         boundaryGate: {
           ok: false,
           failClosed: true,
@@ -8997,10 +9031,51 @@ export const queries = {
     const unsupportedVenueRejections = [];
 
     for (const row of rawSources) {
-      const sp = row?.properties ?? {};
-      const sid = row?.ref?.id ?? sp.sourceId ?? '';
-      if (!sid || sp.status !== 'active') continue;
+      const rowProps = row?.properties ?? {};
+      const sid = row?.ref?.id ?? rowProps.sourceId ?? '';
+      if (!sid) continue;
       if (reqSourceId && sid !== reqSourceId) continue;
+
+      // Reconstruct strict PIT catalog state at `asOfMs` from append-only `catalogHistoryJson`
+      // (falling back to single-snapshot rowProps ONLY when legacy row has no catalogHistoryJson)!
+      let sp = null;
+      if (typeof rowProps.catalogHistoryJson === 'string' && rowProps.catalogHistoryJson.trim().length >= 2) {
+        let parsedHist;
+        try {
+          parsedHist = JSON.parse(rowProps.catalogHistoryJson);
+        } catch {
+          continue;
+        }
+        if (!Array.isArray(parsedHist) || parsedHist.length === 0) continue;
+        let bestSnap = null;
+        let bestKnownMs = Number.NEGATIVE_INFINITY;
+        let corruptHist = false;
+        for (const snap of parsedHist) {
+          const sKnownMs = parseStrictIsoMsKnowledgeQuery(snap?.knownAt);
+          if (!Number.isFinite(sKnownMs)) {
+            corruptHist = true;
+            break;
+          }
+          if (sKnownMs <= asOfMs && sKnownMs >= bestKnownMs) {
+            bestKnownMs = sKnownMs;
+            bestSnap = snap;
+          }
+        }
+        if (corruptHist || !bestSnap) continue;
+        sp = bestSnap;
+      } else {
+        sp = rowProps;
+      }
+
+      const createdMs = parseStrictIsoMsKnowledgeQuery(sp.createdAt ?? rowProps.createdAt);
+      const knownMs = parseStrictIsoMsKnowledgeQuery(sp.knownAt);
+      if (!Number.isFinite(createdMs) || !Number.isFinite(knownMs)) continue;
+      if (createdMs > asOfMs || knownMs > asOfMs) continue;
+
+      const pitStatus = typeof sp.status === 'string' ? sp.status.trim().toLowerCase() : '';
+      if (!['active', 'quarantined', 'deprecated'].includes(pitStatus)) continue;
+      if (reqStatus && pitStatus !== reqStatus) continue;
+
       const slugVal = typeof sp.sourceSlug === 'string' ? sp.sourceSlug.trim().toLowerCase() : '';
       if (reqSlug && slugVal !== reqSlug) continue;
       const srcFamily = typeof sp.datasetFamily === 'string' && sp.datasetFamily.trim() ? sp.datasetFamily.trim() : '';
@@ -9009,13 +9084,7 @@ export const queries = {
       // Enforce active unexpired wall-clock boundary projection for this source's datasetFamily
       if (!boundaryState.isFamilyBoundaryOk(srcFamily)) continue;
 
-      // Strict PIT cutoff: createdAt AND knownAt must be valid ISO-8601 UTC and <= asOfMs!
-      const createdMs = parseStrictIsoMsKnowledgeQuery(sp.createdAt);
-      const knownMs = parseStrictIsoMsKnowledgeQuery(sp.knownAt);
-      if (!Number.isFinite(createdMs) || !Number.isFinite(knownMs)) continue;
-      if (createdMs > asOfMs || knownMs > asOfMs) continue;
-
-      // Leakage & restricted-digest scan
+      // Leakage & restricted-digest scan on the PIT snapshot
       const textBlob = [
         sid, sp.title, sp.sourceSlug, sp.providerName, sp.indexUrl,
         sp.supportedSeriesJson, sp.partitioningSpecJson, sp.knownIssuesJson,
@@ -9053,13 +9122,13 @@ export const queries = {
         parsedSeries = JSON.parse(sp.supportedSeriesJson ?? '[]');
         parsedPartitioning = JSON.parse(sp.partitioningSpecJson ?? '{}');
         parsedKnownIssues = JSON.parse(sp.knownIssuesJson ?? '[]');
-        parsedReceipts = JSON.parse(sp.backfillReceiptsJson ?? '[]');
+        parsedReceipts = JSON.parse(rowProps.backfillReceiptsJson ?? '[]');
       } catch {
         continue;
       }
       if (!Array.isArray(parsedSeries) || !Array.isArray(parsedKnownIssues)) continue;
 
-      // Filter matching series by venue, granularity, seriesKind, and symbol
+      // Filter matching series by venue, granularity, seriesKind, and exhaustive `s.symbols` (NEVER partial `sampleSymbols`!)
       const filteredSeries = parsedSeries.filter((s) => {
         const sVenue = String(s?.venue ?? '').trim().toLowerCase();
         const sGran = String(s?.granularity ?? '').trim().toLowerCase();
@@ -9069,18 +9138,19 @@ export const queries = {
         if (reqVenue && sVenue !== reqVenue) return false;
         if (reqGranularity && sGran !== reqGranularity) return false;
         if (reqSeriesKind && sKind !== reqSeriesKind) return false;
-        if (reqSymbolRaw) {
-          const symCands = buildSymbolCandidatesHistQuery(reqSymbolRaw, s?.quote);
-          const symbolSet = Array.isArray(s?.symbols)
-            ? new Set(s.symbols.map((x) => String(x).toUpperCase()))
-            : (Array.isArray(s?.sampleSymbols) ? new Set(s.sampleSymbols.map((x) => String(x).toUpperCase())) : null);
-          if (symbolSet && symbolSet.size > 0 && !symCands.some((c) => symbolSet.has(c))) {
+        if (reqSymbolRaw && Array.isArray(s?.symbols) && s.symbols.length > 0) {
+          const resolvedCoin = resolveCanonicalCoinHistQuery(reqSymbolRaw, s?.quote, s.symbols);
+          const symbolSet = new Set(s.symbols.map((x) => String(x).trim().toUpperCase()));
+          if (!symbolSet.has(resolvedCoin)) {
             return false;
           }
         }
         return true;
       });
       if (filteredSeries.length === 0) continue;
+
+      // Build series quote map for accurate receipt symbol matching
+      const seriesByPath = new Map(parsedSeries.map((s) => [s?.seriesPath, s]));
 
       // Filter backfill receipts strictly by PIT `recordedAt <= asOfMs` AND requested filters
       const visibleReceipts = (Array.isArray(parsedReceipts) ? parsedReceipts : [])
@@ -9093,9 +9163,10 @@ export const queries = {
           if (reqVenue && String(r?.venue ?? '').toLowerCase() !== reqVenue) return false;
           if (reqGranularity && String(r?.granularity ?? '').toLowerCase() !== reqGranularity) return false;
           if (reqSymbolRaw) {
-            const rSym = String(r?.symbol ?? '').toUpperCase();
-            const symCands = buildSymbolCandidatesHistQuery(reqSymbolRaw, null);
-            if (!symCands.includes(rSym)) return false;
+            const rSym = String(r?.symbol ?? '').trim().toUpperCase();
+            const rSeries = seriesByPath.get(r?.seriesPath);
+            const resolvedQueryCoin = resolveCanonicalCoinHistQuery(reqSymbolRaw, rSeries?.quote ?? null, rSeries?.symbols ?? null);
+            if (rSym !== resolvedQueryCoin && rSym !== reqSymbolRaw) return false;
           }
           return true;
         })
@@ -9120,7 +9191,7 @@ export const queries = {
         title: sp.title,
         sourceSlug: slugVal,
         providerName: sp.providerName,
-        status: sp.status,
+        status: pitStatus,
         indexUrl: sp.indexUrl,
         docsUrl: sp.docsUrl ?? null,
         repositoryUrl: sp.repositoryUrl ?? null,
@@ -9166,15 +9237,7 @@ export const queries = {
 
     return {
       asOf: asOfNormalized,
-      filters: {
-        sourceId: reqSourceId,
-        sourceSlug: reqSlug,
-        venue: reqVenue,
-        symbol: reqSymbolRaw,
-        granularity: reqGranularity,
-        seriesKind: reqSeriesKind,
-        datasetFamily: reqFamily,
-      },
+      filters: buildFilterObjHistQuery(),
       boundaryGate: {
         ok: true,
         failClosed: false,

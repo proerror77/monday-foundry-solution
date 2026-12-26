@@ -972,6 +972,7 @@
         "knownIssuesJson",
         "backfillReceiptCount",
         "backfillReceiptsJson",
+        "catalogHistoryJson",
         "createdAt",
         "knownAt",
         "sourceSystem"

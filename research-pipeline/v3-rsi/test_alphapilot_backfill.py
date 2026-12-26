@@ -597,6 +597,231 @@ class TestAlphaPilotBackfill(unittest.TestCase):
         self.assertEqual(len(parsed["validBarsByMs"]), 0)
         self.assertEqual(len(parsed["quarantinedAnomalies"]), 2)
 
+    def test_p0_2_multi_boundary_union_blocks_zero_http_and_rotation_succeeds(self) -> None:
+        # 1. Two active ProtectedWindowBoundary projections: first covers Sep-Dec, second protects 2026-07!
+        july_fold_boundary = make_test_boundary_projection(
+            protected_windows=[
+                {
+                    "windowId": "gov:split:july-2026-protected-fold",
+                    "role": "validation",
+                    "rangeFrom": "2026-07-01T00:00:00.000Z",
+                    "rangeTo": "2026-08-01T00:00:00.000Z",
+                    "purgeGapSeconds": 86400,
+                }
+            ],
+            generated_at="2026-12-25T01:00:00.000Z",
+            expires_at="2027-01-25T00:00:00.000Z",
+        )
+        july_fold_boundary["splitId"] = "gov:boundary:zzz-july-fold"
+
+        http_calls: List[str] = []
+
+        def forbidden_fetcher(url: str) -> bytes:
+            http_calls.append(url)
+            raise AssertionError(f"Zero HTTP requests permitted when second boundary protects 2026-07 (got {url})")
+
+        blocked_multi = run_on_demand_backfill(
+            authoritative_rows=[],
+            catalog_source=self.catalog,
+            boundary_projections=[self.boundary, july_fold_boundary],
+            venue="binance",
+            symbol="BTCUSDT",
+            granularity="1h",
+            range_start_utc="2026-07-10T00:00:00.000Z",
+            range_end_utc="2026-07-10T04:00:00.000Z",
+            staging_dir=self.staging_dir / "multi_blocked",
+            http_fetcher=forbidden_fetcher,
+            now_ms=self.now_ms,
+        )
+        self.assertFalse(blocked_multi["ok"])
+        self.assertEqual(blocked_multi["errorCode"], "partition_overlaps_protected_window")
+        self.assertEqual(blocked_multi["httpRequestsSent"], 0)
+        self.assertEqual(len(http_calls), 0)
+
+        # 2. Rotation: older expired projection sorting BEFORE newer active valid projection -> succeeds cleanly!
+        older_expired = make_test_boundary_projection(
+            generated_at="2026-11-01T00:00:00.000Z",
+            expires_at="2026-12-01T00:00:00.000Z",
+        )
+        older_expired["splitId"] = "gov:boundary:000-expired-old"
+        good_bytes = build_parquet_bytes([
+            {
+                "datetime": dt.datetime(2026, 7, 10, 0, 0, 0),
+                "coin": "BTC",
+                "open": 58000.0, "high": 58100.0, "low": 57900.0, "close": 58050.0,
+                "volume": 100.0, "trade_count": 10, "vwap": 58020.0, "taker_buy_volume": 50.0,
+            }
+        ])
+        rotated_ok = run_on_demand_backfill(
+            authoritative_rows=[],
+            catalog_source=self.catalog,
+            boundary_projections=[older_expired, self.boundary],
+            venue="binance",
+            symbol="BTCUSDT",
+            granularity="1h",
+            range_start_utc="2026-07-10T00:00:00.000Z",
+            range_end_utc="2026-07-10T01:00:00.000Z",
+            staging_dir=self.staging_dir / "rotated_ok",
+            http_fetcher=lambda _u: good_bytes,
+            now_ms=self.now_ms,
+        )
+        self.assertTrue(rotated_ok["ok"])
+        self.assertEqual(rotated_ok["httpRequestsSent"], 1)
+        self.assertEqual(rotated_ok["filledSlotCount"], 1)
+
+        # 3. Stale shadowing: newer projection expired while older stale projection is still unexpired -> fail closed with 0 HTTP!
+        newer_expired = make_test_boundary_projection(
+            generated_at="2026-12-25T12:00:00.000Z",
+            expires_at="2026-12-25T18:00:00.000Z",
+        )
+        shadow_blocked = run_on_demand_backfill(
+            authoritative_rows=[],
+            catalog_source=self.catalog,
+            boundary_projections=[self.boundary, newer_expired],
+            venue="binance",
+            symbol="BTCUSDT",
+            granularity="1h",
+            range_start_utc="2026-07-10T00:00:00.000Z",
+            range_end_utc="2026-07-10T01:00:00.000Z",
+            staging_dir=self.staging_dir / "shadow_blocked",
+            http_fetcher=forbidden_fetcher,
+            now_ms=self.now_ms,
+        )
+        self.assertFalse(shadow_blocked["ok"])
+        self.assertEqual(shadow_blocked["errorCode"], "expired_boundary_projection")
+        self.assertEqual(shadow_blocked["httpRequestsSent"], 0)
+
+    def test_p1_3_symbol_normalization_feusd_fdusd_compound_perp_and_sample_symbols_non_exhaustive(self) -> None:
+        from alphapilot_backfill import normalize_symbol_to_coin, select_safe_partitions
+
+        self.assertEqual(normalize_symbol_to_coin("FEUSD", quote="USDC", declared_symbols=["PURR", "FEUSD", "HYPE"]), "FEUSD")
+        self.assertEqual(normalize_symbol_to_coin("FEUSD", quote="USDC", declared_symbols=None), "FEUSD")
+        self.assertEqual(normalize_symbol_to_coin("FDUSD", quote="USDT", declared_symbols=None), "FDUSD")
+        self.assertEqual(normalize_symbol_to_coin("FDUSDUSDT", quote="USDT", declared_symbols=None), "FDUSD")
+        self.assertEqual(normalize_symbol_to_coin("BTCUSDT-PERP", quote="USDT"), "BTC")
+        self.assertEqual(normalize_symbol_to_coin("BTC_USDT", quote="USDT"), "BTC")
+        self.assertEqual(normalize_symbol_to_coin("BTC-USDT-PERP", quote="USDT"), "BTC")
+        self.assertEqual(normalize_symbol_to_coin("1000PEPEUSDT", quote="USDT"), "1000PEPE")
+
+        # Partial sampleSymbols preview (without exhaustive `symbols` list) MUST NOT block LINKUSDT!
+        sample_only_catalog = json.loads(json.dumps(self.catalog))
+        del sample_only_catalog["matchingSeries"][0]["symbols"]
+        sample_only_catalog["matchingSeries"][0]["sampleSymbols"] = ["BTC", "ETH"]
+        plan = select_safe_partitions(
+            catalog_source=sample_only_catalog,
+            gaps=[{"startUtc": "2026-07-10T00:00:00.000Z", "endUtc": "2026-07-10T02:00:00.000Z", "missingSlots": 2}],
+            venue="binance",
+            symbol="LINKUSDT",
+            granularity="1h",
+            series_kind="kline",
+            boundary_projection=self.boundary,
+            now_ms=self.now_ms,
+        )
+        self.assertEqual(plan["coin"], "LINK")
+        self.assertEqual(len(plan["partitions"]), 1)
+
+    def test_p1_5_all_null_datetime_parquet_fails_closed_without_value_error(self) -> None:
+        from alphapilot_backfill import parse_and_validate_partition_bytes
+
+        schema = pa.schema([
+            ("datetime", pa.timestamp("us")),
+            ("coin", pa.large_string()),
+            ("open", pa.float64()),
+            ("high", pa.float64()),
+            ("low", pa.float64()),
+            ("close", pa.float64()),
+            ("volume", pa.float64()),
+        ])
+        null_dt_table = pa.Table.from_pylist(
+            [{"datetime": None, "coin": "BTC", "open": 100.0, "high": 101.0, "low": 99.0, "close": 100.5, "volume": 10.0}],
+            schema=schema,
+        )
+        buf = io.BytesIO()
+        pq.write_table(null_dt_table, buf)
+        null_dt_bytes = buf.getvalue()
+
+        with self.assertRaises(BackfillGateError) as ctx:
+            parse_and_validate_partition_bytes(
+                raw_bytes=null_dt_bytes,
+                expected_coin="BTC",
+                granularity="1h",
+                series_kind="kline",
+                partition_start_utc="2026-07-01T00:00:00.000Z",
+                partition_end_utc="2026-08-01T00:00:00.000Z",
+                dynamic_windows=json.loads(self.boundary["protectedWindowsJson"]),
+            )
+        self.assertEqual(ctx.exception.code, "all_null_parquet_datetimes")
+
+        res = run_on_demand_backfill(
+            authoritative_rows=[],
+            catalog_source=self.catalog,
+            boundary_projection=self.boundary,
+            venue="binance",
+            symbol="BTCUSDT",
+            granularity="1h",
+            range_start_utc="2026-07-10T00:00:00.000Z",
+            range_end_utc="2026-07-10T01:00:00.000Z",
+            staging_dir=self.staging_dir / "null_dt",
+            http_fetcher=lambda _u: null_dt_bytes,
+            now_ms=self.now_ms,
+        )
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["errorCode"], "all_null_parquet_datetimes")
+
+    def test_p2_3_sparse_8h_binance_funding_backfills_cleanly_with_zero_fake_hourly_gaps(self) -> None:
+        funding_catalog = json.loads(json.dumps(self.catalog))
+        funding_catalog["matchingSeries"].append({
+            "seriesPath": "funding/1h/binance",
+            "seriesKind": "funding",
+            "venue": "binance",
+            "quote": "USDT",
+            "granularity": "1h",
+            "settlementIntervalHours": 8,
+            "partitionUnit": "month",
+            "periods": [f"{yr:04d}-{mo:02d}" for yr in range(2020, 2027) for mo in range(1, 13)],
+            "urlTemplate": "https://data.alphapilot.tech/funding/1h/binance/{period}.parquet",
+            "symbols": ["BTC", "ETH"],
+        })
+        f_schema = pa.schema([
+            ("datetime", pa.timestamp("us")),
+            ("coin", pa.large_string()),
+            ("funding_rate", pa.float64()),
+            ("interval_hours", pa.int64()),
+        ])
+        f_table = pa.Table.from_pylist([
+            {"datetime": dt.datetime(2026, 7, 10, 0, 0, 0), "coin": "BTC", "funding_rate": 0.0001, "interval_hours": 8},
+            {"datetime": dt.datetime(2026, 7, 10, 8, 0, 0), "coin": "BTC", "funding_rate": 0.00012, "interval_hours": 8},
+            {"datetime": dt.datetime(2026, 7, 10, 16, 0, 0), "coin": "BTC", "funding_rate": 0.00009, "interval_hours": 8},
+        ], schema=f_schema)
+        buf = io.BytesIO()
+        pq.write_table(f_table, buf)
+        f_bytes = buf.getvalue()
+
+        auth_funding = [
+            {"timestampUtc": "2026-07-10T00:00:00.000Z", "coin": "BTC", "funding_rate": 0.0001, "interval_hours": 8},
+            {"timestampUtc": "2026-07-10T16:00:00.000Z", "coin": "BTC", "funding_rate": 0.00009, "interval_hours": 8},
+        ]
+        res = run_on_demand_backfill(
+            authoritative_rows=auth_funding,
+            catalog_source=funding_catalog,
+            boundary_projection=self.boundary,
+            venue="binance",
+            symbol="BTCUSDT",
+            granularity="1h",
+            series_kind="funding",
+            range_start_utc="2026-07-10T00:00:00.000Z",
+            range_end_utc="2026-07-11T00:00:00.000Z",
+            staging_dir=self.staging_dir / "sparse_funding",
+            http_fetcher=lambda _u: f_bytes,
+            now_ms=self.now_ms,
+        )
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["gapReportBefore"]["expectedSlots"], 3)
+        self.assertEqual(res["gapReportBefore"]["missingSlotCount"], 1)
+        self.assertEqual(res["filledSlotCount"], 1)
+        self.assertEqual(res["filledSlotTimestamps"], ["2026-07-10T08:00:00.000Z"])
+        self.assertEqual(res["remainingGaps"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2123,8 +2123,14 @@ pq.write_table(pa.Table.from_pylist(rows, schema=schema), ${JSON.stringify(fixtu
     apEnv.reset({ quiet: true });
     await apEnv.up({ quiet: true, solution: 'solution-v3/package' });
 
-    const [opClient, resClient, evalClient, riskClient, mktClient] = await Promise.all([
-      'operator', 'research-agent', 'independent-evaluator', 'portfolio-risk-agent', 'market-intelligence-agent',
+    const [opClient, resClient, evalClient, riskClient, mktClient, deployClient, opsClient] = await Promise.all([
+      'operator',
+      'research-agent',
+      'independent-evaluator',
+      'portfolio-risk-agent',
+      'market-intelligence-agent',
+      'strategy-deployment-agent',
+      'trading-operations-agent',
     ].map(async (role) => unifiedClient({
       baseUrl: apEnv.base,
       token: await apEnv.token(role),
@@ -2132,9 +2138,11 @@ pq.write_table(pa.Table.from_pylist(rows, schema=schema), ${JSON.stringify(fixtu
       ontology: 'MondayV3',
     })));
 
-    const T_REG = '2026-12-26T02:00:00.000Z';
-    const T_RCPT = '2026-12-26T02:30:00.000Z';
-    const T_AFTER = '2026-12-26T03:00:00.000Z';
+    const T_REG = '2026-12-26T03:10:00.000Z';
+    const T_RCPT = '2026-12-26T03:20:00.000Z';
+    const T_AFTER = '2026-12-26T03:30:00.000Z';
+    const T_UPD = '2026-12-26T03:40:00.000Z';
+    const T_DEP = '2026-12-26T03:50:00.000Z';
 
     // 1. Register ProtectedWindowBoundary + SEALED_HOLDOUT split (proves MAC zero-taint alongside restricted rows!)
     const boundaryPayload = buildAlphaPilotBoundaryProjection({
@@ -2206,11 +2214,19 @@ pq.write_table(pa.Table.from_pylist(rows, schema=schema), ${JSON.stringify(fixtu
     const afterIdemReg = (await resClient.query({ type: 'HistoricalDataSource', where: { sourceId: ALPHAPILOT_SOURCE_ID } })).items[0];
     assert.equal(afterIdemReg.revision, 1);
 
-    // Market-intelligence-agent lacks Research domain read -> 403 on QueryHistoricalDataSources!
-    await assert.rejects(
-      mktClient.call('QueryHistoricalDataSources', { asOf: T_REG, venue: 'binance' }),
-      (err) => err.status === 403,
-    );
+    // P1-4: ALL 4 unauthorized reader roles MUST receive 403 on QueryHistoricalDataSources!
+    for (const [deniedName, deniedClient] of [
+      ['market-intelligence-agent', mktClient],
+      ['trading-operations-agent', opsClient],
+      ['portfolio-risk-agent', riskClient],
+      ['strategy-deployment-agent', deployClient],
+    ]) {
+      await assert.rejects(
+        deniedClient.call('QueryHistoricalDataSources', { asOf: T_REG, venue: 'binance' }),
+        (err) => err.status === 403,
+        `P1-4: ${deniedName} must receive 403 on QueryHistoricalDataSources`,
+      );
+    }
 
     const baselinePitQuery = await resClient.call('QueryHistoricalDataSources', {
       asOf: T_REG,
@@ -2350,6 +2366,120 @@ pq.write_table(pa.Table.from_pylist(rows, schema=schema), ${JSON.stringify(fixtu
     });
     assert.equal(JSON.stringify(pitCheckRes), baselinePitRawJson);
     assert.equal(JSON.stringify(pitCheckOp), baselinePitRawJson);
+
+    // 7. P1-1 & P1-2 Live Docker Regressions: Forged receipts -> 409, Conflicting replay (mutated count or recordedAt) -> 409 (NEVER 500/200)!
+    const baseRcpt = { ...bfRun1.ontologyReceiptInputs[0], recordedAt: T_RCPT };
+    for (const [forgedLabel, forgedRcpt] of [
+      ['forged-dec-uri', { ...baseRcpt, receiptId: 'gov:bf-rcpt:forged-dec-uri', sourceUri: 'https://data.alphapilot.tech/kline/1h/binance/2026-12.parquet' }],
+      ['fake-monthly-on-yearly', { ...baseRcpt, receiptId: 'gov:bf-rcpt:fake-monthly-on-yearly', seriesPath: 'kline/1d/binance', granularity: '1d', partitionPeriod: '2026-07', sourceUri: 'https://data.alphapilot.tech/kline/1d/binance/2026-07.parquet' }],
+      ['backdated-2020-and-dec-gaps', { ...baseRcpt, receiptId: 'gov:bf-rcpt:backdated-2020', recordedAt: '2020-01-01T00:00:00.000Z', remainingGapsJson: JSON.stringify([{ startUtc: '2026-12-08T00:00:00.000Z', endUtc: '2026-12-15T00:00:00.000Z', missingSlots: 168 }]) }],
+      ['replay-mutated-filled-count', { ...baseRcpt, filledSlotCount: 99 }],
+      ['replay-mutated-recorded-at', { ...baseRcpt, recordedAt: T_AFTER }],
+    ]) {
+      await assert.rejects(
+        resClient.apply('RecordHistoricalBackfillReceipt', forgedRcpt),
+        (err) => err.status === 409,
+        `P1-1/P1-2 Live E2E: ${forgedLabel} must fail closed with HTTP 409`,
+      );
+    }
+
+    // 8. P0-2 Live Docker Regression: Multiple ProtectedWindowBoundary projections unioned BEFORE any HTTP download!
+    const { buildProtectedWindowBoundaryPayload } = await import('../../research-pipeline/v3-rsi/protected-window-boundary.mjs');
+    const secondJulyBoundary = buildProtectedWindowBoundaryPayload({
+      boundaryId: 'gov:boundary:zzz-july-2026-fold',
+      title: 'Second Active ProtectedWindowBoundary Protecting July 2026 Fold',
+      datasetFamily: boundaryPayload.actionInput.datasetFamily,
+      boundaryAuthorityProducer: 'independent-evaluator',
+      boundaryGeneratedAt: new Date(Date.now() - 30_000).toISOString(),
+      boundaryExpiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+      protectedWindows: [{
+        windowId: 'gov:split:july-2026-fold-val',
+        role: 'validation',
+        rangeFrom: '2026-07-01T00:00:00.000Z',
+        rangeTo: '2026-08-01T00:00:00.000Z',
+        purgeGapSeconds: 86400,
+      }],
+    });
+    await evalClient.apply('RegisterProtectedWindowBoundary', secondJulyBoundary.actionInput);
+    const multiBoundaryStage = join(apTmpStage, 'multi-boundary-zero-http');
+    const multiBlockedRes = await consumeHistoricalSeriesWithBackfill({
+      researchClient: resClient,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+      seriesKind: 'kline',
+      rangeStartUtc: '2026-07-10T00:00:00.000Z',
+      rangeEndUtc: '2026-07-10T05:00:00.000Z',
+      asOf: T_AFTER,
+      authoritativeRows: authoritativeBars,
+      stagingDir: multiBoundaryStage,
+      simulatedGap: true,
+      localFixtureUriMap: fixtureMap,
+      offlineOnly: true,
+      useDiskPartitionCache: false,
+      recordedAt: T_AFTER,
+    });
+    assert.equal(multiBlockedRes.ok, false, 'P0-2 Live E2E: Second boundary protecting 2026-07 must block backfill');
+    assert.equal(multiBlockedRes.errorCode, 'partition_overlaps_protected_window');
+    assert.equal(multiBlockedRes.httpRequestsSent, 0, 'P0-2 Live E2E: Multi-boundary block MUST send 0 HTTP requests');
+
+    // 9. P0-1 Live Docker Regression: Backdated knownAt rejected 409; honest T_UPD refresh & T_DEP deprecation preserve historical asOf=T_REG bit-for-bit!
+    const H2 = '2'.repeat(64);
+    await assert.rejects(
+      opClient.apply('RegisterHistoricalDataSource', { ...regInput, indexSha256: H2, knownAt: '2026-12-26T02:00:00.000Z' }),
+      (err) => err.status === 409,
+      'P0-1 Subcase 1: Backdated knownAt must be rejected 409',
+    );
+    await opClient.apply('RegisterHistoricalDataSource', {
+      ...regInput,
+      indexSha256: H2,
+      changelogRevision: '2026-12-26-r2',
+      knownAt: T_UPD,
+    });
+    const pitAtRegAfterUpd = await resClient.call('QueryHistoricalDataSources', {
+      asOf: T_REG,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+    });
+    // Note: protectedBoundarySummary reflects current active wall-clock union (now +1 July window), while PIT catalog fields (indexSha256, status, knownAt, backfillReceiptCount) remain strictly at T_REG!
+    assert.equal(pitAtRegAfterUpd.matchingCount, 1, 'P0-1 Subcase 2: Source must NOT retroactively vanish at asOf=T_REG after T_UPD refresh');
+    assert.equal(pitAtRegAfterUpd.sources[0].indexSha256, regInput.indexSha256, 'P0-1 Subcase 2: asOf=T_REG must retain H1');
+    assert.equal(pitAtRegAfterUpd.sources[0].status, 'active');
+
+    const pitAtUpd = await resClient.call('QueryHistoricalDataSources', {
+      asOf: T_UPD,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+    });
+    assert.equal(pitAtUpd.matchingCount, 1);
+    assert.equal(pitAtUpd.sources[0].indexSha256, H2, 'P0-1 Subcase 2: asOf=T_UPD must return H2');
+
+    // Subcase 3: Deprecate at T_DEP -> asOf=T_REG remains active, while asOf=T_DEP returns deprecated!
+    await opClient.apply('RegisterHistoricalDataSource', {
+      ...regInput,
+      indexSha256: H2,
+      changelogRevision: '2026-12-26-r2',
+      status: 'deprecated',
+      knownAt: T_DEP,
+    });
+    const pitAtRegAfterDep = await resClient.call('QueryHistoricalDataSources', {
+      asOf: T_REG,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+    });
+    assert.equal(pitAtRegAfterDep.matchingCount, 1, 'P0-1 Subcase 3: Future deprecation must NOT retroactively erase asOf=T_REG');
+    assert.equal(pitAtRegAfterDep.sources[0].status, 'active');
+    assert.equal(pitAtRegAfterDep.sources[0].indexSha256, regInput.indexSha256);
+
+    const pitAtDep = await resClient.call('QueryHistoricalDataSources', {
+      asOf: T_DEP,
+      sourceId: ALPHAPILOT_SOURCE_ID,
+    });
+    assert.equal(pitAtDep.matchingCount, 1);
+    assert.equal(pitAtDep.sources[0].status, 'deprecated', 'P0-1 Subcase 3: asOf=T_DEP must return deprecated');
   } finally {
     apEnv.reset({ quiet: true });
     rmSync(apBackups, { recursive: true, force: true });

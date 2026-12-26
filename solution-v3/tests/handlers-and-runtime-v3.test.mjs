@@ -9926,12 +9926,14 @@ test('PR #151 Codex Threads 2-5 unit regressions: bounded FactorLatestVersion, a
 
 test('HistoricalDataSource catalog & backfill receipts: single-writer RBAC, zero Bybit substitution, partition-level ProtectedWindowBoundary gate, MAC zero-taint, idempotency, and PIT bit-for-bit invariance', async () => {
   const FAM = 'monday.alphapilot_historical.v1';
-  const INDEX_SHA = '6e723643a831265905ed0dc9e3b839babbf0d213a097fe92d5dbd1039668ff3e';
+  const INDEX_SHA = '1e18e8ddfa34ab42b69e54af46bfda0520421c2cd6e0ebf9fbdfac66536cb377';
   const PART_SHA_2026_07 = '3c082ee435e89fc293d5f4a48759f9877cb87162c2b0b857363adaa4674b864b';
   const STAGED_SHA = 'f'.repeat(64);
-  const T_REG = '2026-12-26T02:00:00.000Z';
-  const T_RCPT = '2026-12-26T02:30:00.000Z';
-  const T_FUTURE = '2026-12-26T03:00:00.000Z';
+  const T_REG = '2026-12-26T03:10:00.000Z';
+  const T_RCPT = '2026-12-26T03:20:00.000Z';
+  const T_FUTURE = '2026-12-26T03:30:00.000Z';
+  const T_UPD = '2026-12-26T03:40:00.000Z';
+  const T_DEP = '2026-12-26T03:50:00.000Z';
 
   const protectedWindows = [
     { windowId: 'src:split:r28-blind-oos-sep-nov', role: 'validation', rangeFrom: '2026-09-01T00:00:00.000Z', rangeTo: '2026-12-01T00:00:00.000Z', purgeGapSeconds: 86400 },
@@ -9951,6 +9953,7 @@ test('HistoricalDataSource catalog & backfill receipts: single-writer RBAC, zero
       quote: 'USDT',
       granularity: '1h',
       partitionUnit: 'month',
+      periods: ['2026-06', '2026-07', '2026-08', '2026-09', '2026-10', '2026-11', '2026-12'],
       urlTemplate: 'https://data.alphapilot.tech/kline/1h/binance/{period}.parquet',
       columns: ['datetime', 'coin', 'open', 'high', 'low', 'close', 'volume', 'trade_count', 'vwap', 'taker_buy_volume'],
       physicalUnits: {
@@ -9980,6 +9983,7 @@ test('HistoricalDataSource catalog & backfill receipts: single-writer RBAC, zero
       quote: 'USDC',
       granularity: '1h',
       partitionUnit: 'month',
+      periods: ['2026-06', '2026-07', '2026-08', '2026-09', '2026-12'],
       urlTemplate: 'https://data.alphapilot.tech/kline/1h/hyperliquid/{period}.parquet',
       columns: ['datetime', 'coin', 'open', 'high', 'low', 'close', 'volume', 'trade_count'],
       physicalUnits: {
@@ -9996,6 +10000,65 @@ test('HistoricalDataSource catalog & backfill receipts: single-writer RBAC, zero
       delistedCount: 58,
       sampleSymbols: ['BTC', 'ETH', 'SOL'],
       coverageStartUtc: '2025-03-23T00:00:00.000Z',
+      coverageEndUtc: '2026-12-26T02:00:00.000Z',
+      syncedUntilUtc: '2026-12-26T03:00:00.000Z',
+    },
+    {
+      seriesPath: 'kline/1d/binance',
+      seriesKind: 'kline',
+      venue: 'binance',
+      marketKind: 'PERP',
+      quote: 'USDT',
+      granularity: '1d',
+      partitionUnit: 'year',
+      periods: ['2024', '2025', '2026'],
+      urlTemplate: 'https://data.alphapilot.tech/kline/1d/binance/{period}.parquet',
+      columns: ['datetime', 'coin', 'open', 'high', 'low', 'close', 'volume', 'trade_count', 'vwap', 'taker_buy_volume'],
+      physicalUnits: {
+        datetime: 'utc_timestamp_us_bar_open',
+        coin: 'canonical_base_symbol',
+        open: 'quote_usdt_per_contract',
+        high: 'quote_usdt_per_contract',
+        low: 'quote_usdt_per_contract',
+        close: 'quote_usdt_per_contract',
+        volume: 'base_contract_qty',
+        trade_count: 'count',
+        vwap: 'quote_usdt_per_contract',
+        taker_buy_volume: 'base_contract_qty',
+      },
+      symbolCount: 684,
+      delistedCount: 169,
+      sampleSymbols: ['BTC', 'ETH'],
+      coverageStartUtc: '2024-01-01T00:00:00.000Z',
+      coverageEndUtc: '2026-12-25T00:00:00.000Z',
+      syncedUntilUtc: '2026-12-26T00:00:00.000Z',
+    },
+    {
+      seriesPath: 'kline/1h/hyperliquid-spot',
+      seriesKind: 'kline',
+      venue: 'hyperliquid-spot',
+      marketKind: 'SPOT',
+      quote: 'USDC',
+      granularity: '1h',
+      partitionUnit: 'month',
+      periods: ['2026-06', '2026-07'],
+      urlTemplate: 'https://data.alphapilot.tech/kline/1h/hyperliquid-spot/{period}.parquet',
+      columns: ['datetime', 'coin', 'open', 'high', 'low', 'close', 'volume', 'trade_count'],
+      physicalUnits: {
+        datetime: 'utc_timestamp_us_bar_open',
+        coin: 'canonical_base_symbol',
+        open: 'quote_usdc_per_unit',
+        high: 'quote_usdc_per_unit',
+        low: 'quote_usdc_per_unit',
+        close: 'quote_usdc_per_unit',
+        volume: 'base_asset_qty',
+        trade_count: 'count',
+      },
+      symbolCount: 4,
+      delistedCount: 0,
+      symbols: ['PURR', 'FEUSD', 'HYPE', 'UBTC'],
+      sampleSymbols: ['PURR', 'FEUSD'],
+      coverageStartUtc: '2026-06-01T00:00:00.000Z',
       coverageEndUtc: '2026-12-26T02:00:00.000Z',
       syncedUntilUtc: '2026-12-26T03:00:00.000Z',
     },
@@ -10037,7 +10100,7 @@ test('HistoricalDataSource catalog & backfill receipts: single-writer RBAC, zero
     indexSha256: INDEX_SHA,
     changelogRevision: '2026-12-26',
     datasetFamily: FAM,
-    supportedVenues: ['binance', 'hyperliquid'],
+    supportedVenues: ['binance', 'hyperliquid', 'hyperliquid-spot'],
     excludedVenues: ['bybit'],
     supportedGranularities: ['1h', '1d'],
     supportedSeriesJson: JSON.stringify(validSeries),
@@ -10094,22 +10157,76 @@ test('HistoricalDataSource catalog & backfill receipts: single-writer RBAC, zero
       `CanRegisterHistoricalDataSource must reject unauthorized principal ${unauthorized}`,
     );
   }
-  // Reject src: mirror prefix, non-HTTPS URL, bybit in supportedVenues, raw rows in seriesJson, restricted ref digest leak
-  assert.equal(await guards.CanRegisterHistoricalDataSource({ ...validRegInput, sourceId: 'src:hist:alphapilot' }, { objects: graph.objects }), false);
-  assert.equal(await guards.CanRegisterHistoricalDataSource({ ...validRegInput, indexUrl: 'http://data.alphapilot.tech/index.json' }, { objects: graph.objects }), false);
-  assert.equal(await guards.CanRegisterHistoricalDataSource({ ...validRegInput, supportedVenues: ['binance', 'bybit'], excludedVenues: [] }, { objects: graph.objects }), false);
+  // P1-4: Omitted principal & arbitrary 64-hex principal.role/actorOwner MUST return false!
+  assert.equal(await guards.CanRegisterHistoricalDataSource(validRegInput, { objects: graph.objects }), false, 'Omitted principal must fail closed');
+  assert.equal(await guards.CanRegisterHistoricalDataSource(validRegInput, { objects: graph.objects, principal: { role: 'a'.repeat(64) } }), false, 'Arbitrary 64-hex role must fail closed');
+  assert.equal(await guards.CanRegisterHistoricalDataSource(validRegInput, { objects: graph.objects, principal: { actorOwner: 'b'.repeat(64) } }), false, 'Arbitrary 64-hex actorOwner without live access must fail closed');
+
+  const opGuardCtx = { objects: graph.objects, principal: { role: 'operator', organizationRole: 'admin' } };
+  // Reject src: mirror prefix, non-HTTPS URL, bybit in supportedVenues, raw rows in seriesJson, restricted ref digest leak, P1-5 crossMarketSubstitutionAllowed:true & closed schema
+  assert.equal(await guards.CanRegisterHistoricalDataSource({ ...validRegInput, sourceId: 'src:hist:alphapilot' }, opGuardCtx), false);
+  assert.equal(await guards.CanRegisterHistoricalDataSource({ ...validRegInput, indexUrl: 'http://data.alphapilot.tech/index.json' }, opGuardCtx), false);
+  assert.equal(await guards.CanRegisterHistoricalDataSource({ ...validRegInput, supportedVenues: ['binance', 'bybit'], excludedVenues: [] }, opGuardCtx), false);
   assert.equal(
     await guards.CanRegisterHistoricalDataSource(
       { ...validRegInput, supportedSeriesJson: JSON.stringify([{ ...validSeries[0], rows: [[1, 2, 3]] }]) },
-      { objects: graph.objects },
+      opGuardCtx,
     ),
     false,
     'Must reject raw market rows embedded in metadata JSON',
   );
   assert.equal(
     await guards.CanRegisterHistoricalDataSource(
+      { ...validRegInput, partitioningSpecJson: JSON.stringify({ ...validPartSpec, crossMarketSubstitutionAllowed: true }) },
+      opGuardCtx,
+    ),
+    false,
+    'P1-5: Must reject crossMarketSubstitutionAllowed: true',
+  );
+  assert.equal(
+    await guards.CanRegisterHistoricalDataSource(
+      { ...validRegInput, partitioningSpecJson: JSON.stringify({ partitionedUrlTemplate: validPartSpec.partitionedUrlTemplate, forbidMixedProtectedBundle: true }) },
+      opGuardCtx,
+    ),
+    false,
+    'P1-5: Must reject missing crossMarketSubstitutionAllowed',
+  );
+  assert.equal(
+    await guards.CanRegisterHistoricalDataSource(
+      { ...validRegInput, partitioningSpecJson: JSON.stringify({ ...validPartSpec, bars: [1, 2, 3] }) },
+      opGuardCtx,
+    ),
+    false,
+    'P1-5: Must reject inline bars/unknown keys in partitioningSpecJson',
+  );
+  assert.equal(
+    await guards.CanRegisterHistoricalDataSource(
+      { ...validRegInput, knownIssuesJson: JSON.stringify([{ ...validKnownIssues[0], extraSmuggledField: 'x' }]) },
+      opGuardCtx,
+    ),
+    false,
+    'P1-5: Must reject unknown keys in knownIssuesJson',
+  );
+  assert.equal(
+    await guards.CanRegisterHistoricalDataSource(
+      { ...validRegInput, createdAt: '2026-12-26T03:10:00.500Z', knownAt: T_REG },
+      opGuardCtx,
+    ),
+    false,
+    'P0-1: Must reject createdAt > knownAt with zero 1000ms slack',
+  );
+  assert.equal(
+    await guards.CanRegisterHistoricalDataSource(
+      { ...validRegInput, knownAt: '2026-12-26T02:00:00.000Z' },
+      opGuardCtx,
+    ),
+    false,
+    'P0-1: Must reject backdated knownAt < upstreamUpdatedAt / coverageEndUtc',
+  );
+  assert.equal(
+    await guards.CanRegisterHistoricalDataSource(
       { ...validRegInput, attributionTerms: 'Leaks restricted split src:split:secret-sealed-01 in text' },
-      { objects: graph.objects },
+      opGuardCtx,
     ),
     false,
     'Must reject restricted split reference via unmarked boundary digest check',
@@ -10161,6 +10278,69 @@ test('HistoricalDataSource catalog & backfill receipts: single-writer RBAC, zero
     true,
   );
   assert.deepEqual(graph.markedRowsRead, [], 'CanRecordHistoricalBackfillReceipt must never scan marked rows');
+
+  // P1-4: Omitted principal & arbitrary 64-hex role on CanRecordHistoricalBackfillReceipt -> false!
+  assert.equal(await guards.CanRecordHistoricalBackfillReceipt(validReceiptInput, { objects: graph.objects }), false);
+  assert.equal(await guards.CanRecordHistoricalBackfillReceipt(validReceiptInput, { objects: graph.objects, principal: { role: 'c'.repeat(64) } }), false);
+
+  // P1-1: Reject forged sealed 2026-12.parquet URI on 2026-07 receipt, fake monthly 2026-07 on yearly kline/1d/binance, unindexed 1999-01, backdated 2020-01-01 recordedAt, and Dec remainingGaps/conflictTimestamps!
+  const resGuardCtx = { objects: graph.objects, principal: { role: 'research-agent' } };
+  assert.equal(
+    await guards.CanRecordHistoricalBackfillReceipt({
+      ...validReceiptInput,
+      sourceUri: 'https://data.alphapilot.tech/kline/1h/binance/2026-12.parquet',
+    }, resGuardCtx),
+    false,
+    'P1-1: Must reject forged 2026-12.parquet URI on 2026-07 receipt',
+  );
+  assert.equal(
+    await guards.CanRecordHistoricalBackfillReceipt({
+      ...validReceiptInput,
+      seriesPath: 'kline/1d/binance',
+      granularity: '1d',
+      partitionPeriod: '2026-07',
+      sourceUri: 'https://data.alphapilot.tech/kline/1d/binance/2026-07.parquet',
+    }, resGuardCtx),
+    false,
+    'P1-1: Must reject fake monthly partitionPeriod on yearly kline/1d/binance',
+  );
+  assert.equal(
+    await guards.CanRecordHistoricalBackfillReceipt({
+      ...validReceiptInput,
+      partitionPeriod: '1999-01',
+      partitionStartUtc: '1999-01-01T00:00:00.000Z',
+      partitionEndUtc: '1999-02-01T00:00:00.000Z',
+      gapStartUtc: '1999-01-05T00:00:00.000Z',
+      gapEndUtc: '1999-01-05T06:00:00.000Z',
+      sourceUri: 'https://data.alphapilot.tech/kline/1h/binance/1999-01.parquet',
+    }, resGuardCtx),
+    false,
+    'P1-1: Must reject unindexed period 1999-01',
+  );
+  assert.equal(
+    await guards.CanRecordHistoricalBackfillReceipt({
+      ...validReceiptInput,
+      recordedAt: '2020-01-01T00:00:00.000Z',
+    }, resGuardCtx),
+    false,
+    'P1-1: Must reject backdated recordedAt < partitionEndUtc / source.createdAt',
+  );
+  assert.equal(
+    await guards.CanRecordHistoricalBackfillReceipt({
+      ...validReceiptInput,
+      remainingGapsJson: JSON.stringify([{ startUtc: '2026-12-08T00:00:00.000Z', endUtc: '2026-12-15T00:00:00.000Z', missingSlots: 168 }]),
+    }, resGuardCtx),
+    false,
+    'P1-1: Must reject out-of-gap sealed December remainingGaps inside July receipt',
+  );
+  assert.equal(
+    await guards.CanRecordHistoricalBackfillReceipt({
+      ...validReceiptInput,
+      conflictTimestampsJson: JSON.stringify(['2026-12-08T00:00:00.000Z']),
+    }, resGuardCtx),
+    false,
+    'P1-1: Must reject out-of-partition sealed December conflictTimestamps inside July receipt',
+  );
 
   // Reject unauthorized roles on RecordHistoricalBackfillReceipt
   for (const deniedRole of ['independent-evaluator', 'market-intelligence-agent', 'portfolio-risk-agent', 'trading-operations-agent']) {
@@ -10222,10 +10402,13 @@ test('HistoricalDataSource catalog & backfill receipts: single-writer RBAC, zero
   assert.equal(qAtRegBeforeReceipt.sources[0].backfillReceiptCount, 0);
   const rawJsonAtRegBefore = JSON.stringify(qAtRegBeforeReceipt);
 
-  // Record receipt at T_RCPT -> revision becomes 2; idempotent re-run keeps revision === 2; conflicting same-id receipt throws!
+  // Record receipt at T_RCPT -> revision becomes 2; idempotent re-run passes guard & keeps revision === 2; conflicting same-id receipt (mutated count OR mutated recordedAt) fails guard (409)!
   await edits.RecordHistoricalBackfillReceipt(validReceiptInput, makeEditCtx('research-agent'));
   const afterRcpt1 = await graph.objects.read({ type: 'HistoricalDataSource', id: 'gov:hist-src:alphapilot' });
   assert.equal(afterRcpt1.revision, 2);
+  assert.equal(await guards.CanRecordHistoricalBackfillReceipt(validReceiptInput, resGuardCtx), true, 'P1-2: Exact replay must pass CanRecordHistoricalBackfillReceipt');
+  assert.equal(await guards.CanRecordHistoricalBackfillReceipt({ ...validReceiptInput, filledSlotCount: 99 }, resGuardCtx), false, 'P1-2: Mutated filledSlotCount replay must fail guard (409, never 500)');
+  assert.equal(await guards.CanRecordHistoricalBackfillReceipt({ ...validReceiptInput, recordedAt: T_FUTURE }, resGuardCtx), false, 'P1-2: Mutated recordedAt replay must fail guard (409, never 200)');
   await edits.RecordHistoricalBackfillReceipt(validReceiptInput, makeEditCtx('research-agent'));
   const afterRcptIdem = await graph.objects.read({ type: 'HistoricalDataSource', id: 'gov:hist-src:alphapilot' });
   assert.equal(afterRcptIdem.revision, 2, 'Idempotent RecordHistoricalBackfillReceipt re-run must cause 0 revision drift');
@@ -10306,4 +10489,105 @@ test('HistoricalDataSource catalog & backfill receipts: single-writer RBAC, zero
   assert.equal(qNoBoundary.boundaryGate.ok, false);
   assert.equal(qNoBoundary.boundaryGate.failClosed, true);
   assert.equal(qNoBoundary.matchingCount, 0);
+
+  // 9. P1-4 Reader RBAC on QueryHistoricalDataSources (`portfolio-risk-agent` & `strategy-deployment-agent` rejected 403!)
+  for (const deniedReader of ['portfolio-risk-agent', 'strategy-deployment-agent', 'market-intelligence-agent', 'trading-operations-agent']) {
+    await assert.rejects(
+      queries.QueryHistoricalDataSources({ asOf: T_FUTURE, venue: 'binance' }, { objects: graph.objects, principal: { role: deniedReader } }),
+      (err) => err.status === 403,
+      `QueryHistoricalDataSources must reject ${deniedReader} with 403`,
+    );
+  }
+
+  // 10. P1-3 Non-sample symbols (`LINKUSDT` when only `sampleSymbols` exists) & `FEUSD` / `BTCUSDT-PERP` / `BTC_USDT`
+  for (const [vCheck, symCheck] of [
+    ['binance', 'LINKUSDT'],
+    ['binance', 'BTCUSDT-PERP'],
+    ['binance', 'BTC_USDT'],
+    ['hyperliquid-spot', 'FEUSD'],
+  ]) {
+    const qSym = await queries.QueryHistoricalDataSources(
+      { asOf: T_FUTURE, sourceSlug: 'alphapilot', venue: vCheck, symbol: symCheck, granularity: '1h' },
+      { objects: graph.objects, principal: { role: 'research-agent' } },
+    );
+    assert.equal(qSym.matchingCount, 1, `P1-3: ${symCheck} on ${vCheck} must resolve cleanly`);
+  }
+
+  // 11. P0-1 Catalog update PIT time-travel invariance (Subcase 1/2/3: same-ts conflict rejected, T_UPD refresh preserves T_REG H1 bit-for-bit, T_DEP deprecation preserves T_REG/T_UPD active)
+  const INDEX_SHA_H2 = '2'.repeat(64);
+  assert.equal(
+    await guards.CanRegisterHistoricalDataSource({ ...validRegInput, indexSha256: INDEX_SHA_H2, knownAt: T_REG }, opGuardCtx),
+    false,
+    'P0-1: Conflicting catalog update at same knownAt must fail guard (409)',
+  );
+  assert.equal(
+    await guards.CanRegisterHistoricalDataSource({ ...validRegInput, indexSha256: INDEX_SHA_H2, knownAt: '2026-12-26T03:05:00.000Z' }, opGuardCtx),
+    false,
+    'P0-1: Regressing knownAt < existing.knownAt must fail guard (409)',
+  );
+  const updInput = { ...validRegInput, indexSha256: INDEX_SHA_H2, changelogRevision: '2026-12-26-r2', knownAt: T_UPD };
+  assert.equal(await guards.CanRegisterHistoricalDataSource(updInput, opGuardCtx), true);
+  await edits.RegisterHistoricalDataSource(updInput, makeEditCtx('operator'));
+
+  // At T_REG (< T_UPD), output MUST still return H1 bit-for-bit identical to baseline!
+  const qAtRegAfterTUpd = await queries.QueryHistoricalDataSources(
+    { asOf: T_REG, venue: 'binance', symbol: 'BTCUSDT', granularity: '1h' },
+    { objects: graph.objects, principal: { role: 'research-agent' } },
+  );
+  assert.equal(JSON.stringify(qAtRegAfterTUpd), rawJsonAtRegBefore, 'P0-1 Subcase 2: Honest T_UPD refresh must leave historical asOf=T_REG bit-for-bit identical');
+  const qAtUpd = await queries.QueryHistoricalDataSources(
+    { asOf: T_UPD, sourceId: 'gov:hist-src:alphapilot', venue: 'binance', symbol: 'BTCUSDT', granularity: '1h' },
+    { objects: graph.objects, principal: { role: 'research-agent' } },
+  );
+  assert.equal(qAtUpd.matchingCount, 1);
+  assert.equal(qAtUpd.sources[0].indexSha256, INDEX_SHA_H2);
+
+  // Subcase 3: Deprecate at T_DEP -> asOf=T_REG & T_UPD remain active, while asOf=T_DEP returns status='deprecated' (and status='active' returns 0)!
+  const depInput = { ...updInput, status: 'deprecated', knownAt: T_DEP };
+  assert.equal(await guards.CanRegisterHistoricalDataSource(depInput, opGuardCtx), true);
+  await edits.RegisterHistoricalDataSource(depInput, makeEditCtx('operator'));
+  const qAtRegAfterDep = await queries.QueryHistoricalDataSources(
+    { asOf: T_REG, venue: 'binance', symbol: 'BTCUSDT', granularity: '1h' },
+    { objects: graph.objects, principal: { role: 'research-agent' } },
+  );
+  assert.equal(JSON.stringify(qAtRegAfterDep), rawJsonAtRegBefore, 'P0-1 Subcase 3: Future deprecation at T_DEP must keep asOf=T_REG active & bit-for-bit identical');
+  const qAtDepAll = await queries.QueryHistoricalDataSources(
+    { asOf: T_DEP, sourceId: 'gov:hist-src:alphapilot' },
+    { objects: graph.objects, principal: { role: 'research-agent' } },
+  );
+  assert.equal(qAtDepAll.matchingCount, 1);
+  assert.equal(qAtDepAll.sources[0].status, 'deprecated');
+  const qAtDepActiveOnly = await queries.QueryHistoricalDataSources(
+    { asOf: T_DEP, sourceId: 'gov:hist-src:alphapilot', status: 'active' },
+    { objects: graph.objects, principal: { role: 'research-agent' } },
+  );
+  assert.equal(qAtDepActiveOnly.matchingCount, 0);
+
+  // 12. P1-2 Capacity bound (64 receipts max, 65th rejected 409 without evicting receipt #1!)
+  const capSourceId = 'gov:hist-src:cap-test';
+  await edits.RegisterHistoricalDataSource({ ...validRegInput, sourceId: capSourceId, sourceSlug: 'cap-test' }, makeEditCtx('operator'));
+  for (let i = 1; i <= 64; i += 1) {
+    const rTs = new Date(Date.parse(T_RCPT) + i * 1000).toISOString();
+    const rIn = {
+      ...validReceiptInput,
+      source: { type: 'HistoricalDataSource', id: capSourceId },
+      receiptId: `gov:bf-rcpt:cap-${String(i).padStart(3, '0')}`,
+      recordedAt: rTs,
+    };
+    assert.equal(await guards.CanRecordHistoricalBackfillReceipt(rIn, resGuardCtx), true);
+    await edits.RecordHistoricalBackfillReceipt(rIn, makeEditCtx('research-agent'));
+  }
+  const rcpt1Ts = new Date(Date.parse(T_RCPT) + 1000).toISOString();
+  const rcpt65 = {
+    ...validReceiptInput,
+    source: { type: 'HistoricalDataSource', id: capSourceId },
+    receiptId: 'gov:bf-rcpt:cap-065',
+    recordedAt: new Date(Date.parse(T_RCPT) + 65_000).toISOString(),
+  };
+  assert.equal(await guards.CanRecordHistoricalBackfillReceipt(rcpt65, resGuardCtx), false, 'P1-2: 65th distinct receipt must fail closed (409) without evicting receipt #1');
+  const qCapEarly = await queries.QueryHistoricalDataSources(
+    { asOf: rcpt1Ts, sourceId: capSourceId },
+    { objects: graph.objects, principal: { role: 'research-agent' } },
+  );
+  assert.equal(qCapEarly.sources[0].backfillReceiptCount, 1, 'P1-2: Receipt #1 must remain intact at early PIT asOf');
 });

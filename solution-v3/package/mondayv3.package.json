@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.10.0",
-  "digest": "0fa31c286f08c7199102c3a74f5026061c987de7e8f18baee555d63436ddb43b",
+  "digest": "11af44a474221d45ba19a71042b3edc6da7601185537358d3646ca181e57cc11",
   "document": {
     "id": "MondayV3",
     "version": "3.10.0",
@@ -9460,12 +9460,25 @@
             "schema": {
               "type": "string",
               "minLength": 2,
-              "maxLength": 65536
+              "maxLength": 262144
             },
             "required": false,
             "renderHints": {
               "label": "按需回补血缘凭证列表 JSON",
               "group": "质量与回补血缘"
+            }
+          },
+          "catalogHistoryJson": {
+            "description": "按 PIT knownAt 单调递增只追加的目录快照历史台账 JSON（保留历次修订的 status、indexSha256、coverageEndUtc、supportedSeriesJson 等完整截面，保障任意历史 asOf 时间旅行可精确无损还原）",
+            "schema": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 1048576
+            },
+            "required": false,
+            "renderHints": {
+              "label": "PIT 目录快照历史 JSON",
+              "group": "时间与证据"
             }
           },
           "createdAt": {
@@ -18601,6 +18614,14 @@
               "type": "string",
               "minLength": 1,
               "maxLength": 4000
+            },
+            "status": {
+              "type": "string",
+              "enum": [
+                "active",
+                "quarantined",
+                "deprecated"
+              ]
             },
             "includeBackfillReceipts": {
               "type": "boolean"

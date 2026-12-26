@@ -145,19 +145,35 @@ def assert_temp_staging_dir_outside_repo(staging_dir: Path) -> Path:
     return resolved
 
 
-def normalize_symbol_to_coin(symbol: str, quote: Optional[str] = None) -> str:
+def normalize_symbol_to_coin(
+    symbol: str,
+    quote: Optional[str] = None,
+    declared_symbols: Optional[Sequence[str]] = None,
+) -> str:
     raw = str(symbol or "").strip().upper()
     if not raw:
         raise BackfillGateError("invalid_symbol", "Symbol must be non-empty")
-    if "-" in raw:
-        parts = [p for p in raw.split("-") if p]
-        if parts:
-            return parts[0]
-    quotes = [q.upper() for q in ([quote] if quote else []) + ["USDT", "USDC", "USD"] if q]
-    for q in quotes:
-        if raw.endswith(q) and len(raw) > len(q):
-            return raw[: -len(q)]
-    return raw
+    declared_set = {str(x).strip().upper() for x in (declared_symbols or []) if str(x).strip()}
+    # 1. Exact match against declared official coins FIRST (preserves FEUSD, FDUSD, 1000PEPE, etc.)
+    if raw in declared_set:
+        return raw
+    # 2. Strip trailing perp/swap contract-type suffix (-PERP, _PERP, /PERP, -SWAP, _SWAP)
+    cleaned = re.sub(r"[-_/](?:PERP|PERPETUAL|SWAP)$", "", raw)
+    if cleaned in declared_set:
+        return cleaned
+    # 3. Handle explicit '-', '_', '/' separators (e.g., BTC-USDT, BTC_USDT, BTC/USDC -> BTC)
+    sep_parts = [p for p in re.split(r"[-_/]+", cleaned) if p]
+    eff_quotes = [str(quote).strip().upper()] if (quote and str(quote).strip()) else ["USDT", "USDC", "USD"]
+    if len(sep_parts) >= 2:
+        if sep_parts[0] in declared_set:
+            return sep_parts[0]
+        if sep_parts[-1] in eff_quotes or not (quote and str(quote).strip()):
+            return sep_parts[0]
+    # 4. Strip ONLY the series' actual quote suffix (never stripping USD from FEUSD/FDUSD on USDC/USDT series!)
+    for q in eff_quotes:
+        if q and cleaned.endswith(q) and len(cleaned) > len(q):
+            return cleaned[: -len(q)]
+    return cleaned
 
 
 def granularity_to_ms(granularity: str) -> int:
@@ -172,9 +188,20 @@ def detect_gaps(
     granularity: str,
     range_start_utc: str,
     range_end_utc: str,
+    expected_step_hours: Optional[int] = None,
+    settlement_interval_hours: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Identify exact missing aligned bar intervals inside [range_start_utc, range_end_utc)."""
-    step_ms = granularity_to_ms(granularity)
+    """Identify exact missing aligned bar/settlement intervals inside [range_start_utc, range_end_utc)."""
+    base_step_ms = granularity_to_ms(granularity)
+    eff_hours = expected_step_hours if expected_step_hours is not None else settlement_interval_hours
+    if eff_hours is not None:
+        if not isinstance(eff_hours, int) or isinstance(eff_hours, bool) or eff_hours < 1 or eff_hours > 24:
+            raise BackfillGateError("invalid_expected_step_hours", f"expected_step_hours must be an integer in [1, 24], got {eff_hours!r}")
+        step_ms = eff_hours * 3_600_000
+        if step_ms < base_step_ms or step_ms % base_step_ms != 0:
+            raise BackfillGateError("misaligned_expected_step_hours", f"expected_step_hours={eff_hours}h incompatible with granularity {granularity!r}")
+    else:
+        step_ms = base_step_ms
     start_ms = parse_strict_iso_utc_ms(range_start_utc, "rangeStartUtc")
     end_ms = parse_strict_iso_utc_ms(range_end_utc, "rangeEndUtc")
     if start_ms >= end_ms:
@@ -278,6 +305,7 @@ def validate_protected_window_boundary_projection(
     boundary_props: Any,
     expected_dataset_family: str,
     now_ms: Optional[int] = None,
+    allow_expired: bool = False,
 ) -> Dict[str, Any]:
     """Cryptographically and structurally verify ProtectedWindowBoundary projection (fail-closed)."""
     if now_ms is None:
@@ -318,7 +346,8 @@ def validate_protected_window_boundary_projection(
         raise BackfillGateError("invalid_boundary_timestamps", "boundaryGeneratedAt >= boundaryExpiresAt")
     if gen_ms > now_ms + MAX_BOUNDARY_CLOCK_SKEW_MS:
         raise BackfillGateError("future_boundary_generated_timestamp", "boundaryGeneratedAt is in the future")
-    if now_ms >= exp_ms:
+    is_expired = now_ms >= exp_ms
+    if is_expired and not allow_expired:
         raise BackfillGateError("expired_boundary_projection", f"Boundary projection expired at {props.get('boundaryExpiresAt')}")
 
     raw_win_json = props.get("protectedWindowsJson")
@@ -383,7 +412,73 @@ def validate_protected_window_boundary_projection(
     return {
         "datasetFamily": fam,
         "boundaryAuthorityProducer": producer,
+        "generatedMs": gen_ms,
+        "expiresMs": exp_ms,
+        "expired": is_expired,
         "windows": norm_windows,
+    }
+
+
+def resolve_protected_window_boundary_projections(
+    boundary_input: Any,
+    expected_dataset_family: str,
+    now_ms: Optional[int] = None,
+) -> Dict[str, Any]:
+    """Verify every ProtectedWindowBoundary row for expected_dataset_family (single dict or list of projections),
+    support clean rotation (newer active projection superseding older expired projection), block stale-projection
+    shadowing or corrupted rows fail-closed, and return the complete UNION of all active protected windows."""
+    if now_ms is None:
+        now_ms = int(round(dt.datetime.now(dt.timezone.utc).timestamp() * 1000))
+    if boundary_input is None:
+        raise BackfillGateError("missing_boundary_projection", "ProtectedWindowBoundary projection is missing")
+    rows: List[Any]
+    if isinstance(boundary_input, dict):
+        rows = [boundary_input]
+    elif isinstance(boundary_input, (list, tuple)):
+        rows = list(boundary_input)
+    else:
+        raise BackfillGateError("missing_boundary_projection", "ProtectedWindowBoundary projection must be a dict or list")
+    if not rows:
+        raise BackfillGateError("missing_boundary_projection", "ProtectedWindowBoundary projection list is empty")
+
+    active_valid: List[Dict[str, Any]] = []
+    expired_valid: List[Dict[str, Any]] = []
+    for item in rows:
+        # Structural/digest check runs FIRST on every row (even expired ones) so corrupted rows never pass!
+        verdict = validate_protected_window_boundary_projection(
+            item,
+            expected_dataset_family=expected_dataset_family,
+            now_ms=now_ms,
+            allow_expired=True,
+        )
+        if verdict["expired"]:
+            expired_valid.append(verdict)
+        else:
+            active_valid.append(verdict)
+
+    if not active_valid:
+        raise BackfillGateError("expired_boundary_projection", "All ProtectedWindowBoundary projections for datasetFamily are expired")
+
+    max_active_gen_ms = max(v["generatedMs"] for v in active_valid)
+    if any(ev["generatedMs"] >= max_active_gen_ms for ev in expired_valid):
+        raise BackfillGateError(
+            "expired_boundary_projection",
+            "Newer ProtectedWindowBoundary projection expired while stale older projection remains active",
+        )
+
+    seen_win_keys: set[str] = set()
+    unioned_windows: List[Dict[str, Any]] = []
+    for v in active_valid:
+        for w in v["windows"]:
+            w_key = f"{w['windowId']}|{w['role']}|{w['rangeFrom']}|{w['rangeTo']}|{w['purgeGapSeconds']}"
+            if w_key not in seen_win_keys:
+                seen_win_keys.add(w_key)
+                unioned_windows.append(w)
+
+    return {
+        "datasetFamily": expected_dataset_family.strip(),
+        "activeProjectionCount": len(active_valid),
+        "windows": unioned_windows,
     }
 
 
@@ -448,14 +543,18 @@ def select_safe_partitions(
     symbol: str,
     granularity: str,
     series_kind: str,
-    boundary_projection: Dict[str, Any],
+    boundary_projection: Any = None,
     purge_gap_seconds: int = DEFAULT_PURGE_GAP_SECONDS,
     now_ms: Optional[int] = None,
+    boundary_projections: Optional[Sequence[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """Resolve venue/symbol/granularity strictly against registered catalog metadata and gate every
-    candidate whole partition against ProtectedWindowBoundary BEFORE any HTTP request."""
+    candidate whole partition against ProtectedWindowBoundary union BEFORE any HTTP request."""
     if not isinstance(catalog_source, dict):
         raise BackfillGateError("missing_registered_catalog_source", "No registered HistoricalDataSource metadata provided")
+    src_status = str(catalog_source.get("status", "active") or "").strip().lower()
+    if src_status != "active":
+        raise BackfillGateError("inactive_historical_data_source", f"HistoricalDataSource status is {src_status!r}, expected 'active'")
 
     venue_norm = str(venue or "").strip().lower()
     gran_norm = str(granularity or "").strip().lower()
@@ -484,8 +583,9 @@ def select_safe_partitions(
         )
 
     dataset_family = str(catalog_source.get("datasetFamily") or "").strip()
-    verified_boundary = validate_protected_window_boundary_projection(
-        boundary_projection,
+    eff_boundary_input = boundary_projections if boundary_projections is not None else boundary_projection
+    verified_boundary = resolve_protected_window_boundary_projections(
+        eff_boundary_input,
         expected_dataset_family=dataset_family,
         now_ms=now_ms,
     )
@@ -506,9 +606,9 @@ def select_safe_partitions(
             f"No registered series for venue={venue_norm!r}, granularity={gran_norm!r}, seriesKind={kind_norm!r}",
         )
 
-    coin = normalize_symbol_to_coin(symbol, matched_series.get("quote"))
-    declared_symbols = matched_series.get("symbols") or matched_series.get("sampleSymbols") or []
-    if declared_symbols and coin not in {str(x).upper() for x in declared_symbols}:
+    exhaustive_symbols = matched_series.get("symbols") if isinstance(matched_series.get("symbols"), list) and len(matched_series.get("symbols")) > 0 else None
+    coin = normalize_symbol_to_coin(symbol, matched_series.get("quote"), exhaustive_symbols)
+    if exhaustive_symbols and coin not in {str(x).strip().upper() for x in exhaustive_symbols}:
         raise BackfillGateError(
             "unsupported_symbol_in_series",
             f"Coin {coin!r} (from {symbol!r}) is not listed in official {matched_series['seriesPath']} index",
@@ -650,12 +750,18 @@ def parse_and_validate_partition_bytes(
     if "datetime" not in col_names or "coin" not in col_names:
         raise BackfillGateError("missing_required_parquet_columns", f"Parquet columns {table.column_names} missing datetime/coin")
 
-    # Whole-file row timestamp safety scan: fail closed if ANY row in the downloaded file falls outside
-    # [partitionStartUtc, partitionEndUtc) or violates any protected window!
+    # Whole-file row timestamp safety scan: fail closed if all datetimes are null or ANY row in the
+    # downloaded file falls outside [partitionStartUtc, partitionEndUtc) or violates any protected window!
     dt_col = table.column("datetime").to_pylist()
     if dt_col:
-        min_ms = min(_arrow_ts_to_epoch_ms(x) for x in dt_col if x is not None)
-        max_ms = max(_arrow_ts_to_epoch_ms(x) for x in dt_col if x is not None)
+        non_null_ms = [_arrow_ts_to_epoch_ms(x) for x in dt_col if x is not None]
+        if not non_null_ms:
+            raise BackfillGateError(
+                "all_null_parquet_datetimes",
+                "Parquet partition contains rows but all datetime values are null",
+            )
+        min_ms = min(non_null_ms)
+        max_ms = max(non_null_ms)
         if min_ms < p_start_ms or max_ms >= p_end_ms:
             raise BackfillGateError(
                 "downloaded_row_outside_declared_partition_bounds",
@@ -816,22 +922,53 @@ def _bars_conflict(auth_bar: Dict[str, Any], cand_bar: Dict[str, Any], tol: floa
     return diffs
 
 
+def _infer_default_expected_step_hours(
+    catalog_source: Optional[Dict[str, Any]],
+    venue: str,
+    granularity: str,
+    series_kind: str,
+    explicit_step_hours: Optional[int],
+) -> Optional[int]:
+    if explicit_step_hours is not None:
+        return explicit_step_hours
+    if str(series_kind or "").strip().lower() != "funding" or str(granularity or "").strip().lower() != "1h":
+        return None
+    venue_norm = str(venue or "").strip().lower()
+    if isinstance(catalog_source, dict):
+        for s in (catalog_source.get("matchingSeries") or []):
+            s_v = str(s.get("venue") or "").strip().lower()
+            s_g = str(s.get("granularity") or "").strip().lower()
+            s_p = str(s.get("seriesPath") or "").strip()
+            s_k = str(s.get("seriesKind") or s_p.split("/")[0]).strip().lower()
+            if s_v == venue_norm and s_g == "1h" and s_k == "funding":
+                s_ih = s.get("settlementIntervalHours")
+                if isinstance(s_ih, int) and not isinstance(s_ih, bool) and 1 <= s_ih <= 24:
+                    return s_ih
+    # Per APILOT-FUNDING-SETTLEMENT-SPARSE-TIMESTAMPS: Binance/crypto funding/1h settles every 8h by default, Hyperliquid every 1h
+    if venue_norm in ("binance", "crypto"):
+        return 8
+    return 1
+
+
 def run_on_demand_backfill(
     authoritative_rows: Sequence[Dict[str, Any]],
     catalog_source: Dict[str, Any],
-    boundary_projection: Dict[str, Any],
-    venue: str,
-    symbol: str,
-    granularity: str,
-    range_start_utc: str,
-    range_end_utc: str,
-    staging_dir: Path,
+    boundary_projection: Any = None,
+    venue: str = "",
+    symbol: str = "",
+    granularity: str = "1h",
+    range_start_utc: str = "",
+    range_end_utc: str = "",
+    staging_dir: Path = Path("/tmp"),
     series_kind: str = "kline",
     purge_gap_seconds: int = DEFAULT_PURGE_GAP_SECONDS,
     simulated_gap: bool = False,
     http_fetcher: Optional[Callable[[str], bytes]] = None,
     use_disk_partition_cache: bool = False,
     now_ms: Optional[int] = None,
+    boundary_projections: Optional[Sequence[Dict[str, Any]]] = None,
+    expected_step_hours: Optional[int] = None,
+    settlement_interval_hours: Optional[int] = None,
 ) -> Dict[str, Any]:
     """End-to-end governed on-demand gap detection, partition boundary gate, download, validation,
     conflict-preserving merge, and idempotent /tmp staging."""
@@ -847,12 +984,20 @@ def run_on_demand_backfill(
 
     try:
         safe_staging_dir = assert_temp_staging_dir_outside_repo(Path(staging_dir))
+        eff_step_hours = _infer_default_expected_step_hours(
+            catalog_source=catalog_source,
+            venue=venue,
+            granularity=granularity,
+            series_kind=series_kind,
+            explicit_step_hours=expected_step_hours if expected_step_hours is not None else settlement_interval_hours,
+        )
         # Step 1: Detect gaps in authoritative series
         gap_report_before = detect_gaps(
             authoritative_rows=authoritative_rows,
             granularity=granularity,
             range_start_utc=range_start_utc,
             range_end_utc=range_end_utc,
+            expected_step_hours=eff_step_hours,
         )
 
         # Normalize authoritative rows inside requested window (preserving authoritative values verbatim!)
@@ -906,6 +1051,7 @@ def run_on_demand_backfill(
             granularity=granularity,
             series_kind=series_kind,
             boundary_projection=boundary_projection,
+            boundary_projections=boundary_projections,
             purge_gap_seconds=purge_gap_seconds,
             now_ms=now_ms,
         )
@@ -995,6 +1141,7 @@ def run_on_demand_backfill(
             granularity=granularity,
             range_start_utc=range_start_utc,
             range_end_utc=range_end_utc,
+            expected_step_hours=eff_step_hours,
         )
         remaining_gaps = [
             {
@@ -1122,11 +1269,17 @@ def run_on_demand_backfill(
 def _cli_main() -> int:
     parser = argparse.ArgumentParser(description="Governed AlphaPilot On-Demand Historical Backfill CLI")
     parser.add_argument("--request-json", required=True, help="Path to JSON request file in /tmp")
+    parser.add_argument("--boundary-projections-json", required=False, help="Optional path to JSON array of all ProtectedWindowBoundary rows")
     parser.add_argument("--output-json", required=True, help="Path to JSON result file in /tmp")
     args = parser.parse_args()
 
     req = json.loads(Path(args.request_json).read_text(encoding="utf-8"))
     local_fixture_map: Dict[str, str] = req.get("localFixtureUriMap") or {}
+    cli_boundaries = None
+    if args.boundary_projections_json:
+        cli_boundaries = json.loads(Path(args.boundary_projections_json).read_text(encoding="utf-8"))
+    elif req.get("boundaryProjections") is not None:
+        cli_boundaries = req.get("boundaryProjections")
 
     def cli_fetcher(url: str) -> bytes:
         if url in local_fixture_map:
@@ -1138,7 +1291,8 @@ def _cli_main() -> int:
     res = run_on_demand_backfill(
         authoritative_rows=req["authoritativeRows"],
         catalog_source=req["catalogSource"],
-        boundary_projection=req["boundaryProjection"],
+        boundary_projection=req.get("boundaryProjection"),
+        boundary_projections=cli_boundaries,
         venue=req["venue"],
         symbol=req["symbol"],
         granularity=req["granularity"],
@@ -1147,6 +1301,8 @@ def _cli_main() -> int:
         staging_dir=Path(req["stagingDir"]),
         series_kind=req.get("seriesKind", "kline"),
         purge_gap_seconds=int(req.get("purgeGapSeconds", DEFAULT_PURGE_GAP_SECONDS)),
+        expected_step_hours=req.get("expectedStepHours"),
+        settlement_interval_hours=req.get("settlementIntervalHours"),
         simulated_gap=bool(req.get("simulatedGap", False)),
         http_fetcher=cli_fetcher,
         use_disk_partition_cache=bool(req.get("useDiskPartitionCache", False)),

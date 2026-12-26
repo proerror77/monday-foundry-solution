@@ -674,6 +674,7 @@ export const ANALYTICS_AND_DECISION_FUNCTIONS = [
         granularity: { type: 'string', minLength: 1, maxLength: 40 },
         seriesKind: { type: 'string', minLength: 1, maxLength: 80 },
         datasetFamily: text,
+        status: { type: 'string', enum: ['active', 'quarantined', 'deprecated'] },
         includeBackfillReceipts: { type: 'boolean' },
       },
     },

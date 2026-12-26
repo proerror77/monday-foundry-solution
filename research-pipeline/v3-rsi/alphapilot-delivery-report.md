@@ -1,13 +1,13 @@
 # AlphaPilot Historical Data Source Integration, `MondayV3` Registration & Governed On-Demand Backfill — Delivery Report
 
-## 1. Branch, Base & Complete Isolation from PR #151 / Item #212
+## 1. Branch, Base & Clean Rebase onto `origin/main` (PR #151 Preserved 100%)
 - **Repository:** `proerror77/monday-foundry-solution`
 - **Branch:** `feat/v3-alphapilot-historical-source-backfill` (pushed ONLY to `origin`; **NO PR created, NO merge, NO live deploy, NO live `MondayV3` mutations**)
-- **Exact Base (`origin/main` & `git merge-base origin/main HEAD`):** `848598a996ccd7b863bbca06b51c13620575d12f`
-- **Isolation Proof:** Fresh isolated worktree branched directly from `origin/main` (`848598a9`). Zero touches to PR #151 (`feat/v3-p2-r28-factor-assets`). Zero raw downloaded market files (`.parquet`, `.csv`, `.zip`, `.npz`, `.gz`) or `__pycache__` committed to git.
+- **Exact Base (`origin/main` & `git merge-base origin/main HEAD`):** `7bc21e0b3766dfabad87dff95f0656f561433ba7`
+- **Merge & Isolation Proof:** Cleanly rebased onto `origin/main @ 7bc21e0b3766dfabad87dff95f0656f561433ba7` preserving 100% of `MondayV3` P2 (`Factor`, `FactorVersion`, all P2 handlers/guards/queries/tests) alongside `HistoricalDataSource` (`37` `objectTypes`, `87` bounded `linkTypes`, `31` `objectViews`, `0` merge conflicts with `origin/main`). Zero raw downloaded market files (`.parquet`, `.csv`, `.zip`, `.npz`, `.gz`) or `__pycache__` committed to git.
 - **Rebuilt `MondayV3` Package Digests (`solution-v3/package/manifest.json`):**
-  - `definitionDigest`: `efc17dcbaac51f6f01c4927235c0269bed3a96a74fbb2f9f174d538d09f9d55c`
-  - `implementation.mjs` SHA-256: `fdc18efed766470b444d692214d07d890257a30baa29d5463c134199d0ee618e` (`0` external imports, `0` external network/file I/O, `0` unbounded relations)
+  - `definitionDigest`: `11af44a474221d45ba19a71042b3edc6da7601185537358d3646ca181e57cc11`
+  - `implementation.mjs` SHA-256: `e93cfcaeaacaedd7500a41c8a4b42312d1ae12b0c252590d3147c9404a914f32` (`0` external imports, `0` external network/file I/O, `0` unbounded relations)
 
 ---
 
@@ -17,7 +17,7 @@ All primary sources were fetched and audited read-only into `/tmp` (outside git)
 
 | Primary Source | Exact URL | Audited Fact |
 | --- | --- | --- |
-| Official Index | `https://data.alphapilot.tech/index.json` | Fetched `2026-12-26T03:54:40.481Z`; `3,988,291` bytes; SHA-256 `1e18e8ddfa34ab42b69e54af46bfda0520421c2cd6e0ebf9fbdfac66536cb377` (earlier audit snapshot `2026-12-26T03:22:38Z` SHA-256 `6e723643a831265905ed0dc9e3b839babbf0d213a097fe92d5dbd1039668ff3e`) |
+| Official Index | `https://data.alphapilot.tech/index.json` | Fetched `2026-12-26T05:25:02.908Z`; `3,988,291` bytes; SHA-256 `af898aae9d1caf3ef4e492fdd552761a72de4389adf9935d116e5499c05205c1` |
 | Official Data Page | `https://www.alphapilot.tech/data` | Documents CDN static Parquet distribution (`https://data.alphapilot.tech/{series_or_table}/{period}.parquet`) |
 | Official Repository | `https://github.com/AlphaPilotHQ/apilot` | License: **`Apache-2.0`** (`LICENSE`); audited `DATA_KNOWN_ISSUES.zh-CN.md`, `DATA_CHANGELOG.md` (latest revision `2026-12-26`), `SOURCE_ERRORS.zh-CN.md`, and `docs/reference.md` |
 
@@ -53,22 +53,24 @@ All primary sources were fetched and audited read-only into `/tmp` (outside git)
 ## 4. `MondayV3` Historical Data Source Catalog, Ownership Matrix & P0/P1 Guards
 
 ### Governed Object & Ownership Matrix
-- **Object Type:** `HistoricalDataSource` (`Research` domain, primary key `sourceId`, `bitemporal: true`, `classificationProperty: 'markings'`, implements `EvidenceBacked` & `Reviewable`, **zero unbounded relations**; raw market rows/blobs are never stored in Ontology).
+- **Object Type:** `HistoricalDataSource` (`Research` domain, primary key `sourceId`, `bitemporal: true`, governance-unmarked while all guards/queries filter marked `ValidationSplit` rows strictly via `UNMARKED_SQL_FILTER_GUARD`, append-only PIT `catalogHistoryJson`, implements `EvidenceBacked` & `Reviewable`, **zero unbounded relations**; raw market rows/blobs are never stored in Ontology).
 
 | Object Type | Primary Key | Registered ID (AlphaPilot) | Single Catalog Writer | Backfill Receipt Writers | Authorized Readers | Denied Principals (`403`) |
 | --- | --- | --- | --- | --- | --- | --- |
-| `HistoricalDataSource` | `sourceId` | `gov:hist-src:alphapilot` | `operator` (`RegisterHistoricalDataSource`) | `research-agent`, `operator` (`RecordHistoricalBackfillReceipt`) | `research-agent`, `independent-evaluator`, `operator` (`QueryHistoricalDataSources`) | `market-intelligence-agent`, `trading-operations-agent`, unauthenticated/other roles |
+| `HistoricalDataSource` | `sourceId` | `gov:hist-src:alphapilot` | `operator` (`RegisterHistoricalDataSource`) | `research-agent`, `operator` (`RecordHistoricalBackfillReceipt`) | `research-agent`, `independent-evaluator`, `operator` (`QueryHistoricalDataSources`) | `market-intelligence-agent`, `trading-operations-agent`, `portfolio-risk-agent`, `strategy-deployment-agent`, unauthenticated/other roles |
 
 ### Enforced Guards & Query Invariants
 - **`CanRegisterHistoricalDataSource` / `RegisterHistoricalDataSource`:**
-  - Single-writer `operator` RBAC in both `solution-v3/policies/roles.json` and `solution-v3/handlers/guards.mjs` (`research-agent` rejected `403`).
-  - Validates HTTPS `indexUrl`/`docsUrl`/`repositoryUrl`, 64-hex `indexSha256`, ISO-8601 UTC `coverageStartUtc <= coverageEndUtc`, `knownAt`/`createdAt`, disjoint `supportedVenues` vs `excludedVenues` (`bybit` explicitly excluded), `supportedSeriesJson`, `partitioningSpecJson` (`crossMarketSubstitutionAllowed === false`), and non-empty `knownIssuesJson`.
-  - Uses `UNMARKED_SQL_FILTER_GUARD` single-PK lookup (`0` marked-row scans -> zero MAC taint on unmarked writes) and replay-idempotent digest checking (`0` redundant mutations on identical replay).
+  - Single-writer `operator` RBAC in both `solution-v3/policies/roles.json` and `solution-v3/handlers/guards.mjs` (rejecting omitted `principal`, arbitrary 64-hex `principal.role`, and non-operator principals `403`).
+  - Validates HTTPS `indexUrl`/`docsUrl`/`repositoryUrl`, 64-hex `indexSha256`, causal ISO-8601 UTC `coverageStartUtc <= coverageEndUtc <= knownAt`, `createdAt <= knownAt` (zero slack), `upstreamUpdatedAt <= knownAt`, per-series `coverageEndUtc <= knownAt` & `syncedUntilUtc <= knownAt`, strict monotonic `knownAt > existing.knownAt` on non-identical updates (with append-only `catalogHistoryJson` preserving all prior PIT snapshots), disjoint `supportedVenues` vs `excludedVenues` (`bybit` explicitly excluded), closed JSON key allowlists + byte/depth/array bounds across `supportedSeriesJson` (`<= 65536`), `partitioningSpecJson` (`<= 16384`, `crossMarketSubstitutionAllowed === false`, `forbidMixedProtectedBundle === true`), and `knownIssuesJson` (`<= 65536`).
+  - Uses `UNMARKED_SQL_FILTER_GUARD` (`0` marked-row scans -> zero MAC taint on unmarked writes) and replay-idempotent digest checking (`0` redundant mutations on identical replay).
 - **`CanRecordHistoricalBackfillReceipt` / `RecordHistoricalBackfillReceipt`:**
-  - Validates active unexpired `ProtectedWindowBoundary` projection for the source's `datasetFamily` (`monday.alphapilot_historical.v1`) against current wall-clock time (`expired`/`revoked`/`missing` -> fail closed `409`).
-  - Enforces **whole-partition `[partitionStartUtc, partitionEndUtc]` non-overlap** with every active protected window (`[windowStartUtc - purgeGapSeconds, windowEndUtc + purgeGapSeconds]`), rejects `excludedVenues` (`bybit`) and unindexed series/periods, requires `preservedAuthoritativeCount === conflictCount`, and stores bounded provenance receipts (capped at 50, replay-idempotent by `receiptId` + `receiptDigest`).
+  - Validates active unexpired `ProtectedWindowBoundary` projections (unioning multiple projections and enforcing rotation/stale-shadowing integrity) for the source's `datasetFamily` (`monday.alphapilot_historical.v1`) against current wall-clock time (`expired`/`corrupted`/`missing` -> fail closed `409`).
+  - Strictly binds `partitionUnit` (`'month'` vs `'year'`, rejecting `'none'`), `matchedSeries.periods.includes(partitionPeriod)`, exact template-derived `sourceUri === expectedUri`, causal `recordedAt >= max(partitionEndUtc, gapEndUtc, source.createdAt)`, in-partition `conflictTimestampsJson`, and closed `{ startUtc, endUtc, missingSlots }` `remainingGapsJson` inside `[gapStartUtc, gapEndUtc]`.
+  - Includes normalized `recordedAt` inside `receiptDigest`, rejects conflicting same-`receiptId` replays in the guard with **`409`** (never `500`), returns `200` no-op with `0` revision drift on exact replay, and enforces a hard fail-closed capacity bound (`MAX_BACKFILL_RECEIPTS = 64` -> `409`, zero silent eviction of historical receipts).
 - **`QueryHistoricalDataSources`:**
-  - Mandatory explicit PIT `asOf` (rejects `undefined`, `null`, `""`, or malformed timestamps), filters strictly on unmarked rows (`UNMARKED_SQL_FILTER_GUARD`) with `knownAt <= asOf`, supports filtering by `sourceId`, `sourceSlug`, `status`, `venue`, `symbol`, `granularity`, `seriesKind`, and guarantees raw JSON bit-for-bit invariance across principals and under restricted/future row injections.
+  - Enforces least-privilege reader RBAC (`operator`, `research-agent`, `independent-evaluator` ONLY; `market-intelligence-agent`, `trading-operations-agent`, `portfolio-risk-agent`, and `strategy-deployment-agent` receive `403`).
+  - Mandatory explicit PIT `asOf` (rejects `undefined`, `null`, `""`, or malformed timestamps), reconstructs source metadata and `status` (`active` / `quarantined` / `deprecated`) strictly from the latest snapshot in `catalogHistoryJson` with `knownAt <= asOf`, enforces exhaustive symbol membership only when complete `symbols` is present (preserving `USD`-suffixed coins like `FEUSD`/`FDUSD` and compound perp symbols like `BTCUSDT-PERP`/`BTC_USDT`), and guarantees raw JSON bit-for-bit invariance across principals and under restricted/future injections.
 
 ---
 
@@ -80,7 +82,7 @@ Full machine-readable proof artifact: `research-pipeline/v3-rsi/alphapilot-real-
 - **Selected Real Partition:** `kline/1h/binance` period **`2026-07`** (`[2026-07-01T00:00:00.000Z, 2026-08-01T00:00:00.000Z)` — full **31-day margin** prior to earliest Monday protected window `2026-09-01T00:00:00.000Z`).
 - **`sourceUri`:** `https://data.alphapilot.tech/kline/1h/binance/2026-07.parquet` (`13,731,013` bytes)
 - **`partitionSha256`:** `3c082ee435e89fc293d5f4a48759f9877cb87162c2b0b857363adaa4674b864b`
-- **`indexSha256` / `changelogRevision`:** `1e18e8ddfa34ab42b69e54af46bfda0520421c2cd6e0ebf9fbdfac66536cb377` / `2026-12-26`
+- **`indexSha256` / `changelogRevision`:** `af898aae9d1caf3ef4e492fdd552761a72de4389adf9935d116e5499c05205c1` / `2026-12-26`
 - **Simulated Gap & Authoritative Conflict Setup (`simulatedGap: true`):**
   - Slice `[2026-07-10T00:00:00.000Z, 2026-07-11T00:00:00.000Z)` (`BTCUSDT`, `1h`, 24 expected slots) seeded from real July 2026 bars with **8 bars removed** (`[2026-07-10T06:00:00.000Z .. 2026-07-10T14:00:00.000Z)`) and **1 authoritative anchor bar** at `2026-07-10T02:00:00.000Z` shifted by `+0.50 USDT` (`63935.5` vs upstream `63935.0`).
 - **Before Backfill:** `presentAuthoritativeSlots = 16`, `missingSlotCount = 8`, `detectedGaps = [{ startUtc: "2026-07-10T06:00:00.000Z", endUtc: "2026-07-10T14:00:00.000Z", missingSlots: 8 }]`.
@@ -88,7 +90,7 @@ Full machine-readable proof artifact: `research-pipeline/v3-rsi/alphapilot-real-
   - `httpRequestsSent = 1`, `filledSlotCount = 8`, `mergedSeriesLength = 24`, `remainingGaps = []`, `quarantinedAnomalyCount = 0`.
   - **Authoritative Conflict Preserved Untouched:** `conflictCount = 1`, `preservedAuthoritativeCount = 1`; bar `2026-07-10T02:00:00.000Z` kept `close = 63935.5` (upstream `63935.0` logged as conflict and never overwritten).
   - **`stagedOutputSha256`:** `9766bf716632df72ccbaf03901034c5eb1d93f3b52c412a38f70d44f3e0be715`
-  - **`MondayV3` Provenance Receipt ID:** `gov:bf-rcpt:alphapilot:binance:btc:1h:2026-07:4d46afbe2961` (`receiptDigest: 720f87797bd334e01c6c66d09641b0785fd41f669afc2279fae78caae2d24532`, ontology revision = `2`).
+  - **`MondayV3` Provenance Receipt ID:** `gov:bf-rcpt:alphapilot:binance:btc:1h:2026-07:4d46afbe2961` (`receiptDigest: 0b57817f5ac23d7ab26d5c3931cc8bbc597a3e8a6c80988df59db878c94a27f2`, ontology revision = `2`).
 - **Idempotent Re-Run (Run #2 & Already-Filled No-Op Run #3):**
   - Run #2 with identical simulated gap + warm `/tmp` staging cache: `httpRequestsSent = 0`, identical `stagedOutputSha256`, zero duplicate rows, **zero ontology revision drift (`revision: 2 -> 2`)**.
   - Run #3 against the already-filled 24-bar series: `detectedGaps = []`, `httpRequestsSent = 0`, `noop = true`.
@@ -113,11 +115,12 @@ All automated checks run 100% offline-deterministically without live external in
 
 | Suite | Command | Exact Verified Output |
 | --- | --- | --- |
-| Package Build & Stale Check | `npm run build && npm run build -- --check` | Exit `0` (`0` stale artifacts; `definitionDigest: efc17dcbaac51f6f01c4927235c0269bed3a96a74fbb2f9f174d538d09f9d55c`, `implementation.mjs` SHA-256 `fdc18efed766470b444d692214d07d890257a30baa29d5463c134199d0ee618e`, `0` external imports / `0` external I/O) |
-| Full Node Unit Suite | `PYTHONDONTWRITEBYTECODE=1 npm test` | Exit `0` (`tests 501, pass 498, skipped 3, fail 0`) |
-| Offline Python Unit Suite | `PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s research-pipeline/v3-rsi -p 'test_*.py' -v` | Exit `0` (`Ran 16 tests in 0.665s — OK`, `0` `__pycache__`) |
-| Isolated Docker `MondayV3` E2E | `PYTHONDONTWRITEBYTECODE=1 node --test solution-v3/tests/v3-runtime.e2e.mjs` | Exit `0` (`tests 8, pass 8, fail 0`) |
-| Live Real `2026-07` Partition Proof | `PYTHONDONTWRITEBYTECODE=1 node research-pipeline/v3-rsi/alphapilot-real-backfill-driver.mjs` | Exit `0` (wrote `research-pipeline/v3-rsi/alphapilot-real-backfill-proof.json`, `/tmp` raw Parquet & throwaway Compose stack cleaned up) |
+| Package Build & Stale Check | `npm run build && npm run build -- --check` | Exit `0` (`0` stale artifacts; `definitionDigest: 11af44a474221d45ba19a71042b3edc6da7601185537358d3646ca181e57cc11`, `implementation.mjs` SHA-256 `e93cfcaeaacaedd7500a41c8a4b42312d1ae12b0c252590d3147c9404a914f32`, `37` `objectTypes`, `87` `linkTypes`, `31` `objectViews`, `0` external imports / `0` external I/O) |
+| Full Node Unit Suite | `PYTHONDONTWRITEBYTECODE=1 npm test` | Exit `0` (`tests 505, pass 502, skipped 3, fail 0`) |
+| Offline Python Unit Suite | `PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s research-pipeline/v3-rsi -p 'test_*.py' -v` | Exit `0` (`Ran 40 tests in 26.669s — OK`, `0` `__pycache__`) |
+| Funding Restatement Dry-Run | `node research-pipeline/v3-rsi/restate_funding_v35_reports.mjs --dry-run` | Exit `0` |
+| Isolated Docker `MondayV3` E2E | `PYTHONDONTWRITEBYTECODE=1 node --test solution-v3/tests/v3-runtime.e2e.mjs` | Exit `0` (`tests 9, pass 9, fail 0`) |
+| Live Real `2026-07` Partition Proof | `PYTHONDONTWRITEBYTECODE=1 node research-pipeline/v3-rsi/alphapilot-real-backfill-driver.mjs` | Exit `0` (wrote `research-pipeline/v3-rsi/alphapilot-real-backfill-proof.json` with complete official `symbols` in `proposedPostRolloutRegistration`, `/tmp` raw Parquet & throwaway Compose stack cleaned up) |
 
 ```bash
 # 1. Rebuild & verify zero stale package artifacts / zero external imports or I/O in implementation.mjs
@@ -143,3 +146,18 @@ PYTHONDONTWRITEBYTECODE=1 node research-pipeline/v3-rsi/alphapilot-real-backfill
 1. **Bybit Historical Gaps Remain Out-of-Scope for AlphaPilot:** Because AlphaPilot's official `index.json` has zero Bybit series (`bybitPresentInOfficialIndex: false`) and cross-market substitution is strictly forbidden, any Bybit historical gap must continue to be sourced from Monday's native Bybit collector (`funding_lake` / `market_data_lake`), never from AlphaPilot.
 2. **Whole-Partition Purge Rejection for `2026-08` Monthly & `2026` Yearly Files:** Because `kline/1h/*` is partitioned monthly and `2026-08.parquet` spans `[2026-08-01T00:00:00Z, 2026-09-01T00:00:00Z)` (0s distance to `2026-09-01T00:00:00Z`, inside the `24h` purge margin), and `kline/1d/*` is partitioned yearly (`2026.parquet` mixes Jan–Aug with protected Sep–Dec), the whole-partition pre-download gate refuses both `2026-08` monthly and `2026` yearly files with `0` HTTP requests. Monthly partitions `<= 2026-07` (`>= 31` days clear of `2026-09-01T00:00:00Z`) are eligible.
 3. **Live `MondayV3` Rollout Pending Owner / `Mike-1-1` Gate:** No live schema deploy or live write was executed against `monday-control-plane-gcp`; live registration requires rolling out this branch's `MondayV3` package first and then executing the proposed `RegisterHistoricalDataSource` + `RegisterProtectedWindowBoundary` actions under `operator` governance.
+
+---
+
+## 8. Round-1 Adversarial Review Remediation Summary (`2 P0 + 5 P1 + 3 P2`)
+
+| Finding | Fix Summary | Executable Regression Coverage |
+| --- | --- | --- |
+| **`P0-1`** | Added append-only PIT `catalogHistoryJson` on `HistoricalDataSource`; enforced `createdAt <= knownAt`, `upstreamUpdatedAt <= knownAt`, `coverageEndUtc <= knownAt`, per-series `coverageEndUtc/syncedUntilUtc <= knownAt`, and strict `knownAt > existing.knownAt` on non-identical updates; `QueryHistoricalDataSources` reconstructs source state & `status` strictly at `asOf`. | Unit (`handlers-and-runtime-v3.test.mjs`) & Live Docker (`v3-runtime.e2e.mjs`) Subcases 1/2/3 (`409` on backdated/same-ts update; `asOf = T_REG` retains `H1` & `active` after `T_UPD` refresh and `T_DEP` deprecation). |
+| **`P0-2`** | Paginated ALL unmarked `ValidationSplit` `boundary_projection` rows in `consumeHistoricalSeriesWithBackfill`, validated via `resolveDatasetBoundaryProjection` in JS first, and passed all projections to `alphapilot_backfill.py` (`resolve_protected_window_boundary_projections`) to enforce the full union & rotation rules before any HTTP request. | Python (`test_alphapilot_backfill.py`) & Live Docker (`v3-runtime.e2e.mjs`): 2nd active boundary protecting `2026-07` blocks with `httpRequestsSent === 0`; older expired + newer rotated active succeeds; newer expired shadowing fails closed (`0` HTTP). |
+| **`P1-1`** | Bound `partitionUnit` (`month` vs `year`, rejecting `none`), `matchedSeries.periods.includes(period)`, exact template `sourceUri === expectedUri`, `recordedAt >= max(partitionEndUtc, gapEndUtc, source.createdAt)`, in-partition `conflictTimestampsJson`, and closed in-gap `remainingGapsJson` in `CanRecordHistoricalBackfillReceipt`. | Unit & Live Docker: all 3 forged receipts (`2026-12.parquet` URI, fake `2026-07` on yearly `kline/1d/binance`, backdated `2020-01-01` + Dec `remainingGaps`) rejected `409`. |
+| **`P1-2`** | Included normalized `recordedAt` in `receiptDigest` and moved replay-conflict + `MAX_BACKFILL_RECEIPTS = 64` capacity check into `CanRecordHistoricalBackfillReceipt` (`409`, never `500`, zero silent eviction). | Unit & Live Docker: mutated `filledSlotCount` or `recordedAt` -> `409`; exact replay -> `200` with `0` revision bump; 65th distinct receipt -> `409` leaving receipt #1 intact at early `asOf`. |
+| **`P1-3`** | Emitted complete official `symbols` lists (`684` Binance coins, `34,321` chars `< 64 KB`) in `proposedPostRolloutRegistration.proposedPayload`; enforced exhaustive symbol filtering only when `symbols` is present; fixed `FEUSD`/`FDUSD`/`BTCUSDT-PERP`/`BTC_USDT` normalization. | Python, Unit, & Live Driver: `LINKUSDT`, `ADAUSDT`, `FEUSD` (`hyperliquid-spot`), `FDUSD`, `BTCUSDT-PERP`, `BTC_USDT`, `1000PEPEUSDT` all resolve cleanly. |
+| **`P1-4`** | Enforced documented reader RBAC (`operator`, `research-agent`, `independent-evaluator`) in `QueryHistoricalDataSources` (`403` for `portfolio-risk-agent` & `strategy-deployment-agent`); removed omitted-`principal` and 64-hex `principal.role` bypasses in both write guards. | Unit & Live Docker: all 4 unauthorized reader roles get `403`; omitted `principal` and arbitrary 64-hex `principal.role` return `false`. |
+| **`P1-5`** | Enforced `crossMarketSubstitutionAllowed === false`, string byte caps (`65536`/`16384`), closed key allowlists, forbidden raw-data key scan, and depth/array bounds in `CanRegisterHistoricalDataSource`; pre-filtered null Parquet `datetime`s to raise `BackfillGateError("all_null_parquet_datetimes")`. | Unit (`crossMarketSubstitutionAllowed: true` & inline `bars`/`rows` rejected) & Python (`test_p1_5_all_null_datetime_parquet_fails_closed_without_value_error`). |
+| **`P2-1..3`** | Rebased cleanly onto `origin/main @ 7bc21e0b3766dfabad87dff95f0656f561433ba7` (`37` `objectTypes`, `87` `linkTypes`, `31` `objectViews`); aligned report/catalog constants; added sparse `8h` settlement interval support to `detect_gaps` for `funding/1h/binance`. | `git merge-base origin/main HEAD == 7bc21e0b...`; `test_p2_3_sparse_8h_binance_funding_backfills_cleanly_with_zero_fake_hourly_gaps` (`0` fake hourly gaps). |
