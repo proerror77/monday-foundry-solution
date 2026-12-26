@@ -7,6 +7,7 @@ import { sha256Canonical } from '../research-pipeline/paper_engine/nba_oag_resea
 import {
   NBA_SHOCK_ALL_DIRECTIVES,
   SHOCK_DISCOVERY_STUDY_ID,
+  SHOCK_FALSIFICATION_DIRECTIVE_ID,
   SHOCK_TAPE_SCHEMA,
   syncShockTapeToMondayV3,
   verifyAndSummarizeShockTape,
@@ -171,7 +172,38 @@ test('syncShockTapeToMondayV3 emits falsification directive only when >=20 actio
     assert.equal(dry.summary.evaluation_status, 'falsified_negative_180s_markout');
     assert.equal(dry.summary.falsified, true);
     assert.deepEqual(dry.studyPayload.addressedDirectiveRefs, [...NBA_SHOCK_ALL_DIRECTIVES]);
-    assert.ok(dry.falsificationDirective?.directiveId.startsWith('gov:dir:nba-subsecond-shock-falsified-'));
+    assert.equal(dry.falsificationDirective?.directiveId, SHOCK_FALSIFICATION_DIRECTIVE_ID);
+    assert.ok(dry.evaluationReportRow?.key.startsWith('src:eval:nba-subsecond-shock:'));
+
+    // Duplicate +180s markout records for a single parent event must NOT inflate independent n to >=20
+    const dupPath = join(dir, 'dup_single_parent.jsonl');
+    const dupEvents = [
+      { recorded_utc_ms: baseMs, record_type: 'session_start', payload: { session_id: 's-dup' } },
+      {
+        recorded_utc_ms: baseMs + 1000,
+        record_type: 'cross_venue_shock',
+        payload: { event_id: 'shock:single-parent:LAL:1', verdict: 'actionable_shadow_snipe' },
+      },
+    ];
+    for (let i = 0; i < 25; i += 1) {
+      dupEvents.push({
+        recorded_utc_ms: baseMs + 200_000 + i * 100,
+        record_type: 'markout_sample',
+        payload: {
+          parent_event_id: 'shock:single-parent:LAL:1',
+          horizon_secs: 180,
+          poly_quote_fresh: true,
+          kalshi_quote_fresh: true,
+          net_markout_bps_vs_poly_mid: -200,
+          gross_markout_bps_vs_kalshi: -50,
+        },
+      });
+    }
+    writeFileSync(dupPath, buildSignedTapeLines(dupEvents), 'utf8');
+    const dupSummary = verifyAndSummarizeShockTape(dupPath);
+    assert.equal(dupSummary.horizons['180s'].actionable_samples, 1);
+    assert.equal(dupSummary.evaluation_status, 'observing_accumulating_samples');
+    assert.equal(dupSummary.falsified, null);
 
     const calls = [];
     const mockFetch = async (url, init) => {
@@ -179,6 +211,9 @@ test('syncShockTapeToMondayV3 emits falsification directive only when >=20 actio
       calls.push({ url, body });
       if (url.endsWith('/ontology/query')) {
         return new Response(JSON.stringify({ items: [] }), { status: 200 });
+      }
+      if (url.endsWith('/ontology/services/submit_stream_batch')) {
+        return new Response(JSON.stringify({ id: 'tx-eval-1', state: 'applied' }), { status: 200 });
       }
       if (url.endsWith('/ontology/actions')) {
         return new Response(JSON.stringify({ ok: true, action: body.action }), { status: 200 });
@@ -202,9 +237,14 @@ test('syncShockTapeToMondayV3 emits falsification directive only when >=20 actio
     assert.equal(live.ok, true);
     assert.equal(live.studyId, SHOCK_DISCOVERY_STUDY_ID);
     assert.equal(live.studyAction, 'created');
+    assert.equal(live.evaluationReportAction, 'submitted');
     assert.equal(live.directiveAction, 'created');
     const actionsCalled = calls.filter((c) => c.url.endsWith('/ontology/actions')).map((c) => c.body.action);
     assert.deepEqual(actionsCalled, ['CreateStudy', 'CreateLearningDirective', 'RelateV3DomainRecords']);
+    const batchesSubmitted = calls
+      .filter((c) => c.url.endsWith('/ontology/services/submit_stream_batch'))
+      .map((c) => c.body.source);
+    assert.deepEqual(batchesSubmitted, ['EvaluationReportSource']);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

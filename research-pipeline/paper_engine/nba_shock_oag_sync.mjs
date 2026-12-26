@@ -14,6 +14,7 @@ import { sha256Canonical, validateFoundryBaseUrl } from './nba_oag_research_sync
 export const SHOCK_TAPE_SCHEMA = 'monday.nba_subsecond_shock_tape.v1';
 export const SHOCK_OAG_SUMMARY_SCHEMA = 'monday.nba_shock_oag_summary.v1';
 export const SHOCK_DISCOVERY_STUDY_ID = 'gov:study:nba-subsecond-shock-discovery-2026q4';
+export const SHOCK_FALSIFICATION_DIRECTIVE_ID = 'gov:dir:nba-subsecond-shock-taker-falsified';
 
 export const NBA_SHOCK_ALL_DIRECTIVES = Object.freeze([
   'gov:dir:polymarket-v2-taker-fee-dominates-quiet-1c-nba-spread',
@@ -142,6 +143,8 @@ export function verifyAndSummarizeShockTape(tapePath) {
           totalSamples: 0,
           freshPolySamples: 0,
           freshKalshiSamples: 0,
+          seenPolyParents: new Set(),
+          seenKalshiParents: new Set(),
           allNetPolyBps: [],
           actionableNetPolyBps: [],
           allGrossKalshiBps: [],
@@ -149,16 +152,25 @@ export function verifyAndSummarizeShockTape(tapePath) {
       }
       const bucket = markoutsByHorizon.get(h);
       bucket.totalSamples += 1;
+      const parentId = typeof p.parent_event_id === 'string' && p.parent_event_id.trim()
+        ? p.parent_event_id.trim()
+        : null;
       if (p.poly_quote_fresh && Number.isFinite(p.net_markout_bps_vs_poly_mid)) {
-        bucket.freshPolySamples += 1;
-        bucket.allNetPolyBps.push(Number(p.net_markout_bps_vs_poly_mid));
-        if (actionableParentIds.has(p.parent_event_id)) {
-          bucket.actionableNetPolyBps.push(Number(p.net_markout_bps_vs_poly_mid));
+        if (!parentId || !bucket.seenPolyParents.has(parentId)) {
+          if (parentId) bucket.seenPolyParents.add(parentId);
+          bucket.freshPolySamples += 1;
+          bucket.allNetPolyBps.push(Number(p.net_markout_bps_vs_poly_mid));
+          if (parentId && actionableParentIds.has(parentId)) {
+            bucket.actionableNetPolyBps.push(Number(p.net_markout_bps_vs_poly_mid));
+          }
         }
       }
       if (p.kalshi_quote_fresh && Number.isFinite(p.gross_markout_bps_vs_kalshi)) {
-        bucket.freshKalshiSamples += 1;
-        bucket.allGrossKalshiBps.push(Number(p.gross_markout_bps_vs_kalshi));
+        if (!parentId || !bucket.seenKalshiParents.has(parentId)) {
+          if (parentId) bucket.seenKalshiParents.add(parentId);
+          bucket.freshKalshiSamples += 1;
+          bucket.allGrossKalshiBps.push(Number(p.gross_markout_bps_vs_kalshi));
+        }
       }
     }
   }
@@ -258,7 +270,7 @@ export async function syncShockTapeToMondayV3(opts = {}, { fetchImpl = fetch } =
     hypothesisAxis: 'cost_decision_rule',
     researchAllocationMode: 'manual',
     datasetFamily: 'monday.nba_subsecond_shock_tape.v1',
-    problem: `在实盘 Shadow 监听（records=${summary.record_count}, injury_signals=${summary.breaking_injury_signals}, cross_venue_shocks=${summary.cross_venue_shocks}, status=${summary.evaluation_status}, tape_head=${summary.last_record_sha256.slice(0, 16)}, rapm_sha=${String(summary.latest_session?.rapm_table_sha256 ?? 'none').slice(0, 16)}）上检验 0-30s 赛前突发伤病与 Kalshi 领涨冲击配合 RAPM 硬买入上限（拦截散户过冲）在 +5s..+180s 实盘 L2 Markout 扣除 Polymarket V2 费率后是否具备正期望。`,
+    problem: '检验 0-30s NBA 赛前突发伤病（Bluesky Jetstream / X × Cross-Season Ridge RAPM）与 Kalshi 领涨冲击配合硬买入上限（拦截散户过冲）在 +5s..+180s 实盘 Polymarket WS L2 Markout 扣除 Polymarket V2 费率后是否具备正期望；每次增量实盘 Tape 汇总以内容寻址 EvaluationReport 持久化挂载至本课题。',
     targetMetric: 'actionable_180s_fresh_net_markout_bps',
     targetThreshold: 75,
     addressedDirectiveRefs: [...NBA_SHOCK_ALL_DIRECTIVES],
@@ -266,15 +278,48 @@ export async function syncShockTapeToMondayV3(opts = {}, { fetchImpl = fetch } =
     periodTo: '2027-04-15T23:59:59.000Z',
   };
 
+  const h180 = summary.horizons['180s'] ?? {};
+  const reportId = `src:eval:nba-subsecond-shock:${summary.summary_sha256.slice(0, 16)}`;
+  const evalConclusion = summary.falsified === true
+    ? 'does_not_meet'
+    : summary.falsified === false
+      ? 'meets_objectives'
+      : 'inconclusive';
+  const actionable180Count = Number(h180.actionable_samples ?? 0);
+  const evaluationReportRow = {
+    key: reportId,
+    properties: {
+      reportId,
+      title: `NBA Shock Shadow Tape Snapshot (records=${summary.record_count}, injuries=${summary.breaking_injury_signals}, shocks=${summary.cross_venue_shocks}, status=${summary.evaluation_status})`,
+      studyRef: studyId,
+      conclusion: evalConclusion,
+      evaluatorRole: 'independent-evaluator',
+      protocolVersion: 'monday.nba_shock_oag_summary.v1',
+      metrics: {
+        tradeCount: actionable180Count,
+        ...(Number.isFinite(h180.actionable_mean_net_poly_bps)
+          ? { meanNetBps: h180.actionable_mean_net_poly_bps, netReturnBps: h180.actionable_mean_net_poly_bps }
+          : {}),
+        ...(Number.isFinite(h180.mean_gross_kalshi_bps)
+          ? { grossReturnBps: h180.mean_gross_kalshi_bps, grossAccountingBasis: 'pre_all_costs' }
+          : {}),
+      },
+      evidenceDigest: summary.summary_sha256,
+      knownAt: nowIso,
+      dataClassification: UNMARKED_INTERNAL_CLASSIFICATION,
+      markings: [],
+    },
+  };
+
   let falsificationDirective = null;
   if (opts.autoEmitFalsificationDirective && summary.falsified === true) {
     const shortSha = summary.summary_sha256.slice(0, 12);
     falsificationDirective = {
-      directiveId: `gov:dir:nba-subsecond-shock-falsified-${shortSha}`,
-      title: `NBA 赛前亚秒级冲击吃单实盘 Markout 证伪（n=${summary.horizons['180s']?.actionable_samples ?? 0}）`,
+      directiveId: SHOCK_FALSIFICATION_DIRECTIVE_ID,
+      title: `NBA 赛前亚秒级冲击吃单实盘 Markout 证伪（n=${actionable180Count}）`,
       scope: 'prediction_market:nba:subsecond_shock:taker',
       summary: `基于连续实盘 L2 Markout 录制（summary_sha256=${summary.summary_sha256}），赛前突发冲击 Taker 在 +180s 扣完 Polymarket V2 费率后均值显著为负；禁止在不改执行结构的情况下继续放大吃单。`,
-      falsifiedClaim: `NBA sub-second pre-game shock taker snipes achieve positive +180s net markout after Polymarket V2 fees (summary=${shortSha}).`,
+      falsifiedClaim: `NBA sub-second pre-game shock taker snipes achieve positive +180s net markout after Polymarket V2 fees (evidence=${shortSha}, report=${reportId}).`,
       recordedAt: nowIso,
       recordedBy: 'independent-evaluator',
       dataClassification: UNMARKED_INTERNAL_CLASSIFICATION,
@@ -288,6 +333,7 @@ export async function syncShockTapeToMondayV3(opts = {}, { fetchImpl = fetch } =
       mode: 'dry-run',
       summary,
       studyPayload,
+      evaluationReportRow,
       falsificationDirective,
       canonicalCheckBytes: canonicalJsonPyCompatible(summary).length,
     };
@@ -337,6 +383,44 @@ export async function syncShockTapeToMondayV3(opts = {}, { fetchImpl = fetch } =
     studyAction = 'created';
   }
 
+  // Persist content-addressed append-only EvaluationReport snapshot whenever summary_sha256 is new
+  const existingReports = await queryAllByType('EvaluationReport');
+  const existingReportIds = new Set(
+    existingReports.map((r) => r?.ref?.id ?? r?.properties?.reportId).filter(Boolean),
+  );
+  let evaluationReportAction = 'existing';
+  if (!existingReportIds.has(reportId)) {
+    const batchResp = await foundryPost(baseUrl, token, '/ontology/services/submit_stream_batch', {
+      source: 'EvaluationReportSource',
+      stream: 'nba-subsecond-shock-oag-sync',
+      observedAt: nowIso,
+      batchId: `nba-shock-eval-${summary.summary_sha256.slice(0, 12)}`,
+      mode: 'stream',
+      rows: [evaluationReportRow],
+      deleted: [],
+      _organization: org,
+      _ontology: ontology,
+    }, fetchImpl);
+    const txId = batchResp?.transactionId ?? batchResp?.id ?? batchResp?.transaction?.id ?? null;
+    if (txId && batchResp?.state !== 'applied') {
+      let state = batchResp?.state ?? 'pending';
+      for (let attempt = 0; attempt < 60; attempt += 1) {
+        const stResp = await foundryPost(baseUrl, token, '/ontology/services/index_status', {
+          id: txId,
+          _organization: org,
+          _ontology: ontology,
+        }, fetchImpl);
+        state = stResp?.state ?? stResp?.status ?? state;
+        if (state === 'applied' || state === 'failed' || state === 'canceled') break;
+        await new Promise((r) => setTimeout(r, 200));
+      }
+      if (state !== 'applied') {
+        throw new Error(`EvaluationReportSource batch ${txId} ended in state=${state}`);
+      }
+    }
+    evaluationReportAction = 'submitted';
+  }
+
   let directiveAction = 'none';
   if (falsificationDirective) {
     const existingDirs = await queryAllByType('LearningDirective');
@@ -359,9 +443,8 @@ export async function syncShockTapeToMondayV3(opts = {}, { fetchImpl = fetch } =
     action: 'RelateV3DomainRecords',
     input: {
       domain: 'Research',
-      objectTypes: ['Study'],
-      objectIds: [studyId],
-      relationNames: ['addressedDirectives'],
+      objectTypes: ['Study', 'EvaluationReport'],
+      objectIds: [studyId, reportId],
     },
     requestId: `nba-shock-rel-${randomUUID().slice(0, 12)}`,
     organization: org,
@@ -382,6 +465,8 @@ export async function syncShockTapeToMondayV3(opts = {}, { fetchImpl = fetch } =
     organization: org,
     studyId,
     studyAction,
+    evaluationReportId: reportId,
+    evaluationReportAction,
     directiveAction,
     summary,
     directiveAuditSummary: {

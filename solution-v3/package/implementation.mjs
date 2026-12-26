@@ -14102,6 +14102,15 @@ const queries = {
       const lp = leg.properties ?? {};
       const oppRef = lp.opportunityRef;
       if (!oppRef) continue;
+      // Strict PIT filter on OpportunityLeg timestamps so future leg observations never leak
+      if (lp.entryAt !== undefined && lp.entryAt !== null) {
+        const entryMs = Date.parse(lp.entryAt);
+        if (!Number.isFinite(entryMs) || entryMs > refMs) continue;
+      }
+      if (lp.knownAt !== undefined && lp.knownAt !== null) {
+        const legKnownMs = Date.parse(lp.knownAt);
+        if (!Number.isFinite(legKnownMs) || legKnownMs > refMs) continue;
+      }
       if (!legsByOppId.has(oppRef)) legsByOppId.set(oppRef, []);
       legsByOppId.get(oppRef).push({
         legId: lp.legId ?? leg.ref?.id,
@@ -14123,8 +14132,8 @@ const queries = {
     let noTradeCount = 0;
     let confirmedClosedCount = 0;
     let activeCount = 0;
-    const peakNetSamples = [];
-    let positiveMarkoutCount = 0;
+    const closedPeakNetSamples = [];
+    let positiveClosedPeakCount = 0;
     const rapmDigests = new Set();
 
     for (const opp of opportunities) {
@@ -14146,11 +14155,14 @@ const queries = {
       else if (isOvershoot) overshootBlockedCount += 1;
       else noTradeCount += 1;
 
-      if (dw?.closeReason === 'confirmed_closed') confirmedClosedCount += 1;
-      else if (dw?.closeReason === 'active') activeCount += 1;
-      if (Number.isFinite(dw?.peakNetBps)) {
-        peakNetSamples.push(Number(dw.peakNetBps));
-        if (Number(dw.peakNetBps) > 0) positiveMarkoutCount += 1;
+      if (dw?.closeReason === 'confirmed_closed') {
+        confirmedClosedCount += 1;
+        if (Number.isFinite(dw?.peakNetBps)) {
+          closedPeakNetSamples.push(Number(dw.peakNetBps));
+          if (Number(dw.peakNetBps) > 0) positiveClosedPeakCount += 1;
+        }
+      } else if (dw?.closeReason === 'active') {
+        activeCount += 1;
       }
       if (typeof fa?.modelArtifactDigest === 'string' && fa.modelArtifactDigest) {
         rapmDigests.add(fa.modelArtifactDigest);
@@ -14208,11 +14220,11 @@ const queries = {
     }
     recentEventCheckpoints.sort((a, b) => String(b.observedAt ?? '').localeCompare(String(a.observedAt ?? '')));
 
-    const avgRealizedPeakNetBps = peakNetSamples.length > 0
-      ? Number((peakNetSamples.reduce((acc, v) => acc + v, 0) / peakNetSamples.length).toFixed(2))
+    const avgClosedPeakNetBps = closedPeakNetSamples.length > 0
+      ? Number((closedPeakNetSamples.reduce((acc, v) => acc + v, 0) / closedPeakNetSamples.length).toFixed(2))
       : null;
-    const positiveMarkoutRate = peakNetSamples.length > 0
-      ? Number((positiveMarkoutCount / peakNetSamples.length).toFixed(4))
+    const positiveClosedPeakRate = closedPeakNetSamples.length > 0
+      ? Number((positiveClosedPeakCount / closedPeakNetSamples.length).toFixed(4))
       : null;
 
     return {
@@ -14227,8 +14239,9 @@ const queries = {
         noTradeCount,
         confirmedClosedCount,
         activeCount,
-        avgRealizedPeakNetBps,
-        positiveMarkoutRate,
+        closedPeakSamplesCount: closedPeakNetSamples.length,
+        avgClosedPeakNetBps,
+        positiveClosedPeakRate,
         rapmArtifactDigests: [...rapmDigests].sort(),
         recentCheckpointCount: recentEventCheckpoints.length,
       },

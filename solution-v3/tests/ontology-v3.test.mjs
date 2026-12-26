@@ -1448,6 +1448,20 @@ test('MondayV3 InspectPreGameShockOpportunities: PIT enforcement, actionable vs 
         role: 'aggressive',
         entryPrice: '0.5500',
         size: '250.00',
+        entryAt: '2026-12-26T21:45:01.000Z',
+      },
+    }],
+    ['OpportunityLeg:src:opp:nba-shock:act:future', {
+      ref: { type: 'OpportunityLeg', id: 'src:opp:nba-shock:act:future' },
+      properties: {
+        legId: 'src:opp:nba-shock:act:future',
+        opportunityRef: 'src:opp:nba-shock:act',
+        marketRef: 'src:market:polymarket:2026-12-26:DAL-LAL:LAL',
+        side: 'buy',
+        role: 'aggressive',
+        entryPrice: '0.7000',
+        size: '999.00',
+        entryAt: '2026-12-26T23:00:00.000Z',
       },
     }],
   ]);
@@ -1466,15 +1480,17 @@ test('MondayV3 InspectPreGameShockOpportunities: PIT enforcement, actionable vs 
   assert.equal(full.summary.overshootBlockedCount, 1);
   assert.equal(full.summary.confirmedClosedCount, 1);
   assert.equal(full.summary.activeCount, 1);
-  assert.equal(full.summary.avgRealizedPeakNetBps, 170);
-  assert.equal(full.summary.positiveMarkoutRate, 0.5);
+  assert.equal(full.summary.closedPeakSamplesCount, 1);
+  assert.equal(full.summary.avgClosedPeakNetBps, 420);
+  assert.equal(full.summary.positiveClosedPeakRate, 1);
   assert.deepEqual(full.summary.rapmArtifactDigests, ['b'.repeat(64)]);
   assert.equal(full.summary.recentCheckpointCount, 1);
   assert.equal(full.opportunities.length, 2);
   assert.equal(full.opportunities.every((o) => o.executable === false), true);
   const actOpp = full.opportunities.find((o) => o.opportunityId === 'src:opp:nba-shock:act');
   assert.equal(actOpp.netEdgeBps, 552);
-  assert.equal(actOpp.legs.length, 1);
+  assert.equal(actOpp.legs.length, 1, 'future leg sampled after asOf must be excluded');
+  assert.equal(actOpp.legs[0].legId, 'src:opp:nba-shock:act:0');
   assert.equal(actOpp.legs[0].marketPresentInGraph, true);
 
   const onlyActionable = await queryHandlers.InspectPreGameShockOpportunities({ asOf, includeRejected: false }, { objects });
