@@ -42,6 +42,7 @@ stateDiagram-v2
 | MarketMonth | 这里 | 引擎，随 Exposure 和 HoldoutClaim 一起提交 | 每次声明和查看前的守卫 |
 | Study、Exposure、HoldoutClaim、Finding | 这里 | study-runner 提前声明；operator 补登 | `window`、`tried`、工作台 |
 | Dataset、Evidence | Monday 仓库和研究缓存，按 SHA-256 引用 | 同上 | 复核者 |
+| HistoricalDataSource（MondayV3 Research 域） | 上游官方历史数据索引（如 `data.alphapilot.tech/index.json` SHA-256、`DATA_KNOWN_ISSUES.zh-CN.md`、`DATA_CHANGELOG.md`）与受控按需回补分区 SHA-256 血缘凭证 | `operator`（目录登记 `RegisterHistoricalDataSource` 单一写入方）；`research-agent`、`operator`（回补血缘 `RecordHistoricalBackfillReceipt`） | `research-agent`、`independent-evaluator`、`operator`（`QueryHistoricalDataSources`） |
 
 ## 待收录
 

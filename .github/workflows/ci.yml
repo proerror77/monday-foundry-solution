@@ -15,7 +15,7 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -23,15 +23,21 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 22.22.3
+      - name: Set up isolated Python venv for research-pipeline
+        run: |
+          python3 -m venv "$RUNNER_TEMP/monday-pyvenv"
+          "$RUNNER_TEMP/monday-pyvenv/bin/pip" install --no-cache-dir --disable-pip-version-check -r research-pipeline/v3-rsi/requirements.txt
+          echo "ALPHAPILOT_PYTHON_BIN=$RUNNER_TEMP/monday-pyvenv/bin/python3" >> "$GITHUB_ENV"
       - run: npm ci
       - run: npm run -s build -- --check
       # Digests and figures must match reports that anyone can read.
       - run: git clone --quiet --filter=tree:0 --no-checkout https://github.com/proerror77/monday.git ../monday
       - run: npm test
+      - run: PYTHONDONTWRITEBYTECODE=1 "$ALPHAPILOT_PYTHON_BIN" -B -m unittest discover -s research-pipeline/v3-rsi -p "test_*.py" -v
 
   e2e:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -39,5 +45,10 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 22.22.3
+      - name: Set up isolated Python venv for E2E backfill runtime
+        run: |
+          python3 -m venv "$RUNNER_TEMP/monday-pyvenv"
+          "$RUNNER_TEMP/monday-pyvenv/bin/pip" install --no-cache-dir --disable-pip-version-check -r research-pipeline/v3-rsi/requirements.txt
+          echo "ALPHAPILOT_PYTHON_BIN=$RUNNER_TEMP/monday-pyvenv/bin/python3" >> "$GITHUB_ENV"
       - run: npm ci
       - run: npm run test:e2e

@@ -663,3 +663,120 @@ export function windowViolatesDynamicBoundaries(
   }
   return { violated: false, kind: null, gapSeconds: null, window: null };
 }
+
+const CONCAT_HISTORICAL_QUOTE_SUFFIXES = Object.freeze([
+  'FDUSD', 'PYUSD', 'USDT', 'USDC', 'BUSD', 'TUSD', 'USDP', 'USDE', 'EURC', 'DAI', 'USD',
+]);
+const STANDALONE_HISTORICAL_USD_COINS = new Set([
+  'USDT', 'USDC', 'FDUSD', 'FEUSD', 'PYUSD', 'BUSD', 'TUSD', 'USDP', 'USDE', 'DAI', 'USD',
+  'SUSD', 'LUSD', 'GUSD', 'FRAX', 'CRVUSD', 'AUSD', 'USDD', 'USD0', 'USD1', 'USDY',
+]);
+
+export function parseQuoteAwareHistoricalSymbol(rawSymbol, quoteAsset = null, declaredSymbols = null) {
+  const raw = String(rawSymbol ?? '').trim().toUpperCase();
+  if (!raw) {
+    return { ok: false, errorCode: 'invalid_symbol', coin: '', explicitQuote: null, expectedQuote: null };
+  }
+  const seriesQuote = typeof quoteAsset === 'string' && quoteAsset.trim()
+    ? quoteAsset.trim().toUpperCase()
+    : null;
+  const declaredSet = Array.isArray(declaredSymbols) && declaredSymbols.length > 0
+    ? new Set(declaredSymbols.map((x) => String(x).trim().toUpperCase()).filter(Boolean))
+    : null;
+
+  // 1. Exact bare canonical coin in declaredSymbols with no composite separator (preserves FEUSD, USDC, USDE, 1000PEPE, BTC)
+  if (!/[-_/:]/.test(raw) && declaredSet && declaredSet.has(raw)) {
+    return { ok: true, errorCode: null, coin: raw, explicitQuote: null, expectedQuote: seriesQuote };
+  }
+
+  // 2. Strip optional trailing contract-type marker (-PERP, _PERP, /PERP, :PERP, -PERPETUAL, -SWAP)
+  const cleaned = raw.replace(/[-_/:](?:PERP|PERPETUAL|SWAP)$/, '');
+  if (!cleaned) {
+    return { ok: false, errorCode: 'invalid_symbol', coin: '', explicitQuote: null, expectedQuote: seriesQuote };
+  }
+
+  // 3. Explicit separator form (e.g. BTC/USDC, BTC-USDC, BTC_USDC, BTC:USDC, BTC-USD-PERP, FEUSD/USDC)
+  if (/[-_/:]/.test(cleaned)) {
+    const sepParts = cleaned.split(/[-_/:]+/).filter(Boolean);
+    const validTwoPart = sepParts.length === 2;
+    const validThreePart = sepParts.length === 3 && sepParts[1] === sepParts[2];
+    if (!validTwoPart && !validThreePart) {
+      return { ok: false, errorCode: 'invalid_symbol', coin: '', explicitQuote: null, expectedQuote: seriesQuote };
+    }
+    const base = sepParts[0];
+    const explicitQuote = sepParts[1];
+    if (seriesQuote && explicitQuote !== seriesQuote) {
+      return {
+        ok: false,
+        errorCode: 'symbol_quote_mismatch',
+        coin: '',
+        explicitQuote,
+        expectedQuote: seriesQuote,
+      };
+    }
+    return { ok: true, errorCode: null, coin: base, explicitQuote, expectedQuote: seriesQuote };
+  }
+
+  // 4. Unseparated coin (or coin after stripping trailing -PERP): preserve exact declared or standalone USD-named coin tickers
+  if ((declaredSet && declaredSet.has(cleaned)) || STANDALONE_HISTORICAL_USD_COINS.has(cleaned)) {
+    return { ok: true, errorCode: null, coin: cleaned, explicitQuote: null, expectedQuote: seriesQuote };
+  }
+
+  // 5. Concatenated quote suffix detection (ordered longest-first so FDUSD/USDT/USDC match before USD)
+  const suffixSet = new Set(CONCAT_HISTORICAL_QUOTE_SUFFIXES);
+  if (seriesQuote) suffixSet.add(seriesQuote);
+  const orderedSuffixes = [...suffixSet].sort((a, b) => b.length - a.length || a.localeCompare(b, 'en'));
+  for (const q of orderedSuffixes) {
+    if (q && cleaned.endsWith(q) && cleaned.length > q.length) {
+      if (seriesQuote && q !== seriesQuote) {
+        return {
+          ok: false,
+          errorCode: 'symbol_quote_mismatch',
+          coin: '',
+          explicitQuote: q,
+          expectedQuote: seriesQuote,
+        };
+      }
+      return { ok: true, errorCode: null, coin: cleaned.slice(0, -q.length), explicitQuote: q, expectedQuote: seriesQuote };
+    }
+  }
+
+  return { ok: true, errorCode: null, coin: cleaned, explicitQuote: null, expectedQuote: seriesQuote };
+}
+
+export function resolveQuoteAwareHistoricalCoin(rawSymbol, quoteAsset = null, declaredSymbols = null) {
+  const parsed = parseQuoteAwareHistoricalSymbol(rawSymbol, quoteAsset, declaredSymbols);
+  return parsed.ok ? parsed.coin : '';
+}
+
+const MAX_HISTORICAL_CATALOG_WALK_STEPS = 512;
+
+export async function resolveHistoricalCatalogSnapshotByDigest(objects, sourceRef, headProps, targetIndexSha256) {
+  if (!headProps || typeof targetIndexSha256 !== 'string' || !targetIndexSha256) return null;
+  if (headProps.indexSha256 === targetIndexSha256) {
+    return headProps;
+  }
+  if (!objects || typeof objects.read !== 'function') return null;
+  let cursorKnownMs = Date.parse(headProps.knownAt ?? '');
+  const minCreatedMs = Date.parse(headProps.createdAt ?? '');
+  for (let step = 0; step < MAX_HISTORICAL_CATALOG_WALK_STEPS; step += 1) {
+    if (!Number.isFinite(cursorKnownMs) || cursorKnownMs <= 0) break;
+    const probeMs = cursorKnownMs - 1;
+    if (Number.isFinite(minCreatedMs) && probeMs < minCreatedMs) break;
+    let histDoc = null;
+    try {
+      histDoc = await objects.read(sourceRef, { validAt: new Date(probeMs).toISOString() });
+    } catch {
+      break;
+    }
+    const hp = histDoc?.properties ?? null;
+    if (!hp) break;
+    const hpKnownMs = Date.parse(hp.knownAt ?? '');
+    if (!Number.isFinite(hpKnownMs) || hpKnownMs >= cursorKnownMs) break;
+    if (hp.indexSha256 === targetIndexSha256) {
+      return hp;
+    }
+    cursorKnownMs = hpKnownMs;
+  }
+  return null;
+}

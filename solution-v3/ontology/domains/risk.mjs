@@ -35,7 +35,7 @@ export const riskDomain = domain(
     entity('OperationalReview', '异常复核工单', '由 Automate 规则或风控人员通过 Reviewable 多态接口创建的统一异常复核与晋升拦截工单（带 Machinery 状态机与 SLA 计时）', {
       id: 'reviewId',
       targetType: field('被复核的具体业务对象类型', oneOf(
-        'VenueApiSurface', 'VenueApiChangeNotice',
+        'VenueApiSurface', 'VenueApiChangeNotice', 'HistoricalDataSource',
         'MarketRegime', 'TransferCorridor', 'Opportunity', 'PlaybookProgram', 'TradingMandate', 'Portfolio', 'MarginAccount',
         'Balance', 'PositionGroup', 'Position', 'Study',
       ), true, ui('复核目标类型', '复核对象与状态')),
@@ -76,6 +76,7 @@ export const riskDomain = domain(
       positionGroupRef: ref('PositionGroup', 'reviews', '关联单腿失衡头寸包', 'OperationalReviewPositionGroup', ui('关联多腿头寸包', '关联关系')),
       positionRef: ref('Position', 'reviews', '关联异常单市场持仓', 'OperationalReviewPosition', ui('关联单市场持仓', '关联关系')),
       studyRef: ref('Study', 'reviews', '关联投研课题复核', 'OperationalReviewStudy', ui('关联投研课题', '关联关系')),
+      historicalDataSourceRef: ref('HistoricalDataSource', 'reviews', '关联历史外部数据源目录异常复核', 'OperationalReviewHistoricalDataSource', ui('关联历史外部数据源', '关联关系')),
     }),
   ],
 );

@@ -292,10 +292,24 @@ export function buildApolloReleaseManifest({
  * Idempotently provisions declarative `automate.json` workflows and object rules via native Foundry
  * HTTP services (`workflows`, `save_workflow`, `rules`, `save_rule`). Zero revisions are bumped when identical.
  */
-export async function provisionAutomateRules(client, automateSpecs) {
+export async function provisionAutomateRules(client, automateSpecs, { attemptArtifacts = null } = {}) {
   const existingWorkflows = new Map(((await client.service('workflows', {})).items ?? []).map(w => [w.name, w]));
   const existingRules = new Map(((await client.service('rules', {})).items ?? []).map(r => [r.name, r]));
-  const summary = { total: automateSpecs.length, workflowsSaved: 0, rulesSaved: 0, unchanged: 0, rules: [] };
+  const summary = {
+    total: automateSpecs.length,
+    workflowsSaved: 0,
+    rulesSaved: 0,
+    unchanged: 0,
+    rules: [],
+    createdWorkflowIds: [],
+    updatedWorkflowIds: [],
+    createdRuleIds: [],
+    enabledRuleIds: [],
+    updatedRuleIds: [],
+  };
+  if (attemptArtifacts && automateSpecs.length > 0) {
+    attemptArtifacts.automateRan = true;
+  }
 
   for (const spec of automateSpecs) {
     const wfRow = existingWorkflows.get(spec.workflow.name);
@@ -309,8 +323,19 @@ export async function provisionAutomateRules(client, automateSpecs) {
         ...(wfRow ? { id: wfRow.id, revision: Number(wfRow.revision) } : { revision: 0 }),
         ...spec.workflow,
       });
-      workflowId = savedWf.id;
+      workflowId = savedWf?.id ?? wfRow?.id ?? null;
       summary.workflowsSaved += 1;
+      if (workflowId) {
+        if (!wfRow) {
+          summary.createdWorkflowIds.push(workflowId);
+          attemptArtifacts?.createdWorkflowIds?.push(workflowId);
+        } else {
+          summary.updatedWorkflowIds.push(workflowId);
+          attemptArtifacts?.updatedWorkflowIds?.push(workflowId);
+        }
+      } else {
+        attemptArtifacts?.unattributedArtifacts?.push(`workflow:${spec.workflow.name}`);
+      }
     }
 
     const ruleRow = existingRules.get(spec.rule.name);
@@ -346,16 +371,33 @@ export async function provisionAutomateRules(client, automateSpecs) {
         enabled: desiredRule.enabled,
       }),
     );
+    let ruleId = ruleRow?.id ?? null;
     if (!ruleSame) {
-      await client.service('save_rule', {
+      const savedRule = await client.service('save_rule', {
         ...(ruleRow ? { id: ruleRow.id, revision: Number(ruleRow.revision) } : { revision: 0 }),
         ...desiredRule,
       });
+      ruleId = savedRule?.id ?? ruleRow?.id ?? null;
       summary.rulesSaved += 1;
+      if (ruleId) {
+        if (!ruleRow) {
+          summary.createdRuleIds.push(ruleId);
+          attemptArtifacts?.createdRuleIds?.push(ruleId);
+        } else {
+          summary.updatedRuleIds.push(ruleId);
+          attemptArtifacts?.updatedRuleIds?.push(ruleId);
+        }
+        if (desiredRule.enabled === true && (!ruleRow || ruleRow.enabled !== true)) {
+          summary.enabledRuleIds.push(ruleId);
+          attemptArtifacts?.enabledRuleIds?.push(ruleId);
+        }
+      } else {
+        attemptArtifacts?.unattributedArtifacts?.push(`object_rule:${spec.rule.name}`);
+      }
     } else if (wfSame) {
       summary.unchanged += 1;
     }
-    summary.rules.push({ name: spec.rule.name, workflowId, changed: !wfSame || !ruleSame });
+    summary.rules.push({ name: spec.rule.name, id: ruleId, workflowId, changed: !wfSame || !ruleSame });
   }
 
   return summary;

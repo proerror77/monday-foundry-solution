@@ -41,6 +41,10 @@ function createMockFoundryClient({ loaded, strictLegacyEditPolicy = false }) {
   const installations = new Map();
   const jobs = [];
   const workflows = new Map();
+  const workflowRevisions = [];
+  const workflowPublications = [];
+  const workflowGraphReceipts = [];
+  const workflowRuns = [];
   const rules = new Map();
   const savedSets = new Map();
   const objectViews = new Map();
@@ -240,7 +244,7 @@ function createMockFoundryClient({ loaded, strictLegacyEditPolicy = false }) {
           failedRec.state = 'upgrade_prepared';
           failedRec.details = structuredClone(input.preparedOriginalDetails ?? {});
           baseRec.state = 'installed';
-          activationReceipts.delete(input.activatedRelease);
+          // Preserve immutable bundle_activation_receipts audit trail.
           if (matchingJob) matchingJob.state = 'failed';
           activeReleaseByOntology.set(targetOntology, input.baselineRelease);
           const baseDoc = docByRelease.get(input.baselineRelease);
@@ -289,27 +293,82 @@ function createMockFoundryClient({ loaded, strictLegacyEditPolicy = false }) {
           }
           failedRec.state = 'superseded';
           targetJob.state = 'failed';
-          activationReceipts.delete(input.failedReleaseDigest);
+          // Preserve immutable bundle_activation_receipts, workflows, workflow_revisions,
+          // workflow_publications, workflow_graph_receipts, workflow_runs, and pre-existing rules!
           activeReleaseByOntology.delete(targetOntology);
           activeOntologyDoc = null;
-          workflows.clear();
-          rules.clear();
-          savedSets.clear();
-          objectViews.clear();
-          semanticIndexes.clear();
-          healthChecks.clear();
-          editPolicies.clear();
+
+          const aa = input.attemptArtifacts ?? {};
+          const ruleIdsToDisable = new Set(aa.ruleIdsToDisable ?? []);
+          const disabledAttemptRuleIds = [];
+          for (const rule of rules.values()) {
+            if (rule.ontology === targetOntology && ruleIdsToDisable.has(rule.id) && rule.enabled === true) {
+              rule.enabled = false;
+              rule.revision = (rule.revision ?? 1) + 1;
+              disabledAttemptRuleIds.push(rule.id);
+            }
+          }
+          const createdSetIds = new Set(aa.createdObjectSetIds ?? []);
+          for (const [k, sRow] of savedSets.entries()) {
+            if (createdSetIds.has(sRow.id)) savedSets.delete(k);
+          }
+          const createdHealthIds = new Set(aa.createdDataHealthCheckIds ?? []);
+          for (const hc of healthChecks.values()) {
+            if (createdHealthIds.has(hc.id)) hc.enabled = false;
+          }
+          const createdEpIds = new Set(aa.createdComputeEndpointIds ?? []);
+          for (const ep of computeEndpoints.values()) {
+            if (createdEpIds.has(ep.id)) ep.status = 'disabled';
+          }
+          for (const [k, idx] of semanticIndexes.entries()) {
+            if (idx.release === input.failedReleaseDigest) semanticIndexes.delete(k);
+          }
+
+          const deletedOrganizationIds = [];
+          const preservedOrganizationIds = [];
           for (const delOrg of input.insertedOrganizations ?? []) {
+            const orgOwner = `org:${delOrg}`;
             const hasRemainingInstalled = [...installations.values()].some(
-              (r) => r.state === 'installed' && r.owner === `org:${delOrg}`,
+              (r) => r.state === 'installed' && r.owner === orgOwner,
             );
-            if (!hasRemainingInstalled) {
+            const hasWorkflowOrOpsRefs =
+              [...workflows.values()].some((w) => w.owner === orgOwner)
+              || workflowRevisions.some((r) => r.owner === orgOwner)
+              || workflowPublications.some((p) => p.owner === orgOwner)
+              || workflowGraphReceipts.some((g) => g.owner === orgOwner)
+              || workflowRuns.some((r) => r.owner === orgOwner)
+              || [...rules.values()].some((r) => r.owner === orgOwner)
+              || [...healthChecks.values()].some((h) => h.owner === orgOwner)
+              || [...computeEndpoints.values()].some((c) => c.owner === orgOwner)
+              || [...objectViews.values()].some((v) => v.owner === orgOwner);
+            if (!hasRemainingInstalled && !hasWorkflowOrOpsRefs) {
               const idx = orgs.findIndex((o) => o.id === delOrg);
               if (idx >= 0) orgs.splice(idx, 1);
               deletedOrgs.add(delOrg);
+              deletedOrganizationIds.push(delOrg);
+            } else {
+              preservedOrganizationIds.push(delOrg);
             }
           }
-          return { casMatched: true, writesExecuted: 3, quarantined: true };
+
+          const preservedAuditTables = ['releases', 'solution_installations', 'solution_install_jobs'];
+          if (activationReceipts.has(input.failedReleaseDigest)) preservedAuditTables.push('bundle_activation_receipts');
+          if ([...workflows.values()].some((w) => w.ontology === targetOntology)) preservedAuditTables.push('workflows');
+          if (workflowRevisions.some((r) => r.ontology === targetOntology)) preservedAuditTables.push('workflow_revisions');
+          if (workflowPublications.some((p) => p.ontology === targetOntology)) preservedAuditTables.push('workflow_publications');
+          if (workflowGraphReceipts.some((g) => g.ontology === targetOntology)) preservedAuditTables.push('workflow_graph_receipts');
+          if (workflowRuns.some((r) => r.ontology === targetOntology)) preservedAuditTables.push('workflow_runs');
+          if ([...rules.values()].some((r) => r.ontology === targetOntology)) preservedAuditTables.push('object_rules');
+
+          return {
+            casMatched: true,
+            writesExecuted: 3 + disabledAttemptRuleIds.length,
+            quarantined: true,
+            disabledAttemptRuleIds,
+            deletedOrganizationIds,
+            preservedOrganizationIds,
+            preservedAuditTables,
+          };
         }
         case 'list_solution_install_jobs':
           return {
@@ -332,34 +391,57 @@ function createMockFoundryClient({ loaded, strictLegacyEditPolicy = false }) {
           }
           return { valid: true, release: 'rel-inst-1' };
         case 'workflows':
-          return { items: [...workflows.values()] };
+          return { items: [...workflows.values()].filter((w) => !ontScope || w.ontology === ontScope) };
         case 'save_workflow': {
           const id = input.id ?? `wf-${idSeq++}`;
-          const row = { ...input, id, revision: (input.revision ?? 0) + 1 };
-          workflows.set(row.name, row);
+          const row = {
+            ...input,
+            id,
+            ontology: ontScope,
+            owner: orgScope ? `org:${orgScope}` : 'personal',
+            revision: (input.revision ?? 0) + 1,
+          };
+          workflows.set(`${ontScope}:${row.name}`, row);
+          workflowRevisions.push({
+            workflowId: id,
+            ontology: ontScope,
+            owner: row.owner,
+            revision: row.revision,
+          });
           return row;
         }
         case 'rules':
-          return { items: [...rules.values()] };
+          return { items: [...rules.values()].filter((r) => !ontScope || r.ontology === ontScope) };
         case 'save_rule': {
           lastRuleOrgScope = orgScope;
           const id = input.id ?? `rule-${idSeq++}`;
-          const row = { ...input, id, revision: (input.revision ?? 0) + 1 };
-          rules.set(row.name, row);
+          const row = {
+            ...input,
+            id,
+            ontology: ontScope,
+            owner: orgScope ? `org:${orgScope}` : 'personal',
+            revision: (input.revision ?? 0) + 1,
+          };
+          rules.set(`${ontScope}:${row.name}`, row);
           return row;
         }
         case 'object_view': {
-          const existing = objectViews.get(input.type);
+          const existing = objectViews.get(`${ontScope}:${input.type}`);
           if (existing) return existing;
           return { type: input.type, title: input.type, properties: [], links: [], actions: [], revision: 0 };
         }
         case 'save_object_view': {
-          const row = { ...input, revision: (input.revision ?? 0) + 1 };
-          objectViews.set(row.type, row);
+          const row = {
+            ...input,
+            ontology: ontScope,
+            owner: orgScope ? `org:${orgScope}` : 'personal',
+            revision: (input.revision ?? 0) + 1,
+          };
+          objectViews.set(`${ontScope}:${row.type}`, row);
           return row;
         }
         case 'semantic_status': {
-          const existing = semanticIndexes.get(input.name);
+          const existing = semanticIndexes.get(`${ontScope}:${input.name}`);
           if (!existing) {
             const err = new Error(`Semantic index ${input.name} not found`);
             err.status = 404;
@@ -368,17 +450,17 @@ function createMockFoundryClient({ loaded, strictLegacyEditPolicy = false }) {
           return existing;
         }
         case 'semantic_configure': {
-          const row = { ...input, release: 'rel-inst-1', autoIndex: false };
-          semanticIndexes.set(row.name, row);
+          const row = { ...input, ontology: ontScope, release: activeReleaseByOntology.get(ontScope) ?? 'rel-inst-1', autoIndex: false };
+          semanticIndexes.set(`${ontScope}:${row.name}`, row);
           return row;
         }
         case 'semantic_enable_auto_index': {
-          const existing = semanticIndexes.get(input.name);
+          const existing = semanticIndexes.get(`${ontScope}:${input.name}`);
           if (existing) existing.autoIndex = true;
           return { name: input.name, state: 'active', backfill: Boolean(input.backfill) };
         }
         case 'list_sets': {
-          const all = [...savedSets.values()];
+          const all = [...savedSets.values()].filter((sRow) => !ontScope || sRow.ontology === ontScope);
           const start = input.cursor ? Number(input.cursor) : 0;
           const pageSize = Math.min(input.limit ?? 100, 4);
           const slice = all.slice(start, start + pageSize);
@@ -387,23 +469,44 @@ function createMockFoundryClient({ loaded, strictLegacyEditPolicy = false }) {
         }
         case 'save_set': {
           const id = input.id ?? `00000000-0000-4000-8000-${String(idSeq++).padStart(12, '0')}`;
-          const row = { id, name: input.name, mode: input.mode, expression: input.set, readers: input.readers ?? [], revision: (input.revision ?? 0) + 1 };
-          savedSets.set(row.name, row);
+          const row = {
+            id,
+            ontology: ontScope,
+            owner: orgScope ? `org:${orgScope}` : 'personal',
+            name: input.name,
+            mode: input.mode,
+            expression: input.set,
+            readers: input.readers ?? [],
+            revision: (input.revision ?? 0) + 1,
+          };
+          savedSets.set(`${ontScope}:${row.name}`, row);
           return row;
         }
         case 'list_compute_endpoints':
-          return { items: [...computeEndpoints.values()] };
+          return { items: [...computeEndpoints.values()].filter((ep) => !ontScope || ep.ontology === ontScope) };
         case 'register_compute_endpoint': {
           const parsed = registerComputeEndpointSchema.parse(input);
-          const row = { id: `ep-${idSeq++}`, ...parsed };
-          computeEndpoints.set(row.name, row);
+          const row = {
+            id: `ep-${idSeq++}`,
+            ontology: ontScope,
+            owner: orgScope ? `org:${orgScope}` : 'personal',
+            status: 'active',
+            ...parsed,
+          };
+          computeEndpoints.set(`${ontScope}:${row.name}`, row);
           return row;
         }
         case 'list_data_health_checks':
-          return { items: [...healthChecks.values()] };
+          return { items: [...healthChecks.values()].filter((hc) => !ontScope || hc.ontology === ontScope) };
         case 'register_data_health_check': {
-          const row = { id: `hc-${idSeq++}`, ...input };
-          healthChecks.set(row.name, row);
+          const row = {
+            id: `hc-${idSeq++}`,
+            ontology: ontScope,
+            owner: orgScope ? `org:${orgScope}` : 'personal',
+            enabled: true,
+            ...input,
+          };
+          healthChecks.set(`${ontScope}:${row.name}`, row);
           return row;
         }
         case 'edit_policy': {
@@ -424,8 +527,60 @@ function createMockFoundryClient({ loaded, strictLegacyEditPolicy = false }) {
   return {
     client: make(),
     getLastRuleOrgScope: () => lastRuleOrgScope,
-    getRule: (name) => rules.get(name),
+    getRule: (name, ont = DEFAULT_V3_ONTOLOGY) => rules.get(`${ont}:${name}`),
     getEditPolicy: (type) => editPolicies.get(type),
+    seedPreExistingUnrelatedAutomateAudit({ ontology = DEFAULT_V3_ONTOLOGY, owner = 'org:monday' } = {}) {
+      const wf = {
+        id: 'wf-preexisting-unrelated',
+        ontology,
+        owner,
+        name: 'PreExistingUnrelatedWorkflow',
+        revision: 2,
+        steps: [],
+      };
+      const rev = {
+        workflowId: wf.id,
+        ontology,
+        owner,
+        revision: 2,
+      };
+      const pub = {
+        workflowId: wf.id,
+        generation: 1,
+        ontology,
+        owner,
+        kind: 'publish',
+      };
+      const receipt = {
+        id: 'rcpt-preexisting-unrelated',
+        ontology,
+        owner,
+        receiptDigest: 'a'.repeat(64),
+      };
+      const run = {
+        id: 'run-preexisting-unrelated',
+        ontology,
+        owner,
+        workflowId: wf.id,
+        state: 'succeeded',
+      };
+      const rule = {
+        id: 'rule-preexisting-unrelated',
+        ontology,
+        owner,
+        name: 'PreExistingUnrelatedEnabledRule',
+        workflow: wf.id,
+        enabled: true,
+        revision: 1,
+      };
+      workflows.set(`${ontology}:${wf.name}`, wf);
+      workflowRevisions.push(rev);
+      workflowPublications.push(pub);
+      workflowGraphReceipts.push(receipt);
+      workflowRuns.push(run);
+      rules.set(`${ontology}:${rule.name}`, rule);
+      return structuredClone({ wf, rev, pub, receipt, run, rule });
+    },
     setInstalledConfigDigest(newDigest, baselineDoc = null) {
       for (const rec of installations.values()) {
         rec.solutionConfigDigest = newDigest;
@@ -523,6 +678,10 @@ function createMockFoundryClient({ loaded, strictLegacyEditPolicy = false }) {
         activationReceipts: [...activationReceipts.values()],
         bundleEvaluations: Object.fromEntries(bundleEvaluations.entries()),
         workflows: [...workflows.values()],
+        workflowRevisions: [...workflowRevisions],
+        workflowPublications: [...workflowPublications],
+        workflowGraphReceipts: [...workflowGraphReceipts],
+        workflowRuns: [...workflowRuns],
         rules: [...rules.values()],
         savedSets: [...savedSets.values()],
         objectViews: [...objectViews.values()],
@@ -1669,8 +1828,22 @@ test('Blocker A & Blocker B: attempt-scoped CAS recovery ownership, historical j
     assert.deepEqual(p11AStore.organizationMembers, p11AT0Store.organizationMembers);
     assert.deepEqual(p11AStore.organizations, p11AT0Store.organizations);
 
-    // Sub-case B: RBAC passes, Automate & Operations provision under default flags, then post-Automate health check fails
+    // Sub-case B: RBAC passes, Automate & Operations provision under default flags, then post-Automate health check fails.
+    //   Non-negotiable immutability rules:
+    //   - Pre-existing unrelated workflows/revisions/publications/runs/graph receipts/enabled rules on the SAME ontology
+    //     MUST remain 100% row-for-row intact (`T0 === T_after`)!
+    //   - Attempt-created workflows/revisions/rules remain intact as immutable audit trail;
+    //     ONLY attempt-created/enabled object_rules are disabled (`enabled = false`);
+    //   - Newly-created org with immutable workflow/audit rows is preserved (never force-deleted),
+    //     while newly-inserted organization_members & security_memberships are still 100% compensated;
+    //   - Recovery explicitly & honestly reports incomplete revert (`recoveryComplete: false`,
+    //     `rollbackSucceeded: false`, `recoveryStatus: 'quarantined_recovery_incomplete'`,
+    //     `executionBlocked: true`, `immutableAuditPreserved: true`).
     const p11BMock = createMockFoundryClient({ loaded });
+    const preSeededSameOnt = p11BMock.seedPreExistingUnrelatedAutomateAudit({
+      ontology: 'MondayV3BrandNew',
+      owner: 'org:monday-preexisting-owner',
+    });
     const p11BT0Store = structuredClone(p11AT0Store);
     const p11BStore = structuredClone(p11BT0Store);
     const getP11BPrincipal = async (principalName) => ({
@@ -1715,22 +1888,79 @@ test('Blocker A & Blocker B: attempt-scoped CAS recovery ownership, historical j
         return err instanceof RestrictedFunctionsGovernanceError;
       },
     );
-    assert.ok(workflowsBeforePostAutomateQuarantine > 0, 'Automate workflows were provisioned before post-automate failure');
-    assert.ok(rulesBeforePostAutomateQuarantine > 0, 'Automate object_rules were provisioned before post-automate failure');
+    assert.equal(workflowsBeforePostAutomateQuarantine, V3_AUTOMATE_RULES.length + 1);
+    assert.equal(rulesBeforePostAutomateQuarantine, V3_AUTOMATE_RULES.length + 1);
     assert.equal(p11BErr.recovery.rollbackAttempted, true);
-    assert.equal(p11BErr.recovery.rollbackSucceeded, true);
+    assert.equal(p11BErr.recovery.recoveryComplete, false, 'Post-Automate quarantine MUST honestly report recoveryComplete=false');
+    assert.equal(p11BErr.recovery.rollbackSucceeded, false, 'Post-Automate quarantine MUST NOT claim spotless rollbackSucceeded=true');
+    assert.equal(p11BErr.recovery.recoveryStatus, 'quarantined_recovery_incomplete');
+    assert.equal(p11BErr.recovery.executionBlocked, true);
+    assert.equal(p11BErr.recovery.immutableAuditPreserved, true);
     assert.equal(p11BErr.recovery.freshInstallQuarantined, true);
+    assert.equal(p11BErr.recovery.disabledAttemptRuleIds.length, V3_AUTOMATE_RULES.length);
+    assert.ok(p11BErr.recovery.preservedAuditTables.includes('workflows'));
+    assert.ok(p11BErr.recovery.preservedAuditTables.includes('workflow_revisions'));
+    assert.ok(p11BErr.recovery.preservedAuditTables.includes('workflow_publications'));
+    assert.ok(p11BErr.recovery.preservedAuditTables.includes('workflow_graph_receipts'));
+    assert.ok(p11BErr.recovery.preservedAuditTables.includes('workflow_runs'));
+    assert.ok(p11BErr.recovery.preservedAuditTables.includes('object_rules'));
+    assert.ok(p11BErr.recovery.preservedAuditTables.includes('bundle_activation_receipts'));
+    assert.deepEqual(p11BErr.recovery.preservedOrganizationIds, [brandNewOrg]);
+    assert.ok(p11BErr.recovery.unrevertedArtifactIds.includes(`organization:${brandNewOrg}`));
+
     const snapAfterP11B = p11BMock.snapshotCatalogState();
-    assert.equal(snapAfterP11B.orgs.some((o) => o.id === brandNewOrg), false);
-    assert.equal(snapAfterP11B.workflows.length, 0);
-    assert.equal(snapAfterP11B.rules.length, 0);
-    assert.equal(snapAfterP11B.healthChecks.length, 0);
-    assert.equal(snapAfterP11B.editPolicies.length, 0);
+    // Pre-existing unrelated rows on the SAME ontology are 100% row-for-row intact!
+    assert.deepEqual(snapAfterP11B.workflows.find((w) => w.id === preSeededSameOnt.wf.id), preSeededSameOnt.wf);
+    assert.deepEqual(snapAfterP11B.workflowRevisions.find((r) => r.workflowId === preSeededSameOnt.wf.id), preSeededSameOnt.rev);
+    assert.deepEqual(snapAfterP11B.workflowPublications, [preSeededSameOnt.pub]);
+    assert.deepEqual(snapAfterP11B.workflowGraphReceipts, [preSeededSameOnt.receipt]);
+    assert.deepEqual(snapAfterP11B.workflowRuns, [preSeededSameOnt.run]);
+    assert.deepEqual(snapAfterP11B.rules.find((r) => r.id === preSeededSameOnt.rule.id), preSeededSameOnt.rule);
+    assert.equal(snapAfterP11B.rules.find((r) => r.id === preSeededSameOnt.rule.id).enabled, true, 'Pre-existing unrelated enabled rule must remain enabled');
+    // Every attempt-created rule is disabled (enabled === false), while immutable attempt workflows/revisions remain intact!
+    const attemptRulesAfterB = snapAfterP11B.rules.filter((r) => r.id !== preSeededSameOnt.rule.id);
+    assert.equal(attemptRulesAfterB.length, V3_AUTOMATE_RULES.length);
+    assert.ok(attemptRulesAfterB.every((r) => r.enabled === false), 'Every attempt-created rule must be disabled');
+    assert.equal(snapAfterP11B.workflows.length, V3_AUTOMATE_RULES.length + 1, 'Immutable attempt workflows must remain preserved');
+    assert.equal(snapAfterP11B.savedSets.length, 0, 'Exact attempt-created object_sets IDs are cleaned up');
+    assert.ok(snapAfterP11B.healthChecks.every((h) => h.enabled === false), 'Attempt-created data health checks are disabled');
+    // Brand-new org preserved due to immutable audit rows, while shared memberships & grants are 100% compensated!
+    assert.equal(snapAfterP11B.orgs.some((o) => o.id === brandNewOrg), true);
     assert.deepEqual(p11BStore.resourceGrants, p11BT0Store.resourceGrants);
     assert.deepEqual(p11BStore.securityMemberships, p11BT0Store.securityMemberships);
     assert.deepEqual(p11BStore.organizationMembers, p11BT0Store.organizationMembers);
-    assert.deepEqual(p11BStore.organizations, p11BT0Store.organizations);
   } finally {
     rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test('Static Immutability Guard: scripts/install-monday-v3.mjs contains ZERO trigger bypasses and ZERO DELETE statements on immutable/append-only audit tables', () => {
+  const installerSrc = readFileSync(new URL('../../scripts/install-monday-v3.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(installerSrc, /DISABLE\s+TRIGGER/i, 'scripts/install-monday-v3.mjs must NEVER contain DISABLE TRIGGER');
+  assert.doesNotMatch(installerSrc, /ENABLE\s+TRIGGER/i, 'scripts/install-monday-v3.mjs must NEVER contain ENABLE TRIGGER');
+  assert.doesNotMatch(installerSrc, /session_replication_role/i, 'scripts/install-monday-v3.mjs must NEVER contain session_replication_role');
+  for (const immutableTable of [
+    'workflow_graph_receipts',
+    'workflow_publications',
+    'workflow_revisions',
+    'workflow_runs',
+    'workflow_trial_receipts',
+    'workflow_outcomes',
+    'workflow_steps',
+    'workflow_monitor_alerts',
+    'workflow_monitor_reports',
+    'workflow_monitor_schedule',
+    'workflows',
+    'object_rules',
+    'bundle_activation_receipts',
+    'solution_install_jobs',
+    'solution_installations',
+    'releases',
+  ]) {
+    assert.doesNotMatch(
+      installerSrc,
+      new RegExp(`DELETE\\s+FROM\\s+[^;\\n]*\\.${immutableTable}\\b`, 'i'),
+      `scripts/install-monday-v3.mjs must NEVER DELETE from immutable/audit table ${immutableTable}`,
+    );
   }
 });

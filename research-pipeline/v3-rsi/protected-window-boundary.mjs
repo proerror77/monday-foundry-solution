@@ -12,7 +12,9 @@ import {
   canonicalJsonBoundary,
   computeProtectedWindowBoundaryDigest,
   hashRestrictedRefId,
+  parseQuoteAwareHistoricalSymbol,
   resolveDatasetBoundaryProjection,
+  resolveQuoteAwareHistoricalCoin,
   sha256HexBoundary,
   validateProtectedWindowBoundaryRecord,
 } from '../../solution-v3/handlers/protected-window-boundary.mjs';
@@ -25,7 +27,9 @@ export {
   canonicalJsonBoundary,
   computeProtectedWindowBoundaryDigest,
   hashRestrictedRefId,
+  parseQuoteAwareHistoricalSymbol,
   resolveDatasetBoundaryProjection,
+  resolveQuoteAwareHistoricalCoin,
   sha256HexBoundary,
   validateProtectedWindowBoundaryRecord,
 };

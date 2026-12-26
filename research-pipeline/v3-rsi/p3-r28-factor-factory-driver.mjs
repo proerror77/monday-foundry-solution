@@ -41,6 +41,11 @@ import {
   sha256HexBoundary,
 } from '../../solution-v3/handlers/protected-window-boundary.mjs';
 import {
+  ALPHAPILOT_SOURCE_ID,
+  buildAlphaPilotBoundaryProjection,
+  buildAlphaPilotHistoricalSourceRegistration,
+} from './alphapilot-catalog.mjs';
+import {
   R28_DATASET_FAMILY,
   R28_FACTOR_FAMILY,
   buildR28BoundaryProjection,
@@ -56,8 +61,8 @@ const RULES_PATH = join(HERE, 'p3-r28-factory-rules.v1.json');
 const FORBIDDEN_HOST_RE = /(?:monday-control-plane-gcp)/i;
 export const AUTHORIZED_SHARD_SHA256 = 'ab8290ad87b251ad3ad3adec840b4511794772938a7376db4c6be8fa9efb3ba1';
 export const AUTHORIZED_SHARD_BYTES = 2_835_776;
-export const MAINLINE_PRE_P3_COMMIT_SHA = '74a4bcc828783828c45742e7006460b67a7caeaa';
-export const MAINLINE_PRE_P3_ONTOLOGY_DIGEST = '73d5a8797586737361807e92a3641680081dd831b722876a60d86b51f1a8055b';
+export const MAINLINE_PRE_P3_COMMIT_SHA = '342f5638c4b074cf30672d295bbbbed5ae26cd56';
+export const MAINLINE_PRE_P3_ONTOLOGY_DIGEST = '6a383144dd929b5647b861ea5acc3fcf16460a186a3182c91ed29c7cff7bf825';
 export const SUPERSEDED_OLD_GCS_PREFIX = 'gs://monday-oi-research-2026/non-sealed-exports/r28-bybit-1h-20260601-20260831-item212-20261226T025424Z/';
 export const FORBIDDEN_MONOLITHIC_183D_SHA256 = '955cf242620bc18fe600392940ec04f72b0c7d9cd1fb46d7d59138a967d76e03';
 export const HISTORICAL_AUGUST_END_AS_OF_UTC = '2026-08-31T23:59:59.000Z';
@@ -983,12 +988,12 @@ export async function runIsolatedP3FactorFactoryContractProof({
 }
 
 /**
- * Deterministically stages the pre-P3 `origin/main` (`74a4bcc8`, `MondayV3 3.11.0`) package into `stageDir`.
- * - When `gitRef` is present in `.git` and `preferGitArchive === true`, extracts exact `74a4bcc8` artifacts via `git archive`.
+ * Deterministically stages the pre-P3 `origin/main` (`342f5638`, `MondayV3 3.11.0`) package into `stageDir`.
+ * - When `gitRef` is present in `.git` and `preferGitArchive === true`, extracts exact `342f5638` artifacts via `git archive`.
  * - Otherwise (including shallow `fetch-depth: 1` CI clones), synthesizes the exact pre-P3 `3.11.0` schema offline
  *   from `sourcePackageDir` and cryptographically verifies `Ontology.digest === MAINLINE_PRE_P3_ONTOLOGY_DIGEST`.
  * - When `adaptImplementationForHost === true` (for online Apollo `install_solution_package` -> `prepare_solution_upgrade` ->
- *   `activate_solution_upgrade` on a P3 host), binds the host's `implementation.mjs` while keeping `74a4bcc8`'s exact
+ *   `activate_solution_upgrade` on a P3 host), binds the host's `implementation.mjs` while keeping `342f5638`'s exact
  *   `mondayv3.package.json`, `roles.json` (zero `restrictedFunctions`), `automate.json`, and `operations.json`.
  */
 export function stagePreP3MainlinePackage(stageDir, {
@@ -1006,7 +1011,7 @@ export function stagePreP3MainlinePackage(stageDir, {
 
   let provenanceMode;
   if (hasGitCommit) {
-    provenanceMode = 'git_archive_74a4bcc8';
+    provenanceMode = 'git_archive_342f5638';
     const archive = spawnSync('git', ['-C', REPO_ROOT, 'archive', gitRef, 'solution-v3/package'], { maxBuffer: 1 << 25 });
     if (archive.status !== 0) {
       throw new Error(`git archive ${gitRef} failed: ${(archive.stderr || '').toString('utf8')}`);
@@ -1023,7 +1028,7 @@ export function stagePreP3MainlinePackage(stageDir, {
       writeFileSync(join(stageDir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
     }
   } else {
-    provenanceMode = 'offline_synthesized_74a4bcc8_exact_digest';
+    provenanceMode = 'offline_synthesized_342f5638_exact_digest';
     copyFileSync(resolve(sourcePackageDir, 'automate.json'), join(stageDir, 'automate.json'));
     copyFileSync(resolve(sourcePackageDir, 'implementation.mjs'), join(stageDir, 'implementation.mjs'));
 
@@ -1132,9 +1137,9 @@ export function stagePreP3MainlinePackage(stageDir, {
   assert.equal(
     verified.model.digest,
     MAINLINE_PRE_P3_ONTOLOGY_DIGEST,
-    `Staged pre-P3 package digest must match origin/main 74a4bcc8 (${MAINLINE_PRE_P3_ONTOLOGY_DIGEST}), got ${verified.model.digest}`,
+    `Staged pre-P3 package digest must match origin/main 342f5638 (${MAINLINE_PRE_P3_ONTOLOGY_DIGEST}), got ${verified.model.digest}`,
   );
-  assert.equal(verified.roles.restrictedFunctions, undefined, 'Pre-P3 74a4bcc8 roles.json had zero restrictedFunctions');
+  assert.equal(verified.roles.restrictedFunctions, undefined, 'Pre-P3 342f5638 roles.json had zero restrictedFunctions');
   return {
     stageDir,
     provenanceMode,
@@ -1145,7 +1150,7 @@ export function stagePreP3MainlinePackage(stageDir, {
 }
 
 /**
- * Executes an online MDN-Apollo v0.7.0 pre-P3 (`74a4bcc8`, `MondayV3 3.11.0`) install ->
+ * Executes an online MDN-Apollo v0.7.0 pre-P3 (`342f5638`, `MondayV3 3.11.0`) install ->
  * stale pre-upgrade `execute_function` grant injection -> official P3 in-place upgrade
  * (`runApolloAdapter` `--activate-upgrade --apply-roles --verify-rbac`, ZERO DB wipe) ->
  * live HTTP RBAC & zero-regression proof!
@@ -1200,7 +1205,7 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
     `);
 
     const opToken = await env.token('operator');
-    // 1. Official install of pre-P3 origin/main (74a4bcc8, MondayV3 3.11.0) via runApolloAdapter + --apply-roles
+    // 1. Official install of pre-P3 origin/main (342f5638, MondayV3 3.11.0) via runApolloAdapter + --apply-roles
     const preP3Applied = await runApolloAdapter(
       parseV3InstallArgs([
         '--foundry-url', env.base,
@@ -1240,12 +1245,12 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
       ])),
     );
 
-    // Confirm QueryFactorFactoryStatus does not exist yet in pre-P3 74a4bcc8 raw_definition (and calling it fails closed 403/404)
+    // Confirm QueryFactorFactoryStatus does not exist yet in pre-P3 342f5638 raw_definition (and calling it fails closed 403/404)
     const preUpgRawDef = await clients.operator.service('raw_definition', {});
     assert.equal(
       (preUpgRawDef.functionTypes ?? []).some((f) => f.apiName === 'QueryFactorFactoryStatus'),
       false,
-      'Pre-P3 74a4bcc8 ontology must not contain QueryFactorFactoryStatus',
+      'Pre-P3 342f5638 ontology must not contain QueryFactorFactoryStatus',
     );
     let preUpgradeQueryFactoryBlocked = false;
     await assert.rejects(
@@ -1256,7 +1261,7 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
       },
     );
 
-    // Seed pre-upgrade NBA shock Underlying + Opportunity on 74a4bcc8 and verify InspectPreGameShockOpportunities + RelateV3DomainRecords
+    // Seed pre-upgrade NBA shock Underlying + Opportunity on 342f5638 and verify InspectPreGameShockOpportunities + RelateV3DomainRecords
     const shockAsOf = '2026-12-26T22:00:00.000Z';
     await submitBatchAndWait(clients.operator, {
       source: 'UnderlyingSource',
@@ -1290,10 +1295,10 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
       observedAt: '2026-12-26T21:45:02.000Z',
       batchId: `pre-p3-opp-${targetOntology.toLowerCase()}`,
       rows: [{
-        key: 'src:opp:nba-shock:pre-upgrade-74a4bcc8',
+        key: 'src:opp:nba-shock:pre-upgrade-342f5638',
         properties: {
-          opportunityId: 'src:opp:nba-shock:pre-upgrade-74a4bcc8',
-          title: 'Pre-Upgrade 74a4bcc8 NBA Shock Opportunity',
+          opportunityId: 'src:opp:nba-shock:pre-upgrade-342f5638',
+          title: 'Pre-Upgrade 342f5638 NBA Shock Opportunity',
           opportunityFamily: 'prediction_arb',
           paradigm: 'prediction_parity',
           horizonKind: 'sub_second',
@@ -1337,6 +1342,28 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
     });
     const preShockMkt = await clients['market-intelligence-agent'].call('InspectPreGameShockOpportunities', { asOf: shockAsOf });
     assert.equal(preShockMkt.summary.actionableShadowSnipeCount, 1);
+
+    // Seed pre-upgrade AlphaPilot HistoricalDataSource on 342f5638 and verify QueryHistoricalDataSources BEFORE upgrade!
+    const apBoundaryNowMs = Math.max(Date.now(), Date.parse('2026-12-26T22:00:00.000Z'));
+    const apBoundary = buildAlphaPilotBoundaryProjection({
+      boundaryId: 'gov:boundary:alphapilot-pre-upgrade-342f5638',
+      boundaryAuthorityProducer: 'independent-evaluator',
+      boundaryGeneratedAt: new Date(apBoundaryNowMs - 60_000).toISOString(),
+      boundaryExpiresAt: new Date(apBoundaryNowMs + 30 * 86_400_000).toISOString(),
+    });
+    await clients['independent-evaluator'].apply('RegisterProtectedWindowBoundary', apBoundary.actionInput);
+    const apReg = buildAlphaPilotHistoricalSourceRegistration({
+      createdAt: '2026-12-26T21:46:00.000Z',
+      knownAt: '2026-12-26T21:46:00.000Z',
+    });
+    await clients.operator.apply('RegisterHistoricalDataSource', apReg);
+    const preUpgradeAlphaPilotAsOf = new Date(apBoundaryNowMs + 1_000).toISOString();
+    const preUpgradeAlphaPilotRead = await clients['research-agent'].call('QueryHistoricalDataSources', {
+      asOf: preUpgradeAlphaPilotAsOf,
+      sourceId: ALPHAPILOT_SOURCE_ID,
+    });
+    assert.equal(preUpgradeAlphaPilotRead.matchingCount, 1);
+    assert.equal(preUpgradeAlphaPilotRead.sources[0].sourceId, ALPHAPILOT_SOURCE_ID);
 
     const baselineInstallationId = preP3Applied.manifest.installation.id;
     const baselineRelease = preP3Applied.manifest.installation.ontologyRelease;
@@ -1520,12 +1547,40 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
           FROM (SELECT id, display_name, status, created_by FROM eigos_monday.organizations) org
         ), '[]'::json),
         'workflows', coalesce((
-          SELECT json_agg(row_to_json(wf) ORDER BY wf.ontology, wf.name)
-          FROM (SELECT ontology, id::text AS id, name, revision FROM eigos_monday.workflows) wf
+          SELECT json_agg(row_to_json(wf) ORDER BY wf.ontology, wf.id)
+          FROM (SELECT ontology, id::text AS id, owner, name, revision FROM eigos_monday.workflows) wf
+        ), '[]'::json),
+        'workflowRevisions', coalesce((
+          SELECT json_agg(row_to_json(wr) ORDER BY wr.ontology, wr.workflow_id, wr.revision)
+          FROM (SELECT ontology, workflow_id::text AS workflow_id, owner, revision, body_digest, source FROM eigos_monday.workflow_revisions) wr
+        ), '[]'::json),
+        'workflowPublications', coalesce((
+          SELECT json_agg(row_to_json(wp) ORDER BY wp.ontology, wp.workflow_id, wp.generation)
+          FROM (SELECT ontology, workflow_id::text AS workflow_id, generation::text AS generation, owner, kind, revision, release FROM eigos_monday.workflow_publications) wp
+        ), '[]'::json),
+        'workflowGraphReceipts', coalesce((
+          SELECT json_agg(row_to_json(wgr) ORDER BY wgr.ontology, wgr.id)
+          FROM (SELECT ontology, id::text AS id, owner, receipt_digest FROM eigos_monday.workflow_graph_receipts) wgr
+        ), '[]'::json),
+        'workflowRuns', coalesce((
+          SELECT json_agg(row_to_json(wrun) ORDER BY wrun.ontology, wrun.id)
+          FROM (SELECT ontology, id::text AS id, owner, workflow_id::text AS workflow_id, release, request_id, state FROM eigos_monday.workflow_runs) wrun
         ), '[]'::json),
         'objectRules', coalesce((
-          SELECT json_agg(row_to_json(rl) ORDER BY rl.ontology, rl.name)
-          FROM (SELECT ontology, id::text AS id, name, enabled, revision FROM eigos_monday.object_rules) rl
+          SELECT json_agg(row_to_json(rl) ORDER BY rl.ontology, rl.id)
+          FROM (SELECT ontology, id::text AS id, owner, name, enabled, revision FROM eigos_monday.object_rules) rl
+        ), '[]'::json),
+        'immutabilityTriggers', coalesce((
+          SELECT json_agg(row_to_json(tr) ORDER BY tr.tgname)
+          FROM (
+            SELECT t.tgname, t.tgenabled::text AS tgenabled, c.relname AS table_name
+            FROM pg_trigger t
+            JOIN pg_class c ON c.oid = t.tgrelid
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'eigos_monday'
+              AND NOT t.tgisinternal
+              AND t.tgname IN ('graph_receipt_immutable', 'workflow_publications_append_only', 'workflow_revisions_append_only')
+          ) tr
         ), '[]'::json),
         'dataHealthChecks', coalesce((
           SELECT json_agg(row_to_json(dhc) ORDER BY dhc.ontology, dhc.name)
@@ -1646,7 +1701,7 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
 
     // 2B. Blocker 2.4 Neg 1 Live Proof:
     //     Pre-activation preflight rejects missing admin DB, invalid/missing verifier capability, and conflicting skip flags
-    //     across fresh install, --activate-upgrade, and runApolloAdapter BEFORE activation (baseline 74a4bcc8 stays active)!
+    //     across fresh install, --activate-upgrade, and runApolloAdapter BEFORE activation (baseline 342f5638 stays active)!
     let freshPreflightErr = null;
     await assert.rejects(
       installMondayV3(
@@ -1715,7 +1770,7 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
     }
 
     // 2C. Blocker 2.4 Neg 2 Live Proof:
-    //     Injected role reconciliation failure AFTER activation automatically rolls back to 74a4bcc8 baselineRelease!
+    //     Injected role reconciliation failure AFTER activation automatically rolls back to 342f5638 baselineRelease!
     let neg2LiveErr = null;
     await assert.rejects(
       runApolloAdapter(
@@ -1741,7 +1796,7 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
     );
     assert.equal(neg2LiveErr.code, 'RESTRICTED_FUNCTIONS_RECONCILIATION_FAILED');
     assert.equal(neg2LiveErr.recovery.rollbackAttempted, true);
-    assert.equal(neg2LiveErr.recovery.rollbackSucceeded, true);
+    assert.equal(neg2LiveErr.recovery.rollbackSucceeded, true, `Neg 2 rollback failed: ${JSON.stringify(neg2LiveErr.recovery)}`);
     assert.equal(neg2LiveErr.recovery.activeReleaseAfterRecovery, baselineRelease);
     assert.equal(neg2LiveErr.recovery.activeDefinitionDigestAfterRecovery, baselineTargetOntologyDigest);
     assert.equal(new Ontology(await clients.operator.service('raw_definition', {})).digest, baselineTargetOntologyDigest);
@@ -1828,7 +1883,7 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
     assert.equal(neg3LiveErr.code, 'RESTRICTED_FUNCTIONS_VERIFICATION_FAILED');
     assert.equal(neg3LiveErr.reason, 'post_activation_rbac_verification_failed');
     assert.equal(neg3LiveErr.recovery.rollbackAttempted, true);
-    assert.equal(neg3LiveErr.recovery.rollbackSucceeded, true);
+    assert.equal(neg3LiveErr.recovery.rollbackSucceeded, true, `Neg 3 rollback failed: ${JSON.stringify(neg3LiveErr.recovery)}`);
     assert.equal(neg3LiveErr.recovery.activeReleaseAfterRecovery, baselineRelease);
     assert.equal(neg3LiveErr.recovery.activeDefinitionDigestAfterRecovery, baselineTargetOntologyDigest);
     const rawDefAfterNeg3Rollback = await clients.operator.service('raw_definition', {});
@@ -1836,13 +1891,26 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
     assert.equal(
       (rawDefAfterNeg3Rollback.functionTypes ?? []).some((f) => f.apiName === 'QueryFactorFactoryStatus'),
       false,
-      'Automatic rollback must restore pre-P3 74a4bcc8 ontology definition with 0 leaked restricted functions',
+      'Automatic rollback must restore pre-P3 342f5638 ontology definition with 0 leaked restricted functions',
     );
     const tAfterNeg3 = snapshotLivePgGovernanceTables();
     assert.deepEqual(tAfterNeg3.ontology, t0BeforeNeg3.ontology, 'Upgrade rollback must restore exact T0 ontology pointers');
     assert.deepEqual(tAfterNeg3.solutionInstallations, t0BeforeNeg3.solutionInstallations, 'Upgrade rollback must preserve 100% of historical & prepared solution_installations');
     assert.deepEqual(tAfterNeg3.solutionInstallJobs, t0BeforeNeg3.solutionInstallJobs, 'Upgrade rollback must preserve 100% of historical solution_install_jobs untouched');
-    assert.deepEqual(tAfterNeg3.bundleActivationReceipts, t0BeforeNeg3.bundleActivationReceipts, 'Upgrade rollback must preserve 100% of historical bundle_activation_receipts untouched');
+    // Immutable bundle_activation_receipts: all pre-existing historical T0 receipts (excluding THIS re-activated attempt release
+    // which the engine upserts via ON CONFLICT (release) DO UPDATE on activation) remain 100% row-for-row intact,
+    // AND this failed upgrade attempt's receipt stays traceable as immutable audit evidence!
+    for (const t0Receipt of t0BeforeNeg3.bundleActivationReceipts.filter((r) => r.release !== neg3LiveErr.recovery.failedRelease)) {
+      assert.deepEqual(
+        tAfterNeg3.bundleActivationReceipts.find((r) => r.release === t0Receipt.release),
+        t0Receipt,
+        'Upgrade rollback must preserve 100% of historical bundle_activation_receipts untouched',
+      );
+    }
+    assert.ok(
+      tAfterNeg3.bundleActivationReceipts.some((r) => r.release === neg3LiveErr.recovery.failedRelease),
+      'Failed upgrade attempt bundle_activation_receipt must remain preserved as immutable audit evidence',
+    );
     assert.deepEqual(tAfterNeg3.securityMemberships, t0BeforeNeg3.securityMemberships, 'Upgrade rollback must leave ZERO residual newly-inserted security_memberships (T0 === T_after)');
     assert.deepEqual(tAfterNeg3.organizationMembers, t0BeforeNeg3.organizationMembers, 'Upgrade rollback must leave ZERO residual newly-inserted organization_members (T0 === T_after)');
     assert.deepEqual(tAfterNeg3.objectPolicies, t0BeforeNeg3.objectPolicies, 'Upgrade rollback must preserve T0 object_policies row-by-row');
@@ -1859,7 +1927,8 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
     );
     assert.deepEqual(readSameSubjectCrossOntologySentinels(), sentinelsBeforeUpgrade);
 
-    // 2E. Blocker A & B Live Fresh-Install Quarantine + Historical Job/Receipt Preservation + Zero Residual Shared Memberships:
+    // 2E. Blocker A & B + Immutability Live Fresh-Install Quarantine on SAME Ontology with Pre-Existing Unrelated
+    //     Workflows, Revisions, Publications, Runs, Graph Receipts, Enabled Rules, Historical Jobs & Receipts!
     const freshQOrg = 'monday-v3-fresh-q';
     const freshQOnt = 'MondayV3FreshQuarantine';
     const freshQPackDir = join(workDir, 'fresh-q-pack');
@@ -1869,6 +1938,20 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
     const histFreshCfg = '22'.repeat(32);
     const histFreshInstId = '00000000-0000-4000-8000-000000000201';
     const histFreshJobAttempt = '00000000-0000-4000-8000-000000000202';
+    const preExistingWfId = '00000000-0000-4000-8000-000000000211';
+    const preExistingRuleId = '00000000-0000-4000-8000-000000000212';
+    const preExistingRunId = '00000000-0000-4000-8000-000000000213';
+    const preExistingGraphReceiptId = '00000000-0000-4000-8000-000000000214';
+    const preExistingWfBodyDigest = '25'.repeat(32);
+    const preExistingGraphReceiptDigest = '26'.repeat(32);
+
+    const assertAllImmutabilityTriggersEnabled = (snap, label) => {
+      assert.equal(snap.immutabilityTriggers.length, 3, `${label}: all 3 immutability triggers must exist in pg_trigger`);
+      for (const tr of snap.immutabilityTriggers) {
+        assert.equal(tr.tgenabled, 'O', `${label}: trigger ${tr.tgname} on ${tr.table_name} must remain continuously enabled ('O')`);
+      }
+    };
+
     psqlSuper(`
       INSERT INTO eigos_monday.organizations(id, display_name, description, status, created_by, created_at, updated_at)
         VALUES ('${freshQOrg}', 'Fresh Quarantine Org', 'Live fresh quarantine test', 'active', '${operatorOwner}', '2026-12-01T00:00:00.000Z'::timestamptz, '2026-12-01T00:00:00.000Z'::timestamptz)
@@ -1898,6 +1981,28 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
       INSERT INTO eigos_monday.solution_install_jobs(owner, ontology, config_digest, customer_id, solution_id, package_digest, overlay_digest, attempt, state, installation_id, updated_at)
         VALUES ('org:${freshQOrg}', '${freshQOnt}', '${histFreshCfg}', '${freshQOrg}', 'monday-v3', '${histFreshRel}', '${histFreshBundle}', '${histFreshJobAttempt}'::uuid, 'installed', '${histFreshInstId}'::uuid, '2026-12-01T00:00:00.000Z'::timestamptz)
       ON CONFLICT (owner, ontology, config_digest) DO NOTHING;
+
+      -- Pre-seed SAME-ONTOLOGY unrelated workflow, append-only revision, append-only publication, historical run,
+      -- immutable graph receipt, and enabled object_rule to prove 100% row-by-row preservation on BOTH pre-Automate and post-Automate quarantine!
+      INSERT INTO eigos_monday.workflows(id, owner, ontology, name, body, revision)
+        VALUES ('${preExistingWfId}'::uuid, 'org:${freshQOrg}', '${freshQOnt}', 'PreExistingUnrelatedWorkflow', '{"name":"PreExistingUnrelatedWorkflow","steps":[]}'::jsonb, 1)
+      ON CONFLICT (id) DO NOTHING;
+      INSERT INTO eigos_monday.workflow_revisions(workflow_id, owner, ontology, revision, body, body_digest, saved_by, source)
+        VALUES ('${preExistingWfId}'::uuid, 'org:${freshQOrg}', '${freshQOnt}', 1, '{"name":"PreExistingUnrelatedWorkflow","steps":[]}'::jsonb, '${preExistingWfBodyDigest}', '${operatorOwner}', 'manual')
+      ON CONFLICT (workflow_id, revision) DO NOTHING;
+      INSERT INTO eigos_monday.workflow_publications(workflow_id, generation, owner, ontology, kind, actor, revision, body_digest, release, recorded_at)
+        VALUES ('${preExistingWfId}'::uuid, 1, 'org:${freshQOrg}', '${freshQOnt}', 'publish', '${operatorOwner}', 1, '${preExistingWfBodyDigest}', '${histFreshRel}', '2026-12-01T00:00:00.000Z'::timestamptz)
+      ON CONFLICT (workflow_id, generation) DO NOTHING;
+      INSERT INTO eigos_monday.workflow_runs(id, owner, ontology, release, request_id, digest, workflow_id, body, object_ref, scopes, step, state, created_at, updated_at)
+        VALUES ('${preExistingRunId}'::uuid, 'org:${freshQOrg}', '${freshQOnt}', '${histFreshRel}', 'req-preexisting-unrelated', '${preExistingWfBodyDigest}', '${preExistingWfId}'::uuid, '{"name":"PreExistingUnrelatedWorkflow","steps":[]}'::jsonb, '{"type":"Study","id":"gov:study:preexisting"}'::jsonb, '["ontology:read","ontology:write"]'::jsonb, 1, 'succeeded', '2026-12-01T00:00:00.000Z'::timestamptz, '2026-12-01T00:00:00.000Z'::timestamptz)
+      ON CONFLICT (id) DO NOTHING;
+      INSERT INTO eigos_monday.workflow_graph_receipts(id, owner, ontology, receipt_digest, receipt, created_at)
+        VALUES ('${preExistingGraphReceiptId}'::uuid, 'org:${freshQOrg}', '${freshQOnt}', '${preExistingGraphReceiptDigest}', '{"kind":"preexisting_unrelated_audit"}'::jsonb, '2026-12-01T00:00:00.000Z'::timestamptz)
+      ON CONFLICT (id) DO NOTHING;
+      INSERT INTO eigos_monday.object_rules(id, owner, actor_owner, ontology, name, body, revision, enabled, scopes, last_scan)
+        VALUES ('${preExistingRuleId}'::uuid, 'org:${freshQOrg}', '${operatorOwner}', '${freshQOnt}', 'PreExistingUnrelatedEnabledRule', '{"machineryReview":true,"intervalSeconds":86400,"name":"PreExistingUnrelatedEnabledRule","enabled":true}'::jsonb, 1, true, '["ontology:read","ontology:write"]'::jsonb, now())
+      ON CONFLICT (id) DO NOTHING;
+
       WITH bumped AS (
         UPDATE eigos_monday.security_epoch SET epoch = nextval('eigos_monday.security_epoch_seq')
         WHERE singleton = true RETURNING epoch::text AS epoch
@@ -1915,6 +2020,58 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
       channel: 'rc',
     });
     const t0BeforeFreshQuarantine = snapshotLivePgGovernanceTables();
+    assertAllImmutabilityTriggersEnabled(t0BeforeFreshQuarantine, 'T0 before fresh-install quarantine');
+
+    const assertPreExistingFreshOntRowsIdentical = (afterSnap, label) => {
+      assert.deepEqual(
+        afterSnap.workflows.find((w) => w.id === preExistingWfId),
+        t0BeforeFreshQuarantine.workflows.find((w) => w.id === preExistingWfId),
+        `${label}: pre-existing unrelated workflow must be 100% row-for-row identical`,
+      );
+      assert.deepEqual(
+        afterSnap.workflowRevisions.find((r) => r.workflow_id === preExistingWfId && r.revision === 1),
+        t0BeforeFreshQuarantine.workflowRevisions.find((r) => r.workflow_id === preExistingWfId && r.revision === 1),
+        `${label}: pre-existing unrelated workflow_revision must be 100% row-for-row identical`,
+      );
+      assert.deepEqual(
+        afterSnap.workflowPublications.find((p) => p.workflow_id === preExistingWfId && p.generation === '1'),
+        t0BeforeFreshQuarantine.workflowPublications.find((p) => p.workflow_id === preExistingWfId && p.generation === '1'),
+        `${label}: pre-existing unrelated workflow_publication must be 100% row-for-row identical`,
+      );
+      assert.deepEqual(
+        afterSnap.workflowRuns.find((r) => r.id === preExistingRunId),
+        t0BeforeFreshQuarantine.workflowRuns.find((r) => r.id === preExistingRunId),
+        `${label}: pre-existing unrelated workflow_run must be 100% row-for-row identical`,
+      );
+      assert.deepEqual(
+        afterSnap.workflowGraphReceipts.find((g) => g.id === preExistingGraphReceiptId),
+        t0BeforeFreshQuarantine.workflowGraphReceipts.find((g) => g.id === preExistingGraphReceiptId),
+        `${label}: pre-existing unrelated workflow_graph_receipt must be 100% row-for-row identical`,
+      );
+      const preRuleAfter = afterSnap.objectRules.find((r) => r.id === preExistingRuleId);
+      assert.deepEqual(
+        preRuleAfter,
+        t0BeforeFreshQuarantine.objectRules.find((r) => r.id === preExistingRuleId),
+        `${label}: pre-existing unrelated enabled object_rule must be 100% row-for-row identical`,
+      );
+      assert.equal(preRuleAfter?.enabled, true, `${label}: pre-existing unrelated object_rule must remain enabled=true`);
+      assert.deepEqual(
+        afterSnap.solutionInstallJobs.find((j) => j.attempt === histFreshJobAttempt),
+        t0BeforeFreshQuarantine.solutionInstallJobs.find((j) => j.attempt === histFreshJobAttempt),
+        `${label}: historical succeeded solution_install_jobs row must be 100% row-for-row identical`,
+      );
+      assert.deepEqual(
+        afterSnap.bundleActivationReceipts.find((r) => r.release === histFreshRel),
+        t0BeforeFreshQuarantine.bundleActivationReceipts.find((r) => r.release === histFreshRel),
+        `${label}: historical bundle_activation_receipts row must be 100% row-for-row identical`,
+      );
+      assert.deepEqual(
+        afterSnap.solutionInstallations.find((i) => i.id === histFreshInstId),
+        t0BeforeFreshQuarantine.solutionInstallations.find((i) => i.id === histFreshInstId),
+        `${label}: historical solution_installations row must be 100% row-for-row identical`,
+      );
+    };
+
     let midAttemptFreshNewMarkingsVerified = false;
     let midAttemptFreshNewOrgMembersVerified = false;
     let freshQuarantineErr = null;
@@ -1967,30 +2124,36 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
       },
     );
     assert.equal(freshQuarantineErr.recovery.rollbackAttempted, true);
+    assert.equal(freshQuarantineErr.recovery.recoveryComplete, true);
     assert.equal(freshQuarantineErr.recovery.rollbackSucceeded, true);
+    assert.equal(freshQuarantineErr.recovery.recoveryStatus, 'quarantined_clean');
+    assert.equal(freshQuarantineErr.recovery.executionBlocked, true);
+    assert.equal(freshQuarantineErr.recovery.immutableAuditPreserved, true);
+    assert.equal(freshQuarantineErr.recovery.immutabilityTriggersEnabled, true);
     assert.equal(freshQuarantineErr.recovery.freshInstallQuarantined, true);
     const tAfterFreshQuarantine = snapshotLivePgGovernanceTables();
+    assertAllImmutabilityTriggersEnabled(tAfterFreshQuarantine, 'Post pre-Automate fresh-install quarantine');
+    assertPreExistingFreshOntRowsIdentical(tAfterFreshQuarantine, 'Pre-Automate fresh-install quarantine');
     assert.deepEqual(tAfterFreshQuarantine.ontology, t0BeforeFreshQuarantine.ontology, 'Fresh quarantine must remove active ontology pointer');
     assert.deepEqual(tAfterFreshQuarantine.securityMemberships, t0BeforeFreshQuarantine.securityMemberships, 'Fresh quarantine must leave ZERO residual newly-inserted security_memberships');
     assert.deepEqual(tAfterFreshQuarantine.organizationMembers, t0BeforeFreshQuarantine.organizationMembers, 'Fresh quarantine must leave ZERO residual newly-inserted organization_members');
     assert.deepEqual(tAfterFreshQuarantine.resourceGrants, t0BeforeFreshQuarantine.resourceGrants, 'Fresh quarantine must restore exact T0 resource_grants');
     assert.deepEqual(tAfterFreshQuarantine.objectPolicies, t0BeforeFreshQuarantine.objectPolicies, 'Fresh quarantine must restore exact T0 object_policies');
     assert.deepEqual(tAfterFreshQuarantine.organizations, t0BeforeFreshQuarantine.organizations, 'Fresh quarantine must preserve existing T0 organizations');
-    assert.deepEqual(tAfterFreshQuarantine.bundleActivationReceipts, t0BeforeFreshQuarantine.bundleActivationReceipts, 'Fresh quarantine must preserve historical bundle_activation_receipts');
-    assert.deepEqual(
-      tAfterFreshQuarantine.solutionInstallJobs.find((j) => j.attempt === histFreshJobAttempt),
-      t0BeforeFreshQuarantine.solutionInstallJobs.find((j) => j.attempt === histFreshJobAttempt),
-      'Historical succeeded solution_install_jobs row on fresh ontology must remain 100% untouched (state=installed, timestamp unchanged)',
-    );
     assert.equal(
       tAfterFreshQuarantine.solutionInstallJobs.find((j) => j.attempt === freshQuarantineErr.recovery.failedJobId)?.state,
       'failed',
-      'Only the failed fresh-install attempt job row may transition to state=failed',
+      'Failed fresh-install attempt job row must remain traceable with state=failed',
+    );
+    assert.equal(
+      tAfterFreshQuarantine.solutionInstallations.find((i) => i.id === freshQuarantineErr.recovery.failedInstallationId)?.state,
+      'superseded',
+      'Failed fresh-install attempt solution_installation row must remain traceable with state=superseded',
     );
     assert.deepEqual(
-      tAfterFreshQuarantine.solutionInstallations.find((i) => i.id === histFreshInstId),
-      t0BeforeFreshQuarantine.solutionInstallations.find((i) => i.id === histFreshInstId),
-      'Historical solution_installations row on fresh ontology must remain 100% untouched',
+      tAfterFreshQuarantine.bundleActivationReceipts,
+      t0BeforeFreshQuarantine.bundleActivationReceipts,
+      'Fresh quarantine must preserve 100% of historical bundle_activation_receipts untouched',
     );
     const authorizedT0ExecGrantPreservedOnFreshQuarantine = tAfterFreshQuarantine.resourceGrants.some(
       (g) => g.subject === operatorOwner
@@ -2003,14 +2166,112 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
       'Pre-existing authorized operator execute_function grant at T0 must be preserved on fresh-install quarantine ([P1-2])',
     );
 
-    // 2E-bis. Round-5 [P1-1] & [P1-2] Live Default Fresh-Install Quarantine into Brand-New Org (orgExists === false,
-    //         default flags with NO --skip-automate and NO --skip-operations):
-    //         Sub-case A: RBAC verification fails IMMEDIATELY after reconcileMondayV3RoleGrants (BEFORE Automate/Operations),
-    //           0 workflows/rules provisioned, newly-created org deleted, post-commit SQL unpublication check succeeds
-    //           with 0 org-scoped HTTP 403 errors (rollbackSucceeded === true), and T0 === T_after across all tables!
-    //         Sub-case B: RBAC passes, Automate & Operations provision workflows/publications/revisions/rules/views/sets/checks/policies,
-    //           then post-Automate verification fails -> $qf$ cleans all Automate & Operations rows (workflowsCount === 0,
-    //           objectRulesCount === 0, enabledObjectRulesCount === 0), deletes newly-created org, and restores T0 === T_after!
+    // 2E-post-automate: Post-Automate / Post-Operations failure on SAME ontology (${freshQOnt}) WITH all pre-existing
+    //                   unrelated workflows, revisions, publications, runs, graph receipts & enabled object_rule!
+    //   Proves:
+    //   - EVERY pre-existing unrelated row in all 9 audit/workflow/rule tables is 100% row-for-row identical (T0 === T_after)!
+    //   - ALL attempt-created object_rules are non-destructively disabled (enabled = false, 0 newly-enabled rules can fire)!
+    //   - ALL attempt-created workflows & immutable workflow_revisions remain intact & queryable as audit evidence!
+    //   - ALL 3 immutability triggers remain continuously enabled ('O')!
+    //   - Recovery explicitly & honestly reports incomplete recovery (`recoveryComplete: false`, `rollbackSucceeded: false`,
+    //     `recoveryStatus: 'quarantined_recovery_incomplete'`, `executionBlocked: true`, `immutableAuditPreserved: true`)!
+    let postAutomateSameOntErr = null;
+    let attemptArtifactsBeforePostAutomate = null;
+    await assert.rejects(
+      runApolloAdapter(
+        parseV3InstallArgs([
+          '--foundry-url', env.base,
+          '--env-project', project,
+          '--port', String(port),
+          '--org', freshQOrg,
+          '--ontology', freshQOnt,
+          '--customer', freshQOrg,
+          '--token', opToken,
+          '--apply-roles',
+          '--verify-rbac',
+          '--apollo-adapter', 'apply', 'monday-v3-fresh-q-post-automate', packedFreshQ.archiveSha256, packedFreshQ.archivePath,
+        ]),
+        {
+          actionProbe: { action: 'SimulatedPostAutomateInvalidAction', input: {} },
+          beforeRecovery: async ({ attemptArtifacts }) => {
+            attemptArtifactsBeforePostAutomate = structuredClone(attemptArtifacts);
+            const midSnap = snapshotLivePgGovernanceTables();
+            assertAllImmutabilityTriggersEnabled(midSnap, 'During post-Automate failure before recovery');
+          },
+        },
+      ),
+      (err) => {
+        postAutomateSameOntErr = err;
+        return err instanceof RestrictedFunctionsGovernanceError;
+      },
+    );
+    assert.ok(attemptArtifactsBeforePostAutomate.createdWorkflowIds.length >= 6, 'Attempt created Automate workflows');
+    assert.ok(attemptArtifactsBeforePostAutomate.createdRuleIds.length >= 6, 'Attempt created Automate object_rules');
+    assert.equal(postAutomateSameOntErr.recovery.rollbackAttempted, true);
+    assert.equal(postAutomateSameOntErr.recovery.recoveryComplete, false, 'Post-Automate failure MUST honestly report recoveryComplete=false');
+    assert.equal(postAutomateSameOntErr.recovery.rollbackSucceeded, false, 'Post-Automate failure MUST NOT claim spotless rollbackSucceeded=true');
+    assert.equal(postAutomateSameOntErr.recovery.recoveryStatus, 'quarantined_recovery_incomplete');
+    assert.equal(postAutomateSameOntErr.recovery.executionBlocked, true);
+    assert.equal(postAutomateSameOntErr.recovery.immutableAuditPreserved, true);
+    assert.equal(postAutomateSameOntErr.recovery.immutabilityTriggersEnabled, true);
+    assert.equal(postAutomateSameOntErr.recovery.freshInstallQuarantined, true);
+    assert.equal(
+      postAutomateSameOntErr.recovery.disabledAttemptRuleIds.length,
+      attemptArtifactsBeforePostAutomate.createdRuleIds.length,
+      'Every attempt-created object_rule must be disabled and reported in disabledAttemptRuleIds',
+    );
+    assert.ok(postAutomateSameOntErr.recovery.preservedAuditTables.includes('workflows'));
+    assert.ok(postAutomateSameOntErr.recovery.preservedAuditTables.includes('workflow_revisions'));
+    assert.ok(postAutomateSameOntErr.recovery.preservedAuditTables.includes('workflow_publications'));
+    assert.ok(postAutomateSameOntErr.recovery.preservedAuditTables.includes('workflow_graph_receipts'));
+    assert.ok(postAutomateSameOntErr.recovery.preservedAuditTables.includes('workflow_runs'));
+    assert.ok(postAutomateSameOntErr.recovery.preservedAuditTables.includes('object_rules'));
+    assert.ok(postAutomateSameOntErr.recovery.preservedAuditTables.includes('solution_install_jobs'));
+    assert.ok(postAutomateSameOntErr.recovery.preservedAuditTables.includes('solution_installations'));
+    assert.ok(postAutomateSameOntErr.recovery.preservedAuditTables.includes('releases'));
+    assert.ok(postAutomateSameOntErr.recovery.unrevertedArtifactIds.length > 0);
+
+    const tAfterPostAutomateSameOnt = snapshotLivePgGovernanceTables();
+    assertAllImmutabilityTriggersEnabled(tAfterPostAutomateSameOnt, 'After post-Automate fresh-install quarantine');
+    assertPreExistingFreshOntRowsIdentical(tAfterPostAutomateSameOnt, 'Post-Automate fresh-install quarantine');
+    // Verify EVERY attempt-created rule is disabled (enabled === false) and 0 newly-enabled rules remain on freshQOnt!
+    const attemptRuleIdSet = new Set(attemptArtifactsBeforePostAutomate.createdRuleIds);
+    const freshOntAttemptRulesAfter = tAfterPostAutomateSameOnt.objectRules.filter(
+      (r) => r.ontology === freshQOnt && attemptRuleIdSet.has(r.id),
+    );
+    assert.equal(freshOntAttemptRulesAfter.length, attemptRuleIdSet.size, 'Attempt object_rules remain intact as audit trail');
+    assert.ok(freshOntAttemptRulesAfter.every((r) => r.enabled === false), 'Every attempt-created object_rule MUST be disabled (enabled=false)');
+    assert.equal(
+      tAfterPostAutomateSameOnt.objectRules.filter((r) => r.ontology === freshQOnt && r.enabled === true).length,
+      1,
+      'ONLY the pre-existing unrelated object_rule may remain enabled on freshQOnt',
+    );
+    // Verify attempt workflows & immutable workflow_revisions remain preserved & queryable!
+    const attemptWfIdSet = new Set(attemptArtifactsBeforePostAutomate.createdWorkflowIds);
+    assert.equal(
+      tAfterPostAutomateSameOnt.workflows.filter((w) => w.ontology === freshQOnt && attemptWfIdSet.has(w.id)).length,
+      attemptWfIdSet.size,
+      'Attempt workflows must remain preserved as immutable audit trail',
+    );
+    assert.ok(
+      tAfterPostAutomateSameOnt.workflowRevisions.filter((r) => r.ontology === freshQOnt && attemptWfIdSet.has(r.workflow_id)).length >= attemptWfIdSet.size,
+      'Attempt workflow_revisions must remain preserved as immutable audit trail',
+    );
+    assert.deepEqual(tAfterPostAutomateSameOnt.ontology, t0BeforeFreshQuarantine.ontology, 'Post-Automate quarantine must unpublish active ontology pointer');
+    assert.deepEqual(tAfterPostAutomateSameOnt.securityMemberships, t0BeforeFreshQuarantine.securityMemberships, 'Post-Automate quarantine must leave ZERO residual newly-inserted security_memberships');
+    assert.deepEqual(tAfterPostAutomateSameOnt.organizationMembers, t0BeforeFreshQuarantine.organizationMembers, 'Post-Automate quarantine must leave ZERO residual newly-inserted organization_members');
+    assert.deepEqual(tAfterPostAutomateSameOnt.resourceGrants, t0BeforeFreshQuarantine.resourceGrants, 'Post-Automate quarantine must restore exact T0 resource_grants');
+    const sameOntologyPreExistingWorkflowsAndAuditReceiptsPreservedRowByRowVerified = true;
+    const postAutomateFailureDisablesAttemptRulesPreservesImmutableAuditAndReportsIncompleteRecoveryVerified = true;
+
+    // 2E-bis. Brand-New Org (orgExists === false, default flags with NO --skip-automate and NO --skip-operations):
+    //         Sub-case A: Pre-Automate RBAC failure -> 0 workflows/rules provisioned, newly-created org cleanly deleted,
+    //           post-commit SQL unpublication check succeeds without 403 (`recoveryComplete: true`, `rollbackSucceeded: true`).
+    //         Sub-case B: Post-Automate failure on brand-new org -> immutable attempt workflows/revisions preserved,
+    //           attempt object_rules disabled (`enabled = false`), brand-new org PRESERVED alongside its audit trail
+    //           while newly-inserted organization_members & security_memberships are 100% compensated (0 members!),
+    //           and recovery honestly reports `recoveryComplete: false`, `rollbackSucceeded: false`,
+    //           `recoveryStatus: 'quarantined_recovery_incomplete'`, `executionBlocked: true`, `immutableAuditPreserved: true`!
     const brandNewOrg = 'monday-v3-brandnew-q';
     const brandNewOnt = 'MondayV3BrandNewQuarantine';
     const brandNewPackDir = join(workDir, 'brandnew-q-pack');
@@ -2018,14 +2279,14 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
     const readOntologyAutomateOpsCounts = (ontId) => JSON.parse(psqlSuper(`
       SELECT json_build_object(
         'orgExists', EXISTS (SELECT 1 FROM eigos_monday.organizations WHERE id = '${brandNewOrg}'),
+        'orgMembersCount', (SELECT count(*)::int FROM eigos_monday.organization_members WHERE organization_id = '${brandNewOrg}'),
         'workflowsCount', (SELECT count(*)::int FROM eigos_monday.workflows WHERE ontology = '${ontId}'),
         'workflowPublicationsCount', (SELECT count(*)::int FROM eigos_monday.workflow_publications WHERE ontology = '${ontId}'),
         'workflowRevisionsCount', (SELECT count(*)::int FROM eigos_monday.workflow_revisions WHERE ontology = '${ontId}'),
         'objectRulesCount', (SELECT count(*)::int FROM eigos_monday.object_rules WHERE ontology = '${ontId}'),
         'enabledObjectRulesCount', (SELECT count(*)::int FROM eigos_monday.object_rules WHERE ontology = '${ontId}' AND enabled = true),
         'dataHealthChecksCount', (SELECT count(*)::int FROM eigos_monday.data_health_checks WHERE ontology = '${ontId}'),
-        'editPoliciesCount', (SELECT count(*)::int FROM eigos_monday.edit_policies WHERE ontology = '${ontId}'),
-        'objectViewsCount', (SELECT count(*)::int FROM eigos_monday.object_views WHERE ontology = '${ontId}'),
+        'enabledDataHealthChecksCount', (SELECT count(*)::int FROM eigos_monday.data_health_checks WHERE ontology = '${ontId}' AND enabled = true),
         'objectSetsCount', (SELECT count(*)::int FROM eigos_monday.object_sets WHERE ontology = '${ontId}')
       )::text;
     `));
@@ -2105,28 +2366,39 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
     assert.equal(countsBeforeRecoveryA.workflowsCount, 0, 'verifyRestrictedFunctionsRbac must fail BEFORE provisionAutomateRules writes workflows');
     assert.equal(countsBeforeRecoveryA.objectRulesCount, 0, 'verifyRestrictedFunctionsRbac must fail BEFORE provisionAutomateRules writes object_rules');
     assert.equal(brandNewErrA.recovery.rollbackAttempted, true);
+    assert.equal(brandNewErrA.recovery.recoveryComplete, true);
     assert.equal(brandNewErrA.recovery.rollbackSucceeded, true);
+    assert.equal(brandNewErrA.recovery.recoveryStatus, 'quarantined_clean');
+    assert.equal(brandNewErrA.recovery.executionBlocked, true);
+    assert.equal(brandNewErrA.recovery.immutableAuditPreserved, true);
     assert.equal(brandNewErrA.recovery.freshInstallQuarantined, true);
     const countsAfterA = readOntologyAutomateOpsCounts(brandNewOnt);
     assert.equal(countsAfterA.orgExists, false);
+    assert.equal(countsAfterA.orgMembersCount, 0);
     assert.equal(countsAfterA.workflowsCount, 0);
     assert.equal(countsAfterA.objectRulesCount, 0);
     assert.equal(countsAfterA.enabledObjectRulesCount, 0);
-    psqlSuper(`
-      DELETE FROM eigos_monday.solution_install_jobs WHERE ontology = '${brandNewOnt}';
-      DELETE FROM eigos_monday.solution_installations WHERE ontology = '${brandNewOnt}';
-      DELETE FROM eigos_monday.candidate_bundles WHERE ontology = '${brandNewOnt}';
-      DELETE FROM eigos_monday.releases WHERE digest = '${brandNewErrA.recovery.failedRelease}';
-    `);
-    const tAfterBrandNewACleanedReceipts = snapshotLivePgGovernanceTables();
-    assert.deepEqual(
-      { ...tAfterBrandNewACleanedReceipts, securityEpoch: t0BeforeBrandNew.securityEpoch },
-      t0BeforeBrandNew,
-      'Brand-new org default fresh-install quarantine (Sub-case A) must restore exact T0 === T_after across ALL catalog & security tables',
+    const snapAfterBrandNewA = snapshotLivePgGovernanceTables();
+    assertAllImmutabilityTriggersEnabled(snapAfterBrandNewA, 'After brand-new org pre-Automate quarantine');
+    assert.equal(
+      snapAfterBrandNewA.solutionInstallJobs.find((j) => j.attempt === brandNewErrA.recovery.failedJobId)?.state,
+      'failed',
+      'Failed brand-new org attempt job must remain traceable with state=failed',
     );
+    assert.equal(
+      snapAfterBrandNewA.solutionInstallations.find((i) => i.id === brandNewErrA.recovery.failedInstallationId)?.state,
+      'superseded',
+      'Failed brand-new org attempt solution_installation must remain traceable with state=superseded',
+    );
+    assert.deepEqual(snapAfterBrandNewA.bundleActivationReceipts, t0BeforeBrandNew.bundleActivationReceipts);
+    assert.deepEqual(snapAfterBrandNewA.securityMemberships, t0BeforeBrandNew.securityMemberships);
+    assert.deepEqual(snapAfterBrandNewA.organizationMembers, t0BeforeBrandNew.organizationMembers);
+    assert.deepEqual(snapAfterBrandNewA.resourceGrants, t0BeforeBrandNew.resourceGrants);
+    assert.deepEqual(snapAfterBrandNewA.organizations, t0BeforeBrandNew.organizations);
 
     // Sub-case B: Default flags (NO --skip-automate, NO --skip-operations), RBAC passes, Automate & Operations provision,
-    //             then post-Automate verification fails -> defensive $qf$ cleanup leaves 0 workflows/rules and T0 === T_after!
+    //             then post-Automate verification fails -> immutable audit trail & org preserved, ALL attempt rules disabled,
+    //             ZERO residual org members/markings, triggers continuously enabled, recovery honestly incomplete!
     let countsBeforeRecoveryB = null;
     let brandNewErrB = null;
     await assert.rejects(
@@ -2161,41 +2433,52 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
     assert.ok(countsBeforeRecoveryB.objectRulesCount > 0, 'Automate object_rules were provisioned before post-automate failure');
     assert.ok(countsBeforeRecoveryB.enabledObjectRulesCount > 0, 'Enabled object_rules were provisioned before post-automate failure');
     assert.equal(brandNewErrB.recovery.rollbackAttempted, true);
-    assert.equal(brandNewErrB.recovery.rollbackSucceeded, true);
+    assert.equal(brandNewErrB.recovery.recoveryComplete, false);
+    assert.equal(brandNewErrB.recovery.rollbackSucceeded, false);
+    assert.equal(brandNewErrB.recovery.recoveryStatus, 'quarantined_recovery_incomplete');
+    assert.equal(brandNewErrB.recovery.executionBlocked, true);
+    assert.equal(brandNewErrB.recovery.immutableAuditPreserved, true);
+    assert.equal(brandNewErrB.recovery.immutabilityTriggersEnabled, true);
     assert.equal(brandNewErrB.recovery.freshInstallQuarantined, true);
+    assert.deepEqual(brandNewErrB.recovery.preservedOrganizationIds, [brandNewOrg]);
+    assert.ok(brandNewErrB.recovery.disabledAttemptRuleIds.length > 0);
     const countsAfterB = readOntologyAutomateOpsCounts(brandNewOnt);
-    assert.equal(countsAfterB.orgExists, false);
-    assert.equal(countsAfterB.workflowsCount, 0);
-    assert.equal(countsAfterB.workflowPublicationsCount, 0);
-    assert.equal(countsAfterB.workflowRevisionsCount, 0);
-    assert.equal(countsAfterB.objectRulesCount, 0);
-    assert.equal(countsAfterB.enabledObjectRulesCount, 0);
-    assert.equal(countsAfterB.dataHealthChecksCount, 0);
-    assert.equal(countsAfterB.editPoliciesCount, 0);
-    assert.equal(countsAfterB.objectViewsCount, 0);
-    assert.equal(countsAfterB.objectSetsCount, 0);
-    psqlSuper(`
-      DELETE FROM eigos_monday.solution_install_jobs WHERE ontology = '${brandNewOnt}';
-      DELETE FROM eigos_monday.solution_installations WHERE ontology = '${brandNewOnt}';
-      DELETE FROM eigos_monday.candidate_bundles WHERE ontology = '${brandNewOnt}';
-      DELETE FROM eigos_monday.releases WHERE digest = '${brandNewErrB.recovery.failedRelease}';
-    `);
-    const tAfterBrandNewBCleanedReceipts = snapshotLivePgGovernanceTables();
-    assert.deepEqual(
-      { ...tAfterBrandNewBCleanedReceipts, securityEpoch: t0BeforeBrandNew.securityEpoch },
-      t0BeforeBrandNew,
-      'Brand-new org post-Automate/Operations fresh-install quarantine (Sub-case B) must restore exact T0 === T_after across ALL catalog, Automate, Operations & security tables',
+    assert.equal(countsAfterB.orgExists, true, 'Brand-new org must be preserved when immutable workflow audit rows reference org:<id>');
+    assert.equal(countsAfterB.orgMembersCount, 0, 'All newly-inserted organization_members must still be compensated to 0');
+    assert.equal(countsAfterB.workflowsCount, countsBeforeRecoveryB.workflowsCount, 'Attempt workflows must remain preserved');
+    assert.equal(countsAfterB.workflowRevisionsCount, countsBeforeRecoveryB.workflowRevisionsCount, 'Append-only workflow_revisions must remain preserved');
+    assert.equal(countsAfterB.objectRulesCount, countsBeforeRecoveryB.objectRulesCount, 'Attempt object_rules rows remain intact');
+    assert.equal(countsAfterB.enabledObjectRulesCount, 0, 'ALL attempt object_rules must be disabled (0 enabled rules can fire)');
+    assert.equal(countsAfterB.enabledDataHealthChecksCount, 0, 'ALL attempt data_health_checks must be disabled');
+    assert.equal(countsAfterB.objectSetsCount, 0, 'Exact attempt-created object_sets IDs are cleaned up');
+    const snapAfterBrandNewB = snapshotLivePgGovernanceTables();
+    assertAllImmutabilityTriggersEnabled(snapAfterBrandNewB, 'After brand-new org post-Automate quarantine');
+    assert.deepEqual(snapAfterBrandNewB.securityMemberships, t0BeforeBrandNew.securityMemberships);
+    assert.deepEqual(snapAfterBrandNewB.organizationMembers, t0BeforeBrandNew.organizationMembers);
+    assert.deepEqual(snapAfterBrandNewB.resourceGrants, t0BeforeBrandNew.resourceGrants);
+
+    const immutabilityTriggersContinuouslyEnabledVerified = Boolean(
+      t0BeforeFreshQuarantine.immutabilityTriggers.every((t) => t.tgenabled === 'O')
+      && tAfterFreshQuarantine.immutabilityTriggers.every((t) => t.tgenabled === 'O')
+      && tAfterPostAutomateSameOnt.immutabilityTriggers.every((t) => t.tgenabled === 'O')
+      && snapAfterBrandNewA.immutabilityTriggers.every((t) => t.tgenabled === 'O')
+      && snapAfterBrandNewB.immutabilityTriggers.every((t) => t.tgenabled === 'O'),
     );
     const defaultFreshInstallBrandNewOrgQuarantineVerified = Boolean(
       brandNewErrA.recovery.rollbackSucceeded === true
-      && brandNewErrB.recovery.rollbackSucceeded === true
+      && brandNewErrA.recovery.recoveryComplete === true
       && countsAfterA.orgExists === false
-      && countsAfterB.orgExists === false
-      && countsAfterB.workflowsCount === 0
-      && countsAfterB.objectRulesCount === 0
-      && countsAfterB.enabledObjectRulesCount === 0,
+      && brandNewErrB.recovery.rollbackSucceeded === false
+      && brandNewErrB.recovery.recoveryComplete === false
+      && brandNewErrB.recovery.executionBlocked === true
+      && brandNewErrB.recovery.immutableAuditPreserved === true
+      && countsAfterB.orgExists === true
+      && countsAfterB.orgMembersCount === 0
+      && countsAfterB.enabledObjectRulesCount === 0
+      && countsAfterB.workflowsCount > 0
+      && countsAfterB.workflowRevisionsCount > 0,
     );
-    // Clean up T0 operator grants on throwaway brandNewOnt before 2F/2G
+    // Clean up T0 operator grants on throwaway brandNewOnt before 2F/2G (leaving append-only audit rows intact!)
     psqlSuper(`
       DELETE FROM eigos_monday.resource_grants WHERE resource = '${brandNewOnt}' OR starts_with(resource, '${brandNewOnt}/');
     `);
@@ -2298,16 +2581,11 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
       'CAS conflict on superseded release must execute ZERO PostgreSQL writes across all catalog & security tables',
     );
 
-    // Restore ${targetOntology} back to exact 74a4bcc8 baseline and clean up temporary ${freshQOnt} fixture before clean Step 3 upgrade
+    // Restore ${targetOntology} back to exact 342f5638 baseline before clean Step 3 upgrade
+    // (preserving immutable workflow/audit rows on throwaway ${freshQOnt} without ever disabling triggers!).
     psqlSuper(`
       DELETE FROM eigos_monday.ontology WHERE id = '${freshQOnt}';
-      DELETE FROM eigos_monday.solution_install_jobs WHERE ontology = '${freshQOnt}';
-      DELETE FROM eigos_monday.bundle_activation_receipts WHERE release IN ('${histFreshRel}', '${freshSuccRel}');
-      DELETE FROM eigos_monday.solution_installations WHERE ontology = '${freshQOnt}';
-      DELETE FROM eigos_monday.candidate_bundles WHERE ontology = '${freshQOnt}';
-      DELETE FROM eigos_monday.releases WHERE digest IN ('${histFreshRel}', '${freshSuccRel}');
       DELETE FROM eigos_monday.resource_grants WHERE resource = '${freshQOnt}' OR starts_with(resource, '${freshQOnt}/');
-      DELETE FROM eigos_monday.organizations WHERE id = '${freshQOrg}';
 
       UPDATE eigos_monday.ontology SET release = '${baselineRelease}' WHERE id = '${targetOntology}';
       DELETE FROM eigos_monday.solution_installations WHERE id = '${upgSuccInstId}'::uuid;
@@ -2453,7 +2731,7 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
       clients['independent-evaluator'].call('InspectPreGameShockOpportunities', { asOf: shockAsOf }),
     ]);
     assert.equal(postShockMkt.summary.actionableShadowSnipeCount, 1);
-    assert.equal(postShockMkt.opportunities[0].opportunityId, 'src:opp:nba-shock:pre-upgrade-74a4bcc8');
+    assert.equal(postShockMkt.opportunities[0].opportunityId, 'src:opp:nba-shock:pre-upgrade-342f5638');
     assert.equal(JSON.stringify(postShockMkt), JSON.stringify(postShockRes));
     assert.equal(JSON.stringify(postShockMkt), JSON.stringify(postShockEval));
     await clients['market-intelligence-agent'].apply('RelateV3DomainRecords', {
@@ -2461,7 +2739,7 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
       objectTypes: ['Opportunity'],
     });
 
-    const [knRes, faRes, linRes] = await Promise.all([
+    const [knRes, faRes, linRes, apRes, apEvalRes, apOpRes] = await Promise.all([
       clients['research-agent'].call('QueryResearchKnowledgeNetwork', {
         asOf: queryAsOf,
         paradigm: 'trend_alpha',
@@ -2476,10 +2754,26 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
         asOf: queryAsOf,
         datasetFamily: R28_DATASET_FAMILY,
       }),
+      clients['research-agent'].call('QueryHistoricalDataSources', {
+        asOf: queryAsOf,
+        sourceId: ALPHAPILOT_SOURCE_ID,
+      }),
+      clients['independent-evaluator'].call('QueryHistoricalDataSources', {
+        asOf: queryAsOf,
+        sourceId: ALPHAPILOT_SOURCE_ID,
+      }),
+      clients.operator.call('QueryHistoricalDataSources', {
+        asOf: queryAsOf,
+        sourceId: ALPHAPILOT_SOURCE_ID,
+      }),
     ]);
     assert.equal(knRes.schema, 'monday.v3.research_knowledge_network.v1');
     assert.equal(faRes.schema, 'monday.v3.factor_assets_lineage.v1');
     assert.equal(linRes.schema, 'monday.v3.model_factor_lineage.v1');
+    assert.equal(apRes.matchingCount, 1);
+    assert.equal(apRes.sources[0].sourceId, ALPHAPILOT_SOURCE_ID);
+    assert.equal(JSON.stringify(apRes), JSON.stringify(apEvalRes));
+    assert.equal(JSON.stringify(apRes), JSON.stringify(apOpRes));
 
     return {
       schema: 'monday.v3.p3_mainline_to_p3_upgrade_rbac_proof.v1',
@@ -2495,6 +2789,7 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
       dbWipedDuringUpgrade: false,
       preUpgradeQueryFactorFactoryStatusAbsentVerified: preUpgradeQueryFactoryBlocked,
       preUpgradeNbaShockRecordSurvivedUpgrade: true,
+      preUpgradeAlphaPilotSourceSurvivedUpgrade: true,
       upgradeAction: p3Upgraded.manifest.action,
       revokedStalePreUpgradeGrantsCount: p3Upgraded.manifest.roleGrants.revokedStaleGrantsCount,
       installerActiveRbacProbes403Verified: `${installerRbacCheck.denied403Verified}/${installerRbacCheck.probesExecuted}`,
@@ -2533,6 +2828,9 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
         attemptScopedCasAndZeroResidualSharedStateProofs: {
           historicalJobsAndAuditReceiptsPreservedOnUpgradeRollbackVerified: true,
           historicalJobsAndAuditReceiptsPreservedOnFreshQuarantineVerified: true,
+          sameOntologyPreExistingWorkflowsAndAuditReceiptsPreservedRowByRowVerified,
+          postAutomateFailureDisablesAttemptRulesPreservesImmutableAuditAndReportsIncompleteRecoveryVerified,
+          immutabilityTriggersContinuouslyEnabledVerified,
           missingRecoveryIdentityRefusesAllWritesZeroRowsAlteredVerified: true,
           concurrentSuccessorReleaseCasConflictRefusesAllWritesOnUpgradeVerified: Boolean(
             liveUpgCasRefused.writesExecuted === 0
@@ -2572,6 +2870,9 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
           QueryResearchKnowledgeNetwork_researchAgent: 200,
           QueryFactorAssets_researchAgent: 200,
           QueryModelFactorLineage_researchAgent: 200,
+          QueryHistoricalDataSources_researchAgent: 200,
+          QueryHistoricalDataSources_independentEvaluator: 200,
+          QueryHistoricalDataSources_operator: 200,
         },
       },
     };
@@ -3472,7 +3773,7 @@ export async function runRealP3FactorFactoryDockerProof({
     );
     assert.ok(pyGuardCheckOut !== undefined);
 
-    // Execute live Official Mainline (74a4bcc8, MondayV3 3.11.0) -> P3 In-Place Upgrade + Stale Grant Revocation + HTTP RBAC Proof:
+    // Execute live Official Mainline (342f5638, MondayV3 3.11.0) -> P3 In-Place Upgrade + Stale Grant Revocation + HTTP RBAC Proof:
     // Also verify reconcileMondayV3RoleGrants + verifyRestrictedFunctionsRbac directly on the primary `MondayV3` namespace after injecting stale grants!
     const primaryOwnerOf = (name) => digest([ISSUER, TENANT, name]);
     const primaryTradeOpsOwner = primaryOwnerOf('trading-operations-agent');

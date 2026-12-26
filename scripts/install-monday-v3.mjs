@@ -870,7 +870,28 @@ async function listAllSavedSets(orgClient, maxPages = 100) {
   return all;
 }
 
-export async function provisionOperationsSpec(orgClient, operationsSpec = {}, { organizationId = null } = {}) {
+export function createEmptyAttemptArtifacts() {
+  return {
+    automateRan: false,
+    operationsRan: false,
+    createdWorkflowIds: [],
+    updatedWorkflowIds: [],
+    createdRuleIds: [],
+    enabledRuleIds: [],
+    updatedRuleIds: [],
+    createdObjectSetIds: [],
+    updatedObjectSetIds: [],
+    createdObjectViews: [],
+    updatedObjectViews: [],
+    createdSemanticIndexes: [],
+    createdComputeEndpointIds: [],
+    createdDataHealthCheckIds: [],
+    configuredEditPolicies: [],
+    unattributedArtifacts: [],
+  };
+}
+
+export async function provisionOperationsSpec(orgClient, operationsSpec = {}, { organizationId = null, attemptArtifacts = null } = {}) {
   const summary = {
     savedObjectSets: { total: 0, created: 0, updated: 0, unchanged: 0, items: [] },
     objectViews: { total: 0, saved: 0, unchanged: 0, supported: true },
@@ -883,6 +904,7 @@ export async function provisionOperationsSpec(orgClient, operationsSpec = {}, { 
   const declaredSets = operationsSpec.savedObjectSets ?? [];
   summary.savedObjectSets.total = declaredSets.length;
   if (declaredSets.length > 0) {
+    if (attemptArtifacts) attemptArtifacts.operationsRan = true;
     const existingList = await listAllSavedSets(orgClient);
     const existingByName = new Map(existingList.map((item) => [item.name, item]));
     for (const spec of declaredSets) {
@@ -912,11 +934,19 @@ export async function provisionOperationsSpec(orgClient, operationsSpec = {}, { 
         readers: prev?.readers ?? [],
         ...(organizationId ? { organizationId } : {}),
       });
-      if (prev) summary.savedObjectSets.updated += 1;
-      else summary.savedObjectSets.created += 1;
+      const savedId = saved?.id ?? prev?.id ?? null;
+      if (prev) {
+        summary.savedObjectSets.updated += 1;
+        if (savedId) attemptArtifacts?.updatedObjectSetIds?.push(savedId);
+        else attemptArtifacts?.unattributedArtifacts?.push(`object_set:${spec.name}`);
+      } else {
+        summary.savedObjectSets.created += 1;
+        if (savedId) attemptArtifacts?.createdObjectSetIds?.push(savedId);
+        else attemptArtifacts?.unattributedArtifacts?.push(`object_set:${spec.name}`);
+      }
       summary.savedObjectSets.items.push({
         name: spec.name,
-        id: saved?.id ?? prev?.id ?? null,
+        id: savedId,
         mode: spec.mode,
         action: prev ? 'updated' : 'created',
       });
@@ -926,6 +956,7 @@ export async function provisionOperationsSpec(orgClient, operationsSpec = {}, { 
   const declaredViews = operationsSpec.objectViews ?? [];
   summary.objectViews.total = declaredViews.length;
   if (declaredViews.length > 0) {
+    if (attemptArtifacts) attemptArtifacts.operationsRan = true;
     try {
       for (const viewSpec of declaredViews) {
         const currentView = await orgClient.service('object_view', { type: viewSpec.type });
@@ -952,6 +983,11 @@ export async function provisionOperationsSpec(orgClient, operationsSpec = {}, { 
           revision: Number(currentView?.revision ?? 0),
         });
         summary.objectViews.saved += 1;
+        if (Number(currentView?.revision ?? 0) === 0) {
+          attemptArtifacts?.createdObjectViews?.push(viewSpec.type);
+        } else {
+          attemptArtifacts?.updatedObjectViews?.push(viewSpec.type);
+        }
       }
     } catch (error) {
       if (error?.status === 404 || /unknown service|not found/i.test(String(error?.message ?? ''))) {
@@ -967,6 +1003,7 @@ export async function provisionOperationsSpec(orgClient, operationsSpec = {}, { 
   );
   summary.semanticSearchIndexes.total = declaredSemantic.length;
   if (declaredSemantic.length > 0) {
+    if (attemptArtifacts) attemptArtifacts.operationsRan = true;
     try {
       for (const idx of declaredSemantic) {
         let alreadyConfigured = false;
@@ -987,6 +1024,7 @@ export async function provisionOperationsSpec(orgClient, operationsSpec = {}, { 
             dimensions: idx.dimensions,
           });
           summary.semanticSearchIndexes.configured += 1;
+          attemptArtifacts?.createdSemanticIndexes?.push(idx.name);
         }
         if (idx.autoIndex) {
           await orgClient.service('semantic_enable_auto_index', {
@@ -1008,6 +1046,7 @@ export async function provisionOperationsSpec(orgClient, operationsSpec = {}, { 
   const declaredEndpoints = (operationsSpec.multiCloudComputeEndpoints ?? []).filter((ep) => Boolean(ep.endpointUrl));
   summary.computeEndpoints.total = declaredEndpoints.length;
   if (declaredEndpoints.length > 0) {
+    if (attemptArtifacts) attemptArtifacts.operationsRan = true;
     try {
       const listed = await orgClient.service('list_compute_endpoints', {});
       const existingNames = new Set((listed?.items ?? []).map((item) => item.name));
@@ -1017,7 +1056,7 @@ export async function provisionOperationsSpec(orgClient, operationsSpec = {}, { 
           continue;
         }
         try {
-          await orgClient.service('register_compute_endpoint', {
+          const regEp = await orgClient.service('register_compute_endpoint', {
             name: ep.name,
             version: operationsSpec.version ?? '3.1.1',
             kind: ep.kind ?? 'optimizer',
@@ -1026,6 +1065,9 @@ export async function provisionOperationsSpec(orgClient, operationsSpec = {}, { 
             boundFunctions: ep.boundFunctions ?? [],
           });
           summary.computeEndpoints.registered += 1;
+          const epId = regEp?.id ?? regEp?.endpointId ?? null;
+          if (epId) attemptArtifacts?.createdComputeEndpointIds?.push(epId);
+          else attemptArtifacts?.unattributedArtifacts?.push(`compute_endpoint:${ep.name}`);
         } catch (epErr) {
           const msg = String(epErr?.message ?? '');
           const isLoopbackHttp = /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\//i.test(String(ep.endpointUrl ?? ''));
@@ -1050,6 +1092,7 @@ export async function provisionOperationsSpec(orgClient, operationsSpec = {}, { 
   const declaredChecks = operationsSpec.dataHealthChecks ?? [];
   summary.dataHealthChecks.total = declaredChecks.length;
   if (declaredChecks.length > 0) {
+    if (attemptArtifacts) attemptArtifacts.operationsRan = true;
     try {
       const listed = await orgClient.service('list_data_health_checks', {});
       const existingNames = new Set((listed?.items ?? []).map((item) => item.name));
@@ -1058,8 +1101,11 @@ export async function provisionOperationsSpec(orgClient, operationsSpec = {}, { 
           summary.dataHealthChecks.unchanged += 1;
           continue;
         }
-        await orgClient.service('register_data_health_check', check);
+        const regCheck = await orgClient.service('register_data_health_check', check);
         summary.dataHealthChecks.registered += 1;
+        const hcId = regCheck?.id ?? regCheck?.checkId ?? null;
+        if (hcId) attemptArtifacts?.createdDataHealthCheckIds?.push(hcId);
+        else attemptArtifacts?.unattributedArtifacts?.push(`data_health_check:${check.name}`);
       }
     } catch (error) {
       if (error?.status === 404 || /unknown service|not found/i.test(String(error?.message ?? ''))) {
@@ -1073,6 +1119,7 @@ export async function provisionOperationsSpec(orgClient, operationsSpec = {}, { 
   const declaredEditPolicies = (operationsSpec.editPolicies ?? []).filter((ep) => ep?.type && ep?.policy);
   summary.editPolicies.total = declaredEditPolicies.length;
   if (declaredEditPolicies.length > 0) {
+    if (attemptArtifacts) attemptArtifacts.operationsRan = true;
     try {
       for (const ep of declaredEditPolicies) {
         const payload = {
@@ -1083,6 +1130,7 @@ export async function provisionOperationsSpec(orgClient, operationsSpec = {}, { 
         };
         await orgClient.service('edit_policy', payload);
         summary.editPolicies.configured += 1;
+        attemptArtifacts?.configuredEditPolicies?.push(ep.type);
       }
     } catch (error) {
       if (error?.status === 404 || /unknown service|not found/i.test(String(error?.message ?? ''))) {
@@ -1843,7 +1891,22 @@ async function preflightRestrictedFunctionsActivation({
             FROM ${s}.object_policies
             WHERE ontology = ${ontLit}
           ) p
-        ), '[]'::json)
+        ), '[]'::json),
+        'v3BundleEvaluationPolicy', CASE
+          WHEN to_regclass(${pg.escapeLiteral(`${s}.bundle_evaluation_policy`)}) IS NULL THEN NULL
+          ELSE (
+            SELECT json_build_object(
+              'ontology', bp.ontology,
+              'required_policies', bp.required_policies,
+              'policy_config', bp.policy_config,
+              'updated_by', bp.updated_by,
+              'updated_at', to_char(bp.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+            )
+            FROM ${s}.bundle_evaluation_policy bp
+            WHERE bp.ontology = ${ontLit}
+            LIMIT 1
+          )
+        END
       )::text AS payload;
     `;
     try {
@@ -1858,6 +1921,7 @@ async function preflightRestrictedFunctionsActivation({
         transport,
         v3ResourceGrants: Array.isArray(parsed.v3ResourceGrants) ? parsed.v3ResourceGrants : [],
         v3ObjectPolicies: Array.isArray(parsed.v3ObjectPolicies) ? parsed.v3ObjectPolicies : [],
+        v3BundleEvaluationPolicy: parsed.v3BundleEvaluationPolicy ?? null,
       };
     } catch (err) {
       throw new RestrictedFunctionsGovernanceError(
@@ -2485,10 +2549,7 @@ export async function rollbackActivatedMondayV3Upgrade({
           WHERE digest = ${actRelLit} AND prepared_from = ${baseRelLit};
         GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
 
-        DELETE FROM ${s}.bundle_activation_receipts
-          WHERE release = ${actRelLit}
-            AND (bundle_digest = ${failedJobLit} OR bundle_digest = v_act_inst_bundle);
-        GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
+        -- Immutable audit receipt in bundle_activation_receipts is intentionally preserved (engine upserts on re-activation).
 
         UPDATE ${s}.solution_installations
           SET state = 'upgrade_prepared', details = ${prepDetailsLit}::jsonb
@@ -2713,12 +2774,49 @@ export async function rollbackActivatedMondayV3Upgrade({
   };
 }
 
+function normalizeStringIdList(items) {
+  if (!Array.isArray(items)) return [];
+  return [...new Set(items.map((x) => (typeof x === 'string' ? x.trim() : '')).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+}
+
+function normalizeAttemptArtifacts(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  return {
+    automateRan: Boolean(src.automateRan),
+    operationsRan: Boolean(src.operationsRan),
+    createdWorkflowIds: normalizeStringIdList(src.createdWorkflowIds),
+    updatedWorkflowIds: normalizeStringIdList(src.updatedWorkflowIds),
+    createdRuleIds: normalizeStringIdList(src.createdRuleIds),
+    enabledRuleIds: normalizeStringIdList(src.enabledRuleIds),
+    updatedRuleIds: normalizeStringIdList(src.updatedRuleIds),
+    createdObjectSetIds: normalizeStringIdList(src.createdObjectSetIds),
+    updatedObjectSetIds: normalizeStringIdList(src.updatedObjectSetIds),
+    createdObjectViews: normalizeStringIdList(src.createdObjectViews),
+    updatedObjectViews: normalizeStringIdList(src.updatedObjectViews),
+    createdSemanticIndexes: normalizeStringIdList(src.createdSemanticIndexes),
+    createdComputeEndpointIds: normalizeStringIdList(src.createdComputeEndpointIds),
+    createdDataHealthCheckIds: normalizeStringIdList(src.createdDataHealthCheckIds),
+    configuredEditPolicies: normalizeStringIdList(src.configuredEditPolicies),
+    unattributedArtifacts: normalizeStringIdList(src.unattributedArtifacts),
+  };
+}
+
 /**
- * Quarantines/rolls back a brand-new fresh install (`!current`) under a locked CAS pointer
- * ownership check (`pg_advisory_xact_lock` + `FOR UPDATE`) if post-install role reconciliation
- * or RBAC verification fails, touching ONLY THIS failed attempt's `failedReleaseDigest`,
- * `failedInstallationId`, and `failedJobId` while compensating ONLY `security_memberships` and
- * `organization_members` rows newly inserted by THIS failed attempt.
+ * Quarantines a brand-new fresh install (`!current`) under a locked CAS pointer ownership check
+ * (`pg_advisory_xact_lock` + `FOR UPDATE`) if post-install role reconciliation, RBAC verification,
+ * or post-Automate/Operations verification fails.
+ *
+ * Non-negotiable immutability & ownership invariants:
+ * - NEVER disables, drops, or bypasses any append-only / immutability trigger.
+ * - NEVER deletes immutable/append-only audit tables (`workflow_graph_receipts`, `workflow_publications`,
+ *   `workflow_revisions`, `workflow_runs`, `workflow_trial_receipts`, `workflow_outcomes`, `workflow_steps`,
+ *   `workflow_monitor_*`, `workflows`, `bundle_activation_receipts`, `solution_install_jobs`,
+ *   `solution_installations`, `releases`).
+ * - NEVER bulk-deletes ontology-scoped records (`WHERE ontology = ...`) lacking verifiable attempt ownership.
+ * - On post-Automate / post-Operations failure, non-destructively blocks ONLY THIS attempt's exact rules/endpoints/checks,
+ *   preserves all pre-existing unrelated rows & immutable audit trails intact, and explicitly reports incomplete recovery
+ *   (`recoveryComplete: false`, `rollbackSucceeded: false`, `recoveryStatus: 'quarantined_recovery_incomplete'`,
+ *   `executionBlocked: true`, `immutableAuditPreserved: true`).
  */
 export async function quarantineFailedFreshRestrictedInstall({
   controlClient = null,
@@ -2736,6 +2834,7 @@ export async function quarantineFailedFreshRestrictedInstall({
   insertedSecurityMemberships = [],
   insertedOrganizationMembers = [],
   insertedOrganizations = [],
+  attemptArtifacts = null,
 } = {}) {
   const ontologyId = rawTargetOntologyId !== undefined
     ? rawTargetOntologyId
@@ -2758,6 +2857,11 @@ export async function quarantineFailedFreshRestrictedInstall({
     return {
       rollbackAttempted: true,
       rollbackSucceeded: false,
+      recoveryComplete: false,
+      recoveryStatus: 'refused',
+      executionBlocked: false,
+      immutableAuditPreserved: true,
+      immutabilityTriggersEnabled: true,
       writesExecuted: 0,
       refusedReason: 'missing_recovery_identity',
       missingFields,
@@ -2773,6 +2877,11 @@ export async function quarantineFailedFreshRestrictedInstall({
       activeDefinitionDigestAfterRecovery: null,
       definitionRestoredToBaseline: false,
       freshInstallQuarantined: false,
+      disabledAttemptRuleIds: [],
+      preservedAuditTables: [],
+      preservedOrganizationIds: [],
+      unrevertedArtifactIds: [],
+      reason: 'missing_recovery_identity',
     };
   }
 
@@ -2790,6 +2899,11 @@ export async function quarantineFailedFreshRestrictedInstall({
       return {
         rollbackAttempted: true,
         rollbackSucceeded: false,
+        recoveryComplete: false,
+        recoveryStatus: 'refused',
+        executionBlocked: false,
+        immutableAuditPreserved: true,
+        immutabilityTriggersEnabled: true,
         writesExecuted: 0,
         refusedReason: 'invalid_recovery_identity',
         invalidFields,
@@ -2805,6 +2919,11 @@ export async function quarantineFailedFreshRestrictedInstall({
         activeDefinitionDigestAfterRecovery: null,
         definitionRestoredToBaseline: false,
         freshInstallQuarantined: false,
+        disabledAttemptRuleIds: [],
+        preservedAuditTables: [],
+        preservedOrganizationIds: [],
+        unrevertedArtifactIds: [],
+        reason: 'invalid_recovery_identity',
       };
     }
   }
@@ -2826,9 +2945,63 @@ export async function quarantineFailedFreshRestrictedInstall({
   const normInsSec = normalizeInsertedSecurityMemberships(insertedSecurityMemberships);
   const normInsOrgMembers = normalizeInsertedOrganizationMembers(insertedOrganizationMembers);
   const normInsOrgs = normalizeInsertedOrganizations(insertedOrganizations);
-  const targetOrgWasInserted = Boolean(opts.org && normInsOrgs.includes(opts.org));
+  const artifacts = normalizeAttemptArtifacts(attemptArtifacts);
+
+  const attemptRuleIdsAll = normalizeStringIdList([
+    ...artifacts.createdRuleIds,
+    ...artifacts.enabledRuleIds,
+  ]);
+  const attemptRuleIdsSql = deps.adminStore
+    ? attemptRuleIdsAll
+    : attemptRuleIdsAll.filter((id) => UUID_RE.test(id));
+  const nonUuidRuleIds = deps.adminStore
+    ? []
+    : attemptRuleIdsAll.filter((id) => !UUID_RE.test(id));
+
+  const attemptCreatedSetIdsSql = deps.adminStore
+    ? artifacts.createdObjectSetIds
+    : artifacts.createdObjectSetIds.filter((id) => UUID_RE.test(id));
+  const nonUuidSetIds = deps.adminStore
+    ? []
+    : artifacts.createdObjectSetIds.filter((id) => !UUID_RE.test(id));
+
+  const attemptHealthCheckIdsSql = deps.adminStore
+    ? artifacts.createdDataHealthCheckIds
+    : artifacts.createdDataHealthCheckIds.filter((id) => UUID_RE.test(id));
+  const nonUuidHealthCheckIds = deps.adminStore
+    ? []
+    : artifacts.createdDataHealthCheckIds.filter((id) => !UUID_RE.test(id));
+
+  const attemptComputeEndpointIdsSql = deps.adminStore
+    ? artifacts.createdComputeEndpointIds
+    : artifacts.createdComputeEndpointIds.filter((id) => UUID_RE.test(id));
+  const nonUuidComputeEndpointIds = deps.adminStore
+    ? []
+    : artifacts.createdComputeEndpointIds.filter((id) => !UUID_RE.test(id));
+
+  const unrevertedArtifactSet = new Set([
+    ...artifacts.createdWorkflowIds.map((id) => `workflow:${id}`),
+    ...artifacts.updatedWorkflowIds.map((id) => `workflow:${id}`),
+    ...artifacts.createdRuleIds.map((id) => `object_rule:${id}`),
+    ...artifacts.updatedRuleIds.map((id) => `object_rule:${id}`),
+    ...artifacts.updatedObjectSetIds.map((id) => `object_set:${id}`),
+    ...artifacts.createdObjectViews.map((t) => `object_view:${t}`),
+    ...artifacts.updatedObjectViews.map((t) => `object_view:${t}`),
+    ...artifacts.createdComputeEndpointIds.map((id) => `compute_endpoint:${id}`),
+    ...artifacts.createdDataHealthCheckIds.map((id) => `data_health_check:${id}`),
+    ...artifacts.configuredEditPolicies.map((t) => `edit_policy:${t}`),
+    ...artifacts.unattributedArtifacts.map((x) => `unattributed:${x}`),
+    ...nonUuidRuleIds.map((id) => `unattributed_object_rule:${id}`),
+    ...nonUuidSetIds.map((id) => `unattributed_object_set:${id}`),
+    ...nonUuidHealthCheckIds.map((id) => `unattributed_data_health_check:${id}`),
+    ...nonUuidComputeEndpointIds.map((id) => `unattributed_compute_endpoint:${id}`),
+  ]);
 
   let writesExecuted = 0;
+  let disabledAttemptRuleIds = [];
+  let preservedAuditTables = [];
+  let deletedOrganizationIds = [];
+  let preservedOrganizationIds = [];
 
   if (deps.adminStore) {
     const qRes = await controlClient.service('quarantine_failed_fresh_install', {
@@ -2837,11 +3010,20 @@ export async function quarantineFailedFreshRestrictedInstall({
       failedReleaseDigest: normFailedRel,
       failedJobId: normFailedJob,
       insertedOrganizations: normInsOrgs,
+      attemptArtifacts: {
+        ...artifacts,
+        ruleIdsToDisable: attemptRuleIdsSql,
+      },
     });
     if (qRes?.casMatched === false) {
       return {
         rollbackAttempted: true,
         rollbackSucceeded: false,
+        recoveryComplete: false,
+        recoveryStatus: 'refused',
+        executionBlocked: false,
+        immutableAuditPreserved: true,
+        immutabilityTriggersEnabled: true,
         writesExecuted: 0,
         refusedReason: qRes.refusedReason ?? 'superseded_by_concurrent_release',
         baselineInstallationId: null,
@@ -2856,8 +3038,23 @@ export async function quarantineFailedFreshRestrictedInstall({
         activeDefinitionDigestAfterRecovery: null,
         definitionRestoredToBaseline: false,
         freshInstallQuarantined: false,
+        disabledAttemptRuleIds: [],
+        preservedAuditTables: [],
+        preservedOrganizationIds: [],
+        unrevertedArtifactIds: [...unrevertedArtifactSet].sort((a, b) => a.localeCompare(b)),
+        reason: qRes.refusedReason ?? 'superseded_by_concurrent_release',
       };
     }
+    disabledAttemptRuleIds = normalizeStringIdList(qRes?.disabledAttemptRuleIds ?? []);
+    preservedAuditTables = normalizeStringIdList(qRes?.preservedAuditTables ?? [
+      'solution_install_jobs',
+      'solution_installations',
+      'releases',
+      'bundle_activation_receipts',
+    ]);
+    deletedOrganizationIds = normalizeStringIdList(qRes?.deletedOrganizationIds ?? []);
+    preservedOrganizationIds = normalizeStringIdList(qRes?.preservedOrganizationIds ?? []);
+
     deps.adminStore.resourceGrants = [
       ...(deps.adminStore.resourceGrants ?? []).filter(
         (g) => !(g.resource === normOnt || String(g.resource ?? '').startsWith(ontSlash)),
@@ -2868,10 +3065,11 @@ export async function quarantineFailedFreshRestrictedInstall({
       ...(deps.adminStore.objectPolicies ?? []).filter((p) => p.ontology !== normOnt),
       ...structuredClone(snapshot?.v3ObjectPolicies ?? []),
     ];
+    const deletableOrgsInStore = normInsOrgs.filter((id) => !preservedOrganizationIds.includes(id));
     const compRemoved = compensateAttemptSharedInsertsInMemoryStore(deps.adminStore, {
       insertedSecurityMemberships: normInsSec,
       insertedOrganizationMembers: normInsOrgMembers,
-      insertedOrganizations: normInsOrgs,
+      insertedOrganizations: deletableOrgsInStore,
       activeInstallationsInOrgCount: 0,
     });
     deps.adminStore.securityEpoch = Number(deps.adminStore.securityEpoch ?? 1) + 1;
@@ -2887,13 +3085,42 @@ export async function quarantineFailedFreshRestrictedInstall({
     const failedRelLit = pg.escapeLiteral(normFailedRel);
     const failedInstLit = pg.escapeLiteral(normFailedInst);
     const failedJobLit = pg.escapeLiteral(normFailedJob);
+    const reg = (tbl) => pg.escapeLiteral(`${s}.${tbl}`);
     const priorGrantsJsonLit = pg.escapeLiteral(JSON.stringify(priorGrantsCleaned));
     const priorPoliciesJsonLit = pg.escapeLiteral(JSON.stringify(snapshot?.v3ObjectPolicies ?? []));
+    const hasBundlePolicySnapshot = Boolean(snapshot && Object.hasOwn(snapshot, 'v3BundleEvaluationPolicy'));
+    const priorBundlePolicy = hasBundlePolicySnapshot ? (snapshot.v3BundleEvaluationPolicy ?? null) : undefined;
+    const bundlePolicyRestoreSql = !hasBundlePolicySnapshot
+      ? ''
+      : priorBundlePolicy === null
+        ? `IF to_regclass(${reg('bundle_evaluation_policy')}) IS NOT NULL THEN
+            DELETE FROM ${s}.bundle_evaluation_policy WHERE ontology = ${ontLit};
+            GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
+          END IF;`
+        : `IF to_regclass(${reg('bundle_evaluation_policy')}) IS NOT NULL THEN
+            INSERT INTO ${s}.bundle_evaluation_policy(ontology, required_policies, policy_config, updated_by, updated_at)
+              VALUES (
+                ${ontLit},
+                ${pg.escapeLiteral(JSON.stringify(priorBundlePolicy.required_policies ?? []))}::jsonb,
+                ${pg.escapeLiteral(JSON.stringify(priorBundlePolicy.policy_config ?? {}))}::jsonb,
+                ${pg.escapeLiteral(String(priorBundlePolicy.updated_by ?? 'system'))},
+                ${pg.escapeLiteral(String(priorBundlePolicy.updated_at ?? '2026-01-01T00:00:00.000Z'))}::timestamptz
+              )
+              ON CONFLICT (ontology) DO UPDATE SET
+                required_policies = EXCLUDED.required_policies,
+                policy_config = EXCLUDED.policy_config,
+                updated_by = EXCLUDED.updated_by,
+                updated_at = EXCLUDED.updated_at;
+            GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
+          END IF;`;
     const insSecJsonLit = pg.escapeLiteral(JSON.stringify(normInsSec));
     const insOrgMembersJsonLit = pg.escapeLiteral(JSON.stringify(normInsOrgMembers));
     const insOrgsJsonLit = pg.escapeLiteral(JSON.stringify(normInsOrgs));
+    const attemptDisableRuleIdsJsonLit = pg.escapeLiteral(JSON.stringify(attemptRuleIdsSql));
+    const attemptCreatedSetIdsJsonLit = pg.escapeLiteral(JSON.stringify(attemptCreatedSetIdsSql));
+    const attemptDisableHealthCheckIdsJsonLit = pg.escapeLiteral(JSON.stringify(attemptHealthCheckIdsSql));
+    const attemptDisableComputeEndpointIdsJsonLit = pg.escapeLiteral(JSON.stringify(attemptComputeEndpointIdsSql));
 
-    const reg = (tbl) => pg.escapeLiteral(`${s}.${tbl}`);
     const quarantineSql = [
       'BEGIN;',
       `DO $qf$
@@ -2907,6 +3134,12 @@ export async function quarantineFailedFreshRestrictedInstall({
         v_rc int := 0;
         v_writes int := 0;
         v_epoch text := NULL;
+        v_disabled_rule_ids jsonb := '[]'::jsonb;
+        v_deleted_orgs jsonb := '[]'::jsonb;
+        v_preserved_orgs jsonb := '[]'::jsonb;
+        v_audit_tables jsonb := '[]'::jsonb;
+        v_org_id text := NULL;
+        v_org_has_refs boolean := false;
       BEGIN
         PERFORM pg_advisory_xact_lock(hashtextextended(${lockKeyLit}, 0));
         PERFORM set_config('eigos.v3_recovery_result', '', true);
@@ -2981,129 +3214,75 @@ export async function quarantineFailedFreshRestrictedInstall({
           RETURN;
         END IF;
 
+        -- 1. Unpublish ONLY this attempt's active ontology pointer (locked CAS ownership) and restore
+        --    T0-snapshotted mutable bundle_evaluation_policy (provably removing it only when absent at T0).
         DELETE FROM ${s}.ontology
           WHERE id = ${ontLit} AND release = ${failedRelLit};
         GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
+        ${bundlePolicyRestoreSql}
 
-        DELETE FROM ${s}.bundle_activation_receipts
-          WHERE release = ${failedRelLit};
-        GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
-
-        IF to_regclass(${reg('bundle_evaluation_policy')}) IS NOT NULL THEN
-          DELETE FROM ${s}.bundle_evaluation_policy
-            WHERE ontology = ${ontLit};
-        END IF;
-
+        -- 2. Clean up ONLY release-scoped semantic index rows owned exclusively by failedRelLit.
         DELETE FROM ${s}.semantic_index_cursors
           WHERE ontology = ${ontLit} AND release = ${failedRelLit};
+        GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
         DELETE FROM ${s}.semantic_vectors
           WHERE ontology = ${ontLit} AND release = ${failedRelLit};
+        GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
         DELETE FROM ${s}.semantic_indexes
           WHERE ontology = ${ontLit} AND release = ${failedRelLit};
-        DELETE FROM ${s}.object_views
-          WHERE ontology = ${ontLit};
-        DELETE FROM ${s}.object_sets
-          WHERE ontology = ${ontLit};
+        GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
 
-        -- Defensive ontology-scoped Automate & Operations cleanup (child-to-parent FK order with safe table existence checks)
-        IF to_regclass(${reg('rule_matches')}) IS NOT NULL AND to_regclass(${reg('object_rules')}) IS NOT NULL THEN
-          DELETE FROM ${s}.rule_matches rm
-            USING ${s}.object_rules r
-            WHERE rm.rule_id = r.id AND r.ontology = ${ontLit};
-        END IF;
-        IF to_regclass(${reg('object_rules')}) IS NOT NULL THEN
-          DELETE FROM ${s}.object_rules WHERE ontology = ${ontLit};
-        END IF;
-        IF to_regclass(${reg('workflow_steps')}) IS NOT NULL AND to_regclass(${reg('workflow_runs')}) IS NOT NULL THEN
-          DELETE FROM ${s}.workflow_steps ws
-            USING ${s}.workflow_runs wr
-            WHERE ws.run_id = wr.id AND wr.ontology = ${ontLit};
-        END IF;
-        IF to_regclass(${reg('workflow_outcomes')}) IS NOT NULL THEN
-          DELETE FROM ${s}.workflow_outcomes WHERE ontology = ${ontLit};
-        END IF;
-        IF to_regclass(${reg('workflow_monitor_alerts')}) IS NOT NULL THEN
-          DELETE FROM ${s}.workflow_monitor_alerts WHERE ontology = ${ontLit};
-        END IF;
-        IF to_regclass(${reg('workflow_monitor_reports')}) IS NOT NULL THEN
-          DELETE FROM ${s}.workflow_monitor_reports WHERE ontology = ${ontLit};
-        END IF;
-        IF to_regclass(${reg('workflow_monitor_schedule')}) IS NOT NULL THEN
-          DELETE FROM ${s}.workflow_monitor_schedule WHERE ontology = ${ontLit};
-        END IF;
-        IF to_regclass(${reg('workflow_runs')}) IS NOT NULL THEN
-          DELETE FROM ${s}.workflow_runs WHERE ontology = ${ontLit};
-        END IF;
-        IF to_regclass(${reg('workflow_trials')}) IS NOT NULL THEN
-          EXECUTE format('DELETE FROM %s.workflow_trials WHERE ontology = $1', ${pg.escapeLiteral(s)}) USING ${normOnt};
-        END IF;
-        IF to_regclass(${reg('workflow_trial_receipts')}) IS NOT NULL THEN
-          DELETE FROM ${s}.workflow_trial_receipts WHERE ontology = ${ontLit};
-        END IF;
-        IF to_regclass(${reg('workflow_graph_receipts')}) IS NOT NULL THEN
-          IF EXISTS (SELECT 1 FROM ${s}.workflow_graph_receipts WHERE ontology = ${ontLit}) THEN
-            IF EXISTS (
-              SELECT 1 FROM pg_trigger
-              WHERE tgrelid = to_regclass(${reg('workflow_graph_receipts')})
-                AND tgname = 'graph_receipt_immutable'
-                AND NOT tgisinternal
-            ) THEN
-              EXECUTE format('ALTER TABLE %s.workflow_graph_receipts DISABLE TRIGGER graph_receipt_immutable', ${pg.escapeLiteral(s)});
-              DELETE FROM ${s}.workflow_graph_receipts WHERE ontology = ${ontLit};
-              EXECUTE format('ALTER TABLE %s.workflow_graph_receipts ENABLE TRIGGER graph_receipt_immutable', ${pg.escapeLiteral(s)});
-            ELSE
-              DELETE FROM ${s}.workflow_graph_receipts WHERE ontology = ${ontLit};
-            END IF;
-          END IF;
-        END IF;
-        IF to_regclass(${reg('workflow_publications')}) IS NOT NULL THEN
-          IF EXISTS (SELECT 1 FROM ${s}.workflow_publications WHERE ontology = ${ontLit}) THEN
-            IF EXISTS (
-              SELECT 1 FROM pg_trigger
-              WHERE tgrelid = to_regclass(${reg('workflow_publications')})
-                AND tgname = 'workflow_publications_append_only'
-                AND NOT tgisinternal
-            ) THEN
-              EXECUTE format('ALTER TABLE %s.workflow_publications DISABLE TRIGGER workflow_publications_append_only', ${pg.escapeLiteral(s)});
-              DELETE FROM ${s}.workflow_publications WHERE ontology = ${ontLit};
-              EXECUTE format('ALTER TABLE %s.workflow_publications ENABLE TRIGGER workflow_publications_append_only', ${pg.escapeLiteral(s)});
-            ELSE
-              DELETE FROM ${s}.workflow_publications WHERE ontology = ${ontLit};
-            END IF;
-          END IF;
-        END IF;
-        IF to_regclass(${reg('workflow_revisions')}) IS NOT NULL THEN
-          IF EXISTS (SELECT 1 FROM ${s}.workflow_revisions WHERE ontology = ${ontLit}) THEN
-            IF EXISTS (
-              SELECT 1 FROM pg_trigger
-              WHERE tgrelid = to_regclass(${reg('workflow_revisions')})
-                AND tgname = 'workflow_revisions_append_only'
-                AND NOT tgisinternal
-            ) THEN
-              EXECUTE format('ALTER TABLE %s.workflow_revisions DISABLE TRIGGER workflow_revisions_append_only', ${pg.escapeLiteral(s)});
-              DELETE FROM ${s}.workflow_revisions WHERE ontology = ${ontLit};
-              EXECUTE format('ALTER TABLE %s.workflow_revisions ENABLE TRIGGER workflow_revisions_append_only', ${pg.escapeLiteral(s)});
-            ELSE
-              DELETE FROM ${s}.workflow_revisions WHERE ontology = ${ontLit};
-            END IF;
-          END IF;
-        END IF;
-        IF to_regclass(${reg('workflows')}) IS NOT NULL THEN
-          DELETE FROM ${s}.workflows WHERE ontology = ${ontLit};
-        END IF;
-        IF to_regclass(${reg('data_health_alerts')}) IS NOT NULL THEN
-          DELETE FROM ${s}.data_health_alerts WHERE ontology = ${ontLit};
-        END IF;
-        IF to_regclass(${reg('data_health_checks')}) IS NOT NULL THEN
-          DELETE FROM ${s}.data_health_checks WHERE ontology = ${ontLit};
-        END IF;
-        IF to_regclass(${reg('edit_policies')}) IS NOT NULL THEN
-          DELETE FROM ${s}.edit_policies WHERE ontology = ${ontLit};
-        END IF;
-        IF to_regclass(${reg('compute_endpoints')}) IS NOT NULL THEN
-          DELETE FROM ${s}.compute_endpoints WHERE ontology = ${ontLit};
+        -- 3. Remove ONLY exact saved object_sets created by THIS attempt (never bulk WHERE ontology = ...).
+        IF jsonb_array_length(${attemptCreatedSetIdsJsonLit}::jsonb) > 0 THEN
+          DELETE FROM ${s}.object_sets
+            WHERE ontology = ${ontLit}
+              AND id IN (SELECT (x)::uuid FROM jsonb_array_elements_text(${attemptCreatedSetIdsJsonLit}::jsonb) AS x);
+          GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
         END IF;
 
+        -- 4. Non-destructively block execution of ONLY THIS attempt's created/enabled object_rules,
+        --    data_health_checks, and compute_endpoints (NEVER disabling any triggers, NEVER deleting
+        --    immutable workflow/audit tables, and NEVER modifying pre-existing unrelated rows).
+        IF to_regclass(${reg('object_rules')}) IS NOT NULL
+           AND jsonb_array_length(${attemptDisableRuleIdsJsonLit}::jsonb) > 0 THEN
+          WITH disabled AS (
+            UPDATE ${s}.object_rules
+              SET enabled = false,
+                  body = jsonb_set(body, '{enabled}', 'false'::jsonb, true),
+                  revision = revision + 1
+              WHERE ontology = ${ontLit}
+                AND id IN (SELECT (x)::uuid FROM jsonb_array_elements_text(${attemptDisableRuleIdsJsonLit}::jsonb) AS x)
+                AND enabled = true
+              RETURNING id::text AS id
+          )
+          SELECT coalesce(jsonb_agg(id ORDER BY id), '[]'::jsonb), count(*)::int
+            INTO v_disabled_rule_ids, v_rc
+            FROM disabled;
+          v_writes := v_writes + v_rc;
+        END IF;
+
+        IF to_regclass(${reg('data_health_checks')}) IS NOT NULL
+           AND jsonb_array_length(${attemptDisableHealthCheckIdsJsonLit}::jsonb) > 0 THEN
+          UPDATE ${s}.data_health_checks
+            SET enabled = false, revision = revision + 1
+            WHERE ontology = ${ontLit}
+              AND id IN (SELECT (x)::uuid FROM jsonb_array_elements_text(${attemptDisableHealthCheckIdsJsonLit}::jsonb) AS x)
+              AND enabled = true;
+          GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
+        END IF;
+
+        IF to_regclass(${reg('compute_endpoints')}) IS NOT NULL
+           AND jsonb_array_length(${attemptDisableComputeEndpointIdsJsonLit}::jsonb) > 0 THEN
+          UPDATE ${s}.compute_endpoints
+            SET status = 'disabled'
+            WHERE ontology = ${ontLit}
+              AND id IN (SELECT (x)::uuid FROM jsonb_array_elements_text(${attemptDisableComputeEndpointIdsJsonLit}::jsonb) AS x)
+              AND status IS DISTINCT FROM 'disabled';
+          GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
+        END IF;
+
+        -- 5. Non-destructively quarantine ONLY this attempt's release, installation, and job
+        --    (preserving all immutable audit tables including bundle_activation_receipts).
         UPDATE ${s}.releases
           SET state = 'retired'
           WHERE digest = ${failedRelLit} AND state IS DISTINCT FROM 'retired';
@@ -3124,6 +3303,9 @@ export async function quarantineFailedFreshRestrictedInstall({
             AND attempt = ${failedJobLit}::uuid;
         GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
 
+        -- 6. Restore targetOntologyId-scoped resource_grants (stripping unauthorized restrictedFunctions grants
+        --    while preserving authorized T0 grants) and object_policies, and compensate RETURNING-tracked
+        --    newly-inserted security_memberships & organization_members.
         DELETE FROM ${s}.resource_grants WHERE resource = ${ontLit} OR starts_with(resource, ${ontSlashLit});
         GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
 
@@ -3161,14 +3343,82 @@ export async function quarantineFailedFreshRestrictedInstall({
             AND om.member_owner = ins.member_owner;
         GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
 
-        DELETE FROM ${s}.organizations o
-          WHERE o.id IN (SELECT jsonb_array_elements_text(${insOrgsJsonLit}::jsonb))
-            AND NOT EXISTS (
-              SELECT 1 FROM ${s}.solution_installations si_rem
-              WHERE si_rem.owner = 'org:' || o.id
-                AND si_rem.state = 'installed'
-            );
-        GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
+        -- 7. Delete a newly-created organization ONLY when it has zero active installations AND zero
+        --    preserved workflow/audit/rule/operations rows referencing 'org:' || id. Otherwise preserve
+        --    the organization alongside its immutable audit trail while keeping execution blocked.
+        FOR v_org_id IN SELECT jsonb_array_elements_text(${insOrgsJsonLit}::jsonb)
+        LOOP
+          v_org_has_refs := EXISTS (
+            SELECT 1 FROM ${s}.solution_installations si_rem
+            WHERE si_rem.owner = 'org:' || v_org_id AND si_rem.state = 'installed'
+          );
+          IF NOT v_org_has_refs AND to_regclass(${reg('workflows')}) IS NOT NULL THEN
+            v_org_has_refs := EXISTS (SELECT 1 FROM ${s}.workflows WHERE owner = 'org:' || v_org_id);
+          END IF;
+          IF NOT v_org_has_refs AND to_regclass(${reg('workflow_revisions')}) IS NOT NULL THEN
+            v_org_has_refs := EXISTS (SELECT 1 FROM ${s}.workflow_revisions WHERE owner = 'org:' || v_org_id);
+          END IF;
+          IF NOT v_org_has_refs AND to_regclass(${reg('workflow_publications')}) IS NOT NULL THEN
+            v_org_has_refs := EXISTS (SELECT 1 FROM ${s}.workflow_publications WHERE owner = 'org:' || v_org_id);
+          END IF;
+          IF NOT v_org_has_refs AND to_regclass(${reg('workflow_graph_receipts')}) IS NOT NULL THEN
+            v_org_has_refs := EXISTS (SELECT 1 FROM ${s}.workflow_graph_receipts WHERE owner = 'org:' || v_org_id);
+          END IF;
+          IF NOT v_org_has_refs AND to_regclass(${reg('workflow_runs')}) IS NOT NULL THEN
+            v_org_has_refs := EXISTS (SELECT 1 FROM ${s}.workflow_runs WHERE owner = 'org:' || v_org_id);
+          END IF;
+          IF NOT v_org_has_refs AND to_regclass(${reg('object_rules')}) IS NOT NULL THEN
+            v_org_has_refs := EXISTS (SELECT 1 FROM ${s}.object_rules WHERE owner = 'org:' || v_org_id);
+          END IF;
+          IF NOT v_org_has_refs AND to_regclass(${reg('data_health_checks')}) IS NOT NULL THEN
+            v_org_has_refs := EXISTS (SELECT 1 FROM ${s}.data_health_checks WHERE owner = 'org:' || v_org_id);
+          END IF;
+          IF NOT v_org_has_refs AND to_regclass(${reg('compute_endpoints')}) IS NOT NULL THEN
+            v_org_has_refs := EXISTS (SELECT 1 FROM ${s}.compute_endpoints WHERE owner = 'org:' || v_org_id);
+          END IF;
+          IF NOT v_org_has_refs AND to_regclass(${reg('object_views')}) IS NOT NULL THEN
+            v_org_has_refs := EXISTS (SELECT 1 FROM ${s}.object_views WHERE ontology = ${ontLit} AND owner = 'org:' || v_org_id);
+          END IF;
+
+          IF v_org_has_refs THEN
+            v_preserved_orgs := v_preserved_orgs || jsonb_build_array(v_org_id);
+          ELSE
+            BEGIN
+              DELETE FROM ${s}.organizations WHERE id = v_org_id;
+              GET DIAGNOSTICS v_rc = ROW_COUNT;
+              IF v_rc > 0 THEN
+                v_writes := v_writes + v_rc;
+                v_deleted_orgs := v_deleted_orgs || jsonb_build_array(v_org_id);
+              END IF;
+            EXCEPTION WHEN foreign_key_violation THEN
+              v_preserved_orgs := v_preserved_orgs || jsonb_build_array(v_org_id);
+            END;
+          END IF;
+        END LOOP;
+
+        -- 8. Record preserved audit tables for transparent post-quarantine reporting.
+        v_audit_tables := v_audit_tables || '["releases","solution_installations","solution_install_jobs"]'::jsonb;
+        IF EXISTS (SELECT 1 FROM ${s}.bundle_activation_receipts WHERE release = ${failedRelLit}) THEN
+          v_audit_tables := v_audit_tables || '["bundle_activation_receipts"]'::jsonb;
+        END IF;
+        IF to_regclass(${reg('workflows')}) IS NOT NULL AND EXISTS (SELECT 1 FROM ${s}.workflows WHERE ontology = ${ontLit}) THEN
+          v_audit_tables := v_audit_tables || '["workflows"]'::jsonb;
+        END IF;
+        IF to_regclass(${reg('workflow_revisions')}) IS NOT NULL AND EXISTS (SELECT 1 FROM ${s}.workflow_revisions WHERE ontology = ${ontLit}) THEN
+          v_audit_tables := v_audit_tables || '["workflow_revisions"]'::jsonb;
+        END IF;
+        IF to_regclass(${reg('workflow_publications')}) IS NOT NULL AND EXISTS (SELECT 1 FROM ${s}.workflow_publications WHERE ontology = ${ontLit}) THEN
+          v_audit_tables := v_audit_tables || '["workflow_publications"]'::jsonb;
+        END IF;
+        IF to_regclass(${reg('workflow_graph_receipts')}) IS NOT NULL AND EXISTS (SELECT 1 FROM ${s}.workflow_graph_receipts WHERE ontology = ${ontLit}) THEN
+          v_audit_tables := v_audit_tables || '["workflow_graph_receipts"]'::jsonb;
+        END IF;
+        IF to_regclass(${reg('workflow_runs')}) IS NOT NULL AND EXISTS (SELECT 1 FROM ${s}.workflow_runs WHERE ontology = ${ontLit}) THEN
+          v_audit_tables := v_audit_tables || '["workflow_runs"]'::jsonb;
+        END IF;
+        IF to_regclass(${reg('object_rules')}) IS NOT NULL AND EXISTS (SELECT 1 FROM ${s}.object_rules WHERE ontology = ${ontLit}) THEN
+          v_audit_tables := v_audit_tables || '["object_rules"]'::jsonb;
+        END IF;
 
         INSERT INTO ${s}.security_epoch(singleton, epoch)
           VALUES (true, nextval(${seqLit}))
@@ -3185,7 +3435,11 @@ export async function quarantineFailedFreshRestrictedInstall({
             'writesExecuted', v_writes,
             'securityEpoch', v_epoch,
             'expectedFailedRelease', ${failedRelLit},
-            'observedActiveReleaseBefore', v_obs_ont_release
+            'observedActiveReleaseBefore', v_obs_ont_release,
+            'disabledAttemptRuleIds', v_disabled_rule_ids,
+            'deletedOrganizationIds', v_deleted_orgs,
+            'preservedOrganizationIds', v_preserved_orgs,
+            'preservedAuditTables', v_audit_tables
           )::text,
           true
         );
@@ -3200,6 +3454,11 @@ export async function quarantineFailedFreshRestrictedInstall({
       return {
         rollbackAttempted: true,
         rollbackSucceeded: false,
+        recoveryComplete: false,
+        recoveryStatus: 'refused',
+        executionBlocked: false,
+        immutableAuditPreserved: true,
+        immutabilityTriggersEnabled: true,
         writesExecuted: Number(txPayload.writesExecuted ?? 0),
         refusedReason: txPayload.refusedReason ?? 'superseded_by_concurrent_release',
         baselineInstallationId: null,
@@ -3214,21 +3473,40 @@ export async function quarantineFailedFreshRestrictedInstall({
         activeDefinitionDigestAfterRecovery: null,
         definitionRestoredToBaseline: false,
         freshInstallQuarantined: false,
+        disabledAttemptRuleIds: [],
+        preservedAuditTables: [],
+        preservedOrganizationIds: [],
+        unrevertedArtifactIds: [...unrevertedArtifactSet].sort((a, b) => a.localeCompare(b)),
+        reason: txPayload.refusedReason ?? 'superseded_by_concurrent_release',
       };
     }
     writesExecuted = Number(txPayload.writesExecuted ?? 0);
+    disabledAttemptRuleIds = normalizeStringIdList(txPayload.disabledAttemptRuleIds ?? []);
+    deletedOrganizationIds = normalizeStringIdList(txPayload.deletedOrganizationIds ?? []);
+    preservedOrganizationIds = normalizeStringIdList(txPayload.preservedOrganizationIds ?? []);
+    preservedAuditTables = normalizeStringIdList(txPayload.preservedAuditTables ?? []);
   }
+
+  for (const orgId of preservedOrganizationIds) {
+    unrevertedArtifactSet.add(`organization:${orgId}`);
+  }
+  const unrevertedArtifactIds = [...unrevertedArtifactSet].sort((a, b) => a.localeCompare(b));
+  const targetOrgWasDeleted = Boolean(opts.org && deletedOrganizationIds.includes(opts.org));
+  const targetOrgWasPreserved = Boolean(opts.org && preservedOrganizationIds.includes(opts.org));
 
   let activeReleaseAfterRecovery = null;
   let unpublishVerified = true;
+  let attemptRulesDisabledVerified = true;
+  let immutabilityTriggersEnabled = true;
+
   if (!deps.adminStore) {
     const pgSchema = opts.pgSchema ?? 'eigos_monday';
     const s = pg.escapeIdentifier(pgSchema);
     const ontLit = pg.escapeLiteral(normOnt);
-    const deletedOrgCheckSql = targetOrgWasInserted
-      ? `NOT EXISTS (SELECT 1 FROM ${s}.organizations WHERE id = ${pg.escapeLiteral(opts.org)})
-         OR EXISTS (SELECT 1 FROM ${s}.solution_installations WHERE owner = ${pg.escapeLiteral(`org:${opts.org}`)} AND state = 'installed')`
-      : 'true';
+    const deletedOrgsLit = pg.escapeLiteral(JSON.stringify(deletedOrganizationIds));
+    const preservedOrgsLit = pg.escapeLiteral(JSON.stringify(preservedOrganizationIds));
+    const attemptDisableRuleIdsJsonLit = pg.escapeLiteral(JSON.stringify(attemptRuleIdsSql));
+    const reg = (tbl) => pg.escapeLiteral(`${s}.${tbl}`);
     const verifySql = `
       SELECT json_build_object(
         'ontologyAbsent', NOT EXISTS (SELECT 1 FROM ${s}.ontology WHERE id = ${ontLit}),
@@ -3237,19 +3515,48 @@ export async function quarantineFailedFreshRestrictedInstall({
           SELECT 1 FROM ${s}.solution_installations
           WHERE ontology = ${ontLit} AND state = 'installed'
         ),
-        'deletedOrgVerified', (${deletedOrgCheckSql})
+        'attemptRulesDisabled', CASE
+          WHEN to_regclass(${reg('object_rules')}) IS NULL OR jsonb_array_length(${attemptDisableRuleIdsJsonLit}::jsonb) = 0 THEN true
+          ELSE NOT EXISTS (
+            SELECT 1 FROM ${s}.object_rules
+            WHERE ontology = ${ontLit}
+              AND id IN (SELECT (x)::uuid FROM jsonb_array_elements_text(${attemptDisableRuleIdsJsonLit}::jsonb) AS x)
+              AND enabled = true
+          )
+        END,
+        'immutabilityTriggersEnabled', coalesce((
+          SELECT bool_and(t.tgenabled = 'O')
+          FROM pg_trigger t
+          JOIN pg_class c ON c.oid = t.tgrelid
+          JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = ${pg.escapeLiteral(pgSchema)}
+            AND NOT t.tgisinternal
+            AND t.tgname IN ('graph_receipt_immutable', 'workflow_publications_append_only', 'workflow_revisions_append_only')
+        ), true),
+        'deletedOrgsVerified', NOT EXISTS (
+          SELECT 1 FROM ${s}.organizations o
+          WHERE o.id IN (SELECT jsonb_array_elements_text(${deletedOrgsLit}::jsonb))
+        ),
+        'preservedOrgsVerified', (
+          SELECT coalesce(bool_and(EXISTS (SELECT 1 FROM ${s}.organizations o WHERE o.id = pid)), true)
+          FROM jsonb_array_elements_text(${preservedOrgsLit}::jsonb) AS pid
+        )
       )::text AS payload;
     `;
     const { lines: verifyLines } = await runCatalogAdminSql(verifySql, opts);
     const postVerify = JSON.parse(verifyLines.find((l) => l.trim().startsWith('{')) ?? '{}');
     activeReleaseAfterRecovery = postVerify.activeRelease ?? null;
+    attemptRulesDisabledVerified = Boolean(postVerify.attemptRulesDisabled);
+    immutabilityTriggersEnabled = Boolean(postVerify.immutabilityTriggersEnabled);
     unpublishVerified = Boolean(
       postVerify.ontologyAbsent
       && postVerify.installedReceiptAbsent
-      && postVerify.deletedOrgVerified,
+      && postVerify.deletedOrgsVerified
+      && postVerify.preservedOrgsVerified,
     );
-    // Only invoke org-scoped HTTP readback when the target organization was NOT newly created & deleted by quarantine.
-    if (unpublishVerified && !targetOrgWasInserted) {
+    // Only invoke org-scoped HTTP readback when the target organization was NOT newly created (neither deleted nor member-compensated).
+    const skipOrgHttpReadback = Boolean(targetOrgWasDeleted || targetOrgWasPreserved || normInsOrgs.includes(opts.org));
+    if (unpublishVerified && !skipOrgHttpReadback) {
       if (orgClient) {
         try {
           await orgClient.service('raw_definition', {});
@@ -3270,12 +3577,8 @@ export async function quarantineFailedFreshRestrictedInstall({
       }
     }
   } else {
-    const targetOrgDeletedInStore = Boolean(
-      targetOrgWasInserted
-      && (!Array.isArray(deps.adminStore.organizations)
-        || !deps.adminStore.organizations.some((o) => o.id === opts.org)),
-    );
-    const readbackOrgClient = targetOrgDeletedInStore && orgClient?.withOrganization
+    const skipOrgScope = Boolean(targetOrgWasDeleted || targetOrgWasPreserved || normInsOrgs.includes(opts.org));
+    const readbackOrgClient = skipOrgScope && orgClient?.withOrganization
       ? orgClient.withOrganization(null)
       : orgClient;
     if (readbackOrgClient) {
@@ -3286,7 +3589,7 @@ export async function quarantineFailedFreshRestrictedInstall({
         unpublishVerified = Number(err?.status) === 404;
       }
     }
-    const readbackControlClient = targetOrgDeletedInStore && controlClient?.withOrganization
+    const readbackControlClient = skipOrgScope && controlClient?.withOrganization
       ? controlClient.withOrganization(null)
       : controlClient;
     if (unpublishVerified && readbackControlClient) {
@@ -3299,11 +3602,44 @@ export async function quarantineFailedFreshRestrictedInstall({
         activeReleaseAfterRecovery = stillInstalled.ontologyRelease ?? null;
       }
     }
+    if (attemptRuleIdsSql.length > 0 && readbackOrgClient) {
+      try {
+        const listedRules = await readbackOrgClient.service('rules', {});
+        const enabledAttemptRules = (listedRules?.items ?? []).filter(
+          (r) => attemptRuleIdsSql.includes(r.id) && r.enabled === true,
+        );
+        attemptRulesDisabledVerified = enabledAttemptRules.length === 0;
+      } catch {
+        // Ignore if ontology is already unpublished and mock rejects rules readback.
+      }
+    }
   }
+
+  const executionBlocked = Boolean(unpublishVerified && attemptRulesDisabledVerified);
+  const hasNonReducibleArtifacts = Boolean(
+    unrevertedArtifactIds.length > 0
+    || preservedOrganizationIds.length > 0
+    || artifacts.automateRan
+    || artifacts.operationsRan,
+  );
+  const recoveryComplete = Boolean(executionBlocked && immutabilityTriggersEnabled && !hasNonReducibleArtifacts);
+  const recoveryStatus = !executionBlocked
+    ? 'quarantine_failed'
+    : (recoveryComplete ? 'quarantined_clean' : 'quarantined_recovery_incomplete');
+  const reason = recoveryComplete
+    ? null
+    : (executionBlocked
+      ? 'immutable_audit_and_attempt_artifacts_preserved_execution_blocked'
+      : 'quarantine_verification_failed');
 
   return {
     rollbackAttempted: true,
-    rollbackSucceeded: unpublishVerified,
+    rollbackSucceeded: recoveryComplete,
+    recoveryComplete,
+    recoveryStatus,
+    executionBlocked,
+    immutableAuditPreserved: immutabilityTriggersEnabled,
+    immutabilityTriggersEnabled,
     writesExecuted,
     refusedReason: null,
     baselineInstallationId: null,
@@ -3316,19 +3652,28 @@ export async function quarantineFailedFreshRestrictedInstall({
     observedActiveRelease: normFailedRel,
     activeReleaseAfterRecovery,
     activeDefinitionDigestAfterRecovery: null,
-    definitionRestoredToBaseline: unpublishVerified,
-    freshInstallQuarantined: unpublishVerified,
+    definitionRestoredToBaseline: recoveryComplete,
+    freshInstallQuarantined: executionBlocked,
+    disabledAttemptRuleIds,
+    preservedAuditTables,
+    preservedOrganizationIds,
+    unrevertedArtifactIds,
+    reason,
   };
 }
 
-async function callIdempotentSolutionCatalogService(controlClient, serviceName, payload) {
-  try {
-    return await controlClient.service(serviceName, payload);
-  } catch (err) {
-    if (Number(err?.status) !== 504) throw err;
-    await new Promise((r) => setTimeout(r, 2500));
-    return controlClient.service(serviceName, payload);
+async function callIdempotentSolutionCatalogService(controlClient, serviceName, payload, maxAttempts = 4) {
+  let lastErr;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return await controlClient.service(serviceName, payload);
+    } catch (err) {
+      lastErr = err;
+      if (Number(err?.status) !== 504 || attempt === maxAttempts) throw err;
+      await new Promise((r) => setTimeout(r, 5000 * attempt));
+    }
   }
+  throw lastErr;
 }
 
 /**
@@ -3751,6 +4096,7 @@ export async function installMondayV3(opts, {
   let automate = null;
   let operations = null;
   let verification = null;
+  const attemptArtifacts = createEmptyAttemptArtifacts();
 
   // Blocker 2.2 & P1-1: Reconcile roles and verify restrictedFunctions RBAC IMMEDIATELY after activation
   // (BEFORE provisionAutomateRules and provisionOperationsSpec) so an RBAC verification failure never
@@ -3790,11 +4136,14 @@ export async function installMondayV3(opts, {
     }
 
     if (!opts.skipAutomate) {
-      automate = await provisionAutomateRules(automateClient, loaded.automateSpecs);
+      automate = await provisionAutomateRules(automateClient, loaded.automateSpecs, { attemptArtifacts });
     }
 
     if (!opts.skipOperations) {
-      operations = await provisionOperationsSpec(orgClient, loaded.operations, { organizationId: opts.org ?? null });
+      operations = await provisionOperationsSpec(orgClient, loaded.operations, {
+        organizationId: opts.org ?? null,
+        attemptArtifacts,
+      });
     }
 
     verification = await verifyUnifiedInstallation({
@@ -3872,6 +4221,7 @@ export async function installMondayV3(opts, {
           attemptReleaseDigest,
           attemptJobId,
           roleGrants,
+          attemptArtifacts,
         });
       }
       if (action === 'upgrade-activated' && current) {
@@ -3916,6 +4266,7 @@ export async function installMondayV3(opts, {
           insertedSecurityMemberships: compensatedSecMemberships,
           insertedOrganizationMembers: compensatedOrgMembers,
           insertedOrganizations: compensatedOrgs,
+          attemptArtifacts,
         });
       }
     } catch (rollbackErr) {
