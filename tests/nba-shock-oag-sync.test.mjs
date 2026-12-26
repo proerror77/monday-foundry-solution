@@ -240,7 +240,11 @@ test('syncShockTapeToMondayV3 emits falsification directive only when >=20 actio
     assert.equal(live.evaluationReportAction, 'submitted');
     assert.equal(live.directiveAction, 'created');
     const actionsCalled = calls.filter((c) => c.url.endsWith('/ontology/actions')).map((c) => c.body.action);
-    assert.deepEqual(actionsCalled, ['CreateStudy', 'CreateLearningDirective', 'RelateV3DomainRecords']);
+    assert.deepEqual(actionsCalled, ['CreateStudy', 'CreateLearningDirective', 'RelateV3DomainRecords', 'RelateV3DomainRecords']);
+    const relatePayloads = calls
+      .filter((c) => c.url.endsWith('/ontology/actions') && c.body.action === 'RelateV3DomainRecords')
+      .map((c) => c.body.input.objectTypes);
+    assert.deepEqual(relatePayloads, [['Study'], ['EvaluationReport']]);
     const batchesSubmitted = calls
       .filter((c) => c.url.endsWith('/ontology/services/submit_stream_batch'))
       .map((c) => c.body.source);
