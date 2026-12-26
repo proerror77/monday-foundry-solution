@@ -44,7 +44,7 @@ const builtImplBytes = readFileSync(new URL('../package/implementation.mjs', imp
 
 test('MondayV3 3.10.0 compiles cleanly with 28 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
   ontologySchema.parse(document);
-  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.10.0']);
+  assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.11.0']);
   assert.notEqual(model.document.id, v2.id);
   assert.equal(builtPkg.digest, model.digest, 'Built mondayv3.package.json matches live model digest');
   assert.equal(DOMAINS.map((d) => d.apiName).join(','), 'Market,Opportunity,Strategy,Trading,Risk,Research,Operations');
