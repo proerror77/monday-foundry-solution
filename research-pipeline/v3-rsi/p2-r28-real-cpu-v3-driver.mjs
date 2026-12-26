@@ -119,14 +119,14 @@ function buildLiveProtectedWindowsExtra() {
     },
     {
       windowId: 'src:split:r31-oos-30d-nov',
-      role: 'inner_dev',
+      role: 'validation',
       rangeFrom: '2026-11-01T00:00:00.000Z',
       rangeTo: '2026-11-30T22:55:00.000Z',
       purgeGapSeconds: 86_400,
     },
     {
       windowId: 'src:split:r31-inner-dev-dec1-7',
-      role: 'inner_dev',
+      role: 'validation',
       rangeFrom: '2026-12-01T00:00:00.000Z',
       rangeTo: '2026-12-07T14:00:00.000Z',
       purgeGapSeconds: 86_400,
