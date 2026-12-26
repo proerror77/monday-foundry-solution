@@ -32,7 +32,11 @@ import { unifiedClient } from '../../solution-v2/integrations/foundry-target.mjs
 import { V3_AUTOMATE_RULES } from '../automate/rules.mjs';
 
 const backups = mkdtempSync(join(tmpdir(), 'monday-v3-e2e-backups-'));
-const env = environment('monday-foundry-v3-e2e', 3390, { backups });
+const env = environment(
+  process.env.MONDAY_V3_E2E_PROJECT || 'monday-foundry-v3-e2e',
+  Number(process.env.MONDAY_V3_E2E_PORT || 3390),
+  { backups },
+);
 
 const SHA_CODE = 'a'.repeat(64);
 const AT = '2026-12-16T08:00:00.000Z';
@@ -396,7 +400,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(applied.manifest.automate.workflowsSaved, V3_AUTOMATE_RULES.length);
     assert.equal(applied.manifest.automate.rulesSaved, V3_AUTOMATE_RULES.length);
     assert.equal(applied.manifest.operations.savedObjectSets.created, 15);
-    assert.equal(applied.manifest.operations.objectViews.saved, 30);
+    assert.equal(applied.manifest.operations.objectViews.saved, 31);
     assert.equal(applied.manifest.operations.semanticSearchIndexes.configured, 5);
     assert.equal(applied.manifest.operations.editPolicies.configured, 1);
     assert.equal(applied.manifest.operations.editPolicies.propertyPoliciesSupported, true);
@@ -429,7 +433,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(rerun.operations.savedObjectSets.created, 0);
     assert.equal(rerun.operations.savedObjectSets.unchanged, 15);
     assert.equal(rerun.operations.objectViews.saved, 0);
-    assert.equal(rerun.operations.objectViews.unchanged, 30);
+    assert.equal(rerun.operations.objectViews.unchanged, 31);
     assert.equal(rerun.operations.semanticSearchIndexes.configured, 0);
     assert.equal(rerun.operations.semanticSearchIndexes.unchanged, 5);
     assert.equal(rerun.verification.ok, true);

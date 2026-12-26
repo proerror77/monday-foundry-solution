@@ -1,0 +1,3223 @@
+{
+  "schema": "monday.v3.p3_r28_automated_factor_factory_proof.v1",
+  "proofCategory": "real_source_isolated_nonsealed_local_cpu_factor_factory",
+  "isSyntheticContractFixture": false,
+  "executedAtUtc": "2026-12-26T04:58:48.569Z",
+  "frozenEvaluationRules": {
+    "rulesFile": "research-pipeline/v3-rsi/p3-r28-factory-rules.v1.json",
+    "rulesVersion": "1.0.0",
+    "preRegisteredAtUtc": "2026-12-26T04:25:00.000Z",
+    "frozenRulesDigest": "e22037f158cd6fde1741b22c7b72088dd342d18d70988cb991d3b9481181c892",
+    "autoPromotionAllowed": false,
+    "acceptZeroPassingCandidates": true
+  },
+  "authorizedRealDataSource": {
+    "gcsNpzUri": "gs://monday-oi-research-2026/non-sealed-exports/r28-bybit-1h-20260601-20260830t23-avail20260831t00-item212-20261226T034746Z/bybit_1h_oi_funding_20260601_20260830t23_avail20260831t00_36sym.npz",
+    "npzSha256": "ab8290ad87b251ad3ad3adec840b4511794772938a7376db4c6be8fa9efb3ba1",
+    "npzByteSize": 2835776,
+    "window": {
+      "availableAtExceedingCutoffCount": 0,
+      "endAvailableAtUtc": "2026-08-31T00:00:00Z",
+      "endUtc": "2026-08-30T23:00:00Z",
+      "nhour": 2184,
+      "startAvailableAtUtc": "2026-06-01T01:00:00Z",
+      "startUtc": "2026-06-01T00:00:00Z"
+    },
+    "supersededPrefixTouched": false,
+    "monolithic183dArchiveTouched": false,
+    "sealedHoldoutTouched": false
+  },
+  "codeProvenance": {
+    "codeCommitSha": "371e290a83820d3bcc3bc75f37686a4b4eef29b9",
+    "codeDigest": "1b78a2994aa4d65e1fe36b7279a8b7738d46c4e9d1c3d85df96d5059bb5402fd",
+    "codePath": "research-pipeline/v3-rsi/run_p3_r28_factor_factory.py",
+    "codeProvenanceStatus": "verified",
+    "codeRepo": "proerror77/monday-foundry-solution",
+    "declaredCodeCommitSha": null,
+    "gitDirty": false,
+    "gitHeadSha": "371e290a83820d3bcc3bc75f37686a4b4eef29b9",
+    "sourceDirty": false,
+    "trackedRepoRelativePath": "research-pipeline/v3-rsi/run_p3_r28_factor_factory.py",
+    "unverifiedReasons": [],
+    "verifiedCommitBlobSha256": "1b78a2994aa4d65e1fe36b7279a8b7738d46c4e9d1c3d85df96d5059bb5402fd"
+  },
+  "computeEnvironment": {
+    "device": "cpu",
+    "gpuUsed": false,
+    "numpyVersion": "2.4.2",
+    "paidCloudResourcesUsed": false,
+    "pythonVersion": "3.14.5"
+  },
+  "primaryFactoryRun": {
+    "factoryRunId": "gov:factor-factory-run:p3-r28-item212-local-cpu-v1",
+    "studyId": "gov:study:p3-r28-automated-factor-factory",
+    "trainSplitId": "gov:split:p3-r28-item212-train-2026-06-08",
+    "innerDevSplitId": "gov:split:p3-r28-item212-inner-dev-2026-08-01",
+    "stopReason": "completed_queue",
+    "budget": {
+      "consumedCpuSeconds": 4.4366,
+      "consumedWallSeconds": 4.5442,
+      "maxCandidatesGenerated": 12,
+      "maxCpuSeconds": 120,
+      "maxInnerDevEvaluations": 8,
+      "maxWallSeconds": 180
+    },
+    "funnelCounts": {
+      "autoPromotedCount": 0,
+      "budgetSkippedCount": 0,
+      "corrDedupRejectedCount": 3,
+      "exprDedupRejectedCount": 1,
+      "falsifiedRetainedCount": 5,
+      "generatedCount": 10,
+      "innerDevEvaluatedCount": 5,
+      "pendingIndependentReviewCount": 0,
+      "pitCoverageRejectedCount": 1,
+      "queueAvailableCount": 10
+    },
+    "multipleTestingLedger": {
+      "cumulativeTrialsDenominator": 37,
+      "failedEvaluationsIncludedInDenominator": true,
+      "maxBhFdrQValue": 0.1,
+      "minDeflatedSharpeRatioProb": 0.95,
+      "newEvaluatedTrials": 5,
+      "priorCumulativeTrials": 32
+    },
+    "compactCandidateLedger": [
+      {
+        "autoPromoted": false,
+        "candidateId": "cand_01_probe_noncausal_fwd_ret_4h",
+        "candidateRole": "governance_stress_probe",
+        "canonicalDefinitionDigest": "e09d51035125b043b36773bafdf8f69375199de7207274b7faeb71f9aae35f93",
+        "canonicalSlug": "r28_p3_probe_noncausal_fwd_ret_4h",
+        "eliminationReason": "causal_prefix_invariance_violation(max_abs_diff=6.361936>0)",
+        "eliminationStage": "pit_causality_or_coverage",
+        "expressionKind": "python_panel_transform",
+        "factorCategory": "price_momentum",
+        "immutabilityDigest": null,
+        "innerDevEvaluated": false,
+        "outcome": "eliminated_pre_eval"
+      },
+      {
+        "autoPromoted": false,
+        "candidateId": "cand_02_probe_exact_dup_prem_diff_24h",
+        "candidateRole": "governance_stress_probe",
+        "canonicalDefinitionDigest": "44dd388ee569f21c205ad131601faeb46e741a8a85b432408321e91e32364d6c",
+        "canonicalSlug": "r28_p3_probe_dup_prem_diff_24h",
+        "collidedWithSlug": "r28_prem_diff_24h",
+        "eliminationReason": "Exact canonical definition/expression digest collision with existing factor r28_prem_diff_24h (44dd388ee569f21c...)",
+        "eliminationStage": "stage1_expression_dedup",
+        "expressionKind": "rust_factor_ast",
+        "factorCategory": "basis_premium",
+        "immutabilityDigest": "21749b7281e078d08f13ae7d3e46a014b420eaeef3048007ae5a28565b4ce90e",
+        "innerDevEvaluated": false,
+        "outcome": "eliminated_pre_eval"
+      },
+      {
+        "autoPromoted": false,
+        "candidateId": "cand_03_probe_collinear_ret_23h",
+        "candidateRole": "governance_stress_probe",
+        "canonicalDefinitionDigest": "d348f7a91b2bef4da903266a0e1a2fd2b6cd1aab92a74d6418cb99b5be624740",
+        "canonicalSlug": "r28_p3_probe_collinear_ret_23h",
+        "correlatedWithSlug": "r28_ret_24h",
+        "eliminationReason": "Train-only Spearman rank correlation |rho|=0.9573 >= 0.85 against r28_ret_24h (zero inner_dev peeking)",
+        "eliminationStage": "stage2_train_rank_corr_dedup",
+        "expressionKind": "rust_factor_ast",
+        "factorCategory": "price_momentum",
+        "immutabilityDigest": "ac1ada3180cbef9e4bd485385705eeff06eb00da41a815de26c6e2c0fcf92902",
+        "innerDevEvaluated": false,
+        "maxAbsTrainSpearmanCorr": 0.957337,
+        "outcome": "eliminated_pre_eval"
+      },
+      {
+        "autoPromoted": false,
+        "bhFdrQValue": 1,
+        "candidateId": "cand_04_fund_vel_24h_vs_72h",
+        "candidateRole": "novel_economic_hypothesis",
+        "canonicalDefinitionDigest": "30be93115c7cd2c0483bdec213892811cb8c43f7740dc6cd2e553ed376b3ff11",
+        "canonicalSlug": "r28_p3_fund_vel_24h_vs_72h",
+        "correlatedWithSlug": "r28_fund_cum_24h",
+        "cumulativeTrialsDenominator": 37,
+        "deflatedSharpeRatio": 0.000476,
+        "eliminationReason": "Failed pre_all_costs 6bp full-cost gate on inner_dev: net=-257.70bps (req > 0.0), sharpe6bp=-3.863 (req >= 1.50), fee=51.50bps, slip=25.60bps.",
+        "eliminationStage": "inner_dev_full_cost_gate",
+        "expressionKind": "rust_factor_ast",
+        "factorCategory": "funding_carry",
+        "factorId": "gov:factor:r28_xs_perp:r28_p3_fund_vel_24h_vs_72h",
+        "factorVersionId": "gov:factor-version:r28_p3_fund_vel_24h_vs_72h:1.0.0-p3-r28-item212-local-cpu-v1",
+        "immutabilityDigest": "9e1353a4550a36e9feb78571bfa2804becc6125b0953d66a2cda0b521c05667b",
+        "incrementalNetReturnBps6bp": 152.9,
+        "incrementalRankIc24h": 0.01218,
+        "innerDevEvaluated": true,
+        "maxAbsTrainSpearmanCorr": 0.581612,
+        "netReturnBps6bp": -257.7,
+        "outcome": "falsified_retained",
+        "sharpeNet6bp": -3.863
+      },
+      {
+        "autoPromoted": false,
+        "candidateId": "cand_05_prem_zscore_72h",
+        "candidateRole": "novel_economic_hypothesis",
+        "canonicalDefinitionDigest": "b1bf2a0f16c93e9eff734c3a3e8f5d81347c79b351b1c1aabcb0dae5ee2f7df3",
+        "canonicalSlug": "r28_p3_prem_zscore_72h",
+        "correlatedWithSlug": "r28_prem_diff_24h",
+        "eliminationReason": "Train-only Spearman rank correlation |rho|=0.8859 >= 0.85 against r28_prem_diff_24h (zero inner_dev peeking)",
+        "eliminationStage": "stage2_train_rank_corr_dedup",
+        "expressionKind": "rust_factor_ast",
+        "factorCategory": "basis_premium",
+        "immutabilityDigest": "c7d0d08f968de0b7eadb40e3101a42d6241a2dae5dcdf88480c45b47cdf062ce",
+        "innerDevEvaluated": false,
+        "maxAbsTrainSpearmanCorr": 0.88587,
+        "outcome": "eliminated_pre_eval"
+      },
+      {
+        "autoPromoted": false,
+        "bhFdrQValue": 1,
+        "candidateId": "cand_06_oi_accel_12h_72h",
+        "candidateRole": "novel_economic_hypothesis",
+        "canonicalDefinitionDigest": "63c77002990be582d53982518c34bbdb8bcfe25f5a40648c9381083cd84c3e0e",
+        "canonicalSlug": "r28_p3_oi_accel_12h_72h",
+        "correlatedWithSlug": "r28_oi_ret_24h",
+        "cumulativeTrialsDenominator": 37,
+        "deflatedSharpeRatio": 0.012065,
+        "eliminationReason": "Failed pre_all_costs 6bp full-cost gate on inner_dev: net=-20.90bps (req > 0.0), sharpe6bp=-0.333 (req >= 1.50), fee=61.50bps, slip=30.60bps.",
+        "eliminationStage": "inner_dev_full_cost_gate",
+        "expressionKind": "rust_factor_ast",
+        "factorCategory": "open_interest",
+        "factorId": "gov:factor:r28_xs_perp:r28_p3_oi_accel_12h_72h",
+        "factorVersionId": "gov:factor-version:r28_p3_oi_accel_12h_72h:1.0.0-p3-r28-item212-local-cpu-v1",
+        "immutabilityDigest": "f915b7213f8ce376584aadec5a1554eb9dbe57a45a94322eeea84b73c0f5512d",
+        "incrementalNetReturnBps6bp": -264.3,
+        "incrementalRankIc24h": 0.01366,
+        "innerDevEvaluated": true,
+        "maxAbsTrainSpearmanCorr": 0.453346,
+        "netReturnBps6bp": -20.9,
+        "outcome": "falsified_retained",
+        "sharpeNet6bp": -0.333
+      },
+      {
+        "autoPromoted": false,
+        "bhFdrQValue": 1,
+        "candidateId": "cand_07_prem_minus_fund_carry_24h",
+        "candidateRole": "novel_economic_hypothesis",
+        "canonicalDefinitionDigest": "37575c46b4887dd895a66946b1a5806cdd20411d9cb096fc3204deddcb45da46",
+        "canonicalSlug": "r28_p3_prem_minus_fund_carry_24h",
+        "correlatedWithSlug": "r28_prem_ma_24h",
+        "cumulativeTrialsDenominator": 37,
+        "deflatedSharpeRatio": 0.000625,
+        "eliminationReason": "Failed pre_all_costs 6bp full-cost gate on inner_dev: net=-277.20bps (req > 0.0), sharpe6bp=-2.761 (req >= 1.50), fee=26.90bps, slip=12.80bps.",
+        "eliminationStage": "inner_dev_full_cost_gate",
+        "expressionKind": "rust_factor_ast",
+        "factorCategory": "basis_premium",
+        "factorId": "gov:factor:r28_xs_perp:r28_p3_prem_minus_fund_carry_24h",
+        "factorVersionId": "gov:factor-version:r28_p3_prem_minus_fund_carry_24h:1.0.0-p3-r28-item212-local-cpu-v1",
+        "immutabilityDigest": "ebe67985040aa97fc84e54620700b730bc8d92c800ad7420efed9c5eb3d28384",
+        "incrementalNetReturnBps6bp": -169.2,
+        "incrementalRankIc24h": -0.00632,
+        "innerDevEvaluated": true,
+        "maxAbsTrainSpearmanCorr": 0.754373,
+        "netReturnBps6bp": -277.2,
+        "outcome": "falsified_retained",
+        "sharpeNet6bp": -2.761
+      },
+      {
+        "autoPromoted": false,
+        "bhFdrQValue": 1,
+        "candidateId": "cand_08_vol_scaled_oi_x_ret_12h",
+        "candidateRole": "novel_economic_hypothesis",
+        "canonicalDefinitionDigest": "5b7df0d418d2ae1e05a12244e341af7e241a9c6e5dba6d941c0bd12e891c0d0d",
+        "canonicalSlug": "r28_p3_vol_scaled_oi_x_ret_12h",
+        "correlatedWithSlug": "r28_oi_x_ret_24h",
+        "cumulativeTrialsDenominator": 37,
+        "deflatedSharpeRatio": 0,
+        "eliminationReason": "Failed pre_all_costs 6bp full-cost gate on inner_dev: net=-458.70bps (req > 0.0), sharpe6bp=-10.362 (req >= 1.50), fee=55.30bps, slip=27.50bps.",
+        "eliminationStage": "inner_dev_full_cost_gate",
+        "expressionKind": "python_panel_transform",
+        "factorCategory": "open_interest",
+        "factorId": "gov:factor:r28_xs_perp:r28_p3_vol_scaled_oi_x_ret_12h",
+        "factorVersionId": "gov:factor-version:r28_p3_vol_scaled_oi_x_ret_12h:1.0.0-p3-r28-item212-local-cpu-v1",
+        "immutabilityDigest": "fa6948a2196a4a6c1fab0e6a7c4e0b358b3247420169d2f187ef27dd01a8c041",
+        "incrementalNetReturnBps6bp": -450.1,
+        "incrementalRankIc24h": -0.00993,
+        "innerDevEvaluated": true,
+        "maxAbsTrainSpearmanCorr": 0.347868,
+        "netReturnBps6bp": -458.7,
+        "outcome": "falsified_retained",
+        "sharpeNet6bp": -10.362
+      },
+      {
+        "autoPromoted": false,
+        "bhFdrQValue": 1,
+        "candidateId": "cand_09_tv_weighted_ret_asym_24h",
+        "candidateRole": "novel_economic_hypothesis",
+        "canonicalDefinitionDigest": "a7fa90a77ffd8e00596930105f09cca3e9ff69f1dab19c0fba8f0ef5007f47a1",
+        "canonicalSlug": "r28_p3_tv_weighted_ret_asym_24h",
+        "correlatedWithSlug": "r28_ret_24h",
+        "cumulativeTrialsDenominator": 37,
+        "deflatedSharpeRatio": 0.002872,
+        "eliminationReason": "Failed pre_all_costs 6bp full-cost gate on inner_dev: net=-171.30bps (req > 0.0), sharpe6bp=-2.029 (req >= 1.50), fee=49.50bps, slip=33.70bps.",
+        "eliminationStage": "inner_dev_full_cost_gate",
+        "expressionKind": "python_panel_transform",
+        "factorCategory": "liquidity_microstructure",
+        "factorId": "gov:factor:r28_xs_perp:r28_p3_tv_weighted_ret_asym_24h",
+        "factorVersionId": "gov:factor-version:r28_p3_tv_weighted_ret_asym_24h:1.0.0-p3-r28-item212-local-cpu-v1",
+        "immutabilityDigest": "2964bb138d6641dee195599e0ff0c67a4d46dad31be423221f28171e74bfa443",
+        "incrementalNetReturnBps6bp": 163.3,
+        "incrementalRankIc24h": 0.00541,
+        "innerDevEvaluated": true,
+        "maxAbsTrainSpearmanCorr": 0.701137,
+        "netReturnBps6bp": -171.3,
+        "outcome": "falsified_retained",
+        "sharpeNet6bp": -2.029
+      },
+      {
+        "autoPromoted": false,
+        "candidateId": "cand_10_range_compression_oi_build_24h",
+        "candidateRole": "novel_economic_hypothesis",
+        "canonicalDefinitionDigest": "eba9612ee46f1053217602ba4d144cb9d4f41653e75b8a971fec03a423cbf08f",
+        "canonicalSlug": "r28_p3_range_compression_oi_build_24h",
+        "correlatedWithSlug": "r28_oi_ret_24h",
+        "eliminationReason": "Train-only Spearman rank correlation |rho|=0.8853 >= 0.85 against r28_oi_ret_24h (zero inner_dev peeking)",
+        "eliminationStage": "stage2_train_rank_corr_dedup",
+        "expressionKind": "python_panel_transform",
+        "factorCategory": "volatility",
+        "immutabilityDigest": "3b27a39967e21184c904ae16381d234883bcc1ceb7b48cf3602c72f7b2030315",
+        "innerDevEvaluated": false,
+        "maxAbsTrainSpearmanCorr": 0.885317,
+        "outcome": "eliminated_pre_eval"
+      }
+    ],
+    "evaluatedCandidatesDetail": [
+      {
+        "candidateId": "cand_04_fund_vel_24h_vs_72h",
+        "candidateRole": "novel_economic_hypothesis",
+        "canonicalDefinitionDigest": "30be93115c7cd2c0483bdec213892811cb8c43f7740dc6cd2e553ed376b3ff11",
+        "canonicalSlug": "r28_p3_fund_vel_24h_vs_72h",
+        "causalPrefixMaxAbsDiff": 0,
+        "correlatedWithSlug": "r28_fund_cum_24h",
+        "definitionSpec": {
+          "formula": "clip(rolling_mean(funding_bar * 1e4, 24) - rolling_mean(funding_bar * 1e4, 72), -50.0, 50.0)",
+          "inputs": [
+            "funding_bar"
+          ],
+          "lookbackHours": 72,
+          "unit": "bps",
+          "variable": "fund_vel_24_72"
+        },
+        "eliminationReason": "Failed pre_all_costs 6bp full-cost gate on inner_dev: net=-257.70bps (req > 0.0), sharpe6bp=-3.863 (req >= 1.50), fee=51.50bps, slip=25.60bps.",
+        "eliminationStage": "inner_dev_full_cost_gate",
+        "expressionAst": {
+          "Call": {
+            "args": [
+              {
+                "Call": {
+                  "args": [
+                    {
+                      "Call": {
+                        "args": [
+                          {
+                            "Call": {
+                              "args": [
+                                {
+                                  "Call": {
+                                    "args": [
+                                      {
+                                        "Call": {
+                                          "args": [
+                                            {
+                                              "Call": {
+                                                "args": [
+                                                  {
+                                                    "Terminal": {
+                                                      "Field": "funding_bar"
+                                                    }
+                                                  },
+                                                  {
+                                                    "Terminal": {
+                                                      "Constant": "10000"
+                                                    }
+                                                  }
+                                                ],
+                                                "operator": "Mul"
+                                              }
+                                            },
+                                            {
+                                              "Terminal": {
+                                                "Constant": "24"
+                                              }
+                                            }
+                                          ],
+                                          "operator": "Mean"
+                                        }
+                                      },
+                                      {
+                                        "Call": {
+                                          "args": [
+                                            {
+                                              "Call": {
+                                                "args": [
+                                                  {
+                                                    "Terminal": {
+                                                      "Field": "funding_bar"
+                                                    }
+                                                  },
+                                                  {
+                                                    "Terminal": {
+                                                      "Constant": "10000"
+                                                    }
+                                                  }
+                                                ],
+                                                "operator": "Mul"
+                                              }
+                                            },
+                                            {
+                                              "Terminal": {
+                                                "Constant": "72"
+                                              }
+                                            }
+                                          ],
+                                          "operator": "Mean"
+                                        }
+                                      }
+                                    ],
+                                    "operator": "Sub"
+                                  }
+                                },
+                                {
+                                  "Terminal": {
+                                    "Constant": "50"
+                                  }
+                                }
+                              ],
+                              "operator": "GreaterThan"
+                            }
+                          },
+                          {
+                            "Terminal": {
+                              "Constant": "50"
+                            }
+                          },
+                          {
+                            "Call": {
+                              "args": [
+                                {
+                                  "Call": {
+                                    "args": [
+                                      {
+                                        "Call": {
+                                          "args": [
+                                            {
+                                              "Terminal": {
+                                                "Field": "funding_bar"
+                                              }
+                                            },
+                                            {
+                                              "Terminal": {
+                                                "Constant": "10000"
+                                              }
+                                            }
+                                          ],
+                                          "operator": "Mul"
+                                        }
+                                      },
+                                      {
+                                        "Terminal": {
+                                          "Constant": "24"
+                                        }
+                                      }
+                                    ],
+                                    "operator": "Mean"
+                                  }
+                                },
+                                {
+                                  "Call": {
+                                    "args": [
+                                      {
+                                        "Call": {
+                                          "args": [
+                                            {
+                                              "Terminal": {
+                                                "Field": "funding_bar"
+                                              }
+                                            },
+                                            {
+                                              "Terminal": {
+                                                "Constant": "10000"
+                                              }
+                                            }
+                                          ],
+                                          "operator": "Mul"
+                                        }
+                                      },
+                                      {
+                                        "Terminal": {
+                                          "Constant": "72"
+                                        }
+                                      }
+                                    ],
+                                    "operator": "Mean"
+                                  }
+                                }
+                              ],
+                              "operator": "Sub"
+                            }
+                          }
+                        ],
+                        "operator": "IfElse"
+                      }
+                    },
+                    {
+                      "Terminal": {
+                        "Constant": "-50"
+                      }
+                    }
+                  ],
+                  "operator": "LessThan"
+                }
+              },
+              {
+                "Terminal": {
+                  "Constant": "-50"
+                }
+              },
+              {
+                "Call": {
+                  "args": [
+                    {
+                      "Call": {
+                        "args": [
+                          {
+                            "Call": {
+                              "args": [
+                                {
+                                  "Call": {
+                                    "args": [
+                                      {
+                                        "Call": {
+                                          "args": [
+                                            {
+                                              "Terminal": {
+                                                "Field": "funding_bar"
+                                              }
+                                            },
+                                            {
+                                              "Terminal": {
+                                                "Constant": "10000"
+                                              }
+                                            }
+                                          ],
+                                          "operator": "Mul"
+                                        }
+                                      },
+                                      {
+                                        "Terminal": {
+                                          "Constant": "24"
+                                        }
+                                      }
+                                    ],
+                                    "operator": "Mean"
+                                  }
+                                },
+                                {
+                                  "Call": {
+                                    "args": [
+                                      {
+                                        "Call": {
+                                          "args": [
+                                            {
+                                              "Terminal": {
+                                                "Field": "funding_bar"
+                                              }
+                                            },
+                                            {
+                                              "Terminal": {
+                                                "Constant": "10000"
+                                              }
+                                            }
+                                          ],
+                                          "operator": "Mul"
+                                        }
+                                      },
+                                      {
+                                        "Terminal": {
+                                          "Constant": "72"
+                                        }
+                                      }
+                                    ],
+                                    "operator": "Mean"
+                                  }
+                                }
+                              ],
+                              "operator": "Sub"
+                            }
+                          },
+                          {
+                            "Terminal": {
+                              "Constant": "50"
+                            }
+                          }
+                        ],
+                        "operator": "GreaterThan"
+                      }
+                    },
+                    {
+                      "Terminal": {
+                        "Constant": "50"
+                      }
+                    },
+                    {
+                      "Call": {
+                        "args": [
+                          {
+                            "Call": {
+                              "args": [
+                                {
+                                  "Call": {
+                                    "args": [
+                                      {
+                                        "Terminal": {
+                                          "Field": "funding_bar"
+                                        }
+                                      },
+                                      {
+                                        "Terminal": {
+                                          "Constant": "10000"
+                                        }
+                                      }
+                                    ],
+                                    "operator": "Mul"
+                                  }
+                                },
+                                {
+                                  "Terminal": {
+                                    "Constant": "24"
+                                  }
+                                }
+                              ],
+                              "operator": "Mean"
+                            }
+                          },
+                          {
+                            "Call": {
+                              "args": [
+                                {
+                                  "Call": {
+                                    "args": [
+                                      {
+                                        "Terminal": {
+                                          "Field": "funding_bar"
+                                        }
+                                      },
+                                      {
+                                        "Terminal": {
+                                          "Constant": "10000"
+                                        }
+                                      }
+                                    ],
+                                    "operator": "Mul"
+                                  }
+                                },
+                                {
+                                  "Terminal": {
+                                    "Constant": "72"
+                                  }
+                                }
+                              ],
+                              "operator": "Mean"
+                            }
+                          }
+                        ],
+                        "operator": "Sub"
+                      }
+                    }
+                  ],
+                  "operator": "IfElse"
+                }
+              }
+            ],
+            "operator": "IfElse"
+          }
+        },
+        "expressionKind": "rust_factor_ast",
+        "factorCategory": "funding_carry",
+        "factorId": "gov:factor:r28_xs_perp:r28_p3_fund_vel_24h_vs_72h",
+        "factorVersionId": "gov:factor-version:r28_p3_fund_vel_24h_vs_72h:1.0.0-p3-r28-item212-local-cpu-v1",
+        "featureMatrixDigest": "996b5f71f15bf66a63f1885c51bbbcf59a89da52e372e2f75248143193e0a877",
+        "featureMatrixRef": "foundry://artifacts/r28/p3/p3-r28-item212-local-cpu-v1/r28_p3_fund_vel_24h_vs_72h_cs_ts_z.npz",
+        "finiteCoveragePct": 100,
+        "horizonMapping": {
+          "barInterval": "1h",
+          "lookbackHours": 72,
+          "purgeGapHours": 24,
+          "targetHorizons": [
+            "4h",
+            "12h",
+            "24h"
+          ]
+        },
+        "hypothesis": "24h minus 72h mean realized funding rate velocity captures short-horizon funding crowding acceleration and carry mean-reversion across perpetuals.",
+        "immutabilityDigest": "9e1353a4550a36e9feb78571bfa2804becc6125b0953d66a2cda0b521c05667b",
+        "incrementalValue": {
+          "baselineFactorCount": 26,
+          "evaluateSplit": "inner_dev",
+          "fitSplit": "train",
+          "incrementalGrossReturnBps": 236,
+          "incrementalNetReturnBps6bp": 152.9,
+          "incrementalPearsonIc24h": 0.01721,
+          "incrementalRankIc24h": 0.01218,
+          "incrementalSharpeNet6bp": 2.396,
+          "incrementalTotalCostBps": 83.1,
+          "residualTrainSelectedSign": 1,
+          "trainR2ExplainedByBaseline26": 0.734646
+        },
+        "innerDevBacktestPreAllCosts": {
+          "avgDailyTurnover": 0.907,
+          "grossAccountingBasis": "pre_all_costs",
+          "grossReturnBps": -180.6,
+          "identityResidualBps": 0,
+          "maxDrawdownPctNet6bp": 3.678,
+          "netReturnBps": -257.7,
+          "rebalHours": 8,
+          "rebalanceCount": 87,
+          "sharpeGross0bp": -2.687,
+          "sharpeMaker4bp": -3.472,
+          "sharpeNet6bp": -3.863,
+          "slippageBps": 25.6,
+          "smooth": 0.35,
+          "totalCostBps": 77.1,
+          "venueFeeBps": 51.5
+        },
+        "innerDevEvaluated": true,
+        "innerDevOrientedIcByHorizon": {
+          "12h": {
+            "icir": -0.1,
+            "mean_ic": -0.0192,
+            "mean_rank_ic": -0.02216,
+            "n_eval_steps": 174,
+            "top6_bot6_bps": -16.73
+          },
+          "24h": {
+            "icir": -0.101,
+            "mean_ic": -0.01804,
+            "mean_rank_ic": -0.01883,
+            "n_eval_steps": 174,
+            "top6_bot6_bps": -23.83
+          },
+          "4h": {
+            "icir": -0.062,
+            "mean_ic": -0.01198,
+            "mean_rank_ic": -0.0082,
+            "n_eval_steps": 174,
+            "top6_bot6_bps": -2.08
+          }
+        },
+        "maxAbsTrainSpearmanCorr": 0.581612,
+        "multipleTesting": {
+          "annualizedRebalanceSharpe": -4.1712,
+          "bhFdrQValue": 1,
+          "cumulativeTrialsDenominator": 37,
+          "deflatedSharpeRatio": 0.000476,
+          "expectedMaxAnnualSharpeNull": 7.6577,
+          "expectedMaxPerPeriodSharpeNull": 0.231416,
+          "kurtosis": 3.175736,
+          "luckBarTStat": 2.158502,
+          "nPeriods": 87,
+          "oneSidedPValue": 0.88015362,
+          "perPeriodSharpe": -0.126054,
+          "skewness": -0.017652,
+          "tStat": -1.175755
+        },
+        "nonDegenerateCrossSectionRatio": 1,
+        "outcome": "falsified_retained",
+        "paradigm": "trend_alpha",
+        "paramsDigest": "5634ded904c808e3bbcd65463f79c85bf8e6bf2d4c0ecd6f80f46c2f49b0223d",
+        "signedTrainSpearmanCorr": 0.581612,
+        "trainOrientedIcByHorizon": {
+          "12h": {
+            "icir": 0.14,
+            "mean_ic": 0.02903,
+            "mean_rank_ic": 0.01875,
+            "n_eval_steps": 312,
+            "top6_bot6_bps": 21.87
+          },
+          "24h": {
+            "icir": 0.122,
+            "mean_ic": 0.02544,
+            "mean_rank_ic": 0.02196,
+            "n_eval_steps": 312,
+            "top6_bot6_bps": 34.77
+          },
+          "4h": {
+            "icir": 0.069,
+            "mean_ic": 0.01414,
+            "mean_rank_ic": 0.01141,
+            "n_eval_steps": 312,
+            "top6_bot6_bps": 8.7
+          }
+        },
+        "trainSelectedSign": 1,
+        "transformConfig": {
+          "derivedFeatureNames": [
+            "cs_r28_p3_fund_vel_24h_vs_72h",
+            "ts_r28_p3_fund_vel_24h_vs_72h"
+          ],
+          "featureVersion": "r28_p3_factory_causal_v1",
+          "sourceShardMaxAvailableAtUtc": "2026-08-31T00:00:00Z",
+          "sourceShardMaxOpenUtc": "2026-08-30T23:00:00Z",
+          "sourceShardSha256": "ab8290ad87b251ad3ad3adec840b4511794772938a7376db4c6be8fa9efb3ba1",
+          "tensorDigestFloat32": "06ddcc1805498afe758167c54f61514eaf34399004e818df44c75488ab8c0e90",
+          "transforms": [
+            {
+              "clipRange": [
+                -4,
+                4
+              ],
+              "kind": "cross_sectional_robust_z",
+              "scaleFactorMad": 1.4826,
+              "transformId": "cs_robust_z"
+            },
+            {
+              "clipRange": [
+                -4,
+                4
+              ],
+              "kind": "time_series_rolling_z",
+              "lookbackHours": 168,
+              "stdFloor": 0.0001,
+              "transformId": "ts_rolling_z_168h"
+            }
+          ]
+        }
+      },
+      {
+        "candidateId": "cand_06_oi_accel_12h_72h",
+        "candidateRole": "novel_economic_hypothesis",
+        "canonicalDefinitionDigest": "63c77002990be582d53982518c34bbdb8bcfe25f5a40648c9381083cd84c3e0e",
+        "canonicalSlug": "r28_p3_oi_accel_12h_72h",
+        "causalPrefixMaxAbsDiff": 0,
+        "correlatedWithSlug": "r28_oi_ret_24h",
+        "definitionSpec": {
+          "formula": "clip(oi_ret_12h - oi_ret_72h / 6.0, -2000.0, 2000.0)",
+          "inputs": [
+            "open_interest"
+          ],
+          "lookbackHours": 72,
+          "unit": "bps",
+          "variable": "oi_accel_12_72"
+        },
+        "eliminationReason": "Failed pre_all_costs 6bp full-cost gate on inner_dev: net=-20.90bps (req > 0.0), sharpe6bp=-0.333 (req >= 1.50), fee=61.50bps, slip=30.60bps.",
+        "eliminationStage": "inner_dev_full_cost_gate",
+        "expressionAst": {
+          "Call": {
+            "args": [
+              {
+                "Call": {
+                  "args": [
+                    {
+                      "Call": {
+                        "args": [
+                          {
+                            "Call": {
+                              "args": [
+                                {
+                                  "Call": {
+                                    "args": [
+                                      {
+                                        "Call": {
+                                          "args": [
+                                            {
+                                              "Terminal": {
+                                                "Constant": "10000"
+                                              }
+                                            },
+                                            {
+                                              "Call": {
+                                                "args": [
+                                                  {
+                                                    "Call": {
+                                                      "args": [
+                                                        {
+                                                          "Terminal": {
+                                                            "Field": "open_interest"
+                                                          }
+                                                        }
+                                                      ],
+                                                      "operator": "Log"
+                                                    }
+                                                  },
+                                                  {
+                                                    "Terminal": {
+                                                      "Constant": "12"
+                                                    }
+                                                  }
+                                                ],
+                                                "operator": "Delta"
+                                              }
+                                            }
+                                          ],
+                                          "operator": "Mul"
+                                        }
+                                      },
+                                      {
+                                        "Call": {
+                                          "args": [
+                                            {
+                                              "Call": {
+                                                "args": [
+                                                  {
+                                                    "Terminal": {
+                                                      "Constant": "10000"
+                                                    }
+                                                  },
+                                                  {
+                                                    "Call": {
+                                                      "args": [
+                                                        {
+                                                          "Call": {
+                                                            "args": [
+                                                              {
+                                                                "Terminal": {
+                                                                  "Field": "open_interest"
+                                                                }
+                                                              }
+                                                            ],
+                                                            "operator": "Log"
+                                                          }
+                                                        },
+                                                        {
+                                                          "Terminal": {
+                                                            "Constant": "72"
+                                                          }
+                                                        }
+                                                      ],
+                                                      "operator": "Delta"
+                                                    }
+                                                  }
+                                                ],
+                                                "operator": "Mul"
+                                              }
+                                            },
+                                            {
+                                              "Terminal": {
+                                                "Constant": "6"
+                                              }
+                                            }
+                                          ],
+                                          "operator": "Div"
+                                        }
+                                      }
+                                    ],
+                                    "operator": "Sub"
+                                  }
+                                },
+                                {
+                                  "Terminal": {
+                                    "Constant": "2000"
+                                  }
+                                }
+                              ],
+                              "operator": "GreaterThan"
+                            }
+                          },
+                          {
+                            "Terminal": {
+                              "Constant": "2000"
+                            }
+                          },
+                          {
+                            "Call": {
+                              "args": [
+                                {
+                                  "Call": {
+                                    "args": [
+                                      {
+                                        "Terminal": {
+                                          "Constant": "10000"
+                                        }
+                                      },
+                                      {
+                                        "Call": {
+                                          "args": [
+                                            {
+                                              "Call": {
+                                                "args": [
+                                                  {
+                                                    "Terminal": {
+                                                      "Field": "open_interest"
+                                                    }
+                                                  }
+                                                ],
+                                                "operator": "Log"
+                                              }
+                                            },
+                                            {
+                                              "Terminal": {
+                                                "Constant": "12"
+                                              }
+                                            }
+                                          ],
+                                          "operator": "Delta"
+                                        }
+                                      }
+                                    ],
+                                    "operator": "Mul"
+                                  }
+                                },
+                                {
+                                  "Call": {
+                                    "args": [
+                                      {
+                                        "Call": {
+                                          "args": [
+                                            {
+                                              "Terminal": {
+                                                "Constant": "10000"
+                                              }
+                                            },
+                                            {
+                                              "Call": {
+                                                "args": [
+                                                  {
+                                                    "Call": {
+                                                      "args": [
+                                                        {
+                                                          "Terminal": {
+                                                            "Field": "open_interest"
+                                                          }
+                                                        }
+                                                      ],
+                                                      "operator": "Log"
+                                                    }
+                                                  },
+                                                  {
+                                                    "Terminal": {
+                                                      "Constant": "72"
+                                                    }
+                                                  }
+                                                ],
+                                                "operator": "Delta"
+                                              }
+                                            }
+                                          ],
+                                          "operator": "Mul"
+                                        }
+                                      },
+                                      {
+                                        "Terminal": {
+                                          "Constant": "6"
+                                        }
+                                      }
+                                    ],
+                                    "operator": "Div"
+                                  }
+                                }
+                              ],
+                              "operator": "Sub"
+                            }
+                          }
+                        ],
+                        "operator": "IfElse"
+                      }
+                    },
+                    {
+                      "Terminal": {
+                        "Constant": "-2000"
+                      }
+                    }
+                  ],
+                  "operator": "LessThan"
+                }
+              },
+              {
+                "Terminal": {
+                  "Constant": "-2000"
+                }
+              },
+              {
+                "Call": {
+                  "args": [
+                    {
+                      "Call": {
+                        "args": [
+                          {
+                            "Call": {
+                              "args": [
+                                {
+                                  "Call": {
+                                    "args": [
+                                      {
+                                        "Terminal": {
+                                          "Constant": "10000"
+                                        }
+                                      },
+                                      {
+                                        "Call": {
+                                          "args": [
+                                            {
+                                              "Call": {
+                                                "args": [
+                                                  {
+                                                    "Terminal": {
+                                                      "Field": "open_interest"
+                                                    }
+                                                  }
+                                                ],
+                                                "operator": "Log"
+                                              }
+                                            },
+                                            {
+                                              "Terminal": {
+                                                "Constant": "12"
+                                              }
+                                            }
+                                          ],
+                                          "operator": "Delta"
+                                        }
+                                      }
+                                    ],
+                                    "operator": "Mul"
+                                  }
+                                },
+                                {
+                                  "Call": {
+                                    "args": [
+                                      {
+                                        "Call": {
+                                          "args": [
+                                            {
+                                              "Terminal": {
+                                                "Constant": "10000"
+                                              }
+                                            },
+                                            {
+                                              "Call": {
+                                                "args": [
+                                                  {
+                                                    "Call": {
+                                                      "args": [
+                                                        {
+                                                          "Terminal": {
+                                                            "Field": "open_interest"
+                                                          }
+                                                        }
+                                                      ],
+                                                      "operator": "Log"
+                                                    }
+                                                  },
+                                                  {
+                                                    "Terminal": {
+                                                      "Constant": "72"
+                                                    }
+                                                  }
+                                                ],
+                                                "operator": "Delta"
+                                              }
+                                            }
+                                          ],
+                                          "operator": "Mul"
+                                        }
+                                      },
+                                      {
+                                        "Terminal": {
+                                          "Constant": "6"
+                                        }
+                                      }
+                                    ],
+                                    "operator": "Div"
+                                  }
+                                }
+                              ],
+                              "operator": "Sub"
+                            }
+                          },
+                          {
+                            "Terminal": {
+                              "Constant": "2000"
+                            }
+                          }
+                        ],
+                        "operator": "GreaterThan"
+                      }
+                    },
+                    {
+                      "Terminal": {
+                        "Constant": "2000"
+                      }
+                    },
+                    {
+                      "Call": {
+                        "args": [
+                          {
+                            "Call": {
+                              "args": [
+                                {
+                                  "Terminal": {
+                                    "Constant": "10000"
+                                  }
+                                },
+                                {
+                                  "Call": {
+                                    "args": [
+                                      {
+                                        "Call": {
+                                          "args": [
+                                            {
+                                              "Terminal": {
+                                                "Field": "open_interest"
+                                              }
+                                            }
+                                          ],
+                                          "operator": "Log"
+                                        }
+                                      },
+                                      {
+                                        "Terminal": {
+                                          "Constant": "12"
+                                        }
+                                      }
+                                    ],
+                                    "operator": "Delta"
+                                  }
+                                }
+                              ],
+                              "operator": "Mul"
+                            }
+                          },
+                          {
+                            "Call": {
+                              "args": [
+                                {
+                                  "Call": {
+                                    "args": [
+                                      {
+                                        "Terminal": {
+                                          "Constant": "10000"
+                                        }
+                                      },
+                                      {
+                                        "Call": {
+                                          "args": [
+                                            {
+                                              "Call": {
+                                                "args": [
+                                                  {
+                                                    "Terminal": {
+                                                      "Field": "open_interest"
+                                                    }
+                                                  }
+                                                ],
+                                                "operator": "Log"
+                                              }
+                                            },
+                                            {
+                                              "Terminal": {
+                                                "Constant": "72"
+                                              }
+                                            }
+                                          ],
+                                          "operator": "Delta"
+                                        }
+                                      }
+                                    ],
+                                    "operator": "Mul"
+                                  }
+                                },
+                                {
+                                  "Terminal": {
+                                    "Constant": "6"
+                                  }
+                                }
+                              ],
+                              "operator": "Div"
+                            }
+                          }
+                        ],
+                        "operator": "Sub"
+                      }
+                    }
+                  ],
+                  "operator": "IfElse"
+                }
+              }
+            ],
+            "operator": "IfElse"
+          }
+        },
+        "expressionKind": "rust_factor_ast",
+        "factorCategory": "open_interest",
+        "factorId": "gov:factor:r28_xs_perp:r28_p3_oi_accel_12h_72h",
+        "factorVersionId": "gov:factor-version:r28_p3_oi_accel_12h_72h:1.0.0-p3-r28-item212-local-cpu-v1",
+        "featureMatrixDigest": "7506c7a48e67f39f9892be205b858e458d3af8a1bf7da12b3566e89dda30059d",
+        "featureMatrixRef": "foundry://artifacts/r28/p3/p3-r28-item212-local-cpu-v1/r28_p3_oi_accel_12h_72h_cs_ts_z.npz",
+        "finiteCoveragePct": 100,
+        "horizonMapping": {
+          "barInterval": "1h",
+          "lookbackHours": 72,
+          "purgeGapHours": 24,
+          "targetHorizons": [
+            "4h",
+            "12h",
+            "24h"
+          ]
+        },
+        "hypothesis": "12h open-interest growth minus 1/6th of 72h open-interest growth isolates sudden speculative leverage surges above baseline 3-day positioning drift.",
+        "immutabilityDigest": "f915b7213f8ce376584aadec5a1554eb9dbe57a45a94322eeea84b73c0f5512d",
+        "incrementalValue": {
+          "baselineFactorCount": 26,
+          "evaluateSplit": "inner_dev",
+          "fitSplit": "train",
+          "incrementalGrossReturnBps": -168,
+          "incrementalNetReturnBps6bp": -264.3,
+          "incrementalPearsonIc24h": 0.00114,
+          "incrementalRankIc24h": 0.01366,
+          "incrementalSharpeNet6bp": -6.752,
+          "incrementalTotalCostBps": 96.3,
+          "residualTrainSelectedSign": 1,
+          "trainR2ExplainedByBaseline26": 0.434862
+        },
+        "innerDevBacktestPreAllCosts": {
+          "avgDailyTurnover": 1.058,
+          "grossAccountingBasis": "pre_all_costs",
+          "grossReturnBps": 71.2,
+          "identityResidualBps": 0,
+          "maxDrawdownPctNet6bp": 1.286,
+          "netReturnBps": -20.9,
+          "rebalHours": 8,
+          "rebalanceCount": 87,
+          "sharpeGross0bp": 1.286,
+          "sharpeMaker4bp": 0.206,
+          "sharpeNet6bp": -0.333,
+          "slippageBps": 30.6,
+          "smooth": 0.35,
+          "totalCostBps": 92.1,
+          "venueFeeBps": 61.5
+        },
+        "innerDevEvaluated": true,
+        "innerDevOrientedIcByHorizon": {
+          "12h": {
+            "icir": -0.081,
+            "mean_ic": -0.01672,
+            "mean_rank_ic": -0.01011,
+            "n_eval_steps": 174,
+            "top6_bot6_bps": -19.22
+          },
+          "24h": {
+            "icir": -0.047,
+            "mean_ic": -0.00902,
+            "mean_rank_ic": 0.00451,
+            "n_eval_steps": 174,
+            "top6_bot6_bps": -2.76
+          },
+          "4h": {
+            "icir": -0.069,
+            "mean_ic": -0.01429,
+            "mean_rank_ic": -0.01071,
+            "n_eval_steps": 174,
+            "top6_bot6_bps": -17.37
+          }
+        },
+        "maxAbsTrainSpearmanCorr": 0.453346,
+        "multipleTesting": {
+          "annualizedRebalanceSharpe": -0.386,
+          "bhFdrQValue": 1,
+          "cumulativeTrialsDenominator": 37,
+          "deflatedSharpeRatio": 0.012065,
+          "expectedMaxAnnualSharpeNull": 7.6577,
+          "expectedMaxPerPeriodSharpeNull": 0.231416,
+          "kurtosis": 6.467341,
+          "luckBarTStat": 2.158502,
+          "nPeriods": 87,
+          "oneSidedPValue": 0.54331737,
+          "perPeriodSharpe": -0.011664,
+          "skewness": -0.079592,
+          "tStat": -0.108795
+        },
+        "nonDegenerateCrossSectionRatio": 1,
+        "outcome": "falsified_retained",
+        "paradigm": "trend_alpha",
+        "paramsDigest": "51ea6e29d8667d2f488403955dab74756667aee30271698db4045d3edafd1b6b",
+        "signedTrainSpearmanCorr": 0.453346,
+        "trainOrientedIcByHorizon": {
+          "12h": {
+            "icir": 0.11,
+            "mean_ic": 0.01966,
+            "mean_rank_ic": 0.00526,
+            "n_eval_steps": 312,
+            "top6_bot6_bps": 11.89
+          },
+          "24h": {
+            "icir": 0.132,
+            "mean_ic": 0.02449,
+            "mean_rank_ic": 0.02758,
+            "n_eval_steps": 312,
+            "top6_bot6_bps": 22.27
+          },
+          "4h": {
+            "icir": 0.14,
+            "mean_ic": 0.02801,
+            "mean_rank_ic": 0.01469,
+            "n_eval_steps": 312,
+            "top6_bot6_bps": 13.26
+          }
+        },
+        "trainSelectedSign": 1,
+        "transformConfig": {
+          "derivedFeatureNames": [
+            "cs_r28_p3_oi_accel_12h_72h",
+            "ts_r28_p3_oi_accel_12h_72h"
+          ],
+          "featureVersion": "r28_p3_factory_causal_v1",
+          "sourceShardMaxAvailableAtUtc": "2026-08-31T00:00:00Z",
+          "sourceShardMaxOpenUtc": "2026-08-30T23:00:00Z",
+          "sourceShardSha256": "ab8290ad87b251ad3ad3adec840b4511794772938a7376db4c6be8fa9efb3ba1",
+          "tensorDigestFloat32": "37a309ba919ecd361a73ba0a92238d8c0d8b5e406131e3c54f3715a4a2572f2f",
+          "transforms": [
+            {
+              "clipRange": [
+                -4,
+                4
+              ],
+              "kind": "cross_sectional_robust_z",
+              "scaleFactorMad": 1.4826,
+              "transformId": "cs_robust_z"
+            },
+            {
+              "clipRange": [
+                -4,
+                4
+              ],
+              "kind": "time_series_rolling_z",
+              "lookbackHours": 168,
+              "stdFloor": 0.0001,
+              "transformId": "ts_rolling_z_168h"
+            }
+          ]
+        }
+      },
+      {
+        "candidateId": "cand_07_prem_minus_fund_carry_24h",
+        "candidateRole": "novel_economic_hypothesis",
+        "canonicalDefinitionDigest": "37575c46b4887dd895a66946b1a5806cdd20411d9cb096fc3204deddcb45da46",
+        "canonicalSlug": "r28_p3_prem_minus_fund_carry_24h",
+        "causalPrefixMaxAbsDiff": 0,
+        "correlatedWithSlug": "r28_prem_ma_24h",
+        "definitionSpec": {
+          "formula": "clip(rolling_mean(prem_bps, 24) - 8.0 * rolling_mean(funding_bar * 1e4, 24), -150.0, 150.0)",
+          "inputs": [
+            "premium",
+            "funding_bar"
+          ],
+          "lookbackHours": 24,
+          "unit": "bps",
+          "variable": "prem_fund_wedge24"
+        },
+        "eliminationReason": "Failed pre_all_costs 6bp full-cost gate on inner_dev: net=-277.20bps (req > 0.0), sharpe6bp=-2.761 (req >= 1.50), fee=26.90bps, slip=12.80bps.",
+        "eliminationStage": "inner_dev_full_cost_gate",
+        "expressionAst": {
+          "Call": {
+            "args": [
+              {
+                "Call": {
+                  "args": [
+                    {
+                      "Call": {
+                        "args": [
+                          {
+                            "Call": {
+                              "args": [
+                                {
+                                  "Call": {
+                                    "args": [
+                                      {
+                                        "Call": {
+                                          "args": [
+                                            {
+                                              "Call": {
+                                                "args": [
+                                                  {
+                                                    "Call": {
+                                                      "args": [
+                                                        {
+                                                          "Call": {
+                                                            "args": [
+                                                              {
+                                                                "Call": {
+                                                                  "args": [
+                                                                    {
+                                                                      "Call": {
+                                                                        "args": [
+                                                                          {
+                                                                            "Terminal": {
+                                                                              "Field": "premium"
+                                                                            }
+                                                                          },
+                                                                          {
+                                                                            "Terminal": {
+                                                                              "Constant": "10000"
+                                                                            }
+                                                                          }
+                                                                        ],
+                                                                        "operator": "Mul"
+                                                                      }
+                                                                    },
+                                                                    {
+                                                                      "Terminal": {
+                                                                        "Constant": "150"
+                                                                      }
+                                                                    }
+                                                                  ],
+                                                                  "operator": "GreaterThan"
+                                                                }
+                                                              },
+                                                              {
+                                                                "Terminal": {
+                                                                  "Constant": "150"
+                                                                }
+                                                              },
+                                                              {
+                                                                "Call": {
+                                                                  "args": [
+                                                                    {
+                                                                      "Terminal": {
+                                                                        "Field": "premium"
+                                                                      }
+                                                                    },
+                                                                    {
+                                                                      "Terminal": {
+                                                                        "Constant": "10000"
+                                                                      }
+                                                                    }
+                                                                  ],
+                                                                  "operator": "Mul"
+                                                                }
+                                                              }
+                                                            ],
+                                                            "operator": "IfElse"
+                                                          }
+                                                        },
+                                                        {
+                                                          "Terminal": {
+                                                            "Constant": "-150"
+                                                          }
+                                                        }
+                                                      ],
+                                                      "operator": "LessThan"
+                                                    }
+                                                  },
+                                                  {
+                                                    "Terminal": {
+                                                      "Constant": "-150"
+                                                    }
+                                                  },
+                                                  {
+                                                    "Call": {
+                                                      "args": [
+                                                        {
+                                                          "Call": {
+                                                            "args": [
+                                                              {
+                                                                "Call": {
+                                                                  "args": [
+                                                                    {
+                                                                      "Terminal": {
+                                                                        "Field": "premium"
+                                                                      }
+                                                                    },
+                                                                    {
+                                                                      "Terminal": {
+                                                                        "Constant": "10000"
+                                                                      }
+                                                                    }
+                                                                  ],
+                                                                  "operator": "Mul"
+                                                                }
+                                                              },
+                                                              {
+                                                                "Terminal": {
+                                                                  "Constant": "150"
+                                                                }
+                                                              }
+                                                            ],
+                                                            "operator": "GreaterThan"
+                                                          }
+                                                        },
+                                                        {
+                                                          "Terminal": {
+                                                            "Constant": "150"
+                                                          }
+                                                        },
+                                                        {
+                                                          "Call": {
+                                                            "args": [
+                                                              {
+                                                                "Terminal": {
+                                                                  "Field": "premium"
+                                                                }
+                                                              },
+                                                              {
+                                                                "Terminal": {
+                                                                  "Constant": "10000"
+                                                                }
+                                                              }
+                                                            ],
+                                                            "operator": "Mul"
+                                                          }
+                                                        }
+                                                      ],
+                                                      "operator": "IfElse"
+                                                    }
+                                                  }
+                                                ],
+                                                "operator": "IfElse"
+                                              }
+                                            },
+                                            {
+                                              "Terminal": {
+                                                "Constant": "24"
+                                              }
+                                            }
+                                          ],
+                                          "operator": "Mean"
+                                        }
+                                      },
+                                      {
+                                        "Call": {
+                                          "args": [
+                                            {
+                                              "Terminal": {
+                                                "Constant": "8"
+                                              }
+                                            },
+                                            {
+                                              "Call": {
+                                                "args": [
+                                                  {
+                                                    "Call": {
+                                                      "args": [
+                                                        {
+                                                          "Terminal": {
+                                                            "Field": "funding_bar"
+                                                          }
+                                                        },
+                                                        {
+                                                          "Terminal": {
+                                                            "Constant": "10000"
+                                                          }
+                                                        }
+                                                      ],
+                                                      "operator": "Mul"
+                                                    }
+                                                  },
+                                                  {
+                                                    "Terminal": {
+                                                      "Constant": "24"
+                                                    }
+                                                  }
+                                                ],
+                                                "operator": "Mean"
+                                              }
+                                            }
+                                          ],
+                                          "operator": "Mul"
+                                        }
+                                      }
+                                    ],
+                                    "operator": "Sub"
+                                  }
+                                },
+                                {
+                                  "Terminal": {
+                                    "Constant": "150"
+                                  }
+                                }
+                              ],
+                              "operator": "GreaterThan"
+                            }
+                          },
+                          {
+                            "Terminal": {
+                              "Constant": "150"
+                            }
+                          },
+                          {
+                            "Call": {
+                              "args": [
+                                {
+                                  "Call": {
+                                    "args": [
+                                      {
+                                        "Call": {
+                                          "args": [
+                                            {
+                                              "Call": {
+                                                "args": [
+                                                  {
+                                                    "Call": {
+                                                      "args": [
+                                                        {
+                                                          "Call": {
+                                                            "args": [
+                                                              {
+                                                                "Call": {
+                                                                  "args": [
+                                                                    {
+                                                                      "Terminal": {
+                                                                        "Field": "premium"
+                                                                      }
+                                                                    },
+                                                                    {
+                                                                      "Terminal": {
+                                                                        "Constant": "10000"
+                                                                      }
+                                                                    }
+                                                                  ],
+                                                                  "operator": "Mul"
+                                                                }
+                                                              },
+                                                              {
+                                                                "Terminal": {
+                                                                  "Constant": "150"
+                                                                }
+                                                              }
+                                                            ],
+                                                            "operator": "GreaterThan"
+                                                          }
+                                                        },
+                                                        {
+                                                          "Terminal": {
+                                                            "Constant": "150"
+                                                          }
+                                                        },
+                                                        {
+                                                          "Call": {
+                                                            "args": [
+                                                              {
+                                                                "Terminal": {
+                                                                  "Field": "premium"
+                                                                }
+                                                              },
+                                                              {
+                                                                "Terminal": {
+                                                                  "Constant": "10000"
+                                                                }
+                                                              }
+                                                            ],
+                                                            "operator": "Mul"
+                                                          }
+                                                        }
+                                                      ],
+                                                      "operator": "IfElse"
+                                                    }
+                                                  },
+                                                  {
+                                                    "Terminal": {
+                                                      "Constant": "-150"
+                                                    }
+                                                  }
+                                                ],
+                                                "operator": "LessThan"
+                                              }
+                                            },
+                                            {
+                                              "Terminal": {
+                                                "Constant": "-150"
+                                              }
+                                            },
+                                            {
+                                              "Call": {
+                                                "args": [
+                                                  {
+                                                    "Call": {
+                                                      "args": [
+                                                        {
+                                                          "Call": {
+                                                            "args": [
+                                                              {
+                                                                "Terminal": {
+                                                                  "Field": "premium"
+                                                                }
+                                                              },
+                                                              {
+                                                                "Terminal": {
+                                                                  "Constant": "10000"
+                                                                }
+                                                              }
+                                                            ],
+                                                            "operator": "Mul"
+                                                          }
+                                                        },
+                                                        {
+                                                          "Terminal": {
+                                                            "Constant": "150"
+                                                          }
+                                                        }
+                                                      ],
+                                                      "operator": "GreaterThan"
+                                                    }
+                                                  },
+                                                  {
+                                                    "Terminal": {
+                                                      "Constant": "150"
+                                                    }
+                                                  },
+                                                  {
+                                                    "Call": {
+                                                      "args": [
+                                                        {
+                                                          "Terminal": {
+                                                            "Field": "premium"
+                                                          }
+                                                        },
+                                                        {
+                                                          "Terminal": {
+                                                            "Constant": "10000"
+                                                          }
+                                                        }
+                                                      ],
+                                                      "operator": "Mul"
+                                                    }
+                                                  }
+                                                ],
+                                                "operator": "IfElse"
+                                              }
+                                            }
+                                          ],
+                                          "operator": "IfElse"
+                                        }
+                                      },
+                                      {
+                                        "Terminal": {
+                                          "Constant": "24"
+                                        }
+                                      }
+                                    ],
+                                    "operator": "Mean"
+                                  }
+                                },
+                                {
+                                  "Call": {
+                                    "args": [
+                                      {
+                                        "Terminal": {
+                                          "Constant": "8"
+                                        }
+                                      },
+                                      {
+                                        "Call": {
+                                          "args": [
+                                            {
+                                              "Call": {
+                                                "args": [
+                                                  {
+                                                    "Terminal": {
+                                                      "Field": "funding_bar"
+                                                    }
+                                                  },
+                                                  {
+                                                    "Terminal": {
+                                                      "Constant": "10000"
+                                                    }
+                                                  }
+                                                ],
+                                                "operator": "Mul"
+                                              }
+                                            },
+                                            {
+                                              "Terminal": {
+                                                "Constant": "24"
+                                              }
+                                            }
+                                          ],
+                                          "operator": "Mean"
+                                        }
+                                      }
+                                    ],
+                                    "operator": "Mul"
+                                  }
+                                }
+                              ],
+                              "operator": "Sub"
+                            }
+                          }
+                        ],
+                        "operator": "IfElse"
+                      }
+                    },
+                    {
+                      "Terminal": {
+                        "Constant": "-150"
+                      }
+                    }
+                  ],
+                  "operator": "LessThan"
+                }
+              },
+              {
+                "Terminal": {
+                  "Constant": "-150"
+                }
+              },
+              {
+                "Call": {
+                  "args": [
+                    {
+                      "Call": {
+                        "args": [
+                          {
+                            "Call": {
+                              "args": [
+                                {
+                                  "Call": {
+                                    "args": [
+                                      {
+                                        "Call": {
+                                          "args": [
+                                            {
+                                              "Call": {
+                                                "args": [
+                                                  {
+                                                    "Call": {
+                                                      "args": [
+                                                        {
+                                                          "Call": {
+                                                            "args": [
+                                                              {
+                                                                "Call": {
+                                                                  "args": [
+                                                                    {
+                                                                      "Terminal": {
+                                                                        "Field": "premium"
+                                                                      }
+                                                                    },
+                                                                    {
+                                                                      "Terminal": {
+                                                                        "Constant": "10000"
+                                                                      }
+                                                                    }
+                                                                  ],
+                                                                  "operator": "Mul"
+                                                                }
+                                                              },
+                                                              {
+                                                                "Terminal": {
+                                                                  "Constant": "150"
+                                                                }
+                                                              }
+                                                            ],
+                                                            "operator": "GreaterThan"
+                                                          }
+                                                        },
+                                                        {
+                                                          "Terminal": {
+                                                            "Constant": "150"
+                                                          }
+                                                        },
+                                                        {
+                                                          "Call": {
+                                                            "args": [
+                                                              {
+                                                                "Terminal": {
+                                                                  "Field": "premium"
+                                                                }
+                                                              },
+                                                              {
+                                                                "Terminal": {
+                                                                  "Constant": "10000"
+                                                                }
+                                                              }
+                                                            ],
+                                                            "operator": "Mul"
+                                                          }
+                                                        }
+                                                      ],
+                                                      "operator": "IfElse"
+                                                    }
+                                                  },
+                                                  {
+                                                    "Terminal": {
+                                                      "Constant": "-150"
+                                                    }
+                                                  }
+                                                ],
+                                                "operator": "LessThan"
+                                              }
+                                            },
+                                            {
+                                              "Terminal": {
+                                                "Constant": "-150"
+                                              }
+                                            },
+                                            {
+                                              "Call": {
+                                                "args": [
+                                                  {
+                                                    "Call": {
+                                                      "args": [
+                                                        {
+                                                          "Call": {
+                                                            "args": [
+                                                              {
+                                                                "Terminal": {
+                                                                  "Field": "premium"
+                                                                }
+                                                              },
+                                                              {
+                                                                "Terminal": {
+                                                                  "Constant": "10000"
+                                                                }
+                                                              }
+                                                            ],
+                                                            "operator": "Mul"
+                                                          }
+                                                        },
+                                                        {
+                                                          "Terminal": {
+                                                            "Constant": "150"
+                                                          }
+                                                        }
+                                                      ],
+                                                      "operator": "GreaterThan"
+                                                    }
+                                                  },
+                                                  {
+                                                    "Terminal": {
+                                                      "Constant": "150"
+                                                    }
+                                                  },
+                                                  {
+                                                    "Call": {
+                                                      "args": [
+                                                        {
+                                                          "Terminal": {
+                                                            "Field": "premium"
+                                                          }
+                                                        },
+                                                        {
+                                                          "Terminal": {
+                                                            "Constant": "10000"
+                                                          }
+                                                        }
+                                                      ],
+                                                      "operator": "Mul"
+                                                    }
+                                                  }
+                                                ],
+                                                "operator": "IfElse"
+                                              }
+                                            }
+                                          ],
+                                          "operator": "IfElse"
+                                        }
+                                      },
+                                      {
+                                        "Terminal": {
+                                          "Constant": "24"
+                                        }
+                                      }
+                                    ],
+                                    "operator": "Mean"
+                                  }
+                                },
+                                {
+                                  "Call": {
+                                    "args": [
+                                      {
+                                        "Terminal": {
+                                          "Constant": "8"
+                                        }
+                                      },
+                                      {
+                                        "Call": {
+                                          "args": [
+                                            {
+                                              "Call": {
+                                                "args": [
+                                                  {
+                                                    "Terminal": {
+                                                      "Field": "funding_bar"
+                                                    }
+                                                  },
+                                                  {
+                                                    "Terminal": {
+                                                      "Constant": "10000"
+                                                    }
+                                                  }
+                                                ],
+                                                "operator": "Mul"
+                                              }
+                                            },
+                                            {
+                                              "Terminal": {
+                                                "Constant": "24"
+                                              }
+                                            }
+                                          ],
+                                          "operator": "Mean"
+                                        }
+                                      }
+                                    ],
+                                    "operator": "Mul"
+                                  }
+                                }
+                              ],
+                              "operator": "Sub"
+                            }
+                          },
+                          {
+                            "Terminal": {
+                              "Constant": "150"
+                            }
+                          }
+                        ],
+                        "operator": "GreaterThan"
+                      }
+                    },
+                    {
+                      "Terminal": {
+                        "Constant": "150"
+                      }
+                    },
+                    {
+                      "Call": {
+                        "args": [
+                          {
+                            "Call": {
+                              "args": [
+                                {
+                                  "Call": {
+                                    "args": [
+                                      {
+                                        "Call": {
+                                          "args": [
+                                            {
+                                              "Call": {
+                                                "args": [
+                                                  {
+                                                    "Call": {
+                                                      "args": [
+                                                        {
+                                                          "Call": {
+                                                            "args": [
+                                                              {
+                                                                "Terminal": {
+                                                                  "Field": "premium"
+                                                                }
+                                                              },
+                                                              {
+                                                                "Terminal": {
+                                                                  "Constant": "10000"
+                                                                }
+                                                              }
+                                                            ],
+                                                            "operator": "Mul"
+                                                          }
+                                                        },
+                                                        {
+                                                          "Terminal": {
+                                                            "Constant": "150"
+                                                          }
+                                                        }
+                                                      ],
+                                                      "operator": "GreaterThan"
+                                                    }
+                                                  },
+                                                  {
+                                                    "Terminal": {
+                                                      "Constant": "150"
+                                                    }
+                                                  },
+                                                  {
+                                                    "Call": {
+                                                      "args": [
+                                                        {
+                                                          "Terminal": {
+                                                            "Field": "premium"
+                                                          }
+                                                        },
+                                                        {
+                                                          "Terminal": {
+                                                            "Constant": "10000"
+                                                          }
+                                                        }
+                                                      ],
+                                                      "operator": "Mul"
+                                                    }
+                                                  }
+                                                ],
+                                                "operator": "IfElse"
+                                              }
+                                            },
+                                            {
+                                              "Terminal": {
+                                                "Constant": "-150"
+                                              }
+                                            }
+                                          ],
+                                          "operator": "LessThan"
+                                        }
+                                      },
+                                      {
+                                        "Terminal": {
+                                          "Constant": "-150"
+                                        }
+                                      },
+                                      {
+                                        "Call": {
+                                          "args": [
+                                            {
+                                              "Call": {
+                                                "args": [
+                                                  {
+                                                    "Call": {
+                                                      "args": [
+                                                        {
+                                                          "Terminal": {
+                                                            "Field": "premium"
+                                                          }
+                                                        },
+                                                        {
+                                                          "Terminal": {
+                                                            "Constant": "10000"
+                                                          }
+                                                        }
+                                                      ],
+                                                      "operator": "Mul"
+                                                    }
+                                                  },
+                                                  {
+                                                    "Terminal": {
+                                                      "Constant": "150"
+                                                    }
+                                                  }
+                                                ],
+                                                "operator": "GreaterThan"
+                                              }
+                                            },
+                                            {
+                                              "Terminal": {
+                                                "Constant": "150"
+                                              }
+                                            },
+                                            {
+                                              "Call": {
+                                                "args": [
+                                                  {
+                                                    "Terminal": {
+                                                      "Field": "premium"
+                                                    }
+                                                  },
+                                                  {
+                                                    "Terminal": {
+                                                      "Constant": "10000"
+                                                    }
+                                                  }
+                                                ],
+                                                "operator": "Mul"
+                                              }
+                                            }
+                                          ],
+                                          "operator": "IfElse"
+                                        }
+                                      }
+                                    ],
+                                    "operator": "IfElse"
+                                  }
+                                },
+                                {
+                                  "Terminal": {
+                                    "Constant": "24"
+                                  }
+                                }
+                              ],
+                              "operator": "Mean"
+                            }
+                          },
+                          {
+                            "Call": {
+                              "args": [
+                                {
+                                  "Terminal": {
+                                    "Constant": "8"
+                                  }
+                                },
+                                {
+                                  "Call": {
+                                    "args": [
+                                      {
+                                        "Call": {
+                                          "args": [
+                                            {
+                                              "Terminal": {
+                                                "Field": "funding_bar"
+                                              }
+                                            },
+                                            {
+                                              "Terminal": {
+                                                "Constant": "10000"
+                                              }
+                                            }
+                                          ],
+                                          "operator": "Mul"
+                                        }
+                                      },
+                                      {
+                                        "Terminal": {
+                                          "Constant": "24"
+                                        }
+                                      }
+                                    ],
+                                    "operator": "Mean"
+                                  }
+                                }
+                              ],
+                              "operator": "Mul"
+                            }
+                          }
+                        ],
+                        "operator": "Sub"
+                      }
+                    }
+                  ],
+                  "operator": "IfElse"
+                }
+              }
+            ],
+            "operator": "IfElse"
+          }
+        },
+        "expressionKind": "rust_factor_ast",
+        "factorCategory": "basis_premium",
+        "factorId": "gov:factor:r28_xs_perp:r28_p3_prem_minus_fund_carry_24h",
+        "factorVersionId": "gov:factor-version:r28_p3_prem_minus_fund_carry_24h:1.0.0-p3-r28-item212-local-cpu-v1",
+        "featureMatrixDigest": "7b0e5b0d304446d4db3b1070f5dbb358694ebfab29c951d26d50981b37ee5b66",
+        "featureMatrixRef": "foundry://artifacts/r28/p3/p3-r28-item212-local-cpu-v1/r28_p3_prem_minus_fund_carry_24h_cs_ts_z.npz",
+        "finiteCoveragePct": 100,
+        "horizonMapping": {
+          "barInterval": "1h",
+          "lookbackHours": 24,
+          "purgeGapHours": 24,
+          "targetHorizons": [
+            "4h",
+            "12h",
+            "24h"
+          ]
+        },
+        "hypothesis": "24h mean mark-index premium minus 8x hourly realized funding measures persistent unarbitraged basis wedge ahead of next settlement convergence.",
+        "immutabilityDigest": "ebe67985040aa97fc84e54620700b730bc8d92c800ad7420efed9c5eb3d28384",
+        "incrementalValue": {
+          "baselineFactorCount": 26,
+          "evaluateSplit": "inner_dev",
+          "fitSplit": "train",
+          "incrementalGrossReturnBps": -97.4,
+          "incrementalNetReturnBps6bp": -169.2,
+          "incrementalPearsonIc24h": -0.00206,
+          "incrementalRankIc24h": -0.00632,
+          "incrementalSharpeNet6bp": -2.091,
+          "incrementalTotalCostBps": 71.8,
+          "residualTrainSelectedSign": 1,
+          "trainR2ExplainedByBaseline26": 0.838748
+        },
+        "innerDevBacktestPreAllCosts": {
+          "avgDailyTurnover": 0.477,
+          "grossAccountingBasis": "pre_all_costs",
+          "grossReturnBps": -237.5,
+          "identityResidualBps": 0,
+          "maxDrawdownPctNet6bp": 3.622,
+          "netReturnBps": -277.2,
+          "rebalHours": 8,
+          "rebalanceCount": 87,
+          "sharpeGross0bp": -2.353,
+          "sharpeMaker4bp": -2.629,
+          "sharpeNet6bp": -2.761,
+          "slippageBps": 12.8,
+          "smooth": 0.35,
+          "totalCostBps": 39.7,
+          "venueFeeBps": 26.9
+        },
+        "innerDevEvaluated": true,
+        "innerDevOrientedIcByHorizon": {
+          "12h": {
+            "icir": -0.123,
+            "mean_ic": -0.02021,
+            "mean_rank_ic": 0.0102,
+            "n_eval_steps": 174,
+            "top6_bot6_bps": -17.07
+          },
+          "24h": {
+            "icir": -0.099,
+            "mean_ic": -0.01624,
+            "mean_rank_ic": 0.0103,
+            "n_eval_steps": 174,
+            "top6_bot6_bps": -24.06
+          },
+          "4h": {
+            "icir": -0.072,
+            "mean_ic": -0.01308,
+            "mean_rank_ic": 0.0089,
+            "n_eval_steps": 174,
+            "top6_bot6_bps": -2.89
+          }
+        },
+        "maxAbsTrainSpearmanCorr": 0.754373,
+        "multipleTesting": {
+          "annualizedRebalanceSharpe": -3.1199,
+          "bhFdrQValue": 1,
+          "cumulativeTrialsDenominator": 37,
+          "deflatedSharpeRatio": 0.000625,
+          "expectedMaxAnnualSharpeNull": 7.6577,
+          "expectedMaxPerPeriodSharpeNull": 0.231416,
+          "kurtosis": 7.265062,
+          "luckBarTStat": 2.158502,
+          "nPeriods": 87,
+          "oneSidedPValue": 0.8104115,
+          "perPeriodSharpe": -0.094283,
+          "skewness": -1.463109,
+          "tStat": -0.879414
+        },
+        "nonDegenerateCrossSectionRatio": 1,
+        "outcome": "falsified_retained",
+        "paradigm": "trend_alpha",
+        "paramsDigest": "1bfecddfd7c68f6bdf681b40647c7bb0e9bd1890fc546693b5572cf72e6c4c2d",
+        "signedTrainSpearmanCorr": 0.754373,
+        "trainOrientedIcByHorizon": {
+          "12h": {
+            "icir": -0.012,
+            "mean_ic": -0.0022,
+            "mean_rank_ic": 0.01599,
+            "n_eval_steps": 312,
+            "top6_bot6_bps": 2.66
+          },
+          "24h": {
+            "icir": 0.017,
+            "mean_ic": 0.00347,
+            "mean_rank_ic": 0.02776,
+            "n_eval_steps": 312,
+            "top6_bot6_bps": 12.2
+          },
+          "4h": {
+            "icir": -0.011,
+            "mean_ic": -0.00206,
+            "mean_rank_ic": 0.01243,
+            "n_eval_steps": 312,
+            "top6_bot6_bps": 1.21
+          }
+        },
+        "trainSelectedSign": -1,
+        "transformConfig": {
+          "derivedFeatureNames": [
+            "cs_r28_p3_prem_minus_fund_carry_24h",
+            "ts_r28_p3_prem_minus_fund_carry_24h"
+          ],
+          "featureVersion": "r28_p3_factory_causal_v1",
+          "sourceShardMaxAvailableAtUtc": "2026-08-31T00:00:00Z",
+          "sourceShardMaxOpenUtc": "2026-08-30T23:00:00Z",
+          "sourceShardSha256": "ab8290ad87b251ad3ad3adec840b4511794772938a7376db4c6be8fa9efb3ba1",
+          "tensorDigestFloat32": "b176d504efccfe110f624ccf93553d29cbe829d7d5f70039ec3cf3eb37b3e66f",
+          "transforms": [
+            {
+              "clipRange": [
+                -4,
+                4
+              ],
+              "kind": "cross_sectional_robust_z",
+              "scaleFactorMad": 1.4826,
+              "transformId": "cs_robust_z"
+            },
+            {
+              "clipRange": [
+                -4,
+                4
+              ],
+              "kind": "time_series_rolling_z",
+              "lookbackHours": 168,
+              "stdFloor": 0.0001,
+              "transformId": "ts_rolling_z_168h"
+            }
+          ]
+        }
+      },
+      {
+        "candidateId": "cand_08_vol_scaled_oi_x_ret_12h",
+        "candidateRole": "novel_economic_hypothesis",
+        "canonicalDefinitionDigest": "5b7df0d418d2ae1e05a12244e341af7e241a9c6e5dba6d941c0bd12e891c0d0d",
+        "canonicalSlug": "r28_p3_vol_scaled_oi_x_ret_12h",
+        "causalPrefixMaxAbsDiff": 0,
+        "correlatedWithSlug": "r28_oi_x_ret_24h",
+        "definitionSpec": {
+          "formula": "sign(oi_r12) * log1p(|oi_r12|) * sign(r12) * log1p(|r12|) / sqrt(rolling_mean(r1^2, 72) + 100.0)",
+          "inputs": [
+            "open_interest",
+            "close"
+          ],
+          "lookbackHours": 72,
+          "unit": "dimensionless",
+          "variable": "vol_oi_x_ret12"
+        },
+        "eliminationReason": "Failed pre_all_costs 6bp full-cost gate on inner_dev: net=-458.70bps (req > 0.0), sharpe6bp=-10.362 (req >= 1.50), fee=55.30bps, slip=27.50bps.",
+        "eliminationStage": "inner_dev_full_cost_gate",
+        "expressionAst": {
+          "descriptorKind": "python_panel_transform",
+          "inputs": [
+            "open_interest",
+            "close"
+          ],
+          "lookbackHours": [
+            12,
+            72
+          ],
+          "operator": "vol_scaled_signed_log_oi_ret_interaction"
+        },
+        "expressionKind": "python_panel_transform",
+        "factorCategory": "open_interest",
+        "factorId": "gov:factor:r28_xs_perp:r28_p3_vol_scaled_oi_x_ret_12h",
+        "factorVersionId": "gov:factor-version:r28_p3_vol_scaled_oi_x_ret_12h:1.0.0-p3-r28-item212-local-cpu-v1",
+        "featureMatrixDigest": "438087dafe7b623d10f347b6c4a44198134fc0cf0f85189f18818219a8152967",
+        "featureMatrixRef": "foundry://artifacts/r28/p3/p3-r28-item212-local-cpu-v1/r28_p3_vol_scaled_oi_x_ret_12h_cs_ts_z.npz",
+        "finiteCoveragePct": 100,
+        "horizonMapping": {
+          "barInterval": "1h",
+          "lookbackHours": 72,
+          "purgeGapHours": 24,
+          "targetHorizons": [
+            "4h",
+            "12h",
+            "24h"
+          ]
+        },
+        "hypothesis": "12h signed log-OI x log-price interaction scaled inversely by 72h realized volatility isolates steady leverage-backed trend continuation from noisy liquidation spikes.",
+        "immutabilityDigest": "fa6948a2196a4a6c1fab0e6a7c4e0b358b3247420169d2f187ef27dd01a8c041",
+        "incrementalValue": {
+          "baselineFactorCount": 26,
+          "evaluateSplit": "inner_dev",
+          "fitSplit": "train",
+          "incrementalGrossReturnBps": -365,
+          "incrementalNetReturnBps6bp": -450.1,
+          "incrementalPearsonIc24h": -0.00586,
+          "incrementalRankIc24h": -0.00993,
+          "incrementalSharpeNet6bp": -10.734,
+          "incrementalTotalCostBps": 85.1,
+          "residualTrainSelectedSign": 1,
+          "trainR2ExplainedByBaseline26": 0.09385
+        },
+        "innerDevBacktestPreAllCosts": {
+          "avgDailyTurnover": 0.993,
+          "grossAccountingBasis": "pre_all_costs",
+          "grossReturnBps": -375.9,
+          "identityResidualBps": 0,
+          "maxDrawdownPctNet6bp": 5.076,
+          "netReturnBps": -458.7,
+          "rebalHours": 8,
+          "rebalanceCount": 87,
+          "sharpeGross0bp": -8.436,
+          "sharpeMaker4bp": -9.722,
+          "sharpeNet6bp": -10.362,
+          "slippageBps": 27.5,
+          "smooth": 0.35,
+          "totalCostBps": 82.8,
+          "venueFeeBps": 55.3
+        },
+        "innerDevEvaluated": true,
+        "innerDevOrientedIcByHorizon": {
+          "12h": {
+            "icir": 0.008,
+            "mean_ic": 0.00125,
+            "mean_rank_ic": -0.00305,
+            "n_eval_steps": 174,
+            "top6_bot6_bps": 4.14
+          },
+          "24h": {
+            "icir": -0.047,
+            "mean_ic": -0.00731,
+            "mean_rank_ic": -0.01729,
+            "n_eval_steps": 174,
+            "top6_bot6_bps": -11.84
+          },
+          "4h": {
+            "icir": -0.042,
+            "mean_ic": -0.00653,
+            "mean_rank_ic": -0.00726,
+            "n_eval_steps": 174,
+            "top6_bot6_bps": -3.11
+          }
+        },
+        "maxAbsTrainSpearmanCorr": 0.347868,
+        "multipleTesting": {
+          "annualizedRebalanceSharpe": -9.4916,
+          "bhFdrQValue": 1,
+          "cumulativeTrialsDenominator": 37,
+          "deflatedSharpeRatio": 0,
+          "expectedMaxAnnualSharpeNull": 7.6577,
+          "expectedMaxPerPeriodSharpeNull": 0.231416,
+          "kurtosis": 8.632997,
+          "luckBarTStat": 2.158502,
+          "nPeriods": 87,
+          "oneSidedPValue": 0.9962682,
+          "perPeriodSharpe": -0.286835,
+          "skewness": -1.700824,
+          "tStat": -2.675418
+        },
+        "nonDegenerateCrossSectionRatio": 1,
+        "outcome": "falsified_retained",
+        "paradigm": "trend_alpha",
+        "paramsDigest": "019606ed171b6f4abfab2c32a6d13f1ba269d9f8ea7febf2544dca5573ef875b",
+        "signedTrainSpearmanCorr": 0.347868,
+        "trainOrientedIcByHorizon": {
+          "12h": {
+            "icir": 0.096,
+            "mean_ic": 0.01487,
+            "mean_rank_ic": 0.01786,
+            "n_eval_steps": 312,
+            "top6_bot6_bps": 10.8
+          },
+          "24h": {
+            "icir": 0.075,
+            "mean_ic": 0.01092,
+            "mean_rank_ic": 0.01137,
+            "n_eval_steps": 312,
+            "top6_bot6_bps": 11.75
+          },
+          "4h": {
+            "icir": 0.052,
+            "mean_ic": 0.00785,
+            "mean_rank_ic": 0.01549,
+            "n_eval_steps": 312,
+            "top6_bot6_bps": 6.8
+          }
+        },
+        "trainSelectedSign": -1,
+        "transformConfig": {
+          "derivedFeatureNames": [
+            "cs_r28_p3_vol_scaled_oi_x_ret_12h",
+            "ts_r28_p3_vol_scaled_oi_x_ret_12h"
+          ],
+          "featureVersion": "r28_p3_factory_causal_v1",
+          "sourceShardMaxAvailableAtUtc": "2026-08-31T00:00:00Z",
+          "sourceShardMaxOpenUtc": "2026-08-30T23:00:00Z",
+          "sourceShardSha256": "ab8290ad87b251ad3ad3adec840b4511794772938a7376db4c6be8fa9efb3ba1",
+          "tensorDigestFloat32": "f03186d08f341b981d9e3ece9d7aaffb3b685275f3db0e422bc4dcb9c777f7ab",
+          "transforms": [
+            {
+              "clipRange": [
+                -4,
+                4
+              ],
+              "kind": "cross_sectional_robust_z",
+              "scaleFactorMad": 1.4826,
+              "transformId": "cs_robust_z"
+            },
+            {
+              "clipRange": [
+                -4,
+                4
+              ],
+              "kind": "time_series_rolling_z",
+              "lookbackHours": 168,
+              "stdFloor": 0.0001,
+              "transformId": "ts_rolling_z_168h"
+            }
+          ]
+        }
+      },
+      {
+        "candidateId": "cand_09_tv_weighted_ret_asym_24h",
+        "candidateRole": "novel_economic_hypothesis",
+        "canonicalDefinitionDigest": "a7fa90a77ffd8e00596930105f09cca3e9ff69f1dab19c0fba8f0ef5007f47a1",
+        "canonicalSlug": "r28_p3_tv_weighted_ret_asym_24h",
+        "causalPrefixMaxAbsDiff": 0,
+        "correlatedWithSlug": "r28_ret_24h",
+        "definitionSpec": {
+          "formula": "clip(rolling_sum(turnover * r1, 24) / (rolling_sum(turnover, 24) * max(rv72, 10.0) + 1.0), -6.0, 6.0)",
+          "inputs": [
+            "turnover",
+            "close"
+          ],
+          "lookbackHours": 72,
+          "unit": "dimensionless",
+          "variable": "tv_wt_ret_asym24"
+        },
+        "eliminationReason": "Failed pre_all_costs 6bp full-cost gate on inner_dev: net=-171.30bps (req > 0.0), sharpe6bp=-2.029 (req >= 1.50), fee=49.50bps, slip=33.70bps.",
+        "eliminationStage": "inner_dev_full_cost_gate",
+        "expressionAst": {
+          "descriptorKind": "python_panel_transform",
+          "inputs": [
+            "turnover",
+            "close"
+          ],
+          "lookbackHours": [
+            24,
+            72
+          ],
+          "operator": "turnover_weighted_return_asymmetry"
+        },
+        "expressionKind": "python_panel_transform",
+        "factorCategory": "liquidity_microstructure",
+        "factorId": "gov:factor:r28_xs_perp:r28_p3_tv_weighted_ret_asym_24h",
+        "factorVersionId": "gov:factor-version:r28_p3_tv_weighted_ret_asym_24h:1.0.0-p3-r28-item212-local-cpu-v1",
+        "featureMatrixDigest": "ae17c35712e57c47b908c29ad51f3c226bc56c2a303d18a9e78447338c9a93a8",
+        "featureMatrixRef": "foundry://artifacts/r28/p3/p3-r28-item212-local-cpu-v1/r28_p3_tv_weighted_ret_asym_24h_cs_ts_z.npz",
+        "finiteCoveragePct": 100,
+        "horizonMapping": {
+          "barInterval": "1h",
+          "lookbackHours": 72,
+          "purgeGapHours": 24,
+          "targetHorizons": [
+            "4h",
+            "12h",
+            "24h"
+          ]
+        },
+        "hypothesis": "24h turnover-weighted hourly return normalized by 24h total turnover and 72h realized volatility captures volume-confirmed directional orderflow conviction.",
+        "immutabilityDigest": "2964bb138d6641dee195599e0ff0c67a4d46dad31be423221f28171e74bfa443",
+        "incrementalValue": {
+          "baselineFactorCount": 26,
+          "evaluateSplit": "inner_dev",
+          "fitSplit": "train",
+          "incrementalGrossReturnBps": 243.1,
+          "incrementalNetReturnBps6bp": 163.3,
+          "incrementalPearsonIc24h": 0.00905,
+          "incrementalRankIc24h": 0.00541,
+          "incrementalSharpeNet6bp": 1.741,
+          "incrementalTotalCostBps": 79.8,
+          "residualTrainSelectedSign": 1,
+          "trainR2ExplainedByBaseline26": 0.515077
+        },
+        "innerDevBacktestPreAllCosts": {
+          "avgDailyTurnover": 0.862,
+          "grossAccountingBasis": "pre_all_costs",
+          "grossReturnBps": -88.1,
+          "identityResidualBps": 0,
+          "maxDrawdownPctNet6bp": 3.813,
+          "netReturnBps": -171.3,
+          "rebalHours": 8,
+          "rebalanceCount": 87,
+          "sharpeGross0bp": -1.014,
+          "sharpeMaker4bp": -1.616,
+          "sharpeNet6bp": -2.029,
+          "slippageBps": 33.7,
+          "smooth": 0.35,
+          "totalCostBps": 83.2,
+          "venueFeeBps": 49.5
+        },
+        "innerDevEvaluated": true,
+        "innerDevOrientedIcByHorizon": {
+          "12h": {
+            "icir": -0.091,
+            "mean_ic": -0.0182,
+            "mean_rank_ic": -0.00751,
+            "n_eval_steps": 174,
+            "top6_bot6_bps": -12.08
+          },
+          "24h": {
+            "icir": -0.185,
+            "mean_ic": -0.03604,
+            "mean_rank_ic": -0.02929,
+            "n_eval_steps": 174,
+            "top6_bot6_bps": -27.96
+          },
+          "4h": {
+            "icir": 0.056,
+            "mean_ic": 0.0123,
+            "mean_rank_ic": 0.02237,
+            "n_eval_steps": 174,
+            "top6_bot6_bps": 2.82
+          }
+        },
+        "maxAbsTrainSpearmanCorr": 0.701137,
+        "multipleTesting": {
+          "annualizedRebalanceSharpe": -2.4659,
+          "bhFdrQValue": 1,
+          "cumulativeTrialsDenominator": 37,
+          "deflatedSharpeRatio": 0.002872,
+          "expectedMaxAnnualSharpeNull": 7.6577,
+          "expectedMaxPerPeriodSharpeNull": 0.231416,
+          "kurtosis": 6.34739,
+          "luckBarTStat": 2.158502,
+          "nPeriods": 87,
+          "oneSidedPValue": 0.75649731,
+          "perPeriodSharpe": -0.07452,
+          "skewness": 0.640209,
+          "tStat": -0.69508
+        },
+        "nonDegenerateCrossSectionRatio": 1,
+        "outcome": "falsified_retained",
+        "paradigm": "trend_alpha",
+        "paramsDigest": "b974081618fc7a8ff430b803ea42ab7a1b318be736cf18e3d47cf713fc498965",
+        "signedTrainSpearmanCorr": 0.701137,
+        "trainOrientedIcByHorizon": {
+          "12h": {
+            "icir": -0.067,
+            "mean_ic": -0.01445,
+            "mean_rank_ic": -0.00357,
+            "n_eval_steps": 312,
+            "top6_bot6_bps": -19.08
+          },
+          "24h": {
+            "icir": 0.038,
+            "mean_ic": 0.00771,
+            "mean_rank_ic": 0.00608,
+            "n_eval_steps": 312,
+            "top6_bot6_bps": -11.27
+          },
+          "4h": {
+            "icir": -0.038,
+            "mean_ic": -0.00862,
+            "mean_rank_ic": 0.00377,
+            "n_eval_steps": 312,
+            "top6_bot6_bps": -8.55
+          }
+        },
+        "trainSelectedSign": -1,
+        "transformConfig": {
+          "derivedFeatureNames": [
+            "cs_r28_p3_tv_weighted_ret_asym_24h",
+            "ts_r28_p3_tv_weighted_ret_asym_24h"
+          ],
+          "featureVersion": "r28_p3_factory_causal_v1",
+          "sourceShardMaxAvailableAtUtc": "2026-08-31T00:00:00Z",
+          "sourceShardMaxOpenUtc": "2026-08-30T23:00:00Z",
+          "sourceShardSha256": "ab8290ad87b251ad3ad3adec840b4511794772938a7376db4c6be8fa9efb3ba1",
+          "tensorDigestFloat32": "fad283e345ad50fe0bd1463a5bfcf4d94445fbac9385109f3039874cb5296fa4",
+          "transforms": [
+            {
+              "clipRange": [
+                -4,
+                4
+              ],
+              "kind": "cross_sectional_robust_z",
+              "scaleFactorMad": 1.4826,
+              "transformId": "cs_robust_z"
+            },
+            {
+              "clipRange": [
+                -4,
+                4
+              ],
+              "kind": "time_series_rolling_z",
+              "lookbackHours": 168,
+              "stdFloor": 0.0001,
+              "transformId": "ts_rolling_z_168h"
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "tightBudgetExhaustionRun": {
+    "factoryRunId": "gov:factor-factory-run:p3-r28-item212-tight-budget-v1",
+    "stopReason": "budget_exhausted",
+    "budget": {
+      "consumedCpuSeconds": 1.8025,
+      "consumedWallSeconds": 1.8488,
+      "maxCandidatesGenerated": 6,
+      "maxCpuSeconds": 120,
+      "maxInnerDevEvaluations": 1,
+      "maxWallSeconds": 180
+    },
+    "funnelCounts": {
+      "autoPromotedCount": 0,
+      "budgetSkippedCount": 1,
+      "corrDedupRejectedCount": 2,
+      "exprDedupRejectedCount": 1,
+      "falsifiedRetainedCount": 1,
+      "generatedCount": 6,
+      "innerDevEvaluatedCount": 1,
+      "pendingIndependentReviewCount": 0,
+      "pitCoverageRejectedCount": 1,
+      "queueAvailableCount": 10
+    },
+    "priorCumulativeTrials": 37,
+    "newEvaluatedTrials": 1,
+    "cumulativeTrialsDenominator": 38,
+    "writtenByPrivilegedOperatorAlongsideMarkedRows": true,
+    "readBackByUnprivilegedResearchAgentCleanly": true
+  },
+  "preservedItem212NegativeModelBaselines": [
+    {
+      "armName": "arm0_zerofit_xs_ridge",
+      "artifactBundleDigest": "93807f9ec07a4b920d23df3db90d15b3b24de3190a0d67357f3f966d5602ecc5",
+      "consumedFeatureCount": 52,
+      "consumedMatrixKeys": [
+        "tab_52"
+      ],
+      "innerDevGrossReturnBps": -799.1,
+      "innerDevNetReturnBps6bp": -860.7,
+      "innerDevRankIc24h": -0.03195,
+      "innerDevSharpeNet6bp": -8.69,
+      "innerDevSlippageBps": 20.5,
+      "innerDevTotalCostBps": 61.6,
+      "innerDevVenueFeeBps": 41.1,
+      "modelFamily": "ridge_fixed_l2",
+      "verdict": "negative_baseline_retained"
+    },
+    {
+      "armName": "arm2_temporal_tcn_3seed",
+      "artifactBundleDigest": "6c5a2ceb55d6be4db06fb1f0e9b8c987a6e4433af13f13fbcbb8367afed4d76b",
+      "consumedFeatureCount": 26,
+      "consumedMatrixKeys": [
+        "cs_z_26"
+      ],
+      "innerDevGrossReturnBps": -487.1,
+      "innerDevNetReturnBps6bp": -548.7,
+      "innerDevRankIc24h": 0.01428,
+      "innerDevSharpeNet6bp": -4.345,
+      "innerDevSlippageBps": 18,
+      "innerDevTotalCostBps": 61.6,
+      "innerDevVenueFeeBps": 43.6,
+      "modelFamily": "temporal_tcn_3seed",
+      "verdict": "negative_baseline_retained"
+    }
+  ],
+  "isolatedDockerMondayV3Readback": {
+    "composeProject": "monday-foundry-v3-p3-r28-factory",
+    "baseUrl": "http://127.0.0.1:3399",
+    "ontology": "MondayV3",
+    "liveControlPlaneMutated": false,
+    "teardownCompleted": true,
+    "anyTimestampBackdatedToAugust2026": false,
+    "timestampsUtc": {
+      "runStartedIso": "2026-12-26T04:58:03.286Z",
+      "runCompletedIso": "2026-12-26T04:58:07.830Z",
+      "boundaryGeneratedAt": "2026-12-26T04:57:33.286Z",
+      "studyKnownAt": "2026-12-26T04:57:43.286Z",
+      "trainSplitKnownAt": "2026-12-26T04:57:48.286Z",
+      "innerDevSplitKnownAt": "2026-12-26T04:57:53.286Z",
+      "factorKnownAt": "2026-12-26T04:58:41.213Z",
+      "versionKnownAt": "2026-12-26T04:58:41.313Z",
+      "evalKnownAt": "2026-12-26T04:58:41.413Z",
+      "runKnownAt": "2026-12-26T04:58:41.513Z",
+      "directiveRecordedAt": "2026-12-26T04:58:41.613Z",
+      "reviewAt": "2026-12-26T04:58:41.713Z",
+      "postPrimaryRunAsOf": "2026-12-26T04:58:42.113Z",
+      "finalAsOf": "2026-12-26T04:58:43.613Z"
+    },
+    "registeredObjectIds": {
+      "boundaryId": "gov:boundary:p3-r28-item212-live-v3-windows",
+      "studyId": "gov:study:p3-r28-automated-factor-factory",
+      "trainSplitId": "gov:split:p3-r28-item212-train-2026-06-08",
+      "innerDevSplitId": "gov:split:p3-r28-item212-inner-dev-2026-08-01",
+      "primaryFactoryRunId": "gov:factor-factory-run:p3-r28-item212-local-cpu-v1",
+      "tightBudgetFactoryRunId": "gov:factor-factory-run:p3-r28-item212-tight-budget-v1",
+      "learningDirectiveId": "gov:dir:p3-r28-factory-incremental-and-dsr-discipline",
+      "factorIds": [
+        "gov:factor:r28_xs_perp:r28_p3_fund_vel_24h_vs_72h",
+        "gov:factor:r28_xs_perp:r28_p3_oi_accel_12h_72h",
+        "gov:factor:r28_xs_perp:r28_p3_prem_minus_fund_carry_24h",
+        "gov:factor:r28_xs_perp:r28_p3_vol_scaled_oi_x_ret_12h",
+        "gov:factor:r28_xs_perp:r28_p3_tv_weighted_ret_asym_24h"
+      ],
+      "factorVersionIds": [
+        "gov:factor-version:r28_p3_fund_vel_24h_vs_72h:1.0.0-p3-r28-item212-local-cpu-v1",
+        "gov:factor-version:r28_p3_oi_accel_12h_72h:1.0.0-p3-r28-item212-local-cpu-v1",
+        "gov:factor-version:r28_p3_prem_minus_fund_carry_24h:1.0.0-p3-r28-item212-local-cpu-v1",
+        "gov:factor-version:r28_p3_vol_scaled_oi_x_ret_12h:1.0.0-p3-r28-item212-local-cpu-v1",
+        "gov:factor-version:r28_p3_tv_weighted_ret_asym_24h:1.0.0-p3-r28-item212-local-cpu-v1"
+      ],
+      "evaluationReportIds": [
+        "src:eval:p3-r28-p3-fund-vel-24h-vs-72h-inner-dev",
+        "src:eval:p3-r28-p3-oi-accel-12h-72h-inner-dev",
+        "src:eval:p3-r28-p3-prem-minus-fund-carry-24h-inner-dev",
+        "src:eval:p3-r28-p3-vol-scaled-oi-x-ret-12h-inner-dev",
+        "src:eval:p3-r28-p3-tv-weighted-ret-asym-24h-inner-dev"
+      ]
+    },
+    "recordedAdmissionReviews": [
+      {
+        "canonicalSlug": "r28_p3_fund_vel_24h_vs_72h",
+        "factorId": "gov:factor:r28_xs_perp:r28_p3_fund_vel_24h_vs_72h",
+        "factorVersionId": "gov:factor-version:r28_p3_fund_vel_24h_vs_72h:1.0.0-p3-r28-item212-local-cpu-v1",
+        "reportId": "src:eval:p3-r28-p3-fund-vel-24h-vs-72h-inner-dev",
+        "outcome": "falsified_retained",
+        "eliminationStage": "inner_dev_full_cost_gate",
+        "eliminationReason": "Failed pre_all_costs 6bp full-cost gate on inner_dev: net=-257.70bps (req > 0.0), sharpe6bp=-3.863 (req >= 1.50), fee=51.50bps, slip=25.60bps.",
+        "cumulativeTrialsDenominator": 37,
+        "deflatedSharpeRatio": 0.000476,
+        "bhFdrQValue": 1,
+        "reviewedAt": "2026-12-26T04:58:41.713Z"
+      },
+      {
+        "canonicalSlug": "r28_p3_oi_accel_12h_72h",
+        "factorId": "gov:factor:r28_xs_perp:r28_p3_oi_accel_12h_72h",
+        "factorVersionId": "gov:factor-version:r28_p3_oi_accel_12h_72h:1.0.0-p3-r28-item212-local-cpu-v1",
+        "reportId": "src:eval:p3-r28-p3-oi-accel-12h-72h-inner-dev",
+        "outcome": "falsified_retained",
+        "eliminationStage": "inner_dev_full_cost_gate",
+        "eliminationReason": "Failed pre_all_costs 6bp full-cost gate on inner_dev: net=-20.90bps (req > 0.0), sharpe6bp=-0.333 (req >= 1.50), fee=61.50bps, slip=30.60bps.",
+        "cumulativeTrialsDenominator": 37,
+        "deflatedSharpeRatio": 0.012065,
+        "bhFdrQValue": 1,
+        "reviewedAt": "2026-12-26T04:58:41.713Z"
+      },
+      {
+        "canonicalSlug": "r28_p3_prem_minus_fund_carry_24h",
+        "factorId": "gov:factor:r28_xs_perp:r28_p3_prem_minus_fund_carry_24h",
+        "factorVersionId": "gov:factor-version:r28_p3_prem_minus_fund_carry_24h:1.0.0-p3-r28-item212-local-cpu-v1",
+        "reportId": "src:eval:p3-r28-p3-prem-minus-fund-carry-24h-inner-dev",
+        "outcome": "falsified_retained",
+        "eliminationStage": "inner_dev_full_cost_gate",
+        "eliminationReason": "Failed pre_all_costs 6bp full-cost gate on inner_dev: net=-277.20bps (req > 0.0), sharpe6bp=-2.761 (req >= 1.50), fee=26.90bps, slip=12.80bps.",
+        "cumulativeTrialsDenominator": 37,
+        "deflatedSharpeRatio": 0.000625,
+        "bhFdrQValue": 1,
+        "reviewedAt": "2026-12-26T04:58:41.713Z"
+      },
+      {
+        "canonicalSlug": "r28_p3_vol_scaled_oi_x_ret_12h",
+        "factorId": "gov:factor:r28_xs_perp:r28_p3_vol_scaled_oi_x_ret_12h",
+        "factorVersionId": "gov:factor-version:r28_p3_vol_scaled_oi_x_ret_12h:1.0.0-p3-r28-item212-local-cpu-v1",
+        "reportId": "src:eval:p3-r28-p3-vol-scaled-oi-x-ret-12h-inner-dev",
+        "outcome": "falsified_retained",
+        "eliminationStage": "inner_dev_full_cost_gate",
+        "eliminationReason": "Failed pre_all_costs 6bp full-cost gate on inner_dev: net=-458.70bps (req > 0.0), sharpe6bp=-10.362 (req >= 1.50), fee=55.30bps, slip=27.50bps.",
+        "cumulativeTrialsDenominator": 37,
+        "deflatedSharpeRatio": 0,
+        "bhFdrQValue": 1,
+        "reviewedAt": "2026-12-26T04:58:41.713Z"
+      },
+      {
+        "canonicalSlug": "r28_p3_tv_weighted_ret_asym_24h",
+        "factorId": "gov:factor:r28_xs_perp:r28_p3_tv_weighted_ret_asym_24h",
+        "factorVersionId": "gov:factor-version:r28_p3_tv_weighted_ret_asym_24h:1.0.0-p3-r28-item212-local-cpu-v1",
+        "reportId": "src:eval:p3-r28-p3-tv-weighted-ret-asym-24h-inner-dev",
+        "outcome": "falsified_retained",
+        "eliminationStage": "inner_dev_full_cost_gate",
+        "eliminationReason": "Failed pre_all_costs 6bp full-cost gate on inner_dev: net=-171.30bps (req > 0.0), sharpe6bp=-2.029 (req >= 1.50), fee=49.50bps, slip=33.70bps.",
+        "cumulativeTrialsDenominator": 37,
+        "deflatedSharpeRatio": 0.002872,
+        "bhFdrQValue": 1,
+        "reviewedAt": "2026-12-26T04:58:41.713Z"
+      }
+    ],
+    "primaryRunFactoryStatusSummary": {
+      "factoryRunCount": 1,
+      "latestCumulativeTrialsDenominator": 37,
+      "denominatorMonotonicityVerified": true,
+      "eliminationBreakdown": {
+        "pitCoverageRejectedCount": 1,
+        "exprDedupRejectedCount": 1,
+        "corrDedupRejectedCount": 3,
+        "budgetSkippedCount": 0,
+        "innerDevFullCostRejectedCount": 5,
+        "innerDevIncrementalRejectedCount": 0,
+        "multipleTestingRejectedCount": 0,
+        "pendingIndependentReviewCount": 0,
+        "falsifiedRetainedCount": 5
+      },
+      "pendingIndependentReviewQueueCount": 0,
+      "retainedFalsifiedVersionCount": 5,
+      "preservedNegativeModelBaselineCount": 2
+    },
+    "finalMultiRunFactoryStatusSummary": {
+      "factoryRunCount": 2,
+      "latestCumulativeTrialsDenominator": 38,
+      "denominatorMonotonicityVerified": true,
+      "eliminationBreakdown": {
+        "pitCoverageRejectedCount": 2,
+        "exprDedupRejectedCount": 2,
+        "corrDedupRejectedCount": 5,
+        "budgetSkippedCount": 1,
+        "innerDevFullCostRejectedCount": 6,
+        "innerDevIncrementalRejectedCount": 0,
+        "multipleTestingRejectedCount": 0,
+        "pendingIndependentReviewCount": 0,
+        "falsifiedRetainedCount": 6
+      }
+    },
+    "nextStepResearchQueueConsumerOutput": {
+      "schema": "monday.v3.p3_next_step_research_consumer.v1",
+      "asOf": "2026-12-26T04:58:43.613Z",
+      "datasetFamily": "monday.bybit_1h_oi_funding_183d.v1",
+      "factorFamily": "r28_xs_perp",
+      "independentEvaluatorReviewQueue": [],
+      "independentReviewQueueEmptyAccepted": true,
+      "researchAgentNextPlanningInput": {
+        "recommendedHypothesisAxis": "calibration",
+        "recommendedAllocationMode": "unguided_control",
+        "nextRunPriorCumulativeTrialsFloor": 38,
+        "denominatorMonotonicityVerified": true,
+        "blockedCanonicalDefinitionDigestCount": 10,
+        "blockedCanonicalDefinitionDigests": [
+          "30be93115c7cd2c0483bdec213892811cb8c43f7740dc6cd2e553ed376b3ff11",
+          "37575c46b4887dd895a66946b1a5806cdd20411d9cb096fc3204deddcb45da46",
+          "44dd388ee569f21c205ad131601faeb46e741a8a85b432408321e91e32364d6c",
+          "5b7df0d418d2ae1e05a12244e341af7e241a9c6e5dba6d941c0bd12e891c0d0d",
+          "63c77002990be582d53982518c34bbdb8bcfe25f5a40648c9381083cd84c3e0e",
+          "a7fa90a77ffd8e00596930105f09cca3e9ff69f1dab19c0fba8f0ef5007f47a1",
+          "b1bf2a0f16c93e9eff734c3a3e8f5d81347c79b351b1c1aabcb0dae5ee2f7df3",
+          "d348f7a91b2bef4da903266a0e1a2fd2b6cd1aab92a74d6418cb99b5be624740",
+          "e09d51035125b043b36773bafdf8f69375199de7207274b7faeb71f9aae35f93",
+          "eba9612ee46f1053217602ba4d144cb9d4f41653e75b8a971fec03a423cbf08f"
+        ],
+        "blockedCollinearAxes": [
+          {
+            "rejectedSlug": "r28_p3_range_compression_oi_build_24h",
+            "correlatedWithBaselineSlug": "r28_oi_ret_24h",
+            "maxAbsTrainSpearmanCorr": 0.885317
+          },
+          {
+            "rejectedSlug": "r28_p3_prem_zscore_72h",
+            "correlatedWithBaselineSlug": "r28_prem_diff_24h",
+            "maxAbsTrainSpearmanCorr": 0.88587
+          },
+          {
+            "rejectedSlug": "r28_p3_probe_collinear_ret_23h",
+            "correlatedWithBaselineSlug": "r28_ret_24h",
+            "maxAbsTrainSpearmanCorr": 0.957337
+          }
+        ],
+        "retainedFailureLessonCount": 5,
+        "retainedFailureLessons": [
+          {
+            "factorId": "gov:factor:r28_xs_perp:r28_p3_fund_vel_24h_vs_72h",
+            "canonicalSlug": "r28_p3_fund_vel_24h_vs_72h",
+            "factorVersionId": "gov:factor-version:r28_p3_fund_vel_24h_vs_72h:1.0.0-p3-r28-item212-local-cpu-v1",
+            "eliminationStage": "inner_dev_full_cost_gate",
+            "failureRationale": "Failed pre_all_costs 6bp full-cost gate on inner_dev: net=-257.70bps (req > 0.0), sharpe6bp=-3.863 (req >= 1.50), fee=51.50bps, slip=25.60bps.",
+            "failureDirectiveRef": "gov:dir:p3-r28-factory-incremental-and-dsr-discipline"
+          },
+          {
+            "factorId": "gov:factor:r28_xs_perp:r28_p3_oi_accel_12h_72h",
+            "canonicalSlug": "r28_p3_oi_accel_12h_72h",
+            "factorVersionId": "gov:factor-version:r28_p3_oi_accel_12h_72h:1.0.0-p3-r28-item212-local-cpu-v1",
+            "eliminationStage": "inner_dev_full_cost_gate",
+            "failureRationale": "Failed pre_all_costs 6bp full-cost gate on inner_dev: net=-20.90bps (req > 0.0), sharpe6bp=-0.333 (req >= 1.50), fee=61.50bps, slip=30.60bps.",
+            "failureDirectiveRef": "gov:dir:p3-r28-factory-incremental-and-dsr-discipline"
+          },
+          {
+            "factorId": "gov:factor:r28_xs_perp:r28_p3_prem_minus_fund_carry_24h",
+            "canonicalSlug": "r28_p3_prem_minus_fund_carry_24h",
+            "factorVersionId": "gov:factor-version:r28_p3_prem_minus_fund_carry_24h:1.0.0-p3-r28-item212-local-cpu-v1",
+            "eliminationStage": "inner_dev_full_cost_gate",
+            "failureRationale": "Failed pre_all_costs 6bp full-cost gate on inner_dev: net=-277.20bps (req > 0.0), sharpe6bp=-2.761 (req >= 1.50), fee=26.90bps, slip=12.80bps.",
+            "failureDirectiveRef": "gov:dir:p3-r28-factory-incremental-and-dsr-discipline"
+          },
+          {
+            "factorId": "gov:factor:r28_xs_perp:r28_p3_tv_weighted_ret_asym_24h",
+            "canonicalSlug": "r28_p3_tv_weighted_ret_asym_24h",
+            "factorVersionId": "gov:factor-version:r28_p3_tv_weighted_ret_asym_24h:1.0.0-p3-r28-item212-local-cpu-v1",
+            "eliminationStage": "inner_dev_full_cost_gate",
+            "failureRationale": "Failed pre_all_costs 6bp full-cost gate on inner_dev: net=-171.30bps (req > 0.0), sharpe6bp=-2.029 (req >= 1.50), fee=49.50bps, slip=33.70bps.",
+            "failureDirectiveRef": "gov:dir:p3-r28-factory-incremental-and-dsr-discipline"
+          },
+          {
+            "factorId": "gov:factor:r28_xs_perp:r28_p3_vol_scaled_oi_x_ret_12h",
+            "canonicalSlug": "r28_p3_vol_scaled_oi_x_ret_12h",
+            "factorVersionId": "gov:factor-version:r28_p3_vol_scaled_oi_x_ret_12h:1.0.0-p3-r28-item212-local-cpu-v1",
+            "eliminationStage": "inner_dev_full_cost_gate",
+            "failureRationale": "Failed pre_all_costs 6bp full-cost gate on inner_dev: net=-458.70bps (req > 0.0), sharpe6bp=-10.362 (req >= 1.50), fee=55.30bps, slip=27.50bps.",
+            "failureDirectiveRef": "gov:dir:p3-r28-factory-incremental-and-dsr-discipline"
+          }
+        ],
+        "recalledRequiredDirectives": [
+          "gov:dir:p3-r28-factory-incremental-and-dsr-discipline"
+        ],
+        "preservedNegativeModelBaselines": [
+          {
+            "armName": "arm0_zerofit_xs_ridge",
+            "artifactBundleDigest": "93807f9ec07a4b920d23df3db90d15b3b24de3190a0d67357f3f966d5602ecc5",
+            "consumedFeatureCount": 52,
+            "consumedMatrixKeys": [
+              "tab_52"
+            ],
+            "innerDevGrossReturnBps": -799.1,
+            "innerDevNetReturnBps6bp": -860.7,
+            "innerDevRankIc24h": -0.03195,
+            "innerDevSharpeNet6bp": -8.69,
+            "innerDevSlippageBps": 20.5,
+            "innerDevTotalCostBps": 61.6,
+            "innerDevVenueFeeBps": 41.1,
+            "modelFamily": "ridge_fixed_l2",
+            "verdict": "negative_baseline_retained"
+          },
+          {
+            "armName": "arm2_temporal_tcn_3seed",
+            "artifactBundleDigest": "6c5a2ceb55d6be4db06fb1f0e9b8c987a6e4433af13f13fbcbb8367afed4d76b",
+            "consumedFeatureCount": 26,
+            "consumedMatrixKeys": [
+              "cs_z_26"
+            ],
+            "innerDevGrossReturnBps": -487.1,
+            "innerDevNetReturnBps6bp": -548.7,
+            "innerDevRankIc24h": 0.01428,
+            "innerDevSharpeNet6bp": -4.345,
+            "innerDevSlippageBps": 18,
+            "innerDevTotalCostBps": 61.6,
+            "innerDevVenueFeeBps": 43.6,
+            "modelFamily": "temporal_tcn_3seed",
+            "verdict": "negative_baseline_retained"
+          }
+        ]
+      },
+      "productionExecutionGate": {
+        "approvedForProductionExecution": [],
+        "refusedFromProductionExecution": [
+          {
+            "factorVersionId": "gov:factor-version:r28_p3_fund_vel_24h_vs_72h:1.0.0-p3-r28-item212-local-cpu-v1",
+            "lifecycleState": "falsified_retained",
+            "refusalCode": "refused_non_promoted_state:falsified_retained"
+          },
+          {
+            "factorVersionId": "gov:factor-version:r28_p3_oi_accel_12h_72h:1.0.0-p3-r28-item212-local-cpu-v1",
+            "lifecycleState": "falsified_retained",
+            "refusalCode": "refused_non_promoted_state:falsified_retained"
+          },
+          {
+            "factorVersionId": "gov:factor-version:r28_p3_prem_minus_fund_carry_24h:1.0.0-p3-r28-item212-local-cpu-v1",
+            "lifecycleState": "falsified_retained",
+            "refusalCode": "refused_non_promoted_state:falsified_retained"
+          },
+          {
+            "factorVersionId": "gov:factor-version:r28_p3_tv_weighted_ret_asym_24h:1.0.0-p3-r28-item212-local-cpu-v1",
+            "lifecycleState": "falsified_retained",
+            "refusalCode": "refused_non_promoted_state:falsified_retained"
+          },
+          {
+            "factorVersionId": "gov:factor-version:r28_p3_vol_scaled_oi_x_ret_12h:1.0.0-p3-r28-item212-local-cpu-v1",
+            "lifecycleState": "falsified_retained",
+            "refusalCode": "refused_non_promoted_state:falsified_retained"
+          }
+        ],
+        "zeroUnvalidatedFactorsAdmittedToProduction": true
+      }
+    }
+  },
+  "negativeAndGovernanceProofs": {
+    "twoStagePitAsOf": {
+      "historicalAugustEndAsOfUtc": "2026-08-31T23:59:59.000Z",
+      "augustEndZeroRunsZeroFactorsZeroVersionsVerified": true,
+      "augustEndOperatorResearchRawJsonBitForBitParity": true,
+      "postRegistrationDecemberCompleteReadbackVerified": true,
+      "postRegistrationOperatorResearchRawJsonBitForBitParity": true
+    },
+    "repeatTriggerIdempotency": {
+      "factoryRunReplayZeroRevisionDrift": true,
+      "admissionReviewReplayZeroRevisionDrift": true,
+      "zeroCumulativeDenominatorInflationOnReplay": true,
+      "conflictingReplayRejected409": true
+    },
+    "budgetExhaustionAndMonotonicDenominator": {
+      "tightBudgetHaltedWithBudgetExhausted": true,
+      "overBudgetRecordingRejected409": true,
+      "denominatorResetOrDecreaseRejected409": true
+    },
+    "autoPromotionAndRbacBlocks": {
+      "directApprovedForProductionRejected409": true,
+      "directPromotedRejected409": true,
+      "researchAgentAdmissionReviewRejected403": true,
+      "independentEvaluatorRecordFactoryRunRejected403": true,
+      "tradingOpsAgentRecordFactoryRunRejected403": true
+    },
+    "zeroValidCandidatesRunAcceptance": {
+      "zeroPassingCandidatesAcceptedCleanly": true,
+      "cumulativeDenominatorPreservedWithFailedEvaluations": true,
+      "emptyIndependentReviewQueueAcceptedByConsumer": true
+    },
+    "isolationAndMacZeroTaint": {
+      "plus1hAvailableAtShardRejectedInPythonSuite": true,
+      "nonCausalLookaheadCandidateRejectedAtPitGate": true,
+      "missingBoundaryFamilyRejected409": true,
+      "markedSealedAndFoldValInjectionZeroChangeResearchRawJson": true,
+      "markedSealedAndFoldValInjectionZeroChangeOperatorRawJson": true,
+      "researchAgentIncludeContainmentAuditDeniedRawJsonIdentical": true,
+      "privilegedOperatorWriteAlongsideMarkedRowsZeroMacTaint": true
+    }
+  }
+}
