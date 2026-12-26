@@ -1,10 +1,10 @@
 # MondayV3 P3 Delivery Report — R28 Budgeted Automated Factor Factory
 
 - **Repository:** `proerror77/monday-foundry-solution`
-- **Base Commit (`origin/main`):** `7bc21e0b3766dfabad87dff95f0656f561433ba7`
-- **Clean Execution Code Commit (`codeCommitSha`):** `016a67a31302695c868d1859b53c5baf47d9f5f9`
-- **Working Branch:** `feat/v3-p3-r28-automated-factor-factory` (pushed ONLY to branch; NO PR created, NO merge, NO live `MondayV3` mutations, NO deploy, NO timer changes, NO paid cloud resources)
-- **Ontology Release:** `MondayV3` (`3.10.0`, definition digest `09302fb64b1bde3767ba36589ca074f39059ef531a2a107c661fa963d2726fe0`, implementation SHA-256 `c016e45c242b2fa8d65cfc88ea168c68496e52215786f305fa5cb073beca7586`, **0 external imports / 0 external I/O**, 37 objectTypes, 87 bounded linkTypes, 31 objectViews)
+- **Synced Base Commit (`origin/main`):** `74a4bcc828783828c45742e7006460b67a7caeaa` (`MondayV3 3.11.0`, preserving 100% of NBA Shock Discovery PRs `#153`–`#156` & P0–P2; original P3 dispatch base `7bc21e0b3766dfabad87dff95f0656f561433ba7`)
+- **Clean Execution Code Commit (`codeCommitSha`):** `2ae108b6bcf3d04993b7685a99d8434c763cb70b` (`git diff 2ae108b6bcf3d04993b7685a99d8434c763cb70b..HEAD --stat` touches strictly `research-pipeline/v3-rsi/p3-r28-factor-factory-proof.json` and `research-pipeline/v3-rsi/p3-delivery-report.md`)
+- **Working Branch:** `feat/v3-p3-r28-automated-factor-factory` (pushed ONLY to branch; NO PR created, NO merge, NO live `MondayV3` mutations, NO deploy, NO timer changes, NO paid cloud resources, ZERO AlphaPilot spillover)
+- **Ontology Release:** `MondayV3` (`3.11.0`, definition digest `99c8f189fb694eafd5d2d9831bd1a040bcb9e5a202a049ef5b1dc04ec32ca76f`, implementation SHA-256 `c39c4a5c27c94bcd3679e5451e87495401ea26f1441b996afe1cf42a024037b4`, `restrictedFunctionsSha256` `2326b2474b0174c935a5d371c20094ffe84a2c17cb7199c38d9167fd4b6700eb`, **0 external imports / 0 external I/O**, 37 objectTypes, 87 bounded linkTypes, 31 objectViews, 15 savedObjectSets)
 - **Machine-Verifiable Artifacts:**
   - Pre-Registered Frozen Evaluation Rules: `research-pipeline/v3-rsi/p3-r28-factory-rules.v1.json` (canonical SHA-256 `e22037f158cd6fde1741b22c7b72088dd342d18d70988cb991d3b9481181c892`, verified identically in Python & JS)
   - Real Local-CPU & Isolated Docker `MondayV3` Factory Proof (`isSyntheticContractFixture: false`): `research-pipeline/v3-rsi/p3-r28-factor-factory-proof.json`
@@ -41,14 +41,14 @@ Frozen in `research-pipeline/v3-rsi/p3-r28-factory-rules.v1.json` (`frozenRulesD
 
 ## 3. Real Local-CPU R28 Automated Factor Factory Funnel, Resource & Multiple-Testing Ledger
 
-Executed cleanly at committed `codeCommitSha = 016a67a31302695c868d1859b53c5baf47d9f5f9` (`codeProvenanceStatus = "verified"`, `codeDigest = verifiedCommitBlobSha256 = ba5dc7aeb39f586248db371cd40f516d1d28096357c5aae0bc22c35752648250`, CPU-only, `0` GPU, `0` paid cloud resources):
+Executed cleanly at committed `codeCommitSha = 2ae108b6bcf3d04993b7685a99d8434c763cb70b` (`codeProvenanceStatus = "verified"`, `codeDigest = verifiedCommitBlobSha256 = ba5dc7aeb39f586248db371cd40f516d1d28096357c5aae0bc22c35752648250`, CPU-only, `0` GPU, `0` paid cloud resources):
 
 ### 3.1 Resource Budget & Cumulative Multiple-Testing Summary Across Both Real Runs
 
 | Run ID | Stop Reason | Generated (`Cap`) | PIT Rej | Stage 1 Expr Dedup Rej | Stage 2 `train` Corr Dedup Rej | Budget Skipped | `inner_dev` Evaluated (`Cap`) | Pending Indep. Review | Falsified Retained | Auto-Promoted | CPU Sec (`Cap`) | `N_cumulative` (`prior + new`) |
 | --- | --- | -: | -: | -: | -: | -: | -: | -: | -: | -: | -: | -: |
-| `gov:factor-factory-run:p3-r28-item212-local-cpu-v1` | `completed_queue` | `10` (`12`) | `1` | `1` | `3` | `0` | `5` (`8`) | **`0`** | **`5`** | **`0`** | `7.311s` (`120s`) | **`32 + 5 = 37`** |
-| `gov:factor-factory-run:p3-r28-item212-tight-budget-v1` | `budget_exhausted` | `6` (`6`) | `1` | `1` | `2` | `1` | `1` (`1`) | **`0`** | **`1`** | **`0`** | `2.793s` (`120s`) | **`37 + 1 = 38`** |
+| `gov:factor-factory-run:p3-r28-item212-local-cpu-v1` | `completed_queue` | `10` (`12`) | `1` | `1` | `3` | `0` | `5` (`8`) | **`0`** | **`5`** | **`0`** | `10.104s` (`120s`) | **`32 + 5 = 37`** |
+| `gov:factor-factory-run:p3-r28-item212-tight-budget-v1` | `budget_exhausted` | `6` (`6`) | `1` | `1` | `2` | `1` | `1` (`1`) | **`0`** | **`1`** | **`0`** | `3.631s` (`120s`) | **`37 + 1 = 38`** |
 
 ### 3.2 Complete 10-Candidate Real Primary Factory Funnel & Elimination Table
 
@@ -76,7 +76,7 @@ Executed cleanly at committed `codeCommitSha = 016a67a31302695c868d1859b53c5baf4
 
 ## 4. Isolated Docker `MondayV3` Ingestion, Next-Step Consumer & Live Negative Proofs
 
-Executed on throwaway isolated Compose project `monday-foundry-v3-p3-r28-factory` (`http://127.0.0.1:3399`, torn down cleanly; `liveControlPlaneMutated: false`) with **100% honest December 2026 UTC timestamps** (`2026-12-26T11:09:21.794Z .. 2026-12-26T11:10:36.317Z`, `anyTimestampBackdatedToAugust2026: false`):
+Executed on throwaway isolated Compose project `monday-foundry-v3-p3-solo-v2` (`http://127.0.0.1:3399`, torn down cleanly; `liveControlPlaneMutated: false`) with **100% honest December 2026 UTC timestamps** (`2026-12-26T16:59:59.696Z .. 2026-12-26T18:17:47.366Z`, `anyTimestampBackdatedToAugust2026: false`):
 
 - **Ingested & Read Back Actual `MondayV3` Objects:**
   - `ProtectedWindowBoundary`: `gov:boundary:p3-r28-item212-live-v3-windows`
@@ -90,7 +90,7 @@ Executed on throwaway isolated Compose project `monday-foundry-v3-p3-r28-factory
   - `researchAgentNextPlanningInput`: `nextRunPriorCumulativeTrialsFloor = 38`, `blockedCanonicalDefinitionDigestCount = 10` (all 10 evaluated & pre-eval eliminated digests blocked from repeat registration), `blockedCollinearAxes` surfacing all 3 `train`-collinear pairs (`r28_oi_ret_24h`, `r28_prem_diff_24h`, `r28_ret_24h`), `retainedFailureLessonCount = 5`, `recalledRequiredDirectives = ["gov:dir:p3-r28-factory-incremental-and-dsr-discipline"]`, and `2` preserved negative model baselines
   - `productionExecutionGate`: `approvedForProductionExecution = []`, `refusedFromProductionExecution = 5` (`zeroUnvalidatedFactorsAdmittedToProduction: true`)
 - **All 6 Mandatory Negative & Governance Proofs Verified Live in Docker + Offline CI:**
-  1. **Two-Stage PIT `asOf`:** `asOf = 2026-08-31T23:59:59.000Z` returns `0` factory runs, `0` factors, `0` versions, `0` reviews across `QueryFactorFactoryStatus`, `QueryFactorAssets`, and `QueryModelFactorLineage` with `100%` raw JSON bit-for-bit parity (`operator == research-agent`); `asOf = 2026-12-26T11:10:36.317Z` returns complete 2-run state (`N_cumulative = 38`) with `100%` raw JSON parity.
+  1. **Two-Stage PIT `asOf`:** `asOf = 2026-08-31T23:59:59.000Z` returns `0` factory runs, `0` factors, `0` versions, `0` reviews across `QueryFactorFactoryStatus`, `QueryFactorAssets`, and `QueryModelFactorLineage` with `100%` raw JSON bit-for-bit parity (`operator == research-agent`); `asOf = 2026-12-26T18:17:47.366Z` returns complete 2-run state (`N_cumulative = 38`) with `100%` raw JSON parity.
   2. **Repeat-Trigger Idempotency:** Re-submitting `RecordFactorFactoryRun` and `ReviewFactorCandidateAdmission` returns HTTP `200` no-op with `0` revision bump and `0` `N_cumulative` inflation; conflicting replay returns HTTP `409`.
   3. **Budget Exhaustion & Monotonic Denominator:** Tight-budget run halts cleanly with `stopReason = "budget_exhausted"`; over-budget recording fails HTTP `409`; resetting/decreasing `priorCumulativeTrials` fails HTTP `409`.
   4. **Hard No-Auto-Promotion (`409`) & RBAC (`403`):** Attempting `approved_for_production` or `promoted` without independent holdout attestation fails closed (`409`, `independent_validation_required_for_promotion`); `research-agent` calling `ReviewFactorCandidateAdmission` fails `403`; `independent-evaluator` and `trading-operations-agent` calling `RecordFactorFactoryRun` fail `403`.
@@ -115,7 +115,61 @@ Executed on throwaway isolated Compose project `monday-foundry-v3-p3-r28-factory
 | **`P0-2`** | **P0** | Holdout-attestation forgery in `CanReviewFactorCandidateAdmission` via unrelated-study, marked, retroactively-consumed, or future-dated `PlaybookProgram` | `CanReviewFactorCandidateAdmission` queries `PlaybookProgram` with unmarked SQL filtering (zero MAC taint), enforces `pp.studyRef === rp.studyRef === vp.studyRef`, `!QUARANTINED_STUDY_IDS_GUARD.has(pp.studyRef)`, `!hasRestrictedMarkingGuard(pp)`, `!hasLeakText(...)`, `pp.knownAt <= attestedAt <= reviewedAt`, and pre-attestation `consumption.recordedAt <= attestedAt`; `collectPitPermittedFactorLineagePoolQuery` enforces PIT attestation checks on readback. Verified across all 4 forgery vectors + 1 valid positive vector. |
 | **`P0-3`** | **P0** | Historical PIT `asOf` time-travel leak into `Factor.status` when `reviewedAt < factoryRun.knownAt` (or `< report.knownAt` / `< directive.recordedAt`) | `CanReviewFactorCandidateAdmission` enforces `reviewedAt >= max(vp.knownAt, vp.createdAt, rp.completedAt, rp.knownAt, ep.knownAt, ep.evaluatedAt, dp.recordedAt, dp.knownAt)`; `CanRecordFactorFactoryRun` enforces `knownAt >= max(trSp.knownAt, devSp.knownAt, study.knownAt)`; `collectPitPermittedFactorLineagePoolQuery` filters `Factor.statusLedgerJson` by `permittedFactoryRunById.has(entry.factoryRunRef)`. Verified write-side (`409`) and read-side (`status === "active"`). |
 | **`P0-4`** | **P0** | Missing, expired, or corrupted `ProtectedWindowBoundary` returned HTTP `200` with zeroed `N_cumulative = 0` in `QueryFactorFactoryStatus` | `QueryFactorFactoryStatus` fails closed by throwing an engine `Conflict` (`HTTP 409`, `code: "CONFLICT"`, never `200` and never `500`) whenever `globalBoundaryUnavailable` or `hasCorruptedBoundaryProjection` is true, and emits `boundaryProtectionVerified: true`; `buildNextStepResearchQueueFromV3` asserts `boundaryProtectionVerified === true` and `minDomainFloor = 32`. Verified in unit + live Docker E2E. |
-| **`P1-1`** | **P1** | `QueryFactorFactoryStatus` & direct `Can*` guard `/ontology/functions` RBAC missing (`200` for 4 unauthorized roles) + omitted `principal` fail-open | Added `roles.restrictedFunctions` in `solution-v3/policies/roles.json`, validated in `scripts/install-monday-v3.mjs`, and enforced in `docker/bootstrap.mjs` + handler defense-in-depth (`assertAuthorizedFactorFactoryQueryPrincipal` & `isAuthorizedP3ActionGuardPrincipal`, failing closed on omitted `principal` and arbitrary 64-hex `owner` without live `access.allows`). All 4 unauthorized roles (`trading-operations-agent`, `market-intelligence-agent`, `portfolio-risk-agent`, `strategy-deployment-agent`) and cross-role direct guard calls verified returning HTTP `403` in live Docker. |
+| **`P1-1`** | **P1** | `QueryFactorFactoryStatus` & direct `Can*` guard `/ontology/functions` RBAC missing (`200` for 4 unauthorized roles) + omitted `principal` fail-open | Added `roles.restrictedFunctions` in `solution-v3/policies/roles.json`, enforced in BOTH `scripts/install-monday-v3.mjs` (fresh install & in-place upgrade) AND `docker/bootstrap.mjs`, plus handler defense-in-depth (`assertAuthorizedFactorFactoryQueryPrincipal` & `isAuthorizedP3ActionGuardPrincipal`, failing closed on omitted `principal` and arbitrary 64-hex `owner` without live `access.allows`). All 4 unauthorized roles (`trading-operations-agent`, `market-intelligence-agent`, `portfolio-risk-agent`, `strategy-deployment-agent`) and cross-role direct guard calls verified returning HTTP `403` in live Docker. |
 | **`P1-2`** | **P1** | `CanRecordFactorFactoryRun` accepted unauthorized R28 `sourceShardDigest`, arbitrary `frozenRulesDigest`, and `priorCumulativeTrials < 32` floor reset | Enforced exact R28 contract allowlist in `CanRecordFactorFactoryRun` (`sourceShardDigest == ab8290ad...`, `frozenRulesDigest == e22037f1...`, `priorCumulativeTrials >= 32`) and fail-closed `ValueError` in `run_p3_r28_factor_factory.py` whenever `prior_cumulative_trials_override < 32`. Verified in Python `unittest`, JS unit tests, and live Docker (`409`). |
 | **`P1-3`** | **P1** | `CanReviewFactorCandidateAdmission` admitted cross-study / unlisted candidates and sub-threshold metrics (`sharpe < 1.5`, `DSR < 0.95`, `BH q > 0.10`, `incRankIC <= 0.005`, `incNet <= 0`) | Enforced `vp.studyRef === rp.studyRef`, `ep.splitRef === rp.innerDevSplitRef`, `cumulativeTrialsDenominator === rp.cumulativeTrialsDenominator`, `innerDevEvaluated === true` membership in `rp.candidateLedgerJson`, and all 5 pre-registered passing thresholds (`sharpe >= 1.5`, `DSR >= 0.95`, `BH q <= 0.10`, `incRankIC24h > 0.005`, `incNet6bp > 0`). Verified in unit + live Docker (`409`). |
-| **`P2-1`** | **P2** | Proof commit touched `v3-runtime.e2e.mjs` after `codeCommitSha` + `immutabilityDigest` commit-SHA sensitivity | Added `--declared-code-commit-sha` to `run_p3_r28_factor_factory.py` (cryptographically verified against git ancestor + exact blob SHA-256) and landed all code, package, and unit/E2E test changes in `codeCommitSha = 016a67a31302695c868d1859b53c5baf47d9f5f9` first so `git diff 016a67a31302695c868d1859b53c5baf47d9f5f9..HEAD` touches strictly `p3-r28-factor-factory-proof.json` and `p3-delivery-report.md`. |
+| **`P2-1`** | **P2** | Proof commit touched `v3-runtime.e2e.mjs` after `codeCommitSha` + `immutabilityDigest` commit-SHA sensitivity | Added `--declared-code-commit-sha` to `run_p3_r28_factor_factory.py` (cryptographically verified against git ancestor + exact blob SHA-256) and landed all code, package, and unit/E2E test changes in `codeCommitSha = 2ae108b6bcf3d04993b7685a99d8434c763cb70b` first so `git diff 2ae108b6bcf3d04993b7685a99d8434c763cb70b..HEAD --stat` touches strictly `p3-r28-factor-factory-proof.json` and `p3-delivery-report.md`. |
+
+---
+
+## 7. Mainline Sync (`74a4bcc8`, `MondayV3 3.11.0`), Official Production Install / Upgrade `restrictedFunctions` Enforcement & Complete Diff Scope
+
+### 7.1 Official Production Install / Upgrade `restrictedFunctions` Pipeline (`scripts/install-monday-v3.mjs` & `docker/bootstrap.mjs`)
+
+1. **Cryptographic Overlay & Release Sealing:** `buildMondayV3SolutionPackage`, `buildMondayV3Overlay` (`solution-overlay.json`), `buildApolloV3ContractManifest` (`release.json`), and `buildApolloV3ReleaseManifest` (`apollo-release-manifest.json`) cryptographically bind `restrictedFunctionsSha256` (`2326b2474b0174c935a5d371c20094ffe84a2c17cb7199c38d9167fd4b6700eb`) alongside `rolesSha256`; any mutation to `roles.restrictedFunctions` deterministically alters `packageDigest`, `overlayDigest`, and `solutionConfigDigest`, forcing a governed upgrade.
+2. **Ontology-Scoped Transactional Role Reconciliation & Cross-Subject Stale Grant Revocation (`computeMondayV3RoleGrants`, `buildMondayV3RoleReconciliationSql`, `reconcileMondayV3RoleGrants`):**
+   - Applies least-privilege `resource_grants`, `object_policies`, `security_memberships`, and `organization_members` via `--apply-roles` (supporting `--admin-db-url` / `FOUNDRY_ADMIN_DATABASE_URL`, local Compose `monday_admin`, and offline `adminStore`), scoped strictly to `targetOntologyId` so coexisting `Monday` and `MondayV2` grants remain `100%` untouched.
+   - Explicitly sweeps and revokes any stale or over-broad `execute_function` grants across **all** subjects (including pre-upgrade grants and `group:*`) for every function in `roles.restrictedFunctions` (also mirrored in `docker/bootstrap.mjs`), and bumps `security_epoch` + `pg_notify('eigos_security_epoch', ...)` so running `gateway` workers invalidate cached `Access` snapshots immediately with zero restart.
+3. **In-Place Upgrade Activation & Active Live HTTP `403` Probe (`--activate-upgrade`, `--verify-rbac`, `verifyRestrictedFunctionsRbac`):**
+   - `installMondayV3` and `runApolloAdapter` support `--activate-upgrade` (`prepare_solution_upgrade` -> `record_bundle_evaluation` -> `evaluate_bundle_gate` -> `activate_solution_upgrade` -> `reconcileMondayV3RoleGrants` -> `reconcileActivatedUpgradeLineageCheck` -> `verifyRestrictedFunctionsRbac`), actively probing all `14` unauthorized `(principal, restrictedFunction)` pairs over live `/ontology/functions` and failing closed unless all `14/14` return engine-level **`HTTP 403`**.
+4. **Empirical Live Isolated Mainline (`74a4bcc8` `MondayV3 3.11.0`) -> P3 In-Place Upgrade Proof (Recorded in `p3-r28-factor-factory-proof.json` & Tested in `v3-runtime.e2e.mjs` + `apollo-v3.test.mjs`):**
+   - Booted isolated Foundry **first** on unmodified pre-P3 `origin/main` (`74a4bcc828783828c45742e7006460b67a7caeaa`, `baselineProvenanceMode = "git_archive_74a4bcc8"`, `definitionDigest = 73d5a8797586737361807e92a3641680081dd831b722876a60d86b51f1a8055b`), ingested pre-upgrade NBA shock opportunities, seeded `17` stale over-broad `execute_function` grants across all 7 principals + `group:eigos-members` (plus a coexisting `MondayV2` sentinel grant), and upgraded **in-place without wiping PostgreSQL** via BOTH primary container upgrade + `reconcileMondayV3RoleGrants` AND online MDN-Apollo `runApolloAdapter` (`--activate-upgrade --apply-roles --verify-rbac`):
+     - `4/4` unauthorized roles (`trading-operations-agent`, `market-intelligence-agent`, `portfolio-risk-agent`, `strategy-deployment-agent`) calling `QueryFactorFactoryStatus` -> **`HTTP 403`**;
+     - `independent-evaluator` calling `CanRecordFactorFactoryRun` -> **`HTTP 403`**; `research-agent` calling `CanReviewFactorCandidateAdmission` -> **`HTTP 403`** (`14/14` active installer probes `HTTP 403`, `17` stale grants revoked on `MondayV3Upgrade`, `2` injected stale grants revoked on primary `MondayV3`, coexisting `MondayV2` grant preserved);
+     - `3/3` authorized roles (`research-agent`, `independent-evaluator`, `operator`) calling `QueryFactorFactoryStatus` -> **`HTTP 200`** (`100%` raw JSON bit-for-bit parity);
+     - `0` regressions on NBA Shock Discovery (`InspectPreGameShockOpportunities` returning `HTTP 200` with surviving pre-upgrade shock records + `RelateV3DomainRecords` `HTTP 200` for `market-intelligence-agent`) and P0–P2 (`QueryResearchKnowledgeNetwork`, `QueryFactorAssets`, `QueryModelFactorLineage` `HTTP 200`).
+
+### 7.2 Complete Diff Scope vs `origin/main` (`74a4bcc828783828c45742e7006460b67a7caeaa` — 28 Files, Zero AlphaPilot Spillover, Zero Raw Blobs)
+
+- **Installer & Bootstrap RBAC Enforcement (2 files):**
+  - `scripts/install-monday-v3.mjs`
+  - `docker/bootstrap.mjs`
+- **MondayV3 Ontology, Handlers, Policies & Built Package (16 files):**
+  - `solution-v3/ontology/domains/research.mjs`
+  - `solution-v3/ontology/actions.mjs`
+  - `solution-v3/ontology/functions.mjs`
+  - `solution-v3/ontology/agents.mjs`
+  - `solution-v3/integrations/operations-config.mjs`
+  - `solution-v3/policies/roles.json`
+  - `solution-v3/handlers/factor-assets-validator.mjs`
+  - `solution-v3/handlers/guards.mjs`
+  - `solution-v3/handlers/edits.mjs`
+  - `solution-v3/handlers/queries.mjs`
+  - `solution-v3/handlers/index.mjs`
+  - `solution-v3/package/implementation.mjs`
+  - `solution-v3/package/manifest.json`
+  - `solution-v3/package/mondayv3.package.json`
+  - `solution-v3/package/operations.json`
+  - `solution-v3/package/roles.json`
+- **R28 Automated Factor Factory Rules, Local-CPU Runner, Isolated Docker Driver & Proof Artifacts (6 files):**
+  - `research-pipeline/v3-rsi/p3-r28-factory-rules.v1.json`
+  - `research-pipeline/v3-rsi/run_p3_r28_factor_factory.py`
+  - `research-pipeline/v3-rsi/test_p3_r28_factor_factory.py`
+  - `research-pipeline/v3-rsi/p3-r28-factor-factory-driver.mjs`
+  - `research-pipeline/v3-rsi/p3-r28-factor-factory-proof.json`
+  - `research-pipeline/v3-rsi/p3-delivery-report.md`
+- **Automated Unit & Isolated Docker E2E Regression Tests (4 files):**
+  - `solution-v3/tests/apollo-v3.test.mjs`
+  - `solution-v3/tests/ontology-v3.test.mjs`
+  - `solution-v3/tests/handlers-and-runtime-v3.test.mjs`
+  - `solution-v3/tests/v3-runtime.e2e.mjs`
