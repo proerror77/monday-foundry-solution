@@ -16,7 +16,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -2099,9 +2099,12 @@ test('MondayV3 AlphaPilot HistoricalDataSource & Offline-Deterministic Governed 
   const apEnv = environment('monday-foundry-v3-apilot-e2e', 3490, { backups: apBackups });
 
   try {
-    // Generate synthetic offline 2026-07 Parquet fixture strictly in /tmp (zero live network!)
+    // Generate synthetic offline 2026-07 & 2026-05 Parquet fixtures strictly in /tmp (zero live network!)
+    // Note: 2026-05 ends 2026-06-01T00:00:00Z, 30 days clear of both Sep-Dec and the step-8 July 2026 fold boundary!
     const fixtureParquetPath = join(apTmpStage, 'synthetic_kline_1h_binance_2026-07.parquet');
-    execFileSync('python3', [
+    const fixtureMayParquetPath = join(apTmpStage, 'synthetic_kline_1h_binance_2026-05.parquet');
+    const e2ePythonBin = process.env.ALPHAPILOT_PYTHON_BIN || process.env.PYTHON_BIN || 'python3';
+    execFileSync(e2ePythonBin, [
       '-B', '-c',
       `
 import datetime as dt, pyarrow as pa, pyarrow.parquet as pq
@@ -2111,12 +2114,17 @@ rows = [
     {"datetime": dt.datetime(2026, 7, 10, 2, 0, 0), "coin": "BTC", "open": 58741.7, "high": 58910.0, "low": 58650.0, "close": 58830.0, "volume": 950.0, "trade_count": 430, "vwap": 58795.0, "taker_buy_volume": 470.0},
     {"datetime": dt.datetime(2026, 7, 10, 3, 0, 0), "coin": "BTC", "open": 58830.0, "high": 58000.0, "low": 57900.0, "close": 58100.0, "volume": 800.0, "trade_count": 300, "vwap": 58100.0, "taker_buy_volume": 400.0},
 ]
+may_rows = [
+    {"datetime": dt.datetime(2026, 5, 10, 0, 0, 0), "coin": "BTC", "open": 67100.0, "high": 67250.0, "low": 67000.0, "close": 67180.0, "volume": 900.0, "trade_count": 410, "vwap": 67150.0, "taker_buy_volume": 450.0},
+    {"datetime": dt.datetime(2026, 5, 10, 1, 0, 0), "coin": "BTC", "open": 67180.0, "high": 67320.0, "low": 67120.0, "close": 67290.0, "volume": 980.0, "trade_count": 440, "vwap": 67240.0, "taker_buy_volume": 500.0},
+]
 schema = pa.schema([
     ("datetime", pa.timestamp("us")), ("coin", pa.large_string()),
     ("open", pa.float64()), ("high", pa.float64()), ("low", pa.float64()), ("close", pa.float64()),
     ("volume", pa.float64()), ("trade_count", pa.int64()), ("vwap", pa.float64()), ("taker_buy_volume", pa.float64()),
 ])
 pq.write_table(pa.Table.from_pylist(rows, schema=schema), ${JSON.stringify(fixtureParquetPath)})
+pq.write_table(pa.Table.from_pylist(may_rows, schema=schema), ${JSON.stringify(fixtureMayParquetPath)})
 `,
     ], { env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } });
 
@@ -2455,6 +2463,153 @@ pq.write_table(pa.Table.from_pylist(rows, schema=schema), ${JSON.stringify(fixtu
     });
     assert.equal(pitAtUpd.matchingCount, 1);
     assert.equal(pitAtUpd.sources[0].indexSha256, H2, 'P0-1 Subcase 2: asOf=T_UPD must return H2');
+    const pitAtUpdRawBeforeRound2 = JSON.stringify(pitAtUpd);
+
+    // 9b. P1-R2-2 Live Docker Regression: After routine catalog refresh (H1 -> H2 at T_UPD, HEAD active),
+    //     calling consumeHistoricalSeriesWithBackfill at historical asOf=T_AFTER (T_REG < T_AFTER < T_UPD)
+    //     downloads & records receipt with indexSha256 === H1 cleanly (HTTP 200), while forged H_fake rejects 409!
+    const fixtureMapWithMay = {
+      ...fixtureMap,
+      'https://data.alphapilot.tech/kline/1h/binance/2026-05.parquet': fixtureMayParquetPath,
+    };
+    const T_HIST_BF_REC = '2026-12-26T03:42:00.000Z';
+    const histAsOfBf = await consumeHistoricalSeriesWithBackfill({
+      researchClient: resClient,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+      seriesKind: 'kline',
+      rangeStartUtc: '2026-05-10T00:00:00.000Z',
+      rangeEndUtc: '2026-05-10T02:00:00.000Z',
+      asOf: T_AFTER, // T_REG (03:10Z) < T_AFTER (03:30Z) < T_UPD (03:40Z) -> resolves H1!
+      authoritativeRows: [],
+      stagingDir: join(apTmpStage, 'hist-asof-h1'),
+      simulatedGap: false,
+      localFixtureUriMap: fixtureMapWithMay,
+      offlineOnly: true,
+      useDiskPartitionCache: true,
+      recordedAt: T_HIST_BF_REC,
+    });
+    assert.equal(histAsOfBf.ok, true, `P1-R2-2 Live E2E: Historical-asOf backfill after daily refresh MUST succeed (got ${histAsOfBf.errorCode})`);
+    assert.equal(histAsOfBf.httpRequestsSent, 1);
+    assert.equal(histAsOfBf.filledSlotCount, 2);
+    assert.equal(histAsOfBf.ontologyReceiptInputs[0].indexSha256, regInput.indexSha256, 'P1-R2-2 Live E2E: Receipt must record verified historical H1');
+    await assert.rejects(
+      resClient.apply('RecordHistoricalBackfillReceipt', {
+        ...histAsOfBf.ontologyReceiptInputs[0],
+        receiptId: 'gov:bf-rcpt:forged-h-fake',
+        indexSha256: '9'.repeat(64),
+        recordedAt: '2026-12-26T03:42:30.000Z',
+      }),
+      (err) => err.status === 409,
+      'P1-R2-2 Live E2E: Unknown/forged indexSha256 must fail closed with HTTP 409',
+    );
+
+    // 9c. P2-R2-1 Live Docker Regression: Direct receipt with symbol='BTCUSDT' is returned identically by symbol='BTC' and symbol='BTCUSDT'!
+    const directSymRecAt = '2026-12-26T03:43:00.000Z';
+    const directSymRcpt = {
+      ...histAsOfBf.ontologyReceiptInputs[0],
+      receiptId: 'gov:bf-rcpt:direct-btcusdt-e2e',
+      symbol: 'BTCUSDT',
+      recordedAt: directSymRecAt,
+    };
+    await resClient.apply('RecordHistoricalBackfillReceipt', directSymRcpt);
+    const revAfterDirectSym = (await resClient.query({ type: 'HistoricalDataSource', where: { sourceId: ALPHAPILOT_SOURCE_ID } })).items[0].revision;
+    // Exact replay with canonical 'BTC' causes 0 revision bump!
+    await resClient.apply('RecordHistoricalBackfillReceipt', { ...directSymRcpt, symbol: 'BTC' });
+    assert.equal(
+      (await resClient.query({ type: 'HistoricalDataSource', where: { sourceId: ALPHAPILOT_SOURCE_ID } })).items[0].revision,
+      revAfterDirectSym,
+      'P2-R2-1 Live E2E: Replay across BTCUSDT and BTC must be a 0-revision-bump no-op',
+    );
+    const qDirectByBtc = await resClient.call('QueryHistoricalDataSources', {
+      asOf: '2026-12-26T03:44:00.000Z',
+      venue: 'binance',
+      symbol: 'BTC',
+      granularity: '1h',
+      includeBackfillReceipts: true,
+    });
+    const qDirectByBtcusdt = await resClient.call('QueryHistoricalDataSources', {
+      asOf: '2026-12-26T03:44:00.000Z',
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+      includeBackfillReceipts: true,
+    });
+    assert.equal(qDirectByBtc.sources[0].backfillReceiptCount, 3);
+    assert.deepEqual(
+      qDirectByBtc.sources[0].backfillReceipts,
+      qDirectByBtcusdt.sources[0].backfillReceipts,
+      'P2-R2-1 Live E2E: Querying symbol=BTC vs symbol=BTCUSDT must return identical receipts',
+    );
+
+    // 9d. P1-R2-1 Live Docker Regression: Quarantine at T_QUAR -> calling consumeHistoricalSeriesWithBackfill at historical asOf=T_UPD
+    //     fails closed BEFORE spawning Python (`httpRequestsSent === 0`, 0 files written), while PIT QueryHistoricalDataSources(asOf=T_UPD) remains bit-for-bit invariant!
+    const T_QUAR = '2026-12-26T03:46:00.000Z';
+    const H_QUAR = '3'.repeat(64);
+    await opClient.apply('RegisterHistoricalDataSource', {
+      ...regInput,
+      indexSha256: H_QUAR,
+      changelogRevision: '2026-12-26-r3-quarantined',
+      status: 'quarantined',
+      knownAt: T_QUAR,
+    });
+    const quarStageDir = join(apTmpStage, 'quarantined-zero-http-stage');
+    const quarBlockedRes = await consumeHistoricalSeriesWithBackfill({
+      researchClient: resClient,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+      seriesKind: 'kline',
+      rangeStartUtc: '2026-05-10T00:00:00.000Z',
+      rangeEndUtc: '2026-05-10T02:00:00.000Z',
+      asOf: T_UPD, // Historical asOf=T_UPD where PIT status WAS 'active'!
+      authoritativeRows: [],
+      stagingDir: quarStageDir,
+      simulatedGap: false,
+      localFixtureUriMap: fixtureMapWithMay,
+      offlineOnly: true,
+      useDiskPartitionCache: false,
+      recordedAt: '2026-12-26T03:47:00.000Z',
+    });
+    assert.equal(quarBlockedRes.ok, false, 'P1-R2-1 Live E2E: Wall-clock quarantined HEAD must block historical-asOf backfill');
+    assert.equal(quarBlockedRes.errorCode, 'inactive_or_quarantined_historical_data_source');
+    assert.equal(quarBlockedRes.httpRequestsSent, 0, 'P1-R2-1 Live E2E: Wall-clock quarantine kill-switch MUST send 0 HTTP requests');
+    assert.equal(quarBlockedRes.rawFileWritten, false);
+    assert.equal(existsSync(quarStageDir), false, 'P1-R2-1 Live E2E: Zero staging files/directories may be written when quarantined');
+    const pitAtUpdAfterQuar = await resClient.call('QueryHistoricalDataSources', {
+      asOf: T_UPD,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+    });
+    assert.equal(
+      JSON.stringify(pitAtUpdAfterQuar),
+      pitAtUpdRawBeforeRound2,
+      'P1-R2-1 Live E2E: QueryHistoricalDataSources(asOf=T_UPD) raw JSON must remain 100% bit-for-bit invariant after T_QUAR quarantine',
+    );
+
+    // Re-activate at T_REACT -> verify quarantined snapshot H_QUAR still rejects 409!
+    const T_REACT = '2026-12-26T03:48:00.000Z';
+    const H4 = '4'.repeat(64);
+    await opClient.apply('RegisterHistoricalDataSource', {
+      ...regInput,
+      indexSha256: H4,
+      changelogRevision: '2026-12-26-r4-reactivated',
+      status: 'active',
+      knownAt: T_REACT,
+    });
+    await assert.rejects(
+      resClient.apply('RecordHistoricalBackfillReceipt', {
+        ...histAsOfBf.ontologyReceiptInputs[0],
+        receiptId: 'gov:bf-rcpt:quarantined-snapshot-rejected',
+        indexSha256: H_QUAR,
+        changelogRevision: '2026-12-26-r3-quarantined',
+        recordedAt: '2026-12-26T03:49:00.000Z',
+      }),
+      (err) => err.status === 409,
+      'P1-R2-2 Live E2E: Quarantined historical snapshot digest H_QUAR must reject 409 even after later reactivation',
+    );
 
     // Subcase 3: Deprecate at T_DEP -> asOf=T_REG remains active, while asOf=T_DEP returns deprecated!
     await opClient.apply('RegisterHistoricalDataSource', {

@@ -9166,7 +9166,8 @@ export const queries = {
             const rSym = String(r?.symbol ?? '').trim().toUpperCase();
             const rSeries = seriesByPath.get(r?.seriesPath);
             const resolvedQueryCoin = resolveCanonicalCoinHistQuery(reqSymbolRaw, rSeries?.quote ?? null, rSeries?.symbols ?? null);
-            if (rSym !== resolvedQueryCoin && rSym !== reqSymbolRaw) return false;
+            const resolvedReceiptCoin = resolveCanonicalCoinHistQuery(rSym, rSeries?.quote ?? null, rSeries?.symbols ?? null);
+            if (resolvedReceiptCoin !== resolvedQueryCoin && rSym !== reqSymbolRaw) return false;
           }
           return true;
         })

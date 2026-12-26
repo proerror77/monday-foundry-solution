@@ -732,46 +732,112 @@ export function createEdits({ domainRelations }) {
         missingSlots: Number(rg.missingSlots),
       }));
 
-      const receiptCore = {
-        receiptId: receiptId.trim(),
-        seriesPath: seriesPath.trim(),
-        venue: venue.trim().toLowerCase(),
-        symbol: symbol.trim().toUpperCase(),
-        granularity: granularity.trim().toLowerCase(),
-        partitionPeriod: partitionPeriod.trim(),
-        partitionStartUtc: normPartStart,
-        partitionEndUtc: normPartEnd,
-        purgeGapSeconds: Number.isSafeInteger(purgeGapSeconds) ? purgeGapSeconds : 28800,
-        sourceUri: sourceUri.trim(),
-        partitionSha256,
-        indexSha256,
-        changelogRevision: changelogRevision.trim(),
-        gapStartUtc: normGapStart,
-        gapEndUtc: normGapEnd,
-        filledSlotCount,
-        conflictCount,
-        preservedAuthoritativeCount,
-        quarantinedAnomalyCount,
-        conflictTimestamps: parsedConflicts,
-        remainingGaps: parsedRemaining,
-        stagedOutputSha256,
-        simulatedGap: Boolean(simulatedGap),
-        recordedAt: normRecordedAt,
-      };
-      const receiptDigest = nativeDigest(receiptCore);
-      const receiptEntry = {
-        ...receiptCore,
-        receiptDigest,
+      const normalizeHistSymbolCoinEdit = (rawSym, quoteAsset, declaredSymbols = null) => {
+        const raw = String(rawSym ?? '').trim().toUpperCase();
+        if (!raw) return '';
+        const declaredSet = Array.isArray(declaredSymbols) && declaredSymbols.length > 0
+          ? new Set(declaredSymbols.map((x) => String(x).trim().toUpperCase()).filter(Boolean))
+          : null;
+        if (declaredSet && declaredSet.has(raw)) return raw;
+        const cleaned = raw.replace(/[-_/](?:PERP|PERPETUAL|SWAP)$/, '');
+        if (declaredSet && declaredSet.has(cleaned)) return cleaned;
+        const sepParts = cleaned.split(/[-_/]+/).filter(Boolean);
+        const effQuotes = (typeof quoteAsset === 'string' && quoteAsset.trim())
+          ? [quoteAsset.trim().toUpperCase()]
+          : ['USDT', 'USDC', 'USD'];
+        if (sepParts.length >= 2) {
+          if (declaredSet && declaredSet.has(sepParts[0])) return sepParts[0];
+          if (effQuotes.includes(sepParts.at(-1)) || !quoteAsset) return sepParts[0];
+        }
+        for (const q of effQuotes) {
+          if (q && cleaned.endsWith(q) && cleaned.length > q.length) {
+            return cleaned.slice(0, -q.length);
+          }
+        }
+        return cleaned;
       };
 
       return context.edit(source, async (graph) => {
         const cur = await graph.read(source);
         const sp = cur.properties ?? {};
-        const supportedVenues = new Set((sp.supportedVenues ?? []).map((v) => String(v).trim().toLowerCase()));
-        const excludedVenues = new Set((sp.excludedVenues ?? []).map((v) => String(v).trim().toLowerCase()));
-        if (!supportedVenues.has(receiptCore.venue) || excludedVenues.has(receiptCore.venue)) {
-          throw new Error(`Fail-closed: venue '${receiptCore.venue}' is not supported by ${source.id} (no cross-market substitution)`);
+        if (sp.status !== 'active') {
+          throw new Error(`Fail-closed: HistoricalDataSource '${source.id}' status is '${sp.status}' (must be 'active')`);
         }
+        const venueNorm = venue.trim().toLowerCase();
+        const granNorm = granularity.trim().toLowerCase();
+        const headSupportedVenues = new Set((sp.supportedVenues ?? []).map((v) => String(v).trim().toLowerCase()));
+        const headExcludedVenues = new Set((sp.excludedVenues ?? []).map((v) => String(v).trim().toLowerCase()));
+        if (!headSupportedVenues.has(venueNorm) || headExcludedVenues.has(venueNorm)) {
+          throw new Error(`Fail-closed: venue '${venueNorm}' is not supported by ${source.id} (no cross-market substitution)`);
+        }
+
+        // Resolve verified governing snapshot (`P1-R2-2`: matches HEAD or latest active snapshot in catalogHistoryJson for indexSha256)
+        let matchedSnap = null;
+        if (typeof sp.catalogHistoryJson === 'string' && sp.catalogHistoryJson.trim().length >= 2) {
+          const parsedHist = JSON.parse(sp.catalogHistoryJson);
+          if (!Array.isArray(parsedHist) || parsedHist.length === 0) {
+            throw new Error(`Fail-closed: malformed catalogHistoryJson on '${source.id}'`);
+          }
+          let bestKnownMs = Number.NEGATIVE_INFINITY;
+          for (const snap of parsedHist) {
+            const sKnownMs = Date.parse(snap?.knownAt ?? '');
+            if (Number.isFinite(sKnownMs) && snap?.indexSha256 === indexSha256 && sKnownMs >= bestKnownMs) {
+              bestKnownMs = sKnownMs;
+              matchedSnap = snap;
+            }
+          }
+          if (!matchedSnap && sp.indexSha256 === indexSha256) {
+            matchedSnap = sp;
+          }
+        } else if (sp.indexSha256 === indexSha256) {
+          matchedSnap = sp;
+        }
+        if (!matchedSnap || matchedSnap.status !== 'active') {
+          throw new Error(`Fail-closed: indexSha256 '${indexSha256}' does not match an active catalog snapshot on '${source.id}'`);
+        }
+        const snapSupportedVenues = new Set((matchedSnap.supportedVenues ?? []).map((v) => String(v).trim().toLowerCase()));
+        const snapExcludedVenues = new Set((matchedSnap.excludedVenues ?? []).map((v) => String(v).trim().toLowerCase()));
+        if (!snapSupportedVenues.has(venueNorm) || snapExcludedVenues.has(venueNorm)) {
+          throw new Error(`Fail-closed: venue '${venueNorm}' is not supported by governing snapshot on '${source.id}'`);
+        }
+        const declaredSeries = JSON.parse(matchedSnap.supportedSeriesJson ?? '[]');
+        const matchedSeries = Array.isArray(declaredSeries)
+          ? declaredSeries.find((s) => s?.seriesPath === seriesPath.trim() && String(s?.venue ?? '').toLowerCase() === venueNorm && String(s?.granularity ?? '').toLowerCase() === granNorm)
+          : null;
+        const canonicalSymbol = normalizeHistSymbolCoinEdit(symbol, matchedSeries?.quote ?? null, matchedSeries?.symbols ?? null);
+
+        const receiptCore = {
+          receiptId: receiptId.trim(),
+          seriesPath: seriesPath.trim(),
+          venue: venueNorm,
+          symbol: canonicalSymbol,
+          granularity: granNorm,
+          partitionPeriod: partitionPeriod.trim(),
+          partitionStartUtc: normPartStart,
+          partitionEndUtc: normPartEnd,
+          purgeGapSeconds: Number.isSafeInteger(purgeGapSeconds) ? purgeGapSeconds : 28800,
+          sourceUri: sourceUri.trim(),
+          partitionSha256,
+          indexSha256,
+          changelogRevision: changelogRevision.trim(),
+          gapStartUtc: normGapStart,
+          gapEndUtc: normGapEnd,
+          filledSlotCount,
+          conflictCount,
+          preservedAuthoritativeCount,
+          quarantinedAnomalyCount,
+          conflictTimestamps: parsedConflicts,
+          remainingGaps: parsedRemaining,
+          stagedOutputSha256,
+          simulatedGap: Boolean(simulatedGap),
+          recordedAt: normRecordedAt,
+        };
+        const receiptDigest = nativeDigest(receiptCore);
+        const receiptEntry = {
+          ...receiptCore,
+          receiptDigest,
+        };
+
         const existingReceipts = Array.isArray(JSON.parse(sp.backfillReceiptsJson ?? '[]'))
           ? JSON.parse(sp.backfillReceiptsJson ?? '[]')
           : [];

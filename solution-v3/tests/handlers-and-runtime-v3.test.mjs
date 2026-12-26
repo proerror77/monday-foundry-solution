@@ -10542,10 +10542,45 @@ test('HistoricalDataSource catalog & backfill receipts: single-writer RBAC, zero
   assert.equal(qAtUpd.matchingCount, 1);
   assert.equal(qAtUpd.sources[0].indexSha256, INDEX_SHA_H2);
 
+  // P1-R2-2: After routine catalog refresh (H1 -> H2 at T_UPD, HEAD active), a historical-asOf backfill receipt stamped with verified active H1 succeeds (200),
+  // while an unknown/forged indexSha256 ('9'.repeat(64)) fails closed (false / 409)!
+  const histH1Receipt = {
+    ...validReceiptInput,
+    receiptId: 'gov:bf-rcpt:hist-asof-h1-after-refresh',
+    indexSha256: validRegInput.indexSha256, // H1
+    changelogRevision: validRegInput.changelogRevision,
+    recordedAt: T_UPD,
+  };
+  assert.equal(
+    await guards.CanRecordHistoricalBackfillReceipt(histH1Receipt, resGuardCtx),
+    true,
+    'P1-R2-2: Receipt citing verified active historical snapshot H1 must pass guard after HEAD advances to H2',
+  );
+  await edits.RecordHistoricalBackfillReceipt(histH1Receipt, makeEditCtx('research-agent'));
+  assert.equal(
+    await guards.CanRecordHistoricalBackfillReceipt({
+      ...histH1Receipt,
+      receiptId: 'gov:bf-rcpt:forged-unknown-index-sha',
+      indexSha256: '9'.repeat(64),
+    }, resGuardCtx),
+    false,
+    'P1-R2-2: Unknown/forged indexSha256 not matching any active snapshot must fail closed (409)',
+  );
+
   // Subcase 3: Deprecate at T_DEP -> asOf=T_REG & T_UPD remain active, while asOf=T_DEP returns status='deprecated' (and status='active' returns 0)!
   const depInput = { ...updInput, status: 'deprecated', knownAt: T_DEP };
   assert.equal(await guards.CanRegisterHistoricalDataSource(depInput, opGuardCtx), true);
   await edits.RegisterHistoricalDataSource(depInput, makeEditCtx('operator'));
+  // Once HEAD is deprecated, ALL new receipt writes (citing H1 or H2) fail closed!
+  assert.equal(
+    await guards.CanRecordHistoricalBackfillReceipt({
+      ...histH1Receipt,
+      receiptId: 'gov:bf-rcpt:blocked-after-head-deprecated',
+      recordedAt: T_DEP,
+    }, resGuardCtx),
+    false,
+    'Wall-clock HEAD deprecated kill-switch must block new receipts even when citing historical H1',
+  );
   const qAtRegAfterDep = await queries.QueryHistoricalDataSources(
     { asOf: T_REG, venue: 'binance', symbol: 'BTCUSDT', granularity: '1h' },
     { objects: graph.objects, principal: { role: 'research-agent' } },
@@ -10562,6 +10597,84 @@ test('HistoricalDataSource catalog & backfill receipts: single-writer RBAC, zero
     { objects: graph.objects, principal: { role: 'research-agent' } },
   );
   assert.equal(qAtDepActiveOnly.matchingCount, 0);
+
+  // 11b. P1-R2-2 quarantined-snapshot subcase & P2-R2-1 receipt symbol canonicalization ('BTCUSDT' <-> 'BTC')
+  const quarSnapSourceId = 'gov:hist-src:quar-snap-test';
+  const INDEX_SHA_QUAR = '7'.repeat(64);
+  const INDEX_SHA_REACTIVATED = '8'.repeat(64);
+  await edits.RegisterHistoricalDataSource({
+    ...validRegInput,
+    sourceId: quarSnapSourceId,
+    sourceSlug: 'quar-snap-test',
+    status: 'quarantined',
+    indexSha256: INDEX_SHA_QUAR,
+    changelogRevision: '2026-12-26-quar',
+    knownAt: T_REG,
+  }, makeEditCtx('operator'));
+  await edits.RegisterHistoricalDataSource({
+    ...validRegInput,
+    sourceId: quarSnapSourceId,
+    sourceSlug: 'quar-snap-test',
+    status: 'active',
+    indexSha256: INDEX_SHA_REACTIVATED,
+    changelogRevision: '2026-12-26-reactivated',
+    knownAt: T_UPD,
+  }, makeEditCtx('operator'));
+  assert.equal(
+    await guards.CanRecordHistoricalBackfillReceipt({
+      ...validReceiptInput,
+      source: { type: 'HistoricalDataSource', id: quarSnapSourceId },
+      receiptId: 'gov:bf-rcpt:quar-snap-cited',
+      indexSha256: INDEX_SHA_QUAR,
+      changelogRevision: '2026-12-26-quar',
+      recordedAt: T_UPD,
+    }, resGuardCtx),
+    false,
+    'P1-R2-2: Receipt citing a quarantined historical snapshot digest must fail closed (409)',
+  );
+  assert.equal(
+    await guards.CanRecordHistoricalBackfillReceipt({
+      ...validReceiptInput,
+      source: { type: 'HistoricalDataSource', id: quarSnapSourceId },
+      receiptId: 'gov:bf-rcpt:reactivated-snap-cited',
+      indexSha256: INDEX_SHA_REACTIVATED,
+      changelogRevision: '2026-12-26-reactivated',
+      recordedAt: T_UPD,
+    }, resGuardCtx),
+    true,
+    'P1-R2-2: Receipt citing the active reactivated snapshot digest must succeed',
+  );
+
+  const symCanonSourceId = 'gov:hist-src:sym-canon-test';
+  await edits.RegisterHistoricalDataSource({
+    ...validRegInput,
+    sourceId: symCanonSourceId,
+    sourceSlug: 'sym-canon-test',
+  }, makeEditCtx('operator'));
+  const directBtcusdtRcpt = {
+    ...validReceiptInput,
+    source: { type: 'HistoricalDataSource', id: symCanonSourceId },
+    receiptId: 'gov:bf-rcpt:direct-btcusdt-sym',
+    symbol: 'BTCUSDT',
+    recordedAt: T_RCPT,
+  };
+  assert.equal(await guards.CanRecordHistoricalBackfillReceipt(directBtcusdtRcpt, resGuardCtx), true);
+  await edits.RecordHistoricalBackfillReceipt(directBtcusdtRcpt, makeEditCtx('research-agent'));
+  assert.equal((await graph.objects.read({ type: 'HistoricalDataSource', id: symCanonSourceId })).revision, 2);
+  assert.equal(await guards.CanRecordHistoricalBackfillReceipt({ ...directBtcusdtRcpt, symbol: 'BTC' }, resGuardCtx), true);
+  await edits.RecordHistoricalBackfillReceipt({ ...directBtcusdtRcpt, symbol: 'BTC' }, makeEditCtx('research-agent'));
+  assert.equal((await graph.objects.read({ type: 'HistoricalDataSource', id: symCanonSourceId })).revision, 2);
+  const qByBtc = await queries.QueryHistoricalDataSources(
+    { asOf: T_FUTURE, sourceId: symCanonSourceId, venue: 'binance', symbol: 'BTC', granularity: '1h', includeBackfillReceipts: true },
+    { objects: graph.objects, principal: { role: 'research-agent' } },
+  );
+  const qByBtcusdt = await queries.QueryHistoricalDataSources(
+    { asOf: T_FUTURE, sourceId: symCanonSourceId, venue: 'binance', symbol: 'BTCUSDT', granularity: '1h', includeBackfillReceipts: true },
+    { objects: graph.objects, principal: { role: 'research-agent' } },
+  );
+  assert.equal(qByBtc.sources[0].backfillReceiptCount, 1);
+  assert.equal(qByBtcusdt.sources[0].backfillReceiptCount, 1);
+  assert.deepEqual(qByBtc.sources[0].backfillReceipts, qByBtcusdt.sources[0].backfillReceipts, 'P2-R2-1: Querying symbol=BTC vs BTCUSDT must return identical receipts');
 
   // 12. P1-2 Capacity bound (64 receipts max, 65th rejected 409 without evicting receipt #1!)
   const capSourceId = 'gov:hist-src:cap-test';

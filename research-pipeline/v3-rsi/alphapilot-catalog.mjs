@@ -536,8 +536,32 @@ export async function consumeHistoricalSeriesWithBackfill({
     };
   }
 
-  // 2. Paginate ALL unmarked ProtectedWindowBoundary rows for this source's datasetFamily from MondayV3
-  //    and validate their complete union & rotation integrity BEFORE invoking Python or sending any HTTP request!
+  // 2. Enforce wall-clock HEAD source status & venue kill-switch (`P1-R2-1`: 0 HTTP requests if quarantined/deprecated after historical asOf!),
+  //    AND paginate ALL unmarked ProtectedWindowBoundary rows for this source's datasetFamily BEFORE invoking Python!
+  const headSourcePage = await researchClient.query({
+    type: 'HistoricalDataSource',
+    where: { sourceId: catalogSource.sourceId },
+    limit: 1,
+  });
+  const headProps = headSourcePage?.items?.[0]?.properties ?? null;
+  const reqVenueNorm = String(venue ?? '').trim().toLowerCase();
+  const headSupportedVenues = new Set((headProps?.supportedVenues ?? []).map((v) => String(v).trim().toLowerCase()));
+  const headExcludedVenues = new Set((headProps?.excludedVenues ?? []).map((v) => String(v).trim().toLowerCase()));
+  if (
+    !headProps
+    || headProps.status !== 'active'
+    || (reqVenueNorm && (!headSupportedVenues.has(reqVenueNorm) || headExcludedVenues.has(reqVenueNorm)))
+  ) {
+    return {
+      ok: false,
+      errorCode: 'inactive_or_quarantined_historical_data_source',
+      httpRequestsSent: 0,
+      requestedUrls: [],
+      rawFileWritten: false,
+      catalogQuery: catalogResp,
+    };
+  }
+
   const unmarkedFilter = {
     op: 'all',
     predicates: [
@@ -606,8 +630,9 @@ export async function consumeHistoricalSeriesWithBackfill({
       useDiskPartitionCache,
     }));
 
+    const pythonBin = process.env.ALPHAPILOT_PYTHON_BIN || process.env.PYTHON_BIN || 'python3';
     try {
-      execFileSync('python3', [
+      execFileSync(pythonBin, [
         '-B', BACKFILL_PY_PATH,
         '--request-json', reqPath,
         '--boundary-projections-json', boundaryProjectionsPath,

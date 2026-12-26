@@ -1314,24 +1314,64 @@ export function createGuards({ machineryTransitions = {} } = {}) {
         }
       }
 
-      // 2. Registered HistoricalDataSource existence, active status & strict venue/series/symbol eligibility (ZERO Bybit substitution!)
+      // 2. Registered HistoricalDataSource existence, wall-clock HEAD active kill-switch, & verified PIT snapshot resolution (`P1-R2-2`)
       const srcDoc = await tryRead(objects, source);
       if (!srcDoc) return false;
       const sp = srcDoc.properties ?? {};
+      // Wall-clock HEAD safety invariant: quarantined/deprecated sources or revoked venues NEVER accept new receipts!
       if (sp.status !== 'active') return false;
       const venueNorm = typeof venue === 'string' ? venue.trim().toLowerCase() : '';
       const granNorm = typeof granularity === 'string' ? granularity.trim().toLowerCase() : '';
-      const supportedVenues = new Set((sp.supportedVenues ?? []).map((v) => String(v).trim().toLowerCase()));
-      const excludedVenues = new Set((sp.excludedVenues ?? []).map((v) => String(v).trim().toLowerCase()));
-      if (!venueNorm || !supportedVenues.has(venueNorm) || excludedVenues.has(venueNorm)) return false;
+      const headSupportedVenues = new Set((sp.supportedVenues ?? []).map((v) => String(v).trim().toLowerCase()));
+      const headExcludedVenues = new Set((sp.excludedVenues ?? []).map((v) => String(v).trim().toLowerCase()));
+      if (!venueNorm || !headSupportedVenues.has(venueNorm) || headExcludedVenues.has(venueNorm)) return false;
       if (String(sp.sourceSlug ?? '').toLowerCase() === 'alphapilot' && venueNorm === 'bybit') return false;
-      const supportedGrans = new Set((sp.supportedGranularities ?? []).map((g) => String(g).trim().toLowerCase()));
-      if (!granNorm || !supportedGrans.has(granNorm)) return false;
       if (typeof symbol !== 'string' || !symbol.trim()) return false;
+      if (!SHA256_RE.test(partitionSha256 ?? '') || !SHA256_RE.test(indexSha256 ?? '') || !SHA256_RE.test(stagedOutputSha256 ?? '')) {
+        return false;
+      }
+
+      // Resolve the verified catalog snapshot governing `indexSha256`:
+      // - If `catalogHistoryJson` is present, parse it fail-closed, locate all snapshots with `snap.indexSha256 === indexSha256`
+      //   (falling back to HEAD `sp` if `indexSha256 === sp.indexSha256`), pick the latest snapshot for that digest,
+      //   and require its status === 'active' (so a quarantined or forged digest is always rejected 409!).
+      let matchedSnap = null;
+      if (typeof sp.catalogHistoryJson === 'string' && sp.catalogHistoryJson.trim().length >= 2) {
+        let parsedHist;
+        try {
+          parsedHist = JSON.parse(sp.catalogHistoryJson);
+        } catch {
+          return false;
+        }
+        if (!Array.isArray(parsedHist) || parsedHist.length === 0) return false;
+        let bestKnownMs = Number.NEGATIVE_INFINITY;
+        for (const snap of parsedHist) {
+          if (!snap || typeof snap !== 'object') return false;
+          const sKnownMs = Date.parse(snap.knownAt ?? '');
+          if (!Number.isFinite(sKnownMs)) return false;
+          if (snap.indexSha256 === indexSha256 && sKnownMs >= bestKnownMs) {
+            bestKnownMs = sKnownMs;
+            matchedSnap = snap;
+          }
+        }
+        if (!matchedSnap && sp.indexSha256 === indexSha256) {
+          matchedSnap = sp;
+        }
+      } else if (sp.indexSha256 === indexSha256) {
+        matchedSnap = sp;
+      }
+      if (!matchedSnap || matchedSnap.status !== 'active') return false;
+
+      const snapSupportedVenues = new Set((matchedSnap.supportedVenues ?? []).map((v) => String(v).trim().toLowerCase()));
+      const snapExcludedVenues = new Set((matchedSnap.excludedVenues ?? []).map((v) => String(v).trim().toLowerCase()));
+      if (!snapSupportedVenues.has(venueNorm) || snapExcludedVenues.has(venueNorm)) return false;
+      if (String(matchedSnap.sourceSlug ?? sp.sourceSlug ?? '').toLowerCase() === 'alphapilot' && venueNorm === 'bybit') return false;
+      const supportedGrans = new Set((matchedSnap.supportedGranularities ?? []).map((g) => String(g).trim().toLowerCase()));
+      if (!granNorm || !supportedGrans.has(granNorm)) return false;
 
       let declaredSeries = [];
       try {
-        declaredSeries = JSON.parse(sp.supportedSeriesJson ?? '[]');
+        declaredSeries = JSON.parse(matchedSnap.supportedSeriesJson ?? '[]');
       } catch {
         return false;
       }
@@ -1358,7 +1398,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       if (!Array.isArray(matchedSeries.periods) || matchedSeries.periods.length === 0 || !matchedSeries.periods.includes(periodNorm)) {
         return false;
       }
-      const expectedOrigin = httpsOriginOfGuard(sp.indexUrl);
+      const expectedOrigin = httpsOriginOfGuard(matchedSnap.indexUrl ?? sp.indexUrl);
       if (typeof matchedSeries.urlTemplate !== 'string' || !matchedSeries.urlTemplate.includes('{period}')) return false;
       const expectedUri = matchedSeries.urlTemplate
         .replace('{seriesPath}', matchedSeries.seriesPath)
@@ -1370,13 +1410,12 @@ export function createGuards({ machineryTransitions = {} } = {}) {
         return false;
       }
       if (!sourceUri.trim().endsWith('.parquet')) return false;
-      if (!SHA256_RE.test(partitionSha256 ?? '') || !SHA256_RE.test(indexSha256 ?? '') || !SHA256_RE.test(stagedOutputSha256 ?? '')) {
+      if (typeof changelogRevision !== 'string' || !changelogRevision.trim()) return false;
+      if (matchedSnap.changelogRevision && changelogRevision.trim() !== String(matchedSnap.changelogRevision).trim()) {
         return false;
       }
-      if (sp.indexSha256 && indexSha256 !== sp.indexSha256) return false;
-      if (typeof changelogRevision !== 'string' || !changelogRevision.trim()) return false;
 
-      // 4. Strict UTC bounds, causal recordedAt lower bound, & gap containment inside partition bounds
+      // 4. Strict UTC bounds, causal recordedAt lower bound against matchedSnap, & gap containment inside partition bounds
       if (
         !isValidStrictIsoUtcGuard(partitionStartUtc)
         || !isValidStrictIsoUtcGuard(partitionEndUtc)
@@ -1391,11 +1430,12 @@ export function createGuards({ machineryTransitions = {} } = {}) {
       const gapStartMs = Date.parse(gapStartUtc);
       const gapEndMs = Date.parse(gapEndUtc);
       const recMs = Date.parse(recordedAt);
-      const srcCreatedMs = Date.parse(sp.createdAt ?? sp.knownAt ?? '');
-      if (!Number.isFinite(srcCreatedMs)) return false;
+      const snapCreatedMs = Date.parse(matchedSnap.createdAt ?? sp.createdAt ?? sp.knownAt ?? '');
+      const snapKnownMs = Date.parse(matchedSnap.knownAt ?? matchedSnap.createdAt ?? sp.createdAt ?? '');
+      if (!Number.isFinite(snapCreatedMs) || !Number.isFinite(snapKnownMs)) return false;
       if (partStartMs >= partEndMs || gapStartMs >= gapEndMs) return false;
       if (gapStartMs < partStartMs || gapEndMs > partEndMs) return false;
-      if (recMs < Math.max(partEndMs, gapEndMs, srcCreatedMs)) return false;
+      if (recMs < Math.max(partEndMs, gapEndMs, snapCreatedMs, snapKnownMs)) return false;
       if (recMs > Date.now() + 300_000) return false;
       // Verify deterministic monthly/yearly partition bounds match partitionPeriod!
       if (/^\d{4}-\d{2}$/.test(periodNorm)) {
@@ -1468,7 +1508,7 @@ export function createGuards({ machineryTransitions = {} } = {}) {
         receiptId: receiptId.trim(),
         seriesPath: seriesPath.trim(),
         venue: venueNorm,
-        symbol: symbol.trim().toUpperCase(),
+        symbol: resolvedCoin,
         granularity: granNorm,
         partitionPeriod: periodNorm,
         partitionStartUtc: new Date(partStartMs).toISOString(),
