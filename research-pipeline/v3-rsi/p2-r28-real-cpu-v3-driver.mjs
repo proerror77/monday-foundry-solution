@@ -720,7 +720,10 @@ export async function runRealCpuIsolatedDockerProof({
         qualitySummary: runSummary.inputShard.qualitySummary,
       },
       codeProvenanceAndVerifiers: {
-        codeProvenance: lineageManifest.codeProvenance,
+        codeProvenance: {
+          ...lineageManifest.codeProvenance,
+          resolvedCodePath: undefined,
+        },
         factorLineageManifestDigest: lineageManifest.manifestDigest,
         pythonVerifierResult: runSummary.pythonVerifierResult,
         jsVerifierResult: jsVerification,
