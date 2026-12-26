@@ -40,6 +40,7 @@ async function replaceSingleLinkEdit(graph, linkType, fromRef, navName, targetRe
 const REVIEWABLE_TARGET_LINK = {
   VenueApiSurface: { prop: 'apiSurfaceRef', link: 'OperationalReviewVenueApiSurface', label: '场所接口依赖面漂移复核' },
   VenueApiChangeNotice: { prop: 'apiChangeNoticeRef', link: 'OperationalReviewVenueApiChangeNotice', label: '场所接口变更公告复核' },
+  HistoricalDataSource: { prop: 'historicalDataSourceRef', link: 'OperationalReviewHistoricalDataSource', label: '历史外部数据源目录异常复核' },
   MarketRegime: { prop: 'marketRegimeRef', link: 'OperationalReviewMarketRegime', label: '市场体制异常' },
   TransferCorridor: { prop: 'corridorRef', link: 'OperationalReviewTransferCorridor', label: '充提与跨链通道暂停复核' },
   Opportunity: { prop: 'opportunityRef', link: 'OperationalReviewOpportunity', label: '交易机会成本复核' },
@@ -519,6 +520,206 @@ export function createEdits({ domainRelations }) {
         } else {
           await graph.create(boundaryRef, props);
         }
+      });
+    },
+
+    RegisterHistoricalDataSource({
+      sourceId, title, sourceSlug, providerName, status,
+      indexUrl, docsUrl, repositoryUrl, indexSha256, changelogRevision, datasetFamily,
+      supportedVenues, excludedVenues = [], supportedGranularities,
+      supportedSeriesJson, partitioningSpecJson,
+      coverageStartUtc, coverageEndUtc, upstreamUpdatedAt,
+      licenseSpdx, attributionTerms, knownIssuesJson,
+      createdAt, knownAt, sourceSystem,
+    }, context) {
+      assertGovernanceKey('HistoricalDataSource', sourceId);
+      const normKnownAt = assertOptionalStrictIsoUtcEdit('HistoricalDataSource.knownAt', knownAt);
+      const normCreatedAt = assertOptionalStrictIsoUtcEdit('HistoricalDataSource.createdAt', createdAt);
+      const normCovStart = assertOptionalStrictIsoUtcEdit('HistoricalDataSource.coverageStartUtc', coverageStartUtc);
+      const normCovEnd = assertOptionalStrictIsoUtcEdit('HistoricalDataSource.coverageEndUtc', coverageEndUtc);
+      const normUpdated = assertOptionalStrictIsoUtcEdit('HistoricalDataSource.upstreamUpdatedAt', upstreamUpdatedAt);
+      if (!normKnownAt || !normCovStart || !normCovEnd || !normUpdated) {
+        throw new Error('Fail-closed: RegisterHistoricalDataSource requires valid ISO-8601 UTC timestamps');
+      }
+      const slugNorm = String(sourceSlug ?? '').trim().toLowerCase();
+      const normVenues = [...new Set((supportedVenues ?? []).map((v) => String(v).trim().toLowerCase()).filter(Boolean))].sort();
+      const normExcluded = [...new Set((excludedVenues ?? []).map((v) => String(v).trim().toLowerCase()).filter(Boolean))].sort();
+      if (slugNorm === 'alphapilot' && normVenues.includes('bybit')) {
+        throw new Error('Fail-closed: AlphaPilot official index has no Bybit; cross-market substitution is forbidden');
+      }
+      if (normVenues.some((v) => normExcluded.includes(v))) {
+        throw new Error('Fail-closed: supportedVenues must not overlap excludedVenues');
+      }
+      const normGranularities = [...new Set((supportedGranularities ?? []).map((g) => String(g).trim().toLowerCase()).filter(Boolean))];
+      const canonicalSeriesJson = canonicalJson(JSON.parse(supportedSeriesJson));
+      const canonicalPartitionJson = canonicalJson(JSON.parse(partitioningSpecJson));
+      const canonicalIssuesJson = canonicalJson(JSON.parse(knownIssuesJson));
+
+      const sourceRef = { type: 'HistoricalDataSource', id: sourceId };
+      const buildComparable = (p, effCreatedAt) => ({
+        sourceId,
+        title: String(p.title ?? '').trim(),
+        sourceSlug: String(p.sourceSlug ?? '').trim().toLowerCase(),
+        providerName: String(p.providerName ?? '').trim(),
+        status: p.status,
+        indexUrl: String(p.indexUrl ?? '').trim(),
+        docsUrl: p.docsUrl ? String(p.docsUrl).trim() : null,
+        repositoryUrl: p.repositoryUrl ? String(p.repositoryUrl).trim() : null,
+        indexSha256: p.indexSha256,
+        changelogRevision: String(p.changelogRevision ?? '').trim(),
+        datasetFamily: String(p.datasetFamily ?? '').trim(),
+        supportedVenues: [...(p.supportedVenues ?? [])],
+        excludedVenues: [...(p.excludedVenues ?? [])],
+        supportedGranularities: [...(p.supportedGranularities ?? [])],
+        supportedSeriesJson: p.supportedSeriesJson,
+        partitioningSpecJson: p.partitioningSpecJson,
+        coverageStartUtc: p.coverageStartUtc,
+        coverageEndUtc: p.coverageEndUtc,
+        upstreamUpdatedAt: p.upstreamUpdatedAt,
+        licenseSpdx: String(p.licenseSpdx ?? '').trim(),
+        attributionTerms: String(p.attributionTerms ?? '').trim(),
+        knownIssuesJson: p.knownIssuesJson,
+        createdAt: effCreatedAt,
+        knownAt: p.knownAt,
+        sourceSystem: String(p.sourceSystem ?? '').trim(),
+      });
+
+      return context.edit(sourceRef, async (graph) => {
+        const existing = await tryRead(graph, sourceRef);
+        const effCreatedAt = existing?.properties?.createdAt ?? normCreatedAt ?? normKnownAt;
+        const desiredProps = {
+          sourceId,
+          title: title.trim(),
+          sourceSlug: slugNorm,
+          providerName: providerName.trim(),
+          status,
+          indexUrl: indexUrl.trim(),
+          ...(docsUrl ? { docsUrl: docsUrl.trim() } : {}),
+          ...(repositoryUrl ? { repositoryUrl: repositoryUrl.trim() } : {}),
+          indexSha256,
+          changelogRevision: changelogRevision.trim(),
+          datasetFamily: datasetFamily.trim(),
+          supportedVenues: normVenues,
+          excludedVenues: normExcluded,
+          supportedGranularities: normGranularities,
+          supportedSeriesJson: canonicalSeriesJson,
+          partitioningSpecJson: canonicalPartitionJson,
+          coverageStartUtc: normCovStart,
+          coverageEndUtc: normCovEnd,
+          upstreamUpdatedAt: normUpdated,
+          licenseSpdx: licenseSpdx.trim(),
+          attributionTerms: attributionTerms.trim(),
+          knownIssuesJson: canonicalIssuesJson,
+          backfillReceiptCount: existing?.properties?.backfillReceiptCount ?? 0,
+          backfillReceiptsJson: existing?.properties?.backfillReceiptsJson ?? '[]',
+          createdAt: effCreatedAt,
+          knownAt: normKnownAt,
+          sourceSystem: sourceSystem.trim(),
+        };
+        if (existing) {
+          const prevComparable = buildComparable(existing.properties ?? {}, effCreatedAt);
+          const nextComparable = buildComparable(desiredProps, effCreatedAt);
+          if (nativeDigest(prevComparable) === nativeDigest(nextComparable)) {
+            return;
+          }
+          await graph.edit(sourceRef, existing.revision, desiredProps);
+        } else {
+          await graph.create(sourceRef, desiredProps);
+        }
+      });
+    },
+
+    RecordHistoricalBackfillReceipt({
+      source, receiptId, seriesPath, venue, symbol, granularity,
+      partitionPeriod, partitionStartUtc, partitionEndUtc, purgeGapSeconds,
+      sourceUri, partitionSha256, indexSha256, changelogRevision,
+      gapStartUtc, gapEndUtc, filledSlotCount, conflictCount,
+      preservedAuthoritativeCount, quarantinedAnomalyCount,
+      conflictTimestampsJson, remainingGapsJson, stagedOutputSha256,
+      simulatedGap = false, recordedAt,
+    }, context) {
+      assertGovernanceKey('HistoricalDataSource', source?.id);
+      assertGovernanceKey('HistoricalBackfillReceipt', receiptId);
+      const normPartStart = assertOptionalStrictIsoUtcEdit('partitionStartUtc', partitionStartUtc);
+      const normPartEnd = assertOptionalStrictIsoUtcEdit('partitionEndUtc', partitionEndUtc);
+      const normGapStart = assertOptionalStrictIsoUtcEdit('gapStartUtc', gapStartUtc);
+      const normGapEnd = assertOptionalStrictIsoUtcEdit('gapEndUtc', gapEndUtc);
+      const normRecordedAt = assertOptionalStrictIsoUtcEdit('recordedAt', recordedAt);
+      if (!normPartStart || !normPartEnd || !normGapStart || !normGapEnd || !normRecordedAt) {
+        throw new Error('Fail-closed: RecordHistoricalBackfillReceipt requires valid ISO-8601 UTC timestamps');
+      }
+      if (preservedAuthoritativeCount !== conflictCount) {
+        throw new Error('Fail-closed: preservedAuthoritativeCount must equal conflictCount (never overwrite authoritative values)');
+      }
+      const parsedConflicts = conflictTimestampsJson
+        ? JSON.parse(conflictTimestampsJson).map((ts) => assertOptionalStrictIsoUtcEdit('conflictTimestamp', ts))
+        : [];
+      const parsedRemaining = JSON.parse(remainingGapsJson).map((rg) => ({
+        startUtc: assertOptionalStrictIsoUtcEdit('remainingGap.startUtc', rg.startUtc),
+        endUtc: assertOptionalStrictIsoUtcEdit('remainingGap.endUtc', rg.endUtc),
+        missingSlots: Number(rg.missingSlots),
+      }));
+
+      const receiptCore = {
+        receiptId: receiptId.trim(),
+        seriesPath: seriesPath.trim(),
+        venue: venue.trim().toLowerCase(),
+        symbol: symbol.trim().toUpperCase(),
+        granularity: granularity.trim().toLowerCase(),
+        partitionPeriod: partitionPeriod.trim(),
+        partitionStartUtc: normPartStart,
+        partitionEndUtc: normPartEnd,
+        purgeGapSeconds: Number.isSafeInteger(purgeGapSeconds) ? purgeGapSeconds : 28800,
+        sourceUri: sourceUri.trim(),
+        partitionSha256,
+        indexSha256,
+        changelogRevision: changelogRevision.trim(),
+        gapStartUtc: normGapStart,
+        gapEndUtc: normGapEnd,
+        filledSlotCount,
+        conflictCount,
+        preservedAuthoritativeCount,
+        quarantinedAnomalyCount,
+        conflictTimestamps: parsedConflicts,
+        remainingGaps: parsedRemaining,
+        stagedOutputSha256,
+        simulatedGap: Boolean(simulatedGap),
+      };
+      const receiptDigest = nativeDigest(receiptCore);
+      const receiptEntry = {
+        ...receiptCore,
+        recordedAt: normRecordedAt,
+        receiptDigest,
+      };
+
+      return context.edit(source, async (graph) => {
+        const cur = await graph.read(source);
+        const sp = cur.properties ?? {};
+        const supportedVenues = new Set((sp.supportedVenues ?? []).map((v) => String(v).trim().toLowerCase()));
+        const excludedVenues = new Set((sp.excludedVenues ?? []).map((v) => String(v).trim().toLowerCase()));
+        if (!supportedVenues.has(receiptCore.venue) || excludedVenues.has(receiptCore.venue)) {
+          throw new Error(`Fail-closed: venue '${receiptCore.venue}' is not supported by ${source.id} (no cross-market substitution)`);
+        }
+        const existingReceipts = Array.isArray(JSON.parse(sp.backfillReceiptsJson ?? '[]'))
+          ? JSON.parse(sp.backfillReceiptsJson ?? '[]')
+          : [];
+        const prevSameId = existingReceipts.find((r) => r?.receiptId === receiptCore.receiptId);
+        if (prevSameId) {
+          if (prevSameId.receiptDigest === receiptDigest) {
+            // 100% idempotent re-run: zero duplicate rows, zero ontology revision drift!
+            return;
+          }
+          throw new Error(`Fail-closed: conflicting backfill receipt '${receiptCore.receiptId}' already exists with digest ${prevSameId.receiptDigest}`);
+        }
+        const MAX_BACKFILL_RECEIPTS_EDIT = 64;
+        const nextReceipts = [...existingReceipts, receiptEntry]
+          .sort((a, b) => String(a.recordedAt).localeCompare(String(b.recordedAt), 'en') || String(a.receiptId).localeCompare(String(b.receiptId), 'en'))
+          .slice(-MAX_BACKFILL_RECEIPTS_EDIT);
+        const nextTotalCount = Math.max(Number(sp.backfillReceiptCount ?? 0) + 1, nextReceipts.length);
+        await graph.edit(source, cur.revision, {
+          backfillReceiptCount: nextTotalCount,
+          backfillReceiptsJson: canonicalJson(nextReceipts),
+        });
       });
     },
 

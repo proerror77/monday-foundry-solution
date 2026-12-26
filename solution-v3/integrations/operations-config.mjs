@@ -69,7 +69,7 @@ export function buildV3OperationsSpec() {
     },
   ];
 
-  // Curated Chinese Workbench ObjectViews covering all 28 core business objects (zero raw *Ref backing columns)
+  // Curated Chinese Workbench ObjectViews covering all 29 core business objects (zero raw *Ref backing columns)
   const objectViews = [
     // Domain 1: Market (7)
     {
@@ -325,12 +325,12 @@ export function buildV3OperationsSpec() {
       links: [
         'mandate', 'program', 'marketRegime', 'corridor', 'opportunity',
         'portfolio', 'marginAccount', 'balance', 'positionGroup', 'position',
-        'study', 'apiSurface', 'apiChangeNotice',
+        'study', 'historicalDataSource', 'apiSurface', 'apiChangeNotice',
       ],
       actions: ['AdvanceOperationalReview'],
     },
 
-    // Domain 6: Research (6)
+    // Domain 6: Research (7)
     {
       type: 'Study',
       title: '投研课题与多云训练视图',
@@ -341,6 +341,22 @@ export function buildV3OperationsSpec() {
       ],
       links: ['programs', 'splits', 'evaluations', 'addressedDirectives', 'decisionLogs', 'decisionObservations', 'reviews'],
       actions: ['AdvanceStudyState', 'OpenOperationalReview'],
+    },
+    {
+      type: 'HistoricalDataSource',
+      title: '历史外部数据源目录与回补血缘视图',
+      properties: [
+        'sourceSlug', 'providerName', 'status', 'indexUrl', 'docsUrl', 'repositoryUrl',
+        'indexSha256', 'changelogRevision', 'datasetFamily',
+        'supportedVenues', 'excludedVenues', 'supportedGranularities',
+        'supportedSeriesJson', 'partitioningSpecJson',
+        'coverageStartUtc', 'coverageEndUtc', 'upstreamUpdatedAt',
+        'licenseSpdx', 'attributionTerms', 'knownIssuesJson',
+        'backfillReceiptCount', 'backfillReceiptsJson',
+        'createdAt', 'knownAt', 'sourceSystem',
+      ],
+      links: ['reviews'],
+      actions: ['RecordHistoricalBackfillReceipt', 'OpenOperationalReview'],
     },
     {
       type: 'ValidationSplit',

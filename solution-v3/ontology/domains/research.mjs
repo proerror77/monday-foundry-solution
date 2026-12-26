@@ -1,6 +1,6 @@
-// 域 6：投研进化、盲测门禁与决策记忆域（6 个核心对象）
+// 域 6：投研进化、盲测门禁与决策记忆域（7 个核心对象）
 // 数据管道与文件版本全部归位 Foundry 原生 Resources（InputSnapshot / Pipeline / Colab & ACK TrainingRun / ModelArtifact）；
-// 本体层只保留高价值投研课题、SEALED_HOLDOUT 机密盲测切分、独立评估报告与四眼审批决策记忆闭环。
+// 本体层只保留高价值投研课题、外部历史市场数据源目录与受控回补血缘凭证、SEALED_HOLDOUT 机密盲测切分、独立评估报告与四眼审批决策记忆闭环。
 import {
   decisionOutcomeObservationInterface,
   decisionRecordInterface,
@@ -99,6 +99,48 @@ export const researchDomain = domain(
       trainingRunResourceIds: field('调度的 Google Colab GPU / 阿里云 ACK 原生 TrainingRun 资源 ID 列表', list(text), false, ui('云端训练任务资源', '数据与多云训练')),
       knownAt: sharedField('knownAt', false, ui('立项获知时间', '数据与多云训练')),
       interfaces: {
+        Reviewable: reviewableImpl('reviews'),
+      },
+    }),
+
+    entity('HistoricalDataSource', '历史外部数据源目录', '经治理准入的外部历史市场数据源目录与按需回补血缘摘要（仅登记官方索引元数据、场所白名单、字段物理单位、分区布局、许可协议、已知缺口与分区回补 SHA-256 血缘凭证，绝不在本体层存储原始行情行或混合盲测包）', {
+      id: 'sourceId',
+      bitemporal: true,
+      sourceSlug: valueField('数据源规范唯一短代号（如 alphapilot）', 'EntityKey', true, ui('数据源短代号', '身份与索引', { prominent: true })),
+      providerName: field('上游数据提供方名称（如 AlphaPilot / AlphaPilotHQ）', shortText, true, ui('数据提供方', '身份与索引')),
+      status: field('数据源治理启用状态', oneOf('active', 'quarantined', 'deprecated'), true, ui('数据源状态', '身份与索引', { prominent: true })),
+      indexUrl: field('官方文件索引权威 URL（如 https://data.alphapilot.tech/index.json）', text, true, ui('官方索引 URL', '身份与索引')),
+      docsUrl: field('官方文档与口径说明 URL', text, false, ui('官方文档 URL', '身份与索引')),
+      repositoryUrl: field('官方代码与数据变更记录仓库 URL', text, false, ui('官方仓库 URL', '身份与索引')),
+      indexSha256: valueField('官方 index.json 原文字节 SHA-256 摘要', 'Sha256Digest', true, ui('官方索引 SHA-256', '身份与索引', { prominent: true })),
+      changelogRevision: field('官方 DATA_CHANGELOG 版本日期或修订标识', shortText, true, ui('变更日志版本', '身份与索引')),
+      datasetFamily: field('绑定的受保护时间窗边界投影数据集家族（用于下载前强制核验 ProtectedWindowBoundary）', shortText, true, ui('受保护边界数据集家族', '范围与分区契约')),
+      supportedVenues: field('官方索引真实支持的场所/市场白名单（严禁填入官方缺失场所如 bybit，严禁跨市场替代）', list(shortText), true, ui('官方支持场所白名单', '范围与分区契约', { prominent: true })),
+      excludedVenues: field('显式声明官方索引缺失且严禁跨市场替代的场所列表（如 bybit）', list(shortText), false, ui('显式排除/禁替代场所', '范围与分区契约')),
+      supportedGranularities: field('官方索引支持的时间粒度列表（如 1h、1d）', list(shortText), true, ui('支持时间粒度', '范围与分区契约')),
+      supportedSeriesJson: field('官方数据集系列清单 JSON（含 seriesPath、venue、marketKind、quote、granularity、partitionUnit、urlTemplate、columns、physicalUnits、symbolCount、delistedCount、sampleSymbols、coverageStartUtc、coverageEndUtc、syncedUntilUtc）', { type: 'string', minLength: 2, maxLength: 65536 }, true, ui('官方系列与字段单位清单 JSON', '范围与分区契约')),
+      partitioningSpecJson: field('确定性分区布局与下载前整包边界门禁规格 JSON（含 partitionedUrlTemplate、unpartitionedUrlTemplate、monthBoundsRule、yearBoundsRule、forbidMixedProtectedBundle=true）', { type: 'string', minLength: 2, maxLength: 16384 }, true, ui('确定性分区契约 JSON', '范围与分区契约')),
+      coverageStartUtc: valueField('官方索引最早历史覆盖起点（UTC）', 'UtcTimestamp', true, ui('历史覆盖起点 (UTC)', '时间覆盖与许可')),
+      coverageEndUtc: valueField('官方索引最新覆盖截止时间（UTC）', 'UtcTimestamp', true, ui('历史覆盖终点 (UTC)', '时间覆盖与许可')),
+      upstreamUpdatedAt: valueField('上游索引最近同步更新时间（UTC）', 'UtcTimestamp', true, ui('上游最近更新时间', '时间覆盖与许可')),
+      licenseSpdx: field('官方开源/数据许可协议标识（如 Apache-2.0）', shortText, true, ui('许可协议 SPDX', '时间覆盖与许可')),
+      attributionTerms: field('署名、缓存与使用限制条款说明', text, true, ui('署名与使用条款', '时间覆盖与许可')),
+      knownIssuesJson: field('结构化官方已知缺口与口径差异 JSON（源自 DATA_KNOWN_ISSUES.zh-CN.md，含 issueId、scope、severity、summary、caveatRule）', { type: 'string', minLength: 2, maxLength: 65536 }, true, ui('已知数据缺口与口径 JSON', '质量与回补血缘')),
+      backfillReceiptCount: field('已登记的受控按需回补血缘凭证累计数', count, false, ui('已登记回补凭证数', '质量与回补血缘')),
+      backfillReceiptsJson: field('有界受控按需回补血缘摘要列表 JSON（仅存 receiptId、sourceUri、partitionPeriod、partitionStartUtc、partitionEndUtc、partitionSha256、indexSha256、changelogRevision、venue、symbol、granularity、gapStartUtc、gapEndUtc、filledSlotCount、conflictCount、remainingGaps、recordedAt；严禁存原始行情行）', { type: 'string', minLength: 2, maxLength: 65536 }, false, ui('按需回补血缘凭证列表 JSON', '质量与回补血缘')),
+      createdAt: valueField('首次治理登记时间（UTC，用于严格 PIT 截面）', 'UtcTimestamp', true, ui('首次登记时间', '时间与证据')),
+      knownAt: sharedField('knownAt', true, ui('系统获知时间', '时间与证据', { prominent: true })),
+      sourceSystem: sharedField('sourceSystem', true, ui('权威登记来源', '时间与证据')),
+      interfaces: {
+        EvidenceBacked: {
+          properties: {
+            evidenceDigest: 'indexSha256',
+            sourceSystem: 'sourceSystem',
+            knownAt: 'knownAt',
+          },
+          links: {},
+          actions: {},
+        },
         Reviewable: reviewableImpl('reviews'),
       },
     }),

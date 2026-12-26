@@ -396,7 +396,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(applied.manifest.automate.workflowsSaved, V3_AUTOMATE_RULES.length);
     assert.equal(applied.manifest.automate.rulesSaved, V3_AUTOMATE_RULES.length);
     assert.equal(applied.manifest.operations.savedObjectSets.created, 15);
-    assert.equal(applied.manifest.operations.objectViews.saved, 30);
+    assert.equal(applied.manifest.operations.objectViews.saved, 31);
     assert.equal(applied.manifest.operations.semanticSearchIndexes.configured, 5);
     assert.equal(applied.manifest.operations.editPolicies.configured, 1);
     assert.equal(applied.manifest.operations.editPolicies.propertyPoliciesSupported, true);
@@ -429,7 +429,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(rerun.operations.savedObjectSets.created, 0);
     assert.equal(rerun.operations.savedObjectSets.unchanged, 15);
     assert.equal(rerun.operations.objectViews.saved, 0);
-    assert.equal(rerun.operations.objectViews.unchanged, 30);
+    assert.equal(rerun.operations.objectViews.unchanged, 31);
     assert.equal(rerun.operations.semanticSearchIndexes.configured, 0);
     assert.equal(rerun.operations.semanticSearchIndexes.unchanged, 5);
     assert.equal(rerun.verification.ok, true);
@@ -2083,5 +2083,276 @@ test('MondayV3 P2 R28 Factor Assets & Lineage: Isolated Docker E2E proof, immuta
   } finally {
     p2Env.reset({ quiet: true });
     rmSync(p2Backups, { recursive: true, force: true });
+  }
+});
+
+test('MondayV3 AlphaPilot HistoricalDataSource & Offline-Deterministic Governed Backfill E2E: RBAC single-writer, zero Bybit substitution, whole-partition boundary gate, conflict preservation, idempotency, and PIT invariance', { timeout: 360_000 }, async () => {
+  const {
+    ALPHAPILOT_SOURCE_ID,
+    buildAlphaPilotBoundaryProjection,
+    buildAlphaPilotHistoricalSourceRegistration,
+    consumeHistoricalSeriesWithBackfill,
+  } = await import('../../research-pipeline/v3-rsi/alphapilot-catalog.mjs');
+
+  const apBackups = mkdtempSync(join(tmpdir(), 'monday-v3-apilot-e2e-backups-'));
+  const apTmpStage = mkdtempSync(join(tmpdir(), 'monday-v3-apilot-e2e-stage-'));
+  const apEnv = environment('monday-foundry-v3-apilot-e2e', 3490, { backups: apBackups });
+
+  try {
+    // Generate synthetic offline 2026-07 Parquet fixture strictly in /tmp (zero live network!)
+    const fixtureParquetPath = join(apTmpStage, 'synthetic_kline_1h_binance_2026-07.parquet');
+    execFileSync('python3', [
+      '-B', '-c',
+      `
+import datetime as dt, pyarrow as pa, pyarrow.parquet as pq
+rows = [
+    {"datetime": dt.datetime(2026, 7, 10, 0, 0, 0), "coin": "BTC", "open": 58600.0, "high": 58720.0, "low": 58400.0, "close": 58548.7, "volume": 1000.0, "trade_count": 500, "vwap": 58550.0, "taker_buy_volume": 480.0},
+    {"datetime": dt.datetime(2026, 7, 10, 1, 0, 0), "coin": "BTC", "open": 58548.7, "high": 58800.0, "low": 58500.0, "close": 58741.7, "volume": 1200.0, "trade_count": 600, "vwap": 58680.0, "taker_buy_volume": 610.0},
+    {"datetime": dt.datetime(2026, 7, 10, 2, 0, 0), "coin": "BTC", "open": 58741.7, "high": 58910.0, "low": 58650.0, "close": 58830.0, "volume": 950.0, "trade_count": 430, "vwap": 58795.0, "taker_buy_volume": 470.0},
+    {"datetime": dt.datetime(2026, 7, 10, 3, 0, 0), "coin": "BTC", "open": 58830.0, "high": 58000.0, "low": 57900.0, "close": 58100.0, "volume": 800.0, "trade_count": 300, "vwap": 58100.0, "taker_buy_volume": 400.0},
+]
+schema = pa.schema([
+    ("datetime", pa.timestamp("us")), ("coin", pa.large_string()),
+    ("open", pa.float64()), ("high", pa.float64()), ("low", pa.float64()), ("close", pa.float64()),
+    ("volume", pa.float64()), ("trade_count", pa.int64()), ("vwap", pa.float64()), ("taker_buy_volume", pa.float64()),
+])
+pq.write_table(pa.Table.from_pylist(rows, schema=schema), ${JSON.stringify(fixtureParquetPath)})
+`,
+    ], { env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } });
+
+    apEnv.reset({ quiet: true });
+    await apEnv.up({ quiet: true, solution: 'solution-v3/package' });
+
+    const [opClient, resClient, evalClient, riskClient, mktClient] = await Promise.all([
+      'operator', 'research-agent', 'independent-evaluator', 'portfolio-risk-agent', 'market-intelligence-agent',
+    ].map(async (role) => unifiedClient({
+      baseUrl: apEnv.base,
+      token: await apEnv.token(role),
+      organization: 'monday',
+      ontology: 'MondayV3',
+    })));
+
+    const T_REG = '2026-12-26T02:00:00.000Z';
+    const T_RCPT = '2026-12-26T02:30:00.000Z';
+    const T_AFTER = '2026-12-26T03:00:00.000Z';
+
+    // 1. Register ProtectedWindowBoundary + SEALED_HOLDOUT split (proves MAC zero-taint alongside restricted rows!)
+    const boundaryPayload = buildAlphaPilotBoundaryProjection({
+      restrictedRefIds: ['gov:split:apilot-e2e-sealed'],
+    });
+    await evalClient.apply('RegisterProtectedWindowBoundary', boundaryPayload.actionInput);
+    await resClient.apply('CreateStudy', {
+      studyId: 'gov:study:apilot-e2e-holdout-anchor',
+      title: 'AlphaPilot E2E Holdout Anchor Study',
+      owner: 'research-agent',
+      paradigm: 'trend_alpha',
+      hypothesisAxis: 'data_readiness',
+      researchAllocationMode: 'manual',
+      problem: 'Anchor sealed split to verify zero MAC taint in HistoricalDataSource actions and queries.',
+      targetMetric: 'net_sharpe',
+      targetThreshold: 1.0,
+      datasetFamily: boundaryPayload.actionInput.datasetFamily,
+      knownAt: T_REG,
+    });
+    await evalClient.apply('RegisterValidationSplit', {
+      splitId: 'gov:split:apilot-e2e-sealed',
+      title: 'AlphaPilot E2E Sealed Holdout Split',
+      studyRef: 'gov:study:apilot-e2e-holdout-anchor',
+      datasetFamily: boundaryPayload.actionInput.datasetFamily,
+      role: 'sealed_holdout',
+      frozen: true,
+      rangeFrom: '2026-12-08T00:00:00.000Z',
+      rangeTo: '2026-12-15T04:00:00.000Z',
+      dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
+      markings: ['SEALED_HOLDOUT'],
+      knownAt: T_REG,
+    });
+
+    // 2. Single-writer RBAC: non-operator principals MUST receive 403 Forbidden on RegisterHistoricalDataSource!
+    const regInput = buildAlphaPilotHistoricalSourceRegistration({
+      createdAt: T_REG,
+      knownAt: T_REG,
+    });
+    for (const [label, unauthorizedClient] of [
+      ['research-agent', resClient],
+      ['independent-evaluator', evalClient],
+      ['portfolio-risk-agent', riskClient],
+      ['market-intelligence-agent', mktClient],
+    ]) {
+      await assert.rejects(
+        unauthorizedClient.apply('RegisterHistoricalDataSource', regInput),
+        (err) => err.status === 403,
+        `${label} must be rejected 403 on RegisterHistoricalDataSource`,
+      );
+    }
+    // Reject registering Bybit under alphapilot (409 guard rejection)
+    await assert.rejects(
+      opClient.apply('RegisterHistoricalDataSource', {
+        ...regInput,
+        supportedVenues: ['binance', 'bybit'],
+        excludedVenues: [],
+      }),
+      (err) => err.status === 409,
+      'Must reject registering Bybit under AlphaPilot fail-closed (409)',
+    );
+
+    // Operator registers AlphaPilot cleanly (even while holding SEALED_HOLDOUT clearance -> zero MAC taint!)
+    await opClient.apply('RegisterHistoricalDataSource', regInput);
+    const createdObj = (await resClient.query({ type: 'HistoricalDataSource', where: { sourceId: ALPHAPILOT_SOURCE_ID } })).items[0];
+    assert.equal(createdObj.revision, 1);
+
+    // Idempotent re-registration -> 0 revision drift!
+    await opClient.apply('RegisterHistoricalDataSource', regInput);
+    const afterIdemReg = (await resClient.query({ type: 'HistoricalDataSource', where: { sourceId: ALPHAPILOT_SOURCE_ID } })).items[0];
+    assert.equal(afterIdemReg.revision, 1);
+
+    // Market-intelligence-agent lacks Research domain read -> 403 on QueryHistoricalDataSources!
+    await assert.rejects(
+      mktClient.call('QueryHistoricalDataSources', { asOf: T_REG, venue: 'binance' }),
+      (err) => err.status === 403,
+    );
+
+    const baselinePitQuery = await resClient.call('QueryHistoricalDataSources', {
+      asOf: T_REG,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+    });
+    assert.equal(baselinePitQuery.matchingCount, 1);
+    const baselinePitRawJson = JSON.stringify(baselinePitQuery);
+
+    // 3. Offline-deterministic real research consumer backfill (2026-07 synthetic fixture in /tmp)
+    const authoritativeBars = [
+      {
+        timestampUtc: '2026-07-10T00:00:00.000Z',
+        coin: 'BTC',
+        open: 58600.0,
+        high: 58720.0,
+        low: 58400.0,
+        close: 58500.0, // Intentional conflict vs 58548.7 -> must be preserved!
+        volume: 1000.0,
+        provenance: 'authoritative',
+      },
+    ];
+    const fixtureMap = {
+      'https://data.alphapilot.tech/kline/1h/binance/2026-07.parquet': fixtureParquetPath,
+    };
+
+    const bfRun1 = await consumeHistoricalSeriesWithBackfill({
+      researchClient: resClient,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+      seriesKind: 'kline',
+      rangeStartUtc: '2026-07-10T00:00:00.000Z',
+      rangeEndUtc: '2026-07-10T05:00:00.000Z',
+      asOf: T_REG,
+      authoritativeRows: authoritativeBars,
+      stagingDir: join(apTmpStage, 'run'),
+      simulatedGap: true,
+      localFixtureUriMap: fixtureMap,
+      offlineOnly: true,
+      useDiskPartitionCache: true,
+      recordedAt: T_RCPT,
+    });
+    assert.equal(bfRun1.ok, true);
+    assert.equal(bfRun1.simulatedGap, true);
+    assert.equal(bfRun1.httpRequestsSent, 1);
+    assert.equal(bfRun1.filledSlotCount, 2); // 01:00 and 02:00 filled; 03:00 quarantined anomaly; 04:00 missing -> remainingGaps=[03:00..05:00]
+    assert.equal(bfRun1.conflictCount, 1);
+    assert.equal(bfRun1.preservedAuthoritativeCount, 1);
+    assert.equal(bfRun1.mergedRows[0].close, 58500.0, 'Authoritative value must NEVER be overwritten');
+    assert.deepEqual(bfRun1.remainingGaps, [{ startUtc: '2026-07-10T03:00:00.000Z', endUtc: '2026-07-10T05:00:00.000Z', missingSlots: 2 }]);
+    assert.equal(bfRun1.ontologySourceRevisionAfter, 2);
+    assert.equal(bfRun1.ontologyCatalogReadback.backfillReceiptCount, 1);
+
+    // Unauthorized role (portfolio-risk-agent) attempting RecordHistoricalBackfillReceipt -> 403!
+    await assert.rejects(
+      riskClient.apply('RecordHistoricalBackfillReceipt', {
+        ...bfRun1.ontologyReceiptInputs[0],
+        recordedAt: T_RCPT,
+      }),
+      (err) => err.status === 403,
+    );
+
+    // 4. Idempotent re-run: 0 HTTP requests, identical stagedOutputSha256, 0 ontology revision drift (revision stays 2)!
+    const bfRun2 = await consumeHistoricalSeriesWithBackfill({
+      researchClient: resClient,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+      seriesKind: 'kline',
+      rangeStartUtc: '2026-07-10T00:00:00.000Z',
+      rangeEndUtc: '2026-07-10T05:00:00.000Z',
+      asOf: T_AFTER,
+      authoritativeRows: authoritativeBars,
+      stagingDir: join(apTmpStage, 'run'),
+      simulatedGap: true,
+      localFixtureUriMap: fixtureMap,
+      offlineOnly: true,
+      useDiskPartitionCache: true,
+      recordedAt: T_RCPT,
+    });
+    assert.equal(bfRun2.ok, true);
+    assert.equal(bfRun2.httpRequestsSent, 0);
+    assert.equal(bfRun2.stagedOutputSha256, bfRun1.stagedOutputSha256);
+    assert.equal(bfRun2.ontologySourceRevisionAfter, 2, 'Idempotent backfill re-run must cause 0 ontology revision drift');
+
+    // 5. Unsupported venue (`bybit`) & protected/purge-adjacent partitions (`2026-08`, `2026-09`, `2026-12`) -> fail closed with 0 HTTP requests!
+    const bybitRes = await consumeHistoricalSeriesWithBackfill({
+      researchClient: resClient,
+      venue: 'bybit',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+      rangeStartUtc: '2026-07-10T00:00:00.000Z',
+      rangeEndUtc: '2026-07-10T04:00:00.000Z',
+      asOf: T_AFTER,
+      stagingDir: join(apTmpStage, 'bybit'),
+      offlineOnly: true,
+    });
+    assert.equal(bybitRes.ok, false);
+    assert.equal(bybitRes.errorCode, 'unsupported_venue_no_cross_market_substitution');
+    assert.equal(bybitRes.crossMarketSubstitutionAllowed, false);
+    assert.equal(bybitRes.httpRequestsSent, 0);
+
+    for (const [sIso, eIso] of [
+      ['2026-08-15T00:00:00.000Z', '2026-08-15T04:00:00.000Z'],
+      ['2026-09-15T00:00:00.000Z', '2026-09-15T04:00:00.000Z'],
+      ['2026-12-10T00:00:00.000Z', '2026-12-10T04:00:00.000Z'],
+    ]) {
+      const blockedRes = await consumeHistoricalSeriesWithBackfill({
+        researchClient: resClient,
+        venue: 'binance',
+        symbol: 'BTCUSDT',
+        granularity: '1h',
+        rangeStartUtc: sIso,
+        rangeEndUtc: eIso,
+        asOf: T_AFTER,
+        stagingDir: join(apTmpStage, 'blocked'),
+        offlineOnly: true,
+      });
+      assert.equal(blockedRes.ok, false);
+      assert.equal(blockedRes.httpRequestsSent, 0);
+    }
+
+    // 6. PIT `asOf` time-travel at T_REG remains bit-for-bit identical for BOTH research-agent and operator!
+    const pitCheckRes = await resClient.call('QueryHistoricalDataSources', {
+      asOf: T_REG,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+    });
+    const pitCheckOp = await opClient.call('QueryHistoricalDataSources', {
+      asOf: T_REG,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+    });
+    assert.equal(JSON.stringify(pitCheckRes), baselinePitRawJson);
+    assert.equal(JSON.stringify(pitCheckOp), baselinePitRawJson);
+  } finally {
+    apEnv.reset({ quiet: true });
+    rmSync(apBackups, { recursive: true, force: true });
+    rmSync(apTmpStage, { recursive: true, force: true });
   }
 });

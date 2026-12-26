@@ -8891,4 +8891,299 @@ export const queries = {
     }
     return result;
   }),
+
+  QueryHistoricalDataSources: scenarioSafe(async (input = {}, context = {}) => {
+    const { objects } = context ?? {};
+    // 0. Enforce Research-domain read RBAC fail-closed (403 PermissionDenied for principals lacking view_objects on HistoricalDataSource)
+    if (objects?.access?.read && objects?.model) {
+      objects.access.read(objects.model, 'HistoricalDataSource');
+    }
+    const {
+      asOf = null,
+      sourceId = null,
+      sourceSlug = null,
+      venue = null,
+      symbol = null,
+      granularity = null,
+      seriesKind = null,
+      datasetFamily = null,
+      includeBackfillReceipts = true,
+    } = input ?? {};
+
+    // 1. Strict PIT asOf requirement (rejects missing, null, empty, date-only, or malformed timestamps fail-closed)
+    if (typeof asOf !== 'string' || !asOf.trim()) {
+      throw new Error('Fail-closed: QueryHistoricalDataSources requires a valid ISO-8601 UTC asOf timestamp');
+    }
+    const asOfMs = parseStrictIsoMsKnowledgeQuery(asOf);
+    if (!Number.isFinite(asOfMs)) {
+      throw new Error('Fail-closed: QueryHistoricalDataSources requires a valid ISO-8601 UTC asOf timestamp');
+    }
+    const asOfNormalized = new Date(asOfMs).toISOString();
+
+    const UNMARKED_SQL_FILTER_HIST_QUERY = {
+      op: 'all',
+      predicates: [
+        { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'SEALED_HOLDOUT' } },
+        { op: 'not', predicate: { op: 'contains', property: 'markings', value: 'FOLD_VALIDATION' } },
+      ],
+    };
+
+    const reqSourceId = typeof sourceId === 'string' && sourceId.trim() ? sourceId.trim() : null;
+    const reqSlug = typeof sourceSlug === 'string' && sourceSlug.trim() ? sourceSlug.trim().toLowerCase() : null;
+    const reqVenue = typeof venue === 'string' && venue.trim() ? venue.trim().toLowerCase() : null;
+    const reqGranularity = typeof granularity === 'string' && granularity.trim() ? granularity.trim().toLowerCase() : null;
+    const reqSeriesKind = typeof seriesKind === 'string' && seriesKind.trim() ? seriesKind.trim().toLowerCase() : null;
+    const reqFamily = typeof datasetFamily === 'string' && datasetFamily.trim() ? datasetFamily.trim() : null;
+    const reqSymbolRaw = typeof symbol === 'string' && symbol.trim() ? symbol.trim().toUpperCase() : null;
+
+    // Normalize queried symbol (e.g., BTCUSDT / BTC-USDT-PERP / BTC -> candidate coins ['BTC', 'BTCUSDT'])
+    // without EVER substituting across venues!
+    const buildSymbolCandidatesHistQuery = (rawSym, quoteAsset) => {
+      if (!rawSym) return [];
+      const cands = new Set([rawSym]);
+      const dashParts = rawSym.split('-');
+      if (dashParts.length >= 2 && dashParts[0]) cands.add(dashParts[0]);
+      const quotes = [quoteAsset ? String(quoteAsset).toUpperCase() : null, 'USDT', 'USDC', 'USD'].filter(Boolean);
+      for (const q of quotes) {
+        if (rawSym.endsWith(q) && rawSym.length > q.length) {
+          cands.add(rawSym.slice(0, -q.length));
+        }
+      }
+      return [...cands];
+    };
+
+    // 2. Wall-clock dynamic boundary validation on unmarked ValidationSplit rows ONLY (ZERO MAC taint!)
+    const [rawSources, unmarkedSplits] = await Promise.all([
+      queryAll(objects, { type: 'HistoricalDataSource' }),
+      queryAll(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_HIST_QUERY }),
+    ]);
+
+    const boundaryState = evaluateWallClockBoundaryStateQuery(unmarkedSplits, {
+      datasetFamily: reqFamily,
+      wallNowMs: Date.now(),
+      requireActiveWhenUnscoped: true,
+    });
+
+    if (boundaryState.globalBoundaryUnavailable) {
+      const failReason = boundaryState.hasCorruptedBoundaryProjection
+        ? 'corrupted_boundary_projection'
+        : (boundaryState.queriedFamilyBoundaryBroken
+          ? 'missing_or_expired_family_boundary_projection'
+          : 'no_active_boundary_projection');
+      return {
+        asOf: asOfNormalized,
+        filters: {
+          sourceId: reqSourceId,
+          sourceSlug: reqSlug,
+          venue: reqVenue,
+          symbol: reqSymbolRaw,
+          granularity: reqGranularity,
+          seriesKind: reqSeriesKind,
+          datasetFamily: reqFamily,
+        },
+        boundaryGate: {
+          ok: false,
+          failClosed: true,
+          reason: failReason,
+        },
+        matchingCount: 0,
+        sources: [],
+        unsupportedVenueRejections: [],
+        governanceOnly: true,
+      };
+    }
+
+    const matchingSources = [];
+    const unsupportedVenueRejections = [];
+
+    for (const row of rawSources) {
+      const sp = row?.properties ?? {};
+      const sid = row?.ref?.id ?? sp.sourceId ?? '';
+      if (!sid || sp.status !== 'active') continue;
+      if (reqSourceId && sid !== reqSourceId) continue;
+      const slugVal = typeof sp.sourceSlug === 'string' ? sp.sourceSlug.trim().toLowerCase() : '';
+      if (reqSlug && slugVal !== reqSlug) continue;
+      const srcFamily = typeof sp.datasetFamily === 'string' && sp.datasetFamily.trim() ? sp.datasetFamily.trim() : '';
+      if (!srcFamily || (reqFamily && srcFamily !== reqFamily)) continue;
+
+      // Enforce active unexpired wall-clock boundary projection for this source's datasetFamily
+      if (!boundaryState.isFamilyBoundaryOk(srcFamily)) continue;
+
+      // Strict PIT cutoff: createdAt AND knownAt must be valid ISO-8601 UTC and <= asOfMs!
+      const createdMs = parseStrictIsoMsKnowledgeQuery(sp.createdAt);
+      const knownMs = parseStrictIsoMsKnowledgeQuery(sp.knownAt);
+      if (!Number.isFinite(createdMs) || !Number.isFinite(knownMs)) continue;
+      if (createdMs > asOfMs || knownMs > asOfMs) continue;
+
+      // Leakage & restricted-digest scan
+      const textBlob = [
+        sid, sp.title, sp.sourceSlug, sp.providerName, sp.indexUrl,
+        sp.supportedSeriesJson, sp.partitioningSpecJson, sp.knownIssuesJson,
+      ].filter(Boolean).join('\n');
+      if (SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(textBlob) || CONTAMINATED_REFS_RE_QUERY.test(textBlob)) continue;
+      if (textReferencesRestrictedDigest(textBlob, boundaryState.boundaryRestrictedDigests)) continue;
+
+      const supportedVenues = (sp.supportedVenues ?? []).map((v) => String(v).trim().toLowerCase()).filter(Boolean);
+      const excludedVenues = (sp.excludedVenues ?? []).map((v) => String(v).trim().toLowerCase()).filter(Boolean);
+      const supportedVenueSet = new Set(supportedVenues);
+      const excludedVenueSet = new Set(excludedVenues);
+
+      // Hard Redline #1: Explicit unsupported-venue fail-closed rejection (ZERO cross-market substitution!)
+      if (reqVenue && (!supportedVenueSet.has(reqVenue) || excludedVenueSet.has(reqVenue))) {
+        unsupportedVenueRejections.push({
+          sourceId: sid,
+          sourceSlug: slugVal,
+          requestedVenue: reqVenue,
+          explicitlyExcluded: excludedVenueSet.has(reqVenue) || (slugVal === 'alphapilot' && reqVenue === 'bybit'),
+          supportedVenues,
+          crossMarketSubstitutionAllowed: false,
+          reason: 'unsupported_venue_no_cross_market_substitution',
+        });
+        continue;
+      }
+
+      const supportedGranularities = (sp.supportedGranularities ?? []).map((g) => String(g).trim().toLowerCase()).filter(Boolean);
+      if (reqGranularity && !supportedGranularities.includes(reqGranularity)) continue;
+
+      let parsedSeries = [];
+      let parsedPartitioning = {};
+      let parsedKnownIssues = [];
+      let parsedReceipts = [];
+      try {
+        parsedSeries = JSON.parse(sp.supportedSeriesJson ?? '[]');
+        parsedPartitioning = JSON.parse(sp.partitioningSpecJson ?? '{}');
+        parsedKnownIssues = JSON.parse(sp.knownIssuesJson ?? '[]');
+        parsedReceipts = JSON.parse(sp.backfillReceiptsJson ?? '[]');
+      } catch {
+        continue;
+      }
+      if (!Array.isArray(parsedSeries) || !Array.isArray(parsedKnownIssues)) continue;
+
+      // Filter matching series by venue, granularity, seriesKind, and symbol
+      const filteredSeries = parsedSeries.filter((s) => {
+        const sVenue = String(s?.venue ?? '').trim().toLowerCase();
+        const sGran = String(s?.granularity ?? '').trim().toLowerCase();
+        const sPath = String(s?.seriesPath ?? '').trim();
+        const sKind = String(s?.seriesKind ?? sPath.split('/')[0] ?? '').trim().toLowerCase();
+        if (!supportedVenueSet.has(sVenue) || excludedVenueSet.has(sVenue)) return false;
+        if (reqVenue && sVenue !== reqVenue) return false;
+        if (reqGranularity && sGran !== reqGranularity) return false;
+        if (reqSeriesKind && sKind !== reqSeriesKind) return false;
+        if (reqSymbolRaw) {
+          const symCands = buildSymbolCandidatesHistQuery(reqSymbolRaw, s?.quote);
+          const symbolSet = Array.isArray(s?.symbols)
+            ? new Set(s.symbols.map((x) => String(x).toUpperCase()))
+            : (Array.isArray(s?.sampleSymbols) ? new Set(s.sampleSymbols.map((x) => String(x).toUpperCase())) : null);
+          if (symbolSet && symbolSet.size > 0 && !symCands.some((c) => symbolSet.has(c))) {
+            return false;
+          }
+        }
+        return true;
+      });
+      if (filteredSeries.length === 0) continue;
+
+      // Filter backfill receipts strictly by PIT `recordedAt <= asOfMs` AND requested filters
+      const visibleReceipts = (Array.isArray(parsedReceipts) ? parsedReceipts : [])
+        .filter((r) => {
+          const recMs = parseStrictIsoMsKnowledgeQuery(r?.recordedAt);
+          if (!Number.isFinite(recMs) || recMs > asOfMs) return false;
+          const rBlob = JSON.stringify(r);
+          if (SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(rBlob) || CONTAMINATED_REFS_RE_QUERY.test(rBlob)) return false;
+          if (textReferencesRestrictedDigest(rBlob, boundaryState.boundaryRestrictedDigests)) return false;
+          if (reqVenue && String(r?.venue ?? '').toLowerCase() !== reqVenue) return false;
+          if (reqGranularity && String(r?.granularity ?? '').toLowerCase() !== reqGranularity) return false;
+          if (reqSymbolRaw) {
+            const rSym = String(r?.symbol ?? '').toUpperCase();
+            const symCands = buildSymbolCandidatesHistQuery(reqSymbolRaw, null);
+            if (!symCands.includes(rSym)) return false;
+          }
+          return true;
+        })
+        .sort((a, b) => String(a.recordedAt).localeCompare(String(b.recordedAt), 'en') || String(a.receiptId).localeCompare(String(b.receiptId), 'en'));
+
+      // Filter known issues relevant to the matched series/venue (plus global caveats)
+      const matchedPaths = new Set(filteredSeries.map((s) => s.seriesPath));
+      const relevantIssues = parsedKnownIssues.filter((iss) => {
+        const scopeStr = String(iss?.scope ?? '').toLowerCase();
+        if (scopeStr === 'all' || scopeStr === 'global') return true;
+        if (reqVenue && scopeStr.includes(reqVenue)) return true;
+        for (const p of matchedPaths) {
+          if (scopeStr.includes(String(p).toLowerCase())) return true;
+        }
+        return !reqVenue && !reqSeriesKind;
+      });
+
+      const familyBoundary = resolveDatasetBoundaryProjection(srcFamily, unmarkedSplits, { nowMs: Date.now() });
+
+      matchingSources.push({
+        sourceId: sid,
+        title: sp.title,
+        sourceSlug: slugVal,
+        providerName: sp.providerName,
+        status: sp.status,
+        indexUrl: sp.indexUrl,
+        docsUrl: sp.docsUrl ?? null,
+        repositoryUrl: sp.repositoryUrl ?? null,
+        indexSha256: sp.indexSha256,
+        changelogRevision: sp.changelogRevision,
+        datasetFamily: srcFamily,
+        supportedVenues,
+        excludedVenues,
+        crossMarketSubstitutionAllowed: false,
+        supportedGranularities,
+        coverageStartUtc: sp.coverageStartUtc,
+        coverageEndUtc: sp.coverageEndUtc,
+        upstreamUpdatedAt: sp.upstreamUpdatedAt,
+        licenseSpdx: sp.licenseSpdx,
+        attributionTerms: sp.attributionTerms,
+        partitioningSpec: parsedPartitioning,
+        matchingSeriesCount: filteredSeries.length,
+        matchingSeries: filteredSeries,
+        knownIssueCount: relevantIssues.length,
+        knownIssues: relevantIssues,
+        protectedBoundarySummary: {
+          datasetFamily: srcFamily,
+          ok: familyBoundary.ok,
+          protectedWindowCount: familyBoundary.windows.length,
+          protectedWindows: familyBoundary.windows.map((w) => ({
+            windowId: w.windowId,
+            role: w.role,
+            rangeFrom: w.rangeFrom,
+            rangeTo: w.rangeTo,
+            purgeGapSeconds: w.purgeGapSeconds,
+          })),
+        },
+        backfillReceiptCount: visibleReceipts.length,
+        ...(includeBackfillReceipts ? { backfillReceipts: visibleReceipts } : {}),
+        createdAt: new Date(createdMs).toISOString(),
+        knownAt: new Date(knownMs).toISOString(),
+        sourceSystem: sp.sourceSystem,
+      });
+    }
+
+    matchingSources.sort((a, b) => a.sourceId.localeCompare(b.sourceId, 'en'));
+    unsupportedVenueRejections.sort((a, b) => a.sourceId.localeCompare(b.sourceId, 'en'));
+
+    return {
+      asOf: asOfNormalized,
+      filters: {
+        sourceId: reqSourceId,
+        sourceSlug: reqSlug,
+        venue: reqVenue,
+        symbol: reqSymbolRaw,
+        granularity: reqGranularity,
+        seriesKind: reqSeriesKind,
+        datasetFamily: reqFamily,
+      },
+      boundaryGate: {
+        ok: true,
+        failClosed: false,
+        reason: null,
+      },
+      matchingCount: matchingSources.length,
+      sources: matchingSources,
+      unsupportedVenueRejections,
+      governanceOnly: true,
+    };
+  }),
 };

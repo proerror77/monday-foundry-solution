@@ -1,0 +1,602 @@
+"""Offline deterministic unit tests for AlphaPilot historical gap detection,
+partition-level ProtectedWindowBoundary safety gate, zero Bybit substitution,
+non-overwriting authoritative conflict preservation, anomaly quarantine,
+repo-path staging protection, and idempotent re-run invariance.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import io
+import json
+import math
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any, Dict, List
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from alphapilot_backfill import (
+    BOUNDARY_PROJECTION_VERSION,
+    BackfillGateError,
+    canonical_json,
+    compute_partition_time_bounds,
+    detect_gaps,
+    run_on_demand_backfill,
+    sha256_hex_bytes,
+    sha256_hex_str,
+)
+
+
+def make_test_boundary_projection(
+    dataset_family: str = "monday.alphapilot_historical.v1",
+    protected_windows: List[Dict[str, Any]] | None = None,
+    producer: str = "independent-evaluator",
+    completeness: str = "complete",
+    generated_at: str = "2026-12-25T00:00:00.000Z",
+    expires_at: str = "2027-01-25T00:00:00.000Z",
+    tamper_digest: bool = False,
+) -> Dict[str, Any]:
+    if protected_windows is None:
+        protected_windows = [
+            {
+                "windowId": "src:split:r28-blind-oos-sep-nov",
+                "role": "validation",
+                "rangeFrom": "2026-09-01T00:00:00.000Z",
+                "rangeTo": "2026-12-01T00:00:00.000Z",
+                "purgeGapSeconds": 86400,
+            },
+            {
+                "windowId": "src:split:r31-sealed-holdout-dec08-15",
+                "role": "sealed_holdout",
+                "rangeFrom": "2026-12-08T00:00:00.000Z",
+                "rangeTo": "2026-12-15T04:00:00.000Z",
+                "purgeGapSeconds": 86400,
+            },
+        ]
+    digest = sha256_hex_str(canonical_json({
+        "boundaryAuthorityProducer": producer,
+        "boundaryCompleteness": completeness,
+        "boundaryExpiresAt": expires_at,
+        "boundaryGeneratedAt": generated_at,
+        "boundaryProjectionVersion": BOUNDARY_PROJECTION_VERSION,
+        "datasetFamily": dataset_family,
+        "protectedWindowCount": len(protected_windows),
+        "protectedWindows": protected_windows,
+        "restrictedRefDigests": [],
+    }))
+    if tamper_digest:
+        digest = "0" * 64
+    return {
+        "splitId": f"gov:boundary:{dataset_family}",
+        "role": "boundary_projection",
+        "datasetFamily": dataset_family,
+        "boundaryProjectionVersion": BOUNDARY_PROJECTION_VERSION,
+        "boundaryAuthorityProducer": producer,
+        "boundaryCompleteness": completeness,
+        "boundaryGeneratedAt": generated_at,
+        "boundaryExpiresAt": expires_at,
+        "protectedWindowCount": len(protected_windows),
+        "protectedWindowsJson": json.dumps(protected_windows),
+        "restrictedRefDigestsJson": "[]",
+        "boundaryIntegrityDigest": digest,
+        "dataClassification": {"sensitivity": "INTERNAL", "compartments": []},
+        "markings": [],
+    }
+
+
+def make_test_catalog_source(dataset_family: str = "monday.alphapilot_historical.v1") -> Dict[str, Any]:
+    periods = [f"{yr:04d}-{mo:02d}" for yr in range(2020, 2027) for mo in range(1, 13)]
+    return {
+        "sourceId": "gov:hist-src:alphapilot",
+        "sourceSlug": "alphapilot",
+        "indexUrl": "https://data.alphapilot.tech/index.json",
+        "indexSha256": "6e723643a831265905ed0dc9e3b839babbf0d213a097fe92d5dbd1039668ff3e",
+        "changelogRevision": "2026-12-26",
+        "datasetFamily": dataset_family,
+        "supportedVenues": ["binance", "crypto", "hyperliquid", "hyperliquid-spot"],
+        "excludedVenues": ["bybit"],
+        "supportedGranularities": ["1h", "1d"],
+        "matchingSeries": [
+            {
+                "seriesPath": "kline/1h/binance",
+                "seriesKind": "kline",
+                "venue": "binance",
+                "quote": "USDT",
+                "granularity": "1h",
+                "partitionUnit": "month",
+                "periods": periods,
+                "urlTemplate": "https://data.alphapilot.tech/kline/1h/binance/{period}.parquet",
+                "symbols": ["BTC", "ETH", "1000PEPE"],
+            },
+            {
+                "seriesPath": "kline/1d/binance",
+                "seriesKind": "kline",
+                "venue": "binance",
+                "quote": "USDT",
+                "granularity": "1d",
+                "partitionUnit": "year",
+                "periods": ["2020", "2021", "2022", "2023", "2024", "2025", "2026"],
+                "urlTemplate": "https://data.alphapilot.tech/kline/1d/binance/{period}.parquet",
+                "symbols": ["BTC", "ETH"],
+            },
+            {
+                "seriesPath": "splits/us",
+                "seriesKind": "splits",
+                "venue": "crypto",
+                "quote": "USD",
+                "granularity": "1d",
+                "partitionUnit": "none",
+                "periods": [],
+                "urlTemplate": "https://data.alphapilot.tech/splits/us.parquet",
+                "symbols": ["BTC"],
+            },
+        ],
+    }
+
+
+def build_parquet_bytes(rows: List[Dict[str, Any]]) -> bytes:
+    table = pa.Table.from_pylist(
+        rows,
+        schema=pa.schema([
+            ("datetime", pa.timestamp("us")),
+            ("coin", pa.large_string()),
+            ("open", pa.float64()),
+            ("high", pa.float64()),
+            ("low", pa.float64()),
+            ("close", pa.float64()),
+            ("volume", pa.float64()),
+            ("trade_count", pa.int64()),
+            ("vwap", pa.float64()),
+            ("taker_buy_volume", pa.float64()),
+        ]),
+    )
+    buf = io.BytesIO()
+    pq.write_table(table, buf)
+    return buf.getvalue()
+
+
+class TestAlphaPilotBackfill(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp_obj = tempfile.TemporaryDirectory(prefix="test-alphapilot-bf-")
+        self.staging_dir = Path(self.tmp_obj.name)
+        self.catalog = make_test_catalog_source()
+        self.boundary = make_test_boundary_projection()
+        self.now_ms = int(dt.datetime(2026, 12, 26, 3, 0, 0, tzinfo=dt.timezone.utc).timestamp() * 1000)
+
+    def tearDown(self) -> None:
+        self.tmp_obj.cleanup()
+
+    def test_empty_gaps_performs_zero_http_requests(self) -> None:
+        auth = [
+            {"timestampUtc": "2026-07-10T00:00:00.000Z", "coin": "BTC", "open": 58000.0, "high": 58100.0, "low": 57900.0, "close": 58050.0, "volume": 100.0},
+            {"timestampUtc": "2026-07-10T01:00:00.000Z", "coin": "BTC", "open": 58050.0, "high": 58200.0, "low": 58000.0, "close": 58150.0, "volume": 120.0},
+        ]
+        called = 0
+
+        def fail_if_called(url: str) -> bytes:
+            nonlocal called
+            called += 1
+            raise AssertionError(f"Unexpected HTTP call to {url}")
+
+        res = run_on_demand_backfill(
+            authoritative_rows=auth,
+            catalog_source=self.catalog,
+            boundary_projection=self.boundary,
+            venue="binance",
+            symbol="BTCUSDT",
+            granularity="1h",
+            range_start_utc="2026-07-10T00:00:00.000Z",
+            range_end_utc="2026-07-10T02:00:00.000Z",
+            staging_dir=self.staging_dir,
+            http_fetcher=fail_if_called,
+            now_ms=self.now_ms,
+        )
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["noopNoGaps"])
+        self.assertEqual(res["httpRequestsSent"], 0)
+        self.assertEqual(called, 0)
+
+    def test_bybit_rejected_fail_closed_with_zero_http_requests_no_substitution(self) -> None:
+        called = 0
+
+        def fail_if_called(url: str) -> bytes:
+            nonlocal called
+            called += 1
+            raise AssertionError(f"Must never issue HTTP request for Bybit: {url}")
+
+        res = run_on_demand_backfill(
+            authoritative_rows=[],
+            catalog_source=self.catalog,
+            boundary_projection=self.boundary,
+            venue="bybit",
+            symbol="BTCUSDT",
+            granularity="1h",
+            range_start_utc="2026-07-10T00:00:00.000Z",
+            range_end_utc="2026-07-10T04:00:00.000Z",
+            staging_dir=self.staging_dir,
+            http_fetcher=fail_if_called,
+            now_ms=self.now_ms,
+        )
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["errorCode"], "unsupported_venue_no_cross_market_substitution")
+        self.assertEqual(res["httpRequestsSent"], 0)
+        self.assertEqual(called, 0)
+        self.assertFalse(res["errorDetails"]["crossMarketSubstitutionAllowed"])
+
+    def test_protected_mixed_unknown_and_broken_boundary_partitions_send_zero_http_requests(self) -> None:
+        called = 0
+
+        def fail_if_called(url: str) -> bytes:
+            nonlocal called
+            called += 1
+            raise AssertionError(f"Must never issue HTTP request on unsafe partition: {url}")
+
+        # 1. 2026-08 monthly partition ends 2026-09-01T00:00:00Z -> violates 24h purge margin before 2026-09-01 OOS window!
+        res_aug = run_on_demand_backfill(
+            authoritative_rows=[],
+            catalog_source=self.catalog,
+            boundary_projection=self.boundary,
+            venue="binance",
+            symbol="BTCUSDT",
+            granularity="1h",
+            range_start_utc="2026-08-05T00:00:00.000Z",
+            range_end_utc="2026-08-05T04:00:00.000Z",
+            staging_dir=self.staging_dir,
+            purge_gap_seconds=86400,
+            http_fetcher=fail_if_called,
+            now_ms=self.now_ms,
+        )
+        self.assertFalse(res_aug["ok"])
+        self.assertIn(res_aug["errorCode"], ("partition_overlaps_protected_window", "partition_violates_protected_purge_margin"))
+        self.assertEqual(res_aug["httpRequestsSent"], 0)
+
+        # 2. 2026-09, 2026-11, 2026-12 protected partitions -> direct overlap -> 0 HTTP requests!
+        for start_iso, end_iso in [
+            ("2026-09-10T00:00:00.000Z", "2026-09-10T04:00:00.000Z"),
+            ("2026-11-15T00:00:00.000Z", "2026-11-15T04:00:00.000Z"),
+            ("2026-12-10T00:00:00.000Z", "2026-12-10T04:00:00.000Z"),
+        ]:
+            res_prot = run_on_demand_backfill(
+                authoritative_rows=[],
+                catalog_source=self.catalog,
+                boundary_projection=self.boundary,
+                venue="binance",
+                symbol="BTCUSDT",
+                granularity="1h",
+                range_start_utc=start_iso,
+                range_end_utc=end_iso,
+                staging_dir=self.staging_dir,
+                http_fetcher=fail_if_called,
+                now_ms=self.now_ms,
+            )
+            self.assertFalse(res_prot["ok"])
+            self.assertEqual(res_prot["errorCode"], "partition_overlaps_protected_window")
+            self.assertEqual(res_prot["httpRequestsSent"], 0)
+
+        # 3. 2026 yearly mixed bundle (kline/1d/binance/2026.parquet spans Jan..Dec 2026, even if gap is in Feb 2026!) -> 0 HTTP requests!
+        res_yearly_mixed = run_on_demand_backfill(
+            authoritative_rows=[],
+            catalog_source=self.catalog,
+            boundary_projection=self.boundary,
+            venue="binance",
+            symbol="BTCUSDT",
+            granularity="1d",
+            range_start_utc="2026-02-01T00:00:00.000Z",
+            range_end_utc="2026-02-05T00:00:00.000Z",
+            staging_dir=self.staging_dir,
+            http_fetcher=fail_if_called,
+            now_ms=self.now_ms,
+        )
+        self.assertFalse(res_yearly_mixed["ok"])
+        self.assertEqual(res_yearly_mixed["errorCode"], "partition_overlaps_protected_window")
+        self.assertEqual(res_yearly_mixed["httpRequestsSent"], 0)
+
+        # 4. Unpartitioned table (partitionUnit='none') -> mixed_or_unpartitioned_bundle_forbidden -> 0 HTTP requests!
+        res_unpart = run_on_demand_backfill(
+            authoritative_rows=[],
+            catalog_source=self.catalog,
+            boundary_projection=self.boundary,
+            venue="crypto",
+            symbol="BTC",
+            granularity="1d",
+            series_kind="splits",
+            range_start_utc="2025-05-01T00:00:00.000Z",
+            range_end_utc="2025-05-03T00:00:00.000Z",
+            staging_dir=self.staging_dir,
+            http_fetcher=fail_if_called,
+            now_ms=self.now_ms,
+        )
+        self.assertFalse(res_unpart["ok"])
+        self.assertEqual(res_unpart["errorCode"], "mixed_or_unpartitioned_bundle_forbidden")
+        self.assertEqual(res_unpart["httpRequestsSent"], 0)
+
+        # 5. Unknown period absent from official index (e.g. 2019-05) -> 0 HTTP requests!
+        res_unknown_period = run_on_demand_backfill(
+            authoritative_rows=[],
+            catalog_source=self.catalog,
+            boundary_projection=self.boundary,
+            venue="binance",
+            symbol="BTCUSDT",
+            granularity="1h",
+            range_start_utc="2019-05-01T00:00:00.000Z",
+            range_end_utc="2019-05-01T03:00:00.000Z",
+            staging_dir=self.staging_dir,
+            http_fetcher=fail_if_called,
+            now_ms=self.now_ms,
+        )
+        self.assertFalse(res_unknown_period["ok"])
+        self.assertEqual(res_unknown_period["errorCode"], "partition_period_absent_from_official_index")
+        self.assertEqual(res_unknown_period["httpRequestsSent"], 0)
+
+        # 6. Missing, expired, and tampered-digest boundary projections -> ALL fail closed with 0 HTTP requests!
+        for bad_boundary, expected_code in [
+            (None, "missing_boundary_projection"),
+            (
+                make_test_boundary_projection(
+                    generated_at="2026-12-01T00:00:00.000Z",
+                    expires_at="2026-12-20T00:00:00.000Z",
+                ),
+                "expired_boundary_projection",
+            ),
+            (make_test_boundary_projection(tamper_digest=True), "boundary_integrity_digest_mismatch"),
+        ]:
+            res_bad_b = run_on_demand_backfill(
+                authoritative_rows=[],
+                catalog_source=self.catalog,
+                boundary_projection=bad_boundary,  # type: ignore[arg-type]
+                venue="binance",
+                symbol="BTCUSDT",
+                granularity="1h",
+                range_start_utc="2026-07-10T00:00:00.000Z",
+                range_end_utc="2026-07-10T04:00:00.000Z",
+                staging_dir=self.staging_dir,
+                http_fetcher=fail_if_called,
+                now_ms=self.now_ms,
+            )
+            self.assertFalse(res_bad_b["ok"])
+            self.assertEqual(res_bad_b["errorCode"], expected_code)
+            self.assertEqual(res_bad_b["httpRequestsSent"], 0)
+
+        self.assertEqual(called, 0)
+
+    def test_conflict_preservation_anomaly_quarantine_remaining_gaps_and_idempotency(self) -> None:
+        # Build synthetic 2026-07 Parquet covering 00:00..05:00 with:
+        # - 00:00: authoritative bar exists with intentional close=58500.0 vs source close=58548.7 -> conflict preserved!
+        # - 01:00: clean missing bar + identical duplicate row -> deduped & filled!
+        # - 02:00: clean missing bar -> filled!
+        # - 03:00: anomalous bar (high < open) -> quarantined, becomes remainingGap!
+        # - 04:00: absent from upstream file -> becomes remainingGap!
+        # - 05:00: conflicting duplicate timestamps in upstream file -> quarantined, becomes remainingGap!
+        parquet_rows = [
+            {
+                "datetime": dt.datetime(2026, 7, 10, 0, 0, 0),
+                "coin": "BTC",
+                "open": 58600.0, "high": 58700.0, "low": 58400.0, "close": 58548.7,
+                "volume": 1000.0, "trade_count": 500, "vwap": 58550.0, "taker_buy_volume": 480.0,
+            },
+            {
+                "datetime": dt.datetime(2026, 7, 10, 1, 0, 0),
+                "coin": "BTC",
+                "open": 58548.7, "high": 58800.0, "low": 58500.0, "close": 58750.0,
+                "volume": 1200.0, "trade_count": 600, "vwap": 58680.0, "taker_buy_volume": 610.0,
+            },
+            # Identical duplicate at 01:00 -> safely deduplicated
+            {
+                "datetime": dt.datetime(2026, 7, 10, 1, 0, 0),
+                "coin": "BTC",
+                "open": 58548.7, "high": 58800.0, "low": 58500.0, "close": 58750.0,
+                "volume": 1200.0, "trade_count": 600, "vwap": 58680.0, "taker_buy_volume": 610.0,
+            },
+            {
+                "datetime": dt.datetime(2026, 7, 10, 2, 0, 0),
+                "coin": "BTC",
+                "open": 58750.0, "high": 58900.0, "low": 58600.0, "close": 58820.0,
+                "volume": 900.0, "trade_count": 420, "vwap": 58790.0, "taker_buy_volume": 450.0,
+            },
+            # Anomaly at 03:00: high (58000) < open (58820)
+            {
+                "datetime": dt.datetime(2026, 7, 10, 3, 0, 0),
+                "coin": "BTC",
+                "open": 58820.0, "high": 58000.0, "low": 57900.0, "close": 58100.0,
+                "volume": 800.0, "trade_count": 300, "vwap": 58100.0, "taker_buy_volume": 400.0,
+            },
+            # Conflicting duplicate at 05:00
+            {
+                "datetime": dt.datetime(2026, 7, 10, 5, 0, 0),
+                "coin": "BTC",
+                "open": 58100.0, "high": 58300.0, "low": 58000.0, "close": 58200.0,
+                "volume": 700.0, "trade_count": 250, "vwap": 58180.0, "taker_buy_volume": 350.0,
+            },
+            {
+                "datetime": dt.datetime(2026, 7, 10, 5, 0, 0),
+                "coin": "BTC",
+                "open": 58100.0, "high": 58300.0, "low": 58000.0, "close": 59999.0,
+                "volume": 700.0, "trade_count": 250, "vwap": 58180.0, "taker_buy_volume": 350.0,
+            },
+        ]
+        fixture_bytes = build_parquet_bytes(parquet_rows)
+        expected_sha = sha256_hex_bytes(fixture_bytes)
+
+        authoritative = [
+            {
+                "timestampUtc": "2026-07-10T00:00:00.000Z",
+                "coin": "BTC",
+                "open": 58600.0,
+                "high": 58700.0,
+                "low": 58400.0,
+                "close": 58500.0,  # Intentional authoritative difference vs 58548.7!
+                "volume": 1000.0,
+                "provenance": "authoritative",
+            }
+        ]
+
+        fetch_calls: List[str] = []
+
+        def mock_fetcher(url: str) -> bytes:
+            fetch_calls.append(url)
+            self.assertEqual(url, "https://data.alphapilot.tech/kline/1h/binance/2026-07.parquet")
+            return fixture_bytes
+
+        run1 = run_on_demand_backfill(
+            authoritative_rows=authoritative,
+            catalog_source=self.catalog,
+            boundary_projection=self.boundary,
+            venue="binance",
+            symbol="BTCUSDT",
+            granularity="1h",
+            range_start_utc="2026-07-10T00:00:00.000Z",
+            range_end_utc="2026-07-10T06:00:00.000Z",
+            staging_dir=self.staging_dir,
+            simulated_gap=True,
+            http_fetcher=mock_fetcher,
+            use_disk_partition_cache=True,
+            now_ms=self.now_ms,
+        )
+        self.assertTrue(run1["ok"])
+        self.assertEqual(run1["httpRequestsSent"], 1)
+        self.assertEqual(run1["partitionsFetched"][0]["partitionSha256"], expected_sha)
+        self.assertEqual(run1["filledSlotCount"], 2)
+        self.assertEqual(run1["filledSlotTimestamps"], ["2026-07-10T01:00:00.000Z", "2026-07-10T02:00:00.000Z"])
+
+        # Authoritative bar at 00:00 MUST NOT be overwritten!
+        bar_00 = next(r for r in run1["mergedRows"] if r["timestampUtc"] == "2026-07-10T00:00:00.000Z")
+        self.assertEqual(bar_00["close"], 58500.0)
+        self.assertEqual(bar_00["provenance"], "authoritative")
+        self.assertEqual(run1["conflictCount"], 1)
+        self.assertEqual(run1["preservedAuthoritativeCount"], 1)
+        self.assertEqual(run1["conflictsPreservedAuthoritative"][0]["timestampUtc"], "2026-07-10T00:00:00.000Z")
+
+        # Remaining gaps: 03:00..06:00 (3 slots: 03:00 anomalous, 04:00 missing, 05:00 conflicting duplicate)
+        self.assertEqual(run1["quarantinedAnomalyCount"], 2)
+        self.assertEqual(len(run1["remainingGaps"]), 1)
+        self.assertEqual(run1["remainingGaps"][0], {
+            "startUtc": "2026-07-10T03:00:00.000Z",
+            "endUtc": "2026-07-10T06:00:00.000Z",
+            "missingSlots": 3,
+        })
+
+        # Idempotent re-run: identical stagedOutputSha256, identical receiptId, 0 additional HTTP requests with disk cache!
+        run2 = run_on_demand_backfill(
+            authoritative_rows=authoritative,
+            catalog_source=self.catalog,
+            boundary_projection=self.boundary,
+            venue="binance",
+            symbol="BTCUSDT",
+            granularity="1h",
+            range_start_utc="2026-07-10T00:00:00.000Z",
+            range_end_utc="2026-07-10T06:00:00.000Z",
+            staging_dir=self.staging_dir,
+            simulated_gap=True,
+            http_fetcher=mock_fetcher,
+            use_disk_partition_cache=True,
+            now_ms=self.now_ms,
+        )
+        self.assertTrue(run2["ok"])
+        self.assertEqual(run2["httpRequestsSent"], 0)
+        self.assertEqual(run2["stagedOutputSha256"], run1["stagedOutputSha256"])
+        self.assertEqual(len(run2["mergedRows"]), len(run1["mergedRows"]))
+        self.assertEqual(
+            run2["ontologyReceiptInputs"][0]["receiptId"],
+            run1["ontologyReceiptInputs"][0]["receiptId"],
+        )
+
+    def test_repo_staging_dir_is_rejected_fail_closed(self) -> None:
+        repo_inside = Path(__file__).resolve().parent / "forbidden_staging"
+        res = run_on_demand_backfill(
+            authoritative_rows=[],
+            catalog_source=self.catalog,
+            boundary_projection=self.boundary,
+            venue="binance",
+            symbol="BTCUSDT",
+            granularity="1h",
+            range_start_utc="2026-07-10T00:00:00.000Z",
+            range_end_utc="2026-07-10T02:00:00.000Z",
+            staging_dir=repo_inside,
+            now_ms=self.now_ms,
+        )
+        self.assertFalse(res["ok"])
+        self.assertEqual(res["errorCode"], "staging_dir_inside_git_repo_forbidden")
+        self.assertEqual(res["httpRequestsSent"], 0)
+        self.assertFalse(repo_inside.exists())
+
+    def test_sha256_mismatch_and_leaked_out_of_bounds_parquet_rows_fail_closed(self) -> None:
+        from alphapilot_backfill import parse_and_validate_partition_bytes
+
+        good_rows = [
+            {
+                "datetime": dt.datetime(2026, 7, 10, 0, 0, 0),
+                "coin": "BTC",
+                "open": 58000.0, "high": 58100.0, "low": 57900.0, "close": 58050.0,
+                "volume": 100.0, "trade_count": 10, "vwap": 58020.0, "taker_buy_volume": 50.0,
+            }
+        ]
+        good_bytes = build_parquet_bytes(good_rows)
+        with self.assertRaises(BackfillGateError) as ctx_sha:
+            parse_and_validate_partition_bytes(
+                raw_bytes=good_bytes,
+                expected_coin="BTC",
+                granularity="1h",
+                series_kind="kline",
+                partition_start_utc="2026-07-01T00:00:00.000Z",
+                partition_end_utc="2026-08-01T00:00:00.000Z",
+                dynamic_windows=json.loads(self.boundary["protectedWindowsJson"]),
+                expected_sha256="a" * 64,
+            )
+        self.assertEqual(ctx_sha.exception.code, "partition_sha256_mismatch")
+
+        # Row inside a supposedly 2026-07 Parquet file that actually has a 2026-09-02 protected timestamp -> fail closed!
+        leaked_rows = good_rows + [
+            {
+                "datetime": dt.datetime(2026, 9, 2, 0, 0, 0),
+                "coin": "ETH",
+                "open": 2500.0, "high": 2520.0, "low": 2490.0, "close": 2510.0,
+                "volume": 500.0, "trade_count": 20, "vwap": 2505.0, "taker_buy_volume": 200.0,
+            }
+        ]
+        leaked_bytes = build_parquet_bytes(leaked_rows)
+        with self.assertRaises(BackfillGateError) as ctx_leak:
+            parse_and_validate_partition_bytes(
+                raw_bytes=leaked_bytes,
+                expected_coin="BTC",
+                granularity="1h",
+                series_kind="kline",
+                partition_start_utc="2026-07-01T00:00:00.000Z",
+                partition_end_utc="2026-08-01T00:00:00.000Z",
+                dynamic_windows=json.loads(self.boundary["protectedWindowsJson"]),
+            )
+        self.assertEqual(ctx_leak.exception.code, "downloaded_row_outside_declared_partition_bounds")
+
+    def test_nan_inf_and_negative_volume_bars_are_quarantined_never_injected(self) -> None:
+        from alphapilot_backfill import parse_and_validate_partition_bytes
+
+        bad_rows = [
+            {
+                "datetime": dt.datetime(2026, 7, 10, 0, 0, 0),
+                "coin": "BTC",
+                "open": float("nan"), "high": 58100.0, "low": 57900.0, "close": 58050.0,
+                "volume": 100.0, "trade_count": 10, "vwap": 58020.0, "taker_buy_volume": 50.0,
+            },
+            {
+                "datetime": dt.datetime(2026, 7, 10, 1, 0, 0),
+                "coin": "BTC",
+                "open": 58000.0, "high": 58100.0, "low": 57900.0, "close": 58050.0,
+                "volume": -5.0, "trade_count": 10, "vwap": 58020.0, "taker_buy_volume": 50.0,
+            },
+        ]
+        parsed = parse_and_validate_partition_bytes(
+            raw_bytes=build_parquet_bytes(bad_rows),
+            expected_coin="BTC",
+            granularity="1h",
+            series_kind="kline",
+            partition_start_utc="2026-07-01T00:00:00.000Z",
+            partition_end_utc="2026-08-01T00:00:00.000Z",
+            dynamic_windows=json.loads(self.boundary["protectedWindowsJson"]),
+        )
+        self.assertEqual(len(parsed["validBarsByMs"]), 0)
+        self.assertEqual(len(parsed["quarantinedAnomalies"]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

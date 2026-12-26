@@ -42,7 +42,7 @@ const roles = JSON.parse(readFileSync(new URL('../policies/roles.json', import.m
 const builtPkg = JSON.parse(readFileSync(new URL('../package/mondayv3.package.json', import.meta.url), 'utf8'));
 const builtImplBytes = readFileSync(new URL('../package/implementation.mjs', import.meta.url), 'utf8');
 
-test('MondayV3 3.10.0 compiles cleanly with 28 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
+test('MondayV3 3.10.0 compiles cleanly with 29 orthogonal business objects (+ Scenario + 5 ProcessLogs) across 7 domains and Chinese metadata', () => {
   ontologySchema.parse(document);
   assert.deepEqual([model.document.id, model.document.version], ['MondayV3', '3.10.0']);
   assert.notEqual(model.document.id, v2.id);
@@ -61,9 +61,11 @@ test('MondayV3 3.10.0 compiles cleanly with 28 orthogonal business objects (+ Sc
   assert.equal(roles.principals['independent-evaluator'].reads.includes('Operations'), false, 'Independent evaluator stays isolated from Operations');
   assert.equal(roles.principals['trading-operations-agent'].reads.includes('Operations'), true);
 
-  // 30 core business objects (+ TransferCorridor + VenueApiSurface + VenueApiChangeNotice + Factor + FactorVersion) + 1 OntologyScenario + 5 Machinery ProcessLogs = 36 total objectTypes
-  assert.equal(model.document.objectTypes.length, 36);
-  assert.equal(model.document.linkTypes.length, 86, 'MondayV3 must have exactly 86 bounded linkTypes (no unbounded FactorVersionFactor)');
+  // 31 core business objects (+ HistoricalDataSource + TransferCorridor + VenueApiSurface + VenueApiChangeNotice + Factor + FactorVersion) + 1 OntologyScenario + 5 Machinery ProcessLogs = 37 total objectTypes
+  assert.equal(model.document.objectTypes.length, 37);
+  assert.equal(model.document.linkTypes.length, 87, 'MondayV3 must have exactly 87 bounded linkTypes (no unbounded FactorVersionFactor or HistoricalDataSource fan-out)');
+  assert.ok(model.objects.has('HistoricalDataSource'));
+  assert.ok(model.links.has('OperationalReviewHistoricalDataSource'));
   assert.ok(model.objects.has('Factor'));
   assert.ok(model.objects.has('FactorVersion'));
   assert.ok(model.links.has('FactorLatestVersion'));
@@ -284,8 +286,8 @@ test('Scenarios, DecisionPolicies, Machinery SLAs, Automate rules, and Algebraic
     assert.ok(opsUsed.has(expectedOp), `Algebraic Object Sets must exercise ${expectedOp}`);
   }
 
-  // Every ObjectView validates against objectViewSchema, covers all 30 core business objects, and excludes raw *Ref backing columns
-  assert.equal(ops.objectViews.length, 30);
+  // Every ObjectView validates against objectViewSchema, covers all 31 core business objects, and excludes raw *Ref backing columns
+  assert.equal(ops.objectViews.length, 31);
   const coreBusinessTypes = DOMAINS.flatMap((d) => d.types.map((t) => t.apiName));
   assert.deepEqual(ops.objectViews.map((v) => v.type).sort(), [...coreBusinessTypes].sort());
   for (const view of ops.objectViews) {
@@ -528,7 +530,7 @@ test('MondayV3 3.5.7 invariants: bounded TradingMandateLastTelemetry 1:1 link, e
 
 test('MondayV3 3.8.0 display contract & primitive hygiene: Chinese property/struct labels, hidden relation backing keys, MarketContractSpec, PlaybookProgram research lineage, and prediction/perp invariants', () => {
   const coreBusinessTypes = DOMAINS.flatMap((d) => d.types.map((t) => t.apiName));
-  assert.equal(coreBusinessTypes.length, 30);
+  assert.equal(coreBusinessTypes.length, 31);
 
   // 1. Every property on all 28 core business objects has a Chinese renderHints.label, and every non-history relation key is hidden with navName
   const keyRelationSet = new Set(KEYS.map((r) => `${r.type}.${r.key}`));
@@ -1280,9 +1282,9 @@ test('MondayV3 3.10.0 custody isolation, trailing multiplier, canonical series/p
   assert.ok(ops.savedObjectSets.some((s) => s.name.includes('在役前线驻场作战令总览动态集')));
 });
 
-test('MondayV3 P1 Research Knowledge Network schema & agent bindings reuse existing V3 entities with zero new objectTypes', () => {
-  // 30 core business objects (28 + Factor + FactorVersion) + OntologyScenario + 5 Machinery ProcessLogs = 36
-  assert.equal(model.document.objectTypes.length, 36);
+test('MondayV3 P1 Research Knowledge Network & HistoricalDataSource catalog schema & agent bindings', () => {
+  // 31 core business objects (28 + Factor + FactorVersion + HistoricalDataSource) + OntologyScenario + 5 Machinery ProcessLogs = 37
+  assert.equal(model.document.objectTypes.length, 37);
   assert.ok(model.object('Study').properties.knownAt, 'Study must expose optional PIT knownAt');
   assert.ok(model.object('EvaluationReport').properties.knownAt, 'EvaluationReport must expose optional PIT knownAt');
   assert.ok(model.action('CreateStudy').parameters.properties.knownAt, 'CreateStudy must accept optional knownAt');
@@ -1294,8 +1296,36 @@ test('MondayV3 P1 Research Knowledge Network schema & agent bindings reuse exist
   for (const dep of ['Study', 'ValidationSplit', 'PlaybookProgram', 'EvaluationReport', 'DecisionLog', 'DecisionObservation', 'LearningDirective']) {
     assert.ok(knFn.dependencies.objectTypes.includes(dep), `QueryResearchKnowledgeNetwork must declare dependency on ${dep}`);
   }
+  const histFn = document.functionTypes.find((f) => f.apiName === 'QueryHistoricalDataSources');
+  assert.ok(histFn, 'QueryHistoricalDataSources FunctionType must be declared');
+  assert.deepEqual(histFn.parameters.required, ['asOf'], 'QueryHistoricalDataSources must require explicit PIT asOf');
+  assert.deepEqual(histFn.dependencies.objectTypes, ['HistoricalDataSource', 'ValidationSplit']);
+
+  // Single-writer RBAC contract: RegisterHistoricalDataSource is operator-only; RecordHistoricalBackfillReceipt is research-agent + operator only
+  for (const [roleKey, roleSpec] of Object.entries(roles.principals)) {
+    if (roleKey === 'operator') {
+      assert.equal(roleSpec.actions, 'all');
+    } else {
+      assert.equal(
+        roleSpec.actions.includes('RegisterHistoricalDataSource'),
+        false,
+        `${roleKey} must NOT hold RegisterHistoricalDataSource (single-writer operator steward only)`,
+      );
+      assert.equal(
+        roleSpec.actions.includes('RecordHistoricalBackfillReceipt'),
+        roleKey === 'research-agent',
+        `RecordHistoricalBackfillReceipt grant mismatch for ${roleKey}`,
+      );
+    }
+  }
+
   const researchProfile = document.agentProfiles.find((p) => p.apiName === 'ResearchAgent');
   const evalProfile = document.agentProfiles.find((p) => p.apiName === 'IndependentEvaluatorAgent');
   assert.ok(researchProfile.functions.includes('QueryResearchKnowledgeNetwork'));
+  assert.ok(researchProfile.functions.includes('QueryHistoricalDataSources'));
+  assert.ok(researchProfile.actions.includes('RecordHistoricalBackfillReceipt'));
+  assert.equal(researchProfile.actions.includes('RegisterHistoricalDataSource'), false);
   assert.ok(evalProfile.functions.includes('QueryResearchKnowledgeNetwork'));
+  assert.ok(evalProfile.functions.includes('QueryHistoricalDataSources'));
+  assert.equal(evalProfile.actions.includes('RecordHistoricalBackfillReceipt'), false);
 });

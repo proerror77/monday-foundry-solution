@@ -1,0 +1,301 @@
+{
+  "schema": "monday.v3.alphapilot_historical_backfill_proof.v1",
+  "generatedAt": "2026-12-26T03:55:26.027Z",
+  "primarySourceAudit": {
+    "officialIndexUrl": "https://data.alphapilot.tech/index.json",
+    "officialDocsUrl": "https://www.alphapilot.tech/data",
+    "officialRepositoryUrl": "https://github.com/AlphaPilotHQ/apilot",
+    "fetchedAtUtc": "2026-12-26T03:54:40.481Z",
+    "indexByteLength": 3988291,
+    "indexSha256": "1e18e8ddfa34ab42b69e54af46bfda0520421c2cd6e0ebf9fbdfac66536cb377",
+    "changelogRevision": "2026-12-26",
+    "licenseSpdx": "Apache-2.0",
+    "bybitPresentInOfficialIndex": false,
+    "seriesCount": 24,
+    "seriesKeys": [
+      "events/1d/us",
+      "fundamentals/1d/cn",
+      "fundamentals/1d/crypto",
+      "fundamentals/1d/us",
+      "funding/1h/binance",
+      "funding/1h/crypto",
+      "funding/1h/hyperliquid",
+      "index/1d/cn",
+      "kline/1d/binance",
+      "kline/1d/cn",
+      "kline/1d/crypto",
+      "kline/1d/hyperliquid",
+      "kline/1d/us",
+      "kline/1d/xyz",
+      "kline/1h/binance",
+      "kline/1h/crypto",
+      "kline/1h/hyperliquid",
+      "kline/1h/hyperliquid-spot",
+      "kline/1h/us",
+      "macro/1d/us",
+      "margin/1d/cn",
+      "oi/1h/crypto",
+      "spot/1h/crypto",
+      "treasury/1d/us"
+    ],
+    "tableCount": 21,
+    "tableKeys": [
+      "ciks/us",
+      "dividends/cn",
+      "dividends/us",
+      "earnings/cn",
+      "earnings/us",
+      "financials/cn",
+      "financials/us",
+      "index_members/cn",
+      "index_members/us",
+      "insider/us",
+      "metrics_ttm/cn",
+      "metrics_ttm/us",
+      "popularity/cn",
+      "profile/cn",
+      "profile/us",
+      "share_classes/us",
+      "shares/cn",
+      "shares/us",
+      "splits/cn",
+      "splits/us",
+      "st/cn"
+    ],
+    "knownIssueCount": 6,
+    "knownIssueIds": [
+      "APILOT-ABSENT-BYBIT",
+      "APILOT-BINANCE-PERP-SYNTHESIS-AND-5X-LEVERAGE",
+      "APILOT-FUNDING-SETTLEMENT-SPARSE-TIMESTAMPS",
+      "APILOT-NAIVE-UTC-BAR-OPEN-TIMESTAMPS",
+      "APILOT-DELISTED-AND-MULTIPLIER-SYMBOLS",
+      "APILOT-US-CN-EQUITY-SURVIVORSHIP-AND-SPLITS"
+    ]
+  },
+  "liveRegistrationPrecheck": {
+    "targetEndpoint": "http://127.0.0.1:4780 (monday-control-plane-gcp, strictly read-only precheck)",
+    "liveHealthStatus": "ok",
+    "liveOntologyId": "MondayV3",
+    "liveOntologyVersion": "3.10.0",
+    "liveOntologyRelease": "ee88fbf7c12fcd3e2aa2ce73ee61c3b63efcd673cfc58c10b8484b25731c28f9",
+    "liveDefinitionDigest": "42f706b4323d6e7123b2d4f789b54cdfe6198878d4f7e31b97892912e4bf5b7c",
+    "liveMutationsExecuted": 0,
+    "supportedByPublishedEndpoint": false,
+    "reason": "Live MondayV3 (definitionDigest 42f706b4...) currently publishes 34 objectTypes and 37 actionTypes predating HistoricalDataSource, RegisterHistoricalDataSource, RecordHistoricalBackfillReceipt, QueryHistoricalDataSources, and RegisterProtectedWindowBoundary; VenueApiSurface in Operations is read-only source-mirrored (VenueApiSurfaceSource), scoped to single-exchange API compatibility specs, and isolated from research-agent reads. Rolling out this branch schema/package is required before live registration.",
+    "earliestLiveProtectedWindowStartUtc": "2026-09-01T00:00:00.000Z",
+    "enforcedPurgeGapSeconds": 86400,
+    "proposedPostRolloutRegistration": {
+      "endpoint": "POST http://127.0.0.1:4780/ontology/actions",
+      "organization": "monday",
+      "ontology": "MondayV3",
+      "action": "RegisterHistoricalDataSource",
+      "principal": "operator",
+      "executedAgainstLive": false,
+      "proposedPayload": {
+        "sourceId": "gov:hist-src:alphapilot",
+        "title": "AlphaPilot 官方历史市场数据源目录 (Apache-2.0, 无 Bybit)",
+        "sourceSlug": "alphapilot",
+        "providerName": "AlphaPilot (AlphaPilotHQ)",
+        "status": "active",
+        "indexUrl": "https://data.alphapilot.tech/index.json",
+        "docsUrl": "https://www.alphapilot.tech/data",
+        "repositoryUrl": "https://github.com/AlphaPilotHQ/apilot",
+        "indexSha256": "1e18e8ddfa34ab42b69e54af46bfda0520421c2cd6e0ebf9fbdfac66536cb377",
+        "changelogRevision": "2026-12-26",
+        "datasetFamily": "monday.alphapilot_historical.v1",
+        "supportedVenues": [
+          "binance",
+          "crypto",
+          "hyperliquid",
+          "hyperliquid-spot"
+        ],
+        "excludedVenues": [
+          "bybit"
+        ],
+        "supportedGranularities": [
+          "1h",
+          "1d"
+        ],
+        "supportedSeriesJson": "[{\"seriesPath\":\"kline/1h/binance\",\"seriesKind\":\"kline\",\"venue\":\"binance\",\"marketKind\":\"PERP\",\"quote\":\"USDT\",\"granularity\":\"1h\",\"partitionUnit\":\"month\",\"periods\":[\"2020-01\",\"2020-02\",\"2020-03\",\"2020-04\",\"2020-05\",\"2020-06\",\"2020-07\",\"2020-08\",\"2020-09\",\"2020-10\",\"2020-11\",\"2020-12\",\"2021-01\",\"2021-02\",\"2021-03\",\"2021-04\",\"2021-05\",\"2021-06\",\"2021-07\",\"2021-08\",\"2021-09\",\"2021-10\",\"2021-11\",\"2021-12\",\"2022-01\",\"2022-02\",\"2022-03\",\"2022-04\",\"2022-05\",\"2022-06\",\"2022-07\",\"2022-08\",\"2022-09\",\"2022-10\",\"2022-11\",\"2022-12\",\"2023-01\",\"2023-02\",\"2023-03\",\"2023-04\",\"2023-05\",\"2023-06\",\"2023-07\",\"2023-08\",\"2023-09\",\"2023-10\",\"2023-11\",\"2023-12\",\"2024-01\",\"2024-02\",\"2024-03\",\"2024-04\",\"2024-05\",\"2024-06\",\"2024-07\",\"2024-08\",\"2024-09\",\"2024-10\",\"2024-11\",\"2024-12\",\"2025-01\",\"2025-02\",\"2025-03\",\"2025-04\",\"2025-05\",\"2025-06\",\"2025-07\",\"2025-08\",\"2025-09\",\"2025-10\",\"2025-11\",\"2025-12\",\"2026-01\",\"2026-02\",\"2026-03\",\"2026-04\",\"2026-05\",\"2026-06\",\"2026-07\",\"2026-08\",\"2026-09\",\"2026-10\",\"2026-11\",\"2026-12\"],\"urlTemplate\":\"https://data.alphapilot.tech/kline/1h/binance/{period}.parquet\",\"columns\":[\"datetime\",\"coin\",\"open\",\"high\",\"low\",\"close\",\"volume\",\"trade_count\",\"vwap\",\"taker_buy_volume\"],\"physicalUnits\":{\"datetime\":\"utc_timestamp_us_bar_open\",\"coin\":\"canonical_base_symbol\",\"open\":\"quote_usdt_per_contract\",\"high\":\"quote_usdt_per_contract\",\"low\":\"quote_usdt_per_contract\",\"close\":\"quote_usdt_per_contract\",\"volume\":\"base_contract_qty\",\"trade_count\":\"count\",\"vwap\":\"quote_usdt_per_contract\",\"taker_buy_volume\":\"base_contract_qty\"},\"symbolCount\":684,\"delistedCount\":169,\"sampleSymbols\":[\"BTC\",\"ETH\",\"SOL\",\"BNB\",\"XRP\",\"DOGE\",\"1000PEPE\",\"1000BONK\"],\"coverageStartUtc\":\"2020-01-01T00:00:00.000Z\",\"coverageEndUtc\":\"2026-12-26T02:00:00.000Z\",\"syncedUntilUtc\":\"2026-12-26T03:00:00.000Z\"},{\"seriesPath\":\"funding/1h/binance\",\"seriesKind\":\"funding\",\"venue\":\"binance\",\"marketKind\":\"PERP\",\"quote\":\"USDT\",\"granularity\":\"1h\",\"partitionUnit\":\"month\",\"periods\":[\"2020-01\",\"2020-02\",\"2020-03\",\"2020-04\",\"2020-05\",\"2020-06\",\"2020-07\",\"2020-08\",\"2020-09\",\"2020-10\",\"2020-11\",\"2020-12\",\"2021-01\",\"2021-02\",\"2021-03\",\"2021-04\",\"2021-05\",\"2021-06\",\"2021-07\",\"2021-08\",\"2021-09\",\"2021-10\",\"2021-11\",\"2021-12\",\"2022-01\",\"2022-02\",\"2022-03\",\"2022-04\",\"2022-05\",\"2022-06\",\"2022-07\",\"2022-08\",\"2022-09\",\"2022-10\",\"2022-11\",\"2022-12\",\"2023-01\",\"2023-02\",\"2023-03\",\"2023-04\",\"2023-05\",\"2023-06\",\"2023-07\",\"2023-08\",\"2023-09\",\"2023-10\",\"2023-11\",\"2023-12\",\"2024-01\",\"2024-02\",\"2024-03\",\"2024-04\",\"2024-05\",\"2024-06\",\"2024-07\",\"2024-08\",\"2024-09\",\"2024-10\",\"2024-11\",\"2024-12\",\"2025-01\",\"2025-02\",\"2025-03\",\"2025-04\",\"2025-05\",\"2025-06\",\"2025-07\",\"2025-08\",\"2025-09\",\"2025-10\",\"2025-11\",\"2025-12\",\"2026-01\",\"2026-02\",\"2026-03\",\"2026-04\",\"2026-05\",\"2026-06\",\"2026-07\",\"2026-08\",\"2026-09\",\"2026-10\",\"2026-11\",\"2026-12\"],\"urlTemplate\":\"https://data.alphapilot.tech/funding/1h/binance/{period}.parquet\",\"columns\":[\"datetime\",\"coin\",\"funding_rate\",\"interval_hours\"],\"physicalUnits\":{\"datetime\":\"utc_timestamp_us_settlement\",\"coin\":\"canonical_base_symbol\",\"funding_rate\":\"decimal_ratio_per_settlement_interval\",\"interval_hours\":\"hours\"},\"symbolCount\":684,\"delistedCount\":169,\"sampleSymbols\":[\"BTC\",\"ETH\",\"SOL\",\"BNB\",\"XRP\",\"DOGE\",\"1000PEPE\"],\"coverageStartUtc\":\"2020-01-01T08:00:00.000Z\",\"coverageEndUtc\":\"2026-12-26T03:00:00.000Z\",\"syncedUntilUtc\":\"2026-12-26T03:00:00.000Z\"},{\"seriesPath\":\"kline/1d/binance\",\"seriesKind\":\"kline\",\"venue\":\"binance\",\"marketKind\":\"PERP\",\"quote\":\"USDT\",\"granularity\":\"1d\",\"partitionUnit\":\"year\",\"periods\":[\"2020\",\"2021\",\"2022\",\"2023\",\"2024\",\"2025\",\"2026\"],\"urlTemplate\":\"https://data.alphapilot.tech/kline/1d/binance/{period}.parquet\",\"columns\":[\"datetime\",\"coin\",\"open\",\"high\",\"low\",\"close\",\"volume\",\"trade_count\",\"vwap\",\"taker_buy_volume\"],\"physicalUnits\":{\"datetime\":\"utc_timestamp_us_bar_open\",\"coin\":\"canonical_base_symbol\",\"open\":\"quote_usdt_per_contract\",\"high\":\"quote_usdt_per_contract\",\"low\":\"quote_usdt_per_contract\",\"close\":\"quote_usdt_per_contract\",\"volume\":\"base_contract_qty\",\"trade_count\":\"count\",\"vwap\":\"quote_usdt_per_contract\",\"taker_buy_volume\":\"base_contract_qty\"},\"symbolCount\":684,\"delistedCount\":169,\"sampleSymbols\":[\"BTC\",\"ETH\",\"SOL\",\"1000PEPE\"],\"coverageStartUtc\":\"2020-01-01T00:00:00.000Z\",\"coverageEndUtc\":\"2026-12-25T00:00:00.000Z\",\"syncedUntilUtc\":\"2026-12-26T00:00:00.000Z\"},{\"seriesPath\":\"kline/1h/hyperliquid\",\"seriesKind\":\"kline\",\"venue\":\"hyperliquid\",\"marketKind\":\"PERP\",\"quote\":\"USDC\",\"granularity\":\"1h\",\"partitionUnit\":\"month\",\"periods\":[\"2025-03\",\"2025-04\",\"2025-05\",\"2025-06\",\"2025-07\",\"2025-08\",\"2025-09\",\"2025-10\",\"2025-11\",\"2025-12\",\"2026-01\",\"2026-02\",\"2026-03\",\"2026-04\",\"2026-05\",\"2026-06\",\"2026-07\",\"2026-08\",\"2026-09\",\"2026-10\",\"2026-11\",\"2026-12\"],\"urlTemplate\":\"https://data.alphapilot.tech/kline/1h/hyperliquid/{period}.parquet\",\"columns\":[\"datetime\",\"coin\",\"open\",\"high\",\"low\",\"close\",\"volume\",\"trade_count\"],\"physicalUnits\":{\"datetime\":\"utc_timestamp_us_bar_open\",\"coin\":\"canonical_base_symbol\",\"open\":\"quote_usdc_per_contract\",\"high\":\"quote_usdc_per_contract\",\"low\":\"quote_usdc_per_contract\",\"close\":\"quote_usdc_per_contract\",\"volume\":\"base_contract_qty\",\"trade_count\":\"count\"},\"symbolCount\":222,\"delistedCount\":58,\"sampleSymbols\":[\"BTC\",\"ETH\",\"SOL\",\"HYPE\"],\"coverageStartUtc\":\"2025-03-23T00:00:00.000Z\",\"coverageEndUtc\":\"2026-12-26T02:00:00.000Z\",\"syncedUntilUtc\":\"2026-12-26T03:00:00.000Z\"},{\"seriesPath\":\"funding/1h/hyperliquid\",\"seriesKind\":\"funding\",\"venue\":\"hyperliquid\",\"marketKind\":\"PERP\",\"quote\":\"USDC\",\"granularity\":\"1h\",\"partitionUnit\":\"month\",\"periods\":[\"2023-05\",\"2023-06\",\"2023-07\",\"2023-08\",\"2023-09\",\"2023-10\",\"2023-11\",\"2023-12\",\"2024-01\",\"2024-02\",\"2024-03\",\"2024-04\",\"2024-05\",\"2024-06\",\"2024-07\",\"2024-08\",\"2024-09\",\"2024-10\",\"2024-11\",\"2024-12\",\"2025-01\",\"2025-02\",\"2025-03\",\"2025-04\",\"2025-05\",\"2025-06\",\"2025-07\",\"2025-08\",\"2025-09\",\"2025-10\",\"2025-11\",\"2025-12\",\"2026-01\",\"2026-02\",\"2026-03\",\"2026-04\",\"2026-05\",\"2026-06\",\"2026-07\",\"2026-08\",\"2026-09\",\"2026-10\",\"2026-11\",\"2026-12\"],\"urlTemplate\":\"https://data.alphapilot.tech/funding/1h/hyperliquid/{period}.parquet\",\"columns\":[\"datetime\",\"coin\",\"funding_rate\",\"premium\"],\"physicalUnits\":{\"datetime\":\"utc_timestamp_us_settlement\",\"coin\":\"canonical_base_symbol\",\"funding_rate\":\"decimal_ratio_per_hour\",\"premium\":\"decimal_ratio\"},\"symbolCount\":235,\"delistedCount\":58,\"sampleSymbols\":[\"BTC\",\"ETH\",\"SOL\",\"HYPE\"],\"coverageStartUtc\":\"2023-05-12T00:00:00.000Z\",\"coverageEndUtc\":\"2026-12-26T03:00:00.000Z\",\"syncedUntilUtc\":\"2026-12-26T03:00:00.000Z\"},{\"seriesPath\":\"kline/1h/hyperliquid-spot\",\"seriesKind\":\"kline\",\"venue\":\"hyperliquid-spot\",\"marketKind\":\"SPOT\",\"quote\":\"USDC\",\"granularity\":\"1h\",\"partitionUnit\":\"month\",\"periods\":[\"2025-03\",\"2025-04\",\"2025-05\",\"2025-06\",\"2025-07\",\"2025-08\",\"2025-09\",\"2025-10\",\"2025-11\",\"2025-12\",\"2026-01\",\"2026-02\",\"2026-03\",\"2026-04\",\"2026-05\",\"2026-06\",\"2026-07\",\"2026-08\",\"2026-09\",\"2026-10\",\"2026-11\",\"2026-12\"],\"urlTemplate\":\"https://data.alphapilot.tech/kline/1h/hyperliquid-spot/{period}.parquet\",\"columns\":[\"datetime\",\"coin\",\"open\",\"high\",\"low\",\"close\",\"volume\",\"trade_count\"],\"physicalUnits\":{\"datetime\":\"utc_timestamp_us_bar_open\",\"coin\":\"canonical_base_symbol\",\"open\":\"quote_usdc_per_unit\",\"high\":\"quote_usdc_per_unit\",\"low\":\"quote_usdc_per_unit\",\"close\":\"quote_usdc_per_unit\",\"volume\":\"base_asset_qty\",\"trade_count\":\"count\"},\"symbolCount\":333,\"delistedCount\":0,\"sampleSymbols\":[\"PURR\",\"HYPE\",\"UBTC\"],\"coverageStartUtc\":\"2025-03-23T00:00:00.000Z\",\"coverageEndUtc\":\"2026-12-26T02:00:00.000Z\",\"syncedUntilUtc\":\"2026-12-26T03:00:00.000Z\"},{\"seriesPath\":\"oi/1h/crypto\",\"seriesKind\":\"oi\",\"venue\":\"crypto\",\"marketKind\":\"PERP\",\"quote\":\"USD\",\"granularity\":\"1h\",\"partitionUnit\":\"month\",\"periods\":[\"2020-08\",\"2020-09\",\"2020-10\",\"2020-11\",\"2020-12\",\"2021-01\",\"2021-02\",\"2021-03\",\"2021-04\",\"2021-05\",\"2021-06\",\"2021-07\",\"2021-08\",\"2021-09\",\"2021-10\",\"2021-11\",\"2021-12\",\"2022-01\",\"2022-02\",\"2022-03\",\"2022-04\",\"2022-05\",\"2022-06\",\"2022-07\",\"2022-08\",\"2022-09\",\"2022-10\",\"2022-11\",\"2022-12\",\"2023-01\",\"2023-02\",\"2023-03\",\"2023-04\",\"2023-05\",\"2023-06\",\"2023-07\",\"2023-08\",\"2023-09\",\"2023-10\",\"2023-11\",\"2023-12\",\"2024-01\",\"2024-02\",\"2024-03\",\"2024-04\",\"2024-05\",\"2024-06\",\"2024-07\",\"2024-08\",\"2024-09\",\"2024-10\",\"2024-11\",\"2024-12\",\"2025-01\",\"2025-02\",\"2025-03\",\"2025-04\",\"2025-05\",\"2025-06\",\"2025-07\",\"2025-08\",\"2025-09\",\"2025-10\",\"2025-11\",\"2025-12\",\"2026-01\",\"2026-02\",\"2026-03\",\"2026-04\",\"2026-05\",\"2026-06\",\"2026-07\",\"2026-08\",\"2026-09\",\"2026-10\",\"2026-11\",\"2026-12\"],\"urlTemplate\":\"https://data.alphapilot.tech/oi/1h/crypto/{period}.parquet\",\"columns\":[\"datetime\",\"coin\",\"open_interest\",\"top_account_ratio\",\"top_position_ratio\",\"account_ratio\"],\"physicalUnits\":{\"datetime\":\"utc_timestamp_us_snapshot\",\"coin\":\"canonical_base_symbol\",\"open_interest\":\"usd_notional_or_contract_oi\",\"top_account_ratio\":\"long_short_ratio\",\"top_position_ratio\":\"long_short_ratio\",\"account_ratio\":\"long_short_ratio\"},\"symbolCount\":681,\"delistedCount\":0,\"sampleSymbols\":[\"BTC\",\"ETH\",\"SOL\"],\"coverageStartUtc\":\"2020-08-31T23:00:00.000Z\",\"coverageEndUtc\":\"2026-12-26T02:00:00.000Z\",\"syncedUntilUtc\":\"2026-12-26T03:00:00.000Z\"}]",
+        "partitioningSpecJson": "{\"partitionedUrlTemplate\":\"https://data.alphapilot.tech/{seriesPath}/{period}.parquet\",\"unpartitionedUrlTemplate\":\"https://data.alphapilot.tech/{tablePath}.parquet\",\"monthBoundsRule\":\"[YYYY-MM-01T00:00:00.000Z, nextMonth-01T00:00:00.000Z)\",\"yearBoundsRule\":\"[YYYY-01-01T00:00:00.000Z, (YYYY+1)-01-01T00:00:00.000Z)\",\"forbidMixedProtectedBundle\":true,\"crossMarketSubstitutionAllowed\":false,\"minimumProtectedPurgeGapSeconds\":86400}",
+        "coverageStartUtc": "2020-01-01T00:00:00.000Z",
+        "coverageEndUtc": "2026-12-26T03:00:00.000Z",
+        "upstreamUpdatedAt": "2026-12-26T03:00:00.000Z",
+        "licenseSpdx": "Apache-2.0",
+        "attributionTerms": "Licensed under Apache License 2.0 (AlphaPilotHQ/apilot). Preserve attribution notices; stage raw Parquet partitions strictly in /tmp and never commit raw downloaded data to git.",
+        "knownIssuesJson": "[{\"issueId\":\"APILOT-ABSENT-BYBIT\",\"scope\":\"global\",\"severity\":\"high\",\"summary\":\"AlphaPilot 官方 index.json 不包含任何 Bybit 市场或合约序列（bybit 出现次数为 0）。\",\"caveatRule\":\"请求 venue=bybit 时必须零 HTTP 请求直接 fail-closed 拒绝，严禁以 Binance、Hyperliquid 或 crypto 聚合序列替代 Bybit。\"},{\"issueId\":\"APILOT-BINANCE-PERP-SYNTHESIS-AND-5X-LEVERAGE\",\"scope\":\"kline/1h/binance,kline/1d/binance\",\"severity\":\"warning\",\"summary\":\"DATA_KNOWN_ISSUES.zh-CN.md & DATA_CHANGELOG (2026-12-25)：Binance 永续最高杠杆因需登录接口，在 index.json 中统一记为 5 倍（其中哈基米实际仅 3 倍）；kline/1d/binance 由 1h 合成，价格与 Hyperliquid 永续同读综合行情并按合约单位换算，仅下架时间、杠杆与成分池按 Binance 自有口径。\",\"caveatRule\":\"仅限在 Binance 自身研究缺口回补且不覆盖 Monday 自采权威值的前提下使用；严禁用于实盘保证金/杠杆参数或跨所基差微观套利定价。\"},{\"issueId\":\"APILOT-FUNDING-SETTLEMENT-SPARSE-TIMESTAMPS\",\"scope\":\"funding/1h/binance,funding/1h/hyperliquid,funding/1h/crypto\",\"severity\":\"caveat\",\"summary\":\"funding/1h/binance 虽路径名为 1h，但物理 Parquet 仅在真实资金费结算整点（如 8h 周期合约每日 00:00/08:00/16:00 UTC，带 interval_hours 列）产出记录；Hyperliquid 为每小时结算（funding_rate + premium）。\",\"caveatRule\":\"消费资金费率时必须显式读取 interval_hours 列并按真实结算周期换算，不可将非结算整点的缺失误判为 0 费率或连续每小时扣费。\"},{\"issueId\":\"APILOT-NAIVE-UTC-BAR-OPEN-TIMESTAMPS\",\"scope\":\"all\",\"severity\":\"info\",\"summary\":\"docs/reference.md：K 线与资金费 Parquet 的 datetime 列为 timestamp[us] 无时区标记的 UTC K 线开盘时刻（naive UTC bar open）；指数/国债/基本面表的 datetime 为数据可用时点（PIT available），观测日在 trade_date/end_date。\",\"caveatRule\":\"回补解析必须按严格 UTC bar-open 对齐时间网格，并拒绝任何超出分区边界或对齐粒度异常的时间戳。\"},{\"issueId\":\"APILOT-DELISTED-AND-MULTIPLIER-SYMBOLS\",\"scope\":\"kline/1h/binance,kline/1h/hyperliquid,kline/1h/crypto\",\"severity\":\"caveat\",\"summary\":\"合约使用 coin 基础代号（如 BTC、ETH、1000PEPE、1000BONK），每个系列在 index.json 中单独维护 delisted 已下架列表（Binance 169 个、Hyperliquid 58 个）。\",\"caveatRule\":\"符号映射只剥离同市场报价后缀（如 BTCUSDT -> BTC），保留 1000PEPE 等合约乘数前缀精确匹配，严禁跨场所猜测映射。\"},{\"issueId\":\"APILOT-US-CN-EQUITY-SURVIVORSHIP-AND-SPLITS\",\"scope\":\"kline/1d/us,kline/1h/us,kline/1d/cn\",\"severity\":\"caveat\",\"summary\":\"DATA_KNOWN_ISSUES.zh-CN.md：美股原始 K 线未复权且历史默认挂在最新代码下（缺 16 只曾入选指数成分股，退市股无场外 OTC 跌幅，分拆前成交量偏大）；A 股停牌日无日线且深市成交量含盘后定价交易。\",\"caveatRule\":\"美股/A股回测须配合 splits/* 与 dividends/* 表处理复权与除息，不可直接用原始未复权 close 计算跨拆股动量。\"}]",
+        "createdAt": "2026-12-26T03:22:38.000Z",
+        "knownAt": "2026-12-26T03:22:38.000Z",
+        "sourceSystem": "alphapilot:official-index-v1"
+      }
+    }
+  },
+  "ownershipMatrix": {
+    "objectType": "HistoricalDataSource",
+    "domain": "Research",
+    "primaryKey": "sourceId",
+    "registeredObjectId": "gov:hist-src:alphapilot",
+    "boundaryProjectionId": "gov:boundary:monday.alphapilot_historical.v1",
+    "datasetFamily": "monday.alphapilot_historical.v1",
+    "catalogRegistrationSingleWriter": "operator (RegisterHistoricalDataSource; research-agent/evaluator/others rejected 403)",
+    "backfillProvenanceWriters": [
+      "research-agent",
+      "operator"
+    ],
+    "authorizedReaders": [
+      "research-agent",
+      "independent-evaluator",
+      "operator"
+    ],
+    "deniedReaders403": [
+      "market-intelligence-agent",
+      "trading-operations-agent"
+    ]
+  },
+  "realMonthlyPartitionBackfillProof": {
+    "simulatedGap": true,
+    "simulationLabel": "Real July 2026 (2026-07) BTCUSDT 1h bars from official AlphaPilot with 8 hourly bars [2026-07-10T06:00:00.000Z .. 2026-07-10T14:00:00.000Z) intentionally removed and 1 authoritative anchor close at 2026-07-10T02:00:00.000Z shifted +0.50 USDT to verify non-overwriting conflict preservation.",
+    "venue": "binance",
+    "symbol": "BTCUSDT",
+    "resolvedCoin": "BTC",
+    "granularity": "1h",
+    "seriesPath": "kline/1h/binance",
+    "partitionPeriod": "2026-07",
+    "partitionBoundsUtc": [
+      "2026-07-01T00:00:00.000Z",
+      "2026-08-01T00:00:00.000Z"
+    ],
+    "marginBeforeEarliestProtectedWindowDays": 31,
+    "sourceUri": "https://data.alphapilot.tech/kline/1h/binance/2026-07.parquet",
+    "partitionByteLength": 13731013,
+    "partitionSha256": "3c082ee435e89fc293d5f4a48759f9877cb87162c2b0b857363adaa4674b864b",
+    "indexSha256": "1e18e8ddfa34ab42b69e54af46bfda0520421c2cd6e0ebf9fbdfac66536cb377",
+    "changelogRevision": "2026-12-26",
+    "beforeBackfill": {
+      "expectedSlots": 24,
+      "presentAuthoritativeSlots": 16,
+      "missingSlotCount": 8,
+      "detectedGaps": [
+        {
+          "startUtc": "2026-07-10T06:00:00.000Z",
+          "endUtc": "2026-07-10T14:00:00.000Z",
+          "missingSlots": 8
+        }
+      ]
+    },
+    "afterBackfill": {
+      "httpRequestsSent": 1,
+      "filledSlotCount": 8,
+      "filledSlotTimestamps": [
+        "2026-07-10T06:00:00.000Z",
+        "2026-07-10T07:00:00.000Z",
+        "2026-07-10T08:00:00.000Z",
+        "2026-07-10T09:00:00.000Z",
+        "2026-07-10T10:00:00.000Z",
+        "2026-07-10T11:00:00.000Z",
+        "2026-07-10T12:00:00.000Z",
+        "2026-07-10T13:00:00.000Z"
+      ],
+      "remainingGapCount": 0,
+      "remainingGaps": [],
+      "quarantinedAnomalyCount": 0,
+      "conflictCount": 1,
+      "preservedAuthoritativeCount": 1,
+      "conflictVerification": {
+        "timestampUtc": "2026-07-10T02:00:00.000Z",
+        "authoritativeCloseBefore": 63935.5,
+        "upstreamCandidateClose": 63935,
+        "mergedCloseAfter": 63935.5,
+        "authoritativePreservedUntouched": true
+      },
+      "stagedOutputSha256": "9766bf716632df72ccbaf03901034c5eb1d93f3b52c412a38f70d44f3e0be715",
+      "recordedReceiptIds": [
+        "gov:bf-rcpt:alphapilot:binance:btc:1h:2026-07:4d46afbe2961"
+      ],
+      "ontologyRevisionAfterFirstRun": 2,
+      "ontologyReadbackReceipt": {
+        "changelogRevision": "2026-12-26",
+        "conflictCount": 1,
+        "conflictTimestamps": [
+          "2026-07-10T02:00:00.000Z"
+        ],
+        "filledSlotCount": 8,
+        "gapEndUtc": "2026-07-10T14:00:00.000Z",
+        "gapStartUtc": "2026-07-10T06:00:00.000Z",
+        "granularity": "1h",
+        "indexSha256": "1e18e8ddfa34ab42b69e54af46bfda0520421c2cd6e0ebf9fbdfac66536cb377",
+        "partitionEndUtc": "2026-08-01T00:00:00.000Z",
+        "partitionPeriod": "2026-07",
+        "partitionSha256": "3c082ee435e89fc293d5f4a48759f9877cb87162c2b0b857363adaa4674b864b",
+        "partitionStartUtc": "2026-07-01T00:00:00.000Z",
+        "preservedAuthoritativeCount": 1,
+        "purgeGapSeconds": 86400,
+        "quarantinedAnomalyCount": 0,
+        "receiptDigest": "720f87797bd334e01c6c66d09641b0785fd41f669afc2279fae78caae2d24532",
+        "receiptId": "gov:bf-rcpt:alphapilot:binance:btc:1h:2026-07:4d46afbe2961",
+        "recordedAt": "2026-12-26T03:30:00.000Z",
+        "remainingGaps": [],
+        "seriesPath": "kline/1h/binance",
+        "simulatedGap": true,
+        "sourceUri": "https://data.alphapilot.tech/kline/1h/binance/2026-07.parquet",
+        "stagedOutputSha256": "9766bf716632df72ccbaf03901034c5eb1d93f3b52c412a38f70d44f3e0be715",
+        "symbol": "BTC",
+        "venue": "binance"
+      }
+    }
+  },
+  "idempotentRerunProof": {
+    "secondRunHttpRequestsSent": 0,
+    "stagedOutputSha256Identical": true,
+    "mergedRowCountIdentical": true,
+    "ontologyRevisionBeforeSecondRun": 2,
+    "ontologyRevisionAfterSecondRun": 2,
+    "zeroOntologyRevisionDrift": true,
+    "alreadyFilledNoopHttpRequestsSent": 0
+  },
+  "zeroRequestNegativeProofs": {
+    "unsupportedVenueBybit": {
+      "requestedVenue": "bybit",
+      "ok": false,
+      "errorCode": "unsupported_venue_no_cross_market_substitution",
+      "crossMarketSubstitutionAllowed": false,
+      "httpRequestsSent": 0
+    },
+    "protectedMixedAndUnknownPartitions": {
+      "purgeAdjacent_2026_08": {
+        "ok": false,
+        "errorCode": "partition_overlaps_protected_window",
+        "httpRequestsSent": 0
+      },
+      "protected_2026_09": {
+        "ok": false,
+        "errorCode": "partition_overlaps_protected_window",
+        "httpRequestsSent": 0
+      },
+      "protected_2026_11": {
+        "ok": false,
+        "errorCode": "partition_overlaps_protected_window",
+        "httpRequestsSent": 0
+      },
+      "protected_2026_12_sealed": {
+        "ok": false,
+        "errorCode": "partition_overlaps_protected_window",
+        "httpRequestsSent": 0
+      },
+      "mixedYearlyBundle_2026_1d": {
+        "ok": false,
+        "errorCode": "partition_overlaps_protected_window",
+        "httpRequestsSent": 0
+      },
+      "unknownPreListingPeriod_2019_03": {
+        "ok": false,
+        "errorCode": "partition_period_absent_from_official_index",
+        "httpRequestsSent": 0
+      }
+    },
+    "expiredBoundaryWriteBlocked409": true,
+    "researchAgentCatalogRegisterBlocked403": true,
+    "pitAsOfBitForBitInvarianceAcrossPrincipalsAndSealedRows": true,
+    "protectedWindowsEnforcedCount": 20
+  }
+}
