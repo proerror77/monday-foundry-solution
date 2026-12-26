@@ -4,11 +4,15 @@
 import {
   canonicalizeJsonStringFactor,
   cmpCodepointFactor,
+  compareFactorAdmissionReviewEntries,
+  compareFactorCombinedStateEvents,
   compareFactorEvaluationLedgerEntries,
   compareFactorStatusLedgerEntries,
   compareFactorVersionChronology,
   computeCanonicalFactorDefinitionDigest,
+  computeFactorFactoryRunDigest,
   computeFactorVersionImmutabilityDigest,
+  normalizeAdmissionOutcomeToLifecycleState,
 } from './factor-assets-validator.mjs';
 import { validateProtectedWindowBoundaryRecord } from './protected-window-boundary.mjs';
 
@@ -35,6 +39,40 @@ async function replaceSingleLinkEdit(graph, linkType, fromRef, navName, targetRe
   if (targetId && !existing.some((item) => item.ref.id === targetId) && await tryRead(graph, targetRef)) {
     await graph.link({ type: linkType, from: fromRef, to: targetRef });
   }
+}
+
+function deriveCombinedFactorVersionStateEdit(evalLedger = [], admissionLedger = []) {
+  const events = [];
+  for (const ev of evalLedger) {
+    if (!ev || typeof ev !== 'object') continue;
+    events.push({
+      eventKind: 'evaluation',
+      anchorId: ev.reportId ?? '',
+      timestamp: ev.evaluatedAt ?? '',
+      lifecycleState: ev.lifecycleState,
+      failureRationale: ev.failureRationale ?? null,
+      failureDirectiveRef: ev.failureDirectiveRef ?? null,
+    });
+  }
+  for (const adm of admissionLedger) {
+    if (!adm || typeof adm !== 'object') continue;
+    events.push({
+      eventKind: 'admission_review',
+      anchorId: `${adm.factoryRunId ?? ''}|${adm.reportId ?? ''}`,
+      timestamp: adm.reviewedAt ?? '',
+      lifecycleState: adm.lifecycleState,
+      failureRationale: adm.eliminationReason ?? null,
+      failureDirectiveRef: adm.failureDirectiveRef ?? null,
+    });
+  }
+  events.sort(compareFactorCombinedStateEvents);
+  const latestEvent = events.length > 0 ? events[events.length - 1] : null;
+  const latestFailure = [...events].reverse().find((e) => e.lifecycleState === 'falsified_retained') ?? null;
+  return {
+    lifecycleState: latestEvent ? latestEvent.lifecycleState : 'registered',
+    failureRationale: latestFailure?.failureRationale ?? undefined,
+    failureDirectiveRef: latestFailure?.failureDirectiveRef ?? undefined,
+  };
 }
 
 const REVIEWABLE_TARGET_LINK = {
@@ -1646,20 +1684,23 @@ export function createEdits({ domainRelations }) {
         // Immutable evaluation ledger: if reportId already exists (exact idempotent replay verified by guard), skip FactorVersion edit!
         if (idx < 0) {
           const nextLedger = [...ledger, entry].sort(compareFactorEvaluationLedgerEntries);
-          const latestEval = nextLedger[nextLedger.length - 1];
-          const latestFailure = [...nextLedger].reverse().find((e) => e?.lifecycleState === 'falsified_retained') ?? null;
+          let existingAdmLedger = [];
+          if (typeof vp.admissionReviewLedgerJson === 'string' && vp.admissionReviewLedgerJson.trim()) {
+            existingAdmLedger = JSON.parse(vp.admissionReviewLedgerJson);
+          }
+          const combinedState = deriveCombinedFactorVersionStateEdit(nextLedger, existingAdmLedger);
 
           const prevReportRefs = Array.isArray(vp.evaluationReportRefs) ? vp.evaluationReportRefs : [];
           const nextReportRefs = [...new Set([...prevReportRefs, evaluationReport.id])].sort(cmpCodepointFactor);
 
-          // Strictly derive stored lifecycleState & failure pointers from chronologically latest ledger entries;
+          // Strictly derive stored lifecycleState & failure pointers from chronologically latest combined ledger entries;
           // out-of-order historical evaluations never regress stored state and never touch immutable FactorVersion fields.
           const patch = {
-            lifecycleState: latestEval.lifecycleState,
+            lifecycleState: combinedState.lifecycleState,
             evaluationReportRefs: nextReportRefs,
             evaluationLedgerJson: JSON.stringify(nextLedger),
-            failureRationale: latestFailure?.failureRationale ?? undefined,
-            failureDirectiveRef: latestFailure?.failureDirectiveRef ?? undefined,
+            failureRationale: combinedState.failureRationale,
+            failureDirectiveRef: combinedState.failureDirectiveRef,
           };
           await graph.edit(factorVersion, cur.revision, patch);
           await ensureLinked(graph, 'FactorVersionEvaluations', factorVersion, 'evaluationReports', evaluationReport);
@@ -1668,7 +1709,7 @@ export function createEdits({ domainRelations }) {
             'FactorVersionFailureDirective',
             factorVersion,
             'failureDirective',
-            latestFailure?.failureDirectiveRef ? { type: 'LearningDirective', id: latestFailure.failureDirectiveRef } : null,
+            combinedState.failureDirectiveRef ? { type: 'LearningDirective', id: combinedState.failureDirectiveRef } : null,
           );
         }
 
@@ -1709,6 +1750,255 @@ export function createEdits({ domainRelations }) {
                 falsifyingDirectiveRef: latestStatus.falsifyingDirectiveRef ?? undefined,
               });
               // Atomically replace single-value Factor falsification links (zero Link cardinality exceeded, zero MAC taint!)
+              await replaceSingleLinkEdit(
+                graph,
+                'FactorFalsifyingEvaluation',
+                parentRef,
+                'falsifyingEvaluation',
+                latestStatus.falsifyingEvaluationRef ? { type: 'EvaluationReport', id: latestStatus.falsifyingEvaluationRef } : null,
+              );
+              await replaceSingleLinkEdit(
+                graph,
+                'FactorFalsifyingDirective',
+                parentRef,
+                'falsifyingDirective',
+                latestStatus.falsifyingDirectiveRef ? { type: 'LearningDirective', id: latestStatus.falsifyingDirectiveRef } : null,
+              );
+            }
+          }
+        }
+      });
+    },
+
+    RecordFactorFactoryRun({
+      factoryRunId, title, studyRef, datasetFamily, factorFamily,
+      trainSplitRef, innerDevSplitRef, frozenRulesDigest, sourceShardDigest,
+      stopReason, maxCandidatesGenerated, maxInnerDevEvaluations, maxCpuSeconds, maxWallSeconds,
+      consumedCpuSeconds, consumedWallSeconds,
+      generatedCount, pitCoverageRejectedCount, exprDedupRejectedCount, corrDedupRejectedCount,
+      innerDevEvaluatedCount, budgetSkippedCount, pendingIndependentReviewCount, falsifiedRetainedCount,
+      priorCumulativeTrials, newEvaluatedTrials, cumulativeTrialsDenominator,
+      candidateLedgerJson, baselineContextJson,
+      startedAt, completedAt, knownAt,
+    }, context) {
+      const cleanId = factoryRunId.trim();
+      assertGovernanceKey('FactorFactoryRun', cleanId);
+      const normStartedAt = assertOptionalStrictIsoUtcEdit('FactorFactoryRun.startedAt', startedAt);
+      const normCompletedAt = assertOptionalStrictIsoUtcEdit('FactorFactoryRun.completedAt', completedAt);
+      const normKnownAt = assertOptionalStrictIsoUtcEdit('FactorFactoryRun.knownAt', knownAt);
+      const actor = context.principal?.actorOwner ?? context.principal?.owner ?? 'research-agent';
+      const ref = { type: 'FactorFactoryRun', id: cleanId };
+
+      const parsedLedger = JSON.parse(candidateLedgerJson);
+      const normLedgerJson = canonicalizeJsonStringFactor(parsedLedger);
+      const parsedBaseline = baselineContextJson !== undefined && baselineContextJson !== null
+        ? JSON.parse(baselineContextJson)
+        : null;
+      const normBaselineJson = parsedBaseline ? canonicalizeJsonStringFactor(parsedBaseline) : undefined;
+      const effBudgetSkipped = budgetSkippedCount === undefined || budgetSkippedCount === null ? 0 : budgetSkippedCount;
+
+      const computedDigest = computeFactorFactoryRunDigest({
+        factoryRunId: cleanId,
+        studyRef: studyRef.trim(),
+        datasetFamily: datasetFamily.trim(),
+        factorFamily: factorFamily.trim(),
+        trainSplitRef: trainSplitRef.trim(),
+        innerDevSplitRef: innerDevSplitRef.trim(),
+        frozenRulesDigest: frozenRulesDigest.trim().toLowerCase(),
+        sourceShardDigest: sourceShardDigest.trim().toLowerCase(),
+        stopReason,
+        maxCandidatesGenerated,
+        maxInnerDevEvaluations,
+        maxCpuSeconds,
+        maxWallSeconds: maxWallSeconds ?? null,
+        consumedCpuSeconds,
+        consumedWallSeconds: consumedWallSeconds ?? null,
+        generatedCount,
+        pitCoverageRejectedCount,
+        exprDedupRejectedCount,
+        corrDedupRejectedCount,
+        innerDevEvaluatedCount,
+        budgetSkippedCount: effBudgetSkipped,
+        pendingIndependentReviewCount,
+        falsifiedRetainedCount,
+        priorCumulativeTrials,
+        newEvaluatedTrials,
+        cumulativeTrialsDenominator,
+        candidateLedger: parsedLedger,
+        baselineContext: parsedBaseline,
+        startedAt: normStartedAt,
+        completedAt: normCompletedAt,
+        knownAt: normKnownAt,
+      });
+
+      return context.edit(ref, async (graph) => {
+        const existing = await tryRead(graph, ref);
+        if (existing) {
+          // Strict idempotent replay: guard already verified exact match -> 0 edits, 0 revision bump, 0 denominator inflation!
+          return;
+        }
+        await graph.create(ref, {
+          factoryRunId: cleanId,
+          title: title.trim(),
+          studyRef: studyRef.trim(),
+          trainSplitRef: trainSplitRef.trim(),
+          innerDevSplitRef: innerDevSplitRef.trim(),
+          datasetFamily: datasetFamily.trim(),
+          factorFamily: factorFamily.trim(),
+          frozenRulesDigest: frozenRulesDigest.trim().toLowerCase(),
+          sourceShardDigest: sourceShardDigest.trim().toLowerCase(),
+          stopReason,
+          maxCandidatesGenerated,
+          maxInnerDevEvaluations,
+          maxCpuSeconds,
+          ...(maxWallSeconds !== undefined && maxWallSeconds !== null ? { maxWallSeconds } : {}),
+          consumedCpuSeconds,
+          ...(consumedWallSeconds !== undefined && consumedWallSeconds !== null ? { consumedWallSeconds } : {}),
+          generatedCount,
+          pitCoverageRejectedCount,
+          exprDedupRejectedCount,
+          corrDedupRejectedCount,
+          innerDevEvaluatedCount,
+          budgetSkippedCount: effBudgetSkipped,
+          pendingIndependentReviewCount,
+          falsifiedRetainedCount,
+          priorCumulativeTrials,
+          newEvaluatedTrials,
+          cumulativeTrialsDenominator,
+          candidateLedgerJson: normLedgerJson,
+          ...(normBaselineJson ? { baselineContextJson: normBaselineJson } : {}),
+          runDigest: computedDigest,
+          startedAt: normStartedAt,
+          completedAt: normCompletedAt,
+          knownAt: normKnownAt,
+          recordedBy: actor,
+        });
+        await ensureLinked(graph, 'FactorFactoryRunStudy', ref, 'study', { type: 'Study', id: studyRef.trim() });
+      });
+    },
+
+    ReviewFactorCandidateAdmission({
+      factorVersion, factoryRun, evaluationReport, outcome,
+      cumulativeTrialsDenominator, deflatedSharpeRatio, bhFdrQValue,
+      incrementalValueJson, eliminationStage, eliminationReason,
+      failureDirective, independentAttestedProgram, updateFactorStatus = false, reviewedAt,
+    }, context) {
+      assertGovernanceKey('FactorVersion', factorVersion.id);
+      const normReviewedAt = assertOptionalStrictIsoUtcEdit('FactorCandidateAdmission.reviewedAt', reviewedAt);
+      const actor = context.principal?.actorOwner ?? context.principal?.owner ?? 'independent-evaluator';
+      const normLifecycleState = normalizeAdmissionOutcomeToLifecycleState(outcome);
+      const parsedInc = incrementalValueJson !== undefined && incrementalValueJson !== null
+        ? JSON.parse(canonicalizeJsonStringFactor(incrementalValueJson))
+        : null;
+
+      return context.edit(factorVersion, async (graph) => {
+        const cur = await graph.read(factorVersion);
+        const vp = cur.properties ?? {};
+        const evalDoc = evaluationReport?.id ? await tryRead(graph, evaluationReport) : null;
+        const ep = evalDoc?.properties ?? {};
+
+        let admLedger = [];
+        if (typeof vp.admissionReviewLedgerJson === 'string' && vp.admissionReviewLedgerJson.trim()) {
+          admLedger = JSON.parse(vp.admissionReviewLedgerJson);
+        }
+        let evalLedger = [];
+        if (typeof vp.evaluationLedgerJson === 'string' && vp.evaluationLedgerJson.trim()) {
+          evalLedger = JSON.parse(vp.evaluationLedgerJson);
+        }
+
+        const alreadyReviewed = admLedger.some((e) => e?.factoryRunId === factoryRun.id);
+        if (!alreadyReviewed) {
+          const cleanReason = typeof eliminationReason === 'string' && eliminationReason.trim()
+            ? eliminationReason.trim()
+            : null;
+          const admEntry = {
+            factoryRunId: factoryRun.id,
+            outcome,
+            lifecycleState: normLifecycleState,
+            ...(evaluationReport?.id ? { reportId: evaluationReport.id } : {}),
+            ...(ep.conclusion ? { reportConclusion: ep.conclusion } : {}),
+            ...(ep.splitRef ? { splitRef: ep.splitRef } : {}),
+            cumulativeTrialsDenominator,
+            ...(deflatedSharpeRatio !== undefined && deflatedSharpeRatio !== null ? { deflatedSharpeRatio } : {}),
+            ...(bhFdrQValue !== undefined && bhFdrQValue !== null ? { bhFdrQValue } : {}),
+            ...(parsedInc ? { incrementalValue: parsedInc } : {}),
+            eliminationStage,
+            ...(cleanReason ? { eliminationReason: cleanReason } : {}),
+            ...(failureDirective?.id ? { failureDirectiveRef: failureDirective.id } : {}),
+            ...(independentAttestedProgram?.id ? { independentAttestedProgramRef: independentAttestedProgram.id } : {}),
+            autoPromoted: false,
+            requiresIndependentHoldoutValidation: !independentAttestedProgram?.id,
+            reviewedAt: normReviewedAt,
+            reviewedBy: actor,
+          };
+          const nextAdmLedger = [...admLedger, admEntry].sort(compareFactorAdmissionReviewEntries);
+          const combinedState = deriveCombinedFactorVersionStateEdit(evalLedger, nextAdmLedger);
+
+          const prevReportRefs = Array.isArray(vp.evaluationReportRefs) ? vp.evaluationReportRefs : [];
+          const nextReportRefs = evaluationReport?.id
+            ? [...new Set([...prevReportRefs, evaluationReport.id])].sort(cmpCodepointFactor)
+            : prevReportRefs;
+
+          const patch = {
+            lifecycleState: combinedState.lifecycleState,
+            ...(nextReportRefs.length > 0 ? { evaluationReportRefs: nextReportRefs } : {}),
+            admissionReviewLedgerJson: JSON.stringify(nextAdmLedger),
+            failureRationale: combinedState.failureRationale,
+            failureDirectiveRef: combinedState.failureDirectiveRef,
+          };
+          await graph.edit(factorVersion, cur.revision, patch);
+          if (evaluationReport?.id) {
+            await ensureLinked(graph, 'FactorVersionEvaluations', factorVersion, 'evaluationReports', evaluationReport);
+          }
+          await replaceSingleLinkEdit(
+            graph,
+            'FactorVersionFailureDirective',
+            factorVersion,
+            'failureDirective',
+            combinedState.failureDirectiveRef ? { type: 'LearningDirective', id: combinedState.failureDirectiveRef } : null,
+          );
+        }
+
+        if (updateFactorStatus && normLifecycleState === 'falsified_retained' && vp.factorRef) {
+          const parentRef = { type: 'Factor', id: vp.factorRef };
+          const parentDoc = await tryRead(graph, parentRef);
+          if (parentDoc) {
+            const pfp = parentDoc.properties ?? {};
+            let statusLedger = [];
+            if (typeof pfp.statusLedgerJson === 'string' && pfp.statusLedgerJson.trim()) {
+              statusLedger = JSON.parse(pfp.statusLedgerJson);
+            }
+            const reasonStr = (typeof eliminationReason === 'string' && eliminationReason.trim())
+              ? eliminationReason.trim()
+              : `Rejected in factory run ${factoryRun.id}`;
+            const candReportId = evaluationReport?.id ?? null;
+            const candDirRef = failureDirective?.id ?? null;
+            const alreadyInStatusLedger = statusLedger.some((s) =>
+              s.status === 'falsified_retained'
+              && (s.reason ?? null) === reasonStr
+              && (s.falsifyingEvaluationRef ?? null) === candReportId
+              && (s.falsifyingDirectiveRef ?? null) === candDirRef
+              && Number.isFinite(Date.parse(s.updatedAt ?? ''))
+              && new Date(Date.parse(s.updatedAt)).toISOString() === normReviewedAt);
+            if (!alreadyInStatusLedger) {
+              const statusEntry = {
+                status: 'falsified_retained',
+                reason: reasonStr,
+                factoryRunRef: factoryRun.id,
+                ...(candReportId ? { falsifyingEvaluationRef: candReportId } : {}),
+                ...(candDirRef ? { falsifyingDirectiveRef: candDirRef } : {}),
+                updatedAt: normReviewedAt,
+                updatedBy: actor,
+              };
+              const nextStatusLedger = [...statusLedger, statusEntry].sort(compareFactorStatusLedgerEntries);
+              const latestStatus = nextStatusLedger[nextStatusLedger.length - 1];
+              await graph.edit(parentRef, parentDoc.revision, {
+                status: latestStatus.status,
+                statusLedgerJson: JSON.stringify(nextStatusLedger),
+                falsifiedReason: latestStatus.reason ?? undefined,
+                falsifyingEvaluationRef: latestStatus.falsifyingEvaluationRef ?? undefined,
+                falsifyingDirectiveRef: latestStatus.falsifyingDirectiveRef ?? undefined,
+              });
               await replaceSingleLinkEdit(
                 graph,
                 'FactorFalsifyingEvaluation',

@@ -33,9 +33,41 @@ export const FACTOR_EXPRESSION_KINDS = new Set([
 
 export const FACTOR_VERSION_LIFECYCLE_STATES = new Set([
   'registered',
+  'pending_independent_review',
   'evaluated_supported',
   'falsified_retained',
   'superseded',
+]);
+
+export const FACTORY_RUN_STOP_REASONS = new Set([
+  'completed_queue',
+  'budget_exhausted',
+  'zero_candidates_after_filters',
+  'aborted_safety',
+]);
+
+export const FACTORY_ADMISSION_OUTCOMES = new Set([
+  'pending_independent_review',
+  'falsified_retained',
+  'rejected_retained',
+  'approved_for_production',
+  'promoted',
+]);
+
+export const FACTORY_ELIMINATION_STAGES = new Set([
+  'none',
+  'pit_causality_or_coverage',
+  'stage1_expression_dedup',
+  'stage2_train_rank_corr_dedup',
+  'inner_dev_full_cost_gate',
+  'inner_dev_incremental_value_gate',
+  'cumulative_multiple_testing_gate',
+  'budget_exhausted',
+  'independent_review_rejection',
+]);
+
+export const FORBIDDEN_MONOLITHIC_SHARD_DIGESTS = new Set([
+  '955cf242620bc18fe600392940ec04f72b0c7d9cd1fb46d7d59138a967d76e03',
 ]);
 
 export const FACTOR_CONSUMER_KINDS = new Set([
@@ -583,4 +615,276 @@ export function compareFactorVersionChronology(a, b) {
     if (createdCmp !== 0) return createdCmp;
   }
   return cmpCodepointFactor(a?.factorVersionId, b?.factorVersionId);
+}
+
+const MAX_FACTORY_CANDIDATE_LEDGER_BYTES = 65_536;
+const MAX_FACTORY_BASELINE_CONTEXT_BYTES = 32_768;
+const MAX_INCREMENTAL_VALUE_BYTES = 16_384;
+const ALLOWED_LEDGER_CANDIDATE_OUTCOMES = new Set([
+  'pending_independent_review',
+  'falsified_retained',
+  'rejected_retained',
+  'eliminated_pre_eval',
+  'skipped_budget_exhausted',
+]);
+
+export function validateFactorFactoryCandidateLedgerJson(raw, expectedCounts = null) {
+  if (typeof raw !== 'string') {
+    return { ok: false, code: 'invalid_candidate_ledger_type', error: 'candidateLedgerJson must be a JSON string', value: null };
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length < 2 || trimmed.length > MAX_FACTORY_CANDIDATE_LEDGER_BYTES) {
+    return { ok: false, code: 'invalid_candidate_ledger_length', error: 'candidateLedgerJson length out of bounds', value: null };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch (err) {
+    return { ok: false, code: 'malformed_candidate_ledger_json', error: `Invalid candidateLedgerJson: ${err.message}`, value: null };
+  }
+  if (!Array.isArray(parsed) || parsed.length > 256) {
+    return { ok: false, code: 'invalid_candidate_ledger_array', error: 'candidateLedgerJson must be a JSON array (<= 256 entries)', value: null };
+  }
+  for (const item of parsed) {
+    const blobErr = detectInlineMatrixOrWeightBlob(item, 0, MAX_FACTOR_JSON_NESTING_DEPTH);
+    if (blobErr) {
+      return { ok: false, code: blobErr, error: `candidateLedgerJson entry rejected: ${blobErr}`, value: null };
+    }
+  }
+
+  const seenCandidateIds = new Set();
+  let pitRejected = 0;
+  let exprRejected = 0;
+  let corrRejected = 0;
+  let budgetSkipped = 0;
+  let evaluated = 0;
+  let pendingReview = 0;
+  let falsified = 0;
+
+  for (const item of parsed) {
+    if (!isPlainObjectFactor(item)) {
+      return { ok: false, code: 'invalid_candidate_entry', error: 'Each candidateLedgerJson entry must be a JSON object', value: null };
+    }
+    const cid = typeof item.candidateId === 'string' ? item.candidateId.trim() : '';
+    const slug = typeof item.canonicalSlug === 'string' ? item.canonicalSlug.trim() : '';
+    if (!cid || !slug || seenCandidateIds.has(cid)) {
+      return { ok: false, code: 'duplicate_or_missing_candidate_id', error: 'Each candidate entry requires unique candidateId and canonicalSlug', value: null };
+    }
+    seenCandidateIds.add(cid);
+    if (!FACTORY_ELIMINATION_STAGES.has(item.eliminationStage)) {
+      return { ok: false, code: 'invalid_elimination_stage', error: `Unsupported eliminationStage: ${item.eliminationStage}`, value: null };
+    }
+    if (!ALLOWED_LEDGER_CANDIDATE_OUTCOMES.has(item.outcome)) {
+      return {
+        ok: false,
+        code: 'forbidden_or_auto_promoted_candidate_outcome',
+        error: `Factory candidate outcome "${item.outcome}" is forbidden (auto-promotion prohibited)`,
+        value: null,
+      };
+    }
+    if (item.autoPromoted === true || item.promoted === true) {
+      return { ok: false, code: 'auto_promotion_forbidden', error: 'Factory run cannot mark any candidate autoPromoted/promoted', value: null };
+    }
+
+    if (item.eliminationStage === 'pit_causality_or_coverage') {
+      pitRejected += 1;
+      if (item.innerDevEvaluated === true || item.outcome === 'pending_independent_review') {
+        return { ok: false, code: 'inconsistent_pit_rejection', error: 'PIT-rejected candidate cannot be evaluated on inner_dev', value: null };
+      }
+    } else if (item.eliminationStage === 'stage1_expression_dedup') {
+      exprRejected += 1;
+      if (item.innerDevEvaluated === true || item.outcome === 'pending_independent_review') {
+        return { ok: false, code: 'inconsistent_expr_dedup_rejection', error: 'Expression-dedup rejected candidate cannot be evaluated on inner_dev', value: null };
+      }
+    } else if (item.eliminationStage === 'stage2_train_rank_corr_dedup') {
+      corrRejected += 1;
+      if (item.innerDevEvaluated === true || item.outcome === 'pending_independent_review') {
+        return { ok: false, code: 'inconsistent_corr_dedup_rejection', error: 'Correlation-dedup rejected candidate cannot be evaluated on inner_dev', value: null };
+      }
+    } else if (item.eliminationStage === 'budget_exhausted') {
+      budgetSkipped += 1;
+      if (item.innerDevEvaluated === true || item.outcome !== 'skipped_budget_exhausted') {
+        return { ok: false, code: 'inconsistent_budget_skipped', error: 'Budget-skipped candidate cannot be evaluated on inner_dev', value: null };
+      }
+    } else {
+      // Reached inner_dev evaluation!
+      evaluated += 1;
+      if (item.outcome === 'pending_independent_review') {
+        if (item.eliminationStage !== 'none') {
+          return { ok: false, code: 'pending_review_with_elimination', error: 'pending_independent_review candidate must have eliminationStage="none"', value: null };
+        }
+        pendingReview += 1;
+      } else if (item.outcome === 'falsified_retained' || item.outcome === 'rejected_retained') {
+        if (item.eliminationStage === 'none') {
+          return { ok: false, code: 'falsified_missing_elimination_stage', error: 'Falsified candidate must record non-none eliminationStage', value: null };
+        }
+        falsified += 1;
+      } else {
+        return { ok: false, code: 'invalid_inner_dev_candidate_outcome', error: `Evaluated candidate has invalid outcome ${item.outcome}`, value: null };
+      }
+    }
+  }
+
+  if (expectedCounts) {
+    if (
+      parsed.length !== expectedCounts.generatedCount
+      || pitRejected !== expectedCounts.pitCoverageRejectedCount
+      || exprRejected !== expectedCounts.exprDedupRejectedCount
+      || corrRejected !== expectedCounts.corrDedupRejectedCount
+      || budgetSkipped !== expectedCounts.budgetSkippedCount
+      || evaluated !== expectedCounts.innerDevEvaluatedCount
+      || pendingReview !== expectedCounts.pendingIndependentReviewCount
+      || falsified !== expectedCounts.falsifiedRetainedCount
+    ) {
+      return {
+        ok: false,
+        code: 'candidate_ledger_funnel_count_mismatch',
+        error: 'candidateLedgerJson stage counts do not reconcile with declared factory funnel counts',
+        value: null,
+      };
+    }
+  }
+
+  return { ok: true, code: 'ok', error: null, value: parsed };
+}
+
+export function validateFactorFactoryBaselineContextJson(raw) {
+  if (raw === undefined || raw === null) return { ok: true, code: 'omitted', error: null, value: null };
+  const parsed = parseJsonObjectBounded(raw, MAX_FACTORY_BASELINE_CONTEXT_BYTES, 'baselineContextJson');
+  if (!parsed.ok) return parsed;
+  const blobErr = detectInlineMatrixOrWeightBlob(parsed.value, 0, MAX_FACTOR_JSON_NESTING_DEPTH);
+  if (blobErr) return { ok: false, code: blobErr, error: `baselineContextJson rejected: ${blobErr}`, value: null };
+  return { ok: true, code: 'ok', error: null, value: parsed.value };
+}
+
+export function validateFactorIncrementalValueJson(raw, { requireComplete = false } = {}) {
+  if (raw === undefined || raw === null) {
+    if (requireComplete) {
+      return { ok: false, code: 'missing_incremental_value_json', error: 'incrementalValueJson is required for evaluated candidate admission review', value: null };
+    }
+    return { ok: true, code: 'omitted', error: null, value: null };
+  }
+  const parsed = parseJsonObjectBounded(raw, MAX_INCREMENTAL_VALUE_BYTES, 'incrementalValueJson');
+  if (!parsed.ok) return parsed;
+  const blobErr = detectInlineMatrixOrWeightBlob(parsed.value, 0, MAX_FACTOR_JSON_NESTING_DEPTH);
+  if (blobErr) return { ok: false, code: blobErr, error: `incrementalValueJson rejected: ${blobErr}`, value: null };
+  const obj = parsed.value;
+  if (requireComplete) {
+    if (obj.fitSplit !== 'train' || obj.evaluateSplit !== 'inner_dev') {
+      return { ok: false, code: 'invalid_incremental_splits', error: 'incrementalValueJson must fit strictly on train and evaluate on inner_dev', value: null };
+    }
+    if (typeof obj.incrementalRankIc24h !== 'number' || !Number.isFinite(obj.incrementalRankIc24h)
+      || typeof obj.incrementalNetReturnBps6bp !== 'number' || !Number.isFinite(obj.incrementalNetReturnBps6bp)) {
+      return { ok: false, code: 'missing_incremental_metrics', error: 'incrementalValueJson must include finite incrementalRankIc24h and incrementalNetReturnBps6bp', value: null };
+    }
+  }
+  return { ok: true, code: 'ok', error: null, value: obj };
+}
+
+export function computeFactorFactoryRunDigest({
+  factoryRunId,
+  studyRef,
+  datasetFamily,
+  factorFamily,
+  trainSplitRef,
+  innerDevSplitRef,
+  frozenRulesDigest,
+  sourceShardDigest,
+  stopReason,
+  maxCandidatesGenerated,
+  maxInnerDevEvaluations,
+  maxCpuSeconds,
+  maxWallSeconds = null,
+  consumedCpuSeconds,
+  consumedWallSeconds = null,
+  generatedCount,
+  pitCoverageRejectedCount,
+  exprDedupRejectedCount,
+  corrDedupRejectedCount,
+  innerDevEvaluatedCount,
+  budgetSkippedCount = 0,
+  pendingIndependentReviewCount,
+  falsifiedRetainedCount,
+  priorCumulativeTrials,
+  newEvaluatedTrials,
+  cumulativeTrialsDenominator,
+  candidateLedger,
+  baselineContext = null,
+  startedAt,
+  completedAt,
+  knownAt,
+}) {
+  const parsedLedger = typeof candidateLedger === 'string' ? JSON.parse(candidateLedger) : candidateLedger;
+  const parsedBaseline = baselineContext === undefined || baselineContext === null
+    ? null
+    : (typeof baselineContext === 'string' ? JSON.parse(baselineContext) : baselineContext);
+  return sha256HexBoundary(canonicalJsonBoundary({
+    factoryRunId: String(factoryRunId ?? '').trim(),
+    studyRef: String(studyRef ?? '').trim(),
+    datasetFamily: String(datasetFamily ?? '').trim(),
+    factorFamily: String(factorFamily ?? '').trim(),
+    trainSplitRef: String(trainSplitRef ?? '').trim(),
+    innerDevSplitRef: String(innerDevSplitRef ?? '').trim(),
+    frozenRulesDigest: String(frozenRulesDigest ?? '').trim().toLowerCase(),
+    sourceShardDigest: String(sourceShardDigest ?? '').trim().toLowerCase(),
+    stopReason: String(stopReason ?? '').trim(),
+    maxCandidatesGenerated: Number(maxCandidatesGenerated),
+    maxInnerDevEvaluations: Number(maxInnerDevEvaluations),
+    maxCpuSeconds: Number(Number(maxCpuSeconds).toFixed(6)),
+    maxWallSeconds: maxWallSeconds === null || maxWallSeconds === undefined ? null : Number(Number(maxWallSeconds).toFixed(6)),
+    consumedCpuSeconds: Number(Number(consumedCpuSeconds).toFixed(6)),
+    consumedWallSeconds: consumedWallSeconds === null || consumedWallSeconds === undefined ? null : Number(Number(consumedWallSeconds).toFixed(6)),
+    generatedCount: Number(generatedCount),
+    pitCoverageRejectedCount: Number(pitCoverageRejectedCount),
+    exprDedupRejectedCount: Number(exprDedupRejectedCount),
+    corrDedupRejectedCount: Number(corrDedupRejectedCount),
+    innerDevEvaluatedCount: Number(innerDevEvaluatedCount),
+    budgetSkippedCount: Number(budgetSkippedCount ?? 0),
+    pendingIndependentReviewCount: Number(pendingIndependentReviewCount),
+    falsifiedRetainedCount: Number(falsifiedRetainedCount),
+    priorCumulativeTrials: Number(priorCumulativeTrials),
+    newEvaluatedTrials: Number(newEvaluatedTrials),
+    cumulativeTrialsDenominator: Number(cumulativeTrialsDenominator),
+    candidateLedger: parsedLedger,
+    baselineContext: parsedBaseline,
+    startedAt: String(startedAt ?? '').trim(),
+    completedAt: String(completedAt ?? '').trim(),
+    knownAt: String(knownAt ?? '').trim(),
+  }));
+}
+
+export function normalizeAdmissionOutcomeToLifecycleState(outcome) {
+  if (outcome === 'pending_independent_review') return 'pending_independent_review';
+  if (outcome === 'falsified_retained' || outcome === 'rejected_retained') return 'falsified_retained';
+  if (outcome === 'approved_for_production' || outcome === 'promoted') return 'evaluated_supported';
+  return 'falsified_retained';
+}
+
+export function compareFactorAdmissionReviewEntries(a, b) {
+  const aMs = Date.parse(a?.reviewedAt ?? '');
+  const bMs = Date.parse(b?.reviewedAt ?? '');
+  if (Number.isFinite(aMs) && Number.isFinite(bMs)) {
+    if (aMs !== bMs) return aMs - bMs;
+  } else {
+    const rawCmp = cmpCodepointFactor(a?.reviewedAt, b?.reviewedAt);
+    if (rawCmp !== 0) return rawCmp;
+  }
+  return cmpCodepointFactor(a?.factoryRunId, b?.factoryRunId)
+    || cmpCodepointFactor(a?.reportId, b?.reportId)
+    || cmpCodepointFactor(a?.lifecycleState, b?.lifecycleState)
+    || cmpCodepointFactor(a?.outcome, b?.outcome);
+}
+
+export function compareFactorCombinedStateEvents(a, b) {
+  const aMs = Date.parse(a?.timestamp ?? '');
+  const bMs = Date.parse(b?.timestamp ?? '');
+  if (Number.isFinite(aMs) && Number.isFinite(bMs)) {
+    if (aMs !== bMs) return aMs - bMs;
+  } else {
+    const rawCmp = cmpCodepointFactor(a?.timestamp, b?.timestamp);
+    if (rawCmp !== 0) return rawCmp;
+  }
+  return cmpCodepointFactor(a?.eventKind, b?.eventKind)
+    || cmpCodepointFactor(a?.anchorId, b?.anchorId)
+    || cmpCodepointFactor(a?.lifecycleState, b?.lifecycleState);
 }

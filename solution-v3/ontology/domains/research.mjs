@@ -311,8 +311,8 @@ export const researchDomain = domain(
       consumedByProgramRefs: refs('PlaybookProgram', 'consumedFactorVersions', '消费该因子版本的策略剧本程序列表', 'FactorVersionPrograms', ui('消费策略剧本', '关联关系')),
       version: field('不可变版本号或标签（如 1.0.0）', shortText, true, ui('版本标签', '版本与不可变摘要', { prominent: true })),
       immutabilityDigest: valueField('规范化不可变内容载荷的确定性 SHA-256 摘要（防篡改与跨 ID 去重锚点）', 'Sha256Digest', true, ui('不可变内容 SHA-256', '版本与不可变摘要', { prominent: true })),
-      lifecycleState: field('因子版本评估与留痕状态（仅允许独立评估官推进，绝不篡改不可变内容）', oneOf(
-        'registered', 'evaluated_supported', 'falsified_retained', 'superseded',
+      lifecycleState: field('因子版本评估与留痕状态（仅允许独立评估官推进，绝不篡改不可变内容；无独立盲测放行凭证时仅可处于 pending_independent_review 或 falsified_retained）', oneOf(
+        'registered', 'pending_independent_review', 'evaluated_supported', 'falsified_retained', 'superseded',
       ), true, ui('版本生命周期态', '版本与不可变摘要', { prominent: true })),
       expressionKind: field('可执行表达式类别（rust_factor_ast 强制校验 Rust FactorAst 契约）', oneOf(
         'rust_factor_ast', 'python_panel_transform',
@@ -332,11 +332,60 @@ export const researchDomain = domain(
       createdAt: valueField('因子版本登记创建时间 (UTC)', 'UtcTimestamp', true, ui('创建时间', 'PIT 与源码血缘')),
       failureRationale: field('证伪失败留痕理由（仅 falsified_retained 时由独立评估官写入，不删除版本）', text, false, ui('证伪留痕说明', '评估与消费台账')),
       evaluationLedgerJson: field('受治理独立评估记录台账 JSON（保留全部支持与证伪记录及时间戳）', { type: 'string', minLength: 2, maxLength: 32768 }, false, ui('独立评估台账 JSON', '评估与消费台账')),
+      admissionReviewLedgerJson: field('受治理工厂候选准入复核台账 JSON（记录累计多重检验分母、DSR、BH-FDR q 值、正交化增量价值、淘汰阶段与防自动晋升结论）', { type: 'string', minLength: 2, maxLength: 32768 }, false, ui('工厂准入复核台账 JSON', '评估与消费台账')),
       consumptionLedgerJson: field('受治理跨模型消费台账 JSON（仅存 TrainingRun / ModelArtifact URI+SHA-256 / PlaybookProgram 引用摘要）', { type: 'string', minLength: 2, maxLength: 32768 }, false, ui('跨模型消费台账 JSON', '评估与消费台账')),
       interfaces: {
         EvidenceBacked: {
           properties: {
             evidenceDigest: 'immutabilityDigest',
+            knownAt: 'knownAt',
+          },
+          links: {},
+          actions: {},
+        },
+      },
+    }),
+
+    entity('FactorFactoryRun', '因子自动化工厂批次台账', '受治理的预算约束因子挖掘批次运行台账：冻结事前评估规则 SHA-256、硬算力与搜索预算、两阶段去重漏斗、全摩擦与正交化增量价值门禁、单调递增的累计多重检验总分母（N_cumulative）及零自动晋升准入台账', {
+      id: 'factoryRunId',
+      studyRef: reqRef('Study', 'factoryRuns', '所属投研课题（按课题有界收敛）', 'FactorFactoryRunStudy', ui('所属投研课题', '关联关系')),
+      trainSplitRef: { ...history('ValidationSplit', '相关性去重与正交化拟合绑定的无标记 train 切分标量主键（不建无界扇出边）', 'FactorFactoryRunTrainSplit', ui('训练切分主键', '切分与规则锚点')), required: true },
+      innerDevSplitRef: { ...history('ValidationSplit', '全摩擦与增量价值评估绑定的无标记 inner_dev 切分标量主键（不建无界扇出边）', 'FactorFactoryRunInnerDevSplit', ui('验证切分主键', '切分与规则锚点')), required: true },
+      datasetFamily: field('所属数据集家族标识（受保护时间窗边界投影匹配键）', shortText, true, ui('数据集家族', '切分与规则锚点', { prominent: true })),
+      factorFamily: field('目标因子家族标识（如 r28_xs_perp）', shortText, true, ui('因子家族', '切分与规则锚点', { prominent: true })),
+      frozenRulesDigest: valueField('事前冻结评估规则契约（p3-r28-factory-rules）的规范化 SHA-256 摘要', 'Sha256Digest', true, ui('冻结规则 SHA-256', '切分与规则锚点', { prominent: true })),
+      sourceShardDigest: valueField('唯一授权非封存输入数据分片的 SHA-256 摘要', 'Sha256Digest', true, ui('输入分片 SHA-256', '切分与规则锚点')),
+      stopReason: field('批次运行终止原因', oneOf(
+        'completed_queue', 'budget_exhausted', 'zero_candidates_after_filters', 'aborted_safety',
+      ), true, ui('运行终止原因', '预算与漏斗统计', { prominent: true })),
+      maxCandidatesGenerated: field('候选因子生成硬上限', count, true, ui('候选生成上限', '预算与漏斗统计')),
+      maxInnerDevEvaluations: field('inner_dev 评估次数硬上限', count, true, ui('验证评估上限', '预算与漏斗统计')),
+      maxCpuSeconds: field('CPU 计算耗时硬上限（秒）', number, true, ui('CPU 秒数上限', '预算与漏斗统计')),
+      maxWallSeconds: field('墙钟运行耗时硬上限（秒）', number, false, ui('墙钟秒数上限', '预算与漏斗统计')),
+      consumedCpuSeconds: field('实际消耗 CPU 秒数（须 <= maxCpuSeconds）', number, true, ui('实耗 CPU 秒数', '预算与漏斗统计')),
+      consumedWallSeconds: field('实际消耗墙钟秒数（须 <= maxWallSeconds）', number, false, ui('实耗墙钟秒数', '预算与漏斗统计')),
+      generatedCount: field('实际进入队列的候选因子总数（须 <= maxCandidatesGenerated）', count, true, ui('生成候选数', '预算与漏斗统计')),
+      pitCoverageRejectedCount: field('因因果前缀不变性（PIT Lookahead）或覆盖率/退化截面被淘汰数', count, true, ui('因果与覆盖淘汰数', '预算与漏斗统计')),
+      exprDedupRejectedCount: field('因逻辑定义或不可变表达式摘要精确重复被淘汰数（Stage 1 去重）', count, true, ui('表达式去重淘汰数', '预算与漏斗统计')),
+      corrDedupRejectedCount: field('因 train 集截面秩相关性超阈值被淘汰数（Stage 2 去重，零 inner_dev 窥探）', count, true, ui('相关性去重淘汰数', '预算与漏斗统计')),
+      innerDevEvaluatedCount: field('实际进入 inner_dev 全摩擦与增量价值评估的候选数（须 <= maxInnerDevEvaluations）', count, true, ui('实际评估候选数', '预算与漏斗统计')),
+      budgetSkippedCount: field('因触达预算上限而跳过未进入 inner_dev 评估的候选数', count, true, ui('预算耗尽跳过数', '预算与漏斗统计')),
+      pendingIndependentReviewCount: field('通过全部事前门禁进入待独立盲测复核（pending_independent_review）的候选数（绝不自动晋升）', count, true, ui('待独立复核候选数', '多重检验与准入结论', { prominent: true })),
+      falsifiedRetainedCount: field('未通过全摩擦、增量价值或累计多重检验门禁而留痕（falsified_retained）的候选数', count, true, ui('证伪留痕候选数', '多重检验与准入结论', { prominent: true })),
+      priorCumulativeTrials: field('本次运行前同数据集血缘累计历史假设评估分母（单调不减，永不归零）', count, true, ui('前序累计试错分母', '多重检验与准入结论')),
+      newEvaluatedTrials: field('本次运行新增计入多重检验分母的评估次数（包含全部失败评估）', count, true, ui('新增评估试错数', '多重检验与准入结论')),
+      cumulativeTrialsDenominator: field('本次运行后累计多重检验总分母（严格等于 priorCumulativeTrials + newEvaluatedTrials）', count, true, ui('累计多重检验总分母', '多重检验与准入结论', { prominent: true })),
+      candidateLedgerJson: field('逐候选淘汰阶段、相关性、增量价值与多重检验审计摘要台账 JSON（禁存原始矩阵与权重）', { type: 'string', minLength: 2, maxLength: 65536 }, true, ui('候选漏斗明细台账 JSON', '审计台账与基线')),
+      baselineContextJson: field('基线因子池与保留的负面模型基线上下文 JSON（如 arm0 Ridge / arm2 TCN 负向实测记录）', { type: 'string', minLength: 2, maxLength: 32768 }, false, ui('保留基线上下文 JSON', '审计台账与基线')),
+      runDigest: valueField('工厂批次规范化载荷的确定性 SHA-256 幂等与完整性摘要', 'Sha256Digest', true, ui('运行完整性 SHA-256', '证据与时间')),
+      knownAt: sharedField('knownAt', true, ui('系统获知时间', '证据与时间')),
+      startedAt: valueField('工厂批次启动时间 (UTC)', 'UtcTimestamp', true, ui('批次启动时间', '证据与时间')),
+      completedAt: valueField('工厂批次完成时间 (UTC)', 'UtcTimestamp', true, ui('批次完成时间', '证据与时间')),
+      recordedBy: field('执行登记角色身份', shortText, true, ui('登记主体', '证据与时间')),
+      interfaces: {
+        EvidenceBacked: {
+          properties: {
+            evidenceDigest: 'runDigest',
             knownAt: 'knownAt',
           },
           links: {},

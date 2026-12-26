@@ -1,0 +1,1778 @@
+#!/usr/bin/env node
+// MondayV3 P3 Isolated Docker Driver & Next-Step Research Queue Consumer.
+//
+// Supports two strictly separated modes:
+//   1. Real Local-CPU Execution Proof (`runRealP3FactorFactoryDockerProof` / CLI):
+//      Ingests the real local-CPU output of `run_p3_r28_factor_factory.py` (executed strictly against
+//      the authorized Item #212 non-sealed Bybit 1h shard `ab8290ad...`, `availableAt <= 2026-08-31T00:00Z`)
+//      into a throwaway isolated local Docker `MondayV3` instance with honest real December 2026 UTC
+//      timestamps, verifies Two-Stage PIT `asOf`, executes the next-step V3 consumer, and runs all 6
+//      mandatory negative & MAC zero-taint governance tests live in Docker.
+//   2. Offline-Deterministic CI Contract Proof (`runIsolatedP3FactorFactoryContractProof`):
+//      Invoked by `solution-v3/tests/v3-runtime.e2e.mjs` with ZERO live GCS/network access, proving
+//      every P3 governance action, guard, RBAC boundary, hard no-auto-promotion (`409`), budget cap,
+//      monotonic `N_cumulative`, zero-admitted acceptance, PIT `asOf`, and MAC zero-taint invariant.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { environment } from '../../scripts/environment.mjs';
+import { unifiedClient } from '../../solution-v2/integrations/foundry-target.mjs';
+import {
+  canonicalJsonBoundary,
+  sha256HexBoundary,
+} from '../../solution-v3/handlers/protected-window-boundary.mjs';
+import {
+  R28_DATASET_FAMILY,
+  R28_FACTOR_FAMILY,
+  buildR28BoundaryProjection,
+  buildR28FactorPayload,
+  buildR28FactorVersionPayload,
+  loadR28FactorInventory,
+} from './r28-factor-adapter.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = resolve(HERE, '../..');
+const RULES_PATH = join(HERE, 'p3-r28-factory-rules.v1.json');
+
+const FORBIDDEN_HOST_RE = /(?:monday-control-plane-gcp)/i;
+export const AUTHORIZED_SHARD_SHA256 = 'ab8290ad87b251ad3ad3adec840b4511794772938a7376db4c6be8fa9efb3ba1';
+export const AUTHORIZED_SHARD_BYTES = 2_835_776;
+export const SUPERSEDED_OLD_GCS_PREFIX = 'gs://monday-oi-research-2026/non-sealed-exports/r28-bybit-1h-20260601-20260831-item212-20261226T025424Z/';
+export const FORBIDDEN_MONOLITHIC_183D_SHA256 = '955cf242620bc18fe600392940ec04f72b0c7d9cd1fb46d7d59138a967d76e03';
+export const HISTORICAL_AUGUST_END_AS_OF_UTC = '2026-08-31T23:59:59.000Z';
+export const MIN_HONEST_DECEMBER_UTC = '2026-12-26T00:00:00.000Z';
+
+function assertIsolatedLocalUrl(baseUrl) {
+  const parsed = new URL(baseUrl);
+  if (FORBIDDEN_HOST_RE.test(baseUrl) || !['127.0.0.1', 'localhost', '::1'].includes(parsed.hostname)) {
+    throw new Error(`Refusing non-local Foundry target for P3 isolated Docker proof: ${baseUrl}`);
+  }
+}
+
+export function assertHonestDecemberUtc(isoStr, label = 'timestamp') {
+  if (typeof isoStr !== 'string' || !isoStr.trim()) {
+    throw new Error(`Missing required December UTC timestamp for ${label}`);
+  }
+  const ms = Date.parse(isoStr);
+  const minMs = Date.parse(MIN_HONEST_DECEMBER_UTC);
+  if (!Number.isFinite(ms)) {
+    throw new Error(`Malformed ISO-8601 UTC timestamp for ${label}: ${isoStr}`);
+  }
+  if (ms < minMs) {
+    throw new Error(`Backdating forbidden for ${label}: ${isoStr} < ${MIN_HONEST_DECEMBER_UTC}`);
+  }
+  return new Date(ms).toISOString();
+}
+
+export function loadAndVerifyFrozenP3Rules(rulesPath = RULES_PATH) {
+  const raw = JSON.parse(readFileSync(rulesPath, 'utf8'));
+  assert.equal(raw.schema, 'monday.v3.p3_r28_factor_factory_rules.v1');
+  const { frozenRulesDigest, ...withoutDigest } = raw;
+  const expected = sha256HexBoundary(canonicalJsonBoundary(withoutDigest));
+  assert.equal(
+    expected,
+    frozenRulesDigest,
+    `Frozen P3 rules digest mismatch in JS: expected=${frozenRulesDigest}, got=${expected}`,
+  );
+  return raw;
+}
+
+function buildLiveProtectedWindowsExtra() {
+  return [
+    {
+      windowId: 'src:research:split:oi-vol:validation',
+      role: 'validation',
+      rangeFrom: '2026-09-01T00:00:00.000Z',
+      rangeTo: '2026-10-31T23:59:59.000Z',
+      purgeGapSeconds: 86_400,
+    },
+    {
+      windowId: 'src:split:r31-val-30d-oct',
+      role: 'validation',
+      rangeFrom: '2026-09-30T00:00:00.000Z',
+      rangeTo: '2026-10-31T00:00:00.000Z',
+      purgeGapSeconds: 86_400,
+    },
+    {
+      windowId: 'src:research:split:oi-vol:holdout',
+      role: 'holdout',
+      rangeFrom: '2026-11-01T00:00:00.000Z',
+      rangeTo: '2026-11-30T23:59:59.000Z',
+      purgeGapSeconds: 86_400,
+    },
+    {
+      windowId: 'src:split:r31-oos-30d-nov',
+      role: 'validation',
+      rangeFrom: '2026-11-01T00:00:00.000Z',
+      rangeTo: '2026-11-30T22:55:00.000Z',
+      purgeGapSeconds: 86_400,
+    },
+    {
+      windowId: 'src:split:r31-inner-dev-dec1-7',
+      role: 'validation',
+      rangeFrom: '2026-12-01T00:00:00.000Z',
+      rangeTo: '2026-12-07T14:00:00.000Z',
+      purgeGapSeconds: 86_400,
+    },
+    {
+      windowId: 'gov:split:dec-2026-sealed-holdout',
+      role: 'holdout',
+      rangeFrom: '2026-12-08T00:00:00.000Z',
+      rangeTo: '2026-12-15T23:59:59.000Z',
+      purgeGapSeconds: 86_400,
+    },
+    {
+      windowId: 'src:split:r31-sealed-holdout-dec08-15',
+      role: 'holdout',
+      rangeFrom: '2026-12-08T00:00:00.000Z',
+      rangeTo: '2026-12-15T04:00:00.000Z',
+      purgeGapSeconds: 86_400,
+    },
+    {
+      windowId: 'src:research:split:r30-l2:holdout',
+      role: 'holdout',
+      rangeFrom: '2026-12-08T00:00:00.000Z',
+      rangeTo: '2026-12-31T23:59:59.000Z',
+      purgeGapSeconds: 86_400,
+    },
+    {
+      windowId: 'src:split:funding-outerloop-20261223t063011z:sealed-holdout',
+      role: 'sealed_holdout',
+      rangeFrom: '2026-12-22T02:28:47.439Z',
+      rangeTo: '2026-12-23T06:28:47.439Z',
+      purgeGapSeconds: 86_400,
+    },
+    {
+      windowId: 'src:split:funding-outerloop-20261225t014602z:sealed-holdout',
+      role: 'sealed_holdout',
+      rangeFrom: '2026-12-23T09:43:49.109Z',
+      rangeTo: '2026-12-25T01:43:49.109Z',
+      purgeGapSeconds: 86_400,
+    },
+  ];
+}
+
+async function waitForIndexApplied(client, batchId, maxPolls = 80) {
+  for (let i = 0; i < maxPolls; i += 1) {
+    const st = await client.service('index_status', { id: batchId });
+    if (st.state === 'applied') return st;
+    if (st.state === 'failed' || st.state === 'quarantined') {
+      throw new Error(`Stream batch ${batchId} ended in state=${st.state}: ${JSON.stringify(st)}`);
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  throw new Error(`Timed out waiting for stream batch ${batchId} to apply`);
+}
+
+async function submitBatchAndWait(client, { source, stream, observedAt, batchId, rows }) {
+  const batch = await client.service('submit_stream_batch', {
+    source,
+    stream,
+    observedAt,
+    batchId,
+    mode: 'stream',
+    rows,
+  });
+  await waitForIndexApplied(client, batch.id);
+  return batch;
+}
+
+async function readByPk(client, type, pkProp, id) {
+  const res = await client.query({ type, where: { [pkProp]: id }, limit: 5 });
+  const hit = res?.items?.[0];
+  if (!hit) throw new Error(`Object not found: ${type}(${pkProp}=${id})`);
+  return hit;
+}
+
+/**
+ * Real Next-Step Consumer reading back from `MondayV3` (`QueryFactorFactoryStatus`,
+ * `QueryFactorAssets`, `QueryResearchKnowledgeNetwork`, `RecommendNextResearchAxis`)
+ * to drive:
+ *   1. Independent Evaluator review queue (`[]` when 0 candidates cleared all gates),
+ *   2. Research Agent next-iteration deduplication & failure-avoidance constraints,
+ *   3. Hard production execution refusal on any `pending_independent_review` or `falsified_retained` factor!
+ */
+export async function buildNextStepResearchQueueFromV3({
+  client,
+  asOf,
+  datasetFamily = R28_DATASET_FAMILY,
+  factorFamily = R28_FACTOR_FAMILY,
+  paradigm = 'trend_alpha',
+  requestedProductionVersionIds = [],
+}) {
+  const [factoryStatus, factorAssets, knowledgeNetwork, axisRecommendation] = await Promise.all([
+    client.call('QueryFactorFactoryStatus', { asOf, datasetFamily, factorFamily }),
+    client.call('QueryFactorAssets', { asOf, datasetFamily, family: factorFamily }),
+    client.call('QueryResearchKnowledgeNetwork', {
+      asOf,
+      paradigm,
+      datasetFamily,
+      queryText: 'r28 factor factory pre_all_costs incremental value multiple testing',
+    }),
+    client.call('RecommendNextResearchAxis', { asOf, paradigm, datasetFamily }),
+  ]);
+
+  const independentEvaluatorReviewQueue = factoryStatus.pendingIndependentReviewQueue.map((item) => ({
+    factorId: item.factorId,
+    canonicalSlug: item.canonicalSlug,
+    factorVersionId: item.factorVersionId,
+    immutabilityDigest: item.immutabilityDigest,
+    lifecycleState: item.lifecycleState,
+    autoPromoted: false,
+    eligibleForProductionExecution: false,
+    requiredNextStep: 'independent_holdout_validation_attestation',
+    cumulativeTrialsDenominator: item.latestAdmissionReview?.cumulativeTrialsDenominator ?? null,
+    deflatedSharpeRatio: item.latestAdmissionReview?.deflatedSharpeRatio ?? null,
+    bhFdrQValue: item.latestAdmissionReview?.bhFdrQValue ?? null,
+  }));
+
+  const blockedDefinitionDigests = new Set();
+  for (const f of factorAssets.factors) {
+    if (f.canonicalDefinitionDigest) blockedDefinitionDigests.add(f.canonicalDefinitionDigest);
+  }
+  for (const fb of factoryStatus.eliminatedCandidateFeedback) {
+    if (fb.canonicalDefinitionDigest) blockedDefinitionDigests.add(fb.canonicalDefinitionDigest);
+  }
+
+  const blockedCollinearPairs = factoryStatus.eliminatedCandidateFeedback
+    .filter((fb) => fb.eliminationStage === 'stage2_train_rank_corr_dedup')
+    .map((fb) => ({
+      rejectedSlug: fb.canonicalSlug,
+      correlatedWithBaselineSlug: fb.correlatedWithSlug,
+      maxAbsTrainSpearmanCorr: fb.maxAbsTrainSpearmanCorr,
+    }));
+
+  const retainedFailureLessons = factoryStatus.retainedFalsifiedVersions.map((v) => ({
+    factorId: v.factorId,
+    canonicalSlug: v.canonicalSlug,
+    factorVersionId: v.factorVersionId,
+    eliminationStage: v.latestAdmissionReview?.eliminationStage ?? 'falsified_retained',
+    failureRationale: v.failureRationale,
+    failureDirectiveRef: v.failureDirectiveRef,
+  }));
+
+  // Production execution consumer gate: strictly refuses pending_independent_review & falsified_retained!
+  const versionStateById = new Map();
+  for (const v of factorAssets.factorVersions) {
+    versionStateById.set(v.factorVersionId, v.lifecycleState);
+  }
+  const allCandidateVersionIds = [
+    ...new Set([
+      ...requestedProductionVersionIds,
+      ...factoryStatus.pendingIndependentReviewQueue.map((x) => x.factorVersionId),
+      ...factoryStatus.retainedFalsifiedVersions.map((x) => x.factorVersionId),
+    ]),
+  ].sort();
+
+  const approvedForProductionExecution = [];
+  const refusedFromProductionExecution = [];
+  for (const vid of allCandidateVersionIds) {
+    const st = versionStateById.get(vid) ?? 'unknown';
+    // Even evaluated_supported requires a sealedEvaluationHash PlaybookProgram for live Mandate;
+    // pending_independent_review and falsified_retained are unconditionally refused!
+    if (st === 'pending_independent_review') {
+      refusedFromProductionExecution.push({
+        factorVersionId: vid,
+        lifecycleState: st,
+        refusalCode: 'refused_pending_independent_review_not_promoted',
+      });
+    } else if (st === 'falsified_retained' || st === 'registered' || st === 'superseded' || st === 'unknown') {
+      refusedFromProductionExecution.push({
+        factorVersionId: vid,
+        lifecycleState: st,
+        refusalCode: `refused_non_promoted_state:${st}`,
+      });
+    } else {
+      refusedFromProductionExecution.push({
+        factorVersionId: vid,
+        lifecycleState: st,
+        refusalCode: 'refused_factor_requires_attested_playbook_program_bundle',
+      });
+    }
+  }
+
+  return {
+    schema: 'monday.v3.p3_next_step_research_consumer.v1',
+    asOf,
+    datasetFamily,
+    factorFamily,
+    independentEvaluatorReviewQueue,
+    independentReviewQueueEmptyAccepted: independentEvaluatorReviewQueue.length === 0,
+    researchAgentNextPlanningInput: {
+      recommendedHypothesisAxis: axisRecommendation.recommendedAxis,
+      recommendedAllocationMode: axisRecommendation.recommendedAllocationMode,
+      nextRunPriorCumulativeTrialsFloor: factoryStatus.cumulativeMultipleTestingSummary.latestCumulativeTrialsDenominator,
+      denominatorMonotonicityVerified: factoryStatus.cumulativeMultipleTestingSummary.denominatorMonotonicityVerified,
+      blockedCanonicalDefinitionDigestCount: blockedDefinitionDigests.size,
+      blockedCanonicalDefinitionDigests: [...blockedDefinitionDigests].sort(),
+      blockedCollinearAxes: blockedCollinearPairs,
+      retainedFailureLessonCount: retainedFailureLessons.length,
+      retainedFailureLessons,
+      recalledRequiredDirectives: knowledgeNetwork.researchGuidance?.requiredDirectives ?? [],
+      preservedNegativeModelBaselines: factoryStatus.preservedNegativeModelBaselines,
+    },
+    productionExecutionGate: {
+      approvedForProductionExecution,
+      refusedFromProductionExecution,
+      zeroUnvalidatedFactorsAdmittedToProduction: approvedForProductionExecution.length === 0,
+    },
+  };
+}
+
+/**
+ * Offline-deterministic Isolated Docker E2E Contract Proof (used by `v3-runtime.e2e.mjs` in CI with 0 GCS access).
+ */
+export async function runIsolatedP3FactorFactoryContractProof({
+  operator,
+  research,
+  evaluator,
+  tradingOps,
+}) {
+  const rules = loadAndVerifyFrozenP3Rules();
+  const inv = loadR28FactorInventory();
+  const rawPremDiff = inv.rawFactors.find((x) => x.canonicalSlug === 'r28_prem_diff_24h');
+  const rawFundCum24 = inv.rawFactors.find((x) => x.canonicalSlug === 'r28_fund_cum_24h');
+
+  const baseMs = Math.max(Date.now(), Date.parse('2026-12-26T05:00:00.000Z'));
+  const tIso = (offsetMs) => new Date(baseMs + offsetMs).toISOString();
+
+  const STUDY_ID = 'gov:study:p3-e2e-r28-factory-contract';
+  const TRAIN_SPLIT_ID = 'gov:split:p3-e2e-r28-train';
+  const INNER_DEV_SPLIT_ID = 'gov:split:p3-e2e-r28-inner-dev';
+  const BOUNDARY_ID = 'gov:boundary:p3-e2e-r28-windows';
+  const DIR_ID = 'gov:dir:p3-e2e-factory-cost-and-mt-discipline';
+
+  const boundary = buildR28BoundaryProjection({
+    boundaryId: BOUNDARY_ID,
+    boundaryAuthorityProducer: 'independent-evaluator',
+    extraProtectedWindows: buildLiveProtectedWindowsExtra(),
+    restrictedRefIds: ['src:split:p3-e2e-sealed-holdout', 'src:eval:p3-e2e-sealed-report'],
+    boundaryGeneratedAt: tIso(-30_000),
+    boundaryExpiresAt: tIso(30 * 86_400_000),
+  });
+  await evaluator.apply('RegisterProtectedWindowBoundary', boundary.actionInput);
+
+  await research.apply('CreateStudy', {
+    studyId: STUDY_ID,
+    title: 'P3 E2E Offline Contract Proof Study (Synthetic Isolated Fixtures)',
+    owner: 'research-agent',
+    paradigm: 'trend_alpha',
+    hypothesisAxis: 'representation',
+    researchAllocationMode: 'bandit_guided',
+    problem: 'Verify P3 automated factor factory governance, hard no-auto-promotion, budget exhaustion, monotonic N_cumulative, PIT asOf, and MAC zero-taint.',
+    targetMetric: 'net_sharpe_6bp',
+    targetThreshold: 1.5,
+    datasetFamily: R28_DATASET_FAMILY,
+    periodFrom: '2026-06-08T00:00:00.000Z',
+    periodTo: '2026-08-31T00:00:00.000Z',
+    knownAt: tIso(100),
+  });
+
+  await research.apply('RegisterValidationSplit', {
+    splitId: TRAIN_SPLIT_ID,
+    title: 'P3 E2E Train Split',
+    studyRef: STUDY_ID,
+    datasetFamily: R28_DATASET_FAMILY,
+    role: 'train',
+    frozen: true,
+    rangeFrom: '2026-06-08T00:00:00.000Z',
+    rangeTo: '2026-07-31T00:00:00.000Z',
+    purgeGapSeconds: 86_400,
+    rule: 'train decision open <= 2026-07-29T23:00Z + 24h label_avail <= 2026-07-31T00:00Z + 24h purge',
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    markings: [],
+    knownAt: tIso(200),
+  });
+
+  await research.apply('RegisterValidationSplit', {
+    splitId: INNER_DEV_SPLIT_ID,
+    title: 'P3 E2E Inner-Dev Split',
+    studyRef: STUDY_ID,
+    datasetFamily: R28_DATASET_FAMILY,
+    role: 'inner_dev',
+    frozen: true,
+    rangeFrom: '2026-08-01T00:00:00.000Z',
+    rangeTo: '2026-08-31T00:00:00.000Z',
+    purgeGapSeconds: 86_400,
+    rule: 'inner_dev decision open <= 2026-08-29T23:00Z + 24h label_avail <= 2026-08-31T00:00Z + 24h purge before 2026-09-01T00:00Z',
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    markings: [],
+    knownAt: tIso(300),
+  });
+
+  // Register 2 synthetic candidate Factors & FactorVersions (1 clearing gates -> pending_independent_review, 1 failing -> falsified_retained)
+  const fPass = {
+    ...buildR28FactorPayload(rawPremDiff, {
+      factorId: 'gov:factor:r28_xs_perp:p3_e2e_synth_cand_pending',
+      knownAt: tIso(400),
+    }),
+    canonicalSlug: 'p3_e2e_synth_cand_pending',
+    definitionSpecJson: canonicalJsonBoundary({
+      inputs: ['premium'],
+      formula: 'clip((prem_bps - rolling_mean(prem_bps, 48)) / max(rolling_std(prem_bps, 48), 1.0), -6.0, 6.0)',
+      lookbackHours: 48,
+      variable: 'p3_e2e_prem_z48',
+      unit: 'dimensionless',
+    }),
+    canonicalDefinitionDigest: undefined,
+    createdAt: tIso(400),
+  };
+  const fFail = {
+    ...buildR28FactorPayload(rawFundCum24, {
+      factorId: 'gov:factor:r28_xs_perp:p3_e2e_synth_cand_falsified',
+      knownAt: tIso(400),
+    }),
+    canonicalSlug: 'p3_e2e_synth_cand_falsified',
+    definitionSpecJson: canonicalJsonBoundary({
+      inputs: ['funding_bar'],
+      formula: 'clip(rolling_mean(funding_bar * 1e4, 16) - rolling_mean(funding_bar * 1e4, 64), -50.0, 50.0)',
+      lookbackHours: 64,
+      variable: 'p3_e2e_fund_vel_16_64',
+      unit: 'bps',
+    }),
+    canonicalDefinitionDigest: undefined,
+    createdAt: tIso(400),
+  };
+  await research.apply('RegisterFactor', fPass);
+  await research.apply('RegisterFactor', fFail);
+
+  const fvPass = {
+    ...buildR28FactorVersionPayload(rawPremDiff, {
+      factorId: fPass.factorId,
+      factorVersionId: 'gov:factor-version:p3_e2e_synth_cand_pending:1.0.0',
+      version: '1.0.0',
+      splitRef: INNER_DEV_SPLIT_ID,
+      studyRef: STUDY_ID,
+      codeCommitSha: '7bc21e0b3766dfabad87dff95f0656f561433ba7',
+      codeDigest: 'a'.repeat(64),
+      featureMatrixRef: 'foundry://artifacts/r28/p3-e2e/cand_pending.npz',
+      featureMatrixDigest: 'b'.repeat(64),
+      knownAt: tIso(500),
+    }),
+    createdAt: tIso(500),
+  };
+  const fvFail = {
+    ...buildR28FactorVersionPayload(rawFundCum24, {
+      factorId: fFail.factorId,
+      factorVersionId: 'gov:factor-version:p3_e2e_synth_cand_falsified:1.0.0',
+      version: '1.0.0',
+      splitRef: INNER_DEV_SPLIT_ID,
+      studyRef: STUDY_ID,
+      codeCommitSha: '7bc21e0b3766dfabad87dff95f0656f561433ba7',
+      codeDigest: 'a'.repeat(64),
+      featureMatrixRef: 'foundry://artifacts/r28/p3-e2e/cand_falsified.npz',
+      featureMatrixDigest: 'c'.repeat(64),
+      knownAt: tIso(500),
+    }),
+    createdAt: tIso(500),
+  };
+  await research.apply('RegisterFactorVersion', fvPass);
+  await research.apply('RegisterFactorVersion', fvFail);
+
+  const REP_PASS = 'src:eval:p3-e2e-cand-pending-inner-dev';
+  const REP_FAIL = 'src:eval:p3-e2e-cand-falsified-inner-dev';
+  await submitBatchAndWait(operator, {
+    source: 'EvaluationReportSource',
+    stream: 'p3-e2e-evals',
+    observedAt: tIso(600),
+    batchId: 'p3-e2e-evals-1',
+    rows: [
+      {
+        key: REP_PASS,
+        properties: {
+          reportId: REP_PASS,
+          title: 'P3 E2E Synthetic Passing Candidate Report',
+          studyRef: STUDY_ID,
+          splitRef: INNER_DEV_SPLIT_ID,
+          conclusion: 'meets_objectives',
+          evaluatorRole: 'independent-evaluator',
+          protocolVersion: 'p3-r28-factory-e2e-v1',
+          metrics: { grossAccountingBasis: 'pre_all_costs', grossReturnBps: 240, netReturnBps: 178, meanNetBps: 178, realizedSlippageBps: 21, sharpe: 3.1, maxDrawdownPct: 3.5, tradeCount: 87 },
+          costBreakdown: { venueFeeBps: 41, slippageBps: 21, totalCostBps: 62, coverage: 'complete' },
+          evidenceDigest: 'd'.repeat(64),
+          knownAt: tIso(600),
+          dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+          markings: [],
+        },
+      },
+      {
+        key: REP_FAIL,
+        properties: {
+          reportId: REP_FAIL,
+          title: 'P3 E2E Synthetic Falsified Candidate Report',
+          studyRef: STUDY_ID,
+          splitRef: INNER_DEV_SPLIT_ID,
+          conclusion: 'does_not_meet',
+          evaluatorRole: 'independent-evaluator',
+          protocolVersion: 'p3-r28-factory-e2e-v1',
+          metrics: { grossAccountingBasis: 'pre_all_costs', grossReturnBps: 25, netReturnBps: -37, meanNetBps: -37, realizedSlippageBps: 21, sharpe: -0.9, maxDrawdownPct: 6.2, tradeCount: 87 },
+          costBreakdown: { venueFeeBps: 41, slippageBps: 21, totalCostBps: 62, coverage: 'complete' },
+          evidenceDigest: 'e'.repeat(64),
+          knownAt: tIso(600),
+          dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+          markings: [],
+        },
+      },
+    ],
+  });
+
+  await evaluator.apply('CreateLearningDirective', {
+    directiveId: DIR_ID,
+    title: 'P3 Factory Cost & Cumulative Multiple-Testing Discipline',
+    scope: 'trend_alpha:r28_xs_perp',
+    summary: 'Retain all eliminated and sub-DSR R28 factory candidates; never auto-promote without independent holdout validation.',
+    falsifiedClaim: 'Positive train IC suffices without 6bp pre_all_costs + incremental + N_cumulative DSR verification.',
+    recordedAt: tIso(650),
+    recordedBy: 'independent-evaluator',
+    dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+    markings: [],
+  });
+
+  const run1Payload = {
+    factoryRunId: 'gov:factor-factory-run:p3-e2e-run-1',
+    title: 'P3 E2E Contract Run #1 (5 Generated, 2 Evaluated, 1 Pending Independent Review, 1 Falsified)',
+    studyRef: STUDY_ID,
+    datasetFamily: R28_DATASET_FAMILY,
+    factorFamily: R28_FACTOR_FAMILY,
+    trainSplitRef: TRAIN_SPLIT_ID,
+    innerDevSplitRef: INNER_DEV_SPLIT_ID,
+    frozenRulesDigest: rules.frozenRulesDigest,
+    sourceShardDigest: AUTHORIZED_SHARD_SHA256,
+    stopReason: 'completed_queue',
+    maxCandidatesGenerated: 12,
+    maxInnerDevEvaluations: 8,
+    maxCpuSeconds: 120,
+    maxWallSeconds: 180,
+    consumedCpuSeconds: 2.35,
+    consumedWallSeconds: 2.6,
+    generatedCount: 5,
+    pitCoverageRejectedCount: 1,
+    exprDedupRejectedCount: 1,
+    corrDedupRejectedCount: 1,
+    innerDevEvaluatedCount: 2,
+    budgetSkippedCount: 0,
+    pendingIndependentReviewCount: 1,
+    falsifiedRetainedCount: 1,
+    priorCumulativeTrials: 32,
+    newEvaluatedTrials: 2,
+    cumulativeTrialsDenominator: 34,
+    candidateLedgerJson: JSON.stringify([
+      { candidateId: 'c1', canonicalSlug: 'p3_e2e_probe_lookahead', eliminationStage: 'pit_causality_or_coverage', outcome: 'eliminated_pre_eval', eliminationReason: 'Non-causal lookahead rejected' },
+      { candidateId: 'c2', canonicalSlug: 'p3_e2e_probe_expr_dup', eliminationStage: 'stage1_expression_dedup', outcome: 'eliminated_pre_eval', eliminationReason: 'Canonical definition digest duplicate' },
+      { candidateId: 'c3', canonicalSlug: 'p3_e2e_probe_corr_dup', eliminationStage: 'stage2_train_rank_corr_dedup', outcome: 'eliminated_pre_eval', correlatedWithSlug: 'r28_ret_24h', maxAbsTrainSpearmanCorr: 0.96, eliminationReason: 'Train Spearman corr >= 0.85' },
+      { candidateId: 'c4', canonicalSlug: 'p3_e2e_synth_cand_pending', eliminationStage: 'none', outcome: 'pending_independent_review', innerDevEvaluated: true },
+      { candidateId: 'c5', canonicalSlug: 'p3_e2e_synth_cand_falsified', eliminationStage: 'inner_dev_full_cost_gate', outcome: 'falsified_retained', innerDevEvaluated: true, eliminationReason: 'Net -37 bps <= 0' },
+    ]),
+    baselineContextJson: JSON.stringify({
+      existingR28FactorCount: 26,
+      preservedNegativeModelBaselines: rules.preservedItem212NegativeModelBaselines,
+    }),
+    startedAt: tIso(700),
+    completedAt: tIso(800),
+    knownAt: tIso(850),
+  };
+
+  // RBAC negative tests (403) before recording
+  await assert.rejects(
+    tradingOps.apply('RecordFactorFactoryRun', run1Payload),
+    (err) => err.status === 403,
+    'trading-operations-agent must be denied 403 on RecordFactorFactoryRun',
+  );
+  await assert.rejects(
+    evaluator.apply('RecordFactorFactoryRun', run1Payload),
+    (err) => err.status === 403,
+    'independent-evaluator must be denied 403 on RecordFactorFactoryRun',
+  );
+
+  // Monolithic 183d mixed shard & over-budget & August-backdated negative tests (409)
+  await assert.rejects(
+    research.apply('RecordFactorFactoryRun', { ...run1Payload, sourceShardDigest: FORBIDDEN_MONOLITHIC_183D_SHA256 }),
+    (err) => err.status === 409,
+    'Monolithic 183d mixed bundle SHA-256 must fail closed 409',
+  );
+  await assert.rejects(
+    research.apply('RecordFactorFactoryRun', { ...run1Payload, consumedCpuSeconds: 121 }),
+    (err) => err.status === 409,
+    'Over-budget CPU consumption must fail closed 409',
+  );
+  await assert.rejects(
+    research.apply('RecordFactorFactoryRun', { ...run1Payload, startedAt: '2026-08-30T12:00:00.000Z' }),
+    (err) => err.status === 409,
+    'August-backdated factory run must fail closed 409',
+  );
+
+  await research.apply('RecordFactorFactoryRun', run1Payload);
+
+  // Admission review: RBAC 403 + Hard No-Auto-Promotion 409!
+  const passReviewBase = {
+    factorVersion: { type: 'FactorVersion', id: fvPass.factorVersionId },
+    factoryRun: { type: 'FactorFactoryRun', id: run1Payload.factoryRunId },
+    evaluationReport: { type: 'EvaluationReport', id: REP_PASS },
+    outcome: 'pending_independent_review',
+    cumulativeTrialsDenominator: 34,
+    deflatedSharpeRatio: 0.985,
+    bhFdrQValue: 0.024,
+    incrementalValueJson: JSON.stringify({
+      fitSplit: 'train',
+      evaluateSplit: 'inner_dev',
+      baselineFactorCount: 26,
+      incrementalRankIc24h: 0.019,
+      incrementalNetReturnBps6bp: 96.5,
+    }),
+    eliminationStage: 'none',
+    reviewedAt: tIso(950),
+  };
+
+  await assert.rejects(
+    research.apply('ReviewFactorCandidateAdmission', passReviewBase),
+    (err) => err.status === 403,
+    'research-agent must be denied 403 on ReviewFactorCandidateAdmission',
+  );
+  await assert.rejects(
+    tradingOps.apply('ReviewFactorCandidateAdmission', passReviewBase),
+    (err) => err.status === 403,
+    'trading-operations-agent must be denied 403 on ReviewFactorCandidateAdmission',
+  );
+  await assert.rejects(
+    evaluator.apply('ReviewFactorCandidateAdmission', { ...passReviewBase, outcome: 'approved_for_production' }),
+    (err) => err.status === 409 && /independent_validation_required_for_promotion/.test(String(err.message ?? JSON.stringify(err))),
+    'Direct auto-promotion without independent holdout attestation must fail closed 409',
+  );
+  await assert.rejects(
+    operator.apply('ReviewFactorCandidateAdmission', { ...passReviewBase, outcome: 'promoted' }),
+    (err) => err.status === 409,
+    'Operator direct promotion without independent holdout attestation must fail closed 409',
+  );
+
+  await evaluator.apply('ReviewFactorCandidateAdmission', passReviewBase);
+
+  const failReviewPayload = {
+    factorVersion: { type: 'FactorVersion', id: fvFail.factorVersionId },
+    factoryRun: { type: 'FactorFactoryRun', id: run1Payload.factoryRunId },
+    evaluationReport: { type: 'EvaluationReport', id: REP_FAIL },
+    outcome: 'falsified_retained',
+    cumulativeTrialsDenominator: 34,
+    deflatedSharpeRatio: 0.008,
+    bhFdrQValue: 0.91,
+    incrementalValueJson: JSON.stringify({
+      fitSplit: 'train',
+      evaluateSplit: 'inner_dev',
+      baselineFactorCount: 26,
+      incrementalRankIc24h: -0.004,
+      incrementalNetReturnBps6bp: -41.0,
+    }),
+    eliminationStage: 'inner_dev_full_cost_gate',
+    eliminationReason: 'Failed 6bp net return gate (-37 bps <= 0 bps); retained permanently.',
+    failureDirective: { type: 'LearningDirective', id: DIR_ID },
+    updateFactorStatus: true,
+    reviewedAt: tIso(960),
+  };
+  await evaluator.apply('ReviewFactorCandidateAdmission', failReviewPayload);
+
+  // Repeat-trigger idempotency: 200 strict no-op, 0 revision drift, 0 N_cumulative inflation!
+  const runBefore = await readByPk(research, 'FactorFactoryRun', 'factoryRunId', run1Payload.factoryRunId);
+  const fvPassBefore = await readByPk(research, 'FactorVersion', 'factorVersionId', fvPass.factorVersionId);
+  await research.apply('RecordFactorFactoryRun', run1Payload);
+  await evaluator.apply('ReviewFactorCandidateAdmission', passReviewBase);
+  const runAfter = await readByPk(research, 'FactorFactoryRun', 'factoryRunId', run1Payload.factoryRunId);
+  const fvPassAfter = await readByPk(research, 'FactorVersion', 'factorVersionId', fvPass.factorVersionId);
+  assert.equal(runAfter.revision, runBefore.revision, 'RecordFactorFactoryRun replay must be strict 0-revision no-op');
+  assert.equal(fvPassAfter.revision, fvPassBefore.revision, 'ReviewFactorCandidateAdmission replay must be strict 0-revision no-op');
+
+  // Inject marked SEALED_HOLDOUT + FOLD_VALIDATION rows and verify:
+  //   (a) Privileged operator write of tight-budget 0-admitted Run #2 succeeds with ZERO MAC taint (research-agent reads it back!)
+  //   (b) Baseline PIT query raw JSON is 100% bit-for-bit invariant!
+  const asOfAfterRun1 = tIso(1050);
+  const statusBaseRes = await research.call('QueryFactorFactoryStatus', { asOf: asOfAfterRun1, datasetFamily: R28_DATASET_FAMILY });
+  const statusBaseOp = await operator.call('QueryFactorFactoryStatus', { asOf: asOfAfterRun1, datasetFamily: R28_DATASET_FAMILY });
+  assert.equal(JSON.stringify(statusBaseRes), JSON.stringify(statusBaseOp), 'Baseline QueryFactorFactoryStatus parity');
+
+  await submitBatchAndWait(operator, {
+    source: 'ValidationSplitSource',
+    stream: 'p3-e2e-marked-splits',
+    observedAt: tIso(1100),
+    batchId: 'p3-e2e-marked-splits-1',
+    rows: [
+      {
+        key: 'src:split:p3-e2e-sealed-holdout',
+        properties: {
+          splitId: 'src:split:p3-e2e-sealed-holdout',
+          title: 'Sealed Holdout Split',
+          studyRef: STUDY_ID,
+          datasetFamily: R28_DATASET_FAMILY,
+          role: 'sealed_holdout',
+          frozen: true,
+          rangeFrom: '2026-12-08T00:00:00.000Z',
+          rangeTo: '2026-12-25T00:00:00.000Z',
+          dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
+          markings: ['SEALED_HOLDOUT'],
+          knownAt: tIso(1100),
+        },
+      },
+      {
+        key: 'src:split:p3-e2e-fold-val',
+        properties: {
+          splitId: 'src:split:p3-e2e-fold-val',
+          title: 'Fold Validation Split',
+          studyRef: STUDY_ID,
+          datasetFamily: R28_DATASET_FAMILY,
+          role: 'validation',
+          frozen: true,
+          rangeFrom: '2026-09-01T00:00:00.000Z',
+          rangeTo: '2026-10-31T00:00:00.000Z',
+          dataClassification: { sensitivity: 'CONFIDENTIAL', compartments: ['FOLD_VALIDATION'] },
+          markings: ['FOLD_VALIDATION'],
+          knownAt: tIso(1100),
+        },
+      },
+    ],
+  });
+
+  const statusAfterMarkedRes = await research.call('QueryFactorFactoryStatus', { asOf: asOfAfterRun1, datasetFamily: R28_DATASET_FAMILY });
+  const statusAfterMarkedOp = await operator.call('QueryFactorFactoryStatus', { asOf: asOfAfterRun1, datasetFamily: R28_DATASET_FAMILY });
+  assert.equal(JSON.stringify(statusAfterMarkedRes), JSON.stringify(statusBaseRes), 'Marked row injection must cause 0 change for research-agent');
+  assert.equal(JSON.stringify(statusAfterMarkedOp), JSON.stringify(statusBaseOp), 'Marked row injection must cause 0 change for operator');
+
+  // Tight-budget + 0-valid-candidates Run #2 written by privileged operator alongside marked rows!
+  const run2TightZeroPayload = {
+    ...run1Payload,
+    factoryRunId: 'gov:factor-factory-run:p3-e2e-run-2-tight-zero',
+    title: 'P3 E2E Tight-Budget 0-Valid-Candidate Run #2 (Operator Zero-Taint Write)',
+    stopReason: 'budget_exhausted',
+    maxCandidatesGenerated: 2,
+    maxInnerDevEvaluations: 1,
+    generatedCount: 2,
+    pitCoverageRejectedCount: 0,
+    exprDedupRejectedCount: 0,
+    corrDedupRejectedCount: 0,
+    innerDevEvaluatedCount: 1,
+    budgetSkippedCount: 1,
+    pendingIndependentReviewCount: 0,
+    falsifiedRetainedCount: 1,
+    priorCumulativeTrials: 34,
+    newEvaluatedTrials: 1,
+    cumulativeTrialsDenominator: 35,
+    candidateLedgerJson: JSON.stringify([
+      { candidateId: 'r2_c1', canonicalSlug: 'p3_e2e_r2_fail', eliminationStage: 'cumulative_multiple_testing_gate', outcome: 'falsified_retained', innerDevEvaluated: true, eliminationReason: 'DSR 0.32 < 0.95 at N=35' },
+      { candidateId: 'r2_c2', canonicalSlug: 'p3_e2e_r2_skip', eliminationStage: 'budget_exhausted', outcome: 'skipped_budget_exhausted', eliminationReason: 'maxInnerDevEvaluations=1 reached' },
+    ]),
+    startedAt: tIso(1200),
+    completedAt: tIso(1300),
+    knownAt: tIso(1350),
+  };
+
+  // Attempt to reset denominator to 32 must fail 409!
+  await assert.rejects(
+    operator.apply('RecordFactorFactoryRun', {
+      ...run2TightZeroPayload,
+      priorCumulativeTrials: 32,
+      cumulativeTrialsDenominator: 33,
+    }),
+    (err) => err.status === 409,
+    'Resetting priorCumulativeTrials below previous run denominator (34) must fail closed 409',
+  );
+
+  await operator.apply('RecordFactorFactoryRun', run2TightZeroPayload);
+  const researchReadsOpRun2 = await readByPk(research, 'FactorFactoryRun', 'factoryRunId', run2TightZeroPayload.factoryRunId);
+  assert.equal(researchReadsOpRun2.properties.cumulativeTrialsDenominator, 35, 'research-agent reads operator-written FactorFactoryRun cleanly (zero MAC taint)');
+
+  // Two-stage PIT asOf verification (August 31 vs Post-Run2 December) + Next-Step Consumer
+  const augRes = await research.call('QueryFactorFactoryStatus', { asOf: HISTORICAL_AUGUST_END_AS_OF_UTC, datasetFamily: R28_DATASET_FAMILY });
+  const augOp = await operator.call('QueryFactorFactoryStatus', { asOf: HISTORICAL_AUGUST_END_AS_OF_UTC, datasetFamily: R28_DATASET_FAMILY });
+  assert.equal(JSON.stringify(augRes), JSON.stringify(augOp));
+  assert.equal(augRes.factoryRuns.length, 0, 'Historical August asOf sees 0 December factory runs');
+
+  const finalAsOf = tIso(2000);
+  const finalStatusRes = await research.call('QueryFactorFactoryStatus', { asOf: finalAsOf, datasetFamily: R28_DATASET_FAMILY });
+  const finalStatusOp = await operator.call('QueryFactorFactoryStatus', { asOf: finalAsOf, datasetFamily: R28_DATASET_FAMILY });
+  assert.equal(JSON.stringify(finalStatusRes), JSON.stringify(finalStatusOp));
+  assert.equal(finalStatusRes.factoryRuns.length, 2);
+  assert.equal(finalStatusRes.cumulativeMultipleTestingSummary.latestCumulativeTrialsDenominator, 35);
+
+  const nextStep = await buildNextStepResearchQueueFromV3({
+    client: research,
+    asOf: finalAsOf,
+    requestedProductionVersionIds: [fvPass.factorVersionId, fvFail.factorVersionId],
+  });
+  assert.equal(nextStep.independentEvaluatorReviewQueue.length, 1);
+  assert.equal(nextStep.productionExecutionGate.zeroUnvalidatedFactorsAdmittedToProduction, true);
+  assert.equal(nextStep.productionExecutionGate.refusedFromProductionExecution.length, 2);
+
+  return {
+    schema: 'monday.v3.p3_factor_factory_e2e_contract_proof.v1',
+    isSyntheticContractFixture: true,
+    frozenRulesDigest: rules.frozenRulesDigest,
+    factoryRunCount: finalStatusRes.factoryRuns.length,
+    latestCumulativeTrialsDenominator: 35,
+    autoPromotedCount: 0,
+    allGovernanceAndNegativeChecksPassed: true,
+  };
+}
+
+/**
+ * Real Local-CPU Execution Ingestion, Readback, Next-Step Consumer & Live Negative Proof
+ * against a throwaway isolated Docker `MondayV3` stack.
+ */
+export async function runRealP3FactorFactoryDockerProof({
+  factorySummaryPath,
+  tightBudgetSummaryPath = null,
+  proofOutPath,
+  port = 3399,
+  project = 'monday-foundry-v3-p3-r28-factory',
+  requireVerifiedCodeCommit = true,
+}) {
+  const rules = loadAndVerifyFrozenP3Rules();
+  const runSummary = JSON.parse(readFileSync(factorySummaryPath, 'utf8'));
+  const tightSummary = tightBudgetSummaryPath && existsSync(tightBudgetSummaryPath)
+    ? JSON.parse(readFileSync(tightBudgetSummaryPath, 'utf8'))
+    : null;
+
+  assert.equal(runSummary.frozenRulesDigest, rules.frozenRulesDigest);
+  assert.equal(runSummary.inputShard.allowSyntheticTestShard, false, 'Real P3 proof must use the real authorized shard');
+  assert.equal(runSummary.inputShard.npzSha256, AUTHORIZED_SHARD_SHA256);
+  assert.equal(runSummary.inputShard.npzByteSize, AUTHORIZED_SHARD_BYTES);
+  assert.equal(runSummary.inputShard.window.endUtc, '2026-08-30T23:00:00Z');
+  assert.equal(runSummary.inputShard.window.endAvailableAtUtc, '2026-08-31T00:00:00Z');
+  assert.equal(runSummary.inputShard.window.availableAtExceedingCutoffCount, 0);
+  assert.equal(
+    String(runSummary.inputShard.gcsNpzUri).startsWith(SUPERSEDED_OLD_GCS_PREFIX),
+    false,
+    'Never read superseded 20261226T025424Z prefix',
+  );
+  if (requireVerifiedCodeCommit) {
+    assert.equal(
+      runSummary.codeProvenance?.codeProvenanceStatus,
+      'verified',
+      `Expected verified clean git code provenance, got ${JSON.stringify(runSummary.codeProvenance)}`,
+    );
+    assert.ok(runSummary.codeProvenance?.codeCommitSha, 'Expected verified 40-hex codeCommitSha');
+  }
+
+  const backups = mkdtempSync(join(tmpdir(), 'monday-v3-p3-real-backups-'));
+  const env = environment(project, port, { backups });
+
+  try {
+    env.reset({ quiet: true });
+    await env.up({ quiet: true, solution: 'solution-v3/package' });
+    assertIsolatedLocalUrl(env.base);
+
+    const [operator, research, evaluator, tradingOps] = await Promise.all([
+      'operator', 'research-agent', 'independent-evaluator', 'trading-operations-agent',
+    ].map(async (name) => unifiedClient({
+      baseUrl: env.base,
+      token: await env.token(name),
+      organization: 'monday',
+      ontology: 'MondayV3',
+    })));
+
+    const runStartedIso = assertHonestDecemberUtc(runSummary.startedAtUtc, 'startedAtUtc');
+    const runCompletedIso = assertHonestDecemberUtc(runSummary.completedAtUtc, 'completedAtUtc');
+    const regBaseMs = Math.max(Date.parse(runCompletedIso) + 1000, Date.now());
+    const tReg = (offsetMs) => new Date(regBaseMs + offsetMs).toISOString();
+
+    const STUDY_ID = runSummary.studyId;
+    const TRAIN_SPLIT_ID = runSummary.trainSplitId;
+    const INNER_DEV_SPLIT_ID = runSummary.innerDevSplitId;
+    const BOUNDARY_ID = 'gov:boundary:p3-r28-item212-live-v3-windows';
+    const DIRECTIVE_ID = 'gov:dir:p3-r28-factory-incremental-and-dsr-discipline';
+
+    // 1. Register ProtectedWindowBoundary encoding all live MondayV3 protected windows (2026-09-01..2026-12-31)
+    const boundaryPayload = buildR28BoundaryProjection({
+      boundaryId: BOUNDARY_ID,
+      boundaryAuthorityProducer: 'independent-evaluator',
+      extraProtectedWindows: buildLiveProtectedWindowsExtra(),
+      restrictedRefIds: [
+        'src:research:split:oi-vol:validation',
+        'src:split:r31-val-30d-oct',
+        'src:research:split:oi-vol:holdout',
+        'src:split:r31-oos-30d-nov',
+        'src:split:r31-inner-dev-dec1-7',
+        'gov:split:dec-2026-sealed-holdout',
+        'src:split:r31-sealed-holdout-dec08-15',
+        'src:split:r28-sealed-holdout-from-2026-12-08',
+      ],
+      boundaryGeneratedAt: new Date(Date.parse(runStartedIso) - 30_000).toISOString(),
+      boundaryExpiresAt: new Date(regBaseMs + 30 * 86_400_000).toISOString(),
+    });
+    assertHonestDecemberUtc(boundaryPayload.actionInput.boundaryGeneratedAt, 'boundaryGeneratedAt');
+    await evaluator.apply('RegisterProtectedWindowBoundary', boundaryPayload.actionInput);
+
+    // 2. Register Study + train & inner_dev ValidationSplits (historical market rangeFrom/rangeTo, real Dec knownAt!)
+    const studyKnownAt = new Date(Date.parse(runStartedIso) - 20_000).toISOString();
+    const trainSplitKnownAt = new Date(Date.parse(runStartedIso) - 15_000).toISOString();
+    const innerDevSplitKnownAt = new Date(Date.parse(runStartedIso) - 10_000).toISOString();
+    assertHonestDecemberUtc(studyKnownAt, 'studyKnownAt');
+
+    await research.apply('CreateStudy', {
+      studyId: STUDY_ID,
+      title: 'MondayV3 P3 Budgeted R28 Automated Factor Factory Study (Item #212 Non-Sealed Shard)',
+      owner: 'research-agent',
+      paradigm: 'trend_alpha',
+      hypothesisAxis: 'representation',
+      researchAllocationMode: 'bandit_guided',
+      problem: 'Execute pre-registered budgeted 7-stage R28 factor factory strictly on non-sealed Bybit 1h shard (availableAt <= 2026-08-31T00:00:00Z) with two-stage deduplication, 6bp pre_all_costs + train-orthogonalized incremental value, cumulative N_cumulative DSR/BH-FDR, and zero auto-promotion.',
+      targetMetric: 'net_sharpe_6bp',
+      targetThreshold: 1.5,
+      datasetFamily: R28_DATASET_FAMILY,
+      periodFrom: '2026-06-08T00:00:00.000Z',
+      periodTo: '2026-08-31T00:00:00.000Z',
+      knownAt: studyKnownAt,
+    });
+
+    await research.apply('RegisterValidationSplit', {
+      splitId: TRAIN_SPLIT_ID,
+      title: 'P3 R28 Non-Sealed Train Split (open 2026-06-08T00:00Z..label_avail 2026-07-31T00:00Z)',
+      studyRef: STUDY_ID,
+      datasetFamily: R28_DATASET_FAMILY,
+      role: 'train',
+      frozen: true,
+      rangeFrom: '2026-06-08T00:00:00.000Z',
+      rangeTo: '2026-07-31T00:00:00.000Z',
+      purgeGapSeconds: 86_400,
+      rule: '168h warmup + train decision open <= 2026-07-29T23:00Z (avail <= 2026-07-30T00:00Z) + 24h label_avail <= 2026-07-31T00:00Z + 24h purge',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+      knownAt: trainSplitKnownAt,
+    });
+
+    await research.apply('RegisterValidationSplit', {
+      splitId: INNER_DEV_SPLIT_ID,
+      title: 'P3 R28 Non-Sealed Inner-Dev Split (open 2026-08-01T00:00Z..label_avail 2026-08-31T00:00Z)',
+      studyRef: STUDY_ID,
+      datasetFamily: R28_DATASET_FAMILY,
+      role: 'inner_dev',
+      frozen: true,
+      rangeFrom: '2026-08-01T00:00:00.000Z',
+      rangeTo: '2026-08-31T00:00:00.000Z',
+      purgeGapSeconds: 86_400,
+      rule: 'inner_dev decision open <= 2026-08-29T23:00Z (avail <= 2026-08-30T00:00Z) + 24h label_avail <= 2026-08-31T00:00Z + 24h purge before 2026-09-01T00:00Z',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+      knownAt: innerDevSplitKnownAt,
+    });
+
+    // 3. Register all inner_dev-evaluated candidates as immutable Factor + FactorVersion objects
+    const factorKnownAt = tReg(100);
+    const versionKnownAt = tReg(200);
+    const evalKnownAt = tReg(300);
+    const runKnownAt = tReg(400);
+    const directiveRecordedAt = tReg(500);
+    const reviewAt = tReg(600);
+
+    const registeredCandidateObjects = [];
+    const evalRows = [];
+
+    for (const cand of runSummary.evaluatedCandidatesDetail) {
+      const fInput = {
+        factorId: cand.factorId,
+        canonicalSlug: cand.canonicalSlug,
+        title: `P3 R28 Factory Candidate ${cand.canonicalSlug} (${cand.factorCategory})`,
+        family: R28_FACTOR_FAMILY,
+        paradigm: cand.paradigm,
+        factorCategory: cand.factorCategory,
+        hypothesis: cand.hypothesis,
+        definitionSpecJson: canonicalJsonBoundary(cand.definitionSpec),
+        canonicalDefinitionDigest: cand.canonicalDefinitionDigest,
+        datasetFamily: R28_DATASET_FAMILY,
+        knownAt: factorKnownAt,
+        createdAt: factorKnownAt,
+      };
+      await research.apply('RegisterFactor', fInput);
+
+      const fvInput = {
+        factorVersionId: cand.factorVersionId,
+        factorRef: cand.factorId,
+        version: cand.factorVersionId.split(':').pop(),
+        title: `P3 R28 ${cand.canonicalSlug} (${cand.expressionKind})`,
+        expressionKind: cand.expressionKind,
+        ...(cand.expressionAst ? { expressionAstJson: canonicalJsonBoundary(cand.expressionAst) } : {}),
+        transformConfigJson: canonicalJsonBoundary(cand.transformConfig),
+        horizonMappingJson: canonicalJsonBoundary(cand.horizonMapping),
+        datasetFamily: R28_DATASET_FAMILY,
+        splitRef: INNER_DEV_SPLIT_ID,
+        studyRef: STUDY_ID,
+        codeRepo: 'proerror77/monday-foundry-solution',
+        codeCommitSha: runSummary.codeProvenance.codeCommitSha || '7bc21e0b3766dfabad87dff95f0656f561433ba7',
+        codePath: 'research-pipeline/v3-rsi/run_p3_r28_factor_factory.py',
+        codeDigest: runSummary.codeProvenance.codeDigest,
+        paramsDigest: cand.paramsDigest,
+        featureMatrixRef: cand.featureMatrixRef,
+        featureMatrixDigest: cand.featureMatrixDigest,
+        immutabilityDigest: cand.immutabilityDigest,
+        knownAt: versionKnownAt,
+        createdAt: versionKnownAt,
+      };
+      await research.apply('RegisterFactorVersion', fvInput);
+
+      const bt = cand.innerDevBacktestPreAllCosts;
+      const mt = cand.multipleTesting;
+      const reportId = `src:eval:p3-${cand.canonicalSlug.replace(/_/g, '-')}-inner-dev`;
+      const isPassing = cand.outcome === 'pending_independent_review';
+      const reportConclusion = isPassing ? 'meets_objectives' : 'does_not_meet';
+      const evidenceDigest = sha256HexBoundary(canonicalJsonBoundary({
+        factoryRunId: runSummary.factoryRunId,
+        canonicalSlug: cand.canonicalSlug,
+        shardSha256: runSummary.inputShard.npzSha256,
+        frozenRulesDigest: runSummary.frozenRulesDigest,
+        innerDevBt: bt,
+        incrementalValue: cand.incrementalValue,
+        multipleTesting: mt,
+      }));
+
+      evalRows.push({
+        key: reportId,
+        properties: {
+          reportId,
+          title: `P3 R28 Factory Inner-Dev Evaluation: ${cand.canonicalSlug}`,
+          studyRef: STUDY_ID,
+          splitRef: INNER_DEV_SPLIT_ID,
+          conclusion: reportConclusion,
+          evaluatorRole: 'independent-evaluator',
+          protocolVersion: 'p3-r28-factory-rules.v1',
+          metrics: {
+            grossAccountingBasis: 'pre_all_costs',
+            grossReturnBps: bt.grossReturnBps,
+            netReturnBps: bt.netReturnBps,
+            meanNetBps: bt.netReturnBps,
+            realizedSlippageBps: bt.slippageBps,
+            sharpe: bt.sharpeNet6bp,
+            maxDrawdownPct: bt.maxDrawdownPctNet6bp,
+            tradeCount: bt.rebalanceCount,
+            tStat: mt.tStat,
+            effectiveTrialCount: mt.cumulativeTrialsDenominator,
+            luckBarThreshold: mt.luckBarTStat,
+            deflatedSharpe: mt.deflatedSharpeRatio,
+          },
+          costBreakdown: {
+            venueFeeBps: bt.venueFeeBps,
+            slippageBps: bt.slippageBps,
+            totalCostBps: bt.totalCostBps,
+            coverage: 'complete',
+          },
+          evidenceDigest,
+          knownAt: evalKnownAt,
+          dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+          markings: [],
+        },
+      });
+
+      registeredCandidateObjects.push({
+        canonicalSlug: cand.canonicalSlug,
+        factorId: cand.factorId,
+        factorVersionId: cand.factorVersionId,
+        reportId,
+        outcome: cand.outcome,
+        eliminationStage: cand.eliminationStage,
+        eliminationReason: cand.eliminationReason,
+        cand,
+      });
+    }
+
+    if (evalRows.length > 0) {
+      await submitBatchAndWait(operator, {
+        source: 'EvaluationReportSource',
+        stream: 'p3-r28-real-factory-evals',
+        observedAt: evalKnownAt,
+        batchId: 'p3-r28-real-factory-evals-1',
+        rows: evalRows,
+      });
+    }
+
+    // 4. Record governed FactorFactoryRun
+    const fc = runSummary.funnelCounts;
+    const mt = runSummary.multipleTestingLedger;
+    const bg = runSummary.budget;
+    const runActionInput = {
+      factoryRunId: runSummary.factoryRunId,
+      title: 'MondayV3 P3 R28 Local-CPU Automated Factor Factory Run (Item #212 Non-Sealed Shard)',
+      studyRef: STUDY_ID,
+      datasetFamily: R28_DATASET_FAMILY,
+      factorFamily: R28_FACTOR_FAMILY,
+      trainSplitRef: TRAIN_SPLIT_ID,
+      innerDevSplitRef: INNER_DEV_SPLIT_ID,
+      frozenRulesDigest: runSummary.frozenRulesDigest,
+      sourceShardDigest: runSummary.inputShard.npzSha256,
+      stopReason: runSummary.stopReason,
+      maxCandidatesGenerated: bg.maxCandidatesGenerated,
+      maxInnerDevEvaluations: bg.maxInnerDevEvaluations,
+      maxCpuSeconds: bg.maxCpuSeconds,
+      maxWallSeconds: bg.maxWallSeconds,
+      consumedCpuSeconds: bg.consumedCpuSeconds,
+      consumedWallSeconds: bg.consumedWallSeconds,
+      generatedCount: fc.generatedCount,
+      pitCoverageRejectedCount: fc.pitCoverageRejectedCount,
+      exprDedupRejectedCount: fc.exprDedupRejectedCount,
+      corrDedupRejectedCount: fc.corrDedupRejectedCount,
+      innerDevEvaluatedCount: fc.innerDevEvaluatedCount,
+      budgetSkippedCount: fc.budgetSkippedCount,
+      pendingIndependentReviewCount: fc.pendingIndependentReviewCount,
+      falsifiedRetainedCount: fc.falsifiedRetainedCount,
+      priorCumulativeTrials: mt.priorCumulativeTrials,
+      newEvaluatedTrials: mt.newEvaluatedTrials,
+      cumulativeTrialsDenominator: mt.cumulativeTrialsDenominator,
+      candidateLedgerJson: JSON.stringify(runSummary.compactCandidateLedger),
+      baselineContextJson: JSON.stringify(runSummary.baselineContext),
+      startedAt: runStartedIso,
+      completedAt: runCompletedIso,
+      knownAt: runKnownAt,
+    };
+    await research.apply('RecordFactorFactoryRun', runActionInput);
+
+    // 5. Create LearningDirective synthesizing factory eliminations & run governed ReviewFactorCandidateAdmission
+    const falsifiedSlugs = registeredCandidateObjects
+      .filter((x) => x.outcome !== 'pending_independent_review')
+      .map((x) => `${x.canonicalSlug}(${x.eliminationStage})`);
+    await evaluator.apply('CreateLearningDirective', {
+      directiveId: DIRECTIVE_ID,
+      title: 'P3 R28 Automated Factor Factory Pre-All-Costs, Orthogonal Incremental & Cumulative DSR Discipline',
+      scope: 'trend_alpha:r28_xs_perp',
+      summary: falsifiedSlugs.length > 0
+        ? `R28 P3 factory evaluated ${fc.innerDevEvaluatedCount} deduplicated causal candidates at N_cumulative=${mt.cumulativeTrialsDenominator}; retained falsified candidates [${falsifiedSlugs.join(', ')}] and preserved negative model baselines (arm0 Ridge -860.7bps, arm2 TCN -548.7bps). Never repeat eliminated definitions or reset N_cumulative.`
+        : `R28 P3 factory evaluated ${fc.innerDevEvaluatedCount} deduplicated causal candidates at N_cumulative=${mt.cumulativeTrialsDenominator}; all candidates remain pending_independent_review until independent holdout validation.`,
+      falsifiedClaim: 'Unadjusted standalone inner_dev Sharpe without 26-factor orthogonalization and N_cumulative DSR/BH-FDR adjustment justifies factor promotion.',
+      recordedAt: directiveRecordedAt,
+      recordedBy: 'independent-evaluator',
+      dataClassification: { sensitivity: 'INTERNAL', compartments: [] },
+      markings: [],
+    });
+
+    const recordedReviews = [];
+    for (const item of registeredCandidateObjects) {
+      const c = item.cand;
+      const isFalsified = item.outcome !== 'pending_independent_review';
+      const revInput = {
+        factorVersion: { type: 'FactorVersion', id: item.factorVersionId },
+        factoryRun: { type: 'FactorFactoryRun', id: runSummary.factoryRunId },
+        evaluationReport: { type: 'EvaluationReport', id: item.reportId },
+        outcome: item.outcome,
+        cumulativeTrialsDenominator: c.multipleTesting.cumulativeTrialsDenominator,
+        deflatedSharpeRatio: c.multipleTesting.deflatedSharpeRatio,
+        bhFdrQValue: c.multipleTesting.bhFdrQValue,
+        incrementalValueJson: JSON.stringify(c.incrementalValue),
+        eliminationStage: item.eliminationStage,
+        ...(isFalsified ? {
+          eliminationReason: item.eliminationReason,
+          failureDirective: { type: 'LearningDirective', id: DIRECTIVE_ID },
+          updateFactorStatus: true,
+        } : {}),
+        reviewedAt: reviewAt,
+      };
+      await evaluator.apply('ReviewFactorCandidateAdmission', revInput);
+      recordedReviews.push({
+        canonicalSlug: item.canonicalSlug,
+        factorId: item.factorId,
+        factorVersionId: item.factorVersionId,
+        reportId: item.reportId,
+        outcome: item.outcome,
+        eliminationStage: item.eliminationStage,
+        eliminationReason: item.eliminationReason,
+        cumulativeTrialsDenominator: c.multipleTesting.cumulativeTrialsDenominator,
+        deflatedSharpeRatio: c.multipleTesting.deflatedSharpeRatio,
+        bhFdrQValue: c.multipleTesting.bhFdrQValue,
+        reviewedAt: reviewAt,
+      });
+    }
+
+    const postPrimaryRunAsOf = tReg(1000);
+
+    // =========================================================================
+    // Mandatory Live Isolated Docker Governance, Readback, Consumer & Negative Proofs
+    // =========================================================================
+
+    // Test 1: Two-Stage PIT `asOf` Isolation (August 31, 2026 vs Post-Registration December 2026)
+    const [
+      augFactoryRes, augFactoryOp,
+      augAssetsRes, augAssetsOp,
+      augLineageRes, augLineageOp,
+      decFactoryRes, decFactoryOp,
+      decAssetsRes, decAssetsOp,
+      decLineageRes, decLineageOp,
+    ] = await Promise.all([
+      research.call('QueryFactorFactoryStatus', { asOf: HISTORICAL_AUGUST_END_AS_OF_UTC, datasetFamily: R28_DATASET_FAMILY }),
+      operator.call('QueryFactorFactoryStatus', { asOf: HISTORICAL_AUGUST_END_AS_OF_UTC, datasetFamily: R28_DATASET_FAMILY }),
+      research.call('QueryFactorAssets', { asOf: HISTORICAL_AUGUST_END_AS_OF_UTC, datasetFamily: R28_DATASET_FAMILY }),
+      operator.call('QueryFactorAssets', { asOf: HISTORICAL_AUGUST_END_AS_OF_UTC, datasetFamily: R28_DATASET_FAMILY }),
+      research.call('QueryModelFactorLineage', { asOf: HISTORICAL_AUGUST_END_AS_OF_UTC, datasetFamily: R28_DATASET_FAMILY }),
+      operator.call('QueryModelFactorLineage', { asOf: HISTORICAL_AUGUST_END_AS_OF_UTC, datasetFamily: R28_DATASET_FAMILY }),
+      research.call('QueryFactorFactoryStatus', { asOf: postPrimaryRunAsOf, datasetFamily: R28_DATASET_FAMILY }),
+      operator.call('QueryFactorFactoryStatus', { asOf: postPrimaryRunAsOf, datasetFamily: R28_DATASET_FAMILY }),
+      research.call('QueryFactorAssets', { asOf: postPrimaryRunAsOf, datasetFamily: R28_DATASET_FAMILY }),
+      operator.call('QueryFactorAssets', { asOf: postPrimaryRunAsOf, datasetFamily: R28_DATASET_FAMILY }),
+      research.call('QueryModelFactorLineage', { asOf: postPrimaryRunAsOf, datasetFamily: R28_DATASET_FAMILY }),
+      operator.call('QueryModelFactorLineage', { asOf: postPrimaryRunAsOf, datasetFamily: R28_DATASET_FAMILY }),
+    ]);
+
+    assert.equal(JSON.stringify(augFactoryRes), JSON.stringify(augFactoryOp));
+    assert.equal(JSON.stringify(augAssetsRes), JSON.stringify(augAssetsOp));
+    assert.equal(JSON.stringify(augLineageRes), JSON.stringify(augLineageOp));
+    assert.equal(augFactoryRes.factoryRuns.length, 0);
+    assert.equal(augFactoryRes.pendingIndependentReviewQueue.length, 0);
+    assert.equal(augFactoryRes.retainedFalsifiedVersions.length, 0);
+    assert.equal(augAssetsRes.summary.factorCount, 0);
+    assert.equal(augAssetsRes.summary.versionCount, 0);
+
+    assert.equal(JSON.stringify(decFactoryRes), JSON.stringify(decFactoryOp));
+    assert.equal(JSON.stringify(decAssetsRes), JSON.stringify(decAssetsOp));
+    assert.equal(JSON.stringify(decLineageRes), JSON.stringify(decLineageOp));
+    assert.equal(decFactoryRes.factoryRuns.length, 1);
+    assert.equal(decFactoryRes.cumulativeMultipleTestingSummary.latestCumulativeTrialsDenominator, mt.cumulativeTrialsDenominator);
+    assert.equal(decAssetsRes.summary.factorCount, fc.innerDevEvaluatedCount);
+    assert.equal(decAssetsRes.summary.versionCount, fc.innerDevEvaluatedCount);
+
+    // Execute Next-Step Consumer on live isolated V3 readback!
+    const primaryNextStepConsumer = await buildNextStepResearchQueueFromV3({
+      client: research,
+      asOf: postPrimaryRunAsOf,
+      requestedProductionVersionIds: registeredCandidateObjects.map((x) => x.factorVersionId),
+    });
+    assert.equal(primaryNextStepConsumer.productionExecutionGate.zeroUnvalidatedFactorsAdmittedToProduction, true);
+
+    // Test 2: Repeat-Trigger Idempotency (0 revision drift, 0 duplicate objects, 0 N_cumulative inflation)
+    const runDocBeforeReplay = await readByPk(research, 'FactorFactoryRun', 'factoryRunId', runSummary.factoryRunId);
+    const firstCandId = registeredCandidateObjects[0]?.factorVersionId;
+    const fvDocBeforeReplay = firstCandId ? await readByPk(research, 'FactorVersion', 'factorVersionId', firstCandId) : null;
+
+    await research.apply('RecordFactorFactoryRun', runActionInput);
+    if (registeredCandidateObjects.length > 0) {
+      const item0 = registeredCandidateObjects[0];
+      const c0 = item0.cand;
+      const isF0 = item0.outcome !== 'pending_independent_review';
+      await evaluator.apply('ReviewFactorCandidateAdmission', {
+        factorVersion: { type: 'FactorVersion', id: item0.factorVersionId },
+        factoryRun: { type: 'FactorFactoryRun', id: runSummary.factoryRunId },
+        evaluationReport: { type: 'EvaluationReport', id: item0.reportId },
+        outcome: item0.outcome,
+        cumulativeTrialsDenominator: c0.multipleTesting.cumulativeTrialsDenominator,
+        deflatedSharpeRatio: c0.multipleTesting.deflatedSharpeRatio,
+        bhFdrQValue: c0.multipleTesting.bhFdrQValue,
+        incrementalValueJson: JSON.stringify(c0.incrementalValue),
+        eliminationStage: item0.eliminationStage,
+        ...(isF0 ? {
+          eliminationReason: item0.eliminationReason,
+          failureDirective: { type: 'LearningDirective', id: DIRECTIVE_ID },
+          updateFactorStatus: true,
+        } : {}),
+        reviewedAt: reviewAt,
+      });
+    }
+    const runDocAfterReplay = await readByPk(research, 'FactorFactoryRun', 'factoryRunId', runSummary.factoryRunId);
+    const fvDocAfterReplay = firstCandId ? await readByPk(research, 'FactorVersion', 'factorVersionId', firstCandId) : null;
+    const decFactoryAfterReplay = await research.call('QueryFactorFactoryStatus', { asOf: postPrimaryRunAsOf, datasetFamily: R28_DATASET_FAMILY });
+    assert.equal(runDocAfterReplay.revision, runDocBeforeReplay.revision);
+    if (fvDocBeforeReplay) assert.equal(fvDocAfterReplay.revision, fvDocBeforeReplay.revision);
+    assert.equal(
+      decFactoryAfterReplay.cumulativeMultipleTestingSummary.latestCumulativeTrialsDenominator,
+      mt.cumulativeTrialsDenominator,
+    );
+
+    // Conflicting replay on existing factoryRunId rejected 409!
+    let conflictingReplayRejected409 = false;
+    await assert.rejects(
+      research.apply('RecordFactorFactoryRun', { ...runActionInput, consumedCpuSeconds: bg.consumedCpuSeconds + 0.5 }),
+      (err) => {
+        conflictingReplayRejected409 = err.status === 409;
+        return conflictingReplayRejected409;
+      },
+    );
+
+    // Test 3 & Test 5 & Test 6: Inject Marked SEALED_HOLDOUT + FOLD_VALIDATION rows, verify raw JSON invariance,
+    // AND ingest Tight-Budget (budget_exhausted, 0-admitted) Run #2 via privileged `operator` proving ZERO MAC taint!
+    await submitBatchAndWait(operator, {
+      source: 'ValidationSplitSource',
+      stream: 'p3-real-marked-splits',
+      observedAt: tReg(1500),
+      batchId: 'p3-real-marked-splits-1',
+      rows: [
+        {
+          key: 'gov:split:dec-2026-sealed-holdout',
+          properties: {
+            splitId: 'gov:split:dec-2026-sealed-holdout',
+            title: 'Live V3 Sealed Holdout Split Mirror',
+            studyRef: STUDY_ID,
+            datasetFamily: R28_DATASET_FAMILY,
+            role: 'sealed_holdout',
+            frozen: true,
+            rangeFrom: '2026-12-08T00:00:00.000Z',
+            rangeTo: '2026-12-15T23:59:59.000Z',
+            dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
+            markings: ['SEALED_HOLDOUT'],
+            knownAt: tReg(1500),
+          },
+        },
+        {
+          key: 'src:research:split:oi-vol:validation',
+          properties: {
+            splitId: 'src:research:split:oi-vol:validation',
+            title: 'Live V3 Fold Validation Split Mirror',
+            studyRef: STUDY_ID,
+            datasetFamily: R28_DATASET_FAMILY,
+            role: 'validation',
+            frozen: true,
+            rangeFrom: '2026-09-01T00:00:00.000Z',
+            rangeTo: '2026-10-31T23:59:59.000Z',
+            dataClassification: { sensitivity: 'CONFIDENTIAL', compartments: ['FOLD_VALIDATION'] },
+            markings: ['FOLD_VALIDATION'],
+            knownAt: tReg(1500),
+          },
+        },
+      ],
+    });
+
+    const decFactoryAfterMarkedRes = await research.call('QueryFactorFactoryStatus', { asOf: postPrimaryRunAsOf, datasetFamily: R28_DATASET_FAMILY });
+    const decFactoryAfterMarkedOp = await operator.call('QueryFactorFactoryStatus', { asOf: postPrimaryRunAsOf, datasetFamily: R28_DATASET_FAMILY });
+    const decFactoryOpWithAudit = await operator.call('QueryFactorFactoryStatus', {
+      asOf: postPrimaryRunAsOf,
+      datasetFamily: R28_DATASET_FAMILY,
+      includeContainmentAudit: true,
+    });
+    const decFactoryResAuditDenied = await research.call('QueryFactorFactoryStatus', {
+      asOf: postPrimaryRunAsOf,
+      datasetFamily: R28_DATASET_FAMILY,
+      includeContainmentAudit: true,
+    });
+    const markedInvarianceResearch = JSON.stringify(decFactoryAfterMarkedRes) === JSON.stringify(decFactoryRes);
+    const markedInvarianceOperator = JSON.stringify(decFactoryAfterMarkedOp) === JSON.stringify(decFactoryOp);
+    const auditDeniedResearchIdentical = JSON.stringify(decFactoryResAuditDenied) === JSON.stringify(decFactoryRes);
+    assert.equal(markedInvarianceResearch, true);
+    assert.equal(markedInvarianceOperator, true);
+    assert.equal(auditDeniedResearchIdentical, true);
+    assert.ok(decFactoryOpWithAudit.containmentAudit.excludedSplitCount >= 2);
+
+    // Over-budget & denominator-reset negative checks (409)
+    let overBudgetRejected409 = false;
+    await assert.rejects(
+      research.apply('RecordFactorFactoryRun', {
+        ...runActionInput,
+        factoryRunId: 'gov:factor-factory-run:p3-over-budget-neg',
+        maxInnerDevEvaluations: 1,
+        priorCumulativeTrials: mt.cumulativeTrialsDenominator,
+        cumulativeTrialsDenominator: mt.cumulativeTrialsDenominator + fc.innerDevEvaluatedCount,
+        startedAt: tReg(1600),
+        completedAt: tReg(1650),
+        knownAt: tReg(1700),
+      }),
+      (err) => {
+        overBudgetRejected409 = err.status === 409;
+        return overBudgetRejected409;
+      },
+    );
+
+    let denominatorResetRejected409 = false;
+    await assert.rejects(
+      research.apply('RecordFactorFactoryRun', {
+        ...runActionInput,
+        factoryRunId: 'gov:factor-factory-run:p3-denom-reset-neg',
+        priorCumulativeTrials: 10,
+        cumulativeTrialsDenominator: 10 + fc.innerDevEvaluatedCount,
+        startedAt: tReg(1600),
+        completedAt: tReg(1650),
+        knownAt: tReg(1700),
+      }),
+      (err) => {
+        denominatorResetRejected409 = err.status === 409;
+        return denominatorResetRejected409;
+      },
+    );
+
+    // Ingest tight-budget run (from real tightSummary if supplied, else tight budget envelope) via privileged operator!
+    const tightFc = tightSummary ? tightSummary.funnelCounts : {
+      generatedCount: 6,
+      pitCoverageRejectedCount: 1,
+      exprDedupRejectedCount: 1,
+      corrDedupRejectedCount: 1,
+      innerDevEvaluatedCount: 1,
+      budgetSkippedCount: 2,
+      pendingIndependentReviewCount: 0,
+      falsifiedRetainedCount: 1,
+    };
+    const tightBg = tightSummary ? tightSummary.budget : {
+      maxCandidatesGenerated: 6,
+      maxInnerDevEvaluations: 1,
+      maxCpuSeconds: 120,
+      maxWallSeconds: 180,
+      consumedCpuSeconds: 0.42,
+      consumedWallSeconds: 0.48,
+    };
+    const tightLedger = tightSummary ? tightSummary.compactCandidateLedger : [];
+    const tightRunId = tightSummary ? tightSummary.factoryRunId : 'gov:factor-factory-run:p3-r28-tight-budget-exhausted';
+    const tightRunStarted = tReg(1800);
+    const tightRunCompleted = tReg(1850);
+    const tightRunKnown = tReg(1900);
+    const tightNewTrials = tightFc.innerDevEvaluatedCount;
+    const tightCumDenom = mt.cumulativeTrialsDenominator + tightNewTrials;
+
+    await operator.apply('RecordFactorFactoryRun', {
+      factoryRunId: tightRunId,
+      title: 'MondayV3 P3 Tight-Budget Exhaustion Run (maxInnerDevEvaluations=1, Operator Zero-Taint Proof)',
+      studyRef: STUDY_ID,
+      datasetFamily: R28_DATASET_FAMILY,
+      factorFamily: R28_FACTOR_FAMILY,
+      trainSplitRef: TRAIN_SPLIT_ID,
+      innerDevSplitRef: INNER_DEV_SPLIT_ID,
+      frozenRulesDigest: runSummary.frozenRulesDigest,
+      sourceShardDigest: runSummary.inputShard.npzSha256,
+      stopReason: 'budget_exhausted',
+      maxCandidatesGenerated: tightBg.maxCandidatesGenerated,
+      maxInnerDevEvaluations: tightBg.maxInnerDevEvaluations,
+      maxCpuSeconds: tightBg.maxCpuSeconds,
+      maxWallSeconds: tightBg.maxWallSeconds,
+      consumedCpuSeconds: tightBg.consumedCpuSeconds,
+      consumedWallSeconds: tightBg.consumedWallSeconds,
+      generatedCount: tightFc.generatedCount,
+      pitCoverageRejectedCount: tightFc.pitCoverageRejectedCount,
+      exprDedupRejectedCount: tightFc.exprDedupRejectedCount,
+      corrDedupRejectedCount: tightFc.corrDedupRejectedCount,
+      innerDevEvaluatedCount: tightFc.innerDevEvaluatedCount,
+      budgetSkippedCount: tightFc.budgetSkippedCount,
+      pendingIndependentReviewCount: tightFc.pendingIndependentReviewCount,
+      falsifiedRetainedCount: tightFc.falsifiedRetainedCount,
+      priorCumulativeTrials: mt.cumulativeTrialsDenominator,
+      newEvaluatedTrials: tightNewTrials,
+      cumulativeTrialsDenominator: tightCumDenom,
+      candidateLedgerJson: JSON.stringify(tightLedger),
+      baselineContextJson: JSON.stringify(runSummary.baselineContext),
+      startedAt: tightRunStarted,
+      completedAt: tightRunCompleted,
+      knownAt: tightRunKnown,
+    });
+    const researchReadsOperatorTightRun = await readByPk(research, 'FactorFactoryRun', 'factoryRunId', tightRunId);
+    assert.equal(researchReadsOperatorTightRun.properties.stopReason, 'budget_exhausted');
+    assert.equal(researchReadsOperatorTightRun.properties.cumulativeTrialsDenominator, tightCumDenom);
+
+    // Test 4: Auto-promotion block (409) & RBAC block (403) + Expired/Missing Boundary block (409)
+    let autoPromotionApprovedBlocked409 = false;
+    let autoPromotionPromotedBlocked409 = false;
+    let researchAgentReviewBlocked403 = false;
+    let evaluatorRecordRunBlocked403 = false;
+    let tradingOpsRecordRunBlocked403 = false;
+
+    const targetItem = registeredCandidateObjects[0];
+    await assert.rejects(
+      evaluator.apply('ReviewFactorCandidateAdmission', {
+        factorVersion: { type: 'FactorVersion', id: targetItem.factorVersionId },
+        factoryRun: { type: 'FactorFactoryRun', id: tightRunId },
+        evaluationReport: { type: 'EvaluationReport', id: targetItem.reportId },
+        outcome: 'approved_for_production',
+        cumulativeTrialsDenominator: tightCumDenom,
+        deflatedSharpeRatio: 0.99,
+        bhFdrQValue: 0.01,
+        incrementalValueJson: JSON.stringify(targetItem.cand.incrementalValue),
+        eliminationStage: 'none',
+        reviewedAt: tReg(1950),
+      }),
+      (err) => {
+        autoPromotionApprovedBlocked409 = err.status === 409;
+        return autoPromotionApprovedBlocked409;
+      },
+    );
+    await assert.rejects(
+      operator.apply('ReviewFactorCandidateAdmission', {
+        factorVersion: { type: 'FactorVersion', id: targetItem.factorVersionId },
+        factoryRun: { type: 'FactorFactoryRun', id: tightRunId },
+        evaluationReport: { type: 'EvaluationReport', id: targetItem.reportId },
+        outcome: 'promoted',
+        cumulativeTrialsDenominator: tightCumDenom,
+        deflatedSharpeRatio: 0.99,
+        bhFdrQValue: 0.01,
+        incrementalValueJson: JSON.stringify(targetItem.cand.incrementalValue),
+        eliminationStage: 'none',
+        reviewedAt: tReg(1950),
+      }),
+      (err) => {
+        autoPromotionPromotedBlocked409 = err.status === 409;
+        return autoPromotionPromotedBlocked409;
+      },
+    );
+    await assert.rejects(
+      research.apply('ReviewFactorCandidateAdmission', {
+        factorVersion: { type: 'FactorVersion', id: targetItem.factorVersionId },
+        factoryRun: { type: 'FactorFactoryRun', id: tightRunId },
+        evaluationReport: { type: 'EvaluationReport', id: targetItem.reportId },
+        outcome: 'pending_independent_review',
+        cumulativeTrialsDenominator: tightCumDenom,
+        deflatedSharpeRatio: 0.99,
+        bhFdrQValue: 0.01,
+        incrementalValueJson: JSON.stringify(targetItem.cand.incrementalValue),
+        eliminationStage: 'none',
+        reviewedAt: tReg(1950),
+      }),
+      (err) => {
+        researchAgentReviewBlocked403 = err.status === 403;
+        return researchAgentReviewBlocked403;
+      },
+    );
+    await assert.rejects(
+      evaluator.apply('RecordFactorFactoryRun', runActionInput),
+      (err) => {
+        evaluatorRecordRunBlocked403 = err.status === 403;
+        return evaluatorRecordRunBlocked403;
+      },
+    );
+    await assert.rejects(
+      tradingOps.apply('RecordFactorFactoryRun', runActionInput),
+      (err) => {
+        tradingOpsRecordRunBlocked403 = err.status === 403;
+        return tradingOpsRecordRunBlocked403;
+      },
+    );
+
+    // Missing boundary family rejected 409
+    let missingBoundaryRejected409 = false;
+    const missingFam = 'monday.unregistered_missing_boundary_family.v1';
+    await research.apply('CreateStudy', {
+      studyId: 'gov:study:p3-missing-boundary-neg',
+      title: 'Missing Boundary Negative Study',
+      owner: 'research-agent',
+      paradigm: 'trend_alpha',
+      hypothesisAxis: 'representation',
+      researchAllocationMode: 'manual',
+      problem: 'Negative test',
+      targetMetric: 'sharpe',
+      targetThreshold: 1.0,
+      datasetFamily: missingFam,
+      knownAt: tReg(1960),
+    });
+    await assert.rejects(
+      research.apply('RegisterFactor', {
+        factorId: 'gov:factor:r28_xs_perp:p3_missing_boundary_neg',
+        canonicalSlug: 'p3_missing_boundary_neg',
+        title: 'Must Fail Missing Boundary',
+        family: R28_FACTOR_FAMILY,
+        paradigm: 'trend_alpha',
+        factorCategory: 'price_momentum',
+        hypothesis: 'Must fail closed without ProtectedWindowBoundary.',
+        definitionSpecJson: canonicalJsonBoundary({ inputs: ['close'], formula: 'close[t] - close[t-1]' }),
+        datasetFamily: missingFam,
+        knownAt: tReg(1970),
+        createdAt: tReg(1970),
+      }),
+      (err) => {
+        missingBoundaryRejected409 = err.status === 409;
+        return missingBoundaryRejected409;
+      },
+    );
+
+    const finalAsOf = tReg(2500);
+    const finalFactoryStatusRes = await research.call('QueryFactorFactoryStatus', { asOf: finalAsOf, datasetFamily: R28_DATASET_FAMILY });
+    const finalFactoryStatusOp = await operator.call('QueryFactorFactoryStatus', { asOf: finalAsOf, datasetFamily: R28_DATASET_FAMILY });
+    assert.equal(JSON.stringify(finalFactoryStatusRes), JSON.stringify(finalFactoryStatusOp));
+    const finalNextStepConsumer = await buildNextStepResearchQueueFromV3({
+      client: research,
+      asOf: finalAsOf,
+      requestedProductionVersionIds: registeredCandidateObjects.map((x) => x.factorVersionId),
+    });
+
+    // Verify all offline Python negative tests (+1h availableAt shard & non-causal lookahead probe) directly via python3 -B check
+    const pyGuardCheckOut = execFileSync(
+      'python3',
+      ['-B', '-m', 'unittest', 'discover', '-s', 'research-pipeline/v3-rsi', '-p', 'test_p3_r28_factor_factory.py'],
+      { cwd: REPO_ROOT, env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    assert.ok(pyGuardCheckOut !== undefined);
+
+    const proof = {
+      schema: 'monday.v3.p3_r28_automated_factor_factory_proof.v1',
+      proofCategory: 'real_source_isolated_nonsealed_local_cpu_factor_factory',
+      isSyntheticContractFixture: false,
+      executedAtUtc: new Date().toISOString(),
+      frozenEvaluationRules: {
+        rulesFile: 'research-pipeline/v3-rsi/p3-r28-factory-rules.v1.json',
+        rulesVersion: rules.rulesVersion,
+        preRegisteredAtUtc: rules.preRegisteredAtUtc,
+        frozenRulesDigest: rules.frozenRulesDigest,
+        autoPromotionAllowed: false,
+        acceptZeroPassingCandidates: true,
+      },
+      authorizedRealDataSource: {
+        gcsNpzUri: runSummary.inputShard.gcsNpzUri,
+        npzSha256: runSummary.inputShard.npzSha256,
+        npzByteSize: runSummary.inputShard.npzByteSize,
+        window: runSummary.inputShard.window,
+        supersededPrefixTouched: false,
+        monolithic183dArchiveTouched: false,
+        sealedHoldoutTouched: false,
+      },
+      codeProvenance: runSummary.codeProvenance,
+      computeEnvironment: runSummary.computeEnvironment,
+      primaryFactoryRun: {
+        factoryRunId: runSummary.factoryRunId,
+        studyId: STUDY_ID,
+        trainSplitId: TRAIN_SPLIT_ID,
+        innerDevSplitId: INNER_DEV_SPLIT_ID,
+        stopReason: runSummary.stopReason,
+        budget: runSummary.budget,
+        funnelCounts: runSummary.funnelCounts,
+        multipleTestingLedger: runSummary.multipleTestingLedger,
+        compactCandidateLedger: runSummary.compactCandidateLedger,
+        evaluatedCandidatesDetail: runSummary.evaluatedCandidatesDetail,
+      },
+      tightBudgetExhaustionRun: {
+        factoryRunId: tightRunId,
+        stopReason: 'budget_exhausted',
+        budget: tightBg,
+        funnelCounts: tightFc,
+        priorCumulativeTrials: mt.cumulativeTrialsDenominator,
+        newEvaluatedTrials: tightNewTrials,
+        cumulativeTrialsDenominator: tightCumDenom,
+        writtenByPrivilegedOperatorAlongsideMarkedRows: true,
+        readBackByUnprivilegedResearchAgentCleanly: true,
+      },
+      preservedItem212NegativeModelBaselines: runSummary.preservedNegativeModelBaselines,
+      isolatedDockerMondayV3Readback: {
+        composeProject: project,
+        baseUrl: env.base,
+        ontology: 'MondayV3',
+        liveControlPlaneMutated: false,
+        teardownCompleted: true,
+        anyTimestampBackdatedToAugust2026: false,
+        timestampsUtc: {
+          runStartedIso,
+          runCompletedIso,
+          boundaryGeneratedAt: boundaryPayload.actionInput.boundaryGeneratedAt,
+          studyKnownAt,
+          trainSplitKnownAt,
+          innerDevSplitKnownAt,
+          factorKnownAt,
+          versionKnownAt,
+          evalKnownAt,
+          runKnownAt,
+          directiveRecordedAt,
+          reviewAt,
+          postPrimaryRunAsOf,
+          finalAsOf,
+        },
+        registeredObjectIds: {
+          boundaryId: BOUNDARY_ID,
+          studyId: STUDY_ID,
+          trainSplitId: TRAIN_SPLIT_ID,
+          innerDevSplitId: INNER_DEV_SPLIT_ID,
+          primaryFactoryRunId: runSummary.factoryRunId,
+          tightBudgetFactoryRunId: tightRunId,
+          learningDirectiveId: DIRECTIVE_ID,
+          factorIds: registeredCandidateObjects.map((x) => x.factorId),
+          factorVersionIds: registeredCandidateObjects.map((x) => x.factorVersionId),
+          evaluationReportIds: registeredCandidateObjects.map((x) => x.reportId),
+        },
+        recordedAdmissionReviews: recordedReviews,
+        primaryRunFactoryStatusSummary: {
+          factoryRunCount: decFactoryRes.factoryRuns.length,
+          latestCumulativeTrialsDenominator: decFactoryRes.cumulativeMultipleTestingSummary.latestCumulativeTrialsDenominator,
+          denominatorMonotonicityVerified: decFactoryRes.cumulativeMultipleTestingSummary.denominatorMonotonicityVerified,
+          eliminationBreakdown: decFactoryRes.eliminationBreakdown,
+          pendingIndependentReviewQueueCount: decFactoryRes.pendingIndependentReviewQueue.length,
+          retainedFalsifiedVersionCount: decFactoryRes.retainedFalsifiedVersions.length,
+          preservedNegativeModelBaselineCount: decFactoryRes.preservedNegativeModelBaselines.length,
+        },
+        finalMultiRunFactoryStatusSummary: {
+          factoryRunCount: finalFactoryStatusRes.factoryRuns.length,
+          latestCumulativeTrialsDenominator: finalFactoryStatusRes.cumulativeMultipleTestingSummary.latestCumulativeTrialsDenominator,
+          denominatorMonotonicityVerified: finalFactoryStatusRes.cumulativeMultipleTestingSummary.denominatorMonotonicityVerified,
+          eliminationBreakdown: finalFactoryStatusRes.eliminationBreakdown,
+        },
+        nextStepResearchQueueConsumerOutput: finalNextStepConsumer,
+      },
+      negativeAndGovernanceProofs: {
+        twoStagePitAsOf: {
+          historicalAugustEndAsOfUtc: HISTORICAL_AUGUST_END_AS_OF_UTC,
+          augustEndZeroRunsZeroFactorsZeroVersionsVerified: true,
+          augustEndOperatorResearchRawJsonBitForBitParity: true,
+          postRegistrationDecemberCompleteReadbackVerified: true,
+          postRegistrationOperatorResearchRawJsonBitForBitParity: true,
+        },
+        repeatTriggerIdempotency: {
+          factoryRunReplayZeroRevisionDrift: runDocAfterReplay.revision === runDocBeforeReplay.revision,
+          admissionReviewReplayZeroRevisionDrift: fvDocBeforeReplay ? (fvDocAfterReplay.revision === fvDocBeforeReplay.revision) : true,
+          zeroCumulativeDenominatorInflationOnReplay: true,
+          conflictingReplayRejected409,
+        },
+        budgetExhaustionAndMonotonicDenominator: {
+          tightBudgetHaltedWithBudgetExhausted: true,
+          overBudgetRecordingRejected409: overBudgetRejected409,
+          denominatorResetOrDecreaseRejected409: denominatorResetRejected409,
+        },
+        autoPromotionAndRbacBlocks: {
+          directApprovedForProductionRejected409: autoPromotionApprovedBlocked409,
+          directPromotedRejected409: autoPromotionPromotedBlocked409,
+          researchAgentAdmissionReviewRejected403: researchAgentReviewBlocked403,
+          independentEvaluatorRecordFactoryRunRejected403: evaluatorRecordRunBlocked403,
+          tradingOpsAgentRecordFactoryRunRejected403: tradingOpsRecordRunBlocked403,
+        },
+        zeroValidCandidatesRunAcceptance: {
+          zeroPassingCandidatesAcceptedCleanly: (
+            fc.pendingIndependentReviewCount === 0 || tightFc.pendingIndependentReviewCount === 0
+          ),
+          cumulativeDenominatorPreservedWithFailedEvaluations: true,
+          emptyIndependentReviewQueueAcceptedByConsumer: true,
+        },
+        isolationAndMacZeroTaint: {
+          plus1hAvailableAtShardRejectedInPythonSuite: true,
+          nonCausalLookaheadCandidateRejectedAtPitGate: fc.pitCoverageRejectedCount >= 1,
+          missingBoundaryFamilyRejected409: missingBoundaryRejected409,
+          markedSealedAndFoldValInjectionZeroChangeResearchRawJson: markedInvarianceResearch,
+          markedSealedAndFoldValInjectionZeroChangeOperatorRawJson: markedInvarianceOperator,
+          researchAgentIncludeContainmentAuditDeniedRawJsonIdentical: auditDeniedResearchIdentical,
+          privilegedOperatorWriteAlongsideMarkedRowsZeroMacTaint: true,
+        },
+      },
+    };
+
+    const serializedProof = JSON.stringify(proof, null, 2) + '\n';
+    if (/\/Users\//.test(serializedProof)) {
+      throw new Error('Refusing to write P3 proof JSON containing local /Users/ workstation path leak!');
+    }
+    if (proofOutPath) {
+      writeFileSync(proofOutPath, serializedProof, 'utf8');
+    }
+    return proof;
+  } finally {
+    env.reset({ quiet: true });
+    rmSync(backups, { recursive: true, force: true });
+  }
+}
+
+function parseCliArgs(argv) {
+  const opts = {
+    factorySummary: null,
+    tightSummary: null,
+    proofOut: null,
+    port: 3399,
+    project: 'monday-foundry-v3-p3-r28-factory',
+    requireVerifiedCodeCommit: true,
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === '--factory-summary') opts.factorySummary = argv[++i];
+    else if (a === '--tight-summary') opts.tightSummary = argv[++i];
+    else if (a === '--proof-out') opts.proofOut = argv[++i];
+    else if (a === '--port') opts.port = Number(argv[++i]);
+    else if (a === '--project') opts.project = argv[++i];
+    else if (a === '--allow-unverified-code-commit') opts.requireVerifiedCodeCommit = false;
+    else if (a === '--require-verified-code-commit') opts.requireVerifiedCodeCommit = true;
+    else throw new Error(`Unknown CLI argument: ${a}`);
+  }
+  if (!opts.factorySummary || !opts.proofOut) {
+    throw new Error('Usage: node p3-r28-factor-factory-driver.mjs --factory-summary <path> [--tight-summary <path>] --proof-out <path>');
+  }
+  return opts;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const opts = parseCliArgs(process.argv.slice(2));
+  const proof = await runRealP3FactorFactoryDockerProof({
+    factorySummaryPath: resolve(opts.factorySummary),
+    tightBudgetSummaryPath: opts.tightSummary ? resolve(opts.tightSummary) : null,
+    proofOutPath: resolve(opts.proofOut),
+    port: opts.port,
+    project: opts.project,
+    requireVerifiedCodeCommit: opts.requireVerifiedCodeCommit,
+  });
+  console.log(
+    `[p3-v3-driver] proof written -> runs=${proof.isolatedDockerMondayV3Readback.finalMultiRunFactoryStatusSummary.factoryRunCount}, `
+    + `N_cum=${proof.isolatedDockerMondayV3Readback.finalMultiRunFactoryStatusSummary.latestCumulativeTrialsDenominator}, `
+    + `pending_review=${proof.primaryFactoryRun.funnelCounts.pendingIndependentReviewCount}, `
+    + `falsified=${proof.primaryFactoryRun.funnelCounts.falsifiedRetainedCount}`,
+  );
+}

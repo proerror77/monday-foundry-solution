@@ -938,6 +938,7 @@
         "addressedDirectives",
         "decisionLogs",
         "decisionObservations",
+        "factoryRuns",
         "reviews"
       ],
       "actions": [
@@ -1126,6 +1127,7 @@
         "createdAt",
         "failureRationale",
         "evaluationLedgerJson",
+        "admissionReviewLedgerJson",
         "consumptionLedgerJson"
       ],
       "links": [
@@ -1138,8 +1140,47 @@
       ],
       "actions": [
         "RecordModelFactorConsumption",
-        "RecordFactorEvaluation"
+        "RecordFactorEvaluation",
+        "ReviewFactorCandidateAdmission"
       ]
+    },
+    {
+      "type": "FactorFactoryRun",
+      "title": "自动化因子工厂批次与多重检验分母视图",
+      "properties": [
+        "trainSplitRef",
+        "innerDevSplitRef",
+        "datasetFamily",
+        "factorFamily",
+        "frozenRulesDigest",
+        "sourceShardDigest",
+        "stopReason",
+        "maxCandidatesGenerated",
+        "maxInnerDevEvaluations",
+        "maxCpuSeconds",
+        "consumedCpuSeconds",
+        "generatedCount",
+        "pitCoverageRejectedCount",
+        "exprDedupRejectedCount",
+        "corrDedupRejectedCount",
+        "innerDevEvaluatedCount",
+        "budgetSkippedCount",
+        "pendingIndependentReviewCount",
+        "falsifiedRetainedCount",
+        "priorCumulativeTrials",
+        "newEvaluatedTrials",
+        "cumulativeTrialsDenominator",
+        "candidateLedgerJson",
+        "baselineContextJson",
+        "runDigest",
+        "knownAt",
+        "startedAt",
+        "completedAt"
+      ],
+      "links": [
+        "study"
+      ],
+      "actions": []
     },
     {
       "type": "VenueApiSurface",

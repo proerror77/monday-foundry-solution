@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.10.0",
-  "digest": "1238c866c278abe4e8649dc47ce521851b2eda843966d010ab64200213d7b73e",
+  "digest": "8338d6f107537c347fee9a81ff955bd4ca056524c3ccdab0ae0373c41ce6f915",
   "document": {
     "id": "MondayV3",
     "version": "3.10.0",
@@ -1807,6 +1807,7 @@
           "DecisionLog",
           "Factor",
           "FactorVersion",
+          "FactorFactoryRun",
           "StudyStateLog",
           "DecisionLogStateLog"
         ]
@@ -1941,7 +1942,9 @@
           "prediction",
           "nba",
           "factor",
-          "lineage"
+          "lineage",
+          "factory",
+          "dedup"
         ],
         "objects": [
           "Study",
@@ -1949,6 +1952,7 @@
           "PlaybookProgram",
           "Factor",
           "FactorVersion",
+          "FactorFactoryRun",
           "LearningDirective",
           "DecisionLog",
           "DecisionObservation",
@@ -1973,6 +1977,7 @@
           "RegisterFactor",
           "RegisterFactorVersion",
           "RecordModelFactorConsumption",
+          "RecordFactorFactoryRun",
           "CreateLearningDirective",
           "OpenOperationalReview",
           "SubmitScenarioReview",
@@ -1994,7 +1999,8 @@
           "RecommendNextResearchAxis",
           "QueryResearchKnowledgeNetwork",
           "QueryFactorAssets",
-          "QueryModelFactorLineage"
+          "QueryModelFactorLineage",
+          "QueryFactorFactoryStatus"
         ],
         "instructions": [
           {
@@ -2008,6 +2014,10 @@
           {
             "function": "QueryFactorAssets",
             "text": "登记或复用因子资产前先以显式 PIT asOf 检索既有 Factor / FactorVersion 及其证伪留痕，避免重复注册等价因子定义。"
+          },
+          {
+            "function": "QueryFactorFactoryStatus",
+            "text": "启动新一轮自动化因子挖掘前先以显式 PIT asOf 查询既有工厂批次的累计多重检验分母（N_cumulative）、已淘汰表达式与高相关碰撞轴及负向模型基线，杜绝分母重置与重复试错。"
           },
           {
             "function": "RecommendNextResearchAxis",
@@ -2024,6 +2034,10 @@
           {
             "function": "InspectHoldoutWindow",
             "text": "调用 Colab GPU 或 ACK 训练前，必须核查 ValidationSplit 边界，严禁触碰 SEALED_HOLDOUT。"
+          },
+          {
+            "action": "RecordFactorFactoryRun",
+            "text": "完成预算受限的因子工厂运行后，必须如实登记冻结规则 SHA-256、算力/候选消耗与包含全部失败评估的累计多重检验总分母，接受 0 个通过候选，严禁篡改门槛或自动晋升。"
           },
           {
             "action": "RegisterPlaybookProgram",
@@ -2044,13 +2058,16 @@
           "prediction",
           "nba",
           "factor",
-          "lineage"
+          "lineage",
+          "factory",
+          "admission"
         ],
         "objects": [
           "Study",
           "PlaybookProgram",
           "Factor",
           "FactorVersion",
+          "FactorFactoryRun",
           "TradingMandate",
           "EvaluationReport",
           "ValidationSplit",
@@ -2078,6 +2095,7 @@
           "ConfirmTradingDecisionOutcome",
           "UpdateFactorStatus",
           "RecordFactorEvaluation",
+          "ReviewFactorCandidateAdmission",
           "CreateLearningDirective",
           "TransitionLearningDirectiveStatus",
           "ApproveScenarioReview",
@@ -2102,7 +2120,8 @@
           "RecommendNextResearchAxis",
           "QueryResearchKnowledgeNetwork",
           "QueryFactorAssets",
-          "QueryModelFactorLineage"
+          "QueryModelFactorLineage",
+          "QueryFactorFactoryStatus"
         ],
         "instructions": [
           {
@@ -2110,8 +2129,16 @@
             "text": "签发盲测放行凭证前必须先核验累计试错 luck_bar / DSR 门槛，以及 Challenger 相对现役 Champion 的同口径配对超额 (t>2) 与回撤比 (<=1.2x)。"
           },
           {
+            "function": "QueryFactorFactoryStatus",
+            "text": "复核工厂候选因子前先以显式 PIT asOf 审阅批次冻结规则、预算利用、累计多重检验分母与待复核队列（pending_independent_review）。"
+          },
+          {
             "function": "InspectPredictionResearchDirectives",
             "text": "审阅预测市场课题或签发盲测放行前，核验待评估剧本已覆盖所有生效中的预测市场证伪教训且未违规绕开成本/体制门禁。"
+          },
+          {
+            "action": "ReviewFactorCandidateAdmission",
+            "text": "复核因子工厂候选版本时，无独立盲测放行凭证摘要一律仅可裁定为 pending_independent_review 或 falsified_retained（永不自动晋升生产，永不删除失败留痕）。"
           },
           {
             "action": "RecordProgramEvaluationAttestation",
@@ -11192,11 +11219,12 @@
             }
           },
           "lifecycleState": {
-            "description": "因子版本评估与留痕状态（仅允许独立评估官推进，绝不篡改不可变内容）",
+            "description": "因子版本评估与留痕状态（仅允许独立评估官推进，绝不篡改不可变内容；无独立盲测放行凭证时仅可处于 pending_independent_review 或 falsified_retained）",
             "schema": {
               "type": "string",
               "enum": [
                 "registered",
+                "pending_independent_review",
                 "evaluated_supported",
                 "falsified_retained",
                 "superseded"
@@ -11415,6 +11443,19 @@
               "group": "评估与消费台账"
             }
           },
+          "admissionReviewLedgerJson": {
+            "description": "受治理工厂候选准入复核台账 JSON（记录累计多重检验分母、DSR、BH-FDR q 值、正交化增量价值、淘汰阶段与防自动晋升结论）",
+            "schema": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 32768
+            },
+            "required": false,
+            "renderHints": {
+              "label": "工厂准入复核台账 JSON",
+              "group": "评估与消费台账"
+            }
+          },
           "consumptionLedgerJson": {
             "description": "受治理跨模型消费台账 JSON（仅存 TrainingRun / ModelArtifact URI+SHA-256 / PlaybookProgram 引用摘要）",
             "schema": {
@@ -11436,6 +11477,493 @@
           "EvidenceBacked": {
             "properties": {
               "evidenceDigest": "immutabilityDigest",
+              "knownAt": "knownAt"
+            },
+            "links": {},
+            "actions": {}
+          }
+        }
+      },
+      {
+        "apiName": "FactorFactoryRun",
+        "displayName": "因子自动化工厂批次台账",
+        "description": "受治理的预算约束因子挖掘批次运行台账：冻结事前评估规则 SHA-256、硬算力与搜索预算、两阶段去重漏斗、全摩擦与正交化增量价值门禁、单调递增的累计多重检验总分母（N_cumulative）及零自动晋升准入台账",
+        "primaryKey": "factoryRunId",
+        "titleProperty": "title",
+        "scope": "organization",
+        "properties": {
+          "factoryRunId": {
+            "description": "Stable entity identity",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "identity",
+                "name": "primary-key"
+              }
+            ],
+            "renderHints": {
+              "label": "唯一标识",
+              "group": "身份标识",
+              "isPrimaryKey": true
+            }
+          },
+          "title": {
+            "description": "Human-readable display name",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "identity",
+                "name": "display-title"
+              }
+            ],
+            "renderHints": {
+              "label": "名称",
+              "group": "身份标识",
+              "isTitle": true
+            }
+          },
+          "studyRef": {
+            "description": "所属投研课题（按课题有界收敛）",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "backing-key"
+              }
+            ],
+            "renderHints": {
+              "hidden": true,
+              "navName": "study",
+              "targetType": "Study",
+              "cardinality": "one",
+              "backingLink": "FactorFactoryRunStudy",
+              "label": "所属投研课题",
+              "group": "关联关系"
+            }
+          },
+          "trainSplitRef": {
+            "description": "相关性去重与正交化拟合绑定的无标记 train 切分标量主键（不建无界扇出边）",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "history-ref"
+              }
+            ],
+            "renderHints": {
+              "refTargetType": "ValidationSplit",
+              "group": "切分与规则锚点",
+              "label": "训练切分主键"
+            }
+          },
+          "innerDevSplitRef": {
+            "description": "全摩擦与增量价值评估绑定的无标记 inner_dev 切分标量主键（不建无界扇出边）",
+            "schema": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "required": true,
+            "typeClasses": [
+              {
+                "kind": "relation",
+                "name": "history-ref"
+              }
+            ],
+            "renderHints": {
+              "refTargetType": "ValidationSplit",
+              "group": "切分与规则锚点",
+              "label": "验证切分主键"
+            }
+          },
+          "datasetFamily": {
+            "description": "所属数据集家族标识（受保护时间窗边界投影匹配键）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "renderHints": {
+              "label": "数据集家族",
+              "group": "切分与规则锚点",
+              "prominent": true
+            }
+          },
+          "factorFamily": {
+            "description": "目标因子家族标识（如 r28_xs_perp）",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "renderHints": {
+              "label": "因子家族",
+              "group": "切分与规则锚点",
+              "prominent": true
+            }
+          },
+          "frozenRulesDigest": {
+            "description": "事前冻结评估规则契约（p3-r28-factory-rules）的规范化 SHA-256 摘要",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "冻结规则 SHA-256",
+              "group": "切分与规则锚点",
+              "prominent": true
+            }
+          },
+          "sourceShardDigest": {
+            "description": "唯一授权非封存输入数据分片的 SHA-256 摘要",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "输入分片 SHA-256",
+              "group": "切分与规则锚点"
+            }
+          },
+          "stopReason": {
+            "description": "批次运行终止原因",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "completed_queue",
+                "budget_exhausted",
+                "zero_candidates_after_filters",
+                "aborted_safety"
+              ]
+            },
+            "required": true,
+            "renderHints": {
+              "label": "运行终止原因",
+              "group": "预算与漏斗统计",
+              "prominent": true
+            }
+          },
+          "maxCandidatesGenerated": {
+            "description": "候选因子生成硬上限",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true,
+            "renderHints": {
+              "label": "候选生成上限",
+              "group": "预算与漏斗统计"
+            }
+          },
+          "maxInnerDevEvaluations": {
+            "description": "inner_dev 评估次数硬上限",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true,
+            "renderHints": {
+              "label": "验证评估上限",
+              "group": "预算与漏斗统计"
+            }
+          },
+          "maxCpuSeconds": {
+            "description": "CPU 计算耗时硬上限（秒）",
+            "schema": {
+              "type": "number"
+            },
+            "required": true,
+            "renderHints": {
+              "label": "CPU 秒数上限",
+              "group": "预算与漏斗统计"
+            }
+          },
+          "maxWallSeconds": {
+            "description": "墙钟运行耗时硬上限（秒）",
+            "schema": {
+              "type": "number"
+            },
+            "required": false,
+            "renderHints": {
+              "label": "墙钟秒数上限",
+              "group": "预算与漏斗统计"
+            }
+          },
+          "consumedCpuSeconds": {
+            "description": "实际消耗 CPU 秒数（须 <= maxCpuSeconds）",
+            "schema": {
+              "type": "number"
+            },
+            "required": true,
+            "renderHints": {
+              "label": "实耗 CPU 秒数",
+              "group": "预算与漏斗统计"
+            }
+          },
+          "consumedWallSeconds": {
+            "description": "实际消耗墙钟秒数（须 <= maxWallSeconds）",
+            "schema": {
+              "type": "number"
+            },
+            "required": false,
+            "renderHints": {
+              "label": "实耗墙钟秒数",
+              "group": "预算与漏斗统计"
+            }
+          },
+          "generatedCount": {
+            "description": "实际进入队列的候选因子总数（须 <= maxCandidatesGenerated）",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true,
+            "renderHints": {
+              "label": "生成候选数",
+              "group": "预算与漏斗统计"
+            }
+          },
+          "pitCoverageRejectedCount": {
+            "description": "因因果前缀不变性（PIT Lookahead）或覆盖率/退化截面被淘汰数",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true,
+            "renderHints": {
+              "label": "因果与覆盖淘汰数",
+              "group": "预算与漏斗统计"
+            }
+          },
+          "exprDedupRejectedCount": {
+            "description": "因逻辑定义或不可变表达式摘要精确重复被淘汰数（Stage 1 去重）",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true,
+            "renderHints": {
+              "label": "表达式去重淘汰数",
+              "group": "预算与漏斗统计"
+            }
+          },
+          "corrDedupRejectedCount": {
+            "description": "因 train 集截面秩相关性超阈值被淘汰数（Stage 2 去重，零 inner_dev 窥探）",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true,
+            "renderHints": {
+              "label": "相关性去重淘汰数",
+              "group": "预算与漏斗统计"
+            }
+          },
+          "innerDevEvaluatedCount": {
+            "description": "实际进入 inner_dev 全摩擦与增量价值评估的候选数（须 <= maxInnerDevEvaluations）",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true,
+            "renderHints": {
+              "label": "实际评估候选数",
+              "group": "预算与漏斗统计"
+            }
+          },
+          "budgetSkippedCount": {
+            "description": "因触达预算上限而跳过未进入 inner_dev 评估的候选数",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true,
+            "renderHints": {
+              "label": "预算耗尽跳过数",
+              "group": "预算与漏斗统计"
+            }
+          },
+          "pendingIndependentReviewCount": {
+            "description": "通过全部事前门禁进入待独立盲测复核（pending_independent_review）的候选数（绝不自动晋升）",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true,
+            "renderHints": {
+              "label": "待独立复核候选数",
+              "group": "多重检验与准入结论",
+              "prominent": true
+            }
+          },
+          "falsifiedRetainedCount": {
+            "description": "未通过全摩擦、增量价值或累计多重检验门禁而留痕（falsified_retained）的候选数",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true,
+            "renderHints": {
+              "label": "证伪留痕候选数",
+              "group": "多重检验与准入结论",
+              "prominent": true
+            }
+          },
+          "priorCumulativeTrials": {
+            "description": "本次运行前同数据集血缘累计历史假设评估分母（单调不减，永不归零）",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true,
+            "renderHints": {
+              "label": "前序累计试错分母",
+              "group": "多重检验与准入结论"
+            }
+          },
+          "newEvaluatedTrials": {
+            "description": "本次运行新增计入多重检验分母的评估次数（包含全部失败评估）",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true,
+            "renderHints": {
+              "label": "新增评估试错数",
+              "group": "多重检验与准入结论"
+            }
+          },
+          "cumulativeTrialsDenominator": {
+            "description": "本次运行后累计多重检验总分母（严格等于 priorCumulativeTrials + newEvaluatedTrials）",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "required": true,
+            "renderHints": {
+              "label": "累计多重检验总分母",
+              "group": "多重检验与准入结论",
+              "prominent": true
+            }
+          },
+          "candidateLedgerJson": {
+            "description": "逐候选淘汰阶段、相关性、增量价值与多重检验审计摘要台账 JSON（禁存原始矩阵与权重）",
+            "schema": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 65536
+            },
+            "required": true,
+            "renderHints": {
+              "label": "候选漏斗明细台账 JSON",
+              "group": "审计台账与基线"
+            }
+          },
+          "baselineContextJson": {
+            "description": "基线因子池与保留的负面模型基线上下文 JSON（如 arm0 Ridge / arm2 TCN 负向实测记录）",
+            "schema": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 32768
+            },
+            "required": false,
+            "renderHints": {
+              "label": "保留基线上下文 JSON",
+              "group": "审计台账与基线"
+            }
+          },
+          "runDigest": {
+            "description": "工厂批次规范化载荷的确定性 SHA-256 幂等与完整性摘要",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "Sha256Digest",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "运行完整性 SHA-256",
+              "group": "证据与时间"
+            }
+          },
+          "knownAt": {
+            "description": "Shared property",
+            "schema": {},
+            "required": true,
+            "sharedProperty": "knownAt",
+            "renderHints": {
+              "label": "系统获知时间",
+              "group": "证据与时间"
+            }
+          },
+          "startedAt": {
+            "description": "工厂批次启动时间 (UTC)",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "UtcTimestamp",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "批次启动时间",
+              "group": "证据与时间"
+            }
+          },
+          "completedAt": {
+            "description": "工厂批次完成时间 (UTC)",
+            "schema": {},
+            "required": true,
+            "valueType": {
+              "name": "UtcTimestamp",
+              "version": "1.0.0"
+            },
+            "renderHints": {
+              "label": "批次完成时间",
+              "group": "证据与时间"
+            }
+          },
+          "recordedBy": {
+            "description": "执行登记角色身份",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "required": true,
+            "renderHints": {
+              "label": "登记主体",
+              "group": "证据与时间"
+            }
+          }
+        },
+        "groups": [
+          "Research"
+        ],
+        "interfaces": {
+          "EvidenceBacked": {
+            "properties": {
+              "evidenceDigest": "runDigest",
               "knownAt": "knownAt"
             },
             "links": {},
@@ -16005,6 +16533,20 @@
         }
       },
       {
+        "apiName": "FactorFactoryRunStudy",
+        "description": "所属投研课题（按课题有界收敛）",
+        "from": {
+          "type": "FactorFactoryRun",
+          "name": "study",
+          "cardinality": "one"
+        },
+        "to": {
+          "type": "Study",
+          "name": "factoryRuns",
+          "cardinality": "many"
+        }
+      },
+      {
         "apiName": "VenueApiSurfaceVenue",
         "description": "所属交易场所",
         "from": {
@@ -18080,6 +18622,76 @@
         }
       },
       {
+        "apiName": "QueryFactorFactoryStatus",
+        "description": "MondayV3 P3 自动化因子工厂只读态势与下一轮规划消费算子：强制显式 PIT asOf、墙钟动态受保护边界投影与零机密行泄漏，输出工厂批次算力与搜索预算消耗、单调累计多重检验分母（N_cumulative）、逐阶段淘汰分布、待独立盲测复核队列（pending_independent_review，零自动晋升）、证伪留痕与去重反馈及保留的负向模型基线",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "asOf"
+          ],
+          "properties": {
+            "asOf": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "factoryRunId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "studyId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "factorFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "stopReason": {
+              "type": "string",
+              "enum": [
+                "completed_queue",
+                "budget_exhausted",
+                "zero_candidates_after_filters",
+                "aborted_safety"
+              ]
+            },
+            "includeEliminatedCandidates": {
+              "type": "boolean"
+            },
+            "includeContainmentAudit": {
+              "type": "boolean"
+            }
+          }
+        },
+        "returns": {
+          "type": "object"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "factor-factory-query"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "FactorFactoryRun",
+            "Factor",
+            "FactorVersion",
+            "ValidationSplit",
+            "Study",
+            "EvaluationReport",
+            "LearningDirective"
+          ]
+        }
+      },
+      {
         "apiName": "InspectPromotionVelocity",
         "description": "OAG 晋升频率锁（Coach Lock）审计算子：沿 ProcessLog (TradingMandateStateLog) 统计指定组合在滚动冷却窗口内已晋升授权的策略次数与剩余额度，防止高频迭代退化为拟合噪声",
         "parameters": {
@@ -19765,6 +20377,340 @@
             "ValidationSplit",
             "LearningDirective",
             "Study"
+          ]
+        }
+      },
+      {
+        "apiName": "CanRecordFactorFactoryRun",
+        "description": "校验自动化因子工厂批次台账（FactorFactoryRun）登记：事前冻结规则 SHA-256、算力与评估硬预算（consumed <= cap）、漏斗守恒、单调不减且包含失败评估的累计多重检验分母（N_cumulative）、未过期边界投影及幂等重放",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "factoryRunId",
+            "title",
+            "studyRef",
+            "datasetFamily",
+            "factorFamily",
+            "trainSplitRef",
+            "innerDevSplitRef",
+            "frozenRulesDigest",
+            "sourceShardDigest",
+            "stopReason",
+            "maxCandidatesGenerated",
+            "maxInnerDevEvaluations",
+            "maxCpuSeconds",
+            "consumedCpuSeconds",
+            "generatedCount",
+            "pitCoverageRejectedCount",
+            "exprDedupRejectedCount",
+            "corrDedupRejectedCount",
+            "innerDevEvaluatedCount",
+            "pendingIndependentReviewCount",
+            "falsifiedRetainedCount",
+            "priorCumulativeTrials",
+            "newEvaluatedTrials",
+            "cumulativeTrialsDenominator",
+            "candidateLedgerJson",
+            "startedAt",
+            "completedAt",
+            "knownAt"
+          ],
+          "properties": {
+            "factoryRunId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "title": {
+              "type": "string"
+            },
+            "studyRef": {
+              "type": "string"
+            },
+            "datasetFamily": {
+              "type": "string"
+            },
+            "factorFamily": {
+              "type": "string"
+            },
+            "trainSplitRef": {
+              "type": "string"
+            },
+            "innerDevSplitRef": {
+              "type": "string"
+            },
+            "frozenRulesDigest": {
+              "type": "string"
+            },
+            "sourceShardDigest": {
+              "type": "string"
+            },
+            "stopReason": {
+              "type": "string"
+            },
+            "maxCandidatesGenerated": {
+              "type": "integer"
+            },
+            "maxInnerDevEvaluations": {
+              "type": "integer"
+            },
+            "maxCpuSeconds": {
+              "type": "number"
+            },
+            "maxWallSeconds": {
+              "type": "number"
+            },
+            "consumedCpuSeconds": {
+              "type": "number"
+            },
+            "consumedWallSeconds": {
+              "type": "number"
+            },
+            "generatedCount": {
+              "type": "integer"
+            },
+            "pitCoverageRejectedCount": {
+              "type": "integer"
+            },
+            "exprDedupRejectedCount": {
+              "type": "integer"
+            },
+            "corrDedupRejectedCount": {
+              "type": "integer"
+            },
+            "innerDevEvaluatedCount": {
+              "type": "integer"
+            },
+            "budgetSkippedCount": {
+              "type": "integer"
+            },
+            "pendingIndependentReviewCount": {
+              "type": "integer"
+            },
+            "falsifiedRetainedCount": {
+              "type": "integer"
+            },
+            "priorCumulativeTrials": {
+              "type": "integer"
+            },
+            "newEvaluatedTrials": {
+              "type": "integer"
+            },
+            "cumulativeTrialsDenominator": {
+              "type": "integer"
+            },
+            "candidateLedgerJson": {
+              "type": "string"
+            },
+            "baselineContextJson": {
+              "type": "string"
+            },
+            "runDigest": {
+              "type": "string"
+            },
+            "startedAt": {
+              "type": "string"
+            },
+            "completedAt": {
+              "type": "string"
+            },
+            "knownAt": {
+              "type": "string"
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "FactorFactoryRun",
+            "Study",
+            "ValidationSplit"
+          ]
+        }
+      },
+      {
+        "apiName": "CanReviewFactorCandidateAdmission",
+        "description": "校验独立评估官/操作员对因子工厂候选版本的受治理准入复核（硬阻断自动晋升：无经独立盲测签发的放行凭证时仅允许 pending_independent_review 或 falsified_retained/rejected_retained；尝试直接晋升必 fail-closed 返回 false -> 409 independent_validation_required_for_promotion）",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "factorVersion",
+            "factoryRun",
+            "outcome",
+            "cumulativeTrialsDenominator",
+            "eliminationStage",
+            "reviewedAt"
+          ],
+          "properties": {
+            "factorVersion": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "FactorVersion"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "factoryRun": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "FactorFactoryRun"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "evaluationReport": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "EvaluationReport"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "pending_independent_review",
+                "falsified_retained",
+                "rejected_retained",
+                "approved_for_production",
+                "promoted"
+              ]
+            },
+            "cumulativeTrialsDenominator": {
+              "type": "integer"
+            },
+            "deflatedSharpeRatio": {
+              "type": "number"
+            },
+            "bhFdrQValue": {
+              "type": "number"
+            },
+            "incrementalValueJson": {
+              "type": "string"
+            },
+            "eliminationStage": {
+              "type": "string"
+            },
+            "eliminationReason": {
+              "type": "string"
+            },
+            "failureDirective": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "LearningDirective"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "independentAttestedProgram": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "PlaybookProgram"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "updateFactorStatus": {
+              "type": "boolean"
+            },
+            "reviewedAt": {
+              "type": "string"
+            }
+          }
+        },
+        "returns": {
+          "type": "boolean"
+        },
+        "typeClasses": [
+          {
+            "kind": "function-kind",
+            "name": "submission-guard"
+          }
+        ],
+        "dependencies": {
+          "objectTypes": [
+            "Factor",
+            "FactorVersion",
+            "FactorFactoryRun",
+            "EvaluationReport",
+            "ValidationSplit",
+            "LearningDirective",
+            "Study",
+            "PlaybookProgram"
           ]
         }
       },
@@ -24435,6 +25381,364 @@
             "LearningDirective"
           ]
         }
+      },
+      {
+        "apiName": "RecordFactorFactoryRun",
+        "description": "原子创建或幂等复用自动化因子工厂批次运行台账（FactorFactoryRun）并绑定所属投研课题关联边",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "factoryRunId",
+            "title",
+            "studyRef",
+            "datasetFamily",
+            "factorFamily",
+            "trainSplitRef",
+            "innerDevSplitRef",
+            "frozenRulesDigest",
+            "sourceShardDigest",
+            "stopReason",
+            "maxCandidatesGenerated",
+            "maxInnerDevEvaluations",
+            "maxCpuSeconds",
+            "consumedCpuSeconds",
+            "generatedCount",
+            "pitCoverageRejectedCount",
+            "exprDedupRejectedCount",
+            "corrDedupRejectedCount",
+            "innerDevEvaluatedCount",
+            "pendingIndependentReviewCount",
+            "falsifiedRetainedCount",
+            "priorCumulativeTrials",
+            "newEvaluatedTrials",
+            "cumulativeTrialsDenominator",
+            "candidateLedgerJson",
+            "startedAt",
+            "completedAt",
+            "knownAt"
+          ],
+          "properties": {
+            "factoryRunId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "studyRef": {
+              "type": "string"
+            },
+            "datasetFamily": {
+              "type": "string"
+            },
+            "factorFamily": {
+              "type": "string"
+            },
+            "trainSplitRef": {
+              "type": "string"
+            },
+            "innerDevSplitRef": {
+              "type": "string"
+            },
+            "frozenRulesDigest": {
+              "type": "string"
+            },
+            "sourceShardDigest": {
+              "type": "string"
+            },
+            "stopReason": {
+              "type": "string"
+            },
+            "maxCandidatesGenerated": {
+              "type": "integer"
+            },
+            "maxInnerDevEvaluations": {
+              "type": "integer"
+            },
+            "maxCpuSeconds": {
+              "type": "number"
+            },
+            "maxWallSeconds": {
+              "type": "number"
+            },
+            "consumedCpuSeconds": {
+              "type": "number"
+            },
+            "consumedWallSeconds": {
+              "type": "number"
+            },
+            "generatedCount": {
+              "type": "integer"
+            },
+            "pitCoverageRejectedCount": {
+              "type": "integer"
+            },
+            "exprDedupRejectedCount": {
+              "type": "integer"
+            },
+            "corrDedupRejectedCount": {
+              "type": "integer"
+            },
+            "innerDevEvaluatedCount": {
+              "type": "integer"
+            },
+            "budgetSkippedCount": {
+              "type": "integer"
+            },
+            "pendingIndependentReviewCount": {
+              "type": "integer"
+            },
+            "falsifiedRetainedCount": {
+              "type": "integer"
+            },
+            "priorCumulativeTrials": {
+              "type": "integer"
+            },
+            "newEvaluatedTrials": {
+              "type": "integer"
+            },
+            "cumulativeTrialsDenominator": {
+              "type": "integer"
+            },
+            "candidateLedgerJson": {
+              "type": "string"
+            },
+            "baselineContextJson": {
+              "type": "string"
+            },
+            "runDigest": {
+              "type": "string"
+            },
+            "startedAt": {
+              "type": "string"
+            },
+            "completedAt": {
+              "type": "string"
+            },
+            "knownAt": {
+              "type": "string"
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "FactorFactoryRun"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true,
+        "dependencies": {
+          "objectTypes": [
+            "FactorFactoryRun",
+            "Study"
+          ]
+        }
+      },
+      {
+        "apiName": "ReviewFactorCandidateAdmission",
+        "description": "向不可变因子版本（FactorVersion）追加受治理工厂准入复核台账、受控推进 lifecycleState（pending_independent_review 或 falsified_retained，绝不自动晋升生产）并可选联动留痕父 Factor 状态",
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "factorVersion",
+            "factoryRun",
+            "outcome",
+            "cumulativeTrialsDenominator",
+            "eliminationStage",
+            "reviewedAt"
+          ],
+          "properties": {
+            "factorVersion": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "FactorVersion"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "factoryRun": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "FactorFactoryRun"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "evaluationReport": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "EvaluationReport"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "pending_independent_review",
+                "falsified_retained",
+                "rejected_retained",
+                "approved_for_production",
+                "promoted"
+              ]
+            },
+            "cumulativeTrialsDenominator": {
+              "type": "integer"
+            },
+            "deflatedSharpeRatio": {
+              "type": "number"
+            },
+            "bhFdrQValue": {
+              "type": "number"
+            },
+            "incrementalValueJson": {
+              "type": "string"
+            },
+            "eliminationStage": {
+              "type": "string"
+            },
+            "eliminationReason": {
+              "type": "string"
+            },
+            "failureDirective": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "LearningDirective"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "independentAttestedProgram": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "PlaybookProgram"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "updateFactorStatus": {
+              "type": "boolean"
+            },
+            "reviewedAt": {
+              "type": "string"
+            }
+          }
+        },
+        "returns": {
+          "type": "object",
+          "required": [
+            "type",
+            "id"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "FactorVersion"
+              ]
+            },
+            "id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            }
+          }
+        },
+        "edits": true,
+        "dependencies": {
+          "objectTypes": [
+            "Factor",
+            "FactorVersion",
+            "FactorFactoryRun",
+            "EvaluationReport",
+            "LearningDirective"
+          ]
+        }
       }
     ],
     "actionTypes": [
@@ -28848,6 +30152,502 @@
           }
         ],
         "function": "RecordFactorEvaluation"
+      },
+      {
+        "apiName": "RecordFactorFactoryRun",
+        "description": "受治理登记预算约束的自动化因子工厂批次运行台账（FactorFactoryRun）：强校验事前冻结规则 SHA-256、硬算力与搜索预算上限、两阶段去重漏斗守恒、包含全部失败评估且单调不减的累计多重检验总分母（N_cumulative）、未过期受保护边界投影、非回溯时间戳及幂等重放（相同 runId 与摘要 200 no-op，超预算或分母回退 409 拒绝）",
+        "typeClasses": [
+          {
+            "kind": "domain",
+            "name": "research"
+          }
+        ],
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "factoryRunId",
+            "title",
+            "studyRef",
+            "datasetFamily",
+            "factorFamily",
+            "trainSplitRef",
+            "innerDevSplitRef",
+            "frozenRulesDigest",
+            "sourceShardDigest",
+            "stopReason",
+            "maxCandidatesGenerated",
+            "maxInnerDevEvaluations",
+            "maxCpuSeconds",
+            "consumedCpuSeconds",
+            "generatedCount",
+            "pitCoverageRejectedCount",
+            "exprDedupRejectedCount",
+            "corrDedupRejectedCount",
+            "innerDevEvaluatedCount",
+            "pendingIndependentReviewCount",
+            "falsifiedRetainedCount",
+            "priorCumulativeTrials",
+            "newEvaluatedTrials",
+            "cumulativeTrialsDenominator",
+            "candidateLedgerJson",
+            "startedAt",
+            "completedAt",
+            "knownAt"
+          ],
+          "properties": {
+            "factoryRunId": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000
+            },
+            "studyRef": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "datasetFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "factorFamily": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "trainSplitRef": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "innerDevSplitRef": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200
+            },
+            "frozenRulesDigest": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "sourceShardDigest": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "stopReason": {
+              "type": "string"
+            },
+            "maxCandidatesGenerated": {
+              "type": "integer"
+            },
+            "maxInnerDevEvaluations": {
+              "type": "integer"
+            },
+            "maxCpuSeconds": {
+              "type": "number"
+            },
+            "maxWallSeconds": {
+              "type": "number"
+            },
+            "consumedCpuSeconds": {
+              "type": "number"
+            },
+            "consumedWallSeconds": {
+              "type": "number"
+            },
+            "generatedCount": {
+              "type": "integer"
+            },
+            "pitCoverageRejectedCount": {
+              "type": "integer"
+            },
+            "exprDedupRejectedCount": {
+              "type": "integer"
+            },
+            "corrDedupRejectedCount": {
+              "type": "integer"
+            },
+            "innerDevEvaluatedCount": {
+              "type": "integer"
+            },
+            "budgetSkippedCount": {
+              "type": "integer"
+            },
+            "pendingIndependentReviewCount": {
+              "type": "integer"
+            },
+            "falsifiedRetainedCount": {
+              "type": "integer"
+            },
+            "priorCumulativeTrials": {
+              "type": "integer"
+            },
+            "newEvaluatedTrials": {
+              "type": "integer"
+            },
+            "cumulativeTrialsDenominator": {
+              "type": "integer"
+            },
+            "candidateLedgerJson": {
+              "type": "string",
+              "maxLength": 262144
+            },
+            "baselineContextJson": {
+              "type": "string",
+              "maxLength": 262144
+            },
+            "runDigest": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "startedAt": {
+              "type": "string",
+              "maxLength": 80
+            },
+            "completedAt": {
+              "type": "string",
+              "maxLength": 80
+            },
+            "knownAt": {
+              "type": "string",
+              "maxLength": 80
+            }
+          }
+        },
+        "objectParameters": {},
+        "submissionCriteria": [
+          {
+            "function": "CanRecordFactorFactoryRun",
+            "arguments": {
+              "factoryRunId": {
+                "parameter": "factoryRunId"
+              },
+              "title": {
+                "parameter": "title"
+              },
+              "studyRef": {
+                "parameter": "studyRef"
+              },
+              "datasetFamily": {
+                "parameter": "datasetFamily"
+              },
+              "factorFamily": {
+                "parameter": "factorFamily"
+              },
+              "trainSplitRef": {
+                "parameter": "trainSplitRef"
+              },
+              "innerDevSplitRef": {
+                "parameter": "innerDevSplitRef"
+              },
+              "frozenRulesDigest": {
+                "parameter": "frozenRulesDigest"
+              },
+              "sourceShardDigest": {
+                "parameter": "sourceShardDigest"
+              },
+              "stopReason": {
+                "parameter": "stopReason"
+              },
+              "maxCandidatesGenerated": {
+                "parameter": "maxCandidatesGenerated"
+              },
+              "maxInnerDevEvaluations": {
+                "parameter": "maxInnerDevEvaluations"
+              },
+              "maxCpuSeconds": {
+                "parameter": "maxCpuSeconds"
+              },
+              "maxWallSeconds": {
+                "parameter": "maxWallSeconds"
+              },
+              "consumedCpuSeconds": {
+                "parameter": "consumedCpuSeconds"
+              },
+              "consumedWallSeconds": {
+                "parameter": "consumedWallSeconds"
+              },
+              "generatedCount": {
+                "parameter": "generatedCount"
+              },
+              "pitCoverageRejectedCount": {
+                "parameter": "pitCoverageRejectedCount"
+              },
+              "exprDedupRejectedCount": {
+                "parameter": "exprDedupRejectedCount"
+              },
+              "corrDedupRejectedCount": {
+                "parameter": "corrDedupRejectedCount"
+              },
+              "innerDevEvaluatedCount": {
+                "parameter": "innerDevEvaluatedCount"
+              },
+              "budgetSkippedCount": {
+                "parameter": "budgetSkippedCount"
+              },
+              "pendingIndependentReviewCount": {
+                "parameter": "pendingIndependentReviewCount"
+              },
+              "falsifiedRetainedCount": {
+                "parameter": "falsifiedRetainedCount"
+              },
+              "priorCumulativeTrials": {
+                "parameter": "priorCumulativeTrials"
+              },
+              "newEvaluatedTrials": {
+                "parameter": "newEvaluatedTrials"
+              },
+              "cumulativeTrialsDenominator": {
+                "parameter": "cumulativeTrialsDenominator"
+              },
+              "candidateLedgerJson": {
+                "parameter": "candidateLedgerJson"
+              },
+              "baselineContextJson": {
+                "parameter": "baselineContextJson"
+              },
+              "runDigest": {
+                "parameter": "runDigest"
+              },
+              "startedAt": {
+                "parameter": "startedAt"
+              },
+              "completedAt": {
+                "parameter": "completedAt"
+              },
+              "knownAt": {
+                "parameter": "knownAt"
+              }
+            },
+            "message": "自动化因子工厂批次运行登记被门禁阻断：须满足硬算力与搜索预算上限（consumed <= cap）、两阶段去重漏斗计数守恒、累计多重检验总分母单调递增且完整计入失败评估、合法无标记 train/inner_dev 切分与未过期受保护边界投影、严禁自动晋升且冲突重放一律拒绝"
+          }
+        ],
+        "function": "RecordFactorFactoryRun"
+      },
+      {
+        "apiName": "ReviewFactorCandidateAdmission",
+        "description": "由独立评估官或主控操作员受治理执行因子工厂候选准入复核（硬性阻断自动晋升：无经独立盲测签发的放行凭证摘要时，尝试 approved_for_production / promoted 必触发 independent_validation_required_for_promotion 409 拒绝；仅允许 pending_independent_review 或 falsified_retained / rejected_retained 留痕）",
+        "typeClasses": [
+          {
+            "kind": "domain",
+            "name": "research"
+          }
+        ],
+        "parameters": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "factorVersion",
+            "factoryRun",
+            "outcome",
+            "cumulativeTrialsDenominator",
+            "eliminationStage",
+            "reviewedAt"
+          ],
+          "properties": {
+            "factorVersion": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "FactorVersion"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "factoryRun": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "FactorFactoryRun"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "evaluationReport": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "EvaluationReport"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "outcome": {
+              "type": "string",
+              "enum": [
+                "pending_independent_review",
+                "falsified_retained",
+                "rejected_retained",
+                "approved_for_production",
+                "promoted"
+              ]
+            },
+            "cumulativeTrialsDenominator": {
+              "type": "integer"
+            },
+            "deflatedSharpeRatio": {
+              "type": "number"
+            },
+            "bhFdrQValue": {
+              "type": "number"
+            },
+            "incrementalValueJson": {
+              "type": "string",
+              "maxLength": 65536
+            },
+            "eliminationStage": {
+              "type": "string"
+            },
+            "eliminationReason": {
+              "type": "string",
+              "maxLength": 4000
+            },
+            "failureDirective": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "LearningDirective"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "independentAttestedProgram": {
+              "type": "object",
+              "required": [
+                "type",
+                "id"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "PlaybookProgram"
+                  ]
+                },
+                "id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 200
+                }
+              }
+            },
+            "updateFactorStatus": {
+              "type": "boolean"
+            },
+            "reviewedAt": {
+              "type": "string",
+              "maxLength": 80
+            }
+          }
+        },
+        "objectParameters": {
+          "factorVersion": "FactorVersion",
+          "factoryRun": "FactorFactoryRun"
+        },
+        "submissionCriteria": [
+          {
+            "function": "CanReviewFactorCandidateAdmission",
+            "arguments": {
+              "factorVersion": {
+                "parameter": "factorVersion"
+              },
+              "factoryRun": {
+                "parameter": "factoryRun"
+              },
+              "evaluationReport": {
+                "parameter": "evaluationReport"
+              },
+              "outcome": {
+                "parameter": "outcome"
+              },
+              "cumulativeTrialsDenominator": {
+                "parameter": "cumulativeTrialsDenominator"
+              },
+              "deflatedSharpeRatio": {
+                "parameter": "deflatedSharpeRatio"
+              },
+              "bhFdrQValue": {
+                "parameter": "bhFdrQValue"
+              },
+              "incrementalValueJson": {
+                "parameter": "incrementalValueJson"
+              },
+              "eliminationStage": {
+                "parameter": "eliminationStage"
+              },
+              "eliminationReason": {
+                "parameter": "eliminationReason"
+              },
+              "failureDirective": {
+                "parameter": "failureDirective"
+              },
+              "independentAttestedProgram": {
+                "parameter": "independentAttestedProgram"
+              },
+              "updateFactorStatus": {
+                "parameter": "updateFactorStatus"
+              },
+              "reviewedAt": {
+                "parameter": "reviewedAt"
+              }
+            },
+            "message": "independent_validation_required_for_promotion: 候选因子准入复核被门禁阻断——严禁投研越权、无经独立盲测签发的放行凭证摘要严禁直接晋升生产（仅允许 pending_independent_review 或 falsified_retained/rejected_retained），且须满足未过期边界投影、pre_all_costs 会计恒等式与累计多重检验分母一致性"
+          }
+        ],
+        "function": "ReviewFactorCandidateAdmission"
       }
     ],
     "dataSources": [

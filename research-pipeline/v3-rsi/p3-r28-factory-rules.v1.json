@@ -1,0 +1,233 @@
+{
+  "schema": "monday.v3.p3_r28_factor_factory_rules.v1",
+  "rulesVersion": "1.0.0",
+  "preRegisteredAtUtc": "2026-12-26T04:25:00.000Z",
+  "frozenRulesDigest": "e22037f158cd6fde1741b22c7b72088dd342d18d70988cb991d3b9481181c892",
+  "datasetContract": {
+    "datasetFamily": "monday.bybit_1h_oi_funding_183d.v1",
+    "factorFamily": "r28_xs_perp",
+    "paradigm": "trend_alpha",
+    "authorizedShardGcsUri": "gs://monday-oi-research-2026/non-sealed-exports/r28-bybit-1h-20260601-20260830t23-avail20260831t00-item212-20261226T034746Z/bybit_1h_oi_funding_20260601_20260830t23_avail20260831t00_36sym.npz",
+    "authorizedShardSha256": "ab8290ad87b251ad3ad3adec840b4511794772938a7376db4c6be8fa9efb3ba1",
+    "authorizedShardByteSize": 2835776,
+    "authorizedManifestGcsUri": "gs://monday-oi-research-2026/non-sealed-exports/r28-bybit-1h-20260601-20260830t23-avail20260831t00-item212-20261226T034746Z/export_manifest.json",
+    "authorizedManifestSha256": "e4cdc32243733f35988cd4f5fc6d503b53a49333cc8c157e17350dc212d05abe",
+    "authorizedManifestByteSize": 48610,
+    "forbiddenSupersededPrefix": "gs://monday-oi-research-2026/non-sealed-exports/r28-bybit-1h-20260601-20260831-item212-20261226T025424Z/",
+    "forbiddenMonolithicBundleUris": [
+      "gs://monday-oi-research-2026/rsi-r5-dirA-180d/bybit_1h_oi_funding_183d_36sym.npz"
+    ],
+    "symbolCount": 36,
+    "btcReferenceSymbol": "BTCUSDT",
+    "btcReferenceSymbolIndex": 0,
+    "barInterval": "1h",
+    "barDurationMs": 3600000,
+    "nhour": 2184,
+    "maxOpenUtc": "2026-08-30T23:00:00Z",
+    "maxAvailableAtUtc": "2026-08-31T00:00:00Z",
+    "earliestProtectedWindowStartUtc": "2026-09-01T00:00:00Z"
+  },
+  "splitSpec": {
+    "warmup": {
+      "lo": 0,
+      "hiExclusive": 168,
+      "idxRangeInclusive": [
+        0,
+        167
+      ],
+      "barCount": 168,
+      "openUtc": [
+        "2026-06-01T00:00:00Z",
+        "2026-06-07T23:00:00Z"
+      ],
+      "availableAtUtc": [
+        "2026-06-01T01:00:00Z",
+        "2026-06-08T00:00:00Z"
+      ]
+    },
+    "train": {
+      "decisionLo": 168,
+      "decisionHiExclusive": 1416,
+      "decisionIdxRangeInclusive": [
+        168,
+        1415
+      ],
+      "decisionBarCount": 1248,
+      "decisionOpenUtc": [
+        "2026-06-08T00:00:00Z",
+        "2026-07-29T23:00:00Z"
+      ],
+      "decisionAvailableAtUtc": [
+        "2026-06-08T01:00:00Z",
+        "2026-07-30T00:00:00Z"
+      ],
+      "maxLabelIdx": 1439,
+      "maxLabelOpenUtc": "2026-07-30T23:00:00Z",
+      "maxLabelAvailableAtUtc": "2026-07-31T00:00:00Z",
+      "validationSplitRangeUtc": [
+        "2026-06-08T00:00:00.000Z",
+        "2026-07-31T00:00:00.000Z"
+      ]
+    },
+    "trainToInnerDevPurge": {
+      "idxRangeInclusive": [
+        1440,
+        1463
+      ],
+      "barCount": 24,
+      "purgeGapHours": 24,
+      "windowUtc": [
+        "2026-07-31T00:00:00Z",
+        "2026-08-01T00:00:00Z"
+      ]
+    },
+    "innerDev": {
+      "decisionLo": 1464,
+      "decisionHiExclusive": 2160,
+      "decisionIdxRangeInclusive": [
+        1464,
+        2159
+      ],
+      "decisionBarCount": 696,
+      "decisionOpenUtc": [
+        "2026-08-01T00:00:00Z",
+        "2026-08-29T23:00:00Z"
+      ],
+      "decisionAvailableAtUtc": [
+        "2026-08-01T01:00:00Z",
+        "2026-08-30T00:00:00Z"
+      ],
+      "maxLabelIdx": 2183,
+      "maxLabelOpenUtc": "2026-08-30T23:00:00Z",
+      "maxLabelAvailableAtUtc": "2026-08-31T00:00:00Z",
+      "validationSplitRangeUtc": [
+        "2026-08-01T00:00:00.000Z",
+        "2026-08-31T00:00:00.000Z"
+      ]
+    },
+    "innerDevToProtectedPurge": {
+      "purgeGapHours": 24,
+      "decisionMarginHours": 48,
+      "windowUtc": [
+        "2026-08-31T00:00:00Z",
+        "2026-09-01T00:00:00Z"
+      ]
+    },
+    "maxForwardHorizonHours": 24
+  },
+  "resourceAndSearchBudgets": {
+    "maxCandidatesGenerated": 12,
+    "maxInnerDevEvaluations": 8,
+    "maxCpuSeconds": 120,
+    "maxWallSeconds": 180,
+    "stopOnBudgetExhausted": true
+  },
+  "pitCausalityAndCoverageGates": {
+    "causalPrefixInvarianceMaxAbsDiff": 0,
+    "prefixCheckIndices": [
+      720,
+      1416,
+      1800
+    ],
+    "minFiniteCoveragePct": 99.5,
+    "minActiveCrossSectionStd": 0.0001,
+    "minNonDegenerateCrossSectionRatio": 0.99
+  },
+  "deduplicationGates": {
+    "stage1ExactDigest": {
+      "checkAgainstExistingR28BaselineCount": 26,
+      "checkAgainstPriorQueueCandidates": true,
+      "rejectDuplicateCanonicalDefinitionDigest": true,
+      "rejectDuplicateImmutabilityDigest": true
+    },
+    "stage2TrainRankCorrelation": {
+      "computedStrictlyOnSplit": "train",
+      "innerDevPeekingAllowed": false,
+      "correlationMetric": "mean_cross_sectional_spearman_rank_corr",
+      "evalStepHours": 4,
+      "maxAbsSpearmanRankCorr": 0.85,
+      "checkAgainstExistingR28BaselineCount": 26,
+      "checkAgainstAdmittedRunCandidates": true
+    }
+  },
+  "innerDevFullCostAndIncrementalGates": {
+    "grossAccountingBasis": "pre_all_costs",
+    "maxCostIdentityResidualBps": 0,
+    "rebalHours": 8,
+    "smooth": 0.35,
+    "vip0MakerRtBps": 4,
+    "allInCostRtBps": 6,
+    "minNetReturnBps6bp": 0,
+    "netReturnStrictlyGreater": true,
+    "minSharpeNet6bp": 1.5,
+    "signSelectionSplit": "train",
+    "signSelectionHorizon": "24h",
+    "incrementalOrthogonalization": {
+      "baselineFactorCount": 26,
+      "fitSplit": "train",
+      "evaluateSplit": "inner_dev",
+      "innerDevFitAllowed": false,
+      "ridgeL2PenaltyPerObs": 0.0001,
+      "minIncrementalRankIc24h": 0.005,
+      "minIncrementalNetReturnBps6bp": 0,
+      "incrementalStrictlyGreater": true
+    }
+  },
+  "cumulativeMultipleTestingGates": {
+    "priorHistoricalTrialsFloor": 32,
+    "priorHistoricalTrialsBreakdown": {
+      "auditedR28BaselineRawFactors": 26,
+      "p2Item212StandaloneFactorEvaluations": 3,
+      "p2Item212ExecutedModelArms": 3
+    },
+    "includeFailedEvaluationsInDenominator": true,
+    "allowDenominatorReset": false,
+    "minDeflatedSharpeRatioProb": 0.95,
+    "maxBhFdrQValue": 0.1,
+    "annualizationRebalancePeriodsPerYear": 1095
+  },
+  "admissionPolicy": {
+    "autoPromotionAllowed": false,
+    "acceptZeroPassingCandidates": true,
+    "deleteFailedCandidates": false,
+    "passingOutcomeWithoutIndependentHoldoutAttestation": "pending_independent_review",
+    "failingOutcome": "falsified_retained",
+    "productionPromotionRequiresIndependentHoldoutAttestation": true
+  },
+  "preservedItem212NegativeModelBaselines": [
+    {
+      "armName": "arm0_zerofit_xs_ridge",
+      "modelFamily": "ridge_fixed_l2",
+      "consumedMatrixKeys": [
+        "tab_52"
+      ],
+      "consumedFeatureCount": 52,
+      "artifactBundleDigest": "93807f9ec07a4b920d23df3db90d15b3b24de3190a0d67357f3f966d5602ecc5",
+      "innerDevGrossReturnBps": -799.1,
+      "innerDevVenueFeeBps": 41.1,
+      "innerDevSlippageBps": 20.5,
+      "innerDevTotalCostBps": 61.6,
+      "innerDevNetReturnBps6bp": -860.7,
+      "innerDevSharpeNet6bp": -8.69,
+      "innerDevRankIc24h": -0.03195,
+      "verdict": "negative_baseline_retained"
+    },
+    {
+      "armName": "arm2_temporal_tcn_3seed",
+      "modelFamily": "temporal_tcn_3seed",
+      "consumedMatrixKeys": [
+        "cs_z_26"
+      ],
+      "consumedFeatureCount": 26,
+      "artifactBundleDigest": "6c5a2ceb55d6be4db06fb1f0e9b8c987a6e4433af13f13fbcbb8367afed4d76b",
+      "innerDevGrossReturnBps": -487.1,
+      "innerDevVenueFeeBps": 43.6,
+      "innerDevSlippageBps": 18,
+      "innerDevTotalCostBps": 61.6,
+      "innerDevNetReturnBps6bp": -548.7,
+      "innerDevSharpeNet6bp": -4.345,
+      "innerDevRankIc24h": 0.01428,
+      "verdict": "negative_baseline_retained"
+    }
+  ]
+}

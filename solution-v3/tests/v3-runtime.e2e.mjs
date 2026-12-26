@@ -2085,3 +2085,40 @@ test('MondayV3 P2 R28 Factor Assets & Lineage: Isolated Docker E2E proof, immuta
     rmSync(p2Backups, { recursive: true, force: true });
   }
 });
+
+test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated Docker E2E contract proof, hard no-auto-promotion, budget exhaustion, monotonic N_cumulative, PIT asOf, next-step consumer, and MAC zero-taint', { timeout: 420_000 }, async () => {
+  const { runIsolatedP3FactorFactoryContractProof } = await import('../../research-pipeline/v3-rsi/p3-r28-factor-factory-driver.mjs');
+  const p3Backups = mkdtempSync(join(tmpdir(), 'monday-v3-p3-e2e-backups-'));
+  const p3Env = environment('monday-foundry-v3-p3-e2e', 3399, { backups: p3Backups });
+  try {
+    p3Env.reset({ quiet: true });
+    await p3Env.up({ quiet: true, solution: 'solution-v3/package' });
+    const [opTok, resTok, evalTok, opsTok] = await Promise.all([
+      p3Env.token('operator'),
+      p3Env.token('research-agent'),
+      p3Env.token('independent-evaluator'),
+      p3Env.token('trading-operations-agent'),
+    ]);
+    const mk = (token) => unifiedClient({
+      baseUrl: p3Env.base,
+      token,
+      organization: 'monday',
+      ontology: 'MondayV3',
+    });
+    const proof = await runIsolatedP3FactorFactoryContractProof({
+      operator: mk(opTok),
+      research: mk(resTok),
+      evaluator: mk(evalTok),
+      tradingOps: mk(opsTok),
+    });
+    assert.equal(proof.schema, 'monday.v3.p3_factor_factory_e2e_contract_proof.v1');
+    assert.equal(proof.isSyntheticContractFixture, true);
+    assert.equal(proof.factoryRunCount, 2);
+    assert.equal(proof.latestCumulativeTrialsDenominator, 35);
+    assert.equal(proof.autoPromotedCount, 0);
+    assert.equal(proof.allGovernanceAndNegativeChecksPassed, true);
+  } finally {
+    p3Env.reset({ quiet: true });
+    rmSync(p3Backups, { recursive: true, force: true });
+  }
+});

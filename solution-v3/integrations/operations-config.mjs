@@ -339,7 +339,7 @@ export function buildV3OperationsSpec() {
         'targetMetric', 'targetThreshold', 'problem',
         'periodFrom', 'periodTo', 'datasetFamily', 'inputSnapshotResourceIds', 'trainingRunResourceIds', 'knownAt',
       ],
-      links: ['programs', 'splits', 'evaluations', 'addressedDirectives', 'decisionLogs', 'decisionObservations', 'reviews'],
+      links: ['programs', 'splits', 'evaluations', 'addressedDirectives', 'decisionLogs', 'decisionObservations', 'factoryRuns', 'reviews'],
       actions: ['AdvanceStudyState', 'OpenOperationalReview'],
     },
     {
@@ -414,10 +414,27 @@ export function buildV3OperationsSpec() {
         'expressionAstJson', 'transformConfigJson', 'horizonMappingJson',
         'datasetFamily', 'codeRepo', 'codeCommitSha', 'codePath',
         'codeDigest', 'paramsDigest', 'featureMatrixRef', 'featureMatrixDigest',
-        'knownAt', 'createdAt', 'failureRationale', 'evaluationLedgerJson', 'consumptionLedgerJson',
+        'knownAt', 'createdAt', 'failureRationale', 'evaluationLedgerJson', 'admissionReviewLedgerJson', 'consumptionLedgerJson',
       ],
       links: ['split', 'study', 'evaluationReports', 'failureDirective', 'consumedByPrograms', 'latestForFactors'],
-      actions: ['RecordModelFactorConsumption', 'RecordFactorEvaluation'],
+      actions: ['RecordModelFactorConsumption', 'RecordFactorEvaluation', 'ReviewFactorCandidateAdmission'],
+    },
+    {
+      type: 'FactorFactoryRun',
+      title: '自动化因子工厂批次与多重检验分母视图',
+      properties: [
+        'trainSplitRef', 'innerDevSplitRef', 'datasetFamily', 'factorFamily',
+        'frozenRulesDigest', 'sourceShardDigest', 'stopReason',
+        'maxCandidatesGenerated', 'maxInnerDevEvaluations', 'maxCpuSeconds',
+        'consumedCpuSeconds',
+        'generatedCount', 'pitCoverageRejectedCount', 'exprDedupRejectedCount', 'corrDedupRejectedCount',
+        'innerDevEvaluatedCount', 'budgetSkippedCount', 'pendingIndependentReviewCount', 'falsifiedRetainedCount',
+        'priorCumulativeTrials', 'newEvaluatedTrials', 'cumulativeTrialsDenominator',
+        'candidateLedgerJson', 'baselineContextJson', 'runDigest',
+        'knownAt', 'startedAt', 'completedAt',
+      ],
+      links: ['study'],
+      actions: [],
     },
 
     // Domain 7: Operations (2)
