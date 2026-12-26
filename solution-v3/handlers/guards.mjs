@@ -19,8 +19,12 @@ import {
   validateReferenceUriOnly,
 } from './factor-assets-validator.mjs';
 import {
+  canonicalJsonBoundary,
   collectVerifiedBoundaryRestrictedDigests,
   resolveDatasetBoundaryProjection,
+  resolveHistoricalCatalogSnapshotByDigest,
+  resolveQuoteAwareHistoricalCoin,
+  sha256HexBoundary,
   textReferencesRestrictedDigest,
   validateProtectedWindowBoundaryRecord,
   windowViolatesDynamicBoundaries,
@@ -51,10 +55,112 @@ function isValidStrictIsoUtcGuard(raw) {
 }
 
 const REVIEWABLE_TYPES = new Set([
-  'VenueApiSurface', 'VenueApiChangeNotice',
+  'VenueApiSurface', 'VenueApiChangeNotice', 'HistoricalDataSource',
   'MarketRegime', 'TransferCorridor', 'Opportunity', 'PlaybookProgram', 'TradingMandate', 'Portfolio', 'MarginAccount',
   'Balance', 'PositionGroup', 'Position', 'Study',
 ]);
+
+const HTTPS_PUBLIC_URL_RE_GUARD = /^https:\/\/[a-z0-9.-]+(?::\d+)?(?:\/[^\s]*)?$/i;
+const VENUE_SLUG_RE_GUARD = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+const GRANULARITY_RE_GUARD = /^[1-9][0-9]*(?:s|m|h|d|w|mo|y)$/i;
+const FORBIDDEN_RAW_DATA_KEYS_GUARD = new Set([
+  'rows', 'bars', 'candles', 'ohlcv', 'rawPayload', 'rawBytes', 'parquetBase64',
+  'parquetBytes', 'blob', 'klines', 'ticks', 'quotes', 'trades', 'records', 'seriesData',
+]);
+const ALLOWED_SERIES_KEYS_GUARD = new Set([
+  'seriesPath', 'seriesKind', 'venue', 'marketKind', 'quote', 'granularity',
+  'partitionUnit', 'periods', 'urlTemplate', 'columns', 'physicalUnits',
+  'symbolCount', 'delistedCount', 'symbols', 'delistedSymbols', 'sampleSymbols',
+  'settlementIntervalHours', 'coverageStartUtc', 'coverageEndUtc', 'syncedUntilUtc',
+]);
+const ALLOWED_PARTITION_SPEC_KEYS_GUARD = new Set([
+  'partitionedUrlTemplate', 'unpartitionedUrlTemplate', 'monthBoundsRule', 'yearBoundsRule',
+  'forbidMixedProtectedBundle', 'crossMarketSubstitutionAllowed',
+  'minPurgeGapSeconds', 'minimumProtectedPurgeGapSeconds',
+]);
+const ALLOWED_KNOWN_ISSUE_KEYS_GUARD = new Set([
+  'issueId', 'scope', 'severity', 'summary', 'caveatRule',
+]);
+const ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS = 86400;
+const MAX_BACKFILL_RECEIPTS_GUARD = 64;
+
+function validateBoundedMetadataTreeGuard(node, depth = 0, maxDepth = 4) {
+  if (depth > maxDepth) return false;
+  if (node === null || typeof node === 'string' || typeof node === 'boolean') return true;
+  if (typeof node === 'number') return Number.isFinite(node);
+  if (Array.isArray(node)) {
+    if (node.length > 10000) return false;
+    return node.every((child) => validateBoundedMetadataTreeGuard(child, depth + 1, maxDepth));
+  }
+  if (typeof node === 'object') {
+    const keys = Object.keys(node);
+    if (keys.length > 128) return false;
+    for (const k of keys) {
+      if (FORBIDDEN_RAW_DATA_KEYS_GUARD.has(k)) return false;
+      if (!validateBoundedMetadataTreeGuard(node[k], depth + 1, maxDepth)) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+function normalizeHistSymbolCoinGuard(rawSymbol, quoteAsset, declaredSymbols = null) {
+  return resolveQuoteAwareHistoricalCoin(rawSymbol, quoteAsset, declaredSymbols);
+}
+
+function buildHistCatalogComparableGuard(sourceId, p, effCreatedAt) {
+  return {
+    sourceId,
+    title: String(p.title ?? '').trim(),
+    sourceSlug: String(p.sourceSlug ?? '').trim().toLowerCase(),
+    providerName: String(p.providerName ?? '').trim(),
+    status: p.status,
+    indexUrl: String(p.indexUrl ?? '').trim(),
+    docsUrl: p.docsUrl ? String(p.docsUrl).trim() : null,
+    repositoryUrl: p.repositoryUrl ? String(p.repositoryUrl).trim() : null,
+    indexSha256: p.indexSha256,
+    changelogRevision: String(p.changelogRevision ?? '').trim(),
+    datasetFamily: String(p.datasetFamily ?? '').trim(),
+    supportedVenues: [...new Set((p.supportedVenues ?? []).map((v) => String(v).trim().toLowerCase()).filter(Boolean))].sort(),
+    excludedVenues: [...new Set((p.excludedVenues ?? []).map((v) => String(v).trim().toLowerCase()).filter(Boolean))].sort(),
+    supportedGranularities: [...new Set((p.supportedGranularities ?? []).map((g) => String(g).trim().toLowerCase()).filter(Boolean))],
+    supportedSeriesJson: p.supportedSeriesJson,
+    partitioningSpecJson: p.partitioningSpecJson,
+    coverageStartUtc: new Date(Date.parse(p.coverageStartUtc)).toISOString(),
+    coverageEndUtc: new Date(Date.parse(p.coverageEndUtc)).toISOString(),
+    upstreamUpdatedAt: new Date(Date.parse(p.upstreamUpdatedAt)).toISOString(),
+    licenseSpdx: String(p.licenseSpdx ?? '').trim(),
+    attributionTerms: String(p.attributionTerms ?? '').trim(),
+    knownIssuesJson: p.knownIssuesJson,
+    createdAt: effCreatedAt,
+    knownAt: new Date(Date.parse(p.knownAt)).toISOString(),
+    sourceSystem: String(p.sourceSystem ?? '').trim(),
+  };
+}
+
+function isValidPublicHttpsUrlGuard(raw) {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!HTTPS_PUBLIC_URL_RE_GUARD.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return false;
+    const host = parsed.hostname.toLowerCase();
+    if (!host || host === 'localhost' || host === '127.0.0.1' || host === '::1') return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function httpsOriginOfGuard(rawUrl) {
+  try {
+    const parsed = new URL(String(rawUrl).trim());
+    return parsed.protocol === 'https:' ? parsed.origin.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
 
 const UNRESOLVED_REVIEW_STATES = new Set([
   'pending_review', 'acknowledged', 'investigating', 'mitigated', 'hard_blocked',
@@ -863,6 +969,580 @@ export function createGuards({ machineryTransitions = {} } = {}) {
         requireRole: false,
       });
       return verdict.ok;
+    },
+
+    async CanRegisterHistoricalDataSource(input = {}, { objects, principal } = {}) {
+      if (!input || typeof input !== 'object') return false;
+      const {
+        sourceId, title, sourceSlug, providerName, status,
+        indexUrl, docsUrl, repositoryUrl, indexSha256, changelogRevision, datasetFamily,
+        supportedVenues, excludedVenues = [], supportedGranularities,
+        supportedSeriesJson, partitioningSpecJson,
+        coverageStartUtc, coverageEndUtc, upstreamUpdatedAt,
+        licenseSpdx, attributionTerms, knownIssuesJson,
+        createdAt, knownAt, sourceSystem,
+      } = input;
+
+      // 1. Single-writer governance namespace & strict principal steward gate (`operator` only — zero 64-hex or omitted-principal bypass!)
+      if (typeof sourceId !== 'string' || !sourceId.trim() || SOURCE_MIRROR_KEY_RE.test(sourceId)) return false;
+      const liveAccess = objects?.access;
+      const hasLiveAccessGrants = Boolean(liveAccess && typeof liveAccess.allows === 'function');
+      if (!hasLiveAccessGrants && (!principal || typeof principal !== 'object')) {
+        return false;
+      }
+      if (hasLiveAccessGrants) {
+        const ontId = objects.model?.document?.id ?? 'MondayV3';
+        if (!liveAccess.allows({ ontology: ontId, permission: 'apply_action', resource: `${ontId}/action/RegisterHistoricalDataSource` })) {
+          return false;
+        }
+        if (typeof liveAccess.organizationRole === 'function' && liveAccess.organizations?.has?.('monday') && liveAccess.organizationRole('monday') !== 'admin') {
+          return false;
+        }
+      }
+      if (principal && typeof principal === 'object') {
+        const explicitRole = typeof principal.role === 'string'
+          ? principal.role.trim()
+          : (typeof principal.subject === 'string' ? principal.subject.trim() : '');
+        const anyOwner = String(principal.actorOwner ?? principal.owner ?? '').trim();
+        if (anyOwner.startsWith('org:') || explicitRole.startsWith('org:')) return false;
+        if (principal.organizationRole && principal.organizationRole !== 'admin') return false;
+        if (!hasLiveAccessGrants) {
+          if (!explicitRole || explicitRole.toLowerCase() !== 'operator') return false;
+        } else if (explicitRole && !SHA256_RE.test(explicitRole) && explicitRole.toLowerCase() !== 'operator') {
+          return false;
+        }
+      }
+
+      // 2. Identity, URLs, SHA-256, status & strict causal UTC timestamps (`createdAt <= knownAt`, `upstreamUpdatedAt <= knownAt`, `coverageEndUtc <= knownAt`)
+      const slugNorm = typeof sourceSlug === 'string' ? sourceSlug.trim().toLowerCase() : '';
+      if (!slugNorm || !/^[a-z0-9][a-z0-9._-]{0,79}$/.test(slugNorm)) return false;
+      if (typeof title !== 'string' || !title.trim()) return false;
+      if (typeof providerName !== 'string' || !providerName.trim()) return false;
+      if (!['active', 'quarantined', 'deprecated'].includes(status)) return false;
+      if (!isValidPublicHttpsUrlGuard(indexUrl)) return false;
+      if (docsUrl !== undefined && docsUrl !== null && !isValidPublicHttpsUrlGuard(docsUrl)) return false;
+      if (repositoryUrl !== undefined && repositoryUrl !== null && !isValidPublicHttpsUrlGuard(repositoryUrl)) return false;
+      if (!SHA256_RE.test(indexSha256 ?? '')) return false;
+      if (typeof changelogRevision !== 'string' || !changelogRevision.trim()) return false;
+      const familyNorm = typeof datasetFamily === 'string' ? datasetFamily.trim() : '';
+      if (!familyNorm) return false;
+      if (typeof licenseSpdx !== 'string' || !licenseSpdx.trim()) return false;
+      if (typeof attributionTerms !== 'string' || !attributionTerms.trim()) return false;
+      if (typeof sourceSystem !== 'string' || !sourceSystem.trim()) return false;
+
+      if (!isValidStrictIsoUtcGuard(coverageStartUtc) || !isValidStrictIsoUtcGuard(coverageEndUtc)) return false;
+      if (!isValidStrictIsoUtcGuard(upstreamUpdatedAt) || !isValidStrictIsoUtcGuard(knownAt)) return false;
+      if (createdAt !== undefined && createdAt !== null && !isValidStrictIsoUtcGuard(createdAt)) return false;
+      const covStartMs = Date.parse(coverageStartUtc);
+      const covEndMs = Date.parse(coverageEndUtc);
+      const upstreamUpdatedMs = Date.parse(upstreamUpdatedAt);
+      const knownMs = Date.parse(knownAt);
+      const createdMs = createdAt ? Date.parse(createdAt) : knownMs;
+      if (covStartMs > covEndMs) return false;
+      if (createdMs > knownMs) return false;
+      if (covEndMs > knownMs) return false;
+      if (upstreamUpdatedMs > knownMs) return false;
+      if (knownMs > Date.now() + 300_000) return false;
+
+      // 3. Venue allowlist & explicit Bybit / excluded-venue anti-substitution gate
+      if (!Array.isArray(supportedVenues) || supportedVenues.length === 0) return false;
+      const venueSet = new Set();
+      for (const v of supportedVenues) {
+        if (typeof v !== 'string') return false;
+        const vn = v.trim().toLowerCase();
+        if (!VENUE_SLUG_RE_GUARD.test(vn) || vn !== v.trim()) return false;
+        venueSet.add(vn);
+      }
+      const excludedSet = new Set();
+      if (excludedVenues !== undefined && excludedVenues !== null) {
+        if (!Array.isArray(excludedVenues)) return false;
+        for (const ev of excludedVenues) {
+          if (typeof ev !== 'string') return false;
+          const evn = ev.trim().toLowerCase();
+          if (!VENUE_SLUG_RE_GUARD.test(evn) || venueSet.has(evn)) return false;
+          excludedSet.add(evn);
+        }
+      }
+      // Hard Redline #1: AlphaPilot official index has NO Bybit — forbid registering bybit under alphapilot!
+      if (slugNorm === 'alphapilot' && venueSet.has('bybit')) return false;
+
+      if (!Array.isArray(supportedGranularities) || supportedGranularities.length === 0) return false;
+      const granSet = new Set();
+      for (const g of supportedGranularities) {
+        if (typeof g !== 'string' || !GRANULARITY_RE_GUARD.test(g.trim())) return false;
+        granSet.add(g.trim().toLowerCase());
+      }
+
+      // 4. Closed schema bounds, byte caps, crossMarketSubstitutionAllowed === false, & series timestamp bounds (zero raw market rows!)
+      if (typeof supportedSeriesJson !== 'string' || supportedSeriesJson.length < 2 || supportedSeriesJson.length > 65536) return false;
+      if (typeof partitioningSpecJson !== 'string' || partitioningSpecJson.length < 2 || partitioningSpecJson.length > 16384) return false;
+      if (typeof knownIssuesJson !== 'string' || knownIssuesJson.length < 2 || knownIssuesJson.length > 65536) return false;
+
+      const indexOrigin = httpsOriginOfGuard(indexUrl);
+      if (!indexOrigin) return false;
+      let parsedSeries;
+      let parsedPartSpec;
+      let parsedIssues;
+      try {
+        parsedSeries = JSON.parse(supportedSeriesJson);
+        parsedPartSpec = JSON.parse(partitioningSpecJson);
+        parsedIssues = JSON.parse(knownIssuesJson);
+      } catch {
+        return false;
+      }
+      if (!validateBoundedMetadataTreeGuard(parsedSeries, 0, 4)) return false;
+      if (!validateBoundedMetadataTreeGuard(parsedPartSpec, 0, 3)) return false;
+      if (!validateBoundedMetadataTreeGuard(parsedIssues, 0, 3)) return false;
+
+      if (!Array.isArray(parsedSeries) || parsedSeries.length === 0 || parsedSeries.length > 128) return false;
+      for (const s of parsedSeries) {
+        if (!s || typeof s !== 'object' || Array.isArray(s)) return false;
+        for (const k of Object.keys(s)) {
+          if (FORBIDDEN_RAW_DATA_KEYS_GUARD.has(k) || !ALLOWED_SERIES_KEYS_GUARD.has(k)) return false;
+        }
+        const sp = typeof s.seriesPath === 'string' ? s.seriesPath.trim() : '';
+        const sv = typeof s.venue === 'string' ? s.venue.trim().toLowerCase() : '';
+        const sg = typeof s.granularity === 'string' ? s.granularity.trim().toLowerCase() : '';
+        if (!sp || !sv || !venueSet.has(sv) || excludedSet.has(sv)) return false;
+        if (slugNorm === 'alphapilot' && sv === 'bybit') return false;
+        if (!sg || !granSet.has(sg)) return false;
+        if (!['month', 'year', 'none'].includes(s.partitionUnit)) return false;
+        if (s.partitionUnit !== 'none') {
+          if (!Array.isArray(s.periods) || s.periods.length === 0 || s.periods.length > 2000) return false;
+          const pRe = s.partitionUnit === 'month' ? /^\d{4}-\d{2}$/ : /^\d{4}$/;
+          if (!s.periods.every((p) => typeof p === 'string' && pRe.test(p.trim()))) return false;
+        } else if (s.periods !== undefined) {
+          if (!Array.isArray(s.periods) || s.periods.length > 2000) return false;
+        }
+        if (s.symbols !== undefined) {
+          if (!Array.isArray(s.symbols) || s.symbols.length === 0 || s.symbols.length > 10000) return false;
+          if (!s.symbols.every((sym) => typeof sym === 'string' && sym.trim().length >= 1 && sym.trim().length <= 40)) return false;
+        }
+        if (s.delistedSymbols !== undefined) {
+          if (!Array.isArray(s.delistedSymbols) || s.delistedSymbols.length > 10000) return false;
+          if (!s.delistedSymbols.every((sym) => typeof sym === 'string' && sym.trim().length >= 1 && sym.trim().length <= 40)) return false;
+        }
+        if (s.sampleSymbols !== undefined) {
+          if (!Array.isArray(s.sampleSymbols) || s.sampleSymbols.length > 128) return false;
+          if (!s.sampleSymbols.every((sym) => typeof sym === 'string' && sym.trim().length >= 1 && sym.trim().length <= 40)) return false;
+        }
+        if (s.settlementIntervalHours !== undefined) {
+          if (typeof s.settlementIntervalHours !== 'number' || !Number.isSafeInteger(s.settlementIntervalHours) || s.settlementIntervalHours < 1 || s.settlementIntervalHours > 24) {
+            return false;
+          }
+        }
+        if (typeof s.urlTemplate !== 'string' || httpsOriginOfGuard(s.urlTemplate.replace(/\{[a-zA-Z0-9_]+\}/g, 'x')) !== indexOrigin) {
+          return false;
+        }
+        if (!Array.isArray(s.columns) || s.columns.length === 0 || s.columns.length > 64 || !s.columns.every((c) => typeof c === 'string' && c.trim())) {
+          return false;
+        }
+        if (!s.physicalUnits || typeof s.physicalUnits !== 'object' || Array.isArray(s.physicalUnits)) return false;
+        const declaredColSet = new Set(s.columns);
+        for (const uKey of Object.keys(s.physicalUnits)) {
+          if (!declaredColSet.has(uKey) || typeof s.physicalUnits[uKey] !== 'string' || !s.physicalUnits[uKey].trim()) {
+            return false;
+          }
+        }
+        for (const col of s.columns) {
+          if (typeof s.physicalUnits[col] !== 'string' || !s.physicalUnits[col].trim()) return false;
+        }
+        if (!isValidStrictIsoUtcGuard(s.coverageStartUtc) || !isValidStrictIsoUtcGuard(s.coverageEndUtc)) return false;
+        const sCovStartMs = Date.parse(s.coverageStartUtc);
+        const sCovEndMs = Date.parse(s.coverageEndUtc);
+        if (sCovStartMs > sCovEndMs || sCovEndMs > knownMs) return false;
+        if (s.syncedUntilUtc !== undefined && s.syncedUntilUtc !== null) {
+          if (!isValidStrictIsoUtcGuard(s.syncedUntilUtc) || Date.parse(s.syncedUntilUtc) > knownMs) return false;
+        }
+      }
+
+      if (!parsedPartSpec || typeof parsedPartSpec !== 'object' || Array.isArray(parsedPartSpec)) return false;
+      for (const k of Object.keys(parsedPartSpec)) {
+        if (FORBIDDEN_RAW_DATA_KEYS_GUARD.has(k) || !ALLOWED_PARTITION_SPEC_KEYS_GUARD.has(k)) return false;
+      }
+      if (parsedPartSpec.forbidMixedProtectedBundle !== true) return false;
+      if (parsedPartSpec.crossMarketSubstitutionAllowed !== false) return false;
+      if (typeof parsedPartSpec.partitionedUrlTemplate !== 'string'
+        || httpsOriginOfGuard(parsedPartSpec.partitionedUrlTemplate.replace(/\{[a-zA-Z0-9_]+\}/g, 'x')) !== indexOrigin) {
+        return false;
+      }
+      if (parsedPartSpec.unpartitionedUrlTemplate !== undefined
+        && (typeof parsedPartSpec.unpartitionedUrlTemplate !== 'string'
+          || httpsOriginOfGuard(parsedPartSpec.unpartitionedUrlTemplate.replace(/\{[a-zA-Z0-9_]+\}/g, 'x')) !== indexOrigin)) {
+        return false;
+      }
+      const hasMinPurgeKey = parsedPartSpec.minPurgeGapSeconds !== undefined;
+      const hasLegacyMinPurgeKey = parsedPartSpec.minimumProtectedPurgeGapSeconds !== undefined;
+      if (!hasMinPurgeKey && !hasLegacyMinPurgeKey) return false;
+      for (const purgeKey of ['minPurgeGapSeconds', 'minimumProtectedPurgeGapSeconds']) {
+        if (parsedPartSpec[purgeKey] !== undefined) {
+          if (
+            typeof parsedPartSpec[purgeKey] !== 'number'
+            || !Number.isSafeInteger(parsedPartSpec[purgeKey])
+            || parsedPartSpec[purgeKey] < ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS
+          ) {
+            return false;
+          }
+        }
+      }
+
+      if (!Array.isArray(parsedIssues) || parsedIssues.length === 0 || parsedIssues.length > 128) return false;
+      for (const iss of parsedIssues) {
+        if (!iss || typeof iss !== 'object' || Array.isArray(iss)) return false;
+        for (const k of Object.keys(iss)) {
+          if (FORBIDDEN_RAW_DATA_KEYS_GUARD.has(k) || !ALLOWED_KNOWN_ISSUE_KEYS_GUARD.has(k)) return false;
+        }
+        if (typeof iss.issueId !== 'string' || !iss.issueId.trim()) return false;
+        if (typeof iss.scope !== 'string' || !iss.scope.trim()) return false;
+        if (!['info', 'caveat', 'warning', 'high'].includes(iss.severity)) return false;
+        if (typeof iss.summary !== 'string' || !iss.summary.trim()) return false;
+        if (typeof iss.caveatRule !== 'string' || !iss.caveatRule.trim()) return false;
+      }
+
+      // 5. Monotonic PIT `knownAt` & exact-replay vs conflicting-update check on existing catalog entry
+      if (objects) {
+        const existingDoc = await tryRead(objects, { type: 'HistoricalDataSource', id: sourceId });
+        if (existingDoc) {
+          const ep = existingDoc.properties ?? {};
+          const prevKnownMs = Date.parse(ep.knownAt ?? '');
+          if (!Number.isFinite(prevKnownMs)) return false;
+          const effCreatedAt = ep.createdAt ?? new Date(createdMs).toISOString();
+          const prevComparable = buildHistCatalogComparableGuard(sourceId, {
+            ...ep,
+            supportedSeriesJson: canonicalJsonBoundary(JSON.parse(ep.supportedSeriesJson ?? '[]')),
+            partitioningSpecJson: canonicalJsonBoundary(JSON.parse(ep.partitioningSpecJson ?? '{}')),
+            knownIssuesJson: canonicalJsonBoundary(JSON.parse(ep.knownIssuesJson ?? '[]')),
+          }, effCreatedAt);
+          const nextComparable = buildHistCatalogComparableGuard(sourceId, {
+            ...input,
+            supportedSeriesJson: canonicalJsonBoundary(parsedSeries),
+            partitioningSpecJson: canonicalJsonBoundary(parsedPartSpec),
+            knownIssuesJson: canonicalJsonBoundary(parsedIssues),
+          }, effCreatedAt);
+          const isExactReplay = sha256HexBoundary(canonicalJsonBoundary(prevComparable))
+            === sha256HexBoundary(canonicalJsonBoundary(nextComparable));
+          if (!isExactReplay) {
+            if (knownMs <= prevKnownMs) return false;
+          }
+        }
+      }
+
+      // 5. Anti-leakage & MAC-zero-taint unmarked boundary check
+      const combinedText = [
+        sourceId, title, sourceSlug, providerName, indexUrl, docsUrl, repositoryUrl,
+        changelogRevision, attributionTerms, supportedSeriesJson, partitioningSpecJson, knownIssuesJson,
+      ].filter((v) => typeof v === 'string' && v.length > 0).join('\n');
+      if (SEALED_LEAKAGE_TEXT_RE_GUARD.test(combinedText) || CONTAMINATED_REFS_RE_GUARD.test(combinedText)) {
+        return false;
+      }
+      if (objects) {
+        const unmarkedSplits = await queryAll(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD });
+        const {
+          digests: boundaryRestrictedDigests,
+          hasCorruptedProjection,
+        } = collectVerifiedBoundaryRestrictedDigests(unmarkedSplits);
+        if (hasCorruptedProjection) return false;
+        if (textReferencesRestrictedDigest(combinedText, boundaryRestrictedDigests)) return false;
+      }
+      return true;
+    },
+
+    async CanRecordHistoricalBackfillReceipt(input = {}, { objects, principal } = {}) {
+      if (!input || typeof input !== 'object' || !objects) return false;
+      const {
+        source, receiptId, seriesPath, venue, symbol, granularity,
+        partitionPeriod, partitionStartUtc, partitionEndUtc, purgeGapSeconds,
+        sourceUri, partitionSha256, indexSha256, changelogRevision,
+        gapStartUtc, gapEndUtc, filledSlotCount, conflictCount,
+        preservedAuthoritativeCount, quarantinedAnomalyCount,
+        conflictTimestampsJson, remainingGapsJson, stagedOutputSha256, recordedAt,
+      } = input;
+
+      // 1. Authorized writer check (`operator` or `research-agent` — zero 64-hex or omitted-principal bypass!) + governance namespace
+      if (!source || source.type !== 'HistoricalDataSource' || typeof source.id !== 'string' || SOURCE_MIRROR_KEY_RE.test(source.id)) {
+        return false;
+      }
+      if (typeof receiptId !== 'string' || !receiptId.trim() || SOURCE_MIRROR_KEY_RE.test(receiptId)) return false;
+      const liveAccess = objects?.access;
+      const hasLiveAccessGrants = Boolean(liveAccess && typeof liveAccess.allows === 'function');
+      if (!hasLiveAccessGrants && (!principal || typeof principal !== 'object')) {
+        return false;
+      }
+      if (hasLiveAccessGrants) {
+        const ontId = objects.model?.document?.id ?? 'MondayV3';
+        if (!liveAccess.allows({ ontology: ontId, permission: 'apply_action', resource: `${ontId}/action/RecordHistoricalBackfillReceipt` })) {
+          return false;
+        }
+      }
+      if (principal && typeof principal === 'object') {
+        const authorized = new Set(['operator', 'research-agent']);
+        const explicitRole = typeof principal.role === 'string'
+          ? principal.role.trim()
+          : (typeof principal.subject === 'string' ? principal.subject.trim() : '');
+        const anyOwner = String(principal.actorOwner ?? principal.owner ?? '').trim();
+        if (anyOwner.startsWith('org:') || explicitRole.startsWith('org:')) return false;
+        if (!hasLiveAccessGrants) {
+          if (!explicitRole || !authorized.has(explicitRole.toLowerCase())) return false;
+        } else if (explicitRole && !SHA256_RE.test(explicitRole) && !authorized.has(explicitRole.toLowerCase())) {
+          return false;
+        }
+      }
+
+      // 2. Registered HistoricalDataSource existence, wall-clock HEAD active kill-switch, & verified PIT snapshot resolution (`P1-R2-2`)
+      const srcDoc = await tryRead(objects, source);
+      if (!srcDoc) return false;
+      const sp = srcDoc.properties ?? {};
+      // Wall-clock HEAD safety invariant: quarantined/deprecated sources or revoked venues NEVER accept new receipts!
+      if (sp.status !== 'active') return false;
+      const venueNorm = typeof venue === 'string' ? venue.trim().toLowerCase() : '';
+      const granNorm = typeof granularity === 'string' ? granularity.trim().toLowerCase() : '';
+      const headSupportedVenues = new Set((sp.supportedVenues ?? []).map((v) => String(v).trim().toLowerCase()));
+      const headExcludedVenues = new Set((sp.excludedVenues ?? []).map((v) => String(v).trim().toLowerCase()));
+      if (!venueNorm || !headSupportedVenues.has(venueNorm) || headExcludedVenues.has(venueNorm)) return false;
+      if (String(sp.sourceSlug ?? '').toLowerCase() === 'alphapilot' && venueNorm === 'bybit') return false;
+      if (typeof symbol !== 'string' || !symbol.trim()) return false;
+      if (!SHA256_RE.test(partitionSha256 ?? '') || !SHA256_RE.test(indexSha256 ?? '') || !SHA256_RE.test(stagedOutputSha256 ?? '')) {
+        return false;
+      }
+
+      // Resolve the verified catalog snapshot governing `indexSha256` from Foundry engine bi-temporal history:
+      // - Matches HEAD `sp` directly, or walks engine-managed historical snapshots (`objects.read(source, { validAt })`)
+      //   from newest to oldest to locate the latest revision for `indexSha256`, requiring `matchedSnap.status === 'active'`.
+      const matchedSnap = await resolveHistoricalCatalogSnapshotByDigest(objects, source, sp, indexSha256);
+      if (!matchedSnap || matchedSnap.status !== 'active') return false;
+
+      const snapSupportedVenues = new Set((matchedSnap.supportedVenues ?? []).map((v) => String(v).trim().toLowerCase()));
+      const snapExcludedVenues = new Set((matchedSnap.excludedVenues ?? []).map((v) => String(v).trim().toLowerCase()));
+      if (!snapSupportedVenues.has(venueNorm) || snapExcludedVenues.has(venueNorm)) return false;
+      if (String(matchedSnap.sourceSlug ?? sp.sourceSlug ?? '').toLowerCase() === 'alphapilot' && venueNorm === 'bybit') return false;
+      const supportedGrans = new Set((matchedSnap.supportedGranularities ?? []).map((g) => String(g).trim().toLowerCase()));
+      if (!granNorm || !supportedGrans.has(granNorm)) return false;
+
+      let declaredSeries = [];
+      try {
+        declaredSeries = JSON.parse(matchedSnap.supportedSeriesJson ?? '[]');
+      } catch {
+        return false;
+      }
+      const matchedSeries = Array.isArray(declaredSeries)
+        ? declaredSeries.find((s) => s?.seriesPath === seriesPath && String(s?.venue ?? '').toLowerCase() === venueNorm && String(s?.granularity ?? '').toLowerCase() === granNorm)
+        : null;
+      if (!matchedSeries) return false;
+      const resolvedCoin = normalizeHistSymbolCoinGuard(symbol, matchedSeries.quote, matchedSeries.symbols);
+      if (!resolvedCoin) return false;
+      if (Array.isArray(matchedSeries.symbols) && matchedSeries.symbols.length > 0) {
+        const officialSymSet = new Set(matchedSeries.symbols.map((x) => String(x).trim().toUpperCase()));
+        if (!officialSymSet.has(resolvedCoin)) return false;
+      }
+
+      // 3. Exact partitionUnit, indexed periods membership, exact template-bound HTTPS Parquet URI & SHA-256 digests
+      const periodNorm = typeof partitionPeriod === 'string' ? partitionPeriod.trim() : '';
+      if (matchedSeries.partitionUnit === 'month') {
+        if (!/^\d{4}-\d{2}$/.test(periodNorm)) return false;
+      } else if (matchedSeries.partitionUnit === 'year') {
+        if (!/^\d{4}$/.test(periodNorm)) return false;
+      } else {
+        return false;
+      }
+      if (!Array.isArray(matchedSeries.periods) || matchedSeries.periods.length === 0 || !matchedSeries.periods.includes(periodNorm)) {
+        return false;
+      }
+      const expectedOrigin = httpsOriginOfGuard(matchedSnap.indexUrl ?? sp.indexUrl);
+      if (typeof matchedSeries.urlTemplate !== 'string' || !matchedSeries.urlTemplate.includes('{period}')) return false;
+      const expectedUri = matchedSeries.urlTemplate
+        .replace('{seriesPath}', matchedSeries.seriesPath)
+        .replace('{period}', periodNorm);
+      if (!expectedOrigin || typeof sourceUri !== 'string' || sourceUri.trim() !== expectedUri) {
+        return false;
+      }
+      if (!isValidPublicHttpsUrlGuard(sourceUri) || httpsOriginOfGuard(sourceUri) !== expectedOrigin) {
+        return false;
+      }
+      if (!sourceUri.trim().endsWith('.parquet')) return false;
+      if (typeof changelogRevision !== 'string' || !changelogRevision.trim()) return false;
+      if (matchedSnap.changelogRevision && changelogRevision.trim() !== String(matchedSnap.changelogRevision).trim()) {
+        return false;
+      }
+
+      // 4. Strict UTC bounds, causal recordedAt lower bound against matchedSnap, & gap containment inside partition bounds
+      if (
+        !isValidStrictIsoUtcGuard(partitionStartUtc)
+        || !isValidStrictIsoUtcGuard(partitionEndUtc)
+        || !isValidStrictIsoUtcGuard(gapStartUtc)
+        || !isValidStrictIsoUtcGuard(gapEndUtc)
+        || !isValidStrictIsoUtcGuard(recordedAt)
+      ) {
+        return false;
+      }
+      const partStartMs = Date.parse(partitionStartUtc);
+      const partEndMs = Date.parse(partitionEndUtc);
+      const gapStartMs = Date.parse(gapStartUtc);
+      const gapEndMs = Date.parse(gapEndUtc);
+      const recMs = Date.parse(recordedAt);
+      const snapCreatedMs = Date.parse(matchedSnap.createdAt ?? sp.createdAt ?? sp.knownAt ?? '');
+      const snapKnownMs = Date.parse(matchedSnap.knownAt ?? matchedSnap.createdAt ?? sp.createdAt ?? '');
+      if (!Number.isFinite(snapCreatedMs) || !Number.isFinite(snapKnownMs)) return false;
+      if (partStartMs >= partEndMs || gapStartMs >= gapEndMs) return false;
+      if (gapStartMs < partStartMs || gapEndMs > partEndMs) return false;
+      if (recMs < Math.max(partEndMs, gapEndMs, snapCreatedMs, snapKnownMs)) return false;
+      if (recMs > Date.now() + 300_000) return false;
+      // Verify deterministic monthly/yearly partition bounds match partitionPeriod!
+      if (/^\d{4}-\d{2}$/.test(periodNorm)) {
+        const [yrStr, moStr] = periodNorm.split('-');
+        const yr = Number(yrStr);
+        const mo = Number(moStr);
+        if (mo < 1 || mo > 12) return false;
+        const expStartMs = Date.UTC(yr, mo - 1, 1, 0, 0, 0, 0);
+        const expEndExclusiveMs = Date.UTC(mo === 12 ? yr + 1 : yr, mo === 12 ? 0 : mo, 1, 0, 0, 0, 0);
+        if (partStartMs !== expStartMs) return false;
+        if (partEndMs !== expEndExclusiveMs && partEndMs !== (expEndExclusiveMs - 1)) return false;
+      } else if (/^\d{4}$/.test(periodNorm)) {
+        const yr = Number(periodNorm);
+        const expStartMs = Date.UTC(yr, 0, 1, 0, 0, 0, 0);
+        const expEndExclusiveMs = Date.UTC(yr + 1, 0, 1, 0, 0, 0, 0);
+        if (partStartMs !== expStartMs) return false;
+        if (partEndMs !== expEndExclusiveMs && partEndMs !== (expEndExclusiveMs - 1)) return false;
+      }
+
+      // 5. Counts, non-overwrite conflict invariant, in-partition conflictTimestamps, & closed in-gap remainingGaps
+      for (const cnt of [filledSlotCount, conflictCount, preservedAuthoritativeCount, quarantinedAnomalyCount]) {
+        if (typeof cnt !== 'number' || !Number.isSafeInteger(cnt) || cnt < 0) return false;
+      }
+      if (preservedAuthoritativeCount !== conflictCount) return false;
+
+      const normConflictsForDigest = [];
+      if (conflictTimestampsJson !== undefined && conflictTimestampsJson !== null) {
+        let parsedConflicts;
+        try { parsedConflicts = JSON.parse(conflictTimestampsJson); } catch { return false; }
+        if (!Array.isArray(parsedConflicts) || parsedConflicts.length > 32) return false;
+        for (const ts of parsedConflicts) {
+          if (!isValidStrictIsoUtcGuard(ts)) return false;
+          const tsMs = Date.parse(ts);
+          if (tsMs < partStartMs || tsMs >= partEndMs) return false;
+          normConflictsForDigest.push(new Date(tsMs).toISOString());
+        }
+      }
+      let parsedRemainingGaps;
+      try { parsedRemainingGaps = JSON.parse(remainingGapsJson); } catch { return false; }
+      if (!Array.isArray(parsedRemainingGaps) || parsedRemainingGaps.length > 128) return false;
+      const normRemainingForDigest = [];
+      for (const rg of parsedRemainingGaps) {
+        if (!rg || typeof rg !== 'object' || Array.isArray(rg)) return false;
+        const rgKeys = Object.keys(rg);
+        if (rgKeys.length !== 3 || !rgKeys.every((k) => k === 'startUtc' || k === 'endUtc' || k === 'missingSlots')) {
+          return false;
+        }
+        if (!isValidStrictIsoUtcGuard(rg.startUtc) || !isValidStrictIsoUtcGuard(rg.endUtc)) return false;
+        const rgStartMs = Date.parse(rg.startUtc);
+        const rgEndMs = Date.parse(rg.endUtc);
+        if (!(gapStartMs <= rgStartMs && rgStartMs < rgEndMs && rgEndMs <= gapEndMs)) return false;
+        if (typeof rg.missingSlots !== 'number' || !Number.isSafeInteger(rg.missingSlots) || rg.missingSlots < 1) return false;
+        normRemainingForDigest.push({
+          startUtc: new Date(rgStartMs).toISOString(),
+          endUtc: new Date(rgEndMs).toISOString(),
+          missingSlots: Number(rg.missingSlots),
+        });
+      }
+
+      // 5a. Non-downgradeable 24h (86,400s) purge floor on RecordHistoricalBackfillReceipt
+      if (purgeGapSeconds !== undefined) {
+        if (
+          typeof purgeGapSeconds !== 'number'
+          || !Number.isSafeInteger(purgeGapSeconds)
+          || purgeGapSeconds < ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS
+        ) {
+          return false;
+        }
+      }
+      const effPurgeSec = purgeGapSeconds ?? ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS;
+
+      // 5b. Replay-conflict check (`HTTP 409`, never `500`!) & hard capacity bound (`MAX_BACKFILL_RECEIPTS_GUARD = 64`, zero silent eviction!)
+      let existingReceipts = [];
+      try {
+        existingReceipts = JSON.parse(sp.backfillReceiptsJson ?? '[]');
+      } catch {
+        return false;
+      }
+      if (!Array.isArray(existingReceipts)) return false;
+      const normRecordedAtIso = new Date(recMs).toISOString();
+      const expectedReceiptCore = {
+        receiptId: receiptId.trim(),
+        seriesPath: seriesPath.trim(),
+        venue: venueNorm,
+        symbol: resolvedCoin,
+        granularity: granNorm,
+        partitionPeriod: periodNorm,
+        partitionStartUtc: new Date(partStartMs).toISOString(),
+        partitionEndUtc: new Date(partEndMs).toISOString(),
+        purgeGapSeconds: effPurgeSec,
+        sourceUri: sourceUri.trim(),
+        partitionSha256,
+        indexSha256,
+        changelogRevision: changelogRevision.trim(),
+        gapStartUtc: new Date(gapStartMs).toISOString(),
+        gapEndUtc: new Date(gapEndMs).toISOString(),
+        filledSlotCount,
+        conflictCount,
+        preservedAuthoritativeCount,
+        quarantinedAnomalyCount,
+        conflictTimestamps: normConflictsForDigest,
+        remainingGaps: normRemainingForDigest,
+        stagedOutputSha256,
+        simulatedGap: Boolean(input.simulatedGap),
+        recordedAt: normRecordedAtIso,
+      };
+      const expectedReceiptDigest = sha256HexBoundary(canonicalJsonBoundary(expectedReceiptCore));
+      const prevSameId = existingReceipts.find((r) => r?.receiptId === expectedReceiptCore.receiptId);
+      if (prevSameId) {
+        if (prevSameId.receiptDigest !== expectedReceiptDigest || prevSameId.recordedAt !== normRecordedAtIso) {
+          return false;
+        }
+      } else if (existingReceipts.length >= MAX_BACKFILL_RECEIPTS_GUARD) {
+        return false;
+      }
+
+      // 6. ENTIRE PARTITION `[partitionStartUtc, partitionEndUtc]` Protected-Window Boundary Gate (`UNMARKED_SQL_FILTER_GUARD`, ZERO MAC taint!)
+      const [unmarkedSplits, allStudies] = await Promise.all([
+        queryAll(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_GUARD }),
+        queryAll(objects, { type: 'Study' }),
+      ]);
+      const {
+        digests: boundaryRestrictedDigests,
+        hasCorruptedProjection,
+      } = collectVerifiedBoundaryRestrictedDigests(unmarkedSplits);
+      if (hasCorruptedProjection) return false;
+      const receiptBlob = [receiptId, sourceUri, remainingGapsJson, conflictTimestampsJson ?? ''].join('\n');
+      if (SEALED_LEAKAGE_TEXT_RE_GUARD.test(receiptBlob) || CONTAMINATED_REFS_RE_GUARD.test(receiptBlob)) return false;
+      if (textReferencesRestrictedDigest(receiptBlob, boundaryRestrictedDigests)) return false;
+
+      const effFamily = typeof sp.datasetFamily === 'string' && sp.datasetFamily.trim() ? sp.datasetFamily.trim() : null;
+      if (!effFamily) return false;
+      const boundaryRes = resolveDatasetBoundaryProjection(effFamily, unmarkedSplits);
+      if (!boundaryRes.ok) return false;
+
+      const studyFamilyById = new Map();
+      for (const st of allStudies) {
+        const sid = st.ref?.id ?? st.properties?.studyId;
+        if (sid && st.properties?.datasetFamily) studyFamilyById.set(sid, st.properties.datasetFamily);
+      }
+      const flooredBoundaryWindows = boundaryRes.windows.map((w) => ({
+        ...w,
+        purgeGapSeconds: Math.max(
+          ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS,
+          Number.isFinite(w?.purgeGapSeconds) ? w.purgeGapSeconds : 0,
+        ),
+      }));
+      if (windowViolatesDynamicBoundaries(partStartMs, partEndMs, effPurgeSec, flooredBoundaryWindows).violated) {
+        return false;
+      }
+      if (splitWindowViolatesHoldoutGuard(partitionStartUtc, partitionEndUtc, effFamily, unmarkedSplits, studyFamilyById, {
+        purgeGapSeconds: effPurgeSec,
+        checkContaminated: true,
+        dynamicProtectedWindows: flooredBoundaryWindows,
+      })) {
+        return false;
+      }
+      return true;
     },
 
     async CanTransitionLearningDirectiveStatus({ directive, toStatus, supersededBy }, { objects }) {

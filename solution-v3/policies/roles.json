@@ -27,7 +27,7 @@
       "actions": [
         "CreateStudy", "AdvanceStudyState", "RegisterValidationSplit", "RegisterPlaybookProgram",
         "RegisterFactor", "RegisterFactorVersion", "RecordModelFactorConsumption",
-        "CreateLearningDirective", "OpenOperationalReview", "SubmitScenarioReview", "RelateV3DomainRecords"
+        "CreateLearningDirective", "RecordHistoricalBackfillReceipt", "OpenOperationalReview", "SubmitScenarioReview", "RelateV3DomainRecords"
       ]
     },
     "independent-evaluator": {

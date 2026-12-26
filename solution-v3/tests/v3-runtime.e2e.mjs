@@ -16,7 +16,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -396,7 +396,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(applied.manifest.automate.workflowsSaved, V3_AUTOMATE_RULES.length);
     assert.equal(applied.manifest.automate.rulesSaved, V3_AUTOMATE_RULES.length);
     assert.equal(applied.manifest.operations.savedObjectSets.created, 15);
-    assert.equal(applied.manifest.operations.objectViews.saved, 30);
+    assert.equal(applied.manifest.operations.objectViews.saved, 31);
     assert.equal(applied.manifest.operations.semanticSearchIndexes.configured, 5);
     assert.equal(applied.manifest.operations.editPolicies.configured, 1);
     assert.equal(applied.manifest.operations.editPolicies.propertyPoliciesSupported, true);
@@ -429,7 +429,7 @@ test('MondayV3 MDN-Apollo v0.7.0 pack -> Site Rollout Adapter apply/verify -> is
     assert.equal(rerun.operations.savedObjectSets.created, 0);
     assert.equal(rerun.operations.savedObjectSets.unchanged, 15);
     assert.equal(rerun.operations.objectViews.saved, 0);
-    assert.equal(rerun.operations.objectViews.unchanged, 30);
+    assert.equal(rerun.operations.objectViews.unchanged, 31);
     assert.equal(rerun.operations.semanticSearchIndexes.configured, 0);
     assert.equal(rerun.operations.semanticSearchIndexes.unchanged, 5);
     assert.equal(rerun.verification.ok, true);
@@ -1944,6 +1944,8 @@ test('MondayV3 PR #148 Final Blocker Live Docker E2E: Dynamic Protected-Window B
 });
 
 test('MondayV3 P1 Research Knowledge Network: Isolated Docker E2E proof, with/without recall diff, idempotency, MAC/containment invariance, PIT time-travel, and zero-taint write regression', { timeout: 420_000 }, async () => {
+  // Release top-level `env` (used only by tests 1..6) so only one Compose stack runs at a time.
+  env.reset({ quiet: true });
   const { runIsolatedP1KnowledgeNetworkProof } = await import('../../research-pipeline/v3-rsi/p1-knowledge-network-driver.mjs');
   const p1Backups = mkdtempSync(join(tmpdir(), 'monday-v3-p1-e2e-backups-'));
   const p1Env = environment('monday-foundry-v3-p1-e2e', 3397, { backups: p1Backups });
@@ -2002,6 +2004,8 @@ test('MondayV3 P1 Research Knowledge Network: Isolated Docker E2E proof, with/wi
 });
 
 test('MondayV3 P2 R28 Factor Assets & Lineage: Isolated Docker E2E proof, immutability, failure retention, cross-model lineage, and all 5 negative tests', { timeout: 420_000 }, async () => {
+  // Release top-level `env` (used only by tests 1..6) so only one Compose stack runs at a time.
+  env.reset({ quiet: true });
   const { runIsolatedP2R28FactorAssetsProof } = await import('../../research-pipeline/v3-rsi/p2-r28-factor-proof-driver.mjs');
   const p2Backups = mkdtempSync(join(tmpdir(), 'monday-v3-p2-e2e-backups-'));
   const p2Env = environment('monday-foundry-v3-p2-e2e', 3398, { backups: p2Backups });
@@ -2083,5 +2087,1039 @@ test('MondayV3 P2 R28 Factor Assets & Lineage: Isolated Docker E2E proof, immuta
   } finally {
     p2Env.reset({ quiet: true });
     rmSync(p2Backups, { recursive: true, force: true });
+  }
+});
+
+test('MondayV3 AlphaPilot HistoricalDataSource & Offline-Deterministic Governed Backfill E2E: RBAC single-writer, zero Bybit substitution, whole-partition boundary gate, conflict preservation, idempotency, and PIT invariance', { timeout: 420_000 }, async () => {
+  env.reset({ quiet: true });
+  const {
+    ALPHAPILOT_SOURCE_ID,
+    buildAlphaPilotBoundaryProjection,
+    buildAlphaPilotHistoricalSourceRegistration,
+    consumeHistoricalSeriesWithBackfill,
+  } = await import('../../research-pipeline/v3-rsi/alphapilot-catalog.mjs');
+
+  const apBackups = mkdtempSync(join(tmpdir(), 'monday-v3-apilot-e2e-backups-'));
+  const apTmpStage = mkdtempSync(join(tmpdir(), 'monday-v3-apilot-e2e-stage-'));
+  const apEnv = environment(`monday-foundry-v3-apilot-e2e-${process.pid}`, 3490, { backups: apBackups });
+
+  try {
+    // Generate synthetic offline 2026-07 & 2026-05 Parquet fixtures strictly in /tmp (zero live network!)
+    // Note: 2026-05 ends 2026-06-01T00:00:00Z, 30 days clear of both Sep-Dec and the step-8 July 2026 fold boundary!
+    const fixtureParquetPath = join(apTmpStage, 'synthetic_kline_1h_binance_2026-07.parquet');
+    const fixtureMayParquetPath = join(apTmpStage, 'synthetic_kline_1h_binance_2026-05.parquet');
+    const e2ePythonBin = process.env.ALPHAPILOT_PYTHON_BIN || process.env.PYTHON_BIN || 'python3';
+    execFileSync(e2ePythonBin, [
+      '-B', '-c',
+      `
+import datetime as dt, pyarrow as pa, pyarrow.parquet as pq
+rows = [
+    {"datetime": dt.datetime(2026, 7, 10, 0, 0, 0), "coin": "BTC", "open": 58600.0, "high": 58720.0, "low": 58400.0, "close": 58548.7, "volume": 1000.0, "trade_count": 500, "vwap": 58550.0, "taker_buy_volume": 480.0},
+    {"datetime": dt.datetime(2026, 7, 10, 1, 0, 0), "coin": "BTC", "open": 58548.7, "high": 58800.0, "low": 58500.0, "close": 58741.7, "volume": 1200.0, "trade_count": 600, "vwap": 58680.0, "taker_buy_volume": 610.0},
+    {"datetime": dt.datetime(2026, 7, 10, 2, 0, 0), "coin": "BTC", "open": 58741.7, "high": 58910.0, "low": 58650.0, "close": 58830.0, "volume": 950.0, "trade_count": 430, "vwap": 58795.0, "taker_buy_volume": 470.0},
+    {"datetime": dt.datetime(2026, 7, 10, 3, 0, 0), "coin": "BTC", "open": 58830.0, "high": 58000.0, "low": 57900.0, "close": 58100.0, "volume": 800.0, "trade_count": 300, "vwap": 58100.0, "taker_buy_volume": 400.0},
+]
+may_rows = [
+    {"datetime": dt.datetime(2026, 5, 10, 0, 0, 0), "coin": "BTC", "open": 67100.0, "high": 67250.0, "low": 67000.0, "close": 67180.0, "volume": 900.0, "trade_count": 410, "vwap": 67150.0, "taker_buy_volume": 450.0},
+    {"datetime": dt.datetime(2026, 5, 10, 1, 0, 0), "coin": "BTC", "open": 67180.0, "high": 67320.0, "low": 67120.0, "close": 67290.0, "volume": 980.0, "trade_count": 440, "vwap": 67240.0, "taker_buy_volume": 500.0},
+]
+schema = pa.schema([
+    ("datetime", pa.timestamp("us")), ("coin", pa.large_string()),
+    ("open", pa.float64()), ("high", pa.float64()), ("low", pa.float64()), ("close", pa.float64()),
+    ("volume", pa.float64()), ("trade_count", pa.int64()), ("vwap", pa.float64()), ("taker_buy_volume", pa.float64()),
+])
+pq.write_table(pa.Table.from_pylist(rows, schema=schema), ${JSON.stringify(fixtureParquetPath)})
+pq.write_table(pa.Table.from_pylist(may_rows, schema=schema), ${JSON.stringify(fixtureMayParquetPath)})
+`,
+    ], { env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } });
+
+    apEnv.reset({ quiet: true });
+    await apEnv.up({ quiet: true, solution: 'solution-v3/package' });
+
+    const [opClient, resClient, evalClient, riskClient, mktClient, deployClient, opsClient] = await Promise.all([
+      'operator',
+      'research-agent',
+      'independent-evaluator',
+      'portfolio-risk-agent',
+      'market-intelligence-agent',
+      'strategy-deployment-agent',
+      'trading-operations-agent',
+    ].map(async (role) => unifiedClient({
+      baseUrl: apEnv.base,
+      token: await apEnv.token(role),
+      organization: 'monday',
+      ontology: 'MondayV3',
+    })));
+
+    const T_REG = '2026-12-26T03:10:00.000Z';
+    const T_RCPT = '2026-12-26T03:20:00.000Z';
+    const T_AFTER = '2026-12-26T03:30:00.000Z';
+    const T_UPD = '2026-12-26T03:40:00.000Z';
+    const T_DEP = '2026-12-26T03:50:00.000Z';
+
+    // 1. Register ProtectedWindowBoundary + SEALED_HOLDOUT split (proves MAC zero-taint alongside restricted rows!)
+    const boundaryPayload = buildAlphaPilotBoundaryProjection({
+      restrictedRefIds: ['gov:split:apilot-e2e-sealed'],
+    });
+    await evalClient.apply('RegisterProtectedWindowBoundary', boundaryPayload.actionInput);
+    await resClient.apply('CreateStudy', {
+      studyId: 'gov:study:apilot-e2e-holdout-anchor',
+      title: 'AlphaPilot E2E Holdout Anchor Study',
+      owner: 'research-agent',
+      paradigm: 'trend_alpha',
+      hypothesisAxis: 'data_readiness',
+      researchAllocationMode: 'manual',
+      problem: 'Anchor sealed split to verify zero MAC taint in HistoricalDataSource actions and queries.',
+      targetMetric: 'net_sharpe',
+      targetThreshold: 1.0,
+      datasetFamily: boundaryPayload.actionInput.datasetFamily,
+      knownAt: T_REG,
+    });
+    await evalClient.apply('RegisterValidationSplit', {
+      splitId: 'gov:split:apilot-e2e-sealed',
+      title: 'AlphaPilot E2E Sealed Holdout Split',
+      studyRef: 'gov:study:apilot-e2e-holdout-anchor',
+      datasetFamily: boundaryPayload.actionInput.datasetFamily,
+      role: 'sealed_holdout',
+      frozen: true,
+      rangeFrom: '2026-12-08T00:00:00.000Z',
+      rangeTo: '2026-12-15T04:00:00.000Z',
+      dataClassification: { sensitivity: 'RESTRICTED', compartments: ['SEALED_HOLDOUT'] },
+      markings: ['SEALED_HOLDOUT'],
+      knownAt: T_REG,
+    });
+
+    // 2. Single-writer RBAC: non-operator principals MUST receive 403 Forbidden on RegisterHistoricalDataSource!
+    const regInput = buildAlphaPilotHistoricalSourceRegistration({
+      createdAt: T_REG,
+      knownAt: T_REG,
+    });
+    for (const [label, unauthorizedClient] of [
+      ['research-agent', resClient],
+      ['independent-evaluator', evalClient],
+      ['portfolio-risk-agent', riskClient],
+      ['market-intelligence-agent', mktClient],
+    ]) {
+      await assert.rejects(
+        unauthorizedClient.apply('RegisterHistoricalDataSource', regInput),
+        (err) => err.status === 403,
+        `${label} must be rejected 403 on RegisterHistoricalDataSource`,
+      );
+    }
+    // Reject registering Bybit under alphapilot (409 guard rejection)
+    await assert.rejects(
+      opClient.apply('RegisterHistoricalDataSource', {
+        ...regInput,
+        supportedVenues: ['binance', 'bybit'],
+        excludedVenues: [],
+      }),
+      (err) => err.status === 409,
+      'Must reject registering Bybit under AlphaPilot fail-closed (409)',
+    );
+
+    // Operator registers AlphaPilot cleanly (even while holding SEALED_HOLDOUT clearance -> zero MAC taint!)
+    await opClient.apply('RegisterHistoricalDataSource', regInput);
+    const createdObj = (await resClient.query({ type: 'HistoricalDataSource', where: { sourceId: ALPHAPILOT_SOURCE_ID } })).items[0];
+    assert.equal(createdObj.revision, 1);
+
+    // Idempotent re-registration -> 0 revision drift!
+    await opClient.apply('RegisterHistoricalDataSource', regInput);
+    const afterIdemReg = (await resClient.query({ type: 'HistoricalDataSource', where: { sourceId: ALPHAPILOT_SOURCE_ID } })).items[0];
+    assert.equal(afterIdemReg.revision, 1);
+
+    // P1-4: ALL 4 unauthorized reader roles MUST receive 403 on QueryHistoricalDataSources!
+    for (const [deniedName, deniedClient] of [
+      ['market-intelligence-agent', mktClient],
+      ['trading-operations-agent', opsClient],
+      ['portfolio-risk-agent', riskClient],
+      ['strategy-deployment-agent', deployClient],
+    ]) {
+      await assert.rejects(
+        deniedClient.call('QueryHistoricalDataSources', { asOf: T_REG, venue: 'binance' }),
+        (err) => err.status === 403,
+        `P1-4: ${deniedName} must receive 403 on QueryHistoricalDataSources`,
+      );
+    }
+
+    const baselinePitQuery = await resClient.call('QueryHistoricalDataSources', {
+      asOf: T_REG,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+    });
+    assert.equal(baselinePitQuery.matchingCount, 1);
+    const baselinePitRawJson = JSON.stringify(baselinePitQuery);
+
+    // 3. Offline-deterministic real research consumer backfill (2026-07 synthetic fixture in /tmp)
+    const authoritativeBars = [
+      {
+        timestampUtc: '2026-07-10T00:00:00.000Z',
+        coin: 'BTC',
+        open: 58600.0,
+        high: 58720.0,
+        low: 58400.0,
+        close: 58500.0, // Intentional conflict vs 58548.7 -> must be preserved!
+        volume: 1000.0,
+        provenance: 'authoritative',
+      },
+    ];
+    const fixtureMap = {
+      'https://data.alphapilot.tech/kline/1h/binance/2026-07.parquet': fixtureParquetPath,
+    };
+
+    const bfRun1 = await consumeHistoricalSeriesWithBackfill({
+      researchClient: resClient,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+      seriesKind: 'kline',
+      rangeStartUtc: '2026-07-10T00:00:00.000Z',
+      rangeEndUtc: '2026-07-10T05:00:00.000Z',
+      asOf: T_REG,
+      authoritativeRows: authoritativeBars,
+      stagingDir: join(apTmpStage, 'run'),
+      simulatedGap: true,
+      localFixtureUriMap: fixtureMap,
+      offlineOnly: true,
+      useDiskPartitionCache: true,
+      recordedAt: T_RCPT,
+    });
+    assert.equal(bfRun1.ok, true);
+    assert.equal(bfRun1.simulatedGap, true);
+    assert.equal(bfRun1.httpRequestsSent, 1);
+    assert.equal(bfRun1.filledSlotCount, 2); // 01:00 and 02:00 filled; 03:00 quarantined anomaly; 04:00 missing -> remainingGaps=[03:00..05:00]
+    assert.equal(bfRun1.conflictCount, 1);
+    assert.equal(bfRun1.preservedAuthoritativeCount, 1);
+    assert.equal(bfRun1.mergedRows[0].close, 58500.0, 'Authoritative value must NEVER be overwritten');
+    assert.deepEqual(bfRun1.remainingGaps, [{ startUtc: '2026-07-10T03:00:00.000Z', endUtc: '2026-07-10T05:00:00.000Z', missingSlots: 2 }]);
+    assert.equal(bfRun1.ontologySourceRevisionAfter, 2);
+    assert.equal(bfRun1.ontologyCatalogReadback.backfillReceiptCount, 1);
+
+    // Unauthorized role (portfolio-risk-agent) attempting RecordHistoricalBackfillReceipt -> 403!
+    await assert.rejects(
+      riskClient.apply('RecordHistoricalBackfillReceipt', {
+        ...bfRun1.ontologyReceiptInputs[0],
+        recordedAt: T_RCPT,
+      }),
+      (err) => err.status === 403,
+    );
+
+    // 4. Idempotent re-run: 0 HTTP requests, identical stagedOutputSha256, 0 ontology revision drift (revision stays 2)!
+    const bfRun2 = await consumeHistoricalSeriesWithBackfill({
+      researchClient: resClient,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+      seriesKind: 'kline',
+      rangeStartUtc: '2026-07-10T00:00:00.000Z',
+      rangeEndUtc: '2026-07-10T05:00:00.000Z',
+      asOf: T_AFTER,
+      authoritativeRows: authoritativeBars,
+      stagingDir: join(apTmpStage, 'run'),
+      simulatedGap: true,
+      localFixtureUriMap: fixtureMap,
+      offlineOnly: true,
+      useDiskPartitionCache: true,
+      recordedAt: T_RCPT,
+    });
+    assert.equal(bfRun2.ok, true);
+    assert.equal(bfRun2.httpRequestsSent, 0);
+    assert.equal(bfRun2.stagedOutputSha256, bfRun1.stagedOutputSha256);
+    assert.equal(bfRun2.ontologySourceRevisionAfter, 2, 'Idempotent backfill re-run must cause 0 ontology revision drift');
+
+    // 5. Unsupported venue (`bybit`) & protected/purge-adjacent partitions (`2026-08`, `2026-09`, `2026-12`) -> fail closed with 0 HTTP requests!
+    const bybitRes = await consumeHistoricalSeriesWithBackfill({
+      researchClient: resClient,
+      venue: 'bybit',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+      rangeStartUtc: '2026-07-10T00:00:00.000Z',
+      rangeEndUtc: '2026-07-10T04:00:00.000Z',
+      asOf: T_AFTER,
+      stagingDir: join(apTmpStage, 'bybit'),
+      offlineOnly: true,
+    });
+    assert.equal(bybitRes.ok, false);
+    assert.equal(bybitRes.errorCode, 'unsupported_venue_no_cross_market_substitution');
+    assert.equal(bybitRes.crossMarketSubstitutionAllowed, false);
+    assert.equal(bybitRes.httpRequestsSent, 0);
+
+    for (const [sIso, eIso] of [
+      ['2026-08-15T00:00:00.000Z', '2026-08-15T04:00:00.000Z'],
+      ['2026-09-15T00:00:00.000Z', '2026-09-15T04:00:00.000Z'],
+      ['2026-12-10T00:00:00.000Z', '2026-12-10T04:00:00.000Z'],
+    ]) {
+      const blockedRes = await consumeHistoricalSeriesWithBackfill({
+        researchClient: resClient,
+        venue: 'binance',
+        symbol: 'BTCUSDT',
+        granularity: '1h',
+        rangeStartUtc: sIso,
+        rangeEndUtc: eIso,
+        asOf: T_AFTER,
+        stagingDir: join(apTmpStage, 'blocked'),
+        offlineOnly: true,
+      });
+      assert.equal(blockedRes.ok, false);
+      assert.equal(blockedRes.httpRequestsSent, 0);
+    }
+
+    // 6. PIT `asOf` time-travel at T_REG remains bit-for-bit identical for BOTH research-agent and operator!
+    const pitCheckRes = await resClient.call('QueryHistoricalDataSources', {
+      asOf: T_REG,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+    });
+    const pitCheckOp = await opClient.call('QueryHistoricalDataSources', {
+      asOf: T_REG,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+    });
+    assert.equal(JSON.stringify(pitCheckRes), baselinePitRawJson);
+    assert.equal(JSON.stringify(pitCheckOp), baselinePitRawJson);
+
+    // 7. P1-1 & P1-2 Live Docker Regressions: Forged receipts -> 409, Conflicting replay (mutated count or recordedAt) -> 409 (NEVER 500/200)!
+    const baseRcpt = { ...bfRun1.ontologyReceiptInputs[0], recordedAt: T_RCPT };
+    for (const [forgedLabel, forgedRcpt] of [
+      ['forged-dec-uri', { ...baseRcpt, receiptId: 'gov:bf-rcpt:forged-dec-uri', sourceUri: 'https://data.alphapilot.tech/kline/1h/binance/2026-12.parquet' }],
+      ['fake-monthly-on-yearly', { ...baseRcpt, receiptId: 'gov:bf-rcpt:fake-monthly-on-yearly', seriesPath: 'kline/1d/binance', granularity: '1d', partitionPeriod: '2026-07', sourceUri: 'https://data.alphapilot.tech/kline/1d/binance/2026-07.parquet' }],
+      ['backdated-2020-and-dec-gaps', { ...baseRcpt, receiptId: 'gov:bf-rcpt:backdated-2020', recordedAt: '2020-01-01T00:00:00.000Z', remainingGapsJson: JSON.stringify([{ startUtc: '2026-12-08T00:00:00.000Z', endUtc: '2026-12-15T00:00:00.000Z', missingSlots: 168 }]) }],
+      ['replay-mutated-filled-count', { ...baseRcpt, filledSlotCount: 99 }],
+      ['replay-mutated-recorded-at', { ...baseRcpt, recordedAt: T_AFTER }],
+    ]) {
+      await assert.rejects(
+        resClient.apply('RecordHistoricalBackfillReceipt', forgedRcpt),
+        (err) => err.status === 409,
+        `P1-1/P1-2 Live E2E: ${forgedLabel} must fail closed with HTTP 409`,
+      );
+    }
+
+    // 8. P0-2 Live Docker Regression: Multiple ProtectedWindowBoundary projections unioned BEFORE any HTTP download!
+    const { buildProtectedWindowBoundaryPayload } = await import('../../research-pipeline/v3-rsi/protected-window-boundary.mjs');
+    const secondJulyBoundary = buildProtectedWindowBoundaryPayload({
+      boundaryId: 'gov:boundary:zzz-july-2026-fold',
+      title: 'Second Active ProtectedWindowBoundary Protecting July 2026 Fold',
+      datasetFamily: boundaryPayload.actionInput.datasetFamily,
+      boundaryAuthorityProducer: 'independent-evaluator',
+      boundaryGeneratedAt: new Date(Date.now() - 30_000).toISOString(),
+      boundaryExpiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+      protectedWindows: [{
+        windowId: 'gov:split:july-2026-fold-val',
+        role: 'validation',
+        rangeFrom: '2026-07-01T00:00:00.000Z',
+        rangeTo: '2026-08-01T00:00:00.000Z',
+        purgeGapSeconds: 86400,
+      }],
+    });
+    await evalClient.apply('RegisterProtectedWindowBoundary', secondJulyBoundary.actionInput);
+    const multiBoundaryStage = join(apTmpStage, 'multi-boundary-zero-http');
+    const multiBlockedRes = await consumeHistoricalSeriesWithBackfill({
+      researchClient: resClient,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+      seriesKind: 'kline',
+      rangeStartUtc: '2026-07-10T00:00:00.000Z',
+      rangeEndUtc: '2026-07-10T05:00:00.000Z',
+      asOf: T_AFTER,
+      authoritativeRows: authoritativeBars,
+      stagingDir: multiBoundaryStage,
+      simulatedGap: true,
+      localFixtureUriMap: fixtureMap,
+      offlineOnly: true,
+      useDiskPartitionCache: false,
+      recordedAt: T_AFTER,
+    });
+    assert.equal(multiBlockedRes.ok, false, 'P0-2 Live E2E: Second boundary protecting 2026-07 must block backfill');
+    assert.equal(multiBlockedRes.errorCode, 'partition_overlaps_protected_window');
+    assert.equal(multiBlockedRes.httpRequestsSent, 0, 'P0-2 Live E2E: Multi-boundary block MUST send 0 HTTP requests');
+
+    // 9. P0-1 Live Docker Regression: Backdated knownAt rejected 409; honest T_UPD refresh & T_DEP deprecation preserve historical asOf=T_REG bit-for-bit!
+    const H2 = '2'.repeat(64);
+    await assert.rejects(
+      opClient.apply('RegisterHistoricalDataSource', { ...regInput, indexSha256: H2, knownAt: '2026-12-26T02:00:00.000Z' }),
+      (err) => err.status === 409,
+      'P0-1 Subcase 1: Backdated knownAt must be rejected 409',
+    );
+    await opClient.apply('RegisterHistoricalDataSource', {
+      ...regInput,
+      indexSha256: H2,
+      changelogRevision: '2026-12-26-r2',
+      knownAt: T_UPD,
+    });
+    const pitAtRegAfterUpd = await resClient.call('QueryHistoricalDataSources', {
+      asOf: T_REG,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+    });
+    // Note: protectedBoundarySummary reflects current active wall-clock union (now +1 July window), while PIT catalog fields (indexSha256, status, knownAt, backfillReceiptCount) remain strictly at T_REG!
+    assert.equal(pitAtRegAfterUpd.matchingCount, 1, 'P0-1 Subcase 2: Source must NOT retroactively vanish at asOf=T_REG after T_UPD refresh');
+    assert.equal(pitAtRegAfterUpd.sources[0].indexSha256, regInput.indexSha256, 'P0-1 Subcase 2: asOf=T_REG must retain H1');
+    assert.equal(pitAtRegAfterUpd.sources[0].status, 'active');
+
+    const pitAtUpd = await resClient.call('QueryHistoricalDataSources', {
+      asOf: T_UPD,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+    });
+    assert.equal(pitAtUpd.matchingCount, 1);
+    assert.equal(pitAtUpd.sources[0].indexSha256, H2, 'P0-1 Subcase 2: asOf=T_UPD must return H2');
+    const pitAtUpdRawBeforeRound2 = JSON.stringify(pitAtUpd);
+
+    // 9b. P1-R2-2 Live Docker Regression: After routine catalog refresh (H1 -> H2 at T_UPD, HEAD active),
+    //     calling consumeHistoricalSeriesWithBackfill at historical asOf=T_AFTER (T_REG < T_AFTER < T_UPD)
+    //     downloads & records receipt with indexSha256 === H1 cleanly (HTTP 200), while forged H_fake rejects 409!
+    const fixtureMapWithMay = {
+      ...fixtureMap,
+      'https://data.alphapilot.tech/kline/1h/binance/2026-05.parquet': fixtureMayParquetPath,
+    };
+    const T_HIST_BF_REC = '2026-12-26T03:42:00.000Z';
+    const histAsOfBf = await consumeHistoricalSeriesWithBackfill({
+      researchClient: resClient,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+      seriesKind: 'kline',
+      rangeStartUtc: '2026-05-10T00:00:00.000Z',
+      rangeEndUtc: '2026-05-10T02:00:00.000Z',
+      asOf: T_AFTER, // T_REG (03:10Z) < T_AFTER (03:30Z) < T_UPD (03:40Z) -> resolves H1!
+      authoritativeRows: [],
+      stagingDir: join(apTmpStage, 'hist-asof-h1'),
+      simulatedGap: false,
+      localFixtureUriMap: fixtureMapWithMay,
+      offlineOnly: true,
+      useDiskPartitionCache: true,
+      recordedAt: T_HIST_BF_REC,
+    });
+    assert.equal(histAsOfBf.ok, true, `P1-R2-2 Live E2E: Historical-asOf backfill after daily refresh MUST succeed (got ${histAsOfBf.errorCode})`);
+    assert.equal(histAsOfBf.httpRequestsSent, 1);
+    assert.equal(histAsOfBf.filledSlotCount, 2);
+    assert.equal(histAsOfBf.ontologyReceiptInputs[0].indexSha256, regInput.indexSha256, 'P1-R2-2 Live E2E: Receipt must record verified historical H1');
+    await assert.rejects(
+      resClient.apply('RecordHistoricalBackfillReceipt', {
+        ...histAsOfBf.ontologyReceiptInputs[0],
+        receiptId: 'gov:bf-rcpt:forged-h-fake',
+        indexSha256: '9'.repeat(64),
+        recordedAt: '2026-12-26T03:42:30.000Z',
+      }),
+      (err) => err.status === 409,
+      'P1-R2-2 Live E2E: Unknown/forged indexSha256 must fail closed with HTTP 409',
+    );
+
+    // 9c. P2-R2-1 Live Docker Regression: Direct receipt with symbol='BTCUSDT' is returned identically by symbol='BTC' and symbol='BTCUSDT'!
+    const directSymRecAt = '2026-12-26T03:43:00.000Z';
+    const directSymRcpt = {
+      ...histAsOfBf.ontologyReceiptInputs[0],
+      receiptId: 'gov:bf-rcpt:direct-btcusdt-e2e',
+      symbol: 'BTCUSDT',
+      recordedAt: directSymRecAt,
+    };
+    await resClient.apply('RecordHistoricalBackfillReceipt', directSymRcpt);
+    const revAfterDirectSym = (await resClient.query({ type: 'HistoricalDataSource', where: { sourceId: ALPHAPILOT_SOURCE_ID } })).items[0].revision;
+    // Exact replay with canonical 'BTC' causes 0 revision bump!
+    await resClient.apply('RecordHistoricalBackfillReceipt', { ...directSymRcpt, symbol: 'BTC' });
+    assert.equal(
+      (await resClient.query({ type: 'HistoricalDataSource', where: { sourceId: ALPHAPILOT_SOURCE_ID } })).items[0].revision,
+      revAfterDirectSym,
+      'P2-R2-1 Live E2E: Replay across BTCUSDT and BTC must be a 0-revision-bump no-op',
+    );
+    const qDirectByBtc = await resClient.call('QueryHistoricalDataSources', {
+      asOf: '2026-12-26T03:44:00.000Z',
+      venue: 'binance',
+      symbol: 'BTC',
+      granularity: '1h',
+      includeBackfillReceipts: true,
+    });
+    const qDirectByBtcusdt = await resClient.call('QueryHistoricalDataSources', {
+      asOf: '2026-12-26T03:44:00.000Z',
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+      includeBackfillReceipts: true,
+    });
+    assert.equal(qDirectByBtc.sources[0].backfillReceiptCount, 3);
+    assert.deepEqual(
+      qDirectByBtc.sources[0].backfillReceipts,
+      qDirectByBtcusdt.sources[0].backfillReceipts,
+      'P2-R2-1 Live E2E: Querying symbol=BTC vs symbol=BTCUSDT must return identical receipts',
+    );
+
+    // 9d. P1-R2-1 Live Docker Regression: Quarantine at T_QUAR -> calling consumeHistoricalSeriesWithBackfill at historical asOf=T_UPD
+    //     fails closed BEFORE spawning Python (`httpRequestsSent === 0`, 0 files written), while PIT QueryHistoricalDataSources(asOf=T_UPD) remains bit-for-bit invariant!
+    const T_QUAR = '2026-12-26T03:46:00.000Z';
+    const H_QUAR = '3'.repeat(64);
+    await opClient.apply('RegisterHistoricalDataSource', {
+      ...regInput,
+      indexSha256: H_QUAR,
+      changelogRevision: '2026-12-26-r3-quarantined',
+      status: 'quarantined',
+      knownAt: T_QUAR,
+    });
+    const quarStageDir = join(apTmpStage, 'quarantined-zero-http-stage');
+    const quarBlockedRes = await consumeHistoricalSeriesWithBackfill({
+      researchClient: resClient,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+      seriesKind: 'kline',
+      rangeStartUtc: '2026-05-10T00:00:00.000Z',
+      rangeEndUtc: '2026-05-10T02:00:00.000Z',
+      asOf: T_UPD, // Historical asOf=T_UPD where PIT status WAS 'active'!
+      authoritativeRows: [],
+      stagingDir: quarStageDir,
+      simulatedGap: false,
+      localFixtureUriMap: fixtureMapWithMay,
+      offlineOnly: true,
+      useDiskPartitionCache: false,
+      recordedAt: '2026-12-26T03:47:00.000Z',
+    });
+    assert.equal(quarBlockedRes.ok, false, 'P1-R2-1 Live E2E: Wall-clock quarantined HEAD must block historical-asOf backfill');
+    assert.equal(quarBlockedRes.errorCode, 'inactive_or_quarantined_historical_data_source');
+    assert.equal(quarBlockedRes.httpRequestsSent, 0, 'P1-R2-1 Live E2E: Wall-clock quarantine kill-switch MUST send 0 HTTP requests');
+    assert.equal(quarBlockedRes.rawFileWritten, false);
+    assert.equal(existsSync(quarStageDir), false, 'P1-R2-1 Live E2E: Zero staging files/directories may be written when quarantined');
+    const pitAtUpdAfterQuar = await resClient.call('QueryHistoricalDataSources', {
+      asOf: T_UPD,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+    });
+    assert.equal(
+      JSON.stringify(pitAtUpdAfterQuar),
+      pitAtUpdRawBeforeRound2,
+      'P1-R2-1 Live E2E: QueryHistoricalDataSources(asOf=T_UPD) raw JSON must remain 100% bit-for-bit invariant after T_QUAR quarantine',
+    );
+
+    // Re-activate at T_REACT -> verify quarantined snapshot H_QUAR still rejects 409!
+    const T_REACT = '2026-12-26T03:48:00.000Z';
+    const H4 = '4'.repeat(64);
+    await opClient.apply('RegisterHistoricalDataSource', {
+      ...regInput,
+      indexSha256: H4,
+      changelogRevision: '2026-12-26-r4-reactivated',
+      status: 'active',
+      knownAt: T_REACT,
+    });
+    await assert.rejects(
+      resClient.apply('RecordHistoricalBackfillReceipt', {
+        ...histAsOfBf.ontologyReceiptInputs[0],
+        receiptId: 'gov:bf-rcpt:quarantined-snapshot-rejected',
+        indexSha256: H_QUAR,
+        changelogRevision: '2026-12-26-r3-quarantined',
+        recordedAt: '2026-12-26T03:49:00.000Z',
+      }),
+      (err) => err.status === 409,
+      'P1-R2-2 Live E2E: Quarantined historical snapshot digest H_QUAR must reject 409 even after later reactivation',
+    );
+
+    // 9e. Round-3 Fix #3 Live Docker Regressions: Non-downgradeable 24h (86,400s) purge floor across catalog registration, consumer pre-flight, & receipt guard!
+    await assert.rejects(
+      opClient.apply('RegisterHistoricalDataSource', {
+        ...regInput,
+        indexSha256: '5'.repeat(64),
+        changelogRevision: '2026-12-26-r5-bad-min-purge',
+        partitioningSpecJson: JSON.stringify({
+          ...JSON.parse(regInput.partitioningSpecJson),
+          minPurgeGapSeconds: 3600,
+        }),
+        knownAt: '2026-12-26T03:49:10.000Z',
+      }),
+      (err) => err.status === 409,
+      'Round-3 Fix #3 Live E2E: RegisterHistoricalDataSource with minPurgeGapSeconds < 86400 must fail closed (409)',
+    );
+    const lowCallerPurgeRes = await consumeHistoricalSeriesWithBackfill({
+      researchClient: resClient,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+      seriesKind: 'kline',
+      rangeStartUtc: '2026-05-10T00:00:00.000Z',
+      rangeEndUtc: '2026-05-10T02:00:00.000Z',
+      asOf: T_REACT,
+      stagingDir: join(apTmpStage, 'low-caller-purge-zero-http'),
+      purgeMarginSeconds: 3600,
+      offlineOnly: true,
+    });
+    assert.equal(lowCallerPurgeRes.ok, false);
+    assert.equal(lowCallerPurgeRes.errorCode, 'purge_margin_below_minimum_floor');
+    assert.equal(lowCallerPurgeRes.httpRequestsSent, 0);
+
+    // Register active ProtectedWindowBoundary with short purgeGapSeconds=0 starting 12h after 2026-03 end (2026-04-01T12:00:00Z):
+    // BOTH Python pre-download gate (0 HTTP) AND MondayV3 CanRecordHistoricalBackfillReceipt (HTTP 409) MUST enforce >= 86,400s (24h) floor and reject 2026-03!
+    const shortPurgeAprilBoundary = buildProtectedWindowBoundaryPayload({
+      boundaryId: 'gov:boundary:zzz-april1-noon-short-purge',
+      title: 'Short Purge Window 12h After March 2026 Partition End',
+      datasetFamily: boundaryPayload.actionInput.datasetFamily,
+      boundaryAuthorityProducer: 'independent-evaluator',
+      boundaryGeneratedAt: new Date(Date.now() - 10_000).toISOString(),
+      boundaryExpiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+      protectedWindows: [{
+        windowId: 'gov:split:april1-noon-short-purge-0s',
+        role: 'validation',
+        rangeFrom: '2026-04-01T12:00:00.000Z',
+        rangeTo: '2026-04-10T00:00:00.000Z',
+        purgeGapSeconds: 0,
+      }],
+    });
+    await evalClient.apply('RegisterProtectedWindowBoundary', shortPurgeAprilBoundary.actionInput);
+    const shortWinStage = join(apTmpStage, 'short-window-2026-03-zero-http');
+    const shortWinBlocked = await consumeHistoricalSeriesWithBackfill({
+      researchClient: resClient,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+      seriesKind: 'kline',
+      rangeStartUtc: '2026-03-10T00:00:00.000Z',
+      rangeEndUtc: '2026-03-10T02:00:00.000Z',
+      asOf: T_REACT,
+      stagingDir: shortWinStage,
+      offlineOnly: true,
+      useDiskPartitionCache: false,
+      recordedAt: '2026-12-26T03:49:20.000Z',
+    });
+    assert.equal(shortWinBlocked.ok, false, 'Round-3 Fix #3 Live E2E: Short boundary purgeGapSeconds=0 at +12h must still block 2026-03');
+    assert.equal(shortWinBlocked.errorCode, 'partition_overlaps_protected_window');
+    assert.equal(shortWinBlocked.httpRequestsSent, 0);
+    await assert.rejects(
+      resClient.apply('RecordHistoricalBackfillReceipt', {
+        ...histAsOfBf.ontologyReceiptInputs[0],
+        receiptId: 'gov:bf-rcpt:short-win-2026-03-blocked',
+        indexSha256: H4,
+        changelogRevision: '2026-12-26-r4-reactivated',
+        partitionPeriod: '2026-03',
+        partitionStartUtc: '2026-03-01T00:00:00.000Z',
+        partitionEndUtc: '2026-04-01T00:00:00.000Z',
+        gapStartUtc: '2026-03-10T00:00:00.000Z',
+        gapEndUtc: '2026-03-10T02:00:00.000Z',
+        sourceUri: 'https://data.alphapilot.tech/kline/1h/binance/2026-03.parquet',
+        purgeGapSeconds: 86400,
+        recordedAt: '2026-12-26T03:49:30.000Z',
+      }),
+      (err) => err.status === 409,
+      'Round-3 Fix #3 Live E2E: CanRecordHistoricalBackfillReceipt must enforce 24h floor on short-purge boundary window (409)',
+    );
+    await assert.rejects(
+      resClient.apply('RecordHistoricalBackfillReceipt', {
+        ...histAsOfBf.ontologyReceiptInputs[0],
+        receiptId: 'gov:bf-rcpt:downgraded-caller-purge-blocked',
+        indexSha256: H4,
+        changelogRevision: '2026-12-26-r4-reactivated',
+        purgeGapSeconds: 3600,
+        recordedAt: '2026-12-26T03:49:40.000Z',
+      }),
+      (err) => err.status === 409,
+      'Round-3 Fix #3 Live E2E: CanRecordHistoricalBackfillReceipt must reject caller purgeGapSeconds < 86400 (409)',
+    );
+
+    // Subcase 3: Deprecate at T_DEP -> asOf=T_REG remains active, while asOf=T_DEP returns deprecated!
+    await opClient.apply('RegisterHistoricalDataSource', {
+      ...regInput,
+      indexSha256: H2,
+      changelogRevision: '2026-12-26-r2',
+      status: 'deprecated',
+      knownAt: T_DEP,
+    });
+    const pitAtRegAfterDep = await resClient.call('QueryHistoricalDataSources', {
+      asOf: T_REG,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+    });
+    assert.equal(pitAtRegAfterDep.matchingCount, 1, 'P0-1 Subcase 3: Future deprecation must NOT retroactively erase asOf=T_REG');
+    assert.equal(pitAtRegAfterDep.sources[0].status, 'active');
+    assert.equal(pitAtRegAfterDep.sources[0].indexSha256, regInput.indexSha256);
+
+    const pitAtDep = await resClient.call('QueryHistoricalDataSources', {
+      asOf: T_DEP,
+      sourceId: ALPHAPILOT_SOURCE_ID,
+    });
+    assert.equal(pitAtDep.matchingCount, 1);
+    assert.equal(pitAtDep.sources[0].status, 'deprecated', 'P0-1 Subcase 3: asOf=T_DEP must return deprecated');
+
+    // 10. PR #157 Codex Review Threads 1..5 Live Isolated Docker Regressions
+    // 10a. Thread 1 (`5061562842`): Engine-managed bi-temporal history (`0` catalogHistoryJson), >32 catalog updates (35 updates) + 36th quarantine + PIT asOf!
+    const liveObjCheck = await resClient.query({
+      type: 'HistoricalDataSource',
+      where: { sourceId: ALPHAPILOT_SOURCE_ID },
+      limit: 1,
+    });
+    assert.equal(
+      liveObjCheck.items[0]?.properties?.catalogHistoryJson,
+      undefined,
+      'Thread 1 Live E2E: catalogHistoryJson must not exist on stored HistoricalDataSource (delegated to Foundry engine history)',
+    );
+
+    const base36Ms = Date.parse('2026-12-26T04:00:00.000Z');
+    for (let i = 1; i <= 35; i += 1) {
+      const tsIso = new Date(base36Ms + i * 1000).toISOString();
+      const stepHash = (100 + i).toString(16).padStart(2, '0').repeat(32);
+      await opClient.apply('RegisterHistoricalDataSource', {
+        ...regInput,
+        indexSha256: stepHash,
+        changelogRevision: `2026-12-26-pr157-step-${i}`,
+        status: 'active',
+        knownAt: tsIso,
+      });
+    }
+    const ts36QuarIso = new Date(base36Ms + 36 * 1000).toISOString();
+    const hash36Quar = (136).toString(16).padStart(2, '0').repeat(32);
+    await opClient.apply('RegisterHistoricalDataSource', {
+      ...regInput,
+      indexSha256: hash36Quar,
+      changelogRevision: '2026-12-26-pr157-step-36-quarantined',
+      status: 'quarantined',
+      knownAt: ts36QuarIso,
+    });
+
+    // After 35 active updates + 36th quarantine, backfill consumer immediately fails closed with 0 HTTP!
+    const post36QuarBlocked = await consumeHistoricalSeriesWithBackfill({
+      researchClient: resClient,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+      seriesKind: 'kline',
+      rangeStartUtc: '2026-05-10T00:00:00.000Z',
+      rangeEndUtc: '2026-05-10T02:00:00.000Z',
+      asOf: new Date(base36Ms + 35 * 1000).toISOString(),
+      stagingDir: join(apTmpStage, 'post-36-quar-zero-http'),
+      offlineOnly: true,
+    });
+    assert.equal(post36QuarBlocked.ok, false);
+    assert.equal(post36QuarBlocked.errorCode, 'inactive_or_quarantined_historical_data_source');
+    assert.equal(post36QuarBlocked.httpRequestsSent, 0);
+
+    // PIT `asOf` queries across early (#1), mid (#18), post-32nd (#35), and #36 (`quarantined`) return exact engine-managed versions!
+    for (const [stepIdx, expStatus] of [[1, 'active'], [18, 'active'], [35, 'active'], [36, 'quarantined']]) {
+      const checkAsOf = new Date(base36Ms + stepIdx * 1000).toISOString();
+      const expHash = (100 + stepIdx).toString(16).padStart(2, '0').repeat(32);
+      const pitStepResp = await resClient.call('QueryHistoricalDataSources', {
+        asOf: checkAsOf,
+        sourceId: ALPHAPILOT_SOURCE_ID,
+      });
+      assert.equal(pitStepResp.matchingCount, 1, `Thread 1 Live E2E: PIT query at update #${stepIdx} must match`);
+      assert.equal(pitStepResp.sources[0].indexSha256, expHash, `Thread 1 Live E2E: Exact historical indexSha256 at update #${stepIdx}`);
+      assert.equal(pitStepResp.sources[0].status, expStatus, `Thread 1 Live E2E: Exact historical status at update #${stepIdx}`);
+    }
+    // Original T_REG snapshot STILL returns H1 & active even after 40+ total catalog revisions!
+    const pitAtOriginalRegAfter36 = await resClient.call('QueryHistoricalDataSources', {
+      asOf: T_REG,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+    });
+    assert.equal(pitAtOriginalRegAfter36.matchingCount, 1);
+    assert.equal(pitAtOriginalRegAfter36.sources[0].indexSha256, regInput.indexSha256);
+    assert.equal(pitAtOriginalRegAfter36.sources[0].status, 'active');
+
+    // Reactivate at step #37 (enriching exhaustive symbols on Binance/Hyperliquid for Threads 2, 3, 4, 5!)
+    const ts37ActiveIso = new Date(base36Ms + 37 * 1000).toISOString();
+    const hash37Active = (137).toString(16).padStart(2, '0').repeat(32);
+    const enrichedSeriesForPr157 = JSON.parse(regInput.supportedSeriesJson).map((s) => {
+      if (s.seriesPath === 'kline/1h/binance' || s.seriesPath === 'funding/1h/binance') {
+        return { ...s, symbols: ['BTC', 'ETH', 'SOL', '1000PEPE', 'USDC', 'FDUSD'] };
+      }
+      if (s.seriesPath === 'kline/1d/binance') {
+        return { ...s, symbols: ['BTC', 'ETH', 'SOL', '1000PEPE'] };
+      }
+      if (s.seriesPath === 'kline/1h/hyperliquid') {
+        return { ...s, symbols: ['BTC', 'ETH', 'SOL', 'HYPE', 'FEUSD', 'USDC', 'USDE'] };
+      }
+      return s;
+    });
+    await opClient.apply('RegisterHistoricalDataSource', {
+      ...regInput,
+      indexSha256: hash37Active,
+      changelogRevision: '2026-12-26-pr157-step-37-active',
+      supportedSeriesJson: JSON.stringify(enrichedSeriesForPr157),
+      status: 'active',
+      knownAt: ts37ActiveIso,
+    });
+
+    // 10b. Thread 2 (`5061562846`) Live Docker E2E: Cross-month (2025-01..2025-02 1h) AND cross-year (2024..2025 1d yearly) unresolved gaps clip remainingGaps & commit cleanly!
+    const dec2024Parquet = join(apTmpStage, 'kline_1h_2024-12.parquet');
+    const jan2025Parquet = join(apTmpStage, 'kline_1h_2025-01.parquet');
+    const feb2025Parquet = join(apTmpStage, 'kline_1h_2025-02.parquet');
+    const yr2024Parquet = join(apTmpStage, 'kline_1d_2024.parquet');
+    const yr2025Parquet = join(apTmpStage, 'kline_1d_2025.parquet');
+    const jan2025FundingParquet = join(apTmpStage, 'funding_1h_2025-01.parquet');
+    execFileSync(e2ePythonBin, [
+      '-B', '-c',
+      `
+import datetime as dt, sys, pyarrow as pa, pyarrow.parquet as pq
+k_schema = pa.schema([
+    ("datetime", pa.timestamp("us")), ("coin", pa.large_string()),
+    ("open", pa.float64()), ("high", pa.float64()), ("low", pa.float64()), ("close", pa.float64()),
+    ("volume", pa.float64()), ("trade_count", pa.int64()), ("vwap", pa.float64()), ("taker_buy_volume", pa.float64()),
+])
+f_schema = pa.schema([
+    ("datetime", pa.timestamp("us")), ("coin", pa.large_string()),
+    ("funding_rate", pa.float64()), ("interval_hours", pa.int64()),
+])
+pq.write_table(pa.Table.from_pylist([
+    {"datetime": dt.datetime(2024, 12, 31, 22, 0, 0), "coin": "BTC", "open": 93000.0, "high": 93200.0, "low": 92900.0, "close": 93100.0, "volume": 500.0, "trade_count": 200, "vwap": 93050.0, "taker_buy_volume": 250.0},
+], schema=k_schema), sys.argv[1])
+pq.write_table(pa.Table.from_pylist([
+    {"datetime": dt.datetime(2025, 1, 1, 1, 0, 0), "coin": "BTC", "open": 93500.0, "high": 93700.0, "low": 93400.0, "close": 93600.0, "volume": 510.0, "trade_count": 210, "vwap": 93550.0, "taker_buy_volume": 260.0},
+    {"datetime": dt.datetime(2025, 1, 31, 22, 0, 0), "coin": "BTC", "open": 102000.0, "high": 102500.0, "low": 101800.0, "close": 102200.0, "volume": 600.0, "trade_count": 240, "vwap": 102150.0, "taker_buy_volume": 300.0},
+], schema=k_schema), sys.argv[2])
+pq.write_table(pa.Table.from_pylist([
+    {"datetime": dt.datetime(2025, 2, 1, 1, 0, 0), "coin": "BTC", "open": 101900.0, "high": 102100.0, "low": 101500.0, "close": 101800.0, "volume": 590.0, "trade_count": 230, "vwap": 101820.0, "taker_buy_volume": 290.0},
+], schema=k_schema), sys.argv[3])
+pq.write_table(pa.Table.from_pylist([
+    {"datetime": dt.datetime(2024, 12, 29, 0, 0, 0), "coin": "BTC", "open": 93000.0, "high": 94000.0, "low": 92500.0, "close": 93500.0, "volume": 2000.0, "trade_count": 900, "vwap": 93400.0, "taker_buy_volume": 1000.0},
+], schema=k_schema), sys.argv[4])
+pq.write_table(pa.Table.from_pylist([
+    {"datetime": dt.datetime(2025, 1, 2, 0, 0, 0), "coin": "BTC", "open": 94500.0, "high": 95500.0, "low": 94000.0, "close": 95100.0, "volume": 2100.0, "trade_count": 950, "vwap": 94900.0, "taker_buy_volume": 1050.0},
+], schema=k_schema), sys.argv[5])
+pq.write_table(pa.Table.from_pylist([
+    {"datetime": dt.datetime(2025, 1, 10, 0, 0, 0), "coin": "BTC", "funding_rate": 0.0001, "interval_hours": 8},
+    {"datetime": dt.datetime(2025, 1, 10, 8, 0, 0), "coin": "BTC", "funding_rate": 0.00012, "interval_hours": 8},
+    {"datetime": dt.datetime(2025, 1, 10, 16, 0, 0), "coin": "BTC", "funding_rate": 0.00009, "interval_hours": 8},
+], schema=f_schema), sys.argv[6])
+`,
+      dec2024Parquet, jan2025Parquet, feb2025Parquet, yr2024Parquet, yr2025Parquet, jan2025FundingParquet,
+    ], { env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' } });
+
+    const pr157Fixtures = {
+      ...fixtureMapWithMay,
+      'https://data.alphapilot.tech/kline/1h/binance/2024-12.parquet': dec2024Parquet,
+      'https://data.alphapilot.tech/kline/1h/binance/2025-01.parquet': jan2025Parquet,
+      'https://data.alphapilot.tech/kline/1h/binance/2025-02.parquet': feb2025Parquet,
+      'https://data.alphapilot.tech/kline/1d/binance/2024.parquet': yr2024Parquet,
+      'https://data.alphapilot.tech/kline/1d/binance/2025.parquet': yr2025Parquet,
+      'https://data.alphapilot.tech/funding/1h/binance/2025-01.parquet': jan2025FundingParquet,
+    };
+
+    const crossMonthRes = await consumeHistoricalSeriesWithBackfill({
+      researchClient: resClient,
+      venue: 'binance',
+      symbol: 'BTC/USDT',
+      granularity: '1h',
+      seriesKind: 'kline',
+      rangeStartUtc: '2025-01-31T22:00:00.000Z',
+      rangeEndUtc: '2025-02-01T02:00:00.000Z',
+      asOf: ts37ActiveIso,
+      authoritativeRows: [
+        { timestampUtc: '2025-01-31T22:00:00.000Z', coin: 'BTC', open: 102000, high: 102500, low: 101800, close: 102200, volume: 600 },
+        { timestampUtc: '2025-02-01T01:00:00.000Z', coin: 'BTC', open: 101900, high: 102100, low: 101500, close: 101800, volume: 590 },
+      ],
+      stagingDir: join(apTmpStage, 'thread2-cross-month'),
+      localFixtureUriMap: pr157Fixtures,
+      offlineOnly: true,
+      recordedAt: new Date(base36Ms + 38 * 1000).toISOString(),
+    });
+    assert.equal(crossMonthRes.ok, true, 'Thread 2 Live E2E: Cross-month unresolved gap receipts must commit cleanly (HTTP 200)');
+    assert.equal(crossMonthRes.recordedReceiptIds.length, 2);
+
+    const crossYear1dRes = await consumeHistoricalSeriesWithBackfill({
+      researchClient: resClient,
+      venue: 'binance',
+      symbol: 'BTC-USDT-PERP',
+      granularity: '1d',
+      seriesKind: 'kline',
+      rangeStartUtc: '2024-12-29T00:00:00.000Z',
+      rangeEndUtc: '2025-01-03T00:00:00.000Z',
+      asOf: ts37ActiveIso,
+      authoritativeRows: [
+        { timestampUtc: '2024-12-29T00:00:00.000Z', coin: 'BTC', open: 93000, high: 94000, low: 92500, close: 93500, volume: 2000 },
+        { timestampUtc: '2025-01-02T00:00:00.000Z', coin: 'BTC', open: 94500, high: 95500, low: 94000, close: 95100, volume: 2100 },
+      ],
+      stagingDir: join(apTmpStage, 'thread2-cross-year-1d'),
+      localFixtureUriMap: pr157Fixtures,
+      offlineOnly: true,
+      recordedAt: new Date(base36Ms + 39 * 1000).toISOString(),
+    });
+    assert.equal(crossYear1dRes.ok, true, 'Thread 2 Live E2E: Cross-year 1d yearly unresolved gap receipts must commit cleanly (HTTP 200)');
+    assert.equal(crossYear1dRes.recordedReceiptIds.length, 2);
+
+    // 10c. Thread 3 (`5061562852`) Live Docker E2E: Partial-success 2-partition retry + lost-response retry (omitted recordedAt!) + 409 conflict!
+    let liveFlakyApplyCalls = 0;
+    const flakyLiveResClient = {
+      call: (...args) => resClient.call(...args),
+      query: (...args) => resClient.query(...args),
+      async apply(actName, actInput) {
+        liveFlakyApplyCalls += 1;
+        if (liveFlakyApplyCalls === 2) {
+          throw new Error('Simulated live E2E drop after 1st partition receipt');
+        }
+        return resClient.apply(actName, actInput);
+      },
+    };
+    await assert.rejects(
+      consumeHistoricalSeriesWithBackfill({
+        researchClient: flakyLiveResClient,
+        venue: 'binance',
+        symbol: 'BTCUSDT',
+        granularity: '1h',
+        seriesKind: 'kline',
+        rangeStartUtc: '2024-12-31T22:00:00.000Z',
+        rangeEndUtc: '2025-01-01T02:00:00.000Z',
+        asOf: ts37ActiveIso,
+        authoritativeRows: [
+          { timestampUtc: '2024-12-31T22:00:00.000Z', coin: 'BTC', open: 93000, high: 93200, low: 92900, close: 93100, volume: 500 },
+          { timestampUtc: '2025-01-01T01:00:00.000Z', coin: 'BTC', open: 93500, high: 93700, low: 93400, close: 93600, volume: 510 },
+        ],
+        stagingDir: join(apTmpStage, 'thread3-live-partial-1'),
+        localFixtureUriMap: pr157Fixtures,
+        offlineOnly: true,
+        // Intentionally omit `recordedAt`!
+      }),
+      /Simulated live E2E drop/,
+    );
+    await new Promise((r) => setTimeout(r, 25));
+    const retryPartialLiveOk = await consumeHistoricalSeriesWithBackfill({
+      researchClient: resClient,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+      seriesKind: 'kline',
+      rangeStartUtc: '2024-12-31T22:00:00.000Z',
+      rangeEndUtc: '2025-01-01T02:00:00.000Z',
+      asOf: ts37ActiveIso,
+      authoritativeRows: [
+        { timestampUtc: '2024-12-31T22:00:00.000Z', coin: 'BTC', open: 93000, high: 93200, low: 92900, close: 93100, volume: 500 },
+        { timestampUtc: '2025-01-01T01:00:00.000Z', coin: 'BTC', open: 93500, high: 93700, low: 93400, close: 93600, volume: 510 },
+      ],
+      stagingDir: join(apTmpStage, 'thread3-live-partial-2'),
+      localFixtureUriMap: pr157Fixtures,
+      offlineOnly: true,
+    });
+    assert.equal(retryPartialLiveOk.ok, true, 'Thread 3(b) Live E2E: Partial-success retry without recordedAt must commit remaining partition');
+    const revAfterPartialLive = retryPartialLiveOk.ontologySourceRevisionAfter;
+
+    await new Promise((r) => setTimeout(r, 25));
+    const lostResponseLiveOk = await consumeHistoricalSeriesWithBackfill({
+      researchClient: resClient,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+      seriesKind: 'kline',
+      rangeStartUtc: '2024-12-31T22:00:00.000Z',
+      rangeEndUtc: '2025-01-01T02:00:00.000Z',
+      asOf: ts37ActiveIso,
+      authoritativeRows: [
+        { timestampUtc: '2024-12-31T22:00:00.000Z', coin: 'BTC', open: 93000, high: 93200, low: 92900, close: 93100, volume: 500 },
+        { timestampUtc: '2025-01-01T01:00:00.000Z', coin: 'BTC', open: 93500, high: 93700, low: 93400, close: 93600, volume: 510 },
+      ],
+      stagingDir: join(apTmpStage, 'thread3-live-lost-resp'),
+      localFixtureUriMap: pr157Fixtures,
+      offlineOnly: true,
+    });
+    assert.equal(lostResponseLiveOk.ok, true, 'Thread 3(a) Live E2E: Lost-response retry without recordedAt must succeed');
+    assert.equal(lostResponseLiveOk.ontologySourceRevisionAfter, revAfterPartialLive, 'Thread 3(a) Live E2E: 0 revision drift on retry');
+
+    await assert.rejects(
+      resClient.apply('RecordHistoricalBackfillReceipt', {
+        ...lostResponseLiveOk.ontologyReceiptInputs[0],
+        filledSlotCount: 999,
+        recordedAt: new Date().toISOString(),
+      }),
+      (err) => err.status === 409,
+      'Thread 3(c) Live E2E: Conflicting payload on existing receiptId must fail closed (409)',
+    );
+
+    // 10d. Thread 4 (`5061562855`) Live Docker E2E: Explicit quote mismatches rejected with 0 HTTP / 409!
+    for (const [badVenue, badSym] of [
+      ['binance', 'BTC/USDC'],
+      ['binance', 'BTC-USDC-PERP'],
+      ['binance', 'BTCUSDC'],
+      ['hyperliquid', 'BTC/USDT'],
+      ['hyperliquid', 'BTCUSDT'],
+      ['hyperliquid', 'BTC-USDT-PERP'],
+    ]) {
+      const misRes = await consumeHistoricalSeriesWithBackfill({
+        researchClient: resClient,
+        venue: badVenue,
+        symbol: badSym,
+        granularity: '1h',
+        seriesKind: 'kline',
+        rangeStartUtc: '2025-01-10T00:00:00.000Z',
+        rangeEndUtc: '2025-01-10T02:00:00.000Z',
+        asOf: ts37ActiveIso,
+        stagingDir: join(apTmpStage, 'thread4-never-created'),
+        offlineOnly: true,
+      });
+      assert.equal(misRes.ok, false, `Thread 4 Live E2E: ${badVenue} + ${badSym} must fail closed`);
+      assert.equal(misRes.errorCode, 'symbol_quote_mismatch');
+      assert.equal(misRes.httpRequestsSent, 0);
+    }
+    await assert.rejects(
+      resClient.apply('RecordHistoricalBackfillReceipt', {
+        ...lostResponseLiveOk.ontologyReceiptInputs[0],
+        receiptId: 'gov:bf-rcpt:thread4-bad-quote-direct',
+        symbol: 'BTC/USDC',
+        recordedAt: new Date().toISOString(),
+      }),
+      (err) => err.status === 409,
+      'Thread 4 Live E2E: Direct receipt with BTC/USDC on Binance USDT series must reject 409',
+    );
+    const hlFeusdOk = await resClient.call('QueryHistoricalDataSources', {
+      asOf: ts37ActiveIso,
+      venue: 'hyperliquid',
+      symbol: 'FEUSD',
+      granularity: '1h',
+      seriesKind: 'kline',
+    });
+    assert.equal(hlFeusdOk.matchingCount, 1, 'Thread 4 Live E2E: Verbatim FEUSD coin on Hyperliquid USDC series must match');
+
+    // 10e. Thread 5 (`5061562857`) Live Docker E2E: seriesKind scoping on returned backfillReceipts & backfillReceiptCount!
+    const fundingLiveRes = await consumeHistoricalSeriesWithBackfill({
+      researchClient: resClient,
+      venue: 'binance',
+      symbol: 'BTC/USDT',
+      granularity: '1h',
+      seriesKind: 'funding',
+      rangeStartUtc: '2025-01-10T00:00:00.000Z',
+      rangeEndUtc: '2025-01-11T00:00:00.000Z',
+      asOf: ts37ActiveIso,
+      authoritativeRows: [
+        { timestampUtc: '2025-01-10T00:00:00.000Z', coin: 'BTC', funding_rate: 0.0001, interval_hours: 8 },
+        { timestampUtc: '2025-01-10T16:00:00.000Z', coin: 'BTC', funding_rate: 0.00009, interval_hours: 8 },
+      ],
+      stagingDir: join(apTmpStage, 'thread5-funding-live'),
+      localFixtureUriMap: pr157Fixtures,
+      offlineOnly: true,
+    });
+    assert.equal(fundingLiveRes.ok, true);
+    const finalReadAsOf = new Date(Date.now() + 5000).toISOString();
+    const liveFundingOnly = await resClient.call('QueryHistoricalDataSources', {
+      asOf: finalReadAsOf,
+      venue: 'binance',
+      symbol: 'BTC',
+      granularity: '1h',
+      seriesKind: 'funding',
+      includeBackfillReceipts: true,
+    });
+    const liveKlineOnly = await resClient.call('QueryHistoricalDataSources', {
+      asOf: finalReadAsOf,
+      venue: 'binance',
+      symbol: 'BTC',
+      granularity: '1h',
+      seriesKind: 'kline',
+      includeBackfillReceipts: true,
+    });
+    const liveAll1h = await resClient.call('QueryHistoricalDataSources', {
+      asOf: finalReadAsOf,
+      venue: 'binance',
+      symbol: 'BTC',
+      granularity: '1h',
+      includeBackfillReceipts: true,
+    });
+    assert.equal(liveFundingOnly.sources[0].backfillReceiptCount, 1, 'Thread 5 Live E2E: seriesKind=funding must return ONLY funding receipt');
+    assert.deepEqual(liveFundingOnly.sources[0].backfillReceipts.map((r) => r.seriesPath), ['funding/1h/binance']);
+    assert.ok(liveKlineOnly.sources[0].backfillReceipts.every((r) => r.seriesPath === 'kline/1h/binance'), 'Thread 5 Live E2E: seriesKind=kline must return ONLY kline receipts');
+    assert.equal(
+      liveAll1h.sources[0].backfillReceiptCount,
+      liveFundingOnly.sources[0].backfillReceiptCount + liveKlineOnly.sources[0].backfillReceiptCount,
+      'Thread 5 Live E2E: Unscoped 1h receipts must equal sum of kline/1h + funding/1h receipts',
+    );
+  } finally {
+    apEnv.reset({ quiet: true });
+    rmSync(apBackups, { recursive: true, force: true });
+    rmSync(apTmpStage, { recursive: true, force: true });
   }
 });

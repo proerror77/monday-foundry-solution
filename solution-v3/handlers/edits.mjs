@@ -10,7 +10,11 @@ import {
   computeCanonicalFactorDefinitionDigest,
   computeFactorVersionImmutabilityDigest,
 } from './factor-assets-validator.mjs';
-import { validateProtectedWindowBoundaryRecord } from './protected-window-boundary.mjs';
+import {
+  resolveHistoricalCatalogSnapshotByDigest,
+  resolveQuoteAwareHistoricalCoin,
+  validateProtectedWindowBoundaryRecord,
+} from './protected-window-boundary.mjs';
 
 const SOURCE_MIRROR_KEY_RE = /^(?:src|sync|ledger|rollup|mirror):/i;
 const MAX_HEARTBEAT_AGE_SECONDS_EDIT = 120;
@@ -40,6 +44,7 @@ async function replaceSingleLinkEdit(graph, linkType, fromRef, navName, targetRe
 const REVIEWABLE_TARGET_LINK = {
   VenueApiSurface: { prop: 'apiSurfaceRef', link: 'OperationalReviewVenueApiSurface', label: '场所接口依赖面漂移复核' },
   VenueApiChangeNotice: { prop: 'apiChangeNoticeRef', link: 'OperationalReviewVenueApiChangeNotice', label: '场所接口变更公告复核' },
+  HistoricalDataSource: { prop: 'historicalDataSourceRef', link: 'OperationalReviewHistoricalDataSource', label: '历史外部数据源目录异常复核' },
   MarketRegime: { prop: 'marketRegimeRef', link: 'OperationalReviewMarketRegime', label: '市场体制异常' },
   TransferCorridor: { prop: 'corridorRef', link: 'OperationalReviewTransferCorridor', label: '充提与跨链通道暂停复核' },
   Opportunity: { prop: 'opportunityRef', link: 'OperationalReviewOpportunity', label: '交易机会成本复核' },
@@ -518,6 +523,361 @@ export function createEdits({ domainRelations }) {
           await graph.edit(boundaryRef, existing.revision, props);
         } else {
           await graph.create(boundaryRef, props);
+        }
+      });
+    },
+
+    RegisterHistoricalDataSource({
+      sourceId, title, sourceSlug, providerName, status,
+      indexUrl, docsUrl, repositoryUrl, indexSha256, changelogRevision, datasetFamily,
+      supportedVenues, excludedVenues = [], supportedGranularities,
+      supportedSeriesJson, partitioningSpecJson,
+      coverageStartUtc, coverageEndUtc, upstreamUpdatedAt,
+      licenseSpdx, attributionTerms, knownIssuesJson,
+      createdAt, knownAt, sourceSystem,
+    }, context) {
+      assertGovernanceKey('HistoricalDataSource', sourceId);
+      const normKnownAt = assertOptionalStrictIsoUtcEdit('HistoricalDataSource.knownAt', knownAt);
+      const normCreatedAt = assertOptionalStrictIsoUtcEdit('HistoricalDataSource.createdAt', createdAt);
+      const normCovStart = assertOptionalStrictIsoUtcEdit('HistoricalDataSource.coverageStartUtc', coverageStartUtc);
+      const normCovEnd = assertOptionalStrictIsoUtcEdit('HistoricalDataSource.coverageEndUtc', coverageEndUtc);
+      const normUpdated = assertOptionalStrictIsoUtcEdit('HistoricalDataSource.upstreamUpdatedAt', upstreamUpdatedAt);
+      if (!normKnownAt || !normCovStart || !normCovEnd || !normUpdated) {
+        throw new Error('Fail-closed: RegisterHistoricalDataSource requires valid ISO-8601 UTC timestamps');
+      }
+      const slugNorm = String(sourceSlug ?? '').trim().toLowerCase();
+      const normVenues = [...new Set((supportedVenues ?? []).map((v) => String(v).trim().toLowerCase()).filter(Boolean))].sort();
+      const normExcluded = [...new Set((excludedVenues ?? []).map((v) => String(v).trim().toLowerCase()).filter(Boolean))].sort();
+      if (slugNorm === 'alphapilot' && normVenues.includes('bybit')) {
+        throw new Error('Fail-closed: AlphaPilot official index has no Bybit; cross-market substitution is forbidden');
+      }
+      if (normVenues.some((v) => normExcluded.includes(v))) {
+        throw new Error('Fail-closed: supportedVenues must not overlap excludedVenues');
+      }
+      const normGranularities = [...new Set((supportedGranularities ?? []).map((g) => String(g).trim().toLowerCase()).filter(Boolean))];
+      const canonicalSeriesJson = canonicalJson(JSON.parse(supportedSeriesJson));
+      const canonicalPartitionJson = canonicalJson(JSON.parse(partitioningSpecJson));
+      const canonicalIssuesJson = canonicalJson(JSON.parse(knownIssuesJson));
+
+      const sourceRef = { type: 'HistoricalDataSource', id: sourceId };
+      const buildSnapshot = (p, effCreatedAt) => ({
+        sourceId,
+        title: String(p.title ?? '').trim(),
+        sourceSlug: String(p.sourceSlug ?? '').trim().toLowerCase(),
+        providerName: String(p.providerName ?? '').trim(),
+        status: p.status,
+        indexUrl: String(p.indexUrl ?? '').trim(),
+        docsUrl: p.docsUrl ? String(p.docsUrl).trim() : null,
+        repositoryUrl: p.repositoryUrl ? String(p.repositoryUrl).trim() : null,
+        indexSha256: p.indexSha256,
+        changelogRevision: String(p.changelogRevision ?? '').trim(),
+        datasetFamily: String(p.datasetFamily ?? '').trim(),
+        supportedVenues: [...new Set((p.supportedVenues ?? []).map((v) => String(v).trim().toLowerCase()).filter(Boolean))].sort(),
+        excludedVenues: [...new Set((p.excludedVenues ?? []).map((v) => String(v).trim().toLowerCase()).filter(Boolean))].sort(),
+        supportedGranularities: [...new Set((p.supportedGranularities ?? []).map((g) => String(g).trim().toLowerCase()).filter(Boolean))],
+        supportedSeriesJson: canonicalJson(JSON.parse(p.supportedSeriesJson ?? '[]')),
+        partitioningSpecJson: canonicalJson(JSON.parse(p.partitioningSpecJson ?? '{}')),
+        coverageStartUtc: assertOptionalStrictIsoUtcEdit('snapshot.coverageStartUtc', p.coverageStartUtc),
+        coverageEndUtc: assertOptionalStrictIsoUtcEdit('snapshot.coverageEndUtc', p.coverageEndUtc),
+        upstreamUpdatedAt: assertOptionalStrictIsoUtcEdit('snapshot.upstreamUpdatedAt', p.upstreamUpdatedAt),
+        licenseSpdx: String(p.licenseSpdx ?? '').trim(),
+        attributionTerms: String(p.attributionTerms ?? '').trim(),
+        knownIssuesJson: canonicalJson(JSON.parse(p.knownIssuesJson ?? '[]')),
+        createdAt: effCreatedAt,
+        knownAt: assertOptionalStrictIsoUtcEdit('snapshot.knownAt', p.knownAt),
+        sourceSystem: String(p.sourceSystem ?? '').trim(),
+      });
+
+      return context.edit(sourceRef, async (graph) => {
+        const existing = await tryRead(graph, sourceRef);
+        const effCreatedAt = existing?.properties?.createdAt ?? normCreatedAt ?? normKnownAt;
+        const nextSnapshot = buildSnapshot({
+          title: title.trim(),
+          sourceSlug: slugNorm,
+          providerName: providerName.trim(),
+          status,
+          indexUrl: indexUrl.trim(),
+          docsUrl: docsUrl ? docsUrl.trim() : null,
+          repositoryUrl: repositoryUrl ? repositoryUrl.trim() : null,
+          indexSha256,
+          changelogRevision: changelogRevision.trim(),
+          datasetFamily: datasetFamily.trim(),
+          supportedVenues: normVenues,
+          excludedVenues: normExcluded,
+          supportedGranularities: normGranularities,
+          supportedSeriesJson: canonicalSeriesJson,
+          partitioningSpecJson: canonicalPartitionJson,
+          coverageStartUtc: normCovStart,
+          coverageEndUtc: normCovEnd,
+          upstreamUpdatedAt: normUpdated,
+          licenseSpdx: licenseSpdx.trim(),
+          attributionTerms: attributionTerms.trim(),
+          knownIssuesJson: canonicalIssuesJson,
+          knownAt: normKnownAt,
+          sourceSystem: sourceSystem.trim(),
+        }, effCreatedAt);
+
+        if (existing) {
+          const ep = existing.properties ?? {};
+          const prevSnapshot = buildSnapshot(ep, effCreatedAt);
+          if (nativeDigest(prevSnapshot) === nativeDigest(nextSnapshot)) {
+            return;
+          }
+          const prevKnownMs = Date.parse(ep.knownAt ?? '');
+          const nextKnownMs = Date.parse(normKnownAt);
+          if (!Number.isFinite(prevKnownMs) || nextKnownMs <= prevKnownMs) {
+            throw new Error(`Fail-closed: RegisterHistoricalDataSource update requires strictly advancing knownAt (${normKnownAt} <= ${ep.knownAt})`);
+          }
+          const desiredProps = {
+            sourceId,
+            title: title.trim(),
+            sourceSlug: slugNorm,
+            providerName: providerName.trim(),
+            status,
+            indexUrl: indexUrl.trim(),
+            ...(docsUrl ? { docsUrl: docsUrl.trim() } : {}),
+            ...(repositoryUrl ? { repositoryUrl: repositoryUrl.trim() } : {}),
+            indexSha256,
+            changelogRevision: changelogRevision.trim(),
+            datasetFamily: datasetFamily.trim(),
+            supportedVenues: normVenues,
+            excludedVenues: normExcluded,
+            supportedGranularities: normGranularities,
+            supportedSeriesJson: canonicalSeriesJson,
+            partitioningSpecJson: canonicalPartitionJson,
+            coverageStartUtc: normCovStart,
+            coverageEndUtc: normCovEnd,
+            upstreamUpdatedAt: normUpdated,
+            licenseSpdx: licenseSpdx.trim(),
+            attributionTerms: attributionTerms.trim(),
+            knownIssuesJson: canonicalIssuesJson,
+            backfillReceiptCount: ep.backfillReceiptCount ?? 0,
+            backfillReceiptsJson: ep.backfillReceiptsJson ?? '[]',
+            createdAt: effCreatedAt,
+            knownAt: normKnownAt,
+            sourceSystem: sourceSystem.trim(),
+          };
+          if (typeof graph.ingestBatch === 'function' && !graph.model?.scenario) {
+            await graph.ingestBatch([{ ref: sourceRef, properties: desiredProps }], 'historical-catalog', normKnownAt);
+            const prevRcptCount = Number(ep.backfillReceiptCount ?? 0);
+            if (prevRcptCount > 0 && ((!docsUrl && ep.docsUrl) || (!repositoryUrl && ep.repositoryUrl))) {
+              for (let idx = 1; idx <= Math.min(prevRcptCount, 64); idx += 1) {
+                await graph.ingestBatch(
+                  [{ ref: sourceRef, properties: null }],
+                  `z-receipt-${String(idx).padStart(4, '0')}`,
+                  normKnownAt,
+                );
+              }
+            }
+          } else {
+            await graph.edit(sourceRef, existing.revision, desiredProps);
+          }
+        } else {
+          const desiredProps = {
+            sourceId,
+            title: title.trim(),
+            sourceSlug: slugNorm,
+            providerName: providerName.trim(),
+            status,
+            indexUrl: indexUrl.trim(),
+            ...(docsUrl ? { docsUrl: docsUrl.trim() } : {}),
+            ...(repositoryUrl ? { repositoryUrl: repositoryUrl.trim() } : {}),
+            indexSha256,
+            changelogRevision: changelogRevision.trim(),
+            datasetFamily: datasetFamily.trim(),
+            supportedVenues: normVenues,
+            excludedVenues: normExcluded,
+            supportedGranularities: normGranularities,
+            supportedSeriesJson: canonicalSeriesJson,
+            partitioningSpecJson: canonicalPartitionJson,
+            coverageStartUtc: normCovStart,
+            coverageEndUtc: normCovEnd,
+            upstreamUpdatedAt: normUpdated,
+            licenseSpdx: licenseSpdx.trim(),
+            attributionTerms: attributionTerms.trim(),
+            knownIssuesJson: canonicalIssuesJson,
+            backfillReceiptCount: 0,
+            backfillReceiptsJson: '[]',
+            createdAt: effCreatedAt,
+            knownAt: normKnownAt,
+            sourceSystem: sourceSystem.trim(),
+          };
+          if (typeof graph.ingestBatch === 'function' && !graph.model?.scenario) {
+            await graph.ingestBatch([{ ref: sourceRef, properties: desiredProps }], 'historical-catalog', normKnownAt);
+          } else {
+            await graph.create(sourceRef, desiredProps);
+          }
+        }
+      });
+    },
+
+    RecordHistoricalBackfillReceipt({
+      source, receiptId, seriesPath, venue, symbol, granularity,
+      partitionPeriod, partitionStartUtc, partitionEndUtc, purgeGapSeconds,
+      sourceUri, partitionSha256, indexSha256, changelogRevision,
+      gapStartUtc, gapEndUtc, filledSlotCount, conflictCount,
+      preservedAuthoritativeCount, quarantinedAnomalyCount,
+      conflictTimestampsJson, remainingGapsJson, stagedOutputSha256,
+      simulatedGap = false, recordedAt,
+    }, context) {
+      assertGovernanceKey('HistoricalDataSource', source?.id);
+      assertGovernanceKey('HistoricalBackfillReceipt', receiptId);
+      const normPartStart = assertOptionalStrictIsoUtcEdit('partitionStartUtc', partitionStartUtc);
+      const normPartEnd = assertOptionalStrictIsoUtcEdit('partitionEndUtc', partitionEndUtc);
+      const normGapStart = assertOptionalStrictIsoUtcEdit('gapStartUtc', gapStartUtc);
+      const normGapEnd = assertOptionalStrictIsoUtcEdit('gapEndUtc', gapEndUtc);
+      const normRecordedAt = assertOptionalStrictIsoUtcEdit('recordedAt', recordedAt);
+      if (!normPartStart || !normPartEnd || !normGapStart || !normGapEnd || !normRecordedAt) {
+        throw new Error('Fail-closed: RecordHistoricalBackfillReceipt requires valid ISO-8601 UTC timestamps');
+      }
+      const ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS_EDIT = 86400;
+      if (
+        purgeGapSeconds !== undefined
+        && (typeof purgeGapSeconds !== 'number' || !Number.isSafeInteger(purgeGapSeconds) || purgeGapSeconds < ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS_EDIT)
+      ) {
+        throw new Error(`Fail-closed: purgeGapSeconds (${purgeGapSeconds}) must be >= ${ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS_EDIT}s`);
+      }
+      const effPurgeSecEdit = purgeGapSeconds ?? ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS_EDIT;
+      if (preservedAuthoritativeCount !== conflictCount) {
+        throw new Error('Fail-closed: preservedAuthoritativeCount must equal conflictCount (never overwrite authoritative values)');
+      }
+      const parsedConflicts = conflictTimestampsJson
+        ? JSON.parse(conflictTimestampsJson).map((ts) => assertOptionalStrictIsoUtcEdit('conflictTimestamp', ts))
+        : [];
+      const parsedRemaining = JSON.parse(remainingGapsJson).map((rg) => ({
+        startUtc: assertOptionalStrictIsoUtcEdit('remainingGap.startUtc', rg.startUtc),
+        endUtc: assertOptionalStrictIsoUtcEdit('remainingGap.endUtc', rg.endUtc),
+        missingSlots: Number(rg.missingSlots),
+      }));
+
+      const normalizeHistSymbolCoinEdit = (rawSym, quoteAsset, declaredSymbols = null) => (
+        resolveQuoteAwareHistoricalCoin(rawSym, quoteAsset, declaredSymbols)
+      );
+
+      return context.edit(source, async (graph) => {
+        const cur = await graph.read(source);
+        const sp = cur.properties ?? {};
+        if (sp.status !== 'active') {
+          throw new Error(`Fail-closed: HistoricalDataSource '${source.id}' status is '${sp.status}' (must be 'active')`);
+        }
+        const venueNorm = venue.trim().toLowerCase();
+        const granNorm = granularity.trim().toLowerCase();
+        const headSupportedVenues = new Set((sp.supportedVenues ?? []).map((v) => String(v).trim().toLowerCase()));
+        const headExcludedVenues = new Set((sp.excludedVenues ?? []).map((v) => String(v).trim().toLowerCase()));
+        if (!headSupportedVenues.has(venueNorm) || headExcludedVenues.has(venueNorm)) {
+          throw new Error(`Fail-closed: venue '${venueNorm}' is not supported by ${source.id} (no cross-market substitution)`);
+        }
+
+        // Resolve verified governing snapshot from Foundry engine bi-temporal history (`P1-R2-2` + Thread 1)
+        const matchedSnap = await resolveHistoricalCatalogSnapshotByDigest(graph, source, sp, indexSha256);
+        if (!matchedSnap || matchedSnap.status !== 'active') {
+          throw new Error(`Fail-closed: indexSha256 '${indexSha256}' does not match an active catalog snapshot on '${source.id}'`);
+        }
+        const snapSupportedVenues = new Set((matchedSnap.supportedVenues ?? []).map((v) => String(v).trim().toLowerCase()));
+        const snapExcludedVenues = new Set((matchedSnap.excludedVenues ?? []).map((v) => String(v).trim().toLowerCase()));
+        if (!snapSupportedVenues.has(venueNorm) || snapExcludedVenues.has(venueNorm)) {
+          throw new Error(`Fail-closed: venue '${venueNorm}' is not supported by governing snapshot on '${source.id}'`);
+        }
+        const declaredSeries = JSON.parse(matchedSnap.supportedSeriesJson ?? '[]');
+        const matchedSeries = Array.isArray(declaredSeries)
+          ? declaredSeries.find((s) => s?.seriesPath === seriesPath.trim() && String(s?.venue ?? '').toLowerCase() === venueNorm && String(s?.granularity ?? '').toLowerCase() === granNorm)
+          : null;
+        const canonicalSymbol = normalizeHistSymbolCoinEdit(symbol, matchedSeries?.quote ?? null, matchedSeries?.symbols ?? null);
+        if (!canonicalSymbol) {
+          throw new Error(`Fail-closed: symbol '${symbol}' carries an explicit quote mismatching series '${seriesPath}' quote '${matchedSeries?.quote ?? ''}'`);
+        }
+
+        const receiptCore = {
+          receiptId: receiptId.trim(),
+          seriesPath: seriesPath.trim(),
+          venue: venueNorm,
+          symbol: canonicalSymbol,
+          granularity: granNorm,
+          partitionPeriod: partitionPeriod.trim(),
+          partitionStartUtc: normPartStart,
+          partitionEndUtc: normPartEnd,
+          purgeGapSeconds: effPurgeSecEdit,
+          sourceUri: sourceUri.trim(),
+          partitionSha256,
+          indexSha256,
+          changelogRevision: changelogRevision.trim(),
+          gapStartUtc: normGapStart,
+          gapEndUtc: normGapEnd,
+          filledSlotCount,
+          conflictCount,
+          preservedAuthoritativeCount,
+          quarantinedAnomalyCount,
+          conflictTimestamps: parsedConflicts,
+          remainingGaps: parsedRemaining,
+          stagedOutputSha256,
+          simulatedGap: Boolean(simulatedGap),
+          recordedAt: normRecordedAt,
+        };
+        const receiptDigest = nativeDigest(receiptCore);
+        const receiptEntry = {
+          ...receiptCore,
+          receiptDigest,
+        };
+
+        const existingReceipts = Array.isArray(JSON.parse(sp.backfillReceiptsJson ?? '[]'))
+          ? JSON.parse(sp.backfillReceiptsJson ?? '[]')
+          : [];
+        const prevSameId = existingReceipts.find((r) => r?.receiptId === receiptCore.receiptId);
+        if (prevSameId) {
+          if (prevSameId.receiptDigest === receiptDigest && prevSameId.recordedAt === normRecordedAt) {
+            // 100% idempotent re-run: zero duplicate rows, zero ontology revision drift!
+            return;
+          }
+          throw new Error(`Fail-closed: conflicting backfill receipt '${receiptCore.receiptId}' already exists with digest ${prevSameId.receiptDigest}`);
+        }
+        const MAX_BACKFILL_RECEIPTS_EDIT = 64;
+        if (existingReceipts.length >= MAX_BACKFILL_RECEIPTS_EDIT) {
+          throw new Error(`Fail-closed: backfillReceiptsJson capacity (${MAX_BACKFILL_RECEIPTS_EDIT}) reached without silent eviction`);
+        }
+        const nextReceipts = [...existingReceipts, receiptEntry]
+          .sort((a, b) => String(a.recordedAt).localeCompare(String(b.recordedAt), 'en') || String(a.receiptId).localeCompare(String(b.receiptId), 'en'));
+        const nextTotalCount = Math.max(Number(sp.backfillReceiptCount ?? 0) + 1, nextReceipts.length);
+        const nextReceiptsJson = canonicalJson(nextReceipts);
+        if (typeof graph.ingestBatch === 'function' && !graph.model?.scenario) {
+          const nextFullProps = {
+            sourceId: source.id,
+            title: sp.title,
+            sourceSlug: sp.sourceSlug,
+            providerName: sp.providerName,
+            status: sp.status,
+            indexUrl: sp.indexUrl,
+            ...(sp.docsUrl ? { docsUrl: sp.docsUrl } : {}),
+            ...(sp.repositoryUrl ? { repositoryUrl: sp.repositoryUrl } : {}),
+            indexSha256: sp.indexSha256,
+            changelogRevision: sp.changelogRevision,
+            datasetFamily: sp.datasetFamily,
+            supportedVenues: sp.supportedVenues,
+            ...(sp.excludedVenues !== undefined ? { excludedVenues: sp.excludedVenues } : {}),
+            supportedGranularities: sp.supportedGranularities,
+            supportedSeriesJson: sp.supportedSeriesJson,
+            partitioningSpecJson: sp.partitioningSpecJson,
+            coverageStartUtc: sp.coverageStartUtc,
+            coverageEndUtc: sp.coverageEndUtc,
+            upstreamUpdatedAt: sp.upstreamUpdatedAt,
+            licenseSpdx: sp.licenseSpdx,
+            attributionTerms: sp.attributionTerms,
+            knownIssuesJson: sp.knownIssuesJson,
+            backfillReceiptCount: nextTotalCount,
+            backfillReceiptsJson: nextReceiptsJson,
+            createdAt: sp.createdAt,
+            knownAt: sp.knownAt,
+            sourceSystem: sp.sourceSystem,
+          };
+          await graph.ingestBatch(
+            [{ ref: source, properties: nextFullProps }],
+            `z-receipt-${String(nextReceipts.length).padStart(4, '0')}`,
+            sp.knownAt,
+          );
+        } else {
+          await graph.edit(source, cur.revision, {
+            backfillReceiptCount: nextTotalCount,
+            backfillReceiptsJson: nextReceiptsJson,
+          });
         }
       });
     },

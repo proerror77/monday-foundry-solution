@@ -9,5 +9,6 @@ l2_audit/
 *.json.gz
 __pycache__/
 *.pyc
+.venv/
 *.token
 *.dsn

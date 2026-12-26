@@ -905,6 +905,7 @@
         "positionGroup",
         "position",
         "study",
+        "historicalDataSource",
         "apiSurface",
         "apiChangeNotice"
       ],
@@ -942,6 +943,44 @@
       ],
       "actions": [
         "AdvanceStudyState",
+        "OpenOperationalReview"
+      ]
+    },
+    {
+      "type": "HistoricalDataSource",
+      "title": "历史外部数据源目录与回补血缘视图",
+      "properties": [
+        "sourceSlug",
+        "providerName",
+        "status",
+        "indexUrl",
+        "docsUrl",
+        "repositoryUrl",
+        "indexSha256",
+        "changelogRevision",
+        "datasetFamily",
+        "supportedVenues",
+        "excludedVenues",
+        "supportedGranularities",
+        "supportedSeriesJson",
+        "partitioningSpecJson",
+        "coverageStartUtc",
+        "coverageEndUtc",
+        "upstreamUpdatedAt",
+        "licenseSpdx",
+        "attributionTerms",
+        "knownIssuesJson",
+        "backfillReceiptCount",
+        "backfillReceiptsJson",
+        "createdAt",
+        "knownAt",
+        "sourceSystem"
+      ],
+      "links": [
+        "reviews"
+      ],
+      "actions": [
+        "RecordHistoricalBackfillReceipt",
         "OpenOperationalReview"
       ]
     },
