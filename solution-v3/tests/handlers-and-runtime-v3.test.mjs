@@ -10070,6 +10070,8 @@ test('HistoricalDataSource catalog & backfill receipts: single-writer RBAC, zero
     yearBoundsRule: '[YYYY-01-01T00:00:00.000Z, (YYYY+1)-01-01T00:00:00.000Z)',
     forbidMixedProtectedBundle: true,
     crossMarketSubstitutionAllowed: false,
+    minPurgeGapSeconds: 86400,
+    minimumProtectedPurgeGapSeconds: 86400,
   };
   const validKnownIssues = [
     {
@@ -10703,4 +10705,239 @@ test('HistoricalDataSource catalog & backfill receipts: single-writer RBAC, zero
     { objects: graph.objects, principal: { role: 'research-agent' } },
   );
   assert.equal(qCapEarly.sources[0].backfillReceiptCount, 1, 'P1-2: Receipt #1 must remain intact at early PIT asOf');
+
+  // 13. Round-3 Fix #3 Unit Regressions: Non-downgradeable 24h (86,400s) purge floor in CanRegisterHistoricalDataSource & CanRecordHistoricalBackfillReceipt
+  for (const badMinPurge of [0, 3600, 28800, 86399, -1, null, '86400']) {
+    assert.equal(
+      await guards.CanRegisterHistoricalDataSource(
+        {
+          ...validRegInput,
+          sourceId: 'gov:hist-src:bad-min-purge',
+          sourceSlug: 'bad-min-purge',
+          partitioningSpecJson: JSON.stringify({ ...validPartSpec, minPurgeGapSeconds: badMinPurge }),
+        },
+        opGuardCtx,
+      ),
+      false,
+      `Round-3 Fix #3: CanRegisterHistoricalDataSource must reject minPurgeGapSeconds=${badMinPurge}`,
+    );
+  }
+  const { minPurgeGapSeconds: _drop1, minimumProtectedPurgeGapSeconds: _drop2, ...partSpecWithoutPurge } = validPartSpec;
+  assert.equal(
+    await guards.CanRegisterHistoricalDataSource(
+      {
+        ...validRegInput,
+        sourceId: 'gov:hist-src:missing-min-purge',
+        sourceSlug: 'missing-min-purge',
+        partitioningSpecJson: JSON.stringify(partSpecWithoutPurge),
+      },
+      opGuardCtx,
+    ),
+    false,
+    'Round-3 Fix #3: CanRegisterHistoricalDataSource must reject omitted minPurgeGapSeconds',
+  );
+
+  // CanRecordHistoricalBackfillReceipt rejects downgraded caller purgeGapSeconds (< 86400) AND short-window boundary projections (purgeGapSeconds=0 or 3600 within <24h of 2026-07 end!)
+  for (const badRcptPurge of [0, 3600, 28800, 86399, -1, null]) {
+    assert.equal(
+      await guards.CanRecordHistoricalBackfillReceipt(
+        {
+          ...validReceiptInput,
+          source: { type: 'HistoricalDataSource', id: symCanonSourceId },
+          receiptId: `gov:bf-rcpt:bad-purge-${String(badRcptPurge)}`,
+          purgeGapSeconds: badRcptPurge,
+        },
+        resGuardCtx,
+      ),
+      false,
+      `Round-3 Fix #3: CanRecordHistoricalBackfillReceipt must reject purgeGapSeconds=${badRcptPurge}`,
+    );
+  }
+
+  for (const shortWinPurge of [0, 3600]) {
+    const shortFam = `monday.alphapilot_short_win_${shortWinPurge}.v1`;
+    const [sbKey, sbProps] = makeBoundaryEntry(shortFam, [
+      {
+        windowId: `src:split:aug1-noon-short-${shortWinPurge}`,
+        role: 'validation',
+        rangeFrom: '2026-08-01T12:00:00.000Z', // Only 12h (< 24h floor!) after 2026-07 partitionEndUtc (2026-08-01T00:00:00.000Z)
+        rangeTo: '2026-08-15T00:00:00.000Z',
+        purgeGapSeconds: shortWinPurge,
+      },
+    ]);
+    const shortGraph = mockGraph({ [sbKey]: sbProps });
+    const shortEditCtx = { principal: { role: 'operator', actorOwner: 'operator' }, edit: (_ref, fn) => fn(shortGraph.objects) };
+    await edits.RegisterHistoricalDataSource({
+      ...validRegInput,
+      sourceId: 'gov:hist-src:short-win-src',
+      datasetFamily: shortFam,
+    }, shortEditCtx);
+    const { purgeGapSeconds: _omittedPurge, ...rcptWithoutExplicitPurge } = validReceiptInput;
+    for (const candidateRcpt of [
+      { ...validReceiptInput, source: { type: 'HistoricalDataSource', id: 'gov:hist-src:short-win-src' }, purgeGapSeconds: 86400 },
+      { ...rcptWithoutExplicitPurge, source: { type: 'HistoricalDataSource', id: 'gov:hist-src:short-win-src' } },
+    ]) {
+      assert.equal(
+        await guards.CanRecordHistoricalBackfillReceipt(
+          candidateRcpt,
+          { objects: shortGraph.objects, principal: { role: 'research-agent' } },
+        ),
+        false,
+        `Round-3 Fix #3: Short boundary window purgeGapSeconds=${shortWinPurge} at +12h must still enforce 24h floor and reject 2026-07`,
+      );
+    }
+  }
+
+  // 14. Round-3 Fix #1 Unit Regressions: Fail-closed boundary pagination in consumeHistoricalSeriesWithBackfill (0 HTTP / 0 Python calls!)
+  const { consumeHistoricalSeriesWithBackfill } = await import('../../research-pipeline/v3-rsi/alphapilot-catalog.mjs');
+  const validBoundaryItem = { id: 'gov:boundary:ap-page-1', properties: bProps };
+  const makeMockPaginationClient = (splitPageFn) => {
+    let splitQueryCalls = 0;
+    return {
+      getSplitQueryCalls: () => splitQueryCalls,
+      async call(fnName) {
+        assert.equal(fnName, 'QueryHistoricalDataSources');
+        return {
+          boundaryGate: { ok: true },
+          matchingCount: 1,
+          sources: [{
+            sourceId: 'gov:hist-src:alphapilot',
+            sourceSlug: 'alphapilot',
+            status: 'active',
+            datasetFamily: FAM,
+            supportedVenues: ['binance'],
+            excludedVenues: ['bybit'],
+          }],
+        };
+      },
+      async query(q) {
+        if (q.type === 'HistoricalDataSource') {
+          return {
+            items: [{
+              properties: {
+                sourceId: 'gov:hist-src:alphapilot',
+                status: 'active',
+                supportedVenues: ['binance'],
+                excludedVenues: ['bybit'],
+              },
+            }],
+          };
+        }
+        splitQueryCalls += 1;
+        return splitPageFn(splitQueryCalls, q.cursor);
+      },
+    };
+  };
+
+  // 14a. Truncated page cap (`maxBoundaryPages: 2` reached while `cursor` is still present)
+  const capClient = makeMockPaginationClient((callIdx) => ({
+    items: [validBoundaryItem],
+    cursor: `cursor_page_${callIdx + 1}`,
+  }));
+  const capRes = await consumeHistoricalSeriesWithBackfill({
+    researchClient: capClient,
+    venue: 'binance',
+    symbol: 'BTCUSDT',
+    granularity: '1h',
+    rangeStartUtc: '2026-07-10T00:00:00.000Z',
+    rangeEndUtc: '2026-07-10T02:00:00.000Z',
+    asOf: T_REG,
+    stagingDir: '/tmp/monday-v3-never-created-page-cap',
+    maxBoundaryPages: 2,
+    offlineOnly: true,
+  });
+  assert.equal(capRes.ok, false);
+  assert.equal(capRes.errorCode, 'incomplete_boundary_projection_pagination');
+  assert.equal(capRes.httpRequestsSent, 0);
+  assert.equal(capRes.rawFileWritten, false);
+  assert.equal(capClient.getSplitQueryCalls(), 2);
+
+  // 14b. Cyclic/duplicate cursor (`c1` -> `c1`)
+  const cycleClient = makeMockPaginationClient(() => ({
+    items: [validBoundaryItem],
+    cursor: 'dup_cursor_c1',
+  }));
+  const cycleRes = await consumeHistoricalSeriesWithBackfill({
+    researchClient: cycleClient,
+    venue: 'binance',
+    symbol: 'BTCUSDT',
+    granularity: '1h',
+    rangeStartUtc: '2026-07-10T00:00:00.000Z',
+    rangeEndUtc: '2026-07-10T02:00:00.000Z',
+    asOf: T_REG,
+    stagingDir: '/tmp/monday-v3-never-created-cycle',
+    offlineOnly: true,
+  });
+  assert.equal(cycleRes.ok, false);
+  assert.equal(cycleRes.errorCode, 'incomplete_boundary_projection_pagination');
+  assert.equal(cycleRes.httpRequestsSent, 0);
+  assert.equal(cycleRes.rawFileWritten, false);
+  assert.equal(cycleClient.getSplitQueryCalls(), 2, 'Cyclic cursor must halt immediately on repeat');
+
+  // 14c. Malformed page responses (null, non-array items, non-string/empty cursor) & invalid maxBoundaryPages
+  for (const malformedPage of [
+    null,
+    'not-an-object',
+    { items: 'not-an-array' },
+    { items: null },
+    { items: [validBoundaryItem], cursor: 12345 },
+    { items: [validBoundaryItem], cursor: '   ' },
+  ]) {
+    const malClient = makeMockPaginationClient(() => malformedPage);
+    const malRes = await consumeHistoricalSeriesWithBackfill({
+      researchClient: malClient,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+      rangeStartUtc: '2026-07-10T00:00:00.000Z',
+      rangeEndUtc: '2026-07-10T02:00:00.000Z',
+      asOf: T_REG,
+      stagingDir: '/tmp/monday-v3-never-created-malformed',
+      offlineOnly: true,
+    });
+    assert.equal(malRes.ok, false);
+    assert.equal(malRes.errorCode, 'incomplete_boundary_projection_pagination');
+    assert.equal(malRes.httpRequestsSent, 0);
+    assert.equal(malRes.rawFileWritten, false);
+  }
+  const invalidMaxPagesRes = await consumeHistoricalSeriesWithBackfill({
+    researchClient: capClient,
+    venue: 'binance',
+    symbol: 'BTCUSDT',
+    granularity: '1h',
+    rangeStartUtc: '2026-07-10T00:00:00.000Z',
+    rangeEndUtc: '2026-07-10T02:00:00.000Z',
+    asOf: T_REG,
+    stagingDir: '/tmp/monday-v3-never-created-bad-maxpages',
+    maxBoundaryPages: 0,
+    offlineOnly: true,
+  });
+  assert.equal(invalidMaxPagesRes.ok, false);
+  assert.equal(invalidMaxPagesRes.errorCode, 'incomplete_boundary_projection_pagination');
+  assert.equal(invalidMaxPagesRes.httpRequestsSent, 0);
+
+  // 14d. Caller purgeGapSeconds / purgeMarginSeconds < 86400 rejected pre-flight with 0 HTTP requests
+  for (const badCallerOpt of [
+    { purgeGapSeconds: 0 },
+    { purgeGapSeconds: 3600 },
+    { purgeMarginSeconds: 0 },
+    { purgeMarginSeconds: 3600 },
+  ]) {
+    const floorRes = await consumeHistoricalSeriesWithBackfill({
+      researchClient: capClient,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+      rangeStartUtc: '2026-07-10T00:00:00.000Z',
+      rangeEndUtc: '2026-07-10T02:00:00.000Z',
+      asOf: T_REG,
+      stagingDir: '/tmp/monday-v3-never-created-bad-purge',
+      ...badCallerOpt,
+      offlineOnly: true,
+    });
+    assert.equal(floorRes.ok, false);
+    assert.equal(floorRes.errorCode, 'purge_margin_below_minimum_floor');
+    assert.equal(floorRes.httpRequestsSent, 0);
+    assert.equal(floorRes.rawFileWritten, false);
+  }
 });

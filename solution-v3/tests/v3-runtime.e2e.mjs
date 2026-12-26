@@ -2096,7 +2096,7 @@ test('MondayV3 AlphaPilot HistoricalDataSource & Offline-Deterministic Governed 
 
   const apBackups = mkdtempSync(join(tmpdir(), 'monday-v3-apilot-e2e-backups-'));
   const apTmpStage = mkdtempSync(join(tmpdir(), 'monday-v3-apilot-e2e-stage-'));
-  const apEnv = environment('monday-foundry-v3-apilot-e2e', 3490, { backups: apBackups });
+  const apEnv = environment(`monday-foundry-v3-apilot-e2e-${process.pid}`, 3490, { backups: apBackups });
 
   try {
     // Generate synthetic offline 2026-07 & 2026-05 Parquet fixtures strictly in /tmp (zero live network!)
@@ -2609,6 +2609,105 @@ pq.write_table(pa.Table.from_pylist(may_rows, schema=schema), ${JSON.stringify(f
       }),
       (err) => err.status === 409,
       'P1-R2-2 Live E2E: Quarantined historical snapshot digest H_QUAR must reject 409 even after later reactivation',
+    );
+
+    // 9e. Round-3 Fix #3 Live Docker Regressions: Non-downgradeable 24h (86,400s) purge floor across catalog registration, consumer pre-flight, & receipt guard!
+    await assert.rejects(
+      opClient.apply('RegisterHistoricalDataSource', {
+        ...regInput,
+        indexSha256: '5'.repeat(64),
+        changelogRevision: '2026-12-26-r5-bad-min-purge',
+        partitioningSpecJson: JSON.stringify({
+          ...JSON.parse(regInput.partitioningSpecJson),
+          minPurgeGapSeconds: 3600,
+        }),
+        knownAt: '2026-12-26T03:49:10.000Z',
+      }),
+      (err) => err.status === 409,
+      'Round-3 Fix #3 Live E2E: RegisterHistoricalDataSource with minPurgeGapSeconds < 86400 must fail closed (409)',
+    );
+    const lowCallerPurgeRes = await consumeHistoricalSeriesWithBackfill({
+      researchClient: resClient,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+      seriesKind: 'kline',
+      rangeStartUtc: '2026-05-10T00:00:00.000Z',
+      rangeEndUtc: '2026-05-10T02:00:00.000Z',
+      asOf: T_REACT,
+      stagingDir: join(apTmpStage, 'low-caller-purge-zero-http'),
+      purgeMarginSeconds: 3600,
+      offlineOnly: true,
+    });
+    assert.equal(lowCallerPurgeRes.ok, false);
+    assert.equal(lowCallerPurgeRes.errorCode, 'purge_margin_below_minimum_floor');
+    assert.equal(lowCallerPurgeRes.httpRequestsSent, 0);
+
+    // Register active ProtectedWindowBoundary with short purgeGapSeconds=0 starting 12h after 2026-03 end (2026-04-01T12:00:00Z):
+    // BOTH Python pre-download gate (0 HTTP) AND MondayV3 CanRecordHistoricalBackfillReceipt (HTTP 409) MUST enforce >= 86,400s (24h) floor and reject 2026-03!
+    const shortPurgeAprilBoundary = buildProtectedWindowBoundaryPayload({
+      boundaryId: 'gov:boundary:zzz-april1-noon-short-purge',
+      title: 'Short Purge Window 12h After March 2026 Partition End',
+      datasetFamily: boundaryPayload.actionInput.datasetFamily,
+      boundaryAuthorityProducer: 'independent-evaluator',
+      boundaryGeneratedAt: new Date(Date.now() - 10_000).toISOString(),
+      boundaryExpiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+      protectedWindows: [{
+        windowId: 'gov:split:april1-noon-short-purge-0s',
+        role: 'validation',
+        rangeFrom: '2026-04-01T12:00:00.000Z',
+        rangeTo: '2026-04-10T00:00:00.000Z',
+        purgeGapSeconds: 0,
+      }],
+    });
+    await evalClient.apply('RegisterProtectedWindowBoundary', shortPurgeAprilBoundary.actionInput);
+    const shortWinStage = join(apTmpStage, 'short-window-2026-03-zero-http');
+    const shortWinBlocked = await consumeHistoricalSeriesWithBackfill({
+      researchClient: resClient,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+      seriesKind: 'kline',
+      rangeStartUtc: '2026-03-10T00:00:00.000Z',
+      rangeEndUtc: '2026-03-10T02:00:00.000Z',
+      asOf: T_REACT,
+      stagingDir: shortWinStage,
+      offlineOnly: true,
+      useDiskPartitionCache: false,
+      recordedAt: '2026-12-26T03:49:20.000Z',
+    });
+    assert.equal(shortWinBlocked.ok, false, 'Round-3 Fix #3 Live E2E: Short boundary purgeGapSeconds=0 at +12h must still block 2026-03');
+    assert.equal(shortWinBlocked.errorCode, 'partition_overlaps_protected_window');
+    assert.equal(shortWinBlocked.httpRequestsSent, 0);
+    await assert.rejects(
+      resClient.apply('RecordHistoricalBackfillReceipt', {
+        ...histAsOfBf.ontologyReceiptInputs[0],
+        receiptId: 'gov:bf-rcpt:short-win-2026-03-blocked',
+        indexSha256: H4,
+        changelogRevision: '2026-12-26-r4-reactivated',
+        partitionPeriod: '2026-03',
+        partitionStartUtc: '2026-03-01T00:00:00.000Z',
+        partitionEndUtc: '2026-04-01T00:00:00.000Z',
+        gapStartUtc: '2026-03-10T00:00:00.000Z',
+        gapEndUtc: '2026-03-10T02:00:00.000Z',
+        sourceUri: 'https://data.alphapilot.tech/kline/1h/binance/2026-03.parquet',
+        purgeGapSeconds: 86400,
+        recordedAt: '2026-12-26T03:49:30.000Z',
+      }),
+      (err) => err.status === 409,
+      'Round-3 Fix #3 Live E2E: CanRecordHistoricalBackfillReceipt must enforce 24h floor on short-purge boundary window (409)',
+    );
+    await assert.rejects(
+      resClient.apply('RecordHistoricalBackfillReceipt', {
+        ...histAsOfBf.ontologyReceiptInputs[0],
+        receiptId: 'gov:bf-rcpt:downgraded-caller-purge-blocked',
+        indexSha256: H4,
+        changelogRevision: '2026-12-26-r4-reactivated',
+        purgeGapSeconds: 3600,
+        recordedAt: '2026-12-26T03:49:40.000Z',
+      }),
+      (err) => err.status === 409,
+      'Round-3 Fix #3 Live E2E: CanRecordHistoricalBackfillReceipt must reject caller purgeGapSeconds < 86400 (409)',
     );
 
     // Subcase 3: Deprecate at T_DEP -> asOf=T_REG remains active, while asOf=T_DEP returns deprecated!

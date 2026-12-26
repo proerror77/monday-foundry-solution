@@ -6,11 +6,14 @@ repo-path staging protection, and idempotent re-run invariance.
 from __future__ import annotations
 
 import datetime as dt
+import http.server
 import io
 import json
 import math
 import tempfile
+import threading
 import unittest
+import urllib.parse
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -18,10 +21,12 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from alphapilot_backfill import (
+    ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS,
     BOUNDARY_PROJECTION_VERSION,
     BackfillGateError,
     canonical_json,
     compute_partition_time_bounds,
+    default_https_fetcher,
     detect_gaps,
     run_on_demand_backfill,
     sha256_hex_bytes,
@@ -821,6 +826,252 @@ class TestAlphaPilotBackfill(unittest.TestCase):
         self.assertEqual(res["filledSlotCount"], 1)
         self.assertEqual(res["filledSlotTimestamps"], ["2026-07-10T08:00:00.000Z"])
         self.assertEqual(res["remainingGaps"], [])
+
+    def test_round3_fix2_http_redirects_301_302_303_307_308_refused_with_zero_target_hits(self) -> None:
+        """Coordinator Round-3 Fix #2: default_https_fetcher refuses ALL 301/302/303/307/308 redirects
+        before reading any body and sends ZERO requests to the redirect Location target."""
+        valid_parquet_bytes = build_parquet_bytes([
+            {
+                "datetime": dt.datetime(2026, 7, 10, 0, 0, 0),
+                "coin": "BTC",
+                "open": 58000.0,
+                "high": 58100.0,
+                "low": 57900.0,
+                "close": 58050.0,
+                "volume": 100.0,
+                "trade_count": 50,
+                "vwap": 58025.0,
+                "taker_buy_volume": 45.0,
+            }
+        ])
+        hit_counts: Dict[str, int] = {
+            "redirect_source": 0,
+            "redirect_target_mixed_2026": 0,
+            "redirect_target_sealed_2026_12": 0,
+            "direct_200_ok": 0,
+        }
+
+        class _RedirectTestHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                pass
+
+            def do_GET(self) -> None:  # noqa: N802
+                parsed = urllib.parse.urlsplit(self.path)
+                qs = urllib.parse.parse_qs(parsed.query)
+                if parsed.path == "/kline/1h/binance/2026-07.parquet":
+                    hit_counts["redirect_source"] += 1
+                    code = int(qs.get("code", ["302"])[0])
+                    target_kind = qs.get("target", ["mixed"])[0]
+                    target_path = (
+                        "/kline/1d/binance/2026.parquet"
+                        if target_kind == "mixed"
+                        else "/kline/1h/binance/2026-12.parquet"
+                    )
+                    self.send_response(code)
+                    self.send_header("Location", target_path)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    body = b"POISON_REDIRECT_BODY_MUST_NEVER_BE_STAGED"
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if parsed.path == "/kline/1d/binance/2026.parquet":
+                    hit_counts["redirect_target_mixed_2026"] += 1
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(valid_parquet_bytes)))
+                    self.end_headers()
+                    self.wfile.write(valid_parquet_bytes)
+                    return
+                if parsed.path == "/kline/1h/binance/2026-12.parquet":
+                    hit_counts["redirect_target_sealed_2026_12"] += 1
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(valid_parquet_bytes)))
+                    self.end_headers()
+                    self.wfile.write(valid_parquet_bytes)
+                    return
+                if parsed.path == "/kline/1h/binance/2026-07-ok.parquet":
+                    hit_counts["direct_200_ok"] += 1
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Content-Length", str(len(valid_parquet_bytes)))
+                    self.end_headers()
+                    self.wfile.write(valid_parquet_bytes)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _RedirectTestHandler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            # Production default_https_fetcher strictly rejects plain http:// even on 127.0.0.1
+            with self.assertRaises(BackfillGateError) as https_ctx:
+                default_https_fetcher(f"http://127.0.0.1:{port}/kline/1h/binance/2026-07-ok.parquet")
+            self.assertEqual(https_ctx.exception.code, "https_required")
+            self.assertEqual(hit_counts["direct_200_ok"], 0)
+
+            for idx, (code, target_kind) in enumerate([
+                (301, "mixed"),
+                (302, "mixed"),
+                (302, "sealed"),
+                (303, "mixed"),
+                (307, "sealed"),
+                (308, "mixed"),
+            ]):
+                redir_stage = self.staging_dir / f"redir_{code}_{idx}"
+                res = run_on_demand_backfill(
+                    authoritative_rows=[],
+                    catalog_source=self.catalog,
+                    boundary_projection=self.boundary,
+                    venue="binance",
+                    symbol="BTCUSDT",
+                    granularity="1h",
+                    range_start_utc="2026-07-10T00:00:00.000Z",
+                    range_end_utc="2026-07-10T01:00:00.000Z",
+                    staging_dir=redir_stage,
+                    http_fetcher=lambda _u, c=code, tk=target_kind: default_https_fetcher(
+                        f"http://127.0.0.1:{port}/kline/1h/binance/2026-07.parquet?code={c}&target={tk}",
+                        _allow_loopback_http_for_testing=True,
+                    ),
+                    now_ms=self.now_ms,
+                )
+                self.assertFalse(res["ok"])
+                self.assertEqual(res["errorCode"], "http_redirect_refused")
+                self.assertEqual(res["errorDetails"]["status"], code)
+                self.assertEqual(hit_counts["redirect_target_mixed_2026"], 0)
+                self.assertEqual(hit_counts["redirect_target_sealed_2026_12"], 0)
+                staged_files = list(redir_stage.rglob("*.parquet")) + list(redir_stage.rglob("*.jsonl"))
+                self.assertEqual(staged_files, [], "Zero Parquet or staged JSONL bytes may be written on redirect")
+
+            # Positive control: non-redirected 200 OK partition succeeds cleanly
+            ok_bytes = default_https_fetcher(
+                f"http://127.0.0.1:{port}/kline/1h/binance/2026-07-ok.parquet",
+                _allow_loopback_http_for_testing=True,
+            )
+            self.assertEqual(ok_bytes, valid_parquet_bytes)
+            self.assertEqual(hit_counts["direct_200_ok"], 1)
+            self.assertEqual(hit_counts["redirect_target_mixed_2026"], 0)
+            self.assertEqual(hit_counts["redirect_target_sealed_2026_12"], 0)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_round3_fix3_non_downgradeable_24h_purge_floor_caller_and_short_window(self) -> None:
+        """Coordinator Round-3 Fix #3: 24h (86,400s) purge floor cannot be downgraded by caller args
+        (<86400/None/invalid) OR by short window.purgeGapSeconds (0 or 3600) in ProtectedWindowBoundary."""
+        self.assertEqual(ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS, 86400)
+        fetcher_calls = 0
+
+        def counting_fetcher(_url: str) -> bytes:
+            nonlocal fetcher_calls
+            fetcher_calls += 1
+            return b""
+
+        # 1. Caller attempts to downgrade purge_gap_seconds or purge_margin_seconds (< 86400 or invalid)
+        for bad_purge in (0, 3600, 28800, 86399, -1, None, False, float("nan")):
+            res_gap = run_on_demand_backfill(
+                authoritative_rows=[],
+                catalog_source=self.catalog,
+                boundary_projection=self.boundary,
+                venue="binance",
+                symbol="BTCUSDT",
+                granularity="1h",
+                range_start_utc="2026-07-10T00:00:00.000Z",
+                range_end_utc="2026-07-10T02:00:00.000Z",
+                staging_dir=self.staging_dir / "bad_caller_purge",
+                purge_gap_seconds=bad_purge,
+                http_fetcher=counting_fetcher,
+                now_ms=self.now_ms,
+            )
+            self.assertFalse(res_gap["ok"])
+            self.assertEqual(res_gap["errorCode"], "purge_margin_below_minimum_floor")
+            self.assertEqual(res_gap["httpRequestsSent"], 0)
+
+            res_margin = run_on_demand_backfill(
+                authoritative_rows=[],
+                catalog_source=self.catalog,
+                boundary_projection=self.boundary,
+                venue="binance",
+                symbol="BTCUSDT",
+                granularity="1h",
+                range_start_utc="2026-07-10T00:00:00.000Z",
+                range_end_utc="2026-07-10T02:00:00.000Z",
+                staging_dir=self.staging_dir / "bad_caller_margin",
+                purge_margin_seconds=bad_purge,
+                http_fetcher=counting_fetcher,
+                now_ms=self.now_ms,
+            )
+            self.assertFalse(res_margin["ok"])
+            self.assertEqual(res_margin["errorCode"], "purge_margin_below_minimum_floor")
+            self.assertEqual(res_margin["httpRequestsSent"], 0)
+
+        self.assertEqual(fetcher_calls, 0)
+
+        # 2. Boundary window configured with purgeGapSeconds = 0 or 3600 starting 12h after 2026-07 end (2026-08-01T12:00:00Z)
+        for short_win_purge in (0, 3600):
+            short_boundary = make_test_boundary_projection(
+                protected_windows=[
+                    {
+                        "windowId": f"src:split:aug1-noon-short-{short_win_purge}",
+                        "role": "validation",
+                        "rangeFrom": "2026-08-01T12:00:00.000Z",
+                        "rangeTo": "2026-08-15T00:00:00.000Z",
+                        "purgeGapSeconds": short_win_purge,
+                    }
+                ]
+            )
+            res_short = run_on_demand_backfill(
+                authoritative_rows=[],
+                catalog_source=self.catalog,
+                boundary_projection=short_boundary,
+                venue="binance",
+                symbol="BTCUSDT",
+                granularity="1h",
+                range_start_utc="2026-07-10T00:00:00.000Z",
+                range_end_utc="2026-07-10T02:00:00.000Z",
+                staging_dir=self.staging_dir / f"short_win_{short_win_purge}",
+                http_fetcher=counting_fetcher,
+                now_ms=self.now_ms,
+            )
+            self.assertFalse(res_short["ok"])
+            self.assertEqual(res_short["errorCode"], "partition_overlaps_protected_window")
+            self.assertEqual(res_short["httpRequestsSent"], 0)
+
+        self.assertEqual(fetcher_calls, 0)
+
+        # 3. Positive monthly partition check: 2026-07 (>=24h clear of 2026-09-01 protected window) succeeds cleanly!
+        july_ok_bytes = build_parquet_bytes([
+            {
+                "datetime": dt.datetime(2026, 7, 10, 0, 0, 0),
+                "coin": "BTC",
+                "open": 58000.0,
+                "high": 58100.0,
+                "low": 57900.0,
+                "close": 58050.0,
+                "volume": 100.0,
+                "trade_count": 50,
+                "vwap": 58025.0,
+                "taker_buy_volume": 45.0,
+            }
+        ])
+        res_ok = run_on_demand_backfill(
+            authoritative_rows=[],
+            catalog_source=self.catalog,
+            boundary_projection=self.boundary,
+            venue="binance",
+            symbol="BTCUSDT",
+            granularity="1h",
+            range_start_utc="2026-07-10T00:00:00.000Z",
+            range_end_utc="2026-07-10T01:00:00.000Z",
+            staging_dir=self.staging_dir / "july_positive_24h_clear",
+            http_fetcher=lambda _u: july_ok_bytes,
+            now_ms=self.now_ms,
+        )
+        self.assertTrue(res_ok["ok"])
+        self.assertEqual(res_ok["httpRequestsSent"], 1)
+        self.assertEqual(res_ok["filledSlotCount"], 1)
+        self.assertEqual(res_ok["conflictCount"], 0)
 
 
 if __name__ == "__main__":

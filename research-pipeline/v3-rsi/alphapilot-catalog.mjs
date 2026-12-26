@@ -28,9 +28,10 @@ export const ALPHAPILOT_DATASET_FAMILY = 'monday.alphapilot_historical.v1';
 export const ALPHAPILOT_OFFICIAL_INDEX_URL = 'https://data.alphapilot.tech/index.json';
 export const ALPHAPILOT_OFFICIAL_DOCS_URL = 'https://www.alphapilot.tech/data';
 export const ALPHAPILOT_OFFICIAL_REPO_URL = 'https://github.com/AlphaPilotHQ/apilot';
-export const ALPHAPILOT_AUDITED_INDEX_SHA256 = '5991489c048134c8f8a2f8299f2fdbc3f0d3cdfba23bf085e009e59deaa59367';
+export const ALPHAPILOT_AUDITED_INDEX_SHA256 = '3ddc237347a5dc2c3e5188e085381ec12be78ff0d8f65fd8e2d8a3dd91278d9d';
 export const ALPHAPILOT_AUDITED_CHANGELOG_REVISION = '2026-12-26';
-export const ALPHAPILOT_DEFAULT_PURGE_GAP_SECONDS = 86_400; // >= 24h strict purge margin before 2026-09-01T00:00:00Z
+export const ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS = 86_400; // Non-downgradeable 24h (86,400s) purge isolation floor
+export const ALPHAPILOT_DEFAULT_PURGE_GAP_SECONDS = ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS;
 
 /**
  * Full live MondayV3 protected windows covering Sep/Oct/Nov/Dec 2026 (earliest 2026-09-01T00:00:00.000Z)
@@ -418,7 +419,8 @@ export function buildAlphaPilotHistoricalSourceRegistration({
     yearBoundsRule: '[YYYY-01-01T00:00:00.000Z, (YYYY+1)-01-01T00:00:00.000Z)',
     forbidMixedProtectedBundle: true,
     crossMarketSubstitutionAllowed: false,
-    minimumProtectedPurgeGapSeconds: ALPHAPILOT_DEFAULT_PURGE_GAP_SECONDS,
+    minPurgeGapSeconds: ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS,
+    minimumProtectedPurgeGapSeconds: ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS,
   };
 
   const maxSeriesCovEnd = seriesDefinitions
@@ -482,7 +484,9 @@ export async function consumeHistoricalSeriesWithBackfill({
   asOf,
   authoritativeRows = [],
   stagingDir,
-  purgeGapSeconds = ALPHAPILOT_DEFAULT_PURGE_GAP_SECONDS,
+  purgeGapSeconds = ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS,
+  purgeMarginSeconds = undefined,
+  maxBoundaryPages = 1000,
   expectedStepHours = null,
   settlementIntervalHours = null,
   simulatedGap = false,
@@ -491,6 +495,35 @@ export async function consumeHistoricalSeriesWithBackfill({
   useDiskPartitionCache = false,
   recordedAt = null,
 }) {
+  // 0. Pre-flight fail-closed validation of non-downgradeable 24h purge floor & pagination cap (0 HTTP / 0 Python calls!)
+  if (typeof maxBoundaryPages !== 'number' || !Number.isSafeInteger(maxBoundaryPages) || maxBoundaryPages < 1) {
+    return {
+      ok: false,
+      errorCode: 'incomplete_boundary_projection_pagination',
+      errorDetails: { reason: 'invalid_max_boundary_pages', maxBoundaryPages },
+      httpRequestsSent: 0,
+      requestedUrls: [],
+      rawFileWritten: false,
+    };
+  }
+  const purgeCandidates = purgeMarginSeconds !== undefined ? [purgeGapSeconds, purgeMarginSeconds] : [purgeGapSeconds];
+  for (const candPurge of purgeCandidates) {
+    if (typeof candPurge !== 'number' || !Number.isSafeInteger(candPurge) || candPurge < ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS) {
+      return {
+        ok: false,
+        errorCode: 'purge_margin_below_minimum_floor',
+        errorDetails: {
+          requestedPurgeSeconds: candPurge,
+          minimumRequiredPurgeSeconds: ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS,
+        },
+        httpRequestsSent: 0,
+        requestedUrls: [],
+        rawFileWritten: false,
+      };
+    }
+  }
+  const effectivePurgeGapSeconds = Math.max(...purgeCandidates);
+
   // 1. Discover registered ACTIVE AlphaPilot capabilities & caveats via MondayV3 QueryHistoricalDataSources
   const catalogResp = await researchClient.call('QueryHistoricalDataSources', {
     asOf,
@@ -570,18 +603,69 @@ export async function consumeHistoricalSeriesWithBackfill({
     ],
   };
   const allBoundaryRows = [];
+  const seenBoundaryCursors = new Set();
   let splitCursor;
-  for (let page = 0; page < 1000; page += 1) {
+  let paginationComplete = false;
+  for (let page = 0; page < maxBoundaryPages; page += 1) {
     const splitPage = await researchClient.query({
       type: 'ValidationSplit',
       where: { role: 'boundary_projection', datasetFamily: catalogSource.datasetFamily },
       filter: unmarkedFilter,
       limit: 100,
-      ...(splitCursor ? { cursor: splitCursor } : {}),
+      ...(splitCursor !== undefined ? { cursor: splitCursor } : {}),
     });
-    if (Array.isArray(splitPage?.items)) allBoundaryRows.push(...splitPage.items);
-    splitCursor = splitPage?.cursor;
-    if (!splitCursor) break;
+    if (!splitPage || typeof splitPage !== 'object' || Array.isArray(splitPage) || !Array.isArray(splitPage.items)) {
+      return {
+        ok: false,
+        errorCode: 'incomplete_boundary_projection_pagination',
+        errorDetails: { reason: 'malformed_boundary_page_response', page },
+        httpRequestsSent: 0,
+        requestedUrls: [],
+        rawFileWritten: false,
+        catalogQuery: catalogResp,
+      };
+    }
+    allBoundaryRows.push(...splitPage.items);
+    const nextCursor = splitPage.cursor !== undefined ? splitPage.cursor : splitPage.nextCursor;
+    if (nextCursor === undefined || nextCursor === null) {
+      paginationComplete = true;
+      break;
+    }
+    if (typeof nextCursor !== 'string' || nextCursor.trim().length === 0) {
+      return {
+        ok: false,
+        errorCode: 'incomplete_boundary_projection_pagination',
+        errorDetails: { reason: 'invalid_boundary_cursor_type', page },
+        httpRequestsSent: 0,
+        requestedUrls: [],
+        rawFileWritten: false,
+        catalogQuery: catalogResp,
+      };
+    }
+    if (seenBoundaryCursors.has(nextCursor)) {
+      return {
+        ok: false,
+        errorCode: 'incomplete_boundary_projection_pagination',
+        errorDetails: { reason: 'cyclic_boundary_cursor', page, cursor: nextCursor },
+        httpRequestsSent: 0,
+        requestedUrls: [],
+        rawFileWritten: false,
+        catalogQuery: catalogResp,
+      };
+    }
+    seenBoundaryCursors.add(nextCursor);
+    splitCursor = nextCursor;
+  }
+  if (!paginationComplete) {
+    return {
+      ok: false,
+      errorCode: 'incomplete_boundary_projection_pagination',
+      errorDetails: { reason: 'boundary_page_cap_reached_with_next_cursor', maxBoundaryPages },
+      httpRequestsSent: 0,
+      requestedUrls: [],
+      rawFileWritten: false,
+      catalogQuery: catalogResp,
+    };
   }
   if (allBoundaryRows.length === 0) {
     return {
@@ -589,6 +673,7 @@ export async function consumeHistoricalSeriesWithBackfill({
       errorCode: 'missing_boundary_projection',
       httpRequestsSent: 0,
       requestedUrls: [],
+      rawFileWritten: false,
       catalogQuery: catalogResp,
     };
   }
@@ -599,6 +684,7 @@ export async function consumeHistoricalSeriesWithBackfill({
       errorCode: jsBoundaryVerdict.reason ?? 'invalid_boundary_projection',
       httpRequestsSent: 0,
       requestedUrls: [],
+      rawFileWritten: false,
       catalogQuery: catalogResp,
     };
   }
@@ -622,7 +708,7 @@ export async function consumeHistoricalSeriesWithBackfill({
       rangeStartUtc,
       rangeEndUtc,
       stagingDir,
-      purgeGapSeconds,
+      purgeGapSeconds: effectivePurgeGapSeconds,
       ...(effStepHours !== null ? { expectedStepHours: effStepHours } : {}),
       simulatedGap,
       ...(localFixtureUriMap ? { localFixtureUriMap } : {}),

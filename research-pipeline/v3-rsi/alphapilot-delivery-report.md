@@ -7,7 +7,7 @@
 - **Merge & Isolation Proof:** Cleanly merged `origin/main @ 74a4bcc828783828c45742e7006460b67a7caeaa` preserving 100% of NBA shock (`InspectPreGameShockOpportunities`, `research-pipeline/paper_engine/nba_shock_oag_sync.mjs` per-type `RelateV3DomainRecords`, `scripts/sync-nba-shock-oag.mjs`, `tests/nba-shock-oag-sync.test.mjs`), 100% of `MondayV3 3.11.0` P0–P2 (`Factor`, `FactorVersion`, all P0/P1/P2 handlers/guards/queries/tests), and 100% of AlphaPilot (`HistoricalDataSource`, all Round-1 & Round-2 fixes) with `0` remaining conflicts (`git merge-tree --write-tree origin/main HEAD` exits `0`). Zero raw downloaded market files (`.parquet`, `.csv`, `.zip`, `.npz`, `.gz`, `.pt`) or `__pycache__` committed to git.
 - **Rebuilt `MondayV3 3.11.0` Package Digests & Counts (`solution-v3/package/manifest.json`):**
   - `definitionDigest`: `10c20b193942d68c6bb24a612d17a4b90d41de8fcb5c4539ad3b47ffd77b2241`
-  - `implementation.mjs` SHA-256: `b24d3e153ce4f3605562ad925b907d6219960659f79ae1207ada81964405381f` (`0` external imports, `0` external network/file I/O, `0` unbounded relations)
+  - `implementation.mjs` SHA-256: `13e941d6456957d9fa491b4565eaa05742d1ad3d410b25538bb9d31dfc808a5e` (`0` external imports, `0` external network/file I/O, `0` unbounded relations)
   - Counts: `37` `objectTypes`, `87` bounded `linkTypes`, `115` `functionTypes` (including both `InspectPreGameShockOpportunities` and `QueryHistoricalDataSources`), `46` `actionTypes`, `31` `objectViews`
 
 ---
@@ -18,7 +18,7 @@ All primary sources were fetched and audited read-only into `/tmp` (outside git)
 
 | Primary Source | Exact URL | Audited Fact |
 | --- | --- | --- |
-| Official Index | `https://data.alphapilot.tech/index.json` | Fetched `2026-12-26T14:22:24.278Z`; `3,988,291` bytes; SHA-256 `5991489c048134c8f8a2f8299f2fdbc3f0d3cdfba23bf085e009e59deaa59367` |
+| Official Index | `https://data.alphapilot.tech/index.json` | Fetched `2026-12-26T15:16:48.934Z`; `3,988,291` bytes; SHA-256 `3ddc237347a5dc2c3e5188e085381ec12be78ff0d8f65fd8e2d8a3dd91278d9d` |
 | Official Data Page | `https://www.alphapilot.tech/data` | Documents CDN static Parquet distribution (`https://data.alphapilot.tech/{series_or_table}/{period}.parquet`) |
 | Official Repository | `https://github.com/AlphaPilotHQ/apilot` | License: **`Apache-2.0`** (`LICENSE`); audited `DATA_KNOWN_ISSUES.zh-CN.md`, `DATA_CHANGELOG.md` (latest revision `2026-12-26`), `SOURCE_ERRORS.zh-CN.md`, and `docs/reference.md` |
 
@@ -84,7 +84,7 @@ Full machine-readable proof artifact: `research-pipeline/v3-rsi/alphapilot-real-
 - **Selected Real Partition:** `kline/1h/binance` period **`2026-07`** (`[2026-07-01T00:00:00.000Z, 2026-08-01T00:00:00.000Z)` — full **31-day margin** prior to earliest Monday protected window `2026-09-01T00:00:00.000Z`).
 - **`sourceUri`:** `https://data.alphapilot.tech/kline/1h/binance/2026-07.parquet` (`13,731,013` bytes)
 - **`partitionSha256`:** `3c082ee435e89fc293d5f4a48759f9877cb87162c2b0b857363adaa4674b864b`
-- **`indexSha256` / `changelogRevision`:** `5991489c048134c8f8a2f8299f2fdbc3f0d3cdfba23bf085e009e59deaa59367` / `2026-12-26`
+- **`indexSha256` / `changelogRevision`:** `3ddc237347a5dc2c3e5188e085381ec12be78ff0d8f65fd8e2d8a3dd91278d9d` / `2026-12-26`
 - **Simulated Gap & Authoritative Conflict Setup (`simulatedGap: true`):**
   - Slice `[2026-07-10T00:00:00.000Z, 2026-07-11T00:00:00.000Z)` (`BTCUSDT`, `1h`, 24 expected slots) seeded from real July 2026 bars with **8 bars removed** (`[2026-07-10T06:00:00.000Z .. 2026-07-10T14:00:00.000Z)`) and **1 authoritative anchor bar** at `2026-07-10T02:00:00.000Z` shifted by `+0.50 USDT` (`63935.5` vs upstream `63935.0`).
 - **Before Backfill:** `presentAuthoritativeSlots = 16`, `missingSlotCount = 8`, `detectedGaps = [{ startUtc: "2026-07-10T06:00:00.000Z", endUtc: "2026-07-10T14:00:00.000Z", missingSlots: 8 }]`.
@@ -92,7 +92,7 @@ Full machine-readable proof artifact: `research-pipeline/v3-rsi/alphapilot-real-
   - `httpRequestsSent = 1`, `filledSlotCount = 8`, `mergedSeriesLength = 24`, `remainingGaps = []`, `quarantinedAnomalyCount = 0`.
   - **Authoritative Conflict Preserved Untouched:** `conflictCount = 1`, `preservedAuthoritativeCount = 1`; bar `2026-07-10T02:00:00.000Z` kept `close = 63935.5` (upstream `63935.0` logged as conflict and never overwritten).
   - **`stagedOutputSha256`:** `9766bf716632df72ccbaf03901034c5eb1d93f3b52c412a38f70d44f3e0be715`
-  - **`MondayV3` Provenance Receipt ID:** `gov:bf-rcpt:alphapilot:binance:btc:1h:2026-07:4d46afbe2961` (`receiptDigest: c7066e475dcfec97528e9a36341831442f9bf5c4ccb403b70bd998c933be9b11`, ontology revision = `2`).
+  - **`MondayV3` Provenance Receipt ID:** `gov:bf-rcpt:alphapilot:binance:btc:1h:2026-07:4d46afbe2961` (`receiptDigest: e0fd73f9696767763a83489cdb404523c53ba4cdfc6de597ac5d1b1ed6cf23c2`, ontology revision = `2`).
 - **Idempotent Re-Run (Run #2 & Already-Filled No-Op Run #3):**
   - Run #2 with identical simulated gap + warm `/tmp` staging cache: `httpRequestsSent = 0`, identical `stagedOutputSha256`, zero duplicate rows, **zero ontology revision drift (`revision: 2 -> 2`)**.
   - Run #3 against the already-filled 24-bar series: `detectedGaps = []`, `httpRequestsSent = 0`, `noop = true`.
@@ -117,10 +117,10 @@ All automated checks run 100% offline-deterministically without live external in
 
 | Suite | Command | Exact Verified Output |
 | --- | --- | --- |
-| Package Build & Stale Check | `npm run build && npm run build -- --check` | Exit `0` (`0` stale artifacts; `definitionDigest: 10c20b193942d68c6bb24a612d17a4b90d41de8fcb5c4539ad3b47ffd77b2241`, `implementation.mjs` SHA-256 `b24d3e153ce4f3605562ad925b907d6219960659f79ae1207ada81964405381f`, `37` `objectTypes`, `87` `linkTypes`, `115` `functionTypes`, `46` `actionTypes`, `31` `objectViews`, `0` external imports / `0` external I/O) |
+| Package Build & Stale Check | `npm run build && npm run build -- --check` | Exit `0` (`0` stale artifacts; `definitionDigest: 10c20b193942d68c6bb24a612d17a4b90d41de8fcb5c4539ad3b47ffd77b2241`, `implementation.mjs` SHA-256 `13e941d6456957d9fa491b4565eaa05742d1ad3d410b25538bb9d31dfc808a5e`, `37` `objectTypes`, `87` `linkTypes`, `115` `functionTypes`, `46` `actionTypes`, `31` `objectViews`, `0` external imports / `0` external I/O) |
 | Full Node Unit Suite | `PYTHONDONTWRITEBYTECODE=1 npm test` | Exit `0` (`tests 508, pass 505, skipped 3, fail 0`) |
 | NBA Shock OAG Non-Regression | `PYTHONDONTWRITEBYTECODE=1 node --test tests/nba-shock-oag-sync.test.mjs` | Exit `0` (`tests 2, pass 2, fail 0`) |
-| Offline Python Unit Suite | `PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s research-pipeline/v3-rsi -p 'test_*.py' -v` | Exit `0` (`Ran 40 tests in 26.669s — OK`, `0` `__pycache__`) |
+| Offline Python Unit Suite | `PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s research-pipeline/v3-rsi -p 'test_*.py' -v` | Exit `0` (`Ran 42 tests — OK`, `0` `__pycache__`) |
 | Funding Restatement Dry-Run | `node research-pipeline/v3-rsi/restate_funding_v35_reports.mjs --dry-run` | Exit `0` |
 | Isolated Docker `MondayV3` E2E | `PYTHONDONTWRITEBYTECODE=1 node --test solution-v3/tests/v3-runtime.e2e.mjs` | Exit `0` (`tests 9, pass 9, fail 0`) |
 | Live Real `2026-07` Partition Proof | `PYTHONDONTWRITEBYTECODE=1 node research-pipeline/v3-rsi/alphapilot-real-backfill-driver.mjs` | Exit `0` (wrote `research-pipeline/v3-rsi/alphapilot-real-backfill-proof.json` with complete official `symbols` in `proposedPostRolloutRegistration`, `/tmp` raw Parquet & throwaway Compose stack cleaned up) |
@@ -186,6 +186,16 @@ Merged `origin/main @ 74a4bcc828783828c45742e7006460b67a7caeaa` (PRs #153 `f0f9e
 | --- | --- | --- |
 | `solution-v3/handlers/queries.mjs` | Conflict (`UU`) | Additive tail merge: retained full `QueryHistoricalDataSources` handler (including Round-1 & Round-2 RBAC, PIT `catalogHistoryJson` reconstruction, and receipt symbol canonicalization) followed by full `InspectPreGameShockOpportunities` handler from `origin/main`. |
 | `solution-v3/ontology/agents.mjs` | Conflict (`UU`) | Additive `ResearchAgent.functions` merge: retained both `'InspectPreGameShockOpportunities'` (plus its instruction and `MarketIntelligenceAgent` / `IndependentEvaluatorAgent` bindings) and `'QueryHistoricalDataSources'`. |
-| `solution-v3/package/implementation.mjs`, `manifest.json`, `mondayv3.package.json` | Generated (`UU`) | Regenerated deterministically from merged `solution-v3/` (`3.11.0`) sources via `npm run build && npm run build -- --check` (`definitionDigest: 10c20b193942d68c6bb24a612d17a4b90d41de8fcb5c4539ad3b47ffd77b2241`, `implementation.mjs` SHA-256 `b24d3e153ce4f3605562ad925b907d6219960659f79ae1207ada81964405381f`, `115` `functionTypes`). |
+| `solution-v3/package/implementation.mjs`, `manifest.json`, `mondayv3.package.json` | Generated (`UU`) | Regenerated deterministically from merged `solution-v3/` (`3.11.0`) sources via `npm run build && npm run build -- --check` (`definitionDigest: 10c20b193942d68c6bb24a612d17a4b90d41de8fcb5c4539ad3b47ffd77b2241`, `implementation.mjs` SHA-256 `13e941d6456957d9fa491b4565eaa05742d1ad3d410b25538bb9d31dfc808a5e`, `115` `functionTypes`). |
 | `solution-v3/ontology/index.mjs`, `solution-v3/integrations/operations-config.mjs`, `solution-v3/integrations/venue-api-watch.mjs`, `solution-v3/tests/apollo-v3.test.mjs`, `solution-v3/tests/v3-runtime.e2e.mjs` | Auto-merged (`M`, PR #156) | Verified `3.10.0` -> `3.11.0` version bump merged cleanly with zero source conflicts. |
 | `solution-v3/ontology/functions.mjs`, `solution-v3/tests/ontology-v3.test.mjs`, `package.json` | Auto-merged (`M`) | Manually inspected line-by-line: confirmed both `QueryHistoricalDataSources` and `InspectPreGameShockOpportunities` schemas, tests, and `sync:nba-shock-oag` script are preserved intact alongside `research-pipeline/paper_engine/nba_shock_oag_sync.mjs` (#155 per-type `RelateV3DomainRecords`), `scripts/sync-nba-shock-oag.mjs`, and `tests/nba-shock-oag-sync.test.mjs`. |
+
+---
+
+## 11. Round-3 Coordinator Review Remediation Summary (`3` Security Hardening Fixes)
+
+| Finding | Fix Summary | Executable Regression Coverage |
+| --- | --- | --- |
+| **Fix #1: Fail-Closed Boundary Pagination** | Added configurable `maxBoundaryPages` (default `1000`, positive integer) and strict pagination completeness/cursor validation in `consumeHistoricalSeriesWithBackfill`, failing closed before spawning Python (`errorCode: 'incomplete_boundary_projection_pagination'`, `httpRequestsSent: 0`, `rawFileWritten: false`) on null/malformed pages, non-array `items`, non-string/empty `nextCursor`, repeated/cyclic cursors, or `maxBoundaryPages` exhaustion while `nextCursor` remains set. | Unit (`handlers-and-runtime-v3.test.mjs` step 14a–14c): truncated page cap (`maxBoundaryPages: 2`), cyclic cursor (`c1 -> c1`), malformed non-array/null pages, and invalid `maxBoundaryPages: 0` all fail closed with `httpRequestsSent === 0`. |
+| **Fix #2: Zero-Redirect HTTPS Fetcher** | Replaced default `urlopen` in `alphapilot_backfill.py:default_https_fetcher` with `urllib.request.build_opener(_NoRedirectHandler())`, refusing all `301`/`302`/`303`/`307`/`308` redirects BEFORE issuing any request to `Location` and BEFORE reading any body (`BackfillGateError("http_redirect_refused")`), and verifying `200 <= status < 300` + exact URL match. | Python (`test_round3_fix2_http_redirects_301_302_303_307_308_refused_with_zero_target_hits`): local ephemeral `http.server` testing `301`/`302`/`303`/`307`/`308` redirects to mixed `2026.parquet` and sealed `2026-12.parquet` confirms `http_redirect_refused`, `0` target hits, and `0` staged bytes. |
+| **Fix #3: Non-Downgradeable `24h` (`86,400s`) Purge Floor** | Enforced immutable `ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS = 86400` across `alphapilot_backfill.py`, `alphapilot-catalog.mjs`, `guards.mjs`, and `edits.mjs`: rejects caller `purge_gap_seconds` / `purge_margin_seconds` `< 86400` (`purge_margin_below_minimum_floor`, `0` HTTP; `409` in `CanRecordHistoricalBackfillReceipt`), requires `minPurgeGapSeconds >= 86400` in `CanRegisterHistoricalDataSource`, and floors every `ProtectedWindowBoundary` window's purge buffer to `max(86400, window.purgeGapSeconds)` in both Python and `CanRecordHistoricalBackfillReceipt`. | Python (`test_round3_fix3_*`), Unit (`handlers-and-runtime-v3.test.mjs` steps 13 & 14d), & Live Docker (`v3-runtime.e2e.mjs` step 9e): caller `< 86400` rejected (`0` HTTP / `409`); boundary window with `purgeGapSeconds: 0` or `3600` at `+12h` rejects partition (`0` HTTP / `409`); compliant `>= 24h` clear partition succeeds (`200`). |

@@ -3064,11 +3064,13 @@ const ALLOWED_SERIES_KEYS_GUARD = new Set([
 ]);
 const ALLOWED_PARTITION_SPEC_KEYS_GUARD = new Set([
   'partitionedUrlTemplate', 'unpartitionedUrlTemplate', 'monthBoundsRule', 'yearBoundsRule',
-  'forbidMixedProtectedBundle', 'crossMarketSubstitutionAllowed', 'minimumProtectedPurgeGapSeconds',
+  'forbidMixedProtectedBundle', 'crossMarketSubstitutionAllowed',
+  'minPurgeGapSeconds', 'minimumProtectedPurgeGapSeconds',
 ]);
 const ALLOWED_KNOWN_ISSUE_KEYS_GUARD = new Set([
   'issueId', 'scope', 'severity', 'summary', 'caveatRule',
 ]);
+const ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS = 86400;
 const MAX_BACKFILL_RECEIPTS_GUARD = 64;
 const MAX_CATALOG_HISTORY_SNAPSHOTS_GUARD = 32;
 const MAX_CATALOG_HISTORY_JSON_CHARS_GUARD = 1048576;
@@ -4181,11 +4183,19 @@ function createGuards({ machineryTransitions = {} } = {}) {
           || httpsOriginOfGuard(parsedPartSpec.unpartitionedUrlTemplate.replace(/\{[a-zA-Z0-9_]+\}/g, 'x')) !== indexOrigin)) {
         return false;
       }
-      if (parsedPartSpec.minimumProtectedPurgeGapSeconds !== undefined
-        && (typeof parsedPartSpec.minimumProtectedPurgeGapSeconds !== 'number'
-          || !Number.isSafeInteger(parsedPartSpec.minimumProtectedPurgeGapSeconds)
-          || parsedPartSpec.minimumProtectedPurgeGapSeconds < 0)) {
-        return false;
+      const hasMinPurgeKey = parsedPartSpec.minPurgeGapSeconds !== undefined;
+      const hasLegacyMinPurgeKey = parsedPartSpec.minimumProtectedPurgeGapSeconds !== undefined;
+      if (!hasMinPurgeKey && !hasLegacyMinPurgeKey) return false;
+      for (const purgeKey of ['minPurgeGapSeconds', 'minimumProtectedPurgeGapSeconds']) {
+        if (parsedPartSpec[purgeKey] !== undefined) {
+          if (
+            typeof parsedPartSpec[purgeKey] !== 'number'
+            || !Number.isSafeInteger(parsedPartSpec[purgeKey])
+            || parsedPartSpec[purgeKey] < ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS
+          ) {
+            return false;
+          }
+        }
       }
 
       if (!Array.isArray(parsedIssues) || parsedIssues.length === 0 || parsedIssues.length > 128) return false;
@@ -4486,6 +4496,18 @@ function createGuards({ machineryTransitions = {} } = {}) {
         });
       }
 
+      // 5a. Non-downgradeable 24h (86,400s) purge floor on RecordHistoricalBackfillReceipt
+      if (purgeGapSeconds !== undefined) {
+        if (
+          typeof purgeGapSeconds !== 'number'
+          || !Number.isSafeInteger(purgeGapSeconds)
+          || purgeGapSeconds < ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS
+        ) {
+          return false;
+        }
+      }
+      const effPurgeSec = purgeGapSeconds ?? ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS;
+
       // 5b. Replay-conflict check (`HTTP 409`, never `500`!) & hard capacity bound (`MAX_BACKFILL_RECEIPTS_GUARD = 64`, zero silent eviction!)
       let existingReceipts = [];
       try {
@@ -4504,7 +4526,7 @@ function createGuards({ machineryTransitions = {} } = {}) {
         partitionPeriod: periodNorm,
         partitionStartUtc: new Date(partStartMs).toISOString(),
         partitionEndUtc: new Date(partEndMs).toISOString(),
-        purgeGapSeconds: Number.isSafeInteger(purgeGapSeconds) ? purgeGapSeconds : 28800,
+        purgeGapSeconds: effPurgeSec,
         sourceUri: sourceUri.trim(),
         partitionSha256,
         indexSha256,
@@ -4555,14 +4577,20 @@ function createGuards({ machineryTransitions = {} } = {}) {
         const sid = st.ref?.id ?? st.properties?.studyId;
         if (sid && st.properties?.datasetFamily) studyFamilyById.set(sid, st.properties.datasetFamily);
       }
-      const effPurgeSec = purgeGapSeconds ?? DEFAULT_PURGE_GAP_SECONDS_GUARD;
-      if (windowViolatesDynamicBoundaries(partStartMs, partEndMs, effPurgeSec, boundaryRes.windows).violated) {
+      const flooredBoundaryWindows = boundaryRes.windows.map((w) => ({
+        ...w,
+        purgeGapSeconds: Math.max(
+          ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS,
+          Number.isFinite(w?.purgeGapSeconds) ? w.purgeGapSeconds : 0,
+        ),
+      }));
+      if (windowViolatesDynamicBoundaries(partStartMs, partEndMs, effPurgeSec, flooredBoundaryWindows).violated) {
         return false;
       }
       if (splitWindowViolatesHoldoutGuard(partitionStartUtc, partitionEndUtc, effFamily, unmarkedSplits, studyFamilyById, {
         purgeGapSeconds: effPurgeSec,
         checkContaminated: true,
-        dynamicProtectedWindows: boundaryRes.windows,
+        dynamicProtectedWindows: flooredBoundaryWindows,
       })) {
         return false;
       }
@@ -16045,6 +16073,14 @@ function createEdits({ domainRelations }) {
       if (!normPartStart || !normPartEnd || !normGapStart || !normGapEnd || !normRecordedAt) {
         throw new Error('Fail-closed: RecordHistoricalBackfillReceipt requires valid ISO-8601 UTC timestamps');
       }
+      const ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS_EDIT = 86400;
+      if (
+        purgeGapSeconds !== undefined
+        && (typeof purgeGapSeconds !== 'number' || !Number.isSafeInteger(purgeGapSeconds) || purgeGapSeconds < ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS_EDIT)
+      ) {
+        throw new Error(`Fail-closed: purgeGapSeconds (${purgeGapSeconds}) must be >= ${ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS_EDIT}s`);
+      }
+      const effPurgeSecEdit = purgeGapSeconds ?? ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS_EDIT;
       if (preservedAuthoritativeCount !== conflictCount) {
         throw new Error('Fail-closed: preservedAuthoritativeCount must equal conflictCount (never overwrite authoritative values)');
       }
@@ -16140,7 +16176,7 @@ function createEdits({ domainRelations }) {
           partitionPeriod: partitionPeriod.trim(),
           partitionStartUtc: normPartStart,
           partitionEndUtc: normPartEnd,
-          purgeGapSeconds: Number.isSafeInteger(purgeGapSeconds) ? purgeGapSeconds : 28800,
+          purgeGapSeconds: effPurgeSecEdit,
           sourceUri: sourceUri.trim(),
           partitionSha256,
           indexSha256,

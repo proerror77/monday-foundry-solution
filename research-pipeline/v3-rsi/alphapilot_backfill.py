@@ -29,6 +29,7 @@ import os
 import re
 import sys
 import tempfile
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -46,8 +47,10 @@ ALLOWED_PROTECTED_WINDOW_ROLES = frozenset({"holdout", "sealed_holdout", "valida
 ALLOWED_WINDOW_KEYS = frozenset({"windowId", "role", "rangeFrom", "rangeTo", "purgeGapSeconds"})
 SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 STRICT_ISO_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$")
-DEFAULT_PURGE_GAP_SECONDS = 86400
+ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS = 86400
+DEFAULT_PURGE_GAP_SECONDS = ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS
 MAX_BOUNDARY_CLOCK_SKEW_MS = 300_000
+_UNSET = object()
 
 GRANULARITY_SECONDS: Dict[str, int] = {
     "1m": 60,
@@ -482,23 +485,62 @@ def resolve_protected_window_boundary_projections(
     }
 
 
+def _validate_min_purge_seconds(
+    purge_gap_seconds: Any = ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS,
+    purge_margin_seconds: Any = _UNSET,
+) -> int:
+    """Enforce non-downgradeable 24h (86,400s) purge isolation floor fail-closed."""
+    candidates = [purge_gap_seconds]
+    if purge_margin_seconds is not _UNSET:
+        candidates.append(purge_margin_seconds)
+    resolved_vals: List[int] = []
+    for raw_val in candidates:
+        if (
+            raw_val is None
+            or isinstance(raw_val, bool)
+            or not isinstance(raw_val, (int, float))
+            or not math.isfinite(float(raw_val))
+            or float(raw_val) != int(raw_val)
+        ):
+            raise BackfillGateError(
+                "purge_margin_below_minimum_floor",
+                f"Invalid purge margin {raw_val!r}: must be a finite integer >= {ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS}s",
+                {
+                    "requestedPurgeSeconds": raw_val,
+                    "minimumRequiredPurgeSeconds": ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS,
+                },
+            )
+        int_val = int(raw_val)
+        if int_val < ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS:
+            raise BackfillGateError(
+                "purge_margin_below_minimum_floor",
+                f"Purge margin {int_val}s is below non-downgradeable 24h floor ({ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS}s)",
+                {
+                    "requestedPurgeSeconds": int_val,
+                    "minimumRequiredPurgeSeconds": ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS,
+                },
+            )
+        resolved_vals.append(int_val)
+    return max(resolved_vals)
+
+
 def assert_whole_partition_clear_of_protected_windows(
     partition_period: str,
     partition_start_utc: str,
     partition_end_utc: str,
     dynamic_windows: Sequence[Dict[str, Any]],
-    purge_gap_seconds: int = DEFAULT_PURGE_GAP_SECONDS,
+    purge_gap_seconds: Any = ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS,
+    purge_margin_seconds: Any = _UNSET,
 ) -> None:
     """Fail closed if ANY millisecond of [partitionStartUtc, partitionEndUtc] overlaps or violates
-    purge margin of ANY dynamic ProtectedWindowBoundary window or historical protected window."""
+    the non-downgradeable >=24h purge margin of ANY ProtectedWindowBoundary or historical protected window."""
+    base_purge_sec = _validate_min_purge_seconds(purge_gap_seconds, purge_margin_seconds)
     p_start_ms = parse_strict_iso_utc_ms(partition_start_utc, "partitionStartUtc")
     p_end_ms = parse_strict_iso_utc_ms(partition_end_utc, "partitionEndUtc")
     if p_start_ms >= p_end_ms:
         raise BackfillGateError("invalid_partition_bounds", "partitionStartUtc >= partitionEndUtc")
 
-    base_purge_sec = max(0, int(purge_gap_seconds))
-
-    all_check_windows: List[Dict[str, Any]] = list(dynamic_windows)
+    all_check_windows: List[Dict[str, Any]] = [dict(w, _from_boundary=True) for w in dynamic_windows]
     for hw in HISTORICAL_PROTECTED_WINDOWS:
         all_check_windows.append({
             "windowId": hw["splitId"],
@@ -506,6 +548,7 @@ def assert_whole_partition_clear_of_protected_windows(
             "rangeFrom": hw["rangeFrom"],
             "rangeTo": hw["rangeTo"],
             "purgeGapSeconds": base_purge_sec if hw["role"] in ("holdout", "sealed_holdout", "validation") else 0,
+            "_from_boundary": False,
         })
 
     if not dynamic_windows:
@@ -524,15 +567,27 @@ def assert_whole_partition_clear_of_protected_windows(
                 f"Partition {partition_period} [{partition_start_utc}, {partition_end_utc}] overlaps protected window {w['windowId']} [{w['rangeFrom']}, {w['rangeTo']}]",
                 {"partitionPeriod": partition_period, "violatedWindow": w},
             )
-        win_purge_sec = max(0, int(w.get("purgeGapSeconds", base_purge_sec)))
-        eff_purge_ms = max(base_purge_sec, win_purge_sec) * 1000
+        raw_win_purge = w.get("purgeGapSeconds", 0)
+        if isinstance(raw_win_purge, bool) or not isinstance(raw_win_purge, (int, float)) or not math.isfinite(float(raw_win_purge)):
+            raise BackfillGateError("invalid_window_purge_gap", f"Invalid window purgeGapSeconds {raw_win_purge!r}")
+        if w.get("_from_boundary") or w.get("role") in ("holdout", "sealed_holdout", "validation"):
+            effective_window_purge = max(ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS, base_purge_sec, int(raw_win_purge))
+        else:
+            effective_window_purge = max(0, int(raw_win_purge))
+        eff_purge_ms = effective_window_purge * 1000
         if eff_purge_ms > 0:
             gap_ms = (p_start_ms - w_to_ms) if p_start_ms > w_to_ms else (w_from_ms - p_end_ms)
             if gap_ms < eff_purge_ms:
                 raise BackfillGateError(
-                    "partition_violates_protected_purge_margin",
-                    f"Partition {partition_period} [{partition_start_utc}, {partition_end_utc}] violates purge margin ({gap_ms // 1000}s < {eff_purge_ms // 1000}s) against {w['windowId']}",
-                    {"partitionPeriod": partition_period, "violatedWindow": w, "gapSeconds": gap_ms // 1000},
+                    "partition_overlaps_protected_window",
+                    f"Partition {partition_period} [{partition_start_utc}, {partition_end_utc}] violates >=24h purge margin ({gap_ms // 1000}s < {effective_window_purge}s) against {w['windowId']}",
+                    {
+                        "partitionPeriod": partition_period,
+                        "violatedWindow": w,
+                        "gapSeconds": gap_ms // 1000,
+                        "requiredPurgeSeconds": effective_window_purge,
+                        "violationKind": "purge_margin_violation",
+                    },
                 )
 
 
@@ -544,12 +599,14 @@ def select_safe_partitions(
     granularity: str,
     series_kind: str,
     boundary_projection: Any = None,
-    purge_gap_seconds: int = DEFAULT_PURGE_GAP_SECONDS,
+    purge_gap_seconds: Any = ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS,
     now_ms: Optional[int] = None,
     boundary_projections: Optional[Sequence[Dict[str, Any]]] = None,
+    purge_margin_seconds: Any = _UNSET,
 ) -> Dict[str, Any]:
     """Resolve venue/symbol/granularity strictly against registered catalog metadata and gate every
     candidate whole partition against ProtectedWindowBoundary union BEFORE any HTTP request."""
+    eff_purge_sec = _validate_min_purge_seconds(purge_gap_seconds, purge_margin_seconds)
     if not isinstance(catalog_source, dict):
         raise BackfillGateError("missing_registered_catalog_source", "No registered HistoricalDataSource metadata provided")
     src_status = str(catalog_source.get("status", "active") or "").strip().lower()
@@ -666,7 +723,7 @@ def select_safe_partitions(
             partition_start_utc=part_start_utc,
             partition_end_utc=part_end_utc,
             dynamic_windows=verified_boundary["windows"],
-            purge_gap_seconds=purge_gap_seconds,
+            purge_gap_seconds=eff_purge_sec,
         )
         if available_periods and period not in available_periods:
             raise BackfillGateError(
@@ -694,13 +751,95 @@ def select_safe_partitions(
     }
 
 
-def default_https_fetcher(url: str, timeout_sec: int = 45) -> bytes:
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Fail-closed redirect handler: refuses ALL 301/302/303/307/308 redirects BEFORE issuing
+    any request to the Location target and BEFORE reading any response body."""
+
+    def _refuse_redirect(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        headers: Any,
+        newurl: Optional[str] = None,
+    ) -> None:
+        if fp is not None:
+            try:
+                fp.close()
+            except Exception:
+                pass
+        location = newurl
+        if location is None and headers is not None:
+            location = headers.get("Location") or headers.get("location") or headers.get("URI") or headers.get("uri")
+        req_url = getattr(req, "full_url", None) or str(req)
+        raise BackfillGateError(
+            "http_redirect_refused",
+            f"Refusing HTTP {int(code)} redirect from {req_url!r} to {location!r}",
+            {
+                "status": int(code),
+                "requestUrl": req_url,
+                "location": location,
+            },
+        )
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
+        self._refuse_redirect(req, fp, code, headers, newurl=newurl)
+
+    def http_error_301(self, req: Any, fp: Any, code: int, msg: str, headers: Any) -> Any:
+        self._refuse_redirect(req, fp, code, headers)
+
+    http_error_302 = http_error_301
+    http_error_303 = http_error_301
+    http_error_307 = http_error_301
+    http_error_308 = http_error_301
+
+
+def default_https_fetcher(
+    url: str,
+    timeout_sec: int = 45,
+    *,
+    _allow_loopback_http_for_testing: bool = False,
+) -> bytes:
     parsed = urllib.parse.urlsplit(url)
-    if parsed.scheme != "https":
+    is_allowed_loopback = (
+        _allow_loopback_http_for_testing
+        and parsed.scheme == "http"
+        and parsed.hostname in ("127.0.0.1", "::1")
+    )
+    if parsed.scheme != "https" and not is_allowed_loopback:
         raise BackfillGateError("https_required", f"Refusing non-HTTPS download URL: {url!r}")
+    opener = urllib.request.build_opener(_NoRedirectHandler())
     req = urllib.request.Request(url, headers={"User-Agent": "monday-v3-alphapilot-backfill/1.0"})
-    with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
-        return resp.read()
+    try:
+        with opener.open(req, timeout=timeout_sec) as resp:
+            status = getattr(resp, "status", None) or resp.getcode()
+            final_url = resp.geturl()
+            if final_url != url or (isinstance(status, int) and 300 <= status < 400):
+                raise BackfillGateError(
+                    "http_redirect_refused",
+                    f"Refusing redirected HTTP response for {url!r} (status={status!r}, finalUrl={final_url!r})",
+                    {"status": status, "requestUrl": url, "location": final_url},
+                )
+            if not isinstance(status, int) or not (200 <= status < 300):
+                raise BackfillGateError(
+                    "unexpected_http_status",
+                    f"Refusing non-2xx HTTP status {status!r} for {url!r}",
+                    {"status": status, "requestUrl": url},
+                )
+            return resp.read()
+    except urllib.error.HTTPError as http_err:
+        try:
+            http_err.close()
+        except Exception:
+            pass
+        if 300 <= int(http_err.code) < 400:
+            loc = http_err.headers.get("Location") if http_err.headers is not None else None
+            raise BackfillGateError(
+                "http_redirect_refused",
+                f"Refusing HTTP {int(http_err.code)} redirect from {url!r} to {loc!r}",
+                {"status": int(http_err.code), "requestUrl": url, "location": loc},
+            ) from http_err
+        raise
 
 
 def _arrow_ts_to_epoch_ms(val: Any) -> int:
@@ -725,11 +864,13 @@ def parse_and_validate_partition_bytes(
     partition_start_utc: str,
     partition_end_utc: str,
     dynamic_windows: Sequence[Dict[str, Any]],
-    purge_gap_seconds: int = DEFAULT_PURGE_GAP_SECONDS,
+    purge_gap_seconds: Any = ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS,
     expected_sha256: Optional[str] = None,
+    purge_margin_seconds: Any = _UNSET,
 ) -> Dict[str, Any]:
     """Verify SHA-256, verify zero row in the downloaded file leaks past protected boundaries,
     deduplicate/quarantine duplicate timestamps, and quarantine OHLCV/funding value anomalies."""
+    eff_purge_sec = _validate_min_purge_seconds(purge_gap_seconds, purge_margin_seconds)
     partition_sha256 = sha256_hex_bytes(raw_bytes)
     if expected_sha256 and partition_sha256 != expected_sha256:
         raise BackfillGateError(
@@ -772,7 +913,7 @@ def parse_and_validate_partition_bytes(
             partition_start_utc=ms_to_iso_utc(min_ms),
             partition_end_utc=ms_to_iso_utc(max_ms + step_ms),
             dynamic_windows=dynamic_windows,
-            purge_gap_seconds=purge_gap_seconds,
+            purge_gap_seconds=eff_purge_sec,
         )
 
     rows_as_dicts = table.to_pylist()
@@ -961,7 +1102,7 @@ def run_on_demand_backfill(
     range_end_utc: str = "",
     staging_dir: Path = Path("/tmp"),
     series_kind: str = "kline",
-    purge_gap_seconds: int = DEFAULT_PURGE_GAP_SECONDS,
+    purge_gap_seconds: Any = ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS,
     simulated_gap: bool = False,
     http_fetcher: Optional[Callable[[str], bytes]] = None,
     use_disk_partition_cache: bool = False,
@@ -969,6 +1110,7 @@ def run_on_demand_backfill(
     boundary_projections: Optional[Sequence[Dict[str, Any]]] = None,
     expected_step_hours: Optional[int] = None,
     settlement_interval_hours: Optional[int] = None,
+    purge_margin_seconds: Any = _UNSET,
 ) -> Dict[str, Any]:
     """End-to-end governed on-demand gap detection, partition boundary gate, download, validation,
     conflict-preserving merge, and idempotent /tmp staging."""
@@ -983,6 +1125,7 @@ def run_on_demand_backfill(
         return fetcher(url)
 
     try:
+        eff_purge_sec = _validate_min_purge_seconds(purge_gap_seconds, purge_margin_seconds)
         safe_staging_dir = assert_temp_staging_dir_outside_repo(Path(staging_dir))
         eff_step_hours = _infer_default_expected_step_hours(
             catalog_source=catalog_source,
@@ -1052,7 +1195,7 @@ def run_on_demand_backfill(
             series_kind=series_kind,
             boundary_projection=boundary_projection,
             boundary_projections=boundary_projections,
-            purge_gap_seconds=purge_gap_seconds,
+            purge_gap_seconds=eff_purge_sec,
             now_ms=now_ms,
         )
 
@@ -1087,7 +1230,7 @@ def run_on_demand_backfill(
                 partition_start_utc=part["partitionStartUtc"],
                 partition_end_utc=part["partitionEndUtc"],
                 dynamic_windows=verified_boundary["windows"],
-                purge_gap_seconds=purge_gap_seconds,
+                purge_gap_seconds=eff_purge_sec,
             )
             part_meta = {
                 **part,
@@ -1199,7 +1342,7 @@ def run_on_demand_backfill(
                 "partitionPeriod": part_meta["period"],
                 "partitionStartUtc": part_meta["partitionStartUtc"],
                 "partitionEndUtc": part_meta["partitionEndUtc"],
-                "purgeGapSeconds": int(purge_gap_seconds),
+                "purgeGapSeconds": int(eff_purge_sec),
                 "sourceUri": part_meta["sourceUri"],
                 "partitionSha256": part_meta["partitionSha256"],
                 "indexSha256": catalog_source["indexSha256"],
@@ -1300,7 +1443,8 @@ def _cli_main() -> int:
         range_end_utc=req["rangeEndUtc"],
         staging_dir=Path(req["stagingDir"]),
         series_kind=req.get("seriesKind", "kline"),
-        purge_gap_seconds=int(req.get("purgeGapSeconds", DEFAULT_PURGE_GAP_SECONDS)),
+        purge_gap_seconds=req["purgeGapSeconds"] if "purgeGapSeconds" in req else ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS,
+        purge_margin_seconds=req["purgeMarginSeconds"] if "purgeMarginSeconds" in req else _UNSET,
         expected_step_hours=req.get("expectedStepHours"),
         settlement_interval_hours=req.get("settlementIntervalHours"),
         simulated_gap=bool(req.get("simulatedGap", False)),

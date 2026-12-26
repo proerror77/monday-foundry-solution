@@ -720,6 +720,14 @@ export function createEdits({ domainRelations }) {
       if (!normPartStart || !normPartEnd || !normGapStart || !normGapEnd || !normRecordedAt) {
         throw new Error('Fail-closed: RecordHistoricalBackfillReceipt requires valid ISO-8601 UTC timestamps');
       }
+      const ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS_EDIT = 86400;
+      if (
+        purgeGapSeconds !== undefined
+        && (typeof purgeGapSeconds !== 'number' || !Number.isSafeInteger(purgeGapSeconds) || purgeGapSeconds < ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS_EDIT)
+      ) {
+        throw new Error(`Fail-closed: purgeGapSeconds (${purgeGapSeconds}) must be >= ${ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS_EDIT}s`);
+      }
+      const effPurgeSecEdit = purgeGapSeconds ?? ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS_EDIT;
       if (preservedAuthoritativeCount !== conflictCount) {
         throw new Error('Fail-closed: preservedAuthoritativeCount must equal conflictCount (never overwrite authoritative values)');
       }
@@ -815,7 +823,7 @@ export function createEdits({ domainRelations }) {
           partitionPeriod: partitionPeriod.trim(),
           partitionStartUtc: normPartStart,
           partitionEndUtc: normPartEnd,
-          purgeGapSeconds: Number.isSafeInteger(purgeGapSeconds) ? purgeGapSeconds : 28800,
+          purgeGapSeconds: effPurgeSecEdit,
           sourceUri: sourceUri.trim(),
           partitionSha256,
           indexSha256,

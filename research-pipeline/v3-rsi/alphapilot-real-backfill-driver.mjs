@@ -115,7 +115,7 @@ export async function runRealAlphaPilotBackfillProof() {
 
   const backupsDir = mkdtempSync(join(tmpdir(), 'monday-v3-apilot-liveproof-bkp-'));
   const stagingRoot = mkdtempSync(join(tmpdir(), 'monday-v3-apilot-liveproof-tmp-'));
-  const proofEnv = environment('monday-foundry-v3-apilot-liveproof', 3396, { backups: backupsDir });
+  const proofEnv = environment(`monday-foundry-v3-apilot-liveproof-${process.pid}`, 3396, { backups: backupsDir });
 
   try {
     // 1. Download real compliant 2026-07 monthly partition ONCE to /tmp seed cache to construct the
