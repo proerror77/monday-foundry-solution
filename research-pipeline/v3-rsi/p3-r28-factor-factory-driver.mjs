@@ -1487,6 +1487,13 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
             FROM eigos_monday.bundle_activation_receipts
           ) bar
         ), '[]'::json),
+        'bundleEvaluationPolicies', coalesce((
+          SELECT json_agg(row_to_json(bep) ORDER BY bep.ontology)
+          FROM (
+            SELECT ontology, required_policies, policy_config
+            FROM eigos_monday.bundle_evaluation_policy
+          ) bep
+        ), '[]'::json),
         'resourceGrants', coalesce((
           SELECT json_agg(row_to_json(rg) ORDER BY rg.resource, rg.permission, rg.subject)
           FROM (SELECT subject, resource, permission FROM eigos_monday.resource_grants) rg
@@ -1511,6 +1518,34 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
         'organizations', coalesce((
           SELECT json_agg(row_to_json(org) ORDER BY org.id)
           FROM (SELECT id, display_name, status, created_by FROM eigos_monday.organizations) org
+        ), '[]'::json),
+        'workflows', coalesce((
+          SELECT json_agg(row_to_json(wf) ORDER BY wf.ontology, wf.name)
+          FROM (SELECT ontology, id::text AS id, name, revision FROM eigos_monday.workflows) wf
+        ), '[]'::json),
+        'objectRules', coalesce((
+          SELECT json_agg(row_to_json(rl) ORDER BY rl.ontology, rl.name)
+          FROM (SELECT ontology, id::text AS id, name, enabled, revision FROM eigos_monday.object_rules) rl
+        ), '[]'::json),
+        'dataHealthChecks', coalesce((
+          SELECT json_agg(row_to_json(dhc) ORDER BY dhc.ontology, dhc.name)
+          FROM (SELECT ontology, id::text AS id, name FROM eigos_monday.data_health_checks) dhc
+        ), '[]'::json),
+        'editPolicies', coalesce((
+          SELECT json_agg(row_to_json(ep) ORDER BY ep.ontology, ep.type)
+          FROM (SELECT ontology, type FROM eigos_monday.edit_policies) ep
+        ), '[]'::json),
+        'objectViews', coalesce((
+          SELECT json_agg(row_to_json(ov) ORDER BY ov.ontology, ov.type)
+          FROM (SELECT ontology, type, revision FROM eigos_monday.object_views) ov
+        ), '[]'::json),
+        'objectSets', coalesce((
+          SELECT json_agg(row_to_json(os) ORDER BY os.ontology, os.name)
+          FROM (SELECT ontology, id::text AS id, name, mode FROM eigos_monday.object_sets) os
+        ), '[]'::json),
+        'computeEndpoints', coalesce((
+          SELECT json_agg(row_to_json(ce) ORDER BY ce.ontology, ce.name)
+          FROM (SELECT ontology, id::text AS id, name FROM eigos_monday.compute_endpoints) ce
         ), '[]'::json),
         'securityEpoch', (SELECT epoch::text FROM eigos_monday.security_epoch WHERE singleton = true)
       )::text;
@@ -1844,7 +1879,8 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
       INSERT INTO eigos_monday.resource_grants(subject, resource, permission) VALUES
         ('${operatorOwner}', '${freshQOnt}', 'view_definition'),
         ('${operatorOwner}', '${freshQOnt}', 'edit_definition'),
-        ('${operatorOwner}', '${freshQOnt}', 'manage_definition')
+        ('${operatorOwner}', '${freshQOnt}', 'manage_definition'),
+        ('${operatorOwner}', '${freshQOnt}/function/QueryFactorFactoryStatus', 'execute_function')
       ON CONFLICT DO NOTHING;
       INSERT INTO eigos_monday.releases(digest, body, definition_digest, projection, runtime_id, bindings, state, projection_fingerprint)
         SELECT '${histFreshRel}', jsonb_set(body, '{id}', '"${freshQOnt}"'::jsonb), definition_digest, projection, runtime_id, bindings, 'retired', coalesce(projection_fingerprint, '${histFreshRel}')
@@ -1956,6 +1992,213 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
       t0BeforeFreshQuarantine.solutionInstallations.find((i) => i.id === histFreshInstId),
       'Historical solution_installations row on fresh ontology must remain 100% untouched',
     );
+    const authorizedT0ExecGrantPreservedOnFreshQuarantine = tAfterFreshQuarantine.resourceGrants.some(
+      (g) => g.subject === operatorOwner
+        && g.resource === `${freshQOnt}/function/QueryFactorFactoryStatus`
+        && g.permission === 'execute_function',
+    );
+    assert.equal(
+      authorizedT0ExecGrantPreservedOnFreshQuarantine,
+      true,
+      'Pre-existing authorized operator execute_function grant at T0 must be preserved on fresh-install quarantine ([P1-2])',
+    );
+
+    // 2E-bis. Round-5 [P1-1] & [P1-2] Live Default Fresh-Install Quarantine into Brand-New Org (orgExists === false,
+    //         default flags with NO --skip-automate and NO --skip-operations):
+    //         Sub-case A: RBAC verification fails IMMEDIATELY after reconcileMondayV3RoleGrants (BEFORE Automate/Operations),
+    //           0 workflows/rules provisioned, newly-created org deleted, post-commit SQL unpublication check succeeds
+    //           with 0 org-scoped HTTP 403 errors (rollbackSucceeded === true), and T0 === T_after across all tables!
+    //         Sub-case B: RBAC passes, Automate & Operations provision workflows/publications/revisions/rules/views/sets/checks/policies,
+    //           then post-Automate verification fails -> $qf$ cleans all Automate & Operations rows (workflowsCount === 0,
+    //           objectRulesCount === 0, enabledObjectRulesCount === 0), deletes newly-created org, and restores T0 === T_after!
+    const brandNewOrg = 'monday-v3-brandnew-q';
+    const brandNewOnt = 'MondayV3BrandNewQuarantine';
+    const brandNewPackDir = join(workDir, 'brandnew-q-pack');
+    mkdirSync(brandNewPackDir, { recursive: true });
+    const readOntologyAutomateOpsCounts = (ontId) => JSON.parse(psqlSuper(`
+      SELECT json_build_object(
+        'orgExists', EXISTS (SELECT 1 FROM eigos_monday.organizations WHERE id = '${brandNewOrg}'),
+        'workflowsCount', (SELECT count(*)::int FROM eigos_monday.workflows WHERE ontology = '${ontId}'),
+        'workflowPublicationsCount', (SELECT count(*)::int FROM eigos_monday.workflow_publications WHERE ontology = '${ontId}'),
+        'workflowRevisionsCount', (SELECT count(*)::int FROM eigos_monday.workflow_revisions WHERE ontology = '${ontId}'),
+        'objectRulesCount', (SELECT count(*)::int FROM eigos_monday.object_rules WHERE ontology = '${ontId}'),
+        'enabledObjectRulesCount', (SELECT count(*)::int FROM eigos_monday.object_rules WHERE ontology = '${ontId}' AND enabled = true),
+        'dataHealthChecksCount', (SELECT count(*)::int FROM eigos_monday.data_health_checks WHERE ontology = '${ontId}'),
+        'editPoliciesCount', (SELECT count(*)::int FROM eigos_monday.edit_policies WHERE ontology = '${ontId}'),
+        'objectViewsCount', (SELECT count(*)::int FROM eigos_monday.object_views WHERE ontology = '${ontId}'),
+        'objectSetsCount', (SELECT count(*)::int FROM eigos_monday.object_sets WHERE ontology = '${ontId}')
+      )::text;
+    `));
+    psqlSuper(`
+      DELETE FROM eigos_monday.organizations WHERE id = '${brandNewOrg}';
+      INSERT INTO eigos_monday.resource_grants(subject, resource, permission) VALUES
+        ('${operatorOwner}', '${brandNewOnt}', 'view_definition'),
+        ('${operatorOwner}', '${brandNewOnt}', 'edit_definition'),
+        ('${operatorOwner}', '${brandNewOnt}', 'manage_definition'),
+        ('${operatorOwner}', '${brandNewOnt}/function/QueryFactorFactoryStatus', 'execute_function')
+      ON CONFLICT DO NOTHING;
+      WITH bumped AS (
+        UPDATE eigos_monday.security_epoch SET epoch = nextval('eigos_monday.security_epoch_seq')
+        WHERE singleton = true RETURNING epoch::text AS epoch
+      )
+      SELECT pg_notify('eigos_security_epoch', 'eigos_monday:' || epoch) FROM bumped;
+    `);
+    await new Promise((r) => setTimeout(r, 150));
+
+    const packedBrandNewQ = packApolloV3Release({
+      outDir: brandNewPackDir,
+      packageDir: DEFAULT_V3_PACKAGE_DIR,
+      customerId: brandNewOrg,
+      organizationId: brandNewOrg,
+      ontologyId: brandNewOnt,
+      channel: 'rc',
+    });
+    const t0BeforeBrandNew = snapshotLivePgGovernanceTables();
+    assert.equal(
+      t0BeforeBrandNew.organizations.some((o) => o.id === brandNewOrg),
+      false,
+      'Brand-new org must NOT exist at T0 (orgExists === false)',
+    );
+
+    // Sub-case A: Default flags (NO --skip-automate, NO --skip-operations), RBAC verification fails BEFORE Automate/Operations
+    let countsBeforeRecoveryA = null;
+    let brandNewErrA = null;
+    await assert.rejects(
+      runApolloAdapter(
+        parseV3InstallArgs([
+          '--foundry-url', env.base,
+          '--env-project', project,
+          '--port', String(port),
+          '--org', brandNewOrg,
+          '--ontology', brandNewOnt,
+          '--customer', brandNewOrg,
+          '--token', opToken,
+          '--apply-roles',
+          '--verify-rbac',
+          '--apollo-adapter', 'apply', 'monday-v3-brandnew-q-site-a', packedBrandNewQ.archiveSha256, packedBrandNewQ.archivePath,
+        ]),
+        {
+          afterRoleReconciliation: async () => {
+            psqlSuper(`
+              INSERT INTO eigos_monday.resource_grants(subject, resource, permission)
+              VALUES ('${ownerOf('market-intelligence-agent')}', '${brandNewOnt}/function/QueryFactorFactoryStatus', 'execute_function')
+              ON CONFLICT DO NOTHING;
+              WITH bumped AS (
+                UPDATE eigos_monday.security_epoch SET epoch = nextval('eigos_monday.security_epoch_seq')
+                WHERE singleton = true RETURNING epoch::text AS epoch
+              )
+              SELECT pg_notify('eigos_security_epoch', 'eigos_monday:' || epoch) FROM bumped;
+            `);
+            await new Promise((r) => setTimeout(r, 150));
+          },
+          beforeRecovery: async () => {
+            countsBeforeRecoveryA = readOntologyAutomateOpsCounts(brandNewOnt);
+          },
+        },
+      ),
+      (err) => {
+        brandNewErrA = err;
+        return err instanceof RestrictedFunctionsGovernanceError;
+      },
+    );
+    assert.equal(countsBeforeRecoveryA.orgExists, true, 'Brand-new org was created mid-attempt before quarantine');
+    assert.equal(countsBeforeRecoveryA.workflowsCount, 0, 'verifyRestrictedFunctionsRbac must fail BEFORE provisionAutomateRules writes workflows');
+    assert.equal(countsBeforeRecoveryA.objectRulesCount, 0, 'verifyRestrictedFunctionsRbac must fail BEFORE provisionAutomateRules writes object_rules');
+    assert.equal(brandNewErrA.recovery.rollbackAttempted, true);
+    assert.equal(brandNewErrA.recovery.rollbackSucceeded, true);
+    assert.equal(brandNewErrA.recovery.freshInstallQuarantined, true);
+    const countsAfterA = readOntologyAutomateOpsCounts(brandNewOnt);
+    assert.equal(countsAfterA.orgExists, false);
+    assert.equal(countsAfterA.workflowsCount, 0);
+    assert.equal(countsAfterA.objectRulesCount, 0);
+    assert.equal(countsAfterA.enabledObjectRulesCount, 0);
+    psqlSuper(`
+      DELETE FROM eigos_monday.solution_install_jobs WHERE ontology = '${brandNewOnt}';
+      DELETE FROM eigos_monday.solution_installations WHERE ontology = '${brandNewOnt}';
+      DELETE FROM eigos_monday.candidate_bundles WHERE ontology = '${brandNewOnt}';
+      DELETE FROM eigos_monday.releases WHERE digest = '${brandNewErrA.recovery.failedRelease}';
+    `);
+    const tAfterBrandNewACleanedReceipts = snapshotLivePgGovernanceTables();
+    assert.deepEqual(
+      { ...tAfterBrandNewACleanedReceipts, securityEpoch: t0BeforeBrandNew.securityEpoch },
+      t0BeforeBrandNew,
+      'Brand-new org default fresh-install quarantine (Sub-case A) must restore exact T0 === T_after across ALL catalog & security tables',
+    );
+
+    // Sub-case B: Default flags (NO --skip-automate, NO --skip-operations), RBAC passes, Automate & Operations provision,
+    //             then post-Automate verification fails -> defensive $qf$ cleanup leaves 0 workflows/rules and T0 === T_after!
+    let countsBeforeRecoveryB = null;
+    let brandNewErrB = null;
+    await assert.rejects(
+      runApolloAdapter(
+        parseV3InstallArgs([
+          '--foundry-url', env.base,
+          '--env-project', project,
+          '--port', String(port),
+          '--org', brandNewOrg,
+          '--ontology', brandNewOnt,
+          '--customer', brandNewOrg,
+          '--token', opToken,
+          '--apply-roles',
+          '--verify-rbac',
+          '--apollo-adapter', 'apply', 'monday-v3-brandnew-q-site-b', packedBrandNewQ.archiveSha256, packedBrandNewQ.archivePath,
+        ]),
+        {
+          actionProbe: { action: 'SimulatedPostAutomateInvalidAction', input: {} },
+          beforeRecovery: async () => {
+            countsBeforeRecoveryB = readOntologyAutomateOpsCounts(brandNewOnt);
+          },
+        },
+      ),
+      (err) => {
+        brandNewErrB = err;
+        return err instanceof RestrictedFunctionsGovernanceError;
+      },
+    );
+    assert.equal(countsBeforeRecoveryB.orgExists, true);
+    assert.ok(countsBeforeRecoveryB.workflowsCount > 0, 'Automate workflows were provisioned into PostgreSQL before post-automate failure');
+    assert.ok(countsBeforeRecoveryB.workflowRevisionsCount > 0, 'Append-only workflow_revisions were written before quarantine');
+    assert.ok(countsBeforeRecoveryB.objectRulesCount > 0, 'Automate object_rules were provisioned before post-automate failure');
+    assert.ok(countsBeforeRecoveryB.enabledObjectRulesCount > 0, 'Enabled object_rules were provisioned before post-automate failure');
+    assert.equal(brandNewErrB.recovery.rollbackAttempted, true);
+    assert.equal(brandNewErrB.recovery.rollbackSucceeded, true);
+    assert.equal(brandNewErrB.recovery.freshInstallQuarantined, true);
+    const countsAfterB = readOntologyAutomateOpsCounts(brandNewOnt);
+    assert.equal(countsAfterB.orgExists, false);
+    assert.equal(countsAfterB.workflowsCount, 0);
+    assert.equal(countsAfterB.workflowPublicationsCount, 0);
+    assert.equal(countsAfterB.workflowRevisionsCount, 0);
+    assert.equal(countsAfterB.objectRulesCount, 0);
+    assert.equal(countsAfterB.enabledObjectRulesCount, 0);
+    assert.equal(countsAfterB.dataHealthChecksCount, 0);
+    assert.equal(countsAfterB.editPoliciesCount, 0);
+    assert.equal(countsAfterB.objectViewsCount, 0);
+    assert.equal(countsAfterB.objectSetsCount, 0);
+    psqlSuper(`
+      DELETE FROM eigos_monday.solution_install_jobs WHERE ontology = '${brandNewOnt}';
+      DELETE FROM eigos_monday.solution_installations WHERE ontology = '${brandNewOnt}';
+      DELETE FROM eigos_monday.candidate_bundles WHERE ontology = '${brandNewOnt}';
+      DELETE FROM eigos_monday.releases WHERE digest = '${brandNewErrB.recovery.failedRelease}';
+    `);
+    const tAfterBrandNewBCleanedReceipts = snapshotLivePgGovernanceTables();
+    assert.deepEqual(
+      { ...tAfterBrandNewBCleanedReceipts, securityEpoch: t0BeforeBrandNew.securityEpoch },
+      t0BeforeBrandNew,
+      'Brand-new org post-Automate/Operations fresh-install quarantine (Sub-case B) must restore exact T0 === T_after across ALL catalog, Automate, Operations & security tables',
+    );
+    const defaultFreshInstallBrandNewOrgQuarantineVerified = Boolean(
+      brandNewErrA.recovery.rollbackSucceeded === true
+      && brandNewErrB.recovery.rollbackSucceeded === true
+      && countsAfterA.orgExists === false
+      && countsAfterB.orgExists === false
+      && countsAfterB.workflowsCount === 0
+      && countsAfterB.objectRulesCount === 0
+      && countsAfterB.enabledObjectRulesCount === 0,
+    );
+    // Clean up T0 operator grants on throwaway brandNewOnt before 2F/2G
+    psqlSuper(`
+      DELETE FROM eigos_monday.resource_grants WHERE resource = '${brandNewOnt}' OR starts_with(resource, '${brandNewOnt}/');
+    `);
 
     // 2F. Blocker A Live Missing Recovery Identity Refusal (writesExecuted === 0, 0 DB rows or securityEpoch altered):
     const liveRecoveryOpts = { project, port, explicitEnvProject: true };
@@ -2307,6 +2550,8 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
           zeroResidualNewlyInsertedSecurityMembershipsAndOrgMembersOnFreshQuarantineVerified: Boolean(
             midAttemptFreshNewMarkingsVerified && midAttemptFreshNewOrgMembersVerified,
           ),
+          defaultFreshInstallBrandNewOrgQuarantineVerified,
+          authorizedT0ExecuteFunctionGrantPreservedOnFreshQuarantineVerified: authorizedT0ExecGrantPreservedOnFreshQuarantine,
         },
       },
       liveHttpChecks: {
@@ -2335,7 +2580,7 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
       const opSub = digest([ISSUER, TENANT, 'operator']);
       psqlSuper(`
         DELETE FROM eigos_monday.organization_members
-        WHERE organization_id IN ('${targetOrg}', 'monday-v3-fresh-q')
+        WHERE organization_id IN ('${targetOrg}', 'monday-v3-fresh-q', 'monday-v3-brandnew-q')
           AND member_owner <> '${opSub}';
         WITH bumped AS (
           UPDATE eigos_monday.security_epoch

@@ -1625,6 +1625,10 @@ export async function reconcileMondayV3RoleGrants({
   });
   const { transport, lines } = await runCatalogAdminSql(sql, opts);
   const parsedSummary = parseReconciliationPayloads(lines);
+  if (lines.length > 0) {
+    // Allow live Foundry gateway async LISTEN/NOTIFY listener to observe bumped security_epoch before immediate HTTP probes.
+    await new Promise((r) => setTimeout(r, 75));
+  }
 
   return {
     ok: true,
@@ -2006,6 +2010,16 @@ function normalizeInsertedOrganizations(items) {
   return [...new Set(items.map((x) => (typeof x === 'string' ? x.trim() : '')).filter(Boolean))];
 }
 
+function buildUnauthorizedRestrictedGrantPredicate(plan) {
+  const restrictedAllowedByResource = new Map(
+    (plan?.restrictedFunctionRules ?? []).map((r) => [r.resource, new Set(r.allowedSubjects)]),
+  );
+  return (g) =>
+    g?.permission === 'execute_function'
+    && restrictedAllowedByResource.has(g.resource)
+    && !restrictedAllowedByResource.get(g.resource).has(g.subject);
+}
+
 function compensateAttemptSharedInsertsInMemoryStore(store, {
   insertedSecurityMemberships = [],
   insertedOrganizationMembers = [],
@@ -2240,13 +2254,10 @@ export async function rollbackActivatedMondayV3Upgrade({
     issuer: opts.oauthIssuer ?? ISSUER,
     tenant: opts.tenant ?? TENANT,
   });
-  const restrictedAllowedByResource = new Map(
-    plan.restrictedFunctionRules.map((r) => [r.resource, new Set(r.allowedSubjects)]),
+  const isUnauthorizedRestrictedGrant = buildUnauthorizedRestrictedGrantPredicate(plan);
+  const priorGrantsCleaned = (snapshot?.v3ResourceGrants ?? []).filter(
+    (g) => !isUnauthorizedRestrictedGrant(g),
   );
-  const isUnauthorizedRestrictedGrant = (g) =>
-    g.permission === 'execute_function'
-    && restrictedAllowedByResource.has(g.resource)
-    && !restrictedAllowedByResource.get(g.resource).has(g.subject);
   const ontSlash = `${normOnt}/`;
   const normInsSec = normalizeInsertedSecurityMemberships(insertedSecurityMemberships);
   const normInsOrgMembers = normalizeInsertedOrganizationMembers(insertedOrganizationMembers);
@@ -2283,14 +2294,11 @@ export async function rollbackActivatedMondayV3Upgrade({
         definitionRestoredToBaseline: false,
       };
     }
-    const priorV3Grants = (snapshot?.v3ResourceGrants ?? []).filter(
-      (g) => !isUnauthorizedRestrictedGrant(g),
-    );
     deps.adminStore.resourceGrants = [
       ...(deps.adminStore.resourceGrants ?? []).filter(
         (g) => !(g.resource === normOnt || String(g.resource ?? '').startsWith(ontSlash)),
       ),
-      ...structuredClone(priorV3Grants),
+      ...structuredClone(priorGrantsCleaned),
     ];
     deps.adminStore.objectPolicies = [
       ...(deps.adminStore.objectPolicies ?? []).filter((p) => p.ontology !== normOnt),
@@ -2319,9 +2327,6 @@ export async function rollbackActivatedMondayV3Upgrade({
     const failedJobLit = pg.escapeLiteral(normFailedJob);
     const prepDetailsLit = pg.escapeLiteral(JSON.stringify(preparedOriginalDetails ?? {}));
     const baseTypesJsonLit = pg.escapeLiteral(JSON.stringify(baselineObjectTypes));
-    const priorGrantsCleaned = (snapshot?.v3ResourceGrants ?? []).filter(
-      (g) => !isUnauthorizedRestrictedGrant(g),
-    );
     const priorGrantsJsonLit = pg.escapeLiteral(JSON.stringify(priorGrantsCleaned));
     const priorPoliciesJsonLit = pg.escapeLiteral(JSON.stringify(snapshot?.v3ObjectPolicies ?? []));
     const insSecJsonLit = pg.escapeLiteral(JSON.stringify(normInsSec));
@@ -2814,10 +2819,14 @@ export async function quarantineFailedFreshRestrictedInstall({
     issuer: opts.oauthIssuer ?? ISSUER,
     tenant: opts.tenant ?? TENANT,
   });
-  const restrictedResources = new Set(plan.restrictedFunctionRules.map((r) => r.resource));
+  const isUnauthorizedRestrictedGrant = buildUnauthorizedRestrictedGrantPredicate(plan);
+  const priorGrantsCleaned = (snapshot?.v3ResourceGrants ?? []).filter(
+    (g) => !isUnauthorizedRestrictedGrant(g),
+  );
   const normInsSec = normalizeInsertedSecurityMemberships(insertedSecurityMemberships);
   const normInsOrgMembers = normalizeInsertedOrganizationMembers(insertedOrganizationMembers);
   const normInsOrgs = normalizeInsertedOrganizations(insertedOrganizations);
+  const targetOrgWasInserted = Boolean(opts.org && normInsOrgs.includes(opts.org));
 
   let writesExecuted = 0;
 
@@ -2827,6 +2836,7 @@ export async function quarantineFailedFreshRestrictedInstall({
       installationId: normFailedInst,
       failedReleaseDigest: normFailedRel,
       failedJobId: normFailedJob,
+      insertedOrganizations: normInsOrgs,
     });
     if (qRes?.casMatched === false) {
       return {
@@ -2848,14 +2858,11 @@ export async function quarantineFailedFreshRestrictedInstall({
         freshInstallQuarantined: false,
       };
     }
-    const priorV3Grants = (snapshot?.v3ResourceGrants ?? []).filter(
-      (g) => !isUnauthorizedRestrictedGrant(g),
-    );
     deps.adminStore.resourceGrants = [
       ...(deps.adminStore.resourceGrants ?? []).filter(
         (g) => !(g.resource === normOnt || String(g.resource ?? '').startsWith(ontSlash)),
       ),
-      ...structuredClone(priorV3Grants),
+      ...structuredClone(priorGrantsCleaned),
     ];
     deps.adminStore.objectPolicies = [
       ...(deps.adminStore.objectPolicies ?? []).filter((p) => p.ontology !== normOnt),
@@ -2880,15 +2887,13 @@ export async function quarantineFailedFreshRestrictedInstall({
     const failedRelLit = pg.escapeLiteral(normFailedRel);
     const failedInstLit = pg.escapeLiteral(normFailedInst);
     const failedJobLit = pg.escapeLiteral(normFailedJob);
-    const priorGrantsJsonLit = pg.escapeLiteral(JSON.stringify(snapshot?.v3ResourceGrants ?? []));
+    const priorGrantsJsonLit = pg.escapeLiteral(JSON.stringify(priorGrantsCleaned));
     const priorPoliciesJsonLit = pg.escapeLiteral(JSON.stringify(snapshot?.v3ObjectPolicies ?? []));
-    const restrictedResourcesJsonLit = pg.escapeLiteral(
-      JSON.stringify(plan.restrictedFunctionRules.map((r) => r.resource)),
-    );
     const insSecJsonLit = pg.escapeLiteral(JSON.stringify(normInsSec));
     const insOrgMembersJsonLit = pg.escapeLiteral(JSON.stringify(normInsOrgMembers));
     const insOrgsJsonLit = pg.escapeLiteral(JSON.stringify(normInsOrgs));
 
+    const reg = (tbl) => pg.escapeLiteral(`${s}.${tbl}`);
     const quarantineSql = [
       'BEGIN;',
       `DO $qf$
@@ -2984,6 +2989,11 @@ export async function quarantineFailedFreshRestrictedInstall({
           WHERE release = ${failedRelLit};
         GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
 
+        IF to_regclass(${reg('bundle_evaluation_policy')}) IS NOT NULL THEN
+          DELETE FROM ${s}.bundle_evaluation_policy
+            WHERE ontology = ${ontLit};
+        END IF;
+
         DELETE FROM ${s}.semantic_index_cursors
           WHERE ontology = ${ontLit} AND release = ${failedRelLit};
         DELETE FROM ${s}.semantic_vectors
@@ -2994,6 +3004,105 @@ export async function quarantineFailedFreshRestrictedInstall({
           WHERE ontology = ${ontLit};
         DELETE FROM ${s}.object_sets
           WHERE ontology = ${ontLit};
+
+        -- Defensive ontology-scoped Automate & Operations cleanup (child-to-parent FK order with safe table existence checks)
+        IF to_regclass(${reg('rule_matches')}) IS NOT NULL AND to_regclass(${reg('object_rules')}) IS NOT NULL THEN
+          DELETE FROM ${s}.rule_matches rm
+            USING ${s}.object_rules r
+            WHERE rm.rule_id = r.id AND r.ontology = ${ontLit};
+        END IF;
+        IF to_regclass(${reg('object_rules')}) IS NOT NULL THEN
+          DELETE FROM ${s}.object_rules WHERE ontology = ${ontLit};
+        END IF;
+        IF to_regclass(${reg('workflow_steps')}) IS NOT NULL AND to_regclass(${reg('workflow_runs')}) IS NOT NULL THEN
+          DELETE FROM ${s}.workflow_steps ws
+            USING ${s}.workflow_runs wr
+            WHERE ws.run_id = wr.id AND wr.ontology = ${ontLit};
+        END IF;
+        IF to_regclass(${reg('workflow_outcomes')}) IS NOT NULL THEN
+          DELETE FROM ${s}.workflow_outcomes WHERE ontology = ${ontLit};
+        END IF;
+        IF to_regclass(${reg('workflow_monitor_alerts')}) IS NOT NULL THEN
+          DELETE FROM ${s}.workflow_monitor_alerts WHERE ontology = ${ontLit};
+        END IF;
+        IF to_regclass(${reg('workflow_monitor_reports')}) IS NOT NULL THEN
+          DELETE FROM ${s}.workflow_monitor_reports WHERE ontology = ${ontLit};
+        END IF;
+        IF to_regclass(${reg('workflow_monitor_schedule')}) IS NOT NULL THEN
+          DELETE FROM ${s}.workflow_monitor_schedule WHERE ontology = ${ontLit};
+        END IF;
+        IF to_regclass(${reg('workflow_runs')}) IS NOT NULL THEN
+          DELETE FROM ${s}.workflow_runs WHERE ontology = ${ontLit};
+        END IF;
+        IF to_regclass(${reg('workflow_trials')}) IS NOT NULL THEN
+          EXECUTE format('DELETE FROM %s.workflow_trials WHERE ontology = $1', ${pg.escapeLiteral(s)}) USING ${normOnt};
+        END IF;
+        IF to_regclass(${reg('workflow_trial_receipts')}) IS NOT NULL THEN
+          DELETE FROM ${s}.workflow_trial_receipts WHERE ontology = ${ontLit};
+        END IF;
+        IF to_regclass(${reg('workflow_graph_receipts')}) IS NOT NULL THEN
+          IF EXISTS (SELECT 1 FROM ${s}.workflow_graph_receipts WHERE ontology = ${ontLit}) THEN
+            IF EXISTS (
+              SELECT 1 FROM pg_trigger
+              WHERE tgrelid = to_regclass(${reg('workflow_graph_receipts')})
+                AND tgname = 'graph_receipt_immutable'
+                AND NOT tgisinternal
+            ) THEN
+              EXECUTE format('ALTER TABLE %s.workflow_graph_receipts DISABLE TRIGGER graph_receipt_immutable', ${pg.escapeLiteral(s)});
+              DELETE FROM ${s}.workflow_graph_receipts WHERE ontology = ${ontLit};
+              EXECUTE format('ALTER TABLE %s.workflow_graph_receipts ENABLE TRIGGER graph_receipt_immutable', ${pg.escapeLiteral(s)});
+            ELSE
+              DELETE FROM ${s}.workflow_graph_receipts WHERE ontology = ${ontLit};
+            END IF;
+          END IF;
+        END IF;
+        IF to_regclass(${reg('workflow_publications')}) IS NOT NULL THEN
+          IF EXISTS (SELECT 1 FROM ${s}.workflow_publications WHERE ontology = ${ontLit}) THEN
+            IF EXISTS (
+              SELECT 1 FROM pg_trigger
+              WHERE tgrelid = to_regclass(${reg('workflow_publications')})
+                AND tgname = 'workflow_publications_append_only'
+                AND NOT tgisinternal
+            ) THEN
+              EXECUTE format('ALTER TABLE %s.workflow_publications DISABLE TRIGGER workflow_publications_append_only', ${pg.escapeLiteral(s)});
+              DELETE FROM ${s}.workflow_publications WHERE ontology = ${ontLit};
+              EXECUTE format('ALTER TABLE %s.workflow_publications ENABLE TRIGGER workflow_publications_append_only', ${pg.escapeLiteral(s)});
+            ELSE
+              DELETE FROM ${s}.workflow_publications WHERE ontology = ${ontLit};
+            END IF;
+          END IF;
+        END IF;
+        IF to_regclass(${reg('workflow_revisions')}) IS NOT NULL THEN
+          IF EXISTS (SELECT 1 FROM ${s}.workflow_revisions WHERE ontology = ${ontLit}) THEN
+            IF EXISTS (
+              SELECT 1 FROM pg_trigger
+              WHERE tgrelid = to_regclass(${reg('workflow_revisions')})
+                AND tgname = 'workflow_revisions_append_only'
+                AND NOT tgisinternal
+            ) THEN
+              EXECUTE format('ALTER TABLE %s.workflow_revisions DISABLE TRIGGER workflow_revisions_append_only', ${pg.escapeLiteral(s)});
+              DELETE FROM ${s}.workflow_revisions WHERE ontology = ${ontLit};
+              EXECUTE format('ALTER TABLE %s.workflow_revisions ENABLE TRIGGER workflow_revisions_append_only', ${pg.escapeLiteral(s)});
+            ELSE
+              DELETE FROM ${s}.workflow_revisions WHERE ontology = ${ontLit};
+            END IF;
+          END IF;
+        END IF;
+        IF to_regclass(${reg('workflows')}) IS NOT NULL THEN
+          DELETE FROM ${s}.workflows WHERE ontology = ${ontLit};
+        END IF;
+        IF to_regclass(${reg('data_health_alerts')}) IS NOT NULL THEN
+          DELETE FROM ${s}.data_health_alerts WHERE ontology = ${ontLit};
+        END IF;
+        IF to_regclass(${reg('data_health_checks')}) IS NOT NULL THEN
+          DELETE FROM ${s}.data_health_checks WHERE ontology = ${ontLit};
+        END IF;
+        IF to_regclass(${reg('edit_policies')}) IS NOT NULL THEN
+          DELETE FROM ${s}.edit_policies WHERE ontology = ${ontLit};
+        END IF;
+        IF to_regclass(${reg('compute_endpoints')}) IS NOT NULL THEN
+          DELETE FROM ${s}.compute_endpoints WHERE ontology = ${ontLit};
+        END IF;
 
         UPDATE ${s}.releases
           SET state = 'retired'
@@ -3022,8 +3131,7 @@ export async function quarantineFailedFreshRestrictedInstall({
           SELECT subject, resource, permission
           FROM jsonb_to_recordset(${priorGrantsJsonLit}::jsonb)
             AS g(subject text, resource text, permission text)
-          WHERE (g.resource = ${ontLit} OR starts_with(g.resource, ${ontSlashLit}))
-            AND NOT (g.permission = 'execute_function' AND g.resource IN (SELECT jsonb_array_elements_text(${restrictedResourcesJsonLit}::jsonb)))
+          WHERE g.resource = ${ontLit} OR starts_with(g.resource, ${ontSlashLit})
           ON CONFLICT DO NOTHING;
         GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
 
@@ -3113,22 +3221,83 @@ export async function quarantineFailedFreshRestrictedInstall({
 
   let activeReleaseAfterRecovery = null;
   let unpublishVerified = true;
-  if (orgClient) {
-    try {
-      await orgClient.service('raw_definition', {});
-      unpublishVerified = false;
-    } catch (err) {
-      unpublishVerified = Number(err?.status) === 404;
-    }
-  }
-  if (controlClient) {
-    const listedAfter = await controlClient.service('list_solution_installations', {});
-    const stillInstalled = (listedAfter?.items ?? []).find(
-      (item) => item.state === 'installed' && item.ontology === normOnt,
+  if (!deps.adminStore) {
+    const pgSchema = opts.pgSchema ?? 'eigos_monday';
+    const s = pg.escapeIdentifier(pgSchema);
+    const ontLit = pg.escapeLiteral(normOnt);
+    const deletedOrgCheckSql = targetOrgWasInserted
+      ? `NOT EXISTS (SELECT 1 FROM ${s}.organizations WHERE id = ${pg.escapeLiteral(opts.org)})
+         OR EXISTS (SELECT 1 FROM ${s}.solution_installations WHERE owner = ${pg.escapeLiteral(`org:${opts.org}`)} AND state = 'installed')`
+      : 'true';
+    const verifySql = `
+      SELECT json_build_object(
+        'ontologyAbsent', NOT EXISTS (SELECT 1 FROM ${s}.ontology WHERE id = ${ontLit}),
+        'activeRelease', (SELECT release FROM ${s}.ontology WHERE id = ${ontLit} LIMIT 1),
+        'installedReceiptAbsent', NOT EXISTS (
+          SELECT 1 FROM ${s}.solution_installations
+          WHERE ontology = ${ontLit} AND state = 'installed'
+        ),
+        'deletedOrgVerified', (${deletedOrgCheckSql})
+      )::text AS payload;
+    `;
+    const { lines: verifyLines } = await runCatalogAdminSql(verifySql, opts);
+    const postVerify = JSON.parse(verifyLines.find((l) => l.trim().startsWith('{')) ?? '{}');
+    activeReleaseAfterRecovery = postVerify.activeRelease ?? null;
+    unpublishVerified = Boolean(
+      postVerify.ontologyAbsent
+      && postVerify.installedReceiptAbsent
+      && postVerify.deletedOrgVerified,
     );
-    if (stillInstalled) {
-      unpublishVerified = false;
-      activeReleaseAfterRecovery = stillInstalled.ontologyRelease ?? null;
+    // Only invoke org-scoped HTTP readback when the target organization was NOT newly created & deleted by quarantine.
+    if (unpublishVerified && !targetOrgWasInserted) {
+      if (orgClient) {
+        try {
+          await orgClient.service('raw_definition', {});
+          unpublishVerified = false;
+        } catch (err) {
+          unpublishVerified = Number(err?.status) === 404;
+        }
+      }
+      if (unpublishVerified && controlClient) {
+        const listedAfter = await controlClient.service('list_solution_installations', {});
+        const stillInstalled = (listedAfter?.items ?? []).find(
+          (item) => item.state === 'installed' && item.ontology === normOnt,
+        );
+        if (stillInstalled) {
+          unpublishVerified = false;
+          activeReleaseAfterRecovery = stillInstalled.ontologyRelease ?? null;
+        }
+      }
+    }
+  } else {
+    const targetOrgDeletedInStore = Boolean(
+      targetOrgWasInserted
+      && (!Array.isArray(deps.adminStore.organizations)
+        || !deps.adminStore.organizations.some((o) => o.id === opts.org)),
+    );
+    const readbackOrgClient = targetOrgDeletedInStore && orgClient?.withOrganization
+      ? orgClient.withOrganization(null)
+      : orgClient;
+    if (readbackOrgClient) {
+      try {
+        await readbackOrgClient.service('raw_definition', {});
+        unpublishVerified = false;
+      } catch (err) {
+        unpublishVerified = Number(err?.status) === 404;
+      }
+    }
+    const readbackControlClient = targetOrgDeletedInStore && controlClient?.withOrganization
+      ? controlClient.withOrganization(null)
+      : controlClient;
+    if (unpublishVerified && readbackControlClient) {
+      const listedAfter = await readbackControlClient.service('list_solution_installations', {});
+      const stillInstalled = (listedAfter?.items ?? []).find(
+        (item) => item.state === 'installed' && item.ontology === normOnt,
+      );
+      if (stillInstalled) {
+        unpublishVerified = false;
+        activeReleaseAfterRecovery = stillInstalled.ontologyRelease ?? null;
+      }
     }
   }
 
@@ -3578,11 +3747,14 @@ export async function installMondayV3(opts, {
   );
 
   let roleGrants = null;
+  let rbacCheck = null;
   let automate = null;
   let operations = null;
   let verification = null;
 
-  // Blocker 2.2: Guarded Post-Activation Reconciliation & Verification with Automatic Baseline Rollback on Any Failure!
+  // Blocker 2.2 & P1-1: Reconcile roles and verify restrictedFunctions RBAC IMMEDIATELY after activation
+  // (BEFORE provisionAutomateRules and provisionOperationsSpec) so an RBAC verification failure never
+  // provisions Automate workflows/rules or Operations specs onto a release about to be rolled back or quarantined.
   try {
     if (shouldReconcileRoles) {
       roleGrants = await reconcileMondayV3RoleGrants({
@@ -3594,6 +3766,26 @@ export async function installMondayV3(opts, {
       });
       if (typeof afterRoleReconciliation === 'function') {
         await afterRoleReconciliation({ roleGrants, installResult, ontologyId: resolved.resolvedDocument.id });
+      }
+    }
+
+    if (shouldVerifyRbac) {
+      rbacCheck = await verifyRestrictedFunctionsRbac({
+        loaded,
+        opts,
+        ontologyId: resolved.resolvedDocument.id,
+        getPrincipalClient: resolvedPrincipalVerifier,
+      });
+      if (hasRestrictedFunctions && !rbacCheck.ok) {
+        throw new RestrictedFunctionsGovernanceError(
+          `Post-activation restrictedFunctions RBAC verification failed (${rbacCheck.detail})`,
+          {
+            code: 'RESTRICTED_FUNCTIONS_VERIFICATION_FAILED',
+            phase: 'post_activation_verification',
+            reason: 'post_activation_rbac_verification_failed',
+            verification: { ok: false, checks: [rbacCheck] },
+          },
+        );
       }
     }
 
@@ -3636,26 +3828,9 @@ export async function installMondayV3(opts, {
       verification.ok = Boolean(verification.ok && roleCheck.ok);
     }
 
-    if (shouldVerifyRbac) {
-      const rbacCheck = await verifyRestrictedFunctionsRbac({
-        loaded,
-        opts,
-        ontologyId: resolved.resolvedDocument.id,
-        getPrincipalClient: resolvedPrincipalVerifier,
-      });
+    if (rbacCheck) {
       verification.checks = [...(verification.checks ?? []), rbacCheck];
       verification.ok = Boolean(verification.ok && rbacCheck.ok);
-      if (hasRestrictedFunctions && !rbacCheck.ok) {
-        throw new RestrictedFunctionsGovernanceError(
-          `Post-activation restrictedFunctions RBAC verification failed (${rbacCheck.detail})`,
-          {
-            code: 'RESTRICTED_FUNCTIONS_VERIFICATION_FAILED',
-            phase: 'post_activation_verification',
-            reason: 'post_activation_rbac_verification_failed',
-            verification,
-          },
-        );
-      }
     }
 
     if (isActivatingRestrictedRelease && !verification.ok) {

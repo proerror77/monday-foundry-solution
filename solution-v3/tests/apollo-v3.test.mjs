@@ -37,6 +37,7 @@ const SHA_SOURCE = 'a'.repeat(40);
 
 function createMockFoundryClient({ loaded, strictLegacyEditPolicy = false }) {
   const orgs = [];
+  const deletedOrgs = new Set();
   const installations = new Map();
   const jobs = [];
   const workflows = new Map();
@@ -63,10 +64,16 @@ function createMockFoundryClient({ loaded, strictLegacyEditPolicy = false }) {
     withOrganization: (nextOrg) => make(nextOrg, ontScope),
     withOntology: (nextOnt) => make(orgScope, nextOnt),
     async service(name, input = {}) {
+      if (orgScope && deletedOrgs.has(orgScope)) {
+        const err = new Error(`403 Principal is not an active member of organization ${orgScope}`);
+        err.status = 403;
+        throw err;
+      }
       switch (name) {
         case 'list_organizations':
           return { items: orgs };
         case 'create_organization':
+          deletedOrgs.delete(input.id);
           orgs.push({ id: input.id, displayName: input.displayName, status: 'active' });
           return orgs.at(-1);
         case 'list_solution_installations':
@@ -285,6 +292,23 @@ function createMockFoundryClient({ loaded, strictLegacyEditPolicy = false }) {
           activationReceipts.delete(input.failedReleaseDigest);
           activeReleaseByOntology.delete(targetOntology);
           activeOntologyDoc = null;
+          workflows.clear();
+          rules.clear();
+          savedSets.clear();
+          objectViews.clear();
+          semanticIndexes.clear();
+          healthChecks.clear();
+          editPolicies.clear();
+          for (const delOrg of input.insertedOrganizations ?? []) {
+            const hasRemainingInstalled = [...installations.values()].some(
+              (r) => r.state === 'installed' && r.owner === `org:${delOrg}`,
+            );
+            if (!hasRemainingInstalled) {
+              const idx = orgs.findIndex((o) => o.id === delOrg);
+              if (idx >= 0) orgs.splice(idx, 1);
+              deletedOrgs.add(delOrg);
+            }
+          }
           return { casMatched: true, writesExecuted: 3, quarantined: true };
         }
         case 'list_solution_install_jobs':
@@ -303,6 +327,9 @@ function createMockFoundryClient({ loaded, strictLegacyEditPolicy = false }) {
           }
           return activeOntologyDoc;
         case 'validate_action':
+          if (input.action && !loaded.model.actions.has(input.action)) {
+            return { valid: false, release: 'rel-inst-1' };
+          }
           return { valid: true, release: 'rel-inst-1' };
         case 'workflows':
           return { items: [...workflows.values()] };
@@ -495,6 +522,13 @@ function createMockFoundryClient({ loaded, strictLegacyEditPolicy = false }) {
         jobs,
         activationReceipts: [...activationReceipts.values()],
         bundleEvaluations: Object.fromEntries(bundleEvaluations.entries()),
+        workflows: [...workflows.values()],
+        rules: [...rules.values()],
+        savedSets: [...savedSets.values()],
+        objectViews: [...objectViews.values()],
+        semanticIndexes: [...semanticIndexes.values()],
+        healthChecks: [...healthChecks.values()],
+        editPolicies: [...editPolicies.values()],
       });
     },
   };
@@ -1459,6 +1493,243 @@ test('Blocker A & Blocker B: attempt-scoped CAS recovery ownership, historical j
       casUpgMock.snapshotCatalogState().jobs.find((j) => j.id === seededHistUpg.histJob.id),
       seededHistUpg.histJob,
     );
+
+    // -------------------------------------------------------------------------
+    // Round-5 [P1-2]: Fresh-install quarantine with non-empty T0 MondayV3 resourceGrants
+    //   (MondayV3 manage_definition + pre-existing AUTHORIZED execute_function + stale UNAUTHORIZED execute_function)
+    //   -> 0 ReferenceError, rollbackSucceeded === true, authorized T0 grants preserved, stale unauthorized stripped!
+    // -------------------------------------------------------------------------
+    const p12Mock = createMockFoundryClient({ loaded });
+    await p12Mock.client.service('create_organization', { id: 'monday', displayName: 'Monday' });
+    const p12AuthorizedT0Grants = [
+      { subject: ownerOf('operator'), resource: 'MondayV2/function/SentinelV2', permission: 'execute_function' },
+      { subject: ownerOf('operator'), resource: 'MondayV3', permission: 'manage_definition' },
+      { subject: ownerOf('operator'), resource: 'MondayV3/function/QueryFactorFactoryStatus', permission: 'execute_function' },
+    ];
+    const p12T0Store = {
+      securityEpoch: 20,
+      organizations: [{ id: 'monday', displayName: 'Monday', status: 'active' }],
+      resourceGrants: [
+        ...structuredClone(p12AuthorizedT0Grants),
+        // Pre-existing stale unauthorized grant on restricted function must be stripped even on quarantine!
+        { subject: ownerOf('trading-operations-agent'), resource: 'MondayV3/function/QueryFactorFactoryStatus', permission: 'execute_function' },
+      ],
+      objectPolicies: [
+        { ontology: 'MondayV2', type: 'TradeOrder', policy: { markingsProperty: 'v2Markings', properties: {} } },
+      ],
+      securityMemberships: [
+        { subject: ownerOf('operator'), kind: 'marking', name: 'v2-confidential-sentinel' },
+      ],
+      organizationMembers: [
+        { organizationId: 'monday', memberOwner: ownerOf('operator'), role: 'admin', addedBy: 't0-bootstrap' },
+      ],
+    };
+    const p12Store = structuredClone(p12T0Store);
+    const getP12Principal = async (principalName) => ({
+      async call(fnName) {
+        const subject = ownerOf(principalName);
+        const hasGrant = (p12Store.resourceGrants ?? []).some(
+          (g) => g.subject === subject && g.permission === 'execute_function' && g.resource === `MondayV3/function/${fnName}`,
+        );
+        if (!hasGrant) {
+          const err = new Error('403 PermissionDenied');
+          err.status = 403;
+          throw err;
+        }
+        return { ok: true };
+      },
+    });
+    let p12Err = null;
+    await assert.rejects(
+      runApolloAdapter(
+        parseV3InstallArgs(['--apollo-adapter', 'apply', 'site-p1-2', packed.archiveSha256, packed.archivePath]),
+        {
+          getClient: async () => p12Mock.client,
+          adminStore: p12Store,
+          getPrincipalClient: getP12Principal,
+          afterRoleReconciliation: async () => {
+            p12Store.resourceGrants.push({
+              subject: ownerOf('portfolio-risk-agent'),
+              resource: 'MondayV3/function/QueryFactorFactoryStatus',
+              permission: 'execute_function',
+            });
+          },
+        },
+      ),
+      (err) => {
+        p12Err = err;
+        return err instanceof RestrictedFunctionsGovernanceError;
+      },
+    );
+    assert.equal(p12Err.recovery.rollbackAttempted, true);
+    assert.equal(p12Err.recovery.rollbackSucceeded, true);
+    assert.equal(p12Err.recovery.freshInstallQuarantined, true);
+    assert.equal(p12Err.recovery.rollbackError, undefined);
+    assert.deepEqual(
+      p12Store.resourceGrants,
+      p12AuthorizedT0Grants,
+      'Pre-existing authorized T0 MondayV3 grants must be preserved and stale unauthorized grant stripped',
+    );
+    assert.deepEqual(p12Store.securityMemberships, p12T0Store.securityMemberships);
+    assert.deepEqual(p12Store.organizationMembers, p12T0Store.organizationMembers);
+
+    // -------------------------------------------------------------------------
+    // Round-5 [P1-1]: Default fresh-install quarantine into a brand-new org (orgExists === false,
+    //   NO --skip-automate, NO --skip-operations):
+    //   Sub-case A: RBAC verification runs BEFORE Automate/Operations (0 workflows/rules provisioned on RBAC fail)
+    //     and post-commit unpublication verification does NOT call org-scoped client on deleted org (rollbackSucceeded === true).
+    //   Sub-case B: Failure AFTER Automate/Operations provisioning cleans all workflows/rules/views/sets/checks/policies
+    //     and deletes newly-created org cleanly (rollbackSucceeded === true, orgExists === false, T0 === T_after).
+    // -------------------------------------------------------------------------
+    const brandNewOrg = 'monday-brand-new';
+    const packedBrandNew = packApolloV3Release({
+      outDir,
+      sourceSha: SHA_SOURCE,
+      customerId: brandNewOrg,
+      organizationId: brandNewOrg,
+      ontologyId: 'MondayV3BrandNew',
+    });
+
+    // Sub-case A: RBAC failure BEFORE Automate/Operations under default flags
+    const p11AMock = createMockFoundryClient({ loaded });
+    const p11AT0Store = {
+      securityEpoch: 30,
+      organizations: [],
+      resourceGrants: [
+        { subject: ownerOf('operator'), resource: 'MondayV3BrandNew', permission: 'manage_definition' },
+        { subject: ownerOf('operator'), resource: 'MondayV3BrandNew/function/QueryFactorFactoryStatus', permission: 'execute_function' },
+      ],
+      objectPolicies: [],
+      securityMemberships: [],
+      organizationMembers: [],
+    };
+    const p11AStore = structuredClone(p11AT0Store);
+    const getP11APrincipal = async (principalName) => ({
+      async call(fnName) {
+        const subject = ownerOf(principalName);
+        const hasGrant = (p11AStore.resourceGrants ?? []).some(
+          (g) => g.subject === subject && g.permission === 'execute_function' && g.resource === `MondayV3BrandNew/function/${fnName}`,
+        );
+        if (!hasGrant) {
+          const err = new Error('403 PermissionDenied');
+          err.status = 403;
+          throw err;
+        }
+        return { ok: true };
+      },
+    });
+    let workflowsBeforeRbacFailQuarantine = -1;
+    let rulesBeforeRbacFailQuarantine = -1;
+    let p11AErr = null;
+    await assert.rejects(
+      installMondayV3(
+        parseV3InstallArgs([
+          '--foundry-url', 'http://127.0.0.1:3313',
+          '--token', 'tok',
+          '--org', brandNewOrg,
+          '--customer', brandNewOrg,
+          '--ontology', 'MondayV3BrandNew',
+          '--apply-roles',
+          '--verify-rbac',
+        ]),
+        {
+          getClient: async () => p11AMock.client.withOrganization(brandNewOrg).withOntology('MondayV3BrandNew'),
+          adminStore: p11AStore,
+          getPrincipalClient: getP11APrincipal,
+          afterRoleReconciliation: async () => {
+            p11AStore.resourceGrants.push({
+              subject: ownerOf('market-intelligence-agent'),
+              resource: 'MondayV3BrandNew/function/QueryFactorFactoryStatus',
+              permission: 'execute_function',
+            });
+          },
+          beforeRecovery: async () => {
+            const snapMid = p11AMock.snapshotCatalogState();
+            workflowsBeforeRbacFailQuarantine = snapMid.workflows.length;
+            rulesBeforeRbacFailQuarantine = snapMid.rules.length;
+          },
+        },
+      ),
+      (err) => {
+        p11AErr = err;
+        return err instanceof RestrictedFunctionsGovernanceError;
+      },
+    );
+    assert.equal(workflowsBeforeRbacFailQuarantine, 0, 'verifyRestrictedFunctionsRbac must run BEFORE provisionAutomateRules');
+    assert.equal(rulesBeforeRbacFailQuarantine, 0, 'verifyRestrictedFunctionsRbac must run BEFORE provisionAutomateRules');
+    assert.equal(p11AErr.recovery.rollbackAttempted, true);
+    assert.equal(p11AErr.recovery.rollbackSucceeded, true);
+    assert.equal(p11AErr.recovery.freshInstallQuarantined, true);
+    const snapAfterP11A = p11AMock.snapshotCatalogState();
+    assert.equal(snapAfterP11A.orgs.some((o) => o.id === brandNewOrg), false);
+    assert.equal(snapAfterP11A.workflows.length, 0);
+    assert.equal(snapAfterP11A.rules.length, 0);
+    assert.deepEqual(p11AStore.resourceGrants, p11AT0Store.resourceGrants);
+    assert.deepEqual(p11AStore.securityMemberships, p11AT0Store.securityMemberships);
+    assert.deepEqual(p11AStore.organizationMembers, p11AT0Store.organizationMembers);
+    assert.deepEqual(p11AStore.organizations, p11AT0Store.organizations);
+
+    // Sub-case B: RBAC passes, Automate & Operations provision under default flags, then post-Automate health check fails
+    const p11BMock = createMockFoundryClient({ loaded });
+    const p11BT0Store = structuredClone(p11AT0Store);
+    const p11BStore = structuredClone(p11BT0Store);
+    const getP11BPrincipal = async (principalName) => ({
+      async call(fnName) {
+        const subject = ownerOf(principalName);
+        const hasGrant = (p11BStore.resourceGrants ?? []).some(
+          (g) => g.subject === subject && g.permission === 'execute_function' && g.resource === `MondayV3BrandNew/function/${fnName}`,
+        );
+        if (!hasGrant) {
+          const err = new Error('403 PermissionDenied');
+          err.status = 403;
+          throw err;
+        }
+        return { ok: true };
+      },
+    });
+    let workflowsBeforePostAutomateQuarantine = 0;
+    let rulesBeforePostAutomateQuarantine = 0;
+    let p11BErr = null;
+    await assert.rejects(
+      runApolloAdapter(
+        parseV3InstallArgs([
+          '--org', brandNewOrg,
+          '--customer', brandNewOrg,
+          '--ontology', 'MondayV3BrandNew',
+          '--apollo-adapter', 'apply', 'site-p1-1b', packedBrandNew.archiveSha256, packedBrandNew.archivePath,
+        ]),
+        {
+          getClient: async () => p11BMock.client.withOrganization(brandNewOrg).withOntology('MondayV3BrandNew'),
+          adminStore: p11BStore,
+          getPrincipalClient: getP11BPrincipal,
+          actionProbe: { action: 'SimulatedPostAutomateInvalidAction', input: {} },
+          beforeRecovery: async () => {
+            const snapMid = p11BMock.snapshotCatalogState();
+            workflowsBeforePostAutomateQuarantine = snapMid.workflows.length;
+            rulesBeforePostAutomateQuarantine = snapMid.rules.length;
+          },
+        },
+      ),
+      (err) => {
+        p11BErr = err;
+        return err instanceof RestrictedFunctionsGovernanceError;
+      },
+    );
+    assert.ok(workflowsBeforePostAutomateQuarantine > 0, 'Automate workflows were provisioned before post-automate failure');
+    assert.ok(rulesBeforePostAutomateQuarantine > 0, 'Automate object_rules were provisioned before post-automate failure');
+    assert.equal(p11BErr.recovery.rollbackAttempted, true);
+    assert.equal(p11BErr.recovery.rollbackSucceeded, true);
+    assert.equal(p11BErr.recovery.freshInstallQuarantined, true);
+    const snapAfterP11B = p11BMock.snapshotCatalogState();
+    assert.equal(snapAfterP11B.orgs.some((o) => o.id === brandNewOrg), false);
+    assert.equal(snapAfterP11B.workflows.length, 0);
+    assert.equal(snapAfterP11B.rules.length, 0);
+    assert.equal(snapAfterP11B.healthChecks.length, 0);
+    assert.equal(snapAfterP11B.editPolicies.length, 0);
+    assert.deepEqual(p11BStore.resourceGrants, p11BT0Store.resourceGrants);
+    assert.deepEqual(p11BStore.securityMemberships, p11BT0Store.securityMemberships);
+    assert.deepEqual(p11BStore.organizationMembers, p11BT0Store.organizationMembers);
+    assert.deepEqual(p11BStore.organizations, p11BT0Store.organizations);
   } finally {
     rmSync(outDir, { recursive: true, force: true });
   }

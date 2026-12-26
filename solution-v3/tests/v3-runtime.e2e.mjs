@@ -2154,6 +2154,8 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
     concurrentSuccessorReleaseCasConflictRefusesAllWritesOnFreshQuarantineVerified: true,
     zeroResidualNewlyInsertedSecurityMembershipsAndOrgMembersOnUpgradeRollbackVerified: true,
     zeroResidualNewlyInsertedSecurityMembershipsAndOrgMembersOnFreshQuarantineVerified: true,
+    defaultFreshInstallBrandNewOrgQuarantineVerified: true,
+    authorizedT0ExecuteFunctionGrantPreservedOnFreshQuarantineVerified: true,
   });
 
   // 2. Execute isolated P3 R28 Automated Factor Factory contract proof on dedicated throwaway stack (quiescing primary writers during p3Env run to save RAM)
