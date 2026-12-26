@@ -1,0 +1,2196 @@
+{
+  "schema": "monday.v3.p2_r28_real_cpu_isolated_docker_proof.v1",
+  "proofCategory": "real_source_isolated_nonsealed_local_cpu_execution",
+  "isSyntheticContractFixture": false,
+  "distinctionNote": "This artifact records REAL source-isolated non-sealed Bybit 1h data export (2026-06-01..2026-08-31), REAL local-CPU R28 factor computation, REAL pre_all_costs train/inner_dev evaluations, and REAL 2-model-family consumption ingested into an isolated throwaway Docker MondayV3 instance — strictly distinct from syntheticIsolatedContractFixtures in p2-r28-factor-assets-proof.json.",
+  "executedAtUtc": "2026-12-26T03:16:30.652Z",
+  "authorization": {
+    "itemId": "item:212",
+    "ownerEvent": "e3954",
+    "dispatchMessageId": "msg_118b0a0e9285"
+  },
+  "isolatedDockerEnvironment": {
+    "composeProject": "monday-foundry-v3-item212-real",
+    "baseUrl": "http://127.0.0.1:3398",
+    "ontology": "MondayV3",
+    "organization": "monday",
+    "liveControlPlaneMutated": false,
+    "teardownCompleted": true
+  },
+  "sourceIsolatedExport": {
+    "gcsPrefix": "gs://monday-oi-research-2026/non-sealed-exports/r28-bybit-1h-20260601-20260831-item212-20261226T025424Z/",
+    "npzGcsUri": "gs://monday-oi-research-2026/non-sealed-exports/r28-bybit-1h-20260601-20260831-item212-20261226T025424Z/bybit_1h_oi_funding_20260601_20260831_36sym.npz",
+    "manifestGcsUri": "gs://monday-oi-research-2026/non-sealed-exports/r28-bybit-1h-20260601-20260831-item212-20261226T025424Z/export_manifest.json",
+    "npzSha256": "8b3626b9f06e7efb2becd2fd1311b70db5c088bd5f1a87b0d23c4495c89ca6e1",
+    "npzByteSize": 2829835,
+    "manifestSha256": "3539648405f49a1f203c1e9bde6d116e6a87a79f2c04f3a5016c45b73f09ac73",
+    "manifestByteSize": 40218,
+    "bucketPrivacyCheck": {
+      "bindingRoles": [
+        "roles/storage.legacyBucketOwner",
+        "roles/storage.legacyBucketReader",
+        "roles/storage.legacyObjectOwner",
+        "roles/storage.legacyObjectReader",
+        "roles/storage.objectAdmin"
+      ],
+      "bucket": "monday-oi-research-2026",
+      "isPrivate": true,
+      "publicMembersCount": 0
+    },
+    "readbackVerified": true,
+    "sourceKind": "reconstructed_from_bybit_v5_public_rest_source_isolated",
+    "isByteCutOfHistorical183dArchive": false,
+    "window": {
+      "earliestProtectedMs": 1788220800000,
+      "earliestProtectedUtc": "2026-09-01T00:00:00Z",
+      "endMs": 1788134400000,
+      "endUtc": "2026-08-31T00:00:00Z",
+      "maxDecisionBarMs": 1788048000000,
+      "maxDecisionBarTsUtc": "2026-08-30T00:00:00Z",
+      "maxDecisionBarUtc": "2026-08-30T00:00:00Z",
+      "maxForwardHorizonHours": 24,
+      "nhour": 2185,
+      "purgeGapHours": 24,
+      "startMs": 1780272000000,
+      "startUtc": "2026-06-01T00:00:00Z",
+      "tMaxUtc": "2026-08-31T00:00:00Z",
+      "tMinUtc": "2026-06-01T00:00:00Z",
+      "timestampsExceedingCutoffCount": 0,
+      "totalMarginHoursFromMaxDecisionToProtected": 48
+    },
+    "qualitySummary": {
+      "anyNonFiniteValues": false,
+      "fundingLeadingZeroBars": 0,
+      "fundingTotalSettlementEvents": 13140,
+      "fundingUnalignedEvents": 0,
+      "klineForwardFilledSlots": 0,
+      "klineLeadingBackfilledSlots": 0,
+      "klineRawMissingSlots": 0,
+      "minKlineCoveragePct": 100,
+      "minOpenInterestCoveragePct": 100,
+      "minPremiumCoveragePct": 100,
+      "openInterestForwardFilledSlots": 0,
+      "openInterestLeadingBackfilledSlots": 0,
+      "openInterestRawMissingSlots": 0,
+      "premiumForwardFilledSlots": 0,
+      "premiumLeadingBackfilledSlots": 0,
+      "premiumRawMissingSlots": 0,
+      "totalHourlyBarsPerSymbol": 2185,
+      "totalSymbolHourSlots": 78660,
+      "totalSymbols": 36
+    }
+  },
+  "codeProvenanceAndVerifiers": {
+    "codeProvenance": {
+      "codeCommitSha": "df16698cd9bc9c9c8af1851f5280dfbb388f87d5",
+      "codeDigest": "82dc6cc51631d159d6f12bcfebb45f2406d4835623bd814f345806dd51514a00",
+      "codePath": "research-pipeline/pipeline_worker_r28_xs_dl_foundry.py",
+      "codeProvenanceStatus": "verified",
+      "codeRepo": "proerror77/monday-foundry-solution",
+      "declaredCodeCommitSha": null,
+      "gitDirty": false,
+      "gitHeadSha": "df16698cd9bc9c9c8af1851f5280dfbb388f87d5",
+      "sourceDirty": false,
+      "trackedRepoRelativePath": "research-pipeline/pipeline_worker_r28_xs_dl_foundry.py",
+      "unverifiedReasons": [],
+      "verifiedCommitBlobSha256": "82dc6cc51631d159d6f12bcfebb45f2406d4835623bd814f345806dd51514a00"
+    },
+    "factorLineageManifestDigest": "647d92c2e30fdbfd483aeb67f3124a4d8c6c96b7c49befcc8770e2a78a3f943d",
+    "pythonVerifierResult": {
+      "checkedArms": [
+        "arm0_zerofit_xs_ridge",
+        "arm2_temporal_tcn_3seed"
+      ],
+      "checkedExecutedArms": [
+        "arm0_zerofit_xs_ridge",
+        "arm0b_purged_cv_xs_ridge",
+        "arm2_temporal_tcn_3seed"
+      ],
+      "checkedExportedArtifactArms": [
+        "arm0_zerofit_xs_ridge",
+        "arm2_temporal_tcn_3seed"
+      ],
+      "checkedMatrices": [
+        "cs_z_26",
+        "tab_52",
+        "ts_z_26"
+      ],
+      "errors": [],
+      "ok": true,
+      "verificationStatus": "verified"
+    },
+    "jsVerifierResult": {
+      "ok": true,
+      "verificationStatus": "verified",
+      "errors": [],
+      "checkedMatrices": [
+        "cs_z_26",
+        "tab_52",
+        "ts_z_26"
+      ],
+      "checkedExecutedArms": [
+        "arm0_zerofit_xs_ridge",
+        "arm0b_purged_cv_xs_ridge",
+        "arm2_temporal_tcn_3seed"
+      ],
+      "checkedExportedArtifactArms": [
+        "arm0_zerofit_xs_ridge",
+        "arm2_temporal_tcn_3seed"
+      ],
+      "checkedArms": [
+        "arm0_zerofit_xs_ridge",
+        "arm2_temporal_tcn_3seed"
+      ]
+    },
+    "bothPythonAndJsVerifiedCommit": true
+  },
+  "computeEnvironment": {
+    "device": "cpu",
+    "gpuUsed": false,
+    "numpyVersion": "2.4.2",
+    "paidCloudResourcesUsed": false,
+    "pythonVersion": "3.14.5",
+    "torchVersion": "2.11.0"
+  },
+  "timeSplit": {
+    "innerDevDecisionBarCount": 697,
+    "innerDevDecisionWindowUtc": [
+      "2026-08-01T00:00:00Z",
+      "2026-08-30T00:00:00Z"
+    ],
+    "innerDevSplitRangeUtc": [
+      "2026-08-01T00:00:00Z",
+      "2026-08-31T00:00:00Z"
+    ],
+    "maxDecisionBarTsUtc": "2026-08-30T00:00:00Z",
+    "maxForwardHorizonHours": 24,
+    "maxLabelEndTsUtc": "2026-08-31T00:00:00Z",
+    "purgeGapHours": 24,
+    "purgeGapWindowUtc": [
+      "2026-07-31T00:00:00Z",
+      "2026-08-01T00:00:00Z"
+    ],
+    "trainDecisionBarCount": 1249,
+    "trainDecisionWindowUtc": [
+      "2026-06-08T00:00:00Z",
+      "2026-07-30T00:00:00Z"
+    ],
+    "trainSplitRangeUtc": [
+      "2026-06-08T00:00:00Z",
+      "2026-07-31T00:00:00Z"
+    ],
+    "warmupUtc": [
+      "2026-06-01T00:00:00Z",
+      "2026-06-08T00:00:00Z"
+    ]
+  },
+  "materializedMatrices": {
+    "cs_z_26": {
+      "matrixKey": "cs_z_26",
+      "sha256": "fa9e6b632d441a2eda9e442b7797ad5771ec25593a13dab97949afe8646e76dd",
+      "tensorSha256": "ae591204fca354d2652206980c6cefb2186464f48c4a1f2ec8aebbfe6767b5f9",
+      "byteSize": 6287112,
+      "shape": [
+        36,
+        2185,
+        26
+      ],
+      "dtype": "float32",
+      "featureCount": 26,
+      "verified": true
+    },
+    "tab_52": {
+      "matrixKey": "tab_52",
+      "sha256": "921ccb4a8239cb92c10d7353373d2d03e4fe6ddb6f6d6261a98102e53d413084",
+      "tensorSha256": "460634de8bda8f00cda5d1e42e10974a7049b388b0c8afcf6a278b98b7ac3f52",
+      "byteSize": 13775110,
+      "shape": [
+        36,
+        2185,
+        52
+      ],
+      "dtype": "float32",
+      "featureCount": 52,
+      "verified": true
+    },
+    "ts_z_26": {
+      "matrixKey": "ts_z_26",
+      "sha256": "a07537a27b0d72375cdab80af6edd00f7b8df993dcca380c8fe8997fc58bd513",
+      "tensorSha256": "7b9e5b829a0134a2af9381fb3e977d0914d67211f10932b28e2bbe3508712ed3",
+      "byteSize": 7436686,
+      "shape": [
+        36,
+        2185,
+        26
+      ],
+      "dtype": "float32",
+      "featureCount": 26,
+      "verified": true
+    }
+  },
+  "realFactorEvaluations": {
+    "r28_oi_x_ret_24h": {
+      "canonicalSlug": "r28_oi_x_ret_24h",
+      "category": "open_interest",
+      "derivedFeatures": [
+        "cs_r28_oi_x_ret_24h",
+        "ts_r28_oi_x_ret_24h"
+      ],
+      "expressionKindCapable": "python_panel_transform",
+      "factorIndex": 23,
+      "honestConclusion": "meets_objectives",
+      "honestLifecycleState": "evaluated_supported",
+      "honestRationale": "Real non-sealed inner_dev (2026-08-01..2026-08-30) passed positive 6bp net edge (net=173.10bps, sharpe6bp=3.286, rankIC24h=0.02546).",
+      "innerDevBacktestPreAllCosts": {
+        "avgDailyTurnover": 0.92,
+        "grossAccountingBasis": "pre_all_costs",
+        "grossReturnBps": 254.7,
+        "identityResidualBps": 0,
+        "maxDrawdownPctNet6bp": 1.399,
+        "netReturnBps": 173.1,
+        "rebalHours": 8,
+        "rebalanceCount": 87,
+        "sharpeGross0bp": 4.822,
+        "sharpeMaker4bp": 3.797,
+        "sharpeNet6bp": 3.286,
+        "sim0bp": {
+          "ann_ret_pct": 37.24,
+          "avg_daily_turnover": 0.92,
+          "avg_gross_leverage": 0.479,
+          "fee_drag_pct": 0,
+          "funding_pnl_pct": -0.014,
+          "max_dd_pct": 1.163,
+          "n_rebalances": 87,
+          "price_pnl_pct": 2.561,
+          "ret_pct": 2.547,
+          "sharpe": 4.822
+        },
+        "sim4bp": {
+          "ann_ret_pct": 28.34,
+          "avg_daily_turnover": 0.92,
+          "avg_gross_leverage": 0.479,
+          "fee_drag_pct": 0.536,
+          "funding_pnl_pct": -0.014,
+          "max_dd_pct": 1.32,
+          "n_rebalances": 87,
+          "price_pnl_pct": 2.553,
+          "ret_pct": 2.002,
+          "sharpe": 3.797
+        },
+        "sim6bp": {
+          "ann_ret_pct": 24.11,
+          "avg_daily_turnover": 0.92,
+          "avg_gross_leverage": 0.479,
+          "fee_drag_pct": 0.803,
+          "funding_pnl_pct": -0.014,
+          "max_dd_pct": 1.399,
+          "n_rebalances": 87,
+          "price_pnl_pct": 2.548,
+          "ret_pct": 1.731,
+          "sharpe": 3.286
+        },
+        "slippageBps": 27.1,
+        "smooth": 0.35,
+        "totalCostBps": 81.6,
+        "venueFeeBps": 54.5
+      },
+      "innerDevOrientedIcByHorizon": {
+        "12h": {
+          "icir": -0.008,
+          "mean_ic": -0.00161,
+          "mean_rank_ic": 0.00382,
+          "n_eval_steps": 175,
+          "top6_bot6_bps": 6.97
+        },
+        "24h": {
+          "icir": 0.075,
+          "mean_ic": 0.01537,
+          "mean_rank_ic": 0.02546,
+          "n_eval_steps": 175,
+          "top6_bot6_bps": 26.5
+        },
+        "4h": {
+          "icir": -0.029,
+          "mean_ic": -0.00541,
+          "mean_rank_ic": 0.00237,
+          "n_eval_steps": 175,
+          "top6_bot6_bps": 0.98
+        }
+      },
+      "trainBacktestPreAllCosts": {
+        "avgDailyTurnover": 0.918,
+        "grossAccountingBasis": "pre_all_costs",
+        "grossReturnBps": -75.4,
+        "identityResidualBps": 0,
+        "maxDrawdownPctNet6bp": 3.582,
+        "netReturnBps": -214.4,
+        "rebalHours": 8,
+        "rebalanceCount": 156,
+        "sharpeGross0bp": -1.019,
+        "sharpeMaker4bp": -2.297,
+        "sharpeNet6bp": -2.963,
+        "sim0bp": {
+          "ann_ret_pct": -5.18,
+          "avg_daily_turnover": 0.918,
+          "avg_gross_leverage": 0.462,
+          "fee_drag_pct": 0,
+          "funding_pnl_pct": 0.03,
+          "max_dd_pct": 3.049,
+          "n_rebalances": 156,
+          "price_pnl_pct": -0.784,
+          "ret_pct": -0.754,
+          "sharpe": -1.019
+        },
+        "sim4bp": {
+          "ann_ret_pct": -11.14,
+          "avg_daily_turnover": 0.918,
+          "avg_gross_leverage": 0.463,
+          "fee_drag_pct": 0.939,
+          "funding_pnl_pct": 0.03,
+          "max_dd_pct": 3.405,
+          "n_rebalances": 156,
+          "price_pnl_pct": -0.76,
+          "ret_pct": -1.669,
+          "sharpe": -2.297
+        },
+        "sim6bp": {
+          "ann_ret_pct": -14.11,
+          "avg_daily_turnover": 0.918,
+          "avg_gross_leverage": 0.462,
+          "fee_drag_pct": 1.405,
+          "funding_pnl_pct": 0.03,
+          "max_dd_pct": 3.582,
+          "n_rebalances": 156,
+          "price_pnl_pct": -0.769,
+          "ret_pct": -2.144,
+          "sharpe": -2.963
+        },
+        "slippageBps": 47.5,
+        "smooth": 0.35,
+        "totalCostBps": 139,
+        "venueFeeBps": 91.5
+      },
+      "trainOrientedIcByHorizon": {
+        "12h": {
+          "icir": -0.044,
+          "mean_ic": -0.00796,
+          "mean_rank_ic": -0.01708,
+          "n_eval_steps": 313,
+          "top6_bot6_bps": -5.4
+        },
+        "24h": {
+          "icir": 0.001,
+          "mean_ic": 0.00009,
+          "mean_rank_ic": -0.00402,
+          "n_eval_steps": 313,
+          "top6_bot6_bps": -5.65
+        },
+        "4h": {
+          "icir": -0.048,
+          "mean_ic": -0.00943,
+          "mean_rank_ic": -0.01189,
+          "n_eval_steps": 313,
+          "top6_bot6_bps": -3.67
+        }
+      },
+      "trainRawIcByHorizon": {
+        "12h": {
+          "icir": -0.044,
+          "mean_ic": -0.00796,
+          "mean_rank_ic": -0.01708,
+          "n_eval_steps": 313,
+          "top6_bot6_bps": -5.4
+        },
+        "24h": {
+          "icir": 0.001,
+          "mean_ic": 0.00009,
+          "mean_rank_ic": -0.00402,
+          "n_eval_steps": 313,
+          "top6_bot6_bps": -5.65
+        },
+        "4h": {
+          "icir": -0.048,
+          "mean_ic": -0.00943,
+          "mean_rank_ic": -0.01189,
+          "n_eval_steps": 313,
+          "top6_bot6_bps": -3.67
+        }
+      },
+      "trainSelectedSign": 1
+    },
+    "r28_prem_diff_24h": {
+      "canonicalSlug": "r28_prem_diff_24h",
+      "category": "basis_premium",
+      "derivedFeatures": [
+        "cs_r28_prem_diff_24h",
+        "ts_r28_prem_diff_24h"
+      ],
+      "expressionKindCapable": "rust_factor_ast",
+      "factorIndex": 19,
+      "honestConclusion": "meets_objectives",
+      "honestLifecycleState": "evaluated_supported",
+      "honestRationale": "Real non-sealed inner_dev (2026-08-01..2026-08-30) passed positive 6bp net edge (net=110.10bps, sharpe6bp=2.186, rankIC24h=0.00130).",
+      "innerDevBacktestPreAllCosts": {
+        "avgDailyTurnover": 1.091,
+        "grossAccountingBasis": "pre_all_costs",
+        "grossReturnBps": 206.4,
+        "identityResidualBps": 0,
+        "maxDrawdownPctNet6bp": 1.165,
+        "netReturnBps": 110.1,
+        "rebalHours": 8,
+        "rebalanceCount": 87,
+        "sharpeGross0bp": 4.071,
+        "sharpeMaker4bp": 2.813,
+        "sharpeNet6bp": 2.186,
+        "sim0bp": {
+          "ann_ret_pct": 29.32,
+          "avg_daily_turnover": 1.091,
+          "avg_gross_leverage": 0.452,
+          "fee_drag_pct": 0,
+          "funding_pnl_pct": -0.087,
+          "max_dd_pct": 1.056,
+          "n_rebalances": 87,
+          "price_pnl_pct": 2.151,
+          "ret_pct": 2.064,
+          "sharpe": 4.071
+        },
+        "sim4bp": {
+          "ann_ret_pct": 19.43,
+          "avg_daily_turnover": 1.091,
+          "avg_gross_leverage": 0.452,
+          "fee_drag_pct": 0.633,
+          "funding_pnl_pct": -0.086,
+          "max_dd_pct": 1.128,
+          "n_rebalances": 87,
+          "price_pnl_pct": 2.14,
+          "ret_pct": 1.421,
+          "sharpe": 2.813
+        },
+        "sim6bp": {
+          "ann_ret_pct": 14.78,
+          "avg_daily_turnover": 1.091,
+          "avg_gross_leverage": 0.452,
+          "fee_drag_pct": 0.948,
+          "funding_pnl_pct": -0.086,
+          "max_dd_pct": 1.165,
+          "n_rebalances": 87,
+          "price_pnl_pct": 2.135,
+          "ret_pct": 1.101,
+          "sharpe": 2.186
+        },
+        "slippageBps": 32,
+        "smooth": 0.35,
+        "totalCostBps": 96.3,
+        "venueFeeBps": 64.3
+      },
+      "innerDevOrientedIcByHorizon": {
+        "12h": {
+          "icir": 0.007,
+          "mean_ic": 0.00145,
+          "mean_rank_ic": -0.00698,
+          "n_eval_steps": 175,
+          "top6_bot6_bps": -3.53
+        },
+        "24h": {
+          "icir": 0.05,
+          "mean_ic": 0.0102,
+          "mean_rank_ic": 0.0013,
+          "n_eval_steps": 175,
+          "top6_bot6_bps": 1.45
+        },
+        "4h": {
+          "icir": -0.053,
+          "mean_ic": -0.00995,
+          "mean_rank_ic": -0.02552,
+          "n_eval_steps": 175,
+          "top6_bot6_bps": -3.25
+        }
+      },
+      "trainBacktestPreAllCosts": {
+        "avgDailyTurnover": 1.078,
+        "grossAccountingBasis": "pre_all_costs",
+        "grossReturnBps": 104.3,
+        "identityResidualBps": 0,
+        "maxDrawdownPctNet6bp": 2.674,
+        "netReturnBps": -62.7,
+        "rebalHours": 8,
+        "rebalanceCount": 156,
+        "sharpeGross0bp": 1.339,
+        "sharpeMaker4bp": -0.059,
+        "sharpeNet6bp": -0.765,
+        "sim0bp": {
+          "ann_ret_pct": 7.56,
+          "avg_daily_turnover": 1.078,
+          "avg_gross_leverage": 0.441,
+          "fee_drag_pct": 0,
+          "funding_pnl_pct": -0.141,
+          "max_dd_pct": 2.273,
+          "n_rebalances": 156,
+          "price_pnl_pct": 1.184,
+          "ret_pct": 1.043,
+          "sharpe": 1.339
+        },
+        "sim4bp": {
+          "ann_ret_pct": -0.48,
+          "avg_daily_turnover": 1.078,
+          "avg_gross_leverage": 0.441,
+          "fee_drag_pct": 1.132,
+          "funding_pnl_pct": -0.14,
+          "max_dd_pct": 2.541,
+          "n_rebalances": 156,
+          "price_pnl_pct": 1.204,
+          "ret_pct": -0.069,
+          "sharpe": -0.059
+        },
+        "sim6bp": {
+          "ann_ret_pct": -4.32,
+          "avg_daily_turnover": 1.078,
+          "avg_gross_leverage": 0.441,
+          "fee_drag_pct": 1.693,
+          "funding_pnl_pct": -0.14,
+          "max_dd_pct": 2.674,
+          "n_rebalances": 156,
+          "price_pnl_pct": 1.206,
+          "ret_pct": -0.627,
+          "sharpe": -0.765
+        },
+        "slippageBps": 55.8,
+        "smooth": 0.35,
+        "totalCostBps": 167,
+        "venueFeeBps": 111.2
+      },
+      "trainOrientedIcByHorizon": {
+        "12h": {
+          "icir": -0.006,
+          "mean_ic": -0.00115,
+          "mean_rank_ic": -0.00963,
+          "n_eval_steps": 313,
+          "top6_bot6_bps": -1.7
+        },
+        "24h": {
+          "icir": 0.086,
+          "mean_ic": 0.01701,
+          "mean_rank_ic": 0.01021,
+          "n_eval_steps": 313,
+          "top6_bot6_bps": 16.91
+        },
+        "4h": {
+          "icir": -0.025,
+          "mean_ic": -0.0047,
+          "mean_rank_ic": -0.01579,
+          "n_eval_steps": 313,
+          "top6_bot6_bps": -1.26
+        }
+      },
+      "trainRawIcByHorizon": {
+        "12h": {
+          "icir": -0.006,
+          "mean_ic": -0.00115,
+          "mean_rank_ic": -0.00963,
+          "n_eval_steps": 313,
+          "top6_bot6_bps": -1.7
+        },
+        "24h": {
+          "icir": 0.086,
+          "mean_ic": 0.01701,
+          "mean_rank_ic": 0.01021,
+          "n_eval_steps": 313,
+          "top6_bot6_bps": 16.91
+        },
+        "4h": {
+          "icir": -0.025,
+          "mean_ic": -0.0047,
+          "mean_rank_ic": -0.01579,
+          "n_eval_steps": 313,
+          "top6_bot6_bps": -1.26
+        }
+      },
+      "trainSelectedSign": 1
+    },
+    "r28_ret_4h": {
+      "canonicalSlug": "r28_ret_4h",
+      "category": "price_momentum",
+      "derivedFeatures": [
+        "cs_r28_ret_4h",
+        "ts_r28_ret_4h"
+      ],
+      "expressionKindCapable": "rust_factor_ast",
+      "factorIndex": 1,
+      "honestConclusion": "does_not_meet",
+      "honestLifecycleState": "falsified_retained",
+      "honestRationale": "Real non-sealed inner_dev (2026-08-01..2026-08-30) failed standalone positive 6bp net gate (gross=-275.00bps, fee=61.40bps, slip=30.60bps, net=-367.00bps, sharpe6bp=-4.808, rankIC24h=-0.00564); honestly retained as falsified_retained.",
+      "innerDevBacktestPreAllCosts": {
+        "avgDailyTurnover": 1.091,
+        "grossAccountingBasis": "pre_all_costs",
+        "grossReturnBps": -275,
+        "identityResidualBps": 0,
+        "maxDrawdownPctNet6bp": 5.048,
+        "netReturnBps": -367,
+        "rebalHours": 8,
+        "rebalanceCount": 87,
+        "sharpeGross0bp": -3.573,
+        "sharpeMaker4bp": -4.397,
+        "sharpeNet6bp": -4.808,
+        "sim0bp": {
+          "ann_ret_pct": -29.6,
+          "avg_daily_turnover": 1.091,
+          "avg_gross_leverage": 0.474,
+          "fee_drag_pct": 0,
+          "funding_pnl_pct": 0.059,
+          "max_dd_pct": 4.524,
+          "n_rebalances": 87,
+          "price_pnl_pct": -2.809,
+          "ret_pct": -2.75,
+          "sharpe": -3.573
+        },
+        "sim4bp": {
+          "ann_ret_pct": -34.99,
+          "avg_daily_turnover": 1.091,
+          "avg_gross_leverage": 0.474,
+          "fee_drag_pct": 0.629,
+          "funding_pnl_pct": 0.059,
+          "max_dd_pct": 4.874,
+          "n_rebalances": 87,
+          "price_pnl_pct": -2.794,
+          "ret_pct": -3.364,
+          "sharpe": -4.397
+        },
+        "sim6bp": {
+          "ann_ret_pct": -37.54,
+          "avg_daily_turnover": 1.091,
+          "avg_gross_leverage": 0.474,
+          "fee_drag_pct": 0.942,
+          "funding_pnl_pct": 0.059,
+          "max_dd_pct": 5.048,
+          "n_rebalances": 87,
+          "price_pnl_pct": -2.786,
+          "ret_pct": -3.67,
+          "sharpe": -4.808
+        },
+        "slippageBps": 30.6,
+        "smooth": 0.35,
+        "totalCostBps": 92,
+        "venueFeeBps": 61.4
+      },
+      "innerDevOrientedIcByHorizon": {
+        "12h": {
+          "icir": 0.131,
+          "mean_ic": 0.03065,
+          "mean_rank_ic": 0.03949,
+          "n_eval_steps": 175,
+          "top6_bot6_bps": 11.02
+        },
+        "24h": {
+          "icir": -0.082,
+          "mean_ic": -0.01871,
+          "mean_rank_ic": -0.00564,
+          "n_eval_steps": 175,
+          "top6_bot6_bps": -20.66
+        },
+        "4h": {
+          "icir": 0.217,
+          "mean_ic": 0.05696,
+          "mean_rank_ic": 0.05507,
+          "n_eval_steps": 175,
+          "top6_bot6_bps": 12.62
+        }
+      },
+      "trainBacktestPreAllCosts": {
+        "avgDailyTurnover": 1.092,
+        "grossAccountingBasis": "pre_all_costs",
+        "grossReturnBps": 79.9,
+        "identityResidualBps": 0,
+        "maxDrawdownPctNet6bp": 3.39,
+        "netReturnBps": -91.2,
+        "rebalHours": 8,
+        "rebalanceCount": 156,
+        "sharpeGross0bp": 0.678,
+        "sharpeMaker4bp": -0.226,
+        "sharpeNet6bp": -0.685,
+        "sim0bp": {
+          "ann_ret_pct": 5.75,
+          "avg_daily_turnover": 1.091,
+          "avg_gross_leverage": 0.461,
+          "fee_drag_pct": 0,
+          "funding_pnl_pct": 0.088,
+          "max_dd_pct": 3.172,
+          "n_rebalances": 156,
+          "price_pnl_pct": 0.711,
+          "ret_pct": 0.799,
+          "sharpe": 0.678
+        },
+        "sim4bp": {
+          "ann_ret_pct": -2.35,
+          "avg_daily_turnover": 1.091,
+          "avg_gross_leverage": 0.461,
+          "fee_drag_pct": 1.126,
+          "funding_pnl_pct": 0.088,
+          "max_dd_pct": 3.317,
+          "n_rebalances": 156,
+          "price_pnl_pct": 0.701,
+          "ret_pct": -0.338,
+          "sharpe": -0.226
+        },
+        "sim6bp": {
+          "ann_ret_pct": -6.23,
+          "avg_daily_turnover": 1.092,
+          "avg_gross_leverage": 0.461,
+          "fee_drag_pct": 1.685,
+          "funding_pnl_pct": 0.088,
+          "max_dd_pct": 3.39,
+          "n_rebalances": 156,
+          "price_pnl_pct": 0.685,
+          "ret_pct": -0.912,
+          "sharpe": -0.685
+        },
+        "slippageBps": 57.4,
+        "smooth": 0.35,
+        "totalCostBps": 171.1,
+        "venueFeeBps": 113.7
+      },
+      "trainOrientedIcByHorizon": {
+        "12h": {
+          "icir": 0.032,
+          "mean_ic": 0.00734,
+          "mean_rank_ic": 0.02138,
+          "n_eval_steps": 313,
+          "top6_bot6_bps": -0.46
+        },
+        "24h": {
+          "icir": 0.005,
+          "mean_ic": 0.00113,
+          "mean_rank_ic": 0.01351,
+          "n_eval_steps": 313,
+          "top6_bot6_bps": -1.76
+        },
+        "4h": {
+          "icir": 0.157,
+          "mean_ic": 0.0404,
+          "mean_rank_ic": 0.05388,
+          "n_eval_steps": 313,
+          "top6_bot6_bps": 9.24
+        }
+      },
+      "trainRawIcByHorizon": {
+        "12h": {
+          "icir": -0.032,
+          "mean_ic": -0.00734,
+          "mean_rank_ic": -0.02138,
+          "n_eval_steps": 313,
+          "top6_bot6_bps": 0.44
+        },
+        "24h": {
+          "icir": -0.005,
+          "mean_ic": -0.00113,
+          "mean_rank_ic": -0.01351,
+          "n_eval_steps": 313,
+          "top6_bot6_bps": 1.41
+        },
+        "4h": {
+          "icir": -0.157,
+          "mean_ic": -0.0404,
+          "mean_rank_ic": -0.05388,
+          "n_eval_steps": 313,
+          "top6_bot6_bps": -9.23
+        }
+      },
+      "trainSelectedSign": -1
+    }
+  },
+  "realModelFamilies": {
+    "bestExportedArmByInnerDevSharpe6bp": "arm2_temporal_tcn_3seed",
+    "arm0_zerofit_xs_ridge": {
+      "modelFamily": "ridge_fixed_l2",
+      "exportScope": "exported_arm",
+      "consumedMatrixKeys": [
+        "tab_52"
+      ],
+      "consumedFeatureCount": 52,
+      "artifactCount": 3,
+      "artifactBundleDigest": "4ca26fd76628123363a764f4b5664f9808d4c698a55eeebc75b08c8061b9c44e",
+      "artifacts": [
+        {
+          "filename": "r28_arm0_zerofit_xs_ridge_inner_dev_preds.npz",
+          "role": "predictions",
+          "sha256": "3f8af8fe4648032d2e8f551800bea9af2d0597eeca322fd5dc6f8bf3d4418ace",
+          "byteSize": 283177,
+          "verified": true
+        },
+        {
+          "filename": "r28_arm0_zerofit_xs_ridge_metrics.json",
+          "role": "metadata",
+          "sha256": "15c981a5101df84f4cd781fd54bce34b420e3ce59b3f2efac9ff19275c977781",
+          "byteSize": 2085,
+          "verified": true
+        },
+        {
+          "filename": "r28_arm0_zerofit_xs_ridge_weights.npz",
+          "role": "model_weights",
+          "sha256": "583fae93fb80a053af9a70c5127cad7c9b6a30623a7a28488693d102e36e46a3",
+          "byteSize": 1021,
+          "verified": true
+        }
+      ],
+      "metrics": {
+        "consumedMatrixKeys": [
+          "tab_52"
+        ],
+        "device": "cpu",
+        "horizonBlendWeights": [
+          0,
+          0.4,
+          0.6
+        ],
+        "innerDevBacktestPreAllCosts": {
+          "avgDailyTurnover": 0.779,
+          "grossAccountingBasis": "pre_all_costs",
+          "grossReturnBps": -793.3,
+          "identityResidualBps": 0,
+          "maxDrawdownPctNet6bp": 9.953,
+          "netReturnBps": -855.3,
+          "rebalHours": 8,
+          "rebalanceCount": 87,
+          "sharpeGross0bp": -7.904,
+          "sharpeMaker4bp": -8.334,
+          "sharpeNet6bp": -8.551,
+          "sim0bp": {
+            "ann_ret_pct": -64.67,
+            "avg_daily_turnover": 0.779,
+            "avg_gross_leverage": 0.74,
+            "fee_drag_pct": 0,
+            "funding_pnl_pct": 0.013,
+            "max_dd_pct": 9.505,
+            "n_rebalances": 87,
+            "price_pnl_pct": -7.946,
+            "ret_pct": -7.933,
+            "sharpe": -7.904
+          },
+          "sim4bp": {
+            "ann_ret_pct": -66.61,
+            "avg_daily_turnover": 0.779,
+            "avg_gross_leverage": 0.741,
+            "fee_drag_pct": 0.435,
+            "funding_pnl_pct": 0.012,
+            "max_dd_pct": 9.802,
+            "n_rebalances": 87,
+            "price_pnl_pct": -7.922,
+            "ret_pct": -8.345,
+            "sharpe": -8.334
+          },
+          "sim6bp": {
+            "ann_ret_pct": -67.54,
+            "avg_daily_turnover": 0.779,
+            "avg_gross_leverage": 0.741,
+            "fee_drag_pct": 0.652,
+            "funding_pnl_pct": 0.012,
+            "max_dd_pct": 9.953,
+            "n_rebalances": 87,
+            "price_pnl_pct": -7.913,
+            "ret_pct": -8.553,
+            "sharpe": -8.551
+          },
+          "slippageBps": 20.8,
+          "smooth": 0.35,
+          "totalCostBps": 62,
+          "venueFeeBps": 41.2
+        },
+        "innerDevIcByHorizon": {
+          "12h": {
+            "icir": -0.067,
+            "mean_ic": -0.01566,
+            "mean_rank_ic": -0.01288,
+            "n_eval_steps": 175,
+            "top6_bot6_bps": -15.91
+          },
+          "24h": {
+            "icir": -0.18,
+            "mean_ic": -0.04378,
+            "mean_rank_ic": -0.02597,
+            "n_eval_steps": 175,
+            "top6_bot6_bps": -42.59
+          },
+          "4h": {
+            "icir": 0.061,
+            "mean_ic": 0.01339,
+            "mean_rank_ic": 0.0147,
+            "n_eval_steps": 175,
+            "top6_bot6_bps": 4.24
+          }
+        },
+        "lambda": 500,
+        "trainElapsedSeconds": 0.174
+      }
+    },
+    "arm2_temporal_tcn_3seed": {
+      "modelFamily": "temporal_tcn_3seed",
+      "exportScope": "exported_arm",
+      "consumedMatrixKeys": [
+        "cs_z_26"
+      ],
+      "consumedFeatureCount": 26,
+      "artifactCount": 5,
+      "artifactBundleDigest": "c50fc2b48b952f46ef7bfbbb925f13ea66f09de49d15d293c08795af53d5d444",
+      "artifacts": [
+        {
+          "filename": "r28_arm2_temporal_tcn_3seed_inner_dev_preds.npz",
+          "role": "predictions",
+          "sha256": "9ca587e833e8d59032e74d9c89a08a4c3073a659bce193aff8282055fdd4bc18",
+          "byteSize": 282665,
+          "verified": true
+        },
+        {
+          "filename": "r28_arm2_temporal_tcn_3seed_metrics.json",
+          "role": "metadata",
+          "sha256": "1eaf257cef7a455785277a6ab1033616f60c10687ecf065b10141beacbcea947",
+          "byteSize": 2366,
+          "verified": true
+        },
+        {
+          "filename": "r28_arm2_temporal_tcn_3seed_s137.pt",
+          "role": "model_weights",
+          "sha256": "9ae7d436971ccbf2020a0205cd156bdae27e8651e41cbab60f1face267fbbd20",
+          "byteSize": 294291,
+          "verified": true
+        },
+        {
+          "filename": "r28_arm2_temporal_tcn_3seed_s2026.pt",
+          "role": "model_weights",
+          "sha256": "99a6c5266eb24ed636f0674da85b331bb5d88c3a83770b2a15749ad5be38b0ca",
+          "byteSize": 294368,
+          "verified": true
+        },
+        {
+          "filename": "r28_arm2_temporal_tcn_3seed_s42.pt",
+          "role": "model_weights",
+          "sha256": "e14689dcedc61f989fa4f2f3e9fc1c200cef6cb7be0aa5802482ae3ce43d809f",
+          "byteSize": 294214,
+          "verified": true
+        }
+      ],
+      "metrics": {
+        "consumedMatrixKeys": [
+          "cs_z_26"
+        ],
+        "device": "cpu",
+        "epochs": 3,
+        "horizonBlendWeights": [
+          0,
+          0.4,
+          0.6
+        ],
+        "innerDevBacktestPreAllCosts": {
+          "avgDailyTurnover": 0.67,
+          "grossAccountingBasis": "pre_all_costs",
+          "grossReturnBps": -386.7,
+          "identityResidualBps": 0,
+          "maxDrawdownPctNet6bp": 8.037,
+          "netReturnBps": -442.8,
+          "rebalHours": 8,
+          "rebalanceCount": 87,
+          "sharpeGross0bp": -3.109,
+          "sharpeMaker4bp": -3.425,
+          "sharpeNet6bp": -3.583,
+          "sim0bp": {
+            "ann_ret_pct": -39.13,
+            "avg_daily_turnover": 0.67,
+            "avg_gross_leverage": 0.793,
+            "fee_drag_pct": 0,
+            "funding_pnl_pct": -0.053,
+            "max_dd_pct": 7.992,
+            "n_rebalances": 87,
+            "price_pnl_pct": -3.815,
+            "ret_pct": -3.867,
+            "sharpe": -3.109
+          },
+          "sim4bp": {
+            "ann_ret_pct": -42.05,
+            "avg_daily_turnover": 0.67,
+            "avg_gross_leverage": 0.793,
+            "fee_drag_pct": 0.381,
+            "funding_pnl_pct": -0.053,
+            "max_dd_pct": 8.022,
+            "n_rebalances": 87,
+            "price_pnl_pct": -3.808,
+            "ret_pct": -4.242,
+            "sharpe": -3.425
+          },
+          "sim6bp": {
+            "ann_ret_pct": -43.45,
+            "avg_daily_turnover": 0.67,
+            "avg_gross_leverage": 0.793,
+            "fee_drag_pct": 0.571,
+            "funding_pnl_pct": -0.053,
+            "max_dd_pct": 8.037,
+            "n_rebalances": 87,
+            "price_pnl_pct": -3.804,
+            "ret_pct": -4.428,
+            "sharpe": -3.583
+          },
+          "slippageBps": 18.6,
+          "smooth": 0.35,
+          "totalCostBps": 56.1,
+          "venueFeeBps": 37.5
+        },
+        "innerDevIcByHorizon": {
+          "12h": {
+            "icir": 0.134,
+            "mean_ic": 0.02954,
+            "mean_rank_ic": 0.02309,
+            "n_eval_steps": 175,
+            "top6_bot6_bps": 11.35
+          },
+          "24h": {
+            "icir": 0.109,
+            "mean_ic": 0.02554,
+            "mean_rank_ic": 0.02776,
+            "n_eval_steps": 175,
+            "top6_bot6_bps": 12.78
+          },
+          "4h": {
+            "icir": 0.085,
+            "mean_ic": 0.01811,
+            "mean_rank_ic": 0.02294,
+            "n_eval_steps": 175,
+            "top6_bot6_bps": 0.28
+          }
+        },
+        "innerTrainEarlyStopSplit": {
+          "es": [
+            1200,
+            1417
+          ],
+          "tr": [
+            168,
+            1176
+          ]
+        },
+        "seedBestInnerEsLoss": {
+          "s137": 1.178362,
+          "s2026": 1.191124,
+          "s42": 1.167427
+        },
+        "seeds": [
+          42,
+          137,
+          2026
+        ],
+        "torchVersion": "2.11.0",
+        "trainElapsedSeconds": 423.224
+      }
+    },
+    "inMemoryOnlyArms": {
+      "arm0b_purged_cv_xs_ridge": {
+        "modelFamily": "ridge_purged_inner_cv",
+        "exportScope": "executed_in_memory_only",
+        "eligibleForModelArtifactConsumption": false,
+        "metrics": {
+          "consumedMatrixKeys": [
+            "tab_52"
+          ],
+          "device": "cpu",
+          "exportScope": "executed_in_memory_only",
+          "horizonBlendWeights": [
+            0,
+            0.4,
+            0.6
+          ],
+          "innerDevBacktestPreAllCosts": {
+            "avgDailyTurnover": 0.823,
+            "grossAccountingBasis": "pre_all_costs",
+            "grossReturnBps": -469.8,
+            "identityResidualBps": 0,
+            "maxDrawdownPctNet6bp": 8.075,
+            "netReturnBps": -537.8,
+            "rebalHours": 8,
+            "rebalanceCount": 87,
+            "sharpeGross0bp": -3.921,
+            "sharpeMaker4bp": -4.317,
+            "sharpeNet6bp": -4.515,
+            "sim0bp": {
+              "ann_ret_pct": -45.42,
+              "avg_daily_turnover": 0.823,
+              "avg_gross_leverage": 0.702,
+              "fee_drag_pct": 0,
+              "funding_pnl_pct": -0.014,
+              "max_dd_pct": 7.866,
+              "n_rebalances": 87,
+              "price_pnl_pct": -4.684,
+              "ret_pct": -4.698,
+              "sharpe": -3.921
+            },
+            "sim4bp": {
+              "ann_ret_pct": -48.61,
+              "avg_daily_turnover": 0.823,
+              "avg_gross_leverage": 0.702,
+              "fee_drag_pct": 0.468,
+              "funding_pnl_pct": -0.014,
+              "max_dd_pct": 8.005,
+              "n_rebalances": 87,
+              "price_pnl_pct": -4.671,
+              "ret_pct": -5.152,
+              "sharpe": -4.317
+            },
+            "sim6bp": {
+              "ann_ret_pct": -50.13,
+              "avg_daily_turnover": 0.823,
+              "avg_gross_leverage": 0.703,
+              "fee_drag_pct": 0.701,
+              "funding_pnl_pct": -0.014,
+              "max_dd_pct": 8.075,
+              "n_rebalances": 87,
+              "price_pnl_pct": -4.664,
+              "ret_pct": -5.378,
+              "sharpe": -4.515
+            },
+            "slippageBps": 22.6,
+            "smooth": 0.35,
+            "totalCostBps": 68,
+            "venueFeeBps": 45.4
+          },
+          "innerDevIcByHorizon": {
+            "12h": {
+              "icir": -0.002,
+              "mean_ic": -0.00047,
+              "mean_rank_ic": -0.01669,
+              "n_eval_steps": 175,
+              "top6_bot6_bps": -15.23
+            },
+            "24h": {
+              "icir": -0.069,
+              "mean_ic": -0.01742,
+              "mean_rank_ic": -0.01384,
+              "n_eval_steps": 175,
+              "top6_bot6_bps": -29.58
+            },
+            "4h": {
+              "icir": 0.087,
+              "mean_ic": 0.01988,
+              "mean_rank_ic": 0.02265,
+              "n_eval_steps": 175,
+              "top6_bot6_bps": -1.09
+            }
+          },
+          "selectedLambdas": [
+            150000,
+            500000,
+            1500000
+          ],
+          "trainElapsedSeconds": 0.716
+        }
+      }
+    }
+  },
+  "isolatedMondayV3Objects": {
+    "boundaryId": "gov:boundary:p2-r28-item212-live-v3-windows",
+    "studyId": "gov:study:p2-r28-item212-real-cpu",
+    "trainSplitId": "gov:split:p2-r28-item212-train-2026-06-08",
+    "innerDevSplitId": "gov:split:p2-r28-item212-inner-dev-2026-08-01",
+    "governanceDirectiveId": "gov:dir:p2-r28-item212-nonsealed-cost-discipline",
+    "playbookPrograms": [
+      {
+        "programId": "gov:prog:p2-r28-item212-arm0-ridge",
+        "modelFamily": "ridge_fixed_l2",
+        "modelArtifactResourceId": "res:model:p2-r28-item212-arm0-ridge-v1",
+        "knownAt": "2026-08-31T21:00:00.000Z"
+      },
+      {
+        "programId": "gov:prog:p2-r28-item212-arm2-tcn",
+        "modelFamily": "temporal_tcn_3seed",
+        "modelArtifactResourceId": "res:model:p2-r28-item212-arm2-tcn-3seed-v1",
+        "knownAt": "2026-08-31T21:00:00.000Z"
+      }
+    ],
+    "factors": [
+      {
+        "factorId": "gov:factor:r28_xs_perp:r28_oi_x_ret_24h",
+        "canonicalSlug": "r28_oi_x_ret_24h",
+        "canonicalDefinitionDigest": "297941ebc8bac0cd34cc74ebc4038f0be629c331084f85feab1a7a978bbae6d7",
+        "knownAt": "2026-08-31T06:00:00.000Z"
+      },
+      {
+        "factorId": "gov:factor:r28_xs_perp:r28_prem_diff_24h",
+        "canonicalSlug": "r28_prem_diff_24h",
+        "canonicalDefinitionDigest": "44dd388ee569f21c205ad131601faeb46e741a8a85b432408321e91e32364d6c",
+        "knownAt": "2026-08-31T06:00:00.000Z"
+      },
+      {
+        "factorId": "gov:factor:r28_xs_perp:r28_ret_4h",
+        "canonicalSlug": "r28_ret_4h",
+        "canonicalDefinitionDigest": "31e9d06d4ec643de77b0e557e05325285ec3e2c473ccab402b6859081fbef251",
+        "knownAt": "2026-08-31T06:00:00.000Z"
+      }
+    ],
+    "factorVersions": [
+      {
+        "factorVersionId": "gov:factor-version:r28_oi_x_ret_24h:1.0.0-real-item212",
+        "factorRef": "gov:factor:r28_xs_perp:r28_oi_x_ret_24h",
+        "expressionKind": "python_panel_transform",
+        "codeCommitSha": "df16698cd9bc9c9c8af1851f5280dfbb388f87d5",
+        "codeDigest": "82dc6cc51631d159d6f12bcfebb45f2406d4835623bd814f345806dd51514a00",
+        "paramsDigest": "2e115707fdc06c3a12002b17dac9d944c1ea54512cbfe8773574b867f1fd81df",
+        "featureMatrixRef": "file:///private/tmp/r28-item212-real-run/artifacts/matrices/r28_matrix_tab_52.npz",
+        "featureMatrixDigest": "921ccb4a8239cb92c10d7353373d2d03e4fe6ddb6f6d6261a98102e53d413084",
+        "immutabilityDigest": "4b4ee32eb07a662ab232f695b44909698eb933f9d7b28852ef0ce408ce491e29",
+        "knownAt": "2026-08-31T12:00:00.000Z"
+      },
+      {
+        "factorVersionId": "gov:factor-version:r28_prem_diff_24h:1.0.0-real-item212",
+        "factorRef": "gov:factor:r28_xs_perp:r28_prem_diff_24h",
+        "expressionKind": "rust_factor_ast",
+        "codeCommitSha": "df16698cd9bc9c9c8af1851f5280dfbb388f87d5",
+        "codeDigest": "82dc6cc51631d159d6f12bcfebb45f2406d4835623bd814f345806dd51514a00",
+        "paramsDigest": "7956522f9e85f7af96336ad0b5ce156aa64a1e18648f61f64047d4dcf0bf5e9f",
+        "featureMatrixRef": "file:///private/tmp/r28-item212-real-run/artifacts/matrices/r28_matrix_tab_52.npz",
+        "featureMatrixDigest": "921ccb4a8239cb92c10d7353373d2d03e4fe6ddb6f6d6261a98102e53d413084",
+        "immutabilityDigest": "c5dd9624aa75a0b5ac90dbe5ba309abc51f86a30f857dce3971bfb4123d239b0",
+        "knownAt": "2026-08-31T12:00:00.000Z"
+      },
+      {
+        "factorVersionId": "gov:factor-version:r28_ret_4h:1.0.0-real-item212",
+        "factorRef": "gov:factor:r28_xs_perp:r28_ret_4h",
+        "expressionKind": "rust_factor_ast",
+        "codeCommitSha": "df16698cd9bc9c9c8af1851f5280dfbb388f87d5",
+        "codeDigest": "82dc6cc51631d159d6f12bcfebb45f2406d4835623bd814f345806dd51514a00",
+        "paramsDigest": "cf67bcf18f2fc0d92b2f3649880708822f56e3f6c5d842f2e949adb2b22d5249",
+        "featureMatrixRef": "file:///private/tmp/r28-item212-real-run/artifacts/matrices/r28_matrix_tab_52.npz",
+        "featureMatrixDigest": "921ccb4a8239cb92c10d7353373d2d03e4fe6ddb6f6d6261a98102e53d413084",
+        "immutabilityDigest": "247aeb90ea66c7c0d2a46eaa97ba9fe033257b05774436364bb51b2653b8d754",
+        "knownAt": "2026-08-31T12:00:00.000Z"
+      }
+    ],
+    "evaluations": [
+      {
+        "slug": "r28_oi_x_ret_24h",
+        "factorVersionId": "gov:factor-version:r28_oi_x_ret_24h:1.0.0-real-item212",
+        "reportId": "src:eval:p2-r28-item212-r28-oi-x-ret-24h-inner-dev",
+        "lifecycleState": "evaluated_supported",
+        "conclusion": "meets_objectives",
+        "evidenceDigest": "5832f36e2174963033becce4f9adbd39b7fd5f597acfbeac94b0d2d8e662e92c",
+        "evaluatedAt": "2026-08-31T18:00:00.000Z",
+        "innerDevMetrics": {
+          "grossReturnBps": 254.7,
+          "venueFeeBps": 54.5,
+          "slippageBps": 27.1,
+          "totalCostBps": 81.6,
+          "netReturnBps": 173.1,
+          "sharpeNet6bp": 3.286,
+          "rebalanceCount": 87,
+          "rankIc4h": 0.00237,
+          "rankIc12h": 0.00382,
+          "rankIc24h": 0.02546
+        }
+      },
+      {
+        "slug": "r28_prem_diff_24h",
+        "factorVersionId": "gov:factor-version:r28_prem_diff_24h:1.0.0-real-item212",
+        "reportId": "src:eval:p2-r28-item212-r28-prem-diff-24h-inner-dev",
+        "lifecycleState": "evaluated_supported",
+        "conclusion": "meets_objectives",
+        "evidenceDigest": "d541021a5d7b255677480106c76867681a22ae34b44ed59b74ecc7150ad97fcf",
+        "evaluatedAt": "2026-08-31T18:00:00.000Z",
+        "innerDevMetrics": {
+          "grossReturnBps": 206.4,
+          "venueFeeBps": 64.3,
+          "slippageBps": 32,
+          "totalCostBps": 96.3,
+          "netReturnBps": 110.1,
+          "sharpeNet6bp": 2.186,
+          "rebalanceCount": 87,
+          "rankIc4h": -0.02552,
+          "rankIc12h": -0.00698,
+          "rankIc24h": 0.0013
+        }
+      },
+      {
+        "slug": "r28_ret_4h",
+        "factorVersionId": "gov:factor-version:r28_ret_4h:1.0.0-real-item212",
+        "reportId": "src:eval:p2-r28-item212-r28-ret-4h-inner-dev",
+        "lifecycleState": "falsified_retained",
+        "conclusion": "does_not_meet",
+        "evidenceDigest": "1c908fec259e5e57e0b3bfd1eac736e6f6a266901686019980e8598778244925",
+        "evaluatedAt": "2026-08-31T18:00:00.000Z",
+        "innerDevMetrics": {
+          "grossReturnBps": -275,
+          "venueFeeBps": 61.4,
+          "slippageBps": 30.6,
+          "totalCostBps": 92,
+          "netReturnBps": -367,
+          "sharpeNet6bp": -4.808,
+          "rebalanceCount": 87,
+          "rankIc4h": 0.05507,
+          "rankIc12h": 0.03949,
+          "rankIc24h": -0.00564
+        }
+      }
+    ],
+    "consumptions": [
+      {
+        "factorVersionId": "gov:factor-version:r28_oi_x_ret_24h:1.0.0-real-item212",
+        "consumerId": "res:model:p2-r28-item212-arm0-ridge-v1",
+        "modelFamily": "ridge_fixed_l2",
+        "armName": "arm0_zerofit_xs_ridge",
+        "playbookProgramId": "gov:prog:p2-r28-item212-arm0-ridge",
+        "artifactUri": "file:///private/tmp/r28-item212-real-run/artifacts/r28_factor_lineage_manifest.json",
+        "artifactDigest": "4ca26fd76628123363a764f4b5664f9808d4c698a55eeebc75b08c8061b9c44e",
+        "consumedFeatureNames": [
+          "cs_r28_oi_x_ret_24h",
+          "ts_r28_oi_x_ret_24h"
+        ],
+        "recordedAt": "2026-08-31T21:00:00.000Z"
+      },
+      {
+        "factorVersionId": "gov:factor-version:r28_oi_x_ret_24h:1.0.0-real-item212",
+        "consumerId": "res:model:p2-r28-item212-arm2-tcn-3seed-v1",
+        "modelFamily": "temporal_tcn_3seed",
+        "armName": "arm2_temporal_tcn_3seed",
+        "playbookProgramId": "gov:prog:p2-r28-item212-arm2-tcn",
+        "artifactUri": "file:///private/tmp/r28-item212-real-run/artifacts/r28_factor_lineage_manifest.json",
+        "artifactDigest": "c50fc2b48b952f46ef7bfbbb925f13ea66f09de49d15d293c08795af53d5d444",
+        "consumedFeatureNames": [
+          "cs_r28_oi_x_ret_24h"
+        ],
+        "recordedAt": "2026-08-31T21:00:00.000Z"
+      },
+      {
+        "factorVersionId": "gov:factor-version:r28_prem_diff_24h:1.0.0-real-item212",
+        "consumerId": "res:model:p2-r28-item212-arm0-ridge-v1",
+        "modelFamily": "ridge_fixed_l2",
+        "armName": "arm0_zerofit_xs_ridge",
+        "playbookProgramId": "gov:prog:p2-r28-item212-arm0-ridge",
+        "artifactUri": "file:///private/tmp/r28-item212-real-run/artifacts/r28_factor_lineage_manifest.json",
+        "artifactDigest": "4ca26fd76628123363a764f4b5664f9808d4c698a55eeebc75b08c8061b9c44e",
+        "consumedFeatureNames": [
+          "cs_r28_prem_diff_24h",
+          "ts_r28_prem_diff_24h"
+        ],
+        "recordedAt": "2026-08-31T21:00:00.000Z"
+      },
+      {
+        "factorVersionId": "gov:factor-version:r28_prem_diff_24h:1.0.0-real-item212",
+        "consumerId": "res:model:p2-r28-item212-arm2-tcn-3seed-v1",
+        "modelFamily": "temporal_tcn_3seed",
+        "armName": "arm2_temporal_tcn_3seed",
+        "playbookProgramId": "gov:prog:p2-r28-item212-arm2-tcn",
+        "artifactUri": "file:///private/tmp/r28-item212-real-run/artifacts/r28_factor_lineage_manifest.json",
+        "artifactDigest": "c50fc2b48b952f46ef7bfbbb925f13ea66f09de49d15d293c08795af53d5d444",
+        "consumedFeatureNames": [
+          "cs_r28_prem_diff_24h"
+        ],
+        "recordedAt": "2026-08-31T21:00:00.000Z"
+      },
+      {
+        "factorVersionId": "gov:factor-version:r28_ret_4h:1.0.0-real-item212",
+        "consumerId": "res:model:p2-r28-item212-arm0-ridge-v1",
+        "modelFamily": "ridge_fixed_l2",
+        "armName": "arm0_zerofit_xs_ridge",
+        "playbookProgramId": "gov:prog:p2-r28-item212-arm0-ridge",
+        "artifactUri": "file:///private/tmp/r28-item212-real-run/artifacts/r28_factor_lineage_manifest.json",
+        "artifactDigest": "4ca26fd76628123363a764f4b5664f9808d4c698a55eeebc75b08c8061b9c44e",
+        "consumedFeatureNames": [
+          "cs_r28_ret_4h",
+          "ts_r28_ret_4h"
+        ],
+        "recordedAt": "2026-08-31T21:00:00.000Z"
+      },
+      {
+        "factorVersionId": "gov:factor-version:r28_ret_4h:1.0.0-real-item212",
+        "consumerId": "res:model:p2-r28-item212-arm2-tcn-3seed-v1",
+        "modelFamily": "temporal_tcn_3seed",
+        "armName": "arm2_temporal_tcn_3seed",
+        "playbookProgramId": "gov:prog:p2-r28-item212-arm2-tcn",
+        "artifactUri": "file:///private/tmp/r28-item212-real-run/artifacts/r28_factor_lineage_manifest.json",
+        "artifactDigest": "c50fc2b48b952f46ef7bfbbb925f13ea66f09de49d15d293c08795af53d5d444",
+        "consumedFeatureNames": [
+          "cs_r28_ret_4h"
+        ],
+        "recordedAt": "2026-08-31T21:00:00.000Z"
+      }
+    ]
+  },
+  "isolatedMondayV3Readback": {
+    "asOf": "2026-08-31T23:59:59.000Z",
+    "operatorResearchBitForBitParity": {
+      "queryFactorAssetsAll": true,
+      "queryFactorAssetsPrimary": true,
+      "queryModelFactorLineageRidge": true,
+      "queryModelFactorLineageTcn": true,
+      "queryModelFactorLineageAll": true
+    },
+    "forwardQueryAllSummary": {
+      "factorCount": 3,
+      "versionCount": 3,
+      "supportedVersionCount": 2,
+      "falsifiedRetainedVersionCount": 1,
+      "consumerCount": 6,
+      "distinctModelFamilies": [
+        "ridge_fixed_l2",
+        "temporal_tcn_3seed"
+      ]
+    },
+    "forwardQueryPrimaryFactorId": "gov:factor:r28_xs_perp:r28_oi_x_ret_24h",
+    "forwardQueryPrimaryVersionId": "gov:factor-version:r28_oi_x_ret_24h:1.0.0-real-item212",
+    "forwardQueryPrimarySummary": {
+      "factorCount": 1,
+      "versionCount": 1,
+      "supportedVersionCount": 1,
+      "falsifiedRetainedVersionCount": 0,
+      "consumerCount": 2,
+      "distinctModelFamilies": [
+        "ridge_fixed_l2",
+        "temporal_tcn_3seed"
+      ]
+    },
+    "reverseQueryRidgeModelArtifact": {
+      "modelArtifactId": "res:model:p2-r28-item212-arm0-ridge-v1",
+      "summary": {
+        "matchedConsumerCount": 1,
+        "matchedFactorCount": 3,
+        "matchedVersionCount": 3,
+        "distinctModelFamilies": [
+          "ridge_fixed_l2"
+        ]
+      },
+      "consumer": {
+        "consumerKind": "ModelArtifact",
+        "consumerId": "res:model:p2-r28-item212-arm0-ridge-v1",
+        "modelFamily": "ridge_fixed_l2",
+        "armName": "arm0_zerofit_xs_ridge",
+        "trainingRunResourceId": "res:trainrun:p2-r28-item212-arm0-ridge-cpu",
+        "modelArtifactResourceId": "res:model:p2-r28-item212-arm0-ridge-v1",
+        "artifactUri": "file:///private/tmp/r28-item212-real-run/artifacts/r28_factor_lineage_manifest.json",
+        "artifactDigest": "4ca26fd76628123363a764f4b5664f9808d4c698a55eeebc75b08c8061b9c44e",
+        "playbookProgramRef": "gov:prog:p2-r28-item212-arm0-ridge",
+        "studyRef": "gov:study:p2-r28-item212-real-cpu",
+        "datasetFamily": "monday.bybit_1h_oi_funding_183d.v1",
+        "consumedFactorVersions": [
+          {
+            "factorId": "gov:factor:r28_xs_perp:r28_oi_x_ret_24h",
+            "canonicalSlug": "r28_oi_x_ret_24h",
+            "family": "r28_xs_perp",
+            "factorCategory": "open_interest",
+            "factorStatus": "active",
+            "canonicalDefinitionDigest": "297941ebc8bac0cd34cc74ebc4038f0be629c331084f85feab1a7a978bbae6d7",
+            "factorVersionId": "gov:factor-version:r28_oi_x_ret_24h:1.0.0-real-item212",
+            "version": "1.0.0-real-item212",
+            "lifecycleState": "evaluated_supported",
+            "immutabilityDigest": "4b4ee32eb07a662ab232f695b44909698eb933f9d7b28852ef0ce408ce491e29",
+            "expressionKind": "python_panel_transform",
+            "transformConfig": {
+              "derivedFeatureNames": [
+                "cs_r28_oi_x_ret_24h",
+                "ts_r28_oi_x_ret_24h"
+              ],
+              "featureVersion": "r28_xs_causal_52_v1",
+              "materializedMatrixDigests": {
+                "cs_z_26": "fa9e6b632d441a2eda9e442b7797ad5771ec25593a13dab97949afe8646e76dd",
+                "tab_52": "921ccb4a8239cb92c10d7353373d2d03e4fe6ddb6f6d6261a98102e53d413084",
+                "ts_z_26": "a07537a27b0d72375cdab80af6edd00f7b8df993dcca380c8fe8997fc58bd513"
+              },
+              "sourceShardGcsUri": "gs://monday-oi-research-2026/non-sealed-exports/r28-bybit-1h-20260601-20260831-item212-20261226T025424Z/bybit_1h_oi_funding_20260601_20260831_36sym.npz",
+              "sourceShardKind": "reconstructed_from_bybit_v5_public_rest_source_isolated",
+              "sourceShardSha256": "8b3626b9f06e7efb2becd2fd1311b70db5c088bd5f1a87b0d23c4495c89ca6e1",
+              "transforms": [
+                {
+                  "clipRange": [
+                    -4,
+                    4
+                  ],
+                  "kind": "cross_sectional_robust_z",
+                  "scaleFactorMad": 1.4826,
+                  "transformId": "cs_robust_z"
+                },
+                {
+                  "clipRange": [
+                    -4,
+                    4
+                  ],
+                  "kind": "time_series_rolling_z",
+                  "lookbackHours": 168,
+                  "stdFloor": 0.0001,
+                  "transformId": "ts_rolling_z_168h"
+                }
+              ]
+            },
+            "horizonMapping": {
+              "barInterval": "1h",
+              "lookbackHours": [
+                24,
+                48,
+                168
+              ],
+              "purgeGapHours": 24,
+              "rebalanceCadenceCandidatesHours": [
+                4,
+                8,
+                12
+              ],
+              "sequenceLookbackHours": 48,
+              "targetHorizons": [
+                "4h",
+                "12h",
+                "24h"
+              ]
+            },
+            "codeRepo": "proerror77/monday-foundry-solution",
+            "codeCommitSha": "df16698cd9bc9c9c8af1851f5280dfbb388f87d5",
+            "codePath": "research-pipeline/pipeline_worker_r28_xs_dl_foundry.py",
+            "codeDigest": "82dc6cc51631d159d6f12bcfebb45f2406d4835623bd814f345806dd51514a00",
+            "paramsDigest": "2e115707fdc06c3a12002b17dac9d944c1ea54512cbfe8773574b867f1fd81df",
+            "featureMatrixRef": "file:///private/tmp/r28-item212-real-run/artifacts/matrices/r28_matrix_tab_52.npz",
+            "featureMatrixDigest": "921ccb4a8239cb92c10d7353373d2d03e4fe6ddb6f6d6261a98102e53d413084",
+            "splitRef": "gov:split:p2-r28-item212-inner-dev-2026-08-01",
+            "consumedFeatureNames": [
+              "cs_r28_oi_x_ret_24h",
+              "ts_r28_oi_x_ret_24h"
+            ],
+            "recordedAt": "2026-08-31T21:00:00.000Z",
+            "evaluations": [
+              {
+                "reportId": "src:eval:p2-r28-item212-r28-oi-x-ret-24h-inner-dev",
+                "conclusion": "meets_objectives",
+                "splitRef": "gov:split:p2-r28-item212-inner-dev-2026-08-01",
+                "studyRef": "gov:study:p2-r28-item212-real-cpu",
+                "lifecycleState": "evaluated_supported",
+                "preAllCostsVerified": true,
+                "metrics": {
+                  "sharpe": 3.286,
+                  "meanNetBps": 173.1,
+                  "tradeCount": 87,
+                  "netReturnBps": 173.1,
+                  "grossReturnBps": 254.7,
+                  "maxDrawdownPct": 1.399,
+                  "realizedSlippageBps": 27.1,
+                  "grossAccountingBasis": "pre_all_costs"
+                },
+                "costBreakdown": {
+                  "coverage": "complete",
+                  "slippageBps": 27.1,
+                  "venueFeeBps": 54.5,
+                  "totalCostBps": 81.6
+                },
+                "evidenceDigest": "5832f36e2174963033becce4f9adbd39b7fd5f597acfbeac94b0d2d8e662e92c",
+                "evaluatedAt": "2026-08-31T18:00:00.000Z",
+                "evaluatedBy": "010249360310a71f303f744add65b0d6179a2040115ebfe76710be75ccf112f5"
+              }
+            ]
+          },
+          {
+            "factorId": "gov:factor:r28_xs_perp:r28_prem_diff_24h",
+            "canonicalSlug": "r28_prem_diff_24h",
+            "family": "r28_xs_perp",
+            "factorCategory": "basis_premium",
+            "factorStatus": "active",
+            "canonicalDefinitionDigest": "44dd388ee569f21c205ad131601faeb46e741a8a85b432408321e91e32364d6c",
+            "factorVersionId": "gov:factor-version:r28_prem_diff_24h:1.0.0-real-item212",
+            "version": "1.0.0-real-item212",
+            "lifecycleState": "evaluated_supported",
+            "immutabilityDigest": "c5dd9624aa75a0b5ac90dbe5ba309abc51f86a30f857dce3971bfb4123d239b0",
+            "expressionKind": "rust_factor_ast",
+            "transformConfig": {
+              "derivedFeatureNames": [
+                "cs_r28_prem_diff_24h",
+                "ts_r28_prem_diff_24h"
+              ],
+              "featureVersion": "r28_xs_causal_52_v1",
+              "materializedMatrixDigests": {
+                "cs_z_26": "fa9e6b632d441a2eda9e442b7797ad5771ec25593a13dab97949afe8646e76dd",
+                "tab_52": "921ccb4a8239cb92c10d7353373d2d03e4fe6ddb6f6d6261a98102e53d413084",
+                "ts_z_26": "a07537a27b0d72375cdab80af6edd00f7b8df993dcca380c8fe8997fc58bd513"
+              },
+              "sourceShardGcsUri": "gs://monday-oi-research-2026/non-sealed-exports/r28-bybit-1h-20260601-20260831-item212-20261226T025424Z/bybit_1h_oi_funding_20260601_20260831_36sym.npz",
+              "sourceShardKind": "reconstructed_from_bybit_v5_public_rest_source_isolated",
+              "sourceShardSha256": "8b3626b9f06e7efb2becd2fd1311b70db5c088bd5f1a87b0d23c4495c89ca6e1",
+              "transforms": [
+                {
+                  "clipRange": [
+                    -4,
+                    4
+                  ],
+                  "kind": "cross_sectional_robust_z",
+                  "scaleFactorMad": 1.4826,
+                  "transformId": "cs_robust_z"
+                },
+                {
+                  "clipRange": [
+                    -4,
+                    4
+                  ],
+                  "kind": "time_series_rolling_z",
+                  "lookbackHours": 168,
+                  "stdFloor": 0.0001,
+                  "transformId": "ts_rolling_z_168h"
+                }
+              ]
+            },
+            "horizonMapping": {
+              "barInterval": "1h",
+              "lookbackHours": [
+                24,
+                48,
+                168
+              ],
+              "purgeGapHours": 24,
+              "rebalanceCadenceCandidatesHours": [
+                4,
+                8,
+                12
+              ],
+              "sequenceLookbackHours": 48,
+              "targetHorizons": [
+                "4h",
+                "12h",
+                "24h"
+              ]
+            },
+            "codeRepo": "proerror77/monday-foundry-solution",
+            "codeCommitSha": "df16698cd9bc9c9c8af1851f5280dfbb388f87d5",
+            "codePath": "research-pipeline/pipeline_worker_r28_xs_dl_foundry.py",
+            "codeDigest": "82dc6cc51631d159d6f12bcfebb45f2406d4835623bd814f345806dd51514a00",
+            "paramsDigest": "7956522f9e85f7af96336ad0b5ce156aa64a1e18648f61f64047d4dcf0bf5e9f",
+            "featureMatrixRef": "file:///private/tmp/r28-item212-real-run/artifacts/matrices/r28_matrix_tab_52.npz",
+            "featureMatrixDigest": "921ccb4a8239cb92c10d7353373d2d03e4fe6ddb6f6d6261a98102e53d413084",
+            "splitRef": "gov:split:p2-r28-item212-inner-dev-2026-08-01",
+            "consumedFeatureNames": [
+              "cs_r28_prem_diff_24h",
+              "ts_r28_prem_diff_24h"
+            ],
+            "recordedAt": "2026-08-31T21:00:00.000Z",
+            "evaluations": [
+              {
+                "reportId": "src:eval:p2-r28-item212-r28-prem-diff-24h-inner-dev",
+                "conclusion": "meets_objectives",
+                "splitRef": "gov:split:p2-r28-item212-inner-dev-2026-08-01",
+                "studyRef": "gov:study:p2-r28-item212-real-cpu",
+                "lifecycleState": "evaluated_supported",
+                "preAllCostsVerified": true,
+                "metrics": {
+                  "sharpe": 2.186,
+                  "meanNetBps": 110.1,
+                  "tradeCount": 87,
+                  "netReturnBps": 110.1,
+                  "grossReturnBps": 206.4,
+                  "maxDrawdownPct": 1.165,
+                  "realizedSlippageBps": 32,
+                  "grossAccountingBasis": "pre_all_costs"
+                },
+                "costBreakdown": {
+                  "coverage": "complete",
+                  "slippageBps": 32,
+                  "venueFeeBps": 64.3,
+                  "totalCostBps": 96.3
+                },
+                "evidenceDigest": "d541021a5d7b255677480106c76867681a22ae34b44ed59b74ecc7150ad97fcf",
+                "evaluatedAt": "2026-08-31T18:00:00.000Z",
+                "evaluatedBy": "010249360310a71f303f744add65b0d6179a2040115ebfe76710be75ccf112f5"
+              }
+            ]
+          },
+          {
+            "factorId": "gov:factor:r28_xs_perp:r28_ret_4h",
+            "canonicalSlug": "r28_ret_4h",
+            "family": "r28_xs_perp",
+            "factorCategory": "price_momentum",
+            "factorStatus": "active",
+            "canonicalDefinitionDigest": "31e9d06d4ec643de77b0e557e05325285ec3e2c473ccab402b6859081fbef251",
+            "factorVersionId": "gov:factor-version:r28_ret_4h:1.0.0-real-item212",
+            "version": "1.0.0-real-item212",
+            "lifecycleState": "falsified_retained",
+            "immutabilityDigest": "247aeb90ea66c7c0d2a46eaa97ba9fe033257b05774436364bb51b2653b8d754",
+            "expressionKind": "rust_factor_ast",
+            "transformConfig": {
+              "derivedFeatureNames": [
+                "cs_r28_ret_4h",
+                "ts_r28_ret_4h"
+              ],
+              "featureVersion": "r28_xs_causal_52_v1",
+              "materializedMatrixDigests": {
+                "cs_z_26": "fa9e6b632d441a2eda9e442b7797ad5771ec25593a13dab97949afe8646e76dd",
+                "tab_52": "921ccb4a8239cb92c10d7353373d2d03e4fe6ddb6f6d6261a98102e53d413084",
+                "ts_z_26": "a07537a27b0d72375cdab80af6edd00f7b8df993dcca380c8fe8997fc58bd513"
+              },
+              "rawClipBps": [
+                -1500,
+                1500
+              ],
+              "sourceShardGcsUri": "gs://monday-oi-research-2026/non-sealed-exports/r28-bybit-1h-20260601-20260831-item212-20261226T025424Z/bybit_1h_oi_funding_20260601_20260831_36sym.npz",
+              "sourceShardKind": "reconstructed_from_bybit_v5_public_rest_source_isolated",
+              "sourceShardSha256": "8b3626b9f06e7efb2becd2fd1311b70db5c088bd5f1a87b0d23c4495c89ca6e1",
+              "transforms": [
+                {
+                  "clipRange": [
+                    -4,
+                    4
+                  ],
+                  "kind": "cross_sectional_robust_z",
+                  "scaleFactorMad": 1.4826,
+                  "transformId": "cs_robust_z"
+                },
+                {
+                  "clipRange": [
+                    -4,
+                    4
+                  ],
+                  "kind": "time_series_rolling_z",
+                  "lookbackHours": 168,
+                  "stdFloor": 0.0001,
+                  "transformId": "ts_rolling_z_168h"
+                }
+              ]
+            },
+            "horizonMapping": {
+              "barInterval": "1h",
+              "lookbackHours": [
+                4,
+                48,
+                168
+              ],
+              "purgeGapHours": 24,
+              "rebalanceCadenceCandidatesHours": [
+                4,
+                8,
+                12
+              ],
+              "sequenceLookbackHours": 48,
+              "targetHorizons": [
+                "4h",
+                "12h",
+                "24h"
+              ]
+            },
+            "codeRepo": "proerror77/monday-foundry-solution",
+            "codeCommitSha": "df16698cd9bc9c9c8af1851f5280dfbb388f87d5",
+            "codePath": "research-pipeline/pipeline_worker_r28_xs_dl_foundry.py",
+            "codeDigest": "82dc6cc51631d159d6f12bcfebb45f2406d4835623bd814f345806dd51514a00",
+            "paramsDigest": "cf67bcf18f2fc0d92b2f3649880708822f56e3f6c5d842f2e949adb2b22d5249",
+            "featureMatrixRef": "file:///private/tmp/r28-item212-real-run/artifacts/matrices/r28_matrix_tab_52.npz",
+            "featureMatrixDigest": "921ccb4a8239cb92c10d7353373d2d03e4fe6ddb6f6d6261a98102e53d413084",
+            "splitRef": "gov:split:p2-r28-item212-inner-dev-2026-08-01",
+            "consumedFeatureNames": [
+              "cs_r28_ret_4h",
+              "ts_r28_ret_4h"
+            ],
+            "recordedAt": "2026-08-31T21:00:00.000Z",
+            "evaluations": [
+              {
+                "reportId": "src:eval:p2-r28-item212-r28-ret-4h-inner-dev",
+                "conclusion": "does_not_meet",
+                "splitRef": "gov:split:p2-r28-item212-inner-dev-2026-08-01",
+                "studyRef": "gov:study:p2-r28-item212-real-cpu",
+                "lifecycleState": "falsified_retained",
+                "failureDirectiveRef": "gov:dir:p2-r28-item212-nonsealed-cost-discipline",
+                "failureRationale": "Real non-sealed inner_dev (2026-08-01..2026-08-30) failed standalone positive 6bp net gate (gross=-275.00bps, fee=61.40bps, slip=30.60bps, net=-367.00bps, sharpe6bp=-4.808, rankIC24h=-0.00564); honestly retained as falsified_retained.",
+                "preAllCostsVerified": true,
+                "metrics": {
+                  "sharpe": -4.808,
+                  "meanNetBps": -367,
+                  "tradeCount": 87,
+                  "netReturnBps": -367,
+                  "grossReturnBps": -275,
+                  "maxDrawdownPct": 5.048,
+                  "realizedSlippageBps": 30.6,
+                  "grossAccountingBasis": "pre_all_costs"
+                },
+                "costBreakdown": {
+                  "coverage": "complete",
+                  "slippageBps": 30.6,
+                  "venueFeeBps": 61.4,
+                  "totalCostBps": 92
+                },
+                "evidenceDigest": "1c908fec259e5e57e0b3bfd1eac736e6f6a266901686019980e8598778244925",
+                "evaluatedAt": "2026-08-31T18:00:00.000Z",
+                "evaluatedBy": "010249360310a71f303f744add65b0d6179a2040115ebfe76710be75ccf112f5"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "reverseQueryTcnModelArtifact": {
+      "modelArtifactId": "res:model:p2-r28-item212-arm2-tcn-3seed-v1",
+      "summary": {
+        "matchedConsumerCount": 1,
+        "matchedFactorCount": 3,
+        "matchedVersionCount": 3,
+        "distinctModelFamilies": [
+          "temporal_tcn_3seed"
+        ]
+      },
+      "consumer": {
+        "consumerKind": "ModelArtifact",
+        "consumerId": "res:model:p2-r28-item212-arm2-tcn-3seed-v1",
+        "modelFamily": "temporal_tcn_3seed",
+        "armName": "arm2_temporal_tcn_3seed",
+        "trainingRunResourceId": "res:trainrun:p2-r28-item212-arm2-tcn-3seed-cpu",
+        "modelArtifactResourceId": "res:model:p2-r28-item212-arm2-tcn-3seed-v1",
+        "artifactUri": "file:///private/tmp/r28-item212-real-run/artifacts/r28_factor_lineage_manifest.json",
+        "artifactDigest": "c50fc2b48b952f46ef7bfbbb925f13ea66f09de49d15d293c08795af53d5d444",
+        "playbookProgramRef": "gov:prog:p2-r28-item212-arm2-tcn",
+        "studyRef": "gov:study:p2-r28-item212-real-cpu",
+        "datasetFamily": "monday.bybit_1h_oi_funding_183d.v1",
+        "consumedFactorVersions": [
+          {
+            "factorId": "gov:factor:r28_xs_perp:r28_oi_x_ret_24h",
+            "canonicalSlug": "r28_oi_x_ret_24h",
+            "family": "r28_xs_perp",
+            "factorCategory": "open_interest",
+            "factorStatus": "active",
+            "canonicalDefinitionDigest": "297941ebc8bac0cd34cc74ebc4038f0be629c331084f85feab1a7a978bbae6d7",
+            "factorVersionId": "gov:factor-version:r28_oi_x_ret_24h:1.0.0-real-item212",
+            "version": "1.0.0-real-item212",
+            "lifecycleState": "evaluated_supported",
+            "immutabilityDigest": "4b4ee32eb07a662ab232f695b44909698eb933f9d7b28852ef0ce408ce491e29",
+            "expressionKind": "python_panel_transform",
+            "transformConfig": {
+              "derivedFeatureNames": [
+                "cs_r28_oi_x_ret_24h",
+                "ts_r28_oi_x_ret_24h"
+              ],
+              "featureVersion": "r28_xs_causal_52_v1",
+              "materializedMatrixDigests": {
+                "cs_z_26": "fa9e6b632d441a2eda9e442b7797ad5771ec25593a13dab97949afe8646e76dd",
+                "tab_52": "921ccb4a8239cb92c10d7353373d2d03e4fe6ddb6f6d6261a98102e53d413084",
+                "ts_z_26": "a07537a27b0d72375cdab80af6edd00f7b8df993dcca380c8fe8997fc58bd513"
+              },
+              "sourceShardGcsUri": "gs://monday-oi-research-2026/non-sealed-exports/r28-bybit-1h-20260601-20260831-item212-20261226T025424Z/bybit_1h_oi_funding_20260601_20260831_36sym.npz",
+              "sourceShardKind": "reconstructed_from_bybit_v5_public_rest_source_isolated",
+              "sourceShardSha256": "8b3626b9f06e7efb2becd2fd1311b70db5c088bd5f1a87b0d23c4495c89ca6e1",
+              "transforms": [
+                {
+                  "clipRange": [
+                    -4,
+                    4
+                  ],
+                  "kind": "cross_sectional_robust_z",
+                  "scaleFactorMad": 1.4826,
+                  "transformId": "cs_robust_z"
+                },
+                {
+                  "clipRange": [
+                    -4,
+                    4
+                  ],
+                  "kind": "time_series_rolling_z",
+                  "lookbackHours": 168,
+                  "stdFloor": 0.0001,
+                  "transformId": "ts_rolling_z_168h"
+                }
+              ]
+            },
+            "horizonMapping": {
+              "barInterval": "1h",
+              "lookbackHours": [
+                24,
+                48,
+                168
+              ],
+              "purgeGapHours": 24,
+              "rebalanceCadenceCandidatesHours": [
+                4,
+                8,
+                12
+              ],
+              "sequenceLookbackHours": 48,
+              "targetHorizons": [
+                "4h",
+                "12h",
+                "24h"
+              ]
+            },
+            "codeRepo": "proerror77/monday-foundry-solution",
+            "codeCommitSha": "df16698cd9bc9c9c8af1851f5280dfbb388f87d5",
+            "codePath": "research-pipeline/pipeline_worker_r28_xs_dl_foundry.py",
+            "codeDigest": "82dc6cc51631d159d6f12bcfebb45f2406d4835623bd814f345806dd51514a00",
+            "paramsDigest": "2e115707fdc06c3a12002b17dac9d944c1ea54512cbfe8773574b867f1fd81df",
+            "featureMatrixRef": "file:///private/tmp/r28-item212-real-run/artifacts/matrices/r28_matrix_tab_52.npz",
+            "featureMatrixDigest": "921ccb4a8239cb92c10d7353373d2d03e4fe6ddb6f6d6261a98102e53d413084",
+            "splitRef": "gov:split:p2-r28-item212-inner-dev-2026-08-01",
+            "consumedFeatureNames": [
+              "cs_r28_oi_x_ret_24h"
+            ],
+            "recordedAt": "2026-08-31T21:00:00.000Z",
+            "evaluations": [
+              {
+                "reportId": "src:eval:p2-r28-item212-r28-oi-x-ret-24h-inner-dev",
+                "conclusion": "meets_objectives",
+                "splitRef": "gov:split:p2-r28-item212-inner-dev-2026-08-01",
+                "studyRef": "gov:study:p2-r28-item212-real-cpu",
+                "lifecycleState": "evaluated_supported",
+                "preAllCostsVerified": true,
+                "metrics": {
+                  "sharpe": 3.286,
+                  "meanNetBps": 173.1,
+                  "tradeCount": 87,
+                  "netReturnBps": 173.1,
+                  "grossReturnBps": 254.7,
+                  "maxDrawdownPct": 1.399,
+                  "realizedSlippageBps": 27.1,
+                  "grossAccountingBasis": "pre_all_costs"
+                },
+                "costBreakdown": {
+                  "coverage": "complete",
+                  "slippageBps": 27.1,
+                  "venueFeeBps": 54.5,
+                  "totalCostBps": 81.6
+                },
+                "evidenceDigest": "5832f36e2174963033becce4f9adbd39b7fd5f597acfbeac94b0d2d8e662e92c",
+                "evaluatedAt": "2026-08-31T18:00:00.000Z",
+                "evaluatedBy": "010249360310a71f303f744add65b0d6179a2040115ebfe76710be75ccf112f5"
+              }
+            ]
+          },
+          {
+            "factorId": "gov:factor:r28_xs_perp:r28_prem_diff_24h",
+            "canonicalSlug": "r28_prem_diff_24h",
+            "family": "r28_xs_perp",
+            "factorCategory": "basis_premium",
+            "factorStatus": "active",
+            "canonicalDefinitionDigest": "44dd388ee569f21c205ad131601faeb46e741a8a85b432408321e91e32364d6c",
+            "factorVersionId": "gov:factor-version:r28_prem_diff_24h:1.0.0-real-item212",
+            "version": "1.0.0-real-item212",
+            "lifecycleState": "evaluated_supported",
+            "immutabilityDigest": "c5dd9624aa75a0b5ac90dbe5ba309abc51f86a30f857dce3971bfb4123d239b0",
+            "expressionKind": "rust_factor_ast",
+            "transformConfig": {
+              "derivedFeatureNames": [
+                "cs_r28_prem_diff_24h",
+                "ts_r28_prem_diff_24h"
+              ],
+              "featureVersion": "r28_xs_causal_52_v1",
+              "materializedMatrixDigests": {
+                "cs_z_26": "fa9e6b632d441a2eda9e442b7797ad5771ec25593a13dab97949afe8646e76dd",
+                "tab_52": "921ccb4a8239cb92c10d7353373d2d03e4fe6ddb6f6d6261a98102e53d413084",
+                "ts_z_26": "a07537a27b0d72375cdab80af6edd00f7b8df993dcca380c8fe8997fc58bd513"
+              },
+              "sourceShardGcsUri": "gs://monday-oi-research-2026/non-sealed-exports/r28-bybit-1h-20260601-20260831-item212-20261226T025424Z/bybit_1h_oi_funding_20260601_20260831_36sym.npz",
+              "sourceShardKind": "reconstructed_from_bybit_v5_public_rest_source_isolated",
+              "sourceShardSha256": "8b3626b9f06e7efb2becd2fd1311b70db5c088bd5f1a87b0d23c4495c89ca6e1",
+              "transforms": [
+                {
+                  "clipRange": [
+                    -4,
+                    4
+                  ],
+                  "kind": "cross_sectional_robust_z",
+                  "scaleFactorMad": 1.4826,
+                  "transformId": "cs_robust_z"
+                },
+                {
+                  "clipRange": [
+                    -4,
+                    4
+                  ],
+                  "kind": "time_series_rolling_z",
+                  "lookbackHours": 168,
+                  "stdFloor": 0.0001,
+                  "transformId": "ts_rolling_z_168h"
+                }
+              ]
+            },
+            "horizonMapping": {
+              "barInterval": "1h",
+              "lookbackHours": [
+                24,
+                48,
+                168
+              ],
+              "purgeGapHours": 24,
+              "rebalanceCadenceCandidatesHours": [
+                4,
+                8,
+                12
+              ],
+              "sequenceLookbackHours": 48,
+              "targetHorizons": [
+                "4h",
+                "12h",
+                "24h"
+              ]
+            },
+            "codeRepo": "proerror77/monday-foundry-solution",
+            "codeCommitSha": "df16698cd9bc9c9c8af1851f5280dfbb388f87d5",
+            "codePath": "research-pipeline/pipeline_worker_r28_xs_dl_foundry.py",
+            "codeDigest": "82dc6cc51631d159d6f12bcfebb45f2406d4835623bd814f345806dd51514a00",
+            "paramsDigest": "7956522f9e85f7af96336ad0b5ce156aa64a1e18648f61f64047d4dcf0bf5e9f",
+            "featureMatrixRef": "file:///private/tmp/r28-item212-real-run/artifacts/matrices/r28_matrix_tab_52.npz",
+            "featureMatrixDigest": "921ccb4a8239cb92c10d7353373d2d03e4fe6ddb6f6d6261a98102e53d413084",
+            "splitRef": "gov:split:p2-r28-item212-inner-dev-2026-08-01",
+            "consumedFeatureNames": [
+              "cs_r28_prem_diff_24h"
+            ],
+            "recordedAt": "2026-08-31T21:00:00.000Z",
+            "evaluations": [
+              {
+                "reportId": "src:eval:p2-r28-item212-r28-prem-diff-24h-inner-dev",
+                "conclusion": "meets_objectives",
+                "splitRef": "gov:split:p2-r28-item212-inner-dev-2026-08-01",
+                "studyRef": "gov:study:p2-r28-item212-real-cpu",
+                "lifecycleState": "evaluated_supported",
+                "preAllCostsVerified": true,
+                "metrics": {
+                  "sharpe": 2.186,
+                  "meanNetBps": 110.1,
+                  "tradeCount": 87,
+                  "netReturnBps": 110.1,
+                  "grossReturnBps": 206.4,
+                  "maxDrawdownPct": 1.165,
+                  "realizedSlippageBps": 32,
+                  "grossAccountingBasis": "pre_all_costs"
+                },
+                "costBreakdown": {
+                  "coverage": "complete",
+                  "slippageBps": 32,
+                  "venueFeeBps": 64.3,
+                  "totalCostBps": 96.3
+                },
+                "evidenceDigest": "d541021a5d7b255677480106c76867681a22ae34b44ed59b74ecc7150ad97fcf",
+                "evaluatedAt": "2026-08-31T18:00:00.000Z",
+                "evaluatedBy": "010249360310a71f303f744add65b0d6179a2040115ebfe76710be75ccf112f5"
+              }
+            ]
+          },
+          {
+            "factorId": "gov:factor:r28_xs_perp:r28_ret_4h",
+            "canonicalSlug": "r28_ret_4h",
+            "family": "r28_xs_perp",
+            "factorCategory": "price_momentum",
+            "factorStatus": "active",
+            "canonicalDefinitionDigest": "31e9d06d4ec643de77b0e557e05325285ec3e2c473ccab402b6859081fbef251",
+            "factorVersionId": "gov:factor-version:r28_ret_4h:1.0.0-real-item212",
+            "version": "1.0.0-real-item212",
+            "lifecycleState": "falsified_retained",
+            "immutabilityDigest": "247aeb90ea66c7c0d2a46eaa97ba9fe033257b05774436364bb51b2653b8d754",
+            "expressionKind": "rust_factor_ast",
+            "transformConfig": {
+              "derivedFeatureNames": [
+                "cs_r28_ret_4h",
+                "ts_r28_ret_4h"
+              ],
+              "featureVersion": "r28_xs_causal_52_v1",
+              "materializedMatrixDigests": {
+                "cs_z_26": "fa9e6b632d441a2eda9e442b7797ad5771ec25593a13dab97949afe8646e76dd",
+                "tab_52": "921ccb4a8239cb92c10d7353373d2d03e4fe6ddb6f6d6261a98102e53d413084",
+                "ts_z_26": "a07537a27b0d72375cdab80af6edd00f7b8df993dcca380c8fe8997fc58bd513"
+              },
+              "rawClipBps": [
+                -1500,
+                1500
+              ],
+              "sourceShardGcsUri": "gs://monday-oi-research-2026/non-sealed-exports/r28-bybit-1h-20260601-20260831-item212-20261226T025424Z/bybit_1h_oi_funding_20260601_20260831_36sym.npz",
+              "sourceShardKind": "reconstructed_from_bybit_v5_public_rest_source_isolated",
+              "sourceShardSha256": "8b3626b9f06e7efb2becd2fd1311b70db5c088bd5f1a87b0d23c4495c89ca6e1",
+              "transforms": [
+                {
+                  "clipRange": [
+                    -4,
+                    4
+                  ],
+                  "kind": "cross_sectional_robust_z",
+                  "scaleFactorMad": 1.4826,
+                  "transformId": "cs_robust_z"
+                },
+                {
+                  "clipRange": [
+                    -4,
+                    4
+                  ],
+                  "kind": "time_series_rolling_z",
+                  "lookbackHours": 168,
+                  "stdFloor": 0.0001,
+                  "transformId": "ts_rolling_z_168h"
+                }
+              ]
+            },
+            "horizonMapping": {
+              "barInterval": "1h",
+              "lookbackHours": [
+                4,
+                48,
+                168
+              ],
+              "purgeGapHours": 24,
+              "rebalanceCadenceCandidatesHours": [
+                4,
+                8,
+                12
+              ],
+              "sequenceLookbackHours": 48,
+              "targetHorizons": [
+                "4h",
+                "12h",
+                "24h"
+              ]
+            },
+            "codeRepo": "proerror77/monday-foundry-solution",
+            "codeCommitSha": "df16698cd9bc9c9c8af1851f5280dfbb388f87d5",
+            "codePath": "research-pipeline/pipeline_worker_r28_xs_dl_foundry.py",
+            "codeDigest": "82dc6cc51631d159d6f12bcfebb45f2406d4835623bd814f345806dd51514a00",
+            "paramsDigest": "cf67bcf18f2fc0d92b2f3649880708822f56e3f6c5d842f2e949adb2b22d5249",
+            "featureMatrixRef": "file:///private/tmp/r28-item212-real-run/artifacts/matrices/r28_matrix_tab_52.npz",
+            "featureMatrixDigest": "921ccb4a8239cb92c10d7353373d2d03e4fe6ddb6f6d6261a98102e53d413084",
+            "splitRef": "gov:split:p2-r28-item212-inner-dev-2026-08-01",
+            "consumedFeatureNames": [
+              "cs_r28_ret_4h"
+            ],
+            "recordedAt": "2026-08-31T21:00:00.000Z",
+            "evaluations": [
+              {
+                "reportId": "src:eval:p2-r28-item212-r28-ret-4h-inner-dev",
+                "conclusion": "does_not_meet",
+                "splitRef": "gov:split:p2-r28-item212-inner-dev-2026-08-01",
+                "studyRef": "gov:study:p2-r28-item212-real-cpu",
+                "lifecycleState": "falsified_retained",
+                "failureDirectiveRef": "gov:dir:p2-r28-item212-nonsealed-cost-discipline",
+                "failureRationale": "Real non-sealed inner_dev (2026-08-01..2026-08-30) failed standalone positive 6bp net gate (gross=-275.00bps, fee=61.40bps, slip=30.60bps, net=-367.00bps, sharpe6bp=-4.808, rankIC24h=-0.00564); honestly retained as falsified_retained.",
+                "preAllCostsVerified": true,
+                "metrics": {
+                  "sharpe": -4.808,
+                  "meanNetBps": -367,
+                  "tradeCount": 87,
+                  "netReturnBps": -367,
+                  "grossReturnBps": -275,
+                  "maxDrawdownPct": 5.048,
+                  "realizedSlippageBps": 30.6,
+                  "grossAccountingBasis": "pre_all_costs"
+                },
+                "costBreakdown": {
+                  "coverage": "complete",
+                  "slippageBps": 30.6,
+                  "venueFeeBps": 61.4,
+                  "totalCostBps": 92
+                },
+                "evidenceDigest": "1c908fec259e5e57e0b3bfd1eac736e6f6a266901686019980e8598778244925",
+                "evaluatedAt": "2026-08-31T18:00:00.000Z",
+                "evaluatedBy": "010249360310a71f303f744add65b0d6179a2040115ebfe76710be75ccf112f5"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "reverseQueryRidgePlaybookSummary": {
+      "matchedConsumerCount": 1,
+      "matchedFactorCount": 3,
+      "matchedVersionCount": 3,
+      "distinctModelFamilies": [
+        "ridge_fixed_l2"
+      ]
+    },
+    "reverseQueryTcnPlaybookSummary": {
+      "matchedConsumerCount": 1,
+      "matchedFactorCount": 3,
+      "matchedVersionCount": 3,
+      "distinctModelFamilies": [
+        "temporal_tcn_3seed"
+      ]
+    },
+    "reverseQueryDatasetFamilySummary": {
+      "matchedConsumerCount": 2,
+      "matchedFactorCount": 3,
+      "matchedVersionCount": 3,
+      "distinctModelFamilies": [
+        "ridge_fixed_l2",
+        "temporal_tcn_3seed"
+      ]
+    }
+  }
+}

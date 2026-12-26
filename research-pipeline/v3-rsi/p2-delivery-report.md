@@ -6,7 +6,8 @@
 - **Ontology Release:** `MondayV3` (`3.10.0`, definition digest `1238c866c278abe4e8649dc47ce521851b2eda843966d010ab64200213d7b73e`, implementation SHA-256 `3637913a6954cdb408c458ed808400ffc166c7e606be789c97b478cc656ff89a`, **0 external imports / 0 external I/O**, 36 objectTypes, 86 bounded linkTypes)
 - **Machine-Verifiable Artifacts:**
   - Audited R28 Inventory: `research-pipeline/v3-rsi/r28-factor-inventory.json`
-  - Isolated Docker E2E Proof & Live `MondayV3` Compliance Blocker Report: `research-pipeline/v3-rsi/p2-r28-factor-assets-proof.json`
+  - Isolated Docker E2E Contract Fixture Proof & Pre-Authorization Compliance Blocker Report (`syntheticIsolatedContractFixtures`): `research-pipeline/v3-rsi/p2-r28-factor-assets-proof.json`
+  - Item #212 Real Source-Isolated Non-Sealed Local-CPU & Isolated Docker `MondayV3` Proof (`isSyntheticContractFixture: false`): `research-pipeline/v3-rsi/p2-r28-real-cpu-proof.json`
 
 ---
 
@@ -128,6 +129,53 @@ Audited directly from `research-pipeline/pipeline_worker_r28_xs_dl_foundry.py` (
 | --- | --- |
 | `npm run build && npm run build -- --check` | **PASS** (0 stale artifacts; `MondayV3 3.10.0`, 36 objectTypes, 86 linkTypes, **0 external imports / 0 external I/O** in `solution-v3/package/implementation.mjs`) |
 | `PYTHONDONTWRITEBYTECODE=1 npm test` | **PASS** (**501 pass, 0 fail**, 3 pre-existing skipped; 504 total) |
-| `PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s research-pipeline/v3-rsi -p "test_*.py" -v` | **PASS** (**23/23 OK**, 0 failures, 0 `__pycache__`, including offline unpacked Colab bundle non-repo E2E and exact `sourceLines` calibration check) |
+| `PYTHONDONTWRITEBYTECODE=1 python3 -B -m unittest discover -s research-pipeline/v3-rsi -p "test_*.py" -v` | **PASS** (**28/28 OK**, 0 failures, 0 `__pycache__`, including offline unpacked Colab bundle non-repo E2E, exact `sourceLines` calibration check, and Item #212 offline exporter/CPU-proof tests) |
 | `node research-pipeline/v3-rsi/restate_funding_v35_reports.mjs --dry-run` | **PASS** (exit 0) |
 | `P2_PROOF_OUT=research-pipeline/v3-rsi/p2-r28-factor-assets-proof.json node --test solution-v3/tests/v3-runtime.e2e.mjs` | **PASS** (**8/8 live isolated Docker E2E tests pass, 0 fail**) |
+
+---
+
+## 6. Item #212 Authorized Non-Sealed R28 Export & Local-CPU Real Cross-Model Proof (`isSyntheticContractFixture: false`)
+
+Under explicit Owner authorization (`item:212`, `e3954`, dispatched via `msg_118b0a0e9285`), a strictly source-isolated non-sealed Bybit 1h shard was reconstructed directly from Bybit V5 public REST APIs (ZERO monolithic/mixed `.npz` or sealed holdout reads), uploaded to a brand-new private GCS prefix with full SHA-256 readback verification, consumed on local CPU (ZERO GPU, ZERO paid cloud resources) to run real R28 factor computation, real `pre_all_costs` factor evaluations, and real 2-model-family consumption, and ingested into a fresh isolated Docker `MondayV3` container. Full machine-verifiable evidence is recorded in `research-pipeline/v3-rsi/p2-r28-real-cpu-proof.json` (strictly distinguished from `syntheticIsolatedContractFixtures` in `p2-r28-factor-assets-proof.json`).
+
+### 6.1 Source-Isolated Non-Sealed GCS Export & Readback Verification
+
+| Field | Verified Value |
+| --- | --- |
+| Live `MondayV3` Re-Verification | `monday-control-plane-gcp` (`127.0.0.1:4780`, read-only metadata query only): 29 `ValidationSplit`s (20 research-visible + 9 marked), 0 `ProtectedWindowBoundary` objects, earliest protected window **`2026-09-01T00:00:00.000Z`** (`src:research:split:oi-vol:validation`) |
+| Reconstruction Provenance | `reconstructed_from_bybit_v5_public_rest_source_isolated` (`isByteCutOfHistorical183dArchive: false`, `monolithic183dArchiveDownloaded: false`); Bybit V5 `/v5/market/kline`, `/v5/market/open-interest`, `/v5/market/funding/history`, `/v5/market/premium-index-price-kline` strictly bounded server-side to `[1780272000000, 1788134400000]` |
+| Exact Verified UTC Window | `2026-06-01T00:00:00Z .. 2026-08-31T00:00:00Z` (`NHOUR = 2185`, `maxDecisionBarTsUtc = 2026-08-30T00:00:00Z`, `24h` max forward label + `24h` purge = `48h` margin before `2026-09-01T00:00:00Z`, `timestampsExceedingCutoffCount = 0`) |
+| Brand-New Private GCS Prefix | `gs://monday-oi-research-2026/non-sealed-exports/r28-bybit-1h-20260601-20260831-item212-20261226T025424Z/` (IAM verified private: `publicMembersCount = 0`) |
+| Exported `.npz` Object | `.../bybit_1h_oi_funding_20260601_20260831_36sym.npz` (`2,829,835` bytes, SHA-256 `8b3626b9f06e7efb2becd2fd1311b70db5c088bd5f1a87b0d23c4495c89ca6e1`, readback verified) |
+| Exported Manifest Object | `.../export_manifest.json` (`40,218` bytes, SHA-256 `3539648405f49a1f203c1e9bde6d116e6a87a79f2c04f3a5016c45b73f09ac73`, readback verified) |
+| Schema & Quality Stats | 36 symbols (`symbols[0] == "BTCUSDT"`), all 10 required arrays `(36, 2185)`, **100.00% coverage** across all 78,660 symbol-hours (`0` missing kline/OI/premium slots, `0` non-finite values, `13,140` realized funding settlement events, `0` unaligned/leading-zero funding bars) |
+
+### 6.2 Real Local-CPU R28 Factor Computation, Evaluations (`pre_all_costs`), & 2-Model-Family Consumption
+
+- **Cryptographic Code Provenance (Clean Committed Execution Commit `df16698cd9bc9c9c8af1851f5280dfbb388f87d5`):**
+  - `codeProvenanceStatus = "verified"` (`codeDigest = verifiedCommitBlobSha256 = 82dc6cc51631d159d6f12bcfebb45f2406d4835623bd814f345806dd51514a00`, `gitDirty = false`, `sourceDirty = false`).
+  - Verified with `requireVerifiedCodeCommit = true` in **BOTH** Python (`verify_r28_execution_manifest`: `ok: true`, `verificationStatus: "verified"`) and JS (`verifyR28ExecutionManifest`: `ok: true`, `verificationStatus: "verified"`).
+- **Materialized Feature Matrices (Outside Git, Verified SHA-256):**
+  - `cs_z_26` `(36, 2185, 26)` (`6,287,112` bytes, SHA-256 `fa9e6b632d441a2eda9e442b7797ad5771ec25593a13dab97949afe8646e76dd`)
+  - `ts_z_26` `(36, 2185, 26)` (`7,436,686` bytes, SHA-256 `a07537a27b0d72375cdab80af6edd00f7b8df993dcca380c8fe8997fc58bd513`)
+  - `tab_52` `(36, 2185, 52)` (`13,775,110` bytes, SHA-256 `921ccb4a8239cb92c10d7353373d2d03e4fe6ddb6f6d6261a98102e53d413084`)
+- **Strict Non-Sealed Time Split:** warmup `2026-06-01..2026-06-08` (`168h`) → `train` `2026-06-08..2026-07-31` (`1,249` decision bars `<= 2026-07-30T00:00:00Z`) → `24h` purge (`2026-07-31..2026-08-01`) → `inner_dev` `2026-08-01..2026-08-31` (`697` decision bars `<= 2026-08-30T00:00:00Z`).
+- **Real `inner_dev` Factor Evaluations (`pre_all_costs`, `gross - fee - slippage == net` strictly verified):**
+
+| Factor | Expression Kind | Train Sign | `inner_dev` RankIC (`4h / 12h / 24h`) | Gross (`bps`) | Fee (`bps`) | Slippage (`bps`) | Net 6bp (`bps`) | Sharpe 6bp | Honest Governed Outcome |
+| --- | --- | -: | --- | -: | -: | -: | -: | -: | --- |
+| `r28_oi_x_ret_24h` | `python_panel_transform` | `+1` | `+0.00237 / +0.00382 / +0.02546` | `+254.7` | `54.5` | `27.1` | `+173.1` | `+3.286` | `evaluated_supported` |
+| `r28_prem_diff_24h` | `rust_factor_ast` | `+1` | `-0.02552 / -0.00698 / +0.00130` | `+206.4` | `64.3` | `32.0` | `+110.1` | `+2.186` | `evaluated_supported` |
+| `r28_ret_4h` | `rust_factor_ast` | `-1` | `+0.05507 / +0.03949 / -0.00564` | `-275.0` | `61.4` | `30.6` | `-367.0` | `-4.808` | `falsified_retained` |
+
+- **Real Local-CPU 2-Model-Family Consumption (Exact Same Immutable `FactorVersion`s):**
+  - **Family 1 (Exported):** `arm0_zerofit_xs_ridge` (`ridge_fixed_l2`, consuming `tab_52`), 3 exported verified files, `artifactBundleDigest = 4ca26fd76628123363a764f4b5664f9808d4c698a55eeebc75b08c8061b9c44e`, `inner_dev` RankIC24h `-0.02597`, net `-855.3 bps`, Sharpe `-8.551` (`0.174s` CPU).
+  - **Family 2 (Exported):** `arm2_temporal_tcn_3seed` (`temporal_tcn_3seed`, PyTorch 2.11.0 CPU, 3 seeds `[42, 137, 2026]` x 3 epochs early-stopped strictly inside `train`, consuming **ONLY `cs_z_26`** `26x48h`), 5 exported verified files, `artifactBundleDigest = c50fc2b48b952f46ef7bfbbb925f13ea66f09de49d15d293c08795af53d5d444`, `inner_dev` RankIC24h `+0.02776`, net `-442.8 bps`, Sharpe `-3.583` (`423.224s` CPU).
+  - **In-Memory-Only Control (Not Exported):** `arm0b_purged_cv_xs_ridge` (`ridge_purged_inner_cv`, `exportScope = "executed_in_memory_only"`, `eligibleForModelArtifactConsumption = false`), `inner_dev` RankIC24h `-0.01384`, net `-537.8 bps`, Sharpe `-4.515`.
+
+### 6.3 Isolated Docker `MondayV3` Ingestion & Forward/Reverse Readback
+
+- Executed on throwaway isolated Compose project `monday-foundry-v3-item212-real` (`http://127.0.0.1:3398`, torn down cleanly; `liveControlPlaneMutated: false`).
+- Ingested `ProtectedWindowBoundary` (`gov:boundary:p2-r28-item212-live-v3-windows` covering all live `2026-09-01..2026-12-31` windows), `Study` (`gov:study:p2-r28-item212-real-cpu`), `train` & `inner_dev` `ValidationSplit`s, 3 `Factor`s + 3 immutable `FactorVersion`s (`1.0.0-real-item212`), 3 real `pre_all_costs` `EvaluationReport`s (`2 evaluated_supported` + `1 falsified_retained`), 2 `PlaybookProgram`s (`gov:prog:p2-r28-item212-arm0-ridge` + `gov:prog:p2-r28-item212-arm2-tcn`), and 6 `RecordModelFactorConsumption` records.
+- Both `QueryFactorAssets` (forward) and `QueryModelFactorLineage` (reverse from both `ModelArtifact`s and both `PlaybookProgram`s) returned exact **bit-for-bit parity between `operator` and `research-agent`** at `asOf = 2026-08-31T23:59:59.000Z` with `distinctModelFamilies = ["ridge_fixed_l2", "temporal_tcn_3seed"]`.
