@@ -25,8 +25,10 @@ import {
   loadBuiltMondayV3Package,
   packApolloV3Release,
   parseV3InstallArgs,
+  quarantineFailedFreshRestrictedInstall,
   REQUIRED_V3_PACKAGE_FILES,
   RestrictedFunctionsGovernanceError,
+  rollbackActivatedMondayV3Upgrade,
   runApolloAdapter,
 } from '../../scripts/install-monday-v3.mjs';
 import { V3_AUTOMATE_RULES } from '../automate/rules.mjs';
@@ -47,7 +49,9 @@ function createMockFoundryClient({ loaded, strictLegacyEditPolicy = false }) {
   const editPolicies = new Map();
   const preparedUpgrades = new Map();
   const bundleEvaluations = new Map();
+  const activationReceipts = new Map();
   const docByRelease = new Map();
+  const activeReleaseByOntology = new Map();
   let lastRuleOrgScope = null;
   let idSeq = 1;
   let activeOntologyDoc = loaded.ontologyPackage.document;
@@ -77,6 +81,7 @@ function createMockFoundryClient({ loaded, strictLegacyEditPolicy = false }) {
         case 'install_solution_package': {
           const resolved = resolveSolutionForCustomer(input.package, input.overlay);
           const id = `inst-${idSeq++}`;
+          const jobId = `job-attempt-${id}`;
           const rec = {
             id,
             customerId: input.overlay.customerId,
@@ -90,8 +95,24 @@ function createMockFoundryClient({ loaded, strictLegacyEditPolicy = false }) {
             bundleDigest: `bnd-${id}`,
           };
           installations.set(id, rec);
-          jobs.push({ id: `job-${id}`, targetOntology: rec.ontology, customerId: rec.customerId, solutionId: rec.solutionId, solutionConfigDigest: rec.solutionConfigDigest, state: 'installed' });
+          jobs.push({
+            id: jobId,
+            attempt: jobId,
+            installationId: id,
+            targetOntology: rec.ontology,
+            customerId: rec.customerId,
+            solutionId: rec.solutionId,
+            solutionConfigDigest: rec.solutionConfigDigest,
+            state: 'installed',
+            updatedAt: '2026-12-26T20:00:00.000Z',
+          });
+          activationReceipts.set(rec.ontologyRelease, {
+            release: rec.ontologyRelease,
+            bundleDigest: rec.bundleDigest,
+            activatedAt: '2026-12-26T20:00:00.000Z',
+          });
           activeOntologyDoc = resolved.resolvedDocument;
+          activeReleaseByOntology.set(rec.ontology, rec.ontologyRelease);
           docByRelease.set(rec.ontologyRelease, structuredClone(resolved.resolvedDocument));
           return rec;
         }
@@ -152,7 +173,13 @@ function createMockFoundryClient({ loaded, strictLegacyEditPolicy = false }) {
             },
           };
           installations.set(activated.id, activated);
+          activationReceipts.set(activated.ontologyRelease, {
+            release: activated.ontologyRelease,
+            bundleDigest: activated.bundleDigest,
+            activatedAt: '2026-12-26T20:05:00.000Z',
+          });
           activeOntologyDoc = prepared.resolvedDocument;
+          activeReleaseByOntology.set(activated.ontology, activated.ontologyRelease);
           docByRelease.set(activated.ontologyRelease, structuredClone(prepared.resolvedDocument));
           return {
             installation: activated,
@@ -160,26 +187,105 @@ function createMockFoundryClient({ loaded, strictLegacyEditPolicy = false }) {
           };
         }
         case 'rollback_solution_upgrade_to_baseline': {
+          const targetOntology = input.targetOntologyId ?? ontScope;
+          const observedActiveRelease = activeReleaseByOntology.get(targetOntology) ?? null;
           const failedRec = installations.get(input.activatedInstallationId);
-          if (failedRec) {
-            failedRec.state = 'upgrade_prepared';
-            failedRec.details = structuredClone(input.preparedOriginalDetails ?? {});
+          const otherInstalled = [...installations.values()].some(
+            (r) => r.ontology === targetOntology && r.state === 'installed' && r.id !== input.activatedInstallationId,
+          );
+          if (
+            !observedActiveRelease
+            || observedActiveRelease !== input.activatedRelease
+            || otherInstalled
+            || !failedRec
+            || failedRec.state !== 'installed'
+            || failedRec.ontologyRelease !== input.activatedRelease
+          ) {
+            return {
+              casMatched: false,
+              refusedReason: 'superseded_by_concurrent_release',
+              writesExecuted: 0,
+              observedActiveRelease,
+            };
           }
           const baseRec = installations.get(input.baselineInstallationId);
-          if (!baseRec) throw new Error(`Baseline installation ${input.baselineInstallationId} not found`);
+          if (!baseRec || baseRec.state !== 'superseded' || baseRec.ontologyRelease !== input.baselineRelease) {
+            return {
+              casMatched: false,
+              refusedReason: 'baseline_ownership_mismatch',
+              writesExecuted: 0,
+              observedActiveRelease,
+            };
+          }
+          const matchingJob = jobs.find(
+            (j) => j.targetOntology === targetOntology
+              && j.installationId === input.activatedInstallationId
+              && (j.attempt === input.failedJobId || j.id === input.failedJobId),
+          );
+          if (failedRec.bundleDigest !== input.failedJobId && !matchingJob) {
+            return {
+              casMatched: false,
+              refusedReason: 'job_ownership_mismatch',
+              writesExecuted: 0,
+              observedActiveRelease,
+            };
+          }
+          failedRec.state = 'upgrade_prepared';
+          failedRec.details = structuredClone(input.preparedOriginalDetails ?? {});
           baseRec.state = 'installed';
+          activationReceipts.delete(input.activatedRelease);
+          if (matchingJob) matchingJob.state = 'failed';
+          activeReleaseByOntology.set(targetOntology, input.baselineRelease);
           const baseDoc = docByRelease.get(input.baselineRelease);
           if (baseDoc) activeOntologyDoc = structuredClone(baseDoc);
-          return { installation: baseRec, ontologyRelease: baseRec.ontologyRelease };
+          return {
+            casMatched: true,
+            writesExecuted: 3,
+            installation: baseRec,
+            ontologyRelease: baseRec.ontologyRelease,
+          };
         }
         case 'quarantine_failed_fresh_install': {
+          const targetOntology = input.ontology;
+          const observedActiveRelease = activeReleaseByOntology.get(targetOntology) ?? null;
           const failedRec = installations.get(input.installationId);
-          if (failedRec) failedRec.state = 'superseded';
-          for (const j of jobs) {
-            if (j.targetOntology === input.ontology) j.state = 'failed';
+          const otherInstalled = [...installations.values()].some(
+            (r) => r.ontology === targetOntology && r.state === 'installed' && r.id !== input.installationId,
+          );
+          if (
+            !observedActiveRelease
+            || observedActiveRelease !== input.failedReleaseDigest
+            || otherInstalled
+            || !failedRec
+            || failedRec.state !== 'installed'
+            || failedRec.ontologyRelease !== input.failedReleaseDigest
+          ) {
+            return {
+              casMatched: false,
+              refusedReason: 'superseded_by_concurrent_release',
+              writesExecuted: 0,
+              observedActiveRelease,
+            };
           }
+          const targetJob = jobs.find(
+            (j) => j.targetOntology === targetOntology
+              && j.installationId === input.installationId
+              && (j.attempt === input.failedJobId || j.id === input.failedJobId),
+          );
+          if (!targetJob) {
+            return {
+              casMatched: false,
+              refusedReason: 'job_ownership_mismatch',
+              writesExecuted: 0,
+              observedActiveRelease,
+            };
+          }
+          failedRec.state = 'superseded';
+          targetJob.state = 'failed';
+          activationReceipts.delete(input.failedReleaseDigest);
+          activeReleaseByOntology.delete(targetOntology);
           activeOntologyDoc = null;
-          return { quarantined: true };
+          return { casMatched: true, writesExecuted: 3, quarantined: true };
         }
         case 'list_solution_install_jobs':
           return {
@@ -298,9 +404,98 @@ function createMockFoundryClient({ loaded, strictLegacyEditPolicy = false }) {
         rec.solutionConfigDigest = newDigest;
         if (baselineDoc) {
           activeOntologyDoc = structuredClone(baselineDoc);
+          activeReleaseByOntology.set(rec.ontology, rec.ontologyRelease);
           docByRelease.set(rec.ontologyRelease, structuredClone(baselineDoc));
         }
       }
+    },
+    seedHistoricalAuditState({ ontology = DEFAULT_V3_ONTOLOGY, customerId = 'monday', solutionId = DEFAULT_V3_SOLUTION_ID } = {}) {
+      const histInst = {
+        id: 'inst-hist-0',
+        customerId,
+        solutionId,
+        ontology,
+        owner: 'org:monday',
+        state: 'superseded',
+        packageDigest: '1'.repeat(64),
+        solutionConfigDigest: '2'.repeat(64),
+        ontologyRelease: 'rel-hist-0',
+        bundleDigest: 'bnd-hist-0',
+      };
+      const histJob = {
+        id: 'job-attempt-hist-0',
+        attempt: 'job-attempt-hist-0',
+        installationId: 'inst-hist-0',
+        targetOntology: ontology,
+        customerId,
+        solutionId,
+        solutionConfigDigest: '2'.repeat(64),
+        state: 'installed',
+        updatedAt: '2026-12-01T00:00:00.000Z',
+      };
+      const histReceipt = {
+        release: 'rel-hist-0',
+        bundleDigest: 'bnd-hist-0',
+        activatedAt: '2026-12-01T00:00:00.000Z',
+      };
+      installations.set(histInst.id, histInst);
+      jobs.push(histJob);
+      activationReceipts.set(histReceipt.release, histReceipt);
+      return { histInst: structuredClone(histInst), histJob: structuredClone(histJob), histReceipt: structuredClone(histReceipt) };
+    },
+    simulateConcurrentSuccessorRelease({ ontology = DEFAULT_V3_ONTOLOGY, customerId = 'monday', solutionId = DEFAULT_V3_SOLUTION_ID, doc = null } = {}) {
+      for (const rec of installations.values()) {
+        if (rec.ontology === ontology && rec.state === 'installed') {
+          rec.state = 'superseded';
+        }
+      }
+      const succId = `inst-concurrent-${idSeq++}`;
+      const succRel = `rel-${succId}`;
+      const succJobId = `job-attempt-${succId}`;
+      const succDoc = doc ?? loaded.ontologyPackage.document;
+      const succRec = {
+        id: succId,
+        customerId,
+        solutionId,
+        ontology,
+        owner: 'org:monday',
+        state: 'installed',
+        packageDigest: 'c'.repeat(64),
+        solutionConfigDigest: 'd'.repeat(64),
+        ontologyRelease: succRel,
+        bundleDigest: `bnd-${succId}`,
+      };
+      installations.set(succId, succRec);
+      jobs.push({
+        id: succJobId,
+        attempt: succJobId,
+        installationId: succId,
+        targetOntology: ontology,
+        customerId,
+        solutionId,
+        solutionConfigDigest: succRec.solutionConfigDigest,
+        state: 'installed',
+        updatedAt: '2026-12-26T21:00:00.000Z',
+      });
+      activationReceipts.set(succRel, {
+        release: succRel,
+        bundleDigest: succRec.bundleDigest,
+        activatedAt: '2026-12-26T21:00:00.000Z',
+      });
+      activeOntologyDoc = structuredClone(succDoc);
+      activeReleaseByOntology.set(ontology, succRel);
+      docByRelease.set(succRel, structuredClone(succDoc));
+      return { succId, succRel, succJobId };
+    },
+    snapshotCatalogState() {
+      return structuredClone({
+        orgs,
+        activeReleaseByOntology: Object.fromEntries(activeReleaseByOntology.entries()),
+        installations: [...installations.values()],
+        jobs,
+        activationReceipts: [...activationReceipts.values()],
+        bundleEvaluations: Object.fromEntries(bundleEvaluations.entries()),
+      });
     },
   };
 }
@@ -1002,12 +1197,267 @@ test('Blocker 1 & Blocker 2 Governance Gate: pre-activation preflight rejects mi
       'Rogue restrictedFunction grant must be stripped during automatic rollback',
     );
     assert.deepEqual(
-      adminStore.securityMemberships.filter((m) => m.subject === ownerOf('research-agent')),
+      adminStore.securityMemberships,
       snapshotAdminBeforePrepare.securityMemberships,
+      'Zero residual newly-inserted security_memberships may survive a rolled-back Neg 3 attempt',
     );
     assert.deepEqual(
-      adminStore.organizationMembers.filter((m) => m.memberOwner === ownerOf('research-agent')),
+      adminStore.organizationMembers,
       snapshotAdminBeforePrepare.organizationMembers,
+      'Zero residual newly-inserted organization_members may survive a rolled-back Neg 3 attempt',
+    );
+  } finally {
+    rmSync(outDir, { recursive: true, force: true });
+  }
+});
+
+test('Blocker A & Blocker B: attempt-scoped CAS recovery ownership, historical job/receipt preservation, missing-identity write refusal, concurrent successor protection, and zero residual newly-inserted shared memberships', async () => {
+  const loaded = loadBuiltMondayV3Package();
+  const ownerOf = (name) => digest([ISSUER, TENANT, name]);
+  const outDir = mkdtempSync(join(tmpdir(), 'monday-v3-cas-recovery-test-'));
+  try {
+    const packed = packApolloV3Release({ outDir, sourceSha: SHA_SOURCE });
+
+    // -------------------------------------------------------------------------
+    // Matrix 1 & 4A: Fresh-install quarantine preserves 100% of historical jobs/installations/receipts
+    //                AND leaves ZERO residual newly-inserted security_memberships / organization_members!
+    // -------------------------------------------------------------------------
+    const freshMock = createMockFoundryClient({ loaded });
+    await freshMock.client.service('create_organization', { id: 'monday', displayName: 'Monday' });
+    const seededHistFresh = freshMock.seedHistoricalAuditState({ ontology: 'MondayV3' });
+    const freshT0Store = {
+      securityEpoch: 10,
+      organizations: [{ id: 'monday', displayName: 'Monday', status: 'active' }],
+      resourceGrants: [
+        { subject: ownerOf('operator'), resource: 'MondayV2/function/SentinelV2', permission: 'execute_function' },
+        { subject: ownerOf('portfolio-risk-agent'), resource: 'MondayV2/function/SentinelRiskV2', permission: 'execute_function' },
+      ],
+      objectPolicies: [
+        { ontology: 'MondayV2', type: 'TradeOrder', policy: { markingsProperty: 'v2Markings', properties: {} } },
+      ],
+      securityMemberships: [
+        { subject: ownerOf('operator'), kind: 'marking', name: 'v2-confidential-sentinel' },
+        { subject: ownerOf('operator'), kind: 'group', name: 'v2-ops-sentinel' },
+        // Note: portfolio-risk-agent and research-agent initially have ZERO V3 markings!
+      ],
+      organizationMembers: [
+        { organizationId: 'monday', memberOwner: ownerOf('operator'), role: 'admin', addedBy: 't0-bootstrap' },
+        // Note: portfolio-risk-agent and research-agent initially have ZERO organization_members rows!
+      ],
+    };
+    const freshStore = structuredClone(freshT0Store);
+    const getFreshPrincipal = async (principalName) => ({
+      async call(fnName) {
+        const subject = ownerOf(principalName);
+        const hasGrant = (freshStore.resourceGrants ?? []).some(
+          (g) => g.subject === subject && g.permission === 'execute_function' && g.resource === `MondayV3/function/${fnName}`,
+        );
+        if (!hasGrant) {
+          const err = new Error('403 PermissionDenied');
+          err.status = 403;
+          throw err;
+        }
+        return { ok: true };
+      },
+    });
+
+    let midAttemptInsertedCount = 0;
+    let freshNegErr = null;
+    await assert.rejects(
+      runApolloAdapter(
+        parseV3InstallArgs(['--apollo-adapter', 'apply', 'site-fresh', packed.archiveSha256, packed.archivePath]),
+        {
+          getClient: async () => freshMock.client,
+          adminStore: freshStore,
+          getPrincipalClient: getFreshPrincipal,
+          afterRoleReconciliation: async ({ roleGrants }) => {
+            midAttemptInsertedCount =
+              roleGrants.insertedSecurityMemberships.length + roleGrants.insertedOrganizationMembers.length;
+            assert.ok(roleGrants.insertedOrganizationMembers.length >= 6, 'Newly inserted org members must be tracked mid-attempt');
+            assert.ok(roleGrants.insertedSecurityMemberships.length > 0, 'Newly inserted V3 markings must be tracked mid-attempt');
+            // Inject post-reconcile RBAC violation to trigger fresh-install quarantine
+            freshStore.resourceGrants.push({
+              subject: ownerOf('portfolio-risk-agent'),
+              resource: 'MondayV3/function/QueryFactorFactoryStatus',
+              permission: 'execute_function',
+            });
+          },
+        },
+      ),
+      (err) => {
+        freshNegErr = err;
+        return err instanceof RestrictedFunctionsGovernanceError;
+      },
+    );
+    assert.ok(midAttemptInsertedCount > 6);
+    assert.equal(freshNegErr.recovery.rollbackAttempted, true);
+    assert.equal(freshNegErr.recovery.rollbackSucceeded, true);
+    assert.equal(freshNegErr.recovery.freshInstallQuarantined, true);
+
+    // Every shared table in freshStore matches T0 row-by-row (0 residual markings/org memberships; pre-existing sentinels untouched)!
+    assert.deepEqual(freshStore.resourceGrants, freshT0Store.resourceGrants);
+    assert.deepEqual(freshStore.objectPolicies, freshT0Store.objectPolicies);
+    assert.deepEqual(freshStore.securityMemberships, freshT0Store.securityMemberships);
+    assert.deepEqual(freshStore.organizationMembers, freshT0Store.organizationMembers);
+    assert.deepEqual(freshStore.organizations, freshT0Store.organizations);
+
+    // Historical job, installation, and activation receipt on MondayV3 are 100% untouched!
+    const freshSnapAfter = freshMock.snapshotCatalogState();
+    assert.deepEqual(
+      freshSnapAfter.jobs.find((j) => j.id === seededHistFresh.histJob.id),
+      seededHistFresh.histJob,
+      'Historical succeeded job must not be rewritten to failed during fresh-install quarantine',
+    );
+    assert.deepEqual(
+      freshSnapAfter.installations.find((i) => i.id === seededHistFresh.histInst.id),
+      seededHistFresh.histInst,
+    );
+    assert.deepEqual(
+      freshSnapAfter.activationReceipts.find((r) => r.release === seededHistFresh.histReceipt.release),
+      seededHistFresh.histReceipt,
+    );
+
+    // -------------------------------------------------------------------------
+    // Matrix 3: Missing Recovery Identity Refuses All Writes (writesExecuted === 0, 0 rows altered)
+    // -------------------------------------------------------------------------
+    const snapBeforeMissing = freshMock.snapshotCatalogState();
+    const storeBeforeMissing = structuredClone(freshStore);
+    for (const missingCase of [
+      { targetOntologyId: '', failedReleaseDigest: 'a'.repeat(64), failedInstallationId: 'inst-1', failedJobId: 'job-1' },
+      { targetOntologyId: 'MondayV3', failedReleaseDigest: '', failedInstallationId: 'inst-1', failedJobId: 'job-1' },
+      { targetOntologyId: 'MondayV3', failedReleaseDigest: 'a'.repeat(64), failedInstallationId: null, failedJobId: 'job-1' },
+      { targetOntologyId: 'MondayV3', failedReleaseDigest: 'a'.repeat(64), failedInstallationId: 'inst-1', failedJobId: '' },
+    ]) {
+      const qRefused = await quarantineFailedFreshRestrictedInstall({
+        controlClient: freshMock.client,
+        loaded,
+        deps: { adminStore: freshStore },
+        ...missingCase,
+      });
+      assert.equal(qRefused.rollbackSucceeded, false);
+      assert.equal(qRefused.writesExecuted, 0);
+      assert.equal(qRefused.refusedReason, 'missing_recovery_identity');
+    }
+    for (const missingRbCase of [
+      { targetOntologyId: '', failedReleaseDigest: 'a'.repeat(64), failedInstallationId: 'upg-2', failedJobId: 'bnd-2', baselineReleaseDigest: 'b'.repeat(64), baselineInstallationId: 'inst-1' },
+      { targetOntologyId: 'MondayV3', failedReleaseDigest: null, failedInstallationId: 'upg-2', failedJobId: 'bnd-2', baselineReleaseDigest: 'b'.repeat(64), baselineInstallationId: 'inst-1' },
+      { targetOntologyId: 'MondayV3', failedReleaseDigest: 'a'.repeat(64), failedInstallationId: '', failedJobId: 'bnd-2', baselineReleaseDigest: 'b'.repeat(64), baselineInstallationId: 'inst-1' },
+      { targetOntologyId: 'MondayV3', failedReleaseDigest: 'a'.repeat(64), failedInstallationId: 'upg-2', failedJobId: null, baselineReleaseDigest: 'b'.repeat(64), baselineInstallationId: 'inst-1' },
+      { targetOntologyId: 'MondayV3', failedReleaseDigest: 'a'.repeat(64), failedInstallationId: 'upg-2', failedJobId: 'bnd-2', baselineReleaseDigest: '', baselineInstallationId: 'inst-1' },
+      { targetOntologyId: 'MondayV3', failedReleaseDigest: 'a'.repeat(64), failedInstallationId: 'upg-2', failedJobId: 'bnd-2', baselineReleaseDigest: 'b'.repeat(64), baselineInstallationId: '' },
+    ]) {
+      const rbRefused = await rollbackActivatedMondayV3Upgrade({
+        controlClient: freshMock.client,
+        orgClient: freshMock.client,
+        loaded,
+        deps: { adminStore: freshStore },
+        ...missingRbCase,
+      });
+      assert.equal(rbRefused.rollbackSucceeded, false);
+      assert.equal(rbRefused.writesExecuted, 0);
+      assert.equal(rbRefused.refusedReason, 'missing_recovery_identity');
+    }
+    assert.deepEqual(freshMock.snapshotCatalogState(), snapBeforeMissing);
+    assert.deepEqual(freshStore, storeBeforeMissing);
+
+    // -------------------------------------------------------------------------
+    // Matrix 2: Concurrent Successor Release Protection (CAS Conflict Refuses All Writes on BOTH Quarantine & Upgrade Rollback)
+    // -------------------------------------------------------------------------
+    // 2A. Fresh-install quarantine superseded by concurrent successor release right before recovery:
+    const casFreshMock = createMockFoundryClient({ loaded });
+    const casFreshStore = { securityEpoch: 1, resourceGrants: [], objectPolicies: [], securityMemberships: [], organizations: [], organizationMembers: [] };
+    let snapAtConcurrentFresh = null;
+    let storeAtConcurrentFresh = null;
+    let concurrentFreshRel = null;
+    let casFreshErr = null;
+    await assert.rejects(
+      runApolloAdapter(
+        parseV3InstallArgs(['--apollo-adapter', 'apply', 'site-cas-fresh', packed.archiveSha256, packed.archivePath]),
+        {
+          getClient: async () => casFreshMock.client,
+          adminStore: casFreshStore,
+          getPrincipalClient: async () => ({ async call() { return { ok: true }; } }),
+          beforeRecovery: async () => {
+            const succ = casFreshMock.simulateConcurrentSuccessorRelease({ ontology: 'MondayV3' });
+            concurrentFreshRel = succ.succRel;
+            snapAtConcurrentFresh = casFreshMock.snapshotCatalogState();
+            storeAtConcurrentFresh = structuredClone(casFreshStore);
+          },
+        },
+      ),
+      (err) => {
+        casFreshErr = err;
+        return err instanceof RestrictedFunctionsGovernanceError;
+      },
+    );
+    assert.equal(casFreshErr.recovery.rollbackAttempted, true);
+    assert.equal(casFreshErr.recovery.rollbackSucceeded, false);
+    assert.equal(casFreshErr.recovery.writesExecuted, 0);
+    assert.equal(casFreshErr.recovery.refusedReason, 'superseded_by_concurrent_release');
+    assert.equal(casFreshErr.recovery.observedActiveRelease, concurrentFreshRel);
+    assert.deepEqual(casFreshMock.snapshotCatalogState(), snapAtConcurrentFresh, 'Concurrent successor release catalog rows must be 100% untouched');
+    assert.deepEqual(casFreshStore, storeAtConcurrentFresh, 'Concurrent successor release security rows must be 100% untouched');
+
+    // 2B. Upgrade rollback superseded by concurrent successor release right before recovery:
+    const casUpgMock = createMockFoundryClient({ loaded });
+    const baselineSetupStore = { securityEpoch: 1, resourceGrants: [] };
+    await runApolloAdapter(
+      parseV3InstallArgs(['--apollo-adapter', 'apply', 'site-cas-upg', packed.archiveSha256, packed.archivePath]),
+      {
+        getClient: async () => casUpgMock.client,
+        adminStore: baselineSetupStore,
+        getPrincipalClient: async (p) => ({
+          async call(fn) {
+            const ok = baselineSetupStore.resourceGrants.some(
+              (g) => g.subject === ownerOf(p) && g.permission === 'execute_function' && g.resource === `MondayV3/function/${fn}`,
+            );
+            if (!ok) {
+              const e = new Error('403');
+              e.status = 403;
+              throw e;
+            }
+            return { ok: true };
+          },
+        }),
+      },
+    );
+    const seededHistUpg = casUpgMock.seedHistoricalAuditState({ ontology: 'MondayV3' });
+    casUpgMock.setInstalledConfigDigest('e'.repeat(64));
+    const casUpgStore = structuredClone(baselineSetupStore);
+    let snapAtConcurrentUpg = null;
+    let storeAtConcurrentUpg = null;
+    let concurrentUpgRel = null;
+    let casUpgErr = null;
+    await assert.rejects(
+      runApolloAdapter(
+        parseV3InstallArgs(['--activate-upgrade', '--apply-roles', '--verify-rbac', '--apollo-adapter', 'apply', 'site-cas-upg', packed.archiveSha256, packed.archivePath]),
+        {
+          getClient: async () => casUpgMock.client,
+          adminStore: casUpgStore,
+          getPrincipalClient: async () => ({ async call() { return { ok: true }; } }),
+          beforeRecovery: async () => {
+            const succ = casUpgMock.simulateConcurrentSuccessorRelease({ ontology: 'MondayV3' });
+            concurrentUpgRel = succ.succRel;
+            snapAtConcurrentUpg = casUpgMock.snapshotCatalogState();
+            storeAtConcurrentUpg = structuredClone(casUpgStore);
+          },
+        },
+      ),
+      (err) => {
+        casUpgErr = err;
+        return err instanceof RestrictedFunctionsGovernanceError;
+      },
+    );
+    assert.equal(casUpgErr.recovery.rollbackAttempted, true);
+    assert.equal(casUpgErr.recovery.rollbackSucceeded, false);
+    assert.equal(casUpgErr.recovery.writesExecuted, 0);
+    assert.equal(casUpgErr.recovery.refusedReason, 'superseded_by_concurrent_release');
+    assert.equal(casUpgErr.recovery.observedActiveRelease, concurrentUpgRel);
+    assert.deepEqual(casUpgMock.snapshotCatalogState(), snapAtConcurrentUpg);
+    assert.deepEqual(casUpgStore, storeAtConcurrentUpg);
+    assert.deepEqual(
+      casUpgMock.snapshotCatalogState().jobs.find((j) => j.id === seededHistUpg.histJob.id),
+      seededHistUpg.histJob,
     );
   } finally {
     rmSync(outDir, { recursive: true, force: true });

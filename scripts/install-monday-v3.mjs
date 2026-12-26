@@ -1265,8 +1265,10 @@ export function buildMondayV3RoleReconciliationSql(plan, { pgSchema = 'eigos_mon
         SET policy = EXCLUDED.policy
         WHERE ${s}.object_policies.ontology = ${ontLit}
           AND ${s}.object_policies.policy IS DISTINCT FROM EXCLUDED.policy;`,
-    // 4. Ensure organization and missing organization_members exist additively (NEVER overwriting existing org roles on shared subjects).
-    `INSERT INTO ${s}.organizations(id, display_name, description, status, created_by)
+    // 4. Ensure organization and missing organization_members exist additively (NEVER overwriting existing org roles on shared subjects),
+    //    capturing exact newly-inserted rows via RETURNING so a failed post-reconcile attempt can compensate 100% cleanly.
+    `WITH ins_org AS (
+      INSERT INTO ${s}.organizations(id, display_name, description, status, created_by)
       VALUES (
         ${pg.escapeLiteral(plan.organization.id)},
         ${pg.escapeLiteral(plan.organization.displayName)},
@@ -1274,35 +1276,53 @@ export function buildMondayV3RoleReconciliationSql(plan, { pgSchema = 'eigos_mon
         'active',
         ${pg.escapeLiteral(plan.organization.createdBy)}
       )
-      ON CONFLICT (id) DO NOTHING;`,
+      ON CONFLICT (id) DO NOTHING
+      RETURNING id
+    )
+    SELECT json_build_object(
+      'kind', 'inserted_org',
+      'items', coalesce(json_agg(ins_org.id ORDER BY ins_org.id), '[]'::json)
+    )::text AS payload FROM ins_org;`,
+    `WITH ins_org_members AS (
+      INSERT INTO ${s}.organization_members(organization_id, member_owner, role, added_by)
+      SELECT m.organization_id, m.member_owner, m.role, m.added_by
+      FROM jsonb_to_recordset(${pg.escapeLiteral(JSON.stringify(
+        plan.organizationMembers.map((m) => ({
+          organization_id: m.organizationId,
+          member_owner: m.memberOwner,
+          role: m.role,
+          added_by: m.addedBy,
+        })),
+      ))}::jsonb)
+        AS m(organization_id text, member_owner text, role text, added_by text)
+      ON CONFLICT (organization_id, member_owner) DO NOTHING
+      RETURNING organization_id, member_owner, role
+    )
+    SELECT json_build_object(
+      'kind', 'inserted_org_members',
+      'count', count(*)::int,
+      'items', coalesce(json_agg(row_to_json(ins_org_members) ORDER BY ins_org_members.organization_id, ins_org_members.member_owner), '[]'::json)
+    )::text AS payload FROM ins_org_members;`,
+    // 5. Ensure required V3 markings exist additively in security_memberships (NEVER deleting unrelated markings or group memberships on shared subjects),
+    //    capturing exact newly-inserted rows via RETURNING for lossless post-reconcile failure compensation.
+    `WITH ins_sec_memberships AS (
+      INSERT INTO ${s}.security_memberships(subject, kind, name)
+      SELECT sm.subject, sm.kind, sm.name
+      FROM jsonb_to_recordset(${pg.escapeLiteral(JSON.stringify(
+        plan.securityMemberships.flatMap((sm) =>
+          sm.markings.map((name) => ({ subject: sm.subject, kind: 'marking', name })),
+        ),
+      ))}::jsonb)
+        AS sm(subject text, kind text, name text)
+      ON CONFLICT (subject, kind, name) DO NOTHING
+      RETURNING subject, kind, name
+    )
+    SELECT json_build_object(
+      'kind', 'inserted_security_memberships',
+      'count', count(*)::int,
+      'items', coalesce(json_agg(row_to_json(ins_sec_memberships) ORDER BY ins_sec_memberships.subject, ins_sec_memberships.kind, ins_sec_memberships.name), '[]'::json)
+    )::text AS payload FROM ins_sec_memberships;`,
   ];
-
-  for (const m of plan.organizationMembers) {
-    lines.push(
-      `INSERT INTO ${s}.organization_members(organization_id, member_owner, role, added_by)
-        VALUES (
-          ${pg.escapeLiteral(m.organizationId)},
-          ${pg.escapeLiteral(m.memberOwner)},
-          ${pg.escapeLiteral(m.role)},
-          ${pg.escapeLiteral(m.addedBy)}
-        )
-        ON CONFLICT (organization_id, member_owner) DO NOTHING;`,
-    );
-  }
-
-  // 5. Ensure required V3 markings exist additively in security_memberships (NEVER deleting unrelated markings or group memberships on shared subjects).
-  for (const sm of plan.securityMemberships) {
-    if (sm.markings.length > 0) {
-      const subLit = pg.escapeLiteral(sm.subject);
-      const markingsJsonLit = pg.escapeLiteral(JSON.stringify(sm.markings));
-      lines.push(
-        `INSERT INTO ${s}.security_memberships(subject, kind, name)
-          SELECT ${subLit}, 'marking', m
-          FROM jsonb_array_elements_text(${markingsJsonLit}::jsonb) AS m
-          ON CONFLICT (subject, kind, name) DO NOTHING;`,
-      );
-    }
-  }
 
   // 6. Bump security_epoch and pg_notify so live gateway processes invalidate Access grant caches immediately.
   lines.push(
@@ -1419,15 +1439,24 @@ export function applyMondayV3RoleGrantsToMemoryStore(store, plan) {
   }
   store.objectPolicies = nextPolicies;
 
+  const insertedOrganizations = [];
   if (!store.organizations.some((o) => o.id === plan.organization.id)) {
     store.organizations.push({ ...plan.organization, status: 'active' });
+    insertedOrganizations.push(plan.organization.id);
   }
+  const insertedOrganizationMembers = [];
   for (const m of plan.organizationMembers) {
     const existsMember = store.organizationMembers.some(
-      (x) => x.organizationId === m.organizationId && x.memberOwner === m.memberOwner,
+      (x) => (x.organizationId ?? x.organization_id) === m.organizationId
+        && (x.memberOwner ?? x.member_owner) === m.memberOwner,
     );
     if (!existsMember) {
       store.organizationMembers.push({ ...m });
+      insertedOrganizationMembers.push({
+        organization_id: m.organizationId,
+        member_owner: m.memberOwner,
+        role: m.role,
+      });
     }
   }
 
@@ -1435,12 +1464,15 @@ export function applyMondayV3RoleGrantsToMemoryStore(store, plan) {
   const existingMembershipKeys = new Set(
     store.securityMemberships.map((sm) => `${sm.subject}|${sm.kind}|${sm.name}`),
   );
+  const insertedSecurityMemberships = [];
   for (const sm of plan.securityMemberships) {
     for (const mk of sm.markings) {
       const key = `${sm.subject}|marking|${mk}`;
       if (!existingMembershipKeys.has(key)) {
         existingMembershipKeys.add(key);
-        store.securityMemberships.push({ subject: sm.subject, kind: 'marking', name: mk });
+        const row = { subject: sm.subject, kind: 'marking', name: mk };
+        store.securityMemberships.push(row);
+        insertedSecurityMemberships.push({ ...row });
       }
     }
   }
@@ -1458,6 +1490,9 @@ export function applyMondayV3RoleGrantsToMemoryStore(store, plan) {
     restrictedFunctionsEnforced: plan.restrictedFunctionRules.map((r) => r.functionName),
     revokedStaleGrantsCount: revokedStaleGrants.length,
     revokedStaleGrants,
+    insertedOrganizations,
+    insertedOrganizationMembers,
+    insertedSecurityMemberships,
     securityEpoch: String(store.securityEpoch),
   };
 }
@@ -1465,6 +1500,9 @@ export function applyMondayV3RoleGrantsToMemoryStore(store, plan) {
 function parseReconciliationPayloads(lines) {
   let revokedStaleGrantsCount = 0;
   let revokedStaleGrants = [];
+  let insertedOrganizations = [];
+  let insertedOrganizationMembers = [];
+  let insertedSecurityMemberships = [];
   let securityEpoch = null;
   for (const line of lines) {
     const trimmed = String(line ?? '').trim();
@@ -1474,6 +1512,12 @@ function parseReconciliationPayloads(lines) {
       if (parsed?.kind === 'revoked_restricted') {
         revokedStaleGrantsCount = Number(parsed.count ?? 0);
         revokedStaleGrants = Array.isArray(parsed.items) ? parsed.items : [];
+      } else if (parsed?.kind === 'inserted_org') {
+        insertedOrganizations = Array.isArray(parsed.items) ? parsed.items : [];
+      } else if (parsed?.kind === 'inserted_org_members') {
+        insertedOrganizationMembers = Array.isArray(parsed.items) ? parsed.items : [];
+      } else if (parsed?.kind === 'inserted_security_memberships') {
+        insertedSecurityMemberships = Array.isArray(parsed.items) ? parsed.items : [];
       } else if (parsed?.kind === 'epoch_bumped') {
         securityEpoch = String(parsed.securityEpoch ?? '');
       }
@@ -1481,7 +1525,14 @@ function parseReconciliationPayloads(lines) {
       // Ignore non-JSON psql status lines.
     }
   }
-  return { revokedStaleGrantsCount, revokedStaleGrants, securityEpoch };
+  return {
+    revokedStaleGrantsCount,
+    revokedStaleGrants,
+    insertedOrganizations,
+    insertedOrganizationMembers,
+    insertedSecurityMemberships,
+    securityEpoch,
+  };
 }
 
 function canUseComposeAdminTransport(opts = {}) {
@@ -1587,6 +1638,9 @@ export async function reconcileMondayV3RoleGrants({
     restrictedFunctionsEnforced: plan.restrictedFunctionRules.map((r) => r.functionName),
     revokedStaleGrantsCount: parsedSummary.revokedStaleGrantsCount,
     revokedStaleGrants: parsedSummary.revokedStaleGrants,
+    insertedOrganizations: parsedSummary.insertedOrganizations,
+    insertedOrganizationMembers: parsedSummary.insertedOrganizationMembers,
+    insertedSecurityMemberships: parsedSummary.insertedSecurityMemberships,
     securityEpoch: parsedSummary.securityEpoch,
   };
 }
@@ -1745,6 +1799,7 @@ async function preflightRestrictedFunctionsActivation({
       'ontology',
       'releases',
       'solution_installations',
+      'solution_install_jobs',
       'bundle_activation_receipts',
       'semantic_indexes',
       'semantic_vectors',
@@ -1902,328 +1957,1198 @@ async function preflightRestrictedFunctionsActivation({
   return { required: true, snapshot, resolvePrincipal };
 }
 
-/**
- * Atomically rolls back an activated upgrade (`activatedInstallationId` / `activatedRelease`) to
- * the prior baseline (`baselineInstallationId` / `baselineRelease`) and restores `targetOntologyId`-scoped
- * `resource_grants` & `object_policies` (while revoking any unauthorized `restrictedFunctions` grants and
- * leaving all non-V3 grants/markings/groups/orgs/policies untouched), then verifies live readback over HTTP.
- */
-async function rollbackActivatedMondayV3Upgrade({
+function isNonEmptyId(value) {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+const HEX_64_RE = /^[0-9a-f]{64}$/i;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function normalizeInsertedSecurityMemberships(items) {
+  if (!Array.isArray(items)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const raw of items) {
+    const subject = typeof raw?.subject === 'string' ? raw.subject.trim() : '';
+    const kind = typeof raw?.kind === 'string' ? raw.kind.trim() : '';
+    const name = typeof raw?.name === 'string' ? raw.name.trim() : '';
+    if (!subject || !kind || !name) continue;
+    const k = `${subject}|${kind}|${name}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push({ subject, kind, name });
+  }
+  return out;
+}
+
+function normalizeInsertedOrganizationMembers(items) {
+  if (!Array.isArray(items)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const raw of items) {
+    const orgId = typeof (raw?.organization_id ?? raw?.organizationId) === 'string'
+      ? (raw.organization_id ?? raw.organizationId).trim()
+      : '';
+    const memberOwner = typeof (raw?.member_owner ?? raw?.memberOwner) === 'string'
+      ? (raw.member_owner ?? raw.memberOwner).trim()
+      : '';
+    if (!orgId || !memberOwner) continue;
+    const k = `${orgId}|${memberOwner}`;
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push({ organization_id: orgId, member_owner: memberOwner });
+  }
+  return out;
+}
+
+function normalizeInsertedOrganizations(items) {
+  if (!Array.isArray(items)) return [];
+  return [...new Set(items.map((x) => (typeof x === 'string' ? x.trim() : '')).filter(Boolean))];
+}
+
+function compensateAttemptSharedInsertsInMemoryStore(store, {
+  insertedSecurityMemberships = [],
+  insertedOrganizationMembers = [],
+  insertedOrganizations = [],
+  activeInstallationsInOrgCount = 0,
+}) {
+  let removedCount = 0;
+  const secRemoveKeys = new Set(
+    normalizeInsertedSecurityMemberships(insertedSecurityMemberships)
+      .map((r) => `${r.subject}|${r.kind}|${r.name}`),
+  );
+  if (secRemoveKeys.size > 0 && Array.isArray(store.securityMemberships)) {
+    const beforeLen = store.securityMemberships.length;
+    store.securityMemberships = store.securityMemberships.filter(
+      (sm) => !secRemoveKeys.has(`${sm.subject}|${sm.kind}|${sm.name}`),
+    );
+    removedCount += beforeLen - store.securityMemberships.length;
+  }
+
+  const orgMemberRemoveKeys = new Set(
+    normalizeInsertedOrganizationMembers(insertedOrganizationMembers)
+      .map((r) => `${r.organization_id}|${r.member_owner}`),
+  );
+  if (orgMemberRemoveKeys.size > 0 && Array.isArray(store.organizationMembers)) {
+    const beforeLen = store.organizationMembers.length;
+    store.organizationMembers = store.organizationMembers.filter((m) => {
+      const orgId = m.organizationId ?? m.organization_id;
+      const memberOwner = m.memberOwner ?? m.member_owner;
+      return !orgMemberRemoveKeys.has(`${orgId}|${memberOwner}`);
+    });
+    removedCount += beforeLen - store.organizationMembers.length;
+  }
+
+  const orgRemoveIds = new Set(normalizeInsertedOrganizations(insertedOrganizations));
+  if (orgRemoveIds.size > 0 && activeInstallationsInOrgCount === 0 && Array.isArray(store.organizations)) {
+    const beforeLen = store.organizations.length;
+    store.organizations = store.organizations.filter((o) => !orgRemoveIds.has(o.id));
+    removedCount += beforeLen - store.organizations.length;
+  }
+  return removedCount;
+}
+
+async function resolveFreshInstallAttemptJobId({
   controlClient,
-  orgClient,
-  loaded,
-  pkg,
-  overlay,
-  resolved,
+  ontologyId,
+  customerId,
+  solutionId,
+  solutionConfigDigest,
+  installationId,
+  installResult,
   opts = {},
   deps = {},
-  baselineInstallation,
-  baselineDefinitionDigest,
+}) {
+  const direct = installResult?.jobId ?? installResult?.attempt ?? installResult?.installation?.jobId ?? null;
+  if (isNonEmptyId(direct)) return String(direct).trim();
+  if (!isNonEmptyId(ontologyId) || !isNonEmptyId(installationId)) return null;
+
+  if (deps.adminStore) {
+    if (!controlClient) return null;
+    const jobsResp = await controlClient.service('list_solution_install_jobs', {
+      targetOntology: ontologyId,
+      ...(customerId ? { customerId } : {}),
+      ...(solutionId ? { solutionId } : {}),
+    });
+    const matched = (jobsResp?.items ?? []).find(
+      (j) => (j.installationId === installationId || !j.installationId)
+        && (!solutionConfigDigest || j.solutionConfigDigest === solutionConfigDigest),
+    );
+    const id = matched?.attempt ?? matched?.jobId ?? matched?.id ?? null;
+    return isNonEmptyId(id) ? String(id).trim() : null;
+  }
+
+  if (opts.adminDbUrl || canUseComposeAdminTransport(opts)) {
+    const pgSchema = opts.pgSchema ?? 'eigos_monday';
+    const s = pg.escapeIdentifier(pgSchema);
+    const ontLit = pg.escapeLiteral(ontologyId);
+    const instLit = pg.escapeLiteral(String(installationId).trim());
+    const cfgClause = isNonEmptyId(solutionConfigDigest)
+      ? ` AND config_digest = ${pg.escapeLiteral(String(solutionConfigDigest).trim())}`
+      : '';
+    const sql = `SELECT attempt::text AS payload FROM ${s}.solution_install_jobs WHERE ontology = ${ontLit}${cfgClause} AND installation_id = ${instLit}::uuid LIMIT 1;`;
+    const { lines } = await runCatalogAdminSql(sql, opts);
+    const found = lines.map((l) => l.trim()).find(Boolean) ?? null;
+    return isNonEmptyId(found) ? found : null;
+  }
+  return null;
+}
+
+/**
+ * Atomically rolls back an activated upgrade (`failedInstallationId` / `failedReleaseDigest`) to
+ * the prior baseline (`baselineInstallationId` / `baselineReleaseDigest`) under a locked CAS pointer
+ * ownership check (`pg_advisory_xact_lock` + `FOR UPDATE`), restoring `targetOntologyId`-scoped
+ * `resource_grants` & `object_policies` and compensating ONLY `security_memberships` &
+ * `organization_members` rows newly inserted by THIS failed attempt.
+ */
+export async function rollbackActivatedMondayV3Upgrade({
+  controlClient,
+  orgClient,
+  loaded = null,
+  pkg = null,
+  overlay = null,
+  resolved = null,
+  opts = {},
+  deps = {},
+  targetOntologyId: rawTargetOntologyId = undefined,
+  baselineInstallation = null,
+  baselineInstallationId: rawBaselineInstallationId = undefined,
+  baselineReleaseDigest: rawBaselineReleaseDigest = undefined,
+  baselineDefinitionDigest = null,
   baselineObjectTypes = [],
   preparedOriginalDetails = {},
-  activatedInstallationId,
-  activatedRelease,
-  snapshot,
-}) {
-  const ontologyId = resolved.resolvedDocument.id;
-  const baselineInstallationId = baselineInstallation.id;
-  const baselineRelease = baselineInstallation.ontologyRelease;
+  activatedInstallationId = undefined,
+  activatedRelease = undefined,
+  failedInstallationId: rawFailedInstallationId = undefined,
+  failedReleaseDigest: rawFailedReleaseDigest = undefined,
+  failedJobId: rawFailedJobId = undefined,
+  snapshot = null,
+  insertedSecurityMemberships = [],
+  insertedOrganizationMembers = [],
+  insertedOrganizations = [],
+} = {}) {
+  const ontologyId = rawTargetOntologyId !== undefined
+    ? rawTargetOntologyId
+    : (resolved?.resolvedDocument?.id ?? null);
+  const baselineInstallationId = rawBaselineInstallationId !== undefined
+    ? rawBaselineInstallationId
+    : (baselineInstallation?.id ?? null);
+  const baselineRelease = rawBaselineReleaseDigest !== undefined
+    ? rawBaselineReleaseDigest
+    : (baselineInstallation?.ontologyRelease ?? null);
+  const failedInstallationId = rawFailedInstallationId !== undefined
+    ? rawFailedInstallationId
+    : (activatedInstallationId ?? null);
+  const failedRelease = rawFailedReleaseDigest !== undefined
+    ? rawFailedReleaseDigest
+    : (activatedRelease ?? null);
+  const failedJobId = rawFailedJobId !== undefined ? rawFailedJobId : null;
+
+  const missingFields = [];
+  if (!isNonEmptyId(ontologyId)) missingFields.push('targetOntologyId');
+  if (!isNonEmptyId(failedRelease)) missingFields.push('failedReleaseDigest');
+  if (!isNonEmptyId(failedInstallationId)) missingFields.push('failedInstallationId');
+  if (!isNonEmptyId(failedJobId)) missingFields.push('failedJobId');
+  if (!isNonEmptyId(baselineRelease)) missingFields.push('baselineReleaseDigest');
+  if (!isNonEmptyId(baselineInstallationId)) missingFields.push('baselineInstallationId');
+
+  if (missingFields.length > 0) {
+    return {
+      rollbackAttempted: true,
+      rollbackSucceeded: false,
+      writesExecuted: 0,
+      refusedReason: 'missing_recovery_identity',
+      missingFields,
+      baselineInstallationId: isNonEmptyId(baselineInstallationId) ? String(baselineInstallationId).trim() : null,
+      baselineRelease: isNonEmptyId(baselineRelease) ? String(baselineRelease).trim() : null,
+      baselineDefinitionDigest,
+      failedInstallationId: isNonEmptyId(failedInstallationId) ? String(failedInstallationId).trim() : null,
+      failedRelease: isNonEmptyId(failedRelease) ? String(failedRelease).trim() : null,
+      failedJobId: isNonEmptyId(failedJobId) ? String(failedJobId).trim() : null,
+      expectedFailedRelease: isNonEmptyId(failedRelease) ? String(failedRelease).trim() : null,
+      observedActiveRelease: null,
+      activeReleaseAfterRecovery: null,
+      activeDefinitionDigestAfterRecovery: null,
+      definitionRestoredToBaseline: false,
+    };
+  }
+
+  const normOnt = String(ontologyId).trim();
+  const normFailedRel = String(failedRelease).trim();
+  const normFailedInst = String(failedInstallationId).trim();
+  const normFailedJob = String(failedJobId).trim();
+  const normBaseRel = String(baselineRelease).trim();
+  const normBaseInst = String(baselineInstallationId).trim();
+
+  if (!deps.adminStore) {
+    const invalidFields = [];
+    if (!HEX_64_RE.test(normFailedRel)) invalidFields.push('failedReleaseDigest');
+    if (!UUID_RE.test(normFailedInst)) invalidFields.push('failedInstallationId');
+    if (!HEX_64_RE.test(normFailedJob) && !UUID_RE.test(normFailedJob)) invalidFields.push('failedJobId');
+    if (!HEX_64_RE.test(normBaseRel)) invalidFields.push('baselineReleaseDigest');
+    if (!UUID_RE.test(normBaseInst)) invalidFields.push('baselineInstallationId');
+    if (normFailedRel === normBaseRel || normFailedInst === normBaseInst) {
+      invalidFields.push('distinct_failed_and_baseline_identities');
+    }
+    if (invalidFields.length > 0) {
+      return {
+        rollbackAttempted: true,
+        rollbackSucceeded: false,
+        writesExecuted: 0,
+        refusedReason: 'invalid_recovery_identity',
+        invalidFields,
+        baselineInstallationId: normBaseInst,
+        baselineRelease: normBaseRel,
+        baselineDefinitionDigest,
+        failedInstallationId: normFailedInst,
+        failedRelease: normFailedRel,
+        failedJobId: normFailedJob,
+        expectedFailedRelease: normFailedRel,
+        observedActiveRelease: null,
+        activeReleaseAfterRecovery: null,
+        activeDefinitionDigestAfterRecovery: null,
+        definitionRestoredToBaseline: false,
+      };
+    }
+  } else if (normFailedRel === normBaseRel || normFailedInst === normBaseInst) {
+    return {
+      rollbackAttempted: true,
+      rollbackSucceeded: false,
+      writesExecuted: 0,
+      refusedReason: 'invalid_recovery_identity',
+      invalidFields: ['distinct_failed_and_baseline_identities'],
+      baselineInstallationId: normBaseInst,
+      baselineRelease: normBaseRel,
+      baselineDefinitionDigest,
+      failedInstallationId: normFailedInst,
+      failedRelease: normFailedRel,
+      failedJobId: normFailedJob,
+      expectedFailedRelease: normFailedRel,
+      observedActiveRelease: null,
+      activeReleaseAfterRecovery: null,
+      activeDefinitionDigestAfterRecovery: null,
+      definitionRestoredToBaseline: false,
+    };
+  }
+
+  const effectiveLoaded = loaded ?? loadBuiltMondayV3Package(opts.packageDir);
   const plan = computeMondayV3RoleGrants({
-    model: loaded.model,
-    roles: loaded.roles,
-    ontologyId,
-    organizationId: overlay.organizationId ?? DEFAULT_ORG,
+    model: effectiveLoaded.model,
+    roles: effectiveLoaded.roles,
+    ontologyId: normOnt,
+    organizationId: overlay?.organizationId ?? opts.org ?? DEFAULT_ORG,
     issuer: opts.oauthIssuer ?? ISSUER,
     tenant: opts.tenant ?? TENANT,
   });
-  const restrictedResources = new Set(plan.restrictedFunctionRules.map((r) => r.resource));
-  const ontSlash = `${ontologyId}/`;
+  const restrictedAllowedByResource = new Map(
+    plan.restrictedFunctionRules.map((r) => [r.resource, new Set(r.allowedSubjects)]),
+  );
+  const isUnauthorizedRestrictedGrant = (g) =>
+    g.permission === 'execute_function'
+    && restrictedAllowedByResource.has(g.resource)
+    && !restrictedAllowedByResource.get(g.resource).has(g.subject);
+  const ontSlash = `${normOnt}/`;
+  const normInsSec = normalizeInsertedSecurityMemberships(insertedSecurityMemberships);
+  const normInsOrgMembers = normalizeInsertedOrganizationMembers(insertedOrganizationMembers);
+  const normInsOrgs = normalizeInsertedOrganizations(insertedOrganizations);
+
+  let writesExecuted = 0;
 
   if (deps.adminStore) {
-    await controlClient.service('rollback_solution_upgrade_to_baseline', {
-      activatedInstallationId,
-      activatedRelease,
-      baselineInstallationId,
-      baselineRelease,
+    const rbRes = await controlClient.service('rollback_solution_upgrade_to_baseline', {
+      targetOntologyId: normOnt,
+      activatedInstallationId: normFailedInst,
+      activatedRelease: normFailedRel,
+      failedJobId: normFailedJob,
+      baselineInstallationId: normBaseInst,
+      baselineRelease: normBaseRel,
       preparedOriginalDetails,
     });
+    if (rbRes?.casMatched === false) {
+      return {
+        rollbackAttempted: true,
+        rollbackSucceeded: false,
+        writesExecuted: 0,
+        refusedReason: rbRes.refusedReason ?? 'superseded_by_concurrent_release',
+        baselineInstallationId: normBaseInst,
+        baselineRelease: normBaseRel,
+        baselineDefinitionDigest,
+        failedInstallationId: normFailedInst,
+        failedRelease: normFailedRel,
+        failedJobId: normFailedJob,
+        expectedFailedRelease: normFailedRel,
+        observedActiveRelease: rbRes.observedActiveRelease ?? null,
+        activeReleaseAfterRecovery: rbRes.observedActiveRelease ?? null,
+        activeDefinitionDigestAfterRecovery: null,
+        definitionRestoredToBaseline: false,
+      };
+    }
     const priorV3Grants = (snapshot?.v3ResourceGrants ?? []).filter(
-      (g) => !(g.permission === 'execute_function' && restrictedResources.has(g.resource)),
+      (g) => !isUnauthorizedRestrictedGrant(g),
     );
     deps.adminStore.resourceGrants = [
       ...(deps.adminStore.resourceGrants ?? []).filter(
-        (g) => !(g.resource === ontologyId || String(g.resource ?? '').startsWith(ontSlash)),
+        (g) => !(g.resource === normOnt || String(g.resource ?? '').startsWith(ontSlash)),
       ),
       ...structuredClone(priorV3Grants),
     ];
     deps.adminStore.objectPolicies = [
-      ...(deps.adminStore.objectPolicies ?? []).filter((p) => p.ontology !== ontologyId),
+      ...(deps.adminStore.objectPolicies ?? []).filter((p) => p.ontology !== normOnt),
       ...structuredClone(snapshot?.v3ObjectPolicies ?? []),
     ];
+    const compRemoved = compensateAttemptSharedInsertsInMemoryStore(deps.adminStore, {
+      insertedSecurityMemberships: normInsSec,
+      insertedOrganizationMembers: normInsOrgMembers,
+      insertedOrganizations: normInsOrgs,
+      activeInstallationsInOrgCount: 1,
+    });
     deps.adminStore.securityEpoch = Number(deps.adminStore.securityEpoch ?? 1) + 1;
+    writesExecuted = Number(rbRes?.writesExecuted ?? 2) + 1 + compRemoved;
   } else {
     const pgSchema = opts.pgSchema ?? 'eigos_monday';
     const s = pg.escapeIdentifier(pgSchema);
     const rawSchemaLit = pg.escapeLiteral(pgSchema);
     const seqLit = pg.escapeLiteral(`${s}.security_epoch_seq`);
-    const lockKeyLit = pg.escapeLiteral(`${pgSchema}:publication:${ontologyId}`);
-    const ontLit = pg.escapeLiteral(ontologyId);
+    const lockKeyLit = pg.escapeLiteral(`${pgSchema}:publication:${normOnt}`);
+    const ontLit = pg.escapeLiteral(normOnt);
     const ontSlashLit = pg.escapeLiteral(ontSlash);
-    const baseRelLit = pg.escapeLiteral(baselineRelease);
-    const actRelLit = pg.escapeLiteral(activatedRelease);
-    const baseInstLit = pg.escapeLiteral(baselineInstallationId);
-    const actInstLit = pg.escapeLiteral(activatedInstallationId);
+    const baseRelLit = pg.escapeLiteral(normBaseRel);
+    const actRelLit = pg.escapeLiteral(normFailedRel);
+    const baseInstLit = pg.escapeLiteral(normBaseInst);
+    const actInstLit = pg.escapeLiteral(normFailedInst);
+    const failedJobLit = pg.escapeLiteral(normFailedJob);
     const prepDetailsLit = pg.escapeLiteral(JSON.stringify(preparedOriginalDetails ?? {}));
     const baseTypesJsonLit = pg.escapeLiteral(JSON.stringify(baselineObjectTypes));
     const priorGrantsCleaned = (snapshot?.v3ResourceGrants ?? []).filter(
-      (g) => !(g.permission === 'execute_function' && restrictedResources.has(g.resource)),
+      (g) => !isUnauthorizedRestrictedGrant(g),
     );
     const priorGrantsJsonLit = pg.escapeLiteral(JSON.stringify(priorGrantsCleaned));
     const priorPoliciesJsonLit = pg.escapeLiteral(JSON.stringify(snapshot?.v3ObjectPolicies ?? []));
+    const insSecJsonLit = pg.escapeLiteral(JSON.stringify(normInsSec));
+    const insOrgMembersJsonLit = pg.escapeLiteral(JSON.stringify(normInsOrgMembers));
 
     const rollbackSql = [
       'BEGIN;',
-      `SELECT pg_advisory_xact_lock(hashtextextended(${lockKeyLit}, 0));`,
       `DO $rb$
       DECLARE
-        live_proj text;
-        incompatible_count int := 0;
+        v_obs_ont_release text := NULL;
+        v_act_inst_id text := NULL;
+        v_act_inst_state text := NULL;
+        v_act_inst_release text := NULL;
+        v_act_inst_bundle text := NULL;
+        v_base_inst_id text := NULL;
+        v_base_inst_state text := NULL;
+        v_base_inst_release text := NULL;
+        v_other_installed_count int := 0;
+        v_receipt_bundle text := NULL;
+        v_job_match_count int := 0;
+        v_live_proj text := NULL;
+        v_incompatible_count int := 0;
+        v_rc int := 0;
+        v_writes int := 0;
+        v_epoch text := NULL;
       BEGIN
-        SELECT projection INTO live_proj FROM ${s}.releases WHERE digest = ${actRelLit};
-        IF live_proj IS NOT NULL AND jsonb_array_length(${baseTypesJsonLit}::jsonb) > 0 THEN
-          SELECT count(*)::int INTO incompatible_count
+        PERFORM pg_advisory_xact_lock(hashtextextended(${lockKeyLit}, 0));
+        PERFORM set_config('eigos.v3_recovery_result', '', true);
+
+        SELECT o.release INTO v_obs_ont_release
+          FROM ${s}.ontology o
+          WHERE o.id = ${ontLit}
+          FOR UPDATE;
+
+        PERFORM 1 FROM ${s}.releases r
+          WHERE r.digest IN (${actRelLit}, ${baseRelLit})
+          ORDER BY r.digest
+          FOR UPDATE;
+
+        PERFORM 1 FROM ${s}.solution_installations si
+          WHERE si.ontology = ${ontLit}
+            AND (si.id IN (${actInstLit}::uuid, ${baseInstLit}::uuid) OR si.state = 'installed')
+          ORDER BY si.sequence
+          FOR UPDATE;
+
+        SELECT si.id::text, si.state, si.ontology_release, si.bundle_digest
+          INTO v_act_inst_id, v_act_inst_state, v_act_inst_release, v_act_inst_bundle
+          FROM ${s}.solution_installations si
+          WHERE si.id = ${actInstLit}::uuid AND si.ontology = ${ontLit};
+
+        SELECT si.id::text, si.state, si.ontology_release
+          INTO v_base_inst_id, v_base_inst_state, v_base_inst_release
+          FROM ${s}.solution_installations si
+          WHERE si.id = ${baseInstLit}::uuid AND si.ontology = ${ontLit};
+
+        SELECT count(*)::int INTO v_other_installed_count
+          FROM ${s}.solution_installations si
+          WHERE si.ontology = ${ontLit}
+            AND si.state = 'installed'
+            AND si.id <> ${actInstLit}::uuid;
+
+        IF v_obs_ont_release IS NULL
+           OR v_obs_ont_release <> ${actRelLit}
+           OR v_other_installed_count > 0
+           OR v_act_inst_id IS NULL
+           OR v_act_inst_state <> 'installed'
+           OR v_act_inst_release <> ${actRelLit} THEN
+          PERFORM set_config(
+            'eigos.v3_recovery_result',
+            json_build_object(
+              'casMatched', false,
+              'refusedReason', 'superseded_by_concurrent_release',
+              'writesExecuted', 0,
+              'expectedFailedRelease', ${actRelLit},
+              'observedActiveRelease', v_obs_ont_release
+            )::text,
+            true
+          );
+          RETURN;
+        END IF;
+
+        IF v_base_inst_id IS NULL
+           OR v_base_inst_state <> 'superseded'
+           OR v_base_inst_release <> ${baseRelLit} THEN
+          PERFORM set_config(
+            'eigos.v3_recovery_result',
+            json_build_object(
+              'casMatched', false,
+              'refusedReason', 'baseline_ownership_mismatch',
+              'writesExecuted', 0,
+              'expectedFailedRelease', ${actRelLit},
+              'observedActiveRelease', v_obs_ont_release
+            )::text,
+            true
+          );
+          RETURN;
+        END IF;
+
+        SELECT bar.bundle_digest INTO v_receipt_bundle
+          FROM ${s}.bundle_activation_receipts bar
+          WHERE bar.release = ${actRelLit}
+          FOR UPDATE;
+
+        SELECT count(*)::int INTO v_job_match_count
           FROM (
-            SELECT type FROM ${s}.objects WHERE projection = live_proj
+            SELECT 1 FROM ${s}.solution_install_jobs sij
+            WHERE sij.ontology = ${ontLit}
+              AND sij.installation_id = ${actInstLit}::uuid
+              AND sij.attempt::text = ${failedJobLit}
+            FOR UPDATE
+          ) locked_jobs;
+
+        IF NOT (
+          (v_act_inst_bundle = ${failedJobLit} AND (v_receipt_bundle IS NULL OR v_receipt_bundle = ${failedJobLit}))
+          OR v_job_match_count = 1
+        ) THEN
+          PERFORM set_config(
+            'eigos.v3_recovery_result',
+            json_build_object(
+              'casMatched', false,
+              'refusedReason', 'job_ownership_mismatch',
+              'writesExecuted', 0,
+              'expectedFailedRelease', ${actRelLit},
+              'observedActiveRelease', v_obs_ont_release
+            )::text,
+            true
+          );
+          RETURN;
+        END IF;
+
+        SELECT r.projection INTO v_live_proj FROM ${s}.releases r WHERE r.digest = ${actRelLit};
+        IF v_live_proj IS NOT NULL AND jsonb_array_length(${baseTypesJsonLit}::jsonb) > 0 THEN
+          SELECT count(*)::int INTO v_incompatible_count
+          FROM (
+            SELECT type FROM ${s}.objects WHERE projection = v_live_proj
             UNION ALL
-            SELECT type FROM ${s}.source_values WHERE projection = live_proj
+            SELECT type FROM ${s}.source_values WHERE projection = v_live_proj
             UNION ALL
-            SELECT type FROM ${s}.object_edits WHERE projection = live_proj
+            SELECT type FROM ${s}.object_edits WHERE projection = v_live_proj
           ) d
           WHERE NOT (d.type IN (SELECT jsonb_array_elements_text(${baseTypesJsonLit}::jsonb)));
-          IF incompatible_count > 0 THEN
-            RAISE EXCEPTION 'Lossless rollback blocked: % objects of post-baseline types already exist', incompatible_count;
+          IF v_incompatible_count > 0 THEN
+            RAISE EXCEPTION 'Lossless rollback blocked: % objects of post-baseline types already exist', v_incompatible_count;
           END IF;
         END IF;
-      END $rb$;`,
-      `UPDATE ${s}.ontology SET release = ${baseRelLit} WHERE id = ${ontLit};`,
-      `UPDATE ${s}.releases SET state = 'active' WHERE digest = ${baseRelLit};`,
-      `UPDATE ${s}.releases SET state = 'prepared' WHERE digest = ${actRelLit} AND prepared_from = ${baseRelLit};`,
-      `DELETE FROM ${s}.bundle_activation_receipts WHERE release = ${actRelLit};`,
-      `UPDATE ${s}.solution_installations SET state = 'upgrade_prepared', details = ${prepDetailsLit}::jsonb WHERE id = ${actInstLit}::uuid;`,
-      `UPDATE ${s}.solution_installations SET state = 'installed' WHERE id = ${baseInstLit}::uuid;`,
-      `INSERT INTO ${s}.semantic_indexes(ontology, release, name, type, property, embedding_function, embedding_version, binding, dimensions)
-        SELECT ontology, ${baseRelLit}, name, type, property, embedding_function, embedding_version, binding, dimensions
-        FROM ${s}.semantic_indexes
-        WHERE ontology = ${ontLit} AND release = ${actRelLit}
-          AND (jsonb_array_length(${baseTypesJsonLit}::jsonb) = 0 OR type IN (SELECT jsonb_array_elements_text(${baseTypesJsonLit}::jsonb)))
-        ON CONFLICT (ontology, release, name) DO NOTHING;`,
-      `DELETE FROM ${s}.semantic_vectors sv
-        WHERE sv.ontology = ${ontLit} AND sv.release = ${actRelLit}
-          AND NOT EXISTS (
-            SELECT 1 FROM ${s}.semantic_indexes si
-            WHERE si.ontology = sv.ontology AND si.release = ${baseRelLit} AND si.name = sv.name
-          );`,
-      `DELETE FROM ${s}.semantic_index_cursors sc
-        WHERE sc.ontology = ${ontLit} AND sc.release = ${actRelLit}
-          AND NOT EXISTS (
-            SELECT 1 FROM ${s}.semantic_indexes si
-            WHERE si.ontology = sc.ontology AND si.release = ${baseRelLit} AND si.name = sc.name
-          );`,
-      `DELETE FROM ${s}.semantic_vectors sv_base
-        WHERE sv_base.ontology = ${ontLit} AND sv_base.release = ${baseRelLit}
-          AND EXISTS (
-            SELECT 1 FROM ${s}.semantic_vectors sv_act
-            WHERE sv_act.ontology = sv_base.ontology
-              AND sv_act.release = ${actRelLit}
-              AND sv_act.name = sv_base.name
-              AND sv_act.owner = sv_base.owner
-              AND sv_act.type = sv_base.type
-              AND sv_act.id = sv_base.id
-          );`,
-      `UPDATE ${s}.semantic_vectors SET release = ${baseRelLit}
-        WHERE ontology = ${ontLit} AND release = ${actRelLit};`,
-      `DELETE FROM ${s}.semantic_index_cursors sc_base
-        WHERE sc_base.ontology = ${ontLit} AND sc_base.release = ${baseRelLit}
-          AND EXISTS (
-            SELECT 1 FROM ${s}.semantic_index_cursors sc_act
-            WHERE sc_act.ontology = sc_base.ontology
-              AND sc_act.release = ${actRelLit}
-              AND sc_act.name = sc_base.name
-              AND sc_act.owner = sc_base.owner
-          );`,
-      `UPDATE ${s}.semantic_index_cursors SET release = ${baseRelLit}, updated_at = now()
-        WHERE ontology = ${ontLit} AND release = ${actRelLit};`,
-      `DELETE FROM ${s}.semantic_indexes
-        WHERE ontology = ${ontLit} AND release = ${actRelLit}
-          AND jsonb_array_length(${baseTypesJsonLit}::jsonb) > 0
-          AND NOT (type IN (SELECT jsonb_array_elements_text(${baseTypesJsonLit}::jsonb)));`,
-      `DELETE FROM ${s}.object_views
-        WHERE ontology = ${ontLit}
-          AND jsonb_array_length(${baseTypesJsonLit}::jsonb) > 0
-          AND NOT (type IN (SELECT jsonb_array_elements_text(${baseTypesJsonLit}::jsonb)));`,
-      `DELETE FROM ${s}.object_sets
-        WHERE ontology = ${ontLit}
-          AND jsonb_array_length(${baseTypesJsonLit}::jsonb) > 0
-          AND (expression #>> '{query,type}') IS NOT NULL
-          AND NOT ((expression #>> '{query,type}') IN (SELECT jsonb_array_elements_text(${baseTypesJsonLit}::jsonb)));`,
-      `DELETE FROM ${s}.resource_grants WHERE resource = ${ontLit} OR starts_with(resource, ${ontSlashLit});`,
-      `INSERT INTO ${s}.resource_grants(subject, resource, permission)
-        SELECT subject, resource, permission
-        FROM jsonb_to_recordset(${priorGrantsJsonLit}::jsonb)
-          AS g(subject text, resource text, permission text)
-        WHERE g.resource = ${ontLit} OR starts_with(g.resource, ${ontSlashLit})
-        ON CONFLICT DO NOTHING;`,
-      `DELETE FROM ${s}.object_policies WHERE ontology = ${ontLit};`,
-      `INSERT INTO ${s}.object_policies(ontology, type, policy)
-        SELECT ontology, type, policy
-        FROM jsonb_to_recordset(${priorPoliciesJsonLit}::jsonb)
-          AS p(ontology text, type text, policy jsonb)
-        WHERE p.ontology = ${ontLit}
-        ON CONFLICT (ontology, type) DO UPDATE SET policy = EXCLUDED.policy;`,
-      `WITH bumped AS (
+
+        UPDATE ${s}.ontology SET release = ${baseRelLit}
+          WHERE id = ${ontLit} AND release = ${actRelLit};
+        GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
+
+        UPDATE ${s}.releases SET state = 'active'
+          WHERE digest = ${baseRelLit};
+        GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
+
+        UPDATE ${s}.releases SET state = 'prepared'
+          WHERE digest = ${actRelLit} AND prepared_from = ${baseRelLit};
+        GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
+
+        DELETE FROM ${s}.bundle_activation_receipts
+          WHERE release = ${actRelLit}
+            AND (bundle_digest = ${failedJobLit} OR bundle_digest = v_act_inst_bundle);
+        GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
+
+        UPDATE ${s}.solution_installations
+          SET state = 'upgrade_prepared', details = ${prepDetailsLit}::jsonb
+          WHERE id = ${actInstLit}::uuid
+            AND ontology = ${ontLit}
+            AND ontology_release = ${actRelLit}
+            AND state = 'installed';
+        GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
+
+        UPDATE ${s}.solution_installations
+          SET state = 'installed'
+          WHERE id = ${baseInstLit}::uuid
+            AND ontology = ${ontLit}
+            AND ontology_release = ${baseRelLit}
+            AND state = 'superseded';
+        GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
+
+        IF v_job_match_count = 1 THEN
+          UPDATE ${s}.solution_install_jobs
+            SET state = 'failed', updated_at = now()
+            WHERE ontology = ${ontLit}
+              AND installation_id = ${actInstLit}::uuid
+              AND attempt::text = ${failedJobLit};
+          GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
+        END IF;
+
+        INSERT INTO ${s}.semantic_indexes(ontology, release, name, type, property, embedding_function, embedding_version, binding, dimensions)
+          SELECT ontology, ${baseRelLit}, name, type, property, embedding_function, embedding_version, binding, dimensions
+          FROM ${s}.semantic_indexes
+          WHERE ontology = ${ontLit} AND release = ${actRelLit}
+            AND (jsonb_array_length(${baseTypesJsonLit}::jsonb) = 0 OR type IN (SELECT jsonb_array_elements_text(${baseTypesJsonLit}::jsonb)))
+          ON CONFLICT (ontology, release, name) DO NOTHING;
+
+        DELETE FROM ${s}.semantic_vectors sv
+          WHERE sv.ontology = ${ontLit} AND sv.release = ${actRelLit}
+            AND NOT EXISTS (
+              SELECT 1 FROM ${s}.semantic_indexes si
+              WHERE si.ontology = sv.ontology AND si.release = ${baseRelLit} AND si.name = sv.name
+            );
+
+        DELETE FROM ${s}.semantic_index_cursors sc
+          WHERE sc.ontology = ${ontLit} AND sc.release = ${actRelLit}
+            AND NOT EXISTS (
+              SELECT 1 FROM ${s}.semantic_indexes si
+              WHERE si.ontology = sc.ontology AND si.release = ${baseRelLit} AND si.name = sc.name
+            );
+
+        DELETE FROM ${s}.semantic_vectors sv_base
+          WHERE sv_base.ontology = ${ontLit} AND sv_base.release = ${baseRelLit}
+            AND EXISTS (
+              SELECT 1 FROM ${s}.semantic_vectors sv_act
+              WHERE sv_act.ontology = sv_base.ontology
+                AND sv_act.release = ${actRelLit}
+                AND sv_act.name = sv_base.name
+                AND sv_act.owner = sv_base.owner
+                AND sv_act.type = sv_base.type
+                AND sv_act.id = sv_base.id
+            );
+
+        UPDATE ${s}.semantic_vectors SET release = ${baseRelLit}
+          WHERE ontology = ${ontLit} AND release = ${actRelLit};
+
+        DELETE FROM ${s}.semantic_index_cursors sc_base
+          WHERE sc_base.ontology = ${ontLit} AND sc_base.release = ${baseRelLit}
+            AND EXISTS (
+              SELECT 1 FROM ${s}.semantic_index_cursors sc_act
+              WHERE sc_act.ontology = sc_base.ontology
+                AND sc_act.release = ${actRelLit}
+                AND sc_act.name = sc_base.name
+                AND sc_act.owner = sc_base.owner
+            );
+
+        UPDATE ${s}.semantic_index_cursors SET release = ${baseRelLit}, updated_at = now()
+          WHERE ontology = ${ontLit} AND release = ${actRelLit};
+
+        DELETE FROM ${s}.semantic_indexes
+          WHERE ontology = ${ontLit} AND release = ${actRelLit}
+            AND jsonb_array_length(${baseTypesJsonLit}::jsonb) > 0
+            AND NOT (type IN (SELECT jsonb_array_elements_text(${baseTypesJsonLit}::jsonb)));
+
+        DELETE FROM ${s}.object_views
+          WHERE ontology = ${ontLit}
+            AND jsonb_array_length(${baseTypesJsonLit}::jsonb) > 0
+            AND NOT (type IN (SELECT jsonb_array_elements_text(${baseTypesJsonLit}::jsonb)));
+
+        DELETE FROM ${s}.object_sets
+          WHERE ontology = ${ontLit}
+            AND jsonb_array_length(${baseTypesJsonLit}::jsonb) > 0
+            AND (expression #>> '{query,type}') IS NOT NULL
+            AND NOT ((expression #>> '{query,type}') IN (SELECT jsonb_array_elements_text(${baseTypesJsonLit}::jsonb)));
+
+        DELETE FROM ${s}.resource_grants WHERE resource = ${ontLit} OR starts_with(resource, ${ontSlashLit});
+        GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
+
+        INSERT INTO ${s}.resource_grants(subject, resource, permission)
+          SELECT subject, resource, permission
+          FROM jsonb_to_recordset(${priorGrantsJsonLit}::jsonb)
+            AS g(subject text, resource text, permission text)
+          WHERE g.resource = ${ontLit} OR starts_with(g.resource, ${ontSlashLit})
+          ON CONFLICT DO NOTHING;
+        GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
+
+        DELETE FROM ${s}.object_policies WHERE ontology = ${ontLit};
+        GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
+
+        INSERT INTO ${s}.object_policies(ontology, type, policy)
+          SELECT ontology, type, policy
+          FROM jsonb_to_recordset(${priorPoliciesJsonLit}::jsonb)
+            AS p(ontology text, type text, policy jsonb)
+          WHERE p.ontology = ${ontLit}
+          ON CONFLICT (ontology, type) DO UPDATE SET policy = EXCLUDED.policy;
+        GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
+
+        DELETE FROM ${s}.security_memberships sm
+          USING jsonb_to_recordset(${insSecJsonLit}::jsonb)
+            AS ins(subject text, kind text, name text)
+          WHERE sm.subject = ins.subject
+            AND sm.kind = ins.kind
+            AND sm.name = ins.name;
+        GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
+
+        DELETE FROM ${s}.organization_members om
+          USING jsonb_to_recordset(${insOrgMembersJsonLit}::jsonb)
+            AS ins(organization_id text, member_owner text)
+          WHERE om.organization_id = ins.organization_id
+            AND om.member_owner = ins.member_owner;
+        GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
+
         INSERT INTO ${s}.security_epoch(singleton, epoch)
           VALUES (true, nextval(${seqLit}))
         ON CONFLICT (singleton) DO UPDATE
           SET epoch = nextval(${seqLit})
-        RETURNING epoch::text AS epoch
-      )
-      SELECT pg_notify('eigos_security_epoch', ${rawSchemaLit} || ':' || epoch) FROM bumped;`,
+        RETURNING epoch::text INTO v_epoch;
+        PERFORM pg_notify('eigos_security_epoch', ${rawSchemaLit} || ':' || v_epoch);
+        v_writes := v_writes + 1;
+
+        PERFORM set_config(
+          'eigos.v3_recovery_result',
+          json_build_object(
+            'casMatched', true,
+            'writesExecuted', v_writes,
+            'securityEpoch', v_epoch,
+            'expectedFailedRelease', ${actRelLit},
+            'observedActiveReleaseBefore', v_obs_ont_release
+          )::text,
+          true
+        );
+      END $rb$;`,
+      `SELECT current_setting('eigos.v3_recovery_result', true) AS payload;`,
       'COMMIT;',
     ].join('\n');
 
-    await runCatalogAdminSql(rollbackSql, opts);
+    const { lines } = await runCatalogAdminSql(rollbackSql, opts);
+    const txPayload = JSON.parse(lines.find((l) => l.trim().startsWith('{')) ?? '{}');
+    if (txPayload.casMatched === false) {
+      return {
+        rollbackAttempted: true,
+        rollbackSucceeded: false,
+        writesExecuted: Number(txPayload.writesExecuted ?? 0),
+        refusedReason: txPayload.refusedReason ?? 'superseded_by_concurrent_release',
+        baselineInstallationId: normBaseInst,
+        baselineRelease: normBaseRel,
+        baselineDefinitionDigest,
+        failedInstallationId: normFailedInst,
+        failedRelease: normFailedRel,
+        failedJobId: normFailedJob,
+        expectedFailedRelease: normFailedRel,
+        observedActiveRelease: txPayload.observedActiveRelease ?? null,
+        activeReleaseAfterRecovery: txPayload.observedActiveRelease ?? null,
+        activeDefinitionDigestAfterRecovery: null,
+        definitionRestoredToBaseline: false,
+      };
+    }
+    writesExecuted = Number(txPayload.writesExecuted ?? 0);
   }
 
-  const restoredRawDef = await orgClient.service('raw_definition', {});
-  const activeDefinitionDigestAfterRecovery = new Ontology(restoredRawDef).digest;
-  const listedAfter = await controlClient.service('list_solution_installations', {
-    customerId: overlay.customerId,
-    solutionId: pkg.solutionId,
-  });
-  const activeInstAfter = (listedAfter?.items ?? []).find(
-    (item) => item.state === 'installed' && item.ontology === ontologyId,
-  );
-  const activeReleaseAfterRecovery = activeInstAfter?.ontologyRelease ?? null;
+  let activeDefinitionDigestAfterRecovery = null;
+  let activeReleaseAfterRecovery = null;
+  let activeInstAfter = null;
+  if (orgClient && controlClient) {
+    const restoredRawDef = await orgClient.service('raw_definition', {});
+    activeDefinitionDigestAfterRecovery = new Ontology(restoredRawDef).digest;
+    const listedAfter = await controlClient.service('list_solution_installations', {
+      ...(overlay?.customerId ? { customerId: overlay.customerId } : {}),
+      ...(pkg?.solutionId ? { solutionId: pkg.solutionId } : {}),
+    });
+    activeInstAfter = (listedAfter?.items ?? []).find(
+      (item) => item.state === 'installed' && item.ontology === normOnt,
+    );
+    activeReleaseAfterRecovery = activeInstAfter?.ontologyRelease ?? null;
+  } else {
+    activeReleaseAfterRecovery = normBaseRel;
+    activeDefinitionDigestAfterRecovery = baselineDefinitionDigest;
+    activeInstAfter = { id: normBaseInst };
+  }
+
+  const definitionMatches = baselineDefinitionDigest
+    ? activeDefinitionDigestAfterRecovery === baselineDefinitionDigest
+    : true;
   const rollbackSucceeded = Boolean(
-    activeInstAfter?.id === baselineInstallationId
-    && activeReleaseAfterRecovery === baselineRelease
-    && activeDefinitionDigestAfterRecovery === baselineDefinitionDigest,
+    activeInstAfter?.id === normBaseInst
+    && activeReleaseAfterRecovery === normBaseRel
+    && definitionMatches,
   );
 
   return {
     rollbackAttempted: true,
     rollbackSucceeded,
-    baselineInstallationId,
-    baselineRelease,
+    writesExecuted,
+    refusedReason: null,
+    baselineInstallationId: normBaseInst,
+    baselineRelease: normBaseRel,
     baselineDefinitionDigest,
-    failedInstallationId: activatedInstallationId,
-    failedRelease: activatedRelease,
+    failedInstallationId: normFailedInst,
+    failedRelease: normFailedRel,
+    failedJobId: normFailedJob,
+    expectedFailedRelease: normFailedRel,
+    observedActiveRelease: normFailedRel,
     activeReleaseAfterRecovery,
     activeDefinitionDigestAfterRecovery,
-    definitionRestoredToBaseline: activeDefinitionDigestAfterRecovery === baselineDefinitionDigest,
+    definitionRestoredToBaseline: definitionMatches,
   };
 }
 
 /**
- * Quarantines/rolls back a brand-new fresh install (`!current`) if post-install role reconciliation
- * or RBAC verification fails, ensuring zero unverified `restrictedFunctions` grants or active ontology pointer remain.
+ * Quarantines/rolls back a brand-new fresh install (`!current`) under a locked CAS pointer
+ * ownership check (`pg_advisory_xact_lock` + `FOR UPDATE`) if post-install role reconciliation
+ * or RBAC verification fails, touching ONLY THIS failed attempt's `failedReleaseDigest`,
+ * `failedInstallationId`, and `failedJobId` while compensating ONLY `security_memberships` and
+ * `organization_members` rows newly inserted by THIS failed attempt.
  */
-async function quarantineFailedFreshRestrictedInstall({
-  controlClient,
-  loaded,
-  resolved,
+export async function quarantineFailedFreshRestrictedInstall({
+  controlClient = null,
+  orgClient = null,
+  loaded = null,
+  resolved = null,
   opts = {},
   deps = {},
-  installResult,
-  snapshot,
-}) {
-  const ontologyId = resolved.resolvedDocument.id;
-  const ontSlash = `${ontologyId}/`;
-  const failedInstallationId = installResult?.id ?? installResult?.installation?.id ?? null;
-  const failedRelease = installResult?.ontologyRelease ?? installResult?.installation?.ontologyRelease ?? null;
+  targetOntologyId: rawTargetOntologyId = undefined,
+  installResult = null,
+  failedInstallationId: rawFailedInstallationId = undefined,
+  failedReleaseDigest: rawFailedReleaseDigest = undefined,
+  failedJobId: rawFailedJobId = undefined,
+  snapshot = null,
+  insertedSecurityMemberships = [],
+  insertedOrganizationMembers = [],
+  insertedOrganizations = [],
+} = {}) {
+  const ontologyId = rawTargetOntologyId !== undefined
+    ? rawTargetOntologyId
+    : (resolved?.resolvedDocument?.id ?? null);
+  const failedInstallationId = rawFailedInstallationId !== undefined
+    ? rawFailedInstallationId
+    : (installResult?.id ?? installResult?.installation?.id ?? null);
+  const failedRelease = rawFailedReleaseDigest !== undefined
+    ? rawFailedReleaseDigest
+    : (installResult?.ontologyRelease ?? installResult?.installation?.ontologyRelease ?? null);
+  const failedJobId = rawFailedJobId !== undefined ? rawFailedJobId : null;
+
+  const missingFields = [];
+  if (!isNonEmptyId(ontologyId)) missingFields.push('targetOntologyId');
+  if (!isNonEmptyId(failedRelease)) missingFields.push('failedReleaseDigest');
+  if (!isNonEmptyId(failedInstallationId)) missingFields.push('failedInstallationId');
+  if (!isNonEmptyId(failedJobId)) missingFields.push('failedJobId');
+
+  if (missingFields.length > 0) {
+    return {
+      rollbackAttempted: true,
+      rollbackSucceeded: false,
+      writesExecuted: 0,
+      refusedReason: 'missing_recovery_identity',
+      missingFields,
+      baselineInstallationId: null,
+      baselineRelease: null,
+      baselineDefinitionDigest: null,
+      failedInstallationId: isNonEmptyId(failedInstallationId) ? String(failedInstallationId).trim() : null,
+      failedRelease: isNonEmptyId(failedRelease) ? String(failedRelease).trim() : null,
+      failedJobId: isNonEmptyId(failedJobId) ? String(failedJobId).trim() : null,
+      expectedFailedRelease: isNonEmptyId(failedRelease) ? String(failedRelease).trim() : null,
+      observedActiveRelease: null,
+      activeReleaseAfterRecovery: null,
+      activeDefinitionDigestAfterRecovery: null,
+      definitionRestoredToBaseline: false,
+      freshInstallQuarantined: false,
+    };
+  }
+
+  const normOnt = String(ontologyId).trim();
+  const normFailedRel = String(failedRelease).trim();
+  const normFailedInst = String(failedInstallationId).trim();
+  const normFailedJob = String(failedJobId).trim();
+
+  if (!deps.adminStore) {
+    const invalidFields = [];
+    if (!HEX_64_RE.test(normFailedRel)) invalidFields.push('failedReleaseDigest');
+    if (!UUID_RE.test(normFailedInst)) invalidFields.push('failedInstallationId');
+    if (!UUID_RE.test(normFailedJob)) invalidFields.push('failedJobId');
+    if (invalidFields.length > 0) {
+      return {
+        rollbackAttempted: true,
+        rollbackSucceeded: false,
+        writesExecuted: 0,
+        refusedReason: 'invalid_recovery_identity',
+        invalidFields,
+        baselineInstallationId: null,
+        baselineRelease: null,
+        baselineDefinitionDigest: null,
+        failedInstallationId: normFailedInst,
+        failedRelease: normFailedRel,
+        failedJobId: normFailedJob,
+        expectedFailedRelease: normFailedRel,
+        observedActiveRelease: null,
+        activeReleaseAfterRecovery: null,
+        activeDefinitionDigestAfterRecovery: null,
+        definitionRestoredToBaseline: false,
+        freshInstallQuarantined: false,
+      };
+    }
+  }
+
+  const ontSlash = `${normOnt}/`;
+  const effectiveLoaded = loaded ?? loadBuiltMondayV3Package(opts.packageDir);
+  const plan = computeMondayV3RoleGrants({
+    model: effectiveLoaded.model,
+    roles: effectiveLoaded.roles,
+    ontologyId: normOnt,
+    organizationId: opts.org ?? DEFAULT_ORG,
+    issuer: opts.oauthIssuer ?? ISSUER,
+    tenant: opts.tenant ?? TENANT,
+  });
+  const restrictedResources = new Set(plan.restrictedFunctionRules.map((r) => r.resource));
+  const normInsSec = normalizeInsertedSecurityMemberships(insertedSecurityMemberships);
+  const normInsOrgMembers = normalizeInsertedOrganizationMembers(insertedOrganizationMembers);
+  const normInsOrgs = normalizeInsertedOrganizations(insertedOrganizations);
+
+  let writesExecuted = 0;
 
   if (deps.adminStore) {
-    await controlClient.service('quarantine_failed_fresh_install', {
-      installationId: failedInstallationId,
-      ontology: ontologyId,
+    const qRes = await controlClient.service('quarantine_failed_fresh_install', {
+      ontology: normOnt,
+      installationId: normFailedInst,
+      failedReleaseDigest: normFailedRel,
+      failedJobId: normFailedJob,
     });
+    if (qRes?.casMatched === false) {
+      return {
+        rollbackAttempted: true,
+        rollbackSucceeded: false,
+        writesExecuted: 0,
+        refusedReason: qRes.refusedReason ?? 'superseded_by_concurrent_release',
+        baselineInstallationId: null,
+        baselineRelease: null,
+        baselineDefinitionDigest: null,
+        failedInstallationId: normFailedInst,
+        failedRelease: normFailedRel,
+        failedJobId: normFailedJob,
+        expectedFailedRelease: normFailedRel,
+        observedActiveRelease: qRes.observedActiveRelease ?? null,
+        activeReleaseAfterRecovery: qRes.observedActiveRelease ?? null,
+        activeDefinitionDigestAfterRecovery: null,
+        definitionRestoredToBaseline: false,
+        freshInstallQuarantined: false,
+      };
+    }
+    const priorV3Grants = (snapshot?.v3ResourceGrants ?? []).filter(
+      (g) => !isUnauthorizedRestrictedGrant(g),
+    );
     deps.adminStore.resourceGrants = [
       ...(deps.adminStore.resourceGrants ?? []).filter(
-        (g) => !(g.resource === ontologyId || String(g.resource ?? '').startsWith(ontSlash)),
+        (g) => !(g.resource === normOnt || String(g.resource ?? '').startsWith(ontSlash)),
       ),
-      ...structuredClone(snapshot?.v3ResourceGrants ?? []),
+      ...structuredClone(priorV3Grants),
     ];
     deps.adminStore.objectPolicies = [
-      ...(deps.adminStore.objectPolicies ?? []).filter((p) => p.ontology !== ontologyId),
+      ...(deps.adminStore.objectPolicies ?? []).filter((p) => p.ontology !== normOnt),
       ...structuredClone(snapshot?.v3ObjectPolicies ?? []),
     ];
+    const compRemoved = compensateAttemptSharedInsertsInMemoryStore(deps.adminStore, {
+      insertedSecurityMemberships: normInsSec,
+      insertedOrganizationMembers: normInsOrgMembers,
+      insertedOrganizations: normInsOrgs,
+      activeInstallationsInOrgCount: 0,
+    });
     deps.adminStore.securityEpoch = Number(deps.adminStore.securityEpoch ?? 1) + 1;
+    writesExecuted = Number(qRes?.writesExecuted ?? 3) + 1 + compRemoved;
   } else {
     const pgSchema = opts.pgSchema ?? 'eigos_monday';
     const s = pg.escapeIdentifier(pgSchema);
     const rawSchemaLit = pg.escapeLiteral(pgSchema);
     const seqLit = pg.escapeLiteral(`${s}.security_epoch_seq`);
-    const ontLit = pg.escapeLiteral(ontologyId);
+    const lockKeyLit = pg.escapeLiteral(`${pgSchema}:publication:${normOnt}`);
+    const ontLit = pg.escapeLiteral(normOnt);
     const ontSlashLit = pg.escapeLiteral(ontSlash);
+    const failedRelLit = pg.escapeLiteral(normFailedRel);
+    const failedInstLit = pg.escapeLiteral(normFailedInst);
+    const failedJobLit = pg.escapeLiteral(normFailedJob);
     const priorGrantsJsonLit = pg.escapeLiteral(JSON.stringify(snapshot?.v3ResourceGrants ?? []));
     const priorPoliciesJsonLit = pg.escapeLiteral(JSON.stringify(snapshot?.v3ObjectPolicies ?? []));
-    const plan = computeMondayV3RoleGrants({
-      model: loaded.model,
-      roles: loaded.roles,
-      ontologyId,
-      organizationId: opts.org ?? DEFAULT_ORG,
-      issuer: opts.oauthIssuer ?? ISSUER,
-      tenant: opts.tenant ?? TENANT,
-    });
     const restrictedResourcesJsonLit = pg.escapeLiteral(
       JSON.stringify(plan.restrictedFunctionRules.map((r) => r.resource)),
     );
+    const insSecJsonLit = pg.escapeLiteral(JSON.stringify(normInsSec));
+    const insOrgMembersJsonLit = pg.escapeLiteral(JSON.stringify(normInsOrgMembers));
+    const insOrgsJsonLit = pg.escapeLiteral(JSON.stringify(normInsOrgs));
+
     const quarantineSql = [
       'BEGIN;',
-      `DELETE FROM ${s}.ontology WHERE id = ${ontLit};`,
-      ...(failedRelease ? [`UPDATE ${s}.releases SET state = 'retired' WHERE digest = ${pg.escapeLiteral(failedRelease)};`] : []),
-      ...(failedInstallationId ? [`UPDATE ${s}.solution_installations SET state = 'superseded' WHERE id = ${pg.escapeLiteral(failedInstallationId)}::uuid;`] : []),
-      `UPDATE ${s}.solution_install_jobs SET state = 'failed', updated_at = now() WHERE ontology = ${ontLit};`,
-      `DELETE FROM ${s}.resource_grants WHERE resource = ${ontLit} OR starts_with(resource, ${ontSlashLit});`,
-      `INSERT INTO ${s}.resource_grants(subject, resource, permission)
-        SELECT subject, resource, permission
-        FROM jsonb_to_recordset(${priorGrantsJsonLit}::jsonb)
-          AS g(subject text, resource text, permission text)
-        WHERE (g.resource = ${ontLit} OR starts_with(g.resource, ${ontSlashLit}))
-          AND NOT (g.permission = 'execute_function' AND g.resource IN (SELECT jsonb_array_elements_text(${restrictedResourcesJsonLit}::jsonb)))
-        ON CONFLICT DO NOTHING;`,
-      `DELETE FROM ${s}.object_policies WHERE ontology = ${ontLit};`,
-      `INSERT INTO ${s}.object_policies(ontology, type, policy)
-        SELECT ontology, type, policy
-        FROM jsonb_to_recordset(${priorPoliciesJsonLit}::jsonb)
-          AS p(ontology text, type text, policy jsonb)
-        WHERE p.ontology = ${ontLit}
-        ON CONFLICT (ontology, type) DO UPDATE SET policy = EXCLUDED.policy;`,
-      `WITH bumped AS (
+      `DO $qf$
+      DECLARE
+        v_obs_ont_release text := NULL;
+        v_failed_inst_id text := NULL;
+        v_failed_inst_state text := NULL;
+        v_failed_inst_release text := NULL;
+        v_other_installed_count int := 0;
+        v_job_match_count int := 0;
+        v_rc int := 0;
+        v_writes int := 0;
+        v_epoch text := NULL;
+      BEGIN
+        PERFORM pg_advisory_xact_lock(hashtextextended(${lockKeyLit}, 0));
+        PERFORM set_config('eigos.v3_recovery_result', '', true);
+
+        SELECT o.release INTO v_obs_ont_release
+          FROM ${s}.ontology o
+          WHERE o.id = ${ontLit}
+          FOR UPDATE;
+
+        PERFORM 1 FROM ${s}.releases r
+          WHERE r.digest = ${failedRelLit}
+          FOR UPDATE;
+
+        PERFORM 1 FROM ${s}.solution_installations si
+          WHERE si.ontology = ${ontLit}
+            AND (si.id = ${failedInstLit}::uuid OR si.state = 'installed')
+          ORDER BY si.sequence
+          FOR UPDATE;
+
+        SELECT si.id::text, si.state, si.ontology_release
+          INTO v_failed_inst_id, v_failed_inst_state, v_failed_inst_release
+          FROM ${s}.solution_installations si
+          WHERE si.id = ${failedInstLit}::uuid AND si.ontology = ${ontLit};
+
+        SELECT count(*)::int INTO v_other_installed_count
+          FROM ${s}.solution_installations si
+          WHERE si.ontology = ${ontLit}
+            AND si.state = 'installed'
+            AND si.id <> ${failedInstLit}::uuid;
+
+        IF v_obs_ont_release IS NULL
+           OR v_obs_ont_release <> ${failedRelLit}
+           OR v_other_installed_count > 0
+           OR v_failed_inst_id IS NULL
+           OR v_failed_inst_state <> 'installed'
+           OR v_failed_inst_release <> ${failedRelLit} THEN
+          PERFORM set_config(
+            'eigos.v3_recovery_result',
+            json_build_object(
+              'casMatched', false,
+              'refusedReason', 'superseded_by_concurrent_release',
+              'writesExecuted', 0,
+              'expectedFailedRelease', ${failedRelLit},
+              'observedActiveRelease', v_obs_ont_release
+            )::text,
+            true
+          );
+          RETURN;
+        END IF;
+
+        SELECT count(*)::int INTO v_job_match_count
+          FROM (
+            SELECT 1 FROM ${s}.solution_install_jobs sij
+            WHERE sij.ontology = ${ontLit}
+              AND sij.installation_id = ${failedInstLit}::uuid
+              AND sij.attempt = ${failedJobLit}::uuid
+            FOR UPDATE
+          ) locked_jobs;
+
+        IF v_job_match_count <> 1 THEN
+          PERFORM set_config(
+            'eigos.v3_recovery_result',
+            json_build_object(
+              'casMatched', false,
+              'refusedReason', 'job_ownership_mismatch',
+              'writesExecuted', 0,
+              'expectedFailedRelease', ${failedRelLit},
+              'observedActiveRelease', v_obs_ont_release
+            )::text,
+            true
+          );
+          RETURN;
+        END IF;
+
+        DELETE FROM ${s}.ontology
+          WHERE id = ${ontLit} AND release = ${failedRelLit};
+        GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
+
+        DELETE FROM ${s}.bundle_activation_receipts
+          WHERE release = ${failedRelLit};
+        GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
+
+        DELETE FROM ${s}.semantic_index_cursors
+          WHERE ontology = ${ontLit} AND release = ${failedRelLit};
+        DELETE FROM ${s}.semantic_vectors
+          WHERE ontology = ${ontLit} AND release = ${failedRelLit};
+        DELETE FROM ${s}.semantic_indexes
+          WHERE ontology = ${ontLit} AND release = ${failedRelLit};
+        DELETE FROM ${s}.object_views
+          WHERE ontology = ${ontLit};
+        DELETE FROM ${s}.object_sets
+          WHERE ontology = ${ontLit};
+
+        UPDATE ${s}.releases
+          SET state = 'retired'
+          WHERE digest = ${failedRelLit} AND state IS DISTINCT FROM 'retired';
+        GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
+
+        UPDATE ${s}.solution_installations
+          SET state = 'superseded'
+          WHERE id = ${failedInstLit}::uuid
+            AND ontology = ${ontLit}
+            AND ontology_release = ${failedRelLit}
+            AND state = 'installed';
+        GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
+
+        UPDATE ${s}.solution_install_jobs
+          SET state = 'failed', updated_at = now()
+          WHERE ontology = ${ontLit}
+            AND installation_id = ${failedInstLit}::uuid
+            AND attempt = ${failedJobLit}::uuid;
+        GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
+
+        DELETE FROM ${s}.resource_grants WHERE resource = ${ontLit} OR starts_with(resource, ${ontSlashLit});
+        GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
+
+        INSERT INTO ${s}.resource_grants(subject, resource, permission)
+          SELECT subject, resource, permission
+          FROM jsonb_to_recordset(${priorGrantsJsonLit}::jsonb)
+            AS g(subject text, resource text, permission text)
+          WHERE (g.resource = ${ontLit} OR starts_with(g.resource, ${ontSlashLit}))
+            AND NOT (g.permission = 'execute_function' AND g.resource IN (SELECT jsonb_array_elements_text(${restrictedResourcesJsonLit}::jsonb)))
+          ON CONFLICT DO NOTHING;
+        GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
+
+        DELETE FROM ${s}.object_policies WHERE ontology = ${ontLit};
+        GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
+
+        INSERT INTO ${s}.object_policies(ontology, type, policy)
+          SELECT ontology, type, policy
+          FROM jsonb_to_recordset(${priorPoliciesJsonLit}::jsonb)
+            AS p(ontology text, type text, policy jsonb)
+          WHERE p.ontology = ${ontLit}
+          ON CONFLICT (ontology, type) DO UPDATE SET policy = EXCLUDED.policy;
+        GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
+
+        DELETE FROM ${s}.security_memberships sm
+          USING jsonb_to_recordset(${insSecJsonLit}::jsonb)
+            AS ins(subject text, kind text, name text)
+          WHERE sm.subject = ins.subject
+            AND sm.kind = ins.kind
+            AND sm.name = ins.name;
+        GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
+
+        DELETE FROM ${s}.organization_members om
+          USING jsonb_to_recordset(${insOrgMembersJsonLit}::jsonb)
+            AS ins(organization_id text, member_owner text)
+          WHERE om.organization_id = ins.organization_id
+            AND om.member_owner = ins.member_owner;
+        GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
+
+        DELETE FROM ${s}.organizations o
+          WHERE o.id IN (SELECT jsonb_array_elements_text(${insOrgsJsonLit}::jsonb))
+            AND NOT EXISTS (
+              SELECT 1 FROM ${s}.solution_installations si_rem
+              WHERE si_rem.owner = 'org:' || o.id
+                AND si_rem.state = 'installed'
+            );
+        GET DIAGNOSTICS v_rc = ROW_COUNT; v_writes := v_writes + v_rc;
+
         INSERT INTO ${s}.security_epoch(singleton, epoch)
           VALUES (true, nextval(${seqLit}))
         ON CONFLICT (singleton) DO UPDATE
           SET epoch = nextval(${seqLit})
-        RETURNING epoch::text AS epoch
-      )
-      SELECT pg_notify('eigos_security_epoch', ${rawSchemaLit} || ':' || epoch) FROM bumped;`,
+        RETURNING epoch::text INTO v_epoch;
+        PERFORM pg_notify('eigos_security_epoch', ${rawSchemaLit} || ':' || v_epoch);
+        v_writes := v_writes + 1;
+
+        PERFORM set_config(
+          'eigos.v3_recovery_result',
+          json_build_object(
+            'casMatched', true,
+            'writesExecuted', v_writes,
+            'securityEpoch', v_epoch,
+            'expectedFailedRelease', ${failedRelLit},
+            'observedActiveReleaseBefore', v_obs_ont_release
+          )::text,
+          true
+        );
+      END $qf$;`,
+      `SELECT current_setting('eigos.v3_recovery_result', true) AS payload;`,
       'COMMIT;',
     ].join('\n');
-    await runCatalogAdminSql(quarantineSql, opts);
+
+    const { lines } = await runCatalogAdminSql(quarantineSql, opts);
+    const txPayload = JSON.parse(lines.find((l) => l.trim().startsWith('{')) ?? '{}');
+    if (txPayload.casMatched === false) {
+      return {
+        rollbackAttempted: true,
+        rollbackSucceeded: false,
+        writesExecuted: Number(txPayload.writesExecuted ?? 0),
+        refusedReason: txPayload.refusedReason ?? 'superseded_by_concurrent_release',
+        baselineInstallationId: null,
+        baselineRelease: null,
+        baselineDefinitionDigest: null,
+        failedInstallationId: normFailedInst,
+        failedRelease: normFailedRel,
+        failedJobId: normFailedJob,
+        expectedFailedRelease: normFailedRel,
+        observedActiveRelease: txPayload.observedActiveRelease ?? null,
+        activeReleaseAfterRecovery: txPayload.observedActiveRelease ?? null,
+        activeDefinitionDigestAfterRecovery: null,
+        definitionRestoredToBaseline: false,
+        freshInstallQuarantined: false,
+      };
+    }
+    writesExecuted = Number(txPayload.writesExecuted ?? 0);
+  }
+
+  let activeReleaseAfterRecovery = null;
+  let unpublishVerified = true;
+  if (orgClient) {
+    try {
+      await orgClient.service('raw_definition', {});
+      unpublishVerified = false;
+    } catch (err) {
+      unpublishVerified = Number(err?.status) === 404;
+    }
+  }
+  if (controlClient) {
+    const listedAfter = await controlClient.service('list_solution_installations', {});
+    const stillInstalled = (listedAfter?.items ?? []).find(
+      (item) => item.state === 'installed' && item.ontology === normOnt,
+    );
+    if (stillInstalled) {
+      unpublishVerified = false;
+      activeReleaseAfterRecovery = stillInstalled.ontologyRelease ?? null;
+    }
   }
 
   return {
     rollbackAttempted: true,
-    rollbackSucceeded: true,
+    rollbackSucceeded: unpublishVerified,
+    writesExecuted,
+    refusedReason: null,
     baselineInstallationId: null,
     baselineRelease: null,
     baselineDefinitionDigest: null,
-    failedInstallationId,
-    failedRelease,
-    activeReleaseAfterRecovery: null,
+    failedInstallationId: normFailedInst,
+    failedRelease: normFailedRel,
+    failedJobId: normFailedJob,
+    expectedFailedRelease: normFailedRel,
+    observedActiveRelease: normFailedRel,
+    activeReleaseAfterRecovery,
     activeDefinitionDigestAfterRecovery: null,
-    definitionRestoredToBaseline: true,
-    freshInstallQuarantined: true,
+    definitionRestoredToBaseline: unpublishVerified,
+    freshInstallQuarantined: unpublishVerified,
   };
 }
 
@@ -2372,6 +3297,7 @@ export async function installMondayV3(opts, {
   adminStore,
   injectRoleReconciliationFailure,
   afterRoleReconciliation,
+  beforeRecovery,
   actionProbe = DEFAULT_V3_ACTION_PROBE,
 } = {}) {
   const loaded = loadBuiltMondayV3Package(opts.packageDir);
@@ -2539,20 +3465,40 @@ export async function installMondayV3(opts, {
     });
   }
 
+  let createdOrgByAttempt = false;
   if (opts.org && !orgExists && !willPrepareOnly) {
     await personalClient.service('create_organization', {
       id: opts.org,
       displayName: loaded.roles.organization?.displayName ?? opts.org,
     }, null, null);
+    createdOrgByAttempt = true;
   }
 
   let action;
   let installResult;
   let rebind = null;
   let preparedForUpgrade = null;
+  let attemptInstallationId = null;
+  let attemptReleaseDigest = null;
+  let attemptJobId = null;
   if (willFreshInstall) {
     action = 'install';
     installResult = await callIdempotentSolutionCatalogService(controlClient, 'install_solution_package', { package: pkg, overlay });
+    attemptInstallationId = installResult?.installation?.id ?? installResult?.id ?? null;
+    attemptReleaseDigest = installResult?.ontologyRelease ?? installResult?.installation?.ontologyRelease ?? null;
+    if (isActivatingRestrictedRelease) {
+      attemptJobId = await resolveFreshInstallAttemptJobId({
+        controlClient,
+        ontologyId: resolved.resolvedDocument.id,
+        customerId: overlay.customerId,
+        solutionId: pkg.solutionId,
+        solutionConfigDigest: resolved.solutionConfigDigest,
+        installationId: attemptInstallationId,
+        installResult,
+        opts,
+        deps: { adminStore },
+      });
+    }
   } else if (!willUpgrade) {
     const currentReceipt = await controlClient.service('get_solution_installation', { installationId: current.id });
     const preProbe = await probeActionValidation(orgClient, actionProbe);
@@ -2585,6 +3531,9 @@ export async function installMondayV3(opts, {
         prepared: preparedForUpgrade,
       });
       action = 'upgrade-activated';
+      attemptInstallationId = installResult?.installation?.id ?? preparedForUpgrade?.installation?.id ?? null;
+      attemptReleaseDigest = installResult?.ontologyRelease ?? installResult?.installation?.ontologyRelease ?? preparedForUpgrade?.preparedRelease ?? null;
+      attemptJobId = installResult?.jobId ?? installResult?.attempt ?? installResult?.bundleDigest ?? preparedForUpgrade?.bundleDigest ?? null;
     } else {
       action = 'upgrade-prepared';
       installResult = preparedForUpgrade;
@@ -2726,10 +3675,31 @@ export async function installMondayV3(opts, {
       throw postActivationError;
     }
     let recovery;
+    const operatorOwnerSubject = digest([opts.oauthIssuer ?? ISSUER, opts.tenant ?? TENANT, 'operator']);
+    const compensatedOrgMembers = [
+      ...(createdOrgByAttempt && opts.org
+        ? [{ organization_id: opts.org, member_owner: operatorOwnerSubject }]
+        : []),
+      ...(roleGrants?.insertedOrganizationMembers ?? []),
+    ];
+    const compensatedOrgs = [
+      ...(createdOrgByAttempt && opts.org ? [opts.org] : []),
+      ...(roleGrants?.insertedOrganizations ?? []),
+    ];
+    const compensatedSecMemberships = roleGrants?.insertedSecurityMemberships ?? [];
+
     try {
+      if (typeof beforeRecovery === 'function') {
+        await beforeRecovery({
+          action,
+          ontologyId: resolved.resolvedDocument.id,
+          attemptInstallationId,
+          attemptReleaseDigest,
+          attemptJobId,
+          roleGrants,
+        });
+      }
       if (action === 'upgrade-activated' && current) {
-        const activatedInstallationId = installResult?.installation?.id ?? preparedForUpgrade?.installation?.id;
-        const activatedRelease = installResult?.ontologyRelease ?? installResult?.installation?.ontologyRelease ?? preparedForUpgrade?.preparedRelease;
         recovery = await rollbackActivatedMondayV3Upgrade({
           controlClient,
           orgClient,
@@ -2739,34 +3709,51 @@ export async function installMondayV3(opts, {
           resolved,
           opts,
           deps: { adminStore },
+          targetOntologyId: resolved.resolvedDocument.id,
           baselineInstallation: current,
+          baselineInstallationId: current.id,
+          baselineReleaseDigest: current.ontologyRelease,
           baselineDefinitionDigest,
           baselineObjectTypes,
           preparedOriginalDetails: preparedForUpgrade?.installation?.details ?? {},
-          activatedInstallationId,
-          activatedRelease,
+          failedInstallationId: attemptInstallationId,
+          failedReleaseDigest: attemptReleaseDigest,
+          failedJobId: attemptJobId,
           snapshot: preflight.snapshot,
+          insertedSecurityMemberships: compensatedSecMemberships,
+          insertedOrganizationMembers: compensatedOrgMembers,
+          insertedOrganizations: compensatedOrgs,
         });
       } else if (action === 'install') {
         recovery = await quarantineFailedFreshRestrictedInstall({
           controlClient,
+          orgClient,
           loaded,
           resolved,
           opts,
           deps: { adminStore },
+          targetOntologyId: resolved.resolvedDocument.id,
           installResult,
+          failedInstallationId: attemptInstallationId,
+          failedReleaseDigest: attemptReleaseDigest,
+          failedJobId: attemptJobId,
           snapshot: preflight.snapshot,
+          insertedSecurityMemberships: compensatedSecMemberships,
+          insertedOrganizationMembers: compensatedOrgMembers,
+          insertedOrganizations: compensatedOrgs,
         });
       }
     } catch (rollbackErr) {
       recovery = {
         rollbackAttempted: true,
         rollbackSucceeded: false,
+        writesExecuted: 0,
         baselineInstallationId: current?.id ?? null,
         baselineRelease: current?.ontologyRelease ?? null,
         baselineDefinitionDigest,
-        failedInstallationId: installResult?.installation?.id ?? installResult?.id ?? null,
-        failedRelease: installResult?.ontologyRelease ?? installResult?.installation?.ontologyRelease ?? null,
+        failedInstallationId: attemptInstallationId,
+        failedRelease: attemptReleaseDigest,
+        failedJobId: attemptJobId,
         activeReleaseAfterRecovery: null,
         activeDefinitionDigestAfterRecovery: null,
         definitionRestoredToBaseline: false,

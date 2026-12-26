@@ -28,8 +28,10 @@ import {
   loadBuiltMondayV3Package,
   packApolloV3Release,
   parseV3InstallArgs,
+  quarantineFailedFreshRestrictedInstall,
   reconcileMondayV3RoleGrants,
   RestrictedFunctionsGovernanceError,
+  rollbackActivatedMondayV3Upgrade,
   runApolloAdapter,
   verifyRestrictedFunctionsRbac,
 } from '../../scripts/install-monday-v3.mjs';
@@ -1386,7 +1388,44 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
       `('${ownerOf(p)}', 'marking', 'v2-confidential-sentinel')`,
       `('${ownerOf(p)}', 'group', 'v2-ops-sentinel')`,
     ]);
+    const initiallyAbsentPrincipals = [
+      'independent-evaluator',
+      'portfolio-risk-agent',
+      'strategy-deployment-agent',
+    ];
+    const initiallyAbsentSubjects = initiallyAbsentPrincipals.map(ownerOf);
+    const histUpgRelease = '10'.repeat(32);
+    const histUpgBundle = '11'.repeat(32);
+    const histUpgConfig = '12'.repeat(32);
+    const histUpgInstId = '00000000-0000-4000-8000-000000000101';
+    const histUpgJobAttempt = '00000000-0000-4000-8000-000000000102';
+
     psqlSuper(`
+      -- Seed historical retired release, candidate_bundle, activation receipt, installation & succeeded job on ${targetOntology}
+      INSERT INTO eigos_monday.releases(digest, body, definition_digest, projection, runtime_id, bindings, state, projection_fingerprint)
+        SELECT '${histUpgRelease}', body, definition_digest, projection, runtime_id, bindings, 'retired', coalesce(projection_fingerprint, '${histUpgRelease}')
+        FROM eigos_monday.releases WHERE digest = '${baselineRelease}'
+      ON CONFLICT (digest) DO NOTHING;
+      INSERT INTO eigos_monday.candidate_bundles(bundle_digest, owner, ontology, name, ontology_release, projection_fingerprint, manifest, state, created_by, created_at)
+        VALUES ('${histUpgBundle}', 'org:${targetOrg}', '${targetOntology}', 'monday-v3@3.10.0-historical', '${histUpgRelease}', '${histUpgRelease}', '{}'::jsonb, 'superseded', '${operatorOwner}', '2026-12-01T00:00:00.000Z'::timestamptz)
+      ON CONFLICT (bundle_digest) DO NOTHING;
+      INSERT INTO eigos_monday.bundle_activation_receipts(release, bundle_digest, projection_fingerprint, verified_policies, activated_at)
+        VALUES ('${histUpgRelease}', '${histUpgBundle}', '${histUpgRelease}', '[]'::jsonb, '2026-12-01T00:00:00.000Z'::timestamptz)
+      ON CONFLICT (release) DO NOTHING;
+      INSERT INTO eigos_monday.solution_installations(id, owner, customer_id, ontology, solution_id, solution_version, package_digest, overlay_digest, solution_config_digest, ontology_release, bundle_digest, state, details, installed_by, installed_at)
+        VALUES ('${histUpgInstId}'::uuid, 'org:${targetOrg}', '${targetCustomer}', '${targetOntology}', 'monday-v3', '3.10.0', '${histUpgRelease}', '${histUpgBundle}', '${histUpgConfig}', '${histUpgRelease}', '${histUpgBundle}', 'superseded', '{}'::jsonb, '${operatorOwner}', '2026-12-01T00:00:00.000Z'::timestamptz)
+      ON CONFLICT (id) DO NOTHING;
+      INSERT INTO eigos_monday.solution_install_jobs(owner, ontology, config_digest, customer_id, solution_id, package_digest, overlay_digest, attempt, state, installation_id, updated_at)
+        VALUES ('org:${targetOrg}', '${targetOntology}', '${histUpgConfig}', '${targetCustomer}', 'monday-v3', '${histUpgRelease}', '${histUpgBundle}', '${histUpgJobAttempt}'::uuid, 'installed', '${histUpgInstId}'::uuid, '2026-12-01T00:00:00.000Z'::timestamptz)
+      ON CONFLICT (owner, ontology, config_digest) DO NOTHING;
+
+      -- Ensure initially-absent test subjects start with ZERO V3 markings and ZERO organization_members rows in ${targetOrg} at T0!
+      DELETE FROM eigos_monday.security_memberships
+        WHERE subject = '${ownerOf('independent-evaluator')}' AND kind = 'marking' AND name = 'FOLD_VALIDATION';
+      DELETE FROM eigos_monday.organization_members
+        WHERE organization_id = '${targetOrg}'
+          AND member_owner IN (${initiallyAbsentSubjects.map((s) => `'${s}'`).join(', ')});
+
       INSERT INTO eigos_monday.resource_grants(subject, resource, permission) VALUES
         ${v2GrantValues.join(',\n        ')}
       ON CONFLICT DO NOTHING;
@@ -1408,7 +1447,74 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
         VALUES ('MondayV2', 'EvaluationReport', '{"markingsProperty":"v2Markings","properties":{}}'::jsonb)
       ON CONFLICT (ontology, type) DO UPDATE SET policy = EXCLUDED.policy;
       ${seedStaleRestrictedGrantsSql()}
+      WITH bumped AS (
+        UPDATE eigos_monday.security_epoch SET epoch = nextval('eigos_monday.security_epoch_seq')
+        WHERE singleton = true RETURNING epoch::text AS epoch
+      )
+      SELECT pg_notify('eigos_security_epoch', 'eigos_monday:' || epoch) FROM bumped;
     `);
+
+    const snapshotLivePgGovernanceTables = () => JSON.parse(psqlSuper(`
+      SELECT json_build_object(
+        'ontology', coalesce((
+          SELECT json_agg(row_to_json(o) ORDER BY o.id)
+          FROM (SELECT id, release FROM eigos_monday.ontology) o
+        ), '[]'::json),
+        'solutionInstallations', coalesce((
+          SELECT json_agg(row_to_json(si) ORDER BY si.ontology, si.sequence)
+          FROM (
+            SELECT id::text AS id, sequence, owner, customer_id, ontology, solution_id, solution_version,
+                   package_digest, overlay_digest, solution_config_digest, ontology_release, bundle_digest,
+                   state, details, installed_by,
+                   to_char(installed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS installed_at_utc
+            FROM eigos_monday.solution_installations
+          ) si
+        ), '[]'::json),
+        'solutionInstallJobs', coalesce((
+          SELECT json_agg(row_to_json(sij) ORDER BY sij.ontology, sij.owner, sij.config_digest)
+          FROM (
+            SELECT owner, ontology, config_digest, customer_id, solution_id, package_digest, overlay_digest,
+                   attempt::text AS attempt, state, installation_id::text AS installation_id,
+                   to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_utc
+            FROM eigos_monday.solution_install_jobs
+          ) sij
+        ), '[]'::json),
+        'bundleActivationReceipts', coalesce((
+          SELECT json_agg(row_to_json(bar) ORDER BY bar.release)
+          FROM (
+            SELECT release, bundle_digest, projection_fingerprint, verified_policies,
+                   to_char(activated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS activated_at_utc
+            FROM eigos_monday.bundle_activation_receipts
+          ) bar
+        ), '[]'::json),
+        'resourceGrants', coalesce((
+          SELECT json_agg(row_to_json(rg) ORDER BY rg.resource, rg.permission, rg.subject)
+          FROM (SELECT subject, resource, permission FROM eigos_monday.resource_grants) rg
+        ), '[]'::json),
+        'securityMemberships', coalesce((
+          SELECT json_agg(row_to_json(sm) ORDER BY sm.subject, sm.kind, sm.name)
+          FROM (SELECT subject, kind, name FROM eigos_monday.security_memberships) sm
+        ), '[]'::json),
+        'organizationMembers', coalesce((
+          SELECT json_agg(row_to_json(om) ORDER BY om.organization_id, om.member_owner)
+          FROM (
+            SELECT organization_id, member_owner, role, added_by,
+                   to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_utc,
+                   to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at_utc
+            FROM eigos_monday.organization_members
+          ) om
+        ), '[]'::json),
+        'objectPolicies', coalesce((
+          SELECT json_agg(row_to_json(op) ORDER BY op.ontology, op.type)
+          FROM (SELECT ontology, type, policy FROM eigos_monday.object_policies) op
+        ), '[]'::json),
+        'organizations', coalesce((
+          SELECT json_agg(row_to_json(org) ORDER BY org.id)
+          FROM (SELECT id, display_name, status, created_by FROM eigos_monday.organizations) org
+        ), '[]'::json),
+        'securityEpoch', (SELECT epoch::text FROM eigos_monday.security_epoch WHERE singleton = true)
+      )::text;
+    `));
 
     const readSameSubjectCrossOntologySentinels = () => JSON.parse(psqlSuper(`
       SELECT json_build_object(
@@ -1606,9 +1712,36 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
     assert.equal(new Ontology(await clients.operator.service('raw_definition', {})).digest, baselineTargetOntologyDigest);
     assert.deepEqual(readSameSubjectCrossOntologySentinels(), sentinelsBeforeUpgrade);
 
-    // 2D. Blocker 2.4 Neg 3 Live Proof:
-    //     Injected post-activation RBAC verification failure (live rogue grant detected over HTTP /ontology/functions)
-    //     automatically rolls back to 74a4bcc8 baselineRelease and strips the rogue grant!
+    // 2D. Blocker 2.4 Neg 3 + Blocker A & B Live Row-by-Row T0 vs AFTER Proof (Upgrade Path):
+    //     Re-seed stale grants so T0 has exact pre-upgrade state, snapshot ALL 10 governance/security tables at T0,
+    //     verify mid-attempt that newly-inserted security_memberships (independent-evaluator FOLD_VALIDATION) AND
+    //     organization_members (3 previously-absent shared subjects) were written to PostgreSQL, then fail post-activation RBAC
+    //     and prove row-by-row T0 === T_after_neg3 across ontology, solution_installations, historical solution_install_jobs,
+    //     historical bundle_activation_receipts, security_memberships, organization_members, object_policies, and organizations!
+    psqlSuper(seedStaleRestrictedGrantsSql());
+    const t0BeforeNeg3 = snapshotLivePgGovernanceTables();
+    assert.equal(
+      t0BeforeNeg3.securityMemberships.some(
+        (m) => m.subject === ownerOf('independent-evaluator') && m.kind === 'marking' && m.name === 'FOLD_VALIDATION',
+      ),
+      false,
+      'At T0, independent-evaluator must have ZERO FOLD_VALIDATION markings',
+    );
+    assert.equal(
+      t0BeforeNeg3.organizationMembers.filter(
+        (m) => m.organization_id === targetOrg && initiallyAbsentSubjects.includes(m.member_owner),
+      ).length,
+      0,
+      'At T0, initially-absent shared subjects must have ZERO organization_members rows in targetOrg',
+    );
+    assert.equal(
+      t0BeforeNeg3.solutionInstallJobs.filter((j) => j.ontology === targetOntology && j.state === 'installed').length,
+      2,
+      'At T0, targetOntology must carry 2 historical succeeded solution_install_jobs rows',
+    );
+
+    let midAttemptUpgradeNewMarkingsVerified = false;
+    let midAttemptUpgradeNewOrgMembersVerified = false;
     let neg3LiveErr = null;
     await assert.rejects(
       runApolloAdapter(
@@ -1626,7 +1759,18 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
           '--apollo-adapter', 'apply', 'monday-v3-upgrade-site', packedP3.archiveSha256, packedP3.archivePath,
         ]),
         {
-          afterRoleReconciliation: async () => {
+          afterRoleReconciliation: async ({ roleGrants }) => {
+            assert.equal(roleGrants.insertedSecurityMemberships.length, 1);
+            assert.equal(roleGrants.insertedOrganizationMembers.length, 3);
+            const midSnap = snapshotLivePgGovernanceTables();
+            midAttemptUpgradeNewMarkingsVerified = midSnap.securityMemberships.some(
+              (m) => m.subject === ownerOf('independent-evaluator') && m.kind === 'marking' && m.name === 'FOLD_VALIDATION',
+            );
+            midAttemptUpgradeNewOrgMembersVerified = midSnap.organizationMembers.filter(
+              (m) => m.organization_id === targetOrg && initiallyAbsentSubjects.includes(m.member_owner),
+            ).length === 3;
+            assert.equal(midAttemptUpgradeNewMarkingsVerified, true);
+            assert.equal(midAttemptUpgradeNewOrgMembersVerified, true);
             psqlSuper(`
               INSERT INTO eigos_monday.resource_grants(subject, resource, permission)
               VALUES ('${ownerOf('trading-operations-agent')}', '${targetOntology}/function/QueryFactorFactoryStatus', 'execute_function')
@@ -1659,7 +1803,275 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
       false,
       'Automatic rollback must restore pre-P3 74a4bcc8 ontology definition with 0 leaked restricted functions',
     );
+    const tAfterNeg3 = snapshotLivePgGovernanceTables();
+    assert.deepEqual(tAfterNeg3.ontology, t0BeforeNeg3.ontology, 'Upgrade rollback must restore exact T0 ontology pointers');
+    assert.deepEqual(tAfterNeg3.solutionInstallations, t0BeforeNeg3.solutionInstallations, 'Upgrade rollback must preserve 100% of historical & prepared solution_installations');
+    assert.deepEqual(tAfterNeg3.solutionInstallJobs, t0BeforeNeg3.solutionInstallJobs, 'Upgrade rollback must preserve 100% of historical solution_install_jobs untouched');
+    assert.deepEqual(tAfterNeg3.bundleActivationReceipts, t0BeforeNeg3.bundleActivationReceipts, 'Upgrade rollback must preserve 100% of historical bundle_activation_receipts untouched');
+    assert.deepEqual(tAfterNeg3.securityMemberships, t0BeforeNeg3.securityMemberships, 'Upgrade rollback must leave ZERO residual newly-inserted security_memberships (T0 === T_after)');
+    assert.deepEqual(tAfterNeg3.organizationMembers, t0BeforeNeg3.organizationMembers, 'Upgrade rollback must leave ZERO residual newly-inserted organization_members (T0 === T_after)');
+    assert.deepEqual(tAfterNeg3.objectPolicies, t0BeforeNeg3.objectPolicies, 'Upgrade rollback must preserve T0 object_policies row-by-row');
+    assert.deepEqual(tAfterNeg3.organizations, t0BeforeNeg3.organizations, 'Upgrade rollback must preserve T0 organizations row-by-row');
+    assert.deepEqual(
+      tAfterNeg3.resourceGrants.filter((g) => !(g.resource === targetOntology || g.resource.startsWith(`${targetOntology}/`))),
+      t0BeforeNeg3.resourceGrants.filter((g) => !(g.resource === targetOntology || g.resource.startsWith(`${targetOntology}/`))),
+      'Upgrade rollback must never alter non-targetOntology resource_grants',
+    );
+    assert.equal(
+      t0BeforeNeg3.resourceGrants.length - tAfterNeg3.resourceGrants.length,
+      17,
+      'Upgrade rollback must restore all baseline targetOntology grants minus strictly the 17 unauthorized restrictedFunctions grants',
+    );
     assert.deepEqual(readSameSubjectCrossOntologySentinels(), sentinelsBeforeUpgrade);
+
+    // 2E. Blocker A & B Live Fresh-Install Quarantine + Historical Job/Receipt Preservation + Zero Residual Shared Memberships:
+    const freshQOrg = 'monday-v3-fresh-q';
+    const freshQOnt = 'MondayV3FreshQuarantine';
+    const freshQPackDir = join(workDir, 'fresh-q-pack');
+    mkdirSync(freshQPackDir, { recursive: true });
+    const histFreshRel = '20'.repeat(32);
+    const histFreshBundle = '21'.repeat(32);
+    const histFreshCfg = '22'.repeat(32);
+    const histFreshInstId = '00000000-0000-4000-8000-000000000201';
+    const histFreshJobAttempt = '00000000-0000-4000-8000-000000000202';
+    psqlSuper(`
+      INSERT INTO eigos_monday.organizations(id, display_name, description, status, created_by, created_at, updated_at)
+        VALUES ('${freshQOrg}', 'Fresh Quarantine Org', 'Live fresh quarantine test', 'active', '${operatorOwner}', '2026-12-01T00:00:00.000Z'::timestamptz, '2026-12-01T00:00:00.000Z'::timestamptz)
+      ON CONFLICT (id) DO NOTHING;
+      INSERT INTO eigos_monday.organization_members(organization_id, member_owner, role, added_by, created_at, updated_at)
+        VALUES ('${freshQOrg}', '${operatorOwner}', 'admin', '${operatorOwner}', '2026-12-01T00:00:00.000Z'::timestamptz, '2026-12-01T00:00:00.000Z'::timestamptz)
+      ON CONFLICT (organization_id, member_owner) DO NOTHING;
+      INSERT INTO eigos_monday.resource_grants(subject, resource, permission) VALUES
+        ('${operatorOwner}', '${freshQOnt}', 'view_definition'),
+        ('${operatorOwner}', '${freshQOnt}', 'edit_definition'),
+        ('${operatorOwner}', '${freshQOnt}', 'manage_definition')
+      ON CONFLICT DO NOTHING;
+      INSERT INTO eigos_monday.releases(digest, body, definition_digest, projection, runtime_id, bindings, state, projection_fingerprint)
+        SELECT '${histFreshRel}', jsonb_set(body, '{id}', '"${freshQOnt}"'::jsonb), definition_digest, projection, runtime_id, bindings, 'retired', coalesce(projection_fingerprint, '${histFreshRel}')
+        FROM eigos_monday.releases WHERE digest = '${baselineRelease}'
+      ON CONFLICT (digest) DO NOTHING;
+      INSERT INTO eigos_monday.candidate_bundles(bundle_digest, owner, ontology, name, ontology_release, projection_fingerprint, manifest, state, created_by, created_at)
+        VALUES ('${histFreshBundle}', 'org:${freshQOrg}', '${freshQOnt}', 'monday-v3@3.10.0-fresh-hist', '${histFreshRel}', '${histFreshRel}', '{}'::jsonb, 'superseded', '${operatorOwner}', '2026-12-01T00:00:00.000Z'::timestamptz)
+      ON CONFLICT (bundle_digest) DO NOTHING;
+      INSERT INTO eigos_monday.bundle_activation_receipts(release, bundle_digest, projection_fingerprint, verified_policies, activated_at)
+        VALUES ('${histFreshRel}', '${histFreshBundle}', '${histFreshRel}', '[]'::jsonb, '2026-12-01T00:00:00.000Z'::timestamptz)
+      ON CONFLICT (release) DO NOTHING;
+      INSERT INTO eigos_monday.solution_installations(id, owner, customer_id, ontology, solution_id, solution_version, package_digest, overlay_digest, solution_config_digest, ontology_release, bundle_digest, state, details, installed_by, installed_at)
+        VALUES ('${histFreshInstId}'::uuid, 'org:${freshQOrg}', '${freshQOrg}', '${freshQOnt}', 'monday-v3', '3.10.0', '${histFreshRel}', '${histFreshBundle}', '${histFreshCfg}', '${histFreshRel}', '${histFreshBundle}', 'superseded', '{}'::jsonb, '${operatorOwner}', '2026-12-01T00:00:00.000Z'::timestamptz)
+      ON CONFLICT (id) DO NOTHING;
+      INSERT INTO eigos_monday.solution_install_jobs(owner, ontology, config_digest, customer_id, solution_id, package_digest, overlay_digest, attempt, state, installation_id, updated_at)
+        VALUES ('org:${freshQOrg}', '${freshQOnt}', '${histFreshCfg}', '${freshQOrg}', 'monday-v3', '${histFreshRel}', '${histFreshBundle}', '${histFreshJobAttempt}'::uuid, 'installed', '${histFreshInstId}'::uuid, '2026-12-01T00:00:00.000Z'::timestamptz)
+      ON CONFLICT (owner, ontology, config_digest) DO NOTHING;
+      WITH bumped AS (
+        UPDATE eigos_monday.security_epoch SET epoch = nextval('eigos_monday.security_epoch_seq')
+        WHERE singleton = true RETURNING epoch::text AS epoch
+      )
+      SELECT pg_notify('eigos_security_epoch', 'eigos_monday:' || epoch) FROM bumped;
+    `);
+    await new Promise((r) => setTimeout(r, 150));
+
+    const packedFreshQ = packApolloV3Release({
+      outDir: freshQPackDir,
+      packageDir: DEFAULT_V3_PACKAGE_DIR,
+      customerId: freshQOrg,
+      organizationId: freshQOrg,
+      ontologyId: freshQOnt,
+      channel: 'rc',
+    });
+    const t0BeforeFreshQuarantine = snapshotLivePgGovernanceTables();
+    let midAttemptFreshNewMarkingsVerified = false;
+    let midAttemptFreshNewOrgMembersVerified = false;
+    let freshQuarantineErr = null;
+    await assert.rejects(
+      runApolloAdapter(
+        parseV3InstallArgs([
+          '--foundry-url', env.base,
+          '--env-project', project,
+          '--port', String(port),
+          '--org', freshQOrg,
+          '--ontology', freshQOnt,
+          '--customer', freshQOrg,
+          '--token', opToken,
+          '--apply-roles',
+          '--verify-rbac',
+          '--skip-automate',
+          '--skip-operations',
+          '--apollo-adapter', 'apply', 'monday-v3-fresh-q-site', packedFreshQ.archiveSha256, packedFreshQ.archivePath,
+        ]),
+        {
+          afterRoleReconciliation: async ({ roleGrants }) => {
+            assert.equal(roleGrants.insertedSecurityMemberships.length, 1);
+            assert.equal(roleGrants.insertedOrganizationMembers.length, 6);
+            const midFreshSnap = snapshotLivePgGovernanceTables();
+            midAttemptFreshNewMarkingsVerified = midFreshSnap.securityMemberships.some(
+              (m) => m.subject === ownerOf('independent-evaluator') && m.kind === 'marking' && m.name === 'FOLD_VALIDATION',
+            );
+            midAttemptFreshNewOrgMembersVerified = midFreshSnap.organizationMembers.filter(
+              (m) => m.organization_id === freshQOrg && m.member_owner !== operatorOwner,
+            ).length === 6;
+            assert.equal(midAttemptFreshNewMarkingsVerified, true);
+            assert.equal(midAttemptFreshNewOrgMembersVerified, true);
+            psqlSuper(`
+              INSERT INTO eigos_monday.resource_grants(subject, resource, permission)
+              VALUES ('${ownerOf('portfolio-risk-agent')}', '${freshQOnt}/function/QueryFactorFactoryStatus', 'execute_function')
+              ON CONFLICT DO NOTHING;
+              WITH bumped AS (
+                UPDATE eigos_monday.security_epoch SET epoch = nextval('eigos_monday.security_epoch_seq')
+                WHERE singleton = true RETURNING epoch::text AS epoch
+              )
+              SELECT pg_notify('eigos_security_epoch', 'eigos_monday:' || epoch) FROM bumped;
+            `);
+            await new Promise((r) => setTimeout(r, 150));
+          },
+        },
+      ),
+      (err) => {
+        freshQuarantineErr = err;
+        return err instanceof RestrictedFunctionsGovernanceError;
+      },
+    );
+    assert.equal(freshQuarantineErr.recovery.rollbackAttempted, true);
+    assert.equal(freshQuarantineErr.recovery.rollbackSucceeded, true);
+    assert.equal(freshQuarantineErr.recovery.freshInstallQuarantined, true);
+    const tAfterFreshQuarantine = snapshotLivePgGovernanceTables();
+    assert.deepEqual(tAfterFreshQuarantine.ontology, t0BeforeFreshQuarantine.ontology, 'Fresh quarantine must remove active ontology pointer');
+    assert.deepEqual(tAfterFreshQuarantine.securityMemberships, t0BeforeFreshQuarantine.securityMemberships, 'Fresh quarantine must leave ZERO residual newly-inserted security_memberships');
+    assert.deepEqual(tAfterFreshQuarantine.organizationMembers, t0BeforeFreshQuarantine.organizationMembers, 'Fresh quarantine must leave ZERO residual newly-inserted organization_members');
+    assert.deepEqual(tAfterFreshQuarantine.resourceGrants, t0BeforeFreshQuarantine.resourceGrants, 'Fresh quarantine must restore exact T0 resource_grants');
+    assert.deepEqual(tAfterFreshQuarantine.objectPolicies, t0BeforeFreshQuarantine.objectPolicies, 'Fresh quarantine must restore exact T0 object_policies');
+    assert.deepEqual(tAfterFreshQuarantine.organizations, t0BeforeFreshQuarantine.organizations, 'Fresh quarantine must preserve existing T0 organizations');
+    assert.deepEqual(tAfterFreshQuarantine.bundleActivationReceipts, t0BeforeFreshQuarantine.bundleActivationReceipts, 'Fresh quarantine must preserve historical bundle_activation_receipts');
+    assert.deepEqual(
+      tAfterFreshQuarantine.solutionInstallJobs.find((j) => j.attempt === histFreshJobAttempt),
+      t0BeforeFreshQuarantine.solutionInstallJobs.find((j) => j.attempt === histFreshJobAttempt),
+      'Historical succeeded solution_install_jobs row on fresh ontology must remain 100% untouched (state=installed, timestamp unchanged)',
+    );
+    assert.equal(
+      tAfterFreshQuarantine.solutionInstallJobs.find((j) => j.attempt === freshQuarantineErr.recovery.failedJobId)?.state,
+      'failed',
+      'Only the failed fresh-install attempt job row may transition to state=failed',
+    );
+    assert.deepEqual(
+      tAfterFreshQuarantine.solutionInstallations.find((i) => i.id === histFreshInstId),
+      t0BeforeFreshQuarantine.solutionInstallations.find((i) => i.id === histFreshInstId),
+      'Historical solution_installations row on fresh ontology must remain 100% untouched',
+    );
+
+    // 2F. Blocker A Live Missing Recovery Identity Refusal (writesExecuted === 0, 0 DB rows or securityEpoch altered):
+    const liveRecoveryOpts = { project, port, explicitEnvProject: true };
+    const tBeforeLiveMissing = snapshotLivePgGovernanceTables();
+    for (const badQ of [
+      { targetOntologyId: '', failedReleaseDigest: freshQuarantineErr.recovery.failedRelease, failedInstallationId: freshQuarantineErr.recovery.failedInstallationId, failedJobId: freshQuarantineErr.recovery.failedJobId },
+      { targetOntologyId: freshQOnt, failedReleaseDigest: null, failedInstallationId: freshQuarantineErr.recovery.failedInstallationId, failedJobId: freshQuarantineErr.recovery.failedJobId },
+      { targetOntologyId: freshQOnt, failedReleaseDigest: freshQuarantineErr.recovery.failedRelease, failedInstallationId: '', failedJobId: freshQuarantineErr.recovery.failedJobId },
+      { targetOntologyId: freshQOnt, failedReleaseDigest: freshQuarantineErr.recovery.failedRelease, failedInstallationId: freshQuarantineErr.recovery.failedInstallationId, failedJobId: null },
+    ]) {
+      const qRefused = await quarantineFailedFreshRestrictedInstall({ opts: liveRecoveryOpts, ...badQ });
+      assert.equal(qRefused.rollbackSucceeded, false);
+      assert.equal(qRefused.writesExecuted, 0);
+      assert.equal(qRefused.refusedReason, 'missing_recovery_identity');
+    }
+    for (const badRb of [
+      { targetOntologyId: '', failedReleaseDigest: neg3LiveErr.recovery.failedRelease, failedInstallationId: neg3LiveErr.recovery.failedInstallationId, failedJobId: neg3LiveErr.recovery.failedJobId, baselineReleaseDigest: baselineRelease, baselineInstallationId },
+      { targetOntologyId: targetOntology, failedReleaseDigest: '', failedInstallationId: neg3LiveErr.recovery.failedInstallationId, failedJobId: neg3LiveErr.recovery.failedJobId, baselineReleaseDigest: baselineRelease, baselineInstallationId },
+      { targetOntologyId: targetOntology, failedReleaseDigest: neg3LiveErr.recovery.failedRelease, failedInstallationId: null, failedJobId: neg3LiveErr.recovery.failedJobId, baselineReleaseDigest: baselineRelease, baselineInstallationId },
+      { targetOntologyId: targetOntology, failedReleaseDigest: neg3LiveErr.recovery.failedRelease, failedInstallationId: neg3LiveErr.recovery.failedInstallationId, failedJobId: '', baselineReleaseDigest: baselineRelease, baselineInstallationId },
+      { targetOntologyId: targetOntology, failedReleaseDigest: neg3LiveErr.recovery.failedRelease, failedInstallationId: neg3LiveErr.recovery.failedInstallationId, failedJobId: neg3LiveErr.recovery.failedJobId, baselineReleaseDigest: null, baselineInstallationId },
+      { targetOntologyId: targetOntology, failedReleaseDigest: neg3LiveErr.recovery.failedRelease, failedInstallationId: neg3LiveErr.recovery.failedInstallationId, failedJobId: neg3LiveErr.recovery.failedJobId, baselineReleaseDigest: baselineRelease, baselineInstallationId: '' },
+    ]) {
+      const rbRefused = await rollbackActivatedMondayV3Upgrade({ opts: liveRecoveryOpts, ...badRb });
+      assert.equal(rbRefused.rollbackSucceeded, false);
+      assert.equal(rbRefused.writesExecuted, 0);
+      assert.equal(rbRefused.refusedReason, 'missing_recovery_identity');
+    }
+    assert.deepEqual(snapshotLivePgGovernanceTables(), tBeforeLiveMissing, 'Missing recovery identity must alter 0 PostgreSQL rows and 0 securityEpoch bumps');
+
+    // 2G. Blocker A Live Concurrent Successor Release Protection (CAS Conflict Refuses All Writes, writesExecuted === 0):
+    //     Tested live against PostgreSQL for BOTH fresh-install quarantine AND upgrade rollback!
+    const freshSuccRel = '29'.repeat(32);
+    const freshSuccBundle = '2a'.repeat(32);
+    const freshSuccCfg = '2b'.repeat(32);
+    const freshSuccInstId = '00000000-0000-4000-8000-000000000209';
+    const upgSuccRel = '19'.repeat(32);
+    const upgSuccBundle = '1a'.repeat(32);
+    const upgSuccCfg = '1b'.repeat(32);
+    const upgSuccInstId = '00000000-0000-4000-8000-000000000109';
+    psqlSuper(`
+      -- Concurrent active successor on ${freshQOnt}
+      INSERT INTO eigos_monday.releases(digest, body, definition_digest, projection, runtime_id, bindings, state, projection_fingerprint)
+        SELECT '${freshSuccRel}', jsonb_set(body, '{id}', '"${freshQOnt}"'::jsonb), definition_digest, projection, runtime_id, bindings, 'active', coalesce(projection_fingerprint, '${freshSuccRel}')
+        FROM eigos_monday.releases WHERE digest = '${baselineRelease}';
+      INSERT INTO eigos_monday.ontology(id, release) VALUES ('${freshQOnt}', '${freshSuccRel}');
+      INSERT INTO eigos_monday.candidate_bundles(bundle_digest, owner, ontology, name, ontology_release, projection_fingerprint, manifest, state, created_by)
+        VALUES ('${freshSuccBundle}', 'org:${freshQOrg}', '${freshQOnt}', 'monday-v3@3.11.0-concurrent-succ', '${freshSuccRel}', '${freshSuccRel}', '{}'::jsonb, 'approved', '${operatorOwner}');
+      INSERT INTO eigos_monday.solution_installations(id, owner, customer_id, ontology, solution_id, solution_version, package_digest, overlay_digest, solution_config_digest, ontology_release, bundle_digest, state, details, installed_by)
+        VALUES ('${freshSuccInstId}'::uuid, 'org:${freshQOrg}', '${freshQOrg}', '${freshQOnt}', 'monday-v3', '3.11.0', '${freshSuccRel}', '${freshSuccBundle}', '${freshSuccCfg}', '${freshSuccRel}', '${freshSuccBundle}', 'installed', '{}'::jsonb, '${operatorOwner}');
+
+      -- Concurrent active successor on ${targetOntology}
+      INSERT INTO eigos_monday.releases(digest, body, definition_digest, projection, runtime_id, bindings, state, projection_fingerprint)
+        SELECT '${upgSuccRel}', body, definition_digest, projection, runtime_id, bindings, 'active', coalesce(projection_fingerprint, '${upgSuccRel}')
+        FROM eigos_monday.releases WHERE digest = '${baselineRelease}';
+      UPDATE eigos_monday.ontology SET release = '${upgSuccRel}' WHERE id = '${targetOntology}';
+      UPDATE eigos_monday.solution_installations SET state = 'superseded' WHERE id = '${baselineInstallationId}'::uuid;
+      INSERT INTO eigos_monday.candidate_bundles(bundle_digest, owner, ontology, name, ontology_release, projection_fingerprint, manifest, state, created_by)
+        VALUES ('${upgSuccBundle}', 'org:${targetOrg}', '${targetOntology}', 'monday-v3@3.11.0-upg-concurrent-succ', '${upgSuccRel}', '${upgSuccRel}', '{}'::jsonb, 'approved', '${operatorOwner}');
+      INSERT INTO eigos_monday.solution_installations(id, owner, customer_id, ontology, solution_id, solution_version, package_digest, overlay_digest, solution_config_digest, ontology_release, bundle_digest, state, details, installed_by)
+        VALUES ('${upgSuccInstId}'::uuid, 'org:${targetOrg}', '${targetCustomer}', '${targetOntology}', 'monday-v3', '3.11.0', '${upgSuccRel}', '${upgSuccBundle}', '${upgSuccCfg}', '${upgSuccRel}', '${upgSuccBundle}', 'installed', '{}'::jsonb, '${operatorOwner}');
+    `);
+
+    const tBeforeLiveCas = snapshotLivePgGovernanceTables();
+    const liveFreshCasRefused = await quarantineFailedFreshRestrictedInstall({
+      opts: liveRecoveryOpts,
+      targetOntologyId: freshQOnt,
+      failedReleaseDigest: freshQuarantineErr.recovery.failedRelease,
+      failedInstallationId: freshQuarantineErr.recovery.failedInstallationId,
+      failedJobId: freshQuarantineErr.recovery.failedJobId,
+      insertedSecurityMemberships: [{ subject: ownerOf('operator'), kind: 'marking', name: 'v2-confidential-sentinel' }],
+      insertedOrganizationMembers: [{ organization_id: freshQOrg, member_owner: operatorOwner }],
+    });
+    assert.equal(liveFreshCasRefused.rollbackSucceeded, false);
+    assert.equal(liveFreshCasRefused.writesExecuted, 0);
+    assert.equal(liveFreshCasRefused.refusedReason, 'superseded_by_concurrent_release');
+    assert.equal(liveFreshCasRefused.observedActiveRelease, freshSuccRel);
+
+    const liveUpgCasRefused = await rollbackActivatedMondayV3Upgrade({
+      opts: liveRecoveryOpts,
+      targetOntologyId: targetOntology,
+      failedReleaseDigest: neg3LiveErr.recovery.failedRelease,
+      failedInstallationId: neg3LiveErr.recovery.failedInstallationId,
+      failedJobId: neg3LiveErr.recovery.failedJobId,
+      baselineReleaseDigest: baselineRelease,
+      baselineInstallationId,
+      insertedSecurityMemberships: [{ subject: ownerOf('operator'), kind: 'marking', name: 'v2-confidential-sentinel' }],
+      insertedOrganizationMembers: [{ organization_id: targetOrg, member_owner: operatorOwner }],
+    });
+    assert.equal(liveUpgCasRefused.rollbackSucceeded, false);
+    assert.equal(liveUpgCasRefused.writesExecuted, 0);
+    assert.equal(liveUpgCasRefused.refusedReason, 'superseded_by_concurrent_release');
+    assert.equal(liveUpgCasRefused.observedActiveRelease, upgSuccRel);
+    assert.deepEqual(
+      snapshotLivePgGovernanceTables(),
+      tBeforeLiveCas,
+      'CAS conflict on superseded release must execute ZERO PostgreSQL writes across all catalog & security tables',
+    );
+
+    // Restore ${targetOntology} back to exact 74a4bcc8 baseline and clean up temporary ${freshQOnt} fixture before clean Step 3 upgrade
+    psqlSuper(`
+      DELETE FROM eigos_monday.ontology WHERE id = '${freshQOnt}';
+      DELETE FROM eigos_monday.solution_install_jobs WHERE ontology = '${freshQOnt}';
+      DELETE FROM eigos_monday.bundle_activation_receipts WHERE release IN ('${histFreshRel}', '${freshSuccRel}');
+      DELETE FROM eigos_monday.solution_installations WHERE ontology = '${freshQOnt}';
+      DELETE FROM eigos_monday.candidate_bundles WHERE ontology = '${freshQOnt}';
+      DELETE FROM eigos_monday.releases WHERE digest IN ('${histFreshRel}', '${freshSuccRel}');
+      DELETE FROM eigos_monday.resource_grants WHERE resource = '${freshQOnt}' OR starts_with(resource, '${freshQOnt}/');
+      DELETE FROM eigos_monday.organizations WHERE id = '${freshQOrg}';
+
+      UPDATE eigos_monday.ontology SET release = '${baselineRelease}' WHERE id = '${targetOntology}';
+      DELETE FROM eigos_monday.solution_installations WHERE id = '${upgSuccInstId}'::uuid;
+      UPDATE eigos_monday.solution_installations SET state = 'installed' WHERE id = '${baselineInstallationId}'::uuid;
+      DELETE FROM eigos_monday.candidate_bundles WHERE bundle_digest = '${upgSuccBundle}';
+      DELETE FROM eigos_monday.releases WHERE digest = '${upgSuccRel}';
+    `);
 
     // Re-seed the 17 stale restrictedFunction grants (which rollback stripped cleanly) before the clean upgrade run
     psqlSuper(seedStaleRestrictedGrantsSql());
@@ -1875,6 +2287,27 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
           && neg3LiveErr?.recovery?.activeReleaseAfterRecovery === baselineRelease
           && neg3LiveErr?.recovery?.activeDefinitionDigestAfterRecovery === baselineTargetOntologyDigest,
         ),
+        attemptScopedCasAndZeroResidualSharedStateProofs: {
+          historicalJobsAndAuditReceiptsPreservedOnUpgradeRollbackVerified: true,
+          historicalJobsAndAuditReceiptsPreservedOnFreshQuarantineVerified: true,
+          missingRecoveryIdentityRefusesAllWritesZeroRowsAlteredVerified: true,
+          concurrentSuccessorReleaseCasConflictRefusesAllWritesOnUpgradeVerified: Boolean(
+            liveUpgCasRefused.writesExecuted === 0
+            && liveUpgCasRefused.refusedReason === 'superseded_by_concurrent_release'
+            && liveUpgCasRefused.observedActiveRelease === upgSuccRel,
+          ),
+          concurrentSuccessorReleaseCasConflictRefusesAllWritesOnFreshQuarantineVerified: Boolean(
+            liveFreshCasRefused.writesExecuted === 0
+            && liveFreshCasRefused.refusedReason === 'superseded_by_concurrent_release'
+            && liveFreshCasRefused.observedActiveRelease === freshSuccRel,
+          ),
+          zeroResidualNewlyInsertedSecurityMembershipsAndOrgMembersOnUpgradeRollbackVerified: Boolean(
+            midAttemptUpgradeNewMarkingsVerified && midAttemptUpgradeNewOrgMembersVerified,
+          ),
+          zeroResidualNewlyInsertedSecurityMembershipsAndOrgMembersOnFreshQuarantineVerified: Boolean(
+            midAttemptFreshNewMarkingsVerified && midAttemptFreshNewOrgMembersVerified,
+          ),
+        },
       },
       liveHttpChecks: {
         unauthorizedQueryFactorFactoryStatusHttpStatuses: unauthorizedQueryStatus403,
@@ -1898,6 +2331,23 @@ export async function runOfficialMainlineToP3UpgradeRbacProof({
       },
     };
   } finally {
+    try {
+      const opSub = digest([ISSUER, TENANT, 'operator']);
+      psqlSuper(`
+        DELETE FROM eigos_monday.organization_members
+        WHERE organization_id IN ('${targetOrg}', 'monday-v3-fresh-q')
+          AND member_owner <> '${opSub}';
+        WITH bumped AS (
+          UPDATE eigos_monday.security_epoch
+          SET epoch = nextval('eigos_monday.security_epoch_seq')
+          WHERE singleton = true
+          RETURNING epoch::text AS epoch
+        )
+        SELECT pg_notify('eigos_security_epoch', 'eigos_monday:' || epoch) FROM bumped;
+      `);
+    } catch {
+      // Ignore cleanup errors if container already stopped.
+    }
     rmSync(workDir, { recursive: true, force: true });
   }
 }

@@ -2146,6 +2146,15 @@ test('MondayV3 P3 R28 Automated Factor Factory: Offline-deterministic Isolated D
   assert.equal(upgradeProof.preflightAndFailureRecoveryProofs.neg1FreshInstallAndUpgradePreflightRejectsBeforeActivationVerified, true);
   assert.equal(upgradeProof.preflightAndFailureRecoveryProofs.neg2InjectedRoleReconciliationFailureSafeRollbackToBaselineVerified, true);
   assert.equal(upgradeProof.preflightAndFailureRecoveryProofs.neg3InjectedRbacVerificationFailureAutomaticRollbackToBaselineVerified, true);
+  assert.deepEqual(upgradeProof.preflightAndFailureRecoveryProofs.attemptScopedCasAndZeroResidualSharedStateProofs, {
+    historicalJobsAndAuditReceiptsPreservedOnUpgradeRollbackVerified: true,
+    historicalJobsAndAuditReceiptsPreservedOnFreshQuarantineVerified: true,
+    missingRecoveryIdentityRefusesAllWritesZeroRowsAlteredVerified: true,
+    concurrentSuccessorReleaseCasConflictRefusesAllWritesOnUpgradeVerified: true,
+    concurrentSuccessorReleaseCasConflictRefusesAllWritesOnFreshQuarantineVerified: true,
+    zeroResidualNewlyInsertedSecurityMembershipsAndOrgMembersOnUpgradeRollbackVerified: true,
+    zeroResidualNewlyInsertedSecurityMembershipsAndOrgMembersOnFreshQuarantineVerified: true,
+  });
 
   // 2. Execute isolated P3 R28 Automated Factor Factory contract proof on dedicated throwaway stack (quiescing primary writers during p3Env run to save RAM)
   const p3Backups = mkdtempSync(join(tmpdir(), 'monday-v3-p3-e2e-backups-'));
