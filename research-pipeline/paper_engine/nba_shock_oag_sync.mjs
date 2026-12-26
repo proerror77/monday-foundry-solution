@@ -439,24 +439,27 @@ export async function syncShockTapeToMondayV3(opts = {}, { fetchImpl = fetch } =
     }
   }
 
-  await foundryPost(baseUrl, token, '/ontology/actions', {
-    action: 'RelateV3DomainRecords',
-    input: {
-      domain: 'Research',
-      objectTypes: ['Study', 'EvaluationReport'],
-      objectIds: [studyId, reportId],
-    },
-    requestId: `nba-shock-rel-${randomUUID().slice(0, 12)}`,
-    organization: org,
-    ontology,
-  }, fetchImpl);
+  for (const [objType, objId] of [['Study', studyId], ['EvaluationReport', reportId]]) {
+    await foundryPost(baseUrl, token, '/ontology/actions', {
+      action: 'RelateV3DomainRecords',
+      input: {
+        domain: 'Research',
+        objectTypes: [objType],
+        objectIds: [objId],
+      },
+      requestId: `nba-shock-rel-${objType.toLowerCase()}-${randomUUID().slice(0, 10)}`,
+      organization: org,
+      ontology,
+    }, fetchImpl);
+  }
 
-  const directiveAudit = await foundryPost(baseUrl, token, '/ontology/functions', {
+  const rawAudit = await foundryPost(baseUrl, token, '/ontology/functions', {
     function: 'InspectPredictionResearchDirectives',
     input: { scopeFilter: 'prediction' },
     organization: org,
     ontology,
   }, fetchImpl);
+  const directiveAudit = rawAudit?.result ?? rawAudit ?? {};
 
   return {
     ok: true,
