@@ -15,7 +15,9 @@ import { fileURLToPath } from 'node:url';
 import {
   HISTORICAL_FUNDING_LAKE_PROTECTED_WINDOWS,
   buildProtectedWindowBoundaryPayload,
+  parseQuoteAwareHistoricalSymbol,
   resolveDatasetBoundaryProjection,
+  resolveQuoteAwareHistoricalCoin,
 } from './protected-window-boundary.mjs';
 import { HISTORICAL_PROTECTED_WINDOWS } from './quarantine.mjs';
 
@@ -28,7 +30,7 @@ export const ALPHAPILOT_DATASET_FAMILY = 'monday.alphapilot_historical.v1';
 export const ALPHAPILOT_OFFICIAL_INDEX_URL = 'https://data.alphapilot.tech/index.json';
 export const ALPHAPILOT_OFFICIAL_DOCS_URL = 'https://www.alphapilot.tech/data';
 export const ALPHAPILOT_OFFICIAL_REPO_URL = 'https://github.com/AlphaPilotHQ/apilot';
-export const ALPHAPILOT_AUDITED_INDEX_SHA256 = '3ddc237347a5dc2c3e5188e085381ec12be78ff0d8f65fd8e2d8a3dd91278d9d';
+export const ALPHAPILOT_AUDITED_INDEX_SHA256 = '0912836549893eda340fb11f0c8eb43e08d5b39a3ed7ba23eea94a9693fea74f';
 export const ALPHAPILOT_AUDITED_CHANGELOG_REVISION = '2026-12-26';
 export const ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS = 86_400; // Non-downgradeable 24h (86,400s) purge isolation floor
 export const ALPHAPILOT_DEFAULT_PURGE_GAP_SECONDS = ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS;
@@ -547,6 +549,37 @@ export async function consumeHistoricalSeriesWithBackfill({
 
   if ((catalogResp.unsupportedVenueRejections ?? []).length > 0 || catalogResp.matchingCount === 0) {
     const rej = catalogResp.unsupportedVenueRejections?.[0];
+    if (!rej && symbol) {
+      const unscopedSymResp = await researchClient.call('QueryHistoricalDataSources', {
+        asOf,
+        sourceSlug: ALPHAPILOT_SOURCE_SLUG,
+        venue,
+        granularity,
+        seriesKind,
+        status: 'active',
+      });
+      const candidateSeries = unscopedSymResp?.sources?.[0]?.matchingSeries ?? [];
+      for (const s of candidateSeries) {
+        const verdict = parseQuoteAwareHistoricalSymbol(symbol, s?.quote ?? null, s?.symbols ?? null);
+        if (!verdict.ok && verdict.errorCode === 'symbol_quote_mismatch') {
+          return {
+            ok: false,
+            errorCode: 'symbol_quote_mismatch',
+            errorDetails: {
+              requestedSymbol: symbol,
+              explicitQuote: verdict.explicitQuote,
+              expectedQuote: verdict.expectedQuote,
+              seriesPath: s.seriesPath,
+            },
+            crossMarketSubstitutionAllowed: false,
+            httpRequestsSent: 0,
+            requestedUrls: [],
+            rawFileWritten: false,
+            catalogQuery: catalogResp,
+          };
+        }
+      }
+    }
     return {
       ok: false,
       errorCode: rej?.reason ?? 'no_matching_historical_data_source',
@@ -742,19 +775,105 @@ export async function consumeHistoricalSeriesWithBackfill({
       return { ...backfillRes, catalogQuery: catalogResp };
     }
 
-    // 4. Record governed backfill provenance receipt(s) into MondayV3 (idempotent: 0 revision drift on re-run!)
-    const effRecordedAt = recordedAt ?? new Date().toISOString();
+    // 4. Record governed backfill provenance receipt(s) into MondayV3 (idempotent: preserves existing receipt recordedAt on retry when all non-timestamp payload fields match!)
+    const existingReceiptsById = new Map();
+    if (typeof headProps?.backfillReceiptsJson === 'string' && headProps.backfillReceiptsJson.trim().length >= 2) {
+      try {
+        const parsedExisting = JSON.parse(headProps.backfillReceiptsJson);
+        if (Array.isArray(parsedExisting)) {
+          for (const r of parsedExisting) {
+            if (r && typeof r.receiptId === 'string' && r.receiptId.trim()) {
+              existingReceiptsById.set(r.receiptId.trim(), r);
+            }
+          }
+        }
+      } catch {
+        // Defer malformed stored receipt handling to MondayV3 guard fail-closed validation
+      }
+    }
+    const seriesByPath = new Map((catalogSource.matchingSeries ?? []).map((s) => [String(s?.seriesPath ?? '').trim(), s]));
+    const normalizeReceiptSubstantive = (r) => {
+      const sPath = String(r?.seriesPath ?? '').trim();
+      const sMeta = seriesByPath.get(sPath);
+      const rawConflicts = Array.isArray(r?.conflictTimestamps)
+        ? r.conflictTimestamps
+        : (typeof r?.conflictTimestampsJson === 'string' ? JSON.parse(r.conflictTimestampsJson) : []);
+      const rawRemaining = Array.isArray(r?.remainingGaps)
+        ? r.remainingGaps
+        : (typeof r?.remainingGapsJson === 'string' ? JSON.parse(r.remainingGapsJson) : []);
+      return {
+        receiptId: String(r?.receiptId ?? '').trim(),
+        seriesPath: sPath,
+        venue: String(r?.venue ?? '').trim().toLowerCase(),
+        symbol: resolveQuoteAwareHistoricalCoin(r?.symbol, sMeta?.quote ?? null, sMeta?.symbols ?? null)
+          || String(r?.symbol ?? '').trim().toUpperCase(),
+        granularity: String(r?.granularity ?? '').trim().toLowerCase(),
+        partitionPeriod: String(r?.partitionPeriod ?? '').trim(),
+        partitionStartUtc: new Date(Date.parse(r?.partitionStartUtc)).toISOString(),
+        partitionEndUtc: new Date(Date.parse(r?.partitionEndUtc)).toISOString(),
+        purgeGapSeconds: Number(r?.purgeGapSeconds ?? ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS),
+        sourceUri: String(r?.sourceUri ?? '').trim(),
+        partitionSha256: String(r?.partitionSha256 ?? ''),
+        indexSha256: String(r?.indexSha256 ?? ''),
+        changelogRevision: String(r?.changelogRevision ?? '').trim(),
+        gapStartUtc: new Date(Date.parse(r?.gapStartUtc)).toISOString(),
+        gapEndUtc: new Date(Date.parse(r?.gapEndUtc)).toISOString(),
+        filledSlotCount: Number(r?.filledSlotCount),
+        conflictCount: Number(r?.conflictCount),
+        preservedAuthoritativeCount: Number(r?.preservedAuthoritativeCount),
+        quarantinedAnomalyCount: Number(r?.quarantinedAnomalyCount),
+        conflictTimestamps: rawConflicts.map((ts) => new Date(Date.parse(ts)).toISOString()),
+        remainingGaps: rawRemaining.map((rg) => ({
+          startUtc: new Date(Date.parse(rg?.startUtc)).toISOString(),
+          endUtc: new Date(Date.parse(rg?.endUtc)).toISOString(),
+          missingSlots: Number(rg?.missingSlots),
+        })),
+        stagedOutputSha256: String(r?.stagedOutputSha256 ?? ''),
+        simulatedGap: Boolean(r?.simulatedGap),
+      };
+    };
+
+    const explicitCallerRecordedAt = recordedAt !== null && recordedAt !== undefined
+      ? new Date(Date.parse(recordedAt)).toISOString()
+      : null;
+    const defaultBatchRecordedAt = explicitCallerRecordedAt ?? new Date().toISOString();
     const recordedReceipts = [];
+    const appliedRecordedTimestamps = [];
     for (const rcptInput of backfillRes.ontologyReceiptInputs ?? []) {
+      const rcptIdNorm = String(rcptInput?.receiptId ?? '').trim();
+      const existingRcpt = existingReceiptsById.get(rcptIdNorm);
+      let rcptRecordedAt = defaultBatchRecordedAt;
+      if (
+        existingRcpt
+        && typeof existingRcpt.recordedAt === 'string'
+        && (explicitCallerRecordedAt === null || explicitCallerRecordedAt === existingRcpt.recordedAt)
+      ) {
+        let substantiveMatches = false;
+        try {
+          substantiveMatches = JSON.stringify(normalizeReceiptSubstantive(rcptInput))
+            === JSON.stringify(normalizeReceiptSubstantive(existingRcpt));
+        } catch {
+          substantiveMatches = false;
+        }
+        if (substantiveMatches) {
+          rcptRecordedAt = existingRcpt.recordedAt;
+        }
+      }
       await researchClient.apply('RecordHistoricalBackfillReceipt', {
         ...rcptInput,
-        recordedAt: effRecordedAt,
+        recordedAt: rcptRecordedAt,
       });
       recordedReceipts.push(rcptInput.receiptId);
+      appliedRecordedTimestamps.push(rcptRecordedAt);
     }
 
     // 5. Read back updated HistoricalDataSource object & catalog query from MondayV3
-    const readbackAsOf = Date.parse(effRecordedAt) > Date.parse(asOf) ? effRecordedAt : asOf;
+    const maxRecordedMs = Math.max(
+      Date.parse(asOf),
+      Date.parse(defaultBatchRecordedAt),
+      ...appliedRecordedTimestamps.map((ts) => Date.parse(ts)).filter(Number.isFinite),
+    );
+    const readbackAsOf = new Date(maxRecordedMs).toISOString();
     const [sourceQueryAfter, catalogAfter] = await Promise.all([
       researchClient.query({ type: 'HistoricalDataSource', where: { sourceId: catalogSource.sourceId }, limit: 1 }),
       researchClient.call('QueryHistoricalDataSources', {

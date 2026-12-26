@@ -1,5 +1,8 @@
 node_modules/
 .local/
+.venv/
+__pycache__/
+*.pyc
 *.log
 evidence/local/
 solution-next/

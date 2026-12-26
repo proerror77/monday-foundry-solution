@@ -28,6 +28,7 @@ from alphapilot_backfill import (
     compute_partition_time_bounds,
     default_https_fetcher,
     detect_gaps,
+    normalize_symbol_to_coin,
     run_on_demand_backfill,
     sha256_hex_bytes,
     sha256_hex_str,
@@ -1072,6 +1073,370 @@ class TestAlphaPilotBackfill(unittest.TestCase):
         self.assertEqual(res_ok["httpRequestsSent"], 1)
         self.assertEqual(res_ok["filledSlotCount"], 1)
         self.assertEqual(res_ok["conflictCount"], 0)
+
+    def test_pr157_thread2_clip_remaining_gaps_cross_month_and_cross_year(self) -> None:
+        """PR #157 Thread 2 (5061562846): When an unresolved gap crosses a month or year boundary,
+        each partition receipt clips remainingGaps to its own [gapStartUtc, gapEndUtc] and recomputes missingSlots."""
+        # 1. Cross-month 1h unresolved gap: 2026-06-30T23:00Z .. 2026-07-01T01:00Z (2 missing 1h slots: 1 in June, 1 in July)
+        empty_june = build_parquet_bytes([
+            {
+                "datetime": dt.datetime(2026, 6, 30, 22, 0, 0),
+                "coin": "BTC",
+                "open": 58000.0,
+                "high": 58100.0,
+                "low": 57900.0,
+                "close": 58050.0,
+                "volume": 100.0,
+                "trade_count": 50,
+                "vwap": 58025.0,
+                "taker_buy_volume": 45.0,
+            }
+        ])
+        empty_july = build_parquet_bytes([
+            {
+                "datetime": dt.datetime(2026, 7, 1, 1, 0, 0),
+                "coin": "BTC",
+                "open": 58100.0,
+                "high": 58200.0,
+                "low": 58000.0,
+                "close": 58150.0,
+                "volume": 110.0,
+                "trade_count": 55,
+                "vwap": 58125.0,
+                "taker_buy_volume": 50.0,
+            }
+        ])
+        res_month = run_on_demand_backfill(
+            authoritative_rows=[
+                {"timestampUtc": "2026-06-30T22:00:00.000Z", "coin": "BTC", "open": 58000.0, "high": 58100.0, "low": 57900.0, "close": 58050.0, "volume": 100.0},
+                {"timestampUtc": "2026-07-01T01:00:00.000Z", "coin": "BTC", "open": 58100.0, "high": 58200.0, "low": 58000.0, "close": 58150.0, "volume": 110.0},
+            ],
+            catalog_source=self.catalog,
+            boundary_projection=self.boundary,
+            venue="binance",
+            symbol="BTCUSDT",
+            granularity="1h",
+            range_start_utc="2026-06-30T22:00:00.000Z",
+            range_end_utc="2026-07-01T02:00:00.000Z",
+            staging_dir=self.staging_dir / "thread2_cross_month",
+            http_fetcher=lambda u: empty_june if u.endswith("2026-06.parquet") else empty_july,
+            now_ms=self.now_ms,
+        )
+        self.assertTrue(res_month["ok"])
+        self.assertEqual(len(res_month["ontologyReceiptInputs"]), 2)
+        rcpt_june, rcpt_july = res_month["ontologyReceiptInputs"]
+        self.assertEqual(rcpt_june["partitionPeriod"], "2026-06")
+        self.assertEqual(rcpt_june["gapStartUtc"], "2026-06-30T23:00:00.000Z")
+        self.assertEqual(rcpt_june["gapEndUtc"], "2026-07-01T00:00:00.000Z")
+        self.assertEqual(
+            json.loads(rcpt_june["remainingGapsJson"]),
+            [{"startUtc": "2026-06-30T23:00:00.000Z", "endUtc": "2026-07-01T00:00:00.000Z", "missingSlots": 1}],
+        )
+        self.assertEqual(rcpt_july["partitionPeriod"], "2026-07")
+        self.assertEqual(rcpt_july["gapStartUtc"], "2026-07-01T00:00:00.000Z")
+        self.assertEqual(rcpt_july["gapEndUtc"], "2026-07-01T01:00:00.000Z")
+        self.assertEqual(
+            json.loads(rcpt_july["remainingGapsJson"]),
+            [{"startUtc": "2026-07-01T00:00:00.000Z", "endUtc": "2026-07-01T01:00:00.000Z", "missingSlots": 1}],
+        )
+
+        # 2. Cross-year 1d unresolved gap: 2024-12-30 .. 2025-01-02 across yearly partitions 2024 and 2025 (2 slots in 2024, 1 slot in 2025)
+        yearly_catalog = json.loads(json.dumps(self.catalog))
+        yearly_catalog["supportedGranularities"] = ["1h", "1d"]
+        yearly_catalog["matchingSeries"].append({
+            "seriesPath": "kline/1d/binance-yearly",
+            "seriesKind": "kline",
+            "venue": "binance",
+            "quote": "USDT",
+            "granularity": "1d",
+            "partitionUnit": "year",
+            "periods": ["2024", "2025"],
+            "urlTemplate": "https://data.alphapilot.tech/kline/1d/binance-yearly/{period}.parquet",
+            "columns": ["datetime", "coin", "open", "high", "low", "close", "volume", "trade_count", "vwap", "taker_buy_volume"],
+            "symbols": ["BTC", "ETH"],
+        })
+        p_2024 = build_parquet_bytes([
+            {
+                "datetime": dt.datetime(2024, 12, 29, 0, 0, 0),
+                "coin": "BTC",
+                "open": 95000.0,
+                "high": 95500.0,
+                "low": 94500.0,
+                "close": 95100.0,
+                "volume": 200.0,
+                "trade_count": 100,
+                "vwap": 95050.0,
+                "taker_buy_volume": 90.0,
+            }
+        ])
+        p_2025 = build_parquet_bytes([
+            {
+                "datetime": dt.datetime(2025, 1, 2, 0, 0, 0),
+                "coin": "BTC",
+                "open": 96000.0,
+                "high": 96500.0,
+                "low": 95500.0,
+                "close": 96200.0,
+                "volume": 210.0,
+                "trade_count": 105,
+                "vwap": 96100.0,
+                "taker_buy_volume": 95.0,
+            }
+        ])
+        res_year = run_on_demand_backfill(
+            authoritative_rows=[
+                {"timestampUtc": "2024-12-29T00:00:00.000Z", "coin": "BTC", "open": 95000.0, "high": 95500.0, "low": 94500.0, "close": 95100.0, "volume": 200.0},
+                {"timestampUtc": "2025-01-02T00:00:00.000Z", "coin": "BTC", "open": 96000.0, "high": 96500.0, "low": 95500.0, "close": 96200.0, "volume": 210.0},
+            ],
+            catalog_source=yearly_catalog,
+            boundary_projection=self.boundary,
+            venue="binance",
+            symbol="BTCUSDT",
+            granularity="1d",
+            range_start_utc="2024-12-29T00:00:00.000Z",
+            range_end_utc="2025-01-03T00:00:00.000Z",
+            staging_dir=self.staging_dir / "thread2_cross_year",
+            http_fetcher=lambda u: p_2024 if u.endswith("2024.parquet") else p_2025,
+            now_ms=self.now_ms,
+        )
+        self.assertTrue(res_year["ok"])
+        self.assertEqual(len(res_year["ontologyReceiptInputs"]), 2)
+        rcpt_2024, rcpt_2025 = res_year["ontologyReceiptInputs"]
+        self.assertEqual(rcpt_2024["partitionPeriod"], "2024")
+        self.assertEqual(rcpt_2024["gapStartUtc"], "2024-12-30T00:00:00.000Z")
+        self.assertEqual(rcpt_2024["gapEndUtc"], "2025-01-01T00:00:00.000Z")
+        self.assertEqual(
+            json.loads(rcpt_2024["remainingGapsJson"]),
+            [{"startUtc": "2024-12-30T00:00:00.000Z", "endUtc": "2025-01-01T00:00:00.000Z", "missingSlots": 2}],
+        )
+        self.assertEqual(rcpt_2025["partitionPeriod"], "2025")
+        self.assertEqual(rcpt_2025["gapStartUtc"], "2025-01-01T00:00:00.000Z")
+        self.assertEqual(rcpt_2025["gapEndUtc"], "2025-01-02T00:00:00.000Z")
+        self.assertEqual(
+            json.loads(rcpt_2025["remainingGapsJson"]),
+            [{"startUtc": "2025-01-01T00:00:00.000Z", "endUtc": "2025-01-02T00:00:00.000Z", "missingSlots": 1}],
+        )
+
+    def test_pr157_thread4_reject_explicit_quote_mismatch_with_zero_http(self) -> None:
+        """PR #157 Thread 4 (5061562855): Explicit quote mismatching series.quote fails closed with
+        symbol_quote_mismatch and 0 HTTP requests, even when base coin is in exhaustive symbols list."""
+        quote_catalog = json.loads(json.dumps(self.catalog))
+        quote_catalog["supportedVenues"] = ["binance", "hyperliquid"]
+        quote_catalog["matchingSeries"][0]["symbols"] = ["BTC", "ETH", "1000PEPE", "USDC", "FDUSD"]
+        quote_catalog["matchingSeries"].append({
+            "seriesPath": "kline/1h/hyperliquid",
+            "seriesKind": "kline",
+            "venue": "hyperliquid",
+            "quote": "USDC",
+            "granularity": "1h",
+            "partitionUnit": "month",
+            "periods": ["2026-06", "2026-07"],
+            "urlTemplate": "https://data.alphapilot.tech/kline/1h/hyperliquid/{period}.parquet",
+            "columns": ["datetime", "coin", "open", "high", "low", "close", "volume", "trade_count"],
+            "symbols": ["BTC", "ETH", "FEUSD", "USDC", "USDE"],
+        })
+
+        http_hits = 0
+
+        def never_called_fetcher(_u: str) -> bytes:
+            nonlocal http_hits
+            http_hits += 1
+            return b""
+
+        for bad_bin_sym in ("BTC/USDC", "BTC-USDC-PERP", "BTC_USDC", "BTC:USDC", "BTCUSDC", "BTC-USD-PERP", "BTCUSD"):
+            res = run_on_demand_backfill(
+                authoritative_rows=[],
+                catalog_source=quote_catalog,
+                boundary_projection=self.boundary,
+                venue="binance",
+                symbol=bad_bin_sym,
+                granularity="1h",
+                range_start_utc="2026-07-10T00:00:00.000Z",
+                range_end_utc="2026-07-10T02:00:00.000Z",
+                staging_dir=self.staging_dir / "thread4_bad_bin",
+                http_fetcher=never_called_fetcher,
+                now_ms=self.now_ms,
+            )
+            self.assertFalse(res["ok"], f"{bad_bin_sym} must be rejected against Binance USDT")
+            self.assertEqual(res["errorCode"], "symbol_quote_mismatch")
+            self.assertEqual(res["httpRequestsSent"], 0)
+
+        for bad_hl_sym in ("BTC/USDT", "BTCUSDT", "BTC-USDT-PERP", "FEUSD/USDT"):
+            res = run_on_demand_backfill(
+                authoritative_rows=[],
+                catalog_source=quote_catalog,
+                boundary_projection=self.boundary,
+                venue="hyperliquid",
+                symbol=bad_hl_sym,
+                granularity="1h",
+                range_start_utc="2026-07-10T00:00:00.000Z",
+                range_end_utc="2026-07-10T02:00:00.000Z",
+                staging_dir=self.staging_dir / "thread4_bad_hl",
+                http_fetcher=never_called_fetcher,
+                now_ms=self.now_ms,
+            )
+            self.assertFalse(res["ok"], f"{bad_hl_sym} must be rejected against Hyperliquid USDC")
+            self.assertEqual(res["errorCode"], "symbol_quote_mismatch")
+            self.assertEqual(res["httpRequestsSent"], 0)
+
+        self.assertEqual(http_hits, 0)
+
+        # Positive controls on normalize_symbol_to_coin
+        for good_bin in ("BTC", "BTCUSDT", "BTC/USDT", "BTC-USDT-PERP"):
+            self.assertEqual(normalize_symbol_to_coin(good_bin, "USDT", ["BTC", "ETH", "USDC"]), "BTC")
+        for good_hl in ("BTC", "BTCUSDC", "BTC/USDC", "BTC-USDC-PERP"):
+            self.assertEqual(normalize_symbol_to_coin(good_hl, "USDC", ["BTC", "FEUSD", "USDC"]), "BTC")
+        for good_feusd in ("FEUSD", "FEUSD/USDC"):
+            self.assertEqual(normalize_symbol_to_coin(good_feusd, "USDC", ["BTC", "FEUSD", "USDC"]), "FEUSD")
+
+    def test_pr157_thread6_all_declared_measures_conflict_detection_kline_funding_oi(self) -> None:
+        """PR #157 Thread 6 (5061562858): Conflict detection compares ALL declared market measures
+        (vwap, trade_count, taker_buy_volume, funding premium, and OI open_interest/ratios) and preserves authoritative rows."""
+        # 1. kline/1h/binance: discrepancy ONLY in vwap (t0), ONLY in trade_count (t1), ONLY in taker_buy_volume (t2), plus gap at t3
+        kline_bytes = build_parquet_bytes([
+            {"datetime": dt.datetime(2026, 7, 10, 0, 0, 0), "coin": "BTC", "open": 58000.0, "high": 58100.0, "low": 57900.0, "close": 58050.0, "volume": 100.0, "trade_count": 50, "vwap": 58099.5, "taker_buy_volume": 45.0},
+            {"datetime": dt.datetime(2026, 7, 10, 1, 0, 0), "coin": "BTC", "open": 58050.0, "high": 58150.0, "low": 57950.0, "close": 58100.0, "volume": 120.0, "trade_count": 999, "vwap": 58075.0, "taker_buy_volume": 60.0},
+            {"datetime": dt.datetime(2026, 7, 10, 2, 0, 0), "coin": "BTC", "open": 58100.0, "high": 58200.0, "low": 58000.0, "close": 58150.0, "volume": 140.0, "trade_count": 70, "vwap": 58125.0, "taker_buy_volume": 12.5},
+            {"datetime": dt.datetime(2026, 7, 10, 3, 0, 0), "coin": "BTC", "open": 58150.0, "high": 58250.0, "low": 58050.0, "close": 58200.0, "volume": 150.0, "trade_count": 80, "vwap": 58175.0, "taker_buy_volume": 75.0},
+        ])
+        auth_kline = [
+            {"timestampUtc": "2026-07-10T00:00:00.000Z", "coin": "BTC", "open": 58000.0, "high": 58100.0, "low": 57900.0, "close": 58050.0, "volume": 100.0, "trade_count": 50, "vwap": 58025.0, "taker_buy_volume": 45.0},
+            {"timestampUtc": "2026-07-10T01:00:00.000Z", "coin": "BTC", "open": 58050.0, "high": 58150.0, "low": 57950.0, "close": 58100.0, "volume": 120.0, "trade_count": 60, "vwap": 58075.0, "taker_buy_volume": 60.0},
+            {"timestampUtc": "2026-07-10T02:00:00.000Z", "coin": "BTC", "open": 58100.0, "high": 58200.0, "low": 58000.0, "close": 58150.0, "volume": 140.0, "trade_count": 70, "vwap": 58125.0, "taker_buy_volume": 88.0},
+        ]
+        res_kline = run_on_demand_backfill(
+            authoritative_rows=auth_kline,
+            catalog_source=self.catalog,
+            boundary_projection=self.boundary,
+            venue="binance",
+            symbol="BTCUSDT",
+            granularity="1h",
+            range_start_utc="2026-07-10T00:00:00.000Z",
+            range_end_utc="2026-07-10T04:00:00.000Z",
+            staging_dir=self.staging_dir / "thread6_kline",
+            http_fetcher=lambda _u: kline_bytes,
+            now_ms=self.now_ms,
+        )
+        self.assertTrue(res_kline["ok"])
+        self.assertEqual(res_kline["filledSlotCount"], 1)
+        self.assertEqual(res_kline["conflictCount"], 3)
+        self.assertEqual(res_kline["preservedAuthoritativeCount"], 3)
+        diff_fields = [list(c["fieldDiffs"].keys()) for c in res_kline["conflictsPreservedAuthoritative"]]
+        self.assertEqual(diff_fields, [["vwap"], ["trade_count"], ["taker_buy_volume"]])
+        self.assertEqual(res_kline["mergedRows"][0]["vwap"], 58025.0)
+        self.assertEqual(res_kline["mergedRows"][1]["trade_count"], 60)
+        self.assertEqual(res_kline["mergedRows"][2]["taker_buy_volume"], 88.0)
+
+        # 2. funding/1h/hyperliquid: discrepancy ONLY in premium
+        hl_fund_catalog = json.loads(json.dumps(self.catalog))
+        hl_fund_catalog["supportedVenues"] = ["binance", "hyperliquid", "crypto"]
+        hl_fund_catalog["matchingSeries"].append({
+            "seriesPath": "funding/1h/hyperliquid",
+            "seriesKind": "funding",
+            "venue": "hyperliquid",
+            "quote": "USDC",
+            "granularity": "1h",
+            "settlementIntervalHours": 1,
+            "partitionUnit": "month",
+            "periods": ["2026-07"],
+            "urlTemplate": "https://data.alphapilot.tech/funding/1h/hyperliquid/{period}.parquet",
+            "columns": ["datetime", "coin", "funding_rate", "premium"],
+            "symbols": ["BTC", "ETH"],
+        })
+        hl_f_schema = pa.schema([
+            ("datetime", pa.timestamp("us")),
+            ("coin", pa.large_string()),
+            ("funding_rate", pa.float64()),
+            ("premium", pa.float64()),
+        ])
+        hl_f_buf = io.BytesIO()
+        pq.write_table(pa.Table.from_pylist([
+            {"datetime": dt.datetime(2026, 7, 10, 0, 0, 0), "coin": "BTC", "funding_rate": 0.0001, "premium": 0.00095},
+            {"datetime": dt.datetime(2026, 7, 10, 1, 0, 0), "coin": "BTC", "funding_rate": 0.00012, "premium": 0.00020},
+        ], schema=hl_f_schema), hl_f_buf)
+        res_hl_fund = run_on_demand_backfill(
+            authoritative_rows=[
+                {"timestampUtc": "2026-07-10T00:00:00.000Z", "coin": "BTC", "funding_rate": 0.0001, "premium": 0.00015},
+            ],
+            catalog_source=hl_fund_catalog,
+            boundary_projection=self.boundary,
+            venue="hyperliquid",
+            symbol="BTCUSDC",
+            granularity="1h",
+            series_kind="funding",
+            range_start_utc="2026-07-10T00:00:00.000Z",
+            range_end_utc="2026-07-10T02:00:00.000Z",
+            staging_dir=self.staging_dir / "thread6_hl_funding",
+            http_fetcher=lambda _u: hl_f_buf.getvalue(),
+            now_ms=self.now_ms,
+        )
+        self.assertTrue(res_hl_fund["ok"])
+        self.assertEqual(res_hl_fund["conflictCount"], 1)
+        self.assertEqual(res_hl_fund["preservedAuthoritativeCount"], 1)
+        self.assertEqual(list(res_hl_fund["conflictsPreservedAuthoritative"][0]["fieldDiffs"].keys()), ["premium"])
+        self.assertEqual(res_hl_fund["mergedRows"][0]["premium"], 0.00015)
+
+        # 3. oi/1h/crypto: discrepancies in open_interest, top_account_ratio, top_position_ratio, and account_ratio
+        hl_fund_catalog["matchingSeries"].append({
+            "seriesPath": "oi/1h/crypto",
+            "seriesKind": "oi",
+            "venue": "crypto",
+            "quote": "USD",
+            "granularity": "1h",
+            "partitionUnit": "month",
+            "periods": ["2026-07"],
+            "urlTemplate": "https://data.alphapilot.tech/oi/1h/crypto/{period}.parquet",
+            "columns": ["datetime", "coin", "open_interest", "top_account_ratio", "top_position_ratio", "account_ratio"],
+            "symbols": ["BTC", "ETH"],
+        })
+        oi_schema = pa.schema([
+            ("datetime", pa.timestamp("us")),
+            ("coin", pa.large_string()),
+            ("open_interest", pa.float64()),
+            ("top_account_ratio", pa.float64()),
+            ("top_position_ratio", pa.float64()),
+            ("account_ratio", pa.float64()),
+        ])
+        oi_buf = io.BytesIO()
+        pq.write_table(pa.Table.from_pylist([
+            {"datetime": dt.datetime(2026, 7, 10, 0, 0, 0), "coin": "BTC", "open_interest": 999999.0, "top_account_ratio": 1.1, "top_position_ratio": 1.2, "account_ratio": 0.9},
+            {"datetime": dt.datetime(2026, 7, 10, 1, 0, 0), "coin": "BTC", "open_interest": 500000.0, "top_account_ratio": 1.9, "top_position_ratio": 1.2, "account_ratio": 0.9},
+            {"datetime": dt.datetime(2026, 7, 10, 2, 0, 0), "coin": "BTC", "open_interest": 500000.0, "top_account_ratio": 1.1, "top_position_ratio": 2.4, "account_ratio": 0.9},
+            {"datetime": dt.datetime(2026, 7, 10, 3, 0, 0), "coin": "BTC", "open_interest": 500000.0, "top_account_ratio": 1.1, "top_position_ratio": 1.2, "account_ratio": 0.55},
+            {"datetime": dt.datetime(2026, 7, 10, 4, 0, 0), "coin": "BTC", "open_interest": 510000.0, "top_account_ratio": 1.15, "top_position_ratio": 1.25, "account_ratio": 0.95},
+        ], schema=oi_schema), oi_buf)
+        res_oi = run_on_demand_backfill(
+            authoritative_rows=[
+                {"timestampUtc": "2026-07-10T00:00:00.000Z", "coin": "BTC", "open_interest": 500000.0, "top_account_ratio": 1.1, "top_position_ratio": 1.2, "account_ratio": 0.9},
+                {"timestampUtc": "2026-07-10T01:00:00.000Z", "coin": "BTC", "open_interest": 500000.0, "top_account_ratio": 1.1, "top_position_ratio": 1.2, "account_ratio": 0.9},
+                {"timestampUtc": "2026-07-10T02:00:00.000Z", "coin": "BTC", "open_interest": 500000.0, "top_account_ratio": 1.1, "top_position_ratio": 1.2, "account_ratio": 0.9},
+                {"timestampUtc": "2026-07-10T03:00:00.000Z", "coin": "BTC", "open_interest": 500000.0, "top_account_ratio": 1.1, "top_position_ratio": 1.2, "account_ratio": 0.9},
+            ],
+            catalog_source=hl_fund_catalog,
+            boundary_projection=self.boundary,
+            venue="crypto",
+            symbol="BTCUSD",
+            granularity="1h",
+            series_kind="oi",
+            range_start_utc="2026-07-10T00:00:00.000Z",
+            range_end_utc="2026-07-10T05:00:00.000Z",
+            staging_dir=self.staging_dir / "thread6_oi",
+            http_fetcher=lambda _u: oi_buf.getvalue(),
+            now_ms=self.now_ms,
+        )
+        self.assertTrue(res_oi["ok"])
+        self.assertEqual(res_oi["filledSlotCount"], 1)
+        self.assertEqual(res_oi["conflictCount"], 4)
+        self.assertEqual(res_oi["preservedAuthoritativeCount"], 4)
+        oi_diff_fields = [list(c["fieldDiffs"].keys()) for c in res_oi["conflictsPreservedAuthoritative"]]
+        self.assertEqual(
+            oi_diff_fields,
+            [["open_interest"], ["top_account_ratio"], ["top_position_ratio"], ["account_ratio"]],
+        )
+        self.assertEqual(res_oi["mergedRows"][0]["open_interest"], 500000.0)
+        self.assertEqual(res_oi["mergedRows"][1]["top_account_ratio"], 1.1)
+        self.assertEqual(res_oi["mergedRows"][2]["top_position_ratio"], 1.2)
+        self.assertEqual(res_oi["mergedRows"][3]["account_ratio"], 0.9)
 
 
 if __name__ == "__main__":

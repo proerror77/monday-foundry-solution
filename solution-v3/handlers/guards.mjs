@@ -22,6 +22,8 @@ import {
   canonicalJsonBoundary,
   collectVerifiedBoundaryRestrictedDigests,
   resolveDatasetBoundaryProjection,
+  resolveHistoricalCatalogSnapshotByDigest,
+  resolveQuoteAwareHistoricalCoin,
   sha256HexBoundary,
   textReferencesRestrictedDigest,
   validateProtectedWindowBoundaryRecord,
@@ -81,8 +83,6 @@ const ALLOWED_KNOWN_ISSUE_KEYS_GUARD = new Set([
 ]);
 const ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS = 86400;
 const MAX_BACKFILL_RECEIPTS_GUARD = 64;
-const MAX_CATALOG_HISTORY_SNAPSHOTS_GUARD = 32;
-const MAX_CATALOG_HISTORY_JSON_CHARS_GUARD = 1048576;
 
 function validateBoundedMetadataTreeGuard(node, depth = 0, maxDepth = 4) {
   if (depth > maxDepth) return false;
@@ -105,28 +105,7 @@ function validateBoundedMetadataTreeGuard(node, depth = 0, maxDepth = 4) {
 }
 
 function normalizeHistSymbolCoinGuard(rawSymbol, quoteAsset, declaredSymbols = null) {
-  const raw = String(rawSymbol ?? '').trim().toUpperCase();
-  if (!raw) return '';
-  const declaredSet = Array.isArray(declaredSymbols) && declaredSymbols.length > 0
-    ? new Set(declaredSymbols.map((x) => String(x).trim().toUpperCase()).filter(Boolean))
-    : null;
-  if (declaredSet && declaredSet.has(raw)) return raw;
-  const cleaned = raw.replace(/[-_/](?:PERP|PERPETUAL|SWAP)$/, '');
-  if (declaredSet && declaredSet.has(cleaned)) return cleaned;
-  const sepParts = cleaned.split(/[-_/]+/).filter(Boolean);
-  const effQuotes = (typeof quoteAsset === 'string' && quoteAsset.trim())
-    ? [quoteAsset.trim().toUpperCase()]
-    : ['USDT', 'USDC', 'USD'];
-  if (sepParts.length >= 2) {
-    if (declaredSet && declaredSet.has(sepParts[0])) return sepParts[0];
-    if (effQuotes.includes(sepParts.at(-1)) || !quoteAsset) return sepParts[0];
-  }
-  for (const q of effQuotes) {
-    if (q && cleaned.endsWith(q) && cleaned.length > q.length) {
-      return cleaned.slice(0, -q.length);
-    }
-  }
-  return cleaned;
+  return resolveQuoteAwareHistoricalCoin(rawSymbol, quoteAsset, declaredSymbols);
 }
 
 function buildHistCatalogComparableGuard(sourceId, p, effCreatedAt) {
@@ -1244,21 +1223,6 @@ export function createGuards({ machineryTransitions = {} } = {}) {
             === sha256HexBoundary(canonicalJsonBoundary(nextComparable));
           if (!isExactReplay) {
             if (knownMs <= prevKnownMs) return false;
-            let prevHist = [];
-            if (typeof ep.catalogHistoryJson === 'string' && ep.catalogHistoryJson.trim().length >= 2) {
-              try {
-                prevHist = JSON.parse(ep.catalogHistoryJson);
-              } catch {
-                return false;
-              }
-              if (!Array.isArray(prevHist)) return false;
-            } else {
-              prevHist = [prevComparable];
-            }
-            if (prevHist.length >= MAX_CATALOG_HISTORY_SNAPSHOTS_GUARD) return false;
-            const projectedLen = (typeof ep.catalogHistoryJson === 'string' ? ep.catalogHistoryJson.length : 0)
-              + canonicalJsonBoundary(nextComparable).length + 16;
-            if (projectedLen > MAX_CATALOG_HISTORY_JSON_CHARS_GUARD) return false;
           }
         }
       }
@@ -1341,35 +1305,10 @@ export function createGuards({ machineryTransitions = {} } = {}) {
         return false;
       }
 
-      // Resolve the verified catalog snapshot governing `indexSha256`:
-      // - If `catalogHistoryJson` is present, parse it fail-closed, locate all snapshots with `snap.indexSha256 === indexSha256`
-      //   (falling back to HEAD `sp` if `indexSha256 === sp.indexSha256`), pick the latest snapshot for that digest,
-      //   and require its status === 'active' (so a quarantined or forged digest is always rejected 409!).
-      let matchedSnap = null;
-      if (typeof sp.catalogHistoryJson === 'string' && sp.catalogHistoryJson.trim().length >= 2) {
-        let parsedHist;
-        try {
-          parsedHist = JSON.parse(sp.catalogHistoryJson);
-        } catch {
-          return false;
-        }
-        if (!Array.isArray(parsedHist) || parsedHist.length === 0) return false;
-        let bestKnownMs = Number.NEGATIVE_INFINITY;
-        for (const snap of parsedHist) {
-          if (!snap || typeof snap !== 'object') return false;
-          const sKnownMs = Date.parse(snap.knownAt ?? '');
-          if (!Number.isFinite(sKnownMs)) return false;
-          if (snap.indexSha256 === indexSha256 && sKnownMs >= bestKnownMs) {
-            bestKnownMs = sKnownMs;
-            matchedSnap = snap;
-          }
-        }
-        if (!matchedSnap && sp.indexSha256 === indexSha256) {
-          matchedSnap = sp;
-        }
-      } else if (sp.indexSha256 === indexSha256) {
-        matchedSnap = sp;
-      }
+      // Resolve the verified catalog snapshot governing `indexSha256` from Foundry engine bi-temporal history:
+      // - Matches HEAD `sp` directly, or walks engine-managed historical snapshots (`objects.read(source, { validAt })`)
+      //   from newest to oldest to locate the latest revision for `indexSha256`, requiring `matchedSnap.status === 'active'`.
+      const matchedSnap = await resolveHistoricalCatalogSnapshotByDigest(objects, source, sp, indexSha256);
       if (!matchedSnap || matchedSnap.status !== 'active') return false;
 
       const snapSupportedVenues = new Set((matchedSnap.supportedVenues ?? []).map((v) => String(v).trim().toLowerCase()));

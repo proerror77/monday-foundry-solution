@@ -148,6 +148,19 @@ def assert_temp_staging_dir_outside_repo(staging_dir: Path) -> Path:
     return resolved
 
 
+_CONCAT_QUOTE_SUFFIXES: Tuple[str, ...] = (
+    "FDUSD", "PYUSD", "USDT", "USDC", "BUSD", "TUSD", "USDP", "USDE", "EURC", "DAI", "USD",
+)
+_STANDALONE_USD_COINS = frozenset({
+    "USDT", "USDC", "FDUSD", "FEUSD", "PYUSD", "BUSD", "TUSD", "USDP", "USDE", "DAI", "USD",
+    "SUSD", "LUSD", "GUSD", "FRAX", "CRVUSD", "AUSD", "USDD", "USD0", "USD1", "USDY",
+})
+_NON_MEASURE_BAR_KEYS = frozenset({
+    "datetime", "timestampUtc", "coin", "symbol", "venue", "granularity",
+    "seriesKind", "seriesPath", "provenance", "sourceUri", "partitionSha256",
+})
+
+
 def normalize_symbol_to_coin(
     symbol: str,
     quote: Optional[str] = None,
@@ -156,26 +169,61 @@ def normalize_symbol_to_coin(
     raw = str(symbol or "").strip().upper()
     if not raw:
         raise BackfillGateError("invalid_symbol", "Symbol must be non-empty")
+    series_quote = str(quote).strip().upper() if (quote and str(quote).strip()) else None
     declared_set = {str(x).strip().upper() for x in (declared_symbols or []) if str(x).strip()}
-    # 1. Exact match against declared official coins FIRST (preserves FEUSD, FDUSD, 1000PEPE, etc.)
-    if raw in declared_set:
+
+    # 1. Exact bare canonical coin in declared_symbols with NO composite separator (preserves FEUSD, USDC, USDE, 1000PEPE, BTC)
+    if not re.search(r"[-_/:]", raw) and raw in declared_set:
         return raw
-    # 2. Strip trailing perp/swap contract-type suffix (-PERP, _PERP, /PERP, -SWAP, _SWAP)
-    cleaned = re.sub(r"[-_/](?:PERP|PERPETUAL|SWAP)$", "", raw)
-    if cleaned in declared_set:
+
+    # 2. Strip optional trailing contract-type marker (-PERP, _PERP, /PERP, :PERP, -PERPETUAL, -SWAP)
+    cleaned = re.sub(r"[-_/:](?:PERP|PERPETUAL|SWAP)$", "", raw)
+    if not cleaned:
+        raise BackfillGateError("invalid_symbol", f"Invalid composite symbol: {symbol!r}")
+
+    # 3. Explicit separator form (e.g., BTC/USDC, BTC-USDC, BTC_USDC, BTC:USDC, BTC-USD-PERP, FEUSD/USDC)
+    if re.search(r"[-_/:]", cleaned):
+        sep_parts = [p for p in re.split(r"[-_/:]+", cleaned) if p]
+        valid_two_part = len(sep_parts) == 2
+        valid_three_part = len(sep_parts) == 3 and sep_parts[1] == sep_parts[2]
+        if not valid_two_part and not valid_three_part:
+            raise BackfillGateError("invalid_symbol", f"Malformed separated symbol: {symbol!r}")
+        base, explicit_quote = sep_parts[0], sep_parts[1]
+        if series_quote and explicit_quote != series_quote:
+            raise BackfillGateError(
+                "symbol_quote_mismatch",
+                f"Symbol {symbol!r} explicitly specifies quote {explicit_quote!r}, which differs from series quote {series_quote!r}",
+                {
+                    "requestedSymbol": symbol,
+                    "explicitQuote": explicit_quote,
+                    "expectedQuote": series_quote,
+                },
+            )
+        return base
+
+    # 4. Unseparated coin (or coin after stripping trailing -PERP): preserve exact declared or standalone USD-named coin tickers
+    if cleaned in declared_set or cleaned in _STANDALONE_USD_COINS:
         return cleaned
-    # 3. Handle explicit '-', '_', '/' separators (e.g., BTC-USDT, BTC_USDT, BTC/USDC -> BTC)
-    sep_parts = [p for p in re.split(r"[-_/]+", cleaned) if p]
-    eff_quotes = [str(quote).strip().upper()] if (quote and str(quote).strip()) else ["USDT", "USDC", "USD"]
-    if len(sep_parts) >= 2:
-        if sep_parts[0] in declared_set:
-            return sep_parts[0]
-        if sep_parts[-1] in eff_quotes or not (quote and str(quote).strip()):
-            return sep_parts[0]
-    # 4. Strip ONLY the series' actual quote suffix (never stripping USD from FEUSD/FDUSD on USDC/USDT series!)
-    for q in eff_quotes:
+
+    # 5. Concatenated quote suffix detection (ordered longest-first so FDUSD/USDT/USDC match before USD)
+    suffix_pool = set(_CONCAT_QUOTE_SUFFIXES)
+    if series_quote:
+        suffix_pool.add(series_quote)
+    ordered_suffixes = sorted(suffix_pool, key=lambda s: (-len(s), s))
+    for q in ordered_suffixes:
         if q and cleaned.endswith(q) and len(cleaned) > len(q):
+            if series_quote and q != series_quote:
+                raise BackfillGateError(
+                    "symbol_quote_mismatch",
+                    f"Symbol {symbol!r} carries quote suffix {q!r}, which differs from series quote {series_quote!r}",
+                    {
+                        "requestedSymbol": symbol,
+                        "explicitQuote": q,
+                        "expectedQuote": series_quote,
+                    },
+                )
             return cleaned[: -len(q)]
+
     return cleaned
 
 
@@ -883,7 +931,7 @@ def parse_and_validate_partition_bytes(
     step_ms = granularity_to_ms(granularity)
 
     try:
-        table = pq.read_table(io.BytesIO(raw_bytes))
+        table = pq.read_table(io.BytesIO(raw_bytes), use_threads=False)
     except Exception as exc:
         raise BackfillGateError("corrupt_parquet_bytes", f"Failed to parse Parquet partition: {exc}") from exc
 
@@ -1027,6 +1075,34 @@ def parse_and_validate_partition_bytes(
                     quarantined_anomalies.append({"timestampUtc": ts_iso, "reason": "nan_or_inf_premium"})
                     continue
                 normalized_bar["premium"] = float(pr)
+        elif kind_norm == "oi":
+            oi_val = raw_row.get("open_interest")
+            if not _is_finite_number(oi_val) or float(oi_val) < 0:
+                quarantined_anomalies.append({"timestampUtc": ts_iso, "reason": "invalid_open_interest"})
+                continue
+            normalized_bar["open_interest"] = float(oi_val)
+            bad_oi_ratio = False
+            for r_col in ("top_account_ratio", "top_position_ratio", "account_ratio"):
+                if r_col in raw_row and raw_row[r_col] is not None:
+                    rv = raw_row[r_col]
+                    if not _is_finite_number(rv) or float(rv) < 0:
+                        quarantined_anomalies.append({"timestampUtc": ts_iso, "reason": f"invalid_{r_col}"})
+                        bad_oi_ratio = True
+                        break
+                    normalized_bar[r_col] = float(rv)
+            if bad_oi_ratio:
+                continue
+            extra_bad = False
+            for k, val in raw_row.items():
+                if k in ("datetime", "coin") or k in normalized_bar or val is None:
+                    continue
+                if isinstance(val, float) and not math.isfinite(val):
+                    quarantined_anomalies.append({"timestampUtc": ts_iso, "reason": f"nan_or_inf_{k}"})
+                    extra_bad = True
+                    break
+                normalized_bar[k] = val
+            if extra_bad:
+                continue
         else:
             for k, val in raw_row.items():
                 if k in ("datetime", "coin"):
@@ -1051,15 +1127,50 @@ def parse_and_validate_partition_bytes(
     }
 
 
-def _bars_conflict(auth_bar: Dict[str, Any], cand_bar: Dict[str, Any], tol: float = 1e-9) -> Dict[str, Dict[str, float]]:
-    diffs: Dict[str, Dict[str, float]] = {}
-    compare_keys = ("open", "high", "low", "close", "volume", "funding_rate", "interval_hours")
+def _bars_conflict(
+    auth_bar: Dict[str, Any],
+    cand_bar: Dict[str, Any],
+    declared_columns: Optional[Sequence[str]] = None,
+    tol: float = 1e-9,
+) -> Dict[str, Dict[str, Any]]:
+    diffs: Dict[str, Dict[str, Any]] = {}
+    compare_keys: List[str] = []
+    seen_keys = set()
+    for col in (declared_columns or ()):
+        if isinstance(col, str) and col and col not in _NON_MEASURE_BAR_KEYS and col not in seen_keys:
+            seen_keys.add(col)
+            compare_keys.append(col)
+    for k in cand_bar.keys():
+        if isinstance(k, str) and k and k not in _NON_MEASURE_BAR_KEYS and k in auth_bar and k not in seen_keys:
+            seen_keys.add(k)
+            compare_keys.append(k)
+
     for k in compare_keys:
-        if k in auth_bar and k in cand_bar and auth_bar[k] is not None and cand_bar[k] is not None:
-            a_val = float(auth_bar[k])
-            c_val = float(cand_bar[k])
-            if abs(a_val - c_val) > tol:
-                diffs[k] = {"authoritative": a_val, "candidateSource": c_val}
+        if k not in auth_bar or k not in cand_bar:
+            continue
+        a_raw = auth_bar[k]
+        c_raw = cand_bar[k]
+        if a_raw is None or c_raw is None:
+            continue
+        if _is_finite_number(a_raw) and _is_finite_number(c_raw):
+            is_exact_int = (
+                k in ("trade_count", "interval_hours")
+                and isinstance(a_raw, int)
+                and isinstance(c_raw, int)
+                and not isinstance(a_raw, bool)
+                and not isinstance(c_raw, bool)
+            )
+            if is_exact_int:
+                if int(a_raw) != int(c_raw):
+                    diffs[k] = {"authoritative": int(a_raw), "candidateSource": int(c_raw)}
+            else:
+                a_val = float(a_raw)
+                c_val = float(c_raw)
+                eff_tol = max(tol, tol * max(abs(a_val), abs(c_val)))
+                if abs(a_val - c_val) > eff_tol:
+                    diffs[k] = {"authoritative": a_val, "candidateSource": c_val}
+        elif a_raw != c_raw:
+            diffs[k] = {"authoritative": a_raw, "candidateSource": c_raw}
     return diffs
 
 
@@ -1259,8 +1370,12 @@ def run_on_demand_backfill(
                 continue
             cand_bar, part_meta = all_candidate_bars[ts_ms]
             if ts_ms in auth_by_ms:
-                # NEVER overwrite authoritative values; record any conflict explicitly!
-                diffs = _bars_conflict(auth_by_ms[ts_ms], cand_bar)
+                # NEVER overwrite authoritative values; record any conflict across ALL declared market measures explicitly!
+                diffs = _bars_conflict(
+                    auth_by_ms[ts_ms],
+                    cand_bar,
+                    declared_columns=matched_series.get("columns"),
+                )
                 if diffs:
                     conflicts_preserved.append({
                         "timestampUtc": ms_to_iso_utc(ts_ms),
@@ -1305,19 +1420,45 @@ def run_on_demand_backfill(
         tmp_write.replace(staged_series_path)
 
         # Build deterministic MondayV3 RecordHistoricalBackfillReceipt payload(s) (metadata ONLY, zero raw market rows!)
-        overall_gap_start = gap_report_before["gaps"][0]["startUtc"]
-        overall_gap_end = gap_report_before["gaps"][-1]["endUtc"]
+        eff_step_ms = (
+            int(eff_step_hours * 3_600_000)
+            if eff_step_hours is not None
+            else granularity_to_ms(granularity)
+        )
+        overall_gap_start_ms = parse_strict_iso_utc_ms(gap_report_before["gaps"][0]["startUtc"])
+        overall_gap_end_ms = parse_strict_iso_utc_ms(gap_report_before["gaps"][-1]["endUtc"])
         ontology_receipt_inputs: List[Dict[str, Any]] = []
         for part_meta in partitions_fetched:
             p_start_ms = parse_strict_iso_utc_ms(part_meta["partitionStartUtc"])
             p_end_ms = parse_strict_iso_utc_ms(part_meta["partitionEndUtc"])
-            sub_gap_start = ms_to_iso_utc(max(parse_strict_iso_utc_ms(overall_gap_start), p_start_ms))
-            sub_gap_end = ms_to_iso_utc(min(parse_strict_iso_utc_ms(overall_gap_end), p_end_ms))
+            overlapping_before_bounds: List[Tuple[int, int]] = []
+            for bg in gap_report_before["gaps"]:
+                bg_s = max(parse_strict_iso_utc_ms(bg["startUtc"]), p_start_ms)
+                bg_e = min(parse_strict_iso_utc_ms(bg["endUtc"]), p_end_ms)
+                if bg_s < bg_e:
+                    overlapping_before_bounds.append((bg_s, bg_e))
+            if overlapping_before_bounds:
+                sub_gap_start_ms = min(b[0] for b in overlapping_before_bounds)
+                sub_gap_end_ms = max(b[1] for b in overlapping_before_bounds)
+            else:
+                sub_gap_start_ms = max(overall_gap_start_ms, p_start_ms)
+                sub_gap_end_ms = min(overall_gap_end_ms, p_end_ms)
+            sub_gap_start = ms_to_iso_utc(sub_gap_start_ms)
+            sub_gap_end = ms_to_iso_utc(sub_gap_end_ms)
             part_conflicts = [c["timestampUtc"] for c in conflicts_preserved if c["partitionPeriod"] == part_meta["period"]]
-            part_remaining = [
-                rg for rg in remaining_gaps
-                if parse_strict_iso_utc_ms(rg["startUtc"]) < p_end_ms and parse_strict_iso_utc_ms(rg["endUtc"]) > p_start_ms
-            ]
+            part_remaining: List[Dict[str, Any]] = []
+            for rg in remaining_gaps:
+                rg_start_ms = parse_strict_iso_utc_ms(rg["startUtc"])
+                rg_end_ms = parse_strict_iso_utc_ms(rg["endUtc"])
+                clip_start_ms = max(rg_start_ms, sub_gap_start_ms, p_start_ms)
+                clip_end_ms = min(rg_end_ms, sub_gap_end_ms, p_end_ms)
+                if clip_start_ms < clip_end_ms:
+                    clipped_slots = max(1, (clip_end_ms - clip_start_ms + eff_step_ms - 1) // eff_step_ms)
+                    part_remaining.append({
+                        "startUtc": ms_to_iso_utc(clip_start_ms),
+                        "endUtc": ms_to_iso_utc(clip_end_ms),
+                        "missingSlots": int(clipped_slots),
+                    })
             rcpt_seed = canonical_json({
                 "sourceId": catalog_source["sourceId"],
                 "seriesPath": matched_series["seriesPath"],
@@ -1458,4 +1599,7 @@ def _cli_main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(_cli_main())
+    _exit_code = _cli_main()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(_exit_code)

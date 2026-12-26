@@ -2426,6 +2426,123 @@ function windowViolatesDynamicBoundaries(
   return { violated: false, kind: null, gapSeconds: null, window: null };
 }
 
+const CONCAT_HISTORICAL_QUOTE_SUFFIXES = Object.freeze([
+  'FDUSD', 'PYUSD', 'USDT', 'USDC', 'BUSD', 'TUSD', 'USDP', 'USDE', 'EURC', 'DAI', 'USD',
+]);
+const STANDALONE_HISTORICAL_USD_COINS = new Set([
+  'USDT', 'USDC', 'FDUSD', 'FEUSD', 'PYUSD', 'BUSD', 'TUSD', 'USDP', 'USDE', 'DAI', 'USD',
+  'SUSD', 'LUSD', 'GUSD', 'FRAX', 'CRVUSD', 'AUSD', 'USDD', 'USD0', 'USD1', 'USDY',
+]);
+
+function parseQuoteAwareHistoricalSymbol(rawSymbol, quoteAsset = null, declaredSymbols = null) {
+  const raw = String(rawSymbol ?? '').trim().toUpperCase();
+  if (!raw) {
+    return { ok: false, errorCode: 'invalid_symbol', coin: '', explicitQuote: null, expectedQuote: null };
+  }
+  const seriesQuote = typeof quoteAsset === 'string' && quoteAsset.trim()
+    ? quoteAsset.trim().toUpperCase()
+    : null;
+  const declaredSet = Array.isArray(declaredSymbols) && declaredSymbols.length > 0
+    ? new Set(declaredSymbols.map((x) => String(x).trim().toUpperCase()).filter(Boolean))
+    : null;
+
+  // 1. Exact bare canonical coin in declaredSymbols with no composite separator (preserves FEUSD, USDC, USDE, 1000PEPE, BTC)
+  if (!/[-_/:]/.test(raw) && declaredSet && declaredSet.has(raw)) {
+    return { ok: true, errorCode: null, coin: raw, explicitQuote: null, expectedQuote: seriesQuote };
+  }
+
+  // 2. Strip optional trailing contract-type marker (-PERP, _PERP, /PERP, :PERP, -PERPETUAL, -SWAP)
+  const cleaned = raw.replace(/[-_/:](?:PERP|PERPETUAL|SWAP)$/, '');
+  if (!cleaned) {
+    return { ok: false, errorCode: 'invalid_symbol', coin: '', explicitQuote: null, expectedQuote: seriesQuote };
+  }
+
+  // 3. Explicit separator form (e.g. BTC/USDC, BTC-USDC, BTC_USDC, BTC:USDC, BTC-USD-PERP, FEUSD/USDC)
+  if (/[-_/:]/.test(cleaned)) {
+    const sepParts = cleaned.split(/[-_/:]+/).filter(Boolean);
+    const validTwoPart = sepParts.length === 2;
+    const validThreePart = sepParts.length === 3 && sepParts[1] === sepParts[2];
+    if (!validTwoPart && !validThreePart) {
+      return { ok: false, errorCode: 'invalid_symbol', coin: '', explicitQuote: null, expectedQuote: seriesQuote };
+    }
+    const base = sepParts[0];
+    const explicitQuote = sepParts[1];
+    if (seriesQuote && explicitQuote !== seriesQuote) {
+      return {
+        ok: false,
+        errorCode: 'symbol_quote_mismatch',
+        coin: '',
+        explicitQuote,
+        expectedQuote: seriesQuote,
+      };
+    }
+    return { ok: true, errorCode: null, coin: base, explicitQuote, expectedQuote: seriesQuote };
+  }
+
+  // 4. Unseparated coin (or coin after stripping trailing -PERP): preserve exact declared or standalone USD-named coin tickers
+  if ((declaredSet && declaredSet.has(cleaned)) || STANDALONE_HISTORICAL_USD_COINS.has(cleaned)) {
+    return { ok: true, errorCode: null, coin: cleaned, explicitQuote: null, expectedQuote: seriesQuote };
+  }
+
+  // 5. Concatenated quote suffix detection (ordered longest-first so FDUSD/USDT/USDC match before USD)
+  const suffixSet = new Set(CONCAT_HISTORICAL_QUOTE_SUFFIXES);
+  if (seriesQuote) suffixSet.add(seriesQuote);
+  const orderedSuffixes = [...suffixSet].sort((a, b) => b.length - a.length || a.localeCompare(b, 'en'));
+  for (const q of orderedSuffixes) {
+    if (q && cleaned.endsWith(q) && cleaned.length > q.length) {
+      if (seriesQuote && q !== seriesQuote) {
+        return {
+          ok: false,
+          errorCode: 'symbol_quote_mismatch',
+          coin: '',
+          explicitQuote: q,
+          expectedQuote: seriesQuote,
+        };
+      }
+      return { ok: true, errorCode: null, coin: cleaned.slice(0, -q.length), explicitQuote: q, expectedQuote: seriesQuote };
+    }
+  }
+
+  return { ok: true, errorCode: null, coin: cleaned, explicitQuote: null, expectedQuote: seriesQuote };
+}
+
+function resolveQuoteAwareHistoricalCoin(rawSymbol, quoteAsset = null, declaredSymbols = null) {
+  const parsed = parseQuoteAwareHistoricalSymbol(rawSymbol, quoteAsset, declaredSymbols);
+  return parsed.ok ? parsed.coin : '';
+}
+
+const MAX_HISTORICAL_CATALOG_WALK_STEPS = 512;
+
+export async function resolveHistoricalCatalogSnapshotByDigest(objects, sourceRef, headProps, targetIndexSha256) {
+  if (!headProps || typeof targetIndexSha256 !== 'string' || !targetIndexSha256) return null;
+  if (headProps.indexSha256 === targetIndexSha256) {
+    return headProps;
+  }
+  if (!objects || typeof objects.read !== 'function') return null;
+  let cursorKnownMs = Date.parse(headProps.knownAt ?? '');
+  const minCreatedMs = Date.parse(headProps.createdAt ?? '');
+  for (let step = 0; step < MAX_HISTORICAL_CATALOG_WALK_STEPS; step += 1) {
+    if (!Number.isFinite(cursorKnownMs) || cursorKnownMs <= 0) break;
+    const probeMs = cursorKnownMs - 1;
+    if (Number.isFinite(minCreatedMs) && probeMs < minCreatedMs) break;
+    let histDoc = null;
+    try {
+      histDoc = await objects.read(sourceRef, { validAt: new Date(probeMs).toISOString() });
+    } catch {
+      break;
+    }
+    const hp = histDoc?.properties ?? null;
+    if (!hp) break;
+    const hpKnownMs = Date.parse(hp.knownAt ?? '');
+    if (!Number.isFinite(hpKnownMs) || hpKnownMs >= cursorKnownMs) break;
+    if (hp.indexSha256 === targetIndexSha256) {
+      return hp;
+    }
+    cursorKnownMs = hpKnownMs;
+  }
+  return null;
+}
+
 // --- factor-assets-validator.mjs ---
 // Pure, zero-import JavaScript validators and deterministic RFC-4634 SHA-256 digest helpers
 // for MondayV3 P2 Factor Assets & Lineage (`Factor`, `FactorVersion`, cross-model consumption).
@@ -3072,8 +3189,6 @@ const ALLOWED_KNOWN_ISSUE_KEYS_GUARD = new Set([
 ]);
 const ALPHAPILOT_MIN_PURGE_MARGIN_SECONDS = 86400;
 const MAX_BACKFILL_RECEIPTS_GUARD = 64;
-const MAX_CATALOG_HISTORY_SNAPSHOTS_GUARD = 32;
-const MAX_CATALOG_HISTORY_JSON_CHARS_GUARD = 1048576;
 
 function validateBoundedMetadataTreeGuard(node, depth = 0, maxDepth = 4) {
   if (depth > maxDepth) return false;
@@ -3096,28 +3211,7 @@ function validateBoundedMetadataTreeGuard(node, depth = 0, maxDepth = 4) {
 }
 
 function normalizeHistSymbolCoinGuard(rawSymbol, quoteAsset, declaredSymbols = null) {
-  const raw = String(rawSymbol ?? '').trim().toUpperCase();
-  if (!raw) return '';
-  const declaredSet = Array.isArray(declaredSymbols) && declaredSymbols.length > 0
-    ? new Set(declaredSymbols.map((x) => String(x).trim().toUpperCase()).filter(Boolean))
-    : null;
-  if (declaredSet && declaredSet.has(raw)) return raw;
-  const cleaned = raw.replace(/[-_/](?:PERP|PERPETUAL|SWAP)$/, '');
-  if (declaredSet && declaredSet.has(cleaned)) return cleaned;
-  const sepParts = cleaned.split(/[-_/]+/).filter(Boolean);
-  const effQuotes = (typeof quoteAsset === 'string' && quoteAsset.trim())
-    ? [quoteAsset.trim().toUpperCase()]
-    : ['USDT', 'USDC', 'USD'];
-  if (sepParts.length >= 2) {
-    if (declaredSet && declaredSet.has(sepParts[0])) return sepParts[0];
-    if (effQuotes.includes(sepParts.at(-1)) || !quoteAsset) return sepParts[0];
-  }
-  for (const q of effQuotes) {
-    if (q && cleaned.endsWith(q) && cleaned.length > q.length) {
-      return cleaned.slice(0, -q.length);
-    }
-  }
-  return cleaned;
+  return resolveQuoteAwareHistoricalCoin(rawSymbol, quoteAsset, declaredSymbols);
 }
 
 function buildHistCatalogComparableGuard(sourceId, p, effCreatedAt) {
@@ -4235,21 +4329,6 @@ function createGuards({ machineryTransitions = {} } = {}) {
             === sha256HexBoundary(canonicalJsonBoundary(nextComparable));
           if (!isExactReplay) {
             if (knownMs <= prevKnownMs) return false;
-            let prevHist = [];
-            if (typeof ep.catalogHistoryJson === 'string' && ep.catalogHistoryJson.trim().length >= 2) {
-              try {
-                prevHist = JSON.parse(ep.catalogHistoryJson);
-              } catch {
-                return false;
-              }
-              if (!Array.isArray(prevHist)) return false;
-            } else {
-              prevHist = [prevComparable];
-            }
-            if (prevHist.length >= MAX_CATALOG_HISTORY_SNAPSHOTS_GUARD) return false;
-            const projectedLen = (typeof ep.catalogHistoryJson === 'string' ? ep.catalogHistoryJson.length : 0)
-              + canonicalJsonBoundary(nextComparable).length + 16;
-            if (projectedLen > MAX_CATALOG_HISTORY_JSON_CHARS_GUARD) return false;
           }
         }
       }
@@ -4332,35 +4411,10 @@ function createGuards({ machineryTransitions = {} } = {}) {
         return false;
       }
 
-      // Resolve the verified catalog snapshot governing `indexSha256`:
-      // - If `catalogHistoryJson` is present, parse it fail-closed, locate all snapshots with `snap.indexSha256 === indexSha256`
-      //   (falling back to HEAD `sp` if `indexSha256 === sp.indexSha256`), pick the latest snapshot for that digest,
-      //   and require its status === 'active' (so a quarantined or forged digest is always rejected 409!).
-      let matchedSnap = null;
-      if (typeof sp.catalogHistoryJson === 'string' && sp.catalogHistoryJson.trim().length >= 2) {
-        let parsedHist;
-        try {
-          parsedHist = JSON.parse(sp.catalogHistoryJson);
-        } catch {
-          return false;
-        }
-        if (!Array.isArray(parsedHist) || parsedHist.length === 0) return false;
-        let bestKnownMs = Number.NEGATIVE_INFINITY;
-        for (const snap of parsedHist) {
-          if (!snap || typeof snap !== 'object') return false;
-          const sKnownMs = Date.parse(snap.knownAt ?? '');
-          if (!Number.isFinite(sKnownMs)) return false;
-          if (snap.indexSha256 === indexSha256 && sKnownMs >= bestKnownMs) {
-            bestKnownMs = sKnownMs;
-            matchedSnap = snap;
-          }
-        }
-        if (!matchedSnap && sp.indexSha256 === indexSha256) {
-          matchedSnap = sp;
-        }
-      } else if (sp.indexSha256 === indexSha256) {
-        matchedSnap = sp;
-      }
+      // Resolve the verified catalog snapshot governing `indexSha256` from Foundry engine bi-temporal history:
+      // - Matches HEAD `sp` directly, or walks engine-managed historical snapshots (`objects.read(source, { validAt })`)
+      //   from newest to oldest to locate the latest revision for `indexSha256`, requiring `matchedSnap.status === 'active'`.
+      const matchedSnap = await resolveHistoricalCatalogSnapshotByDigest(objects, source, sp, indexSha256);
       if (!matchedSnap || matchedSnap.status !== 'active') return false;
 
       const snapSupportedVenues = new Set((matchedSnap.supportedVenues ?? []).map((v) => String(v).trim().toLowerCase()));
@@ -14891,32 +14945,10 @@ const queries = {
     const reqStatus = typeof status === 'string' && status.trim() ? status.trim().toLowerCase() : null;
     const reqSymbolRaw = typeof symbol === 'string' && symbol.trim() ? symbol.trim().toUpperCase() : null;
 
-    // Normalize queried symbol (e.g., FEUSD / FDUSD / BTCUSDT-PERP / BTC_USDT / 1000PEPEUSDT -> canonical coin)
-    // checking exact declared_symbols match FIRST and stripping ONLY the series' actual quote suffix!
-    const resolveCanonicalCoinHistQuery = (rawSym, quoteAsset, declaredSymbols = null) => {
-      if (!rawSym) return '';
-      const raw = String(rawSym).trim().toUpperCase();
-      const declaredSet = Array.isArray(declaredSymbols) && declaredSymbols.length > 0
-        ? new Set(declaredSymbols.map((x) => String(x).trim().toUpperCase()).filter(Boolean))
-        : null;
-      if (declaredSet && declaredSet.has(raw)) return raw;
-      const cleaned = raw.replace(/[-_/](?:PERP|PERPETUAL|SWAP)$/, '');
-      if (declaredSet && declaredSet.has(cleaned)) return cleaned;
-      const sepParts = cleaned.split(/[-_/]+/).filter(Boolean);
-      const effQuotes = (typeof quoteAsset === 'string' && quoteAsset.trim())
-        ? [quoteAsset.trim().toUpperCase()]
-        : ['USDT', 'USDC', 'USD'];
-      if (sepParts.length >= 2) {
-        if (declaredSet && declaredSet.has(sepParts[0])) return sepParts[0];
-        if (effQuotes.includes(sepParts.at(-1)) || !quoteAsset) return sepParts[0];
-      }
-      for (const q of effQuotes) {
-        if (q && cleaned.endsWith(q) && cleaned.length > q.length) {
-          return cleaned.slice(0, -q.length);
-        }
-      }
-      return cleaned;
-    };
+    // Quote-aware symbol normalizer (rejects explicit quotes disagreeing with the series' declared quote!)
+    const resolveCanonicalCoinHistQuery = (rawSym, quoteAsset, declaredSymbols = null) => (
+      resolveQuoteAwareHistoricalCoin(rawSym, quoteAsset, declaredSymbols)
+    );
 
     const buildFilterObjHistQuery = () => ({
       sourceId: reqSourceId,
@@ -14929,11 +14961,26 @@ const queries = {
       ...(reqStatus ? { status: reqStatus } : {}),
     });
 
-    // 2. Wall-clock dynamic boundary validation on unmarked ValidationSplit rows ONLY (ZERO MAC taint!)
-    const [rawSources, unmarkedSplits] = await Promise.all([
+    // 2. Delegate PIT catalog resolution to Foundry engine bi-temporal history (`asOf: { validAt }`)
+    //    while reading live rows for receipts (`recordedAt <= asOf`) & unmarked ValidationSplit rows for wall-clock dynamic boundary validation!
+    const isScenarioView = Boolean(objects?.model?.scenario);
+    const [pitSources, liveSources, unmarkedSplits] = await Promise.all([
+      isScenarioView
+        ? queryAllQuery(objects, { type: 'HistoricalDataSource' })
+        : queryAllQuery(objects, {
+            type: 'HistoricalDataSource',
+            asOf: { validAt: asOfNormalized },
+          }),
       queryAllQuery(objects, { type: 'HistoricalDataSource' }),
       queryAllQuery(objects, { type: 'ValidationSplit', filter: UNMARKED_SQL_FILTER_HIST_QUERY }),
     ]);
+    const liveReceiptsBySourceId = new Map();
+    for (const lr of liveSources) {
+      const lSid = lr?.ref?.id ?? lr?.properties?.sourceId ?? '';
+      if (lSid) {
+        liveReceiptsBySourceId.set(lSid, lr?.properties?.backfillReceiptsJson ?? '[]');
+      }
+    }
 
     const boundaryState = evaluateWallClockBoundaryStateQuery(unmarkedSplits, {
       datasetFamily: reqFamily,
@@ -14965,44 +15012,13 @@ const queries = {
     const matchingSources = [];
     const unsupportedVenueRejections = [];
 
-    for (const row of rawSources) {
-      const rowProps = row?.properties ?? {};
-      const sid = row?.ref?.id ?? rowProps.sourceId ?? '';
+    for (const row of pitSources) {
+      const sp = row?.properties ?? {};
+      const sid = row?.ref?.id ?? sp.sourceId ?? '';
       if (!sid) continue;
       if (reqSourceId && sid !== reqSourceId) continue;
 
-      // Reconstruct strict PIT catalog state at `asOfMs` from append-only `catalogHistoryJson`
-      // (falling back to single-snapshot rowProps ONLY when legacy row has no catalogHistoryJson)!
-      let sp = null;
-      if (typeof rowProps.catalogHistoryJson === 'string' && rowProps.catalogHistoryJson.trim().length >= 2) {
-        let parsedHist;
-        try {
-          parsedHist = JSON.parse(rowProps.catalogHistoryJson);
-        } catch {
-          continue;
-        }
-        if (!Array.isArray(parsedHist) || parsedHist.length === 0) continue;
-        let bestSnap = null;
-        let bestKnownMs = Number.NEGATIVE_INFINITY;
-        let corruptHist = false;
-        for (const snap of parsedHist) {
-          const sKnownMs = parseStrictIsoMsKnowledgeQuery(snap?.knownAt);
-          if (!Number.isFinite(sKnownMs)) {
-            corruptHist = true;
-            break;
-          }
-          if (sKnownMs <= asOfMs && sKnownMs >= bestKnownMs) {
-            bestKnownMs = sKnownMs;
-            bestSnap = snap;
-          }
-        }
-        if (corruptHist || !bestSnap) continue;
-        sp = bestSnap;
-      } else {
-        sp = rowProps;
-      }
-
-      const createdMs = parseStrictIsoMsKnowledgeQuery(sp.createdAt ?? rowProps.createdAt);
+      const createdMs = parseStrictIsoMsKnowledgeQuery(sp.createdAt);
       const knownMs = parseStrictIsoMsKnowledgeQuery(sp.knownAt);
       if (!Number.isFinite(createdMs) || !Number.isFinite(knownMs)) continue;
       if (createdMs > asOfMs || knownMs > asOfMs) continue;
@@ -15057,13 +15073,13 @@ const queries = {
         parsedSeries = JSON.parse(sp.supportedSeriesJson ?? '[]');
         parsedPartitioning = JSON.parse(sp.partitioningSpecJson ?? '{}');
         parsedKnownIssues = JSON.parse(sp.knownIssuesJson ?? '[]');
-        parsedReceipts = JSON.parse(rowProps.backfillReceiptsJson ?? '[]');
+        parsedReceipts = JSON.parse(liveReceiptsBySourceId.get(sid) ?? sp.backfillReceiptsJson ?? '[]');
       } catch {
         continue;
       }
       if (!Array.isArray(parsedSeries) || !Array.isArray(parsedKnownIssues)) continue;
 
-      // Filter matching series by venue, granularity, seriesKind, and exhaustive `s.symbols` (NEVER partial `sampleSymbols`!)
+      // Filter matching series by venue, granularity, seriesKind, quote-aware symbol resolution, and exhaustive `s.symbols`
       const filteredSeries = parsedSeries.filter((s) => {
         const sVenue = String(s?.venue ?? '').trim().toLowerCase();
         const sGran = String(s?.granularity ?? '').trim().toLowerCase();
@@ -15073,21 +15089,26 @@ const queries = {
         if (reqVenue && sVenue !== reqVenue) return false;
         if (reqGranularity && sGran !== reqGranularity) return false;
         if (reqSeriesKind && sKind !== reqSeriesKind) return false;
-        if (reqSymbolRaw && Array.isArray(s?.symbols) && s.symbols.length > 0) {
-          const resolvedCoin = resolveCanonicalCoinHistQuery(reqSymbolRaw, s?.quote, s.symbols);
-          const symbolSet = new Set(s.symbols.map((x) => String(x).trim().toUpperCase()));
-          if (!symbolSet.has(resolvedCoin)) {
+        if (reqSymbolRaw) {
+          const resolvedCoin = resolveCanonicalCoinHistQuery(reqSymbolRaw, s?.quote, s?.symbols);
+          if (!resolvedCoin) {
             return false;
+          }
+          if (Array.isArray(s?.symbols) && s.symbols.length > 0) {
+            const symbolSet = new Set(s.symbols.map((x) => String(x).trim().toUpperCase()));
+            if (!symbolSet.has(resolvedCoin)) {
+              return false;
+            }
           }
         }
         return true;
       });
       if (filteredSeries.length === 0) continue;
 
-      // Build series quote map for accurate receipt symbol matching
-      const seriesByPath = new Map(parsedSeries.map((s) => [s?.seriesPath, s]));
+      const matchedPaths = new Set(filteredSeries.map((s) => String(s?.seriesPath ?? '').trim()).filter(Boolean));
+      const seriesByPath = new Map(parsedSeries.map((s) => [String(s?.seriesPath ?? '').trim(), s]));
 
-      // Filter backfill receipts strictly by PIT `recordedAt <= asOfMs` AND requested filters
+      // Filter backfill receipts strictly by PIT `recordedAt <= asOfMs`, membership in `filteredSeries`, AND requested filters
       const visibleReceipts = (Array.isArray(parsedReceipts) ? parsedReceipts : [])
         .filter((r) => {
           const recMs = parseStrictIsoMsKnowledgeQuery(r?.recordedAt);
@@ -15095,21 +15116,26 @@ const queries = {
           const rBlob = JSON.stringify(r);
           if (SEALED_OR_RESTRICTED_LEAK_RE_QUERY.test(rBlob) || CONTAMINATED_REFS_RE_QUERY.test(rBlob)) return false;
           if (textReferencesRestrictedDigest(rBlob, boundaryState.boundaryRestrictedDigests)) return false;
+          const rPath = String(r?.seriesPath ?? '').trim();
+          if (!rPath || !matchedPaths.has(rPath)) return false;
+          const rSeries = seriesByPath.get(rPath);
+          if (reqSeriesKind) {
+            const rKind = String(rSeries?.seriesKind ?? rPath.split('/')[0] ?? '').trim().toLowerCase();
+            if (rKind !== reqSeriesKind) return false;
+          }
           if (reqVenue && String(r?.venue ?? '').toLowerCase() !== reqVenue) return false;
           if (reqGranularity && String(r?.granularity ?? '').toLowerCase() !== reqGranularity) return false;
           if (reqSymbolRaw) {
             const rSym = String(r?.symbol ?? '').trim().toUpperCase();
-            const rSeries = seriesByPath.get(r?.seriesPath);
             const resolvedQueryCoin = resolveCanonicalCoinHistQuery(reqSymbolRaw, rSeries?.quote ?? null, rSeries?.symbols ?? null);
             const resolvedReceiptCoin = resolveCanonicalCoinHistQuery(rSym, rSeries?.quote ?? null, rSeries?.symbols ?? null);
-            if (resolvedReceiptCoin !== resolvedQueryCoin && rSym !== reqSymbolRaw) return false;
+            if (!resolvedQueryCoin || !resolvedReceiptCoin || resolvedReceiptCoin !== resolvedQueryCoin) return false;
           }
           return true;
         })
         .sort((a, b) => String(a.recordedAt).localeCompare(String(b.recordedAt), 'en') || String(a.receiptId).localeCompare(String(b.receiptId), 'en'));
 
       // Filter known issues relevant to the matched series/venue (plus global caveats)
-      const matchedPaths = new Set(filteredSeries.map((s) => s.seriesPath));
       const relevantIssues = parsedKnownIssues.filter((iss) => {
         const scopeStr = String(iss?.scope ?? '').toLowerCase();
         if (scopeStr === 'all' || scopeStr === 'global') return true;
@@ -15977,16 +16003,6 @@ function createEdits({ domainRelations }) {
           if (!Number.isFinite(prevKnownMs) || nextKnownMs <= prevKnownMs) {
             throw new Error(`Fail-closed: RegisterHistoricalDataSource update requires strictly advancing knownAt (${normKnownAt} <= ${ep.knownAt})`);
           }
-          let prevHistory;
-          if (typeof ep.catalogHistoryJson === 'string' && ep.catalogHistoryJson.trim().length >= 2) {
-            const parsed = JSON.parse(ep.catalogHistoryJson);
-            prevHistory = Array.isArray(parsed) && parsed.length > 0 ? parsed : [prevSnapshot];
-          } else {
-            prevHistory = [prevSnapshot];
-          }
-          const nextHistory = [...prevHistory, nextSnapshot].sort(
-            (a, b) => (Date.parse(a.knownAt) - Date.parse(b.knownAt)) || String(a.indexSha256).localeCompare(String(b.indexSha256), 'en'),
-          );
           const desiredProps = {
             sourceId,
             title: title.trim(),
@@ -16012,12 +16028,25 @@ function createEdits({ domainRelations }) {
             knownIssuesJson: canonicalIssuesJson,
             backfillReceiptCount: ep.backfillReceiptCount ?? 0,
             backfillReceiptsJson: ep.backfillReceiptsJson ?? '[]',
-            catalogHistoryJson: canonicalJson(nextHistory),
             createdAt: effCreatedAt,
             knownAt: normKnownAt,
             sourceSystem: sourceSystem.trim(),
           };
-          await graph.edit(sourceRef, existing.revision, desiredProps);
+          if (typeof graph.ingestBatch === 'function' && !graph.model?.scenario) {
+            await graph.ingestBatch([{ ref: sourceRef, properties: desiredProps }], 'historical-catalog', normKnownAt);
+            const prevRcptCount = Number(ep.backfillReceiptCount ?? 0);
+            if (prevRcptCount > 0 && ((!docsUrl && ep.docsUrl) || (!repositoryUrl && ep.repositoryUrl))) {
+              for (let idx = 1; idx <= Math.min(prevRcptCount, 64); idx += 1) {
+                await graph.ingestBatch(
+                  [{ ref: sourceRef, properties: null }],
+                  `z-receipt-${String(idx).padStart(4, '0')}`,
+                  normKnownAt,
+                );
+              }
+            }
+          } else {
+            await graph.edit(sourceRef, existing.revision, desiredProps);
+          }
         } else {
           const desiredProps = {
             sourceId,
@@ -16044,12 +16073,15 @@ function createEdits({ domainRelations }) {
             knownIssuesJson: canonicalIssuesJson,
             backfillReceiptCount: 0,
             backfillReceiptsJson: '[]',
-            catalogHistoryJson: canonicalJson([nextSnapshot]),
             createdAt: effCreatedAt,
             knownAt: normKnownAt,
             sourceSystem: sourceSystem.trim(),
           };
-          await graph.create(sourceRef, desiredProps);
+          if (typeof graph.ingestBatch === 'function' && !graph.model?.scenario) {
+            await graph.ingestBatch([{ ref: sourceRef, properties: desiredProps }], 'historical-catalog', normKnownAt);
+          } else {
+            await graph.create(sourceRef, desiredProps);
+          }
         }
       });
     },
@@ -16093,30 +16125,9 @@ function createEdits({ domainRelations }) {
         missingSlots: Number(rg.missingSlots),
       }));
 
-      const normalizeHistSymbolCoinEdit = (rawSym, quoteAsset, declaredSymbols = null) => {
-        const raw = String(rawSym ?? '').trim().toUpperCase();
-        if (!raw) return '';
-        const declaredSet = Array.isArray(declaredSymbols) && declaredSymbols.length > 0
-          ? new Set(declaredSymbols.map((x) => String(x).trim().toUpperCase()).filter(Boolean))
-          : null;
-        if (declaredSet && declaredSet.has(raw)) return raw;
-        const cleaned = raw.replace(/[-_/](?:PERP|PERPETUAL|SWAP)$/, '');
-        if (declaredSet && declaredSet.has(cleaned)) return cleaned;
-        const sepParts = cleaned.split(/[-_/]+/).filter(Boolean);
-        const effQuotes = (typeof quoteAsset === 'string' && quoteAsset.trim())
-          ? [quoteAsset.trim().toUpperCase()]
-          : ['USDT', 'USDC', 'USD'];
-        if (sepParts.length >= 2) {
-          if (declaredSet && declaredSet.has(sepParts[0])) return sepParts[0];
-          if (effQuotes.includes(sepParts.at(-1)) || !quoteAsset) return sepParts[0];
-        }
-        for (const q of effQuotes) {
-          if (q && cleaned.endsWith(q) && cleaned.length > q.length) {
-            return cleaned.slice(0, -q.length);
-          }
-        }
-        return cleaned;
-      };
+      const normalizeHistSymbolCoinEdit = (rawSym, quoteAsset, declaredSymbols = null) => (
+        resolveQuoteAwareHistoricalCoin(rawSym, quoteAsset, declaredSymbols)
+      );
 
       return context.edit(source, async (graph) => {
         const cur = await graph.read(source);
@@ -16132,27 +16143,8 @@ function createEdits({ domainRelations }) {
           throw new Error(`Fail-closed: venue '${venueNorm}' is not supported by ${source.id} (no cross-market substitution)`);
         }
 
-        // Resolve verified governing snapshot (`P1-R2-2`: matches HEAD or latest active snapshot in catalogHistoryJson for indexSha256)
-        let matchedSnap = null;
-        if (typeof sp.catalogHistoryJson === 'string' && sp.catalogHistoryJson.trim().length >= 2) {
-          const parsedHist = JSON.parse(sp.catalogHistoryJson);
-          if (!Array.isArray(parsedHist) || parsedHist.length === 0) {
-            throw new Error(`Fail-closed: malformed catalogHistoryJson on '${source.id}'`);
-          }
-          let bestKnownMs = Number.NEGATIVE_INFINITY;
-          for (const snap of parsedHist) {
-            const sKnownMs = Date.parse(snap?.knownAt ?? '');
-            if (Number.isFinite(sKnownMs) && snap?.indexSha256 === indexSha256 && sKnownMs >= bestKnownMs) {
-              bestKnownMs = sKnownMs;
-              matchedSnap = snap;
-            }
-          }
-          if (!matchedSnap && sp.indexSha256 === indexSha256) {
-            matchedSnap = sp;
-          }
-        } else if (sp.indexSha256 === indexSha256) {
-          matchedSnap = sp;
-        }
+        // Resolve verified governing snapshot from Foundry engine bi-temporal history (`P1-R2-2` + Thread 1)
+        const matchedSnap = await resolveHistoricalCatalogSnapshotByDigest(graph, source, sp, indexSha256);
         if (!matchedSnap || matchedSnap.status !== 'active') {
           throw new Error(`Fail-closed: indexSha256 '${indexSha256}' does not match an active catalog snapshot on '${source.id}'`);
         }
@@ -16166,6 +16158,9 @@ function createEdits({ domainRelations }) {
           ? declaredSeries.find((s) => s?.seriesPath === seriesPath.trim() && String(s?.venue ?? '').toLowerCase() === venueNorm && String(s?.granularity ?? '').toLowerCase() === granNorm)
           : null;
         const canonicalSymbol = normalizeHistSymbolCoinEdit(symbol, matchedSeries?.quote ?? null, matchedSeries?.symbols ?? null);
+        if (!canonicalSymbol) {
+          throw new Error(`Fail-closed: symbol '${symbol}' carries an explicit quote mismatching series '${seriesPath}' quote '${matchedSeries?.quote ?? ''}'`);
+        }
 
         const receiptCore = {
           receiptId: receiptId.trim(),
@@ -16217,10 +16212,48 @@ function createEdits({ domainRelations }) {
         const nextReceipts = [...existingReceipts, receiptEntry]
           .sort((a, b) => String(a.recordedAt).localeCompare(String(b.recordedAt), 'en') || String(a.receiptId).localeCompare(String(b.receiptId), 'en'));
         const nextTotalCount = Math.max(Number(sp.backfillReceiptCount ?? 0) + 1, nextReceipts.length);
-        await graph.edit(source, cur.revision, {
-          backfillReceiptCount: nextTotalCount,
-          backfillReceiptsJson: canonicalJson(nextReceipts),
-        });
+        const nextReceiptsJson = canonicalJson(nextReceipts);
+        if (typeof graph.ingestBatch === 'function' && !graph.model?.scenario) {
+          const nextFullProps = {
+            sourceId: source.id,
+            title: sp.title,
+            sourceSlug: sp.sourceSlug,
+            providerName: sp.providerName,
+            status: sp.status,
+            indexUrl: sp.indexUrl,
+            ...(sp.docsUrl ? { docsUrl: sp.docsUrl } : {}),
+            ...(sp.repositoryUrl ? { repositoryUrl: sp.repositoryUrl } : {}),
+            indexSha256: sp.indexSha256,
+            changelogRevision: sp.changelogRevision,
+            datasetFamily: sp.datasetFamily,
+            supportedVenues: sp.supportedVenues,
+            ...(sp.excludedVenues !== undefined ? { excludedVenues: sp.excludedVenues } : {}),
+            supportedGranularities: sp.supportedGranularities,
+            supportedSeriesJson: sp.supportedSeriesJson,
+            partitioningSpecJson: sp.partitioningSpecJson,
+            coverageStartUtc: sp.coverageStartUtc,
+            coverageEndUtc: sp.coverageEndUtc,
+            upstreamUpdatedAt: sp.upstreamUpdatedAt,
+            licenseSpdx: sp.licenseSpdx,
+            attributionTerms: sp.attributionTerms,
+            knownIssuesJson: sp.knownIssuesJson,
+            backfillReceiptCount: nextTotalCount,
+            backfillReceiptsJson: nextReceiptsJson,
+            createdAt: sp.createdAt,
+            knownAt: sp.knownAt,
+            sourceSystem: sp.sourceSystem,
+          };
+          await graph.ingestBatch(
+            [{ ref: source, properties: nextFullProps }],
+            `z-receipt-${String(nextReceipts.length).padStart(4, '0')}`,
+            sp.knownAt,
+          );
+        } else {
+          await graph.edit(source, cur.revision, {
+            backfillReceiptCount: nextTotalCount,
+            backfillReceiptsJson: nextReceiptsJson,
+          });
+        }
       });
     },
 

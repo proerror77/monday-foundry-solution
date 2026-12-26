@@ -352,7 +352,7 @@ export function buildV3OperationsSpec() {
         'supportedSeriesJson', 'partitioningSpecJson',
         'coverageStartUtc', 'coverageEndUtc', 'upstreamUpdatedAt',
         'licenseSpdx', 'attributionTerms', 'knownIssuesJson',
-        'backfillReceiptCount', 'backfillReceiptsJson', 'catalogHistoryJson',
+        'backfillReceiptCount', 'backfillReceiptsJson',
         'createdAt', 'knownAt', 'sourceSystem',
       ],
       links: ['reviews'],

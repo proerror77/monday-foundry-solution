@@ -35,10 +35,59 @@ function mockGraph(initialRecords = {}, initialLinks = {}) {
   const createdLinks = [];
   const removedLinks = [];
   const markedRowsRead = [];
+  const sourceValuesByKey = new Map();
+  const historyByKey = new Map();
+  let nextHistorySeq = 1;
+
+  const inferValidFromMs = (props) => {
+    for (const candidate of [props?.knownAt, props?.observedAt, props?.createdAt]) {
+      if (typeof candidate === 'string' && Number.isFinite(Date.parse(candidate))) {
+        return Date.parse(candidate);
+      }
+    }
+    return 0;
+  };
+
+  for (const [key, val] of records.entries()) {
+    const rawProps = val?.properties ?? val;
+    historyByKey.set(key, [{
+      sequence: nextHistorySeq++,
+      validFromMs: inferValidFromMs(rawProps),
+      revision: val?.revision ?? 1,
+      properties: structuredClone(rawProps),
+    }]);
+  }
+
+  const resolveHistoryAt = (key, asOf) => {
+    const rows = historyByKey.get(key) ?? [];
+    if (!rows.length) return null;
+    if (asOf?.validAt !== undefined) {
+      const validAtMs = Date.parse(asOf.validAt);
+      if (!Number.isFinite(validAtMs)) return null;
+      let best = null;
+      let bestStart = Number.NEGATIVE_INFINITY;
+      for (const r of rows) {
+        if (r.validFromMs > validAtMs) continue;
+        if (!best || r.validFromMs > bestStart || (r.validFromMs === bestStart && r.sequence > best.sequence)) {
+          best = r;
+          bestStart = r.validFromMs;
+        }
+      }
+      return best && best.properties !== null ? best : null;
+    }
+    const last = rows.at(-1);
+    return last && last.properties !== null ? last : null;
+  };
 
   const api = {
-    async read(ref) {
-      const hit = records.get(`${ref.type}:${ref.id}`);
+    async read(ref, asOf) {
+      const key = `${ref.type}:${ref.id}`;
+      if (asOf) {
+        const resolved = resolveHistoryAt(key, asOf);
+        if (!resolved) throw Object.assign(new Error(`Not found at asOf: ${key}`), { status: 404 });
+        return { ref, revision: resolved.revision ?? 1, properties: structuredClone(resolved.properties) };
+      }
+      const hit = records.get(key);
       if (!hit) throw Object.assign(new Error(`Not found: ${ref.type}:${ref.id}`), { status: 404 });
       return { ref, revision: hit.revision ?? 1, properties: hit.properties ?? hit };
     },
@@ -52,7 +101,7 @@ function mockGraph(initialRecords = {}, initialLinks = {}) {
         };
       });
     },
-    async query({ type, where = {}, filter, limit = 50, cursor }) {
+    async query({ type, where = {}, filter, limit = 50, cursor, asOf }) {
       const evalFilter = (props, f) => {
         if (!f) return true;
         if (f.op === 'all') return (f.predicates ?? []).every((p) => evalFilter(props, p));
@@ -66,12 +115,25 @@ function mockGraph(initialRecords = {}, initialLinks = {}) {
       };
       const targetTypes = new Set(model.concreteTypes(type));
       const allItems = [];
-      for (const [key, val] of records.entries()) {
+      const candidateKeys = asOf ? [...historyByKey.keys()] : [...records.keys()];
+      for (const key of candidateKeys) {
         const idx = key.indexOf(':');
         const objType = key.slice(0, idx);
         const objId = key.slice(idx + 1);
         if (!targetTypes.has(objType)) continue;
-        const rawProps = val.properties ?? val;
+        let rawProps;
+        let rev;
+        if (asOf) {
+          const resolved = resolveHistoryAt(key, asOf);
+          if (!resolved) continue;
+          rawProps = structuredClone(resolved.properties);
+          rev = resolved.revision ?? 1;
+        } else {
+          const val = records.get(key);
+          if (!val) continue;
+          rawProps = val.properties ?? val;
+          rev = val.revision ?? 1;
+        }
         const viewProps = model.interfaces.has(type)
           ? Object.fromEntries(
               Object.entries(model.object(objType).interfaces[type]?.properties ?? {})
@@ -87,7 +149,7 @@ function mockGraph(initialRecords = {}, initialLinks = {}) {
           if (Array.isArray(rawProps?.markings) && rawProps.markings.some((m) => m === 'SEALED_HOLDOUT' || m === 'FOLD_VALIDATION')) {
             markedRowsRead.push(`${objType}:${objId}`);
           }
-          allItems.push({ ref: { type: objType, id: objId }, revision: val.revision ?? 1, properties: viewProps });
+          allItems.push({ ref: { type: objType, id: objId }, revision: rev, properties: viewProps });
         }
       }
       const start = cursor ? Number(cursor) : 0;
@@ -96,13 +158,84 @@ function mockGraph(initialRecords = {}, initialLinks = {}) {
       return { items: slice, ...(nextCursor ? { cursor: nextCursor } : {}) };
     },
     async create(ref, properties) {
-      records.set(`${ref.type}:${ref.id}`, { revision: 1, properties: structuredClone(properties) });
+      const key = `${ref.type}:${ref.id}`;
+      const cloned = structuredClone(properties);
+      records.set(key, { revision: 1, properties: cloned });
+      const hist = historyByKey.get(key) ?? [];
+      hist.push({
+        sequence: nextHistorySeq++,
+        validFromMs: Date.now(),
+        revision: 1,
+        properties: structuredClone(cloned),
+      });
+      historyByKey.set(key, hist);
     },
     async edit(ref, revision, patch) {
-      const cur = records.get(`${ref.type}:${ref.id}`);
+      const key = `${ref.type}:${ref.id}`;
+      const cur = records.get(key);
       if (!cur) throw new Error(`Missing ${ref.type}:${ref.id}`);
       const nextProps = { ...(cur.properties ?? cur), ...patch };
-      records.set(`${ref.type}:${ref.id}`, { revision: revision + 1, properties: nextProps });
+      const nextRev = revision + 1;
+      records.set(key, { revision: nextRev, properties: nextProps });
+      const hist = historyByKey.get(key) ?? [];
+      hist.push({
+        sequence: nextHistorySeq++,
+        validFromMs: Date.now(),
+        revision: nextRev,
+        properties: structuredClone(nextProps),
+      });
+      historyByKey.set(key, hist);
+    },
+    async ingestBatch(items, source = 'default', observedAt) {
+      const obsIso = observedAt ?? new Date().toISOString();
+      const obsMs = Date.parse(obsIso);
+      for (const item of items) {
+        const key = `${item.ref.type}:${item.ref.id}`;
+        const srcMap = sourceValuesByKey.get(key) ?? new Map();
+        const priorSrc = srcMap.get(source);
+        if (priorSrc && priorSrc.observedMs === obsMs && engineDigest(priorSrc.properties) !== engineDigest(item.properties)) {
+          throw Object.assign(new Error('One source timestamp contains conflicting object data'), { status: 409 });
+        }
+        if (!priorSrc || obsMs >= priorSrc.observedMs) {
+          srcMap.set(source, {
+            source,
+            observedMs: obsMs,
+            properties: item.properties === null ? null : structuredClone(item.properties),
+          });
+          sourceValuesByKey.set(key, srcMap);
+        }
+        const orderedSources = [...srcMap.values()].sort(
+          (a, b) => (a.observedMs - b.observedMs) || a.source.localeCompare(b.source, 'en'),
+        );
+        let resolved = null;
+        for (const row of orderedSources) {
+          if (row.properties === null) continue;
+          resolved ??= {};
+          for (const [f, val] of Object.entries(row.properties)) {
+            resolved[f] = structuredClone(val);
+          }
+        }
+        const prev = records.get(key);
+        const prevProps = prev ? (prev.properties ?? prev) : null;
+        if (resolved === null) {
+          records.delete(key);
+        } else {
+          const changed = !prev || engineDigest(prevProps) !== engineDigest(resolved);
+          const nextRev = !prev ? 1 : (changed ? (prev.revision ?? 1) + 1 : (prev.revision ?? 1));
+          records.set(key, { revision: nextRev, properties: structuredClone(resolved) });
+          if (changed) {
+            const hist = historyByKey.get(key) ?? [];
+            const isBitemporal = Boolean(model.object(item.ref.type)?.bitemporal);
+            hist.push({
+              sequence: nextHistorySeq++,
+              validFromMs: isBitemporal ? obsMs : Date.now(),
+              revision: nextRev,
+              properties: structuredClone(resolved),
+            });
+            historyByKey.set(key, hist);
+          }
+        }
+      }
     },
     async link(edge) {
       createdLinks.push(edge);
@@ -10939,5 +11072,608 @@ test('HistoricalDataSource catalog & backfill receipts: single-writer RBAC, zero
     assert.equal(floorRes.errorCode, 'purge_margin_below_minimum_floor');
     assert.equal(floorRes.httpRequestsSent, 0);
     assert.equal(floorRes.rawFileWritten, false);
+  }
+
+  // 15. PR #157 Codex Review Threads 1..5 Unit Regressions
+  // 15a. Thread 1 (`5061562842`): Engine-managed history with ZERO `catalogHistoryJson` and >32 catalog updates + 36th quarantine!
+  assert.equal(
+    model.object('HistoricalDataSource').properties.catalogHistoryJson,
+    undefined,
+    'Thread 1: catalogHistoryJson must be completely removed from HistoricalDataSource schema (delegated to Foundry engine history)',
+  );
+  const manyUpdatesSourceId = 'gov:hist-src:many-updates-36';
+  const baseMs36 = Date.parse('2026-12-26T04:00:00.000Z');
+  const stepTimestamps36 = [];
+  for (let i = 1; i <= 35; i += 1) {
+    const tsIso = new Date(baseMs36 + i * 1000).toISOString();
+    stepTimestamps36.push(tsIso);
+    const stepHash = i.toString(16).padStart(2, '0').repeat(32);
+    const stepIn = {
+      ...validRegInput,
+      sourceId: manyUpdatesSourceId,
+      sourceSlug: 'many-updates-36',
+      indexSha256: stepHash,
+      changelogRevision: `rev-${i}`,
+      createdAt: new Date(baseMs36 + 1000).toISOString(),
+      knownAt: tsIso,
+      status: 'active',
+    };
+    assert.equal(
+      await guards.CanRegisterHistoricalDataSource(stepIn, opGuardCtx),
+      true,
+      `Thread 1: Catalog update #${i} (>32 lifetime test) must succeed without finite snapshot cap`,
+    );
+    await edits.RegisterHistoricalDataSource(stepIn, makeEditCtx('operator'));
+  }
+  const ts36Quar = new Date(baseMs36 + 36 * 1000).toISOString();
+  const hash36Quar = (36).toString(16).padStart(2, '0').repeat(32);
+  const quar36In = {
+    ...validRegInput,
+    sourceId: manyUpdatesSourceId,
+    sourceSlug: 'many-updates-36',
+    indexSha256: hash36Quar,
+    changelogRevision: 'rev-36-quarantined',
+    createdAt: new Date(baseMs36 + 1000).toISOString(),
+    knownAt: ts36Quar,
+    status: 'quarantined',
+  };
+  assert.equal(
+    await guards.CanRegisterHistoricalDataSource(quar36In, opGuardCtx),
+    true,
+    'Thread 1: Update #36 quarantining active source after 35 updates must succeed',
+  );
+  await edits.RegisterHistoricalDataSource(quar36In, makeEditCtx('operator'));
+  const headAfter36 = await graph.objects.read({ type: 'HistoricalDataSource', id: manyUpdatesSourceId });
+  assert.equal(headAfter36.properties.catalogHistoryJson, undefined);
+  assert.equal(headAfter36.properties.status, 'quarantined');
+  assert.equal(headAfter36.revision, 36);
+
+  // Verify PIT asOf queries at update #1, #18, #35 (all active with exact historical hash!) and #36 (quarantined)
+  for (const [checkIdx, expectedStatus] of [[1, 'active'], [18, 'active'], [35, 'active'], [36, 'quarantined']]) {
+    const checkTs = new Date(baseMs36 + checkIdx * 1000).toISOString();
+    const expectedHash = checkIdx.toString(16).padStart(2, '0').repeat(32);
+    const pitCheck = await queries.QueryHistoricalDataSources(
+      { asOf: checkTs, sourceId: manyUpdatesSourceId },
+      { objects: graph.objects, principal: { role: 'research-agent' } },
+    );
+    assert.equal(pitCheck.matchingCount, 1, `Thread 1: PIT query at update #${checkIdx} must return 1 source`);
+    assert.equal(pitCheck.sources[0].indexSha256, expectedHash);
+    assert.equal(pitCheck.sources[0].status, expectedStatus);
+    assert.equal(pitCheck.sources[0].changelogRevision, checkIdx === 36 ? 'rev-36-quarantined' : `rev-${checkIdx}`);
+  }
+
+  // Reactivate at update #37 -> verify historical active snapshot #1 and #35 pass CanRecordHistoricalBackfillReceipt, while #36 (quarantined) rejects!
+  const ts37Active = new Date(baseMs36 + 37 * 1000).toISOString();
+  const hash37Active = (37).toString(16).padStart(2, '0').repeat(32);
+  await edits.RegisterHistoricalDataSource({
+    ...quar36In,
+    indexSha256: hash37Active,
+    changelogRevision: 'rev-37-reactivated',
+    knownAt: ts37Active,
+    status: 'active',
+  }, makeEditCtx('operator'));
+  const hash1Active = (1).toString(16).padStart(2, '0').repeat(32);
+  assert.equal(
+    await guards.CanRecordHistoricalBackfillReceipt({
+      ...validReceiptInput,
+      source: { type: 'HistoricalDataSource', id: manyUpdatesSourceId },
+      receiptId: 'gov:bf-rcpt:update-1-still-verifiable-at-37',
+      indexSha256: hash1Active,
+      changelogRevision: 'rev-1',
+      recordedAt: ts37Active,
+    }, resGuardCtx),
+    true,
+    'Thread 1 + P1-R2-2: Historical active snapshot #1 must remain verifiable via engine history after 37 updates',
+  );
+  assert.equal(
+    await guards.CanRecordHistoricalBackfillReceipt({
+      ...validReceiptInput,
+      source: { type: 'HistoricalDataSource', id: manyUpdatesSourceId },
+      receiptId: 'gov:bf-rcpt:update-36-quarantined-rejected',
+      indexSha256: hash36Quar,
+      changelogRevision: 'rev-36-quarantined',
+      recordedAt: ts37Active,
+    }, resGuardCtx),
+    false,
+    'Thread 1 + P1-R2-2: Quarantined historical snapshot #36 must reject 409 via engine history',
+  );
+
+  // 15b. Thread 2 (`5061562846`): Cross-month & cross-year clipped remainingGaps pass CanRecordHistoricalBackfillReceipt & RecordHistoricalBackfillReceipt
+  const crossGapSourceId = 'gov:hist-src:cross-gap-test';
+  const crossGapSeries = [
+    ...JSON.parse(validRegInput.supportedSeriesJson),
+    {
+      seriesPath: 'kline/1d/binance-yearly',
+      seriesKind: 'kline',
+      venue: 'binance',
+      marketKind: 'PERP',
+      quote: 'USDT',
+      granularity: '1d',
+      partitionUnit: 'year',
+      periods: ['2024', '2025'],
+      urlTemplate: 'https://data.alphapilot.tech/kline/1d/binance-yearly/{period}.parquet',
+      columns: ['datetime', 'coin', 'open', 'high', 'low', 'close', 'volume'],
+      physicalUnits: {
+        datetime: 'utc_ts', coin: 'sym', open: 'usdt', high: 'usdt', low: 'usdt', close: 'usdt', volume: 'qty',
+      },
+      symbols: ['BTC', 'ETH'],
+      coverageStartUtc: '2024-01-01T00:00:00.000Z',
+      coverageEndUtc: '2025-12-31T00:00:00.000Z',
+    },
+  ];
+  await edits.RegisterHistoricalDataSource({
+    ...validRegInput,
+    sourceId: crossGapSourceId,
+    sourceSlug: 'cross-gap-test',
+    supportedGranularities: ['1h', '1d'],
+    supportedSeriesJson: JSON.stringify(crossGapSeries),
+  }, makeEditCtx('operator'));
+  for (const clippedRcpt of [
+    {
+      ...validReceiptInput,
+      source: { type: 'HistoricalDataSource', id: crossGapSourceId },
+      receiptId: 'gov:bf-rcpt:cross-month-2026-06',
+      partitionPeriod: '2026-06',
+      partitionStartUtc: '2026-06-01T00:00:00.000Z',
+      partitionEndUtc: '2026-07-01T00:00:00.000Z',
+      sourceUri: 'https://data.alphapilot.tech/kline/1h/binance/2026-06.parquet',
+      gapStartUtc: '2026-06-30T23:00:00.000Z',
+      gapEndUtc: '2026-07-01T00:00:00.000Z',
+      filledSlotCount: 0,
+      conflictCount: 0,
+      preservedAuthoritativeCount: 0,
+      conflictTimestampsJson: '[]',
+      remainingGapsJson: JSON.stringify([{
+        startUtc: '2026-06-30T23:00:00.000Z',
+        endUtc: '2026-07-01T00:00:00.000Z',
+        missingSlots: 1,
+      }]),
+    },
+    {
+      ...validReceiptInput,
+      source: { type: 'HistoricalDataSource', id: crossGapSourceId },
+      receiptId: 'gov:bf-rcpt:cross-month-2026-07',
+      partitionPeriod: '2026-07',
+      partitionStartUtc: '2026-07-01T00:00:00.000Z',
+      partitionEndUtc: '2026-08-01T00:00:00.000Z',
+      sourceUri: 'https://data.alphapilot.tech/kline/1h/binance/2026-07.parquet',
+      gapStartUtc: '2026-07-01T00:00:00.000Z',
+      gapEndUtc: '2026-07-01T01:00:00.000Z',
+      filledSlotCount: 0,
+      conflictCount: 0,
+      preservedAuthoritativeCount: 0,
+      conflictTimestampsJson: '[]',
+      remainingGapsJson: JSON.stringify([{
+        startUtc: '2026-07-01T00:00:00.000Z',
+        endUtc: '2026-07-01T01:00:00.000Z',
+        missingSlots: 1,
+      }]),
+    },
+    {
+      ...validReceiptInput,
+      source: { type: 'HistoricalDataSource', id: crossGapSourceId },
+      receiptId: 'gov:bf-rcpt:cross-year-2024',
+      seriesPath: 'kline/1d/binance-yearly',
+      granularity: '1d',
+      partitionPeriod: '2024',
+      partitionStartUtc: '2024-01-01T00:00:00.000Z',
+      partitionEndUtc: '2025-01-01T00:00:00.000Z',
+      sourceUri: 'https://data.alphapilot.tech/kline/1d/binance-yearly/2024.parquet',
+      gapStartUtc: '2024-12-30T00:00:00.000Z',
+      gapEndUtc: '2025-01-01T00:00:00.000Z',
+      filledSlotCount: 0,
+      conflictCount: 0,
+      preservedAuthoritativeCount: 0,
+      conflictTimestampsJson: '[]',
+      remainingGapsJson: JSON.stringify([{
+        startUtc: '2024-12-30T00:00:00.000Z',
+        endUtc: '2025-01-01T00:00:00.000Z',
+        missingSlots: 2,
+      }]),
+    },
+    {
+      ...validReceiptInput,
+      source: { type: 'HistoricalDataSource', id: crossGapSourceId },
+      receiptId: 'gov:bf-rcpt:cross-year-2025',
+      seriesPath: 'kline/1d/binance-yearly',
+      granularity: '1d',
+      partitionPeriod: '2025',
+      partitionStartUtc: '2025-01-01T00:00:00.000Z',
+      partitionEndUtc: '2026-01-01T00:00:00.000Z',
+      sourceUri: 'https://data.alphapilot.tech/kline/1d/binance-yearly/2025.parquet',
+      gapStartUtc: '2025-01-01T00:00:00.000Z',
+      gapEndUtc: '2025-01-02T00:00:00.000Z',
+      filledSlotCount: 0,
+      conflictCount: 0,
+      preservedAuthoritativeCount: 0,
+      conflictTimestampsJson: '[]',
+      remainingGapsJson: JSON.stringify([{
+        startUtc: '2025-01-01T00:00:00.000Z',
+        endUtc: '2025-01-02T00:00:00.000Z',
+        missingSlots: 1,
+      }]),
+    },
+  ]) {
+    assert.equal(await guards.CanRecordHistoricalBackfillReceipt(clippedRcpt, resGuardCtx), true, `Thread 2: ${clippedRcpt.receiptId} must pass guard`);
+    await edits.RecordHistoricalBackfillReceipt(clippedRcpt, makeEditCtx('research-agent'));
+  }
+
+  // 15c. Thread 4 (`5061562855`) + Thread 5 (`5061562857`): Explicit quote mismatch rejection (0 HTTP / 409) & seriesKind receipt scoping!
+  const quoteAndKindSourceId = 'gov:hist-src:quote-and-kind-test';
+  const quoteAndKindSeries = [
+    {
+      ...JSON.parse(validRegInput.supportedSeriesJson)[0],
+      seriesPath: 'kline/1h/binance',
+      seriesKind: 'kline',
+      venue: 'binance',
+      quote: 'USDT',
+      symbols: ['BTC', 'ETH', '1000PEPE', 'USDC', 'FDUSD'],
+    },
+    {
+      seriesPath: 'funding/1h/binance',
+      seriesKind: 'funding',
+      venue: 'binance',
+      marketKind: 'PERP',
+      quote: 'USDT',
+      granularity: '1h',
+      settlementIntervalHours: 8,
+      partitionUnit: 'month',
+      periods: ['2026-06', '2026-07'],
+      urlTemplate: 'https://data.alphapilot.tech/funding/1h/binance/{period}.parquet',
+      columns: ['datetime', 'coin', 'funding_rate', 'interval_hours'],
+      physicalUnits: { datetime: 'utc_ts', coin: 'sym', funding_rate: 'ratio', interval_hours: 'hours' },
+      symbols: ['BTC', 'ETH'],
+      coverageStartUtc: '2020-01-01T00:00:00.000Z',
+      coverageEndUtc: '2026-12-26T02:00:00.000Z',
+    },
+    {
+      seriesPath: 'kline/1h/hyperliquid',
+      seriesKind: 'kline',
+      venue: 'hyperliquid',
+      marketKind: 'PERP',
+      quote: 'USDC',
+      granularity: '1h',
+      partitionUnit: 'month',
+      periods: ['2026-06', '2026-07'],
+      urlTemplate: 'https://data.alphapilot.tech/kline/1h/hyperliquid/{period}.parquet',
+      columns: ['datetime', 'coin', 'open', 'high', 'low', 'close', 'volume'],
+      physicalUnits: { datetime: 'utc_ts', coin: 'sym', open: 'usdc', high: 'usdc', low: 'usdc', close: 'usdc', volume: 'qty' },
+      symbols: ['BTC', 'ETH', 'FEUSD', 'USDC', 'USDE'],
+      coverageStartUtc: '2023-05-12T00:00:00.000Z',
+      coverageEndUtc: '2026-12-26T02:00:00.000Z',
+    },
+  ];
+  await edits.RegisterHistoricalDataSource({
+    ...validRegInput,
+    sourceId: quoteAndKindSourceId,
+    sourceSlug: 'alphapilot',
+    supportedVenues: ['binance', 'hyperliquid'],
+    supportedSeriesJson: JSON.stringify(quoteAndKindSeries),
+  }, makeEditCtx('operator'));
+
+  // Build an in-process MondayV3 client adapter backed by `queries`, `guards`, and `edits` on a fresh isolated graph
+  const makeInProcessResearchClient = (backingGraph, targetSourceId) => ({
+    async call(fnName, fnInput) {
+      assert.equal(fnName, 'QueryHistoricalDataSources');
+      return queries.QueryHistoricalDataSources(
+        { ...fnInput, sourceId: targetSourceId },
+        { objects: backingGraph.objects, principal: { role: 'research-agent' } },
+      );
+    },
+    async query(q) {
+      return backingGraph.objects.query(q);
+    },
+    async apply(actName, actInput) {
+      assert.equal(actName, 'RecordHistoricalBackfillReceipt');
+      const ok = await guards.CanRecordHistoricalBackfillReceipt(
+        actInput,
+        { objects: backingGraph.objects, principal: { role: 'research-agent' } },
+      );
+      if (!ok) {
+        throw Object.assign(new Error(`Guard rejected ${actName}`), { status: 409 });
+      }
+      await edits.RecordHistoricalBackfillReceipt(actInput, {
+        principal: { role: 'research-agent', actorOwner: 'research-agent' },
+        edit: (_ref, fn) => fn(backingGraph.objects),
+      });
+    },
+  });
+  const quoteClient = makeInProcessResearchClient(graph, quoteAndKindSourceId);
+
+  // Thread 4: Mismatched explicit quotes against Binance (`USDT`) -> rejected across Query, Guard, Edit, & Consumer (0 HTTP!)
+  for (const badBinanceSym of ['BTC/USDC', 'BTC-USDC-PERP', 'BTC_USDC', 'BTC:USDC', 'BTCUSDC', 'BTC-USD-PERP', 'BTCUSD']) {
+    const qMismatch = await queries.QueryHistoricalDataSources(
+      { asOf: T_REG, sourceId: quoteAndKindSourceId, venue: 'binance', symbol: badBinanceSym, granularity: '1h' },
+      { objects: graph.objects, principal: { role: 'research-agent' } },
+    );
+    assert.equal(qMismatch.matchingCount, 0, `Thread 4: QueryHistoricalDataSources must reject ${badBinanceSym} on Binance USDT series`);
+
+    assert.equal(
+      await guards.CanRecordHistoricalBackfillReceipt({
+        ...validReceiptInput,
+        source: { type: 'HistoricalDataSource', id: quoteAndKindSourceId },
+        receiptId: `gov:bf-rcpt:bad-bin-quote-${badBinanceSym.replace(/[^A-Za-z0-9]/g, '-')}`,
+        symbol: badBinanceSym,
+      }, resGuardCtx),
+      false,
+      `Thread 4: CanRecordHistoricalBackfillReceipt must reject ${badBinanceSym} on Binance USDT series`,
+    );
+
+    const consMismatch = await consumeHistoricalSeriesWithBackfill({
+      researchClient: quoteClient,
+      venue: 'binance',
+      symbol: badBinanceSym,
+      granularity: '1h',
+      seriesKind: 'kline',
+      rangeStartUtc: '2026-07-10T00:00:00.000Z',
+      rangeEndUtc: '2026-07-10T02:00:00.000Z',
+      asOf: T_REG,
+      stagingDir: '/tmp/monday-v3-never-created-quote-mismatch',
+      offlineOnly: true,
+    });
+    assert.equal(consMismatch.ok, false);
+    assert.equal(consMismatch.errorCode, 'symbol_quote_mismatch', `Thread 4: Consumer must reject ${badBinanceSym} with symbol_quote_mismatch`);
+    assert.equal(consMismatch.httpRequestsSent, 0);
+  }
+
+  // Thread 4: Mismatched explicit quotes against Hyperliquid (`USDC`) -> rejected across Query, Guard, Edit, & Consumer (0 HTTP!)
+  for (const badHlSym of ['BTC/USDT', 'BTCUSDT', 'BTC-USDT-PERP', 'FEUSD/USDT']) {
+    const qHlMis = await queries.QueryHistoricalDataSources(
+      { asOf: T_REG, sourceId: quoteAndKindSourceId, venue: 'hyperliquid', symbol: badHlSym, granularity: '1h' },
+      { objects: graph.objects, principal: { role: 'research-agent' } },
+    );
+    assert.equal(qHlMis.matchingCount, 0, `Thread 4: QueryHistoricalDataSources must reject ${badHlSym} on Hyperliquid USDC series`);
+
+    assert.equal(
+      await guards.CanRecordHistoricalBackfillReceipt({
+        ...validReceiptInput,
+        source: { type: 'HistoricalDataSource', id: quoteAndKindSourceId },
+        receiptId: `gov:bf-rcpt:bad-hl-quote-${badHlSym.replace(/[^A-Za-z0-9]/g, '-')}`,
+        seriesPath: 'kline/1h/hyperliquid',
+        venue: 'hyperliquid',
+        sourceUri: 'https://data.alphapilot.tech/kline/1h/hyperliquid/2026-07.parquet',
+        symbol: badHlSym,
+      }, resGuardCtx),
+      false,
+      `Thread 4: CanRecordHistoricalBackfillReceipt must reject ${badHlSym} on Hyperliquid USDC series`,
+    );
+
+    const consHlMis = await consumeHistoricalSeriesWithBackfill({
+      researchClient: quoteClient,
+      venue: 'hyperliquid',
+      symbol: badHlSym,
+      granularity: '1h',
+      seriesKind: 'kline',
+      rangeStartUtc: '2026-07-10T00:00:00.000Z',
+      rangeEndUtc: '2026-07-10T02:00:00.000Z',
+      asOf: T_REG,
+      stagingDir: '/tmp/monday-v3-never-created-hl-quote-mismatch',
+      offlineOnly: true,
+    });
+    assert.equal(consHlMis.ok, false);
+    assert.equal(consHlMis.errorCode, 'symbol_quote_mismatch', `Thread 4: Consumer must reject ${badHlSym} on Hyperliquid with symbol_quote_mismatch`);
+    assert.equal(consHlMis.httpRequestsSent, 0);
+  }
+
+  // Thread 4 positive controls: valid quotes & verbatim USD-suffixed coins (`FEUSD`, `BTC/USDC`, `BTCUSDC` on HL; `BTC`, `BTCUSDT`, `BTC/USDT`, `BTC-USDT-PERP` on Binance)
+  for (const goodBinSym of ['BTC', 'BTCUSDT', 'BTC/USDT', 'BTC-USDT-PERP']) {
+    const qOk = await queries.QueryHistoricalDataSources(
+      { asOf: T_REG, sourceId: quoteAndKindSourceId, venue: 'binance', symbol: goodBinSym, granularity: '1h', seriesKind: 'kline' },
+      { objects: graph.objects, principal: { role: 'research-agent' } },
+    );
+    assert.equal(qOk.matchingCount, 1, `Thread 4: ${goodBinSym} must match Binance USDT series`);
+  }
+  for (const goodHlSym of ['BTC', 'BTCUSDC', 'BTC/USDC', 'BTC-USDC-PERP', 'FEUSD', 'FEUSD/USDC']) {
+    const qHlOk = await queries.QueryHistoricalDataSources(
+      { asOf: T_REG, sourceId: quoteAndKindSourceId, venue: 'hyperliquid', symbol: goodHlSym, granularity: '1h', seriesKind: 'kline' },
+      { objects: graph.objects, principal: { role: 'research-agent' } },
+    );
+    assert.equal(qHlOk.matchingCount, 1, `Thread 4: ${goodHlSym} must match Hyperliquid USDC series`);
+  }
+
+  // Thread 5: Record BOTH `kline/1h/binance` and `funding/1h/binance` receipts for `binance`/`BTC`/`1h`, verify seriesKind scoping!
+  const klineKindRcpt = {
+    ...validReceiptInput,
+    source: { type: 'HistoricalDataSource', id: quoteAndKindSourceId },
+    receiptId: 'gov:bf-rcpt:thread5-kline-btc',
+    seriesPath: 'kline/1h/binance',
+    venue: 'binance',
+    symbol: 'BTC/USDT',
+    granularity: '1h',
+    sourceUri: 'https://data.alphapilot.tech/kline/1h/binance/2026-07.parquet',
+    recordedAt: T_RCPT,
+  };
+  const fundingKindRcpt = {
+    ...validReceiptInput,
+    source: { type: 'HistoricalDataSource', id: quoteAndKindSourceId },
+    receiptId: 'gov:bf-rcpt:thread5-funding-btc',
+    seriesPath: 'funding/1h/binance',
+    venue: 'binance',
+    symbol: 'BTC-USDT-PERP',
+    granularity: '1h',
+    sourceUri: 'https://data.alphapilot.tech/funding/1h/binance/2026-07.parquet',
+    recordedAt: T_RCPT,
+  };
+  assert.equal(await guards.CanRecordHistoricalBackfillReceipt(klineKindRcpt, resGuardCtx), true);
+  await edits.RecordHistoricalBackfillReceipt(klineKindRcpt, makeEditCtx('research-agent'));
+  assert.equal(await guards.CanRecordHistoricalBackfillReceipt(fundingKindRcpt, resGuardCtx), true);
+  await edits.RecordHistoricalBackfillReceipt(fundingKindRcpt, makeEditCtx('research-agent'));
+
+  const qFundingOnly = await queries.QueryHistoricalDataSources(
+    { asOf: T_FUTURE, sourceId: quoteAndKindSourceId, venue: 'binance', symbol: 'BTC', granularity: '1h', seriesKind: 'funding', includeBackfillReceipts: true },
+    { objects: graph.objects, principal: { role: 'research-agent' } },
+  );
+  assert.equal(qFundingOnly.sources[0].matchingSeriesCount, 1);
+  assert.equal(qFundingOnly.sources[0].backfillReceiptCount, 1, 'Thread 5: seriesKind=funding must count ONLY funding receipts');
+  assert.deepEqual(qFundingOnly.sources[0].backfillReceipts.map((r) => r.seriesPath), ['funding/1h/binance']);
+
+  const qKlineOnly = await queries.QueryHistoricalDataSources(
+    { asOf: T_FUTURE, sourceId: quoteAndKindSourceId, venue: 'binance', symbol: 'BTC', granularity: '1h', seriesKind: 'kline', includeBackfillReceipts: true },
+    { objects: graph.objects, principal: { role: 'research-agent' } },
+  );
+  assert.equal(qKlineOnly.sources[0].matchingSeriesCount, 1);
+  assert.equal(qKlineOnly.sources[0].backfillReceiptCount, 1, 'Thread 5: seriesKind=kline must count ONLY kline receipts');
+  assert.deepEqual(qKlineOnly.sources[0].backfillReceipts.map((r) => r.seriesPath), ['kline/1h/binance']);
+
+  const qBothKinds = await queries.QueryHistoricalDataSources(
+    { asOf: T_FUTURE, sourceId: quoteAndKindSourceId, venue: 'binance', symbol: 'BTC', granularity: '1h', includeBackfillReceipts: true },
+    { objects: graph.objects, principal: { role: 'research-agent' } },
+  );
+  assert.equal(qBothKinds.sources[0].matchingSeriesCount, 2);
+  assert.equal(qBothKinds.sources[0].backfillReceiptCount, 2, 'Thread 5: Omitting seriesKind must return both kline and funding receipts');
+
+  // 15d. Thread 3 (`5061562852`): Preserve receipt timestamps across retries (lost-response retry, partial-success 2-partition retry, & 409 conflict rejection!)
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { execFileSync } = await import('node:child_process');
+  const retryTmpDir = mkdtempSync(join(tmpdir(), 'monday-v3-thread3-unit-'));
+  try {
+    const juneParquet = join(retryTmpDir, '2026-06.parquet');
+    const julyParquet = join(retryTmpDir, '2026-07.parquet');
+    const julyTamperedParquet = join(retryTmpDir, '2026-07-tampered.parquet');
+    const pyBin = process.env.ALPHAPILOT_PYTHON_BIN || process.env.PYTHON_BIN || 'python3';
+    execFileSync(pyBin, ['-B', '-c', `
+import datetime as dt, sys, pyarrow as pa, pyarrow.parquet as pq
+schema = pa.schema([
+  ("datetime", pa.timestamp("us")), ("coin", pa.large_string()),
+  ("open", pa.float64()), ("high", pa.float64()), ("low", pa.float64()),
+  ("close", pa.float64()), ("volume", pa.float64()), ("trade_count", pa.int64()),
+  ("vwap", pa.float64()), ("taker_buy_volume", pa.float64()),
+])
+pq.write_table(pa.Table.from_pylist([
+  {"datetime": dt.datetime(2026, 6, 30, 23, 0, 0), "coin": "BTC", "open": 58000.0, "high": 58100.0, "low": 57900.0, "close": 58050.0, "volume": 100.0, "trade_count": 50, "vwap": 58025.0, "taker_buy_volume": 45.0},
+], schema=schema), sys.argv[1])
+pq.write_table(pa.Table.from_pylist([
+  {"datetime": dt.datetime(2026, 7, 1, 0, 0, 0), "coin": "BTC", "open": 58050.0, "high": 58150.0, "low": 57950.0, "close": 58100.0, "volume": 110.0, "trade_count": 55, "vwap": 58075.0, "taker_buy_volume": 50.0},
+], schema=schema), sys.argv[2])
+pq.write_table(pa.Table.from_pylist([
+  {"datetime": dt.datetime(2026, 7, 1, 0, 0, 0), "coin": "BTC", "open": 58050.0, "high": 58150.0, "low": 57950.0, "close": 58100.0, "volume": 110.0, "trade_count": 55, "vwap": 58075.0, "taker_buy_volume": 50.0},
+  {"datetime": dt.datetime(2026, 7, 1, 1, 0, 0), "coin": "BTC", "open": 58100.0, "high": 58200.0, "low": 58000.0, "close": 58150.0, "volume": 120.0, "trade_count": 60, "vwap": 58125.0, "taker_buy_volume": 55.0},
+], schema=schema), sys.argv[3])
+`, juneParquet, julyParquet, julyTamperedParquet]);
+
+    const retryGraph = mockGraph({ [bKey]: bProps });
+    await edits.RegisterHistoricalDataSource({
+      ...validRegInput,
+      sourceId: 'gov:hist-src:thread3-retry',
+      sourceSlug: 'alphapilot',
+    }, {
+      principal: { role: 'operator', actorOwner: 'operator' },
+      edit: (_ref, fn) => fn(retryGraph.objects),
+    });
+    const baseRetryClient = makeInProcessResearchClient(retryGraph, 'gov:hist-src:thread3-retry');
+    const fixtureUris = {
+      'https://data.alphapilot.tech/kline/1h/binance/2026-06.parquet': juneParquet,
+      'https://data.alphapilot.tech/kline/1h/binance/2026-07.parquet': julyParquet,
+    };
+
+    // Subcase (b): Partial-success 2-partition retry — abort on 2nd receipt in attempt 1, then retry later without passing `recordedAt`!
+    let receiptApplyCount = 0;
+    const flakyFirstAttemptClient = {
+      ...baseRetryClient,
+      async apply(actName, actInput) {
+        receiptApplyCount += 1;
+        if (receiptApplyCount === 2) {
+          throw new Error('Simulated transient network drop before 2nd partition receipt commit');
+        }
+        return baseRetryClient.apply(actName, actInput);
+      },
+    };
+    await assert.rejects(
+      consumeHistoricalSeriesWithBackfill({
+        researchClient: flakyFirstAttemptClient,
+        venue: 'binance',
+        symbol: 'BTCUSDT',
+        granularity: '1h',
+        seriesKind: 'kline',
+        rangeStartUtc: '2026-06-30T23:00:00.000Z',
+        rangeEndUtc: '2026-07-01T01:00:00.000Z',
+        asOf: T_REG,
+        authoritativeRows: [],
+        stagingDir: join(retryTmpDir, 'stage-attempt-1'),
+        localFixtureUriMap: fixtureUris,
+        offlineOnly: true,
+        // Intentionally omit `recordedAt` so wall-clock `new Date().toISOString()` is used!
+      }),
+      /Simulated transient network drop/,
+    );
+    const afterPartial = await retryGraph.objects.read({ type: 'HistoricalDataSource', id: 'gov:hist-src:thread3-retry' });
+    assert.equal(afterPartial.properties.backfillReceiptCount, 1, 'Thread 3(b): Partition 1 receipt persisted before transient abort');
+    const part1OriginalRecordedAt = JSON.parse(afterPartial.properties.backfillReceiptsJson)[0].recordedAt;
+
+    await new Promise((r) => setTimeout(r, 15));
+    const retryPartialOk = await consumeHistoricalSeriesWithBackfill({
+      researchClient: baseRetryClient,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+      seriesKind: 'kline',
+      rangeStartUtc: '2026-06-30T23:00:00.000Z',
+      rangeEndUtc: '2026-07-01T01:00:00.000Z',
+      asOf: T_REG,
+      authoritativeRows: [],
+      stagingDir: join(retryTmpDir, 'stage-attempt-2'),
+      localFixtureUriMap: fixtureUris,
+      offlineOnly: true,
+    });
+    assert.equal(retryPartialOk.ok, true, 'Thread 3(b): Retry after partial 2-partition receipt commit must succeed cleanly');
+    assert.equal(retryPartialOk.ontologyBackfillReceiptCountAfter, 2);
+    const revAfterBoth = retryPartialOk.ontologySourceRevisionAfter;
+    const storedAfterBoth = JSON.parse(
+      (await retryGraph.objects.read({ type: 'HistoricalDataSource', id: 'gov:hist-src:thread3-retry' })).properties.backfillReceiptsJson,
+    );
+    const part1AfterRetry = storedAfterBoth.find((r) => r.partitionPeriod === '2026-06');
+    assert.equal(part1AfterRetry.recordedAt, part1OriginalRecordedAt, 'Thread 3(b): Partition 1 original recordedAt must be preserved');
+
+    // Subcase (a): Lost-response full retry at a later wall-clock time without `recordedAt` -> 0 revision drift!
+    await new Promise((r) => setTimeout(r, 15));
+    const lostRespRetryOk = await consumeHistoricalSeriesWithBackfill({
+      researchClient: baseRetryClient,
+      venue: 'binance',
+      symbol: 'BTCUSDT',
+      granularity: '1h',
+      seriesKind: 'kline',
+      rangeStartUtc: '2026-06-30T23:00:00.000Z',
+      rangeEndUtc: '2026-07-01T01:00:00.000Z',
+      asOf: T_REG,
+      authoritativeRows: [],
+      stagingDir: join(retryTmpDir, 'stage-attempt-3'),
+      localFixtureUriMap: fixtureUris,
+      offlineOnly: true,
+    });
+    assert.equal(lostRespRetryOk.ok, true, 'Thread 3(a): Lost-response retry without recordedAt must succeed idempotently');
+    assert.equal(lostRespRetryOk.ontologySourceRevisionAfter, revAfterBoth, 'Thread 3(a): Lost-response retry must cause 0 revision drift');
+
+    // Subcase (c): Genuine payload conflict on existing `receiptId` -> MUST fail closed with 409 (never papered over!)
+    const tamperingClient = {
+      ...baseRetryClient,
+      async apply(actName, actInput) {
+        return baseRetryClient.apply(actName, {
+          ...actInput,
+          filledSlotCount: actInput.filledSlotCount + 99,
+        });
+      },
+    };
+    await assert.rejects(
+      consumeHistoricalSeriesWithBackfill({
+        researchClient: tamperingClient,
+        venue: 'binance',
+        symbol: 'BTCUSDT',
+        granularity: '1h',
+        seriesKind: 'kline',
+        rangeStartUtc: '2026-06-30T23:00:00.000Z',
+        rangeEndUtc: '2026-07-01T01:00:00.000Z',
+        asOf: T_REG,
+        authoritativeRows: [],
+        stagingDir: join(retryTmpDir, 'stage-conflict'),
+        localFixtureUriMap: fixtureUris,
+        offlineOnly: true,
+      }),
+      (err) => err.status === 409,
+      'Thread 3(c): Conflicting payload on existing receiptId must reject 409',
+    );
+  } finally {
+    rmSync(retryTmpDir, { recursive: true, force: true });
   }
 });

@@ -2,7 +2,7 @@
   "format": "eigos-ontology-package-v1",
   "ontology": "MondayV3",
   "version": "3.11.0",
-  "digest": "10c20b193942d68c6bb24a612d17a4b90d41de8fcb5c4539ad3b47ffd77b2241",
+  "digest": "6a383144dd929b5647b861ea5acc3fcf16460a186a3182c91ed29c7cff7bf825",
   "document": {
     "id": "MondayV3",
     "version": "3.11.0",
@@ -9481,19 +9481,6 @@
             "renderHints": {
               "label": "按需回补血缘凭证列表 JSON",
               "group": "质量与回补血缘"
-            }
-          },
-          "catalogHistoryJson": {
-            "description": "按 PIT knownAt 单调递增只追加的目录快照历史台账 JSON（保留历次修订的 status、indexSha256、coverageEndUtc、supportedSeriesJson 等完整截面，保障任意历史 asOf 时间旅行可精确无损还原）",
-            "schema": {
-              "type": "string",
-              "minLength": 2,
-              "maxLength": 1048576
-            },
-            "required": false,
-            "renderHints": {
-              "label": "PIT 目录快照历史 JSON",
-              "group": "时间与证据"
             }
           },
           "createdAt": {

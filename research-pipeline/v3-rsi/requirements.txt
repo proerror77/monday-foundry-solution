@@ -1,0 +1,8 @@
+# Pinned Python runtime & test dependencies for AlphaPilot governed Parquet backfill, v3-rsi unit tests, and CI
+--extra-index-url https://download.pytorch.org/whl/cpu
+numpy==2.4.2
+pyarrow==23.0.1
+requests==2.32.5
+torch==2.11.0+cpu ; sys_platform == 'linux' or sys_platform == 'win32'
+torch==2.11.0 ; sys_platform == 'darwin'
+websockets==16.0

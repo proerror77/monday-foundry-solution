@@ -10,7 +10,11 @@ import {
   computeCanonicalFactorDefinitionDigest,
   computeFactorVersionImmutabilityDigest,
 } from './factor-assets-validator.mjs';
-import { validateProtectedWindowBoundaryRecord } from './protected-window-boundary.mjs';
+import {
+  resolveHistoricalCatalogSnapshotByDigest,
+  resolveQuoteAwareHistoricalCoin,
+  validateProtectedWindowBoundaryRecord,
+} from './protected-window-boundary.mjs';
 
 const SOURCE_MIRROR_KEY_RE = /^(?:src|sync|ledger|rollup|mirror):/i;
 const MAX_HEARTBEAT_AGE_SECONDS_EDIT = 120;
@@ -624,16 +628,6 @@ export function createEdits({ domainRelations }) {
           if (!Number.isFinite(prevKnownMs) || nextKnownMs <= prevKnownMs) {
             throw new Error(`Fail-closed: RegisterHistoricalDataSource update requires strictly advancing knownAt (${normKnownAt} <= ${ep.knownAt})`);
           }
-          let prevHistory;
-          if (typeof ep.catalogHistoryJson === 'string' && ep.catalogHistoryJson.trim().length >= 2) {
-            const parsed = JSON.parse(ep.catalogHistoryJson);
-            prevHistory = Array.isArray(parsed) && parsed.length > 0 ? parsed : [prevSnapshot];
-          } else {
-            prevHistory = [prevSnapshot];
-          }
-          const nextHistory = [...prevHistory, nextSnapshot].sort(
-            (a, b) => (Date.parse(a.knownAt) - Date.parse(b.knownAt)) || String(a.indexSha256).localeCompare(String(b.indexSha256), 'en'),
-          );
           const desiredProps = {
             sourceId,
             title: title.trim(),
@@ -659,12 +653,25 @@ export function createEdits({ domainRelations }) {
             knownIssuesJson: canonicalIssuesJson,
             backfillReceiptCount: ep.backfillReceiptCount ?? 0,
             backfillReceiptsJson: ep.backfillReceiptsJson ?? '[]',
-            catalogHistoryJson: canonicalJson(nextHistory),
             createdAt: effCreatedAt,
             knownAt: normKnownAt,
             sourceSystem: sourceSystem.trim(),
           };
-          await graph.edit(sourceRef, existing.revision, desiredProps);
+          if (typeof graph.ingestBatch === 'function' && !graph.model?.scenario) {
+            await graph.ingestBatch([{ ref: sourceRef, properties: desiredProps }], 'historical-catalog', normKnownAt);
+            const prevRcptCount = Number(ep.backfillReceiptCount ?? 0);
+            if (prevRcptCount > 0 && ((!docsUrl && ep.docsUrl) || (!repositoryUrl && ep.repositoryUrl))) {
+              for (let idx = 1; idx <= Math.min(prevRcptCount, 64); idx += 1) {
+                await graph.ingestBatch(
+                  [{ ref: sourceRef, properties: null }],
+                  `z-receipt-${String(idx).padStart(4, '0')}`,
+                  normKnownAt,
+                );
+              }
+            }
+          } else {
+            await graph.edit(sourceRef, existing.revision, desiredProps);
+          }
         } else {
           const desiredProps = {
             sourceId,
@@ -691,12 +698,15 @@ export function createEdits({ domainRelations }) {
             knownIssuesJson: canonicalIssuesJson,
             backfillReceiptCount: 0,
             backfillReceiptsJson: '[]',
-            catalogHistoryJson: canonicalJson([nextSnapshot]),
             createdAt: effCreatedAt,
             knownAt: normKnownAt,
             sourceSystem: sourceSystem.trim(),
           };
-          await graph.create(sourceRef, desiredProps);
+          if (typeof graph.ingestBatch === 'function' && !graph.model?.scenario) {
+            await graph.ingestBatch([{ ref: sourceRef, properties: desiredProps }], 'historical-catalog', normKnownAt);
+          } else {
+            await graph.create(sourceRef, desiredProps);
+          }
         }
       });
     },
@@ -740,30 +750,9 @@ export function createEdits({ domainRelations }) {
         missingSlots: Number(rg.missingSlots),
       }));
 
-      const normalizeHistSymbolCoinEdit = (rawSym, quoteAsset, declaredSymbols = null) => {
-        const raw = String(rawSym ?? '').trim().toUpperCase();
-        if (!raw) return '';
-        const declaredSet = Array.isArray(declaredSymbols) && declaredSymbols.length > 0
-          ? new Set(declaredSymbols.map((x) => String(x).trim().toUpperCase()).filter(Boolean))
-          : null;
-        if (declaredSet && declaredSet.has(raw)) return raw;
-        const cleaned = raw.replace(/[-_/](?:PERP|PERPETUAL|SWAP)$/, '');
-        if (declaredSet && declaredSet.has(cleaned)) return cleaned;
-        const sepParts = cleaned.split(/[-_/]+/).filter(Boolean);
-        const effQuotes = (typeof quoteAsset === 'string' && quoteAsset.trim())
-          ? [quoteAsset.trim().toUpperCase()]
-          : ['USDT', 'USDC', 'USD'];
-        if (sepParts.length >= 2) {
-          if (declaredSet && declaredSet.has(sepParts[0])) return sepParts[0];
-          if (effQuotes.includes(sepParts.at(-1)) || !quoteAsset) return sepParts[0];
-        }
-        for (const q of effQuotes) {
-          if (q && cleaned.endsWith(q) && cleaned.length > q.length) {
-            return cleaned.slice(0, -q.length);
-          }
-        }
-        return cleaned;
-      };
+      const normalizeHistSymbolCoinEdit = (rawSym, quoteAsset, declaredSymbols = null) => (
+        resolveQuoteAwareHistoricalCoin(rawSym, quoteAsset, declaredSymbols)
+      );
 
       return context.edit(source, async (graph) => {
         const cur = await graph.read(source);
@@ -779,27 +768,8 @@ export function createEdits({ domainRelations }) {
           throw new Error(`Fail-closed: venue '${venueNorm}' is not supported by ${source.id} (no cross-market substitution)`);
         }
 
-        // Resolve verified governing snapshot (`P1-R2-2`: matches HEAD or latest active snapshot in catalogHistoryJson for indexSha256)
-        let matchedSnap = null;
-        if (typeof sp.catalogHistoryJson === 'string' && sp.catalogHistoryJson.trim().length >= 2) {
-          const parsedHist = JSON.parse(sp.catalogHistoryJson);
-          if (!Array.isArray(parsedHist) || parsedHist.length === 0) {
-            throw new Error(`Fail-closed: malformed catalogHistoryJson on '${source.id}'`);
-          }
-          let bestKnownMs = Number.NEGATIVE_INFINITY;
-          for (const snap of parsedHist) {
-            const sKnownMs = Date.parse(snap?.knownAt ?? '');
-            if (Number.isFinite(sKnownMs) && snap?.indexSha256 === indexSha256 && sKnownMs >= bestKnownMs) {
-              bestKnownMs = sKnownMs;
-              matchedSnap = snap;
-            }
-          }
-          if (!matchedSnap && sp.indexSha256 === indexSha256) {
-            matchedSnap = sp;
-          }
-        } else if (sp.indexSha256 === indexSha256) {
-          matchedSnap = sp;
-        }
+        // Resolve verified governing snapshot from Foundry engine bi-temporal history (`P1-R2-2` + Thread 1)
+        const matchedSnap = await resolveHistoricalCatalogSnapshotByDigest(graph, source, sp, indexSha256);
         if (!matchedSnap || matchedSnap.status !== 'active') {
           throw new Error(`Fail-closed: indexSha256 '${indexSha256}' does not match an active catalog snapshot on '${source.id}'`);
         }
@@ -813,6 +783,9 @@ export function createEdits({ domainRelations }) {
           ? declaredSeries.find((s) => s?.seriesPath === seriesPath.trim() && String(s?.venue ?? '').toLowerCase() === venueNorm && String(s?.granularity ?? '').toLowerCase() === granNorm)
           : null;
         const canonicalSymbol = normalizeHistSymbolCoinEdit(symbol, matchedSeries?.quote ?? null, matchedSeries?.symbols ?? null);
+        if (!canonicalSymbol) {
+          throw new Error(`Fail-closed: symbol '${symbol}' carries an explicit quote mismatching series '${seriesPath}' quote '${matchedSeries?.quote ?? ''}'`);
+        }
 
         const receiptCore = {
           receiptId: receiptId.trim(),
@@ -864,10 +837,48 @@ export function createEdits({ domainRelations }) {
         const nextReceipts = [...existingReceipts, receiptEntry]
           .sort((a, b) => String(a.recordedAt).localeCompare(String(b.recordedAt), 'en') || String(a.receiptId).localeCompare(String(b.receiptId), 'en'));
         const nextTotalCount = Math.max(Number(sp.backfillReceiptCount ?? 0) + 1, nextReceipts.length);
-        await graph.edit(source, cur.revision, {
-          backfillReceiptCount: nextTotalCount,
-          backfillReceiptsJson: canonicalJson(nextReceipts),
-        });
+        const nextReceiptsJson = canonicalJson(nextReceipts);
+        if (typeof graph.ingestBatch === 'function' && !graph.model?.scenario) {
+          const nextFullProps = {
+            sourceId: source.id,
+            title: sp.title,
+            sourceSlug: sp.sourceSlug,
+            providerName: sp.providerName,
+            status: sp.status,
+            indexUrl: sp.indexUrl,
+            ...(sp.docsUrl ? { docsUrl: sp.docsUrl } : {}),
+            ...(sp.repositoryUrl ? { repositoryUrl: sp.repositoryUrl } : {}),
+            indexSha256: sp.indexSha256,
+            changelogRevision: sp.changelogRevision,
+            datasetFamily: sp.datasetFamily,
+            supportedVenues: sp.supportedVenues,
+            ...(sp.excludedVenues !== undefined ? { excludedVenues: sp.excludedVenues } : {}),
+            supportedGranularities: sp.supportedGranularities,
+            supportedSeriesJson: sp.supportedSeriesJson,
+            partitioningSpecJson: sp.partitioningSpecJson,
+            coverageStartUtc: sp.coverageStartUtc,
+            coverageEndUtc: sp.coverageEndUtc,
+            upstreamUpdatedAt: sp.upstreamUpdatedAt,
+            licenseSpdx: sp.licenseSpdx,
+            attributionTerms: sp.attributionTerms,
+            knownIssuesJson: sp.knownIssuesJson,
+            backfillReceiptCount: nextTotalCount,
+            backfillReceiptsJson: nextReceiptsJson,
+            createdAt: sp.createdAt,
+            knownAt: sp.knownAt,
+            sourceSystem: sp.sourceSystem,
+          };
+          await graph.ingestBatch(
+            [{ ref: source, properties: nextFullProps }],
+            `z-receipt-${String(nextReceipts.length).padStart(4, '0')}`,
+            sp.knownAt,
+          );
+        } else {
+          await graph.edit(source, cur.revision, {
+            backfillReceiptCount: nextTotalCount,
+            backfillReceiptsJson: nextReceiptsJson,
+          });
+        }
       });
     },
 
