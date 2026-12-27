@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import {
-  loadAndVerifyFrozenP3Rules, publishP3ProofAfterTeardown, runRealP3FactorFactoryDockerProof, verifyP3SummaryPair,
+  buildNextStepResearchQueueFromV3, loadAndVerifyFrozenP3Rules, publishP3ProofAfterTeardown, runRealP3FactorFactoryDockerProof, verifyP3SummaryPair,
 } from '../research-pipeline/v3-rsi/p3-r28-factor-factory-driver.mjs';
 
 const rules = loadAndVerifyFrozenP3Rules();
@@ -126,4 +126,37 @@ test('P3 publishes a completed proof only after teardown succeeds', async (t) =>
     assert.equal(existsSync(output), false);
   }, output);
   assert.equal(JSON.parse(readFileSync(output)).isolatedDockerMondayV3Readback.teardownCompleted, true);
+});
+
+test('P3 next-step reads run sequentially and reject an unverified factory boundary', async () => {
+  const asOf = '2026-12-26T12:00:00.000Z';
+  const datasetFamily = 'test-dataset';
+  const factorFamily = 'test-factor';
+  const paradigm = 'trend_alpha';
+  const calls = [];
+  let active = 0;
+  let peak = 0;
+  const client = {
+    async call(name, args) {
+      calls.push([name, args]);
+      peak = Math.max(peak, ++active);
+      await new Promise((resolve) => setImmediate(resolve));
+      active--;
+      return { schema: 'monday.v3.factor_factory_status.v1', boundaryProtectionVerified: false };
+    },
+  };
+  await assert.rejects(
+    buildNextStepResearchQueueFromV3({ client, asOf, datasetFamily, factorFamily, paradigm }),
+    /lacks verified ProtectedWindowBoundary attestation/,
+  );
+  assert.deepEqual(calls, [
+    ['QueryFactorFactoryStatus', { asOf, datasetFamily, factorFamily }],
+    ['QueryFactorAssets', { asOf, datasetFamily, family: factorFamily }],
+    ['QueryResearchKnowledgeNetwork', {
+      asOf, paradigm, datasetFamily,
+      queryText: 'r28 factor factory pre_all_costs incremental value multiple testing',
+    }],
+    ['RecommendNextResearchAxis', { asOf, paradigm, datasetFamily }],
+  ]);
+  assert.equal(peak, 1);
 });
