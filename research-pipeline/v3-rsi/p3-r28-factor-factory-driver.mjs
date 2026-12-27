@@ -3389,27 +3389,17 @@ export async function runRealP3FactorFactoryDockerProof({
     // =========================================================================
 
     // Test 1: Two-Stage PIT `asOf` Isolation (August 31, 2026 vs Post-Registration December 2026)
-    const [
-      augFactoryRes, augFactoryOp,
-      augAssetsRes, augAssetsOp,
-      augLineageRes, augLineageOp,
-      decFactoryRes, decFactoryOp,
-      decAssetsRes, decAssetsOp,
-      decLineageRes, decLineageOp,
-    ] = await Promise.all([
-      research.call('QueryFactorFactoryStatus', { asOf: HISTORICAL_AUGUST_END_AS_OF_UTC, datasetFamily: R28_DATASET_FAMILY }),
-      operator.call('QueryFactorFactoryStatus', { asOf: HISTORICAL_AUGUST_END_AS_OF_UTC, datasetFamily: R28_DATASET_FAMILY }),
-      research.call('QueryFactorAssets', { asOf: HISTORICAL_AUGUST_END_AS_OF_UTC, datasetFamily: R28_DATASET_FAMILY }),
-      operator.call('QueryFactorAssets', { asOf: HISTORICAL_AUGUST_END_AS_OF_UTC, datasetFamily: R28_DATASET_FAMILY }),
-      research.call('QueryModelFactorLineage', { asOf: HISTORICAL_AUGUST_END_AS_OF_UTC, datasetFamily: R28_DATASET_FAMILY }),
-      operator.call('QueryModelFactorLineage', { asOf: HISTORICAL_AUGUST_END_AS_OF_UTC, datasetFamily: R28_DATASET_FAMILY }),
-      research.call('QueryFactorFactoryStatus', { asOf: postPrimaryRunAsOf, datasetFamily: R28_DATASET_FAMILY }),
-      operator.call('QueryFactorFactoryStatus', { asOf: postPrimaryRunAsOf, datasetFamily: R28_DATASET_FAMILY }),
-      research.call('QueryFactorAssets', { asOf: postPrimaryRunAsOf, datasetFamily: R28_DATASET_FAMILY }),
-      operator.call('QueryFactorAssets', { asOf: postPrimaryRunAsOf, datasetFamily: R28_DATASET_FAMILY }),
-      research.call('QueryModelFactorLineage', { asOf: postPrimaryRunAsOf, datasetFamily: R28_DATASET_FAMILY }),
-      operator.call('QueryModelFactorLineage', { asOf: postPrimaryRunAsOf, datasetFamily: R28_DATASET_FAMILY }),
+    // Read one role pair at a time. Avoid a burst of twelve reads on the shared gateway pool.
+    const readPair = (query, asOf) => Promise.all([
+      research.call(query, { asOf, datasetFamily: R28_DATASET_FAMILY }),
+      operator.call(query, { asOf, datasetFamily: R28_DATASET_FAMILY }),
     ]);
+    const [augFactoryRes, augFactoryOp] = await readPair('QueryFactorFactoryStatus', HISTORICAL_AUGUST_END_AS_OF_UTC);
+    const [augAssetsRes, augAssetsOp] = await readPair('QueryFactorAssets', HISTORICAL_AUGUST_END_AS_OF_UTC);
+    const [augLineageRes, augLineageOp] = await readPair('QueryModelFactorLineage', HISTORICAL_AUGUST_END_AS_OF_UTC);
+    const [decFactoryRes, decFactoryOp] = await readPair('QueryFactorFactoryStatus', postPrimaryRunAsOf);
+    const [decAssetsRes, decAssetsOp] = await readPair('QueryFactorAssets', postPrimaryRunAsOf);
+    const [decLineageRes, decLineageOp] = await readPair('QueryModelFactorLineage', postPrimaryRunAsOf);
 
     assert.equal(JSON.stringify(augFactoryRes), JSON.stringify(augFactoryOp));
     assert.equal(JSON.stringify(augAssetsRes), JSON.stringify(augAssetsOp));
